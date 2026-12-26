@@ -14,7 +14,6 @@ import { describe, expect, it } from "vitest";
 import { constants as zlibConstants, zstdCompressSync } from "node:zlib";
 
 import {
-  VFS_IMAGE_HEADER_SIZE,
   VFS_IMAGE_MAX_DECOMPRESSED_BYTES,
   maybeDecompressImage,
 } from "../src/vfs/vfs-image-transport";
@@ -34,10 +33,8 @@ function frameDeclaring(bytes: bigint): Uint8Array {
 /**
  * `bytes` bytes that are NOT a zstd frame.
  *
- * These cases used to build a whole well-formed VFSI header here, which named
- * more than they depend on: `maybeDecompressImage` branches on the zstd magic
- * alone and never looks at what follows. Zeroed bytes are not that magic, and
- * saying so is the property under test.
+ * `maybeDecompressImage` branches on the zstd magic alone and never looks at
+ * what follows, so zeroed bytes are enough.
  */
 function notAFrame(bytes: number): Uint8Array {
   return new Uint8Array(bytes);
@@ -124,7 +121,7 @@ describe("VFS image transport", () => {
     });
 
     it("rejects a bound that is not a usable size", () => {
-      for (const bad of [-1, 1.5, Number.NaN, VFS_IMAGE_HEADER_SIZE - 1]) {
+      for (const bad of [-1, 1.5, Number.NaN, 0]) {
         expect(() => maybeDecompressImage(new Uint8Array(32), bad))
           .toThrow("VFS image decompressed byte bound is invalid");
       }
@@ -152,8 +149,8 @@ describe("VFS image transport", () => {
     });
   });
 
-  // Container parsing (bad magic, unknown version, truncated body) is the
-  // kernel reader's: `crates/runtime-core/src/vfsi_container.rs` refuses them,
+  // Reading the image (bad magic, unknown version, truncated body) is the
+  // kernel reader's: `crates/runtime-core/src/image_reader.rs` refuses them,
   // and the refusal reaches TypeScript as the errno `KandeloImageFs.loadImage`
   // throws. `host/test/kandelo-image-fs.test.ts` asserts the on-disk magic
   // against the real producer.

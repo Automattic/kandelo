@@ -2,9 +2,8 @@
  * List the lazy files and lazy archives a built VFS image references.
  *
  * Every builder under `images/` writes with `KandeloImageFs`, whose images
- * describe their deferred bodies in the in-body `SDEF` section and carry no
- * host-side JSON trailer, so the image module is asked for the entries.
- * Without the `moduleLazyEntries` argument the reader sees only a trailer and
+ * keep the address of each deferred body with its file, so the image module is
+ * asked for the entries. Without the `moduleLazyEntries` argument the reader
  * would answer "no deferred bodies" for an image full of them.
  *
  * Files at an outside web address are left out: they load from there, and no

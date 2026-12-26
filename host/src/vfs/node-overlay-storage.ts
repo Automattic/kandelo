@@ -44,12 +44,17 @@ export function openNodeOverlayStorage(
   return OverlayStorageFile.open(nodeStorage(directory), name, create, true, ledger);
 }
 
-/** The files of the saved computer at `path`: its first journal is `path`, and every other file `path.<name>`. */
+/**
+ * The files of the saved computer at `path`: `path.<name>`. Before KIFS v3, a
+ * computer's first journal was `path` itself. The kernel gets the name
+ * `journal` for it, to refuse such a computer.
+ */
 export function nodeDiskDirectory(path: string, ledger?: StorageCloseLedger): DiskDirectory {
   const directory = dirname(path);
-  const file = (name: string) => name === "journal" ? basename(path) : `${basename(path)}.${name}`;
+  const file = (name: string) => `${basename(path)}.${name}`;
   return {
     *list() {
+      if (fs.existsSync(path)) yield "journal";
       const prefix = `${basename(path)}.`;
       for (const name of fs.readdirSync(directory)) {
         if (name.startsWith(prefix)) yield name.slice(prefix.length);

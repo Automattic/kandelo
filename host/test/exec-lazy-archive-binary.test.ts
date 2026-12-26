@@ -23,11 +23,9 @@ import { parseZipCentralDirectory } from "../../images/vfs/lib/zip";
 // kernel's deferred provider), so the first exec-target read really finds the
 // bytes absent and exercises the EAGAIN path.
 //
-// The image is built by `KandeloImageFs`, which writes the `SDEF` section, and
-// the format is load-bearing here rather than incidental: the kernel fetches a
-// deferred resource by the address its own image recorded, and `SDEF` has a
-// typed field for that address. An archive described without one carries no
-// address at all, so the kernel refuses the read with EIO.
+// The image is built by `KandeloImageFs`, which records the archive's address:
+// the kernel fetches a deferred resource by the address its own image recorded.
+// It refuses the read of an archive without one with EIO.
 //
 // Stale-kernel guard: a `local-binaries/kernel.wasm` built before the Rust
 // `KIND_LAZY_FILE`/materialization support landed can silently no-op the
@@ -153,7 +151,7 @@ describe.skipIf(!available)(
           // stays at 0 — this assertion is what turns that into a truthful
           // failure instead of a false green. It also now proves the ADDRESS
           // survived the round trip through the image: the kernel could only
-          // have named this URL by reading it back out of the `SDEF` record.
+          // have named this URL by reading it back out of the image.
           expect(requestCount).toBeGreaterThan(0);
         } finally {
           await host.destroy().catch(() => {});

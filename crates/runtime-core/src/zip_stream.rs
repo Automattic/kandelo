@@ -4,7 +4,7 @@ use miniz_oxide::{DataFormat, MZError, MZFlush, MZStatus};
 use sha2::{Digest, Sha256};
 use wasm_posix_shared::Errno;
 
-use crate::kandelo_image_fs::BlockSource;
+use crate::block_source::BlockSource;
 use crate::zip::{METHOD_DEFLATE, METHOD_STORE, METHOD_ZSTD, ZipEntry};
 
 const IO_BYTES: usize = 64 * 1024;

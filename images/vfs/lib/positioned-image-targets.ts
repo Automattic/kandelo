@@ -1,7 +1,7 @@
 import { ERRNO } from "../../../host/src/generated/abi";
 import type { PersistentOverlayStorage } from "../../../host/src/vfs/overlay-storage";
 
-export type PositionedImageTarget = Omit<PersistentOverlayStorage, "close">;
+export type PositionedImageTarget = Omit<PersistentOverlayStorage, "close" | "truncate">;
 
 export function positionedFailure(error: unknown): number {
   const code = (error as { code?: unknown } | null)?.code;
@@ -20,15 +20,14 @@ export class PositionedImageTargets {
   constructor(private readonly memory: () => WebAssembly.Memory | undefined) {}
 
   attach(target: PositionedImageTarget): number {
-    if (this.active !== null || this.attaching) throw new Error("Persistent image target is busy");
-    if (this.nextToken > 0xffff_ffff) throw new Error("Persistent image target tokens exhausted");
+    if (this.active !== null || this.attaching) throw new Error("Image target is busy");
+    if (this.nextToken > 0xffff_ffff) throw new Error("Image target tokens exhausted");
     this.attaching = true;
     try {
       const snapshot = Object.freeze({
         len: target.len.bind(target),
         readExactAt: target.readExactAt.bind(target),
         writeAllAt: target.writeAllAt.bind(target),
-        truncate: target.truncate.bind(target),
         flush: target.flush.bind(target),
       });
       const token = this.nextToken++;
@@ -38,7 +37,7 @@ export class PositionedImageTargets {
   }
 
   detach(token: number): void {
-    if (this.active?.token !== token) throw new Error("Persistent image target owner mismatch");
+    if (this.active?.token !== token) throw new Error("Image target owner mismatch");
     this.active = null;
   }
 
@@ -90,10 +89,6 @@ export class PositionedImageTargets {
         if (target.readExactAt(position, bytes) !== undefined) return -ERRNO.EIO;
         return bytes.length;
       } catch (error) { return positionedFailure(error); }
-    },
-    host_image_target_truncate: (token: number, length: bigint): number => {
-      try { return this.target(token).truncate(this.position(length)) === undefined ? 0 : -ERRNO.EIO; }
-      catch (error) { return positionedFailure(error); }
     },
     host_image_target_flush: (token: number): number => {
       try { return this.target(token).flush() === undefined ? 0 : -ERRNO.EIO; }

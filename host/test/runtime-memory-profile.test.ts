@@ -13,14 +13,13 @@ import {
   runtimeMemoryProfileById,
   runtimeMemoryProfileSignals,
   selectKernelMaxPages,
-  selectRootfsJournalStateBytes,
   selectRootfsIoBytes,
   selectRootfsMetadataBytes,
 } from "../src/runtime-memory-profile";
 import { DEFAULT_KERNEL_MAX_PAGES, DEFAULT_MAX_PAGES, WASM_PAGE_SIZE } from "../src/constants";
 
 describe("rootfs I/O budget", () => {
-  it("admits retained mapping/fork state independently of namespace and journal state", () => {
+  it("admits retained mapping/fork state independently of namespace state", () => {
     expect(selectRootfsIoBytes(undefined)).toBe(128 * 1024 * 1024);
     expect(selectRootfsIoBytes(1024)).toBe(8 * 1024 * 1024);
     expect(() => selectRootfsIoBytes(DEFAULT_KERNEL_MAX_PAGES + 1)).toThrow(RangeError);
@@ -53,13 +52,6 @@ const SAFARI_MAC =
   "(KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 
 describe("rootfs metadata admission budget", () => {
-  it("budgets journal state independently from a smaller live-namespace quota", () => {
-    expect(selectRootfsJournalStateBytes()).toBe(32 * 1024 * 1024);
-    expect(selectRootfsJournalStateBytes(1024)).toBe(8 * 1024 * 1024);
-    expect(selectRootfsJournalStateBytes(1)).toBe(8192);
-    expect(() => selectRootfsJournalStateBytes(0)).toThrow();
-    expect(selectRootfsMetadataBytes(65536, 1024)).toBe(65536);
-  });
   it("bounds retained metadata independently from logical disk capacity", () => {
     expect(selectRootfsMetadataBytes(undefined)).toBe(64 * 1024 * 1024);
     expect(selectRootfsMetadataBytes(undefined, 1024)).toBe(8 * 1024 * 1024);

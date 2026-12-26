@@ -4910,3 +4910,17 @@ image-binding operations. `kernel_overlay_activation_codec` is gone with the
 packed records it read.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 112
+
+Images and disks from before KIFS v3 are no longer read. An image in one of
+those formats gives `EOPNOTSUPP`, and `kernel_disk_open` of such a computer ends
+with `DONE_OLDER_FORMAT` and changes none of its files. The flags for the older
+journal are gone, so `OPEN_HAS_BASE` is now 8 and `OPEN_NOSUID` 16.
+`kernel_rootfs_load_persistent_image` and the three
+`kernel_rootfs_*journal_state*` exports are gone.
+
+In the image module, `sm_saved_computer_check` is gone with its imports, and
+`sm_image_policy` keeps only its digest operations.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

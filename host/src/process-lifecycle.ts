@@ -21,7 +21,7 @@
  * statement about how the code was written, not about the platform.
  */
 import { memoryResolvedStore, type ResolvedStore } from "./vfs/resolved-store";
-import type { ImageIntegrity, PersistentImageReadBinding } from "./vfs/image-integrity";
+import type { ImageIntegrity } from "./vfs/image-integrity";
 
 import type { ForkExternrefImportWake } from "./fork-externref-import-mailbox";
 import type { ForkHostImportOwnerWorker } from "./fork-host-import-runtime";
@@ -246,7 +246,6 @@ export function configureRootfsOverlayFromImage(
     /** Read the image at a CONTAINER offset; `0` at or past the end. */
     imageRead: (at: number, dest: Uint8Array) => number;
     imageLength: number;
-    persistentImageBinding?: PersistentImageReadBinding;
     integrity?: ImageIntegrity;
   } | { standaloneVolume: true }),
 ): void {
@@ -294,7 +293,6 @@ export function configureRootfsOverlayFromImage(
     options.imageLength,
     options.imageRead,
     close,
-    options.persistentImageBinding,
     options.integrity,
   );
 }

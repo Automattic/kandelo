@@ -2,11 +2,10 @@
 //! last before the power goes.
 #![allow(dead_code)]
 use runtime_core::rootfs::{self, ByteReq};
-use runtime_core::saved_computer::{DiskHost, FileHost, Note, Operation, Options, Outcome, Refusal, SavedComputer};
+use runtime_core::saved_computer::{DiskHost, FileHost, Mounted, Operation, Options, Refusal, SavedComputer};
 use std::collections::BTreeMap;
-use std::format;
 use std::println;
-use std::string::{String, ToString};
+use std::string::String;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::vec::Vec;
 use wasm_posix_shared::Errno;
@@ -55,7 +54,7 @@ pub struct State {
     pub fault: Option<(usize, Fault)>,
     pub now: u64,
     pub image: Vec<u8>,
-    pub done: Vec<(Operation, Result<Outcome, Refusal>)>,
+    pub done: Vec<(Operation, Result<Mounted, Refusal>)>,
 }
 
 /// What a host tells the kernel.
@@ -189,7 +188,7 @@ impl Store {
     }
 
     /// Answer the computer until it asks nothing more; how the operation ended.
-    pub fn run(&self, computer: &mut SavedComputer<Self>) -> Result<Outcome, Refusal> {
+    pub fn run(&self, computer: &mut SavedComputer<Self>) -> Result<Mounted, Refusal> {
         while self.answer_next(|request, told| match told {
             Told::Name(name) => computer.name(request, name).unwrap(),
             Told::Answer(answer) => computer.reply(request, answer).unwrap(),
@@ -210,7 +209,7 @@ impl Store {
         state.flushed_names.insert(name.into(), file);
     }
 
-    pub fn open(&self, options: Options) -> (SavedComputer<Self>, Result<Outcome, Refusal>) {
+    pub fn open(&self, options: Options) -> (SavedComputer<Self>, Result<Mounted, Refusal>) {
         let mut computer = SavedComputer::new(self.clone());
         computer.open(options).unwrap();
         let result = self.run(&mut computer);
@@ -268,7 +267,7 @@ impl FileHost for Store {
         state.flushed_names = state.names.clone();
         Ok(())
     }
-    fn note(&self, _note: Note, text: &str) {
+    fn note(&self, text: &str) {
         println!("{text}");
     }
 }
@@ -290,7 +289,7 @@ impl DiskHost for Store {
     fn fence_mappings(&self) -> Result<(), Errno> {
         Ok(())
     }
-    fn done(&self, operation: Operation, result: Result<Outcome, Refusal>) {
+    fn done(&self, operation: Operation, result: Result<Mounted, Refusal>) {
         self.state().done.push((operation, result));
     }
 }

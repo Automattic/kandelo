@@ -18,7 +18,7 @@ for (const variant of ["directory", "resources"] as const) {
       const fixture = await persistentBaseFixture(directory, 4096, "deferred");
       for (const phase of ["exercise", "recover"]) {
         worker = new Worker(`import {register} from ${JSON.stringify(registration)}; register(); await import(${JSON.stringify(fixtureUrl)});`, {
-          eval: true, workerData: { imagePath: fixture.path, binding: fixture.binding, directory, variant, phase,
+          eval: true, workerData: { imagePath: fixture.path, directory, variant, phase,
             kernelWasm: kernelBytes.buffer.slice(kernelBytes.byteOffset, kernelBytes.byteOffset + kernelBytes.byteLength) },
         });
         const result = await new Promise<Record<string, any>>((resolve, reject) => {
@@ -33,7 +33,6 @@ for (const variant of ["directory", "resources"] as const) {
           expect(result.state).toBe("original");
           expect(result.mode).toBe(0o640);
           expect(result.entries).toBeGreaterThan(0);
-          expect(result.urls).toBeGreaterThan(0);
           expect(result.remaining).toBe(result.before);
           expect(result.ioAfter).toBe(result.ioBefore);
         } else expect(result.marker).toBe("usable journal");

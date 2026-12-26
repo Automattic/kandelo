@@ -12,16 +12,14 @@
 //! lies between two waits runs in one kernel entry, so no program and no
 //! other host event comes between naming a generation and using it.
 //!
-//! A disk is a KIFS volume ([`volumes`]). Computers from before that keep their
-//! changes to an image in a journal ([`journals`]) until they are upgraded.
+//! A disk is a KIFS v3 volume ([`volumes`]). Computers from before that kept
+//! their changes to an image in a journal. Kandelo no longer reads those. It
+//! refuses such a computer and leaves its files alone.
 
-mod check;
 mod controls;
 mod files;
-mod journals;
 mod volumes;
 
-use alloc::collections::BTreeSet;
 use alloc::format;
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -30,13 +28,11 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use spin::Mutex;
 use wasm_posix_shared::Errno;
 
-use crate::overlay_generation_policy::install_unfinished;
+use crate::overlay_activation::{ActivationRecord, Checksum};
 use crate::rootfs;
-pub use check::BaseCheck;
 use controls::Controls;
-pub use files::{DiskHost, FileHost, Note};
+pub use files::{DiskHost, FileHost};
 use files::{Files, Runner};
-use journals::{Journal, Limits, Rootfs};
 use volumes::Disk;
 
 /// How long automatic compaction rests after a failure.
@@ -48,13 +44,10 @@ pub enum Operation {
     Compact,
 }
 
+/// The disk is mounted; after a compaction, in its new generation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Outcome {
-    /// The disk is mounted; for a compaction, in its new generation.
-    Mounted { journaled: bool },
-    /// The image is loaded and the computer keeps its changes to it in an
-    /// older journal.
-    Journal,
+pub struct Mounted {
+    pub journaled: bool,
 }
 
 /// Why an operation stopped.
@@ -62,6 +55,8 @@ pub enum Outcome {
 pub enum Refusal {
     /// Nothing proves which generation is the latest.
     NoGeneration,
+    /// The computer keeps its changes in a journal from before KIFS v3.
+    OlderFormat,
     /// No install of this disk ever finished, so nobody's work is on it.
     Unfinished,
     /// The records may name either generation. Nothing may be written until
@@ -103,58 +98,15 @@ pub struct Options {
     pub without_image: bool,
     /// Refuse to make a new disk.
     pub require_existing: bool,
-    /// Make a new computer's disk also of an image in the older format.
-    pub convert_image: bool,
-    /// Make a disk of an older journal.
-    pub upgrade: Option<Upgrade>,
-    /// Keep changes in an older journal that only holds what is in files.
-    pub fixed: bool,
     /// The digest of the image the computer started from.
     pub base: Option<[u8; 32]>,
     pub nosuid: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Upgrade {
-    /// Give the disk at least the default size.
-    pub development: bool,
-    /// Give a new computer's disk a redo journal.
-    pub journaled: bool,
-}
-
-/// What the kernel keeps changes in.
-enum Saved<H: DiskHost> {
-    Disk(Disk),
-    Journal(Journal<H>, Rootfs<H>),
-}
-
-impl<H: DiskHost> Saved<H> {
-    fn outcome(&self) -> Outcome {
-        match self {
-            Self::Disk(disk) => Outcome::Mounted { journaled: disk.journaled },
-            Self::Journal(..) => Outcome::Journal,
-        }
-    }
-
-    fn needs_compaction(&self) -> bool {
-        match self {
-            Self::Disk(_) => rootfs::kifs_compaction_needed() == Ok(true),
-            Self::Journal(journal, tree) => journal.needs_compaction(tree, Limits::default().tail) == Ok(true),
-        }
-    }
-
-    async fn compact(&mut self, files: &Files<H>, stopped: &AtomicBool) -> Result<bool, Refusal> {
-        match self {
-            Self::Disk(disk) => volumes::compact(files, disk, stopped).await,
-            Self::Journal(journal, tree) => journals::compact(files, tree, journal, stopped).await,
-        }
-    }
-}
-
 pub struct SavedComputer<H: DiskHost> {
-    runner: Runner<H, Result<Outcome, Refusal>>,
+    runner: Runner<H, Result<Mounted, Refusal>>,
     operation: Operation,
-    saved: Arc<Mutex<Option<Saved<H>>>>,
+    saved: Arc<Mutex<Option<Disk>>>,
     stopped: Arc<AtomicBool>,
     rest_until: u64,
 }
@@ -183,9 +135,9 @@ impl<H: DiskHost> SavedComputer<H> {
             // Programs must be able to walk to every host directory.
             rootfs::ensure_foreign_mount_parents();
             rootfs::set_enabled(true);
-            let outcome = opened.outcome();
+            let mounted = Mounted { journaled: opened.journaled };
             *saved.lock() = Some(opened);
-            Ok(outcome)
+            Ok(mounted)
         });
         Ok(())
     }
@@ -198,13 +150,13 @@ impl<H: DiskHost> SavedComputer<H> {
         if self.runner.is_running() {
             return if self.operation == Operation::Compact { Ok(()) } else { Err(Errno::EBUSY) };
         }
-        let mut saved = self.saved.lock().take().ok_or(Errno::ENODEV)?;
+        let mut disk = self.saved.lock().take().ok_or(Errno::ENODEV)?;
         let (files, place, stopped) = (self.runner.files.clone(), self.saved.clone(), self.stopped.clone());
         self.start(Operation::Compact, async move {
-            let result = saved.compact(&files, &stopped).await;
-            let outcome = saved.outcome();
-            *place.lock() = Some(saved);
-            if result? { Ok(outcome) } else { Err(Refusal::Stopped) }
+            let result = volumes::compact(&files, &mut disk, &stopped).await;
+            let mounted = Mounted { journaled: disk.journaled };
+            *place.lock() = Some(disk);
+            if result? { Ok(mounted) } else { Err(Refusal::Stopped) }
         });
         Ok(())
     }
@@ -215,7 +167,8 @@ impl<H: DiskHost> SavedComputer<H> {
         if !self.runner.is_running()
             && !self.stopped.load(Ordering::Relaxed)
             && self.runner.files.host.now_ms() >= self.rest_until
-            && self.saved.lock().as_ref().is_some_and(Saved::needs_compaction)
+            && self.saved.lock().is_some()
+            && rootfs::kifs_compaction_needed() == Ok(true)
         {
             let _ = self.compact();
         }
@@ -240,13 +193,13 @@ impl<H: DiskHost> SavedComputer<H> {
         Ok(())
     }
 
-    fn start(&mut self, operation: Operation, task: impl Future<Output = Result<Outcome, Refusal>> + Send + 'static) {
+    fn start(&mut self, operation: Operation, task: impl Future<Output = Result<Mounted, Refusal>> + Send + 'static) {
         self.operation = operation;
         let ended = self.runner.start(task);
         self.ended(ended);
     }
 
-    fn ended(&mut self, result: Option<Result<Outcome, Refusal>>) {
+    fn ended(&mut self, result: Option<Result<Mounted, Refusal>>) {
         let Some(result) = result else { return };
         let host = &self.runner.files.host;
         if result.is_err() {
@@ -259,11 +212,7 @@ impl<H: DiskHost> SavedComputer<H> {
     }
 }
 
-async fn open<H: DiskHost>(files: &Files<H>, options: Options) -> Result<Saved<H>, Refusal> {
-    if options.fixed {
-        files.load_image().await?;
-        return open_journal(files, options).await;
-    }
+async fn open<H: DiskHost>(files: &Files<H>, options: Options) -> Result<Disk, Refusal> {
     let mut controls = match Controls::open(files).await {
         // The first record can be torn. Nothing was on the disk then.
         Err(Refusal::NoGeneration) if unfinished(files, None).await? => {
@@ -274,78 +223,65 @@ async fn open<H: DiskHost>(files: &Files<H>, options: Options) -> Result<Saved<H
         }
         controls => controls?,
     };
-    if options.without_image && unfinished(files, Some(&controls)).await? {
-        return Err(Refusal::Unfinished);
+    match controls.current() {
+        // A generation checked with SHA-256 is a journal from before KIFS v3.
+        Some(record) if record.slot.is_some() && record.checksum == Checksum::Sha256 => {
+            return Err(Refusal::OlderFormat);
+        }
+        Some(record) if record.slot.is_some() => {}
+        record => {
+            if unfinished(files, record).await? && options.without_image {
+                return Err(Refusal::Unfinished);
+            }
+        }
     }
     // A disk that is to be made has nothing but the image in its first volume.
     if options.install && (controls.current().is_some() || options.require_existing) {
         return Err(Refusal::NoGeneration);
     }
     if let Some(disk) = volumes::open(files, &mut controls, options.base).await? {
-        return Ok(Saved::Disk(disk));
+        return Ok(disk);
     }
-    // An upgrade first records what it starts from, so even one of its files
+    // An install first records what it starts from, so even one of its files
     // without a record is a loss of evidence.
     if controls.current().is_none() && has_volume_files(files, 2, options.install).await? {
         return Err(Refusal::NoGeneration);
     }
     drop(controls);
-    if options.without_image {
+    if options.without_image || options.require_existing {
         return Err(Refusal::NoGeneration);
     }
 
     files.load_image().await?;
-    // The older journals describe changes to an image in the older format. A
-    // computer that has one is upgraded later instead.
-    let is_disk = rootfs::mounted_format_version() == Some(3);
-    let new = !options.require_existing && !has_earlier_journal(files).await?;
-    if !new && is_disk {
-        return Err(Refusal::NoGeneration);
-    }
-    if !new || !(is_disk || options.convert_image) {
-        return open_journal(files, options).await;
-    }
     let base = match options.base.filter(|_| options.install) {
         Some(base) => base,
         None => image_digest(&files.host)?,
     };
-    volumes::install(files, base, options.install).await.map(Saved::Disk)
-}
-
-async fn open_journal<H: DiskHost>(files: &Files<H>, options: Options) -> Result<Saved<H>, Refusal> {
-    let tree = Rootfs { files: files.clone(), base_digest: image_digest(&files.host)?, resizable: !options.fixed };
-    let journal = journals::open(files, &tree, Limits::default(), options.require_existing).await?;
-    if let Some(Upgrade { development, journaled }) = options.upgrade {
-        // 2026-12-02: A computer that exists keeps the kind of disk that its
-        // own version knows.
-        let journaled = journaled && !options.require_existing;
-        if let Some(mut disk) = volumes::upgrade(files, &journal, development, journaled).await? {
-            let left = journal.left();
-            disk.finish_retirement(files).await;
-            left.retire_first(files).await;
-            return Ok(Saved::Disk(disk));
-        }
-    }
-    Ok(Saved::Journal(journal, tree))
+    volumes::install(files, base, options.install).await
 }
 
 /// The SHA-256 of the loaded image, which names what a computer started from.
 fn image_digest<H: DiskHost>(host: &H) -> Result<[u8; 32], Errno> {
-    if let Some(binding) = rootfs::persistent_image_binding() {
-        return Ok(binding.digest);
-    }
     let length = rootfs::image_length().ok_or(Errno::ENODEV)?;
     crate::storage_digest::digest(length, |offset, bytes| host.image_read(offset, bytes))
 }
 
-async fn unfinished<H: FileHost>(files: &Files<H>, controls: Option<&Controls<H>>) -> Result<bool, Refusal> {
-    let record = controls.and_then(Controls::current);
-    // A record that names a generation needs no look at the other files.
-    if record.is_some_and(|record| record.slot.is_some()) {
-        return Ok(false);
+/// Whether no install of this disk ever finished. `record` names no disk.
+///
+/// An install records the image as the predecessor and names its own
+/// generation last, before the disk is mounted. Until a record names a
+/// generation, nothing has run on the disk, so the host may remove it and
+/// install again. Any other fault is damage and never a reason to make the
+/// disk again. A torn first record reads as none.
+///
+/// A computer from before KIFS v3 has the same first record, and somebody's
+/// work beside it. It is refused here, before anything can take it for an
+/// install.
+async fn unfinished<H: FileHost>(files: &Files<H>, record: Option<&ActivationRecord>) -> Result<bool, Refusal> {
+    if has_older_journal(files).await? {
+        return Err(Refusal::OlderFormat);
     }
-    let installed = has_volume_files(files, 3, true).await?;
-    Ok(install_unfinished(record, installed, has_earlier_journal(files).await?))
+    Ok(record.is_some() || !has_volume_files(files, 2, true).await?)
 }
 
 /// Whether there are files of a KIFS disk, except, if `image`, the first
@@ -360,35 +296,18 @@ async fn has_volume_files<H: FileHost>(files: &Files<H>, slots: u64, image: bool
     Ok(false)
 }
 
-async fn has_earlier_journal<H: FileHost>(files: &Files<H>) -> Result<bool, Refusal> {
-    Ok(files.exists("journal").await? || !journal_slots(files).await?.is_empty())
-}
-
-/// The slots that the names of an older journal's files mention.
-async fn journal_slots<H: FileHost>(files: &Files<H>) -> Result<BTreeSet<u64>, Refusal> {
-    let mut slots = BTreeSet::new();
-    for name in files.list().await? {
+/// Whether there are files of a journal from before KIFS v3: `journal`, or
+/// `g0.journal` with its `g0.index` and `g0.seal`.
+async fn has_older_journal<H: FileHost>(files: &Files<H>) -> Result<bool, Refusal> {
+    Ok(files.list().await?.iter().any(|name| {
         let mut parts = name.splitn(2, |byte| *byte == b'.');
-        let slot = parts.next().and_then(|slot| slot.strip_prefix(b"g"));
-        let Some(digits) = slot.filter(|digits| !digits.is_empty() && digits.iter().all(u8::is_ascii_digit)) else {
-            continue;
-        };
-        if !matches!(parts.next(), Some(b"journal" | b"index" | b"seal")) { continue; }
-        let number = core::str::from_utf8(digits).ok().and_then(|digits| digits.parse().ok());
-        let canonical = digits == b"0" || digits[0] != b'0';
-        slots.insert(number.filter(|number| canonical && *number < (1 << 53) - 1).ok_or(Errno::EINVAL)?);
-    }
-    Ok(slots)
+        let generation = parts.next().and_then(|part| part.strip_prefix(b"g"));
+        name == b"journal"
+            || generation.is_some_and(|number| !number.is_empty() && number.iter().all(u8::is_ascii_digit))
+                && matches!(parts.next(), Some(b"journal" | b"index" | b"seal"))
+    }))
 }
 
 fn volume_name(slot: u64, file: &str) -> String {
     format!("g{slot}.{file}")
-}
-
-/// A file of an older journal. `None` is the first one, before generations.
-fn legacy_name(slot: Option<u64>, file: &str) -> String {
-    match slot {
-        Some(slot) => volume_name(slot, file),
-        None => String::from(file),
-    }
 }

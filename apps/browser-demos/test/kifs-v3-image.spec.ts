@@ -1,4 +1,4 @@
-/** A `/` image that is a KIFS v3 volume boots in the browser like an older one. */
+/** A `/` image boots in the browser, and becomes the disk of a saved computer. */
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -98,7 +98,7 @@ test("boots a KIFS v3 image from memory, from OPFS and as a saved computer, and 
   }
 });
 
-/** The Library's way: the disk is the download itself, or made from an older image. */
+/** The Library's way: the disk is the download itself. */
 test("makes a new computer's disk of its image, and opens it without the image", async ({ page, baseURL }) => {
   test.setTimeout(120_000);
   const directory = mkdtempSync(join(tmpdir(), "kandelo-kifs-v3-disk-"));
@@ -106,7 +106,6 @@ test("makes a new computer's disk of its image, and opens it without the image",
     const fixture = buildKifsGuestFixture(directory, imageIdentity);
     const bodies: Record<string, Buffer> = {
       "/kifs-v3-disk.kifs": fixture.image,
-      "/kifs-v3-disk.older": readFileSync(fixture.olderPath),
       "/kifs-v3-disk-kernel.wasm": Buffer.from(readSavedShellPrograms(capacityProgram).kernel),
     };
     for (const [path, body] of Object.entries(bodies)) {
@@ -120,7 +119,7 @@ test("makes a new computer's disk of its image, and opens it without the image",
       const { BrowserKernel, PreparedKernelWorkers } = await import(adapterUrl);
       const bytes = async (path: string) => new Uint8Array(await (await fetch(path)).arrayBuffer());
       const kernelWasm = (await bytes("/kifs-v3-disk-kernel.wasm")).buffer;
-      const [image, older] = [await bytes("/kifs-v3-disk.kifs"), await bytes("/kifs-v3-disk.older")];
+      const image = await bytes("/kifs-v3-disk.kifs");
       const sha256 = async (content: Uint8Array<ArrayBuffer>) =>
         [...new Uint8Array(await crypto.subtle.digest("SHA-256", content))].map(byte => byte.toString(16).padStart(2, "0")).join("");
       const closedLazyAssets = assets.map(asset => ({ ...asset, bytes: Uint8Array.from(asset.bytes) }));
@@ -144,7 +143,7 @@ test("makes a new computer's disk of its image, and opens it without the image",
       const failure = (init: (kernel: any) => Promise<void>) => boot(init, async () => "started").catch(error => String(error));
       const start = (name: string, installImageSha256?: string) => (kernel: any) => kernel.initFromSavedDisk({
         kernelWasm, closedLazyAssets, diskName: name, persistentComputerName: name, installImageSha256 });
-      const digests = { image: await sha256(image), older: await sha256(older) };
+      const digests = { image: await sha256(image) };
       const prefix = `kifs-v3-disk-${crypto.randomUUID()}`;
       const first = async (kernel: any) => {
         const { exit } = await kernel.spawnFromVfs(program, [program, "image"], { uid: 0, gid: 0 });
@@ -167,17 +166,15 @@ test("makes a new computer's disk of its image, and opens it without the image",
         const again = await failure(start(inPlace, digests.image));
         const afterRefusals = await boot(start(inPlace), second);
 
-        // An image in the format before KIFS v3.
-        const converted = `${prefix}-older`;
-        const source = await place(`${converted}.vfs`, older);
+        // A disk made from a file beside it needs that file no more.
+        const copied = `${prefix}-copied`;
+        const source = await place(`${copied}.vfs`, image);
         installed.push(await boot(async kernel => {
           await kernel.initFromOpfsImage({ kernelWasm, closedLazyAssets, vfsImageFile: source,
-            experimentalResizablePersistenceName: converted, persistentComputerName: converted,
-            kifsUpgradeProfile: "development", journalEnabled: true });
-          // The disk has everything, so its image can go while the kernel runs.
-          await parent.removeEntry(`${converted}.vfs`);
+            experimentalResizablePersistenceName: copied, persistentComputerName: copied });
+          await parent.removeEntry(`${copied}.vfs`);
         }, first));
-        reopened.push(await boot(start(converted), second));
+        reopened.push(await boot(start(copied), second));
 
         // The kernel tells a disk that no install finished from a damaged one.
         const copy = async (from: string, to: string, kinds: string[]) => {
@@ -205,9 +202,7 @@ test("makes a new computer's disk of its image, and opens it without the image",
           program: await kernel.readFileFromVfs(program).then(() => "read", (error: unknown) => String(error)),
           member: text(await kernel.readFileFromVfs("/opt/deferred/member")),
         }));
-        const files = (await names()).filter(name => name.startsWith(prefix));
-        return { installed, reopened, again, afterRefusals, unfinished, lostControls, noDownload, damage,
-          olderJournals: files.filter(name => name === inPlace || name === converted || /\.g\d+\.journal$/.test(name)) };
+        return { installed, reopened, again, afterRefusals, unfinished, lostControls, noDownload, damage };
       } finally {
         for (const name of await names()) if (name.startsWith(prefix)) await parent.removeEntry(name).catch(() => {});
       }
@@ -218,7 +213,6 @@ test("makes a new computer's disk of its image, and opens it without the image",
     for (const first of result.installed) expect(first).toEqual({ status: 0, format: 3, journal: true });
     for (const second of [...result.reopened, result.afterRefusals]) expect(second).toMatchObject(files);
     expect(result.installed).toHaveLength(2);
-    expect(result.olderJournals).toEqual([]);
     expect(result.unfinished).toEqual(Array(4).fill("UnfinishedDiskError: This computer's disk was never finished"));
     for (const refused of [result.again, result.lostControls]) expect(refused).toMatch(/generation/i);
     expect(result.noDownload).toContain("missing from the computer's storage");

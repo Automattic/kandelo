@@ -2628,7 +2628,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 111,
+      "required_host_adapter_version": 112,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2988,7 +2988,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 111,
+    "version": 112,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5603,16 +5603,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_rootfs_journal_state_memory_pressure",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_journal_state_used_bytes",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_rootfs_lazy_resource_limits",
       "signature": "(i32,i32,i32) -> (i32)"
     },
@@ -5620,11 +5610,6 @@
       "kind": "func",
       "name": "kernel_rootfs_load_image",
       "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_load_persistent_image",
-      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5659,11 +5644,6 @@
     {
       "kind": "func",
       "name": "kernel_rootfs_set_io_budget_bytes",
-      "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_set_journal_state_budget_bytes",
       "signature": "(i32) -> (i32)"
     },
     {
@@ -6194,7 +6174,7 @@
       "kind": "func",
       "module": "env",
       "name": "host_disk_note",
-      "signature": "(i32,i32,i32) -> ()"
+      "signature": "(i32,i32) -> ()"
     },
     {
       "kind": "func",

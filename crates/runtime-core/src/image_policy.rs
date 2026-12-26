@@ -30,8 +30,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use wasm_posix_shared::Errno;
 
-use crate::image_reader::ImageReader;
-use crate::kandelo_image_fs::{file_type, BlockSource, KandeloImageFs};
+use crate::block_source::BlockSource;
+use crate::image_reader::{ImageReader, file_type};
 use crate::kifs_v3::ROOT_INODE;
 
 /// What a product image must still have free when it ships.
@@ -43,11 +43,8 @@ pub struct Headroom {
 
 /// A headroom verdict WITH the numbers behind it, whether or not it passed.
 ///
-/// [`PolicyViolation`] carries numbers only on failure, which is right for a
-/// gate: a passing check has nothing to report. A caller that wants to PRINT
-/// the margin — "3.2 MiB free against 1 MiB required" — needs them either way,
-/// and recomputing them on the other side of an ABI boundary would be a second
-/// implementation of the same arithmetic.
+/// A caller that wants to print the margin — "3.2 MiB free against 1 MiB
+/// required" — needs them either way.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PolicyOutcome {
     pub met: bool,
@@ -64,13 +61,6 @@ pub struct PolicyOutcome {
 /// ("lamp.vfs lacks runtime VFS headroom") is not the one a kernel wants.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PolicyViolation {
-    /// The image ships with less free space than its profile requires.
-    Headroom {
-        free_bytes: u64,
-        required_bytes: u64,
-        free_inodes: u64,
-        required_inodes: u64,
-    },
     /// The image carries Wasm artifacts that fail the publication policy, or
     /// declares a policy for a path it does not contain. One violation lists
     /// every failing path: an image with four stale binaries should not need
@@ -92,60 +82,12 @@ impl PolicyViolation {
     pub fn breached(&self) -> Vec<&'static str> {
         let mut out = Vec::new();
         match self {
-            PolicyViolation::Headroom {
-                free_bytes,
-                required_bytes,
-                free_inodes,
-                required_inodes,
-            } => {
-                if free_bytes < required_bytes {
-                    out.push("free bytes");
-                }
-                if free_inodes < required_inodes {
-                    out.push("free inodes");
-                }
-            }
             PolicyViolation::Capacity { .. } => out.push("growth ceiling"),
             PolicyViolation::StaleWasmArtifacts { .. } => out.push("wasm artifacts"),
             PolicyViolation::DeclaredAbi { .. } => out.push("declared kernel ABI"),
         }
         out
     }
-}
-
-/// Require a mounted image to still carry its declared runtime headroom.
-///
-/// Both limits are evaluated before returning, and both numbers ride in the
-/// violation. The TypeScript original collects both failures and joins them,
-/// and it is right to: telling a build "you are short on bytes", waiting for a
-/// rebuild, then telling it "you are also short on inodes" wastes the slowest
-/// loop in the project.
-pub fn check_headroom<S: BlockSource>(
-    fs: &KandeloImageFs<S>,
-    headroom: &Headroom,
-) -> Result<(), PolicyViolation> {
-    let st = fs.statfs().map_err(|_| PolicyViolation::Headroom {
-        // A statfs that cannot be read is not "zero free": it is an image whose
-        // own superblock is unreadable, and reporting it as a headroom breach
-        // is the truthful outcome for a publication gate. `KandeloImageFs::statfs`
-        // already refuses a superblock claiming more free than total, so this
-        // arm cannot be reached by a merely-full image.
-        free_bytes: 0,
-        required_bytes: headroom.minimum_free_bytes,
-        free_inodes: 0,
-        required_inodes: headroom.minimum_free_inodes,
-    })?;
-
-    let free_bytes = st.f_bfree.saturating_mul(st.f_frsize as u64);
-    if free_bytes < headroom.minimum_free_bytes || st.f_ffree < headroom.minimum_free_inodes {
-        return Err(PolicyViolation::Headroom {
-            free_bytes,
-            required_bytes: headroom.minimum_free_bytes,
-            free_inodes: st.f_ffree,
-            required_inodes: headroom.minimum_free_inodes,
-        });
-    }
-    Ok(())
 }
 
 /// Require an image's encoded growth ceiling to be exactly the one its product
@@ -310,8 +252,7 @@ pub fn check_wasm_artifacts<S: BlockSource>(
 ///
 /// # Why this scans instead of parsing
 ///
-/// `kandelo_image_fs::metadata_span` hands back the metadata section as opaque
-/// bytes, and says why: the section is JSON with a deliberately OPEN shape, so
+/// An image's metadata is opaque bytes: it is JSON with a deliberately OPEN shape, so
 /// a reader that parsed it into a struct and re-serialized would silently drop
 /// every field it did not know about. That argument is about a PARSER. It is
 /// not an argument against reading one number.
@@ -675,96 +616,17 @@ fn static_tree(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kandelo_image_fs::unwrap_vfsi;
+    use crate::test_fixtures::ImageBuilder;
 
-    /// A small `/` image built at test time by the Rust image writer; see
-    /// `crate::test_fixtures::tiny_vfs` for its tree.
-    fn tiny_vfs() -> &'static [u8] {
-        crate::test_fixtures::tiny_vfs()
-    }
-
-    /// A finished image around a filesystem body.
-    fn open_body(body: &[u8]) -> ImageReader<'static, &'static [u8]> {
-        let sections = crate::vfsi_container::ContainerSections {
-            lazy_json: b"",
-            archive_json: None,
-            metadata_json: None,
-            kernel_lazy: None,
-        };
-        let image: &'static [u8] =
-            crate::vfsi_container::wrap(body, &sections).expect("wrap").leak();
+    /// Open a finished image.
+    fn open(image: Vec<u8>) -> ImageReader<'static, &'static [u8]> {
+        let image: &'static [u8] = image.leak();
         ImageReader::open(alloc::boxed::Box::leak(alloc::boxed::Box::new(image))).expect("open")
-    }
-
-    fn mount() -> KandeloImageFs<Vec<u8>> {
-        KandeloImageFs::mount(unwrap_vfsi(tiny_vfs()).expect("unwrap").to_vec()).expect("mount")
-    }
-
-    #[test]
-    fn a_zero_requirement_always_passes() {
-        let fs = mount();
-        assert_eq!(
-            check_headroom(
-                &fs,
-                &Headroom { minimum_free_bytes: 0, minimum_free_inodes: 0 }
-            ),
-            Ok(())
-        );
-    }
-
-    #[test]
-    fn the_fixtures_real_headroom_is_accepted() {
-        let fs = mount();
-        let st = fs.statfs().expect("statfs");
-        let free_bytes = st.f_bfree * st.f_frsize as u64;
-        // Ask for exactly what it has: the boundary must pass, not fail.
-        assert_eq!(
-            check_headroom(
-                &fs,
-                &Headroom {
-                    minimum_free_bytes: free_bytes,
-                    minimum_free_inodes: st.f_ffree,
-                }
-            ),
-            Ok(()),
-            "requiring exactly the free space present must pass",
-        );
-    }
-
-    #[test]
-    fn one_byte_beyond_the_free_space_is_refused() {
-        let fs = mount();
-        let st = fs.statfs().expect("statfs");
-        let free_bytes = st.f_bfree * st.f_frsize as u64;
-        let err = check_headroom(
-            &fs,
-            &Headroom { minimum_free_bytes: free_bytes + 1, minimum_free_inodes: 0 },
-        )
-        .expect_err("one byte too many must fail");
-        assert_eq!(err.breached(), alloc::vec!["free bytes"]);
-    }
-
-    /// Both limits are reported together. A gate that surfaces one breach per
-    /// rebuild costs a full image build to learn the second.
-    #[test]
-    fn both_breaches_are_reported_from_one_run() {
-        let fs = mount();
-        let st = fs.statfs().expect("statfs");
-        let free_bytes = st.f_bfree * st.f_frsize as u64;
-        let err = check_headroom(
-            &fs,
-            &Headroom {
-                minimum_free_bytes: free_bytes + 1,
-                minimum_free_inodes: st.f_ffree + 1,
-            },
-        )
-        .expect_err("both limits breached");
-        assert_eq!(err.breached(), alloc::vec!["free bytes", "free inodes"]);
     }
 
     #[test]
     fn the_encoded_growth_ceiling_is_accepted_when_it_matches() {
-        let fs = open_body(unwrap_vfsi(tiny_vfs()).expect("unwrap"));
+        let fs = open(crate::test_fixtures::tiny_image().to_vec());
         let ceiling = fs.capacity_bytes().expect("ceiling");
         assert_eq!(check_capacity(&fs, ceiling), Ok(()));
     }
@@ -773,7 +635,7 @@ mod tests {
     /// pass the roomier image silently.
     #[test]
     fn a_ceiling_that_differs_either_way_is_refused() {
-        let fs = open_body(unwrap_vfsi(tiny_vfs()).expect("unwrap"));
+        let fs = open(crate::test_fixtures::tiny_image().to_vec());
         let ceiling = fs.capacity_bytes().expect("ceiling");
         for wrong in [ceiling - 1, ceiling + 1] {
             let err = check_capacity(&fs, wrong).expect_err("mismatch must fail");
@@ -786,28 +648,13 @@ mod tests {
         }
     }
 
-    // The ceiling's own VALUE is pinned in `image.rs` against literals, not
-    // here: a test in this module that derives its expectation from
-    // `capacity_bytes` can only show the function equals itself, which
-    // is exactly how two mutants of it survived the first time round.
-
     /// Build a small image containing the given (path, bytes) regular files.
     fn image_with(files: &[(&[u8], &[u8])]) -> ImageReader<'static, &'static [u8]> {
-        use crate::kandelo_image_write::{Content, NoContent, KandeloImageConfig, KandeloImageWriter};
-        let mut w = KandeloImageWriter::mkfs(KandeloImageConfig {
-            size_bytes: 256 * 1024,
-            max_size_bytes: None,
-            growable_to_bytes: 256 * 1024,
-            now_ms: 0,
-        })
-        .expect("mkfs");
-        let root = w.root();
+        let mut image = ImageBuilder::new();
         for (name, bytes) in files {
-            let leaf = &name[1..]; // these fixtures are all top-level
-            w.create_file(root, leaf, 0o644, Content::Bytes(bytes)).expect("create");
+            image.file(ImageBuilder::ROOT, &name[1..], 0o644, bytes); // these are all top-level
         }
-        let body = w.finish().expect("finish").to_vec(&NoContent).expect("to_vec");
-        open_body(&body)
+        open(image.finish())
     }
 
     fn failures_of(err: &PolicyViolation) -> &[String] {
@@ -881,21 +728,11 @@ mod tests {
     /// is on its full path.
     #[test]
     fn a_stale_artifact_in_a_subdirectory_is_found() {
-        use crate::kandelo_image_write::{Content, NoContent, KandeloImageConfig, KandeloImageWriter};
-        let mut w = KandeloImageWriter::mkfs(KandeloImageConfig {
-            size_bytes: 256 * 1024,
-            max_size_bytes: None,
-            growable_to_bytes: 256 * 1024,
-            now_ms: 0,
-        })
-        .expect("mkfs");
-        let root = w.root();
-        let usr = w.mkdir(root, b"usr", 0o755).expect("mkdir /usr");
-        let bin = w.mkdir(usr, b"bin", 0o755).expect("mkdir /usr/bin");
-        w.create_file(bin, b"prog.wasm", 0o755, Content::Bytes(b"\0asm\x01\x00\x00\x00garbage"))
-            .expect("create");
-        let body = w.finish().expect("finish").to_vec(&NoContent).expect("to_vec");
-        let fs = open_body(&body);
+        let mut image = ImageBuilder::new();
+        let usr = image.mkdir(ImageBuilder::ROOT, b"usr", 0o755);
+        let bin = image.mkdir(usr, b"bin", 0o755);
+        image.file(bin, b"prog.wasm", 0o755, b"\0asm\x01\x00\x00\x00garbage");
+        let fs = open(image.finish());
 
         let err = check_wasm_artifacts(&fs, 44, &[]).expect_err("a stale nested artifact must fail");
         assert!(
@@ -926,17 +763,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn an_inode_breach_alone_is_refused() {
-        let fs = mount();
-        let st = fs.statfs().expect("statfs");
-        let err = check_headroom(
-            &fs,
-            &Headroom { minimum_free_bytes: 0, minimum_free_inodes: st.f_ffree + 1 },
-        )
-        .expect_err("inode shortfall must fail");
-        assert_eq!(err.breached(), alloc::vec!["free inodes"]);
-    }
     #[test]
     fn reads_the_abi_an_image_declares() {
         assert_eq!(
@@ -1042,35 +868,26 @@ mod tests {
 
     /// Build an image from directories (mode given) and regular files.
     fn layout_image(dirs: &[(&str, u32)], files: &[&str], links: &[(&str, &str)]) -> ImageReader<'static, &'static [u8]> {
-        use crate::kandelo_image_write::{Content, NoContent, KandeloImageConfig, KandeloImageWriter};
-        let mut w = KandeloImageWriter::mkfs(KandeloImageConfig {
-            size_bytes: 512 * 1024,
-            max_size_bytes: None,
-            growable_to_bytes: 512 * 1024,
-            now_ms: 0,
-        })
-        .expect("mkfs");
-        let mut inos: alloc::collections::BTreeMap<String, u32> = alloc::collections::BTreeMap::new();
-        inos.insert(String::new(), w.root());
+        let mut image = ImageBuilder::new();
+        let mut inos = alloc::collections::BTreeMap::from([(String::new(), ImageBuilder::ROOT)]);
         let split = |path: &str| {
             let (parent, leaf) = path.rsplit_once('/').unwrap();
             (String::from(parent), String::from(leaf))
         };
         for (path, mode) in dirs {
             let (parent, leaf) = split(path);
-            let ino = w.mkdir(inos[&parent], leaf.as_bytes(), *mode).expect("mkdir");
+            let ino = image.mkdir(inos[&parent], leaf.as_bytes(), *mode);
             inos.insert(String::from(*path), ino);
         }
         for path in files {
             let (parent, leaf) = split(path);
-            w.create_file(inos[&parent], leaf.as_bytes(), 0o755, Content::Bytes(b"x")).expect("create");
+            image.file(inos[&parent], leaf.as_bytes(), 0o755, b"x");
         }
         for (path, target) in links {
             let (parent, leaf) = split(path);
-            w.symlink(inos[&parent], leaf.as_bytes(), target.as_bytes()).expect("symlink");
+            image.symlink(inos[&parent], leaf.as_bytes(), target.as_bytes());
         }
-        let body = w.finish().expect("finish").to_vec(&NoContent).expect("to_vec");
-        open_body(&body)
+        open(image.finish())
     }
 
     const STANDARD_DIRS: &[(&str, u32)] = &[

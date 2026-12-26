@@ -877,7 +877,7 @@ export const SPAWN_MAX_ENVP_COUNT = 4096 as const;
 export const SPAWN_MAX_ACTION_COUNT = 1024 as const;
 export const SPAWN_WIRE_MAX_BYTES = 8417320 as const;
 
-export const HOST_ADAPTER_VERSION = 111 as const;
+export const HOST_ADAPTER_VERSION = 112 as const;
 export const WASM_INDIRECT_CALL_TRAPS = {"nullOrSignatureMismatch":2,"signatureMismatch":1} as const;
 /** Host-observed process failures: the cause the host reports to
  * kernel_mark_process_failed, and the signal the kernel decides it
@@ -1462,15 +1462,10 @@ export const THREAD_SLOT_LAUNCH_RECORD_BYTES = 96 as const;
 export const DISK_OPEN_INSTALL = 1 as const;
 export const DISK_OPEN_WITHOUT_IMAGE = 2 as const;
 export const DISK_OPEN_REQUIRE_EXISTING = 4 as const;
-export const DISK_OPEN_CONVERT_IMAGE = 8 as const;
-export const DISK_OPEN_HAS_BASE = 16 as const;
-export const DISK_OPEN_NOSUID = 32 as const;
-export const DISK_OPEN_FIXED = 64 as const;
-export const DISK_OPEN_UPGRADE = 128 as const;
-export const DISK_OPEN_UPGRADE_DEVELOPMENT = 256 as const;
-export const DISK_OPEN_UPGRADE_JOURNALED = 512 as const;
+export const DISK_OPEN_HAS_BASE = 8 as const;
+export const DISK_OPEN_NOSUID = 16 as const;
 export const DISK_DONE_MOUNTED = 0 as const;
-export const DISK_DONE_JOURNAL = 1 as const;
+export const DISK_DONE_OLDER_FORMAT = 1 as const;
 export const DISK_DONE_NO_GENERATION = 2 as const;
 export const DISK_DONE_UNFINISHED = 3 as const;
 export const DISK_DONE_UNCONFIRMED = 4 as const;

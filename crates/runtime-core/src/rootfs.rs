@@ -29,21 +29,17 @@
 //! files), so rootfs is not a shared-cursor backing.
 
 use alloc::boxed::Box;
-use alloc::collections::{BTreeMap, BTreeSet};
+use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
-use alloc::vec;
 use alloc::vec::Vec;
 use sha2::{Digest, Sha256};
 use core::cell::UnsafeCell;
 use core::hint::spin_loop;
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 
-use crate::kandelo_image_fs::BlockSource;
-use crate::persistent_overlay::{Mutation, OverlayJournal, OverlayKey, OverlayStorage};
+use crate::block_source::BlockSource;
 use crate::directory_entries::{DirectoryEntries, PreparedDirectoryName};
 use crate::metadata_budget::{MetadataReservation, ROOTFS_METADATA};
-use spin::Mutex;
-pub use crate::rootfs_image::PhysicalImageRead;
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::WasmStat;
 use wasm_posix_shared::WasmStatfs;
@@ -53,11 +49,9 @@ mod kifs_image;
 mod kifs_install;
 mod kifs_import;
 mod kifs_mount;
-mod legacy_mount;
 mod metadata_export;
 mod mounted;
-mod namespace_activation;
-mod recovery_slots;
+mod ram_mount;
 
 // Open-file creation flags we honor here (mirrors syscalls.rs / tmpfs.rs).
 const O_ACCMODE: u32 = 0o3;
@@ -67,8 +61,6 @@ const O_CREAT: u32 = 0o100;
 const O_EXCL: u32 = 0o200;
 const O_TRUNC: u32 = 0o1000;
 const O_DIRECTORY: u32 = 0o200000;
-const MAX_DIRTY_PERSISTENT_TIMESTAMPS: usize = 64;
-const RESERVED_IMAGE_INODES: u64 = 2;
 // These slots live inline in two contiguous vectors. Charge their actual
 // target layout; directory entries and other separately owned metadata carry
 // their own reservations.
@@ -94,7 +86,7 @@ fn dirent_type(inode: &Inode) -> u8 {
         InodeKind::Symlink(_) => DT_LNK as u8,
         InodeKind::BaseRegular { .. }
         | InodeKind::Regular(_)
-        | InodeKind::PersistentRegular
+        | InodeKind::VolumeRegular
         | InodeKind::LazyMember { .. } => {
             DT_REG as u8
         }
@@ -137,7 +129,7 @@ enum InodeKind {
     /// A Rust-owned mutable regular file: either created under `/` at runtime or
     /// a base file copied-on-write on first write. Bytes live in kernel memory.
     Regular(Vec<u8>),
-    PersistentRegular,
+    VolumeRegular,
     /// Symbolic link holding its target path bytes.
     Symlink(OwnedMetadata),
     /// A metadata-only special file (AF_UNIX socket or FIFO). The `S_IF*` type
@@ -213,20 +205,16 @@ struct Inode {
     /// is not kept beside the file, an exported image loses the only thing that
     /// says where its bytes are.
     ///
-    /// Empty / [`crate::sdef::DIGEST_NONE`] when the image declared
-    /// none, which every `KLZY`-described image does — it has no field for
-    /// either.
+    /// Empty / [`crate::sdef::DIGEST_NONE`] when the image declared none.
     deferred_uri: OwnedMetadata,
     deferred_digest: [u8; crate::sdef::DIGEST_LEN],
     /// This file's bytes are NOT in the image, whether or not the image said
     /// where they come from.
     ///
-    /// `deferred_payload` cannot answer this. A `KLZY`-described image records
-    /// that a file is deferred and how big it really is, and carries NO fetch
-    /// description at all -- the URL lives in host-side JSON the kernel does
-    /// not read. So a deferred file loaded from one arrives with an empty
-    /// payload, which is indistinguishable from a base file the host WALKED,
-    /// whose bytes are an ordinary host file and which was never deferred.
+    /// `deferred_payload` cannot answer this. A deferred file may have no fetch
+    /// description, and its empty payload then looks like that of a base file
+    /// the host WALKED, whose bytes are an ordinary host file and which was
+    /// never deferred.
     ///
     /// Those two must not be confused, because the export treats them
     /// oppositely: a walked base file is a stub with nothing to re-emit, and a
@@ -250,9 +238,7 @@ struct Inode {
     /// Bumped by every content mutation (see [`content_generation`]).
     content_gen: u64,
     exec_content_id: Option<core::num::NonZeroU64>,
-    synced_content_gen: u64,
     ino: u64,
-    persistent_size: Option<u64>,
     atime_sec: i64,
     atime_nsec: u32,
     mtime_sec: i64,
@@ -287,9 +273,7 @@ impl Inode {
             group_read_leases: 0,
             content_gen: 0,
             exec_content_id: None,
-            synced_content_gen: 0,
             ino,
-            persistent_size: None,
             atime_sec: sec,
             atime_nsec: nsec,
             mtime_sec: sec,
@@ -303,9 +287,9 @@ impl Inode {
     fn apparent_size(&self) -> u64 {
         match &self.kind {
             InodeKind::Dir(entries) => entries.len() as u64,
-            InodeKind::BaseRegular { size, .. } => self.persistent_size.unwrap_or(*size),
+            InodeKind::BaseRegular { size, .. } => *size,
             InodeKind::Regular(data) => data.len() as u64,
-            InodeKind::PersistentRegular => self.persistent_size.unwrap_or(0),
+            InodeKind::VolumeRegular => 0,
             InodeKind::Symlink(target) => target.len() as u64,
             InodeKind::Special(_) => 0,
             InodeKind::LazyMember { size, .. } => *size,
@@ -317,7 +301,7 @@ impl Inode {
             InodeKind::Dir(_) => S_IFDIR,
             InodeKind::BaseRegular { .. }
             | InodeKind::Regular(_)
-            | InodeKind::PersistentRegular
+            | InodeKind::VolumeRegular
             | InodeKind::LazyMember { .. } => {
                 S_IFREG
             }
@@ -329,9 +313,9 @@ impl Inode {
         let blocks = match &self.kind {
             InodeKind::Regular(data) => memory_blocks(data.len() as u64),
             InodeKind::BaseRegular { source: BaseSource::Image, .. }
-            | InodeKind::PersistentRegular => filesystem_blocks(
+            | InodeKind::VolumeRegular => filesystem_blocks(
                 self.allocated_blocks,
-                crate::kandelo_image_fs::BLOCK_SIZE as u64,
+                crate::kifs_v3::BLOCK_BYTES as u64,
             ),
             InodeKind::BaseRegular { source: BaseSource::Host, .. }
             | InodeKind::LazyMember { .. } => wasm_posix_shared::STAT_BLOCKS_UNKNOWN,
@@ -373,13 +357,6 @@ impl Inode {
         let (sec, nsec) = now();
         self.mtime_sec = sec;
         self.mtime_nsec = nsec;
-        self.ctime_sec = sec;
-        self.ctime_nsec = nsec;
-    }
-
-    /// Stamp ctime only (a metadata mutation: chmod, chown, link).
-    fn touch_changed(&mut self) {
-        let (sec, nsec) = now();
         self.ctime_sec = sec;
         self.ctime_nsec = nsec;
     }
@@ -449,7 +426,6 @@ struct RootfsState {
     /// writes did any cap work at all.
     #[cfg(test)]
     var_log_sizings: core::cell::Cell<u32>,
-    dirty_persistent_timestamps: BTreeSet<u32>,
     /// Root ("/") inode index, created on first use.
     root: Option<u32>,
     dir_iters: Vec<Option<DirIter>>,
@@ -471,7 +447,6 @@ struct RootfsState {
     /// own tree, so the image has no runtime growth room and meets no declared
     /// capacity.
     image_capacity_bytes: Option<u64>,
-    export_inode_capacity: Option<u32>,
     /// Image metadata for the next export, as opaque bytes. The kernel neither
     /// writes nor reads what is in here — `version`, `kernelAbi`, `createdBy`
     /// are the builder's statements about its own artifact — but the section
@@ -486,7 +461,6 @@ struct RootfsState {
     /// Held because the image is the byte store for every `BaseSource::Image`
     /// file, for the life of the session — not just for the boot walk.
     image: Option<ImageGeometry>,
-    persistent_allocated_blocks: Option<u64>,
     verified_reads: crate::verified_read_cache::VerifiedReadCache,
     archive_verified_reads: crate::verified_read_cache::VerifiedReadCache,
     archive_readers: Vec<(u32, crate::zip_stream::MemberReader)>,
@@ -504,44 +478,9 @@ struct RootfsState {
 struct ImageGeometry {
     /// Length of the whole image, as the host declared it at load.
     image_len: u64,
-    capacity_bytes: u64,
     /// This load of the image, in the page cache.
     pages: crate::page_cache::Source,
-    body: ImageBody,
-}
-
-#[derive(Debug, Clone, Copy)]
-enum ImageBody {
-    /// KIFS v1 or v2 inside a VFSI container.
-    Container {
-        /// Byte offset of the KIFS filesystem within the container.
-        fs_offset: u64,
-        /// Byte length of the KIFS filesystem. NOT `image_len` above, which is
-        /// the whole container: the two differ by the header and every other
-        /// section.
-        fs_len: u64,
-        geometry: crate::kandelo_image_fs::KandeloImageGeometry,
-    },
-    /// The image is a KIFS v3 volume.
-    Volume(crate::kifs_v3::KifsVolumeRoot),
-}
-
-impl ImageGeometry {
-    fn format_version(&self) -> u32 {
-        match self.body {
-            ImageBody::Container { geometry, .. } => geometry.version,
-            ImageBody::Volume(_) => crate::kifs_v3::VERSION,
-        }
-    }
-
-    /// The fixed number of inodes the format reserved. A v3 volume has no
-    /// such limit.
-    fn inode_capacity(&self) -> Option<u32> {
-        match self.body {
-            ImageBody::Container { geometry, .. } => Some(geometry.total_inodes),
-            ImageBody::Volume(_) => None,
-        }
-    }
+    root: crate::kifs_v3::KifsVolumeRoot,
 }
 
 /// Registry entry for one lazy archive: manifest-authoritative `size`, plus
@@ -555,8 +494,7 @@ impl ImageGeometry {
 struct ArchiveEntry {
     /// The archive's own fetch description, retained from the image that
     /// declared it so an export can re-emit it. Empty when the image carried
-    /// none — `KLZY` has no field for one, so an image described that way
-    /// always yields empty here.
+    /// none.
     payload: OwnedMetadata,
     /// Where the archive is, and what its `size` fetched bytes must hash to.
     /// Retained for the same reason the payload is, and read — not merely
@@ -637,7 +575,6 @@ impl RootfsState {
             var_log_walks: core::cell::Cell::new(0),
             #[cfg(test)]
             var_log_sizings: core::cell::Cell::new(0),
-            dirty_persistent_timestamps: BTreeSet::new(),
             root: None,
             dir_iters: Vec::new(),
             free_dir_iters: Vec::new(),
@@ -646,9 +583,7 @@ impl RootfsState {
             export_timestamp_ms: None,
             image: None,
             image_capacity_bytes: None,
-            export_inode_capacity: None,
             image_metadata: None,
-            persistent_allocated_blocks: None,
             verified_reads: crate::verified_read_cache::VerifiedReadCache::new(),
             archive_verified_reads: crate::verified_read_cache::VerifiedReadCache::new(),
             archive_readers: Vec::new(),
@@ -794,7 +729,6 @@ impl RootfsState {
         } else {
             self.inodes[child as usize] = None;
             self.free_inodes.push(child);
-            self.persistent_allocated_blocks = None;
         }
         result
     }
@@ -806,7 +740,6 @@ impl RootfsState {
 
     fn insert_prepared_inode(&mut self, inode: Inode) -> u32 {
         assert!(self.free_inodes.capacity() >= self.inodes.len());
-        self.persistent_allocated_blocks = None;
         if let Some(idx) = self.free_inodes.pop() {
             self.inodes[idx as usize] = Some(inode);
             idx
@@ -825,31 +758,15 @@ impl RootfsState {
 
     fn invalidate_verified_uri(&mut self, uri: &[u8]) {
         // The bytes are refused (`ByteReq::DiscardDeferred` follows, and the
-        // resolver forgets them). Rejection is rare, so every cached chunk
-        // goes: a mount's archives need not be in `self.archives` to be cached.
+        // resolver forgets them). Rejection is rare, so everything cached of any
+        // file goes: the archives of a mounted disk are not in `self.archives`.
         self.verified_reads.clear();
         self.archive_verified_reads.clear();
-        for (archive_id, archive) in self.archives.iter_mut().filter(|(_, archive)| archive.uri == uri) {
-            self.archive_readers.retain(|(cached_id, _)| cached_id != archive_id);
-            self.archive_directories.retain(|(cached_id, _)| cached_id != archive_id);
+        self.archive_readers.clear();
+        self.archive_directories.clear();
+        for archive in self.archives.values_mut().filter(|archive| archive.uri == uri) {
             archive.members.clear();
         }
-    }
-
-    fn image_inode_counts(&self) -> Option<(u64, u64)> {
-        self.image.and_then(|image| image.inode_capacity()).map(|capacity| {
-            let capacity = u64::from(capacity);
-            let allocated = (self.inodes.len() - self.free_inodes.len()) as u64
-                + RESERVED_IMAGE_INODES;
-            (capacity, capacity.saturating_sub(allocated))
-        })
-    }
-
-    fn require_image_inode_slot(&mut self) -> Result<(), Errno> {
-        if self.image_inode_counts().is_some_and(|(_, free)| free == 0) {
-            return Err(Errno::ENOSPC);
-        }
-        self.reserve_inode_slots(1)
     }
 
     fn get(&self, idx: u32) -> Option<&Inode> {
@@ -912,8 +829,6 @@ impl RootfsState {
                 self.verified_reads.invalidate(key);
                 crate::psync::retire_file(ROOTFS_DEV, key, 0);
             }
-            self.persistent_allocated_blocks = None;
-            self.dirty_persistent_timestamps.remove(&idx);
             self.inodes[idx as usize] = None;
             self.free_inodes.push(idx);
         }
@@ -994,11 +909,8 @@ unsafe impl Sync for RootfsGlobal {}
 static ROOTFS: RootfsGlobal = RootfsGlobal::new();
 static KIFS_JOURNAL_COMPACTION_REQUEST: AtomicBool = AtomicBool::new(false);
 
-type PersistentJournal = OverlayJournal<Box<dyn OverlayStorage + Send>>;
-const PERSISTENT_REGULAR_RECORD_BYTES: usize = 52;
-
 #[derive(Clone, Copy)]
-struct PersistentInodeMetadata {
+struct InodeMetadata {
     mode: u32,
     uid: u32,
     gid: u32,
@@ -1010,7 +922,7 @@ struct PersistentInodeMetadata {
     ctime_nsec: u32,
 }
 
-impl PersistentInodeMetadata {
+impl InodeMetadata {
     fn from_inode(inode: &Inode) -> Self {
         Self {
             mode: inode.mode,
@@ -1050,1026 +962,9 @@ enum NamespaceTimestamp {
     Changed,
 }
 
-struct PreparedPersistentMetadataChange {
-    index: u32,
-    ino: u64,
-    kind: u8,
-    target: Vec<u8>,
-    metadata: PersistentInodeMetadata,
-}
-
-impl PreparedPersistentMetadataChange {
-    fn from_inode(index: u32, inode: &Inode) -> Result<Self, Errno> {
-        let kind = match &inode.kind {
-            InodeKind::PersistentRegular => 1,
-            InodeKind::Dir(_) => 2,
-            InodeKind::Symlink(_) => 3,
-            InodeKind::BaseRegular { .. } | InodeKind::LazyMember { .. } => 4,
-            InodeKind::Special(S_IFIFO) => 5,
-            InodeKind::Special(S_IFSOCK) => 6,
-            InodeKind::Special(_) => return Err(Errno::EINVAL),
-            InodeKind::Regular(_) => return Err(Errno::EROFS),
-        };
-        let target = match &inode.kind {
-            InodeKind::Symlink(target) => {
-                let mut owned = Vec::new();
-                owned.try_reserve_exact(target.len()).map_err(|_| Errno::ENOMEM)?;
-                owned.extend_from_slice(target);
-                owned
-            }
-            _ => Vec::new(),
-        };
-        Ok(Self {
-            index,
-            ino: inode.ino,
-            kind,
-            target,
-            metadata: PersistentInodeMetadata::from_inode(inode),
-        })
-    }
-
-    fn mutation(&self, journal: &mut PersistentJournal) -> Result<Mutation, Errno> {
-        let stored_kind = match journal.metadata_value(&OverlayKey::Inode(self.ino))? {
-            Some(Some(bytes)) if bytes.len() >= 2 => bytes[1],
-            Some(_) => return Err(Errno::EIO),
-            None => 4,
-        };
-        if (stored_kind != 4 && stored_kind != self.kind)
-            || (stored_kind == 4 && self.kind == 1)
-        {
-            return Err(Errno::EIO);
-        }
-        let record_kind = if stored_kind == 4 { 4 } else { self.kind };
-        let mode_kind = if record_kind == 4 && matches!(self.kind, 1 | 4) { 1 } else { record_kind };
-        if self.metadata.mode & !persistent_inode_mode_mask(mode_kind) != 0 {
-            return Err(Errno::EPERM);
-        }
-        let value = encode_inode_record(
-            record_kind,
-            if record_kind == 3 { &self.target } else { &[] },
-            self.metadata,
-        )?;
-        Ok(Mutation::Put { key: OverlayKey::Inode(self.ino), value })
-    }
-
-    fn apply(self, state: &mut RootfsState) -> Result<(), Errno> {
-        let inode = state.get_mut(self.index).ok_or(Errno::EIO)?;
-        self.metadata.apply(inode);
-        inode.synced_content_gen = inode.content_gen;
-        state.dirty_persistent_timestamps.remove(&self.index);
-        Ok(())
-    }
-}
-
-struct CommittedNamespace {
-    allocated: u64,
-    names: Vec<(u32, PreparedDirectoryName<'static>)>,
-    removed_names: Vec<RemovedNamespaceName>,
-    _reservation: MetadataReservation<'static>,
-}
-
-struct RemovedNamespaceName {
-    parent: u32,
-    name: Vec<u8>,
-    credit: Option<MetadataReservation<'static>>,
-}
-
-impl Drop for CommittedNamespace {
-    fn drop(&mut self) {
-        assert!(self.removed_names.is_empty(), "committed namespace removal not published");
-    }
-}
-
-impl CommittedNamespace {
-    fn remove_from(&mut self, state: &mut RootfsState, parent: u32, name: &[u8]) -> Result<(), Errno> {
-        let position = self.removed_names.iter().position(|removed| removed.parent == parent && removed.name == name)
-            .ok_or(Errno::EIO)?;
-        let mut removed = self.removed_names.swap_remove(position);
-        let Some(InodeKind::Dir(entries)) = state.get_mut(parent).map(|inode| &mut inode.kind) else {
-            return Err(Errno::EIO);
-        };
-        entries.remove_prepared(name, removed.credit.take().ok_or(Errno::EIO)?);
-        Ok(())
-    }
-
-    fn take_name(&mut self, parent: u32, name: &[u8]) -> Result<PreparedDirectoryName<'static>, Errno> {
-        let position = self.names.iter().position(|(directory, prepared)| *directory == parent && prepared.name() == name)
-            .ok_or(Errno::EIO)?;
-        let (_, prepared) = self.names.swap_remove(position);
-        Ok(prepared)
-    }
-
-    fn insert_into(&mut self, state: &mut RootfsState, parent: u32, name: &[u8], inode: u32) -> Result<(), Errno> {
-        let prepared = self.take_name(parent, name)?;
-        let Some(InodeKind::Dir(entries)) = state.get_mut(parent).map(|inode| &mut inode.kind) else {
-            return Err(Errno::EIO);
-        };
-        entries.insert_prepared(prepared, inode);
-        Ok(())
-    }
-}
-
-struct PreparedReplayChange {
-    parent: u32,
-    name: Vec<u8>,
-    target: Option<u32>,
-    prepared: Option<PreparedDirectoryName<'static>>,
-    removed_credit: Option<MetadataReservation<'static>>,
-}
-
-struct PreparedNamespaceReplay {
-    changes: Vec<PreparedReplayChange>,
-    links: Vec<u32>,
-    scratch: MetadataReservation<'static>,
-}
-
-struct CanonicalDirentOrder {
-    parent: Option<u64>,
-    name: [u8; 255],
-    length: usize,
-}
-
-impl CanonicalDirentOrder {
-    fn new() -> Self { Self { parent: None, name: [0; 255], length: 0 } }
-
-    fn accept(&mut self, parent: u64, name: &[u8]) -> Result<(), Errno> {
-        crate::path::validate_dirent_name(parent, name).map_err(|_| Errno::EIO)?;
-        if self.parent.is_some_and(|previous| parent < previous
-                || (parent == previous && name <= &self.name[..self.length]))
-        {
-            return Err(Errno::EIO);
-        }
-        self.parent = Some(parent);
-        self.name[..name.len()].copy_from_slice(name);
-        self.length = name.len();
-        Ok(())
-    }
-}
-
-fn reserve_replay_vec<T>(count: usize, scratch: &mut MetadataReservation<'_>) -> Result<Vec<T>, Errno> {
-    let charge = |capacity: usize| capacity.checked_mul(core::mem::size_of::<T>())
-        .and_then(|bytes| bytes.checked_mul(2)).ok_or(Errno::ENOMEM);
-    let previous = scratch.bytes();
-    scratch.resize(previous.checked_add(charge(count)?).ok_or(Errno::ENOMEM)?)?;
-    let mut result = Vec::new();
-    result.try_reserve_exact(count).map_err(|_| Errno::ENOMEM)?;
-    scratch.resize(previous.checked_add(charge(result.capacity())?).ok_or(Errno::ENOMEM)?)?;
-    Ok(result)
-}
-
-impl PreparedNamespaceReplay {
-    fn load(state: &RootfsState, journal: &mut PersistentJournal, created: &[(u64, Inode)], unlinked_parent_floor: Option<u64>) -> Result<Self, Errno> {
-        Self::load_from_dirents(state, created, unlinked_parent_floor, |visit| {
-            journal.for_each_dirent(0, None, |key, value| {
-                let OverlayKey::Dirent { parent, name } = key else { return Err(Errno::EIO) };
-                visit(*parent, name, value)
-            })
-        })
-    }
-
-    fn load_from_dirents(
-        state: &RootfsState,
-        created: &[(u64, Inode)],
-        unlinked_parent_floor: Option<u64>,
-        mut for_each: impl FnMut(&mut dyn FnMut(u64, &[u8], Option<&[u8]>) -> Result<(), Errno>) -> Result<(), Errno>,
-    ) -> Result<Self, Errno> {
-        let mut scratch = ROOTFS_METADATA.reserve_temporary(0)?;
-        let count = state.inodes.iter().flatten().count().checked_add(created.len()).ok_or(Errno::ENOMEM)?;
-        let length = state.inodes.len().checked_add(created.len().saturating_sub(state.free_inodes.len()))
-            .ok_or(Errno::ENOMEM)?;
-        let mut indices = reserve_replay_vec(count, &mut scratch)?;
-        let mut directories = reserve_replay_vec(length, &mut scratch)?;
-        directories.resize(length, false);
-        for (index, inode) in state.inodes.iter().enumerate() {
-            if let Some(inode) = inode {
-                indices.push((inode.ino, u32::try_from(index).map_err(|_| Errno::EIO)?, inode.is_dir()));
-                directories[index] = inode.is_dir();
-            }
-        }
-        for (position, (ino, inode)) in created.iter().enumerate() {
-            if matches!(&inode.kind, InodeKind::Dir(entries) if !entries.is_empty()) { return Err(Errno::EIO); }
-            let index = if position < state.free_inodes.len() {
-                state.free_inodes[state.free_inodes.len() - 1 - position]
-            } else {
-                u32::try_from(state.inodes.len() + position - state.free_inodes.len()).map_err(|_| Errno::ENOMEM)?
-            };
-            if state.get(index).is_some() { return Err(Errno::EIO); }
-            indices.push((*ino, index, inode.is_dir()));
-            *directories.get_mut(index as usize).ok_or(Errno::EIO)? = inode.is_dir();
-        }
-        indices.sort_unstable_by_key(|entry| entry.0);
-        if indices.windows(2).any(|pair| pair[0].0 == pair[1].0) { return Err(Errno::EIO); }
-        let index_for = |ino| indices.binary_search_by_key(&ino, |entry| entry.0)
-            .map(|position| indices[position]).map_err(|_| Errno::EIO);
-        let resolve = |parent, name: &[u8], value: Option<&[u8]>| {
-            let (_, parent_index, directory) = match index_for(parent) {
-                Ok(entry) => entry,
-                Err(_) if value.is_none() && unlinked_parent_floor.is_some_and(|floor| parent >= floor) => return Ok(None),
-                Err(error) => return Err(error),
-            };
-            if !directory { return Err(Errno::EIO); }
-            let prior = match state.get(parent_index).map(|inode| &inode.kind) {
-                Some(InodeKind::Dir(entries)) => entries.get(name).copied(),
-                None => None,
-                _ => return Err(Errno::EIO),
-            };
-            let target = value.map(|bytes| {
-                let ino = u64::from_le_bytes(bytes.try_into().map_err(|_| Errno::EIO)?);
-                index_for(ino).map(|(_, index, _)| index)
-            }).transpose()?;
-            Ok::<_, Errno>(Some((parent_index, prior, target)))
-        };
-        let mut change_count = 0usize;
-        let mut order = CanonicalDirentOrder::new();
-        for_each(&mut |parent, name, value| {
-            order.accept(parent, name)?;
-            let Some((_, prior, target)) = resolve(parent, name, value)? else { return Ok(()) };
-            if prior != target { change_count = change_count.checked_add(1).ok_or(Errno::ENOMEM)?; }
-            Ok(())
-        })?;
-        let mut changes = reserve_replay_vec(change_count, &mut scratch)?;
-        let mut links = reserve_replay_vec(length, &mut scratch)?;
-        links.resize(length, 0u32);
-        let mut children = reserve_replay_vec(length, &mut scratch)?;
-        children.resize(length, 0u32);
-        for (parent, inode) in state.inodes.iter().enumerate() {
-            if let Some(InodeKind::Dir(entries)) = inode.as_ref().map(|inode| &inode.kind) {
-                for &index in entries.values() {
-                    state.get(index).ok_or(Errno::EIO)?;
-                    let count = links.get_mut(index as usize).ok_or(Errno::EIO)?;
-                    *count = count.checked_add(1).ok_or(Errno::EIO)?;
-                    if directories[index as usize] {
-                        children[parent] = children[parent].checked_add(1).ok_or(Errno::EIO)?;
-                    }
-                }
-            }
-        }
-        order = CanonicalDirentOrder::new();
-        for_each(&mut |parent, name, value| {
-            order.accept(parent, name)?;
-            let Some((parent, prior, target)) = resolve(parent, name, value)? else { return Ok(()) };
-            if prior == target { return Ok(()); }
-            if changes.len() == change_count { return Err(Errno::EIO); }
-            if let Some(index) = prior {
-                links[index as usize] = links[index as usize].checked_sub(1).ok_or(Errno::EIO)?;
-                if directories[index as usize] {
-                    children[parent as usize] = children[parent as usize].checked_sub(1).ok_or(Errno::EIO)?;
-                }
-            }
-            if let Some(index) = target {
-                links[index as usize] = links[index as usize].checked_add(1).ok_or(Errno::EIO)?;
-                if directories[index as usize] {
-                    children[parent as usize] = children[parent as usize].checked_add(1).ok_or(Errno::EIO)?;
-                }
-            }
-            let prepared = if prior.is_none() && target.is_some() {
-                Some(PreparedDirectoryName::new_temporary(&ROOTFS_METADATA, name)?)
-            } else { None };
-            let mut owned = reserve_replay_vec(name.len(), &mut scratch)?;
-            owned.extend_from_slice(name);
-            changes.push(PreparedReplayChange { parent, name: owned, target, prepared, removed_credit: None });
-            Ok(())
-        })?;
-        if changes.len() != change_count { return Err(Errno::EIO); }
-        changes.sort_unstable_by(|left, right| left.parent.cmp(&right.parent).then_with(|| left.name.cmp(&right.name)));
-        Self::validate_graph(state, &changes, &links, &directories, &mut scratch)?;
-        for (index, count) in links.iter_mut().enumerate() {
-            if directories[index] {
-                *count = if Some(index as u32) == state.root || *count != 0 {
-                    children[index].checked_add(2).ok_or(Errno::EIO)?
-                } else { 0 };
-            }
-        }
-        Ok(Self { changes, links, scratch })
-    }
-
-    fn validate_graph(
-        state: &RootfsState,
-        changes: &[PreparedReplayChange],
-        links: &[u32],
-        directories: &[bool],
-        scratch: &mut MetadataReservation<'_>,
-    ) -> Result<(), Errno> {
-        let root = state.root.ok_or(Errno::EIO)? as usize;
-        if !directories.get(root).copied().unwrap_or(false) { return Err(Errno::EIO); }
-        let lookup = |parent: u32, name: &[u8], prior| {
-            changes.binary_search_by(|change| change.parent.cmp(&parent).then_with(|| change.name.as_slice().cmp(name)))
-                .map_or(prior, |index| changes[index].target)
-        };
-        let mut parents = reserve_replay_vec(directories.len(), scratch)?;
-        parents.resize(directories.len(), None);
-        let mut flags = reserve_replay_vec(directories.len(), scratch)?;
-        flags.resize(directories.len(), 0u8);
-        let mut pending = reserve_replay_vec(directories.iter().filter(|&&directory| directory).count(), scratch)?;
-        for (parent, inode) in state.inodes.iter().enumerate() {
-            if let Some(InodeKind::Dir(entries)) = inode.as_ref().map(|inode| &inode.kind) {
-                for (name, &prior) in entries {
-                    if let Some(child) = lookup(parent as u32, name, Some(prior)) {
-                        if directories[child as usize] { parents[child as usize] = Some(parent as u32); }
-                    }
-                }
-            }
-        }
-        for change in changes {
-            if change.prepared.is_some() {
-                if let Some(child) = change.target {
-                    if directories[child as usize] { parents[child as usize] = Some(change.parent); }
-                }
-            }
-        }
-        for (index, &directory) in directories.iter().enumerate() {
-            if !directory { continue; }
-            if links[index] > 1 || (index == root && links[index] != 0) { return Err(Errno::EIO); }
-            if index != root && links[index] == 0 {
-                let start = changes.partition_point(|change| change.parent < index as u32);
-                let end = changes.partition_point(|change| change.parent <= index as u32);
-                if changes[start..end].iter().any(|change| change.target.is_some()) { return Err(Errno::EIO); }
-                if let Some(InodeKind::Dir(entries)) = state.get(index as u32).map(|inode| &inode.kind) {
-                    if entries.iter().any(|(name, &prior)| lookup(index as u32, name, Some(prior)).is_some()) {
-                        return Err(Errno::EIO);
-                    }
-                }
-            }
-            let mut current = Some(index as u32);
-            while let Some(directory) = current {
-                match flags[directory as usize] {
-                    2 => break,
-                    1 => return Err(Errno::EIO),
-                    _ => {}
-                }
-                flags[directory as usize] = 1;
-                pending.push(directory);
-                current = parents[directory as usize];
-            }
-            for directory in pending.drain(..) { flags[directory as usize] = 2; }
-        }
-        Ok(())
-    }
-
-    fn admit(self, state: &mut RootfsState) -> Result<Self, Errno> {
-        self.admit_with(state, &mut [], || Ok(()))
-    }
-
-    fn admit_with(
-        mut self,
-        state: &mut RootfsState,
-        additional: &mut [&mut MetadataReservation<'static>],
-        operation: impl FnOnce() -> Result<(), Errno>,
-    ) -> Result<Self, Errno> {
-        let promoted = self.changes.iter().filter(|change| change.prepared.is_some()).count()
-            .checked_add(additional.len()).ok_or(Errno::ENOMEM)?;
-        let demoted = self.changes.iter().filter(|change| change.target.is_none()).count();
-        let mut promote = reserve_replay_vec(promoted, &mut self.scratch)?;
-        let mut demote = reserve_replay_vec(demoted, &mut self.scratch)?;
-        for change in &mut self.changes {
-            if change.target.is_none() {
-                let InodeKind::Dir(entries) = &mut state.get_mut(change.parent).expect("replay parent missing").kind else {
-                    unreachable!("replay parent is not a directory");
-                };
-                change.removed_credit = Some(entries.extract_name_credit(&change.name));
-            }
-            if let Some(prepared) = &mut change.prepared { promote.push(prepared.reservation_mut()); }
-            if let Some(credit) = &mut change.removed_credit { demote.push(credit); }
-        }
-        for reservation in additional { promote.push(&mut **reservation); }
-        let result = ROOTFS_METADATA.exchange(&mut promote, &mut demote).and_then(|()| {
-            let result = operation();
-            if result.is_err() {
-                ROOTFS_METADATA.exchange(&mut demote, &mut promote)
-                    .expect("namespace replay admission rollback failed");
-            }
-            result
-        });
-        drop((promote, demote));
-        if let Err(error) = result {
-            for change in &mut self.changes {
-                if let Some(credit) = change.removed_credit.take() {
-                    let InodeKind::Dir(entries) = &mut state.get_mut(change.parent).expect("replay parent missing").kind else {
-                        unreachable!("replay parent is not a directory");
-                    };
-                    entries.restore_name_credit(credit);
-                }
-            }
-            return Err(error);
-        }
-        Ok(self)
-    }
-
-    fn remove_prepared_names(&mut self, state: &mut RootfsState) {
-        for change in &mut self.changes {
-            if let Some(credit) = change.removed_credit.take() {
-                let InodeKind::Dir(entries) = &mut state.get_mut(change.parent).expect("replay parent missing").kind else {
-                    unreachable!("replay parent is not a directory");
-                };
-                entries.remove_prepared(&change.name, credit);
-            }
-        }
-    }
-
-    fn publish(mut self, state: &mut RootfsState) {
-        self.remove_prepared_names(state);
-        for change in self.changes {
-            if let Some(target) = change.target {
-                let InodeKind::Dir(entries) = &mut state.get_mut(change.parent).expect("replay parent missing").kind else {
-                    unreachable!("replay parent is not a directory");
-                };
-                match change.prepared {
-                    Some(prepared) => { entries.insert_prepared(prepared, target); }
-                    None => entries.replace_existing(&change.name, target),
-                }
-            }
-        }
-        for (index, inode) in state.inodes.iter_mut().enumerate() {
-            if let Some(inode) = inode { inode.nlink = self.links[index]; }
-        }
-        for index in 0..state.inodes.len() { state.maybe_free(index as u32); }
-    }
-}
-
-fn commit_persistent_namespace(
-    mutations: &[Mutation],
-    timestamps: &[(u32, NamespaceTimestamp)],
-) -> Result<CommittedNamespace, Errno> {
-    persistent_statfs()?;
-    let name_count = mutations.iter().filter(|mutation| matches!(mutation,
-        Mutation::Put { key: OverlayKey::Dirent { .. }, .. })).count();
-    let mut reservation = ROOTFS_METADATA.reserve_temporary(name_count.checked_mul(
-        core::mem::size_of::<(u32, PreparedDirectoryName<'static>)>()).ok_or(Errno::ENOMEM)?)?;
-    let mut names = Vec::new();
-    names.try_reserve_exact(name_count).map_err(|_| Errno::ENOMEM)?;
-    let (sec, nsec) = now();
-    let mut retained_scratch = ROOTFS_METADATA.reserve_temporary(0)?;
-    let mut present_dirents = reserve_replay_vec(mutations.len(), &mut retained_scratch)?;
-    let mut removed_names = reserve_replay_vec(mutations.len(), &mut retained_scratch)?;
-    let (changes, present_dirents) = ROOTFS.with(|state| {
-        let mut changes: Vec<PreparedPersistentMetadataChange> = Vec::new();
-        for mutation in mutations {
-            let key = match mutation {
-                Mutation::Put { key, .. } | Mutation::Delete { key } => key,
-            };
-            if let OverlayKey::Dirent { parent, name } = key {
-                let parent_index = timestamps
-                    .iter()
-                    .find_map(|(index, _)| {
-                        state
-                            .get(*index)
-                            .is_some_and(|inode| inode.ino == *parent)
-                            .then_some(*index)
-                    })
-                    .ok_or(Errno::EIO)?;
-                if let Some(InodeKind::Dir(entries)) =
-                    state.get(parent_index).map(|inode| &inode.kind)
-                {
-                    if matches!(mutation, Mutation::Put { .. }) {
-                        names.push((parent_index, PreparedDirectoryName::new_temporary(&ROOTFS_METADATA, name)?));
-                    }
-                    if entries.contains_key(name) {
-                        present_dirents.push(key);
-                        let mut owned = reserve_replay_vec(name.len(), &mut retained_scratch)?;
-                        owned.extend_from_slice(name);
-                        removed_names.push(RemovedNamespaceName { parent: parent_index, name: owned, credit: None });
-                    }
-                } else {
-                    return Err(Errno::EIO);
-                }
-            }
-        }
-        for &(index, stamp) in timestamps {
-            if let Some(change) = changes.iter_mut().find(|change| change.index == index) {
-                if matches!(stamp, NamespaceTimestamp::Modified) {
-                    change.metadata.mtime_sec = sec;
-                    change.metadata.mtime_nsec = nsec;
-                }
-                continue;
-            }
-            let mut change = PreparedPersistentMetadataChange::from_inode(
-                index,
-                state.get(index).ok_or(Errno::EIO)?,
-            )?;
-            if matches!(stamp, NamespaceTimestamp::Modified) {
-                change.metadata.mtime_sec = sec;
-                change.metadata.mtime_nsec = nsec;
-            }
-            change.metadata.ctime_sec = sec;
-            change.metadata.ctime_nsec = nsec;
-            changes.push(change);
-        }
-        Ok::<_, Errno>((changes, present_dirents))
-    })?;
-    let mut active = PERSISTENT_ROOTFS.lock();
-    let mount = active.as_mut().ok_or(Errno::EIO)?;
-    let projected = ROOTFS.with(|state| {
-        let allocated = state.persistent_allocated_blocks.ok_or(Errno::EIO)?;
-        let projected = persistent_namespace_blocks(state, mutations, timestamps)?;
-        let capacity = state.image.ok_or(Errno::EIO)?.capacity_bytes.div_ceil(4096);
-        if projected > capacity && projected > allocated {
-            return Err(Errno::ENOSPC);
-        }
-        Ok::<_, Errno>(projected)
-    })?;
-    let mut base_dirents = reserve_replay_vec(present_dirents.len(), &mut retained_scratch)?;
-    for key in present_dirents {
-        if mount.journal.metadata_value(key)?.is_none() {
-            if let Some(prepared) = mount.base_dirents.prepare_temporary(key)? {
-                base_dirents.push(prepared);
-            }
-        }
-    }
-    let journal = &mut mount.journal;
-    let mut transaction = mutations.to_vec();
-    for change in &changes {
-        transaction.push(change.mutation(journal)?);
-    }
-    let mut promote = reserve_replay_vec(names.len().checked_add(base_dirents.len()).ok_or(Errno::ENOMEM)?, &mut retained_scratch)?;
-    let mut demote = reserve_replay_vec(removed_names.len(), &mut retained_scratch)?;
-    ROOTFS.with(|state| {
-        for removed in &mut removed_names {
-            let Some(InodeKind::Dir(entries)) = state.get_mut(removed.parent).map(|inode| &mut inode.kind) else {
-                unreachable!("prepared namespace parent missing");
-            };
-            removed.credit = Some(entries.extract_name_credit(&removed.name));
-        }
-    });
-    for (_, prepared) in &mut names { promote.push(prepared.reservation_mut()); }
-    for prepared in &mut base_dirents { promote.push(prepared.reservation_mut()); }
-    for removed in &mut removed_names { demote.push(removed.credit.as_mut().expect("prepared namespace credit missing")); }
-    let admitted = ROOTFS_METADATA.exchange(&mut promote, &mut demote);
-    let committed = admitted.and_then(|()| {
-        let committed = journal.commit(&transaction);
-        if committed.is_err() {
-            ROOTFS_METADATA.exchange(&mut demote, &mut promote).expect("namespace admission rollback failed");
-        }
-        committed
-    });
-    drop((promote, demote));
-    if let Err(error) = committed {
-        ROOTFS.with(|state| {
-            for removed in &mut removed_names {
-                let Some(InodeKind::Dir(entries)) = state.get_mut(removed.parent).map(|inode| &mut inode.kind) else {
-                    unreachable!("prepared namespace parent missing");
-                };
-                entries.restore_name_credit(removed.credit.take().expect("prepared namespace credit missing"));
-            }
-        });
-        return Err(error);
-    }
-    for prepared in base_dirents { mount.base_dirents.insert_prepared(prepared); }
-    ROOTFS.with(|state| {
-        state.persistent_allocated_blocks = None;
-        for change in changes {
-            change.apply(state)?;
-        }
-        Ok::<_, Errno>(())
-    })?;
-    reservation.merge(retained_scratch);
-    Ok(CommittedNamespace { allocated: projected, names, removed_names, _reservation: reservation })
-}
-
-fn encode_inode_record(kind: u8, target: &[u8], metadata: PersistentInodeMetadata) -> Result<Vec<u8>, Errno> {
-    let length = PERSISTENT_REGULAR_RECORD_BYTES.checked_add(target.len()).ok_or(Errno::ENOMEM)?;
-    let mut value = Vec::new();
-    value.try_reserve_exact(length).map_err(|_| Errno::ENOMEM)?;
-    value.extend_from_slice(&[1, kind, 0, 0]);
-    value.extend_from_slice(&metadata.mode.to_le_bytes());
-    value.extend_from_slice(&metadata.uid.to_le_bytes());
-    value.extend_from_slice(&metadata.gid.to_le_bytes());
-    value.extend_from_slice(&metadata.atime_sec.to_le_bytes());
-    value.extend_from_slice(&metadata.atime_nsec.to_le_bytes());
-    value.extend_from_slice(&metadata.mtime_sec.to_le_bytes());
-    value.extend_from_slice(&metadata.mtime_nsec.to_le_bytes());
-    value.extend_from_slice(&metadata.ctime_sec.to_le_bytes());
-    value.extend_from_slice(&metadata.ctime_nsec.to_le_bytes());
-    value.extend_from_slice(target);
-    Ok(value)
-}
-
-fn persistent_inode_mode_mask(kind: u8) -> u32 {
-    if matches!(kind, 2 | 3 | 4) { 0o7777 } else { 0o1777 }
-}
-
-fn encode_persistent_inode(inode: &Inode) -> Result<Vec<u8>, Errno> {
-    let (kind, target) = match &inode.kind {
-        InodeKind::PersistentRegular => (1, &[][..]),
-        InodeKind::Dir(_) => (2, &[][..]),
-        InodeKind::Symlink(target) => (3, target.as_slice()),
-        InodeKind::Special(S_IFIFO) => (5, &[][..]),
-        InodeKind::Special(S_IFSOCK) => (6, &[][..]),
-        _ => unreachable!(),
-    };
-    if inode.mode & !persistent_inode_mode_mask(kind) != 0 {
-        return Err(Errno::EPERM);
-    }
-    encode_inode_record(kind, target, PersistentInodeMetadata::from_inode(inode))
-}
-
-fn decode_inode_record(value: &[u8]) -> Result<PersistentInodeMetadata, Errno> {
-    if value.len() < PERSISTENT_REGULAR_RECORD_BYTES
-        || value.len() > 4096
-        || value[0] != 1
-        || value[2..4] != [0, 0]
-    {
-        return Err(Errno::EIO);
-    }
-    let read_u32 = |start| u32::from_le_bytes(value[start..start + 4].try_into().unwrap());
-    let read_seconds = |start| i64::from_le_bytes(value[start..start + 8].try_into().unwrap());
-    let metadata = PersistentInodeMetadata {
-        mode: read_u32(4),
-        uid: read_u32(8),
-        gid: read_u32(12),
-        atime_sec: read_seconds(16),
-        atime_nsec: read_u32(24),
-        mtime_sec: read_seconds(28),
-        mtime_nsec: read_u32(36),
-        ctime_sec: read_seconds(40),
-        ctime_nsec: read_u32(48),
-    };
-    if metadata.atime_nsec >= 1_000_000_000
-        || metadata.mtime_nsec >= 1_000_000_000
-        || metadata.ctime_nsec >= 1_000_000_000
-    {
-        return Err(Errno::EIO);
-    }
-    Ok(metadata)
-}
-
-fn validate_persistent_inode_record(value: &[u8]) -> Result<PersistentInodeMetadata, Errno> {
-    let metadata = decode_inode_record(value)?;
-    match value[1] {
-        1 | 2 | 5 | 6 if value.len() == PERSISTENT_REGULAR_RECORD_BYTES => {},
-        3 if value.len() > PERSISTENT_REGULAR_RECORD_BYTES => {},
-        _ => return Err(Errno::EIO),
-    }
-    if metadata.mode & !persistent_inode_mode_mask(value[1]) != 0 {
-        return Err(Errno::EIO);
-    }
-    Ok(metadata)
-}
-
-fn decode_persistent_inode(ino: u64, value: &[u8]) -> Result<Inode, Errno> {
-    let metadata = validate_persistent_inode_record(value)?;
-    let kind = match value[1] {
-        1 if value.len() == PERSISTENT_REGULAR_RECORD_BYTES => InodeKind::PersistentRegular,
-        2 if value.len() == PERSISTENT_REGULAR_RECORD_BYTES => InodeKind::Dir(DirectoryEntries::new()),
-        3 if value.len() > PERSISTENT_REGULAR_RECORD_BYTES => {
-            InodeKind::Symlink(own_metadata(&value[PERSISTENT_REGULAR_RECORD_BYTES..])?)
-        }
-        5 if value.len() == PERSISTENT_REGULAR_RECORD_BYTES => InodeKind::Special(S_IFIFO),
-        6 if value.len() == PERSISTENT_REGULAR_RECORD_BYTES => InodeKind::Special(S_IFSOCK),
-        _ => return Err(Errno::EIO),
-    };
-    let nlink = if matches!(kind, InodeKind::Dir(_)) { 2 } else { 0 };
-    let mut inode = Inode::new(kind, metadata.mode, metadata.uid, metadata.gid, nlink, ino);
-    if matches!(inode.kind, InodeKind::PersistentRegular) {
-        inode.persistent_size = Some(0);
-    }
-    metadata.apply(&mut inode);
-    Ok(inode)
-}
-
-struct PersistentMount {
-    journal: PersistentJournal,
-    resizable: bool,
-    base_dirents: crate::retained_dirents::RetainedDirents<'static>,
-}
-static PERSISTENT_ROOTFS: Mutex<Option<PersistentMount>> = Mutex::new(None);
-struct PreparedPersistence {
-    journal: PersistentJournal,
-    source_revision: (u64, u64),
-    resizable: bool,
-}
-static PREPARED_PERSISTENCE: Mutex<Option<PreparedPersistence>> = Mutex::new(None);
-static PERSISTENCE_RECOVERY_PRISTINE: AtomicBool = AtomicBool::new(false);
-#[cfg(test)]
-static FAIL_PERSISTENCE_FIFO_RESTORE: AtomicBool = AtomicBool::new(false);
-
-pub fn persistence_recovery_is_pristine() -> bool {
-    PERSISTENCE_RECOVERY_PRISTINE.load(Ordering::SeqCst)
-}
-
-pub fn enable_fixed_persistence(
-    storage: Box<dyn OverlayStorage + Send>,
-    base_digest: [u8; 32],
-    byte_source: &mut dyn FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-) -> Result<(), Errno> {
-    enable_persistence_internal(storage, None, base_digest, false, byte_source)
-}
-
-pub fn enable_fixed_persistence_indexed(
-    storage: Box<dyn OverlayStorage + Send>,
-    index: Box<dyn OverlayStorage + Send>,
-    base_digest: [u8; 32],
-    checkpoint_end: u64,
-    byte_source: &mut dyn FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-) -> Result<(), Errno> {
-    enable_persistence_internal(storage, Some((index, checkpoint_end)), base_digest, false, byte_source)
-}
-
-pub fn enable_resizable_persistence(
-    storage: Box<dyn OverlayStorage + Send>,
-    base_digest: [u8; 32],
-    byte_source: &mut dyn FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-) -> Result<(), Errno> {
-    enable_persistence_internal(storage, None, base_digest, true, byte_source)
-}
-
-pub fn enable_resizable_persistence_indexed(
-    storage: Box<dyn OverlayStorage + Send>,
-    index: Box<dyn OverlayStorage + Send>,
-    base_digest: [u8; 32],
-    checkpoint_end: u64,
-    byte_source: &mut dyn FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-) -> Result<(), Errno> {
-    enable_persistence_internal(storage, Some((index, checkpoint_end)), base_digest, true, byte_source)
-}
-
-fn enable_persistence_internal(
-    storage: Box<dyn OverlayStorage + Send>,
-    checkpoint: Option<(Box<dyn OverlayStorage + Send>, u64)>,
-    base_digest: [u8; 32],
-    resizable: bool,
-    mut byte_source: &mut dyn FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-) -> Result<(), Errno> {
-    PERSISTENCE_RECOVERY_PRISTINE.store(false, Ordering::SeqCst);
-    if PERSISTENT_ROOTFS.lock().is_some() { return Err(Errno::EBUSY); }
-    // The retired overlay journal accounts for blocks and inodes the way the
-    // older image formats lay them out. A computer made from a v3 image keeps
-    // its changes in a v3 volume.
-    if ROOTFS.with(|state| state.image.is_some_and(|image| matches!(image.body, ImageBody::Volume(_)))) {
-        return Err(Errno::EOPNOTSUPP);
-    }
-    if persistent_image_binding().is_some_and(|binding| binding.digest != base_digest) {
-        return Err(Errno::EIO);
-    }
-    PERSISTENCE_RECOVERY_PRISTINE.store(true, Ordering::SeqCst);
-    let mut journal = match checkpoint {
-        Some((index, checkpoint_end)) if resizable => {
-            OverlayJournal::open_with_checkpoint_metadata(
-                storage,
-                index,
-                base_digest,
-                checkpoint_end,
-            )?
-        }
-        Some((index, checkpoint_end)) => {
-            OverlayJournal::open_with_checkpoint(storage, index, base_digest, checkpoint_end)?
-        }
-        None => OverlayJournal::open(storage, base_digest)?,
-    };
-    let minimum_created_ino = ROOTFS.with(|state| state.next_ino);
-    let mut recovery_scratch = ROOTFS_METADATA.reserve_temporary(0)?;
-    let base_indices = ROOTFS.with(|state| {
-        let mut indices = reserve_replay_vec(state.inodes.iter().flatten().count(), &mut recovery_scratch)?;
-        for (index, inode) in state.inodes.iter().enumerate() {
-            if let Some(inode) = inode { indices.push((inode.ino, u32::try_from(index).map_err(|_| Errno::EIO)?)); }
-        }
-        indices.sort_unstable_by_key(|entry| entry.0);
-        if indices.windows(2).any(|pair| pair[0].0 == pair[1].0) { return Err(Errno::EIO); }
-        Ok::<_, Errno>(indices)
-    })?;
-    let mut base_update_count = 0usize;
-    let mut namespace_replay = false;
-    let mut referenced_count = 0usize;
-    let mut cursor = journal.metadata_cursor(4096)?;
-    while let Some((key, value)) = journal.next_metadata(&mut cursor)? {
-        if matches!(key, OverlayKey::Inode(ino) if *ino < minimum_created_ino) {
-            base_update_count = base_update_count.checked_add(1).ok_or(Errno::ENOMEM)?;
-        }
-        if let OverlayKey::Dirent { parent, .. } = key {
-            namespace_replay = true;
-            if *parent < minimum_created_ino {
-                let position = base_indices.binary_search_by_key(parent, |entry| entry.0).map_err(|_| Errno::EIO)?;
-                if !ROOTFS.with(|state| state.get(base_indices[position].1).is_some_and(Inode::is_dir)) { return Err(Errno::EIO); }
-            } else {
-                let record = journal.metadata_value(&OverlayKey::Inode(*parent))?.flatten().ok_or(Errno::EIO)?;
-                validate_persistent_inode_record(&record)?;
-                if record[1] != 2 { return Err(Errno::EIO); }
-            }
-            if let Some(value) = value {
-                let target = u64::from_le_bytes(value.try_into().map_err(|_| Errno::EIO)?);
-                if target >= minimum_created_ino {
-                    referenced_count = referenced_count.checked_add(1).ok_or(Errno::ENOMEM)?;
-                }
-            }
-        }
-    }
-    drop(cursor);
-    let mut base_updates = reserve_replay_vec(base_update_count, &mut recovery_scratch)?;
-    let mut referenced = reserve_replay_vec(referenced_count, &mut recovery_scratch)?;
-    journal.for_each_dirent(0, None, |_, value| {
-        if let Some(value) = value {
-            let target = u64::from_le_bytes(value.try_into().map_err(|_| Errno::EIO)?);
-            if target >= minimum_created_ino { referenced.push(target); }
-        }
-        Ok(())
-    })?;
-    referenced.sort_unstable();
-    referenced.dedup();
-    let mut created = reserve_replay_vec(referenced.len(), &mut recovery_scratch)?;
-    let mut maximum_created_ino = None;
-    journal.for_each_inode(|ino, value| {
-        if !resizable || ino == u64::MAX {
-            return Err(Errno::EIO);
-        }
-        let bytes = value.ok_or(Errno::EIO)?;
-        if ino < minimum_created_ino {
-            if bytes.len() != PERSISTENT_REGULAR_RECORD_BYTES || bytes[1] != 4 {
-                return Err(Errno::EIO);
-            }
-            let metadata = decode_inode_record(bytes)?;
-            if metadata.mode & !0o7777 != 0 {
-                return Err(Errno::EIO);
-            }
-            let position = base_indices
-                .binary_search_by_key(&ino, |entry| entry.0)
-                .map_err(|_| Errno::EIO)?;
-            let index = base_indices[position].1;
-            let valid = ROOTFS.with(|state| {
-                let inode = state.get(index).ok_or(Errno::EIO)?;
-                if matches!(inode.kind, InodeKind::Regular(_) | InodeKind::PersistentRegular)
-                    || (matches!(inode.kind, InodeKind::BaseRegular { .. } | InodeKind::LazyMember { .. })
-                        && metadata.mode & 0o6000 != 0)
-                {
-                    return Err(Errno::EIO);
-                }
-                Ok::<_, Errno>(())
-            });
-            valid?;
-            base_updates.push((ino, (index, metadata)));
-        } else {
-            validate_persistent_inode_record(bytes)?;
-            maximum_created_ino = Some(maximum_created_ino.map_or(ino, |maximum: u64| maximum.max(ino)));
-            if referenced.binary_search(&ino).is_ok() {
-                created.push((ino, decode_persistent_inode(ino, bytes)?));
-            }
-        }
-        Ok(())
-    })?;
-    drop(referenced);
-    namespace_replay |= !created.is_empty();
-    let mut eligible_sizes = ROOTFS.with(|state| {
-        let count = base_indices.len().checked_add(created.len()).ok_or(Errno::ENOMEM)?;
-        let mut sizes = reserve_replay_vec(count, &mut recovery_scratch)?;
-        for inode in state.inodes.iter().flatten() {
-            if let InodeKind::BaseRegular {
-                size,
-                source: BaseSource::Image,
-                ..
-            } = inode.kind
-            {
-                let mode = base_updates.binary_search_by_key(&inode.ino, |entry| entry.0).ok()
-                    .map_or(inode.mode, |position| base_updates[position].1.1.mode);
-                if inode.deferred_digest == crate::sdef::DIGEST_NONE && mode & 0o6000 == 0 {
-                    sizes.push((inode.ino, size));
-                }
-            }
-        }
-        Ok::<_, Errno>(sizes)
-    })?;
-    eligible_sizes.extend(created.iter().filter_map(|(ino, inode)| {
-        matches!(inode.kind, InodeKind::PersistentRegular).then_some((*ino, 0))
-    }));
-    eligible_sizes.sort_unstable_by_key(|&(ino, _)| ino);
-    if eligible_sizes.windows(2).any(|pair| pair[0].0 == pair[1].0) {
-        return Err(Errno::EIO);
-    }
-    let mut base_size = |ino| {
-        eligible_sizes
-            .binary_search_by_key(&ino, |&(candidate, _)| candidate)
-            .ok()
-            .map(|index| eligible_sizes[index].1)
-    };
-    if resizable {
-        journal.validate_resizable_image_blocks(|ino, journal| {
-            if let Some(size) = base_size(ino) { return Ok(Some(size)); }
-            if ino < minimum_created_ino { return Ok(None); }
-            let record = journal.metadata_value(&OverlayKey::Inode(ino))?.flatten().ok_or(Errno::EIO)?;
-            validate_persistent_inode_record(&record)?;
-            Ok((record[1] == 1).then_some(0))
-        })?;
-    } else {
-        journal.validate_fixed_image_blocks(&mut base_size)?;
-    }
-    let base_dirents = if resizable {
-        ROOTFS.with(|state| {
-            let mut base_dirents = crate::retained_dirents::RetainedDirents::new();
-            journal.for_each_dirent(0, Some(minimum_created_ino), |key, _| {
-                let OverlayKey::Dirent { parent, name } = key else { return Err(Errno::EIO) };
-                let position = base_indices.binary_search_by_key(parent, |entry| entry.0).map_err(|_| Errno::EIO)?;
-                let Some(InodeKind::Dir(entries)) = state.get(base_indices[position].1).map(|inode| &inode.kind) else {
-                    return Err(Errno::EIO);
-                };
-                if entries.contains_key(name) { base_dirents.try_insert(key)?; }
-                Ok(())
-            })?;
-            Ok::<_, Errno>(base_dirents)
-        })?
-    } else { crate::retained_dirents::RetainedDirents::new() };
-    journal.release_checkpoint_metadata()?;
-    journal.limit_active_tail();
-    let mut active = PERSISTENT_ROOTFS.lock();
-    if active.is_some() {
-        return Err(Errno::EBUSY);
-    }
-    let allocation_totals = ROOTFS.with(|state| {
-        let mut totals = reserve_replay_vec(eligible_sizes.len(), &mut recovery_scratch)?;
-        for inode in state.inodes.iter().flatten().chain(created.iter().map(|(_, inode)| inode)) {
-            if let Some(base_size) = base_size(inode.ino) {
-                let size = journal.visible_file_size(inode.ino, base_size)?;
-                let blocks = composed_inode_block_count(&mut journal, inode, state.image,
-                    base_size, size, &mut byte_source)?;
-                totals.push((inode.ino, size, blocks));
-            }
-        }
-        totals.sort_unstable_by_key(|entry| entry.0);
-        Ok::<_, Errno>(totals)
-    })?;
-    let replay = if resizable && namespace_replay {
-        Some(ROOTFS.with(|state| PreparedNamespaceReplay::load(state, &mut journal, &created, Some(minimum_created_ino)))?)
-    } else { None };
-    let slots = ROOTFS.with(|state| recovery_slots::PreparedRecoverySlots::new(state, created.len(), replay.as_ref()))?;
-    if resizable { ROOTFS.with(|state| slots.reserve(state))?; }
-    let fifos = ROOTFS.with(|state| {
-        let view = RecoveryNamespaceView::new(state, &created, replay.as_ref(), &base_updates)?;
-        PreparedFifoRegistry::prepare(|visit| view.for_each_fifo_path(&mut |index, path, metadata| {
-            visit(slots.physical_index(index), path, metadata)
-        }), namespace_replay)
-    })?;
-    #[cfg(test)]
-    if FAIL_PERSISTENCE_FIFO_RESTORE.swap(false, Ordering::SeqCst) { return Err(Errno::ENOMEM); }
-    let replay = replay.map(|replay| ROOTFS.with(|state| replay.admit(state))).transpose()?;
-    PERSISTENCE_RECOVERY_PRISTINE.store(false, Ordering::SeqCst);
-    if resizable {
-        ROOTFS.with(|state| {
-            for (_, (index, metadata)) in base_updates {
-                metadata.apply(state.get_mut(index).expect("validated base inode missing"));
-            }
-            slots.publish(state, created, replay);
-            if let Some(ino) = maximum_created_ino { state.bump_next_ino(ino); }
-        });
-    }
-    PERSISTENCE_RECOVERY_PRISTINE.store(false, Ordering::SeqCst);
-    ROOTFS.with(|state| {
-        for inode in state.inodes.iter_mut().flatten() {
-            if let Ok(position) = allocation_totals.binary_search_by_key(&inode.ino, |entry| entry.0) {
-                let (_, size, blocks) = allocation_totals[position];
-                if resizable { inode.persistent_size = Some(size); }
-                inode.allocated_blocks = blocks;
-            }
-        }
-        state.persistent_allocated_blocks = None;
-    });
-    fifos.publish();
-    ROOTFS.with(|state| {
-        for archive in state.archives.values_mut() {
-            archive.members.clear();
-        }
-        state.archive_readers.clear();
-        state.archive_directories.clear();
-        state.archive_verified_reads = crate::verified_read_cache::VerifiedReadCache::new();
-    });
-    *active = Some(PersistentMount {
-        journal,
-        resizable,
-        base_dirents,
-    });
-    Ok(())
-}
-
-#[cfg(test)]
-fn validate_persistent_dirents(
-    state: &RootfsState,
-    journal: &mut PersistentJournal,
-    created: &[(u64, Inode)],
-) -> Result<(), Errno> {
-    PreparedNamespaceReplay::load(state, journal, created, None).map(|_| ())
-}
-
-#[cfg(test)]
-fn apply_persistent_dirents(
-    state: &mut RootfsState,
-    journal: &mut PersistentJournal,
-) -> Result<(), Errno> {
-    state.reserve_inode_slots(0)?;
-    let replay = PreparedNamespaceReplay::load(state, journal, &[], None)?;
-    replay.admit(state)?.publish(state);
-    Ok(())
-}
-
-pub fn fixed_persistence_enabled() -> bool {
-    PERSISTENT_ROOTFS.lock().is_some()
-}
-
 pub fn take_compaction_request() -> bool {
-    (KIFS_JOURNAL_COMPACTION_REQUEST.load(Ordering::Relaxed)
-        && KIFS_JOURNAL_COMPACTION_REQUEST.swap(false, Ordering::Relaxed))
-        || PERSISTENT_ROOTFS.lock().as_ref().is_some_and(|mount| mount.journal.take_compaction_request())
-}
-
-fn resizable_persistence_enabled() -> bool {
-    PERSISTENT_ROOTFS
-        .lock()
-        .as_ref()
-        .is_some_and(|mount| mount.resizable)
+    KIFS_JOURNAL_COMPACTION_REQUEST.load(Ordering::Relaxed)
+        && KIFS_JOURNAL_COMPACTION_REQUEST.swap(false, Ordering::Relaxed)
 }
 
 pub fn image_length() -> Option<u64> {
@@ -2099,10 +994,9 @@ pub fn record_root_image_loaded<H: crate::process::HostIO + ?Sized>(host: &mut H
         host,
         KlogSite::BootIdentity,
         format_args!(
-            "kernel ABI {}, {width}; memory budgets: rootfs metadata {} B, journal state {} B, I/O {} B",
+            "kernel ABI {}, {width}; memory budgets: rootfs metadata {} B, I/O {} B",
             wasm_posix_shared::ABI_VERSION,
             metadata_budget_usage().1,
-            journal_state_budget_usage().1,
             io_budget_usage().1,
         ),
     );
@@ -2128,143 +1022,6 @@ pub fn sync_persistence() -> Result<(), Errno> {
 /// journal has each change when the change returns.
 pub fn write_back_volume() -> Result<(), Errno> {
     if mounted::has_positioned_namespace() { mounted::sync() } else { Ok(()) }
-}
-
-fn reserve_persistent_timestamp_slot(index: u32) -> Result<(), Errno> {
-    if crate::prepared_map::writeback_reserve_in_use()
-        && !ROOTFS.with(|state| state.dirty_persistent_timestamps.contains(&index)) {
-        return Err(Errno::ENOMEM);
-    }
-    let full = ROOTFS.with(|state| {
-        state.dirty_persistent_timestamps.len() >= MAX_DIRTY_PERSISTENT_TIMESTAMPS
-            && !state.dirty_persistent_timestamps.contains(&index)
-    });
-    if full {
-        sync_persistence()?;
-    }
-    Ok(())
-}
-
-pub fn checkpoint_prepared_persistence(
-    storage: Box<dyn OverlayStorage + Send>,
-) -> Result<(), Errno> {
-    let mut pending = PREPARED_PERSISTENCE.lock();
-    let pending = pending.as_mut().ok_or(Errno::EINVAL)?;
-    if pending.resizable {
-        pending.journal.install_metadata_block_checkpoint(storage)
-    } else {
-        pending.journal.install_fixed_block_checkpoint(storage)
-    }
-}
-
-pub fn prepare_persistence_compaction(
-    storage: Box<dyn OverlayStorage + Send>,
-) -> Result<(), Errno> {
-    sync_persistence()?;
-    reclaim_io_read_caches();
-    let mut live_scratch = ROOTFS_METADATA.reserve_temporary(0)?;
-    let live_inodes = if resizable_persistence_enabled() {
-        Some(ROOTFS.with(|state| {
-            let mut inodes = reserve_replay_vec(state.inodes.len(), &mut live_scratch)?;
-            inodes.extend(
-                state.inodes.iter().flatten()
-                    .filter(|inode| inode.nlink != 0 || inode.open_count != 0 || inode.map_pins != 0)
-                    .map(|inode| inode.ino),
-            );
-            inodes.sort_unstable();
-            if inodes.windows(2).any(|pair| pair[0] == pair[1]) {
-                return Err(Errno::EIO);
-            }
-            Ok::<_, Errno>(inodes)
-        })?)
-    } else {
-        None
-    };
-    let mut pending = PREPARED_PERSISTENCE.lock();
-    if pending.is_some() {
-        return Err(Errno::EBUSY);
-    }
-    let mut active = PERSISTENT_ROOTFS.lock();
-    let source = active.as_mut().ok_or(Errno::EINVAL)?;
-    let compacted = if source.resizable {
-        let live_inodes = live_inodes.as_ref().ok_or(Errno::EIO)?;
-        source.journal.compact_metadata_reachable_into(storage, |key, value| {
-            // A removal record matters only while it hides an image entry, and
-            // then it must be kept even when its directory is dead: reopening
-            // rebuilds every image directory from the image, so dropping the
-            // record would put the removed name back inside an unlinked
-            // directory, and replay refuses that namespace.
-            if matches!(key, OverlayKey::Dirent { .. }) && value.is_none() {
-                return source.base_dirents.contains(key);
-            }
-            let inode = match key {
-                OverlayKey::Inode(inode)
-                | OverlayKey::FileSize(inode)
-                | OverlayKey::FileZeroFrom(inode) => *inode,
-                OverlayKey::FileBlock { inode, .. } => *inode,
-                OverlayKey::Dirent { parent, .. } => *parent,
-            };
-            live_inodes.binary_search(&inode).is_ok()
-        })?
-    } else {
-        source.journal.compact_fixed_into(storage)?
-    };
-    *pending = Some(PreparedPersistence {
-        journal: compacted,
-        source_revision: source.journal.compaction_revision(),
-        resizable: source.resizable,
-    });
-    Ok(())
-}
-
-pub fn activate_persistence_compaction() -> Result<(), Errno> {
-    let mut pending = PREPARED_PERSISTENCE.lock();
-    let prepared = pending.as_ref().ok_or(Errno::EINVAL)?;
-    let mut active = PERSISTENT_ROOTFS.lock();
-    let source = active.as_ref().ok_or(Errno::EINVAL)?;
-    if !source
-        .journal
-        .can_activate_compaction(prepared.source_revision)
-    {
-        *pending = None;
-        return Err(Errno::EBUSY);
-    }
-    let source = active.as_mut().ok_or(Errno::EIO)?;
-    let target = &mut pending.as_mut().ok_or(Errno::EIO)?.journal;
-    target.release_checkpoint_metadata()?;
-    source.base_dirents.try_retain(|key| Ok(target.metadata_value(key)?.is_some()))?;
-    let prepared = pending.take().ok_or(Errno::EIO)?;
-    let mut journal = prepared.journal;
-    journal.limit_active_tail();
-    let base_dirents = active.take().ok_or(Errno::EIO)?.base_dirents;
-    *active = Some(PersistentMount {
-        journal,
-        resizable: prepared.resizable,
-        base_dirents,
-    });
-    Ok(())
-}
-
-pub fn cancel_persistence_compaction() {
-    *PREPARED_PERSISTENCE.lock() = None;
-}
-
-/// Refuse to keep any more changes in the journal.
-pub fn refuse_persistence(error: Errno) {
-    if let Some(mount) = PERSISTENT_ROOTFS.lock().as_mut() {
-        mount.journal.refuse(error);
-    }
-}
-
-fn reject_fixed_persistence_mutation() -> Result<(), Errno> {
-    if mounted::has_positioned_namespace() {
-        return Err(Errno::EOPNOTSUPP);
-    }
-    if fixed_persistence_enabled() {
-        Err(Errno::EROFS)
-    } else {
-        Ok(())
-    }
 }
 
 /// Registry of *foreign* mount prefixes: the canonical mount points of every
@@ -2590,7 +1347,6 @@ pub fn mkdir_parents(path: &[u8], mode: u32, uid: u32, gid: u32) -> usize {
 }
 
 pub fn mkdir_parents_checked(path: &[u8], mode: u32, uid: u32, gid: u32) -> Result<usize, Errno> {
-    if fixed_persistence_enabled() && !resizable_persistence_enabled() { return Err(Errno::EROFS); }
     let (created, result) = mkdir_ancestor_chain(path, mode, uid, gid);
     result.map(|()| created)
 }
@@ -2662,8 +1418,7 @@ fn path_under_foreign(path: &[u8]) -> bool {
 /// Whether no path is served through host handles, so path syscalls can run
 /// in a process Worker. The kernel owns every path in every configuration;
 /// this asks whether the host also serves some of them: a host directory at
-/// `/`, a host-backed mount, or a legacy persistent overlay, which journals
-/// rootfs changes to host storage as they happen.
+/// `/`, or a host-backed mount.
 ///
 /// A KIFS volume at `/` is not one of them. Its blocks are in host storage
 /// too, but a lookup reads them through the page cache, and one that misses
@@ -2672,7 +1427,6 @@ fn path_under_foreign(path: &[u8]) -> bool {
 pub fn no_path_uses_host_handles() -> bool {
     is_enabled()
         && host_root_handle().is_none()
-        && PERSISTENT_ROOTFS.lock().is_none()
         && FOREIGN_MOUNTS.with(|prefixes| prefixes.is_empty())
         && MOUNT_ROOTS.with(|roots| roots.is_empty())
 }
@@ -2681,13 +1435,6 @@ pub fn no_path_uses_host_handles() -> bool {
 #[cfg(feature = "direct-entry")]
 pub fn is_kifs_root() -> bool {
     ROOTFS.with(|state| state.kifs.is_some())
-}
-
-/// Whether an open rootfs file's metadata is in kernel memory or read
-/// through the page cache.
-#[cfg(feature = "direct-entry")]
-pub fn stats_through_page_cache() -> bool {
-    PERSISTENT_ROOTFS.lock().is_none()
 }
 
 /// Whether an open rootfs file's bytes are in kernel memory or read through
@@ -2699,16 +1446,15 @@ pub fn stats_through_page_cache() -> bool {
 #[cfg(feature = "direct-entry")]
 pub fn reads_through_page_cache(handle: i64) -> bool {
     let Ok(index) = file_handle_to_inode(handle) else { return false };
-    stats_through_page_cache()
-        && ROOTFS.with(|state| {
-            state.get(index).is_some_and(|inode| match &inode.kind {
-                InodeKind::Regular(_) | InodeKind::PersistentRegular => true,
-                InodeKind::BaseRegular { source: BaseSource::Image, .. } => {
-                    inode.deferred_digest == crate::sdef::DIGEST_NONE
-                }
-                _ => false,
-            })
+    ROOTFS.with(|state| {
+        state.get(index).is_some_and(|inode| match &inode.kind {
+            InodeKind::Regular(_) | InodeKind::VolumeRegular => true,
+            InodeKind::BaseRegular { source: BaseSource::Image, .. } => {
+                inode.deferred_digest == crate::sdef::DIGEST_NONE
+            }
+            _ => false,
         })
+    })
 }
 
 /// Whether closing any descriptor of an open rootfs file now needs no host
@@ -2717,10 +1463,9 @@ pub fn reads_through_page_cache(handle: i64) -> bool {
 #[cfg(feature = "direct-entry")]
 pub fn closes_without_storage(handle: i64) -> bool {
     let Ok(index) = file_handle_to_inode(handle) else { return false };
-    stats_through_page_cache()
-        && ROOTFS.with(|state| {
-            state.kifs.is_none() || state.get(index).is_some_and(|inode| inode.nlink != 0)
-        })
+    ROOTFS.with(|state| {
+        state.kifs.is_none() || state.get(index).is_some_and(|inode| inode.nlink != 0)
+    })
 }
 
 /// Whether the host registered a foreign mount at exactly `mount_point`. The
@@ -2864,14 +1609,8 @@ pub fn reset() {
     KIFS_JOURNAL_COMPACTION_REQUEST.store(false, Ordering::Relaxed);
     crate::syscalls::reset_stat_results();
     revoke_stat_routes();
-    PERSISTENCE_RECOVERY_PRISTINE.store(false, Ordering::SeqCst);
-    #[cfg(test)]
-    FAIL_PERSISTENCE_FIFO_RESTORE.store(false, Ordering::SeqCst);
     clear_fifo_registry();
-    *PREPARED_PERSISTENCE.lock() = None;
-    *PERSISTENT_ROOTFS.lock() = None;
     ROOTFS.with(|state| *state = RootfsState::new());
-    crate::rootfs_image::clear();
     crate::page_cache::clear();
     // The host mounts its directories before it loads an image.
     #[cfg(test)]
@@ -2889,23 +1628,6 @@ pub fn set_metadata_budget_bytes(limit: usize) -> Result<(), Errno> {
 
 pub fn metadata_budget_usage() -> (usize, usize) {
     ROOTFS_METADATA.usage()
-}
-
-pub fn set_journal_state_budget_bytes(limit: usize) -> Result<(), Errno> {
-    let reserve = crate::prepared_map::JOURNAL_WRITEBACK_HEADROOM;
-    if limit <= reserve { return Err(Errno::EINVAL); }
-    crate::prepared_map::JOURNAL_STATE_MEMORY.set_limit(limit - reserve)
-}
-
-pub fn journal_state_budget_usage() -> (usize, usize) {
-    let (used, limit) = crate::prepared_map::JOURNAL_STATE_MEMORY.usage();
-    let (writeback_used, writeback_limit) = crate::prepared_map::JOURNAL_WRITEBACK_MEMORY.usage();
-    (used + writeback_used, limit + writeback_limit)
-}
-
-pub fn journal_state_memory_pressure() -> bool {
-    let (used, limit) = crate::prepared_map::JOURNAL_STATE_MEMORY.usage();
-    crate::prepared_map::writeback_reserve_in_use() || (used != 0 && used >= limit.div_ceil(2))
 }
 
 pub fn set_io_budget_bytes(limit: usize) -> Result<(), Errno> {
@@ -2998,171 +1720,6 @@ impl<'a> NamespaceCursor<'a> {
     }
 }
 
-struct ReplayDirectoryCursor<'a> {
-    base: Option<crate::directory_entries::DirectoryIter<'a>>,
-    changes: &'a [PreparedReplayChange],
-    position: usize,
-}
-
-struct ReplayDirectoryBookmark<'a> {
-    base: Option<NamespaceEntries<'a>>,
-    changes: &'a [PreparedReplayChange],
-    position: usize,
-}
-
-impl<'a> ReplayDirectoryBookmark<'a> {
-    fn resume(self) -> ReplayDirectoryCursor<'a> {
-        ReplayDirectoryCursor {
-            base: self.base.map(|base| base.resume()), changes: self.changes, position: self.position,
-        }
-    }
-}
-
-impl<'a> ReplayDirectoryCursor<'a> {
-    fn bookmark(&self) -> ReplayDirectoryBookmark<'a> {
-        ReplayDirectoryBookmark {
-            base: self.base.as_ref().map(|base| base.bookmark()), changes: self.changes, position: self.position,
-        }
-    }
-
-    fn next(&mut self) -> Option<(&'a [u8], u32)> {
-        loop {
-            let prior = self.base.as_ref().and_then(|base| base.peek_next());
-            let change = self.changes.get(self.position);
-            let changed = match (prior, change) {
-                (Some((name, _)), Some(change)) => match name.as_slice().cmp(&change.name) {
-                    core::cmp::Ordering::Less => false,
-                    core::cmp::Ordering::Equal => {
-                        self.base.as_mut().expect("replay base iterator missing").next();
-                        true
-                    }
-                    core::cmp::Ordering::Greater => true,
-                },
-                (Some(_), None) => false,
-                (None, Some(_)) => true,
-                (None, None) => return None,
-            };
-            if changed {
-                let change = change.expect("replay change missing");
-                self.position += 1;
-                if let Some(target) = change.target { return Some((&change.name, target)); }
-            } else {
-                return self.base.as_mut().and_then(|base| base.next()).map(|(name, &target)| (name.as_slice(), target));
-            }
-        }
-    }
-}
-
-struct RecoveryNamespaceView<'a> {
-    state: &'a RootfsState,
-    created: crate::io_buffer::IoBuffer<(u32, &'a Inode)>,
-    replay: Option<&'a PreparedNamespaceReplay>,
-    updates: &'a [(u64, (u32, PersistentInodeMetadata))],
-    maximum_entries: usize,
-    has_fifos: bool,
-}
-
-impl<'a> RecoveryNamespaceView<'a> {
-    fn new(
-        state: &'a RootfsState,
-        created: &'a [(u64, Inode)],
-        replay: Option<&'a PreparedNamespaceReplay>,
-        updates: &'a [(u64, (u32, PersistentInodeMetadata))],
-    ) -> Result<Self, Errno> {
-        let mut indices = crate::io_buffer::IoBuffer::new();
-        let maximum_entries = state.inodes.len().checked_add(created.len()).ok_or(Errno::ENOMEM)?;
-        let has_fifos = state.inodes.iter().flatten().chain(created.iter().map(|(_, inode)| inode))
-            .any(|inode| matches!(inode.kind, InodeKind::Special(S_IFIFO)));
-        if !has_fifos { return Ok(Self { state, created: indices, replay, updates, maximum_entries, has_fifos }); }
-        indices.reserve_with(created.len(), |indices| {
-            indices.try_reserve_exact(created.len()).map_err(|_| Errno::ENOMEM)
-        })?;
-        for (position, (_, inode)) in created.iter().enumerate() {
-            let index = if position < state.free_inodes.len() {
-                state.free_inodes[state.free_inodes.len() - 1 - position]
-            } else {
-                u32::try_from(state.inodes.len() + position - state.free_inodes.len()).map_err(|_| Errno::ENOMEM)?
-            };
-            if state.get(index).is_some() { return Err(Errno::EIO); }
-            indices.push((index, inode));
-        }
-        indices.sort_unstable_by_key(|(index, _)| *index);
-        Ok(Self { state, created: indices, replay, updates, maximum_entries, has_fifos })
-    }
-
-    fn inode(&self, index: u32) -> Result<&'a Inode, Errno> {
-        self.state.get(index).or_else(|| {
-            self.created.binary_search_by_key(&index, |(index, _)| *index).ok()
-                .map(|position| self.created[position].1)
-        }).ok_or(Errno::EIO)
-    }
-
-    fn directory(&self, index: u32) -> Result<ReplayDirectoryCursor<'a>, Errno> {
-        let InodeKind::Dir(entries) = &self.inode(index)?.kind else { return Err(Errno::EIO) };
-        let changes = self.replay.map_or(&[][..], |replay| {
-            let start = replay.changes.partition_point(|change| change.parent < index);
-            let end = replay.changes.partition_point(|change| change.parent <= index);
-            &replay.changes[start..end]
-        });
-        Ok(ReplayDirectoryCursor { base: Some(entries.iter()), changes, position: 0 })
-    }
-
-    fn fifo_stat(&self, index: u32, inode: &Inode) -> Result<WasmStat, Errno> {
-        let mut metadata = inode.stat();
-        if let Ok(position) = self.updates.binary_search_by_key(&inode.ino, |(ino, _)| *ino) {
-            let update = self.updates[position].1.1;
-            metadata.st_mode = S_IFIFO | update.mode;
-            metadata.st_uid = update.uid;
-            metadata.st_gid = update.gid;
-            metadata.st_atime_sec = update.atime_sec;
-            metadata.st_atime_nsec = update.atime_nsec;
-            metadata.st_mtime_sec = update.mtime_sec;
-            metadata.st_mtime_nsec = update.mtime_nsec;
-            metadata.st_ctime_sec = update.ctime_sec;
-            metadata.st_ctime_nsec = update.ctime_nsec;
-        }
-        if let Some(replay) = self.replay {
-            metadata.st_nlink = *replay.links.get(index as usize).ok_or(Errno::EIO)?;
-        }
-        Ok(metadata)
-    }
-
-    fn for_each_fifo_path(&self, visit: &mut dyn FnMut(u32, &[u8], WasmStat) -> Result<(), Errno>) -> Result<(), Errno> {
-        if !self.has_fifos { return Ok(()); }
-        let Some(root) = self.state.root else { return Ok(()) };
-        let mut entries = self.directory(root)?;
-        let mut ancestors = crate::io_buffer::IoBuffer::new();
-        let mut path = crate::io_buffer::IoBuffer::new();
-        let mut prefix_len = 0usize;
-        let mut directories = 1usize;
-        loop {
-            if let Some((name, index)) = entries.next() {
-                let inode = self.inode(index)?;
-                let length = prefix_len.checked_add(name.len()).and_then(|length| length.checked_add(1)).ok_or(Errno::ENOMEM)?;
-                if length > path.capacity() {
-                    let capacity = length.max(path.capacity().saturating_mul(2));
-                    path.reserve_with(capacity, |path| path.try_reserve_exact(capacity).map_err(|_| Errno::ENOMEM))?;
-                }
-                path.truncate(prefix_len);
-                path.push(b'/');
-                path.extend_from_slice(name);
-                if inode.is_dir() {
-                    if directories >= self.maximum_entries { return Err(Errno::EIO); }
-                    directories += 1;
-                    ancestors.try_push((entries.bookmark(), prefix_len))?;
-                    entries = self.directory(index)?;
-                    prefix_len = path.len();
-                } else if matches!(inode.kind, InodeKind::Special(S_IFIFO)) {
-                    visit(index, &path, self.fifo_stat(index, inode)?)?;
-                }
-            } else if let Some((parent, parent_prefix)) = ancestors.pop() {
-                entries = parent.resume();
-                prefix_len = parent_prefix;
-            } else { return Ok(()); }
-        }
-    }
-}
-
 fn for_each_fifo_path(
     mut visit: impl FnMut(u32, &[u8], WasmStat) -> Result<(), Errno>,
 ) -> Result<(), Errno> {
@@ -3204,32 +1761,30 @@ impl crate::prepared_map::MapMemory for RestoredFifo {
     fn heap_bytes(&self) -> Result<usize, Errno> { Ok(0) }
 }
 
-fn rootfs_fifo_path_visible(path: &[u8], metadata: WasmStat, replacing: bool) -> Result<bool, Errno> {
+fn rootfs_fifo_path_visible(path: &[u8], metadata: WasmStat) -> Result<bool, Errno> {
     if crate::tmpfs::claims_path(path) { return Ok(false); }
     let Some(index) = unsafe { crate::fifo::global_fifo_table() }.lookup(path) else { return Ok(true) };
     let prior = unsafe { crate::pipe::global_pipe_table() }.get(index)
         .and_then(crate::pipe::PipeBuffer::fifo_metadata).ok_or(Errno::EIO)?;
-    Ok(prior.st_dev == metadata.st_dev && (replacing || prior.st_ino == metadata.st_ino))
+    Ok(prior.st_dev == metadata.st_dev && prior.st_ino == metadata.st_ino)
 }
 
 struct PreparedFifoRegistry {
     records: crate::prepared_map::PreparedMap<u32, RestoredFifo>,
     staged: crate::io_buffer::IoBuffer<(usize, crate::pipe::PipeBuffer)>,
     names: crate::fifo::FifoTable,
-    replacing: bool,
 }
 
 impl PreparedFifoRegistry {
     fn prepare(
         mut walk: impl FnMut(&mut dyn FnMut(u32, &[u8], WasmStat) -> Result<(), Errno>) -> Result<(), Errno>,
-        replacing: bool,
     ) -> Result<Self, Errno> {
         use crate::io_buffer::{IoBuffer, IO_MEMORY};
         use crate::prepared_map::{PreparedEntry, PreparedMap};
         let mut records: PreparedMap<u32, RestoredFifo> = PreparedMap::new();
         walk(&mut |inode, path, metadata| {
-            if !rootfs_fifo_path_visible(path, metadata, replacing)? { return Ok(()); }
-            let existing = if replacing { None } else { unsafe { crate::fifo::global_fifo_table() }.lookup(path) };
+            if !rootfs_fifo_path_visible(path, metadata)? { return Ok(()); }
+            let existing = unsafe { crate::fifo::global_fifo_table() }.lookup(path);
             if !records.contains_key(&inode) {
                 let reservation = PreparedEntry::<u32, RestoredFifo>::reserve_in(&IO_MEMORY, 0)?;
                 let value = RestoredFifo { index: existing, aliases: 0, metadata, newly_created: false };
@@ -3269,19 +1824,18 @@ impl PreparedFifoRegistry {
         });
         let mut names = crate::fifo::FifoTable::new();
         walk(&mut |inode, path, metadata| {
-            if !rootfs_fifo_path_visible(path, metadata, replacing)? { return Ok(()); }
-            if replacing || unsafe { crate::fifo::global_fifo_table() }.lookup(path).is_none() {
+            if !rootfs_fifo_path_visible(path, metadata)? { return Ok(()); }
+            if unsafe { crate::fifo::global_fifo_table() }.lookup(path).is_none() {
                 let index = records.get(&inode).and_then(|record| record.index).ok_or(Errno::EIO)?;
                 let prepared = names.prepare_registration(path, index)?;
                 assert!(names.publish_registration(prepared));
             }
             Ok(())
         })?;
-        Ok(Self { records, staged, names, replacing })
+        Ok(Self { records, staged, names })
     }
 
     fn publish(self) {
-        if self.replacing { clear_fifo_registry(); }
         for record in self.records.values() {
             let index = record.index.expect("prepared FIFO index missing");
             if !record.newly_created {
@@ -3299,7 +1853,7 @@ impl PreparedFifoRegistry {
 }
 
 fn restore_fifo_registry() -> Result<(), Errno> {
-    let prepared = PreparedFifoRegistry::prepare(|visit| for_each_fifo_path(visit), false)?;
+    let prepared = PreparedFifoRegistry::prepare(|visit| for_each_fifo_path(visit))?;
     prepared.publish();
     Ok(())
 }
@@ -3710,11 +2264,11 @@ pub fn lazy_info(path: &[u8]) -> Result<(bool, u64, u64, u32), Errno> {
                 ..
             } => (true, inode.ino, *size, 0),
             InodeKind::BaseRegular { size, .. } => {
-                (false, inode.ino, inode.persistent_size.unwrap_or(*size), 0)
+                (false, inode.ino, *size, 0)
             }
             InodeKind::Regular(data) => (false, inode.ino, data.len() as u64, 0),
-            InodeKind::PersistentRegular => {
-                (false, inode.ino, inode.persistent_size.unwrap_or(0), 0)
+            InodeKind::VolumeRegular => {
+                (false, inode.ino, 0, 0)
             }
             _ => (false, inode.ino, 0, 0),
         })
@@ -3859,33 +2413,11 @@ fn ensure_directory(path: &[u8]) -> Result<(), Errno> {
     }
 }
 
-/// Set a just-inserted base entry's atime/mtime/ctime to the image's real mtime.
-/// (The image carries one meaningful timestamp per entry; atime/ctime distinct
-/// from mtime are rarely load-bearing and are not preserved separately.)
-fn set_base_times(path: &[u8], mtime_sec: i64, mtime_nsec: u32) {
-    let comps = split_components(path);
-    ROOTFS.with(|state| {
-        let Some(root) = state.root else { return };
-        if let Ok(idx) = state.walk(root, &comps) {
-            if let Some(inode) = state.get_mut(idx) {
-                inode.atime_sec = mtime_sec;
-                inode.atime_nsec = mtime_nsec;
-                inode.mtime_sec = mtime_sec;
-                inode.mtime_nsec = mtime_nsec;
-                inode.ctime_sec = mtime_sec;
-                inode.ctime_nsec = mtime_nsec;
-            }
-        }
-    });
-}
-
 // ---------------------------------------------------------------------------
 // Image-authoritative base-tree load: the kernel parses its own `/` image.
 // ---------------------------------------------------------------------------
 
-type ImageExportReadCache = core::cell::RefCell<Option<crate::persistent_image::StagedImageReadCache>>;
-
-/// A [`crate::kandelo_image_fs::BlockSource`] backed by the host's raw image window.
+/// A [`crate::block_source::BlockSource`] backed by the host's raw image window.
 ///
 /// `BlockSource::read_exact_at` takes `&self` because a resident `[u8]` image
 /// needs no mutation to serve a block; a host-backed source needs `&mut` on the
@@ -3897,19 +2429,23 @@ type ImageExportReadCache = core::cell::RefCell<Option<crate::persistent_image::
 /// File content is read through the page cache (`crate::page_cache`), which
 /// also lets a process Worker's kernel instance read it. The boot walk is not:
 /// it reads each metadata block once.
-struct HostImageSource<'a, F> {
+struct HostImageSource<F> {
     byte_source: core::cell::RefCell<F>,
     len: u64,
     /// The loaded image's name in the page cache, for reads of file content.
     /// `None` while loading, which walks all metadata once.
     pages: Option<crate::page_cache::Source>,
-    export_cache: Option<&'a ImageExportReadCache>,
 }
 
-impl<F> HostImageSource<'_, F>
+impl<F> HostImageSource<F>
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 {
+    /// The loaded image, through the page cache.
+    fn of(image: ImageGeometry, byte_source: F) -> Self {
+        Self { byte_source: core::cell::RefCell::new(byte_source), len: image.image_len, pages: Some(image.pages) }
+    }
+
     /// Read from the host's image window, whose extent the caller checked.
     fn read_host(&self, offset: u64, dst: &mut [u8]) -> Result<(), Errno> {
         let mut byte_source = self.byte_source.try_borrow_mut().map_err(|_| Errno::EIO)?;
@@ -3929,7 +2465,7 @@ where
     }
 }
 
-impl<F> crate::kandelo_image_fs::BlockSource for HostImageSource<'_, F>
+impl<F> crate::block_source::BlockSource for HostImageSource<F>
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 {
@@ -3939,12 +2475,6 @@ where
 
     fn read_exact_at(&self, offset: u64, dst: &mut [u8]) -> Result<(), Errno> {
         if dst.is_empty() {
-            return Ok(());
-        }
-        let mut export_cache = self.export_cache
-            .map(|cache| cache.try_borrow_mut().map_err(|_| Errno::EIO))
-            .transpose()?;
-        if crate::rootfs_image::read(offset, dst, export_cache.as_deref_mut())?.is_some() {
             return Ok(());
         }
         // Two failures are possible here and they are different facts.
@@ -3970,44 +2500,12 @@ where
     }
 }
 
-/// A window onto part of a [`crate::kandelo_image_fs::BlockSource`].
+/// Read from inode `ino` of the loaded `/` image. The host's whole part is
+/// `ByteReq::Image`: a positioned window onto one file it already holds.
 ///
-/// The VFSI container wraps the KIFS filesystem at a non-zero offset, and
-/// `KandeloImageFs::mount` addresses blocks from the filesystem's own byte 0. Rebasing
-/// here keeps that offset out of every `KandeloImageFs` call site.
-pub(crate) struct SubSource<'a, S> {
-    pub inner: &'a S,
-    pub offset: u64,
-    pub len: u64,
-}
-
-impl<S: crate::kandelo_image_fs::BlockSource> crate::kandelo_image_fs::BlockSource for SubSource<'_, S> {
-    fn len(&self) -> u64 {
-        self.len
-    }
-
-    fn read_exact_at(&self, offset: u64, dst: &mut [u8]) -> Result<(), Errno> {
-        let end = offset.checked_add(dst.len() as u64).ok_or(Errno::EIO)?;
-        if end > self.len {
-            return Err(Errno::EIO);
-        }
-        let base = self.offset.checked_add(offset).ok_or(Errno::EIO)?;
-        self.inner.read_exact_at(base, dst)
-    }
-}
-
-/// Read from KIFS inode `ino` of the loaded `/` image, through the same reader
-/// [`load_image`] walked the tree with.
-///
-/// This is what `BaseSource::Image` means at the byte level. The host's whole
-/// part is `ByteReq::Image`: a positioned window onto one container it already
-/// holds. It resolves no name, is never told which file is being read, and
-/// keeps no inode-to-path map to be asked with.
-///
-/// `EIO` when no image is loaded — a `BaseSource::Image` node can only have
-/// been placed by [`load_image`], which records the geometry before it inserts
-/// the first one, so reaching this without a geometry is a kernel bug, not a
-/// host or image condition.
+/// `EIO` when no image is loaded: only loading one makes a
+/// `BaseSource::Image` node, so this is a kernel bug, not a host or image
+/// condition.
 fn read_image_bytes<F>(
     ino: u64,
     offset: u64,
@@ -4017,55 +2515,12 @@ fn read_image_bytes<F>(
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 {
-    ImageReadCursor::new().read(ino, offset, dst, byte_source)
-}
-
-struct ImageReadCursor<'a> {
-    position: Option<(u32, crate::kandelo_image_fs::FileReadPosition)>,
-    export_cache: Option<&'a ImageExportReadCache>,
-}
-
-impl ImageReadCursor<'_> {
-    fn new() -> Self { Self { position: None, export_cache: None } }
-
-    fn read<F>(&mut self, ino: u64, offset: u64, destination: &mut [u8], byte_source: &mut F) -> Result<usize, Errno>
-    where
-        F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-    {
-        let geometry = ROOTFS.with(|state| state.image).ok_or(Errno::EIO)?;
-        let source = HostImageSource {
-            byte_source: core::cell::RefCell::new(byte_source),
-            len: geometry.image_len,
-            pages: Some(geometry.pages),
-            export_cache: self.export_cache,
-        };
-        let (fs_offset, fs_len, geometry) = match geometry.body {
-            ImageBody::Volume(root) => {
-                return kifs_image::read_file(&source, root, ino, offset, destination);
-            }
-            ImageBody::Container { fs_offset, fs_len, geometry } => (fs_offset, fs_len, geometry),
-        };
-        let ino = container_ino(ino)?;
-        let filesystem = crate::kandelo_image_fs::KandeloImageFs::from_geometry(
-            SubSource { inner: &source, offset: fs_offset, len: fs_len },
-            geometry,
-        );
-        if self.position.as_ref().is_none_or(|(cached_ino, _)| *cached_ino != ino) {
-            self.position = None;
-            self.position = Some((ino, filesystem.file_read_position(ino)?));
-        }
-        filesystem.read_at_position(&mut self.position.as_mut().ok_or(Errno::EIO)?.1, offset, destination)
-    }
-}
-
-/// An inode number in an older image, whose format stores it in 32 bits. The
-/// loader placed it from such an image, so a larger one is a corrupt store.
-fn container_ino(ino: u64) -> Result<u32, Errno> {
-    u32::try_from(ino).map_err(|_| Errno::EIO)
+    let image = ROOTFS.with(|state| state.image).ok_or(Errno::EIO)?;
+    kifs_image::read_file(&HostImageSource::of(image, byte_source), image.root, ino, offset, dst)
 }
 
 fn with_image_file_allocations<F, Output>(
-    geometry: ImageGeometry,
+    image: ImageGeometry,
     ino: u64,
     range: core::ops::Range<u64>,
     byte_source: &mut F,
@@ -4074,76 +2529,9 @@ fn with_image_file_allocations<F, Output>(
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 {
-    let source = HostImageSource {
-        byte_source: core::cell::RefCell::new(byte_source),
-        len: geometry.image_len,
-        pages: Some(geometry.pages),
-        export_cache: None,
-    };
-    let (fs_offset, fs_len, geometry) = match geometry.body {
-        ImageBody::Volume(root) => {
-            return kifs_image::with_file_allocations(&source, root, ino, range, query);
-        }
-        ImageBody::Container { fs_offset, fs_len, geometry } => (fs_offset, fs_len, geometry),
-    };
-    let ino = container_ino(ino)?;
-    let filesystem = crate::kandelo_image_fs::KandeloImageFs::from_geometry(
-        SubSource { inner: &source, offset: fs_offset, len: fs_len },
-        geometry,
-    );
-    let mut cursor = None;
-    query(&mut || {
-        if cursor.is_none() {
-            cursor = Some(filesystem.file_allocations(ino, range.clone())?);
-        }
-        cursor.as_mut().ok_or(Errno::EIO)?.next_block()
-    })
+    let source = HostImageSource::of(image, byte_source);
+    kifs_image::with_file_allocations(&source, image.root, ino, range, query)
 }
-
-/// A suspended ancestor's directory position and prefix in the current path.
-/// The walk uses an explicit stack rather than recursion: image
-/// depth is untrusted input in a browser (a shared boot descriptor can name an
-/// image), and the kernel has no guard page under its shadow stack.
-struct PendingDir {
-    position: crate::kandelo_image_fs::DirectoryPosition,
-    path_len: usize,
-}
-
-fn reserve_image_walk_capacity<Value>(
-    values: &mut Vec<Value>,
-    required: usize,
-    memory: &mut MetadataReservation<'_>,
-) -> Result<(), Errno> {
-    if required <= values.capacity() { return Ok(()); }
-    let width = core::mem::size_of::<Value>();
-    let previous = values.capacity().checked_mul(width).ok_or(Errno::ENOMEM)?;
-    let capacity = values.capacity().checked_mul(2).unwrap_or(required).max(required).max(4);
-    let target = capacity.checked_mul(width).ok_or(Errno::ENOMEM)?;
-    memory.resize(previous.checked_add(target).ok_or(Errno::ENOMEM)?)?;
-    if values.try_reserve_exact(capacity.checked_sub(values.len()).ok_or(Errno::ENOMEM)?).is_err() {
-        memory.resize(previous)?;
-        return Err(Errno::ENOMEM);
-    }
-    memory.resize(values.capacity().checked_mul(width).ok_or(Errno::ENOMEM)?)
-}
-
-fn mark_image_walk_inode(
-    visited: &mut crate::prepared_map::PreparedMap<u32, Option<u32>>,
-    ino: u32,
-) -> Result<bool, Errno> {
-    if visited.contains_key(&ino) { return Ok(false); }
-    let entry = crate::prepared_map::PreparedEntry::new_reserved_in(
-        &ROOTFS_METADATA, ino, None, ROOTFS_METADATA.reserve_temporary(0)?,
-    )?;
-    visited.insert_prepared(entry);
-    Ok(true)
-}
-
-/// Ceiling on directories visited, so a corrupt image whose cycle escapes the
-/// visited-set check still terminates. The nine production images have at most
-/// tens of thousands of directories; a million is far above any real image and
-/// far below anything that could hang a boot.
-const MAX_IMAGE_DIRS: usize = 1_000_000;
 
 /// Write the tree as a KIFS v3 volume that is an exact copy, and compare them.
 pub fn stage_kifs_v3<S: crate::positioned_storage::PositionedStorage>(
@@ -4152,13 +2540,6 @@ pub fn stage_kifs_v3<S: crate::positioned_storage::PositionedStorage>(
     identity: [u8; 32],
     byte_source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 ) -> Result<crate::kifs_v3::KifsNamespace<S>, Errno> {
-    let pending = PERSISTENT_ROOTFS
-        .lock()
-        .as_ref()
-        .is_some_and(|mount| mount.journal.has_pending_writeback());
-    if pending {
-        return Err(Errno::EBUSY);
-    }
     kifs_import::stage(target, capacity_blocks, identity, &Default::default(), byte_source)
 }
 
@@ -4240,28 +2621,6 @@ fn export_edits<'a>(
     Ok(kifs_import::Edits { time: time.transpose()?, resolve, metadata, drop_unused_archives: true })
 }
 
-/// Stage the replayed resizable mount under its exclusive boot lease. Custom
-/// volumes retain their logical capacity. Development volumes gain the default floor.
-pub fn stage_saved_kifs_v3(
-    target: impl crate::positioned_storage::PositionedStorage,
-    development_volume: bool,
-    identity: [u8; 32],
-    byte_source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-) -> Result<(), Errno> {
-    if !resizable_persistence_enabled() {
-        return Err(Errno::ENOTSUP);
-    }
-    let existing = loaded_image_capacity_bytes().ok_or(Errno::EIO)?
-        .div_ceil(crate::kifs_v3::BLOCK_BYTES as u64);
-    let capacity = if development_volume {
-        existing.max(crate::kifs_v3::DEFAULT_VOLUME_BLOCKS)
-    } else {
-        existing
-    };
-    stage_kifs_v3(target, capacity, identity, byte_source)?;
-    Ok(())
-}
-
 /// Make a new computer's disk of the loaded `/` image. `volume` is empty, or
 /// already holds the bytes of a KIFS v3 image and nothing else.
 ///
@@ -4278,18 +2637,6 @@ pub fn install_image(
 ) -> Result<(), Errno> {
     let geometry = ROOTFS.with(|state| state.image).ok_or(Errno::ENODEV)?;
     kifs_install::install(volume, journal, geometry, identity, byte_source)
-}
-
-/// Initialize the log from an inert, verified saved checkpoint.
-pub fn initialize_saved_kifs_journal(
-    checkpoint: impl crate::positioned_storage::PositionedStorage,
-    journal: impl crate::positioned_storage::PositionedStorage,
-    identity: [u8; 32],
-) -> Result<(), Errno> {
-    use crate::kifs_v3::{KifsVolume, redo_journal::{RedoJournal, checkpoint_identity}};
-    let checkpoint = KifsVolume::open(checkpoint, identity)?;
-    RedoJournal::create(journal, checkpoint_identity(&checkpoint))?;
-    Ok(())
 }
 
 pub fn kifs_compaction_needed() -> Result<bool, Errno> {
@@ -4393,7 +2740,7 @@ fn install_mounted_kifs(mounted: kifs_mount::MountedKifs) -> Result<(), Errno> {
         );
     });
     mount_exchange_for_image();
-    // 2026-12-03: A saved generation can bypass the checked image loader on
+    // 2026-12-03: A saved generation can bypass the image loader on
     // reopen. Restore the authored /run directory permissions into the fresh
     // tmpfs before starting guest processes.
     let result = seed_runtime_directory_layout();
@@ -4401,26 +2748,22 @@ fn install_mounted_kifs(mounted: kifs_mount::MountedKifs) -> Result<(), Errno> {
     result
 }
 
-/// Replace the base layer by parsing the `/` VFS image itself, pulling its bytes
-/// from the host through [`ByteReq::Image`].
+fn load_image_volume<F>(image_len: u64, byte_source: F) -> Result<usize, Errno>
+where
+    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+{
+    let source = HostImageSource { byte_source: core::cell::RefCell::new(byte_source), len: image_len, pages: None };
+    kifs_image::load(&source, crate::page_cache::Source::new())
+}
+
+/// Replace the base layer by reading the `/` image, a KIFS v3 volume, through
+/// [`ByteReq::Image`]. The host does not resolve names; it is a positioned
+/// byte window over one image it already holds.
 ///
-/// A KIFS v3 volume is loaded by [`kifs_image`]. For a VFSI container, the
-/// kernel mounts the image's KIFS filesystem, walks it, and applies the
-/// image's own deferred-file section (`SDEF`, [`crate::sdef`]) to learn which
-/// inodes are deferred. The host does not resolve names; it is a positioned
-/// byte window over one image it already holds. (This replaced the RTFS
-/// manifest the host used to walk and re-encode, whose loader was removed on
-/// 2026-10-02, as was the reader for the older `KLZY` section; an image that
-/// carries `KLZY` is refused.)
-///
-/// `image_len` is the length of the whole image, which the host knows and a
-/// container header does not carry. Returns the number of entries
-/// inserted. A malformed image or a rejected insert yields `EINVAL`/`EIO` with
-/// the store reset to empty — a partial tree is never left behind.
-///
-/// The walk of a container visits the root first and then each directory's
-/// children in sorted name order, skipping `.`/`..` and anything that is not a directory,
-/// regular file, or symlink.
+/// `image_len` is the length of the whole image. Returns the number of entries
+/// inserted. A malformed image is refused with `EINVAL` or `EIO`, one in a
+/// format before v3 with `EOPNOTSUPP`, and one built for another kernel with
+/// `EPROTO`. The store is empty then: a partial tree is never left behind.
 pub fn load_image<F>(image_len: u64, byte_source: F) -> Result<usize, Errno>
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
@@ -4438,7 +2781,7 @@ where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 {
     reset();
-    let result = load_image_inner(image_len, byte_source).and_then(|count| {
+    let result = load_image_volume(image_len, byte_source).and_then(|count| {
         restore_fifo_registry()?;
         Ok(count)
     });
@@ -4446,507 +2789,6 @@ where
         reset();
     }
     result
-}
-
-pub fn load_persistent_image<F>(
-    physical_length: u64,
-    expected: [u8; 32],
-    cache: crate::persistent_image::CacheConfig,
-    read: PhysicalImageRead,
-    byte_source: F,
-) -> Result<usize, Errno>
-where
-    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-{
-    reset();
-    let result = crate::rootfs_image::install(physical_length, expected, cache, read)
-        .and_then(|identity| load_image_inner(identity.payload_length, byte_source))
-        .and_then(|count| {
-            restore_fifo_registry()?;
-            ensure_kernel_mount_points()?;
-            Ok(count)
-        });
-    if result.is_err() { reset(); }
-    result
-}
-
-pub fn persistent_image_binding() -> Option<crate::persistent_image::ImageIdentity> {
-    let image_length = image_length()?;
-    crate::rootfs_image::binding().filter(|identity| identity.payload_length == image_length)
-}
-
-/// One deferred file as the loader needs it: which inode is deferred, how big
-/// it really is, and — for an archive member — which archive and which member.
-struct DeferredEntry {
-    size: u64,
-    /// `0` for a file fetched standalone, whose transport the host owns.
-    archive_id: u32,
-    /// Empty exactly when `archive_id == 0`. Owned rather than borrowed because
-    /// the two carriers store it differently and neither buffer outlives this.
-    source_path: Vec<u8>,
-}
-
-fn load_image_inner<F>(image_len: u64, byte_source: F) -> Result<usize, Errno>
-where
-    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-{
-    use crate::kandelo_image_fs::{BlockSource, ROOT_INO, KandeloImageFs, file_type};
-
-    let source = HostImageSource {
-        byte_source: core::cell::RefCell::new(byte_source),
-        len: image_len,
-        pages: None,
-        export_cache: None,
-    };
-
-    if crate::image_reader::is_volume(&source)? {
-        return kifs_image::load(&source, crate::page_cache::Source::new());
-    }
-
-    // An image carrying a `KLZY` (kernel lazy-linkage) section is refused.
-    //
-    // `KLZY` was the TypeScript image writer's description of deferred files.
-    // That writer was deleted on 2026-09-17 and nothing writes the section any
-    // more: every image builder now describes deferred files with an `SDEF`
-    // section in the image body. The only images that carry one predate that
-    // change and were built under ABI 44, which is unreleased, so they are
-    // stale artifacts. `docs/agent-guidance/abi.md` is explicit that a stale
-    // artifact fails loudly and is rebuilt rather than shimmed, so the reader
-    // that decoded `KLZY` was removed (2026-10-02) instead of kept as a second
-    // carrier. The span is still located (the container header says where it
-    // is) so that such an image is named and refused, not silently read as
-    // if the section were absent.
-    if crate::kandelo_image_fs::kernel_lazy_span(&source)?.is_some() {
-        return Err(Errno::EINVAL);
-    }
-
-    // `fs_len`, not `image_len`: the span is the FILESYSTEM's, and `image_len`
-    // above is the whole container's. They differ by the header and every
-    // other section, and naming both the same is how a rename briefly made one
-    // struct take the container's length twice.
-    let (fs_offset, fs_len) = crate::kandelo_image_fs::kandelo_image_span(&source)?;
-    let filesystem = KandeloImageFs::mount(SubSource {
-        inner: &source,
-        offset: fs_offset,
-        len: fs_len,
-    })?;
-
-    // Remember where the filesystem is, and what `mount` just validated about
-    // it, BEFORE the walk. Every `BaseSource::Image` node the walk inserts is a
-    // promise that the kernel can come back for those bytes later, and this is
-    // the only record of how. It is recorded inside the same call that
-    // validated it, so a geometry can never outlive a successful mount: the
-    // `reset()` on any error below drops it again.
-    let declared_capacity = filesystem.growth_ceiling_bytes()?;
-    let image_geometry = ImageGeometry {
-        image_len,
-        capacity_bytes: declared_capacity,
-        pages: crate::page_cache::Source::new(),
-        body: ImageBody::Container { fs_offset, fs_len, geometry: filesystem.geometry() },
-    };
-    ROOTFS.with(|state| state.image = Some(image_geometry));
-
-    // WHAT THE IMAGE SAYS ABOUT ITSELF, KEPT. Both of these were read
-    // only by the export and written only by their setters, so an image loaded
-    // and re-exported came back having forgotten its own declarations: a base
-    // declaring 256 MiB of room re-exported sized to its tree, and a base
-    // declaring a kernel ABI re-exported declaring nothing. A load preserves
-    // what the image states, or it is not a load.
-    //
-    // The capacity is a CEILING and not an allocation: it floors the export's
-    // `max_blocks` while `total_blocks` stays sized to the content, so
-    // restoring it costs the inode table its share and not the declared room.
-    let declared_metadata = match crate::kandelo_image_fs::metadata_span(&source)? {
-        Some((offset, len)) => {
-            let len = usize::try_from(len).map_err(|_| Errno::EINVAL)?;
-            let mut bytes = OwnedMetadata::zeroed(&ROOTFS_METADATA, len)?;
-            for (index, chunk) in bytes.as_mut_slice().chunks_mut(4096).enumerate() {
-                source.read_exact_at(offset + index as u64 * 4096, chunk)?;
-            }
-            Some(bytes)
-        }
-        None => None,
-    };
-    // REFUSE AN IMAGE BUILT FOR A DIFFERENT KERNEL, here rather than in the
-    // host that chose the file.
-    //
-    // An image is a product artifact with a long life: built once, written to
-    // `local-binaries/`, and surviving every `ABI_VERSION` bump after it. So
-    // "the image and the kernel disagree" is the ordinary consequence of not
-    // rebuilding, not a transport accident, and the ABI contract says an
-    // ABI-mismatched VFS image must fail loudly and be rebuilt.
-    //
-    // It used to be checked in `host/src/binary-resolver.ts`, which parsed the
-    // image header in TypeScript to read one field while CHOOSING which file
-    // to use. That put a contract the kernel owns in a file chooser, and made
-    // the host parse the image format the kernel already parses.
-    // The bytes are already in hand here, so the check costs nothing it did
-    // not already pay for.
-    //
-    // `EPROTO` rather than `EINVAL`: the image is not malformed, it speaks a
-    // different version of the contract, and a caller that cannot tell those
-    // apart reports a rebuildable artifact as a corrupt one.
-    // The violation carries the declared and expected numbers; this entry
-    // point has no channel to report them on, so they are dropped here and the
-    // errno carries the kind. Where the numbers ARE usable -- the publication
-    // gate, which formats its own prose -- `check_declared_abi` hands them
-    // over intact.
-    if crate::image_policy::check_declared_abi(
-        declared_metadata.as_ref().map(|bytes| bytes.as_slice()),
-        wasm_posix_shared::ABI_VERSION,
-    )
-    .is_err()
-    {
-        return Err(Errno::EPROTO);
-    }
-
-    ROOTFS.with(|state| {
-        state.image_capacity_bytes = Some(declared_capacity);
-        state.image_metadata = declared_metadata;
-    });
-
-    // The image's own deferred section, when it carries one. It is BOTH a
-    // linkage source (below) and the place the opaque fetch descriptions live,
-    // which is why it is read once and used twice.
-    let mut deferred_input = ROOTFS_METADATA.reserve_temporary(0)?;
-    let deferred = filesystem.deferred_section_with_admission(|bytes| {
-        let extra = bytes.checked_mul(3).ok_or(Errno::ENOMEM)?;
-        let needed = deferred_input.bytes().checked_add(extra).ok_or(Errno::ENOMEM)?;
-        deferred_input.resize(if needed != 0 && deferred_input.bytes() == 0 {
-            needed.checked_add(4096).ok_or(Errno::ENOMEM)?
-        } else { needed })
-    })?;
-
-    // The image's `SDEF` section describes its deferred files.
-    //
-    // An image whose body carries no `SDEF` section is refused, for the reason
-    // it always was: such an image predates the kernel's ability to parse an
-    // image, and the kernel cannot tell "this image has no lazy files" from
-    // "this image records its lazy files only in the host-side JSON the kernel
-    // cannot read". Accepting it would silently build a tree where every
-    // deferred file reports size 0 — a wrong tree that looks like a right one.
-    // An image with genuinely no lazy files still carries a section, empty.
-    // So a missing description is a stale artifact, and
-    // `docs/agent-guidance/abi.md` is explicit that a stale artifact fails
-    // loudly and is rebuilt rather than shimmed.
-    let mut lazy_files: BTreeMap<u32, DeferredEntry> = BTreeMap::new();
-    type LazyArchiveDecl = (
-        u32,
-        u64,
-        Vec<u8>,
-        [u8; crate::sdef::DIGEST_LEN],
-        Vec<u8>,
-    );
-    let mut lazy_archives: Vec<LazyArchiveDecl> = Vec::new();
-    let section = deferred.as_ref().ok_or(Errno::EINVAL)?;
-    // `decode` already rejects duplicate inodes, a record naming an
-    // undeclared archive, and a half-specified linkage.
-    for record in &section.records {
-        lazy_files.insert(
-            record.ino,
-            DeferredEntry {
-                size: record.size,
-                archive_id: record.archive_id,
-                source_path: record.source_path.clone(),
-            },
-        );
-    }
-    for archive in &section.archives {
-        lazy_archives.push((
-            archive.archive_id,
-            archive.bytes,
-            archive.uri.clone(),
-            archive.digest,
-            archive.payload.clone(),
-        ));
-    }
-
-    // An image that SAYS it has lazy archives, through a carrier that
-    // describes none, is an image whose archives this reader cannot see.
-    //
-    // The refusal above catches an image that describes its deferred files
-    // nowhere. This catches the narrower and quieter case: a description that
-    // is present and PARTIAL. The legacy `KLZY` encoder skips any archive
-    // group whose raw byte length or transport it does not know -- documented
-    // there as a truthful gap, because bytes that cannot be validated should
-    // not be promised -- but the gap is truthful only at the writing end. Here
-    // it arrives as an archive that was never mentioned, so its members are
-    // walked as ordinary files and inserted with the zero length their stub
-    // inodes carry. A 4,096-byte binary becomes an empty file, the load
-    // reports success, and a build derived from it ships the emptiness.
-    //
-    // That is precisely the "wrong tree that looks like a right one" the
-    // neither-carrier refusal exists to prevent, reached one archive at a time
-    // instead of all at once. Same defect, same answer: a stale artifact fails
-    // loudly and is rebuilt.
-
-    let declared_flags = crate::kandelo_image_fs::container_flags(&source)?;
-    if declared_flags & crate::kandelo_image_fs::VFS_IMAGE_FLAG_HAS_LAZY_ARCHIVES != 0
-        && lazy_archives.is_empty()
-    {
-        return Err(Errno::EINVAL);
-    }
-
-    let root_stat = filesystem.stat_ino(ROOT_INO)?;
-    if file_type(root_stat.mode) != S_IFDIR {
-        return Err(Errno::EINVAL); // `/` is not a directory in the image
-    }
-    insert_base_dir(
-        b"/",
-        root_stat.mode,
-        root_stat.uid,
-        root_stat.gid,
-        u64::from(ROOT_INO),
-    )?;
-    set_base_times_from_ms(b"/", root_stat.mtime_ms);
-    let mut count = 1usize;
-
-    let mut visited = crate::prepared_map::PreparedMap::<u32, Option<u32>>::new();
-    mark_image_walk_inode(&mut visited, ROOT_INO)?;
-    let mut stack: Vec<PendingDir> = Vec::new();
-    let mut stack_memory = ROOTFS_METADATA.reserve_temporary(0)?;
-    let mut path_memory = ROOTFS_METADATA.reserve_temporary(0)?;
-    let mut dir_path = Vec::new();
-    reserve_image_walk_capacity(&mut dir_path, 1, &mut path_memory)?;
-    dir_path.push(b'/');
-    let mut cursor = filesystem.directory_entries(ROOT_INO)?;
-    let mut dirs_visited = 1usize;
-
-    loop {
-        let Some(entry) = cursor.next_entry()? else {
-            let Some(parent) = stack.pop() else { break };
-            dir_path.truncate(parent.path_len);
-            cursor = filesystem.resume_directory(parent.position);
-            continue;
-        };
-        if entry.name == b"." || entry.name == b".." {
-            continue;
-        }
-        let mut abs = Vec::new();
-        let mut abs_memory = ROOTFS_METADATA.reserve_temporary(0)?;
-        let required = dir_path.len().checked_add(entry.name.len())
-            .and_then(|length| length.checked_add(1)).ok_or(Errno::ENOMEM)?;
-        reserve_image_walk_capacity(&mut abs, required, &mut abs_memory)?;
-        abs.extend_from_slice(&dir_path);
-        if dir_path != b"/" {
-            abs.push(b'/');
-        }
-        abs.extend_from_slice(&entry.name);
-
-        let stat = filesystem.stat_ino(entry.ino)?;
-        let ino = u64::from(entry.ino);
-        let kind = file_type(stat.mode);
-        if matches!(kind, S_IFREG | S_IFLNK | S_IFIFO | S_IFSOCK)
-            && !mark_image_walk_inode(&mut visited, entry.ino)? {
-            let index = visited.get(&entry.ino).copied().flatten().ok_or(Errno::EINVAL)?;
-            ROOTFS.with(|state| {
-                let inode = state.get(index).ok_or(Errno::EIO)?;
-                let nlink = inode.nlink.checked_add(1).ok_or(Errno::EMLINK)?;
-                if nlink > stat.nlink {
-                    return Err(Errno::EINVAL);
-                }
-                let (parent, name) = parent_and_last(&abs).ok_or(Errno::EINVAL)?;
-                link_into_parent(state, &parent, name, index)?;
-                state.get_mut(index).ok_or(Errno::EIO)?.nlink = nlink;
-                Ok::<_, Errno>(())
-            })?;
-            count += 1;
-            continue;
-        }
-        match file_type(stat.mode) {
-            S_IFDIR => {
-                if !mark_image_walk_inode(&mut visited, entry.ino)? {
-                    // A directory reachable by two names is not a legal POSIX
-                    // tree and would make this walk non-terminating.
-                    return Err(Errno::EINVAL);
-                }
-                dirs_visited += 1;
-                if dirs_visited > MAX_IMAGE_DIRS {
-                    return Err(Errno::EINVAL);
-                }
-                let required = stack.len().checked_add(1).ok_or(Errno::ENOMEM)?;
-                reserve_image_walk_capacity(&mut stack, required, &mut stack_memory)?;
-                insert_base_dir(&abs, stat.mode, stat.uid, stat.gid, ino)?;
-                set_base_times_from_ms(&abs, stat.mtime_ms);
-                count += 1;
-                let child_ino = entry.ino;
-                stack.push(PendingDir {
-                    position: cursor.position(),
-                    path_len: dir_path.len(),
-                });
-                dir_path = abs;
-                core::mem::swap(&mut path_memory, &mut abs_memory);
-                cursor = filesystem.directory_entries(child_ino)?;
-                continue;
-            }
-            S_IFREG => {
-                match lazy_files.get(&entry.ino) {
-                    Some(lazy) if lazy.archive_id != 0 => {
-                        insert_lazy_file(
-                            &abs,
-                            lazy.archive_id,
-                            &lazy.source_path,
-                            lazy.size,
-                            stat.mode,
-                            stat.uid,
-                            stat.gid,
-                            ino,
-                            // An archive member is addressed by its
-                            // archive, never by itself, so there is no URI
-                            // to retain here — the format refuses one.
-                            b"",
-                            // The member's own content digest, when the
-                            // image declared one: it covers the INFLATED
-                            // member, which the archive's digest cannot,
-                            // because that one covers the archive.
-                            deferred
-                                .as_ref()
-                                .and_then(|section| section.get(entry.ino))
-                                .map(|record| &record.digest[..])
-                                .unwrap_or(b""),
-                            // The file's own fetch description, when the
-                            // image carried one. An archive member usually
-                            // has none — the archive carries the transport
-                            // — but nothing says it cannot, and losing one
-                            // the image DID carry is the defect this whole
-                            // retention path exists to prevent.
-                            deferred
-                                .as_ref()
-                                .and_then(|section| section.get(entry.ino))
-                                .map(|record| record.payload.as_slice())
-                                .unwrap_or(b""),
-                        )?;
-                    }
-                    // A URL-backed lazy file (`archive_id == 0`) is a base
-                    // file whose bytes the host still fetches on demand; only
-                    // its size comes from the linkage.
-                    Some(lazy) => {
-                        insert_base_file(
-                            &abs, ino, lazy.size, stat.mode, stat.uid, stat.gid, ino,
-                        )?;
-                        mark_deferred_base(&abs)?;
-                        // Deferred REGARDLESS of whether a description came
-                        // with it. `KLZY` carries none, so without this the
-                        // file is indistinguishable from one the host
-                        // walked -- and the export turns that into a
-                        // zero-length ordinary file.
-
-                        // Retain the fetch description verbatim. Without
-                        // it, exporting this file loses the only thing that
-                        // says where its bytes are: its inode number here
-                        // does not survive an export's renumbering, and the
-                        // kernel has no URL of its own.
-                        if let Some(section) = &deferred {
-                            if let Some(record) = section.get(entry.ino) {
-                                set_deferred_payload(&abs, &record.payload)?;
-                                set_deferred_source(&abs, &record.uri, &record.digest)?;
-                            }
-                        }
-                    }
-                    // Not deferred at all: the bytes are IN this image, at
-                    // this inode, and the kernel reads them itself.
-                    None => {
-                        insert_image_file(
-                            &abs, stat.size, stat.mode, stat.uid, stat.gid, ino,
-                        )?;
-                        let mut cursor = filesystem.file_allocations(entry.ino, 0..u64::MAX)?;
-                        let mut counter = SparseFileBlockCounter::default();
-                        let mut data_blocks = 0u64;
-                        while let Some(block) = cursor.next_block()? {
-                            counter.push(block);
-                            data_blocks += 1;
-                        }
-                        let components = split_components(&abs);
-                        ROOTFS.with(|state| {
-                            let root = state.mount_root()?;
-                            let index = state.walk(root, &components)?;
-                            let inode = state.get_mut(index).ok_or(Errno::EIO)?;
-                            inode.base_dense = data_blocks == stat.size.div_ceil(4096);
-                            inode.allocated_blocks = counter.total();
-                            Ok::<_, Errno>(())
-                        })?;
-                    }
-                }
-                set_base_times_from_ms(&abs, stat.mtime_ms);
-                count += 1;
-            }
-            S_IFLNK => {
-                    if stat.size > fs_len { return Err(Errno::EIO); }
-                    let mut target = OwnedMetadata::zeroed(&ROOTFS_METADATA,
-                        usize::try_from(stat.size).map_err(|_| Errno::ENOMEM)?)?;
-                    if filesystem.read_link_into(entry.ino, target.as_mut_slice())? != target.len() {
-                        return Err(Errno::EIO);
-                    }
-                    insert_base_symlink_owned(&abs, target, stat.mode, stat.uid, stat.gid, ino)?;
-                set_base_times_from_ms(&abs, stat.mtime_ms);
-                count += 1;
-            }
-            S_IFIFO | S_IFSOCK => {
-                insert_base_special(&abs, stat.mode, stat.uid, stat.gid, ino, file_type(stat.mode))?;
-                set_base_times_from_ms(&abs, stat.mtime_ms);
-                count += 1;
-            }
-            _ => {}
-        }
-        if stat.nlink > 1 && matches!(kind, S_IFREG | S_IFLNK | S_IFIFO | S_IFSOCK) {
-            let mut components = Vec::new();
-            let mut components_memory = ROOTFS_METADATA.reserve_temporary(0)?;
-            let required = abs.split(|byte| *byte == b'/').filter(|part| !part.is_empty()).count();
-            reserve_image_walk_capacity(&mut components, required, &mut components_memory)?;
-            components.extend(abs.split(|byte| *byte == b'/').filter(|part| !part.is_empty()));
-            let index = ROOTFS.with(|state| {
-                let root = state.mount_root()?;
-                state.walk(root, &components)
-            })?;
-            *visited.get_mut(&entry.ino).ok_or(Errno::EIO)? = Some(index);
-        }
-    }
-
-    // Archive table: every lazy archive the image declares, with the total byte
-    // length `archive_read_plan` needs to bound its reads of the archive.
-    ROOTFS.with(|state| {
-        for (archive_id, archive_bytes, uri, digest, payload) in lazy_archives.drain(..) {
-            state.archives.insert(
-                archive_id,
-                ArchiveEntry::new(archive_bytes, &uri, digest, &payload)?,
-            );
-        }
-        Ok::<_, Errno>(())
-    })?;
-
-    // The unverified-setuid rule, applied once the image's description is complete
-    // rather than when bytes arrive: a file with no digest is STREAMED, never
-    // materialized, so a demotion on the materialize path would never fire for
-    // exactly the files it is about. Doing it here also means `lstat` never
-    // reports a set-ID bit the kernel would not honour.
-    demote_unverifiable_setid();
-    // AUTHENTICATE BEFORE THE IMAGE IS USABLE, not beside it.
-    //
-    // This ran only in `sm_load_image` -- the image MODULE's entry point -- so
-    // a builder loading a base image authenticated its cohorts and a KERNEL
-    // booting the same artifact did not. What stood in for it at boot was the
-    // host restoring the whole `/` image into a SECOND filesystem and calling
-    // `verifyImportedLazyAtomicGroupSeals` on that: up to a gigabyte
-    // materialized, then dropped from the guest mounts unread, so that one
-    // boundary could be checked.
-    //
-    // THIS READS THE PAYLOAD, which `runtime-core` otherwise treats as opaque,
-    // and that is a deliberate reversal recorded with its reasoning. Carrying
-    // a payload needs no knowledge of it; refusing an image whose cohorts do
-    // not authenticate does. The alternative placements were measured and
-    // rejected: giving the kernel the image MODULE pulls a three-thousand-line
-    // builder into a shipped wasm for a verifier, and authenticating through
-    // the bridge at boot loads `lamp.vfs` twice at 249 MiB each.
-    //
-    // Placed after `demote_unverifiable_setid` for the reason that runs where
-    // it does: the image's description is complete here, and the archive
-    // payloads this reads are the ones the walk has just recorded.
-    //
-    // `load_image` resets on any error, so a refusal leaves no half-mounted
-    // tree for the next call to build on.
-    crate::seal::verify_cohorts(&archive_payloads()?)?;
-
-    Ok(count)
 }
 
 /// Drop set-user-ID and set-group-ID from every deferred file whose image
@@ -4999,14 +2841,6 @@ fn demote_unverifiable_setid() {
     });
 }
 
-/// Split a legacy image's millisecond timestamp into seconds and a
-/// nonnegative nanosecond fraction.
-fn set_base_times_from_ms(path: &[u8], mtime_ms: i64) {
-    let sec = mtime_ms.div_euclid(1000);
-    let nsec = (mtime_ms.rem_euclid(1000) * 1_000_000) as u32;
-    set_base_times(path, sec, nsec);
-}
-
 // ---------------------------------------------------------------------------
 // Read-path operations.
 // ---------------------------------------------------------------------------
@@ -5022,7 +2856,7 @@ pub fn lstat(path: &[u8]) -> Result<WasmStat, Errno> {
 /// kernel lock throughout, so no rename or removal can intervene.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RootfsCursor {
-    Legacy(u32),
+    Memory(u32),
     Kifs(u64),
 }
 
@@ -5165,7 +2999,7 @@ struct ArchiveByteSource<'a, F> {
     byte_source: core::cell::RefCell<&'a mut F>,
 }
 
-impl<F> crate::kandelo_image_fs::BlockSource for ArchiveByteSource<'_, F>
+impl<F> crate::block_source::BlockSource for ArchiveByteSource<'_, F>
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 {
@@ -5183,7 +3017,7 @@ where
     }
 }
 
-fn streamed_archive_entry<S: crate::kandelo_image_fs::BlockSource>(
+fn streamed_archive_entry<S: crate::block_source::BlockSource>(
     archive: u32,
     size: u64,
     path: &[u8],
@@ -5373,7 +3207,7 @@ where
                 BaseSource::Image => Ok(Base::ImageRegular(*blob_id, *size)),
                 BaseSource::Host => Ok(Base::BaseRegular(*size)),
             },
-            InodeKind::Regular(_) | InodeKind::PersistentRegular => Ok(Base::None),
+            InodeKind::Regular(_) | InodeKind::VolumeRegular => Ok(Base::None),
             InodeKind::Dir(_) => Err(Errno::EISDIR),
             InodeKind::Symlink(_) => Err(Errno::EINVAL),
             InodeKind::Special(_) => Err(Errno::EINVAL),
@@ -5407,7 +3241,6 @@ where
                 return Err(refuse_arrival(uri, size, byte_source));
             }
             ROOTFS.with(|state| {
-                state.persistent_allocated_blocks = None;
                 if let Some(inode) = state.get_mut(idx) {
                     // Re-check: only convert if still a base file (no
                     // reentrancy in the single-threaded kernel, but keep the
@@ -5432,7 +3265,6 @@ where
             }
             data.truncate(filled);
             ROOTFS.with(|state| {
-                state.persistent_allocated_blocks = None;
                 if let Some(inode) = state.get_mut(idx) {
                     if matches!(inode.kind, InodeKind::BaseRegular { .. }) {
                         inode.kind = InodeKind::Regular(data);
@@ -5455,7 +3287,6 @@ where
                 }
             };
             ROOTFS.with(|state| {
-                state.persistent_allocated_blocks = None;
                 if let Some(inode) = state.get_mut(idx) {
                     // Re-check: only convert if still a lazy member.
                     if matches!(inode.kind, InodeKind::LazyMember { .. }) {
@@ -5561,7 +3392,7 @@ impl RootfsState {
                 }
                 InodeKind::Regular(_)
                 | InodeKind::BaseRegular { .. }
-                | InodeKind::PersistentRegular
+                | InodeKind::VolumeRegular
                 | InodeKind::LazyMember { .. } => {
                     used = used.saturating_add(inode.apparent_size());
                     member |= index == target;
@@ -5701,300 +3532,6 @@ fn grow_file_bytes(data: &mut Vec<u8>, new_len: usize, err: Errno) -> Result<(),
     Ok(())
 }
 
-struct PersistentWriteSpace {
-    bytes: usize,
-    block_costs: [u64; crate::persistent_overlay::CACHE_BLOCKS],
-}
-
-fn pointer_allocation_ranges(block: u64) -> Result<[Option<(u64, u64)>; 3], Errno> {
-    const SINGLE: u64 = 10;
-    const DOUBLE: u64 = SINGLE + 1024;
-    const TRIPLE: u64 = DOUBLE + 1024 * 1024;
-    const END: u64 = TRIPLE + 1024 * 1024 * 1024;
-    if block < SINGLE {
-        Ok([None; 3])
-    } else if block < DOUBLE {
-        Ok([Some((SINGLE, DOUBLE)), None, None])
-    } else if block < TRIPLE {
-        let leaf = DOUBLE + (block - DOUBLE) / 1024 * 1024;
-        Ok([Some((DOUBLE, TRIPLE)), Some((leaf, leaf + 1024)), None])
-    } else if block < END {
-        let middle = TRIPLE + (block - TRIPLE) / (1024 * 1024) * (1024 * 1024);
-        let leaf = TRIPLE + (block - TRIPLE) / 1024 * 1024;
-        Ok([
-            Some((TRIPLE, END)),
-            Some((middle, middle + 1024 * 1024)),
-            Some((leaf, leaf + 1024)),
-        ])
-    } else {
-        Err(Errno::EFBIG)
-    }
-}
-
-fn visit_composed_inode_allocations<F>(
-    journal: &mut PersistentJournal,
-    inode: &Inode,
-    geometry: Option<ImageGeometry>,
-    base_size: u64,
-    size: u64,
-    range: core::ops::Range<u64>,
-    byte_source: &mut F,
-    visit: impl FnMut(u32) -> Result<bool, Errno>,
-) -> Result<(), Errno>
-where
-    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-{
-    match inode.kind {
-        InodeKind::BaseRegular { blob_id, source: BaseSource::Image, .. } if !inode.base_dense => {
-            with_image_file_allocations(
-                geometry.ok_or(Errno::EIO)?, blob_id, range.clone(), byte_source,
-                |next_base| journal.visit_composed_file_blocks_from(
-                    inode.ino, base_size, size, range, next_base, visit,
-                ),
-            )
-        }
-        InodeKind::BaseRegular { source: BaseSource::Image, .. } | InodeKind::PersistentRegular => {
-            let mut next = range.start;
-            journal.visit_composed_file_blocks_from(inode.ino, base_size, size, range,
-                || {
-                    let block = u32::try_from(next).map_err(|_| Errno::EFBIG)?;
-                    next += 1;
-                    Ok(Some(block))
-                }, visit)
-        }
-        _ => Err(Errno::EIO),
-    }
-}
-
-fn composed_inode_block_count<F>(
-    journal: &mut PersistentJournal,
-    inode: &Inode,
-    geometry: Option<ImageGeometry>,
-    base_size: u64,
-    size: u64,
-    byte_source: &mut F,
-) -> Result<u64, Errno>
-where
-    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-{
-    let mut counter = SparseFileBlockCounter::default();
-    visit_composed_inode_allocations(journal, inode, geometry, base_size, size,
-        0..size.div_ceil(4096), byte_source, |block| { counter.push(block); Ok(true) })?;
-    Ok(counter.total())
-}
-
-fn first_composed_file_allocation<F>(
-    journal: &mut PersistentJournal,
-    inode: &Inode,
-    geometry: Option<ImageGeometry>,
-    base_size: u64,
-    range: core::ops::Range<u64>,
-    byte_source: &mut F,
-) -> Result<Option<u32>, Errno>
-where
-    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-{
-    let size = inode.persistent_size.unwrap_or(base_size);
-    let mut first = None;
-    visit_composed_inode_allocations(journal, inode, geometry, base_size, size, range,
-        byte_source, |block| { first = Some(block); Ok(false) })?;
-    Ok(first)
-}
-
-fn plan_persistent_write<F>(
-    journal: &mut PersistentJournal,
-    inode: &Inode,
-    geometry: Option<ImageGeometry>,
-    base_size: u64,
-    offset: u64,
-    length: usize,
-    free_blocks: u64,
-    byte_source: &mut F,
-) -> Result<PersistentWriteSpace, Errno>
-where
-    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-{
-    const BLOCK: u64 = crate::persistent_overlay::FILE_BLOCK_BYTES as u64;
-    let end = offset.checked_add(length as u64).ok_or(Errno::EFBIG)?;
-    let first = offset / BLOCK;
-    let limit = end.div_ceil(BLOCK);
-    if length == 0 || limit - first > crate::persistent_overlay::CACHE_BLOCKS as u64 {
-        return Err(Errno::EINVAL);
-    }
-    let mut groups = [(0u64, 0u64); 8];
-    let mut group_count = 0;
-    let mut charged = 0;
-    let mut plan = PersistentWriteSpace {
-        bytes: 0,
-        block_costs: [0; crate::persistent_overlay::CACHE_BLOCKS],
-    };
-    for block in first..limit {
-        let mut additional = 0;
-        if first_composed_file_allocation(
-            journal, inode, geometry, base_size, block..block + 1, byte_source,
-        )?
-            .is_none()
-        {
-            additional = 1;
-            for range in pointer_allocation_ranges(block)?.into_iter().flatten() {
-                if groups[..group_count].contains(&range) {
-                    continue;
-                }
-                *groups.get_mut(group_count).ok_or(Errno::EIO)? = range;
-                group_count += 1;
-                if first_composed_file_allocation(
-                        journal,
-                        inode,
-                        geometry,
-                        base_size,
-                        range.0..range.1,
-                        byte_source,
-                    )?
-                    .is_none()
-                {
-                    additional += 1;
-                }
-            }
-        }
-        if charged + additional > free_blocks {
-            if plan.bytes == 0 {
-                return Err(Errno::ENOSPC);
-            }
-            break;
-        }
-        charged += additional;
-        inode.allocated_blocks.checked_add(charged).ok_or(Errno::EIO)?;
-        plan.block_costs[(block - first) as usize] = charged;
-        plan.bytes = ((block + 1) * BLOCK).min(end).saturating_sub(offset) as usize;
-    }
-    Ok(plan)
-}
-
-fn write_persistent_file<F>(
-    index: u32,
-    ino: u64,
-    image_ino: Option<u64>,
-    base_size: u64,
-    resizable: bool,
-    offset: u64,
-    bytes: &[u8],
-    byte_source: &mut F,
-) -> Result<usize, Errno>
-where
-    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-{
-    const BLOCK: usize = crate::persistent_overlay::FILE_BLOCK_BYTES;
-    let (used, limit) = crate::io_buffer::IO_MEMORY.usage();
-    if !bytes.is_empty() && used >= limit.div_ceil(2) { reclaim_io_read_caches(); }
-    let mut free_blocks = if bytes.is_empty() {
-        0
-    } else {
-        persistent_statfs()?.f_bfree
-    };
-    let mut active = PERSISTENT_ROOTFS.lock();
-    let journal = &mut active.as_mut().ok_or(Errno::EIO)?.journal;
-    if bytes.is_empty() {
-        return journal
-            .write_file_at_buffered(ino, base_size, offset, bytes, |_, _| Err(Errno::EIO));
-    }
-    let mut done = 0;
-    let mut failure = None;
-    let mut image_read = ImageReadCursor::new();
-    while done < bytes.len() {
-        let position = offset + done as u64;
-        let within = (position % BLOCK as u64) as usize;
-        let count =
-            (bytes.len() - done).min(crate::persistent_overlay::CACHE_BLOCKS * BLOCK - within);
-        let planned = ROOTFS.with(|state| {
-            plan_persistent_write(
-                journal,
-                state.get(index).ok_or(Errno::EBADF)?,
-                state.image,
-                base_size,
-                position,
-                count,
-                free_blocks,
-                byte_source,
-            )
-        });
-        let plan = match planned {
-            Ok(plan) => plan,
-            Err(error) => {
-                failure = Some(error);
-                break;
-            }
-        };
-        let mut read_base = |at, target: &mut [u8]| match image_ino {
-            Some(image_ino) => image_read.read(image_ino, at, target, &mut *byte_source),
-            None => Err(Errno::EIO),
-        };
-        let written = if resizable {
-            journal.write_file_at_buffered(
-                ino,
-                base_size,
-                position,
-                &bytes[done..done + plan.bytes],
-                &mut read_base,
-            )
-        } else {
-            journal.write_fixed_file_at_buffered(
-                ino,
-                base_size,
-                position,
-                &bytes[done..done + plan.bytes],
-                &mut read_base,
-            )
-        };
-        let written = match written {
-            Ok(written) if written != 0 && written <= plan.bytes => written,
-            Ok(_) => {
-                failure = Some(Errno::EIO);
-                break;
-            }
-            Err(error) => {
-                failure = Some(error);
-                break;
-            }
-        };
-        let charge = plan.block_costs[(within + written - 1) / BLOCK];
-        ROOTFS.with(|state| {
-            if let Some(inode) = state.get_mut(index) {
-                inode.allocated_blocks += charge;
-                if resizable {
-                    inode.persistent_size = Some(
-                        inode
-                            .persistent_size
-                            .unwrap_or(base_size)
-                            .max(position + written as u64),
-                    );
-                }
-            }
-            state.persistent_allocated_blocks = state
-                .persistent_allocated_blocks
-                .and_then(|total| total.checked_add(charge));
-        });
-        free_blocks -= charge;
-        done += written;
-        if written < plan.bytes {
-            break;
-        }
-    }
-    if done != 0 {
-        ROOTFS.with(|state| {
-            if let Some(inode) = state.get_mut(index) {
-                inode.clear_setid_on_modify();
-                inode.touch_modified();
-                if resizable {
-                    state.dirty_persistent_timestamps.insert(index);
-                }
-            }
-        });
-        Ok(done)
-    } else {
-        Err(failure.unwrap_or(Errno::EIO))
-    }
-}
-
 /// Truncate an open rootfs regular file to `length`, zero-filling any growth.
 /// Truncating to 0 needs no base bytes (a `LazyMember` truncated to 0 needs no
 /// archive fetch either); a non-zero truncate copies the base file or lazy-
@@ -6048,7 +3585,7 @@ impl RootfsState {
 }
 
 fn positioned_reads_enabled() -> bool {
-    fixed_persistence_enabled() || mounted::has_positioned_namespace()
+    mounted::has_positioned_namespace()
 }
 
 fn verified_file_read(index: u32) -> Result<Option<VerifiedFileRead>, Errno> {
@@ -6157,10 +3694,6 @@ fn reclaim_io_read_caches() {
         state.archive_verified_reads.clear();
     });
     crate::page_cache::clear();
-    crate::rootfs_image::discard_read_caches();
-    if let Some(mut active) = PERSISTENT_ROOTFS.try_lock() {
-        if let Some(mount) = active.as_mut() { mount.journal.discard_read_caches(); }
-    }
 }
 
 fn allocate_verified_chunk(plan: &VerifiedFileRead, length: usize) -> Result<crate::io_buffer::IoBuffer<u8>, Errno> {
@@ -6354,34 +3887,6 @@ where
     if offset < 0 {
         return Err(Errno::EINVAL);
     }
-    if fixed_persistence_enabled() && !declares_digest(idx) {
-        let plan = ROOTFS.with(|state| {
-            let inode = state.get(idx).ok_or(Errno::EBADF)?;
-            match inode.kind {
-                InodeKind::BaseRegular {
-                    blob_id,
-                    size,
-                    source: BaseSource::Image,
-                } => Ok(Some((inode.ino, Some(blob_id), size))),
-                InodeKind::PersistentRegular => Ok(Some((inode.ino, None, 0))),
-                _ => Ok(None),
-            }
-        })?;
-        if let Some((ino, image_ino, base_size)) = plan {
-            let mut image_read = ImageReadCursor::new();
-            return PERSISTENT_ROOTFS
-                .lock()
-                .as_mut()
-                .ok_or(Errno::EIO)?
-                .journal
-                .read_file_at(ino, base_size, offset as u64, buf, |at, dst| {
-                    match image_ino {
-                        Some(image_ino) => image_read.read(image_ino, at, dst, &mut byte_source),
-                        None => Err(Errno::EIO),
-                    }
-                });
-        }
-    }
     if (stream_archives || positioned_reads_enabled()) && declares_digest(idx) {
         if let Some(count) = read_verified_file(idx, offset as u64, buf, &mut byte_source)? {
             return Ok(count);
@@ -6417,7 +3922,7 @@ where
                 buf[..n].copy_from_slice(&data[start..start + n]);
                 Ok(Plan::Done(n))
             }
-            InodeKind::PersistentRegular => state.mounted_filesystem()
+            InodeKind::VolumeRegular => state.mounted_filesystem()
                 .read_positioned_file(number, offset as u64, buf).map(Plan::Done),
             InodeKind::BaseRegular {
                 blob_id,
@@ -6824,7 +4329,7 @@ pub(crate) fn acquire_group_read_lease(handle: i64) -> Result<(), Errno> {
         // the final lease retires. Existing mappings cannot be frozen this
         // way, so refuse admission rather than detach their live bytes.
         // This does not enable writable persistent shared mappings.
-        if !matches!(inode.kind, InodeKind::BaseRegular { .. } | InodeKind::Regular(_) | InodeKind::LazyMember { .. } | InodeKind::PersistentRegular)
+        if !matches!(inode.kind, InodeKind::BaseRegular { .. } | InodeKind::Regular(_) | InodeKind::LazyMember { .. } | InodeKind::VolumeRegular)
             || inode.group_read_leases == 0 && inode.map_pins != 1 {
             return Err(Errno::EOPNOTSUPP);
         }
@@ -6895,7 +4400,7 @@ pub(crate) fn exec_content_id(handle: i64) -> Option<core::num::NonZeroU64> {
         }
         // A verified standalone lazy file keeps its version when it becomes
         // resident. A length-only deferred read cannot attest stable bytes.
-        if !matches!(inode.kind, InodeKind::Regular(_) | InodeKind::PersistentRegular |
+        if !matches!(inode.kind, InodeKind::Regular(_) | InodeKind::VolumeRegular |
             InodeKind::BaseRegular { source: BaseSource::Image, .. }) && !inode.has_verified_deferred_bytes()
         {
             return None;
@@ -7163,8 +4668,8 @@ fn link_unmarked(old: &[u8], new: &[u8]) -> Result<(), Errno> {
     mounted::link(&old_comps, &new_comps)
 }
 
-fn change_persistent_owner(
-    metadata: &mut PersistentInodeMetadata,
+fn change_owner(
+    metadata: &mut InodeMetadata,
     uid: u32,
     gid: u32,
     clear_setid: bool,
@@ -7184,24 +4689,6 @@ fn change_persistent_owner(
     metadata.touch_changed();
 }
 
-fn update_persistent_inode_metadata(
-    index: u32,
-    update: impl FnOnce(&mut PersistentInodeMetadata) -> Result<(), Errno>,
-) -> Result<(), Errno> {
-    let mut change = ROOTFS.with(|state| {
-        PreparedPersistentMetadataChange::from_inode(
-            index,
-            state.get(index).ok_or(Errno::ENOENT)?,
-        )
-    })?;
-    update(&mut change.metadata)?;
-    let mut active = PERSISTENT_ROOTFS.lock();
-    let journal = &mut active.as_mut().ok_or(Errno::EIO)?.journal;
-    let mutation = change.mutation(journal)?;
-    journal.commit(&[mutation])?;
-    ROOTFS.with(|state| change.apply(state))
-}
-
 enum MetadataTarget<'a> {
     Path(&'a [u8]),
     Handle(i64),
@@ -7209,7 +4696,7 @@ enum MetadataTarget<'a> {
 
 fn update_metadata(
     target: MetadataTarget<'_>,
-    update: impl FnOnce(&mut PersistentInodeMetadata) -> Result<(), Errno>,
+    update: impl FnOnce(&mut InodeMetadata) -> Result<(), Errno>,
 ) -> Result<(), Errno> {
     mounted::update_metadata(target, update)
 }
@@ -7224,7 +4711,7 @@ fn set_mode(target: MetadataTarget<'_>, mode: u32) -> Result<(), Errno> {
 
 fn set_owner(target: MetadataTarget<'_>, uid: u32, gid: u32, clear_setid: bool) -> Result<(), Errno> {
     update_metadata(target, |fields| {
-        change_persistent_owner(fields, uid, gid, clear_setid);
+        change_owner(fields, uid, gid, clear_setid);
         Ok(())
     })
 }
@@ -7333,306 +4820,6 @@ pub fn statfs(path: &[u8]) -> Result<WasmStatfs, Errno> {
     mounted::statfs()
 }
 
-pub fn statfs_for_exec(path: &[u8]) -> Result<WasmStatfs, Errno> {
-    if !fixed_persistence_enabled() {
-        return statfs(path);
-    }
-    if !owns_path(path) {
-        return Err(Errno::ENOENT);
-    }
-    Ok(WasmStatfs {
-        f_type: crate::kandelo_image_fs::KANDELO_IMAGE_SUPER_MAGIC,
-        f_bsize: 4096,
-        f_blocks: 0,
-        f_bfree: 0,
-        f_bavail: 0,
-        f_files: 0,
-        f_ffree: 0,
-        f_fsid: 0,
-        f_namelen: 255,
-        f_frsize: 4096,
-        f_flags: if is_nosuid() {
-            wasm_posix_shared::statfs_flags::ST_NOSUID
-        } else {
-            0
-        },
-        _pad: 0,
-    })
-}
-
-fn persistent_inode_blocks(inode: &Inode) -> Result<u64, Errno> {
-    Ok(match &inode.kind {
-        InodeKind::PersistentRegular => inode.allocated_blocks,
-        InodeKind::BaseRegular {
-            source: BaseSource::Image,
-            ..
-        } => inode.allocated_blocks,
-        InodeKind::Regular(bytes) => blocks_for_file(bytes.len() as u64),
-        InodeKind::Symlink(target) if target.len() > 40 => blocks_for_file(target.len() as u64),
-        InodeKind::Dir(entries) => {
-            let mut counter = crate::kandelo_image_write::DirectorySizeCounter::new();
-            for name in entries.keys() {
-                counter.push(name.len())?;
-            }
-            blocks_for_file(counter.size())
-        }
-        _ => 0,
-    })
-}
-
-fn persistent_deferred_record_bytes(inode: &Inode) -> u64 {
-    let source_path_len = match &inode.kind {
-        InodeKind::LazyMember { source_path, .. } => source_path.len(),
-        InodeKind::BaseRegular {
-            source: BaseSource::Host,
-            ..
-        } if inode.deferred_base || !inode.deferred_payload.is_empty() => 0,
-        _ => return 0,
-    };
-    let bytes = u64::from(crate::sdef::RECORD_HEADER_SIZE)
-        + source_path_len as u64
-        + inode.deferred_payload.len() as u64
-        + inode.deferred_uri.len() as u64;
-    bytes.div_ceil(4) * 4
-}
-
-fn persistent_deferred_section_bytes(state: &RootfsState, retired: &[u32]) -> Result<u64, Errno> {
-    let mut bytes = u64::from(crate::sdef::HEADER_SIZE);
-    for (index, inode) in state.inodes.iter().enumerate() {
-        if let Some(inode) = inode
-            .as_ref()
-            .filter(|_| !retired.contains(&(index as u32)))
-        {
-            bytes = bytes
-                .checked_add(persistent_deferred_record_bytes(inode))
-                .ok_or(Errno::EIO)?;
-        }
-    }
-    for (archive_id, archive) in &state.archives {
-        let referenced = state.inodes.iter().enumerate().any(|(index, inode)| {
-            !retired.contains(&(index as u32)) && inode.as_ref().is_some_and(|inode| {
-                matches!(&inode.kind,
-                    InodeKind::LazyMember { archive_id: member_archive, .. } if member_archive == archive_id)
-            })
-        });
-        if referenced {
-            let record = u64::from(crate::sdef::ARCHIVE_ENTRY_SIZE)
-                + archive.payload.len() as u64
-                + archive.uri.len() as u64;
-            bytes = bytes
-                .checked_add(record.div_ceil(4) * 4)
-                .ok_or(Errno::EIO)?;
-        }
-    }
-    Ok(bytes)
-}
-
-fn persistent_directory_blocks_after(
-    parent: u64,
-    entries: &DirectoryEntries<'_>,
-    mutations: &[Mutation],
-) -> Result<u64, Errno> {
-    let mut inserted = crate::IoBuffer::try_with_capacity(mutations.len())?;
-    for mutation in mutations {
-        if let Mutation::Put {
-            key:
-                OverlayKey::Dirent {
-                    parent: changed,
-                    name,
-                },
-            ..
-        } = mutation
-        {
-            if *changed == parent && !entries.contains_key(name) {
-                inserted.push(name.as_slice());
-            }
-        }
-    }
-    inserted.sort_unstable();
-    let mut original = entries
-        .keys()
-        .filter(|name| {
-            !mutations.iter().any(|mutation| {
-                matches!(mutation, Mutation::Delete {
-                key: OverlayKey::Dirent { parent: changed, name: removed }
-            } if *changed == parent && removed == *name)
-            })
-        })
-        .map(Vec::as_slice)
-        .peekable();
-    let mut added = inserted.into_iter().peekable();
-    let mut counter = crate::kandelo_image_write::DirectorySizeCounter::new();
-    loop {
-        let name = match (original.peek(), added.peek()) {
-            (Some(original_name), Some(added_name)) if original_name < added_name => {
-                original.next()
-            }
-            (None, Some(_)) | (Some(_), Some(_)) => added.next(),
-            (Some(_), None) => original.next(),
-            (None, None) => break,
-        };
-        counter.push(name.ok_or(Errno::EIO)?.len())?;
-    }
-    Ok(blocks_for_file(counter.size()))
-}
-
-fn persistent_namespace_blocks(
-    state: &RootfsState,
-    mutations: &[Mutation],
-    timestamps: &[(u32, NamespaceTimestamp)],
-) -> Result<u64, Errno> {
-    let mut projected = i128::from(state.persistent_allocated_blocks.ok_or(Errno::EIO)?);
-    let mut parents = crate::IoBuffer::try_with_capacity(mutations.len())?;
-    let mut outgoing: crate::IoBuffer<(u32, u32)> = crate::IoBuffer::try_with_capacity(mutations.len())?;
-    for (position, mutation) in mutations.iter().enumerate() {
-        let key = match mutation {
-            Mutation::Put { key, .. } | Mutation::Delete { key } => key,
-        };
-        if mutations[..position].iter().any(|previous| match previous {
-            Mutation::Put { key: previous, .. } | Mutation::Delete { key: previous } => {
-                previous == key
-            }
-        }) {
-            return Err(Errno::EIO);
-        }
-        match key {
-            OverlayKey::Inode(ino) => {
-                let Mutation::Put { value, .. } = mutation else {
-                    return Err(Errno::EIO);
-                };
-                if *ino < state.next_ino {
-                    return Err(Errno::EIO);
-                }
-                projected += i128::from(persistent_inode_blocks(
-                    &decode_persistent_inode(*ino, value)?,
-                )?);
-            }
-            OverlayKey::Dirent { parent, name } => {
-                let index = timestamps
-                    .iter()
-                    .find_map(|(index, _)| {
-                        state
-                            .get(*index)
-                            .filter(|inode| inode.ino == *parent)
-                            .map(|_| *index)
-                    })
-                    .ok_or(Errno::EIO)?;
-                let InodeKind::Dir(entries) = &state.get(index).ok_or(Errno::EIO)?.kind else {
-                    return Err(Errno::EIO);
-                };
-                if !parents.contains(&index) {
-                    parents.push(index);
-                }
-                if let Some(target) = entries.get(name) {
-                    if let Some((_, count)) = outgoing.iter_mut().find(|(index, _)| index == target)
-                    {
-                        *count += 1;
-                    } else {
-                        outgoing.push((*target, 1));
-                    }
-                }
-            }
-            _ => return Err(Errno::EIO),
-        }
-    }
-    for index in parents {
-        let inode = state.get(index).ok_or(Errno::EIO)?;
-        let InodeKind::Dir(entries) = &inode.kind else {
-            return Err(Errno::EIO);
-        };
-        projected += i128::from(persistent_directory_blocks_after(
-            inode.ino, entries, mutations,
-        )?) - i128::from(persistent_inode_blocks(inode)?);
-    }
-    let mut retired = crate::IoBuffer::try_with_capacity(outgoing.len())?;
-    for (index, removed) in outgoing {
-        let inode = state.get(index).ok_or(Errno::EIO)?;
-        let mut added = 0u64;
-        for mutation in mutations {
-            if let Mutation::Put {
-                key: OverlayKey::Dirent { .. },
-                value,
-            } = mutation
-            {
-                let target =
-                    u64::from_le_bytes(value.as_slice().try_into().map_err(|_| Errno::EIO)?);
-                added += u64::from(target == inode.ino);
-            }
-        }
-        let remaining = if inode.is_dir() {
-            u64::from(added >= u64::from(removed))
-        } else {
-            u64::from(inode.nlink)
-                .checked_add(added)
-                .and_then(|links| links.checked_sub(u64::from(removed)))
-                .ok_or(Errno::EIO)?
-        };
-        if remaining == 0 && inode.open_count == 0 && inode.map_pins == 0 {
-            projected -= i128::from(persistent_inode_blocks(inode)?);
-            retired.push(index);
-        }
-    }
-    if retired.iter().any(|index| {
-        state
-            .get(*index)
-            .is_some_and(|inode| persistent_deferred_record_bytes(inode) != 0)
-    }) {
-        projected += i128::from(blocks_for_file(persistent_deferred_section_bytes(
-            state, &retired,
-        )?)) - i128::from(blocks_for_file(persistent_deferred_section_bytes(
-            state,
-            &[],
-        )?));
-    }
-    u64::try_from(projected).map_err(|_| Errno::EIO)
-}
-
-fn persistent_statfs() -> Result<WasmStatfs, Errno> {
-    let mut active = PERSISTENT_ROOTFS.lock();
-    let journal = &mut active.as_mut().ok_or(Errno::EIO)?.journal;
-    if let Some(error) = journal.recorded_error() {
-        return Err(error);
-    }
-    ROOTFS.with(|state| {
-        let geometry = state.image.ok_or(Errno::EIO)?;
-        let capacity_blocks = geometry.capacity_bytes.div_ceil(4096);
-        let max_blocks = u32::try_from(capacity_blocks).map_err(|_| Errno::EIO)?;
-        let total = match state.persistent_allocated_blocks {
-            Some(total) => total,
-            None => {
-                let mut total = u64::from(planned_data_start_with_inodes(max_blocks, geometry.inode_capacity().ok_or(Errno::EIO)?));
-                for inode in state.inodes.iter().flatten() {
-                    total = total.checked_add(persistent_inode_blocks(inode)?).ok_or(Errno::EIO)?;
-                }
-                let deferred_bytes = persistent_deferred_section_bytes(state, &[])?;
-                total = total.checked_add(blocks_for_file(deferred_bytes)).ok_or(Errno::EIO)?;
-                state.persistent_allocated_blocks = Some(total);
-                total
-            }
-        };
-        let (inodes, free_inodes) = state.image_inode_counts().ok_or(Errno::EIO)?;
-        let free_blocks = capacity_blocks.saturating_sub(total);
-        Ok(WasmStatfs {
-            f_type: crate::kandelo_image_fs::KANDELO_IMAGE_SUPER_MAGIC,
-            f_bsize: 4096,
-            f_blocks: capacity_blocks,
-            f_bfree: free_blocks,
-            f_bavail: free_blocks,
-            f_files: inodes,
-            f_ffree: free_inodes,
-            f_fsid: 0,
-            f_namelen: 255,
-            f_frsize: 4096,
-            f_flags: if is_nosuid() {
-                wasm_posix_shared::statfs_flags::ST_NOSUID
-            } else {
-                0
-            },
-            _pad: 0,
-        })
-    })
-}
-
 // ---------------------------------------------------------------------------
 // Tree export (RXPT): serialize the overlay-owned `/` tree's METADATA. This is
 // a metadata-only view of the authoritative overlay state; its caller is the
@@ -7678,7 +4865,7 @@ fn export_emit(out: &mut Vec<u8>, inode: &Inode, abs_path: &[u8]) {
     let (kind, target): (u8, &[u8]) = match &inode.kind {
         InodeKind::Dir(_) => (EXPORT_KIND_DIR, b""),
         InodeKind::BaseRegular { .. } => (EXPORT_KIND_BASE_REGULAR, b""),
-        InodeKind::Regular(_) | InodeKind::PersistentRegular => (EXPORT_KIND_COW_REGULAR, b""),
+        InodeKind::Regular(_) | InodeKind::VolumeRegular => (EXPORT_KIND_COW_REGULAR, b""),
         InodeKind::Symlink(t) => (EXPORT_KIND_SYMLINK, t.as_slice()),
         InodeKind::Special(_) => (EXPORT_KIND_SPECIAL, b""),
         InodeKind::LazyMember { .. } => (EXPORT_KIND_LAZY_MEMBER, b""),
@@ -7805,283 +4992,6 @@ pub fn export_tree_read(offset: i64, out: &mut [u8]) -> Result<usize, Errno> {
     })
 }
 
-// ---------------------------------------------------------------------------
-// Image export: emit a real KIFS `/` image from the authoritative overlay
-// tree, streamed.
-//
-// WHAT THE KERNEL WRITES, AND WHAT IT ONLY CARRIES
-//
-// `export_tree` above serializes tree METADATA (RXPT), and the host rebuilds an
-// image from it by cloning the frozen base image and reconciling
-// (`host/src/vfs/rootfs-overlay-export.ts`). That host step is what W-4
-// deletes. What moves here is the part the kernel is the authority for: the
-// filesystem body. The container's three JSON sections stay host-side ON
-// PURPOSE — they carry fetch URLs, transports, integrity digests, activation
-// modes and atomic-group seals, which the kernel's image description has
-// deliberately never carried. The kernel is downstream of the host's decision
-// about which bytes it may hand over, and inventing a URL to write into an
-// image would invert that.
-//
-// WHY IT STREAMS
-//
-// `lamp.vfs` is 249 MiB. `export_tree_read` caches its whole buffer because
-// tree metadata is small; an image is not. So the build pass produces only the
-// image's STRUCTURE — superblock, bitmaps, inode table, directory data,
-// indirect blocks — and records each file's content as a reference. Bytes are
-// pulled per chunk as the cursor reaches them: an image-backed file streams out
-// of the `/` image the kernel already has mounted, through the same KIFS reader
-// `load_image` walked it with, and is never resident.
-// ---------------------------------------------------------------------------
-
-/// Where one emitted file's bytes come from. An entry's index in
-/// [`ExportPlan::contents`] is the `id` handed to the writer.
-enum ImageContent {
-    /// Bytes in the loaded `/` image at KIFS inode N. Streamed.
-    Image(u64),
-    /// Bytes the overlay owns, at arena index N. Already resident.
-    Overlay(u32),
-    Persistent {
-        inode: u64,
-        image_inode: Option<u64>,
-        base_size: u64,
-    },
-}
-
-/// A built image: its structure, plus how to resolve each content reference.
-pub struct ExportPlan {
-    image: crate::kandelo_image_write::KandeloImage,
-    contents: crate::io_buffer::IoBuffer<ImageContent>,
-    image_read_cache: ImageExportReadCache,
-}
-
-impl ExportPlan {
-    pub fn len(&self) -> u64 {
-        self.image.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.image.is_empty()
-    }
-}
-
-/// Resolves an emitted image's content references while a chunk is served.
-struct ExportContentSource<'a, F> {
-    contents: &'a [ImageContent],
-    byte_source: core::cell::RefCell<&'a mut F>,
-    image_read: core::cell::RefCell<ImageReadCursor<'a>>,
-}
-
-impl<F> crate::kandelo_image_write::ContentSource for ExportContentSource<'_, F>
-where
-    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-{
-    fn read_exact_at(&self, id: u64, offset: u64, dst: &mut [u8]) -> Result<(), Errno> {
-        let entry = self
-            .contents
-            .get(usize::try_from(id).map_err(|_| Errno::EIO)?)
-            .ok_or(Errno::EIO)?;
-        match entry {
-            ImageContent::Image(ino) => {
-                let mut byte_source = self.byte_source.borrow_mut();
-                let n = self.image_read.borrow_mut().read(*ino, offset, dst, &mut **byte_source)?;
-                if n != dst.len() {
-                    return Err(Errno::EIO);
-                }
-                Ok(())
-            }
-            ImageContent::Overlay(idx) => ROOTFS.with(|state| {
-                let inode = state.get(*idx).ok_or(Errno::EIO)?;
-                let InodeKind::Regular(data) = &inode.kind else {
-                    return Err(Errno::EIO);
-                };
-                let start = usize::try_from(offset).map_err(|_| Errno::EIO)?;
-                let end = start.checked_add(dst.len()).ok_or(Errno::EIO)?;
-                dst.copy_from_slice(data.get(start..end).ok_or(Errno::EIO)?);
-                Ok(())
-            }),
-            ImageContent::Persistent { inode, image_inode, base_size } => {
-                let mut byte_source = self.byte_source.borrow_mut();
-                let read = PERSISTENT_ROOTFS
-                    .lock()
-                    .as_mut()
-                    .ok_or(Errno::EIO)?
-                    .journal
-                    .read_file_at(*inode, *base_size, offset, dst, |at, bytes| {
-                        match image_inode {
-                            Some(image_inode) => self.image_read.borrow_mut().read(*image_inode, at, bytes, &mut **byte_source),
-                            None => Err(Errno::EIO),
-                        }
-                    })?;
-                if read != dst.len() {
-                    return Err(Errno::EIO);
-                }
-                Ok(())
-            }
-        }
-    }
-}
-
-/// Progress through a directory in namespace order. Each level retains only
-/// its last emitted name, so wide directories can share the export budget
-/// with the serialized metadata they produce.
-struct ExportDirectory {
-    overlay: u32,
-    image: u32,
-    after: crate::IoBuffer<u8>,
-}
-
-impl ExportDirectory {
-    fn new(overlay: u32, image: u32) -> Self {
-        Self { overlay, image, after: crate::IoBuffer::new() }
-    }
-}
-
-/// What an overlay node becomes in the image. Snapshotted out of the store so
-/// the writer is never driven while the store is borrowed.
-enum ExportNode {
-    Dir,
-    ImageFile(u64, u64),
-    OverlayFile(u32, u64),
-    PersistentFile {
-        inode: u64,
-        image_inode: Option<u64>,
-        base_size: u64,
-        size: u64,
-    },
-    /// A deferred file the export can DESCRIBE: an archive member, whose real
-    /// size, backing archive and member path the overlay already holds. Written
-    /// as a zero-length body inode plus a record in the image's deferred
-    /// section, which is what preserves laziness -- materializing the bytes
-    /// here is what makes a 249 MiB image impossible.
-    LazyMember {
-        archive_id: u32,
-        source_path: OwnedMetadata,
-        size: u64,
-        /// The file's own fetch description, when it has one. An archive member
-        /// usually does not -- the archive carries the transport -- but a file
-        /// fetched STANDALONE (`archive_id == 0`) has nothing else.
-        payload: OwnedMetadata,
-        /// Where a STANDALONE file's bytes are, and what they must hash to. An
-        /// archive member carries no address of its own -- its archive's is the
-        /// one and only answer -- so `uri` is empty for one.
-        uri: OwnedMetadata,
-        digest: [u8; crate::sdef::DIGEST_LEN],
-    },
-    /// A host-backed base file the loaded image DID describe: the description
-    /// was retained verbatim at load, and is re-emitted here under the inode
-    /// this export assigns. The kernel never parses it -- it is a courier.
-    LazyBase {
-        size: u64,
-        payload: OwnedMetadata,
-        uri: OwnedMetadata,
-        digest: [u8; crate::sdef::DIGEST_LEN],
-    },
-    /// A host-backed base file with no retained description. The kernel has
-    /// nothing that says where its bytes are: the blob id is the SOURCE image's
-    /// inode number and this export assigns new ones. That is a base file placed
-    /// by [`insert_base_file`], whose bytes are ordinary host files
-    /// rather than a deferred fetch -- so it is not a missing payload, it is a
-    /// file this export cannot serialize at all. It still writes an empty file.
-    LazyStub,
-    Symlink(OwnedMetadata),
-    Special(u32),
-}
-
-fn planned_data_start_with_inodes(max_blocks: u32, total_inodes: u32) -> u32 {
-    let inode_bitmap_blocks = total_inodes.div_ceil(4096 * 8);
-    let block_bitmap_blocks = max_blocks.div_ceil(4096 * 8);
-    let inode_table_blocks = total_inodes.div_ceil(32);
-    1 + inode_bitmap_blocks + block_bitmap_blocks + inode_table_blocks
-}
-
-/// Blocks one file's data occupies, including the indirect blocks that address
-/// it. Mirrors the writer's allocation rather than guessing: ten direct blocks,
-/// then single-, double-, and triple-indirect pointer trees.
-fn blocks_for_file(size: u64) -> u64 {
-    let data = size.div_ceil(4096);
-    if data <= 10 {
-        return data;
-    }
-    let indirect_data = core::cmp::min(data - 10, 1024);
-    let mut total = 10 + indirect_data + 1; // + the single indirect block
-    let double_data = core::cmp::min(data - 10 - indirect_data, 1024 * 1024);
-    if double_data > 0 {
-        let l1 = double_data.div_ceil(1024);
-        total += double_data + l1 + 1;
-    }
-    let triple_data = data - 10 - indirect_data - double_data;
-    if triple_data > 0 {
-        total += triple_data
-            + triple_data.div_ceil(1024)
-            + triple_data.div_ceil(1024 * 1024)
-            + 1;
-    }
-    total
-}
-
-#[derive(Default)]
-struct SparseFileBlockCounter {
-    blocks: u64,
-    indirect: bool,
-    double_indirect: bool,
-    triple_indirect: bool,
-    last_double_group: Option<u32>,
-    last_triple_top: Option<u64>,
-    last_triple_leaf: Option<u64>,
-}
-
-impl SparseFileBlockCounter {
-    fn push(&mut self, block: u32) {
-        self.blocks += 1;
-        if block >= 10 + 1024 + 1024 * 1024 {
-            self.triple_indirect = true;
-            let relative = (block - 10 - 1024 - 1024 * 1024) as u64;
-            let top = relative / (1024 * 1024);
-            let leaf = relative / 1024;
-            if self.last_triple_top != Some(top) {
-                self.blocks += 1;
-                self.last_triple_top = Some(top);
-            }
-            if self.last_triple_leaf != Some(leaf) {
-                self.blocks += 1;
-                self.last_triple_leaf = Some(leaf);
-            }
-        } else if block >= 10 + 1024 {
-            self.double_indirect = true;
-            let group = (block - 10 - 1024) / 1024;
-            if self.last_double_group != Some(group) {
-                self.blocks += 1;
-                self.last_double_group = Some(group);
-            }
-        } else if block >= 10 {
-            self.indirect = true;
-        }
-    }
-
-    fn total(self) -> u64 {
-        self.blocks + u64::from(self.indirect) + u64::from(self.double_indirect) + u64::from(self.triple_indirect)
-    }
-}
-
-fn next_export_child(stack: &mut crate::IoBuffer<ExportDirectory>) -> Result<Option<u32>, Errno> {
-    while let Some(directory) = stack.last_mut() {
-        let child = ROOTFS.with(|state| {
-            let inode = state.get(directory.overlay).ok_or(Errno::EIO)?;
-            let InodeKind::Dir(entries) = &inode.kind else { return Err(Errno::ENOTDIR); };
-            let Some((name, child)) = entries.next_after(&directory.after) else { return Ok(None); };
-            directory.after.clear();
-            directory.after.try_reserve_exact(name.len())?;
-            directory.after.extend_from_slice(name);
-            Ok(Some(*child))
-        })?;
-        if child.is_some() {
-            return Ok(child);
-        }
-        stack.pop();
-    }
-    Ok(None)
-}
-
 fn own_export_metadata(bytes: &[u8]) -> Result<OwnedMetadata, Errno> {
     OwnedMetadata::copy_from(&crate::io_buffer::IO_MEMORY, bytes)
 }
@@ -8140,613 +5050,8 @@ impl UsedArchives {
     }
 }
 
-fn insert_export_identity<K: Ord + crate::prepared_map::MapMemory>(
-    identities: &mut crate::prepared_map::PreparedMap<K, u32>,
-    key: K,
-    value: u32,
-) -> Result<(), Errno> {
-    let budget = &crate::io_buffer::IO_MEMORY;
-    let reservation = crate::prepared_map::PreparedEntry::<K, u32>::reserve_in(budget, 0)?;
-    let prepared = crate::prepared_map::PreparedEntry::new_reserved_in(budget, key, value, reservation)?;
-    identities.insert_prepared(prepared);
-    Ok(())
-}
-
-/// Convert to the legacy image's signed millisecond representation.
-fn image_timestamp_ms((seconds, nanos): FileTime) -> Result<i64, Errno> {
-    i64::try_from(i128::from(seconds) * 1000 + i128::from(nanos / 1_000_000))
-        .map_err(|_| Errno::EOVERFLOW)
-}
-
-/// Copy ownership, permissions and timestamps from the overlay inode onto the
-/// emitted one.
-///
-/// Ownership goes first: `chown` clears a regular file's set-user and set-group
-/// bits, so applying the mode afterwards is what preserves a setuid binary —
-/// the same ordering the image builders use. Timestamps go last, because every
-/// mutation before them stamps ctime.
-fn apply_export_metadata(
-    writer: &mut crate::kandelo_image_write::KandeloImageWriter,
-    overlay: u32,
-    out_ino: u32,
-) -> Result<(), Errno> {
-    let (uid, gid, mode, is_symlink, atime, mtime, ctime) = ROOTFS.with(|state| {
-        let inode = state.get(overlay).ok_or(Errno::EIO)?;
-        Ok::<_, Errno>((
-            inode.uid,
-            inode.gid,
-            inode.mode,
-            matches!(inode.kind, InodeKind::Symlink(_)),
-            image_timestamp_ms((inode.atime_sec, inode.atime_nsec))?,
-            image_timestamp_ms((inode.mtime_sec, inode.mtime_nsec))?,
-            image_timestamp_ms((inode.ctime_sec, inode.ctime_nsec))?,
-        ))
-    })?;
-    writer.set_owner(out_ino, uid, gid)?;
-    // A symlink's permission bits are not meaningful and the writer fixes them
-    // at 0777, as the KIFS format has always written them; overwriting them
-    // would diverge from every existing image.
-    if !is_symlink {
-        writer.set_mode(out_ino, mode)?;
-    }
-    match ROOTFS.with(|state| state.export_timestamp_ms) {
-        Some(fixed) => {
-            let fixed = i64::try_from(fixed).map_err(|_| Errno::EOVERFLOW)?;
-            writer.set_times(out_ino, fixed, fixed, fixed)
-        }
-        None => writer.set_times(out_ino, atime, mtime, ctime),
-    }?;
-    Ok(())
-}
-
-/// Walk the overlay and build a complete KIFS image for it.
-///
-/// The walk uses an explicit stack, not recursion, for the same reason
-/// [`load_image`]'s does: tree depth is untrusted input in a browser and the
-/// kernel has no guard page under its shadow stack. `export_tree`'s walk
-/// recurses because it predates that rule; a new walk should not adopt it.
-pub fn build_export_image(
-    byte_source: &mut dyn FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-) -> Result<ExportPlan, Errno> {
-    let preserve_capacity = fixed_persistence_enabled();
-    let result = build_export_image_with_capacity(preserve_capacity, byte_source);
-    if matches!(result, Err(Errno::ENOMEM)) {
-        let used = crate::io_buffer::IO_MEMORY.usage().0;
-        reclaim_io_read_caches();
-        if crate::io_buffer::IO_MEMORY.usage().0 < used {
-            return build_export_image_with_capacity(preserve_capacity, byte_source);
-        }
-    }
-    result
-}
-
 pub type ExportLazyUrlResolver = dyn Fn(&[u8]) -> Result<crate::IoBuffer<u8>, Errno>;
 const PORTABLE_IMAGE_HEADROOM_BLOCKS: u64 = 64 * 1024 * 1024 / 4096;
-
-fn build_export_image_with_capacity(
-    preserve_capacity: bool,
-    mut byte_source: &mut dyn FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-) -> Result<ExportPlan, Errno> {
-    use crate::kandelo_image_write::{Content, KandeloImageConfig, KandeloImageWriter};
-    let persistent = fixed_persistence_enabled();
-    // Pass one: size the image, under a single borrow so the tree cannot be
-    // observed in two states.
-    let (inode_count, data_blocks, oversized_file) = ROOTFS.with(|state| {
-        let mut inode_count = 0u64;
-        let mut data_blocks = 0u64;
-        let mut oversized_file = false;
-        let volume_image = state
-            .image
-            .is_some_and(|image| matches!(image.body, ImageBody::Volume(_)));
-        let mut count_file = |size: u64| {
-            if size > crate::kandelo_image_write::MAX_FILE_BYTES {
-                oversized_file = true;
-                0
-            } else {
-                blocks_for_file(size)
-            }
-        };
-        let mut stack = crate::io_buffer::IoBuffer::new();
-        let mut seen = crate::prepared_map::PreparedMap::default();
-        if let Some(root) = state.root {
-            stack.try_push(root)?;
-        }
-        while let Some(idx) = stack.pop() {
-            let Some(inode) = state.get(idx) else { continue };
-            if seen.contains_key(&idx) {
-                continue; // a hard link: one inode, already counted
-            }
-            insert_export_identity(&mut seen, idx, 0)?;
-            inode_count += 1;
-            match &inode.kind {
-                InodeKind::Dir(entries) => {
-                    // Records are 12 bytes at minimum; 40 is a generous mean
-                    // that keeps the estimate above reality for real trees.
-                    data_blocks += ((entries.len() as u64 * 40) + 24).div_ceil(4096).max(1);
-                    for &child in entries.values() {
-                        stack.try_push(child)?;
-                    }
-                }
-                InodeKind::BaseRegular { blob_id, size, source } => {
-                    if matches!(source, BaseSource::Image) {
-                        let journal_backed = persistent
-                            && inode.deferred_digest == crate::sdef::DIGEST_NONE
-                            && inode.mode & 0o6000 == 0;
-                        let export_size = if journal_backed {
-                            inode.persistent_size.unwrap_or(*size)
-                        } else {
-                            *size
-                        };
-                        if export_size > crate::kandelo_image_write::MAX_FILE_BYTES {
-                            let _ = count_file(export_size);
-                        } else if journal_backed || (!persistent && !volume_image) {
-                            // `allocated_blocks` counts pointer blocks as the
-                            // older formats and this export have them. A v3
-                            // volume's count does not.
-                            data_blocks += inode.allocated_blocks;
-                        } else if inode.base_dense {
-                            data_blocks += count_file(export_size);
-                        } else {
-                            let mut counter = SparseFileBlockCounter::default();
-                            with_image_file_allocations(state.image.ok_or(Errno::EIO)?, *blob_id,
-                                0..export_size.div_ceil(4096), &mut byte_source, |next_base| {
-                                    while let Some(block) = next_base()? { counter.push(block); }
-                                    Ok(())
-                                })?;
-                            data_blocks += counter.total();
-                        }
-                    }
-                    // A `Host`-sourced base file stays a lazy stub: no blocks.
-                }
-                InodeKind::Regular(data) => data_blocks += count_file(data.len() as u64),
-                InodeKind::PersistentRegular => {
-                    let size = inode.persistent_size.unwrap_or(0);
-                    if size > crate::kandelo_image_write::MAX_FILE_BYTES {
-                        let _ = count_file(size);
-                    } else {
-                        data_blocks += inode.allocated_blocks;
-                    }
-                }
-                InodeKind::Symlink(target) => {
-                    if target.len() as u64 > 40 {
-                        data_blocks += count_file(target.len() as u64);
-                    }
-                }
-                InodeKind::Special(_) | InodeKind::LazyMember { .. } => {}
-            }
-        }
-        Ok::<_, Errno>((inode_count, data_blocks, oversized_file))
-    })?;
-    if oversized_file {
-        return Err(Errno::EFBIG);
-    }
-    let required_inodes = u32::try_from(inode_count + RESERVED_IMAGE_INODES)
-        .map_err(|_| Errno::EFBIG)?;
-    let (requested_blocks, requested_inodes) = ROOTFS.with(|state| (
-        state.image_capacity_bytes.map_or(0, |bytes| bytes.div_ceil(4096)),
-        state.export_inode_capacity.or_else(|| state.image.and_then(|image| image.inode_capacity())),
-    ));
-    let mounted_capacity = if preserve_capacity {
-        ROOTFS.with(|state| state.image.and_then(|image| {
-            Some((image.capacity_bytes.div_ceil(4096), image.inode_capacity()?))
-        }))
-    } else {
-        None
-    };
-    if mounted_capacity.is_some_and(|(_, inodes)| required_inodes > inodes) {
-        return Err(Errno::ENOSPC);
-    }
-    // Bare trees keep the legacy mkfs defaults until their caller supplies an
-    // entry policy. A loaded image carries its own policy through a byte rebase.
-    let legacy_blocks = if requested_inodes.is_none() { u64::from(required_inodes) * 4 } else { 0 };
-    let builder_capacity = requested_blocks.max(legacy_blocks).max(64);
-    let mut max_blocks = u32::try_from(
-        mounted_capacity.map_or(builder_capacity, |(blocks, _)| blocks),
-    ).map_err(|_| Errno::EIO)?;
-    let capacity_for = |max_blocks| match mounted_capacity {
-        Some((_, inodes)) => inodes,
-        None => requested_inodes.map_or_else(
-            || crate::kandelo_image_write::legacy_inode_capacity(max_blocks),
-            |requested| requested.max(required_inodes),
-        ),
-    };
-    let mut inode_capacity = capacity_for(max_blocks);
-    let mut data_start = planned_data_start_with_inodes(max_blocks, inode_capacity);
-    // One or two rounds converge: a larger maximum needs a larger block bitmap,
-    // which pushes `data_start` out, which needs a larger maximum.
-    for _ in 0..4 {
-        let needed = u32::try_from(u64::from(data_start) + data_blocks + 64)
-            .map_err(|_| Errno::EIO)?;
-        if needed <= max_blocks || mounted_capacity.is_some() {
-            break;
-        }
-        max_blocks = needed;
-        inode_capacity = capacity_for(max_blocks);
-        data_start = planned_data_start_with_inodes(max_blocks, inode_capacity);
-    }
-    let total_blocks = core::cmp::min(
-        max_blocks,
-        u32::try_from(u64::from(data_start) + data_blocks + 64).map_err(|_| Errno::EIO)?,
-    );
-    let total_blocks = core::cmp::max(total_blocks, 16);
-
-    let mut writer = KandeloImageWriter::mkfs_with_inode_capacity(KandeloImageConfig {
-        size_bytes: u64::from(total_blocks) * 4096,
-        max_size_bytes: Some(u64::from(max_blocks) * 4096),
-        // The kernel chooses this image's length; nothing caps growth but the
-        // maximum above, so an underestimate costs a grow, not a failure.
-        growable_to_bytes: u64::from(max_blocks) * 4096,
-        // The writer's clock, which stamps the inodes IT creates -- the root
-        // above all, which `mkfs` makes before the walk starts and which the
-        // walk therefore never re-stamps. A normalised export has to set this
-        // too, or the root carries 0 while every other inode carries the
-        // requested instant, and the artifact is reproducible everywhere except
-        // its own root directory. With no requested instant it is Kandelo's
-        // reference instant, not 0: directories this walk fills are re-stamped
-        // by the writer as their entries are added, and 0 reads as "no
-        // timestamp" to the software that later stats them.
-        now_ms: ROOTFS
-            .with(|state| state.export_timestamp_ms)
-            .unwrap_or(wasm_posix_shared::KANDELO_REFERENCE_EPOCH_MILLIS),
-    }, Some(inode_capacity))?;
-    writer.reserve_inode_records(required_inodes)?;
-    // The kernel writes its deferred files into the body, so an export with
-    // none says so explicitly rather than staying silent — silence is what
-    // `load_image` refuses, and an image this kernel wrote must be one it can
-    // read back.
-    writer.declare_deferred_section()?;
-
-    let mut contents = crate::io_buffer::IoBuffer::new();
-    // Only multiply linked inodes need an identity after their first name.
-    let mut emitted = crate::prepared_map::PreparedMap::default();
-    // Archives already declared to the writer, so one is declared once however
-    // many of its members the tree holds.
-    let mut declared_archives = crate::prepared_map::PreparedMap::default();
-
-    let root_idx = ROOTFS.with(|state| state.root).ok_or(Errno::EIO)?;
-    let root_out = writer.root();
-    apply_export_metadata(&mut writer, root_idx, root_out)?;
-
-    let mut stack = crate::io_buffer::IoBuffer::new();
-    stack.try_push(ExportDirectory::new(root_idx, root_out))?;
-
-    while let Some(overlay) = next_export_child(&mut stack)? {
-        let directory = stack.last().ok_or(Errno::EIO)?;
-        let parent_out = directory.image;
-        let name = &directory.after;
-        if let Some(&existing) = emitted.get(&overlay) {
-            writer.link(parent_out, name, existing)?;
-            continue;
-        }
-        let (node, mode, has_hard_links) = ROOTFS.with(|state| {
-            let inode = state.get(overlay).ok_or(Errno::EIO)?;
-            let node = match &inode.kind {
-                InodeKind::Dir(_) => ExportNode::Dir,
-                InodeKind::BaseRegular {
-                    blob_id,
-                    size,
-                    source,
-                } => match source {
-                    BaseSource::Image if persistent
-                        && inode.deferred_digest == crate::sdef::DIGEST_NONE
-                        && inode.mode & 0o6000 == 0 => ExportNode::PersistentFile {
-                            inode: inode.ino,
-                            image_inode: Some(*blob_id),
-                            base_size: *size,
-                            size: inode.persistent_size.unwrap_or(*size),
-                        },
-                    BaseSource::Image => ExportNode::ImageFile(*blob_id, *size),
-                    // The image does not carry these bytes; the host owns the
-                    // transport. Keep the file lazy rather than force-fetching
-                    // it, which is the behaviour the host reconciler documents.
-                    BaseSource::Host => {
-                        // Deferredness decides, not the description. A file
-                        // that IS deferred re-exports as deferred even when the
-                        // image it came from said nothing about where its bytes
-                        // live -- that is exactly as informative as the input
-                        // was, and `KLZY` inputs are never more informative
-                        // than that. Emitting a stub instead would turn a
-                        // 4,242-byte binary into an empty file and call the
-                        // export a success.
-                        if inode.deferred_base || !inode.deferred_payload.is_empty() {
-                            ExportNode::LazyBase {
-                                size: *size,
-                                payload: own_export_metadata(&inode.deferred_payload)?,
-                                uri: own_export_metadata(&inode.deferred_uri)?,
-                                digest: inode.deferred_digest,
-                            }
-                        } else {
-                            ExportNode::LazyStub
-                        }
-                    }
-                },
-                InodeKind::Regular(data) => {
-                    ExportNode::OverlayFile(overlay, data.len() as u64)
-                }
-                InodeKind::PersistentRegular => {
-                    ExportNode::PersistentFile {
-                        inode: inode.ino,
-                        image_inode: None,
-                        base_size: 0,
-                        size: inode.persistent_size.unwrap_or(0),
-                    }
-                }
-                InodeKind::Symlink(target) => ExportNode::Symlink(own_export_metadata(target)?),
-                InodeKind::Special(type_bits) => ExportNode::Special(*type_bits),
-                InodeKind::LazyMember {
-                    archive_id,
-                    source_path,
-                    size,
-                } => ExportNode::LazyMember {
-                    archive_id: *archive_id,
-                    source_path: own_export_metadata(source_path)?,
-                    size: *size,
-                    payload: own_export_metadata(&inode.deferred_payload)?,
-                    uri: own_export_metadata(&inode.deferred_uri)?,
-                    digest: inode.deferred_digest,
-                },
-            };
-            let has_hard_links = inode.nlink > 1 && !matches!(node, ExportNode::Dir);
-            Ok::<_, Errno>((node, inode.mode, has_hard_links))
-        })?;
-
-        let is_directory = matches!(node, ExportNode::Dir);
-        let out_ino = match node {
-            ExportNode::Special(type_bits) => {
-                writer.mknod_special(parent_out, name, mode, type_bits)?
-            }
-            ExportNode::Dir => writer.mkdir(parent_out, name, mode)?,
-            ExportNode::Symlink(target) => {
-                writer.symlink(parent_out, name, &target)?
-            }
-            ExportNode::LazyMember {
-                archive_id,
-                source_path,
-                size,
-                payload,
-                uri,
-                digest,
-            } => {
-                // Declare the archive before the first record that points into
-                // it. The length comes from the archive table this kernel
-                // loaded; without it the record would be a dangling reference
-                // and `encode` would refuse the whole section — which is the
-                // behaviour we want, but the export should not have built an
-                // image it cannot finish.
-                //
-                // `archive_id == 0` has no archive to declare: the file is
-                // fetched standalone and its own payload says where from.
-                if archive_id != 0 && !declared_archives.contains_key(&archive_id) {
-                    let (bytes, payload, uri, digest) = ROOTFS
-                        .with(|state| {
-                            let entry = state.archives.get(&archive_id).ok_or(Errno::EIO)?;
-                            Ok::<_, Errno>((
-                                entry.size,
-                                own_export_metadata(&entry.payload)?,
-                                own_export_metadata(&entry.uri)?,
-                                entry.digest,
-                            ))
-                        })?;
-                    writer.declare_lazy_archive(
-                        archive_id, bytes, &uri, &digest, &payload,
-                    )?;
-                    insert_export_identity(&mut declared_archives, archive_id, 0)?;
-                }
-                // Usually empty: an archive MEMBER has no fetch description of
-                // its own, because the archive carries the transport and the
-                // two linkage fields beside this one locate the member inside
-                // it. A file fetched standalone has nothing else, and its
-                // payload is the whole of what says where its bytes are.
-                writer.create_deferred_file(
-                    parent_out,
-                    name,
-                    mode,
-                    size,
-                    archive_id,
-                    &source_path,
-                    &uri,
-                    &digest,
-                    &payload,
-                )?
-            }
-            ExportNode::LazyBase {
-                size,
-                payload,
-                uri,
-                digest,
-            } => {
-                // No archive linkage: these bytes are fetched standalone, which
-                // is exactly what `archive_id == 0` with an empty member path
-                // means. The URI is the whole of what says where they are; the
-                // payload is passed through without being read.
-                writer.create_deferred_file(
-                    parent_out,
-                    name,
-                    mode,
-                    size,
-                    0,
-                    b"",
-                    &uri,
-                    &digest,
-                    &payload,
-                )?
-            }
-            ExportNode::LazyStub => {
-                // A lazy stub is what `open(O_CREAT)` plus a forced truncate
-                // produced in the KIFS images that predate this writer, which
-                // lands on the same bytes as a created empty file: size 0,
-                // data-sequence 1.
-                writer.create_file(parent_out, name, mode, Content::Bytes(b""))?
-            }
-            ExportNode::ImageFile(_, 0)
-            | ExportNode::OverlayFile(_, 0)
-            | ExportNode::PersistentFile { size: 0, .. } => {
-                writer.create_file(parent_out, name, mode, Content::Bytes(b""))?
-            }
-            ExportNode::ImageFile(image_inode, size) => {
-                let id = contents.len() as u64;
-                contents.try_push(ImageContent::Image(image_inode))?;
-                let dense = ROOTFS.with(|state| state.get(overlay)
-                    .map(|inode| inode.base_dense).ok_or(Errno::EIO))?;
-                if dense {
-                    writer.create_file(parent_out, name, mode, Content::Deferred { id, len: size })?
-                } else {
-                    writer.create_sparse_file_from(parent_out, name, mode, id, size, |visit| {
-                        let geometry = ROOTFS.with(|state| state.image).ok_or(Errno::EIO)?;
-                        with_image_file_allocations(geometry, image_inode, 0..size.div_ceil(4096),
-                            &mut byte_source, |next_base| {
-                                while let Some(block) = next_base()? {
-                                    visit(block)?;
-                                }
-                                Ok(())
-                            })
-                    })?
-                }
-            }
-            ExportNode::OverlayFile(overlay_idx, size) => {
-                let id = contents.len() as u64;
-                contents.try_push(ImageContent::Overlay(overlay_idx))?;
-                writer.create_file(
-                    parent_out,
-                    name,
-                    mode,
-                    Content::Deferred { id, len: size },
-                )?
-            }
-            ExportNode::PersistentFile { inode, image_inode, base_size, size } => {
-                let id = contents.len() as u64;
-                contents.try_push(ImageContent::Persistent { inode, image_inode, base_size })?;
-                let dense = ROOTFS.with(|state| state.get(overlay)
-                    .map(|inode| inode.allocated_blocks == blocks_for_file(size)).ok_or(Errno::EIO))?;
-                if dense {
-                    writer.create_file(parent_out, name, mode, Content::Deferred { id, len: size })?
-                } else {
-                    writer.create_sparse_file_from(parent_out, name, mode, id, size, |visit| {
-                        let mut mount = PERSISTENT_ROOTFS.lock();
-                        let journal = &mut mount.as_mut().ok_or(Errno::EIO)?.journal;
-                        ROOTFS.with(|state| visit_composed_inode_allocations(journal,
-                            state.get(overlay).ok_or(Errno::EIO)?, state.image, base_size, size,
-                            0..size.div_ceil(4096), &mut byte_source, |block| {
-                                visit(block)?;
-                                Ok(true)
-                            }))
-                    })?
-                }
-            }
-        };
-
-        if has_hard_links {
-            insert_export_identity(&mut emitted, overlay, out_ino)?;
-        }
-        apply_export_metadata(&mut writer, overlay, out_ino)?;
-        if is_directory {
-            stack.try_push(ExportDirectory::new(overlay, out_ino))?;
-        }
-    }
-
-    drop(stack);
-    drop(emitted);
-    drop(declared_archives);
-    Ok(ExportPlan {
-        image: writer.finish()?,
-        contents,
-        image_read_cache: core::cell::RefCell::new(None),
-    })
-}
-
-/// Cache for [`export_image_read`]: the built image's STRUCTURE, not its bytes.
-/// Content stays in the `/` image and the overlay and is pulled per chunk, so
-/// this holds megabytes for a 249 MiB image rather than 249 MiB.
-struct ImageExportCache {
-    locked: AtomicBool,
-    plan: UnsafeCell<Option<ExportPlan>>,
-}
-
-impl ImageExportCache {
-    const fn new() -> Self {
-        ImageExportCache {
-            locked: AtomicBool::new(false),
-            plan: UnsafeCell::new(None),
-        }
-    }
-
-    fn with<R>(&'static self, f: impl FnOnce(&mut Option<ExportPlan>) -> R) -> R {
-        while self
-            .locked
-            .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
-            .is_err()
-        {
-            spin_loop();
-        }
-        let _unlock = UnlockOnDrop(&self.locked);
-        // SAFETY: same invariant as RootfsGlobal — the spinlock is the sole
-        // gate and no reference escapes the closure.
-        let slot = unsafe { &mut *self.plan.get() };
-        f(slot)
-    }
-}
-
-// SAFETY: identical invariant to RootfsGlobal / ExportCache.
-unsafe impl Sync for ImageExportCache {}
-
-static IMAGE_EXPORT_CACHE: ImageExportCache = ImageExportCache::new();
-
-/// Copy up to `out.len()` bytes of the exported `/` image at byte `offset`,
-/// returning the number of bytes copied (0 at or past the end).
-///
-/// The `offset == 0` call builds the image; later calls stream from it. Export
-/// runs against a quiescent overlay (the host closes the snapshot gate), so the
-/// tree cannot change between chunks. The plan is freed once a read reaches the
-/// end, so a completed export leaves nothing resident.
-pub fn export_image_read<F>(
-    offset: i64,
-    out: &mut [u8],
-    byte_source: &mut F,
-) -> Result<usize, Errno>
-where
-    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-{
-    if offset < 0 {
-        return Err(Errno::EINVAL);
-    }
-    let _no_fill = crate::page_cache::suspend_fill();
-    let offset = offset as u64;
-    if offset == 0 {
-        IMAGE_EXPORT_CACHE.with(|slot| -> Result<(), Errno> {
-            *slot = None;
-            *slot = Some(build_export_image(byte_source)?);
-            Ok(())
-        })?;
-    }
-    read_prepared_export_image(offset, out, byte_source)
-}
-
-fn read_prepared_export_image<F>(offset: u64, out: &mut [u8], byte_source: &mut F) -> Result<usize, Errno>
-where
-    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-{
-    IMAGE_EXPORT_CACHE.with(|slot| {
-        let Some(plan) = slot.as_ref() else {
-            // A non-zero offset with no plan means the caller never opened the
-            // stream, or the stream already ended. Either way there are no
-            // bytes, and inventing some would be worse than saying so.
-            return Ok(0);
-        };
-        if offset >= plan.len() {
-            *slot = None;
-            return Ok(0);
-        }
-        let source = ExportContentSource {
-            contents: &plan.contents,
-            byte_source: core::cell::RefCell::new(byte_source),
-            image_read: core::cell::RefCell::new(ImageReadCursor {
-                position: None,
-                export_cache: Some(&plan.image_read_cache),
-            }),
-        };
-        plan.image.read_at(&source, offset, out)
-    })
-}
 
 /// Write this timestamp on every inode the next export emits, instead of the
 /// inode's own.
@@ -8779,18 +5084,6 @@ pub fn set_image_capacity(bytes: u64) -> Result<(), Errno> {
     ROOTFS.with(|state| {
         state.image_capacity_bytes = if bytes == 0 { None } else { Some(bytes) };
     });
-    Ok(())
-}
-
-/// Request an independent inode floor for an image in the older format, which
-/// only tests still make. Zero restores the loaded image's policy or the
-/// default for a tree without a backing image.
-#[cfg(test)]
-fn set_export_inode_capacity(inodes: u32) -> Result<(), Errno> {
-    if inodes != 0 && u64::from(inodes) <= RESERVED_IMAGE_INODES {
-        return Err(Errno::EINVAL);
-    }
-    ROOTFS.with(|state| state.export_inode_capacity = (inodes != 0).then_some(inodes));
     Ok(())
 }
 
@@ -9067,35 +5360,27 @@ pub fn copy_image_metadata(output: Option<&mut [u8]>) -> Result<usize, Errno> {
     })
 }
 
-pub fn loaded_image_capacity_bytes() -> Option<u64> {
-    ROOTFS.with(|state| state.image.map(|image| image.capacity_bytes))
+/// The size that the image of this tree will declare, if one was asked for.
+pub fn image_capacity_bytes() -> Option<u64> {
+    ROOTFS.with(|state| state.image_capacity_bytes)
 }
 
 pub fn mounted_format_version() -> Option<u32> {
     ROOTFS.with(|state| state.mounted_filesystem().format_version())
 }
 
-/// Set the image-metadata section the next exported container will carry, as
-/// opaque bytes.
-///
-/// The kernel does not read them and has no opinion about their shape — they
+/// Set the metadata the next exported image will carry, as opaque bytes. They
 /// are the builder's statements about its own artifact (`version`, `kernelAbi`,
-/// `createdBy`). It stores them because the CONTAINER is the kernel's to write,
-/// and a container the host assembles would be a second author for one format.
+/// `createdBy`).
 ///
 /// Empty clears it, so a builder can unset without a second entry point.
 pub fn set_image_metadata(metadata: &[u8]) -> Result<(), Errno> {
-    let len = crate::vfsi_container::MAX_SECTION_LEN as usize;
-    if metadata.len() > len {
-        return Err(Errno::EINVAL);
-    }
     let value = if metadata.is_empty() { None } else { Some(own_metadata(metadata)?) };
     ROOTFS.with(|state| state.image_metadata = value);
     Ok(())
 }
 
 pub fn set_image_options(capacity_bytes: u64, timestamp_ms: Option<u64>, metadata: &[u8]) -> Result<(), Errno> {
-    if metadata.len() > crate::vfsi_container::MAX_SECTION_LEN as usize { return Err(Errno::EINVAL); }
     let value = if metadata.is_empty() { None } else { Some(own_metadata(metadata)?) };
     ROOTFS.with(|state| {
         state.image_capacity_bytes = if capacity_bytes == 0 { None } else { Some(capacity_bytes) };
@@ -9103,107 +5388,6 @@ pub fn set_image_options(capacity_bytes: u64, timestamp_ms: Option<u64>, metadat
         state.image_metadata = value;
     });
     Ok(())
-}
-
-/// The tree in the format before KIFS v3: a whole VFSI **container** — header,
-/// body, trailer — offset-addressable and streamed, exactly like
-/// [`export_image_read`].
-///
-/// Only the base of a saved computer's old journal still has this format.
-/// [`export_volume`] writes what builders and running computers save.
-/// `export_image_read` yields the KIFS body alone, without the header that
-/// finds the filesystem and the sections beside it.
-///
-/// The container declares **no `KLZY` section**. The body's own `SDEF` section
-/// is the description of its deferred files, which is what
-/// [`load_image_inner`] now reads — so emitting `KLZY` as well would put two
-/// descriptions of one thing into an artifact that should have exactly one.
-pub fn export_container_read<F>(
-    offset: i64,
-    out: &mut [u8],
-    byte_source: &mut F,
-) -> Result<usize, Errno>
-where
-    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-{
-    if offset < 0 {
-        return Err(Errno::EINVAL);
-    }
-    let offset = offset as u64;
-
-    // Building the plan is what `export_image_read(0, ..)` does; asking for the
-    // body length has to happen first, and that is the call that does it.
-    let body_len = IMAGE_EXPORT_CACHE.with(|slot| -> Result<u64, Errno> {
-        if offset == 0 || slot.is_none() {
-            *slot = None;
-            *slot = Some(build_export_image(byte_source)?);
-        }
-        Ok(slot.as_ref().map(|plan| plan.len()).unwrap_or(0))
-    })?;
-    let (flags, trailer_len) = with_export_sections(|sections| {
-        Ok((sections.flags(), crate::vfsi_container::trailer_len(sections)?))
-    })?;
-
-    let head = crate::vfsi_container::header_for_body(body_len, flags)?;
-    let head_len = head.len() as u64;
-    let total = head_len
-        .checked_add(body_len)
-        .and_then(|n| n.checked_add(trailer_len))
-        .ok_or(Errno::EINVAL)?;
-    if offset >= total {
-        reset_image_export();
-        return Ok(0);
-    }
-
-    // One chunk may span two regions; copy what this offset reaches and let the
-    // caller come back for the rest. Returning a short count is how every
-    // streaming reader here already behaves.
-    if offset < head_len {
-        let from = offset as usize;
-        let n = core::cmp::min(out.len(), head.len() - from);
-        out[..n].copy_from_slice(&head[from..from + n]);
-        return Ok(n);
-    }
-    if offset < head_len + body_len {
-        return read_prepared_export_image(offset - head_len, out, byte_source);
-    }
-    with_export_sections(|sections| {
-        crate::vfsi_container::trailer_read(sections, offset - head_len - body_len, out)
-    })
-}
-
-fn with_export_sections<T>(
-    visit: impl FnOnce(&crate::vfsi_container::ContainerSections<'_>) -> T,
-) -> T {
-    ROOTFS.with(|state| {
-        let metadata = state.image_metadata.as_ref().map(|metadata| metadata.as_slice());
-        visit(&crate::vfsi_container::ContainerSections {
-            lazy_json: b"",
-            archive_json: None,
-            metadata_json: metadata,
-            kernel_lazy: None,
-        })
-    })
-}
-
-pub fn prepared_export_container_length() -> Result<u64, Errno> {
-    let body_length = IMAGE_EXPORT_CACHE.with(|slot| {
-        slot.as_ref().map(|plan| plan.len()).ok_or(Errno::EINVAL)
-    })?;
-    ROOTFS.with(|state| {
-        let sections = crate::vfsi_container::ContainerSections {
-            lazy_json: b"",
-            archive_json: None,
-            metadata_json: state.image_metadata.as_ref().map(|metadata| metadata.as_slice()),
-            kernel_lazy: None,
-        };
-        let header = crate::vfsi_container::header_for_body(body_length, sections.flags())?;
-        let trailer_length = crate::vfsi_container::trailer_len(&sections)?;
-        (header.len() as u64)
-            .checked_add(body_length)
-            .and_then(|length| length.checked_add(trailer_length))
-            .ok_or(Errno::EOVERFLOW)
-    })
 }
 
 /// Compare the room the exported image would leave with what a product asks
@@ -9243,13 +5427,16 @@ pub fn export_capacity_bytes(
 /// Discard any in-progress export. Called by [`reset`] so a fresh store never
 /// serves a chunk of the previous store's image.
 pub fn reset_image_export() {
-    IMAGE_EXPORT_CACHE.with(|slot| *slot = None);
     EXPORT_CACHE.with(|slot| *slot = None);
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::image_reader::ImageReader;
+    use crate::positioned_storage::PositionedStorage;
+    use crate::test_fixtures::{ImageBuilder, tiny_image};
+    use spin::Mutex;
     use alloc::sync::Arc;
     use sha2::{Digest, Sha256};
     use wasm_posix_shared::flags::O_RDWR;
@@ -9306,7 +5493,7 @@ pub(crate) mod tests {
     #[derive(Clone)]
     pub(crate) struct SharedJournalStorage(pub(crate) Arc<Mutex<Vec<u8>>>);
 
-    impl OverlayStorage for SharedJournalStorage {
+    impl PositionedStorage for SharedJournalStorage {
         fn len(&mut self) -> Result<u64, Errno> {
             Ok(self.0.lock().len() as u64)
         }
@@ -9339,67 +5526,6 @@ pub(crate) mod tests {
                 .lock()
                 .resize(usize::try_from(len).map_err(|_| Errno::EIO)?, 0);
             Ok(())
-        }
-    }
-
-    struct FailingCreateStorage {
-        inner: SharedJournalStorage,
-        fail_writes: Arc<AtomicBool>,
-    }
-
-    impl OverlayStorage for FailingCreateStorage {
-        fn len(&mut self) -> Result<u64, Errno> {
-            self.inner.len()
-        }
-
-        fn read_exact_at(&mut self, offset: u64, dst: &mut [u8]) -> Result<(), Errno> {
-            self.inner.read_exact_at(offset, dst)
-        }
-
-        fn write_all_at(&mut self, offset: u64, src: &[u8]) -> Result<(), Errno> {
-            if self.fail_writes.load(Ordering::SeqCst) {
-                return Err(Errno::ENOSPC);
-            }
-            self.inner.write_all_at(offset, src)
-        }
-
-        fn flush(&mut self) -> Result<(), Errno> {
-            self.inner.flush()
-        }
-
-        fn truncate(&mut self, len: u64) -> Result<(), Errno> {
-            self.inner.truncate(len)
-        }
-    }
-
-    struct ClockChangingStorage {
-        inner: SharedJournalStorage,
-        change_on_flush: Arc<AtomicBool>,
-    }
-
-    impl OverlayStorage for ClockChangingStorage {
-        fn len(&mut self) -> Result<u64, Errno> {
-            self.inner.len()
-        }
-
-        fn read_exact_at(&mut self, offset: u64, dst: &mut [u8]) -> Result<(), Errno> {
-            self.inner.read_exact_at(offset, dst)
-        }
-
-        fn write_all_at(&mut self, offset: u64, src: &[u8]) -> Result<(), Errno> {
-            self.inner.write_all_at(offset, src)
-        }
-
-        fn flush(&mut self) -> Result<(), Errno> {
-            self.inner.flush()?;
-            if self.change_on_flush.swap(false, Ordering::SeqCst) {
-                set_now(2_001, 2);
-            }
-            Ok(())
-        }
-
-        fn truncate(&mut self, len: u64) -> Result<(), Errno> {
-            self.inner.truncate(len)
         }
     }
 
@@ -9508,90 +5634,31 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn grouped_read_lease_freezes_persistent_content_until_the_last_mapping_retires() {
+    fn grouped_read_lease_freezes_a_saved_disks_file_until_the_last_mapping_retires() {
         let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        for resizable in [false, true] {
-            reset();
-            let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-            let mut source = image_host(&image);
-            load_image(image.len() as u64, &mut source).unwrap();
-            if resizable {
-                enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-            } else {
-                enable_fixed_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-            }
-            let writer = open(b"/hello.txt", O_RDWR, 0, 0, 0).unwrap();
-            assert_eq!(write(writer, 6, b"KIFS", &mut source), Ok(4));
-            let reader = open(b"/hello.txt", O_RDONLY, 0, 0, 0).unwrap();
+        let image = tiny_image();
+        load_image(image.len() as u64, image_host(image)).unwrap();
+        mount_loaded_image(image);
+        let writer = open(b"/hello.txt", O_RDWR, 0, 0, 0).unwrap();
+        assert_eq!(write(writer, 6, b"KIFS", no_bytes()), Ok(4));
+        let reader = open(b"/hello.txt", O_RDONLY, 0, 0, 0).unwrap();
+        for _ in 0..2 {
             pin_mapping(reader).unwrap();
             acquire_group_read_lease(reader).unwrap();
-            pin_mapping(reader).unwrap();
-            acquire_group_read_lease(reader).unwrap();
-            release_handle(reader);
-            let mut bytes = [0; 11];
-            assert_eq!(read(reader, 0, &mut bytes, &mut source), Ok(11));
-            assert_eq!(&bytes, b"hello KIFS\n");
-            assert_eq!(write(writer, 0, b"x", &mut source), Err(Errno::EOPNOTSUPP));
-            assert_eq!(truncate_handle(writer, 0, &mut source), Err(Errno::EOPNOTSUPP));
-            assert_eq!(open(b"/hello.txt", O_RDWR | O_TRUNC, 0, 0, 0),
-                Err(if resizable { Errno::EOPNOTSUPP } else { Errno::EROFS }));
+        }
+        release_handle(reader);
+        let mut bytes = [0; 11];
+        assert_eq!(read(reader, 0, &mut bytes, no_bytes()), Ok(11));
+        assert_eq!(&bytes, b"hello KIFS\n");
+        assert_eq!(truncate_handle(writer, 0, no_bytes()), Err(Errno::EOPNOTSUPP));
+        assert_eq!(open(b"/hello.txt", O_RDWR | O_TRUNC, 0, 0, 0), Err(Errno::EOPNOTSUPP));
+        for _ in 0..2 {
+            assert_eq!(write(writer, 0, b"x", no_bytes()), Err(Errno::EOPNOTSUPP));
             release_group_read_lease(reader);
             assert!(unpin_mapping(reader));
-            assert_eq!(write(writer, 0, b"x", &mut source), Err(Errno::EOPNOTSUPP));
-            release_group_read_lease(reader);
-            assert!(unpin_mapping(reader));
-            assert_eq!(write(writer, 6, b"new!", &mut source), Ok(4));
-            release_handle(writer);
-            if resizable {
-                let fresh = open(b"/fresh", O_CREAT | O_RDWR, 0o600, 0, 0).unwrap();
-                assert_eq!(write(fresh, 0, b"created", &mut source), Ok(7));
-                pin_mapping(fresh).unwrap();
-                acquire_group_read_lease(fresh).unwrap();
-                assert_eq!(write(fresh, 0, b"x", &mut source), Err(Errno::EOPNOTSUPP));
-                release_group_read_lease(fresh);
-                assert!(unpin_mapping(fresh));
-                release_handle(fresh);
-            }
-            sync_persistence().unwrap();
-            reset();
-            load_image(image.len() as u64, &mut source).unwrap();
-            if resizable {
-                enable_resizable_persistence(Box::new(storage), digest, &mut source).unwrap();
-            } else {
-                enable_fixed_persistence(Box::new(storage), digest, &mut source).unwrap();
-            }
-            let reopened = open(b"/hello.txt", O_RDONLY, 0, 0, 0).unwrap();
-            assert_eq!(read(reopened, 0, &mut bytes, &mut source), Ok(11));
-            assert_eq!(&bytes, b"hello new!\n");
-            release_handle(reopened);
         }
-    }
-
-    struct ReservationObservedStorage {
-        inner: SharedJournalStorage,
-        armed: Arc<AtomicBool>,
-        prepared: Arc<AtomicBool>,
-        writes: Arc<AtomicU32>,
-    }
-
-    impl OverlayStorage for ReservationObservedStorage {
-        fn len(&mut self) -> Result<u64, Errno> { self.inner.len() }
-        fn read_exact_at(&mut self, offset: u64, destination: &mut [u8]) -> Result<(), Errno> {
-            self.inner.read_exact_at(offset, destination)
-        }
-        fn write_all_at(&mut self, offset: u64, source: &[u8]) -> Result<(), Errno> {
-            if self.armed.load(Ordering::SeqCst) {
-                let ready = ROOTFS.with(|state| state.inodes.capacity() > state.inodes.len()
-                    && state.free_inodes.capacity() > state.inodes.len());
-                self.prepared.fetch_and(ready, Ordering::SeqCst);
-                self.writes.fetch_add(1, Ordering::SeqCst);
-            }
-            self.inner.write_all_at(offset, source)
-        }
-        fn flush(&mut self) -> Result<(), Errno> { self.inner.flush() }
-        fn truncate(&mut self, length: u64) -> Result<(), Errno> { self.inner.truncate(length) }
+        assert_eq!(write(writer, 6, b"new!", no_bytes()), Ok(4));
+        release_handle(writer);
     }
 
     fn test_create_inode_kind(kind: usize, path: &[u8]) -> Result<(), Errno> {
@@ -9616,110 +5683,6 @@ pub(crate) mod tests {
             paths.push(path);
         }
         paths
-    }
-
-    #[test]
-    fn directory_node_allocation_failure_precedes_durable_namespace_publication() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let mut source = image_host(&image);
-        for operation in 0..7 {
-            load_image(image.len() as u64, &mut source).unwrap();
-            let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-            enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-            ROOTFS.with(|state| state.reserve_inode_slots(1)).unwrap();
-            let before = metadata_budget_usage().0;
-            let tree = export_tree();
-            let bytes = storage.0.lock().clone();
-            let mutate = || match operation {
-                0..=4 => test_create_inode_kind(operation, b"/allocation-retried"),
-                5 => link(b"/hello.txt", b"/allocation-retried"),
-                _ => rename(b"/hello.txt", b"/allocation-retried"),
-            };
-            crate::directory_entries::fail_next_node_allocation();
-            assert_eq!(mutate(), Err(Errno::ENOMEM), "operation {operation}");
-            assert_eq!(export_tree(), tree);
-            assert_eq!(*storage.0.lock(), bytes);
-            assert_eq!(metadata_budget_usage().0, before);
-            assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-            mutate().unwrap();
-            sync_persistence().unwrap();
-            load_image(image.len() as u64, &mut source).unwrap();
-            enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-            assert!(lstat(b"/allocation-retried").is_ok());
-            if operation == 6 { assert!(matches!(lstat(b"/hello.txt"), Err(Errno::ENOENT))); }
-        }
-    }
-
-    #[test]
-    fn metadata_quota_precedes_persistent_publication_and_releases_on_failed_io() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        for kind in 0..5 {
-            let mut source = image_host(&image);
-            load_image(image.len() as u64, &mut source).unwrap();
-            let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-            let failing = Arc::new(AtomicBool::new(false));
-            enable_resizable_persistence(Box::new(FailingCreateStorage {
-                inner: storage.clone(), fail_writes: failing.clone(),
-            }), digest, &mut source).unwrap();
-            ROOTFS.with(|state| state.reserve_inode_slots(1)).unwrap();
-            let before = metadata_budget_usage().0;
-            let tree = export_tree();
-            let journal = storage.0.lock().clone();
-            set_metadata_budget_bytes(before + if kind == 2 { 2 * b"hello.txt".len() } else { 0 }).unwrap();
-            assert_eq!(test_create_inode_kind(kind, b"/quota-created"), Err(Errno::ENOMEM));
-            assert_eq!(metadata_budget_usage().0, before);
-            assert_eq!(export_tree(), tree);
-            assert_eq!(*storage.0.lock(), journal);
-            set_metadata_budget_bytes(crate::metadata_budget::DEFAULT_ROOTFS_METADATA_BYTES).unwrap();
-            test_create_inode_kind(kind, b"/quota-retried").unwrap();
-            let before_io = metadata_budget_usage().0;
-            let tree = export_tree();
-            failing.store(true, Ordering::SeqCst);
-            assert_eq!(test_create_inode_kind(kind, b"/quota-created"), Err(Errno::ENOSPC));
-            assert_eq!(metadata_budget_usage().0, before_io);
-            assert_eq!(export_tree(), tree);
-            failing.store(false, Ordering::SeqCst);
-            load_image(image.len() as u64, &mut source).unwrap();
-            enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-            test_create_inode_kind(kind, b"/quota-created").unwrap();
-        }
-    }
-
-    #[test]
-    fn metadata_quota_preserves_link_and_rename_and_allows_reclamation_when_full() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut source = image_host(&image);
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-        link(b"/hello.txt", b"/reclaimable").unwrap();
-        let before = metadata_budget_usage().0;
-        set_metadata_budget_bytes(before).unwrap();
-        let tree = export_tree();
-        let journal = storage.0.lock().clone();
-        assert_eq!(link(b"/big.txt", b"/new-link"), Err(Errno::ENOMEM));
-        assert_eq!(rename(b"/big.txt", b"/renamed"), Err(Errno::ENOMEM));
-        assert_eq!(metadata_budget_usage().0, before);
-        assert_eq!(export_tree(), tree);
-        assert_eq!(*storage.0.lock(), journal);
-        unlink(b"/hello.txt").unwrap();
-        // Removing the overlay name releases its entire directory-entry charge.
-        // The base name still needs a retained tombstone for journal lookups.
-        let after_base_unlink = metadata_budget_usage().0;
-        assert!(after_base_unlink < before);
-        unlink(b"/reclaimable").unwrap();
-        assert!(metadata_budget_usage().0 < after_base_unlink);
-        rename(b"/big.txt", b"/z").unwrap();
-        assert_eq!(lstat(b"/z").unwrap().st_size, 45_000);
-        assert!(metadata_budget_usage().0 < before);
-        reset();
-        assert_eq!(metadata_budget_usage().0, 0);
     }
 
     #[test]
@@ -9763,1104 +5726,11 @@ pub(crate) mod tests {
         assert_eq!(metadata_budget_usage().0, 0);
     }
 
-    #[test]
-    fn metadata_quota_recovery_does_not_rebuild_unlinked_inode_history() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let mut source = image_host(&image);
-        for indexed in [false, true] {
-            let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-            let index = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-            load_image(image.len() as u64, &mut source).unwrap();
-            enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-            let limit = metadata_budget_usage().0 + 8192;
-            set_metadata_budget_bytes(limit).unwrap();
-            for count in 0..64 {
-                let kind = count % 5;
-                test_create_inode_kind(kind, b"/discard").unwrap();
-                if kind <= 1 {
-                    let path = if kind == 0 { &b"/discard"[..] } else { &b"/discard/child"[..] };
-                    let handle = open(path, O_CREAT | O_WRONLY, 0o600, 0, 0).unwrap();
-                    assert_eq!(write(handle, 0, b"orphan bytes", &mut source), Ok(12));
-                    sync_persistence().unwrap();
-                    assert!(release_handle(handle));
-                    if kind == 1 { unlink(path).unwrap(); }
-                }
-                if kind == 1 { rmdir(b"/discard").unwrap(); } else { unlink(b"/discard").unwrap(); }
-            }
-            test_create_inode_kind(0, b"/alive").unwrap();
-            test_create_inode_kind(2, b"/last-orphan").unwrap();
-            unlink(b"/last-orphan").unwrap();
-            sync_persistence().unwrap();
-            let expected = export_tree();
-            let next_ino = ROOTFS.with(|state| state.next_ino);
-            let journal_bytes = storage.0.lock().clone();
-            load_image(image.len() as u64, &mut source).unwrap();
-            let result = if indexed {
-                let mut journal = OverlayJournal::open(storage.clone(), digest).unwrap();
-                journal.checkpoint_blocks_with_metadata_into(index.clone()).unwrap();
-                enable_resizable_persistence_indexed(Box::new(storage.clone()), Box::new(index),
-                    digest, journal_bytes.len() as u64, &mut source)
-            } else {
-                enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source)
-            };
-            assert_eq!(result, Ok(()));
-            assert_eq!(export_tree(), expected);
-            assert_eq!(ROOTFS.with(|state| state.next_ino), next_ino);
-            assert_eq!(*storage.0.lock(), journal_bytes);
-            assert!(metadata_budget_usage().0 <= limit);
-            assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-        }
-    }
-
-    #[test]
-    fn unlinked_inode_recovery_still_rejects_invalid_records_and_nonregular_file_data() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let mut source = image_host(&image);
-        for invalid_time in [false, true] {
-            load_image(image.len() as u64, &mut source).unwrap();
-            let ino = ROOTFS.with(|state| state.next_ino);
-            let inode = Inode::new(InodeKind::Symlink(own_metadata(b"hello.txt").unwrap()), 0o777, 0, 0, 0, ino);
-            let mut record = encode_persistent_inode(&inode).unwrap();
-            if invalid_time { record[24..28].copy_from_slice(&1_000_000_000u32.to_le_bytes()); }
-            drop(inode);
-            let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-            let mut journal = OverlayJournal::open(storage.clone(), digest).unwrap();
-            let mut mutations = vec![Mutation::Put { key: OverlayKey::Inode(ino), value: record }];
-            if !invalid_time {
-                mutations.push(Mutation::Put { key: OverlayKey::FileSize(ino), value: 1u64.to_le_bytes().to_vec() });
-            }
-            journal.commit(&mutations).unwrap();
-            let bytes = storage.0.lock().clone();
-            let tree = export_tree();
-            assert_eq!(enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source), Err(Errno::EIO));
-            assert_eq!(export_tree(), tree);
-            assert_eq!(*storage.0.lock(), bytes);
-        }
-    }
-
-    #[test]
-    fn metadata_quota_recovery_reuses_the_final_namespace_budget() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let mut source = image_host(&image);
-        for indexed in [false, true] {
-            let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-            let compacted = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-            let index = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-            load_image(image.len() as u64, &mut source).unwrap();
-            enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-            let limit = metadata_budget_usage().0 + 1024;
-            set_metadata_budget_bytes(limit).unwrap();
-            rename(b"/hello.txt", b"/h12345678").unwrap();
-            rename(b"/big.txt", b"/b123456").unwrap();
-            rename(b"/link", b"/l123").unwrap();
-            if indexed {
-                prepare_persistence_compaction(Box::new(compacted.clone())).unwrap();
-                checkpoint_prepared_persistence(Box::new(index.clone())).unwrap();
-                activate_persistence_compaction().unwrap();
-            }
-            let storage = if indexed { compacted } else { storage };
-            let expected = export_tree();
-            let usage = metadata_budget_usage().0;
-            let journal = storage.0.lock().clone();
-            load_image(image.len() as u64, &mut source).unwrap();
-            let result = if indexed {
-                enable_resizable_persistence_indexed(Box::new(storage.clone()), Box::new(index),
-                    digest, journal.len() as u64, &mut source)
-            } else {
-                enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source)
-            };
-            assert_eq!(result, Ok(()));
-            assert_eq!(export_tree(), expected);
-            assert_eq!(metadata_budget_usage(), (usage, limit));
-            assert_eq!(*storage.0.lock(), journal);
-        }
-    }
-
-    #[test]
-    fn precommit_dirent_delta_keeps_package_and_user_names_unchanged_until_publication() {
-        let _guard = TestGuard::acquire();
-        let mut state = RootfsState::new();
-        let root = state.mount_root().unwrap();
-        let mut indices = Vec::new();
-        for (name, ino) in [(b"package".as_slice(), 9), (b"staged", 3), (b"user", 7),
-            (b"inventory", 11), (b"staged-inventory", 12)] {
-            let index = state.insert_inode(Inode::new(InodeKind::PersistentRegular, 0o640, 1000, 1000, 1, ino)).unwrap();
-            state.link_unpublished_inode(root, name, index).unwrap();
-            indices.push(index);
-        }
-        state.reserve_inode_slots(0).unwrap();
-        let mut edits = [
-            (b"package".as_slice(), Some(3u64.to_le_bytes())),
-            (b"inventory", Some(12u64.to_le_bytes())),
-            (b"staged", None),
-            (b"staged-inventory", None),
-            (b"rollback-package", Some(9u64.to_le_bytes())),
-            (b"rollback-inventory", Some(11u64.to_le_bytes())),
-        ];
-        edits.sort_unstable_by(|left, right| left.0.cmp(right.0));
-        let used = metadata_budget_usage().0;
-        let plan = PreparedNamespaceReplay::load_from_dirents(&state, &[], None, |visit| {
-            for (name, value) in &edits {
-                visit(1, name, value.as_ref().map(|value| value.as_slice()))?;
-            }
-            Ok(())
-        }).unwrap();
-        let InodeKind::Dir(entries) = &state.get(root).unwrap().kind else { panic!("directory expected") };
-        assert_eq!(entries.get(b"package".as_slice()), Some(&indices[0]));
-        assert_eq!(entries.get(b"inventory".as_slice()), Some(&indices[3]));
-        assert_eq!(entries.get(b"staged".as_slice()), Some(&indices[1]));
-        assert!(!entries.contains_key(b"rollback-package".as_slice()));
-        assert_eq!(metadata_budget_usage().0, used);
-        drop(plan);
-        assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-        let plan = PreparedNamespaceReplay::load_from_dirents(&state, &[], None, |visit| {
-            for (name, value) in &edits {
-                visit(1, name, value.as_ref().map(|value| value.as_slice()))?;
-            }
-            Ok(())
-        }).unwrap();
-        plan.admit(&mut state).unwrap().publish(&mut state);
-        let InodeKind::Dir(entries) = &state.get(root).unwrap().kind else { panic!("directory expected") };
-        assert_eq!(entries.get(b"package".as_slice()), Some(&indices[1]));
-        assert_eq!(entries.get(b"inventory".as_slice()), Some(&indices[4]));
-        assert_eq!(entries.get(b"rollback-package".as_slice()), Some(&indices[0]));
-        assert_eq!(entries.get(b"rollback-inventory".as_slice()), Some(&indices[3]));
-        assert_eq!(entries.get(b"user".as_slice()), Some(&indices[2]));
-        assert!(!entries.contains_key(b"staged".as_slice()));
-        assert!(!entries.contains_key(b"staged-inventory".as_slice()));
-        for index in indices { assert_eq!(state.get(index).unwrap().nlink, 1); }
-        assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-    }
-
-    #[test]
-    fn precommit_dirent_delta_rejects_cycles_and_missing_targets_without_publication() {
-        let _guard = TestGuard::acquire();
-        let mut state = RootfsState::new();
-        let root = state.mount_root().unwrap();
-        let child = state.insert_inode(Inode::new(InodeKind::Dir(DirectoryEntries::new()), 0o755, 0, 0, 2, 2)).unwrap();
-        state.link_unpublished_inode(root, b"child", child).unwrap();
-        let used = metadata_budget_usage().0;
-        for missing in [false, true] {
-            let target = if missing { 999u64 } else { 2u64 }.to_le_bytes();
-            let result = PreparedNamespaceReplay::load_from_dirents(&state, &[], None, |visit| {
-                visit(1, b"child", None)?;
-                visit(2, b"cycle", Some(&target))
-            });
-            assert!(matches!(result, Err(Errno::EIO)));
-            let InodeKind::Dir(entries) = &state.get(root).unwrap().kind else { panic!("directory expected") };
-            assert_eq!(entries.get(b"child".as_slice()), Some(&child));
-            assert_eq!(metadata_budget_usage().0, used);
-            assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-        }
-    }
-
-    #[test]
-    fn precommit_namespace_operation_failure_restores_name_and_provider_credits() {
-        let _guard = TestGuard::acquire();
-        let mut state = RootfsState::new();
-        let root = state.mount_root().unwrap();
-        let child = state.insert_inode(Inode::new(InodeKind::PersistentRegular, 0o644, 0, 0, 1, 9)).unwrap();
-        state.link_unpublished_inode(root, b"old", child).unwrap();
-        state.reserve_inode_slots(0).unwrap();
-        let used = metadata_budget_usage().0;
-        set_metadata_budget_bytes(used + 8).unwrap();
-        let mut provider_credit = ROOTFS_METADATA.reserve_temporary(8).unwrap();
-        let target = 9u64.to_le_bytes();
-        let make_plan = |state: &RootfsState| PreparedNamespaceReplay::load_from_dirents(state, &[], None, |visit| {
-            visit(1, b"new", Some(&target))?;
-            visit(1, b"old", None)
-        }).unwrap();
-        let attempted = core::cell::Cell::new(false);
-        let result = make_plan(&state).admit_with(&mut state, &mut [&mut provider_credit], || {
-            attempted.set(true);
-            Err(Errno::EIO)
-        });
-        assert!(attempted.get());
-        assert!(matches!(result, Err(Errno::EIO)));
-        let InodeKind::Dir(entries) = &state.get(root).unwrap().kind else { panic!("directory expected") };
-        assert_eq!(entries.get(b"old".as_slice()), Some(&child));
-        assert!(!entries.contains_key(b"new".as_slice()));
-        assert_eq!(state.get(child).unwrap().nlink, 1);
-        assert_eq!(metadata_budget_usage().0, used);
-        assert_eq!(ROOTFS_METADATA.temporary_usage(), 8);
-        let plan = make_plan(&state).admit_with(&mut state, &mut [&mut provider_credit], || Ok(())).unwrap();
-        plan.publish(&mut state);
-        let InodeKind::Dir(entries) = &state.get(root).unwrap().kind else { panic!("directory expected") };
-        assert!(!entries.contains_key(b"old".as_slice()));
-        assert_eq!(entries.get(b"new".as_slice()), Some(&child));
-        assert_eq!(metadata_budget_usage().0, used + 8);
-        assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-        drop(provider_credit);
-        assert_eq!(metadata_budget_usage().0, used);
-    }
-
-    #[test]
-    fn precommit_namespace_refuses_insufficient_credits_before_attempting_the_operation() {
-        let _guard = TestGuard::acquire();
-        let mut state = RootfsState::new();
-        let root = state.mount_root().unwrap();
-        let child = state.insert_inode(Inode::new(InodeKind::PersistentRegular, 0o644, 0, 0, 1, 9)).unwrap();
-        state.link_unpublished_inode(root, b"old", child).unwrap();
-        let used = metadata_budget_usage().0;
-        set_metadata_budget_bytes(used).unwrap();
-        let target = 9u64.to_le_bytes();
-        let plan = PreparedNamespaceReplay::load_from_dirents(&state, &[], None, |visit| {
-            visit(1, b"longer", Some(&target))?;
-            visit(1, b"old", None)
-        }).unwrap();
-        let attempted = core::cell::Cell::new(false);
-        let result = plan.admit_with(&mut state, &mut [], || {
-            attempted.set(true);
-            Ok(())
-        });
-        assert!(matches!(result, Err(Errno::ENOMEM)));
-        assert!(!attempted.get());
-        let InodeKind::Dir(entries) = &state.get(root).unwrap().kind else { panic!("directory expected") };
-        assert_eq!(entries.get(b"old".as_slice()), Some(&child));
-        assert!(!entries.contains_key(b"longer".as_slice()));
-        assert_eq!(metadata_budget_usage().0, used);
-        assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-    }
-
-    #[test]
-    fn precommit_dirent_source_refuses_changed_counts_and_duplicate_changes() {
-        let _guard = TestGuard::acquire();
-        let mut state = RootfsState::new();
-        let root = state.mount_root().unwrap();
-        let child = state.insert_inode(Inode::new(InodeKind::PersistentRegular, 0o644, 0, 0, 1, 9)).unwrap();
-        state.link_unpublished_inode(root, b"old", child).unwrap();
-        let target = 9u64.to_le_bytes();
-        let used = metadata_budget_usage().0;
-        for variation in 0..4 {
-            let mut passes = 0;
-            let result = PreparedNamespaceReplay::load_from_dirents(&state, &[], None, |visit| {
-                passes += 1;
-                if variation == 2 {
-                    visit(1, b"new", Some(&target))?;
-                    return visit(1, b"new", Some(&target));
-                }
-                if variation == 3 {
-                    visit(1, b"old", None)?;
-                    return visit(1, b"old", Some(&target));
-                }
-                if passes == 1 || variation == 0 { visit(1, b"old", None)?; }
-                if passes == 2 && variation == 0 { visit(1, b"zzz", Some(&target))?; }
-                Ok(())
-            });
-            assert!(matches!(result, Err(Errno::EIO)));
-            let InodeKind::Dir(entries) = &state.get(root).unwrap().kind else { panic!("directory expected") };
-            assert_eq!(entries.get(b"old".as_slice()), Some(&child));
-            assert!(!entries.contains_key(b"new".as_slice()));
-            assert_eq!(metadata_budget_usage().0, used);
-            assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-        }
-    }
-
-    fn activate_leaf_edits(edits: &[namespace_activation::LeafReplacement<'_>]) -> Result<(), Errno> {
-        persistent_statfs()?;
-        let mut active = PERSISTENT_ROOTFS.lock();
-        let mount = active.as_mut().ok_or(Errno::EIO)?;
-        ROOTFS.with(|state| namespace_activation::commit(state, mount, edits))
-    }
-
     fn stage_leaf_bytes(path: &[u8], bytes: &[u8], source: &mut dyn FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>) -> u64 {
         let handle = open(path, O_CREAT | O_EXCL | O_RDWR, 0o644, 0, 0).unwrap();
         assert_eq!(write(handle, 0, bytes, source), Ok(bytes.len()));
         release_handle(handle);
         lstat(path).unwrap().st_ino
-    }
-
-    #[test]
-    fn leaf_activation_commits_package_inventory_and_rollback_together_across_reopen() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let mut source = image_host(&image);
-        for indexed in [false, true] {
-            let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-            let compacted = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-            let index = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-            load_image(image.len() as u64, &mut source).unwrap();
-            enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-            let package = lstat(b"/hello.txt").unwrap().st_ino;
-            let inventory = stage_leaf_bytes(b"/inventory", b"version-one", &mut source);
-            let next_package = stage_leaf_bytes(b"/stage-package", b"new-package", &mut source);
-            let next_inventory = stage_leaf_bytes(b"/stage-inventory", b"version-two", &mut source);
-            let user = stage_leaf_bytes(b"/user-data", b"must-not-change", &mut source);
-            sync_persistence().unwrap();
-            let mut edits = [
-                namespace_activation::LeafReplacement { parent: 1, name: b"hello.txt", expected: Some(package), replacement: Some(next_package) },
-                namespace_activation::LeafReplacement { parent: 1, name: b"inventory", expected: Some(inventory), replacement: Some(next_inventory) },
-                namespace_activation::LeafReplacement { parent: 1, name: b"rollback-package", expected: None, replacement: Some(package) },
-                namespace_activation::LeafReplacement { parent: 1, name: b"rollback-inventory", expected: None, replacement: Some(inventory) },
-                namespace_activation::LeafReplacement { parent: 1, name: b"stage-package", expected: Some(next_package), replacement: None },
-                namespace_activation::LeafReplacement { parent: 1, name: b"stage-inventory", expected: Some(next_inventory), replacement: None },
-            ];
-            edits.sort_unstable_by(|left, right| left.name.cmp(right.name));
-            set_now(4_000, 123);
-            activate_leaf_edits(&edits).unwrap();
-            assert_persistent_cached_usage();
-            if indexed {
-                prepare_persistence_compaction(Box::new(compacted.clone())).unwrap();
-                checkpoint_prepared_persistence(Box::new(index.clone())).unwrap();
-                activate_persistence_compaction().unwrap();
-            }
-            let checkpoint_end = compacted.0.lock().len() as u64;
-            let storage = if indexed { compacted } else { storage };
-            for reopened in [false, true] {
-                if reopened {
-                    load_image(image.len() as u64, &mut source).unwrap();
-                    if indexed {
-                        enable_resizable_persistence_indexed(Box::new(storage.clone()), Box::new(index.clone()), digest,
-                            checkpoint_end, &mut source).unwrap();
-                    } else {
-                        enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-                    }
-                    persistent_statfs().unwrap();
-                }
-                for (path, ino) in [
-                    (b"/hello.txt".as_slice(), next_package), (b"/inventory", next_inventory),
-                    (b"/rollback-package", package), (b"/rollback-inventory", inventory), (b"/user-data", user),
-                ] {
-                    let metadata = lstat(path).unwrap();
-                    assert_eq!((metadata.st_ino, metadata.st_nlink), (ino, 1));
-                }
-                for path in [b"/stage-package".as_slice(), b"/stage-inventory"] {
-                    assert!(matches!(lstat(path), Err(Errno::ENOENT)));
-                }
-                let root = lstat(b"/").unwrap();
-                assert_eq!((root.st_mtime_sec, root.st_mtime_nsec), (4_000, 123));
-                assert_persistent_cached_usage();
-                assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-            }
-            let rollback = [
-                namespace_activation::LeafReplacement { parent: 1, name: b"hello.txt", expected: Some(next_package), replacement: Some(package) },
-                namespace_activation::LeafReplacement { parent: 1, name: b"inventory", expected: Some(next_inventory), replacement: Some(inventory) },
-                namespace_activation::LeafReplacement { parent: 1, name: b"rollback-inventory", expected: Some(inventory), replacement: Some(next_inventory) },
-                namespace_activation::LeafReplacement { parent: 1, name: b"rollback-package", expected: Some(package), replacement: Some(next_package) },
-            ];
-            activate_leaf_edits(&rollback).unwrap();
-            assert_eq!(lstat(b"/hello.txt").unwrap().st_ino, package);
-            assert_eq!(lstat(b"/inventory").unwrap().st_ino, inventory);
-            assert_eq!(lstat(b"/user-data").unwrap().st_ino, user);
-            assert_persistent_cached_usage();
-        }
-    }
-
-    #[test]
-    fn leaf_activation_refuses_conflicts_invalid_keys_special_files_and_live_references_before_writing() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let mut source = image_host(&image);
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-        let package = lstat(b"/hello.txt").unwrap().st_ino;
-        let staged = stage_leaf_bytes(b"/staged", b"next", &mut source);
-        mknod_special(b"/fifo", 0o600, 0, 0, S_IFIFO).unwrap();
-        let fifo = lstat(b"/fifo").unwrap().st_ino;
-        sync_persistence().unwrap();
-        let edit = |name, expected, replacement| namespace_activation::LeafReplacement { parent: 1, name, expected, replacement };
-        for (edits, error) in [
-            (vec![edit(b"hello.txt", None, Some(staged))], Errno::EEXIST),
-            (vec![edit(b"hello.txt", Some(staged), Some(package))], Errno::EEXIST),
-            (vec![edit(b"missing", Some(package), Some(staged))], Errno::EEXIST),
-            (vec![edit(b"../escape", None, Some(staged))], Errno::EINVAL),
-            (vec![edit(b"new", None, Some(999_999))], Errno::ENOENT),
-            (vec![edit(b"new", None, Some(1))], Errno::EOPNOTSUPP),
-            (vec![edit(b"new", None, Some(fifo))], Errno::EOPNOTSUPP),
-            (vec![edit(b"fifo", Some(fifo), None)], Errno::EOPNOTSUPP),
-            (vec![edit(b"hello.txt", Some(package), Some(staged)), edit(b"hello.txt", Some(package), None)], Errno::EINVAL),
-            (vec![edit(b"z", None, Some(staged)), edit(b"a", None, Some(staged))], Errno::EINVAL),
-        ] {
-            let bytes = storage.0.lock().clone();
-            let tree = export_tree();
-            assert_eq!(activate_leaf_edits(&edits), Err(error));
-            assert_eq!(*storage.0.lock(), bytes);
-            assert_eq!(export_tree(), tree);
-            assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-        }
-        let handle = open(b"/staged", O_RDWR, 0, 0, 0).unwrap();
-        let bytes = storage.0.lock().clone();
-        let edits = [edit(b"hello.txt", Some(package), Some(staged))];
-        assert_eq!(activate_leaf_edits(&edits), Err(Errno::EBUSY));
-        assert_eq!(*storage.0.lock(), bytes);
-        pin_mapping(handle).unwrap();
-        release_handle(handle);
-        assert_eq!(activate_leaf_edits(&edits), Err(Errno::EBUSY));
-        assert_eq!(*storage.0.lock(), bytes);
-        unpin_mapping(handle);
-        let handle = open(b"/staged", O_RDWR, 0, 0, 0).unwrap();
-        assert_eq!(write(handle, 0, b"dirty", &mut source), Ok(5));
-        release_handle(handle);
-        let bytes = storage.0.lock().clone();
-        assert_eq!(activate_leaf_edits(&edits), Err(Errno::EBUSY));
-        assert_eq!(*storage.0.lock(), bytes);
-        sync_persistence().unwrap();
-        activate_leaf_edits(&edits).unwrap();
-        assert_eq!(lstat(b"/hello.txt").unwrap().st_ino, staged);
-    }
-
-    #[test]
-    fn leaf_activation_failed_write_restores_credits_and_keeps_the_old_live_and_recovered_graph() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let mut source = image_host(&image);
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let fail_writes = Arc::new(AtomicBool::new(false));
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(FailingCreateStorage { inner: storage.clone(), fail_writes: fail_writes.clone() }),
-            digest, &mut source).unwrap();
-        let package = lstat(b"/hello.txt").unwrap().st_ino;
-        let staged = stage_leaf_bytes(b"/staged", b"next", &mut source);
-        sync_persistence().unwrap();
-        let bytes = storage.0.lock().clone();
-        let tree = export_tree();
-        let usage = metadata_budget_usage().0;
-        let edits = [
-            namespace_activation::LeafReplacement { parent: 1, name: b"hello.txt", expected: Some(package), replacement: Some(staged) },
-            namespace_activation::LeafReplacement { parent: 1, name: b"rollback", expected: None, replacement: Some(package) },
-            namespace_activation::LeafReplacement { parent: 1, name: b"staged", expected: Some(staged), replacement: None },
-        ];
-        fail_writes.store(true, Ordering::SeqCst);
-        assert_eq!(activate_leaf_edits(&edits), Err(Errno::ENOSPC));
-        assert_eq!(export_tree(), tree);
-        assert_eq!(metadata_budget_usage().0, usage);
-        assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-        assert_eq!(*storage.0.lock(), bytes);
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-        assert_eq!(export_tree(), tree);
-        assert_eq!(lstat(b"/hello.txt").unwrap().st_ino, package);
-        assert_eq!(lstat(b"/staged").unwrap().st_ino, staged);
-        assert!(matches!(lstat(b"/rollback"), Err(Errno::ENOENT)));
-    }
-
-    #[test]
-    fn leaf_activation_preserves_base_tombstones_and_exact_allocation_after_compaction() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let mut source = image_host(&image);
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let compacted = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let index = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(storage), digest, &mut source).unwrap();
-        let package = lstat(b"/hello.txt").unwrap().st_ino;
-        let replaced = lstat(b"/big.txt").unwrap().st_ino;
-        let staged = stage_leaf_bytes(b"/staged", b"replacement", &mut source);
-        sync_persistence().unwrap();
-        activate_leaf_edits(&[
-            namespace_activation::LeafReplacement { parent: 1, name: b"big.txt", expected: Some(replaced), replacement: Some(staged) },
-            namespace_activation::LeafReplacement { parent: 1, name: b"hello.txt", expected: Some(package), replacement: None },
-            namespace_activation::LeafReplacement { parent: 1, name: b"staged", expected: Some(staged), replacement: None },
-        ]).unwrap();
-        assert_persistent_cached_usage();
-        let free = persistent_statfs().unwrap().f_bfree;
-        prepare_persistence_compaction(Box::new(compacted.clone())).unwrap();
-        checkpoint_prepared_persistence(Box::new(index.clone())).unwrap();
-        activate_persistence_compaction().unwrap();
-        let end = compacted.0.lock().len() as u64;
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence_indexed(Box::new(compacted), Box::new(index), digest, end, &mut source).unwrap();
-        assert!(matches!(lstat(b"/hello.txt"), Err(Errno::ENOENT)));
-        assert!(matches!(lstat(b"/staged"), Err(Errno::ENOENT)));
-        assert_eq!(lstat(b"/big.txt").unwrap().st_ino, staged);
-        assert_eq!(persistent_statfs().unwrap().f_bfree, free);
-        let mut bytes = [0; 11];
-        assert_eq!(read_file_at(b"/big.txt", 0, &mut bytes, &mut source), Ok(11));
-        assert_eq!(&bytes, b"replacement");
-        assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-    }
-
-    #[test]
-    fn leaf_activation_budget_refusal_leaves_the_journal_and_namespace_unchanged() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let mut source = image_host(&image);
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-        let package = lstat(b"/hello.txt").unwrap().st_ino;
-        let staged = stage_leaf_bytes(b"/staged", b"next", &mut source);
-        sync_persistence().unwrap();
-        persistent_statfs().unwrap();
-        let bytes = storage.0.lock().clone();
-        let tree = export_tree();
-        let usage = metadata_budget_usage().0;
-        set_metadata_budget_bytes(usage).unwrap();
-        let edits = [
-            namespace_activation::LeafReplacement { parent: 1, name: b"hello.txt", expected: Some(package), replacement: Some(staged) },
-            namespace_activation::LeafReplacement { parent: 1, name: b"rollback-with-a-longer-name", expected: None, replacement: Some(package) },
-            namespace_activation::LeafReplacement { parent: 1, name: b"staged", expected: Some(staged), replacement: None },
-        ];
-        assert_eq!(activate_leaf_edits(&edits), Err(Errno::ENOMEM));
-        assert_eq!(export_tree(), tree);
-        assert_eq!(*storage.0.lock(), bytes);
-        assert_eq!(metadata_budget_usage(), (usage, usage));
-        assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-        set_metadata_budget_bytes(crate::metadata_budget::DEFAULT_ROOTFS_METADATA_BYTES).unwrap();
-        activate_leaf_edits(&edits).unwrap();
-        assert_eq!(lstat(b"/hello.txt").unwrap().st_ino, staged);
-    }
-
-    #[test]
-    fn leaf_activation_preflights_the_complete_transaction_including_deduplicated_metadata() {
-        let _guard = TestGuard::acquire();
-        let image = empty_capacity_image(20 * 1024 * 1024, 8192);
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let mut source = image_host(&image);
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-        let staged = stage_leaf_bytes(b"/staged", b"next", &mut source);
-        sync_persistence().unwrap();
-        let names: Vec<Vec<u8>> = (0..3666).map(|index| {
-            let mut name = vec![b'x'; 255];
-            name[..4].copy_from_slice(alloc::format!("{index:04}").as_bytes());
-            name
-        }).collect();
-        let edits: Vec<_> = names.iter().map(|name| namespace_activation::LeafReplacement {
-            parent: 1, name, expected: None, replacement: Some(staged),
-        }).collect();
-        let dirents: Vec<_> = names.iter().map(|name| Mutation::Put {
-            key: OverlayKey::Dirent { parent: 1, name: name.clone() }, value: staged.to_le_bytes().to_vec(),
-        }).collect();
-        assert!(crate::persistent_overlay::transaction_encoded_length(&dirents).is_ok());
-        let bytes = storage.0.lock().clone();
-        let tree = export_tree();
-        let usage = metadata_budget_usage().0;
-        assert_eq!(activate_leaf_edits(&edits), Err(Errno::EFBIG));
-        assert_eq!(export_tree(), tree);
-        assert_eq!(*storage.0.lock(), bytes);
-        assert_eq!(metadata_budget_usage().0, usage);
-        assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-    }
-
-    #[test]
-    fn leaf_activation_every_torn_write_and_uncertain_flush_recovers_one_complete_package_state() {
-        struct InterruptedStorage {
-            inner: SharedJournalStorage,
-            remaining: usize,
-            fail_flush: bool,
-            wrote: bool,
-        }
-        impl OverlayStorage for InterruptedStorage {
-            fn len(&mut self) -> Result<u64, Errno> { self.inner.len() }
-            fn read_exact_at(&mut self, offset: u64, bytes: &mut [u8]) -> Result<(), Errno> {
-                self.inner.read_exact_at(offset, bytes)
-            }
-            fn write_all_at(&mut self, offset: u64, bytes: &[u8]) -> Result<(), Errno> {
-                let count = bytes.len().min(self.remaining);
-                self.inner.write_all_at(offset, &bytes[..count])?;
-                self.remaining -= count;
-                self.wrote = true;
-                if count == bytes.len() { Ok(()) } else { Err(Errno::EIO) }
-            }
-            fn flush(&mut self) -> Result<(), Errno> {
-                if self.fail_flush && self.wrote { Err(Errno::EIO) } else { self.inner.flush() }
-            }
-            fn truncate(&mut self, length: u64) -> Result<(), Errno> { self.inner.truncate(length) }
-        }
-
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let mut source = image_host(&image);
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-        let package = lstat(b"/hello.txt").unwrap().st_ino;
-        let inventory = stage_leaf_bytes(b"/inventory", b"old-inventory", &mut source);
-        let next_package = stage_leaf_bytes(b"/stage-package", b"new-package", &mut source);
-        let next_inventory = stage_leaf_bytes(b"/stage-inventory", b"new-inventory", &mut source);
-        let user = stage_leaf_bytes(b"/user", b"user-content", &mut source);
-        sync_persistence().unwrap();
-        let edits = [
-            namespace_activation::LeafReplacement { parent: 1, name: b"hello.txt", expected: Some(package), replacement: Some(next_package) },
-            namespace_activation::LeafReplacement { parent: 1, name: b"inventory", expected: Some(inventory), replacement: Some(next_inventory) },
-            namespace_activation::LeafReplacement { parent: 1, name: b"rollback-inventory", expected: None, replacement: Some(inventory) },
-            namespace_activation::LeafReplacement { parent: 1, name: b"rollback-package", expected: None, replacement: Some(package) },
-            namespace_activation::LeafReplacement { parent: 1, name: b"stage-inventory", expected: Some(next_inventory), replacement: None },
-            namespace_activation::LeafReplacement { parent: 1, name: b"stage-package", expected: Some(next_package), replacement: None },
-        ];
-        let before = storage.0.lock().clone();
-        let old_tree = export_tree();
-        activate_leaf_edits(&edits).unwrap();
-        let new_tree = export_tree();
-        let length = storage.0.lock().len() - before.len();
-        assert!(length > 64);
-        for cut in 0..=length {
-            load_image(image.len() as u64, &mut source).unwrap();
-            let storage = SharedJournalStorage(Arc::new(Mutex::new(before.clone())));
-            enable_resizable_persistence(Box::new(InterruptedStorage {
-                inner: storage.clone(), remaining: cut, fail_flush: cut == length, wrote: false,
-            }), digest, &mut source).unwrap();
-            let usage = metadata_budget_usage().0;
-            assert_eq!(activate_leaf_edits(&edits), Err(Errno::EIO), "cut={cut}");
-            assert_eq!(export_tree(), old_tree, "cut={cut}");
-            assert_eq!(metadata_budget_usage().0, usage, "cut={cut}");
-            assert_eq!(ROOTFS_METADATA.temporary_usage(), 0, "cut={cut}");
-            let bytes = storage.0.lock().clone();
-            assert_eq!(activate_leaf_edits(&edits), Err(Errno::EIO), "cut={cut}");
-            assert_eq!(*storage.0.lock(), bytes);
-            load_image(image.len() as u64, &mut source).unwrap();
-            enable_resizable_persistence(Box::new(storage), digest, &mut source).unwrap();
-            assert_eq!(export_tree(), if cut == length { &new_tree } else { &old_tree }.as_slice(), "cut={cut}");
-            assert_eq!(lstat(b"/user").unwrap().st_ino, user, "cut={cut}");
-            assert_eq!(lstat(b"/hello.txt").unwrap().st_ino,
-                if cut == length { next_package } else { package }, "cut={cut}");
-            assert_eq!(lstat(b"/inventory").unwrap().st_ino,
-                if cut == length { next_inventory } else { inventory }, "cut={cut}");
-        }
-    }
-
-    #[test]
-    fn leaf_activation_refuses_setid_base_leaves_without_committing_unrecoverable_metadata() {
-        use crate::kandelo_image_write::{Content, KandeloImageConfig, KandeloImageWriter, NoContent};
-        let _guard = TestGuard::acquire();
-        let mut writer = KandeloImageWriter::mkfs_with_inode_capacity(KandeloImageConfig {
-            size_bytes: 64 * 1024, max_size_bytes: Some(1024 * 1024),
-            growable_to_bytes: 1024 * 1024, now_ms: 0,
-        }, Some(32)).unwrap();
-        writer.declare_deferred_section().unwrap();
-        for (name, mode) in [(b"suid".as_slice(), 0o4755), (b"sgid", 0o2755), (b"both", 0o6755)] {
-            writer.create_file(writer.root(), name, mode, Content::Bytes(b"immutable-original")).unwrap();
-        }
-        let body = writer.finish().unwrap().to_vec(&NoContent).unwrap();
-        let image = crate::vfsi_container::wrap(&body, &crate::vfsi_container::ContainerSections {
-            lazy_json: b"", archive_json: None, metadata_json: None, kernel_lazy: None,
-        }).unwrap();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let mut source = image_host(&image);
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-        let staged = stage_leaf_bytes(b"/staged", b"replacement", &mut source);
-        sync_persistence().unwrap();
-        for (name, mode) in [(b"suid".as_slice(), 0o4755), (b"sgid", 0o2755), (b"both", 0o6755)] {
-            let mut path = vec![b'/'];
-            path.extend_from_slice(name);
-            let ino = lstat(&path).unwrap().st_ino;
-            assert_eq!(lstat(&path).unwrap().st_mode & 0o7777, mode);
-            for (target_name, expected, replacement) in [
-                (name, Some(ino), None), (name, Some(ino), Some(staged)), (b"retained".as_slice(), None, Some(ino)),
-            ] {
-                let bytes = storage.0.lock().clone();
-                let tree = export_tree();
-                let usage = metadata_budget_usage().0;
-                assert_eq!(activate_leaf_edits(&[namespace_activation::LeafReplacement {
-                    parent: 1, name: target_name, expected, replacement,
-                }]), Err(Errno::EOPNOTSUPP));
-                assert_eq!(*storage.0.lock(), bytes);
-                assert_eq!(export_tree(), tree);
-                assert_eq!(metadata_budget_usage().0, usage);
-                assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-                load_image(image.len() as u64, &mut source).unwrap();
-                enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-                assert_eq!(export_tree(), tree);
-                assert_eq!(lstat(&path).unwrap().st_mode & 0o7777, mode);
-            }
-        }
-    }
-
-    #[test]
-    fn metadata_quota_replay_updates_existing_keys_without_duplicate_resident_names() {
-        let _guard = TestGuard::acquire();
-        let mut state = RootfsState::new();
-        let root = state.mount_root().unwrap();
-        let first = state.insert_inode(Inode::new(InodeKind::PersistentRegular, 0o644, 0, 0, 1, 9)).unwrap();
-        let second = state.insert_inode(Inode::new(InodeKind::PersistentRegular, 0o644, 0, 0, 1, 3)).unwrap();
-        state.link_unpublished_inode(root, b"first", first).unwrap();
-        state.link_unpublished_inode(root, b"second", second).unwrap();
-        let storage: Box<dyn OverlayStorage + Send> = Box::new(SharedJournalStorage(Arc::new(Mutex::new(Vec::new()))));
-        let mut journal = OverlayJournal::open(storage, [0; 32]).unwrap();
-        journal.commit(&[
-            Mutation::Put { key: OverlayKey::Dirent { parent: 1, name: b"first".to_vec() }, value: 3u64.to_le_bytes().to_vec() },
-            Mutation::Put { key: OverlayKey::Dirent { parent: 1, name: b"second".to_vec() }, value: 3u64.to_le_bytes().to_vec() },
-            Mutation::Delete { key: OverlayKey::Dirent { parent: 1, name: b"absent".to_vec() } },
-        ]).unwrap();
-        let usage = metadata_budget_usage().0;
-        set_metadata_budget_bytes(usage).unwrap();
-        apply_persistent_dirents(&mut state, &mut journal).unwrap();
-        let InodeKind::Dir(entries) = &state.get(root).unwrap().kind else { panic!("directory expected") };
-        assert_eq!(entries.get(b"first".as_slice()), Some(&second));
-        assert_eq!(entries.get(b"second".as_slice()), Some(&second));
-        assert!(state.get(first).is_none());
-        assert_eq!(state.get(second).unwrap().nlink, 2);
-        assert_eq!(metadata_budget_usage().0, usage);
-        assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-    }
-
-    #[test]
-    fn metadata_quota_replay_rejection_restores_removed_key_credits_before_retry() {
-        let _guard = TestGuard::acquire();
-        let mut state = RootfsState::new();
-        let root = state.mount_root().unwrap();
-        let child = state.insert_inode(Inode::new(InodeKind::PersistentRegular, 0o644, 0, 0, 1, 9)).unwrap();
-        state.link_unpublished_inode(root, b"old", child).unwrap();
-        let storage: Box<dyn OverlayStorage + Send> = Box::new(SharedJournalStorage(Arc::new(Mutex::new(Vec::new()))));
-        let mut journal = OverlayJournal::open(storage, [0; 32]).unwrap();
-        journal.commit(&[
-            Mutation::Delete { key: OverlayKey::Dirent { parent: 1, name: b"old".to_vec() } },
-            Mutation::Put { key: OverlayKey::Dirent { parent: 1, name: b"longer".to_vec() }, value: 9u64.to_le_bytes().to_vec() },
-        ]).unwrap();
-        let usage = metadata_budget_usage().0;
-        set_metadata_budget_bytes(usage).unwrap();
-        assert_eq!(apply_persistent_dirents(&mut state, &mut journal), Err(Errno::ENOMEM));
-        let InodeKind::Dir(entries) = &state.get(root).unwrap().kind else { panic!("directory expected") };
-        assert_eq!(entries.get(b"old".as_slice()), Some(&child));
-        assert!(!entries.contains_key(b"longer".as_slice()));
-        assert_eq!(metadata_budget_usage().0, usage);
-        assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-        set_metadata_budget_bytes(usage + 6).unwrap();
-        apply_persistent_dirents(&mut state, &mut journal).unwrap();
-        let InodeKind::Dir(entries) = &state.get(root).unwrap().kind else { panic!("directory expected") };
-        assert!(!entries.contains_key(b"old".as_slice()));
-        assert_eq!(entries.get(b"longer".as_slice()), Some(&child));
-        assert_eq!(metadata_budget_usage().0, usage + 6);
-        assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-    }
-
-    #[test]
-    fn metadata_quota_replay_scratch_denial_leaves_the_tree_untouched() {
-        let _guard = TestGuard::acquire();
-        let mut state = RootfsState::new();
-        let root = state.mount_root().unwrap();
-        let storage: Box<dyn OverlayStorage + Send> = Box::new(SharedJournalStorage(Arc::new(Mutex::new(Vec::new()))));
-        let mut journal = OverlayJournal::open(storage, [0; 32]).unwrap();
-        let usage = metadata_budget_usage().0;
-        set_metadata_budget_bytes(usage).unwrap();
-        let temporary = ROOTFS_METADATA.reserve_temporary(usage * 2).unwrap();
-        assert_eq!(apply_persistent_dirents(&mut state, &mut journal), Err(Errno::ENOMEM));
-        assert_eq!(state.get(root).unwrap().nlink, 2);
-        assert_eq!(metadata_budget_usage().0, usage);
-        assert_eq!(ROOTFS_METADATA.temporary_usage(), usage * 2);
-        drop(temporary);
-        apply_persistent_dirents(&mut state, &mut journal).unwrap();
-        assert_eq!(metadata_budget_usage().0, usage);
-        assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-    }
-
-    #[test]
-    fn projected_fifo_namespace_matches_replay_without_publishing_or_copying_the_tree() {
-        let _guard = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        insert_base_dir(b"/old", 0o755, 0, 0, 2).unwrap();
-        insert_base_special(b"/old/fifo", 0o640, 7, 8, 3, S_IFIFO).unwrap();
-        link(b"/old/fifo", b"/alias").unwrap();
-        insert_base_special(b"/replaced", 0o600, 7, 8, 4, S_IFIFO).unwrap();
-        let handle = open(b"/temporary", O_CREAT | O_WRONLY, 0o600, 0, 0).unwrap();
-        assert!(release_handle(handle));
-        unlink(b"/temporary").unwrap();
-        restore_fifo_registry().unwrap();
-        let old_pipe = unsafe { crate::fifo::global_fifo_table() }.lookup(b"/replaced").unwrap();
-        let pipe = unsafe { crate::pipe::global_pipe_table() }.get_mut(old_pipe).unwrap();
-        pipe.prepare_fifo_io().unwrap();
-        pipe.add_reference(crate::pipe::InFlightPipeRefKind::ReadWrite);
-        assert_eq!(pipe.write(b"live"), 4);
-        let created = vec![
-            (20, Inode::new(InodeKind::Dir(DirectoryEntries::new()), 0o755, 0, 0, 2, 20)),
-            (21, Inode::new(InodeKind::Special(S_IFIFO), 0o600, 9, 10, 1, 21)),
-            (22, Inode::new(InodeKind::PersistentRegular, 0o644, 0, 0, 1, 22)),
-        ];
-        let mut updates = ROOTFS.with(|state| {
-            let index = state.walk(state.root.unwrap(), &[b"old", b"fifo"]).unwrap();
-            vec![(3, (index, PersistentInodeMetadata::from_inode(state.get(index).unwrap())))]
-        });
-        updates[0].1.1.mode = 0o660;
-        updates[0].1.1.uid = 30;
-        updates[0].1.1.gid = 31;
-        updates[0].1.1.mtime_sec = 333;
-        updates[0].1.1.mtime_nsec = 11;
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let storage: Box<dyn OverlayStorage + Send> = Box::new(storage);
-        let mut journal = OverlayJournal::open(storage, [0; 32]).unwrap();
-        let mut mutations = vec![
-            Mutation::Delete { key: OverlayKey::Dirent { parent: 1, name: b"old".to_vec() } },
-            Mutation::Delete { key: OverlayKey::Dirent { parent: 2, name: b"fifo".to_vec() } },
-        ];
-        for (parent, name, ino) in [(1, b"moved".as_slice(), 2u64), (2, b"renamed", 3),
-            (1, b"another", 3), (1, b"replaced", 21), (1, b"newdir", 20),
-            (20, b"fifo", 21), (20, b"file", 22)] {
-            mutations.push(Mutation::Put { key: OverlayKey::Dirent { parent, name: name.to_vec() }, value: ino.to_le_bytes().to_vec() });
-        }
-        journal.commit(&mutations).unwrap();
-        let replay = ROOTFS.with(|state| {
-            state.reserve_inode_slots(created.len()).unwrap();
-            PreparedNamespaceReplay::load(state, &mut journal, &created, None).unwrap()
-        });
-        let mut predicted = Vec::new();
-        drop(unsafe { crate::pipe::global_pipe_table() }.prepare_slots(2).unwrap());
-        let fifos = ROOTFS.with(|state| {
-            let baseline = crate::io_buffer::IO_MEMORY.usage().0;
-            {
-                let _limit = crate::io_buffer::test_budget(baseline);
-                assert!(matches!(RecoveryNamespaceView::new(state, &created, Some(&replay), &updates), Err(Errno::ENOMEM)));
-            }
-            let view = RecoveryNamespaceView::new(state, &created, Some(&replay), &updates).unwrap();
-            let retained = crate::io_buffer::IO_MEMORY.usage().0;
-            for allocations in [0, 2, 4, 6] {
-                crate::prepared_map::fail_after_allocations(allocations);
-                assert!(matches!(PreparedFifoRegistry::prepare(|visit| view.for_each_fifo_path(visit), true), Err(Errno::ENOMEM)));
-                assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, retained);
-                assert_eq!(unsafe { crate::fifo::global_fifo_table() }.lookup(b"/replaced"), Some(old_pipe));
-                assert_eq!(unsafe { crate::pipe::global_pipe_table() }.get(old_pipe).unwrap().available(), 4);
-            }
-            view.for_each_fifo_path(&mut |index, path, metadata| {
-                predicted.push((index, path.to_vec(), metadata.st_ino, metadata.st_mode,
-                    metadata.st_uid, metadata.st_gid, metadata.st_nlink, metadata.st_mtime_sec, metadata.st_mtime_nsec));
-                Ok(())
-            }).unwrap();
-            PreparedFifoRegistry::prepare(|visit| view.for_each_fifo_path(visit), true).unwrap()
-        });
-        assert_eq!(predicted.len(), 5);
-        assert_eq!(lstat(b"/moved").unwrap_err(), Errno::ENOENT);
-        assert!(lstat(b"/old/fifo").is_ok());
-        assert_eq!(unsafe { crate::fifo::global_fifo_table() }.lookup(b"/replaced"), Some(old_pipe));
-        {
-            let _limit = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
-            let replay = ROOTFS.with(|state| replay.admit(state)).unwrap();
-            ROOTFS.with(|state| {
-                for (_, inode) in created { state.insert_prepared_inode(inode); }
-                for (_, (index, metadata)) in updates { metadata.apply(state.get_mut(index).unwrap()); }
-                replay.publish(state);
-            });
-            fifos.publish();
-        }
-        let mut actual = Vec::new();
-        for_each_fifo_path(|index, path, metadata| {
-            actual.push((index, path.to_vec(), metadata.st_ino, metadata.st_mode,
-                metadata.st_uid, metadata.st_gid, metadata.st_nlink, metadata.st_mtime_sec, metadata.st_mtime_nsec));
-            let pipe = unsafe { crate::fifo::global_fifo_table() }.lookup(path).unwrap();
-            let cached = unsafe { crate::pipe::global_pipe_table() }.get(pipe).unwrap().fifo_metadata().unwrap();
-            assert_eq!((cached.st_ino, cached.st_uid, cached.st_gid, cached.st_nlink),
-                (metadata.st_ino, metadata.st_uid, metadata.st_gid, metadata.st_nlink));
-            Ok(())
-        }).unwrap();
-        assert_eq!(actual, predicted);
-        assert_ne!(unsafe { crate::fifo::global_fifo_table() }.lookup(b"/replaced"), Some(old_pipe));
-        let pipe = unsafe { crate::pipe::global_pipe_table() }.get_mut(old_pipe).unwrap();
-        assert_eq!(pipe.fifo_name_count(), 0);
-        let mut bytes = [0; 4];
-        assert_eq!(pipe.read(&mut bytes), 4);
-        assert_eq!(&bytes, b"live");
-        pipe.close_reference(crate::pipe::InFlightPipeRefKind::ReadWrite);
-        unsafe { crate::pipe::global_pipe_table() }.free_if_closed(old_pipe);
-    }
-
-    #[test]
-    fn prepared_namespace_replay_plans_reused_and_appended_inode_slots() {
-        let _guard = TestGuard::acquire();
-        let mut state = RootfsState::new();
-        let root = state.mount_root().unwrap();
-        let vacant = state.insert_inode(Inode::new(InodeKind::PersistentRegular, 0o644, 0, 0, 0, 8)).unwrap();
-        state.maybe_free(vacant);
-        assert!(state.get(vacant).is_none());
-        let created = vec![
-            (20, Inode::new(InodeKind::Dir(DirectoryEntries::new()), 0o755, 0, 0, 2, 20)),
-            (21, Inode::new(InodeKind::PersistentRegular, 0o644, 0, 0, 1, 21)),
-        ];
-        let storage: Box<dyn OverlayStorage + Send> = Box::new(SharedJournalStorage(Arc::new(Mutex::new(Vec::new()))));
-        let mut journal = OverlayJournal::open(storage, [0; 32]).unwrap();
-        journal.commit(&[
-            Mutation::Put { key: OverlayKey::Dirent { parent: 1, name: b"directory".to_vec() }, value: 20u64.to_le_bytes().to_vec() },
-            Mutation::Put { key: OverlayKey::Dirent { parent: 20, name: b"file".to_vec() }, value: 21u64.to_le_bytes().to_vec() },
-        ]).unwrap();
-        state.reserve_inode_slots(created.len()).unwrap();
-        validate_persistent_dirents(&state, &mut journal, &created).unwrap();
-        let replay = PreparedNamespaceReplay::load(&state, &mut journal, &created, None).unwrap().admit(&mut state).unwrap();
-        for (_, inode) in created { state.insert_prepared_inode(inode); }
-        replay.publish(&mut state);
-        assert_eq!(state.get(vacant).unwrap().ino, 20);
-        let directory = state.walk(root, &[b"directory"]).unwrap();
-        let file = state.walk(root, &[b"directory", b"file"]).unwrap();
-        assert_eq!(directory, vacant);
-        assert_eq!(state.get(file).unwrap().ino, 21);
-        assert_eq!(state.get(root).unwrap().nlink, 3);
-        assert_eq!(state.get(directory).unwrap().nlink, 2);
-        assert_eq!(state.get(file).unwrap().nlink, 1);
-        assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-    }
-
-    #[test]
-    fn recovery_slot_remapping_preserves_live_handles_directories_and_fifo_aliases() {
-        let _guard = TestGuard::acquire();
-        let (root, old_directory, old_child, held, mapped, vacant) = ROOTFS.with(|state| {
-            let root = state.mount_root().unwrap();
-            let directory = state.insert_inode(Inode::new(InodeKind::Dir(DirectoryEntries::new()), 0o755, 0, 0, 2, 10)).unwrap();
-            let child = state.insert_inode(Inode::new(InodeKind::PersistentRegular, 0o644, 0, 0, 1, 11)).unwrap();
-            let held = state.insert_inode(Inode::new(InodeKind::PersistentRegular, 0o644, 0, 0, 1, 12)).unwrap();
-            let mapped = state.insert_inode(Inode::new(InodeKind::PersistentRegular, 0o644, 0, 0, 1, 13)).unwrap();
-            let vacant = state.insert_inode(Inode::new(InodeKind::PersistentRegular, 0o644, 0, 0, 0, 14)).unwrap();
-            state.get_mut(held).unwrap().open_count = 1;
-            state.get_mut(mapped).unwrap().map_pins = 1;
-            state.link_unpublished_inode(root, b"old", directory).unwrap();
-            state.link_unpublished_inode(directory, b"child", child).unwrap();
-            state.link_unpublished_inode(root, b"held", held).unwrap();
-            state.link_unpublished_inode(root, b"mapped", mapped).unwrap();
-            state.maybe_free(vacant);
-            (root, directory, child, held, mapped, vacant)
-        });
-        let created = vec![
-            (20, Inode::new(InodeKind::Dir(DirectoryEntries::new()), 0o750, 12, 34, 2, 20)),
-            (21, Inode::new(InodeKind::Special(S_IFIFO), 0o640, 56, 78, 1, 21)),
-            (22, Inode::new(InodeKind::PersistentRegular, 0o600, 90, 91, 1, 22)),
-        ];
-        let storage: Box<dyn OverlayStorage + Send> = Box::new(SharedJournalStorage(Arc::new(Mutex::new(Vec::new()))));
-        let mut journal = OverlayJournal::open(storage, [0; 32]).unwrap();
-        journal.commit(&[
-            Mutation::Delete { key: OverlayKey::Dirent { parent: 1, name: b"old".to_vec() } },
-            Mutation::Delete { key: OverlayKey::Dirent { parent: 10, name: b"child".to_vec() } },
-            Mutation::Delete { key: OverlayKey::Dirent { parent: 1, name: b"held".to_vec() } },
-            Mutation::Delete { key: OverlayKey::Dirent { parent: 1, name: b"mapped".to_vec() } },
-            Mutation::Put { key: OverlayKey::Dirent { parent: 1, name: b"new".to_vec() }, value: 20u64.to_le_bytes().to_vec() },
-            Mutation::Put { key: OverlayKey::Dirent { parent: 20, name: b"fifo".to_vec() }, value: 21u64.to_le_bytes().to_vec() },
-            Mutation::Put { key: OverlayKey::Dirent { parent: 1, name: b"alias".to_vec() }, value: 21u64.to_le_bytes().to_vec() },
-            Mutation::Put { key: OverlayKey::Dirent { parent: 20, name: b"file".to_vec() }, value: 22u64.to_le_bytes().to_vec() },
-            Mutation::Put { key: OverlayKey::Dirent { parent: 1, name: b"link".to_vec() }, value: 22u64.to_le_bytes().to_vec() },
-        ]).unwrap();
-        let replay = ROOTFS.with(|state| PreparedNamespaceReplay::load(state, &mut journal, &created, None)).unwrap();
-        let before_io = io_budget_usage().0;
-        {
-            let _budget = crate::io_buffer::test_budget(before_io);
-            assert!(matches!(ROOTFS.with(|state| recovery_slots::PreparedRecoverySlots::new(state, created.len(), Some(&replay))), Err(Errno::ENOMEM)));
-        }
-        assert_eq!(io_budget_usage().0, before_io);
-        let slots = ROOTFS.with(|state| recovery_slots::PreparedRecoverySlots::new(state, created.len(), Some(&replay))).unwrap();
-        assert_eq!(slots.physical_index(vacant), old_child);
-        assert_eq!(slots.physical_index(vacant + 1), old_directory);
-        assert_eq!(slots.physical_index(vacant + 2), vacant);
-        assert_eq!(slots.physical_index(held), held);
-        assert_eq!(slots.physical_index(mapped), mapped);
-        ROOTFS.with(|state| slots.reserve(state)).unwrap();
-        let fifos = ROOTFS.with(|state| {
-            let view = RecoveryNamespaceView::new(state, &created, Some(&replay), &[]).unwrap();
-            PreparedFifoRegistry::prepare(|visit| view.for_each_fifo_path(&mut |index, path, metadata| {
-                visit(slots.physical_index(index), path, metadata)
-            }), true)
-        }).unwrap();
-        ROOTFS.with(|state| {
-            let replay = replay.admit(state).unwrap();
-            slots.publish(state, created, Some(replay));
-            assert_eq!(state.walk(root, &[b"new"]).unwrap(), old_child);
-            assert_eq!(state.walk(root, &[b"new", b"fifo"]).unwrap(), old_directory);
-            assert_eq!(state.walk(root, &[b"new", b"file"]).unwrap(), vacant);
-            assert_eq!(state.walk(root, &[b"link"]).unwrap(), vacant);
-            assert_eq!(state.get(held).unwrap().ino, 12);
-            assert_eq!(state.get(held).unwrap().nlink, 0);
-            assert_eq!(state.get(mapped).unwrap().ino, 13);
-            assert_eq!(state.get(mapped).unwrap().nlink, 0);
-        });
-        fifos.publish();
-        assert_eq!(lstat(b"/new").unwrap().st_nlink, 2);
-        assert_eq!(lstat(b"/new/file").unwrap().st_nlink, 2);
-        assert_eq!(lstat(b"/new/fifo").unwrap().st_nlink, 2);
-        let fifo = unsafe { crate::fifo::global_fifo_table() }.lookup(b"/new/fifo").unwrap();
-        assert_eq!(unsafe { crate::fifo::global_fifo_table() }.lookup(b"/alias"), Some(fifo));
-        assert_eq!(unsafe { crate::pipe::global_pipe_table() }.get(fifo).unwrap().fifo_name_count(), 2);
-        assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-        ROOTFS.with(|state| {
-            state.get_mut(held).unwrap().open_count = 0;
-            state.get_mut(mapped).unwrap().map_pins = 0;
-            state.maybe_free(held);
-            state.maybe_free(mapped);
-            assert!(state.get(held).is_none());
-            assert!(state.get(mapped).is_none());
-        });
-    }
-
-    #[test]
-    fn replacement_recovery_reuses_final_inode_slots_at_the_running_metadata_budget() {
-        let _guard = TestGuard::acquire();
-        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        for index in 0..130 {
-            let path = alloc::format!("/base-{index:03}");
-            write_file_at(path.as_bytes(), 0, b"", 0o644, true, no_bytes()).unwrap();
-        }
-        let image = drain_container(8192, &mut no_bytes());
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut source = image_host(&image);
-        load_image(image.len() as u64, &mut source).unwrap();
-        let arena_capacity = ROOTFS.with(|state| state.inodes.capacity());
-        let budget = metadata_budget_usage().0 + 48 * 1024;
-        set_metadata_budget_bytes(budget).unwrap();
-        enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-        for index in 0..130 {
-            let old = alloc::format!("/base-{index:03}");
-            let new = alloc::format!("/next-{index:03}");
-            unlink(old.as_bytes()).unwrap();
-            let handle = open(new.as_bytes(), O_CREAT | O_RDWR, 0o644, 0, 0).unwrap();
-            release_handle(handle);
-        }
-        sync_persistence().unwrap();
-        assert_eq!(ROOTFS.with(|state| state.inodes.capacity()), arena_capacity);
-        let committed = storage.0.lock().clone();
-        set_metadata_budget_bytes(crate::metadata_budget::DEFAULT_ROOTFS_METADATA_BYTES).unwrap();
-        load_image(image.len() as u64, &mut source).unwrap();
-        set_metadata_budget_bytes(budget).unwrap();
-        assert_eq!(ROOTFS.with(|state| state.reserve_inode_slots(130)), Err(Errno::ENOMEM));
-        let pristine_tree = export_tree();
-        let before_recovery = metadata_budget_usage().0;
-        let before_io = io_budget_usage().0;
-        FAIL_PERSISTENCE_FIFO_RESTORE.store(true, Ordering::SeqCst);
-        assert_eq!(enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source), Err(Errno::ENOMEM));
-        assert!(persistence_recovery_is_pristine());
-        assert_eq!(export_tree(), pristine_tree);
-        assert_eq!(*storage.0.lock(), committed);
-        assert_eq!(metadata_budget_usage().0, before_recovery);
-        assert_eq!(io_budget_usage().0, before_io);
-        assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-        enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-        assert_eq!(ROOTFS.with(|state| state.inodes.capacity()), arena_capacity);
-        assert!(metadata_budget_usage().0 <= budget);
-        assert_eq!(*storage.0.lock(), committed);
-        for index in 0..130 {
-            assert_eq!(lstat(alloc::format!("/base-{index:03}").as_bytes()).unwrap_err(), Errno::ENOENT);
-            assert_eq!(lstat(alloc::format!("/next-{index:03}").as_bytes()).unwrap().st_nlink, 1);
-        }
-    }
-
-    #[test]
-    fn metadata_quota_replay_preserves_the_base_tree_and_fifo_registry_before_retry() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut source = image_host(&image);
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-        for index in 0..24 {
-            test_create_inode_kind(index % 5, alloc::format!("/quota-replayed-{index}").as_bytes()).unwrap();
-        }
-        load_image(image.len() as u64, &mut source).unwrap();
-        let fifo = test_registered_fifo(b"/base-owned-fifo", ROOTFS_DEV);
-        let before = metadata_budget_usage().0;
-        set_metadata_budget_bytes(before).unwrap();
-        let tree = export_tree();
-        let journal = storage.0.lock().clone();
-        assert_eq!(enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source), Err(Errno::ENOMEM));
-        assert!(persistence_recovery_is_pristine());
-        assert_eq!(metadata_budget_usage().0, before);
-        assert_eq!(export_tree(), tree);
-        assert_eq!(*storage.0.lock(), journal);
-        assert!(PERSISTENT_ROOTFS.lock().is_none());
-        assert_eq!(unsafe { crate::fifo::global_fifo_table() }.lookup(b"/base-owned-fifo"), Some(fifo));
-        set_metadata_budget_bytes(crate::metadata_budget::DEFAULT_ROOTFS_METADATA_BYTES).unwrap();
-        enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-        for index in 0..24 { lstat(alloc::format!("/quota-replayed-{index}").as_bytes()).unwrap(); }
-        assert_eq!(unsafe { crate::fifo::global_fifo_table() }.lookup(b"/base-owned-fifo"), None);
     }
 
     #[test]
@@ -10884,64 +5754,6 @@ pub(crate) mod tests {
         test_create_inode_kind(0, b"/retried").unwrap();
         reset();
         assert_eq!(metadata_budget_usage().0, 0);
-    }
-
-    #[test]
-    fn persistent_creations_reserve_inode_and_reclamation_slots_before_journal_writes() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        for kind in 0..5 {
-            let mut source = image_host(&image);
-            load_image(image.len() as u64, &mut source).unwrap();
-            let armed = Arc::new(AtomicBool::new(false));
-            let prepared = Arc::new(AtomicBool::new(true));
-            let writes = Arc::new(AtomicU32::new(0));
-            let storage = ReservationObservedStorage {
-                inner: SharedJournalStorage(Arc::new(Mutex::new(Vec::new()))),
-                armed: armed.clone(), prepared: prepared.clone(), writes: writes.clone(),
-            };
-            enable_resizable_persistence(Box::new(storage), digest, &mut source).unwrap();
-            test_fill_inode_capacity();
-            armed.store(true, Ordering::SeqCst);
-            test_create_inode_kind(kind, b"/arena-created").unwrap();
-            assert!(writes.load(Ordering::SeqCst) > 0);
-            assert!(prepared.load(Ordering::SeqCst), "creation kind {kind} allocated after journal publication");
-        }
-    }
-
-    #[test]
-    fn inode_reservation_failures_precede_persistent_creation_and_allow_slot_reuse() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        for stage in [InodeReservationFailure::Arena, InodeReservationFailure::Reclamation] {
-            for kind in 0..5 {
-                let mut source = image_host(&image);
-                load_image(image.len() as u64, &mut source).unwrap();
-                let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-                enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-                let fillers = test_fill_inode_capacity();
-                let before = export_tree();
-                let journal_before = storage.0.lock().clone();
-                let counters = ROOTFS.with(|state| (state.inodes.len(), state.free_inodes.len(), state.next_ino));
-                ROOTFS.with(|state| state.fail_inode_reservation = Some(stage));
-                assert_eq!(test_create_inode_kind(kind, b"/arena-rejected"), Err(Errno::ENOMEM), "{stage:?} kind {kind}");
-                assert_eq!(export_tree(), before);
-                assert_eq!(*storage.0.lock(), journal_before);
-                assert_eq!(ROOTFS.with(|state| (state.inodes.len(), state.free_inodes.len(), state.next_ino)), counters);
-                assert_eq!(lstat(b"/arena-rejected").err(), Some(Errno::ENOENT));
-                let existing = open(b"/hello.txt", O_RDONLY, 0, 0, 0).unwrap();
-                assert!(release_handle(existing));
-                let reused = fillers.last().unwrap();
-                unlink(reused).unwrap();
-                let capacities = ROOTFS.with(|state| (state.inodes.capacity(), state.free_inodes.capacity()));
-                test_create_inode_kind(kind, b"/arena-reused").unwrap();
-                assert_eq!(ROOTFS.with(|state| (state.inodes.capacity(), state.free_inodes.capacity())), capacities);
-                ROOTFS.with(|state| state.fail_inode_reservation = None);
-                test_create_inode_kind(kind, b"/arena-retried").unwrap();
-            }
-        }
     }
 
     #[test]
@@ -10983,96 +5795,6 @@ pub(crate) mod tests {
             assert_eq!((state.free_inodes.as_ptr() as usize, state.free_inodes.capacity()), capacity);
             state.fail_inode_reservation = None;
         });
-    }
-
-    #[test]
-    fn replay_inode_reservation_failure_keeps_the_base_tree_and_fifo_registry() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut source = image_host(&image);
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-        for index in 0..24 {
-            test_create_inode_kind(index % 5, alloc::format!("/replayed-{index}").as_bytes()).unwrap();
-        }
-        for stage in [InodeReservationFailure::Arena, InodeReservationFailure::Reclamation] {
-            load_image(image.len() as u64, &mut source).unwrap();
-            let fifo = test_registered_fifo(b"/base-owned-fifo", ROOTFS_DEV);
-            let tree = export_tree();
-            let journal = storage.0.lock().clone();
-            ROOTFS.with(|state| state.fail_inode_reservation = Some(stage));
-            assert_eq!(enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source), Err(Errno::ENOMEM));
-            assert_eq!(export_tree(), tree);
-            assert_eq!(*storage.0.lock(), journal);
-            assert!(PERSISTENT_ROOTFS.lock().is_none());
-            assert_eq!(unsafe { crate::fifo::global_fifo_table() }.lookup(b"/base-owned-fifo"), Some(fifo));
-            ROOTFS.with(|state| state.fail_inode_reservation = None);
-            enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-            for index in 0..24 { lstat(alloc::format!("/replayed-{index}").as_bytes()).unwrap(); }
-            assert_eq!(unsafe { crate::fifo::global_fifo_table() }.lookup(b"/base-owned-fifo"), None);
-        }
-    }
-
-    #[test]
-    fn recovery_retry_authority_ends_before_namespace_and_fifo_publication() {
-        let _guard = TestGuard::acquire();
-        for resizable in [false, true] {
-            let image = tiny_vfs_described().to_vec();
-            let digest: [u8; 32] = Sha256::digest(&image).into();
-            let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-            let mut source = image_host(&image);
-            load_image(image.len() as u64, &mut source).unwrap();
-            assert!(!persistence_recovery_is_pristine());
-            enable_persistence_internal(Box::new(storage.clone()), None, digest, resizable, &mut source).unwrap();
-            assert!(!persistence_recovery_is_pristine());
-            if resizable { test_create_inode_kind(3, b"/published-before-fifo").unwrap(); }
-            load_image(image.len() as u64, &mut source).unwrap();
-            let journal = storage.0.lock().clone();
-            FAIL_PERSISTENCE_FIFO_RESTORE.store(true, Ordering::SeqCst);
-            assert_eq!(enable_persistence_internal(Box::new(storage.clone()), None, digest, resizable, &mut source), Err(Errno::ENOMEM));
-            assert!(persistence_recovery_is_pristine());
-            assert!(PERSISTENT_ROOTFS.lock().is_none());
-            assert_eq!(*storage.0.lock(), journal);
-            assert_eq!(lstat(b"/published-before-fifo").unwrap_err(), Errno::ENOENT);
-            assert_eq!(unsafe { crate::fifo::global_fifo_table() }.lookup(b"/published-before-fifo"), None);
-            enable_persistence_internal(Box::new(storage.clone()), None, digest, resizable, &mut source).unwrap();
-            if resizable {
-                assert_eq!(lstat(b"/published-before-fifo").unwrap().st_mode & S_IFMT, S_IFIFO);
-                assert!(unsafe { crate::fifo::global_fifo_table() }.lookup(b"/published-before-fifo").is_some());
-            }
-            assert!(!persistence_recovery_is_pristine());
-            assert_eq!(enable_persistence_internal(Box::new(storage.clone()), None, digest, resizable, &mut source), Err(Errno::EBUSY));
-            assert!(!persistence_recovery_is_pristine());
-        }
-    }
-
-    #[test]
-    fn journal_byte_budget_refusal_preserves_the_base_and_qualifies_for_conversion() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut source = image_host(&image);
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-        test_create_inode_kind(0, b"/admitted-after-conversion").unwrap();
-        load_image(image.len() as u64, &mut source).unwrap();
-        let before = storage.0.lock().clone();
-        let tree = export_tree();
-        let usage = journal_state_budget_usage().0;
-        {
-            let _budget = crate::prepared_map::test_budget(usage + 1);
-            assert_eq!(enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source), Err(Errno::ENOMEM));
-            assert!(persistence_recovery_is_pristine());
-            assert_eq!(journal_state_budget_usage().0, usage);
-            assert_eq!(*storage.0.lock(), before);
-            assert_eq!(export_tree(), tree);
-            assert!(PERSISTENT_ROOTFS.lock().is_none());
-        }
-        enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-        assert!(lstat(b"/admitted-after-conversion").is_ok());
     }
 
     fn test_registered_fifo(path: &[u8], device: u64) -> usize {
@@ -11344,18 +6066,6 @@ pub(crate) mod tests {
             assert_eq!(fifos, 2);
             assert!(scratch_peak <= 16 * 1024, "namespace traversal scratch: {scratch_peak}");
         });
-        let baseline = crate::io_buffer::IO_MEMORY.usage().0;
-        ROOTFS.with(|state| {
-            let view = RecoveryNamespaceView::new(state, &[], None, &[]).unwrap();
-            let mut fifos = 0;
-            view.for_each_fifo_path(&mut |_, _, _| {
-                fifos += 1;
-                assert!(crate::io_buffer::IO_MEMORY.usage().0 - baseline <= 16 * 1024);
-                Ok(())
-            }).unwrap();
-            assert_eq!(fifos, 2);
-        });
-        assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
         for error in [Errno::EAGAIN, Errno::ENOMEM, Errno::EIO, Errno::ENOSPC] {
             let mut visited = 0;
             assert_eq!(for_each_fifo_path(|_, _, metadata| {
@@ -11548,8 +6258,8 @@ pub(crate) mod tests {
     const TINY_ZIP: &[u8] = include_bytes!("testdata/tiny.zip");
 
     /// Register archive `archive_id`'s manifest-authoritative `size` directly
-    /// in the registry. Test-only: production registers archives from an
-    /// image's `SDEF` section in `load_image`.
+    /// in the registry. Test-only: production registers archives from the
+    /// image's own records in `load_image`.
     fn insert_archive_entry(archive_id: u32, size: u64) {
         ROOTFS.with(|state| {
             state.archives.insert(
@@ -11925,99 +6635,37 @@ pub(crate) mod tests {
         release_handle(h);
     }
 
-    /// The three halves of `clear_setid_on_modify` that `write_clears_setuid_bit`
-    /// does not reach: that a no-op does NOT clear, that truncate does, and that
-    /// set-group-ID survives on a file the group cannot execute.
-    ///
-    /// `tmpfs.rs` asserts all three for its own twin of this method
-    /// (`write_and_truncate_clear_setid_only_on_real_modification`); rootfs —
-    /// the filesystem that owns `/` — asserted only that a real write clears
-    /// set-user-ID. The set-group-ID condition in particular was a live branch
-    /// with nothing behind it.
     /// An image carrying one setuid-root deferred file, with `digest` declared
-    /// or not. Built by the real writer so the section is the one production
-    /// emits.
-    fn setuid_deferred_image(digest: &[u8]) -> alloc::vec::Vec<u8> {
-        let mut w =
-            crate::kandelo_image_write::KandeloImageWriter::mkfs(crate::kandelo_image_write::KandeloImageConfig::fixed(128 * 1024))
-                .expect("mkfs");
-        let root = w.root();
-        w.create_deferred_file(
-            root,
-            b"sudo",
-            0o6755,
-            4_242,
-            0,
-            b"",
-            b"https://example.invalid/sudo.wasm",
-            digest,
-            b"",
-        )
-        .expect("a setuid-root lazy binary, the shape the unverified-setuid rule is about");
-        let body = w
-            .finish()
-            .expect("finish")
-            .to_vec(&crate::kandelo_image_write::NoContent)
-            .expect("materialize");
-        let sections = crate::vfsi_container::ContainerSections {
-            lazy_json: b"",
-            archive_json: None,
-            metadata_json: None,
-            kernel_lazy: None,
-        };
-        let mut image = crate::vfsi_container::header(body.len(), sections.flags())
-            .expect("header")
-            .to_vec();
-        image.extend_from_slice(&body);
-        image.extend_from_slice(&crate::vfsi_container::trailer(&sections).expect("trailer"));
-        image
+    /// or not.
+    fn setuid_deferred_image(digest: &[u8]) -> Vec<u8> {
+        let mut image = ImageBuilder::new();
+        image.deferred(ImageBuilder::ROOT, b"sudo", 0o6755, 4_242, b"https://example.invalid/sudo.wasm", digest);
+        image.finish()
     }
 
     /// An image with the exchange agent whose root holds the given entries:
-    /// `true` for a directory, `false` for an empty regular file. Declares its
-    /// (empty) deferred-file section, as `load_image` requires.
-    fn image_with_exchange_agent(entries: &[(&[u8], bool)]) -> alloc::vec::Vec<u8> {
-        let mut w = crate::kandelo_image_write::KandeloImageWriter::mkfs(
-            crate::kandelo_image_write::KandeloImageConfig::fixed(128 * 1024),
-        )
-        .expect("mkfs");
-        let root = w.root();
-        let mut parent = root;
+    /// `true` for a directory, `false` for an empty regular file.
+    fn image_with_exchange_agent(entries: &[(&[u8], bool)]) -> Vec<u8> {
+        let mut image = ImageBuilder::new();
+        let mut parent = ImageBuilder::ROOT;
         for name in [&b"usr"[..], b"libexec", b"kandelo"] {
-            parent = w.mkdir(parent, name, 0o755).expect("mkdir");
+            parent = image.mkdir(parent, name, 0o755);
         }
-        w.create_file(parent, b"exchange-agent", 0o755, crate::kandelo_image_write::Content::Bytes(b""))
-            .expect("create agent");
+        image.file(parent, b"exchange-agent", 0o755, b"");
         for (name, is_dir) in entries {
             if *is_dir {
-                w.mkdir(root, name, 0o755).expect("mkdir");
+                image.mkdir(ImageBuilder::ROOT, name, 0o755);
             } else {
-                w.create_file(root, name, 0o644, crate::kandelo_image_write::Content::Bytes(b""))
-                    .expect("create file");
+                image.file(ImageBuilder::ROOT, name, 0o644, b"");
             }
         }
-        w.declare_deferred_section();
-        let body = w
-            .finish()
-            .expect("finish")
-            .to_vec(&crate::kandelo_image_write::NoContent)
-            .expect("materialize");
-        crate::vfsi_container::wrap(
-            &body,
-            &crate::vfsi_container::ContainerSections {
-                lazy_json: b"",
-                archive_json: None,
-                metadata_json: None,
-                kernel_lazy: None,
-            },
-        )
-        .expect("wrap")
+        image.finish()
     }
 
     #[test]
     fn composition_load_preserves_the_image_namespace_without_runtime_mount_points() {
         let _guard = TestGuard::acquire();
-        let image = empty_capacity_image(64 * 1024, 32);
+        let image = ImageBuilder::new().finish();
         load_image_for_composition(image.len() as u64, image_host(&image)).unwrap();
         assert_eq!(lstat(b"/run").err(), Some(Errno::ENOENT));
         load_image(image.len() as u64, image_host(&image)).unwrap();
@@ -12036,7 +6684,7 @@ pub(crate) mod tests {
             fn drop(&mut self) { crate::tmpfs::set_enabled(self.0); }
         }
         let _restore = RestoreTmpfs(crate::tmpfs::set_enabled(true));
-        let image = empty_capacity_image(64 * 1024, 32);
+        let image = ImageBuilder::new().finish();
         load_image(image.len() as u64, image_host(&image)).unwrap();
         assert_eq!(lstat(b"/run").err(), Some(Errno::ENOENT));
         assert!(!crate::exchange::is_mounted());
@@ -12144,7 +6792,7 @@ pub(crate) mod tests {
             let volume = SharedJournalStorage(Arc::new(Mutex::new(checkpoint.clone())));
             if journaled {
                 let redo = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-                initialize_saved_kifs_journal(volume.clone(), redo.clone(), identity).unwrap();
+                create_journal(&volume, &redo, identity);
                 mount_kifs_v3_journaled(
                     Box::new(volume), Box::new(redo), identity, false,
                 ).unwrap();
@@ -12200,35 +6848,12 @@ pub(crate) mod tests {
     /// An image carrying one setgid lazy-archive member, its archive's digest
     /// declared or not, and no digest of the member's own: the shape the shell
     /// image's `/usr/bin/nethack` takes.
-    fn setgid_archive_member_image(archive_digest: &[u8]) -> alloc::vec::Vec<u8> {
-        let mut w =
-            crate::kandelo_image_write::KandeloImageWriter::mkfs(crate::kandelo_image_write::KandeloImageConfig::fixed(128 * 1024))
-                .expect("mkfs");
-        let root = w.root();
-        w.declare_lazy_archive(3, 4_096, b"nethack.zip", archive_digest, b"")
-            .expect("declare archive");
-        let ino = w
-            .create_deferred_file(root, b"nethack", 0o2755, 2_048, 3, b"bin/nethack", b"", b"", b"")
-            .expect("a setgid member addressed by its archive");
-        w.set_owner(ino, 0, 60).expect("root:games");
-        w.set_mode(ino, 0o2755).expect("setgid survives a trailing chmod");
-        let body = w
-            .finish()
-            .expect("finish")
-            .to_vec(&crate::kandelo_image_write::NoContent)
-            .expect("materialize");
-        let sections = crate::vfsi_container::ContainerSections {
-            lazy_json: b"",
-            archive_json: None,
-            metadata_json: None,
-            kernel_lazy: None,
-        };
-        let mut image = crate::vfsi_container::header(body.len(), sections.flags())
-            .expect("header")
-            .to_vec();
-        image.extend_from_slice(&body);
-        image.extend_from_slice(&crate::vfsi_container::trailer(&sections).expect("trailer"));
-        image
+    fn setgid_archive_member_image(archive_digest: &[u8]) -> Vec<u8> {
+        let mut image = ImageBuilder::new();
+        image.archive(3, 4_096, b"nethack.zip", archive_digest, b"");
+        let member = image.member(ImageBuilder::ROOT, b"nethack", 0o2755, 2_048, 3, b"bin/nethack", b"");
+        image.owner(member, 0, 60);
+        image.finish()
     }
 
     #[test]
@@ -12597,90 +7222,30 @@ pub(crate) mod tests {
         assert_ne!(lstat(b"/replace").unwrap().st_ino, replaced_ino);
     }
 
-    /// A declared capacity is a growth ceiling, not download bytes.
-    ///
-    /// `main`'s #1419 found the canonical rootfs shipping 16 MiB for 3 MiB of
-    /// content: the TypeScript writer serialized its whole backing buffer, so
-    /// `--sab-size` became product bytes. This export must keep the two apart:
-    /// a 16 MiB request raises the ceiling the image declares while the body
-    /// stays sized to the tree it holds.
     #[test]
     fn a_declared_capacity_raises_the_ceiling_without_shipping_free_blocks() {
         let _guard = TestGuard::acquire();
         build_small_overlay();
         const DECLARED: u64 = 16 * 1024 * 1024;
         set_image_capacity(DECLARED).expect("declare capacity");
-
-        assert!(
-            export_capacity_bytes(&mut no_bytes()).expect("capacity") >= DECLARED,
-            "the image declares at least the requested growth ceiling",
-        );
-        let body = drain_export(8192, &mut no_bytes());
-        assert!(
-            (body.len() as u64) < DECLARED / 4,
-            "the body is sized to its tree, not the declared capacity: {} bytes",
-            body.len(),
-        );
-        crate::kandelo_image_fs::KandeloImageFs::mount(body.as_slice()).expect("mount");
+        assert_eq!(export_capacity_bytes(&mut no_bytes()), Ok(DECLARED));
+        let image = exported(no_bytes());
+        assert!((image.len() as u64) < DECLARED / 4, "{} bytes", image.len());
+        assert_eq!(ImageReader::open(&image).unwrap().capacity_bytes(), Ok(DECLARED));
     }
 
     #[test]
     fn a_normalized_export_stamps_one_instant_on_every_inode_including_the_root() {
         let _guard = TestGuard::acquire();
         build_small_overlay();
-        const FIXED: u64 = 946_684_800_000; // 2000-01-01T00:00:00Z
-
-        // Without normalisation the export writes each inode's own times, and
-        // two builds of the same tree differ by the minute they ran in --
-        // which keys every downstream cache on the wall clock.
-        set_export_timestamp(Some(FIXED)).expect("normalise");
-        let bytes = drain_export(8192, &mut no_bytes());
-        let fs = crate::kandelo_image_fs::KandeloImageFs::mount(bytes.as_slice()).expect("mount");
-
-        // THE ROOT ESPECIALLY. `mkfs` creates it before the walk begins, so the
-        // walk never re-stamps it: normalising only the walk leaves an artifact
-        // that is reproducible everywhere except its own root directory, which
-        // is the half of this that is invisible until something compares whole
-        // images.
-        let root = fs.resolve(b"/", true).expect("/");
-        let root_stat = fs.stat_ino(root).expect("root stat");
-        assert_eq!(
-            (root_stat.mtime_ms, root_stat.ctime_ms, root_stat.atime_ms),
-            (FIXED as i64, FIXED as i64, FIXED as i64),
-            "the root carries the normalised instant",
-        );
-
-        let etc = fs.resolve(b"/etc", true).expect("/etc");
-        let etc_stat = fs.stat_ino(etc).expect("etc stat");
-        assert_eq!(
-            (etc_stat.mtime_ms, etc_stat.ctime_ms, etc_stat.atime_ms),
-            (FIXED as i64, FIXED as i64, FIXED as i64),
-        );
-        let passwd = fs.resolve(b"/etc/passwd", true).expect("/etc/passwd");
-        let passwd_stat = fs.stat_ino(passwd).expect("passwd stat");
-        assert_eq!(
-            (passwd_stat.mtime_ms, passwd_stat.ctime_ms, passwd_stat.atime_ms),
-            (FIXED as i64, FIXED as i64, FIXED as i64),
-        );
-    }
-
-    #[test]
-    fn an_export_that_was_not_normalized_keeps_each_inode_s_own_times() {
-        let _guard = TestGuard::acquire();
-        build_small_overlay();
-        // The negative control. Without it this pair would pass for an export
-        // that stamped one instant on everything ALWAYS, which would throw away
-        // truthful timestamps in every build that never asked for
-        // reproducibility.
-        set_base_times_from_ms(b"/etc/passwd", 1_700_000_000_000);
-        let bytes = drain_export(8192, &mut no_bytes());
-        let fs = crate::kandelo_image_fs::KandeloImageFs::mount(bytes.as_slice()).expect("mount");
-        let passwd = fs.resolve(b"/etc/passwd", true).expect("/etc/passwd");
-        assert_eq!(
-            fs.stat_ino(passwd).expect("stat").mtime_ms,
-            1_700_000_000_000,
-            "an un-normalised export carries the file's own time",
-        );
+        // Two builds of the same tree must not differ by the minute they ran in.
+        set_export_timestamp(Some(946_684_800_000)).expect("normalise"); // 2000-01-01T00:00:00Z
+        let image = exported(no_bytes());
+        load_image(image.len() as u64, image_host(&image)).unwrap();
+        for path in [&b"/"[..], b"/etc", b"/etc/passwd"] {
+            let stat = lstat(path).unwrap();
+            assert_eq!((stat.st_atime_sec, stat.st_mtime_sec, stat.st_ctime_sec), (946_684_800, 946_684_800, 946_684_800));
+        }
     }
 
     #[test]
@@ -12712,48 +7277,18 @@ pub(crate) mod tests {
     #[test]
     fn chmod_keeps_the_bits_it_owns_and_takes_no_others() {
         let _g = TestGuard::acquire();
-        build_sample_tree();
-        // `inode.mode` holds PERMISSIONS; the file's type comes from its kind
-        // and is OR-ed in by `lstat`. So a mode arriving with type bits set
-        // must be narrowed, or a regular file can be made to report itself as
-        // a directory as well -- `S_IFDIR | S_IFREG` at once, which is not a
-        // type any caller can act on.
-        //
-        // Every existing chmod assertion masks the result with `& 0o7777`,
-        // the SAME mask the code applies, so removing the code's mask changed
-        // nothing any of them could see. A test that applies the transform it
-        // is checking cannot check it. Mutation testing is what said so.
-        chmod(b"/usr/bin/hello", S_IFDIR | 0o700).unwrap();
-
-        // Asserted through the EXPORT, not through `lstat`, and the difference
-        // is the whole test. `Inode::stat` composes `type_bits | (mode &
-        // 0o7777)`, so it masks a second time and every `lstat` assertion in
-        // this file is blind to whether `chmod` masked at all -- a mutation
-        // that deleted the narrowing left the suite green, and a test I wrote
-        // against `lstat` to catch it stayed green too.
-        //
-        // The export walk reads `inode.mode` RAW and hands it to the writer,
-        // so that is where an unmasked mode becomes a file whose recorded type
-        // says directory and regular at once.
-        let bytes = drain_export(8192, &mut no_bytes());
-        let fs = crate::kandelo_image_fs::KandeloImageFs::mount(bytes.as_slice()).expect("mount");
-        let hello = fs.resolve(b"/usr/bin/hello", true).expect("/usr/bin/hello");
-        assert_eq!(
-            fs.stat_ino(hello).unwrap().mode,
-            S_IFREG | 0o700,
-            "the exported file keeps its own type and takes only permissions",
-        );
-
-        // And the bits chmod DOES own reach the image. Narrowing to `0o777`
-        // instead of `0o7777` would drop set-user-ID silently, which is the
-        // mutation this half exists to kill -- the existing setuid test
-        // chmods to `0o4755` and then CHOWNS, which clears the bit on purpose,
-        // so it can never notice a chmod that dropped it first.
-        chmod(b"/usr/bin/hello", 0o4711).unwrap();
-        let bytes = drain_export(8192, &mut no_bytes());
-        let fs = crate::kandelo_image_fs::KandeloImageFs::mount(bytes.as_slice()).expect("mount");
-        let hello = fs.resolve(b"/usr/bin/hello", true).expect("/usr/bin/hello");
-        assert_eq!(fs.stat_ino(hello).unwrap().mode, S_IFREG | 0o4711);
+        build_small_overlay();
+        // A file's type comes from its kind, so a mode that arrives with type
+        // bits must be narrowed. `lstat` masks the mode by itself, so this
+        // looks at what the inode holds.
+        let mode = || {
+            let index = walk_to_inode(b"/etc/passwd").unwrap();
+            ROOTFS.with(|state| state.get(index).unwrap().mode)
+        };
+        chmod(b"/etc/passwd", S_IFDIR | 0o700).unwrap();
+        assert_eq!(mode(), 0o700);
+        chmod(b"/etc/passwd", 0o4711).unwrap();
+        assert_eq!(mode(), 0o4711);
     }
 
     /// `chown` here does NOT follow a final symlink, and the syscall layer
@@ -12877,67 +7412,6 @@ pub(crate) mod tests {
         assert!(set_nosuid(previous), "set_nosuid returns the prior value");
     }
 
-    #[test]
-    fn persistent_statfs_reports_logical_capacity_and_live_allocation() {
-        let _guard = TestGuard::acquire();
-        build_small_overlay();
-        const CAPACITY: u64 = 256 * 1024 * 1024;
-        set_image_capacity(CAPACITY).unwrap();
-        let image = drain_container(8192, &mut no_bytes());
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let journal = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut source = image_host(&image);
-
-        reset();
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(journal.clone()), digest, &mut source).unwrap();
-        let before = statfs(b"/").unwrap();
-        let mount = statfs_for_exec(b"/").unwrap();
-        assert_eq!((mount.f_type, mount.f_fsid, mount.f_flags),
-            (before.f_type, before.f_fsid, before.f_flags));
-        assert_eq!(mount.f_blocks, 0);
-        assert_eq!(before.f_type, crate::kandelo_image_fs::KANDELO_IMAGE_SUPER_MAGIC);
-        assert!(before.f_blocks * u64::from(before.f_frsize) >= CAPACITY);
-        assert!(before.f_blocks < 262_144);
-        assert!(before.f_bfree < before.f_blocks);
-        assert_eq!(before.f_bavail, before.f_bfree);
-
-        let handle = open(b"/statfs-created", O_CREAT | O_RDWR, 0o644, 0, 0).unwrap();
-        assert_eq!(write(handle, 0, &[7; 4096], &mut source), Ok(4096));
-        let after = statfs(b"/").unwrap();
-        assert_eq!(after.f_blocks, before.f_blocks);
-        assert_eq!(after.f_files, before.f_files);
-        assert!(after.f_bfree < before.f_bfree);
-        assert!(after.f_ffree < before.f_ffree);
-        sync_persistence().unwrap();
-        release_handle(handle);
-
-        reset();
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(journal), digest, &mut source).unwrap();
-        let recovered = statfs(b"/").unwrap();
-        assert_eq!((recovered.f_blocks, recovered.f_bfree, recovered.f_files, recovered.f_ffree),
-            (after.f_blocks, after.f_bfree, after.f_files, after.f_ffree));
-    }
-
-    fn empty_capacity_image(capacity: u64, inode_capacity: u32) -> Vec<u8> {
-        use crate::kandelo_image_write::{KandeloImageConfig, KandeloImageWriter, NoContent};
-        let mut writer = KandeloImageWriter::mkfs_with_inode_capacity(KandeloImageConfig {
-            size_bytes: 64 * 1024,
-            max_size_bytes: Some(capacity),
-            growable_to_bytes: capacity,
-            now_ms: 0,
-        }, Some(inode_capacity)).unwrap();
-        writer.declare_deferred_section().unwrap();
-        let body = writer.finish().unwrap().to_vec(&NoContent).unwrap();
-        crate::vfsi_container::wrap(&body, &crate::vfsi_container::ContainerSections {
-            lazy_json: b"",
-            archive_json: None,
-            metadata_json: None,
-            kernel_lazy: None,
-        }).unwrap()
-    }
-
     /// Which calls on a KIFS root a process Worker may try.
     #[cfg(feature = "direct-entry")]
     #[test]
@@ -12979,7 +7453,7 @@ pub(crate) mod tests {
         }
     }
 
-    impl OverlayStorage for RefusingStorage {
+    impl PositionedStorage for RefusingStorage {
         fn len(&mut self) -> Result<u64, Errno> { self.admit()?; self.inner.len() }
         fn read_exact_at(&mut self, offset: u64, dst: &mut [u8]) -> Result<(), Errno> {
             self.admit()?;
@@ -13163,11 +7637,8 @@ pub(crate) mod tests {
             KifsNamespace::format(storage.clone(), DEFAULT_VOLUME_BLOCKS, [1; 32], kifs_mount::now_timestamp()).unwrap();
             mount_kifs_v3(Box::new(storage), [1; 32]).unwrap();
         } else {
-            let image = empty_capacity_image(512 * 1024 * 1024, 65_536);
-            let digest = Sha256::digest(&image).into();
-            let mut source = image_host(&image);
-            load_image(image.len() as u64, &mut source).unwrap();
-            enable_resizable_persistence(Box::new(storage), digest, &mut source).unwrap();
+            let image = ImageBuilder::new().finish();
+            load_image(image.len() as u64, image_host(&image)).unwrap();
         }
         set_enabled(true);
         assert_eq!(supports_stat_certification(), standalone);
@@ -13480,569 +7951,6 @@ pub(crate) mod tests {
         release_handle(handle);
     }
 
-    #[test]
-    fn kifs_v3_staging_preserves_a_replayed_legacy_namespace_and_sparse_data() {
-        use crate::kifs_v3::{DEFAULT_VOLUME_BLOCKS, ROOT_INODE};
-        let _guard = TestGuard::acquire();
-        let image = empty_capacity_image(512 * 1024 * 1024, 32_768);
-        let digest = Sha256::digest(&image).into();
-        let mut source = image_host(&image);
-        let journal = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(journal.clone()), digest, &mut source).unwrap();
-        mkdir(b"/dev-work", 0o750, 31, 42).unwrap();
-        let handle = open(b"/dev-work/project", O_CREAT | O_RDWR, 0o640, 31, 42).unwrap();
-        const OFFSET: i64 = 64 * 1024;
-        assert_eq!(write(handle, OFFSET, b"saved block", &mut source), Ok(11));
-        release_handle(handle);
-        link(b"/dev-work/project", b"/alias").unwrap();
-        symlink(b"/dev-work/project", b"/symbolic", 31, 42).unwrap();
-        sync_persistence().unwrap();
-        let expected = lstat(b"/dev-work/project").unwrap();
-        let legacy = journal.0.lock().clone();
-
-        reset();
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(journal.clone()), digest, &mut source).unwrap();
-        let scratch = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut candidate = stage_kifs_v3(scratch, DEFAULT_VOLUME_BLOCKS, [3; 32], &mut source).unwrap();
-        assert_eq!(*journal.0.lock(), legacy);
-        let (dir, _) = candidate.lookup(ROOT_INODE, b"dev-work").unwrap().unwrap();
-        let (id, metadata) = candidate
-            .walk(ROOT_INODE, split_components(b"/dev-work/project"))
-            .unwrap();
-        assert_eq!(id, expected.st_ino);
-        assert_eq!((metadata.mode, metadata.uid, metadata.gid, metadata.links, metadata.size, metadata.data_blocks),
-            (expected.st_mode, 31, 42, 2, OFFSET as u64 + 11, 1));
-        assert_eq!(candidate.lookup(ROOT_INODE, b"alias").unwrap().unwrap().0, id);
-        assert_eq!(candidate.lookup(dir, b"..").unwrap().unwrap().0, ROOT_INODE);
-        assert!(matches!(
-            candidate.walk(ROOT_INODE, split_components(b"/dev-work/missing")),
-            Err(Errno::ENOENT)
-        ));
-        assert!(matches!(
-            candidate.walk(ROOT_INODE, split_components(b"/dev-work/project/child")),
-            Err(Errno::ENOTDIR)
-        ));
-        let mut data = [1; 13];
-        assert_eq!(candidate.read_file(id, OFFSET as u64 - 2, &mut data), Ok(13));
-        assert_eq!(&data, b"\0\0saved block");
-        let (symlink, _) = candidate.lookup(ROOT_INODE, b"symbolic").unwrap().unwrap();
-        let mut target = [0; 64];
-        let length = candidate.read_link(symlink, &mut target).unwrap();
-        assert_eq!(&target[..length], b"/dev-work/project");
-        let volume = candidate.into_volume();
-        assert_eq!(volume.usage().data_blocks, 1);
-        let storage = volume.into_storage();
-
-        assert_eq!(mount_kifs_v3(Box::new(storage.clone()), [4; 32]), Err(Errno::EIO));
-        assert_eq!(*journal.0.lock(), legacy);
-        mount_kifs_v3(Box::new(storage.clone()), [3; 32]).unwrap();
-        assert_eq!(lstat(b"/dev-work/project").unwrap().st_ino, id);
-        assert!(matches!(lstat(b"/dev-work/missing"), Err(Errno::ENOENT)));
-        assert_eq!(readlink(b"/symbolic", &mut target), Ok(length));
-        assert_eq!(&target[..length], b"/dev-work/project");
-        let handle = open(b"/dev-work/project", O_RDONLY, 0, 0, 0).unwrap();
-        let linked_handle = open(b"/alias", O_RDONLY, 0, 0, 0).unwrap();
-        assert_eq!(handle, linked_handle);
-        assert_eq!(fstat(handle).unwrap().st_ino, id);
-        assert_eq!(read(handle, OFFSET - 2, &mut data, no_bytes()), Ok(13));
-        assert_eq!(&data, b"\0\0saved block");
-        assert!(!release_handle(linked_handle));
-        assert!(release_handle(handle));
-        assert!(!handle_is_live(handle));
-
-        let stream = opendir(b"/dev-work").unwrap();
-        assert_eq!(readdir(stream, &mut target), Ok(Some((id, DT_REG, 7))));
-        assert_eq!(&target[..7], b"project");
-        assert_eq!(readdir(stream, &mut target), Ok(None));
-        closedir(stream).unwrap();
-        let (_, cookie, exhausted) = getdents64(b"/dev-work", &mut target[..24], 0, &[]).unwrap();
-        assert_eq!((cookie, exhausted), (1, false));
-        let (_, cookie, exhausted) = getdents64(b"/dev-work", &mut target, cookie, &[]).unwrap();
-        assert_eq!((cookie, exhausted), (3, true));
-
-        let path = b"/dev-work/persisted";
-        let handle = open(path, O_CREAT | O_EXCL | O_WRONLY, 0o640, 31, 42).unwrap();
-        assert_eq!(write(handle, 0, b"new state", no_bytes()), Ok(9));
-        sync_persistence().unwrap();
-        let number = fstat(handle).unwrap().st_ino;
-        fchmod(handle, 0o751).unwrap();
-        assert_eq!(fstat(handle).unwrap().st_mode, S_IFREG | 0o751);
-        assert_eq!(truncate_handle(handle, -1, no_bytes()), Err(Errno::EINVAL));
-        assert!(release_handle(handle));
-        assert_eq!(open(path, O_CREAT | O_EXCL | O_WRONLY, 0o640, 31, 42), Err(Errno::EEXIST));
-        // A mapping retains the last unlinked file after descriptor close.
-        let available = statfs(b"/").unwrap().f_bfree;
-        let detached = open(b"/detached", O_CREAT | O_RDWR, 0o600, 0, 0).unwrap();
-        write(detached, 0, b"held", no_bytes()).unwrap();
-        pin_mapping(detached).unwrap();
-        unlink(b"/detached").unwrap();
-        assert!(release_handle(detached));
-        assert_eq!(fstat(detached).unwrap().st_nlink, 0);
-        assert!(statfs(b"/").unwrap().f_bfree < available);
-        assert!(unpin_mapping(detached));
-        assert_eq!(statfs(b"/").unwrap().f_bfree, available);
-
-        // Drop the kernel without closing two unlinked files. Reopening
-        // the volume must return their charges without touching linked data.
-        for name in [b"/abandoned-a", b"/abandoned-b"] {
-            let abandoned = open(name, O_CREAT | O_RDWR, 0o600, 0, 0).unwrap();
-            write(abandoned, 0, b"abandoned", no_bytes()).unwrap();
-            unlink(name).unwrap();
-        }
-        mount_kifs_v3(Box::new(storage), [3; 32]).unwrap();
-        assert_eq!(statfs(b"/").unwrap().f_bfree, available);
-        assert!(matches!(lstat(b"/abandoned-a"), Err(Errno::ENOENT)));
-        assert!(matches!(lstat(b"/abandoned-b"), Err(Errno::ENOENT)));
-        let handle = open(path, O_RDONLY, 0, 0, 0).unwrap();
-        assert_eq!(fstat(handle).unwrap().st_ino, number);
-        assert_eq!(read(handle, 0, &mut data, no_bytes()), Ok(9));
-        assert_eq!(&data[..9], b"new state");
-        assert!(release_handle(handle));
-    }
-
-    #[test]
-    fn development_image_has_independent_entry_headroom_and_lazy_resident_metadata() {
-        let _guard = TestGuard::acquire();
-        const BYTES: u64 = 512 * 1024 * 1024;
-        const ENTRIES: u32 = 65_536;
-        set_image_capacity(BYTES).unwrap();
-        // Match the old shell's used-inode count with a payload-free tree.
-        for bucket in 0..270 {
-            let dir = alloc::format!("/seed-{bucket}");
-            mkdir(dir.as_bytes(), 0o755, 0, 0).unwrap();
-            for entry in 0..99 {
-                let path = alloc::format!("{dir}/entry-{entry}");
-                let fd = open(path.as_bytes(), O_CREAT | O_RDWR, 0o644, 0, 0).unwrap();
-                release_handle(fd);
-            }
-        }
-        for entry in 0..15 {
-            let path = alloc::format!("/seed-file-{entry}");
-            let fd = open(path.as_bytes(), O_CREAT | O_RDWR, 0o644, 0, 0).unwrap();
-            release_handle(fd);
-        }
-        let legacy_image = drain_container_up_to(64 * 1024, 10 * 1024 * 1024, &mut no_bytes());
-        set_export_inode_capacity(ENTRIES).unwrap();
-        let image = drain_container_up_to(64 * 1024, 10 * 1024 * 1024, &mut no_bytes());
-        let legacy_journal = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let journal = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut observations = Vec::new();
-        for (image, journal) in [(&legacy_image, legacy_journal), (&image, journal.clone())] {
-            reset();
-            let digest = Sha256::digest(image).into();
-            let mut source = image_host(image);
-            load_image(image.len() as u64, &mut source).unwrap();
-            enable_resizable_persistence(Box::new(journal), digest, &mut source).unwrap();
-            observations.push((statfs(b"/").unwrap(), ROOTFS_METADATA.snapshot().live));
-        }
-        let (legacy, legacy_metadata) = observations[0];
-        let (before, before_metadata) = observations[1];
-        assert_eq!(legacy.f_blocks, BYTES / 4096);
-        assert_eq!(before.f_blocks, legacy.f_blocks);
-        assert_eq!((legacy.f_files, before.f_files), (32_768, u64::from(ENTRIES)));
-        assert_eq!((legacy.f_ffree, before.f_ffree), (5_750, 38_518));
-        assert_eq!(before_metadata, legacy_metadata);
-        assert!(image.len() < 10 * 1024 * 1024);
-
-        for bucket in 0..60 {
-            let dir = alloc::format!("/bucket-{bucket}");
-            mkdir(dir.as_bytes(), 0o700, 0, 0).unwrap();
-            for entry in 0..100 {
-                let path = alloc::format!("{dir}/entry-{entry}");
-                let fd = open(path.as_bytes(), O_CREAT | O_RDWR, 0o600, 0, 0).unwrap();
-                release_handle(fd);
-            }
-        }
-        let filled = statfs(b"/").unwrap();
-        assert_eq!(before.f_ffree - filled.f_ffree, 6_060);
-        assert!(filled.f_bfree * 4096 > 490 * 1024 * 1024);
-        std::println!("resident metadata admission bytes: legacy boot {legacy_metadata}, development boot {before_metadata}, filled {}",
-            ROOTFS_METADATA.snapshot().live);
-        unlink(b"/bucket-0/entry-0").unwrap();
-        assert_eq!(statfs(b"/").unwrap().f_ffree, filled.f_ffree + 1);
-        let fd = open(b"/bucket-0/replacement", O_CREAT | O_RDWR, 0o600, 0, 0).unwrap();
-        release_handle(fd);
-        assert_eq!(statfs(b"/").unwrap().f_ffree, filled.f_ffree);
-        let ino = lstat(b"/bucket-0/replacement").unwrap().st_ino;
-        sync_persistence().unwrap();
-
-        reset();
-        let mut source = image_host(&image);
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(journal), Sha256::digest(&image).into(), &mut source).unwrap();
-        assert_eq!(lstat(b"/bucket-0/replacement").unwrap().st_ino, ino);
-        assert_eq!(statfs(b"/").unwrap().f_ffree, filled.f_ffree);
-    }
-
-    #[test]
-    fn persistent_image_hardlinks_share_inodes_across_recovery_and_checkpoint() {
-        use crate::kandelo_image_write::{Content, KandeloImageConfig, KandeloImageWriter, NoContent};
-        let _guard = TestGuard::acquire();
-        let mut writer = KandeloImageWriter::mkfs_with_inode_capacity(KandeloImageConfig {
-            size_bytes: 64 * 1024,
-            max_size_bytes: Some(8 * 1024 * 1024),
-            growable_to_bytes: 8 * 1024 * 1024,
-            now_ms: 0,
-        }, Some(35)).unwrap();
-        writer.declare_deferred_section().unwrap();
-        let original = writer.create_file(writer.root(), b"original", 0o644, Content::Bytes(b"before")).unwrap();
-        writer.link(writer.root(), b"original-alias", original).unwrap();
-        let symlink = writer.symlink(writer.root(), b"link", b"original").unwrap();
-        writer.link(writer.root(), b"link-alias", symlink).unwrap();
-        let fifo = writer.mknod_special(writer.root(), b"fifo", 0o600, S_IFIFO).unwrap();
-        writer.link(writer.root(), b"fifo-alias", fifo).unwrap();
-        let lazy = writer.create_deferred_file(writer.root(), b"lazy", 0o644, 7, 0,
-            b"", b"https://example.invalid/lazy", &crate::sdef::DIGEST_NONE, b"").unwrap();
-        writer.link(writer.root(), b"lazy-alias", lazy).unwrap();
-        writer.declare_lazy_archive(1, 64, b"https://example.invalid/archive", &crate::sdef::DIGEST_NONE, b"").unwrap();
-        let member = writer.create_deferred_file(writer.root(), b"member", 0o644, 7, 1,
-            b"member", b"", &crate::sdef::DIGEST_NONE, b"").unwrap();
-        writer.link(writer.root(), b"member-alias", member).unwrap();
-        let body = writer.finish().unwrap().to_vec(&NoContent).unwrap();
-        let image = crate::vfsi_container::wrap(&body, &crate::vfsi_container::ContainerSections {
-            lazy_json: b"", archive_json: None, metadata_json: None, kernel_lazy: None,
-        }).unwrap();
-        let mut source = image_host(&image);
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let journal = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let assert_links = || {
-            for name in ["original", "link", "fifo", "lazy", "member"] {
-                let first = lstat(alloc::format!("/{name}").as_bytes()).unwrap();
-                let alias = lstat(alloc::format!("/{name}-alias").as_bytes()).unwrap();
-                assert_eq!(first.st_ino, alias.st_ino, "{name}");
-                assert_eq!((first.st_nlink, alias.st_nlink), (2, 2), "{name}");
-            }
-        };
-        load_image(image.len() as u64, &mut source).unwrap();
-        assert_links();
-        enable_resizable_persistence(Box::new(journal.clone()), digest, &mut source).unwrap();
-        assert_eq!(statfs(b"/").unwrap().f_ffree, 27);
-        let handle = open(b"/original", O_RDWR, 0, 0, 0).unwrap();
-        assert_eq!(write(handle, 0, b"after!", &mut source), Ok(6));
-        release_handle(handle);
-        sync_persistence().unwrap();
-        reset();
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(journal), digest, &mut source).unwrap();
-        assert_links();
-        let mut bytes = [0; 6];
-        assert_eq!(read_file_at(b"/original-alias", 0, &mut bytes, &mut source), Ok(6));
-        assert_eq!(&bytes, b"after!");
-        let snapshot = drain_container(4096, &mut source);
-        reset();
-        let mut snapshot_source = image_host(&snapshot);
-        load_image(snapshot.len() as u64, &mut snapshot_source).unwrap();
-        assert_links();
-        let snapshot_digest: [u8; 32] = Sha256::digest(&snapshot).into();
-        enable_resizable_persistence(Box::new(SharedJournalStorage(Arc::new(Mutex::new(Vec::new())))), snapshot_digest, &mut snapshot_source).unwrap();
-        assert_eq!(statfs(b"/").unwrap().f_ffree, 27);
-        assert_eq!(read_file_at(b"/original-alias", 0, &mut bytes, &mut snapshot_source), Ok(6));
-        assert_eq!(&bytes, b"after!");
-    }
-
-    fn assert_persistent_cached_usage() {
-        let cached = ROOTFS.with(|state| state.persistent_allocated_blocks.take()).expect("cached usage");
-        persistent_statfs().unwrap();
-        assert_eq!(ROOTFS.with(|state| state.persistent_allocated_blocks), Some(cached));
-    }
-
-    #[test]
-    fn persistent_namespace_capacity_rejects_allocations_without_publishing() {
-        let _guard = TestGuard::acquire();
-        let image = empty_capacity_image(64 * 1024, 32);
-        let mut source = image_host(&image);
-        load_image(image.len() as u64, &mut source).unwrap();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let storage = Arc::new(Mutex::new(Vec::new()));
-        enable_resizable_persistence(Box::new(SharedJournalStorage(storage.clone())), digest, &mut source).unwrap();
-        let full = open(b"/full", O_CREAT | O_RDWR, 0o600, 0, 0).unwrap();
-        assert_eq!(write(full, 0, &[7; 13 * 4096], &mut source), Ok(10 * 4096));
-        sync_persistence().unwrap();
-        assert_eq!(statfs(b"/").unwrap().f_bfree, 0);
-        let durable = storage.lock().clone();
-        let before = lstat(b"/").unwrap();
-        assert_eq!(mkdir(b"/blocked-dir", 0o700, 0, 0), Err(Errno::ENOSPC));
-        assert_eq!(symlink(&[b'x'; 41], b"/blocked-link", 0, 0), Err(Errno::ENOSPC));
-        assert_eq!(lstat(b"/blocked-dir").err(), Some(Errno::ENOENT));
-        assert_eq!(lstat(b"/blocked-link").err(), Some(Errno::ENOENT));
-        let after = lstat(b"/").unwrap();
-        assert_eq!((after.st_mtime_sec, after.st_mtime_nsec, after.st_nlink),
-            (before.st_mtime_sec, before.st_mtime_nsec, before.st_nlink));
-        assert_eq!(*storage.lock(), durable);
-        let empty = open(b"/empty", O_CREAT | O_RDWR, 0o600, 0, 0).unwrap();
-        release_handle(empty);
-        assert_persistent_cached_usage();
-        symlink(b"full", b"/inline", 0, 0).unwrap();
-        assert_persistent_cached_usage();
-        mknod_special(b"/fifo", 0o600, 0, 0, S_IFIFO).unwrap();
-        assert_persistent_cached_usage();
-        let mut denied = None;
-        for number in 0..64 {
-            let name = alloc::format!("/alias-{number:03}-{}", "x".repeat(240));
-            let links = lstat(b"/full").unwrap().st_nlink;
-            let durable_length = storage.lock().len();
-            match link(b"/full", name.as_bytes()) {
-                Ok(()) => {
-                    assert_persistent_cached_usage();
-                    assert_eq!(statfs(b"/").unwrap().f_bfree, 0);
-                }
-                Err(Errno::ENOSPC) => {
-                    assert_eq!(lstat(name.as_bytes()).err(), Some(Errno::ENOENT));
-                    assert_eq!(lstat(b"/full").unwrap().st_nlink, links);
-                    assert_eq!(storage.lock().len(), durable_length);
-                    denied = Some(name);
-                    break;
-                }
-                Err(error) => panic!("unexpected link failure: {error:?}"),
-            }
-        }
-        assert!(denied.is_some());
-        truncate_handle(full, 0, &mut source).unwrap();
-        link(b"/full", denied.as_ref().unwrap().as_bytes()).unwrap();
-        mkdir(b"/after-reclaim", 0o700, 0, 0).unwrap();
-        assert_persistent_cached_usage();
-        release_handle(full);
-        sync_persistence().unwrap();
-        reset();
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(SharedJournalStorage(storage)), digest, &mut source).unwrap();
-        assert_eq!(lstat(b"/blocked-dir").err(), Some(Errno::ENOENT));
-        assert_eq!(lstat(b"/blocked-link").err(), Some(Errno::ENOENT));
-        assert!(lstat(b"/after-reclaim").is_ok());
-        assert_eq!(lstat(denied.unwrap().as_bytes()).unwrap().st_ino, lstat(b"/full").unwrap().st_ino);
-    }
-
-    #[test]
-    fn persistent_namespace_capacity_balances_cross_directory_rename_at_full_capacity() {
-        let _guard = TestGuard::acquire();
-        let image = empty_capacity_image(64 * 1024, 32);
-        let mut source = image_host(&image);
-        load_image(image.len() as u64, &mut source).unwrap();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let storage = Arc::new(Mutex::new(Vec::new()));
-        enable_resizable_persistence(Box::new(SharedJournalStorage(storage.clone())), digest, &mut source).unwrap();
-        mkdir(b"/from", 0o700, 0, 0).unwrap();
-        mkdir(b"/to", 0o700, 0, 0).unwrap();
-        let handle = open(b"/source", O_CREAT | O_RDWR, 0o600, 0, 0).unwrap();
-        let mut spill = Vec::new();
-        for directory in [b"/from".as_slice(), b"/to".as_slice()] {
-            for number in 0..32 {
-                let name = alloc::format!("entry-{number:03}-{}", "x".repeat(240)).into_bytes();
-                let mut path = directory.to_vec();
-                path.push(b'/');
-                path.extend_from_slice(&name);
-                let grows = ROOTFS.with(|state| {
-                    let root = state.mount_root().unwrap();
-                    let index = state.walk(root, &split_components(directory)).unwrap();
-                    let InodeKind::Dir(entries) = &state.get(index).unwrap().kind else { panic!("not a directory") };
-                    let mut counter = crate::kandelo_image_write::DirectorySizeCounter::new();
-                    for existing in entries.keys() { counter.push(existing.len()).unwrap(); }
-                    counter.push(name.len()).unwrap();
-                    counter.size() > 4096
-                });
-                if grows {
-                    if directory == b"/from" { link(b"/source", &path).unwrap(); }
-                    spill.push(path);
-                    break;
-                }
-                link(b"/source", &path).unwrap();
-            }
-        }
-        assert_eq!(spill.len(), 2);
-        let free = statfs(b"/").unwrap().f_bfree;
-        assert!(free <= 10);
-        assert_eq!(write(handle, 0, &vec![7; free as usize * 4096], &mut source), Ok(free as usize * 4096));
-        assert_eq!(statfs(b"/").unwrap().f_bfree, 0);
-        let inode = lstat(b"/source").unwrap();
-        rename(&spill[0], &spill[1]).unwrap();
-        assert_persistent_cached_usage();
-        assert_eq!(statfs(b"/").unwrap().f_bfree, 0);
-        assert_eq!(lstat(&spill[0]).err(), Some(Errno::ENOENT));
-        assert_eq!(lstat(&spill[1]).unwrap().st_ino, inode.st_ino);
-        assert_eq!(lstat(b"/source").unwrap().st_nlink, inode.st_nlink);
-        let durable = storage.lock().clone();
-        let blocked = [b"/from/".as_slice(), &vec![b'y'; 255]].concat();
-        assert_eq!(link(b"/source", &blocked), Err(Errno::ENOSPC));
-        assert_eq!(*storage.lock(), durable);
-        assert_eq!(lstat(&blocked).err(), Some(Errno::ENOENT));
-        release_handle(handle);
-        sync_persistence().unwrap();
-        let checkpoint = drain_container(4096, &mut source);
-        let filesystem = crate::kandelo_image_fs::KandeloImageFs::mount(
-            crate::kandelo_image_fs::unwrap_vfsi(&checkpoint).unwrap(),
-        ).unwrap();
-        assert_eq!(filesystem.statfs().unwrap().f_bfree, 0);
-        reset();
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(SharedJournalStorage(storage)), digest, &mut source).unwrap();
-        assert_eq!(statfs(b"/").unwrap().f_bfree, 0);
-        assert_eq!(lstat(&spill[0]).err(), Some(Errno::ENOENT));
-        assert_eq!(lstat(&spill[1]).unwrap().st_ino, inode.st_ino);
-    }
-
-    #[test]
-    fn persistent_namespace_allocation_cache_tracks_deferred_final_references() {
-        use crate::kandelo_image_write::{KandeloImageConfig, KandeloImageWriter, NoContent};
-        let _guard = TestGuard::acquire();
-        let mut writer = KandeloImageWriter::mkfs_with_inode_capacity(KandeloImageConfig {
-            size_bytes: 64 * 1024, max_size_bytes: Some(8 * 1024 * 1024),
-            growable_to_bytes: 8 * 1024 * 1024, now_ms: 0,
-        }, Some(35)).unwrap();
-        writer.declare_deferred_section().unwrap();
-        let uri = [b'x'; 4096];
-        writer.declare_lazy_archive(1, 64, &uri, &crate::sdef::DIGEST_NONE, b"").unwrap();
-        let first = writer.create_deferred_file(writer.root(), b"first", 0o600, 1, 1,
-            b"first", b"", &crate::sdef::DIGEST_NONE, b"").unwrap();
-        writer.link(writer.root(), b"alias", first).unwrap();
-        writer.create_deferred_file(writer.root(), b"second", 0o600, 1, 1,
-            b"second", b"", &crate::sdef::DIGEST_NONE, b"").unwrap();
-        writer.create_deferred_file(writer.root(), b"standalone", 0o600, 1, 0,
-            b"", &uri, &crate::sdef::DIGEST_NONE, b"").unwrap();
-        let body = writer.finish().unwrap().to_vec(&NoContent).unwrap();
-        let image = crate::vfsi_container::wrap(&body, &crate::vfsi_container::ContainerSections {
-            lazy_json: b"", archive_json: None, metadata_json: None, kernel_lazy: None,
-        }).unwrap();
-        let mut source = image_host(&image);
-        load_image(image.len() as u64, &mut source).unwrap();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        enable_resizable_persistence(Box::new(SharedJournalStorage(Arc::new(Mutex::new(Vec::new())))), digest, &mut source).unwrap();
-        let handle = open(b"/first", O_RDONLY, 0, 0, 0).unwrap();
-        pin_mapping(handle).unwrap();
-        let initial = statfs(b"/").unwrap().f_bfree;
-        unlink(b"/first").unwrap();
-        assert_persistent_cached_usage();
-        unlink(b"/alias").unwrap();
-        assert_persistent_cached_usage();
-        assert_eq!(statfs(b"/").unwrap().f_bfree, initial);
-        release_handle(handle);
-        assert_persistent_cached_usage();
-        unpin_mapping(handle);
-        statfs(b"/").unwrap();
-        rename(b"/second", b"/standalone").unwrap();
-        assert_persistent_cached_usage();
-        assert!(statfs(b"/").unwrap().f_bfree > initial);
-        unlink(b"/standalone").unwrap();
-        assert_persistent_cached_usage();
-        mkdir(b"/directory", 0o700, 0, 0).unwrap();
-        assert_persistent_cached_usage();
-        rmdir(b"/directory").unwrap();
-        assert_persistent_cached_usage();
-    }
-
-    #[test]
-    fn persistent_truncate_preserves_sparse_holes_on_full_disk() {
-        use crate::kandelo_image_write::{Content, ContentSource, KandeloImageConfig, KandeloImageWriter};
-        struct Filled;
-        impl ContentSource for Filled {
-            fn read_exact_at(&self, _id: u64, _offset: u64, bytes: &mut [u8]) -> Result<(), Errno> {
-                bytes.fill(b's');
-                Ok(())
-            }
-        }
-        let _guard = TestGuard::acquire();
-        let high = 9 * 1024 * 1024 * 1024;
-        let mut writer = KandeloImageWriter::mkfs_with_inode_capacity(KandeloImageConfig {
-            size_bytes: 64 * 1024, max_size_bytes: Some(64 * 1024),
-            growable_to_bytes: 64 * 1024, now_ms: 0,
-        }, Some(32)).unwrap();
-        writer.declare_deferred_section().unwrap();
-        writer.create_file(writer.root(), b"base", 0o600,
-            Content::SparseDeferred { id: 1, len: high + 8192, blocks: &[0] }).unwrap();
-        let body = writer.finish().unwrap().to_vec(&Filled).unwrap();
-        let image = crate::vfsi_container::wrap(&body, &crate::vfsi_container::ContainerSections {
-            lazy_json: b"", archive_json: None, metadata_json: None, kernel_lazy: None,
-        }).unwrap();
-        let mut source = image_host(&image);
-        load_image(image.len() as u64, &mut source).unwrap();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let storage = Arc::new(Mutex::new(Vec::new()));
-        enable_resizable_persistence(Box::new(SharedJournalStorage(storage.clone())), digest, &mut source).unwrap();
-        let base = open(b"/base", O_RDWR, 0, 0, 0).unwrap();
-        let sparse = open(b"/sparse", O_CREAT | O_RDWR, 0o600, 0, 0).unwrap();
-        truncate_handle(sparse, (high + 8192) as i64, &mut source).unwrap();
-        let filler = open(b"/filler", O_CREAT | O_RDWR, 0o600, 0, 0).unwrap();
-        assert_eq!(write(filler, 0, &[7; 12 * 4096], &mut source), Ok(9 * 4096));
-        assert_eq!(statfs(b"/").unwrap().f_bfree, 0);
-        for handle in [base, sparse] {
-            truncate_handle(handle, (high + 1) as i64, &mut source).unwrap();
-            assert_eq!(statfs(b"/").unwrap().f_bfree, 0);
-            ROOTFS.with(|state| assert_eq!(state.persistent_allocated_blocks, Some(16)));
-            truncate_handle(handle, (high + 8192) as i64, &mut source).unwrap();
-            let mut bytes = [1; 8];
-            assert_eq!(read(handle, (high - 1) as i64, &mut bytes, &mut source), Ok(8));
-            assert_eq!(bytes, [0; 8]);
-        }
-        truncate_handle(base, 1, &mut source).unwrap();
-        truncate_handle(base, (high + 8192) as i64, &mut source).unwrap();
-        assert_eq!(statfs(b"/").unwrap().f_bfree, 0);
-        for handle in [base, sparse, filler] { release_handle(handle); }
-        sync_persistence().unwrap();
-        reset();
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(SharedJournalStorage(storage)), digest, &mut source).unwrap();
-        assert_eq!(statfs(b"/").unwrap().f_bfree, 0);
-        let mut bytes = [1; 8];
-        assert_eq!(read_file_at(b"/base", 0, &mut bytes, &mut source), Ok(8));
-        assert_eq!(bytes, [b's', 0, 0, 0, 0, 0, 0, 0]);
-        assert_eq!(read_file_at(b"/sparse", high as i64, &mut bytes, &mut source), Ok(8));
-        assert_eq!(bytes, [0; 8]);
-        let checkpoint = drain_container(4096, &mut source);
-        let filesystem = crate::kandelo_image_fs::KandeloImageFs::mount(
-            crate::kandelo_image_fs::unwrap_vfsi(&checkpoint).unwrap(),
-        ).unwrap();
-        assert_eq!(filesystem.statfs().unwrap().f_bfree, 0);
-        // This legacy checkpoint needs KIFS v2 to represent its 9 GiB hole.
-        // Upgrading the full computer must copy only allocated blocks.
-        assert_eq!(filesystem.geometry().version, crate::kandelo_image_fs::KANDELO_IMAGE_EXTENDED_VERSION);
-        let sparse_inode = lstat(b"/sparse").unwrap().st_ino;
-        let target = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        stage_saved_kifs_v3(target.clone(), true, [8; 32], &mut source).unwrap();
-        assert!(target.0.lock().len() < 1024 * 1024);
-        mount_kifs_v3(Box::new(target), [8; 32]).unwrap();
-        assert_eq!(lstat(b"/sparse").unwrap().st_ino, sparse_inode);
-        bytes.fill(1);
-        assert_eq!(read_file_at(b"/sparse", high as i64, &mut bytes, no_bytes()), Ok(8));
-        assert_eq!(bytes, [0; 8]);
-        assert_eq!(read_file_at(b"/base", 0, &mut bytes, no_bytes()), Ok(8));
-        assert_eq!(bytes, [b's', 0, 0, 0, 0, 0, 0, 0]);
-    }
-
-    #[test]
-    fn persistent_write_capacity_limits_prefixes_without_charging_overwrites() {
-        let _guard = TestGuard::acquire();
-        let image = empty_capacity_image(64 * 1024, 32);
-        let mut source = image_host(&image);
-        load_image(image.len() as u64, &mut source).unwrap();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let journal = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        enable_resizable_persistence(Box::new(journal.clone()), digest, &mut source).unwrap();
-        let handle = open(b"/capacity", O_CREAT | O_RDWR, 0o600, 0, 0).unwrap();
-        assert_eq!(statfs(b"/").unwrap().f_bfree, 10);
-        assert_eq!(write(handle, 0, &[7; 14 * 4096], &mut source), Ok(10 * 4096));
-        assert_eq!(statfs(b"/").unwrap().f_bfree, 0);
-        assert_eq!(lstat(b"/capacity").unwrap().st_size, 10 * 4096);
-        assert_eq!(write(handle, 10 * 4096, b"x", &mut source), Err(Errno::ENOSPC));
-        assert_eq!(write(handle, 4095, b"yz", &mut source), Ok(2));
-        assert_eq!(statfs(b"/").unwrap().f_bfree, 0);
-        truncate_handle(handle, 0, &mut source).unwrap();
-        assert_eq!(statfs(b"/").unwrap().f_bfree, 10);
-        assert_eq!(write(handle, 9 * 1024 * 1024 * 1024, b"tail", &mut source), Ok(4));
-        assert_eq!(statfs(b"/").unwrap().f_bfree, 6);
-        sync_persistence().unwrap();
-        release_handle(handle);
-        reset();
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(journal), digest, &mut source).unwrap();
-        assert_eq!(statfs(b"/").unwrap().f_bfree, 6);
-        let handle = open(b"/capacity", O_RDWR, 0, 0, 0).unwrap();
-        assert_eq!(write(handle, 0, &[8; 10 * 4096], &mut source), Ok(6 * 4096));
-        assert_eq!(statfs(b"/").unwrap().f_bfree, 0);
-        assert_eq!(write(handle, 6 * 4096, b"x", &mut source), Err(Errno::ENOSPC));
-        release_handle(handle);
-    }
-
     // ---- /var/log: durable, and bounded on the journal-backed root ----------
 
     fn var_log_write(handle: i64, offset: i64, bytes: &[u8]) -> Result<usize, Errno> {
@@ -14235,105 +8143,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_persistent_var_log_write_past_the_cap_returns_enospc() {
-        let _guard = TestGuard::acquire();
-        let image = empty_capacity_image(1024 * 1024, 64);
-        let mut source = image_host(&image);
-        load_image(image.len() as u64, &mut source).unwrap();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let journal = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        enable_resizable_persistence(Box::new(journal), digest, &mut source).unwrap();
-        mkdir(b"/var", 0o755, 0, 0).unwrap();
-        mkdir(b"/var/log", 0o755, 0, 0).unwrap();
-        set_var_log_byte_limit(10_000);
-        let handle = open(b"/var/log/messages", O_CREAT | O_RDWR, 0o644, 0, 0).unwrap();
-        assert_eq!(write(handle, 0, &[1; 6000], &mut source), Ok(6000));
-        // 4000 bytes of room: a longer write is short, the next one fails.
-        assert_eq!(write(handle, 6000, &[2; 6000], &mut source), Ok(4000));
-        assert_eq!(write(handle, 10_000, b"x", &mut source), Err(Errno::ENOSPC));
-        assert_eq!(truncate_handle(handle, 10_001, &mut source), Err(Errno::ENOSPC));
-        assert_eq!(lstat(b"/var/log/messages").unwrap().st_size, 10_000);
-        // The rest of the journal is unaffected by the cap.
-        let home = open(b"/other", O_CREAT | O_RDWR, 0o644, 0, 0).unwrap();
-        assert_eq!(write(home, 0, &[3; 20_000], &mut source), Ok(20_000));
-        release_handle(home);
-        release_handle(handle);
-    }
-
-    #[test]
-    fn var_log_writes_persist_through_the_rootfs_journal() {
-        let _guard = TestGuard::acquire();
-        let image = empty_capacity_image(1024 * 1024, 64);
-        let mut source = image_host(&image);
-        load_image(image.len() as u64, &mut source).unwrap();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let journal = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        enable_resizable_persistence(Box::new(journal.clone()), digest, &mut source).unwrap();
-        mkdir(b"/var", 0o755, 0, 0).unwrap();
-        mkdir(b"/var/log", 0o755, 0, 0).unwrap();
-        let handle = open(b"/var/log/messages", O_CREAT | O_RDWR, 0o640, 0, 0).unwrap();
-        assert_eq!(write(handle, 0, b"boot: ok\n", &mut source), Ok(9));
-        sync_persistence().unwrap();
-        release_handle(handle);
-
-        // A new boot from the same image and journal: the machine's log is there.
-        reset();
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(journal), digest, &mut source).unwrap();
-        let mut back = [0u8; 9];
-        assert_eq!(read_file_at(b"/var/log/messages", 0, &mut back, &mut source), Ok(9));
-        assert_eq!(&back, b"boot: ok\n");
-        assert_eq!(lstat(b"/var/log/messages").unwrap().st_mode & 0o7777, 0o640);
-
-        // Size accounting: the restored log's nine bytes are known to the cap.
-        // With the limit below that, overwriting them spends nothing and is
-        // admitted whole; had the restored size been lost, the write would look
-        // like growth from an empty file and be cut to the limit. (A single
-        // file cannot show this through the tail check below, where `used`
-        // cancels against `old_size`.)
-        set_var_log_byte_limit(4);
-        let again = open(b"/var/log/messages", O_RDWR, 0, 0, 0).unwrap();
-        assert_eq!(write(again, 0, &[2; 9], &mut source), Ok(9));
-        // The mark: opening the restored file by path puts it under the cap's
-        // hint. Nine bytes are spent, so a limit of twelve leaves room for three.
-        set_var_log_byte_limit(12);
-        assert_eq!(write(again, 9, &[1; 10], &mut source), Ok(3));
-        assert_eq!(write(again, 12, b"x", &mut source), Err(Errno::ENOSPC));
-        release_handle(again);
-    }
-
-    #[test]
-    fn an_image_with_no_var_log_content_still_mounts() {
-        // Absent directory: persistence enables, the cap simply has nothing to
-        // bound, and writes elsewhere are not refused.
-        let _guard = TestGuard::acquire();
-        let image = empty_capacity_image(1024 * 1024, 64);
-        let mut source = image_host(&image);
-        load_image(image.len() as u64, &mut source).unwrap();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let journal = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        enable_resizable_persistence(Box::new(journal), digest, &mut source).unwrap();
-        assert_eq!(lstat(b"/var/log").unwrap_err(), Errno::ENOENT);
-        // The directory is not synthesized: the image is what provides it, so a
-        // daemon opening its log on such an image gets the truthful ENOENT.
-        assert_eq!(
-            open(b"/var/log/messages", O_CREAT | O_RDWR, 0o644, 0, 0),
-            Err(Errno::ENOENT),
-        );
-        set_var_log_byte_limit(1);
-        let handle = open(b"/anywhere", O_CREAT | O_RDWR, 0o644, 0, 0).unwrap();
-        assert_eq!(write(handle, 0, &[1; 4096], &mut source), Ok(4096));
-        release_handle(handle);
-        // It can be created later, and from then on it is bounded.
-        mkdir(b"/var", 0o755, 0, 0).unwrap();
-        mkdir(b"/var/log", 0o755, 0, 0).unwrap();
-        let log = open(b"/var/log/late", O_CREAT | O_RDWR, 0o644, 0, 0).unwrap();
-        assert_eq!(write(log, 0, &[1; 8], &mut source), Ok(1));
-        assert_eq!(write(log, 1, b"x", &mut source), Err(Errno::ENOSPC));
-        release_handle(log);
-    }
-
-    #[test]
     fn a_non_directory_var_log_is_not_capped_or_an_error() {
         let _guard = TestGuard::acquire();
         insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
@@ -14376,70 +8185,37 @@ pub(crate) mod tests {
             }
         });
         assert!(crate::io_buffer::IO_MEMORY.usage().0 <= used);
-        let active = PERSISTENT_ROOTFS.lock();
-        reclaim_io_read_caches();
-        drop(active);
     }
 
     #[test]
-    fn persistent_verified_reads_preserve_allocation_and_deferred_identity() {
-        use crate::kandelo_image_write::{KandeloImageConfig, KandeloImageWriter, NoContent};
+    fn saved_disk_verified_reads_take_no_disk_space() {
         let _guard = TestGuard::acquire();
         let data = vec![7; 8192];
-        let mut writer = KandeloImageWriter::mkfs_with_inode_capacity(KandeloImageConfig {
-            size_bytes: 64 * 1024,
-            max_size_bytes: Some(8 * 1024 * 1024),
-            growable_to_bytes: 8 * 1024 * 1024,
-            now_ms: 0,
-        }, Some(35)).unwrap();
-        writer.declare_deferred_section().unwrap();
-        writer.create_deferred_file(writer.root(), b"verified", 0o600, data.len() as u64, 0,
-            b"", &blob_uri(42), &crate::sdef::digest_of(&data), b"").unwrap();
-        let body = writer.finish().unwrap().to_vec(&NoContent).unwrap();
-        let image = crate::vfsi_container::wrap(&body, &crate::vfsi_container::ContainerSections {
-            lazy_json: b"", archive_json: None, metadata_json: None, kernel_lazy: None,
-        }).unwrap();
+        let mut image = ImageBuilder::new();
+        image.deferred(ImageBuilder::ROOT, b"verified", 0o600, data.len() as u64, &blob_uri(42), &crate::sdef::digest_of(&data));
+        let image = image.finish();
         load_image(image.len() as u64, &mut image_host(&image)).unwrap();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        enable_resizable_persistence(Box::new(SharedJournalStorage(Arc::new(Mutex::new(Vec::new())))), digest, &mut image_host(&image)).unwrap();
+        mount_loaded_image(&image);
         let before = statfs(b"/").unwrap();
         let handle = open(b"/verified", O_RDONLY, 0, 0, 0).unwrap();
         let (mut source, _) = make_byte_source(alloc::vec![(42, data)], Vec::new());
         assert_eq!(read(handle, 0, &mut [0; 1], &mut source), Ok(1));
         let cached = statfs(b"/").unwrap();
         assert_eq!(cached.f_bfree, before.f_bfree);
-        assert_eq!(lazy_entries().len(), 1);
-        assert_eq!(lazy_entries()[0].digest, crate::sdef::digest_of(&vec![7; 8192]));
-        ROOTFS.with(|state| state.persistent_allocated_blocks = None);
-        assert_eq!(statfs(b"/").unwrap().f_bfree, cached.f_bfree);
         release_handle(handle);
-        let checkpoint = drain_container(4096, &mut source);
-        let filesystem = crate::kandelo_image_fs::KandeloImageFs::mount(
-            crate::kandelo_image_fs::unwrap_vfsi(&checkpoint).unwrap(),
-        ).unwrap();
-        assert_eq!(filesystem.deferred_section().unwrap().unwrap().records.len(), 1);
     }
 
     #[test]
-    fn persistent_reads_compare_the_arrival_digest_and_never_hash() {
-        use crate::kandelo_image_write::{KandeloImageConfig, KandeloImageWriter, NoContent};
+    fn saved_disk_reads_compare_the_arrival_digest_and_never_hash() {
         let _guard = TestGuard::acquire();
         let size = 7 * crate::verified_read_cache::CHUNK_BYTES;
         let expected = crate::sdef::digest_of(&vec![92; size]);
         let uri = blob_uri(123);
-        let mut writer = KandeloImageWriter::mkfs_with_inode_capacity(KandeloImageConfig {
-            size_bytes: 64 * 1024, max_size_bytes: Some(8 * 1024 * 1024),
-            growable_to_bytes: 8 * 1024 * 1024, now_ms: 0,
-        }, Some(35)).unwrap();
-        writer.declare_deferred_section().unwrap();
-        writer.create_deferred_file(writer.root(), b"verified", 0o600, size as u64, 0,
-            b"", &uri, &expected, b"").unwrap();
-        let body = writer.finish().unwrap().to_vec(&NoContent).unwrap();
-        let image = crate::vfsi_container::wrap(&body, &crate::vfsi_container::ContainerSections {
-            lazy_json: b"", archive_json: None, metadata_json: None, kernel_lazy: None,
-        }).unwrap();
+        let mut image = ImageBuilder::new();
+        image.deferred(ImageBuilder::ROOT, b"verified", 0o600, size as u64, &uri, &expected);
+        let image = image.finish();
         load_image(image.len() as u64, &mut image_host(&image)).unwrap();
-        enable_resizable_persistence(Box::new(SharedJournalStorage(Arc::new(Mutex::new(Vec::new())))), Sha256::digest(&image).into(), &mut image_host(&image)).unwrap();
+        mount_loaded_image(&image);
         let before = statfs(b"/").unwrap().f_bfree;
         let changed = core::cell::Cell::new(false);
         let calls = core::cell::Cell::new(0usize);
@@ -14494,25 +8270,16 @@ pub(crate) mod tests {
 
     /// Bytes a host serves without having hashed them are refused.
     #[test]
-    fn persistent_reads_refuse_bytes_served_without_an_arrival_digest() {
-        use crate::kandelo_image_write::{KandeloImageConfig, KandeloImageWriter, NoContent};
+    fn saved_disk_reads_refuse_bytes_served_without_an_arrival_digest() {
         let _guard = TestGuard::acquire();
         let size = 7 * crate::verified_read_cache::CHUNK_BYTES;
         let expected = crate::sdef::digest_of(&vec![92; size]);
         let uri = blob_uri(123);
-        let mut writer = KandeloImageWriter::mkfs_with_inode_capacity(KandeloImageConfig {
-            size_bytes: 64 * 1024, max_size_bytes: Some(8 * 1024 * 1024),
-            growable_to_bytes: 8 * 1024 * 1024, now_ms: 0,
-        }, Some(35)).unwrap();
-        writer.declare_deferred_section().unwrap();
-        writer.create_deferred_file(writer.root(), b"verified", 0o600, size as u64, 0,
-            b"", &uri, &expected, b"").unwrap();
-        let body = writer.finish().unwrap().to_vec(&NoContent).unwrap();
-        let image = crate::vfsi_container::wrap(&body, &crate::vfsi_container::ContainerSections {
-            lazy_json: b"", archive_json: None, metadata_json: None, kernel_lazy: None,
-        }).unwrap();
+        let mut image = ImageBuilder::new();
+        image.deferred(ImageBuilder::ROOT, b"verified", 0o600, size as u64, &uri, &expected);
+        let image = image.finish();
         load_image(image.len() as u64, &mut image_host(&image)).unwrap();
-        enable_resizable_persistence(Box::new(SharedJournalStorage(Arc::new(Mutex::new(Vec::new())))), Sha256::digest(&image).into(), &mut image_host(&image)).unwrap();
+        mount_loaded_image(&image);
         let before = statfs(b"/").unwrap().f_bfree;
         let changed = core::cell::Cell::new(false);
         let calls = core::cell::Cell::new(0usize);
@@ -14562,57 +8329,33 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn persistent_verified_archive_reads_preserve_member_and_archive_descriptions() {
-        use crate::kandelo_image_write::{KandeloImageConfig, KandeloImageWriter, NoContent};
+    fn saved_disk_verified_archive_reads_take_no_disk_space() {
         let _guard = TestGuard::acquire();
         let directory = crate::zip::read_central_directory(TINY_ZIP).unwrap();
         let entry = directory.iter().find(|entry| entry.name == b"bin/big.txt").unwrap();
         let member = crate::zip::extract(TINY_ZIP, entry).unwrap();
         let expected = crate::sdef::digest_of(&member);
-        let mut writer = KandeloImageWriter::mkfs_with_inode_capacity(KandeloImageConfig {
-            size_bytes: 64 * 1024, max_size_bytes: Some(8 * 1024 * 1024),
-            growable_to_bytes: 8 * 1024 * 1024, now_ms: 0,
-        }, Some(35)).unwrap();
-        writer.declare_deferred_section().unwrap();
-        writer.declare_lazy_archive(7, TINY_ZIP.len() as u64, &archive_uri(7), &crate::sdef::digest_of(TINY_ZIP), b"").unwrap();
-        writer.create_deferred_file(writer.root(), b"member", 0o600, member.len() as u64, 7,
-            b"bin/big.txt", b"", &expected, b"").unwrap();
-        let body = writer.finish().unwrap().to_vec(&NoContent).unwrap();
-        let image = crate::vfsi_container::wrap(&body, &crate::vfsi_container::ContainerSections {
-            lazy_json: b"", archive_json: None, metadata_json: None, kernel_lazy: None,
-        }).unwrap();
+        let mut image = ImageBuilder::new();
+        image.archive(7, TINY_ZIP.len() as u64, &archive_uri(7), &crate::sdef::digest_of(TINY_ZIP), b"");
+        image.member(ImageBuilder::ROOT, b"member", 0o600, member.len() as u64, 7, b"bin/big.txt", &expected);
+        let image = image.finish();
         load_image(image.len() as u64, &mut image_host(&image)).unwrap();
         let (mut source, _) = make_byte_source(Vec::new(), vec![(7, TINY_ZIP.to_vec())]);
         assert!(ensure_archive_member(7, b"bin/big.txt", member.len() as u64, &mut source).unwrap().is_some());
-        enable_resizable_persistence(Box::new(SharedJournalStorage(Arc::new(Mutex::new(Vec::new())))), Sha256::digest(&image).into(), &mut image_host(&image)).unwrap();
+        mount_loaded_image(&image);
         let before = statfs(b"/").unwrap().f_bfree;
         let handle = open(b"/member", O_RDONLY, 0, 0, 0).unwrap();
         let mut bytes = [0; 32];
         assert_eq!(read(handle, 0, &mut bytes, &mut source), Ok(32));
         assert_eq!(&bytes, &member[..32]);
         assert_eq!(statfs(b"/").unwrap().f_bfree, before);
-        assert_eq!(lazy_entries()[0].archive_id, 7);
-        assert_eq!(lazy_entries()[0].source_path, b"bin/big.txt");
-        ROOTFS.with(|state| {
-            let archive = state.archives.get(&7).unwrap();
-            assert!(archive.members.is_empty());
-            assert_eq!(state.archive_readers.len(), 1);
-        });
+        ROOTFS.with(|state| assert_eq!(state.archive_readers.len(), 1));
         release_handle(handle);
-        let checkpoint = drain_container(4096, &mut source);
-        let filesystem = crate::kandelo_image_fs::KandeloImageFs::mount(
-            crate::kandelo_image_fs::unwrap_vfsi(&checkpoint).unwrap(),
-        ).unwrap();
-        let deferred = filesystem.deferred_section().unwrap().unwrap();
-        assert_eq!(deferred.records.len(), 1);
-        assert_eq!(deferred.archives.len(), 1);
-        assert_eq!(deferred.records[0].digest, expected);
     }
 
     #[test]
-    fn persistent_streamed_large_archives_preserve_disk_space_and_bound_reader_retention() {
-        use crate::kandelo_image_fs::BlockSource;
-        use crate::kandelo_image_write::{KandeloImageConfig, KandeloImageWriter, NoContent};
+    fn saved_disk_streamed_large_archives_preserve_disk_space_and_bound_reader_retention() {
+        use crate::block_source::BlockSource;
         let _guard = TestGuard::acquire();
         let size = 96 * 1024 * 1024;
         let source = crate::zip_stream::fixtures::Archive::new(b"large", size, None);
@@ -14630,26 +8373,18 @@ pub(crate) mod tests {
         let mut member_hash = Sha256::new();
         for _ in 0..96 { member_hash.update(&scratch); }
         let member_digest: [u8; 32] = member_hash.finalize().into();
-        let mut writer = KandeloImageWriter::mkfs_with_inode_capacity(KandeloImageConfig {
-            size_bytes: 64 * 1024, max_size_bytes: Some(8 * 1024 * 1024),
-            growable_to_bytes: 8 * 1024 * 1024, now_ms: 0,
-        }, Some(35)).unwrap();
-        writer.declare_deferred_section().unwrap();
+        let mut image = ImageBuilder::new();
         for (archive, name, archive_digest, file_digest) in [
             (7, b"verified".as_slice(), digest, member_digest),
             (8, b"unverified".as_slice(), digest, crate::sdef::DIGEST_NONE),
             (9, b"legacy".as_slice(), crate::sdef::DIGEST_NONE, crate::sdef::DIGEST_NONE),
         ] {
-            writer.declare_lazy_archive(archive, source.len(), &archive_uri(archive), &archive_digest, b"").unwrap();
-            writer.create_deferred_file(writer.root(), name, 0o600, size as u64, archive,
-                b"large", b"", &file_digest, b"").unwrap();
+            image.archive(archive, source.len(), &archive_uri(archive), &archive_digest, b"");
+            image.member(ImageBuilder::ROOT, name, 0o600, size as u64, archive, b"large", &file_digest);
         }
-        let body = writer.finish().unwrap().to_vec(&NoContent).unwrap();
-        let image = crate::vfsi_container::wrap(&body, &crate::vfsi_container::ContainerSections {
-            lazy_json: b"", archive_json: None, metadata_json: None, kernel_lazy: None,
-        }).unwrap();
+        let image = image.finish();
         load_image(image.len() as u64, &mut image_host(&image)).unwrap();
-        enable_resizable_persistence(Box::new(SharedJournalStorage(Arc::new(Mutex::new(Vec::new())))), Sha256::digest(&image).into(), &mut image_host(&image)).unwrap();
+        mount_loaded_image(&image);
         let before = statfs(b"/").unwrap();
         // The host hashed each archive as it arrived.
         for archive in [7, 8] {
@@ -14682,8 +8417,8 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn persistent_archive_directory_cache_evicts_old_metadata() {
-        use crate::kandelo_image_fs::BlockSource;
+    fn archive_directory_cache_evicts_old_metadata() {
+        use crate::block_source::BlockSource;
         let _guard = TestGuard::acquire();
         let source = crate::zip_stream::fixtures::Archive::new(b"file", 100, None);
         for archive in 1..=70 {
@@ -14698,28 +8433,19 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn persistent_archive_rejection_invalidates_decoder_and_raw_proofs() {
-        use crate::kandelo_image_write::{KandeloImageConfig, KandeloImageWriter, NoContent};
+    fn saved_disk_archive_rejection_invalidates_decoder_and_raw_proofs() {
         let _guard = TestGuard::acquire();
         let directory = crate::zip::read_central_directory(TINY_ZIP).unwrap();
         let entry = directory.iter().find(|entry| entry.name == b"bin/big.txt").unwrap();
         let member = crate::zip::extract(TINY_ZIP, entry).unwrap();
-        let mut writer = KandeloImageWriter::mkfs_with_inode_capacity(KandeloImageConfig {
-            size_bytes: 64 * 1024, max_size_bytes: Some(8 * 1024 * 1024),
-            growable_to_bytes: 8 * 1024 * 1024, now_ms: 0,
-        }, Some(35)).unwrap();
-        writer.declare_deferred_section().unwrap();
-        writer.declare_lazy_archive(7, TINY_ZIP.len() as u64, &archive_uri(7), &crate::sdef::digest_of(TINY_ZIP), b"").unwrap();
+        let mut image = ImageBuilder::new();
+        image.archive(7, TINY_ZIP.len() as u64, &archive_uri(7), &crate::sdef::digest_of(TINY_ZIP), b"");
         for (name, expected) in [(b"good".as_slice(), crate::sdef::digest_of(&member)), (b"bad".as_slice(), crate::sdef::digest_of(&member))] {
-            writer.create_deferred_file(writer.root(), name, 0o600, member.len() as u64, 7,
-                b"bin/big.txt", b"", &expected, b"").unwrap();
+            image.member(ImageBuilder::ROOT, name, 0o600, member.len() as u64, 7, b"bin/big.txt", &expected);
         }
-        let body = writer.finish().unwrap().to_vec(&NoContent).unwrap();
-        let image = crate::vfsi_container::wrap(&body, &crate::vfsi_container::ContainerSections {
-            lazy_json: b"", archive_json: None, metadata_json: None, kernel_lazy: None,
-        }).unwrap();
+        let image = image.finish();
         load_image(image.len() as u64, &mut image_host(&image)).unwrap();
-        enable_resizable_persistence(Box::new(SharedJournalStorage(Arc::new(Mutex::new(Vec::new())))), Sha256::digest(&image).into(), &mut image_host(&image)).unwrap();
+        mount_loaded_image(&image);
         let ready = core::cell::Cell::new(true);
         let discards = core::cell::Cell::new(0);
         let mut transport = |request: ByteReq, bytes: &mut [u8]| match request {
@@ -14760,26 +8486,17 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn persistent_verified_uri_rejection_invalidates_other_file_prefetch_proofs() {
-        use crate::kandelo_image_write::{KandeloImageConfig, KandeloImageWriter, NoContent};
+    fn saved_disk_verified_uri_rejection_invalidates_other_file_prefetch_proofs() {
         let _guard = TestGuard::acquire();
         let size = 8192;
         let uri = blob_uri(321);
-        let mut writer = KandeloImageWriter::mkfs_with_inode_capacity(KandeloImageConfig {
-            size_bytes: 64 * 1024, max_size_bytes: Some(8 * 1024 * 1024),
-            growable_to_bytes: 8 * 1024 * 1024, now_ms: 0,
-        }, Some(35)).unwrap();
-        writer.declare_deferred_section().unwrap();
+        let mut image = ImageBuilder::new();
         for (name, byte) in [(b"good".as_slice(), 7), (b"bad".as_slice(), 8)] {
-            writer.create_deferred_file(writer.root(), name, 0o600, size as u64, 0,
-                b"", &uri, &crate::sdef::digest_of(&vec![byte; size]), b"").unwrap();
+            image.deferred(ImageBuilder::ROOT, name, 0o600, size as u64, &uri, &crate::sdef::digest_of(&vec![byte; size]));
         }
-        let body = writer.finish().unwrap().to_vec(&NoContent).unwrap();
-        let image = crate::vfsi_container::wrap(&body, &crate::vfsi_container::ContainerSections {
-            lazy_json: b"", archive_json: None, metadata_json: None, kernel_lazy: None,
-        }).unwrap();
+        let image = image.finish();
         load_image(image.len() as u64, &mut image_host(&image)).unwrap();
-        enable_resizable_persistence(Box::new(SharedJournalStorage(Arc::new(Mutex::new(Vec::new())))), Sha256::digest(&image).into(), &mut image_host(&image)).unwrap();
+        mount_loaded_image(&image);
         let ready = core::cell::Cell::new(true);
         let mut source = |request: ByteReq, bytes: &mut [u8]| match request {
             ByteReq::Deferred { uri, offset, .. } if ready.get() => {
@@ -14802,444 +8519,6 @@ pub(crate) mod tests {
         assert_eq!(read(good, 0, &mut [0; 1], &mut source), Ok(1));
         release_handle(good);
         release_handle(bad);
-    }
-
-    #[test]
-    fn persistent_write_capacity_spans_cache_chunks_and_preserves_partial_tail() {
-        let _guard = TestGuard::acquire();
-        let image = empty_capacity_image(512 * 1024, 32);
-        let mut source = image_host(&image);
-        load_image(image.len() as u64, &mut source).unwrap();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        enable_resizable_persistence(Box::new(SharedJournalStorage(Arc::new(Mutex::new(Vec::new())))), digest, &mut source).unwrap();
-        let handle = open(b"/chunks", O_CREAT | O_RDWR, 0o600, 0, 0).unwrap();
-        let free = statfs(b"/").unwrap().f_bfree;
-        assert_eq!(free, 122);
-        let expected = (free as usize - 1) * 4096;
-        let generation = content_generation(handle).unwrap();
-        assert_eq!(write(handle, 0, &[7; 128 * 4096], &mut source), Ok(expected));
-        assert_eq!(content_generation(handle), Ok(generation + 1));
-        assert_eq!(statfs(b"/").unwrap().f_bfree, 0);
-        ROOTFS.with(|state| state.persistent_allocated_blocks = None);
-        assert_eq!(statfs(b"/").unwrap().f_bfree, 0);
-        assert_eq!(write(handle, expected as i64 - 1, b"xy", &mut source), Ok(1));
-        assert_eq!(size(handle), Ok(expected as i64));
-        let mut tail = [0];
-        assert_eq!(read(handle, expected as i64 - 1, &mut tail, &mut source), Ok(1));
-        assert_eq!(tail, [b'x']);
-        truncate_handle(handle, 0, &mut source).unwrap();
-        assert_eq!(statfs(b"/").unwrap().f_bfree, free);
-        let offset = 9 * 1024 * 1024 * 1024 + 4095;
-        let sparse_expected = (free as usize - 4) * 4096 - 4095;
-        assert_eq!(write(handle, offset, &[9; 128 * 4096], &mut source), Ok(sparse_expected));
-        assert_eq!(statfs(b"/").unwrap().f_bfree, 0);
-        ROOTFS.with(|state| state.persistent_allocated_blocks = None);
-        assert_eq!(statfs(b"/").unwrap().f_bfree, 0);
-        release_handle(handle);
-    }
-
-    #[test]
-    fn persistent_write_capacity_rejects_fixed_mode_sparse_allocation_when_full() {
-        use crate::kandelo_image_write::{Content, ContentSource, KandeloImageConfig, KandeloImageWriter};
-        struct Zeros;
-        impl ContentSource for Zeros {
-            fn read_exact_at(&self, _id: u64, _offset: u64, bytes: &mut [u8]) -> Result<(), Errno> {
-                bytes.fill(0);
-                Ok(())
-            }
-        }
-        let _guard = TestGuard::acquire();
-        let mut writer = KandeloImageWriter::mkfs_with_inode_capacity(KandeloImageConfig {
-            size_bytes: 64 * 1024,
-            max_size_bytes: Some(64 * 1024),
-            growable_to_bytes: 64 * 1024,
-            now_ms: 0,
-        }, Some(32)).unwrap();
-        writer.declare_deferred_section().unwrap();
-        writer.create_file(writer.root(), b"sparse", 0o600, Content::SparseDeferred {
-            id: 1, len: 3 * 4096, blocks: &[0],
-        }).unwrap();
-        writer.create_file(writer.root(), b"filler", 0o600, Content::Bytes(&[7; 9 * 4096])).unwrap();
-        let body = writer.finish().unwrap().to_vec(&Zeros).unwrap();
-        let image = crate::vfsi_container::wrap(&body, &crate::vfsi_container::ContainerSections {
-            lazy_json: b"", archive_json: None, metadata_json: None, kernel_lazy: None,
-        }).unwrap();
-        let mut source = image_host(&image);
-        load_image(image.len() as u64, &mut source).unwrap();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        enable_fixed_persistence(Box::new(SharedJournalStorage(Arc::new(Mutex::new(Vec::new())))), digest, &mut source).unwrap();
-        let handle = open(b"/sparse", O_RDWR, 0, 0, 0).unwrap();
-        assert_eq!(statfs(b"/").unwrap().f_bfree, 0);
-        assert_eq!(write(handle, 4096, b"new", &mut source), Err(Errno::ENOSPC));
-        assert_eq!(write(handle, 0, b"old", &mut source), Ok(3));
-        assert_eq!(statfs(b"/").unwrap().f_bfree, 0);
-        release_handle(handle);
-    }
-
-    #[test]
-    fn persistent_write_capacity_charges_shared_pointer_groups_once() {
-        let _guard = TestGuard::acquire();
-        let image = empty_capacity_image(128 * 1024, 35);
-        let mut source = image_host(&image);
-        load_image(image.len() as u64, &mut source).unwrap();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        enable_resizable_persistence(Box::new(SharedJournalStorage(Arc::new(Mutex::new(Vec::new())))), digest, &mut source).unwrap();
-        let handle = open(b"/groups", O_CREAT | O_RDWR, 0o600, 0, 0).unwrap();
-        let mut free = statfs(b"/").unwrap().f_bfree;
-        for (offset, charge) in [
-            (10 * 4096, 2), (11 * 4096, 1),
-            (1034 * 4096, 3), ((1034 + 1024) * 4096, 2),
-            (9 * 1024 * 1024 * 1024, 4), (9 * 1024 * 1024 * 1024 + 4096, 1),
-        ] {
-            assert_eq!(write(handle, offset, b"x", &mut source), Ok(1));
-            free -= charge;
-            assert_eq!(statfs(b"/").unwrap().f_bfree, free);
-            ROOTFS.with(|state| state.persistent_allocated_blocks = None);
-            assert_eq!(statfs(b"/").unwrap().f_bfree, free);
-        }
-        release_handle(handle);
-    }
-
-    #[test]
-    fn persistent_statfs_uses_mounted_inode_geometry_without_exporting() {
-        let _guard = TestGuard::acquire();
-        const CAPACITY: u64 = 8 * 1024 * 1024;
-        let image = empty_capacity_image(CAPACITY, 35);
-        let mut source = image_host(&image);
-        load_image(image.len() as u64, &mut source).unwrap();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let journal = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        enable_resizable_persistence(Box::new(journal.clone()), digest, &mut source).unwrap();
-        let before = statfs(b"/").unwrap();
-        assert_eq!((before.f_blocks, before.f_bfree, before.f_files, before.f_ffree),
-            (2048, 2041, 35, 32));
-        set_nosuid(true);
-        assert_eq!(statfs(b"/").unwrap().f_flags, wasm_posix_shared::statfs_flags::ST_NOSUID);
-        set_nosuid(false);
-        let length = journal.0.lock().len();
-        for _ in 0..20 {
-            assert_eq!(statfs(b"/").unwrap().f_bfree, before.f_bfree);
-        }
-        assert_eq!(journal.0.lock().len(), length);
-    }
-
-    #[test]
-    fn persistent_statfs_matches_checkpoint_for_wide_directories_and_deferred_metadata() {
-        use crate::kandelo_image_write::{Content, KandeloImageConfig, KandeloImageSource, KandeloImageWriter, NoContent};
-        let _guard = TestGuard::acquire();
-        const CAPACITY: u64 = 64 * 1024 * 1024;
-        let mut writer = KandeloImageWriter::mkfs_with_inode_capacity(KandeloImageConfig {
-            size_bytes: 2 * 1024 * 1024,
-            max_size_bytes: Some(CAPACITY),
-            growable_to_bytes: CAPACITY,
-            now_ms: 0,
-        }, Some(4099)).unwrap();
-        writer.declare_deferred_section().unwrap();
-        for index in 0..700 {
-            let mut name = alloc::format!("entry-{index:05}").into_bytes();
-            name.resize(12 + index * 103 % 244, b'x');
-            writer.create_file(writer.root(), &name, 0o644, Content::Bytes(b"")).unwrap();
-        }
-        writer.create_file(writer.root(), b"dense", 0o644, Content::Bytes(&[7; 47 * 4096])).unwrap();
-        let mut uri = b"https://example.invalid/".to_vec();
-        uri.resize(3000, b'x');
-        writer.declare_lazy_archive(7, 12345, &uri, &crate::sdef::DIGEST_NONE, b"").unwrap();
-        writer.create_deferred_file(writer.root(), b"member", 0o644, 99, 7,
-            &[b'm'; 3000], b"", &crate::sdef::DIGEST_NONE, b"").unwrap();
-        let standalone = writer.create_deferred_file(writer.root(), b"standalone", 0o644, 999, 0,
-            b"", &uri, &crate::sdef::DIGEST_NONE, b"").unwrap();
-        writer.link(writer.root(), b"standalone-hardlink", standalone).unwrap();
-        let body = writer.finish().unwrap().to_vec(&NoContent).unwrap();
-        let image = crate::vfsi_container::wrap(&body, &crate::vfsi_container::ContainerSections {
-            lazy_json: b"", archive_json: None, metadata_json: None, kernel_lazy: None,
-        }).unwrap();
-        let mut source = image_host(&image);
-        load_image(image.len() as u64, &mut source).unwrap();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let journal = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        enable_resizable_persistence(Box::new(journal.clone()), digest, &mut source).unwrap();
-        let compare_checkpoint = |reader: &mut dyn FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>| {
-            let actual = statfs(b"/").unwrap();
-            let plan = build_export_image(reader).unwrap();
-            let filesystem = crate::kandelo_image_fs::KandeloImageFs::mount(KandeloImageSource {
-                image: &plan.image, content: &NoContent,
-            }).unwrap();
-            let expected = filesystem.statfs().unwrap();
-            assert_eq!(actual.f_bfree, CAPACITY / 4096 - (expected.f_blocks - expected.f_bfree));
-            assert_eq!((actual.f_files, actual.f_ffree), (expected.f_files, expected.f_ffree));
-        };
-        compare_checkpoint(&mut source);
-        mkdir(b"/nested", 0o755, 0, 0).unwrap();
-        symlink(&[b'x'; 41], b"/long-symlink", 0, 0).unwrap();
-        let handle = open(b"/nested/sparse", O_CREAT | O_RDWR, 0o644, 0, 0).unwrap();
-        for offset in [0, 10 * 4096, 1034 * 4096, 9 * 1024 * 1024 * 1024] {
-            assert_eq!(write(handle, offset, b"tail", &mut source), Ok(4));
-        }
-        compare_checkpoint(&mut source);
-        truncate_handle(handle, 20 * 4096, &mut source).unwrap();
-        release_handle(handle);
-        unlink(b"/member").unwrap();
-        unlink(b"/standalone").unwrap();
-        compare_checkpoint(&mut source);
-        unlink(b"/standalone-hardlink").unwrap();
-        compare_checkpoint(&mut source);
-        sync_persistence().unwrap();
-        let before = statfs(b"/").unwrap();
-        reset();
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(journal), digest, &mut source).unwrap();
-        assert_eq!(statfs(b"/").unwrap().f_bfree, before.f_bfree);
-        compare_checkpoint(&mut source);
-    }
-
-    #[test]
-    fn loaded_image_capacity_is_independent_of_builder_exports() {
-        let _guard = TestGuard::acquire();
-        const CAPACITY: u64 = 64 * 1024;
-        let image = empty_capacity_image(CAPACITY, 35);
-        let mut source = image_host(&image);
-        assert_eq!(loaded_image_capacity_bytes(), None);
-        assert_eq!(mounted_format_version(), None);
-        load_image(image.len() as u64, &mut source).unwrap();
-        assert_eq!(loaded_image_capacity_bytes(), Some(CAPACITY));
-        assert_eq!(mounted_format_version(), Some(1));
-        assert_eq!(export_capacity_bytes(&mut source), Ok(CAPACITY));
-        set_image_capacity(8 * 1024 * 1024).unwrap();
-        assert_eq!(loaded_image_capacity_bytes(), Some(CAPACITY));
-        assert!(export_capacity_bytes(&mut source).unwrap() >= 8 * 1024 * 1024);
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let journal = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        enable_resizable_persistence(Box::new(journal), digest, &mut source).unwrap();
-        assert_eq!(statfs(b"/").unwrap().f_blocks, CAPACITY / 4096);
-        reset();
-        assert_eq!(loaded_image_capacity_bytes(), None);
-        assert_eq!(mounted_format_version(), None);
-    }
-
-    #[test]
-    fn persistent_checkpoint_preserves_mounted_capacity_and_inode_geometry() {
-        let _guard = TestGuard::acquire();
-        const CAPACITY: u64 = 8 * 1024 * 1024;
-        let image = empty_capacity_image(CAPACITY, 35);
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let journal = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut source = image_host(&image);
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(journal), digest, &mut source).unwrap();
-        let handle = open(b"/sparse", O_CREAT | O_RDWR, 0o644, 0, 0).unwrap();
-        assert_eq!(write(handle, 9 * 1024 * 1024 * 1024, b"tail", &mut source), Ok(4));
-        sync_persistence().unwrap();
-        release_handle(handle);
-        let exported = drain_container(4096, &mut source);
-        let filesystem = crate::kandelo_image_fs::KandeloImageFs::mount(
-            crate::kandelo_image_fs::unwrap_vfsi(&exported).unwrap(),
-        ).unwrap();
-        assert_eq!(filesystem.growth_ceiling_bytes(), Ok(CAPACITY));
-        assert_eq!(filesystem.geometry().total_inodes, 35);
-        assert_eq!(filesystem.statfs().unwrap().f_ffree, 31);
-        reset();
-        let mut source = image_host(&exported);
-        load_image(exported.len() as u64, &mut source).unwrap();
-        let digest: [u8; 32] = Sha256::digest(&exported).into();
-        let journal = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        enable_resizable_persistence(Box::new(journal), digest, &mut source).unwrap();
-        assert_eq!(statfs(b"/").unwrap().f_files, 35);
-        let handle = open(b"/sparse", O_RDONLY, 0, 0, 0).unwrap();
-        let mut bytes = [0; 4];
-        assert_eq!(read(handle, 9 * 1024 * 1024 * 1024, &mut bytes, &mut source), Ok(4));
-        assert_eq!(&bytes, b"tail");
-        release_handle(handle);
-    }
-
-    #[test]
-    fn persistent_checkpoint_rejects_overcommitted_legacy_data_without_growing_disk() {
-        let _guard = TestGuard::acquire();
-        let image = empty_capacity_image(64 * 1024, 32);
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let journal = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut source = image_host(&image);
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(journal.clone()), digest, &mut source).unwrap();
-        let handle = open(b"/full", O_CREAT | O_RDWR, 0o644, 0, 0).unwrap();
-        let index = file_handle_to_inode(handle).unwrap();
-        let inode = ROOTFS.with(|state| state.get(index).unwrap().ino);
-        let bytes = vec![42; 80 * 1024];
-        PERSISTENT_ROOTFS.lock().as_mut().unwrap().journal
-            .write_file_at(inode, 0, 0, &bytes, |_, _| Err(Errno::EIO)).unwrap();
-        ROOTFS.with(|state| {
-            let inode = state.get_mut(index).unwrap();
-            inode.persistent_size = Some(bytes.len() as u64);
-            inode.allocated_blocks = blocks_for_file(bytes.len() as u64);
-            state.persistent_allocated_blocks = None;
-        });
-        let committed = journal.0.lock().clone();
-        assert_eq!(build_export_image(&mut source).err(), Some(Errno::ENOSPC));
-        assert_eq!(*journal.0.lock(), committed);
-        assert_eq!(statfs(b"/").unwrap().f_bfree, 0);
-        release_handle(handle);
-        reset();
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(journal), digest, &mut source).unwrap();
-        let handle = open(b"/full", O_RDONLY, 0, 0, 0).unwrap();
-        let mut tail = [0];
-        assert_eq!(read(handle, bytes.len() as i64 - 1, &mut tail, &mut source), Ok(1));
-        assert_eq!(tail, [42]);
-        release_handle(handle);
-    }
-
-    #[test]
-    fn persistent_statfs_retains_unlinked_deferred_metadata_through_mapping_lifetime() {
-        use crate::kandelo_image_write::{KandeloImageConfig, KandeloImageWriter, NoContent};
-        let _guard = TestGuard::acquire();
-        for archive_member in [false, true] {
-            reset();
-            let mut writer = KandeloImageWriter::mkfs_with_inode_capacity(KandeloImageConfig {
-                size_bytes: 64 * 1024,
-                max_size_bytes: Some(8 * 1024 * 1024),
-                growable_to_bytes: 8 * 1024 * 1024,
-                now_ms: 0,
-            }, Some(35)).unwrap();
-            writer.declare_deferred_section().unwrap();
-            let mut uri = b"https://example.invalid/".to_vec();
-            uri.resize(if archive_member { 3000 } else { 4096 }, b'x');
-            if archive_member {
-                writer.declare_lazy_archive(1, 100, &uri, &crate::sdef::DIGEST_NONE, b"").unwrap();
-            }
-            writer.create_deferred_file(writer.root(), b"deferred", 0o600, 1,
-                u32::from(archive_member), if archive_member { &[b'm'; 3000] } else { b"" },
-                if archive_member { b"" } else { &uri }, &crate::sdef::DIGEST_NONE, b"").unwrap();
-            let body = writer.finish().unwrap().to_vec(&NoContent).unwrap();
-            let image = crate::vfsi_container::wrap(&body, &crate::vfsi_container::ContainerSections {
-                lazy_json: b"", archive_json: None, metadata_json: None, kernel_lazy: None,
-            }).unwrap();
-            let mut source = image_host(&image);
-            load_image(image.len() as u64, &mut source).unwrap();
-            let digest: [u8; 32] = Sha256::digest(&image).into();
-            let journal = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-            enable_resizable_persistence(Box::new(journal.clone()), digest, &mut source).unwrap();
-            let handle = open(b"/deferred", O_RDONLY, 0, 0, 0).unwrap();
-            let before = statfs(b"/").unwrap();
-            unlink(b"/deferred").unwrap();
-            assert_eq!(statfs(b"/").unwrap().f_bfree, before.f_bfree, "archive member: {archive_member}");
-            pin_mapping(handle).unwrap();
-            release_handle(handle);
-            let held = statfs(b"/").unwrap();
-            assert_eq!((held.f_bfree, held.f_ffree), (before.f_bfree, before.f_ffree));
-            unpin_mapping(handle);
-            let freed = statfs(b"/").unwrap();
-            assert_eq!((freed.f_bfree, freed.f_ffree), (before.f_bfree + 1, before.f_ffree + 1));
-            sync_persistence().unwrap();
-            reset();
-            load_image(image.len() as u64, &mut source).unwrap();
-            enable_resizable_persistence(Box::new(journal), digest, &mut source).unwrap();
-            assert_eq!(statfs(b"/").unwrap().f_bfree, freed.f_bfree);
-        }
-    }
-
-    #[test]
-    fn persistent_statfs_retains_unlinked_sparse_blocks_through_mapping_lifetime() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let journal = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut source = image_host(&image);
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(journal.clone()), digest, &mut source).unwrap();
-        for (path, created) in [(b"/created-orphan".as_slice(), true), (b"/big.txt".as_slice(), false)] {
-            let baseline = statfs(b"/").unwrap();
-            let handle = open(path, O_CREAT | O_RDWR, 0o600, 0, 0).unwrap();
-            let before_blocks = fstat(handle).unwrap().st_blocks;
-            assert_eq!(write(handle, 9 * 1024 * 1024 * 1024 + 7, b"X", &mut source), Ok(1));
-            let named = statfs(b"/").unwrap();
-            assert!(named.f_bfree < baseline.f_bfree);
-            let metadata = fstat(handle).unwrap();
-            // The 9 GiB write allocates one block and three levels of indirection.
-            let expected = if created { 0 } else { before_blocks };
-            assert_eq!(metadata.st_blocks, expected + 4 * (4096 / 512));
-            assert_eq!(lstat(path).unwrap().st_blocks, metadata.st_blocks);
-            unlink(path).unwrap();
-            assert_eq!(fstat(handle).unwrap().st_blocks, metadata.st_blocks);
-            let unlinked = statfs(b"/").unwrap();
-            assert_eq!((unlinked.f_bfree, unlinked.f_ffree), (named.f_bfree, named.f_ffree));
-            pin_mapping(handle).unwrap();
-            release_handle(handle);
-            assert_eq!(statfs(b"/").unwrap().f_bfree, named.f_bfree);
-            unpin_mapping(handle);
-            let freed = statfs(b"/").unwrap();
-            assert!(freed.f_bfree > named.f_bfree);
-            assert_eq!(freed.f_ffree, named.f_ffree + 1);
-            if created {
-                assert_eq!(freed.f_bfree, baseline.f_bfree);
-            } else {
-                assert!(freed.f_bfree > baseline.f_bfree);
-            }
-        }
-        sync_persistence().unwrap();
-        let before_reboot = statfs(b"/").unwrap();
-        reset();
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(journal), digest, &mut source).unwrap();
-        let recovered = statfs(b"/").unwrap();
-        assert_eq!((recovered.f_bfree, recovered.f_ffree), (before_reboot.f_bfree, before_reboot.f_ffree));
-    }
-
-    #[test]
-    fn persistent_inode_capacity_preserves_open_unlinked_slots_and_recovers() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let journal = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut source = image_host(&image);
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(journal.clone()), digest, &mut source).unwrap();
-        let available = statfs(b"/").unwrap().f_ffree;
-        assert!(available > 0 && available < 1024);
-        let mut held = None;
-        for number in 0..available {
-            let path = alloc::format!("/inode-{number}");
-            let handle = open(path.as_bytes(), O_CREAT | O_RDWR, 0o600, 0, 0).unwrap();
-            if number == 0 {
-                held = Some(handle);
-            } else {
-                release_handle(handle);
-            }
-        }
-        assert_eq!(statfs(b"/").unwrap().f_ffree, 0);
-        let length = journal.0.lock().len();
-        assert_eq!(open(b"/no-file", O_CREAT | O_RDWR, 0o600, 0, 0), Err(Errno::ENOSPC));
-        assert_eq!(mkdir(b"/no-dir", 0o700, 0, 0), Err(Errno::ENOSPC));
-        assert_eq!(symlink(b"inode-0", b"/no-link", 0, 0), Err(Errno::ENOSPC));
-        for kind in [S_IFIFO, S_IFSOCK] {
-            assert_eq!(mknod_special(b"/no-special", 0o600, 0, 0, kind), Err(Errno::ENOSPC));
-        }
-        assert_eq!(journal.0.lock().len(), length);
-        let existing = open(b"/inode-1", O_CREAT | O_RDWR, 0o600, 0, 0).unwrap();
-        release_handle(existing);
-        link(b"/inode-1", b"/another-name").unwrap();
-        unlink(b"/inode-0").unwrap();
-        assert_eq!(statfs(b"/").unwrap().f_ffree, 0);
-        assert_eq!(open(b"/still-full", O_CREAT | O_RDWR, 0o600, 0, 0), Err(Errno::ENOSPC));
-        let held = held.unwrap();
-        pin_mapping(held).unwrap();
-        release_handle(held);
-        assert_eq!(statfs(b"/").unwrap().f_ffree, 0);
-        unpin_mapping(held);
-        assert_eq!(statfs(b"/").unwrap().f_ffree, 1);
-        symlink(b"inode-1", b"/reused", 0, 0).unwrap();
-        assert_eq!(statfs(b"/").unwrap().f_ffree, 0);
-        sync_persistence().unwrap();
-
-        reset();
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(journal), digest, &mut source).unwrap();
-        assert_eq!(statfs(b"/").unwrap().f_ffree, 0);
-        assert!(matches!(lstat(b"/inode-0"), Err(Errno::ENOENT)));
-        assert_eq!(lstat(b"/inode-1").unwrap().st_nlink, 2);
-        assert_eq!(mkdir(b"/full-after-reboot", 0o700, 0, 0), Err(Errno::ENOSPC));
-        unlink(b"/reused").unwrap();
-        mkdir(b"/reused-dir", 0o700, 0, 0).unwrap();
-        rmdir(b"/reused-dir").unwrap();
-        mknod_special(b"/reused-fifo", 0o600, 0, 0, S_IFIFO).unwrap();
     }
 
     #[test]
@@ -15799,52 +9078,27 @@ pub(crate) mod tests {
         assert_eq!(lstat(b"/usr/bin/fresh").unwrap().st_mode & 0o7777, 0o644);
     }
 
-    /// The host-facing "place this file in the rootfs" path does NOT create the
-    /// directories leading to it, and `mkdir_parents` is what closes that gap.
-    ///
-    /// The image builder writes a file such as
-    /// `/etc/ssl/certs/ca-certificates.crt` and creates `/etc`, `/etc/ssl` and
-    /// `/etc/ssl/certs` first, because the base need not carry them.
-    /// `write_file_at` opens with `O_CREAT`, which is `ENOENT` on a missing
-    /// parent exactly as POSIX requires, so the write half alone loses the
-    /// directory half silently.
     #[test]
-    fn checked_parent_creation_persists_directories_and_resolves_existing_aliases() {
+    fn checked_parent_creation_makes_directories_and_resolves_existing_aliases() {
         let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut source = image_host(&image);
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-        assert_eq!(mkdir_parents_checked(b"/etc/ssl/certs/ca", 0o750, 22, 33), Ok(3));
-        symlink(b"/etc/ssl/certs", b"/cert-alias", 0, 0).unwrap();
-        assert_eq!(mkdir_parents_checked(b"/cert-alias/nested/file", 0o750, 22, 33), Ok(1));
-        write_file_at(b"/etc/ssl/certs/nested/file", 0, b"staged", 0o600, true, &mut source).unwrap();
-        sync_persistence().unwrap();
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(storage), digest, &mut source).unwrap();
-        assert_eq!(mkdir_parents_checked(b"/cert-alias/nested/file", 0o755, 0, 0), Ok(0));
-        let metadata = lstat(b"/etc/ssl/certs/nested").unwrap();
-        assert_eq!((metadata.st_uid, metadata.st_gid, metadata.st_mode & 0o7777), (22, 33, 0o750));
-        let mut bytes = [0; 6];
-        assert_eq!(read_file_at(b"/etc/ssl/certs/nested/file", 0, &mut bytes, &mut source), Ok(6));
-        assert_eq!(&bytes, b"staged");
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_fixed_persistence(Box::new(SharedJournalStorage(Arc::new(Mutex::new(Vec::new())))), digest, &mut source).unwrap();
-        assert_eq!(mkdir_parents_checked(b"/etc/ssl/certs/ca", 0o755, 0, 0), Err(Errno::EROFS));
-        assert!(!is_dir(b"/etc"));
+        let image = tiny_image();
+        for saved in [false, true] {
+            load_image(image.len() as u64, image_host(image)).unwrap();
+            if saved { mount_loaded_image(image); }
+            assert_eq!(mkdir_parents_checked(b"/etc/ssl/certs/ca", 0o750, 22, 33), Ok(3));
+            symlink(b"/etc/ssl/certs", b"/cert-alias", 0, 0).unwrap();
+            assert_eq!(mkdir_parents_checked(b"/cert-alias/nested/file", 0o750, 22, 33), Ok(1));
+            assert_eq!(mkdir_parents_checked(b"/cert-alias/nested/file", 0o755, 0, 0), Ok(0));
+            let metadata = lstat(b"/etc/ssl/certs/nested").unwrap();
+            assert_eq!((metadata.st_uid, metadata.st_gid, metadata.st_mode & 0o7777), (22, 33, 0o750));
+        }
     }
 
     #[test]
-    fn checked_parent_creation_preserves_errors_and_partial_prefixes_without_unadmitted_scratch() {
+    fn checked_parent_creation_reports_errors_without_unadmitted_scratch() {
         let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut source = image_host(&image);
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
+        let image = tiny_image();
+        load_image(image.len() as u64, image_host(image)).unwrap();
         let before = io_budget_usage().0;
         {
             let _budget = crate::io_buffer::test_budget(before);
@@ -15854,26 +9108,10 @@ pub(crate) mod tests {
         }
         assert_eq!(io_budget_usage().0, before);
         assert!(!is_dir(b"/blocked"));
-        write_file_at(b"/not-a-directory", 0, b"file", 0o644, true, &mut source).unwrap();
-        assert_eq!(mkdir_parents_checked(b"/not-a-directory/file", 0o755, 0, 0), Err(Errno::ENOTDIR));
+        assert_eq!(mkdir_parents_checked(b"/hello.txt/file", 0o755, 0, 0), Err(Errno::ENOTDIR));
         symlink(b"/loop-b", b"/loop-a", 0, 0).unwrap();
         symlink(b"/loop-a", b"/loop-b", 0, 0).unwrap();
         assert_eq!(mkdir_parents_checked(b"/loop-a/file", 0o755, 0, 0), Err(Errno::ELOOP));
-        let available = statfs(b"/").unwrap().f_ffree;
-        for index in 0..available - 1 {
-            let path = alloc::format!("/fill-{index}");
-            let handle = open(path.as_bytes(), O_CREAT | O_RDWR, 0o644, 0, 0).unwrap();
-            release_handle(handle);
-        }
-        assert_eq!(mkdir_parents_checked(b"/one/two/file", 0o755, 0, 0), Err(Errno::ENOSPC));
-        assert!(is_dir(b"/one"));
-        assert!(!is_dir(b"/one/two"));
-        assert_eq!(mkdir_parents(b"/another/two/file", 0o755, 0, 0), 0);
-        sync_persistence().unwrap();
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(storage), digest, &mut source).unwrap();
-        assert!(is_dir(b"/one"));
-        assert!(!is_dir(b"/one/two"));
     }
 
     #[test]
@@ -16292,7 +9530,7 @@ pub(crate) mod tests {
         release_handle(h);
     }
 
-    /// Set archive `archive_id`'s expected digest, as a v5 SDEF section would.
+    /// Set archive `archive_id`'s expected digest, as an image would.
     fn set_archive_digest(archive_id: u32, digest: [u8; crate::sdef::DIGEST_LEN]) {
         ROOTFS.with(|state| {
             if let Some(entry) = state.archives.get_mut(&archive_id) {
@@ -16385,10 +9623,7 @@ pub(crate) mod tests {
     #[test]
     fn an_archive_that_declares_no_digest_is_still_served() {
         let _g = TestGuard::acquire();
-        // Every image in existence before v5 declares none, and `KLZY` has no
-        // field for one at all. Refusing those would not be a stricter kernel,
-        // it would be a kernel that cannot boot the images we ship — so "no
-        // digest declared" accepts, and whether an image may declare none is a
+        // "No digest declared" accepts. Whether an image may declare none is a
         // question for whoever decides it may be loaded.
         build_lazy_tree();
         let (mut fetch, _) =
@@ -16824,26 +10059,8 @@ pub(crate) mod tests {
     // load_image: the kernel parsing its own `/` image.
     // -----------------------------------------------------------------------
 
-    /// A real VFSI container emitted by the production image writer. Six inodes:
-    /// `/` (dir), `/big.txt` (45,000 B), `/dir` (dir), `/dir/*` , `/hello.txt`,
-    /// `/link` (symlink). It carries no `KLZY` section, which is exactly the
-    /// "older image" case `kernel_lazy_span` must read as `None` rather than as
-    /// corruption.
-    /// A small `/` image built at test time by the Rust image writer; see
-    /// `crate::test_fixtures::tiny_vfs` for its tree.
-    fn tiny_vfs() -> &'static [u8] {
-        crate::test_fixtures::tiny_vfs()
-    }
-
-    /// The same image with an empty `SDEF` section declared, so it loads; see
-    /// `crate::test_fixtures::tiny_vfs_described`.
-    fn tiny_vfs_described() -> &'static [u8] {
-        crate::test_fixtures::tiny_vfs_described()
-    }
-
     mod kifs_image;
     mod kifs_install;
-    mod persistent_image;
 
     /// A host that owns `image` and serves only [`ByteReq::Image`]. Blob and
     /// archive requests are `ENOSYS`, so a test that accidentally reaches for
@@ -16863,74 +10080,10 @@ pub(crate) mod tests {
         }
     }
 
-    /// `tiny_vfs_described()` with a `KLZY` section appended and its container
-    /// flag set: a well-formed image whose body describes its deferred files
-    /// with `SDEF` but which ALSO carries the retired `KLZY` section. The
-    /// section goes after the existing (empty) lazy-JSON section, which is
-    /// where `kernel_lazy_span` walks to find it, so this exercises the real
-    /// section-walk rather than a shortcut.
-    fn tiny_vfs_with_kernel_lazy(section: &[u8]) -> Vec<u8> {
-        let mut image = tiny_vfs_described().to_vec();
-        let flags = u32::from_le_bytes([image[8], image[9], image[10], image[11]]);
-        let flagged = flags | wasm_posix_shared::abi::VFS_IMAGE_FLAG_HAS_KERNEL_LAZY;
-        image[8..12].copy_from_slice(&flagged.to_le_bytes());
-        image.extend_from_slice(&(section.len() as u32).to_le_bytes());
-        image.extend_from_slice(section);
-        image
-    }
-
-    fn tiny_vfs_with_capacity(bytes: u64, inodes: u32) -> Vec<u8> {
-        let original = tiny_vfs_described().to_vec();
-        let mut source = image_host(&original);
-        load_image(original.len() as u64, &mut source).unwrap();
-        set_image_capacity(bytes).unwrap();
-        set_export_inode_capacity(inodes).unwrap();
-        let image = drain_container(8192, &mut source);
-        reset();
-        image
-    }
-
-    /// An image that DECLARES lazy archives and carries none is refused.
-    ///
-    /// The guard exists — `container_flags` is read once, right here — and
-    /// nothing exercised it: the test module referenced neither
-    /// `container_flags` nor `VFS_IMAGE_FLAG_HAS_LAZY_ARCHIVES` at all.
-    ///
-    /// Its own comment says what it prevents, and it is not a formality: a
-    /// stale artifact whose archives were dropped turns a 4,096-byte binary
-    /// into an empty file, the load reports SUCCESS, and a build derived from
-    /// it ships the emptiness. The declaration is the only evidence that
-    /// something is missing, so refusing on it is the difference between a
-    /// loud failure and a wrong tree that looks like a right one.
-    #[test]
-    fn load_image_refuses_an_image_that_declares_lazy_archives_and_carries_none() {
-        let _guard = TestGuard::acquire();
-        // A well-formed image with an EMPTY archive table ...
-        let mut image = tiny_vfs_described().to_vec();
-        // ... whose header says it has lazy archives.
-        let flags = u32::from_le_bytes([image[8], image[9], image[10], image[11]]);
-        let declared = flags | crate::kandelo_image_fs::VFS_IMAGE_FLAG_HAS_LAZY_ARCHIVES;
-        image[8..12].copy_from_slice(&declared.to_le_bytes());
-
-        assert_eq!(
-            load_image(image.len() as u64, image_host(&image)).err(),
-            Some(Errno::EINVAL),
-            "an image declaring archives it does not carry must fail loudly",
-        );
-
-        // The same image without the declaration loads, so the refusal is
-        // about the MISMATCH rather than about anything else in the fixture.
-        let honest = tiny_vfs_described().to_vec();
-        assert!(
-            load_image(honest.len() as u64, image_host(&honest)).is_ok(),
-            "an image that declares nothing it lacks still loads",
-        );
-    }
-
     #[test]
     fn load_image_builds_the_base_tree_from_a_real_vfs_image() {
         let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
+        let image = tiny_image().to_vec();
         let count = load_image(image.len() as u64, image_host(&image)).expect("load image");
         assert_eq!(count, 6, "root + 4 root entries + 1 file under /dir");
 
@@ -16961,50 +10114,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn image_walk_vector_admission_covers_growth_overlap_before_allocation() {
-        let budget = crate::metadata_budget::MetadataBudget::new(64);
-        let mut memory = budget.reserve_temporary(0).unwrap();
-        let mut values = Vec::<u64>::new();
-        reserve_image_walk_capacity(&mut values, 4, &mut memory).unwrap();
-        values.extend_from_slice(&[1, 2, 3, 4]);
-        assert_eq!(budget.temporary_usage(), 32);
-        reserve_image_walk_capacity(&mut values, 8, &mut memory).unwrap();
-        values.extend_from_slice(&[5, 6, 7, 8]);
-        assert_eq!(budget.temporary_usage(), 64);
-        assert_eq!(reserve_image_walk_capacity(&mut values, 16, &mut memory), Err(Errno::ENOMEM));
-        assert_eq!(values, [1, 2, 3, 4, 5, 6, 7, 8]);
-        assert_eq!(values.capacity(), 8);
-        assert_eq!(budget.temporary_usage(), 64);
-        drop((values, memory));
-        assert_eq!(budget.temporary_usage(), 0);
-    }
-
-    #[test]
-    fn image_walk_inode_admission_is_temporary_fallible_and_duplicate_free() {
-        use crate::kandelo_image_fs::ROOT_INO;
-        let _guard = TestGuard::acquire();
-        let mut visited = crate::prepared_map::PreparedMap::new();
-        let limit = ROOTFS_METADATA.usage().1;
-        let blocker = ROOTFS_METADATA.reserve_temporary(limit * 2).unwrap();
-        assert_eq!(mark_image_walk_inode(&mut visited, ROOT_INO), Err(Errno::ENOMEM));
-        assert!(visited.is_empty());
-        assert_eq!(ROOTFS_METADATA.usage().0, 0);
-        drop(blocker);
-        assert_eq!(mark_image_walk_inode(&mut visited, ROOT_INO), Ok(true));
-        let used = ROOTFS_METADATA.temporary_usage();
-        assert!(used > 0);
-        assert_eq!(mark_image_walk_inode(&mut visited, ROOT_INO), Ok(false));
-        assert_eq!(ROOTFS_METADATA.temporary_usage(), used);
-        *visited.get_mut(&ROOT_INO).unwrap() = Some(42);
-        assert_eq!(visited.get(&ROOT_INO), Some(&Some(42)));
-        drop(visited);
-        assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-    }
-
-    #[test]
     fn image_load_traversal_refusal_resets_partial_tree_and_retries() {
         let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
+        let image = tiny_image().to_vec();
         let mut source = image_host(&image);
         let mut blocker = None;
         let mut triggered = false;
@@ -17027,58 +10139,33 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn load_image_streams_wide_and_deep_directories_with_cross_directory_hardlinks() {
-        use crate::kandelo_image_write::{Content, KandeloImageConfig, KandeloImageWriter, NoContent};
+    fn load_image_keeps_hardlinks_across_wide_and_deep_directories() {
         let _guard = TestGuard::acquire();
-        let mut writer = KandeloImageWriter::mkfs(KandeloImageConfig {
-            size_bytes: 4 * 1024 * 1024,
-            max_size_bytes: None,
-            growable_to_bytes: 4 * 1024 * 1024,
-            now_ms: 123000,
-        }).unwrap();
-        writer.declare_deferred_section().unwrap();
-        let shared = writer.create_file(writer.root(), b"shared", 0o640, Content::Bytes(b"shared bytes")).unwrap();
+        let mut image = ImageBuilder::new();
+        let shared = image.file(ImageBuilder::ROOT, b"shared", 0o640, b"shared bytes");
         let mut deepest = Vec::new();
         for index in (0..240).rev() {
             let name = alloc::format!("{index:04}-{}", "n".repeat(200));
-            let directory = writer.mkdir(writer.root(), name.as_bytes(), 0o751).unwrap();
-            writer.create_file(directory, b"file", 0o600, Content::Bytes(b"payload")).unwrap();
+            let directory = image.mkdir(ImageBuilder::ROOT, name.as_bytes(), 0o751);
+            image.file(directory, b"file", 0o600, b"payload");
             if index == 0 {
                 deepest.push(b'/');
                 deepest.extend_from_slice(name.as_bytes());
                 let mut parent = directory;
                 for _ in 0..40 {
-                    parent = writer.mkdir(parent, b"deep", 0o700).unwrap();
+                    parent = image.mkdir(parent, b"deep", 0o700);
                     deepest.extend_from_slice(b"/deep");
                 }
-                writer.link(parent, b"alias", shared).unwrap();
+                image.link(parent, b"alias", shared);
             }
             if index == 239 {
-                writer.link(directory, b"alias", shared).unwrap();
+                image.link(directory, b"alias", shared);
             }
         }
         deepest.extend_from_slice(b"/alias");
-        let body = writer.finish().unwrap().to_vec(&NoContent).unwrap();
-        let image = crate::vfsi_container::wrap(&body, &crate::vfsi_container::ContainerSections {
-            lazy_json: b"", archive_json: None, metadata_json: None, kernel_lazy: None,
-        }).unwrap();
-        let filesystem = crate::kandelo_image_fs::KandeloImageFs::mount(body.as_slice()).unwrap();
-        let first_directory = alloc::format!("/0239-{}", "n".repeat(200));
-        let first_directory_ino = filesystem.resolve(first_directory.as_bytes(), false).unwrap();
-        let table = u32::from_le_bytes(body[36..40].try_into().unwrap()) as usize * 4096;
-        let pointer = table + first_directory_ino as usize * 128 + 48;
-        let first_directory_offset = 16 + u32::from_le_bytes(body[pointer..pointer + 4].try_into().unwrap()) as u64 * 4096;
-        let mut first_directory_live_inodes = None;
+        let image = image.finish();
         let mut source = image_host(&image);
-        assert_eq!(load_image(image.len() as u64, |request, destination| {
-            if matches!(request, ByteReq::Image { offset } if offset == first_directory_offset)
-                && first_directory_live_inodes.is_none()
-            {
-                first_directory_live_inodes = Some(ROOTFS.with(|state| state.inodes.iter().flatten().count()));
-            }
-            source(request, destination)
-        }), Ok(524));
-        assert_eq!(first_directory_live_inodes, Some(3));
+        assert_eq!(load_image(image.len() as u64, &mut source), Ok(524));
         let original = lstat(b"/shared").unwrap();
         assert_eq!(original.st_nlink, 3);
         assert_eq!(lstat(&deepest).unwrap().st_ino, original.st_ino);
@@ -17088,41 +10175,37 @@ pub(crate) mod tests {
             assert_eq!(read_file_at(path.as_bytes(), 0, &mut bytes, &mut source), Ok(7));
             assert_eq!(&bytes, b"payload");
         }
-        let exported = drain_export(8192, &mut source);
-        let filesystem = crate::kandelo_image_fs::KandeloImageFs::mount(exported.as_slice()).unwrap();
-        let shared_ino = filesystem.resolve(b"/shared", false).unwrap();
-        assert_eq!(filesystem.resolve(&deepest, false).unwrap(), shared_ino);
-        assert_eq!(filesystem.stat_ino(shared_ino).unwrap().nlink, 3);
+        let copy = exported(&mut source);
+        let fs = ImageReader::open(&copy).unwrap();
+        let shared = fs.resolve(b"/shared", false).unwrap();
+        assert_eq!(fs.resolve(&deepest, false), Ok(shared));
+        assert_eq!(fs.stat(shared).unwrap().links, 3);
     }
 
     #[test]
-    fn load_image_resets_and_retries_after_nested_directory_source_failures() {
-        use crate::kandelo_image_fs::{KandeloImageFs, unwrap_vfsi};
+    fn load_image_resets_and_retries_after_any_failed_read() {
         let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let body = unwrap_vfsi(&image).unwrap();
-        let filesystem = KandeloImageFs::mount(body).unwrap();
-        let directory = filesystem.resolve(b"/dir", false).unwrap();
-        let table = u32::from_le_bytes(body[36..40].try_into().unwrap()) as usize * 4096;
-        let pointer = table + directory as usize * 128 + 48;
-        let directory_offset = 16 + u32::from_le_bytes(body[pointer..pointer + 4].try_into().unwrap()) as u64 * 4096;
+        let image = tiny_image();
         for error in [Errno::EAGAIN, Errno::ENOMEM, Errno::EIO, Errno::ENOSPC] {
-            let mut source = image_host(&image);
-            let mut failed = false;
-            assert_eq!(load_image(image.len() as u64, |request, destination| {
-                if matches!(request, ByteReq::Image { offset } if offset == directory_offset) {
-                    failed = true;
-                    return Err(error);
+            for allowed in 0.. {
+                let mut source = image_host(image);
+                let mut left = allowed;
+                let result = load_image(image.len() as u64, |request, destination| {
+                    if left == 0 { return Err(error); }
+                    left -= 1;
+                    source(request, destination)
+                });
+                if result.is_ok() {
+                    assert!(allowed > 2, "nothing was read");
+                    break;
                 }
-                source(request, destination)
-            }), Err(error));
-            assert!(failed);
-            ROOTFS.with(|state| {
-                assert!(state.image.is_none());
-                assert!(state.root.is_none());
-                assert!(state.inodes.is_empty());
-            });
-            assert_eq!(load_image(image.len() as u64, image_host(&image)), Ok(6));
+                assert_eq!(result, Err(error));
+                ROOTFS.with(|state| {
+                    assert!(state.image.is_none());
+                    assert!(state.root.is_none());
+                    assert!(state.inodes.is_empty());
+                });
+            }
             assert_eq!(lstat(b"/dir/nested.txt").unwrap().st_mode & S_IFMT, S_IFREG);
         }
     }
@@ -17136,7 +10219,7 @@ pub(crate) mod tests {
     #[test]
     fn image_backed_file_bytes_are_served_from_the_image() {
         let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
+        let image = tiny_image().to_vec();
         let mut host = image_host(&image);
         load_image(image.len() as u64, &mut host).expect("load image");
 
@@ -17155,2918 +10238,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn extended_container_header_loads_a_real_rootfs_image() {
+    fn image_backed_read_spans_blocks() {
         let _guard = TestGuard::acquire();
-        let original = tiny_vfs_described().to_vec();
-        let body_len = u32::from_le_bytes(original[12..16].try_into().unwrap()) as u64;
-        let mut extended = original[..12].to_vec();
-        extended[4..8].copy_from_slice(&2u32.to_le_bytes());
-        extended.extend_from_slice(&24u32.to_le_bytes());
-        extended.extend_from_slice(&body_len.to_le_bytes());
-        extended.extend_from_slice(&original[16..]);
-        let mut host = image_host(&extended);
-        assert_eq!(load_image(extended.len() as u64, &mut host), Ok(6));
-        let handle = open(b"/hello.txt", O_RDONLY, 0, 0, 0).expect("open");
-        let mut bytes = [0u8; 11];
-        assert_eq!(read(handle, 0, &mut bytes, &mut host), Ok(11));
-        assert_eq!(&bytes, b"hello sffs\n");
-        release_handle(handle);
-    }
-
-    #[test]
-    fn fixed_persistence_replays_image_file_overwrite_after_reset() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let base_digest: [u8; 32] = Sha256::digest(&image).into();
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut image_bytes = image_host(&image);
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_fixed_persistence(Box::new(storage.clone()), base_digest, &mut image_bytes).unwrap();
-
-        let handle = open(b"/hello.txt", O_RDWR, 0, 0, 0).unwrap();
-        assert_eq!(write(handle, 6, b"KIFS", &mut image_bytes).unwrap(), 4);
-        let mut changed = [0u8; 16];
-        let count = read(handle, 0, &mut changed, &mut image_bytes).unwrap();
-        assert_eq!(&changed[..count], b"hello KIFS\n");
-        assert_eq!(write(handle, 11, b"!", &mut image_bytes), Err(Errno::EFBIG));
-        sync_persistence().unwrap();
-        release_handle(handle);
-        assert_eq!(
-            open(b"/hello.txt", O_RDWR | O_TRUNC, 0, 0, 0),
-            Err(Errno::EROFS)
-        );
-        assert_eq!(
-            open(b"/new", O_RDWR | O_CREAT, 0o644, 0, 0),
-            Err(Errno::EROFS)
-        );
-        assert_eq!(unlink(b"/hello.txt"), Err(Errno::EROFS));
-
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        assert_eq!(
-            enable_fixed_persistence(Box::new(storage.clone()), [0u8; 32], &mut image_bytes),
-            Err(Errno::EIO),
-        );
-        enable_fixed_persistence(Box::new(storage), base_digest, &mut image_bytes).unwrap();
-        let handle = open(b"/hello.txt", O_RDONLY, 0, 0, 0).unwrap();
-        let count = read(handle, 0, &mut changed, &mut image_bytes).unwrap();
-        assert_eq!(&changed[..count], b"hello KIFS\n");
-        release_handle(handle);
-    }
-
-    #[test]
-    fn fixed_persistence_exports_unsynced_visible_image_bytes() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let base_digest: [u8; 32] = Sha256::digest(&image).into();
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut image_bytes = image_host(&image);
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_fixed_persistence(Box::new(storage), base_digest, &mut image_bytes).unwrap();
-        let handle = open(b"/hello.txt", O_RDWR, 0, 0, 0).unwrap();
-        assert_eq!(write(handle, 6, b"KIFS", &mut image_bytes), Ok(4));
-        release_handle(handle);
-
-        let exported = drain_container(4096, &mut image_bytes);
-        reset();
-        let mut exported_bytes = image_host(&exported);
-        load_image(exported.len() as u64, &mut exported_bytes).unwrap();
-        let handle = open(b"/hello.txt", O_RDONLY, 0, 0, 0).unwrap();
-        let mut bytes = [0u8; 16];
-        let read_len = read(handle, 0, &mut bytes, &mut exported_bytes).unwrap();
-        assert_eq!(&bytes[..read_len], b"hello KIFS\n");
-        release_handle(handle);
-    }
-
-    #[test]
-    fn resizable_persistence_exports_created_and_zero_fenced_bytes() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let base_digest: [u8; 32] = Sha256::digest(&image).into();
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut image_bytes = image_host(&image);
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(storage), base_digest, &mut image_bytes).unwrap();
-        let hello = open(b"/hello.txt", O_RDWR, 0, 0, 0).unwrap();
-        truncate_handle(hello, 3, &mut image_bytes).unwrap();
-        truncate_handle(hello, 11, &mut image_bytes).unwrap();
-        assert_eq!(write(hello, 10, b"!", &mut image_bytes), Ok(1));
-        release_handle(hello);
-        let fresh = open(b"/fresh", O_CREAT | O_RDWR, 0o640, 0, 0).unwrap();
-        assert_eq!(write(fresh, 8192, b"TAIL", &mut image_bytes), Ok(4));
-        sync_persistence().unwrap();
-        release_handle(fresh);
-
-        let exported = drain_container(4096, &mut image_bytes);
-        reset();
-        let mut exported_bytes = image_host(&exported);
-        load_image(exported.len() as u64, &mut exported_bytes).unwrap();
-        let hello = open(b"/hello.txt", O_RDONLY, 0, 0, 0).unwrap();
-        let mut hello_bytes = [0u8; 11];
-        assert_eq!(read(hello, 0, &mut hello_bytes, &mut exported_bytes), Ok(11));
-        assert_eq!(&hello_bytes, b"hel\0\0\0\0\0\0\0!");
-        release_handle(hello);
-        let fresh = open(b"/fresh", O_RDONLY, 0, 0, 0).unwrap();
-        assert_eq!(fstat(fresh).unwrap().st_size, 8196);
-        let mut fresh_bytes = [0u8; 7];
-        assert_eq!(read(fresh, 8189, &mut fresh_bytes, &mut exported_bytes), Ok(7));
-        assert_eq!(&fresh_bytes, b"\0\0\0TAIL");
-        release_handle(fresh);
-    }
-
-    #[test]
-    fn streamed_sparse_snapshot_source_errors_preserve_live_and_durable_state() {
-        use crate::kandelo_image_write::{Content, ContentSource, KandeloImageConfig, KandeloImageWriter};
-        struct BaseContent;
-        impl ContentSource for BaseContent {
-            fn read_exact_at(&self, _id: u64, _offset: u64, bytes: &mut [u8]) -> Result<(), Errno> {
-                bytes.fill(7);
-                Ok(())
-            }
-        }
-        let _guard = TestGuard::acquire();
-        // Every read must reach the source whose failures are under test.
-        let _no_fill = crate::page_cache::suspend_fill();
-        let high = 9 * 1024 * 1024 * 1024u64;
-        let mut writer = KandeloImageWriter::mkfs_with_inode_capacity(KandeloImageConfig {
-            size_bytes: 256 * 1024, max_size_bytes: Some(256 * 1024),
-            growable_to_bytes: 256 * 1024, now_ms: 0,
-        }, Some(32)).unwrap();
-        writer.declare_deferred_section().unwrap();
-        for (name, mode) in [(&b"sparse"[..], 0o600), (&b"protected"[..], 0o4644)] {
-            writer.create_file(writer.root(), name, mode, Content::SparseDeferred {
-                id: 1, len: high + 4096, blocks: &[0, (high / 4096) as u32],
-            }).unwrap();
-        }
-        let body = writer.finish().unwrap().to_vec(&BaseContent).unwrap();
-        let image = crate::vfsi_container::wrap(&body, &crate::vfsi_container::ContainerSections {
-            lazy_json: b"", archive_json: None, metadata_json: None, kernel_lazy: None,
-        }).unwrap();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        for persistence in 0..3 {
-            reset();
-            let mut source = image_host(&image);
-            load_image(image.len() as u64, &mut source).unwrap();
-            let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-            if persistence == 1 {
-                enable_fixed_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-            } else if persistence == 2 {
-                enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-            }
-            if persistence != 0 {
-                let handle = open(b"/sparse", O_RDWR, 0, 0, 0).unwrap();
-                assert_eq!(write(handle, 4096, b"new", &mut source), Ok(3));
-                release_handle(handle);
-                sync_persistence().unwrap();
-            }
-            if persistence == 2 {
-                let handle = open(b"/created", O_CREAT | O_RDWR, 0o600, 0, 0).unwrap();
-                assert_eq!(write(handle, high as i64, b"tail", &mut source), Ok(4));
-                release_handle(handle);
-                sync_persistence().unwrap();
-            }
-            let durable = storage.0.lock().clone();
-            let before = statfs(b"/").unwrap();
-            let describe = || ROOTFS.with(|state| state.inodes.iter().flatten().map(|inode|
-                (inode.ino, inode.allocated_blocks, inode.persistent_size, inode.nlink))
-                .collect::<Vec<_>>());
-            let previous = describe();
-            let mut requests = 0;
-            let plan = build_export_image(&mut |request, bytes| {
-                requests += 1;
-                source(request, bytes)
-            }).unwrap();
-            assert!(requests > 4);
-            let expected_size = plan.len();
-            drop(plan);
-            for error in [Errno::EAGAIN, Errno::ENOMEM, Errno::EIO, Errno::ENOSPC] {
-                for fail_at in 0..requests {
-                    let mut calls = 0;
-                    let result = build_export_image(&mut |request, bytes| {
-                        if calls == fail_at { return Err(error); }
-                        calls += 1;
-                        source(request, bytes)
-                    });
-                    assert_eq!(result.err(), Some(error), "mode={persistence} call={fail_at}");
-                    assert_eq!(describe(), previous);
-                    let current = statfs(b"/").unwrap();
-                    assert_eq!((current.f_bfree, current.f_ffree), (before.f_bfree, before.f_ffree));
-                    assert_eq!(*storage.0.lock(), durable);
-                }
-            }
-            assert_eq!(build_export_image(&mut source).unwrap().len(), expected_size);
-            let snapshot = drain_container(4096, &mut source);
-            assert!(snapshot.len() < 512 * 1024);
-            reset();
-            let mut reopened = image_host(&snapshot);
-            load_image(snapshot.len() as u64, &mut reopened).unwrap();
-            for name in [&b"/sparse"[..], &b"/protected"[..]] {
-                let handle = open(name, O_RDONLY, 0, 0, 0).unwrap();
-                let mut bytes = [0; 4];
-                assert_eq!(read(handle, high as i64, &mut bytes, &mut reopened), Ok(4));
-                assert_eq!(bytes, [7; 4]);
-                assert_eq!(read(handle, 4096, &mut bytes, &mut reopened), Ok(4));
-                if persistence != 0 && name == b"/sparse" { assert_eq!(&bytes, b"new\0"); }
-                else { assert_eq!(bytes, [0; 4]); }
-                release_handle(handle);
-            }
-            if persistence == 2 { assert_eq!(lstat(b"/created").unwrap().st_size, high + 4); }
-        }
-    }
-
-    #[test]
-    fn allocation_ledger_recovery_source_errors_do_not_publish_partial_state() {
-        use crate::kandelo_image_write::{Content, ContentSource, KandeloImageConfig, KandeloImageWriter};
-        struct BaseContent;
-        impl ContentSource for BaseContent {
-            fn read_exact_at(&self, _id: u64, _offset: u64, bytes: &mut [u8]) -> Result<(), Errno> {
-                bytes.fill(7);
-                Ok(())
-            }
-        }
-        let _guard = TestGuard::acquire();
-        let high = 9 * 1024 * 1024 * 1024u64;
-        let mut writer = KandeloImageWriter::mkfs(KandeloImageConfig::fixed(128 * 1024)).unwrap();
-        writer.declare_deferred_section().unwrap();
-        writer.create_file(writer.root(), b"sparse", 0o600, Content::SparseDeferred {
-            id: 1, len: high + 4096, blocks: &[0, (high / 4096) as u32],
-        }).unwrap();
-        let body = writer.finish().unwrap().to_vec(&BaseContent).unwrap();
-        let image = crate::vfsi_container::wrap(&body, &crate::vfsi_container::ContainerSections {
-            lazy_json: b"", archive_json: None, metadata_json: None, kernel_lazy: None,
-        }).unwrap();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        for indexed in [false, true] {
-            reset();
-            let mut source = image_host(&image);
-            load_image(image.len() as u64, &mut source).unwrap();
-            let mut storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-            enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-            let handle = open(b"/sparse", O_RDWR, 0, 0, 0).unwrap();
-            assert_eq!(write(handle, 4096, b"new", &mut source), Ok(3));
-            release_handle(handle);
-            mkdir(b"/added", 0o755, 0, 0).unwrap();
-            let handle = open(b"/added/data", O_CREAT | O_RDWR, 0o600, 0, 0).unwrap();
-            assert_eq!(write(handle, 9 * 4096, b"yes", &mut source), Ok(3));
-            release_handle(handle);
-            sync_persistence().unwrap();
-            let expected_free = statfs(b"/").unwrap().f_bfree;
-            let checkpoint = if indexed {
-                let target = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-                let index = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-                prepare_persistence_compaction(Box::new(target.clone())).unwrap();
-                checkpoint_prepared_persistence(Box::new(index.clone())).unwrap();
-                activate_persistence_compaction().unwrap();
-                storage = target;
-                let end = storage.0.lock().len() as u64;
-                Some((index, end))
-            } else {
-                None
-            };
-            reset();
-            load_image(image.len() as u64, &mut source).unwrap();
-            let describe = || ROOTFS.with(|state| (
-                state.next_ino,
-                state.inodes.iter().flatten().map(|inode|
-                    (inode.ino, inode.allocated_blocks, inode.persistent_size, inode.nlink))
-                    .collect::<Vec<_>>(),
-            ));
-            let before = describe();
-            let durable = storage.0.lock().clone();
-            let recover = |reader: &mut dyn FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>| {
-                match &checkpoint {
-                    Some((index, end)) => enable_resizable_persistence_indexed(
-                        Box::new(storage.clone()), Box::new(index.clone()), digest, *end, reader),
-                    None => enable_resizable_persistence(Box::new(storage.clone()), digest, reader),
-                }
-            };
-            for error in [Errno::EAGAIN, Errno::ENOMEM, Errno::EIO, Errno::ENOSPC] {
-                let mut unavailable = |_: ByteReq, _: &mut [u8]| Err(error);
-                assert_eq!(recover(&mut unavailable), Err(error));
-                assert!(!fixed_persistence_enabled());
-                assert_eq!(describe(), before);
-                assert_eq!(lstat(b"/added").err(), Some(Errno::ENOENT));
-                assert_eq!(*storage.0.lock(), durable);
-            }
-            recover(&mut source).unwrap();
-            assert_eq!(statfs(b"/").unwrap().f_bfree, expected_free);
-            assert_eq!(lstat(b"/added/data").unwrap().st_size, 9 * 4096 + 3);
-            let handle = open(b"/sparse", O_RDONLY, 0, 0, 0).unwrap();
-            let mut bytes = [0; 3];
-            assert_eq!(read(handle, 4096, &mut bytes, &mut source), Ok(3));
-            assert_eq!(&bytes, b"new");
-            release_handle(handle);
-        }
-    }
-
-    #[test]
-    fn positioned_sparse_mutation_queries_fail_before_changing_live_or_durable_state() {
-        use crate::kandelo_image_write::{Content, ContentSource, KandeloImageConfig, KandeloImageWriter};
-        struct BaseContent;
-        impl ContentSource for BaseContent {
-            fn read_exact_at(&self, _id: u64, _offset: u64, bytes: &mut [u8]) -> Result<(), Errno> {
-                bytes.fill(7);
-                Ok(())
-            }
-        }
-        let _guard = TestGuard::acquire();
-        // Every read must reach the source whose failures are under test.
-        let _no_fill = crate::page_cache::suspend_fill();
-        let offset = 9 * 1024 * 1024 * 1024u64;
-        let mut writer = KandeloImageWriter::mkfs_with_inode_capacity(KandeloImageConfig {
-            size_bytes: 128 * 1024, max_size_bytes: Some(128 * 1024),
-            growable_to_bytes: 128 * 1024, now_ms: 0,
-        }, Some(32)).unwrap();
-        writer.declare_deferred_section().unwrap();
-        writer.create_file(writer.root(), b"sparse", 0o600, Content::SparseDeferred {
-            id: 1, len: offset + 8192, blocks: &[0, (offset / 4096) as u32],
-        }).unwrap();
-        let body = writer.finish().unwrap().to_vec(&BaseContent).unwrap();
-        let image = crate::vfsi_container::wrap(&body, &crate::vfsi_container::ContainerSections {
-            lazy_json: b"", archive_json: None, metadata_json: None, kernel_lazy: None,
-        }).unwrap();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut source = image_host(&image);
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-        let handle = open(b"/sparse", O_RDWR, 0, 0, 0).unwrap();
-        let free = statfs(b"/").unwrap().f_bfree;
-        let before = fstat(handle).unwrap();
-        let durable = storage.0.lock().clone();
-        for error in [Errno::EAGAIN, Errno::ENOMEM, Errno::EIO, Errno::ENOSPC] {
-            let mut unavailable = |request, bytes: &mut [u8]| match request {
-                ByteReq::Image { .. } => Err(error),
-                other => source(other, bytes),
-            };
-            assert_eq!(write(handle, offset as i64, &[9; 4096], &mut unavailable), Err(error));
-            assert_eq!(write(handle, (offset - 4096) as i64, &[9; 4096], &mut unavailable), Err(error));
-            assert_eq!(truncate_handle(handle, (offset + 13) as i64, &mut unavailable), Err(error));
-            let unchanged = fstat(handle).unwrap();
-            assert_eq!(unchanged.st_size, before.st_size);
-            assert_eq!(unchanged.st_mtime_sec, before.st_mtime_sec);
-            assert_eq!(unchanged.st_mtime_nsec, before.st_mtime_nsec);
-            assert_eq!(unchanged.st_ctime_sec, before.st_ctime_sec);
-            assert_eq!(unchanged.st_ctime_nsec, before.st_ctime_nsec);
-            assert_eq!(statfs(b"/").unwrap().f_bfree, free);
-            assert_eq!(*storage.0.lock(), durable);
-        }
-        let mut bytes = [0; 32];
-        assert_eq!(read(handle, offset as i64, &mut bytes, &mut source), Ok(bytes.len()));
-        assert_eq!(bytes, [7; 32]);
-        assert_eq!(write(handle, offset as i64, &[9; 4096], &mut source), Ok(4096));
-        assert_eq!(statfs(b"/").unwrap().f_bfree, free);
-        truncate_handle(handle, (offset + 13) as i64, &mut source).unwrap();
-        assert_eq!(read(handle, offset as i64, &mut bytes, &mut source), Ok(13));
-        assert_eq!(&bytes[..13], &[9; 13]);
-        truncate_handle(handle, (offset - 4096 + 13) as i64, &mut source).unwrap();
-        assert_eq!(statfs(b"/").unwrap().f_bfree, free + 4);
-        assert_persistent_cached_usage();
-        sync_persistence().unwrap();
-        release_handle(handle);
-        reset();
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(storage), digest, &mut source).unwrap();
-        assert_eq!(lstat(b"/sparse").unwrap().st_size, offset - 4096 + 13);
-        assert_eq!(statfs(b"/").unwrap().f_bfree, free + 4);
-        let handle = open(b"/sparse", O_RDWR, 0, 0, 0).unwrap();
-        let mut unavailable = |_, _: &mut [u8]| Err(Errno::EIO);
-        truncate_handle(handle, 0, &mut unavailable).unwrap();
-        truncate_handle(handle, (offset + 8192) as i64, &mut unavailable).unwrap();
-        assert_eq!(write(handle, offset as i64, &[8; 4096], &mut unavailable), Ok(4096));
-        assert_eq!(read(handle, offset as i64, &mut bytes, &mut unavailable), Ok(bytes.len()));
-        assert_eq!(bytes, [8; 32]);
-        assert_eq!(read(handle, 0, &mut bytes, &mut unavailable), Ok(bytes.len()));
-        assert_eq!(bytes, [0; 32]);
-        assert_eq!(statfs(b"/").unwrap().f_bfree, free + 1);
-        sync_persistence().unwrap();
-        release_handle(handle);
-    }
-
-    #[test]
-    fn sparse_base_file_survives_journal_mutations_and_snapshot() {
-        use crate::kandelo_image_write::{
-            Content, ContentSource, KandeloImageConfig, KandeloImageWriter,
-        };
-
-        struct BaseContent;
-
-        impl ContentSource for BaseContent {
-            fn read_exact_at(&self, _id: u64, offset: u64, dst: &mut [u8]) -> Result<(), Errno> {
-                dst.fill(if offset == 0 { b'A' } else { b'T' });
-                Ok(())
-            }
-        }
-
-        let _guard = TestGuard::acquire();
-        let mut writer = KandeloImageWriter::mkfs(KandeloImageConfig::fixed(128 * 1024)).unwrap();
-        writer.declare_deferred_section().unwrap();
-        let size = 512 * 1024 * 1024u64 + 1;
-        let middle = 400 * 1024 * 1024u64;
-        let blocks = [0, (middle / 4096) as u32, (size / 4096) as u32];
-        writer
-            .create_file(
-                writer.root(),
-                b"base-sparse",
-                0o644,
-                Content::SparseDeferred {
-                    id: 1,
-                    len: size,
-                    blocks: &blocks,
-                },
-            )
-            .unwrap();
-        let body = writer.finish().unwrap().to_vec(&BaseContent).unwrap();
-        let image = crate::vfsi_container::wrap(
-            &body,
-            &crate::vfsi_container::ContainerSections {
-                lazy_json: b"",
-                archive_json: None,
-                metadata_json: None,
-                kernel_lazy: None,
-            },
-        )
-        .unwrap();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut source = image_host(&image);
-        load_image(image.len() as u64, &mut source).unwrap();
-        let unmodified = drain_container(4096, &mut source);
-        assert!(unmodified.len() < 64 * 1024 * 1024);
-        let body = crate::kandelo_image_fs::unwrap_vfsi(&unmodified).unwrap();
-        let filesystem = crate::kandelo_image_fs::KandeloImageFs::mount(body).unwrap();
-        let inode = filesystem.resolve(b"/base-sparse", true).unwrap();
-        assert_eq!(filesystem.allocated_file_blocks(inode), Ok(blocks.to_vec()));
-        enable_resizable_persistence(Box::new(storage), digest, &mut source).unwrap();
-        let handle = open(b"/base-sparse", O_RDWR, 0, 0, 0).unwrap();
-        let sectors_per_block = 4096 / 512;
-        // Three data blocks, a double-indirect root and two double-indirect leaves.
-        assert_eq!(fstat(handle).unwrap().st_blocks, 6 * sectors_per_block);
-        let offset = 20 * 4096 + 3;
-        assert_eq!(write(handle, offset, b"X", &mut source), Ok(1));
-        // One additional data block and its single-indirect pointer block.
-        assert_eq!(lstat(b"/base-sparse").unwrap().st_blocks, 8 * sectors_per_block);
-        truncate_handle(handle, 256 * 1024 * 1024, &mut source).unwrap();
-        // Shrinking discards both high data blocks and all double-indirect metadata.
-        assert_eq!(fstat(handle).unwrap().st_blocks, 3 * sectors_per_block);
-        truncate_handle(handle, size as i64, &mut source).unwrap();
-        assert_eq!(fstat(handle).unwrap().st_blocks, 3 * sectors_per_block);
-        assert_eq!(write(handle, (size - 1) as i64, b"Z", &mut source), Ok(1));
-        sync_persistence().unwrap();
-        release_handle(handle);
-
-        let exported = drain_container(4096, &mut source);
-        assert!(exported.len() < 64 * 1024 * 1024);
-        reset();
-        let mut snapshot_source = image_host(&exported);
-        load_image(exported.len() as u64, &mut snapshot_source).unwrap();
-        let handle = open(b"/base-sparse", O_RDONLY, 0, 0, 0).unwrap();
-        let stat = fstat(handle).unwrap();
-        assert_eq!(stat.st_size, size);
-        assert_eq!(stat.st_blocks, 6 * sectors_per_block);
-        for (position, expected) in [
-            (0, b'A'),
-            (offset as i64, b'X'),
-            (middle as i64, 0),
-            ((size - 1) as i64, b'Z'),
-        ] {
-            let mut byte = [0];
-            assert_eq!(read(handle, position, &mut byte, &mut snapshot_source), Ok(1));
-            assert_eq!(byte[0], expected);
-        }
-        release_handle(handle);
-    }
-
-    #[test]
-    fn dense_base_extension_and_reextension_export_without_filling_holes() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let target = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let index = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut source = image_host(&image);
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(storage), digest, &mut source).unwrap();
-        let size = 512 * 1024 * 1024i64 + 11;
-        let hello = open(b"/hello.txt", O_RDWR, 0, 0, 0).unwrap();
-        truncate_handle(hello, size, &mut source).unwrap();
-        assert_eq!(write(hello, size - 1, b"H", &mut source), Ok(1));
-        release_handle(hello);
-        let big = open(b"/big.txt", O_RDWR, 0, 0, 0).unwrap();
-        truncate_handle(big, 0, &mut source).unwrap();
-        truncate_handle(big, size, &mut source).unwrap();
-        assert_eq!(write(big, size - 1, b"B", &mut source), Ok(1));
-        release_handle(big);
-        sync_persistence().unwrap();
-        prepare_persistence_compaction(Box::new(target.clone())).unwrap();
-        checkpoint_prepared_persistence(Box::new(index.clone())).unwrap();
-        activate_persistence_compaction().unwrap();
-        let checkpoint_end = target.0.lock().len() as u64;
-        reset();
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence_indexed(
-            Box::new(target),
-            Box::new(index),
-            digest,
-            checkpoint_end,
-            &mut source,
-        )
-        .unwrap();
-
-        let exported = drain_container(4096, &mut source);
-        assert!(exported.len() < 64 * 1024 * 1024);
-        reset();
-        let mut snapshot_source = image_host(&exported);
-        load_image(exported.len() as u64, &mut snapshot_source).unwrap();
-        for (path, head, tail) in [
-            (b"/hello.txt".as_slice(), b'h', b'H'),
-            (b"/big.txt".as_slice(), 0, b'B'),
-        ] {
-            let handle = open(path, O_RDONLY, 0, 0, 0).unwrap();
-            assert_eq!(fstat(handle).unwrap().st_size, size as u64);
-            for (position, expected) in [(0, head), (256 * 1024 * 1024, 0), (size - 1, tail)] {
-                let mut byte = [1];
-                assert_eq!(read(handle, position, &mut byte, &mut snapshot_source), Ok(1));
-                assert_eq!(byte[0], expected);
-            }
-            release_handle(handle);
-        }
-    }
-
-    #[test]
-    fn exported_large_dense_image_round_trips_through_v2_container() {
-        use crate::kandelo_image_write::{
-            Content, ContentSource, KandeloImageConfig, KandeloImageWriter,
-        };
-
-        struct Pattern;
-
-        impl ContentSource for Pattern {
-            fn read_exact_at(&self, _id: u64, offset: u64, dst: &mut [u8]) -> Result<(), Errno> {
-                for (index, byte) in dst.iter_mut().enumerate() {
-                    *byte = ((offset + index as u64) % 251) as u8;
-                }
-                Ok(())
-            }
-        }
-
-        let _guard = TestGuard::acquire();
-        let file_size = (1u64 << 32) - 16 * 1024 * 1024;
-        let image_size = (1u64 << 32) + 64 * 1024 * 1024;
-        let mut writer = KandeloImageWriter::mkfs(KandeloImageConfig {
-            size_bytes: image_size,
-            max_size_bytes: Some(image_size),
-            growable_to_bytes: image_size,
-            now_ms: wasm_posix_shared::KANDELO_REFERENCE_EPOCH_MILLIS,
-        })
-        .unwrap();
-        writer.declare_deferred_section().unwrap();
-        writer
-            .create_file(
-                writer.root(),
-                b"large",
-                0o644,
-                Content::Deferred {
-                    id: 1,
-                    len: file_size,
-                },
-            )
-            .unwrap();
-        let body = writer.finish().unwrap();
-        assert!(body.len() > u32::MAX as u64);
-        assert!(body.resident_bytes() < 128 * 1024 * 1024);
-        let sections = crate::vfsi_container::ContainerSections {
-            lazy_json: b"",
-            archive_json: None,
-            metadata_json: None,
-            kernel_lazy: None,
-        };
-        let header = crate::vfsi_container::header_for_body(body.len(), sections.flags()).unwrap();
-        let trailer = crate::vfsi_container::trailer(&sections).unwrap();
-        let container_len = header.len() as u64 + body.len() + trailer.len() as u64;
-        let mut source = |request: ByteReq, out: &mut [u8]| match request {
-            ByteReq::Image { offset } if offset < header.len() as u64 => {
-                let start = offset as usize;
-                let count = out.len().min(header.len() - start);
-                out[..count].copy_from_slice(&header[start..start + count]);
-                Ok(count)
-            }
-            ByteReq::Image { offset } if offset < header.len() as u64 + body.len() => {
-                body.read_at(&Pattern, offset - header.len() as u64, out)
-            }
-            ByteReq::Image { offset } if offset < container_len => {
-                let start = (offset - header.len() as u64 - body.len()) as usize;
-                let count = out.len().min(trailer.len() - start);
-                out[..count].copy_from_slice(&trailer[start..start + count]);
-                Ok(count)
-            }
-            ByteReq::Image { .. } => Ok(0),
-            _ => Err(Errno::ENOSYS),
-        };
-        load_image(container_len, &mut source).unwrap();
-        let handle = open(b"/large", O_RDONLY, 0, 0, 0).unwrap();
-        let mut byte = [0];
-        assert_eq!(read(handle, file_size as i64 - 1, &mut byte, &mut source), Ok(1));
-        assert_eq!(byte[0], ((file_size - 1) % 251) as u8);
-        release_handle(handle);
-        let digest = [42; 32];
-        enable_resizable_persistence(
-            Box::new(SharedJournalStorage(Arc::new(Mutex::new(Vec::new())))),
-            digest,
-            &mut source,
-        )
-        .unwrap();
-        let handle = open(b"/large", O_RDWR, 0, 0, 0).unwrap();
-        truncate_handle(handle, (file_size + 1) as i64, &mut source).unwrap();
-        release_handle(handle);
-        sync_persistence().unwrap();
-        let target = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let index = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        prepare_persistence_compaction(Box::new(target.clone())).unwrap();
-        checkpoint_prepared_persistence(Box::new(index.clone())).unwrap();
-        activate_persistence_compaction().unwrap();
-        let checkpoint_end = target.0.lock().len() as u64;
-        reset();
-        load_image(container_len, &mut source).unwrap();
-        enable_resizable_persistence_indexed(
-            Box::new(target),
-            Box::new(index),
-            digest,
-            checkpoint_end,
-            &mut source,
-        )
-        .unwrap();
-
-        let mut exported_header = [0; 24];
-        assert_eq!(export_container_read(0, &mut exported_header, &mut source), Ok(24));
-        assert_eq!(u32::from_le_bytes(exported_header[4..8].try_into().unwrap()), 2);
-        let exported_body_len = u64::from_le_bytes(exported_header[16..24].try_into().unwrap());
-        assert!(exported_body_len > u32::MAX as u64);
-        let export_resident =
-            IMAGE_EXPORT_CACHE.with(|slot| slot.as_ref().unwrap().image.resident_bytes());
-        assert!(export_resident < 128 * 1024 * 1024);
-        let mut boundary = [0; 4096];
-        assert_eq!(
-            export_container_read(1i64 << 32, &mut boundary, &mut source),
-            Ok(boundary.len())
-        );
-        let mut exported_trailer = [0; 4];
-        assert_eq!(
-            export_container_read(
-                (24 + exported_body_len) as i64,
-                &mut exported_trailer,
-                &mut source,
-            ),
-            Ok(4)
-        );
-        assert_eq!(exported_trailer, [0; 4]);
-
-        let exported = HostImageSource {
-            byte_source: core::cell::RefCell::new(|request: ByteReq, out: &mut [u8]| {
-                match request {
-                    ByteReq::Image { offset } => {
-                        export_container_read(offset as i64, out, &mut source)
-                    }
-                    _ => Err(Errno::ENOSYS),
-                }
-            }),
-            len: 24 + exported_body_len + 4,
-            pages: None,
-            export_cache: None,
-        };
-        let (body_offset, body_len) =
-            crate::kandelo_image_fs::kandelo_image_span(&exported).unwrap();
-        assert_eq!((body_offset, body_len), (24, exported_body_len));
-        let filesystem = crate::kandelo_image_fs::KandeloImageFs::mount(SubSource {
-            inner: &exported,
-            offset: body_offset,
-            len: body_len,
-        })
-        .unwrap();
-        let inode = filesystem.resolve(b"/large", true).unwrap();
-        assert_eq!(filesystem.stat_ino(inode).unwrap().size, file_size + 1);
-        assert_eq!(filesystem.read_at(inode, file_size - 1, &mut byte), Ok(1));
-        assert_eq!(byte[0], ((file_size - 1) % 251) as u8);
-        assert_eq!(filesystem.read_at(inode, file_size, &mut byte), Ok(1));
-        assert_eq!(byte[0], 0);
-    }
-
-    #[test]
-    fn persistent_file_size_limit_rejects_uncheckpointable_growth() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let base_digest: [u8; 32] = Sha256::digest(&image).into();
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut image_bytes = image_host(&image);
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(storage.clone()), base_digest, &mut image_bytes).unwrap();
-        let handle = open(b"/large", O_CREAT | O_RDWR, 0o644, 0, 0).unwrap();
-        let mut export_chunk = [0; 4096];
-        assert!(export_container_read(0, &mut export_chunk, &mut image_bytes).unwrap() > 0);
-        let offset = crate::kandelo_image_write::MAX_FILE_BYTES as i64;
-        let journal_length = storage.0.lock().len();
-        assert_eq!(write(handle, offset, b"x", &mut image_bytes), Err(Errno::EFBIG));
-        assert_eq!(truncate_handle(handle, offset + 1, &mut image_bytes), Err(Errno::EFBIG));
-        assert_eq!(fstat(handle).unwrap().st_size, 0);
-        assert_eq!(storage.0.lock().len(), journal_length);
-        assert_eq!(write(handle, offset - 1, b"xyz", &mut image_bytes), Ok(1));
-        assert_eq!(fstat(handle).unwrap().st_size, offset as u64);
-        assert_eq!(write(handle, offset, b"", &mut image_bytes), Ok(0));
-        sync_persistence().unwrap();
-        release_handle(handle);
-
-        let checkpoint = drain_container(4096, &mut image_bytes);
-        let filesystem = crate::kandelo_image_fs::KandeloImageFs::mount(
-            crate::kandelo_image_fs::unwrap_vfsi(&checkpoint).unwrap(),
-        ).unwrap();
-        let inode = filesystem.resolve(b"/large", true).unwrap();
-        assert_eq!(filesystem.stat_ino(inode).unwrap().size, offset as u64);
-        let mut byte = [0];
-        assert_eq!(filesystem.read_at(inode, offset as u64 - 1, &mut byte), Ok(1));
-        assert_eq!(byte, *b"x");
-
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(storage), base_digest, &mut image_bytes).unwrap();
-        let handle = open(b"/large", O_RDONLY, 0, 0, 0).unwrap();
-        assert_eq!(fstat(handle).unwrap().st_size, offset as u64);
-        assert_eq!(read(handle, offset - 1, &mut byte, &mut image_bytes), Ok(1));
-        assert_eq!(byte, *b"x");
-        release_handle(handle);
-    }
-
-    #[test]
-    fn sparse_four_gib_file_exports_and_reopens_without_materializing_its_hole() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let base_digest: [u8; 32] = Sha256::digest(&image).into();
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut image_bytes = image_host(&image);
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(storage), base_digest, &mut image_bytes).unwrap();
-        let handle = open(b"/large", O_CREAT | O_RDWR, 0o644, 0, 0).unwrap();
-        assert_eq!(write(handle, u32::MAX as i64, b"x", &mut image_bytes), Ok(1));
-        release_handle(handle);
-
-        let mut head = [0u8; 24];
-        assert_eq!(export_container_read(0, &mut head, &mut image_bytes), Ok(16));
-        assert_eq!(u32::from_le_bytes(head[4..8].try_into().unwrap()), 1);
-        let body_len = u32::from_le_bytes(head[12..16].try_into().unwrap());
-        assert!(body_len < 64 * 1024 * 1024, "snapshot body used {body_len} bytes");
-        let resident = IMAGE_EXPORT_CACHE.with(|slot| slot.as_ref().unwrap().image.resident_bytes());
-        assert!(resident < 32 * 1024 * 1024, "snapshot metadata used {resident} bytes");
-        let exported = drain_container(4096, &mut image_bytes);
-        reset();
-        let mut exported_bytes = image_host(&exported);
-        load_image(exported.len() as u64, &mut exported_bytes).unwrap();
-        let handle = open(b"/large", O_RDONLY, 0, 0, 0).unwrap();
-        assert_eq!(fstat(handle).unwrap().st_size, u32::MAX as u64 + 1);
-        let mut bytes = [1u8; 2];
-        assert_eq!(read(handle, u32::MAX as i64 - 1, &mut bytes, &mut exported_bytes), Ok(2));
-        assert_eq!(bytes, [0, b'x']);
-        release_handle(handle);
-    }
-
-    #[test]
-    fn sparse_nine_gib_file_exports_and_reopens_across_triple_indirect_branches() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let base_digest: [u8; 32] = Sha256::digest(&image).into();
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut image_bytes = image_host(&image);
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(storage), base_digest, &mut image_bytes).unwrap();
-        let handle = open(b"/large", O_CREAT | O_RDWR, 0o644, 0, 0).unwrap();
-        let offset = 9 * 1024 * 1024 * 1024i64 + 7;
-        assert_eq!(write(handle, offset, b"TAIL", &mut image_bytes), Ok(4));
-        sync_persistence().unwrap();
-        release_handle(handle);
-
-        let mut head = [0u8; 16];
-        assert_eq!(
-            export_container_read(0, &mut head, &mut image_bytes),
-            Ok(16)
-        );
-        assert!(u32::from_le_bytes(head[12..16].try_into().unwrap()) < 64 * 1024 * 1024);
-        let resident = IMAGE_EXPORT_CACHE.with(|slot| slot.as_ref().unwrap().image.resident_bytes());
-        assert!(
-            resident < 32 * 1024 * 1024,
-            "snapshot metadata used {resident} bytes"
-        );
-        let exported = drain_container(4096, &mut image_bytes);
-        assert!(exported.len() < 64 * 1024 * 1024);
-        assert_eq!(
-            u32::from_le_bytes(exported[20..24].try_into().unwrap()),
-            crate::kandelo_image_fs::KANDELO_IMAGE_EXTENDED_VERSION
-        );
-
-        reset();
-        let mut exported_bytes = image_host(&exported);
-        load_image(exported.len() as u64, &mut exported_bytes).unwrap();
-        assert_eq!(mounted_format_version(), Some(2));
-        let handle = open(b"/large", O_RDONLY, 0, 0, 0).unwrap();
-        assert_eq!(fstat(handle).unwrap().st_size, offset as u64 + 4);
-        let mut bytes = [1u8; 6];
-        assert_eq!(
-            read(handle, offset - 2, &mut bytes, &mut exported_bytes),
-            Ok(6)
-        );
-        assert_eq!(&bytes, b"\0\0TAIL");
-        release_handle(handle);
-    }
-
-    #[test]
-    fn indexed_sparse_file_exports_only_its_live_blocks() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let base_digest: [u8; 32] = Sha256::digest(&image).into();
-        let source = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let target = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let index = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut image_bytes = image_host(&image);
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(source), base_digest, &mut image_bytes).unwrap();
-        let handle = open(b"/indexed-sparse", O_CREAT | O_RDWR, 0o644, 0, 0).unwrap();
-        let offset = 9 * 1024 * 1024 * 1024i64 + 7;
-        assert_eq!(write(handle, offset, b"TAIL", &mut image_bytes), Ok(4));
-        sync_persistence().unwrap();
-        release_handle(handle);
-        prepare_persistence_compaction(Box::new(target.clone())).unwrap();
-        checkpoint_prepared_persistence(Box::new(index.clone())).unwrap();
-        activate_persistence_compaction().unwrap();
-        let checkpoint_end = target.0.lock().len() as u64;
-
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence_indexed(
-            Box::new(target),
-            Box::new(index),
-            base_digest,
-            checkpoint_end,
-            &mut image_bytes,
-        )
-        .unwrap();
-        let exported = drain_container(4096, &mut image_bytes);
-        assert!(exported.len() < 64 * 1024 * 1024);
-        assert_eq!(
-            u32::from_le_bytes(exported[20..24].try_into().unwrap()),
-            crate::kandelo_image_fs::KANDELO_IMAGE_EXTENDED_VERSION
-        );
-        reset();
-        let mut exported_bytes = image_host(&exported);
-        load_image(exported.len() as u64, &mut exported_bytes).unwrap();
-        let handle = open(b"/indexed-sparse", O_RDONLY, 0, 0, 0).unwrap();
-        assert_eq!(fstat(handle).unwrap().st_size, offset as u64 + 4);
-        let mut bytes = [1u8; 6];
-        assert_eq!(read(handle, offset - 2, &mut bytes, &mut exported_bytes), Ok(6));
-        assert_eq!(&bytes, b"\0\0TAIL");
-        release_handle(handle);
-    }
-
-    #[test]
-    fn prepared_compaction_refuses_intervening_write_without_switching_source() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let base_digest: [u8; 32] = Sha256::digest(&image).into();
-        let source = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let target = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut image_bytes = image_host(&image);
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_fixed_persistence(Box::new(source.clone()), base_digest, &mut image_bytes).unwrap();
-
-        let handle = open(b"/hello.txt", O_RDWR, 0, 0, 0).unwrap();
-        assert_eq!(write(handle, 6, b"KIFS", &mut image_bytes).unwrap(), 4);
-        sync_persistence().unwrap();
-        prepare_persistence_compaction(Box::new(target.clone())).unwrap();
-        assert_eq!(write(handle, 6, b"live", &mut image_bytes).unwrap(), 4);
-        assert_eq!(activate_persistence_compaction(), Err(Errno::EBUSY));
-        sync_persistence().unwrap();
-        release_handle(handle);
-
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_fixed_persistence(Box::new(source), base_digest, &mut image_bytes).unwrap();
-        let handle = open(b"/hello.txt", O_RDONLY, 0, 0, 0).unwrap();
-        let mut changed = [0u8; 16];
-        let count = read(handle, 0, &mut changed, &mut image_bytes).unwrap();
-        assert_eq!(&changed[..count], b"hello live\n");
-        release_handle(handle);
-    }
-
-    #[test]
-    fn journal_cache_reservation_failure_precedes_new_journal_header_writes() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let mut source = image_host(&image);
-        for failure_after in 0..4 {
-            load_image(image.len() as u64, &mut source).unwrap();
-            let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-            let tree = export_tree();
-            let usage = metadata_budget_usage().0;
-            let fault = crate::persistent_overlay::fail_cache_after(failure_after);
-            let result = enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source);
-            drop(fault);
-            assert_eq!(result, Err(Errno::ENOMEM));
-            assert!(persistence_recovery_is_pristine());
-            assert!(storage.0.lock().is_empty());
-            assert_eq!(export_tree(), tree);
-            assert_eq!(metadata_budget_usage().0, usage);
-            assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-            assert!(!fixed_persistence_enabled());
-            enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-            assert_eq!(storage.0.lock().len(), 72);
-        }
-    }
-
-    #[test]
-    fn journal_node_recovery_failure_preserves_plain_and_indexed_storage() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let mut source = image_host(&image);
-        for indexed in [false, true] {
-            let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-            let compacted = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-            let index = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-            load_image(image.len() as u64, &mut source).unwrap();
-            enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-            let handle = open(b"/journal-node-recovery", O_CREAT | O_RDWR, 0o600, 0, 0).unwrap();
-            assert_eq!(write(handle, 0, b"old", &mut source), Ok(3));
-            sync_persistence().unwrap();
-            if indexed {
-                prepare_persistence_compaction(Box::new(compacted.clone())).unwrap();
-                checkpoint_prepared_persistence(Box::new(index.clone())).unwrap();
-                activate_persistence_compaction().unwrap();
-            }
-            let checkpoint_end = compacted.0.lock().len() as u64;
-            assert_eq!(write(handle, 0, b"later", &mut source), Ok(5));
-            sync_persistence().unwrap();
-            release_handle(handle);
-            let storage = if indexed { compacted } else { storage };
-            let bytes = storage.0.lock().clone();
-            let index_bytes = index.0.lock().clone();
-            load_image(image.len() as u64, &mut source).unwrap();
-            let tree = export_tree();
-            let usage = metadata_budget_usage().0;
-            let enable = |source: &mut dyn FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>| {
-                if indexed {
-                    enable_resizable_persistence_indexed(Box::new(storage.clone()), Box::new(index.clone()),
-                        digest, checkpoint_end, source)
-                } else { enable_resizable_persistence(Box::new(storage.clone()), digest, source) }
-            };
-            crate::prepared_map::fail_after_allocations(0);
-            assert_eq!(enable(&mut source), Err(Errno::ENOMEM));
-            assert_eq!(export_tree(), tree);
-            assert_eq!(*storage.0.lock(), bytes);
-            assert_eq!(*index.0.lock(), index_bytes);
-            assert_eq!(metadata_budget_usage().0, usage);
-            assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-            assert!(!fixed_persistence_enabled());
-            enable(&mut source).unwrap();
-            let handle = open(b"/journal-node-recovery", O_RDONLY, 0, 0, 0).unwrap();
-            let mut actual = [0; 5];
-            assert_eq!(read(handle, 0, &mut actual, &mut source), Ok(5));
-            assert_eq!(&actual, b"later");
-            release_handle(handle);
-        }
-    }
-
-    #[test]
-    fn directory_node_recovery_allocation_failure_leaves_plain_and_indexed_base_unchanged() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let mut source = image_host(&image);
-        for indexed in [false, true] {
-            let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-            let compacted = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-            let index = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-            load_image(image.len() as u64, &mut source).unwrap();
-            enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-            rename(b"/hello.txt", b"/allocation-recovered").unwrap();
-            sync_persistence().unwrap();
-            if indexed {
-                prepare_persistence_compaction(Box::new(compacted.clone())).unwrap();
-                checkpoint_prepared_persistence(Box::new(index.clone())).unwrap();
-                activate_persistence_compaction().unwrap();
-            }
-            let storage = if indexed { compacted } else { storage };
-            let bytes = storage.0.lock().clone();
-            load_image(image.len() as u64, &mut source).unwrap();
-            let tree = export_tree();
-            let usage = metadata_budget_usage().0;
-            let enable = |source: &mut dyn FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>| {
-                if indexed {
-                    enable_resizable_persistence_indexed(Box::new(storage.clone()), Box::new(index.clone()),
-                        digest, bytes.len() as u64, source)
-                } else { enable_resizable_persistence(Box::new(storage.clone()), digest, source) }
-            };
-            crate::directory_entries::fail_next_node_allocation();
-            assert_eq!(enable(&mut source), Err(Errno::ENOMEM));
-            assert_eq!(export_tree(), tree);
-            assert_eq!(*storage.0.lock(), bytes);
-            assert_eq!(metadata_budget_usage().0, usage);
-            assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-            assert!(!fixed_persistence_enabled());
-            enable(&mut source).unwrap();
-            assert!(lstat(b"/allocation-recovered").is_ok());
-            assert!(matches!(lstat(b"/hello.txt"), Err(Errno::ENOENT)));
-            assert_eq!(*storage.0.lock(), bytes);
-        }
-    }
-
-    #[test]
-    fn retained_base_dirent_admission_precedes_commit_and_recovery_publication() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let mut source = image_host(&image);
-        for indexed in [false, true] {
-            set_metadata_budget_bytes(crate::metadata_budget::DEFAULT_ROOTFS_METADATA_BYTES).unwrap();
-            let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-            let compacted = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-            let index = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-            load_image(image.len() as u64, &mut source).unwrap();
-            let failing = Arc::new(AtomicBool::new(false));
-            enable_resizable_persistence(Box::new(FailingCreateStorage {
-                inner: storage.clone(), fail_writes: failing.clone(),
-            }), digest, &mut source).unwrap();
-            let tree = export_tree();
-            let usage = metadata_budget_usage().0;
-            let bytes = storage.0.lock().clone();
-            set_metadata_budget_bytes(usage).unwrap();
-            failing.store(true, Ordering::SeqCst);
-            assert_eq!(unlink(b"/hello.txt"), Err(Errno::ENOSPC));
-            assert_eq!(export_tree(), tree);
-            assert_eq!(*storage.0.lock(), bytes);
-            assert_eq!(metadata_budget_usage(), (usage, usage));
-            assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-
-            failing.store(false, Ordering::SeqCst);
-            load_image(image.len() as u64, &mut source).unwrap();
-            enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-            unlink(b"/hello.txt").unwrap();
-            assert!(metadata_budget_usage().0 < usage);
-            sync_persistence().unwrap();
-            set_metadata_budget_bytes(crate::metadata_budget::DEFAULT_ROOTFS_METADATA_BYTES).unwrap();
-            if indexed {
-                prepare_persistence_compaction(Box::new(compacted.clone())).unwrap();
-                checkpoint_prepared_persistence(Box::new(index.clone())).unwrap();
-                activate_persistence_compaction().unwrap();
-            }
-            let storage = if indexed { compacted } else { storage };
-            let bytes = storage.0.lock().clone();
-            load_image(image.len() as u64, &mut source).unwrap();
-            let base = export_tree();
-            let usage = metadata_budget_usage().0;
-            set_metadata_budget_bytes(usage).unwrap();
-            let enable = |source: &mut dyn FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>| {
-                if indexed {
-                    enable_resizable_persistence_indexed(Box::new(storage.clone()), Box::new(index.clone()),
-                        digest, bytes.len() as u64, source)
-                } else { enable_resizable_persistence(Box::new(storage.clone()), digest, source) }
-            };
-            assert_eq!(enable(&mut source), Err(Errno::ENOMEM));
-            assert_eq!(export_tree(), base);
-            assert_eq!(*storage.0.lock(), bytes);
-            assert_eq!(metadata_budget_usage(), (usage, usage));
-            assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-            assert!(!fixed_persistence_enabled());
-            set_metadata_budget_bytes(crate::metadata_budget::DEFAULT_ROOTFS_METADATA_BYTES).unwrap();
-            enable(&mut source).unwrap();
-            assert!(matches!(lstat(b"/hello.txt"), Err(Errno::ENOENT)));
-            assert_eq!(*storage.0.lock(), bytes);
-            reset();
-            assert_eq!(metadata_budget_usage().0, 0);
-        }
-    }
-
-    #[test]
-    fn compaction_keeps_removals_inside_a_deleted_image_directory() {
-        // An SDK upgrade stages a new tree, renames the image's directory
-        // aside, renames the staged tree into its place and deletes the old
-        // one. The old directory is then dead, but reopening rebuilds it from
-        // the image, so its removed entries must survive compaction.
-        let _guard = TestGuard::acquire();
-        for replace in [false, true] {
-            reset();
-            let image = tiny_vfs_described().to_vec();
-            let digest: [u8; 32] = Sha256::digest(&image).into();
-            let source = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-            let target = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-            let index = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-            let mut bytes = image_host(&image);
-            load_image(image.len() as u64, &mut bytes).unwrap();
-            enable_resizable_persistence(Box::new(source), digest, &mut bytes).unwrap();
-            if replace {
-                mkdir(b"/staged", 0o755, 0, 0).unwrap();
-                let handle = open(b"/staged/new.txt", O_CREAT | O_RDWR, 0o644, 0, 0).unwrap();
-                assert_eq!(write(handle, 0, b"upgraded", &mut bytes), Ok(8));
-                release_handle(handle);
-                rename(b"/dir", b"/old").unwrap();
-                rename(b"/staged", b"/dir").unwrap();
-                unlink(b"/old/nested.txt").unwrap();
-                rmdir(b"/old").unwrap();
-            } else {
-                unlink(b"/dir/nested.txt").unwrap();
-                rmdir(b"/dir").unwrap();
-            }
-            prepare_persistence_compaction(Box::new(target.clone())).unwrap();
-            checkpoint_prepared_persistence(Box::new(index.clone())).unwrap();
-            activate_persistence_compaction().unwrap();
-            let checkpoint_end = target.0.lock().len() as u64;
-
-            reset();
-            load_image(image.len() as u64, &mut bytes).unwrap();
-            enable_resizable_persistence_indexed(
-                Box::new(target), Box::new(index), digest, checkpoint_end, &mut bytes,
-            ).unwrap();
-            assert!(matches!(lstat(b"/old"), Err(Errno::ENOENT)));
-            assert!(matches!(lstat(b"/dir/nested.txt"), Err(Errno::ENOENT)));
-            if replace {
-                assert_eq!(lstat(b"/dir/new.txt").unwrap().st_size, 8);
-                assert_eq!(lstat(b"/dir").unwrap().st_nlink, 2);
-            } else {
-                assert!(matches!(lstat(b"/dir"), Err(Errno::ENOENT)));
-            }
-        }
-    }
-
-    #[test]
-    fn failed_compaction_activation_keeps_the_active_mount() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let base_digest: [u8; 32] = Sha256::digest(&image).into();
-        let source = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let target = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let index = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut image_bytes = image_host(&image);
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(source.clone()), base_digest, &mut image_bytes).unwrap();
-
-        let handle = open(b"/hello.txt", O_RDWR, 0, 0, 0).unwrap();
-        assert_eq!(write(handle, 0, b"live", &mut image_bytes), Ok(4));
-        rename(b"/hello.txt", b"/moved").unwrap();
-        sync_persistence().unwrap();
-        let base_dirents = PERSISTENT_ROOTFS
-            .lock()
-            .as_ref()
-            .unwrap()
-            .base_dirents
-            .keys();
-        assert!(!base_dirents.is_empty());
-        prepare_persistence_compaction(Box::new(target)).unwrap();
-        checkpoint_prepared_persistence(Box::new(index)).unwrap();
-        let ino = fstat(handle).unwrap().st_ino;
-        PREPARED_PERSISTENCE
-            .lock()
-            .as_mut()
-            .unwrap()
-            .journal
-            .commit(&[Mutation::Put {
-                key: OverlayKey::FileSize(ino),
-                value: 11u64.to_le_bytes().to_vec(),
-            }])
-            .unwrap();
-        assert_eq!(activate_persistence_compaction(), Err(Errno::EBUSY));
-        assert!(PERSISTENT_ROOTFS.lock().is_some());
-        assert_eq!(
-            PERSISTENT_ROOTFS.lock().as_ref().unwrap().base_dirents.keys(),
-            base_dirents
-        );
-        cancel_persistence_compaction();
-        assert_eq!(write(handle, 0, b"safe", &mut image_bytes), Ok(4));
-        sync_persistence().unwrap();
-        release_handle(handle);
-
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(source), base_digest, &mut image_bytes).unwrap();
-        assert!(matches!(lstat(b"/hello.txt"), Err(Errno::ENOENT)));
-        let handle = open(b"/moved", O_RDONLY, 0, 0, 0).unwrap();
-        let mut changed = [0u8; 16];
-        let count = read(handle, 0, &mut changed, &mut image_bytes).unwrap();
-        assert_eq!(&changed[..count], b"safeo sffs\n");
-        release_handle(handle);
-    }
-
-    #[test]
-    fn indexed_fixed_persistence_replays_only_the_tail_after_checkpoint() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let base_digest: [u8; 32] = Sha256::digest(&image).into();
-        let source = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let index = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut image_bytes = image_host(&image);
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_fixed_persistence(Box::new(source.clone()), base_digest, &mut image_bytes).unwrap();
-
-        let handle = open(b"/hello.txt", O_RDWR, 0, 0, 0).unwrap();
-        assert_eq!(write(handle, 6, b"KIFS", &mut image_bytes).unwrap(), 4);
-        sync_persistence().unwrap();
-        let checkpoint_end = source.0.lock().len() as u64;
-        PERSISTENT_ROOTFS
-            .lock()
-            .as_mut()
-            .unwrap()
-            .journal
-            .checkpoint_fixed_blocks_into(index.clone())
-            .unwrap();
-        let prefix_digest: [u8; 32] =
-            Sha256::digest(&source.0.lock()[..checkpoint_end as usize]).into();
-        crate::persistent_overlay_index::BlockCheckpoint::open(
-            index.clone(),
-            base_digest,
-            prefix_digest,
-            checkpoint_end,
-        )
-        .unwrap();
-        assert_eq!(write(handle, 6, b"live", &mut image_bytes).unwrap(), 4);
-        sync_persistence().unwrap();
-        release_handle(handle);
-
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_fixed_persistence_indexed(
-            Box::new(source),
-            Box::new(index),
-            base_digest,
-            checkpoint_end,
-            &mut image_bytes,
-        )
-        .unwrap();
-        let handle = open(b"/hello.txt", O_RDONLY, 0, 0, 0).unwrap();
-        let mut changed = [0u8; 16];
-        let count = read(handle, 0, &mut changed, &mut image_bytes).unwrap();
-        assert_eq!(&changed[..count], b"hello live\n");
-        release_handle(handle);
-    }
-
-    #[test]
-    fn resizable_persistence_reopens_sparse_growth_and_truncate() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let base_digest: [u8; 32] = Sha256::digest(&image).into();
-        let source = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let index = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut image_bytes = image_host(&image);
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(source.clone()), base_digest, &mut image_bytes).unwrap();
-        let handle = open(b"/hello.txt", O_RDWR, 0, 0, 0).unwrap();
-        assert_eq!(
-            write(handle, i64::MAX - 1, b"overflow", &mut image_bytes),
-            Err(Errno::EFBIG)
-        );
-        let far_offset = 8 * 1024 * 1024 * 1024i64 + 7;
-        assert_eq!(write(handle, far_offset, b"hello", &mut image_bytes), Ok(5));
-        assert_eq!(fstat(handle).unwrap().st_size, (far_offset + 5) as u64);
-        assert_eq!(size(handle), Ok(far_offset + 5));
-        let mut visible = [0; 8];
-        assert_eq!(
-            read(handle, far_offset - 3, &mut visible, &mut image_bytes),
-            Ok(8)
-        );
-        assert_eq!(&visible, b"\0\0\0hello");
-        sync_persistence().unwrap();
-        release_handle(handle);
-
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(source.clone()), base_digest, &mut image_bytes).unwrap();
-        assert_eq!(lstat(b"/hello.txt").unwrap().st_size, (far_offset + 5) as u64);
-        let handle = open(b"/hello.txt", O_RDWR, 0, 0, 0).unwrap();
-        assert_eq!(truncate_handle(handle, 6, &mut image_bytes), Ok(()));
-        assert_eq!(fstat(handle).unwrap().st_size, 6);
-        assert_eq!(size(handle), Ok(6));
-        assert_eq!(
-            read(handle, 0, &mut visible, &mut image_bytes),
-            Ok(6)
-        );
-        assert_eq!(&visible[..6], b"hello ");
-        assert_eq!(truncate_handle(handle, far_offset + 5, &mut image_bytes), Ok(()));
-        assert_eq!(
-            read(handle, far_offset + 4, &mut visible, &mut image_bytes),
-            Ok(1)
-        );
-        assert_eq!(visible[0], 0);
-        sync_persistence().unwrap();
-        let target = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        prepare_persistence_compaction(Box::new(target.clone())).unwrap();
-        checkpoint_prepared_persistence(Box::new(index.clone())).unwrap();
-        activate_persistence_compaction().unwrap();
-        release_handle(handle);
-
-        let checkpoint_end = target.0.lock().len() as u64;
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        assert_eq!(
-            enable_fixed_persistence_indexed(
-                Box::new(target.clone()),
-                Box::new(index.clone()),
-                base_digest,
-                checkpoint_end,
-                &mut image_bytes,
-            ),
-            Err(Errno::EIO)
-        );
-        enable_resizable_persistence_indexed(
-            Box::new(target.clone()),
-            Box::new(index.clone()),
-            base_digest,
-            checkpoint_end,
-            &mut image_bytes,
-        )
-        .unwrap();
-        assert_eq!(lstat(b"/hello.txt").unwrap().st_size, (far_offset + 5) as u64);
-        let handle = open(b"/hello.txt", O_RDONLY, 0, 0, 0).unwrap();
-        assert_eq!(
-            read(handle, far_offset + 4, &mut visible, &mut image_bytes),
-            Ok(1)
-        );
-        assert_eq!(visible[0], 0);
-        release_handle(handle);
-        let handle = open(b"/hello.txt", O_RDWR | O_TRUNC, 0, 0, 0).unwrap();
-        assert_eq!(fstat(handle).unwrap().st_size, 0);
-        sync_persistence().unwrap();
-        release_handle(handle);
-
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence_indexed(
-            Box::new(target),
-            Box::new(index),
-            base_digest,
-            checkpoint_end,
-            &mut image_bytes,
-        )
-        .unwrap();
-        assert_eq!(lstat(b"/hello.txt").unwrap().st_size, 0);
-        let handle = open(b"/hello.txt", O_RDWR, 0, 0, 0).unwrap();
-        truncate_handle(handle, 8, &mut image_bytes).unwrap();
-        assert_eq!(read(handle, 0, &mut visible, &mut image_bytes), Ok(8));
-        assert_eq!(visible, [0; 8]);
-        release_handle(handle);
-    }
-
-    #[test]
-    fn resizable_persistence_replays_rename_and_unlink_after_indexed_compaction() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let base_digest: [u8; 32] = Sha256::digest(&image).into();
-        let source = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let target = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let index = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut image_bytes = image_host(&image);
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(source.clone()), base_digest, &mut image_bytes).unwrap();
-        let handle = open(b"/hello.txt", O_RDONLY, 0, 0, 0).unwrap();
-        link(b"/hello.txt", b"/alias").unwrap();
-        rename(b"/hello.txt", b"/moved").unwrap();
-        assert!(matches!(lstat(b"/hello.txt"), Err(Errno::ENOENT)));
-        assert_eq!(lstat(b"/moved").unwrap().st_nlink, 2);
-        assert_eq!(lstat(b"/alias").unwrap().st_ino, lstat(b"/moved").unwrap().st_ino);
-        let mut bytes = [0; 11];
-        assert_eq!(read(handle, 0, &mut bytes, &mut image_bytes), Ok(11));
-        assert_eq!(&bytes, b"hello sffs\n");
-        release_handle(handle);
-        sync_persistence().unwrap();
-        prepare_persistence_compaction(Box::new(target.clone())).unwrap();
-        checkpoint_prepared_persistence(Box::new(index.clone())).unwrap();
-        activate_persistence_compaction().unwrap();
-        let checkpoint_end = target.0.lock().len() as u64;
-
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence_indexed(
-            Box::new(target.clone()),
-            Box::new(index.clone()),
-            base_digest,
-            checkpoint_end,
-            &mut image_bytes,
-        )
-        .unwrap();
-        assert!(matches!(lstat(b"/hello.txt"), Err(Errno::ENOENT)));
-        assert_eq!(lstat(b"/alias").unwrap().st_nlink, 2);
-        let handle = open(b"/moved", O_RDONLY, 0, 0, 0).unwrap();
-        unlink(b"/moved").unwrap();
-        assert!(matches!(lstat(b"/moved"), Err(Errno::ENOENT)));
-        assert_eq!(lstat(b"/alias").unwrap().st_nlink, 1);
-        assert_eq!(read(handle, 0, &mut bytes, &mut image_bytes), Ok(11));
-        release_handle(handle);
-        sync_persistence().unwrap();
-
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence_indexed(
-            Box::new(target),
-            Box::new(index),
-            base_digest,
-            checkpoint_end,
-            &mut image_bytes,
-        )
-        .unwrap();
-        assert!(matches!(lstat(b"/hello.txt"), Err(Errno::ENOENT)));
-        assert!(matches!(lstat(b"/moved"), Err(Errno::ENOENT)));
-        assert_eq!(lstat(b"/alias").unwrap().st_nlink, 1);
-    }
-
-    #[test]
-    fn resizable_persistence_reopens_created_sparse_regular_file() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let base_digest: [u8; 32] = Sha256::digest(&image).into();
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let index = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut image_bytes = image_host(&image);
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(storage.clone()), base_digest, &mut image_bytes).unwrap();
-        let handle = open(b"/created", O_CREAT | O_RDWR, 0o640, 7, 8).unwrap();
-        let offset = 8 * 1024 * 1024 * 1024i64 + 7;
-        assert_eq!(write(handle, offset, b"DATA", &mut image_bytes), Ok(4));
-        assert_eq!(size(handle), Ok(offset + 4));
-        let stat = fstat(handle).unwrap();
-        assert_eq!(stat.st_size, (offset + 4) as u64);
-        assert_eq!(stat.st_mode & 0o7777, 0o640);
-        assert_eq!((stat.st_uid, stat.st_gid), (7, 8));
-        let setid_handle = open(b"/setid", O_CREAT | O_RDWR, 0o6755, 7, 8).unwrap();
-        assert_eq!(fstat(setid_handle).unwrap().st_mode & 0o6000, 0);
-        release_handle(setid_handle);
-        sync_persistence().unwrap();
-        release_handle(handle);
-        assert!(storage.0.lock().len() < 10_000);
-
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(storage.clone()), base_digest, &mut image_bytes).unwrap();
-        assert_eq!(lstat(b"/setid").unwrap().st_mode & 0o6000, 0);
-        let handle = open(b"/created", O_RDWR, 0, 0, 0).unwrap();
-        assert_eq!(size(handle), Ok(offset + 4));
-        let mut bytes = [0; 4];
-        assert_eq!(read(handle, offset, &mut bytes, &mut image_bytes), Ok(4));
-        assert_eq!(&bytes, b"DATA");
-        truncate_handle(handle, 2, &mut image_bytes).unwrap();
-        sync_persistence().unwrap();
-        release_handle(handle);
-
-        let target = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        prepare_persistence_compaction(Box::new(target.clone())).unwrap();
-        checkpoint_prepared_persistence(Box::new(index.clone())).unwrap();
-        activate_persistence_compaction().unwrap();
-        let checkpoint_end = target.0.lock().len() as u64;
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence_indexed(
-            Box::new(target),
-            Box::new(index),
-            base_digest,
-            checkpoint_end,
-            &mut image_bytes,
-        )
-        .unwrap();
-        assert_eq!(lstat(b"/created").unwrap().st_size, 2);
-        let handle = open(b"/created", O_RDONLY, 0, 0, 0).unwrap();
-        assert_eq!(read(handle, 0, &mut bytes, &mut image_bytes), Ok(2));
-        assert_eq!(&bytes[..2], b"\0\0");
-        release_handle(handle);
-    }
-
-    #[test]
-    fn failed_persistent_create_does_not_publish_an_inode_or_name() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let base_digest: [u8; 32] = Sha256::digest(&image).into();
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let fail_writes = Arc::new(AtomicBool::new(false));
-        let mut image_bytes = image_host(&image);
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(
-            Box::new(FailingCreateStorage {
-                inner: storage.clone(),
-                fail_writes: fail_writes.clone(),
-            }),
-            base_digest,
-            &mut image_bytes,
-        )
-        .unwrap();
-        let next_ino = ROOTFS.with(|state| state.next_ino);
-        let root_before = lstat(b"/").unwrap();
-        fail_writes.store(true, Ordering::SeqCst);
-        assert_eq!(
-            open(b"/not-created", O_CREAT | O_RDWR, 0o644, 0, 0),
-            Err(Errno::ENOSPC)
-        );
-        assert!(matches!(lstat(b"/not-created"), Err(Errno::ENOENT)));
-        assert_eq!(ROOTFS.with(|state| state.next_ino), next_ino);
-        let root_after = lstat(b"/").unwrap();
-        assert_eq!((root_after.st_mtime_sec, root_after.st_mtime_nsec), (root_before.st_mtime_sec, root_before.st_mtime_nsec));
-        assert_eq!((root_after.st_ctime_sec, root_after.st_ctime_nsec), (root_before.st_ctime_sec, root_before.st_ctime_nsec));
-
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(storage), base_digest, &mut image_bytes).unwrap();
-        assert!(matches!(lstat(b"/not-created"), Err(Errno::ENOENT)));
-        let root_reopened = lstat(b"/").unwrap();
-        assert_eq!((root_reopened.st_mtime_sec, root_reopened.st_mtime_nsec), (root_before.st_mtime_sec, root_before.st_mtime_nsec));
-    }
-
-    #[test]
-    fn failed_persistent_namespace_changes_leave_live_and_reopened_names_intact() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let base_digest: [u8; 32] = Sha256::digest(&image).into();
-        let mut image_bytes = image_host(&image);
-        for operation in ["rename", "rename-over", "unlink", "link"] {
-            reset();
-            load_image(image.len() as u64, &mut image_bytes).unwrap();
-            let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-            let fail_writes = Arc::new(AtomicBool::new(false));
-            enable_resizable_persistence(
-                Box::new(FailingCreateStorage {
-                    inner: storage.clone(),
-                    fail_writes: fail_writes.clone(),
-                }),
-                base_digest,
-                &mut image_bytes,
-            )
-            .unwrap();
-            let root_before = lstat(b"/").unwrap();
-            let file_before = lstat(b"/hello.txt").unwrap();
-            let replacement_before = lstat(b"/big.txt").unwrap();
-            fail_writes.store(true, Ordering::SeqCst);
-            let result = match operation {
-                "rename" => rename(b"/hello.txt", b"/moved"),
-                "rename-over" => rename(b"/hello.txt", b"/big.txt"),
-                "unlink" => unlink(b"/hello.txt"),
-                _ => link(b"/hello.txt", b"/linked"),
-            };
-            assert_eq!(result, Err(Errno::ENOSPC), "{operation}");
-            for reopened in [false, true] {
-                if reopened {
-                    reset();
-                    load_image(image.len() as u64, &mut image_bytes).unwrap();
-                    enable_resizable_persistence(Box::new(storage.clone()), base_digest, &mut image_bytes).unwrap();
-                }
-                let root_after = lstat(b"/").unwrap();
-                let file_after = lstat(b"/hello.txt").unwrap();
-                assert_eq!(file_after.st_ino, file_before.st_ino, "{operation}");
-                assert_eq!(file_after.st_nlink, file_before.st_nlink, "{operation}");
-                assert_eq!(lstat(b"/big.txt").unwrap().st_ino, replacement_before.st_ino, "{operation}");
-                assert_eq!(root_after.st_mtime_sec, root_before.st_mtime_sec, "{operation}");
-                assert_eq!(root_after.st_mtime_nsec, root_before.st_mtime_nsec, "{operation}");
-                assert!(matches!(lstat(b"/moved"), Err(Errno::ENOENT)), "{operation}");
-                assert!(matches!(lstat(b"/linked"), Err(Errno::ENOENT)), "{operation}");
-            }
-        }
-    }
-
-    #[test]
-    fn resizable_persistence_replays_namespace_timestamps() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let base_digest: [u8; 32] = Sha256::digest(&image).into();
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let reopen = || {
-            reset();
-            load_image(image.len() as u64, image_host(&image)).unwrap();
-            enable_resizable_persistence(Box::new(storage.clone()), base_digest, &mut image_host(&image)).unwrap();
-        };
-        let times = |path: &[u8]| {
-            let stat = lstat(path).unwrap();
-            (stat.st_mtime_sec, stat.st_mtime_nsec, stat.st_ctime_sec, stat.st_ctime_nsec)
-        };
-        reopen();
-        utimensat(b"/", 10, 1, -11, 2, 12, 3).unwrap();
-        reopen();
-        assert_eq!(times(b"/"), (-11, 2, 12, 3));
-
-        set_now(2_000, 1);
-        mkdir(b"/a", 0o755, 0, 0).unwrap();
-        assert_eq!(times(b"/"), (2_000, 1, 2_000, 1));
-        reopen();
-        assert_eq!(times(b"/"), (2_000, 1, 2_000, 1));
-
-        set_now(2_001, 2);
-        let handle = open(b"/a/file", O_CREAT | O_RDWR, 0o644, 0, 0).unwrap();
-        release_handle(handle);
-        assert_eq!(times(b"/a"), (2_001, 2, 2_001, 2));
-        reopen();
-        assert_eq!(times(b"/a"), (2_001, 2, 2_001, 2));
-
-        set_now(2_002, 3);
-        link(b"/a/file", b"/alias").unwrap();
-        assert_eq!(times(b"/"), (2_002, 3, 2_002, 3));
-        assert_eq!(times(b"/a/file").2, 2_002);
-        reopen();
-        assert_eq!(times(b"/"), (2_002, 3, 2_002, 3));
-        assert_eq!(times(b"/alias").2, 2_002);
-
-        let replaced = open(b"/a/moved", O_CREAT | O_RDWR, 0o644, 0, 0).unwrap();
-        release_handle(replaced);
-        link(b"/a/moved", b"/a/retained").unwrap();
-        set_now(2_003, 4);
-        rename(b"/alias", b"/a/moved").unwrap();
-        assert_eq!(times(b"/"), (2_003, 4, 2_003, 4));
-        assert_eq!(times(b"/a"), (2_003, 4, 2_003, 4));
-        assert_eq!(times(b"/a/file").2, 2_003);
-        assert_eq!(times(b"/a/retained").2, 2_003);
-        reopen();
-        assert_eq!(times(b"/"), (2_003, 4, 2_003, 4));
-        assert_eq!(times(b"/a"), (2_003, 4, 2_003, 4));
-        assert_eq!(times(b"/a/moved").2, 2_003);
-        assert_eq!(times(b"/a/retained").2, 2_003);
-
-        set_now(2_004, 5);
-        unlink(b"/a/moved").unwrap();
-        assert_eq!(times(b"/a"), (2_004, 5, 2_004, 5));
-        assert_eq!(times(b"/a/file").2, 2_004);
-        reopen();
-        assert_eq!(times(b"/a"), (2_004, 5, 2_004, 5));
-        assert_eq!(times(b"/a/file").2, 2_004);
-
-        set_now(2_005, 6);
-        symlink(b"file", b"/a/link", 0, 0).unwrap();
-        assert_eq!(times(b"/a"), (2_005, 6, 2_005, 6));
-        reopen();
-        assert_eq!(times(b"/a"), (2_005, 6, 2_005, 6));
-
-        set_now(2_006, 7);
-        unlink(b"/a/link").unwrap();
-        unlink(b"/a/retained").unwrap();
-        assert_eq!(times(b"/a"), (2_006, 7, 2_006, 7));
-        reopen();
-        assert_eq!(times(b"/a"), (2_006, 7, 2_006, 7));
-
-        set_now(2_007, 8);
-        unlink(b"/a/file").unwrap();
-        assert_eq!(times(b"/a"), (2_007, 8, 2_007, 8));
-        reopen();
-        assert_eq!(times(b"/a"), (2_007, 8, 2_007, 8));
-
-        set_now(2_008, 9);
-        rmdir(b"/a").unwrap();
-        assert_eq!(times(b"/"), (2_008, 9, 2_008, 9));
-        reopen();
-        assert_eq!(times(b"/"), (2_008, 9, 2_008, 9));
-        assert!(matches!(lstat(b"/a"), Err(Errno::ENOENT)));
-    }
-
-    #[test]
-    fn persistent_link_keeps_the_committed_ctime_when_clock_changes_during_flush() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let base_digest: [u8; 32] = Sha256::digest(&image).into();
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let change_on_flush = Arc::new(AtomicBool::new(false));
-        load_image(image.len() as u64, image_host(&image)).unwrap();
-        enable_resizable_persistence(
-            Box::new(ClockChangingStorage {
-                inner: storage.clone(),
-                change_on_flush: change_on_flush.clone(),
-            }),
-            base_digest,
-            &mut image_host(&image),
-        )
-        .unwrap();
-
-        set_now(2_000, 1);
-        change_on_flush.store(true, Ordering::SeqCst);
-        link(b"/hello.txt", b"/alias").unwrap();
-        let live = lstat(b"/hello.txt").unwrap();
-        assert_eq!((live.st_ctime_sec, live.st_ctime_nsec), (2_000, 1));
-        assert_eq!(live.st_nlink, 2);
-
-        reset();
-        load_image(image.len() as u64, image_host(&image)).unwrap();
-        enable_resizable_persistence(Box::new(storage), base_digest, &mut image_host(&image)).unwrap();
-        let reopened = lstat(b"/alias").unwrap();
-        assert_eq!((reopened.st_ctime_sec, reopened.st_ctime_nsec), (2_000, 1));
-        assert_eq!(reopened.st_nlink, 2);
-    }
-
-    #[test]
-    fn resizable_timestamp_writeback_tracks_only_dirty_inodes() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let base_digest: [u8; 32] = Sha256::digest(&image).into();
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut image_bytes = image_host(&image);
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(storage.clone()), base_digest, &mut image_bytes).unwrap();
-        let first = open(b"/hello.txt", O_RDWR, 0, 0, 0).unwrap();
-        let second = open(b"/big.txt", O_RDWR, 0, 0, 0).unwrap();
-        assert_eq!(write(first, 0, b"A", &mut image_bytes), Ok(1));
-        assert_eq!(write(second, 0, b"B", &mut image_bytes), Ok(1));
-        assert_eq!(ROOTFS.with(|state| state.dirty_persistent_timestamps.len()), 2);
-        chmod(b"/hello.txt", 0o600).unwrap();
-        assert_eq!(ROOTFS.with(|state| state.dirty_persistent_timestamps.len()), 1);
-        sync_persistence().unwrap();
-        assert!(ROOTFS.with(|state| state.dirty_persistent_timestamps.is_empty()));
-        release_handle(first);
-        release_handle(second);
-
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(storage), base_digest, &mut image_bytes).unwrap();
-        assert_eq!(lstat(b"/hello.txt").unwrap().st_mode & 0o777, 0o600);
-        let first = open(b"/hello.txt", O_RDONLY, 0, 0, 0).unwrap();
-        let second = open(b"/big.txt", O_RDONLY, 0, 0, 0).unwrap();
-        let mut byte = [0];
-        assert_eq!(read(first, 0, &mut byte, &mut image_bytes), Ok(1));
-        assert_eq!(byte, [b'A']);
-        assert_eq!(read(second, 0, &mut byte, &mut image_bytes), Ok(1));
-        assert_eq!(byte, [b'B']);
-        release_handle(first);
-        release_handle(second);
-    }
-
-    #[test]
-    fn accepted_timestamp_and_data_batches_drain_at_the_ordinary_io_limit() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_with_capacity(2 * 1024 * 1024, 128);
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut source = image_host(&image);
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-        let mut handles = Vec::new();
-        for index in 0..MAX_DIRTY_PERSISTENT_TIMESTAMPS {
-            let path = alloc::format!("/bounded-{index}");
-            handles.push(open(path.as_bytes(), O_CREAT | O_RDWR, 0o644, 0, 0).unwrap());
-        }
-        set_now(2_000, 3);
-        for (index, handle) in handles.iter().enumerate() {
-            assert_eq!(write(*handle, 0, &[index as u8], &mut source), Ok(1));
-        }
-        assert_eq!(ROOTFS.with(|state| state.dirty_persistent_timestamps.len()), MAX_DIRTY_PERSISTENT_TIMESTAMPS);
-        let used = crate::io_buffer::IO_MEMORY.usage().0;
-        {
-            let _quota = crate::io_buffer::test_budget(used);
-            sync_persistence().unwrap();
-            assert!(ROOTFS.with(|state| state.dirty_persistent_timestamps.is_empty()));
-            assert_eq!(crate::io_buffer::WRITEBACK_MEMORY.usage().0, 0);
-            assert!(crate::io_buffer::IO_MEMORY.usage().0 < used);
-        }
-        for handle in handles { release_handle(handle); }
-        reset();
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(storage), digest, &mut source).unwrap();
-        for index in 0..MAX_DIRTY_PERSISTENT_TIMESTAMPS {
-            let path = alloc::format!("/bounded-{index}");
-            let stat = lstat(path.as_bytes()).unwrap();
-            assert_eq!((stat.st_mtime_sec, stat.st_mtime_nsec), (2_000, 3));
-            let handle = open(path.as_bytes(), O_RDONLY, 0, 0, 0).unwrap();
-            let mut byte = [0];
-            assert_eq!(read(handle, 0, &mut byte, &mut source), Ok(1));
-            assert_eq!(byte, [index as u8]);
-            release_handle(handle);
-        }
-    }
-
-    #[test]
-    fn compaction_live_inode_scratch_refusal_leaves_target_and_namespace_unpublished() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let target = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut source = image_host(&image);
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-        let before = storage.0.lock().clone();
-        let inode = lstat(b"/hello.txt").unwrap().st_ino;
-        let limit = ROOTFS_METADATA.usage().1;
-        {
-            let _pressure = ROOTFS_METADATA.reserve_temporary(2 * limit).unwrap();
-            assert_eq!(prepare_persistence_compaction(Box::new(target.clone())), Err(Errno::ENOMEM));
-            assert!(target.0.lock().is_empty());
-            assert_eq!(*storage.0.lock(), before);
-            assert_eq!(lstat(b"/hello.txt").unwrap().st_ino, inode);
-            assert!(PREPARED_PERSISTENCE.lock().is_none());
-            assert_eq!(ROOTFS_METADATA.temporary_usage(), 2 * limit);
-        }
-        prepare_persistence_compaction(Box::new(target.clone())).unwrap();
-        assert!(!target.0.lock().is_empty());
-        assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-        cancel_persistence_compaction();
-        assert_eq!(*storage.0.lock(), before);
-    }
-
-    #[test]
-    fn resizable_timestamp_writeback_bounds_dirty_inodes() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_with_capacity(2 * 1024 * 1024, 128);
-        let base_digest: [u8; 32] = Sha256::digest(&image).into();
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut image_bytes = image_host(&image);
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(storage.clone()), base_digest, &mut image_bytes).unwrap();
-        let mut handles = Vec::new();
-        for index in 0..=MAX_DIRTY_PERSISTENT_TIMESTAMPS {
-            let path = alloc::format!("/dirty-{index}");
-            handles.push(open(path.as_bytes(), O_CREAT | O_RDWR, 0o644, 0, 0).unwrap());
-        }
-        for handle in handles.iter().take(MAX_DIRTY_PERSISTENT_TIMESTAMPS) {
-            assert_eq!(write(*handle, 0, b"X", &mut image_bytes), Ok(1));
-        }
-        assert_eq!(
-            ROOTFS.with(|state| state.dirty_persistent_timestamps.len()),
-            MAX_DIRTY_PERSISTENT_TIMESTAMPS
-        );
-        assert_eq!(
-            write(handles[MAX_DIRTY_PERSISTENT_TIMESTAMPS], 0, b"Y", &mut image_bytes),
-            Ok(1)
-        );
-        assert_eq!(ROOTFS.with(|state| state.dirty_persistent_timestamps.len()), 1);
-        sync_persistence().unwrap();
-        for handle in handles.iter().take(MAX_DIRTY_PERSISTENT_TIMESTAMPS) {
-            assert_eq!(truncate_handle(*handle, 2, &mut image_bytes), Ok(()));
-        }
-        assert_eq!(
-            ROOTFS.with(|state| state.dirty_persistent_timestamps.len()),
-            MAX_DIRTY_PERSISTENT_TIMESTAMPS
-        );
-        assert_eq!(
-            truncate_handle(handles[MAX_DIRTY_PERSISTENT_TIMESTAMPS], 2, &mut image_bytes),
-            Ok(())
-        );
-        assert_eq!(ROOTFS.with(|state| state.dirty_persistent_timestamps.len()), 1);
-        sync_persistence().unwrap();
-        for handle in handles {
-            release_handle(handle);
-        }
-
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(storage), base_digest, &mut image_bytes).unwrap();
-        for index in 0..=MAX_DIRTY_PERSISTENT_TIMESTAMPS {
-            let path = alloc::format!("/dirty-{index}");
-            let handle = open(path.as_bytes(), O_RDONLY, 0, 0, 0).unwrap();
-            let mut byte = [0];
-            assert_eq!(lstat(path.as_bytes()).unwrap().st_size, 2);
-            assert_eq!(read(handle, 0, &mut byte, &mut image_bytes), Ok(1));
-            assert_eq!(
-                byte[0],
-                if index == MAX_DIRTY_PERSISTENT_TIMESTAMPS { b'Y' } else { b'X' }
-            );
-            release_handle(handle);
-        }
-    }
-
-    #[test]
-    fn failed_timestamp_slot_writeback_preserves_prior_dirty_data() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_with_capacity(2 * 1024 * 1024, 128);
-        let base_digest: [u8; 32] = Sha256::digest(&image).into();
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let fail_writes = Arc::new(AtomicBool::new(false));
-        let mut image_bytes = image_host(&image);
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(
-            Box::new(FailingCreateStorage {
-                inner: storage.clone(),
-                fail_writes: fail_writes.clone(),
-            }),
-            base_digest,
-            &mut image_bytes,
-        ).unwrap();
-        let mut handles = Vec::new();
-        for index in 0..=MAX_DIRTY_PERSISTENT_TIMESTAMPS {
-            let path = alloc::format!("/dirty-{index}");
-            handles.push(open(path.as_bytes(), O_CREAT | O_RDWR, 0o644, 0, 0).unwrap());
-        }
-        assert_eq!(
-            write(handles[MAX_DIRTY_PERSISTENT_TIMESTAMPS], 0, b"Y", &mut image_bytes),
-            Ok(1)
-        );
-        sync_persistence().unwrap();
-        for handle in handles.iter().take(MAX_DIRTY_PERSISTENT_TIMESTAMPS) {
-            assert_eq!(write(*handle, 0, b"X", &mut image_bytes), Ok(1));
-        }
-        fail_writes.store(true, Ordering::SeqCst);
-        assert_eq!(
-            write(handles[MAX_DIRTY_PERSISTENT_TIMESTAMPS], 0, b"Y", &mut image_bytes),
-            Err(Errno::ENOSPC)
-        );
-        assert_eq!(
-            ROOTFS.with(|state| state.dirty_persistent_timestamps.len()),
-            MAX_DIRTY_PERSISTENT_TIMESTAMPS
-        );
-        let mut byte = [0];
-        assert_eq!(read(handles[0], 0, &mut byte, &mut image_bytes), Ok(1));
-        assert_eq!(byte, [b'X']);
-        assert_eq!(open(b"/dirty-64", O_TRUNC | O_RDWR, 0, 0, 0), Err(Errno::ENOSPC));
-        assert_eq!(lstat(b"/dirty-64").unwrap().st_size, 1);
-        assert_eq!(
-            read(handles[MAX_DIRTY_PERSISTENT_TIMESTAMPS], 0, &mut byte, &mut image_bytes),
-            Ok(1)
-        );
-        assert_eq!(byte, [b'Y']);
-        for handle in handles {
-            release_handle(handle);
-        }
-
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(storage), base_digest, &mut image_bytes).unwrap();
-        assert_eq!(lstat(b"/dirty-0").unwrap().st_size, 0);
-        assert_eq!(lstat(b"/dirty-64").unwrap().st_size, 1);
-    }
-
-    #[test]
-    fn failed_timestamp_writeback_keeps_dirty_inode_and_reopens_old_data() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let base_digest: [u8; 32] = Sha256::digest(&image).into();
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let fail_writes = Arc::new(AtomicBool::new(false));
-        let mut image_bytes = image_host(&image);
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(
-            Box::new(FailingCreateStorage {
-                inner: storage.clone(),
-                fail_writes: fail_writes.clone(),
-            }),
-            base_digest,
-            &mut image_bytes,
-        ).unwrap();
-        let handle = open(b"/hello.txt", O_RDWR, 0, 0, 0).unwrap();
-        assert_eq!(write(handle, 0, b"X", &mut image_bytes), Ok(1));
-        fail_writes.store(true, Ordering::SeqCst);
-        assert_eq!(sync_persistence(), Err(Errno::ENOSPC));
-        assert_eq!(ROOTFS.with(|state| state.dirty_persistent_timestamps.len()), 1);
-        let mut byte = [0];
-        assert_eq!(read(handle, 0, &mut byte, &mut image_bytes), Ok(1));
-        assert_eq!(byte, [b'X']);
-        release_handle(handle);
-
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(storage), base_digest, &mut image_bytes).unwrap();
-        let reopened = open(b"/hello.txt", O_RDONLY, 0, 0, 0).unwrap();
-        assert_eq!(read(reopened, 0, &mut byte, &mut image_bytes), Ok(1));
-        assert_eq!(byte, [b'h']);
-        release_handle(reopened);
-    }
-
-    #[test]
-    fn resizable_compaction_reclaims_closed_orphans_but_preserves_open_handles() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let base_digest: [u8; 32] = Sha256::digest(&image).into();
-        let source = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let first = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let first_index = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let second = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let second_index = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut image_bytes = image_host(&image);
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(source), base_digest, &mut image_bytes).unwrap();
-        let handle = open(b"/orphan", O_CREAT | O_RDWR, 0o644, 0, 0).unwrap();
-        let ino = fstat(handle).unwrap().st_ino;
-        let offset = 8 * 1024 * 1024 * 1024 + 7;
-        assert_eq!(write(handle, offset, b"DATA", &mut image_bytes), Ok(4));
-        sync_persistence().unwrap();
-        unlink(b"/orphan").unwrap();
-
-        prepare_persistence_compaction(Box::new(first.clone())).unwrap();
-        checkpoint_prepared_persistence(Box::new(first_index.clone())).unwrap();
-        activate_persistence_compaction().unwrap();
-        assert_eq!(
-            PERSISTENT_ROOTFS
-                .lock()
-                .as_ref()
-                .unwrap()
-                .journal
-                .state()
-                .metadata_entries()
-                .count(),
-            0
-        );
-        assert!(PERSISTENT_ROOTFS.lock().as_mut().unwrap().journal.metadata_value(&OverlayKey::Inode(ino)).unwrap().is_some());
-        let mut bytes = [0; 4];
-        assert_eq!(read(handle, offset, &mut bytes, &mut image_bytes), Ok(4));
-        assert_eq!(&bytes, b"DATA");
-        let first_size = first.0.lock().len();
-        let first_blocks = u64::from_le_bytes(first_index.0.lock()[80..88].try_into().unwrap());
-        assert_eq!(first_blocks, 1);
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence_indexed(
-            Box::new(first.clone()),
-            Box::new(first_index.clone()),
-            base_digest,
-            first_size as u64,
-            &mut image_bytes,
-        ).unwrap();
-        assert_eq!(
-            PERSISTENT_ROOTFS
-                .lock()
-                .as_ref()
-                .unwrap()
-                .journal
-                .state()
-                .metadata_entries()
-                .count(),
-            0
-        );
-        assert!(ROOTFS.with(|state| state.inodes.iter().flatten().all(|inode| inode.ino != ino)));
-
-        let base = open(b"/hello.txt", O_RDWR, 0, 0, 0).unwrap();
-        let base_ino = fstat(base).unwrap().st_ino;
-        assert_eq!(write(base, 0, b"OLD", &mut image_bytes), Ok(3));
-        sync_persistence().unwrap();
-        unlink(b"/hello.txt").unwrap();
-        release_handle(base);
-        mkdir(b"/removed-dir", 0o755, 0, 0).unwrap();
-        let removed_dir_ino = lstat(b"/removed-dir").unwrap().st_ino;
-        mkdir(b"/removed-dir/nested", 0o755, 0, 0).unwrap();
-        let nested_ino = lstat(b"/removed-dir/nested").unwrap().st_ino;
-        rmdir(b"/removed-dir/nested").unwrap();
-        rmdir(b"/removed-dir").unwrap();
-
-        prepare_persistence_compaction(Box::new(second.clone())).unwrap();
-        checkpoint_prepared_persistence(Box::new(second_index.clone())).unwrap();
-        activate_persistence_compaction().unwrap();
-        {
-            let mut active = PERSISTENT_ROOTFS.lock();
-            let journal = &mut active.as_mut().unwrap().journal;
-            for orphan in [ino, base_ino, removed_dir_ino, nested_ino] {
-                assert_eq!(journal.metadata_value(&OverlayKey::Inode(orphan)), Ok(None));
-            }
-            assert_eq!(journal.metadata_value(&OverlayKey::Dirent {
-                parent: removed_dir_ino,
-                name: b"nested".to_vec(),
-            }), Ok(None));
-        }
-        assert!(second.0.lock().len() < first_size);
-        let indexed_blocks = u64::from_le_bytes(second_index.0.lock()[80..88].try_into().unwrap());
-        assert_eq!(indexed_blocks, 0);
-        let checkpoint_end = second.0.lock().len() as u64;
-
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence_indexed(Box::new(second), Box::new(second_index), base_digest, checkpoint_end, &mut image_bytes).unwrap();
-        assert!(matches!(lstat(b"/orphan"), Err(Errno::ENOENT)));
-        assert!(matches!(lstat(b"/hello.txt"), Err(Errno::ENOENT)));
-        assert!(matches!(lstat(b"/removed-dir"), Err(Errno::ENOENT)));
-        let replacement = open(b"/replacement", O_CREAT | O_RDWR, 0o644, 0, 0).unwrap();
-        assert_eq!(fstat(replacement).unwrap().st_size, 0);
-        release_handle(replacement);
-    }
-
-    #[test]
-    fn resizable_compaction_drops_transient_dirent_tombstones_but_keeps_base_deletions() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let base_digest: [u8; 32] = Sha256::digest(&image).into();
-        let source = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let first = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let first_index = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let second = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let second_index = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut image_bytes = image_host(&image);
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(source), base_digest, &mut image_bytes).unwrap();
-        rename(b"/hello.txt", b"/moved").unwrap();
-        unlink(b"/moved").unwrap();
-        let replacement = open(b"/replacement", O_CREAT | O_RDWR, 0o644, 0, 0).unwrap();
-        release_handle(replacement);
-        rename(b"/replacement", b"/big.txt").unwrap();
-        unlink(b"/big.txt").unwrap();
-        for index in 0..64 {
-            let path = alloc::format!("/temporary-{index}");
-            let handle = open(path.as_bytes(), O_CREAT | O_RDWR, 0o644, 0, 0).unwrap();
-            release_handle(handle);
-            unlink(path.as_bytes()).unwrap();
-        }
-        prepare_persistence_compaction(Box::new(first.clone())).unwrap();
-        checkpoint_prepared_persistence(Box::new(first_index.clone())).unwrap();
-        activate_persistence_compaction().unwrap();
-        let base_key = OverlayKey::Dirent { parent: 1, name: b"hello.txt".to_vec() };
-        let replaced_base_key = OverlayKey::Dirent { parent: 1, name: b"big.txt".to_vec() };
-        let transient_key = OverlayKey::Dirent { parent: 1, name: b"temporary-0".to_vec() };
-        {
-            let mut active = PERSISTENT_ROOTFS.lock();
-            let journal = &mut active.as_mut().unwrap().journal;
-            assert_eq!(journal.metadata_value(&base_key), Ok(Some(None)));
-            assert_eq!(journal.metadata_value(&replaced_base_key), Ok(Some(None)));
-            assert_eq!(journal.metadata_value(&transient_key), Ok(None));
-            assert_eq!(journal.metadata_value(&OverlayKey::Dirent { parent: 1, name: b"moved".to_vec() }), Ok(None));
-        }
-        let first_len = first.0.lock().len();
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence_indexed(
-            Box::new(first), Box::new(first_index), base_digest, first_len as u64,
-            &mut image_bytes,
-        ).unwrap();
-        assert!(matches!(lstat(b"/hello.txt"), Err(Errno::ENOENT)));
-        assert!(matches!(lstat(b"/big.txt"), Err(Errno::ENOENT)));
-        assert!(matches!(lstat(b"/moved"), Err(Errno::ENOENT)));
-        assert!(matches!(lstat(b"/temporary-0"), Err(Errno::ENOENT)));
-        let handle = open(b"/temporary-next", O_CREAT | O_RDWR, 0o644, 0, 0).unwrap();
-        release_handle(handle);
-        unlink(b"/temporary-next").unwrap();
-        prepare_persistence_compaction(Box::new(second.clone())).unwrap();
-        checkpoint_prepared_persistence(Box::new(second_index.clone())).unwrap();
-        activate_persistence_compaction().unwrap();
-        assert_eq!(PERSISTENT_ROOTFS.lock().as_mut().unwrap().journal.metadata_value(&base_key), Ok(Some(None)));
-        assert_eq!(PERSISTENT_ROOTFS.lock().as_mut().unwrap().journal.metadata_value(&replaced_base_key), Ok(Some(None)));
-        assert_eq!(PERSISTENT_ROOTFS.lock().as_mut().unwrap().journal.metadata_value(&OverlayKey::Dirent {
-            parent: 1, name: b"temporary-next".to_vec(),
-        }), Ok(None));
-        let second_len = second.0.lock().len();
-        assert_eq!(second_len, first_len);
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence_indexed(
-            Box::new(second), Box::new(second_index), base_digest, second_len as u64,
-            &mut image_bytes,
-        ).unwrap();
-        assert!(matches!(lstat(b"/hello.txt"), Err(Errno::ENOENT)));
-        assert!(matches!(lstat(b"/big.txt"), Err(Errno::ENOENT)));
-        assert!(matches!(lstat(b"/temporary-next"), Err(Errno::ENOENT)));
-    }
-
-    #[test]
-    fn resizable_persistence_reopens_special_nodes_after_indexed_compaction_and_export() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let base_digest: [u8; 32] = Sha256::digest(&image).into();
-        let source = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let target = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let index = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut image_bytes = image_host(&image);
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(source), base_digest, &mut image_bytes).unwrap();
-        mknod_special(b"/created-fifo", 0o640, 7, 8, S_IFIFO).unwrap();
-        link(b"/created-fifo", b"/fifo-alias").unwrap();
-        mknod_special(b"/created-socket", 0o755, 9, 10, S_IFSOCK).unwrap();
-        assert_eq!(lstat(b"/created-fifo").unwrap().st_mode, S_IFIFO | 0o640);
-        sync_persistence().unwrap();
-        prepare_persistence_compaction(Box::new(target.clone())).unwrap();
-        checkpoint_prepared_persistence(Box::new(index.clone())).unwrap();
-        activate_persistence_compaction().unwrap();
-        let checkpoint_end = target.0.lock().len() as u64;
-
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence_indexed(Box::new(target), Box::new(index), base_digest, checkpoint_end, &mut image_bytes).unwrap();
-        let fifo = lstat(b"/created-fifo").unwrap();
-        assert_eq!(fifo.st_mode, S_IFIFO | 0o640);
-        assert_eq!(fifo.st_nlink, 2);
-        assert_eq!((fifo.st_uid, fifo.st_gid), (7, 8));
-        assert_eq!(lstat(b"/fifo-alias").unwrap().st_ino, fifo.st_ino);
-        assert_eq!(
-            unsafe { crate::fifo::global_fifo_table() }.lookup(b"/created-fifo"),
-            unsafe { crate::fifo::global_fifo_table() }.lookup(b"/fifo-alias"),
-        );
-        assert!(unsafe { crate::fifo::global_fifo_table() }.lookup(b"/created-fifo").is_some());
-        let socket = lstat(b"/created-socket").unwrap();
-        assert_eq!(socket.st_mode, S_IFSOCK | 0o755);
-        assert_eq!((socket.st_uid, socket.st_gid), (9, 10));
-
-        let snapshot = drain_container(8192, &mut image_bytes);
-        reset();
-        load_image(snapshot.len() as u64, image_host(&snapshot)).unwrap();
-        assert_eq!(lstat(b"/created-fifo").unwrap().st_mode, S_IFIFO | 0o640);
-        assert_eq!(lstat(b"/fifo-alias").unwrap().st_ino, lstat(b"/created-fifo").unwrap().st_ino);
-        assert!(unsafe { crate::fifo::global_fifo_table() }.lookup(b"/created-fifo").is_some());
-        assert_eq!(lstat(b"/created-socket").unwrap().st_mode, S_IFSOCK | 0o755);
-    }
-
-    #[test]
-    fn resizable_persistence_reopens_created_symlink_after_indexed_compaction() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let base_digest: [u8; 32] = Sha256::digest(&image).into();
-        let source = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let target = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let index = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut image_bytes = image_host(&image);
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(source.clone()), base_digest, &mut image_bytes).unwrap();
-        symlink(b"/hello.txt", b"/created-link", 7, 8).unwrap();
-        assert_eq!(lstat(b"/created-link").unwrap().st_mode & S_IFMT, S_IFLNK);
-        let mut bytes = [0; 32];
-        assert_eq!(readlink(b"/created-link", &mut bytes), Ok(10));
-        assert_eq!(&bytes[..10], b"/hello.txt");
-        link(b"/created-link", b"/alias-link").unwrap();
-        sync_persistence().unwrap();
-
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(source.clone()), base_digest, &mut image_bytes).unwrap();
-        assert_eq!(lstat(b"/created-link").unwrap().st_nlink, 2);
-        assert_eq!(readlink(b"/alias-link", &mut bytes), Ok(10));
-        unlink(b"/created-link").unwrap();
-        sync_persistence().unwrap();
-        prepare_persistence_compaction(Box::new(target.clone())).unwrap();
-        checkpoint_prepared_persistence(Box::new(index.clone())).unwrap();
-        activate_persistence_compaction().unwrap();
-        let checkpoint_end = target.0.lock().len() as u64;
-
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence_indexed(Box::new(target), Box::new(index), base_digest, checkpoint_end, &mut image_bytes).unwrap();
-        assert!(matches!(lstat(b"/created-link"), Err(Errno::ENOENT)));
-        assert_eq!(lstat(b"/alias-link").unwrap().st_nlink, 1);
-        assert_eq!(readlink(b"/alias-link", &mut bytes), Ok(10));
-        assert_eq!(&bytes[..10], b"/hello.txt");
-    }
-
-    #[test]
-    fn resizable_persistence_reopens_directory_tree_after_indexed_compaction() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let base_digest: [u8; 32] = Sha256::digest(&image).into();
-        let source = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let target = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let index = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut image_bytes = image_host(&image);
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(source.clone()), base_digest, &mut image_bytes).unwrap();
-        let root_links = lstat(b"/").unwrap().st_nlink;
-        mkdir(b"/created-dir", 0o750, 7, 8).unwrap();
-        mkdir(b"/empty-dir", 0o700, 7, 8).unwrap();
-        mkdir(b"/created-dir/nested", 0o700, 7, 8).unwrap();
-        assert_eq!(lstat(b"/").unwrap().st_nlink, root_links + 2);
-        let handle = open(b"/created-dir/nested/file", O_CREAT | O_RDWR, 0o640, 7, 8).unwrap();
-        assert_eq!(write(handle, 0, b"nested", &mut image_bytes), Ok(6));
-        release_handle(handle);
-        symlink(b"file", b"/created-dir/nested/link", 7, 8).unwrap();
-        rename(b"/created-dir", b"/moved-dir").unwrap();
-        assert_eq!(rmdir(b"/moved-dir"), Err(Errno::ENOTEMPTY));
-        assert_eq!(link(b"/moved-dir", b"/alias-dir"), Err(Errno::EPERM));
-        rmdir(b"/empty-dir").unwrap();
-        sync_persistence().unwrap();
-
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(source), base_digest, &mut image_bytes).unwrap();
-        assert_eq!(lstat(b"/").unwrap().st_nlink, root_links + 1);
-        assert!(matches!(lstat(b"/created-dir"), Err(Errno::ENOENT)));
-        assert!(matches!(lstat(b"/empty-dir"), Err(Errno::ENOENT)));
-        assert_eq!(lstat(b"/moved-dir").unwrap().st_mode & 0o777, 0o750);
-        assert_eq!(lstat(b"/moved-dir").unwrap().st_nlink, 3);
-        let mut link_target = [0; 8];
-        assert_eq!(readlink(b"/moved-dir/nested/link", &mut link_target), Ok(4));
-        assert_eq!(&link_target[..4], b"file");
-        let handle = open(b"/moved-dir/nested/file", O_RDONLY, 0, 0, 0).unwrap();
-        let mut content = [0; 6];
-        assert_eq!(read(handle, 0, &mut content, &mut image_bytes), Ok(6));
-        assert_eq!(&content, b"nested");
-        release_handle(handle);
-        prepare_persistence_compaction(Box::new(target.clone())).unwrap();
-        checkpoint_prepared_persistence(Box::new(index.clone())).unwrap();
-        activate_persistence_compaction().unwrap();
-        let checkpoint_end = target.0.lock().len() as u64;
-
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence_indexed(Box::new(target), Box::new(index), base_digest, checkpoint_end, &mut image_bytes).unwrap();
-        assert_eq!(lstat(b"/moved-dir").unwrap().st_nlink, 3);
-        assert_eq!(lstat(b"/moved-dir/nested/file").unwrap().st_size, 6);
-        assert_eq!(readlink(b"/moved-dir/nested/link", &mut link_target), Ok(4));
-    }
-
-    #[test]
-    fn resizable_persistence_refuses_directory_self_move_before_journaling() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let base_digest: [u8; 32] = Sha256::digest(&image).into();
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut image_bytes = image_host(&image);
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(storage.clone()), base_digest, &mut image_bytes).unwrap();
-        mkdir(b"/parent", 0o755, 0, 0).unwrap();
-        let journal_length = storage.0.lock().len();
-
-        assert_eq!(rename(b"/parent/", b"/parent/child"), Err(Errno::EINVAL));
-        assert_eq!(rename(b"/parent", b"/parent//child"), Err(Errno::EINVAL));
-        assert_eq!(storage.0.lock().len(), journal_length);
-        assert!(lstat(b"/parent").is_ok());
-        assert!(matches!(lstat(b"/parent/child"), Err(Errno::ENOENT)));
-
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(storage), base_digest, &mut image_bytes).unwrap();
-        assert!(lstat(b"/parent").is_ok());
-        assert!(matches!(lstat(b"/parent/child"), Err(Errno::ENOENT)));
-    }
-
-    #[test]
-    fn persistent_metadata_writer_refuses_unrecoverable_setid_namespace_updates() {
-        use crate::kandelo_image_write::{Content, KandeloImageConfig, KandeloImageWriter, NoContent};
-        let _guard = TestGuard::acquire();
-        let mut writer = KandeloImageWriter::mkfs_with_inode_capacity(KandeloImageConfig {
-            size_bytes: 64 * 1024, max_size_bytes: Some(1024 * 1024),
-            growable_to_bytes: 1024 * 1024, now_ms: 0,
-        }, Some(32)).unwrap();
-        writer.declare_deferred_section().unwrap();
-        writer.create_file(writer.root(), b"plain", 0o644, Content::Bytes(b"plain")).unwrap();
-        for (name, mode) in [(b"suid".as_slice(), 0o4755), (b"sgid", 0o2755), (b"both", 0o6755)] {
-            writer.create_file(writer.root(), name, mode, Content::Bytes(b"immutable")).unwrap();
-        }
-        let body = writer.finish().unwrap().to_vec(&NoContent).unwrap();
-        let image = crate::vfsi_container::wrap(&body, &crate::vfsi_container::ContainerSections {
-            lazy_json: b"", archive_json: None, metadata_json: None, kernel_lazy: None,
-        }).unwrap();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let mut source = image_host(&image);
-        for name in [b"suid".as_slice(), b"sgid", b"both"] {
-            let mut path = vec![b'/'];
-            path.extend_from_slice(name);
-            for operation in ["link", "unlink", "rename", "rename-over"] {
-                reset();
-                load_image(image.len() as u64, &mut source).unwrap();
-                let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-                enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-                let bytes = storage.0.lock().clone();
-                let tree = export_tree();
-                let usage = metadata_budget_usage().0;
-                let result = match operation {
-                    "link" => link(&path, b"/alias"),
-                    "unlink" => unlink(&path),
-                    "rename" => rename(&path, b"/moved"),
-                    _ => rename(b"/plain", &path),
-                };
-                assert_eq!(result, Err(Errno::EPERM), "{operation}");
-                assert_eq!(*storage.0.lock(), bytes, "{operation}");
-                assert_eq!(export_tree(), tree, "{operation}");
-                assert_eq!(metadata_budget_usage().0, usage, "{operation}");
-                assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-                reset();
-                load_image(image.len() as u64, &mut source).unwrap();
-                enable_resizable_persistence(Box::new(storage), digest, &mut source).unwrap();
-                assert_eq!(export_tree(), tree, "{operation}");
-            }
-        }
-    }
-
-    #[test]
-    fn persistent_metadata_writer_refuses_unrecoverable_special_permissions() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let digest: [u8; 32] = Sha256::digest(&image).into();
-        let mut source = image_host(&image);
-        load_image(image.len() as u64, &mut source).unwrap();
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        enable_resizable_persistence(Box::new(storage.clone()), digest, &mut source).unwrap();
-        mknod_special(b"/fifo-permissions", 0o600, 7, 8, S_IFIFO).unwrap();
-        mknod_special(b"/socket-permissions", 0o600, 9, 10, S_IFSOCK).unwrap();
-        mkdir(b"/setgid-directory", 0o755, 0, 0).unwrap();
-        chmod(b"/setgid-directory", 0o2775).unwrap();
-        chmod(b"/fifo-permissions", 0o1600).unwrap();
-        chmod(b"/socket-permissions", 0o1600).unwrap();
-        for mode in [0o4600, 0o2600, 0o6600] {
-            for path in [b"/fifo-permissions".as_slice(), b"/socket-permissions"] {
-                let bytes = storage.0.lock().clone();
-                let tree = export_tree();
-                let usage = metadata_budget_usage().0;
-                assert_eq!(chmod(path, mode), Err(Errno::EPERM));
-                assert_eq!(*storage.0.lock(), bytes);
-                assert_eq!(export_tree(), tree);
-                assert_eq!(metadata_budget_usage().0, usage);
-                assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-            }
-            let fifo_handle = inode_to_file_handle(walk_to_inode(b"/fifo-permissions").unwrap());
-            let bytes = storage.0.lock().clone();
-            let tree = export_tree();
-            assert_eq!(fchmod(fifo_handle, mode), Err(Errno::EPERM));
-            assert_eq!(*storage.0.lock(), bytes);
-            assert_eq!(export_tree(), tree);
-            for kind in [S_IFIFO, S_IFSOCK] {
-                let bytes = storage.0.lock().clone();
-                let tree = export_tree();
-                let usage = metadata_budget_usage().0;
-                assert_eq!(mknod_special(b"/invalid-special", mode, 0, 0, kind), Err(Errno::EPERM));
-                assert_eq!(*storage.0.lock(), bytes);
-                assert_eq!(export_tree(), tree);
-                assert_eq!(metadata_budget_usage().0, usage);
-                assert_eq!(ROOTFS_METADATA.temporary_usage(), 0);
-            }
-        }
-        let tree = export_tree();
-        reset();
-        load_image(image.len() as u64, &mut source).unwrap();
-        enable_resizable_persistence(Box::new(storage), digest, &mut source).unwrap();
-        assert_eq!(export_tree(), tree);
-    }
-
-    #[test]
-    fn resizable_persistence_replays_explicit_metadata_updates() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let base_digest: [u8; 32] = Sha256::digest(&image).into();
-        let source = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let target = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let index = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut image_bytes = image_host(&image);
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(source.clone()), base_digest, &mut image_bytes).unwrap();
-        chmod(b"/hello.txt", 0o640).unwrap();
-        chown(b"/hello.txt", 7, 8, true).unwrap();
-        utimensat(b"/hello.txt", 123, 456, 234, 567, 345, 678).unwrap();
-        assert_eq!(chmod(b"/hello.txt", 0o4755), Err(Errno::EPERM));
-        let handle = open(b"/created-meta", O_CREAT | O_RDWR, 0o644, 1, 2).unwrap();
-        fchmod(handle, 0o600).unwrap();
-        fchown(handle, 9, 10, true).unwrap();
-        assert_eq!(fchmod(handle, 0o6755), Err(Errno::EPERM));
-        release_handle(handle);
-        mkdir(b"/metadata-dir", 0o755, 1, 2).unwrap();
-        chmod(b"/metadata-dir", 0o700).unwrap();
-        chown(b"/metadata-dir", 11, 12, false).unwrap();
-        sync_persistence().unwrap();
-
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(source), base_digest, &mut image_bytes).unwrap();
-        let base = lstat(b"/hello.txt").unwrap();
-        assert_eq!(base.st_mode & 0o7777, 0o640);
-        assert_eq!((base.st_uid, base.st_gid), (7, 8));
-        assert_eq!((base.st_atime_sec, base.st_atime_nsec), (123, 456));
-        assert_eq!((base.st_mtime_sec, base.st_mtime_nsec), (234, 567));
-        assert_eq!((base.st_ctime_sec, base.st_ctime_nsec), (345, 678));
-        let created = lstat(b"/created-meta").unwrap();
-        assert_eq!(created.st_mode & 0o7777, 0o600);
-        assert_eq!((created.st_uid, created.st_gid), (9, 10));
-        let directory = lstat(b"/metadata-dir").unwrap();
-        assert_eq!(directory.st_mode & 0o7777, 0o700);
-        assert_eq!((directory.st_uid, directory.st_gid), (11, 12));
-        prepare_persistence_compaction(Box::new(target.clone())).unwrap();
-        checkpoint_prepared_persistence(Box::new(index.clone())).unwrap();
-        activate_persistence_compaction().unwrap();
-        let checkpoint_end = target.0.lock().len() as u64;
-
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence_indexed(Box::new(target), Box::new(index), base_digest, checkpoint_end, &mut image_bytes).unwrap();
-        assert_eq!(lstat(b"/hello.txt").unwrap().st_mtime_sec, 234);
-        assert_eq!(lstat(b"/created-meta").unwrap().st_mode & 0o7777, 0o600);
-        assert_eq!(lstat(b"/metadata-dir").unwrap().st_uid, 11);
-    }
-
-    #[test]
-    fn failed_persistent_metadata_update_does_not_change_live_inode() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let base_digest: [u8; 32] = Sha256::digest(&image).into();
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let fail_writes = Arc::new(AtomicBool::new(false));
-        let mut image_bytes = image_host(&image);
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(
-            Box::new(FailingCreateStorage { inner: storage.clone(), fail_writes: fail_writes.clone() }),
-            base_digest,
-            &mut image_bytes,
-        ).unwrap();
-        let before = lstat(b"/hello.txt").unwrap();
-        fail_writes.store(true, Ordering::SeqCst);
-        assert_eq!(chmod(b"/hello.txt", 0o600), Err(Errno::ENOSPC));
-        assert_eq!(lstat(b"/hello.txt").unwrap().st_mode, before.st_mode);
-        assert_eq!(lstat(b"/hello.txt").unwrap().st_ctime_sec, before.st_ctime_sec);
-
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(storage), base_digest, &mut image_bytes).unwrap();
-        assert_eq!(lstat(b"/hello.txt").unwrap().st_mode, before.st_mode);
-    }
-
-    #[test]
-    fn resizable_persistence_syncs_write_and_truncate_timestamps() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let base_digest: [u8; 32] = Sha256::digest(&image).into();
-        let source = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let target = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let index = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut image_bytes = image_host(&image);
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(source.clone()), base_digest, &mut image_bytes).unwrap();
-        let handle = open(b"/hello.txt", O_RDWR, 0, 0, 0).unwrap();
-        assert_eq!(write(handle, 0, b"TIME", &mut image_bytes), Ok(4));
-        let written = fstat(handle).unwrap();
-        sync_persistence().unwrap();
-        release_handle(handle);
-
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence(Box::new(source), base_digest, &mut image_bytes).unwrap();
-        let reopened = lstat(b"/hello.txt").unwrap();
-        assert_eq!((reopened.st_mtime_sec, reopened.st_mtime_nsec), (written.st_mtime_sec, written.st_mtime_nsec));
-        let handle = open(b"/hello.txt", O_RDWR, 0, 0, 0).unwrap();
-        truncate_handle(handle, 0, &mut image_bytes).unwrap();
-        let truncated = fstat(handle).unwrap();
-        release_handle(handle);
-        prepare_persistence_compaction(Box::new(target.clone())).unwrap();
-        checkpoint_prepared_persistence(Box::new(index.clone())).unwrap();
-        activate_persistence_compaction().unwrap();
-        let checkpoint_end = target.0.lock().len() as u64;
-
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_resizable_persistence_indexed(Box::new(target), Box::new(index), base_digest, checkpoint_end, &mut image_bytes).unwrap();
-        let reopened = lstat(b"/hello.txt").unwrap();
-        assert_eq!(reopened.st_size, 0);
-        assert_eq!((reopened.st_mtime_sec, reopened.st_mtime_nsec), (truncated.st_mtime_sec, truncated.st_mtime_nsec));
-    }
-
-    #[test]
-    fn persistent_graph_validation_merges_changes_in_wide_base_directory() {
-        let mut state = RootfsState::new();
-        let root_index = state.mount_root().unwrap();
-        for number in 0..4096 {
-            let ino = state.alloc_ino();
-            let index = state.insert_inode(Inode::new(
-                InodeKind::Regular(Vec::new()),
-                0o644,
-                0,
-                0,
-                1,
-                ino,
-            )).unwrap();
-            let InodeKind::Dir(entries) = &mut state.get_mut(root_index).unwrap().kind else {
-                panic!("root must be a directory");
-            };
-            entries.try_insert(alloc::format!("base-{number:04}").as_bytes(), index).unwrap();
-        }
-        let created_ino = state.next_ino;
-        let created = vec![(
-            created_ino,
-            Inode::new(InodeKind::PersistentRegular, 0o644, 0, 0, 1, created_ino),
-        )];
-        let storage: Box<dyn OverlayStorage + Send> =
-            Box::new(SharedJournalStorage(Arc::new(Mutex::new(Vec::new()))));
-        let mut journal = OverlayJournal::open(storage, [0; 32]).unwrap();
-        journal
-            .commit(&[
-                Mutation::Put {
-                    key: OverlayKey::Dirent {
-                        parent: 1,
-                        name: b"base-0001".to_vec(),
-                    },
-                    value: created_ino.to_le_bytes().to_vec(),
-                },
-                Mutation::Delete {
-                    key: OverlayKey::Dirent {
-                        parent: 1,
-                        name: b"base-0002".to_vec(),
-                    },
-                },
-                Mutation::Put {
-                    key: OverlayKey::Dirent {
-                        parent: 1,
-                        name: b"new-link".to_vec(),
-                    },
-                    value: created_ino.to_le_bytes().to_vec(),
-                },
-            ])
-            .unwrap();
-        assert_eq!(
-            validate_persistent_dirents(&state, &mut journal, &created),
-            Ok(())
-        );
-    }
-
-    #[test]
-    fn persistent_graph_validation_rejects_disconnected_directory_cycle() {
-        let mut state = RootfsState::new();
-        state.mount_root().unwrap();
-        let created = vec![
-            (
-                10,
-                Inode::new(InodeKind::Dir(DirectoryEntries::new()), 0o755, 0, 0, 2, 10),
-            ),
-            (
-                11,
-                Inode::new(InodeKind::Dir(DirectoryEntries::new()), 0o755, 0, 0, 2, 11),
-            ),
-        ];
-        let storage: Box<dyn OverlayStorage + Send> =
-            Box::new(SharedJournalStorage(Arc::new(Mutex::new(Vec::new()))));
-        let mut journal = OverlayJournal::open(storage, [0; 32]).unwrap();
-        journal
-            .commit(&[
-                Mutation::Put {
-                    key: OverlayKey::Dirent {
-                        parent: 10,
-                        name: b"child".to_vec(),
-                    },
-                    value: 11u64.to_le_bytes().to_vec(),
-                },
-                Mutation::Put {
-                    key: OverlayKey::Dirent {
-                        parent: 11,
-                        name: b"parent".to_vec(),
-                    },
-                    value: 10u64.to_le_bytes().to_vec(),
-                },
-            ])
-            .unwrap();
-        assert_eq!(
-            validate_persistent_dirents(&state, &mut journal, &created),
-            Err(Errno::EIO)
-        );
-    }
-
-    #[test]
-    fn persistent_dirent_replay_uses_inode_numbers_not_arena_order() {
-        let mut state = RootfsState::new();
-        let root = state.mount_root().unwrap();
-        let later = state.insert_inode(Inode::new(
-            InodeKind::PersistentRegular,
-            0o644,
-            0,
-            0,
-            0,
-            9,
-        )).unwrap();
-        let earlier = state.insert_inode(Inode::new(
-            InodeKind::PersistentRegular,
-            0o644,
-            0,
-            0,
-            0,
-            3,
-        )).unwrap();
-        let storage: Box<dyn OverlayStorage + Send> =
-            Box::new(SharedJournalStorage(Arc::new(Mutex::new(Vec::new()))));
-        let mut journal = OverlayJournal::open(storage, [0; 32]).unwrap();
-        journal
-            .commit(&[
-                Mutation::Put {
-                    key: OverlayKey::Dirent {
-                        parent: 1,
-                        name: b"earlier".to_vec(),
-                    },
-                    value: 3u64.to_le_bytes().to_vec(),
-                },
-                Mutation::Put {
-                    key: OverlayKey::Dirent {
-                        parent: 1,
-                        name: b"later".to_vec(),
-                    },
-                    value: 9u64.to_le_bytes().to_vec(),
-                },
-            ])
-            .unwrap();
-        validate_persistent_dirents(&state, &mut journal, &[]).unwrap();
-        apply_persistent_dirents(&mut state, &mut journal).unwrap();
-        let InodeKind::Dir(entries) = &state.get(root).unwrap().kind else {
-            panic!("root must be a directory");
-        };
-        assert_eq!(entries.get(b"earlier".as_slice()), Some(&earlier));
-        assert_eq!(entries.get(b"later".as_slice()), Some(&later));
-    }
-
-    #[test]
-    fn rejected_persistence_metadata_preserves_the_unrepaired_journal() {
-        use crate::persistent_overlay::{Mutation, OverlayKey};
-
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let base_digest: [u8; 32] = Sha256::digest(&image).into();
-        let mut image_bytes = image_host(&image);
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut journal = OverlayJournal::open(storage.clone(), base_digest).unwrap();
-        let created = Inode::new(InodeKind::PersistentRegular, 0o644, 0, 0, 1, 99_999);
-        let mut record = encode_persistent_inode(&created).unwrap();
-        record[0] = 2;
-        journal.commit(&[Mutation::Put { key: OverlayKey::Inode(created.ino), value: record }]).unwrap();
-        drop(journal);
-        storage.0.lock().extend_from_slice(b"incomplete next transaction");
-        let original = storage.0.lock().clone();
-        let next_ino = ROOTFS.with(|state| state.next_ino);
-        assert_eq!(enable_resizable_persistence(Box::new(storage.clone()), base_digest, &mut image_bytes), Err(Errno::EIO));
-        assert_eq!(*storage.0.lock(), original);
-        assert_eq!(ROOTFS.with(|state| state.next_ino), next_ino);
-    }
-
-    #[test]
-    fn resizable_persistence_rejects_namespace_and_unknown_file_records() {
-        use crate::persistent_overlay::{Mutation, OverlayKey};
-
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let base_digest: [u8; 32] = Sha256::digest(&image).into();
-        let mut image_bytes = image_host(&image);
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-
-        let namespace = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut journal = OverlayJournal::open(namespace.clone(), base_digest).unwrap();
-        journal
-            .commit(&[Mutation::Put {
-                key: OverlayKey::Dirent {
-                    parent: 1,
-                    name: b"new".to_vec(),
-                },
-                value: 7u64.to_le_bytes().to_vec(),
-            }])
-            .unwrap();
-        assert_eq!(
-            enable_resizable_persistence(Box::new(namespace), base_digest, &mut image_bytes),
-            Err(Errno::EIO)
-        );
-
-        let removed_directory = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut journal = OverlayJournal::open(removed_directory.clone(), base_digest).unwrap();
-        journal
-            .commit(&[Mutation::Delete {
-                key: OverlayKey::Dirent {
-                    parent: 1,
-                    name: b"dir".to_vec(),
-                },
-            }])
-            .unwrap();
-        assert_eq!(
-            enable_resizable_persistence(Box::new(removed_directory), base_digest, &mut image_bytes),
-            Err(Errno::EIO)
-        );
-
-        let unknown_parent = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut journal = OverlayJournal::open(unknown_parent.clone(), base_digest).unwrap();
-        journal
-            .commit(&[Mutation::Delete {
-                key: OverlayKey::Dirent {
-                    parent: 99_999,
-                    name: b"hello.txt".to_vec(),
-                },
-            }])
-            .unwrap();
-        assert_eq!(
-            enable_resizable_persistence(Box::new(unknown_parent), base_digest, &mut image_bytes),
-            Err(Errno::EIO)
-        );
-
-        let malformed_inode = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut journal = OverlayJournal::open(malformed_inode.clone(), base_digest).unwrap();
-        journal
-            .commit(&[Mutation::Put {
-                key: OverlayKey::Inode(99_999),
-                value: b"not a persistent inode".to_vec(),
-            }])
-            .unwrap();
-        assert_eq!(
-            enable_resizable_persistence(Box::new(malformed_inode), base_digest, &mut image_bytes),
-            Err(Errno::EIO)
-        );
-
-        let invalid_creation = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut journal = OverlayJournal::open(invalid_creation.clone(), base_digest).unwrap();
-        let created = Inode::new(InodeKind::PersistentRegular, 0o644, 0, 0, 1, 99_999);
-        journal
-            .commit(&[
-                Mutation::Put {
-                    key: OverlayKey::Inode(created.ino),
-                    value: encode_persistent_inode(&created).unwrap(),
-                },
-                Mutation::Put {
-                    key: OverlayKey::Dirent {
-                        parent: 99_998,
-                        name: b"ghost".to_vec(),
-                    },
-                    value: created.ino.to_le_bytes().to_vec(),
-                },
-            ])
-            .unwrap();
-        let next_ino = ROOTFS.with(|state| state.next_ino);
-        assert_eq!(
-            enable_resizable_persistence(Box::new(invalid_creation), base_digest, &mut image_bytes),
-            Err(Errno::EIO)
-        );
-        assert_eq!(ROOTFS.with(|state| state.next_ino), next_ino);
-
-        let linked_directory = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut journal = OverlayJournal::open(linked_directory.clone(), base_digest).unwrap();
-        let created_dir = Inode::new(InodeKind::Dir(DirectoryEntries::new()), 0o755, 0, 0, 2, 99_999);
-        journal.commit(&[
-            Mutation::Put {
-                key: OverlayKey::Inode(created_dir.ino),
-                value: encode_persistent_inode(&created_dir).unwrap(),
-            },
-            Mutation::Put {
-                key: OverlayKey::Dirent { parent: 1, name: b"first-dir".to_vec() },
-                value: created_dir.ino.to_le_bytes().to_vec(),
-            },
-            Mutation::Put {
-                key: OverlayKey::Dirent { parent: 1, name: b"second-dir".to_vec() },
-                value: created_dir.ino.to_le_bytes().to_vec(),
-            },
-        ]).unwrap();
-        assert_eq!(enable_resizable_persistence(Box::new(linked_directory), base_digest, &mut image_bytes), Err(Errno::EIO));
-        assert!(matches!(lstat(b"/first-dir"), Err(Errno::ENOENT)));
-
-        let cyclic_directory = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut journal = OverlayJournal::open(cyclic_directory.clone(), base_digest).unwrap();
-        journal.commit(&[
-            Mutation::Put {
-                key: OverlayKey::Inode(created_dir.ino),
-                value: encode_persistent_inode(&created_dir).unwrap(),
-            },
-            Mutation::Put {
-                key: OverlayKey::Dirent { parent: 1, name: b"cycle".to_vec() },
-                value: created_dir.ino.to_le_bytes().to_vec(),
-            },
-            Mutation::Put {
-                key: OverlayKey::Dirent { parent: created_dir.ino, name: b"back".to_vec() },
-                value: 1u64.to_le_bytes().to_vec(),
-            },
-        ]).unwrap();
-        assert_eq!(enable_resizable_persistence(Box::new(cyclic_directory), base_digest, &mut image_bytes), Err(Errno::EIO));
-        assert!(matches!(lstat(b"/cycle"), Err(Errno::ENOENT)));
-
-        let invalid_metadata = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut journal = OverlayJournal::open(invalid_metadata.clone(), base_digest).unwrap();
-        let base_inode = lstat(b"/hello.txt").unwrap().st_ino;
-        let mut metadata = ROOTFS.with(|state| {
-            PersistentInodeMetadata::from_inode(
-                state.inodes.iter().flatten().find(|inode| inode.ino == base_inode).unwrap(),
-            )
-        });
-        metadata.atime_nsec = 1_000_000_000;
-        journal.commit(&[Mutation::Put {
-            key: OverlayKey::Inode(base_inode),
-            value: encode_inode_record(4, &[], metadata).unwrap(),
-        }]).unwrap();
-        assert_eq!(enable_resizable_persistence(Box::new(invalid_metadata), base_digest, &mut image_bytes), Err(Errno::EIO));
-        assert!(lstat(b"/hello.txt").unwrap().st_atime_nsec < 1_000_000_000);
-
-        let unknown = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut journal = OverlayJournal::open(unknown.clone(), base_digest).unwrap();
-        journal
-            .commit(&[Mutation::Put {
-                key: OverlayKey::FileSize(99_999),
-                value: 1u64.to_le_bytes().to_vec(),
-            }])
-            .unwrap();
-        assert_eq!(
-            enable_resizable_persistence(Box::new(unknown), base_digest, &mut image_bytes),
-            Err(Errno::EIO)
-        );
-
-        let oversized = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut journal = OverlayJournal::open(oversized.clone(), base_digest).unwrap();
-        journal
-            .commit(&[Mutation::Put {
-                key: OverlayKey::FileSize(lstat(b"/hello.txt").unwrap().st_ino),
-                value: (i64::MAX as u64 + 1).to_le_bytes().to_vec(),
-            }])
-            .unwrap();
-        assert_eq!(
-            enable_resizable_persistence(Box::new(oversized), base_digest, &mut image_bytes),
-            Err(Errno::EIO)
-        );
-    }
-
-    #[test]
-    fn prepared_checkpoint_survives_activation_and_reopen() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let base_digest: [u8; 32] = Sha256::digest(&image).into();
-        let source = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let target = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let index = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
-        let mut image_bytes = image_host(&image);
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_fixed_persistence(Box::new(source), base_digest, &mut image_bytes).unwrap();
-        let handle = open(b"/hello.txt", O_RDWR, 0, 0, 0).unwrap();
-        assert_eq!(write(handle, 6, b"KIFS", &mut image_bytes).unwrap(), 4);
-        sync_persistence().unwrap();
-        prepare_persistence_compaction(Box::new(target.clone())).unwrap();
-        checkpoint_prepared_persistence(Box::new(index.clone())).unwrap();
-        activate_persistence_compaction().unwrap();
-        let checkpoint_end = target.0.lock().len() as u64;
-        let mut changed = [0u8; 16];
-        let count = read(handle, 0, &mut changed, &mut image_bytes).unwrap();
-        assert_eq!(&changed[..count], b"hello KIFS\n");
-        release_handle(handle);
-
-        reset();
-        load_image(image.len() as u64, &mut image_bytes).unwrap();
-        enable_fixed_persistence_indexed(
-            Box::new(target),
-            Box::new(index),
-            base_digest,
-            checkpoint_end,
-            &mut image_bytes,
-        )
-        .unwrap();
-        let handle = open(b"/hello.txt", O_RDONLY, 0, 0, 0).unwrap();
-        let count = read(handle, 0, &mut changed, &mut image_bytes).unwrap();
-        assert_eq!(&changed[..count], b"hello KIFS\n");
-        release_handle(handle);
-    }
-
-    /// 45,000 bytes is past KIFS's ten direct block pointers, so this read
-    /// exercises the single-indirect path through the same host image window.
-    #[test]
-    fn image_backed_read_spans_indirect_blocks() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
+        let image = tiny_image().to_vec();
         let mut host = image_host(&image);
         load_image(image.len() as u64, &mut host).expect("load image");
 
@@ -20080,22 +10254,7 @@ pub(crate) mod tests {
         }
         assert_eq!(filled, 45_000);
 
-        // Cross-check against a DIRECT mount of the same image: same bytes,
-        // reached without the store, without the remembered geometry, and
-        // without `KandeloImageFs::from_geometry`. If the plumbing this item adds ever
-        // mis-addresses a block, the two disagree.
-        let direct_source = crate::kandelo_image_fs::unwrap_vfsi(&image).expect("vfsi body");
-        let direct = crate::kandelo_image_fs::KandeloImageFs::mount(direct_source).expect("direct mount");
-        let big_ino = direct.resolve(b"/big.txt", true).expect("resolve");
-        let mut expected = alloc::vec![0u8; 45_000];
-        let mut done = 0usize;
-        while done < expected.len() {
-            let n = direct
-                .read_at(big_ino, done as u64, &mut expected[done..])
-                .expect("direct read");
-            assert_ne!(n, 0);
-            done += n;
-        }
+        let expected: Vec<u8> = (0..45_000).map(|i| (i % 251) as u8).collect();
         assert_eq!(whole, expected);
         // Reading past the last block stops at the file size, not at a block
         // boundary.
@@ -20109,7 +10268,7 @@ pub(crate) mod tests {
     #[test]
     fn image_backed_copy_on_write_materializes_from_the_image() {
         let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
+        let image = tiny_image().to_vec();
         let mut host = image_host(&image);
         load_image(image.len() as u64, &mut host).expect("load image");
 
@@ -20168,7 +10327,7 @@ pub(crate) mod tests {
     #[test]
     fn reset_drops_the_image_geometry_with_the_tree() {
         let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
+        let image = tiny_image().to_vec();
         load_image(image.len() as u64, image_host(&image)).expect("load image");
         ROOTFS.with(|state| assert!(state.image.is_some()));
         reset();
@@ -20176,98 +10335,10 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn load_image_rejects_an_image_that_declares_no_deferred_section() {
-        let _guard = TestGuard::acquire();
-        // `tiny_vfs()` carries no `SDEF` section, so it predates the kernel's
-        // ability to read deferred files out of an image.
-        // Loading it would build a tree where every deferred file reports size
-        // 0 — wrong, and indistinguishable from right. It must fail loudly and
-        // be rebuilt, not be read on a best-effort basis.
-        assert_eq!(
-            load_image(tiny_vfs().len() as u64, image_host(tiny_vfs())).unwrap_err(),
-            Errno::EINVAL
-        );
-        assert_eq!(lstat(b"/big.txt").unwrap_err(), Errno::ENOENT);
-    }
-
-    #[test]
-    fn load_image_accepts_an_image_whose_deferred_section_is_empty() {
-        let _guard = TestGuard::acquire();
-        // An image with genuinely no lazy files still declares the section, and
-        // that is what distinguishes it from a stale one.
-        let image = tiny_vfs_described().to_vec();
-        assert_eq!(load_image(image.len() as u64, image_host(&image)).unwrap(), 6);
-        assert_eq!(lstat(b"/big.txt").expect("big").st_size, 45_000);
-    }
-
-    #[test]
-    fn deferred_metadata_source_errors_reset_partial_image_state_and_allow_reload() {
-        use crate::kandelo_image_write::{KandeloImageConfig, KandeloImageWriter, NoContent};
-        let _guard = TestGuard::acquire();
-        let mut writer = KandeloImageWriter::mkfs(KandeloImageConfig::fixed(64 * 1024)).unwrap();
-        writer.create_deferred_file(writer.root(), b"lazy", 0o644,
-            123, 0, b"", b"https://example.invalid/data", b"", &[7; 8193]).unwrap();
-        let body = writer.finish().unwrap().to_vec(&NoContent).unwrap();
-        let read_u32 = |offset: usize| u32::from_le_bytes(body[offset..offset + 4].try_into().unwrap());
-        let metadata_inode = read_u32(76) as usize;
-        let inode_table = read_u32(36) as usize * 4096;
-        let first_block = read_u32(inode_table + metadata_inode * 128 + crate::kandelo_image_fs::INO_DIRECT);
-        let payload_offset = 16 + u64::from(first_block) * 4096
-            + u64::from(crate::sdef::HEADER_SIZE) + u64::from(crate::sdef::RECORD_HEADER_SIZE);
-        let image = crate::vfsi_container::wrap(&body, &crate::vfsi_container::ContainerSections {
-            lazy_json: b"", archive_json: None, metadata_json: None, kernel_lazy: None,
-        }).unwrap();
-        for error in [Errno::EAGAIN, Errno::ENOMEM, Errno::EIO, Errno::ENOSPC] {
-            let mut source = image_host(&image);
-            let mut failed = false;
-            assert_eq!(load_image(image.len() as u64, |request, bytes| {
-                if matches!(request, ByteReq::Image { offset } if offset >= payload_offset) {
-                    failed = true;
-                    return Err(error);
-                }
-                source(request, bytes)
-            }), Err(error));
-            assert!(failed);
-            ROOTFS.with(|state| {
-                assert!(state.image.is_none());
-                assert!(state.root.is_none());
-                assert!(state.inodes.is_empty());
-            });
-            load_image(image.len() as u64, image_host(&image)).unwrap();
-            assert_eq!(lstat(b"/lazy").unwrap().st_size, 123);
-        }
-    }
-
-    #[test]
-    fn load_image_rejects_a_malformed_container_and_resets_the_store() {
-        let _guard = TestGuard::acquire();
-        build_sample_tree();
-        assert!(lstat(b"/").is_ok());
-
-        let mut bad = tiny_vfs_described().to_vec();
-        bad[0] ^= 0xff; // break the VFSI magic
-        assert_eq!(
-            load_image(bad.len() as u64, image_host(&bad)).unwrap_err(),
-            Errno::EINVAL
-        );
-        // Not just "the new tree is absent": the PREVIOUS tree is gone too, so a
-        // failed load can never leave a caller reading a half-replaced base.
-        assert_eq!(lstat(b"/a").unwrap_err(), Errno::ENOENT);
-    }
-
-    #[test]
     fn load_image_rejects_an_image_shorter_than_the_host_declared() {
         let _guard = TestGuard::acquire();
-        // The host claims a longer image than it can serve, and the cut lands in
-        // a block the loader must read (the inode table): this container is not
-        // the size it says, and that is refused.
-        //
-        // A cut inside the trailing host-side JSON sections is NOT detected,
-        // and that is correct rather than a gap: the kernel never reads those
-        // sections. It used to walk past them to reach a `KLZY` section; since
-        // `KLZY` is refused by its header flag alone (2026-10-02), nothing in
-        // the load touches the trailer, so this test no longer cuts there.
-        let image = tiny_vfs_described().to_vec();
+        // The host claims a longer image than it can serve.
+        let image = tiny_image().to_vec();
         for cut in [13_000usize] {
             assert_eq!(
                 load_image(image.len() as u64, image_host(&image[..cut])).unwrap_err(),
@@ -20294,7 +10365,7 @@ pub(crate) mod tests {
     #[test]
     fn load_image_never_asks_the_host_beyond_the_declared_image_length() {
         let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
+        let image = tiny_image().to_vec();
         let limit = image.len() as u64;
         let mut highest = 0u64;
         let mut source = |req: ByteReq, buf: &mut [u8]| -> Result<usize, Errno> {
@@ -20326,112 +10397,27 @@ pub(crate) mod tests {
         |_, _| Err(Errno::ENOSYS)
     }
 
-    /// Stream a whole export out through the public cursor, in `chunk`-sized
-    /// A drain loop stops when the export returns 0, which is correct until a
-    /// defect stops it returning 0 — and a mutation trial did exactly that in
-    /// the sibling module, making the export ignore its offset and restart
-    /// forever. The test spun growing a buffer instead of failing, and the run
-    /// waited eighteen minutes on it.
-    ///
-    /// The bound is far above any image these tests build, so it can only be
-    /// hit by non-termination, and it names the cause rather than just failing.
-    /// Applied here because the same kind of defect can reach this export: no
-    /// mutation hangs these today, and a test that CAN hang eventually will.
-    fn assert_not_spinning(drained: usize) {
-        const SANE_LIMIT: usize = 4 * 1024 * 1024;
-        assert!(
-            drained <= SANE_LIMIT,
-            "the export is not advancing: {drained} bytes drained from a tiny image, \
-             so some chunk is being served again instead of the next one",
-        );
+    /// The tree as an image.
+    pub(super) fn exported(byte_source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>) -> Vec<u8> {
+        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
+        export_volume(storage.clone(), None, byte_source).unwrap();
+        let bytes = storage.0.lock().clone();
+        bytes
     }
 
-    /// reads, exactly as the host will.
-    fn drain_export<F>(chunk: usize, byte_source: &mut F) -> Vec<u8>
-    where
-        F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-    {
-        let mut out = Vec::new();
-        let mut offset = 0i64;
-        loop {
-            let mut buf = alloc::vec![0u8; chunk];
-            let n = export_image_read(offset, &mut buf, byte_source).expect("export chunk");
-            if n == 0 {
-                break;
-            }
-            out.extend_from_slice(&buf[..n]);
-            offset += n as i64;
-            assert_not_spinning(out.len());
-        }
-        out
+    /// An empty redo journal for the volume in `checkpoint`.
+    fn create_journal(checkpoint: &SharedJournalStorage, journal: &SharedJournalStorage, identity: [u8; 32]) {
+        use crate::kifs_v3::{KifsVolume, redo_journal::{RedoJournal, checkpoint_identity}};
+        let checkpoint = KifsVolume::open(checkpoint.clone(), identity).unwrap();
+        RedoJournal::create(journal.clone(), checkpoint_identity(&checkpoint)).unwrap();
     }
 
-    /// Drain the whole exported CONTAINER, the way a builder saves one.
-    fn drain_container<F>(chunk: usize, byte_source: &mut F) -> Vec<u8>
-    where
-        F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-    {
-        drain_container_up_to(chunk, 4 * 1024 * 1024, byte_source)
-    }
-
-    fn drain_container_up_to<F>(chunk: usize, limit: usize, byte_source: &mut F) -> Vec<u8>
-    where
-        F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-    {
-        let mut out = Vec::new();
-        let mut offset = 0i64;
-        loop {
-            let mut buf = alloc::vec![0u8; chunk];
-            let n =
-                export_container_read(offset, &mut buf, byte_source).expect("container chunk");
-            if n == 0 {
-                break;
-            }
-            out.extend_from_slice(&buf[..n]);
-            offset += n as i64;
-            assert!(out.len() <= limit, "container export crossed the {limit}-byte test bound");
-        }
-        out
-    }
-
-    #[test]
-    fn container_export_streams_large_metadata_at_the_resident_limit() {
-        let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
-        let mut source = image_host(&image);
-        load_image(image.len() as u64, &mut source).unwrap();
-        let mut metadata = alloc::vec![b' '; 2 * 1024 * 1024];
-        metadata[..2].copy_from_slice(b"{}");
-        set_image_metadata(&metadata).unwrap();
-        let mut header = [0; 16];
-        assert_eq!(export_container_read(0, &mut header, &mut source), Ok(16));
-        let body_len = u32::from_le_bytes(header[12..16].try_into().unwrap()) as u64;
-        let trailer_start = 16 + body_len;
-        let resident = metadata_budget_usage().0;
-        let temporary = ROOTFS_METADATA.temporary_usage();
-        set_metadata_budget_bytes(resident).unwrap();
-        let metadata_length = (metadata.len() as u32).to_le_bytes();
-        let trailer_len = 8 + metadata.len();
-        let mut offset = 0;
-        while offset < trailer_len {
-            let mut out = [0xa5; 257];
-            let count = export_container_read((trailer_start + offset as u64) as i64, &mut out, &mut source).unwrap();
-            assert_eq!(count, out.len().min(trailer_len - offset));
-            for (index, byte) in out[..count].iter().enumerate() {
-                let position = offset + index;
-                let expected = if position < 4 { 0 }
-                    else if position < 8 { metadata_length[position - 4] }
-                    else { metadata[position - 8] };
-                assert_eq!(*byte, expected);
-            }
-            assert!(out[count..].iter().all(|byte| *byte == 0xa5));
-            assert_eq!(metadata_budget_usage().0, resident);
-            assert_eq!(ROOTFS_METADATA.temporary_usage(), temporary);
-            offset += count;
-        }
-        assert_eq!(export_container_read((trailer_start + trailer_len as u64) as i64, &mut [0; 1], &mut source), Ok(0));
-        assert!(IMAGE_EXPORT_CACHE.with(|slot| slot.is_none()));
-        assert!(ROOTFS.with(|state| state.image_metadata.as_ref().unwrap().as_slice() == metadata.as_slice()));
+    /// Make a saved computer's disk of the loaded image and mount it.
+    fn mount_loaded_image(image: &[u8]) {
+        let storage = || SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
+        let (volume, journal) = (storage(), storage());
+        install_image(volume.clone(), journal.clone(), [1; 32], image_host(image)).unwrap();
+        mount_kifs_v3_journaled(Box::new(volume), Box::new(journal), [1; 32], false).unwrap();
     }
 
     fn build_small_overlay() {
@@ -20453,67 +10439,11 @@ pub(crate) mod tests {
         .expect("long symlink");
     }
 
-    /// A whole image with a URL-backed deferred file in it: an KIFS body whose
-    /// deferred section names one inode, a `KLZY` section declaring that inode
-    /// deferred with no archive, and a real VFSI container around both.
-    ///
-    /// Built rather than committed as a fixture because the point is that BOTH
-    /// descriptions come from one writer; a hand-assembled one could disagree
-    /// with itself in a way no production image can.
+    /// An image with a deferred file that has an address of its own.
     fn url_backed_image(url: &[u8], real_size: u64) -> Vec<u8> {
-        let mut w = crate::kandelo_image_write::KandeloImageWriter::mkfs(crate::kandelo_image_write::KandeloImageConfig::fixed(
-            256 * 1024,
-        ))
-        .expect("mkfs");
-        let root = w.root();
-        // The URL goes in the ADDRESS field, not the payload. It used to sit in
-        // the payload because the format had nowhere typed for it and the host
-        // resolved the file by inode number instead; the kernel relays the
-        // address now, so an image that hid its URL in an opaque blob would be
-        // an image the kernel cannot fetch.
-        let ino = w
-            .create_deferred_file(root, b"big.bin", 0o644, real_size, 0, b"", url, b"", b"")
-            .expect("deferred");
-        // No file in this body carries content, so the content source is never
-        // consulted -- a deferred file is described, not stored.
-        let body = w
-            .finish()
-            .expect("finish")
-            .to_vec(&crate::kandelo_image_write::NoContent)
-            .expect("materialize the body");
-
-        let _ = ino;
-        let sections = crate::vfsi_container::ContainerSections {
-            lazy_json: b"",
-            archive_json: None,
-            metadata_json: None,
-            kernel_lazy: None,
-        };
-        let mut image = crate::vfsi_container::header(body.len(), sections.flags())
-            .expect("header")
-            .to_vec();
-        image.extend_from_slice(&body);
-        image.extend_from_slice(&crate::vfsi_container::trailer(&sections).expect("trailer"));
-        image
-    }
-
-    /// Distinct constants so a round-trip test that crossed two of them would
-    /// fail rather than pass by coincidence.
-    /// An archive payload shaped the way a PRODUCER writes one: the caller's
-    /// fetch description inside a seal envelope that declares no seal.
-    ///
-    /// The fixtures below used a bare `b"sha256:abc"` as a stand-in for an
-    /// opaque description, which was faithful while the loader carried
-    /// payloads without reading them. It authenticates cohorts now, so a bare
-    /// stand-in is an image no producer emits — `sm_register_lazy_archive`
-    /// wraps every descriptor exactly like this. The claim these fixtures make
-    /// is unchanged: whatever the image carries comes back byte for byte.
-    fn unsealed_payload(descriptor: &[u8]) -> Vec<u8> {
-        crate::seal::encode(&crate::seal::ArchivePayload {
-            descriptor: descriptor.to_vec(),
-            seal: crate::seal::SealState::None,
-        })
-        .expect("encode an unsealed payload")
+        let mut image = ImageBuilder::new();
+        image.deferred(ImageBuilder::ROOT, b"big.bin", 0o644, real_size, url, b"");
+        image.finish()
     }
 
     const ARCHIVE_URI: &[u8] = b"https://example.invalid/php-8.3.zip";
@@ -20524,140 +10454,23 @@ pub(crate) mod tests {
     const MEMBER_DIGEST: [u8; crate::sdef::DIGEST_LEN] =
         [0x3D; crate::sdef::DIGEST_LEN];
 
-    /// The same image as [`url_backed_image`] but described ONLY by its body:
-    /// no `KLZY` section, and the container flag clear.
-    fn sdef_only_image(url: &[u8], real_size: u64) -> Vec<u8> {
-        let mut w = crate::kandelo_image_write::KandeloImageWriter::mkfs(crate::kandelo_image_write::KandeloImageConfig::fixed(
-            256 * 1024,
-        ))
-        .expect("mkfs");
-        let root = w.root();
-        w.declare_lazy_archive(
-            3,
-            8_000_000,
-            ARCHIVE_URI,
-            &ARCHIVE_DIGEST,
-            &unsealed_payload(b"sha256:feed"),
-        )
-        .expect("declare");
-        // The standalone file is addressed by `url`; its digest covers the
-        // bytes that address serves.
-        w.create_deferred_file(
-            root,
-            b"big.bin",
-            0o644,
-            real_size,
-            0,
-            b"",
-            url,
-            &FILE_DIGEST,
-            b"",
-        )
-        .expect("url-backed");
-        w.create_deferred_file(
-            root,
-            b"php",
-            0o755,
-            4_242,
-            3,
-            b"usr/bin/php",
-            b"",
-            &MEMBER_DIGEST,
-            b"",
-        )
-            .expect("archive member");
-        let body = w
-            .finish()
-            .expect("finish")
-            .to_vec(&crate::kandelo_image_write::NoContent)
-            .expect("materialize");
-
-        let sections = crate::vfsi_container::ContainerSections {
-            lazy_json: b"",
-            archive_json: None,
-            metadata_json: None,
-            kernel_lazy: None,
-        };
-        crate::vfsi_container::wrap(&body, &sections).expect("wrap")
+    /// The payload of an archive that is in no sealed set.
+    fn unsealed_payload(descriptor: &[u8]) -> Vec<u8> {
+        crate::seal::encode(&crate::seal::ArchivePayload {
+            descriptor: descriptor.to_vec(),
+            seal: crate::seal::SealState::None,
+        })
+        .unwrap()
     }
 
-    /// An image in the shape the legacy writer produces when it had to skip an
-    /// archive group: the member is an ordinary EMPTY file in the body, the
-    /// kernel-facing section describes nothing, and only the container header
-    /// still says there are lazy archives.
-    ///
-    /// `claims_archives` is the one thing that varies, so the test can show
-    /// that the header flag is what decides -- a fixture with the flag clear
-    /// must LOAD, or the refusal is coming from something else.
-    fn legacy_image_with_an_undescribed_archive(claims_archives: bool) -> Vec<u8> {
-        let mut w = crate::kandelo_image_write::KandeloImageWriter::mkfs(crate::kandelo_image_write::KandeloImageConfig::fixed(
-            256 * 1024,
-        ))
-        .expect("mkfs");
-        let root = w.root();
-        // The member as the legacy body holds it: a zero-length regular file.
-        // Its real length lived only in the archive metadata that was skipped,
-        // so nothing here says this file is 4,242 bytes of binary.
-        w.create_file(root, b"php", 0o755, crate::kandelo_image_write::Content::Bytes(b""))
-            .expect("member stub");
-        // An `SDEF` that describes nothing: the description is present and
-        // says there are no deferred files, while the header still claims
-        // lazy archives. (This used to be an empty `KLZY`, the legacy encoder's
-        // output once it had skipped the only group it had; `KLZY` is no longer
-        // read, and the guard under test is about the claim, not the carrier.)
-        w.declare_deferred_section();
-        let body = w
-            .finish()
-            .expect("finish")
-            .to_vec(&crate::kandelo_image_write::NoContent)
-            .expect("materialize");
-
-        // The HOST-side archive JSON, which a legacy image really carries and
-        // which the kernel cannot read. Its presence is what sets the header's
-        // lazy-archive flag, so the flag word and the sections AGREE -- and the
-        // container's own "no bytes the flags do not account for" check is
-        // therefore satisfied. Only the kernel-facing section is short.
-        //
-        // The first two versions of this fixture set the flag by hand with no
-        // such section, and the container check refused them before the load
-        // ever looked. That is a THIRD different check doing the refusing, and
-        // it is why the mutation kept surviving a test that read as correct.
-        let archive_json: &[u8] = br#"[{"url":"https://example.invalid/x.zip"}]"#;
-        let sections = crate::vfsi_container::ContainerSections {
-            lazy_json: b"",
-            archive_json: if claims_archives { Some(archive_json) } else { None },
-            metadata_json: None,
-            kernel_lazy: None,
-        };
-        crate::vfsi_container::wrap(&body, &sections).expect("wrap")
-    }
-
-    #[test]
-    fn an_image_claiming_archives_it_describes_nowhere_is_refused() {
-        let _guard = TestGuard::acquire();
-        // The neither-carrier refusal catches an image that describes
-        // its deferred files nowhere. This is the quieter case: a description
-        // that is PRESENT and partial.
-        //
-        // Accepting it builds a tree where an archive member is an ordinary
-        // empty file -- a 4,242-byte binary reporting zero -- and the load
-        // returns success. A build derived from that base ships the emptiness,
-        // and nothing anywhere reported a problem.
-        let claiming = legacy_image_with_an_undescribed_archive(true);
-        assert_eq!(
-            load_image(claiming.len() as u64, image_host(&claiming)).unwrap_err(),
-            Errno::EINVAL,
-            "an image whose archives this reader cannot see is refused",
-        );
-
-        // The negative control, and the reason it is here: the same bytes with
-        // the claim removed must LOAD. Without it this test would pass for any
-        // refusal at all, which is exactly how its first two versions passed.
-        let honest = legacy_image_with_an_undescribed_archive(false);
-        assert!(
-            load_image(honest.len() as u64, image_host(&honest)).is_ok(),
-            "the header's claim is what decides, not something else",
-        );
+    /// An image with a file that has an address of its own, and one in an
+    /// archive.
+    fn image_with_deferred_files(url: &[u8], real_size: u64) -> Vec<u8> {
+        let mut image = ImageBuilder::new();
+        image.archive(3, 8_000_000, ARCHIVE_URI, &ARCHIVE_DIGEST, &unsealed_payload(b"sha256:feed"));
+        image.deferred(ImageBuilder::ROOT, b"big.bin", 0o644, real_size, url, &FILE_DIGEST);
+        image.member(ImageBuilder::ROOT, b"php", 0o755, 4_242, 3, b"usr/bin/php", &MEMBER_DIGEST);
+        image.finish()
     }
 
     #[test]
@@ -20676,7 +10489,7 @@ pub(crate) mod tests {
         mkdir(b"/usr", 0o755, 0, 0).expect("mkdir /usr");
         write_file_at(b"/usr/thing", 0, b"ordinary bytes", 0o644, true, no_bytes())
             .expect("a file, so the image is not empty");
-        let image = drain_container(8192, &mut no_bytes());
+        let image = exported(&mut no_bytes());
         let pristine = image.clone();
 
         reset();
@@ -20730,10 +10543,10 @@ pub(crate) mod tests {
         declare_archive(3, 8_000_000).expect("declare archive");
         set_archive_payload(3, &payload).expect("seal it short of its count");
         insert_lazy_file(
-            b"/opt/tools", 3, b"opt/tools", 4_242, 0o755, 0, 0, 2, b"", b"", b"",
+            b"/opt/tools", 3, b"opt/tools", 4_242, 0o755, 0, 0, 100, b"", b"", b"",
         )
         .expect("archive member");
-        let tampered = drain_container(8192, &mut no_bytes());
+        let tampered = exported(&mut no_bytes());
 
         assert_eq!(
             load_image(tampered.len() as u64, image_host(&tampered)).unwrap_err(),
@@ -20770,10 +10583,10 @@ pub(crate) mod tests {
         declare_archive(3, 8_000_000).expect("declare archive");
         set_archive_payload(3, &sealed).expect("seal it whole");
         insert_lazy_file(
-            b"/opt/tools", 3, b"opt/tools", 4_242, 0o755, 0, 0, 2, b"", b"", b"",
+            b"/opt/tools", 3, b"opt/tools", 4_242, 0o755, 0, 0, 100, b"", b"", b"",
         )
         .expect("archive member");
-        let honest = drain_container(8192, &mut no_bytes());
+        let honest = exported(&mut no_bytes());
         assert!(
             load_image(honest.len() as u64, image_host(&honest)).is_ok(),
             "a complete cohort loads, so the refusal above is the cohort's",
@@ -20801,7 +10614,7 @@ pub(crate) mod tests {
             0o755,
             0,
             0,
-            2,
+            100,
             b"",
             b"",
             b"",
@@ -20813,7 +10626,7 @@ pub(crate) mod tests {
         // Through the call a builder actually makes, not a container this test
         // assembles: if the kernel emits the container, a test that assembles
         // its own is checking a path nothing ships.
-        let image = drain_container(8192, &mut no_bytes());
+        let image = exported(&mut no_bytes());
 
         let count = load_image(image.len() as u64, image_host(&image)).expect("load it back");
         assert_eq!(count, 4, "root, /usr, /usr/php, /etc-ish");
@@ -20842,20 +10655,15 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_image_described_only_by_its_body_loads() {
+    fn a_loaded_image_describes_its_deferred_files() {
         let _guard = TestGuard::acquire();
-        // The image declares no `KLZY`; its body's SDEF section is the whole
-        // description, which is what the Rust export writes. A loader that
-        // refused it would make an image the kernel wrote one the kernel could
-        // not read.
         let url: &[u8] = b"https://example.invalid/big.bin";
-        let image = sdef_only_image(url, 45_000);
+        let image = image_with_deferred_files(url, 45_000);
         let count = load_image(image.len() as u64, image_host(&image)).expect("load image");
         assert_eq!(count, 3, "root + two deferred files");
 
         // Both kinds of deferred file get their REAL size from the body, not
-        // the zero-length stub the body inode holds. That is the whole failure
-        // this refusal was protecting against, now checked rather than avoided.
+        // the zero-length stub the body inode holds.
         assert_eq!(lstat(b"/big.bin").expect("stat").st_size, 45_000);
         assert_eq!(lstat(b"/php").expect("stat").st_size, 4_242);
 
@@ -20866,12 +10674,12 @@ pub(crate) mod tests {
             (3, b"usr/bin/php".to_vec()),
         );
         assert_eq!(archive_size(3), Some(8_000_000));
-        // And its descriptor, which KLZY has no field for and SDEF does.
+        // And its descriptor.
         assert_eq!(
             ROOTFS.with(|state| state.archives.get(&3).map(|e| e.payload.clone())),
             Some(unsealed_payload(b"sha256:feed")),
         );
-        // ... along with the two fields v5 promoted OUT of that descriptor,
+        // ... along with the two fields that the kernel itself reads,
         // which the kernel does not merely carry: the address it will hand the
         // host, and the digest it will check the arriving bytes against.
         assert_eq!(
@@ -20894,83 +10702,35 @@ pub(crate) mod tests {
     #[test]
     fn an_address_and_digest_survive_a_load_and_re_export() {
         let _guard = TestGuard::acquire();
-        // The reason these live on the inode rather than in a side table. An
-        // export renumbers every inode, so a description keyed by the SOURCE
-        // image's inode number cannot be re-attached afterwards -- and a
-        // deferred file re-emitted without its address is one nothing can ever
-        // fetch, exported as a success. The payload once had exactly this
-        // failure; these two fields would repeat it silently, because an image with no
-        // digest verifies nothing and still loads.
+        // A deferred file written again without its address is one nothing can
+        // ever fetch, and one without its digest is one nothing checks.
         let url: &[u8] = b"https://example.invalid/big.bin";
-        let image = sdef_only_image(url, 45_000);
+        let image = image_with_deferred_files(url, 45_000);
         load_image(image.len() as u64, image_host(&image)).expect("load image");
 
-        let exported = drain_export(8192, &mut no_bytes());
-        let fs = crate::kandelo_image_fs::KandeloImageFs::mount(exported.as_slice()).expect("mount the export");
-        let section = fs
-            .deferred_section()
-            .expect("read the section")
-            .expect("the export describes its deferred files");
-
-        let archive = section
-            .archives
-            .iter()
-            .find(|a| a.archive_id == 3)
-            .expect("the archive is re-declared");
-        assert_eq!(archive.uri, ARCHIVE_URI);
-        assert_eq!(archive.digest, ARCHIVE_DIGEST);
-        assert_eq!(archive.bytes, 8_000_000);
-
-        // Found by size rather than by inode number, precisely because the
-        // numbers are not the ones the source image used.
-        let standalone = section
-            .records
-            .iter()
-            .find(|r| r.size == 45_000)
-            .expect("the standalone file is re-described");
-        assert_eq!(standalone.uri, url);
-        assert_eq!(standalone.digest, FILE_DIGEST);
-
-        let php = section
-            .records
-            .iter()
-            .find(|r| r.size == 4_242)
-            .expect("the member is re-described");
-        assert_eq!(php.archive_id, 3);
-        assert_eq!(php.digest, MEMBER_DIGEST);
-        assert!(
-            php.uri.is_empty(),
-            "a member is addressed by its archive, and the export must not invent a second address"
-        );
+        let image = exported(no_bytes());
+        let fs = ImageReader::open(&image).unwrap();
+        let [archive] = fs.archives() else { panic!("one archive") };
+        assert_eq!((archive.id, archive.size, &archive.uri[..]), (3, 8_000_000, ARCHIVE_URI));
+        let file = |path| fs.deferred_file(fs.resolve(path, true).unwrap()).unwrap();
+        let standalone = file(b"/big.bin");
+        assert_eq!((standalone.size, &standalone.uri[..], standalone.digest), (45_000, url, FILE_DIGEST));
+        let member = file(b"/php");
+        assert_eq!((member.size, member.archive, member.digest), (4_242, 3, MEMBER_DIGEST));
+        assert!(member.uri.is_empty(), "a member is addressed by its archive");
+        load_image(image.len() as u64, image_host(&image)).unwrap();
+        assert_eq!(archive_source(3), Some((ARCHIVE_URI.to_vec(), ARCHIVE_DIGEST)));
     }
 
-    /// A loadable image whose container metadata declares `abi`, or declares
-    /// nothing when `abi` is `None`.
+    /// A loadable image whose metadata declares `abi`, or declares nothing
+    /// when `abi` is `None`.
     fn image_declaring(abi: Option<u32>) -> Vec<u8> {
-        let mut w = crate::kandelo_image_write::KandeloImageWriter::mkfs(
-            crate::kandelo_image_write::KandeloImageConfig::fixed(128 * 1024),
-        )
-        .expect("mkfs");
-        let root = w.root();
-        w.create_file(root, b"plain", 0o644, crate::kandelo_image_write::Content::Bytes(b"hi"))
-            .expect("a plain file");
-        w.declare_deferred_section().expect("declare the deferred section");
-        let body = w
-            .finish()
-            .expect("finish")
-            .to_vec(&crate::kandelo_image_write::NoContent)
-            .expect("materialize");
-        let metadata = abi.map(|abi| alloc::format!(r#"{{"version":1,"kernelAbi":{abi}}}"#));
-        crate::vfsi_container::wrap(
-            &body,
-            &crate::vfsi_container::ContainerSections {
-                lazy_json: b"",
-                archive_json: None,
-                metadata_json: metadata.as_deref().map(str::as_bytes),
-                kernel_lazy: None,
-            },
-        )
-        .expect("wrap")
+        let mut image = ImageBuilder::new();
+        image.file(ImageBuilder::ROOT, b"plain", 0o644, b"hi");
+        if let Some(abi) = abi {
+            image.metadata(alloc::format!(r#"{{"version":1,"kernelAbi":{abi}}}"#).as_bytes());
+        }
+        image.finish()
     }
 
     /// The calling thread's log as `(level, ts_nsec, text)`.
@@ -21005,10 +10765,9 @@ pub(crate) mod tests {
                 crate::kmsg::LOG_INFO,
                 2_500_000_000,
                 alloc::format!(
-                    "kernel ABI {}, {width}; memory budgets: rootfs metadata {} B, journal state {} B, I/O {} B",
+                    "kernel ABI {}, {width}; memory budgets: rootfs metadata {} B, I/O {} B",
                     wasm_posix_shared::ABI_VERSION,
                     metadata_budget_usage().1,
-                    journal_state_budget_usage().1,
                     io_budget_usage().1,
                 )
             )
@@ -21072,186 +10831,32 @@ pub(crate) mod tests {
     #[test]
     fn an_image_built_for_another_kernel_abi_is_refused_at_load() {
         let _guard = TestGuard::acquire();
-        // The check that used to live in `host/src/binary-resolver.ts`, which
-        // parsed the image header in TypeScript while choosing which FILE to
-        // use. An image is built once and outlives every ABI bump after it, so
-        // this is the ordinary consequence of not rebuilding -- and the ABI
-        // contract says it fails loudly rather than boots.
-        let body = |()| {
-            let mut w = crate::kandelo_image_write::KandeloImageWriter::mkfs(
-                crate::kandelo_image_write::KandeloImageConfig::fixed(128 * 1024),
-            )
-            .expect("mkfs");
-            let root = w.root();
-            w.create_file(root, b"plain", 0o644, crate::kandelo_image_write::Content::Bytes(b"hi"))
-                .expect("a plain file");
-            w.declare_deferred_section();
-            w.finish()
-                .expect("finish")
-                .to_vec(&crate::kandelo_image_write::NoContent)
-                .expect("materialize")
+        // An image is built once and outlives every ABI bump after it, so this
+        // is the ordinary consequence of not rebuilding. It fails loudly.
+        let load = |abi| {
+            let image = image_declaring(abi);
+            load_image(image.len() as u64, image_host(&image))
         };
-        let wrap_with = |metadata: Option<&[u8]>| {
-            crate::vfsi_container::wrap(
-                &body(()),
-                &crate::vfsi_container::ContainerSections {
-                    lazy_json: b"",
-                    archive_json: None,
-                    metadata_json: metadata,
-                    kernel_lazy: None,
-                },
-            )
-            .expect("wrap")
-        };
-
-        let stale = alloc::format!(r#"{{"version":1,"kernelAbi":{}}}"#, 1u32);
-        let image = wrap_with(Some(stale.as_bytes()));
-        assert_eq!(
-            load_image(image.len() as u64, image_host(&image)).unwrap_err(),
-            Errno::EPROTO,
-            "an image declaring ABI 1 must not mount on this kernel",
-        );
-
-        // EPROTO and not EINVAL, and the distinction is the point: this image
-        // is well-formed. The SAME bytes with a matching declaration load.
-        let current =
-            alloc::format!(r#"{{"version":1,"kernelAbi":{}}}"#, wasm_posix_shared::ABI_VERSION);
-        let matching = wrap_with(Some(current.as_bytes()));
-        assert!(
-            load_image(matching.len() as u64, image_host(&matching)).is_ok(),
-            "the same image declaring THIS kernel's ABI must load",
-        );
-
-        // And an image that declares nothing still loads: declaring an ABI is
-        // what makes the check possible, and an image predating the field
-        // makes no claim this could contradict.
-        let silent = wrap_with(None);
-        assert!(
-            load_image(silent.len() as u64, image_host(&silent)).is_ok(),
-            "absence of a declaration is not a violation",
-        );
+        // EPROTO and not EINVAL: the image is well-formed.
+        assert_eq!(load(Some(1)), Err(Errno::EPROTO));
+        assert!(load(Some(wasm_posix_shared::ABI_VERSION)).is_ok());
+        // An image that declares nothing makes no claim to contradict.
+        assert!(load(None).is_ok());
     }
 
+    /// An image from before KIFS v3 is named as what it is. It is not damaged:
+    /// it has to be built again.
     #[test]
-    fn an_image_that_describes_its_deferred_files_nowhere_is_still_refused() {
+    fn an_image_in_an_older_format_is_refused() {
         let _guard = TestGuard::acquire();
-        // The refusal this change was careful NOT to weaken. No `KLZY`, and a
-        // body with no SDEF section either: the kernel cannot tell "no lazy
-        // files" from "lazy files recorded only in host-side JSON I cannot
-        // read", and loading it would build a tree where every deferred file
-        // reports size 0 -- a wrong tree that looks like a right one.
-        let mut w = crate::kandelo_image_write::KandeloImageWriter::mkfs(crate::kandelo_image_write::KandeloImageConfig::fixed(
-            128 * 1024,
-        ))
-        .expect("mkfs");
-        let root = w.root();
-        w.create_file(root, b"plain", 0o644, crate::kandelo_image_write::Content::Bytes(b"hi"))
-            .expect("a file with no deferred anything");
-        let body = w
-            .finish()
-            .expect("finish")
-            .to_vec(&crate::kandelo_image_write::NoContent)
-            .expect("materialize");
-        let sections = crate::vfsi_container::ContainerSections {
-            lazy_json: b"",
-            archive_json: None,
-            metadata_json: None,
-            kernel_lazy: None,
-        };
-        let image = crate::vfsi_container::wrap(&body, &sections).expect("wrap");
-
-        assert_eq!(
-            load_image(image.len() as u64, image_host(&image)).unwrap_err(),
-            Errno::EINVAL,
-        );
-
-        // And the same tree WITH an empty `SDEF` section loads, so the refusal
-        // above is the missing description rather than anything else about
-        // this image.
-        let mut w = crate::kandelo_image_write::KandeloImageWriter::mkfs(crate::kandelo_image_write::KandeloImageConfig::fixed(
-            128 * 1024,
-        ))
-        .expect("mkfs");
-        let root = w.root();
-        w.create_file(root, b"plain", 0o644, crate::kandelo_image_write::Content::Bytes(b"hi"))
-            .expect("a file with no deferred anything");
-        w.declare_deferred_section();
-        let described = w
-            .finish()
-            .expect("finish")
-            .to_vec(&crate::kandelo_image_write::NoContent)
-            .expect("materialize");
-        let with_sdef = crate::vfsi_container::wrap(&described, &sections).expect("wrap");
-        assert_eq!(
-            load_image(with_sdef.len() as u64, image_host(&with_sdef)).expect("loads"),
-            2,
-        );
-    }
-
-    /// The `KLZY` reader was removed on 2026-10-02: the TypeScript writer that
-    /// emitted the section was deleted on 2026-09-17, every builder now writes
-    /// `SDEF`, and an image that still carries `KLZY` can only be a pre-change
-    /// build under ABI 44, which is unreleased. Such an image is a stale
-    /// artifact and is refused loudly, even when its body ALSO describes its
-    /// deferred files with `SDEF` -- reading the body and ignoring the section
-    /// would silently drop whatever the section said.
-    #[test]
-    fn an_image_carrying_a_klzy_section_is_refused() {
-        let _guard = TestGuard::acquire();
-        // The section's contents do not matter: its presence is the refusal.
-        let image = tiny_vfs_with_kernel_lazy(b"KLZY and anything after it");
-        assert_eq!(
-            load_image(image.len() as u64, image_host(&image)).unwrap_err(),
-            Errno::EINVAL,
-        );
-        assert_eq!(lstat(b"/big.txt").unwrap_err(), Errno::ENOENT, "no partial tree");
-
-        // The same image without the section loads, so the refusal is the
-        // section and nothing else about it.
-        let without = tiny_vfs_described();
-        assert_eq!(load_image(without.len() as u64, image_host(without)).expect("loads"), 6);
-    }
-
-    #[test]
-    fn a_url_backed_files_description_survives_load_and_export() {
-        let _guard = TestGuard::acquire();
-        // Why the loader retains descriptions. The kernel cannot RECONSTRUCT this
-        // description -- it holds no URL, and the file's inode number in the
-        // source image does not survive an export's renumbering -- so the only
-        // way an exported image can say where these bytes are is if the loader
-        // kept what it was given.
-        let url: &[u8] = b"https://example.invalid/big.bin#sha256:deadbeef";
-        let image = url_backed_image(url, 45_000);
-        load_image(image.len() as u64, image_host(&image)).expect("load image");
-
-        // Before the export: the size is authoritative from the linkage, and
-        // nothing has been fetched.
-        assert_eq!(lstat(b"/big.bin").expect("stat").st_size, 45_000);
-
-        let exported = drain_export(8192, &mut image_host(&image));
-        let fs = crate::kandelo_image_fs::KandeloImageFs::mount(exported.as_slice()).expect("mount exported image");
-
-        let ino = fs.resolve(b"/big.bin", true).expect("the path survives");
-        assert_eq!(
-            fs.stat_ino(ino).expect("stat").size,
-            0,
-            "the body inode is a stub; the image describes bytes it does not carry",
-        );
-
-        let record = fs
-            .deferred_section()
-            .expect("decodes")
-            .expect("the export emits a deferred section")
-            .get(ino)
-            .cloned()
-            .expect("a record keyed by the inode THIS export assigned");
-        // The ADDRESS, not the payload: the URL moved to a typed field when the
-        // kernel started relaying it, and "the description survives" now means
-        // the thing that says where the bytes are survives.
-        assert_eq!(record.uri, url, "carried through byte for byte");
-        assert_eq!(record.size, 45_000, "the real size, not the stub's");
-        assert_eq!(record.archive_id, 0, "fetched standalone, not from an archive");
-        assert!(record.source_path.is_empty(), "and so with no member path");
+        let mut image = b"VFSI\x01\0\0\0".to_vec();
+        image.resize(8192, 0);
+        assert_eq!(load_image(image.len() as u64, image_host(&image)), Err(Errno::EOPNOTSUPP));
+        // The filesystem that was inside it had the same magic as a volume.
+        let mut body = b"KIFS\x02\0\0\0".to_vec();
+        body.resize(8192, 0);
+        assert!(load_image(body.len() as u64, image_host(&body)).is_err());
+        assert!(ROOTFS.with(|state| state.root.is_none()));
     }
 
     #[test]
@@ -21324,49 +10929,17 @@ pub(crate) mod tests {
     fn exporting_a_member_of_an_archive_with_no_known_length_fails_loudly() {
         let _guard = TestGuard::acquire();
         // `insert_lazy_file` places a member; nothing here declares how long
-        // archive 3 is. The export must refuse rather than declare it as zero
-        // bytes — a consumer would then know which archive to fetch and be told
-        // to read none of it, which is a silently empty file wearing the shape
-        // of a correct one.
-        //
-        // Not reachable through the module bridge, which takes the archive's
-        // length alongside the member for exactly this reason. It is reachable
-        // here, and this is the layer that has to refuse.
+        // archive 3 is. The export must refuse rather than leave it out.
         insert_base_dir(b"/", 0o755, 0, 0, 1).expect("root");
-        insert_lazy_file(
-            b"/big",
-            3,
-            b"members/big.bin",
-            99_999,
-            0o644,
-            0,
-            0,
-            2,
-            b"",
-            b"",
-            b"",
-        )
-        .expect("the member itself is well-formed");
+        insert_lazy_file(b"/big", 3, b"members/big.bin", 99_999, 0o644, 0, 0, 2, b"", b"", b"")
+            .expect("the member itself is well-formed");
+        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
+        assert_eq!(export_volume(storage, None, no_bytes()), Err(Errno::EIO));
 
-        let mut buf = alloc::vec![0u8; 8192];
-        assert_eq!(
-            export_image_read(0, &mut buf, &mut no_bytes()).unwrap_err(),
-            Errno::EIO,
-        );
-
-        // Declaring the length makes the same tree exportable, so the refusal
-        // above is the missing length and not something else about the tree.
-        reset_image_export();
+        // Declaring the length makes the same tree exportable.
         declare_archive(3, 8_000_000).expect("declare");
-        let exported = drain_export(8192, &mut no_bytes());
-        let fs = crate::kandelo_image_fs::KandeloImageFs::mount(exported.as_slice()).expect("mount");
-        assert_eq!(
-            fs.deferred_section()
-                .expect("decodes")
-                .expect("section")
-                .archive_bytes(3),
-            Some(8_000_000),
-        );
+        let image = exported(no_bytes());
+        assert_eq!(ImageReader::open(&image).unwrap().archives()[0].size, 8_000_000);
     }
 
     #[test]
@@ -21442,69 +11015,28 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_deferred_file_with_no_description_re_exports_as_deferred() {
+    fn a_deferred_file_with_no_description_exports_as_deferred() {
         let _guard = TestGuard::acquire();
-        // A `KLZY`-described image says a file is deferred and how big
-        // it really is, and says NOTHING about where its bytes come from -- the
-        // URL lives in host-side JSON the kernel does not read. So a deferred
-        // file loaded from one arrives with an empty payload, which used to be
-        // indistinguishable from a base file the host WALKED.
-        //
-        // The export treated them the same and wrote a stub, so a 4,242-byte
-        // binary came out a zero-length ORDINARY file and the export reported
-        // success. Re-emitting it as deferred is not "dressed up as pointing
-        // nowhere": the input pointed nowhere too, and this carries exactly
-        // what the input carried.
+        // Not as an empty file: the image says how big it is, and that its
+        // bytes are elsewhere.
         insert_base_dir(b"/", 0o755, 0, 0, 1).expect("root");
         insert_host_file(b"/php", 77, 4_242, 0o755, 0, 0, 2).expect("base file");
         mark_deferred_base(b"/php").expect("deferred, description unknown");
-
-        let exported = drain_export(8192, &mut no_bytes());
-        let fs = crate::kandelo_image_fs::KandeloImageFs::mount(exported.as_slice()).expect("mount");
-        // The image's inode is a zero-length stub BY DESIGN -- a deferred file's
-        // bytes are not in the image, and its real length lives in the deferred
-        // record beside it. So the stub proves nothing either way, and the
-        // record is where the difference between a fix and the defect shows:
-        // without one, this file is simply an empty ordinary file.
-        let php = fs.resolve(b"/php", true).expect("/php");
-        assert_eq!(fs.stat_ino(php).expect("stat").size, 0, "a deferred stub");
-        let section = fs.deferred_section().expect("decodes").expect("section");
-        assert_eq!(section.records.len(), 1, "exactly this file is deferred");
-        let record = &section.records[0];
-        assert_eq!(record.size, 4_242, "the record carries the real length");
-        assert_eq!(record.archive_id, 0, "fetched standalone");
-        assert!(
-            record.payload.is_empty(),
-            "no description, because the image it came from carried none",
-        );
+        let image = exported(no_bytes());
+        let fs = ImageReader::open(&image).unwrap();
+        let [file] = fs.deferred_files() else { panic!("one deferred file") };
+        assert_eq!((file.size, file.archive, file.payload.len()), (4_242, 0, 0));
     }
 
     #[test]
-    fn a_base_file_with_no_description_still_exports_as_a_stub() {
+    fn a_host_file_with_no_description_is_not_exported() {
         let _guard = TestGuard::acquire();
-        // The honest other half. A base file with host-held bytes
-        // carries no deferred description at all -- its bytes are ordinary host
-        // files, not a deferred fetch -- so there is nothing to retain and
-        // nothing to re-emit. This is not "the payload went missing"; it is a
-        // file this export cannot serialize, and it must not be dressed up as a
-        // deferred file pointing nowhere.
+        // Its bytes are ordinary host files, and nothing could fetch them for
+        // another computer.
         insert_base_dir(b"/", 0o755, 0, 0, 1).expect("root");
         insert_host_file(b"/walked.bin", 77, 4096, 0o644, 0, 0, 2).expect("base file");
-
-        let exported = drain_export(8192, &mut no_bytes());
-        let fs = crate::kandelo_image_fs::KandeloImageFs::mount(exported.as_slice()).expect("mount exported image");
-        let ino = fs.resolve(b"/walked.bin", true).expect("the path survives");
-        assert_eq!(fs.stat_ino(ino).expect("stat").size, 0);
-        // The export always DECLARES a section, because an image that declares
-        // none is one `load_image` refuses. So the claim here is that
-        // the section is EMPTY, not absent: no description in, no record out --
-        // an empty payload must not become a deferred record that says nothing.
-        let section = fs
-            .deferred_section()
-            .expect("decodes")
-            .expect("the export always declares a section");
-        assert!(section.records.is_empty(), "no description in, no record out");
-        assert!(section.archives.is_empty());
+        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
+        assert_eq!(export_volume(storage, None, no_bytes()), Err(Errno::ENOTSUP));
     }
 
     #[test]
@@ -21512,34 +11044,34 @@ pub(crate) mod tests {
         let _guard = TestGuard::acquire();
         build_small_overlay();
 
-        let bytes = drain_export(8192, &mut no_bytes());
-        let fs = crate::kandelo_image_fs::KandeloImageFs::mount(bytes.as_slice()).expect("mount exported image");
+        let bytes = exported(&mut no_bytes());
+        let fs = ImageReader::open(&bytes).unwrap();
 
         // Directory structure and metadata.
         let etc = fs.resolve(b"/etc", true).expect("/etc");
-        assert_eq!(fs.stat_ino(etc).unwrap().mode, S_IFDIR | 0o755);
+        assert_eq!(fs.stat(etc).unwrap().mode, S_IFDIR | 0o755);
         let opt = fs.resolve(b"/opt", true).expect("/opt");
-        let opt_stat = fs.stat_ino(opt).unwrap();
+        let opt_stat = fs.stat(opt).unwrap();
         assert_eq!(opt_stat.mode, S_IFDIR | 0o700);
         assert_eq!((opt_stat.uid, opt_stat.gid), (7, 9));
 
         // Overlay-owned bytes.
         let passwd = fs.resolve(b"/etc/passwd", true).expect("/etc/passwd");
-        let size = fs.stat_ino(passwd).unwrap().size as usize;
+        let size = fs.stat(passwd).unwrap().size as usize;
         let mut buf = alloc::vec![0u8; size];
         assert_eq!(fs.read_at(passwd, 0, &mut buf).unwrap(), size);
         assert_eq!(buf, b"root:x:0:0\n");
 
         // A file large enough to need the single indirect block.
         let big = fs.resolve(b"/opt/big.bin", true).expect("/opt/big.bin");
-        let size = fs.stat_ino(big).unwrap().size as usize;
+        let size = fs.stat(big).unwrap().size as usize;
         assert_eq!(size, 45_000);
         let mut buf = alloc::vec![0u8; size];
         assert_eq!(fs.read_at(big, 0, &mut buf).unwrap(), size);
         for (i, b) in buf.iter().enumerate() {
             assert_eq!(*b, (i % 251) as u8, "byte {i}");
         }
-        assert_eq!(fs.stat_ino(big).unwrap().mode, S_IFREG | 0o600);
+        assert_eq!(fs.stat(big).unwrap().mode, S_IFREG | 0o600);
 
         // Both symlink encodings.
         let link = fs.resolve(b"/pw", false).expect("/pw");
@@ -21553,22 +11085,18 @@ pub(crate) mod tests {
 
     #[test]
     fn an_exported_image_carries_the_overlay_timestamps() {
-        // The fixtures in `kandelo_image_write` pin timestamps to zero because the
-        // TypeScript writer stamps `Date.now()`. A real exported image must
-        // carry the overlay's own mtimes, or every save would flatten them.
         let _guard = TestGuard::acquire();
         set_now(1_700_000_123, 456_000_000);
         write_file_at(b"/stamped", 0, b"x", 0o644, true, no_bytes()).expect("write");
-        utimensat(b"/stamped", 12, 125_000_000, -2, 500_000_000, 1_700_000_123, 456_000_000)
+        utimensat(b"/stamped", 12, 125_000_001, -2, 500_000_000, 1_700_000_123, 456_000_000)
             .expect("set signed timestamps");
 
-        let bytes = drain_export(8192, &mut no_bytes());
-        let fs = crate::kandelo_image_fs::KandeloImageFs::mount(bytes.as_slice()).expect("mount");
-        let ino = fs.resolve(b"/stamped", true).expect("resolve");
-        let stat = fs.stat_ino(ino).unwrap();
-        assert_eq!(stat.atime_ms, 12_125);
-        assert_eq!(stat.mtime_ms, -1_500);
-        assert_eq!(stat.ctime_ms, 1_700_000_123 * 1000 + 456);
+        let image = exported(no_bytes());
+        load_image(image.len() as u64, image_host(&image)).unwrap();
+        let stat = lstat(b"/stamped").unwrap();
+        assert_eq!((stat.st_atime_sec, stat.st_atime_nsec), (12, 125_000_001));
+        assert_eq!((stat.st_mtime_sec, stat.st_mtime_nsec), (-2, 500_000_000));
+        assert_eq!((stat.st_ctime_sec, stat.st_ctime_nsec), (1_700_000_123, 456_000_000));
     }
 
     #[test]
@@ -21579,10 +11107,10 @@ pub(crate) mod tests {
         write_file_at(b"/su", 0, b"#!/bin/sh\n", 0o4755, true, no_bytes()).expect("write");
         chown(b"/su", 0, 0, false).expect("chown");
 
-        let bytes = drain_export(8192, &mut no_bytes());
-        let fs = crate::kandelo_image_fs::KandeloImageFs::mount(bytes.as_slice()).expect("mount");
+        let bytes = exported(&mut no_bytes());
+        let fs = ImageReader::open(&bytes).unwrap();
         let ino = fs.resolve(b"/su", true).expect("resolve");
-        assert_eq!(fs.stat_ino(ino).unwrap().mode & 0o7777, 0o4755);
+        assert_eq!(fs.stat(ino).unwrap().mode & 0o7777, 0o4755);
     }
 
     #[test]
@@ -21591,12 +11119,12 @@ pub(crate) mod tests {
         write_file_at(b"/a", 0, b"shared", 0o644, true, no_bytes()).expect("write");
         link(b"/a", b"/b").expect("link");
 
-        let bytes = drain_export(8192, &mut no_bytes());
-        let fs = crate::kandelo_image_fs::KandeloImageFs::mount(bytes.as_slice()).expect("mount");
+        let bytes = exported(&mut no_bytes());
+        let fs = ImageReader::open(&bytes).unwrap();
         let a = fs.resolve(b"/a", true).expect("/a");
         let b = fs.resolve(b"/b", true).expect("/b");
         assert_eq!(a, b, "one inode, not a second copy");
-        assert_eq!(fs.stat_ino(a).unwrap().nlink, 2);
+        assert_eq!(fs.stat(a).unwrap().links, 2);
         let mut buf = [0u8; 16];
         let n = fs.read_at(a, 0, &mut buf).unwrap();
         assert_eq!(&buf[..n], b"shared");
@@ -21609,35 +11137,19 @@ pub(crate) mod tests {
         mknod_special(b"/sock", 0o755, 0, 0, S_IFSOCK).expect("special");
         mknod_special(b"/fifo", 0o640, 7, 8, S_IFIFO).expect("fifo");
 
-        let bytes = drain_export(8192, &mut no_bytes());
-        let fs = crate::kandelo_image_fs::KandeloImageFs::mount(bytes.as_slice()).expect("mount");
+        let bytes = exported(&mut no_bytes());
+        let fs = ImageReader::open(&bytes).unwrap();
         assert!(fs.resolve(b"/keep", true).is_ok());
-        assert_eq!(fs.stat_ino(fs.resolve(b"/sock", false).unwrap()).unwrap().mode, S_IFSOCK | 0o755);
-        let fifo = fs.stat_ino(fs.resolve(b"/fifo", false).unwrap()).unwrap();
+        assert_eq!(fs.stat(fs.resolve(b"/sock", false).unwrap()).unwrap().mode, S_IFSOCK | 0o755);
+        let fifo = fs.stat(fs.resolve(b"/fifo", false).unwrap()).unwrap();
         assert_eq!(fifo.mode, S_IFIFO | 0o640);
         assert_eq!((fifo.uid, fifo.gid), (7, 8));
 
-        let container = drain_container(8192, &mut no_bytes());
+        let container = exported(&mut no_bytes());
         reset();
         load_image(container.len() as u64, image_host(&container)).unwrap();
         assert_eq!(lstat(b"/sock").unwrap().st_mode & S_IFMT, S_IFSOCK);
         assert_eq!(lstat(b"/fifo").unwrap().st_mode & S_IFMT, S_IFIFO);
-    }
-
-    #[test]
-    fn export_is_chunk_independent() {
-        // The host reads this in scratch-region-sized chunks, so an export
-        // read at an arbitrary offset and width must agree with every other
-        // chunking of the same image.
-        let _guard = TestGuard::acquire();
-        build_small_overlay();
-
-        let reference = drain_export(1 << 20, &mut no_bytes());
-        assert!(!reference.is_empty());
-        for chunk in [1usize, 7, 512, 4095, 4096, 4097, 65536] {
-            let streamed = drain_export(chunk, &mut no_bytes());
-            assert_eq!(streamed, reference, "chunk size {chunk}");
-        }
     }
 
     #[test]
@@ -21646,8 +11158,8 @@ pub(crate) mod tests {
         // image could not be compared to anything, including itself.
         let _guard = TestGuard::acquire();
         build_small_overlay();
-        let first = drain_export(8192, &mut no_bytes());
-        let second = drain_export(8192, &mut no_bytes());
+        let first = exported(&mut no_bytes());
+        let second = exported(&mut no_bytes());
         assert_eq!(first, second);
     }
 
@@ -21657,22 +11169,22 @@ pub(crate) mod tests {
         // must reflect runtime state, not the image the session booted from.
         let _guard = TestGuard::acquire();
         build_small_overlay();
-        let before = drain_export(8192, &mut no_bytes());
+        let before = exported(&mut no_bytes());
 
         unlink(b"/etc/passwd").expect("unlink");
         write_file_at(b"/etc/group", 0, b"root:x:0:\n", 0o640, true, no_bytes())
             .expect("write group");
         chmod(b"/opt", 0o751).expect("chmod");
 
-        let after = drain_export(8192, &mut no_bytes());
+        let after = exported(&mut no_bytes());
         assert_ne!(before, after, "a mutated tree must export differently");
 
-        let fs = crate::kandelo_image_fs::KandeloImageFs::mount(after.as_slice()).expect("mount");
+        let fs = ImageReader::open(&after).unwrap();
         assert!(fs.resolve(b"/etc/passwd", true).is_err(), "deleted file is gone");
         let group = fs.resolve(b"/etc/group", true).expect("/etc/group");
-        assert_eq!(fs.stat_ino(group).unwrap().mode, S_IFREG | 0o640);
+        assert_eq!(fs.stat(group).unwrap().mode, S_IFREG | 0o640);
         let opt = fs.resolve(b"/opt", true).expect("/opt");
-        assert_eq!(fs.stat_ino(opt).unwrap().mode, S_IFDIR | 0o751);
+        assert_eq!(fs.stat(opt).unwrap().mode, S_IFDIR | 0o751);
     }
 
     #[test]
@@ -21681,15 +11193,15 @@ pub(crate) mod tests {
         // file's bytes out of the `/` image it mounted, and writes them into a
         // new image, without either image being resident in kernel memory.
         let _guard = TestGuard::acquire();
-        let image = tiny_vfs_described().to_vec();
+        let image = tiny_image().to_vec();
         load_image(image.len() as u64, image_host(&image)).expect("load image");
 
-        let exported = drain_export(8192, &mut image_host(&image));
-        let fs = crate::kandelo_image_fs::KandeloImageFs::mount(exported.as_slice()).expect("mount exported");
+        let exported = exported(&mut image_host(&image));
+        let fs = ImageReader::open(&exported).unwrap();
 
         // Same tree as the source image, read back out of the EXPORTED one.
         let hello = fs.resolve(b"/hello.txt", true).expect("/hello.txt");
-        let size = fs.stat_ino(hello).unwrap().size as usize;
+        let size = fs.stat(hello).unwrap().size as usize;
         let mut buf = alloc::vec![0u8; size];
         assert_eq!(fs.read_at(hello, 0, &mut buf).unwrap(), size);
         assert_eq!(buf, b"hello sffs\n");
@@ -21698,7 +11210,7 @@ pub(crate) mod tests {
         // sides: streamed out of the source image's indirect blocks and written
         // into the exported image's.
         let big = fs.resolve(b"/big.txt", true).expect("/big.txt");
-        let size = fs.stat_ino(big).unwrap().size as usize;
+        let size = fs.stat(big).unwrap().size as usize;
         assert_eq!(size, 45_000);
         let mut buf = alloc::vec![0u8; size];
         assert_eq!(fs.read_at(big, 0, &mut buf).unwrap(), size);
@@ -21707,7 +11219,7 @@ pub(crate) mod tests {
         }
 
         let nested = fs.resolve(b"/dir/nested.txt", true).expect("/dir/nested.txt");
-        let size = fs.stat_ino(nested).unwrap().size as usize;
+        let size = fs.stat(nested).unwrap().size as usize;
         let mut buf = alloc::vec![0u8; size];
         assert_eq!(fs.read_at(nested, 0, &mut buf).unwrap(), size);
         assert_eq!(buf, b"nested\n");
@@ -21717,63 +11229,10 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_export_holds_structure_not_content() {
-        // The claim that makes the export streaming rather than buffering: a plan for
-        // an image full of file bytes must not hold those bytes. Measured
-        // against the plan itself, not inferred from the design.
-        let _guard = TestGuard::acquire();
-        // Eight megabytes of overlay-owned content across several files.
-        for i in 0..8 {
-            let data = alloc::vec![i as u8; 1 << 20];
-            let path = alloc::format!("/f{i}").into_bytes();
-            write_file_at(&path, 0, &data, 0o644, true, no_bytes()).expect("write");
-        }
-        let plan = build_export_image(&mut no_bytes()).expect("build");
-        assert!(plan.len() >= 8 << 20, "the image really is that large");
-        // Every megabyte-sized file is a reference, one per file, and the
-        // structure the plan holds is orders of magnitude smaller.
-        assert_eq!(plan.contents.len(), 8);
-        let resident = plan.image.resident_bytes();
-        assert!(
-            resident < (1 << 20),
-            "structure must stay far below the image size, was {resident}"
-        );
-        assert!(
-            resident >= 2 * crate::kandelo_image_fs::BLOCK_SIZE as u64,
-            "resident_bytes must include its superblock and first inode-table page, was {resident}"
-        );
-    }
-
-    #[test]
-    fn export_traversal_refusal_releases_credit_and_preserves_live_tree_for_retry() {
-        let _guard = TestGuard::acquire();
-        build_small_overlay();
-        let before = drain_export(8192, &mut no_bytes());
-        let baseline = crate::io_buffer::IO_MEMORY.usage().0;
-        let mut refusals = 0;
-        let mut successes = 0;
-        for allowance in [0, 32, 128, 256, 512, 1024, 2048, 4096, 16384, 1024 * 1024] {
-            {
-                let _limit = crate::io_buffer::test_budget(baseline + allowance);
-                match build_export_image(&mut no_bytes()) {
-                    Err(Errno::ENOMEM) => refusals += 1,
-                    Ok(plan) => { successes += 1; drop(plan); }
-                    Err(error) => panic!("unexpected export refusal: {error:?}"),
-                }
-            }
-            assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
-        }
-        assert!(refusals > 0);
-        assert!(successes > 0);
-        assert_eq!(drain_export(8192, &mut no_bytes()), before);
-        assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
-    }
-
-    #[test]
     fn export_reclaims_warmed_clean_read_caches_without_losing_live_contents() {
         let _guard = TestGuard::acquire();
         build_small_overlay();
-        let expected = drain_export(8192, &mut no_bytes());
+        let expected = exported(&mut no_bytes());
         let baseline = crate::io_buffer::IO_MEMORY.usage().0;
         let length = 512 * 1024;
         let digest: [u8; 32] = Sha256::digest(vec![7; length]).into();
@@ -21790,61 +11249,8 @@ pub(crate) mod tests {
         let retained = crate::io_buffer::IO_MEMORY.usage().0;
         assert!(retained > baseline + 4 * 1024 * 1024);
         let _limit = crate::io_buffer::test_budget(retained);
-        assert_eq!(drain_export(8192, &mut no_bytes()), expected);
+        assert_eq!(exported(&mut no_bytes()), expected);
         assert!(crate::io_buffer::IO_MEMORY.usage().0 <= retained - 4 * 1024 * 1024);
-    }
-
-    #[test]
-    fn export_content_credit_survives_chunks_and_releases_at_eof_or_cancellation() {
-        let _guard = TestGuard::acquire();
-        build_small_overlay();
-        let baseline = crate::io_buffer::IO_MEMORY.usage().0;
-        let mut chunk = [0u8; 4096];
-        assert!(export_image_read(0, &mut chunk, &mut no_bytes()).unwrap() > 0);
-        let retained = crate::io_buffer::IO_MEMORY.usage().0;
-        assert!(retained > baseline);
-        assert!(export_image_read(4096, &mut chunk, &mut no_bytes()).unwrap() > 0);
-        assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, retained);
-        reset_image_export();
-        assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
-        drain_export(4096, &mut no_bytes());
-        assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
-        assert!(export_image_read(0, &mut chunk, &mut no_bytes()).unwrap() > 0);
-        assert!(crate::io_buffer::IO_MEMORY.usage().0 > baseline);
-        reset();
-        assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
-    }
-
-    #[test]
-    fn a_reset_discards_an_in_progress_export() {
-        // An export addresses the store it was built from. If a reset left the
-        // plan in place, the next chunk would serve a tree that is gone —
-        // reading overlay arena indices that now mean something else.
-        let _guard = TestGuard::acquire();
-        build_small_overlay();
-        let mut source = no_bytes();
-        let mut buf = alloc::vec![0u8; 4096];
-        let first = export_image_read(0, &mut buf, &mut source).expect("first chunk");
-        assert!(first > 0);
-
-        reset();
-
-        let n = export_image_read(4096, &mut buf, &mut source).expect("after reset");
-        assert_eq!(n, 0, "a reset export must end, not serve stale bytes");
-    }
-
-    #[test]
-    fn an_unopened_export_stream_yields_nothing() {
-        // A non-zero offset with no plan is a caller error, not a reason to
-        // build an image and serve its middle as if the stream had been opened.
-        let _guard = TestGuard::acquire();
-        build_small_overlay();
-        let mut buf = alloc::vec![0u8; 4096];
-        assert_eq!(
-            export_image_read(4096, &mut buf, &mut no_bytes()).expect("no plan"),
-            0
-        );
-        assert!(export_image_read(-1, &mut buf, &mut no_bytes()).is_err());
     }
 
 }

@@ -2,15 +2,15 @@
 
 use alloc::vec::Vec;
 use super::{
-    ByteReq, Inode, InodeKind, MetadataTarget, PersistentInodeMetadata, ROOTFS, ROOTFS_DIR_SENTINEL,
-    RootfsState, StatStamp, kifs_mount, legacy_mount, split_components,
+    ByteReq, Inode, InodeKind, MetadataTarget, InodeMetadata, ROOTFS, ROOTFS_DIR_SENTINEL,
+    RootfsState, StatStamp, kifs_mount, ram_mount, split_components,
 };
 use crate::ofd::{DirectoryResume, OfdPath};
 use wasm_posix_shared::mode::{S_IFDIR, S_IFLNK};
 use wasm_posix_shared::{Errno, WasmStat, WasmStatfs};
 
 pub(super) enum MountedFilesystem<'a> {
-    Legacy(&'a mut RootfsState),
+    Memory(&'a mut RootfsState),
     Standalone(&'a mut kifs_mount::MountedKifs, &'a mut [Option<Inode>]),
 }
 
@@ -19,7 +19,7 @@ impl RootfsState {
         if self.kifs.is_some() {
             MountedFilesystem::Standalone(self.kifs.as_mut().unwrap(), &mut self.inodes)
         } else {
-            MountedFilesystem::Legacy(self)
+            MountedFilesystem::Memory(self)
         }
     }
 }
@@ -35,7 +35,7 @@ impl MountedFilesystem<'_> {
     ) {
         use crate::vfs_events::{WatchedDirectory, identity};
         match (self, directory) {
-            (Self::Legacy(state), WatchedDirectory::Resident(dir_index)) => {
+            (Self::Memory(state), WatchedDirectory::Resident(dir_index)) => {
                 let Some(dir) = state.get(dir_index) else { return; };
                 if identity(dir.stat()) != dir_id { return; }
                 if let InodeKind::Dir(entries) = &dir.kind {
@@ -53,7 +53,7 @@ impl MountedFilesystem<'_> {
 
     pub(super) fn format_version(&self) -> Option<u32> {
         match self {
-            Self::Legacy(state) => state.image.map(|image| image.format_version()),
+            Self::Memory(state) => state.image.map(|_| crate::kifs_v3::VERSION),
             Self::Standalone(..) => Some(crate::kifs_v3::VERSION),
         }
     }
@@ -64,7 +64,7 @@ impl MountedFilesystem<'_> {
 
     pub(super) fn stat_stamp(&self, route: u64, inode: u64) -> Option<StatStamp> {
         match self {
-            Self::Legacy(_) => None,
+            Self::Memory(_) => None,
             Self::Standalone(mount, _) => mount.namespace.stat_stamp(route, inode),
         }
     }
@@ -76,14 +76,14 @@ impl MountedFilesystem<'_> {
         out: &mut [u8],
     ) -> Option<usize> {
         match self {
-            Self::Legacy(_) => None,
+            Self::Memory(_) => None,
             Self::Standalone(mount, _) => mount.namespace.write_stat_lease_buckets(inode, expected, out),
         }
     }
 
     pub(super) fn lstat(&mut self, path: &[u8]) -> Result<WasmStat, Errno> {
         match self {
-            Self::Legacy(state) => {
+            Self::Memory(state) => {
                 let root = state.mount_root()?;
                 let index = state.walk(root, &split_components(path))?;
                 Ok(state.get(index).ok_or(Errno::ENOENT)?.stat())
@@ -105,15 +105,15 @@ impl MountedFilesystem<'_> {
         use super::RootfsCursor;
         let name = path.rsplit(|&b| b == b'/').next().filter(|name| !name.is_empty());
         match self {
-            Self::Legacy(state) => {
+            Self::Memory(state) => {
                 let index = match (parent, name) {
-                    (Some(RootfsCursor::Legacy(parent)), Some(name)) => state.walk(parent, &[name])?,
+                    (Some(RootfsCursor::Memory(parent)), Some(name)) => state.walk(parent, &[name])?,
                     _ => {
                         let root = state.mount_root()?;
                         state.walk(root, &split_components(path))?
                     }
                 };
-                Ok((state.get(index).ok_or(Errno::ENOENT)?.stat(), RootfsCursor::Legacy(index)))
+                Ok((state.get(index).ok_or(Errno::ENOENT)?.stat(), RootfsCursor::Memory(index)))
             }
             Self::Standalone(mount, _) => {
                 let (number, record) = match (parent, name) {
@@ -129,7 +129,7 @@ impl MountedFilesystem<'_> {
 
     pub(super) fn readlink(&mut self, components: &[&[u8]], buf: &mut [u8]) -> Result<usize, Errno> {
         match self {
-            Self::Legacy(state) => {
+            Self::Memory(state) => {
                 let root = state.mount_root()?;
                 let index = state.walk(root, components)?;
                 let super::InodeKind::Symlink(target) = &state.get(index).ok_or(Errno::ENOENT)?.kind
@@ -152,7 +152,7 @@ impl MountedFilesystem<'_> {
         path: &[&[u8]],
     ) -> Result<Option<crate::IoBuffer<u8>>, Errno> {
         match self {
-            Self::Legacy(state) => {
+            Self::Memory(state) => {
                 let root = state.mount_root()?;
                 let index = state.walk(root, path)?;
                 match &state.get(index).ok_or(Errno::ENOENT)?.kind {
@@ -166,7 +166,7 @@ impl MountedFilesystem<'_> {
 
     pub(super) fn fstat(&mut self, index: u32) -> Result<WasmStat, Errno> {
         match self {
-            Self::Legacy(state) => Ok(state.get(index).ok_or(Errno::EBADF)?.stat()),
+            Self::Memory(state) => Ok(state.get(index).ok_or(Errno::EBADF)?.stat()),
             Self::Standalone(mount, pins) => {
                 let inode = pin(pins, index)?;
                 Ok(kifs_mount::stat(inode.ino, mount.inode(inode.ino)?))
@@ -176,7 +176,7 @@ impl MountedFilesystem<'_> {
 
     pub(super) fn size(&mut self, index: u32) -> Result<i64, Errno> {
         match self {
-            Self::Legacy(state) => legacy_mount::size(state.get(index).ok_or(Errno::EBADF)?),
+            Self::Memory(state) => ram_mount::size(state.get(index).ok_or(Errno::EBADF)?),
             Self::Standalone(mount, pins) => mount.size(pin(pins, index)?.ino),
         }
     }
@@ -188,16 +188,14 @@ impl MountedFilesystem<'_> {
         buf: &mut [u8],
     ) -> Result<usize, Errno> {
         match self {
-            // Legacy journal reads compose checked base bytes with journal blocks.
-            // Its caller already resolved that case before consulting the arena.
-            Self::Legacy(_) => Err(Errno::EIO),
+            Self::Memory(_) => Err(Errno::EIO),
             Self::Standalone(mount, _) => mount.namespace.read_file(inode, offset, buf),
         }
     }
 
     pub(super) fn archive(&mut self, id: u32) -> Result<(u64, [u8; 32], Vec<u8>), Errno> {
         match self {
-            Self::Legacy(state) => {
+            Self::Memory(state) => {
                 let archive = state.archives.get(&id).ok_or(Errno::ENOENT)?;
                 Ok((archive.size, archive.digest, archive.uri.to_vec()))
             }
@@ -207,7 +205,7 @@ impl MountedFilesystem<'_> {
 
     pub(super) fn directory_handle_path(&self, index: u32) -> Result<OfdPath, Errno> {
         match self {
-            Self::Legacy(_) => Err(Errno::EBADF),
+            Self::Memory(_) => Err(Errno::EBADF),
             Self::Standalone(mount, pins) => mount.directory_handle_path(pin(pins, index)?),
         }
     }
@@ -221,7 +219,7 @@ impl MountedFilesystem<'_> {
         resume: &mut DirectoryResume,
     ) -> Result<(usize, i64, bool), Errno> {
         match self {
-            Self::Legacy(_) => Err(Errno::EBADF),
+            Self::Memory(_) => Err(Errno::EBADF),
             Self::Standalone(mount, pins) => {
                 mount.getdents_for_inode(pin(pins, index)?.ino, buf, offset, mount_entries, resume)
             }
@@ -236,7 +234,7 @@ impl MountedFilesystem<'_> {
         extra: &[(&[u8], u8, u64)],
     ) -> Result<(usize, i64, bool), Errno> {
         match self {
-            Self::Legacy(state) => legacy_getdents(state, components, buf, offset, extra),
+            Self::Memory(state) => memory_getdents(state, components, buf, offset, extra),
             Self::Standalone(mount, _) => {
                 let (number, record) = mount.lookup(components)?;
                 mount.getdents(number, record, buf, offset, extra, &mut DirectoryResume::new())
@@ -249,31 +247,31 @@ fn pin(pins: &[Option<Inode>], index: u32) -> Result<&Inode, Errno> {
     pins.get(index as usize).and_then(Option::as_ref).ok_or(Errno::EBADF)
 }
 
-// The legacy journal acquires the state lock during commit. Give its
-// operations back their inputs after releasing the initial mount borrow.
+// An operation in memory takes the state lock itself. Give it back its inputs
+// after releasing the initial mount borrow.
 fn dispatch_state<C, T>(
     context: C,
     standalone: impl FnOnce(&mut RootfsState, C) -> Result<T, Errno>,
-    legacy: impl FnOnce(C) -> Result<T, Errno>,
+    memory: impl FnOnce(C) -> Result<T, Errno>,
 ) -> Result<T, Errno> {
     match ROOTFS.with(|state| match state.mounted_filesystem() {
-        MountedFilesystem::Legacy(_) => Err(context),
+        MountedFilesystem::Memory(_) => Err(context),
         MountedFilesystem::Standalone(..) => Ok(standalone(state, context)),
     }) {
         Ok(result) => result,
-        Err(context) => legacy(context),
+        Err(context) => memory(context),
     }
 }
 
 fn dispatch<C, T>(
     context: C,
     standalone: impl FnOnce(&mut kifs_mount::MountedKifs, &mut [Option<Inode>], C) -> Result<T, Errno>,
-    legacy: impl FnOnce(C) -> Result<T, Errno>,
+    memory: impl FnOnce(C) -> Result<T, Errno>,
 ) -> Result<T, Errno> {
     dispatch_state(
         context,
         |state, context| standalone(state.kifs.as_mut().unwrap(), &mut state.inodes, context),
-        legacy,
+        memory,
     )
 }
 
@@ -281,7 +279,7 @@ pub(super) fn open(path: &[u8], flags: u32, mode: u32, uid: u32, gid: u32) -> Re
     dispatch_state(
         (),
         |state, ()| kifs_mount::open_file(state, &split_components(path), flags, mode, uid, gid),
-        |()| legacy_mount::open(path, flags, mode, uid, gid),
+        |()| ram_mount::open(path, flags, mode, uid, gid),
     )
 }
 
@@ -292,7 +290,7 @@ where
     dispatch(
         (),
         |mount, pins, ()| mount.write_file(pins, index, offset as u64, buf),
-        |()| legacy_mount::write(index, offset, buf, byte_source),
+        |()| ram_mount::write(index, offset, buf, byte_source),
     )
 }
 
@@ -303,7 +301,7 @@ where
     dispatch_state(
         (),
         |state, ()| state.truncate_kifs(index, length),
-        |()| legacy_mount::truncate(index, length, byte_source),
+        |()| ram_mount::truncate(index, length, byte_source),
     )
 }
 
@@ -313,7 +311,7 @@ pub(super) fn has_positioned_namespace() -> bool {
 
 pub(super) fn release_inode(state: &mut RootfsState, index: u32) -> Result<(), Errno> {
     match state.mounted_filesystem() {
-        MountedFilesystem::Legacy(state) => {
+        MountedFilesystem::Memory(state) => {
             state.maybe_free(index);
             Ok(())
         }
@@ -323,14 +321,14 @@ pub(super) fn release_inode(state: &mut RootfsState, index: u32) -> Result<(), E
 
 pub(super) fn open_directory_handle(path: &OfdPath) -> Result<i64, Errno> {
     ROOTFS.with(|state| match state.mounted_filesystem() {
-        MountedFilesystem::Legacy(_) => Ok(ROOTFS_DIR_SENTINEL),
+        MountedFilesystem::Memory(_) => Ok(ROOTFS_DIR_SENTINEL),
         MountedFilesystem::Standalone(..) => kifs_mount::open_directory_handle(state, path),
     })
 }
 
 pub(super) fn pin_directory(state: &mut RootfsState, components: &[&[u8]]) -> Result<u32, Errno> {
     match state.mounted_filesystem() {
-        MountedFilesystem::Legacy(state) => legacy_mount::pin_directory(state, components),
+        MountedFilesystem::Memory(state) => ram_mount::pin_directory(state, components),
         MountedFilesystem::Standalone(..) => kifs_mount::pin_directory(state, components),
     }
 }
@@ -346,7 +344,7 @@ pub(super) fn read_directory_entry(
     }
     let directory = pin(&state.inodes, iter.directory)?;
     match state.kifs.as_mut() {
-        None => legacy_mount::read_directory_entry(&state.inodes, directory, iter, name_buf),
+        None => ram_mount::read_directory_entry(&state.inodes, directory, iter, name_buf),
         Some(mount) => mount.read_directory_entry(directory, iter, name_buf),
     }
 }
@@ -355,7 +353,7 @@ pub(super) fn mkdir(path: &[&[u8]], mode: u32, uid: u32, gid: u32) -> Result<(),
     dispatch(
         (),
         |mount, _, ()| mount.create_named(path, S_IFDIR | (mode & 0o7777), uid, gid, None),
-        |()| legacy_mount::mkdir(path, mode, uid, gid),
+        |()| ram_mount::mkdir(path, mode, uid, gid),
     )
 }
 
@@ -363,7 +361,7 @@ pub(super) fn rmdir(path: &[&[u8]]) -> Result<(), Errno> {
     dispatch(
         path,
         |mount, pins, path| mount.remove_name(path, true, pins),
-        legacy_mount::rmdir,
+        ram_mount::rmdir,
     )
 }
 
@@ -371,7 +369,7 @@ pub(super) fn unlink(path: &[&[u8]]) -> Result<(), Errno> {
     dispatch(
         path,
         |mount, pins, path| mount.remove_name(path, false, pins),
-        legacy_mount::unlink,
+        ram_mount::unlink,
     )
 }
 
@@ -384,19 +382,19 @@ pub(super) fn rename(
     dispatch(
         (),
         |mount, pins, ()| mount.rename(old, new, pins),
-        |()| legacy_mount::rename(old_components, new_components),
+        |()| ram_mount::rename(old_components, new_components),
     )
 }
 
 pub(super) fn link(old: &[&[u8]], new: &[&[u8]]) -> Result<(), Errno> {
-    dispatch((), |mount, _, ()| mount.link(old, new), |()| legacy_mount::link(old, new))
+    dispatch((), |mount, _, ()| mount.link(old, new), |()| ram_mount::link(old, new))
 }
 
 pub(super) fn symlink(target: &[u8], path: &[&[u8]], uid: u32, gid: u32) -> Result<(), Errno> {
     dispatch(
         (),
         |mount, _, ()| mount.create_named(path, S_IFLNK | 0o777, uid, gid, Some(target)),
-        |()| legacy_mount::symlink(target, path, uid, gid),
+        |()| ram_mount::symlink(target, path, uid, gid),
     )
 }
 
@@ -410,30 +408,30 @@ pub(super) fn mknod_special(
     dispatch(
         (),
         |mount, _, ()| mount.create_named(path, type_bits | (mode & 0o7777), uid, gid, None),
-        |()| legacy_mount::mknod_special(path, mode, uid, gid, type_bits),
+        |()| ram_mount::mknod_special(path, mode, uid, gid, type_bits),
     )
 }
 
 pub(super) fn update_metadata(
     target: MetadataTarget<'_>,
-    update: impl FnOnce(&mut PersistentInodeMetadata) -> Result<(), Errno>,
+    update: impl FnOnce(&mut InodeMetadata) -> Result<(), Errno>,
 ) -> Result<(), Errno> {
     dispatch(
         (target, update),
         |mount, pins, (target, update)| mount.update_metadata(pins, target, update),
-        |(target, update)| legacy_mount::update_metadata(target, update),
+        |(target, update)| ram_mount::update_metadata(target, update),
     )
 }
 
 pub(super) fn sync() -> Result<(), Errno> {
-    dispatch((), |mount, _, ()| mount.sync(), |()| legacy_mount::sync())
+    dispatch((), |mount, _, ()| mount.sync(), |()| Ok(()))
 }
 
 pub(super) fn statfs() -> Result<WasmStatfs, Errno> {
-    dispatch((), |mount, _, ()| Ok(mount.statfs()), |()| legacy_mount::statfs())
+    dispatch((), |mount, _, ()| Ok(mount.statfs()), |()| ram_mount::statfs())
 }
 
-fn legacy_getdents(
+fn memory_getdents(
     state: &mut RootfsState,
     comps: &[&[u8]],
     buf: &mut [u8],

@@ -616,7 +616,7 @@ fn add(image_path: &Path, request: &AddRequest<'_>) -> Result<(), String> {
 
     // Keep what the image declared about itself: its growth ceiling and its
     // metadata. Inodes keep their own timestamps.
-    let capacity = rootfs::loaded_image_capacity_bytes().unwrap_or(0);
+    let capacity = rootfs::image_capacity_bytes().unwrap_or(0);
     let metadata = image_metadata()?;
     let exported = export_growing_image(
         capacity,

@@ -22,15 +22,11 @@ import { compileSdkFixture } from "./support/compile-sdk-fixture";
 /** Where `/` comes from, and whether its files may be read in-thread. */
 const roots = {
   image: { reads: true, paths: true },
-  "image in the older format": { reads: true, paths: true },
   "image file": { reads: true, paths: true },
   "KIFS volume": { reads: true, paths: true },
   "journaled KIFS computer": { reads: true, paths: true },
   // A path might name the host mount, but an open image file does not.
   "image beside a host mount": { reads: true, paths: false },
-  // Journals each change to host storage as it happens. Only an image in the
-  // older format can start one: any other becomes a journaled KIFS computer.
-  "legacy saved computer": { reads: false, paths: false },
 } as const;
 type Root = keyof typeof roots;
 
@@ -58,25 +54,18 @@ afterAll(() => {
 function options(root: Root, state: string): NodeKernelHostOptions {
   switch (root) {
     case "image": return { rootfsImage: storage.image };
-    case "image in the older format": return { rootfsImage: storage.olderImage };
     case "image file": return { rootfsImageFile: join(directory, "image") };
     case "image beside a host mount": return {
       rootfsImage: storage.image,
       extraMounts: [{ mountPoint: "/mnt/session", hostPath: state }],
-    };
-    case "legacy saved computer": return {
-      rootfsImage: storage.olderImage, kifsUpgradeProfile: "legacy",
-      experimentalResizablePersistencePath: join(state, "computer"),
     };
     case "KIFS volume":
       // The program changes the volume, so each run has its own.
       copyFileSync(join(directory, "volume"), join(state, "volume"));
       return { rootfsImageFile: join(state, "volume"), experimentalKifsV3Identity: storage.volumeIdentity };
     case "journaled KIFS computer": return {
-      rootfsImageFile: join(directory, "checked"),
-      rootfsPersistentImageBinding: { identitySha256: storage.checkedIdentity, dataCachePages: 1, indexCachePages: 1 },
+      rootfsImageFile: join(directory, "image"),
       experimentalResizablePersistencePath: join(state, "computer"),
-      kifsUpgradeProfile: "development", journalEnabled: true,
     };
   }
 }
@@ -89,8 +78,7 @@ async function run(root: Root, mode: string, extra: NodeKernelHostOptions = {}) 
     onStdout: (_pid, bytes) => { output.stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { output.stderr += new TextDecoder().decode(bytes); },
     onHostDiagnostic: diagnostic => {
-      // Making a new computer's first volume reports its steps.
-      if (diagnostic.source !== "Filesystem upgrade") output.diagnostics.push(diagnostic);
+      output.diagnostics.push(diagnostic);
     },
     ...extra,
   });
@@ -111,8 +99,6 @@ function expectStorage(root: Root, files: Record<string, number>) {
   const names = Object.keys(files);
   const context = `${root}: ${JSON.stringify(files)}`;
   expect(names.some(name => name.endsWith(".volume")), context).toBe(root === "journaled KIFS computer");
-  // The legacy overlay's journal has the computer's own name.
-  expect(names.includes("computer"), context).toBe(root === "legacy saved computer");
 }
 
 function counted(counts: DirectSyscallCount[] | null, nr: number): DirectSyscallCount {
@@ -155,7 +141,9 @@ it("files on a saved computer read back exactly while its journal is compacted",
   const quiet = await run("journaled KIFS computer", "warm");
   const result = await run("journaled KIFS computer", "churn");
   expect(result, JSON.stringify(result)).toMatchObject({ status: 0, stdout: "ok\n", stderr: "", diagnostics: [] });
-  expect(counted(result.counts, ABI_SYSCALLS.Pread).direct, JSON.stringify(result.counts)).toBeGreaterThan(1000);
+  // A read that meets a compaction or a change goes to the kernel.
+  const reads = counted(result.counts, ABI_SYSCALLS.Pread);
+  expect(reads.direct, JSON.stringify(result.counts)).toBeGreaterThan(reads.fallback);
   // Only compaction writes the volume, so the 1 MiB file reached it that way.
   const volumeBytes = (files: Record<string, number>) => {
     const volumes = Object.entries(files).filter(([name]) => name.endsWith(".volume"));

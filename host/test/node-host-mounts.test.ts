@@ -86,10 +86,6 @@ describe("node session seed configuration", () => {
 
 describe.skipIf(!haveProbe || !haveRootfs)("node-host default mount setup", () => {
   it("stores exact root-owned OpenSSL files in the canonical image", () => {
-    // READ the shipped image with the module that writes it. The previous
-    // reader was the TypeScript filesystem, which cannot see an `SDEF` section
-    // — so a shipped image's own producer and its reader here disagreed about
-    // what the artifact says.
     const fs = KandeloImageFs.create();
     fs.loadImage(new Uint8Array(readFileSync(rootfsImage!)));
     for (const [path, source] of [

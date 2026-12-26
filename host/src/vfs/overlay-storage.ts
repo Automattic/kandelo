@@ -165,7 +165,7 @@ export function overlayStorageReader(
   };
 }
 
-const DISK_ENTRY = /^(?:journal|activation[01]|g(?:0|[1-9][0-9]*)\.(?:journal|index|seal|volume|volume-seal|volume-redo|retirement))$/;
+const DISK_ENTRY = /^(?:activation[01]|g(?:0|[1-9][0-9]*)\.volume(?:-seal|-redo)?)$/;
 
 function opfsDiskFile(name: string, entry: string): string {
   if (!/^[a-zA-Z0-9_-]{1,128}$/.test(name) || !DISK_ENTRY.test(entry)) throw storageError("EIO");
@@ -203,12 +203,6 @@ export class OpfsOverlayStorageFile implements PersistentOverlayStorage {
     const handle = await file.createSyncAccessHandle();
     const close = closeLedger?.retain(() => { handle.close(); }) ?? (() => handle.close());
     return new OpfsOverlayStorageFile(handle, close);
-  }
-
-  static async open(name: string): Promise<OpfsOverlayStorageFile> {
-    const storage = await OpfsOverlayStorageFile.openEntry(name, "journal", true);
-    if (storage === null) throw storageError("EIO");
-    return storage;
   }
 
   /** `null` when there is no such file and `create` is false. */

@@ -1,4 +1,4 @@
-/** A `/` image that is a KIFS v3 volume boots like one in the older format. */
+/** An image, a KIFS v3 volume, as `/` and as the disk of a saved computer. */
 import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -70,16 +70,12 @@ describe("KIFS v3 images", () => {
     }
   }, 60_000);
 
-  describe.each(["KIFS v3", "older"])("as the disk of a new saved computer (%s image)", format => {
+  describe("as the disk of a new saved computer", () => {
     const text = (bytes: Uint8Array | null) => new TextDecoder().decode(bytes ?? undefined);
-    const older = format === "older";
-    const file = (path: string, suffix = "") => join(directory, `${older ? "older" : "v3"}-${path}${suffix}`);
-    const image = () => older ? fixture.olderPath : fixture.path;
+    const file = (path: string, suffix = "") => join(directory, `${path}${suffix}`);
     const computer = (path: string, options = {}) => new NodeKernelHost({
-      rootfsImageFile: image(), rootfsLazyAssets: fixture.assets,
-      experimentalResizablePersistencePath: file(path),
-      // Without these, an older image starts a computer in the older format.
-      ...(older ? { kifsUpgradeProfile: "development" as const, journalEnabled: true } : {}), ...options,
+      rootfsImageFile: fixture.path, rootfsLazyAssets: fixture.assets,
+      experimentalResizablePersistencePath: file(path), ...options,
     });
     const use = async (host: NodeKernelHost, run: () => Promise<void>) => {
       try {
@@ -101,10 +97,8 @@ describe("KIFS v3 images", () => {
         await first.writeFileToVfs("/opt/kept", new Uint8Array([7]));
         await first.prepareVfsDirectory("/srv/data/private", 0o750, 1000, 1001);
       });
-      // A copy of the image or a conversion of it, and no older journal.
-      if (!older) expect(statSync(file(path, ".g0.volume")).size).toBe(fixture.image.length);
+      expect(statSync(file(path, ".g0.volume")).size).toBe(fixture.image.length);
       expect(existsSync(file(path, ".g1.volume"))).toBe(false);
-      expect(existsSync(file(path))).toBe(false);
 
       const second = computer(path, { requireExistingRootfsPersistence: true });
       await use(second, async () => {
@@ -128,7 +122,7 @@ describe("KIFS v3 images", () => {
       await use(first, async () => {});
       // What is on disk when a start stops while it copies the image: controls
       // that name the image, and part of the copy.
-      const started = imageActivationRecord(createHash("sha256").update(readFileSync(image())).digest());
+      const started = imageActivationRecord(createHash("sha256").update(fixture.image).digest());
       for (const copy of [0, 1]) writeFileSync(file(path, `.activation${copy}`), started);
       truncateSync(file(path, ".g0.volume"), 4096 * 9);
       truncateSync(file(path, ".g0.volume-redo"));
@@ -143,10 +137,9 @@ describe("KIFS v3 images", () => {
       });
     }, 60_000);
 
-    // Only KIFS v3 has checksums that can tell.
-    it.skipIf(older)("starts with a damaged file, and the read of it fails", async () => {
+    it("starts with a damaged file, and the read of it fails", async () => {
       const program = readFileSync(kifsGuestProgram).subarray(0, 4096);
-      const damaged = readFileSync(image());
+      const damaged = Buffer.from(fixture.image);
       const at = damaged.indexOf(program);
       expect(at).toBeGreaterThan(0);
       damaged[at + 100]! ^= 1;

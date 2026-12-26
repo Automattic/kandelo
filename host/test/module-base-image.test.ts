@@ -170,7 +170,7 @@ describe("a module-backed base image", () => {
     expect(archive.sha256).toBe("b".repeat(64));
 
     // An archive's mount prefix and member list are not asserted here: a
-    // module-built image carries `SDEF` and the kernel reads them out of it,
+    // module-built image carries them for the kernel to read,
     // so the host reader does not JSON-parse an archive's descriptor.
 
     // And the whole point: the consumer accepts it. The wiring reports no

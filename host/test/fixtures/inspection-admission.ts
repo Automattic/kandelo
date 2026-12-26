@@ -20,10 +20,7 @@ export async function exerciseInspectionAdmission(worker: CentralizedKernelWorke
   const state = new TextDecoder().decode(worker.rootfsReadFile("/state"));
   const mode = worker.rootfsStatMode("/state") & 0o7777;
   const entries = worker.rootfsReadDirectory("/").length;
-  const resources = worker.rootfsLazyResourceLimits();
-  let urls: number;
-  try { urls = resources.size; } finally { resources.dispose(); }
   worker.rootfsWriteFile("/after-inspection-refusal", new TextEncoder().encode("usable journal"), 0o640);
   worker.syncRootfsPersistence();
-  return { failure, before, remaining: budget.used, ioBefore, ioAfter, state, mode, entries, urls };
+  return { failure, before, remaining: budget.used, ioBefore, ioAfter, state, mode, entries };
 }

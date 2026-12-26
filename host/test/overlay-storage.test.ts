@@ -206,7 +206,7 @@ describe("OpfsOverlayStorageFile", () => {
     expect(close).toHaveBeenCalledOnce();
   });
 
-  it.each(["journal", "index", "seal"] as const)("retains provisional %s handles before generation publication", async (suffix) => {
+  it.each(["volume", "volume-seal", "volume-redo"] as const)("retains provisional %s handles before generation publication", async (suffix) => {
     const ledger = new StorageCloseLedger();
     const close = vi.fn();
     const file = { createSyncAccessHandle: async () => ({ getSize: () => 0, close }) };
@@ -234,9 +234,9 @@ describe("OpfsOverlayStorageFile", () => {
     }) } });
     try {
       if (retiring) {
-        await expect(OpfsOverlayStorageFile.openEntry("provisional", "g0.journal", true, ledger)).rejects.toThrow();
+        await expect(OpfsOverlayStorageFile.openEntry("provisional", "g0.volume", true, ledger)).rejects.toThrow();
       } else {
-        const storage = await OpfsOverlayStorageFile.openEntry("provisional", "g0.journal", true, ledger);
+        const storage = await OpfsOverlayStorageFile.openEntry("provisional", "g0.volume", true, ledger);
         expect(() => storage!.close()).toThrow("native journal close refused");
       }
       expect(() => ledger.closeAll()).toThrow(AggregateError);
@@ -277,7 +277,7 @@ describe("OpfsOverlayStorageFile", () => {
         },
       });
       try {
-        await expect(OpfsOverlayStorageFile.openEntry("quota-test", "g0.journal", true))
+        await expect(OpfsOverlayStorageFile.openEntry("quota-test", "g0.volume", true))
           .rejects.toMatchObject({ code: "ENOSPC" });
       } finally {
         vi.unstubAllGlobals();
@@ -298,10 +298,10 @@ describe("OpfsOverlayStorageFile", () => {
       storage: { getDirectory: async () => ({ getDirectoryHandle: async () => directory }) },
     });
     try {
-      await expect(OpfsOverlayStorageFile.openEntry("missing", "g0.journal", false))
+      await expect(OpfsOverlayStorageFile.openEntry("missing", "g0.volume", false))
         .resolves.toBeNull();
       missing = false;
-      await expect(OpfsOverlayStorageFile.openEntry("missing", "g0.journal", false))
+      await expect(OpfsOverlayStorageFile.openEntry("missing", "g0.volume", false))
         .rejects.toThrow(/access handle/);
     } finally {
       vi.unstubAllGlobals();
@@ -322,7 +322,7 @@ describe("OpfsOverlayStorageFile", () => {
     const root = { getDirectoryHandle: async () => directory };
     vi.stubGlobal("navigator", { storage: { getDirectory: async () => root } });
     try {
-      const storage = await OpfsOverlayStorageFile.open("quota-test");
+      const storage = (await OpfsOverlayStorageFile.openEntry("quota-test", "g0.volume", true))!;
       for (const operation of [
         () => storage.writeAllAt(0, Uint8Array.of(1)),
         () => storage.flush(),
