@@ -411,6 +411,14 @@ then names the symbol. As on ELF systems, a program without `-fPIC` holds its ow
 library variable it uses, which the library uses too. If a later version of the
 library makes the variable larger, link the program again.
 
+A program supplies what its libraries take from libc, including `fork()` and
+new threads. That also holds for the libraries those need, which the command
+line doesn't name. The linker looks for them beside the library that needs
+them, in its run path and in the `-L` directories. If it doesn't find one, the
+link still succeeds. The program then can't start if that library needs
+`fork()` or threads and nothing else in the program does. Add its directory
+with `-L`.
+
 Both programs and libraries need the fork instrumenter, like every program
 that loads modules. Package builds use `scripts/run-wasm-fork-instrument.sh`,
 with `--entry env.fork` for a library. `cc` inside Kandelo does it itself.

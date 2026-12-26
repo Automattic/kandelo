@@ -165,19 +165,36 @@ fn recipe_work_prefix_map_flags() -> Vec<String> {
 /// Only the build machine's driver reads them; the supervisor that sets them
 /// builds the tool's environment itself.
 #[cfg(not(target_os = "kandelo"))]
-fn delegated_prefix_map_flags() -> Vec<String> {
-    let Ok(maps) = std::env::var(crate::delegate::supervisor::PREFIX_MAPS_ENV) else {
-        return Vec::new();
-    };
+fn delegated_prefix_maps() -> Vec<(String, String)> {
+    let maps = std::env::var(crate::delegate::supervisor::PREFIX_MAPS_ENV).unwrap_or_default();
     maps.lines()
         .filter_map(|line| line.split_once('='))
-        .flat_map(|(host, guest)| source_prefix_map_flags(host, guest))
+        .map(|(host, guest)| (host.into(), guest.into()))
         .collect()
 }
 
 #[cfg(target_os = "kandelo")]
-fn delegated_prefix_map_flags() -> Vec<String> {
+fn delegated_prefix_maps() -> Vec<(String, String)> {
     Vec::new()
+}
+
+fn delegated_prefix_map_flags() -> Vec<String> {
+    delegated_prefix_maps()
+        .iter()
+        .flat_map(|(host, guest)| source_prefix_map_flags(host, guest))
+        .collect()
+}
+
+/// Libraries record run paths of the guest. A delegated link follows them to
+/// the libraries that a linked library needs, at the host paths of the same
+/// directories. wasm-ld takes the first map that matches, so the longest
+/// guest path comes first.
+fn library_path_map_flags(mut maps: Vec<(String, String)>) -> Vec<String> {
+    maps.retain(|(host, guest)| host != guest);
+    maps.sort_by_key(|(_, guest)| std::cmp::Reverse(guest.len()));
+    maps.iter()
+        .flat_map(|(host, guest)| ["-Xlinker".into(), format!("--kandelo-path-map={guest}={host}")])
+        .collect()
 }
 
 /// Decode a response file as LLVM does: UTF-16 with a byte-order mark,
@@ -1109,6 +1126,7 @@ fn build_clang_args_internal(
         if let Some(lib) = &toolchain.local_dirs.lib {
             args.push(format!("-L{lib}"));
         }
+        args.extend(library_path_map_flags(delegated_prefix_maps()));
     }
 
     Ok(args)
@@ -2089,7 +2107,16 @@ mod executable_root_tests {
 
 #[cfg(test)]
 mod link_hint_tests {
-    use super::link_failure_hint;
+    use super::{library_path_map_flags, link_failure_hint};
+
+    #[test]
+    fn a_delegated_link_finds_run_paths_of_the_guest_on_the_host() {
+        let map = |host: &str, guest: &str| (host.to_string(), guest.to_string());
+        assert_eq!(
+            library_path_map_flags(vec![map("/tmp", "/tmp"), map("/h/usr", "/usr"), map("/h/local", "/usr/local")]),
+            ["-Xlinker", "--kandelo-path-map=/usr/local=/h/local", "-Xlinker", "--kandelo-path-map=/usr=/h/usr"]
+        );
+    }
 
     #[test]
     fn names_the_mprotect_opt_in_for_an_undefined_mprotect() {

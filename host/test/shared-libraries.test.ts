@@ -150,6 +150,20 @@ describe.each([["wasm32", "sysroot"], ["wasm64", "sysroot64"]])("%s programs lin
     expect(machine.diagnostics).toEqual([]);
   });
 
+  it.skipIf(!ready)("gives libraries it needs only indirectly what they take from a program", { timeout: 60_000 }, async () => {
+    // How the link found the library that forks and starts a thread.
+    const found = ["beside", "run-path", "origin", "mapped", "searched"];
+    await boot({
+      ...Object.fromEntries(found.map((name) => [`/bin/${name}`, join(out, `indirect-${name}.wasm`)])),
+      "/usr/lib/libmiddle.so.1": join(out, "libmiddle.so.1"),
+      "/usr/lib/libdeep.so.1": join(out, "libdeep.so.1"),
+    });
+    for (const name of found) {
+      expect(await machine.run(`/bin/${name}`), name).toEqual({ exitCode: 0, stderr: "", stdout: "indirect library: 42\n" });
+    }
+    expect(machine.diagnostics).toEqual([]);
+  });
+
   it.skipIf(!ready)("does what their link options and dlopen's flags ask", { timeout: 60_000 }, async () => {
     const library = (name: string): [string, string] => [`/usr/lib/${name}.so.1`, join(out, `${name}.so.1`)];
     await boot({
