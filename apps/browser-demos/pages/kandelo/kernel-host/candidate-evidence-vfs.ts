@@ -1,8 +1,4 @@
 import type { ClosedLazyAsset } from "../../../../../host/src/vfs/closed-lazy-assets";
-import {
-  hostMountSpecFromProductMounts,
-  type VfsMountIntentV1,
-} from "../../../../../host/src/vfs/product-mount-contract";
 import type { BootDescriptor } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 // Type-only: erased at runtime, so this does not create an import cycle with
 // optional-demo-vfs.ts, which imports this module for its resolver.
@@ -63,7 +59,17 @@ export interface ProtectedBrowserEvidenceBootContract {
   env: Record<string, string>;
 }
 
-export type ProtectedBrowserEvidenceMountIntent = VfsMountIntentV1;
+/** A mount in a product manifest. The kernel makes them all by itself. */
+export type ProtectedBrowserEvidenceMountIntent =
+  | { source: "built-image"; path: string; readonly: boolean }
+  | {
+    source: "scratch";
+    path: string;
+    mode: string;
+    uid: number;
+    gid: number;
+    ephemeral: boolean;
+  };
 
 declare global {
   interface Window {
@@ -227,14 +233,12 @@ export function candidateEvidenceKernelInitOptions(
   kernelWasm: ArrayBuffer;
   vfsImage: Uint8Array;
   lazyUrlBase: string;
-  rootfsMountSpec: ReturnType<typeof hostMountSpecFromProductMounts>;
   closedLazyAssets?: readonly ClosedLazyAsset[];
 } {
   return {
     kernelWasm,
     vfsImage,
     lazyUrlBase: new URL("/", evidence.vfs.url).href,
-    rootfsMountSpec: hostMountSpecFromProductMounts(evidence.mounts),
     ...(closedLazyAssets === undefined ? {} : { closedLazyAssets }),
   };
 }

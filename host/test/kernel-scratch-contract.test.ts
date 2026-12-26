@@ -3144,38 +3144,11 @@ const auditAllowances: AuditAllowance[] = [
     disposition: "kernel-control",
     why: "This exact non-pointer ioctl branch passes a scalar command argument with zero buffer length; pointer ioctl requests use the scratch lease branch above.",
   },
-  // Rootfs/tmpfs boot path. `#maybeLoadKernelRootfs` stages host-authored
-  // trusted boot config (the NUL-separated foreign mount prefixes) into a
-  // kernel-owned scratch region that the kernel's own `kernel_alloc_scratch`
-  // allocated, then hands the kernel-authored pointer plus its exact byte
-  // length to `kernel_rootfs_set_foreign_prefixes`. Every destination pointer
-  // originates from the kernel allocator, every source is trusted boot
-  // config, and no guest-controlled pointer or length reaches kernel memory.
-  // The remaining calls, and `enableKernelTmpfs`, pass control scalars only.
-  {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::scratch-allocator-call::alloc(encoded.byteLength)",
-    disposition: "scratch-core",
-    why: "The rootfs boot path allocates a kernel-owned scratch region sized to the NUL-separated foreign-prefix bytes through the kernel's own scratch allocator; the returned pointer is kernel-authored and stays private to this synchronous foreign-prefix publish.",
-  },
-  {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-view::new Uint8Array(memory.buffer, fptrValue, encoded.byteLength)",
-    disposition: "kernel-control",
-    why: "This fixed-size view over the kernel-allocated scratch pointer stages the host-authored NUL-separated foreign mount prefixes into kernel memory; the pointer is kernel-authored, no guest-controlled pointer or length is involved, and the view is written once and discarded.",
-  },
-  {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-write::new Uint8Array(memory.buffer, fptrValue, encoded.byteLength).set(encoded)",
-    disposition: "kernel-control",
-    why: "Copies the trusted host-authored foreign-prefix bytes into the kernel-allocated scratch region sized to that exact byte length; the destination is a kernel-authored pointer and the source is trusted boot config, so no guest pointer reaches kernel memory.",
-  },
+  // The rootfs and tmpfs boot path passes control scalars only.
   {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::setNow(rootfsNowSecLo, rootfsNowSecHi, rootfsNowNsec)",
     disposition: "kernel-control",
     why: "kernel_set_rootfs_now receives only host clock control scalars (seconds high/low and nanoseconds); it borrows no kernel-memory pointer.",
-  },
-  {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::setForeign(fptr, encoded.byteLength)",
-    disposition: "kernel-control",
-    why: "kernel_rootfs_set_foreign_prefixes reads the trusted NUL-separated mount prefixes from the kernel-authored scratch pointer staged above and its exact byte length; the pointer originates from the kernel's own allocator, not from any guest input.",
   },
   {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::setNosuid(this.#rootfsNosuid ? 1 : 0)",

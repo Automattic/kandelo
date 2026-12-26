@@ -4577,6 +4577,12 @@ The kernel refuses `rename` and `link` between two mounts with `EXDEV` before
 it asks the host. `kernel_get_cwd`, `kernel_get_fd_path` and
 `kernel_get_dirfd_path` are gone: no host resolves a guest path.
 
+`kernel_rootfs_set_foreign_mount_roots` is called once, before the image is
+loaded, and also says what the kernel must not serve itself, so
+`kernel_rootfs_set_foreign_prefixes` is gone. It returns `-EINVAL` for a mount
+point that is not a canonical absolute path, is given twice, or that a scratch
+mount would hide.
+
 `kernel_rootfs_check_image(length_low, length_high, digest_words...)` returns 1
 for an image of that length and SHA-256 digest and 0 for a damaged one. A host
 with a digest calls it before `kernel_rootfs_load_image`.

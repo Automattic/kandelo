@@ -82,7 +82,6 @@ import {
   DEFAULT_MAX_WORKERS,
   WASM_PAGE_SIZE,
 } from "./constants";
-import type { MountSpec } from "./vfs/default-mounts";
 import type { VfsDirEntrySnapshot, VfsPathStat } from "./vfs/vfs";
 import { projectGuestTree } from "./vfs/guest-tree-projection";
 import { awaitGracefulKernelRealmDestroyOutcome, PERSISTENT_KERNEL_REALM_DESTROY_TIMEOUT_MS } from "./kernel-realm-destroy";
@@ -92,7 +91,7 @@ import {
   type ClipboardOfferResult,
   type GuestClipboardResult,
 } from "./clipboard";
-import type { NodeSessionSeedTree } from "./vfs/default-mounts-node";
+import type { NodeSessionSeedTree } from "./vfs/session-seed";
 import type { InputEvent, InputSource } from "./input/input-source";
 import { batchBySynReport } from "./input/input-batch";
 import { DESKTOP_MEMORY_PROFILE, selectKernelMaxPages, selectRootfsMetadataBytes, selectVfsFileReadBytes } from "./runtime-memory-profile";
@@ -266,12 +265,12 @@ export interface NodeKernelHostOptions {
    *
    *   - `"default"` — load `<repoRoot>/host/wasm/rootfs.kandelo-disk`, falling back
    *     to the resolver-managed `programs/rootfs.kandelo-disk` artifact, and apply
-   *     `DEFAULT_MOUNT_SPEC` via `resolveForNode`. The kernel parses the
+   *     the default mounts. The kernel parses the
    *     image and serves `/` and the scratch mounts (`/tmp` etc.) itself;
    *     the worker's `HostDirectories` holds only the host directories
    *     mounted beneath `/`, if any.
    *   - `ArrayBuffer | Uint8Array` — use the supplied image bytes
-   *     instead of reading from disk. Same mount spec applied.
+   *     instead of reading from disk.
    *   - `undefined` (default) — use raw `NodePlatformIO` (every host
    *     path reachable). Preserves the behaviour from before mount-based
    *     VFS for the direct-host-fs callers (demos, scripts) that haven't migrated
@@ -303,8 +302,8 @@ export interface NodeKernelHostOptions {
   /** Optional chunk hashes from a verified staged image. */
   rootfsImageIntegrity?: ImageIntegrity;
   rootfsPersistentImageBinding?: PersistentImageReadBinding;
-  /** Exact image/scratch mount contract. Requires an image byte or file source. */
-  rootfsMountSpec?: readonly MountSpec[];
+  /** Ignore set-user-ID and set-group-ID mode bits on `/`. Requires an image. */
+  rootfsNosuid?: boolean;
   /**
    * Resolve relative lazy URLs embedded in rootfsImage before transport.
    * This is the Node peer of BrowserKernel's lazyUrlBase contract.
@@ -349,13 +348,8 @@ export interface NodeKernelHostOptions {
     seedFromImage?: boolean;
   }>;
   /**
-   * Seed an existing per-boot scratch mount from an absolute, quiescent host
-   * directory.
-   *
-   * Initialization copies each tree before the worker publishes readiness and
-   * never writes changes back. Destinations must be strict descendants of a
-   * declared scratch mount. The source must remain quiescent until init()
-   * resolves.
+   * Mount a private copy of each host directory. Changes in the guest are
+   * never written back.
    */
   sessionSeedTrees?: readonly NodeSessionSeedTree[];
 }
@@ -489,8 +483,8 @@ export class NodeKernelHost {
     if (this.options.rootfsLazyUrlBase !== undefined && !hasRootfsImage) {
       throw new Error("rootfsLazyUrlBase requires rootfsImage");
     }
-    if (this.options.rootfsMountSpec !== undefined && !hasRootfsImage) {
-      throw new Error("rootfsMountSpec requires rootfsImage");
+    if (this.options.rootfsNosuid !== undefined && !hasRootfsImage) {
+      throw new Error("rootfsNosuid requires rootfsImage");
     }
     if (this.options.experimentalFixedPersistencePath !== undefined && !hasRootfsImage) {
       throw new Error("experimentalFixedPersistencePath requires rootfsImage");
@@ -723,9 +717,7 @@ export class NodeKernelHost {
           experimentalKifsV3Identity: this.options.experimentalKifsV3Identity,
           rootfsImageIntegrity: this.options.rootfsImageIntegrity,
           rootfsPersistentImageBinding: persistentImageBinding,
-          rootfsMountSpec: this.options.rootfsMountSpec === undefined
-            ? undefined
-            : this.options.rootfsMountSpec.map((mount) => ({ ...mount })),
+          rootfsNosuid: this.options.rootfsNosuid,
           experimentalFixedPersistencePath: this.options.experimentalFixedPersistencePath,
           experimentalResizablePersistencePath: this.options.experimentalResizablePersistencePath,
           kifsUpgradeProfile: this.options.kifsUpgradeProfile,
@@ -1416,7 +1408,6 @@ export class NodeKernelHost {
       rootfsImage: options.rootfsImage,
       rootfsImageFile: options.rootfsImageFile,
       rootfsImageIntegrity: options.rootfsImageIntegrity,
-      rootfsMountSpec: options.rootfsMountSpec,
       rootfsLazyUrlBase: options.rootfsLazyUrlBase,
       rootfsLazyAssetDirectory: options.rootfsLazyAssetDirectory,
       rootfsLazyAssets: options.rootfsLazyAssets,

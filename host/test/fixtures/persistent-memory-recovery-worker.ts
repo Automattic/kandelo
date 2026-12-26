@@ -28,7 +28,7 @@ try {
       destination.set(bytes);
       return bytes.byteLength;
     },
-    foreignPrefixes: [], nosuid: false,
+    nosuid: false,
   });
   await worker.init(kernelWasm);
   const backend = nodeStorage(dirname(path));

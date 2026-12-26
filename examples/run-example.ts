@@ -470,9 +470,6 @@ async function main() {
             experimentalResizablePersistencePath: runnerFilesystem.experimentalResizablePersistencePath,
             rootfsLazyUrlBase: persistentImage === undefined ? undefined : rootfs?.rootfsLazyUrlBase,
             rootfsLazyAssets: persistentImage === undefined ? undefined : rootfs?.rootfsLazyAssets,
-            ...(runnerFilesystem.rootfsMountSpec === undefined
-                ? {}
-                : { rootfsMountSpec: runnerFilesystem.rootfsMountSpec }),
             sessionSeedTrees: runnerFilesystem.sessionSeedTrees,
             ...(runnerNetwork() === "offline-egress"
                 ? { offlineEgressLink: true }

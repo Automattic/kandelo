@@ -608,6 +608,24 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
         adapter == HOST_ADAPTER_VERSION,
         "kernel host ABI {adapter} differs from runner ABI {HOST_ADAPTER_VERSION}"
     );
+    let scratch = kernel
+        .get_typed_func::<u32, u32>(&mut store, "kernel_alloc_scratch")?
+        .call(&mut store, MIN_CHANNEL_SIZE as u32)?;
+    ensure!(scratch != 0, "failed to allocate kernel channel scratch");
+    let mut roots = Vec::new();
+    for (path, directory) in &startup.mounts {
+        let handle = store.data_mut().directories.mount(directory)?;
+        roots.extend(handle.to_le_bytes());
+        roots.extend(path.as_bytes());
+        roots.push(0);
+    }
+    ensure!(roots.len() <= MIN_CHANNEL_SIZE, "too many mounts");
+    write(&kernel_mem, scratch.into(), &roots)?;
+    let mount = kernel.get_typed_func::<(u32, u32), i32>(
+        &mut store,
+        "kernel_rootfs_set_foreign_mount_roots",
+    )?;
+    check("mount directories", mount.call(&mut store, (scratch, roots.len() as u32))?)?;
     let length = image.len() as u64;
     if let Some(expected) = &startup.image_sha256 {
         let [a, b, c, d, e, f, g, h] = *expected;
@@ -625,37 +643,8 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
         "load image",
         load.call(&mut store, (length as u32, (length >> 32) as u32))?,
     )?;
-    let scratch = kernel
-        .get_typed_func::<u32, u32>(&mut store, "kernel_alloc_scratch")?
-        .call(&mut store, MIN_CHANNEL_SIZE as u32)?;
-    ensure!(scratch != 0, "failed to allocate kernel channel scratch");
-    let mut prefixes = Vec::new();
-    let mut roots = Vec::new();
-    for (path, directory) in &startup.mounts {
-        let handle = store.data_mut().directories.mount(directory)?;
-        roots.extend(handle.to_le_bytes());
-        for list in [&mut prefixes, &mut roots] {
-            list.extend(path.as_bytes());
-            list.push(0);
-        }
-    }
-    // The paths first: the kernel must not serve them itself.
-    for (name, list) in [
-        ("kernel_rootfs_set_foreign_prefixes", prefixes),
-        ("kernel_rootfs_set_foreign_mount_roots", roots),
-    ] {
-        ensure!(list.len() <= MIN_CHANNEL_SIZE, "too many mounts");
-        write(&kernel_mem, scratch.into(), &list)?;
-        let publish = kernel.get_typed_func::<(u32, u32), i32>(&mut store, name)?;
-        let count = check(
-            name,
-            publish.call(&mut store, (scratch, list.len() as u32))?,
-        )?;
-        ensure!(
-            count as usize == startup.mounts.len(),
-            "{name} took {count} mounts"
-        );
-    }
+    let serve_tmp = kernel.get_typed_func::<i32, i32>(&mut store, "kernel_set_tmpfs_enabled")?;
+    check("enable tmpfs", serve_tmp.call(&mut store, 1)?)?;
     let enable = kernel.get_typed_func::<i32, i32>(&mut store, "kernel_set_rootfs_enabled")?;
     check("enable rootfs", enable.call(&mut store, 1)?)?;
     let create = kernel.get_typed_func::<(), i32>(&mut store, "kernel_create_process")?;

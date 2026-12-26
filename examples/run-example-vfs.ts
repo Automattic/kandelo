@@ -10,24 +10,13 @@ import {
 } from "node:path";
 import { posix as guestPath } from "node:path";
 
-import type { NodeSessionSeedTree } from "../host/src/vfs/default-mounts-node";
-import {
-  DEFAULT_MOUNT_SPEC,
-  type MountSpec,
-} from "../host/src/vfs/default-mounts";
+import type { NodeSessionSeedTree } from "../host/src/vfs/session-seed";
 
 // Writable conformance fixtures live below /var/lib/kandelo-tests. The
-// isolated mode mounts its private host scratch tree here; persistent mode
+// isolated mode mounts a private copy of the fixtures here; persistent mode
 // stores the same work tree in the root image. /run is kernel-owned tmpfs.
 const ISOLATED_FIXTURE_DESTINATION = "/var/lib/kandelo-tests/runner";
 
-/** Host-backed mount that carries the isolated fixture, outside tmpfs's reach. */
-const ISOLATED_FIXTURE_MOUNT: MountSpec = {
-  path: "/var/lib/kandelo-tests",
-  source: "scratch",
-  mode: 0o755,
-  nosuid: true,
-};
 const ISOLATED_PATH_ENV = new Set([
   "GIT_SSL_CAINFO",
   "HOME",
@@ -52,8 +41,6 @@ export interface RunExampleFilesystem {
   persistentFixtureRoot?: string;
   experimentalResizablePersistencePath?: string;
   verifyPersistenceReopen?: true;
-  /** Overrides `DEFAULT_MOUNT_SPEC` when the boot needs an extra fixture mount. */
-  rootfsMountSpec?: readonly MountSpec[];
   sessionSeedTrees?: readonly NodeSessionSeedTree[];
 }
 
@@ -122,8 +109,7 @@ function fixtureEntry(
  * Resolve the CLI runner's filesystem authority before a worker is started.
  *
  * Raw mode preserves the legacy host-filesystem runner. Isolated mode uses the
- * canonical rootfs plus lifecycle-owned scratch. Optional fixtures are copied
- * into that scratch by the worker, so fixture-backed cwd and program paths are
+ * canonical rootfs. The worker mounts a private copy of optional fixtures, so fixture-backed cwd and program paths are
  * guest paths. A byte-launched program may retain its legacy host path as
  * argv[0], but only an immutable exact-path self-exec alias can resolve it.
  */
@@ -240,7 +226,6 @@ export function resolveRunExampleFilesystem(
         ...(reopenControl === undefined ? {} : { verifyPersistenceReopen: true as const }),
       }
       : {
-        rootfsMountSpec: [...DEFAULT_MOUNT_SPEC, ISOLATED_FIXTURE_MOUNT],
         sessionSeedTrees: [{
           destinationPath: ISOLATED_FIXTURE_DESTINATION,
           sourcePath: sourceRoot,

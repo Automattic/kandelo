@@ -179,12 +179,7 @@ test("browser worker preserves postcommit secure-exec state", async ({
         vfsImage,
         ...(nosuid
           ? {
-              rootfsMountSpec: [{
-                path: "/",
-                source: "image" as const,
-                readonly: false,
-                nosuid: true,
-              }],
+              rootfsNosuid: true,
             }
           : {}),
       });

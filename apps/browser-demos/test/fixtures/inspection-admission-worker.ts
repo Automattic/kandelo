@@ -21,7 +21,7 @@ self.onmessage = async event => {
       useSharedMemory: true, kernelMaxPages: 1024 }, new BrowserTimeProvider(),
     { onKernelFatal: error => fatalErrors.push(String(error)) });
     configureRootfsOverlayFromImage(worker, { imageLength: input.getSize(), persistentImageBinding: binding,
-      foreignPrefixes: [], nosuid: false, imageRead: (offset, output) => input.read(output, { at: offset }) });
+      nosuid: false, imageRead: (offset, output) => input.read(output, { at: offset }) });
     await worker.init(kernelWasm);
     journal = (await OpfsOverlayStorageFile.openFile(name, "legacy", "journal", phase === "exercise")) ?? undefined;
     if (journal === undefined) throw new Error("inspection recovery journal missing");

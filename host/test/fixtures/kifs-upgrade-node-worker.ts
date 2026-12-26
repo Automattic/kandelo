@@ -23,7 +23,7 @@ try {
       return image.readAt(offset, bytes);
     },
     persistentImageBinding: { identitySha256: identity, dataCachePages: 1, indexCachePages: 1 },
-    foreignPrefixes: [], nosuid: false,
+    nosuid: false,
   });
   await worker.init(Uint8Array.from(readFileSync(kernelPath)).buffer, true);
   const backend = nodeStorage(directory);

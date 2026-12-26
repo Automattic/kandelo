@@ -1141,10 +1141,7 @@ const PROFILING = typeof process !== 'undefined' && !!process.env?.WASM_POSIX_PR
 /**
  * In-kernel tmpfs: the scratch mounts (`/tmp`, `/run`,
  * `/dev/shm`) are served by the Rust kernel, not by a host
- * filesystem. This is the unconditional authority — the mount resolvers always
- * drop the host-side scratch backends for those prefixes
- * (`filterMountSpecForKernelTmpfs`), so the kernel enabling tmpfs and the host
- * withholding a backend never disagree.
+ * filesystem. This is the unconditional authority.
  */
 function enableKernelTmpfs(instance: WebAssembly.Instance): void {
   const fn = instance.exports.kernel_set_tmpfs_enabled as
@@ -3229,15 +3226,6 @@ export class CentralizedKernelWorker {
   #backgroundStepScheduled = false;
   /** Completed when something a parked reader waits on settles. */
   #deferredSettlement: DeferredFetchSignal | null = null;
-  /**
-   * Canonical mount points of the host filesystems still mounted under the
-   * kernel-owned `/` (session-seed trees and `extraMounts` on Node). Handed in via
-   * {@link configureRootfsOverlay} before `init()`; `#maybeLoadKernelRootfs`
-   * registers them so the in-kernel rootfs does NOT claim these paths and they
-   * keep resolving through their host mount. Empty when nothing else is
-   * mounted.
-   */
-  #rootfsForeignPrefixes: string[] = [];
   /**
    * Whether the overlay's `/` mount was configured `nosuid`. Handed in via
    * {@link configureRootfsOverlay}; `#maybeLoadKernelRootfs` publishes it to the
@@ -5508,7 +5496,6 @@ export class CentralizedKernelWorker {
   configureRootfsOverlay(
     resolution: RootfsResolution,
     store: ResolvedStore,
-    foreignMountPrefixes: string[] | undefined,
     rootNosuid: boolean | undefined,
     imageLength: number,
     /** Read at a CONTAINER offset; `0` at or past the end. Positioned rather
@@ -5523,7 +5510,7 @@ export class CentralizedKernelWorker {
   ): void {
     if (integrity !== undefined && !isImageIntegrity(integrity)) throw new Error("rootfs image integrity metadata is invalid");
     const binding = persistentImageBinding === undefined ? null : snapshotPersistentImageReadBinding(persistentImageBinding);
-    this.configureRootfsTransport(resolution, store, foreignMountPrefixes, rootNosuid, transfersInFlight,
+    this.configureRootfsTransport(resolution, store, rootNosuid, transfersInFlight,
       deferredDispose);
     if (!Number.isSafeInteger(imageLength) || imageLength <= 0) {
       throw new Error("rootfs image length must be a positive safe integer");
@@ -5534,10 +5521,14 @@ export class CentralizedKernelWorker {
     this.#rootfsImageIntegrity = integrity ?? null;
   }
 
+  /** Whether the kernel serves `/`, rather than a directory of the host. */
+  get servesRoot(): boolean {
+    return this.#rootfsResolution !== null;
+  }
+
   configureRootfsTransport(
     resolution: RootfsResolution,
     store: ResolvedStore,
-    foreignMountPrefixes: string[] | undefined,
     rootNosuid: boolean | undefined,
     transfersInFlight?: () => boolean,
     deferredDispose?: () => void,
@@ -5546,7 +5537,6 @@ export class CentralizedKernelWorker {
     this.#rootfsTransportDispose = deferredDispose;
     this.#rootfsResolution = { resolution, store };
     this.#rootfsTransfersInFlight = transfersInFlight ?? null;
-    this.#rootfsForeignPrefixes = foreignMountPrefixes ?? [];
     this.#rootfsNosuid = rootNosuid === true;
   }
 
@@ -6498,27 +6488,6 @@ export class CentralizedKernelWorker {
     }
     if (resolution !== null) {
       this.#kernel.setRootfsResolution(resolution.resolution, resolution.store);
-    }
-    // Tell the overlay which sibling mounts still live under `/` so it does not
-    // greedily claim their paths (which would shadow session-seed trees
-    // and extra host mounts, since the overlay is the sole `/`
-    // authority). Must run before
-    // enable(1). A kernel that predates the export simply keeps the old greedy
-    // behavior — visible as the real regression it is, not silently patched.
-    const setForeign = instance.exports.kernel_rootfs_set_foreign_prefixes as
-      | ((ptr: KernelPointer, len: number) => number)
-      | undefined;
-    if (typeof setForeign === "function" && this.#rootfsForeignPrefixes.length > 0) {
-      // NUL-separated canonical mount points; the kernel trims and de-dupes.
-      const encoded = new TextEncoder().encode(
-        this.#rootfsForeignPrefixes.join("\0"),
-      );
-      const fptr = alloc(encoded.byteLength);
-      const fptrValue = Number(fptr);
-      if (fptrValue !== 0) {
-        new Uint8Array(memory.buffer, fptrValue, encoded.byteLength).set(encoded);
-        setForeign(fptr, encoded.byteLength);
-      }
     }
     // Publish the `/` mount's set-ID policy before enabling authority. A kernel
     // that predates the export keeps its built-in default (set-ID honoring),

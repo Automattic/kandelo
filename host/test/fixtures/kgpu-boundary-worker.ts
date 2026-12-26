@@ -61,7 +61,7 @@ async function execute() {
   const image: Uint8Array = readFileSync(workerData.image);
   const finishRootfs = configureRootfsOverlayFromImage(kernel, {
     imageLength: image.byteLength, imageRead: imageReadFromContainer(image),
-    foreignPrefixes: [], nosuid: false, lazyFetcher: createClosedLazyAssetFetcher([]),
+    nosuid: false, lazyFetcher: createClosedLazyAssetFetcher([]),
   });
   note('init');
   await kernel.init(Uint8Array.from(readFileSync(workerData.kernel)).buffer);
