@@ -47,6 +47,9 @@ struct WakeupBuffer {
     exchange_pending: UnsafeCell<bool>,
     #[cfg(not(test))]
     maybe_stopped: UnsafeCell<bool>,
+    /// Set with `exchange_pending`; see [`take_unannounced_reports`].
+    #[cfg(feature = "direct-entry")]
+    exchange_unannounced: UnsafeCell<bool>,
 }
 
 unsafe impl Sync for WakeupBuffer {}
@@ -61,6 +64,8 @@ static WAKEUP_BUFFER: WakeupBuffer = WakeupBuffer {
     exchange_pending: UnsafeCell::new(false),
     #[cfg(not(test))]
     maybe_stopped: UnsafeCell::new(false),
+    #[cfg(feature = "direct-entry")]
+    exchange_unannounced: UnsafeCell::new(false),
 };
 
 // Kernel Wasm execution is serialized, but native unit tests run in parallel.
@@ -108,7 +113,30 @@ pub fn push_exchange_pending() {
     #[cfg(not(test))]
     unsafe {
         *WAKEUP_BUFFER.exchange_pending.get() = true;
+        #[cfg(feature = "direct-entry")]
+        {
+            *WAKEUP_BUFFER.exchange_unannounced.get() = true;
+        }
     }
+}
+
+/// Whether this direct call must ring the kernel Worker for a report to the
+/// host that is no wake record: exchange notifications, or file changes that
+/// something watches. The Worker otherwise looks for them only when it is
+/// entered for another reason, which may never happen.
+///
+/// Exchange notifications are announced once, because a host without exchange
+/// activity leaves them pending.
+#[cfg(all(feature = "direct-entry", not(test)))]
+#[inline]
+pub fn take_unannounced_reports() -> bool {
+    // Every direct call asks, so the usual answer costs two loads.
+    let exchange = WAKEUP_BUFFER.exchange_unannounced.get();
+    if unsafe { *exchange } {
+        unsafe { *exchange = false };
+        return true;
+    }
+    crate::fs_changes::has_pending()
 }
 
 pub fn take_exchange_pending() -> bool {
@@ -380,11 +408,15 @@ pub fn push_advisory_lock() {
 /// when no wait can consume them (the host reported no parked request and
 /// the kernel holds no park). Their in-kernel effects (direct sleepers,
 /// kernel parks, epoll candidates) happened at push time; the records only
-/// drive retries of parked requests. Other records stay queued for the host.
+/// drive retries of parked requests. Other records stay queued for the host,
+/// device notices among them: those are for the host itself, not for a wait.
 #[cfg(all(feature = "direct-entry", not(test)))]
 pub fn discard_unconsumed_wait_events() {
     let events = unsafe { &mut *WAKEUP_BUFFER.events.get() };
-    events.retain(|e| !matches!(e.wake_type, WAKE_READABLE | WAKE_WRITABLE | WAKE_ADVISORY_LOCK));
+    events.retain(|e| {
+        e.idx == wakeup_event_wire::IDX_DEVICE_NOTICE
+            || !matches!(e.wake_type, WAKE_READABLE | WAKE_WRITABLE | WAKE_ADVISORY_LOCK)
+    });
 }
 
 /// Number of queued wake records, without draining them.
