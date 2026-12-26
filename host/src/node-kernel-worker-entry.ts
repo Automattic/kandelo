@@ -64,18 +64,16 @@ import type {
   ForkContinuationContext,
   ResolvedSpawnProgram,
 } from "./kernel-worker";
-import { NodePlatformIO } from "./vfs/host-fs";
-import { openNodeOverlayStorage } from "./vfs/node-overlay-storage";
+import { HostDirectories, NodePlatformIO, type HostMount } from "./vfs/host-directories";
+import { nodeStorage, openNodeOverlayStorage } from "./vfs/node-overlay-storage";
 import { parseSealedGenerationSlot } from "./vfs/overlay-generation-seal";
-import { OverlayStorageFile, type PersistentOverlayStorage } from "./vfs/overlay-storage";
+import type { PersistentOverlayStorage } from "./vfs/overlay-storage";
 import { LiveOverlayCompactor, type LiveFilesystemCompactor, NoValidOverlayGenerationError, validateSavedKifsProfile } from "./vfs/overlay-generation-selection";
 import { UnconfirmedOverlayActivationError } from "./vfs/overlay-generation-activation";
 import { OverlayGenerationMetadata } from "./vfs/overlay-generation-metadata";
 import {
-  VirtualPlatformIO,
   NodeTimeProvider,
   DEFAULT_MOUNT_SPEC,
-  HostFileSystem,
 } from "./vfs";
 import * as rootImage from "./vfs/root-image-facts";
 import type { LazyFetch } from "./vfs/lazy-download-event";
@@ -83,7 +81,6 @@ import type { LazyPrepare } from "./vfs/lazy-fetch-bytes";
 import { imageReadFromContainer } from "./vfs/rootfs-lazy-archives";
 import { NodeImageReader } from "./vfs/node-image-reader";
 import { resolveForNodeKernelSession } from "./vfs/default-mounts-node";
-import type { MountConfig } from "./vfs/types";
 import type { MountSpec } from "./vfs/default-mounts";
 import {
   createClosedLazyAssetFetcherFromOwnedAssets,
@@ -246,7 +243,7 @@ const processMemoryRetirementPressureHook =
 let vfsExecIO: PlatformIO | null = null;
 /** The transport this boot resolves the `/` image's deferred addresses
  *  through: a closed-asset bundle, a closed-asset source, or the dev fallback
- *  in `buildVirtualPlatformIO`. Handed to the kernel's rootfs in `handleInit`
+ *  in `mountHostDirectories`. Handed to the kernel's rootfs in `handleInit`
  *  as the fetcher behind `host_resolve_resource`. */
 let rootfsLazyFetcher: LazyFetch | undefined;
 let rootfsLazyPrepare: LazyPrepare | undefined;
@@ -260,7 +257,7 @@ let initReady = false;
 let kernelFatalReported = false;
 let injectedExecWorkerConstructionFailure = false;
 /** Per-boot scratch directory; cleaned up on `destroy`. Only set when the
- *  worker constructs a `VirtualPlatformIO` from the default mount spec. */
+ *  worker mounts host directories from the default mount spec. */
 let sessionDir: string | null = null;
 let nodeImageReader: NodeImageReader | null = null;
 const PCM_DESTROY_DRAIN_TIMEOUT_MS = 2000;
@@ -576,12 +573,12 @@ function createRepoLazyAssetFetcher(): LazyFetch {
 }
 
 /**
- * Materialise the default mount spec into a `VirtualPlatformIO` backed by
- * the rootfs image at `/` and per-boot host-fs scratch dirs everywhere
+ * Materialise the default mount spec into `HostDirectories` backed by
+ * the rootfs image at `/` and per-boot host scratch directories everywhere
  * else. The session dir is created once per boot and torn down by
  * `cleanupSessionDir` on `destroy`.
  */
-async function buildVirtualPlatformIO(
+async function mountHostDirectories(
   rootfsImage: ArrayBuffer | undefined,
   rootfsMountSpec?: MountSpec[],
   extraMounts?: Array<{
@@ -595,10 +592,10 @@ async function buildVirtualPlatformIO(
   sessionSeedTrees?: InitMessage["sessionSeedTrees"],
   rootfsLazyAssets?: InitMessage["rootfsLazyAssets"],
   rootfsLazyAssetSources?: InitMessage["rootfsLazyAssetSources"],
-): Promise<VirtualPlatformIO> {
+): Promise<HostDirectories> {
   const bootSessionDir = mkdtempSync(join(tmpdir(), "wasm-posix-session-"));
   sessionDir = bootSessionDir;
-  let specMounts: MountConfig[];
+  let specMounts: HostMount[];
   try {
     specMounts = await resolveForNodeKernelSession(
       rootfsMountSpec ?? DEFAULT_MOUNT_SPEC,
@@ -614,15 +611,10 @@ async function buildVirtualPlatformIO(
     await cleanupSessionDir();
     throw error;
   }
-  const extras: MountConfig[] = (extraMounts ?? []).map((m) => ({
-    mountPoint: m.mountPoint,
-    backend: new HostFileSystem(m.hostPath, m.mountPoint, {
-      nativePermissions: m.nativePermissions,
-      uid: m.uid,
-      gid: m.gid,
-    }),
-    readonly: m.readonly,
-  }));
+  const extras: HostMount[] = (extraMounts ?? []).map(
+    ({ mountPoint, hostPath, readonly, nativePermissions, uid, gid }) =>
+      ({ mountPoint, hostPath, readonly, nativePermissions, uid, gid }),
+  );
   // `/dev/shm` and `/dev` are not host mounts any more: POSIX shared memory is
   // served by the in-kernel tmpfs, and the kernel's devfs owns `/dev`. A host
   // backend for either would be a second authority the kernel never consults.
@@ -645,7 +637,7 @@ async function buildVirtualPlatformIO(
   // must not claim; hand their prefixes over so they keep resolving through
   // their own backend. (The kernel excludes its own tmpfs prefixes itself.)
   rootfsForeignPrefixes = mounts.map((m) => m.mountPoint);
-  return new VirtualPlatformIO(mounts, new NodeTimeProvider());
+  return new HostDirectories(mounts, new NodeTimeProvider());
 }
 
 let repoLazyAssetResolver: NodeLazyAssetResolver | undefined;
@@ -780,7 +772,7 @@ async function handleInit(msg: InitMessage) {
   }
 
   const io: PlatformIO = hasRootfsImage
-    ? await buildVirtualPlatformIO(
+    ? await mountHostDirectories(
       msg.rootfsImage,
       msg.rootfsMountSpec,
       msg.extraMounts,
@@ -1021,8 +1013,7 @@ async function handleInit(msg: InitMessage) {
   if (v3Identity !== undefined) {
     const path = msg.rootfsImageFile!;
     persistentOverlayLock = await acquireRootfsStorageLock(path);
-    const storage = OverlayStorageFile.open(new HostFileSystem(dirname(path)),
-      `/${basename(path)}`, false, true, storageCloseLedger);
+    const storage = openNodeOverlayStorage(dirname(path), basename(path), false, storageCloseLedger);
     persistentOverlay = storage;
     kernelWorker.configureKifsV3Root(storage, v3Identity, rootImage.nosuid());
   }
@@ -1120,14 +1111,14 @@ async function handleInit(msg: InitMessage) {
     const lock = await acquireRootfsStorageLock(path);
     try {
       persistentOverlayLock = lock;
-      const backend = new HostFileSystem(dirname(path));
+      const backend = nodeStorage(dirname(path));
       overlayGenerationMetadata = new OverlayGenerationMetadata(kernelWorker.rootfsTransportMetadataBudget());
       const files = {
         metadata: overlayGenerationMetadata,
         activationCodec: kernelWorker.overlayActivationCodec(),
         sealCodec: kernelWorker.overlaySealCodec(),
         flushDirectory: process.platform === "linux" || process.platform === "darwin"
-          ? () => backend.flushRootDirectory() : undefined,
+          ? () => backend.flushDirectory() : undefined,
         *listSlots() {
           const prefix = `${basename(path)}.`;
           const directory = opendirSync(dirname(path));

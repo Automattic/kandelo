@@ -15,7 +15,7 @@ import { readFileSync } from "fs";
 import { resolve } from "path";
 import { WasmPosixKernel } from "../host/src/kernel";
 import { ProgramRunner } from "../host/src/program-runner";
-import { NodePlatformIO } from "../host/src/vfs/host-fs";
+import { NodePlatformIO } from "../host/src/vfs/host-directories";
 import { resolveBinary } from "../host/src/binary-resolver";
 
 async function main() {

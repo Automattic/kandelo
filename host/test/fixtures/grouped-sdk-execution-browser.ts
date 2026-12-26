@@ -1,6 +1,5 @@
 import { createBrowserForkResumeServiceWorker } from "../../src/fork-resume-service-browser";
 import { BrowserWorkerAdapter } from "../../src/worker-adapter-browser";
-import { VirtualPlatformIO } from "../../src/vfs/vfs";
 import { BrowserTimeProvider } from "../../src/vfs/time";
 import { runSdkCycles, runSdkExecution } from "./grouped-sdk-execution";
 import { installBrowserSetImmediatePolyfill } from "../../src/browser-immediate-polyfill";
@@ -26,7 +25,7 @@ self.onmessage = async (event: MessageEvent<{ grouped: boolean; anonymousShared?
     ]);
     const execTargetBytes = ["exec-virtual-rollback", "exec-exit-finish"].includes(probe) ? await read(`/${probe}/target.grouped.wasm`) : undefined;
     const options = { trace: event.data.execFinishExit, execTargetBytes, maximumVirtualPages: event.data.maximumVirtualPages, kernelBytes, imageModuleBytes, ordinaryBytes, programBytes, grouped, physicalPages: event.data.physicalPages, rejectThreadLaunchCount: event.data.rejectThreadLaunchCount, threadPoolRollback: event.data.threadPoolRollback, rejectForkLaunchCount: event.data.rejectForkLaunchCount, rejectForkStage: event.data.rejectForkStage, uncertainThreadConstructor: event.data.uncertainThreadConstructor, forcedLifecycle: event.data.forcedLifecycle, nativeWaitLifecycle: event.data.nativeWaitLifecycle, execPrecommitFailure: event.data.execPrecommitFailure, execPoolRollback: event.data.execPoolRollback, execPrecommitStop: event.data.execPrecommitStop, execSuccess: event.data.execSuccess, execOldThreads: event.data.execOldThreads, execFinishExit: event.data.execFinishExit, execSignal: event.data.execSignal, execTerminationPool: event.data.execTerminationPool, anonymousShared: event.data.anonymousShared,
-      io: new VirtualPlatformIO([], new BrowserTimeProvider()),
+      io: new BrowserTimeProvider(),
       adapter: new BrowserWorkerAdapter(new URL("/process.mjs", self.location.href)),
       forkResumeServiceWorker: createBrowserForkResumeServiceWorker, joinOnExit: false,
     };

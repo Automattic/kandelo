@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { join, resolve } from "node:path";
 import { once } from "node:events";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import { HostFileSystem } from "../../src/vfs/host-fs";
+import { nodeStorage } from "../../src/vfs/node-overlay-storage";
 import { OverlayStorageFile } from "../../src/vfs/overlay-storage";
 
 const repository = resolve(import.meta.dirname, "../../..");
@@ -37,7 +37,7 @@ export async function checkedPressureImage(directory: string) {
   let target: OverlayStorageFile | undefined;
   let primaryFailure: { error: unknown } | undefined;
   try {
-    target = OverlayStorageFile.open(new HostFileSystem(directory), "/base.img");
+    target = OverlayStorageFile.open(nodeStorage(directory), "base.img");
     filesystem.setImageCapacity(512 * 1024 * 1024);
     filesystem.setExportTimestamp(0);
     filesystem.mkdir("/bin", 0o755);
@@ -62,8 +62,8 @@ export async function checkedPressureImage(directory: string) {
 }
 
 export async function checkPressureSnapshot(directory: string) {
-  const backend = new HostFileSystem(directory);
-  const source = OverlayStorageFile.open(backend, "/snapshot.vfs", false);
+  const backend = nodeStorage(directory);
+  const source = OverlayStorageFile.open(backend, "snapshot.vfs", false);
   let filesystem: KandeloImageFs | undefined;
   let target: OverlayStorageFile | undefined;
   let primaryFailure: { error: unknown } | undefined;
@@ -72,7 +72,7 @@ export async function checkPressureSnapshot(directory: string) {
       source.readExactAt(offset, destination);
       return destination.length;
     });
-    target = OverlayStorageFile.open(backend, "/snapshot.img");
+    target = OverlayStorageFile.open(backend, "snapshot.img");
     const result = await filesystem.exportPersistentImageTo(target);
     return { ...result, path: join(directory, "snapshot.img"),
       binding: { identitySha256: result.identitySha256, dataCachePages: 2, indexCachePages: 2 } };

@@ -12,7 +12,7 @@
 import { readFileSync } from "node:fs";
 import { tryResolveBinary } from "../../src/binary-resolver";
 import { CentralizedKernelWorker } from "../../src/kernel-worker";
-import { NodePlatformIO } from "../../src/vfs/host-fs";
+import { NodePlatformIO } from "../../src/vfs/host-directories";
 import type { SyscallSubmitModules } from "../../src/syscall-submit";
 
 let kernel: Promise<CentralizedKernelWorker> | undefined;

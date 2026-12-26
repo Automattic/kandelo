@@ -16,7 +16,7 @@ import {
   ForkReplayGateCoordinator,
   observeForkReplayWorker,
 } from "../../../../host/src/fork-replay-gate";
-import { NodePlatformIO } from "../../../../host/src/vfs/host-fs";
+import { NodePlatformIO } from "../../../../host/src/vfs/host-directories";
 import { NodeWorkerAdapter } from "../../../../host/src/worker-adapter";
 import { TestProcessReferenceOwners } from "../../../../host/test/process-reference-owner-helper";
 import type {

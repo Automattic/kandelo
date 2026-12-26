@@ -179,9 +179,6 @@ describe("host adapter manifest validation", () => {
   });
 
   it.each([
-    "kernel_get_cwd",
-    "kernel_get_dirfd_path",
-    "kernel_get_fd_path",
     "kernel_process_metadata_begin",
     "kernel_process_metadata_cancel",
     "kernel_process_metadata_commit",

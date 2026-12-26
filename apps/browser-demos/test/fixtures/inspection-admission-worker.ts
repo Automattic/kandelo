@@ -3,7 +3,6 @@ import { CentralizedKernelWorker } from "../../../../host/src/kernel-worker";
 import { configureRootfsOverlayFromImage } from "../../../../host/src/process-lifecycle";
 import { OpfsOverlayStorageFile } from "../../../../host/src/vfs/overlay-storage";
 import { BrowserTimeProvider } from "../../../../host/src/vfs/time";
-import { VirtualPlatformIO } from "../../../../host/src/vfs/vfs";
 import { exerciseInspectionAdmission } from "../../../../host/test/fixtures/inspection-admission";
 
 installBrowserSetImmediatePolyfill();
@@ -19,7 +18,7 @@ self.onmessage = async event => {
     image = await source.createSyncAccessHandle();
     const input = image!;
     const worker = new CentralizedKernelWorker({ maxWorkers: 1, dataBufferSize: 65536,
-      useSharedMemory: true, kernelMaxPages: 1024 }, new VirtualPlatformIO([], new BrowserTimeProvider()),
+      useSharedMemory: true, kernelMaxPages: 1024 }, new BrowserTimeProvider(),
     { onKernelFatal: error => fatalErrors.push(String(error)) });
     configureRootfsOverlayFromImage(worker, { imageLength: input.getSize(), persistentImageBinding: binding,
       foreignPrefixes: [], nosuid: false, imageRead: (offset, output) => input.read(output, { at: offset }) });

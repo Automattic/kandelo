@@ -15,11 +15,9 @@ import {
   CAPTURED_STDIO,
   createCentralizedKernelWorkerTestDouble,
 } from "../src/kernel-worker";
-import { NodePlatformIO } from "../src/vfs/host-fs";
+import { HostDirectories, NodePlatformIO } from "../src/vfs/host-directories";
 import type { PlatformIO } from "../src/types";
 import { NodeTimeProvider } from "../src/vfs/time";
-import { VirtualPlatformIO } from "../src/vfs/vfs";
-import { FixedTreeBackend } from "./support/fixed-tree-backend";
 
 import type { ProcessLayout } from "../src/process-layout";
 import { registerTestProcess, type TestProcess } from "./support/test-process";
@@ -299,21 +297,17 @@ async function makeWorker(
 }
 
 describe("Rust advisory locks through the real kernel Wasm", () => {
-  it("names a file by the device and number its host reports, not by its mount", async () => {
-    const tree = (ino: number) => ({
-      "/": { mode: 0o040755, ino: 1 },
-      "/file": { mode: 0o100644, ino, size: 0 },
-    });
-    const root = new FixedTreeBackend(tree(1));
-    const first = new FixedTreeBackend(tree(42));
-    const second = new FixedTreeBackend(tree(42), 2);
+  it("names a file by what its host reports, not by its mount", async () => {
+    const [root, first, second] = ["root", "first", "second"].map((name) =>
+      makeHostScratchTempRoot(`kandelo-advisory-${name}-`)) as [string, string, string];
+    for (const directory of [first, second]) writeFileSync(join(directory, "file"), "");
 
-    const platform = new VirtualPlatformIO(
+    const platform = new HostDirectories(
       [
-        { mountPoint: "/", backend: root },
-        { mountPoint: "/first", backend: first },
-        { mountPoint: "/second", backend: second },
-        { mountPoint: "/first-alias", backend: first },
+        { mountPoint: "/", hostPath: root },
+        { mountPoint: "/first", hostPath: first },
+        { mountPoint: "/second", hostPath: second },
+        { mountPoint: "/first-alias", hostPath: first },
       ],
       new NodeTimeProvider(),
     );
@@ -331,7 +325,7 @@ describe("Rust advisory locks through the real kernel Wasm", () => {
         value: 0,
         errno: 0,
       });
-      // The same number on another device is another file.
+      // The same name in another directory is another file.
       expect(lock(worker, secondPid, secondFd, 0n, 1n)).toEqual({
         value: 0,
         errno: 0,

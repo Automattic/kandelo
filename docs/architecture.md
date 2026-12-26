@@ -217,9 +217,6 @@ kernel_transfer_channel_execute(pid, tid, reservation_token, retry_token) → 0 
 kernel_handle_guest_io(scratch_ptr, capacity, pid, retry_token) → result (private guest-pointer transport)
 kernel_entropy_read_step(pid, tid, token, interrupted) → bytes | -errno | ENTROPY_READ_PENDING
 kernel_entropy_read_cancel(pid, tid, token) → 0
-kernel_get_cwd(pid, buf, capacity) → required_or_written_bytes | -errno
-kernel_get_fd_path(pid, fd, buf, capacity) → required_or_written_bytes | -errno
-kernel_get_dirfd_path(pid, fd, buf, capacity) → required_or_written_bytes | -errno
 kernel_enum_procs(buf, capacity) → complete_snapshot_bytes | -errno
 kernel_process_metadata_begin(pid) → transaction_token | -errno
 kernel_process_metadata_stage(pid, transaction_token, kind, buf, len) → 0 | -errno
@@ -358,9 +355,8 @@ Key host components:
 |-----------|------|---------|
 | CentralizedKernelWorker | `kernel-worker.ts` | Manages the kernel instance and process channels. Still handles some legacy syscall marshalling and blocking retries |
 | SyscallChannel | `channel.ts` | Typed view into SharedArrayBuffer channel region |
-| NodePlatformIO | `vfs/host-fs.ts` | The Node host's whole file system as `/`, for a machine started without a root image: a `VirtualPlatformIO` with one `HostFileSystem` |
-| VirtualPlatformIO | `vfs/vfs.ts` | Host-mount router for directories mounted beneath the kernel's `/` — used by both Node and browser hosts |
-| HostFileSystem | `vfs/host-fs.ts` | Backend that proxies to a Node host directory |
+| HostDirectories | `vfs/host-directories.ts` | Native directories the kernel mounts, one entry of an open directory at a time. Node only |
+| NodePlatformIO | `vfs/host-directories.ts` | The Node host's whole file system as `/`, for a machine started without a root image: a `HostDirectories` with one mount |
 | Image transport | `vfs/vfs-image-transport.ts`, `vfs/rootfs-lazy-archives.ts` | zstd decode of the boot image; host fetch of deferred files the image names |
 | NetworkIO backends | `networking/*.ts` | Host-side external TCP/HTTP bridges and local virtual UDP/TCP networking |
 | Default mount spec | `vfs/default-mounts.ts` (+ `default-mounts-node.ts`) | Canonical mount layout + per-host resolvers |
@@ -711,28 +707,6 @@ entering exactly one kernel operation. A normal return, including an errno,
 changes it to `Ready`; cancellation then drops the allocation. No pointer-only
 execute path exists.
 
-Canonical CWD and open-file-description path snapshots use the same allocation
-owner with a deliberately different `Reserved`-state lifetime. The host first
-tries its ordinary main region. `ERANGE` triggers a zero-capacity required-size
-query, followed by an exact `TransferScratch` reservation when necessary.
-`kernel_get_cwd`, `kernel_get_fd_path`, or `kernel_get_dirfd_path` then writes
-the complete result while that token remains `Reserved`; the host detaches the
-bytes, revokes the region, and cancels the token before leaving the same
-synchronous kernel entry. No promise, callback, or second reservation can
-overlap that snapshot. A positive short capacity writes nothing and returns
-`ERANGE`; zero capacity never dereferences its pointer. The directory-only
-export additionally returns `ENOTDIR` for a non-directory descriptor, so
-shared-mapping lookup cannot join a path against an ordinary file.
-
-These returned canonical paths are not capped by `PATH_MAX`. That limit
-constrains one caller-supplied pathname, not the absolute spelling produced by
-resolving a short relative name from an already-deep CWD. Treating the
-canonical output as a 4,096-byte object would either produce a false failure
-or, worse, publish a prefix that names a different executable or mapping
-backing. Host admission therefore requires all three complete-copy exports in
-ABI 43 and retains only detached bytes across the later spawn, exec, or
-mapping callback.
-
 A host-import trap can prevent Rust from leaving `Executing`. Cancellation
 must not free or reuse a region whose callback may have observed only a prefix,
 so this state poisons the complete kernel generation. `KernelEntryGate`
@@ -973,7 +947,6 @@ old method spellings as fail-closed regression seeds so reintroducing an
 unreviewed raw accessor becomes a contract failure.
 
 Current host-adapter admission requires `kernel_set_cwd`,
-`kernel_get_cwd`, `kernel_get_fd_path`, `kernel_get_dirfd_path`,
 `kernel_process_metadata_begin`, `kernel_process_metadata_stage`,
 `kernel_process_metadata_commit`, and `kernel_process_metadata_cancel`.
 Initial cwd and process argv/environment therefore cannot silently fall back
@@ -3594,9 +3567,10 @@ Node.js and the browser behave the same: both hosts hand the kernel the boot
 image and neither keeps a filesystem of its own for `/` or the scratch
 prefixes. The only host-backed mounts left are on Node: `extraMounts` (host
 directories), session seed trees, and a scratch mount at a path the tmpfs does
-not own; each becomes a `HostFileSystem` routed by `VirtualPlatformIO`
-(`host/src/vfs/vfs.ts`). The browser has none. Cross-mount operations
-(`rename`, `link`) fail with `EXDEV`.
+not own; each is a mount of `HostDirectories`
+(`host/src/vfs/host-directories.ts`). The browser has none. The kernel routes
+paths to mounts and fails cross-mount operations (`rename`, `link`) with
+`EXDEV`.
 
 Scratch files retain 64-bit logical lengths and offsets. Writing beyond EOF
 or growing a file with `ftruncate` leaves a hole that reads back as zero;
@@ -5568,8 +5542,8 @@ See [the filesystem layout](filesystem-layout.md).
 Node may also seed a strict descendant of a host-backed scratch mount through
 `NodeKernelHost.sessionSeedTrees`. The worker copies every quiescent source
 tree into opaque staging paths using new regular-file inodes and renames the
-completed trees into the private session before constructing any
-session-owned `HostFileSystem` backend or publishing `ready`. Symlinks,
+completed trees into the private session before mounting them
+or publishing `ready`. Symlinks,
 special files, overlapping destinations, image destinations, and destinations
 shadowed by another mount are rejected, and guest changes are never written
 back to the source. The kernel learns each host mount's prefix

@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { findRepoRoot, resolveBinary } from "../../src/binary-resolver";
-import { HostFileSystem } from "../../src/vfs/host-fs";
+import { nodeStorage } from "../../src/vfs/node-overlay-storage";
 import { OverlayStorageFile } from "../../src/vfs/overlay-storage";
 import { imageReadFromContainer } from "../../src/vfs/rootfs-lazy-archives";
 import { maybeDecompressImage } from "../../src/vfs/vfs-image-transport";
@@ -58,7 +58,7 @@ export function stagePartialShell(directory: string) {
     Uint8Array.from(moduleBytes), raw.length, imageReadFromContainer(raw),
   );
   const path = join(directory, "shell.kifs");
-  const target = OverlayStorageFile.open(new HostFileSystem(directory), "/shell.kifs");
+  const target = OverlayStorageFile.open(nodeStorage(directory), "shell.kifs");
   try {
     image.stageKifsV3To(target, 1024 ** 3 / 4096, digest);
   } finally {
@@ -72,7 +72,7 @@ export function stagePartialShell(directory: string) {
 export async function writeCheckedPartialShell(directory: string) {
   const { raw, digest } = readPartialShell();
   const image = KandeloImageFs.createPositioned(readFileSync(resolveBinary("kandelo_image_module_positioned32.wasm")));
-  const target = OverlayStorageFile.open(new HostFileSystem(directory), "/base.img");
+  const target = OverlayStorageFile.open(nodeStorage(directory), "base.img");
   try {
     const checked = await image.writePersistentImageTo(target, raw.length, [raw]);
     return { path: join(directory, "base.img"), identity: checked.identitySha256, source: digest.toString("hex") };

@@ -19,7 +19,7 @@ import {
   CH_SYSCALL,
   KERNEL_SCRATCH_MQUEUE_NOTIFICATION_BYTES,
 } from "../src/generated/abi";
-import { NodePlatformIO } from "../src/vfs/host-fs";
+import { NodePlatformIO } from "../src/vfs/host-directories";
 import { installKernelWorkerTestScratch } from "./kernel-worker-test-scratch";
 
 type CapacityProbeDestination = "null" | "guarded";

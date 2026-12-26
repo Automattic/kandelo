@@ -267,8 +267,6 @@ What this means when you touch host code:
   and `symlink` name an entry that does not exist yet or is about to stop
   existing; `lstat`, `lchown` and an `AT_SYMLINK_NOFOLLOW` `utimensat` name an
   entry the host must not open, because opening a symlink follows it.
-- **`PlatformIO`'s remaining path methods are host-internal.** They implement
-  the `*at` methods; the kernel calls none of them.
 
 The host's other filesystem duty is to be a byte pipe for the kernel-owned
 `/`: `host_image_read` serves positioned reads of the boot image the worker

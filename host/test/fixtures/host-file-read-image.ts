@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { OverlayStorageFile } from "../../src/vfs/overlay-storage";
-import { HostFileSystem } from "../../src/vfs/host-fs";
+import { nodeStorage } from "../../src/vfs/node-overlay-storage";
 import { resolveBinary } from "../../src/binary-resolver";
 import { persistenceOverwriteProgramPath } from "./persistence-overwrite-program";
 
@@ -22,7 +22,7 @@ export async function hostFileReadImage(directory: string) {
   filesystem.writeFile("/state", new TextEncoder().encode("abcdefgh"));
   filesystem.symlink("value", "/a");
   filesystem.symlink("large", "/blocked");
-  const target = OverlayStorageFile.open(new HostFileSystem(directory), "/read-base.img");
+  const target = OverlayStorageFile.open(nodeStorage(directory), "read-base.img");
   try {
     const image = await filesystem.exportPersistentImageTo(target);
     return { path: join(directory, "read-base.img"), value, large, program,

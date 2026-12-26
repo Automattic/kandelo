@@ -21,7 +21,7 @@ import {
 import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
 import { resolveBinary } from "../src/binary-resolver";
 import { WAIT_ASYNC_DELIVERY_BOUND_MS, WAIT_ASYNC_DELIVERY_MAX_MS } from "../src/wait-async-delivery-bound";
-import { NodePlatformIO } from "../src/vfs/host-fs";
+import { NodePlatformIO } from "../src/vfs/host-directories";
 import { FORK_SAVE_BUFFER_SIZE, ProcessMemoryRetirementBacklogError } from "../src/process-memory";
 import { writeForkContinuationAnchor } from "../src/fork-continuation";
 import { CH_TOTAL_SIZE, DEFAULT_MAX_PAGES, WASM_PAGE_SIZE } from "../src/constants";

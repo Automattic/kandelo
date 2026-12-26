@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { parentPort, workerData } from "node:worker_threads";
-import { NodePlatformIO } from "../../host/src/vfs/host-fs";
+import { NodePlatformIO } from "../../host/src/vfs/host-directories";
 import { NodeWorkerAdapter } from "../../host/src/worker-adapter";
 import { runSdkExecution } from "../../host/test/fixtures/grouped-sdk-execution";
 

@@ -11,7 +11,7 @@ import {
 } from "../host/src/vfs/closed-lazy-assets";
 import { KandeloImageFs } from "../images/vfs/lib/kandelo-image-fs";
 import type { PersistentImageReadBinding } from "../host/src/vfs/image-integrity";
-import { HostFileSystem } from "../host/src/vfs/host-fs";
+import { nodeStorage } from "../host/src/vfs/node-overlay-storage";
 import { OverlayStorageFile } from "../host/src/vfs/overlay-storage";
 import { ensureDirRecursive } from "../images/vfs/lib/image-helpers";
 
@@ -119,7 +119,7 @@ export async function prepareCheckedPersistentRunExampleRootfs(
   if (modulePath === null || modulePath === undefined) throw new Error("persistent runner requires the positioned image module");
   const filesystem = KandeloImageFs.createPositioned(new Uint8Array(readFileSync(modulePath)));
   populatePersistentRunExampleRootfs(filesystem, image, fixtureRoot);
-  const target = OverlayStorageFile.open(new HostFileSystem(dirname(imagePath)), "/" + basename(imagePath));
+  const target = OverlayStorageFile.open(nodeStorage(dirname(imagePath)), basename(imagePath));
   try {
     const receipt = await filesystem.exportPersistentImageTo(target);
     return { rootfsImageFile: imagePath, rootfsPersistentImageBinding: {

@@ -1,6 +1,6 @@
 import { parentPort, workerData } from 'node:worker_threads';
 import { readFileSync } from 'node:fs';
-import { NodePlatformIO } from '../../src/vfs/host-fs';
+import { NodePlatformIO } from '../../src/vfs/host-directories';
 import { NodeWorkerAdapter } from '../../src/worker-adapter';
 import { createNodeForkResumeServiceWorker } from '../../src/fork-resume-service-node';
 import { execute } from './grouped-root-launch-execution';

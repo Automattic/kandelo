@@ -2,12 +2,12 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { resolveBinary } from "../../src/binary-resolver";
-import { HostFileSystem } from "../../src/vfs/host-fs";
+import { nodeStorage } from "../../src/vfs/node-overlay-storage";
 import { OverlayStorageFile } from "../../src/vfs/overlay-storage";
 
 export async function writeCheckedUpgradeSource(directory: string, layout: "positioned" | "acknowledgement" = "positioned") {
   const image = KandeloImageFs.createPositioned(readFileSync(resolveBinary("kandelo_image_module_positioned32.wasm")));
-  const target = OverlayStorageFile.open(new HostFileSystem(directory), "/base.img");
+  const target = OverlayStorageFile.open(nodeStorage(directory), "base.img");
   try {
     image.setImageCapacity(8 * 1024 * 1024);
     // 2026-11-28: The acknowledgement guest creates its own workload under

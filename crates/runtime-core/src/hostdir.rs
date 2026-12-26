@@ -111,6 +111,18 @@ impl DirRef {
     }
 }
 
+/// The root handle of the mount that owns `path`, and the length of the
+/// mount's prefix. Two paths are on one mount when their root handles agree.
+fn mount_of(path: &[u8]) -> Result<(i64, usize), Errno> {
+    // A foreign mount beneath an overlay-owned `/` wins on longest prefix.
+    // Failing that, a host that serves `/` itself anchors every path at its
+    // root handle — the whole path is then components below that root.
+    match crate::rootfs::foreign_mount_root(path) {
+        Some(found) => Ok(found),
+        None => Ok((crate::rootfs::host_root_handle().ok_or(Errno::ENOSYS)?, 0)),
+    }
+}
+
 /// Split a canonical absolute path into the foreign mount that owns it and the
 /// components below that mount's root.
 ///
@@ -120,13 +132,7 @@ impl DirRef {
 /// filesystem owns, or the host declared a mount but exposed no directory
 /// capability for it. Neither is a reason to fall back to name resolution.
 fn locate(path: &[u8]) -> Result<(i64, Vec<&[u8]>), Errno> {
-    // A foreign mount beneath an overlay-owned `/` wins on longest prefix.
-    // Failing that, a host that serves `/` itself anchors every path at its
-    // root handle — the whole path is then components below that root.
-    let (root, prefix_len) = match crate::rootfs::foreign_mount_root(path) {
-        Some(found) => found,
-        None => (crate::rootfs::host_root_handle().ok_or(Errno::ENOSYS)?, 0),
-    };
+    let (root, prefix_len) = mount_of(path)?;
     let components = path[prefix_len..]
         .split(|&b| b == b'/')
         .filter(|c| !c.is_empty())
@@ -188,6 +194,11 @@ fn with_parent2<T>(
     new_path: &[u8],
     f: impl FnOnce(&mut dyn HostIO, i64, &[u8], i64, &[u8]) -> Result<T, Errno>,
 ) -> Result<T, Errno> {
+    // Two mounts are two file systems, even where the native system keeps both
+    // directories on one disk and could link across them.
+    if mount_of(old_path)?.0 != mount_of(new_path)?.0 {
+        return Err(Errno::EXDEV);
+    }
     with_parent(host, old_path, |host, old_dir, old_name| {
         // `old_name` borrows the caller's path buffer, which outlives the inner
         // walk, so the two walks nest without copying either component.

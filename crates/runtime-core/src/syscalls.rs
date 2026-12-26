@@ -26350,8 +26350,7 @@ pub(crate) mod tests {
 
         fn host_close(&mut self, handle: i64) -> Result<(), Errno> {
             // One import closes both kinds of handle, so this double dispatches
-            // on which kind it issued — exactly as `VirtualPlatformIO` and
-            // `NodePlatformIO` do. Directory closes stay in their own list so a
+            // on which kind it issued — as the Node host does. Directory closes stay in their own list so a
             // test asserting "this file handle was released" is not perturbed
             // by the directory handles the kernel's per-component walk opens
             // and releases on the way to it.

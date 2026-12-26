@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import type { PersistentImageReadBinding } from "../../src/vfs/image-integrity";
 import { resolveBinary } from "../../src/binary-resolver";
-import { HostFileSystem } from "../../src/vfs/host-fs";
+import { nodeStorage } from "../../src/vfs/node-overlay-storage";
 import { OverlayStorageFile } from "../../src/vfs/overlay-storage";
 import { BROWSER_MITM_CA_BUNDLE_PATH } from "../../src/networking/browser-mitm-ca-env";
 
@@ -44,7 +44,7 @@ export async function persistentBaseFixture(directory: string, contentBytes = 51
       old.length, 0o444, createHash("sha256").update(old).digest("hex"));
   }
   const path = join(directory, "persistent.img");
-  const target = OverlayStorageFile.open(new HostFileSystem(directory), "/persistent.img");
+  const target = OverlayStorageFile.open(nodeStorage(directory), "persistent.img");
   let result;
   try { result = await filesystem.exportPersistentImageTo(target); }
   finally { target.close(); filesystem.reset(); }
@@ -61,7 +61,7 @@ export async function persistentReplacementBaseFixture(directory: string) {
     filesystem.writeFile(`/base-${String(index).padStart(4, "0")}`, new Uint8Array(), 0o644);
   }
   const path = join(directory, "persistent.img");
-  const target = OverlayStorageFile.open(new HostFileSystem(directory), "/persistent.img");
+  const target = OverlayStorageFile.open(nodeStorage(directory), "persistent.img");
   let result;
   try { result = await filesystem.exportPersistentImageTo(target); }
   finally { target.close(); filesystem.reset(); }
@@ -82,7 +82,7 @@ export async function persistentNearlyFullBaseFixture(directory: string) {
     throw new Error("near-full fixture requires bounded data-block exhaustion before inode exhaustion");
   }
   const path = join(directory, "persistent.img");
-  const target = OverlayStorageFile.open(new HostFileSystem(directory), "/persistent.img");
+  const target = OverlayStorageFile.open(nodeStorage(directory), "persistent.img");
   let result;
   try { result = await filesystem.exportPersistentImageTo(target); }
   finally { target.close(); filesystem.reset(); }

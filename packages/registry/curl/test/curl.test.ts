@@ -11,7 +11,7 @@ import {
   runCentralizedProgram,
 } from "../../../../host/test/centralized-test-helper";
 import { tryResolveBinary } from "../../../../host/src/binary-resolver";
-import { NodePlatformIO } from "../../../../host/src/vfs/host-fs";
+import { NodePlatformIO } from "../../../../host/src/vfs/host-directories";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const curlBinaryPath =
