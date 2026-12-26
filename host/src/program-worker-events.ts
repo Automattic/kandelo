@@ -27,11 +27,10 @@ import {
   type HostProcessFailureCause,
   type WasmIndirectCallTrap,
 } from "./trap-signals";
-import type { VforkLifetimePhase } from "./vfork-lifetime";
 import type { WorkerHandle } from "./worker-adapter";
 import type { WorkerToHostMessage } from "./worker-protocol";
 
-type RunningImage = ProgramImage & ProgramWorker & { readonly programModule: WebAssembly.Module };
+type RunningImage = ProgramImage & ProgramWorker & { readonly programModule: WebAssembly.Module; borrows?: number };
 
 export interface ProgramWorkerEventsHost<Info extends RunningImage> {
   /** Read on every use: a host creates the kernel after this record. */
@@ -45,7 +44,6 @@ export interface ProgramWorkerEventsHost<Info extends RunningImage> {
   readonly intentionallyTerminated: WeakSet<object>;
   readonly programs: Pick<ProgramDriver<Info>, "failed" | "hasEnded">;
   readonly observations: ProcessGenerationObservations;
-  vforkPhase(image: Info): VforkLifetimePhase | undefined;
   traceVfork(event: string, fields: string): void;
   handleVmInterruptTimer(
     message: Extract<WorkerToHostMessage, { type: "vm_interrupt_timer" }>, pid: number, image: Info,
@@ -110,7 +108,7 @@ export function programWorkerEvents<Info extends RunningImage>(host: ProgramWork
 
     worker.on("error", (error: Error) => {
       const image = running(pid, worker);
-      if (image !== undefined && host.vforkPhase(image) !== undefined) {
+      if (image?.borrows !== undefined) {
         host.traceVfork("worker_crashed", `child=${pid}`);
       }
       const cause = classifiedFailureCauseOrFallback(error);
@@ -132,7 +130,7 @@ export function programWorkerEvents<Info extends RunningImage>(host: ProgramWork
       // proof. A foreign or malformed message must not give up this image's
       // memory. Fences count from a Worker that was told to leave, too.
       if (message.type === "memory_quiescent" && message.pid === pid && message.tid === undefined) {
-        if (host.vforkPhase(image) !== undefined) host.traceVfork("memory_quiescent", `child=${pid}`);
+        if (image.borrows !== undefined) host.traceVfork("memory_quiescent", `child=${pid}`);
         host.observations.mainQuiescent(image);
         image.workerQuiescence.settle();
         return;

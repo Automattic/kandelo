@@ -2600,7 +2600,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 90,
+      "required_host_adapter_version": 91,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2701,7 +2701,6 @@
       "kernel_memory_group_task_action",
       "kernel_memory_group_task_receipt",
       "kernel_owned_mapping_finish",
-      "kernel_reserve_host_region_at",
       "kernel_rootfs_activate_kifs_handoff",
       "kernel_rootfs_activate_kifs_journal_handoff",
       "kernel_rootfs_cancel_kifs_handoff",
@@ -2752,10 +2751,12 @@
         "cancelStartup": 3,
         "child": 19,
         "clearTimer": 6,
+        "contain": 25,
         "detach": 8,
         "drop": 23,
         "endWorker": 7,
         "finished": 12,
+        "fork": 24,
         "makeMemory": 16,
         "prepare": 21,
         "publishExit": 2,
@@ -2787,6 +2788,7 @@
         "memoryUnwanted": 17,
         "memoryWanted": 14,
         "prepared": 22,
+        "returned": 24,
         "shutdown": 10,
         "started": 23,
         "startupCanceled": 3,
@@ -2864,8 +2866,7 @@
       "kernel_exec_target_layout",
       "kernel_exec_target_read",
       "kernel_exec_target_size",
-      "kernel_fork_launch_errno",
-      "kernel_fork_process",
+      "kernel_fork_launch",
       "kernel_fork_resume_module32_len",
       "kernel_fork_resume_module32_ptr",
       "kernel_get_cwd",
@@ -2897,6 +2898,7 @@
       "kernel_kms_report_display",
       "kernel_launch_exec",
       "kernel_launch_first",
+      "kernel_launch_fork",
       "kernel_launch_spawn",
       "kernel_mark_process_failed",
       "kernel_pcm_claim_transport",
@@ -2941,7 +2943,6 @@
       "kernel_syscall_trace_drain",
       "kernel_syscall_trace_set",
       "kernel_take_process_timer_cleanup",
-      "kernel_take_vfork_slot",
       "kernel_tcp_connection_id",
       "kernel_thread_create",
       "kernel_thread_exit",
@@ -2965,7 +2966,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 90,
+    "version": 91,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4337,11 +4338,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_clear_fork_child",
-      "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_clear_fork_exec",
       "signature": "() -> (i32)"
     },
@@ -4742,13 +4738,8 @@
     },
     {
       "kind": "func",
-      "name": "kernel_fork_launch_errno",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_fork_process",
-      "signature": "(i32,i32,i32) -> (i32)"
+      "name": "kernel_fork_launch",
+      "signature": "(i64,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5172,6 +5163,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_launch_fork",
+      "signature": "(i32,i32,i32,i64,i64) -> (i64)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_launch_spawn",
       "signature": "(i32,i32,i64,i64,i64,i64,i64) -> (i64)"
     },
@@ -5509,11 +5505,6 @@
       "kind": "func",
       "name": "kernel_report_tcp_peer_reset",
       "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_reserve_host_region_at",
-      "signature": "(i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -6074,11 +6065,6 @@
       "kind": "func",
       "name": "kernel_take_pty_readiness_changed",
       "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_take_vfork_slot",
-      "signature": "(i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -14876,6 +14862,7 @@
     }
   ],
   "thread_slot_contract": {
+    "fork_launch_record_bytes": 64,
     "launch_record_bytes": 96,
     "record_bytes": 40
   },

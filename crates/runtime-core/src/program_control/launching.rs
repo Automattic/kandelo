@@ -6,9 +6,15 @@
 //! and once that is done the caller has its answer: whatever happens to the
 //! Worker after that happens to the child. Only a memory group can still have
 //! no room for the program then, so the caller waits for its start.
+//!
+//! A `fork` child goes on in the program of its parent, so there is nothing to
+//! find or to commit. The host rebuilds the caller's stack in a new Worker,
+//! which stops there, and the child runs on once the kernel says so. The
+//! caller of `vfork` waits longer: until the child uses its memory no more.
 
 use alloc::vec::Vec;
 use wasm_posix_shared::Errno;
+use wasm_posix_shared::fork_contract::Mode;
 use wasm_posix_shared::program_control::{Record, drop, effect, fact};
 
 /// How long a launch waits for bytes while nothing says that they are coming.
@@ -26,6 +32,27 @@ pub enum Place {
     Caller,
     /// In the caller's process, which has no program yet.
     Empty,
+    /// In a new child of the caller that goes on where the caller is (`fork`).
+    Fork,
+    /// The same on the caller's memory, until the child gives it back
+    /// (`vfork`).
+    Vfork,
+}
+
+impl Place {
+    pub(super) fn makes_child(self) -> bool {
+        matches!(self, Self::Child | Self::Fork | Self::Vfork)
+    }
+
+    /// The mode of a `fork_contract`, if the child goes on in the caller's
+    /// program.
+    fn fork_mode(self) -> Option<Mode> {
+        match self {
+            Self::Fork => Some(Mode::Fork),
+            Self::Vfork => Some(Mode::Vfork),
+            _ => None,
+        }
+    }
 }
 
 /// Who asked for a program, and what has been made for it so far.
@@ -38,10 +65,9 @@ pub struct Order {
     pub caller_tid: u32,
     /// The process that will run the program. 0 until it is made.
     pub pid: u32,
-    /// Its exec request (`crate::exec_request`).
+    /// Its exec request (`crate::exec_request`). A `fork` child has none.
     pub request: u32,
 }
-
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Backend {
@@ -62,6 +88,7 @@ pub struct Found {
 /// What a launch does in the kernel itself.
 pub trait LaunchKernel {
     /// Make the child, if there will be one, and the request for its program.
+    /// A `fork` child comes with where it goes on instead.
     /// `EAGAIN` when bytes that this has to see are still arriving;
     /// nothing has changed then.
     fn open(&mut self, order: &Order) -> Result<(u32, u32), Errno>;
@@ -78,6 +105,10 @@ pub trait LaunchKernel {
     /// learn of it. One that `runs` stays, as any orphan does. A caller whose
     /// program was replaced is not there to be answered.
     fn answer(&mut self, order: &Order, result: Result<(), Errno>, runs: bool) -> bool;
+    /// Nobody knows whether the `vfork` child still uses its caller's memory,
+    /// so the caller must not go on. Returns its process if that memory is
+    /// still the one it runs on, or 0.
+    fn contain(&mut self, order: &Order) -> u32;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -92,6 +123,10 @@ enum Phase {
     /// Committed, for a memory group. The host puts it there.
     Joining,
     Joined,
+    /// The `vfork` child runs, or did, on its caller's memory.
+    Lent,
+    /// It uses that memory no more, or nobody knows.
+    Returned { exact: bool },
     Failed(Errno),
 }
 
@@ -138,6 +173,10 @@ impl Launch {
             (Phase::Preparing { target, group }, fact::PREPARED) => {
                 errno(fact.a).map_or(Phase::Prepared { target, group }, Phase::Failed)
             }
+            // The child can end before it got to where its caller is.
+            (Phase::Preparing { .. } | Phase::Lent, fact::RETURNED) if self.order.place == Place::Vfork => {
+                Phase::Returned { exact: fact.a == 1 }
+            }
             (Phase::Joining, fact::STARTED) => errno(fact.a).map_or(Phase::Joined, Phase::Failed),
             // It answers something this launch no longer waits for.
             (phase, _) => phase,
@@ -155,14 +194,21 @@ impl Launch {
                 Phase::Opening => match kernel.open(&order) {
                     Ok((pid, request)) => {
                         (self.order.pid, self.order.request) = (pid, request);
-                        if self.order.place == Place::Child {
-                            out.push(Record {
-                                kind: effect::CHILD, program: order.id, task: pid, a: order.caller_pid, b: 0, c: 0,
-                            });
+                        let mut tell = |kind, a| {
+                            out.push(Record { kind, program: order.id, task: pid, a, b: 0, c: 0 });
+                        };
+                        if order.place.makes_child() {
+                            tell(effect::CHILD, order.caller_pid);
                         }
-                        self.phase = Phase::Finding;
+                        self.phase = match order.place.fork_mode() {
+                            Some(mode) => {
+                                tell(effect::FORK, mode as u32);
+                                Phase::Preparing { target: 0, group: 0 }
+                            }
+                            None => Phase::Finding,
+                        };
                     }
-                    Err(Errno::EAGAIN) => {
+                    Err(Errno::EAGAIN) if order.place.fork_mode().is_none() => {
                         tell(effect::AWAIT_CONTENT, 0, 0, 0);
                         self.phase = Phase::AwaitingContent;
                     }
@@ -187,6 +233,22 @@ impl Launch {
                     }
                     Err(error) => self.phase = Phase::Failed(error),
                 },
+                // Its memory comes back when it has ended, if it did.
+                Phase::Prepared { .. } if order.place == Place::Vfork => {
+                    tell(effect::START, 0, 0, 0);
+                    self.phase = Phase::Lent;
+                }
+                Phase::Prepared { .. } if order.place == Place::Fork => {
+                    // The child is on its own, whatever became of its caller.
+                    let ended = kernel.ended(order.pid);
+                    kernel.answer(&order, Ok(()), true);
+                    if ended {
+                        tell(effect::DROP, drop::ENDED, 0, 0);
+                    } else {
+                        tell(effect::START, 0, 0, 0);
+                    }
+                    return true;
+                }
                 Phase::Prepared { target, group } => {
                     let ended = kernel.ended(order.pid);
                     if ended && order.place != Place::Child {
@@ -220,21 +282,28 @@ impl Launch {
                     }
                     return true;
                 }
-                Phase::Joined => {
+                Phase::Returned { exact: false } => {
+                    let caller = kernel.contain(&order);
+                    tell(effect::CONTAIN, caller, 0, 0);
+                    return true;
+                }
+                Phase::Joined | Phase::Returned { exact: true } => {
                     kernel.answer(&order, Ok(()), true);
                     return true;
                 }
                 Phase::Failed(error) => {
                     kernel.answer(&order, Err(error), false);
                     if order.pid != 0 {
-                        let what = if order.place == Place::Child { drop::REMOVED } else { drop::STAYS };
+                        let what = if order.place.makes_child() { drop::REMOVED } else { drop::STAYS };
                         tell(effect::DROP, what, error as u32, 0);
                     }
                     return true;
                 }
-                Phase::AwaitingContent | Phase::AwaitingImage | Phase::Preparing { .. } | Phase::Joining => {
-                    return false;
-                },
+                Phase::AwaitingContent
+                | Phase::AwaitingImage
+                | Phase::Preparing { .. }
+                | Phase::Joining
+                | Phase::Lent => return false,
             }
         }
     }

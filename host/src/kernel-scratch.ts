@@ -170,6 +170,7 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_exec_target_content_identity",
   "kernel_exec_target_layout",
   "kernel_exec_target_read",
+  "kernel_fork_launch",
   "kernel_get_cwd",
   "kernel_get_dirfd_path",
   "kernel_get_fd_path",
@@ -249,7 +250,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_syscall_history",
   "kernel_syscall_trace_drain",
   "kernel_take_process_timer_cleanup",
-  "kernel_take_vfork_slot",
   "kernel_tcgetattr",
   "kernel_tcsetattr",
   "kernel_thread_create",
@@ -425,6 +425,7 @@ export function kernelScratchRequiredPointerArguments(
       return REQUIRED_POINTER_0_3;
     case "kernel_rootfs_lazy_resource_limits":
       return REQUIRED_POINTER_1;
+    case "kernel_fork_launch":
     case "kernel_get_cwd":
     case "kernel_get_process_exec_generation":
     case "kernel_getrusage":
@@ -440,7 +441,6 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_send":
     case "kernel_set_cwd":
     case "kernel_take_process_timer_cleanup":
-    case "kernel_take_vfork_slot":
     case "kernel_tcgetattr":
       return REQUIRED_POINTER_1;
     case "kernel_dequeue_signal":
@@ -559,6 +559,7 @@ function isKernelScratchExportName(
     case "kernel_exec_target_layout":
     case "kernel_host_program_layout":
     case "kernel_exec_target_content_identity":
+    case "kernel_fork_launch":
     case "kernel_get_cwd":
     case "kernel_get_dirfd_path":
     case "kernel_get_fd_path":
@@ -610,7 +611,6 @@ function isKernelScratchExportName(
     case "kernel_set_cwd":
     case "kernel_setsockopt":
     case "kernel_socketpair":
-    case "kernel_take_vfork_slot":
     case "kernel_thread_create":
     case "kernel_take_process_timer_cleanup":
     case "kernel_syscall_history":

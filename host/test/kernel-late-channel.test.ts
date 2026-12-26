@@ -59,20 +59,7 @@ describe("kernel_handle_channel", () => {
     const memory = instance.exports.memory as WebAssembly.Memory;
     const allocScratch = instance.exports.kernel_alloc_scratch as (size: number) => number;
     const createProcess = instance.exports.kernel_create_process as () => number;
-    const forkProcess = instance.exports.kernel_fork_process as (
-      parentPid: number,
-      callerTid: number,
-      mode: number,
-    ) => number;
-    const markProcessFailed = instance.exports.kernel_mark_process_failed as (
-      pid: number,
-      cause: number,
-      trap: number,
-    ) => number;
-    const reapExitedChild = instance.exports.kernel_reap_exited_child as (
-      parentPid: number,
-      childPid: number,
-    ) => number;
+    const removeProcess = instance.exports.kernel_remove_process as (pid: number) => number;
     const handleChannel = instance.exports.kernel_handle_channel as (
       offset: number,
       capacity: number,
@@ -80,18 +67,14 @@ describe("kernel_handle_channel", () => {
       retryToken: bigint,
     ) => number;
 
-    const parentPid = createProcess();
-    expect(forkProcess(parentPid, parentPid, 2)).toBe(-22);
-    const childPid = forkProcess(parentPid, parentPid, 0);
+    const pid = createProcess();
     const channelOffset = allocScratch(CH_TOTAL_SIZE);
     const channel = new Uint8Array(memory.buffer, channelOffset, CH_TOTAL_SIZE);
     channel.fill(0);
     const view = new DataView(memory.buffer, channelOffset, CH_TOTAL_SIZE);
 
-    expect(parentPid).toBeGreaterThan(0);
-    expect(childPid).toBeGreaterThan(0);
-    expect(markProcessFailed(childPid, HOST_PROCESS_FAILURES.workerLost.cause, 0)).toBe(0);
-    expect(reapExitedChild(parentPid, childPid)).toBe(0);
+    expect(pid).toBeGreaterThan(0);
+    expect(removeProcess(pid)).toBe(0);
 
     channel.fill(0);
     view.setUint32(CH_SYSCALL, ABI_SYSCALLS.Mmap, true);
@@ -102,7 +85,7 @@ describe("kernel_handle_channel", () => {
     view.setBigInt64(CH_ARGS + CH_ARG_SIZE * 4, -1n, true);
     view.setBigInt64(CH_ARGS + CH_ARG_SIZE * 5, 0n, true);
 
-    expect(handleChannel(channelOffset, CH_TOTAL_SIZE, childPid, 0n)).toBe(
+    expect(handleChannel(channelOffset, CH_TOTAL_SIZE, pid, 0n)).toBe(
       -ESRCH,
     );
     expect(view.getBigInt64(CH_RETURN, true)).toBe(-1n);

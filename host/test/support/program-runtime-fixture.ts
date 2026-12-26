@@ -1,6 +1,6 @@
 import { vi } from "vitest";
 import { ABI_VERSION, PROCESS_FORK_MODE_FORK, PROCESS_FORK_MODE_VFORK, PROGRAM_CONTROL } from "../../src/generated/abi";
-import type { CentralizedKernelWorker, ForkLaunchRequest } from "../../src/kernel-worker";
+import type { CentralizedKernelWorker } from "../../src/kernel-worker";
 import type { PreparedProgram } from "../../src/exec-target";
 import { ForkExternrefProcessOwner } from "../../src/fork-externref-process-owner";
 import type { ProcessLayout } from "../../src/process-layout";
@@ -8,7 +8,6 @@ import type { LaunchedImage } from "../../src/program-launcher";
 import { decodeProgramRecords, type ProgramRecord } from "../../src/program-records";
 import { ProgramRuntime, type ProgramMessage } from "../../src/program-runtime";
 import { SharedLibraries } from "../../src/shared-libraries";
-import { threadSlotAt } from "../../src/thread-slots";
 import { WasmModuleCache } from "../../src/wasm-module-cache";
 import { MockWorkerHandle, type WorkerHandle } from "../../src/worker-adapter";
 import type { CentralizedWorkerInitMessage } from "../../src/worker-protocol";
@@ -54,6 +53,8 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
     targetBytes: programBytes.buffer as SharedArrayBuffer, targetModule: programModule,
   };
   const { effects: EFFECT, facts: FACT, drops: DROP, kernel_programs } = PROGRAM_CONTROL;
+  /** Of the forks and vforks, by launch. */
+  const forks = new Map<number, { mode: number; over(result: number | "contained"): void }>();
   /** What the kernel says next about the programs it launches. */
   const launchEffects: ProgramRecord[] = [];
   const tell = (kind: number, record: Partial<ProgramRecord>): void => {
@@ -65,6 +66,19 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
   const kernel = Object.assign(deciding, {
     programReport: ((report) => (facts, perform) => {
       for (const { kind, program, a } of decodeProgramRecords(facts)) {
+        const fork = forks.get(program);
+        if (fork !== undefined) {
+          const task = CHILD;
+          if (kind === FACT.returned) {
+            note(a === 1 ? "memory back" : "memory in doubt", undefined);
+            if (a === 0) tell(EFFECT.contain, { program, task, a: PARENT });
+            fork.over(a === 1 ? 0 : "contained");
+          } else if (a !== 0) tell(EFFECT.drop, { program, task, a: DROP.removed, b: a });
+          else if (!answers.lives && fork.mode === PROCESS_FORK_MODE_FORK) tell(EFFECT.drop, { program, task, a: DROP.ended });
+          else tell(EFFECT.start, { program, task });
+          if (kind === FACT.prepared && (a !== 0 || fork.mode === PROCESS_FORK_MODE_FORK)) fork.over(a);
+          continue;
+        }
         const launch = launches.get(program);
         if (launch === undefined || kind !== FACT.prepared) continue;
         const task = launch.pid;
@@ -89,7 +103,6 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
     sharedLibraries: new SharedLibraries({
       version: async () => 0, read: async () => null, admitTranslation: async () => undefined,
     }),
-    shouldLaunchPendingChild: (pid) => note(`lives? ${pid}`, answers.lives),
     isProcessExecutionActive: (pid) => note(`active? ${pid}`, answers.lives),
     isExecHandoffActive: () => answers.handoff,
     registerProcess: (pid) => note(`register ${pid}`, undefined),
@@ -102,9 +115,11 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
     finalizeExecHandoffTermination: () => answers.exitSignal || -1,
     finishProcessExecHandoff: (pid) => note(`handed over ${pid}`, undefined),
     finalizePendingChildTermination: () => answers.exitSignal,
-    takeVforkSlot: () => note("vfork slot", { id: 1, ...threadSlotAt(0, 4 * PAGE, { offset: 0, byteLength: PAGE }) }),
-    giveBackThreadSlot: (_pid, id) => note(`slot ${id} back`, undefined),
-    reserveHostRegionAt: (_pid, address) => address,
+    forkLaunch: (program) => ({
+      continuation: 3 * PAGE + 32,
+      ...(forks.get(program)!.mode === PROCESS_FORK_MODE_VFORK
+        ? { slot: { address: 0, prefixBytes: 32, scratchBytes: 0 } } : {}),
+    }),
     processSecureExec: () => false,
     getKernelAbiVersion: () => ABI_VERSION,
     getKernelAbiContractDigest: () => null,
@@ -190,11 +205,21 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
     });
   log.length = messages.length = workers.length = 0;
   startAsked = Promise.withResolvers<void>();
-  const forkRequest = (mode: number): ForkLaunchRequest => ({
-    parentPid: PARENT, childPid: CHILD, mode: mode as ForkLaunchRequest["mode"], parentMemory: parent.memory,
-    continuation: { kind: "main", forkBufAddr: 3 * PAGE + 32 },
-    ...(mode === PROCESS_FORK_MODE_VFORK ? { borrowedReplay: { prefixBytes: 32, scratchBytes: 0 } } : {}),
-  });
+  /** Fork the parent as the kernel does. Resolves when the kernel answers it:
+   * to the errno, or for a vfork whose memory nobody can vouch for to
+   * "contained". */
+  const fork = async (mode: number): Promise<number | "contained"> => {
+    const program = nextLaunch++;
+    const { promise, resolve } = Promise.withResolvers<number | "contained">();
+    forks.set(program, { mode, over: resolve });
+    tell(EFFECT.child, { program, task: CHILD, a: PARENT });
+    tell(EFFECT.fork, { program, task: CHILD, a: mode });
+    callbacks.onLaunch!();
+    const result = await promise;
+    // What the host does with the answer.
+    await new Promise((settled) => setTimeout(settled, 5));
+    return result;
+  };
   return {
     runtime, kernel, memories, facts, answers, log, messages, exits, workers, callbacks, parent, forkExternrefs,
     get child(): LaunchedImage | undefined { return runtime.images.get(CHILD); },
@@ -205,8 +230,8 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
     run: () => run(),
     cancel: () => cancel(),
     spawn: () => launch(CHILD, PARENT),
-    fork: () => callbacks.onFork!(forkRequest(PROCESS_FORK_MODE_FORK)),
-    vfork: () => callbacks.onFork!(forkRequest(PROCESS_FORK_MODE_VFORK)),
+    fork: () => fork(PROCESS_FORK_MODE_FORK),
+    vfork: () => fork(PROCESS_FORK_MODE_VFORK),
     exec: (pid = PARENT) => launch(pid),
     /** Have the machine's file /bin/first launched for the embedder. The
      * kernel starts it, or refuses it with `errno` for `reason`. */

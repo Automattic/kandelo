@@ -149,7 +149,7 @@ export class ForkReplayGateCoordinator {
       this.resolveReady = resolve;
       this.rejectReady = reject;
     });
-    // A Worker constructor can fail before handleFork reaches its await. Keep
+    // A Worker constructor can fail before the launch awaits this. Keep
     // that synchronous rollback from producing an unhandled rejection while
     // preserving the rejected promise for any later waiter.
     void this.readyPromise.catch(() => {});

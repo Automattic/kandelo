@@ -25,7 +25,6 @@ import type { ProcessGenerationObservations } from "./process-generation-observa
 import {
   hostProcessFailureCause, hostProcessFailureCode, type HostProcessFailureCause, type WasmIndirectCallTrap,
 } from "./trap-signals";
-import type { VforkExactCompletionReason } from "./vfork-lifetime";
 import {
   cancelProcessWorkerStartup,
   eitherWorkerQuiescence,
@@ -35,6 +34,9 @@ import {
 
 const { facts: FACT, effects: EFFECT, reasons: REASON, fences: FENCE, detached: DETACHED } =
   PROGRAM_CONTROL;
+
+/** Why the process of an image ended. */
+export type EndReason = "exec" | "exit" | "signal" | "trap";
 
 /** A Worker of a program, as far as ending it goes. */
 export type ProgramWorker = ProcessWorkerRetirement & { startupPermit?: Int32Array };
@@ -56,7 +58,7 @@ export interface EndedProgram {
   /** The kernel could not detach it, so it keeps its memory. */
   readonly retained?: { readonly error: unknown };
   /** Why it ended, or `undefined` if it never ran or exec replaced it. */
-  readonly reason?: VforkExactCompletionReason;
+  readonly reason?: EndReason;
 }
 
 /** The kernel calls that carry out an effect. */
@@ -117,7 +119,7 @@ interface Ending<Info> {
   readonly image: Info;
   readonly threads: Map<number, ProgramThreadWorker>;
   /** The first end that was reported, if any was. */
-  reason?: VforkExactCompletionReason;
+  reason?: EndReason;
   /** Settles when the image is gone, or is known to be retained. */
   readonly done: Promise<EndedProgram>;
   readonly settle: (result: EndedProgram) => void;
@@ -220,7 +222,7 @@ export class ProgramDriver<Info extends ProgramImage> {
   async exited(
     pid: number,
     status: number,
-    reason: VforkExactCompletionReason = status >= 128 ? "signal" : "exit",
+    reason: EndReason = status >= 128 ? "signal" : "exit",
     image: Info | undefined = this.#host.current(pid),
   ): Promise<void> {
     if (image === undefined) {
@@ -244,7 +246,7 @@ export class ProgramDriver<Info extends ProgramImage> {
     cause: HostProcessFailureCause,
     status: number,
     trap?: WasmIndirectCallTrap,
-    reason: VforkExactCompletionReason = "trap",
+    reason: EndReason = "trap",
   ): Promise<void> {
     if (
       !this.hasEnded(image)
@@ -340,7 +342,7 @@ export class ProgramDriver<Info extends ProgramImage> {
   async #end(
     pid: number,
     image: Info,
-    reason: VforkExactCompletionReason,
+    reason: EndReason,
     end: Partial<ProgramRecord>,
   ): Promise<void> {
     let ending = this.#byImage.get(image);
