@@ -12,6 +12,7 @@
       "extension_requests",
       "host_adapter",
       "host_channel_scalar_contract",
+      "host_input_wire",
       "image_request_wire",
       "kernel_exports",
       "kernel_final_retry_results",
@@ -2613,7 +2614,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 97,
+      "required_host_adapter_version": 98,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2899,6 +2900,7 @@
       "kernel_host_adapter_manifest_ptr",
       "kernel_host_program_layout",
       "kernel_image_request",
+      "kernel_input_report",
       "kernel_install_host_stdin_pipe",
       "kernel_is_fd_nonblock",
       "kernel_kgpu_complete",
@@ -2979,7 +2981,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 97,
+    "version": 98,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -3094,6 +3096,29 @@
       "name": "memory"
     }
   ],
+  "host_input_wire": {
+    "headerBytes": 16,
+    "keyFlags": {
+      "alt": 16,
+      "capsLockOff": 128,
+      "ctrl": 4,
+      "down": 1,
+      "meta": 32,
+      "modifiersKnown": 64,
+      "outside": 256,
+      "pasteChord": 512,
+      "repeat": 2,
+      "shift": 8
+    },
+    "kinds": {
+      "key": 1,
+      "keyboardLost": 4,
+      "modifiers": 2,
+      "pasteEnd": 3
+    },
+    "maxTextBytes": 32,
+    "pasteDone": 1
+  },
   "host_intercepted_syscalls": [
     {
       "name": "SYS_EXECVE",
@@ -5058,6 +5083,11 @@
       "kind": "func",
       "name": "kernel_input_event",
       "signature": "(i32,i32,i32,i32) -> ()"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_input_report",
+      "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",

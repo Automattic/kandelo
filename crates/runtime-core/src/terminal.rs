@@ -120,6 +120,8 @@ pub struct TerminalState {
     /// flag to return Ok(0) (EOF) instead of EAGAIN. Consumed on the read
     /// that reports EOF and cleared by any fresh input.
     pub eof_pending: bool,
+    /// What a key sends here while this terminal is in front (`KDSKBMODE`).
+    pub keyboard_mode: crate::input::console::KeyboardMode,
 }
 
 impl TerminalState {
@@ -162,6 +164,7 @@ impl TerminalState {
             line_buffer: Vec::new(),
             cooked_buffer: Vec::new(),
             eof_pending: false,
+            keyboard_mode: Default::default(),
         }
     }
 

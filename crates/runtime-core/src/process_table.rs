@@ -1678,6 +1678,19 @@ impl ProcessTable {
         }
     }
 
+    /// Put what the user typed into a terminal, through its line discipline.
+    /// A character such as Ctrl-C signals the foreground process group.
+    pub fn write_pty_input(&mut self, pty_idx: usize, bytes: &[u8]) -> Result<(), Errno> {
+        let pty = crate::pty::get_pty(pty_idx).ok_or(Errno::ENOENT)?;
+        for &byte in bytes {
+            let Some(signum) = pty.process_master_input(byte) else { continue };
+            if let Ok(group @ 1..) = u32::try_from(pty.terminal.foreground_pgid) {
+                self.signal_pty_foreground_group(group, signum);
+            }
+        }
+        Ok(())
+    }
+
     /// Host terminal resize uses the same storage and group routing as ioctl.
     /// The host's rows/cols-only interface historically clears pixel sizes but
     /// signals only when the cell dimensions change; retain that contract.

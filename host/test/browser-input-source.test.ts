@@ -1,6 +1,22 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { BrowserInputSource, PASTE_DECISION_MS } from "../src/input/browser-input-source.js";
 import type { InputEvent } from "../src/input/input-source.js";
+import { HOST_INPUT_WIRE } from "../src/generated/abi.js";
+
+/** One keyboard record in words: its kind, texts and flags. */
+function words(record: Uint8Array): string {
+  const { kinds, keyFlags, headerBytes, pasteDone } = HOST_INPUT_WIRE;
+  const header = new DataView(record.buffer, record.byteOffset);
+  const [kind, flags, first, second] = [0, 4, 8, 12].map((at) => header.getUint32(at, true));
+  const text = (at: number, length: number) =>
+    new TextDecoder().decode(record.subarray(headerBytes + at, headerBytes + at + length));
+  const name = Object.entries(kinds).find(([, value]) => value === kind)![0];
+  if (kind === kinds.pasteEnd) return `${name} ${flags === pasteDone ? "done" : "failed"}`;
+  const names = Object.entries(keyFlags)
+    .filter(([flag, bit]) => flags & bit && flag !== "modifiersKnown")
+    .sort(([, a], [, b]) => a - b).map(([flag]) => flag);
+  return [name, text(0, first), text(first, second), ...names].filter(Boolean).join(" ");
+}
 
 /**
  * Minimal EventTarget stub. We don't pull in jsdom/happy-dom — these
@@ -35,6 +51,7 @@ describe("BrowserInputSource", () => {
   let target: FakeTarget;
   let doc: FakeTarget & { pointerLockElement: Element | null };
   let recorded: InputEvent[];
+  let reported: string[];
   let src: BrowserInputSource;
 
   beforeEach(() => {
@@ -44,167 +61,85 @@ describe("BrowserInputSource", () => {
     });
     vi.stubGlobal("document", doc);
     recorded = [];
-    src = new BrowserInputSource(target);
-    src.start((ev) => recorded.push(ev));
+    reported = [];
+    start({});
   });
+
+  function start(opts: ConstructorParameters<typeof BrowserInputSource>[1]): void {
+    src = new BrowserInputSource(target, opts);
+    src.start((ev) => recorded.push(ev), (record) => reported.push(words(record)));
+  }
 
   afterEach(() => {
     src.stop();
     vi.unstubAllGlobals();
   });
 
-  it("keydown emits EV_KEY(KEY_A, 1) then SYN_REPORT on the keyboard device", () => {
+  it("reports a key as the browser named it, and keeps it from the page", () => {
+    let prevented = 0;
+    const flags = { ctrlKey: false, shiftKey: false, altKey: false, metaKey: false };
+    const preventDefault = () => { prevented++; };
+    target.fire("keydown", { ...flags, code: "KeyZ", key: "w", ctrlKey: true, preventDefault });
+    target.fire("keydown", { ...flags, code: "Digit7", key: "è", shiftKey: true, repeat: true, preventDefault });
+    target.fire("keyup", { ...flags, code: "KeyZ", key: "w", preventDefault });
     target.fire("keydown", {
-      code: "KeyA",
-      repeat: false,
-      preventDefault() {},
+      ...flags, code: "CapsLock", key: "CapsLock", preventDefault, getModifierState: () => false,
     });
-    expect(recorded).toEqual([
-      { device: 0, ev_type: 0x01, code: 30, value: 1 },
-      { device: 0, ev_type: 0x00, code: 0, value: 0 },
+    expect(reported).toEqual([
+      "key KeyZ w down ctrl", "key Digit7 è down repeat shift", "key KeyZ w",
+      "key CapsLock CapsLock down capsLockOff",
     ]);
-  });
-
-  it("a typed letter wins over its physical position (AZERTY Ctrl+W)", () => {
-    // On AZERTY the key labeled W sits at the QWERTY-Z position: the browser
-    // reports code=KeyZ, key="w". The kernel-side keymap is a fixed US
-    // layout, so the wire must carry KEY_W (17) — what the key says — or a
-    // `bind = CTRL, W` never fires for a French keyboard.
-    target.fire("keydown", {
-      code: "KeyZ",
-      key: "w",
-      repeat: false,
-      preventDefault() {},
-    });
-    target.fire("keyup", {
-      code: "KeyZ",
-      key: "w",
-      repeat: false,
-      preventDefault() {},
-    });
-    expect(recorded).toEqual([
-      { device: 0, ev_type: 0x01, code: 17, value: 1 },
-      { device: 0, ev_type: 0x00, code: 0, value: 0 },
-      { device: 0, ev_type: 0x01, code: 17, value: 0 },
-      { device: 0, ev_type: 0x00, code: 0, value: 0 },
-    ]);
-  });
-
-  it("a non-letter key value falls back to the positional code", () => {
-    // Dead keys ("Dead"), modified characters ("å"), and layout symbols
-    // ("&" on an AZERTY digit) are not typed ASCII letters: the positional
-    // path stays authoritative for them.
-    target.fire("keydown", {
-      code: "Digit1",
-      key: "&",
-      repeat: false,
-      preventDefault() {},
-    });
-    expect(recorded[0]).toEqual({ device: 0, ev_type: 0x01, code: 2, value: 1 });
-  });
-
-  it("a key the OS reports as Control is Control, whatever its position (Caps Lock remapped)", () => {
-    // macOS/xkb remaps keep code="CapsLock" but report key="Control".
-    target.fire("keydown", { code: "CapsLock", key: "Control", repeat: false, preventDefault() {} });
-    target.fire("keydown", { code: "Space", key: " ", repeat: false, ctrlKey: true, preventDefault() {} });
-    target.fire("keyup", { code: "Space", key: " ", repeat: false, ctrlKey: true, preventDefault() {} });
-    target.fire("keyup", { code: "CapsLock", key: "Control", repeat: false, preventDefault() {} });
-    const keys = recorded.filter((e) => e.ev_type === 0x01).map((e) => [e.code, e.value]);
-    expect(keys).toEqual([[29, 1], [57, 1], [57, 0], [29, 0]]);
-  });
-
-  it("a modifier held only in the event flags is pressed before the key and released after", () => {
-    // Some remaps never deliver a modifier keydown at all: the only sign of
-    // Control is ctrlKey on the keys pressed while it is held.
-    target.fire("keydown", {
-      code: "CapsLock", key: "CapsLock", repeat: false, preventDefault() {},
-      getModifierState: () => false,
-    });
-    target.fire("keydown", { code: "Space", key: " ", repeat: false, ctrlKey: true, preventDefault() {} });
-    target.fire("keyup", { code: "Space", key: " ", repeat: false, ctrlKey: true, preventDefault() {} });
-    target.fire("keydown", { code: "KeyA", key: "a", repeat: false, ctrlKey: false, preventDefault() {} });
-    const keys = recorded.filter((e) => e.ev_type === 0x01).map((e) => [e.code, e.value]);
-    // No KEY_CAPSLOCK (58): the OS did not engage Caps Lock.
-    expect(keys).toEqual([[29, 1], [57, 1], [57, 0], [29, 0], [30, 1]]);
-  });
-
-  it("a right-hand modifier keeps its side", () => {
-    target.fire("keydown", { code: "ControlRight", key: "Control", repeat: false, preventDefault() {} });
-    target.fire("keyup", { code: "ControlRight", key: "Control", repeat: false, preventDefault() {} });
-    const keys = recorded.filter((e) => e.ev_type === 0x01).map((e) => [e.code, e.value]);
-    expect(keys).toEqual([[97, 1], [97, 0]]);
-  });
-
-  it("repeat keydown emits value=2 (Linux autorepeat convention)", () => {
-    target.fire("keydown", { code: "Space", repeat: false, preventDefault() {} });
-    recorded = [];
-    target.fire("keydown", {
-      code: "Space",
-      repeat: true,
-      preventDefault() {},
-    });
-    expect(recorded[0]).toEqual({
-      device: 0,
-      ev_type: 0x01,
-      code: 57,
-      value: 2,
-    });
-  });
-
-  it("unknown KeyboardEvent.code is ignored and preventDefault is not called", () => {
-    let prevented = false;
-    target.fire("keydown", {
-      code: "Hyper",
-      repeat: false,
-      preventDefault() {
-        prevented = true;
-      },
-    });
+    expect(prevented).toBe(4);
     expect(recorded).toEqual([]);
-    expect(prevented).toBe(false);
   });
 
-  it("Meta's release releases a key that went down under it (macOS sends that key no keyup)", () => {
-    // Cmd+V on macOS: keydown Meta, keydown V, then only Meta's keyup.
-    target.fire("keydown", { code: "MetaLeft", key: "Meta", repeat: false, preventDefault() {} });
-    target.fire("keydown", { code: "KeyV", key: "v", repeat: false, metaKey: true, preventDefault() {} });
-    target.fire("keyup", { code: "MetaLeft", key: "Meta", repeat: false, preventDefault() {} });
-    // The next V is a fresh press, not a press of a key the guest holds.
-    target.fire("keydown", { code: "KeyV", key: "v", repeat: false, preventDefault() {} });
-    target.fire("keyup", { code: "KeyV", key: "v", repeat: false, preventDefault() {} });
-    const keys = recorded.filter((e) => e.ev_type === 0x01).map((e) => [e.code, e.value]);
-    // V (47) is released before Meta (125), while the guest still holds
-    // SUPER, so a SUPER+V bind swallows the release like its press.
-    expect(keys).toEqual([[125, 1], [47, 1], [47, 0], [125, 0], [47, 1], [47, 0]]);
+  it("says that a synthetic event's modifiers are unknown", () => {
+    const flags: number[] = [];
+    src.stop();
+    src = new BrowserInputSource(target);
+    src.start(() => {}, (record) => flags.push(new DataView(record.buffer).getUint32(4, true)));
+    target.fire("keydown", { code: "KeyA", preventDefault() {} });
+    expect(flags).toEqual([HOST_INPUT_WIRE.keyFlags.down]);
   });
 
-  it("a key released before Meta is released once", () => {
-    target.fire("keydown", { code: "MetaLeft", key: "Meta", repeat: false, preventDefault() {} });
-    target.fire("keydown", { code: "KeyC", key: "c", repeat: false, metaKey: true, preventDefault() {} });
-    target.fire("keyup", { code: "KeyC", key: "c", repeat: false, metaKey: true, preventDefault() {} });
-    target.fire("keyup", { code: "MetaLeft", key: "Meta", repeat: false, preventDefault() {} });
-    const keys = recorded.filter((e) => e.ev_type === 0x01).map((e) => [e.code, e.value]);
-    expect(keys).toEqual([[125, 1], [46, 1], [46, 0], [125, 0]]);
+  it("leaves keys outside the screen to the page, and marks their releases", () => {
+    src.stop();
+    reported = [];
+    start({ shouldCapture: () => false });
+    const preventDefault = () => { throw new Error("outside the screen"); };
+    target.fire("keydown", { code: "KeyZ", key: "z", preventDefault });
+    target.fire("keyup", { code: "KeyZ", key: "z", preventDefault });
+    expect(reported).toEqual(["key KeyZ z outside"]);
   });
 
-  it("Meta dropped from the event flags also releases the keys pressed under it", () => {
-    // Meta's own keyup was missed (focus left the page); the next event's
-    // metaKey=false is the only sign it is up.
-    target.fire("keydown", { code: "KeyV", key: "v", repeat: false, metaKey: true, preventDefault() {} });
-    target.fire("keydown", { code: "KeyA", key: "a", repeat: false, metaKey: false, preventDefault() {} });
-    const keys = recorded.filter((e) => e.ev_type === 0x01).map((e) => [e.code, e.value]);
-    expect(keys).toEqual([[125, 1], [47, 1], [47, 0], [125, 0], [30, 1]]);
+  it("reports the modifiers of a pointer press it does not own", () => {
+    src.stop();
+    reported = [];
+    start({ pointer: false });
+    target.fire("pointerdown", { button: 0, shiftKey: true, ctrlKey: false, altKey: false, metaKey: false });
+    expect(reported).toEqual(["modifiers shift"]);
+    expect(recorded).toEqual([]);
   });
 
-  it("keyup emits EV_KEY(code, 0) then SYN_REPORT", () => {
-    target.fire("keyup", {
-      code: "Escape",
-      repeat: false,
-      preventDefault() {},
-    });
+  it("releases pointer buttons on cancellation, and the keyboard only when it is lost", () => {
+    target.fire("pointerdown", { button: 0 });
+    recorded = [];
+    reported = [];
+    target.fire("pointercancel", {});
     expect(recorded).toEqual([
-      { device: 0, ev_type: 0x01, code: 1, value: 0 },
-      { device: 0, ev_type: 0x00, code: 0, value: 0 },
+      { device: 1, ev_type: 1, code: 272, value: 0 },
+      { device: 1, ev_type: 0, code: 0, value: 0 },
+    ]);
+    expect(reported).toEqual([]);
+    target.fire("blur", {});
+    expect(reported).toEqual(["keyboardLost"]);
+    target.fire("pointerdown", { button: 2 });
+    recorded = [];
+    src.stop();
+    expect(reported).toEqual(["keyboardLost", "modifiers", "keyboardLost"]);
+    expect(recorded).toEqual([
+      { device: 1, ev_type: 1, code: 273, value: 0 },
+      { device: 1, ev_type: 0, code: 0, value: 0 },
     ]);
   });
 
@@ -449,91 +384,6 @@ describe("BrowserInputSource", () => {
     ]);
   });
 
-  it("releases held keys and modifiers when the capture surface loses focus", () => {
-    target.fire("keydown", { code: "ShiftLeft", key: "Shift", preventDefault() {} });
-    target.fire("keydown", { code: "ArrowUp", key: "ArrowUp", shiftKey: true, preventDefault() {} });
-    recorded = [];
-    target.fire("blur", {});
-    expect(recorded).toEqual([
-      { device: 0, ev_type: 1, code: 103, value: 0 },
-      { device: 0, ev_type: 1, code: 42, value: 0 },
-      { device: 0, ev_type: 0, code: 0, value: 0 },
-    ]);
-    recorded = [];
-    target.fire("blur", {});
-    expect(recorded).toEqual([]);
-  });
-
-  it("treats a repeat after blur as a new guest press", () => {
-    target.fire("keydown", { code: "ArrowUp", preventDefault() {} });
-    target.fire("blur", {});
-    recorded = [];
-    target.fire("keydown", { code: "ArrowUp", repeat: true, preventDefault() {} });
-    expect(recorded).toEqual([
-      { device: 0, ev_type: 1, code: 103, value: 1 },
-      { device: 0, ev_type: 0, code: 0, value: 0 },
-    ]);
-  });
-
-  it("delivers a held key's release even after focus leaves the capture gate", () => {
-    src.stop();
-    let capture = true;
-    src = new BrowserInputSource(target, { shouldCapture: () => capture });
-    src.start(ev => recorded.push(ev));
-    target.fire("keydown", { code: "KeyZ", key: "w", preventDefault() {} });
-    capture = false;
-    recorded = [];
-    target.fire("keyup", { code: "KeyZ", key: "z", preventDefault() { throw new Error("outside capture"); } });
-    expect(recorded).toEqual([
-      { device: 0, ev_type: 1, code: 17, value: 0 },
-      { device: 0, ev_type: 0, code: 0, value: 0 },
-    ]);
-  });
-
-  it("preserves keypad identity with Num Lock on and off", () => {
-    for (const key of ["8", "ArrowUp"]) {
-      target.fire("keydown", { code: "Numpad8", key, preventDefault() {} });
-      target.fire("keyup", { code: "Numpad8", key, preventDefault() {} });
-    }
-    expect(recorded.filter(ev => ev.ev_type === 1)).toEqual([
-      { device: 0, ev_type: 1, code: 72, value: 1 },
-      { device: 0, ev_type: 1, code: 72, value: 0 },
-      { device: 0, ev_type: 1, code: 72, value: 1 },
-      { device: 0, ev_type: 1, code: 72, value: 0 },
-    ]);
-  });
-
-  it("reconciles modifiers before a display-owned pointer press", () => {
-    src.stop();
-    src = new BrowserInputSource(target, { pointer: false });
-    src.start(ev => recorded.push(ev));
-    target.fire("pointerdown", { button: 0, shiftKey: true, ctrlKey: false, altKey: false, metaKey: false });
-    expect(recorded).toEqual([
-      { device: 0, ev_type: 1, code: 42, value: 1 },
-      { device: 0, ev_type: 0, code: 0, value: 0 },
-    ]);
-  });
-
-  it("releases pointer buttons on cancellation without releasing held keyboard keys", () => {
-    target.fire("keydown", { code: "KeyA", preventDefault() {} });
-    target.fire("pointerdown", { button: 0 });
-    recorded = [];
-    target.fire("pointercancel", {});
-    expect(recorded).toEqual([
-      { device: 1, ev_type: 1, code: 272, value: 0 },
-      { device: 1, ev_type: 0, code: 0, value: 0 },
-    ]);
-    target.fire("pointerdown", { button: 2 });
-    recorded = [];
-    src.stop();
-    expect(recorded).toEqual([
-      { device: 0, ev_type: 1, code: 30, value: 0 },
-      { device: 0, ev_type: 0, code: 0, value: 0 },
-      { device: 1, ev_type: 1, code: 273, value: 0 },
-      { device: 1, ev_type: 0, code: 0, value: 0 },
-    ]);
-  });
-
   it("stop() removes all listeners; subsequent fires emit nothing", () => {
     src.stop();
     expect(target.count("keydown")).toBe(0);
@@ -587,7 +437,7 @@ describe("BrowserInputSource — listener registration", () => {
     });
     vi.stubGlobal("document", doc);
     const src = new BrowserInputSource(target as unknown as EventTarget);
-    src.start(() => {});
+    src.start(() => {}, () => {});
 
     // A focused widget can stopPropagation() a bubbling keydown — xterm.js
     // does exactly that for every key it handles — so the demo's global
@@ -620,21 +470,14 @@ describe("BrowserInputSource — listener registration", () => {
  * guest's answer.
  */
 describe("BrowserInputSource — paste gesture", () => {
-  const KEY_LEFTMETA = 125;
-  const KEY_LEFTCTRL = 29;
-  const KEY_V = 47;
-  const KEY_ENTER = 28;
-
   let target: FakeTarget;
-  let recorded: InputEvent[];
+  let reported: string[];
   let offers: string[];
   let failures: Array<{ reason: string; discardedKeystrokes: number }>;
   let noPastes: number;
   let answer: (result: { ok: true; seq: number } | { ok: false; reason: "no-agent" }) => void;
   let src: BrowserInputSource;
 
-  const keys = () =>
-    recorded.filter((e) => e.ev_type === 0x01).map((e) => [e.code, e.value]);
   const nextTask = () => new Promise((r) => setTimeout(r, 0));
   const key = (type: "keydown" | "keyup", init: Record<string, unknown>) => {
     let prevented = false;
@@ -664,7 +507,7 @@ describe("BrowserInputSource — paste gesture", () => {
   beforeEach(() => {
     target = new FakeTarget();
     vi.stubGlobal("document", Object.assign(new FakeTarget(), { pointerLockElement: null }));
-    recorded = [];
+    reported = [];
     offers = [];
     failures = [];
     noPastes = 0;
@@ -678,7 +521,7 @@ describe("BrowserInputSource — paste gesture", () => {
         onNoPaste: () => { noPastes++; },
       },
     });
-    src.start((ev) => recorded.push(ev));
+    src.start(() => {}, (record) => reported.push(words(record)));
   });
 
   afterEach(() => {
@@ -686,29 +529,26 @@ describe("BrowserInputSource — paste gesture", () => {
     vi.unstubAllGlobals();
   });
 
-  it("drops queued paste keys on blur and releases only delivered presses", async () => {
-    key("keydown", { code: "ArrowUp", key: "ArrowUp" });
+  const HELD = ["key MetaLeft Meta down meta", "key KeyV v down meta pasteChord"];
+
+  it("forgets a paste when the keyboard is lost", async () => {
     cmdV();
     paste("pending text");
-    key("keydown", { code: "Enter", key: "Enter", metaKey: true });
     target.fire("blur", {});
-    expect(keys()).toEqual([[103, 1], [KEY_LEFTMETA, 1], [103, 0], [KEY_LEFTMETA, 0]]);
-    const afterBlur = [...recorded];
     answer({ ok: true, seq: 1 });
     await nextTask();
-    expect(recorded).toEqual(afterBlur);
+    expect(reported).toEqual([...HELD, "keyboardLost"]);
   });
 
-  it("leaves a chord the browser does not paste to the guest as keys", async () => {
+  it("ends a chord the browser does not paste as plain keys", async () => {
     // Ctrl+V on macOS: the keydown is not cancelled, and no paste follows.
     vi.useFakeTimers();
     try {
-      key("keydown", { code: "ControlLeft", key: "Control", ctrlKey: true });
       expect(key("keydown", { code: "KeyV", key: "v", ctrlKey: true })).toBe(false);
       vi.advanceTimersByTime(PASTE_DECISION_MS - 1);
-      expect(keys()).toEqual([[KEY_LEFTCTRL, 1]]);
+      expect(reported).toEqual(["key KeyV v down ctrl pasteChord"]);
       vi.advanceTimersByTime(1);
-      expect(keys()).toEqual([[KEY_LEFTCTRL, 1], [KEY_V, 1]]);
+      expect(reported).toEqual(["key KeyV v down ctrl pasteChord", "pasteEnd done"]);
       expect(offers).toEqual([]);
       expect(noPastes).toBe(1);
     } finally {
@@ -722,68 +562,55 @@ describe("BrowserInputSource — paste gesture", () => {
     cmdV();
     await nextTask();
     await nextTask();
-    expect(keys()).toEqual([[KEY_LEFTMETA, 1]]);
     expect(paste("late text")).toBe(true);
     expect(offers).toEqual(["late text"]);
+    expect(reported).toEqual(HELD);
     answer({ ok: true, seq: 1 });
     await nextTask();
-    expect(keys()).toEqual([[KEY_LEFTMETA, 1], [KEY_V, 1]]);
+    expect(reported).toEqual([...HELD, "pasteEnd done"]);
     expect(noPastes).toBe(0);
   });
 
-  it("offers the text, holds later keys, and delivers them after the guest accepts", async () => {
+  it("offers a text once, and ends the paste after the guest accepts", async () => {
     expect(cmdV()).toBe(false);
     expect(paste("echo hi")).toBe(true);
-    expect(offers).toEqual(["echo hi"]);
-    key("keyup", { code: "KeyV", key: "v", metaKey: true });
-    key("keyup", { code: "MetaLeft", key: "Meta" });
-    key("keydown", { code: "Enter", key: "Enter" });
-    // Nothing past the Meta press reaches the guest before the answer.
-    expect(keys()).toEqual([[KEY_LEFTMETA, 1]]);
+    // Only the first chord may be the browser's; later keys belong to the guest.
+    expect(key("keydown", { code: "KeyV", key: "v", metaKey: true, repeat: false })).toBe(true);
     answer({ ok: true, seq: 1 });
     await nextTask();
-    expect(keys()).toEqual([
-      [KEY_LEFTMETA, 1], [KEY_V, 1], [KEY_V, 0], [KEY_LEFTMETA, 0], [KEY_ENTER, 1],
-    ]);
+    expect(reported).toEqual([...HELD, "key KeyV v down meta", "pasteEnd done"]);
     // The same text again is not re-offered: the guest already has it,
     // and an in-desktop copy made since must survive.
     cmdV();
     paste("echo hi");
     await nextTask();
     expect(offers).toEqual(["echo hi"]);
+    expect(reported.at(-1)).toBe("pasteEnd done");
   });
 
-  it("drops the chord and held keys when the paste fails, keeping modifiers true", async () => {
+  it("reports a failed paste with the keys it cost", async () => {
     cmdV();
     paste("rm -rf /tmp/x");
     key("keydown", { code: "Enter", key: "Enter", metaKey: true });
-    key("keyup", { code: "MetaLeft", key: "Meta" });
+    key("keydown", { code: "Enter", key: "Enter", metaKey: true, repeat: true });
+    key("keydown", { code: "ShiftLeft", key: "Shift", metaKey: true, shiftKey: true });
     answer({ ok: false, reason: "no-agent" });
     await nextTask();
-    // Meta's press and release reach the guest; V and Enter never do.
-    expect(keys()).toEqual([[KEY_LEFTMETA, 1], [KEY_LEFTMETA, 0]]);
+    expect(reported.at(-1)).toBe("pasteEnd failed");
     expect(failures).toEqual([{ reason: "no-agent", discardedKeystrokes: 1 }]);
   });
 
   it("treats Shift+Insert as a paste chord", async () => {
-    const KEY_LEFTSHIFT = 42;
-    const KEY_INSERT = 110;
-    key("keydown", { code: "ShiftLeft", key: "Shift", shiftKey: true });
     key("keydown", { code: "Insert", key: "Insert", shiftKey: true });
     expect(paste("from Insert")).toBe(true);
     expect(offers).toEqual(["from Insert"]);
-    expect(keys()).toEqual([[KEY_LEFTSHIFT, 1]]);
-    answer({ ok: true, seq: 1 });
-    await nextTask();
-    expect(keys()).toEqual([[KEY_LEFTSHIFT, 1], [KEY_INSERT, 1]]);
   });
 
   it("pastes the guest's own selection when the clipboard holds no text", async () => {
     cmdV();
     paste("");
-    await nextTask();
     expect(offers).toEqual([]);
-    expect(keys()).toEqual([[KEY_LEFTMETA, 1], [KEY_V, 1]]);
+    expect(reported).toEqual([...HELD, "pasteEnd done"]);
   });
 });
 
@@ -793,21 +620,14 @@ describe("BrowserInputSource — paste gesture", () => {
  * chord's keys flowing as usual — the guest decides whether it copies.
  */
 describe("BrowserInputSource — copy gesture", () => {
-  const KEY_LEFTCTRL = 29;
-  const KEY_LEFTSHIFT = 42;
-  const KEY_C = 46;
-  const KEY_V = 47;
-
   let target: FakeTarget;
-  let recorded: InputEvent[];
+  let reported: string[];
   let gestures: number;
-  let keysAtGesture: number[][][];
+  let reportedAtGesture: number[];
   let copied: (text: string) => void;
   let offers: string[];
   let src: BrowserInputSource;
 
-  const keys = () =>
-    recorded.filter((e) => e.ev_type === 0x01).map((e) => [e.code, e.value]);
   const nextTask = () => new Promise((r) => setTimeout(r, 0));
   const key = (type: "keydown" | "keyup", init: Record<string, unknown>) => {
     let prevented = false;
@@ -826,9 +646,9 @@ describe("BrowserInputSource — copy gesture", () => {
   beforeEach(() => {
     target = new FakeTarget();
     vi.stubGlobal("document", Object.assign(new FakeTarget(), { pointerLockElement: null }));
-    recorded = [];
+    reported = [];
     gestures = 0;
-    keysAtGesture = [];
+    reportedAtGesture = [];
     offers = [];
     src = new BrowserInputSource(target, {
       paste: {
@@ -840,12 +660,12 @@ describe("BrowserInputSource — copy gesture", () => {
       copy: {
         onCopyGesture: () => {
           gestures++;
-          keysAtGesture.push(keys());
+          reportedAtGesture.push(reported.length);
           return new Promise<string>((resolve) => { copied = resolve; });
         },
       },
     });
-    src.start((ev) => recorded.push(ev));
+    src.start(() => {}, (record) => reported.push(words(record)));
   });
 
   afterEach(() => {
@@ -853,28 +673,20 @@ describe("BrowserInputSource — copy gesture", () => {
     vi.unstubAllGlobals();
   });
 
-  it("arms on each copy chord before the chord's key reaches the guest", () => {
-    const KEY_X = 45;
-    const KEY_INSERT = 110;
-    const chords: Array<[string, string, number, Record<string, boolean>]> = [
-      ["KeyC", "c", KEY_C, { metaKey: true }],
-      ["KeyX", "x", KEY_X, { metaKey: true }],
-      ["KeyC", "c", KEY_C, { ctrlKey: true }],
-      ["KeyC", "C", KEY_C, { ctrlKey: true, shiftKey: true }],
-      ["Insert", "Insert", KEY_INSERT, { ctrlKey: true }],
+  it("arms on each copy chord before the chord reaches the guest", () => {
+    const chords: Array<[string, string, Record<string, boolean>]> = [
+      ["KeyC", "c", { metaKey: true }],
+      ["KeyX", "x", { metaKey: true }],
+      ["KeyC", "c", { ctrlKey: true }],
+      ["KeyC", "C", { ctrlKey: true, shiftKey: true }],
+      ["Insert", "Insert", { ctrlKey: true }],
     ];
-    const presses = (list: number[][], code: number) =>
-      list.filter(([c, v]) => c === code && v === 1).length;
-    chords.forEach(([code, k, evdev, mods], i) => {
-      const label = `${k} ${JSON.stringify(mods)}`;
-      const before = presses(keys(), evdev);
-      key("keydown", { code, key: k, ...mods });
-      expect(gestures, label).toBe(i + 1);
-      // Armed before the chord's press was emitted, so the guest's copy
-      // cannot land before the host starts waiting for it.
-      expect(presses(keysAtGesture[i], evdev), label).toBe(before);
-      expect(presses(keys(), evdev), label).toBe(before + 1);
-      key("keyup", { code, key: k, ...mods });
+    chords.forEach(([code, k, mods], i) => {
+      // The chord goes to the guest as well, which decides whether it copies.
+      expect(key("keydown", { code, key: k, ...mods })).toBe(true);
+      expect(gestures).toBe(i + 1);
+      expect(reportedAtGesture[i]).toBe(i);
+      expect(reported).toHaveLength(i + 1);
     });
   });
 
@@ -887,19 +699,10 @@ describe("BrowserInputSource — copy gesture", () => {
     expect(gestures).toBe(0);
   });
 
-  it("delivers Ctrl+C to the guest unchanged (a terminal's SIGINT)", () => {
-    key("keydown", { code: "ControlLeft", key: "Control", ctrlKey: true });
-    key("keydown", { code: "KeyC", key: "c", ctrlKey: true });
-    expect(gestures).toBe(1);
-    expect(keysAtGesture[0]).toEqual([[KEY_LEFTCTRL, 1]]);
-    expect(keys()).toEqual([[KEY_LEFTCTRL, 1], [KEY_C, 1]]);
-  });
-
   it("does not re-offer text the guest just copied out", async () => {
     key("keydown", { code: "ControlLeft", key: "Control", ctrlKey: true });
     key("keydown", { code: "ShiftLeft", key: "Shift", ctrlKey: true, shiftKey: true });
     key("keydown", { code: "KeyC", key: "C", ctrlKey: true, shiftKey: true });
-    expect(keys()).toEqual([[KEY_LEFTCTRL, 1], [KEY_LEFTSHIFT, 1], [KEY_C, 1]]);
     copied("from the guest");
     await nextTask();
     // Pasting it back: the guest's selection already holds it, so the
@@ -911,6 +714,6 @@ describe("BrowserInputSource — copy gesture", () => {
     });
     await nextTask();
     expect(offers).toEqual([]);
-    expect(keys()).toContainEqual([KEY_V, 1]);
+    expect(reported.at(-1)).toBe("pasteEnd done");
   });
 });

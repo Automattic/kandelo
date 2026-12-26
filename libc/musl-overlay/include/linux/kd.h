@@ -1,11 +1,11 @@
 /*
  * Minimal <linux/kd.h> for kandelo.
  *
- * fbDOOM (and similar Linux-VT software) calls KDGKBTYPE to detect the
- * keyboard type, then KDSKBMODE to switch into raw scancode mode. Our
- * kernel reports a 101-key keyboard and accepts any KDSKBMODE value
- * (no-op success) — the input pipeline delivers AT scancodes via stdin
- * regardless of the requested mode.
+ * fbDOOM (and similar software for a virtual terminal) calls KDGKBTYPE to
+ * detect the keyboard type, then KDSKBMODE to read key codes instead of
+ * characters. The kernel reports a 101-key keyboard. The mode belongs to
+ * the terminal, and takes effect while a program of that terminal owns
+ * /dev/fb0.
  *
  * Any change here is part of the kernel ABI — bump ABI_VERSION.
  */

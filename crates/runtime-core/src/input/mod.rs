@@ -1,10 +1,17 @@
 //! evdev input subsystem — backs `/dev/input/event{0,1}`.
 //!
 //! Covers the canvas-dim cache used to size `EVIOCGABS(ABS_X/ABS_Y)`,
-//! the `EVIOCGBIT(*)` bitmap helper, and (in [`dispatch`]) the host-
-//! callable event fan-out.
+//! the `EVIOCGBIT(*)` bitmap helper, the event fan-out ([`dispatch`]),
+//! what a key event at the host means ([`keyboard`]), and what the console
+//! gets of it ([`console`]).
 
+pub mod console;
 pub mod dispatch;
+pub mod keyboard;
+
+extern crate alloc;
+
+use alloc::vec::Vec;
 
 use core::sync::atomic::{AtomicI32, AtomicU32, AtomicU8, Ordering};
 
@@ -109,6 +116,13 @@ pub fn copy_key_state(device: u8, buf: &mut [u8]) {
     for (i, out) in buf[..n].iter_mut().enumerate() {
         *out = KEYSTATE[device as usize][i].load(Ordering::Relaxed);
     }
+}
+
+/// The keys a device has down, lowest code first.
+pub fn pressed_keys(device: u8) -> Vec<u16> {
+    let mut state = [0; KEYSTATE_BYTES];
+    copy_key_state(device, &mut state);
+    (0..KEY_CNT).filter(|key| state[usize::from(key >> 3)] & 1 << (key & 7) != 0).collect()
 }
 
 /// Clear both device keystate bitmaps. Test-only: the bitmaps are global,

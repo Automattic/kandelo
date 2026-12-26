@@ -65,3 +65,8 @@ export function demoSurfaceCaptureGate(
     return t !== null && surface.contains(t);
   };
 }
+
+/** Ctrl+Shift+Esc gives the keyboard back to the page. A screen never gets it. */
+export function isKeyboardReleaseChord(e: Pick<KeyboardEvent, "ctrlKey" | "shiftKey" | "code">): boolean {
+  return e.ctrlKey && e.shiftKey && e.code === "Escape";
+}

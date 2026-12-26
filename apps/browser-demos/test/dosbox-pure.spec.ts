@@ -18,8 +18,8 @@ test(`DOSBox Pure interprets VGA, BIOS keyboard and DOS filesystem calls${suspen
     await page.evaluate(async urls => {
       const { BrowserKernel } = await import(urls.kernel);
       const { attachCanvas } = await import(urls.canvas);
-      const { attachLinuxMediumRawKeyboard } = await import(urls.controls);
-      const state = { stderr: "", kernel: null as any, child: null as any, detach: null as any, keys: null as any };
+      const { BrowserInputSource } = await import(urls.input);
+      const state = { stderr: "", kernel: null as any, child: null as any, detach: null as any };
       (window as any).__dosTest = state;
       const kernel = state.kernel = new BrowserKernel({
         onStderr: (bytes: Uint8Array) => { state.stderr += new TextDecoder().decode(bytes); },
@@ -42,13 +42,11 @@ test(`DOSBox Pure interprets VGA, BIOS keyboard and DOS filesystem calls${suspen
         state.stderr += new TextDecoder().decode(bytes);
       });
       state.detach = attachCanvas(canvas, kernel.framebuffers, child.pid, { getProcessMemory: () => undefined });
-      state.keys = attachLinuxMediumRawKeyboard(canvas, {
-        sendInput: (bytes: Uint8Array) => kernel.ptyWrite(child.pid, bytes),
-      });
+      kernel.attachInputSource(new BrowserInputSource(canvas, { pointer: false }), { width: 640, height: 400 });
     }, {
       kernel: moduleUrl("../../../host/src/browser-kernel-host.ts"),
       canvas: moduleUrl("../../../host/src/framebuffer/canvas-renderer.ts"),
-      controls: moduleUrl("../../../host/src/framebuffer/browser-controls.ts"),
+      input: moduleUrl("../../../host/src/input/browser-input-source.ts"),
     });
     await expect.poll(() => page.evaluate(async () => Array.from(
       await (window as any).__dosTest.kernel.readFileFromVfs("/games/READY.TXT") ?? [])),
@@ -87,7 +85,6 @@ test(`DOSBox Pure interprets VGA, BIOS keyboard and DOS filesystem calls${suspen
   } finally {
     await page.evaluate(async () => {
       const state = (window as any).__dosTest;
-      state?.keys?.close();
       state?.detach?.();
       await state?.kernel?.destroy();
     });

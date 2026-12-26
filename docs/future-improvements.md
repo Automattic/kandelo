@@ -824,40 +824,6 @@ cached pages.
 `host/src/vfs/vfs.ts`, `crates/runtime-core/src/memory.rs`,
 `crates/runtime-core/src/kernel_file_mapping.rs`
 
-### Re-evaluate the Linux-specificity of the VT keyboard input path
-
-The framebuffer keyboard path is Linux-shaped end to end so that
-Linux-VT software such as fbDOOM runs unmodified. The host encodes key
-events as single-byte Linux console MEDIUMRAW (`byte = keycode`, bit 7
-set on release) in `host/src/framebuffer/browser-controls.ts`, the
-kernel carries those bytes opaquely, and the guest decodes them. The
-kernel also answers three Linux-VT keyboard ioctls
-(`KDGKBTYPE`/`KDGKBMODE`/`KDSKBMODE`) on the process's terminal fd as
-compatibility stubs: they report a Linux VT keyboard with sensible
-defaults and treat mode changes as a no-op, without translating the
-byte stream.
-
-This is deliberate Linux-observable compatibility at a non-POSIX
-boundary — VT keyboard input has no POSIX equivalent — but it has not
-been evaluated as a long-term contract. Revisit whether the MEDIUMRAW
-encoding and the VT-ioctl stubs are the model we want, whether they
-should sit behind an explicitly documented input-device boundary, and
-what the correct behavior is for non-VT consumers. Any change must keep
-existing Linux-VT guests working and preserve Node/browser parity.
-
-A Firefox Doom save/quit regression also observed a released MEDIUMRAW key
-byte (`0xc4`, F10 release) reaching the restored interactive shell and prefixing
-its next command after Doom exited on the key press. The fixture clears the
-pending input line with Ctrl+U before probing that shell's exit status. Audit
-display-owner transitions and outstanding key releases so a frame's input
-cannot become command-line bytes after termios restoration. This observation
-does not establish a browser defect and is separate from filesystem durability.
-
-**Files:** `crates/runtime-core/src/syscalls.rs` (VT keyboard ioctls),
-`host/src/framebuffer/browser-controls.ts`
-(`encodeLinuxMediumRawKeyCode`), `crates/shared/src/ioctl_contract.rs`,
-`docs/posix-status.md`
-
 ### Fix the three UDP routing defects behind both hosts' expected failures
 
 PR #1600 made the Node and browser conformance runners boot the same machine (eth0 at 10.0.2.15/24 behind the egress gateway), and three UDP defects then showed up identically on both. They stay listed in `UDP_EXPECTED_FAIL` (`scripts/sortix-expectations.sh`), each with its exact output, and are described in `docs/posix-status.md`:

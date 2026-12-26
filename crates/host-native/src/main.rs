@@ -55,7 +55,7 @@ const PROGRAM_HANDLE: i64 = 1000;
 const LIMIT: Duration = Duration::from_secs(10);
 const GUEST_WASM_STACK: usize = 32 << 20;
 const GUEST_THREAD_STACK: usize = GUEST_WASM_STACK + (4 << 20);
-const USAGE: &str = "usage: host-native image <rootfs.kandelo-disk> [<program.wasm>] | run <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> | exec <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> [--memory-pages N] [--env KEY=VALUE]... [--paste TEXT]... -- <argv0> [args...]";
+const USAGE: &str = "usage: host-native image <rootfs.kandelo-disk> [<program.wasm>] | run <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> | exec <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> [--memory-pages N] [--env KEY=VALUE]... [--paste TEXT]... [--key CODE]... -- <argv0> [args...]";
 
 fn main() -> Result<()> {
     let args: Vec<_> = env::args_os().skip(1).collect();
@@ -165,7 +165,7 @@ impl Startup {
                     let pages = args.next().transpose()?.context("missing --memory-pages value")?;
                     memory_pages = pages.parse().context("expected --memory-pages N")?;
                 }
-                Some(option @ "--paste") => {
+                Some(option @ ("--paste" | "--key")) => {
                     let value = args.next().transpose()?.context("missing value of an action")?;
                     user.push_back(user::Action::parse(option, value)?);
                 }

@@ -134,5 +134,17 @@ for (const [budgetLabel, memoryProfile] of BUDGETS) {
     const sys = await syslogText(page);
     expect(sys).not.toMatch(/quake.*failed/i);
     expect(sys).not.toMatch(/quake exited/i);
+
+    // Quit from the game's own menu, which only a keyboard can. During the
+    // demo any key opens it, so Enter opened it and Escape closed it. Escape
+    // opens it again on its first entry, and Up wraps to its last.
+    const running = page.locator(".kdemo-surface-title", { hasText: /pid \d+/ });
+    await expect(running).toHaveCount(1);
+    await canvas.focus();
+    for (const key of ["Escape", "ArrowUp", "Enter", "y"]) {
+      await page.keyboard.press(key, { delay: 100 });
+      await page.waitForTimeout(500);
+    }
+    await expect(running).toHaveCount(0, { timeout: 30_000 });
   });
 }
