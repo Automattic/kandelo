@@ -5,10 +5,10 @@
  * Ownership: the kernel owns contexts, sequence numbers, pins and waits; the
  * executor module (crates/gpu-executor) owns every decision about a record;
  * this shell owns only transport. It pops forwarded submission bytes from
- * the submission ring, reassembles whole records, copies each submit's
- * stream bytes out of the memory group's backing into executor memory --
- * once, before the executor reads them -- calls `ge_handle`, and pushes the
- * completion a call returns. A submit that ran answers nothing at once
+ * the submission ring into executor memory, where the executor finds whole
+ * records (`ge_next`), copies each submit's stream bytes out of the memory
+ * group's backing into executor memory -- once, before the executor reads
+ * them -- calls `ge_handle`, and pushes the completion a call returns. A submit that ran answers nothing at once
  * (kernel-executor protocol 2): at the end of each pump the shell calls
  * `ge_flush`, which fences the pump's batch, and `ge_poll`, which answers
  * `Retired` for every batch the GPU has completed. WebGL updates a fence's
@@ -36,9 +36,7 @@
  * faulted; and nothing calls back into the executor from inside a
  * `kgpu_backend` import. Every executor call, the poll timer's included,
  * runs inside one guard (`#enter`), so a renderer loss raised inside a
- * call is reported only once the executor has returned. A context the executor has
- * reported lost gets no stream bytes copied for its later records, since
- * the kernel released that context's pins (Ruling R16). A lost renderer
+ * call is reported only once the executor has returned. A lost renderer
  * (WebGL context loss) is the worker's own failure: it stops handling
  * records and reports itself failed, so the device is reset.
  *
@@ -48,20 +46,14 @@
  */
 import { ByteRing } from "../device-worker/ring.ts";
 import {
-  KGPU_COMPLETION_CONTEXT_LOST,
   KGPU_COMPLETION_SIZE,
   KGPU_EXTENT_SIZE,
   KGPU_MAX_EXTENTS,
   KGPU_MAX_STREAM,
-  KGPU_OUTBOX_CAPACITY,
   KGPU_PROTOCOL_VERSION,
   KGPU_RECORD_FIELDS,
-  KGPU_SUBMISSION_CONTEXT_CREATE,
-  KGPU_SUBMISSION_CONTEXT_DESTROY,
-  KGPU_SUBMISSION_DISPLAY,
-  KGPU_SUBMISSION_SUBMIT,
 } from "../generated/abi.ts";
-import { VblankClock, vblankFrameScheduler, type VblankFrameScope } from "../dri/vblank-clock.ts";
+import { vblankFrameScheduler, type VblankFrameScope } from "../dri/vblank-frames.ts";
 import { workerEventLoopTurns } from "../worker-event-loop-turns.ts";
 import { EFAULT, EINVAL, ENOMEM, decodeDrawState, type KgpuBackend } from "./backend.ts";
 import { createNullBackend } from "./null-backend.ts";
@@ -90,7 +82,6 @@ import {
   KGPU_FRAME_ACK,
   type KgpuFrameMessage,
 } from "./protocol.ts";
-import { RecordAssembler, streamExtents } from "./records.ts";
 import { CaptureSink, ReplayBacking } from "./replay-capture.ts";
 import { createOffscreenWebgl2, createWebgl2Backend, type KgpuWebgl2Context } from "./webgl2-backend.ts";
 
@@ -109,6 +100,10 @@ const POLL_COMPLETIONS = 64;
 /** The poll chain's interval: WebGL updates sync status only between
  * tasks (WebGL 2.0 §5.15), so each poll is its own task. */
 const POLL_INTERVAL_MS = 1;
+/** `ge_next` with no whole record left, and the room it needs: 16 bytes that
+ * name the record, then the most extents a stream can have. */
+const NO_RECORD = -1;
+const NEXT_HEADER_BYTES = 16, NEXT_BYTES = NEXT_HEADER_BYTES + KGPU_MAX_EXTENTS * KGPU_EXTENT_SIZE;
 /** What `ge_handle`, `ge_flush` and `ge_poll` answer once a device run
  * failed its error check (crates/gpu-executor `GE_DEVICE_FAULT`, review
  * I1): the device must be reset, so the worker fails. */
@@ -117,7 +112,7 @@ const DEVICE_FAULT = "kgpu device work refused a WebGL call";
 
 /** The executor interface this shell speaks (crates/gpu-executor
  * `GE_INTERFACE_VERSION`; `build-wasm.sh` checks the two agree). */
-const GE_INTERFACE_VERSION = 15;
+const GE_INTERFACE_VERSION = 16;
 /** The same, for code that instantiates an executor without a shell (the
  * crossing bench), so it refuses a stale one too (Task 3 review M8). */
 export const SHELL_INTERFACE_VERSION = GE_INTERFACE_VERSION;
@@ -128,13 +123,16 @@ interface ExecutorExports {
   ge_interface?(): number;
   ge_alloc(len: number): number;
   ge_free(ptr: number, len: number): void;
-  ge_handle(recordPtr: number, recordLen: number, streamPtr: number, streamLen: number, outPtr: number,
-    outCap: number): number;
+  ge_submissions(ptr: number, len: number): number;
+  ge_next(outPtr: number, cap: number): number;
+  ge_handle(streamPtr: number, streamLen: number, outPtr: number, outCap: number): number;
   ge_flush(): number;
   ge_poll(outPtr: number, cap: number): number;
   ge_pending(): number;
   ge_vblank(timeUs: bigint, displayWidth: number, displayHeight: number, sinkReady: number, outPtr: number, cap: number): number;
-  ge_clock(): number;
+  ge_clock(now: number, frames: number): number;
+  ge_frame(time: number): number;
+  ge_timer(now: number): number;
   /** Regression replays (slice 7 J8), test-only: `replay-capture.ts`. */
   ge_capture(on: number): void;
   ge_replay_feed(ptr: number, len: number): number;
@@ -287,19 +285,12 @@ export async function startGpuReplay(message: GpuReplayInit): Promise<void> {
 export class GpuShell {
   readonly #submissions: ByteRing;
   readonly #completions: ByteRing;
-  readonly #assembler = new RecordAssembler();
-  readonly #chunk = new Uint8Array(ByteRing.maxRecordBytes());
   /** Completions the full completion ring has not taken yet, in order. */
   readonly #pending: Uint8Array[] = [];
-  /** Contexts the executor reported lost and has not yet seen destroyed. */
-  readonly #lost = new Set<number>();
-  /** Contexts whose create the shell has handed the executor and whose
-   * destroy it has not: only these can join `#lost`, so a loss reported
-   * after a context's destroy (a lost renderer answering its pending work)
-   * leaves no entry behind for the worker's life. */
-  readonly #live = new Set<number>();
   #exports: ExecutorExports | null = null;
-  #record = 0;
+  /** Executor buffers: one forwarded chunk, and what `ge_next` writes. */
+  #chunk = 0;
+  #next = 0;
   #stream = 0;
   #out = 0;
   /** Readbacks of the current context run, in order: posted when the
@@ -317,8 +308,13 @@ export class GpuShell {
   #pollPort: MessagePort | null = null;
   /** The renderer is gone (a lost WebGL context). */
   #rendererLost = false;
-  /** The display's vblank clock (a kgpu display machine, Task 8a). */
-  #vblankClock: VblankClock | null = null;
+  /** What the display's vblank clock (`ge_clock`) waits for: the timer, when
+   * it fires, and the display frame requested, if frames follow the display. */
+  #clockTimer: ReturnType<typeof setTimeout> | null = null;
+  #clockAt = -1;
+  #clockFrame: number | null = null;
+  #frames: ReturnType<typeof vblankFrameScheduler>;
+  readonly #frameScope: VblankFrameScope;
   /** The last frame posted, and whether the sink has yet to acknowledge
    * it (Task 8b): the executor draws no new frame until it has. */
   #frameSequence = 0;
@@ -350,6 +346,11 @@ export class GpuShell {
     this.fail = fail;
     this.#submissions = new ByteRing(init.submissions);
     this.#completions = new ByteRing(init.completions);
+    this.#frameScope = init.testHooks?.stalledFrames === true
+      // A hidden page: frames exist but never come (testHooks).
+      ? { requestAnimationFrame: () => 1, cancelAnimationFrame: () => {}, navigator: { userAgent: "kgpu-test" } }
+      : globalThis as VblankFrameScope;
+    this.#frames = vblankFrameScheduler(this.#frameScope);
   }
 
   attach(exports: ExecutorExports): void {
@@ -363,13 +364,14 @@ export class GpuShell {
       throw new Error(`executor has shell interface ${interfaceVersion}, expected ${GE_INTERFACE_VERSION}: `
         + "a stale kandelo_gpu_executor32.wasm; rebuild it (crates/gpu-executor/build-wasm.sh) and re-project it");
     }
-    // Reusable buffers for the worker's life: one outbox-sized record, one
-    // maximal stream and one poll's completions, which `ge_handle`'s single
-    // completion also uses (protocol.ts sizes the memory).
-    this.#record = exports.ge_alloc(KGPU_OUTBOX_CAPACITY);
+    // Reusable buffers for the worker's life: one ring chunk, one `ge_next`
+    // answer, one maximal stream and one poll's completions, which
+    // `ge_handle`'s also use (protocol.ts sizes the memory).
+    this.#chunk = exports.ge_alloc(ByteRing.maxRecordBytes());
+    this.#next = exports.ge_alloc(NEXT_BYTES);
     this.#stream = exports.ge_alloc(KGPU_MAX_STREAM);
     this.#out = exports.ge_alloc(POLL_COMPLETIONS * KGPU_COMPLETION_SIZE);
-    if (!this.#record || !this.#stream || !this.#out) throw new Error("executor could not allocate its transport buffers");
+    if (!this.#chunk || !this.#next || !this.#stream || !this.#out) throw new Error("executor could not allocate its transport buffers");
     this.#exports = exports;
   }
 
@@ -1057,52 +1059,45 @@ export class GpuShell {
     this.#loseContext = lose;
   }
 
-  /** Run the display's vblank clock (Task 8a): display frames where they
-   * follow the display (`vblankFrameScheduler`), else, and whenever frames
-   * stop (a hidden page), the timer at the mode's 60 Hz. Each vblank asks
-   * the executor to apply the display records received since the last one
-   * and pushes its `Vblank` completion, stamped on the kernel worker's
-   * clock. On Node and over the null backend the same clock runs over its
-   * timer (ruling G13). */
-  startVblanks(): void {
-    if (this.#vblankClock) return;
-    const scope: VblankFrameScope = this.init.testHooks?.stalledFrames === true
-      // A hidden page: frames exist but never come (testHooks).
-      ? { requestAnimationFrame: () => 1, cancelAnimationFrame: () => {}, navigator: { userAgent: "kgpu-test" } }
-      : globalThis as VblankFrameScope;
-    const frames = vblankFrameScheduler(scope);
-    const clock = new VblankClock({
-      now: () => performance.now(),
-      setTimer: (callback, delayMs) => {
-        const timer = setTimeout(callback, delayMs);
-        (timer as { unref?: () => void }).unref?.();
-        return timer;
-      },
-      clearTimer: timer => clearTimeout(timer as ReturnType<typeof setTimeout>),
-      ...(frames ? {
-        requestFrame: (callback: (time: number) => void) => frames.requestFrame.call(scope, callback),
-        cancelFrame: (handle: unknown) => frames.cancelFrame.call(scope, handle as number),
-      } : {}),
-    }, timeMs => this.#enter(() => this.#vblank(timeMs)));
-    this.#vblankClock = clock;
-    clock.start();
-  }
-
-  /** Run the vblank clock exactly while the executor says it is needed
-   * (`ge_clock`: the kernel's `DisplayOp::Clock`, or a display record still
-   * to apply; Task 8a review M4). Rust decides; the shell only starts and
-   * stops the clock, so a display machine whose CRTC is dark costs no
-   * executor call, doorbell or kernel entry per frame. */
+  /** Run the display's vblank clock (Task 8a) as the executor says: it decides
+   * whether the clock runs (the kernel's `DisplayOp::Clock`, or a display record
+   * still to apply; review M4) and which frame or timer is a vblank. A display
+   * machine whose CRTC is dark therefore costs no call per frame. */
   #syncClock(): void {
-    if (this.init.display !== true || this.init.testHooks?.stopVblanks === true) return;
-    if (this.#exports!.ge_clock() !== 0) this.startVblanks();
-    else this.stopVblanks();
+    const wanted = this.init.display === true && this.init.testHooks?.stopVblanks !== true;
+    let at = wanted ? this.#exports!.ge_clock(performance.now(), this.#frames ? 1 : 0) : -1;
+    if (at < 0) return this.stopVblanks();
+    if (this.#frames && this.#clockFrame === null) {
+      try {
+        this.#clockFrame = this.#frames.requestFrame.call(this.#frameScope, time => {
+          this.#clockFrame = null;
+          this.#enter(() => { if (this.#exports!.ge_frame(time) !== 0) this.#vblank(time); });
+        });
+      } catch {
+        // A worker whose global cannot animate (no owning document) throws
+        // NotSupportedError; such a host has no display to follow.
+        this.#frames = undefined;
+        at = this.#exports!.ge_clock(performance.now(), 0);
+      }
+    }
+    if (at === this.#clockAt) return;
+    if (this.#clockTimer !== null) clearTimeout(this.#clockTimer);
+    this.#clockAt = at;
+    this.#clockTimer = setTimeout(() => {
+      this.#clockTimer = null;
+      this.#clockAt = -1;
+      const now = performance.now();
+      this.#enter(() => { if (this.#exports!.ge_timer(now) !== 0) this.#vblank(now); });
+    }, Math.max(0, at - performance.now()));
+    (this.#clockTimer as { unref?: () => void }).unref?.();
   }
 
-  /** Stop the vblank clock: the worker failed, or is being retired. */
+  /** Stop the vblank clock: it is not wanted, or the worker failed. */
   stopVblanks(): void {
-    this.#vblankClock?.stop();
-    this.#vblankClock = null;
+    if (this.#clockTimer !== null) clearTimeout(this.#clockTimer);
+    if (this.#clockFrame !== null) this.#frames!.cancelFrame.call(this.#frameScope, this.#clockFrame);
+    this.#clockTimer = this.#clockFrame = null;
+    this.#clockAt = -1;
   }
 
   /** One vblank at `timeMs` of this worker's clock: the executor's
@@ -1217,10 +1212,10 @@ export class GpuShell {
       // Records after a renderer loss are moot: the device is being reset.
       if (this.#rendererLost) return;
       if (this.#pendingBlocked()) break;
-      if (this.#handleStaged()) continue;
-      const n = this.#submissions.pop(this.#chunk);
+      if (this.#handleNext()) continue;
+      const n = this.#submissions.pop(new Uint8Array(this.memory.buffer, this.#chunk, ByteRing.maxRecordBytes()));
       if (n > 0) {
-        this.#assembler.append(this.#chunk.subarray(0, n));
+        if (this.#exports!.ge_submissions(this.#chunk, n) !== 0) throw new Error("the executor refused a forwarded chunk");
         continue;
       }
       if (this.#submissions.idle()) break;
@@ -1247,27 +1242,11 @@ export class GpuShell {
     }
   }
 
-  /** Handle every whole staged record while completions can be queued;
-   * returns whether it handled any. */
-  #handleStaged(): boolean {
-    let handled = false;
-    for (let record; this.#pending.length === 0 && !this.#rendererLost && (record = this.#assembler.next()) !== null;) {
-      this.observer?.record?.(record.slice());
-      this.#handle(record);
-      handled = true;
-    }
-    return handled;
-  }
-
   /** Push a completion behind any the full ring has not taken yet, with
    * `aux` set to the readbacks posted before it (ruling G5). */
   #emit(completion: Uint8Array): void {
     const view = new DataView(completion.buffer);
     view.setUint32(F.completion.aux, this.#readbacks, true);
-    if (view.getUint32(F.completion.kind, true) === KGPU_COMPLETION_CONTEXT_LOST) {
-      const context = view.getUint32(F.completion.context, true);
-      if (this.#live.has(context)) this.#lost.add(context);
-    }
     this.observer?.completion?.(completion.slice());
     if (this.#pending.length > 0 || !this.#completions.push(completion)) this.#pending.push(completion);
   }
@@ -1293,51 +1272,44 @@ export class GpuShell {
     this.#pendingBlocked();
   }
 
-  /** Hand one record to the executor and emit what it decided now: a
-   * context the record's owner change faulted (ruling G4), then the
-   * record's own completion, unless it is a submit that ran (its
-   * `Retired` comes from `#poll`). */
-  #handle(record: Uint8Array): void {
+  /** Hand the executor its next whole record, if there is one, with the bytes of
+   * its stream, and emit what it decided now: a context the record's owner
+   * change faulted (ruling G4), then the record's own completion, unless it is a
+   * submit that ran (its `Retired` comes from `#poll`) or a display record (the
+   * next vblank covers it). Returns whether there was one. */
+  #handleNext(): boolean {
     const exports = this.#exports!;
-    const view = new DataView(record.buffer, record.byteOffset, record.byteLength);
-    const kind = view.getUint32(F.submission.kind, true);
-    const context = view.getUint32(F.submission.context, true);
-    // Executor memory may grow inside any call, so views are made fresh.
-    new Uint8Array(this.memory.buffer, this.#record, record.byteLength).set(record);
-    if (kind === KGPU_SUBMISSION_CONTEXT_CREATE) this.#live.add(context);
-    const streamLength = kind === KGPU_SUBMISSION_SUBMIT && !this.#lost.has(context) ? this.#copyStream(record) : 0;
+    const extents = exports.ge_next(this.#next, NEXT_BYTES);
+    if (extents === NO_RECORD) return false;
+    if (extents < 0) throw new Error(`malformed kgpu record stream (${extents})`);
+    if (this.observer?.record) {
+      const [at, length] = new Uint32Array(this.memory.buffer, this.#next, 2);
+      this.observer.record(new Uint8Array(this.memory.buffer, at!, length!).slice());
+    }
+    const streamLength = this.#copyStream(extents);
     const cap = POLL_COMPLETIONS * KGPU_COMPLETION_SIZE;
-    const written = exports.ge_handle(this.#record, record.byteLength, this.#stream, streamLength, this.#out, cap);
+    const written = exports.ge_handle(this.#stream, streamLength, this.#out, cap);
     if (written >>> 0 === GE_DEVICE_FAULT) throw this.#deviceFault();
-    // Every completion the record decided, the record's own last; a
-    // submit that ran may answer none (interface 4: never dropped), and a
-    // display record answers none: the next vblank covers it (interface 7).
-    const own = kind === KGPU_SUBMISSION_SUBMIT || kind === KGPU_SUBMISSION_DISPLAY ? 0 : KGPU_COMPLETION_SIZE;
-    if (written < own || written > cap || written % KGPU_COMPLETION_SIZE !== 0) {
+    if (written < 0 || written > cap || written % KGPU_COMPLETION_SIZE !== 0) {
       throw new Error(`ge_handle answered ${written}, expected whole completions`);
     }
     const out = new Uint8Array(this.memory.buffer, this.#out, written).slice();
     for (let at = 0; at < written; at += KGPU_COMPLETION_SIZE) this.#emit(out.slice(at, at + KGPU_COMPLETION_SIZE));
-    if (kind === KGPU_SUBMISSION_CONTEXT_DESTROY) {
-      this.#live.delete(context);
-      this.#lost.delete(context);
-    }
     if (this.#loseAfter > 0 && --this.#loseAfter === 0) this.#loseContext!();
+    return true;
   }
 
   /** Copy a submit's stream bytes, extent by extent, from the group backing
    * into the executor's stream buffer: the only read of those bytes. A
    * stream that is too long or reaches past the backing copies nothing, and
    * the executor refuses its length mismatch as a fault of that context. */
-  #copyStream(record: Uint8Array): number {
-    const extents = streamExtents(record);
-    const group = new Uint8Array(this.#groupBuffer());
-    let total = 0;
-    for (const { offset, length } of extents) {
-      if (offset + length > group.byteLength) return 0;
-      total += length;
-    }
+  #copyStream(count: number): number {
+    const extents = this.#extents(this.#next + NEXT_HEADER_BYTES, count);
+    if (typeof extents === "number") return 0;
+    const total = extents.reduce((sum, { length }) => sum + length, 0);
     if (total > KGPU_MAX_STREAM) return 0;
+    const group = new Uint8Array(this.#groupBuffer());
+    // Executor memory may grow inside any call, so views are made fresh.
     const target = new Uint8Array(this.memory.buffer, this.#stream, total);
     let at = 0;
     for (const { offset, length } of extents) {

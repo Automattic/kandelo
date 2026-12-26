@@ -46,7 +46,6 @@ inputs = [
   "host/src/kernel-entry-retry.ts",
   "host/src/kgpu/kgpu-host.ts",
   "host/src/kgpu/protocol.ts",
-  "host/src/kgpu/records.ts",
   "images/vfs/lib/image-helpers.ts",
   "host/src/vfs/tar.ts",
   "host/src/vfs/types.ts",

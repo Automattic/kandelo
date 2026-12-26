@@ -10,7 +10,9 @@ import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { KandeloImageFs } from '../../images/vfs/lib/kandelo-image-fs';
 import { resolveBinary } from '../src/binary-resolver';
-import { VBLANK_PERIOD_MS, vblankFrameScheduler } from '../src/dri/vblank-clock';
+import { vblankFrameScheduler } from '../src/dri/vblank-frames';
+
+const VBLANK_PERIOD_MS = 1000 / 60;
 import { compileSdkFixture } from './support/compile-sdk-fixture';
 import { assertFreshGpuExecutor } from './support/kgpu-executor-fresh';
 

@@ -26,10 +26,12 @@ use core::cell::UnsafeCell;
 
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::kgpu::{
-    COMPLETION_SIZE, EXTENT_SIZE, Extent, KGPU_PROTOCOL_VERSION, encode_completion,
+    COMPLETION_SIZE, EXTENT_SIZE, Extent, KGPU_MAX_EXTENTS, KGPU_PROTOCOL_VERSION, encode_completion,
 };
 
 use crate::Executor;
+use crate::clock::VblankClock;
+use crate::intake::Intake;
 use crate::backend::{Backend, DepthStencilRegion, ProgramSource, ReadTarget, Twin};
 use alloc::vec::Vec;
 use kgpu_stream::DrawState;
@@ -1233,6 +1235,8 @@ unsafe impl<T> Sync for Global<T> {}
 
 static EXECUTOR: Global<Executor<ImportBackend>> =
     Global(UnsafeCell::new(Executor::new(ImportBackend)));
+static INTAKE: Global<Intake> = Global(UnsafeCell::new(Intake::new()));
+static CLOCK: Global<VblankClock> = Global(UnsafeCell::new(VblankClock::new()));
 /// Live `ge_alloc` allocations, start -> length.
 static ALLOCATIONS: Global<BTreeMap<u32, u32>> = Global(UnsafeCell::new(BTreeMap::new()));
 
@@ -1317,30 +1321,67 @@ pub const HANDLE_COMPLETIONS: u32 = 2;
 /// `GE_DEVICE_FAULT` as the signed answer of `ge_handle` and `ge_poll`.
 const DEVICE_FAULT: i32 = crate::GE_DEVICE_FAULT as i32;
 
-/// Handle one submission record and write the completions it decided now
+/// Take the next `len` bytes of forwarded submissions from `ptr`: 0, or
+/// `-EFAULT` for a bad range.
+#[unsafe(no_mangle)]
+pub extern "C" fn ge_submissions(ptr: u32, len: u32) -> i32 {
+    let Some(chunk) = region(ptr, len) else { return EFAULT };
+    unsafe { &mut *INTAKE.0.get() }.push(chunk);
+    0
+}
+
+/// `ge_next`'s answer when no whole record is left.
+pub const NO_RECORD: i32 = -1;
+/// The room `ge_next` needs: the record's place, then its stream's extents.
+pub const NEXT_BYTES: u32 = 16 + KGPU_MAX_EXTENTS * EXTENT_SIZE as u32;
+
+/// Find the next whole submission, which `ge_handle` then takes. Writes to `out_ptr`
+/// (`cap` bytes, at least `NEXT_BYTES`) where the record lies in this memory
+/// (offset u32, length u32, 8 bytes of padding) and then the extents of its
+/// command stream, whose bytes the shell copies out of the group's backing. Returns
+/// how many extents, `NO_RECORD`, `-EFAULT` for a bad range, or `-EPROTO` for bytes
+/// that are no record.
+#[unsafe(no_mangle)]
+pub extern "C" fn ge_next(out_ptr: u32, cap: u32) -> i32 {
+    if cap < NEXT_BYTES || !inside_allocation(out_ptr, cap) {
+        return EFAULT;
+    }
+    let intake = unsafe { &mut *INTAKE.0.get() };
+    let extents = match intake.next() {
+        Ok(Some(extents)) => extents,
+        Ok(None) => return NO_RECORD,
+        Err(_) => return -(Errno::EPROTO as i32),
+    };
+    let record = intake.record().unwrap_or_default();
+    // SAFETY: `inside_allocation` proved `cap` bytes at `out_ptr`, and a decoded
+    // record has at most `KGPU_MAX_EXTENTS` extents.
+    let out = unsafe { core::slice::from_raw_parts_mut(out_ptr as usize as *mut u8, cap as usize) };
+    out[..4].copy_from_slice(&(record.as_ptr() as usize as u32).to_le_bytes());
+    out[4..8].copy_from_slice(&(record.len() as u32).to_le_bytes());
+    for (slot, extent) in out[16..].chunks_exact_mut(EXTENT_SIZE).zip(&extents) {
+        slot[..8].copy_from_slice(&extent.offset.to_le_bytes());
+        slot[8..12].copy_from_slice(&extent.len.to_le_bytes());
+        slot[12..].fill(0);
+    }
+    extents.len() as i32
+}
+
+/// Handle the submission `ge_next` found, whose stream's bytes the shell put at
+/// `stream_ptr`, and write the completions it decided now
 /// to `out_ptr` (`out_cap` bytes, at least `HANDLE_COMPLETIONS` of them):
 /// first any context the record's owner change faulted (ruling G4), then
 /// the record's own, unless it is a submit that ran (its `Retired` comes
 /// from `ge_poll`). Returns the bytes written, `-EFAULT` (writing nothing)
-/// if any range is not inside a live allocation or the completions do not
-/// fit `out_cap`, or `GE_DEVICE_FAULT`.
+/// if there is no such submission, any range is not inside a live allocation, or
+/// the completions do not fit `out_cap`, or `GE_DEVICE_FAULT`.
 #[unsafe(no_mangle)]
-pub extern "C" fn ge_handle(
-    record_ptr: u32,
-    record_len: u32,
-    stream_ptr: u32,
-    stream_len: u32,
-    out_ptr: u32,
-    out_cap: u32,
-) -> i32 {
+pub extern "C" fn ge_handle(stream_ptr: u32, stream_len: u32, out_ptr: u32, out_cap: u32) -> i32 {
     let need = HANDLE_COMPLETIONS * COMPLETION_SIZE as u32;
     if out_cap < need || !inside_allocation(out_ptr, out_cap) {
         return EFAULT;
     }
-    let (Some(record), Some(stream)) = (
-        region(record_ptr, record_len),
-        region(stream_ptr, stream_len),
-    ) else {
+    let intake = unsafe { &mut *INTAKE.0.get() };
+    let (Some(record), Some(stream)) = (intake.record(), region(stream_ptr, stream_len)) else {
         return EFAULT;
     };
     let executor = unsafe { &mut *EXECUTOR.0.get() };
@@ -1348,6 +1389,7 @@ pub extern "C" fn ge_handle(
     if executor.device_faulted() {
         return DEVICE_FAULT;
     }
+    intake.note(&done);
     // SAFETY: `inside_allocation` proved `out_cap` bytes at `out_ptr`.
     let out = unsafe { core::slice::from_raw_parts_mut(out_ptr as usize as *mut u8, out_cap as usize) };
     match crate::encode_completions(out, &done) {
@@ -1383,6 +1425,7 @@ pub extern "C" fn ge_poll(out_ptr: u32, cap: u32) -> i32 {
     if executor.device_faulted() {
         return DEVICE_FAULT;
     }
+    unsafe { &mut *INTAKE.0.get() }.note(&done);
     let out = unsafe { core::slice::from_raw_parts_mut(out_ptr as usize as *mut u8, done.len() * COMPLETION_SIZE) };
     for (bytes, completion) in out.chunks_exact_mut(COMPLETION_SIZE).zip(&done) {
         if encode_completion(bytes, completion).is_err() {
@@ -1421,11 +1464,26 @@ pub extern "C" fn ge_vblank(time_us: u64, display_w: u32, display_h: u32, sink_r
     }
 }
 
-/// Whether the shell's vblank clock must run (`Executor::clock_wanted`):
-/// 1 or 0.
+/// Run the display's clock while the executor needs vblanks (`VblankClock::sync`):
+/// when the shell's timer must fire, on the clock of `now` (ms), or -1 while the
+/// clock is stopped. `frames`: whether the shell can request display frames. While
+/// the clock runs, the shell keeps one requested.
 #[unsafe(no_mangle)]
-pub extern "C" fn ge_clock() -> u32 {
-    u32::from(unsafe { &*EXECUTOR.0.get() }.clock_wanted())
+pub extern "C" fn ge_clock(now: f64, frames: u32) -> f64 {
+    let wanted = unsafe { &*EXECUTOR.0.get() }.clock_wanted();
+    unsafe { &mut *CLOCK.0.get() }.sync(wanted, frames != 0, now).unwrap_or(-1.0)
+}
+
+/// The display showed a frame with timestamp `time`: 1 if it is a vblank.
+#[unsafe(no_mangle)]
+pub extern "C" fn ge_frame(time: f64) -> u32 {
+    u32::from(unsafe { &mut *CLOCK.0.get() }.frame(time))
+}
+
+/// The shell's timer fired at `now`: 1 if that is a vblank.
+#[unsafe(no_mangle)]
+pub extern "C" fn ge_timer(now: f64) -> u32 {
+    u32::from(unsafe { &mut *CLOCK.0.get() }.timer(now))
 }
 
 /// Whether the shell must poll again (`Executor::pending`).
