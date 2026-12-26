@@ -1,0 +1,1 @@
+**Libraries that a program loads can use `vfork()`, `forkpty()`, `daemon()` and `wordexp()`.** `dlopen()` failed for a library that needed one of them unless the program used the same function, so vim could not load Python or Ruby. Now a program that has `fork()` offers these too. [Libraries and libc](https://github.com/Automattic/kandelo/blob/main/docs/sdk-guide.md#libcso)

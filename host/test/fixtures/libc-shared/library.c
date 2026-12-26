@@ -10,6 +10,26 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef FORKS
+#include <pty.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <wordexp.h>
+/* Runs a child with vfork(), and one on a terminal with forkpty(). */
+static int check_forks(void)
+{
+    void *volatile kept[] = {(void *)daemon, (void *)wordexp, (void *)_Fork};
+    if (!kept[0] || !kept[1] || !kept[2]) return 1;
+    int status, terminal;
+    pid_t child = vfork();
+    if (!child) _exit(5);
+    if (child < 0 || waitpid(child, &status, 0) != child || WEXITSTATUS(status) != 5) return 2;
+    child = forkpty(&terminal, 0, 0, 0);
+    if (!child) _exit(isatty(0) ? 6 : 7);
+    if (child < 0 || waitpid(child, &status, 0) != child || WEXITSTATUS(status) != 6) return 3;
+    return close(terminal);
+}
+#endif
 #ifdef THREADS
 #include <pthread.h>
 static pthread_key_t key;
@@ -90,6 +110,12 @@ int run(void)
         return 3;
     fclose(file);
     puts(line);
+#ifdef FORKS
+    fflush(stdout);
+    int failed = check_forks();
+    if (failed) return 200 + failed;
+    puts("forked");
+#endif
 #ifdef THREADS
     pthread_t created;
     void *result;
