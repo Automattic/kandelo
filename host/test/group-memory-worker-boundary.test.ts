@@ -6,9 +6,7 @@ import { WasmPosixKernel, getWasmPosixKernelRuntimeAccess } from '../src/kernel'
 import { createCentralizedKernelWorkerTestDouble, CAPTURED_STDIO } from '../src/kernel-worker';
 import { allocateKernelScratchRegion } from '../src/kernel-scratch';
 import { resolveBinary } from '../src/binary-resolver';
-import { VirtualPlatformIO } from '../src/vfs/vfs';
 import { NodeTimeProvider } from '../src/vfs/time';
-import { FixedTreeBackend } from './support/fixed-tree-backend';
 import { retryKernelEntryResult } from '../src/kernel-entry-retry';
 import { DeferredWorkerHandle } from '../src/deferred-worker-handle';
 import { MockWorkerHandle } from '../src/worker-adapter';
@@ -19,7 +17,7 @@ import { fixtureMemoryGroup } from './support/fixture-memory-group';
 // bridge installs its exact gate/scratch on the host worker; no fake owner or
 // copied allocator participates. SDK tests additionally run real guest Workers.
 async function harness() {
-  const io = new VirtualPlatformIO([{ mountPoint: '/', backend: new FixedTreeBackend({ '/': { mode: 0o040755, ino: 1 } }) }], new NodeTimeProvider());
+  const io = new NodeTimeProvider();
   const config = { maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true };
   const kernel = new WasmPosixKernel(config, io);
   await kernel.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))));

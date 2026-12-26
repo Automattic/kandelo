@@ -3,10 +3,10 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { parentPort, workerData } from "node:worker_threads";
 import { CentralizedKernelWorker } from "../../src/kernel-worker";
-import { HostFileSystem, NodePlatformIO } from "../../src/vfs/host-fs";
+import { NodePlatformIO } from "../../src/vfs/host-directories";
 import { configureRootfsOverlayFromImage } from "../../src/process-lifecycle";
 import { NodeImageReader } from "../../src/vfs/node-image-reader";
-import { openNodeOverlayStorage } from "../../src/vfs/node-overlay-storage";
+import { nodeStorage, openNodeOverlayStorage } from "../../src/vfs/node-overlay-storage";
 import { OverlayStorageFile } from "../../src/vfs/overlay-storage";
 import { runUpgradeOwner, type StorageBoundary } from "./kifs-upgrade-cuts";
 import { recordStorage, type StorageEvent } from "./kifs-power-loss";
@@ -26,7 +26,7 @@ try {
     foreignPrefixes: [], nosuid: false,
   });
   await worker.init(Uint8Array.from(readFileSync(kernelPath)).buffer, true);
-  const backend = new HostFileSystem(directory);
+  const backend = nodeStorage(directory);
   let orderNextFlush = false;
   if (orderAddon !== undefined) {
     if (process.platform !== "darwin" || action !== "publish-active-boundary" || !pauseBoundary) {
@@ -61,7 +61,7 @@ try {
   const result = await runUpgradeOwner(worker, {
     activationCodec: worker.overlayActivationCodec(), sealCodec: worker.overlaySealCodec(),
     flushDirectory: process.platform === "linux" || process.platform === "darwin" ? () => {
-      backend.flushRootDirectory();
+      backend.flushDirectory();
       if (traceStorage) trace.push({ kind: "directory-flush" });
     } : undefined,
     listSlots: () => readdirSync(directory).flatMap(name => /^(g[0-9]+)\.(?:journal|index|seal)$/.exec(name)?.[1] ?? []),
@@ -71,7 +71,7 @@ try {
       if (!create && !exists) return null;
       const storage = orderAddon === undefined
         ? openNodeOverlayStorage(directory, name, create)
-        : OverlayStorageFile.open(backend, `/${name}`, create, true);
+        : OverlayStorageFile.open(backend, name, create, true);
       if (!traceStorage) return storage;
       if (!exists) trace.push({ kind: "create", file: name });
       return recordStorage(storage, name, trace);

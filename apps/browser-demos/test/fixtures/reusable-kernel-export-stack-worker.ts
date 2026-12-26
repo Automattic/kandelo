@@ -1,7 +1,5 @@
 import { createWasmPosixKernelTestHarness } from "../../../../host/src/kernel";
-import { FixedTreeBackend } from "../../../../host/test/support/fixed-tree-backend";
 import { BrowserTimeProvider } from "../../../../host/src/vfs/time";
-import { VirtualPlatformIO } from "../../../../host/src/vfs/vfs";
 
 interface ReusableKernelExports extends WebAssembly.Exports {
   kernel_commit_process_exit(status: number): number;
@@ -74,11 +72,6 @@ async function runProbe({
     );
   }
 
-  // A ROOT THAT ANSWERS NOTHING, because this probe touches no files: it
-  // creates and reaps processes and reads the kernel's stack pointer. The
-  // mount exists only because `VirtualPlatformIO` needs a backend, and a
-  // fixed one-entry tree says "/" is a directory without a filesystem.
-  const rootfs = new FixedTreeBackend({});
   const capture: { instance: WebAssembly.Instance | null } = {
     instance: null,
   };
@@ -88,10 +81,7 @@ async function runProbe({
       dataBufferSize: 65_536,
       useSharedMemory: true,
     },
-    io: new VirtualPlatformIO(
-      [{ mountPoint: "/", backend: rootfs }],
-      new BrowserTimeProvider(),
-    ),
+    io: new BrowserTimeProvider(),
     engine: {
       compile: (bytes) => WebAssembly.compile(bytes),
       instantiate: async (module, imports) => {

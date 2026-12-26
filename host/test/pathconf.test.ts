@@ -1,41 +1,12 @@
-import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { describe, expect, it } from "vitest";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { OPEN_FLAGS, PATHCONF_NAMES } from "../src/generated/abi";
+import { PATHCONF_NAMES } from "../src/generated/abi";
 import { backendPathconf } from "../src/pathconf";
-import { HostFileSystem } from "../src/vfs/host-fs";
-import { NodeTimeProvider } from "../src/vfs/time";
-import { VirtualPlatformIO } from "../src/vfs/vfs";
-import { ENOENT } from "../../images/vfs/lib/vfs-errors";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { ensureWasm64ExampleFixture } from "./wasm64-example-fixture";
 
-const { O_CREAT, O_RDONLY, O_RDWR } = OPEN_FLAGS;
-
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
-
-/**
- * A backend for the ROUTING cases below, which assert which mount
- * `VirtualPlatformIO` consulted and not what any filesystem answered — one of
- * them spies `pathconf` and returns a literal for exactly that reason.
- *
- * `HostFileSystem` is the `FileSystemBackend` the platform ships for real
- * host directories, and the profile cases below already use it.
- */
-const routingRoots: string[] = [];
-function routingBackend(): HostFileSystem {
-  const root = mkdtempSync(join(tmpdir(), "kandelo-pathconf-routing-"));
-  routingRoots.push(root);
-  return new HostFileSystem(root);
-}
-
-afterAll(() => {
-  while (routingRoots.length > 0) {
-    rmSync(routingRoots.pop()!, { recursive: true, force: true });
-  }
-});
 
 describe("pathconf capability values", () => {
   const memoryProfile = {
@@ -87,84 +58,6 @@ describe("pathconf capability values", () => {
       expect(() => backendPathconf(name, memoryProfile), String(name))
         .toThrow(/ENOSYS/);
     }
-  });
-});
-
-describe("pathconf VFS routing", () => {
-  it("uses the longest-prefix mount for pathname queries", () => {
-    const root = routingBackend();
-    const mounted = routingBackend();
-    const rootQuery = vi.spyOn(root, "pathconf").mockReturnValue(111);
-    const mountedQuery = vi.spyOn(mounted, "pathconf").mockReturnValue(222);
-    const io = new VirtualPlatformIO(
-      [
-        { mountPoint: "/mnt", backend: mounted },
-        { mountPoint: "/", backend: root },
-      ],
-      new NodeTimeProvider(),
-    );
-
-    expect(io.pathconf("/mnt/file", PATHCONF_NAMES.PATH_MAX)).toBe(222);
-    expect(mountedQuery).toHaveBeenCalledWith("/file", PATHCONF_NAMES.PATH_MAX);
-    // Routing is what this asserts; the value is the mock's.
-    expect(rootQuery).not.toHaveBeenCalled();
-  });
-
-  it("keeps fpathconf on the open handle's backend after unlink", () => {
-    const root = routingBackend();
-    const mounted = routingBackend();
-    root.mkdir("/mnt", 0o755);
-    const io = new VirtualPlatformIO(
-      [
-        { mountPoint: "/mnt", backend: mounted },
-        { mountPoint: "/", backend: root },
-      ],
-      new NodeTimeProvider(),
-    );
-    const fd = io.open("/mnt/file", O_CREAT | O_RDWR, 0o644);
-    io.unlink("/mnt/file");
-
-    expect(io.fpathconf(fd, PATHCONF_NAMES.TIMESTAMP_RESOLUTION))
-      .toBe(1_000_000);
-    try {
-      io.pathconf("/mnt/file", PATHCONF_NAMES.TIMESTAMP_RESOLUTION);
-      throw new Error("pathconf unexpectedly accepted an unlinked path");
-    } catch (error) {
-      // ENOENT, whichever backend spells it. The claim is that an unlinked
-      // path stops answering `pathconf` while the OPEN HANDLE keeps answering
-      // `fpathconf` — not that a particular filesystem's error class reached
-      // the caller.
-      const errno = (error as { errno?: number; code?: number });
-      expect(
-        Math.abs(errno.errno ?? errno.code ?? 0),
-        `expected ENOENT, got ${String(error)}`,
-      ).toBe(Math.abs(ENOENT));
-    }
-    io.close(fd);
-  });
-
-});
-
-describe("HostFileSystem fpathconf", () => {
-  const roots: string[] = [];
-
-  afterEach(() => {
-    for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
-  });
-
-  it("uses the live descriptor after its pathname is unlinked", () => {
-    const root = mkdtempSync(join(tmpdir(), "kandelo-pathconf-"));
-    roots.push(root);
-    writeFileSync(join(root, "file"), "data");
-    const fs = new HostFileSystem(root);
-    const fd = fs.open("/file", O_RDONLY, 0);
-    fs.unlink("/file");
-
-    expect(fs.fpathconf(fd, PATHCONF_NAMES.TIMESTAMP_RESOLUTION))
-      .toBe(1_000_000);
-    expect(() => fs.pathconf("/file", PATHCONF_NAMES.TIMESTAMP_RESOLUTION))
-      .toThrow(/ENOENT/);
-    fs.close(fd);
   });
 });
 

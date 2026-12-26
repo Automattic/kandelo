@@ -5,16 +5,18 @@ import { hostFilePositionToSafeNumber } from "../file-offset";
 import { browserPersistenceDirectory } from "../browser-computer-storage";
 import { OPEN_FLAGS } from "../generated/abi";
 import type { HostFileOffset, StatResult } from "../types";
-import type { FileSystemBackend } from "./types";
 import { parseSealedGenerationSlot } from "./overlay-generation-seal";
 import type { StorageCloseLedger } from "../storage-close-ledger";
 
-export type OverlayStorageBackend = Pick<FileSystemBackend, "open" | "close" | "fsync"> & {
+export interface OverlayStorageBackend {
+  open(name: string, flags: number, mode: number): number;
+  close(handle: number): number;
+  fsync(handle: number): void;
   read(handle: number, destination: Uint8Array, position: number, length: number): number;
   write(handle: number, source: Uint8Array, position: number, length: number): number;
   fstat(handle: number): Pick<StatResult, "size" | "nlink">;
   ftruncate(handle: number, length: number): void;
-};
+}
 
 export interface PersistentOverlayStorage {
   len(): number;

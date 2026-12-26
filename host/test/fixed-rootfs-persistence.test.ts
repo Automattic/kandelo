@@ -15,8 +15,9 @@ import {
 import { CAPTURED_STDIO, CentralizedKernelWorker, createCentralizedKernelWorkerTestDouble } from "../src/kernel-worker";
 import { layOutProgram } from "./support/test-process";
 import { NodeKernelHost } from "../src/node-kernel-host";
-import { HostFileSystem, NodePlatformIO } from "../src/vfs/host-fs";
+import { NodePlatformIO } from "../src/vfs/host-directories";
 import { configureRootfsOverlayFromImage } from "../src/process-lifecycle";
+import { nodeStorage } from "../src/vfs/node-overlay-storage";
 import { OverlayStorageFile, type PersistentOverlayStorage } from "../src/vfs/overlay-storage";
 import { verifyOverlayGenerationSeal, writeOverlayGenerationSeal } from "./fixtures/native-overlay-activation";
 import { NoValidOverlayGenerationError } from "../src/vfs/overlay-generation-selection";
@@ -205,24 +206,27 @@ class FaultingMemoryOverlayStorage implements PersistentOverlayStorage {
   close(): void {}
 }
 
-class FaultingNodeFileSystem extends HostFileSystem {
-  fault: "write" | "short-write" | "flush" | null = null;
-  partialWrites = 0;
-
-  override write(...args: Parameters<HostFileSystem["write"]>): number {
-    if (this.fault === "write") throw Object.assign(new Error("journal quota exceeded"), { code: "ENOSPC" });
-    if (this.fault === "short-write") {
-      if (this.partialWrites > 0) throw Object.assign(new Error("journal quota exceeded"), { code: "ENOSPC" });
-      this.partialWrites++;
-      return super.write(args[0], args[1], args[2], Math.min(128, args[3]));
-    }
-    return super.write(...args);
-  }
-
-  override fsync(handle: number): void {
-    if (this.fault === "flush") throw Object.assign(new Error("journal quota exceeded"), { code: "ENOSPC" });
-    super.fsync(handle);
-  }
+function faultingStorage(directory: string) {
+  const storage = nodeStorage(directory);
+  const full = () => Object.assign(new Error("journal quota exceeded"), { code: "ENOSPC" });
+  return {
+    ...storage,
+    fault: null as "write" | "short-write" | "flush" | null,
+    partialWrites: 0,
+    write(handle: number, bytes: Uint8Array, position: number, length: number): number {
+      if (this.fault === "write") throw full();
+      if (this.fault === "short-write") {
+        if (this.partialWrites > 0) throw full();
+        this.partialWrites++;
+        return storage.write(handle, bytes, position, Math.min(128, length));
+      }
+      return storage.write(handle, bytes, position, length);
+    },
+    fsync(handle: number): void {
+      if (this.fault === "flush") throw full();
+      storage.fsync(handle);
+    },
+  };
 }
 
 describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs persistence", () => {
@@ -772,9 +776,9 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
     await worker.init(kernelBytes.buffer.slice(kernelBytes.byteOffset, kernelBytes.byteOffset + kernelBytes.byteLength));
     const directory = mkdtempSync(join(tmpdir(), "kandelo-mapped-node-fault-"));
     const sourcePath = join(directory, "source.journal");
-    const backend = new FaultingNodeFileSystem(directory);
+    const backend = faultingStorage(directory);
     const memoryStorage = storageKind === "memory" ? new FaultingMemoryOverlayStorage() : null;
-    const storage = memoryStorage ?? OverlayStorageFile.open(backend, "/source.journal");
+    const storage = memoryStorage ?? OverlayStorageFile.open(backend, "source.journal");
     if (mode === "fixed") worker.enableFixedRootfsPersistence(storage);
     else worker.enableResizableRootfsPersistence(storage);
 
@@ -1247,13 +1251,13 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
       copyFileSync(path, `${path}.g0.journal`);
       copyFileSync(path, `${path}.g1.journal`);
       writeFileSync(`${path}.g0.journal`, readFileSync(path).subarray(0, 72));
-      const backend = new HostFileSystem(directory);
+      const backend = nodeStorage(directory);
       const digest = new Uint8Array(createHash("sha256").update(image).digest());
       for (const [slot, generation] of [["g0", 1], ["g1", 2]] as const) {
-        const journal = OverlayStorageFile.open(backend, `/machine.journal.${slot}.journal`, false);
-        const seal = OverlayStorageFile.open(backend, `/machine.journal.${slot}.seal`);
+        const journal = OverlayStorageFile.open(backend, `machine.journal.${slot}.journal`, false);
+        const seal = OverlayStorageFile.open(backend, `machine.journal.${slot}.seal`);
         const index = slot === "g1"
-          ? OverlayStorageFile.open(backend, `/machine.journal.${slot}.index`)
+          ? OverlayStorageFile.open(backend, `machine.journal.${slot}.index`)
           : null;
         try {
           index?.writeAllAt(0, Uint8Array.of(1, 2, 3));
@@ -1304,13 +1308,13 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
       const committed = readFileSync(path);
       writeFileSync(`${path}.g0.journal`, committed.subarray(0, 72));
       copyFileSync(path, `${path}.g1.journal`);
-      const backend = new HostFileSystem(directory);
+      const backend = nodeStorage(directory);
       const digest = new Uint8Array(createHash("sha256").update(image).digest());
       for (const [slot, generation] of [["g0", 1], ["g1", 2]] as const) {
-        const journal = OverlayStorageFile.open(backend, `/machine.journal.${slot}.journal`, false);
-        const seal = OverlayStorageFile.open(backend, `/machine.journal.${slot}.seal`);
+        const journal = OverlayStorageFile.open(backend, `machine.journal.${slot}.journal`, false);
+        const seal = OverlayStorageFile.open(backend, `machine.journal.${slot}.seal`);
         const index = slot === "g1"
-          ? OverlayStorageFile.open(backend, `/machine.journal.${slot}.index`)
+          ? OverlayStorageFile.open(backend, `machine.journal.${slot}.index`)
           : null;
         try {
           index?.writeAllAt(0, Uint8Array.of(1, 2, 3));
@@ -1496,10 +1500,10 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
       oldIndex.writeUInt32LE(1, 4);
       createHash("sha256").update(oldIndex.subarray(0, 128)).digest().copy(oldIndex, 128);
       writeFileSync(indexPath, oldIndex);
-      const backend = new HostFileSystem(directory);
-      const journal = OverlayStorageFile.open(backend, "/machine.journal.g0.journal", false);
-      const index = OverlayStorageFile.open(backend, "/machine.journal.g0.index", false);
-      const seal = OverlayStorageFile.open(backend, "/machine.journal.g0.seal", false);
+      const backend = nodeStorage(directory);
+      const journal = OverlayStorageFile.open(backend, "machine.journal.g0.journal", false);
+      const index = OverlayStorageFile.open(backend, "machine.journal.g0.index", false);
+      const seal = OverlayStorageFile.open(backend, "machine.journal.g0.seal", false);
       try {
         await writeOverlayGenerationSeal(journal, seal, 1,
           new Uint8Array(createHash("sha256").update(image).digest()), index,
@@ -1556,10 +1560,10 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
       oldIndex.writeUInt32LE(1, 4);
       createHash("sha256").update(oldIndex.subarray(0, 128)).digest().copy(oldIndex, 128);
       writeFileSync(g1IndexPath, oldIndex);
-      const backend = new HostFileSystem(directory);
-      const journal = OverlayStorageFile.open(backend, "/machine.journal.g1.journal", false);
-      const index = OverlayStorageFile.open(backend, "/machine.journal.g1.index", false);
-      const seal = OverlayStorageFile.open(backend, "/machine.journal.g1.seal", false);
+      const backend = nodeStorage(directory);
+      const journal = OverlayStorageFile.open(backend, "machine.journal.g1.journal", false);
+      const index = OverlayStorageFile.open(backend, "machine.journal.g1.index", false);
+      const seal = OverlayStorageFile.open(backend, "machine.journal.g1.seal", false);
       try {
         await writeOverlayGenerationSeal(journal, seal, 2,
           new Uint8Array(createHash("sha256").update(image).digest()), index,
@@ -1620,10 +1624,10 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
       oldIndex.writeUInt32LE(1, 4);
       createHash("sha256").update(oldIndex.subarray(0, 128)).digest().copy(oldIndex, 128);
       writeFileSync(indexPath, oldIndex);
-      const backend = new HostFileSystem(directory);
-      const journal = OverlayStorageFile.open(backend, "/machine.journal.g2.journal", false);
-      const index = OverlayStorageFile.open(backend, "/machine.journal.g2.index", false);
-      const seal = OverlayStorageFile.open(backend, "/machine.journal.g2.seal", false);
+      const backend = nodeStorage(directory);
+      const journal = OverlayStorageFile.open(backend, "machine.journal.g2.journal", false);
+      const index = OverlayStorageFile.open(backend, "machine.journal.g2.index", false);
+      const seal = OverlayStorageFile.open(backend, "machine.journal.g2.seal", false);
       try {
         await writeOverlayGenerationSeal(journal, seal, 3,
           new Uint8Array(createHash("sha256").update(image).digest()), index,
@@ -1677,9 +1681,9 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
       g3OldIndex.writeUInt32LE(1, 4);
       createHash("sha256").update(g3OldIndex.subarray(0, 128)).digest().copy(g3OldIndex, 128);
       writeFileSync(g3IndexPath, g3OldIndex);
-      const g3Journal = OverlayStorageFile.open(backend, "/machine.journal.g3.journal", false);
-      const g3Index = OverlayStorageFile.open(backend, "/machine.journal.g3.index", false);
-      const g3Seal = OverlayStorageFile.open(backend, "/machine.journal.g3.seal", false);
+      const g3Journal = OverlayStorageFile.open(backend, "machine.journal.g3.journal", false);
+      const g3Index = OverlayStorageFile.open(backend, "machine.journal.g3.index", false);
+      const g3Seal = OverlayStorageFile.open(backend, "machine.journal.g3.seal", false);
       try {
         await writeOverlayGenerationSeal(g3Journal, g3Seal, 4,
           new Uint8Array(createHash("sha256").update(image).digest()), g3Index,
@@ -1757,10 +1761,10 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
       createHash("sha256").update(oldIndex.subarray(160)).digest().copy(oldIndex, 96);
       createHash("sha256").update(oldIndex.subarray(0, 128)).digest().copy(oldIndex, 128);
       writeFileSync(indexPath, oldIndex);
-      const backend = new HostFileSystem(directory);
-      const journal = OverlayStorageFile.open(backend, "/machine.journal.g0.journal", false);
-      const index = OverlayStorageFile.open(backend, "/machine.journal.g0.index", false);
-      const seal = OverlayStorageFile.open(backend, "/machine.journal.g0.seal", false);
+      const backend = nodeStorage(directory);
+      const journal = OverlayStorageFile.open(backend, "machine.journal.g0.journal", false);
+      const index = OverlayStorageFile.open(backend, "machine.journal.g0.index", false);
+      const seal = OverlayStorageFile.open(backend, "machine.journal.g0.seal", false);
       try {
         await writeOverlayGenerationSeal(journal, seal, 1,
           new Uint8Array(createHash("sha256").update(image).digest()), index,
@@ -1819,10 +1823,10 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
       createHash("sha256").update(oldIndex.subarray(160)).digest().copy(oldIndex, 96);
       createHash("sha256").update(oldIndex.subarray(0, 128)).digest().copy(oldIndex, 128);
       writeFileSync(g1IndexPath, oldIndex);
-      const backend = new HostFileSystem(directory);
-      const journal = OverlayStorageFile.open(backend, "/machine.journal.g1.journal", false);
-      const index = OverlayStorageFile.open(backend, "/machine.journal.g1.index", false);
-      const seal = OverlayStorageFile.open(backend, "/machine.journal.g1.seal", false);
+      const backend = nodeStorage(directory);
+      const journal = OverlayStorageFile.open(backend, "machine.journal.g1.journal", false);
+      const index = OverlayStorageFile.open(backend, "machine.journal.g1.index", false);
+      const seal = OverlayStorageFile.open(backend, "machine.journal.g1.seal", false);
       try {
         await writeOverlayGenerationSeal(journal, seal, 2,
           new Uint8Array(createHash("sha256").update(image).digest()), index,
@@ -1894,13 +1898,13 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
       };
       v3.writeUInt32LE(3, 4);
       rehashIndex();
-      const backend = new HostFileSystem(directory);
+      const backend = nodeStorage(directory);
       const digest = new Uint8Array(createHash("sha256").update(image).digest());
       const reseal = async () => {
         writeFileSync(indexPath, v3);
-        const journal = OverlayStorageFile.open(backend, "/machine.journal.g0.journal", false);
-        const index = OverlayStorageFile.open(backend, "/machine.journal.g0.index", false);
-        const seal = OverlayStorageFile.open(backend, "/machine.journal.g0.seal", false);
+        const journal = OverlayStorageFile.open(backend, "machine.journal.g0.journal", false);
+        const index = OverlayStorageFile.open(backend, "machine.journal.g0.index", false);
+        const seal = OverlayStorageFile.open(backend, "machine.journal.g0.seal", false);
         try {
           await writeOverlayGenerationSeal(journal, seal, 1, digest, index,
             { slot: "legacy", journalLength: sourceLength });
@@ -1964,10 +1968,10 @@ describe.skipIf(kernelPath === null || imageModulePath === null)("fixed rootfs p
       createHash("sha256").update(forgedIndex.subarray(160)).digest().copy(forgedIndex, 96);
       createHash("sha256").update(forgedIndex.subarray(0, 128)).digest().copy(forgedIndex, 128);
       writeFileSync(`${path}.g1.index`, forgedIndex);
-      const backend = new HostFileSystem(directory);
-      const journal = OverlayStorageFile.open(backend, "/machine.journal.g1.journal", false);
-      const index = OverlayStorageFile.open(backend, "/machine.journal.g1.index", false);
-      const seal = OverlayStorageFile.open(backend, "/machine.journal.g1.seal");
+      const backend = nodeStorage(directory);
+      const journal = OverlayStorageFile.open(backend, "machine.journal.g1.journal", false);
+      const index = OverlayStorageFile.open(backend, "machine.journal.g1.index", false);
+      const seal = OverlayStorageFile.open(backend, "machine.journal.g1.seal");
       try {
         const digest = new Uint8Array(createHash("sha256").update(image).digest());
         await writeOverlayGenerationSeal(journal, seal, 2, digest, index, {

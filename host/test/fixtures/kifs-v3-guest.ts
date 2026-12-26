@@ -5,7 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { resolveBinary } from "../../src/binary-resolver";
-import { HostFileSystem } from "../../src/vfs/host-fs";
+import { nodeStorage } from "../../src/vfs/node-overlay-storage";
 import { OverlayStorageFile } from "../../src/vfs/overlay-storage";
 
 export const capacityProgram = process.env.KANDELO_KIFS_BENCH_GUEST === undefined
@@ -24,7 +24,7 @@ export function buildKifsGuestFixture(directory: string, identityBytes: Uint8Arr
   const moduleBytes = Uint8Array.from(readFileSync(resolveBinary("kandelo_image_module_positioned32.wasm")));
   const filesystem = KandeloImageFs.createPositioned(moduleBytes);
   const identity = Buffer.from(identityBytes);
-  const target = OverlayStorageFile.open(new HostFileSystem(directory), `/${fixtureName}`);
+  const target = OverlayStorageFile.open(nodeStorage(directory), `${fixtureName}`);
   const body = new TextEncoder().encode("deferred KIFS guest file\n");
   const archive = zipSync({ "member": body }, { mtime: new Date(2025, 0, 1) });
   const asset = (name: string, bytes: Uint8Array) => ({

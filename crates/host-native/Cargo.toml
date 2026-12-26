@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 anyhow = "1"
 fork-resume = { path = "../fork-resume" }
+rustix = { version = "1", features = ["fs"] }
 runtime-core = { path = "../runtime-core" }
 wasm-posix-shared = { path = "../shared" }
 wasmparser = "0.247"

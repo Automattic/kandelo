@@ -57,11 +57,9 @@ if $integration; then
   host_tests+=(
     test/prepared-exec-target.test.ts
     test/secure-exec.test.ts
-    test/nosuid-exec.test.ts
   )
   browser_tests+=(
     test/prepared-exec-target.spec.ts
-    test/nosuid-exec.spec.ts
   )
 fi
 

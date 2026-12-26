@@ -20,7 +20,6 @@ import {
 import { OPEN_FLAGS } from "../../../host/src/generated/abi";
 import { KandeloImageFs } from "./kandelo-image-fs";
 import type { HostFileOffset, StatResult } from "../../../host/src/types";
-import type { DirEntry } from "../../../host/src/vfs/types";
 
 /**
  * What this module needs from a filesystem, split by the three roles it
@@ -58,11 +57,9 @@ export interface RootfsOverlayReader {
   opendir(path: string): number;
   /**
    * The NAME only, for the same reason as `lstat` above: the walk below reads
-   * `entry.name` and nothing else, and an image's reader answers with just
-   * that. `DirEntry` additionally promises a type and an inode number, which
-   * this module never asks for and `KandeloImageFs` does not report.
+   * nothing else, and `KandeloImageFs` reports no type or inode number.
    */
-  readdir(handle: number): Pick<DirEntry, "name"> | null;
+  readdir(handle: number): { name: string } | null;
   closedir(handle: number): void;
 }
 

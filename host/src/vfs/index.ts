@@ -3,18 +3,14 @@
 // (`MemoryFileSystem`, `resolveMountSetIdCapability`, the materialization-plan
 // verbs and their types) is deleted; nothing outside this file imported those
 // names through the barrel when they were removed.
-export {
-  readPreparedPlatformFile,
-  VirtualPlatformIO,
-  vfsPathIsWithin,
-} from "./vfs";
+export { vfsPathIsWithin } from "./vfs";
 export type { HostFileOffset } from "../types";
 export type {
-  PreparedPlatformFile,
   VfsDirEntrySnapshot,
   VfsPathStat,
 } from "./vfs";
-export { HostFileSystem } from "./host-fs";
+export { HostDirectories } from "./host-directories";
+export type { HostMount } from "./host-directories";
 export {
   createClosedLazyAssetFetcher,
   loadClosedLazyAssetSources,
@@ -32,11 +28,7 @@ export type { PersistentOverlayStorage } from "./overlay-storage";
 export { NodeTimeProvider, BrowserTimeProvider } from "./time";
 export { ST_NOSUID } from "./types";
 export type {
-  FileSystemBackend,
   TimeProvider,
-  MountConfig,
-  MountSetIdCapability,
-  DirEntry,
   VfsChangeEvent,
   VfsChangeKind,
   VfsChangeListener,

@@ -819,6 +819,7 @@ dependencies = [
  "anyhow",
  "fork-resume",
  "runtime-core",
+ "rustix",
  "wasm-posix-shared",
  "wasmparser 0.247.0",
  "wasmtime",

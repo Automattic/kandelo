@@ -48,7 +48,7 @@ describe.runIf(posixHost)("stampNativeStatusChange", () => {
     writeFileSync(earlier, "");
     const before = statSync(path, { bigint: true });
 
-    expect(stampNativeStatusChange(before, { chmod: (mode) => chmodSync(path, mode) })).toBe(true);
+    expect(stampNativeStatusChange(before, (mode) => chmodSync(path, mode))).toBe(true);
 
     const after = statSync(path, { bigint: true });
     expect(Number(after.mode) & 0o7777).toBe(0o640);
@@ -63,7 +63,7 @@ describe.runIf(posixHost)("stampNativeStatusChange", () => {
     writeFileSync(target, "");
     symlinkSync(target, link);
     let chmods = 0;
-    const counting = { chmod: () => { chmods += 1; } };
+    const counting = () => { chmods += 1; };
 
     expect(stampNativeStatusChange(lstatSync(link, { bigint: true }), counting)).toBe(false);
     chmodSync(target, 0o2644);
@@ -79,7 +79,7 @@ describe.runIf(posixHost)("stampNativeStatusChange", () => {
     const path = join(root, "file");
     writeFileSync(path, "");
     const s = statSync(path, { bigint: true });
-    const refusing = { chmod: () => { throw Object.assign(new Error("EPERM"), { code: "EPERM" }); } };
+    const refusing = () => { throw Object.assign(new Error("EPERM"), { code: "EPERM" }); };
 
     expect(stampNativeStatusChange(s, refusing)).toBe(false);
   });

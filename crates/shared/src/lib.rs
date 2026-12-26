@@ -3396,7 +3396,9 @@ pub mod abi {
     ///     host's own append and reports only how much it wrote.
     /// 104: the kernel keeps the mode, owner and times guests give host files
     ///     (`kernel_set_mount_root_attributes`).
-    pub const HOST_ADAPTER_VERSION: u32 = 104;
+    /// 105: no host resolves a guest path; the kernel refuses `rename` and `link`
+    ///     between mounts.
+    pub const HOST_ADAPTER_VERSION: u32 = 105;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3564,9 +3566,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_fork_launch"),
         HostAdapterKernelExport::required("kernel_fork_resume_module32_len"),
         HostAdapterKernelExport::required("kernel_fork_resume_module32_ptr"),
-        HostAdapterKernelExport::required("kernel_get_cwd"),
-        HostAdapterKernelExport::required("kernel_get_dirfd_path"),
-        HostAdapterKernelExport::required("kernel_get_fd_path"),
         HostAdapterKernelExport::required("kernel_get_parent_pid"),
         HostAdapterKernelExport::required("kernel_get_process_exec_generation"),
         HostAdapterKernelExport::required("kernel_get_process_exit_signal"),

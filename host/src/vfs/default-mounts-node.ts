@@ -1,7 +1,7 @@
 /**
  * Node-only resolver for {@link MountSpec}: lives in its own module so
- * the universal `default-mounts.ts` doesn't drag `node:fs` /
- * `node:path` / `HostFileSystem` into browser bundles.
+ * the universal `default-mounts.ts` doesn't drag `node:fs` and
+ * `node:path` into browser bundles.
  */
 
 import {
@@ -22,8 +22,7 @@ import {
   relative,
   sep,
 } from "node:path";
-import type { MountConfig } from "./types";
-import { HostFileSystem } from "./host-fs";
+import type { HostMount } from "./host-directories";
 import {
   filterMountSpecForKernelTmpfs,
   validateSpec,
@@ -34,7 +33,7 @@ import {
  * Materialise `spec` for the Node host. Image mounts get no host backend (the
  * kernel parses the image and serves `/` itself), and neither do scratch mounts
  * at the prefixes the in-kernel tmpfs owns; any other scratch mount gets a
- * `HostFileSystem` rooted at `<sessionDir><spec.path>` (the directory is
+ * host directory at `<sessionDir><spec.path>` (the directory is
  * created with `mkdirSync({recursive:true})` so `safePath` is happy on first
  * access).
  *
@@ -46,7 +45,7 @@ export function resolveForNode(
   spec: MountSpec[],
   rootfsImage: Uint8Array,
   sessionDir: string,
-): Promise<MountConfig[]> {
+): Promise<HostMount[]> {
   validateSpec(spec);
   return resolveValidatedForNode(spec, rootfsImage, sessionDir, false);
 }
@@ -58,7 +57,7 @@ async function resolveValidatedForNode(
   sessionOwned: boolean,
   sessionSeedTrees: readonly NodeSessionSeedTree[] = [],
   shadowingMountPoints: readonly string[] = [],
-): Promise<MountConfig[]> {
+): Promise<HostMount[]> {
   const effective = filterMountSpecForKernelTmpfs(spec);
   for (const m of effective) {
     if (m.source !== "scratch") continue;
@@ -76,7 +75,7 @@ async function resolveValidatedForNode(
     throw new Error("session seed trees require a worker-owned session");
   }
 
-  const out: MountConfig[] = [];
+  const out: HostMount[] = [];
   for (const m of effective) {
     if (m.source === "image") {
       // No backend, and therefore no mount: the kernel serves `/` itself.
@@ -85,10 +84,9 @@ async function resolveValidatedForNode(
       continue;
     } else {
       const hostDir = join(sessionDir, m.path);
-      const backend = new HostFileSystem(hostDir);
       out.push({
         mountPoint: m.path,
-        backend,
+        hostPath: hostDir,
         readonly: m.readonly,
         nosuid: m.nosuid,
         rootAttributes: { mode: m.mode ?? 0o755, uid: m.uid ?? 0, gid: m.gid ?? 0 },
@@ -102,9 +100,8 @@ async function resolveValidatedForNode(
  * Materialise mounts beneath the Node worker's private per-boot session root.
  *
  * @internal The caller must have created a fresh, unshared directory and must
- * retain its cleanup lease for the complete kernel lifetime. This distinct
- * entry point prevents a caller-selected path from acquiring exact native
- * append authority.
+ * retain its cleanup lease for the complete kernel lifetime. Seed trees are
+ * copied only into such a directory, never into a path the caller chose.
  */
 export async function resolveForNodeKernelSession(
   spec: MountSpec[],
@@ -112,7 +109,7 @@ export async function resolveForNodeKernelSession(
   sessionDir: string,
   sessionSeedTrees: readonly NodeSessionSeedTree[] = [],
   shadowingMountPoints: readonly string[] = [],
-): Promise<MountConfig[]> {
+): Promise<HostMount[]> {
   validateSpec(spec);
   return resolveValidatedForNode(
     spec,
@@ -173,7 +170,7 @@ function supportedSeedEntry(path: string): boolean {
  * Materialize quiescent caller fixtures inside already-declared scratch roots.
  * Every tree is copied to an opaque private staging path first. Only after all
  * copies succeed are they renamed into place, and only after that does the
- * caller construct the session-owned HostFileSystem backends.
+ * caller construct the session-owned mounts.
  */
 function materializeSessionSeedTrees(
   spec: readonly MountSpec[],

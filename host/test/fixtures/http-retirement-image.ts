@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
-import { HostFileSystem } from "../../src/vfs/host-fs";
+import { nodeStorage } from "../../src/vfs/node-overlay-storage";
 import { OverlayStorageFile } from "../../src/vfs/overlay-storage";
 
 export async function httpRetirementImage(directory: string) {
@@ -14,7 +14,7 @@ export async function httpRetirementImage(directory: string) {
     filesystem.mkdir("/bin", 0o755);
     filesystem.writeFile("/bin/http-retirement", readFileSync(resolve(import.meta.dirname,
       "../../../local-binaries/test-fixtures/wasm32/http-retirement-server.wasm")), 0o755);
-    storage = OverlayStorageFile.open(new HostFileSystem(directory), "/base.img");
+    storage = OverlayStorageFile.open(nodeStorage(directory), "base.img");
     const image = await filesystem.exportPersistentImageTo(storage);
     return { path: resolve(directory, "base.img"), binding: { identitySha256: image.identitySha256,
       dataCachePages: 1, indexCachePages: 1 } };

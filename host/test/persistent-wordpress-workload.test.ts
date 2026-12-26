@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { expect, it } from "vitest";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
-import { HostFileSystem } from "../src/vfs/host-fs";
+import { nodeStorage } from "../src/vfs/node-overlay-storage";
 import { OverlayStorageFile } from "../src/vfs/overlay-storage";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { configureWordPressRuntime } from "../../packages/registry/service-vfs-demo";
@@ -55,7 +55,7 @@ it("runs MariaDB mixed writes and source-free live recovery through the Node hos
     try {
       filesystem.setIoBudgetBytes(SHELL_DERIVED_IMAGE_WRITER_IO_BUDGET_BYTES);
       configureWordPressRuntime(filesystem, { port, freshSqliteDatabase: false });
-      const target = OverlayStorageFile.open(new HostFileSystem(directory), "/checked.base");
+      const target = OverlayStorageFile.open(nodeStorage(directory), "checked.base");
       try {
         const result = await filesystem.exportPersistentImageTo(target);
         binding = { identitySha256: result.identitySha256, dataCachePages: 0, indexCachePages: 0 };

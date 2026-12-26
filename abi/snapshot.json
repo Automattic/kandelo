@@ -2628,7 +2628,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 104,
+      "required_host_adapter_version": 105,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2897,9 +2897,6 @@
       "kernel_fork_launch",
       "kernel_fork_resume_module32_len",
       "kernel_fork_resume_module32_ptr",
-      "kernel_get_cwd",
-      "kernel_get_dirfd_path",
-      "kernel_get_fd_path",
       "kernel_get_parent_pid",
       "kernel_get_process_exec_generation",
       "kernel_get_process_exit_signal",
@@ -2996,7 +2993,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 104,
+    "version": 105,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4816,23 +4813,8 @@
     },
     {
       "kind": "func",
-      "name": "kernel_get_cwd",
-      "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_get_dirfd_path",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_get_fd_accept_wake_idx",
       "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_get_fd_path",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",

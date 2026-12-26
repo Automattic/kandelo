@@ -14,7 +14,7 @@ if [ "$#" -ne 1 ]; then
 fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/kandelo-wasmtime-smoke.XXXXXX")"
-trap 'rm -- "$work/guest.wasm" "$work/threads.wasm" "$work/mappings.wasm" "$work/spawn.wasm" "$work/fork.wasm" "$work/rootfs.kandelo-disk" "$work/spawn.kandelo-disk" "$work/stdout" "$work/stderr" 2>/dev/null || true; rmdir -- "$work"' EXIT
+trap 'rm -rf -- "$work/shared"; rm -- "$work/probe-outside" "$work/guest.wasm" "$work/threads.wasm" "$work/mappings.wasm" "$work/spawn.wasm" "$work/fork.wasm" "$work/rootfs.kandelo-disk" "$work/spawn.kandelo-disk" "$work/stdout" "$work/stderr" 2>/dev/null || true; rmdir -- "$work"' EXIT
 host_target="$(rustc -vV | sed -n 's/^host: //p')"
 # Puts the DRM headers in the sysroot, which a rebuilt libc does not have.
 bash scripts/build-dri-stubs.sh
@@ -106,3 +106,18 @@ echo "Wasmtime guest read a key press and a click from the input devices"
 echo "Wasmtime guest played sound in real time"
 "$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm" -- flip-guest
 echo "Wasmtime guest flipped a display at its refresh rate"
+mkdir "$work/shared"
+echo host > "$work/shared/from-host"
+echo outside > "$work/probe-outside"
+ln -s ../probe-outside "$work/shared/escape"
+status=0
+"$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm" \
+    --mount "/shared=$work/shared" -- directory-guest || status=$?
+if [ "$status" -ne 0 ] || [ "$(cat "$work/shared/from-host")" != $'host\nguest' ] || \
+    [ "$(cat "$work/shared/renamed")" != 0123 ] || [ "$(cat "$work/probe-outside")" != outside ] || \
+    [ "$(cd "$work/shared" && echo *)" != 'deep escape from-host renamed' ]; then
+    echo "Wasmtime guest did not use the mounted directory correctly (status $status)" >&2
+    ls -lR "$work/shared" >&2
+    exit 1
+fi
+echo "Wasmtime guest read and wrote a directory of this machine"

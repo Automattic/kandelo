@@ -1,7 +1,8 @@
 import { closeSync, openSync, readSync, statSync } from "node:fs";
 import { parentPort, workerData } from "node:worker_threads";
 import { CentralizedKernelWorker } from "../../src/kernel-worker";
-import { HostFileSystem, NodePlatformIO } from "../../src/vfs/host-fs";
+import { NodePlatformIO } from "../../src/vfs/host-directories";
+import { nodeStorage } from "../../src/vfs/node-overlay-storage";
 import { configureRootfsOverlayFromImage } from "../../src/process-lifecycle";
 import { OverlayStorageFile } from "../../src/vfs/overlay-storage";
 
@@ -18,7 +19,7 @@ try {
     persistentImageBinding: binding, foreignPrefixes: [], nosuid: false,
     imageRead: (offset, output) => readSync(descriptor!, output, 0, output.length, offset) });
   await worker.init(kernelWasm);
-  storage = OverlayStorageFile.open(new HostFileSystem(directory), "/journal", phase === "replace");
+  storage = OverlayStorageFile.open(nodeStorage(directory), "journal", phase === "replace");
   worker.enableResizableRootfsPersistence(storage);
   if (phase === "replace") {
     for (let index = 0; index < count; index++) {
