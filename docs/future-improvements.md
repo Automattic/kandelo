@@ -823,6 +823,29 @@ cached pages.
 **Files:** `host/src/kernel-worker.ts`, `host/src/vfs/vfs.ts`, `crates/runtime-core/src/memory.rs`,
 `crates/runtime-core/src/kernel_file_mapping.rs`
 
+### Decide how a program should ask for key presses and releases
+
+A game needs to know when a key goes down and when it comes up. POSIX
+terminals only carry characters, so Kandelo offers two interfaces that
+came from Linux: the keyboard modes of a virtual terminal (`KDSKBMODE` in
+`<sys/kd.h>`), and evdev (`/dev/input/event0`). The modes used to report
+success and do nothing; since host adapter 98 they work.
+
+Nobody has decided that the terminal modes are the model Kandelo wants for
+the long term. They apply only while a program of that terminal owns
+`/dev/fb0`, their key codes are Linux's, and evdev already gives the same
+information without touching the terminal. FreeBSD's console has the same
+request with a key code mode of its own (`K_CODE` in `<sys/kbio.h>`).
+
+Decide whether to keep the modes as a supported interface, or only for
+programs whose own source asks for them, as fbDOOM's does. In the second
+case, move our own frontends for TyrQuake, DOSBox Pure and the retro
+emulators off them.
+
+**Files:** `crates/runtime-core/src/input/console.rs`,
+`crates/runtime-core/src/syscalls.rs` (the keyboard ioctls),
+`packages/registry/{tyrquake,dosbox-pure,retro-emulators}`
+
 ### Fix the three UDP routing defects behind both hosts' expected failures
 
 PR #1600 made the Node and browser conformance runners boot the same machine (eth0 at 10.0.2.15/24 behind the egress gateway), and three UDP defects then showed up identically on both. They stay listed in `UDP_EXPECTED_FAIL` (`scripts/sortix-expectations.sh`), each with its exact output, and are described in `docs/posix-status.md`:

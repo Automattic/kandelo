@@ -68,8 +68,8 @@ index 0000000..8d3dfeb
 +// its own).
 +
 +#include <fcntl.h>
-+#include <linux/kd.h>
 +#include <sys/ioctl.h>
++#include <sys/kd.h>
 +#include <termios.h>
 +#include <unistd.h>
 +

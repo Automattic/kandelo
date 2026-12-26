@@ -8,10 +8,10 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <linux/input.h>
-#include <linux/kd.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/ioctl.h>
+#include <sys/kd.h>
 #include <termios.h>
 #include <unistd.h>
 

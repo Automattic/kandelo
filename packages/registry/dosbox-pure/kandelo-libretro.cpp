@@ -13,12 +13,12 @@
 #include <cstring>
 #include <fcntl.h>
 #include <linux/fb.h>
-#include <linux/kd.h>
 #include <linux/input.h>
 #include <map>
 #include <string>
 #include <signal.h>
 #include <sys/ioctl.h>
+#include <sys/kd.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <termios.h>

@@ -43,11 +43,11 @@
 #include <time.h>
 #include <termios.h>
 #include <sys/ioctl.h>
+#include <sys/kd.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <linux/fb.h>
 #include <linux/input.h>
-#include <linux/kd.h>
 
 #include "libretro.h"
 
@@ -273,8 +273,7 @@ static void dsp_open(double sample_rate)
 }
 
 /* Where keys come from. Started from a terminal, the emulator reads the
- * terminal, after asking it for key codes instead of characters (KDSKBMODE,
- * as on a Linux console).
+ * terminal, after asking it for key codes instead of characters (KDSKBMODE).
  * Started any other way (a Kandelo exchange handler runs it for a dropped
  * ROM, with stdin on /dev/null), there is no terminal to read, so it reads
  * the machine's keyboard device instead, as a Linux kiosk program would.

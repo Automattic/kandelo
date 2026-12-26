@@ -4754,7 +4754,7 @@ reads `host_input_wire` records: a key's position and value, modifier flags, the
 end of a paste, or the loss of the keyboard. `KDSKBMODE` now has its effect. It
 used to succeed without one, while hosts wrote `K_MEDIUMRAW` bytes to the
 terminal of any program that drew on `/dev/fb0`. A program that reads key codes
-from its terminal has to ask for them, as on Linux.
+from its terminal has to ask for them.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
 

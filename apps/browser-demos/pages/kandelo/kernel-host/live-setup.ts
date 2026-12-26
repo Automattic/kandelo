@@ -2362,8 +2362,8 @@ async function bootProfile(
       // A program may likewise bind /dev/fb0 after boot without a terminal to
       // read keys from (the retro ROM exchange handler starts the emulator so).
       // While the framebuffer canvas holds focus its keys go to the machine
-      // too. As on Linux, each reaches the keyboard's evdev device and the
-      // console; a program reads one or the other.
+      // too. Each reaches the keyboard's evdev device and the console; a
+      // program reads one or the other.
       attachDeclaredInputSource(kernel, machine, tick, host, KMS_DISPLAY_SELECTOR, ".kframebuffer-canvas");
     }
 

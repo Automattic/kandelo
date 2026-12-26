@@ -19446,8 +19446,8 @@ pub(crate) fn sys_ioctl_local(
             }
             terminal.keyboard_mode =
                 crate::input::console::KeyboardMode::from_ioctl(i32::from_le_bytes(*buf))?;
-            // Input typed in one mode means nothing in another, so Linux drops
-            // it. A key code cannot reach the shell after a game ends.
+            // Input typed in one mode means nothing in another, so it is
+            // dropped. A key code cannot reach the shell after a game ends.
             match pty {
                 Some(pty) => pty.flush_input(),
                 None => proc.terminal.flush_input(),

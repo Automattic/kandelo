@@ -5,7 +5,7 @@
 //! flags, press or release. This module turns that into the key codes a
 //! keyboard sends, keeps what is held down, and holds keys back while the
 //! host pastes. `report` then hands each key to `/dev/input/event0` and to
-//! the console ([`super::console`]), as a Linux keyboard does.
+//! the console ([`super::console`]).
 
 extern crate alloc;
 
@@ -18,7 +18,7 @@ use wasm_posix_shared::input::*;
 
 use crate::process_table::ProcessTable;
 
-/// `KeyboardEvent.code` → key code. Names without a Linux key are absent.
+/// `KeyboardEvent.code` → key code. Names without a key code are absent.
 const BY_POSITION: &[(&str, u16)] = &[
     ("KeyA", KEY_A), ("KeyB", KEY_B), ("KeyC", KEY_C), ("KeyD", KEY_D), ("KeyE", KEY_E),
     ("KeyF", KEY_F), ("KeyG", KEY_G), ("KeyH", KEY_H), ("KeyI", KEY_I), ("KeyJ", KEY_J),
