@@ -5965,6 +5965,21 @@ export class CentralizedKernelWorker {
   }
 
   /**
+   * Tell the kernel how much it may keep for pipes, sockets, shared mappings
+   * and file caches. This is a limit of the machine, whether or not it has a
+   * `/` image.
+   */
+  #setKernelIoBudget(instance: WebAssembly.Instance): void {
+    const setIoBudget = instance.exports.kernel_rootfs_set_io_budget_bytes as ((limit: number) => number) | undefined;
+    if (typeof setIoBudget !== "function") throw new Error("kernel lacks I/O budget export");
+    const ioBudgetBytes = selectRootfsIoBytes(this.config.kernelMaxPages);
+    const ioBudgetStatus = setIoBudget(ioBudgetBytes);
+    if (ioBudgetStatus !== 0) {
+      throw Object.assign(new Error(`kernel refused I/O budget ${ioBudgetBytes} bytes (errno ${-ioBudgetStatus})`), { errno: -ioBudgetStatus });
+    }
+  }
+
+  /**
    * If a rootfs overlay image was configured, have the kernel parse it and
    * install the byte provider before any guest filesystem op runs: publish the
    * wall clock (so base entries are not epoch-stamped), install the image byte
@@ -6026,13 +6041,6 @@ export class CentralizedKernelWorker {
     const journalBudgetStatus = setJournalBudget(journalBudgetBytes);
     if (journalBudgetStatus !== 0) {
       return Object.assign(new Error(`kernel refused journal-state budget ${journalBudgetBytes} bytes (errno ${-journalBudgetStatus})`), { errno: -journalBudgetStatus });
-    }
-    const setIoBudget = instance.exports.kernel_rootfs_set_io_budget_bytes as ((limit: number) => number) | undefined;
-    if (typeof setIoBudget !== "function") throw new Error("kernel lacks I/O budget export");
-    const ioBudgetBytes = selectRootfsIoBytes(this.config.kernelMaxPages);
-    const ioBudgetStatus = setIoBudget(ioBudgetBytes);
-    if (ioBudgetStatus !== 0) {
-      return Object.assign(new Error(`kernel refused I/O budget ${ioBudgetBytes} bytes (errno ${-ioBudgetStatus})`), { errno: -ioBudgetStatus });
     }
 
     const nowMs = Date.now();
@@ -7087,6 +7095,8 @@ export class CentralizedKernelWorker {
 
         // Report the host's memory and load before any guest can ask.
         this.#reportMachineUsage(instance);
+
+        this.#setKernelIoBudget(instance);
 
         // Hand scratch-mount ownership to the in-kernel tmpfs, and the `/`
         // tree to the in-kernel rootfs, before any guest filesystem op runs.

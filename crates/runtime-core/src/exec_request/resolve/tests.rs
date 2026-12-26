@@ -147,6 +147,30 @@ fn a_program_the_host_holds_is_laid_out_when_it_is_attached() {
 }
 
 #[test]
+fn a_program_the_host_holds_may_be_larger_than_the_io_budget() {
+    use crate::process_layout::Limits;
+    let limits = Limits { maximum_pages: 300, threads: 1 };
+    let mut machine = Machine::new();
+    let mut program = wat::parse_str("(module (import \"env\" \"memory\" (memory 18 1024 shared)))").unwrap();
+    // An unnamed custom section. The budget charges two bytes for each.
+    let padding = wasm_posix_shared::platform_limits::LIVE_IO_BUDGET_BYTES / 2 + 1;
+    program.push(0);
+    let mut size = padding;
+    while size >= 0x80 {
+        program.push(size as u8 | 0x80);
+        size >>= 7;
+    }
+    program.push(size as u8);
+    program.resize(program.len() + padding, 0);
+    machine.host.add_executable(b"/bin/large", 0o755, &program);
+    let handle = machine.host.host_open(b"/bin/large", 0, 0).unwrap();
+    let (proc, locks) = machine.table.process_and_advisory_locks(machine.pid).unwrap();
+    let host = &mut machine.host;
+    exec_target::attach_exe_host_handle(proc, locks, host, handle, b"large").unwrap();
+    assert!(exec_target::lay_out_host_program(proc, host, limits).is_ok());
+}
+
+#[test]
 fn a_script_runs_its_interpreter_with_its_own_name() {
     for (line, expected) in [
         ("/bin/program", &["/bin/program", "/bin/script", "one", "two"][..]),
