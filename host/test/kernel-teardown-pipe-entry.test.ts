@@ -217,19 +217,12 @@ describe("teardown and pipe notifications at the kernel entry gate", () => {
     expect(harness.channelView.getUint32(CH_SIG_SI_CODE, true)).toBe(EXIT_RETIRE_SIGNAL_CODE);
   });
 
-  it("drops a stopped channel's obsolete parked completion before its terminal wake", async () => {
+  it("drops the held result of a stopped process before its terminal wake", async () => {
     const harness = makeHarness();
-    const state = harness.worker as unknown as {
-      parkedChannelCompletions: Map<TestChannel, unknown>;
-      deferredStoppedChannels: Map<TestChannel, boolean>;
-      stoppedPids: Set<number>;
-    };
-    state.parkedChannelCompletions = new Map([[harness.channel, {}]]);
-    state.deferredStoppedChannels = new Map([[harness.channel, true]]);
-    state.stoppedPids = new Set([PID]);
+    const channel = harness.channel as { heldResult?: unknown };
+    channel.heldResult = {};
     await harness.worker.beginKernelTeardown();
-    expect(state.parkedChannelCompletions.size).toBe(0);
-    expect(state.deferredStoppedChannels.size).toBe(0);
+    expect(channel.heldResult).toBeUndefined();
     expect(harness.completeChannel).toHaveBeenCalledOnce();
   });
 

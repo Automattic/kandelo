@@ -204,7 +204,6 @@ describe("kernel authority boundary", () => {
       "completeImmediatePollTimeoutForCopybackTest",
       "configureScratchBoundaryHooksForTest",
       "dequeueSignalForDeliveryForTest",
-      "discardStoppedProcessStateForTest",
       "dispatchRegisteredMainChannelForAdvisoryLockTest",
       "dispatchScratchBoundarySyscallForTest",
       "dispatchSpawnForTest",
@@ -215,14 +214,12 @@ describe("kernel authority boundary", () => {
       "drainWakeupEventsForTest",
       "initializeKernelForTest",
       "inspectThreadTransportStateForLifecycleTest",
-      "installParkedCloneCompletionForTest",
       "probeMqueueNotificationCapacityForTest",
       "processQuiescentEpochForTest",
       "readKernelOwnedPathForTest",
       "replaceKernelForScratchBoundaryTest",
       "replaceProcessRegistrationForLifecycleTest",
       "replaceTcpScratchForScratchBoundaryTest",
-      "resumeStoppedProcessForTest",
       "sendSignalForTest",
     ];
 

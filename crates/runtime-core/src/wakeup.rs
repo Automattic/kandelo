@@ -45,6 +45,8 @@ struct WakeupBuffer {
     pty_readiness_changed: UnsafeCell<bool>,
     #[cfg(not(test))]
     exchange_pending: UnsafeCell<bool>,
+    #[cfg(not(test))]
+    maybe_stopped: UnsafeCell<bool>,
 }
 
 unsafe impl Sync for WakeupBuffer {}
@@ -57,6 +59,8 @@ static WAKEUP_BUFFER: WakeupBuffer = WakeupBuffer {
     pty_readiness_changed: UnsafeCell::new(false),
     #[cfg(not(test))]
     exchange_pending: UnsafeCell::new(false),
+    #[cfg(not(test))]
+    maybe_stopped: UnsafeCell::new(false),
 };
 
 // Kernel Wasm execution is serialized, but native unit tests run in parallel.
@@ -116,6 +120,32 @@ pub fn take_exchange_pending() -> bool {
     }
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static TEST_MAYBE_STOPPED: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+}
+
+/// Whether a process may be stopped. Set by every stop, and cleared by
+/// whoever looked at the process table and found none, so that a machine
+/// without stopped processes never looks.
+pub fn maybe_stopped() -> bool {
+    #[cfg(test)]
+    return TEST_MAYBE_STOPPED.with(|stopped| stopped.get());
+    #[cfg(not(test))]
+    unsafe {
+        *WAKEUP_BUFFER.maybe_stopped.get()
+    }
+}
+
+pub fn set_maybe_stopped(value: bool) {
+    #[cfg(test)]
+    TEST_MAYBE_STOPPED.with(|stopped| stopped.set(value));
+    #[cfg(not(test))]
+    unsafe {
+        *WAKEUP_BUFFER.maybe_stopped.get() = value;
+    }
+}
+
 /// Allocate a host-visible readiness token for a listening socket.
 pub fn alloc_accept_wake_idx() -> u32 {
     let next = unsafe { &mut *WAKEUP_BUFFER.next_accept_idx.get() };
@@ -130,6 +160,9 @@ pub fn alloc_accept_wake_idx() -> u32 {
 /// Push a wakeup event into the global buffer.
 pub fn push(idx: u32, wake_type: u8) {
     use wasm_posix_shared::epoll::*;
+    if wake_type == wakeup_event_wire::TYPE_PROCESS_STOPPED {
+        set_maybe_stopped(true);
+    }
     // A pipe's readiness changed: a transfer parked on it re-executes on the
     // next settle (`crate::wait_retry`). The host still receives the event
     // for the waits it continues to own.

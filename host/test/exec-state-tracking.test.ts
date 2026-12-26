@@ -277,6 +277,7 @@ describe("exec host-state transition", () => {
         7,
         { pid: 7, execGeneration: 0n, memory, source: memory, channels: [mainChannel, threadChannel] },
       ]]),
+      channelTids: new Map([[`7:${3 * 65536}`, 8]]),
     });
 
     expect(worker.wakeProcessWorkersForExecRetirement(7, memory)).toEqual(
@@ -353,32 +354,17 @@ describe("exec host-state transition", () => {
         ]),
         activeChannels: [mainChannel, threadChannel, otherChannel],
         pendingCancels: new Set([threadChannel, otherChannel]),
-        stoppedPids: new Set([7, 8]),
-        parkedChannelCompletions: new Map([
-          [mainChannel, { prepared: {}, relistenRequested: true }],
-          [otherChannel, { prepared: {}, relistenRequested: true }],
-        ]),
-        deferredStoppedChannels: new Map([
-          [threadChannel, true],
-          [otherChannel, true],
-        ]),
         channelTids: new Map([
           ["7:256", 11],
           ["8:0", 8],
         ]),
       });
-      const parkedMain = worker.parkedChannelCompletions.get(mainChannel);
-      worker.parkedChannelCompletions.delete(mainChannel);
-      worker.stoppedPids.delete(7);
       const pendingAttachment = await issueThreadAttachment(
         worker,
         mainChannel,
         11,
       );
-      if (parkedMain) {
-        worker.parkedChannelCompletions.set(mainChannel, parkedMain);
-      }
-      worker.stoppedPids.add(7);
+      for (const channel of [mainChannel, otherChannel]) (channel as { heldResult?: unknown }).heldResult = {};
 
       worker.prepareProcessForExec(7);
 
@@ -393,12 +379,8 @@ describe("exec host-state transition", () => {
       expect(worker.activeChannels).toEqual([otherChannel]);
       expect(worker.pendingCancels.has(threadChannel)).toBe(false);
       expect(worker.pendingCancels.has(otherChannel)).toBe(true);
-      expect(worker.stoppedPids.has(7)).toBe(true);
-      expect(worker.stoppedPids.has(8)).toBe(true);
-      expect(worker.parkedChannelCompletions.has(mainChannel)).toBe(false);
-      expect(worker.parkedChannelCompletions.has(otherChannel)).toBe(true);
-      expect(worker.deferredStoppedChannels.has(threadChannel)).toBe(false);
-      expect(worker.deferredStoppedChannels.has(otherChannel)).toBe(true);
+      expect((mainChannel as { heldResult?: unknown }).heldResult).toBeUndefined();
+      expect((otherChannel as { heldResult?: unknown }).heldResult).toBeDefined();
       expect(worker.channelTids.has("7:256")).toBe(false);
       expect(worker.channelTids.get("8:0")).toBe(8);
     } finally {
@@ -1081,6 +1063,7 @@ function createWorker(overrides: Record<string, unknown>): any {
         // the scratch fixture's neutral fresh-process generation; a test
         // that models exec supplies its own through kernelInstance.exports.
         "kernel_get_process_exec_generation",
+        "kernel_hold_if_stopped",
         ...Object.entries(exports)
           .filter(([, value]) => typeof value === "function")
           .map(([name]) => name),

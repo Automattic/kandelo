@@ -83,6 +83,22 @@ pub struct PsyncResume {
     order: u64,
 }
 
+/// A thread that waits for its process to go on.
+struct Held {
+    pid: u32,
+    tid: u32,
+    generation: u64,
+}
+
+/// Process `pid` was stopped or went on, as `si_code` and `si_status` of its
+/// parent's SIGCHLD say.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct StopNotice {
+    pub pid: u32,
+    pub code: i32,
+    pub status: i32,
+}
+
 /// How the kernel answers a park, by the way it ends.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Resume {
@@ -264,6 +280,8 @@ pub struct Parks {
     queue: WaitQueue,
     resume: BTreeMap<WaiterId, Resume>,
     completions: VecDeque<Completion>,
+    /// Threads of stopped processes that came to the kernel ([`Self::hold`]).
+    held: Vec<Held>,
     /// Set by every signal generation; cleared by the sweep that consumes it.
     signals_dirty: bool,
     /// Processes a new park asked to have swept (see [`Self::park`]); a
@@ -280,6 +298,8 @@ pub struct Parks {
     /// Processes whose exit is recorded but not yet announced to the parent
     /// (SIGCHLD, or the SA_NOCLDWAIT auto-reap); see [`note_child_exited`].
     exit_notices: Vec<u32>,
+    /// Stops and continues that are not yet announced to the parent.
+    stop_notices: Vec<StopNotice>,
     /// Wake sources that fired since the last re-execution pass: advisory
     /// lock state, a pipe's readiness. Parked re-executable calls waiting on
     /// one of them are re-run by the next settle.
@@ -330,12 +350,14 @@ impl Parks {
             queue: WaitQueue::new(),
             resume: BTreeMap::new(),
             completions: VecDeque::new(),
+            held: Vec::new(),
             signals_dirty: false,
             sweep_pids: Vec::new(),
             last_park: None,
             eagain_final: false,
             children_dirty: false,
             exit_notices: Vec::new(),
+            stop_notices: Vec::new(),
             dirty_sources: Vec::new(),
             released_retry_bindings: Vec::new(),
             next_psync_order: 0,
@@ -427,6 +449,39 @@ impl Parks {
 
     pub fn pending_completions(&self) -> usize {
         self.completions.len()
+    }
+
+    /// Keep thread `tid` of the stopped process `pid` from going on, at the
+    /// boundary of a system call. Returns the generation of its wait, which
+    /// ends with `FLAG_CONTINUED` once the process goes on.
+    ///
+    /// A process cannot be stopped anywhere else: a thread that computes
+    /// comes here with its next call.
+    pub fn hold(&mut self, pid: u32, tid: u32) -> u64 {
+        if let Some(held) = self.held.iter().find(|held| held.pid == pid && held.tid == tid) {
+            return held.generation;
+        }
+        let channel = self.queue.open_channel();
+        self.queue.release_channel(channel);
+        self.held.push(Held { pid, tid, generation: channel.0 });
+        channel.0
+    }
+
+    /// The threads that are held, with their processes.
+    pub fn held(&self) -> Vec<(u32, u32)> {
+        self.held.iter().map(|held| (held.pid, held.tid)).collect()
+    }
+
+    /// Let every thread of `pid` go on that is held.
+    pub fn let_go(&mut self, pid: u32) {
+        let completions = &mut self.completions;
+        self.held.retain(|&Held { pid: of, tid, generation }| {
+            if of == pid {
+                let flags = wire::FLAG_CONTINUED;
+                completions.push_back(Completion { generation, pid, tid, value: 0, flags, remainder: None });
+            }
+            of != pid
+        });
     }
 
     /// Park `(pid, tid)` until one of `sources` fires or `deadline` passes.
@@ -1097,7 +1152,8 @@ impl Parks {
     }
 
     /// `pthread_cancel` reached a thread parked here: end the park with
-    /// `EINTR`. Returns whether a park existed.
+    /// `EINTR`. Returns whether a park existed. A thread that is held stays
+    /// held, and acts on the cancellation when it goes on.
     pub fn cancel_task(&mut self, pid: u32, tid: u32) -> bool {
         if let Some(id) = self.psync_task_waiter(pid, tid) {
             if crate::psync::condition_ended(self, id, ConditionWake::Cancelled, i64::MIN) {
@@ -1121,6 +1177,7 @@ impl Parks {
         for wakeup in self.queue.cancel_task(pid, tid) {
             self.forget(wakeup);
         }
+        self.held.retain(|held| held.pid != pid || held.tid != tid);
         self.retire_direct(|park| park.pid == pid && park.tid == tid);
     }
 
@@ -1131,6 +1188,7 @@ impl Parks {
             self.forget(wakeup);
         }
         self.completions.retain(|c| c.pid != pid);
+        self.held.retain(|held| held.pid != pid);
         self.retire_direct(|park| park.pid == pid);
         self.released_retry_bindings.retain(|&(p, _, _)| p != pid);
         self.finished_epoll.retain(|&(p, _, _, _)| p != pid);
@@ -1156,7 +1214,8 @@ impl Parks {
         });
     }
 
-    /// Move up to `max` records into `out`; the rest stay queued in order.
+    /// Move up to `max` records into `out`; the rest stay queued in order. So
+    /// do those of processes that are `stopped`.
     ///
     /// A record that owes a `rem` write gets it first, through
     /// `write_guest(pid, addr, bytes)` (the kernel's cross-memory write);
@@ -1168,21 +1227,25 @@ impl Parks {
         out: &mut [u8],
         max: u32,
         now_ns: MonotonicNs,
+        stopped: &dyn Fn(u32) -> bool,
         write_guest: &mut dyn FnMut(u32, u64, &[u8]) -> bool,
     ) -> u32 {
         let fit = (out.len() / wire::RECORD_BYTES).min(max as usize);
-        let count = fit.min(self.completions.len());
-        for i in 0..count {
-            let mut completion = self
-                .completions
-                .pop_front()
-                .expect("count is bounded by the queue length");
+        let (mut count, mut kept) = (0, 0);
+        while count < fit && kept < self.completions.len() {
+            if stopped(self.completions[kept].pid) {
+                kept += 1;
+                continue;
+            }
+            let mut completion = self.completions.remove(kept).expect("it was just looked at");
+            let i = count;
             if let Some(remainder) = completion.remainder.take() {
                 if !write_guest(completion.pid, remainder.addr, &remainder.timespec_at(now_ns)) {
                     completion.value = -(Errno::EFAULT as i32);
                 }
             }
             completion.encode(&mut out[i * wire::RECORD_BYTES..(i + 1) * wire::RECORD_BYTES]);
+            count += 1;
         }
         count as u32
     }
@@ -1382,6 +1445,17 @@ pub fn note_child_exited(pid: u32) {
         p.exit_notices.push(pid);
         p.children_dirty = true;
     });
+}
+
+/// A process was stopped or went on. The kernel tells its parent at the next
+/// settle, when the process table is in hand.
+pub fn note_child_stopped(notice: StopNotice) {
+    with(|p| p.stop_notices.push(notice));
+}
+
+/// Take the queued stops and continues, oldest first.
+pub fn take_stop_notices() -> Vec<StopNotice> {
+    with(|p| core::mem::take(&mut p.stop_notices))
 }
 
 /// Advisory-lock state changed (a lock was released or downgraded, an owner
@@ -1724,12 +1798,44 @@ mod tests {
         futex(&mut parks, 7, 9, 0x10, None);
         parks.futex_wake(7, 0x10, usize::MAX, ANY);
         let mut out = [0u8; wire::RECORD_BYTES];
-        assert_eq!(parks.drain(&mut out, 8, 0, &mut |_, _, _| unreachable!()), 1, "only one record fits");
+        assert_eq!(parks.drain(&mut out, 8, 0, &|_| false, &mut |_, _, _| unreachable!()), 1, "only one record fits");
         assert_eq!(u64::from_le_bytes(out[0..8].try_into().unwrap()), a);
         assert_eq!(u32::from_le_bytes(out[8..12].try_into().unwrap()), 7);
         assert_eq!(u32::from_le_bytes(out[12..16].try_into().unwrap()), 8);
         assert_eq!(i32::from_le_bytes(out[16..20].try_into().unwrap()), 0);
         assert_eq!(parks.pending_completions(), 1, "the other record stays queued");
+    }
+
+    #[test]
+    fn threads_of_a_stopped_process_wait_until_it_goes_on() {
+        let mut parks = Parks::new();
+        let held = parks.hold(1, 1);
+        assert_eq!(parks.hold(1, 1), held, "it waits once");
+        parks.hold(1, 2);
+        parks.hold(1, 3);
+        parks.hold(2, 2);
+        parks.retire_task(1, 3);
+        assert_eq!(parks.held(), [(1, 1), (1, 2), (2, 2)]);
+        // What the kernel decides meanwhile waits too, but not for others.
+        futex(&mut parks, 1, 4, 0x10, None);
+        futex(&mut parks, 3, 3, 0x10, None);
+        parks.futex_wake(1, 0x10, 1, ANY);
+        parks.futex_wake(3, 0x10, 1, ANY);
+        let mut out = [0u8; 8 * wire::RECORD_BYTES];
+        let mut drain = |parks: &mut Parks, stopped: u32| {
+            let count = parks.drain(&mut out, 8, 0, &|pid| pid == stopped, &mut |_, _, _| true) as usize;
+            out[..count * wire::RECORD_BYTES].chunks(wire::RECORD_BYTES).map(|record| {
+                let word = |at: usize| u32::from_le_bytes(record[at..at + 4].try_into().unwrap());
+                (word(wire::PID_OFFSET), word(wire::TID_OFFSET), word(wire::FLAGS_OFFSET))
+            }).collect::<Vec<_>>()
+        };
+        assert_eq!(drain(&mut parks, 1), [(3, 3, 0)]);
+        parks.let_go(1);
+        assert_eq!(drain(&mut parks, 1), []);
+        let continued = wire::FLAG_CONTINUED;
+        assert_eq!(drain(&mut parks, 0), [(1, 4, 0), (1, 1, continued), (1, 2, continued)]);
+        parks.retire_process(2);
+        assert_eq!(parks.held(), []);
     }
 
     fn table_with_process() -> (ProcessTable, u32) {
@@ -2013,7 +2119,7 @@ mod tests {
 
         let mut writes = Vec::new();
         let mut out = [0u8; wire::RECORD_BYTES];
-        let drained = parks.drain(&mut out, 1, 1_000 * MS, &mut |p, addr, bytes| {
+        let drained = parks.drain(&mut out, 1, 1_000 * MS, &|_| false, &mut |p, addr, bytes| {
             writes.push((p, addr, bytes.to_vec()));
             true
         });
@@ -2044,7 +2150,7 @@ mod tests {
         parks.note_signal_generated();
         parks.sweep_signals(&table);
         let mut out = [0u8; wire::RECORD_BYTES];
-        parks.drain(&mut out, 1, 0, &mut |_, _, _| false);
+        parks.drain(&mut out, 1, 0, &|_| false, &mut |_, _, _| false);
         assert_eq!(
             i32::from_le_bytes(out[16..20].try_into().unwrap()),
             -(Errno::EFAULT as i32)

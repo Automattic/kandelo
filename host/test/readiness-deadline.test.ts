@@ -171,6 +171,7 @@ function createHarness(
         "kernel_get_process_exit_signal",
         "kernel_get_fd_pipe_idx",
         "kernel_handle_channel",
+        "kernel_hold_if_stopped",
         "kernel_set_current_tid",
         "kernel_trace_syscall",
         "kernel_take_process_timer_cleanup",

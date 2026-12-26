@@ -138,7 +138,6 @@ function createWorker(
     kernel_get_process_exit_signal: () => -1,
     kernel_get_process_exit_status: () => -1,
     kernel_get_process_state: () => PROCESS_STATE_RUNNING,
-    kernel_has_sa_nocldstop: () => 0,
     kernel_pick_signal_target_tid: () => 0,
     kernel_set_current_tid: () => 0,
     kernel_thread_has_deliverable: () => 0,

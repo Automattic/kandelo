@@ -618,6 +618,10 @@ pub mod wakeup_event_wire {
     /// may now finish, so hosts apply their broad retry. Pipe indices never
     /// reach the reserved top of the `u32` range.
     pub const IDX_FENCE_READY: u32 = u32::MAX;
+
+    /// Added to the count of records that `kernel_settle_wakeup_events`
+    /// returns while a process is stopped.
+    pub const SETTLED_STOPPED: u32 = 1 << 30;
 }
 
 /// Checked outcome of one DRI cleanup effect the kernel asks the host to
@@ -707,6 +711,10 @@ pub mod wait_completion_wire {
     /// decided it. The host must not publish it again: it only retires its
     /// own bookkeeping for the request (and re-listens on the channel).
     pub const FLAG_PUBLISHED: u32 = 4;
+    /// This was no system call: the process of the thread was stopped
+    /// (`kernel_hold_if_stopped`), and goes on now. The host does with the
+    /// thread what it held back.
+    pub const FLAG_CONTINUED: u32 = 8;
 }
 
 /// Cross-layer layout values and defensive limits for the non-forking spawn
@@ -3126,7 +3134,9 @@ pub mod abi {
     ///     `kernel_launch_first`).
     /// 91: the kernel runs `fork` and `vfork` (`kernel_launch_fork`), and
     ///     decides when a `vfork` parent goes on.
-    pub const HOST_ADAPTER_VERSION: u32 = 91;
+    /// 92: the kernel holds the threads of a stopped process
+    ///     (`kernel_hold_if_stopped`).
+    pub const HOST_ADAPTER_VERSION: u32 = 92;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3327,7 +3337,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_handle_channel_record"),
         HostAdapterKernelExport::optional("kernel_handle_channel_record_complete"),
         HostAdapterKernelExport::required("kernel_handle_guest_io"),
-        HostAdapterKernelExport::required("kernel_has_sa_nocldstop"),
+        HostAdapterKernelExport::required("kernel_hold_if_stopped"),
         HostAdapterKernelExport::required("kernel_host_adapter_manifest_len"),
         HostAdapterKernelExport::required("kernel_host_adapter_manifest_ptr"),
         HostAdapterKernelExport::required("kernel_host_program_layout"),
