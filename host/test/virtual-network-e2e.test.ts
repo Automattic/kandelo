@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import * as net from "node:net";
 import { resolveBinary, tryResolveBinaries } from "../src/binary-resolver";
 import { LocalVirtualNetwork } from "../src/networking/virtual-network";
+import { NodeKernelHost } from "../src/node-kernel-host";
 import { NodePlatformIO } from "../src/vfs/host-directories";
 import type { PlatformIO } from "../src/types";
 import { runCentralizedProgram, type RunProgramOptions } from "./centralized-test-helper";
@@ -316,27 +317,32 @@ describe.skipIf(!tcpServerPath)("Node TCP guest socket integration", () => {
   it("keeps a fork-inherited accepted socket alive after the parent exits", async () => {
     const port = await unusedTcpPort();
     const bulkBytes = 2 * 1024 * 1024;
-    const serverRun = runNetworkProgram({
-      programPath: tcpServerPath!,
-      argv: ["virtual-tcp-echo-server", String(port), "fork-bulk", String(bulkBytes)],
-      io: new NodePlatformIO(),
-      timeout: 10_000,
-    });
+    let output = "";
+    const print = (_pid: number, bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
+    // The child answers after its parent is gone, so the machine has to outlive
+    // the program it was started for. runCentralizedProgram's does not.
+    const machine = new NodeKernelHost({ enableTcpNetwork: true, onStdout: print, onStderr: print });
+    try {
+      await machine.init(Uint8Array.from(kernelWasmBytes).buffer);
+      const parent = machine.spawn(
+        Uint8Array.from(readFileSync(tcpServerPath!)).buffer,
+        ["virtual-tcp-echo-server", String(port), "fork-bulk", String(bulkBytes)],
+      );
+      const socket = await connectLoopbackWithRetry(port);
+      expect(await parent, output).toBe(0);
+      const response = await readReplyAfterRequest(socket, "ping");
 
-    const socket = await connectLoopbackWithRetry(port);
-    const server = await serverRun;
-    const response = await readReplyAfterRequest(socket, "ping");
+      expect(output).toBe("");
+      expect(response.subarray(0, 9).toString("utf8")).toBe("echo:ping");
+      expect(response).toHaveLength(9 + bulkBytes);
+      expect(response.subarray(9).every((byte) => byte === 0x78)).toBe(true);
 
-    expect(server.exitCode).toBe(0);
-    expect(server.stdout).toBe("");
-    expect(server.stderr).toBe("");
-    expect(response.subarray(0, 9).toString("utf8")).toBe("echo:ping");
-    expect(response).toHaveLength(9 + bulkBytes);
-    expect(response.subarray(9).every((byte) => byte === 0x78)).toBe(true);
-
-    // The listener must remain tracked by the child after parent cleanup and
-    // then close when the child becomes the final owner.
-    await waitForReusableTcpPort(port);
+      // The listener must remain tracked by the child after parent cleanup and
+      // then close when the child becomes the final owner.
+      await waitForReusableTcpPort(port);
+    } finally {
+      await machine.destroy();
+    }
   }, 15_000);
 
   it("wakes a blocked accepted read on a zero-byte peer FIN", async () => {
