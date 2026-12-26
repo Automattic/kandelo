@@ -4,12 +4,14 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { tryResolveBinary } from "../../../../host/src/binary-resolver";
+import { EXTENSION_REQUEST_STACK_FAULT_V1 } from "../../../../host/src/generated/abi";
 import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
 import { NodePlatformIO } from "../../../../host/src/platform/node";
 import { ensureDirRecursive, writeVfsFile } from "../../../../images/vfs/lib/image-helpers";
 import {
   makeHostScratchTempRoot,
   runCentralizedProgram,
+  type RunProgramOptions,
 } from "../../../../host/test/centralized-test-helper";
 import { KandeloImageFs } from "../../../../images/vfs/lib/kandelo-image-fs";
 
@@ -18,12 +20,16 @@ const phpFpmPath = tryResolveBinary("programs/php/php-fpm.wasm");
 const curlSoPath = tryResolveBinary("programs/php/curl.so");
 
 /** Runs PHP source text, without `<?php`, in the command-line PHP. */
-function runPhp(source: string, args: string[] = []) {
+function runPhp(
+  source: string,
+  args: string[] = [],
+  options: Partial<RunProgramOptions> = { io: new NodePlatformIO() },
+) {
   return runCentralizedProgram({
     programPath: phpPath!,
     argv: ["php", "-n", "-d", "display_errors=stderr", "-d", "log_errors=0", ...args, "-r", source],
-    io: new NodePlatformIO(),
     timeout: 120_000,
+    ...options,
   });
 }
 
@@ -159,19 +165,49 @@ describe.skipIf(!phpPath)("PHP fibers on Kandelo", () => {
   // print_r() recurses in C without checking Zend's limit, so the SDK's
   // stack guard has to stop it, at the end of the fiber's stack and not of the
   // much larger main stack.
+  //
+  // SIGSEGV alone does not show that the guard did: a stray write below the
+  // stack, or an overflow handler that recurses until the engine's own call
+  // stack runs out, ends in SIGSEGV too. Only the guard's handler makes the
+  // stack-fault request, with the stack pointer it refused, so the syscall
+  // trace has to show one, for an address just below the fiber's stack.
   it("stops C recursion that overflows a fiber's stack with SIGSEGV", async () => {
-    const nested = `
+    const stackSize = 128 * 1024;
+    // The overflow happens in a child because the trace is complete only when
+    // the program itself exits, which a program killed by a signal never does.
+    const { stdout, stderr, exitCode, syscallTrace } = await runPhp(`
       $value = [];
       for ($i = 0; $i < 3000; $i++) $value = [$value];
       $print = function () use ($value) { echo strlen(print_r($value, true)) > 3000 ? "printed\\n" : "short\\n"; };
-    `;
-    const onMain = await runPhp(`${nested} $print();`);
-    expect(onMain.stdout, onMain.stderr).toBe("printed\n");
-    expect(onMain.exitCode).toBe(0);
-    const inFiber = await runPhp(`${nested} (new Fiber($print))->start();`,
-      ["-d", "fiber.stack_size=131072"]);
-    expect(inFiber.stdout, inFiber.stderr).toBe("");
-    expect(inFiber.exitCode, inFiber.stderr).toBe(128 + 11);
+      $print();
+      $pid = pcntl_fork();
+      if ($pid === 0) {
+          $before = file("/proc/self/maps");
+          (new Fiber(function () use ($print, $before) {
+              // The mapping of this fiber's stack is new.
+              echo implode(array_diff(file("/proc/self/maps"), $before));
+              $print();
+          }))->start();
+          exit(0);
+      }
+      pcntl_waitpid($pid, $status);
+      echo pcntl_wifsignaled($status) ? "signal " . pcntl_wtermsig($status) : "not killed", "\\n";
+    `, ["-d", `fiber.stack_size=${stackSize}`], { captureSyscallTrace: true });
+    expect(stderr).toBe("");
+    expect(stdout).toMatch(/^printed\n(?:[0-9a-f]+-[0-9a-f]+ [^\n]*\n)+signal 11\n$/);
+    expect(exitCode).toBe(0);
+
+    const stacks = [...stdout.matchAll(/^([0-9a-f]+)-([0-9a-f]+) /gm)]
+      .map(([, start, end]) => ({ start: parseInt(start, 16), end: parseInt(end, 16) }))
+      .filter(({ start, end }) => end - start === stackSize);
+    expect(stacks, stdout).toHaveLength(1);
+    const refused = syscallTrace!
+      .filter(({ nr }) => nr === EXTENSION_REQUEST_STACK_FAULT_V1)
+      .map(({ args }) => Number(args[0]));
+    expect(refused, "stack-fault requests").toHaveLength(1);
+    // print_r's frames are far smaller than 4 KiB.
+    expect(refused[0]).toBeLessThan(stacks[0].start);
+    expect(refused[0]).toBeGreaterThan(stacks[0].start - 4096);
   }, 240_000);
 
   describe.skipIf(!curlSoPath)("inside a loaded extension", () => {
