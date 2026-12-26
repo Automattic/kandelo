@@ -27596,6 +27596,12 @@ export class CentralizedKernelWorker {
     // reused addresses contain stale data from previous allocations,
     // corrupting musl's malloc metadata (infinite loops / heap corruption).
     //
+    // Stop at the memory's size before this call: no program has used the
+    // pages memory.grow just added, and the engine provides them zeroed.
+    // WHY: writing zeros makes the host commit every page, while a program
+    // may map far more than it uses. Ruby maps about 270 MB at startup for a
+    // table it hardly fills, and each Ruby then held all of it.
+    //
     // For mremap, the existing prefix [old_addr, old_addr + old_len) MUST be
     // preserved (mremap is content-preserving — that's the contract mallocng's
     // realloc relies on). Only zero the *new tail* [old_len, new_len) when the
@@ -27604,9 +27610,8 @@ export class CentralizedKernelWorker {
     if (mmapLen > 0) {
       const PAGE_SIZE = 65536; // Wasm page size
       const alignedLen = Math.ceil(mmapLen / PAGE_SIZE) * PAGE_SIZE;
-      const newBytes = processMemoryByteLength(source);
       let zeroStart = mmapAddr;
-      const zeroEnd = Math.min(mmapAddr + alignedLen, newBytes);
+      const zeroEnd = Math.min(mmapAddr + alignedLen, currentBytes);
       if (syscallNr === SYS_MREMAP) {
         const oldAddr = origArgs[0];
         const oldLen = origArgs[1];
