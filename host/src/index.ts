@@ -13,7 +13,7 @@ export type {
 } from "./kernel-worker";
 export { SYSCALL_NAMES } from "./kernel-worker";
 export { SyscallChannel, ChannelStatus } from "./channel";
-export { NodePlatformIO } from "./platform/node";
+export { NodePlatformIO } from "./vfs/host-fs";
 export { SharedPipeBuffer } from "./shared-pipe-buffer";
 export { NodeWorkerAdapter, MockWorkerAdapter, MockWorkerHandle } from "./worker-adapter";
 export { centralizedWorkerMain, centralizedThreadWorkerMain } from "./worker-main";

@@ -16,7 +16,7 @@ import {
   readProducerPosition,
   type PcmTransportDescriptor,
 } from "../src/audio/pcm-transport";
-import { NodePlatformIO } from "../src/platform/node";
+import { NodePlatformIO } from "../src/vfs/host-fs";
 import { resolveBinary } from "../src/binary-resolver";
 import type { CentralizedKernelWorker } from "../src/kernel-worker";
 import { ABI_SYSCALLS } from "../src/generated/abi";

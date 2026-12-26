@@ -10,8 +10,7 @@ import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { OPEN_FLAGS } from "../src/generated/abi";
-import { NodePlatformIO } from "../src/platform/node";
-import { HostFileSystem } from "../src/vfs/host-fs";
+import { HostFileSystem, NodePlatformIO } from "../src/vfs/host-fs";
 
 const roots: string[] = [];
 afterEach(() => {

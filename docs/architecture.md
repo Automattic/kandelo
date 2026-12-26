@@ -358,7 +358,7 @@ Key host components:
 |-----------|------|---------|
 | CentralizedKernelWorker | `kernel-worker.ts` | Manages the kernel instance and process channels. Still handles some legacy syscall marshalling and blocking retries |
 | SyscallChannel | `channel.ts` | Typed view into SharedArrayBuffer channel region |
-| NodePlatformIO | `platform/node.ts` | Node.js handle-only `*at` filesystem calls, networking, clocks, random |
+| NodePlatformIO | `vfs/host-fs.ts` | The Node host's whole file system as `/`, for a machine started without a root image: a `VirtualPlatformIO` with one `HostFileSystem` |
 | VirtualPlatformIO | `vfs/vfs.ts` | Host-mount router for directories mounted beneath the kernel's `/` — used by both Node and browser hosts |
 | HostFileSystem | `vfs/host-fs.ts` | Backend that proxies to a Node host directory |
 | OpfsFileSystem | `vfs/opfs.ts` | Origin Private File System (browser persistence) |

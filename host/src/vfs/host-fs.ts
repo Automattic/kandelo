@@ -44,7 +44,15 @@ import {
   OPEN_FLAGS,
   SEEK_WHENCE,
 } from "../generated/abi";
-import { ST_NOSUID, type FileSystemBackend, type DirEntry, type LstatChain } from "./types";
+import { NodeTimeProvider } from "./time";
+import {
+  ST_NOSUID,
+  type FileSystemBackend,
+  type DirEntry,
+  type LstatChain,
+  type MountConfig,
+} from "./types";
+import { VirtualPlatformIO } from "./vfs";
 import { DEFAULT_STATFS_BLOCK_SIZE, DEFAULT_STATFS_NAMELEN } from "../statfs";
 
 const MAX_SIGNED_I64 = (1n << 63n) - 1n;
@@ -140,7 +148,7 @@ function asSafeInteger(value: number | bigint | undefined): number {
   return Math.min(Math.floor(value), Number.MAX_SAFE_INTEGER);
 }
 
-export function nativeStatfs(path: string): StatfsResult {
+function nativeStatfs(path: string): StatfsResult {
   const statfs = fs.statfsSync(path, { bigint: false });
   const bsize = asSafeInteger(statfs.bsize) || DEFAULT_STATFS_BLOCK_SIZE;
   return {
@@ -254,13 +262,28 @@ export class HostFileSystem implements FileSystemBackend {
    * back to a mount-relative path before continuing. This preserves readlink(2)
    * output while allowing stat/open/chmod to follow absolute in-guest links.
    */
-  private safePath(relative: string, followFinal?: boolean): string;
-  private safePath(relative: string, followFinal: boolean, readStats: true): fs.BigIntStats;
-  private safePath(
+  private safePath(relative: string, followFinal = true): string {
+    return this.walk(relative, followFinal, false).path;
+  }
+
+  /** `safePath` of an entry that exists, with its status. */
+  private locate(relative: string, followFinal = true): { path: string; stat: fs.BigIntStats } {
+    const { path, stat } = this.walk(relative, followFinal, true);
+    // The walk leaves a trailing slash on a non-directory, and a path that
+    // ends in `..`, to the native call.
+    return {
+      path,
+      stat: stat ?? (followFinal ? fs.statSync : fs.lstatSync)(path, { bigint: true }),
+    };
+  }
+
+  private walk(
     relative: string,
-    followFinal = true,
-    readStats = false,
-  ): string | fs.BigIntStats {
+    followFinal: boolean,
+    mustExist: boolean,
+  ): { path: string; stat?: fs.BigIntStats } {
+    const near = this.fromWalkedDirectory(relative, followFinal, mustExist);
+    if (near !== null) return near;
     const hadTrailingSlash = relative.length > 1 && /\/+$/.test(relative);
     let current = this.rootPath;
     let pending = this.pathParts(relative);
@@ -269,16 +292,6 @@ export class HostFileSystem implements FileSystemBackend {
     // The mount-relative path of `current` while it is still one the walk
     // may record: every component a directory, none `..` or a symlink.
     let walked: string | null = "";
-    const reused = this.reuseWalkedPrefix(pending);
-    if (reused !== null) {
-      walked = reused.key;
-      current = joinNative(this.rootPath, reused.key);
-      pending = pending.slice(reused.length);
-      // The whole path is a walked directory, and its identity check just
-      // read its lstat, which for a directory is also its stat.
-      if (pending.length === 0) finalStat = reused.stat;
-    }
-
     while (pending.length > 0) {
       const part = pending.shift()!;
       if (part === ".") continue;
@@ -295,15 +308,10 @@ export class HostFileSystem implements FileSystemBackend {
       const isFinal = pending.length === 0;
       const shouldFollow = !isFinal || followFinal;
 
-      let lst: fs.BigIntStats | null = null;
-      try {
-        lst = fs.lstatSync(candidate, { bigint: true });
-      } catch (err: any) {
-        if (!readStats && isFinal && err?.code === "ENOENT") {
-          current = candidate;
-          break;
-        }
-        throw err;
+      const lst = fs.lstatSync(candidate, { bigint: true, throwIfNoEntry: (mustExist || !isFinal) as false });
+      if (lst === undefined) {
+        current = candidate;
+        break;
       }
 
       if (shouldFollow && lst.isSymbolicLink()) {
@@ -353,41 +361,56 @@ export class HostFileSystem implements FileSystemBackend {
       current += nodePath.sep;
     }
     this.assertWithinRoot(current);
-    if (!readStats) return current;
-    // The last component was already inspected by this walk. Let the native
-    // call handle a trailing slash on a non-directory and paths ending in a
-    // walked prefix, dot, or parent component.
-    if (finalStat && (!hadTrailingSlash || finalStat.isDirectory())) return finalStat;
-    return followFinal
-      ? fs.statSync(current, { bigint: true })
-      : fs.lstatSync(current, { bigint: true });
+    return hadTrailingSlash && finalStat?.isDirectory() !== true
+      ? { path: current }
+      : { path: current, stat: finalStat };
   }
 
   /**
-   * The longest walked prefix of `parts` that is still the directory it
-   * was, with its number of names and its `lstat` from that check, or
-   * `null` to walk from the root. A directory is not a symlink, so reusing
-   * a final component is the same whether the caller follows it, and its
-   * `lstat` is also its `stat`.
+   * Resolve `relative` from a directory walked before, itself or its parent,
+   * if that is still the directory it was; `null` to walk from the root.
+   *
+   * WHY this needs no parsing: a recorded key holds only plain names joined by
+   * `/`, so a spelling with an empty name, `.` or `..` above the last name
+   * matches none. The kernel walks a path one directory at a time, so the
+   * parent of what it asks for is nearly always recorded.
    */
-  private reuseWalkedPrefix(
-    parts: readonly string[],
-  ): { key: string; length: number; stat: fs.BigIntStats } | null {
-    for (let length = parts.length; length > 0; length--) {
-      const prefix = parts.slice(0, length);
-      if (prefix.includes("..")) continue;
-      const key = prefix.join("/");
-      const identity = this.walkedDirectories.get(key);
-      if (identity === undefined) continue;
-      let now: fs.BigIntStats | undefined;
-      try {
-        now = fs.lstatSync(joinNative(this.rootPath, key), { bigint: true, throwIfNoEntry: false });
-      } catch { /* treated as changed */ }
-      if (now !== undefined && now.isDirectory() && now.dev === identity.dev && now.ino === identity.ino) {
-        return { key, length, stat: now };
-      }
-      this.walkedDirectories.delete(key);
+  private fromWalkedDirectory(
+    relative: string,
+    followFinal: boolean,
+    mustExist: boolean,
+  ): { path: string; stat?: fs.BigIntStats } | null {
+    if (relative === "/") return { path: this.rootPath };
+    if (!relative.startsWith("/")) return null;
+    const key = relative.slice(1);
+    const itself = this.stillWalked(key);
+    if (itself !== null) return itself;
+    const slash = key.lastIndexOf("/");
+    const name = key.slice(slash + 1);
+    if (name === "" || name === "." || name === "..") return null;
+    const parent = slash < 0 ? { path: this.rootPath } : this.stillWalked(key.slice(0, slash));
+    if (parent === null) return null;
+    const path = joinNative(parent.path, name);
+    const stat = fs.lstatSync(path, { bigint: true, throwIfNoEntry: mustExist as false });
+    if (stat === undefined) return { path };
+    if (followFinal && stat.isSymbolicLink()) return null;
+    if (stat.isDirectory()) this.recordWalkedDirectory(key, stat);
+    return { path, stat };
+  }
+
+  /** A walked directory and its `lstat`, or `null` if it is not what it was. */
+  private stillWalked(key: string): { path: string; stat: fs.BigIntStats } | null {
+    const identity = this.walkedDirectories.get(key);
+    if (identity === undefined) return null;
+    const path = joinNative(this.rootPath, key);
+    let stat: fs.BigIntStats | undefined;
+    try {
+      stat = fs.lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    } catch { /* treated as changed */ }
+    if (stat !== undefined && stat.isDirectory() && stat.dev === identity.dev && stat.ino === identity.ino) {
+      return { path, stat };
     }
+    this.walkedDirectories.delete(key);
     return null;
   }
 
@@ -729,11 +752,11 @@ export class HostFileSystem implements FileSystemBackend {
   // ── Path-based operations ───────────────────────────────────
 
   stat(path: string): StatResult {
-    return this.toStatResult(this.safePath(path, true, true));
+    return this.toStatResult(this.locate(path).stat);
   }
 
   lstat(path: string): StatResult {
-    return this.toStatResult(this.safePath(path, false, true));
+    return this.toStatResult(this.locate(path, false).stat);
   }
 
   /**
@@ -772,7 +795,7 @@ export class HostFileSystem implements FileSystemBackend {
   }
 
   pathconf(path: string, name: number): PathconfValue {
-    fs.statSync(this.safePath(path), { bigint: true });
+    this.locate(path);
     return backendPathconf(name, {
       supportsSymlinks: true,
       timestampResolutionNs: 1_000_000,
@@ -791,26 +814,20 @@ export class HostFileSystem implements FileSystemBackend {
   }
 
   rmdir(path: string): void {
-    const nativePath = this.safePath(path, false);
-    const stat = fs.lstatSync(nativePath, { bigint: true });
+    const { path: nativePath, stat } = this.locate(path, false);
     this.walkedDirectories.clear();
     fs.rmdirSync(nativePath);
     this.metadata.forget(stat);
   }
 
   unlink(path: string): void {
-    const nativePath = this.safePath(path, false);
-    const stat = fs.lstatSync(nativePath, { bigint: true });
+    const { path: nativePath, stat } = this.locate(path, false);
     fs.unlinkSync(nativePath);
     if (stat.nlink <= 1n) this.metadata.forget(stat);
   }
 
   rename(oldPath: string, newPath: string): void {
-    const nativeNewPath = this.safePath(newPath, false);
-    let replaced: fs.BigIntStats | undefined;
-    try {
-      replaced = fs.lstatSync(nativeNewPath, { bigint: true });
-    } catch {}
+    const { path: nativeNewPath, stat: replaced } = this.walk(newPath, false, false);
     const nativeOldPath = this.safePath(oldPath, false);
     this.walkedDirectories.clear();
     fs.renameSync(nativeOldPath, nativeNewPath);
@@ -837,25 +854,19 @@ export class HostFileSystem implements FileSystemBackend {
   }
 
   chmod(path: string, mode: number): void {
-    const nativePath = this.safePath(path);
-    this.chmodEntry(
-      fs.statSync(nativePath, { bigint: true }),
-      mode,
-      pathAccess(nativePath),
-    );
+    const { path: nativePath, stat } = this.locate(path);
+    this.chmodEntry(stat, mode, pathAccess(nativePath));
   }
 
   chown(path: string, uid: number, gid: number): void {
-    const nativePath = this.safePath(path);
-    const s = fs.statSync(nativePath, { bigint: true });
+    const { path: nativePath, stat: s } = this.locate(path);
     this.metadata.chown(s, uid, gid, stampNativeStatusChange(s, pathAccess(nativePath)));
   }
 
   lchown(path: string, uid: number, gid: number): void {
-    const nativePath = this.safePath(path, false);
+    const { path: nativePath, stat: s } = this.locate(path, false);
     // A symlink gets no native stamp (see stampNativeStatusChange), so
     // pathAccess following it never runs for one.
-    const s = fs.lstatSync(nativePath, { bigint: true });
     this.metadata.chown(s, uid, gid, stampNativeStatusChange(s, pathAccess(nativePath)));
   }
 
@@ -910,5 +921,37 @@ export class HostFileSystem implements FileSystemBackend {
     if (!dir) throw new Error("Invalid dir handle");
     dir.closeSync();
     this.dirHandles.delete(handle);
+  }
+}
+
+/**
+ * One mount per Windows drive. Guest paths are POSIX paths, so a caller names
+ * `C:\Users` as `/C/Users`, with either case of the drive letter.
+ */
+export function windowsDriveMounts(
+  driveExists: (root: string) => boolean = fs.existsSync,
+): MountConfig[] {
+  const mounts: MountConfig[] = [];
+  for (const letter of "ABCDEFGHIJKLMNOPQRSTUVWXYZ") {
+    const root = `${letter}:/`;
+    if (!driveExists(root)) continue;
+    const backend = new HostFileSystem(root, `/${letter}`);
+    for (const name of [letter, letter.toLowerCase()]) {
+      mounts.push({ mountPoint: `/${name}`, backend, nosuid: true });
+    }
+  }
+  return mounts;
+}
+
+/** The host's whole file system as `/`, for a machine started without a root image. */
+export class NodePlatformIO extends VirtualPlatformIO {
+  constructor() {
+    super(
+      [
+        { mountPoint: "/", backend: new HostFileSystem("/"), nosuid: true },
+        ...(process.platform === "win32" ? windowsDriveMounts() : []),
+      ],
+      new NodeTimeProvider(),
+    );
   }
 }
