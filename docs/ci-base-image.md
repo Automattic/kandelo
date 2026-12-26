@@ -186,7 +186,9 @@ these rules:
   denies the delegated tool its files, so a compile under a bind-mounted
   `/__w` fails there. A Linux runner's bind mounts are local directories.
 - The runner's `--network` and its Docker socket mount are not used by the
-  guest; the guest reaches the network through the daemon's TCP host.
+  guest; the guest reaches the network through the daemon, which turns on
+  the Node host's outside TCP, and its UDP too (`udpNetwork` in
+  `guest-daemon.json`), as curl's formula test makes an HTTP/3 request.
 
 ## Test it
 

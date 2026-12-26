@@ -401,7 +401,7 @@ async function handleInit(msg: InitMessage) {
     throw new Error("enableTcpNetwork and offlineEgressLink are exclusive: a machine has one egress link");
   }
   if (msg.enableTcpNetwork) {
-    io.network = new TcpNetworkBackend();
+    io.network = new TcpNetworkBackend({ udp: msg.enableUdpNetwork });
   } else if (msg.offlineEgressLink) {
     io.network = new OfflineEgressBackend();
   }

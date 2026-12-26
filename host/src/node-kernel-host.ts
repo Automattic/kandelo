@@ -189,6 +189,13 @@ export interface NodeKernelHostOptions {
    *  external hosts via Node `net.Socket`. */
   enableTcpNetwork?: boolean;
   /**
+   * Also let wasm programs send UDP to external hosts, and receive the
+   * answers, through host UDP sockets. Off unless set: `enableTcpNetwork`
+   * alone does not allow it. Needs `enableTcpNetwork`, whose egress link
+   * carries it.
+   */
+  enableUdpNetwork?: boolean;
+  /**
    * Publish guest TCP listeners as native host ports when the configured
    * backend does not own them. Defaults to true. Set false to preserve
    * guest TCP and outbound networking in an isolated machine.
@@ -453,6 +460,9 @@ export class NodeKernelHost {
     if (this.options.enableTcpNetwork && this.options.offlineEgressLink) {
       throw new Error("enableTcpNetwork and offlineEgressLink are exclusive: a machine has one egress link");
     }
+    if (this.options.enableUdpNetwork && !this.options.enableTcpNetwork) {
+      throw new Error("enableUdpNetwork needs enableTcpNetwork, whose egress link carries it");
+    }
     const hasRootfsImage = rootfsImage !== null || this.options.rootfsImageFile !== undefined;
     if (this.options.rootfsLazyAssets !== undefined && !hasRootfsImage) {
       throw new Error("rootfsLazyAssets requires rootfsImage");
@@ -705,6 +715,7 @@ export class NodeKernelHost {
           extraMounts: this.options.extraMounts?.map(({ seedFromImage: _seed, ...mount }) => mount),
           sessionSeedTrees,
           enableTcpNetwork: this.options.enableTcpNetwork,
+          enableUdpNetwork: this.options.enableUdpNetwork,
           publishTcpListeners: this.options.publishTcpListeners,
           offlineEgressLink: this.options.offlineEgressLink,
         };
