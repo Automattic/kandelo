@@ -38,7 +38,7 @@ for stamp in "$sysroot"/.kandelo-*; do
     fail "SDK sysroot $sysroot holds a build-machine stamp: $stamp"
   fi
 done
-for path in lib/libc++.a lib/libc++abi.a include/c++/v1; do
+for path in lib/libc++.a lib/libc++abi.a lib/libunwind-module.a include/c++/v1; do
   [ ! -e "$sysroot/$path" ] || fail "staged SDK sysroot already contains undeclared libc++ content: $sysroot/$path"
   require_input "$libcxx/$path" "libc++ runtime"
 done

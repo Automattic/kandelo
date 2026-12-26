@@ -9,7 +9,7 @@ use kandelo_cc::flags::{
     MIN_FUNCTION_TABLE_BASE, ResponseFileContents, STACK_SIZE_REQUESTED_SYMBOL, THREAD_SLOT_NONE,
     THREAD_SLOT_USE_HOST_DEFAULT, compile_flags, compiles_cxx, default_visibility_flags,
     filter_args, function_table_base, infer_thread_slot_declaration, link_flags,
-    main_thread_stack_size, needs_linking, parse_args, requested_stack_size, shared_link_flags,
+    main_thread_stack_size, needs_linking, parse_args, requested_stack_size,
 };
 use std::collections::HashMap;
 
@@ -346,48 +346,25 @@ fn compile_flags_include_target_and_wasm_features() {
 }
 
 #[test]
-fn only_executable_code_gets_default_visibility() {
+fn every_compile_gets_unix_default_visibility() {
     let parse = |args: &[&str]| {
         parse_args(&args.iter().map(|a| a.to_string()).collect::<Vec<_>>()).unwrap()
     };
-    assert_eq!(
-        default_visibility_flags(&parse(&["-c", "main.c"])),
-        vec!["-fvisibility=default".to_string()]
-    );
-    // Code that may become a side module keeps Clang's hidden default, so
-    // wasm-ld does not turn its own inline and template definitions into
-    // imports.
-    for pic in [
-        &["-fPIC", "-c", "m.c"][..],
-        &["-fpic", "-c", "m.c"],
-        &["-shared", "m.c"],
-    ] {
-        assert!(default_visibility_flags(&parse(pic)).is_empty(), "{pic:?}");
-    }
-    assert!(!shared_link_flags(&parse(&["-shared", "m.c"])).iter().any(|f| f == "-Wl,-Bsymbolic"));
-    // A package that shares libraries gives its code Unix visibility, because
-    // default-visibility symbols are a library's interface.
-    let shares = parse(&["-fkandelo-shared-libraries", "-c", "m.c"]);
-    assert!(shares.pic);
-    assert_eq!(default_visibility_flags(&shares), ["-fvisibility=default"]);
+    assert_eq!(default_visibility_flags(), ["-fvisibility=default"]);
+    // The old option still means a position-independent compile.
+    assert!(parse(&["-fkandelo-shared-libraries", "-c", "m.c"]).pic);
 }
 
 #[test]
 fn sonames_and_run_paths_count_where_they_mean_something() {
     let names = ["-Wl,-soname,liba.so.1", "-Wl,-rpath,/opt/lib", "-Wl,-rpath-link,/build", "a.c"];
-    // A program has a run path, a library that programs link against a name,
-    // and a plugin neither.
+    // A program has a run path and a library a name.
     assert_eq!(filtered(&names), ["-Wl,-rpath,/opt/lib", "a.c"]);
-    let option = "-fkandelo-shared-libraries";
     let with = |first: &[&str]| filtered(&[first, &names].concat());
-    assert_eq!(with(&[option, "-shared"]), [option, "-shared", "-Wl,-soname,liba.so.1", "a.c"]);
-    assert_eq!(with(&["-shared"]), ["-shared", "a.c"]);
+    assert_eq!(with(&["-shared"]), ["-shared", "-Wl,-soname,liba.so.1", "a.c"]);
     // zlib's own spelling: one argument, and libc named for the library.
     let zlib = ["-shared", "-Wl,-soname,libz.so.1,--version-script,zlib.map,--gc-sections", "a.o", "-lc"];
-    assert_eq!(
-        filtered(&[&[option][..], &zlib].concat()),
-        [option, "-shared", "-Wl,-soname,libz.so.1,--gc-sections", "a.o"]
-    );
+    assert_eq!(filtered(&zlib), ["-shared", "-Wl,-soname,libz.so.1,--gc-sections", "a.o"]);
 }
 
 #[test]

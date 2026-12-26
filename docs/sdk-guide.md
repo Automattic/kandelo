@@ -358,17 +358,26 @@ compiled code. Each process still has its own copy of the library's writable
 data. A library is linked statically unless its package or the program says
 otherwise.
 
-**Build the library** with `-fkandelo-shared-libraries` in `CC`, for every
-compile and link of its package. Compiles are then position-independent and
-have Unix default visibility, so the library offers every symbol its code does
-not mark hidden. `-shared` records the library's `-soname`. Ship the `.a` as
-well, so programs keep the choice.
+**Build the library** as on other systems: compile its objects with `-fPIC`
+and link them with `-shared`. Libtool, CMake and Meson do both for a shared
+library. Compiles have Unix default visibility, so the library offers every
+symbol its code does not mark hidden, and `-shared` records the library's
+`-soname`. The same `.so` can be opened with `dlopen` and linked against. Ship
+the `.a` as well, so programs keep the choice.
 
 ```bash
-CC="wasm32posix-cc -fkandelo-shared-libraries -fkandelo-link-default=shared"
-$CC -shared -Wl,-soname,libgreet.so.1 greet.c -o libgreet.so.1.0
+CC="wasm32posix-cc -fkandelo-link-default=shared"
+$CC -fPIC -shared -Wl,-soname,libgreet.so.1 greet.c -o libgreet.so.1.0
 ln -s libgreet.so.1.0 libgreet.so.1 && ln -s libgreet.so.1 libgreet.so
 ```
+
+`-fkandelo-shared-libraries` in `CC` compiles with `-fPIC` and makes the
+library faster to load, which suits a large one. Its own definitions bind
+inside it, as `-Bsymbolic` does on Linux and the BSDs, and its functions are
+listed only in its symbol index, not as Wasm exports too. Don't use it for a
+library that links its own copy of the C++ runtime: the program could not catch
+the library's exceptions. Programs that import loader version 1 or 2 cannot
+load a library built this way.
 
 **Set the library's default** with `-fkandelo-link-default=shared` or `static`
 (the default) on that `-shared` link. The `.so` file records it. Programs that
@@ -390,8 +399,7 @@ choice for all libraries, the library's default. `-static` means
 `-fkandelo-link=static`. `-Wl,-Bstatic` and `-Wl,-Bdynamic` choose for the
 libraries after them. All of this also applies when a build system passes a
 library as a path, such as `/usr/lib/libgreet.so` or
-`/usr/lib/libgreet.so.1.0`. A `.so` that was not built with the option is a
-plugin, and no program can be linked against it.
+`/usr/lib/libgreet.so.1.0`.
 
 A program file that reads a library's *variables*, or takes the address of one
 of its functions, needs `-fPIC`; calling functions does not. The linker names
@@ -433,8 +441,9 @@ main: error while loading shared libraries: symbol not found: greet
   with "unresolved side module binding".
 - A library calls its own ordinary functions, even when the program has one of
   the same name. A program can replace only a function that the library
-  declares weak (`__attribute__((weak))`) and exports. If the library takes the
-  address of such a function, it still gets its own.
+  declares weak (`__attribute__((weak))`) and exports. If a library
+  built with `-fkandelo-shared-libraries` takes the address of such a function,
+  it still gets its own.
 - A program cannot name a library's thread-local variable. The library must
   offer a function for it. `errno` works.
 - Libraries cannot depend on each other in a cycle.
@@ -444,10 +453,8 @@ main: error while loading shared libraries: symbol not found: greet
 `dynamic_cast` and `typeid` work across the boundary, and a type or an inline
 variable that several modules define is one object. Link C++ programs with
 `wasm32posix-c++` as usual. A C program that uses a C++ library adds
-`-lc++ -lc++abi`. Two limits remain. The SDK inside Kandelo cannot build C++
-libraries for this yet, because it does not carry `libunwind-module.a`. And a
-C++ library that is opened with `dlopen` and shares template types with its
-own dependency has its own copy of them.
+`-lc++ -lc++abi`. One limit remains: a C++ library that is opened with `dlopen`
+and shares template types with its own dependency has its own copy of them.
 
 #### The GL driver as a shared library
 
@@ -570,23 +577,18 @@ except for the platform's reserved names (`__kandelo_*`, `wpk_fork_*`).
   and NetHack's Linux hints do. It selects every default-visibility symbol
   the program links, and each one is kept, given an index row and
   instrumented (bash had 3,700). A package that loads no modules drops it.
-- **Executable code has Unix visibility.** Clang gives WebAssembly symbols
-  hidden visibility unless told otherwise, which left `--export-dynamic`,
-  which selects default-visibility symbols, nothing to select. The SDK
-  compiles code that is not position-independent with
-  `-fvisibility=default` (a caller's own `-fvisibility` still wins), and
-  musl's `libc.a` is built the same way, with musl's internals hidden by
-  musl's own annotations. An executable's code is the same either way; only
-  the symbol set under `--export-dynamic` changes.
-- **Module code keeps hidden visibility.** A compile with `-fPIC`, `-fpic`
-  or `-shared` may become a side module, and wasm-ld imports a side
-  module's own weak default-visibility definitions (inline functions,
-  template instances, implicit virtual destructors) when another
-  module's definition can preempt them. Hidden visibility keeps private
-  functions and C++ implementation details local. The cost: PIC code
-  linked into an executable (a Libtool convenience library, a Meson static
-  library under its default `b_staticpic`) is not selected by `-rdynamic`
-  unless it declares default visibility.
+- **Code has Unix visibility.** Clang gives WebAssembly symbols hidden
+  visibility unless told otherwise, which left `--export-dynamic`, which
+  selects default-visibility symbols, nothing to select, and a shared
+  library nothing to offer. The SDK compiles code with
+  `-fvisibility=default`, as macOS, Linux and the BSDs do (a caller's own
+  `-fvisibility` still wins), and musl's `libc.a` is built the same way,
+  with musl's internals hidden by musl's own annotations. An executable's
+  code is the same either way; only the symbol set under `--export-dynamic`
+  changes. wasm-ld imports a library's own weak functions (C++ inline
+  functions, template instances, implicit virtual destructors) so that a
+  program can replace them. The loader uses the library's own when the
+  program has none.
 - **Exporting does not make the program fork-capable.** The SDK's glue
   (the syscall channel, the `fork` entry, compiler builtins) is compiled
   hidden, so `--export-dynamic` neither selects it nor keeps `fork`, and

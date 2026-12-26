@@ -2451,6 +2451,14 @@ function* instantiateSharedLibrarySteps(
             case "__stack_pointer": value = options.stackPointer; break;
             case "__c_longjmp": value = longjmpTag; break;
             case "__cpp_exception": value = cppExceptionTag; break;
+            // WHY: Clang calls a `__funcref` pointer through a one-slot
+            // scratch table. wasm-ld imports that weak table and also defines
+            // it, and the module uses its own. wasm-opt removes the unused
+            // import, but the SDK does not run it on a library linked with
+            // -Bsymbolic.
+            case "__funcref_call_table":
+              value = new WebAssembly.Table({ initial: 1, element: "anyfunc" });
+              break;
             case FORK_UNWIND_TAG_IMPORT_NAME:
               if (
                 preparedActivation
@@ -2516,7 +2524,7 @@ function* instantiateSharedLibrarySteps(
         has(_target, prop: string) {
           if (["memory", "__indirect_function_table", "__memory_base",
                "__table_base", "__stack_pointer", "__c_longjmp",
-               "__cpp_exception"].includes(prop)) return true;
+               "__cpp_exception", "__funcref_call_table"].includes(prop)) return true;
           if (SIDE_STACK_GUARD_IMPORTS.has(prop)) {
             return Object.hasOwn(options.stackGuardExports ?? {}, prop);
           }

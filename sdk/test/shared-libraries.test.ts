@@ -35,39 +35,41 @@ beforeAll(() => {
   library('big', '-fkandelo-shared-libraries', '-fkandelo-link-default=shared');
   copyFileSync(join(dir, 'libbig.so'), join(dir, 'libbig.so.1.0'));
   library('small', '-fkandelo-shared-libraries');
-  library('plugin');
+  // Built as on other systems, with no option of Kandelo's.
+  library('plain');
   writeFileSync(join(dir, 'main.c'), `
-    int big(void), small(void), plugin(void);
-    int main(void) { return big() + small() + plugin() - 3; }
+    int big(void), small(void), plain(void);
+    int main(void) { return big() + small() + plain() - 3; }
   `);
 }, 120_000);
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 describe('linking against shared libraries', () => {
-  const all = ['-L.', '-lbig', '-lsmall', '-lplugin'];
+  const all = ['-L.', '-lbig', '-lsmall', '-lplain'];
   it.each([
     ['follows each library\'s default', all, ['libbig.so.1']],
-    ['links all of them shared', ['-fkandelo-link=shared', ...all], ['libbig.so.1', 'libsmall.so.1']],
+    ['links all of them shared', ['-fkandelo-link=shared', ...all], ['libbig.so.1', 'libsmall.so.1', 'libplain.so.1']],
     ['links all of them static', ['-fkandelo-link=static', ...all], []],
     ['links all of them static with -static', ['-static', ...all], []],
     ['chooses for one library', ['-fkandelo-link=big:static,small:shared', ...all], ['libsmall.so.1']],
     ['prefers the choice for one library', ['-fkandelo-link=small:shared,static', ...all], ['libsmall.so.1']],
     ['follows -Bstatic and -Bdynamic by position',
-      ['-L.', '-Wl,-Bstatic', '-lbig', '-Wl,-Bdynamic', '-lsmall', '-lplugin'], ['libsmall.so.1']],
+      ['-L.', '-Wl,-Bstatic', '-lbig', '-Wl,-Bdynamic', '-lsmall', '-lplain'], ['libsmall.so.1', 'libplain.so.1']],
     // CMake and Meson pass the path of the file they found.
-    ['applies to libraries named by path', ['./libbig.so', './libsmall.so', './libplugin.a'], ['libbig.so.1']],
+    ['applies to libraries named by path', ['./libbig.so', './libsmall.so', './libplain.a'], ['libbig.so.1']],
     ['overrides a library named by the path of its versioned file',
-      ['-fkandelo-link=static', './libbig.so.1.0', './libsmall.a', './libplugin.a'], []],
+      ['-fkandelo-link=static', './libbig.so.1.0', './libsmall.a', './libplain.a'], []],
     ['overrides libraries named by path',
-      ['-fkandelo-link=static', './libbig.so', './libsmall.so', './libplugin.a'], []],
+      ['-fkandelo-link=static', './libbig.so', './libsmall.so', './libplain.a'], []],
   ])('%s', (_name, args, names) => {
     expect(linked(args)).toEqual(names);
   }, 60_000);
 
-  it('never links a program against a plugin', () => {
-    const { status, stderr } = cc(['main.c', '-L.', '-lbig', '-lsmall', './libplugin.so', '-o', 'main.wasm']);
-    expect(status).not.toBe(0);
-    expect(stderr).toContain('attempted static link of dynamic object');
+  it('links a program against a library built with plain -shared', () => {
+    expect(linked(['-fkandelo-link=plain:shared', ...all])).toEqual(['libbig.so.1', 'libplain.so.1']);
+    // It keeps its Wasm exports, which older programs' loaders look for.
+    const plain = new WebAssembly.Module(readFileSync(join(dir, 'libplain.so')));
+    expect(WebAssembly.Module.exports(plain).map(({ name }) => name)).toContain('plain');
   }, 60_000);
 
   it('says when a library has no static form', () => {

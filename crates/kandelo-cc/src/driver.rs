@@ -20,7 +20,8 @@ use crate::node_path::{self, basename, cwd, is_absolute, resolve};
 use crate::toolchain::{Toolchain, read_abi_contract_digest, resolve_lld_major};
 use crate::wasm::{
     CALLTYPES_SECTION, exports_function_with_prefix, imports_function, is_relocatable,
-    is_wasm_module, with_abi_contract_section, with_code_hash_section, without_custom_section,
+    is_wasm_module, with_abi_contract_section, with_code_hash_section,
+    with_memory_init_export, without_custom_section,
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -605,6 +606,18 @@ fn is_assembly_input(arg: &str) -> bool {
             .any(|ext| arg.ends_with(ext))
 }
 
+/// Would wasm-ld find the archive `file` in the caller's `-L` directories or
+/// the sysroot?
+fn finds_library(toolchain: &Toolchain, filtered: &[String], file: &str) -> bool {
+    let named = filtered.iter().enumerate().filter_map(|(i, arg)| match arg.as_str() {
+        "-L" => filtered.get(i + 1).cloned(),
+        _ => arg.strip_prefix("-L").map(String::from),
+    });
+    named
+        .chain([join(&toolchain.sysroot, "lib")])
+        .any(|dir| std::path::Path::new(&join(&dir, file)).is_file())
+}
+
 /// Does this executable link get the C++ standard library?
 ///
 /// POSIX specifies no C++ compiler; every Unix C++ driver (g++, clang++)
@@ -771,7 +784,7 @@ fn build_clang_args_internal(
             args.push("--start-no-unused-arguments".into());
         }
         args.extend(compile_flags(arch));
-        args.extend(default_visibility_flags(&parsed));
+        args.extend(default_visibility_flags());
         if compiles_cxx(language, &filtered) {
             args.extend(cxx_compile_flags());
         }
@@ -894,7 +907,11 @@ fn build_clang_args_internal(
             // A C++ library takes the runtime from its program, except the
             // unwinder's context, which landing pads address as a thread-local
             // of their own module.
-            if parsed.shared_libraries && links_cxx_stdlib(language, &filtered) {
+            // WHY not always: a plugin with no exceptions links without the
+            // libcxx package, whose archive this is.
+            if links_cxx_stdlib(language, &filtered)
+                && (parsed.shared_libraries || finds_library(toolchain, &filtered, "libunwind-module.a"))
+            {
                 args.push("-lunwind-module".into());
             }
         } else {
@@ -1676,7 +1693,15 @@ fn run_compiler_link(
     }
 
     // No readable output (e.g. -o /dev/null on some hosts): nothing to inspect.
-    let module = std::fs::read(&output).ok();
+    let mut module = std::fs::read(&output).ok();
+    if args.iter().any(|arg| arg == "-Wl,--shared") {
+        if let Some(linked) = module.as_deref().filter(|m| is_wasm_module(m)) {
+            if let Some(exported) = with_memory_init_export(linked)? {
+                write_output(&output, &exported)?;
+                module = Some(exported);
+            }
+        }
+    }
     if let Some(module) = module.as_deref().filter(|m| is_wasm_module(m)) {
         let facts = wasm_artifact::read_artifact_facts(module).map_err(|error| error.0)?;
         if abi_contract.is_some() && wasm_artifact::program_extensions::uses_abi56_loader(&facts) {

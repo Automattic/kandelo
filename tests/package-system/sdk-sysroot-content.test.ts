@@ -291,6 +291,7 @@ describe("guest SDK sysroot content", () => {
     for (const path of [
       "lib/libc++.a",
       "lib/libc++abi.a",
+      "lib/libunwind-module.a",
       "include/c++/v1/vector",
       "include/c++/v1/__config",
     ]) writeFile(libcxxDir, path);
@@ -339,6 +340,7 @@ describe("guest SDK sysroot content", () => {
         "include/c++/v1/vector",
         "lib/libc++.a",
         "lib/libc++abi.a",
+        "lib/libunwind-module.a",
       ].sort(),
     );
   });
@@ -363,7 +365,7 @@ describe("kandelo-sdk VFS builder inputs", () => {
 
   function libcxxDir(): string {
     const dir = join(tempDir(), "libcxx");
-    for (const path of ["lib/libc++.a", "lib/libc++abi.a", "include/c++/v1/vector"]) {
+    for (const path of ["lib/libc++.a", "lib/libc++abi.a", "lib/libunwind-module.a", "include/c++/v1/vector"]) {
       writeFile(dir, path);
     }
     return dir;
