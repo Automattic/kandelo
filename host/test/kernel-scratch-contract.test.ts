@@ -1167,7 +1167,7 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#processExitStatusWithinKernelEntry::kernel-export-direct-use::read(pid)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.claimPcmTransport::kernel-export-direct-use::claimFn(PcmTransportMode.SharedClock)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.claimPcmTransport::kernel-export-direct-use::claimFn(hostPlays ? PcmTransportMode.SharedClock : PcmTransportMode.Silent)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.claimPcmTransport::kernel-export-direct-use::lenFn()",
@@ -1290,9 +1290,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.execTargetSize::kernel-export-direct-use::size(ownerPid, target)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.pcmClockUpdate::kernel-export-direct-use::clockUpdate(requestedFrames)",
-  ),
-  reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#registerProcess::kernel-export-direct-use::getProcessState?.(pid)",
   ),
   reviewedScalarKernelExportCall(
@@ -1312,15 +1309,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.validateKernelTid::kernel-export-direct-use::validateTask(pid, tid)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel.ts::WasmPosixKernel.audioChannels::kernel-export-direct-use::fn()",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel.ts::WasmPosixKernel.audioPending::kernel-export-direct-use::fn()",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel.ts::WasmPosixKernel.audioSampleRate::kernel-export-direct-use::fn()",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel.ts::WasmPosixKernel.dup3::kernel-export-direct-use::fn(oldfd, newfd, flags)",
@@ -2811,11 +2799,6 @@ const auditAllowances: AuditAllowance[] = [
     key: 'host/src/kernel-worker.ts::CentralizedKernelWorker.#requireKgpuScratchRegion::scratch-region-factory-call::allocateKernelScratchRegion( this.#kernelMemory!, instance.exports.kernel_alloc_scratch as (size: number) => KernelPointer, KGPU_OUTBOX_CAPACITY, this.#kernelPointerWidth, "kernel kgpu scratch", this.#kernelInstance!, instance, )',
     disposition: "scratch-core",
     why: "The lazily created kgpu region allocates through the current entry's scope, binds the persistent gated generation, private Memory and the explicit outbox capacity, and is used only through synchronous checked leases for kernel_kgpu_drain and kernel_kgpu_complete.",
-  },
-  {
-    key: 'host/src/kernel.ts::WasmPosixKernel.#ensureAudioScratch::scratch-region-factory-call::allocateKernelScratchRegion( this.#memory, alloc, WasmPosixKernel.AUDIO_SCRATCH_SIZE, this.#kernelPtrWidth, "kernel audio scratch", this.#instance!, )',
-    disposition: "scratch-core",
-    why: "The lazily created audio region binds the same private generation and explicit capacity and is used only through synchronous checked leases.",
   },
   {
     key: "host/src/kernel.ts::WasmPosixKernel.#getMemoryBuffer::kernel-view-return::return new IntrinsicUint8Array(wasmMemoryBuffer(this.#memory));",

@@ -1,14 +1,15 @@
 //! What the kernel tells the host about its devices.
 //!
-//! A host asks a device for something that ends later: an offer of clipboard
-//! text, the desktop's next selection. The kernel queues one notice when it
-//! ends and raises a wake record, so the host collects it in the kernel entry
+//! A host asks a device for something that ends later, such as an offer of
+//! clipboard text, or acts on a device's state, such as sound that starts. The
+//! kernel queues one notice and raises a wake record, so the host collects it in the kernel entry
 //! that is already draining records, without polling and without an extra
 //! call per syscall. Layout: [`wasm_posix_shared::device_notice_wire`].
 
 extern crate alloc;
 
 use alloc::vec::Vec;
+#[cfg(not(test))]
 use core::cell::UnsafeCell;
 
 use wasm_posix_shared::device_notice_wire as wire;
@@ -30,23 +31,38 @@ impl DeviceNotice {
     }
 }
 
+#[cfg(not(test))]
 struct Queue(UnsafeCell<Vec<DeviceNotice>>);
-// SAFETY: the kernel is entered by one caller at a time. Tests that touch a
-// device hold that device's lock.
+// SAFETY: the kernel is entered by one caller at a time.
+#[cfg(not(test))]
 unsafe impl Sync for Queue {}
-
+#[cfg(not(test))]
 static QUEUE: Queue = Queue(UnsafeCell::new(Vec::new()));
 
-pub fn push(kind: u32, id: u32, status: i32) {
+// Native unit tests run in parallel; give each its own queue.
+#[cfg(test)]
+std::thread_local! {
+    static TEST_QUEUE: core::cell::RefCell<Vec<DeviceNotice>> =
+        const { core::cell::RefCell::new(Vec::new()) };
+}
+
+fn with_queue<R>(f: impl FnOnce(&mut Vec<DeviceNotice>) -> R) -> R {
+    #[cfg(test)]
+    return TEST_QUEUE.with(|queue| f(&mut queue.borrow_mut()));
     // SAFETY: see `Queue`.
-    unsafe { &mut *QUEUE.0.get() }.push(DeviceNotice { kind, id, status });
+    #[cfg(not(test))]
+    f(unsafe { &mut *QUEUE.0.get() })
+}
+
+pub fn push(kind: u32, id: u32, status: i32) {
+    with_queue(|queue| queue.push(DeviceNotice { kind, id, status }));
     crate::wakeup::push_device_notice();
 }
 
 /// The oldest `max` notices. The rest stay queued in order.
 pub fn take(max: usize) -> Vec<DeviceNotice> {
-    // SAFETY: see `Queue`.
-    let queue = unsafe { &mut *QUEUE.0.get() };
-    let count = max.min(queue.len());
-    queue.drain(..count).collect()
+    with_queue(|queue| {
+        let count = max.min(queue.len());
+        queue.drain(..count).collect()
+    })
 }

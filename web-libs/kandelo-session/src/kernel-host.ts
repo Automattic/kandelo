@@ -340,17 +340,6 @@ export interface KernelLike {
    * telemetry without a 2D blit.
    */
   kmsAttachStats?(crtcId: number, stats: SharedArrayBuffer): void;
-  /**
-   * Legacy main-thread PCM drain endpoint.
-   *
-   * @deprecated PCM playback is owned by the machine-level host and its
-   * AudioWorklet transport. New callers should use `resumeAudio`.
-   */
-  drainAudio?(maxBytes: number): Promise<{
-    bytes: Uint8Array;
-    sampleRate: number;
-    channels: number;
-  }>;
   prepareAudio?(): Promise<void>;
   resumeAudio?(): Promise<void>;
   suspendAudio?(): Promise<void>;

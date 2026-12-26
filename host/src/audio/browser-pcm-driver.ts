@@ -1,7 +1,7 @@
-import type { PcmOutputDriver, PcmOutputState } from "./pcm-driver.js";
+import type { PcmOutputState } from "./pcm-driver.js";
 import {
   PCM_CONTROL,
-  PcmSampleFormat,
+  PCM_DEVICE_FORMAT,
   PcmStreamState,
   PcmTransportFlag,
   hasPcmFatalError,
@@ -69,7 +69,7 @@ const MAX_WORKLET_DETACH_MS = 1000;
 const MAX_PENDING_CONTEXT_TRANSITION_MS = 3_000;
 
 /** AudioWorklet-backed physical/default PCM sink for browser machines. */
-export class BrowserPcmDriver implements PcmOutputDriver {
+export class BrowserPcmDriver {
   private readonly listeners = new Set<(state: PcmOutputState) => void>();
   private context: AudioContext | null = null;
   private node: AudioWorkletNode | null = null;
@@ -467,11 +467,7 @@ export class BrowserPcmDriver implements PcmOutputDriver {
         processorOptions: {
           ...transport,
           layout: PCM_CONTROL,
-          formats: {
-            u8: PcmSampleFormat.U8,
-            s16le: PcmSampleFormat.S16Le,
-            s16be: PcmSampleFormat.S16Be,
-          },
+          format: PCM_DEVICE_FORMAT,
           states: {
             running: PcmStreamState.Running,
             draining: PcmStreamState.Draining,

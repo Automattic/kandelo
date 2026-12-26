@@ -1,8 +1,5 @@
 import {
-  PCM_FORMAT_S16_BE,
   PCM_FORMAT_S16_LE,
-  PCM_FORMAT_U8,
-  PCM_FORMAT_UNKNOWN,
   PCM_FLAG_CONFIGURING,
   PCM_FLAG_FATAL_ERROR,
   PCM_FLAG_UNDERRUN_ACTIVE,
@@ -12,7 +9,7 @@ import {
   PCM_STATE_RUNNING,
   PCM_STATE_STOPPED,
   PCM_TRANSPORT_HEADER_BYTES,
-  PCM_TRANSPORT_LEGACY_PULL,
+  PCM_TRANSPORT_SILENT,
   PCM_TRANSPORT_MAGIC,
   PCM_TRANSPORT_RING_BYTES,
   PCM_TRANSPORT_SHARED_CLOCK,
@@ -66,15 +63,8 @@ export const PCM_CONTROL = {
   wakeSeq: PCM_SHARED_CONTROL_FIELDS.wakeSeq.offset / 4,
 } as const;
 
-/** Implementation-neutral formats presented to host sinks. */
-export const PcmSampleFormat = {
-  Unknown: PCM_FORMAT_UNKNOWN,
-  U8: PCM_FORMAT_U8,
-  S16Le: PCM_FORMAT_S16_LE,
-  S16Be: PCM_FORMAT_S16_BE,
-} as const;
-export type PcmSampleFormat =
-  (typeof PcmSampleFormat)[keyof typeof PcmSampleFormat];
+/** The one format of the device stream. The kernel converts to it. */
+export const PCM_DEVICE_FORMAT = PCM_FORMAT_S16_LE;
 
 export const PcmStreamState = {
   Closed: PCM_STATE_CLOSED,
@@ -87,7 +77,7 @@ export type PcmStreamState =
 
 export const PcmTransportMode = {
   Unclaimed: PCM_TRANSPORT_UNCLAIMED,
-  LegacyPull: PCM_TRANSPORT_LEGACY_PULL,
+  Silent: PCM_TRANSPORT_SILENT,
   SharedClock: PCM_TRANSPORT_SHARED_CLOCK,
 } as const;
 export type PcmTransportMode =
@@ -109,7 +99,7 @@ export interface PcmTransportDescriptor {
 
 export interface PcmTransportConfig {
   activeCapacityBytes: number;
-  format: PcmSampleFormat;
+  format: number;
   sampleRate: number;
   channels: number;
   frameBytes: number;
@@ -178,7 +168,7 @@ export function readPcmConfig(words: Int32Array): PcmTransportConfig {
     const generation = loadU32(words, PCM_CONTROL.generation);
     const config = {
       activeCapacityBytes: loadU32(words, PCM_CONTROL.activeCapacityBytes),
-      format: loadU32(words, PCM_CONTROL.format) as PcmSampleFormat,
+      format: loadU32(words, PCM_CONTROL.format),
       sampleRate: loadU32(words, PCM_CONTROL.sampleRate),
       channels: loadU32(words, PCM_CONTROL.channels),
       frameBytes: loadU32(words, PCM_CONTROL.frameBytes),
@@ -198,43 +188,6 @@ export function readPcmConfig(words: Int32Array): PcmTransportConfig {
       return config;
     }
   }
-}
-
-/**
- * Has a guest opened `/dev/dsp` on this machine?
- *
- * The kernel already publishes both halves of the answer into this header.
- * `open_stream()` in crates/runtime-core/src/audio.rs bumps `generation` and
- * stores a non-closed `state`, while the host's eager `claim_transport()`
- * touches neither. A machine whose guests
- * never opened the device therefore reads generation 0 and state closed for
- * its whole life.
- *
- * `generation` is monotonic, so a program that opened the device, wrote a
- * short sound and exited before anyone looked still leaves its mark.
- *
- * Orthogonal to `PcmOutputState`, which describes the host sink. This
- * describes whether anything in the machine ever asked for one.
- */
-export function pcmGuestAudioActivity(words: Int32Array): boolean {
-  return (
-    loadU32(words, PCM_CONTROL.generation) !== 0 ||
-    loadU32(words, PCM_CONTROL.state) !== PcmStreamState.Closed
-  );
-}
-
-export function isPcmGenerationCurrent(
-  words: Int32Array,
-  generation: number,
-): boolean {
-  const before = loadU32(words, PCM_CONTROL.generation);
-  const flags = loadU32(words, PCM_CONTROL.flags);
-  const after = loadU32(words, PCM_CONTROL.generation);
-  return (
-    before === generation &&
-    after === generation &&
-    (flags & PcmTransportFlag.Configuring) === 0
-  );
 }
 
 export function markPcmFatalError(words: Int32Array): void {
@@ -300,24 +253,6 @@ export function signalPcmConsumerProgress(words: Int32Array): void {
   // waiting on the same one-shot cursor transition. Wake every waiter: the
   // sequence check below each wait decides which work remains relevant.
   Atomics.notify(words, PCM_CONTROL.wakeSeq);
-}
-
-export function readRingBytes(
-  ring: Uint8Array,
-  absoluteOffset: bigint,
-  length: number,
-): Uint8Array {
-  const out = new Uint8Array(length);
-  if (length === 0 || ring.byteLength === 0) return out;
-  let offset = Number(absoluteOffset % BigInt(ring.byteLength));
-  let copied = 0;
-  while (copied < length) {
-    const chunk = Math.min(length - copied, ring.byteLength - offset);
-    out.set(ring.subarray(offset, offset + chunk), copied);
-    copied += chunk;
-    offset = 0;
-  }
-  return out;
 }
 
 export function loadU32(words: Int32Array, index: number): number {

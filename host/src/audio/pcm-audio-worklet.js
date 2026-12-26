@@ -43,7 +43,7 @@ export class KandeloPcmProcessor extends WorkletBase {
     super(options);
     const config = options.processorOptions ?? options;
     this.layout = config.layout;
-    this.formats = config.formats;
+    this.format = config.format;
     this.states = config.states;
     this.flags = config.flags;
     this.outputRate =
@@ -116,12 +116,13 @@ export class KandeloPcmProcessor extends WorkletBase {
       return true;
     }
 
+    // The kernel converts every program's sound to this one format. Only the
+    // rate can differ from the page's AudioContext.
     const format = loadU32(this.words, l.format);
     const sourceRate = loadU32(this.words, l.sampleRate);
     const channels = loadU32(this.words, l.channels);
-    const frameBytes = loadU32(this.words, l.frameBytes);
+    const frameBytes = 4;
     const activeCapacityBytes = loadU32(this.words, l.activeCapacityBytes);
-    const bytesPerSample = this.bytesPerSample(format);
     const configGeneration = loadU32(this.words, l.generation);
     const configFlags = loadU32(this.words, l.flags);
     const confirmedConfigGeneration = loadU32(this.words, l.generation);
@@ -137,9 +138,8 @@ export class KandeloPcmProcessor extends WorkletBase {
     }
     if (
       sourceRate === 0 ||
-      (channels !== 1 && channels !== 2) ||
-      bytesPerSample === 0 ||
-      frameBytes !== bytesPerSample * channels ||
+      channels !== 2 ||
+      format !== this.format ||
       activeCapacityBytes < frameBytes ||
       activeCapacityBytes > this.ring.byteLength ||
       activeCapacityBytes % frameBytes !== 0
@@ -189,17 +189,12 @@ export class KandeloPcmProcessor extends WorkletBase {
       const nextIndex = Math.min(sourceIndex + 1, queuedFrames - 1);
       const fraction = this.sourcePhase - sourceIndex;
       for (let outChannel = 0; outChannel < output.length; outChannel++) {
-        const sourceChannel =
-          channels === 1 ? 0 : Math.min(outChannel, channels - 1);
+        const channelByte = 2 * Math.min(outChannel, 1);
         const a = this.readSample(
-          consumer +
-            BigInt(sourceIndex * frameBytes + sourceChannel * bytesPerSample),
-          format,
+          consumer + BigInt(sourceIndex * frameBytes + channelByte),
         );
         const b = this.readSample(
-          consumer +
-            BigInt(nextIndex * frameBytes + sourceChannel * bytesPerSample),
-          format,
+          consumer + BigInt(nextIndex * frameBytes + channelByte),
         );
         output[outChannel][outFrame] = a + (b - a) * fraction;
       }
@@ -244,23 +239,10 @@ export class KandeloPcmProcessor extends WorkletBase {
     return true;
   }
 
-  bytesPerSample(format) {
-    if (format === this.formats.u8) return 1;
-    if (format === this.formats.s16le || format === this.formats.s16be)
-      return 2;
-    return 0;
-  }
-
-  readSample(absoluteByte, format) {
-    const capacity = this.activeCapacityBytes;
-    const at = Number(absoluteByte % BigInt(capacity));
-    if (format === this.formats.u8) return (this.ring[at] - 128) / 128;
-    const next = (at + 1) % capacity;
-    const lo = format === this.formats.s16le ? this.ring[at] : this.ring[next];
-    const hi = format === this.formats.s16le ? this.ring[next] : this.ring[at];
-    let sample = lo | (hi << 8);
-    if (sample & 0x8000) sample -= 0x1_0000;
-    return sample / 32768;
+  readSample(absoluteByte) {
+    const at = Number(absoluteByte % BigInt(this.activeCapacityBytes));
+    const sample = this.ring[at] | (this.ring[at + 1] << 8);
+    return ((sample << 16) >> 16) / 32768;
   }
 
   noteUnderrun() {
