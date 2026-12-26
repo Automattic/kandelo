@@ -2256,6 +2256,18 @@ impl Process {
         if (old_blocked ^ new_blocked) & self.signals.pending != 0 {
             crate::wait_park::note_signal_retargeted(self.pid);
         }
+        // Unblocking a pending signal whose action is SIG_DFL "ignore"
+        // delivers it, which has no effect: it never ends a wait in EINTR.
+        let mut unblocked = old_blocked & !new_blocked & self.pending_for(tid);
+        while unblocked != 0 {
+            let signum = unblocked.trailing_zeros() + 1;
+            unblocked &= unblocked - 1;
+            let handler = self.signals.get_action(signum).handler;
+            if !crate::signal::should_discard_pending(signum, &handler) {
+                continue;
+            }
+            while self.consume_signal_for(tid, signum).is_some() {}
+        }
         true
     }
 

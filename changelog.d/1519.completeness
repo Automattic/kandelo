@@ -1,0 +1,1 @@
+Rust programs can now redirect their standard streams with `StdioExt::set_fd`, `take_fd` and `replace_fd`, for example to send stdout to a file and restore it later.

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -121,6 +121,11 @@ describe.skipIf(!canBuild)("Rust std programs on Kandelo", () => {
       expect(result.stderr, dump).toBe("");
     }, 60_000);
   }
+
+  it("reports the host's processor count through available_parallelism", async () => {
+    const { result, dump } = await run("thread-demo");
+    expect(result.stdout, dump).toContain(`available_parallelism = ${availableParallelism()}\n`);
+  }, 60_000);
 
   it("aborts on panic with the panic message", async () => {
     const { result, dump } = await run("std-boundaries", ["panic"]);

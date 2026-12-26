@@ -3,6 +3,7 @@
 //! the success-path demos never do. Prints one line per check and exits
 //! nonzero if any fails; `panic` as the first argument ends in a panic,
 //! which aborts (Kandelo's Rust is panic=abort).
+#![feature(stdio_swap)]
 
 use std::backtrace::{Backtrace, BacktraceStatus};
 use std::fs::OpenOptions;
@@ -11,6 +12,7 @@ use std::io::ErrorKind;
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::FileExt;
+use std::os::unix::io::StdioExt;
 use std::process::Command;
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -54,6 +56,15 @@ fn main() {
     drop(duplicate);
     clone.read_exact_at(&mut prefix, 0).unwrap();
     check(prefix == *b"newg", "owned descriptor clones retain independent lifetimes");
+
+    let path = format!("/tmp/rust-stdout-{}", std::process::id());
+    let saved = std::io::stdout().take_fd().unwrap();
+    std::io::stdout().set_fd(std::fs::File::create(&path).unwrap()).unwrap();
+    println!("redirected");
+    std::io::stdout().set_fd(saved).unwrap();
+    let redirected = std::fs::read_to_string(&path).unwrap();
+    std::fs::remove_file(path).unwrap();
+    check(redirected == "redirected\n", "StdioExt::set_fd redirects stdout and restores it");
 
     // A port nothing listens on: bind one, then close it.
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
