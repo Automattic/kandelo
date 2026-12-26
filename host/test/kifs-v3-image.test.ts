@@ -5,8 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { NodeKernelHost } from "../src/node-kernel-host";
-import { createOverlayActivationCodec } from "../src/vfs/overlay-activation-codec";
-import { nativeOverlayControlCall } from "./fixtures/native-overlay-activation";
+import { imageActivationRecord } from "../../apps/browser-demos/test/support/image-activation-record";
 import {
   buildKifsGuestFixture, capacityProgram, imageIdentity, kifsGuestPath, kifsGuestProgram, kifsGuestSuccess,
 } from "./fixtures/kifs-v3-guest";
@@ -129,10 +128,7 @@ describe("KIFS v3 images", () => {
       await use(first, async () => {});
       // What is on disk when a start stops while it copies the image: controls
       // that name the image, and part of the copy.
-      const started = createOverlayActivationCodec(nativeOverlayControlCall).encode({
-        sequence: 1, generation: 0, slot: "legacy", sealDigest: new Uint8Array(32),
-        baseDigest: createHash("sha256").update(readFileSync(image())).digest(),
-      });
+      const started = imageActivationRecord(createHash("sha256").update(readFileSync(image())).digest());
       for (const copy of [0, 1]) writeFileSync(file(path, `.activation${copy}`), started);
       truncateSync(file(path, ".g0.volume"), 4096 * 9);
       truncateSync(file(path, ".g0.volume-redo"));

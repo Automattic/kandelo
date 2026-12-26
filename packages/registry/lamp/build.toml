@@ -61,6 +61,7 @@ inputs = [
   "web-libs/kandelo-session/src/vfs-capacity.ts",
   "images/vfs/scripts/install-manifest-nodes.ts",
   "images/vfs/lib/kandelo-image-fs.ts",
+  "images/vfs/lib/saved-computer-files.ts",
   "images/vfs/lib/image-helpers.ts",
   "images/vfs/lib/lazy-archive-paths.ts",
   "images/vfs/lib/vfs-errors.ts",

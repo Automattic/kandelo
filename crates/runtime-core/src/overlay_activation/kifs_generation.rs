@@ -3,7 +3,7 @@
 //!
 //! A KIFS generation is always checked with CRC32C. Its predecessor may be
 //! a legacy journal generation, whose activation is checked with SHA-256.
-use super::{ActivationRecord, Checksum, WIRE_BYTES, from_wire, next_activation, read_u64, to_wire};
+use super::{ActivationRecord, Checksum, next_activation, read_u64};
 use crate::kifs_v3::checksum;
 use wasm_posix_shared::Errno;
 
@@ -15,9 +15,6 @@ const FROM_SHA: u32 = 2;
 const FROM_CRC: u32 = 3;
 const JOURNALED_FROM_SHA: u32 = 4;
 const JOURNALED_FROM_CRC: u32 = 5;
-// The verified source response uses the existing wire flags field. The
-// journal requirement belongs to the selected seal, not the predecessor.
-const REQUIRED_JOURNAL: u32 = 2;
 
 // These two slots contain only KIFS volume files. Legacy journals and
 // checkpoints in the same numbered slots use separate filenames.
@@ -136,66 +133,6 @@ pub(crate) fn retired_digests<'a>(
     Ok(&receipt[40..])
 }
 
-pub(super) fn codec(op: u32, input: &[u8], output: &mut [u8]) -> Result<usize, Errno> {
-    if op == 29 {
-        if !matches!(input.len(), 64 | 96) || output.len() < 8 + input.len() {
-            return Err(Errno::EINVAL);
-        }
-        let index = input.get(64..).filter(|index| !index.is_empty());
-        let receipt = retirement_receipt(&input[..32], &input[32..64], index);
-        output[..8 + input.len()].copy_from_slice(&receipt[..8 + input.len()]);
-        return Ok(8 + input.len());
-    }
-    if op == 31 {
-        let nonce = retirement_binding(input)?;
-        output.get_mut(..32).ok_or(Errno::EINVAL)?.copy_from_slice(&nonce);
-        return Ok(32);
-    }
-    if input.len() < WIRE_BYTES { return Err(Errno::EINVAL); }
-    let authority = from_wire(&input[..WIRE_BYTES])?;
-    authority.validate()?;
-    let payload = &input[WIRE_BYTES..];
-    match op {
-        26 => {
-            // A legacy predecessor names its CRC32C successor explicitly
-            // (`[1]`); the retired SHA-256 successor had no marker.
-            let journaled = match (authority.checksum, payload.get(32..)) {
-                (Checksum::Sha256, Some([1])) | (Checksum::Crc32c, Some([])) => false,
-                (_, Some([2])) => true,
-                _ => return Err(Errno::EINVAL),
-            };
-            if output.len() < SEAL_BYTES { return Err(Errno::EINVAL); }
-            let nonce = payload[..32].try_into().unwrap();
-            output[..SEAL_BYTES].copy_from_slice(&seal(&authority, nonce, journaled));
-            Ok(SEAL_BYTES)
-        }
-        27 | 28 => {
-            if output.len() < WIRE_BYTES { return Err(Errno::EINVAL); }
-            let (source, next) = lineage(payload)?;
-            let record = match op {
-                27 if next == authority => source,
-                28 if source == authority => next,
-                _ => return Err(Errno::EIO),
-            };
-            output[..WIRE_BYTES].copy_from_slice(&to_wire(&record));
-            if op == 27 && journaled(payload.try_into().map_err(|_| Errno::EIO)?) {
-                let flags = u32::from_le_bytes(output[28..32].try_into().unwrap());
-                output[28..32].copy_from_slice(&(flags | REQUIRED_JOURNAL).to_le_bytes());
-            }
-            Ok(WIRE_BYTES)
-        }
-        30 => {
-            if payload.len() < SEAL_BYTES { return Err(Errno::EINVAL); }
-            let (seal, receipt) = payload.split_at(SEAL_BYTES);
-            let digests = retired_digests(&authority, seal, receipt)?;
-            if output.len() < digests.len() { return Err(Errno::EINVAL); }
-            output[..digests.len()].copy_from_slice(digests);
-            Ok(digests.len())
-        }
-        _ => Err(Errno::EINVAL),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,124 +149,72 @@ mod tests {
         }
     }
 
-    fn stage(source: &ActivationRecord, nonce: u8) -> [u8; SEAL_BYTES] {
-        let mut seal = [0; SEAL_BYTES];
-        let successor: &[u8] = if source.checksum == Checksum::Sha256 { &[1] } else { &[] };
-        let input = [to_wire(source).as_slice(), &[nonce; 32], successor].concat();
-        assert_eq!(codec(26, &input, &mut seal), Ok(SEAL_BYTES));
-        seal
-    }
-
     #[test]
     fn each_attempt_binds_one_volume_and_its_exact_predecessor() {
-        for (slot, expected) in [(None, 0), (Some(0), 1), (Some(1), 0), (Some(8), 0)] {
-            let source = predecessor(slot);
-            let seal = stage(&source, 1);
-            let mut result = [0; WIRE_BYTES];
-            let input = [to_wire(&source).as_slice(), &seal].concat();
-            assert_eq!(codec(28, &input, &mut result), Ok(WIRE_BYTES));
-            let next = from_wire(&result).unwrap();
-            assert_eq!(next.slot, Some(expected));
-            assert_eq!(next.sequence, source.sequence + 1);
-            assert_eq!(next.generation, source.generation + 1);
-            assert_eq!(next.base_digest, source.base_digest);
-            let verify = |seal: &[u8], out: &mut [u8]| {
-                codec(27, &[to_wire(&next).as_slice(), seal].concat(), out)
-            };
-            assert_eq!(verify(&seal, &mut result), Ok(WIRE_BYTES));
-            assert_eq!(from_wire(&result).unwrap(), source);
-            assert_eq!(verify(&stage(&source, 2), &mut result), Err(Errno::EIO));
-            for index in [0, 4, 8, 16, 24, 32, 40, 72, 104] {
-                let mut changed = seal;
-                changed[index] ^= 1;
-                assert!(verify(&changed, &mut result).is_err());
+        for checksum in [Checksum::Sha256, Checksum::Crc32c] {
+            for (slot, expected) in [(None, 0), (Some(0), 1), (Some(1), 0), (Some(8), 0)] {
+                let source = ActivationRecord { checksum, ..predecessor(slot) };
+                let sealed = seal(&source, &[1; 32], false);
+                let (previous, next) = lineage(&sealed).unwrap();
+                assert_eq!(previous, source);
+                assert_eq!(next.slot, Some(expected));
+                assert_eq!(next.sequence, source.sequence + 1);
+                assert_eq!(next.generation, source.generation + 1);
+                assert_eq!(next.base_digest, source.base_digest);
+                assert_eq!(next.checksum, Checksum::Crc32c);
+                assert_eq!(next.seal_digest[..28], [1; 28]);
+                assert_ne!(lineage(&seal(&source, &[2; 32], false)).unwrap().1, next);
+                for index in 0..SEAL_BYTES {
+                    let mut changed = sealed;
+                    changed[index] ^= 1;
+                    assert!(lineage(&changed).ok().is_none_or(|(_, other)| other != next), "byte {index}");
+                }
+                assert!(lineage(&sealed[..SEAL_BYTES - 1]).is_err());
             }
-            assert!(verify(&seal[..135], &mut result).is_err());
-            assert_eq!(result, to_wire(&source));
         }
     }
 
     #[test]
-    fn retirement_evidence_binds_each_predecessor_file_to_the_activated_seal() {
+    fn a_receipt_binds_each_older_file_to_the_seal() {
         let source = predecessor(Some(0));
-        for size in [64, 96] {
-            let mut receipt = [0; 104];
-            let input = (0..size as u8).collect::<Vec<_>>();
-            let length = codec(29, &input, &mut receipt).unwrap();
-            let receipt = &receipt[..length];
-            let mut seal = [0; SEAL_BYTES];
-            assert_eq!(receipt[4..8], 2u32.to_le_bytes());
-            let nonce = retirement_binding(receipt).unwrap();
-            codec(26, &[&to_wire(&source)[..], &nonce[..], &[1]].concat(), &mut seal).unwrap();
-            assert_eq!(seal[4..8], 2u32.to_le_bytes());
-            let (previous, active) = lineage(&seal).unwrap();
-            assert_eq!(previous, source);
-            assert_eq!(active.checksum, Checksum::Crc32c);
-            let mut proof = [&to_wire(&active)[..], &seal, receipt].concat();
-            let mut files = [0; 64];
-            assert_eq!(codec(30, &proof, &mut files), Ok(size - 32));
-            assert_eq!(&files[..size - 32], &input[32..]);
-            *proof.last_mut().unwrap() ^= 1;
-            assert_eq!(codec(30, &proof, &mut files), Err(Errno::EIO));
+        for index in [None, Some(&[6; 32][..])] {
+            let receipt = retirement_receipt(&[4; 32], &[5; 32], index);
+            let receipt = &receipt[..if index.is_some() { 104 } else { 72 }];
+            let sealed = seal(&source, &retirement_binding(receipt).unwrap(), false);
+            let (_, active) = lineage(&sealed).unwrap();
+            let digests = [&[5; 32][..], index.unwrap_or_default()].concat();
+            assert_eq!(retired_digests(&active, &sealed, receipt), Ok(&digests[..]));
+            for at in 0..receipt.len() {
+                let mut changed = receipt.to_vec();
+                changed[at] ^= 1;
+                assert_eq!(retired_digests(&active, &sealed, &changed), Err(Errno::EIO), "byte {at}");
+            }
+            assert_eq!(retired_digests(&source, &sealed, receipt), Err(Errno::EIO));
         }
+        let mut old = retirement_receipt(&[4; 32], &[5; 32], None);
+        old[4..8].copy_from_slice(&1u32.to_le_bytes());
+        assert_eq!(retirement_binding(&old[..72]), Err(Errno::EIO));
     }
 
     #[test]
-    fn crc_lineage_keeps_generation_identity_entropy_and_requires_the_expected_seal() {
-        let source = ActivationRecord { checksum: Checksum::Crc32c, ..predecessor(Some(0)) };
-        let seal = stage(&source, 7);
-        assert_eq!(seal[4..8], 3u32.to_le_bytes());
-        let (previous, active) = lineage(&seal).unwrap();
-        assert_eq!(previous, source);
-        assert_eq!(active.checksum, Checksum::Crc32c);
-        assert_eq!(active.seal_digest[..28], [7; 28]);
-
-        let mut damaged = seal;
-        damaged[135] ^= 1;
-        let input = [to_wire(&active).as_slice(), &damaged].concat();
-        assert_eq!(codec(27, &input, &mut [0; WIRE_BYTES]), Err(Errno::EIO));
-    }
-
-    #[test]
-    fn journal_requirement_is_bound_to_the_selected_generation() {
-        for (checksum, revision) in [(Checksum::Sha256, JOURNALED_FROM_SHA),
-                                      (Checksum::Crc32c, JOURNALED_FROM_CRC)] {
+    fn the_need_for_a_journal_is_bound_to_the_seal() {
+        for (checksum, revision) in [(Checksum::Sha256, JOURNALED_FROM_SHA), (Checksum::Crc32c, JOURNALED_FROM_CRC)] {
             let source = ActivationRecord { checksum, ..predecessor(Some(0)) };
-            let mut seal = [0; SEAL_BYTES];
-            let input = [to_wire(&source).as_slice(), &[7; 32], &[2]].concat();
-            assert_eq!(codec(26, &input, &mut seal), Ok(SEAL_BYTES));
-            assert_eq!(seal[4..8], revision.to_le_bytes());
-            let (_, active) = lineage(&seal).unwrap();
-            assert_eq!(active.checksum, Checksum::Crc32c);
-            let mut response = [0; WIRE_BYTES];
-            let verify = |seal: &[u8], out: &mut [u8]| {
-                codec(27, &[to_wire(&active).as_slice(), seal].concat(), out)
-            };
-            assert_eq!(verify(&seal, &mut response), Ok(WIRE_BYTES));
-            let flags = u32::from_le_bytes(response[28..32].try_into().unwrap());
-            assert_eq!(flags & REQUIRED_JOURNAL, REQUIRED_JOURNAL);
-            seal[4..8].copy_from_slice(&(revision - 2).to_le_bytes());
-            assert_eq!(verify(&seal, &mut response), Err(Errno::EIO));
+            let mut sealed = seal(&source, &[7; 32], true);
+            assert_eq!(sealed[4..8], revision.to_le_bytes());
+            assert!(journaled(&sealed));
+            let (_, active) = lineage(&sealed).unwrap();
+            sealed[4..8].copy_from_slice(&(revision - 2).to_le_bytes());
+            assert!(!journaled(&sealed));
+            assert_ne!(lineage(&sealed).unwrap().1, active);
         }
     }
 
     #[test]
     fn sha256_kifs_generations_are_retired() {
-        let source = predecessor(Some(0));
-        let mut seal = [0; SEAL_BYTES];
-        let unmarked = [to_wire(&source).as_slice(), &[7; 32]].concat();
-        assert_eq!(codec(26, &unmarked, &mut seal), Err(Errno::EINVAL));
-
-        let mut retired = stage(&source, 7);
+        let mut retired = seal(&predecessor(Some(0)), &[7; 32], false);
         retired[4..8].copy_from_slice(&RETIRED_SHA256_SEAL.to_le_bytes());
-        let active = ActivationRecord { checksum: Checksum::Sha256, ..lineage(&stage(&source, 7)).unwrap().1 };
-        let input = [to_wire(&active).as_slice(), &retired].concat();
-        assert_eq!(codec(27, &input, &mut [0; WIRE_BYTES]), Err(Errno::EOPNOTSUPP));
-
-        let mut receipt = [0; 72];
-        let length = codec(29, &[3; 64], &mut receipt).unwrap();
-        receipt[4..8].copy_from_slice(&1u32.to_le_bytes());
-        assert_eq!(retirement_binding(&receipt[..length]), Err(Errno::EIO));
+        assert_eq!(lineage(&retired), Err(Errno::EOPNOTSUPP));
     }
 
     #[test]
@@ -338,8 +223,7 @@ mod tests {
             ActivationRecord { sequence: MAX_SAFE_INTEGER, ..predecessor(Some(0)) },
             ActivationRecord { generation: MAX_SAFE_INTEGER, ..predecessor(Some(0)) },
         ] {
-            let seal = stage(&source, 1);
-            assert!(lineage(&seal).is_err());
+            assert!(lineage(&seal(&source, &[1; 32], false)).is_err());
         }
     }
 }

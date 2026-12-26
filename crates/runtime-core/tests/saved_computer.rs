@@ -4,7 +4,7 @@
 use runtime_core::kandelo_image_write::{Content, KandeloImageConfig, KandeloImageWriter, NoContent};
 use runtime_core::positioned_storage::PositionedStorage;
 use runtime_core::rootfs::{self, ByteReq};
-use runtime_core::saved_computer::{Options, Outcome, Refusal, SavedComputer, Upgrade};
+use runtime_core::saved_computer::{BaseCheck, Options, Outcome, Refusal, SavedComputer, Upgrade};
 use runtime_core::vfsi_container::{self, ContainerSections};
 use sha2::{Digest, Sha256};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -493,6 +493,60 @@ fn an_interrupted_upgrade_keeps_everything_that_was_saved() {
             }
         }
     }
+}
+
+/// What the page's check says of the files in `store`.
+fn check(store: &Store, image: &[u8]) -> Result<bool, Refusal> {
+    let (mut check, mut result) = BaseCheck::start(store.clone(), Sha256::digest(image).into());
+    while store.answer_next(|request, told| match told {
+        Told::Name(name) => check.name(request, name).unwrap(),
+        Told::Answer(answer) => result = check.reply(request, answer).unwrap(),
+    }) {}
+    result.expect("a check that asks nothing has ended")
+}
+
+#[test]
+fn the_page_accepts_only_a_computer_that_started_from_its_image() {
+    let _alone = alone();
+    let volume = image();
+    let journal = older_image();
+    let compacted = |journaled: bool| {
+        if journaled { return with_journal(true, 1, false).0; }
+        let (store, mut computer) = installed(&volume, true);
+        computer.compact().unwrap();
+        assert_eq!(store.run(&mut computer), MOUNTED);
+        store
+    };
+    let computers = [
+        (installed(&volume, true).0, &volume, "g0.volume"),
+        (compacted(false), &volume, "g1.volume-redo"),
+        (with_journal(true, 0, false).0, &journal, "journal"),
+        (compacted(true), &journal, "g0.seal"),
+    ];
+    for (store, image, needed) in computers {
+        let store = store.restart(Kept::All);
+        let before: Vec<_> = store.file_names().iter().map(|name| (name.clone(), store.contents(name))).collect();
+        assert_eq!(check(&store, image), Ok(true), "{before:?}", before = store.file_names());
+        // Its records are of another image, which is not the same as having none.
+        assert_eq!(check(&store, b"another image"), Err(Refusal::NoGeneration));
+        for error in [Errno::EIO, Errno::ENOMEM] {
+            for call in 0.. {
+                store.fail_at(call, Fault::Fail(error));
+                let result = check(&store, image);
+                if !store.hit() { break; }
+                // Never that it belongs to another image: the page would remove it.
+                assert!(!matches!(result, Err(Refusal::NoGeneration)), "{error:?} at call {call}: {result:?}");
+            }
+        }
+        assert!(store.state().open.is_empty());
+        for (name, bytes) in before {
+            assert_eq!(store.contents(&name), bytes, "the check only reads");
+        }
+        store.state().names.remove(needed);
+        assert_eq!(check(&store, image), Err(Refusal::NoGeneration), "without {needed}");
+    }
+    let store = Store::new(&[], true);
+    assert_eq!(check(&store, &volume), Ok(false));
 }
 
 /// An older journal beside records that nobody can read. Its owner may have

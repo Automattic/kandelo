@@ -81,8 +81,6 @@ import {
   materializeTemporaryImage, memoryImageStorage, reportImageHashing, reportImageWrites,
   type StagedRootfsImageStorage, type StagedRootfsImageProgress, type TemporaryImageStorage,
 } from "./vfs/staged-rootfs-image";
-import { createOverlayActivationCodec, type OverlayActivationCodec } from "./vfs/overlay-activation-codec";
-import { createOverlaySealCodec, type OverlaySealCodec } from "./vfs/overlay-seal-codec";
 import type { VfsDirEntrySnapshot, VfsPathStat } from "./vfs/vfs";
 import { assertVfsFileRange } from "./vfs/file-range";
 import { FileReadBuffer, FileReadBufferError } from "./vfs/file-read-buffer";
@@ -5870,40 +5868,6 @@ export class CentralizedKernelWorker {
     this.#cancelRegisteredTimeout(this.#kernelAlarm);
     // What waits for its next try gets its error now.
     if (this.#deferredPending) this.#scheduleBackgroundStep();
-  }
-
-  overlayActivationCodec(): OverlayActivationCodec {
-    return createOverlayActivationCodec((operation, input) => this.#overlayControlCodecCall(operation, input));
-  }
-
-  overlaySealCodec(): OverlaySealCodec {
-    return createOverlaySealCodec((operation, input) => this.#overlayControlCodecCall(operation, input));
-  }
-
-  #overlayControlCodecCall(operation: number, input: Uint8Array): Uint8Array | number {
-      if (input.length > 61552) throw new RangeError("Overlay control codec input exceeds its transport bound");
-      const outputCapacity = operation <= 3 ? 128 : 144;
-      const outputOffset = Math.max(256, Math.ceil(input.length / 16) * 16);
-      let result: Uint8Array | number = -ENOSYS;
-      let protocolFailure: Error | undefined;
-      this.#runImmediateKernelEntry("kernel overlay activation policy", entry => {
-        if (typeof entry.instance.exports.kernel_overlay_activation_codec !== "function") return;
-        const region = this.#requireMainScratchRegion();
-        if (region.capacity < outputOffset + outputCapacity) { result = -ENOMEM; return; }
-        region.withLease(lease => {
-          lease.copyFrom(input, 0, 0, input.length);
-          const count = this.#invokeEntryScratchExport(entry, lease, "kernel_overlay_activation_codec", [
-            operation, lease.exportPointer(0, input.length), input.length,
-            lease.exportPointer(outputOffset, outputCapacity), outputCapacity,
-          ]);
-          if (Number.isInteger(count) && count < 0) { result = count; return; }
-          if (!Number.isInteger(count) || count > outputCapacity) { protocolFailure = new Error("Native overlay codec returned an invalid byte count"); return; }
-          try { result = lease.copyOut(outputOffset, count); }
-          catch (error) { if (error instanceof RangeError) result = -ENOMEM; else throw error; }
-        });
-      });
-      if (protocolFailure !== undefined) throw protocolFailure;
-      return result;
   }
 
   syncRootfsPersistence(): void {

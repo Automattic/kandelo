@@ -7,13 +7,13 @@ use alloc::boxed::Box;
 use wasm_posix_shared::Errno;
 
 use super::Refusal;
-use super::files::{DiskHost, File, Files};
+use super::files::{FileHost, File, Files};
 use crate::overlay_activation::{ActivationRecord, RECORD_BYTES, next_activation, select_activation};
 use crate::positioned_storage::PositionedStorage;
 
 const NAMES: [&str; 2] = ["activation0", "activation1"];
 
-pub(super) struct Controls<H: DiskHost> {
+pub(super) struct Controls<H: FileHost> {
     files: Files<H>,
     copies: [Copy<H>; 2],
     current: Option<ActivationRecord>,
@@ -21,12 +21,12 @@ pub(super) struct Controls<H: DiskHost> {
     settled: bool,
 }
 
-struct Copy<H: DiskHost> {
+struct Copy<H: FileHost> {
     file: Option<File<H>>,
     record: Option<ActivationRecord>,
 }
 
-impl<H: DiskHost> Controls<H> {
+impl<H: FileHost> Controls<H> {
     /// `NoGeneration` when the records cannot prove which generation is the latest.
     pub(super) async fn open(files: &Files<H>) -> Result<Self, Refusal> {
         let mut invalid = false;

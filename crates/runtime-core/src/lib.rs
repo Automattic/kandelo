@@ -71,7 +71,7 @@ pub mod hostdir;
 pub mod image_build_determinism;
 pub mod image_policy;
 pub mod image_reader;
-mod image_binding;
+pub mod image_binding;
 pub mod input;
 pub mod ipc;
 pub mod ipc_wire;

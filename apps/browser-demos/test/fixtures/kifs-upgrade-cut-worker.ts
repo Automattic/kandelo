@@ -4,7 +4,6 @@ import { CentralizedKernelWorker } from "../../../../host/src/kernel-worker";
 import { configureRootfsOverlayFromImage } from "../../../../host/src/process-lifecycle";
 import { opfsDiskDirectory } from "../../../../host/src/vfs/overlay-storage";
 import { BrowserTimeProvider } from "../../../../host/src/vfs/time";
-import { inspectOpfsJournalBinding } from "../../../../host/src/vfs/opfs-journal-binding";
 import { runUpgradeOwner, type OwnerAction, type StorageBoundary } from "../../../../host/test/fixtures/kifs-upgrade-cuts";
 
 installBrowserSetImmediatePolyfill();
@@ -44,9 +43,6 @@ self.onmessage = async ({ data }: MessageEvent<{
           nosuid: false,
         });
         await worker.init(data.kernelWasm, true);
-        if (data.action === "recover") {
-          await inspectOpfsJournalBinding(data.name, data.identity, worker.overlayActivationCodec(), () => worker.overlaySealCodec());
-        }
         result = await runUpgradeOwner(worker, opfsDiskDirectory(data.name), data.action, message => self.postMessage(message),
         trigger ? phase => reportBoundary({ phase: `mounted-${phase}.after` }) : undefined,
         trigger ? reportBoundary : undefined);
