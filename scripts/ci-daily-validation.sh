@@ -33,6 +33,14 @@ install_browsers() (
     fi
 )
 
+# The host finds artifacts by running xtask. Give the tests the one from the
+# prepared workspace, so parallel test files don't each start a Cargo build.
+use_prepared_xtask() {
+    local host_target
+    host_target="$(rustc -vV | awk '/^host:/ {print $2}')"
+    export WASM_POSIX_XTASK_BIN="$PWD/target/$host_target/release/xtask"
+}
+
 case "$suite" in
     prepare)
         ./run.sh setup --all
@@ -57,8 +65,7 @@ case "$suite" in
         install_host_deps
         install_browser_deps
         install_browsers chromium
-        host_target="$(rustc -vV | awk '/^host:/ {print $2}')"
-        export WASM_POSIX_XTASK_BIN="$PWD/target/$host_target/release/xtask"
+        use_prepared_xtask
         case "$suite" in
             browser-libc) bash scripts/run-browser-libc-tests.sh ;;
             browser-posix) bash scripts/run-browser-posix-tests.sh ;;
@@ -74,6 +81,7 @@ case "$suite" in
         install_host_deps
         install_browser_deps
         install_browsers chromium
+        use_prepared_xtask
         (
             cd apps/browser-demos
             bash ../../scripts/record-test-report.sh playwright \
@@ -83,7 +91,25 @@ case "$suite" in
     browser-unit)
         install_host_deps
         install_browser_deps
+        use_prepared_xtask
         npm --prefix apps/browser-demos run test:unit
+        ;;
+    package-build-roots)
+        bash scripts/test-package-build-roots.sh
+        ;;
+    agent-skills)
+        bash scripts/test-agent-skills.sh
+        ;;
+    agent-job)
+        python3 evals/build-waiting/test_agent_job.py
+        ;;
+    sdk-link-contract)
+        bash scripts/test-check-sdk-link-contract.sh
+        python3 scripts/check-sdk-link-contract.py
+        ;;
+    program-imports)
+        # Built programs may import from env only what the host provides.
+        bash scripts/check-program-env-imports.sh
         ;;
     host-types)
         install_host_deps

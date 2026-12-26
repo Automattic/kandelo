@@ -142,6 +142,11 @@ jobs:
           - suite: proxy-unit
           - suite: proxy-database
           - suite: signalling
+          - suite: package-build-roots
+            submodules: libc/musl
+          - suite: agent-skills
+          - suite: agent-job
+          - suite: sdk-link-contract
     env:
       MAIN_SHA: ${{ needs.capture.outputs.main_sha }}
       CANDIDATE: ${{ needs.capture.outputs.candidate }}
@@ -196,6 +201,7 @@ jobs:
           - suite: browser-extended
             submodules: libc/musl sdk/rust/libc-upstream
           - suite: browser-unit
+          - suite: program-imports
           - suite: sdk
             submodules: libc/musl sdk/rust/libc-upstream
     env:

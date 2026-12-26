@@ -124,7 +124,8 @@ The replacement must explicitly account for:
 - SDK tests, runtime-workaround repros, package-owned acceptance tests, slow
   browser cases, determinism and clean Rust acceptance: explicitly document
   their required daily or separate cadence before claiming a full gate.
-- Checks that only the removed gate ran: `scripts/test-package-build-roots.sh`,
+- Checks that only the removed gate ran, now separate suites in the daily
+  workflow: `scripts/test-package-build-roots.sh`,
   `scripts/test-agent-skills.sh`, `evals/build-waiting/test_agent_job.py`,
   `scripts/check-sdk-link-contract.py` with its test, and
   `scripts/check-program-env-imports.sh` after the test programs are built.

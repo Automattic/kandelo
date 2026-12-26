@@ -88,10 +88,12 @@ in one fetch, skips a candidate that main already contains, and rejects
 divergent branches. The build checks out the exact captured develop commit.
 
 Each required suite reports separately in GitHub Actions. Rust, ABI, host
-types, docs, browser memory, runtime workaround, and service checks can start
-as soon as the candidate is captured. A shared build produces the supported
-packages, sysroots, and fixtures for host Vitest, Node and browser
-conformance, browser smoke, extended and unit tests, and SDK tests. Suites in
+types, docs, browser memory, runtime workaround, service, package build root,
+SDK link contract, agent skill, and agent job checks can start as soon as the
+candidate is captured. A shared build produces the supported packages,
+sysroots, and fixtures for host Vitest, Node and browser conformance, browser
+smoke, extended and unit tests, SDK tests, and the check of what built
+programs import from the host. Suites in
 each group keep running when a sibling fails. A failed fixture build blocks
 only the jobs that need its outputs. Both the suite logs and any test reports
 are retained. GitHub keeps the prepared workspace for seven days for retries.
