@@ -35,6 +35,53 @@ Standard triage shape:
    contract.
 6. Report what was run and what was not run.
 
+## Wait for a fact, not for a time
+
+Avoid fixed waits: a sleep, a "settle" delay, or a poll that gives up after a
+number of tries, placed where the code needs something to have happened. A
+fixed wait usually means that the system is under-modeled or
+under-specified. Something has to be true before the code may go on, and
+nothing says what it is or tells the code when it is so. The wait hides that
+gap. It is too short on a loaded machine, too long everywhere else, and it
+outlives its reason.
+
+When a delay seems to be needed, or you find one:
+
+1. Name the fact. "The old Worker can no longer write to this memory" is
+   one. "Things have settled" is not.
+2. Find who knows it first, and let that component report it: a completion,
+   a message, a state in the kernel, a promise. If nobody knows, add the
+   missing state or message at its owner.
+3. Ask whether the code depends on that fact at all. Fresh memory or a new
+   identity can remove the need to wait.
+4. Remove the delay everywhere, with the state that only served it. Skipping
+   it in one case that turned out slow leaves the gap in all others.
+5. Test the event in each order it can come, and that it may come late. A
+   test that sleeps shows only that the sleep was long enough on that
+   machine.
+
+Example: the browser host waited 250 ms after it ended each Worker of a
+threaded program, and every `fork` waited for that. The fact behind it was
+"no ended Worker still writes to memory that is used again". A Worker's own
+last message says so, and memory without that message is never reused, so
+the delay protected nothing. Each fork in Ruby paid for it for months.
+
+A timer is right in these cases. Say in a comment which one it is:
+
+- Time is the behavior itself: `nanosleep`, `poll` timeouts, TCP
+  retransmission, frame pacing.
+- A deadline bounds a wait for a fact that may never come. The fact ends the
+  wait, and passing the deadline is a visible outcome with its own handling,
+  not a silent success.
+- The platform cannot tell. No engine reports when it will collect memory,
+  for example. Document the boundary, keep the pace in one place, and record
+  what was measured to choose it. If the platform is defective rather than
+  silent, the delay is a workaround and needs a registry entry; see
+  [Runtime Defects Versus Kandelo Defects](#runtime-defects-versus-kandelo-defects).
+
+If the right event needs work that does not fit the change, say so and ask,
+as for any other deferral. Do not add the delay and move on.
+
 ## Kernel export binding
 
 `crates/kernel/src/wasm_api.rs` is the binding between host exports and the
