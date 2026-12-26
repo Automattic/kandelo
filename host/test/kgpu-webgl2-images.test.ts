@@ -5,7 +5,7 @@
 // deleteTexture or deleteRenderbuffer of an object, so only a count can
 // show one (Task 12 review I3).
 import { describe, expect, it } from 'vitest';
-import { createWebgl2Backend, type KgpuWebgl2Context } from '../src/kgpu/webgl2-backend';
+import { createWebgl2Backend, type KgpuWebgl2Context } from './support/kgpu-webgl-backend';
 import { SIZED_PAIRS, createWebGL2Context } from './support/kgpu-webgl2-double';
 
 const TEXTURE_2D = 0x0de1, RGBA = 0x1908, UNSIGNED_BYTE = 0x1401, RGBA4 = 0x8056, DEPTH_COMPONENT16 = 0x81a5;

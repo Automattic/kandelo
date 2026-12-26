@@ -3524,7 +3524,7 @@ impl DrawState {
         ]
     }
 
-    fn from_words(p: &[u8]) -> DrawState {
+    pub fn from_words(p: &[u8]) -> DrawState {
         let w = |i: usize| u32_at(p, 4 * i);
         let f = |i: usize| f32_at(p, 4 * i);
         DrawState {

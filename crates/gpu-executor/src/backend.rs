@@ -1,11 +1,11 @@
-//! The platform interface the executor drives, and its two native backends.
+//! The platform interface the executor drives, and its native test backend.
 //!
 //! Ownership: the executor (`crate::Executor`) decides what a submission
 //! means and validates it completely; a backend only performs the already
 //! validated operation on the platform's GPU. Keeping the boundary this
 //! narrow is what lets one executor run over WebGL 2 in the GPU worker
-//! (`crate::wasm`'s imported backend), a recording backend under native
-//! `cargo test`, and a null backend where no renderer exists.
+//! (`crate::webgl`, a null backend where no renderer exists) and over a
+//! recording backend under native `cargo test`.
 //!
 //! Every method receives the context it acts for, and the executor only
 //! ever passes the context of the record it is handling, so a backend keeps
@@ -237,7 +237,7 @@ pub fn drain_errors(mut next: impl FnMut() -> u32, lost: impl Fn() -> bool) -> i
 
 pub trait Backend {
     /// Accept a new context, which holds no surface yet. A backend that
-    /// cannot render refuses here (`NullBackend` answers `ENODEV`), so a
+    /// cannot render refuses here (with `ENODEV`), so a
     /// guest learns the boundary when it creates a context. Failure is a
     /// negative errno.
     fn create_context(&mut self, context: u32) -> Result<(), i32>;
@@ -734,7 +734,7 @@ pub trait Backend {
     fn fence_insert(&mut self) -> Result<u32, i32>;
     /// 1 signaled, 0 pending, negative errno only if the renderer was lost
     /// (`poll` faults every context on it). An unknown fence id is a shell
-    /// or executor defect: the shell's backend throws, failing the worker.
+    /// or executor defect, which fails the worker.
     /// WebGL 2 changes a sync's status only between tasks (WebGL 2.0
     /// §5.15), so a fence never signals inside the call that made it.
     fn fence_status(&mut self, fence: u32) -> i32;
@@ -868,312 +868,6 @@ pub trait Backend {
     /// Write `bytes` at `at` of the replay's backing.
     fn replay_poke(&mut self, _at: u64, _bytes: &[u8]) -> Result<(), i32> {
         Err(-(Errno::ENOTSUP as i32))
-    }
-}
-
-/// The backend for a host with no renderer (Node without an
-/// embedder-supplied WebGL 2). Context creation fails with `ENODEV`, so the
-/// guest sees the real boundary instead of a context that silently draws
-/// nothing.
-#[derive(Debug, Default)]
-pub struct NullBackend;
-
-const ENODEV: i32 = -(Errno::ENODEV as i32);
-
-impl Backend for NullBackend {
-    fn create_context(&mut self, _: u32) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn destroy_context(&mut self, _: u32) {}
-    fn create_surface(&mut self, _: u32, _: u32, _: u32, _: u32, _: u8, _: u8, _: bool) -> Result<(), i32> {
-        // Unreachable through the executor, as for `read_pixels`.
-        Err(ENODEV)
-    }
-    fn destroy_surface(&mut self, _: u32, _: u32) {}
-    fn bind_surface(&mut self, _: u32, _: u32) {}
-    fn viewport(&mut self, _: u32, _: i32, _: i32, _: i32, _: i32) {}
-    fn clear_color(&mut self, _: u32, _: [f32; 4]) {}
-    fn scissor(&mut self, _: u32, _: i32, _: i32, _: i32, _: i32) {}
-    fn set_enabled(&mut self, _: u32, _: u32, _: bool) {}
-    fn color_mask(&mut self, _: u32, _: [bool; 4]) {}
-    fn depth_mask(&mut self, _: u32, _: bool) {}
-    fn stencil_mask(&mut self, _: u32, _: u32, _: u32) {}
-    fn clear_depth(&mut self, _: u32, _: f32) {}
-    fn clear_stencil(&mut self, _: u32, _: i32) {}
-    fn clear(&mut self, _: u32, _: u32) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn read_pixels(
-        &mut self,
-        _: u32,
-        _: i32,
-        _: i32,
-        _: i32,
-        _: i32,
-        _: u32,
-        _: ReadTarget,
-    ) -> Result<(), i32> {
-        // Unreachable through the executor (no context can exist), but a
-        // backend must not report success for work it did not do.
-        Err(ENODEV)
-    }
-    // Unreachable through the executor, as for `read_pixels`.
-    fn create_texture(&mut self, _: u32, _: u32, _: u32) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn destroy_texture(&mut self, _: u32, _: u32) {}
-    fn texture_image(&mut self, _: u32, _: &TextureImage, _: Option<&[Extent]>) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn texture_sub_image(&mut self, _: u32, _: &TextureSubImage, _: &[Extent]) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn texture_copy(&mut self, _: u32, _: &TextureCopy) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn texture_copy_sub(&mut self, _: u32, _: &TextureCopySub) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn texture_blit_sub(&mut self, _: u32, _: &TextureCopySub) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn read_rgba8(&mut self, _: u32, _: i32, _: i32, _: i32, _: i32, _: &mut [u8]) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn texture_sub_image_bytes(&mut self, _: u32, _: &TextureSubImage, _: &[u8]) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn tex_image_3d(&mut self, _: u32, _: &TexImage, _: Option<&[Extent]>) -> Result<(), i32> {
-        Ok(())
-    }
-    fn tex_sub_image_3d(&mut self, _: u32, _: &TexSubImage, _: &[Extent]) -> Result<(), i32> {
-        Ok(())
-    }
-    fn depth_stencil_sub_image(&mut self, _: u32, _: &DepthStencilRegion, _: &[f32], _: &[u8]) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn tex_sub_image_3d_bytes(&mut self, _: u32, _: &TexSubImage, _: &[u8]) -> Result<(), i32> {
-        Ok(())
-    }
-    fn tex_copy_sub_3d(&mut self, _: u32, _: &TexCopySub) -> Result<(), i32> {
-        Ok(())
-    }
-    fn tex_sub_image_from_buffer(&mut self, _: u32, _: &TexSubImageFromBuffer) -> Result<(), i32> {
-        Ok(())
-    }
-    fn tex_storage(&mut self, _: u32, _: &TexStorage) -> Result<(), i32> {
-        Ok(())
-    }
-    fn texture_param(&mut self, _: u32, _: u32, _: u32, _: u32) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn texture_param_f(&mut self, _: u32, _: u32, _: u32, _: f32) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn generate_mipmap(&mut self, _: u32, _: u32) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn create_buffer(&mut self, _: u32, _: u32, _: Twin) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn destroy_buffer(&mut self, _: u32, _: u32, _: Twin) {}
-    fn buffer_data(&mut self, _: u32, _: u32, _: Twin, _: u32, _: u32, _: Option<&[Extent]>) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn buffer_sub_data(&mut self, _: u32, _: u32, _: Twin, _: u32, _: &[Extent]) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn seed_buffer(&mut self, _: u32, _: u32, _: Twin, _: u32, _: u32) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn read_buffer(&mut self, _: u32, _: u32, _: Twin, _: u32, _: ReadTarget) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn copy_buffer(&mut self, _: u32, _: Twin, _: u32, _: u32, _: u32, _: u32, _: u32) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn read_pixels_to_buffer(&mut self, _: u32, _: i32, _: i32, _: i32, _: i32, _: u32, _: u32, _: u32) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn read_guest(&mut self, _: &[Extent], _: &mut [u8]) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn create_program(&mut self, _: u32, _: u32, _: &ProgramSource<'_>) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn destroy_program(&mut self, _: u32, _: u32) {}
-    fn use_program(&mut self, _: u32, _: u32) {}
-    fn uniform(&mut self, _: u32, _: u32, _: u32, _: u32, _: u32, _: &[u32]) -> Result<(), i32> {
-        Ok(())
-    }
-    fn uniform_buffer(&mut self, _: u32, _: u32, _: u32, _: u32, _: u32) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn attrib_pointer(&mut self, _: u32, _: &AttribPointer) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn attrib_enable(&mut self, _: u32, _: u32, _: bool) {}
-    fn attrib_current(&mut self, _: u32, _: u32, _: [f32; 4]) {}
-    fn draw_state(&mut self, _: u32, _: &DrawState) {}
-    fn texture_bind(&mut self, _: u32, _: u32, _: u32, _: u32) {}
-    fn texture_bind_black(&mut self, _: u32, _: u32, _: u32, _: u32) {}
-    fn create_sampler(&mut self, _: u32, _: u32) -> Result<(), i32> {
-        Ok(())
-    }
-    fn destroy_sampler(&mut self, _: u32, _: u32) {}
-    fn sampler_param(&mut self, _: u32, _: u32, _: u32, _: u32) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn sampler_param_f(&mut self, _: u32, _: u32, _: u32, _: f32) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn sampler_bind(&mut self, _: u32, _: u32, _: u32) {}
-    fn draw(&mut self, _: u32, _: u32, _: u32, _: u32) -> Result<(), i32> {
-        Ok(())
-    }
-    fn draw_indexed(&mut self, _: u32, _: u32, _: u32, _: u32, _: u32, _: u32) -> Result<(), i32> {
-        Ok(())
-    }
-    fn attrib_i_pointer(&mut self, _: u32, _: &AttribIPointer) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn attrib_current_i(&mut self, _: u32, _: u32, _: bool, _: [u32; 4]) {}
-    fn attrib_divisor(&mut self, _: u32, _: u32, _: u32) {}
-    fn draw_instanced(&mut self, _: u32, _: u32, _: u32, _: u32, _: u32) -> Result<(), i32> {
-        Ok(())
-    }
-    fn feedback_range(&mut self, _: u32, _: u32, _: u32, _: u32, _: u32) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn feedback_draw(&mut self, _: u32, _: u32, _: u32, _: u32, _: u32, _: bool) -> Result<(), i32> {
-        Ok(())
-    }
-    fn attrib_detach(&mut self, _: u32, _: u32) {}
-    fn query_begin(&mut self, _: u32, _: u32, _: u32) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn query_end(&mut self, _: u32, _: u32) {}
-    fn query_result(&mut self, _: u32, _: u32) -> i32 {
-        ENODEV
-    }
-    fn query_delete(&mut self, _: u32, _: u32) {}
-    fn post_readback(&mut self, _: u32, _: ReadTarget, _: &[u8]) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn draw_indexed_instanced(&mut self, _: u32, _: u32, _: u32, _: u32, _: u32, _: u32, _: u32) -> Result<(), i32> {
-        Ok(())
-    }
-    fn create_renderbuffer(&mut self, _: u32, _: u32) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn destroy_renderbuffer(&mut self, _: u32, _: u32) {}
-    fn renderbuffer_storage(&mut self, _: u32, _: u32, _: u32, _: i32, _: i32) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn create_framebuffer(&mut self, _: u32, _: u32) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn destroy_framebuffer(&mut self, _: u32, _: u32) {}
-    fn clear_buffer(&mut self, _: u32, _: &ClearBuffer) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn blit_framebuffer(&mut self, _: u32, _: &BlitFramebuffer) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn invalidate_framebuffer(&mut self, _: u32, _: &InvalidateFramebuffer) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn renderbuffer_storage_multisample(&mut self, _: u32, _: &RenderbufferStorageMultisample) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn framebuffer_attach_layer(&mut self, _: u32, _: &FramebufferAttachLayer) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn framebuffer_buffers(&mut self, _: u32, _: u32, _: u32, _: u32) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn framebuffer_attach(&mut self, _: u32, _: &FramebufferAttach) -> Result<(), i32> {
-        Err(ENODEV)
-    }
-    fn bind_framebuffer(&mut self, _: u32, _: u32) {}
-    fn is_lost(&self) -> bool {
-        false
-    }
-    fn parameter(&mut self, _: u32, _: u32) -> f64 {
-        f64::NAN
-    }
-    fn extension(&mut self, _: &str) -> bool {
-        false
-    }
-    // Nothing is ever issued, so every fence has signaled.
-    fn fence_insert(&mut self) -> Result<u32, i32> {
-        Ok(1)
-    }
-    fn fence_status(&mut self, _: u32) -> i32 {
-        1
-    }
-    fn fence_delete(&mut self, _: u32) {}
-    fn check(&mut self) -> i32 {
-        0
-    }
-    fn release_bindings(&mut self) {}
-    fn run_checked(&mut self, _: bool) {}
-    fn diag(&mut self, _: &str) {}
-    // A display machine's BOs exist with no renderer (slice 5 ruling G13):
-    // the null backend keeps no storage, and draws nothing into it.
-    fn bo_create(&mut self, _: u32, _: u32, _: u32, _: bool) -> Result<(), i32> {
-        Ok(())
-    }
-    fn bo_destroy(&mut self, _: u32) {}
-    fn surface_bo(&mut self, _: u32, _: u32, _: u32, _: u32, _: u32, _: bool, _: u8, _: u8, _: u8)
-        -> Result<(), i32> {
-        Err(-(Errno::ENODEV as i32))
-    }
-    fn surface_color(&mut self, _: u32, _: u32, _: Option<u32>) -> Result<(), i32> {
-        Err(-(Errno::ENODEV as i32))
-    }
-    fn surface_resolve(&mut self, _: u32, _: u32) -> Result<(), i32> {
-        Err(-(Errno::ENODEV as i32))
-    }
-    fn zero_bo(&mut self, _: u32) -> Result<(), i32> {
-        Ok(())
-    }
-    fn texture_from_bo(&mut self, _: u32, _: u32, _: u32) -> Result<(), i32> {
-        Err(-(Errno::ENODEV as i32))
-    }
-    fn renderbuffer_from_bo(&mut self, _: u32, _: u32, _: u32) -> Result<(), i32> {
-        Err(-(Errno::ENODEV as i32))
-    }
-    fn image_create(&mut self, _: u32, _: u32, _: &ImageCreate) -> Result<(), i32> {
-        Err(-(Errno::ENODEV as i32))
-    }
-    fn image_destroy(&mut self, _: u32) {}
-    fn texture_from_image(&mut self, _: u32, _: u32, _: u32) -> Result<(), i32> {
-        Err(-(Errno::ENODEV as i32))
-    }
-    fn renderbuffer_from_image(&mut self, _: u32, _: u32, _: u32) -> Result<(), i32> {
-        Err(-(Errno::ENODEV as i32))
-    }
-    fn texture_orphan(&mut self, _: u32, _: u32) -> Result<(), i32> {
-        Err(-(Errno::ENODEV as i32))
-    }
-    fn texture_keep(&mut self, _: u32, _: &TextureKeep, _: u32) -> Result<(), i32> {
-        Err(-(Errno::ENODEV as i32))
-    }
-    // The presenter runs over the null backend too (G13, review M1): it
-    // draws nothing, but a present counts as a frame, so the frame path
-    // (backpressure, relay, sink) runs on Node.
-    fn scanout_upload(&mut self, _: &[Extent], _: ScanoutDecode, _: [u32; 4], _: u32, _: u32) -> Result<(), i32> {
-        Ok(())
-    }
-    fn cursor_upload(&mut self, _: &[Extent], _: u32, _: u32) -> Result<(), i32> {
-        Ok(())
-    }
-    fn gamma_upload(&mut self, _: Option<&[u16]>) -> Result<(), i32> {
-        Ok(())
-    }
-    fn present(&mut self, _: &Present) -> Result<bool, i32> {
-        Ok(true)
     }
 }
 

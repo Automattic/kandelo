@@ -58,8 +58,8 @@ pub struct Upload {
     pub type_: u32,
 }
 
-/// The present shader's unpack variants (`PresentShader` in
-/// `host/src/kgpu/webgl2-backend.ts` switches on these values).
+/// The present shader's unpack variants (`crate::webgl`
+/// draws with them).
 pub mod shader {
     /// An `RGBA8UI` texel holding bytes B, G, R, X.
     pub const BGRX8: u32 = 1;

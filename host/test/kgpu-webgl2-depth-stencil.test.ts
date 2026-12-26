@@ -8,8 +8,7 @@
 // texture's level range, nothing bound, and fixed-function state the next
 // draw applies again. Browsers verify the pixels.
 import { describe, expect, it } from 'vitest';
-import { createWebgl2Backend, type KgpuWebgl2Context } from '../src/kgpu/webgl2-backend';
-import { decodeDrawState } from '../src/kgpu/backend';
+import { createWebgl2Backend, INITIAL_DRAW_STATE, type KgpuWebgl2Context } from './support/kgpu-webgl-backend';
 
 const FRAMEBUFFER = 0x8d40, DRAW_FRAMEBUFFER_BINDING = 0x8ca6, READ_FRAMEBUFFER_BINDING = 0x8caa;
 const DRAW_FRAMEBUFFER = 0x8ca9, READ_FRAMEBUFFER = 0x8ca8, FRAMEBUFFER_COMPLETE = 0x8cd5;
@@ -53,7 +52,13 @@ function recordingGl(status = FRAMEBUFFER_COMPLETE) {
     }
   };
   const gl = new Proxy({}, {
-    get: (_, name) => (...args: unknown[]) => {
+    get: (_, name) => (...given: unknown[]) => {
+      // A view is recorded as what it shows now: it may be of memory the
+      // renderer uses again, and a uniform's names its part of one.
+      const [location, values, from, length] = given;
+      const args = String(name).startsWith('uniform') && ArrayBuffer.isView(values)
+        ? [location, (values as Int32Array).slice(from as number, (from as number) + (length as number))]
+        : given.map(arg => ArrayBuffer.isView(arg) ? (arg as Uint8Array).slice() : arg);
       calls.push([String(name), args]);
       return answer(String(name), args);
     },
@@ -120,7 +125,7 @@ describe('kgpu WebGL 2 backend: depth-stencil texels', () => {
     expect(beforeDepth).toContainEqual(['depthMask', [true]]);
     expect(beforeDepth).toContainEqual(['disable', [STENCIL_TEST]]);
     const clear = index(calls, 'clearBufferiv');
-    expect(calls[clear]).toEqual(['clearBufferiv', [STENCIL, 0, Int32Array.of(0)]]);
+    expect(calls[clear]).toEqual(['clearBufferiv', [STENCIL, 0, new Int32Array(4)]]);
     expect(clear).toBeGreaterThan(draws[0]!);
     expect(clear).toBeLessThan(draws[1]!);
     const beforeStencil = calls.slice(draws[0]!, draws[1]);
@@ -194,7 +199,7 @@ describe('kgpu WebGL 2 backend: depth-stencil texels', () => {
     b.viewport(1, 0, 0, 4, 4);
     expect(b.createProgram(1, 1, 'vertex', 'fragment', [], [])).toBe(0);
     b.useProgram(1, 1);
-    b.drawState(1, decodeDrawState(new Uint32Array(31)));
+    b.drawState(1, INITIAL_DRAW_STATE);
     expect(b.draw(1, TRIANGLES, 0, 3)).toBe(0);
     calls.length = 0;
     expect(b.draw(1, TRIANGLES, 0, 3)).toBe(0);

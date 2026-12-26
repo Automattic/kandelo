@@ -158,7 +158,7 @@ const PIXEL_FORMATS: Record<string, number> = {
   [`${RGBA}/${HALF_FLOAT}`]: 8,
 };
 /** The sized internal formats the kgpu presenter keeps its own textures
- * in (host/src/kgpu/webgl2-backend.ts `ownTexture`: a CPU scanout plane,
+ * in (crates/gpu-executor/src/webgl/present.rs `own_texture`: a CPU scanout plane,
  * the cursor, the gamma table; crates/gpu-executor `scanout::Upload`),
  * each with its one (format, type) pair, bytes per pixel and the typed
  * array WebGL 2 takes for that type. They are stored, never sampled or
@@ -758,8 +758,9 @@ export function createWebGL2Context(): { gl: unknown; canvas: EventTarget } {
   // past the array's end are ignored.
   const uniformCalls = () => Object.fromEntries(UNIFORM_FUNCTIONS.map(([fn, kind, n, matrix]) => [fn,
     (location: DoubleUniformLocation | null, ...rest: unknown[]) => {
-      if (kind === 'm' && rest[0] !== false) throw new Error('kgpu WebGL 2 double models only untransposed matrices');
-      const data = rest[rest.length - 1] as Float32Array | Int32Array | Uint32Array;
+      if (kind === 'm' && rest.shift() !== false) throw new Error('kgpu WebGL 2 double models only untransposed matrices');
+      const [values, from = 0, length = 0] = rest as [Float32Array | Int32Array | Uint32Array, number?, number?];
+      const data = values.subarray(from, length ? from + length : undefined);
       if (location === null) return;
       const { program, base, index } = location;
       if (program !== currentProgram) return fail(INVALID_OPERATION);

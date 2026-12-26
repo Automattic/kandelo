@@ -5,7 +5,7 @@
 // resolve the guest driver sends when a 4x4 framebuffer object of four
 // samples is blitted onto a 4x4 window, which is stored top row first.
 import { describe, expect, it } from 'vitest';
-import { createWebgl2Backend, type KgpuWebgl2Context } from '../src/kgpu/webgl2-backend';
+import { createWebgl2Backend, type KgpuWebgl2Context } from './support/kgpu-webgl-backend';
 import { createWebGL2Context } from './support/kgpu-webgl2-double';
 
 const RENDERBUFFER = 0x8d41, RGBA8 = 0x8058, DEPTH24_STENCIL8 = 0x88f0;
