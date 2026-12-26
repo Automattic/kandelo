@@ -751,6 +751,28 @@ describe('integration: compile C program', () => {
     }
   }, 60_000);
 
+  it('links a C++ program whose link command has -Werror', () => {
+    mkdirSync(TMP_DIR, { recursive: true });
+    const source = join(TMP_DIR, 'werror-link.cpp');
+    const object = join(TMP_DIR, 'werror-link.o');
+    const program = join(TMP_DIR, 'werror-link.wasm');
+    writeFileSync(source, 'int main() { return 0; }\n');
+    try {
+      const compiled = sdk(CXX, ['-Wall', '-Werror', '-c', source, '-o', object]);
+      expect(compiled.exitCode, compiled.stderr).toBe(0);
+      // CMake passes CMAKE_CXX_FLAGS to links too, so Binaryen's have
+      // -Werror. The SDK adds its own C sources to the link. This program
+      // needs no libc++, which not every sysroot has.
+      const linked = sdk(CXX, ['-Wall', '-Werror', '-nostdlib++', object, '-o', program]);
+      expect(linked.exitCode, linked.stderr).toBe(0);
+      expect(existsSync(program)).toBe(true);
+    } finally {
+      for (const file of [source, object, program]) {
+        try { unlinkSync(file); } catch {}
+      }
+    }
+  }, 60_000);
+
   it('compiles in compile-only mode', () => {
     mkdirSync(TMP_DIR, { recursive: true });
 

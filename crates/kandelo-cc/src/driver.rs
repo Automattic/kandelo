@@ -1456,7 +1456,7 @@ pub fn prepare_executable_linker(
     let provisional = lld_major.as_ref().ok().map(|&major| {
         let mut measuring = toolchain.clone();
         measuring.lld_major = Some(major);
-        let provisional = build_clang_args_internal(
+        let mut provisional = build_clang_args_internal(
             user_args,
             &measuring,
             arch,
@@ -1466,6 +1466,10 @@ pub fn prepare_executable_linker(
             false,
             None,
         )?;
+        // This trace names the SDK's C glue sources, which clang++ warns
+        // about; -Werror would end it. The other runs report warnings about
+        // the caller's own files.
+        provisional.push("-w".into());
         start_compiler(compiler, &with_trace_flag(&provisional))
     });
     let classification = classifying.finish();
