@@ -20,6 +20,8 @@
  * `process-memory.ts` — so "this differs between the hosts" is usually a
  * statement about how the code was written, not about the platform.
  */
+import type { GroupProcessAddressSpace } from "./process-address-space";
+import type { ProcessMemorySource } from "./process-memory-views";
 import { memoryResolvedStore, type ResolvedStore } from "./vfs/resolved-store";
 import type { ImageIntegrity } from "./vfs/image-integrity";
 
@@ -43,7 +45,14 @@ import {
 /** The backing a single execution image owns. A PID persists across exec. */
 export interface ProcessGenerationOwnership {
   memory: WebAssembly.Memory;
+  /** Its address space, if a memory group's programs share the memory. */
+  space?: GroupProcessAddressSpace;
   memoryLease: ProcessMemoryLease;
+}
+
+/** What tells this image from any other of the same process. */
+export function addressSpaceOf({ space, memory }: Pick<ProcessGenerationOwnership, "space" | "memory">): ProcessMemorySource {
+  return space ?? memory;
 }
 
 /**

@@ -358,6 +358,25 @@ impl MemoryGroups {
         self.cancel_unconstructed(admission)
     }
 
+    /// Give back everything of an image whose Workers are gone, or which got
+    /// none. After `EAGAIN` the same call goes on where this one stopped.
+    pub(crate) fn release_image(
+        &mut self,
+        root: wasm_posix_shared::memory_group::ReceiptRecord,
+        host: &mut dyn HostIO,
+    ) -> Result<(), Errno> {
+        use wasm_posix_shared::group_storage::status::IMAGE_UNEXPOSED;
+        let (store, admission) = self.storage_owner(root)?;
+        let mut memory = HostMemory { resource: store.resource(), host };
+        if store.status(admission)? & IMAGE_UNEXPOSED != 0 {
+            store.cancel_unpublished(&mut memory, admission)?;
+        } else {
+            store.withdraw_workers(&mut memory, admission)?;
+            store.release_stopped_image(&mut memory, admission)?;
+        }
+        self.forget_image(root.pid, root.generation)
+    }
+
     pub fn drop_storage(
         &mut self,
         group: MemoryGroupId,
@@ -404,7 +423,6 @@ impl MemoryGroups {
         }
         let (store, _) = self.storage_owner(record)?;
         store.record_worker_fact(admission, fact);
-        crate::wait_park::note_children_changed();
         Ok(true)
     }
 }

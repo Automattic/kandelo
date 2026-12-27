@@ -2,6 +2,38 @@ use super::*;
 use crate::memory_group::wait_queue;
 
 impl Storage {
+    /// The host says that every Worker of this image is gone. `EAGAIN` while
+    /// a thread of it is being made: that launch gives its part back first.
+    pub(crate) fn withdraw_workers(
+        &mut self,
+        memory: &mut impl PhysicalMemory,
+        root: GroupAdmission,
+    ) -> Result<(), Errno> {
+        let key = self.owned(root)?.image;
+        self.request_image_stop(memory, root, None)?;
+        if self.replicas.values().any(|member| member.image == key && member.exposure == Exposure::Prepared) {
+            return Err(Errno::EAGAIN);
+        }
+        loop {
+            let left = self.replicas.values().find(|member| member.image == key && member.exposure != Exposure::Stopped);
+            let Some(left) = left.map(|member| member.admission) else { break };
+            self.note_quiescent(memory, left)?;
+        }
+        // One that the engine ended while it waited left its queue entry.
+        let root_address = self.images.get(&key).ok_or(Errno::ESRCH)?.allocation.ok_or(Errno::EIO)?.controls.address();
+        for member in self.replicas.values().filter(|member| member.image == key) {
+            wait_queue::recycle(memory, root_address, member.scratch.ok_or(Errno::EIO)?.address())?;
+        }
+        self.replicas.try_for_each_mut_entry(|_, member| {
+            if member.image == key {
+                member.references = References::Detached;
+                member.containment = Containment::Complete;
+            }
+            Ok(())
+        })?;
+        self.revoke_source(memory, root)
+    }
+
     pub(super) fn image_pages(
         &self,
         memory: &impl PhysicalMemory,

@@ -1,5 +1,5 @@
 //! Kernel interpretation of the normal SDK grouped executable layout.
-use wasm_posix_shared::{Errno, memory_group::ReceiptRecord};
+use wasm_posix_shared::Errno;
 #[derive(Clone, Copy)]
 pub(crate) struct Artifact { minimum: u32, maximum: u32, heap: u64, slots: Option<i32>, pub(crate) psync: bool }
 impl Artifact {
@@ -16,9 +16,6 @@ const PAGE: u64 = 65536;
 #[derive(Clone, Copy)]
 pub(crate) struct Layout(pub(crate) [u64; 14]);
 impl Layout {
-    pub(crate) fn artifact(bytes: &[u8], ceiling: u32) -> Result<Self, Errno> {
-        Self::configured(Artifact::read(bytes)?, ceiling, wasm_posix_shared::process_memory::DEFAULT_THREAD_SLOTS)
-    }
     pub(crate) fn configured(artifact: Artifact, ceiling: u32, default_slots: u32) -> Result<Self, Errno> {
         use wasm_posix_shared::process_memory as M;
         let maximum = artifact.maximum.min(ceiling);
@@ -46,7 +43,15 @@ impl Layout {
             slots,
         ]))
     }
-    pub(crate) fn record(self, receipt: ReceiptRecord) -> wasm_posix_shared::group_memory_layout::Record {
+}
+
+#[cfg(test)]
+impl Layout {
+    pub(crate) fn artifact(bytes: &[u8], ceiling: u32) -> Result<Self, Errno> {
+        Self::configured(Artifact::read(bytes)?, ceiling, wasm_posix_shared::process_memory::DEFAULT_THREAD_SLOTS)
+    }
+
+    pub(crate) fn record(self, receipt: wasm_posix_shared::memory_group::ReceiptRecord) -> wasm_posix_shared::group_memory_layout::Record {
         let v = self.0;
         wasm_posix_shared::group_memory_layout::Record {
             receipt,

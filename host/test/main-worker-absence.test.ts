@@ -60,14 +60,14 @@ for (const host of ["node", "browser"] as const) for (const width of [4, 8] as c
         } finally {await r.cleanup();}
       });
 
-      it(`${vfork ? "vfork" : "fork"} attempted factory failure cannot prove absence or ACK`, async () => {
+      it(`${vfork ? "vfork" : "fork"} knows that a Worker which the engine refused is absent, without an ACK`, async () => {
         const r = await mainLaunch(host, width, vfork, "constructor-failure");
         try {
           expect(await r.pending).toBe(vfork ? "contained" : 11);
           expect(r.createWorker).toHaveBeenCalledOnce();
           expect(r.generation.workerQuiescence.settled).toBe(false);
           expect(r.generation.execRetirement.settled).toBe(false);
-          expect(DeferredWorkerHandle.sealNeverStarted(r.generation.worker)).toBe(false);
+          expect(DeferredWorkerHandle.sealNeverStarted(r.generation.worker)).toBe(true);
         } finally {await r.cleanup();}
       });
     }
@@ -83,14 +83,16 @@ for (const host of ["node", "browser"] as const) for (const width of [4, 8] as c
       } finally {await r.cleanup();}
     });
 
-    it("attempted main without an ACK stays forced after native termination", async () => {
+    it("attempted main without an ACK is gone only once its thread is joined", async () => {
       const r = await mainLaunch(host, width, false, "started");
       try {
         await r.pending; await r.retire();
         expect(r.createWorker).toHaveBeenCalledOnce();
         expect(r.generation.workerAbsence?.proven).toBe(false);
         expect(r.generation.workerQuiescence.settled).toBe(false);
-        expect(r.events.at(-1)).toMatchObject({kind: "retired", mainAbsent: false, mainFence: "missing", leaseDisposition: "forced"});
+        expect(r.events.at(-1)).toMatchObject({kind: "retired", mainAbsent: false, mainFence: "missing",
+          // Only Node says that the thread has ended.
+          leaseDisposition: host === "node" ? "quiescent" : "forced"});
       } finally {await r.cleanup();}
     });
 

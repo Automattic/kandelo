@@ -126,8 +126,9 @@ type ReceivedInitialization =
   | { init?: undefined; grouped?: undefined; stopped: MemoryGroupTaskReceipt };
 
 /** One-shot authenticated parent transport shared by Node and browser entries.
- * Ordinary callers retain their existing init contract. A grouped launch must
- * first establish a separate memory-free expectation on this same channel.
+ * A program in a memory group hears of its place with its init. A `fork` child
+ * or a thread in one first establishes a separate memory-free expectation on
+ * this same channel.
  */
 export async function receiveGroupedWorkerInitialization(
   first: unknown,
@@ -137,7 +138,13 @@ export async function receiveGroupedWorkerInitialization(
   const kind = first && typeof first === 'object' ? Object.getOwnPropertyDescriptor(first, 'type') : undefined;
   if (kind?.value !== PREPARE) {
     if (kind?.value === LAUNCH) return fail('Grouped launch arrived without its readiness handshake');
-    return { init: first as Init };
+    const { grouped: launch, ...init } = first as CentralizedWorkerInitMessage;
+    if (kind?.value !== 'centralized_init' || launch === undefined) return { init: first as Init };
+    const expected = expectation(launch.expectation), { programBytes: bytes, programModule: module } = init;
+    if (init.memory !== undefined || init.pid !== expected.receipt.pid || init.pid !== expected.receipt.tid) {
+      return fail('A program disagrees with its place in its memory group');
+    }
+    return enter(init, launch.envelope, expected, bytes instanceof SharedArrayBuffer && module ? { bytes, module } : undefined);
   }
   const prepare = own(first, ['type', 'expected']), expected = expectation(prepare.expected);
   // Install the second listener before acknowledging readiness.
@@ -161,21 +168,26 @@ export async function receiveGroupedWorkerInitialization(
       || (init.type === 'centralized_init' ? expected.receipt.tid !== init.pid : init.tid !== expected.receipt.tid)) {
     return fail('Grouped launch disagrees with its prepared Worker identity');
   }
-  let grouped: GroupedWorkerRuntime;
+  const program = init.cachedGroupProgram instanceof WebAssembly.Module
+    && init.programBytes instanceof SharedArrayBuffer ? { bytes: init.programBytes, module: init.cachedGroupProgram } : undefined;
+  delete init.cachedGroupProgram;
+  return enter(init, launch.envelope, expected, program);
+}
+
+/** Find the pages of this Worker's program. */
+function enter(
+  init: object, envelope: unknown, expected: Expectation,
+  program: ConstructorParameters<typeof GroupedWorkerRuntime>[2],
+): ReceivedInitialization {
   try {
-    const program = init.cachedGroupProgram instanceof WebAssembly.Module
-      && init.programBytes instanceof SharedArrayBuffer ? { bytes: init.programBytes, module: init.cachedGroupProgram } : undefined;
-    delete init.cachedGroupProgram;
-    grouped = new GroupedWorkerRuntime(launch.envelope, { ...expected, assertLive: () => {} }, program);
-  }
-  catch (error) {
-    // Stop can win after the parent sends launch but before this realm decodes
-    // it. Keep every identity/layout check; only a genuine RUN=0 launch may
-    // finish without constructing a guest instance or an address space.
+    const grouped = new GroupedWorkerRuntime(envelope, { ...expected, assertLive: () => {} }, program);
+    return { init: { ...init, memory: grouped.memory } as Init, grouped };
+  } catch (error) {
+    // The program can be told to leave before this realm decodes what it got.
+    // Keep every identity/layout check; only a genuine RUN=0 launch may finish
+    // without constructing a guest instance or an address space.
     try {
-      const stopped = decodeStoppedGroupedWorkerIdentity(launch.envelope, { ...expected, assertLive: () => {} });
-      return { stopped };
+      return { stopped: decodeStoppedGroupedWorkerIdentity(envelope, { ...expected, assertLive: () => {} }) };
     } catch { throw error; }
   }
-  return { init: { ...init, memory: grouped.memory } as unknown as Init, grouped };
 }

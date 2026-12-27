@@ -345,31 +345,10 @@ impl Storage {
 }
 
 impl Storage {
-    /// The host reports an exact DeferredWorker constructor absence, rather
-    /// than treating process disappearance or terminate() as a stop proof.
-    pub(crate) fn note_worker_absence(&mut self, admission: GroupAdmission) -> Result<(), Errno> {
-        let replica = self.owned(admission)?;
-        if admission.record().pid != admission.record().tid || replica.exposure == Exposure::Prepared {
-            return Err(Errno::EINVAL);
-        }
-        self.replicas.get_mut(&admission.record().serial).unwrap().worker_absent = true;
-        Ok(())
-    }
     pub(crate) fn worker_absence(&self, admission: GroupAdmission) -> Result<bool, Errno> {
         Ok(self.owned(admission)?.worker_absent)
     }
 }
-
-impl Storage {
-    pub(crate) fn validate_natural_exit_actor(&self, root: GroupAdmission, tid: u32) -> Result<(), Errno> {
-        let image = self.owned(root)?.image;
-        if tid != 0 && !self.replicas.values().any(|replica| replica.image == image && replica.admission.record().tid == tid) {
-            return Err(Errno::ESRCH);
-        }
-        Ok(())
-    }
-}
-
 
 impl Storage {
     pub(crate) fn has_platform_references(&self, admission: GroupAdmission) -> Result<bool, Errno> {
@@ -433,14 +412,11 @@ impl Storage {
 }
 
 impl Storage {
-    pub(crate) fn pending_platform_references(&self, admission: GroupAdmission, image: bool)
+    pub(crate) fn pending_platform_references(&self, admission: GroupAdmission)
         -> Result<Option<wasm_posix_shared::memory_group::ReceiptRecord>, Errno>
     {
-        let selected = self.owned(admission)?;
-        Ok(self.replicas.values().find(|member|
-            (if image { member.image == selected.image } else { member.admission == admission })
-                && matches!(member.references, References::Bound | References::Detaching))
-            .map(|member| member.admission.record()))
+        let member = self.owned(admission)?;
+        Ok(matches!(member.references, References::Bound | References::Detaching).then(|| admission.record()))
     }
 }
 

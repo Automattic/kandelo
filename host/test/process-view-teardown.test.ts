@@ -45,7 +45,7 @@ describe("process-owned device view teardown", () => {
     const worker = createCentralizedKernelWorkerTestDouble();
     Object.assign(worker, {
       processes: new Map([
-        [41, { pid: 41, memory: newMemory, channels: [] }],
+        [41, { pid: 41, memory: newMemory, source: newMemory, channels: [] }],
       ]),
     });
     const kernel = new WasmPosixKernel({}, {});

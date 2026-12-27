@@ -1,0 +1,1 @@
+**On Node.js, a program goes on after its `vfork` child is killed while it computes.** Kandelo used to end the parent too, because it did not count on Node.js to say that the child had stopped.

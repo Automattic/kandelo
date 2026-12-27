@@ -3,7 +3,6 @@ import { releaseBytes } from "./program-bytes";
 import { type StagedRootfsImageStorage } from "./vfs/staged-rootfs-image";
 import { getHeapStatistics } from "node:v8";
 import { ConnectedNamesFile } from "./networking/connected-names-file";
-import { GroupedSessionRuntime } from './grouped-session-runtime';
 import { RemoteSegmentRuntime, handleRemoteNetworkMessage } from "./networking/remote-segment-runtime";
 /**
  * Node.js kernel worker entry point — general-purpose, message-based.
@@ -100,7 +99,7 @@ const port = parentPort;
 // --- State ---
 
 let kernelWorker: CentralizedKernelWorker;
-let groupedSession: GroupedSessionRuntime | undefined;
+let hasMemoryGroups = false;
 let persistentOverlayLock: import("node:sqlite").DatabaseSync | null = null;
 let workerAdapter: SupervisedWorkerAdapter;
 let processMemories: ProcessMemories;
@@ -158,7 +157,7 @@ const vforkMechanismTraceEnabled = Boolean(process.env.KERNEL_SYSCALL_LOG);
 const runtime = new ProgramRuntime({
   kernel: () => kernelWorker,
   memories: () => processMemories,
-  grouped: () => groupedSession,
+  hasMemoryGroups: () => hasMemoryGroups,
   createWorker: (init) => workerAdapter.createWorker(init),
   post: (message) => post(message),
   publishExit: (pid, _image, status) => post({ type: "exit", pid, status }),
@@ -527,10 +526,7 @@ async function handleInit(msg: InitMessage) {
     const configured = await retryKernelEntryResult(() =>
       kernelWorker.configureMemoryGroupMachine(totalBytes, maximumGroups));
     if (configured < 0) throw new Error(`Invalid memory-group machine budget: errno ${-configured}`);
-    groupedSession = new GroupedSessionRuntime(
-      kernelWorker, workerAdapter, true,
-      (pid, status) => { post({ type: "exit", pid, status }); ownedJobs.detached(pid); },
-      (pid, error) => post({ type: 'host_diagnostic', pid, source: 'grouped runtime', message: error.message }));
+    hasMemoryGroups = true;
   }
   /** A volume's own names are resolved one by one, as they are read. */
   const findRepositoryFiles = (volume: boolean) => {
@@ -590,8 +586,6 @@ async function handleInit(msg: InitMessage) {
 
 async function performDestroy() {
   kernelWorker?.stopRootfsWriteback();
-  await groupedSession?.destroy();
-  groupedSession = undefined;
   await kernelWorker?.stopSavedDisk();
   // Destroy can run before init constructs the adapter. Spares hold no
   // process state; wait until each has ended so none outlives destroy.
@@ -706,8 +700,8 @@ async function handleDestroy(msg: { requestId: number }) {
     // closes admission synchronously, drains every creator that entered first,
     // and runs this terminal sweep only once. The outer worker-realm termination
     // remains the bounded fallback if an admitted creator does not finish.
-    const groupedShutdown = groupedSession?.requestShutdown();
-    void groupedShutdown?.catch(() => {});
+    const groupedShutdown = runtime.closeMemoryGroups();
+    void groupedShutdown.catch(() => {});
     const destroy = processMemoryCreators.closeAndRunAfterDrain(async () => {
       await groupedShutdown;
       return performDestroy();
@@ -1309,7 +1303,7 @@ port.on("message", (msg: MainToKernelMessage) => {
       break;
     }
     case "get_memory_group_usage": {
-      void (groupedSession?.usage() ?? Promise.resolve([])).then(
+      void runtime.memoryGroupUsage().then(
         usage => post({ type: "response", requestId: msg.requestId, result: usage }),
         error => post({ type: "response", requestId: msg.requestId, result: undefined,
           error: error instanceof Error ? error.message : String(error) }),

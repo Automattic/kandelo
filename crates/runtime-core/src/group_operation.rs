@@ -800,6 +800,15 @@ impl ProcessTable {
                         reply.wait_token = blocker;
                         return Ok(reply);
                     }
+                    match self.group_operation_awaits_room(receipt, &operation.request, host) {
+                        Ok(false) => {}
+                        Ok(true) | Err(Errno::EAGAIN) => {
+                            let mut reply = Self::group_operation_reply(operation, effect::YIELD);
+                            reply.delay = 1;
+                            return Ok(reply);
+                        }
+                        Err(error) => return Err(error),
+                    }
                     if operation.request.kind == kind::CLONE && operation.child.is_none() {
                         if let Err(error) = self.allocate_group_clone(operation, host) {
                             operation.failure = Some(error);
@@ -1429,13 +1438,5 @@ impl ProcessTable {
         }
         operation.owned_packet = true;
         Ok(())
-    }
-}
-
-impl ProcessTable {
-    pub(crate) fn group_fork_allows_image_retirement(&mut self, child: ReceiptRecord) -> bool {
-        self.group_operations().entries.values().any(|operation| {
-            operation.child == Some(child) && operation.phase == Phase::ForkRetireTransport
-        })
     }
 }

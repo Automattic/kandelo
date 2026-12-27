@@ -207,6 +207,29 @@ pub(crate) fn stop(
     })
 }
 
+/// Give back the queue entry of a stopped Worker that is gone, and cannot do
+/// so itself.
+pub(crate) fn recycle(
+    memory: &mut (impl PhysicalMemory + ?Sized),
+    root: u32,
+    control: u32,
+) -> Result<(), Errno> {
+    replica(memory, root, control)?;
+    locked(memory, |memory| {
+        let (at, state, _) = registration(memory, root, control)?;
+        if at == 0 {
+            return Ok(());
+        }
+        if state == L::WAIT_WAITING {
+            return Err(Errno::EBUSY);
+        }
+        memory.atomic_store(control + L::REPLICA_WAIT_NODE, 0)?;
+        memory.atomic_store(at, L::WAIT_FREE)?;
+        let count = memory.atomic_load(Q + 16)?;
+        memory.atomic_store(Q + 16, count - 1)
+    })
+}
+
 /// The actual kernel publishes a retained result while owning Q. A busy lock
 /// is the only retryable outcome; foreign failures after entry are uncertain.
 pub(crate) fn publish<M: PhysicalMemory + ?Sized>(memory: &mut M, address: u32,
@@ -354,6 +377,17 @@ mod tests {
         visit_pins(&mut memory, |_, _, _| pins += 1).unwrap();
         assert_eq!(pins, 1);
         assert_eq!(pause(&mut memory, ROOT, CONTROL, 7), Err(Errno::ESRCH));
+    }
+    #[test]
+    fn the_entry_of_a_waiter_that_is_gone_is_free_again() {
+        let mut memory = queued();
+        assert_eq!(recycle(&mut memory, ROOT, CONTROL), Err(Errno::EBUSY));
+        stop(&mut memory, ROOT, CONTROL).unwrap();
+        for _ in 0..2 {
+            recycle(&mut memory, ROOT, CONTROL).unwrap();
+            assert_eq!(inspect(&mut memory, ROOT, CONTROL).unwrap(), WaitState::None);
+            visit_pins(&mut memory, |_, _, _| panic!("a pin is left")).unwrap();
+        }
     }
     #[test]
     fn stop_invalidates_a_checkpoint_wait_even_before_queue_drain() {

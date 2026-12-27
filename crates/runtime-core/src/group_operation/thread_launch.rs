@@ -448,7 +448,7 @@ impl ProcessTable {
             E::THREAD_REFERENCES => {
                 let (store, admission) = self.memory_groups().storage_owner(child)?;
                 if store
-                    .pending_platform_references(admission, false)?
+                    .pending_platform_references(admission)?
                     .is_some()
                 {
                     return Err(Errno::EBUSY);
