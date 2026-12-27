@@ -370,10 +370,16 @@ bool NativeModuleRejected(JSContext*,JS::HandleValue result,JS::HandleValue erro
   CHECK(result.isObject());JS::SetReservedSlot(&result.toObject(),0,JS::Int32Value(2));
   JS::SetReservedSlot(&result.toObject(),1,error);return true;
 }
-bool OwnsNativeScriptPrivate(JS::HandleValue input){
+bool OwnsNativeDynamicImportReferrer(JS::HandleValue input){
   if(input.isObject()&&JS::GetClass(js::UncheckedUnwrapWithoutExpose(&input.toObject()))==&nativeScriptClass)return true;
-  auto found=nativeEngineOwners.find(js::TlsContext.get());
-  return found!=nativeEngineOwners.end()&&found->second->previousDynamicOwner&&found->second->previousDynamicOwner(input);
+  auto found = nativeEngineOwners.find(js::TlsContext.get());
+  if (found == nativeEngineOwners.end()) return false;
+  const auto& state = *found->second;
+  // An undefined private is a realm referrer; see ImportNativeModuleValue.
+  if (input.isUndefined() &&
+      (state.importModuleDynamically || state.importModuleWithPhaseDynamically))
+    return true;
+  return state.previousDynamicOwner && state.previousDynamicOwner(input);
 }
 bool PopulateNativeImportMeta(JSContext* cx,JS::HandleObject module,JS::HandleObject meta){
   auto state=ReadNativeEngineState(cx);if(!state)return false;
@@ -420,15 +426,36 @@ Local<FixedArray> DynamicImportAttributes(Frame& frame,JS::HandleObject request)
 bool ImportNativeModuleValue(JSContext* cx,JS::HandleValue privateValue,JS::HandleObject request,JS::HandleObject promise){
   auto state=ReadNativeEngineState(cx);if(!state)return false;
   JS::RootedObject record(cx,privateValue.isObject()?UnwrapObject(cx,privateValue):nullptr);
-  if(!record||JS::GetClass(record)!=&nativeScriptClass){
-    CHECK(state->previousDynamicImport);return state->previousDynamicImport(cx,privateValue,request,promise);
+  const bool realmReferrer = privateValue.isUndefined() &&
+      !(state->previousDynamicOwner && state->previousDynamicOwner(privateValue));
+  if (!realmReferrer && (!record || JS::GetClass(record) != &nativeScriptClass)) {
+    CHECK(state->previousDynamicImport);
+    return state->previousDynamicImport(cx, privateValue, request, promise);
   }
   NativeCallbackEntry entry(*state);JS::RootedObject global(cx,JS::CurrentGlobalOrNull(cx));Frame frame(cx,global,state);
-  auto options=NativeHostDefinedOptions(frame,record);if(options.IsEmpty())return false;
+  Local<Data> options;
+  Local<Value> resource;
+  if (realmReferrer) {
+    // An import() with no active script or module (an indirect eval run as a
+    // promise job) has the realm as its referrer. V8 still calls Node's
+    // callback, with empty host-defined options and no resource name; Node
+    // then uses the loader registered on the current context's global, or
+    // rejects with ERR_VM_DYNAMIC_IMPORT_CALLBACK_MISSING. The engine's stock
+    // path knows neither, so the bridge takes the realm referrer the same way.
+    JS::RootedObject empty(cx, NewNativeDataArray(frame, 0));
+    if (!empty) return false;
+    JS::RootedValue value(cx, JS::ObjectValue(*empty));
+    options = frame.Own<FixedArray>(value);
+    resource = Undefined(&state->isolate);
+  } else {
+    options = NativeHostDefinedOptions(frame, record);
+    if (options.IsEmpty()) return false;
+    resource = NativeScriptValue(record, ScriptResource);
+    if (resource.IsEmpty()) return false;
+  }
   auto attributes=DynamicImportAttributes(frame,request);if(attributes.IsEmpty())return false;
   JS::RootedString string(cx,JS::GetModuleRequestSpecifier(cx,request));if(!string)return false;
   JS::RootedValue specifier(cx,JS::StringValue(string));auto name=frame.Own<String>(specifier);
-  auto resource=NativeScriptValue(record,ScriptResource);if(resource.IsEmpty())return false;
   const auto phase=JS::ModuleRequestIsSourcePhase(cx,request)?ModuleImportPhase::kSource:ModuleImportPhase::kEvaluation;
   MaybeLocal<Promise> result;
   if(phase==ModuleImportPhase::kSource&&state->importModuleWithPhaseDynamically)
@@ -448,7 +475,7 @@ void InstallNativeModuleLoad(State& state){
   state.previousDynamicOwner=runtime->moduleDynamicImportValueOwner.ref();
   state.previousDynamicImport=runtime->moduleDynamicImportValueHook.ref();
   JS::SetModuleLoadHook(runtime,NativeModuleLoad);JS::SetModuleMetadataHook(runtime,PopulateNativeImportMeta);
-  JS::SetModuleDynamicImportValueHook(runtime,OwnsNativeScriptPrivate,ImportNativeModuleValue);
+  JS::SetModuleDynamicImportValueHook(runtime,OwnsNativeDynamicImportReferrer,ImportNativeModuleValue);
   state.moduleLoadHookInstalled=true;
 }
 }
@@ -458,7 +485,7 @@ static void RestoreNativeModuleHooks(State& state){
   CHECK(JS::GetModuleLoadHook(JS_GetRuntime(state.cx))==NativeModuleLoad);
   auto* runtime=JS_GetRuntime(state.cx);
   CHECK(JS::GetModuleMetadataHook(runtime)==PopulateNativeImportMeta);
-  CHECK(runtime->moduleDynamicImportValueOwner.ref()==OwnsNativeScriptPrivate);
+  CHECK(runtime->moduleDynamicImportValueOwner.ref()==OwnsNativeDynamicImportReferrer);
   CHECK(runtime->moduleDynamicImportValueHook.ref()==ImportNativeModuleValue);
   JS::SetModuleLoadHook(runtime,state.previousModuleLoad);JS::SetModuleMetadataHook(runtime,state.previousModuleMetadata);
   JS::SetModuleDynamicImportValueHook(runtime,state.previousDynamicOwner,state.previousDynamicImport);
