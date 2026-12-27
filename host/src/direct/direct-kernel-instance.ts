@@ -560,6 +560,10 @@ function instantiateAndAttach(
   // use", has the cost and why nothing compiles the path ahead of time.
   const bound = takePrepared(kernelId)
     ?? instantiateKernel({ kernelId, module, memory, imports, growGate });
+  // The program may have left little of the engine's stack. If it is too little
+  // for the kernel this traps, before any lock is taken.
+  (bound.instance.exports.kernel_direct_reserve_stack as (small: number) => void)(
+    gateInstantiations || repeatInstantiations ? 1 : 0);
   bindGuestBridge(bound.slots, memory, growGate, pid, processMemory);
   bound.bind(unsupportedImports, attachment.clock);
   const kernel = bound.instance.exports as Record<string, unknown>;

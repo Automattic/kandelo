@@ -3447,7 +3447,9 @@ pub mod abi {
     /// 117: a thread in a memory group starts and ends like any other; hosts
     ///     give every slot back and say how sure they are
     ///     (`kernel_give_back_thread_slot`).
-    pub const HOST_ADAPTER_VERSION: u32 = 117;
+    /// 118: a Worker makes sure that the engine's stack has room for the kernel
+    ///     before it attaches (`kernel_direct_reserve_stack`).
+    pub const HOST_ADAPTER_VERSION: u32 = 118;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;

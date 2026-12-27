@@ -5033,3 +5033,13 @@ prepared a Worker before it got its memory are gone. The first message of a
 thread's Worker has `grouped`, as that of a program's Worker does.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 118
+
+A Worker that attaches an in-thread kernel first calls
+`kernel_direct_reserve_stack(small)`, which traps if the engine's stack has too
+little room left for the kernel. `small` is 1 on JavaScriptCore, where the
+kernel then asks for 32 KiB, and 0 elsewhere, where it asks for 64 KiB. Each
+in-thread system call makes the same check.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
