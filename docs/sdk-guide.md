@@ -452,7 +452,8 @@ libraries after them. All of this also applies when a build system passes a
 library as a path, such as `/usr/lib/libgreet.so` or
 `/usr/lib/libgreet.so.1.0`.
 
-A program or library takes its run path from `-Wl,-rpath`. A program needs no
+A program or library takes its run path from `-Wl,-rpath`, or without one from
+the `LD_RUN_PATH` environment variable, as GNU ld does. A program needs no
 `-fPIC` to use a library's variables and the addresses of its functions, except
 the variables of a library built with `-fkandelo-shared-libraries`; the linker
 then names the symbol. As on ELF systems, a program without `-fPIC` holds its own copy of a

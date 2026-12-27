@@ -528,6 +528,36 @@ fn forced_language(args: &[String]) -> Option<&str> {
     language.filter(|language| *language != "none")
 }
 
+/// The run path of a link whose command line gives none: the directories,
+/// joined with `:`, where the program looks for its shared libraries.
+///
+/// WHY: builds written for other systems expect it. GNU ld reads it, which is
+/// the default linker of most Linux distributions, NetBSD and DragonFly BSD,
+/// and so do the linkers of Solaris and illumos. It lets whoever runs a build
+/// say where libraries are without changing each link command. Homebrew's
+/// formula tests on Linux do: they build a program with a library outside the
+/// default directories. LLVM's linker, which Kandelo uses, ignores it, as on
+/// FreeBSD and OpenBSD, so such a program would link and then fail to start.
+/// macOS has no need of it, because a library there records its own path.
+pub(crate) const RUN_PATH_ENV: &str = "LD_RUN_PATH";
+
+/// The `-rpath` options [`RUN_PATH_ENV`] stands for. An `-rpath` on the command
+/// line replaces it, as with GNU ld and the Solaris linker.
+fn run_path_flags(filtered: &[String], run_path: Option<&str>) -> Vec<String> {
+    let given = filtered.iter().any(|arg| {
+        let words = arg.strip_prefix("-Wl,").unwrap_or(arg);
+        words.split(',').any(|word| word == "-rpath")
+    });
+    match run_path {
+        Some(run_path) if !given => run_path
+            .split(':')
+            .filter(|dir| !dir.is_empty())
+            .flat_map(|dir| ["-Xlinker", "-rpath", "-Xlinker", dir].map(String::from))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 /// Where the dlopen loader goes among the caller's link inputs: just
 /// before the caller's own libc (`-lc`, `-l c`, `-l:libc.a` or a path to a
 /// `libc.a`), or `None` when the caller does not name libc, in which case
@@ -1156,6 +1186,9 @@ fn build_clang_args_internal(
             args.push(format!("-L{lib}"));
         }
         args.extend(library_path_map_flags(delegated_prefix_maps()));
+        if !parsed.relocatable {
+            args.extend(run_path_flags(&filtered, std::env::var(RUN_PATH_ENV).ok().as_deref()));
+        }
     }
 
     Ok(args)
@@ -2255,7 +2288,23 @@ mod executable_root_tests {
 
 #[cfg(test)]
 mod link_hint_tests {
-    use super::{library_path_map_flags, link_failure_hint};
+    use super::{library_path_map_flags, link_failure_hint, run_path_flags};
+
+    #[test]
+    fn the_environment_gives_a_run_path_only_when_the_command_line_does_not() {
+        let flags = |args: &[&str], run_path| {
+            let args: Vec<String> = args.iter().map(|arg| arg.to_string()).collect();
+            run_path_flags(&args, run_path)
+        };
+        assert_eq!(
+            flags(&["a.c", "-lpq"], Some("/opt/libpq/lib::/usr/local/lib")),
+            ["-Xlinker", "-rpath", "-Xlinker", "/opt/libpq/lib", "-Xlinker", "-rpath", "-Xlinker", "/usr/local/lib"]
+        );
+        assert!(flags(&["a.c", "-Wl,--as-needed,-rpath,/a"], Some("/b")).is_empty());
+        assert!(flags(&["a.c", "-Xlinker", "-rpath", "-Xlinker", "/a"], Some("/b")).is_empty());
+        assert!(flags(&["a.c"], Some("")).is_empty());
+        assert!(flags(&["a.c"], None).is_empty());
+    }
 
     #[test]
     fn a_delegated_link_finds_run_paths_of_the_guest_on_the_host() {

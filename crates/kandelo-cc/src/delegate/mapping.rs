@@ -831,7 +831,8 @@ pub fn environment_refusal(env: &[(String, String)]) -> Option<String> {
 }
 
 /// The guest environment variables the native tool receives: those that
-/// change a tool's output without naming a path.
+/// change a tool's output without naming a path the tool opens. A run path is
+/// recorded in the output as the guest's directories.
 pub fn passthrough_environment(env: &[(String, String)]) -> Vec<(String, String)> {
     env.iter()
         .filter(|(key, _)| {
@@ -839,6 +840,7 @@ pub fn passthrough_environment(env: &[(String, String)]) -> Vec<(String, String)
                 key.as_str(),
                 "SOURCE_DATE_EPOCH" | "TZ" | "LANG" | "TERM" | "KANDELO_FICTIONS" | "WASM_POSIX_DEP_NAME"
             ) || key == crate::driver::DEFER_FORK_INSTRUMENTATION_ENV
+                || key == crate::driver::RUN_PATH_ENV
                 || key.starts_with("LC_")
         })
         .cloned()
@@ -1077,8 +1079,9 @@ mod tests {
             ("PATH".into(), "/usr/bin".into()),
             ("LC_ALL".into(), "C".into()),
             (crate::driver::DEFER_FORK_INSTRUMENTATION_ENV.into(), "1".into()),
+            (crate::driver::RUN_PATH_ENV.into(), "/usr/local/opt/libpq/lib".into()),
         ]);
-        assert_eq!(passed.len(), 3);
+        assert_eq!(passed.len(), 4);
     }
 
     #[test]

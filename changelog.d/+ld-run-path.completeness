@@ -1,0 +1,1 @@
+**The C compiler reads `LD_RUN_PATH`.** A link without `-rpath` takes its run path from this environment variable, as with GNU ld and the Solaris linker, so a program finds shared libraries outside the default directories.
