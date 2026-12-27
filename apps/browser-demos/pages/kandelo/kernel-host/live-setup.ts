@@ -26,6 +26,7 @@ import { BrowserKernel, PreparedKernelWorkers } from "@host/browser-kernel-host"
 import { formatErrorSummary, formatHostErrorDiagnostic } from "@host/host-diagnostic";
 import { isUnfinishedDiskError } from "@host/vfs/saved-computer";
 import { setWebMcpSession, type WebMcpIdentity } from "../webmcp/runtime";
+import { releaseBytes } from "@host/program-bytes";
 import { detectRuntimeMemoryProfile } from "@host/runtime-memory-profile";
 import { composeImageInWorker } from "./image-composer-client";
 import { logEachStepOnce } from "./boot-log";
@@ -1770,10 +1771,12 @@ async function bootProfile(
   if (!downloadImage) {
     reportVfsImageProgress({ loadedBytes: 0, status: "loading", operation: "mount" });
   }
-  const [kernelBytes, loadedVfs] = await Promise.all([
+  const fetchKernel = () =>
     fetch(kernelWasmUrl)
       .then(failOn("kernel.wasm"))
-      .then((r) => r.arrayBuffer()),
+      .then((r) => r.arrayBuffer());
+  const [kernelBytes, loadedVfs] = await Promise.all([
+    fetchKernel(),
     downloadImage
       ? loadVfsImage(profile, reportVfsImageProgress, diskName)
       : Promise.resolve({
@@ -2042,6 +2045,9 @@ async function bootProfile(
         );
       await kernel.initFromImage(kernelInitOptions);
     }
+    // The machine runs the compiled kernel. The file is 6 MB, and handlers
+    // that live as long as the page would keep it.
+    releaseBytes(kernelBytes);
     assertCurrent();
     if (profile.candidateEvidence === undefined) {
       try {
@@ -2101,9 +2107,10 @@ async function bootProfile(
               // Retain the URL policy rather than the initial boot image's bytes.
               const referenceLazyAssetDirectory = reference.lazyAssets ? imageOwnedLazyAssetDirectory(reference.lazyAssets) : lazyAssetDirectory;
               const referenceLazyUrlBase = imageSourceDirectory(reference.imageUrl ?? profile.vfsUrl);
-              if (source) await reader.initFromOpfsImage({ kernelWasm: kernelBytes, vfsImageFile: source.file, integrity: source.integrity,
+              const kernelWasm = await fetchKernel();
+              if (source) await reader.initFromOpfsImage({ kernelWasm, vfsImageFile: source.file, integrity: source.integrity,
                 lazyAssetDirectory: referenceLazyAssetDirectory, lazyUrlBase: referenceLazyUrlBase });
-              else await reader.initFromImage({ kernelWasm: kernelBytes, vfsImage: new Uint8Array(reference.imageBytes),
+              else await reader.initFromImage({ kernelWasm, vfsImage: new Uint8Array(reference.imageBytes),
                 lazyAssetDirectory: referenceLazyAssetDirectory, lazyUrlBase: referenceLazyUrlBase });
             },
             signal, assertCurrent, async () => { await reference.positionedSource?.remove(); },

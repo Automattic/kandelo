@@ -1,4 +1,5 @@
 import { processMetadataText, type ProcessMetadataEntry } from "./process-metadata-entry";
+import { releaseBytes } from "./program-bytes";
 import { type StagedRootfsImageStorage, type StagedRootfsImageProgress } from "./vfs/staged-rootfs-image";
 import { ConnectedNamesFile } from "./networking/connected-names-file";
 import { MEMORY_GROUP_PLATFORM_PROVISION_AT_CONSTRUCTION } from './generated/abi';
@@ -517,6 +518,8 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   }
   await kernelWorker.init(msg.kernelWasmBytes,
     msg.experimentalResizablePersistenceName !== undefined);
+  // The start message, which outlives this, would keep the compiled file.
+  releaseBytes(msg.kernelWasmBytes);
   openProcessMemories(msg.config, msg.config.forkCopy);
   // The embedder provisions one machine budget; the kernel creates every
   // group and charges it against that total.
