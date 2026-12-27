@@ -835,7 +835,8 @@ signature, actions, rows and index formats. Three things differ.
 kernel gives each content of a file a version, a number it never uses
 again for other content. `fcntl(fd, F_KANDELO_FILE_VERSION)` (command
 0x4b01) answers it for an open file, or 0 when the file has none to give:
-one that not everyone may read, or one on a host mount. The host keeps one
+one that not everyone may read, or one in a host directory that has just
+changed. The host keeps one
 compiled module per version and gives a new process those it holds, so
 libc asks for the version before it reads the file.
 

@@ -2731,9 +2731,12 @@ pub fn inspect_namespace_file_version(
     } else if crate::rootfs::claims_path(path) {
         (crate::rootfs::open(path, O_RDONLY, 0, 0, 0)?, |handle| { crate::rootfs::release_handle(handle); })
     } else {
-        return Ok(0);
+        let handle = crate::hostdir::open(host, path, O_RDONLY, 0)?;
+        let version = shareable_file_version(host, handle);
+        host.host_close(handle)?;
+        return Ok(version.unwrap_or(0));
     };
-    let version = shareable_file_version(handle);
+    let version = shareable_file_version(host, handle);
     release(handle);
     Ok(version.unwrap_or(0))
 }
@@ -8652,22 +8655,35 @@ pub fn procfs_fd_target_stat(
 /// Versions are small numbers a program can guess, and the host maps the
 /// library of any version it is asked for. So only a file everyone may read
 /// has one here.
-fn shareable_file_version(handle: i64) -> Option<i32> {
+fn shareable_file_version(host: &mut dyn HostIO, handle: i64) -> Option<i32> {
     let stat = if crate::rootfs::is_rootfs_file_handle(handle) {
         crate::rootfs::fstat(handle)
     } else if crate::tmpfs::is_tmpfs_file_handle(handle) {
         crate::tmpfs::fstat(handle)
-    } else {
+    } else if handle < 0 {
         return None;
+    } else {
+        crate::hostdir::fstat(host, handle)
     };
     let mode = stat.ok()?.st_mode;
     if mode & S_IFMT != S_IFREG || mode & wasm_posix_shared::mode::S_IROTH == 0 {
         return None;
     }
-    i32::try_from(crate::exec_target::current_content_id(handle)?.get()).ok()
+    i32::try_from(crate::exec_target::current_content_id(host, handle)?.get()).ok()
 }
 
-/// fcntl operations on a file descriptor.
+/// `fcntl(fd, F_KANDELO_FILE_VERSION)`: the version of an open file's content
+/// ([`shareable_file_version`]), or zero when it has none to give.
+pub fn sys_file_version(proc: &Process, host: &mut dyn HostIO, fd: i32) -> Result<i32, Errno> {
+    let ofd = proc.ofd_table.get(proc.fd_table.get(fd)?.ofd_ref.0).ok_or(Errno::EBADF)?;
+    let version = (ofd.file_type == FileType::Regular)
+        .then(|| shareable_file_version(host, ofd.host_handle))
+        .flatten();
+    Ok(version.unwrap_or(0))
+}
+
+/// fcntl operations on a file descriptor, except `F_KANDELO_FILE_VERSION`
+/// ([`sys_file_version`]).
 pub fn sys_fcntl(proc: &mut Process, fd: i32, cmd: u32, arg: u32) -> Result<i32, Errno> {
     // POSIX: EBADF when fd is not an open descriptor, whatever the command.
     // Check it before the command, as macOS, Linux and the BSDs do: musl's
@@ -8684,13 +8700,6 @@ pub fn sys_fcntl(proc: &mut Process, fd: i32, cmd: u32, arg: u32) -> Result<i32,
             // Transferred SCM_RIGHTS descriptions can occupy distinct local
             // slots while retaining the same machine-wide open-file identity.
             Ok(i32::from(first.ofd_id == second.ofd_id))
-        }
-        F_KANDELO_FILE_VERSION => {
-            let ofd = proc.ofd_table.get(proc.fd_table.get(fd)?.ofd_ref.0).ok_or(Errno::EBADF)?;
-            let version = (ofd.file_type == FileType::Regular)
-                .then(|| shareable_file_version(ofd.host_handle))
-                .flatten();
-            Ok(version.unwrap_or(0))
         }
         F_DUPFD | F_DUPFD_CLOEXEC | F_DUPFD_CLOFORK => {
             let entry = proc.fd_table.get(fd)?;
@@ -28382,7 +28391,7 @@ pub(crate) mod tests {
         let path = b"/tmp/file-version.so";
         let fd = sys_open(&mut proc, &mut host, path, O_CREAT | O_RDWR, 0o644).unwrap();
         let mut version = |proc: &mut Process, host: &mut MockHostIO| {
-            let open = sys_fcntl(proc, fd, F_KANDELO_FILE_VERSION, 0).unwrap();
+            let open = sys_file_version(proc, host, fd).unwrap();
             // The host asks by path and gets the same answer.
             assert_eq!(inspect_namespace_file_version(proc, host, path), Ok(open));
             open
@@ -28400,7 +28409,7 @@ pub(crate) mod tests {
         assert_eq!(version(&mut proc, &mut host), second);
         assert_eq!(inspect_namespace_file_version(&proc, &mut host, b"/tmp"), Ok(0));
         assert_eq!(inspect_namespace_file_version(&proc, &mut host, b"/tmp/none"), Err(Errno::ENOENT));
-        assert_eq!(sys_fcntl(&mut proc, -1, F_KANDELO_FILE_VERSION, 0), Err(Errno::EBADF));
+        assert_eq!(sys_file_version(&proc, &mut host, -1), Err(Errno::EBADF));
     }
 
     #[test]
@@ -63768,6 +63777,8 @@ impl HostIO for RelSymlinkMock {
         let original_pending = proc.signals.pending;
         let mut locks = AdvisoryLockManager::new();
         let mut host = MockHostIO::new();
+        // The file changed just now, so only its bytes can tell the change.
+        host.clock_time = (0, 0);
         let token = prepare_test_exec(&mut proc, &mut locks, &mut host, b"/bin/drift");
         let cloexec = sys_open(&mut proc, &mut host, b"/tmp/keep-before-commit", O_RDONLY, 0)
             .unwrap();

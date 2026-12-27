@@ -747,22 +747,34 @@ pub(crate) fn allocate_exec_content_id() -> Option<NonZeroU64> {
     }).ok().and_then(NonZeroU64::new)
 }
 
-/// The kernel file version a complete snapshot was read from, when the file
-/// still has that version. Every content change clears a version and IDs are
-/// never reused, so a match proves the snapshot equals the file's bytes.
-fn current_snapshot_version(target: &PreparedExecTarget, handle: i64) -> Option<NonZeroU64> {
-    let observed = target.observed_content_id?;
-    (target.is_fully_observed() && !target.content_drifted && current_content_id(handle) == Some(observed))
-        .then_some(observed)
+/// The file version whose bytes a complete snapshot holds. A version names
+/// exact bytes for ever, and `read` keeps one only when the file had it before
+/// the first byte was read and after the last.
+fn snapshot_version(target: &PreparedExecTarget) -> Option<NonZeroU64> {
+    target.observed_content_id.filter(|_| target.is_fully_observed() && !target.content_drifted)
 }
 
-pub(crate) fn current_content_id(handle: i64) -> Option<NonZeroU64> {
+/// The version of a complete snapshot, when the file still has it. A match
+/// proves the snapshot equals the file's bytes now.
+fn current_snapshot_version(
+    host: &mut dyn HostIO,
+    target: &PreparedExecTarget,
+    handle: i64,
+) -> Option<NonZeroU64> {
+    snapshot_version(target).filter(|&version| current_content_id(host, handle) == Some(version))
+}
+
+/// The version of the open file's content, or none when nothing identifies it.
+pub(crate) fn current_content_id(host: &mut dyn HostIO, handle: i64) -> Option<NonZeroU64> {
     if crate::rootfs::is_rootfs_file_handle(handle) {
         crate::rootfs::exec_content_id(handle)
     } else if crate::tmpfs::is_tmpfs_file_handle(handle) {
         crate::tmpfs::exec_content_id(handle)
-    } else {
+    } else if handle < 0 || crate::executable_backing::is_executable_handle(handle) {
         None
+    } else {
+        let stat = crate::hostdir::fstat(host, handle).ok()?;
+        crate::hostdir::content_version(host, &stat)
     }
 }
 
@@ -771,24 +783,16 @@ pub enum ExecContentIdentity {
     FileVersion(NonZeroU64),
 }
 
-pub fn file_version(proc: &Process, owner_pid: u32, token: u32) -> Result<Option<NonZeroU64>, Errno> {
-    let target = proc.prepared_exec_targets.get(token)?;
-    owner_matches_ledger_pid(target.owner(), owner_pid)?;
-    Ok(current_content_id(retained_host_handle(proc, target)?))
-}
-
 /// Identify the complete byte observation used for admission and compilation.
 pub fn content_identity(proc: &Process, owner_pid: u32, token: u32) -> Result<Option<ExecContentIdentity>, Errno> {
     let target = proc.prepared_exec_targets.get(token)?;
     owner_matches_ledger_pid(target.owner(), owner_pid)?;
     target.observed_bytes()?;
-    let handle = retained_host_handle(proc, target)?;
+    retained_host_handle(proc, target)?;
     if let Some(archive) = target.observed_archive {
         return Ok(Some(ExecContentIdentity::Archive(archive.cache_key())));
     }
-    Ok(target.observed_content_id
-        .filter(|observed| current_content_id(handle) == Some(*observed))
-        .map(ExecContentIdentity::FileVersion))
+    Ok(snapshot_version(target).map(ExecContentIdentity::FileVersion))
 }
 
 pub fn read(
@@ -812,7 +816,7 @@ pub fn read(
         return Ok(0);
     }
     let wanted = buffer.len().min(size - offset);
-    let content_id = if first_read { current_content_id(handle) } else { None };
+    let content_id = if first_read { current_content_id(host, handle) } else { None };
     let mut archive = None;
     let read = target_pread(host, handle, &mut buffer[..wanted], offset as i64, Some(&mut archive))?;
     if read > wanted {
@@ -829,6 +833,11 @@ pub fn read(
         target.mark_content_drifted();
     }
     target.record_read(offset, &buffer[..read])?;
+    if let Some(version) = snapshot_version(target)
+        && current_content_id(host, handle) != Some(version)
+    {
+        target.observed_content_id = None;
+    }
     Ok(read)
 }
 
@@ -916,7 +925,7 @@ pub(crate) fn admit_grouped(
 /// File versions whose bytes passed `admit_profile`, so that launching an
 /// unchanged program again does not parse it again.
 ///
-/// A version names exact bytes for ever (`current_snapshot_version`), and the
+/// A version names exact bytes for ever (`snapshot_version`), and the
 /// answer depends on nothing else but the ABI version, which is this kernel's,
 /// and whether the program joins a memory group. Refusals are not kept. A
 /// version whose slot another one took is checked again.
@@ -959,8 +968,7 @@ fn admit_profile(
     }
     // The only ABI version the kernel launches programs of.
     let version = if expected_abi == wasm_posix_shared::ABI_VERSION {
-        let target = proc.prepared_exec_targets.get(token)?;
-        current_snapshot_version(target, retained_host_handle(proc, target)?)
+        snapshot_version(proc.prepared_exec_targets.get(token)?)
     } else {
         None
     };
@@ -1212,12 +1220,11 @@ fn revalidate(
     if !metadata_matches(target.stat(), &before) {
         return Err(Errno::ETXTBSY);
     }
-    // On the kernel's own filesystems an unchanged file version, or for a
-    // bound pair unchanged source and image generations, already proves the
-    // bytes are the ones observed. Re-reading and re-hashing them would only
-    // repeat that proof. Host-backed files have neither and keep the full
-    // check below.
-    let unchanged_snapshot = current_snapshot_version(target, handle).is_some();
+    // An unchanged file version, or for a bound pair unchanged source and
+    // image generations, already proves the bytes are the ones observed.
+    // Re-reading and re-hashing them would only repeat that proof. A file
+    // without a version keeps the full check below.
+    let unchanged_snapshot = current_snapshot_version(host, target, handle).is_some();
     let tracked_pair = is_pair
         && source_generation.is_some()
         && crate::executable_backing::image_generation(handle)?.is_some();

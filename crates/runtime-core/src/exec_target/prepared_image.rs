@@ -100,7 +100,7 @@ fn bind_verified_image(
     let binding = crate::executable_backing::SourceBinding::from_observed(
         target.stat(),
         target.observed_bytes()?,
-        current_snapshot_version(target, source_handle),
+        current_snapshot_version(host, target, source_handle),
     )?;
     let binding = if expose_source { binding.with_visible_source() } else { binding };
     let image_ofd = proc.ofd_table.get(image.0).ok_or(Errno::EBADF)?;
@@ -148,7 +148,7 @@ fn bind_verified_image(
     let snapshot = match image_snapshot {
         Some(image_token) => {
             let snapshot = proc.prepared_exec_targets.get(image_token)?;
-            current_snapshot_version(snapshot, image_handle)
+            current_snapshot_version(host, snapshot, image_handle)
                 .filter(|_| retained_host_handle(proc, snapshot).ok() == Some(image_handle))
                 .map(|_| snapshot.observed_bytes())
                 .transpose()?
