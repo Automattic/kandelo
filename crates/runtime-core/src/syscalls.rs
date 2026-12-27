@@ -21497,16 +21497,16 @@ fn filesystem_pathconf_value(
         // backend, including backends without persistent ownership metadata.
         pc::CHOWN_RESTRICTED => Ok(Some(1)),
         pc::NO_TRUNC => Ok(Some(1)),
-        pc::SYNC_IO
-        | pc::PRIO_IO
-        | pc::FILESIZEBITS
-        | pc::REC_INCR_XFER_SIZE
+        // Every kernel-owned filesystem works in blocks of this size, which
+        // `statvfs` reports as `f_frsize`. Answering "indeterminate" is allowed,
+        // but musl, glibc, macOS and FreeBSD all give a size, and libarchive's
+        // bsdtar treats a missing one as an error.
+        pc::REC_INCR_XFER_SIZE
         | pc::REC_MAX_XFER_SIZE
         | pc::REC_MIN_XFER_SIZE
         | pc::REC_XFER_ALIGN
-        | pc::ALLOC_SIZE_MIN
-        | pc::SYMLINK_MAX
-        | pc::FALLOC => Ok(None),
+        | pc::ALLOC_SIZE_MIN => Ok(Some(4096)),
+        pc::SYNC_IO | pc::PRIO_IO | pc::FILESIZEBITS | pc::SYMLINK_MAX | pc::FALLOC => Ok(None),
         pc::POSIX2_SYMLINKS => Ok(supports_symlinks.then_some(1)),
         pc::TEXTDOMAIN_MAX => Ok(Some(NAMESPACE_NAME_MAX as i64)),
         pc::TIMESTAMP_RESOLUTION => Ok(timestamp_resolution_ns),
@@ -42178,6 +42178,20 @@ pub(crate) mod tests {
             sys_fpathconf(&proc, &mut host, fd, pc::PATH_MAX),
             Ok(Some(NAMESPACE_PATH_MAX as i64))
         );
+        // The sizes that suit the filesystem are its block size.
+        for name in [
+            pc::REC_INCR_XFER_SIZE,
+            pc::REC_MAX_XFER_SIZE,
+            pc::REC_MIN_XFER_SIZE,
+            pc::REC_XFER_ALIGN,
+            pc::ALLOC_SIZE_MIN,
+        ] {
+            assert_eq!(
+                sys_pathconf(&proc, &mut host, b"/etc/mtab", name),
+                Ok(Some(4096))
+            );
+            assert_eq!(sys_fpathconf(&proc, &mut host, fd, name), Ok(Some(4096)));
+        }
         assert!(
             host.pathconf_calls.is_empty(),
             "the host is not the authority for a kernel-owned namespace",
