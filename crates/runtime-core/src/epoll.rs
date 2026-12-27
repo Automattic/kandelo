@@ -1,6 +1,6 @@
 //! Readiness subscriptions for epoll. Callbacks enqueue candidates even if a
 //! descriptor stays readable between waits; delivery always rechecks state.
-use crate::{descriptor_backing::with_epolls, lock::OfdId};
+use crate::{descriptor_backing::with_epolls, lock::OfdId, wait_queue::WakeSource};
 use alloc::vec::Vec;
 use wasm_posix_shared::epoll::*;
 
@@ -237,6 +237,7 @@ impl Table {
             ep.sampled.push(slot);
         }
         ep.enqueue(slot);
+        crate::wait_park::note_source_ready(WakeSource::EpollReady(idx as u32));
         if ep.waiters != 0 {
             crate::wakeup::push_epoll_ready(idx);
         }
@@ -441,6 +442,7 @@ impl Table {
             }
             i.pending = true;
             ep.enqueue(target.slot);
+            crate::wait_park::note_source_ready(WakeSource::EpollReady(target.instance as u32));
             if ep.waiters != 0 {
                 crate::wakeup::push_epoll_ready(target.instance);
             }

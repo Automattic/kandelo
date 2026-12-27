@@ -5135,3 +5135,17 @@ Gone, because only the host's own waits needed them:
 record.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 131
+
+`GUEST_CALLS` now also lists `poll`, `ppoll`, `select` and `pselect6`, so these
+wait in the kernel, too.
+
+Gone, because only the host's own timeouts needed them:
+`kernel_set_wait_queue_enabled`, `kernel_wait_deadline_open`,
+`kernel_wait_deadline_remaining_ns`, `kernel_wait_deadline_close`,
+`kernel_wait_retire_process`, `kernel_next_wait_deadline_ns`,
+`kernel_wait_queue_len`, `kernel_wait_queue_stats` and
+`kernel_take_pty_readiness_changed`.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

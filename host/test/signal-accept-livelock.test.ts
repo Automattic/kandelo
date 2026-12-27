@@ -31,7 +31,6 @@ import {
   CH_SIG_BASE,
   CH_SIG_SIGNUM,
   CH_STATUS,
-  CH_SYSCALL,
   CH_TOTAL_SIZE,
   KERNEL_SCRATCH_SIGNAL_DELIVERY_BYTES,
 } from "../src/generated/abi";
@@ -248,37 +247,6 @@ describe("signal delivery to a process blocked in accept()", () => {
     expect(retryCount).toBe(1);
   });
 
-  it("notifyPipeReadable does not livelock on a re-parking poll", () => {
-    const harness = createWorkerHarness();
-    const state = mutableState(harness);
-    const targetPid = 43;
-    const pipeIdx = 11;
-    const channel = createChannel(targetPid);
-    registerProcess(harness, targetPid, [channel]);
-    const makeEntry = () => ({
-      timer: null,
-      channel,
-      pipeIndices: [pipeIdx],
-      acceptIndices: [],
-    });
-    state.pendingPollRetries.set(channel, makeEntry());
-
-    let retryCount = 0;
-    harness.worker.testAuthority.configureScratchBoundaryHooksForTest({
-      scheduleWakeBlockedRetries: vi.fn(),
-      retrySyscall: () => {
-        retryCount++;
-        if (retryCount < 5000) {
-          state.pendingPollRetries.set(channel, makeEntry());
-        }
-      },
-    });
-
-    harness.worker.notifyPipeReadable(pipeIdx);
-
-    expect(retryCount).toBe(1);
-  });
-
   it("passes a pthread's exact TID when dequeuing its signal", () => {
     const harness = createWorkerHarness();
     const state = mutableState(harness);
@@ -390,47 +358,8 @@ describe("signal delivery to a process blocked in accept()", () => {
     );
   });
 
-  it("leaves waits parked when the kernel consumed an ignored signal", () => {
-    vi.useFakeTimers();
-    try {
-      const harness = createWorkerHarness();
-      const state = mutableState(harness);
-      const pid = 51;
-      const channel = createChannel(pid);
-      registerProcess(harness, pid, [channel]);
-      const pollEntry = {
-        timer: null,
-        channel,
-        pipeIndices: [],
-      };
-      const selectEntry = {
-        timer: setTimeout(() => {}, 60_000),
-        channel,
-        origArgs: [],
-        syscallNr: 0,
-      };
-      state.pendingPollRetries.set(channel, pollEntry);
-      state.pendingSelectRetries.set(channel, selectEntry);
-      harness.implementations.kernel_thread_has_deliverable = () => 0;
-      const retrySyscall = vi.fn();
-      harness.worker.testAuthority.configureScratchBoundaryHooksForTest({
-        retrySyscall,
-      });
-
-      harness.worker.testAuthority.sendSignalForTest(pid, SIGCHLD);
-
-      expect(state.pendingPollRetries.get(channel)).toBe(pollEntry);
-      expect(state.pendingSelectRetries.get(channel)).toBe(selectEntry);
-      expect(retrySyscall).not.toHaveBeenCalled();
-      expect(harness.completeChannel).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
   it("stops signal routing after a default-terminated process is reaped", () => {
     const harness = createWorkerHarness();
-    const state = mutableState(harness);
     const pid = 52;
     const channel = createChannel(pid);
     registerProcess(harness, pid, [channel]);

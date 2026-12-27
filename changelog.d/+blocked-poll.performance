@@ -1,0 +1,1 @@
+**`poll` and `select` notice a datagram at once.** A program that waits for one with these calls used to look only every 50 ms if it came from another program. The kernel now wakes it. `ppoll` and `pselect` also keep to the nanosecond the time you give, and refuse an invalid one with `EINVAL`.

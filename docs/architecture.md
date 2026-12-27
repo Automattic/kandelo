@@ -212,11 +212,7 @@ kernel_process_metadata_commit(pid, transaction_token) → 0 | -errno
 kernel_process_metadata_cancel(pid, transaction_token) → 0 | -errno
 kernel_set_max_addr(pid, addr) → 0
 kernel_epoll_wake_indices(pid, epfd, kind, out_ptr, out_capacity) → count | -errno
-kernel_epoll_wait_retry_state(pid, tid, token, deadline_handle) → 1 still blocked | 0 replay | -errno (optional)
 kernel_set_wait_queue_enabled(enabled) → previous | -errno
-kernel_wait_deadline_open(pid, tid, kind, timeout_ms) → wait_handle | -errno
-kernel_wait_deadline_remaining_ns(wait_handle) → nanoseconds | NO_DEADLINE | -errno
-kernel_wait_deadline_close(wait_handle) → 1 | 0 | -errno
 kernel_wait_retire_process(pid) → dropped_waits
 ```
 
@@ -1389,8 +1385,7 @@ every other `RWF_*` bit is refused with `EOPNOTSUPP`).
 
 ### Blocking Syscalls and Retry
 
-Some syscalls (read from an empty pipe, or poll with a timeout) cannot complete
-immediately. The process worker remains blocked in
+Some syscalls, such as a read from an empty pipe, cannot complete immediately. The process worker remains blocked in
 `Atomics.wait` while the host parks and wakes its pending channel through
 `Atomics.waitAsync`.
 
@@ -1556,7 +1551,14 @@ monotonic deadline and optional mask, and writes events in the caller's memory.
 The host delivers its timer and publishes the completion. See the
 [epoll contract](epoll.md).
 
-**Host-retried finite waits keep one kernel-owned deadline across retries.** Each retry re-enters the handler (`handleBlockingRetry`, `handleSelect`, `handlePselect6`) from scratch, so a handler that recomputed `deadline = now + timeout` on every wake would never time out on a busy system — broad wakes arrive every ~10 ms and each one used to push the deadline out again. The deadline is kernel state on `CLOCK_MONOTONIC` (`crates/runtime-core/src/wait_queue.rs`): the first time a call is known to block, the host opens a wait with `kernel_wait_deadline_open(pid, tid, kind, timeout_ms)` and keeps only the returned handle on the channel (`ChannelInfo.waitHandle`); every re-entry asks `kernel_wait_deadline_remaining_ns`, and `clearReadinessWait` closes the handle when the call completes or is abandoned. A handle is an execution generation and is never reused, so a timer armed before an `exec` cannot complete a request issued after it. Because the clock is monotonic, a wall-clock step (an NTP correction, a DST change, a user setting the date) no longer moves pending timeouts. A call that finds its descriptor ready, fails, or is non-blocking never opens a deadline. The host still owns the park itself — the timer and the wake routing — and refuses to boot a kernel that lacks the deadline exports rather than falling back to wall-clock arithmetic.
+**`poll` and `select` wait in the kernel, too.** The kernel reads the request
+once (`runtime_core::readiness_request`): the descriptors, the time in
+nanoseconds, the signal mask. It looks again when one of the descriptors
+changes, always from the original request, and once more when the time is up,
+which clears what the answer replaces. A descriptor of an epoll is ready when
+that epoll has something to report (`WakeSource::EpollReady`). A temporary
+signal mask stays installed while the call waits and ends with it, whether it
+ends by readiness, time, signal or cancellation.
 
 **epoll interests and delivery state belong to open file descriptions.**
 Instances live in the kernel-global backing table. Interests use Linux's
@@ -1582,57 +1584,15 @@ signal queue generations, and the independent PCM consumer clock retain
 activity that happens between attempts. See the [epoll matrix](epoll.md) for
 interfaces, event bits, ownership details and explicit compatibility limits.
 
-The epoll safety timer can ask `kernel_epoll_wait_retry_state(pid, tid, token,
-deadline_handle)` whether that exact retained invocation is still blocked.
-Only the value `1` permits rearming the unchanged timer without replaying the
-syscall. The query checks the live task, pending signals, exact lease and finite
-deadline, and evaluates supported local readiness without consuming events,
-edge candidates, one-shot state, the batch cursor or the temporary signal mask.
-Unknown sources, readiness errors, expired deadlines and stale identities force
-the normal retry. The host also requires the original process registration,
-request and mailbox scalars, and refuses this shortcut for pending cancellation
-or stopped/resuming tasks. A missing optional probe export uses normal replay.
-Targeted and broad notifications retain their existing full retry path.
-
-This is an internal observation of an already-blocked call, not another guest
-syscall boundary or a result publication. The initial call and every actual
-completion retain full shared-mapping and imported-buffer synchronization.
-Sibling tasks and other processes still publish at their own real boundaries;
-the probe assumes neither writer quiescence nor a dirty-store epoch. The host
-still owns the park and its 10 ms safety timer. Moving epoll into the kernel-owned
-wait queue requires complete source, lifecycle and copyout integration; this
-probe does not claim that migration or an application performance gain.
-
-**Timer and eventfd readiness reach host-owned waits through the kernel
-timer and the broad retry.** A timerfd expiry and an eventfd write change
-readiness with no pipe or listener token for a targeted wake, and the epoll,
-`poll`/`select` and blocking `read` retries the host owns would otherwise
-see them only at their 10 ms (epoll, read) or up to 50 ms (`poll`,
-`select`) safety retry. Linux wakes those waiters from the timer callback
-and from `eventfd_write`, so Kandelo does the same at the real deadline:
-
-- `kernel_wait_next_timeout_ns` answers the earliest of the kernel-owned
-  park deadlines and every armed timerfd's next expiry, each measured on the
-  timer's own clock (`CLOCK_MONOTONIC`, `CLOCK_REALTIME`, absolute or
-  relative), so the host's single kernel timer fires at the deadline.
-  Arming a timerfd queues `TYPE_WAIT_COMPLETE`, which makes the host collect
-  completions and re-read that answer, so a waiter that blocked before
-  another thread armed the timer is still woken on time.
-- `kernel_drain_wait_completions` accounts every due timerfd (expiration
-  count, epoll candidates) exactly as a read or poll of it would, and
-  queues one untargeted `IDX_FENCE_READY` readable record. The host's timer
-  callback collects completions, then drains wake records, so the broad
-  retry re-runs the blocked waits at the deadline. When completions were
-  collected after a wake batch was already drained, the record would wait
-  for some later syscall; `kernel_wait_next_timeout_ns` therefore answers
-  `0` once for an undrained expiry record, and the host re-enters at once.
-  It answers once, not until the record drains, so a host that does not
-  drain wake records on that timer degrades to the old safety retry rather
-  than spinning.
-- An eventfd write queues the same untargeted record from inside the
-  syscall, whose own completion drains it. A read queues it only when a
-  writer can be waiting: one was refused `EAGAIN` since the last read, or
-  the counter was saturated and therefore not writable for a poller.
+**A timerfd is ready at its time.** `kernel_wait_next_timeout_ns` answers the
+earliest of the park deadlines and every armed timerfd's next expiry, each
+measured on the timer's own clock (`CLOCK_MONOTONIC`, `CLOCK_REALTIME`,
+absolute or relative), so the host's single kernel timer fires then. Arming a
+timerfd queues `TYPE_WAIT_COMPLETE`, which makes the host re-read that answer,
+so a waiter that blocked before another thread armed the timer is woken on
+time. `kernel_drain_wait_completions` accounts every due timerfd (expiration
+count, epoll candidates) exactly as a read or poll of it would, and then looks
+at the calls that wait for one.
 
 No clock is read per syscall: armed timers are examined only when the host
 collects completions or asks for the next deadline. A clock the host cannot
@@ -2070,17 +2030,9 @@ preserving the file cursor. These are volatile RAM backings, not OPFS capacity.
 
 PTY readiness is kernel-owned. Master input becoming readable (including
 canonical EOF), slave output becoming available, canonical/raw mode changes,
-and final endpoint closes set a coalesced notification.
-`kernel_take_pty_readiness_changed()` consumes that notification under the
-kernel entry gate when retry queues contain parked waiters. Otherwise the
-kernel retains it, avoiding an extra export call on syscalls with no waiter.
-The shared host drains it alongside the packed wake stream
-and reschedules blocked read, poll, select, and epoll retries. PTY queues have
-no pipe slot identity, so this notification uses the existing broad readiness
-retry path without impersonating a pipe event. Every parked waiter, including
-a `ppoll()` or `pselect()` with a temporary signal mask, retries as soon as the
-entry scope is revoked. Finite deadlines remain owned by the normal retry
-implementation. Host PTY
+and final endpoint closes wake the calls that wait for them. PTY queues have no
+pipe slot identity, so they share the source of everything without one
+(`WakeSource::Readiness`). Host PTY
 input schedules its reader wake independently of output callback attachment.
 
 Terminal resize storage and signal routing belong to the shared process table.

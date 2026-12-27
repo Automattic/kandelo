@@ -1626,37 +1626,6 @@ describe("kernel scratch transfer capacity regressions", () => {
     expectScratchTailUntouched(harness);
   });
 
-  it.each([
-    ["select", "handleSelect", ABI_SYSCALLS.Select],
-    ["pselect6", "handlePselect6", ABI_SYSCALLS.Pselect6],
-  ] as const)(
-    "rejects an out-of-range %s fd_set before copying it",
-    (_name, _method, syscall) => {
-      const harness = makeScratchHarness();
-      // Even a one-descriptor set requires a complete native word.
-      const invalidSet = harness.processBytes.byteLength - 1;
-
-      expect(() =>
-        dispatchScratchBoundarySyscallWithArgs(harness, syscall, [
-          1,
-          invalidSet,
-          0,
-          0,
-          0,
-          0,
-        ]),
-      ).not.toThrow();
-
-      expect(harness.handleChannel).not.toHaveBeenCalled();
-      expect(harness.completeChannelRaw).toHaveBeenCalledWith(
-        harness.channel,
-        -1,
-        EFAULT,
-      );
-      expectScratchTailUntouched(harness);
-    },
-  );
-
   it("rejects an out-of-range epoll_ctl event before copying it", () => {
     const harness = makeScratchHarness();
     const invalidEvent =
@@ -2467,46 +2436,6 @@ describe("kernel scratch transfer capacity regressions", () => {
       }
     },
   );
-
-  it("checks ppoll scalar-conversion sources before scratch mutation", () => {
-    for (const [ptrWidth, invalidSource] of [
-      [4, "timespec"],
-      [4, "mask"],
-      [8, "unsafe"],
-    ] as const) {
-      const harness = makeScratchHarness(ptrWidth);
-      prepareGenericSyscallHarness(harness, ptrWidth);
-      const processEnd = BigInt(harness.processBytes.byteLength);
-      const timespecPointer =
-        invalidSource === "timespec"
-          ? processEnd - 8n
-          : invalidSource === "unsafe"
-            ? BigInt(Number.MAX_SAFE_INTEGER) + 1n
-            : 0n;
-      const maskPointer = invalidSource === "mask" ? processEnd - 4n : 0n;
-      const request = new DataView(
-        harness.channel.memory.buffer,
-        harness.channel.channelOffset,
-        CH_TOTAL_SIZE,
-      );
-      request.setUint32(CH_SYSCALL, ABI_SYSCALLS.Ppoll, true);
-      request.setBigInt64(CH_ARGS, 0n, true);
-      request.setBigInt64(CH_ARGS + CH_ARG_SIZE, 0n, true);
-      request.setBigInt64(CH_ARGS + 2 * CH_ARG_SIZE, timespecPointer, true);
-      request.setBigInt64(CH_ARGS + 3 * CH_ARG_SIZE, maskPointer, true);
-      request.setBigInt64(CH_ARGS + 4 * CH_ARG_SIZE, 8n, true);
-
-      expect(() => dispatchScratchBoundarySyscall(harness)).not.toThrow();
-
-      expect(harness.handleChannel).not.toHaveBeenCalled();
-      expect(harness.completeChannelRaw).toHaveBeenCalledWith(
-        harness.channel,
-        -1,
-        EFAULT,
-      );
-      expectScratchTailUntouched(harness);
-    }
-  });
 
   it("copies only getaddrinfo's four-byte result before the caller canary", () => {
     const harness = makeScratchHarness();

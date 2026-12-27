@@ -1,10 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, } from "vitest";
 import { type ProcessMemorySource } from "../src/process-memory-views";
 import {
   createCentralizedKernelWorkerTestDouble,
 } from "../src/kernel-worker";
-import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
-import { retryKernelEntryResult } from '../src/kernel-entry-retry';
 import {
   ABI_SYSCALLS,
   CHANNEL_STATUS_COMPLETE,
@@ -12,7 +10,6 @@ import {
   CH_ERRNO,
   CH_RETURN,
   CH_STATUS,
-  CH_SYSCALL,
   SYSCALL_ARGS,
   PROCESS_STATE_RUNNING,
 } from "../src/generated/abi";
@@ -27,9 +24,6 @@ interface TestChannel {
   consecutiveSyscalls: number;
   handling: boolean;
 }
-
-type CopybackHarnessWorker =
-  ReturnType<typeof createCentralizedKernelWorkerTestDouble>;
 
 interface MutableCopybackWorkerState {
   processes: Map<number, {
@@ -248,105 +242,6 @@ describe("CentralizedKernelWorker syscall copy-back", () => {
       expect(processMem[dest + size]).toBe(canary);
     },
   );
-
-  it("carries detached poll output through an immediate timeout without rereading scratch", () => {
-    const { worker, channel, processMem } = makeCopybackHarness();
-    const pollfd = 12_000;
-    const detached = Uint8Array.of(
-      3, 0, 0, 0,
-      1, 0,
-      0, 0,
-    );
-    processMem.fill(0xa5, pollfd, pollfd + detached.byteLength);
-    worker.testAuthority.completeImmediatePollTimeoutForCopybackTest({
-      pid: channel.pid,
-      registrationWitness: channel,
-      pollfdPointer: pollfd,
-      outputBytes: detached,
-    });
-
-    expect(processMem.slice(pollfd, pollfd + detached.byteLength))
-      .toEqual(detached);
-    expect(processMem[pollfd]).not.toBe(0xee);
-  });
-
-  it("rejects a busy copy-back operation without reading or replaying it", async () => {
-    const { worker, channel, state } = makeCopybackHarness();
-    const nestedPid = 101;
-    const nestedMemory = new WebAssembly.Memory({
-      initial: 2,
-      maximum: 2,
-      shared: true,
-    });
-    const nestedChannel = createTestChannel(nestedPid, nestedMemory);
-    state.processes.set(nestedPid, {
-      pid: nestedPid,
-      memory: nestedMemory, source: nestedMemory,
-      channels: [nestedChannel],
-      ptrWidth: 4,
-    });
-    state.activeChannels.push(nestedChannel);
-    Atomics.store(
-      nestedChannel.i32View,
-      CH_STATUS / Int32Array.BYTES_PER_ELEMENT,
-      CHANNEL_STATUS_PENDING,
-    );
-    const nestedPollfd = 4096;
-    const nestedProcessBytes = new Uint8Array(nestedMemory.buffer);
-    nestedProcessBytes.fill(
-      0xa5,
-      nestedPollfd,
-      nestedPollfd + 8,
-    );
-    let nestedOptionsRead = false;
-    const nestedOptions = {
-      get pid(): number {
-        nestedOptionsRead = true;
-        return nestedPid;
-      },
-      registrationWitness: nestedChannel,
-      pollfdPointer: nestedPollfd,
-      outputBytes: Uint8Array.of(3, 0, 0, 0, 1, 0, 0, 0),
-    };
-    let reentrantError: unknown;
-    const statOutput = Uint8Array.from(
-      { length: 112 },
-      (_, index) => index,
-    );
-
-    worker.testAuthority.completeDetachedCopybackForTest({
-      pid: channel.pid,
-      registrationWitness: channel,
-      operation: "fstat",
-      fd: 3,
-      destination: 8192,
-      get outputBytes(): Uint8Array {
-        try {
-          worker.testAuthority
-            .completeImmediatePollTimeoutForCopybackTest(nestedOptions);
-        } catch (error) {
-          reentrantError = error;
-        }
-        return statOutput;
-      },
-    });
-
-    expect(reentrantError).toBeInstanceOf(KernelReentrantEntryError);
-    expect(nestedOptionsRead).toBe(false);
-    expect(Atomics.load(
-      nestedChannel.i32View,
-      CH_STATUS / Int32Array.BYTES_PER_ELEMENT,
-    )).toBe(CHANNEL_STATUS_PENDING);
-
-    // Allow any gate drain microtasks to run. The rejected options must never
-    // be retained for a later turn.
-    await Promise.resolve();
-    await Promise.resolve();
-    expect(nestedOptionsRead).toBe(false);
-    expect(Array.from(
-      nestedProcessBytes.slice(nestedPollfd, nestedPollfd + 8),
-    )).toEqual(new Array(8).fill(0xa5));
-  });
 });
 
 function expectEntryCause(

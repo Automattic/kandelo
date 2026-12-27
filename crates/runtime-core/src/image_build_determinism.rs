@@ -129,13 +129,6 @@ struct TaskState {
     entropy_blocks: u64,
 }
 
-/// A timed wait in progress: whose clock to credit if it expires, and by how
-/// much.
-struct TimedWait {
-    task: (u32, u32),
-    timeout_ns: u64,
-}
-
 /// The main thread is named by its process id in some kernel paths and by 0
 /// in others; both mean the same clock.
 fn task_key(pid: u32, tid: u32) -> (u32, u32) {
@@ -148,7 +141,6 @@ pub struct Determinism {
     epoch_sec: u64,
     seed_digest: [u8; 32],
     tasks: BTreeMap<(u32, u32), TaskState>,
-    timed_waits: BTreeMap<u64, TimedWait>,
     /// pid -> creation ordinal among processes created in this kernel.
     process_ordinals: BTreeMap<u32, u32>,
     next_process_ordinal: u32,
@@ -173,7 +165,6 @@ impl Determinism {
             epoch_sec,
             seed_digest,
             tasks: BTreeMap::new(),
-            timed_waits: BTreeMap::new(),
             process_ordinals: BTreeMap::new(),
             next_process_ordinal: 0,
             thread_ordinals: BTreeMap::new(),
@@ -222,30 +213,6 @@ impl Determinism {
     pub fn credit_wait(&mut self, pid: u32, tid: u32, ns: u64) {
         let task = self.tasks.entry(task_key(pid, tid)).or_default();
         task.waited_ns = task.waited_ns.saturating_add(ns);
-    }
-
-    /// A timed wait identified by `handle` began for task `(pid, tid)`.
-    pub fn timed_wait_opened(&mut self, handle: u64, pid: u32, tid: u32, timeout_ns: u64) {
-        self.timed_waits.insert(
-            handle,
-            TimedWait {
-                task: task_key(pid, tid),
-                timeout_ns,
-            },
-        );
-    }
-
-    /// The wait reached its timeout: credit its task with the full timeout,
-    /// once.
-    pub fn timed_wait_expired(&mut self, handle: u64) {
-        if let Some(wait) = self.timed_waits.remove(&handle) {
-            self.credit_wait(wait.task.0, wait.task.1, wait.timeout_ns);
-        }
-    }
-
-    /// The wait ended; if it did not expire first, it credits nothing.
-    pub fn timed_wait_closed(&mut self, handle: u64) {
-        self.timed_waits.remove(&handle);
     }
 
     /// A process `pid` was created: it takes the next process ordinal.
@@ -416,27 +383,6 @@ pub fn thread_created(pid: u32, tid: u32) {
     }
 }
 
-/// See [`Determinism::timed_wait_opened`]. No-op when the mode is off.
-pub fn timed_wait_opened(handle: u64, pid: u32, tid: u32, timeout_ns: u64) {
-    if let Some(state) = global().as_mut() {
-        state.timed_wait_opened(handle, pid, tid, timeout_ns);
-    }
-}
-
-/// See [`Determinism::timed_wait_expired`]. No-op when the mode is off.
-pub fn timed_wait_expired(handle: u64) {
-    if let Some(state) = global().as_mut() {
-        state.timed_wait_expired(handle);
-    }
-}
-
-/// See [`Determinism::timed_wait_closed`]. No-op when the mode is off.
-pub fn timed_wait_closed(handle: u64) {
-    if let Some(state) = global().as_mut() {
-        state.timed_wait_closed(handle);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -559,17 +505,10 @@ mod tests {
         let expiry_ns = ns(d.realtime(100, 7)) + 1_000_000_000;
         // The timer thread waits for the difference from its own clock.
         let timer_now = ns(d.realtime(100, 3));
-        d.timed_wait_opened(42, 100, 3, expiry_ns - timer_now);
-        d.timed_wait_expired(42);
-        d.timed_wait_expired(42); // credited once
+        d.credit_wait(100, 3, expiry_ns - timer_now);
         let after = ns(d.realtime(100, 3));
         assert!(after >= expiry_ns, "the timer thread reached the deadline");
         assert!(after < expiry_ns + 10_000);
-        // A wait that ends early credits nothing.
-        d.timed_wait_opened(43, 100, 3, 5_000_000_000);
-        d.timed_wait_closed(43);
-        d.timed_wait_expired(43);
-        assert!(ns(d.realtime(100, 3)) < after + 10_000);
         // The main thread is one clock whether named by pid or by 0.
         d.credit_wait(200, 0, 2_000_000_000);
         assert_eq!(d.realtime(200, 200).0, 1_002);

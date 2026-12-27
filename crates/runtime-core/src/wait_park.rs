@@ -179,7 +179,7 @@ impl Resume {
             // A sleep that ran its course succeeded.
             Resume::Sleep { .. } | Resume::Epoll(_) => 0,
             // Child waits and suspends carry no deadline.
-            Resume::Call(call) => -(call.timed_out as i32),
+            Resume::Call(call) => call.timed_out,
             Resume::Child(_) | Resume::Suspend | Resume::Retry(_) | Resume::Launch(_) => {
                 -(Errno::ETIMEDOUT as i32)
             }
@@ -1006,6 +1006,9 @@ impl Parks {
     ///
     /// A call of a process that is `stopped` stays, and is taken once it goes
     /// on: what it would read may be meant for another process by then.
+    ///
+    /// A call whose time is up is marked, and its deadline is gone: the caller
+    /// answers it if it still would block.
     pub fn take_calls(
         &mut self,
         dirty: &[WakeSource],
@@ -1019,14 +1022,19 @@ impl Parks {
         }
         self.calls_missed = false;
         let mut taken = Vec::new();
+        let mut over = Vec::new();
         let mut probe = false;
         for sleeper in self.queue.iter() {
             let Some(Resume::Call(call)) = self.resume.get_mut(&sleeper.id) else { continue };
             probe |= call.probe;
+            if now.is_some_and(|now| sleeper.deadline.is_some_and(|at| at <= now)) {
+                call.over = true;
+                over.push(sleeper.id);
+            }
             let due = call.missed
+                || call.over
                 || probing && call.probe
-                || sleeper.sources.iter().any(|source| dirty.contains(source))
-                || now.is_some_and(|now| sleeper.deadline.is_some_and(|at| at <= now));
+                || sleeper.sources.iter().any(|source| dirty.contains(source));
             if due && stopped(sleeper.pid) {
                 call.missed = true;
                 self.calls_missed = true;
@@ -1035,6 +1043,7 @@ impl Parks {
                 taken.push((sleeper.id, sleeper.pid, sleeper.tid));
             }
         }
+        over.into_iter().for_each(|id| self.queue.clear_deadline(id));
         if probing {
             self.call_probe_at = now
                 .filter(|_| probe)
@@ -1060,6 +1069,11 @@ impl Parks {
         if self.queue.get(id).is_some() {
             self.resume.insert(id, Resume::Call(call));
         }
+    }
+
+    /// The call `id` waits for `sources` from now on.
+    pub fn watch(&mut self, id: WaiterId, sources: Vec<WakeSource>) {
+        self.queue.set_sources(id, sources);
     }
 
     /// The calls that wait for `source`.

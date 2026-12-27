@@ -224,7 +224,6 @@ import {
   CHANNEL_REQUEST_FLAG_OPAQUE_RECORD,
   HOST_INTERCEPTED_SYSCALLS,
   HOST_RAW_SYSCALLS,
-  POLL_EVENTS,
   KERNEL_SCRATCH_SOCKADDR_STORAGE_BYTES,
   KERNEL_SCRATCH_SOCKET_OPTION_INPUT_MAX_BYTES,
   KERNEL_SCRATCH_SOCKET_OPTION_MAX_BYTES,
@@ -283,18 +282,11 @@ import {
   PR_GET_NAME,
   PR_SET_NAME,
   SCHED_AFFINITY_MASK_SIZE,
-  SELECT_FD_SET_BYTES,
-  SELECT_MAX_NFDS,
-  SELECT_RETRY_BITMAP_BUDGET_BYTES,
   SIGNAL_ACTION_RESTART,
-  SIGNAL_MASK_BYTES,
-  STRUCT_SIZE_WASM_POLL_FD,
   STRUCT_SIZE_WASM_STAT,
   SYSCALL_ARGS,
   GUEST_CALLS,
   kernelRetryResultIsFinal,
-  WASM_POLL_FD_EVENTS_OFFSET,
-  WASM_POLL_FD_FD_OFFSET,
   WAKEUP_EVENT_FIELDS,
   WAKEUP_EVENT_RECORD_BYTES,
   WAKEUP_EVENT_RESERVED_INDICES,
@@ -804,10 +796,6 @@ const KERNEL_WAKE_SETTLED = 2;
 const KERNEL_WAKE_QUIET = 4;
 
 const SYS_FUTEX = ABI_SYSCALLS.Futex;
-const SYS_POLL = ABI_SYSCALLS.Poll;
-const SYS_PPOLL = ABI_SYSCALLS.Ppoll;
-const SYS_PSELECT6 = ABI_SYSCALLS.Pselect6;
-const SYS_SELECT = ABI_SYSCALLS.Select;
 const SYS_SCHED_GETAFFINITY = ABI_SYSCALLS.SchedGetaffinity;
 const SYS_PRCTL = ABI_SYSCALLS.Prctl;
 
@@ -929,66 +917,16 @@ function enableKernelTmpfs(instance: WebAssembly.Instance): void {
 }
 
 /**
- * Wait kinds passed to `kernel_wait_deadline_open`.
- *
- * Must match `wait_kind_from_u32` in `crates/kernel/src/wasm_api.rs`, which
- * refuses an unknown value rather than defaulting it: a new blocking family
- * has to name itself on both sides.
- */
-const WAIT_KIND_POLL = 1;
-const WAIT_KIND_SELECT = 2;
-
-/**
- * `kernel_wait_deadline_remaining_ns` sentinel for "this wait is live and has
- * no deadline". Deliberately not -1, which is -EPERM.
- */
-const WAIT_NO_DEADLINE = -(2n ** 63n);
-
-/** `waitRemainingMs` answer for a wait with no deadline. */
-const WAIT_REMAINING_INFINITE = -1;
-
-/**
- * Hand deadline authority for blocking waits to the kernel.
- *
- * Timeouts used to be wall-clock: the host computed `Date.now() + timeoutMs`
- * and compared `Date.now()` against it, so an NTP correction or a DST change
- * moved every pending timeout in the machine at once — `poll(fds, n, 100)`
- * could return early, late, or (for `sigtimedwait`) never. The kernel holds
- * them on `CLOCK_MONOTONIC` instead.
- *
- * A kernel without the export is an ABI-mismatched artifact, not an older
- * peer to fall back for: it would silently restore the wall-clock bug. Fail
- * loudly and let it be rebuilt.
- */
-function enableKernelWaitQueue(instance: WebAssembly.Instance): void {
-  const fn = instance.exports.kernel_set_wait_queue_enabled as
-    | ((enabled: number) => number)
-    | undefined;
-  if (typeof fn !== 'function') {
-    throw new Error(
-      "kernel.wasm does not export kernel_set_wait_queue_enabled; "
-      + "this kernel predates kernel-owned wait deadlines and must be rebuilt",
-    );
-  }
-  const previous = fn(1);
-  if (previous < 0) {
-    throw new Error(
-      `kernel_set_wait_queue_enabled failed with errno ${-previous}`,
-    );
-  }
-}
 
 /**
  * Calls whose complete request must survive a host EAGAIN park.
  */
 export const GENERIC_BLOCKING_SNAPSHOT_SYSCALLS = new Set<number>([
   ABI_SYSCALLS.Open,
-  ABI_SYSCALLS.Poll,
   ABI_SYSCALLS.Openat,
   ABI_SYSCALLS.Truncate,
   ABI_SYSCALLS.Ftruncate,
   ABI_SYSCALLS.Fallocate,
-  ABI_SYSCALLS.Ppoll,
 ]);
 
 /** Scratch area layout in kernel Memory for kernel_handle_channel.
@@ -1337,15 +1275,6 @@ interface ChannelInfo {
    *  channel that is already in flight. Only used when usePolling=true. */
   handling?: boolean;
   /**
-   * Handle for this channel's kernel-owned wait deadline, or undefined when
-   * no wait is armed. Minted by `kernel_wait_deadline_open` and never reused,
-   * so a timer armed before an `exec` cannot complete a request issued after
-   * it.
-   */
-  waitHandle?: bigint;
-  /** Force the next readiness dispatch to perform a zero-time final check. */
-  readinessFinalCheck?: boolean;
-  /**
    * Generation of the kernel-owned park holding this channel's request, or
    * undefined. The kernel decides the result; the host publishes a completion
    * record only into the channel that still carries its generation.
@@ -1651,32 +1580,7 @@ interface GenericBlockingRetrySnapshot extends FrozenCancellationPointIdentity {
   readonly retryToken: bigint;
 }
 
-interface SelectBlockingRetrySnapshot
-  extends FrozenCancellationPointIdentity {
-  readonly kind: "select";
-  readonly syscallNr: typeof SYS_SELECT | typeof SYS_PSELECT6;
-  readonly origArgs: number[];
-  readonly nfds: number;
-  readonly readPointer: number;
-  readonly writePointer: number;
-  readonly exceptPointer: number;
-  readonly readBytes: Uint8Array | null;
-  readonly writeBytes: Uint8Array | null;
-  readonly exceptBytes: Uint8Array | null;
-  readonly timeoutMs: number;
-  readonly maskBytes: Uint8Array | null;
-  readonly retryToken: bigint;
-}
-
-type BlockingRetrySnapshot =
-  | GenericBlockingRetrySnapshot
-  | SelectBlockingRetrySnapshot;
-
-interface BlockingRetryWakeTargets {
-  readonly acceptIndex?: number;
-  readonly pollPipeIndices?: readonly number[];
-  readonly pollAcceptIndices?: readonly number[];
-}
+type BlockingRetrySnapshot = GenericBlockingRetrySnapshot;
 
 /** Callbacks for fork/exec/exit handling. */
 export interface CentralizedKernelCallbacks {
@@ -1818,10 +1722,6 @@ interface ScratchBoundaryTestHooks {
     syscallNr: number,
     origArgs: number[],
   ) => void;
-  readonly getReadinessDeadline?: (
-    channel: ChannelInfo,
-    timeoutMs: number,
-  ) => number;
   readonly isRegisteredChannel?: (channel: ChannelInfo) => boolean;
   readonly completeChannel?: (
     channel: ChannelInfo,
@@ -1875,13 +1775,6 @@ type DetachedCopybackTestOptions =
     readonly outputBytes: Uint8Array;
   };
 
-interface ImmediatePollTimeoutCopybackTestOptions {
-  readonly pid: number;
-  readonly registrationWitness: ChannelInfo;
-  readonly pollfdPointer: number;
-  readonly outputBytes: Uint8Array;
-}
-
 interface ThreadTransportStateTestResult {
   readonly channelTidEntries: number;
   readonly activeThreadChannels: number;
@@ -1901,9 +1794,6 @@ interface CentralizedKernelWorkerTestAuthority {
   processQuiescentEpochForTest(pid: number): bigint;
   completeDetachedCopybackForTest(
     options: DetachedCopybackTestOptions,
-  ): void;
-  completeImmediatePollTimeoutForCopybackTest(
-    options: ImmediatePollTimeoutCopybackTestOptions,
   ): void;
   sendSignalForTest(
     targetPid: number,
@@ -2515,8 +2405,6 @@ export class CentralizedKernelWorker {
     cancellationWakeAllowed: boolean;
     timer: any;  // setImmediate or setTimeout handle
     channel: ChannelInfo;
-    pipeIndices: number[];
-    acceptIndices?: number[];
   }>();
   /**
    * Immutable request state for retryable data-transfer syscalls.
@@ -2529,26 +2417,6 @@ export class CentralizedKernelWorker {
     ChannelInfo,
     BlockingRetrySnapshot
   >();
-  /**
-   * Kernel readiness identities captured synchronously beside the first
-   * EAGAIN. Retries reuse them instead of resolving a possibly closed/reused
-   * numeric descriptor.
-   */
-  private blockingRetryWakeTargets = new Map<
-    ChannelInfo,
-    BlockingRetryWakeTargets
-  >();
-  /** Pending pselect6/select retries keyed by exact channel generation. */
-  private pendingSelectRetries = new Map<ChannelInfo, {
-    cancellationPoint: boolean;
-    cancellationWakeAllowed: boolean;
-    timer: any;  // setTimeout or setImmediate handle
-    channel: ChannelInfo;
-    origArgs: number[];
-    /** SYS_SELECT (103) or SYS_PSELECT6 (252). Determines retry-dispatch
-     *  target when a wake fires; the two have different time-struct shapes. */
-    syscallNr?: number;
-  }>();
   /** Flag to coalesce cross-process wakeup microtasks */
   private wakeScheduled = false;
   /** The one host timer that re-enters the kernel at its next park
@@ -2991,8 +2859,6 @@ export class CentralizedKernelWorker {
               ?? previous?.afterProcessMemorySnapshot,
           handleBlockingRetry:
             options.handleBlockingRetry ?? previous?.handleBlockingRetry,
-          getReadinessDeadline:
-            options.getReadinessDeadline ?? previous?.getReadinessDeadline,
           isRegisteredChannel:
             options.isRegisteredChannel ?? previous?.isRegisteredChannel,
           completeChannel:
@@ -3167,100 +3033,6 @@ export class CentralizedKernelWorker {
               0,
               [{
                 ptr: destinationRange.pointer,
-                bytes: outputBytes,
-              }],
-              entry,
-            );
-            return undefined;
-          },
-        );
-      },
-      completeImmediatePollTimeoutForCopybackTest: (options): void => {
-        // WHY: this seam names exactly poll(2), one pollfd, and timeout zero.
-        // It cannot become an arbitrary retry dispatcher, and immediate-only
-        // entry prevents a rejected call from replaying caller bytes later.
-        this.#runImmediateKernelEntry(
-          "immediate poll timeout copy-back test",
-          (entry) => {
-            const channel =
-              this.#registeredPendingMainChannelForCopybackTest(
-                options.pid,
-                options.registrationWitness,
-                "immediate poll timeout copy-back test",
-              );
-            const pollfdPointer = options.pollfdPointer;
-            const outputBytes = plainUint8Array(
-              options.outputBytes,
-              "immediate poll timeout test output",
-            );
-            if (
-              !Number.isSafeInteger(pollfdPointer)
-              || pollfdPointer < 0
-              || outputBytes.byteLength !== STRUCT_SIZE_WASM_POLL_FD
-            ) {
-              throw new TypeError(
-                "immediate poll timeout copy-back test output is invalid",
-              );
-            }
-            const pollfdRange = this.checkedProcessRange(
-              channel,
-              pollfdPointer,
-              STRUCT_SIZE_WASM_POLL_FD,
-              "immediate poll timeout test pollfd",
-            );
-            const origArgs = [pollfdRange.pointer, 1, 0];
-            const argDescs = SYSCALL_ARGS[SYS_POLL];
-            const pollfdDesc = argDescs?.find(
-              (desc) => desc.argIndex === 0,
-            );
-            if (!pollfdDesc) {
-              throw new TypeError(
-                "immediate poll timeout test has no pollfd descriptor",
-              );
-            }
-            const inputBytes = new Uint8Array(
-              channel.memory.buffer,
-              pollfdRange.pointer,
-              pollfdRange.length,
-            ).slice();
-            const plannedPollfd = {
-              argIndex: 0,
-              desc: pollfdDesc,
-              processPointer: pollfdRange.pointer,
-              scratchOffset: CH_DATA,
-              size: pollfdRange.length,
-              inputBytes,
-            };
-            // WHY: production reaches handleBlockingRetry only after the
-            // first EAGAIN pass has detached a complete generic-channel plan.
-            // This narrow seam must model that same ownership boundary; a
-            // timeout-zero shortcut with no snapshot would accidentally
-            // bless later retries that reread a mutable guest mailbox.
-            this.blockingRetrySnapshots.set(channel, {
-              kind: "generic-channel",
-              syscallNr: SYS_POLL,
-              origArgs: origArgs.slice(),
-              argDescs,
-              dispatch: {
-                syscallNr: SYS_POLL,
-                adjustedArgs: [0, 1, 0],
-                plannedZeroLengthScratchArgMask: 0,
-                plannedScratchWrites: [plannedPollfd],
-                plannedChannelScratchArgs: [plannedPollfd],
-                plannedChannelCapacity: CH_TOTAL_SIZE,
-                schedGetaffinityOutputInvalid: false,
-                readinessTimeoutMs: 0,
-              },
-              retryToken: 0n,
-              cancellationPoint: false,
-              cancellationWakeAllowed: false,
-            });
-            this.handleBlockingRetry(
-              channel,
-              SYS_POLL,
-              origArgs,
-              [{
-                ptr: pollfdRange.pointer,
                 bytes: outputBytes,
               }],
               entry,
@@ -3820,7 +3592,6 @@ export class CentralizedKernelWorker {
     // request again. Drop every detached snapshot synchronously so neither
     // guest memory nor a future kernel generation remains retained.
     this.blockingRetrySnapshots.clear();
-    this.blockingRetryWakeTargets.clear();
     this.activeChannelRequests.clear();
     this.stopPolling();
     for (const channel of this.activeChannels) {
@@ -5271,7 +5042,6 @@ export class CentralizedKernelWorker {
         // Blocking-wait deadlines are kernel state on CLOCK_MONOTONIC, not
         // host wall-clock arithmetic. Hand that authority over before any
         // guest can issue a timed poll/select/epoll/sigtimedwait.
-        enableKernelWaitQueue(instance);
 
         // Allocate scratch from the kernel heap. Host-side memory.grow() would
         // create pages unknown to dlmalloc and let later Rust allocations
@@ -5607,19 +5377,6 @@ export class CentralizedKernelWorker {
         }
         return;
       }
-      case SYS_PSELECT6:
-        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "pselect6 read fd_set pointer");
-        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "pselect6 write fd_set pointer");
-        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 3, "pselect6 except fd_set pointer");
-        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 4, "pselect6 timeout pointer");
-        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 5, "pselect6 mask descriptor pointer");
-        return;
-      case SYS_SELECT:
-        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "select read fd_set pointer");
-        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "select write fd_set pointer");
-        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 3, "select except fd_set pointer");
-        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 4, "select timeout pointer");
-        return;
       case SYS_FCNTL: {
         const command = args[1];
         if (
@@ -8223,9 +7980,6 @@ export class CentralizedKernelWorker {
 
     // Clean up pending poll retries
     this.cleanupPendingPollRetries(pid);
-    // Clean up pending select retries
-    this.cleanupPendingSelectRetries(pid);
-    this.#retireKernelWaitsForProcess(pid, entry);
 
     // Remove from kernel process table
     this.#removeFromKernelProcessTableWithinKernelEntry(pid, entry);
@@ -8507,9 +8261,6 @@ export class CentralizedKernelWorker {
     this.#releaseHostStdinForExitedProcess(pid, entry);
     // Clean up pending poll retries
     this.cleanupPendingPollRetries(pid);
-    // Clean up pending select retries
-    this.cleanupPendingSelectRetries(pid);
-    this.#retireKernelWaitsForProcess(pid, entry);
     // Clean up network listeners/endpoints for this process.
     this.#cleanupProcessNetworkWithinKernelEntry(pid, entry);
     return true;
@@ -9243,21 +8994,6 @@ export class CentralizedKernelWorker {
     // confuse an exact lifecycle handoff with an idempotent numeric lookup.
     this.#forgetBlockingRetrySnapshotsAfterKernelLifecycle(pid);
     this.cleanupPendingPollRetries(pid);
-    this.cleanupPendingSelectRetries(pid);
-    // Exec preparation runs from the worker entry point, outside any kernel
-    // entry, so the kernel half of the signal-wait cleanup needs one of its
-    // own. It used to call the exports unbound, which the entry gate refuses
-    // whenever other ingress is queued -- routinely, when several processes of
-    // a pipeline exec at once -- and the refusal failed the exec with SIGSEGV
-    // ("[exec] post-commit transition failed: kernel export
-    // kernel_wait_retire_process cannot run while queued kernel ingress is
-    // active"). Queued ingress drains in order, so the retirement still runs
-    // before anything the new image does.
-    this.#runOrDeferKernelEntry(`exec signal-wait retirement pid=${pid}`, (entry) => {
-      this.#retireKernelWaitsForProcess(pid, entry);
-      return undefined;
-    });
-
     for (const channel of this.pendingCancels) {
       if (channel.pid === pid) this.pendingCancels.delete(channel);
     }
@@ -9574,7 +9310,6 @@ export class CentralizedKernelWorker {
     }
     this.#releaseBlockingRetrySnapshot(channel, entry);
     this.cancelParkedFifoOpen(channel, entry, retrySnapshot?.syscallNr);
-    this.closeWaitDeadline(channel, entry);
     this.retireChannelHostWaits(channel, entry);
   }
 
@@ -9599,7 +9334,6 @@ export class CentralizedKernelWorker {
     this.activeChannelRequests?.delete(channel);
     this.pendingCancels?.delete(channel);
 
-    this.closeWaitDeadline(channel, entry);
 
     const poll = this.pendingPollRetries?.get(channel);
     if (poll?.timer !== null && poll?.timer !== undefined) {
@@ -9607,13 +9341,6 @@ export class CentralizedKernelWorker {
       clearImmediate(poll.timer);
     }
     this.pendingPollRetries?.delete(channel);
-    const select = this.pendingSelectRetries?.get(channel);
-    if (select?.timer !== null && select?.timer !== undefined) {
-      this.#cancelRegisteredTimeout(select.timer);
-      clearImmediate(select.timer);
-    }
-    this.pendingSelectRetries?.delete(channel);
-    channel.readinessFinalCheck = undefined;
   }
 
   /** Gather even partially detached channel objects before process teardown. */
@@ -9638,9 +9365,6 @@ export class CentralizedKernelWorker {
       if (channel.pid === pid) channels.add(channel);
     }
     for (const channel of this.pendingGroupMappings?.keys() ?? []) {
-      if (channel.pid === pid) channels.add(channel);
-    }
-    for (const channel of this.pendingSelectRetries?.keys() ?? []) {
       if (channel.pid === pid) channels.add(channel);
     }
     for (const channel of this.pendingCancels ?? []) {
@@ -10370,12 +10094,12 @@ export class CentralizedKernelWorker {
   }
 
   #disposeGroupChannelBlocker(channel: ChannelInfo, entry: KernelWorkerEntryContext): boolean {
-    if (!this.pendingPollRetries.has(channel) && !this.pendingSelectRetries.has(channel)) return false;
-    const poll = this.pendingPollRetries.get(channel), select = this.pendingSelectRetries.get(channel);
-    for (const timer of [poll?.timer, select?.timer]) if (timer !== null && timer !== undefined) {
+    if (!this.pendingPollRetries.has(channel)) return false;
+    const poll = this.pendingPollRetries.get(channel);
+    for (const timer of [poll?.timer]) if (timer !== null && timer !== undefined) {
       this.#cancelRegisteredTimeout(timer); clearImmediate(timer);
     }
-    this.pendingPollRetries.delete(channel); this.pendingSelectRetries.delete(channel);
+    this.pendingPollRetries.delete(channel);
     this.clearReadinessWait(channel, entry);
     this.#releaseBlockingRetrySnapshot(channel, entry);
     return true;
@@ -11178,7 +10902,6 @@ export class CentralizedKernelWorker {
     if (!this.#hasEnded(channel.pid)) return false;
     this.retireChannelHostWaits(channel, entry);
     this.#forgetBlockingRetrySnapshotAfterKernelLifecycle(channel);
-    channel.waitHandle = undefined;
 
     const processView = processDataView(channel.source, channel.channelOffset);
     const syscallNr = processView.getUint32(CH_SYSCALL, true);
@@ -11439,26 +11162,6 @@ export class CentralizedKernelWorker {
     // `msgbuf`'s native `long` prefix, the cmd-dependent `msqid_ds`/`shmid_ds`
     // buffer, semctl's `union semun` — are declared KernelDereferenced, so the
     // kernel reads and writes them itself in the caller's data model.)
-
-    // --- pselect6: fd_sets (inout) + timeout/sigmask decoding ---
-    if (syscallNr === SYS_PSELECT6) {
-      this.handlePselect6(channel, origArgs, entry);
-      return;
-    }
-
-    // --- select(2): same shape as pselect6 but with `struct timeval`
-    // (sec, usec) and no sigmask. musl's select.c routes here on wasm64
-    // because `__NR_pselect6_time64` isn't defined for that arch (unlike
-    // wasm32, which aliases it to __NR_pselect6). Without this intercept,
-    // sys_select returns EAGAIN when it needs host-managed waiting, and the
-    // generic blocking-retry has no select-timeout awareness — every
-    // `select(0,0,0,0,&tv)` (= my_sleep) becomes an infinite loop. That
-    // surfaced as the wasm64 mariadbd boot hang at
-    // wait_for_signal_thread_to_end's kill+my_sleep loop.
-    if (syscallNr === SYS_SELECT) {
-      this.handleSelect(channel, origArgs, entry);
-      return;
-    }
 
     // --- Normal syscall path ---
     // Linux requires room for one kernel-word mask and a kernel-word-aligned
@@ -12210,81 +11913,6 @@ export class CentralizedKernelWorker {
       // that also writes the header and invokes kernel_handle_channel.
     }
 
-    let readinessTimeoutMs: number | undefined =
-      syscallNr === SYS_POLL ? origArgs[2] : undefined;
-
-    // ppoll: convert timespec pointer and sigset pointer to scalar values.
-    // musl sends: (fds, nfds, timespec_ptr, sigset_ptr, sigset_size)
-    // kernel expects: (fds, nfds, timeout_ms, has_mask, mask_lo, mask_hi)
-    if (syscallNr === SYS_PPOLL) {
-      try {
-        const rawTimespecPointer = rawArgs[2];
-        if (rawTimespecPointer !== 0n) {
-          // time64: timespec is {int64 sec, int64 nsec} = 16 bytes.
-          // WHY: ppoll's scalar conversion is outside SYSCALL_ARGS, so prove
-          // this caller-owned source independently before staging its values.
-          const range = checkedProcessMemoryViewRange(
-            processMem,
-            rawTimespecPointer,
-            16,
-            pointerWidth,
-            "ppoll timeout",
-          );
-          const pv = processMem.dataView(range.pointer, range.length);
-          const sec = Number(pv.getBigInt64(0, true));
-          const nsec = Number(pv.getBigInt64(8, true));
-          // POSIX/Linux: a negative tv_sec or a tv_nsec outside
-          // [0, 1e9) is EINVAL, not a (possibly enormous) timeout.
-          if (sec < 0 || nsec < 0 || nsec >= 1_000_000_000) {
-            throw new KernelScratchError("ppoll timeout is not a valid timespec", EINVAL);
-          }
-          const timeoutMs = sec * 1000 + Math.floor(nsec / 1_000_000);
-          readinessTimeoutMs = timeoutMs;
-          adjustedArgs[2] = timeoutMs;
-        } else {
-          readinessTimeoutMs = -1;
-          adjustedArgs[2] = -1; // infinite timeout
-        }
-        const rawMaskPointer = rawArgs[3];
-        if (rawMaskPointer !== 0n) {
-          const rawSigsetSize = BigInt.asUintN(64, rawArgs[4] ?? 0n);
-          if (rawSigsetSize !== BigInt(SIGNAL_MASK_BYTES)) {
-            throw new KernelScratchError(
-              `ppoll sigset size must be ${SIGNAL_MASK_BYTES}`,
-              EINVAL,
-            );
-          }
-          const range = checkedProcessMemoryViewRange(
-            processMem,
-            rawMaskPointer,
-            SIGNAL_MASK_BYTES,
-            pointerWidth,
-            "ppoll signal mask",
-          );
-          const pv = processMem.dataView(range.pointer, range.length);
-          adjustedArgs[3] = 1; // has_mask = true
-          adjustedArgs[4] = pv.getUint32(0, true); // mask_lo
-          adjustedArgs[5] = pv.getUint32(4, true); // mask_hi
-        } else {
-          adjustedArgs[3] = 0; // has_mask = false
-          adjustedArgs[4] = 0;
-          adjustedArgs[5] = 0;
-        }
-      } catch (error) {
-        this.#rejectScratchTransfer(channel, error, entry);
-        return;
-      }
-    }
-
-    if (
-      channel.readinessFinalCheck === true
-      && (syscallNr === SYS_POLL || syscallNr === SYS_PPOLL)
-    ) {
-      // The Rust poll/ppoll path sees timeout=0 and returns a real readiness
-      // result. For ppoll, that non-EAGAIN result also restores the saved mask.
-      adjustedArgs[2] = 0;
-      channel.readinessFinalCheck = false;
-    }
 
     try {
       // The fixed channel remains the cheap path. Only a complete aligned
@@ -12361,7 +11989,6 @@ export class CentralizedKernelWorker {
         plannedChannelScratchArgs: plannedChannelScratchArgs.slice(),
         plannedChannelCapacity,
         schedGetaffinityOutputInvalid,
-        readinessTimeoutMs,
       };
       if (channel.source instanceof GroupProcessAddressSpace && isOwnedResourceDispatch(plannedDispatch)) {
         const action = ownedResourceInput(plannedDispatch).getUint32(4, true);
@@ -13243,8 +12870,8 @@ export class CentralizedKernelWorker {
    * normal terminal syscall path.
    *
    * WHY: SYS_THREAD_CANCEL is an idempotent kernel cleanup primitive for the
-   * exact TID. It releases FIFO rendezvous state and restores a ppoll/pselect
-   * temporary mask before the host publishes an unrelated EIO/EINTR result.
+   * exact TID. It releases FIFO rendezvous state before the host publishes an
+   * unrelated EIO/EINTR result.
    */
   #cancelHostOwnedKernelWait(
     channel: ChannelInfo,
@@ -13260,8 +12887,6 @@ export class CentralizedKernelWorker {
     if (
       syscallNr !== SYS_OPEN
       && syscallNr !== SYS_OPENAT
-      && syscallNr !== SYS_PPOLL
-      && syscallNr !== SYS_PSELECT6
       && !ownedPoll
     ) return true;
     return this.#cancelLiveTaskKernelWait(channel, entry);
@@ -13422,9 +13047,7 @@ export class CentralizedKernelWorker {
     // epoll_pwait(), a socket read, or a futex may not appear in any of these
     // maps, but it is always sitting at CH_PENDING on its channel.
     for (const e of this.pendingPollRetries.values()) if (e.timer) this.#cancelRegisteredTimeout(e.timer);
-    for (const e of this.pendingSelectRetries.values()) if (e.timer) this.#cancelRegisteredTimeout(e.timer);
     this.pendingPollRetries.clear();
-    this.pendingSelectRetries.clear();
     for (const [channel, pending] of this.pendingEntropyReads) {
       if (pending.timer !== null) this.#cancelRegisteredTimeout(pending.timer);
       const cancel = entry.instance.exports.kernel_entropy_read_cancel as
@@ -13441,7 +13064,6 @@ export class CentralizedKernelWorker {
     for (const channel of Array.from(this.blockingRetrySnapshots.keys())) {
       this.#releaseBlockingRetrySnapshot(channel, entry);
     }
-    this.blockingRetryWakeTargets.clear();
 
     // Wake every channel (process main threads + pthreads) that is parked in
     // Atomics.wait — i.e. status CH_PENDING — completing its syscall with
@@ -13606,7 +13228,6 @@ export class CentralizedKernelWorker {
       }
     };
     dropChannelKeyed(this.pendingPollRetries);
-    dropChannelKeyed(this.pendingSelectRetries);
     for (const channel of Array.from(this.blockingRetrySnapshots.keys())) {
       if (ownsChannel(channel)) {
         this.#releaseBlockingRetrySnapshot(channel, entry);
@@ -14184,129 +13805,6 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Handle EAGAIN retry for blocking syscalls.
-   * The process stays blocked while we retry asynchronously.
-   */
-  private resolvePollReadinessIndices(
-    pid: number,
-    dispatch: PlannedBlockingChannelDispatch,
-    entry: KernelWorkerEntryContext,
-  ): { pipeIndices: number[]; acceptIndices: number[] } {
-    // Prefer kernel_get_fd_pipe_idx which handles both pipes AND sockets.
-    // Fall back to kernel_get_socket_recv_pipe for older kernels.
-    const getFdPipeIdx = this.#kernelInstanceForEntry(entry).exports.kernel_get_fd_pipe_idx as
-      ((pid: number, fd: number) => number) | undefined;
-    const getRecvPipe =
-      getFdPipeIdx ??
-      (this.#kernelInstanceForEntry(entry).exports.kernel_get_socket_recv_pipe as
-        ((pid: number, fd: number) => number) | undefined);
-    const getAcceptWakeIdx = this.#kernelInstanceForEntry(entry).exports
-      .kernel_get_fd_accept_wake_idx as
-      ((pid: number, fd: number) => number) | undefined;
-    if (!getRecvPipe && !getAcceptWakeIdx)
-      return { pipeIndices: [], acceptIndices: [] };
-
-    const nfds = Number(dispatch.adjustedArgs[1] ?? 0);
-    if (nfds === 0)
-      return { pipeIndices: [], acceptIndices: [] };
-    const pollfds = dispatch.plannedScratchWrites.find(
-      (write) => write.argIndex === 0,
-    );
-    const expectedBytes = nfds * STRUCT_SIZE_WASM_POLL_FD;
-    if (
-      !Number.isSafeInteger(nfds)
-      || nfds < 0
-      || !Number.isSafeInteger(expectedBytes)
-      || !pollfds
-      || pollfds.inputBytes === null
-      || pollfds.size !== expectedBytes
-      || pollfds.inputBytes.byteLength !== expectedBytes
-    ) {
-      throw new KernelScratchError(
-        "poll retry plan has no complete detached pollfd table",
-        EIO,
-      );
-    }
-
-    const indices: number[] = [];
-    const acceptIndices: number[] = [];
-    const pollView = new DataView(
-      pollfds.inputBytes.buffer,
-      pollfds.inputBytes.byteOffset,
-      pollfds.inputBytes.byteLength,
-    );
-    const { POLLIN } = POLL_EVENTS;
-    for (let i = 0; i < nfds; i++) {
-      const pollfdOffset = i * STRUCT_SIZE_WASM_POLL_FD;
-      const fd = pollView.getInt32(
-        pollfdOffset + WASM_POLL_FD_FD_OFFSET,
-        true,
-      );
-      if (fd < 0) continue;
-      const events = pollView.getInt16(
-        pollfdOffset + WASM_POLL_FD_EVENTS_OFFSET,
-        true,
-      );
-      if (getRecvPipe) {
-        const pipeIdx = getRecvPipe(pid, fd);
-        if (pipeIdx >= 0) {
-          indices.push(pipeIdx);
-        }
-      }
-      if (getAcceptWakeIdx && (events & POLLIN) !== 0) {
-        const acceptIdx = getAcceptWakeIdx(pid, fd);
-        if (acceptIdx >= 0) {
-          acceptIndices.push(acceptIdx);
-        }
-      }
-    }
-    return { pipeIndices: indices, acceptIndices };
-  }
-
-  private wakeBlockedAccept(acceptIdx: number): void {
-    const matches = Array.from(this.pendingPollRetries.entries()).filter(
-      ([, e]) => e.acceptIndices?.includes(acceptIdx),
-    );
-    for (const [key, entry] of matches) {
-      if (this.pendingPollRetries.get(key) !== entry) continue;
-      if (entry.timer !== null) {
-        this.#cancelRegisteredTimeout(entry.timer);
-      }
-      this.pendingPollRetries.delete(key);
-      if (this.isRegisteredChannel(entry.channel)) {
-        this.retrySyscall(entry.channel);
-      }
-    }
-  }
-
-  private wakeBlockedPollRetriesForPipe(
-    pipeIdx: number,
-    pidFilter?: number,
-  ): void {
-    // retrySyscall runs handleSyscall synchronously, which can re-insert
-    // the same key via pendingPollRetries.set when the kernel returns
-    // EAGAIN. JS Map iterators are not snapshots — re-inserted entries
-    // appear at the new tail and the iterator yields them, livelocking
-    // wakeup-event / poll / poll-register inside one tick. Mirror
-    // wakeAllBlockedRetries' snapshot-and-skip-if-replaced pattern.
-    const matches = Array.from(this.pendingPollRetries.entries()).filter(
-      ([, entry]) =>
-        (pidFilter === undefined || entry.channel.pid === pidFilter)
-        && entry.pipeIndices.includes(pipeIdx),
-    );
-    for (const [key, entry] of matches) {
-      if (this.pendingPollRetries.get(key) !== entry) continue;
-      if (entry.timer !== null) {
-        this.#cancelRegisteredTimeout(entry.timer);
-      }
-      this.pendingPollRetries.delete(key);
-      if (this.isRegisteredChannel(entry.channel)) {
-        this.retrySyscall(entry.channel);
-      }
-    }
-  }
-
-  /**
    * Public wake helper for host-side pipe writes (TCP bridges, HTTP
    * bridges, etc.). Call this AFTER directly writing into a pipe via
    * `kernel_pipe_write` or `kernel_inject_connection`.
@@ -14343,8 +13841,6 @@ export class CentralizedKernelWorker {
     pidFilter: number | undefined,
     entry: KernelWorkerEntryContext,
   ): void {
-    // Blocked pollers watching this pipe.
-    this.wakeBlockedPollRetriesForPipe(pipeIdx, pidFilter);
     // Broad wake for any other pending retries
     this.scheduleWakeBlockedRetries(entry);
   }
@@ -14370,7 +13866,6 @@ export class CentralizedKernelWorker {
     pipeIdx: number,
     entry: KernelWorkerEntryContext,
   ): void {
-    this.wakeBlockedPollRetriesForPipe(pipeIdx);
     this.scheduleWakeBlockedRetries(entry);
   }
 
@@ -14380,19 +13875,6 @@ export class CentralizedKernelWorker {
       if (entry.channel.pid === pid) {
         if (entry.timer) this.#cancelRegisteredTimeout(entry.timer);
         this.pendingPollRetries.delete(key);
-      }
-    }
-  }
-
-  /** Cancel all pending select/pselect retries for a given pid. */
-  private cleanupPendingSelectRetries(pid: number): void {
-    for (const [key, entry] of this.pendingSelectRetries) {
-      if (entry.channel.pid === pid) {
-        if (entry.timer !== null) {
-          this.#cancelRegisteredTimeout(entry.timer);
-          clearImmediate(entry.timer);
-        }
-        this.pendingSelectRetries.delete(key);
       }
     }
   }
@@ -14554,25 +14036,6 @@ export class CentralizedKernelWorker {
     channel?: ChannelInfo,
     completion?: PreparedChannelCompletion,
   ): void {
-    // The kernel retains this coalesced flag until it is consumed. With no
-    // parked waiters, leave it there rather than adding a scoped export call
-    // to every syscall. A new wait checks authoritative readiness before it
-    // parks, and subsequent drains consume the retained notification.
-    let ptyReadinessChanged = false;
-    if (
-      this.pendingPollRetries.size > 0 || this.pendingSelectRetries.size > 0
-    ) {
-      const takePtyReadiness = this.#kernelInstanceForEntry(entry).exports
-        .kernel_take_pty_readiness_changed as (() => number) | undefined;
-      ptyReadinessChanged = takePtyReadiness?.() === 1;
-    }
-    if (ptyReadinessChanged) {
-      // PTY waits must not sit behind an already scheduled broad wake. Retry
-      // them as soon as this scope is revoked.
-      entry.deferProtocolEffect(() => {
-        this.wakeAllBlockedRetries();
-      });
-    }
     // Kandelo exchange: only while the host has exchange activity, so idle
     // machines add no export call per syscall.
     if (this.#exchangeActive()) {
@@ -14651,7 +14114,7 @@ export class CentralizedKernelWorker {
       }
       if (count < MAX_EVENTS) break;
     }
-    if (events.length === 0 && !ptyReadinessChanged) return;
+    if (events.length === 0) return;
 
     let needBroadWake = false;
     let needWaitCompletionDrain = false;
@@ -14684,17 +14147,6 @@ export class CentralizedKernelWorker {
         if (this.#hostStdinPipes.has(wakeIdx)) {
           this.#pumpHostStdin(wakeIdx, entry);
         }
-      }
-
-      if (
-        wakeType
-        & (WAKEUP_EVENT_TYPES.readable | WAKEUP_EVENT_TYPES.writable)
-      ) {
-        this.wakeBlockedPollRetriesForPipe(wakeIdx);
-      }
-
-      if (wakeType & WAKEUP_EVENT_TYPES.accept) {
-        this.wakeBlockedAccept(wakeIdx);
       }
 
       if (
@@ -14755,7 +14207,7 @@ export class CentralizedKernelWorker {
     }
     const schedule = (): undefined => {
       if (this.wakeScheduled) return undefined;
-      if (this.pendingPollRetries.size === 0 && this.pendingSelectRetries.size === 0) return undefined;
+      if (this.pendingPollRetries.size === 0) return undefined;
       this.wakeScheduled = true;
       // Use setImmediate (not queueMicrotask) so that timer callbacks
       // (setTimeout/setInterval) can interleave.  In browsers, microtask
@@ -14782,9 +14234,7 @@ export class CentralizedKernelWorker {
   private wakeAllBlockedRetries(): void {
     // Snapshot and clear — retries may re-add themselves if still not ready
     const pollEntries = Array.from(this.pendingPollRetries.entries());
-    const selectEntries = Array.from(this.pendingSelectRetries.entries());
     this.pendingPollRetries.clear();
-    this.pendingSelectRetries.clear();
 
     for (const [_key, entry] of pollEntries) {
       if (!this.isRegisteredChannel(entry.channel)) continue;
@@ -14794,119 +14244,6 @@ export class CentralizedKernelWorker {
       this.retrySyscall(entry.channel);
     }
 
-    for (const [, entry] of selectEntries) {
-      if (!this.isRegisteredChannel(entry.channel)) continue;
-      // Cancel both setTimeout and setImmediate handles (one will be a no-op)
-      this.#cancelRegisteredTimeout(entry.timer);
-      clearImmediate(entry.timer);
-      // Re-dispatch to the right handler — SYS_SELECT and SYS_PSELECT6 have
-      // different time-struct shapes (timeval vs timespec).
-      this.retrySyscall(entry.channel);
-    }
-  }
-
-  /**
-   * Milliseconds left on this channel's kernel-owned wait deadline, arming it
-   * on the first call for this wait.
-   *
-   * Returns `WAIT_REMAINING_INFINITE` when the call asked for no timeout, and
-   * `0` once the deadline has passed. `timeoutMs <= 0` never arms anything:
-   * zero is the caller's own non-blocking probe, handled before this point,
-   * and a negative timeout means block forever.
-   *
-   * The kernel holds the deadline on `CLOCK_MONOTONIC`. This used to be
-   * `Date.now() + timeoutMs` compared against `Date.now()`, which made every
-   * timeout in the machine move with the system clock.
-   */
-  private waitRemainingMs(
-    channel: ChannelInfo,
-    timeoutMs: number,
-    kind: number,
-    entry?: KernelWorkerEntryContext,
-  ): number {
-    const testHook = this.#scratchBoundaryTestHooks?.getReadinessDeadline;
-    if (testHook) {
-      // The hook still speaks absolute wall-clock deadlines, which is what
-      // the tests that install it assert on.
-      const deadline = testHook(channel, timeoutMs);
-      if (deadline <= 0) return WAIT_REMAINING_INFINITE;
-      return Math.max(deadline - Date.now(), 0);
-    }
-    if (timeoutMs <= 0) return WAIT_REMAINING_INFINITE;
-    if (channel.waitHandle === undefined) {
-      const open = this.#kernelInstanceForEntry(entry).exports
-        .kernel_wait_deadline_open as
-        | ((pid: number, tid: number, kind: number, timeoutMs: bigint) => bigint)
-        | undefined;
-      if (typeof open !== "function") {
-        throw new Error(
-          "kernel.wasm does not export kernel_wait_deadline_open",
-        );
-      }
-      const handle = open(
-        channel.pid,
-        this.guestTidForChannel(channel) ?? 0,
-        kind,
-        BigInt(Math.floor(timeoutMs)),
-      );
-      if (handle <= 0n) {
-        throw new Error(
-          `kernel_wait_deadline_open failed with errno ${-handle}`,
-        );
-      }
-      channel.waitHandle = handle;
-      return timeoutMs;
-    }
-    return this.#waitRemainingMsForHandle(channel.waitHandle, entry);
-  }
-
-  /**
-   * Ask the kernel how long is left on an armed handle.
-   *
-   * A handle the kernel does not know is a protocol failure, not "no
-   * deadline": reading it as infinite would turn the caller's finite timeout
-   * into a wait that never ends, with nothing anywhere reporting why.
-   */
-  #waitRemainingMsForHandle(
-    handle: bigint,
-    entry?: KernelWorkerEntryContext,
-  ): number {
-    const remaining = this.#kernelInstanceForEntry(entry).exports
-      .kernel_wait_deadline_remaining_ns as
-      | ((handle: bigint) => bigint)
-      | undefined;
-    if (typeof remaining !== "function") {
-      throw new Error(
-        "kernel.wasm does not export kernel_wait_deadline_remaining_ns",
-      );
-    }
-    const ns = remaining(handle);
-    if (ns === WAIT_NO_DEADLINE) return WAIT_REMAINING_INFINITE;
-    if (ns < 0n) {
-      throw new Error(
-        `kernel_wait_deadline_remaining_ns(${handle}) failed with errno ${-ns}`,
-      );
-    }
-    if (ns === 0n) return 0;
-    // Round up: a sub-millisecond remainder is still time left to wait, and
-    // rounding it to zero would report a timeout that has not happened.
-    return Math.max(1, Math.ceil(Number(ns) / 1_000_000));
-  }
-
-  /** Retire this channel's kernel-owned wait deadline, if it has one. */
-  private closeWaitDeadline(
-    channel: ChannelInfo,
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    const handle = channel.waitHandle;
-    if (handle === undefined) return;
-    channel.waitHandle = undefined;
-    const instance = this.#kernelInstanceIfAvailableForEntry(entry);
-    if (!instance) return;
-    const close = instance.exports.kernel_wait_deadline_close as
-      | ((handle: bigint) => number)
-      | undefined;
-    if (typeof close === "function") close(handle);
   }
 
   /**
@@ -14920,23 +14257,12 @@ export class CentralizedKernelWorker {
     channel: ChannelInfo,
     entry?: KernelWorkerEntryContext,
   ): void {
-    this.closeWaitDeadline(channel, entry);
-    channel.readinessFinalCheck = undefined;
-
     const pollEntry = this.pendingPollRetries.get(channel);
     if (pollEntry) {
       if (pollEntry.timer !== null) this.#cancelRegisteredTimeout(pollEntry.timer);
       this.pendingPollRetries.delete(channel);
     }
 
-    const selectEntry = this.pendingSelectRetries.get(channel);
-    if (selectEntry) {
-      if (selectEntry.timer !== null) {
-        this.#cancelRegisteredTimeout(selectEntry.timer);
-        clearImmediate(selectEntry.timer);
-      }
-      this.pendingSelectRetries.delete(channel);
-    }
   }
 
   /**
@@ -15065,22 +14391,6 @@ export class CentralizedKernelWorker {
       this.pendingCancels.delete(target);
       if (pollEntry.timer !== null) this.#cancelRegisteredTimeout(pollEntry.timer);
       this.pendingPollRetries.delete(target);
-      this.completeChannelRawAndRelisten(
-        target,
-        -EINTR_ERRNO,
-        EINTR_ERRNO,
-        entry,
-      );
-      return;
-    }
-
-    // 6) Select/pselect retry timer.
-    const selEntry = this.pendingSelectRetries.get(target);
-    if (isWakeableCancellationPoint(selEntry)) {
-      this.pendingCancels.delete(target);
-      this.#cancelRegisteredTimeout(selEntry.timer);
-      clearImmediate(selEntry.timer);
-      this.pendingSelectRetries.delete(target);
       this.completeChannelRawAndRelisten(
         target,
         -EINTR_ERRNO,
@@ -15256,12 +14566,10 @@ export class CentralizedKernelWorker {
   ): void {
     const snapshot = this.blockingRetrySnapshots.get(channel);
     if (!snapshot) {
-      this.blockingRetryWakeTargets.delete(channel);
       return;
     }
     if (snapshot.retryToken === 0n) {
       this.blockingRetrySnapshots.delete(channel);
-      this.blockingRetryWakeTargets.delete(channel);
       return;
     }
     if (!entry) {
@@ -15289,7 +14597,6 @@ export class CentralizedKernelWorker {
       );
     }
     this.blockingRetrySnapshots.delete(channel);
-    this.blockingRetryWakeTargets.delete(channel);
   }
 
   /**
@@ -15320,18 +14627,12 @@ export class CentralizedKernelWorker {
     channel: ChannelInfo,
   ): void {
     this.blockingRetrySnapshots.delete(channel);
-    this.blockingRetryWakeTargets.delete(channel);
   }
 
   #forgetBlockingRetrySnapshotsAfterKernelLifecycle(pid: number): void {
     for (const channel of this.blockingRetrySnapshots.keys()) {
       if (channel.pid === pid) {
         this.blockingRetrySnapshots.delete(channel);
-      }
-    }
-    for (const channel of this.blockingRetryWakeTargets.keys()) {
-      if (channel.pid === pid) {
-        this.blockingRetryWakeTargets.delete(channel);
       }
     }
   }
@@ -15370,14 +14671,6 @@ export class CentralizedKernelWorker {
       case "generic-channel":
         this.#replayGenericBlockingRetry(channel, snapshot, entry);
         return;
-      case "select":
-        if (snapshot.syscallNr === SYS_PSELECT6) {
-          this.handlePselect6(channel, snapshot.origArgs, entry, snapshot);
-        } else {
-          this.handleSelect(channel, snapshot.origArgs, entry, snapshot);
-        }
-        return;
-
     }
   }
 
@@ -15386,31 +14679,11 @@ export class CentralizedKernelWorker {
     snapshot: GenericBlockingRetrySnapshot,
     entry: KernelWorkerEntryContext,
   ): void {
-    const isFinalReadinessCheck =
-      channel.readinessFinalCheck === true
-      && (
-        snapshot.syscallNr === SYS_POLL
-        || snapshot.syscallNr === SYS_PPOLL
-      );
-    let replayDispatch = snapshot.dispatch;
-    if (isFinalReadinessCheck) {
-      const adjustedArgs = snapshot.dispatch.adjustedArgs.slice();
-      adjustedArgs[2] = 0;
-      replayDispatch = {
-        ...snapshot.dispatch,
-        adjustedArgs,
-        readinessTimeoutMs: 0,
-      };
-      channel.readinessFinalCheck = false;
-      // WHY: the retained plan remains the immutable logical request. Only
-      // this deadline attempt is zero-time; mutating the snapshot would erase
-      // the original deadline policy and make later cleanup/replay ambiguous.
-    }
     let result: PlannedChannelDispatchResult;
     try {
       result = this.#executePlannedBlockingChannelDispatch(
         channel,
-        replayDispatch,
+        snapshot.dispatch,
         entry,
         snapshot.retryToken,
       );
@@ -15457,7 +14730,6 @@ export class CentralizedKernelWorker {
         entry,
         true,
         deliveredSignal,
-        isFinalReadinessCheck ? 0 : undefined,
       );
       return;
     }
@@ -15482,7 +14754,6 @@ export class CentralizedKernelWorker {
     entry: KernelWorkerEntryContext,
     replayingDetachedSnapshot = false,
     deliveredSignal = 0,
-    effectiveReadinessTimeoutMs?: number,
   ): void {
     const testHook = this.#scratchBoundaryTestHooks?.handleBlockingRetry;
     if (testHook) {
@@ -15499,189 +14770,6 @@ export class CentralizedKernelWorker {
     const cancellationIdentity: FrozenCancellationPointIdentity =
       retainedRetrySnapshot
       ?? this.#cancellationPointIdentity(channel);
-
-    // Poll with timeout: the kernel did a non-blocking check and returned EAGAIN.
-    // We retry after a short delay. If poll has timeout=0 (EAGAIN means no events),
-    // we should return 0 immediately instead of retrying.
-    if (syscallNr === SYS_POLL || syscallNr === SYS_PPOLL) {
-      if (!retainedGenericSnapshot) {
-        this.#failBlockingRetryProtocol(
-          "poll retry has no immutable channel snapshot",
-        );
-      }
-      const timeoutMs = effectiveReadinessTimeoutMs
-        ?? retainedGenericSnapshot.dispatch.readinessTimeoutMs;
-      if (timeoutMs === undefined) {
-        if (!this.#cancelHostOwnedKernelWait(channel, syscallNr, entry)) {
-          this.#failBlockingRetryProtocol(
-            `poll retry cleanup failed for syscall ${syscallNr}`,
-          );
-        }
-        this.completeChannelRawAndRelisten(channel, -1, EIO, entry);
-        return;
-      }
-      if (timeoutMs === 0) {
-        if (
-          syscallNr === SYS_PPOLL
-          && !this.#cancelHostOwnedKernelWait(channel, syscallNr, entry)
-        ) {
-          this.#failBlockingRetryProtocol(
-            "ppoll could not restore its temporary mask",
-          );
-        }
-        this.completeChannel(
-          channel,
-          syscallNr,
-          origArgs,
-          SYSCALL_ARGS[syscallNr],
-          0,
-          0,
-          detachedOutput,
-          entry,
-        );
-        return;
-      }
-      if (deliveredSignal > 0) {
-        // Keep ppoll's saved pre-wait mask Rust-owned while libc runs the
-        // caught handler and decides whether SA_RESTART resubmits this logical
-        // wait. A final EINTR uses the exact self-target wait cancellation only
-        // after that decision, restoring the original mask exactly once.
-        // Cancelling here would expose the pre-wait mask to the handler and to
-        // a concurrently arriving signal.
-        this.completeChannel(
-          channel,
-          syscallNr,
-          origArgs,
-          SYSCALL_ARGS[syscallNr],
-          -1,
-          EINTR_ERRNO,
-          [],
-          entry,
-        );
-        return;
-      }
-      const remainingMs = this.waitRemainingMs(
-        channel,
-        timeoutMs,
-        WAIT_KIND_POLL,
-        entry,
-      );
-      if (remainingMs === 0) {
-        // Re-enter once with timeout=0. Besides checking readiness at the
-        // deadline, this lets ppoll restore its temporary signal mask.
-        channel.readinessFinalCheck = true;
-        this.retrySyscall(channel);
-        return;
-      }
-
-      // Resolve which pipe/listener readiness tokens the polled fds map to.
-      let wakeTargets = this.blockingRetryWakeTargets.get(channel);
-      if (
-        wakeTargets?.pollPipeIndices === undefined
-        || wakeTargets.pollAcceptIndices === undefined
-      ) {
-        try {
-          const resolved = this.resolvePollReadinessIndices(
-            channel.pid,
-            retainedGenericSnapshot.dispatch,
-            entry,
-          );
-          wakeTargets = {
-            ...wakeTargets,
-            pollPipeIndices: resolved.pipeIndices.slice(),
-            pollAcceptIndices: resolved.acceptIndices.slice(),
-          };
-          this.blockingRetryWakeTargets.set(channel, wakeTargets);
-        } catch (error) {
-          this.#rethrowKernelEntryFatal(error);
-          if (!this.#cancelHostOwnedKernelWait(channel, syscallNr, entry)) {
-            this.#failBlockingRetryProtocol(
-              `poll retry cleanup failed for syscall ${syscallNr}`,
-              error,
-            );
-          }
-          this.#rejectScratchTransfer(channel, error, entry);
-          return;
-        }
-      }
-      const pipeIndices = [...(wakeTargets.pollPipeIndices ?? [])];
-      const acceptIndices = [...(wakeTargets.pollAcceptIndices ?? [])];
-
-      // For finite timeout, track the deadline so we return 0 (timeout) when it
-      // expires instead of retrying forever. The nfds=0 case (pure sleep) is
-      // optimized to skip retries entirely — just wait for the deadline.
-      const nfds = Number(
-        retainedGenericSnapshot.dispatch.adjustedArgs[1] ?? 0,
-      );
-      if (
-        this.interruptPendingCancellationBeforeRegistration(
-          channel,
-          syscallNr,
-          cancellationIdentity,
-          entry,
-        )
-      ) return;
-      if (timeoutMs > 0 && nfds === 0) {
-        // Pure sleep: no fds to poll, just wait for timeout
-        const sleepMs = Math.max(remainingMs, 1);
-        const timer = this.#registerTimeout(() => {
-          if (this.pendingPollRetries.get(channel)?.timer !== timer) return;
-          this.pendingPollRetries.delete(channel);
-          if (this.isRegisteredChannel(channel)) {
-            channel.readinessFinalCheck = true;
-            this.retrySyscall(channel);
-          }
-        }, sleepMs);
-        this.pendingPollRetries.set(channel, {
-          ...cancellationIdentity,
-          timer,
-          channel,
-          pipeIndices,
-          acceptIndices,
-        });
-        return;
-      }
-
-      const retryFn = () => {
-        const pending = this.pendingPollRetries.get(channel);
-        if (!pending || pending.timer !== timer) return;
-        this.pendingPollRetries.delete(channel);
-        if (!this.isRegisteredChannel(channel)) return;
-        // Always run the kernel once at the deadline. If it still reports
-        // EAGAIN, the branch above completes the wait with 0.
-        this.retrySyscall(channel);
-      };
-      // With pipe/listener readiness tokens, rely on targeted wakeups for
-      // instant retry. The timer is only a safety net.
-      // The intended wakeup path is event-driven:
-      // drainAndProcessWakeupEvents → scheduleWakeBlockedRetries
-      // (setImmediate) retries the poll when any of its watched pipes
-      // changes state. The timer is a fallback. Empirically the
-      // 200 ms safety net was sleeping past wakeups in the browser
-      // worker (WordPress install.php measured 28 s with 200 ms,
-      // 1.9 s with 10 ms — a 14× difference far in excess of what
-      // 5 fallback fires can explain, suggesting setImmediate-based
-      // broad wakes occasionally lose against the timer in the
-      // browser's MessageChannel polyfill). 10 ms matches the default
-      // for read-like / write-like blocking retries.
-      const hasTargetedWake = pipeIndices.length > 0 || acceptIndices.length > 0;
-      const cap = hasTargetedWake ? 10 : 50;
-      const retryMs = remainingMs === WAIT_REMAINING_INFINITE
-        ? cap
-        : Math.min(remainingMs, cap);
-      const timer = this.#registerTimeout(retryFn, Math.max(retryMs, 1));
-      this.pendingPollRetries.set(channel, {
-        ...cancellationIdentity,
-        timer,
-        channel,
-        pipeIndices,
-        acceptIndices,
-      });
-      return;
-    }
-
-    // (epoll_pwait parks in the kernel;
-    //  it never reaches this generic blocking-retry path.)
 
     // A caught handler signal interrupts only an operation that would
     // otherwise park. Every blocking path reaches completion here after its
@@ -15774,7 +14862,6 @@ export class CentralizedKernelWorker {
       ...this.#cancellationPointIdentity(channel),
       timer,
       channel,
-      pipeIndices: [],
     });
   }
 
@@ -15818,8 +14905,7 @@ export class CentralizedKernelWorker {
     // This handles cases like sigsuspend + cross-process SIGABRT where
     // deliver_pending_signals marks the target as Exited.
     if (this.#getProcessExitSignal(channel.pid, entry) > 0) {
-      this.closeWaitDeadline(channel, entry);
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
       return;
     }
 
@@ -15843,722 +14929,6 @@ export class CentralizedKernelWorker {
     // Re-entering the public wrapper here would put this selected mailbox
     // behind itself again.
     this.#handleSyscallWithinKernelEntry(channel, entry);
-  }
-
-  // -----------------------------------------------------------------------
-  // Scatter/gather I/O handling (writev/readv/pwritev/preadv)
-  //
-  // These syscalls use caller-width-native struct iovec arrays with nested
-  // pointers. Sizes and offsets come from the generated musl layout contract.
-  // Both the array and each iov_base range belong to caller process memory.
-  // Validate those ranges there before staging capacity-bounded kernel copies.
-  // -----------------------------------------------------------------------
-
-  /**
-   * Handle pselect6: copy fd_sets (inout), decode timeout/sigmask from
-   * process memory, call kernel_handle_channel, copy fd_sets back.
-   *
-   * The scratch layout is three contiguous generated-size fd_sets followed by
-   * one generated-size signal mask.
-   */
-  /**
-   * select(2) — args (nfds, readfds, writefds, exceptfds, *timeval).
-   *
-   * Differs from pselect6 only in the time struct: select takes
-   * `struct timeval { long sec; long usec; }` and has no sigmask. musl
-   * routes here on wasm64 because `__NR_pselect6_time64` isn't defined for
-   * that arch (unlike wasm32, which aliases it to __NR_pselect6 and lands
-   * on pselect6 instead).
-   *
-   * We decode timeval → ms, drive the kernel with sys_select directly, and
-   * mirror handlePselect6's EAGAIN/timeout bookkeeping. The hot path in our
-   * own code is `select(0, NULL, NULL, NULL, &tv)` (mysys/my_sleep.c) — the
-   * pure-sleep case, fast-path'd to a setTimeout.
-   */
-  private completeSelectSignalOutcome(
-    channel: ChannelInfo,
-    syscallNr: number,
-    origArgs: number[],
-    interruptCaughtSignal: boolean,
-    entry: KernelWorkerEntryContext,
-  ): boolean {
-    if (this.#finishSignalTermination(channel, entry)) return true;
-    const deliveredSignal = this.#dequeueSignalForDelivery(channel, entry);
-    if (this.#finishSignalTermination(channel, entry)) return true;
-    if (interruptCaughtSignal && deliveredSignal > 0) {
-      this.completeChannel(
-        channel,
-        syscallNr,
-        origArgs,
-        undefined,
-        -1,
-        EINTR_ERRNO,
-        [],
-        entry,
-      );
-      return true;
-    }
-    return false;
-  }
-
-  /**
-   * Marshal one select-family attempt while holding the main scratch lease.
-   *
-   * WHY: retries may cross timers, but a single attempt copies caller bytes,
-   * invokes Rust, and snapshots every output synchronously. No scratch view
-   * survives into the asynchronous retry state.
-   */
-  private runSelectKernelAttempt(
-    channel: ChannelInfo,
-    syscallNr: number,
-    nfds: number,
-    readBytes: Uint8Array | null,
-    writeBytes: Uint8Array | null,
-    exceptBytes: Uint8Array | null,
-    timeoutMs: number,
-    maskBytes: Uint8Array | null,
-    entry: KernelWorkerEntryContext,
-  ): {
-    retVal: number;
-    errVal: number;
-    read: Uint8Array | null;
-    write: Uint8Array | null;
-    except: Uint8Array | null;
-  } {
-    const inputs = [readBytes, writeBytes, exceptBytes];
-    const kernelNfds = inputs.every(bytes => bytes === null) ? 0 : nfds;
-    const slotBytes = Math.max(SELECT_FD_SET_BYTES, Math.ceil(kernelNfds / 64) * 8);
-    const fdSetOffset = (index: number) => CH_DATA + index * slotBytes;
-    const maskOffset = fdSetOffset(3);
-    const capacity = maskOffset + (maskBytes === null ? 0 : SIGNAL_MASK_BYTES);
-    const attempt = this.#executeCapacityOwnedChannel(
-      channel,
-      capacity,
-      entry,
-      (lease) => {
-        const kernelView = lease.dataView(0, CH_DATA);
-        kernelView.setUint32(CH_SYSCALL, syscallNr, true);
-        for (let index = 0; index < CH_ARGS_COUNT; index++) {
-          kernelView.setBigInt64(CH_ARGS + index * CH_ARG_SIZE, 0n, true);
-        }
-        kernelView.setBigInt64(CH_ARGS, BigInt(kernelNfds), true);
-        for (const [index, bytes] of inputs.entries()) {
-          if (bytes === null) continue;
-          const offset = fdSetOffset(index);
-          // The kernel validates an aligned slot, but only examines the
-          // bits below nfds. Copy only the caller's word-rounded extent.
-          lease.copyFrom(bytes, offset, 0, bytes.byteLength);
-          lease.writeAddress(CH_ARGS + (index + 1) * CH_ARG_SIZE, offset, slotBytes, "u64-le");
-        }
-        kernelView.setBigInt64(CH_ARGS + 4 * CH_ARG_SIZE, BigInt(timeoutMs), true);
-        if (maskBytes !== null) {
-          lease.copyFrom(maskBytes, maskOffset, 0, SIGNAL_MASK_BYTES);
-          lease.writeAddress(CH_ARGS + 5 * CH_ARG_SIZE, maskOffset, SIGNAL_MASK_BYTES, "u64-le");
-        }
-      },
-      (lease) => {
-        const resultView = lease.dataView(0, CH_DATA);
-        const retVal = Number(resultView.getBigInt64(CH_RETURN, true));
-        const errVal = resultView.getUint32(CH_ERRNO, true);
-        return {
-          retVal,
-          errVal,
-          read: retVal >= 0 && readBytes !== null
-            ? lease.copyOut(fdSetOffset(0), readBytes.byteLength)
-            : null,
-          write: retVal >= 0 && writeBytes !== null
-            ? lease.copyOut(fdSetOffset(1), writeBytes.byteLength)
-            : null,
-          except: retVal >= 0 && exceptBytes !== null
-            ? lease.copyOut(fdSetOffset(2), exceptBytes.byteLength)
-            : null,
-        };
-      },
-      0n,
-    );
-    if (attempt.value === null) {
-      throw new KernelScratchError("select bitmap scratch allocation refused", attempt.errno);
-    }
-    return attempt.value;
-  }
-
-  /** Capture every select-family scalar and nested byte range exactly once. */
-  private captureSelectBlockingRetrySnapshot(
-    channel: ChannelInfo,
-    syscallNr: typeof SYS_SELECT | typeof SYS_PSELECT6,
-    origArgs: number[],
-  ): SelectBlockingRetrySnapshot {
-    const nfds = origArgs[0];
-    if (
-      !Number.isSafeInteger(nfds)
-      || nfds < 0
-      || nfds > SELECT_MAX_NFDS
-    ) {
-      throw new KernelScratchError(
-        `${syscallNr === SYS_SELECT ? "select" : "pselect"} nfds must be between 0 and ${SELECT_MAX_NFDS}`,
-        EINVAL,
-      );
-    }
-    const processRead = captureProcessRead(channel.source);
-    const guestWord = this.getPtrWidth(channel.pid);
-    const setBytes = Math.ceil(nfds / (8 * guestWord)) * guestWord;
-    if (setBytes > SELECT_FD_SET_BYTES) {
-      // Wide immutable retry inputs can outlive the kernel scratch lease.
-      // Bound their combined footprint across active channels.
-      let bytes = 0;
-      for (const pointer of origArgs.slice(1, 4)) {
-        if (pointer !== 0) bytes += setBytes;
-      }
-      for (const snapshot of this.blockingRetrySnapshots.values()) {
-        if (snapshot.kind !== "select" || snapshot.nfds <= SELECT_FD_SET_BYTES * 8) continue;
-        bytes += (snapshot.readBytes?.byteLength ?? 0)
-          + (snapshot.writeBytes?.byteLength ?? 0)
-          + (snapshot.exceptBytes?.byteLength ?? 0);
-      }
-      if (bytes > SELECT_RETRY_BITMAP_BUDGET_BYTES) {
-        throw new KernelScratchError("select retry bitmap budget exhausted", ENOMEM);
-      }
-    }
-    const captureFdSet = (pointer: number, field: string): Uint8Array | null => {
-      if (pointer === 0 || setBytes === 0) return null;
-      const range = this.checkedProcessRange(
-        channel,
-        pointer,
-        setBytes,
-        field,
-      );
-      checkProcessWriteRange(channel.source, range.pointer, range.length);
-      return processRead.readBytes(range.pointer, range.length);
-    };
-    const readPointer = origArgs[1];
-    const writePointer = origArgs[2];
-    const exceptPointer = origArgs[3];
-    const readBytes = captureFdSet(
-      readPointer,
-      `${syscallNr === SYS_SELECT ? "select" : "pselect6"} read fd_set`,
-    );
-    const writeBytes = captureFdSet(
-      writePointer,
-      `${syscallNr === SYS_SELECT ? "select" : "pselect6"} write fd_set`,
-    );
-    const exceptBytes = captureFdSet(
-      exceptPointer,
-      `${syscallNr === SYS_SELECT ? "select" : "pselect6"} except fd_set`,
-    );
-
-    let timeoutMs = -1;
-    const timeoutPointer = origArgs[4];
-    if (timeoutPointer !== 0) {
-      const pointerWidth = this.getPtrWidth(channel.pid);
-      const timeoutBytes = syscallNr === SYS_SELECT
-        ? (pointerWidth === 8 ? 16 : 8)
-        : 16;
-      const range = this.checkedProcessRange(
-        channel,
-        timeoutPointer,
-        timeoutBytes,
-        syscallNr === SYS_SELECT ? "select timeout" : "pselect6 timeout",
-      );
-      const timeoutView = processRead.dataView(range.pointer, range.length);
-      if (syscallNr === SYS_SELECT) {
-        const sec = pointerWidth === 8
-          ? Number(timeoutView.getBigInt64(0, true))
-          : timeoutView.getInt32(0, true);
-        const usec = pointerWidth === 8
-          ? Number(timeoutView.getBigInt64(8, true))
-          : timeoutView.getInt32(4, true);
-        timeoutMs = sec * 1000 + Math.floor(usec / 1_000);
-        if (timeoutMs < 0) timeoutMs = 0;
-      } else {
-        const sec = Number(timeoutView.getBigInt64(0, true));
-        const nsec = Number(timeoutView.getBigInt64(8, true));
-        timeoutMs = sec * 1000 + Math.floor(nsec / 1_000_000);
-      }
-    }
-
-    let maskBytes: Uint8Array | null = null;
-    if (syscallNr === SYS_PSELECT6 && origArgs[5] !== 0) {
-      const pointerWidth = this.getPtrWidth(channel.pid);
-      const outer = this.checkedProcessRange(
-        channel,
-        origArgs[5],
-        pointerWidth === 8 ? 16 : 8,
-        "pselect6 mask descriptor",
-      );
-      const descriptor = processRead.dataView(outer.pointer, outer.length);
-      const rawMaskPointer = pointerWidth === 8
-        ? descriptor.getBigUint64(0, true)
-        : descriptor.getUint32(0, true);
-      const rawMaskSize = pointerWidth === 8
-        ? descriptor.getBigUint64(8, true)
-        : BigInt(descriptor.getUint32(4, true));
-      const maskPointer = checkedWasmPointer(
-        rawMaskPointer,
-        pointerWidth,
-        "pselect6 mask pointer",
-      );
-      if (maskPointer !== 0) {
-        if (rawMaskSize !== BigInt(SIGNAL_MASK_BYTES)) {
-          throw new KernelScratchError(
-            `pselect6 sigset size must be ${SIGNAL_MASK_BYTES}`,
-            EINVAL,
-          );
-        }
-        const range = this.checkedProcessRange(
-          channel,
-          rawMaskPointer,
-          SIGNAL_MASK_BYTES,
-          "pselect6 signal mask",
-        );
-        maskBytes = processRead.readBytes(range.pointer, range.length);
-      }
-    }
-
-    return {
-      ...this.#cancellationPointIdentity(channel),
-      kind: "select",
-      syscallNr,
-      origArgs: origArgs.slice(),
-      nfds,
-      readPointer,
-      writePointer,
-      exceptPointer,
-      readBytes,
-      writeBytes,
-      exceptBytes,
-      timeoutMs,
-      maskBytes,
-      retryToken: 0n,
-    };
-  }
-
-  private handleSelect(
-    channel: ChannelInfo,
-    origArgs: number[],
-    entry: KernelWorkerEntryContext,
-    retainedSnapshot?: SelectBlockingRetrySnapshot,
-  ): void {
-    let snapshot = retainedSnapshot;
-    if (!snapshot) {
-      try {
-        snapshot = this.captureSelectBlockingRetrySnapshot(
-          channel,
-          SYS_SELECT,
-          origArgs,
-        );
-      } catch (error) {
-        this.#rejectScratchTransfer(channel, error, entry);
-        return;
-      }
-    }
-    const {
-      nfds,
-      readPointer: readPtr,
-      writePointer: writePtr,
-      exceptPointer: exceptPtr,
-      timeoutMs,
-    } = snapshot;
-    origArgs = snapshot.origArgs;
-
-    const finalCheck = channel.readinessFinalCheck === true;
-    channel.readinessFinalCheck = false;
-    const kernelTimeoutMs = finalCheck ? 0 : timeoutMs;
-
-    // Pure-sleep fast path: select(0, NULL, NULL, NULL, &tv) is `my_sleep`.
-    // The kernel can't tell us anything new — there are no fds to poll —
-    // so we just wait the timeout and return 0. Tracked in
-    // pendingSelectRetries so a cross-process kill can break us out early
-    // (handleKill -> scheduleWakeBlockedRetries -> wakeAllBlockedRetries
-    // already iterates pendingSelectRetries entries).
-    if (nfds === 0 && readPtr === 0 && writePtr === 0 && exceptPtr === 0) {
-      if (
-        this.completeSelectSignalOutcome(
-          channel,
-          SYS_SELECT,
-          origArgs,
-          true,
-          entry,
-        )
-      ) return;
-      if (kernelTimeoutMs === 0) {
-        this.completeChannel(
-          channel,
-          SYS_SELECT,
-          origArgs,
-          undefined,
-          0,
-          0,
-          [],
-          entry,
-        );
-        return;
-      }
-      if (
-        !retainedSnapshot
-        && !this.#rememberBlockingRetrySnapshot(channel, snapshot, entry)
-      ) return;
-      if (
-        this.interruptPendingCancellationBeforeRegistration(
-          channel,
-          SYS_SELECT,
-          snapshot,
-          entry,
-        )
-      ) return;
-      // Arm the deadline only now, once this sleep is known to happen.
-      // Every exit above -- a caught signal, a non-blocking probe, a
-      // snapshot that could not be remembered, a cancellation taken before
-      // registration -- returns without one.
-      const remainingMs = this.waitRemainingMs(
-        channel,
-        timeoutMs,
-        WAIT_KIND_SELECT,
-        entry,
-      );
-      const finite = timeoutMs > 0;
-      const sleepMs = finite ? Math.max(remainingMs, 1) : -1;
-      if (finite) {
-        entry.deferProtocolEffect(() => {
-          const timer = this.#registerTimeout(() => {
-            if (this.pendingSelectRetries.get(channel)?.timer !== timer) return;
-            this.pendingSelectRetries.delete(channel);
-            if (this.isRegisteredChannel(channel)) {
-              channel.readinessFinalCheck = true;
-              this.retrySyscall(channel);
-            }
-          }, sleepMs);
-          this.pendingSelectRetries.set(channel, {
-            ...this.#cancellationPointIdentity(channel),
-            timer,
-            channel,
-            origArgs,
-            syscallNr: SYS_SELECT,
-          });
-        });
-      } else {
-        this.pendingSelectRetries.set(channel, {
-          ...this.#cancellationPointIdentity(channel),
-          timer: null as any,
-          channel,
-          origArgs,
-          syscallNr: SYS_SELECT,
-        });
-      }
-      return;
-    }
-
-    let attempt: ReturnType<typeof this.runSelectKernelAttempt>;
-    try {
-      attempt = this.runSelectKernelAttempt(
-        channel,
-        SYS_SELECT,
-        nfds,
-        snapshot.readBytes,
-        snapshot.writeBytes,
-        snapshot.exceptBytes,
-        kernelTimeoutMs,
-        null,
-        entry,
-      );
-      if (attempt.read) writeProcessBytes(channel.source, readPtr, attempt.read);
-      if (attempt.write) writeProcessBytes(channel.source, writePtr, attempt.write);
-      if (attempt.except) writeProcessBytes(channel.source, exceptPtr, attempt.except);
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      if (
-        retainedSnapshot
-        && !this.#cancelHostOwnedKernelWait(channel, SYS_SELECT, entry)
-      ) {
-        this.#failBlockingRetryProtocol(
-          "select retry cleanup failed after staging error",
-          error,
-        );
-      }
-      this.#rejectScratchTransfer(channel, error, entry);
-      return;
-    }
-    const { retVal, errVal } = attempt;
-
-    if (this.completeSelectSignalOutcome(
-      channel,
-      SYS_SELECT,
-      origArgs,
-      retVal === -1 && errVal === EAGAIN,
-      entry,
-    )) return;
-
-    // EAGAIN retry for blocking select. Mirrors handlePselect6.
-    if (retVal === -1 && errVal === EAGAIN) {
-      if (timeoutMs === 0) {
-        this.completeChannel(
-          channel,
-          SYS_SELECT,
-          origArgs,
-          undefined,
-          0,
-          0,
-          [],
-          entry,
-        );
-        return;
-      }
-      if (
-        !retainedSnapshot
-        && !this.#rememberBlockingRetrySnapshot(channel, snapshot, entry)
-      ) return;
-      // Arm the deadline only now, once this call is known to block. A
-      // select whose fd was already ready completed above without one, as
-      // did EINVAL, a real error, a caught signal and a `timeout=0` probe.
-      const remainingMs = this.waitRemainingMs(
-        channel,
-        timeoutMs,
-        WAIT_KIND_SELECT,
-        entry,
-      );
-      if (remainingMs === 0) {
-        channel.readinessFinalCheck = true;
-        this.handleSelect(channel, snapshot.origArgs, entry, snapshot);
-        return;
-      }
-      if (
-        this.interruptPendingCancellationBeforeRegistration(
-          channel,
-          SYS_SELECT,
-          snapshot,
-          entry,
-        )
-      ) return;
-      const finite = timeoutMs > 0;
-      const retryMs = finite ? Math.max(remainingMs, 1) : 50;
-      entry.deferProtocolEffect(() => {
-        const timer = this.#registerTimeout(() => {
-          const pending = this.pendingSelectRetries.get(channel);
-          if (!pending || pending.timer !== timer) return;
-          this.pendingSelectRetries.delete(channel);
-          if (!this.isRegisteredChannel(channel)) return;
-          this.retrySyscall(channel);
-        }, Math.min(retryMs, 50));
-        this.pendingSelectRetries.set(channel, {
-          ...this.#cancellationPointIdentity(channel),
-          timer,
-          channel,
-          origArgs,
-          syscallNr: SYS_SELECT,
-        });
-      });
-      return;
-    }
-
-    this.completeChannel(
-      channel,
-      SYS_SELECT,
-      origArgs,
-      undefined,
-      retVal,
-      errVal,
-      [],
-      entry,
-    );
-  }
-
-  private handlePselect6(
-    channel: ChannelInfo,
-    origArgs: number[],
-    entry: KernelWorkerEntryContext,
-    retainedSnapshot?: SelectBlockingRetrySnapshot,
-  ): void {
-    let snapshot = retainedSnapshot;
-    if (!snapshot) {
-      try {
-        snapshot = this.captureSelectBlockingRetrySnapshot(
-          channel,
-          SYS_PSELECT6,
-          origArgs,
-        );
-      } catch (error) {
-        this.#rejectScratchTransfer(channel, error, entry);
-        return;
-      }
-    }
-    const {
-      nfds,
-      readPointer: readPtr,
-      writePointer: writePtr,
-      exceptPointer: exceptPtr,
-      timeoutMs,
-    } = snapshot;
-    origArgs = snapshot.origArgs;
-
-    const finalCheck = channel.readinessFinalCheck === true;
-    channel.readinessFinalCheck = false;
-    const kernelTimeoutMs = finalCheck ? 0 : timeoutMs;
-
-    // Decode sigmask: pselect6 arg6 → pointer to {sigset_t *mask, size_t size}
-    // On wasm32: {u32 mask_ptr, u32 size} = 8 bytes
-    // On wasm64: {u64 mask_ptr, u64 size} = 16 bytes
-    //
-    // POSIX pselect6 semantics: arg6 points at `{const sigset_t *ss, size_t
-    // ss_len}`. If `ss == NULL`, the syscall must NOT swap the signal mask
-    // (callers like glibc's `select(2)` wrapper pass a non-NULL outer struct
-    // with `ss=NULL` to use the unified syscall path without requesting a
-    // mask swap). We mirror that here by treating "inner mask NULL" the same
-    // as "outer struct NULL": don't pass a mask-pointer to the kernel, so
-    // sys_pselect6 leaves `mask=None` and skips the temp-mask path. Without
-    // this, mariadbd's `select()` from main blew its sigmask away to 0 every
-    // call, letting the next kill(getpid, SIGTERM) fire the main-thread
-    // handler before the dedicated `signal_hand` thread could `sigwait` it
-    // — `wait_for_signal_thread_to_end` then spun forever.
-    let attempt: ReturnType<typeof this.runSelectKernelAttempt>;
-    try {
-      attempt = this.runSelectKernelAttempt(
-        channel,
-        SYS_PSELECT6,
-        nfds,
-        snapshot.readBytes,
-        snapshot.writeBytes,
-        snapshot.exceptBytes,
-        kernelTimeoutMs,
-        snapshot.maskBytes,
-        entry,
-      );
-      if (attempt.read) writeProcessBytes(channel.source, readPtr, attempt.read);
-      if (attempt.write) writeProcessBytes(channel.source, writePtr, attempt.write);
-      if (attempt.except) writeProcessBytes(channel.source, exceptPtr, attempt.except);
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      if (!this.#cancelHostOwnedKernelWait(channel, SYS_PSELECT6, entry)) {
-        this.#failBlockingRetryProtocol(
-          "pselect6 retry cleanup failed after staging error",
-          error,
-        );
-      }
-      this.#rejectScratchTransfer(channel, error, entry);
-      return;
-    }
-    const { retVal, errVal } = attempt;
-
-    if (this.completeSelectSignalOutcome(
-      channel,
-      SYS_PSELECT6,
-      origArgs,
-      retVal === -1 && errVal === EAGAIN,
-      entry,
-    )) return;
-
-    // Handle EAGAIN retry for blocking select
-    if (retVal === -1 && errVal === EAGAIN) {
-      if (timeoutMs === 0) {
-        if (
-          !this.#cancelHostOwnedKernelWait(
-            channel,
-            SYS_PSELECT6,
-            entry,
-          )
-        ) {
-          this.#failBlockingRetryProtocol(
-            "pselect6 could not restore its temporary mask",
-          );
-        }
-        this.completeChannel(
-          channel,
-          SYS_PSELECT6,
-          origArgs,
-          undefined,
-          0,
-          0,
-          [],
-          entry,
-        );
-        return;
-      }
-      if (
-        !retainedSnapshot
-        && !this.#rememberBlockingRetrySnapshot(channel, snapshot, entry)
-      ) return;
-      // Arm the deadline only now, once this call is known to block. A
-      // pselect6 whose fd was already ready completed above without one, as
-      // did a real error, a caught signal and a `timeout=0` probe.
-      const remainingMs = this.waitRemainingMs(
-        channel,
-        timeoutMs,
-        WAIT_KIND_SELECT,
-        entry,
-      );
-      if (remainingMs === 0) {
-        channel.readinessFinalCheck = true;
-        this.handlePselect6(channel, snapshot.origArgs, entry, snapshot);
-        return;
-      }
-      if (
-        this.interruptPendingCancellationBeforeRegistration(
-          channel,
-          SYS_PSELECT6,
-          snapshot,
-          entry,
-        )
-      ) return;
-
-      // nfds=0: pure sleep/sigsuspend-like behavior.
-      // With finite timeout: sleep for that duration.
-      // With infinite timeout: block until signal (wakeAllBlockedRetries).
-      if (nfds === 0) {
-        if (timeoutMs > 0) {
-          const sleepMs = Math.max(remainingMs, 1);
-          entry.deferProtocolEffect(() => {
-            const timer = this.#registerTimeout(() => {
-              if (this.pendingSelectRetries.get(channel)?.timer !== timer) return;
-              this.pendingSelectRetries.delete(channel);
-              if (this.isRegisteredChannel(channel)) {
-                channel.readinessFinalCheck = true;
-                this.retrySyscall(channel);
-              }
-            }, sleepMs);
-            this.pendingSelectRetries.set(channel, {
-              ...this.#cancellationPointIdentity(channel),
-              timer, channel, origArgs, syscallNr: SYS_PSELECT6,
-            });
-          });
-        } else {
-          // Infinite timeout with nfds=0: wait for signal delivery.
-          // No timer — wakeAllBlockedRetries will trigger the retry.
-          this.pendingSelectRetries.set(channel, {
-            ...this.#cancellationPointIdentity(channel),
-            timer: null as any, channel, origArgs, syscallNr: SYS_PSELECT6,
-          });
-        }
-        return;
-      }
-
-      // For finite timeout with actual fds, track the deadline
-      const retryMs = remainingMs === WAIT_REMAINING_INFINITE
-        ? 50
-        : Math.max(remainingMs, 1);
-      entry.deferProtocolEffect(() => {
-        const timer = this.#registerTimeout(() => {
-          const pending = this.pendingSelectRetries.get(channel);
-          if (!pending || pending.timer !== timer) return;
-          this.pendingSelectRetries.delete(channel);
-          if (!this.isRegisteredChannel(channel)) return;
-          this.retrySyscall(channel);
-        }, Math.min(retryMs, 50));
-        this.pendingSelectRetries.set(channel, {
-          ...this.#cancellationPointIdentity(channel),
-          timer, channel, origArgs, syscallNr: SYS_PSELECT6,
-        });
-      });
-      return;
-    }
-
-    this.completeChannel(
-      channel,
-      SYS_PSELECT6,
-      origArgs,
-      undefined,
-      retVal,
-      errVal,
-      [],
-      entry,
-    );
   }
 
   /** Serve a call whose arguments the kernel reads from the program itself. */
@@ -18165,18 +16535,6 @@ export class CentralizedKernelWorker {
     );
   }
 
-  /** Drop every kernel-owned wait deadline belonging to `pid`. */
-  #retireKernelWaitsForProcess(
-    pid: number,
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    const instance = this.#kernelInstanceIfAvailableForEntry(entry);
-    const retire = instance?.exports.kernel_wait_retire_process as
-      | ((pid: number) => number)
-      | undefined;
-    if (typeof retire === "function") retire(pid);
-  }
-
   /**
    * Deliver one host-originated signal through the authoritative kernel
    * ProcessTable. A temporarily detached host worker during exec does not make
@@ -18314,20 +16672,6 @@ export class CentralizedKernelWorker {
       }
     }
 
-    // 4. Pending select/pselect6 retries (same snapshot rationale).
-    const selectMatches = Array.from(this.pendingSelectRetries.entries()).filter(
-      ([, e]) => e.channel.pid === targetPid,
-    );
-    for (const [key, selectEntry] of selectMatches) {
-      if (this.pendingSelectRetries.get(key) !== selectEntry) continue;
-      this.#cancelRegisteredTimeout(selectEntry.timer);
-      clearImmediate(selectEntry.timer);
-      this.pendingSelectRetries.delete(key);
-      if (!this.processes.has(targetPid)) continue;
-      // A directed signal may target another pending mailbox. Re-enter that
-      // exact channel through its public root after this scope unwinds.
-      this.retrySyscall(selectEntry.channel);
-    }
   }
 
   /**
