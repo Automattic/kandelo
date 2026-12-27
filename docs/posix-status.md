@@ -593,6 +593,10 @@ the established [FreeBSD PCM/OSS frontend](https://github.com/freebsd/freebsd-sr
 and [canonical OSS definitions](https://github.com/torvalds/linux/blob/master/include/uapi/linux/soundcard.h),
 while the numeric encodings below are specifically Kandelo's wasm32 ABI.
 
+The header also declares the OSS mixer's names (`SOUND_MIXER_*`,
+`SOUND_MASK_*`, `MIXER_READ`, `MIXER_WRITE`) with the values other OSS systems
+use. Kandelo has no mixer device, so every mixer request fails with `ENOTTY`.
+
 | Command | wasm32 value | Support and observable behavior |
 |---|---:|---|
 | `SNDCTL_DSP_RESET` (`SNDCTL_DSP_HALT`, `SOUND_PCM_RESET`) | `0x00005000` | Discards this stream's queued output, stops it, advances its reset generation, and wakes its capacity/drain waiters. This is the explicit non-draining shutdown operation. When no other stream has audio in the device queue, already-mixed output is discarded too; otherwise that mixed part (at most the shortest running stream's queue) still plays. |
