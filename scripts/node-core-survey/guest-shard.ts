@@ -11,6 +11,12 @@ const fixtureRoot = "/tmp/node-core-survey";
 const python = "/usr/bin/python3";
 const node = "/usr/bin/node";
 const receiptFile = "/tmp/node-core-observations.jsonl";
+// Node's CI runs its tests as an ordinary user, and tests that expect
+// permission errors (EACCES from a read-only directory, for example)
+// assume one: root bypasses those checks on every Unix system. The image's
+// unprivileged account runs the original runner; only fixture staging
+// runs as root, and it hands the staged tree and the home to that user.
+const runner = { uid: 1000, gid: 1000, home: "/home/maker" };
 const setupCode = [
   "import os, tarfile",
   "assert os.readlink('/usr/bin/node') == 'spidermonkey-node'",
@@ -19,6 +25,12 @@ const setupCode = [
   `os.mkdir('${fixtureRoot}')`,
   "with tarfile.open('/tmp/node-core-fixtures.tar') as sources:",
   `    sources.extractall('${fixtureRoot}', filter='data')`,
+  `os.makedirs('${runner.home}', exist_ok=True)`,
+  `for top in ('${fixtureRoot}', '${runner.home}'):`,
+  `    os.chown(top, ${runner.uid}, ${runner.gid})`,
+  "    for parent, directories, files in os.walk(top):",
+  "        for name in directories + files:",
+  `            os.lchown(os.path.join(parent, name), ${runner.uid}, ${runner.gid})`,
 ].join("\n");
 
 class Deadline extends Error {}
@@ -50,15 +62,15 @@ export async function runGuestShard(
 ) {
   const started = inputs.readinessStartedAt ?? performance.now();
   const receipt = {
-    environment: ["PATH=/usr/bin:/bin", "HOME=/root", "TMPDIR=/tmp", "LANG=C.UTF-8",
+    environment: ["PATH=/usr/bin:/bin", `HOME=${runner.home}`, "TMPDIR=/tmp", "LANG=C.UTF-8",
       "LC_ALL=C.UTF-8", "TZ=UTC", "PYTHONDONTWRITEBYTECODE=1"],
-    uid: 0,
-    gid: 0,
+    uid: runner.uid,
+    gid: runner.gid,
     automaticRetries: 0,
     processes: [] as Parameters<NonNullable<NodeKernelHostOptions["onProcessEvent"]>>[0][],
     generations: [] as ProcessGenerationEvent[],
     diagnostics: [] as Parameters<NonNullable<NodeKernelHostOptions["onHostDiagnostic"]>>[0][],
-    invocations: [] as { phase: string; argv: string[]; pid?: number; exitStatus?: number;
+    invocations: [] as { phase: string; argv: string[]; uid: number; pid?: number; exitStatus?: number;
       durationMs?: number; retirements?: Retired[]; stdout?: string; stderr?: string;
       processesAfter?: Awaited<ReturnType<GuestHost["enumProcs"]>>;
       jobStatus?: string; terminationObserved?: boolean }[],
@@ -92,17 +104,18 @@ export async function runGuestShard(
     });
   }
 
-  async function invoke(phase: string, argv: string[], cwd: string, deadline: number) {
+  async function invoke(phase: string, argv: string[], cwd: string, deadline: number,
+    identity = { uid: receipt.uid, gid: receipt.gid }) {
     receipt.phase = phase;
     const firstGeneration = receipt.generations.length;
-    const invocation: (typeof receipt.invocations)[number] = { phase, argv };
+    const invocation: (typeof receipt.invocations)[number] = { phase, argv, uid: identity.uid };
     receipt.invocations.push(invocation);
     const invokedAt = performance.now();
     const cutoff = Math.min(deadline, invokedAt + 120_000);
     try {
       return await before(cutoff, phase, async () => {
         const child = await host.spawnFromVfs(argv[0]!, argv, {
-          env: receipt.environment, uid: receipt.uid, gid: receipt.gid, cwd,
+          env: receipt.environment, uid: identity.uid, gid: identity.gid, cwd,
           stdin: new Uint8Array(), ownedJob: { id: phase, timeoutMs: Math.max(1, Math.floor(cutoff - invokedAt)) },
         });
         invocation.pid = child.pid;
@@ -176,7 +189,7 @@ export async function runGuestShard(
       await host.writeFileToVfs("/tmp/node-core-fixtures.tar", new Uint8Array(shard.fixtures));
       await host.writeFileToVfs("/tmp/node-core-observer.py", new Uint8Array(shard.observer));
     });
-    if (await invoke("fixture-setup", [python, "-c", setupCode], "/tmp", readyBy) !== 0) {
+    if (await invoke("fixture-setup", [python, "-c", setupCode], "/tmp", readyBy, { uid: 0, gid: 0 }) !== 0) {
       throw new Error("Guest CPython could not stage the upstream fixtures or verify the installed symlink");
     }
     receipt.outcome = "transport-error";
