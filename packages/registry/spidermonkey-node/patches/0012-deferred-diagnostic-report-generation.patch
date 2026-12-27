@@ -5,6 +5,8 @@
 # and enabling triggers, and report unavailability on fatal/native paths
 # without requiring a live Environment. Preserve ordinary errors, stacks
 # and exit policy. The OS cannot generate the missing engine report fields.
+# --report-on-process-timeout is refused only after Node has validated the
+# option combination, so a misused flag gets Node's own error first.
 # This boundary must be retired when real report generation is implemented;
 # it is not a scope cut.
 #
@@ -220,19 +222,46 @@
    env->isolate_data()->options()->report_uncaught_exception = info[0]->IsTrue();
 --- a/src/node_options.cc
 +++ b/src/node_options.cc
-@@ -119,6 +119,11 @@
+@@ -119,6 +119,13 @@
 
  void PerProcessOptions::CheckOptions(std::vector<std::string>* errors,
                                       std::vector<std::string>* argv) {
 +#if defined(KANDELO_NODE_ENGINE_NO_REPORT_DATA)
-+  if (report_on_fatalerror || report_on_process_timeout) {
++  // --report-on-process-timeout is refused in CheckProcessTimeoutOptions,
++  // after the option combination it depends on has been validated.
++  if (report_on_fatalerror) {
 +    errors->push_back("Node.js diagnostic report triggers are deferred in this runtime");
 +  }
 +#endif
    if (process_timeout.empty()) {
      process_timeout_ms = 0;
    } else if (!ParseDurationMilliseconds(process_timeout, &process_timeout_ms)) {
-@@ -292,6 +297,11 @@
+@@ -190,6 +197,9 @@
+ void PerProcessOptions::CheckProcessTimeoutOptions(
+     std::vector<std::string>* errors,
+     const std::vector<std::string>& argv) const {
++#if defined(KANDELO_NODE_ENGINE_NO_REPORT_DATA)
++  const size_t errors_before = errors->size();
++#endif
+   if (process_timeout.empty()) {
+     if (report_on_process_timeout) {
+       errors->push_back(
+@@ -237,7 +247,14 @@
+   if (per_isolate->build_snapshot) {
+     errors->push_back(
+         "either --process-timeout or --build-snapshot can be used, not both");
++  }
++#if defined(KANDELO_NODE_ENGINE_NO_REPORT_DATA)
++  // Node reports a misused --report-on-process-timeout first; only a valid
++  // request meets the missing report capability.
++  if (report_on_process_timeout && errors->size() == errors_before) {
++    errors->push_back("Node.js diagnostic report triggers are deferred in this runtime");
+   }
++#endif
+ }
+
+ void PerIsolateOptions::HandleMaxOldSpaceSizePercentage(
+@@ -292,6 +309,11 @@
 
  void PerIsolateOptions::CheckOptions(std::vector<std::string>* errors,
                                       std::vector<std::string>* argv) {
@@ -243,4 +272,24 @@
 +#endif
    if (!max_old_space_size_percentage.empty()) {
      HandleMaxOldSpaceSizePercentage(errors, &max_old_space_size_percentage);
+   }
+--- a/src/node.cc
++++ b/src/node.cc
+@@ -862,6 +862,17 @@
+   // Embedders parse every option source in a single pass, so the benchmark
+   // options can be validated right away.
+   CheckGlobalBenchOptions(errors);
++#if defined(KANDELO_NODE_ENGINE_NO_REPORT_DATA)
++  // This entry point skips CheckGlobalProcessTimeoutOptions, where
++  // node::Start refuses --report-on-process-timeout; refuse it here too.
++  {
++    Mutex::ScopedLock lock(per_process::cli_options_mutex);
++    if (per_process::cli_options->report_on_process_timeout) {
++      errors->push_back(
++          "Node.js diagnostic report triggers are deferred in this runtime");
++    }
++  }
++#endif
+   if (!errors->empty()) {
+     return static_cast<int>(ExitCode::kInvalidCommandLineArgument);
    }
