@@ -328,6 +328,28 @@ pub const KERNEL_FINAL_RETRY_RESULTS: &[u32] = &[
     crate::extension_requests::PSYNC_V1,
 ];
 
+/// The calls that `kernel_handle_guest_call` serves. A host hands it the six
+/// argument words as the program wrote them, and copies nothing.
+pub const GUEST_CALLS: &[u32] = &[
+    Syscall::Read as u32,
+    Syscall::Write as u32,
+    Syscall::Pread as u32,
+    Syscall::Pwrite as u32,
+    Syscall::Readv as u32,
+    Syscall::Writev as u32,
+    extra_syscalls::SYS_PREADV,
+    extra_syscalls::SYS_PWRITEV,
+    extra_syscalls::SYS_PREADV2,
+    extra_syscalls::SYS_PWRITEV2,
+    Syscall::Send as u32,
+    Syscall::Recv as u32,
+    Syscall::Sendto as u32,
+    Syscall::Recvfrom as u32,
+    Syscall::Sendmsg as u32,
+    Syscall::Recvmsg as u32,
+    extra_syscalls::SYS_GETRANDOM,
+];
+
 /// The descriptor entry for a channel request: a base syscall first, then an
 /// extension request. The two number spaces are disjoint (checked in tests).
 pub fn request_arg_descriptor(number: u32) -> Option<&'static SyscallArgDescriptor> {

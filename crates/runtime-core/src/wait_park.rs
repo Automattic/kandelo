@@ -69,6 +69,7 @@ use core::cell::UnsafeCell;
 use wasm_posix_shared::wait_completion_wire as wire;
 use wasm_posix_shared::Errno;
 
+use crate::blocked_call::BlockedCall;
 use crate::process::{Process, ProcessState};
 use crate::process_table::ProcessTable;
 use crate::psync::{ConditionWake, WaitState as PsyncWaitState};
@@ -100,7 +101,7 @@ pub struct StopNotice {
 }
 
 /// How the kernel answers a park, by the way it ends.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Debug, Eq, PartialEq)]
 pub enum Resume {
     /// `FUTEX_WAIT` / `FUTEX_WAIT_BITSET`.
     ///
@@ -140,6 +141,8 @@ pub enum Resume {
     /// (`crate::wait_retry`). A caught signal interrupts it with `EINTR`
     /// (restartable under `SA_RESTART`, as Linux's ERESTARTSYS).
     Retry(crate::wait_retry::RetryOp),
+    /// A call the kernel runs again when something it waits for changes.
+    Call(BlockedCall),
     /// A `kandelo.kgpu.v2` wait for a sequence number to retire, which the
     /// GPU device decides (`crate::dri::kgpu`). The device re-decides it when
     /// one of its kgpu wake sources fires and publishes the result through
@@ -163,6 +166,7 @@ impl Resume {
             | Resume::SigTimed(_)
             | Resume::Epoll(_)
             | Resume::Retry(_)
+            | Resume::Call(_)
             | Resume::Kgpu(_)
             | Resume::Launch(_) => 0,
         }
@@ -174,9 +178,8 @@ impl Resume {
             // A sleep that ran its course succeeded.
             Resume::Sleep { .. } | Resume::Epoll(_) => 0,
             // Child waits and suspends carry no deadline.
-            // A transfer's deadline is SO_RCVTIMEO/SO_SNDTIMEO, which POSIX
-            // reports as EAGAIN/EWOULDBLOCK.
-            Resume::Retry(crate::wait_retry::RetryOp::Transfer { .. }) => -(Errno::EAGAIN as i32),
+            // POSIX: a socket's timeout is EAGAIN/EWOULDBLOCK.
+            Resume::Call(_) => -(Errno::EAGAIN as i32),
             Resume::Child(_) | Resume::Suspend | Resume::Retry(_) | Resume::Launch(_) => {
                 -(Errno::ETIMEDOUT as i32)
             }
@@ -198,6 +201,8 @@ impl Resume {
             // glue reissues them.
             Resume::Child(_) => 0,
             Resume::Retry(op) if op.restartable() => 0,
+            Resume::Call(call) if call.restartable => 0,
+            Resume::Call(_) => wire::FLAG_SUPPRESS_RESTART,
             Resume::Retry(_) => wire::FLAG_SUPPRESS_RESTART,
             // Neither is ever restarted (signal(7)).
             Resume::Suspend | Resume::SigTimed(_) | Resume::Epoll(_) => wire::FLAG_SUPPRESS_RESTART,
@@ -205,6 +210,14 @@ impl Resume {
             // restart path, so an interrupted wait is EINTR to the driver.
             Resume::Kgpu(_) => wire::FLAG_SUPPRESS_RESTART,
             Resume::Launch(_) => wire::FLAG_SUPPRESS_RESTART,
+        }
+    }
+
+    /// The lock whose queue of writers this wait stands in.
+    fn queued_write(&self) -> Option<crate::memory::PsyncKey> {
+        match self {
+            Resume::PSync(PsyncResume { state: PsyncWaitState::Write { key }, .. }) => Some(*key),
+            _ => None,
         }
     }
 
@@ -314,6 +327,12 @@ pub struct Parks {
     epoll_dirty: bool,
     epoll_probe_at: Option<MonotonicNs>,
     finished_epoll: Vec<(u32, u32, u64, bool)>,
+    /// When to run the calls again whose sources cannot say that they changed.
+    call_probe_at: Option<MonotonicNs>,
+    /// Some call missed a change because its process was stopped.
+    calls_missed: bool,
+    /// A decision was made that no drain has seen.
+    undrained: bool,
     /// Parks whose thread sleeps in a direct syscall (the in-thread kernel)
     /// instead of on a channel, by generation: the task, and its result once
     /// decided. Finishing one stores the result and wakes the sleeper; no
@@ -366,6 +385,9 @@ impl Parks {
             epoll_dirty: false,
             epoll_probe_at: None,
             finished_epoll: Vec::new(),
+            call_probe_at: None,
+            calls_missed: false,
+            undrained: false,
             direct: BTreeMap::new(),
             direct_deadlines_changed: false,
         }
@@ -549,6 +571,10 @@ impl Parks {
             Some(Resume::Retry(op)) if op.pins_descriptor() => {
                 self.released_retry_bindings.push((wakeup.pid, wakeup.tid, op.token()));
             }
+            // (A call has no direct sleeper.)
+            Some(Resume::Call(call)) if call.token > 0 => {
+                self.released_retry_bindings.push((wakeup.pid, wakeup.tid, call.token));
+            }
             Some(Resume::Epoll(request)) => {
                 // Cancellation has no handler to restore the temporary mask.
                 // An ordinary signal interruption leaves it for delivery.
@@ -565,6 +591,7 @@ impl Parks {
             crate::sleepq::wake_park(wakeup.channel.0);
             return;
         }
+        self.undrained = true;
         self.completions.push_back(Completion {
             generation: wakeup.channel.0,
             pid: wakeup.pid,
@@ -796,21 +823,22 @@ impl Parks {
             crate::psync::condition_ended(self, id, ConditionWake::TimedOut, now_ns);
         }
         for wakeup in self.queue.expire(now_ns) {
-            let resume = self.resume.get(&wakeup.id).cloned();
+            let resume = self.resume.get(&wakeup.id);
             match resume {
-                Some(Resume::Futex { timeout_ns: Some(ns), .. })
-                | Some(Resume::SigTimed(crate::wait_signal::SigWait {
+                Some(&Resume::Futex { timeout_ns: Some(ns), .. })
+                | Some(&Resume::SigTimed(crate::wait_signal::SigWait {
                     timeout_ns: Some(ns),
                     ..
                 }))
-                | Some(Resume::Epoll(crate::wait_epoll::Request { timeout_ns: Some(ns), .. })) => credits.push((wakeup.pid, wakeup.tid, ns)),
+                | Some(&Resume::Epoll(crate::wait_epoll::Request { timeout_ns: Some(ns), .. })) => credits.push((wakeup.pid, wakeup.tid, ns)),
                 _ => {}
             }
-            let value = resume.as_ref()
+            let value = resume
                 .map(|r| r.deadline_value())
                 .unwrap_or(-(Errno::ETIMEDOUT as i32));
+            let written = resume.and_then(Resume::queued_write);
             self.finish(wakeup, value, 0);
-            if let Some(Resume::PSync(PsyncResume { state: PsyncWaitState::Write { key }, .. })) = resume {
+            if let Some(key) = written {
                 crate::psync::writer_departed(self, key, now_ns);
             }
         }
@@ -827,12 +855,12 @@ impl Parks {
 
     /// Whether any park has a deadline.
     pub fn has_deadline(&mut self) -> bool {
-        self.epoll_probe_at.is_some() || self.queue.next_deadline_ns().is_some()
+        self.epoll_probe_at.is_some() || self.call_probe_at.is_some() || self.queue.next_deadline_ns().is_some()
     }
 
     /// Nanoseconds until the earliest park deadline, saturating at zero.
     pub fn next_timeout_ns(&mut self, now_ns: MonotonicNs) -> Option<MonotonicNs> {
-        self.queue.next_deadline_ns().into_iter().chain(self.epoll_probe_at)
+        self.queue.next_deadline_ns().into_iter().chain(self.epoll_probe_at).chain(self.call_probe_at)
             .min().map(|deadline| deadline.saturating_sub(now_ns).max(0))
     }
 
@@ -939,18 +967,26 @@ impl Parks {
         }
     }
 
-    /// The parked re-executable calls whose sources fired since the last
-    /// pass, oldest first. Today the only source is advisory-lock state.
-    pub fn take_dirty_retry_waiters(&mut self) -> Vec<(WaiterId, u32, u32, crate::wait_retry::RetryOp)> {
+    /// Take the sources that fired since the last pass and that calls wait
+    /// for. kgpu sources belong to the GPU device's own pass
+    /// (`take_dirty_kgpu_waiters`); they stay for it.
+    pub fn take_dirty_sources(&mut self) -> Vec<WakeSource> {
         if self.dirty_sources.is_empty() {
             return Vec::new();
         }
-        // kgpu sources belong to the GPU device's own pass
-        // (`take_dirty_kgpu_waiters`); leave them for it.
         let (kgpu, dirty): (Vec<_>, Vec<_>) = core::mem::take(&mut self.dirty_sources)
             .into_iter()
             .partition(|source| crate::dri::kgpu::is_kgpu_source(*source));
         self.dirty_sources = kgpu;
+        dirty
+    }
+
+    /// The parked re-executable calls that wait for one of `dirty`, oldest
+    /// first.
+    pub fn retry_waiters(&self, dirty: &[WakeSource]) -> Vec<(WaiterId, u32, u32, crate::wait_retry::RetryOp)> {
+        if dirty.is_empty() {
+            return Vec::new();
+        }
         let resume = &self.resume;
         self.queue
             .iter()
@@ -961,6 +997,77 @@ impl Parks {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Take out the calls to run again, oldest first: those that wait for one
+    /// of `dirty`, and at time `now`, if it was read, those that have to look
+    /// for themselves or whose time is up. Each must come back, through
+    /// [`Self::keep_call`] or [`Self::finish_call`].
+    ///
+    /// A call of a process that is `stopped` stays, and is taken once it goes
+    /// on: what it would read may be meant for another process by then.
+    pub fn take_calls(
+        &mut self,
+        dirty: &[WakeSource],
+        now: Option<MonotonicNs>,
+        stopped: &dyn Fn(u32) -> bool,
+    ) -> Vec<(WaiterId, u32, u32, BlockedCall)> {
+        let probing = now.is_some_and(|now| self.call_probe_at.is_some_and(|at| at <= now));
+        let timed = now.is_some_and(|now| self.queue.next_deadline_ns().is_some_and(|at| at <= now));
+        if dirty.is_empty() && !probing && !timed && !self.calls_missed {
+            return Vec::new();
+        }
+        self.calls_missed = false;
+        let mut taken = Vec::new();
+        let mut probe = false;
+        for sleeper in self.queue.iter() {
+            let Some(Resume::Call(call)) = self.resume.get_mut(&sleeper.id) else { continue };
+            probe |= call.probe;
+            let due = call.missed
+                || probing && call.probe
+                || sleeper.sources.iter().any(|source| dirty.contains(source))
+                || now.is_some_and(|now| sleeper.deadline.is_some_and(|at| at <= now));
+            if due && stopped(sleeper.pid) {
+                call.missed = true;
+                self.calls_missed = true;
+            } else if due {
+                call.missed = false;
+                taken.push((sleeper.id, sleeper.pid, sleeper.tid));
+            }
+        }
+        if probing {
+            self.call_probe_at = now
+                .filter(|_| probe)
+                .map(|now| now.saturating_add(crate::wait_epoll::PROBE_INTERVAL_NS));
+        }
+        taken
+            .into_iter()
+            .filter_map(|(id, pid, tid)| match self.resume.remove(&id) {
+                Some(Resume::Call(call)) => Some((id, pid, tid, call)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// Some call has to look for itself: run those again a while after `now`.
+    pub fn probe_calls_from(&mut self, now: MonotonicNs) {
+        self.call_probe_at.get_or_insert(now.saturating_add(crate::wait_epoll::PROBE_INTERVAL_NS));
+    }
+
+    /// `call` still waits for what it waited for from the start.
+    pub fn keep_call(&mut self, id: WaiterId, call: BlockedCall) {
+        // It is gone if its process ended meanwhile.
+        if self.queue.get(id).is_some() {
+            self.resume.insert(id, Resume::Call(call));
+        }
+    }
+
+    /// `call` is answered.
+    pub fn finish_call(&mut self, id: WaiterId, call: BlockedCall, value: i32, flags: u32) {
+        if let Some(wakeup) = self.queue.remove_with_reason(id, WakeReason::Source(WakeSource::Readiness)) {
+            self.resume.insert(id, Resume::Call(call));
+            self.finish(wakeup, value, flags);
+        }
     }
 
     /// The parked kgpu calls a kgpu source that fired since the last pass
@@ -1027,13 +1134,13 @@ impl Parks {
     }
 
     /// Whether something happened that the next settle must act on for a
-    /// parked call: a source fired, a signal was generated or a child
-    /// changed. A park that nothing has touched is no work, however many
+    /// parked call: a source fired, a signal was generated, a child changed or
+    /// the call was answered. A park that nothing has touched is no work, however many
     /// there are. Nor is the sweep a new park asks for (`sweep_pids`): the
     /// host settles right after a channel call parks, and an in-thread call
     /// looks for its own pending signal before it sleeps.
     pub fn awaits_settle(&self) -> bool {
-        !self.queue.is_empty()
+        self.undrained || !self.queue.is_empty()
             && (!self.dirty_sources.is_empty()
                 || self.epoll_dirty
                 || self.signals_dirty
@@ -1042,21 +1149,9 @@ impl Parks {
 
     /// Decide the re-executed call `id` of `(pid, tid)`.
     pub fn finish_retry_waiter(&mut self, id: WaiterId, op: crate::wait_retry::RetryOp, value: i32) -> bool {
-        self.finish_retry_waiter_with_flags(id, op, value, 0)
-    }
-
-    /// [`Self::finish_retry_waiter`] with completion `flags` (the direct-
-    /// publication experiment marks a result the kernel already published).
-    pub fn finish_retry_waiter_with_flags(
-        &mut self,
-        id: WaiterId,
-        op: crate::wait_retry::RetryOp,
-        value: i32,
-        flags: u32,
-    ) -> bool {
         match self.queue.remove_with_reason(id, WakeReason::Source(op.source())) {
             Some(wakeup) => {
-                self.finish(wakeup, value, flags);
+                self.finish(wakeup, value, 0);
                 true
             }
             None => false,
@@ -1078,6 +1173,8 @@ impl Parks {
     pub fn note_signal_generated(&mut self) {
         if !self.queue.is_empty() {
             self.signals_dirty = true;
+            // A signalfd may be readable.
+            self.note_source_ready(WakeSource::Readiness);
         }
     }
 
@@ -1141,15 +1238,16 @@ impl Parks {
                 }
             }
             if let Some(wakeup) = self.queue.remove_with_reason(id, WakeReason::Interrupted) {
-                let resume = self.resume.get(&wakeup.id).cloned();
-                let flags = resume.as_ref().map(Resume::interrupted_flags).unwrap_or(0);
-                let remainder = resume.as_ref().and_then(Resume::interrupted_remainder);
-                let value = match &resume {
+                let resume = self.resume.get(&wakeup.id);
+                let flags = resume.map(Resume::interrupted_flags).unwrap_or(0);
+                let remainder = resume.and_then(Resume::interrupted_remainder);
+                let value = match resume {
                     Some(Resume::Retry(op)) => op.interrupted_value(),
                     _ => -(Errno::EINTR as i32),
                 };
+                let written = resume.and_then(Resume::queued_write);
                 self.finish_with(wakeup, value, flags, remainder);
-                if let Some(Resume::PSync(PsyncResume { state: PsyncWaitState::Write { key }, .. })) = resume {
+                if let Some(key) = written {
                     crate::psync::writer_departed(self, key, i64::MIN);
                 }
             }
@@ -1236,6 +1334,7 @@ impl Parks {
         stopped: &dyn Fn(u32) -> bool,
         write_guest: &mut dyn FnMut(u32, u64, &[u8]) -> bool,
     ) -> u32 {
+        self.undrained = false;
         let fit = (out.len() / wire::RECORD_BYTES).min(max as usize);
         let (mut count, mut kept) = (0, 0);
         while count < fit && kept < self.completions.len() {
@@ -1470,13 +1569,28 @@ pub fn take_stop_notices() -> Vec<StopNotice> {
 /// Advisory-lock state changed (a lock was released or downgraded, an owner
 /// went away): parked lock requests are re-executed by the next settle.
 pub fn note_advisory_lock_changed() {
-    with(|p| p.note_source_ready(WakeSource::AdvisoryLock));
+    note_source_ready(WakeSource::AdvisoryLock);
 }
 
 /// A pipe (or the socket buffer backed by it) changed readiness: parked
 /// transfers on it are re-executed by the next settle (`crate::wait_retry`).
 pub fn note_pipe_ready(idx: u32) {
-    with(|p| p.note_source_ready(WakeSource::Pipe(idx)));
+    note_source_ready(WakeSource::Pipe(idx));
+}
+
+/// Something a descriptor can be ready for changed, that has no source of its
+/// own.
+pub fn note_readiness() {
+    note_source_ready(WakeSource::Readiness);
+}
+
+/// Something that calls wait for changed. Descriptions end with their
+/// threads in tests, after the test's own set of parks.
+pub fn note_source_ready(source: WakeSource) {
+    #[cfg(test)]
+    let _ = TEST_PARKS.try_with(|parks| parks.borrow_mut().note_source_ready(source));
+    #[cfg(not(test))]
+    with(|parks| parks.note_source_ready(source));
 }
 
 /// Take the queued exit notices, oldest first.
@@ -1741,7 +1855,8 @@ mod tests {
         let (channel, _) = flock_wait(&mut parks, 3, 8);
         parks.claim_direct(direct);
         parks.note_advisory_lock_changed_for_test();
-        for (id, _, _, op) in parks.take_dirty_retry_waiters() {
+        let dirty = parks.take_dirty_sources();
+        for (id, _, _, op) in parks.retry_waiters(&dirty) {
             assert!(parks.finish_retry_waiter(id, op, 0));
         }
         // The direct sleeper gets its token to release before its call

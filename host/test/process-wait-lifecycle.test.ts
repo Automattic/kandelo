@@ -322,8 +322,6 @@ describe("Rust-owned process wait lifecycle", () => {
       4,
       kernelMemory,
     );
-    worker.pendingPipeReaders = new Map();
-    worker.pendingPipeWriters = new Map();
     const sendSignalToProcess = vi.fn();
     configureBoundaryHooks(worker, {
       scheduleWakeBlockedRetries: vi.fn(),
@@ -345,8 +343,6 @@ describe("Rust-owned process wait lifecycle", () => {
     worker.pendingCancels = new Set([channel]);
     worker.pendingPollRetries = new Map();
     worker.pendingSelectRetries = new Map();
-    worker.pendingPipeReaders = new Map();
-    worker.pendingPipeWriters = new Map();
     worker.socketTimeoutTimers = new Map();
     worker.channelTids = new Map([["7:256", 99]]);
 
@@ -511,7 +507,7 @@ describe("Rust-owned process wait lifecycle", () => {
     const h = stoppedThreads({ kernel_handle_channel: handleChannel });
     const relistenChannel = observeRelisten(h.worker);
     markPending(h.first);
-    dispatchLifecycleSyscall(h.worker, h.first, ABI_SYSCALLS.Read, [3, 2048, 3]);
+    dispatchLifecycleSyscall(h.worker, h.first, ABI_SYSCALLS.Getdents64, [3, 2048, 3]);
     await drainLifecycleGate();
     // Its output is written, and others who share it see that. The thread
     // does not know yet.
@@ -599,7 +595,7 @@ describe("Rust-owned process wait lifecycle", () => {
     dispatchLifecycleSyscall(
       worker,
       channel,
-      ABI_SYSCALLS.Read,
+      ABI_SYSCALLS.Getdents64,
       [0, outputPtr, 4],
     );
 

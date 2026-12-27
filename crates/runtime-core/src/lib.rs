@@ -20,6 +20,7 @@ extern crate self as runtime_core;
 
 pub mod audio;
 pub mod block_source;
+pub mod blocked_call;
 pub mod blocked_retry;
 pub mod channel_record_decode;
 pub mod channel_result;
@@ -68,6 +69,7 @@ pub mod fs_changes;
 mod vfs_events;
 pub mod guest_ptr;
 pub mod guest_recvmsg;
+pub mod guest_request;
 pub mod host_process_failure;
 pub mod hostdir;
 pub mod image_build_determinism;

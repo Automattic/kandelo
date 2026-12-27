@@ -22523,6 +22523,11 @@ fn execute_vector_request(proc: &mut Process, host: &mut dyn HostIO,
     let outcome = match kind {
         VectorIoKind::Write => sys_write(proc, host, fd, &request.outgoing),
         VectorIoKind::Pwrite { offset } => sys_pwrite(proc, host, fd, &request.outgoing, offset),
+        // Without an address each is the other, but for the error of a socket
+        // that is not connected.
+        VectorIoKind::Send { flags } if syscall_nr == wasm_posix_shared::Syscall::Sendto as u32 => {
+            sys_sendto(proc, host, fd, &request.outgoing, flags, &[])
+        }
         VectorIoKind::Send { flags } => sys_send(proc, host, fd, &request.outgoing, flags),
         VectorIoKind::Read | VectorIoKind::Pread { .. } | VectorIoKind::Recv { .. } => {
             // Include frozen retries: current permissions may have changed
@@ -22539,10 +22544,17 @@ fn execute_vector_request(proc: &mut Process, host: &mut dyn HostIO,
                         VectorIoKind::Pread { offset } => {
                             sys_pread(proc, host, fd, &mut staging, offset)
                         }
+                        VectorIoKind::Recv { flags } if syscall_nr == wasm_posix_shared::Syscall::Recvfrom as u32 => {
+                            sys_recvfrom(proc, host, fd, &mut staging, flags, &mut []).map(|(n, _)| n)
+                        }
                         VectorIoKind::Recv { flags } => sys_recv(proc, host, fd, &mut staging, flags),
                         _ => unreachable!("write kinds are handled above"),
                     };
                     match read {
+                        // With `MSG_TRUNC` a datagram's length can exceed the buffer's.
+                        Ok(n) if matches!(kind, VectorIoKind::Recv { .. }) && n > staging.len() => {
+                            crate::msghdr::scatter(host, pid, &request.entries, &staging).map(|_| n)
+                        }
                         Ok(n) => match staging.get(..n) {
                             Some(prefix) => {
                                 crate::msghdr::scatter(host, pid, &request.entries, prefix)

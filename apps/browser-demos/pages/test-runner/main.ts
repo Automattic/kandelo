@@ -93,6 +93,8 @@ declare global {
         dnsAliases?: Record<string, string>;
         /** Read the kernel worker's module cache counters before teardown. */
         wasmModuleCacheStats?: boolean;
+        /** False sends every system call through the kernel Worker. */
+        directSyscalls?: boolean;
       },
     ) => Promise<{
       exitCode: number;
@@ -369,6 +371,7 @@ async function init() {
       corsProxy?: BrowserCorsProxyConfig | null;
       dnsAliases?: Record<string, string>;
       wasmModuleCacheStats?: boolean;
+      directSyscalls?: boolean;
     },
   ) => {
     let stdout = "";
@@ -411,6 +414,7 @@ async function init() {
       // must preserve rather than treating them as unwrapped guest traffic.
       corsProxy: options?.corsProxy === null ? undefined : options?.corsProxy ?? corsProxy,
       dnsAliases: options?.dnsAliases,
+      directSyscalls: options?.directSyscalls,
       onStdout: (data: Uint8Array) => {
         const text = new TextDecoder().decode(data);
         stdout += text;

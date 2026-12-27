@@ -405,6 +405,11 @@ impl BlockingRetryState {
         self.token_for(tid, operation)
     }
 
+    /// The binding of task `tid`, if it has one.
+    pub fn token_of(&self, tid: u32) -> Option<i64> {
+        self.bindings.iter().find(|binding| binding.tid == tid).map(|binding| binding.token)
+    }
+
     pub fn binding_for_token(&self, token: i64) -> Option<&BlockingRetryBinding> {
         self.bindings.iter().find(|binding| binding.token == token)
     }
@@ -849,15 +854,13 @@ mod tests {
         state.clear_active();
         state.clear_dispatch();
 
-        let op = RetryOp::Transfer {
-            syscall, fd: 3, buf: 4096, count: 1, flags: 0, pipe: 1, token, restartable: true,
-        };
+        let op = RetryOp::Flock { fd: 3, operation: 2, token };
         crate::wait_park::with(|parks| {
             parks.park(
                 pid,
                 tid,
-                WaitKind::Transfer { operation: BlockingRetryOperation::Read },
-                alloc::vec![WakeSource::Pipe(1)],
+                WaitKind::AdvisoryLock,
+                alloc::vec![WakeSource::AdvisoryLock],
                 None,
                 Resume::Retry(op),
             ).unwrap();

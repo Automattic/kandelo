@@ -701,9 +701,12 @@ pub extern "C" fn kernel_direct_poison_if_holder(owner: u32) -> u32 {
 
 /// The kernel Worker reports whether it holds parked channel requests.
 /// Called with the kernel lock held, as the last step of its kernel entries.
+/// Returns 1 if the entry changed something that a call in the kernel waits
+/// for: the Worker then drains the wake events soon.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_direct_set_host_interest(interest: u32) {
+pub extern "C" fn kernel_direct_set_host_interest(interest: u32) -> u32 {
     HOST_INTEREST.store(interest, Ordering::Relaxed);
+    crate::wait_park::with(|parks| parks.awaits_settle()).into()
 }
 
 /// Address of the doorbell word the kernel Worker waits on.

@@ -82,6 +82,7 @@ std::thread_local! {
 /// one coalesced readiness notification until the host takes it. This covers
 /// guest-created pairs as well as the host's terminal, including hangups.
 pub fn push_pty_readiness() {
+    crate::wait_park::note_readiness();
     #[cfg(test)]
     TEST_PTY_READINESS_CHANGED.with(|changed| changed.set(true));
     #[cfg(not(test))]
@@ -281,8 +282,7 @@ pub fn push_epoll_ready(instance: usize) {
 pub fn push_eventfd_changed(idx: usize) {
     #[cfg(feature = "direct-entry")]
     crate::sleepq::wake_eventfd(idx as u32);
-    #[cfg(not(feature = "direct-entry"))]
-    let _ = idx;
+    crate::wait_park::note_source_ready(crate::wait_queue::WakeSource::EventFd(idx as u32));
     push_device_readable();
 }
 
@@ -361,6 +361,9 @@ pub fn push_kgpu_outbox_changed() {
 /// Append one record unless an identical one is already queued. Safe from
 /// destructors that run while a test thread's storage is torn down.
 fn append_coalesced(idx: u32, wake_type: u8) {
+    if idx == wakeup_event_wire::IDX_FENCE_READY {
+        crate::wait_park::note_readiness();
+    }
     let add = |events: &mut Vec<WakeupEvent>| {
         if !events.iter().any(|e| e.idx == idx && e.wake_type == wake_type) {
             events.push(WakeupEvent { idx, wake_type });
@@ -394,6 +397,7 @@ pub fn push_accept(accept_idx: u32) {
 /// Notify the host that AF_UNIX datagram send readiness or its immediate
 /// outcome may have changed.
 pub fn push_datagram_writable() {
+    crate::wait_park::note_readiness();
     push(0, WAKE_DATAGRAM_WRITABLE);
 }
 

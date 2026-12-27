@@ -3850,11 +3850,11 @@ describe("WebAssembly memory write audit", () => {
     const guestTransportWorker = worker(safeRunBody)
       .replace(/(#executeCapacityOwnedChannel<T>\([\s\S]*?retryToken = 0n,)/,
         "$1\n          guestIo = false,")
-      .replace('"kernel_handle_channel",', 'guestIo ? "kernel_handle_guest_io" : "kernel_handle_channel",')
+      .replace('"kernel_handle_channel",', 'guestIo ? "kernel_handle_guest_call" : "kernel_handle_channel",')
       .replace(/(this\.#executeCapacityOwnedChannel\([\s\S]*?0n,)/, "$1\n        false,");
     for (const [name, source, accepted] of [
       ["dynamic guest transport", guestTransportWorker, false],
-      ["arbitrary export", guestTransportWorker.replace('"kernel_handle_guest_io"', '"kernel_ioctl"'), false],
+      ["arbitrary export", guestTransportWorker.replace('"kernel_handle_guest_call"', '"kernel_ioctl"'), false],
       ["reversed transport", guestTransportWorker.replace('guestIo ? ', '!guestIo ? '), false],
       ["captured selector", guestTransportWorker.replace('guestIo ? ', '(queueMicrotask(() => guestIo), guestIo) ? '), false],
     ] as const) {

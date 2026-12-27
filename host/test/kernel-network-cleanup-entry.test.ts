@@ -287,7 +287,7 @@ describe("network cleanup entry authority", () => {
         channels: [],
         ptrWidth: pointerWidth,
       });
-      harness.worker.pendingPipeReaders.set(7, new Set());
+      harness.worker.pendingPollRetries.set({}, { channel: { pid: 1 }, timer: null, pipeIndices: [] });
 
       expect(harness.worker.injectUdpDatagram(41, {
         srcAddr: new Uint8Array([10, 0, 0, 1]),

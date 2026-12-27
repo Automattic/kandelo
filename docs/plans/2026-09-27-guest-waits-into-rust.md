@@ -75,7 +75,14 @@
   reference to an open file description kept its OFD and flock locks while
   an independent open of the same tmpfs or rootfs file stayed open; the
   process table now releases them (`release_orphaned_ofd_locks`).
-- Steps 2b, 5b-6: not started (5b: transfers, then poll/select, then epoll).
+- **Step 5b (transfers): landed.** Every call that transfers data, on any kind
+  of descriptor and from any thread, parks with its request
+  (`runtime_core::blocked_call`). Its arguments travel as the program passed
+  them (`kernel_handle_guest_call`); addresses that the handler does not follow
+  itself are read once by `runtime_core::guest_request`. Deleted the host's
+  pipe reader and writer maps and its retries of these calls. Epoll parks, too
+  (`wait_epoll`).
+- Steps 2b, the rest of 5b, and 6: not started.
 
 Two operational facts learned in step 1 that the next step should plan for:
 

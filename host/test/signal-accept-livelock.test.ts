@@ -192,14 +192,6 @@ function mutableState(harness: SignalHarness) {
       origArgs: number[];
       syscallNr: number;
     }>;
-    pendingPipeReaders: Map<
-      number,
-      Array<{ channel: TestChannel; pid: number }>
-    >;
-    pendingPipeWriters: Map<
-      number,
-      Array<{ channel: TestChannel; pid: number }>
-    >;
     currentHandlePid: number;
   };
 }

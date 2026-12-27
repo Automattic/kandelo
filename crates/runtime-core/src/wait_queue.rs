@@ -146,6 +146,11 @@ pub enum WakeSource {
     /// The program with this number started, or will not start
     /// (`crate::program_control`).
     Launch(u64),
+    /// The counter of the eventfd with this backing index changed.
+    EventFd(u32),
+    /// Something else that a descriptor can be ready for changed: a datagram
+    /// queue, a terminal, a timer, a device, a file that is being fetched.
+    Readiness,
 }
 
 impl WakeSource {
@@ -157,7 +162,7 @@ impl WakeSource {
     /// rather than leaving an untargeted sweep as permanent background
     /// behaviour.
     pub fn is_broad(self) -> bool {
-        matches!(self, Self::AdvisoryLock | Self::DatagramWritable | Self::Epoll)
+        matches!(self, Self::AdvisoryLock | Self::DatagramWritable | Self::Epoll | Self::Readiness)
     }
 }
 

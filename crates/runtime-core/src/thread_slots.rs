@@ -83,6 +83,11 @@ pub struct ThreadSlots {
     in_group: BTreeMap<u32, ReceiptRecord>,
 }
 
+/// The syscall channel of a slot.
+fn channel_of(address: usize) -> u64 {
+    (address + THREAD_SLOT_CHANNEL_PRIMARY_PAGE as usize * PAGE) as u64
+}
+
 /// Hand out a slot of `proc` ([`ThreadSlots::take`]) and make its memory
 /// ready: it exists, nothing of its last owner is left there, and the channel
 /// has its own address in its retirement word (`wasm_posix_shared::retirement`).
@@ -98,7 +103,7 @@ pub fn take_ready(
         return Err(Errno::ENOMEM);
     };
     let used = end.min(new_from).saturating_sub(start);
-    let channel = start + (THREAD_SLOT_CHANNEL_PRIMARY_PAGE as usize * PAGE) as u64;
+    let channel = channel_of(slot.address);
     let cleared = if used == 0 { 0 } else { host.proc_clear_memory(pid, start, used) };
     let written = host.proc_write_bytes(pid, channel + WORD_OFFSET as u64, &channel.to_le_bytes());
     debug_assert_eq!((cleared, written), (0, 0), "the memory was grown over the slot");
@@ -216,6 +221,11 @@ impl ThreadSlots {
     pub fn place(&self, id: u32) -> Option<(usize, usize)> {
         let &(address, slot_use) = self.used.get(&id)?;
         Some((address, self.limits?.length_for(slot_use)))
+    }
+
+    /// The syscall channel in a slot that is in use.
+    pub fn channel(&self, id: u32) -> Option<u64> {
+        self.used.get(&id).map(|&(address, _)| channel_of(address))
     }
 
     /// Whether a `vfork` child has one.

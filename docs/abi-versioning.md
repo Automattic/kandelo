@@ -2866,7 +2866,7 @@ COMPLETE and wakes the task; it returns a negated errno when it cannot
 reach the process, and the kernel then queues the result as before. The
 kernel publishes directly only for a successful transfer with no signal
 targeting the task, a running process, and no `MAP_SHARED` mapping or
-SysV attachment (`publish_transfer_directly`). A directly published
+SysV attachment (`publish_directly`). A directly published
 completion is still queued, with the new flag
 `wait_completion_wire::FLAG_PUBLISHED` (4): the host retires its
 bookkeeping for the request and must not publish it again. Adding a host
@@ -5097,5 +5097,27 @@ up (`kernel_fork_core_reserve_frame`, `_commit_frame`, `_read_frames`,
 `_next_frame`, `_replay_frame`, `_prefix_bytes`, `_exhausted`, `_records`; more
 operations of `_begin`, which takes two more numbers). What a program keeps in
 its memory during a fork has the same format as before.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 129
+
+A call that transfers data waits in the kernel, whatever it transfers to and
+whichever thread makes it. `kernel_handle_guest_call(scratch, capacity, pid)`
+replaces `kernel_handle_guest_io`. It serves the calls that
+`wasm_posix_shared::host_abi::GUEST_CALLS` lists, takes their argument words as
+the program wrote them, and has no retry token: a call that has to wait is
+answered with `PARKED_ERRNO` and later through `kernel_drain_wait_completions`,
+and `EAGAIN` is always the program's answer.
+
+`kernel_direct_set_host_interest` returns 1 when the entry that ends changed
+something that a call in the kernel waits for. The host then drains the wake
+events soon, in an entry of their own. `kernel_get_fd_send_pipe_idx` is gone.
+
+`kernel_exchange_source_answered` tells the kernel that the host has bytes of
+an offered file for which a read had to wait, or knows that there are none.
+
+A host must implement `host_publish_wait_completion`, and may decline each
+publication with a negated errno.
 
 Programs keep ABI 56. Rebuild the kernel and host together.

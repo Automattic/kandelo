@@ -1,7 +1,6 @@
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import type { CentralizedKernelWorker } from "../src/kernel-worker";
 import { runCentralizedProgram } from "./centralized-test-helper";
 
 /**
@@ -72,77 +71,5 @@ describe("/dev/kmsg at the tail", () => {
     expect(result.exitCode, result.stderr).toBe(0);
     expect(result.stdout).toBe("READY\nkmsg-tail-epollet-ok\n");
     expect(result.stderr).toBe("");
-  }, TEST_TIMEOUT_MS);
-
-  // The host picks a retry strategy for a parked read from what the fd is: a
-  // pipe or socket registers for its pipe's readiness events, anything else
-  // falls to a 10 ms timer retry. A kmsg fd has no pipe, so it must be the
-  // timer. This looks at the real CentralizedKernelWorker (main-thread
-  // harness) while a real guest is parked, rather than a mock of it.
-  it("parks a blocked kmsg read in the host's timer retry, not a pipe wake", async () => {
-    interface ParkedRetry {
-      channel: { pid: number };
-      timer: unknown;
-      pipeIndices: number[];
-      acceptIndices?: number[];
-      isWriteRetry?: boolean;
-    }
-    interface WorkerInternals {
-      pendingPollRetries: Map<unknown, ParkedRetry>;
-      pendingPipeReaders: Map<number, unknown[]>;
-      pendingPipeWriters: Map<number, unknown[]>;
-    }
-    const seenTimers = new Set<unknown>();
-    let parked: ParkedRetry | undefined;
-    let pipeReadersWhileParked = -1;
-    let pipeWritersWhileParked = -1;
-    let sampling = true;
-
-    const sample = async (kernel: CentralizedKernelWorker, pid: number) => {
-      const internals = kernel as unknown as WorkerInternals;
-      while (sampling) {
-        for (const entry of internals.pendingPollRetries.values()) {
-          if (entry.channel.pid !== pid) continue;
-          parked ??= entry;
-          seenTimers.add(entry.timer);
-          pipeReadersWhileParked = internals.pendingPipeReaders.size;
-          pipeWritersWhileParked = internals.pendingPipeWriters.size;
-        }
-        await new Promise((resolve) => setTimeout(resolve, 5));
-      }
-    };
-
-    // The poker waits long enough that the reader is parked for ~1.5 s, which
-    // is many 10 ms retries.
-    let kernel!: CentralizedKernelWorker;
-    const result = await runCentralizedProgram({
-      programPath,
-      argv: ["kmsg_tail_test", "block", "1500"],
-      timeout: 60_000,
-      useDefaultRootfs: false,
-      onKernelReady: (ready) => { kernel = ready; },
-      onStarted: (_proxy, pid) => { void sample(kernel, pid); },
-    }).finally(() => {
-      sampling = false;
-    });
-
-    expect(result.exitCode, result.stderr).toBe(0);
-    expect(result.stdout).toBe("READY\nkmsg-tail-block-ok\n");
-
-    // It was parked in the default timer retry...
-    expect(parked, "the blocked read never appeared in pendingPollRetries").toBeDefined();
-    // ...with no pipe or accept readiness token: kernel_get_fd_pipe_idx is
-    // negative for this fd, which is what routes it here. The export is not
-    // callable from a test (the kernel instance is private to the worker), so
-    // this is its observable consequence: the READ_LIKE branch would have
-    // registered a pending pipe reader and returned before the default retry.
-    expect(parked!.pipeIndices).toEqual([]);
-    expect(parked!.acceptIndices ?? []).toEqual([]);
-    expect(parked!.isWriteRetry).toBe(false);
-    expect(pipeReadersWhileParked).toBe(0);
-    expect(pipeWritersWhileParked).toBe(0);
-    // ...and it was retried repeatedly while nothing was logged: each retry is
-    // a fresh timer, so several distinct ones mean the loop was really cycling.
-    expect(seenTimers.size).toBeGreaterThanOrEqual(3);
   }, TEST_TIMEOUT_MS);
 });
