@@ -966,6 +966,58 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     ]);
   }, DEFAULT_TEST_TIMEOUT);
 
+  it("forwards only changed options to test runner children", async () => {
+    // The test runner starts each test file's process with these flags.
+    // The default --report-signal would turn on --report-on-signal in the
+    // child (an option given explicitly applies its implications), and this
+    // runtime refuses report triggers, so every child would exit 9.
+    const result = await withCiProgress(
+      "forwards only changed options",
+      runCentralizedProgram({
+        programPath: nodeWasm!,
+        programModule: nodeModule,
+        argv: [
+          "node",
+          "--expose-internals",
+          "--title=probe",
+          "--conditions=probe",
+          "-e",
+          "console.log(JSON.stringify(require('internal/options').getOptionsAsFlagsFromBinding()))",
+        ],
+        timeout: DEFAULT_TIMEOUT,
+      }),
+    );
+
+    expect(result.exitCode).toBe(0);
+    const flags: string[] = JSON.parse(result.stdout.trim());
+    expect(flags).toEqual(
+      expect.arrayContaining(["--expose-internals", "--title=probe", "--conditions=probe"]),
+    );
+    expect(flags.filter((flag) => /^--(report-signal|tls-cipher-list|trace-event-file-pattern)=/.test(flag))).toEqual([]);
+  }, DEFAULT_TEST_TIMEOUT);
+
+  it("applies --stack-trace-limit to every new context as V8 does", async () => {
+    const result = await withCiProgress(
+      "applies --stack-trace-limit",
+      runCentralizedProgram({
+        programPath: nodeWasm!,
+        programModule: nodeModule,
+        argv: [
+          "node",
+          "--stack-trace-limit=3",
+          "-e",
+          "console.log(Error.stackTraceLimit, require('vm').runInNewContext('Error.stackTraceLimit'))",
+        ],
+        timeout: DEFAULT_TIMEOUT,
+      }),
+    );
+
+    expect(result.stderr).toBe("");
+    expect(result.exitCode).toBe(0);
+    // Host Node 24.21 prints "3 3".
+    expect(result.stdout.trim()).toBe("3 3");
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("prints ES module main error messages before SpiderMonkey stacks", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "sm-node-esm-error-"));
     const pkgDir = join(tempDir, "pkg");
