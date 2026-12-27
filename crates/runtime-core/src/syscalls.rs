@@ -2067,11 +2067,24 @@ impl PathResolveOptions {
 
 #[derive(Debug)]
 struct ResolvedNamespacePath {
+    /// The canonical path. The walk checked search permission on every
+    /// directory above its final name: each step looks up one more name of
+    /// it, `..` and a symlink only return to a directory the walk already
+    /// passed, and the final step is the only one that skips the check.
     path: Vec<u8>,
     stat: Option<WasmStat>,
-    // All canonical ancestors were searched in this same kernel entry.
-    // Magic links and parent traversal retain the canonical recheck.
-    searched_ancestors: bool,
+    /// The directory that holds the final name, unless the path ends in `..`
+    /// or is the root, where the walk's last step did not look a name up.
+    parent: Option<WasmStat>,
+}
+
+impl ResolvedNamespacePath {
+    /// The record of the directory that holds the final name. It comes from
+    /// the walk that resolved the path, in this same kernel entry: looking it
+    /// up again walks a host mount from its root.
+    fn parent_stat(&self, proc: &Process, host: &mut dyn HostIO) -> Result<WasmStat, Errno> {
+        self.parent.map_or_else(|| namespace_lstat_raw(proc, host, &parent_path(&self.path)), Ok)
+    }
 }
 
 fn dev_fd_path_stat(proc: &Process) -> WasmStat {
@@ -2240,10 +2253,14 @@ fn namespace_lstat_step(
     Ok((stat, cursor.map(NamespaceCursor::Host)))
 }
 
+/// The target of the symlink `path`, which a walk stopped at. `parent` is
+/// its cursor for the directory that holds the symlink.
 fn namespace_readlink_raw(
     proc: &Process,
     host: &mut dyn HostIO,
     path: &[u8],
+    parent: Option<NamespaceCursor>,
+    walk: &mut crate::hostdir::HostWalk,
 ) -> Result<crate::IoBuffer<u8>, Errno> {
     let mut target = crate::guest_ptr::zeroed_io_staging(NAMESPACE_PATH_MAX, NAMESPACE_PATH_MAX)?;
     let len = if let Some(entry) = crate::procfs::match_procfs(path, proc.pid) {
@@ -2259,7 +2276,7 @@ fn namespace_readlink_raw(
     } else if crate::rootfs::claims_path(path) {
         crate::rootfs::readlink(path, &mut target)?
     } else {
-        crate::hostdir::readlink(host, path, &mut target)?
+        crate::hostdir::readlink_from(host, path, NamespaceCursor::host(parent), walk, &mut target)?
     };
     if len >= NAMESPACE_PATH_MAX {
         return Err(Errno::ENAMETOOLONG);
@@ -2395,7 +2412,7 @@ fn resolve_namespace_path_walk(
     let mut expansion: VecDeque<Vec<u8>> = VecDeque::new();
     let mut final_stat = root_stat;
     let mut symlink_count = 0u32;
-    let mut searched_ancestors = true;
+    let mut parent_stat = None;
     // Where the walk stands in the filesystem serving `resolved`, so each
     // component is one lookup in its parent (`namespace_lstat_step`).
     let mut cursor = root_cursor;
@@ -2410,7 +2427,7 @@ fn resolve_namespace_path_walk(
             continue;
         }
         if component == b".." {
-            searched_ancestors = false;
+            parent_stat = None;
             pop_path_component(&mut resolved);
             let (stat, parent_cursor) = namespace_lstat_step(proc, host, &resolved, None, walk)?;
             cursor = parent_cursor;
@@ -2473,7 +2490,7 @@ fn resolve_namespace_path_walk(
                 return Ok(ResolvedNamespacePath {
                     path: resolved,
                     stat: None,
-                    searched_ancestors,
+                    parent: Some(final_stat),
                 });
             }
             Err(error) => return Err(error),
@@ -2482,7 +2499,7 @@ fn resolve_namespace_path_walk(
         let follow_symlink = stat.st_mode & S_IFMT == S_IFLNK
             && (!is_final || options.follow_final_symlink || require_directory);
         if follow_symlink {
-            searched_ancestors = false;
+            parent_stat = None;
             symlink_count += 1;
             if symlink_count > 40 {
                 return Err(Errno::ELOOP);
@@ -2525,7 +2542,7 @@ fn resolve_namespace_path_walk(
                 final_stat = stat;
                 continue;
             }
-            let target = namespace_readlink_raw(proc, host, &resolved)?;
+            let target = namespace_readlink_raw(proc, host, &resolved, parent_cursor, walk)?;
             let remainder = expansion
                 .iter()
                 .map(Vec::len)
@@ -2576,6 +2593,7 @@ fn resolve_namespace_path_walk(
                 X_OK,
             )?;
         }
+        parent_stat = Some(final_stat);
         final_stat = stat;
     }
 
@@ -2593,7 +2611,7 @@ fn resolve_namespace_path_walk(
     Ok(ResolvedNamespacePath {
         path: resolved,
         stat: Some(stat),
-        searched_ancestors,
+        parent: parent_stat,
     })
 }
 
@@ -2922,7 +2940,10 @@ fn inspect_directory_entry(
         Err(error) => return Err(error),
     };
     let target = if stat.st_mode & S_IFMT == S_IFLNK {
-        match namespace_readlink_raw(proc, host, &child) {
+        let mut walk = crate::hostdir::HostWalk::new();
+        let target = namespace_readlink_raw(proc, host, &child, None, &mut walk);
+        walk.release(host);
+        match target {
             Ok(target) => Some(target),
             Err(Errno::ENOENT | Errno::EINVAL | Errno::ENOTDIR) => None,
             Err(error) => return Err(error),
@@ -3052,14 +3073,6 @@ fn dot_entry_inode(proc: &Process, host: &mut dyn HostIO, path: &[u8], name: &[u
     stat.map_or(1, |stat| stat.st_ino)
 }
 
-fn check_search_dir(proc: &Process, host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
-    let st = namespace_lstat_raw(proc, host, path)?;
-    if st.st_mode & S_IFMT != S_IFDIR {
-        return Err(Errno::ENOTDIR);
-    }
-    check_access(proc, &st, X_OK)
-}
-
 fn check_search_path(proc: &Process, host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
     let parent = parent_path(path);
     check_search_dir_chain(proc, host, &parent)
@@ -3103,45 +3116,23 @@ fn check_search_dir_chain_walk(
     Ok(())
 }
 
-fn check_parent_writable(proc: &Process, host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
-    let parent = parent_path(path);
-    check_search_dir_chain(proc, host, &parent)?;
-    let st = namespace_lstat_raw(proc, host, &parent)?;
-    check_access(proc, &st, W_OK | X_OK)
+fn check_parent_writable(
+    proc: &Process,
+    host: &mut dyn HostIO,
+    entry: &ResolvedNamespacePath,
+) -> Result<(), Errno> {
+    check_access(proc, &entry.parent_stat(proc, host)?, W_OK | X_OK)
 }
 
-/// The permission checks for removing the directory entry `path`: write and
+/// The permission checks for removing the directory entry `entry`: write and
 /// search permission on its parent, plus the sticky-directory owner rule.
 ///
 /// Every filesystem that holds entries must apply this before removing one:
 /// the in-kernel rootfs overlay and tmpfs stores take no credentials, so the
 /// syscall layer is the only place the check can live.
-fn check_may_delete(proc: &Process, host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
-    check_parent_writable(proc, host, path)?;
-    check_sticky_child(proc, host, path)
-}
-
-/// Reuse the ancestry search from this same kernel entry for a rootfs removal.
-/// The parent still needs write permission and the sticky-directory owner check.
-fn check_resolved_rootfs_delete(
-    proc: &Process,
-    host: &mut dyn HostIO,
-    resolved: &ResolvedNamespacePath,
-) -> Result<(), Errno> {
-    if !resolved.searched_ancestors {
-        return check_may_delete(proc, host, &resolved.path);
-    }
-    let parent = parent_path(&resolved.path);
-    let parent_stat = namespace_lstat_raw(proc, host, &parent)?;
-    check_access(proc, &parent_stat, W_OK | X_OK)?;
-    let uid = proc.effective_uid();
-    if parent_stat.st_mode & S_ISVTX != 0 && uid != 0 {
-        let child_stat = resolved.stat.ok_or(Errno::ENOENT)?;
-        if uid != parent_stat.st_uid && uid != child_stat.st_uid {
-            return Err(Errno::EPERM);
-        }
-    }
-    Ok(())
+fn check_may_delete(proc: &Process, host: &mut dyn HostIO, entry: &ResolvedNamespacePath) -> Result<(), Errno> {
+    check_parent_writable(proc, host, entry)?;
+    check_sticky_child(proc, host, entry)
 }
 
 /// The permission checks for `rename(old, new)`: remove the old name, create
@@ -3149,27 +3140,26 @@ fn check_resolved_rootfs_delete(
 fn check_may_rename(
     proc: &Process,
     host: &mut dyn HostIO,
-    old: &[u8],
-    new: &[u8],
+    old: &ResolvedNamespacePath,
+    new: &ResolvedNamespacePath,
 ) -> Result<(), Errno> {
     check_parent_writable(proc, host, old)?;
     check_parent_writable(proc, host, new)?;
     check_sticky_child(proc, host, old)?;
-    if fs_lstat(host, new).is_ok() {
+    if new.stat.is_some() {
         check_sticky_child(proc, host, new)?;
     }
     Ok(())
 }
 
-fn check_sticky_child(proc: &Process, host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
-    let parent = parent_path(path);
-    let parent_st = namespace_lstat_raw(proc, host, &parent)?;
-    if parent_st.st_mode & S_ISVTX == 0 || proc.effective_uid() == 0 {
+fn check_sticky_child(proc: &Process, host: &mut dyn HostIO, entry: &ResolvedNamespacePath) -> Result<(), Errno> {
+    let parent = entry.parent_stat(proc, host)?;
+    let uid = proc.effective_uid();
+    if parent.st_mode & S_ISVTX == 0 || uid == 0 {
         return Ok(());
     }
-
-    let child_st = namespace_lstat_raw(proc, host, path)?;
-    if proc.effective_uid() == parent_st.st_uid || proc.effective_uid() == child_st.st_uid {
+    let child = entry.stat.ok_or(Errno::ENOENT)?;
+    if uid == parent.st_uid || uid == child.st_uid {
         Ok(())
     } else {
         Err(Errno::EPERM)
@@ -3197,28 +3187,6 @@ fn open_access_mask(oflags: u32, st: &WasmStat) -> u32 {
     amode
 }
 
-fn check_open_permissions(
-    proc: &Process,
-    host: &mut dyn HostIO,
-    resolved: &[u8],
-    oflags: u32,
-) -> Result<bool, Errno> {
-    check_search_path(proc, host, resolved)?;
-
-    match fs_stat(host, resolved) {
-        Ok(st) => {
-            check_open_existing(proc, &st, oflags)?;
-            Ok(false)
-        }
-        Err(Errno::ENOENT) if oflags & O_CREAT != 0 => {
-            check_parent_writable(proc, host, resolved)?;
-            Ok(true)
-        }
-        Err(Errno::ENOENT) => Ok(false),
-        Err(e) => Err(e),
-    }
-}
-
 /// The checks `open(2)` makes of a file that exists: `O_CREAT` cannot name a
 /// directory, and the caller needs the access its flags ask for.
 fn check_open_existing(proc: &Process, st: &WasmStat, oflags: u32) -> Result<(), Errno> {
@@ -3228,33 +3196,27 @@ fn check_open_existing(proc: &Process, st: &WasmStat, oflags: u32) -> Result<(),
     check_access(proc, st, open_access_mask(oflags, st))
 }
 
-/// [`check_open_permissions`] for a path this kernel entry has just resolved.
+/// The permission checks of `open(2)`, and whether it creates the file.
 ///
-/// A walk that searched every canonical ancestor checked search permission
-/// on each with the credentials this open uses, and looked the final name up
-/// or proved it absent, so only the checks on the final name remain. Running
-/// all of them again walked a host mount twice more: once to search the
-/// ancestors and once from the mount root to look the final name up.
-/// Returns whether the open creates the file.
+/// The walk that resolved the path checked search permission on every
+/// directory above it with the credentials this open uses, and looked the
+/// final name up or proved it absent, so only the final name is checked here.
 fn check_resolved_open(
     proc: &Process,
     host: &mut dyn HostIO,
     path: &[u8],
     stat: Option<WasmStat>,
-    searched_ancestors: bool,
+    parent: Option<WasmStat>,
     oflags: u32,
 ) -> Result<bool, Errno> {
-    if !searched_ancestors {
-        return check_open_permissions(proc, host, path, oflags);
-    }
     match stat {
         Some(st) => {
             check_open_existing(proc, &st, oflags)?;
             Ok(false)
         }
         None if oflags & O_CREAT != 0 => {
-            let parent_stat = namespace_lstat_raw(proc, host, &parent_path(path))?;
-            check_access(proc, &parent_stat, W_OK | X_OK)?;
+            let parent = parent.map_or_else(|| namespace_lstat_raw(proc, host, &parent_path(path)), Ok)?;
+            check_access(proc, &parent, W_OK | X_OK)?;
             Ok(true)
         }
         None => Err(Errno::ENOENT),
@@ -3348,7 +3310,6 @@ pub fn open_prepared_exec_target(
         PathResolveOptions::FOLLOW
     };
     let resolved = resolve_at_path(proc, host, dirfd, path, options)?.path;
-    check_search_path(proc, host, &resolved)?;
 
     if let Some(crate::procfs::ProcfsEntry::FdLink(pid, fd)) =
         crate::procfs::match_procfs(&resolved, proc.pid)
@@ -3697,7 +3658,7 @@ fn register_stored_fifo(path: &[u8], stat: Option<WasmStat>) -> Result<Option<us
     Ok(Some(pipe_idx))
 }
 
-fn try_open_fifo(proc: &mut Process, host: &mut dyn HostIO, resolved: &[u8], stat: Option<WasmStat>, oflags: u32, exclusive_create: bool) -> Result<Option<i32>, Errno> {
+fn try_open_fifo(proc: &mut Process, resolved: &[u8], stat: Option<WasmStat>, oflags: u32, exclusive_create: bool) -> Result<Option<i32>, Errno> {
     let registered = unsafe { crate::fifo::global_fifo_table() }.lookup(resolved);
     let Some(pipe_idx) = registered.map_or_else(|| register_stored_fifo(resolved, stat), |index| Ok(Some(index)))? else {
         return Ok(None);
@@ -3705,10 +3666,8 @@ fn try_open_fifo(proc: &mut Process, host: &mut dyn HostIO, resolved: &[u8], sta
     if exclusive_create { return Err(Errno::EEXIST); }
     if oflags & O_DIRECTORY != 0 { return Err(Errno::ENOTDIR); }
     refuse_exchange_input_write(resolved, oflags)?;
-    if oflags & O_PATH != 0 {
-        check_search_path(proc, host, resolved)?;
-    } else {
-        check_open_permissions(proc, host, resolved, oflags)?;
+    if oflags & O_PATH == 0 {
+        check_open_existing(proc, &stat.ok_or(Errno::ENOENT)?, oflags)?;
     }
     open_fifo(proc, pipe_idx, resolved, oflags).map(Some)
 }
@@ -3837,10 +3796,7 @@ pub fn sys_open(
             return Err(Errno::ELOOP);
         }
     }
-    let searched_ancestors = resolved_entry.searched_ancestors;
-    let resolved_stat = resolved_entry.stat;
-    let searched_for_missing_name = searched_ancestors && resolved_stat.is_none();
-    let resolved = resolved_entry.path;
+    let ResolvedNamespacePath { path: resolved, stat: resolved_stat, parent } = resolved_entry;
 
     // /dev/fd/N and /dev/stdin|stdout|stderr — dup an existing fd
     if let Some(target_fd) = match_dev_fd(&resolved) {
@@ -3944,7 +3900,7 @@ pub fn sys_open(
         return Err(Errno::ENXIO);
     }
 
-    if let Some(fd) = try_open_fifo(proc, host, &resolved, resolved_stat, oflags, exclusive_create)? {
+    if let Some(fd) = try_open_fifo(proc, &resolved, resolved_stat, oflags, exclusive_create)? {
         return Ok(fd);
     }
 
@@ -3989,7 +3945,7 @@ pub fn sys_open(
     if crate::tmpfs::claims_path(&resolved) {
         // Enforce search/access/parent-write permissions exactly as the host
         // path does; this is host-free for tmpfs paths (fs_stat is tmpfs-aware).
-        check_resolved_open(proc, host, &resolved, resolved_stat, searched_ancestors, oflags)?;
+        check_resolved_open(proc, host, &resolved, resolved_stat, parent, oflags)?;
         if oflags & O_CREAT != 0 {
             tmpfs_stamp_now(host)?;
         }
@@ -4016,8 +3972,7 @@ pub fn sys_open(
         if oflags & (O_CREAT | O_TRUNC) != 0 && crate::rootfs::is_kifs_root() {
             host.hand_to_kernel_worker()?;
         }
-        let creating = oflags & O_CREAT != 0 && searched_for_missing_name;
-        check_resolved_open(proc, host, &resolved, resolved_stat, searched_ancestors, oflags)?;
+        let creating = check_resolved_open(proc, host, &resolved, resolved_stat, parent, oflags)?;
         if oflags & O_CREAT != 0 {
             tmpfs_stamp_now(host)?;
         }
@@ -4030,7 +3985,7 @@ pub fn sys_open(
         return open_rootfs(proc, resolved, oflags, effective_mode);
     }
 
-    let missing = check_resolved_open(proc, host, &resolved, resolved_stat, searched_ancestors, oflags)?;
+    let missing = check_resolved_open(proc, host, &resolved, resolved_stat, parent, oflags)?;
 
     open_host_file(proc, host, resolved, oflags, effective_mode, missing)
 }
@@ -9281,29 +9236,21 @@ fn match_pty_stat(resolved: &[u8]) -> Option<WasmStat> {
     pty_pair_stat(pty_slave_index(resolved)?)
 }
 
-fn unix_socket_path_stat(
-    proc: &Process,
-    host: &mut dyn HostIO,
-    resolved: &[u8],
-    follow: bool,
-) -> Result<Option<WasmStat>, Errno> {
-    let registry = unsafe { crate::unix_socket::global_unix_socket_registry() };
-    if !registry.contains(resolved) {
-        return Ok(None);
+/// The record of a FIFO or a bound AF_UNIX socket, whose type the kernel
+/// keeps, from the one the walk that resolved the path found.
+///
+/// The socket's owner, mode and times are those of its file, so `chown(2)`,
+/// `chmod(2)` and `stat(2)` round-trip as they do for any other file. The
+/// walk already reports a FIFO as one (`fifo_path_stat_raw`).
+fn special_file_stat(resolved: &[u8], found: WasmStat) -> Option<WasmStat> {
+    if unsafe { crate::fifo::global_fifo_table() }.lookup(resolved).is_some() {
+        return Some(found);
     }
-
-    // Filesystem-backed AF_UNIX sockets have ordinary path metadata. The
-    // socket registry tells Kandelo that the path should report S_IFSOCK, but
-    // uid/gid/mode/timestamps still come from the underlying VFS inode so
-    // chown(2), chmod(2), and stat(2) round-trip like a POSIX socket node.
-    check_search_path(proc, host, resolved)?;
-    let mut st = if follow {
-        fs_stat(host, resolved)?
-    } else {
-        fs_lstat(host, resolved)?
-    };
-    st.st_mode = wasm_posix_shared::mode::S_IFSOCK | (st.st_mode & 0o7777);
-    Ok(Some(st))
+    let sockets = unsafe { crate::unix_socket::global_unix_socket_registry() };
+    sockets.contains(resolved).then(|| WasmStat {
+        st_mode: wasm_posix_shared::mode::S_IFSOCK | (found.st_mode & 0o7777),
+        ..found
+    })
 }
 
 fn fifo_path_stat_raw(
@@ -9343,22 +9290,6 @@ fn fifo_path_stat_raw(
     st.st_nlink = pipe.fifo_name_count();
     pipe.update_fifo_metadata(st);
     Ok(Some(st))
-}
-
-fn fifo_path_stat(
-    proc: &Process,
-    host: &mut dyn HostIO,
-    resolved: &[u8],
-    follow: bool,
-) -> Result<Option<WasmStat>, Errno> {
-    if unsafe { crate::fifo::global_fifo_table() }
-        .lookup(resolved)
-        .is_none()
-    {
-        return Ok(None);
-    }
-    check_search_path(proc, host, resolved)?;
-    fifo_path_stat_raw(host, resolved, follow)
 }
 
 fn named_fifo_pipe_idx(proc: &Process, fd: i32) -> Result<Option<usize>, Errno> {
@@ -9429,7 +9360,7 @@ pub fn sys_stat(proc: &mut Process, host: &mut dyn HostIO, path: &[u8]) -> Resul
         stat_lease::record(proc, path, wasm_posix_shared::Syscall::Stat as u32, 0, hit);
         return Ok(hit);
     }
-    let ResolvedNamespacePath { path: resolved, stat, searched_ancestors } = resolve_namespace_path(proc, host, path, PathResolveOptions::FOLLOW)?;
+    let ResolvedNamespacePath { path: resolved, stat, .. } = resolve_namespace_path(proc, host, path, PathResolveOptions::FOLLOW)?;
     if let Some(dev) = match_virtual_device(&resolved) {
         return Ok(virtual_device_stat(
             dev,
@@ -9461,10 +9392,8 @@ pub fn sys_stat(proc: &mut Process, host: &mut dyn HostIO, path: &[u8]) -> Resul
     if let Some(st) = synthetic_file_stat(&resolved, proc.effective_uid(), proc.effective_gid())? {
         return Ok(st);
     }
-    if let Some(st) = fifo_path_stat(proc, host, &resolved, true)? {
-        return Ok(st);
-    }
-    if let Some(st) = unix_socket_path_stat(proc, host, &resolved, true)? {
+    let metadata = stat.ok_or(Errno::ENOENT)?;
+    if let Some(st) = special_file_stat(&resolved, metadata) {
         return Ok(st);
     }
     // VFS is the source of truth for ownership: host_stat already returns the
@@ -9476,17 +9405,12 @@ pub fn sys_stat(proc: &mut Process, host: &mut dyn HostIO, path: &[u8]) -> Resul
     // more: once to check the ancestors and once from the mount root. Only
     // the rootfs, which this kernel owns, may remember the record: a host
     // mount can change outside the kernel.
-    if searched_ancestors {
-        let metadata = stat.ok_or(Errno::ENOENT)?;
-        if crate::rootfs::claims_path(&resolved)
-            && request.is_some_and(|request| request.remember(&resolved, metadata))
-        {
-            stat_lease::record(proc, path, wasm_posix_shared::Syscall::Stat as u32, 0, metadata);
-        }
-        return Ok(metadata);
+    if crate::rootfs::claims_path(&resolved)
+        && request.is_some_and(|request| request.remember(&resolved, metadata))
+    {
+        stat_lease::record(proc, path, wasm_posix_shared::Syscall::Stat as u32, 0, metadata);
     }
-    check_search_path(proc, host, &resolved)?;
-    fs_stat(host, &resolved)
+    Ok(metadata)
 }
 
 pub fn sys_lstat(
@@ -9499,7 +9423,7 @@ pub fn sys_lstat(
         stat_lease::record(proc, path, wasm_posix_shared::Syscall::Lstat as u32, 0, hit);
         return Ok(hit);
     }
-    let ResolvedNamespacePath { path: resolved, stat, searched_ancestors } = resolve_namespace_path(proc, host, path, PathResolveOptions::NOFOLLOW)?;
+    let ResolvedNamespacePath { path: resolved, stat, .. } = resolve_namespace_path(proc, host, path, PathResolveOptions::NOFOLLOW)?;
     if let Some(dev) = match_virtual_device(&resolved) {
         return Ok(virtual_device_stat(
             dev,
@@ -9531,10 +9455,8 @@ pub fn sys_lstat(
     if let Some(st) = synthetic_file_stat(&resolved, proc.effective_uid(), proc.effective_gid())? {
         return Ok(st);
     }
-    if let Some(st) = fifo_path_stat(proc, host, &resolved, false)? {
-        return Ok(st);
-    }
-    if let Some(st) = unix_socket_path_stat(proc, host, &resolved, false)? {
+    let metadata = stat.ok_or(Errno::ENOENT)?;
+    if let Some(st) = special_file_stat(&resolved, metadata) {
         return Ok(st);
     }
     // VFS is the source of truth for ownership: host_lstat already returns the
@@ -9546,17 +9468,12 @@ pub fn sys_lstat(
     // more: once to check the ancestors and once from the mount root. Only
     // the rootfs, which this kernel owns, may remember the record: a host
     // mount can change outside the kernel.
-    if searched_ancestors {
-        let metadata = stat.ok_or(Errno::ENOENT)?;
-        if crate::rootfs::claims_path(&resolved)
-            && request.is_some_and(|request| request.remember(&resolved, metadata))
-        {
-            stat_lease::record(proc, path, wasm_posix_shared::Syscall::Lstat as u32, 0, metadata);
-        }
-        return Ok(metadata);
+    if crate::rootfs::claims_path(&resolved)
+        && request.is_some_and(|request| request.remember(&resolved, metadata))
+    {
+        stat_lease::record(proc, path, wasm_posix_shared::Syscall::Lstat as u32, 0, metadata);
     }
-    check_search_path(proc, host, &resolved)?;
-    fs_lstat(host, &resolved)
+    Ok(metadata)
 }
 
 pub fn sys_mkdir(
@@ -9573,37 +9490,37 @@ pub fn sys_mkdir(
     if entry.stat.is_some() {
         return Err(Errno::EEXIST);
     }
-    let resolved = entry.path;
-    begin_entry_change(host, &[&resolved])?;
+    let resolved = &entry.path;
+    begin_entry_change(host, &[resolved])?;
     // In-kernel tmpfs owns the scratch mounts; create the directory in Rust and
     // assign ownership from the caller's credentials directly.
-    if crate::tmpfs::claims_path(&resolved) {
+    if crate::tmpfs::claims_path(resolved) {
         let effective_mode = mode & !proc.umask;
-        check_parent_writable(proc, host, &resolved)?;
+        check_parent_writable(proc, host, &entry)?;
         tmpfs_stamp_now(host)?;
-        crate::exchange::policy::check_create(&resolved)?;
+        crate::exchange::policy::check_create(resolved)?;
         return crate::tmpfs::mkdir(
-            &resolved,
+            resolved,
             effective_mode,
             proc.effective_uid(),
             proc.effective_gid(),
         );
     }
-    if crate::rootfs::claims_path(&resolved) {
+    if crate::rootfs::claims_path(resolved) {
         let effective_mode = mode & !proc.umask;
-        check_parent_writable(proc, host, &resolved)?;
+        check_parent_writable(proc, host, &entry)?;
         tmpfs_stamp_now(host)?;
         return crate::rootfs::mkdir(
-            &resolved,
+            resolved,
             effective_mode,
             proc.effective_uid(),
             proc.effective_gid(),
         );
     }
-    ensure_host_mutable_namespace_path(&resolved)?;
+    ensure_host_mutable_namespace_path(resolved)?;
     let effective_mode = mode & !proc.umask;
-    check_parent_writable(proc, host, &resolved)?;
-    crate::hostdir::mkdir(host, &resolved, effective_mode, proc.effective_uid(), proc.effective_gid())
+    check_parent_writable(proc, host, &entry)?;
+    crate::hostdir::mkdir(host, resolved, effective_mode, proc.effective_uid(), proc.effective_gid())
 }
 
 /// unlink on a tmpfs path. Unlinking a published exchange output withdraws
@@ -9658,17 +9575,16 @@ pub fn sys_rmdir(proc: &mut Process, host: &mut dyn HostIO, path: &[u8]) -> Resu
     let resolved = resolution.path.as_slice();
     begin_entry_change(host, &[resolved])?;
     if crate::tmpfs::claims_path(resolved) {
-        check_may_delete(proc, host, resolved)?;
+        check_may_delete(proc, host, &resolution)?;
         return tmpfs_rmdir(resolved);
     }
     if crate::rootfs::claims_path(resolved) {
-        check_resolved_rootfs_delete(proc, host, &resolution)?;
+        check_may_delete(proc, host, &resolution)?;
         tmpfs_stamp_now(host)?;
         return crate::rootfs::rmdir(resolved);
     }
     ensure_host_mutable_namespace_path(resolved)?;
-    check_parent_writable(proc, host, resolved)?;
-    check_sticky_child(proc, host, resolved)?;
+    check_may_delete(proc, host, &resolution)?;
     crate::hostdir::rmdir(host, resolved)
 }
 
@@ -9716,7 +9632,7 @@ fn make_fifo(
     // the ordinary tmpfs path like any inode — while the fifo/pipe table holds the
     // rendezvous pipe keyed by path. This mirrors the AF_UNIX socket node path.
     if crate::tmpfs::claims_path(&resolved.path) {
-        check_parent_writable(proc, host, &resolved.path)?;
+        check_parent_writable(proc, host, &resolved)?;
         tmpfs_stamp_now(host)?;
         let effective_mode = mode & !proc.umask;
         crate::exchange::policy::check_create(&resolved.path)?;
@@ -9739,7 +9655,7 @@ fn make_fifo(
     // `Special(S_IFIFO)` inode owns the metadata; the pipe/fifo table holds the
     // rendezvous pipe keyed by path; no host marker file).
     if crate::rootfs::claims_path(&resolved.path) {
-        check_parent_writable(proc, host, &resolved.path)?;
+        check_parent_writable(proc, host, &resolved)?;
         tmpfs_stamp_now(host)?;
         let effective_mode = mode & !proc.umask;
         crate::rootfs::mknod_special(
@@ -9756,7 +9672,7 @@ fn make_fifo(
         return Ok(());
     }
     ensure_host_mutable_namespace_path(&resolved.path)?;
-    check_parent_writable(proc, host, &resolved.path)?;
+    check_parent_writable(proc, host, &resolved)?;
 
     let effective_mode = mode & !proc.umask;
     let flags = O_CREAT | O_EXCL | O_WRONLY;
@@ -10053,7 +9969,7 @@ pub fn sys_unlink(proc: &Process, host: &mut dyn HostIO, path: &[u8]) -> Result<
     // (waking any parked datagram senders) before removing the tmpfs node.
     begin_entry_change(host, &[resolved])?;
     if crate::tmpfs::claims_path(resolved) {
-        check_may_delete(proc, host, resolved)?;
+        check_may_delete(proc, host, &resolution)?;
         if let Some(result) = unlink_fifo_marker(host, resolved) {
             return result;
         }
@@ -10068,15 +9984,14 @@ pub fn sys_unlink(proc: &Process, host: &mut dyn HostIO, path: &[u8]) -> Result<
     // fifo lives in the fifo/pipe table, a bound AF_UNIX socket in the registry;
     // drop those before removing the tree entry.
     if crate::rootfs::claims_path(resolved) {
-        check_resolved_rootfs_delete(proc, host, &resolution)?;
+        check_may_delete(proc, host, &resolution)?;
         return unlink_rootfs_entry(host, resolved);
     }
     if let Some(result) = unlink_devfs_socket_name(proc, resolved) {
         return result;
     }
     ensure_host_mutable_namespace_path(resolved)?;
-    check_parent_writable(proc, host, resolved)?;
-    check_sticky_child(proc, host, resolved)?;
+    check_may_delete(proc, host, &resolution)?;
     if let Some(result) = unlink_fifo_marker(host, resolved) {
         return result;
     }
@@ -10114,52 +10029,47 @@ pub fn sys_rename(
     } else {
         PathResolveOptions::CREATE_ENTRY
     };
-    let new = resolve_namespace_path(proc, host, newpath, new_options)?.path;
-    let old = old_entry.path;
-    begin_entry_change(host, &[&old, &new])?;
+    let new_entry = resolve_namespace_path(proc, host, newpath, new_options)?;
+    let (old, new) = (&old_entry.path, &new_entry.path);
+    begin_entry_change(host, &[old, new])?;
     // Route by in-kernel tmpfs authority: both endpoints on tmpfs → in-kernel
     // rename; a tmpfs/host mix is a cross-filesystem rename → EXDEV.
-    let old_tmpfs = crate::tmpfs::claims_path(&old);
-    let new_tmpfs = crate::tmpfs::claims_path(&new);
+    let old_tmpfs = crate::tmpfs::claims_path(old);
+    let new_tmpfs = crate::tmpfs::claims_path(new);
     if old_tmpfs || new_tmpfs {
         if old_tmpfs != new_tmpfs {
             return Err(Errno::EXDEV);
         }
-        check_may_rename(proc, host, &old, &new)?;
-        if crate::exchange::policy::check_rename(&old, &new)?
+        check_may_rename(proc, host, &old_entry, &new_entry)?;
+        if crate::exchange::policy::check_rename(old, new)?
             == crate::exchange::policy::Rename::Publish
         {
             tmpfs_stamp_now(host)?;
-            return crate::exchange::outputs::publish(&old, &new, exchange_now_ms(host)?);
+            return crate::exchange::outputs::publish(old, new, exchange_now_ms(host)?);
         }
         // A tmpfs fifo lives in the fifo/pipe table keyed by path (alongside its
         // Special inode), and an AF_UNIX socket in the unix-socket registry.
         // Advance a displaced fifo's cached ctime and rekey both registries
         // across the move, exactly as the host path does below.
-        rename_with_fifo_registration(host, &old, &new, |_| crate::tmpfs::rename(&old, &new))?;
+        rename_with_fifo_registration(host, old, new, |_| crate::tmpfs::rename(old, new))?;
         return Ok(());
     }
     // Route by in-kernel rootfs authority (neither endpoint is tmpfs here). Both
     // on rootfs → in-kernel rename; a rootfs/host (or rootfs/tmpfs) mix → EXDEV.
-    let old_rootfs = crate::rootfs::claims_path(&old);
-    let new_rootfs = crate::rootfs::claims_path(&new);
+    let old_rootfs = crate::rootfs::claims_path(old);
+    let new_rootfs = crate::rootfs::claims_path(new);
     if old_rootfs || new_rootfs {
         if old_rootfs != new_rootfs {
             return Err(Errno::EXDEV);
         }
-        check_may_rename(proc, host, &old, &new)?;
-        rename_rootfs_entry(host, &old, &new)?;
+        check_may_rename(proc, host, &old_entry, &new_entry)?;
+        rename_rootfs_entry(host, old, new)?;
         return Ok(());
     }
-    ensure_host_mutable_namespace_path(&old)?;
-    ensure_host_mutable_namespace_path(&new)?;
-    check_parent_writable(proc, host, &old)?;
-    check_parent_writable(proc, host, &new)?;
-    check_sticky_child(proc, host, &old)?;
-    if fs_lstat(host, &new).is_ok() {
-        check_sticky_child(proc, host, &new)?;
-    }
-    rename_with_fifo_registration(host, &old, &new, |host| crate::hostdir::rename(host, &old, &new))?;
+    ensure_host_mutable_namespace_path(old)?;
+    ensure_host_mutable_namespace_path(new)?;
+    check_may_rename(proc, host, &old_entry, &new_entry)?;
+    rename_with_fifo_registration(host, old, new, |host| crate::hostdir::rename(host, old, new))?;
     Ok(())
 }
 
@@ -10170,38 +10080,36 @@ pub fn sys_link(
     newpath: &[u8],
 ) -> Result<(), Errno> {
     let old = resolve_namespace_path(proc, host, oldpath, PathResolveOptions::NOFOLLOW)?.path;
-    let new = resolve_namespace_path(proc, host, newpath, PathResolveOptions::CREATE_ENTRY)?.path;
-    begin_entry_change(host, &[&old, &new])?;
+    let new_entry = resolve_namespace_path(proc, host, newpath, PathResolveOptions::CREATE_ENTRY)?;
+    let new = &new_entry.path;
+    begin_entry_change(host, &[&old, new])?;
     // Route by tmpfs authority: both endpoints on tmpfs → in-kernel hard link;
     // a tmpfs/host mix (or cross-scratch-mount) → EXDEV.
     let old_tmpfs = crate::tmpfs::claims_path(&old);
-    let new_tmpfs = crate::tmpfs::claims_path(&new);
+    let new_tmpfs = crate::tmpfs::claims_path(new);
     if old_tmpfs || new_tmpfs {
         if old_tmpfs != new_tmpfs {
             return Err(Errno::EXDEV);
         }
-        check_search_path(proc, host, &old)?;
-        check_parent_writable(proc, host, &new)?;
+        check_parent_writable(proc, host, &new_entry)?;
         tmpfs_stamp_now(host)?;
-        crate::exchange::policy::check_link(&old, &new)?;
-        return link_with_fifo_registration(&old, &new, || crate::tmpfs::link(&old, &new));
+        crate::exchange::policy::check_link(&old, new)?;
+        return link_with_fifo_registration(&old, new, || crate::tmpfs::link(&old, new));
     }
     let old_rootfs = crate::rootfs::claims_path(&old);
-    let new_rootfs = crate::rootfs::claims_path(&new);
+    let new_rootfs = crate::rootfs::claims_path(new);
     if old_rootfs || new_rootfs {
         if old_rootfs != new_rootfs {
             return Err(Errno::EXDEV);
         }
-        check_search_path(proc, host, &old)?;
-        check_parent_writable(proc, host, &new)?;
+        check_parent_writable(proc, host, &new_entry)?;
         tmpfs_stamp_now(host)?;
-        return link_with_fifo_registration(&old, &new, || crate::rootfs::link(&old, &new));
+        return link_with_fifo_registration(&old, new, || crate::rootfs::link(&old, new));
     }
     ensure_host_mutable_namespace_path(&old)?;
-    ensure_host_mutable_namespace_path(&new)?;
-    check_search_path(proc, host, &old)?;
-    check_parent_writable(proc, host, &new)?;
-    link_with_fifo_registration(&old, &new, || crate::hostdir::link(host, &old, &new))
+    ensure_host_mutable_namespace_path(new)?;
+    check_parent_writable(proc, host, &new_entry)?;
+    link_with_fifo_registration(&old, new, || crate::hostdir::link(host, &old, new))
 }
 
 pub fn sys_symlink(
@@ -10211,22 +10119,23 @@ pub fn sys_symlink(
     linkpath: &[u8],
 ) -> Result<(), Errno> {
     // Note: symlink target is stored as-is (not resolved), but linkpath is resolved
-    let link = resolve_namespace_path(proc, host, linkpath, PathResolveOptions::CREATE_ENTRY)?.path;
-    begin_entry_change(host, &[&link])?;
-    if crate::tmpfs::claims_path(&link) {
-        check_parent_writable(proc, host, &link)?;
+    let entry = resolve_namespace_path(proc, host, linkpath, PathResolveOptions::CREATE_ENTRY)?;
+    let link = &entry.path;
+    begin_entry_change(host, &[link])?;
+    if crate::tmpfs::claims_path(link) {
+        check_parent_writable(proc, host, &entry)?;
         tmpfs_stamp_now(host)?;
-        crate::exchange::policy::check_create(&link)?;
-        return crate::tmpfs::symlink(target, &link, proc.effective_uid(), proc.effective_gid());
+        crate::exchange::policy::check_create(link)?;
+        return crate::tmpfs::symlink(target, link, proc.effective_uid(), proc.effective_gid());
     }
-    if crate::rootfs::claims_path(&link) {
-        check_parent_writable(proc, host, &link)?;
+    if crate::rootfs::claims_path(link) {
+        check_parent_writable(proc, host, &entry)?;
         tmpfs_stamp_now(host)?;
-        return crate::rootfs::symlink(target, &link, proc.effective_uid(), proc.effective_gid());
+        return crate::rootfs::symlink(target, link, proc.effective_uid(), proc.effective_gid());
     }
-    ensure_host_mutable_namespace_path(&link)?;
-    check_parent_writable(proc, host, &link)?;
-    crate::hostdir::symlink(host, target, &link)
+    ensure_host_mutable_namespace_path(link)?;
+    check_parent_writable(proc, host, &entry)?;
+    crate::hostdir::symlink(host, target, link)
 }
 
 pub fn sys_readlink(
@@ -10273,7 +10182,6 @@ pub fn sys_readlink(
         return crate::rootfs::readlink(&resolved, buf);
     }
 
-    check_search_path(proc, host, &resolved)?;
     crate::hostdir::readlink(host, &resolved, buf)
 }
 
@@ -10283,17 +10191,17 @@ pub fn sys_chmod(
     path: &[u8],
     mode: u32,
 ) -> Result<(), Errno> {
-    let resolved = resolve_namespace_path(proc, host, path, PathResolveOptions::FOLLOW)?.path;
+    let entry = resolve_namespace_path(proc, host, path, PathResolveOptions::FOLLOW)?;
+    let st = entry.stat.ok_or(Errno::ENOENT)?;
+    let resolved = entry.path;
     begin_entry_change(host, &[&resolved])?;
-    if chmod_pty_path(proc, host, &resolved, mode)?.is_some() {
+    if chmod_pty_path(proc, &resolved, mode)?.is_some() {
         return Ok(());
     }
     if let Some(result) = chmod_devfs_socket_name(proc, &resolved, mode) {
         return result;
     }
     ensure_host_mutable_namespace_path(&resolved)?;
-    check_search_path(proc, host, &resolved)?;
-    let st = fs_stat(host, &resolved)?;
     check_owner_or_root(proc, &st)?;
     if crate::tmpfs::claims_path(&resolved) {
         tmpfs_stamp_now(host)?;
@@ -10308,14 +10216,12 @@ pub fn sys_chmod(
 
 fn chmod_pty_path(
     proc: &Process,
-    host: &mut dyn HostIO,
     resolved: &[u8],
     mode: u32,
 ) -> Result<Option<()>, Errno> {
     let Some(pty_idx) = pty_slave_index(resolved) else {
         return Ok(None);
     };
-    check_search_path(proc, host, resolved)?;
     let st = pty_pair_stat(pty_idx).ok_or(Errno::ENOENT)?;
     check_owner_or_root(proc, &st)?;
     let pty = crate::pty::get_pty(pty_idx).ok_or(Errno::ENOENT)?;
@@ -10358,7 +10264,6 @@ fn prepare_chown_ids(
 
 fn chown_pty_path(
     proc: &Process,
-    host: &mut dyn HostIO,
     resolved: &[u8],
     uid: u32,
     gid: u32,
@@ -10366,7 +10271,6 @@ fn chown_pty_path(
     let Some(pty_idx) = pty_slave_index(resolved) else {
         return Ok(None);
     };
-    check_search_path(proc, host, resolved)?;
     let st = pty_pair_stat(pty_idx).ok_or(Errno::ENOENT)?;
     let (uid, gid) = prepare_chown_ids(proc, &st, uid, gid)?;
     let pty = crate::pty::get_pty(pty_idx).ok_or(Errno::ENOENT)?;
@@ -10381,14 +10285,14 @@ pub fn sys_chown(
     uid: u32,
     gid: u32,
 ) -> Result<(), Errno> {
-    let resolved = resolve_namespace_path(proc, host, path, PathResolveOptions::FOLLOW)?.path;
+    let entry = resolve_namespace_path(proc, host, path, PathResolveOptions::FOLLOW)?;
+    let st = entry.stat.ok_or(Errno::ENOENT)?;
+    let resolved = entry.path;
     begin_entry_change(host, &[&resolved])?;
-    if chown_pty_path(proc, host, &resolved, uid, gid)?.is_some() {
+    if chown_pty_path(proc, &resolved, uid, gid)?.is_some() {
         return Ok(());
     }
     ensure_host_mutable_namespace_path(&resolved)?;
-    check_search_path(proc, host, &resolved)?;
-    let st = fs_stat(host, &resolved)?;
     let (uid, gid) = prepare_chown_ids(proc, &st, uid, gid)?;
     if crate::tmpfs::claims_path(&resolved) {
         tmpfs_stamp_now(host)?;
@@ -10410,11 +10314,10 @@ pub fn sys_lchown(
 ) -> Result<(), Errno> {
     let resolved = resolve_namespace_path(proc, host, path, PathResolveOptions::NOFOLLOW)?;
     begin_entry_change(host, &[&resolved.path])?;
-    if chown_pty_path(proc, host, &resolved.path, uid, gid)?.is_some() {
+    if chown_pty_path(proc, &resolved.path, uid, gid)?.is_some() {
         return Ok(());
     }
     ensure_host_mutable_namespace_path(&resolved.path)?;
-    check_search_path(proc, host, &resolved.path)?;
     let st = resolved.stat.ok_or(Errno::ENOENT)?;
     let (uid, gid) = prepare_chown_ids(proc, &st, uid, gid)?;
     if crate::tmpfs::claims_path(&resolved.path) {
@@ -12147,19 +12050,25 @@ pub fn sys_utimensat(
     }
 
     let nofollow = flags & AT_SYMLINK_NOFOLLOW != 0;
-    let resolved = if path.is_empty() && dirfd != wasm_posix_shared::flags::AT_FDCWD {
+    let (resolved, found) = if path.is_empty() && dirfd != wasm_posix_shared::flags::AT_FDCWD {
         let entry = proc.fd_table.get(dirfd)?;
         let ofd = proc.ofd_table.get(entry.ofd_ref.0).ok_or(Errno::EBADF)?;
-        ofd.path.to_vec()
+        (ofd.path.to_vec(), None)
     } else {
         let options = if nofollow { PathResolveOptions::NOFOLLOW } else { PathResolveOptions::FOLLOW };
-        resolve_at_path(proc, host, dirfd, path, options)?.path
+        let entry = resolve_at_path(proc, host, dirfd, path, options)?;
+        (entry.path, Some(entry.stat.ok_or(Errno::ENOENT)?))
     };
     begin_entry_change(host, &[&resolved])?;
     ensure_host_mutable_namespace_path(&resolved)?;
 
-    check_search_path(proc, host, &resolved)?;
-    let st = if nofollow { fs_lstat(host, &resolved)? } else { fs_stat(host, &resolved)? };
+    let st = match found {
+        Some(found) => found,
+        None => {
+            check_search_path(proc, host, &resolved)?;
+            if nofollow { fs_lstat(host, &resolved)? } else { fs_stat(host, &resolved)? }
+        }
+    };
     if !check_utimens_permissions(proc, &st, times)? {
         return Ok(());
     }
@@ -16259,7 +16168,7 @@ pub fn sys_bind(
             // Extract path: starts at offset 2, null-terminated
             let path_bytes = checked_sockaddr_un_path(addr)?;
             let abstract_unix = path_bytes.first().copied() == Some(0);
-            let (resolved, original) = if abstract_unix {
+            let (entry, original) = if abstract_unix {
                 if path_bytes.len() < 2 {
                     return Err(Errno::EINVAL);
                 }
@@ -16268,7 +16177,7 @@ pub fn sys_bind(
                 // filesystem inode is created and embedded/trailing NUL bytes
                 // are part of the address.
                 let original = crate::IoBuffer::copy_from(path_bytes)?;
-                (original.to_vec(), original)
+                (ResolvedNamespacePath { path: original.to_vec(), stat: None, parent: None }, original)
             } else {
                 let path_end = path_bytes
                     .iter()
@@ -16284,11 +16193,11 @@ pub fn sys_bind(
                         host,
                         &original,
                         PathResolveOptions::CREATE_SOCKET_ENTRY,
-                    )?
-                    .path,
+                    )?,
                     original,
                 )
             };
+            let ResolvedNamespacePath { path: resolved, stat, parent } = entry;
 
             // POSIX: bind() must create a filesystem inode at sun_path so
             // chmod/stat/ls find a node there. Do that first via host O_CREAT|
@@ -16326,7 +16235,7 @@ pub fn sys_bind(
                 if is_devfs_namespace_path(&resolved) && !is_delegated_devfs_path(&resolved) {
                     return Err(Errno::EADDRINUSE);
                 }
-                check_open_permissions(proc, host, &resolved, O_CREAT | O_EXCL | O_WRONLY)?;
+                check_resolved_open(proc, host, &resolved, stat, parent, O_CREAT | O_EXCL | O_WRONLY)?;
                 // Linux pathname sockets start with every permission bit enabled,
                 // filtered through the creating process's umask. Abstract sockets
                 // have no backing VFS inode at all.
@@ -18075,10 +17984,7 @@ pub fn sys_openat(
             return Err(Errno::ELOOP);
         }
     }
-    let searched_ancestors = resolved_entry.searched_ancestors;
-    let resolved_stat = resolved_entry.stat;
-    let searched_for_missing_name = searched_ancestors && resolved_stat.is_none();
-    let resolved = resolved_entry.path;
+    let ResolvedNamespacePath { path: resolved, stat: resolved_stat, parent } = resolved_entry;
 
     // /dev/fd/N and /dev/stdin|stdout|stderr — dup an existing fd
     if let Some(target_fd) = match_dev_fd(&resolved) {
@@ -18180,7 +18086,7 @@ pub fn sys_openat(
         return Err(Errno::ENXIO);
     }
 
-    if let Some(fd) = try_open_fifo(proc, host, &resolved, resolved_stat, oflags, exclusive_create)? {
+    if let Some(fd) = try_open_fifo(proc, &resolved, resolved_stat, oflags, exclusive_create)? {
         return Ok(fd);
     }
 
@@ -18231,7 +18137,7 @@ pub fn sys_openat(
     if crate::tmpfs::claims_path(&resolved) {
         // Enforce search/access/parent-write permissions exactly as the host
         // path does; this is host-free for tmpfs paths (fs_stat is tmpfs-aware).
-        check_resolved_open(proc, host, &resolved, resolved_stat, searched_ancestors, oflags)?;
+        check_resolved_open(proc, host, &resolved, resolved_stat, parent, oflags)?;
         if oflags & O_CREAT != 0 {
             tmpfs_stamp_now(host)?;
         }
@@ -18258,8 +18164,7 @@ pub fn sys_openat(
         if oflags & (O_CREAT | O_TRUNC) != 0 && crate::rootfs::is_kifs_root() {
             host.hand_to_kernel_worker()?;
         }
-        let creating = oflags & O_CREAT != 0 && searched_for_missing_name;
-        check_resolved_open(proc, host, &resolved, resolved_stat, searched_ancestors, oflags)?;
+        let creating = check_resolved_open(proc, host, &resolved, resolved_stat, parent, oflags)?;
         if oflags & O_CREAT != 0 {
             tmpfs_stamp_now(host)?;
         }
@@ -18272,7 +18177,7 @@ pub fn sys_openat(
         return open_rootfs(proc, resolved, oflags, effective_mode);
     }
 
-    let missing = check_resolved_open(proc, host, &resolved, resolved_stat, searched_ancestors, oflags)?;
+    let missing = check_resolved_open(proc, host, &resolved, resolved_stat, parent, oflags)?;
 
     open_host_file(proc, host, resolved, oflags, effective_mode, missing)
 }
@@ -18314,7 +18219,7 @@ pub fn sys_fstatat(
         stat_lease::record(proc, path, wasm_posix_shared::Syscall::Fstatat as u32, flags, hit);
         return Ok(hit);
     }
-    let ResolvedNamespacePath { path: resolved, stat, searched_ancestors } = resolve_at_path(proc, host, dirfd, path, options)?;
+    let ResolvedNamespacePath { path: resolved, stat, .. } = resolve_at_path(proc, host, dirfd, path, options)?;
     if let Some(dev) = match_virtual_device(&resolved) {
         return Ok(virtual_device_stat(
             dev,
@@ -18350,12 +18255,8 @@ pub fn sys_fstatat(
     if let Some(st) = synthetic_file_stat(&resolved, proc.effective_uid(), proc.effective_gid())? {
         return Ok(st);
     }
-    if let Some(st) = fifo_path_stat(proc, host, &resolved, flags & AT_SYMLINK_NOFOLLOW == 0)? {
-        return Ok(st);
-    }
-    if let Some(st) =
-        unix_socket_path_stat(proc, host, &resolved, flags & AT_SYMLINK_NOFOLLOW == 0)?
-    {
+    let metadata = stat.ok_or(Errno::ENOENT)?;
+    if let Some(st) = special_file_stat(&resolved, metadata) {
         return Ok(st);
     }
     // VFS is the source of truth for ownership: host_stat / host_lstat
@@ -18367,21 +18268,12 @@ pub fn sys_fstatat(
     // more: once to check the ancestors and once from the mount root. Only
     // the rootfs, which this kernel owns, may remember the record: a host
     // mount can change outside the kernel.
-    if searched_ancestors {
-        let metadata = stat.ok_or(Errno::ENOENT)?;
-        if crate::rootfs::claims_path(&resolved)
-            && request.is_some_and(|request| request.remember(&resolved, metadata))
-        {
-            stat_lease::record(proc, path, wasm_posix_shared::Syscall::Fstatat as u32, flags, metadata);
-        }
-        return Ok(metadata);
+    if crate::rootfs::claims_path(&resolved)
+        && request.is_some_and(|request| request.remember(&resolved, metadata))
+    {
+        stat_lease::record(proc, path, wasm_posix_shared::Syscall::Fstatat as u32, flags, metadata);
     }
-    check_search_path(proc, host, &resolved)?;
-    if flags & AT_SYMLINK_NOFOLLOW != 0 {
-        fs_lstat(host, &resolved)
-    } else {
-        fs_stat(host, &resolved)
-    }
+    Ok(metadata)
 }
 
 /// unlinkat -- unlink relative to directory fd.
@@ -18409,17 +18301,16 @@ pub fn sys_unlinkat(
         // Mirrors `sys_rmdir`.
         check_rmdir_final_component(path)?;
         if crate::tmpfs::claims_path(resolved) {
-            check_may_delete(proc, host, resolved)?;
+            check_may_delete(proc, host, &resolution)?;
             return tmpfs_rmdir(resolved);
         }
         if crate::rootfs::claims_path(resolved) {
-            check_resolved_rootfs_delete(proc, host, &resolution)?;
+            check_may_delete(proc, host, &resolution)?;
             tmpfs_stamp_now(host)?;
             return crate::rootfs::rmdir(resolved);
         }
         ensure_host_mutable_namespace_path(resolved)?;
-        check_parent_writable(proc, host, resolved)?;
-        check_sticky_child(proc, host, resolved)?;
+        check_may_delete(proc, host, &resolution)?;
         return crate::hostdir::rmdir(host, resolved);
     }
 
@@ -18427,7 +18318,7 @@ pub fn sys_unlinkat(
     // owning filesystem's inode store, and a bound AF_UNIX socket node also has
     // a path-keyed registry entry, so both are dropped before the node is.
     if crate::tmpfs::claims_path(resolved) {
-        check_may_delete(proc, host, resolved)?;
+        check_may_delete(proc, host, &resolution)?;
         if let Some(result) = unlink_fifo_marker(host, resolved) {
             return result;
         }
@@ -18439,7 +18330,7 @@ pub fn sys_unlinkat(
         return tmpfs_unlink(resolved);
     }
     if crate::rootfs::claims_path(resolved) {
-        check_resolved_rootfs_delete(proc, host, &resolution)?;
+        check_may_delete(proc, host, &resolution)?;
         return unlink_rootfs_entry(host, resolved);
     }
 
@@ -18447,8 +18338,7 @@ pub fn sys_unlinkat(
         return result;
     }
     ensure_host_mutable_namespace_path(resolved)?;
-    check_parent_writable(proc, host, resolved)?;
-    check_sticky_child(proc, host, resolved)?;
+    check_may_delete(proc, host, &resolution)?;
     if let Some(result) = unlink_fifo_marker(host, resolved) {
         return result;
     }
@@ -18485,35 +18375,35 @@ pub fn sys_mkdirat(
     if entry.stat.is_some() {
         return Err(Errno::EEXIST);
     }
-    let resolved = entry.path;
-    begin_entry_change(host, &[&resolved])?;
-    if crate::tmpfs::claims_path(&resolved) {
+    let resolved = &entry.path;
+    begin_entry_change(host, &[resolved])?;
+    if crate::tmpfs::claims_path(resolved) {
         let effective_mode = mode & !proc.umask;
-        check_parent_writable(proc, host, &resolved)?;
+        check_parent_writable(proc, host, &entry)?;
         tmpfs_stamp_now(host)?;
-        crate::exchange::policy::check_create(&resolved)?;
+        crate::exchange::policy::check_create(resolved)?;
         return crate::tmpfs::mkdir(
-            &resolved,
+            resolved,
             effective_mode,
             proc.effective_uid(),
             proc.effective_gid(),
         );
     }
-    if crate::rootfs::claims_path(&resolved) {
+    if crate::rootfs::claims_path(resolved) {
         let effective_mode = mode & !proc.umask;
-        check_parent_writable(proc, host, &resolved)?;
+        check_parent_writable(proc, host, &entry)?;
         tmpfs_stamp_now(host)?;
         return crate::rootfs::mkdir(
-            &resolved,
+            resolved,
             effective_mode,
             proc.effective_uid(),
             proc.effective_gid(),
         );
     }
-    ensure_host_mutable_namespace_path(&resolved)?;
+    ensure_host_mutable_namespace_path(resolved)?;
     let effective_mode = mode & !proc.umask;
-    check_parent_writable(proc, host, &resolved)?;
-    crate::hostdir::mkdir(host, &resolved, effective_mode, proc.effective_uid(), proc.effective_gid())
+    check_parent_writable(proc, host, &entry)?;
+    crate::hostdir::mkdir(host, resolved, effective_mode, proc.effective_uid(), proc.effective_gid())
 }
 
 /// renameat -- rename relative to directory fds.
@@ -18556,50 +18446,44 @@ pub fn sys_renameat2(
     if flags & RENAME_NOREPLACE != 0 && new_entry.stat.is_some() {
         return Err(Errno::EEXIST);
     }
-    let new_resolved = new_entry.path;
-    let old_resolved = old_entry.path;
-    begin_entry_change(host, &[&old_resolved, &new_resolved])?;
+    let (old_resolved, new_resolved) = (&old_entry.path, &new_entry.path);
+    begin_entry_change(host, &[old_resolved, new_resolved])?;
     // See sys_rename: both endpoints on tmpfs → in-kernel rename; a mix → EXDEV.
-    let old_tmpfs = crate::tmpfs::claims_path(&old_resolved);
-    let new_tmpfs = crate::tmpfs::claims_path(&new_resolved);
+    let old_tmpfs = crate::tmpfs::claims_path(old_resolved);
+    let new_tmpfs = crate::tmpfs::claims_path(new_resolved);
     if old_tmpfs || new_tmpfs {
         if old_tmpfs != new_tmpfs {
             return Err(Errno::EXDEV);
         }
-        check_may_rename(proc, host, &old_resolved, &new_resolved)?;
-        if crate::exchange::policy::check_rename(&old_resolved, &new_resolved)?
+        check_may_rename(proc, host, &old_entry, &new_entry)?;
+        if crate::exchange::policy::check_rename(old_resolved, new_resolved)?
             == crate::exchange::policy::Rename::Publish
         {
             tmpfs_stamp_now(host)?;
-            return crate::exchange::outputs::publish(&old_resolved, &new_resolved, exchange_now_ms(host)?);
+            return crate::exchange::outputs::publish(old_resolved, new_resolved, exchange_now_ms(host)?);
         }
         // Keep the fifo/pipe table and unix-socket registry coherent across the
         // move (see sys_rename): advance a displaced fifo's cached ctime, rekey
         // both registries.
-        rename_with_fifo_registration(host, &old_resolved, &new_resolved, |_| crate::tmpfs::rename(&old_resolved, &new_resolved))?;
+        rename_with_fifo_registration(host, old_resolved, new_resolved, |_| crate::tmpfs::rename(old_resolved, new_resolved))?;
         return Ok(());
     }
     // In-kernel rootfs authority (neither endpoint is tmpfs). Both on rootfs →
     // in-kernel rename; a rootfs/host (or rootfs/tmpfs) mix → EXDEV.
-    let old_rootfs = crate::rootfs::claims_path(&old_resolved);
-    let new_rootfs = crate::rootfs::claims_path(&new_resolved);
+    let old_rootfs = crate::rootfs::claims_path(old_resolved);
+    let new_rootfs = crate::rootfs::claims_path(new_resolved);
     if old_rootfs || new_rootfs {
         if old_rootfs != new_rootfs {
             return Err(Errno::EXDEV);
         }
-        check_may_rename(proc, host, &old_resolved, &new_resolved)?;
-        rename_rootfs_entry(host, &old_resolved, &new_resolved)?;
+        check_may_rename(proc, host, &old_entry, &new_entry)?;
+        rename_rootfs_entry(host, old_resolved, new_resolved)?;
         return Ok(());
     }
-    ensure_host_mutable_namespace_path(&old_resolved)?;
-    ensure_host_mutable_namespace_path(&new_resolved)?;
-    check_parent_writable(proc, host, &old_resolved)?;
-    check_parent_writable(proc, host, &new_resolved)?;
-    check_sticky_child(proc, host, &old_resolved)?;
-    if fs_lstat(host, &new_resolved).is_ok() {
-        check_sticky_child(proc, host, &new_resolved)?;
-    }
-    rename_with_fifo_registration(host, &old_resolved, &new_resolved, |host| crate::hostdir::rename(host, &old_resolved, &new_resolved))?;
+    ensure_host_mutable_namespace_path(old_resolved)?;
+    ensure_host_mutable_namespace_path(new_resolved)?;
+    check_may_rename(proc, host, &old_entry, &new_entry)?;
+    rename_with_fifo_registration(host, old_resolved, new_resolved, |host| crate::hostdir::rename(host, old_resolved, new_resolved))?;
     Ok(())
 }
 
@@ -22651,14 +22535,13 @@ pub fn sys_fchmodat(
     {
         return Err(Errno::EOPNOTSUPP);
     }
+    let st = resolved.stat.ok_or(Errno::ENOENT)?;
     let resolved = resolved.path;
     begin_entry_change(host, &[&resolved])?;
-    if chmod_pty_path(proc, host, &resolved, mode)?.is_some() {
+    if chmod_pty_path(proc, &resolved, mode)?.is_some() {
         return Ok(());
     }
     ensure_host_mutable_namespace_path(&resolved)?;
-    check_search_path(proc, host, &resolved)?;
-    let st = fs_stat(host, &resolved)?;
     check_owner_or_root(proc, &st)?;
     if crate::tmpfs::claims_path(&resolved) {
         tmpfs_stamp_now(host)?;
@@ -22694,11 +22577,10 @@ pub fn sys_fchownat(
     };
     let resolved = resolve_at_path(proc, host, dirfd, path, options)?;
     begin_entry_change(host, &[&resolved.path])?;
-    if chown_pty_path(proc, host, &resolved.path, uid, gid)?.is_some() {
+    if chown_pty_path(proc, &resolved.path, uid, gid)?.is_some() {
         return Ok(());
     }
     ensure_host_mutable_namespace_path(&resolved.path)?;
-    check_search_path(proc, host, &resolved.path)?;
     let st = resolved.stat.ok_or(Errno::ENOENT)?;
     let (uid, gid) = prepare_chown_ids(proc, &st, uid, gid)?;
     if crate::tmpfs::claims_path(&resolved.path) {
@@ -22733,44 +22615,41 @@ pub fn sys_linkat(
         PathResolveOptions::NOFOLLOW
     };
     let old_resolved = resolve_at_path(proc, host, olddirfd, oldpath, old_options)?.path;
-    let new_resolved = resolve_at_path(
+    let new_entry = resolve_at_path(
         proc,
         host,
         newdirfd,
         newpath,
         PathResolveOptions::CREATE_ENTRY,
-    )?
-    .path;
-    begin_entry_change(host, &[&old_resolved, &new_resolved])?;
+    )?;
+    let new_resolved = &new_entry.path;
+    begin_entry_change(host, &[&old_resolved, new_resolved])?;
     // See sys_link: both endpoints on tmpfs → in-kernel hard link; a mix → EXDEV.
     let old_tmpfs = crate::tmpfs::claims_path(&old_resolved);
-    let new_tmpfs = crate::tmpfs::claims_path(&new_resolved);
+    let new_tmpfs = crate::tmpfs::claims_path(new_resolved);
     if old_tmpfs || new_tmpfs {
         if old_tmpfs != new_tmpfs {
             return Err(Errno::EXDEV);
         }
-        check_search_path(proc, host, &old_resolved)?;
-        check_parent_writable(proc, host, &new_resolved)?;
+        check_parent_writable(proc, host, &new_entry)?;
         tmpfs_stamp_now(host)?;
-        crate::exchange::policy::check_link(&old_resolved, &new_resolved)?;
-        return link_with_fifo_registration(&old_resolved, &new_resolved, || crate::tmpfs::link(&old_resolved, &new_resolved));
+        crate::exchange::policy::check_link(&old_resolved, new_resolved)?;
+        return link_with_fifo_registration(&old_resolved, new_resolved, || crate::tmpfs::link(&old_resolved, new_resolved));
     }
     let old_rootfs = crate::rootfs::claims_path(&old_resolved);
-    let new_rootfs = crate::rootfs::claims_path(&new_resolved);
+    let new_rootfs = crate::rootfs::claims_path(new_resolved);
     if old_rootfs || new_rootfs {
         if old_rootfs != new_rootfs {
             return Err(Errno::EXDEV);
         }
-        check_search_path(proc, host, &old_resolved)?;
-        check_parent_writable(proc, host, &new_resolved)?;
+        check_parent_writable(proc, host, &new_entry)?;
         tmpfs_stamp_now(host)?;
-        return link_with_fifo_registration(&old_resolved, &new_resolved, || crate::rootfs::link(&old_resolved, &new_resolved));
+        return link_with_fifo_registration(&old_resolved, new_resolved, || crate::rootfs::link(&old_resolved, new_resolved));
     }
     ensure_host_mutable_namespace_path(&old_resolved)?;
-    ensure_host_mutable_namespace_path(&new_resolved)?;
-    check_search_path(proc, host, &old_resolved)?;
-    check_parent_writable(proc, host, &new_resolved)?;
-    link_with_fifo_registration(&old_resolved, &new_resolved, || crate::hostdir::link(host, &old_resolved, &new_resolved))
+    ensure_host_mutable_namespace_path(new_resolved)?;
+    check_parent_writable(proc, host, &new_entry)?;
+    link_with_fifo_registration(&old_resolved, new_resolved, || crate::hostdir::link(host, &old_resolved, new_resolved))
 }
 
 /// symlinkat -- create symbolic link relative to directory fd.
@@ -22784,39 +22663,39 @@ pub fn sys_symlinkat(
     newdirfd: i32,
     linkpath: &[u8],
 ) -> Result<(), Errno> {
-    let resolved_link = resolve_at_path(
+    let entry = resolve_at_path(
         proc,
         host,
         newdirfd,
         linkpath,
         PathResolveOptions::CREATE_ENTRY,
-    )?
-    .path;
-    begin_entry_change(host, &[&resolved_link])?;
-    if crate::tmpfs::claims_path(&resolved_link) {
-        check_parent_writable(proc, host, &resolved_link)?;
+    )?;
+    let resolved_link = &entry.path;
+    begin_entry_change(host, &[resolved_link])?;
+    if crate::tmpfs::claims_path(resolved_link) {
+        check_parent_writable(proc, host, &entry)?;
         tmpfs_stamp_now(host)?;
-        crate::exchange::policy::check_create(&resolved_link)?;
+        crate::exchange::policy::check_create(resolved_link)?;
         return crate::tmpfs::symlink(
             target,
-            &resolved_link,
+            resolved_link,
             proc.effective_uid(),
             proc.effective_gid(),
         );
     }
-    if crate::rootfs::claims_path(&resolved_link) {
-        check_parent_writable(proc, host, &resolved_link)?;
+    if crate::rootfs::claims_path(resolved_link) {
+        check_parent_writable(proc, host, &entry)?;
         tmpfs_stamp_now(host)?;
         return crate::rootfs::symlink(
             target,
-            &resolved_link,
+            resolved_link,
             proc.effective_uid(),
             proc.effective_gid(),
         );
     }
-    ensure_host_mutable_namespace_path(&resolved_link)?;
-    check_parent_writable(proc, host, &resolved_link)?;
-    crate::hostdir::symlink(host, target, &resolved_link)
+    ensure_host_mutable_namespace_path(resolved_link)?;
+    check_parent_writable(proc, host, &entry)?;
+    crate::hostdir::symlink(host, target, resolved_link)
 }
 
 /// readlinkat -- read symbolic link relative to directory fd.
@@ -22864,7 +22743,6 @@ pub fn sys_readlinkat(
         return crate::rootfs::readlink(&resolved, buf);
     }
 
-    check_search_path(proc, host, &resolved)?;
     crate::hostdir::readlink(host, &resolved, buf)
 }
 
@@ -28324,11 +28202,9 @@ pub(crate) mod tests {
         host.set_symlink(b"/dir/dir/link", b"realdir");
         let stat = sys_stat(&mut proc, &mut host, b"/dir/dir/link/dir/file").unwrap();
         assert_eq!(stat.st_mode & S_IFMT, S_IFREG);
-        // (stat then searches the ancestors again because the path crossed
-        // a symlink; that second walk is not this run's.)
         let looked_up: Vec<_> = host.lstat_paths.iter().map(|p| String::from_utf8_lossy(p).into_owned()).collect();
         assert_eq!(
-            looked_up[..7],
+            looked_up,
             ["/", "/dir", "/dir/dir", "/dir/dir/link", "/dir/dir/realdir", "/dir/dir/realdir/dir", "/dir/dir/realdir/dir/file"]
         );
 
@@ -28363,6 +28239,79 @@ pub(crate) mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn test_host_path_changes_look_each_name_up_once() {
+        // Creating, renaming and removing names on a host mount check the
+        // directories' permissions against what the walk that resolved the
+        // path found, and a symlink on the way adds no second walk.
+        type Change = fn(&mut Process, &mut MockHostIO) -> Result<(), Errno>;
+        let changes: [(&str, Change); 7] = [
+            ("mkdir", |proc, host| sys_mkdir(proc, host, b"/dir/link/dir/new", 0o755)),
+            ("symlink", |proc, host| sys_symlink(proc, host, b"target", b"/dir/link/dir/new")),
+            ("symlinkat", |proc, host| sys_symlinkat(proc, host, b"target", AT_FDCWD, b"/dir/link/dir/new")),
+            ("link", |proc, host| sys_link(proc, host, b"/dir/dir/dir/file", b"/dir/link/dir/new")),
+            ("unlink", |proc, host| sys_unlink(proc, host, b"/dir/link/dir/file")),
+            ("unlinkat", |proc, host| sys_unlinkat(proc, host, AT_FDCWD, b"/dir/link/dir/file", 0)),
+            ("rename", |proc, host| sys_rename(proc, host, b"/dir/dir/dir/file", b"/dir/link/dir/new")),
+        ];
+        for (call, change) in changes {
+            let mut proc = Process::new(1);
+            let mut host = MockHostIO::new();
+            host.set_symlink(b"/dir/link", b"realdir");
+            host.missing_paths.insert(b"/dir/realdir/dir/new".to_vec());
+            change(&mut proc, &mut host).unwrap_or_else(|error| panic!("{call}: {error:?}"));
+            let mut times = std::collections::BTreeMap::new();
+            for path in &host.lstat_paths {
+                *times.entry(String::from_utf8_lossy(path).into_owned()).or_insert(0) += 1;
+            }
+            // Two names are two walks from the same mount root.
+            let walks = if matches!(call, "link" | "rename") { 2 } else { 1 };
+            for (path, count) in times {
+                // A change may read the identity of the entry itself again,
+                // for what guests set on it.
+                if matches!(path.as_str(), "/dir/realdir/dir/new" | "/dir/realdir/dir/file" | "/dir/dir/dir/file") {
+                    continue;
+                }
+                let expected = if matches!(path.as_str(), "/" | "/dir") { walks } else { 1 };
+                assert_eq!(count, expected, "{call} looked up {path}: {:?}",
+                    host.lstat_paths.iter().map(|p| String::from_utf8_lossy(p)).collect::<Vec<_>>());
+            }
+        }
+    }
+
+    #[test]
+    fn test_removal_checks_hold_across_dotdot_and_symlinks() {
+        // After `..` or a symlink the walk has already passed the directory
+        // it returns to. The search permission, the write permission and the
+        // sticky-directory rule still apply to the directories the canonical
+        // path names.
+        let mut proc = user_process(15);
+        let mut host = MockHostIO::new();
+        host.set_dir_with_owner(b"/shared", 0, 0, 0o1777);
+        host.set_dir_with_owner(b"/shared/mine", 1000, 1000, 0o755);
+        host.set_file_with_owner(b"/shared/root-owned", 0, 0, 0o644, b"");
+        host.set_dir_with_owner(b"/private", 0, 0, 0o700);
+        host.set_file_with_owner(b"/private/file", 1000, 1000, 0o644, b"");
+        host.set_dir_with_owner(b"/fixed", 0, 0, 0o755);
+        host.set_file_with_owner(b"/fixed/file", 1000, 1000, 0o644, b"");
+        host.set_symlink(b"/shared/to-private", b"../private");
+        host.set_symlink(b"/shared/to-fixed", b"/fixed/");
+        host.set_symlink(b"/shared/to-shared", b"/shared/mine/..");
+        for (path, error) in [
+            (&b"/shared/mine/../root-owned"[..], Errno::EPERM),
+            (b"/shared/to-shared/root-owned", Errno::EPERM),
+            (b"/shared/to-private/file", Errno::EACCES),
+            (b"/shared/to-fixed/file", Errno::EACCES),
+            (b"/shared/mine/../../fixed/file", Errno::EACCES),
+        ] {
+            let name = String::from_utf8_lossy(path);
+            assert_eq!(sys_unlink(&mut proc, &mut host, path), Err(error), "unlink {name}");
+            assert_eq!(sys_rename(&mut proc, &mut host, path, b"/shared/mine/new"), Err(error), "rename {name}");
+        }
+        assert_eq!(sys_stat(&mut proc, &mut host, b"/shared/to-private/file").err(), Some(Errno::EACCES));
+        assert_eq!(sys_rmdir(&mut proc, &mut host, b"/shared/to-shared/mine/../../fixed/file/.."), Err(Errno::ENOTDIR));
     }
 
     #[test]
