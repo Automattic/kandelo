@@ -685,6 +685,10 @@ name = "libcxx"
 class = "platform"
 
 [[packages]]
+name = "libcxx-shared"
+class = "platform"
+
+[[packages]]
 name = "libdom"
 class = "platform"
 

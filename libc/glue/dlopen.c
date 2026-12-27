@@ -377,6 +377,10 @@ static void set_unresolved(const char *path, const char *import_module, const ch
     __kandelo_loader_set_error("unresolved side module binding: ", qualified);
 }
 
+/* Set while the libraries the program was linked against are mapped. Their
+ * constructors run afterwards, so no program code runs meanwhile. */
+static int starting;
+
 /* The rest of libc. Kandelo links libc into the program, which contains only
  * the parts it uses itself. A module can need others: on Linux and the BSDs
  * libc is a shared library, and a module can call any function of it. Here
@@ -409,6 +413,57 @@ static int find_in_libc(const char *name, uintptr_t *address, uint32_t *kind,
     }
     int found = find_module_symbol(libc_module, 0, name, address, kind, definition);
     if (found == 1) *provider = libc_module;
+    return found;
+}
+
+/* The C++ runtime (libc++, libc++abi and the unwinder), likewise a shared
+ * library on macOS, Linux and the BSDs, so that a C program can load a library
+ * written in C++. A Kandelo program contains the parts of it that it uses, and
+ * offers modules none of them unless it is linked with -rdynamic or against a
+ * C++ library. Then a module takes all it needs from libc++.so. */
+static const char libcxx_path[] = "/usr/lib/libc++.so.1";
+static struct guest_module *libcxx_module;
+
+/* Whether only the C++ runtime can have the symbol: a name of C++ code, or one
+ * that compiled C++ code calls. The two exceptions are libc's. */
+static int is_cxx_name(const char *name)
+{
+    if (!strcmp(name, "__cxa_atexit") || !strcmp(name, "__cxa_finalize")) return 0;
+    return !strncmp(name, "_Z", 2) || !strncmp(name, "__cxa_", 6) ||
+           !strncmp(name, "_Unwind_", 8) || !strcmp(name, "__gxx_personality_wasm0") ||
+           !strcmp(name, "__dynamic_cast");
+}
+
+/* As find_in_libc, for the C++ runtime. */
+static int find_in_libcxx(struct guest_module *module, const char *name, uintptr_t *address,
+                          uint32_t *kind, const char **definition,
+                          struct guest_module **provider)
+{
+    if (!is_cxx_name(name) || !strcmp(module->path, libcxx_path)) return 0;
+    /* A program that offers a part of its own runtime has to offer the rest
+     * too. A second copy beside it would have its own locale numbers and
+     * caught exceptions, and the two would work on the same objects. */
+    static const char *const offered[] = {
+        "_Znwm", "__cxa_throw", "__cxa_begin_catch", "_ZSt9terminatev",
+    };
+    for (size_t i = 0; i < sizeof(offered) / sizeof(offered[0]); ++i) {
+        uintptr_t ignored_address;
+        uint32_t ignored_kind;
+        const char *ignored_name;
+        if (__kandelo_loader_find_executable_symbol(offered[i], &ignored_address, &ignored_kind,
+                                                    &ignored_name)) return 0;
+    }
+    if (!libcxx_module) {
+        /* The linker gives a program the runtime for the libraries it is
+         * linked against, so those have no need of this. */
+        if (starting || access(libcxx_path, F_OK)) return 0;
+        struct guest_module *loaded = load_side(libcxx_path, 0);
+        if (!loaded) return -1;
+        loaded->keep = 1;
+        libcxx_module = loaded;
+    }
+    int found = find_module_symbol(libcxx_module, 0, name, address, kind, definition);
+    if (found == 1) *provider = libcxx_module;
     return found;
 }
 
@@ -520,6 +575,11 @@ static int bind_imports(struct guest_module *module, const unsigned char *metada
             found = find_in_scope(module->dependencies, module->dependency_count, import_module,
                                   name, &address, &kind, &definition, &provider);
         if (found == 0 && !import_module && !module->libc) {
+            found = find_in_libcxx(module, name, &address, &kind, &definition, &provider);
+            if (found < 0 && !weak) return 0;
+            if (found < 0) found = 0;
+        }
+        if (found == 0 && !import_module && !module->libc) {
             found = find_in_libc(name, &address, &kind, &definition, &provider);
             if (found < 0 && !weak) return 0;
             if (found < 0) found = 0;
@@ -537,10 +597,6 @@ static int bind_imports(struct guest_module *module, const unsigned char *metada
     }
     return imports == end;
 }
-
-/* Set while the libraries the program was linked against are mapped. Their
- * constructors run afterwards, so no program code runs meanwhile. */
-static int starting;
 
 /* Run the constructors of the libraries a module needs, then its own. At start
  * a library's constructor can dlopen one whose turn has not come. */
