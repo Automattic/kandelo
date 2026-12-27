@@ -24372,8 +24372,8 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * A Worker of generation (`pid`, `space`) (only thread `tid`'s, when
-   * given) has ended or failed. If it still holds the kernel lock it died
+   * The Worker of thread `tid` of generation (`pid`, `space`), or without
+   * `tid` each of its Workers, has ended or failed. If it still holds the kernel lock it died
    * inside kernel code, and the kernel state it was changing is unknown:
    * poison the lock, fail the kernel instance, and return true.
    *
@@ -24391,7 +24391,7 @@ export class CentralizedKernelWorker {
       if (tid !== undefined && generation.tid !== tid) continue;
       if (access.directPoisonIfHolder(owner)) {
         this.#failKernelInstance(new Error(
-          `${tid === undefined ? `process ${pid}'s` : `thread ${tid} of process ${pid}: its`} Worker ended `
+          `${tid === undefined || tid === pid ? `process ${pid}'s` : `thread ${tid} of process ${pid}: its`} Worker ended `
           + "while holding the kernel lock inside a direct syscall; the kernel state it was changing is unknown",
         ));
         return true;

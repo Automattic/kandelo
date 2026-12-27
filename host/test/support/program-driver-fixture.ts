@@ -26,7 +26,6 @@ export async function decidingKernel(): Promise<ProgramDriverKernel> {
     get canReportPrograms() { return real.canReportPrograms; },
     programReport: (facts, perform) => real.programReport(facts, perform),
     notifyHostProcessCrashed: vi.fn(),
-    failIfDirectWorkerHeldLock: vi.fn(() => false),
     killBlockedProcessForTeardown: vi.fn(async () => new Set<number>()),
     beginKernelTeardown: vi.fn(async () => new Set<number>()),
     deactivateProcess: vi.fn(() => true),

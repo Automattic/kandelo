@@ -124,6 +124,7 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
     forkResumeModules: () => undefined,
     retirementChecksModule: () => undefined,
     programArtifactPolicy: () => undefined,
+    failIfDirectWorkerHeldLock: () => false,
     getWorkerRealtimeClock: () => undefined,
     createStatLeaseBinding: () => undefined,
     // Direct syscalls are off in these launches.

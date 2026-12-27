@@ -110,6 +110,12 @@ const TRAP_MESSAGE_CASES = [
     expectedSignalName: "SIGSEGV",
   },
   {
+    name: "spidermonkey stack overflow",
+    message: "InternalError: too much recursion",
+    expectedSignum: SIGSEGV,
+    expectedSignalName: "SIGSEGV",
+  },
+  {
     name: "loader compile error",
     message: "CompileError: WebAssembly.compile(): expected magic word",
     expectedSignum: null,
