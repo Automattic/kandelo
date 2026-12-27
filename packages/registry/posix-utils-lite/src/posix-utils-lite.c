@@ -4,7 +4,9 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <langinfo.h>
 #include <limits.h>
+#include <locale.h>
 #include <regex.h>
 #include <stdarg.h>
 #include <stdint.h>
@@ -373,27 +375,176 @@ static int util_getconf(int argc, char **argv) {
     return 2;
 }
 
+/* The keywords POSIX defines for each category. A name prints its category's
+ * nl_langinfo() items from first to last, or the localeconv() member of the
+ * same name. */
+static const struct locale_keyword {
+    const char *category, *name;
+    nl_item first, last;
+} locale_keywords[] = {
+    {"LC_CTYPE", "charmap", CODESET, CODESET},
+    {"LC_TIME", "abday", ABDAY_1, ABDAY_7},
+    {"LC_TIME", "day", DAY_1, DAY_7},
+    {"LC_TIME", "abmon", ABMON_1, ABMON_12},
+    {"LC_TIME", "mon", MON_1, MON_12},
+    {"LC_TIME", "am_pm", AM_STR, PM_STR},
+    {"LC_TIME", "d_t_fmt", D_T_FMT, D_T_FMT},
+    {"LC_TIME", "d_fmt", D_FMT, D_FMT},
+    {"LC_TIME", "t_fmt", T_FMT, T_FMT},
+    {"LC_TIME", "t_fmt_ampm", T_FMT_AMPM, T_FMT_AMPM},
+    {"LC_TIME", "era", ERA, ERA},
+    {"LC_TIME", "era_d_fmt", ERA_D_FMT, ERA_D_FMT},
+    {"LC_TIME", "era_t_fmt", ERA_T_FMT, ERA_T_FMT},
+    {"LC_TIME", "era_d_t_fmt", ERA_D_T_FMT, ERA_D_T_FMT},
+    {"LC_TIME", "alt_digits", ALT_DIGITS, ALT_DIGITS},
+    {"LC_NUMERIC", "decimal_point", 0, 0},
+    {"LC_NUMERIC", "thousands_sep", 0, 0},
+    {"LC_NUMERIC", "grouping", 0, 0},
+    {"LC_MONETARY", "int_curr_symbol", 0, 0},
+    {"LC_MONETARY", "currency_symbol", 0, 0},
+    {"LC_MONETARY", "mon_decimal_point", 0, 0},
+    {"LC_MONETARY", "mon_thousands_sep", 0, 0},
+    {"LC_MONETARY", "mon_grouping", 0, 0},
+    {"LC_MONETARY", "positive_sign", 0, 0},
+    {"LC_MONETARY", "negative_sign", 0, 0},
+    {"LC_MONETARY", "int_frac_digits", 0, 0},
+    {"LC_MONETARY", "frac_digits", 0, 0},
+    {"LC_MONETARY", "p_cs_precedes", 0, 0},
+    {"LC_MONETARY", "p_sep_by_space", 0, 0},
+    {"LC_MONETARY", "n_cs_precedes", 0, 0},
+    {"LC_MONETARY", "n_sep_by_space", 0, 0},
+    {"LC_MONETARY", "p_sign_posn", 0, 0},
+    {"LC_MONETARY", "n_sign_posn", 0, 0},
+    {"LC_MONETARY", "int_p_cs_precedes", 0, 0},
+    {"LC_MONETARY", "int_p_sep_by_space", 0, 0},
+    {"LC_MONETARY", "int_n_cs_precedes", 0, 0},
+    {"LC_MONETARY", "int_n_sep_by_space", 0, 0},
+    {"LC_MONETARY", "int_p_sign_posn", 0, 0},
+    {"LC_MONETARY", "int_n_sign_posn", 0, 0},
+    {"LC_MESSAGES", "yesexpr", YESEXPR, YESEXPR},
+    {"LC_MESSAGES", "noexpr", NOEXPR, NOEXPR},
+};
+
+/* A localeconv() member by name: its text, its number, or its grouping. */
+static const char *locale_convention(const char *name, char *digits, size_t size) {
+    const struct lconv *lc = localeconv();
+#define TEXT(member) if (streq(name, #member)) return lc->member
+#define NUMBER(member) if (streq(name, #member)) { \
+        snprintf(digits, size, "%d", lc->member == CHAR_MAX ? -1 : lc->member); return NULL; }
+    TEXT(decimal_point);
+    TEXT(thousands_sep);
+    TEXT(int_curr_symbol);
+    TEXT(currency_symbol);
+    TEXT(mon_decimal_point);
+    TEXT(mon_thousands_sep);
+    TEXT(positive_sign);
+    TEXT(negative_sign);
+    NUMBER(int_frac_digits);
+    NUMBER(frac_digits);
+    NUMBER(p_cs_precedes);
+    NUMBER(p_sep_by_space);
+    NUMBER(n_cs_precedes);
+    NUMBER(n_sep_by_space);
+    NUMBER(p_sign_posn);
+    NUMBER(n_sign_posn);
+    NUMBER(int_p_cs_precedes);
+    NUMBER(int_p_sep_by_space);
+    NUMBER(int_n_cs_precedes);
+    NUMBER(int_n_sep_by_space);
+    NUMBER(int_p_sign_posn);
+    NUMBER(int_n_sign_posn);
+#undef TEXT
+#undef NUMBER
+    const char *grouping = streq(name, "grouping") ? lc->grouping : lc->mon_grouping;
+    size_t used = 0;
+    snprintf(digits, size, "-1");
+    for (; *grouping && used + 6 < size; grouping++) {
+        used += (size_t)snprintf(digits + used, size - used, "%s%d", used ? ";" : "",
+                                 *grouping == CHAR_MAX ? -1 : *grouping);
+    }
+    return NULL;
+}
+
+static void print_locale_keyword(const struct locale_keyword *k, int names) {
+    char digits[64];
+    const char *text = k->first ? "" : locale_convention(k->name, digits, sizeof(digits));
+    if (names) printf("%s=", k->name);
+    if (!text) {
+        puts(digits);
+        return;
+    }
+    if (names) putchar('"');
+    fputs(text, stdout);
+    for (nl_item item = k->first; k->first && item <= k->last; item++) {
+        printf("%s%s", item == k->first ? "" : ";", nl_langinfo(item));
+    }
+    puts(names ? "\"" : "");
+}
+
 static int util_locale(int argc, char **argv) {
-    if (argc > 1 && streq(argv[1], "-a")) {
+    static const char *categories[] = {
+        "LC_CTYPE", "LC_COLLATE", "LC_TIME", "LC_NUMERIC", "LC_MONETARY", "LC_MESSAGES"
+    };
+    const size_t category_count = sizeof(categories) / sizeof(categories[0]);
+    const size_t keyword_count = sizeof(locale_keywords) / sizeof(locale_keywords[0]);
+    int all = 0, charmaps = 0, show_category = 0, show_names = 0, opt;
+    while ((opt = getopt(argc, argv, "amck")) != -1) {
+        if (opt == 'a') all = 1;
+        else if (opt == 'm') charmaps = 1;
+        else if (opt == 'c') show_category = 1;
+        else if (opt == 'k') show_names = 1;
+        else {
+            fprintf(stderr, "usage: locale [-a|-m]\n       locale [-ck] name...\n");
+            return 2;
+        }
+    }
+    if (all) {
         puts("C");
         puts("POSIX");
         puts("C.UTF-8");
         return 0;
     }
-    if (argc > 1 && streq(argv[1], "-m")) {
+    if (charmaps) {
         puts("ASCII");
         puts("UTF-8");
         return 0;
     }
-    static const char *vars[] = {
-        "LANG", "LC_CTYPE", "LC_COLLATE", "LC_TIME", "LC_NUMERIC",
-        "LC_MONETARY", "LC_MESSAGES", "LC_ALL"
-    };
-    for (size_t i = 0; i < sizeof(vars) / sizeof(vars[0]); i++) {
-        const char *value = getenv(vars[i]);
-        printf("%s=\"%s\"\n", vars[i], value ? value : "");
+    if (optind == argc) {
+        /* A category takes LC_ALL, its own variable or LANG, in that order.
+         * Quotes mark a value that isn't its own variable's. */
+        const char *lang = getenv("LANG"), *lc_all = getenv("LC_ALL");
+        printf("LANG=%s\n", lang ? lang : "");
+        for (size_t i = 0; i < category_count; i++) {
+            const char *own = getenv(categories[i]);
+            if (lc_all && *lc_all) printf("%s=\"%s\"\n", categories[i], lc_all);
+            else if (own && *own) printf("%s=%s\n", categories[i], own);
+            else printf("%s=\"%s\"\n", categories[i], lang && *lang ? lang : "POSIX");
+        }
+        printf("LC_ALL=%s\n", lc_all ? lc_all : "");
+        return 0;
     }
-    return 0;
+    setlocale(LC_ALL, "");
+    int status = 0;
+    for (; optind < argc; optind++) {
+        const char *name = argv[optind], *category = NULL;
+        for (size_t i = 0; i < category_count; i++) {
+            if (streq(name, categories[i])) category = name;
+        }
+        int found = category != NULL;
+        if (category && show_category) puts(category);
+        for (size_t i = 0; i < keyword_count; i++) {
+            const struct locale_keyword *k = &locale_keywords[i];
+            if (category ? !streq(k->category, category) : !streq(k->name, name)) continue;
+            found = 1;
+            if (!category && show_category) puts(k->category);
+            print_locale_keyword(k, show_names);
+        }
+        if (!found) {
+            fprintf(stderr, "locale: unknown name: %s\n", name);
+            status = 1;
+        }
+    }
+    return status;
 }
 
 static int util_tabs(int argc, char **argv) {
