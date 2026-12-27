@@ -4121,6 +4121,9 @@ export async function centralizedWorkerMain(
     if (isProcessWorkerStartupCanceled(startupPermit)) return;
     const memory = grouped?.source ?? physicalMemory;
     const ptrWidth = initData.ptrWidth ?? 4;
+    // A vfork child runs in its parent's memory, which the parent's other
+    // threads may grow.
+    synchronizeReceivedSharedWasmMemory(physicalMemory, ptrWidth);
     const artifactPolicy = initData.programArtifactPolicy
       ?? inspectWasmArtifactPolicy(programBytes, {
         expectedAbi: initData.kernelAbiVersion,

@@ -5,11 +5,14 @@ type AddressedMemory = {
 /**
  * Synchronize a received shared Wasm memory with its backing store.
  *
- * A Kandelo pthread receives the process's shared `WebAssembly.Memory` from
- * another JavaScript isolate. The process can grow that memory while the
- * pthread starts. Node/V8 can then give the pthread an older fixed-length
- * view of the live shared backing. Asking to grow by zero pages adds no memory
- * but makes the receiving isolate refresh its view of the current length.
+ * [RUNTIME-WORKAROUND: V8-SHARED-MEMORY-GROW-MISSED-ON-RECEIPT] A Worker
+ * receives a shared `WebAssembly.Memory` from another JavaScript isolate: a
+ * pthread its process's, and every process and thread the kernel's. Another
+ * Worker can grow that memory meanwhile. Node's V8 may then never tell the
+ * receiver, whose views and instances keep the old size: `memory.fill` and
+ * `memory.copy` trap past it. Asking to grow by zero pages adds no memory but
+ * makes the receiving isolate refresh its view of the current length. It
+ * hears of every later grow.
  *
  * Call this before creating any views or Wasm instances from a received
  * memory.

@@ -2295,6 +2295,21 @@ const auditAllowances: AuditAllowance[] = [
     why: "The SpiderMonkey Node-compat adapter intentionally evaluates package JavaScript as its documented script-loader boundary; it is outside the kernel worker and receives no kernel WebAssembly authority.",
   },
   {
+    key: "host/src/shared-wasm-memory-growth.ts::synchronizeReceivedSharedWasmMemory::kernel-memory-escape::(memory as unknown as AddressedMemory).grow(zeroPages)",
+    disposition: "kernel-control",
+    why: "Grows a memory that a Worker just received, the kernel's or a process's, by zero pages, which makes the engine refresh its size. It adds no memory, returns nothing and reads or writes no byte.",
+  },
+  {
+    key: "tests/runtime-workarounds/V8-SHARED-MEMORY-GROW-MISSED-ON-RECEIPT/repro/repro.mjs::<module>::dynamic-code-contract::(0, eval)(web)",
+    disposition: "non-kernel",
+    why: "The standalone Node reproduction defines the web Worker API it needs, here and in its workers. It contains no Kandelo code and has no kernel memory.",
+  },
+  {
+    key: "tests/runtime-workarounds/V8-SHARED-MEMORY-GROW-MISSED-ON-RECEIPT/repro/repro.mjs::<module>::dynamic-code-contract::(0, eval)(script)",
+    disposition: "non-kernel",
+    why: "The standalone Node reproduction runs the script of the page next to it, so that both are one reproduction. It contains no Kandelo code and has no kernel memory.",
+  },
+  {
     key: "tests/runtime-workarounds/JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE/repro/repro.mjs::<module>::dynamic-code-contract::(0, eval)(script)",
     disposition: "non-kernel",
     why: "The standalone Bun reproduction runs the script of the page next to it, so that both are one reproduction. It contains no Kandelo code and has no kernel memory.",

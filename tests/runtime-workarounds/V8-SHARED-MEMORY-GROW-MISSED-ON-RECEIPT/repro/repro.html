@@ -1,0 +1,124 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>A worker that receives a shared WebAssembly.Memory while another worker grows it can keep the old size</title>
+<pre id="out"></pre>
+<script>
+// Standalone reproduction; nothing here comes from Kandelo. Serve this
+// directory cross-origin isolated:
+//   Cross-Origin-Opener-Policy: same-origin
+//   Cross-Origin-Embedder-Policy: require-corp
+// and open repro.html. The verdict is written to window.__reproVerdict and
+// printed on the page. repro.mjs runs the same script in Node.
+//
+// Question: does a worker that gets a shared memory with postMessage hear of a
+// grow that another worker makes at that moment?
+//
+// Each round, a new memory goes to one "grower", which grows it page by page
+// to its maximum, and to "receivers", which create an instance that imports it.
+// When the grower is done, and only then, a receiver asks its instance for
+// memory.size. Every grow has returned by then, so the answer must be the
+// maximum. A receiver whose answer is smaller is stale; it then writes to the
+// memory's last page with a store and with memory.fill, both valid. No timing
+// assumption is involved.
+//
+// Sanity check: receivers that got the memory only after the last grow make no
+// statement; too few of the others make the verdict inconclusive.
+//
+// Query parameters (defaults are the reproduction):
+//   maximum=128    memory maximum, in 64 KiB pages
+//   rounds=2500   memories used
+//   refresh=0      1 calls memory.grow(0) on receipt (nothing may be stale)
+const params = new URLSearchParams(location.search);
+const MAXIMUM = Number(params.get('maximum') ?? '128');
+const ROUNDS = Number(params.get('rounds') ?? '2500');
+const REFRESH = params.get('refresh') === '1';
+const RECEIVERS = 3, STAGE = 50;
+
+// probe.wat in this directory, assembled (wasm-tools parse probe.wat).
+const wasmBytes = Uint8Array.from(atob('AGFzbQEAAAABDgNgAAF/YAF/AGACf38AAhIBA2VudgZtZW1vcnkCAwGAgAQDBAMAAQIHFwMEc2l6ZQAABXN0b3JlAAEEZmlsbAACChwDBAA/AAsJACAAQQE6AAALCwAgAEEAIAH8CwAL'), (c) => c.charCodeAt(0));
+
+const out = document.getElementById('out');
+const log = (line) => { out.textContent += line + '\n'; };
+
+function growerMain() {
+  onmessage = ({ data: { memory, control } }) => {
+    const words = new Int32Array(control);
+    while (Atomics.load(words, 1) === 0);
+    try { for (;;) memory.grow(1); } catch { /* at its maximum */ }
+    Atomics.store(words, 0, 1);
+    postMessage(null);
+  };
+}
+
+function receiverMain() {
+  const attempt = (action) => { try { action(); return 'ok'; } catch (error) { return String(error.message); } };
+  onmessage = ({ data: { control, memory, module, maximum, refresh } }) => {
+    const words = new Int32Array(control);
+    if (refresh) memory.grow(0);
+    const { size, store, fill } = new WebAssembly.Instance(module, { env: { memory } }).exports;
+    const during = Atomics.load(words, 0) === 0;
+    while (Atomics.load(words, 0) === 0);
+    const pages = size(), stale = pages < maximum;
+    const last = maximum * 65536 - 64;
+    postMessage({ during, stale, uses: stale
+      ? { size: pages, maximum, store: attempt(() => store(last)), fill: attempt(() => fill(last, 8)) } : null });
+  };
+}
+
+const workerSource = `const workerOf = (main) => new Worker(URL.createObjectURL(new Blob(['(' + main + ')()'], { type: 'text/javascript' })));
+const answer = (worker) => new Promise((resolve, reject) => {
+  worker.onmessage = ({ data }) => resolve(data);
+  worker.onerror = (event) => reject(new Error(event.message));
+});`;
+
+// An engine holds only so many memories, and frees dropped ones when it likes.
+// So a "stage" worker runs a few rounds and is terminated with all it made.
+function stageMain() {
+  onmessage = async ({ data: { module, rounds, receivers: count, maximum, refresh, grower: growerSource, receiver } }) => {
+    const grower = workerOf(growerSource), receivers = Array.from({ length: count }, () => workerOf(receiver));
+    const all = [];
+    for (let round = 0; round < rounds; round++) {
+      const memory = new WebAssembly.Memory({ initial: 1, maximum, shared: true });
+      // Words: 0 the grower is done; 1 it may start.
+      const control = new SharedArrayBuffer(8);
+      const answers = [answer(grower), ...receivers.map(answer)];
+      grower.postMessage({ memory, control });
+      for (const worker of receivers) worker.postMessage({ control, memory, module, maximum, refresh });
+      // The messages are on their way: spread the start over their arrival.
+      const start = performance.now() + (round % 20) * 0.01;
+      while (performance.now() < start);
+      Atomics.store(new Int32Array(control), 1, 1);
+      const [, ...results] = await Promise.all(answers);
+      all.push(...results);
+    }
+    for (const worker of [grower, ...receivers]) worker.terminate();
+    postMessage(all);
+  };
+}
+
+(async () => {
+  if (typeof SharedArrayBuffer === 'undefined' || !crossOriginIsolated) throw new Error('not cross-origin isolated');
+  const { workerOf, answer } = (0, eval)('(() => {' + workerSource + 'return { workerOf, answer }; })()');
+  const module = new WebAssembly.Module(wasmBytes);
+  let during = 0, received = 0, stale = 0, uses = null;
+  for (let round = 0; round < ROUNDS && stale < 3; round += STAGE) {
+    const stage = workerOf('() => {' + workerSource + '(' + stageMain + ')(); }');
+    const results = answer(stage);
+    stage.postMessage({ module, rounds: STAGE, receivers: RECEIVERS, maximum: MAXIMUM, refresh: REFRESH,
+      grower: String(growerMain), receiver: String(receiverMain) });
+    for (const result of await results) {
+      received++;
+      if (result.during) during++;
+      if (result.stale) { stale++; uses ??= result.uses; }
+    }
+    stage.terminate();
+  }
+  const details = JSON.stringify({ received, whileGrowing: during, stale, uses, refresh: REFRESH });
+  const verdict = stale > 0 ? 'reproduced' : during < 1000 ? 'inconclusive' : 'not-reproduced';
+  log(verdict + ' ' + details);
+  window.__reproVerdict = { verdict, details };
+})().catch((error) => {
+  log(String(error));
+  window.__reproVerdict = { verdict: 'inconclusive', details: String(error) };
+});
+</script>

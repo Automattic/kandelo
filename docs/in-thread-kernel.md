@@ -703,6 +703,12 @@ kernel memory is never used: each kernel memory has its own `kernelId`.
 Attaching from a prepared instance takes about 0.01 ms on Node, against
 0.4-0.6 ms to instantiate.
 
+A Worker asks for the size of the kernel memory when it receives it
+(`synchronizeReceivedKernelMemory`). Node's V8 can miss that another Worker is
+growing the memory at that moment, and the allocations of an attach, made with
+the kernel lock held, would then trap
+([`V8-SHARED-MEMORY-GROW-MISSED-ON-RECEIPT`](../tests/runtime-workarounds/V8-SHARED-MEMORY-GROW-MISSED-ON-RECEIPT/entry.md)).
+
 Every later call goes from the program through the submit module straight
 into the kernel instance with no JavaScript. The few host imports a direct entry can reach (the clock and
 random bytes) check their kernel destinations and answer `EFAULT` instead of
