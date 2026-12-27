@@ -9,6 +9,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { tryResolveBinary } from "../src/binary-resolver";
+import { LOADER3_IMPORT, LOADER3_MODULE } from "../src/generated/program-extensions";
 import {
   installLibraryImages, libraryImageByTemplateId, libraryImageByVersion, type LibraryImage,
 } from "../src/library-image";
@@ -62,6 +63,31 @@ describe.skipIf(!ready)("libraries opened by several programs", () => {
     }
     for (let run = 0; run < 2; run++) expect(await machine.run("/bin/opener")).toEqual(PASSED);
     expect(await machine.libraries()).toEqual({ compiles: 0, live: 0 });
+  });
+
+  it("leaves no copy behind when a library gets retirement checks", async () => {
+    const text = (value: string) => [value.length, ...new TextEncoder().encode(value)];
+    const section = (id: number, body: number[]) => [id, body.length, ...body];
+    const wasm = (...sections: number[][]) => Uint8Array.of(0, 0x61, 0x73, 0x6d, 1, 0, 0, 0, ...sections.flat());
+    const library = new Uint8Array(readFileSync(join(out, "libcounter.so")));
+    const program = wasm(
+      section(1, [1, 0x60, 0, 0]),
+      section(2, [1, ...text(LOADER3_MODULE), ...text(LOADER3_IMPORT), 0, 0]),
+      section(0, [...text("kandelo.dynlink"), ...new TextEncoder().encode("libcounter.so\0")]),
+    );
+    const buffers: ArrayBuffer[] = [];
+    const libraries = new SharedLibraries({
+      version: async (path) => path === "/usr/lib/libcounter.so" ? 7 : 0,
+      read: async () => library.slice(),
+      admitTranslation: async () => undefined,
+    }, async (copy) => {
+      const checked = copy.slice(0);
+      buffers.push(copy, checked);
+      return checked;
+    });
+    await libraries.prepare(new WebAssembly.Module(program), program.buffer);
+    expect(libraries.stats()).toEqual({ compiles: 1, live: 1 });
+    expect(buffers.map((buffer) => buffer.detached)).toEqual([true, true]);
   });
 });
 

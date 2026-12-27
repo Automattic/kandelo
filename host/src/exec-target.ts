@@ -6,7 +6,7 @@ import {
   MAX_REPORTABLE_TRANSFER_BYTES,
 } from "./generated/abi";
 import { retryKernelEntryResult } from "./kernel-entry-retry";
-import type { ProgramBytes } from "./program-bytes";
+import { isSharedProgramBytes, releaseBytes, type ProgramBytes } from "./program-bytes";
 import type { KernelExecContentIdentity } from "./wasm-module-cache";
 
 const EAGAIN = 11;
@@ -292,8 +292,11 @@ export async function prepareProgram(
     throw new PreparedExecTargetError("prepared exec target failed WebAssembly compilation", ENOEXEC);
   }
   await options.prepareLibraries(targetModule, programBytes, grouped);
+  const targetBytes = options.shareProgramImage(programBytes);
+  // Every reader uses the shared image from here on.
+  if (!isSharedProgramBytes(programBytes)) releaseBytes(programBytes);
   return {
-    diagnosticPath: name, argv, envp, targetBytes: options.shareProgramImage(programBytes), targetModule,
+    diagnosticPath: name, argv, envp, targetBytes, targetModule,
     ...(layout ? { layout } : {}),
   };
 }
