@@ -12142,6 +12142,7 @@ export class CentralizedKernelWorker {
         realtimeMinusMonotonicNs: real - mono,
       },
       hostRoots: this.io.lookupRoots?.(),
+      hostFiles: this.io.openFiles,
     };
   }
 
@@ -14016,6 +14017,8 @@ export interface DirectKernelAttachment extends DirectKernelPreparation {
   };
   /** The host directories the Worker can look names up in itself, if any. */
   hostRoots?: readonly HostMountRoot[];
+  /** The open files there that it can use itself (vfs/host-file-table.ts). */
+  hostFiles?: SharedArrayBuffer;
 }
 
 /** Control-arm spin budget before arming waitAsync (0 = off). */

@@ -45,7 +45,8 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { CentralizedKernelWorker } from "./kernel-worker";
 import { retryKernelEntryResult } from "./kernel-entry-retry";
-import { HostDirectories, NodePlatformIO } from "./vfs/host-directories";
+import { HostDirectories, NodePlatformIO, type ProgramFiles } from "./vfs/host-directories";
+import { HostFileTable } from "./vfs/host-file-table";
 import { nodeDiskDirectory } from "./vfs/node-overlay-storage";
 import { NoValidOverlayGenerationError, OlderComputerError, UnconfirmedDiskError } from "./vfs/saved-computer";
 import {
@@ -246,12 +247,19 @@ function createRepoLazyAssetFetcher(): LazyFetch {
   };
 }
 
+function programFiles(msg: InitMessage): ProgramFiles {
+  return {
+    table: new HostFileTable(msg.openHostFiles),
+    close: (handle) => post({ type: "close_host_file", handle }),
+  };
+}
+
 /** The host directories of a machine whose kernel serves `/`. */
 async function mountHostDirectories(msg: InitMessage): Promise<HostDirectories> {
   sessionDir = mkdtempSync(join(tmpdir(), "wasm-posix-session-"));
   try {
     const seeds = copySessionSeedTrees(msg.sessionSeedTrees ?? [], sessionDir);
-    return new HostDirectories([...seeds, ...(msg.extraMounts ?? [])], new NodeTimeProvider());
+    return new HostDirectories([...seeds, ...(msg.extraMounts ?? [])], new NodeTimeProvider(), programFiles(msg));
   } catch (error) {
     await cleanupSessionDir();
     throw error;
@@ -363,7 +371,7 @@ async function handleInit(msg: InitMessage) {
 
   const io: PlatformIO = hasRootfsImage
     ? await mountHostDirectories(msg)
-    : new NodePlatformIO();
+    : new NodePlatformIO(programFiles(msg));
   if (hasRootfsImage) {
     rootfsLazyFetcher = msg.rootfsLazyAssets !== undefined
       ? createClosedLazyAssetFetcher(msg.rootfsLazyAssets)

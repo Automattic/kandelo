@@ -1741,6 +1741,15 @@ pub(crate) fn render_ts_module() -> String {
          export const DIRECT_OFFERED_SYSCALLS: readonly number[] = {:?};\n\n",
         shared::direct_entry::SYSCALLS,
     ));
+    out.push_str(&format!(
+        "/** Handles of host files that every Worker knows (wasm_posix_shared::direct_entry). */\n\
+         export const HOST_FILES_OF_PROGRAMS = {} as const;\n\
+         export const HOST_FILES_OF_WORKER = {} as const;\n\
+         export const HOST_FILES_END = {} as const;\n\n",
+        shared::direct_entry::HOST_FILES_OF_PROGRAMS,
+        shared::direct_entry::HOST_FILES_OF_WORKER,
+        shared::direct_entry::HOST_FILES_END,
+    ));
     {
         use shared::fork_core as f;
         out.push_str(&format!(

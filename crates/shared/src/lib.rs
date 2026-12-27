@@ -436,6 +436,15 @@ pub mod direct_entry {
     /// until its Worker is retired.
     pub const EXITED: i32 = 2;
 
+    /// Host file handles from here up to [`HOST_FILES_OF_WORKER`] name files a
+    /// program's own thread opened, and any thread may close them.
+    pub const HOST_FILES_OF_PROGRAMS: i64 = 1 << 41;
+    /// Host file handles from here up to [`HOST_FILES_END`] name files the
+    /// kernel Worker opened. Any thread may read and write them, but only the
+    /// kernel Worker closes them.
+    pub const HOST_FILES_OF_WORKER: i64 = 1 << 42;
+    pub const HOST_FILES_END: i64 = 1 << 43;
+
     /// The syscall numbers the direct entry may run, before any per-call
     /// check.
     pub const SYSCALLS: [u32; 79] = [
@@ -3678,7 +3687,10 @@ pub mod abi {
     ///     `kernel_wasm_reader_module32_ptr` and `_len`), and compares a
     ///     program's ABI contract with its own (`kernel_set_program_contract`).
     /// 161: that reader answers about shared libraries, too (`wr_library`).
-    pub const HOST_ADAPTER_VERSION: u32 = 161;
+    /// 162: an in-thread kernel opens, reads, writes and closes files in host
+    ///     directories through its own Worker's imports, by handles that every
+    ///     Worker knows (`direct_entry::HOST_FILES_OF_PROGRAMS`).
+    pub const HOST_ADAPTER_VERSION: u32 = 162;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;

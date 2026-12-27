@@ -28,17 +28,13 @@ import type {
   StatResult,
   StatfsResult,
 } from "../types";
-import { hostError, HostLookups, sameFile, type HostMount, type HostMountRoot } from "./host-lookups";
+import { HOST_FILES_OF_PROGRAMS, HOST_FILES_OF_WORKER } from "../generated/abi";
+import type { HostFileTable } from "./host-file-table";
+import { hostError, HostLookups, NATIVE_FILE_MODE, sameFile, type HostDirectory, type HostMount, type HostMountRoot } from "./host-lookups";
 import { NodeTimeProvider } from "./time";
 import { ST_NOSUID, type TimeProvider } from "./types";
 
-export type { HostMount } from "./host-lookups";
-
-/**
- * The native mode of a file the guest creates. The kernel keeps the guest's
- * own mode, and the host must be able to open the file again.
- */
-const NATIVE_FILE_MODE = 0o600;
+export { translateOpenFlags, type HostMount } from "./host-lookups";
 
 interface File {
   kind: "file";
@@ -51,15 +47,8 @@ interface File {
   appender?: number;
 }
 
-/** Translate open flags as the kernel numbers them to this platform's. */
-export function translateOpenFlags(flags: number): number {
-  const names = [
-    "O_WRONLY", "O_RDWR", "O_CREAT", "O_EXCL", "O_TRUNC", "O_APPEND", "O_NONBLOCK",
-    "O_DIRECTORY", "O_NOFOLLOW", "O_NOCTTY",
-  ] as const;
-  // Windows lacks some of them.
-  const native = fs.constants as Partial<Record<(typeof names)[number], number>>;
-  return names.reduce((all, name) => (flags & OPEN_FLAGS[name] ? all | (native[name] ?? 0) : all), 0);
+function ofProgram(handle: number): boolean {
+  return handle >= HOST_FILES_OF_PROGRAMS && handle < HOST_FILES_OF_WORKER;
 }
 
 function nativeStatfs(path: string): Omit<StatfsResult, "flags"> {
@@ -92,13 +81,28 @@ function direntType(entry: fs.Dirent): number {
   return DIRENT_TYPES.DT_UNKNOWN;
 }
 
+/** Files that programs' Workers open and use without the kernel Worker. */
+export interface ProgramFiles {
+  table: HostFileTable;
+  /**
+   * Close a file that a program's Worker opened: `table.close(handle)`, and
+   * then the descriptor. WHY not here: Node warns when a Worker closes a
+   * descriptor that it did not open.
+   */
+  close(handle: number): void;
+}
+
 export class HostDirectories extends HostLookups<File> implements PlatformIO, HostFiles {
   network?: NetworkIO;
   private readonly mounts: HostMount[];
   /** The roots the kernel was given, for {@link lookupRoots}. */
   private roots: HostMountRoot[] = [];
 
-  constructor(mounts: readonly HostMount[], private readonly time: TimeProvider) {
+  constructor(
+    mounts: readonly HostMount[],
+    private readonly time: TimeProvider,
+    private readonly programFiles?: ProgramFiles,
+  ) {
     // The numbers stay clear of the standard descriptors.
     super(100);
     this.mounts = mounts.map((mount) => {
@@ -131,6 +135,29 @@ export class HostDirectories extends HostLookups<File> implements PlatformIO, Ho
     return this.roots;
   }
 
+  get openFiles(): HostFileTable["memory"] | undefined {
+    return this.programFiles?.table.memory;
+  }
+
+  /** Give a file the kernel Worker opened a handle, one all Workers know if there is room. */
+  private issueFile(file: File): number {
+    const mount = this.roots.findIndex((root) => root.mount === file.mount);
+    const handle = this.programFiles?.table.add(file.fd, mount, false);
+    if (handle === undefined) return this.issue(file);
+    this.handles.set(handle, file);
+    return handle;
+  }
+
+  protected override entry(handle: number): HostDirectory | File {
+    if (!ofProgram(handle)) return super.entry(handle);
+    const open = this.programFiles?.table.get(handle);
+    if (open === undefined) return super.entry(handle);
+    const { mount } = this.roots[open.mount]!;
+    // Programs open files only to read, so nothing asks for the native path.
+    const directory = process.platform === "linux" ? `/proc/self/fd/${open.fd}` : mount.hostPath;
+    return { kind: "file", mount, directory, path: directory, fd: open.fd, writable: false };
+  }
+
   private file(handle: number): File {
     const entry = this.entry(handle);
     if (entry.kind !== "file") throw hostError("EBADF", "a directory has no bytes");
@@ -140,14 +167,9 @@ export class HostDirectories extends HostLookups<File> implements PlatformIO, Ho
   openat(directoryHandle: number, name: string, flags: number, mode: number): number {
     if ((flags & OPEN_FLAGS.O_DIRECTORY) !== 0) return this.openDirectory(directoryHandle, name);
     const parent = this.directory(directoryHandle);
-    const path = this.child(directoryHandle, name);
     // Only an exclusive open tells that this call made the file.
     const created = (flags & OPEN_FLAGS.O_CREAT) !== 0 && (flags & OPEN_FLAGS.O_EXCL) !== 0;
-    const fd = fs.openSync(
-      path,
-      translateOpenFlags((flags & ~OPEN_FLAGS.O_APPEND) | OPEN_FLAGS.O_NOFOLLOW),
-      NATIVE_FILE_MODE,
-    );
+    const { path, fd } = this.openFile(directoryHandle, name, flags);
     const file: File = {
       kind: "file",
       mount: parent.mount,
@@ -156,7 +178,7 @@ export class HostDirectories extends HostLookups<File> implements PlatformIO, Ho
       fd,
       writable: (flags & OPEN_FLAGS.O_ACCMODE) !== OPEN_FLAGS.O_RDONLY,
     };
-    const handle = this.issue(file);
+    const handle = this.issueFile(file);
     try {
       if ((flags & OPEN_FLAGS.O_APPEND) !== 0) this.appender(file);
       if (created) {
@@ -174,7 +196,12 @@ export class HostDirectories extends HostLookups<File> implements PlatformIO, Ho
   override close(handle: number): number {
     const entry = this.entry(handle);
     if (entry.kind === "directory") return super.close(handle);
+    if (ofProgram(handle)) {
+      this.programFiles!.close(handle);
+      return 0;
+    }
     this.handles.delete(handle);
+    this.programFiles?.table.close(handle);
     if (entry.appender !== undefined) fs.closeSync(entry.appender);
     fs.closeSync(entry.fd);
     return 0;
@@ -360,13 +387,14 @@ export function windowsDriveMounts(
 
 /** The host's whole file system as `/`, for a machine started without a root image. */
 export class NodePlatformIO extends HostDirectories {
-  constructor() {
+  constructor(programFiles?: ProgramFiles) {
     super(
       [
         { mountPoint: "/", hostPath: "/", nosuid: true },
         ...(process.platform === "win32" ? windowsDriveMounts() : []),
       ],
       new NodeTimeProvider(),
+      programFiles,
     );
   }
 }

@@ -1,21 +1,38 @@
 /**
- * Lookups in directories of the Node host: opening a directory, reading an
- * entry's status and reading a symlink. They change nothing.
+ * Lookups in directories of the Node host: opening an entry, reading its
+ * status and reading a symlink. They change nothing.
  *
  * WHY apart from `HostDirectories`: a process Worker's in-thread kernel looks
  * up host names itself (direct/host-lookup-imports.ts), with a table of its
- * own that starts from the same mounts. Everything that changes a host file,
- * or opens one for longer than a call, stays with the kernel Worker.
+ * own that starts from the same mounts. Everything that changes a host
+ * directory stays with the kernel Worker.
  */
 
 import * as fs from "node:fs";
 import * as nodePath from "node:path";
-import { AT_FLAGS } from "../generated/abi";
+import { AT_FLAGS, OPEN_FLAGS } from "../generated/abi";
 import { nativeStat } from "../platform/native-metadata";
 import type { ComponentWalk, MountRootAttributes, StatResult } from "../types";
 
 /** Directories whose identity is remembered; reaching it starts afresh. */
 const KNOWN_DIRECTORY_LIMIT = 4096;
+
+/**
+ * The native mode of a file the guest creates. The kernel keeps the guest's
+ * own mode, and the host must be able to open the file again.
+ */
+export const NATIVE_FILE_MODE = 0o600;
+
+/** Translate open flags as the kernel numbers them to this platform's. */
+export function translateOpenFlags(flags: number): number {
+  const names = [
+    "O_WRONLY", "O_RDWR", "O_CREAT", "O_EXCL", "O_TRUNC", "O_APPEND", "O_NONBLOCK",
+    "O_DIRECTORY", "O_NOFOLLOW", "O_NOCTTY",
+  ] as const;
+  // Windows lacks some of them.
+  const native = fs.constants as Partial<Record<(typeof names)[number], number>>;
+  return names.reduce((all, name) => (flags & OPEN_FLAGS[name] ? all | (native[name] ?? 0) : all), 0);
+}
 
 /** A native directory and where the guest finds it. */
 export interface HostMount {
@@ -172,6 +189,13 @@ export class HostLookups<Open extends { kind: "file" } = never> {
       identity = this.remember(path, stat);
     }
     return this.issue({ kind: "directory", mount: parent.mount, path, identity });
+  }
+
+  /** Open one entry of a directory as a file. The kernel appends itself. */
+  protected openFile(directory: number, name: string, flags: number): { path: string; fd: number } {
+    const path = this.child(directory, name);
+    const native = translateOpenFlags((flags & ~OPEN_FLAGS.O_APPEND) | OPEN_FLAGS.O_NOFOLLOW);
+    return { path, fd: fs.openSync(path, native, NATIVE_FILE_MODE) };
   }
 
   close(handle: number): number {
