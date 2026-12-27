@@ -21,10 +21,8 @@ export type {
   StatfsResult,
 } from "./types";
 export { TcpNetworkBackend } from "./networking";
-export { BrowserCorsProxy, validateBrowserCorsProxyConfig } from "./networking";
 export type {
   BrowserCorsProxyConfig,
-  HttpHeaderOccurrence,
   HttpRequest,
   HttpResponse,
 } from "./networking";

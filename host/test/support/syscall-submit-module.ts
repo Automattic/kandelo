@@ -1,6 +1,6 @@
 /**
  * The kernel's compiled `kandelo.syscall-submit` modules, fork resume
- * generator and retirement checks rewriter, for tests that start a process Worker (or
+ * generator, retirement checks rewriter and network gateway, for tests that start a process Worker (or
  * `centralizedWorkerMain`) themselves instead of through a kernel worker
  * entry.
  *
@@ -53,4 +53,9 @@ export async function kernelRetirementChecksModule(): Promise<WebAssembly.Module
 /** The kernel's compiled fork resume generator, which also ships inside it. */
 export async function kernelForkResumeModule(): Promise<WebAssembly.Module> {
   return (await bootedKernel()).forkResumeModule();
+}
+
+/** The kernel's compiled network gateway (crates/kandelo-net). */
+export async function kernelNetGatewayModule(): Promise<WebAssembly.Module> {
+  return (await bootedKernel()).netGatewayModule();
 }

@@ -9,6 +9,7 @@ members = [
     "crates/gpu-executor",
     "crates/runtime-core",
     "crates/kandelo-image-module",
+    "crates/kandelo-net",
     "crates/kernel",
     "crates/host-native",
     "crates/fork-instrument",

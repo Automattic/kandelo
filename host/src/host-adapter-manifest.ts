@@ -134,12 +134,18 @@ const KERNEL_EMBEDDED_MODULES = {
     length: "kernel_retirement_checks_module32_len",
     label: "retirement checks module",
   },
+  /** crates/kandelo-net: answers a guest's internet connections with web requests. */
+  netGateway: {
+    pointer: "kernel_net_gateway_module32_ptr",
+    length: "kernel_net_gateway_module32_len",
+    label: "network gateway module",
+  },
 } as const;
 
 /**
  * Copy a Wasm module the kernel embeds out of kernel memory: a syscall
  * submit module, for memory32 or memory64 programs, the fork resume
- * generator or the retirement checks rewriter.
+ * generator, the retirement checks rewriter or the network gateway.
  *
  * WHY here: this is the same read as the manifest above (two scalar exports
  * naming a range of kernel data), so it shares the ownership check, the

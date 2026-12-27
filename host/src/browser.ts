@@ -22,11 +22,7 @@ export type {
 } from "./types";
 export type { WorkerAdapter, WorkerHandle } from "./worker-adapter";
 export type { HostDiagnostic } from "./host-diagnostic";
-export { BrowserCorsProxy, validateBrowserCorsProxyConfig } from "./networking/browser-cors-proxy";
-export type {
-  BrowserCorsProxyConfig,
-  HttpHeaderOccurrence,
-} from "./networking/browser-cors-proxy";
+export type { BrowserCorsProxyConfig } from "./networking/web-gateway";
 
 export type { VfsChangeEvent, VfsChangeKind, VfsChangeListener } from "./vfs/types";
 

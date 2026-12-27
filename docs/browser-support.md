@@ -2738,7 +2738,7 @@ script hosted on WP Cloud, and WP Cloud's front-end web servers strip the
 as `200` with the whole entity. As a documented workaround, that proxy also
 reads the same value from `X-Cors-Proxy-Range` and forwards it upstream as
 `Range`. The profile names that field in `rangeRequestHeaderAlias`, and every
-proxy dispatch (`BrowserCorsProxy.project()` for guest traffic, and the
+proxy dispatch (the network gateway, `crates/kandelo-net/src/proxy.rs`, for guest traffic, and the
 service worker for page and worker fetches) copies an outgoing `Range` into
 it. Both fields carry the same value, which the proxy documents as safe once
 `Range` gets through. The alias workaround can be removed as soon as WP Cloud
@@ -2777,7 +2777,7 @@ allow `If-Range`, and `If-Range` is never CORS-safelisted, so it is not in
 the profile and is never sent. Dropping it would turn a conditional ranged
 request into an unconditional one: after the resource changes, a resuming
 client would receive a slice of the new version. Instead, the proxy dispatch
-applies RFC 9110 section 13.1.5 to the answer. `BrowserCorsProxy.fetch()`
+applies RFC 9110 section 13.1.5 to the answer. The network gateway
 does this for guest traffic, and the service worker for page and worker
 fetches. The range goes out without `If-Range`. If the `206` (or a `416` for
 a range the resource no longer covers) carries the matching validator, it

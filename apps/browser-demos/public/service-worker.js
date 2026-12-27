@@ -1251,8 +1251,7 @@ if (typeof window !== "undefined") {
   // user-agent) traverse the proxy instead of failing before dispatch.
   // Credential names (authorization/cookie/cookie2/proxy-authorization) are
   // NOT dropped here — they must still fail loudly. Kept in sync with
-  // BROWSER_CONTROLLED_REQUEST_HEADER_NAMES in
-  // host/src/networking/browser-cors-proxy.ts.
+  // SET_BY_THE_BROWSER in crates/kandelo-net/src/proxy.rs.
   var BROWSER_CONTROLLED_REQUEST_HEADER_NAMES = new Set([
     "accept-charset", "accept-encoding", "access-control-request-headers",
     "access-control-request-method", "connection", "content-length", "date",
@@ -1320,13 +1319,12 @@ if (typeof window !== "undefined") {
         unsupported.push(lower);
       }
     });
-    // WORKAROUND, mirroring BrowserCorsProxy.project(): WP Cloud, which hosts
+    // WORKAROUND, mirroring `project` in crates/kandelo-net/src/proxy.rs: WP Cloud, which hosts
     // the Playground CORS proxy, strips the Range header before the request
     // reaches the proxy's PHP, so the proxy also reads the same value from an
     // alias header (X-Cors-Proxy-Range). Send both. Remove this, the alias
     // handling above, and the no-store mode below as soon as WP Cloud relays
-    // Range headers to PHP (see BrowserCorsProxyConfig.rangeRequestHeaderAlias
-    // in host/src/networking/browser-cors-proxy.ts).
+    // Range headers to PHP (see `Config::range_alias` there).
     var range = headers.get("range");
     if (config.rangeRequestHeaderAlias && range !== null) {
       headers.set(config.rangeRequestHeaderAlias, range);
@@ -1371,7 +1369,7 @@ if (typeof window !== "undefined") {
     };
     if (config.rangeRequestHeaderAlias && headers.has(config.rangeRequestHeaderAlias)) {
       // WORKAROUND, part of the WP Cloud Range alias (mirrors
-      // BrowserCorsProxy.fetch): the HTTP cache may shrink Range on the wire
+      // `Fetch::uncached` in crates/kandelo-net): the HTTP cache may shrink Range on the wire
       // to the bytes it has not stored, but not the alias, so the proxy would
       // answer a different range and the cache would join a short body. In
       // Chromium this also skips the preflight cache (documented technical
@@ -1388,7 +1386,7 @@ if (typeof window !== "undefined") {
     });
   }
 
-  // Mirror of ifRangeMatches() in host/src/networking/browser-cors-proxy.ts:
+  // Mirror of `if_range_matches` in crates/kandelo-net/src/proxy.rs:
   // does a 206 satisfy an If-Range condition? Unconfirmable counts as no.
   function ifRangeMatches(ifRange, headers) {
     var value = ifRange.trim();
@@ -1423,7 +1421,7 @@ if (typeof window !== "undefined") {
     });
   }
 
-  // Mirror of BrowserCorsProxy.fetch(): send the projected request and honor
+  // Mirror of the network gateway (crates/kandelo-net): send the projected request and honor
   // an If-Range the proxy cannot carry. A 206 or 416 without the matching
   // validator is discarded for the whole representation, as a server whose
   // If-Range condition is false would send (RFC 9110 section 13.1.5). The

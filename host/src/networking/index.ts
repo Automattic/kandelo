@@ -1,6 +1,5 @@
 export { TcpNetworkBackend } from "./tcp-backend";
-export { BrowserCorsProxy, validateBrowserCorsProxyConfig } from "./browser-cors-proxy";
-export type { BrowserCorsProxyConfig, HttpHeaderOccurrence } from "./browser-cors-proxy";
+export type { BrowserCorsProxyConfig } from "./web-gateway";
 export { LocalVirtualNetwork, VirtualNetworkBackend } from "./virtual-network";
 export type { VirtualNetworkMachineOptions } from "./virtual-network";
 export type { HttpRequest, HttpResponse } from "./in-kernel-http";

@@ -2615,7 +2615,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 136,
+      "required_host_adapter_version": 137,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2880,6 +2880,8 @@
       "kernel_launch_fork",
       "kernel_launch_spawn",
       "kernel_mark_process_failed",
+      "kernel_net_gateway_module32_len",
+      "kernel_net_gateway_module32_ptr",
       "kernel_pcm_claim_transport",
       "kernel_pcm_reconcile",
       "kernel_pcm_transport_len",
@@ -2936,7 +2938,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 136,
+    "version": 137,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5252,6 +5254,16 @@
     {
       "kind": "func",
       "name": "kernel_memory_grow_gate_addr",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_net_gateway_module32_len",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_net_gateway_module32_ptr",
       "signature": "() -> (i32)"
     },
     {

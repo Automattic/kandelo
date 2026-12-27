@@ -385,6 +385,13 @@ export interface HostTcpServiceAddMessage {
   servicePort: SegmentPort;
 }
 
+/** Hand out the network gateway the kernel carries, for the Linux worker's own
+ *  web access (linux/http-egress.ts). Responds with the compiled module. */
+export interface NetGatewayModuleMessage {
+  type: "net_gateway_module";
+  requestId: number;
+}
+
 /** Copied lifecycle correlation; never carries process memory or authority. */
 export interface ProcessGenerationEventMessage {
   type: "process_generation_event";

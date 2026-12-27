@@ -12,7 +12,8 @@ import { createProxySessionTransport } from "../../../host/src/networking/cors-p
 test("Spacefast quota sessions survive cookie-free requests, reload and service-worker reprojection", async ({ page }) => {
   const { build } = await import("esbuild");
   const client = await build({ stdin: { contents: `export { createBrowserLazyFetcher } from "./host/src/vfs/browser-lazy-fetcher.ts";
-export { BrowserCorsProxy } from "./host/src/networking/browser-cors-proxy.ts";`,
+export { fetchWithProxySession } from "./host/src/networking/cors-proxy-session.ts";
+export { corsProxyFetchUrl } from "./host/src/networking/cors-proxy-url.ts";`,
     resolveDir: fileURLToPath(new URL("../../../", import.meta.url)) }, bundle: true,
     write: false, format: "esm", platform: "browser" });
   let appOrigin = "", proxyOrigin = "", issued = 0, spent = 0, remaining = 1000;
@@ -64,12 +65,12 @@ export { BrowserCorsProxy } from "./host/src/networking/browser-cors-proxy.ts";`
     proxyOrigin = await listen(proxy); appOrigin = await listen(app);
     await page.goto(appOrigin);
     const exercise = async () => page.evaluate(async ({ proxyUrl }) => {
-      const { createBrowserLazyFetcher, BrowserCorsProxy } = await import("/client.js");
+      const { createBrowserLazyFetcher, fetchWithProxySession, corsProxyFetchUrl } = await import("/client.js");
       const config = { url: proxyUrl, allowedRequestHeaderNames: ["accept", "content-type"], allowAnonymousGetHeaderOmission: true };
       const lazy = createBrowserLazyFetcher(config);
       const responses = await Promise.all(Array.from({ length: 4 }, () => lazy("https://public.example/asset")));
-      const http = new BrowserCorsProxy(config);
-      const posted = await http.fetch({ method: "POST", headers: [["Content-Type", "text/plain"]], body: "git upload bytes", targetUrl: "https://public.example/post" });
+      const posted = await fetchWithProxySession(corsProxyFetchUrl(proxyUrl, "https://public.example/post"),
+        { method: "POST", headers: { "Content-Type": "text/plain" }, body: "git upload bytes" }, (url: string, init: RequestInit) => fetch(url, init));
       return { bodies: await Promise.all(responses.map(r => r.text())), post: await posted.text() };
     }, { proxyUrl: config().url });
     expect(await exercise()).toEqual({ bodies: Array(4).fill("asset bytes"), post: "git upload bytes" });

@@ -4,7 +4,8 @@ import type { NetBackend } from "unkernel/node";
 import { SyntheticHostAddresses } from "../networking/egress-link";
 import { parseHostTcpServiceAddress, type HostTcpConnection } from "../networking/host-tcp-service";
 import { validateSyntheticDnsHostname } from "../networking/hostname";
-import { TlsNetworkBackend, type TlsNetworkBackendOptions } from "../networking/tls-network-backend";
+import { TlsNetworkBackend } from "../networking/tls-network-backend";
+import type { WebGatewayOptions } from "../networking/web-gateway";
 import type { GuestTcpPeer } from "../types";
 import type { FileAgent } from "./file-agent";
 import { openAgentSocket } from "./agent-socket";
@@ -41,12 +42,12 @@ export class LinuxHttpEgress {
   private stopped = false;
   private initialized?: Promise<void>;
 
-  constructor(private readonly options?: TlsNetworkBackendOptions) {
+  constructor(private readonly gateway: WebAssembly.Module, private readonly options?: WebGatewayOptions) {
     this.network = new TlsNetworkBackend({ ...options, maxRequestBytes: 16 * 1024 * 1024 });
   }
 
   async caCertificate(): Promise<string> {
-    await (this.initialized ??= this.network.init());
+    await (this.initialized ??= this.network.init(this.gateway));
     return this.network.getCACertPEM();
   }
 

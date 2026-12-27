@@ -740,7 +740,7 @@ export class NodeKernelHost {
           terminate: async () => { await worker.terminate(); },
         }, linux === true ? {} : linux, (address, port, socket) => this.registerHostTcpService(
           address, port, socket,
-        ), this.options.offlineEgressLink ? undefined : {});
+        ), this.options.offlineEgressLink ? undefined : { gateway: await this.netGatewayModule() });
         await this.linuxService;
       }
       const delegation = this.options.sdkToolDelegation;
@@ -1634,6 +1634,11 @@ export class NodeKernelHost {
       this.pendingRequests.delete(requestId);
       throw error;
     }
+  }
+
+  private netGatewayModule(): Promise<WebAssembly.Module> {
+    const requestId = this._nextRequestId++;
+    return this.request(requestId, { type: "net_gateway_module", requestId });
   }
 
   /** Leave the session. Its address disappears and its streams reset. */

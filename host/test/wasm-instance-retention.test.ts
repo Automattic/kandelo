@@ -77,6 +77,7 @@ const NEEDS_NO_DRAIN: Record<string, string> = {
   "host/src/kgpu/gpu-worker.ts": "a private, non-shared memory in the GPU Worker",
   "host/src/fork-resume-generator.ts": "a private, non-shared memory in the fork resume service's Worker",
   "host/src/retirement-checks.ts": "the rewriter's private, non-shared memory",
+  "host/src/networking/web-gateway.ts": "the network gateway's private, non-shared memory in the kernel or Linux Worker",
   "host/src/direct/direct-kernel-instance.ts:trampoline()": "the trampoline imports only a function",
   "host/src/direct/direct-kernel-instance.ts:procSlots()": "the slot module imports nothing",
   "host/src/syscall-submit.ts:groupSubmitModule()": "the grouped submit module imports only functions and constants",

@@ -2351,6 +2351,46 @@ pub mod retirement {
     );
 }
 
+/// The network gateway as a Wasm module (`crates/kandelo-net`,
+/// `src/module.rs`), which the kernel embeds and a browser machine's kernel
+/// Worker instantiates on a private memory. Its functions take and return i32.
+pub mod net_gateway {
+    pub const IMPORT_MODULE: &str = "env";
+    pub const IMPORT_MEMORY: &str = "memory";
+    pub const INITIAL_PAGES: u64 = 32;
+    /// Requests are held here whole; responses pass through.
+    pub const MAX_PAGES: u64 = 16384;
+    /// Every function import with its parameter count.
+    pub const IMPORTS: [(&str, usize); 5] = [
+        ("gn_fetch", 4),
+        ("gn_read", 1),
+        ("gn_cancel", 1),
+        ("gn_changed", 1),
+        ("gn_diagnostic", 2),
+    ];
+    /// Every export with its parameter and result counts.
+    pub const EXPORTS: [(&str, usize, usize); 12] = [
+        ("gn_input", 1, 1),
+        ("gn_output", 0, 1),
+        ("gn_configure", 1, 1),
+        ("gn_connect", 3, 1),
+        ("gn_send", 2, 1),
+        ("gn_receive", 3, 1),
+        ("gn_readiness", 1, 1),
+        ("gn_close", 2, 1),
+        ("gn_response", 4, 1),
+        ("gn_body", 2, 1),
+        ("gn_end", 1, 1),
+        ("gn_failed", 2, 1),
+    ];
+    /// `gn_fetch`: send the request through the CORS proxy.
+    pub const FETCH_PROXIED: u32 = 1;
+    /// `gn_fetch`: keep it out of the HTTP cache.
+    pub const FETCH_UNCACHED: u32 = 2;
+    /// `gn_fetch`: it has a body.
+    pub const FETCH_BODY: u32 = 4;
+}
+
 /// Channel layout (i64 args for wasm32/wasm64 dual ABI):
 ///   Offset  Size  Field
 ///   0       4B    status (i32 atomic — must stay i32 for Atomics.wait32)
@@ -3516,7 +3556,9 @@ pub mod abi {
     /// 135: one entry serves a program's request (`kernel_serve_call`).
     /// 136: the kernel keeps the CPU time of threads (`host_task_cpu_time` is
     ///     gone) and reads its own clock without pointers (`host_monotonic_ns`).
-    pub const HOST_ADAPTER_VERSION: u32 = 136;
+    /// 137: the kernel carries the gateway that answers a browser machine's
+    ///     internet connections (`kernel_net_gateway_module32_ptr` and `_len`).
+    pub const HOST_ADAPTER_VERSION: u32 = 137;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;
@@ -3744,6 +3786,8 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_memory_group_storage_action"),
         HostAdapterKernelExport::optional("kernel_memory_group_storage_snapshot"),
         HostAdapterKernelExport::optional("kernel_memory_group_task_receipt"),
+        HostAdapterKernelExport::required("kernel_net_gateway_module32_len"),
+        HostAdapterKernelExport::required("kernel_net_gateway_module32_ptr"),
         HostAdapterKernelExport::optional("kernel_owned_mapping_finish"),
         HostAdapterKernelExport::required("kernel_pcm_claim_transport"),
         HostAdapterKernelExport::required("kernel_pcm_reconcile"),

@@ -3946,6 +3946,18 @@ pub(crate) fn render_ts_module() -> String {
         out.push('\n');
     }
 
+    out.push_str("/** The network gateway module (wasm_posix_shared::net_gateway). */\n");
+    for (name, value) in [
+        ("INITIAL_PAGES", shared::net_gateway::INITIAL_PAGES),
+        ("MAX_PAGES", shared::net_gateway::MAX_PAGES),
+        ("FETCH_PROXIED", shared::net_gateway::FETCH_PROXIED.into()),
+        ("FETCH_UNCACHED", shared::net_gateway::FETCH_UNCACHED.into()),
+        ("FETCH_BODY", shared::net_gateway::FETCH_BODY.into()),
+    ] {
+        out.push_str(&format!("export const NET_GATEWAY_{name} = {value} as const;\n"));
+    }
+    out.push('\n');
+
     out.push_str(&format!(
         "export const PROCESS_MEMORY_WASM_PAGE_SIZE = {} as const;\n",
         shared::process_memory::WASM_PAGE_SIZE

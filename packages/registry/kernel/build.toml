@@ -9,6 +9,7 @@ inputs = [
     "cargo:kandelo",
     "cargo:kandelo-syscall-submit",
     "cargo:fork-resume",
+    "cargo:kandelo-net",
     # [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP]
     "cargo:retirement-checks",
 ]

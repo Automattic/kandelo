@@ -60,9 +60,6 @@ import type {
   KernelToMainMessage,
   ProcessLimits,
 } from "./browser-kernel-protocol";
-import {
-  initializeBrowserCorsProxyForWorker,
-} from "./browser-kernel-protocol";
 import { closeKernelRealmStorage, kernelRealmDestroyResult } from "./kernel-realm-destroy";
 import { StorageCloseLedger } from "./storage-close-ledger";
 import {
@@ -342,19 +339,12 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
     || msg.experimentalResizablePersistenceName === undefined)) {
     throw new Error("A saved disk needs a name and no image beside it");
   }
-  // WHY: structured cloning strips the host-side freeze. Revalidate into one
-  // worker-owned immutable copy before either browser network path sees it.
-  const {
-    lazyFetcher: corsProxyLazyFetcher,
-    tlsBackend,
-  } = initializeBrowserCorsProxyForWorker(msg.config.corsProxy, {
-    useLazyFetcher: msg.closedLazyAssets === undefined,
-    createLazyFetcher: (config) => createBrowserLazyFetcher(config),
-    createTlsBackend: (options) => new TlsNetworkBackend({
-      dnsAliases: msg.config.dnsAliases,
-      ...options,
-    }),
-    reportHostDiagnostic,
+  const { corsProxy } = msg.config;
+  const tlsBackend = new TlsNetworkBackend({
+    dnsAliases: msg.config.dnsAliases,
+    corsProxy,
+    onCorsProxyDiagnostic: (message) =>
+      reportHostDiagnostic({ pid: 0, source: "browser CORS proxy", message }, "warn"),
   });
   defaultEnv = msg.config.env;
   vforkMechanismTraceEnabled = msg.config.enableSyscallLog === true;
@@ -369,11 +359,11 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   let rootfsLazyFetcher: LazyFetch;
   if (msg.closedLazyAssets !== undefined) {
     rootfsLazyFetcher = createClosedLazyAssetFetcher(msg.closedLazyAssets);
-  } else if (corsProxyLazyFetcher !== undefined) {
+  } else if (corsProxy !== undefined) {
     // WHY: guest networking and lazy VFS downloads are separate fetch paths.
     // Lazy VFS must read and verify release-asset bytes, which requires CORS.
     // CORP alone cannot make an opaque response body readable to JavaScript.
-    rootfsLazyFetcher = corsProxyLazyFetcher;
+    rootfsLazyFetcher = createBrowserLazyFetcher(corsProxy);
   } else {
     // No closed asset bundle and no CORS proxy: the image's addresses are
     // fetched as ordinary requests, which serves every same-origin asset (the
@@ -385,22 +375,11 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   }
   io = new BrowserTimeProvider();
 
-  // Create TLS-MITM network backend. Programs do real TLS handshakes via
-  // their compiled-in OpenSSL; the backend terminates TLS locally, makes
-  // real fetch() requests, and re-encrypts the responses.
-  // The service worker handles CORS proxying transparently in both dev and
-  // production, keeping the browser networking path identical across modes.
-  await tlsBackend.init();
   // The session network wraps the browser backend for the machine's life, so
   // a network session can start or end while guest programs are running.
   io.network = msg.remoteNetwork
     ? await remoteSegmentRuntime.initialize(msg.remoteNetwork, tlsBackend)
     : remoteSegmentRuntime.install(tlsBackend);
-
-  // The MITM CA certificate is installed after `init`, below: it is
-  // per-session runtime data that can never be in an image, and `/` is the
-  // kernel's, so it is a kernel write and the kernel has to exist first.
-  const caCertPem = tlsBackend.getCACertPEM();
 
   // Create worker adapter for spawning sub-workers
   // Process and pthread Workers belong to the Worker supervisor, the
@@ -538,6 +517,12 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
     if (configured < 0) throw new Error(`Invalid memory-group machine budget: errno ${-configured}`);
     hasMemoryGroups = true;
   }
+
+  // Programs' connections to the web end in this Worker, which answers them
+  // with fetch(). The service worker sends cross-origin requests through the
+  // CORS proxy in development and in production alike.
+  await tlsBackend.init(kernelWorker.netGatewayModule());
+  const caCertPem = tlsBackend.getCACertPEM();
 
   // Install the TLS-MITM CA certificate so guest OpenSSL trusts it. This runs
   // after `init` because the kernel owns `/`, and before any guest process is
@@ -1419,6 +1404,7 @@ sw.onmessage = (e: MessageEvent) => {
       break;
     case "spawn": void runtime.spawn(msg, withBrowserMitmCaEnv(msg.env ?? defaultEnv)); break;
     case "terminate_process": void runtime.terminate(msg); break;
+    case "net_gateway_module": respond(msg.requestId, kernelWorker.netGatewayModule()); break;
     case "read_vfs_file": void handleReadVfsFile(msg); break;
     case "read_vfs_file_range": void handleReadVfsFileRange(msg); break;
     case "read_vfs_dir": void handleReadVfsDir(msg); break;

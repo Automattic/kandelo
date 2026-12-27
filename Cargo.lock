@@ -1076,6 +1076,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "kandelo-net"
+version = "0.1.0"
+dependencies = [
+ "dlmalloc",
+ "miniz_oxide",
+ "wasm-posix-shared",
+]
+
+[[package]]
 name = "kandelo-program-policy"
 version = "0.1.0"
 dependencies = [

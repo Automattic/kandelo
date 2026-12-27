@@ -13,6 +13,7 @@ import {
   privateKeyToPEM,
 } from "../src/networking/tls/certificates";
 
+import { kernelNetGatewayModule } from "./support/syscall-submit-module";
 import { nonSharedBytes } from "../src/networking/tls/shims";
 
 afterEach(() => {
@@ -170,7 +171,7 @@ it.each([
     );
 
     const backend = new TlsNetworkBackend();
-    await backend.init();
+    await backend.init(await kernelNetGatewayModule());
     const { response, clientHelloSessionIdLength } =
       await requestThroughBackend(backend, 1, maxVersion);
 
@@ -184,7 +185,7 @@ it("forwards an LF-delimited HTTP/1.0 request through a real TLS client", async 
   const fetchMock = vi.fn().mockResolvedValue(new Response("legacy TLS request"));
   vi.stubGlobal("fetch", fetchMock);
   const backend = new TlsNetworkBackend();
-  await backend.init();
+  await backend.init(await kernelNetGatewayModule());
 
   const { response } = await requestThroughBackend(
     backend, 1, "TLSv1.2", undefined, "GET /legacy HTTP/1.0\n\n",
@@ -255,7 +256,7 @@ it("refuses resumption and gives OpenSSL a complete fresh handshake", async () =
     vi.fn().mockResolvedValue(new Response("hello after resumption refusal")),
   );
   const backend = new TlsNetworkBackend();
-  await backend.init();
+  await backend.init(await kernelNetGatewayModule());
 
   const { response, clientHelloSessionIdLength } = await requestThroughBackend(
     backend,
@@ -280,7 +281,7 @@ it("serves multiple keep-alive requests over one MITM connection (git smart-HTTP
   vi.stubGlobal("fetch", fetchMock);
 
   const backend = new TlsNetworkBackend();
-  await backend.init();
+  await backend.init(await kernelNetGatewayModule());
   const handle = 7;
   backend.connect(handle, backend.getaddrinfo("example.test"), 443);
   const transport = createTransport(backend, handle, () => {});
@@ -345,7 +346,7 @@ it("decodes a gzip Content-Encoding POST body so it traverses the CORS proxy", a
       allowAnonymousGetHeaderOmission: true,
     },
   });
-  await backend.init();
+  await backend.init(await kernelNetGatewayModule());
   const handle = 11;
   backend.connect(handle, backend.getaddrinfo("example.test"), 443);
   const transport = createTransport(backend, handle, () => {});
@@ -392,7 +393,7 @@ it("reassembles a chunked request body before issuing the fetch", async () => {
   const fetchMock = vi.fn().mockResolvedValue(new Response("pack data"));
   vi.stubGlobal("fetch", fetchMock);
   const backend = new TlsNetworkBackend();
-  await backend.init();
+  await backend.init(await kernelNetGatewayModule());
   const handle = 9;
   backend.connect(handle, backend.getaddrinfo("example.test"), 443);
   const transport = createTransport(backend, handle, () => {});
@@ -431,7 +432,7 @@ it("preserves repeated decrypted request fields through the real TLS client path
   const fetchMock = vi.fn().mockResolvedValue(new Response("ordered fields"));
   vi.stubGlobal("fetch", fetchMock);
   const backend = new TlsNetworkBackend();
-  await backend.init();
+  await backend.init(await kernelNetGatewayModule());
 
   await requestThroughBackend(
     backend,

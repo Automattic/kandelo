@@ -9,7 +9,7 @@ import { BrowserKernel } from "@host/browser-kernel-host";
 import { writeVfsBinary } from "../../../../images/vfs/lib/image-helpers";
 import type { HostDiagnostic } from "@host/host-diagnostic";
 import type { WasmModuleCacheStats } from "@host/wasm-module-cache";
-import type { BrowserCorsProxyConfig } from "@host/networking/browser-cors-proxy";
+import type { BrowserCorsProxyConfig } from "@host/networking/web-gateway";
 import pcmAudioWorkletUrl from "@host/audio/pcm-audio-worklet.js?url";
 import {
   createEmptyBuildFs,

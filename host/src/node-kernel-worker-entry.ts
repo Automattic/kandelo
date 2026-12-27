@@ -1142,6 +1142,9 @@ port.on("message", (msg: MainToKernelMessage) => {
     case "spawn":
       void runtime.spawn(msg, msg.env ?? []);
       break;
+    case "net_gateway_module":
+      respond(msg.requestId, kernelWorker.netGatewayModule());
+      break;
     case "append_stdin_data":
       kernelWorker.appendStdinData(msg.pid, msg.data);
       break;

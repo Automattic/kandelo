@@ -1513,6 +1513,7 @@ export class CentralizedKernelWorker {
   /** The kernel's syscall submit modules, compiled at initialization. */
   #syscallSubmitModules: SyscallSubmitModules | null = null;
   #forkResumeModule: WebAssembly.Module | null = null;
+  #netGatewayBytes: Uint8Array<ArrayBuffer> | null = null;
   /** [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Set on a host whose
    * engine needs retirement checks (retirement-checks.ts). */
   #retirementChecks: {
@@ -4320,6 +4321,7 @@ export class CentralizedKernelWorker {
         this.#forkResumeModule = new WebAssembly.Module(
           readKernelEmbeddedModuleBytes(instance, this.#kernelMemory!, "forkResume"),
         );
+        this.#netGatewayBytes = readKernelEmbeddedModuleBytes(instance, this.#kernelMemory!, "netGateway");
         // And the rewriter that adds retirement checks to the programs a
         // JavaScriptCore host loads (crates/retirement-checks). Its Worker
         // starts now, so the first launch does not wait for that too.
@@ -13307,6 +13309,14 @@ export class CentralizedKernelWorker {
       throw new Error("fork resume module requested before kernel initialization");
     }
     return this.#forkResumeModule;
+  }
+
+  /** The kernel's network gateway (crates/kandelo-net), for host/src/networking/web-gateway.ts. */
+  netGatewayModule(): WebAssembly.Module {
+    if (this.#netGatewayBytes === null) {
+      throw new Error("network gateway requested before kernel initialization");
+    }
+    return new WebAssembly.Module(this.#netGatewayBytes);
   }
 
   /**

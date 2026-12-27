@@ -1,71 +1,39 @@
 import { notifyReadiness, readinessGeneration } from "./readiness-generation";
 /**
- * TLS-MITM Network Backend for browser environments.
+ * The internet of a browser machine.
  *
- * Implements the NetworkIO interface by handling:
- *   - HTTP (non-443): collects a request and answers it with fetch()
- *   - HTTPS (port 443): TLS MITM using the vendored WordPress Playground
- *     TLS 1.2 library. Programs do real TLS handshakes via their compiled-in
- *     OpenSSL; this backend terminates the TLS locally, decrypts the HTTP
- *     request, fetches via the browser's fetch() API, encrypts the response,
- *     and returns it to the program.
+ * A guest's connection ends in this Worker. The gateway module speaks HTTP
+ * with the program and answers its requests with fetch() (web-gateway.ts). On
+ * port 443 the program speaks TLS around that: this class takes it off with
+ * the vendored WordPress Playground TLS 1.2 library, as a server whose
+ * certificate the machine's own CA has signed.
  *
- * The async TLS processing (Web Crypto) integrates with the kernel's
- * EAGAIN/retry pattern — no separate worker thread needed.
+ * TLS processing is asynchronous (Web Crypto). It meets the kernel's calls
+ * through EAGAIN and a later retry.
  */
 
 import type { NetworkAddress, NetworkIO, UdpReceiveTarget } from "../types";
 import { EgressLink, SyntheticHostAddresses } from "./egress-link";
-import { NET_READINESS } from "../generated/abi";
-import { readHttpRequestHead } from "./http-request-head";
+import { ERRNO, NET_READINESS } from "../generated/abi";
 import { EagainError } from "./eagain-error";
 import {
   parseNumericIpv4Hostname,
   validateSyntheticDnsHostname,
 } from "./hostname";
-import {
-  BrowserCorsProxy,
-  type BrowserCorsProxyConfig,
-  type HttpHeaderOccurrence,
-  validateBrowserCorsProxyConfig,
-} from "./browser-cors-proxy";
 import { TLS_1_2_Connection } from "./tls/1_2/connection";
-import { nonSharedBytes } from "./tls/shims";
 import {
   generateCertificate,
   certificateToPEM,
   type GeneratedCertificate,
 } from "./tls/certificates";
+import { WebGateway, type WebGatewayOptions } from "./web-gateway";
 
 const MSG_PEEK = 0x0002;
 const TLS_RECEIVE_HIGH_WATER_MARK = 128 * 1024;
 const TLS_RECEIVE_LOW_WATER_MARK = TLS_RECEIVE_HIGH_WATER_MARK / 2;
 
-// ------------------------------------------------------------------ types
-
-interface HttpConnectionState {
-  abort: AbortController;
-  kind: "http";
-  hostname: string;
-  ip: Uint8Array;
-  port: number;
-  sendBuf: Uint8Array;
-  /** Response bytes not yet consumed by recv(), from `responseOffset`. */
-  responseBuf: Uint8Array | null;
-  responseOffset: number;
-  fetchDone: boolean;
-  fetchError: Error | null;
-  /** Bumped per request, so a response still streaming for an earlier
-   *  request on this keep-alive connection stops appending. */
-  requestGeneration: number;
-}
-
 interface TlsConnectionState {
-  abort: AbortController;
-  kind: "tls";
   hostname: string;
-  ip: Uint8Array;
-  port: number;
   tls: TlsMitmConnection;
   /** Writer for clientEnd.upstream.writable — feeds encrypted data from program */
   clientUpstreamWriter: WritableStreamDefaultWriter<Uint8Array>;
@@ -74,19 +42,18 @@ interface TlsConnectionState {
   /** Encrypted data from TLS engine, waiting to be returned to program via recv() */
   clientDownstreamBuf: Uint8Array;
   resumeClientDownstream?: () => void;
-  /** Decrypted plaintext HTTP data received from program */
-  plaintextBuf: Uint8Array;
-  /** Whether a fetch is currently in flight for this connection */
-  httpResponsePending: boolean;
+  /** The gateway's answer is being written to the TLS engine. */
+  answering: boolean;
   /** Whether the TLS connection has been closed */
   closed: boolean;
-  /** Whether the TLS handshake has completed */
-  handshakeDone: boolean;
-  /** Error from handshake or fetch */
+  /** Error from the handshake or the request */
   error: Error | null;
 }
 
-type ConnectionState = HttpConnectionState | TlsConnectionState;
+/** A guest connection; `tls` is absent where the program speaks plain HTTP. */
+interface ConnectionState {
+  tls?: TlsConnectionState;
+}
 
 // ------------------------------------------------------------------ helpers
 
@@ -96,277 +63,11 @@ function resumeTlsDownstream(conn: TlsConnectionState): void {
   resume?.();
 }
 
-function markTlsClosed(conn: TlsConnectionState): void {
-  conn.closed = true;
-  resumeTlsDownstream(conn);
-  notifyReadiness(conn);
-}
-
 function concatBuffers(a: Uint8Array, b: Uint8Array): Uint8Array {
   const result = new Uint8Array(a.length + b.length);
   result.set(a);
   result.set(b, a.length);
   return result;
-}
-
-/** Queue response bytes for recv(), keeping only what is still unread so a
- *  long stream does not re-copy everything the guest already consumed. */
-function appendHttpResponse(conn: HttpConnectionState, piece: Uint8Array): void {
-  const unread = conn.responseBuf
-    ? conn.responseBuf.subarray(conn.responseOffset)
-    : new Uint8Array(0);
-  conn.responseBuf = concatBuffers(unread, piece);
-  if (piece.length) notifyReadiness(conn, 0);
-  conn.responseOffset = 0;
-}
-
-function indexOfCRLF(buf: Uint8Array, from: number): number {
-  for (let i = from; i + 1 < buf.length; i++) {
-    if (buf[i] === 0x0d && buf[i + 1] === 0x0a) return i;
-  }
-  return -1;
-}
-
-/** Decode an HTTP/1.1 `Transfer-Encoding: chunked` request body starting at
- *  `start`. Returns the dechunked bytes plus how many buffer bytes the encoded
- *  form occupied, or null if the terminating zero-chunk has not arrived yet.
- *  git streams a large `git-upload-pack` negotiation this way (requests over
- *  http.postBuffer, default 1 MiB), so the MITM must reassemble it before
- *  handing a plain body to fetch(). */
-function parseChunkedBody(
-  buf: Uint8Array,
-  start: number,
-): { body: Uint8Array; consumed: number } | null {
-  const chunks: Uint8Array[] = [];
-  let pos = start;
-  for (;;) {
-    const lineEnd = indexOfCRLF(buf, pos);
-    if (lineEnd === -1) return null;
-    const sizeToken = new TextDecoder()
-      .decode(buf.subarray(pos, lineEnd))
-      .split(";")[0]
-      .trim();
-    const size = parseInt(sizeToken, 16);
-    if (!Number.isFinite(size) || size < 0) return null;
-    const dataStart = lineEnd + 2;
-    if (size === 0) {
-      // Last chunk: consume any trailer lines up to the terminating blank line.
-      let trailerPos = dataStart;
-      for (;;) {
-        const trailerEnd = indexOfCRLF(buf, trailerPos);
-        if (trailerEnd === -1) return null;
-        if (trailerEnd === trailerPos) {
-          return { body: concatChunks(chunks), consumed: trailerPos + 2 - start };
-        }
-        trailerPos = trailerEnd + 2;
-      }
-    }
-    const dataEnd = dataStart + size;
-    if (buf.length < dataEnd + 2) return null; // need the data and its CRLF
-    chunks.push(buf.subarray(dataStart, dataEnd));
-    pos = dataEnd + 2;
-  }
-}
-
-function concatChunks(parts: readonly Uint8Array[]): Uint8Array {
-  let total = 0;
-  for (const part of parts) total += part.length;
-  const out = new Uint8Array(total);
-  let offset = 0;
-  for (const part of parts) {
-    out.set(part, offset);
-    offset += part.length;
-  }
-  return out;
-}
-
-/** Decode a `Content-Encoding`-compressed request body to plaintext so the
- *  re-issued fetch() carries an identity-encoded body. git gzip-compresses the
- *  `git-upload-pack` (fetch command) request and sets `Content-Encoding: gzip`;
- *  the browser CORS proxy allow-list does not carry `content-encoding`, so the
- *  faithful pass-through of the compressed body is refused. Decoding here lets
- *  the request traverse the proxy today. Returns null for an identity or
- *  unrecognized encoding, leaving the body and header untouched.
- *
- *  A more faithful alternative — forwarding `Content-Encoding` and the
- *  compressed body verbatim — is the more complete long-term behavior but
- *  requires the dev relay and the upstream CORS proxy to allow-list
- *  `content-encoding` (as they did `git-protocol`). Tracked as future work. */
-async function decodeContentEncodingBody(
-  body: Uint8Array,
-  encoding: string,
-): Promise<Uint8Array<ArrayBuffer> | null> {
-  const token = encoding.trim().toLowerCase();
-  const format = token === "gzip" || token === "x-gzip"
-    ? "gzip"
-    : token === "deflate"
-    ? "deflate"
-    : null;
-  if (format === null) return null;
-  const decoded = new Response(
-    new Response(nonSharedBytes(body)).body!.pipeThrough(new DecompressionStream(format)),
-  );
-  return new Uint8Array(await decoded.arrayBuffer()) as Uint8Array<ArrayBuffer>;
-}
-
-/** Decide whether the MITM connection stays open after this response.
- *  HTTP/1.1 defaults to keep-alive unless `Connection: close`; HTTP/1.0
- *  defaults to close unless `Connection: keep-alive`. git-remote-http / libcurl
- *  issue ref-discovery and upload-pack as HTTP/1.1 keep-alive requests over one
- *  connection, so honoring this is what lets a smart-HTTP clone complete. */
-function requestKeepsConnectionAlive(
-  version: string,
-  headers: readonly HttpHeaderOccurrence[],
-): boolean {
-  const connection = (lastHeaderValue(headers, "connection") ?? "").toLowerCase();
-  if (connection.split(",").some((token) => token.trim() === "close")) {
-    return false;
-  }
-  if (version === "HTTP/1.0") {
-    return connection
-      .split(",")
-      .some((token) => token.trim() === "keep-alive");
-  }
-  return true;
-}
-
-function lastHeaderValue(
-  headers: readonly HttpHeaderOccurrence[],
-  name: string,
-): string | undefined {
-  let result: string | undefined;
-  for (const [headerName, value] of headers) {
-    if (headerName.toLowerCase() === name) result = value;
-  }
-  return result;
-}
-
-function browserRepresentableHeaders(
-  headers: readonly HttpHeaderOccurrence[],
-): HttpHeaderOccurrence[] {
-  return headers.filter(([name]) => {
-    const lower = name.toLowerCase();
-    return lower !== "host" && lower !== "connection";
-  });
-}
-
-function headersFromOccurrences(
-  occurrences: readonly HttpHeaderOccurrence[],
-): Headers {
-  const headers = new Headers();
-  for (const [name, value] of occurrences) headers.append(name, value);
-  return headers;
-}
-
-const HOP_BY_HOP_HEADERS = new Set([
-  "transfer-encoding",
-  "content-encoding",
-  "connection",
-  "keep-alive",
-]);
-
-function formatHttpResponse(
-  requestVersion: string,
-  status: number,
-  statusText: string,
-  headers: Headers,
-  body: ArrayBuffer,
-): Uint8Array {
-  const bodyBytes = new Uint8Array(body);
-  const version = requestVersion === "HTTP/1.0" ? "HTTP/1.0" : "HTTP/1.1";
-  let headerStr = `${version} ${status} ${statusText}\r\n`;
-  headers.forEach((value, key) => {
-    if (!HOP_BY_HOP_HEADERS.has(key.toLowerCase()) && key.toLowerCase() !== "content-length") {
-      headerStr += `${key}: ${value}\r\n`;
-    }
-  });
-  headerStr += `Content-Length: ${bodyBytes.length}\r\n`;
-  headerStr += "\r\n";
-
-  const headerBytes = new TextEncoder().encode(headerStr);
-  const result = new Uint8Array(headerBytes.length + bodyBytes.length);
-  result.set(headerBytes);
-  result.set(bodyBytes, headerBytes.length);
-  return result;
-}
-
-/**
- * Whether the response to this request can reach the guest as it arrives.
- *
- * Streaming needs chunked framing, because the length the guest will receive
- * is not knowable up front: fetch() decodes any Content-Encoding, and across
- * origins (the CORS proxy) the page cannot even see whether it did, so the
- * upstream Content-Length may describe bytes the guest never gets. Chunked
- * framing is HTTP/1.1-only, and some responses have no body to stream; those
- * keep the buffered form with an exact Content-Length.
- */
-function responseStreams(method: string, version: string, response: Response): boolean {
-  return version === "HTTP/1.1"
-    && method !== "HEAD"
-    && response.body !== null
-    && response.status !== 204
-    && response.status !== 304
-    && response.status >= 200;
-}
-
-function formatChunkedHttpResponseHead(
-  status: number,
-  statusText: string,
-  headers: Headers,
-): Uint8Array {
-  let headerStr = `HTTP/1.1 ${status} ${statusText}\r\n`;
-  headers.forEach((value, key) => {
-    if (!HOP_BY_HOP_HEADERS.has(key.toLowerCase()) && key.toLowerCase() !== "content-length") {
-      headerStr += `${key}: ${value}\r\n`;
-    }
-  });
-  headerStr += "Transfer-Encoding: chunked\r\n\r\n";
-  return new TextEncoder().encode(headerStr);
-}
-
-function chunkFrame(data: Uint8Array): Uint8Array {
-  const size = new TextEncoder().encode(`${data.length.toString(16)}\r\n`);
-  const frame = new Uint8Array(size.length + data.length + 2);
-  frame.set(size);
-  frame.set(data, size.length);
-  frame.set([0x0d, 0x0a], size.length + data.length);
-  return frame;
-}
-
-/**
- * The response as the guest receives it, in the order its bytes become
- * available: the head as soon as fetch() has one, then each body piece as the
- * network delivers it. Buffering the whole body first (the earlier behavior)
- * meant a guest saw nothing of a large download until it had finished — curl
- * reported no progress for the length of a 69 MB fetch, then 100%.
- *
- * A failure partway through the body throws after some pieces were yielded;
- * the caller must then cut the connection, which the guest sees as a
- * truncated transfer rather than a forged complete one.
- */
-async function* httpResponseBytes(
-  response: Response,
-  method: string,
-  version: string,
-): AsyncGenerator<Uint8Array> {
-  if (!responseStreams(method, version, response)) {
-    yield formatHttpResponse(
-      version,
-      response.status,
-      response.statusText,
-      response.headers,
-      await response.arrayBuffer(),
-    );
-    return;
-  }
-  yield formatChunkedHttpResponseHead(response.status, response.statusText, response.headers);
-  const reader = response.body!.getReader();
-  for (;;) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    if (value.length > 0) yield chunkFrame(value);
-  }
-  yield new TextEncoder().encode("0\r\n\r\n");
 }
 
 // ------------------------------------------------------------------ backend
@@ -387,13 +88,7 @@ export interface TlsMitmConnection {
   close(): Promise<void>;
 }
 
-export interface TlsNetworkBackendOptions {
-  /** Maximum unprocessed HTTP request bytes per connection. */
-  maxRequestBytes?: number;
-  corsProxy?: BrowserCorsProxyConfig;
-  onCorsProxyDiagnostic?: (message: string) => void;
-  /** Map of in-VFS hostnames → upstream URL. */
-  dnsAliases?: Record<string, string>;
+export interface TlsNetworkBackendOptions extends WebGatewayOptions {
   /** Factory for the MITM TLS engine. Defaults to a real TLS 1.2 server
    *  connection; tests override it to drive the loop deterministically. */
   createTlsConnection?: () => TlsMitmConnection;
@@ -404,10 +99,7 @@ export class TlsNetworkBackend implements NetworkIO {
   // The guest sees fetch as a NAT gateway on its own link (egress-link.ts).
   private readonly egress = new EgressLink();
   private readonly addresses = new SyntheticHostAddresses();
-  private corsProxy: BrowserCorsProxy | undefined;
-  private dnsAliases: Record<string, string>;
-  private readonly maxRequestBytes: number;
-  private createTlsConnection: () => TlsMitmConnection;
+  private gateway!: WebGateway;
 
   // MITM CA state
   private caKeyPair: CryptoKeyPair | null = null;
@@ -415,23 +107,19 @@ export class TlsNetworkBackend implements NetworkIO {
   private caCertPEM = "";
   private initialized = false;
 
-  constructor(options?: TlsNetworkBackendOptions) {
-    const corsProxyConfig = validateBrowserCorsProxyConfig(options?.corsProxy);
-    this.corsProxy = corsProxyConfig === undefined
-      ? undefined
-      : new BrowserCorsProxy(corsProxyConfig, options?.onCorsProxyDiagnostic);
-    this.dnsAliases = options?.dnsAliases ?? {};
-    this.maxRequestBytes = options?.maxRequestBytes ?? Infinity;
-    this.createTlsConnection = options?.createTlsConnection ?? (() => new TLS_1_2_Connection());
-  }
+  constructor(private readonly options: TlsNetworkBackendOptions = {}) {}
 
   /**
-   * Initialize the MITM CA. Must be called before any TLS connections.
-   * Generates a CA keypair and self-signed certificate using Web Crypto.
+   * Set up the gateway, from the module that the kernel carries, and the CA.
+   * No connection can be made before.
    */
-  async init(): Promise<void> {
+  async init(gateway: WebAssembly.Module): Promise<void> {
     if (this.initialized) return;
-
+    this.gateway = new WebGateway(gateway, this.options, (handle) => {
+      const conn = this.connections.get(handle);
+      if (conn?.tls) void this.answerTls(handle, conn.tls);
+      else if (conn) notifyReadiness(conn, 0);
+    });
     this.caCert = await generateCertificate({
       subject: {
         commonName: "WASM POSIX MITM CA",
@@ -471,7 +159,7 @@ export class TlsNetworkBackend implements NetworkIO {
   getaddrinfo(hostname: string): Uint8Array {
     const literalIp = parseNumericIpv4Hostname(hostname);
     if (literalIp) return literalIp;
-    validateSyntheticDnsHostname(hostname, this.dnsAliases);
+    validateSyntheticDnsHostname(hostname, this.options.dnsAliases);
     return this.addresses.resolve(hostname);
   }
 
@@ -479,23 +167,10 @@ export class TlsNetworkBackend implements NetworkIO {
     this.egress.openStream(handle, source);
     const hostname = this.addresses.hostname(addr) ?? Array.from(addr).join(".");
 
-    if (port === 443) {
-      this.connectTls(handle, addr, port, hostname);
-    } else {
-      this.connections.set(handle, {
-        kind: "http",
-        abort: new AbortController(),
-        hostname,
-        ip: new Uint8Array(addr),
-        port,
-        sendBuf: new Uint8Array(0),
-        responseBuf: null,
-        responseOffset: 0,
-        fetchDone: false,
-        fetchError: null,
-        requestGeneration: 0,
-      });
-    }
+    this.gateway.connect(handle, hostname, port);
+    const conn: ConnectionState = {};
+    this.connections.set(handle, conn);
+    if (port === 443) conn.tls = this.connectTls(handle, conn, hostname);
   }
 
   connectStatus(handle: number): number {
@@ -503,64 +178,54 @@ export class TlsNetworkBackend implements NetworkIO {
   }
 
   send(handle: number, data: Uint8Array, _flags: number): number {
-    const conn = this.connections.get(handle);
-    if (!conn) throw new Error("ENOTCONN");
-
-    if (conn.kind === "tls") {
-      return this.tlsSend(conn, data);
-    }
-    return this.httpSend(conn, data);
+    const conn = this.connection(handle);
+    return conn.tls ? this.tlsSend(conn, conn.tls, data) : this.gateway.send(handle, data);
   }
 
   recv(handle: number, maxLen: number, flags: number): Uint8Array {
-    const conn = this.connections.get(handle);
-    if (!conn) throw new Error("ENOTCONN");
-
-    if (conn.kind === "tls") {
-      return this.tlsRecv(conn, maxLen, flags);
-    }
-    return this.httpRecv(conn, maxLen, flags);
+    const { tls } = this.connection(handle);
+    const peek = (flags & MSG_PEEK) !== 0;
+    return tls ? this.tlsRecv(tls, maxLen, peek) : this.gateway.receive(handle, maxLen, peek);
   }
 
-  close(handle: number): void {
+  close(handle: number, reset = false): void {
     this.egress.closeStream(handle);
     const conn = this.connections.get(handle);
     if (!conn) return;
-
-    conn.abort.abort();
-    if (conn.kind === "tls") {
-      markTlsClosed(conn);
-      conn.tls.close().catch(() => {});
-    }
     this.connections.delete(handle);
+    this.gateway.close(handle, reset);
+    if (conn.tls) {
+      this.markTlsClosed(conn, conn.tls);
+      conn.tls.tls.close().catch(() => {});
+    }
+  }
+
+  private connection(handle: number): ConnectionState {
+    const conn = this.connections.get(handle);
+    if (!conn) throw Object.assign(new Error("ENOTCONN"), { errno: ERRNO.ENOTCONN });
+    return conn;
   }
 
   // ---- TLS MITM ----
 
-  private connectTls(handle: number, addr: Uint8Array, port: number, hostname: string): void {
-    const tls = this.createTlsConnection();
+  private markTlsClosed(conn: ConnectionState, tls: TlsConnectionState): void {
+    tls.closed = true;
+    resumeTlsDownstream(tls);
+    notifyReadiness(conn);
+  }
 
-    // Get writers for our side of the streams
-    const clientUpstreamWriter = tls.clientEnd.upstream.writable.getWriter();
-    const serverDownstreamWriter = tls.serverEnd.downstream.writable.getWriter();
-
+  private connectTls(handle: number, owner: ConnectionState, hostname: string): TlsConnectionState {
+    const tls = this.options.createTlsConnection?.() ?? new TLS_1_2_Connection();
     const conn: TlsConnectionState = {
-      kind: "tls",
-      abort: new AbortController(),
       hostname,
-      ip: new Uint8Array(addr),
-      port,
       tls,
-      clientUpstreamWriter,
-      serverDownstreamWriter,
+      clientUpstreamWriter: tls.clientEnd.upstream.writable.getWriter(),
+      serverDownstreamWriter: tls.serverEnd.downstream.writable.getWriter(),
       clientDownstreamBuf: new Uint8Array(0),
-      plaintextBuf: new Uint8Array(0),
-      handshakeDone: false,
-      httpResponsePending: false,
+      answering: false,
       closed: false,
       error: null,
     };
-    this.connections.set(handle, conn);
 
     // Background reader: encrypted data FROM TLS engine → buffer for recv()
     const downstreamReader = tls.clientEnd.downstream.readable.getReader();
@@ -577,7 +242,7 @@ export class TlsNetworkBackend implements NetworkIO {
           if (done || conn.closed) break;
           if (value && value.length > 0) {
             conn.clientDownstreamBuf = concatBuffers(conn.clientDownstreamBuf, value);
-            notifyReadiness(conn, 0);
+            notifyReadiness(owner, 0);
           }
         }
       } catch {
@@ -589,25 +254,24 @@ export class TlsNetworkBackend implements NetworkIO {
         // with an empty buffer and return a premature 0-byte EOF.
         if (conn.closed) await downstreamReader.cancel().catch(() => {});
         downstreamReader.releaseLock();
-        markTlsClosed(conn);
+        this.markTlsClosed(owner, conn);
       }
     })();
 
-    // Background reader: decrypted plaintext FROM TLS engine → process HTTP
+    // Background reader: decrypted plaintext FROM TLS engine → the gateway
     const upstreamReader = tls.serverEnd.upstream.readable.getReader();
     (async () => {
       try {
-        while (true) {
+        for (;;) {
           const { value, done } = await upstreamReader.read();
-          if (done) break;
-          if (value && value.length > 0) {
-            if (value.length > this.maxRequestBytes - conn.plaintextBuf.length) {
-              conn.error = Object.assign(new Error("HTTP request exceeds the byte limit"), { errno: 90 });
-              this.close(handle);
-              return;
-            }
-            conn.plaintextBuf = concatBuffers(conn.plaintextBuf, value);
-            this.tryProcessHttpRequest(conn);
+          if (done || !this.connections.has(handle)) return;
+          try {
+            this.gateway.send(handle, value);
+          } catch (error) {
+            conn.error = error as Error;
+            this.markTlsClosed(owner, conn);
+            tls.close().catch(() => {});
+            return;
           }
         }
       } catch {
@@ -616,13 +280,37 @@ export class TlsNetworkBackend implements NetworkIO {
     })();
 
     // Generate server cert and start TLS handshake (async, fire-and-forget)
-    this.startHandshake(handle, conn).catch((err) => {
-      conn.error = err;
-      markTlsClosed(conn);
+    this.startHandshake(conn).catch((err) => {
+      if (!conn.closed) conn.error = err;
+      this.markTlsClosed(owner, conn);
     });
+    return conn;
   }
 
-  private async startHandshake(handle: number, conn: TlsConnectionState): Promise<void> {
+  /** Writes what the gateway answers to the TLS engine, which encrypts it. */
+  private async answerTls(handle: number, conn: TlsConnectionState): Promise<void> {
+    if (conn.answering) return;
+    conn.answering = true;
+    try {
+      // The gateway is still running when it says that something changed.
+      await undefined;
+      while (this.connections.has(handle)) {
+        const bytes = this.gateway.receive(handle, TLS_RECEIVE_HIGH_WATER_MARK, false);
+        if (bytes.length === 0) {
+          await conn.serverDownstreamWriter.close();
+          return;
+        }
+        await conn.serverDownstreamWriter.write(bytes);
+      }
+    } catch (error) {
+      // EAGAIN: the rest of the answer is still to come. Otherwise the
+      // connection is ending, and its readers report that.
+      if (!(error instanceof EagainError)) return;
+    }
+    conn.answering = false;
+  }
+
+  private async startHandshake(conn: TlsConnectionState): Promise<void> {
     if (!this.caKeyPair || !this.caCert) {
       throw new Error("CA not initialized — call init() first");
     }
@@ -641,20 +329,13 @@ export class TlsNetworkBackend implements NetworkIO {
     );
 
     // Start TLS handshake — this awaits ClientHello from the program
-    conn.tls.TLSHandshake(
+    await conn.tls.TLSHandshake(
       serverCert.keyPair.privateKey,
       [serverCert.certificate, this.caCert.certificate],
-    ).then(() => {
-      conn.handshakeDone = true;
-    }).catch((err) => {
-      if (!conn.closed) {
-        conn.error = err;
-      }
-      markTlsClosed(conn);
-    });
+    );
   }
 
-  private tlsSend(conn: TlsConnectionState, data: Uint8Array): number {
+  private tlsSend(owner: ConnectionState, conn: TlsConnectionState, data: Uint8Array): number {
     if (conn.closed && !conn.error) {
       // Connection closed cleanly (e.g. SSL_shutdown) — silently accept
       return data.length;
@@ -668,22 +349,20 @@ export class TlsNetworkBackend implements NetworkIO {
     // asynchronously by the TLS engine (microtasks + Web Crypto).
     conn.clientUpstreamWriter.write(new Uint8Array(data)).catch(() => {
       // Ignore write errors on closed connections (e.g. SSL_shutdown close_notify)
-      if (!conn.closed) {
-        markTlsClosed(conn);
-      }
+      if (!conn.closed) this.markTlsClosed(owner, conn);
     });
 
     return data.length;
   }
 
-  private tlsRecv(conn: TlsConnectionState, maxLen: number, flags: number): Uint8Array {
+  private tlsRecv(conn: TlsConnectionState, maxLen: number, peek: boolean): Uint8Array {
     if (conn.error) throw conn.error;
 
     // Check if we have encrypted data buffered from the TLS engine
     if (conn.clientDownstreamBuf.length > 0) {
       const n = Math.min(maxLen, conn.clientDownstreamBuf.length);
       const result = conn.clientDownstreamBuf.slice(0, n);
-      if ((flags & MSG_PEEK) === 0) {
+      if (!peek) {
         conn.clientDownstreamBuf = conn.clientDownstreamBuf.subarray(n);
         if (conn.clientDownstreamBuf.length <= TLS_RECEIVE_LOW_WATER_MARK) {
           resumeTlsDownstream(conn);
@@ -702,255 +381,6 @@ export class TlsNetworkBackend implements NetworkIO {
     throw new EagainError();
   }
 
-  private tryProcessHttpRequest(conn: TlsConnectionState): void {
-    if (conn.httpResponsePending || conn.closed) return;
-
-    let request;
-    try {
-      request = readHttpRequestHead(conn.plaintextBuf);
-    } catch (error) {
-      conn.error = error as Error;
-      conn.abort.abort(error);
-      markTlsClosed(conn);
-      conn.tls.close().catch(() => {});
-      return;
-    }
-    if (!request) return;
-    const { method, path, version, headers, contentLength, chunked, bodyStart } = request;
-    const bodyReceived = conn.plaintextBuf.length - bodyStart;
-
-    // Determine whether the full request body has arrived, and isolate exactly
-    // its bytes — never trailing bytes from a pipelined next request, which the
-    // connection now stays open to receive.
-    let requestBody: Uint8Array | null;
-    let totalRequestLen: number;
-    if (chunked) {
-      const parsed = parseChunkedBody(conn.plaintextBuf, bodyStart);
-      if (!parsed) return; // terminating zero-chunk not here yet
-      requestBody = parsed.body.length > 0 ? parsed.body : null;
-      totalRequestLen = bodyStart + parsed.consumed;
-    } else {
-      if (contentLength > 0 && bodyReceived < contentLength) return;
-      requestBody = contentLength > 0
-        ? conn.plaintextBuf.subarray(bodyStart, bodyStart + contentLength)
-        : null;
-      totalRequestLen = bodyStart + Math.max(contentLength, 0);
-    }
-
-    // Complete HTTP request — parse and fetch
-    conn.httpResponsePending = true;
-
-    const keepAlive = requestKeepsConnectionAlive(version, headers);
-
-    // Consume exactly this request from the plaintext buffer.
-    conn.plaintextBuf = conn.plaintextBuf.subarray(totalRequestLen);
-
-    const host = lastHeaderValue(headers, "host") || conn.hostname;
-    const upstreamUrl = `https://${host}${path}`;
-    const browserHeaders = browserRepresentableHeaders(headers);
-
-    const fetchBody: Uint8Array<ArrayBuffer> | undefined =
-      requestBody && requestBody.length > 0
-        ? new Uint8Array(requestBody) as Uint8Array<ArrayBuffer>
-        : undefined;
-    const contentEncoding = lastHeaderValue(headers, "content-encoding");
-    const url = this.corsProxy ? this.corsProxy.urlFor(upstreamUrl) : upstreamUrl;
-
-    (async () => {
-      let responseStarted = false;
-      try {
-        // Decode a compressed request body to identity so it can traverse the
-        // proxy, and drop the now-inaccurate Content-Encoding from the headers.
-        let outgoingBody = fetchBody;
-        let outgoingHeaders = browserHeaders;
-        if (fetchBody && contentEncoding !== undefined) {
-          const decoded = await decodeContentEncodingBody(fetchBody, contentEncoding);
-          if (decoded !== null) {
-            outgoingBody = decoded;
-            outgoingHeaders = browserHeaders.filter(
-              ([name]) => name.toLowerCase() !== "content-encoding",
-            );
-          }
-        }
-        const requestBody = method !== "GET" && method !== "HEAD"
-          ? outgoingBody
-          : undefined;
-        const response = this.corsProxy
-          ? await this.corsProxy.fetch({
-            method,
-            headers: outgoingHeaders,
-            body: requestBody,
-            // A body sent with GET/HEAD is dropped, but projection still
-            // judges the request the guest actually made.
-            bodyPresent: outgoingBody !== undefined,
-            targetUrl: upstreamUrl,
-          }, (input, init) => fetch(input, { ...init, signal: conn.abort.signal }))
-          : await fetch(url, {
-            signal: conn.abort.signal,
-            method,
-            headers: headersFromOccurrences(outgoingHeaders),
-            body: requestBody,
-          });
-
-        // Write the plaintext response to server downstream piece by piece —
-        // the TLS engine encrypts each as it arrives and it appears on
-        // clientEnd.downstream.readable for the guest's recv().
-        for await (const piece of httpResponseBytes(response, method, version)) {
-          await conn.serverDownstreamWriter.write(piece);
-          responseStarted = true;
-        }
-        // Keep the MITM connection open for a keep-alive client so it can send
-        // the next request on the same socket. Closing after every response
-        // (the earlier single-shot behavior) broke git's smart-HTTP clone,
-        // which reuses one connection for info/refs then git-upload-pack.
-        if (!keepAlive) {
-          await conn.serverDownstreamWriter.close();
-        }
-      } catch (err) {
-        if (responseStarted) {
-          // The head (and maybe part of the body) is already on its way, so a
-          // 502 can no longer be sent. Closing mid-body is how the guest
-          // learns the transfer failed: its chunked decoder sees no final
-          // zero-length chunk.
-          try {
-            await conn.serverDownstreamWriter.close();
-          } catch {
-            // Ignore write errors
-          }
-          conn.httpResponsePending = false;
-          return;
-        }
-        // Send a 502 Bad Gateway response through TLS, then close: a failed
-        // fetch leaves no reliable way to continue this connection.
-        const errorBody = `Error fetching ${url}: ${err}`;
-        const errorResponse = formatHttpResponse(
-          version,
-          502,
-          "Bad Gateway",
-          new Headers({ "Content-Type": "text/plain" }),
-          new TextEncoder().encode(errorBody).buffer as ArrayBuffer,
-        );
-        try {
-          await conn.serverDownstreamWriter.write(errorResponse);
-          await conn.serverDownstreamWriter.close();
-        } catch {
-          // Ignore write errors
-        }
-        conn.httpResponsePending = false;
-        return;
-      }
-      conn.httpResponsePending = false;
-      // A keep-alive client may have already pipelined its next request into
-      // plaintextBuf while this fetch was in flight; drain it now since the
-      // upstream reader only calls this on newly arriving bytes.
-      if (keepAlive && !conn.closed) {
-        this.tryProcessHttpRequest(conn);
-      }
-    })();
-  }
-
-  // ---- HTTP handling (non-443 ports) ----
-
-  private httpSend(conn: HttpConnectionState, data: Uint8Array): number {
-    if (data.length > this.maxRequestBytes - conn.sendBuf.length) {
-      throw Object.assign(new Error("HTTP request exceeds the byte limit"), { errno: 90 });
-    }
-    // Append to send buffer
-    const newBuf = new Uint8Array(conn.sendBuf.length + data.length);
-    newBuf.set(conn.sendBuf);
-    newBuf.set(data, conn.sendBuf.length);
-    conn.sendBuf = newBuf;
-
-    const request = readHttpRequestHead(conn.sendBuf);
-    if (!request) return data.length;
-    const { method, path, version, headers, contentLength, bodyStart } = request;
-    if (conn.sendBuf.length - bodyStart < contentLength) return data.length;
-
-    // Complete request — parse and issue fetch.
-    const body = conn.sendBuf.subarray(bodyStart);
-    const hostHeader = lastHeaderValue(headers, "host");
-    const scheme = conn.port === 443 ? "https" : "http";
-    const portSuffix = (conn.port === 80 || conn.port === 443) ? "" : `:${conn.port}`;
-    // Use Host header as-is (it already includes :port when non-default),
-    // otherwise fall back to conn.hostname + port suffix.
-    const host = hostHeader ? hostHeader : `${conn.hostname}${portSuffix}`;
-    const aliasUpstream = this.dnsAliases[conn.hostname];
-    const upstreamUrl = aliasUpstream !== undefined
-      ? `${aliasUpstream}${path}`
-      : `${scheme}://${host}${path}`;
-    const browserHeaders = browserRepresentableHeaders(headers);
-
-    const fetchBody: Uint8Array<ArrayBuffer> | undefined =
-      body.length > 0 ? new Uint8Array(body) as Uint8Array<ArrayBuffer> : undefined;
-    const url = this.corsProxy ? this.corsProxy.urlFor(upstreamUrl) : upstreamUrl;
-
-    const generation = ++conn.requestGeneration;
-    const doFetch = async () => {
-      try {
-        const response = this.corsProxy
-          ? await this.corsProxy.fetch({
-            method,
-            headers: browserHeaders,
-            body: fetchBody,
-            targetUrl: upstreamUrl,
-          }, (input, init) => fetch(input, { ...init, signal: conn.abort.signal }))
-          : await fetch(url, {
-            signal: conn.abort.signal,
-            method,
-            headers: headersFromOccurrences(browserHeaders),
-            body: fetchBody,
-          });
-
-        // Hand each piece to recv() as it arrives (see httpResponseBytes).
-        for await (const piece of httpResponseBytes(response, method, version)) {
-          if (conn.requestGeneration !== generation) return;
-          appendHttpResponse(conn, piece);
-        }
-        if (conn.requestGeneration !== generation) return;
-        conn.fetchDone = true;
-        notifyReadiness(conn, 0);
-      } catch (e) {
-        if (conn.requestGeneration !== generation) return;
-        conn.fetchError = e as Error;
-        conn.fetchDone = true;
-        notifyReadiness(conn, 0);
-      }
-    };
-
-    // Reset connection state before dispatching so recv() waits for the new
-    // fetch instead of observing the previous response.
-    conn.fetchDone = false;
-    conn.responseBuf = null;
-    conn.responseOffset = 0;
-    conn.fetchError = null;
-
-    doFetch();
-    conn.sendBuf = new Uint8Array(0);
-    return data.length;
-  }
-
-  private httpRecv(conn: HttpConnectionState, maxLen: number, flags: number): Uint8Array {
-    // Bytes that have arrived are delivered first, even while the rest of the
-    // response is still streaming (or after it failed partway).
-    const remaining = conn.responseBuf ? conn.responseBuf.length - conn.responseOffset : 0;
-    if (remaining > 0 && maxLen > 0) {
-      const len = Math.min(maxLen, remaining);
-      const result = conn.responseBuf!.slice(conn.responseOffset, conn.responseOffset + len);
-      if ((flags & MSG_PEEK) === 0) {
-        conn.responseOffset += len;
-      }
-      return result;
-    }
-
-    if (!conn.fetchDone) {
-      throw new EagainError();
-    }
-
-    if (conn.fetchError) throw conn.fetchError;
-
-    return new Uint8Array(0); // EOF
-  }
-
   /**
    * Report what each transport makes observable. No POSIX readiness decision
    * is made here — `runtime_core::net_readiness` makes it.
@@ -961,35 +391,14 @@ export class TlsNetworkBackend implements NetworkIO {
   }
 
   readiness(handle: number): number {
-    const conn = this.connections.get(handle);
-    if (!conn) throw Object.assign(new Error("ENOTCONN"), { errno: 107 });
-
+    const { tls: conn } = this.connection(handle);
+    if (!conn) return this.gateway.readiness(handle);
     let facts = 0;
-
-    if (conn.kind === "http") {
-      // Bytes that already arrived stay readable even after the stream
-      // failed partway: the error is reported only once
-      // they are drained, and EOF only after a complete response.
-      const unread = conn.responseBuf !== null && conn.responseOffset < conn.responseBuf.length;
-      if (conn.fetchError && !unread) facts |= NET_READINESS.ERROR;
-      if (unread) facts |= NET_READINESS.RECV_READY;
-      if (conn.fetchDone && !conn.fetchError && !unread) {
-        facts |= NET_READINESS.RECV_EOF;
-      }
-      // `send` buffers the request and dispatches when it is complete.
-      return facts | NET_READINESS.SEND_READY;
-    }
-
     if (conn.error) facts |= NET_READINESS.ERROR;
     if (conn.clientDownstreamBuf.length > 0) facts |= NET_READINESS.RECV_READY;
     if (conn.closed && conn.clientDownstreamBuf.length === 0) {
       facts |= NET_READINESS.RECV_EOF | NET_READINESS.HANGUP;
     }
-    if (conn.closed) {
-      facts |= NET_READINESS.SEND_CLOSED;
-    } else {
-      facts |= NET_READINESS.SEND_READY;
-    }
-    return facts;
+    return facts | (conn.closed ? NET_READINESS.SEND_CLOSED : NET_READINESS.SEND_READY);
   }
 }

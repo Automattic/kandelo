@@ -1,8 +1,6 @@
 import { corsProxyFetchUrl } from "../networking/cors-proxy-url";
 import { fetchWithProxySession } from "../networking/cors-proxy-session";
-import type {
-  BrowserCorsProxyConfig,
-} from "../networking/browser-cors-proxy";
+import type { BrowserCorsProxyConfig } from "../networking/web-gateway";
 import type { LazyFetch } from "./lazy-download-event";
 
 type FetchLike = (

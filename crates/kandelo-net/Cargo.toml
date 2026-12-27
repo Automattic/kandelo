@@ -1,0 +1,30 @@
+[package]
+name = "kandelo-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "HTTP for Kandelo's hosts: message framing, CORS proxy rules, and the gateway that answers guest connections with web requests"
+
+[lib]
+path = "src/lib.rs"
+
+# The gateway as a Wasm module for the JavaScript hosts. The kernel builds and
+# embeds it (crates/kernel/build/private_module.rs); its interface is in
+# `src/module.rs`.
+[[bin]]
+name = "kandelo-net-module"
+path = "src/module.rs"
+required-features = ["standalone"]
+test = false
+bench = false
+
+[features]
+standalone = ["dep:dlmalloc"]
+
+[dependencies]
+wasm-posix-shared = { path = "../shared" }
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+dlmalloc = { version = "0.2.14", default-features = false, optional = true }

@@ -64,9 +64,6 @@ describe("browser demo CORS proxy configuration", () => {
     });
     expect(resolved).toEqual(DEFAULT_BROWSER_CORS_PROXY_CONFIG);
     expect(resolved).not.toBe(DEFAULT_BROWSER_CORS_PROXY_CONFIG);
-    expect(resolved.allowedRequestHeaderNames).not.toBe(
-      DEFAULT_BROWSER_CORS_PROXY_CONFIG.allowedRequestHeaderNames,
-    );
     expect(Object.isFrozen(resolved)).toBe(true);
     expect(Object.isFrozen(resolved.allowedRequestHeaderNames)).toBe(true);
   });

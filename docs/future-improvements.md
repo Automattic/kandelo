@@ -1277,12 +1277,12 @@ workaround has two costs, accepted to make ranged reads work at all:
 When `Range` reaches the proxy unchanged (re-measure a plain
 `Range: bytes=0-15` through `wordpress-playground-cors-proxy.net` for a
 `206`), remove `rangeRequestHeaderAlias` and the `no-store` mode from the
-profile, `BrowserCorsProxy.fetch()`/`project()`, the service worker, and the
+profile, `crates/kandelo-net`, the service worker, and the
 development relay, together with their tests and the related text in
 `docs/browser-support.md`. Simple `bytes=N-M` ranges then need no preflight
 at all.
 
-**Files:** `host/src/networking/browser-cors-proxy.ts`,
+**Files:** `crates/kandelo-net/src/proxy.rs`,
 `apps/browser-demos/lib/browser-cors-proxy.ts`,
 `apps/browser-demos/public/service-worker.js`,
 `apps/browser-demos/vite/dev-cors-proxy.ts`, upstream proxy deployment
@@ -1299,7 +1299,7 @@ like `Range`), the profile could list it and the emulation would step aside
 on its own. Exposing `Date` would make date-form `If-Range` confirmable in
 the meantime.
 
-**Files:** `host/src/networking/browser-cors-proxy.ts`,
+**Files:** `crates/kandelo-net/src/proxy.rs`,
 `apps/browser-demos/public/service-worker.js`, upstream proxy deployment
 
 ### Reject credentialed Fetch modes at the constrained proxy boundary
@@ -1325,11 +1325,11 @@ faithful *representation* of it. The more complete behavior is to forward
 `content-encoding` in the CORS proxy request-header allow-list (the same
 treatment the relay and upstream proxy already give `git-protocol`) and the
 upstream proxy echoing it in `Access-Control-Allow-Headers` so the browser
-preflight passes. Until then the decode path in `tls-network-backend.ts` is the
+preflight passes. Until then `unpack` in `crates/kandelo-net/src/gateway.rs` is the
 compatibility shim.
 
 **Files:** `host/src/networking/tls-network-backend.ts`,
-`host/src/networking/browser-cors-proxy.ts`,
+`crates/kandelo-net/src/proxy.rs`,
 `apps/browser-demos/public/service-worker.js`,
 `apps/browser-demos/vite/dev-cors-proxy.ts`, upstream CORS proxy deployment
 

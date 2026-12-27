@@ -3,14 +3,9 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { createProxySessionTransport } from "../src/networking/cors-proxy-session";
 
-import {
-  BROWSER_CONTROLLED_REQUEST_HEADER_NAMES,
-  ifRangeMatches,
-} from "../src/networking/browser-cors-proxy";
-
-// The CORS proxy request-header projection is implemented twice: once in TS
-// (browser-cors-proxy.ts, used by the guest-socket backends) and once in plain
-// JS inside the service worker, which cannot import the TS module. The two must
+// The CORS proxy request-header projection is implemented twice: once in Rust
+// (crates/kandelo-net/src/proxy.rs, for guest connections) and once in plain
+// JS inside the service worker, which cannot call it. The two must
 // classify browser-controlled request headers identically or a request the
 // backend accepts can still be rejected at the service-worker boundary (or vice
 // versa). This test fails loudly if the hand-maintained copies drift.
@@ -24,6 +19,16 @@ const serviceWorkerSource = readFileSync(
   ),
   "utf8",
 );
+
+function gatewayBrowserControlledNames(): string[] {
+  const rules = readFileSync(
+    fileURLToPath(new URL("../../crates/kandelo-net/src/proxy.rs", import.meta.url)), "utf8");
+  const list = rules.match(/SET_BY_THE_BROWSER: \[&str; (\d+)\] = \[([^\]]*)\]/);
+  if (!list) throw new Error("proxy.rs no longer declares SET_BY_THE_BROWSER; update this parity test");
+  const names = [...list[2].matchAll(/"([^"]+)"/g)].map((name) => name[1]);
+  expect(names).toHaveLength(Number(list[1]));
+  return names;
+}
 
 function serviceWorkerBrowserControlledNames(): Set<string> {
   const match = serviceWorkerSource.match(
@@ -42,13 +47,13 @@ describe("browser CORS proxy service-worker parity", () => {
   it("shares the exact browser-controlled request-header set with the service worker", () => {
     const swNames = serviceWorkerBrowserControlledNames();
     expect([...swNames].sort()).toEqual(
-      [...BROWSER_CONTROLLED_REQUEST_HEADER_NAMES].sort(),
+      gatewayBrowserControlledNames().sort(),
     );
   });
 
   it("applies the same proxy-/sec- prefix rule in both implementations", () => {
-    // The TS side treats proxy-* and sec-* as browser-controlled via
-    // startsWith; the service worker must use the same prefixes.
+    // The gateway treats proxy-* and sec-* as browser-controlled via
+    // starts_with; the service worker must use the same prefixes.
     expect(serviceWorkerSource).toMatch(/indexOf\("proxy-"\)\s*===\s*0/);
     expect(serviceWorkerSource).toMatch(/indexOf\("sec-"\)\s*===\s*0/);
   });
@@ -61,7 +66,7 @@ describe("browser CORS proxy service-worker parity", () => {
     );
   });
 
-  it("decides If-Range matches exactly like ifRangeMatches()", () => {
+  it("decides If-Range matches like the gateway", () => {
     const start = serviceWorkerSource.indexOf("function ifRangeMatches(");
     const end = serviceWorkerSource.indexOf("\n  }\n", start);
     expect(start).toBeGreaterThan(-1);
@@ -70,20 +75,21 @@ describe("browser CORS proxy service-worker parity", () => {
     )() as (ifRange: string, headers: Headers) => boolean;
     const date = "Sun, 28 Sep 2026 12:00:10 GMT";
     const modified = "Sun, 28 Sep 2026 12:00:00 GMT";
-    const cases: Array<[string, Record<string, string>]> = [
-      ['"v1"', { ETag: '"v1"' }],
-      ['"v1"', { ETag: '"v2"' }],
-      ['"v1"', { ETag: 'W/"v1"' }],
-      ['W/"v1"', { ETag: 'W/"v1"' }],
-      ['"v1"', {}],
-      [modified, { "Last-Modified": modified, Date: date }],
-      [modified, { "Last-Modified": modified }],
-      [modified, { "Last-Modified": modified, Date: modified }],
-      [modified, { "Last-Modified": date, Date: date }],
+    // The same cases as if_range_needs_a_strong_validator in proxy.rs.
+    const cases: Array<[string, Record<string, string>, boolean]> = [
+      ['"v1"', { ETag: '"v1"' }, true],
+      ['"v1"', { ETag: '"v2"' }, false],
+      ['"v1"', { ETag: 'W/"v1"' }, false],
+      ['W/"v1"', { ETag: 'W/"v1"' }, false],
+      ['"v1"', {}, false],
+      [modified, { "Last-Modified": modified, Date: date }, true],
+      [modified, { "Last-Modified": modified }, false],
+      [modified, { "Last-Modified": modified, Date: modified }, false],
+      [modified, { "Last-Modified": date, Date: date }, false],
     ];
-    for (const [ifRange, headers] of cases) {
+    for (const [ifRange, headers, matches] of cases) {
       expect(serviceWorkerIfRangeMatches(ifRange, new Headers(headers)))
-        .toBe(ifRangeMatches(ifRange, new Headers(headers)));
+        .toBe(matches);
     }
   });
 
@@ -198,7 +204,7 @@ describe("service worker proxy dispatch", () => {
   });
 
   it("accepts the kernel worker's already-projected alias without a diagnostic", async () => {
-    // Guest traffic reaches the proxy URL projected by BrowserCorsProxy, and
+    // Guest traffic reaches the proxy URL projected by the gateway, and
     // a controlled kernel worker's fetch passes through this service worker.
     for (const method of ["GET", "POST"]) {
       const { dispatch, sent, warnings } = serviceWorkerDispatch(partial('"v1"'));

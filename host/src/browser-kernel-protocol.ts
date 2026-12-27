@@ -62,6 +62,7 @@ export type {
   RemoteNetworkJoinMessage,
   RemoteNetworkLeaveMessage,
   HostTcpServiceAddMessage,
+  NetGatewayModuleMessage,
 } from "./kernel-protocol-shared";
 import type {
   SignalProcessMessage,
@@ -111,6 +112,7 @@ import type {
   RemoteNetworkJoinMessage,
   RemoteNetworkLeaveMessage,
   HostTcpServiceAddMessage,
+  NetGatewayModuleMessage,
 } from "./kernel-protocol-shared";
 
 /**
@@ -120,52 +122,12 @@ import type {
  * lifecycle. The main thread is a thin UI proxy that sends messages here.
  */
 import type { HttpRequest, HttpResponse } from "./networking/in-kernel-http";
-import type { HostDiagnostic, HostDiagnosticMessage } from "./host-diagnostic";
+import type { HostDiagnosticMessage } from "./host-diagnostic";
 import type { ClosedLazyAsset } from "./vfs/closed-lazy-assets";
-import {
-  type BrowserCorsProxyConfig,
-  validateBrowserCorsProxyConfig,
-} from "./networking/browser-cors-proxy";
+import type { BrowserCorsProxyConfig } from "./networking/web-gateway";
 
 export type { HttpRequest, HttpResponse };
 export type { HostDiagnostic } from "./host-diagnostic";
-
-export function initializeBrowserCorsProxyForWorker<TLazyFetcher, TTlsBackend>(
-  value: BrowserCorsProxyConfig | undefined,
-  consumers: {
-    useLazyFetcher: boolean;
-    createLazyFetcher: (config: BrowserCorsProxyConfig) => TLazyFetcher;
-    createTlsBackend: (options: {
-      corsProxy?: BrowserCorsProxyConfig;
-      onCorsProxyDiagnostic: (message: string) => void;
-    }) => TTlsBackend;
-    reportHostDiagnostic: (diagnostic: HostDiagnostic, level: "warn") => void;
-  },
-): {
-  corsProxy: BrowserCorsProxyConfig | undefined;
-  lazyFetcher: TLazyFetcher | undefined;
-  tlsBackend: TTlsBackend;
-} {
-  const corsProxy = validateBrowserCorsProxyConfig(value);
-  const lazyFetcher =
-    corsProxy !== undefined && consumers.useLazyFetcher
-      ? consumers.createLazyFetcher(corsProxy)
-      : undefined;
-  const tlsBackend = consumers.createTlsBackend({
-    corsProxy,
-    onCorsProxyDiagnostic: (message) => {
-      consumers.reportHostDiagnostic(
-        {
-          pid: 0,
-          source: "browser CORS proxy",
-          message,
-        },
-        "warn",
-      );
-    },
-  });
-  return { corsProxy, lazyFetcher, tlsBackend };
-}
 
 // ── Main Thread → Kernel Worker ──
 
@@ -449,6 +411,7 @@ export type MainToKernelMessage =
   | RemoteNetworkJoinMessage
   | RemoteNetworkLeaveMessage
   | HostTcpServiceAddMessage
+  | NetGatewayModuleMessage
   | OwnedJobMessage
   | SpawnMessage
   | TerminateProcessMessage
