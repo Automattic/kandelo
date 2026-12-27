@@ -1,0 +1,1 @@
+**`-x c++` works when the compiler also links.** `c++ -x c++ main.cpp` failed because the SDK added its startup and library objects after the option, which told clang to read them as C++ source too. Boost's build picks its compiler with such a command.

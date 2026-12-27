@@ -512,6 +512,22 @@ pub fn glue_sources(toolchain: &Toolchain, cxx_runtime: bool) -> Glue {
     }
 }
 
+/// The language a caller's `-x` gives the files after these arguments, or
+/// none if there is no `-x` or the last one is `none`.
+fn forced_language(args: &[String]) -> Option<&str> {
+    let mut language = None;
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-x" => language = args.next().map(String::as_str),
+            // The next argument is a value, whatever it looks like.
+            "-Xclang" | "-Xlinker" | "-Xpreprocessor" | "-Xassembler" | "-o" => _ = args.next(),
+            _ => language = arg.strip_prefix("-x").or(language),
+        }
+    }
+    language.filter(|language| *language != "none")
+}
+
 /// Where the dlopen loader goes among the caller's link inputs: just
 /// before the caller's own libc (`-lc`, `-l c`, `-l:libc.a` or a path to a
 /// `libc.a`), or `None` when the caller does not name libc, in which case
@@ -1081,17 +1097,24 @@ fn build_clang_args_internal(
             // The dlopen loader is lazy like libc's own members, and goes
             // ahead of the first libc archive (see loader_position).
             let mut late_lazy = glue.fallback;
+            // A caller's `-x c++` applies to every file after it, so end it
+            // before the driver's own objects and archives.
+            let end_language = |before: &[String]| forced_language(before).map(|_| ["-x", "none"].map(String::from));
             match loader_position(&parsed.forwarded_args) {
                 Some(at) => {
-                    args.extend(parsed.forwarded_args[..at].iter().cloned());
+                    let (before, after) = parsed.forwarded_args.split_at(at);
+                    args.extend(before.iter().cloned());
+                    args.extend(end_language(before).into_iter().flatten());
                     args.extend(lazy_group(glue.loader));
-                    args.extend(parsed.forwarded_args[at..].iter().cloned());
+                    args.extend(forced_language(before).into_iter().flat_map(|l| ["-x".to_string(), l.to_string()]));
+                    args.extend(after.iter().cloned());
                 }
                 None => {
                     args.extend(parsed.forwarded_args.iter().cloned());
                     late_lazy.extend(glue.loader);
                 }
             }
+            args.extend(end_language(&parsed.forwarded_args).into_iter().flatten());
             args.extend(sdk_compile_args);
             // Where clang puts the C++ library: after the caller's inputs,
             // before libc. Side modules (above) take it from the program

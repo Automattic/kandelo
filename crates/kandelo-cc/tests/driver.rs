@@ -344,6 +344,31 @@ fn every_executable_link_offers_the_dlopen_loader_as_a_lazy_member() {
 }
 
 #[test]
+fn a_language_option_ends_before_the_drivers_own_objects() {
+    // `-x c++` applies to every file after it, so clang would read crt and
+    // glue objects as C++ source.
+    for option in [&["-x", "c++"][..], &["-xc++"]] {
+        let link = |rest: &[&str]| build(&[option, rest].concat());
+        let args = link(&["a.cpp", "-o", "a.wasm"]);
+        let end = index_of(&args, "none").unwrap();
+        assert_eq!(args[end - 2..=end], strings(&["a.cpp", "-x", "none"]));
+        assert!(end < index_of(&args, "/tmp/glue/dlopen.c").unwrap());
+
+        // The loader goes before a libc the caller names, among its files.
+        let args = link(&["a.cpp", "-lc", "b.cpp", "-o", "a.wasm"]);
+        let loader = index_of(&args, "/tmp/glue/dlopen.c").unwrap();
+        let end = args[..loader].iter().rposition(|arg| arg == "none").unwrap();
+        assert!(index_of(&args, "a.cpp").unwrap() < end);
+        let again = args[loader..].windows(2).position(|pair| pair[0] == "-x" && pair[1] == "c++").unwrap() + loader;
+        let second = index_of(&args, "b.cpp").unwrap();
+        assert!(again < second && args[second..].windows(2).any(|pair| pair[0] == "-x" && pair[1] == "none"));
+    }
+    let ended = build(&["-x", "c++", "a.cpp", "-x", "none", "b.o"]);
+    assert_eq!(ended.iter().filter(|arg| *arg == "none").count(), 1);
+    assert!(!has(&build(&["-x", "c++", "-c", "a.cpp"]), "none"));
+}
+
+#[test]
 fn the_dlopen_loader_precedes_a_libc_the_caller_names() {
     // A caller's own libc (librsvg's pkg-config file adds -lc) would offer
     // musl's stubs first, so the loader goes just before it, still after
