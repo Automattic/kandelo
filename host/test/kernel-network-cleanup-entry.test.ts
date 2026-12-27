@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   createCentralizedKernelWorkerTestDouble,
@@ -108,6 +108,8 @@ function networkSnapshot(worker: Record<string, any>): {
     processPids: [...worker.processes.keys()].sort(),
   };
 }
+
+afterEach(() => { vi.unstubAllGlobals(); });
 
 describe("network cleanup entry authority", () => {
   it.each([
@@ -266,40 +268,18 @@ describe("network cleanup entry authority", () => {
     (_name, pointerWidth) => {
       const gate = new KernelEntryGate();
       const schedulingErrors: unknown[] = [];
-      const originalDescriptor = Object.getOwnPropertyDescriptor(
-        globalThis,
-        "setImmediate",
-      );
-      Object.defineProperty(globalThis, "setImmediate", {
-        configurable: true,
-        writable: true,
-        value: (() => {
-          try {
-            gate.invokeKernelExport("UDP scheduler phase probe", () => 0);
-          } catch (error) {
-            schedulingErrors.push(error);
-          }
-          return 1 as unknown as ReturnType<typeof setImmediate>;
-        }) as typeof setImmediate,
-      });
-
-      let harness: ReturnType<typeof makeHarness>;
-      try {
-        harness = makeHarness(pointerWidth, {
-          gate,
-          implementations: {},
-        });
-      } finally {
-        if (originalDescriptor === undefined) {
-          Reflect.deleteProperty(globalThis, "setImmediate");
-        } else {
-          Object.defineProperty(
-            globalThis,
-            "setImmediate",
-            originalDescriptor,
-          );
+      vi.stubGlobal("setImmediate", () => {
+        try {
+          gate.invokeKernelExport("UDP scheduler phase probe", () => 0);
+        } catch (error) {
+          schedulingErrors.push(error);
         }
-      }
+        return 1 as unknown as ReturnType<typeof setImmediate>;
+      });
+      const harness = makeHarness(pointerWidth, {
+        gate,
+        implementations: {},
+      });
       const memory = processMemory();
       harness.worker.processes.set(41, {
         pid: 41,
