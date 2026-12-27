@@ -257,7 +257,7 @@ links the C++ library into an executable by default, adding `-lc++
 -lc++abi` after the caller's inputs and before libc, as clang would for
 this target. `-nostdlib`, `-nodefaultlibs` and `-nostdlib++` turn that
 off; a shared library (`-shared`) takes the C++ library from the program
-that loads it. So the libcxx package must be in the sysroot of any build
+that loads it, or from [libc++.so](#libcso-1). So the libcxx package must be in the sysroot of any build
 that links with `wasm32posix-c++`, including a configure check. LLVM
 libunwind is statically bundled into `libc++abi.a`, so `_Unwind_*`
 symbols resolve internally, with no separate `-lunwind`.
@@ -523,8 +523,8 @@ main: error while loading shared libraries: symbol not found: greet
 variable that several modules define is one object. Link C++ programs with
 `wasm32posix-c++` as usual. A C program that links with a C++ library gets
 the runtime too, as it does on macOS, Linux and the BSDs, where the library
-names it. A C program that opens one only with `dlopen` must add
-`-lc++ -lc++abi`. One limit remains: a C++ library that is opened with `dlopen`
+names it. A C program that opens one only with `dlopen` needs no flag: the
+library takes the runtime from [libc++.so](#libcso-1). One limit remains: a C++ library that is opened with `dlopen`
 and shares template types with its own dependency has its own copy of them.
 
 #### The GL driver as a shared library
@@ -712,6 +712,28 @@ about 5 KB, compressed, to a program that can load libraries.
   the program with `-Wl,-u,<symbol>`.
 
 `packages/registry/libc-shared` builds it from the same sources as `libc.a`.
+
+##### libc++.so
+
+A program written in C has no C++ runtime (libc++, libc++abi and the
+unwinder). A library written in C++ can still be loaded into it, as on macOS,
+Linux and the BSDs: the loader takes the runtime from `/usr/lib/libc++.so.1`,
+which it opens the first time a library needs it. All libraries that take the
+runtime from there share it, so one can catch what another throws.
+
+A C++ program has its own copy of the runtime:
+
+- By default it doesn't offer that copy to the libraries it loads, and they use
+  libc++.so. Objects and exceptions of the C++ library shouldn't cross between
+  the program and such a library.
+- A program linked with `-rdynamic`, or against a C++ shared library, does offer
+  the parts it contains. Its libraries take the runtime from the program only,
+  and `dlopen()` fails when one needs a part that the program lacks. Add that
+  part to the program with `-Wl,-u,<symbol>`. A second copy beside the program's
+  would have its own locale numbers and its own record of caught exceptions.
+
+There is no libc++.so for wasm64 yet. `packages/registry/libcxx-shared` links
+it from the libcxx package.
 
 A plugin's imports normally come from `env`. Some headers name another
 Wasm import module: Node's declare every N-API function in `napi`, so an

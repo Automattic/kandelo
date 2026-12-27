@@ -1697,9 +1697,14 @@ only by a recipe patch,
 which leaves the tag undefined in the PIC build so each side module
 imports the process's `env.__cpp_exception`.
 
+A C program's C++ libraries already share one runtime, `libc++.so.1`
+(`packages/registry/libcxx-shared`). A C++ program still contains its own,
+which the libraries it loads can use only when the program offers it, and
+only the parts it contains.
+
 Provide one shared C++ runtime that every C++ module in a process uses:
-either a `libc++` side module that C++ side modules import, or exports
-from a C++ main program that side modules link against. Define the
+link C++ programs with `libc++.so.1` too, or let it work on the state of the
+program's copy, as `libc.so` does with libc's. Define the
 exception tag once in that runtime, so the libcxx package no longer needs
 the patch. This changes how C++ side modules are linked and which symbols
 a main program exports, so it needs an ABI review
