@@ -8,7 +8,6 @@ import {
   WPK_FORK_REFERENCE_EXPORT_GC_ALLOCATE,
   WPK_FORK_REFERENCE_EXPORT_GC_ENCODE_SLOT,
   WPK_FORK_REFERENCE_EXPORT_GC_FILL,
-  WPK_FORK_REFERENCE_EXPORT_GC_PUBLISH_EXTERNREF,
   WPK_FORK_REFERENCE_EXPORT_GC_PROBE,
 } from "./generated/abi";
 
@@ -79,13 +78,6 @@ export interface ForkGcCodecProvider {
   allocate(recipeId: number): void;
   /** Restore mutable aggregate fields after every shell has been allocated. */
   fill(recipeId: number): void;
-  /**
-   * Convert one process-owned token inside Wasm and publish it at recipe+1.
-   *
-   * JavaScript cannot directly create an anyref value for the shared transit
-   * table, so this remains an activation-local scalar/externref entry point.
-   */
-  publishExternref(recipeId: number, value: unknown): void;
 }
 
 function assertU31(value: number, context: string): void {
@@ -614,10 +606,6 @@ export function forkGcCodecProviderFromInstance(
     instance.exports,
     WPK_FORK_REFERENCE_EXPORT_GC_FILL,
   );
-  const publishExternref = requireFunction(
-    instance.exports,
-    WPK_FORK_REFERENCE_EXPORT_GC_PUBLISH_EXTERNREF,
-  );
   return {
     activationId,
     descriptor: readForkGcCodecDescriptor(module),
@@ -648,13 +636,6 @@ export function forkGcCodecProviderFromInstance(
         throw new RangeError("the null recipe cannot be filled");
       }
       fill(recipeId);
-    },
-    publishExternref(recipeId, value): void {
-      assertRecipeId(recipeId);
-      if (recipeId === 0) {
-        throw new RangeError("the null recipe cannot publish an externref");
-      }
-      publishExternref(recipeId, value);
     },
   };
 }

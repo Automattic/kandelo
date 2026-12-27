@@ -29,7 +29,6 @@ import type {
   CentralizedWorkerInitMessage,
   WorkerToHostMessage,
 } from "../src/worker-protocol";
-import { TestProcessReferenceOwners } from "./process-reference-owner-helper";
 
 const fbtestBinary = tryResolveBinary("programs/fbtest.wasm") ?? "";
 const kernelBinary = tryResolveBinary("kernel.wasm") ?? "";
@@ -66,7 +65,6 @@ describe.skipIf(!existsSync(fbtestBinary))("framebuffer integration", () => {
 
     const io = new NodePlatformIO();
     const workerAdapter = new NodeWorkerAdapter();
-    const referenceOwners = new TestProcessReferenceOwners();
     const workers = new Map<
       number,
       ReturnType<NodeWorkerAdapter["createWorker"]>
@@ -107,7 +105,6 @@ describe.skipIf(!existsSync(fbtestBinary))("framebuffer integration", () => {
             // gate. Retire the process from a fresh host turn so cleanup
             // cannot reenter the export that published this exit.
             queueMicrotask(() => {
-              referenceOwners.release(exitPid);
               kernel.unregisterProcess(exitPid);
               const w = workers.get(exitPid);
               if (w) {
@@ -144,7 +141,6 @@ describe.skipIf(!existsSync(fbtestBinary))("framebuffer integration", () => {
     new Uint8Array(memory.buffer, channelOffset, CH_TOTAL_SIZE).fill(0);
 
     kernel.registerProcess(pid, memory, [channelOffset], { ptrWidth });
-    const referenceInit = referenceOwners.start(pid);
 
     const initData: CentralizedWorkerInitMessage = {
       type: "centralized_init",
@@ -158,11 +154,9 @@ describe.skipIf(!existsSync(fbtestBinary))("framebuffer integration", () => {
       argv,
       env: [],
       ptrWidth,
-      ...referenceInit,
     };
 
     const mainWorker = workerAdapter.createWorker(initData);
-    referenceOwners.attach(pid, mainWorker);
     mainWorker.on("error", (error) => rejectOk(error));
     mainWorker.on("message", (raw: unknown) => {
       const message = raw as WorkerToHostMessage;
@@ -240,7 +234,6 @@ describe.skipIf(!existsSync(fbtestBinary))("framebuffer integration", () => {
       expect(bindingAtExit).toBeUndefined();
     } finally {
       for (const [, w] of workers) await w.terminate().catch(() => {});
-      referenceOwners.close();
       // Avoid an unhandled-promise warning if the program never exits.
       void exitPromise.catch(() => {});
     }

@@ -44,7 +44,7 @@ import { GroupProcessAddressSpace } from "./process-address-space";
 import type { ProcessMemorySource } from "./process-memory-views";
 import { waitForGroupedChannelCompletion } from "./channel-completion-wait";
 import type { DirectGroupMemory } from "./direct/direct-kernel-instance";
-import { trapProcessWorker } from "./fork-worker-import-exceptions";
+import { trapProcessWorker } from "./process-trap";
 import type { GroupedWorkerWait32 } from "./worker-channel-ipc";
 import { wasmModuleImports } from "./wasm-module-reflection";
 import { instantiateOnProcessMemory } from "./instance-memory-size";

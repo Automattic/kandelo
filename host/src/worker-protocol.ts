@@ -11,12 +11,6 @@ import type { DirectKernelAttachment, DirectKernelPreparation } from "./kernel-w
 import type { MemoryGroupTaskReceipt } from "./memory-group-protocol";
 import type { ThreadTlsAllocation } from "./thread-slots";
 import type { WasmIndirectCallTrap } from "./trap-signals";
-import type {
-  ForkHostImportWorkerInit,
-} from "./fork-host-import-runtime";
-import type {
-  ForkExternrefImportWake,
-} from "./fork-externref-import-mailbox";
 import { MEMORY_GROUP_PROTOCOL, type ProcessForkMode } from "./generated/abi";
 
 export type ForkMemoryOwnership = "copied" | "borrowed";
@@ -116,20 +110,6 @@ export interface CentralizedWorkerInitMessage {
   channelOffset: number;
   /** Kernel-owned sticky secure-execution state for this exact image. */
   secureExec: boolean;
-  /**
-   * Exact process-image generation issued by the kernel-side externref owner.
-   * Workers use this scalar only when routing token-bearing host imports; the
-   * broker capability and real JavaScript values never cross the Worker edge.
-   * Optional only for direct non-fork harnesses; an instrumented artifact must
-   * reject launch unless this and `forkHostImports` are both present.
-   */
-  externrefGenerationId?: number;
-  /**
-   * One fixed owner-import mailbox for this Worker. Side modules reuse it.
-   * Optional only for direct non-fork test harnesses that do not create a
-   * durable process owner; production Node/browser launch paths always set it.
-   */
-  forkHostImports?: ForkHostImportWorkerInit;
   /** Optional env vars to set up in the program */
   env?: ProcessMetadataEntry[];
   /** Optional argv */
@@ -266,13 +246,6 @@ export interface CentralizedThreadInitMessage {
   channelOffset: number;
   /** Same sticky image marker as the process worker. */
   secureExec: boolean;
-  /**
-   * Same process-image externref generation as the process's main Worker.
-   * Optional only for direct non-fork harnesses.
-   */
-  externrefGenerationId?: number;
-  /** Distinct pthread mailbox; side modules in this pthread reuse it. */
-  forkHostImports?: ForkHostImportWorkerInit;
   fnPtr: number;
   argPtr: number;
   stackPtr: number;
@@ -333,7 +306,6 @@ export type WorkerToHostMessage =
   | WorkerExecRetiredMessage
   | WorkerErrorMessage
   | VmInterruptTimerMessage
-  | ForkHostImportWakeMessage
   | ForkResumeModuleMessage
   | LibraryCompiledMessage
   | LibraryRequestedMessage
@@ -428,10 +400,4 @@ export interface LibraryCompiledMessage {
   /** The file libc read, in the machine's namespace. */
   path: string;
   image: LibraryImage;
-}
-
-export interface ForkHostImportWakeMessage {
-  type: "fork_host_import";
-  /** Contains scalar identity/sequence fields only; the SAB moved at init. */
-  wake: ForkExternrefImportWake;
 }

@@ -27,7 +27,7 @@ async function mainLaunch(host: "node" | "browser", ptrWidth: 4 | 8, vfork: bool
   h.answers.start = mode === "constructor-failure" || mode === "started" ? "running" : mode === "dead" ? 137 : mode;
   let generation: any;
   const admit = h.runtime.observations.admit.bind(h.runtime.observations);
-  h.runtime.observations.admit = (pid, info, id) => { generation = info; return admit(pid, info, id); };
+  h.runtime.observations.admit = (pid, info) => { generation = info; return admit(pid, info); };
   const pending = vfork ? h.vfork() : h.fork();
   await h.startAsked;
   const mock = h.workers.at(-1)?.handle;

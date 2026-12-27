@@ -13,11 +13,6 @@ export interface ForkFuncrefRecipe {
   readonly functionOrdinal: number;
 }
 
-export interface ForkExternrefRecipe {
-  readonly kind: "externref";
-  readonly handle: number;
-}
-
 export interface ForkExnrefRecipe {
   readonly kind: "exnref";
   readonly moduleActivation: number;
@@ -63,7 +58,6 @@ export interface ForkStaticReferenceRootRecipe {
 export type ForkReferenceRecipeNode =
   | ForkNullRecipe
   | ForkFuncrefRecipe
-  | ForkExternrefRecipe
   | ForkExnrefRecipe
   | ForkI31Recipe
   | ForkStructRecipe

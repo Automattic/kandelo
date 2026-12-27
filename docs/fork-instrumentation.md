@@ -1798,8 +1798,7 @@ module-static stash slot. Existing live reference locals and parameters are
 encoded into a call-specific process recipe vector; the frame owns only the
 ordinal in its existing header word. Definitely-null values need no recipe.
 The child decodes each recipe against its own activation, function/static-root
-catalog, imported-global owner, GC layout, exception codec, or durable
-externref owner.
+catalog, imported-global owner, GC layout, or exception codec.
 
 This constant-per-frame reference representation is a stack-depth requirement,
 not only a space optimization. The standalone PR #701 V8 reproducer measured
@@ -2849,18 +2848,20 @@ representation is selected by value class:
 - externalized GC values pass through Wasm's `any.convert_extern` /
   `extern.convert_any` bridge so their typed identity is not mistaken for an
   opaque host object;
-- opaque `externref` values use a process-image owner handle. Each Worker has a
-  generation-branded canonical token; imports resolve the token at the owner
-  boundary rather than transferring the JavaScript object;
-- complete Wasm/JSTag exceptions use an exception recipe whose payload
-  references the same process graph.
+- an opaque `externref`, which is a value of the host, has no recipe. No import
+  gives a program one. If a program holds one anyway, its `fork` ends it with
+  "fork: the program holds a value of its host, which a child cannot have";
+- complete Wasm exceptions use an exception recipe whose payload references the
+  same process graph. A caught JavaScript error has none, and ends a fork in the
+  same way. A program cannot reach that by exhausting the stack: no supported
+  engine lets Wasm catch a stack overflow.
 
 Reference-bearing function signatures, `call_ref`/`return_call_ref`, nullable
 and non-null concrete types, reference arguments/results, and reference
 operand-stack carryovers all use those same recipes. A fresh child materializes
 providers first, restores module state second, then consumes continuation
 frames. Capture, successful replay, abort replay, process-image replacement,
-and worker teardown clear transaction-local tables and leases so
+and worker teardown clear transaction-local tables so
 instrumentation does not retain stale GC roots.
 
 Constructor provenance is recreated as part of typed GC materialization.
@@ -3254,7 +3255,7 @@ its non-null and indexed-probe assumptions.
   `CatchAllRef` receive fresh child-instance exnrefs.
 - **No stale replay roots.** The instrumenter emits none of the historical
   `_wpk_fork_*ref_stash` tables. Temporary codec slots, retained caught
-  exceptions, anyref transit entries, and externref handle leases are cleared
+  exceptions, and anyref transit entries are cleared
   on normal completion, successful replay, abort, process-image replacement,
   and worker teardown.
 - **Frame-pressure bounds.** Ordinary reference recipes add no source-function
@@ -3585,9 +3586,8 @@ C-08/C-09 verify the transformed funcref/externref catch shapes. The Node
 `catch-ref-fresh-worker` test and Chromium continuation gate additionally
 execute non-null funcref and nullable externref payloads through `CatchRef` in
 new process Workers; the child calls the reconstructed funcref and receives a
-fresh child-local exnref. The module-exception, GC-codec, process-owner, and
-mailbox suites separately cover vector payloads and non-null opaque externref
-ownership. Together these gates prove that catch operands use typed recipes
+fresh child-local exnref. The module-exception and GC-codec suites
+separately cover vector payloads. Together these gates prove that catch operands use typed recipes
 rather than being misclassified as scalars or placed in a module-static table.
 
 ## See also

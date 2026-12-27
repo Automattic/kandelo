@@ -1,7 +1,7 @@
 import { MemoryGroupProtocolFault } from './memory-group-protocol';
 import type { TrapImportFailure } from './process-import-failure';
 import { isSyscallSubmitModuleExport } from './syscall-submit';
-import { trapProcessWorker } from './fork-worker-import-exceptions';
+import { trapProcessWorker } from './process-trap';
 
 interface GuardedCall { target?: Function }
 

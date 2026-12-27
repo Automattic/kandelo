@@ -93,8 +93,7 @@ describe('explicit process views and copies', () => {
   });
   it('captures and replays split reference payloads and zeroes scattered scratch', () => {
     const { group } = fixture(), released: number[] = [];
-    const provider = { capture: () => 1, materialize: () => ({ child: true }) };
-    const parent = new ForkReferenceTransaction(new ForkFunctionCatalog(), provider, group,
+    const parent = new ForkReferenceTransaction(new ForkFunctionCatalog(), group,
       () => P, address => { released.push(address); }, 'virtual references');
     parent.beginCapture();
     const scratch = parent.reserveScratch(70000);
@@ -103,29 +102,28 @@ describe('explicit process views and copies', () => {
     expect(readProcessBytes(group, scratch, 70000).every(value => value === 0)).toBe(true);
     const token = {};
     parent.setExceptionSlotProvider({ throwSlot: () => { throw token; }, clearSlots: () => {} });
-    const exception = parent.claimExceptionSlot(1), external = parent.encodeExternref({});
+    const exception = parent.claimExceptionSlot(1), payload = exception;
     const scalars = new Uint8Array(70000).fill(0x92);
     writeProcessBytes(group, P - 2, scalars);
     const ids = processDataView(group, 3 * P - 2, 8);
-    ids.setUint32(0, 0, true); ids.setUint32(4, external, true);
+    ids.setUint32(0, 0, true); ids.setUint32(4, payload, true);
     parent.defineException(exception, 0, 1, 1, P - 2, scalars.length, 3 * P - 2, 2);
     let next = 4 * P;
     const arena = new ForkModuleStateArena(group, 4, size => { const at = next; next += size; return at; }, () => {}, 'virtual recipes');
     arena.begin(); arena.appendModule({ activationId: 0, templateId: new Uint8Array(32) });
     parent.sealInto(arena); arena.seal(); const records = arena.records();
-    const child = new ForkReferenceTransaction(new ForkFunctionCatalog(), provider, group);
+    const child = new ForkReferenceTransaction(new ForkFunctionCatalog(), group);
     child.attachChild(records);
     expect(child.loadException(exception, 0, 1, 1, 32, scalars.length, 3 * P - 2, 2)).toBe(1);
     expect(readProcessBytes(group, 32, scalars.length)).toEqual(scalars);
-    expect(ids.getUint32(0, true)).toBe(0); expect(ids.getUint32(4, true)).toBe(external);
+    expect(ids.getUint32(0, true)).toBe(0); expect(ids.getUint32(4, true)).toBe(payload);
     child.finishReplay(); parent.abort(); expect(released).toEqual([P]);
     expect(readProcessBytes(group, P, 2 * P).every(value => value === 0)).toBe(true);
     arena.release();
   });
   it('refuses a split reference-vector store before changing its writable prefix', () => {
     const { group, words, pte } = fixture();
-    const transaction = new ForkReferenceTransaction(new ForkFunctionCatalog(),
-      { capture: () => 1, materialize: () => null }, group);
+    const transaction = new ForkReferenceTransaction(new ForkFunctionCatalog(), group);
     transaction.beginCapture();
     transaction.setExceptionSlotProvider({ throwSlot: () => { throw {}; }, clearSlots: () => {} });
     const id = transaction.claimExceptionSlot(0);

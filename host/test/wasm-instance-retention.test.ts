@@ -68,7 +68,7 @@ describe("drainRetainedInstances", () => {
 // or is listed here with why it needs none. A site that is neither fails, so
 // a new helper on process or kernel memory cannot be forgotten.
 const NEEDS_NO_DRAIN: Record<string, string> = {
-  "host/src/fork-worker-import-exceptions.ts": "the trap module imports no memory",
+  "host/src/process-trap.ts": "the trap module imports no memory",
   "host/src/fork-anyref-transit.ts": "the transit table module imports no memory",
   "host/src/fork-on-demand-resume.ts": "instantiateResumeCode checks and records each instance that imports a memory",
   "host/src/program-policy-worker.ts": "a private, non-shared memory in the policy Worker",

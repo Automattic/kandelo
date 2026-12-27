@@ -50,17 +50,6 @@ function linkedFormat(): LinkedFrameFormatDescriptor {
   };
 }
 
-function externrefs() {
-  return {
-    capture(): number {
-      throw new Error("fixture has no externrefs");
-    },
-    materialize(): unknown {
-      throw new Error("fixture has no externrefs");
-    },
-  };
-}
-
 function emptyFunctionCatalog(): WebAssembly.Table {
   return new WebAssembly.Table({
     element: "anyfunc",
@@ -159,7 +148,7 @@ function makeCoordinator(
   arena: ForkModuleStateArena;
   continuations: Map<number, LinkedForkContinuation>;
 } {
-  const registry = new ForkActivationRegistry(memory, externrefs(), `${label}: registry`);
+  const registry = new ForkActivationRegistry(memory, `${label}: registry`);
   const coordinator = new ForkProcessContinuationCoordinator(
     memory,
     registry,

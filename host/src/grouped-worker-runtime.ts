@@ -6,7 +6,7 @@ import { decodeProcessMemoryDescriptor, type GroupReplicaMemoryExpectation, type
 import { GroupProcessAddressSpace } from './process-address-space';
 import type { DirectGroupMemory } from './direct/direct-kernel-instance';
 import type { ProcessImportFailures } from './process-import-failure';
-import { trapProcessWorker } from './fork-worker-import-exceptions';
+import { trapProcessWorker } from './process-trap';
 import { WorkerChannelIPC, type GroupedWorkerWait32 } from './worker-channel-ipc';
 import type { ProgramBytes } from './program-bytes';
 import { wasmModuleImports } from './wasm-module-reflection';

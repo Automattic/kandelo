@@ -53,24 +53,15 @@ import {
  */
 export const FORK_REFERENCE_TRANSACTION_OWNER_ID =
   WPK_FORK_REFERENCE_TRANSACTION_OWNER;
-export const FORK_HOST_EXCEPTION_ACTIVATION_ID = 0xffff_ffff;
 // Generated Wasm carries recipe IDs and vector ordinals as raw i32 bits. The
 // host import boundary normalizes signed JavaScript arguments with `>>> 0`, so
 // the complete u32 namespace is available; zero alone is the empty sentinel.
 const MAX_REFERENCE_VECTOR_ORDINAL = 0xffff_ffff;
 
-export interface ForkExternrefRecipeProvider {
-  /**
-   * Move an opaque value under process-owned lifetime management and return
-   * the scalar handle that is safe to copy through the continuation.
-   */
-  capture(value: unknown): number;
-
-  /**
-   * Produce this Worker's canonical token for a process-owned handle.
-   * The real host value remains with the provider's owner.
-   */
-  materialize(handle: number): unknown;
+/** A value of the host cannot go into a child's Worker, and no import of a
+ * program gives it one. Its `fork` fails. */
+export function refuseHostValue(what: string): never {
+  throw new Error(`fork: the program holds ${what} of its host, which a child cannot have`);
 }
 
 export interface ForkExceptionSlotProvider {
@@ -99,12 +90,6 @@ export interface ForkTypedReferenceReplayOwner {
    * consumes it as a graph edge.
    */
   publishTransit(recipeId: number, value: unknown): void;
-  /**
-   * Publish an opaque process-owned leaf through a generated
-   * `any.convert_extern`, preserving the canonical token without asking
-   * JavaScript to manufacture an anyref.
-   */
-  publishExternref(recipeId: number, value: unknown): void;
   provider(activationId: number): ForkGcCodecProvider;
   providers(): readonly ForkGcCodecProvider[];
   validateExceptionOwner(activationId: number): void;
@@ -245,7 +230,6 @@ export class ForkReferenceTransaction {
 
   constructor(
     readonly functions: ForkFunctionCatalog,
-    private readonly externrefs: ForkExternrefRecipeProvider,
     private readonly memory?: ProcessMemorySource,
     private readonly allocateScratch?: ForkReferenceScratchAllocate,
     private readonly deallocateScratch?: ForkReferenceScratchDeallocate,
@@ -295,19 +279,12 @@ export class ForkReferenceTransaction {
       // A WebAssembly function can cross an externref conversion. Keep one
       // node for it so converting back in the child observes the same fresh
       // function identity as a funcref slot.
-      if (typeof value === "function") {
-        const recipe = this.functions.encode(value);
-        if (recipe) {
-          return {
-            kind: "funcref",
-            moduleActivation: recipe.moduleActivation,
-            functionOrdinal: recipe.ordinal,
-          };
-        }
-      }
+      const recipe = typeof value === "function" ? this.functions.encode(value) : null;
+      if (!recipe) return refuseHostValue("a value");
       return {
-        kind: "externref",
-        handle: this.externrefs.capture(value),
+        kind: "funcref",
+        moduleActivation: recipe.moduleActivation,
+        functionOrdinal: recipe.ordinal,
       };
     });
   }
@@ -661,7 +638,7 @@ export class ForkReferenceTransaction {
     for (const [recipeId, value] of adoption.materializedValues) {
       const node = requireNodeKind(
         recipeId,
-        ["null", "funcref", "externref", "i31", "struct", "array", "static-root"],
+        ["null", "funcref", "i31", "struct", "array", "static-root"],
         "early materialized value",
       );
       if (
@@ -991,30 +968,7 @@ export class ForkReferenceTransaction {
     this.requirePhase("capture", "claim an exception identity");
     const value = this.exceptionValue(provider, slot);
     const known = this.lookupExceptionId(value);
-    if (known !== undefined) {
-      const existing = this.nodes.get(known)?.node;
-      if (existing?.kind === "exnref") return known;
-      // WHY: one value may cross the embedding first as externref/anyref and
-      // later as exnref. Keep its recipe ID and upgrade the node in place so
-      // every view retains one graph identity.
-      this.nodes.set(known, {
-        id: known,
-        node: {
-          kind: "exnref",
-          moduleActivation: 0,
-          tagOrdinal: 0,
-          layoutId: 0,
-          scalars: new Uint8Array(),
-          payloads: [],
-        },
-      });
-      this.pendingExceptions.add(known);
-      this.exceptionCacheIndexes.set(
-        known,
-        this.exceptionCacheIndexes.size + 1,
-      );
-      return known;
-    }
+    if (known !== undefined) return known;
     const id = this.nodes.length;
     if (id > 0xffff_ffff) {
       throw new RangeError("fork reference recipe id space exhausted");
@@ -1037,69 +991,6 @@ export class ForkReferenceTransaction {
     return id;
   }
 
-  /**
-   * Encode a raw JavaScript exception caught through `WebAssembly.JSTag`.
-   *
-   * The exception itself is an exnref recipe; its JS payload is a separate
-   * externref node so process-wide broker ownership remains visible to the
-   * wire graph and the child receives its canonical local token.
-   */
-  captureHostException(
-    value: unknown,
-    childPayloadValue: unknown = value,
-  ): number {
-    this.requirePhase("capture", "capture a host exception");
-    const known = this.lookupExceptionId(value);
-    if (known !== undefined && this.nodes.get(known)?.node.kind === "exnref") {
-      return known;
-    }
-    const recipeId = known ?? this.nodes.length;
-    if (recipeId >= 0x7fff_fffe) {
-      throw new RangeError("fork reference recipe id space exhausted");
-    }
-    const payloadId = this.nodes.length + (known === undefined ? 1 : 0);
-    const existing = known === undefined
-      ? undefined
-      : this.nodes.get(known)?.node;
-    const handle = (
-      existing?.kind === "externref"
-      && Object.is(value, childPayloadValue)
-    )
-      ? existing.handle
-      : this.externrefs.capture(childPayloadValue);
-    const exceptionEntry: ForkReferenceRecipeEntry = {
-      id: recipeId,
-      node: {
-        kind: "exnref",
-        moduleActivation: FORK_HOST_EXCEPTION_ACTIVATION_ID,
-        tagOrdinal: 0,
-        layoutId: 0,
-        scalars: new Uint8Array(),
-        payloads: [payloadId],
-      },
-    };
-    if (known === undefined) {
-      this.nodes.push(exceptionEntry);
-      this.capturedValues.push(value);
-      this.rememberId(value, recipeId);
-    } else {
-      this.nodes.set(known, exceptionEntry);
-    }
-    this.nodes.push({
-      id: payloadId,
-      node: {
-        kind: "externref",
-        handle,
-      },
-    });
-    this.capturedValues.push(childPayloadValue);
-    this.exceptionCacheIndexes.set(
-      recipeId,
-      this.exceptionCacheIndexes.size + 1,
-    );
-    return recipeId;
-  }
-
   exceptionOwner(recipeId: number): number {
     assertRecipeId(recipeId);
     const node = this.recipeNode(recipeId);
@@ -1107,27 +998,6 @@ export class ForkReferenceTransaction {
       throw new Error(`fork recipe ${recipeId} is not an exception`);
     }
     return node.moduleActivation;
-  }
-
-  materializeHostException(recipeId: number): unknown {
-    const owner = this.exceptionOwner(recipeId);
-    if (owner !== FORK_HOST_EXCEPTION_ACTIVATION_ID) {
-      throw new Error(`fork exception recipe ${recipeId} is not host-owned`);
-    }
-    const node = this.recipeNode(recipeId);
-    if (node?.kind !== "exnref" || node.payloads.length !== 1) {
-      throw new Error(`fork host exception recipe ${recipeId} is malformed`);
-    }
-    if (this.phase === "parent-replay") {
-      // WHY: the parent still owns the original JavaScript/Wasm exception and
-      // must retain its exact tag and identity. Only a fresh child consumes
-      // the owner-normalized externref payload.
-      if (recipeId >= this.capturedValues.length) {
-        throw new Error(`fork host exception recipe ${recipeId} is out of bounds`);
-      }
-      return this.capturedValues.get(recipeId);
-    }
-    return this.decodeExternref(node.payloads[0]!);
   }
 
   exceptionCacheIndex(recipeId: number): number {
@@ -1426,7 +1296,6 @@ export class ForkReferenceTransaction {
           break;
         case "null":
         case "funcref":
-        case "externref":
         case "static-root":
           break;
       }
@@ -1445,14 +1314,6 @@ export class ForkReferenceTransaction {
       // identity instead of a codec, so publish the pinned child root before
       // any dynamic object can consume it.
       owner.publishTransit(entry.id, this.materializedValues.get(entry.id));
-    }
-    for (const entry of this.decodedNodes) {
-      if (entry.node.kind !== "externref") continue;
-      // Externref leaves must exist before immutable GC constructors or
-      // exception payload decoders consume their recipe edges. Materializing
-      // only the JavaScript token is insufficient: the shared transit table
-      // stores anyref, so a generated Wasm helper performs the conversion.
-      owner.publishExternref(entry.id, this.decodeExternref(entry.id));
     }
     const allocated = new Set(this.adoptedAllocatedTypedRecipes);
     const completedExceptions = new Set(
@@ -1503,7 +1364,6 @@ export class ForkReferenceTransaction {
       if (
         node.kind === "null"
         || node.kind === "funcref"
-        || node.kind === "externref"
         || node.kind === "static-root"
         || node.kind === "i31"
       ) {
@@ -1974,8 +1834,6 @@ export class ForkReferenceTransaction {
           moduleActivation: node.moduleActivation,
           ordinal: node.functionOrdinal,
         });
-      case "externref":
-        return this.externrefs.materialize(node.handle);
       case "static-root":
         if (!this.staticRoots) {
           throw new Error(

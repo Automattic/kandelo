@@ -58,14 +58,6 @@ export class SingleActivationForkRuntime {
     const { memory, continuation, label } = options;
     this.registry = new ForkActivationRegistry(
       memory,
-      {
-        capture: () => {
-          throw new Error(`${label}: fixture unexpectedly captured externref`);
-        },
-        materialize: () => {
-          throw new Error(`${label}: fixture unexpectedly replayed externref`);
-        },
-      },
       `${label}: activation registry`,
     );
     this.coordinator = new ForkProcessContinuationCoordinator(

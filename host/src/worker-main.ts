@@ -201,13 +201,9 @@ import {
   resolveContinuationSites,
   resumeOnDemand,
 } from "./fork-on-demand-resume";
-import {
-  ForkExternrefTokenCache,
-  ForkExternrefTokenRecipeProvider,
-} from "./fork-reference-broker";
-import { ForkHostImportWorkerRuntime } from "./fork-host-import-runtime";
+import { routeFunctionImport, routeImportObject } from "./process-imports";
 import { GroupProcessAddressSpace } from "./process-address-space";
-import { trapProcessWorker } from "./fork-worker-import-exceptions";
+import { trapProcessWorker } from "./process-trap";
 import { addsRetirementChecks, compileGuestModule, useRetirementChecks } from "./retirement-checks";
 import { createHeapSafepointImport } from "./heap-safepoint";
 import { createStackCaptureImport } from "./wasm-stack-capture";
@@ -1728,7 +1724,8 @@ export function buildDlopenImports(
     firstIndex: number,
     length: number,
   ) => void,
-  hostImportRuntime?: ForkHostImportWorkerRuntime,
+  /** Whether the program can fork: a side module then links as it does. */
+  canFork = false,
   workerIdentity = 1,
   memoryOwnership: "copied" | "borrowed" = "copied",
   forkSideModuleContract?: ForkSideModuleContract,
@@ -2981,10 +2978,7 @@ export function buildDlopenImports(
         onTableMutation?.(table, firstIndex, length);
         tableMutationPending = true;
       },
-      routeFunctionImport: hostImportRuntime
-        ? (imported, implementation) =>
-            hostImportRuntime.routeFunction(imported, implementation)
-        : undefined,
+      routeFunctionImport: canFork ? routeFunctionImport : undefined,
       groupedSideModule: groupedSideModule && {
         memory: groupedSideModule.memory,
         root: groupedSideModule.root,
@@ -4113,7 +4107,6 @@ export async function centralizedWorkerMain(
   initData: CentralizedWorkerInitMessage,
   grouped?: GroupedWorkerRuntime,
 ): Promise<void> {
-  let processHostImportRuntime: ForkHostImportWorkerRuntime | null = null;
   let kernelExitStatus: number | null = null;
   // In-thread kernel: kept here so the failure path below can
   // tell a trap inside kernel code from a guest trap.
@@ -4465,38 +4458,6 @@ export async function centralizedWorkerMain(
           `pid=${pid}`,
         );
 
-      if (
-        initData.forkHostImports === undefined ||
-        initData.externrefGenerationId === undefined
-      ) {
-        throw new Error(
-          `pid=${pid}: ABI 43 fork artifact requires its process owner ` +
-            "host-import mailbox and externref generation",
-        );
-      }
-      const externrefTokens = new ForkExternrefTokenCache(
-        initData.externrefGenerationId,
-      );
-      processHostImportRuntime = new ForkHostImportWorkerRuntime(
-        initData.forkHostImports,
-        pid,
-        initData.externrefGenerationId,
-        externrefTokens,
-        (wake) => {
-          port.postMessage({
-            type: "fork_host_import",
-            wake,
-          } satisfies WorkerToHostMessage);
-        },
-        { onMailboxFailure: importFailures.trap },
-      );
-      const externrefRecipes = new ForkExternrefTokenRecipeProvider(
-        externrefTokens,
-        (value) =>
-          processHostImportRuntime!.localExceptions.normalizeUnclaimedForkValue(
-            value,
-          ),
-      );
       // WHY: the borrowed workspace's one scratch page is sized for replaying
       // the parent's capture. After that replay a vfork child that forks
       // captures its own references, so its scratch comes from its own
@@ -4504,7 +4465,6 @@ export async function centralizedWorkerMain(
       let borrowedReplayAttached = false;
       const activationRegistry = new ForkActivationRegistry(
         memory,
-        externrefRecipes,
         `pid=${pid}: fork activations`,
         (size) => borrowedWorkspace && !borrowedReplayAttached
           ? borrowedWorkspace.allocateScratch(size)
@@ -4581,10 +4541,6 @@ export async function centralizedWorkerMain(
         activationRegistry,
         `pid=${pid}: exception broker`,
         () => earlyChildReferences ?? activationRegistry.currentReferences(),
-        (value) =>
-          processHostImportRuntime!.localExceptions.normalizeUnclaimedForkException(
-            value,
-          ),
       );
       let mainExceptionProvider: ForkExceptionProvider | null = null;
       const registerChildReferenceActivation = (
@@ -4958,7 +4914,7 @@ export async function centralizedWorkerMain(
         (table, firstIndex, length) => {
           activationRegistry.markTableMutation(table, firstIndex, length);
         },
-        processHostImportRuntime,
+        true,
         pid,
         forkMemoryOwnership,
         readForkSideModuleContract(module),
@@ -5045,7 +5001,6 @@ export async function centralizedWorkerMain(
           records,
           transaction: decodedChildReferences,
           declarations,
-          externrefs: externrefRecipes,
           transit: {
             prepare: (maxRecipeId) =>
               activationRegistry.prepareEarlyGcTransit(maxRecipeId),
@@ -5186,7 +5141,7 @@ export async function centralizedWorkerMain(
           ...submitImports,
         },
       );
-      const routedImportObject = processHostImportRuntime.routeImportObject(
+      const routedImportObject = routeImportObject(
         artifactPolicy.functionImports ?? readWasmFunctionImports(programBytes),
         importObject,
       );
@@ -5195,7 +5150,6 @@ export async function centralizedWorkerMain(
       // resolved view so this child can safely become the parent of another
       // fresh instance without retaining the previous fork arena.
       if (!beginProcessWorkerExecution(startupPermit)) {
-        processHostImportRuntime.clear();
         return;
       }
       let mainImportedStatePreparation: PreparedForkParentActivation | undefined;
@@ -5592,8 +5546,6 @@ export async function centralizedWorkerMain(
       processContinuation.clear();
       releaseProcessForkArchiveReader();
       importedStateCapture?.clear();
-      externrefTokens.clear();
-      processHostImportRuntime.clear();
       port.postMessage({
         type: "exit",
         pid,
@@ -5743,7 +5695,6 @@ export async function centralizedWorkerMain(
         } satisfies WorkerToHostMessage);
         return;
       }
-      processHostImportRuntime?.clear();
       const failure = importFailures.diagnostic;
       if (failure) {
         err = failure.error;
@@ -6656,8 +6607,6 @@ export async function centralizedThreadWorkerMain(
   let threadProcessContinuation: ForkProcessContinuationCoordinator | null =
     null;
   let threadTableReplication: ProcessTableReplicationOwner | null = null;
-  let threadHostImportRuntime: ForkHostImportWorkerRuntime | null = null;
-  let threadExternrefTokens: ForkExternrefTokenCache | null = null;
   let processDlopenLock: ProcessAtomicI32 | undefined;
   let processDlopenOwner: ProcessAtomicI32 | undefined;
   let pthreadForkLockHeld = false;
@@ -6771,33 +6720,6 @@ export async function centralizedThreadWorkerMain(
     if (grouped && ptrWidth !== 4) throw new Error("Grouped threads require memory32");
     const hasForkInstrumentation = hasCompleteForkInstrumentation(module, pid);
     const threadResumesOnDemand = hasForkInstrumentation && forkResumesOnDemand(module);
-    if (hasForkInstrumentation) {
-      if (
-        initData.forkHostImports === undefined ||
-        initData.externrefGenerationId === undefined
-      ) {
-        throw new Error(
-          `pid=${pid} tid=${tid}: ABI 43 fork artifact requires its process ` +
-            "owner host-import mailbox and externref generation",
-        );
-      }
-      threadExternrefTokens = new ForkExternrefTokenCache(
-        initData.externrefGenerationId,
-      );
-      threadHostImportRuntime = new ForkHostImportWorkerRuntime(
-        initData.forkHostImports,
-        pid,
-        initData.externrefGenerationId,
-        threadExternrefTokens,
-        (wake) => {
-          port.postMessage({
-            type: "fork_host_import",
-            wake,
-          } satisfies WorkerToHostMessage);
-        },
-        { onMailboxFailure: importFailures.trap },
-      );
-    }
     const threadForkCapabilityClaim = readForkInstrumentCapabilityClaim(module);
     const dylinkOwnerRole = dylinkActivationOwnerRole(
       module,
@@ -6863,13 +6785,6 @@ export async function centralizedThreadWorkerMain(
     const threadActivationRegistry = hasForkInstrumentation
       ? new ForkActivationRegistry(
           memory,
-          new ForkExternrefTokenRecipeProvider(
-            threadExternrefTokens!,
-            (value) =>
-              threadHostImportRuntime!.localExceptions.normalizeUnclaimedForkValue(
-                value,
-              ),
-          ),
           `pid=${pid} tid=${tid}: fork activations`,
           (size) =>
             continuationMmap(
@@ -6906,11 +6821,6 @@ export async function centralizedThreadWorkerMain(
       ? new ForkExceptionBroker(
           threadActivationRegistry,
           `pid=${pid} tid=${tid}: exception broker`,
-          undefined,
-          (value) =>
-            threadHostImportRuntime!.localExceptions.normalizeUnclaimedForkException(
-              value,
-            ),
         )
       : null;
     let threadExceptionProvider: ForkExceptionProvider | null = null;
@@ -7220,7 +7130,7 @@ export async function centralizedThreadWorkerMain(
       (table, firstIndex, length) => {
         threadActivationRegistry?.markTableMutation(table, firstIndex, length);
       },
-      threadHostImportRuntime ?? undefined,
+      hasForkInstrumentation,
       tid,
       undefined,
       readForkSideModuleContract(module),
@@ -7344,8 +7254,8 @@ export async function centralizedThreadWorkerMain(
         ...threadSubmitImports,
       },
     );
-    const routedThreadImportObject = threadHostImportRuntime
-      ? threadHostImportRuntime.routeImportObject(
+    const routedThreadImportObject = hasForkInstrumentation
+      ? routeImportObject(
           initData.programFunctionImports ?? readWasmFunctionImports(initData.programBytes),
           importObject,
         )
@@ -7548,8 +7458,6 @@ export async function centralizedThreadWorkerMain(
       }) as number | bigint;
     };
     if (!beginProcessWorkerExecution(startupPermit)) {
-      threadExternrefTokens?.clear();
-      threadHostImportRuntime?.clear();
       return;
     }
     // WHY: clone success must not let the parent immediately exit while a
@@ -7603,8 +7511,6 @@ export async function centralizedThreadWorkerMain(
     // execution exit cannot strand the process-wide writer lock.
     releasePthreadForkLock();
     threadProcessContinuation?.clear();
-    threadExternrefTokens?.clear();
-    threadHostImportRuntime?.clear();
 
     // A normal return has not passed through libc's noreturn kernel_exit
     // import, so publish SYS_EXIT here. When kernel_exit already ran it sent
@@ -7639,15 +7545,11 @@ export async function centralizedThreadWorkerMain(
     if ((failure ? failure.error : err) instanceof ProcessTeardownInterrupt) {
       threadTableReplication?.abortActiveMutations();
       releasePthreadForkLock();
-      threadExternrefTokens?.clear();
-      threadHostImportRuntime?.clear();
       return;
     }
     try {
       if (!failure) {
         if (grouped?.stopRequested) {
-          threadExternrefTokens?.clear();
-          threadHostImportRuntime?.clear();
           return;
         }
         if (isExitedWorkerRetirement(memory, channelOffset)) {
@@ -7658,8 +7560,6 @@ export async function centralizedThreadWorkerMain(
         if (isTornDownChannelTrap(err, memory, channelOffset, exited)) {
           threadTableReplication?.abortActiveMutations();
           releasePthreadForkLock();
-          threadExternrefTokens?.clear();
-          threadHostImportRuntime?.clear();
           return;
         }
         if (isExecRetirementTrap(err, memory, channelOffset, exited)) {
@@ -7676,8 +7576,6 @@ export async function centralizedThreadWorkerMain(
           // locks, but do not run guest deallocators on its closed syscall channel.
           threadTableReplication?.abortActiveMutations();
           releasePthreadForkLock();
-          threadExternrefTokens?.clear();
-          threadHostImportRuntime?.clear();
           port.postMessage({
             type: "thread_exit",
             pid,
@@ -7694,12 +7592,8 @@ export async function centralizedThreadWorkerMain(
         // Preserve the original worker failure after making transaction roots
         // unreachable as far as the coordinator can.
       }
-      threadExternrefTokens?.clear();
-      threadHostImportRuntime?.clear();
     } catch (retirementError) {
       if (!grouped?.stopRequested && !failure) throw retirementError;
-      threadExternrefTokens?.clear();
-      threadHostImportRuntime?.clear();
       if (!failure) return;
     }
     if (failure) err = failure.error;

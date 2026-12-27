@@ -1,5 +1,4 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { ForkExternrefProcessOwner } from "../src/fork-externref-process-owner";
 import { ProcessMemoryCreatorGate } from "../src/process-memory-creator-gate";
 import { MockWorkerHandle } from "../src/worker-adapter";
 import { CHILD, FIRST, PARENT, programRuntimeFixture } from "./support/program-runtime-fixture";
@@ -123,18 +122,6 @@ describe("fork", () => {
     expect(h.exits).toEqual([[CHILD, 137]]);
     expect(h.memories.live.memories).toBe(1);
   });
-
-  it("gives the child its own authority over host values, and takes it back", async () => {
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    const release = vi.spyOn(ForkExternrefProcessOwner.prototype, "releaseGeneration");
-    const h = await programRuntimeFixture();
-    h.answers.start = "stale";
-    expect(await h.fork()).toBe(12);
-    const { generation } = h.forkExternrefs.mock.results[0].value;
-    expect(generation).not.toBe(h.parent.externrefGeneration);
-    expect(release).toHaveBeenCalledWith(generation);
-    expect(release).not.toHaveBeenCalledWith(h.parent.externrefGeneration);
-  });
 });
 
 describe("a memory that cannot be made", () => {
@@ -251,7 +238,6 @@ describe("vfork", () => {
 describe("exec", () => {
   it("replaces the image after the kernel committed it", async () => {
     const h = await programRuntimeFixture();
-    const replace = vi.spyOn(ForkExternrefProcessOwner.prototype, "replaceGeneration");
     const exec = h.exec();
     h.quiesce(h.parent);
     expect(await exec).toBe(0);
@@ -262,7 +248,6 @@ describe("exec", () => {
     expect(h.runtime.intentionallyTerminated.has(h.parent.worker)).toBe(true);
     const next = h.runtime.images.get(PARENT)!;
     expect(next).not.toBe(h.parent);
-    expect(next.externrefGeneration).toBe(replace.mock.results[0].value);
     expect(h.messages.at(-1)).toEqual({ type: "proc_event", kind: "exec", pid: PARENT });
     expect(h.memories.live.memories).toBe(1);
   });
@@ -331,7 +316,7 @@ it("reports starts and ends of images only when asked to", async () => {
     if (observed) h.runtime.observe();
     await h.spawn();
     expect(h.messages.filter(({ type }) => type === "process_generation_event")).toEqual(observed
-      ? [{ type: "process_generation_event", event: { kind: "admitted", pid: CHILD, executionId: h.child!.externrefGeneration.id } }]
+      ? [{ type: "process_generation_event", event: { kind: "admitted", pid: CHILD, executionId: 1 } }]
       : []);
   }
 });

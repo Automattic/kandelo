@@ -61,7 +61,6 @@ const SECTION_COUNT = 5;
 const enum WireNodeKind {
   Null = 0,
   Funcref = 1,
-  Externref = 2,
   Exnref = 3,
   I31 = 4,
   Struct = 5,
@@ -1100,31 +1099,6 @@ export function decodeSegmentedForkReferenceTransaction(
   });
 }
 
-/**
- * Scan only opaque externref handles for the pre-launch process owner.
- *
- * This uses the exact production parser and semantic validator but deliberately
- * avoids constructing graph/vector objects or retaining a whole wire image.
- */
-export function scanSegmentedForkReferenceExternrefHandles(
-  records: readonly ForkModuleStateRecordView[],
-  ownerId: number,
-): ReadonlySet<number> {
-  const parsed = parseSegmentedForkReferenceTransaction(records, ownerId);
-  validateReferenceSemantics(parsed);
-  const handles = new Set<number>();
-  const reader = requiredSection(parsed, ReferenceSection.Nodes).reader();
-  const recordBytes = new Uint8Array(FORK_REFERENCE_NODE_RECORD_SIZE);
-  for (let id = 0; id < parsed.manifest.nodeCount; id++) {
-    reader.readInto(recordBytes);
-    const view = new DataView(recordBytes.buffer);
-    if (view.getUint8(0) !== WireNodeKind.Externref) continue;
-    handles.add(decodeHandle(view.getUint32(4, true), view.getUint32(8, true), id));
-  }
-  reader.requireEnd("fork reference node scan");
-  return handles;
-}
-
 function parseSegmentedForkReferenceTransaction(
   records: readonly ForkModuleStateRecordView[],
   ownerId: number,
@@ -1697,12 +1671,6 @@ function validateNodeHeader(
         throw new Error(`${context} reserved scalar field is nonzero`);
       }
       break;
-    case WireNodeKind.Externref:
-      decodeHandle(header.first, header.second, id);
-      if (header.third !== 0) {
-        throw new Error(`${context} externref reserved scalar field is nonzero`);
-      }
-      break;
     case WireNodeKind.I31: {
       if (header.second !== 0 || header.third !== 0) {
         throw new Error(`${context} i31 reserved scalar field is nonzero`);
@@ -1734,11 +1702,6 @@ function decodeRecipeNode(
         kind: "funcref",
         moduleActivation: header.first,
         functionOrdinal: header.second,
-      });
-    case WireNodeKind.Externref:
-      return Object.freeze({
-        kind: "externref",
-        handle: decodeHandle(header.first, header.second, id),
       });
     case WireNodeKind.Exnref:
       return Object.freeze({
@@ -1776,20 +1739,6 @@ function decodeRecipeNode(
         staticRootOrdinal: header.second,
       });
   }
-}
-
-function decodeHandle(first: number, second: number, id: number): number {
-  const handle = Number((BigInt(second) << 32n) | BigInt(first));
-  if (
-    !Number.isInteger(handle)
-    || handle <= 0
-    || handle > MAX_U32
-  ) {
-    throw new RangeError(
-      `fork reference node ${id} externref handle ${handle} is invalid`,
-    );
-  }
-  return handle;
 }
 
 function requiredSection(
@@ -1905,11 +1854,6 @@ function validateCaptureNode(
       assertU32(node.moduleActivation, `${context} module activation`);
       assertU32(node.functionOrdinal, `${context} function ordinal`);
       return;
-    case "externref":
-      if (!Number.isInteger(node.handle) || node.handle <= 0 || node.handle > MAX_U32) {
-        throw new RangeError(`${context} externref handle is invalid`);
-      }
-      return;
     case "i31":
       if (
         !Number.isInteger(node.value)
@@ -1985,11 +1929,6 @@ function encodeNodeRecordV2(
       first = node.moduleActivation;
       second = node.functionOrdinal;
       break;
-    case "externref":
-      kind = WireNodeKind.Externref;
-      first = node.handle >>> 0;
-      second = Math.floor(node.handle / 0x1_0000_0000);
-      break;
     case "exnref":
       kind = WireNodeKind.Exnref;
       first = node.moduleActivation;
@@ -2042,7 +1981,6 @@ function nodeEdges(node: ForkReferenceRecipeNode): readonly number[] {
       return node.elements;
     case "null":
     case "funcref":
-    case "externref":
     case "i31":
     case "static-root":
       return [];
@@ -2057,7 +1995,6 @@ function nodeScalars(node: ForkReferenceRecipeNode): Uint8Array {
       return node.scalars ?? new Uint8Array();
     case "null":
     case "funcref":
-    case "externref":
     case "i31":
     case "static-root":
       return new Uint8Array();

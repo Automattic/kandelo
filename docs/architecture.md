@@ -750,8 +750,8 @@ NodeKernelHost and BrowserKernel expose an optional
 observer, initialization leaves generation observation disabled and emits no
 extra lifecycle messages. Subscribed observations contain copied, frozen scalar
 data only. `realmId` distinguishes actual kernel-worker creations within one
-host instance; `executionId` is the authenticated externref broker's process-
-image ID within that realm. Neither is Rust's exec counter or memory allocator
+host instance; `executionId` counts the program images it observed within
+that realm. Neither is Rust's exec counter or memory allocator
 identity, and neither authorizes cleanup. Old worker messages cannot acquire a
 replacement realm's identity.
 
@@ -1894,7 +1894,7 @@ abstract GC objects, mutable reference globals, and complete exception state.
 Statically tagged scalar `Catch`/`CatchRef` arms keep their exact selector and
 maximum live operand tuple in activation-owned bytes; rewind rethrows the tag
 so the original clause creates a fresh instance-local exnref.
-Reference/vector payloads, `CatchAll`/`CatchAllRef`, JSTag ingress, and modern
+Reference/vector payloads, `CatchAll`/`CatchAllRef`, and modern
 C++ cleanup exnrefs use the complete-exception recipe and likewise re-enter the
 original Wasm handler without parent-instance scratch. See
 [fork-instrumentation.md](fork-instrumentation.md) for the ownership formats

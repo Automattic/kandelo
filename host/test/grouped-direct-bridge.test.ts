@@ -4,7 +4,7 @@ import { instantiateGuestBridge, type DirectGroupMemory } from "../src/direct/di
 import { DIRECT_DONE, DIRECT_EXITED, DIRECT_FALLBACK, CH_STATUS, CH_SYSCALL, ABI_SYSCALLS } from "../src/generated/abi";
 import { memoryGroupAccess } from "../src/memory-group-notification";
 import { MemoryGroupImportGuard } from "../src/memory-group-import-guard";
-import { trapProcessWorker } from "../src/fork-worker-import-exceptions";
+import { trapProcessWorker } from "../src/process-trap";
 import { isSyscallSubmitModuleExport, syscallSubmitImports } from "../src/syscall-submit";
 import { groupMemoryLayout } from "./support/group-memory-layout";
 

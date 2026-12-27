@@ -1,0 +1,1 @@
+**A program that holds a JavaScript value no longer forks.** Its `fork` ends it with "fork: the program holds a value of its host, which a child cannot have", or "a caught error". Before, the child got a stand-in for the value. No program of ours can get one: nothing that Kandelo offers returns a JavaScript value, and no browser or Node.js lets a program catch a stack overflow.
