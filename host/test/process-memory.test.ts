@@ -1,6 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
-  copyArrayBufferInChunks, copyIntoZeroedArrayBuffer, copyProcessAddressSpace, growMemoryToCover,
+  COLLECTION_RETIRED_BYTES, copyArrayBufferInChunks, copyIntoZeroedArrayBuffer, copyProcessAddressSpace,
+  createProcessMemoryRetirementPressureHook, growMemoryToCover,
 } from "../src/process-memory";
 import { WASM_PAGE_SIZE } from "../src/constants";
 
@@ -122,5 +123,32 @@ describe("copying a process address space", () => {
     const dense = new Uint8Array(stale());
     copyProcessAddressSpace("dense", dense.buffer, source);
     expect(dense).toEqual(new Uint8Array(source));
+  });
+});
+
+describe("running the engine's collector", () => {
+  it("collects each time enough memory has ended, once per burst", () => {
+    vi.useFakeTimers();
+    try {
+      const half = COLLECTION_RETIRED_BYTES / 2;
+      const collect = vi.fn();
+      const ended = createProcessMemoryRetirementPressureHook(1, collect);
+      ended(half);
+      vi.runAllTimers();
+      expect(collect).not.toHaveBeenCalled();
+      ended(half);
+      ended(half);
+      ended(half);
+      vi.runAllTimers();
+      expect(collect).toHaveBeenCalledTimes(1);
+      ended(half);
+      vi.runAllTimers();
+      expect(collect).toHaveBeenCalledTimes(1);
+
+      createProcessMemoryRetirementPressureHook(0, collect)(COLLECTION_RETIRED_BYTES);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

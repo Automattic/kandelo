@@ -79,7 +79,7 @@ export interface ProcessMemoriesOptions {
   ) => Promise<WebAssembly.Memory>;
   readonly forkCopy?: ForkAddressSpaceCopy;
   /** Called after a memory ended, to make the engine collect it sooner. */
-  readonly pressCollector?: () => void;
+  readonly pressCollector?: (endedBytes: number) => void;
 }
 
 interface Wanted {
@@ -261,7 +261,9 @@ export class ProcessMemories {
     this.#reporter.tell({ kind: FACT.memoryEnded, program: id, a: pagesOf(memory) });
     // Collecting takes milliseconds here. A turn later, the parent of the
     // program that ended has gone on.
-    if (this.#options.pressCollector) setTimeout(this.#options.pressCollector, 0);
+    if (this.#options.pressCollector) {
+      setTimeout(this.#options.pressCollector, 0, memory.buffer.byteLength);
+    }
   }
 
   #observe(id: number, target: object): void {

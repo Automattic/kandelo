@@ -30,6 +30,42 @@ type HarnessResult = {
   diagnostics: string[];
 };
 
+/** Run the churn in a process of its own and return what it measured. */
+async function runChurn(options: {
+  waves: number;
+  waveChildren: number;
+  childMiB: number;
+}): Promise<HarnessResult> {
+  const { stdout, stderr } = await execFileAsync(
+    process.execPath,
+    ["--import", tsxLoaderPath, harnessPath],
+    {
+      cwd: fileURLToPath(new URL("../..", import.meta.url)),
+      env: {
+        ...process.env,
+        KANDELO_RECLAIM_WARMUP_CHILDREN: "4",
+        KANDELO_RECLAIM_WAVE_CHILDREN: String(options.waveChildren),
+        KANDELO_RECLAIM_WAVES: String(options.waves),
+        KANDELO_RECLAIM_CHILD_MIB: String(options.childMiB),
+        KANDELO_RECLAIM_PRESSURE_BYTES: String(4 * MIB),
+      },
+      maxBuffer: 8 * MIB,
+      timeout: 180_000,
+    },
+  );
+  // Same allowance as ordinary-process-exit.test.ts: locally built
+  // fixtures are unstamped, and the worker's documented
+  // kandelo.abi.contract warning is not a reclamation diagnostic.
+  const unexpectedStderr = stderr
+    .split("\n")
+    .filter((line) => !line.includes("lacks a kandelo.abi.contract stamp"))
+    .join("\n");
+  expect(unexpectedStderr).toBe("");
+
+  const lines = stdout.trim().split("\n");
+  return JSON.parse(lines.at(-1) ?? "") as HarnessResult;
+}
+
 describe("process-memory reclamation under real sequential spawn churn", () => {
   it(
     "makes exact-fenced retired memories collectible under bounded pressure",
@@ -38,34 +74,11 @@ describe("process-memory reclamation under real sequential spawn churn", () => {
       // inside its process is not attributable to this lifecycle. The
       // allocator's fixed, bounded ordinary ArrayBuffer pressure is collection
       // evidence, not an engine API or a scheduling promise.
-      const { stdout, stderr } = await execFileAsync(
-        process.execPath,
-        ["--import", tsxLoaderPath, harnessPath],
-        {
-          cwd: fileURLToPath(new URL("../..", import.meta.url)),
-          env: {
-            ...process.env,
-            KANDELO_RECLAIM_WARMUP_CHILDREN: "4",
-            KANDELO_RECLAIM_WAVE_CHILDREN: String(WAVE_CHILDREN),
-            KANDELO_RECLAIM_WAVES: String(WAVE_COUNT),
-            KANDELO_RECLAIM_CHILD_MIB: "8",
-            KANDELO_RECLAIM_PRESSURE_BYTES: String(4 * MIB),
-          },
-          maxBuffer: 8 * MIB,
-          timeout: 180_000,
-        },
-      );
-      // Same allowance as ordinary-process-exit.test.ts: locally built
-      // fixtures are unstamped, and the worker's documented
-      // kandelo.abi.contract warning is not a reclamation diagnostic.
-      const unexpectedStderr = stderr
-        .split("\n")
-        .filter((line) => !line.includes("lacks a kandelo.abi.contract stamp"))
-        .join("\n");
-      expect(unexpectedStderr).toBe("");
-
-      const lines = stdout.trim().split("\n");
-      const result = JSON.parse(lines.at(-1) ?? "") as HarnessResult;
+      const result = await runChurn({
+        waves: WAVE_COUNT,
+        waveChildren: WAVE_CHILDREN,
+        childMiB: 8,
+      });
       expect(result.stderr).toEqual([]);
       expect(result.diagnostics).toEqual([]);
       expect(result.samples.map((sample) => sample.completedChildren)).toEqual(
@@ -89,6 +102,22 @@ describe("process-memory reclamation under real sequential spawn churn", () => {
         result.lateGrowthBytes,
         JSON.stringify(result),
       ).toBeLessThanOrEqual(64 * MIB);
+    },
+    200_000,
+  );
+
+  it(
+    "does not keep several large ended processes in memory",
+    async () => {
+      const result = await runChurn({ waves: 6, waveChildren: 8, childMiB: 64 });
+      expect(result.stderr).toEqual([]);
+      expect(result.diagnostics).toEqual([]);
+      // One child is live at a time. V8 left to itself kept about 16 ended
+      // ones, and the peak was 1.5 to 2.4 GB. Collecting every 256 MiB of
+      // ended memory kept it below 0.7 GB. See
+      // docs/measurements/2026-12-25-process-memory-collection.md.
+      const peak = Math.max(...result.samples.map((sample) => sample.rssBytes));
+      expect(peak, JSON.stringify(result)).toBeLessThan(1024 * MIB);
     },
     200_000,
   );

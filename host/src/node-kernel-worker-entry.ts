@@ -69,6 +69,7 @@ import { createNodeForkResumeServiceWorker } from "./fork-resume-service-node";
 import { FILE_MODES } from "./generated/abi";
 import { uninitializedKernelPipeResult } from "./kernel-pipe-transport";
 import { createProcessMemoryRetirementPressureHook } from "./process-memory";
+import { v8Collector } from "./v8-collector";
 import type { ProcessMemories } from "./process-memories";
 import type { MachineUsage, PlatformIO } from "./types";
 import type {
@@ -128,6 +129,7 @@ const reclamationMeasurementPressure = (() => {
 const processMemoryRetirementPressureHook =
   createProcessMemoryRetirementPressureHook(
     reclamationMeasurementPressure,
+    v8Collector(),
   );
 let vfsExecIO: PlatformIO | null = null;
 /** The transport this boot resolves the `/` image's deferred addresses
