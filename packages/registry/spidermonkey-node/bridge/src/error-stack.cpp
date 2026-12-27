@@ -823,13 +823,19 @@ bool NodeOriginMessage(JSContext* cx, const js::ErrorObject& error,
   try {
     // "Cannot set property origin of [object URL] which has only a getter"
     // names the accessor's holder, here URL.prototype.
-    if (holder && report.errorNumber == JSMSG_GETTER_ONLY) {
+    // "Cannot delete property 'exitCode' of #<process>" names the object
+    // that refused the delete.
+    if (holder && (report.errorNumber == JSMSG_GETTER_ONLY ||
+                   report.errorNumber == JSMSG_CANT_DELETE)) {
       std::string key, owner;
       if (!v8::NodePropertyKeyDiagnostic(cx, id, key) ||
           !v8::NodeObjectDiagnostic(cx, holder, owner)) {
         return false;
       }
-      out = FormatDiagnostic(diagnostics::kGetterOnly, {&key, &owner});
+      out = FormatDiagnostic(report.errorNumber == JSMSG_GETTER_ONLY
+                                 ? diagnostics::kGetterOnly
+                                 : diagnostics::kCantDelete,
+                             {&key, &owner});
       return true;
     }
     // V8 words every rejected ArrayBuffer and SharedArrayBuffer length the

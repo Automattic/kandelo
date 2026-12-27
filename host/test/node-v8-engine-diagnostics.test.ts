@@ -1,9 +1,11 @@
 /**
- * Node code and tests match V8's wording for two engine errors: a strict
+ * Node code and tests match V8's wording for three engine errors: a strict
  * assignment to a getter-only accessor, which names the object that owns
- * the accessor, and a rejected ArrayBuffer or SharedArrayBuffer length.
+ * the accessor, a strict delete of a non-configurable property, which
+ * names the target, and a rejected ArrayBuffer or SharedArrayBuffer length.
  * The expected lines were recorded from Node 24 (V8).
- * Upstream tests: parallel/test-whatwg-url-custom-properties and
+ * Upstream tests: parallel/test-whatwg-url-custom-properties,
+ * parallel/test-process-exit-code-validation and
  * sequential/test-buffer-creation-regression.
  */
 import { existsSync } from "node:fs";
@@ -29,6 +31,15 @@ show('error', () => { const e = new RangeError('boom'); Object.defineProperty(e,
 show('tagged', () => { const o = { [Symbol.toStringTag]: 'Thing', get t() {} }; o.t = 1; });
 show('index', () => { const o = Object.defineProperty({}, 3, { get() {} }); o[3] = 1; });
 show('reflect', () => Reflect.set({ get r() {} }, 'r', 1));
+show('delete', () => { delete Object.freeze({ a: 1 }).a; });
+show('length', () => { delete [].length; });
+show('delsymbol', () => { const s = Symbol('s'); delete Object.defineProperty({}, s, { value: 1 })[s]; });
+show('delindex', () => { delete Object.freeze([1])[0]; });
+show('delclass', () => { class Foo {} const f = Object.defineProperty(new Foo(), 'k', { value: 1 }); delete f.k; });
+show('exitcode', () => { delete process.exitCode; });
+// A sloppy delete and Reflect.deleteProperty report failure without throwing.
+show('sloppy', () => Function('return delete Object.freeze({ a: 1 }).a')());
+show('reflectdel', () => Reflect.deleteProperty(Object.freeze({ a: 1 }), 'a'));
 show('ab', () => new ArrayBuffer(2 ** 53));
 show('abmax', () => new ArrayBuffer(1, { maxByteLength: 2 ** 53 }));
 show('sab', () => new SharedArrayBuffer(2 ** 53));
@@ -52,6 +63,14 @@ const EXPECTED = [
   "tagged TypeError: Cannot set property t of #<Object> which has only a getter",
   "index TypeError: Cannot set property 3 of #<Object> which has only a getter",
   "reflect NO THROW false",
+  "delete TypeError: Cannot delete property 'a' of #<Object>",
+  "length TypeError: Cannot delete property 'length' of [object Array]",
+  "delsymbol TypeError: Cannot delete property 'Symbol(s)' of #<Object>",
+  "delindex TypeError: Cannot delete property '0' of [object Array]",
+  "delclass TypeError: Cannot delete property 'k' of #<Foo>",
+  "exitcode TypeError: Cannot delete property 'exitCode' of #<process>",
+  "sloppy NO THROW false",
+  "reflectdel NO THROW false",
   "ab RangeError: Invalid array buffer length",
   "abmax RangeError: Invalid array buffer max length",
   "sab RangeError: Invalid array buffer length",
@@ -73,7 +92,7 @@ function stage(): Uint8Array | Promise<Uint8Array> {
 describe("Node engine diagnostics", () => {
   const nodeWasm = tryResolveBinary("programs/spidermonkey-node/spidermonkey-node.wasm");
   it.runIf(nodeWasm != null && existsSync(nodeWasm!))(
-    "match V8's getter-only and ArrayBuffer length messages",
+    "match V8's getter-only, delete and ArrayBuffer length messages",
     async () => {
       const r = await runCentralizedProgram({
         programPath: nodeWasm!,
