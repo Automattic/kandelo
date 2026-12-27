@@ -43,7 +43,9 @@ GUEST_PACKAGES=(
   git curl ruby-browser-bundle perl-browser-bundle       # Homebrew itself
   tar gzip bzip2 xz                                      # bottles and sources
   unzip                                                  # brew pr-pull's CI artifacts
-  autoconf autoconf-archive automake libtool gettext pkgconf texinfo  # formula builds
+  # Formula builds. Without gettext: autoreconf runs autopoint when it finds
+  # one, and formulae that want it name Homebrew's gettext.
+  autoconf autoconf-archive automake libtool pkgconf texinfo
   which                                                  # setup-homebrew
 )
 
