@@ -4,12 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import {
-  ContinuationAllocationError,
-  LinkedForkContinuation,
-  readLinkedFrameFormat,
-} from "../src/fork-continuation";
-import { ForkModuleStateArena } from "../src/fork-module-state";
 import { SingleActivationForkRuntime } from "./fork-instrument-runtime-harness";
 
 describe("instrumented ABORT_UNWINDING", () => {
@@ -63,42 +57,12 @@ describe("instrumented ABORT_UNWINDING", () => {
       let instance: WebAssembly.Instance;
       let forkResult = 0;
       let failGrowth = true;
-      let nextAddress = 65_536;
-      let nextArenaAddress = 5 * 65_536;
-      const released: Array<{ addr: number; size: number }> = [];
-      const continuation = new LinkedForkContinuation(
-        memory,
-        readLinkedFrameFormat(module),
-        (size) => {
-          if (failGrowth && nextAddress !== 65_536) {
-            throw new ContinuationAllocationError(12, size, "injected ENOMEM");
-          }
-          const addr = nextAddress;
-          nextAddress += size;
-          return addr;
-        },
-        (addr, size) => released.push({ addr, size }),
-        "abort-e2e",
-      );
       const runtime = new SingleActivationForkRuntime({
         module,
         moduleBytes: bytes,
         memory,
-        continuation,
-        newArena: () => new ForkModuleStateArena(
-          memory,
-          4,
-          (size) => {
-            const address = nextArenaAddress;
-            nextArenaAddress += size;
-            const missing = nextArenaAddress - memory.buffer.byteLength;
-            if (missing > 0) memory.grow(Math.ceil(missing / 65_536));
-            return address;
-          },
-          () => {},
-          "abort-e2e module state",
-        ),
         label: "abort-e2e",
+        refuses: (bytes) => failGrowth && bytes > 65_536,
       });
 
       const imports = {
@@ -115,8 +79,8 @@ describe("instrumented ABORT_UNWINDING", () => {
               return forkResult;
             }
             if (phase === "abort-replay") {
-              const errno = continuation.abortErrno();
-              runtime.coordinator.finishAbortReplay();
+              const errno = runtime.coordinator.abortErrno();
+              runtime.coordinator.finishReplay();
               return -errno;
             }
             runtime.beginCapture();
@@ -131,13 +95,11 @@ describe("instrumented ABORT_UNWINDING", () => {
 
       expect(run()).toBe(-5); // raw -ENOMEM plus the preserved caller local 7
       expect(state()).toBe(0);
-      expect(continuation.hasActiveContinuation()).toBe(false);
-      expect(released).toEqual([{ addr: 65_536, size: 65_536 }]);
+      expect(runtime.mappedBytes()).toBe(0);
 
       // Reuse the released root and allow the large second chunk. A negative
       // SYS_FORK result after a complete unwind must replay to the guest.
       failGrowth = false;
-      nextAddress = 65_536;
       runtime.expectCaptureTransport(run);
       expect(state()).toBe(1);
       runtime.coordinator.sealCapture();
@@ -145,17 +107,16 @@ describe("instrumented ABORT_UNWINDING", () => {
       runtime.coordinator.beginParentReplay();
       expect(run()).toBe(-4);
       expect(state()).toBe(0);
-      expect(continuation.hasActiveContinuation()).toBe(false);
+      expect(runtime.mappedBytes()).toBe(0);
 
       // A later independent fork can still complete successfully.
-      nextAddress = 65_536;
       runtime.expectCaptureTransport(run);
       runtime.coordinator.sealCapture();
       forkResult = 123;
       runtime.coordinator.beginParentReplay();
       expect(run()).toBe(130);
       expect(state()).toBe(0);
-      expect(continuation.hasActiveContinuation()).toBe(false);
+      expect(runtime.mappedBytes()).toBe(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -237,14 +198,11 @@ describe("instrumented ABORT_UNWINDING", () => {
       let instance: WebAssembly.Instance;
       let moduleBuffer = 0;
       let failGrowth = true;
-      let nextAddress = 65_536;
-      let nextArenaAddress = 5 * 65_536;
       let abortCommits = 0;
       let successfulCommits = 0;
       let lowMemoryUntouched = false;
       let retiredStorageUntouched = false;
-      const allocationSizes: number[] = [];
-      const released: Array<{ addr: number; size: number }> = [];
+      const refused: number[] = [];
 
       // WHY: this fixture has no mutable guest globals. In the retired
       // module-wide design, the plain-catch arm and payload occupied these
@@ -262,40 +220,12 @@ describe("instrumented ABORT_UNWINDING", () => {
         view.getUint32(base + scratchArmOffset, true) === sentinel
         && view.getUint32(base + scratchPayloadOffset, true) === sentinel;
 
-      const continuation = new LinkedForkContinuation(
-        memory,
-        readLinkedFrameFormat(module),
-        (size) => {
-          allocationSizes.push(size);
-          if (failGrowth && nextAddress !== 65_536) {
-            throw new ContinuationAllocationError(12, size, "injected ENOMEM");
-          }
-          const addr = nextAddress;
-          nextAddress += size;
-          return addr;
-        },
-        (addr, size) => released.push({ addr, size }),
-        "abort-catch-e2e",
-      );
       const runtime = new SingleActivationForkRuntime({
         module,
         moduleBytes: bytes,
         memory,
-        continuation,
-        newArena: () => new ForkModuleStateArena(
-          memory,
-          4,
-          (size) => {
-            const address = nextArenaAddress;
-            nextArenaAddress += size;
-            const missing = nextArenaAddress - memory.buffer.byteLength;
-            if (missing > 0) memory.grow(Math.ceil(missing / 65_536));
-            return address;
-          },
-          () => {},
-          "abort-catch-e2e module state",
-        ),
         label: "abort-catch-e2e",
+        refuses: (bytes) => failGrowth && bytes > 65_536 && (refused.push(bytes), true),
       });
       const coordinatedCommit = runtime.envImports.__wpk_fork_frame_commit as
         (payload: number) => void;
@@ -322,8 +252,8 @@ describe("instrumented ABORT_UNWINDING", () => {
               return 17;
             }
             if (phase === "abort-replay") {
-              const errno = continuation.abortErrno();
-              runtime.coordinator.finishAbortReplay();
+              const errno = runtime.coordinator.abortErrno();
+              runtime.coordinator.finishReplay();
               return -errno;
             }
 
@@ -334,7 +264,7 @@ describe("instrumented ABORT_UNWINDING", () => {
               retiredStorageUntouched = scratchWordsAreUntouched(moduleBuffer);
             }
             runtime.beginCapture();
-            moduleBuffer = runtime.coordinator.rootFor(0);
+            moduleBuffer = runtime.lastMapping();
             return 0;
           },
         },
@@ -349,8 +279,7 @@ describe("instrumented ABORT_UNWINDING", () => {
       // needs a second mapping, where allocation failure is injected.
       const abortResult = run();
       expect(state()).toBe(0);
-      expect(continuation.hasActiveContinuation()).toBe(false);
-      expect(released).toEqual([{ addr: 65_536, size: 65_536 }]);
+      expect(runtime.mappedBytes()).toBe(0);
 
       // Once abort replay releases the root, later catch capture must own its
       // state in activation locals rather than either retired storage or low
@@ -359,7 +288,6 @@ describe("instrumented ABORT_UNWINDING", () => {
       fillScratchWords(0);
       fillScratchWords(moduleBuffer);
       failGrowth = false;
-      nextAddress = 65_536;
       runtime.expectCaptureTransport(run);
       expect(state()).toBe(1);
       runtime.coordinator.sealCapture();
@@ -369,7 +297,7 @@ describe("instrumented ABORT_UNWINDING", () => {
       expect({
         abortResult,
         abortCommits,
-        allocationSizes,
+        refused,
         lowMemoryUntouched,
         retiredStorageUntouched,
         successfulCommits,
@@ -377,14 +305,14 @@ describe("instrumented ABORT_UNWINDING", () => {
       }).toEqual({
         abortResult: 298, // -ENOMEM + 100 + 101 + 102 + the outer guard 7
         abortCommits: 3,
-        allocationSizes: [65_536, 131_072, 65_536, 131_072],
+        refused: [131_072],
         lowMemoryUntouched: true,
         retiredStorageUntouched: true,
         successfulCommits: 4,
         successfulResult: 327, // fork result 17 + payloads + outer guard
       });
       expect(state()).toBe(0);
-      expect(continuation.hasActiveContinuation()).toBe(false);
+      expect(runtime.mappedBytes()).toBe(0);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

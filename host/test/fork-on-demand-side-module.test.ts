@@ -136,7 +136,7 @@ describe("mixed side-module fork resume", () => {
       const output = `stdout:\n${result.stdout}\nstderr:\n${result.stderr}\n${JSON.stringify(result.hostDiagnostics)}`;
       expect(result.exitCode, output).not.toBe(0);
       expect(result.stdout, output).not.toContain("SIDE_FORK 1");
-      expect(output).toContain("the saved stack crosses on-demand activations 0 and replay activations 1");
+      expect(output).toContain("a stack crosses modules that resume in different ways (0x0, 0x1)");
     } finally {
       fixture.cleanup();
     }

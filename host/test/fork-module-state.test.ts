@@ -1,40 +1,19 @@
 import { describe, expect, it } from "vitest";
 import {
-  activationContinuationsForChild,
-  decodeForkActivationContinuations,
   decodeForkModuleStateDescriptor,
   decodeForkImportedGlobalBindings,
   decodeForkImportedTableBindings,
-  encodeForkActivationContinuations,
   encodeForkImportedGlobalBindings,
   encodeForkImportedTableBindings,
-  encodeForkModuleStateDescriptor,
   computeForkModuleTemplateId,
   computeForkModuleTemplateIdSync,
   ForkImportedGlobalBindingKind,
   ForkImportedTableBindingKind,
-  ForkModuleStateArena,
-  ForkModuleStateRecordKind,
-  FORK_MODULE_STATE_DESCRIPTOR_SIZE,
-  FORK_MODULE_STATE_DESCRIPTOR_VERSION,
-  FORK_MODULE_STATE_REQUIRED_FLAGS,
-  FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET,
-  FORK_MODULE_STATE_SECTION,
   readForkModuleStateDescriptor,
   readForkImportedGlobals,
   readForkImportedTables,
-  readForkModuleStateRoot,
-  writeForkModuleStateRoot,
-  replayEventsForChild,
-  type ForkSparseTableSnapshot,
 } from "../src/fork-module-state";
 import {
-  type ForkReplayEvent,
-  ForkReplayEventJournal,
-} from "../src/fork-replay-events";
-import {
-  WPK_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE,
-  WPK_FORK_ACTIVATION_CONTINUATIONS_HEADER_SIZE,
   WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I32,
   WPK_FORK_MODULE_STATE_GLOBAL_TYPE_F64,
   WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXNREF,
@@ -53,42 +32,35 @@ import {
   WPK_FORK_IMPORTED_TABLES_RECORD_HEADER_SIZE,
   WPK_FORK_IMPORTED_TABLES_SECTION,
   WPK_FORK_IMPORTED_TABLES_VERSION,
+  WPK_FORK_MODULE_STATE_ARENA_VERSION,
+  WPK_FORK_MODULE_STATE_DESCRIPTOR_SIZE as FORK_MODULE_STATE_DESCRIPTOR_SIZE,
+  WPK_FORK_MODULE_STATE_FORMAT_MAGIC,
+  WPK_FORK_MODULE_STATE_FORMAT_SECTION as FORK_MODULE_STATE_SECTION,
+  WPK_FORK_MODULE_STATE_FORMAT_VERSION as FORK_MODULE_STATE_DESCRIPTOR_VERSION,
+  WPK_FORK_MODULE_STATE_RECORD_ALIGNMENT,
+  WPK_FORK_MODULE_STATE_RECORD_VERSION,
+  WPK_FORK_MODULE_STATE_REQUIRED_FLAGS as FORK_MODULE_STATE_REQUIRED_FLAGS,
+  WPK_FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET as FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET,
 } from "../src/generated/abi";
 
-const PAGE_SIZE = 65_536;
+/** The section as wasm-fork-instrument writes it. */
+function encodeForkModuleStateDescriptor(ptrWidth: 4 | 8): Uint8Array {
+  const bytes = new Uint8Array(FORK_MODULE_STATE_DESCRIPTOR_SIZE);
+  const view = new DataView(bytes.buffer);
+  bytes.set(WPK_FORK_MODULE_STATE_FORMAT_MAGIC, 0);
+  view.setUint16(4, FORK_MODULE_STATE_DESCRIPTOR_VERSION, true);
+  view.setUint16(6, FORK_MODULE_STATE_DESCRIPTOR_SIZE, true);
+  view.setUint8(8, ptrWidth);
+  view.setUint8(9, WPK_FORK_MODULE_STATE_RECORD_ALIGNMENT);
+  view.setUint16(10, FORK_MODULE_STATE_REQUIRED_FLAGS, true);
+  view.setUint16(12, WPK_FORK_MODULE_STATE_ARENA_VERSION, true);
+  view.setUint16(14, WPK_FORK_MODULE_STATE_RECORD_VERSION, true);
+  view.setUint32(16, FORK_MODULE_STATE_ROOT_POINTER_WORD_OFFSET, true);
+  return bytes;
+}
 
 function hex(bytes: Uint8Array): string {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
-}
-
-function replayEventCapture(
-  events: readonly ForkReplayEvent[],
-): ForkReplayEventJournal {
-  const journal = new ForkReplayEventJournal();
-  journal.beginCapture();
-  for (const event of events) {
-    journal.recordCommit(event.activationId, event.functionOrdinal);
-  }
-  journal.sealCapture();
-  return journal;
-}
-
-function replayEventRecords(events: readonly ForkReplayEvent[]) {
-  const journal = replayEventCapture(events);
-  return [
-    ...[...journal.capturedSegmentPayloads()].map((payload) => ({
-      kind: ForkModuleStateRecordKind.ReplayEventSegment,
-      activationId: 0,
-      ownerId: 1,
-      payload,
-    })),
-    {
-      kind: ForkModuleStateRecordKind.ReplayEvents,
-      activationId: 0,
-      ownerId: 1,
-      payload: journal.capturedManifestPayload(),
-    },
-  ];
 }
 
 describe("fork module template identity", () => {
@@ -109,36 +81,6 @@ describe("fork module template identity", () => {
       .toEqual(await computeForkModuleTemplateId(source));
   });
 });
-
-function allocator(memory: WebAssembly.Memory) {
-  let next = PAGE_SIZE;
-  const allocations: Array<{ addr: number; size: number }> = [];
-  const releases: Array<{ addr: number; size: number }> = [];
-  return {
-    allocations,
-    releases,
-    allocate(size: number): number {
-      const addr = next;
-      next += size;
-      if (next > memory.buffer.byteLength) {
-        memory.grow(Math.ceil((next - memory.buffer.byteLength) / PAGE_SIZE));
-      }
-      allocations.push({ addr, size });
-      return addr;
-    },
-    deallocate(addr: number, size: number): void {
-      releases.push({ addr, size });
-    },
-  };
-}
-
-function cloneMemory(memory: WebAssembly.Memory): WebAssembly.Memory {
-  const clone = new WebAssembly.Memory({
-    initial: memory.buffer.byteLength / PAGE_SIZE,
-  });
-  new Uint8Array(clone.buffer).set(new Uint8Array(memory.buffer));
-  return clone;
-}
 
 function uleb128(value: number): number[] {
   const bytes: number[] = [];
@@ -329,47 +271,6 @@ function importedTablesSection(
     offset += recordSize;
   }
   return bytes;
-}
-
-function templateId(byte: number): Uint8Array {
-  return new Uint8Array(32).fill(byte);
-}
-
-function mutableI32(value: number): Uint8Array {
-  const payload = new Uint8Array(WPK_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE + 4);
-  const view = new DataView(payload.buffer);
-  view.setUint8(0, WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I32);
-  view.setUint8(1, 4);
-  view.setInt32(WPK_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE, value, true);
-  return payload;
-}
-
-function sparseTable(
-  overrides: Partial<ForkSparseTableSnapshot> = {},
-): ForkSparseTableSnapshot {
-  return {
-    activationId: 0,
-    ownerId: 4,
-    indexWidth: 4,
-    pageShift: 4,
-    length: 40,
-    baselineLength: 16,
-    baselineFingerprint: new Uint8Array(32).fill(0x5a),
-    pages: [
-      {
-        pageIndex: 0,
-        runs: [
-          { start: 2, recipeIds: [10, 11] },
-          { start: 8, recipeIds: new Uint32Array([12, 13, 14]) },
-        ],
-      },
-      {
-        pageIndex: 2,
-        runs: [{ start: 0, recipeIds: [20, 21, 22, 23] }],
-      },
-    ],
-    ...overrides,
-  };
 }
 
 describe("fork module-state descriptor", () => {
@@ -636,66 +537,6 @@ describe("fork imported-table ownership", () => {
   });
 });
 
-describe("fork tail replay manifest", () => {
-  it("round-trips commit order and exposes reverse replay order", () => {
-    const events = [
-      { activationId: 0, functionOrdinal: 9 },
-      { activationId: 4, functionOrdinal: 3 },
-      { activationId: 4, functionOrdinal: 3 },
-    ];
-    const memory = new WebAssembly.Memory({ initial: 3 });
-    const arenaAllocator = allocator(memory);
-    const arena = new ForkModuleStateArena(
-      memory,
-      4,
-      arenaAllocator.allocate,
-      arenaAllocator.deallocate,
-      "tail-events",
-    );
-    arena.begin();
-    arena.appendModule({ activationId: 2, templateId: templateId(2) });
-    arena.appendModule({ activationId: 4, templateId: templateId(4) });
-    arena.appendReplayEvents(replayEventCapture(events));
-    arena.seal();
-    const replay = new ForkReplayEventJournal();
-    replay.attachChild(replayEventsForChild(arena.recordViews()));
-    for (const event of [...events].reverse()) {
-      expect(replay.peek()).toEqual(event);
-      replay.consume(event.activationId, event.functionOrdinal);
-    }
-    replay.finishReplay();
-    arena.release();
-  });
-
-  it("requires at most one process-owned manifest", () => {
-    const memory = new WebAssembly.Memory({ initial: 3 });
-    const arenaAllocator = allocator(memory);
-    const arena = new ForkModuleStateArena(
-      memory,
-      4,
-      arenaAllocator.allocate,
-      arenaAllocator.deallocate,
-      "duplicate-tail-events",
-    );
-    arena.begin();
-    arena.appendModule({ activationId: 1, templateId: templateId(1) });
-    const empty = replayEventCapture([]);
-    arena.appendReplayEvents(empty);
-    arena.appendReplayEvents(empty);
-    expect(() => arena.seal()).toThrow("duplicate process replay-event record");
-    arena.release();
-  });
-
-  it("requires every ordered segment to precede the final manifest", () => {
-    const records = replayEventRecords([
-      { activationId: 0, functionOrdinal: 1 },
-    ]);
-    expect(() => replayEventsForChild([...records].reverse()))
-      .toThrow("segment follows its final manifest");
-    expect(() => replayEventsForChild(records.slice(0, -1)))
-      .toThrow("no process replay-event manifest");
-  });
-});
 
 describe("fork imported-global binding manifest", () => {
   const bindings = [
@@ -833,544 +674,5 @@ describe("fork imported-table binding manifest", () => {
     wire[24 + 21] = 1;
     expect(() => decodeForkImportedTableBindings(wire))
       .toThrow("reserved fields are nonzero");
-  });
-});
-
-describe("fork activation-continuation manifest", () => {
-  const continuations = [
-    { activationId: 0, root: 0x1_0000n },
-    { activationId: 7, root: 0x1_0000_0040n },
-  ] as const;
-  const events = [
-    { activationId: 0, functionOrdinal: 3 },
-    { activationId: 7, functionOrdinal: 11 },
-    { activationId: 7, functionOrdinal: 9 },
-  ] as const;
-
-  it("round-trips sorted nonzero u64 roots and checks the exact replay set", () => {
-    const payload = encodeForkActivationContinuations(continuations);
-    expect(decodeForkActivationContinuations(payload)).toEqual(continuations);
-    const records = [
-      ...replayEventRecords(events),
-      {
-        kind: ForkModuleStateRecordKind.ActivationContinuations,
-        activationId: 0,
-        ownerId: 3,
-        payload,
-      },
-    ];
-    expect(activationContinuationsForChild(records, 8)).toEqual(continuations);
-    expect(() => activationContinuationsForChild(records, 4))
-      .toThrow("does not fit wasm32");
-  });
-
-  it("accepts side-only stacks and rejects empty, zero, unordered, or drifted manifests", () => {
-    expect(decodeForkActivationContinuations(
-      encodeForkActivationContinuations([
-        { activationId: 7, root: 1n },
-      ]),
-    )).toEqual([{ activationId: 7, root: 1n }]);
-    expect(() => encodeForkActivationContinuations([]))
-      .toThrow("must not be empty");
-    expect(() => encodeForkActivationContinuations([
-      { activationId: 0, root: 0n },
-    ])).toThrow("root is zero");
-    expect(() => encodeForkActivationContinuations([
-      continuations[1],
-      continuations[0],
-    ])).toThrow("strictly ordered");
-
-    const zeroRoot = encodeForkActivationContinuations(continuations);
-    zeroRoot.fill(
-      0,
-      WPK_FORK_ACTIVATION_CONTINUATIONS_HEADER_SIZE + 8,
-      WPK_FORK_ACTIVATION_CONTINUATIONS_HEADER_SIZE + 16,
-    );
-    expect(() => decodeForkActivationContinuations(zeroRoot))
-      .toThrow("continuation root is zero");
-
-    const records = [
-      ...replayEventRecords(events.slice(0, 1)),
-      {
-        kind: ForkModuleStateRecordKind.ActivationContinuations,
-        activationId: 0,
-        ownerId: 3,
-        payload: encodeForkActivationContinuations(continuations),
-      },
-    ];
-    expect(() => activationContinuationsForChild(records, 8))
-      .toThrow("does not exactly match replay events");
-  });
-
-  it("seals only manifests whose active roots have module descriptors", () => {
-    const memory = new WebAssembly.Memory({ initial: 2 });
-    const owner = allocator(memory);
-    const arena = new ForkModuleStateArena(
-      memory,
-      8,
-      owner.allocate,
-      owner.deallocate,
-      "activation-continuations",
-    );
-    arena.begin();
-    arena.appendModule({ activationId: 0, templateId: templateId(1) });
-    arena.appendModule({ activationId: 7, templateId: templateId(7) });
-    arena.appendReplayEvents(replayEventCapture(events));
-    arena.appendActivationContinuations(continuations);
-    expect(() => arena.seal()).not.toThrow();
-    expect(activationContinuationsForChild(arena.records(), 8))
-      .toEqual(continuations);
-    arena.release();
-  });
-});
-
-describe("module-state root-prefix ownership", () => {
-  it.each([4, 8] as const)(
-    "stores a wasm%s arena root in the reserved +P word and supports clearing it",
-    (ptrWidth) => {
-      const memory = new WebAssembly.Memory({ initial: 2 });
-      const moduleBuffer = 256;
-      writeForkModuleStateRoot(memory, moduleBuffer, ptrWidth, PAGE_SIZE);
-      expect(readForkModuleStateRoot(memory, moduleBuffer, ptrWidth)).toBe(PAGE_SIZE);
-
-      const view = new DataView(memory.buffer);
-      const slot = moduleBuffer + ptrWidth;
-      expect(
-        ptrWidth === 8
-          ? view.getBigUint64(slot, true)
-          : BigInt(view.getUint32(slot, true)),
-      ).toBe(BigInt(PAGE_SIZE));
-
-      writeForkModuleStateRoot(memory, moduleBuffer, ptrWidth, 0);
-      expect(readForkModuleStateRoot(memory, moduleBuffer, ptrWidth)).toBe(0);
-    },
-  );
-
-  it("rejects roots that cannot own page-aligned arena mappings", () => {
-    const memory = new WebAssembly.Memory({ initial: 1 });
-    expect(() => writeForkModuleStateRoot(memory, 128, 4, 1234))
-      .toThrow("arena root must be page-aligned");
-  });
-});
-
-describe("ForkModuleStateArena", () => {
-  it("initializes chunk padding in the allocation without writing low process bytes", () => {
-    const memory = new WebAssembly.Memory({ initial: 3 });
-    const bytes = new Uint8Array(memory.buffer);
-    bytes.fill(0x5a, 36, 40); bytes.fill(0xcc, PAGE_SIZE, PAGE_SIZE + 40);
-    const arena = new ForkModuleStateArena(memory, 4, () => PAGE_SIZE, () => {}, "reused-header");
-    arena.begin();
-    expect({ padding: [...bytes.subarray(PAGE_SIZE + 36, PAGE_SIZE + 40)], low: [...bytes.subarray(36, 40)] })
-      .toEqual({ padding: [0, 0, 0, 0], low: [0x5a, 0x5a, 0x5a, 0x5a] });
-    arena.appendModule({ activationId: 0, templateId: templateId(1) });
-    expect(() => arena.seal()).not.toThrow();
-    arena.release();
-  });
-  it.each([4, 8] as const)(
-    "streams, validates, clones, and releases typed wasm%s state",
-    (ptrWidth) => {
-      const parentMemory = new WebAssembly.Memory({ initial: 4 });
-      const parentAllocator = allocator(parentMemory);
-      const parent = new ForkModuleStateArena(
-        parentMemory,
-        ptrWidth,
-        parentAllocator.allocate,
-        parentAllocator.deallocate,
-        `parent-wasm${ptrWidth * 8}`,
-      );
-      const root = parent.begin();
-      parent.appendModule({
-        activationId: 0,
-        templateId: templateId(0xa0),
-      });
-      parent.appendRecord({
-        kind: ForkModuleStateRecordKind.ReferenceRecipe,
-        activationId: 0,
-        ownerId: 1,
-        payload: new Uint8Array(70_000).fill(0x91),
-      });
-      parent.appendRecord({
-        kind: ForkModuleStateRecordKind.MutableGlobal,
-        activationId: 0,
-        ownerId: 2,
-        payload: mutableI32(0x0908_0706),
-      });
-      parent.appendElementSegmentState({
-        activationId: 0,
-        ownerId: 3,
-        segmentCount: 10,
-        dropped: new Uint8Array([0b0101_0101, 0b0000_0010]),
-      });
-      parent.appendDataSegmentState({
-        activationId: 0,
-        ownerId: 5,
-        segmentCount: 3,
-        dropped: new Uint8Array([0b0000_0101]),
-      });
-      parent.appendSparseTable(sparseTable({
-        indexWidth: ptrWidth,
-        length: ptrWidth === 8 ? 40n : 40,
-      }));
-      parent.seal();
-      expect(parentAllocator.allocations.length).toBeGreaterThan(1);
-
-      const moduleBuffer = 512;
-      writeForkModuleStateRoot(parentMemory, moduleBuffer, ptrWidth, root);
-      const childMemory = cloneMemory(parentMemory);
-
-      const parentRecords = parent.records();
-      expect(parentRecords.map(({ kind, ownerId }) => [kind, ownerId])).toEqual([
-        [ForkModuleStateRecordKind.Module, 0],
-        [ForkModuleStateRecordKind.ReferenceRecipe, 1],
-        [ForkModuleStateRecordKind.MutableGlobal, 2],
-        [ForkModuleStateRecordKind.ElementSegments, 3],
-        [ForkModuleStateRecordKind.DataSegments, 5],
-        [ForkModuleStateRecordKind.Table, 4],
-        [ForkModuleStateRecordKind.TablePage, 4],
-        [ForkModuleStateRecordKind.TablePage, 4],
-      ]);
-      expect(parentRecords[1]!.payload[0]).toBe(0x91);
-      expect(parentRecords[1]!.payload.at(-1)).toBe(0x91);
-      const parentGlobalPayload = parent.findRecord(
-        ForkModuleStateRecordKind.MutableGlobal,
-        0,
-        2,
-        0,
-      );
-      expect(typeof parentGlobalPayload).toBe(ptrWidth === 8 ? "bigint" : "number");
-      expect(
-        new Uint8Array(
-          parentMemory.buffer,
-          Number(parentGlobalPayload),
-          WPK_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE + 4,
-        ),
-      ).toEqual(mutableI32(0x0908_0706));
-
-      const childReleases: Array<{ addr: number; size: number }> = [];
-      const child = new ForkModuleStateArena(
-        childMemory,
-        ptrWidth,
-        () => { throw new Error("attached arena must not allocate"); },
-        (addr, size) => childReleases.push({ addr, size }),
-        `child-wasm${ptrWidth * 8}`,
-      );
-      child.attach(readForkModuleStateRoot(childMemory, moduleBuffer, ptrWidth));
-      expect(child.records()).toEqual(parentRecords);
-      const childGlobalPayload = child.findRecord(
-        ForkModuleStateRecordKind.MutableGlobal,
-        0,
-        2,
-        0,
-      );
-      expect(
-        new Uint8Array(
-          childMemory.buffer,
-          Number(childGlobalPayload),
-          WPK_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE + 4,
-        ),
-      ).toEqual(mutableI32(0x0908_0706));
-      expect(() => child.findRecord(
-        ForkModuleStateRecordKind.MutableGlobal,
-        0,
-        2,
-        1,
-      )).toThrow("missing module-state record");
-      expect(child.sparseTables()).toEqual([
-        {
-          activationId: 0,
-          ownerId: 4,
-          indexWidth: ptrWidth,
-          pageShift: 4,
-          length: 40n,
-          baselineLength: 16n,
-          baselineFingerprint: new Uint8Array(32).fill(0x5a),
-          pages: [
-            {
-              pageIndex: 0n,
-              runs: [
-                { start: 2, recipeIds: new Uint32Array([10, 11]) },
-                { start: 8, recipeIds: new Uint32Array([12, 13, 14]) },
-              ],
-            },
-            {
-              pageIndex: 2n,
-              runs: [
-                { start: 0, recipeIds: new Uint32Array([20, 21, 22, 23]) },
-              ],
-            },
-          ],
-        },
-      ]);
-
-      child.release();
-      expect(child.hasActiveArena()).toBe(false);
-      expect(childReleases).toEqual([...parentAllocator.allocations].reverse());
-
-      parent.release();
-      expect(parentAllocator.releases).toEqual(
-        [...parentAllocator.allocations].reverse(),
-      );
-    },
-  );
-
-  it("rejects ownership ambiguity and undeclared activation state before sealing", () => {
-    const memory = new WebAssembly.Memory({ initial: 3 });
-    const arenaAllocator = allocator(memory);
-    const arena = new ForkModuleStateArena(
-      memory,
-      4,
-      arenaAllocator.allocate,
-      arenaAllocator.deallocate,
-      "ambiguous",
-    );
-    arena.begin();
-    arena.appendModule({ activationId: 0, templateId: templateId(1) });
-    arena.appendRecord({
-      kind: ForkModuleStateRecordKind.MutableGlobal,
-      activationId: 0,
-      ownerId: 8,
-      payload: mutableI32(1),
-    });
-    arena.appendRecord({
-      kind: ForkModuleStateRecordKind.MutableGlobal,
-      activationId: 0,
-      ownerId: 8,
-      payload: mutableI32(2),
-    });
-    expect(() => arena.seal()).toThrow("duplicate owner 8");
-    expect(arena.hasActiveArena()).toBe(true);
-    arena.release();
-
-    const second = new ForkModuleStateArena(
-      memory,
-      4,
-      arenaAllocator.allocate,
-      arenaAllocator.deallocate,
-      "undeclared",
-    );
-    second.begin();
-    second.appendRecord({
-      kind: ForkModuleStateRecordKind.ReferenceRecipe,
-      activationId: 99,
-      ownerId: 1,
-      payload: new Uint8Array(),
-    });
-    expect(() => second.seal()).toThrow("undeclared module activation 99");
-    second.release();
-  });
-
-  it.each([4, 8] as const)(
-    "publishes wasm%s guest-written records only after their exact reservation commits",
-    (ptrWidth) => {
-      const memory = new WebAssembly.Memory({ initial: 3 });
-      const arenaAllocator = allocator(memory);
-      const arena = new ForkModuleStateArena(
-        memory,
-        ptrWidth,
-        arenaAllocator.allocate,
-        arenaAllocator.deallocate,
-        `transactional-wasm${ptrWidth * 8}`,
-      );
-      arena.begin();
-      arena.appendModule({ activationId: 0, templateId: templateId(6) });
-      const payload = arena.reserveRecord(
-        ForkModuleStateRecordKind.MutableGlobal,
-        0,
-        7,
-        ptrWidth === 8 ? 12n : 12,
-      );
-      expect(typeof payload).toBe(ptrWidth === 8 ? "bigint" : "number");
-      new Uint8Array(memory.buffer, Number(payload), 12).set(mutableI32(0x0907_0503));
-      expect(() => arena.seal()).toThrow("pending module-state record");
-      expect(() => arena.commitRecord(Number(payload) + 8))
-        .toThrow("does not match reservation");
-      arena.commitRecord(payload);
-      arena.seal();
-      expect(arena.records().at(-1)).toEqual({
-        kind: ForkModuleStateRecordKind.MutableGlobal,
-        activationId: 0,
-        ownerId: 7,
-        payload: mutableI32(0x0907_0503),
-      });
-      arena.release();
-    },
-  );
-
-  it("rejects sparse pages that are unordered, overlapping, or outside final length", () => {
-    const memory = new WebAssembly.Memory({ initial: 3 });
-    const arenaAllocator = allocator(memory);
-    const arena = new ForkModuleStateArena(
-      memory,
-      4,
-      arenaAllocator.allocate,
-      arenaAllocator.deallocate,
-      "bad-sparse-table",
-    );
-    arena.begin();
-    arena.appendModule({ activationId: 0, templateId: templateId(2) });
-
-    expect(() => arena.appendSparseTable(sparseTable({
-      pages: [{
-        pageIndex: 0,
-        runs: [
-          { start: 4, recipeIds: [1, 2] },
-          { start: 5, recipeIds: [3] },
-        ],
-      }],
-    }))).toThrow("unordered or out of bounds");
-    arena.release();
-  });
-
-  it("rejects tampered sparse page counts during fresh-instance attachment", () => {
-    const memory = new WebAssembly.Memory({ initial: 4 });
-    const arenaAllocator = allocator(memory);
-    const arena = new ForkModuleStateArena(
-      memory,
-      4,
-      arenaAllocator.allocate,
-      arenaAllocator.deallocate,
-      "table-count-parent",
-    );
-    const root = arena.begin();
-    arena.appendModule({ activationId: 0, templateId: templateId(3) });
-    arena.appendSparseTable(sparseTable({ pages: [sparseTable().pages[0]!] }));
-    arena.seal();
-
-    // wasm32 chunk header is 40 bytes. The module record occupies 64 bytes;
-    // the following table record's payload begins after its 24-byte TLV header.
-    const tablePayload = root + 40 + 64 + 24;
-    new DataView(memory.buffer).setUint32(tablePayload + 4, 2, true);
-    const releases: Array<{ addr: number; size: number }> = [];
-    const child = new ForkModuleStateArena(
-      cloneMemory(memory),
-      4,
-      () => { throw new Error("attachment must not allocate"); },
-      (addr, size) => releases.push({ addr, size }),
-      "table-count-child",
-    );
-    expect(() => child.attach(root)).toThrow("declares 2 sparse pages, found 1");
-    expect(child.hasActiveArena()).toBe(false);
-    expect(releases).toEqual([]);
-    arena.release();
-  });
-
-  it("does not adopt or release unsealed or malformed guest arenas", () => {
-    const memory = new WebAssembly.Memory({ initial: 3 });
-    const arenaAllocator = allocator(memory);
-    const parent = new ForkModuleStateArena(
-      memory,
-      4,
-      arenaAllocator.allocate,
-      arenaAllocator.deallocate,
-      "unsealed-parent",
-    );
-    const root = parent.begin();
-    parent.appendModule({ activationId: 0, templateId: templateId(4) });
-    const childReleases: Array<{ addr: number; size: number }> = [];
-    const unsealedChild = new ForkModuleStateArena(
-      cloneMemory(memory),
-      4,
-      () => { throw new Error("attachment must not allocate"); },
-      (addr, size) => childReleases.push({ addr, size }),
-      "unsealed-child",
-    );
-    expect(() => unsealedChild.attach(root)).toThrow("invalid or unsealed");
-    expect(childReleases).toEqual([]);
-
-    parent.seal();
-    // Record kind is at root + wasm32 chunk header + 6.
-    new DataView(memory.buffer).setUint16(root + 40 + 6, 0xffff, true);
-    const malformedChild = new ForkModuleStateArena(
-      cloneMemory(memory),
-      4,
-      () => { throw new Error("attachment must not allocate"); },
-      (addr, size) => childReleases.push({ addr, size }),
-      "malformed-child",
-    );
-    expect(() => malformedChild.attach(root)).toThrow("invalid record header");
-    expect(malformedChild.hasActiveArena()).toBe(false);
-    expect(childReleases).toEqual([]);
-    parent.release();
-  });
-
-  it("rejects a copied multi-chunk cycle without adopting forged ownership", () => {
-    const memory = new WebAssembly.Memory({ initial: 4 });
-    const arenaAllocator = allocator(memory);
-    const parent = new ForkModuleStateArena(
-      memory,
-      4,
-      arenaAllocator.allocate,
-      arenaAllocator.deallocate,
-      "cycle-parent",
-    );
-    const root = parent.begin();
-    parent.appendModule({ activationId: 0, templateId: templateId(7) });
-    parent.appendRecord({
-      kind: ForkModuleStateRecordKind.ReferenceRecipe,
-      activationId: 0,
-      ownerId: 1,
-      payload: new Uint8Array(70_000),
-    });
-    parent.seal();
-    expect(arenaAllocator.allocations).toHaveLength(2);
-    const tail = arenaAllocator.allocations[1]!.addr;
-    // wasm32 chunk next pointer is at +8 + 2P.
-    new DataView(memory.buffer).setUint32(tail + 16, root, true);
-
-    const releases: Array<{ addr: number; size: number }> = [];
-    const child = new ForkModuleStateArena(
-      cloneMemory(memory),
-      4,
-      () => { throw new Error("attachment must not allocate"); },
-      (addr, size) => releases.push({ addr, size }),
-      "cycle-child",
-    );
-    expect(() => child.attach(root)).toThrow("module-state chunk cycle");
-    expect(child.hasActiveArena()).toBe(false);
-    expect(releases).toEqual([]);
-    parent.release();
-  });
-
-  it("drops ownership before reporting cleanup failure", () => {
-    const memory = new WebAssembly.Memory({ initial: 3 });
-    const arenaAllocator = allocator(memory);
-    const arena = new ForkModuleStateArena(
-      memory,
-      4,
-      arenaAllocator.allocate,
-      () => { throw new Error("synthetic munmap failure"); },
-      "release-failure",
-    );
-    arena.begin();
-    arena.appendModule({ activationId: 0, templateId: templateId(5) });
-    arena.seal();
-    expect(() => arena.release()).toThrow("synthetic munmap failure");
-    expect(arena.hasActiveArena()).toBe(false);
-    expect(arena.isSealed()).toBe(false);
-  });
-
-  it("releases an uncommitted guest reservation during abort cleanup", () => {
-    const memory = new WebAssembly.Memory({ initial: 3 });
-    const arenaAllocator = allocator(memory);
-    const arena = new ForkModuleStateArena(
-      memory,
-      4,
-      arenaAllocator.allocate,
-      arenaAllocator.deallocate,
-      "pending-abort",
-    );
-    arena.begin();
-    arena.appendModule({ activationId: 0, templateId: templateId(8) });
-    arena.reserveRecord(
-      ForkModuleStateRecordKind.ReferenceRecipe,
-      0,
-      1,
-      128,
-    );
-    arena.release();
-    expect(arena.hasActiveArena()).toBe(false);
-    expect(arenaAllocator.releases).toEqual(
-      [...arenaAllocator.allocations].reverse(),
-    );
   });
 });

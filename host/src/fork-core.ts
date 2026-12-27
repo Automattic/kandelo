@@ -8,7 +8,7 @@
 import { ContinuationAllocationError } from "./fork-continuation";
 import type { ForkCoreCall, ThreadKernel } from "./direct/direct-kernel-instance";
 import type { ForkModuleStateRecord, ForkModuleStateRecordKind, ForkModuleStateRecordView } from "./fork-module-state";
-import { FORK_CORE_FAULT, ForkCoreOperation, ForkCoreStep } from "./generated/abi";
+import { FORK_CORE_FAULT, FORK_CORE_NO_FRAME, ForkCoreOperation, ForkCoreStep } from "./generated/abi";
 import {
   borrowOrCopyProcessBytes, readProcessBytes, writeProcessBytes, type ProcessMemorySource,
 } from "./process-memory-views";
@@ -21,18 +21,33 @@ export const ForkCoreReferences = ["begin", "save", "resume", "restore", "finish
 
 /** What only the engine can do during a fork. */
 export interface ForkCoreSteps {
-  /** Call an export of a module that saves or restores its state. */
-  call(module: number, name: string, argument: number): void;
+  /** Call an export that saves or restores something, and return the module's `wpk_fork_state`. */
+  call(module: number, name: string, argument: number): number;
   /** The 32 bytes that identify a module's code. */
   identity(module: number): Uint8Array;
   references(phase: (typeof ForkCoreReferences)[number]): void;
+  /** Add the host's own records, made from those the modules saved. */
+  addRecords?(): void;
 }
 
-/** Where the program's exports put their records and find them again. */
-export interface ForkRecords {
-  reserveRecord(kind: number, activationId: number, ownerId: number, bytes: GuestNumber): GuestNumber;
-  commitRecord(payload: GuestNumber): void;
-  findRecord(kind: number, activationId: number, ownerId: number, ordinal: number): GuestNumber;
+/** What the core knows of a module. */
+export interface ForkCoreModule {
+  /** Bytes at the start of its saved frames for the module's own globals. */
+  readonly prefix: number;
+  /**
+   * The size of its largest frame, if generated code resumes its frames;
+   * undefined for a module that replays them. Asked for before the first fork
+   * only, since it reads the module and most programs never fork.
+   */
+  readonly largestFrame?: () => number;
+}
+
+/** A frame of the saved stack. */
+export interface ForkCoreFrame {
+  readonly activation: number;
+  readonly payload: number;
+  readonly ordinal: number;
+  readonly call: number;
 }
 
 /** A table as one module names it. */
@@ -42,12 +57,17 @@ export interface ForkTableName {
 }
 
 const IDENTITY_BYTES = 32;
+/** `Report` in fork_core.rs, without the frames behind it, and one of those. */
+const REPORT_BYTES = 40;
+const FRAME_BYTES = 24;
 
-export class ForkCore implements ForkRecords {
+export class ForkCore {
   #kernel: ThreadKernel | undefined;
   /** `Report` in fork_core.rs. */
   #report = 0;
-  readonly #modules = new Set<number>();
+  readonly #modules = new Map<number, ForkCoreModule>();
+  /** Those of them that the kernel knows. */
+  readonly #told = new Set<number>();
   /**
    * The names of each table that several modules share.
    *
@@ -60,7 +80,7 @@ export class ForkCore implements ForkRecords {
 
   constructor(
     private readonly memory: ProcessMemorySource,
-    private readonly ptrWidth: 4 | 8,
+    readonly ptrWidth: 4 | 8,
     private readonly channelOffset: number,
     private readonly threadKernel: () => ThreadKernel,
     private readonly label: string,
@@ -73,7 +93,6 @@ export class ForkCore implements ForkRecords {
     this.#report = Number(kernel.call("open", this.ptrWidth, BigInt(this.channelOffset), 0));
     if (this.#report === 0) throw this.#failure(12n);
     this.#kernel = kernel;
-    for (const module of this.#modules) this.#tellModule(module);
     for (const names of this.sharedTables()) this.shareTable(names);
   }
 
@@ -96,7 +115,7 @@ export class ForkCore implements ForkRecords {
   }
 
   #view(): DataView {
-    return new DataView(this.#kernel!.read(this.#report, 40).buffer);
+    return new DataView(this.#kernel!.read(this.#report, REPORT_BYTES).buffer);
   }
 
   #text(report: DataView): string {
@@ -113,19 +132,85 @@ export class ForkCore implements ForkRecords {
     return this.ptrWidth === 8 ? value : Number(value);
   }
 
-  #tellModule(module: number): void {
-    // Its frames are still saved by fork-continuation.ts.
-    this.#call("add_module", module, 2 * this.ptrWidth, -1n);
+  /** Tell the kernel of the modules that came since the last fork. */
+  #tellModules(): void {
+    for (const [id, { prefix, largestFrame }] of this.#modules) {
+      if (this.#told.has(id)) continue;
+      this.#call("add_module", id, prefix, BigInt(largestFrame?.() ?? -1));
+      this.#told.add(id);
+    }
   }
 
-  addModule(module: number): void {
-    this.#modules.add(module);
-    if (this.#kernel !== undefined) this.#tellModule(module);
+  addModule(id: number, module: ForkCoreModule): void {
+    this.#modules.set(id, module);
   }
 
-  removeModule(module: number): void {
-    this.#modules.delete(module);
-    if (this.#kernel !== undefined) this.#call("remove_module", module);
+  removeModule(id: number): void {
+    if (this.#kernel !== undefined) {
+      // It may have changed tables, which the kernel forgets with the module.
+      this.#tellModules();
+      this.#call("remove_module", id);
+      this.#told.delete(id);
+    }
+    this.#modules.delete(id);
+  }
+
+  /**
+   * Room for a frame. Bit 0 is set if it is the last one there is memory for;
+   * 0 means that a module that replays its frames has none for this one.
+   */
+  reserveFrame(id: number, bytes: GuestNumber): GuestNumber {
+    return this.#pointer(this.#call("reserve_frame", id, BigInt(bytes)));
+  }
+
+  commitFrame(id: number, payload: GuestNumber): void {
+    this.#call("commit_frame", id, BigInt(payload));
+  }
+
+  /** The saved stack, from the outermost frame. */
+  readFrames(): ForkCoreFrame[] {
+    const frames: ForkCoreFrame[] = [];
+    for (let count; (count = Number(this.#call("read_frames"))) !== 0;) {
+      const batch = new DataView(this.#kernel!.read(this.#report + REPORT_BYTES, count * FRAME_BYTES).buffer);
+      for (let at = 0; at < batch.byteLength; at += FRAME_BYTES) {
+        frames.push({
+          payload: Number(batch.getBigUint64(at, true)),
+          activation: batch.getUint32(at + 8, true),
+          ordinal: batch.getUint32(at + 12, true),
+          call: batch.getUint32(at + 16, true),
+        });
+      }
+    }
+    return frames;
+  }
+
+  /** The frame that a module replays next, if there is one. */
+  nextFrame(): { readonly activationId: number; readonly functionOrdinal: number } | null {
+    this.#open();
+    const next = this.#kernel!.call("next_frame") as bigint;
+    if (next === FORK_CORE_NO_FRAME) return null;
+    this.#check(next);
+    return { activationId: Number(next >> 32n), functionOrdinal: Number(next & 0xffff_ffffn) };
+  }
+
+  /** Where the frame is that a module replays next. `take` moves on to the one after it. */
+  replayFrame(id: number, bytes: GuestNumber, take: boolean): GuestNumber {
+    return this.#pointer(this.#call("replay_frame", id, BigInt(bytes), Number(take)));
+  }
+
+  /** The memory a `vfork` child needs of its own for the saved stack. */
+  prefixBytes(): number {
+    return Number(this.#call("prefix_bytes"));
+  }
+
+  /** The errno for which no more frames can be saved, or 0. */
+  exhausted(): number {
+    return Number(this.#call("exhausted"));
+  }
+
+  /** The address of the records of the fork that is under way. */
+  recordsUnderWay(): number {
+    return Number(this.#call("records"));
   }
 
   reserveRecord(kind: number, activationId: number, ownerId: number, bytes: GuestNumber): GuestNumber {
@@ -201,16 +286,22 @@ export class ForkCore implements ForkRecords {
 
   /** Save the changed tables of every module. Returns the records' address; they are the caller's to release. */
   saveTables(steps: ForkCoreSteps): number {
-    this.#run(ForkCoreOperation.SaveTables, 0, steps);
+    this.run(ForkCoreOperation.SaveTables, steps);
     return Number(this.#call("take_records"));
   }
 
   restoreTables(root: number, steps: ForkCoreSteps): void {
-    this.#run(ForkCoreOperation.RestoreTables, root, steps);
+    this.run(ForkCoreOperation.RestoreTables, steps, root);
   }
 
-  #run(operation: number, at: number, steps: ForkCoreSteps): void {
-    this.#call("begin", operation, BigInt(at));
+  /**
+   * Do an operation (`ForkCoreOperation`), step by step. If it fails, the
+   * thread is as if it had not forked.
+   */
+  run(operation: number, steps: ForkCoreSteps, at = 0, own = 0, ownBytes = 0): void {
+    this.#open();
+    this.#tellModules();
+    this.#call("begin", operation, BigInt(at), BigInt(own), BigInt(ownBytes));
     let answer = 0;
     for (;;) {
       // If this fails, the kernel has undone the operation already.
@@ -220,7 +311,7 @@ export class ForkCore implements ForkRecords {
       try {
         answer = this.#perform(report, steps);
       } catch (error) {
-        if (operation !== ForkCoreOperation.Cancel) this.#run(ForkCoreOperation.Cancel, 0, steps);
+        if (operation !== ForkCoreOperation.Cancel) this.run(ForkCoreOperation.Cancel, steps);
         throw error;
       }
     }
@@ -231,8 +322,7 @@ export class ForkCore implements ForkRecords {
     const at = Number(report.getBigUint64(24, true));
     switch (report.getUint32(0, true)) {
       case ForkCoreStep.Call:
-        steps.call(module, this.#text(report), at);
-        return 0;
+        return steps.call(module, this.#text(report), at);
       case ForkCoreStep.WriteIdentity:
         writeProcessBytes(this.memory, at, steps.identity(module));
         return 0;
@@ -242,6 +332,9 @@ export class ForkCore implements ForkRecords {
       }
       case ForkCoreStep.References:
         steps.references(ForkCoreReferences[report.getUint32(8, true)]!);
+        return 0;
+      case ForkCoreStep.AddRecords:
+        steps.addRecords?.();
         return 0;
       default:
         throw new Error(`${this.label}: the kernel asks for step ${report.getUint32(0, true)} of a fork`);

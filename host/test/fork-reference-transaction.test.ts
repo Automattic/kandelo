@@ -1,8 +1,9 @@
+import { ForkRecordList } from "./support/fork-record-list";
+
 import { describe, expect, it } from "vitest";
 import { ForkFunctionCatalog } from "../src/fork-function-catalog";
 import { ForkReferenceTransaction } from "../src/fork-reference-transaction";
 import {
-  ForkModuleStateArena,
   ForkModuleStateRecordKind,
   type ForkModuleStateRecord,
 } from "../src/fork-module-state";
@@ -49,29 +50,10 @@ function makeFunctions(count: number): CallableFunction[] {
     new WebAssembly.Instance(module).exports.f as CallableFunction);
 }
 
-function withArena(
-  run: (arena: ForkModuleStateArena) => void,
-): ForkModuleStateRecord[] {
-  const memory = new WebAssembly.Memory({ initial: 16 });
-  let next = 0x1_0000;
-  const arena = new ForkModuleStateArena(
-    memory,
-    4,
-    (size) => {
-      const addr = next;
-      next += Number(size);
-      return addr;
-    },
-    () => {},
-    "reference transaction test",
-  );
-  arena.begin();
-  arena.appendModule({
-    activationId: 0,
-    templateId: new Uint8Array(32),
-  });
+function withArena(run: (arena: ForkRecordList) => void): ForkModuleStateRecord[] {
+  const arena = new ForkRecordList();
+  arena.appendModule(0);
   run(arena);
-  arena.seal();
   return arena.records();
 }
 

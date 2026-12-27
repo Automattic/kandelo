@@ -528,7 +528,7 @@ interface SegmentState {
   ordinal: bigint;
 }
 
-/** Where records go: an arena that is being filled. */
+/** Where records go: the program's memory (`ForkCore`), or a test's list. */
 export interface ForkRecordSink {
   appendRecord(record: ForkModuleStateRecord): void;
 }
@@ -539,7 +539,7 @@ class SegmentWriter {
   private logicalOffset = 0n;
 
   constructor(
-    private readonly arena: ForkRecordSink,
+    private readonly sink: ForkRecordSink,
     private readonly ownerId: number,
     private readonly section: ReferenceSection,
     private readonly state: SegmentState,
@@ -583,7 +583,7 @@ class SegmentWriter {
     view.setUint32(32, this.used, true);
     view.setUint32(36, 0, true);
     payload.set(this.buffer.subarray(0, this.used), FORK_REFERENCE_SEGMENT_HEADER_SIZE);
-    this.arena.appendRecord({
+    this.sink.appendRecord({
       kind: ForkModuleStateRecordKind.ReferenceRecipeSegment,
       activationId: 0,
       ownerId: this.ownerId,
@@ -604,14 +604,14 @@ class SegmentWriter {
 }
 
 /**
- * Stream canonical production KFRV v2 records directly into the KFMS arena.
+ * Stream canonical production KFRV v2 records directly into the fork's records.
  *
  * The transaction already assigns dense recipe IDs as values are discovered,
  * so production must not sort/remap the graph or manufacture an all-node root
  * list merely to serialize it.
  */
 export function appendSegmentedForkReferenceTransaction(
-  arena: ForkRecordSink,
+  sink: ForkRecordSink,
   ownerId: number,
   nodes: ForkReferenceSequence<ForkReferenceRecipeEntry>,
   vectors: ForkReferenceSequence<ForkReferenceVector>,
@@ -634,7 +634,7 @@ export function appendSegmentedForkReferenceTransaction(
   const state: SegmentState = { ordinal: 0n };
 
   const nodeWriter = new SegmentWriter(
-    arena,
+    sink,
     ownerId,
     ReferenceSection.Nodes,
     state,
@@ -668,7 +668,7 @@ export function appendSegmentedForkReferenceTransaction(
   const u32 = new Uint8Array(4);
   const u32View = new DataView(u32.buffer);
   const edgeWriter = new SegmentWriter(
-    arena,
+    sink,
     ownerId,
     ReferenceSection.Edges,
     state,
@@ -683,7 +683,7 @@ export function appendSegmentedForkReferenceTransaction(
   edgeWriter.finish();
 
   const scalarWriter = new SegmentWriter(
-    arena,
+    sink,
     ownerId,
     ReferenceSection.Scalars,
     state,
@@ -693,7 +693,7 @@ export function appendSegmentedForkReferenceTransaction(
   scalarWriter.finish();
 
   const vectorIndexWriter = new SegmentWriter(
-    arena,
+    sink,
     ownerId,
     ReferenceSection.VectorIndex,
     state,
@@ -720,7 +720,7 @@ export function appendSegmentedForkReferenceTransaction(
   vectorIndexWriter.finish();
 
   const vectorEntryWriter = new SegmentWriter(
-    arena,
+    sink,
     ownerId,
     ReferenceSection.VectorEntries,
     state,
@@ -745,9 +745,9 @@ export function appendSegmentedForkReferenceTransaction(
     totals,
   );
   // WHY: the manifest is the transaction commit point. A failed segment
-  // allocation leaves no authoritative KFRV record, and arena sealing rejects
+  // allocation leaves no authoritative KFRV record, and a child refuses
   // the incomplete stream instead of exposing a truncated graph to a child.
-  arena.appendRecord({
+  sink.appendRecord({
     kind: ForkModuleStateRecordKind.ReferenceRecipe,
     activationId: 0,
     ownerId,
@@ -758,7 +758,7 @@ export function appendSegmentedForkReferenceTransaction(
 
 /**
  * Test/helper encoder that preserves record segmentation without allocating a
- * whole KFRV transaction. Production capture writes to a real KFMS arena.
+ * whole KFRV transaction. Production writes them to the program's memory.
  */
 export function encodeSegmentedForkReferenceRecords(
   ownerId: number,

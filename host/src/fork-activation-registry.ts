@@ -29,16 +29,11 @@ import {
   WPK_FORK_REFERENCE_IMPORT_VECTOR_FINISH,
   WPK_FORK_REFERENCE_IMPORT_VECTOR_GET,
 } from "./generated/abi";
-import type { ForkCore, ForkCoreReferences, ForkCoreSteps, ForkRecords, ForkTableName } from "./fork-core";
+import type { ForkCore, ForkCoreModule, ForkCoreReferences, ForkCoreSteps, ForkTableName } from "./fork-core";
 import {
   FORK_ANYREF_TRANSIT_IMPORT,
   ForkAnyrefTransitTable,
 } from "./fork-anyref-transit";
-import {
-  ForkModuleStateArena,
-  ForkModuleStateRecordKind,
-  requireForkModuleTemplate,
-} from "./fork-module-state";
 import { tableCatalog, type CatalogedTable } from "./fork-imported-globals";
 import {
   FORK_FUNCTION_CATALOG_EXPORT,
@@ -140,21 +135,6 @@ export interface ForkActivationTypedReferenceProvider {
   abort?(): void;
 }
 
-export interface ForkActivationModuleState {
-  /** Parent-only initialization: active segments followed by the original start. */
-  bootstrap(): void;
-  /** Append this activation's globals, sparse tables, and segment lifetimes. */
-  save(activationId: number): void;
-  /** Restore this activation before any continuation frame executes. */
-  restore(activationId: number): void;
-  /** Drop passive segments after typed constructor replay has completed. */
-  finishRestore(activationId: number): void;
-  /** Append only cumulative sparse table state to a peer-replication arena. */
-  saveTables(activationId: number): void;
-  /** Restore only cumulative sparse table state in another Worker instance. */
-  restoreTables(activationId: number): void;
-}
-
 export interface ForkActivationRegistration {
   readonly activationId: number;
   readonly instance: WebAssembly.Instance;
@@ -170,7 +150,8 @@ export interface ForkActivationRegistration {
   readonly staticRootCatalog: WebAssembly.Table;
   /** Populate the one-shot static-root observation table before registration. */
   readonly staticRootHarvest: () => void;
-  readonly moduleState: ForkActivationModuleState;
+  /** Parent-only initialization: active segments followed by the original start. */
+  readonly bootstrap: () => void;
   readonly exceptionProvider?: ForkActivationExceptionProvider;
   readonly typedReferenceProvider?: ForkActivationTypedReferenceProvider;
 }
@@ -203,15 +184,6 @@ export interface ForkActivationReferenceReplayImports {
     scalarByteLength: number,
   ): number;
 }
-
-type RegistryPhase =
-  | "idle"
-  | "capture"
-  | "table-capture"
-  | "sealed-parent"
-  | "parent-replay"
-  | "child-replay"
-  | "table-replay";
 
 function assertActivationId(value: number): void {
   if (!Number.isInteger(value) || value < 0 || value > 0xffff_ffff) {
@@ -287,20 +259,11 @@ export function forkActivationRegistrationFromInstance(options: {
   } = options;
   assertActivationId(activationId);
   const bootstrap = requireExportFunction(instance, FORK_MODULE_BOOTSTRAP_EXPORT);
-  const save = requireExportFunction(instance, FORK_MODULE_STATE_SAVE_EXPORT);
-  const restore = requireExportFunction(instance, FORK_MODULE_STATE_RESTORE_EXPORT);
-  const finishRestore = requireExportFunction(
-    instance,
-    FORK_MODULE_STATE_FINISH_RESTORE_EXPORT,
-  );
-  const saveTables = requireExportFunction(
-    instance,
-    FORK_MODULE_TABLE_STATE_SAVE_EXPORT,
-  );
-  const restoreTables = requireExportFunction(
-    instance,
-    FORK_MODULE_TABLE_STATE_RESTORE_EXPORT,
-  );
+  // The core asks for these by name, first when the program forks.
+  for (const name of [
+    FORK_MODULE_STATE_SAVE_EXPORT, FORK_MODULE_STATE_RESTORE_EXPORT, FORK_MODULE_STATE_FINISH_RESTORE_EXPORT,
+    FORK_MODULE_TABLE_STATE_SAVE_EXPORT, FORK_MODULE_TABLE_STATE_RESTORE_EXPORT,
+  ]) requireExportFunction(instance, name);
   const harvestStaticRoots = requireExportFunction(
     instance,
     FORK_STATIC_ROOT_HARVEST_EXPORT,
@@ -315,14 +278,7 @@ export function forkActivationRegistrationFromInstance(options: {
       FORK_STATIC_ROOT_CATALOG_EXPORT,
     ),
     staticRootHarvest: () => { harvestStaticRoots(); },
-    moduleState: {
-      bootstrap: () => { bootstrap(); },
-      save: (id) => { save(id); },
-      restore: (id) => { restore(id); },
-      finishRestore: (id) => { finishRestore(id); },
-      saveTables: (id) => { saveTables(id); },
-      restoreTables: (id) => { restoreTables(id); },
-    },
+    bootstrap: () => { bootstrap(); },
     exceptionProvider,
     typedReferenceProvider: typedReferenceProvider ?? (
       options.module
@@ -348,7 +304,6 @@ export function buildForkActivationStateImports(
   tableReplication?: ForkActivationTableReplication,
 ): Record<string, WebAssembly.ImportValue> {
   assertActivationId(activationId);
-  const arena = () => registry.currentRecords();
   const references = () => registry.currentReferences();
   const core = () => registry.forkCore(activationId);
   return {
@@ -365,7 +320,7 @@ export function buildForkActivationStateImports(
           + `activation ${recordActivationId}`,
         );
       }
-      return arena().reserveRecord(
+      return core().reserveRecord(
         kind,
         recordActivationId,
         ownerId,
@@ -374,7 +329,7 @@ export function buildForkActivationStateImports(
     },
     [WPK_FORK_MODULE_STATE_IMPORT_RECORD_COMMIT]: (
       payload: number | bigint,
-    ): void => arena().commitRecord(payload),
+    ): void => core().commitRecord(payload),
     [WPK_FORK_MODULE_STATE_IMPORT_RECORD_FIND]: (
       kind: number,
       recordActivationId: number,
@@ -387,7 +342,7 @@ export function buildForkActivationStateImports(
           + `activation ${recordActivationId}`,
         );
       }
-      return arena().findRecord(
+      return core().findRecord(
         kind,
         recordActivationId,
         ownerId,
@@ -576,7 +531,7 @@ export function buildForkActivationStateImports(
  *
  * The registry owns no copied Wasm references. It rebuilds a transient
  * function-identity catalog for each fork transaction, while durable state is
- * represented only by bytes in the linked continuation/KFMS arena. Main,
+ * represented only by bytes in the program's memory (crates/process-runtime). Main,
  * side-module, and pthread paths all register here before state restore.
  */
 export class ForkActivationRegistry {
@@ -592,8 +547,6 @@ export class ForkActivationRegistry {
   // Registration and removal require an idle registry, so capture, replay and
   // table patches all resolve against the same activation-owned snapshot.
   private readonly functions = new ForkFunctionCatalog();
-  private phase: RegistryPhase = "idle";
-  private arena: ForkModuleStateArena | null = null;
   private references: ForkReferenceTransaction | null = null;
   private readonly staticRoots = new ForkStaticRootCatalog();
   private readonly gcTransit = new ForkAnyrefTransitTable();
@@ -612,7 +565,7 @@ export class ForkActivationRegistry {
     };
   }
 
-  registerActivation(registration: ForkActivationRegistration): void {
+  registerActivation(registration: ForkActivationRegistration, module: ForkCoreModule): void {
     this.requireIdle("register a module activation");
     assertActivationId(registration.activationId);
     if (this.registrations.has(registration.activationId)) {
@@ -648,7 +601,7 @@ export class ForkActivationRegistry {
     }
     this.registrations.set(registration.activationId, ownedRegistration);
     this.activationTables.set(registration.activationId, catalog);
-    this.core.addModule(registration.activationId);
+    this.core.addModule(registration.activationId, module);
     for (const { ownerId, table } of catalog) {
       const coordinates = this.tableCoordinates.get(table) ?? [];
       const added = { activationId: registration.activationId, ownerId };
@@ -712,7 +665,7 @@ export class ForkActivationRegistry {
       throw new Error(`${this.label}: module activation ${activationId} was bootstrapped twice`);
     }
     const registration = this.getActivation(activationId);
-    registration.moduleState.bootstrap();
+    registration.bootstrap();
     this.bootstrapped.add(activationId);
   }
 
@@ -720,11 +673,6 @@ export class ForkActivationRegistry {
   forkCore(activationId: number): ForkCore {
     this.getActivation(activationId);
     return this.core;
-  }
-
-  /** Where the program's exports put their records now. */
-  currentRecords(): ForkRecords {
-    return this.phase === "table-capture" || this.phase === "table-replay" ? this.core : this.currentArena();
   }
 
   /**
@@ -943,13 +891,6 @@ export class ForkActivationRegistry {
       }
     }
     this.markTableMutation(table, patch.start, changedLength);
-  }
-
-  currentArena(): ForkModuleStateArena {
-    if (!this.arena) {
-      throw new Error(`${this.label}: no fork module-state transaction is active`);
-    }
-    return this.arena;
   }
 
   currentReferences(): ForkReferenceTransaction {
@@ -1233,230 +1174,97 @@ export class ForkActivationRegistry {
   }
 
   /**
-   * Start capture and snapshot every registered module before stack unwind.
-   *
-   * Frame codecs continue appending reference nodes while unwind walks
-   * outward. `sealCapture` publishes the single process graph only after the
-   * last committed frame exists.
+   * What the core's operations need of this Worker's instances. A saved
+   * reference keeps its identity across tables, frames and modules, because
+   * all of them share one transaction from `begin` or `restore` to `finish`.
    */
-  beginCapture(arena: ForkModuleStateArena): void {
-    this.requirePhase("idle", "begin fork activation capture");
-    if (!arena.hasActiveArena() || arena.isSealed()) {
-      throw new Error(`${this.label}: capture requires a writable module-state arena`);
-    }
-    // A prior trap must never make a stale object appear as a recipe hit.
-    this.gcProvenance.abortPending();
-    this.gcTransit.clear();
-    const references = new ForkReferenceTransaction(
-      this.functions,
-      this.memory,
-      this.allocateScratch,
-      this.deallocateScratch,
-      `${this.label}: references`,
-      this.staticRoots,
-      this.typedReplayOwner(),
-    );
-    references.beginCapture();
-    this.references = references;
-    this.arena = arena;
-    this.phase = "capture";
-    try {
-      for (const activation of this.activations()) {
-        arena.appendModule({
-          activationId: activation.activationId,
-          templateId: activation.templateId,
-        });
-      }
-      for (const activation of this.activations()) {
-        activation.moduleState.save(activation.activationId);
-      }
-    } catch (error) {
-      this.abort();
-      throw error;
-    }
+  steps(options: {
+    readonly addRecords?: () => void;
+    /** Where the records are that `restore` reads. */
+    readonly records?: number;
+    readonly decoded?: DecodedSegmentedForkReferenceTransaction;
+    /** Take over references made before every module existed. */
+    readonly adopt?: () => void;
+    /** Nothing here reads back what was saved. */
+    readonly forOthers?: boolean;
+  }): ForkCoreSteps {
+    return {
+      call: (activationId, name, argument) => {
+        const { exports } = this.getActivation(activationId).instance;
+        const call = exports[name];
+        if (typeof call !== "function") {
+          throw new Error(`${this.label}: module activation ${activationId} has no export ${name}`);
+        }
+        // Those that begin something take an address, in the program's width.
+        call(name.endsWith("_begin") && this.core.ptrWidth === 8 ? BigInt(argument) : argument);
+        return Number((exports.wpk_fork_state as () => number)());
+      },
+      identity: (activationId) => this.getActivation(activationId).templateId,
+      references: (step) => this.moveReferences(step, options),
+      addRecords: options.addRecords,
+    };
   }
 
-  /**
-   * Seal one process-wide, table-only snapshot for peer Workers.
-   *
-   * The generated helpers reuse the same typed reference codecs as fork, so
-   * exnref and Wasm-GC entries never cross the JavaScript Table API. Every
-   * cumulative dirty page is captured in one reference transaction; aliases
-   * therefore remain aliases even when they span tables, pages, or module
-   * activations.
-   */
+  /** Save the changed tables of every module for the program's other threads. */
   captureTableState(): number {
-    return this.withCore("capture peer table state", "table-capture", (steps) => this.core.saveTables(steps));
+    this.requireIdle("capture peer table state");
+    return this.core.saveTables(this.steps({ forOthers: true }));
   }
 
-  /**
-   * Apply one table-only snapshot to this Worker's instance graph.
-   */
-  restoreTableState(root: number): void {
-    this.withCore("restore peer table state", "table-replay", (steps) => this.core.restoreTables(root, steps), root);
+  restoreTableState(records: number): void {
+    this.requireIdle("restore peer table state");
+    this.core.restoreTables(records, this.steps({ records }));
   }
 
-  private withCore<T>(
-    what: string,
-    phase: "table-capture" | "table-replay",
-    act: (steps: ForkCoreSteps) => T,
-    root = 0,
-  ): T {
-    this.requirePhase("idle", what);
-    this.gcProvenance.abortPending();
-    this.gcTransit.clear();
-    this.phase = phase;
-    try {
-      return act({
-        call: (activationId, name) => {
-          const { moduleState } = this.getActivation(activationId);
-          if (name === FORK_MODULE_TABLE_STATE_SAVE_EXPORT) moduleState.saveTables(activationId);
-          else if (name === FORK_MODULE_TABLE_STATE_RESTORE_EXPORT) moduleState.restoreTables(activationId);
-          else throw new Error(`${this.label}: tables alone do not need ${name}`);
-        },
-        identity: (activationId) => this.getActivation(activationId).templateId,
-        references: (step) => this.moveReferences(step, root),
-      });
-    } finally {
-      if (this.phaseName() !== "idle") this.abort();
-    }
-  }
-
-  private moveReferences(step: (typeof ForkCoreReferences)[number], root: number): void {
+  private moveReferences(
+    step: (typeof ForkCoreReferences)[number],
+    { records, decoded, adopt, forOthers }: Parameters<ForkActivationRegistry["steps"]>[0],
+  ): void {
     switch (step) {
       case "begin":
       case "restore": {
+        // A prior trap must never make a stale object appear as a recipe hit.
+        this.gcProvenance.abortPending();
+        this.gcTransit.clear();
         const references = new ForkReferenceTransaction(
           this.functions,
           this.memory,
           this.allocateScratch,
           this.deallocateScratch,
-          `${this.label}: peer table references`,
+          `${this.label}: references`,
           this.staticRoots,
           this.typedReplayOwner(),
         );
         if (step === "begin") references.beginCapture();
-        else references.attachChild(this.core.records(root));
+        else references.attachChild(decoded ?? this.core.records(records!));
         this.references = references;
-        if (step === "restore") references.materializeAllTyped();
+        if (step === "restore") {
+          adopt?.();
+          // WHY before the modules restore: their helpers decode recipe ids
+          // through the transit table, and the constructors of arrays still
+          // need the passive segments that a restore drops at its end.
+          references.materializeAllTyped();
+        }
         return;
       }
       case "save":
         this.currentReferences().sealInto(this.core);
         return;
+      case "resume":
+        this.currentReferences().beginParentReplay();
+        return;
       case "finish":
-        // No live activation consumes what a capture saved.
-        if (this.phase === "table-capture") this.abort();
+        if (forOthers) this.abort();
         else this.finishReferences();
         return;
       case "abort":
         this.abort();
         return;
-      default:
-        throw new Error(`${this.label}: tables alone have no references to ${step}`);
     }
-  }
-
-  sealCapture(): void {
-    this.requirePhase("capture", "seal fork activation capture");
-    const references = this.currentReferences();
-    const arena = this.currentArena();
-    references.sealInto(arena);
-    arena.seal();
-    this.phase = "sealed-parent";
   }
 
   borrowedReplayScratchCapacity(): number {
-    this.requirePhase(
-      "sealed-parent",
-      "read borrowed replay scratch capacity",
-    );
     return this.currentReferences().borrowedReplayScratchCapacity();
-  }
-
-  beginParentReplay(): void {
-    this.requirePhase("sealed-parent", "begin parent activation replay");
-    this.currentReferences().beginParentReplay();
-    this.phase = "parent-replay";
-  }
-
-  /**
-   * Attach copied recipes only after every child activation and codec exists.
-   */
-  attachChild(
-    arena: ForkModuleStateArena,
-    decodedReferences?: DecodedSegmentedForkReferenceTransaction,
-  ): void {
-    this.requirePhase("idle", "attach child activation state");
-    if (!arena.hasActiveArena() || !arena.isSealed()) {
-      throw new Error(`${this.label}: child replay requires a validated sealed arena`);
-    }
-    this.gcTransit.clear();
-    this.gcProvenance.abortPending();
-    const records = arena.recordViews();
-    const declared = records
-      .filter((record) => record.kind === ForkModuleStateRecordKind.Module)
-      .map((record) => record.activationId)
-      .sort((left, right) => left - right);
-    const registered = this.activations().map(({ activationId }) => activationId);
-    if (
-      declared.length !== registered.length
-      || declared.some((id, index) => id !== registered[index])
-    ) {
-      throw new Error(
-        `${this.label}: copied module activations do not match the fresh child registry`,
-      );
-    }
-    for (const activation of this.activations()) {
-      requireForkModuleTemplate(
-        records,
-        activation.activationId,
-        activation.templateId,
-      );
-    }
-    const references = new ForkReferenceTransaction(
-      this.functions,
-      this.memory,
-      this.allocateScratch,
-      this.deallocateScratch,
-      `${this.label}: references`,
-      this.staticRoots,
-      this.typedReplayOwner(),
-    );
-    references.attachChild(decodedReferences ?? records);
-    this.references = references;
-    this.arena = arena;
-    this.phase = "child-replay";
-  }
-
-  restoreModuleState(): void {
-    if (this.phase !== "parent-replay" && this.phase !== "child-replay") {
-      throw new Error(
-        `${this.label}: cannot restore module state while registry is ${this.phase}`,
-      );
-    }
-    if (this.phase === "child-replay") {
-      // WHY: generated global/table restore helpers decode recipe ids through
-      // the fresh instance's transit table. Publish every reconstructed typed
-      // identity first, while passive data/element segments are still intact
-      // for array.new_data/array.new_elem constructors.
-      this.currentReferences().materializeAllTyped();
-    }
-    for (const activation of this.activations()) {
-      activation.moduleState.restore(activation.activationId);
-    }
-    for (const activation of this.activations()) {
-      activation.moduleState.finishRestore(activation.activationId);
-    }
-  }
-
-  finishReplay(): void {
-    if (this.phase !== "parent-replay" && this.phase !== "child-replay") {
-      throw new Error(
-        `${this.label}: cannot finish activation replay while registry is ${this.phase}`,
-      );
-    }
-    this.finishReferences();
   }
 
   private finishReferences(): void {
@@ -1483,7 +1291,7 @@ export class ForkActivationRegistry {
     } catch (error) {
       failure ??= error;
     }
-    this.resetTransaction();
+    this.references = null;
     if (failure !== undefined) throw failure;
   }
 
@@ -1511,7 +1319,7 @@ export class ForkActivationRegistry {
     } catch (error) {
       failure ??= error;
     }
-    this.resetTransaction();
+    this.references = null;
     if (failure !== undefined) throw failure;
   }
 
@@ -1524,10 +1332,6 @@ export class ForkActivationRegistry {
     this.tableCoordinates = new WeakMap();
     this.staticRoots.clear();
     this.gcProvenance.clear();
-  }
-
-  phaseName(): RegistryPhase {
-    return this.phase;
   }
 
   private requireActivationTable(
@@ -1631,22 +1435,7 @@ export class ForkActivationRegistry {
     };
   }
 
-  private resetTransaction(): void {
-    this.references = null;
-    this.arena = null;
-    this.phase = "idle";
-  }
-
   private requireIdle(operation: string): void {
-    this.requirePhase("idle", operation);
-  }
-
-  private requirePhase(expected: RegistryPhase, operation: string): void {
-    if (this.phase !== expected) {
-      throw new Error(
-        `${this.label}: cannot ${operation} while activation registry is ${this.phase}; `
-        + `expected ${expected}`,
-      );
-    }
+    if (this.references !== null) throw new Error(`${this.label}: cannot ${operation} during a fork`);
   }
 }

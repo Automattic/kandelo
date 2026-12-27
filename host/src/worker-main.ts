@@ -6,7 +6,7 @@ import { beginProcessWorkerExecution, isProcessWorkerStartupCanceled } from "./w
 import {
   attachDirectKernel, type DirectKernel, type GuestMappings, type ThreadKernel,
 } from "./direct/direct-kernel-instance";
-import { ForkCore } from "./fork-core";
+import { ForkCore, type ForkCoreModule } from "./fork-core";
 import { syscallSubmitImports } from "./syscall-submit";
 import {
   GROUPED_WORKER_EXTENSIONS,
@@ -138,7 +138,6 @@ import {
 } from "./process-memory";
 import {
   ContinuationAllocationError,
-  LinkedForkContinuation,
   readLinkedFrameFormat,
   writeForkContinuationAnchor,
 } from "./fork-continuation";
@@ -153,7 +152,6 @@ import { waitForForkReplayCommit } from "./fork-replay-gate";
 import {
   computeForkModuleTemplateId,
   computeForkModuleTemplateIdSync,
-  ForkModuleStateArena,
   readForkModuleStateDescriptor,
   readForkModuleStateRoot,
 } from "./fork-module-state";
@@ -190,7 +188,6 @@ import {
   ForkProcessContinuationCoordinator,
   programContinuationSites,
   type ContinuationSitesImport,
-  type ForkBorrowedReplayWorkspaceRequirements,
 } from "./fork-process-continuation";
 import { forkResumeSourceFromInstance } from "./fork-resume-catalog";
 import { ForkResumeServiceClient } from "./fork-resume-service";
@@ -495,7 +492,7 @@ function clearDeferredSignalDelivery(
 function resumeOnDemandInWorker(options: {
   readonly label: string;
   readonly code: ForkResumeCode;
-  readonly continuation: { takeOnDemandFrames(): ForkResumeSavedFrame[] };
+  readonly continuation: { takeOnDemandFrames(): readonly ForkResumeSavedFrame[] };
   readonly programs: ForkResumePrograms;
   readonly memory: ProcessMemorySource;
   readonly ptrWidth: 4 | 8;
@@ -544,7 +541,7 @@ function resumeInPlace(options: {
     throw new Error(`${label}: on-demand program exports no ${FORK_RESUME_IN_PLACE_TABLE} table`);
   }
   if (coordinator.captureStorageExhausted()) {
-    coordinator.beginInPlaceAbort();
+    coordinator.beginCaptureAbort();
   } else {
     options.completeCapturedFork();
   }
@@ -652,10 +649,18 @@ function prepareOnDemandModule(
   }
 }
 
-/** `read` once, when first asked. */
-function once(read: () => number): () => number {
-  let value: number | undefined;
-  return () => (value ??= read());
+/** What the fork core needs to know of a module, whose frames generated code resumes or its own. */
+function forkCoreModule(module: WebAssembly.Module, ptrWidth: 4 | 8, label: string): ForkCoreModule {
+  const format = readLinkedFrameFormat(module);
+  const state = readForkModuleStateDescriptor(module);
+  if (format.ptrWidth !== ptrWidth || state.ptrWidth !== ptrWidth) {
+    throw new Error(`${label}: saves its frames for ${format.ptrWidth}-byte and its state for ${state.ptrWidth}-byte `
+      + `pointers, but the process has ${ptrWidth}-byte ones`);
+  }
+  return {
+    prefix: format.fixedPrefixSize,
+    largestFrame: forkResumesOnDemand(module) ? () => forkResumeLargestPayload(module, label) : undefined,
+  };
 }
 
 function continuationMmap(
@@ -1093,7 +1098,7 @@ export interface DlopenSupport {
   /** Unmap this Worker's own side-module TLS blocks before its thread
    *  exits, through its still-open channel. Answers the failures. */
   releaseThreadLocalStorage: () => unknown[];
-  /** In a fork child, after the arena restore: track the forking thread's
+  /** In a fork child, after its state is restored: track the forking thread's
    *  own side-module TLS blocks (`DynamicLinker.adoptForkingThreadTls`). */
   adoptForkingThreadTls: () => void;
   /** Clear a fork parent's copied archive lock in ordinary child memory. */
@@ -1296,57 +1301,12 @@ function createProcessDylinkActivationOwner(
       let importedStatePreparation: PreparedForkParentActivation | null = null;
       let importedStateRegistered = false;
       let importsWrapped = false;
-      const continuation = new LinkedForkContinuation(
-        options.memory,
-        readLinkedFrameFormat(request.module),
-        (size) =>
-          continuationMmap(
-            options.memory,
-            options.channelOffset,
-            size,
-            `${options.label}: ${request.name} continuation`,
-            options.groupedWait32,
-          ),
-        (addr, size) =>
-          continuationMunmap(
-            options.memory,
-            options.channelOffset,
-            addr,
-            size,
-            `${options.label}: ${request.name} continuation`,
-            options.groupedWait32,
-          ),
-        `${options.label}: ${request.name}`,
-      );
-      if (continuation.format.ptrWidth !== options.ptrWidth) {
-        throw new Error(
-          `${request.name}: linked continuation pointer width ` +
-            `${continuation.format.ptrWidth} does not match the process ` +
-            `pointer width ${options.ptrWidth}`,
-        );
-      }
-      const moduleState = readForkModuleStateDescriptor(request.module);
-      if (moduleState.ptrWidth !== options.ptrWidth) {
-        throw new Error(
-          `${request.name}: module-state pointer width ${moduleState.ptrWidth} ` +
-            `does not match the process pointer width ${options.ptrWidth}`,
-        );
-      }
+      const forkModule = forkCoreModule(request.module, options.ptrWidth, `${options.label}: ${request.name}`);
       const templateId = computeForkModuleTemplateIdSync(request.moduleBytes);
       const resumesOnDemand = forkResumesOnDemand(request.module);
       let resumeInstance: WebAssembly.Instance | undefined;
-      if (resumesOnDemand) {
-        continuation.keepRoomForInPlaceResume(
-          once(() => forkResumeLargestPayload(request.module, `${options.label}: ${request.name}`)),
-        );
-      }
-
       try {
-        options.coordinator.prepareActivation({
-          activationId,
-          continuation,
-          resumesOnDemand,
-        });
+        options.coordinator.prepareActivation(activationId);
         prepared = true;
       } catch (error) {
         claimed.delete(activationId);
@@ -1361,9 +1321,7 @@ function createProcessDylinkActivationOwner(
         ) as unknown as WebAssembly.ImportValue,
         ...options.importFailures.wrapModule({
           ...forkOnlyFrameStorage(
-            options.coordinator.continuationImports(activationId, (errno) =>
-              options.coordinator.beginCaptureAbort(errno),
-            ),
+            options.coordinator.continuationImports(activationId),
             WPK_FORK_FRAME_IMPORT_RESERVE,
             request.displayName,
             options.coordinator,
@@ -1405,7 +1363,6 @@ function createProcessDylinkActivationOwner(
                 forkOnlyFrameStorage(
                   options.coordinator.forkResumeImports(
                     activationId,
-                    (errno) => options.coordinator.beginCaptureAbort(errno),
                     options.onDemand.resumeInPlace(() => resumeInstance),
                   )[FORK_RESUME_MODULE]!,
                   FORK_RESUME_FRAME_RESERVE,
@@ -1457,7 +1414,7 @@ function createProcessDylinkActivationOwner(
           // WHY: a fresh child must become a parent-capable owner after replay.
           // Plan the copied identities first, then observe the exact Global and
           // Table objects WebAssembly binds so a later fork can publish fresh
-          // provenance instead of depending on its parent's consumed arena.
+          // provenance instead of depending on its parent's records.
           importedStatePreparation =
             options.importedStateCapture.prepareActivation(
               activationId,
@@ -1502,6 +1459,7 @@ function createProcessDylinkActivationOwner(
           });
           options.coordinator.registerActivation(
             registration,
+            forkModule,
             resumesOnDemand ? undefined : forkResumeSourceFromInstance(request.module, instance),
           );
           registered = true;
@@ -3844,7 +3802,7 @@ function createProcessTableReplicationOwner(options: {
       options.materializeModules(snapshot);
       if (suppressInitialSnapshotRestore) {
         // WHY: a fork child restores the exact capture-time table graph from
-        // its normal KFMS arena after all activations exist. The archive
+        // its parent's records after all activations exist. The archive
         // generation is still adopted now; only this first redundant restore
         // is suppressed. Later pthread/process mutations must be applied.
         suppressInitialSnapshotRestore = false;
@@ -4337,16 +4295,7 @@ export async function centralizedWorkerMain(
     const borrowedWorkspace = borrowedForkChild
       ? new BorrowedVforkWorkspace(
           physicalMemory,
-          ptrWidth,
           {
-            prefixAddress: requiredBorrowedNumber(
-              initData.forkPrivatePrefixAddr,
-              "private prefix address",
-            ),
-            prefixBytes: requiredBorrowedNumber(
-              initData.forkPrivatePrefixBytes,
-              "private prefix bytes",
-            ),
             scratchAddress: requiredBorrowedNumber(
               initData.forkScratchAddr,
               "scratch address",
@@ -4360,6 +4309,13 @@ export async function centralizedWorkerMain(
           `pid=${pid}: borrowed vfork workspace`,
         )
       : null;
+    /** A vfork child's own memory for the modules' globals. The rest of the saved stack is its parent's. */
+    const borrowedPrefix = borrowedForkChild
+      ? {
+          address: requiredBorrowedNumber(initData.forkPrivatePrefixAddr, "private prefix address"),
+          bytes: requiredBorrowedNumber(initData.forkPrivatePrefixBytes, "private prefix bytes"),
+        }
+      : undefined;
     if (borrowedForkChild) {
       // A vfork child may not create another pthread owner before exec. Keep
       // the request off its channel entirely; Rust's Process marker remains a
@@ -4368,24 +4324,9 @@ export async function centralizedWorkerMain(
     }
 
     if (hasForkInstrumentation) {
-      const linkedFrameFormat = readLinkedFrameFormat(module);
-      const moduleStateFormat = readForkModuleStateDescriptor(module);
-      if (moduleStateFormat.ptrWidth !== linkedFrameFormat.ptrWidth) {
-        throw new Error(
-          `pid=${pid}: module-state pointer width ${moduleStateFormat.ptrWidth} ` +
-            `does not match linked frames ${linkedFrameFormat.ptrWidth}`,
-        );
-      }
+      const mainForkModule = forkCoreModule(module, ptrWidth, `pid=${pid}`);
       const mainTemplateId = initData.programTemplateId
         ?? await computeForkModuleTemplateId(privateProgramBytes(programBytes));
-      const forkContinuation = new LinkedForkContinuation(
-        memory,
-        linkedFrameFormat,
-        (size) => continuationMmap(memory, channelOffset, size, `pid=${pid}`, grouped?.wait32),
-        (addr, size) =>
-          continuationMunmap(memory, channelOffset, addr, size, `pid=${pid}`, grouped?.wait32),
-        `pid=${pid}`,
-      );
       let processInstance: WebAssembly.Instance | null = null;
       // Set when the program runs; the in-place resume imports use it.
       let onDemandResumeCode: ForkResumeCode | undefined;
@@ -4406,52 +4347,6 @@ export async function centralizedWorkerMain(
           completeCapturedFork,
           fork: () => kernelImports.kernel_fork(Number(forkMode)),
         });
-      if (resumesOnDemand) {
-        forkContinuation.keepRoomForInPlaceResume(
-          once(() => forkResumeLargestPayload(module, `pid=${pid}`)),
-        );
-      }
-
-      // WHY: a vfork child replays from its parked parent's module-state
-      // arena and must never free it. Once running, it may fork (an ordinary
-      // fork copies memory; see crates/runtime-core process_table.rs), and
-      // that capture needs arenas of its own, mapped through its own channel.
-      // It may release exactly those.
-      const borrowedOwnArenaMappings = new Set<number>();
-      const newModuleStateArena = (): ForkModuleStateArena =>
-        new ForkModuleStateArena(
-          memory,
-          ptrWidth,
-          (size) => {
-            const address = continuationMmap(
-              memory,
-              channelOffset,
-              size,
-              `pid=${pid}: module state`,
-              grouped?.wait32,
-            );
-            if (borrowedForkChild) borrowedOwnArenaMappings.add(address);
-            return address;
-          },
-          (addr, size) => {
-            if (borrowedForkChild) {
-              if (!borrowedOwnArenaMappings.delete(addr)) {
-                throw new Error(
-                  `pid=${pid}: borrowed child cannot release parent module state`,
-                );
-              }
-            }
-            continuationMunmap(
-              memory,
-              channelOffset,
-              addr,
-              size,
-              `pid=${pid}: module state`,
-              grouped?.wait32,
-            );
-          },
-          `pid=${pid}`,
-        );
 
       // WHY: the borrowed workspace's one scratch page is sized for replaying
       // the parent's capture. After that replay a vfork child that forks
@@ -4503,7 +4398,7 @@ export async function centralizedWorkerMain(
       const referenceReplay = (): ProcessReferenceReplayImports =>
         earlyChildReferences ?? activationRegistry.currentReferences();
       const processContinuation = new ForkProcessContinuationCoordinator(
-        memory,
+        forkCore,
         activationRegistry,
         `pid=${pid}: process continuation`,
       );
@@ -4611,7 +4506,8 @@ export async function centralizedWorkerMain(
           : view.getUint32(dlopenArchiveControlAddr, true);
       };
       let inheritedLaunchRoot = 0;
-      let childArena: ForkModuleStateArena | null = null;
+      /** Where a child finds its parent's records. */
+      let childRecords = 0;
       if (initData.isForkChild) {
         if (
           !borrowedForkChild &&
@@ -4648,66 +4544,9 @@ export async function centralizedWorkerMain(
             `pid=${pid}: fork child has no inherited process launch root`,
           );
         }
-        const moduleStateRoot = readForkModuleStateRoot(
-          memory,
-          inheritedLaunchRoot,
-          ptrWidth,
-        );
-        childArena = newModuleStateArena();
-        const arenaRoot = ptrWidth === 8
-          ? BigInt(moduleStateRoot)
-          : moduleStateRoot;
-        if (borrowedForkChild) childArena.attachBorrowed(arenaRoot);
-        else childArena.attach(arenaRoot);
+        childRecords = readForkModuleStateRoot(memory, inheritedLaunchRoot, ptrWidth);
       }
-      processContinuation.prepareActivation({
-        activationId: 0,
-        continuation: forkContinuation,
-        resumesOnDemand,
-        ...(borrowedForkChild
-          ? {
-              publishProcessLaunchRoot: (address: number) => {
-                // WHY: the process anchor word belongs to the parked vfork
-                // parent. A vfork child that forks publishes its own root at
-                // the same offset below its own channel instead. That word
-                // starts its borrowed replay prefix, which is dead once replay
-                // has finished, and a capture can only begin after that. The
-                // kernel host reads the anchor there (channel - FORK_BUF_SIZE)
-                // and hands it to the grandchild.
-                if (
-                  !borrowedReplayAttached
-                  || processContinuation.phaseName() === "child-replay"
-                ) {
-                  throw new Error(
-                    `pid=${pid}: borrowed child published a launch root before its replay finished`,
-                  );
-                }
-                writeForkContinuationAnchor(
-                  memory,
-                  channelOffset - FORK_BUF_SIZE,
-                  ptrWidth,
-                  address,
-                );
-                forkBufAddr = address;
-              },
-            }
-          : {
-              publishProcessLaunchRoot: (address: number) => {
-                // WHY: this copied control-page word is the fresh child's
-                // route to the main activation. No JavaScript closure
-                // survives fork. A borrowed vfork child receives no writer
-                // because this word still belongs to its suspended parent.
-                writeForkContinuationAnchor(
-                  memory,
-                  dlopenArchiveControlAddr,
-                  ptrWidth,
-                  address,
-                );
-                forkBufAddr = address;
-              },
-            }),
-        readProcessLaunchRoot,
-      });
+      processContinuation.prepareActivation(0);
 
       const releaseProcessForkArchiveReader = (): void => {
         if (!processForkArchiveReaderHeld) return;
@@ -4800,9 +4639,9 @@ export async function centralizedWorkerMain(
               `pid=${pid}: fork abort mode ${mode} does not match captured mode ${forkMode}`,
             );
           }
-          const errno = forkContinuation.abortErrno();
+          const errno = processContinuation.abortErrno();
           try {
-            processContinuation.finishAbortReplay();
+            processContinuation.finishReplay();
           } finally {
             releaseProcessForkArchiveReader();
           }
@@ -4820,28 +4659,14 @@ export async function centralizedWorkerMain(
         }
         forkMode = mode;
 
-        // The arena and every activation prefix are allocated before any user
-        // frame commits. If this fails, fork returns errno with no partially
-        // published activation graph.
+        // Every record and the first room for frames is there before any user
+        // frame commits. If that fails, fork returns the errno and nothing of
+        // it is left.
         acquireCurrentProcessForkArchiveReader();
-        const arena = newModuleStateArena();
         try {
-          arena.begin();
-          processContinuation.beginCapture(arena);
-          importedStateCapture?.appendTo(arena);
+          processContinuation.beginCapture(() => importedStateCapture?.appendTo(forkCore));
         } catch (error) {
-          if (processContinuation.phaseName() !== "idle") {
-            try {
-              processContinuation.abort();
-            } catch {
-              // Preserve the capture failure; abort has already made the
-              // transaction unreachable before attempting cleanup.
-            }
-          } else if (arena.hasActiveArena()) {
-            arena.release();
-          }
           releaseProcessForkArchiveReader();
-          forkBufAddr = 0;
           if (error instanceof ContinuationAllocationError) return -error.errno;
           throw error;
         }
@@ -4942,7 +4767,7 @@ export async function centralizedWorkerMain(
               initData.isForkChild && !childDylinkReplayed ? "inherit" : "fresh",
           });
         },
-        // The inherited fork arena restores a child process's complete
+        // The parent's records restore a child process's complete
         // global/table/reference graph and preserves aliases with live frames.
         // The process table journal is for separately instantiated pthread
         // Workers and later generations, not a second initial child restore.
@@ -4951,11 +4776,6 @@ export async function centralizedWorkerMain(
         label: `pid=${pid}`,
       });
       if (initData.isForkChild) {
-        if (!childArena) {
-          throw new Error(
-            `pid=${pid}: fork child lost its validated module-state arena`,
-          );
-        }
         if (!borrowedForkChild) {
           // A parent can be copied while the archive mutex word names its
           // now-nonexistent Worker. The validated archive bytes are immutable
@@ -4964,7 +4784,7 @@ export async function centralizedWorkerMain(
           dlopenSupport.resetForkChildLock();
         }
         childDylinkState = dlopenSupport.readForkState();
-        const records = childArena.recordViews();
+        const records = forkCore.records(childRecords);
         decodedChildReferences = decodeSegmentedForkReferenceTransaction(
           records,
           FORK_REFERENCE_TRANSACTION_OWNER_ID,
@@ -5061,9 +4881,7 @@ export async function centralizedWorkerMain(
         }
       }
       const forkEnvImports: Record<string, WebAssembly.ImportValue> = {
-        ...processContinuation.continuationImports(0, (errno) => {
-          processContinuation.beginCaptureAbort(errno);
-        }),
+        ...processContinuation.continuationImports(0),
         [WPK_FORK_BOUNDARY_IMPORT]: (): void => {
           const phase = processContinuation.phaseName();
           if (phase !== "capture") {
@@ -5122,9 +4940,6 @@ export async function centralizedWorkerMain(
           ...processContinuation.forkTablesImports(),
           ...processContinuation.forkResumeImports(
             0,
-            (errno) => {
-              processContinuation.beginCaptureAbort(errno);
-            },
             mainResumeInPlace(() => processInstance),
             importFailures.wrap((activation, sites, count) => resolveContinuationSites({
               label: `pid=${pid}: continuation resume`,
@@ -5147,7 +4962,7 @@ export async function centralizedWorkerMain(
       const guardedMainImports = grouped ? grouped.imports(routedImportObject, channelOffset, importFailures) : routedImportObject;
       // WHY: reconstruction supplies copied identities; capture wraps that
       // resolved view so this child can safely become the parent of another
-      // fresh instance without retaining the previous fork arena.
+      // fresh instance without retaining its parent's records.
       if (!beginProcessWorkerExecution(startupPermit)) {
         return;
       }
@@ -5211,6 +5026,7 @@ export async function centralizedWorkerMain(
       });
       processContinuation.registerActivation(
         mainRegistration,
+        mainForkModule,
         resumesOnDemand ? undefined : forkResumeSourceFromInstance(module, instance),
       );
       importedStatePlanner?.registerInstance(0, instance);
@@ -5277,43 +5093,32 @@ export async function centralizedWorkerMain(
             }`,
           );
         }
-        if (!childArena) {
-          throw new Error(
-            `pid=${pid}: fork child lost its validated module-state arena`,
-          );
-        }
         if (!importedStatePlanner || !earlyChildReferences) {
           throw new Error(
             `pid=${pid}: fork child lost its pre-instantiation reference plan`,
           );
         }
         const early = earlyChildReferences;
-        const adoptEarlyReferences = (): void => {
-          early.adoptInto(activationRegistry.currentReferences());
-          earlyChildReferences = null;
-        };
+        processContinuation.attachChild({
+          stack: inheritedLaunchRoot,
+          records: childRecords,
+          own: borrowedPrefix,
+          decoded: decodedChildReferences ?? undefined,
+          adopt: () => {
+            early.adoptInto(activationRegistry.currentReferences());
+            earlyChildReferences = null;
+          },
+        });
         if (borrowedWorkspace) {
-          processContinuation.attachBorrowedChild(
-            childArena,
-            borrowedWorkspace.reservePrefix,
-            adoptEarlyReferences,
-            decodedChildReferences ?? undefined,
-          );
           activationRegistry.currentReferences().releaseIdleScratch();
           borrowedWorkspace.assertAttachComplete();
           borrowedReplayAttached = true;
-        } else {
-          processContinuation.attachChild(
-            childArena,
-            adoptEarlyReferences,
-            decodedChildReferences ?? undefined,
-          );
         }
         decodedChildReferences = null;
         importedStatePlanner.clear();
         importedStatePlanner = null;
         forkResult = 0;
-        // The arena restored each instance's __tls_base as the forking
+        // The records restored each instance's __tls_base as the forking
         // thread had it; a vfork child borrows the parent's blocks and
         // owns none.
         if (!borrowedForkChild) dlopenSupport.adoptForkingThreadTls();
@@ -6041,7 +5846,7 @@ function sendForkSyscall(
   memory: ProcessMemorySource,
   channelOffset: number,
   mode: ProcessForkMode,
-  borrowedReplay?: ForkBorrowedReplayWorkspaceRequirements,
+  borrowedReplay?: ReturnType<ForkProcessContinuationCoordinator["borrowedReplayWorkspaceRequirements"]>,
   groupedWait32?: GroupedWorkerWait32,
 ): number {
   const channel = new WorkerChannelIPC(memory, channelOffset, groupedWait32);
@@ -6705,62 +6510,10 @@ export async function centralizedThreadWorkerMain(
       threadForkCapabilityClaim,
       hasForkInstrumentation,
     );
-    const forkAnchorAddr = channelOffset - FORK_BUF_SIZE;
-    const threadForkContinuation = hasForkInstrumentation
-      ? new LinkedForkContinuation(
-          memory,
-          readLinkedFrameFormat(module),
-          (size) =>
-            continuationMmap(
-              memory,
-              channelOffset,
-              size,
-              `pid=${pid} tid=${tid}`,
-              grouped?.wait32,
-            ),
-          (addr, size) =>
-            continuationMunmap(
-              memory,
-              channelOffset,
-              addr,
-              size,
-              `pid=${pid} tid=${tid}`,
-              grouped?.wait32,
-            ),
-          `pid=${pid} tid=${tid}`,
-        )
-      : null;
-    if (threadResumesOnDemand) {
-      threadForkContinuation!.keepRoomForInPlaceResume(
-        once(() => forkResumeLargestPayload(module, `pid=${pid} tid=${tid}`)),
-      );
-    }
+    const threadForkModule = hasForkInstrumentation ? forkCoreModule(module, ptrWidth, `pid=${pid} tid=${tid}`) : null;
     const threadTemplateId = hasForkInstrumentation
       ? initData.programTemplateId ?? await computeForkModuleTemplateId(privateProgramBytes(initData.programBytes))
       : null;
-    const newThreadModuleStateArena = (): ForkModuleStateArena =>
-      new ForkModuleStateArena(
-        memory,
-        ptrWidth,
-        (size) =>
-          continuationMmap(
-            memory,
-            channelOffset,
-            size,
-            `pid=${pid} tid=${tid}: module state`,
-            grouped?.wait32,
-          ),
-        (addr, size) =>
-          continuationMunmap(
-            memory,
-            channelOffset,
-            addr,
-            size,
-            `pid=${pid} tid=${tid}: module state`,
-            grouped?.wait32,
-          ),
-        `pid=${pid} tid=${tid}`,
-      );
     const threadForkCore = new ForkCore(
       memory, ptrWidth, channelOffset, () => requireThreadKernel(threadDirectKernel), `pid=${pid} tid=${tid}`,
     );
@@ -6795,7 +6548,7 @@ export async function centralizedThreadWorkerMain(
       : null;
     threadProcessContinuation = threadActivationRegistry
       ? new ForkProcessContinuationCoordinator(
-          memory,
+          threadForkCore,
           threadActivationRegistry,
           `pid=${pid} tid=${tid}: process continuation`,
         )
@@ -6807,27 +6560,7 @@ export async function centralizedThreadWorkerMain(
         )
       : null;
     let threadExceptionProvider: ForkExceptionProvider | null = null;
-    if (threadProcessContinuation && threadForkContinuation) {
-      threadProcessContinuation.prepareActivation({
-        activationId: 0,
-        continuation: threadForkContinuation,
-        resumesOnDemand: threadResumesOnDemand,
-        publishProcessLaunchRoot: (address) => {
-          writeForkContinuationAnchor(
-            memory,
-            forkAnchorAddr,
-            ptrWidth,
-            address,
-          );
-        },
-        readProcessLaunchRoot: () => {
-          const view = processDataView(memory);
-          return ptrWidth === 8
-            ? Number(view.getBigUint64(forkAnchorAddr, true))
-            : view.getUint32(forkAnchorAddr, true);
-        },
-      });
-    }
+    threadProcessContinuation?.prepareActivation(0);
     const processArchiveHeadOffset =
       ptrWidth === 8 ? DLOPEN_HEAD_OFFSET_WASM64 : DLOPEN_HEAD_OFFSET_WASM32;
     const processArchiveHeadAddr =
@@ -6977,9 +6710,9 @@ export async function centralizedThreadWorkerMain(
                 `match captured mode ${forkMode}`,
             );
           }
-          const errno = threadForkContinuation!.abortErrno();
+          const errno = threadProcessContinuation.abortErrno();
           try {
-            threadProcessContinuation.finishAbortReplay();
+            threadProcessContinuation.finishReplay();
           } finally {
             releasePthreadForkLock();
           }
@@ -7014,13 +6747,9 @@ export async function centralizedThreadWorkerMain(
           throw error;
         }
 
-        const arena = newThreadModuleStateArena();
         try {
-          arena.begin();
-          threadProcessContinuation.beginCapture(arena);
-          threadImportedStateCapture?.appendTo(arena);
+          threadProcessContinuation.beginCapture(() => threadImportedStateCapture?.appendTo(threadForkCore));
         } catch (error) {
-          if (arena.hasActiveArena()) arena.release();
           releasePthreadForkLock();
           if (error instanceof ContinuationAllocationError) return -error.errno;
           throw error;
@@ -7146,9 +6875,7 @@ export async function centralizedThreadWorkerMain(
     const threadForkEnvImports =
       threadCoordinator && threadActivationRegistry && threadExceptionBroker
         ? {
-            ...threadCoordinator.continuationImports(0, (errno) => {
-              threadCoordinator.beginCaptureAbort(errno);
-            }),
+            ...threadCoordinator.continuationImports(0),
             [WPK_FORK_BOUNDARY_IMPORT]: (): void => {
               const phase = threadCoordinator.phaseName();
               if (phase !== "capture") {
@@ -7219,9 +6946,6 @@ export async function centralizedThreadWorkerMain(
         ...threadCoordinator?.forkTablesImports(),
         ...threadCoordinator?.forkResumeImports(
           0,
-          (errno) => {
-            threadCoordinator.beginCaptureAbort(errno);
-          },
           threadResumeInPlace(() => threadInstance),
           importFailures.wrap((activation, sites, count) => resolveContinuationSites({
             label: `pid=${pid} tid=${tid}: continuation resume`,
@@ -7288,6 +7012,7 @@ export async function centralizedThreadWorkerMain(
           templateId: threadTemplateId,
           exceptionProvider: threadExceptionProvider,
         }),
+        threadForkModule!,
         threadResumesOnDemand ? undefined : forkResumeSourceFromInstance(module, instance),
       );
       try {

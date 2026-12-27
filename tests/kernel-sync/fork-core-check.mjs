@@ -9,10 +9,13 @@ import { guestCopies, importSignatures, stubImports, kernelMemory, selfAttach } 
 const PAGE = 65536;
 const FAULT = -(1n << 63n);
 const ENOMEM = 12n;
-const [CANCEL, SAVE_TABLES, RESTORE_TABLES] = [0, 1, 2];
-const [DONE, CALL, WRITE_IDENTITY, CHECK_IDENTITY, REFERENCES] = [0, 1, 2, 3, 4];
+const [CANCEL, SAVE_TABLES, RESTORE_TABLES, SAVE, SEAL, RESUME, , RESUME_CHILD, FINISH] = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+const [DONE, CALL, WRITE_IDENTITY, CHECK_IDENTITY, REFERENCES, ADD_RECORDS] = [0, 1, 2, 3, 4, 5];
 const [TABLE, TABLE_PAGE] = [4, 5];
 const REPORT_BYTES = 40;
+const FRAME_BYTES = 24, FRAMES = 64;
+/** The word that names a saved stack: `channel - FORK_SAVE_BUFFER_SIZE`. */
+const CHANNEL = 3 * PAGE, ANCHOR = CHANNEL - 61440;
 
 const bytes = readFileSync(process.argv[2]);
 const kmod = new WebAssembly.Module(bytes);
@@ -51,8 +54,8 @@ class Thread {
     };
     const k = new WebAssembly.Instance(kmod, stubImports(sigs, kmem, imports)).exports;
     selfAttach(k, kmem, pid, owner);
-    Object.assign(this, { k, kmem, guest, width, tables: new Map() });
-    this.report = k.kernel_fork_core_open(width, BigInt(3 * PAGE), 0);
+    Object.assign(this, { k, kmem, guest, width, tables: new Map(), states: new Map() });
+    this.report = k.kernel_fork_core_open(width, BigInt(CHANNEL), 0);
     if (this.report === 0) throw new Error("no fork state");
   }
   view() { return new DataView(this.kmem.buffer, this.report, REPORT_BYTES); }
@@ -66,13 +69,48 @@ class Thread {
     if (result < 0n) throw Object.assign(new Error(`errno ${-result}`), { errno: -result });
     return result;
   }
-  addModule(id) { this.check(this.k.kernel_fork_core_add_module(id, 40, 64n)); this.tables.set(id, new Map()); }
+  addModule(id) { this.check(this.k.kernel_fork_core_add_module(id, 40, 64n)); this.tables.set(id, new Map()); this.states.set(id, 0); }
   store(id, page, value) {
     this.check(this.k.kernel_fork_core_mark_table(id, 1, BigInt(page), 1n));
     this.tables.get(id).set(page, value);
   }
-  /** What a module's save and restore exports do with their table 1. */
+  /** Do what an export does, and return the module's state. */
   call(name, id) {
+    const state = { wpk_fork_unwind_begin: 1, wpk_fork_rewind_begin: 2, wpk_fork_abort_begin: 3,
+      wpk_fork_unwind_end: 0, wpk_fork_rewind_end: 0, wpk_fork_abort_end: 0 }[name];
+    if (state !== undefined) this.states.set(id, state);
+    else if (!name.endsWith("finish_restore")) this.moveTables(name, id);
+    return this.states.get(id);
+  }
+  /** Fork as a program does whose stack has `depth` frames of its two modules. */
+  saveStack(depth) {
+    this.run(SAVE);
+    const { k, guest } = this;
+    for (let frame = 0; frame < depth; frame++) {
+      const id = frame % 3 === 0 ? 7 : 0;
+      const at = this.check(k.kernel_fork_core_reserve_frame(id, 32n));
+      const words = new DataView(guest.memory.buffer, Number(at));
+      words.setUint32(0, frame, true);
+      words.setUint32(4, frame % 5, true);
+      this.check(k.kernel_fork_core_commit_frame(id, at));
+    }
+    this.run(SEAL);
+  }
+  /** Whether the saved stack has these frames, from the outermost inward. */
+  hasStack(depth) {
+    let next = depth;
+    for (let count; (count = Number(this.check(this.k.kernel_fork_core_read_frames()))) !== 0;) {
+      const frames = new DataView(this.kmem.buffer, this.report + REPORT_BYTES, FRAME_BYTES * FRAMES);
+      for (let at = 0; at < count * FRAME_BYTES; at += FRAME_BYTES) {
+        next--;
+        const [module, frame, call] = [8, 12, 16].map((offset) => frames.getUint32(at + offset, true));
+        if (module !== (next % 3 === 0 ? 7 : 0) || frame !== next || call !== next % 5) return false;
+      }
+    }
+    return next === 0;
+  }
+  /** What a module's save and restore exports do with their table 1. */
+  moveTables(name, id) {
     const { k, guest } = this;
     const words = (at) => new DataView(guest.memory.buffer, Number(at));
     if (name.endsWith("save")) {
@@ -96,7 +134,7 @@ class Thread {
     }
   }
   run(operation, at = 0n) {
-    this.check(this.k.kernel_fork_core_begin(operation, at));
+    this.check(this.k.kernel_fork_core_begin(operation, at, 0n, 0n));
     const references = [];
     for (let answer = 0; ;) {
       this.check(this.k.kernel_fork_core_step(answer));
@@ -106,7 +144,7 @@ class Thread {
       const place = Number(view.getBigUint64(24, true));
       if (kind === DONE) return references;
       if (kind === CALL) {
-        try { this.call(this.text(), id); } catch (error) {
+        try { answer = this.call(this.text(), id); } catch (error) {
           this.run(CANCEL);
           throw error;
         }
@@ -115,13 +153,13 @@ class Thread {
       else if (kind === CHECK_IDENTITY) {
         answer = Number(this.guest.memory.subarray(place, place + 32).every((byte) => byte === id + 1));
       } else if (kind === REFERENCES) references.push(detail);
-      else throw new Error(`step ${kind}`);
+      else if (kind !== ADD_RECORDS) throw new Error(`step ${kind}`);
     }
   }
   /** Bytes of the block's own stack ever used; it starts zeroed. */
   stackUsed() {
-    const start = this.report + REPORT_BYTES;
-    const stack = new Uint8Array(this.kmem.buffer, start, 8000);
+    const start = this.report + REPORT_BYTES + FRAMES * FRAME_BYTES;
+    const stack = new Uint8Array(this.kmem.buffer, start, 6400);
     return stack.length - stack.findIndex((byte) => byte !== 0);
   }
 }
@@ -174,8 +212,31 @@ for (const width of [4, 8]) {
   two.check(two.k.kernel_fork_core_release_records(width, large));
   expect(guest.mapped.size === 0, `${width * 8} bit: nothing is left`);
 
+  // A fork, in the parent and in a child that has a copy of its memory.
+  one.saveStack(5);
+  one.run(RESUME);
+  one.run(FINISH);
+  const shallow = kmem.buffer.byteLength;
+  one.saveStack(30000);
+  expect(one.hasStack(30000), `${width * 8} bit: 30,000 frames of two modules are saved in order`);
+  const childGuest = new Guest();
+  childGuest.memory = guest.memory.slice();
+  childGuest.mapped = new Map(guest.mapped);
+  const child = new Thread(kmem, childGuest, pid, 103, width);
+  for (const id of [0, 7]) child.addModule(id);
+  const stack = new DataView(childGuest.memory.buffer)[width === 8 ? "getBigUint64" : "getUint32"](ANCHOR, true);
+  child.run(RESUME_CHILD, BigInt(stack));
+  expect(child.hasStack(30000), `${width * 8} bit: the child finds all of them`);
+  child.run(FINISH);
+  one.run(RESUME);
+  one.run(FINISH);
+  expect(guest.mapped.size === 0 && childGuest.mapped.size === 0, `${width * 8} bit: both give their memory back`);
+  // One block for the child, and nothing for the depth.
+  expect(kmem.buffer.byteLength - shallow <= PAGE, `${width * 8} bit: a deep fork costs the kernel no more memory than a shallow one`);
+  expect(kernel.kernel_direct_release_owner(103) === 1, `${width * 8} bit: the child's thread is released`);
+
   const used = Math.max(one.stackUsed(), two.stackUsed());
-  expect(used < 4000, `${width * 8} bit: at most half of the block's stack is used (${used} bytes)`);
+  expect(used < 3200, `${width * 8} bit: at most half of the block's stack is used (${used} bytes)`);
   expect(kernel.kernel_direct_lock_holder() === 0, `${width * 8} bit: no call kept the kernel lock`);
   expect(kernel.kernel_direct_release_owner(101) + kernel.kernel_direct_release_owner(102) === 2,
     `${width * 8} bit: both threads are released`);

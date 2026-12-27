@@ -8,21 +8,28 @@ import { compileSdkFixture } from "./support/compile-sdk-fixture";
 // (docs/in-thread-kernel.md, "The engine's stack").
 // apps/browser-demos/test/stack-exhaustion-in-syscall.spec.ts runs the same
 // program in browsers.
-let program: ReturnType<typeof compileSdkFixture>;
+const programs: Partial<Record<string, ReturnType<typeof compileSdkFixture>>> = {};
 
 beforeAll(() => {
-  program = compileSdkFixture(
-    new URL("./fixtures/stack-exhaustion-in-syscall.c", import.meta.url), ["-pthread"], { forkInstrument: true });
+  for (const name of ["stack-exhaustion-in-syscall", "fork-from-deep-stack"]) {
+    programs[name] = compileSdkFixture(
+      new URL(`./fixtures/${name}.c`, import.meta.url), ["-pthread"], { forkInstrument: true });
+  }
 }, 600_000);
 
-afterAll(() => program?.cleanup());
+afterAll(() => { for (const program of Object.values(programs)) program?.cleanup(); });
 
-it.each([false, true])("a program that runs out of stack in a system call dies alone (in a memory group: %s)", async (grouped) => {
+it.each([
+  ["a program that runs out of stack in a system call dies alone", "stack-exhaustion-in-syscall", false],
+  ["a program that runs out of stack in a system call dies alone, in a memory group", "stack-exhaustion-in-syscall", true],
+  ["a fork child can use as much stack as its parent", "fork-from-deep-stack", false],
+  ["a fork child can use as much stack as its parent, in a memory group", "fork-from-deep-stack", true],
+] as const)("%s", async (_, name, grouped) => {
   // Less stack only makes the recursion shorter.
   const previous = process.env.KANDELO_NODE_WORKER_STACK_SIZE_MB;
   process.env.KANDELO_NODE_WORKER_STACK_SIZE_MB = "1";
   try {
-    const result = await runCentralizedProgram({ programPath: program.programPath, timeout: 240_000, useDefaultRootfs: false, grouped });
+    const result = await runCentralizedProgram({ programPath: programs[name]!.programPath, timeout: 240_000, useDefaultRootfs: false, grouped });
     expect(result.stdout, result.stderr).toBe("ok\n");
     expect(result.exitCode).toBe(0);
   } finally {

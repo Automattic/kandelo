@@ -8,9 +8,6 @@ import {
 import {
   ForkExceptionBroker,
 } from "../src/fork-exception-provider";
-import {
-  ForkModuleStateArena,
-} from "../src/fork-module-state";
 
 const PAGE_SIZE = 65_536;
 
@@ -37,24 +34,14 @@ function registration(
       maximum: 0,
     }),
     staticRootHarvest: () => {},
-    moduleState: {
-      bootstrap: () => {},
-      save: () => {},
-      restore: () => {},
-      finishRestore: () => {},
-      saveTables: () => {},
-      restoreTables: () => {},
-    },
+    bootstrap: () => {},
     exceptionProvider,
   };
 }
 
 function activeRegistry(
   providers: readonly [number, ForkActivationExceptionProvider][],
-): {
-  registry: ForkActivationRegistry;
-  arena: ForkModuleStateArena;
-} {
+): ForkActivationRegistry {
   const memory = new WebAssembly.Memory({ initial: 16 });
   let next = PAGE_SIZE;
   const allocate = (size: number): number => {
@@ -70,18 +57,10 @@ function activeRegistry(
     () => {},
   );
   for (const [activationId, provider] of providers) {
-    registry.registerActivation(registration(activationId, provider));
+    registry.registerActivation(registration(activationId, provider), { prefix: 8 });
   }
-  const arena = new ForkModuleStateArena(
-    memory,
-    4,
-    allocate,
-    () => {},
-    "exception broker arena",
-  );
-  arena.begin();
-  registry.beginCapture(arena);
-  return { registry, arena };
+  registry.steps({}).references("begin");
+  return registry;
 }
 
 function provider(options: {
@@ -124,7 +103,7 @@ describe("ForkExceptionBroker", () => {
       },
     });
     const source = provider({ throwValue: exception });
-    const { registry } = activeRegistry([
+    const registry = activeRegistry([
       [2, owner],
       [0, source],
       [1, first],
@@ -137,7 +116,7 @@ describe("ForkExceptionBroker", () => {
   });
 
   it("refuses to fork with a caught JavaScript error", () => {
-    const { registry } = activeRegistry([[0, provider({ throwValue: new Error("caught") })]]);
+    const registry = activeRegistry([[0, provider({ throwValue: new Error("caught") })]]);
     const broker = new ForkExceptionBroker(registry, "caught error broker");
     expect(() => broker.encodeFromSlot(0, 0))
       .toThrow("fork: the program holds a caught error of its host, which a child cannot have");

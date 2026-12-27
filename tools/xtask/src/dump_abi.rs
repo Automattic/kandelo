@@ -1657,9 +1657,12 @@ pub(crate) fn render_ts_module() -> String {
         out.push_str(&format!(
             "/** What the kernel's side of fork and a program's Worker say to each other (wasm_posix_shared::fork_core). */\n\
              export const FORK_CORE_FAULT = {}n;\n\
-             export const ForkCoreOperation = {{ Cancel: {}, SaveTables: {}, RestoreTables: {} }} as const;\n\
+             export const FORK_CORE_FRAMES = {} as const;\n\
+             export const FORK_CORE_NO_FRAME = {}n;\n\
+             export const ForkCoreOperation = {{ Cancel: {}, SaveTables: {}, RestoreTables: {}, Save: {}, Seal: {}, Resume: {}, ResumeExhausted: {}, ResumeChild: {}, Finish: {} }} as const;\n\
              export const ForkCoreStep = {{ Done: {}, Call: {}, WriteIdentity: {}, CheckIdentity: {}, References: {}, AddRecords: {} }} as const;\n\n",
-            f::FAULT, f::CANCEL, f::SAVE_TABLES, f::RESTORE_TABLES,
+            f::FAULT, f::FRAMES, f::NO_FRAME, f::CANCEL, f::SAVE_TABLES, f::RESTORE_TABLES,
+            f::SAVE, f::SEAL, f::RESUME, f::RESUME_EXHAUSTED, f::RESUME_CHILD, f::FINISH,
             f::STEP_DONE, f::STEP_CALL, f::STEP_WRITE_IDENTITY, f::STEP_CHECK_IDENTITY, f::STEP_REFERENCES,
             f::STEP_ADD_RECORDS,
         ));

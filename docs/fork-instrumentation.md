@@ -1627,14 +1627,11 @@ before it sends `SYS_FORK`.
 
 A genuine vfork child cannot run ordinary copied activation or side-module
 replay over the parent's live `Shared WebAssembly.Memory`. The ABI 43 vfork
-path launches a fresh child Worker that validates the parent's process-wide
-module-state arena as borrowed, rebuilds the complete activation registry, and
-gives every active main or side activation its own child-private fixed prefix.
-Replay reads the parent's committed frame nodes and recipe records but never
-marks nodes consumed, releases mappings, clears the process launch anchor, or
-deallocates the module-state arena. Failure midway through attachment detaches
-every child controller so the suspended parent can replay the original
-transaction.
+path launches a fresh child Worker that reads the parent's records and frames,
+rebuilds the complete activation registry, and gives every active main or side
+activation its own child-private fixed prefix. It never changes or unmaps what
+its parent saved, nor clears the process launch anchor. If it fails midway, the
+suspended parent can still go on from the original stack.
 
 Dynamic-linker reconstruction has a matching fail-closed mode. It accepts
 only shared Memory, passive data segments, and a complete loader transaction.

@@ -1,11 +1,4 @@
-import type {
-  ForkBorrowedReplayPrefixRequest,
-} from "./fork-process-continuation";
-import type { WasmGuestPointer } from "./wasm-guest-pointer";
-
 export interface BorrowedVforkWorkspaceLayout {
-  readonly prefixAddress: number;
-  readonly prefixBytes: number;
   readonly scratchAddress: number;
   readonly scratchBytes: number;
 }
@@ -45,76 +38,32 @@ function alignUp(value: number, alignment: number, label: string): number {
 }
 
 /**
- * Child-private mutable ranges inside a shared vfork address space.
+ * A vfork child's own scratch memory in the address space it shares.
  *
- * WHY: generated rewind mutates each activation prefix, and reference codecs
- * use nested scratch reservations. Neither may touch the suspended parent's
- * prefix or syscall channel. The host reserves these exact ranges before the
- * child Worker starts; this class never grows Memory or allocates a mapping.
+ * WHY: reference codecs use nested scratch reservations, which must not touch
+ * the suspended parent's memory. The host reserves this range before the child
+ * Worker starts; this class never grows Memory or allocates a mapping.
  */
 export class BorrowedVforkWorkspace {
-  private readonly prefixEnd: number;
   private readonly scratchEnd: number;
-  private prefixCursor: number;
   private scratchCursor: number;
   private readonly scratchReservations: ScratchReservation[] = [];
 
   constructor(
     private readonly memory: WebAssembly.Memory,
-    private readonly ptrWidth: 4 | 8,
     private readonly layout: BorrowedVforkWorkspaceLayout,
     private readonly label = "borrowed vfork workspace",
   ) {
-    this.prefixEnd = checkedEnd(
-      layout.prefixAddress,
-      layout.prefixBytes,
-      `${label} prefix`,
-    );
     this.scratchEnd = checkedEnd(
       layout.scratchAddress,
       layout.scratchBytes,
       `${label} scratch`,
     );
-    if (
-      this.prefixEnd > memory.buffer.byteLength
-      || this.scratchEnd > memory.buffer.byteLength
-    ) {
+    if (this.scratchEnd > memory.buffer.byteLength) {
       throw new RangeError(`${label} exceeds shared WebAssembly.Memory`);
     }
-    if (
-      layout.prefixBytes > 0
-      && layout.scratchBytes > 0
-      && layout.prefixAddress < this.scratchEnd
-      && layout.scratchAddress < this.prefixEnd
-    ) {
-      throw new RangeError(`${label} prefix and scratch ranges overlap`);
-    }
-    this.prefixCursor = layout.prefixAddress;
     this.scratchCursor = layout.scratchAddress;
   }
-
-  readonly reservePrefix = (
-    request: ForkBorrowedReplayPrefixRequest,
-  ): WasmGuestPointer => {
-    const address = alignUp(
-      this.prefixCursor,
-      request.alignment,
-      `${this.label} activation ${request.activationId} prefix`,
-    );
-    const end = checkedEnd(
-      address,
-      request.byteLength,
-      `${this.label} activation ${request.activationId} prefix`,
-    );
-    if (end > this.prefixEnd) {
-      throw new RangeError(
-        `${this.label} activation ${request.activationId} prefix exceeds `
-          + `${this.layout.prefixBytes} admitted bytes`,
-      );
-    }
-    this.prefixCursor = end;
-    return this.ptrWidth === 8 ? BigInt(address) : address;
-  };
 
   readonly allocateScratch = (size: number): number => {
     if (!Number.isSafeInteger(size) || size <= 0) {
@@ -160,15 +109,8 @@ export class BorrowedVforkWorkspace {
     );
   }
 
-  /** Prove that capture's exact prefix measure and scratch lifetime matched. */
+  /** Prove that the child gave all of it back. */
   assertAttachComplete(): void {
-    const prefixBytes = this.prefixCursor - this.layout.prefixAddress;
-    if (prefixBytes !== this.layout.prefixBytes) {
-      throw new Error(
-        `${this.label} consumed ${prefixBytes} prefix bytes; `
-          + `admission declared ${this.layout.prefixBytes}`,
-      );
-    }
     if (this.scratchReservations.length !== 0) {
       throw new Error(
         `${this.label} retained ${this.scratchReservations.length} `

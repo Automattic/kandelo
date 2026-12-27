@@ -377,6 +377,20 @@ pub mod fork_core {
     pub const CANCEL: u32 = 0;
     pub const SAVE_TABLES: u32 = 1;
     pub const RESTORE_TABLES: u32 = 2;
+    pub const SAVE: u32 = 3;
+    pub const SEAL: u32 = 4;
+    /// With 1 if the fork failed.
+    pub const RESUME: u32 = 5;
+    pub const RESUME_EXHAUSTED: u32 = 6;
+    /// With the address of the saved stack and, for a `vfork` child, the
+    /// address and size of its own memory.
+    pub const RESUME_CHILD: u32 = 7;
+    pub const FINISH: u32 = 8;
+
+    /// Frames that one call reads.
+    pub const FRAMES: usize = 64;
+    /// `next_frame` after the last one.
+    pub const NO_FRAME: i64 = -4096;
 
     // Steps.
     pub const STEP_DONE: u32 = 0;
@@ -3486,7 +3500,8 @@ pub mod abi {
     /// 127: a program's Worker runs its side of fork in its own kernel instance
     ///     (`kernel_fork_core_*`, `host_proc_map`, `host_proc_unmap`): so far
     ///     the changed table pages and copying tables to other threads.
-    pub const HOST_ADAPTER_VERSION: u32 = 127;
+    /// 128: and the fork itself: its frames, their order, its records and steps.
+    pub const HOST_ADAPTER_VERSION: u32 = 128;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;

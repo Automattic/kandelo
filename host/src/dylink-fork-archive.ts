@@ -50,7 +50,7 @@ export interface DylinkForkArchiveSnapshot extends DylinkForkState {
    * by dlopen.
    */
   readonly generation: number;
-  /** Sealed table-only KFMS arena, or zero before the first mutation. */
+  /** The records of the tables alone, or zero before the first mutation. */
   readonly tableStateRoot: number;
   /** Generation represented by `tableStateRoot`, or zero when it is absent. */
   readonly tableCheckpointGeneration: number;
@@ -642,7 +642,7 @@ export class DylinkForkArchive {
     this.writeU64(this.headerAddress + 80, generation);
     this.writeGeneration(this.headerAddress, generation);
     // This fixed shared-memory word is the Wasm fast-path fence. It must be
-    // last so a changed value always names a complete header and sealed arena.
+    // last so a changed value always names a complete header and complete records.
     this.generationFence?.write(generation);
     this.state = {
       ...this.state,

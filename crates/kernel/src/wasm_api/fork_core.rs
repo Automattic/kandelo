@@ -16,7 +16,7 @@ use super::direct::{Bkl, DirectThread, current_thread, on_shared_stack, on_stack
 use super::*;
 use wasm_posix_shared::fork_core as abi;
 use process_runtime::{
-    Error, Fault, Forks, Kind, Module, Operation, OutOfBounds, Program, RecordCursor, Step, Width, release_records,
+    Error, Fault, Forks, Frame, Kind, Module, Operation, OutOfBounds, Program, RecordCursor, Step, Width, release_records,
 };
 
 #[link(wasm_import_module = "env")]
@@ -45,6 +45,8 @@ struct Report {
     /// An address and a size or value that belong to it.
     at: u64,
     found: u64,
+    /// What [`kernel_fork_core_read_frames`] read.
+    frames: [Frame; abi::FRAMES],
 }
 
 impl Report {
@@ -70,8 +72,10 @@ pub(super) struct ForkCore {
     stack: [u8; STACK_BYTES],
 }
 
-const STACK_BYTES: usize = BLOCK_BYTES - STATE_BYTES - 128;
+const STACK_BYTES: usize = BLOCK_BYTES - STATE_BYTES - size_of::<Report>() - 64;
 const _: () = assert!(size_of::<ForkCore>() <= BLOCK_BYTES);
+// The host reads them (host/src/fork-core.ts).
+const _: () = assert!(core::mem::offset_of!(Report, frames) == 40 && size_of::<Frame>() == 24);
 
 struct Memory(u32);
 
@@ -203,12 +207,21 @@ pub extern "C" fn kernel_fork_core_remove_module(id: u32) -> i64 {
     with(|forks, _, _, _| forks.remove_module(id).map(|()| 0))
 }
 
-/// Start one of `abi::SAVE_TABLES` and the like, whose steps
-/// [`kernel_fork_core_step`] gives.
+/// Start one of `abi::SAVE` and the like, whose steps
+/// [`kernel_fork_core_step`] gives. What `at`, `own` and `own_bytes` mean
+/// depends on the operation; the others are 0.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_fork_core_begin(operation: u32, at: u64) -> i64 {
+pub extern "C" fn kernel_fork_core_begin(operation: u32, at: u64, own: u64, own_bytes: u64) -> i64 {
     with(|forks, _, _, _| {
         let operation = match operation {
+            abi::SAVE => Operation::Save,
+            abi::SEAL => Operation::Seal,
+            abi::RESUME => Operation::Resume { failed: at != 0 },
+            abi::RESUME_EXHAUSTED => Operation::ResumeExhausted,
+            abi::RESUME_CHILD => {
+                Operation::ResumeChild { stack: at, own: (own != 0).then_some((own, own_bytes)) }
+            }
+            abi::FINISH => Operation::Finish,
             abi::CANCEL => Operation::Cancel,
             abi::SAVE_TABLES => Operation::SaveTables,
             abi::RESTORE_TABLES => Operation::RestoreTables { records: at },
@@ -241,6 +254,62 @@ pub extern "C" fn kernel_fork_core_step(answer: u32) -> i64 {
         }
         Ok(0)
     })
+}
+
+/// `Forks::reserve_frame`.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_fork_core_reserve_frame(module: u32, bytes: u64) -> i64 {
+    with(|forks, memory, _, _| forks.reserve_frame(memory, module, bytes))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_fork_core_commit_frame(module: u32, at: u64) -> i64 {
+    with(|forks, memory, _, _| forks.commit_frame(memory, module, at).map(|()| 0))
+}
+
+/// Put the next frames of the saved stack, from the outermost, behind the
+/// report and return how many there are, or 0 after the last one.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_fork_core_read_frames() -> i64 {
+    with(|forks, memory, report, _| {
+        let count = forks.read_frames(memory, &mut report.frames)?;
+        Ok(count as u64)
+    })
+}
+
+/// The frame that is replayed next: its module and function in the high and
+/// low half, or `abi::NO_FRAME`.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_fork_core_next_frame() -> i64 {
+    with(|forks, memory, _, _| {
+        let next = forks.next_frame(memory)?;
+        Ok(next.map_or(abi::NO_FRAME as u64, |(module, function)| u64::from(module) << 32 | u64::from(function)))
+    })
+}
+
+/// A module looks at the frame that is replayed next, or takes it if `take`
+/// is 1.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_fork_core_replay_frame(module: u32, bytes: u64, take: u32) -> i64 {
+    with(|forks, memory, _, _| forks.replay_frame(memory, module, bytes, take != 0))
+}
+
+/// The memory a `vfork` child needs of its own for the saved stack.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_fork_core_prefix_bytes() -> i64 {
+    with(|forks, _, _, _| forks.prefix_bytes())
+}
+
+/// The errno for which no more frames can be saved, or 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_fork_core_exhausted() -> i64 {
+    with(|forks, _, _, _| Ok(forks.exhausted().map_or(0, |errno| errno as u32 as u64)))
+}
+
+/// The address of the records of the fork that is under way, or 0.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_fork_core_records() -> i64 {
+    with(|forks, _, _, _| Ok(forks.records()))
 }
 
 #[unsafe(no_mangle)]

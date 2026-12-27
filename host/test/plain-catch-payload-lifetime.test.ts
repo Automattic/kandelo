@@ -4,14 +4,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
-import {
-  LinkedForkContinuation,
-  readLinkedFrameFormat,
-} from "../src/fork-continuation";
-import {
-  ForkModuleStateArena,
-  readForkModuleStateRoot,
-} from "../src/fork-module-state";
 import { SingleActivationForkRuntime } from "./fork-instrument-runtime-harness";
 
 const FIRST_PAYLOAD = 0x1234;
@@ -61,7 +53,7 @@ describe("plain-catch payload lifetime", () => {
 
       const instrumentedBytes = readFileSync(instrumentedPath);
       const module = new WebAssembly.Module(instrumentedBytes);
-      const memory = new WebAssembly.Memory({ initial: 4 });
+      const memory = new WebAssembly.Memory({ initial: 8 });
       const view = new DataView(memory.buffer);
       let instance: WebAssembly.Instance;
       let moduleBuffer = 0;
@@ -69,30 +61,10 @@ describe("plain-catch payload lifetime", () => {
       let secondCaptureKeptLowMemory = false;
       let secondCaptureKeptReleasedMemory = false;
       let normalForkCalls = 0;
-      const continuation = new LinkedForkContinuation(
-        memory,
-        readLinkedFrameFormat(module),
-        () => 65_536,
-        () => {},
-        "plain-catch-lifetime",
-      );
-      let nextArenaAddress = 2 * 65_536;
       const runtime = new SingleActivationForkRuntime({
         module,
         moduleBytes: instrumentedBytes,
         memory,
-        continuation,
-        newArena: () => new ForkModuleStateArena(
-          memory,
-          4,
-          (size) => {
-            const address = nextArenaAddress;
-            nextArenaAddress += size;
-            return address;
-          },
-          () => {},
-          "plain-catch-lifetime module state",
-        ),
         label: "plain-catch-lifetime",
       });
 
@@ -126,7 +98,7 @@ describe("plain-catch payload lifetime", () => {
             }
 
             runtime.beginCapture();
-            moduleBuffer = runtime.coordinator.rootFor(0);
+            moduleBuffer = runtime.lastMapping();
             return 0;
           },
         },
@@ -224,30 +196,15 @@ describe("plain-catch payload lifetime", () => {
 
       const instrumentedBytes = readFileSync(instrumentedPath);
       const module = new WebAssembly.Module(instrumentedBytes);
-      const memory = new WebAssembly.Memory({ initial: 4 });
+      const memory = new WebAssembly.Memory({ initial: 8 });
       const view = new DataView(memory.buffer);
       let instance: WebAssembly.Instance;
       let normalForkCalls = 0;
       let recursiveCaptureKeptLowMemory = false;
-      const continuation = new LinkedForkContinuation(
-        memory,
-        readLinkedFrameFormat(module),
-        () => 65_536,
-        () => {},
-        "plain-catch-recursion",
-      );
       const runtime = new SingleActivationForkRuntime({
         module,
         moduleBytes: instrumentedBytes,
         memory,
-        continuation,
-        newArena: () => new ForkModuleStateArena(
-          memory,
-          4,
-          () => 2 * 65_536,
-          () => {},
-          "plain-catch-recursion module state",
-        ),
         label: "plain-catch-recursion",
       });
 
@@ -358,33 +315,12 @@ describe("plain-catch payload lifetime", () => {
       const module = new WebAssembly.Module(instrumentedBytes);
 
       const runOrder = (modes: readonly number[]): void => {
-        const parentMemory = new WebAssembly.Memory({ initial: 4 });
+        const parentMemory = new WebAssembly.Memory({ initial: 8 });
         let parentInstance: WebAssembly.Instance;
-        let moduleBuffer = 0;
-        let nextParentArenaAddress = 2 * 65_536;
-        const parentContinuation = new LinkedForkContinuation(
-          parentMemory,
-          readLinkedFrameFormat(module),
-          () => 65_536,
-          () => {},
-          "mixed-catch-parent",
-        );
         const parentRuntime = new SingleActivationForkRuntime({
           module,
           moduleBytes: instrumentedBytes,
           memory: parentMemory,
-          continuation: parentContinuation,
-          newArena: () => new ForkModuleStateArena(
-            parentMemory,
-            4,
-            (size) => {
-              const address = nextParentArenaAddress;
-              nextParentArenaAddress += size;
-              return address;
-            },
-            () => {},
-            "mixed-catch-parent module state",
-          ),
           label: "mixed-catch-parent",
         });
         parentInstance = new WebAssembly.Instance(module, {
@@ -396,7 +332,6 @@ describe("plain-catch payload lifetime", () => {
           kernel: {
             kernel_fork: () => {
               parentRuntime.beginCapture();
-              moduleBuffer = parentRuntime.coordinator.rootFor(0);
               return 0;
             },
           },
@@ -417,25 +352,10 @@ describe("plain-catch payload lifetime", () => {
             new Uint8Array(parentMemory.buffer),
           );
 
-          const childContinuation = new LinkedForkContinuation(
-            childMemory,
-            readLinkedFrameFormat(module),
-            () => {
-              throw new Error("fresh child replay must not allocate a continuation");
-            },
-            () => {},
-            "mixed-catch-child",
-          );
           const childRuntime = new SingleActivationForkRuntime({
             module,
             moduleBytes: instrumentedBytes,
             memory: childMemory,
-            continuation: childContinuation,
-            newArena: () => {
-              throw new Error(
-                "fresh child replay must attach copied module state",
-              );
-            },
             label: "mixed-catch-child",
           });
           let childInstance: WebAssembly.Instance;
@@ -456,22 +376,7 @@ describe("plain-catch payload lifetime", () => {
             },
           });
           childRuntime.register(childInstance, { bootstrap: false });
-          childRuntime.setCopiedProcessLaunchRoot(moduleBuffer);
-          const copiedArena = new ForkModuleStateArena(
-            childMemory,
-            4,
-            () => {
-              throw new Error(
-                "fresh child replay must not allocate module-state storage",
-              );
-            },
-            () => {},
-            "mixed-catch-child module state",
-          );
-          copiedArena.attach(
-            readForkModuleStateRoot(childMemory, moduleBuffer, 4),
-          );
-          childRuntime.coordinator.attachChild(copiedArena);
+          childRuntime.attachChild(parentRuntime);
           const childRun = childInstance.exports.run as (takePlain: number) => number;
           expect(childRun(mode)).toBe((mode ? 41 : 42) + 7);
           parentRuntime.coordinator.abort();
