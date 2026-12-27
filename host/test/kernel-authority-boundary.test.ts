@@ -192,6 +192,7 @@ describe("kernel authority boundary", () => {
     const harness = createCentralizedKernelWorkerTestDouble();
     const authority = harness.testAuthority;
     const expectedNames = [
+      "armDirectDoorbellForTest",
       "completeDetachedCopybackForTest",
       "completeImmediatePollTimeoutForCopybackTest",
       "configureScratchBoundaryHooksForTest",

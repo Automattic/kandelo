@@ -89,6 +89,7 @@ host/test/destroy-progress-subscription.test.ts	prepared-product
 host/test/dev-cors-proxy.test.ts	source-only
 host/test/dev-fd-stat.test.ts	prepared-product
 host/test/dinit-image-helpers.test.ts	prepared-product
+host/test/direct-doorbell.test.ts	source-only
 host/test/direct-file-reads.test.ts	prepared-product
 host/test/direct-kernel-received-memory.test.ts	source-only
 host/test/direct-kernel-release.test.ts	source-only

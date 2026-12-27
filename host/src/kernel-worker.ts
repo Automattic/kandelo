@@ -2183,6 +2183,7 @@ interface CentralizedKernelWorkerTestAuthority {
   ): void;
   dequeueSignalForDeliveryForTest(channel: ChannelInfo): number;
   drainWakeupEventsForTest(): void;
+  armDirectDoorbellForTest(address: number): void;
   dispatchRegisteredMainChannelForAdvisoryLockTest(pid: number): void;
   probeMqueueNotificationCapacityForTest(
     options: MqueueNotificationCapacityProbeTestOptions,
@@ -3600,6 +3601,7 @@ export class CentralizedKernelWorker {
         }
         return result;
       },
+      armDirectDoorbellForTest: (address: number): void => this.#armDirectDoorbell(address),
       drainWakeupEventsForTest: (): void => {
         // WHY: wake-stream tests must exercise the real Rust event decoder
         // under one exact generation scope. Expose only this argument-free
@@ -20634,20 +20636,23 @@ export class CentralizedKernelWorker {
     this.#directDoorbellArmed = true;
     const words = new Int32Array(this.#kernelMemory.buffer);
     const index = address >>> 2;
-    const listen = (): void => {
+    const listen = (seen: number): void => {
       if (this.#kernelFatalError !== null) return;
-      const seen = Atomics.load(words, index);
       const waited = Atomics.waitAsync(words, index, seen);
       const next = waited.async ? waited.value : Promise.resolve("not-equal");
       void next.then(() => {
+        // Read before the drain, which may also run later: a ring that comes
+        // after this can leave work the drain does not see, and the program
+        // may sleep until the next one.
+        const rung = Atomics.load(words, index);
         this.#runOrDeferKernelEntry("direct syscall doorbell", (entry) => {
           this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
           return undefined;
         });
-        listen();
+        listen(rung);
       });
     };
-    listen();
+    listen(Atomics.load(words, index));
   }
 
   processSecureExec(pid: number): boolean {
