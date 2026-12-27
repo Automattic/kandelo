@@ -14,8 +14,7 @@ SRC_DIR="$WORK_DIR/source"
 kandelo_package_stage_primary_source zlib-shared "$SRC_DIR" "$WORK_DIR"
 cd "$SRC_DIR"
 
-# Its programs follow the default that the library records.
-export CC="wasm32posix-cc -fkandelo-shared-libraries -fkandelo-link-default=shared"
+export CC="wasm32posix-cc -fkandelo-shared-libraries"
 export AR="wasm32posix-ar" RANLIB="wasm32posix-ranlib"
 # --uname: configure otherwise asks the build machine. It has no entry for
 # Kandelo, so name the library and its symbol list as it does for the BSDs.

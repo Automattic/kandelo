@@ -1,0 +1,1 @@
+**A shared library can link `-lkandelo-mprotect` itself.** The opt-in `mprotect()` was compiled for programs only, so a shared library that calls `mprotect()`, such as util-linux's libblkid, made every program that used it ask for the function.

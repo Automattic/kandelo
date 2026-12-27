@@ -95,6 +95,57 @@ describe.each([["wasm32", "sysroot"], ["wasm64", "sysroot64"]])("%s programs lin
       .toBe(127);
   });
 
+  it.skipIf(!ready)("finds what a library needs through the library's own run path", { timeout: 60_000 }, async () => {
+    const place = (top: string) => ({
+      "/bin/program-c": join(out, "program-c.wasm"),
+      "/opt/top/libtop.so.1": join(out, top),
+      "/opt/lib/libbase.so.1": join(out, "libbase.so.1"),
+    });
+    const run = () => machine.run("/bin/program-c", ["program-c"], ["LD_LIBRARY_PATH=/opt/top"]);
+    await boot(place("run-path/libtop.so.1"));
+    expect((await run()).stdout).toContain("program-c compute=40\n");
+    await machine.destroy();
+    await boot(place("libtop.so.1"));
+    expect((await run()).stdout).toBe("dlopen: library not found in the library search path: libbase.so.1\n");
+  });
+
+  it.skipIf(!ready)("gives an ordinary program a library's variables and function addresses", { timeout: 60_000 }, async () => {
+    await boot({
+      "/bin/program-plain": join(out, "program-plain.wasm"),
+      "/bin/program-static": join(out, "static/program-plain.wasm"),
+      "/usr/lib/libplain.so.1": join(out, "libplain.so.1"),
+      "/usr/lib/libplain-user.so.1": join(out, "libplain-user.so.1"),
+    });
+    const result = await machine.run("/bin/program-plain", ["program"]);
+    expect(result).toEqual({
+      exitCode: 0,
+      stderr: "",
+      stdout: "initial: 41 41 one\nshared: 50 50 50 51\none variable: 1 1 1 1\none function: 1 1, 8 10\n" +
+        "another library: 1\nthread: 304 152\nfork: 7 152\n",
+    });
+    expect(await machine.run("/bin/program-static", ["program"])).toEqual(result);
+    expect(machine.diagnostics).toEqual([]);
+  });
+
+  it.skipIf(!ready)("does what their link options and dlopen's flags ask", { timeout: 60_000 }, async () => {
+    const library = (name: string): [string, string] => [`/usr/lib/${name}.so.1`, join(out, `${name}.so.1`)];
+    await boot({
+      "/bin/program-options": join(out, "program-options.wasm"),
+      ...Object.fromEntries(["libone", "libtwo", "libthree"].map(library)),
+    });
+    // Each library calls its own helper function, and offers it to no one.
+    expect(await machine.run("/bin/program-options")).toEqual({
+      exitCode: 0,
+      stderr: "",
+      stdout: "linked: one=1 two=0 value=11\n" +
+        "beside a configure check: value=5\n" +
+        "nodelete library: value=22 stays=1 by path=1\n" +
+        "ordinary library: value=33 stays=0\n" +
+        "RTLD_NODELETE: value=33 stays=1\n" +
+        "no mode: invalid dlopen flags\n",
+    });
+  });
+
   it.skipIf(!ready).each([
     ["a missing library", { "/usr/lib/libtop.so.1": undefined }, "library not found in the library search path: libtop.so.1"],
     ["a missing dependency of a library", { "/usr/lib/libbase.so.1": undefined },

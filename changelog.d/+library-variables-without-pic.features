@@ -1,0 +1,1 @@
+**Programs use a shared library's variables and function addresses without `-fPIC`.** Linking stopped with "recompile with -fPIC" when an ordinary program named a library variable, such as curses' `stdscr`, or passed a library function as a callback. The program now holds the variable, or a stub for the function, and its libraries use the same one, as on ELF systems.

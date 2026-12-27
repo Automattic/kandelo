@@ -148,6 +148,36 @@ pub fn imports_function(bytes: &[u8], module: &str, field: &str) -> Result<bool>
     Ok(found)
 }
 
+/// What a shared library says about the C++ runtime: whether it takes
+/// symbols of C++ code from the program, and the libraries it needs, whose
+/// answer is part of its own.
+pub fn library_cxx_use(bytes: &[u8]) -> Result<(bool, Vec<String>)> {
+    let mut uses = false;
+    for_each_import(bytes, |_, name, _| {
+        uses |= name.starts_with("_Z") || name == "__gxx_personality_wasm0";
+    })?;
+    let mut needed = Vec::new();
+    let all = sections(bytes)?;
+    if let Some(dylink) = all.iter().find(|s| s.name.as_deref() == Some("dylink.0")) {
+        const NEEDED: u8 = 2;
+        let (_, mut offset) = read_name(bytes, dylink.body_start)?;
+        while offset < dylink.end {
+            let id = byte_at(bytes, offset)?;
+            let (size, body) = read_leb(bytes, offset + 1)?;
+            offset = body.saturating_add(size as usize);
+            if id == NEEDED {
+                let (count, mut at) = read_leb(bytes, body)?;
+                for _ in 0..count {
+                    let (name, next) = read_name(bytes, at)?;
+                    needed.push(name);
+                    at = next;
+                }
+            }
+        }
+    }
+    Ok((uses, needed))
+}
+
 /// The export the loader knows wasm-ld's memory-initialization function by.
 pub const MEMORY_INIT_EXPORT: &str = "__wasm_init_memory";
 

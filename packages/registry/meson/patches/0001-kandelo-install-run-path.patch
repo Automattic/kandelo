@@ -1,27 +1,50 @@
-# Rewrite the run path of a program when Meson installs it.
+# Rewrite the run path of a program or shared library when Meson installs it.
 #
-# A program Meson links against a shared library of its project has a run
-# path to it in the build tree. `meson install` replaces that with the
+# What Meson links against a shared library of its project has a run path
+# to it in the build tree. `meson install` replaces that with the
 # project's install_rpath, which it can do in ELF, Mach-O and XCOFF files.
-# It ignored Kandelo's WebAssembly programs, so an installed program kept
+# It ignored Kandelo's WebAssembly files, so an installed program kept
 # the build tree's run path and did not get the one the project asked for.
 #
 # Exit: Drop once upstream Meson supports Kandelo's run paths.
 --- a/mesonbuild/scripts/depfixer.py
 +++ b/mesonbuild/scripts/depfixer.py
-@@ -728,7 +728,44 @@
+@@ -728,7 +728,101 @@
          with Elf(fname, verbose) as e:
              # note: e.get_rpath() and e.get_runpath() may be useful
              e.fix_rpath(fname, rpath_dirs_to_remove, new_rpath)
 +
++def read_leb(content: bytes, at: int) -> T.Tuple[int, int]:
++    value = shift = 0
++    while True:
++        byte = content[at]
++        at += 1
++        value |= (byte & 0x7f) << shift
++        shift += 7
++        if not byte & 0x80:
++            return value, at
++
++def write_leb(value: int) -> bytes:
++    out = bytearray()
++    while value > 0x7f:
++        out.append(value & 0x7f | 0x80)
++        value >>= 7
++    out.append(value)
++    return bytes(out)
++
 +def fix_wasm(fname: str, rpath_dirs_to_remove: T.Set[bytes], new_rpath: T.Optional[bytes]) -> bool:
-+    """Fix the run path of a WebAssembly program for Kandelo.
- 
-+    Its linker writes a data segment that its C library reads at startup. It
-+    starts with little-endian 32-bit words: the magic "KDL1", the segment's
-+    size, two counts and the run path's offset in the segment, or 0. The run
-+    path is a NUL-terminated string. Libraries have none. Returns whether the
-+    file is a WebAssembly module.
++    """Fix the run path of a WebAssembly program or library for Kandelo.
++
++    A program's linker writes a data segment that its C library reads at
++    startup. It starts with little-endian 32-bit words: the magic "KDL1", the
++    segment's size, two counts and the run path's offset in the segment, or 0.
++    The run path is a NUL-terminated string.
++
++    A library has its run path where the WebAssembly dynamic linking convention
++    says: in subsection 5 of its first section, "dylink.0", a vector of
++    strings. The section can grow, so any new run path fits.
++
++    Returns whether the file is a WebAssembly module.
 +    """
 +    with open(fname, 'rb') as f:
 +        if f.read(4) != b'\0asm':
@@ -29,6 +52,43 @@
 +        content = b'\0asm' + f.read()
 +    if new_rpath is None:
 +        return True
++
++    def replace(old: bytes) -> bytes:
++        # Keep old entries, except the build's own and the X padding.
++        paths: OrderedSet[bytes] = OrderedSet(new_rpath.split(b':') if new_rpath else [])
++        paths.update(p for p in old.split(b':') if p.strip(b'X') and p not in rpath_dirs_to_remove)
++        return b':'.join(paths)
++
++    size, at = read_leb(content, 9)
++    if content[8] == 0 and content.startswith(b'\x08dylink.0', at):
++        begin, end = at, at + size
++        at += 9
++        while at < end:
++            start = at
++            size, at = read_leb(content, at + 1)
++            if content[start] == 5:
++                break
++            at += size
++        else:
++            return True
++        after = at + size
++        count, at = read_leb(content, at)
++        strings = []
++        for _ in range(count):
++            length, at = read_leb(content, at)
++            strings.append(content[at:at + length])
++            at += length
++        old = b':'.join(strings)
++        new = replace(old)
++        if new != old:
++            data = b'\x01' + write_leb(len(new)) + new
++            run_path = b'\x05' + write_leb(len(data)) + data if new else b''
++            section = content[begin:start] + run_path + content[after:end]
++            with open(fname, 'r+b') as f:
++                f.write(content[:9] + write_leb(len(section)) + section + content[end:])
++                f.truncate()
++        return True
+ 
 +    at = content.find(b'KDL1')
 +    while at != -1 and at + 24 <= len(content):
 +        size, _, _, offset = struct.unpack_from('<4I', content, at + 4)
@@ -39,10 +99,7 @@
 +    else:
 +        return True
 +    old = content[at + offset:end]
-+    # Keep old entries, except the build's own and the X padding.
-+    paths: OrderedSet[bytes] = OrderedSet(new_rpath.split(b':') if new_rpath else [])
-+    paths.update(p for p in old.split(b':') if p.strip(b'X') and p not in rpath_dirs_to_remove)
-+    new = b':'.join(paths)
++    new = replace(old)
 +    if len(old) < len(new):
 +        raise SystemExit(f'New run path must not be longer than the old one.\n Old: {old!r}\n New: {new!r}')
 +    if new != old:
@@ -54,7 +111,7 @@
  def get_darwin_rpaths(fname: str) -> OrderedSet[str]:
      p, out, _ = Popen_safe(['otool', '-l', fname], stderr=subprocess.DEVNULL)
      if p.returncode != 0:
-@@ -824,7 +861,7 @@
+@@ -824,7 +918,7 @@
              return
          if system == 'aix':
              fix_aix(fname, rpath_dirs_to_remove, new_rpath, verbose)

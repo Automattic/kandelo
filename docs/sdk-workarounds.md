@@ -112,7 +112,7 @@ library, and the link fails.
 [flags silently ignored](sdk-guide.md#flags-silently-ignored).
 
 **Limits:** what the flag asks for doesn't happen. For example, `-Wl,-z,relro`
-gives no read-only relocations and `-Wl,--version-script` hides no symbols.
+gives no read-only relocations and `-Wl,--no-undefined` checks nothing.
 
 ### `gnu-config`
 

@@ -105,7 +105,9 @@ meson setup "$PIC_BUILD_DIR" "$SRC_DIR" \
 ninja -C "$PIC_BUILD_DIR"
 
 echo "==> Linking the libudev.so side module..."
-wasm32posix-cc -shared \
+# Programs that link -ludev take the archive beside it: this file is for SDL's
+# dlopen, and images carry it only for SDL.
+wasm32posix-cc -shared -fkandelo-link-default=static \
     -Wl,--whole-archive "$PIC_BUILD_DIR/libudev.a" -Wl,--no-whole-archive \
     -o "$PIC_BUILD_DIR/libudev.raw.so"
 # A side module is fork-instrumented like an executable, so a process

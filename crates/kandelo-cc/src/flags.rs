@@ -668,8 +668,9 @@ pub fn link_flags(
 /// link builds a library that programs can be linked against.
 pub const SHARED_LIBRARIES_FLAG: &str = "-fkandelo-shared-libraries";
 
-/// `-fkandelo-link-default=shared`: programs link the library being built
-/// shared unless they say otherwise. The default for a library is `static`.
+/// `-fkandelo-link-default=static`: programs link the library being built
+/// statically unless they say otherwise. Without it they take its shared form
+/// over its archive, as other systems' linkers do.
 pub const LINK_DEFAULT_PREFIX: &str = "-fkandelo-link-default=";
 
 /// `-fkandelo-link=[<library>:](shared|static)[,...]`: how a program links one
@@ -734,7 +735,7 @@ pub fn shared_link_flags(parsed: &ParsedArgs) -> Vec<String> {
         ]);
     }
     let mut flags: Vec<String> = flags.into_iter().map(String::from).collect();
-    let default = parsed.link_default.as_deref().unwrap_or("static");
+    let default = parsed.link_default.as_deref().unwrap_or("shared");
     flags.push(format!("-Wl,--kandelo-link-default={default}"));
     flags
 }
@@ -767,7 +768,21 @@ const IGNORED_EXACT: &[&str] = &[
     // and prints none; its WebAssembly linker rejects it.
     "-Wl,-stats",
     "-Wl,--stats",
+    // Kandelo's linker already does what these ask for, or they describe how
+    // an ELF file is laid out. A library's undefined symbols are the loader's
+    // to find, so `--no-undefined` has nothing to check yet.
+    "-Wl,--enable-new-dtags",
+    "-Wl,--disable-new-dtags",
+    "-Wl,--eh-frame-hdr",
+    "-Wl,--sort-common",
+    "-Wl,--no-undefined",
+    "-Wl,--allow-shlib-undefined",
+    "-Wl,--no-allow-shlib-undefined",
+    "-Wl,--copy-dt-needed-entries",
+    "-Wl,--no-copy-dt-needed-entries",
     "-Wl,-Bsymbolic",
+    "-Wl,-z,defs",
+    "-Wl,-z,lazy",
     "-Wl,-z,noexecstack",
     "-Wl,-z,text",
     "-Wl,-z,relro",
@@ -779,7 +794,6 @@ const IGNORED_PREFIXES: &[&str] = &[
     "-Wl,-rpath,",
     "-Wl,-rpath-link,",
     "-Wl,-soname,",
-    "-Wl,--version-script",
 ];
 
 const WARN_FLAGS: &[&str] = &["-dynamiclib"];
@@ -803,20 +817,18 @@ fn is_equivalent_wasm_target(value: &str, arch: WasmArch) -> bool {
 const PROGRAM_LIBRARIES: &[&str] = &["-lc", "-lc++", "-lc++abi", "-lstdc++"];
 
 /// What is left of one `-Wl,` argument of a program link, or of a library that
-/// programs link against. A library's name and a program's run path mean what
-/// they mean on other systems. A library's own run path does not count: its
-/// dependencies are looked for beside it (libc/glue/dlopen.c).
+/// programs link against. A library's name and a run path mean what they mean
+/// on other systems.
 ///
 /// Build systems put several options in one argument; zlib passes
 /// `-Wl,-soname,libz.so.1,--version-script,zlib.map`. So each option is
 /// dropped or kept by itself.
-fn shared_library_linker_options(arg: &str, library: bool) -> Option<String> {
+fn shared_library_linker_options(options: &[&str], library: bool) -> Vec<String> {
     let mut kept: Vec<&str> = Vec::new();
-    let mut options = arg["-Wl,".len()..].split(',');
+    let mut options = options.iter().copied();
     while let Some(option) = options.next() {
-        let name = option.trim_start_matches('-');
-        let (name, value) = name.split_once('=').map_or((name, None), |(n, v)| (n, Some(v)));
-        let takes_value = matches!(name, "soname" | "h" | "rpath" | "rpath-link" | "version-script" | "z");
+        let (name, value) = linker_option(option);
+        let takes_value = LINKER_OPTIONS_WITH_VALUES.contains(&name);
         if !option.starts_with('-') || !takes_value {
             if library && PROGRAM_LIBRARIES.contains(&option) {
                 continue;
@@ -832,14 +844,72 @@ fn shared_library_linker_options(arg: &str, library: bool) -> Option<String> {
         };
         match name {
             "soname" | "h" if library => kept.extend(["-soname", value]),
-            "rpath" if !library => kept.extend(["-rpath", value]),
+            "rpath" => kept.extend(["-rpath", value]),
+            "version-script" => kept.extend(["--version-script", value]),
             "z" if !IGNORED_EXACT.contains(&format!("-Wl,-z,{value}").as_str()) => {
                 kept.extend(["-z", value]);
             }
             _ => {}
         }
     }
-    (!kept.is_empty()).then(|| format!("-Wl,{}", kept.join(",")))
+    kept.into_iter().map(String::from).collect()
+}
+
+/// Linker options this driver reads whose value may be the next word.
+const LINKER_OPTIONS_WITH_VALUES: &[&str] =
+    &["soname", "h", "rpath", "rpath-link", "version-script", "z"];
+
+/// A linker option's name, and its value when both are one word: `-soname=x`,
+/// `-znodelete`.
+fn linker_option(option: &str) -> (&str, Option<&str>) {
+    let name = option.trim_start_matches('-');
+    if let Some(value) = option.strip_prefix("-z").filter(|value| !value.is_empty()) {
+        return ("z", Some(value));
+    }
+    name.split_once('=').map_or((name, None), |(name, value)| (name, Some(value)))
+}
+
+/// The linker words one compiler argument carries, and how many arguments
+/// that took: `-Wl,a,b`, or `-Xlinker a`, which CMake writes for `LINKER:`.
+///
+/// The linker reads a value from the next word, whichever argument it came
+/// in: krb5 passes `-Wl,-rpath -Wl,/lib`, and names its version script as if
+/// it were an input, `-Wl,--version-script binutils.versions`.
+fn linker_words(args: &[String]) -> Option<(Vec<&str>, usize)> {
+    let one = |args: &'_ [String]| match args {
+        [first, ..] if first.starts_with("-Wl,") => Some(1),
+        [first, _, ..] if first == "-Xlinker" => Some(2),
+        _ => None,
+    };
+    let mut used = one(args)?;
+    let mut words: Vec<&str> = split_linker_argument(&args[used - 1]);
+    // The words before the last may themselves be values: -rpath,-z.
+    let mut wants_value = false;
+    for word in &words {
+        let (name, value) = linker_option(word);
+        wants_value = !wants_value
+            && word.starts_with('-')
+            && value.is_none()
+            && LINKER_OPTIONS_WITH_VALUES.contains(&name);
+    }
+    if wants_value {
+        // The compiler's own options do not reach the linker.
+        let input = args.get(used).filter(|next| !next.starts_with('-')).map(|_| 1);
+        if let Some(more) = one(&args[used..]).or(input) {
+            used += more;
+            words.extend(split_linker_argument(&args[used - 1]));
+        }
+    }
+    Some((words, used))
+}
+
+/// `-Wl,a,b` is two words. The argument after `-Xlinker` is one, commas and
+/// all, and so is an input.
+fn split_linker_argument(arg: &str) -> Vec<&str> {
+    match arg.strip_prefix("-Wl,") {
+        Some(words) => words.split(',').collect(),
+        None => vec![arg],
+    }
 }
 
 pub struct FilterResult {
@@ -869,9 +939,16 @@ pub fn filter_args(args: &[String], arch: WasmArch) -> FilterResult {
             i += 2;
             continue;
         }
-        if arg.starts_with("-Wl,") {
-            filtered.extend(shared_library_linker_options(arg, library));
-            i += 1;
+        if let Some((words, used)) = linker_words(&args[i..]) {
+            let kept = shared_library_linker_options(&words, library);
+            if kept.iter().any(|word| word.contains(',')) || arg == "-Xlinker" {
+                for word in kept {
+                    filtered.extend(["-Xlinker".to_string(), word]);
+                }
+            } else if !kept.is_empty() {
+                filtered.push(format!("-Wl,{}", kept.join(",")));
+            }
+            i += used;
             continue;
         }
         if library && PROGRAM_LIBRARIES.contains(&arg.as_str()) {
