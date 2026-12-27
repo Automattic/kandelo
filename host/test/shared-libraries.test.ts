@@ -215,7 +215,7 @@ describe.each([["wasm32", "sysroot"], ["wasm64", "sysroot64"]])("%s programs lin
 
   it.skipIf(!ready)("gives libraries it needs only indirectly what they take from a program", { timeout: 60_000 }, async () => {
     // How the link found the library that forks and starts a thread.
-    const found = ["beside", "run-path", "origin", "mapped", "searched"];
+    const found = ["beside", "run-path", "origin", "mapped", "searched", "named"];
     await boot({
       ...Object.fromEntries(found.map((name) => [`/bin/${name}`, join(out, `indirect-${name}.wasm`)])),
       "/usr/lib/libmiddle.so.1": join(out, "libmiddle.so.1"),
@@ -244,6 +244,18 @@ describe.each([["wasm32", "sysroot"], ["wasm64", "sysroot64"]])("%s programs lin
         "RTLD_NODELETE: value=33 stays=1\n" +
         "no mode: invalid dlopen flags\n",
     });
+  });
+
+  it.skipIf(!ready)("loads only the libraries that are used, unless told otherwise", { timeout: 60_000 }, async () => {
+    const library = (name: string): [string, string] => [`/usr/lib/${name}.so.1`, join(out, `${name}.so.1`)];
+    await boot({
+      "/bin/program-needed": join(out, "program-needed.wasm"),
+      "/bin/program-all": join(out, "program-all.wasm"),
+      ...Object.fromEntries(["libone", "libthree", "libsilent"].map(library)),
+    });
+    // libsilent uses libone without recording it, so the program does.
+    expect(await machine.run("/bin/program-needed")).toEqual({ exitCode: 0, stderr: "", stdout: "silent=111 one=1 three=0\n" });
+    expect(await machine.run("/bin/program-all")).toEqual({ exitCode: 0, stderr: "", stdout: "silent=111 one=1 three=1\n" });
   });
 
   it.skipIf(!ready).each([

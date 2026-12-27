@@ -1001,6 +1001,19 @@ fn pins_lld_to_the_same_resolved_llvm_tree_as_clang() {
 }
 
 #[test]
+fn records_only_used_libraries_unless_the_caller_says_otherwise() {
+    for shared in [&["-shared"][..], &[]] {
+        let args = build(&[&["foo.o", "-Wl,--no-as-needed", "-lbar", "-o", "out"], shared].concat());
+        let at = |arg: &str| args.iter().position(|a| a == arg).unwrap();
+        assert!(at("-Wl,--as-needed") < at("foo.o"));
+        assert!(at("foo.o") < at("-Wl,--no-as-needed"));
+    }
+    for args in [build(&["-c", "foo.c"]), build(&["-r", "foo.o", "-o", "bar.o"])] {
+        assert!(!has(&args, "-Wl,--as-needed"));
+    }
+}
+
+#[test]
 fn rejects_executable_link_arguments_before_wasm_ld_is_versioned() {
     let unversioned = Toolchain {
         lld_major: None,

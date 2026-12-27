@@ -107,12 +107,17 @@
 #   variables are one object in a process.
 # - Options.td, Config.h, Driver.cpp, InputFiles.h: accept options build
 #   systems pass for ELF libraries, with ld's meaning. --as-needed records a
-#   library only when an input uses it. --push-state and --pop-state save and
+#   library only when an input uses it, or a library that is used does so
+#   without recording it, as GNU ld decides it. --push-state and --pop-state save and
 #   restore that, -Bstatic and --whole-archive. --version-script hides the
 #   symbols it lists as local; Wasm has no symbol versions, so the version
 #   names mean nothing. -z nodelete lists kandelo.nodelete among the import
 #   modules the library provides (below), which tells the loader never to
 #   unload it.
+# - Driver.cpp: record a library that another one uses, without recording
+#   that, before the one that uses it. The loader binds a library's imports
+#   when it maps the library. Without this, -lA -lB fails at start when A
+#   uses B and doesn't say so.
 # - Options.td, Config.h, Driver.cpp, InputFiles.h, InputFiles.cpp: a program
 #   also keeps the libc functions that indirectly needed libraries import.
 #   The linker finds those as ld does for ELF, starting where the loader
@@ -457,10 +462,10 @@
 +      break;
 +    case OPT_as_needed:
 +      ctx.arg.asNeeded = true;
-       break;
++      break;
 +    case OPT_no_as_needed:
 +      ctx.arg.asNeeded = false;
-+      break;
+       break;
 +    case OPT_push_state: {
 +      auto it = ctx.arg.kandeloLinkShared.find("");
 +      states.push_back({ctx.arg.asNeeded, ctx.arg.isStatic, inWholeArchive,
@@ -563,7 +568,7 @@
    ctx.arg.shlibSigCheck = !args.hasArg(OPT_no_shlib_sigcheck);
    ctx.arg.stripAll = args.hasArg(OPT_strip_all);
    ctx.arg.stripDebug = args.hasArg(OPT_strip_debug);
-@@ -845,6 +1009,509 @@ static Symbol *handleUndefined(StringRef name, const char *option) {
+@@ -845,6 +1009,574 @@ static Symbol *handleUndefined(StringRef name, const char *option) {
    return sym;
  }
  
@@ -736,7 +741,6 @@
 +  ctx.sym.tlsBase->markLive();
 +}
 +
-+// Kandelo: --as-needed. Forget the libraries no input uses, as ld does.
 +// Whether the program uses fork, before unused code is removed. The SDK gives
 +// every program an object that defines it.
 +static bool usesFork() {
@@ -750,22 +754,95 @@
 +         any_of(ctx.objectFiles, refers) || any_of(ctx.bitcodeFiles, refers);
 +}
 +
-+static void dropUnneededLibraries() {
++// Kandelo: each function and variable a library takes from other modules, and
++// whether every use of it is weak.
++static void forEachLibraryImport(
++    SharedFile *file, llvm::function_ref<void(StringRef name, bool weak)> visit) {
++  StringSet<> weak;
++  for (const WasmDylinkImportInfo &import :
++       file->getWasmObj()->dylinkInfo().ImportInfo)
++    if (import.Flags & WASM_SYMBOL_TLS)
++      visit(import.Field, false);
++    else if ((import.Flags & WASM_SYMBOL_BINDING_MASK) ==
++             WASM_SYMBOL_BINDING_WEAK)
++      weak.insert(import.Field);
++  for (const WasmImport &import : file->getWasmObj()->imports()) {
++    bool function =
++        import.Module == "env" && import.Kind == WASM_EXTERNAL_FUNCTION;
++    bool address = import.Kind == WASM_EXTERNAL_GLOBAL &&
++                   (import.Module == "GOT.func" || import.Module == "GOT.mem");
++    if ((function || address) && import.Field != "__dso_handle" &&
++        !import.Field.starts_with("__wpk_fork_"))
++      visit(import.Field, weak.contains(import.Field));
++  }
++}
++
++// Kandelo: the linked libraries that a library uses without recording that it
++// needs them, relying on the program to name both.
++static SetVector<SharedFile *> unrecordedLibraries(SharedFile *user) {
++  SetVector<SharedFile *> providers;
++  ArrayRef<StringRef> recorded = user->getWasmObj()->dylinkInfo().Needed;
++  forEachLibraryImport(user, [&](StringRef name, bool weak) {
++    Symbol *sym = weak ? nullptr : symtab->find(name);
++    if (!sym || !sym->isShared())
++      return;
++    auto *provider = cast<SharedFile>(sym->getFile());
++    if (provider != user && !llvm::is_contained(recorded, provider->soName()))
++      providers.insert(provider);
++  });
++  return providers;
++}
++
++// Kandelo: list each library after those it uses without recording them. The
++// loader binds a library's imports when it maps the library, so what they
++// name must be loaded by then. The command line usually has them the other
++// way round, user first. Other libraries keep their order.
++static void orderUnrecordedLibraries() {
++  SetVector<SharedFile *> ordered;
++  DenseSet<SharedFile *> seen;
++  std::function<void(SharedFile *)> add = [&](SharedFile *file) {
++    if (!seen.insert(file).second)
++      return;
++    for (SharedFile *provider : unrecordedLibraries(file))
++      add(provider);
++    ordered.insert(file);
++  };
++  for (SharedFile *file : ctx.sharedFiles)
++    add(file);
++  llvm::copy(ordered, ctx.sharedFiles.begin());
++}
++
++// Kandelo: --as-needed. Forget the libraries nothing uses, as ld does, and
++// return them.
++static std::vector<SharedFile *> dropUnneededLibraries() {
++  std::vector<SharedFile *> dropped;
 +  if (llvm::none_of(ctx.sharedFiles, [](SharedFile *f) { return f->asNeeded; }))
-+    return;
-+  DenseSet<const InputFile *> used;
++    return dropped;
++  SetVector<SharedFile *> used;
 +  auto scan = [&](InputFile *file) {
 +    for (Symbol *sym : file->getSymbols())
 +      if (sym && sym->isShared())
-+        used.insert(sym->getFile());
++        used.insert(cast<SharedFile>(sym->getFile()));
 +  };
 +  for (ObjFile *file : ctx.objectFiles)
 +    scan(file);
 +  for (BitcodeFile *file : ctx.bitcodeFiles)
 +    scan(file);
++  for (SharedFile *file : ctx.sharedFiles)
++    if (!file->asNeeded)
++      used.insert(file);
++  // GNU ld keeps these too. ld.lld doesn't, and the program then fails to
++  // start.
++  for (size_t i = 0; i < used.size(); ++i)
++    for (SharedFile *provider : unrecordedLibraries(used[i]))
++      used.insert(provider);
 +  llvm::erase_if(ctx.sharedFiles, [&](SharedFile *file) {
-+    return file->asNeeded && !used.contains(file);
++    if (used.contains(file))
++      return false;
++    dropped.push_back(file);
++    return true;
 +  });
++  return dropped;
 +}
 +
 +namespace {
@@ -956,11 +1033,13 @@
 +  return dir.str();
 +}
 +
-+// Kandelo: the libraries that the linked libraries need and the command line
-+// doesn't name, followed as ld follows them for ELF. Like the loader, look
-+// beside the library that needs one, then in its run path; the -L directories
-+// come last. One that isn't found is left to the loader.
-+static std::vector<SharedFile *> findIndirectLibraries() {
++// Kandelo: the libraries that the linked libraries need and the program itself
++// doesn't, followed as ld follows them for ELF. The command line may name one
++// that --as-needed dropped. Otherwise look where the loader does, beside the
++// library that needs one, then in its run path; the -L directories come last.
++// One that isn't found is left to the loader.
++static std::vector<SharedFile *>
++findIndirectLibraries(ArrayRef<SharedFile *> dropped) {
 +  std::vector<SharedFile *> indirect;
 +  StringSet<> known;
 +  for (SharedFile *file : ctx.sharedFiles)
@@ -970,6 +1049,12 @@
 +    for (StringRef name : info.Needed) {
 +      if (!known.insert(name).second)
 +        continue;
++      auto named = llvm::find_if(
++          dropped, [&](SharedFile *f) { return f->soName() == name; });
++      if (named != dropped.end()) {
++        indirect.push_back(*named);
++        continue;
++      }
 +      std::optional<std::string> path =
 +          findFile(sys::path::parent_path(file->getName()), name);
 +      for (StringRef runPath : info.RuntimePath)
@@ -997,7 +1082,7 @@
 +// libraries take libc functions from it. Extract and list every definition a
 +// linked library imports, so a missing one fails this link instead of the
 +// program's start.
-+static void linkKandeloLibraries() {
++static void linkKandeloLibraries(ArrayRef<SharedFile *> dropped) {
 +  if (ctx.sharedFiles.empty() || ctx.isPic || ctx.arg.relocatable)
 +    return;
 +  ctx.kandeloDynamicExecutable = true;
@@ -1019,7 +1104,7 @@
 +  std::vector<SharedFile *> libraries(ctx.sharedFiles.begin(),
 +                                      ctx.sharedFiles.end());
 +  StringSet<> indirectlyDefined;
-+  for (SharedFile *file : findIndirectLibraries()) {
++  for (SharedFile *file : findIndirectLibraries(dropped)) {
 +    file->forEachKandeloName(
 +        [&](StringRef name) { indirectlyDefined.insert(name); });
 +    libraries.push_back(file);
@@ -1030,8 +1115,7 @@
 +    // command line may still find the symbol there at run time.
 +    bool complete = llvm::all_of(
 +        info.Needed, [&](StringRef name) { return linked.contains(name); });
-+    StringSet<> weak;
-+    auto require = [&](StringRef name) {
++    auto require = [&](StringRef name, bool weak) {
 +      if (indirectlyDefined.contains(name))
 +        if (Symbol *sym = symtab->find(name);
 +            !sym || !sym->isDefined() || sym->isShared())
@@ -1039,41 +1123,27 @@
 +      Symbol *sym = handleUndefined(name, "<shared library>");
 +      if (sym && sym->isDefined() && !sym->isShared())
 +        sym->kandeloLibraryNeeds = true;
-+      else if (complete && !weak.contains(name) && (!sym || !sym->isDefined()))
++      else if (complete && !weak && (!sym || !sym->isDefined()))
 +        error("undefined symbol: " + name + "\n>>> referenced by " +
 +              toString(file));
 +    };
-+    for (const WasmDylinkImportInfo &import : info.ImportInfo)
-+      if (import.Flags & WASM_SYMBOL_TLS)
-+        require(import.Field);
-+      else if ((import.Flags & WASM_SYMBOL_BINDING_MASK) == WASM_SYMBOL_BINDING_WEAK)
-+        weak.insert(import.Field);
-+    for (const WasmImport &import : file->getWasmObj()->imports()) {
-+      // An exception crosses modules only under one tag. When the program
-+      // defines it (a static C++ runtime does), libraries must import that
-+      // one, and the host finds it by its export.
++    // An exception crosses modules only under one tag. When the program
++    // defines it (a static C++ runtime does), libraries must import that
++    // one, and the host finds it by its export.
++    for (const WasmImport &import : file->getWasmObj()->imports())
 +      if (import.Module == "env" && import.Kind == WASM_EXTERNAL_TAG) {
 +        Symbol *tag = handleUndefined(import.Field, "<shared library>");
 +        if (tag && tag->isDefined() && !tag->isShared())
 +          tag->forceExport = true;
-+        continue;
 +      }
-+      bool function =
-+          import.Module == "env" && import.Kind == WASM_EXTERNAL_FUNCTION;
-+      bool address = import.Kind == WASM_EXTERNAL_GLOBAL &&
-+                     (import.Module == "GOT.func" || import.Module == "GOT.mem");
-+      if ((!function && !address) || import.Field == "__dso_handle" ||
-+          import.Field.starts_with("__wpk_fork_"))
-+        continue;
-+      require(import.Field);
-+    }
++    forEachLibraryImport(file, require);
 +  }
 +}
 +
  static void handleLibcall(StringRef name) {
    Symbol *sym = symtab->find(name);
    if (sym && sym->isLazy() && isa<BitcodeFile>(sym->getFile())) {
-@@ -1283,7 +1950,8 @@ static void splitSections() {
+@@ -1283,7 +2015,8 @@ static void splitSections() {
  
  static bool isKnownZFlag(StringRef s) {
    // For now, we only support a very limited set of -z flags
@@ -1083,7 +1153,7 @@
  }
  
  // Report a warning for an unknown -z option.
-@@ -1395,6 +2063,19 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
+@@ -1395,6 +2128,20 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
    for (auto *arg : args.filtered(OPT_undefined))
      handleUndefined(arg->getValue(), "<internal>");
  
@@ -1092,8 +1162,9 @@
 +    for (StringRef name : kandeloThreadFunctions)
 +      handleUndefined(name, "<plugins>");
 +
-+  dropUnneededLibraries();
-+  linkKandeloLibraries();
++  std::vector<SharedFile *> dropped = dropUnneededLibraries();
++  orderUnrecordedLibraries();
++  linkKandeloLibraries(dropped);
 +  if (errorCount())
 +    return;
 +  if (!ctx.arg.shared && findKandeloModuleMap() && usesFork())
@@ -1103,7 +1174,7 @@
    // Handle the `--export <sym>` options
    // This works like --undefined but also exports the symbol if its found
    for (auto &iter : ctx.arg.exportedSymbols)
-@@ -1503,6 +2184,8 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
+@@ -1503,6 +2250,8 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
      symtab->handleWeakUndefines();
    }
  
@@ -1112,7 +1183,7 @@
    if (entrySym)
      entrySym->setHidden(false);
  
-@@ -1519,6 +2202,16 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
+@@ -1519,6 +2268,16 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
    // Do size optimizations: garbage collection
    markLive();
  

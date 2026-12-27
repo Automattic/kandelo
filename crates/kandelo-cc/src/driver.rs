@@ -985,6 +985,17 @@ fn build_clang_args_internal(
         args.push("-o".into());
         args.push(output.to_string());
     }
+    // Record a shared library only if the output uses it. Goes before the
+    // caller's inputs, whose own --no-as-needed then takes over.
+    // WHY by default, as Ubuntu's gcc does it and Debian, Fedora and the BSDs
+    // do not: build systems name libraries that a program never calls, such
+    // as everything configure found or a pkg-config file lists. Each recorded
+    // library has to be installed for the program to start, and Kandelo pays
+    // more for it than systems that map one copy into every process: each
+    // process loads its own, and each thread sets it up again.
+    if linking && !classify_link && !parsed.relocatable {
+        args.push("-Wl,--as-needed".into());
+    }
     let defer_executable_inputs = linking && !classify_link && !parsed.shared && !parsed.relocatable;
     // Static link semantics depend on the caller's exact ordering of objects,
     // archives, -l flags, and linker group controls. Parsed classifications
