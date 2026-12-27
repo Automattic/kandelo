@@ -946,6 +946,9 @@ fn build_clang_args_internal(
             && (has_source_files || parsed.compile_only || parsed.assembly_only || no_link)
         {
             args.extend(calltypes_plugin_flags(plugin));
+            if user_args.iter().any(|arg| arg == crate::flags::DROP_EXTRA_ARGUMENTS_FLAG) {
+                args.extend(crate::flags::DROP_EXTRA_ARGUMENTS_PLUGIN_FLAGS.map(String::from));
+            }
         }
     }
     // Target is always needed (even for link-only, clang needs to know the target).

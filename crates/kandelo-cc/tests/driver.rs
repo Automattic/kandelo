@@ -174,6 +174,21 @@ fn links_give_wasm_ld_the_facts_plugin_unless_it_is_built_in() {
 }
 
 #[test]
+fn dropping_extra_arguments_is_the_plugins_to_do() {
+    let toolchain = Toolchain { calltypes_plugin: Some(CallTypesPlugin::BuiltIn), ..toolchain() };
+    let build = |args: &[&str]| try_build_with(args, &toolchain, 8 * MIB).unwrap();
+    let flag = "-fkandelo-drop-extra-arguments";
+    let compile = build(&[flag, "-c", "a.c"]);
+    let at = index_of(&compile, "drop-extra-arguments").unwrap();
+    assert_eq!(compile[at - 3..at], strings(&["-Xclang", "-plugin-arg-kandelo-fncasts", "-Xclang"]));
+    assert!(!has(&compile, flag));
+    assert!(!has(&build(&["-c", "a.c"]), "drop-extra-arguments"));
+    // A link of objects compiles nothing, and clang would reject the flag.
+    let link = build(&[flag, "a.o", "-o", "a.wasm"]);
+    assert!(!has(&link, "drop-extra-arguments") && !has(&link, flag));
+}
+
+#[test]
 fn fat_lto_objects_are_ignored_with_a_warning() {
     let result = filter_args(&strings(&["-flto", "-ffat-lto-objects", "-c", "a.c"]), WasmArch::Wasm32);
     assert_eq!(result.filtered, strings(&["-flto", "-c", "a.c"]));

@@ -1364,7 +1364,11 @@ function takes: the SDK drops the extra ones. Don't add wrappers for it, and
 don't cast such a call to a prototyped type, which turns the rule off. See
 [`unprototyped-call`](sdk-workarounds.md#unprototyped-call), one of the
 [SDK workarounds](sdk-workarounds.md).
-The casts below name a prototype, so they still need adapting.
+The casts below name a prototype, so they still need adapting, either with
+the patches described here or by compiling the C project that makes the calls
+with `-fkandelo-drop-extra-arguments`
+([`extra-arguments`](sdk-workarounds.md#extra-arguments)). Kandelo's own GLib
+and GTK packages predate the flag and carry patches.
 
 GLib and GTK contain callback casts that need explicit adaptation for
 this target. The port carries

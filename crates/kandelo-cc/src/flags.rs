@@ -225,6 +225,16 @@ pub fn calltypes_plugin_flags(plugin: &CallTypesPlugin) -> Vec<String> {
     flags
 }
 
+/// Compiles a C file so that its calls through any function pointer drop the
+/// arguments the function doesn't take, as calls through an unprototyped one
+/// do (docs/sdk-workarounds.md, `extra-arguments`). Links ignore it, since
+/// build systems pass their compiler flags there too.
+pub const DROP_EXTRA_ARGUMENTS_FLAG: &str = "-fkandelo-drop-extra-arguments";
+
+/// What the plugin takes for [`DROP_EXTRA_ARGUMENTS_FLAG`].
+pub const DROP_EXTRA_ARGUMENTS_PLUGIN_FLAGS: [&str; 4] =
+    ["-Xclang", "-plugin-arg-kandelo-fncasts", "-Xclang", "drop-extra-arguments"];
+
 /// Does this invocation's own sanitizer request include CFI? The plugin
 /// deletes CFI type tests after recording them, which would silently remove
 /// a check the caller asked for, so such compiles go without facts.
@@ -1017,6 +1027,11 @@ pub fn filter_args(args: &[String], arch: WasmArch) -> FilterResult {
         // default-visibility symbols, which compile_flags makes the default.
         if arg == "-rdynamic" {
             filtered.push("-Wl,--export-dynamic".into());
+            i += 1;
+            continue;
+        }
+        // The driver hands it to the plugin (build_clang_args_internal).
+        if arg == DROP_EXTRA_ARGUMENTS_FLAG {
             i += 1;
             continue;
         }

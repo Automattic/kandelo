@@ -13,14 +13,16 @@ size, is not a workaround; the [SDK guide](sdk-guide.md) covers it.
 | [`elf-link-flags`](#elf-link-flags) | Accepts linker flags that mean nothing on WebAssembly | Automatically, every link |
 | [`gnu-config`](#gnu-config) | Teaches a package's old `config.sub` and `config.guess` about Kandelo | Automatically in package builds |
 | [`psm-stack-switch`](#psm-stack-switch) | Makes the Rust `psm` crate's stack switching work | Automatically, Rust |
+| [`extra-arguments`](#extra-arguments) | Drops arguments a callback doesn't take, in every call through a pointer | Only if you ask, C |
 | [`ucontext-stand-in`](#ucontext-stand-in) | Lets a program that never uses `ucontext` link | Only if you ask |
 | [`mprotect-stand-in`](#mprotect-stand-in) | Provides an `mprotect()` that grants access and refuses to remove it | Only if you ask |
 | [`mprotect-fiction`](#mprotect-fiction) | Lets `mprotect()` report success without protecting anything | Only if you ask |
 
 Workarounds for compiler and engine bugs are [listed separately](#compiler-and-engine-bugs).
 
-The opt-in ones never apply by default, because each lets a program build
-that refers to something Kandelo doesn't have.
+The opt-in ones never apply by default. Most let a program build that refers
+to something Kandelo doesn't have, and `extra-arguments` adds code to a
+project's calls.
 
 ## Applied automatically
 
@@ -62,7 +64,8 @@ still works.
 - A call through a prototyped pointer type is unchanged, even when a cast
   gave the function that type. There the caller stated the parameters, and
   the SDK [warns about the cast](sdk-guide.md#function-pointer-casts-that-trap).
-  GLib's callback casts are of this kind.
+  GLib's callback casts are of this kind. A project like it can ask for
+  [`extra-arguments`](#extra-arguments).
 - Only calls through pointers are covered. A direct call to a function that
   was declared with empty parentheses and defined in another file with other
   parameters still traps.
@@ -147,8 +150,35 @@ build until that version is ported. See the
 
 ## Applied only if you ask
 
-Each of these makes a program build although Kandelo lacks something it
-refers to. Use one only when you know how the program uses the missing part.
+Except for `extra-arguments`, each of these makes a program build although
+Kandelo lacks something it refers to. Use one only when you know how the
+program uses the missing part.
+
+### `extra-arguments`
+
+Some C projects cast a callback to a type with more parameters and call it
+through that type. GLib does it throughout: `g_list_free_full` calls a
+one-argument `free` function as a `GFunc`, which takes two, and
+`G_DEFINE_TYPE` registers one-argument functions that GLib calls with two.
+GTK, ATK and Pango follow it.
+
+**Elsewhere:** C leaves the extra argument undefined, but macOS, Linux and
+the BSDs ignore it, so these projects work there.
+
+**Without the workaround:** the program dies with SIGILL at the first such
+call, and the project needs a patch at each cast.
+
+**To ask:** compile the project's C files with
+`-fkandelo-drop-extra-arguments`, for example in `CFLAGS`. What matters is
+the file that makes the call, not the one with the callback. A program that
+only gives GLib callbacks doesn't need it.
+
+**What you get:** calls through every function pointer follow the rules of
+[`unprototyped-call`](#unprototyped-call), with the same cost at each. The
+SDK no longer warns about a cast that these rules make work.
+
+**Limits:** those of `unprototyped-call`, except the first. C++ files and
+calls that pass variable arguments don't change.
 
 ### `ucontext-stand-in`
 
