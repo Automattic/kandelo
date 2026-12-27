@@ -109,6 +109,14 @@
 #   names mean nothing. -z nodelete lists kandelo.nodelete among the import
 #   modules the library provides (below), which tells the loader never to
 #   unload it.
+# - Options.td, Config.h, Driver.cpp, InputFiles.h, InputFiles.cpp: a program
+#   also keeps the libc functions that indirectly needed libraries import.
+#   The linker finds those as ld does for ELF, starting where the loader
+#   does: beside the library that needs one, in its run path, then in the -L
+#   directories. Without this, a program linked with libssh2 did not start,
+#   because libssh2's libcrypto needs pthread_create, which only a program
+#   can supply. --kandelo-path-map=<from>=<to> says where a run path's
+#   directory is on the machine that links, for a guest's delegated links.
 # - Options.td, Config.h, Driver.cpp, Writer.cpp: add
 #   --kandelo-provide-import-module=<name> (repeatable), which declares in
 #   the index that the module provides imports from Wasm import module
@@ -190,7 +198,16 @@
    bool thinLTOEmitImportsFiles;
    bool thinLTOEmitIndexFiles;
    bool thinLTOIndexOnly;
-@@ -139,6 +156,17 @@ struct Config {
+@@ -131,6 +148,8 @@ struct Config {
+   std::vector<llvm::StringRef> requiredExports;
+   llvm::SmallVector<llvm::StringRef, 0> searchPaths;
+   llvm::SmallVector<llvm::StringRef, 0> rpath;
++  // Kandelo: (directory in a library's run path, where this link finds it).
++  llvm::SmallVector<std::pair<llvm::StringRef, llvm::StringRef>, 0> pathMap;
+   llvm::CachePruningPolicy thinLTOCachePolicy;
+   std::optional<std::vector<std::string>> features;
+   std::optional<std::vector<std::string>> extraFeatures;
+@@ -139,6 +158,17 @@ struct Config {
    bool isMultithreaded() const { return sharedMemory || cooperativeThreading; }
  };
  
@@ -208,7 +225,7 @@
  // The Ctx object hold all other (non-configuration) global state.
  struct Ctx {
    Config arg;
-@@ -279,6 +307,43 @@ struct Ctx {
+@@ -279,6 +309,43 @@ struct Ctx {
    // this is not necessary.
    bool emitBssSegments = false;
  
@@ -252,7 +269,7 @@
    // A tuple of (reference, extractedFile, sym). Used by --why-extract=.
    llvm::SmallVector<std::tuple<std::string, const InputFile *, const Symbol &>,
                      0>
-@@ -290,6 +355,10 @@ struct Ctx {
+@@ -290,6 +357,10 @@ struct Ctx {
  
  extern Ctx ctx;
  
@@ -407,10 +424,10 @@
          ctx.arg.isStatic = false;
 +        ctx.arg.kandeloLinkShared[""] = true;
 +      }
-       break;
++      break;
 +    case OPT_as_needed:
 +      ctx.arg.asNeeded = true;
-+      break;
+       break;
 +    case OPT_no_as_needed:
 +      ctx.arg.asNeeded = false;
 +      break;
@@ -483,7 +500,21 @@
    ctx.arg.growableTable = args.hasArg(OPT_growable_table);
    ctx.arg.noinhibitExec = args.hasArg(OPT_noinhibit_exec);
  
-@@ -592,6 +744,10 @@ static void readConfigs(opt::InputArgList &args) {
+@@ -579,6 +731,13 @@ static void readConfigs(opt::InputArgList &args) {
+   ctx.arg.outputFile = args.getLastArgValue(OPT_o);
+   ctx.arg.relocatable = args.hasArg(OPT_relocatable);
+   ctx.arg.rpath = args::getStrings(args, OPT_rpath);
++  for (StringRef map : args::getStrings(args, OPT_kandelo_path_map)) {
++    auto [from, to] = map.split('=');
++    if (from.empty() || to.empty())
++      error("--kandelo-path-map: expected <from>=<to>, but got '" + map + "'");
++    else
++      ctx.arg.pathMap.push_back({from, to});
++  }
+   ctx.arg.gcSections =
+       args.hasFlag(OPT_gc_sections, OPT_no_gc_sections, !ctx.arg.relocatable);
+   for (auto *arg : args.filtered(OPT_keep_section))
+@@ -592,6 +751,10 @@ static void readConfigs(opt::InputArgList &args) {
    ctx.arg.saveTemps = args.hasArg(OPT_save_temps);
    ctx.arg.searchPaths = args::getStrings(args, OPT_library_path);
    ctx.arg.shared = args.hasArg(OPT_shared);
@@ -494,7 +525,7 @@
    ctx.arg.shlibSigCheck = !args.hasArg(OPT_no_shlib_sigcheck);
    ctx.arg.stripAll = args.hasArg(OPT_strip_all);
    ctx.arg.stripDebug = args.hasArg(OPT_strip_debug);
-@@ -845,6 +1001,429 @@ static Symbol *handleUndefined(StringRef name, const char *option) {
+@@ -845,6 +1008,496 @@ static Symbol *handleUndefined(StringRef name, const char *option) {
    return sym;
  }
  
@@ -858,6 +889,59 @@
 +  }
 +}
 +
++// Kandelo: where this link finds a directory of a library's run path.
++static std::string runPathDirectory(StringRef dir, StringRef library) {
++  if (dir.consume_front("$ORIGIN") || dir.consume_front("${ORIGIN}")) {
++    SmallString<128> real;
++    if (sys::fs::real_path(library, real))
++      real = library;
++    return (sys::path::parent_path(real) + dir).str();
++  }
++  for (const auto &[from, to] : ctx.arg.pathMap) {
++    StringRef rest = dir;
++    if (rest.consume_front(from) && (rest.empty() || rest.starts_with("/")))
++      return (to + rest).str();
++  }
++  return dir.str();
++}
++
++// Kandelo: the libraries that the linked libraries need and the command line
++// doesn't name, followed as ld follows them for ELF. Like the loader, look
++// beside the library that needs one, then in its run path; the -L directories
++// come last. One that isn't found is left to the loader.
++static std::vector<SharedFile *> findIndirectLibraries() {
++  std::vector<SharedFile *> indirect;
++  StringSet<> known;
++  for (SharedFile *file : ctx.sharedFiles)
++    known.insert(file->soName());
++  auto follow = [&](SharedFile *file) {
++    const WasmDylinkInfo &info = file->getWasmObj()->dylinkInfo();
++    for (StringRef name : info.Needed) {
++      if (!known.insert(name).second)
++        continue;
++      std::optional<std::string> path =
++          findFile(sys::path::parent_path(file->getName()), name);
++      for (StringRef runPath : info.RuntimePath)
++        for (StringRef dir : llvm::split(runPath, ':'))
++          if (!path && !dir.empty())
++            path = findFile(runPathDirectory(dir, file->getName()), name);
++      if (!path)
++        path = findFromSearchPaths(name);
++      if (!path)
++        continue;
++      std::optional<MemoryBufferRef> buffer = readFile(*path);
++      if (buffer && identify_magic(buffer->getBuffer()) == file_magic::wasm_object)
++        if (auto *library = dyn_cast<SharedFile>(createObjectFile(*buffer)))
++          indirect.push_back(library);
++    }
++  };
++  for (SharedFile *file : ctx.sharedFiles)
++    follow(file);
++  for (size_t i = 0; i < indirect.size(); ++i)
++    follow(indirect[i]);
++  return indirect;
++}
++
 +// Kandelo: an executable linked against shared libraries carries libc, and the
 +// libraries take libc functions from it. Extract and list every definition a
 +// linked library imports, so a missing one fails this link instead of the
@@ -879,7 +963,17 @@
 +  StringSet<> linked;
 +  for (SharedFile *file : ctx.sharedFiles)
 +    linked.insert(file->soName());
-+  for (SharedFile *file : ctx.sharedFiles) {
++  // The libraries those need take libc functions from the program too. What
++  // one of them defines is not the program's to supply.
++  std::vector<SharedFile *> libraries(ctx.sharedFiles.begin(),
++                                      ctx.sharedFiles.end());
++  StringSet<> indirectlyDefined;
++  for (SharedFile *file : findIndirectLibraries()) {
++    file->forEachKandeloName(
++        [&](StringRef name) { indirectlyDefined.insert(name); });
++    libraries.push_back(file);
++  }
++  for (SharedFile *file : libraries) {
 +    const WasmDylinkInfo &info = file->getWasmObj()->dylinkInfo();
 +    // As ld does for ELF: a library whose own dependencies are not all on the
 +    // command line may still find the symbol there at run time.
@@ -887,6 +981,10 @@
 +        info.Needed, [&](StringRef name) { return linked.contains(name); });
 +    StringSet<> weak;
 +    auto require = [&](StringRef name) {
++      if (indirectlyDefined.contains(name))
++        if (Symbol *sym = symtab->find(name);
++            !sym || !sym->isDefined() || sym->isShared())
++          return;
 +      Symbol *sym = handleUndefined(name, "<shared library>");
 +      if (sym && sym->isDefined() && !sym->isShared())
 +        sym->kandeloLibraryNeeds = true;
@@ -924,7 +1022,7 @@
  static void handleLibcall(StringRef name) {
    Symbol *sym = symtab->find(name);
    if (sym && sym->isLazy() && isa<BitcodeFile>(sym->getFile())) {
-@@ -1283,7 +1862,8 @@ static void splitSections() {
+@@ -1283,7 +1936,8 @@ static void splitSections() {
  
  static bool isKnownZFlag(StringRef s) {
    // For now, we only support a very limited set of -z flags
@@ -934,7 +1032,7 @@
  }
  
  // Report a warning for an unknown -z option.
-@@ -1395,6 +1975,16 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
+@@ -1395,6 +2049,16 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
    for (auto *arg : args.filtered(OPT_undefined))
      handleUndefined(arg->getValue(), "<internal>");
  
@@ -951,7 +1049,7 @@
    // Handle the `--export <sym>` options
    // This works like --undefined but also exports the symbol if its found
    for (auto &iter : ctx.arg.exportedSymbols)
-@@ -1503,6 +2093,8 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
+@@ -1503,6 +2167,8 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
      symtab->handleWeakUndefines();
    }
  
@@ -960,7 +1058,7 @@
    if (entrySym)
      entrySym->setHidden(false);
  
-@@ -1519,6 +2111,23 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
+@@ -1519,6 +2185,23 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
    // Do size optimizations: garbage collection
    markLive();
  
@@ -1186,7 +1284,7 @@
  void ObjFile::parseLazy() {
    LLVM_DEBUG(dbgs() << "ObjFile::parseLazy: " << toString(this) << " "
                      << wasmObj.get() << "\n");
-@@ -432,8 +450,100 @@ ObjFile::ObjFile(MemoryBufferRef m, StringRef archiveName, bool lazy)
+@@ -432,8 +450,121 @@ ObjFile::ObjFile(MemoryBufferRef m, StringRef archiveName, bool lazy)
      markLive();
  }
  
@@ -1263,6 +1361,27 @@
 +  return true;
 +}
 +
++void SharedFile::forEachKandeloName(function_ref<void(StringRef)> visit) const {
++  using namespace llvm::support::endian;
++  for (const SectionRef &ref : wasmObj->sections()) {
++    const WasmSection &section = wasmObj->getWasmSection(ref);
++    if (section.Type != WASM_SEC_CUSTOM || section.Name != "kandelo.dynsym.v1")
++      continue;
++    ArrayRef<uint8_t> index = section.Content;
++    if (index.size() < 16)
++      return;
++    size_t count = std::min<size_t>(read32le(index.data() + 8),
++                                    (index.size() - 16) / 16);
++    for (size_t i = 0; i < count; ++i) {
++      uint32_t offset = read32le(index.data() + 16 + i * 16);
++      if (offset >= index.size())
++        return;
++      const char *text = reinterpret_cast<const char *>(index.data()) + offset;
++      visit(StringRef(text, strnlen(text, index.size() - offset)));
++    }
++  }
++}
++
 +StringRef SharedFile::soName() const {
 +  for (const SectionRef &ref : wasmObj->sections()) {
 +    const WasmSection &section = wasmObj->getWasmSection(ref);
@@ -1301,11 +1420,13 @@
    Symbol *getSymbol(uint32_t index) const { return symbols[index]; }
    FunctionSymbol *getFunctionSymbol(uint32_t index) const;
    DataSymbol *getDataSymbol(uint32_t index) const;
-@@ -155,6 +160,21 @@ public:
+@@ -155,6 +160,23 @@ public:
    explicit SharedFile(MemoryBufferRef m) : WasmFileBase(SharedKind, m) {}
  
    void parse();
 +  bool parseKandeloIndex();
++  // Each name in the dynamic symbol index, without adding symbols.
++  void forEachKandeloName(llvm::function_ref<void(llvm::StringRef)> visit) const;
 +  // The name a user of this library records: its -soname, or its file name.
 +  llvm::StringRef soName() const;
 +  // Built for programs to link against, not a plugin.
@@ -1451,6 +1572,19 @@
  defm export_dynamic: B<"export-dynamic",
      "Put symbols in the dynamic symbol table",
      "Do not put symbols in the dynamic symbol table (default)">;
+@@ -134,6 +167,12 @@ defm reproduce: EEq<"reproduce", "Dump linker invocation and input files for deb
+ 
+ defm rpath: Eq<"rpath", "Add a DT_RUNPATH to the output">;
+ 
++// Kandelo: libraries record run paths of the system they are for, which can be
++// elsewhere on the machine that links.
++defm kandelo_path_map: Eq<"kandelo-path-map",
++  "Look for libraries of the run path directory <from> in <to>">,
++  MetaVarName<"<from>=<to>">;
++
+ defm rsp_quoting: Eq<"rsp-quoting", "Quoting style for response files">,
+   MetaVarName<"[posix,windows]">;
+ 
 --- a/lld/wasm/Relocations.cpp
 +++ b/lld/wasm/Relocations.cpp
 @@ -18,6 +18,17 @@ using namespace llvm::wasm;
