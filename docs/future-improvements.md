@@ -2130,6 +2130,28 @@ Future cleanup:
 
 ## User-space programs
 
+### Limit a program's arguments only by their total size
+
+`execve()` and `posix_spawn()` fail with `E2BIG` when one argument or
+environment string is longer than 64 KiB, or when there are more than 4,096 of
+either, although all of them together may take 4 MiB (`ARG_MAX`). macOS and
+the BSDs limit only the total. Linux also limits one string, to 128 KiB. So on
+Kandelo `rm *` fails in a directory with 5,000 files, and ICU's build fails
+because it gives `sh -c` a 112 KB command.
+
+The limits are `PROCESS_METADATA_ENTRY_MAX_BYTES` and
+`PROCESS_STARTUP_MAX_{ARGV,ENVP}_COUNT` in `crates/shared/src/lib.rs`. Each
+program's startup code (`libc/musl-overlay/crt/crt1.c`) has them compiled in: a
+table with one length for every possible string, and a trap when a string or
+the count is over the limit. The kernel can't give an existing program more,
+so lifting them needs programs built again, and fits the next ABI version.
+
+- Size the length table in `crt1.c` by the counts the kernel reports.
+- Keep `ARG_MAX` as the only limit in `runtime-core` (`exec_request.rs`,
+  `spawn.rs`, `process.rs`), `posix_spawn.c`, `setenv()`, `putenv()` and the
+  host's `kernel-worker.ts` and `worker-main.ts`.
+- Check the buffers sized by one string (`channel_scratch.rs`).
+
 ### Engine call-stack exhaustion is still uncatchable
 
 The linear-memory shadow stack now has a per-thread overflow check. See
