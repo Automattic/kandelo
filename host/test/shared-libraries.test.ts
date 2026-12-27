@@ -62,6 +62,19 @@ describe.each([["wasm32", "sysroot"], ["wasm64", "sysroot64"]])("%s programs lin
     expect(await machine.libraries()).toEqual({ compiles: 2, live: 2 });
   });
 
+  it.skipIf(!ready)("compiles a library larger than 64 MiB once", { timeout: 60_000 }, async () => {
+    // LLVM's library is this large. A custom section is id 0, then the
+    // section's size and a name, here empty.
+    const padding = 70_000_000;
+    const size = [0, 7, 14, 21].map((shift) => ((padding >> shift) & 0x7f) | (shift < 21 ? 0x80 : 0));
+    const library = Buffer.concat([readFileSync(join(out, "libbase.so.1")), Buffer.from([0, ...size]), Buffer.alloc(padding)]);
+    await boot({ ...files(), "/usr/lib/libbase.so.1": library });
+    expect(await machine.run("/bin/program-b")).toEqual(PROGRAM_B_OUTPUT);
+    await vi.waitFor(async () => expect((await machine.libraries()).live).toBe(2), 10_000);
+    expect(await machine.run("/bin/program-b")).toEqual(PROGRAM_B_OUTPUT);
+    expect(await machine.libraries()).toEqual({ compiles: 2, live: 2 });
+  });
+
   it.skipIf(!ready)("shares them with a program that uses dlopen, in either order", { timeout: 60_000 }, async () => {
     for (const programs of [["program-b", "program-c"], ["program-c", "program-b"]]) {
       await boot();

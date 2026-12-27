@@ -247,6 +247,7 @@ import {
   LOADER_INSPECT,
   LOADER_MAP,
   LOADER_MAX_IMPORTS,
+  LOADER_MAX_LIBRARY_BYTES,
   LOADER_RETIRE,
   LOADER_MODULE,
   LOADER_REASON,
@@ -2338,7 +2339,7 @@ export function buildDlopenImports(
    *  the last read, before it is closed (a failure there fails the read). */
   const readDependencyFile = (
     path: string,
-    maxBytes = 64 * 1024 * 1024,
+    maxBytes: number = LOADER_MAX_LIBRARY_BYTES,
     open?: { flags: number; beforeClose: (fd: number) => void },
   ): Uint8Array | null => {
     if (path.includes("\0")) {
@@ -2715,7 +2716,7 @@ export function buildDlopenImports(
       }
       if (action === LOADER_INSPECT) {
         inspected = undefined;
-        if (readField(1) > 64 * 1024 * 1024) return -22;
+        if (readField(1) > LOADER_MAX_LIBRARY_BYTES) return -22;
         const source = guestRange(readField(0), readField(1), "guest module bytes");
         const output = guestRange(readField(2), readField(3), "guest module metadata");
         const bytes = readProcessBytes(memory, source.offset, source.length);
@@ -2801,7 +2802,7 @@ export function buildDlopenImports(
       if (action === LOADER_MAP) {
         const name = guestMappingName(readField(2));
         if (preparedGuestModule || loadedLibraries.has(name) ||
-            readField(1) > 64 * 1024 * 1024) return -22;
+            readField(1) > LOADER_MAX_LIBRARY_BYTES) return -22;
         const source = guestRange(readField(0), readField(1), "guest module bytes");
         const prepared = inspected;
         inspected = undefined;
@@ -3088,7 +3089,7 @@ export function buildDlopenImports(
             // The kernel decides whether the file read is this library's
             // variant (runtime_core::side_module_variant); this worker only
             // reads it and checks it instantiates the bytes admitted.
-            bytes = readDependencyFile(path, 64 * 1024 * 1024, {
+            bytes = readDependencyFile(path, LOADER_MAX_LIBRARY_BYTES, {
               flags: OPEN_FLAGS.O_RDONLY | OPEN_FLAGS.O_NOFOLLOW | OPEN_FLAGS.O_CLOEXEC,
               beforeClose: (fd) => {
                 const buffer = allocateMemory(64, 1);
