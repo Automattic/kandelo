@@ -12240,16 +12240,15 @@ pub fn sys_madvise(
 /// Supports shrink, in-place growth when the pages after the mapping are
 /// free, `MREMAP_MAYMOVE` (the kernel picks the new address) and
 /// `MREMAP_FIXED` (the caller does, replacing what was mapped there). The
-/// kernel only moves the mapping records: the host copies the bytes in its
-/// SYS_MREMAP post-syscall step (`host/src/kernel-worker.ts`), because the
-/// process's memory is not the kernel's.
+/// host copies the bytes ([`HostIO::proc_copy_memory`]), because the process's
+/// memory is not the kernel's.
 ///
 /// Refused, each with the errno named:
 /// - a zero old length (Linux duplicates a shared mapping; Wasm linear memory
 ///   cannot alias two addresses), `MREMAP_DONTUNMAP` and unknown flags:
 ///   `EINVAL`;
-/// - part of a `MAP_SHARED` mapping (its host coherence tracker covers the
-///   whole mapping): `EINVAL`;
+/// - part of a `MAP_SHARED` mapping (its coherence tracker covers the whole
+///   mapping): `EINVAL`;
 /// - growing or moving a device mapping, and growing a `MAP_PRIVATE` file
 ///   mapping (the kernel keeps no reference to the file to read the added
 ///   pages from): `EFAULT`, as Linux answers for a non-expandable mapping.
@@ -12510,26 +12509,10 @@ pub fn sys_unsetenv(proc: &mut Process, name: &[u8]) -> Result<(), Errno> {
     Ok(())
 }
 
-/// The host's generic MAP_SHARED tracker must be restricted to descriptors
-/// whose `pwrite` path reaches persistent host storage. Device mappings and
-/// in-kernel regular-looking files own their state elsewhere.
-pub fn fd_supports_mmap_writeback(proc: &Process, fd: i32) -> bool {
-    let Ok(entry) = proc.fd_table.get(fd) else {
-        return false;
-    };
-    let Some(ofd) = proc.ofd_table.get(entry.ofd_ref.0) else {
-        return false;
-    };
-    ofd.file_type == FileType::Regular
-        && ofd.host_handle >= 0
-        && (ofd.status_flags() & O_ACCMODE) == O_RDWR
-}
-
 /// mmap -- supports anonymous, file-backed MAP_PRIVATE and MAP_SHARED mappings.
 /// Every mapping is allocated as an anonymous region. A private one of a file
 /// is filled here ([`MappingFill`]). One that is shared is filled, and kept
-/// equal to its file, by the shared-mapping table or by the host, whichever
-/// has the file's bytes.
+/// equal to its file, by the shared-mapping table.
 ///
 /// Special case: when `fd` resolves to `/dev/fb0`, the mapping is recorded
 /// as a framebuffer binding and the host is notified so it can mirror the
@@ -26832,31 +26815,27 @@ pub(crate) mod tests {
         assert_eq!(sys_fsync(proc, &mut host, fd), Err(Errno::EBADF), "and still closes");
     }
 
-    /// A host-mounted file's mapping writeback failed in the host: the open
-    /// descriptions of that file (identified by host device and inode, as
-    /// for locks) report EIO once from fsync/close, except the descriptor
-    /// whose own syscall already reported it.
+    /// The descriptions of a file of a host directory are found by its device
+    /// and inode, whichever handle each has.
     #[test]
-    fn a_host_file_writeback_error_is_reported_once_per_description_except_the_told_one() {
+    fn a_host_file_writeback_error_is_reported_once_per_description() {
         use crate::fd::OpenFileDescRef;
         let mut table = crate::process_table::ProcessTable::new();
         let pid = table.create_process().unwrap();
-        let (told, other) = {
+        let [one, two, unrelated] = [(40, 99), (41, 99), (42, 98)].map(|(handle, ino)| {
             let proc = table.get_mut(pid).unwrap();
-            let mut open = |handle: i64| {
-                let idx = proc.ofd_table.create(FileType::Regular, O_RDWR, handle, b"/mnt/data".to_vec());
-                proc.ofd_table.get_mut(idx).unwrap().file_id =
-                    Some(crate::lock::FileId::Host { dev: 7, ino: 99 });
-                proc.fd_table.alloc(OpenFileDescRef(idx), 0).unwrap()
-            };
-            (open(40), open(41))
-        };
-        crate::writeback_loss::note_host_file_writeback_error(&table, 7, 99, Some((pid, told)));
+            let idx = proc.ofd_table.create(FileType::Regular, O_RDWR, handle, b"/mnt/data".to_vec());
+            proc.ofd_table.get_mut(idx).unwrap().file_id = Some(crate::lock::FileId::Host { dev: 7, ino });
+            proc.fd_table.alloc(OpenFileDescRef(idx), 0).unwrap()
+        });
+        crate::writeback_loss::note_file_writeback_error(&table, &crate::memory::file_identity_key(7, 99).unwrap());
         let mut host = MockHostIO::new();
         let proc = table.get_mut(pid).unwrap();
-        assert_eq!(sys_fsync(proc, &mut host, told), Ok(()), "already told by its own syscall");
-        assert_eq!(sys_fsync(proc, &mut host, other), Err(Errno::EIO));
-        assert_eq!(sys_fsync(proc, &mut host, other), Ok(()));
+        for fd in [one, two] {
+            assert_eq!(sys_fsync(proc, &mut host, fd), Err(Errno::EIO));
+            assert_eq!(sys_fsync(proc, &mut host, fd), Ok(()));
+        }
+        assert_eq!(sys_fsync(proc, &mut host, unrelated), Ok(()));
     }
 
     mod dri_cleanup_status {
@@ -36994,44 +36973,9 @@ pub(crate) mod tests {
         let mut host = MockHostIO::new();
         // Open a file to get a valid fd
         let fd = sys_open(&mut proc, &mut host, b"/tmp/mmaptest_shared", 0x42, 0o644).unwrap(); // O_CREAT|O_RDWR
-                                                                                                // MAP_SHARED should succeed (allocates region, host does population + tracking)
+                                                                                                // MAP_SHARED should succeed (the shared-mapping table fills it)
         let addr = sys_mmap(&mut proc, &mut host, 0, 4096, 3, 0x01, fd, 0).unwrap(); // PROT_READ|WRITE, MAP_SHARED
         assert_ne!(addr, 0xFFFFFFFF);
-    }
-
-    #[test]
-    fn mmap_writeback_capability_requires_a_writable_host_regular_file() {
-        fn install_fd(
-            proc: &mut Process,
-            file_type: FileType,
-            flags: u32,
-            host_handle: i64,
-        ) -> i32 {
-            let ofd = proc
-                .ofd_table
-                .create(file_type, flags, host_handle, b"/mapped".to_vec());
-            proc.fd_table.alloc(OpenFileDescRef(ofd), 0).unwrap()
-        }
-
-        let mut proc = Process::new(41);
-        let host_rdwr = install_fd(&mut proc, FileType::Regular, O_RDWR, 50);
-        let host_wronly = install_fd(&mut proc, FileType::Regular, O_WRONLY, 51);
-        let host_rdonly = install_fd(&mut proc, FileType::Regular, O_RDONLY, 52);
-        let invalid_access = install_fd(&mut proc, FileType::Regular, O_ACCMODE, 54);
-        let synthetic = install_fd(&mut proc, FileType::Regular, O_RDWR, -100);
-        let memfd = install_fd(&mut proc, FileType::MemFd, O_RDWR, -1);
-        let device = install_fd(&mut proc, FileType::CharDevice, O_RDWR, -5);
-        let directory = install_fd(&mut proc, FileType::Directory, O_RDWR, 53);
-
-        assert!(fd_supports_mmap_writeback(&proc, host_rdwr));
-        assert!(!fd_supports_mmap_writeback(&proc, host_wronly));
-        assert!(!fd_supports_mmap_writeback(&proc, host_rdonly));
-        assert!(!fd_supports_mmap_writeback(&proc, invalid_access));
-        assert!(!fd_supports_mmap_writeback(&proc, synthetic));
-        assert!(!fd_supports_mmap_writeback(&proc, memfd));
-        assert!(!fd_supports_mmap_writeback(&proc, device));
-        assert!(!fd_supports_mmap_writeback(&proc, directory));
-        assert!(!fd_supports_mmap_writeback(&proc, 999));
     }
 
     #[test]

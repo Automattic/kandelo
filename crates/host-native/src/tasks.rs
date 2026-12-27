@@ -10,12 +10,12 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread::{self, JoinHandle};
 
 use anyhow::{Context, Result, ensure};
-use wasm_posix_shared::ChannelStatus;
+use wasm_posix_shared::{ChannelStatus, channel::SYSCALL_OFFSET};
 use wasm_posix_shared::process_memory::THREAD_SLOT_CHANNEL_PRIMARY_PAGE;
 use wasm_posix_shared::thread_slot_contract::LAUNCH_RECORD_BYTES;
 use wasmtime::SharedMemory;
 
-use crate::{GUEST_THREAD_STACK, Guest, PAGE_BYTES, Startup, atomic_status, u64_at};
+use crate::{GUEST_THREAD_STACK, Guest, PAGE_BYTES, Startup, atomic_status, read, u32_at, u64_at};
 use std::sync::atomic::Ordering;
 
 /// What a guest thread tells the pump. The number is its thread id.
@@ -199,6 +199,21 @@ impl Tasks {
             },
         );
         Ok(())
+    }
+
+    /// What every guest thread does now, to tell a hang from a slow machine.
+    pub fn describe(&self) -> String {
+        let describe = |(tid, task): (&u32, &Task)| {
+            let pending = atomic_status(&task.memory, task.channel).load(Ordering::Acquire) == ChannelStatus::Pending as u32;
+            let call = read(&task.memory, task.channel + SYSCALL_OFFSET as u64, 4).map_or(0, |bytes| u32_at(&bytes, 0));
+            let does = match (&task.parked, pending) {
+                (Some(_), _) => format!("waits in the kernel in call {call}"),
+                (None, true) => format!("has asked for call {call}"),
+                (None, false) => format!("runs after call {call}"),
+            };
+            format!("thread {tid} of process {} {does}", task.pid)
+        };
+        self.tasks.iter().map(describe).collect::<Vec<_>>().join(", ")
     }
 
     pub fn park(&mut self, tid: u32, parked: Parked) -> Result<()> {

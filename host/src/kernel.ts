@@ -632,21 +632,6 @@ export class WasmPosixKernel {
     number,
     { name: string; type: number; ino: number | bigint }
   >();
-  /**
-   * Extra host-handle ownership held by regular-file MAP_SHARED backings.
-   * The Rust kernel emits host_close only after the last guest descriptor is
-   * gone; a mapping retain defers that physical close until its backing is
-   * also released.
-   */
-  private retainedHostFileHandles = new Map<
-    number,
-    { mappingRefs: number; descriptorClosePending: boolean }
-  >();
-  /** Active synchronous host_fstat capture used by mmap preflight. */
-  private fstatHandleCapture: {
-    token: object;
-    handle: number | null;
-  } | null = null;
   isThreadWorker = false;
   /**
    * Live `/dev/fb0` mappings the kernel has reported via
@@ -1021,73 +1006,6 @@ export class WasmPosixKernel {
       throw new KernelScratchError(`${field} exceeds its declared capacity`);
     }
     return { offset, length, end };
-  }
-
-  /**
-   * Begin capturing the concrete host handle used by one synchronous fstat.
-   *
-   * WHY: the worker must invoke the kernel export directly inside its active
-   * scratch lease; accepting an opaque callback here would let a primitive
-   * scratch address cross a boundary that cannot revoke it. The token makes
-   * the begin/finish pair exact while a `finally` at the caller preserves the
-   * synchronous capture lifetime.
-   */
-  beginFstatHandleCapture(): object {
-    if (this.fstatHandleCapture) {
-      throw new Error("nested host fstat handle capture");
-    }
-    const token = {};
-    this.fstatHandleCapture = { token, handle: null };
-    return token;
-  }
-
-  /**
-   * Finish the exact synchronous fstat capture started by the matching token.
-   */
-  finishFstatHandleCapture(token: object): number | null {
-    const capture = this.fstatHandleCapture;
-    if (!capture || capture.token !== token) {
-      throw new Error("mismatched host fstat handle capture");
-    }
-    this.fstatHandleCapture = null;
-    return capture.handle;
-  }
-
-  /** Retain one mapping-owned reference to an existing host file handle. */
-  retainHostFileHandle(handle: number): void {
-    if (!Number.isSafeInteger(handle) || handle < 0) {
-      throw new Error(`invalid host file handle ${handle}`);
-    }
-    const retained = this.retainedHostFileHandles.get(handle);
-    if (retained) {
-      if (retained.descriptorClosePending) {
-        throw new Error(`cannot retain closed host file handle ${handle}`);
-      }
-      retained.mappingRefs++;
-      return;
-    }
-    this.retainedHostFileHandles.set(handle, {
-      mappingRefs: 1,
-      descriptorClosePending: false,
-    });
-  }
-
-  /**
-   * Release one mapping-owned reference. If the guest descriptor lifetime
-   * ended first, this performs the deferred physical backend close.
-   */
-  releaseHostFileHandle(handle: number): number {
-    const retained = this.retainedHostFileHandles.get(handle);
-    if (!retained || retained.mappingRefs <= 0) return -9; // EBADF
-    retained.mappingRefs--;
-    if (retained.mappingRefs > 0) return 0;
-    this.retainedHostFileHandles.delete(handle);
-    if (!retained.descriptorClosePending) return 0;
-    try {
-      return this.#files.close(handle);
-    } catch (e) {
-      return negErrno(e);
-    }
   }
 
   #createKernelMemory(pointerWidth: 4 | 8, initialPages: number): WebAssembly.Memory {
@@ -2589,12 +2507,6 @@ export class WasmPosixKernel {
       return 0;
     }
 
-    const retained = this.retainedHostFileHandles.get(h);
-    if (retained) {
-      retained.descriptorClosePending = true;
-      return 0;
-    }
-
     try {
       return this.#files.close(h);
     } catch (e) {
@@ -3012,7 +2924,6 @@ export class WasmPosixKernel {
     try {
       const stat = this.#files.fstat(h);
       this.#writeStatToMemory(destination, stat);
-      if (this.fstatHandleCapture) this.fstatHandleCapture.handle = h;
       return 0;
     } catch (e) {
       return negErrno(e);

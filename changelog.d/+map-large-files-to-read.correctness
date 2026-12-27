@@ -1,0 +1,1 @@
+**Programs can map large files to read them.** A shared, read-only mapping (`mmap` with `MAP_SHARED` and `PROT_READ`) failed with "Out of memory" when the file was larger than the kernel's memory for input and output, 64 MiB in a desktop browser. Now only the memory of the program limits it.

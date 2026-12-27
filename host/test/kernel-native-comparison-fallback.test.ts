@@ -63,14 +63,11 @@ describe("normal kernel native-comparison fallback", () => {
     const fd = call(ABI_SYSCALLS.MemfdCreate, [BigInt(pointer + CH_DATA), 0n], new TextEncoder().encode("snapshot-fallback\0"));
     expect(fd).toBeGreaterThanOrEqual(0n);
     expect(call(ABI_SYSCALLS.Ftruncate, [fd, 4096n])).toBe(0n);
-    // As the kernel worker does: the process's mmap prepares the kernel-file
-    // mapping, then the host commits it once process memory covers it.
     expect(call(ABI_SYSCALLS.Mmap, [65536n, 4096n, PROT_READ_WRITE, MAP_SHARED_FIXED, fd, 0n])).toBe(65536n);
-    expect(exports.kernel_shared_mapping_file_track(pid, 65536n, Number(fd), 4096n, 0n, 1, BigInt(processMemory.buffer.byteLength))).toBe(0);
     const expected = Uint8Array.from({ length: 4096 }, (_, i) => (i * 31 + 23) & 255);
     new Uint8Array(processMemory.buffer, 65536, expected.length).set(expected);
     statuses.length = 0; reads = 0;
-    expect(exports.kernel_shared_mapping_sync_process(pid, 1)).toBe(0);
+    expect(call(ABI_SYSCALLS.Msync, [65536n, 4096n, 4n])).toBe(0n);
     expect(statuses.length).toBeGreaterThan(0);
     expect(statuses.every(status => status === 2)).toBe(true);
     expect(reads).toBeGreaterThan(0);
@@ -78,11 +75,10 @@ describe("normal kernel native-comparison fallback", () => {
     expect(new Uint8Array(access.memory()!.buffer, pointer + CH_DATA, expected.length)).toEqual(expected);
     // An equal observation must still take a real owned read under fallback.
     statuses.length = 0; reads = 0;
-    expect(exports.kernel_shared_mapping_sync_process(pid, 1)).toBe(0);
+    expect(call(ABI_SYSCALLS.Msync, [65536n, 4096n, 4n])).toBe(0n);
     expect(statuses.length).toBeGreaterThan(0);
     expect(statuses.every(status => status === 2)).toBe(true);
     expect(reads).toBeGreaterThan(0);
-    expect(exports.kernel_shared_mapping_release_process(pid, 0, 0)).toBe(0);
     expect(exports.kernel_remove_process(pid)).toBe(0);
   });
 });

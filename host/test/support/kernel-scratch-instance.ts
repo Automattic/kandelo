@@ -58,7 +58,7 @@ function signatures(
       parameters: [pointer, i32, i32],
       result: i32,
     },
-    kernel_settle_wakeup_events: { parameters: [], result: i32 },
+    kernel_settle_wakeup_events: { parameters: [i32], result: i32 },
     kernel_take_pty_readiness_changed: {
       parameters: [],
       result: i32,
@@ -105,10 +105,6 @@ function signatures(
     },
     kernel_swap_poll_sigmask: {
       parameters: [i32, i32, i64],
-      result: i32,
-    },
-    kernel_fd_supports_mmap_writeback: {
-      parameters: [i32, i32],
       result: i32,
     },
     kernel_find_listener_fd_by_accept_wake: {
@@ -281,32 +277,7 @@ function signatures(
     },
     // Kernel-owned shared mappings (SysV attachments and kernel-file
     // MAP_SHARED). The table is Rust-owned; these are the host's entry points.
-    kernel_shared_mapping_process_count: { parameters: [i32], result: i32 },
-    kernel_shared_mapping_sync_process: { parameters: [i32, i32], result: i32 },
-    kernel_shared_mapping_release_process: {
-      parameters: [i32, i32, i32],
-      result: i32,
-    },
-    kernel_shared_mapping_inherit: { parameters: [i32, i32, i64], result: i32 },
-    kernel_shared_mapping_file_track: {
-      parameters: [i32, i64, i32, i64, i64, i32, i64],
-      result: i32,
-    },
-    kernel_shared_mapping_flush: { parameters: [i32, i64, i64], result: i32 },
-    kernel_report_host_mapping_writeback_error: { parameters: [i32, i64, i64, i64, i32], result: i32 },
-    kernel_shared_mapping_unmap: { parameters: [i32, i64, i64], result: i32 },
-    kernel_shared_mapping_remap: {
-      parameters: [i32, i64, i64, i64],
-      result: i32,
-    },
-    kernel_shared_mapping_prepare_write: {
-      parameters: [i32, i64, i64],
-      result: i32,
-    },
-    kernel_shared_mapping_protect: {
-      parameters: [i32, i64, i64, i32],
-      result: i32,
-    },
+    kernel_shared_mapping_inherit: { parameters: [i32, i32], result: i32 },
     kernel_mq_drain_notification: {
       parameters: [pointer, i32],
       result: i32,
@@ -518,7 +489,7 @@ function signatures(
       parameters: [i32, pointer, i32],
       result: i32,
     },
-    kernel_syscall_history_forget: {
+    kernel_process_detached: {
       parameters: [i32],
     },
     kernel_inject_connection: {
@@ -794,7 +765,7 @@ export function createKernelScratchTestInstance(
       // Fixtures that do not model the trace have nothing to record; a test
       // that checks the trace still supplies these exports.
       if (implementation === undefined
-        && (name === "kernel_trace_syscall" || name === "kernel_syscall_history_forget")) {
+        && (name === "kernel_trace_syscall" || name === "kernel_process_detached")) {
         return;
       }
       // Structural fixtures without terminal mutations have no coalesced

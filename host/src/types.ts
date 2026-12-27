@@ -121,14 +121,6 @@ export interface StatResult {
   ctimeMs: number;
 }
 
-/**
- * What names one host file, by what the host reports for it: the same through
- * every name and every open handle. `null` if the host gives it no number.
- */
-export function hostFileKey(stat: Pick<StatResult, "dev" | "ino">): string | null {
-  return stat.ino > 0 ? `${stat.dev}:${stat.ino}` : null;
-}
-
 export interface StatfsResult {
   type: number;
   bsize: number;

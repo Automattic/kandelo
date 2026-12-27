@@ -5042,4 +5042,29 @@ little room left for the kernel. `small` is 1 on JavaScriptCore, where the
 kernel then asks for 32 KiB, and 0 elsewhere, where it asks for 64 KiB. Each
 in-thread system call makes the same check.
 
+### Host adapter 125
+
+The kernel keeps every shared mapping, those of files in host directories
+included, inside calls that the host makes anyway:
+
+- `mmap`, `munmap`, `mremap`, `mprotect` and `msync` are finished when
+  `kernel_handle_channel` returns. A full journal (`EAGAIN` and
+  `kernel_rootfs_take_compaction_request`) is handled as for any other call.
+- `kernel_settle_wakeup_events(completing)` takes the process that a call was
+  just answered for, once all that the call wrote is in its memory, or 0. The
+  flag `SETTLED_NOT_SHARED` in its result says that the call fails with `EIO`.
+- `kernel_process_detached(pid)` replaces `kernel_syscall_history_forget`. The
+  host calls it while the memory of the process is still there.
+- `kernel_shared_mapping_inherit(parent, child)` no longer takes the length of
+  the child's memory.
+- The grouped completion command `captureDispatch` is gone, and
+  `captureExecute` has its number, 14. Hosts used the first when they had work
+  of their own to do for shared mappings before a call.
+
+These exports are gone: `kernel_shared_mapping_process_count`,
+`_sync_process`, `_release_process`, `_file_track`, `_anonymous_track`,
+`_flush`, `_unmap`, `_remap`, `_prepare_write` and `_protect`,
+`kernel_fd_supports_mmap_writeback` and
+`kernel_report_host_mapping_writeback_error`.
+
 Programs keep ABI 56. Rebuild the kernel and host together.

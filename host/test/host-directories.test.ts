@@ -19,7 +19,6 @@ const {
 const { tmpdir } = await import("node:os");
 const { join } = await import("node:path");
 const { AT_FLAGS, FILE_MODES, OPEN_FLAGS, PATHCONF_NAMES } = await import("../src/generated/abi");
-const { hostFileKey } = await import("../src/types");
 const { HostDirectories, NodePlatformIO, windowsDriveMounts } = await import("../src/vfs/host-directories");
 const { NodeTimeProvider } = await import("../src/vfs/time");
 const { ST_NOSUID } = await import("../src/vfs/types");
@@ -239,14 +238,13 @@ describe("files", () => {
     const { io, dir } = mounted();
     writeFileSync(join(root, "file"), "abcdef");
     const handle = io.openat(dir, "file", O_RDWR, 0);
-    const before = hostFileKey(io.fstat(handle));
+    const { dev, ino } = io.fstat(handle);
     io.renameat(dir, "file", dir, "renamed");
     writeFileSync(join(root, "file"), "replacement");
     io.write(handle, encode("X"), 2, 1);
     expect(readFileSync(join(root, "renamed"), "utf8")).toBe("abXdef");
     io.unlinkat(dir, "renamed", 0);
-    expect(io.fstat(handle).size).toBe(6);
-    expect(hostFileKey(io.fstat(handle))).toBe(before);
+    expect(io.fstat(handle)).toMatchObject({ size: 6, dev, ino });
     expect(io.fpathconf(handle, PATHCONF_NAMES.TIMESTAMP_RESOLUTION)).toBe(1_000_000);
     expect(readFileSync(join(root, "file"), "utf8")).toBe("replacement");
   });
@@ -268,14 +266,9 @@ describe("files", () => {
     writeFileSync(join(root, "original"), "one");
     linkSync(join(root, "original"), join(root, "alias"));
     writeFileSync(join(root, "other"), "two");
-    const key = (name: string) => hostFileKey(io.fstatat(dir, name, 0));
-    expect(key("alias")).toBe(key("original"));
-    expect(key("other")).not.toBe(key("original"));
-    expect(io.fstatat(dir, "alias", 0).nlink).toBe(2);
-
-    const dev = (1n << 60n) + 17n;
-    expect(hostFileKey({ dev, ino: 2n })).not.toBe(hostFileKey({ dev: dev + 1n, ino: 2n }));
-    expect(hostFileKey({ dev, ino: 0n })).toBeNull();
+    const { dev, ino } = io.fstatat(dir, "original", 0);
+    expect(io.fstatat(dir, "other", 0)).not.toMatchObject({ dev, ino });
+    expect(io.fstatat(dir, "alias", 0)).toMatchObject({ dev, ino, nlink: 2 });
   });
 });
 

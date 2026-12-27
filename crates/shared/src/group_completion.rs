@@ -47,8 +47,7 @@ pub mod command {
     pub const DISPATCH: u32 = 11;
     pub const RETURNED: u32 = 12;
     pub const TERMINAL: u32 = 13;
-    pub const CAPTURE_DISPATCH: u32 = 14;
-    pub const CAPTURE_EXECUTE: u32 = 15;
+    pub const CAPTURE_EXECUTE: u32 = 14;
 }
 pub const COMMANDS: &[(&str, u32)] = &[
     ("bind", command::BIND),
@@ -64,7 +63,6 @@ pub const COMMANDS: &[(&str, u32)] = &[
     ("dispatch", command::DISPATCH),
     ("returned", command::RETURNED),
     ("terminal", command::TERMINAL),
-    ("captureDispatch", command::CAPTURE_DISPATCH),
     ("captureExecute", command::CAPTURE_EXECUTE),
 ];
 pub mod effect {
@@ -138,7 +136,7 @@ impl Request {
             || request.command == C::BIND && (request.channel == 0 || request.channel % 4 != 0)
             || matches!(
                 request.command,
-                C::BIND | C::CAPTURE | C::CAPTURE_DISPATCH | C::CAPTURE_EXECUTE | C::DETACH | C::RESUME
+                C::BIND | C::CAPTURE | C::CAPTURE_EXECUTE | C::DETACH | C::RESUME
             ) && request.token != 0
             || matches!(
                 request.command,

@@ -2613,6 +2613,12 @@ The build image's `/usr/bin/ar`, `ranlib` and `nm` are LLVM's own programs,
 not the SDK driver, so they also run in the guest; a build can use
 `AR=wasm32posix-ar RANLIB=wasm32posix-ranlib NM=wasm32posix-nm` instead.
 
+Programs in the guest and on the host can use the mounted directory at the
+same time. One thing to know: a guest program that has a file mapped with
+`MAP_SHARED` does not notice when the host changes that file, until it maps it
+again. See
+[Host files that outside programs use too](architecture.md#host-files-that-outside-programs-use-too).
+
 The native tool always runs in an operating system sandbox (see
 [Trust boundary](#trust-boundary)): `sandbox-exec` on macOS, and Landlock on
 Linux 5.13 or later with Landlock enabled. A build machine without one

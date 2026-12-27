@@ -2622,7 +2622,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 118,
+      "required_host_adapter_version": 125,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2906,6 +2906,7 @@
       "kernel_posix_timer_fire",
       "kernel_process_attach_exe_handle",
       "kernel_process_attach_exe_path",
+      "kernel_process_detached",
       "kernel_process_metadata_begin",
       "kernel_process_metadata_cancel",
       "kernel_process_metadata_commit",
@@ -2929,7 +2930,6 @@
       "kernel_set_main_channel_addr",
       "kernel_signal_suppress_restart",
       "kernel_syscall_history",
-      "kernel_syscall_history_forget",
       "kernel_syscall_submit_module32_len",
       "kernel_syscall_submit_module32_ptr",
       "kernel_syscall_submit_module64_len",
@@ -2962,7 +2962,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 118,
+    "version": 125,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4757,11 +4757,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_fd_supports_mmap_writeback",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_fdatasync",
       "signature": "(i32) -> (i32)"
     },
@@ -5317,6 +5312,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_process_detached",
+      "signature": "(i32) -> ()"
+    },
+    {
+      "kind": "func",
       "name": "kernel_process_metadata_begin",
       "signature": "(i32) -> (i32)"
     },
@@ -5394,11 +5394,6 @@
       "kind": "func",
       "name": "kernel_remove_process",
       "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_report_host_mapping_writeback_error",
-      "signature": "(i32,i64,i64,i64,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5678,7 +5673,7 @@
     {
       "kind": "func",
       "name": "kernel_settle_wakeup_events",
-      "signature": "() -> (i32)"
+      "signature": "(i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5687,58 +5682,8 @@
     },
     {
       "kind": "func",
-      "name": "kernel_shared_mapping_anonymous_track",
-      "signature": "(i32,i64,i64,i32,i64) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_shared_mapping_file_track",
-      "signature": "(i32,i64,i32,i64,i64,i32,i64) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_shared_mapping_flush",
-      "signature": "(i32,i64,i64) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_shared_mapping_inherit",
-      "signature": "(i32,i32,i64) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_shared_mapping_prepare_write",
-      "signature": "(i32,i64,i64) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_shared_mapping_process_count",
-      "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_shared_mapping_protect",
-      "signature": "(i32,i64,i64,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_shared_mapping_release_process",
-      "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_shared_mapping_remap",
-      "signature": "(i32,i64,i64,i64) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_shared_mapping_sync_process",
       "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_shared_mapping_unmap",
-      "signature": "(i32,i64,i64) -> (i32)"
     },
     {
       "kind": "func",
@@ -5774,11 +5719,6 @@
       "kind": "func",
       "name": "kernel_syscall_history",
       "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_syscall_history_forget",
-      "signature": "(i32) -> ()"
     },
     {
       "kind": "func",
@@ -8701,8 +8641,7 @@
         "ack": 7,
         "bind": 1,
         "capture": 2,
-        "captureDispatch": 14,
-        "captureExecute": 15,
+        "captureExecute": 14,
         "complete": 3,
         "detach": 5,
         "dispatch": 11,
@@ -14733,6 +14672,7 @@
       "deviceNotice": 4294967294,
       "fenceReady": 4294967295
     },
+    "settled_not_shared": 536870912,
     "settled_stopped": 1073741824,
     "types": [
       {

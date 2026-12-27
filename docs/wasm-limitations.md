@@ -77,7 +77,7 @@ Each Kandelo process owns a different WebAssembly `Memory`. Fork copies the
 parent's bytes into a new shared memory for the child; it does not create one
 linear memory that both PIDs can address. Kandelo therefore coordinates
 anonymous `MAP_SHARED`, SysV SHM, and stable-identity regular-file mappings at
-syscall boundaries: changed bytes are merged into a host-owned backing and peer
+syscall boundaries: changed bytes are merged into a backing in the kernel and peer
 updates are imported when a process next enters the kernel.
 
 That closes file/data handoff cases but is not equivalent to shared physical
@@ -92,11 +92,11 @@ Regular-file `MAP_SHARED` has further explicit limits. The backend must provide
 stable device/inode identity. Node and mounted VFS backends provide exact
 live-handle identity, and OPFS assigns session-scoped inode tokens that remain
 stable across simultaneous opens, rename, and unlink-while-open. A backend that
-cannot prove such identity is rejected with `ENOTSUP`. In-kernel memfds also
-return `ENOTSUP` for shared mappings until they have a mapping bridge. Bytes
-beyond EOF are zero-filled or dropped rather than raising Linux's `SIGBUS`, and
-changes made by an external host writer do not invalidate Kandelo's page cache.
-`MAP_PRIVATE` is unaffected by the identity and memfd restrictions.
+cannot prove such identity is rejected with `ENOTSUP`, which does not affect
+`MAP_PRIVATE`. Bytes beyond EOF are zero-filled or dropped rather than raising
+Linux's `SIGBUS`. An existing shared mapping does not notice when a program
+outside Kandelo changes a file in a mounted host directory; see
+[Host files that outside programs use too](architecture.md#host-files-that-outside-programs-use-too).
 
 ## 8. Summary: What Cannot Be Implemented in Wasm
 

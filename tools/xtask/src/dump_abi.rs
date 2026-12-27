@@ -3109,10 +3109,11 @@ pub(crate) fn render_ts_module() -> String {
     }
     out.push_str("} as const;\n");
     out.push_str(&format!(
-        "export const WAKEUP_EVENT_RESERVED_INDICES = {{\n  fenceReady: {},\n  deviceNotice: {},\n}} as const;\nexport const WAKEUP_SETTLED_STOPPED = {} as const;\n\n",
+        "export const WAKEUP_EVENT_RESERVED_INDICES = {{\n  fenceReady: {},\n  deviceNotice: {},\n}} as const;\nexport const WAKEUP_SETTLED_STOPPED = {} as const;\nexport const WAKEUP_SETTLED_NOT_SHARED = {} as const;\n\n",
         shared::wakeup_event_wire::IDX_FENCE_READY,
         shared::wakeup_event_wire::IDX_DEVICE_NOTICE,
-        shared::wakeup_event_wire::SETTLED_STOPPED
+        shared::wakeup_event_wire::SETTLED_STOPPED,
+        shared::wakeup_event_wire::SETTLED_NOT_SHARED
     ));
     out.push_str(&render_ts_device_notice_wire());
     out.push_str(&format!("export const KGPU_HOST_CONTRACT = {} as const;\n\n", kgpu_host_contract()));
@@ -5726,6 +5727,7 @@ fn wakeup_event_wire() -> Value {
             "deviceNotice": shared::wakeup_event_wire::IDX_DEVICE_NOTICE,
         },
         "settled_stopped": shared::wakeup_event_wire::SETTLED_STOPPED,
+        "settled_not_shared": shared::wakeup_event_wire::SETTLED_NOT_SHARED,
     })
 }
 

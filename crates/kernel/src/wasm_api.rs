@@ -1355,13 +1355,10 @@ impl HostIO for WasmHostIO {
 
 /// Production environment for [`crate::memory::SharedMappingTable`].
 ///
-/// The table owns two kinds of shared state here: SysV attachments, whose
-/// segments live in [`crate::ipc::IpcTable`], and `MAP_SHARED` mappings of
-/// files the kernel owns (rootfs, tmpfs, memfd), whose bytes live in the
-/// kernel's own filesystem. Mappings of files on a host-mounted directory and
-/// anonymous `MAP_SHARED` regions are kept coherent by the host
-/// (`host/src/kernel-worker.ts`) and never reach this table, so a host handle
-/// is refused here rather than half-served.
+/// The table keeps SysV attachments, whose segments live in
+/// [`crate::ipc::IpcTable`], anonymous regions, and `MAP_SHARED` mappings of
+/// files, whose bytes are in the kernel's own filesystem or in a host
+/// directory ([`runtime_core::kernel_file_mapping`]).
 ///
 /// Each process owns a separate linear memory the kernel cannot address.
 /// Read/write byte copies cross to the host, and a read-only comparison can
@@ -1562,33 +1559,28 @@ impl crate::memory::SharedMappingIo for WasmSharedMappingIo {
     }
 
     fn fstat_handle(&mut self, handle: i64) -> Result<crate::memory::SharedMappingStat, Errno> {
-        let (size, mode) = runtime_core::kernel_file_mapping::size_and_mode_with_io(handle, &mut WasmHostIO)?;
-        Ok(crate::memory::SharedMappingStat {
-            dev: 0,
-            ino: 0,
-            size,
-            mode,
-            host_handle: Some(handle),
-        })
+        runtime_core::kernel_file_mapping::stat_with_io(handle, &mut WasmHostIO)
     }
 
-    fn handle_identity(
-        &mut self,
-        handle: i64,
-        _dev: u64,
-        _ino: u64,
-    ) -> Option<alloc::string::String> {
+    fn handle_identity(&mut self, handle: i64, dev: u64, ino: u64) -> Option<alloc::string::String> {
+        if self.is_host_file(handle) {
+            return crate::memory::file_identity_key(dev, ino);
+        }
         // A kernel mapping handle names one live object for as long as a
         // backing pins it, so it is the identity; see `kernel_file_mapping`.
         runtime_core::kernel_file_mapping::identity_key(handle)
+    }
+
+    fn is_host_file(&self, handle: i64) -> bool {
+        runtime_core::kernel_file_mapping::is_host_file(handle)
     }
 
     fn content_generation(&mut self, handle: i64) -> Option<u64> {
         runtime_core::kernel_file_mapping::content_generation(handle)
     }
 
-    fn retain_handle(&mut self, handle: i64) -> Result<(), Errno> {
-        runtime_core::kernel_file_mapping::pin(handle)
+    fn retain_file(&mut self, stat: &crate::memory::SharedMappingStat) -> Result<(), Errno> {
+        runtime_core::kernel_file_mapping::pin_file(stat)
     }
 
     fn release_handle(&mut self, handle: i64) {
@@ -3624,6 +3616,7 @@ fn reap_for_init_and_cleanup(pid: u32) -> i32 {
     }
 }
 fn remove_process_and_cleanup(pid: u32) -> i32 {
+    shared_memory::give_up(pid);
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     match lifecycle::run(
         table,
@@ -4403,17 +4396,6 @@ pub extern "C" fn kernel_fd_is_open(pid: u32, fd: i32) -> i32 {
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     match table.get(pid) {
         Some(proc) => i32::from(proc.fd_table.get(fd).is_ok()),
-        None => -(Errno::ESRCH as i32),
-    }
-}
-
-/// Return 1 when `fd` can back host-persisted MAP_SHARED writeback, 0 for an
-/// unsupported or absent descriptor, and `-ESRCH` when `pid` is absent.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_fd_supports_mmap_writeback(pid: u32, fd: i32) -> i32 {
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    match table.get(pid) {
-        Some(proc) => i32::from(syscalls::fd_supports_mmap_writeback(proc, fd)),
         None => -(Errno::ESRCH as i32),
     }
 }
@@ -5231,7 +5213,19 @@ fn dispatch_request<const GUEST_IO: bool>(
     // through a mapping. Runs before any `&mut Process` borrow, because the
     // mapping table reads other processes' memory. See
     // `runtime_core::memory::DescriptorFence`.
-    let activation = activation.and_then(|()| fence_channel_storage(syscall_nr, args));
+    let activation = activation.and_then(|()| {
+        // What the caller stored to the shared memory of its processes comes
+        // before whatever this call lets them know. Its own Worker does that
+        // at the end of each call that it makes there.
+        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+        let publishes = !direct::in_process_worker();
+        #[cfg(not(all(feature = "direct-entry", target_arch = "wasm32")))]
+        let publishes = true;
+        if publishes && retry_token == 0 {
+            shared_memory::publish_at_entry(pid)?;
+        }
+        fence_channel_storage(syscall_nr, args)
+    });
     let mut outcome = if let Err(error) = activation {
         ChannelDispatchOutcome::narrow(-(error as i32))
     } else if GUEST_IO {
@@ -5668,111 +5662,6 @@ fn dispatch_channel_lseek(args: &[i64; 6], scratch_region: ChannelScratchRegion)
     )
 }
 
-fn dispatch_channel_mmap(
-    args: &[i64; 6],
-    scratch_region: ChannelScratchRegion,
-) -> Result<usize, Errno> {
-    unsafe {
-        validate_channel_scratch_arguments(46, args, scratch_region, current_caller_pointer_width()?)
-    }?;
-    let byte_offset = checked_mmap_byte_offset(channel_scalar::i64_argument(46, args, 5))?;
-    let address = checked_channel_process_address(46, args, 0)?;
-    let length = checked_channel_process_size(46, args, 1)?;
-    let protection = args[2] as u32;
-    let flags = args[3] as u32;
-    let descriptor = args[4] as i32;
-    {
-        let _gkl = GklGuard::acquire();
-        let source = {
-            let processes = unsafe { &*PROCESS_TABLE.0.get() };
-            let pid = processes.current_pid();
-            let process = processes.get(pid).ok_or(Errno::ESRCH)?;
-            if flags & wasm_posix_shared::mmap::MAP_SHARED != 0 && flags & wasm_posix_shared::mmap::MAP_ANONYMOUS == 0 {
-                let entry = process.fd_table.get(descriptor)?;
-                let description = process.ofd_table.get(entry.ofd_ref.0).ok_or(Errno::EBADF)?;
-                if description.is_path_only() { return Err(Errno::EBADF); }
-                if let Some(handle) = runtime_core::kernel_file_mapping::mapping_handle_for(description.file_type, description.host_handle) {
-                    let access = description.status_flags() & wasm_posix_shared::flags::O_ACCMODE;
-                    if access == wasm_posix_shared::flags::O_WRONLY || (protection & 2 != 0 && access != wasm_posix_shared::flags::O_RDWR) {
-                        return Err(Errno::EACCES);
-                    }
-                    Some((pid, handle, access == wasm_posix_shared::flags::O_RDWR))
-                } else {
-                    None
-                }
-            } else { None }
-        };
-        if let Some((pid, handle, write_allowed)) = source {
-            if let Some(key) = runtime_core::kernel_file_mapping::identity_key(handle) {
-                let mappings = unsafe { crate::memory::global_shared_mapping_table() };
-                let mut io = WasmSharedMappingIo::for_table(mappings);
-                mappings.prepare_kernel_file_mapping(pid, descriptor, &key, handle, byte_offset as u64, length, protection & 2 != 0, write_allowed, &mut io)?;
-            }
-        }
-    }
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    let mut host = WasmHostIO;
-    let result = syscalls::sys_mmap(
-        proc, &mut host, address, length, protection, flags, descriptor, byte_offset,
-    );
-    if let Ok(mapped_address) = result {
-        unsafe { crate::memory::global_shared_mapping_table() }
-            .bind_kernel_file_mapping(proc.pid, mapped_address as u64).expect("mmap preparation changed before address binding");
-    }
-    deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
-    if result.is_err() {
-        let mappings = unsafe { crate::memory::global_shared_mapping_table() };
-        let mut io = WasmSharedMappingIo::for_table(mappings);
-        mappings.cancel_kernel_file_mapping(&mut io);
-    }
-    result
-}
-
-fn dispatch_channel_mremap(
-    args: &[i64; 6],
-    scratch_region: ChannelScratchRegion,
-) -> Result<usize, Errno> {
-    unsafe {
-        validate_channel_scratch_arguments(
-            126,
-            args,
-            scratch_region,
-            current_caller_pointer_width()?,
-        )
-    }?;
-    let old_address = checked_channel_process_address(126, args, 0)?;
-    let old_length = checked_channel_process_size(126, args, 1)?;
-    let new_length = checked_channel_process_size(126, args, 2)?;
-    let flags = args[3] as u32;
-    // MREMAP_FIXED's destination is the fifth argument. The host validated
-    // and canonicalized it to the caller's pointer width; without the flag
-    // the slot carries no meaning and is ignored, as on Linux.
-    let new_address = if flags & 2 != 0 {
-        let bits = u32::from(current_caller_pointer_width()?) * 8;
-        let raw = checked_channel_pointer_bits(args[4], bits)?;
-        usize::try_from(raw).map_err(|_| Errno::EINVAL)?
-    } else {
-        0
-    };
-    {
-        let _gkl = GklGuard::acquire();
-        let pid = unsafe { &*PROCESS_TABLE.0.get() }.current_pid();
-        let mappings = unsafe { crate::memory::global_shared_mapping_table() };
-        let mut io = WasmSharedMappingIo::for_table(mappings);
-        mappings.prepare_remap_mapping(pid, old_address as u64, new_length, &mut io)?;
-    }
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    let mut host = WasmHostIO;
-    let result = syscalls::sys_mremap(
-        proc, &mut host, old_address, old_length, new_length, flags, new_address,
-    );
-    if result.is_err() {
-        unsafe { crate::memory::global_shared_mapping_table() }.cancel_remap_mapping();
-    }
-    deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
-    result
-}
-
 fn dispatch_channel_shmat(args: &[i64; 6]) -> Result<usize, Errno> {
     let shmid = args[0] as i32;
     let address = checked_channel_process_address(345, args, 1)?;
@@ -5820,7 +5709,7 @@ fn dispatch_channel_result(
         }
         (66, ChannelResultKind::I64) => ChannelDispatchOutcome::exact(kernel_time()),
         (46, ChannelResultKind::ProcessAddress) => {
-            ChannelDispatchOutcome::process_address(dispatch_channel_mmap(args, scratch_region))
+            ChannelDispatchOutcome::process_address(mapping_calls::mmap(args, scratch_region))
         }
         (48, ChannelResultKind::ProcessAddress) => {
             let result = current_caller_pointer_width()
@@ -5832,7 +5721,7 @@ fn dispatch_channel_result(
             ChannelDispatchOutcome::process_address(result)
         }
         (126, ChannelResultKind::ProcessAddress) => {
-            ChannelDispatchOutcome::process_address(dispatch_channel_mremap(args, scratch_region))
+            ChannelDispatchOutcome::process_address(mapping_calls::mremap(args, scratch_region))
         }
         (345, ChannelResultKind::ProcessAddress) => {
             ChannelDispatchOutcome::process_address(dispatch_channel_shmat(args))
@@ -6388,8 +6277,8 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
         68 => channel_sleep(|host, task| syscalls::sys_usleep(host, task, a1 as u32)), // SYS_USLEEP
 
         // Memory
-        47 => kernel_munmap(process_address!(0), process_size!(1)), // SYS_MUNMAP
-        49 => kernel_mprotect(process_address!(0), process_size!(1), a3 as u32), // SYS_MPROTECT
+        47 => mapping_calls::munmap(process_address!(0), process_size!(1)), // SYS_MUNMAP
+        49 => mapping_calls::mprotect(process_address!(0), process_size!(1), a3 as u32), // SYS_MPROTECT
         128 => kernel_madvise(process_address!(0), process_size!(1), a3 as u32), // SYS_MADVISE
 
         // Environment — musl: name/value are null-terminated strings
@@ -7879,21 +7768,7 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
                 Err(error) => -(error as i32),
             }
         }
-        278 => {
-            let address = process_address!(0);
-            let length = process_size!(1);
-            // The host publishes and persists the range after this returns.
-            // A writeback of a kernel-owned mapped file that failed since
-            // these mappings last reported one is answered here, once, as
-            // Linux's msync reports its file's writeback error.
-            let table = unsafe { crate::memory::global_shared_mapping_table() };
-            let pid = crate::process_table::current_pid();
-            if table.take_writeback_error(pid, address as u64, length as u64) {
-                -(Errno::EIO as i32)
-            } else {
-                0
-            }
-        } // SYS_MSYNC
+        278 => mapping_calls::msync(process_address!(0), process_size!(1), a3 as u32), // SYS_MSYNC
 
         // -- Process stubs --
         // personality(2) is Linux-only and absent from POSIX. Kandelo has no
@@ -8722,70 +8597,54 @@ fn kernel_ipc_shmdt_addr(addr: usize) -> i32 {
 }
 
 // ---------------------------------------------------------------------------
-// Descriptor fence for kernel-owned mapped files
+// Descriptor fence for mapped files
 // ---------------------------------------------------------------------------
 
-/// The kernel mapping handle behind descriptor `fd` of the calling process,
-/// or `None` when `fd` is not a regular file the kernel owns (a pipe, socket,
-/// host file, or a closed descriptor; the syscall itself reports those).
-fn current_fd_mapping_handle(fd: i32) -> Option<i64> {
+/// The handle that keeps the shared mappings of the file behind descriptor
+/// `fd` of the calling process, or `None` when there is none (a pipe, a
+/// socket, a file of a host directory that nobody maps, or a closed
+/// descriptor; the syscall itself reports those).
+fn current_mapped_fd(fd: i32) -> Option<(i64, u64)> {
     let table = unsafe { &*PROCESS_TABLE.0.get() };
     let proc = table.get(crate::process_table::current_pid())?;
     let entry = proc.fd_table.get(fd).ok()?;
     let ofd = proc.ofd_table.get(entry.ofd_ref.0)?;
-    runtime_core::kernel_file_mapping::mapping_handle_for(ofd.file_type, ofd.host_handle)
+    Some((runtime_core::kernel_file_mapping::mapped_handle(ofd)?, ofd.ofd_id.0))
 }
 
 /// Fence the files one channel syscall is about to read or write; see
-/// [`runtime_core::memory::DescriptorFence`]. Free when nothing maps a
-/// kernel-owned file, and one descriptor lookup per fenced descriptor when
-/// something does.
+/// [`runtime_core::memory::DescriptorFence`]. Free when nothing maps a file,
+/// and one descriptor lookup per fenced descriptor when something does.
 fn fence_channel_storage(nr: u32, args: &[i64; 6]) -> Result<(), Errno> {
-    let _gkl = GklGuard::acquire();
     use runtime_core::memory::DescriptorFence;
-    let table = unsafe { crate::memory::global_shared_mapping_table() };
-    if !table.has_file_backings() {
-        return Ok(());
-    }
     match runtime_core::memory::descriptor_fence_for(nr, args) {
         DescriptorFence::None | DescriptorFence::InExport => Ok(()),
-        DescriptorFence::Fds(fds) => {
-            for fd in fds.into_iter().flatten() {
-                let Some(handle) = current_fd_mapping_handle(fd) else {
-                    continue;
-                };
-                if !table.is_fenced_handle(handle) {
-                    continue;
-                }
-                let mut io = WasmSharedMappingIo::for_table(table);
-                table.fence_handle(handle, &mut io)?;
-            }
-            Ok(())
-        }
+        DescriptorFence::Fds(fds) => fds.into_iter().flatten().try_for_each(fence_current_fd),
         DescriptorFence::AllMappedFiles => fence_all_mapped_files(),
     }
 }
 
-/// Fence the file behind `fd` of the calling process, for the exports the
-/// host also calls directly (`kernel_fsync`, `kernel_fdatasync`). Must run
-/// before the caller borrows its `Process` mutably.
+/// Fence the file behind `fd` of the calling process. Must run before the
+/// caller borrows its `Process` mutably.
 fn fence_current_fd(fd: i32) -> Result<(), Errno> {
     let _gkl = GklGuard::acquire();
     let table = unsafe { crate::memory::global_shared_mapping_table() };
     if !table.has_file_backings() {
         return Ok(());
     }
-    let Some(handle) = current_fd_mapping_handle(fd) else {
+    let Some((handle, description)) = current_mapped_fd(fd) else {
         return Ok(());
     };
-    if !table.is_fenced_handle(handle) {
-        return Ok(());
-    }
     let mut io = WasmSharedMappingIo::for_table(table);
-    table.fence_handle(handle, &mut io)
+    table.fence_handle(handle, &mut io).inspect_err(|&error| {
+        // The call that fails with this tells its description, once.
+        if error != Errno::EAGAIN {
+            runtime_core::writeback_loss::take_ofd_writeback_error(description);
+        }
+    })
 }
 
-/// Fence every mapped kernel-owned file, for an operation that names its
+/// Fence every mapped file, for an operation that names its
 /// file by path (`truncate`, an `O_TRUNC` open, an exec target, a host
 /// export of the filesystem).
 fn fence_all_mapped_files() -> Result<(), Errno> {
@@ -8798,53 +8657,11 @@ fn fence_all_mapped_files() -> Result<(), Errno> {
     table.fence_all(&mut io)
 }
 
-// ---------------------------------------------------------------------------
-// Kernel-owned shared mappings -- SysV attachments and kernel-file MAP_SHARED
-// ---------------------------------------------------------------------------
-//
-// Each process owns a separate linear memory, so `MAP_SHARED` coherence is a
-// publish/refresh protocol run at syscall boundaries
-// ([`crate::memory::SharedMappingTable`]); for kernel-owned files a process's
-// stores are pulled when a peer's syscall completes or the file is used
-// through a descriptor, not at every boundary of its own. The kernel owns that protocol for
-// the shared objects whose bytes it owns: SysV segments
-// ([`crate::ipc::IpcTable`]) and regular files in its own filesystem (rootfs,
-// the tmpfs scratch mounts including `/dev/shm`, and memfds). The host keeps
-// the halves whose bytes it owns -- anonymous `MAP_SHARED` regions and files
-// on a host-mounted directory -- and drives this half through these entry
-// points at the same points it drives its own: after `mmap`, at `msync`,
-// `munmap`, `mremap` and `mprotect`, at every syscall boundary, across `fork`,
-// and at `exec` and teardown.
-//
-// The boundary sync is driven by the host because it must run before *every*
-// syscall, including the ones the host completes without entering the kernel.
-// It drives the others too, in the order in which it does the same for the
-// files whose bytes it has. `shmat` and `shmdt` need none of them.
-//
-// Process byte transfer uses `host_proc_read_bytes` / `host_proc_write_bytes`.
-// `host_proc_compare_bytes` adds a checked read-only comparison against a
-// Rust-owned snapshot; it changes no boundary or backing-refresh obligation.
-
 fn shared_mapping_errno(result: Result<(), Errno>) -> i32 {
     match result {
         Ok(()) => 0,
         Err(e) => -(e as i32),
     }
-}
-
-/// Number of kernel-owned shared mappings (SysV attachments plus kernel-file
-/// `MAP_SHARED` mappings) one process holds.
-///
-/// The host caches "does this process hold any" per pid to keep its
-/// syscall-boundary early-out, and refreshes it from here at every site that
-/// can change it -- mmap, munmap, shmat, shmdt, fork, exec, teardown -- so the
-/// cache is a predicate derived from this authority, never a second one.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_shared_mapping_process_count(pid: u32) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { crate::memory::global_shared_mapping_table() };
-    let count = table.sysv_mapping_count_for(pid) + table.mappings_for(pid).count();
-    i32::try_from(count).unwrap_or(i32::MAX)
 }
 
 /// Diagnostic export of a kernel built with the `shared-mapping-proof-verify`
@@ -8855,362 +8672,6 @@ pub extern "C" fn kernel_shared_mapping_process_count(pid: u32) -> i32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_shared_mapping_proofs_verified() -> i64 {
     i64::try_from(runtime_core::memory::proofs_verified()).unwrap_or(i64::MAX)
-}
-
-/// Reconcile every kernel-owned shared mapping of one process at a syscall
-/// boundary. `force` is one of `runtime_core::memory::sync_force`:
-///
-/// - `ENTRY` (3): the entry of a syscall. Kernel-owned files need nothing
-///   here: the descriptor fence publishes a file's mappings before the
-///   syscall touches its content, and completions deliver peers' stores.
-///   SysV attachments and anonymous regions still synchronize.
-/// - `COMPLETION` (0), and the retired `LEGACY_UNCHANGED` (2): the
-///   completion of a syscall. Every other mapper of the process's files is
-///   pulled and the process's stale mappings are refreshed before it resumes
-///   ([`crate::memory::SharedMappingTable::sync_file_at_completion`]).
-/// - `FORCED` (1), and any other value: a publication point where the
-///   process must become current with no live peer -- `fork`, the `exec`
-///   address-space preflight, teardown. Its own mappings are published and
-///   every dirty kernel-file page persisted.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_shared_mapping_sync_process(pid: u32, force: i32) -> i32 {
-    use crate::memory::sync_force;
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { crate::memory::global_shared_mapping_table() };
-    let has_mappings = table.mappings_for(pid).next().is_some();
-    if table.sysv_mapping_count_for(pid) == 0 && !has_mappings { return 0; }
-    let mut io = WasmSharedMappingIo::for_table(table);
-    let forced = !matches!(force, sync_force::ENTRY | sync_force::COMPLETION | sync_force::LEGACY_UNCHANGED);
-    // A forced flush publishes the anonymous regions too.
-    let files = if !has_mappings { Ok(()) }
-        else if forced { table.flush_mappings(pid, 0, u64::MAX, &mut io) }
-        else {
-            let anonymous = table.sync_anonymous_from_process(pid, false, &mut io);
-            if force == sync_force::ENTRY { anonymous }
-            else { anonymous.and(table.sync_file_at_completion(pid, &mut io)) }
-        };
-    let sysv = if table.sync_sysv_from_process(pid, forced, &mut io) { Ok(()) } else { Err(Errno::EIO) };
-    shared_mapping_errno(files.and(sysv))
-}
-
-/// Reconcile the anonymous shared regions of `pid`, whose Worker this is, at
-/// the end of an in-thread call.
-#[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
-fn sync_anonymous_in_thread(pid: u32) -> Result<(), Errno> {
-    let table = unsafe { crate::memory::global_shared_mapping_table() };
-    if table.mappings_for(pid).next().is_none() { return Ok(()); }
-    let mut io = WasmSharedMappingIo::for_table(table);
-    table.sync_anonymous_from_process(pid, false, &mut io)
-}
-
-/// Start keeping a fresh anonymous `MAP_SHARED` region coherent across the
-/// processes that will inherit it.
-///
-/// The host calls this after the kernel's `mmap` returned `addr` and after it
-/// grew the process's memory to `memory_len`. Returns 0 or a negative errno;
-/// `ENOMEM` when the region's bytes do not fit the kernel's I/O budget. The
-/// host then unmaps the region and fails the `mmap`.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_shared_mapping_anonymous_track(
-    pid: u32,
-    addr: u64,
-    len: u64,
-    writable: i32,
-    memory_len: u64,
-) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let Ok(len) = usize::try_from(len) else {
-        return -(Errno::EINVAL as i32);
-    };
-    if len == 0 || addr.checked_add(len as u64).is_none_or(|end| end > memory_len) {
-        return -(Errno::EINVAL as i32);
-    }
-    let table = unsafe { crate::memory::global_shared_mapping_table() };
-    let mut io = WasmSharedMappingIo::for_table(table);
-    io.set_process_memory_len(pid, memory_len);
-    shared_mapping_errno(table.track_anonymous_mapping(pid, addr, len, writable != 0, &mut io))
-}
-
-/// Start keeping a fresh `MAP_SHARED` mapping of a kernel-owned regular file
-/// coherent, and populate it.
-///
-/// The host calls this after the kernel's `mmap` returned `addr` and after it
-/// grew the process's memory to `memory_len`. Every existing observer of the
-/// file publishes first, so the new mapping starts from the latest shared
-/// state rather than from bytes a peer has not published yet. `writable` is
-/// the mapping's `PROT_WRITE`; whether a later `mprotect` may add it is the
-/// descriptor's access mode, recorded here because POSIX keeps the mapping
-/// valid after the descriptor closes.
-///
-/// Returns 0 or a negative errno: `ENOTSUP` for a descriptor that is not a
-/// kernel-owned regular file (the host owns those mappings), `EACCES` for an
-/// access mode the mapping is not allowed, `EEXIST` if a mapping is already
-/// tracked at `addr`.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_shared_mapping_file_track(
-    pid: u32,
-    addr: u64,
-    fd: i32,
-    len: u64,
-    file_offset: u64,
-    writable: i32,
-    memory_len: u64,
-) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let (handle, write_allowed) = {
-        let table = unsafe { &*PROCESS_TABLE.0.get() };
-        let Some(proc) = table.get(pid) else {
-            return -(Errno::ESRCH as i32);
-        };
-        let Ok(entry) = proc.fd_table.get(fd) else {
-            return -(Errno::EBADF as i32);
-        };
-        let Some(ofd) = proc.ofd_table.get(entry.ofd_ref.0) else {
-            return -(Errno::EBADF as i32);
-        };
-        let Some(handle) =
-            runtime_core::kernel_file_mapping::mapping_handle_for(ofd.file_type, ofd.host_handle)
-        else {
-            return -(Errno::ENOTSUP as i32);
-        };
-        let access = ofd.status_flags() & wasm_posix_shared::flags::O_ACCMODE;
-        if access == wasm_posix_shared::flags::O_WRONLY {
-            return -(Errno::EACCES as i32);
-        }
-        (handle, access == wasm_posix_shared::flags::O_RDWR)
-    };
-    if writable != 0 && !write_allowed {
-        return -(Errno::EACCES as i32);
-    }
-    let Ok(len) = usize::try_from(len) else {
-        return -(Errno::EINVAL as i32);
-    };
-    if len == 0 || addr.checked_add(len as u64).is_none_or(|end| end > memory_len) {
-        return -(Errno::EINVAL as i32);
-    }
-    let table = unsafe { crate::memory::global_shared_mapping_table() };
-    if table.mapping(pid, addr).is_some() {
-        return -(Errno::EEXIST as i32);
-    }
-    let Some((prepared, prepared_handle)) = table.prepared_kernel_file_mapping(pid, addr) else {
-        return -(Errno::EINVAL as i32);
-    };
-    if prepared_handle != handle || prepared.fd != fd || prepared.file_offset != file_offset
-        || prepared.len != len || prepared.writable != (writable != 0) || prepared.write_allowed != write_allowed {
-        return -(Errno::EINVAL as i32);
-    }
-    let mut io = WasmSharedMappingIo::for_table(table);
-    io.set_process_memory_len(pid, memory_len);
-    shared_mapping_errno(table.commit_kernel_file_mapping(pid, addr, &mut io))
-}
-
-/// Publish the calling process's kernel-file mappings and persist the bytes
-/// overlapping `[addr, addr + len)`: `msync`, and the publication that must
-/// precede `munmap`, `mremap` and a `MAP_FIXED` replacement.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_shared_mapping_flush(pid: u32, addr: u64, len: u64) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { crate::memory::global_shared_mapping_table() };
-    if table.mappings_for(pid).next().is_none() {
-        return 0;
-    }
-    let mut io = WasmSharedMappingIo::for_table(table);
-    shared_mapping_errno(table.flush_mappings(pid, addr, len, &mut io))
-}
-
-/// The host's shared-mapping layer could not write a mapping's dirty bytes
-/// back to a host-mounted file (identified by its `host_fstat` device and
-/// inode, as the kernel identifies the file's open descriptions). Record the
-/// loss in `/proc/kandelo/writeback_losses` and report it the way a kernel
-/// file's writeback error is reported: every open description of the file
-/// answers `EIO` once from its next `fsync`, `fdatasync` or `close`. `told_fd`
-/// is the descriptor of `pid` whose current syscall already fails with `EIO`
-/// for this failure (or -1); its description is not told twice. The host
-/// reports the failure to the file's mappings (their next `msync`) itself.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_report_host_mapping_writeback_error(
-    pid: u32,
-    map_addr: u64,
-    dev: u64,
-    ino: u64,
-    told_fd: i32,
-) -> i32 {
-    let _gkl = GklGuard::acquire();
-    runtime_core::writeback_loss::record_writeback_loss(pid, map_addr, "write failed");
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    let told = (told_fd >= 0).then_some((pid, told_fd));
-    runtime_core::writeback_loss::note_host_file_writeback_error(table, dev, ino, told);
-    0
-}
-
-/// Stop tracking (or trim) every kernel-file mapping overlapping an unmapped
-/// interval: `munmap`, a `MAP_FIXED` replacement, or a failed `mmap` rolled
-/// back. A file whose last mapping goes is persisted and unpinned.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_shared_mapping_unmap(pid: u32, addr: u64, len: u64) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { crate::memory::global_shared_mapping_table() };
-    if table.mappings_for(pid).next().is_none() {
-        return 0;
-    }
-    let mut io = WasmSharedMappingIo::for_table(table);
-    let result = shared_mapping_errno(table.cleanup_mappings(pid, addr, len, &mut io));
-    drop(_gkl);
-    release_orphaned_ofd_locks();
-    result
-}
-
-/// Move a kernel-file mapping for a successful `mremap`, re-seeding the new
-/// interval from the file.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_shared_mapping_remap(
-    pid: u32,
-    old_addr: u64,
-    new_addr: u64,
-    new_len: u64,
-) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { crate::memory::global_shared_mapping_table() };
-    if table.mapping(pid, old_addr).is_none() {
-        return 0;
-    }
-    let Ok(new_len) = usize::try_from(new_len) else {
-        return -(Errno::EINVAL as i32);
-    };
-    let mut io = WasmSharedMappingIo::for_table(table);
-    shared_mapping_errno(table.remap_mapping(pid, old_addr, new_addr, new_len, &mut io))
-}
-
-/// Check that an `mprotect` adding `PROT_WRITE` over `[addr, addr + len)` is
-/// allowed for every kernel-file mapping it covers: the descriptor that
-/// created each one must have been opened `O_RDWR`. Returns 0 or `-EACCES`.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_shared_mapping_prepare_write(pid: u32, addr: u64, len: u64) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { crate::memory::global_shared_mapping_table() };
-    shared_mapping_errno(table.prepare_file_mappings_for_write(pid, addr, len))
-}
-
-/// Record a successful `mprotect` over kernel-file mappings. Only an upgrade
-/// to writable changes anything; see
-/// [`crate::memory::SharedMappingTable::update_mapping_protection`].
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_shared_mapping_protect(
-    pid: u32,
-    addr: u64,
-    len: u64,
-    writable: i32,
-) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { crate::memory::global_shared_mapping_table() };
-    table.update_mapping_protection(pid, addr, len, writable != 0);
-    0
-}
-
-/// Drop every kernel-owned shared mapping of a process.
-///
-/// `publish` forces a final publication first. `detach` also releases the
-/// kernel's own SysV attachment records, which is what an ordinary teardown
-/// wants; `exec` passes 0 because its commit already drained them, and
-/// repeating the detach would release a different same-segment attachment.
-///
-/// A failed detach stops the release and leaves the mirror intact, reporting
-/// the errno. Dropping the mirror after a detach that could not be proven
-/// would discard the only record of an attachment the kernel still holds, and
-/// nothing could reclaim it afterwards. The caller treats the refusal as
-/// fatal, which is what it is: a process is being torn down and its attachment
-/// accounting cannot be settled.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_shared_mapping_release_process(
-    pid: u32,
-    publish: i32,
-    detach: i32,
-) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { crate::memory::global_shared_mapping_table() };
-    let mut io = WasmSharedMappingIo::for_table(table);
-    if publish != 0 {
-        table.sync_sysv_from_process(pid, true, &mut io);
-    }
-    if detach != 0 {
-        for (addr, _, _, _) in table.sysv_attachments_for(pid) {
-            if let Err(e) = ipc_shmdt_addr(pid, addr as usize) {
-                return -(e as i32);
-            }
-        }
-    }
-    table.release_all_for_process(pid, publish != 0, &mut io);
-    drop(_gkl);
-    release_orphaned_ofd_locks();
-    0
-}
-
-/// The kernel's live SysV attachment accounting, for the inheritance
-/// transaction in [`crate::memory::SharedMappingTable`].
-///
-/// Everything here is an existing in-kernel operation; the trait exists so the
-/// transaction and its rollback live where they can be unit-tested.
-struct WasmSysvAttachmentOps;
-
-impl crate::memory::SysvAttachmentOps for WasmSysvAttachmentOps {
-    fn attach(&mut self, pid: u32, seg_id: i32, _read_only: bool) -> Result<usize, Errno> {
-        let table = unsafe { &*PROCESS_TABLE.0.get() };
-        table.validate_legacy_mapping_backend(pid)?;
-        let ipc = unsafe { crate::ipc::global_ipc_table() };
-        let size = ipc.inherit_shm_attachment(seg_id, pid)?;
-        Ok(size as usize)
-    }
-
-    fn record(&mut self, pid: u32, addr: u64, seg_id: i32, size: usize) -> Result<(), Errno> {
-        let size = u32::try_from(size).map_err(|_| Errno::EOVERFLOW)?;
-        let addr = usize::try_from(addr).map_err(|_| Errno::EOVERFLOW)?;
-        ipc_record_shm_mapping(pid, addr, seg_id, size)
-    }
-
-    fn detach_segment(&mut self, pid: u32, seg_id: i32) {
-        let ipc = unsafe { crate::ipc::global_ipc_table() };
-        let _ = ipc.shmdt(seg_id, pid);
-    }
-
-    fn detach_addr(&mut self, pid: u32, addr: u64) -> Result<(), Errno> {
-        let addr = usize::try_from(addr).map_err(|_| Errno::EOVERFLOW)?;
-        ipc_shmdt_addr(pid, addr)
-    }
-}
-
-/// Give a forked child its parent's kernel-owned shared mappings, atomically:
-/// SysV attachments (the kernel's attachment records and the byte mirror
-/// together) and kernel-file mappings (a backing reference each, seeded with
-/// the file's current bytes).
-///
-/// One entry point covers both authorities on purpose. The attachment records
-/// (`nattch`, `Process::shm_mappings`) and the byte mirror must commit or roll
-/// back together, and the parent's mappings live in the kernel, so splitting
-/// this across host calls would mean exporting them back to the host to drive
-/// a transaction the kernel can run itself. The transaction and its rollback
-/// live in [`crate::memory::SharedMappingTable::inherit_sysv_attachments`],
-/// where they can be unit-tested.
-///
-/// `child_memory_len` is the child's committed linear-memory length. It is an
-/// argument rather than an import because guest memory length belongs to a
-/// `WebAssembly.Memory` the kernel holds no handle to, and the caller is
-/// holding the value already.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_shared_mapping_inherit(
-    parent_pid: u32,
-    child_pid: u32,
-    child_memory_len: u64,
-) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { crate::memory::global_shared_mapping_table() };
-    let mut io = WasmSharedMappingIo::for_table(table);
-    io.set_process_memory_len(child_pid, child_memory_len);
-    shared_mapping_errno(table.inherit_sysv_attachments(
-        parent_pid,
-        child_pid,
-        &mut WasmSysvAttachmentOps,
-        &mut io,
-    ))
 }
 
 /// Byte size of the target musl `struct semid_ds`.
@@ -11898,54 +11359,11 @@ pub fn kernel_getrandom(buf_ptr: *mut u8, buf_len: u32, _flags: u32) -> i32 {
     result
 }
 
-/// munmap. Returns 0 on success, or negative errno on error.
-pub fn kernel_munmap(addr: usize, len: usize) -> i32 {
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    let pid = proc.pid;
-    let mut host = WasmHostIO;
-    let result = match syscalls::sys_munmap(proc, &mut host, addr, len) {
-        Ok(()) => 0,
-        Err(e) => -(e as i32),
-    };
-    deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
-    if result == 0 {
-        let mappings = unsafe { crate::memory::global_shared_mapping_table() };
-        let mut io = WasmSharedMappingIo::for_table(mappings);
-        let aligned = len.saturating_add(0xFFFF) & !0xFFFF;
-        mappings.cancel_kernel_file_mapping_in_range(pid, addr as u64, aligned as u64, &mut io);
-    }
-    result
-}
-
 /// brk. Returns the current or new program break.
 pub fn kernel_brk(addr: usize) -> usize {
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     let mut host = WasmHostIO;
     let result = syscalls::sys_brk(proc, &mut host, addr);
-    deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
-    result
-}
-
-/// mprotect. Returns 0 on success, or negative errno on error.
-pub fn kernel_mprotect(addr: usize, len: usize, prot: u32) -> i32 {
-    let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    let result = match syscalls::sys_mprotect(proc, addr, len, prot) {
-        Ok(()) => 0,
-        Err(e) => -(e as i32),
-    };
-    let mut host = WasmHostIO;
-    // WHY here: a request that removes read or write access succeeds without
-    // effect (Wasm memory has no page protection). libc refuses it with
-    // ENOTSUP unless the program declared the mprotect fiction, so a success
-    // here is that fiction (or a raw syscall) in use; the log says so, once
-    // per process image.
-    const READ_WRITE: u32 = 0x1 | 0x2;
-    if result == 0
-        && prot & READ_WRITE != READ_WRITE
-        && proc.memory.take_first_unenforced_protection()
-    {
-        crate::kmsg::klog_protection_not_enforced(&mut host, proc.pid, addr, len, prot);
-    }
     deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
     result
 }
@@ -15608,7 +15026,7 @@ fn announce_exits() {
     let mut deferred = Vec::new();
     // Its memory is still there, but the process can be reaped from here on.
     for &pid in &notices {
-        release_shared_of_ended(pid);
+        shared_memory::give_up(pid);
     }
     for child in notices {
         // A default-ignored SIGCHLD is never queued (the generation discards
@@ -15628,16 +15046,6 @@ fn announce_exits() {
         }
     }
     crate::wait_park::requeue_exit_notices(deferred);
-}
-
-/// Publish the last stores of process `pid`, which ended, to what it shares, and
-/// give that up.
-fn release_shared_of_ended(pid: u32) {
-    // A file that refuses them keeps its dirty pages, as with any writeback.
-    let _ = kernel_shared_mapping_sync_process(pid, crate::memory::sync_force::FORCED);
-    let released = kernel_shared_mapping_release_process(pid, 0, 1);
-    // It is only gone if its host removed it, which releases all it had.
-    assert!(released == 0 || released == -(Errno::ESRCH as i32), "releasing shared memory of {pid}: {released}");
 }
 
 /// Revisit child waits if the signal sweep recorded a new stop, or an exit.
@@ -17263,10 +16671,19 @@ pub extern "C" fn kernel_drain_wakeup_events(
 /// each syscall and leases scratch for `kernel_drain_wakeup_events` only when
 /// the count is nonzero. `SETTLED_STOPPED` is added while a process is stopped,
 /// so that the host asks `kernel_hold_if_stopped` only then.
+///
+/// `completing` is the process that a call was just answered for, or 0: all
+/// that the call wrote to its memory is there, and the process does not go on
+/// yet. First it exchanges what it shares with others. If that fails, the call
+/// fails with `EIO` (`SETTLED_NOT_SHARED`).
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_settle_wakeup_events() -> u32 {
+pub extern "C" fn kernel_settle_wakeup_events(completing: u32) -> u32 {
+    let shared = completing == 0 || shared_memory::exchange_at_completion(completing).is_ok();
     settle_wakeup_sources();
     let mut settled = crate::wakeup::pending();
+    if !shared {
+        settled |= wasm_posix_shared::wakeup_event_wire::SETTLED_NOT_SHARED;
+    }
     if crate::wakeup::maybe_stopped() {
         let table = unsafe { &*PROCESS_TABLE.0.get() };
         let stopped = table.iter().any(|proc| proc.state == crate::process::ProcessState::Stopped);
@@ -17339,9 +16756,12 @@ pub extern "C" fn kernel_syscall_history(pid: u32, out_ptr: *mut u8, out_len: u3
     text.len() as u32
 }
 
-/// The host retired `pid`'s registration: drop its syscall history.
+/// The host lets go of the memory and the channels of process `pid`, which may
+/// have ended or be about to: give up what it shares, and drop its syscall
+/// history.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_syscall_history_forget(pid: u32) {
+pub extern "C" fn kernel_process_detached(pid: u32) {
+    shared_memory::give_up(pid);
     crate::syscall_trace::forget_process(pid);
 }
 
@@ -18178,6 +17598,10 @@ pub extern "C" fn kernel_rootfs_stat_lease(
     let Some(proc) = table.get(pid) else {
         return 0;
     };
+    // Every call of a process that shares memory goes through the kernel.
+    if shared_memory::shares(pid) {
+        return 0;
+    }
     let output = unsafe { core::slice::from_raw_parts_mut(out_ptr, len) };
     match syscalls::stat_lease::take(proc, tid, syscall, output) {
         Ok(true) => capacity as i32,
@@ -18189,4 +17613,6 @@ pub extern "C" fn kernel_rootfs_stat_lease(
 #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
 pub mod direct;
 mod group_place;
+mod mapping_calls;
 mod program_launch;
+mod shared_memory;

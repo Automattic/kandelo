@@ -1,0 +1,1 @@
+**Programs write changes to mapped files back faster.** In browsers, `msync` takes about a seventh of the time after a change to one byte in every 4 KiB of a 1 MiB shared mapping, and mapping a file takes a third to a half less.

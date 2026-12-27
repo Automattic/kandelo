@@ -312,6 +312,15 @@ fn retain<Key, Value>(root: Link<Key, Value>, keep: &mut impl FnMut(&Key, &mut V
 impl<Key: Ord, Value> PreparedMap<Key, Value> {
     pub fn len(&self) -> usize { self.length }
     pub fn is_empty(&self) -> bool { self.length == 0 }
+
+    /// The lowest key. Cheaper than `keys().next()`, whose iterator has room
+    /// for a path through the tree.
+    pub fn first_key(&self) -> Option<&Key> {
+        let mut node = self.root.as_deref()?;
+        while let Some(left) = node.left.as_deref() { node = left; }
+        Some(&node.key)
+    }
+
     pub fn clear(&mut self) { self.root = None; self.length = 0; }
 
     pub fn get<Query: Ord + ?Sized>(&self, key: &Query) -> Option<&Value> where Key: Borrow<Query> {

@@ -239,9 +239,9 @@ fn mapping_pin_retains_both_constituents_without_allowing_new_descriptor_owners(
     assert!(crate::ofd::has_in_flight_ofd(source_id));
     assert!(crate::tmpfs::fstat(source).is_ok());
     assert_eq!(
-        crate::kernel_file_mapping::size_and_mode_with_io(handle, &mut NoopHost)
+        crate::kernel_file_mapping::stat_with_io(handle, &mut NoopHost)
             .unwrap()
-            .0,
+            .size,
         12
     );
     let mut bytes = [0; 12];

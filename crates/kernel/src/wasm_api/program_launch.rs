@@ -100,10 +100,7 @@ impl Launches {
 fn fork(order: &Order, mode: Mode, launch: &mut Option<ForkLaunch>) -> Result<(u32, u32), Errno> {
     // What the caller wrote to a shared mapping is in its own memory yet, and
     // the child has to see it.
-    match kernel_shared_mapping_sync_process(order.caller_pid, 1) {
-        0 => {}
-        error => return Err(Errno::from_u32(error.unsigned_abs()).unwrap_or(Errno::EIO)),
-    }
+    shared_memory::publish_all(order.caller_pid)?;
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     let made = fork_start::start(table, &mut WasmHostIO, order.caller_pid, order.caller_tid, mode)?;
     if let Err(error) = fork_start::reserve(table, &made) {
@@ -189,8 +186,11 @@ impl LaunchKernel for Launches {
                 lifecycle::run(table, &mut WasmHostIO, request)?;
             }
             Place::Caller => {
+                // Last, because the other threads of the old program run on.
+                shared_memory::publish_all(pid).map_err(|_| Errno::EIO)?;
                 let request = LifecycleRequest::Exec { pid, tid: order.caller_tid, target };
                 lifecycle::run(table, &mut WasmHostIO, request)?;
+                shared_memory::forget_replaced(pid);
             }
             Place::Empty => table.commit_initial_target(&mut WasmHostIO, pid, target)?,
             Place::Fork | Place::Vfork => return Err(Errno::EINVAL),

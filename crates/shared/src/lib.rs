@@ -660,6 +660,10 @@ pub mod wakeup_event_wire {
     /// returns while a process is stopped.
     pub const SETTLED_STOPPED: u32 = 1 << 30;
 
+    /// Added to it when the process that a call was answered for could not
+    /// exchange what it shares with others, so that the call failed.
+    pub const SETTLED_NOT_SHARED: u32 = 1 << 29;
+
     /// `idx` of a [`TYPE_READABLE`] record that names no pipe: the host has
     /// [`crate::device_notice_wire`] records to take.
     pub const IDX_DEVICE_NOTICE: u32 = u32::MAX - 1;
@@ -3449,7 +3453,13 @@ pub mod abi {
     ///     (`kernel_give_back_thread_slot`).
     /// 118: a Worker makes sure that the engine's stack has room for the kernel
     ///     before it attaches (`kernel_direct_reserve_stack`).
-    pub const HOST_ADAPTER_VERSION: u32 = 118;
+    /// 125: the kernel keeps every shared mapping, those of files in host
+    ///     directories included, inside the calls it already gets: it hears
+    ///     which process a call was answered for
+    ///     (`kernel_settle_wakeup_events`) and when a host lets go of one
+    ///     (`kernel_process_detached`). Of the exports for shared mappings only
+    ///     `kernel_shared_mapping_inherit` is left.
+    pub const HOST_ADAPTER_VERSION: u32 = 125;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3680,6 +3690,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_posix_timer_fire"),
         HostAdapterKernelExport::required("kernel_process_attach_exe_handle"),
         HostAdapterKernelExport::required("kernel_process_attach_exe_path"),
+        HostAdapterKernelExport::required("kernel_process_detached"),
         HostAdapterKernelExport::required("kernel_process_metadata_begin"),
         HostAdapterKernelExport::required("kernel_process_metadata_cancel"),
         HostAdapterKernelExport::required("kernel_process_metadata_commit"),
@@ -3713,7 +3724,6 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_signal_dequeue_has_work"),
         HostAdapterKernelExport::required("kernel_signal_suppress_restart"),
         HostAdapterKernelExport::required("kernel_syscall_history"),
-        HostAdapterKernelExport::required("kernel_syscall_history_forget"),
         HostAdapterKernelExport::required("kernel_syscall_submit_module32_len"),
         HostAdapterKernelExport::required("kernel_syscall_submit_module32_ptr"),
         HostAdapterKernelExport::required("kernel_syscall_submit_module64_len"),

@@ -5,7 +5,6 @@ import {
   createKernelEntryScopedInstance,
   hasValidatedKernelEntryExport,
   isKernelExportFailure,
-  invokeKernelEntrySerializedHostOperation,
   invokeKernelEntryScopedOperation,
   KernelEntryGate,
   KernelReentrantEntryError,
@@ -349,52 +348,6 @@ describe("KernelEntryGate", () => {
     ]);
   });
 
-  it("keeps one synchronous host operation inside the exact entry lifetime", async () => {
-    const gate = new KernelEntryGate();
-    const order: string[] = [];
-    let invokeAfterRevocation!: () => number;
-
-    expect(gate.runOrDeferVoidIngress(
-      "MAP_SHARED transaction",
-      (scope, effects) => {
-        invokeAfterRevocation = () =>
-          invokeKernelEntrySerializedHostOperation(scope, () => 11);
-        const result = invokeKernelEntrySerializedHostOperation(
-          scope,
-          () => {
-            order.push("host:start");
-            expect(() => gate.invokeKernelExport(
-              "host callback result ingress",
-              () => order.push("stolen"),
-            )).toThrow(KernelReentrantEntryError);
-            expect(gate.runOrDeferVoidIngress(
-              "host callback void ingress",
-              () => {
-                order.push("queued");
-              },
-            )).toBe(true);
-            expect(() => invokeKernelEntrySerializedHostOperation(
-              scope,
-              () => 12,
-            )).toThrow(KernelReentrantEntryError);
-            expect(() => effects.deferProtocolEffect(
-              () => undefined,
-            )).toThrow(/effect registration is no longer active/);
-            order.push("host:end");
-            return 7;
-          },
-        );
-        expect(result).toBe(7);
-        order.push("commit");
-      },
-    )).toBe(false);
-
-    expect(order).toEqual(["host:start", "host:end", "commit"]);
-    expect(() => invokeAfterRevocation()).toThrow(/scope is no longer active/);
-    await Promise.resolve();
-    expect(order).toEqual(["host:start", "host:end", "commit", "queued"]);
-  });
-
   it("serializes a host-only operation and releases ordinary backend errors", async () => {
     const gate = new KernelEntryGate();
     const order: string[] = [];
@@ -435,39 +388,6 @@ describe("KernelEntryGate", () => {
       () => 9,
     )).toBe(9);
     expect(gate.invokeKernelExport("later export", () => 12)).toBe(12);
-  });
-
-  it("fails closed when a serialized host operation crosses an async boundary", async () => {
-    let gate!: KernelEntryGate;
-    let invokeAfterRevocation!: () => number;
-    const fatalScopeProbe = vi.fn();
-    const onFatal = vi.fn(() => {
-      expect(() => invokeAfterRevocation()).toThrow(
-        /scope is no longer active/,
-      );
-      fatalScopeProbe();
-    });
-    gate = new KernelEntryGate(onFatal);
-    const continuation = vi.fn();
-
-    expect(() => gate.runOrDeferVoidIngress(
-      "async MAP_SHARED transaction",
-      (scope) => {
-        invokeAfterRevocation = () =>
-          invokeKernelEntrySerializedHostOperation(scope, () => 11);
-        invokeKernelEntrySerializedHostOperation(
-          scope,
-          () => Promise.resolve().then(continuation),
-        );
-      },
-    )).toThrow(/returned a Promise or thenable/);
-
-    expect(onFatal).toHaveBeenCalledOnce();
-    expect(fatalScopeProbe).toHaveBeenCalledOnce();
-    expect(() => gate.invokeKernelExport("after async escape", () => 1))
-      .toThrow(/returned a Promise or thenable/);
-    await Promise.resolve();
-    expect(continuation).toHaveBeenCalledOnce();
   });
 
   it("keeps thenable inspection inside the idle host-operation barrier", async () => {
@@ -1249,8 +1169,6 @@ describe("KernelEntryGate", () => {
         const lookalike = forged as Scope;
         expect(() => invokeKernelEntryScopedOperation(lookalike, gated, () => 0))
           .toThrow(/unknown kernel void-ingress scope/);
-        expect(() => invokeKernelEntrySerializedHostOperation(lookalike, () => 0))
-          .toThrow(/unknown kernel void-ingress scope/);
         expect(() => createKernelEntryScopedInstance(gated, lookalike))
           .toThrow(/requires a registered void-ingress scope/);
       }
@@ -1281,8 +1199,6 @@ describe("KernelEntryGate", () => {
     gate.runImmediateVoidIngress("second", () => {
       expect(() => firstCall(1n)).toThrow(/scope is no longer active/);
       expect(() => invokeKernelEntryScopedOperation(firstScope, gated, () => 0))
-        .toThrow(/scope is no longer active/);
-      expect(() => invokeKernelEntrySerializedHostOperation(firstScope, () => 0))
         .toThrow(/scope is no longer active/);
       expect(() => firstDefer(stale)).toThrow(/effect registration is no longer active/);
       return undefined;

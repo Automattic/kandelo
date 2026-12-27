@@ -971,7 +971,7 @@ impl ProcessTable {
                 self.bind_group_completion_channel(record, request.channel)?;
                 return Ok(self.completion_reply(record, 0, E::ACKNOWLEDGED));
             }
-            C::CAPTURE | C::CAPTURE_DISPATCH | C::CAPTURE_EXECUTE => {
+            C::CAPTURE | C::CAPTURE_EXECUTE => {
                 if self.group_request_outlived_image(record)? {
                     return Ok(self.completion_reply(record, 0, E::ACKNOWLEDGED));
                 }

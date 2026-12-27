@@ -1494,12 +1494,13 @@ fn eligible(t: &DirectThread, nr: u32, args: &[i64; 6], retry_token: i64) -> Opt
     // syscall boundary: `MAP_SHARED` mappings, except those of the caller's own
     // group, and SysV attachments. When all of an ordinary process's mappings
     // are anonymous this Worker does that itself (`sync_shared_memory`); the
-    // kernel Worker does the rest. A file another process maps needs the
-    // descriptor fence, which reads other processes' memory.
+    // kernel Worker does the rest. A file of the kernel's own that another
+    // process maps needs the descriptor fence, which reads other processes'
+    // memory.
     let mirrors = unsafe { crate::memory::global_shared_mapping_table() };
     if (proc.memory.needs_shared_mapping_step(group) && (grouped || !proc.memory.shared_mappings_are_anonymous()))
         || mirrors.sysv_mapping_count_for(pid) != 0
-        || mirrors.has_file_backings()
+        || mirrors.has_kernel_file_backings()
     {
         return None;
     }
@@ -2672,7 +2673,7 @@ fn readiness_woke(s: &mut LockedStep) -> bool {
 /// The call has already run, so a failure is reported as the channel reports
 /// one: `EIO` for the call.
 fn sync_shared_memory(s: &LockedStep) -> Result<(), Errno> {
-    if s.t.grouped { Ok(()) } else { super::sync_anonymous_in_thread(s.t.pid.get()) }
+    if s.t.grouped { Ok(()) } else { super::shared_memory::exchange_in_thread(s.t.pid.get()) }
 }
 
 /// Sleep on this thread's wake word until its claimed park is decided.
