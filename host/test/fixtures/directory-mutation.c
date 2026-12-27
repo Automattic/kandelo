@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static struct dirent *next_file(DIR *directory) {
@@ -63,8 +64,32 @@ static int check_filesystem(const char *prefix) {
     seekdir(directory, cookie);
     entry = next_file(directory);
     assert(entry && strcmp(entry->d_name, expected) == 0);
+    /* A child shares the position. What it reads and removes does not move
+       the places that its parent knows. */
+    long after_expected = telldir(directory);
+    entry = next_file(directory);
+    assert(entry);
+    char second[256];
+    snprintf(second, sizeof second, "%s", entry->d_name);
+    pid_t child = fork();
+    assert(child >= 0);
+    if (child == 0) {
+        seekdir(directory, cookie);
+        entry = next_file(directory);
+        assert(entry && strcmp(entry->d_name, expected) == 0);
+        snprintf(to, sizeof to, "%s/%s", target, expected);
+        assert(unlink(to) == 0);
+        _exit(0);
+    }
+    int status;
+    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    for (int again = 0; again < 2; again++) {
+        seekdir(directory, again ? cookie : after_expected);
+        entry = next_file(directory);
+        assert(entry && strcmp(entry->d_name, second) == 0);
+    }
     rewinddir(directory);
-    int removed = 1;
+    int removed = 2;
     while ((entry = next_file(directory))) {
         snprintf(to, sizeof to, "%s/%s", target, entry->d_name);
         assert(unlink(to) == 0);

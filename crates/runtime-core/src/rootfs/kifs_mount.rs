@@ -568,7 +568,6 @@ impl MountedKifs {
         }
 
         let mut written = 0;
-        let mut cookie = offset;
         let mut emit = |position: i64, ino: u64, kind: u8, name: &[u8]| {
             let next = position.checked_add(1).ok_or(Errno::EOVERFLOW)?;
             let count = crate::procfs::write_dirent64(buf, written, ino, next, kind, name);
@@ -580,7 +579,6 @@ impl MountedKifs {
                 };
             }
             written += count;
-            cookie = next;
             Ok(None)
         };
         for (position, ino, name) in [(0, inode, &b"."[..]), (1, record.parent, &b".."[..])] {
@@ -603,40 +601,46 @@ impl MountedKifs {
             position = position.checked_add(1).ok_or(Errno::EOVERFLOW)?;
         }
 
-        // The on-disk iterator resumes by name. Resume where the previous
-        // call on this open description stopped, or walk to the numeric
-        // cookie of any other position (seekdir).
+        // The on-disk iterator goes by name. Go on after the name that this
+        // position belongs to, or count from the closest one before it.
         let mut prior = [0; 255];
         let mut prior_length = None;
-        if let Some(last) = resume.after(offset) {
-            prior[..last.len()].copy_from_slice(last);
-            prior_length = Some(last.len());
-            position = offset;
+        let (mut place, known) = resume.seek(offset.max(position), &mut prior);
+        if let Some((cookie, length)) = known.filter(|(cookie, _)| *cookie > position) {
+            prior_length = Some(length);
+            position = cookie;
         }
         let mut name = [0; 255];
-        let mut result = None;
+        let mut exhausted = true;
         while let Some((length, child, record)) =
             self.namespace
                 .next_dirent(inode, prior_length.map(|n| &prior[..n]), &mut name)?
         {
             let name = &name[..length];
-            if position >= offset {
-                if let Some(full) = emit(position, child, dirent_type(record.mode), name)? {
-                    result = Some(full);
+            if position < offset {
+                position += 1;
+            } else {
+                let next = resume.after(&place, name);
+                let count = crate::procfs::write_dirent64(buf, written, child, next, dirent_type(record.mode), name);
+                if count == 0 {
+                    if written == 0 {
+                        return Err(Errno::EINVAL);
+                    }
+                    exhausted = false;
                     break;
                 }
+                written += count;
+                resume.pass(&mut place, next, name);
             }
             prior[..length].copy_from_slice(name);
             prior_length = Some(length);
-            position = position.checked_add(1).ok_or(Errno::EOVERFLOW)?;
         }
-        let result = result.unwrap_or((written, cookie, true));
         // Only on success: a call that meets a page missing from the cache is
         // repeated.
         if let Some(length) = prior_length {
-            resume.set(result.1, &prior[..length]);
+            resume.stop(place, &prior[..length]);
         }
-        Ok(result)
+        Ok((written, place.cookie, exhausted))
     }
 }
 

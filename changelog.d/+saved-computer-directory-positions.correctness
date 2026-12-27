@@ -1,0 +1,1 @@
+**`seekdir` finds its place again after files were removed.** On a saved computer, a program that noted a place in a directory with `telldir`, removed an earlier file, and went back there skipped a file. A place now belongs to the name before it, also for a child process that shares the open directory.
