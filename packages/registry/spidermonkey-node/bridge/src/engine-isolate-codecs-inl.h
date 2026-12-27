@@ -314,6 +314,10 @@ void Isolate::Initialize(Isolate* isolate,const CreateParams& params){
       // These are real cell-heap/nursery caps, not a claim that SpiderMonkey's
       // stock parameters cover Node's full managed heap or near-limit retry.
       auto oldBytes=params.constraints.max_old_generation_size_in_bytes();
+      // --max-old-space-size wins over the constraints, as in V8. The cell
+      // heap's byte cap is 32-bit, and wasm32 cannot address more anyway.
+      if(const uint64_t mib=bridge::MaxOldSpaceMiB())
+        oldBytes=size_t(std::min<uint64_t>(mib,uint64_t(UINT32_MAX)>>20)<<20);
       auto youngBytes=params.constraints.max_young_generation_size_in_bytes();
       if(oldBytes)CHECK(data.cx->runtime()->gc.setParameter(data.cx,JSGC_MAX_BYTES,uint32_t(oldBytes)));
       if(youngBytes){
