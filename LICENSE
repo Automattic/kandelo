@@ -8,14 +8,14 @@ This project uses a split license model, similar to Linux kernel + musl libc:
     (GPL-2.0-or-later). See COPYING for the full text.
 
   - The runtime library components that are linked into user programs
-    (libc/musl-overlay/ and libc/glue/) are licensed under the MIT License.
-    See COPYING.runtime for the full text.
+    (libc/musl-overlay/, libc/glue/ and sdk/kandelo/continuation/) are
+    licensed under the MIT License. See COPYING.runtime for the full text.
 
 This means you can compile and run your own programs — including proprietary
 ones — on this platform without the GPL applying to your code. The runtime
-library code that gets linked into your program (the syscall glue and libc
-overlay) is MIT-licensed, and the kernel communicates with your program via
-IPC, not linking.
+library code that gets linked into your program (the syscall glue, libc
+overlay and continuation library) is MIT-licensed, and the kernel communicates
+with your program via IPC, not linking.
 
 If you modify the platform itself (kernel, host, SDK), those modifications
 are covered by the GPL.
@@ -27,17 +27,21 @@ Component Licenses
 GPL-2.0-or-later:
   crates/          Rust kernel and shared types
   host/            TypeScript host runtime
-  sdk/             Cross-compilation toolchain wrappers
+  sdk/             Cross-compilation toolchain wrappers, except the
+                   directory listed below
   scripts/         Build and test scripts
   examples/        Example programs and browser demos
 
 MIT:
   libc/musl-overlay/    Architecture overlay for musl libc (matches musl's license)
   libc/glue/            Syscall glue compiled into user programs
+  sdk/kandelo/continuation/
+                        Continuations (fibers), linked with
+                        -lkandelo-continuation
 
-The MIT grant covers the code we wrote in those two directories. They also
-hold upstream headers and code adapted from upstream projects, which keep
-their own licenses; see "Copied into libc/musl-overlay/ and libc/glue/"
+The MIT grant covers the code we wrote in those directories. The first two
+also hold upstream headers and code adapted from upstream projects, which
+keep their own licenses; see "Copied into libc/musl-overlay/ and libc/glue/"
 below. Each of those licenses permits linking into proprietary programs, so
 the paragraph above still holds.
 

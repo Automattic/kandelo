@@ -1,1 +1,1 @@
-**Programs built inside Kandelo can have fibers.** The SDK inside Kandelo now ships its continuation library, which lets a function pause and resume later on a stack of its own. Include `<kandelo-continuation.h>` and link `-lkandelo-continuation`. Kandelo's PHP and Ruby packages already use it for their fibers.
+ The library is now under the MIT license, so it can be part of programs under any license.

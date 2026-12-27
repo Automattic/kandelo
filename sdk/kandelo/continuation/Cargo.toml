@@ -2,7 +2,8 @@
 name = "kandelo-continuation"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+# Programs contain this library, so it is MIT, not GPL like the SDK around it.
+license = "MIT"
 publish = false
 
 # The guest-local continuation provider: a wasm32 static library that C and
