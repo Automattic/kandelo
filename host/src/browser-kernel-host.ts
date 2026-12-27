@@ -13,6 +13,9 @@ import {
   parseHostTcpServiceAddress,
   validHostTcpServicePort,
   type HostTcpConnection,
+  embedderConnection,
+  SharedPorts,
+  type GuestTcpConnection,
   type HostTcpService,
 } from "./networking/host-tcp-service";
 import type { RemoteSegmentInit, RemoteSegmentPeer } from "./networking/remote-segment-port";
@@ -519,6 +522,10 @@ export class BrowserKernel {
   private exitSequence = 0;
   private pendingRequests = new Map<number, { resolve: (val: any) => void; reject: (err: Error) => void }>();
   private nextRequestId = 1;
+  /** The connections to servers in the machine. */
+  private readonly guestConnections = new SharedPorts((message, transfer) => {
+    if (this.kernelFatalError === null) this.kernelWorkerHandle.postMessage(message, transfer);
+  });
   /**
    * Kandelo exchange: offer files to the guest and receive what it
    * publishes. The same interface on Node.js and in the browser.
@@ -1545,71 +1552,6 @@ export class BrowserKernel {
   }
 
   /**
-   * Inject an external TCP connection into the kernel's listening socket.
-   * Returns the recv pipe index, or -1 on failure.
-   */
-  async injectConnection(
-    pid: number,
-    listenerFd: number,
-    peerAddr: [number, number, number, number] = [127, 0, 0, 1],
-    peerPort: number = 0,
-  ): Promise<number> {
-    const requestId = this.nextRequestId++;
-    return this.request(requestId, {
-      type: "inject_connection",
-      requestId,
-      pid,
-      fd: listenerFd,
-      peerAddr,
-      peerPort,
-    }) as Promise<number>;
-  }
-
-  /** Write data to a kernel pipe. */
-  async pipeWrite(pid: number, pipeIdx: number, data: Uint8Array): Promise<number> {
-    const requestId = this.nextRequestId++;
-    return this.request(requestId, {
-      type: "pipe_write",
-      requestId,
-      pid,
-      pipeIdx,
-      data,
-    }) as Promise<number>;
-  }
-
-  /** Read data from a kernel pipe. */
-  async pipeRead(pid: number, pipeIdx: number): Promise<Uint8Array | null> {
-    const requestId = this.nextRequestId++;
-    return this.request(requestId, {
-      type: "pipe_read",
-      requestId,
-      pid,
-      pipeIdx,
-    }) as Promise<Uint8Array | null>;
-  }
-
-  /** Close the write end of a pipe. */
-  pipeCloseWrite(pid: number, pipeIdx: number): void {
-    this.sendToKernel({ type: "pipe_close_write", pid, pipeIdx });
-  }
-
-  /** Close the read end of a pipe. */
-  pipeCloseRead(pid: number, pipeIdx: number): void {
-    this.sendToKernel({ type: "pipe_close_read", pid, pipeIdx });
-  }
-
-  /** Check if a pipe's write end is still open. */
-  async pipeIsWriteOpen(pid: number, pipeIdx: number): Promise<boolean> {
-    const requestId = this.nextRequestId++;
-    return this.request(requestId, {
-      type: "pipe_is_write_open",
-      requestId,
-      pid,
-      pipeIdx,
-    }) as Promise<boolean>;
-  }
-
-  /**
    * Send an HTTP request to a server running inside the kernel and return
    * the parsed response. Bypasses real TCP — uses the kernel's
    * `kernel_inject_connection` path directly. Prototype API.
@@ -1635,16 +1577,6 @@ export class BrowserKernel {
       maxResponseBytes: options?.maxResponseBytes,
       hostname: options?.hostname,
     }) as Promise<HttpResponse>;
-  }
-
-  /** Pick a listener target for the given port. */
-  async pickListenerTarget(port: number): Promise<{ pid: number; fd: number } | null> {
-    const requestId = this.nextRequestId++;
-    return this.request(requestId, {
-      type: "pick_listener_target",
-      requestId,
-      port,
-    }) as Promise<{ pid: number; fd: number } | null>;
   }
 
   /** Append data to a process's stdin buffer. */
@@ -2171,6 +2103,28 @@ export class BrowserKernel {
   }
 
   /**
+   * Connect to the server on `port` in this machine, as a client on
+   * 127.0.0.1 would. Rejects if no program listens there.
+   */
+  async connectToGuest(port: number): Promise<GuestTcpConnection> {
+    const requestId = this.nextRequestId++;
+    const connection = embedderConnection(this.guestConnections.open(requestId));
+    try {
+      await this.request(requestId, { type: "guest_tcp_connect", requestId, port, stream: requestId });
+    } catch (error) {
+      connection.abort();
+      throw error;
+    }
+    return connection;
+  }
+
+  /** Resolves once a program in this machine listens on TCP port `port`. */
+  async whenListening(port: number): Promise<void> {
+    const requestId = this.nextRequestId++;
+    await this.request(requestId, { type: "when_listening", requestId, port });
+  }
+
+  /**
    * Answer this machine's guest TCP connects to `address`:`port` in this
    * thread, like QEMU's `guestfwd` (networking/host-tcp-service.ts). Each
    * connection reaches `onConnection` as Web streams. Only this machine's
@@ -2453,6 +2407,9 @@ export class BrowserKernel {
 
   private handleWorkerMessage(msg: KernelToMainMessage, observationRealm = this.processGenerationRealm): void {
     switch (msg.type) {
+      case "shared_port":
+        this.guestConnections.take(msg);
+        break;
       case "exchange_range_request":
         this.exchange.handleRangeRequest(msg.source, msg.offset, msg.length);
         break;

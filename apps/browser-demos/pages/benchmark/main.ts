@@ -428,42 +428,20 @@ async function runWordPress(): Promise<Record<string, number>> {
   results.boot_ms = performance.now() - tBoot;
   log(`  Boot complete: ${results.boot_ms.toFixed(0)}ms`);
 
-  // Measure HTTP first response via injected TCP connection to nginx
+  // Measure the time to the first bytes of an HTTP response from nginx
   log("  Sending HTTP request to nginx...");
   const tHttp = performance.now();
-  const target = await kernel.pickListenerTarget(8080);
-  if (!target) {
-    throw new Error("nginx did not listen on port 8080");
-  }
-
-  const recvPipeIdx = await kernel.injectConnection(
-    target.pid, target.fd, [127, 0, 0, 1],
-    Math.floor(Math.random() * 60000) + 1024,
-  );
-  if (recvPipeIdx < 0) {
-    throw new Error("failed to inject HTTP connection");
-  }
-
-  const sendPipeIdx = recvPipeIdx + 1;
+  const connection = await kernel.connectToGuest(8080);
+  const slow = setTimeout(() => connection.abort(), 180_000);
   try {
-    const httpReq = new TextEncoder().encode(
+    await connection.writable.getWriter().write(new TextEncoder().encode(
       "GET / HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n",
-    );
-    await kernel.pipeWrite(0, recvPipeIdx, httpReq);
-
-    // Wait for first bytes of HTTP response (time to first byte)
-    const deadline = Date.now() + 180_000;
-    while (Date.now() < deadline) {
-      const data = await kernel.pipeRead(0, sendPipeIdx);
-      if (data && data.length > 0) {
-        results.http_first_response_ms = performance.now() - tHttp;
-        break;
-      }
-      await new Promise((r) => setTimeout(r, 100));
-    }
+    ));
+    const { value } = await connection.readable.getReader().read();
+    if (value) results.http_first_response_ms = performance.now() - tHttp;
   } finally {
-    kernel.pipeCloseWrite(0, recvPipeIdx);
-    kernel.pipeCloseRead(0, sendPipeIdx);
+    clearTimeout(slow);
+    connection.abort();
   }
 
   if (results.http_first_response_ms == null) {
@@ -669,24 +647,18 @@ async function runMariaDbWithEngine(engine: string, arch: MariaDbArch = "wasm32"
 
   // Wait for port 3306
   log("  Waiting for server to accept connections...");
-  let listenerReady = false;
-  for (let i = 0; i < 120; i++) {
-    assertLiveServer("while waiting for readiness");
-    const target = await raceLiveServer(
-      bootstrapKernel.pickListenerTarget(3306),
-      "while waiting for readiness",
-    );
-    if (target) {
-      listenerReady = true;
-      break;
-    }
-    await raceLiveServer(
-      new Promise((resolveSleep) => setTimeout(resolveSleep, 1000)),
-      "while waiting for readiness",
-    );
-  }
-  if (!listenerReady) {
-    throw new Error(`mariadb-${engine.toLowerCase()}${suiteSuffix} did not listen on port 3306`);
+  let slow: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await raceLiveServer(Promise.race([
+      bootstrapKernel.whenListening(3306),
+      new Promise((_, reject) => {
+        slow = setTimeout(() => reject(new Error(
+          `mariadb-${engine.toLowerCase()}${suiteSuffix} did not listen on port 3306`,
+        )), 120_000);
+      }),
+    ]), "while waiting for readiness");
+  } finally {
+    clearTimeout(slow);
   }
 
   // Connect MySQL client with retries

@@ -3938,42 +3938,6 @@ pub extern "C" fn kernel_image_request(pid: u32, generation: u64) -> i32 {
     }
 }
 
-/// Pick the next live process/fd that should receive a host-bridged TCP
-/// connection for `port`.
-///
-/// Writes `{ u32 pid, i32 fd }` to `out_ptr`; returns 1 if a target was
-/// written, 0 if none exists, or negative errno.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_pick_tcp_listener_target(
-    port: u32,
-    exclude_pid: u32,
-    out_ptr: *mut u8,
-    out_capacity: u32,
-) -> i32 {
-    if out_ptr.is_null() {
-        return -(Errno::EFAULT as i32);
-    }
-    if out_capacity != 8 {
-        return -(Errno::EINVAL as i32);
-    }
-    if port > u16::MAX as u32 {
-        return -(Errno::EINVAL as i32);
-    }
-
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    match table.pick_tcp_listener_target(port as u16, exclude_pid) {
-        Ok(Some((pid, fd))) => {
-            let out = unsafe { core::slice::from_raw_parts_mut(out_ptr, 8) };
-            out[0..4].copy_from_slice(&pid.to_le_bytes());
-            out[4..8].copy_from_slice(&fd.to_le_bytes());
-            1
-        }
-        Ok(None) => 0,
-        Err(error) => -(error as i32),
-    }
-}
-
 /// Record that the host observed `pid` end without the kernel seeing it
 /// exit, for `cause` (a `HostProcessFailure`), and let the kernel decide the
 /// signal it died of (`host_process_failure::signal`).
@@ -14763,46 +14727,6 @@ pub fn kernel_pselect6(
     deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
     result
 }
-
-// ---------------------------------------------------------------------------
-// TCP bridge exports — used by the host to inject external TCP connections
-// into the kernel's pipe-buffer-backed socket system.
-// ---------------------------------------------------------------------------
-
-/// Inject an external TCP connection into a listening socket's backlog.
-///
-/// Called by the host when a real TCP connection arrives. Pre-allocates
-/// pipe buffers in the global pipe table and pushes a `PendingConnection`
-/// onto the listener's shared accept queue. Any process that has the
-/// listener fd open (the original bound process or any fork-inherited
-/// copy) can then pop the entry via `accept()` and create its own
-/// accepted SocketInfo, matching POSIX shared-listener semantics.
-///
-/// `pid`+`listener_fd` are still required so the host can locate the
-/// listener (and so we can fail with ESRCH/EBADF/ENOTSOCK if the host
-/// passed something stale), but the routing of which process eventually
-/// accepts is no longer determined here — workers race for it via accept().
-///
-/// Returns the recv_pipe_idx on success (host derives send_pipe_idx = recv_pipe_idx + 1),
-/// or negative errno on error.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_inject_connection(
-    pid: u32,
-    listener_fd: i32,
-    peer_addr_a: u32,
-    peer_addr_b: u32,
-    peer_addr_c: u32,
-    peer_addr_d: u32,
-    peer_port: u32,
-    local_addr: u32,
-) -> i32 {
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let peer = [peer_addr_a, peer_addr_b, peer_addr_c, peer_addr_d].map(|octet| octet as u8);
-    match table.inject_connection(pid, listener_fd, (peer, peer_port as u16), local_addr.to_be_bytes()) {
-        Ok(recv_pipe) => recv_pipe as i32,
-        Err(error) => -(error as i32),
-    }
-}
 /// Take on a client that reached the host's port `port` for a server here.
 /// Returns the connection's number, by which the kernel then asks the host for
 /// its data (`crate::net_stream`).
@@ -15082,35 +15006,6 @@ pub extern "C" fn kernel_inject_datagram(
     )
 }
 
-/// Read data from a pipe buffer into kernel memory.
-/// Returns number of bytes read, or negative errno.
-///
-/// `pid` is ignored for ABI compatibility; `pipe_idx` addresses the global
-/// pipe table.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_pipe_read(
-    _pid: u32,
-    pipe_idx: u32,
-    buf_ptr: *mut u8,
-    buf_len: u32,
-) -> i32 {
-    let buf = unsafe { slice::from_raw_parts_mut(buf_ptr, buf_len as usize) };
-    let read = {
-        let pipe_table = unsafe { crate::pipe::global_pipe_table() };
-        let pipe = match pipe_table.get_mut(pipe_idx as usize) {
-            Some(p) => p,
-            None => return -(Errno::EBADF as i32),
-        };
-        pipe.recv_plain(buf, false)
-    };
-    // WHY: this trusted host path normally addresses only host-injected TCP
-    // pipes, but using the message-aware primitive keeps a future caller from
-    // silently leaking SCM_RIGHTS if that ownership boundary broadens. The
-    // table borrow above must end before cleanup re-enters it.
-    finish_machine_scm_rights_cleanup_if_pending();
-    read.bytes_read as i32
-}
-
 /// Write data from kernel memory into a pipe buffer.
 /// Returns number of bytes written, or negative errno.
 ///
@@ -15158,48 +15053,6 @@ pub extern "C" fn kernel_pipe_close_write(_pid: u32, pipe_idx: u32) -> i32 {
     // only after the pipe-table borrow above has ended.
     finish_machine_scm_rights_cleanup_if_pending();
     0
-}
-
-/// Close the read end of a pipe buffer (signals to the writer that nobody is reading).
-/// Returns 0 on success, negative errno on error.
-///
-/// `pid` is ignored for ABI compatibility; `pipe_idx` addresses the global
-/// pipe table.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_pipe_close_read(_pid: u32, pipe_idx: u32) -> i32 {
-    {
-        let pipe_table = unsafe { crate::pipe::global_pipe_table() };
-        let pipe = match pipe_table.get_mut(pipe_idx as usize) {
-            Some(p) => p,
-            None => return -(Errno::EBADF as i32),
-        };
-        pipe.close_read_end();
-        pipe_table.free_if_closed(pipe_idx as usize);
-    }
-    // WHY: close_read_end drops any stream rights that can no longer be
-    // received. Defer host/backing cleanup until the pipe-table borrow has
-    // ended, while keeping the ordinary host-TCP path to one queue check.
-    finish_machine_scm_rights_cleanup_if_pending();
-    0
-}
-
-/// Check if a pipe's write end is still open.
-/// Returns 1 if open, 0 if closed, negative errno on error.
-///
-/// `pid` is ignored for ABI compatibility; `pipe_idx` addresses the global
-/// pipe table.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_pipe_is_write_open(_pid: u32, pipe_idx: u32) -> i32 {
-    let pipe_table = unsafe { crate::pipe::global_pipe_table() };
-    let pipe = match pipe_table.get(pipe_idx as usize) {
-        Some(p) => p,
-        None => return -(Errno::EBADF as i32),
-    };
-    if pipe.is_write_end_open() {
-        1
-    } else {
-        0
-    }
 }
 
 /// Check if a pipe accepts writes through a real reader or TCP discard sink.

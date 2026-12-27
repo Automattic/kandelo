@@ -2618,7 +2618,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 144,
+      "required_host_adapter_version": 145,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2899,7 +2899,6 @@
       "kernel_pcm_reconcile",
       "kernel_pcm_transport_len",
       "kernel_pcm_transport_ptr",
-      "kernel_pick_tcp_listener_target",
       "kernel_process_attach_exe_handle",
       "kernel_process_attach_exe_path",
       "kernel_process_detached",
@@ -2952,7 +2951,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 144,
+    "version": 145,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5092,11 +5091,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_inject_connection",
-      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_inject_datagram",
       "signature": "(i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
     },
@@ -5352,11 +5346,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_pick_tcp_listener_target",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_pipe",
       "signature": "(i32) -> (i32)"
     },
@@ -5367,11 +5356,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_pipe_close_read",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_pipe_close_write",
       "signature": "(i32,i32) -> (i32)"
     },
@@ -5379,16 +5363,6 @@
       "kind": "func",
       "name": "kernel_pipe_is_read_open",
       "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_pipe_is_write_open",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_pipe_read",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",

@@ -167,9 +167,9 @@ class ServiceStream {
     this.post({ type: "reset", id: this.id });
   }
 
-  /** The port is gone. */
+  /** The port is gone. The other side may have been done with it. */
   lose(): void {
-    this.#broken = true;
+    this.#broken ||= !(this.#ended && this.#stopped);
     this.changed();
   }
 }
@@ -189,8 +189,10 @@ class ServicePort {
     port.addEventListener("message", this.#take);
     // Node says when the other end is gone; a browser says so with a message.
     port.addEventListener("close", this.#gone);
-    port.start();
   }
+
+  /** Take messages, now that there is someone for them. */
+  start(): void { this.port.start(); }
 
   get isOpen(): boolean { return this.#open; }
 
@@ -248,6 +250,7 @@ export class HostTcpServiceLink implements NetworkStreams {
     private readonly changed: (handle: number) => void,
   ) {
     this.#port = new ServicePort(servicePort);
+    this.#port.start();
   }
 
   get closed(): Promise<string> { return this.#port.closed; }
@@ -289,18 +292,147 @@ export class HostTcpServiceLink implements NetworkStreams {
   dispose(): void { this.#port.close("the machine closed the host TCP service"); }
 }
 
+/**
+ * The kernel Worker's end of the connections that the embedder opens to
+ * servers in the machine, each with a MessagePort of its own.
+ */
+export class EmbedderConnections implements NetworkStreams {
+  readonly #connections = new Map<number, { port: ServicePort; stream: ServiceStream }>();
+
+  constructor(private readonly changed: (handle: number) => void) {}
+
+  has(handle: number): boolean { return this.#connections.has(handle); }
+  add(handle: number, messages: SegmentPort): void {
+    const port = new ServicePort(messages);
+    this.#connections.set(handle, { port, stream: port.stream(1, () => this.changed(handle)) });
+    port.start();
+  }
+
+  #stream(handle: number): ServiceStream {
+    return (this.#connections.get(handle) ?? fail(ERRNO.ENOTCONN)).stream;
+  }
+
+  connectStatus(): number { return 0; }
+  send(handle: number, data: Uint8Array): number { return this.#stream(handle).send(data); }
+  recv(handle: number, maxLen: number): Uint8Array { return this.#stream(handle).recv(maxLen); }
+  shutdown(handle: number, how: number): void { this.#stream(handle).shutdown(how); }
+  close(handle: number, reset = false): void {
+    const connection = this.#connections.get(handle);
+    if (connection === undefined) return;
+    this.#connections.delete(handle);
+    if (reset) connection.stream.reset();
+    else connection.stream.shutdown(2);
+    connection.port.close("the program closed the connection");
+  }
+}
+
+/** A message of one of the ports that share a Worker's own channel. */
+export interface SharedPortMessage {
+  type: "shared_port";
+  port: number;
+  data: unknown;
+}
+
+/**
+ * Ports that share the channel between a Worker and its owner, one object at
+ * each end. A message through a MessagePort of its own takes about four times
+ * as long in WebKit and Firefox.
+ */
+export class SharedPorts {
+  readonly #ports = new Map<number, (event: { data: unknown }) => void>();
+
+  constructor(private readonly post: (message: SharedPortMessage, transfer: ArrayBuffer[]) => void) {}
+
+  open(port: number): SegmentPort {
+    return {
+      postMessage: (data: unknown, transfer: ArrayBuffer[] = []) => this.post({ type: "shared_port", port, data }, transfer),
+      addEventListener: (type, listener) => { if (type === "message") this.#ports.set(port, listener); },
+      removeEventListener: (type) => { if (type === "message") this.#ports.delete(port); },
+      start: () => {},
+      close: () => { this.#ports.delete(port); },
+    };
+  }
+
+  /** The other end sent something. Its last word may come after the port closed here. */
+  take({ port, data }: SharedPortMessage): void { this.#ports.get(port)?.({ data }); }
+}
+
+/** A TCP connection with a program, as Web streams. */
+export interface GuestTcpConnection {
+  /** What the program sends; ends at its shutdown(SHUT_WR) or close. */
+  readonly readable: ReadableStream<Uint8Array>;
+  /** Bytes for the program. close() is a half-close (the program reads EOF). */
+  readonly writable: WritableStream<Uint8Array>;
+  /** Reset the connection now: the program sees ECONNRESET. */
+  abort(): void;
+}
+
+/** The embedder's end of a connection that it opens to a server in the machine. */
+export function embedderConnection(messages: SegmentPort): GuestTcpConnection {
+  const port = new ServicePort(messages);
+  const connection = webStreams(port, 1, () => port.close("the embedder closed the connection"));
+  port.start();
+  return connection;
+}
+
+/** `over` is called once both sides are done. */
+function webStreams(port: ServicePort, id: number, over: () => void): GuestTcpConnection {
+  let waiters: (() => void)[] = [];
+  const wake = () => {
+    const woken = waiters;
+    waiters = [];
+    for (const resolve of woken) resolve();
+    if (stream.over) over();
+  };
+  const stream = port.stream(id, wake);
+  /** Do something with the stream as soon as it does not have to wait. */
+  const when = async <T>(act: () => T): Promise<T> => {
+    for (;;) {
+      try {
+        return act();
+      } catch (error) {
+        if (errnoOf(error) !== ERRNO.EAGAIN) throw error;
+        await new Promise<void>((resolve) => waiters.push(resolve));
+      }
+    }
+  };
+  const finish = (how: number) => {
+    stream.shutdown(how);
+    port.settle(stream);
+    if (stream.over) over();
+  };
+  const abort = () => {
+    stream.reset();
+    port.settle(stream);
+    wake();
+  };
+  return {
+    readable: new ReadableStream<Uint8Array>({
+      pull: async (controller) => {
+        const data = await when(() => stream.recv(WINDOW_BYTES));
+        if (data.length > 0) return controller.enqueue(data);
+        controller.close();
+        finish(0);
+      },
+      cancel: () => finish(0),
+    }, { highWaterMark: 0 }),
+    writable: new WritableStream<Uint8Array>({
+      write: async (chunk) => {
+        for (let sent = 0; sent < chunk.length;) sent += await when(() => stream.send(chunk.subarray(sent)));
+      },
+      close: () => finish(1),
+      abort,
+    }),
+    abort,
+  };
+}
+
 /** One guest connection to a host service, as Web streams. */
-export interface HostTcpConnection {
+export interface HostTcpConnection extends GuestTcpConnection {
   /** The guest's end of the connection. */
   readonly remote: { address: string; port: number };
   /** Process ID and effective user and group IDs at connect() time. */
   readonly peer: GuestTcpPeer;
-  /** What the guest sends; ends at the guest's shutdown(SHUT_WR) or close. */
-  readonly readable: ReadableStream<Uint8Array>;
-  /** Bytes for the guest. close() is a half-close (the guest reads EOF). */
-  readonly writable: WritableStream<Uint8Array>;
-  /** Reset the connection now: the guest sees ECONNRESET. */
-  abort(): void;
 }
 
 /** What `serveHostTcp()` returns to the embedder. */
@@ -326,59 +458,14 @@ export class HostTcpServiceEndpoint implements HostTcpService {
   ) {
     this.address = Array.from(address).join(".");
     this.#port = new ServicePort(servicePort, (id, clientPort, peer) => onConnection(this.#expose(id, clientPort, peer)));
+    this.#port.start();
   }
 
   get closed(): Promise<string> { return this.#port.closed; }
   close(): void { this.#port.close("the host closed the TCP service"); }
 
   #expose(id: number, clientPort: number, peer: GuestTcpPeer): HostTcpConnection {
-    let waiters: (() => void)[] = [];
-    const wake = () => {
-      const woken = waiters;
-      waiters = [];
-      for (const resolve of woken) resolve();
-    };
-    const stream = this.#port.stream(id, wake);
-    /** Do something with the stream as soon as it does not have to wait. */
-    const when = async <T>(act: () => T): Promise<T> => {
-      for (;;) {
-        try {
-          return act();
-        } catch (error) {
-          if (errnoOf(error) !== ERRNO.EAGAIN) throw error;
-          await new Promise<void>((resolve) => waiters.push(resolve));
-        }
-      }
-    };
-    const finish = (how: number) => {
-      stream.shutdown(how);
-      this.#port.settle(stream);
-    };
-    const abort = () => {
-      stream.reset();
-      this.#port.settle(stream);
-      wake();
-    };
-    return {
-      remote: { address: HOST_TCP_SERVICE_CLIENT_ADDRESS.join("."), port: clientPort },
-      peer,
-      readable: new ReadableStream<Uint8Array>({
-        pull: async (controller) => {
-          const data = await when(() => stream.recv(WINDOW_BYTES));
-          if (data.length > 0) return controller.enqueue(data);
-          controller.close();
-          finish(0);
-        },
-        cancel: () => finish(0),
-      }, { highWaterMark: 0 }),
-      writable: new WritableStream<Uint8Array>({
-        write: async (chunk) => {
-          for (let sent = 0; sent < chunk.length;) sent += await when(() => stream.send(chunk.subarray(sent)));
-        },
-        close: () => finish(1),
-        abort,
-      }),
-      abort,
-    };
+    const remote = { address: HOST_TCP_SERVICE_CLIENT_ADDRESS.join("."), port: clientPort };
+    return { remote, peer, ...webStreams(this.#port, id, () => {}) };
   }
 }

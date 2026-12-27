@@ -457,8 +457,9 @@ export interface KmsDisplayReportResult {
 
 export interface KernelCallbacks {
   /** `publish` is false for a port that belongs to the machine's session. */
-  /** Connections that reached a port of the computer. */
-  acceptedStreams?: NetworkStreams & { has(handle: number): boolean };
+  /** Who carries a connection that did not begin in the machine, or nothing if
+   * `handle` is none. */
+  acceptedStreams?: (handle: number) => NetworkStreams | undefined;
   /** Whether programs listen on a port, and whether it is to be open on the
    * computer. `pid` is one of them. */
   onNetPort?: (port: number, listening: boolean, open: boolean, pid: number) => void;
@@ -4136,8 +4137,7 @@ export class WasmPosixKernel {
   /** Who carries a connection of the kernel's: what reached a port of the
    * computer, or what a program opened. */
   #networkStreams(handle: number): NetworkStreams | undefined {
-    const accepted = this.callbacks.acceptedStreams;
-    return accepted?.has(handle) ? accepted : this.io.network;
+    return this.callbacks.acceptedStreams?.(handle) ?? this.io.network;
   }
 
   #hostNetConnectStatus(handle: number): number {

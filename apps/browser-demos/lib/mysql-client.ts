@@ -1,28 +1,20 @@
 /**
- * Minimal MySQL wire protocol client for kernel pipe-backed connections.
+ * Minimal MySQL wire protocol client for a server in a Kandelo machine.
  *
  * Speaks just enough MySQL/MariaDB protocol to:
  *   1. Read server greeting (Initial Handshake)
  *   2. Send HandshakeResponse (with skip-grant-tables, no password needed)
  *   3. Send COM_QUERY and read result sets
- *
- * Operates entirely over kernel pipe pairs (no real TCP).
- * All pipe operations are async (message round-trip to kernel worker).
  */
-import type { KernelPipeTransport } from "../../../host/src/kernel-pipe-transport";
+import type { GuestTcpConnection } from "../../../host/src/networking/host-tcp-service";
+
+/** A machine, as `BrowserKernel` and `NodeKernelHost` implement it. */
+interface Machine {
+  connectToGuest(port: number): Promise<GuestTcpConnection>;
+}
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-
-// Pipes returned by `kernel.injectConnection` live in the kernel's
-// global pipe table, not the target process's per-process pipes
-// (introduced in PR #383's shared accept queue). The pipe-API entry
-// points use `pid == 0` as the global-table sentinel; passing the
-// listener's pid would look in the wrong table and silently return
-// EBADF — handshake reads time out and the demo retries forever.
-// Mirror the host bridge in `browser-kernel-worker-entry.ts handleHttpRequest`,
-// which already passes `pid=0` for the same reason.
-const GLOBAL_PIPE_PID = 0;
 
 interface MySqlColumn {
   name: string;
@@ -36,54 +28,27 @@ export interface MySqlResult {
 }
 
 /**
- * MySQL wire protocol client that communicates via kernel pipes.
+ * MySQL wire protocol client.
  */
 export class MySqlBrowserClient {
-  private kernel: KernelPipeTransport;
-  private pid: number;
-  private recvPipeIdx: number; // write to this to send data to server
-  private sendPipeIdx: number; // read from this to get data from server
+  private readonly reader: ReadableStreamDefaultReader<Uint8Array>;
+  private readonly writer: WritableStreamDefaultWriter<Uint8Array>;
   private seqNum = 0;
   private readBuffer = new Uint8Array(0);
 
-  private constructor(
-    kernel: KernelPipeTransport,
-    pid: number,
-    recvPipeIdx: number,
-    sendPipeIdx: number,
-  ) {
-    this.kernel = kernel;
-    this.pid = pid;
-    this.recvPipeIdx = recvPipeIdx;
-    this.sendPipeIdx = sendPipeIdx;
+  private constructor(private readonly connection: GuestTcpConnection) {
+    this.reader = connection.readable.getReader();
+    this.writer = connection.writable.getWriter();
   }
 
   /**
    * Connect to MariaDB on the given port. Performs the initial handshake.
    */
-  static async connect(
-    kernel: KernelPipeTransport,
-    port: number,
-  ): Promise<MySqlBrowserClient> {
-    const target = await kernel.pickListenerTarget(port);
-    if (!target) throw new Error("No listener on port " + port);
-
-    const recvPipeIdx = await kernel.injectConnection(
-      target.pid,
-      target.fd,
-      [127, 0, 0, 1],
-      Math.floor(Math.random() * 60000) + 1024,
-    );
-    if (recvPipeIdx < 0) throw new Error("Failed to inject connection");
-    const sendPipeIdx = recvPipeIdx + 1;
-
-
-    const client = new MySqlBrowserClient(kernel, target.pid, recvPipeIdx, sendPipeIdx);
+  static async connect(machine: Machine, port: number): Promise<MySqlBrowserClient> {
+    const client = new MySqlBrowserClient(await machine.connectToGuest(port));
     try {
       await client.handshake();
     } catch (e) {
-      // Clean up pipe pairs on handshake failure to avoid stale connections
-      // accumulating in the accept backlog
       client.close();
       throw e;
     }
@@ -122,12 +87,9 @@ export class MySqlBrowserClient {
     return this.readResultSet(columnCount);
   }
 
-  /**
-   * Close the connection by closing both pipe ends.
-   */
+  /** End the connection. */
   close(): void {
-    this.kernel.pipeCloseWrite(GLOBAL_PIPE_PID, this.recvPipeIdx);
-    this.kernel.pipeCloseRead(GLOBAL_PIPE_PID, this.sendPipeIdx);
+    this.connection.abort();
   }
 
   // --- Protocol internals ---
@@ -224,13 +186,13 @@ export class MySqlBrowserClient {
     packet[3] = this.seqNum++;
     packet.set(payload, 4);
 
-    await this.kernel.pipeWrite(GLOBAL_PIPE_PID, this.recvPipeIdx, packet);
+    await this.writer.write(packet);
   }
 
   private async readPacket(): Promise<Uint8Array | null> {
     // Ensure we have at least the 4-byte header in the buffer
     while (this.readBuffer.length < 4) {
-      const more = await this.readBytesFromPipe();
+      const more = await this.readBytes();
       if (!more) return null;
       this.appendToBuffer(more);
     }
@@ -241,7 +203,7 @@ export class MySqlBrowserClient {
 
     // Ensure we have the full packet payload
     while (this.readBuffer.length < 4 + payloadLen) {
-      const more = await this.readBytesFromPipe();
+      const more = await this.readBytes();
       if (!more) break;
       this.appendToBuffer(more);
     }
@@ -259,21 +221,8 @@ export class MySqlBrowserClient {
     this.readBuffer = combined;
   }
 
-  private async readBytesFromPipe(): Promise<Uint8Array | null> {
-    // Poll the pipe for data, yielding via setTimeout(0) so we re-enter
-    // the event loop *immediately* after each empty probe instead of
-    // waiting a full polling tick. The previous 20 ms tick added ~200
-    // ms of avoidable latency to every query (a trivial SELECT 1
-    // measured at 210 ms with the fixed 20 ms poll, dropping to single-
-    // digits with this change) — mariadbd typically answers in a few
-    // ms, but each empty probe pinned the answer behind setTimeout(20).
-    // Cap kept at ~30 s real-time via a generous iteration limit.
-    for (let i = 0; i < 30000; i++) {
-      const data = await this.kernel.pipeRead(GLOBAL_PIPE_PID, this.sendPipeIdx);
-      if (data && data.length > 0) return data;
-      await new Promise((r) => setTimeout(r, 0));
-    }
-    return null;
+  private async readBytes(): Promise<Uint8Array | null> {
+    return (await this.reader.read()).value ?? null;
   }
 
   private parseOkPacket(data: Uint8Array): MySqlResult {

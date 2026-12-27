@@ -827,14 +827,9 @@ kernel.ptyWrite(pid, data)           // Write to PTY master
 kernel.ptyResize(pid, rows, cols)    // Resize PTY
 kernel.onPtyOutput(pid, callback)    // Receive PTY output
 
-// TCP connection injection (for HTTP bridge demos)
-await kernel.injectConnection(pid, listenerFd, peerAddr, peerPort)
-
-// Pipe operations (for app-level clients like MySQL, Redis)
-await kernel.pipeWrite(pid, pipeIdx, data)
-await kernel.pipeRead(pid, pipeIdx)
-kernel.pipeCloseWrite(pid, pipeIdx)
-kernel.pipeCloseRead(pid, pipeIdx)
+// Connect to a server in the machine, for clients on the page such as MySQL's
+await kernel.whenListening(port)
+const { readable, writable, abort } = await kernel.connectToGuest(port)
 
 // Service worker bridge
 kernel.sendBridgePort(hostPort, httpPort)
@@ -988,7 +983,7 @@ nginx, PHP-FPM, WordPress. Service worker intercepts requests, connection pump b
 
 ### Pattern: Database with wire protocol client
 
-MariaDB, Redis. Kernel spawns server process, main-thread client connects via pipe operations. See `apps/browser-demos/pages/kandelo/kernel-host/live-setup.ts`, `apps/browser-demos/lib/redis-client.ts`, and `apps/browser-demos/lib/mysql-client.ts`.
+MariaDB, Redis. Kernel spawns server process, main-thread client connects with `connectToGuest(port)`. See `apps/browser-demos/lib/mysql-client.ts`.
 
 ### Pattern: Interactive shell/REPL
 

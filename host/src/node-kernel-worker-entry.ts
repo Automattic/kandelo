@@ -3,6 +3,7 @@ import { releaseBytes } from "./program-bytes";
 import { type StagedRootfsImageStorage } from "./vfs/staged-rootfs-image";
 import { getHeapStatistics } from "node:v8";
 import { ServiceNetwork } from "./networking/service-network";
+import { SharedPorts } from "./networking/host-tcp-service";
 import { handleRemoteNetworkMessage } from "./networking/session-links";
 /**
  * Node.js kernel worker entry point — general-purpose, message-based.
@@ -64,7 +65,6 @@ import { SupervisedWorkerAdapter } from "./supervised-worker-adapter";
 import { nodeKgpuConfig } from "./kgpu-node";
 import { createNodeForkResumeServiceWorker } from "./fork-resume-service-node";
 import { FILE_MODES } from "./generated/abi";
-import { uninitializedKernelPipeResult } from "./kernel-pipe-transport";
 import { createProcessMemoryRetirementPressureHook } from "./process-memory";
 import { v8Collector } from "./v8-collector";
 import type { ProcessMemories } from "./process-memories";
@@ -725,47 +725,6 @@ function handlePtyResize(pid: number, rows: number, cols: number) {
   kernelWorker.ptySetWinsize(ptyIdx, rows, cols);
 }
 
-// --- Generic host-owned kernel pipes ---
-
-function handlePipeRead(
-  msg: Extract<MainToKernelMessage, { type: "pipe_read" }>,
-) {
-  if (!initReady) {
-    respond(msg.requestId, uninitializedKernelPipeResult("read"));
-    return;
-  }
-  respond(msg.requestId, kernelWorker.readPipeAvailable(msg.pid, msg.pipeIdx));
-}
-
-function handlePipeWrite(
-  msg: Extract<MainToKernelMessage, { type: "pipe_write" }>,
-) {
-  if (!initReady) {
-    respond(msg.requestId, uninitializedKernelPipeResult("write"));
-    return;
-  }
-  const written = kernelWorker.writePipeData(msg.pid, msg.pipeIdx, msg.data);
-  respond(msg.requestId, written);
-}
-
-function handleInjectConnection(
-  msg: Extract<MainToKernelMessage, { type: "inject_connection" }>,
-) {
-  if (!initReady) {
-    respond(msg.requestId, uninitializedKernelPipeResult("inject"));
-    return;
-  }
-  respond(
-    msg.requestId,
-    kernelWorker.injectConnection(
-      msg.pid,
-      msg.fd,
-      msg.peerAddr,
-      msg.peerPort,
-    ),
-  );
-}
-
 // --- External HTTP request bridge ---
 
 async function handleHttpRequest(msg: HttpRequestMessage) {
@@ -1101,11 +1060,13 @@ function handleWatchVfsChanges(msg: Extract<MainToKernelMessage, { type: "watch_
   }
 }
 
+const sharedPorts = new SharedPorts((message, transfer) => port.postMessage(message, transfer));
+
 port.on("message", (msg: MainToKernelMessage) => {
   if (handleRemoteNetworkMessage(
-    () => kernelWorker.sessionLinks,
+    () => kernelWorker,
     ({ address, port, servicePort }) => services!.add(address, port, servicePort),
-    msg, initReady, respond, respondError,
+    sharedPorts, msg, initReady, respond, respondError,
   )) return;
   switch (msg.type) {
     case "init":
@@ -1150,37 +1111,6 @@ port.on("message", (msg: MainToKernelMessage) => {
       break;
     case "pty_resize":
       handlePtyResize(msg.pid, msg.rows, msg.cols);
-      break;
-    case "pick_listener_target":
-      respond(
-        msg.requestId,
-        initReady
-          ? kernelWorker.pickListenerTarget(msg.port)
-          : uninitializedKernelPipeResult("pick-listener"),
-      );
-      break;
-    case "inject_connection":
-      handleInjectConnection(msg);
-      break;
-    case "pipe_read":
-      handlePipeRead(msg);
-      break;
-    case "pipe_write":
-      handlePipeWrite(msg);
-      break;
-    case "pipe_close_read":
-      if (initReady) kernelWorker.closePipeRead(msg.pid, msg.pipeIdx);
-      break;
-    case "pipe_close_write":
-      if (initReady) kernelWorker.closePipeWrite(msg.pid, msg.pipeIdx);
-      break;
-    case "pipe_is_write_open":
-      respond(
-        msg.requestId,
-        initReady
-          ? kernelWorker.isPipeWriteOpen(msg.pid, msg.pipeIdx)
-          : uninitializedKernelPipeResult("is-write-open"),
-      );
       break;
     case "terminate_process":
       void runtime.terminate(msg);

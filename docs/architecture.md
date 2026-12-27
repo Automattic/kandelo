@@ -186,7 +186,6 @@ kernel_commit_process_exit(status) → committed_low_8_bits
 kernel_dequeue_signal(pid, tid, out_ptr, out_capacity) → 0 | signum | -errno
 kernel_drain_wait_completions(out_ptr, out_len, max_records) → record_count | -errno
 kernel_wait_next_timeout_ns() → relative_ns | -1   (earliest park, timerfd, process timer or device deadline)
-kernel_pick_tcp_listener_target(port, exclude_pid, out_ptr, out_capacity) → 1 | 0 | -errno
 kernel_exec_target_layout(owner_pid, target, maximum_pages, threads, out_ptr, out_len) → 0 | -errno
 kernel_host_program_layout(pid, maximum_pages, threads, out_ptr, out_len) → 0 | -errno
 kernel_thread_create(pid, caller_tid, channel, out_ptr, out_len) → 0 | -errno
@@ -5241,6 +5240,11 @@ The frames have not changed since the first version of sessions, so machines of
 different ages can meet. Their format is in
 `crates/runtime-core/src/session/wire.rs`. A machine that breaks the rules, for
 example by sending from another's address, loses its link.
+
+The other way round, `connectToGuest(port)` of `BrowserKernel` and
+`NodeKernelHost` connects the embedder to a server in the machine, as a client
+on 127.0.0.1 would, and resolves with Web streams. `whenListening(port)`
+resolves once a program listens there.
 
 A **host TCP service** lets an embedder accept its machine's guest TCP
 connections on an IPv4 address and port, like QEMU user networking's
@@ -10673,7 +10677,7 @@ Main Thread                              Kernel Worker
 - `kernel.boot({ kernelWasm, vfsImage, argv, env, ... })` — preferred. The main thread zstd-decodes the image and transfers the bytes; the kernel parses it and serves `/` itself, and the worker exec()s `argv[0]` as the first user process. The main thread keeps no filesystem state, and all FS operations stay inside the kernel.
 - `kernel.spawn(programBytes, argv, opts)` — legacy. Posts the wasm bytes to the kernel worker; the Rust `ProcessTable` allocates the PID, then the worker attaches host state, starts the process worker, and returns the assigned PID. Kept for transient binary launches (REPLs, test runners, benchmarks) that the kernel can't currently load via fork+exec from a baked binary.
 
-The remaining methods (`pipeRead`/`pipeWrite`, `injectConnection`, stdin/PTY routing, framebuffer registry mirroring, HTTP bridge handoff) are pid-addressed and work the same in both boot paths.
+The remaining methods (`connectToGuest`, stdin/PTY routing, framebuffer registry mirroring, HTTP bridge handoff) are pid-addressed and work the same in both boot paths.
 
 **Browser kernel worker** (`host/src/browser-kernel-worker-entry.ts`): Dedicated web worker that hosts `CentralizedKernelWorker`, following the standard architecture requirement. Process workers are sub-workers created by the kernel worker. Syscall notification remains event-driven through `Atomics.waitAsync`, not channel polling. The browser config uses batch size 1 so every relisten and already-`PENDING` dispatch is deferred through the MessageChannel-backed `setImmediate` queue; this keeps syscall handling and worker messages progressing together under multi-process bridge load. Node.js retains its native/default batching unchanged.
 

@@ -1,3 +1,4 @@
+import type { SharedPortMessage } from "./networking/host-tcp-service";
 import type { MemoryGroupLaunch, MemoryGroupMachineOptions } from './memory-group-launch';
 import type { ProcessGenerationEventMessage } from "./kernel-protocol-shared";
 import type {
@@ -38,13 +39,6 @@ export type {
   AppendStdinDataMessage,
   DestroyMessage,
   ExportRootfsImageMessage,
-  InjectConnectionMessage,
-  PickListenerTargetMessage,
-  PipeCloseReadMessage,
-  PipeCloseWriteMessage,
-  PipeIsWriteOpenMessage,
-  PipeReadMessage,
-  PipeWriteMessage,
   PtyResizeMessage,
   PtyWriteMessage,
   SetStdinDataMessage,
@@ -59,7 +53,9 @@ export type {
   RemoteNetworkHostMessage,
   RemoteNetworkJoinMessage,
   RemoteNetworkLeaveMessage,
+  GuestTcpConnectMessage,
   HostTcpServiceAddMessage,
+  WhenListeningMessage,
   NetGatewayModuleMessage,
 } from "./kernel-protocol-shared";
 import type {
@@ -89,13 +85,6 @@ import type {
   AppendStdinDataMessage,
   DestroyMessage,
   ExportRootfsImageMessage,
-  InjectConnectionMessage,
-  PickListenerTargetMessage,
-  PipeCloseReadMessage,
-  PipeCloseWriteMessage,
-  PipeIsWriteOpenMessage,
-  PipeReadMessage,
-  PipeWriteMessage,
   PtyResizeMessage,
   PtyWriteMessage,
   SetStdinDataMessage,
@@ -110,7 +99,9 @@ import type {
   RemoteNetworkHostMessage,
   RemoteNetworkJoinMessage,
   RemoteNetworkLeaveMessage,
+  GuestTcpConnectMessage,
   HostTcpServiceAddMessage,
+  WhenListeningMessage,
   NetGatewayModuleMessage,
 } from "./kernel-protocol-shared";
 
@@ -359,20 +350,16 @@ export type MainToKernelMessage =
   | RemoteNetworkHostMessage
   | RemoteNetworkJoinMessage
   | RemoteNetworkLeaveMessage
+  | GuestTcpConnectMessage
   | HostTcpServiceAddMessage
+  | WhenListeningMessage
+  | SharedPortMessage
   | NetGatewayModuleMessage
   | SpawnMessage
   | AppendStdinDataMessage
   | SetStdinDataMessage
   | PtyWriteMessage
   | PtyResizeMessage
-  | InjectConnectionMessage
-  | PipeReadMessage
-  | PipeWriteMessage
-  | PipeCloseReadMessage
-  | PipeCloseWriteMessage
-  | PipeIsWriteOpenMessage
-  | PickListenerTargetMessage
   | TerminateProcessMessage
   | DestroyMessage
   | ExportRootfsImageMessage
@@ -440,6 +427,7 @@ export interface DestroyProgressMessage {
 }
 
 export type KernelToMainMessage =
+  | SharedPortMessage
   | ProcessGenerationEventMessage
   | ReadyMessage
   | ExchangeRangeRequestMessage

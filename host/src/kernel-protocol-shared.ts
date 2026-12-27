@@ -214,55 +214,6 @@ export interface ExportRootfsImageMessage {
   requestId: number;
 }
 
-export interface InjectConnectionMessage {
-  type: "inject_connection";
-  requestId: number;
-  pid: number;
-  fd: number;
-  peerAddr: [number, number, number, number];
-  peerPort: number;
-}
-
-export interface PickListenerTargetMessage {
-  type: "pick_listener_target";
-  requestId: number;
-  port: number;
-}
-
-export interface PipeCloseReadMessage {
-  type: "pipe_close_read";
-  pid: number;
-  pipeIdx: number;
-}
-
-export interface PipeCloseWriteMessage {
-  type: "pipe_close_write";
-  pid: number;
-  pipeIdx: number;
-}
-
-export interface PipeIsWriteOpenMessage {
-  type: "pipe_is_write_open";
-  requestId: number;
-  pid: number;
-  pipeIdx: number;
-}
-
-export interface PipeReadMessage {
-  type: "pipe_read";
-  requestId: number;
-  pid: number;
-  pipeIdx: number;
-}
-
-export interface PipeWriteMessage {
-  type: "pipe_write";
-  requestId: number;
-  pid: number;
-  pipeIdx: number;
-  data: Uint8Array;
-}
-
 export interface PtyResizeMessage {
   type: "pty_resize";
   pid: number;
@@ -379,6 +330,24 @@ export interface RemoteNetworkJoinMessage {
 export interface RemoteNetworkLeaveMessage {
   type: "remote_network_leave";
   requestId: number;
+}
+
+/** Connect to the server on `port` of the machine, over `stream`
+ *  (networking/host-tcp-service.ts). Responds once the kernel has queued the
+ *  connection, or with an error if no program listens. */
+export interface GuestTcpConnectMessage {
+  type: "guest_tcp_connect";
+  requestId: number;
+  port: number;
+  /** The connection's `SharedPorts` port. */
+  stream: number;
+}
+
+/** Responds once a program listens on `port`. */
+export interface WhenListeningMessage {
+  type: "when_listening";
+  requestId: number;
+  port: number;
 }
 
 /** Route guest TCP connects to `address`:`port` to an embedder service on

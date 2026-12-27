@@ -94,9 +94,7 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_memory_group_storage_snapshot",
   "kernel_memory_group_task_receipt",
   "kernel_pipe2",
-  "kernel_pipe_read",
   "kernel_pipe_write",
-  "kernel_pick_tcp_listener_target",
   "kernel_poll",
   "kernel_process_attach_exe_handle",
   "kernel_memory_group_launch_create",
@@ -312,9 +310,7 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_exec_request_resolve_image":
     case "kernel_exec_target_content_identity":
     case "kernel_ioctl":
-    case "kernel_pipe_read":
     case "kernel_pipe_write":
-    case "kernel_pick_tcp_listener_target":
     case "kernel_process_attach_exe_handle":
     case "kernel_tcsetattr":
       return REQUIRED_POINTER_2;
@@ -356,7 +352,6 @@ function kernelScratchPointerAlignment(
 ): number {
   if (
     (name === "kernel_pipe2" && pointerIndex === 1)
-    || (name === "kernel_pick_tcp_listener_target" && pointerIndex === 2)
     || (name === "kernel_poll" && pointerIndex === 0)
     || (name === "kernel_socketpair" && pointerIndex === 3)
   ) {
@@ -416,9 +411,7 @@ function isKernelScratchExportName(
     case "kernel_kgpu_drain":
     case "kernel_kgpu_readback":
     case "kernel_pipe2":
-    case "kernel_pipe_read":
     case "kernel_pipe_write":
-    case "kernel_pick_tcp_listener_target":
     case "kernel_poll":
     case "kernel_process_attach_exe_handle":
     case "kernel_memory_group_launch_create":
