@@ -126,6 +126,8 @@ async function runNginx(opts: ReturnType<typeof parseArgs>) {
       mountPoint: prefix, hostPath,
       uid: fixtureUid, gid: fixtureGid,
     }],
+    // Nginx's own tests connect to it from this computer.
+    publishTcpListeners: true,
     onStdout: (_pid, bytes) => process.stdout.write(bytes),
     onStderr: (_pid, bytes) => process.stderr.write(bytes),
   });

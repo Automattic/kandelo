@@ -108,9 +108,11 @@ export interface NodeKernelHostOptions extends MachineHostOptions {
    */
   enableUdpNetwork?: boolean;
   /**
-   * Publish guest TCP listeners as native host ports when the configured
-   * backend does not own them. Defaults to true. Set false to preserve
-   * guest TCP and outbound networking in an isolated machine.
+   * Publish guest TCP listeners as ports of this computer, on all of its
+   * network interfaces, when the configured backend does not own them. Off
+   * unless set, so a machine's servers are reachable only within the machine.
+   * This does not depend on `enableTcpNetwork`, which is about connections
+   * that programs make.
    */
   publishTcpListeners?: boolean;
   /**

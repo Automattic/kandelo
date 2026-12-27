@@ -126,6 +126,9 @@ export interface RunProgramOptions {
    *  programs can dial external hosts via real Node sockets. Worker-thread
    *  mode only — incompatible with `io`. */
   enableTcpNetwork?: boolean;
+  /** Open the program's TCP listeners on this computer, for a test that
+   * connects to them from outside the machine. */
+  publishTcpListeners?: boolean;
   /**
    * Map of virtual path → .wasm file path staged into the test rootfs for
    * exact-target exec. The map also remains available to spawn preflight.
@@ -292,6 +295,7 @@ async function runInWorkerThread(options: RunProgramOptions): Promise<RunProgram
     rootfsImage,
     rootfsNosuid: options.rootfsNosuid,
     enableTcpNetwork: options.enableTcpNetwork,
+    publishTcpListeners: options.publishTcpListeners,
     // Every machine is a kgpu display machine. A grouped run adds a memory
     // group, whose program gives the GPU worker the group's backing: the
     // worker runs over the null backend and its vblanks complete KMS flips
@@ -584,6 +588,7 @@ async function runOnMainThread(options: RunProgramOptions): Promise<RunProgramRe
     {
       maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true, maxProcessPages: options.maxPages ?? MAX_PAGES,
       enableSyscallLog: !!process.env.KERNEL_SYSCALL_LOG,
+      publishTcpListeners: options.publishTcpListeners,
       // A kgpu display machine, as every machine is. This path runs ordinary
       // programs with no memory group, so no GPU worker can start: the
       // device is down and the kernel worker's down-mode timer completes

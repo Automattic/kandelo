@@ -5083,17 +5083,21 @@ enforced by virtual transports. IPv6 multicast remains unsupported.
 
 The listening sockets are the only record of the ports on which a machine
 listens. Whenever one begins or ends to listen, the kernel compares them with
-what it last told the host (`crates/runtime-core/src/listeners.rs`), and the
-Node host opens or closes the computer's port accordingly. A port stays open
-while any process holds the listening socket. During a network session a server
-that listens on every address, or on the session's, belongs to the session, and
-its port on the computer is closed.
+what it last told the host (`crates/runtime-core/src/listeners.rs`). A port
+stays open while any process holds the listening socket. Separate Kandelo
+machines may listen on identical ports without opening or contending for
+physical host sockets.
 
-Separate Kandelo machines may listen on identical ports without opening or
-contending for physical host sockets: with `publishTcpListeners: false`, which
-leaves outbound TCP and DNS available, or with a network backend that sets
-`keepsPorts`. The Node PHP conformance runner uses the former. Other Node
-embedders open the ports by default.
+Machines are sandboxed: a server in a machine is reachable only within it,
+unless its owner asks for more. The Node host opens and closes ports of the
+computer for guest TCP listeners, on all of its network interfaces, only with
+`publishTcpListeners`, and never for a network backend that sets `keepsPorts`.
+The option does not depend on `enableTcpNetwork`, which allows the connections
+programs make. During a network session a server that listens on every address,
+or on the session's, belongs to the session, and its port on the computer is
+closed. The service demos, nginx's own tests and the WordPress benchmark set
+the option, because they send requests from the computer. A host can also reach
+a guest's HTTP server without a port, through `NodeKernelHost.fetchInKernel`.
 
 User-visible networking is POSIX-first. Guest programs call normal AF_UNIX, AF_INET, and partial AF_INET6 socket syscalls (`socket`, `bind`, `connect`, `listen`, `accept`, `send`, `recv`, `sendto`, `recvfrom`, `poll`, and `select`). The Rust kernel owns the socket file descriptors, datagram queues, stream listener state, loopback routing, and errno behavior. Host transports plug in below that layer through `NetworkIO`; they are backends, not the userspace-visible abstraction.
 
@@ -5213,12 +5217,11 @@ In the browser, frames travel between computers over WebRTC. On Node and under W
 
 The conformance runners select `OfflineEgressBackend`: it exposes the same
 guest internet interface as the browser while refusing external traffic.
-It also owns all guest TCP listener addresses, preventing the Node host's
-automatic TCP bridge from publishing them as physical host ports. Guest
+It also owns all guest TCP listener addresses, so the Node host does not
+publish them as physical host ports even with `publishTcpListeners`. Guest
 loopback stays in the kernel. Separate offline machines may therefore listen
 on the same guest port, including the allocator's initial ephemeral port
-49152, without opening `0.0.0.0:49152` on the developer's computer. Ordinary
-Node embedders that publish real host services retain their existing bridge.
+49152, without opening `0.0.0.0:49152` on the developer's computer.
 
 ### Browser
 

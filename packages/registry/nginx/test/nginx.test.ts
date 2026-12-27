@@ -88,6 +88,7 @@ describe.skipIf(!nginxWasmPath)("nginx static file serving", () => {
       }),
       onStdout: append,
       onStderr: append,
+      publishTcpListeners: true,
     });
     try {
       const kernel = Uint8Array.from(readFileSync(resolveBinary("kernel.wasm")));

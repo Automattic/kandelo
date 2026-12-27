@@ -24,6 +24,7 @@ const run = (argv: string[], network?: NetworkIO) => runCentralizedProgram({
   argv: ["tcp-reset-while-waiting", ...argv],
   io: Object.assign(new NodePlatformIO(), network ? { network } : {}),
   timeout: 20_000,
+  publishTcpListeners: true,
 });
 
 describe("a TCP connection to the outside on which a call waits", () => {
