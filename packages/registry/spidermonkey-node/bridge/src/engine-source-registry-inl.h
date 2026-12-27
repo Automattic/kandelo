@@ -35,6 +35,8 @@ struct NativeSourceRecord final:js::NativeFrameMetadata {
   RefPtr<js::ScriptSource> source;
   const NativeSourceKey key;
   const NativeSourceOrigin origin;
+  // For an explicit class constructor, where its parameter list starts.
+  mozilla::Maybe<uint32_t> constructorParameters;
   // Computed on first use and shared by every frame of this function.
   mozilla::Maybe<NativeSourcePosition> enclosingPosition;
   NativeSourceRecord(std::shared_ptr<NativeSourceRegistry> owner,
@@ -53,12 +55,17 @@ bool CaptureNativeFrameMetadata(JSContext* cx,JSScript* script,
     if(!state->sourceRegistry)state->sourceRegistry=std::make_shared<NativeSourceRegistry>();
     auto& registry=*state->sourceRegistry;
     auto* source=script->scriptSource();
-    // V8 places an explicit class constructor at its `constructor` member;
-    // every other function starts where its source text does.
+    // A function is keyed by where its source text starts. For a class
+    // constructor that is the class, which V8 reports for a synthesized
+    // constructor. V8 places an explicit constructor at its `constructor`
+    // member, which ReadNativeEnclosingPosition finds before the parameter
+    // list. The parser records the list's `(` as sourceStart, after the
+    // class start; a synthesized constructor's sourceStart is the class.
     const auto extent=script->extent();
-    const auto member=extent.explicitConstructorMemberOffset;
-    const NativeSourceKey key{reinterpret_cast<uintptr_t>(source),
-        member==js::SourceExtent::NoExplicitConstructorMember?extent.toStringStart:member};
+    const NativeSourceKey key{reinterpret_cast<uintptr_t>(source),extent.toStringStart};
+    auto* function=script->function();
+    const bool explicitConstructor=function&&function->isClassConstructor()&&
+        extent.sourceStart>extent.toStringStart;
     auto found=registry.records.find(key);
     NativeSourceRecord* record;
     if(found!=registry.records.end())record=found->second;
@@ -67,6 +74,7 @@ bool CaptureNativeFrameMetadata(JSContext* cx,JSScript* script,
       try {
         record=new NativeSourceRecord(state->sourceRegistry,source,key,
             ReadNativeSourceOrigin(script));
+        if(explicitConstructor)record->constructorParameters.emplace(extent.sourceStart);
         position->second=record;
       }catch(...){registry.records.erase(position);throw;}
     }
