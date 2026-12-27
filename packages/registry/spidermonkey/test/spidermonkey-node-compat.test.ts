@@ -822,6 +822,28 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     }
   }, DEFAULT_TEST_TIMEOUT);
 
+  // V8 reports a strict assignment to an undeclared name as "<name> is not
+  // defined", and Node's ES module job keys its advice on that text. Node's
+  // upstream test checks the advice for an ES module that assigns exports:
+  // https://github.com/nodejs/node/blob/v26.13.0/test/es-module/test-esm-undefined-cjs-global-like-variables.js#L11-L14
+  it("reports strict assignments to undeclared names in V8's words", async () => {
+    const result = await runNode(
+      [
+        "try { (() => { 'use strict'; undeclaredName = 1; })(); } catch (e) { console.log(e.name, e.message); }",
+        // -e defines module, exports and require as globals; the upstream
+        // test runs from a file, where an ES module has no exports binding.
+        "delete globalThis.exports;",
+        "import('data:text/javascript,exports={};').then(() => console.log('resolved'), (e) => console.log(e.message));",
+      ].join("\n"),
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.trim().split("\n")).toEqual([
+      "ReferenceError undeclaredName is not defined",
+      expect.stringMatching(/^exports is not defined in ES module scope/),
+    ]);
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("prints ES module main error messages before SpiderMonkey stacks", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "sm-node-esm-error-"));
     const pkgDir = join(tempDir, "pkg");
