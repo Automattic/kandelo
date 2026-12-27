@@ -1,12 +1,14 @@
 /* Forks from a deep stack, from a child and from a thread, and vforks to exit
  * and to exec itself from its image, where the kernel finds it as /program.
- * Also stops a child and lets it go on, and ends one with a signal. */
+ * Also stops a child and lets it go on, ends one with a signal, and forks
+ * without the memory to save its stack. */
 #include <errno.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/shm.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -23,7 +25,8 @@ static int ended_with(pid_t pid)
 /* The caller's locals and its memory are the child's own. */
 __attribute__((noinline)) static int fork_deep(int depth, int sum)
 {
-    int here[4] = { depth, sum, depth * sum, 7 };
+    /* Volatile, or the compiler makes this a loop without a stack. */
+    volatile int here[4] = { depth, sum, depth * sum, 7 };
     if (depth) {
         int below = fork_deep(depth - 1, sum + depth);
         return here[0] == depth && here[3] == 7 ? below : -1;
@@ -42,7 +45,7 @@ __attribute__((noinline)) static int fork_deep(int depth, int sum)
         }
         return 100 + sum;
     }
-    return ended_with(pid);
+    return pid < 0 ? -2 : ended_with(pid);
 }
 
 static void *fork_in_thread(void *argument)
@@ -107,6 +110,26 @@ static int stopped_child(void)
     if (kill(pid, SIGUSR1) || usleep(50000) || shared[0] != 1)
         return 0;
     return kill(pid, SIGCONT) == 0 && ended_with(pid) == 10 && shared[0] == 2;
+}
+
+/* The fork fails before, while or after it saves a deep stack, depending on how
+ * much is left, and each caller goes on with its locals. */
+static int forks_without_memory(void)
+{
+    enum { CHUNKS = 5, CHUNK = 65536 };
+    void *chunks[CHUNKS];
+    for (int i = 0; i < CHUNKS; i++)
+        if ((chunks[i] = mmap(0, CHUNK, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)) == MAP_FAILED)
+            return 0;
+    for (size_t size = 64 << 20; size >= CHUNK; size /= 2)
+        while (mmap(0, size, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) != MAP_FAILED)
+            ;
+    for (int i = 0; i < CHUNKS; i++) {
+        errno = 0;
+        if (fork_deep(1500, 0) != -2 || errno != ENOMEM || munmap(chunks[i], CHUNK))
+            return 0;
+    }
+    return 1;
 }
 
 static int fail(const char *what)
@@ -174,6 +197,8 @@ int main(int argc, char **argv)
         return fail("an ended child holds on to shared memory");
     if (waitpid(-1, 0, 0) != -1 || errno != ECHILD)
         return fail("a child is left");
+    if (!forks_without_memory())
+        return fail("a fork without memory");
     puts("FORK_PASS");
     return 0;
 }

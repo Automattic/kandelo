@@ -9,6 +9,7 @@ publish = false
 [dependencies]
 anyhow = "1"
 fork-resume = { path = "../fork-resume" }
+process-runtime = { path = "../process-runtime" }
 rustix = { version = "1", features = ["fs"] }
 runtime-core = { path = "../runtime-core" }
 sha2 = "0.10"

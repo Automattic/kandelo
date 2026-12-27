@@ -1,50 +1,38 @@
 //! `fork` and `vfork` on the guest's side (`docs/fork-instrumentation.md`).
 //!
-//! A program that forks was instrumented to save its stack. `kernel_fork`
-//! starts that: every function saves its frame here and returns to its caller.
-//! Then the parent asks the kernel, and both processes go on from the saved
-//! frames, with code that `crates/fork-resume` generates for exactly this
-//! stack. The child runs in a new store, on a copy of the memory or, for
-//! `vfork`, on the memory itself.
+//! `crates/process-runtime` keeps what a thread saves of its stack and says
+//! what to do next; this does it with Wasmtime. Then the parent asks the
+//! kernel, and both processes go on from the saved frames, with code that
+//! `crates/fork-resume` generates for exactly this stack. The child runs in a
+//! new store, on a copy of the memory or, for `vfork`, on the memory itself.
 //!
-//! This is for C programs in wasm32 that keep no references across a fork.
+//! This is for programs in wasm32 that keep no references across a fork.
 //! Others trap at the import that would save one.
 
 use std::sync::Arc;
 
 use anyhow::{Context, Result, bail, ensure};
 use fork_resume::Site;
+use process_runtime::{Error, Frame, Kind, Module as ProgramModule, Operation, OutOfBounds, Phase, Step, Width};
+use sha2::{Digest, Sha256};
 use wasm_posix_shared::abi::{self, extended_syscalls::SYS_EXIT_GROUP, host_intercepted::{SYS_FORK, SYS_VFORK}};
-use wasm_posix_shared::process_memory::FORK_SAVE_BUFFER_SIZE;
 use wasm_posix_shared::program_extensions::fork_resume_v1;
 use wasm_posix_shared::{Errno, Syscall, fork_contract, mmap};
 use wasmtime::{
-    AsContextMut, Caller, Extern, Func, FuncType, Global, GlobalType, Instance, Linker, Module,
+    AsContext, AsContextMut, Caller, Extern, Func, FuncType, Global, GlobalType, Instance, Linker, Module,
     Mutability, Ref, Store, ThrownException, Val, ValType,
 };
 
 use crate::{GuestHost, PAGE_BYTES, custom_section, read, system_call, u32_at, write};
 
-const CHUNK_MAGIC: &[u8; 4] = b"KFCH";
-const NODE_MAGIC: &[u8; 4] = b"KFCN";
-const NODE_COMMITTED: u16 = 2;
-/// The header of a chunk, and where its words are.
-const CHUNK_HEADER: u32 = 32;
-const CHUNK_NEXT: u32 = 16;
-const CHUNK_CAPACITY: u32 = 20;
-const CHUNK_USED: u32 = 24;
-/// In the first chunk: the last frame that was saved, which is the outermost.
-const CHUNK_LAST: u32 = 28;
-const NODE_HEADER: u32 = abi::WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET;
-const NODE_PREVIOUS: u32 = abi::WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET;
+/// The program itself. This host loads no libraries.
+const PROGRAM: u32 = 0;
 
 /// What a program says about its forks.
 pub struct Program {
     bytes: Vec<u8>,
-    /// How much of the first chunk the program uses for its globals.
-    prefix: u32,
-    /// The room its largest frame takes.
-    largest: u32,
+    identity: [u8; 32],
+    module: ProgramModule,
 }
 
 impl Program {
@@ -56,11 +44,14 @@ impl Program {
         let header = custom_section(bytes, abi::WPK_FORK_RESUME_HEADER_SECTION)?
             .context("the program resumes its forks by replay, which this host cannot do")?;
         ensure!(format.len() == 24 && format[8] == 4, "unknown format of saved frames");
-        let largest = fork_resume::map::header_largest_payload(header)?;
         Ok(Some(Arc::new(Self {
             bytes: bytes.to_vec(),
-            prefix: u32_at(format, 20),
-            largest: (NODE_HEADER + largest).next_multiple_of(8),
+            identity: Sha256::digest(bytes).into(),
+            module: ProgramModule {
+                id: PROGRAM,
+                prefix: u32_at(format, 20),
+                largest_frame: Some(fork_resume::map::header_largest_payload(header)?),
+            },
         })))
     }
 }
@@ -68,25 +59,12 @@ impl Program {
 /// The forks of one guest thread.
 pub struct Forks {
     program: Arc<Program>,
-    channel: u32,
     channel_base: Global,
     /// Set once it exists.
     pub instance: Option<Instance>,
-    saving: Option<Saving>,
-}
-
-/// A stack that is being saved.
-#[derive(Clone, Copy)]
-struct Saving {
+    /// `None` only while [`with`] uses it.
+    state: Option<Box<process_runtime::Forks>>,
     mode: u32,
-    /// The first chunk, and the one with room.
-    root: u32,
-    chunk: u32,
-    /// The last frame that was saved.
-    last: u32,
-    /// There is no memory for more frames. The one that found out took the
-    /// room that was kept for it, and the fork fails there.
-    exhausted: bool,
 }
 
 /// Where the child of a fork goes on.
@@ -100,8 +78,10 @@ pub struct Child {
 }
 
 impl Forks {
-    pub fn new(program: Arc<Program>, channel: u32, channel_base: Global) -> Self {
-        Self { program, channel, channel_base, instance: None, saving: None }
+    pub fn new(program: Arc<Program>, channel: u32, channel_base: Global) -> Result<Self> {
+        let mut state = Box::new(process_runtime::Forks::new(Width::W32, channel.into()));
+        state.add_module(program.module)?;
+        Ok(Self { program, channel_base, instance: None, state: Some(state), mode: fork_contract::MODE_FORK })
     }
 }
 
@@ -109,126 +89,180 @@ fn forks(host: &mut GuestHost) -> Result<&mut Forks> {
     host.forks.as_mut().context("the program cannot fork")
 }
 
-fn word(host: &GuestHost, address: u32) -> Result<u32> {
-    Ok(u32_at(&read(&host.memory, address.into(), 4)?, 0))
+/// The memory of the program in `store`, and system calls of its thread.
+struct Memory<'a, S>(&'a mut S);
+
+impl<S: AsContextMut<Data = GuestHost>> process_runtime::Program for Memory<'_, S> {
+    fn read(&self, at: u64, into: &mut [u8]) -> Result<(), OutOfBounds> {
+        let bytes = read(&self.0.as_context().data().memory, at, into.len()).map_err(|_| OutOfBounds(at))?;
+        into.copy_from_slice(&bytes);
+        Ok(())
+    }
+
+    fn write(&mut self, at: u64, from: &[u8]) -> Result<(), OutOfBounds> {
+        write(&self.0.as_context().data().memory, at, from).map_err(|_| OutOfBounds(at))
+    }
+
+    fn map(&mut self, bytes: u64) -> Result<u64, Errno> {
+        let access = mmap::PROT_READ | mmap::PROT_WRITE;
+        let kind = mmap::MAP_PRIVATE | mmap::MAP_ANONYMOUS;
+        self.call(Syscall::Mmap, [0, bytes as i64, access.into(), kind.into(), -1, 0])
+    }
+
+    fn unmap(&mut self, at: u64, bytes: u64) -> Result<(), Errno> {
+        self.call(Syscall::Munmap, [at as i64, bytes as i64, 0, 0, 0, 0]).map(drop)
+    }
 }
 
-fn put(host: &GuestHost, address: u32, value: u32) -> Result<()> {
-    write(&host.memory, address.into(), &value.to_le_bytes())
+impl<S: AsContextMut<Data = GuestHost>> Memory<'_, S> {
+    fn call(&mut self, number: Syscall, arguments: [i64; 6]) -> Result<u64, Errno> {
+        let result = system_call(&mut *self.0, number as u32, arguments).map_err(|_| Errno::EIO)?;
+        if (-4095..0).contains(&result) {
+            return Err(Errno::from_u32(-result as u32).unwrap_or(Errno::EIO));
+        }
+        Ok(result as u64)
+    }
+}
+
+/// Use the state of the thread's forks together with its memory.
+fn with<S: AsContextMut<Data = GuestHost>, T>(
+    store: &mut S, act: impl FnOnce(&mut process_runtime::Forks, &mut Memory<S>) -> Result<T, Error>,
+) -> Result<T> {
+    let state = forks(store.as_context_mut().data_mut())?.state.take();
+    let mut state = state.context("a fork's state is used twice at once")?;
+    let result = act(&mut state, &mut Memory(store));
+    forks(store.as_context_mut().data_mut())?.state = Some(state);
+    Ok(result?)
+}
+
+/// Do an operation, step by step.
+fn run(store: &mut impl AsContextMut<Data = GuestHost>, operation: Operation) -> Result<()> {
+    let program = forks(store.as_context_mut().data_mut())?.program.clone();
+    let memory = store.as_context().data().memory.clone();
+    with(store, |state, _| state.begin(operation))?;
+    let mut answer = 0;
+    loop {
+        answer = match with(store, |state, memory| state.step(memory, answer))? {
+            Step::Done => return Ok(()),
+            Step::Call { module: _, export, argument } => call(store, export.name(), argument)?,
+            Step::WriteIdentity { module: _, at } => {
+                write(&memory, at, &program.identity)?;
+                0
+            }
+            Step::CheckIdentity { module: _, at } => (read(&memory, at, 32)? == program.identity).into(),
+            // This host has none: the imports that would save one trap.
+            Step::References(_) => 0,
+            // A child gets the same imports as every program.
+            Step::AddRecords => 0,
+        };
+    }
+}
+
+/// Call an export of the program that saves or restores it, and return its
+/// state afterwards.
+fn call(store: &mut impl AsContextMut<Data = GuestHost>, name: &str, argument: u64) -> Result<u32> {
+    let function = function(store, name)?;
+    let arguments = vec![Val::I32(argument as i32); function.ty(&*store).params().len()];
+    function.call(&mut *store, &arguments, &mut [])?;
+    let mut state = [Val::I32(0)];
+    self::function(store, abi::WPK_FORK_EXPORT_STATE)?.call(&mut *store, &[], &mut state)?;
+    Ok(state[0].unwrap_i32() as u32)
 }
 
 pub fn link(linker: &mut Linker<GuestHost>) -> Result<()> {
-    linker.func_wrap("kernel", "kernel_fork", |mut caller: Caller<'_, GuestHost>, mode: u32| {
-        begin(&mut caller, mode).map_err(wasmtime::Error::from_anyhow)
-    })?;
+    type Guest<'a> = Caller<'a, GuestHost>;
+    fn trap<T>(result: Result<T>) -> wasmtime::Result<T> {
+        result.map_err(wasmtime::Error::from_anyhow)
+    }
+    fn kind(number: u32) -> Result<Kind, Error> {
+        let kind = u16::try_from(number).ok().and_then(Kind::new);
+        kind.ok_or(Error::Errno(Errno::EINVAL))
+    }
+
+    linker.func_wrap("kernel", "kernel_fork", |mut guest: Guest, mode: u32| trap(begin(&mut guest, mode)))?;
     let module = fork_resume_v1::MODULE;
-    linker.func_wrap(module, fork_resume_v1::FRAME_RESERVE, |mut caller: Caller<'_, GuestHost>, size: u32| {
-        reserve(&mut caller, size).map_err(wasmtime::Error::from_anyhow)
+    linker.func_wrap(module, fork_resume_v1::FRAME_RESERVE, |mut guest: Guest, size: u32| {
+        trap(with(&mut guest, |state, memory| state.reserve_frame(memory, PROGRAM, size.into())).map(|at| at as u32))
     })?;
-    linker.func_wrap(module, fork_resume_v1::FRAME_COMMIT, |mut caller: Caller<'_, GuestHost>, payload: u32| {
-        commit(caller.data_mut(), payload).map_err(wasmtime::Error::from_anyhow)
+    linker.func_wrap(module, fork_resume_v1::FRAME_COMMIT, |mut guest: Guest, at: u32| {
+        trap(with(&mut guest, |state, memory| state.commit_frame(memory, PROGRAM, at.into())))
     })?;
-    linker.func_wrap(module, fork_resume_v1::RESUME_IN_PLACE, |mut caller: Caller<'_, GuestHost>| {
-        resume_in_place(&mut caller).map_err(wasmtime::Error::from_anyhow)
+    linker.func_wrap(module, fork_resume_v1::RESUME_IN_PLACE, |mut guest: Guest| trap(resume_in_place(&mut guest)))?;
+
+    let module = abi::WPK_FORK_MODULE_STATE_IMPORT_MODULE;
+    linker.func_wrap(
+        module,
+        abi::WPK_FORK_MODULE_STATE_IMPORT_RECORD_RESERVE,
+        |mut guest: Guest, number: u32, id: u32, owner: u32, size: u32| {
+            trap(with(&mut guest, |state, memory| {
+                state.reserve_record(memory, kind(number)?, id, owner, size.into()).map(|at| at as u32)
+            }))
+        },
+    )?;
+    linker.func_wrap(module, abi::WPK_FORK_MODULE_STATE_IMPORT_RECORD_COMMIT, |mut guest: Guest, at: u32| {
+        trap(with(&mut guest, |state, memory| state.commit_record(memory, at.into())))
+    })?;
+    linker.func_wrap(
+        module,
+        abi::WPK_FORK_MODULE_STATE_IMPORT_RECORD_FIND,
+        |mut guest: Guest, number: u32, id: u32, owner: u32, ordinal: u32| {
+            trap(with(&mut guest, |state, memory| {
+                state.find_record(memory, kind(number)?, id, owner, ordinal).map(|at| at as u32)
+            }))
+        },
+    )?;
+    linker.func_wrap(
+        module,
+        abi::WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_MARK,
+        |mut guest: Guest, owner: u32, first: u64, count: u64| {
+            trap(with(&mut guest, |state, _| state.mark_table(PROGRAM, owner, first, count)))
+        },
+    )?;
+    linker.func_wrap(module, abi::WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_COUNT, |mut guest: Guest, owner: u32| {
+        trap(with(&mut guest, |state, _| Ok(state.changed_pages(PROGRAM, owner))))
+    })?;
+    linker.func_wrap(
+        module,
+        abi::WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_PAGE,
+        |mut guest: Guest, owner: u32, ordinal: u32| {
+            trap(with(&mut guest, |state, _| state.changed_page(PROGRAM, owner, ordinal)))
+        },
+    )?;
+    linker.func_wrap(module, abi::WPK_FORK_MODULE_STATE_IMPORT_TABLE_STATE_OWNED, |mut guest: Guest, owner: u32| {
+        trap(with(&mut guest, |state, _| Ok(u32::from(state.saves_table(PROGRAM, owner)))))
     })?;
     Ok(())
 }
 
 /// `kernel_fork`: the callers save their frames once this returns.
 fn begin(caller: &mut Caller<'_, GuestHost>, mode: u32) -> Result<i32> {
-    let forks = forks(caller.data_mut())?;
-    let (prefix, channel) = (forks.program.prefix, forks.channel);
-    let Some(root) = map_chunk(caller, 0, prefix)? else { return Ok(-(Errno::ENOMEM as i32)) };
-    self::forks(caller.data_mut())?.saving =
-        Some(Saving { mode, root, chunk: root, last: 0, exhausted: false });
-    put(caller.data(), channel - FORK_SAVE_BUFFER_SIZE, root + CHUNK_HEADER)?;
-    control(caller, abi::WPK_FORK_EXPORT_UNWIND_BEGIN, Some(root + CHUNK_HEADER))?;
-    Ok(0)
-}
-
-/// Map memory for `content` bytes and one frame more. `None` if there is none.
-fn map_chunk(caller: &mut Caller<'_, GuestHost>, root: u32, content: u32) -> Result<Option<u32>> {
-    let used = (CHUNK_HEADER + content).next_multiple_of(8);
-    let largest = forks(caller.data_mut())?.program.largest;
-    let capacity = (used + largest).next_multiple_of(PAGE_BYTES as u32);
-    let arguments = [
-        0, capacity.into(), (mmap::PROT_READ | mmap::PROT_WRITE).into(),
-        (mmap::MAP_PRIVATE | mmap::MAP_ANONYMOUS).into(), -1, 0,
-    ];
-    let mapped = system_call(&mut *caller, Syscall::Mmap as u32, arguments)?;
-    if mapped < 0 && mapped > -4096 {
-        return Ok(None);
+    forks(caller.data_mut())?.mode = mode;
+    match run(caller, Operation::Save) {
+        Ok(()) => Ok(0),
+        Err(error) => match error.downcast_ref() {
+            Some(Error::Errno(errno)) => Ok(-(*errno as i32)),
+            _ => Err(error),
+        },
     }
-    let chunk = mapped as u32;
-    let mut header = [0; CHUNK_HEADER as usize];
-    header[..4].copy_from_slice(CHUNK_MAGIC);
-    header[4] = 1;
-    // The first frame of a later chunk is counted when it is reserved.
-    let used = if root == 0 { used } else { CHUNK_HEADER };
-    let root = if root == 0 { chunk } else { root };
-    for (at, value) in [(8, root), (CHUNK_CAPACITY, capacity), (CHUNK_USED, used)] {
-        header[at as usize..][..4].copy_from_slice(&value.to_le_bytes());
-    }
-    write(&caller.data().memory, chunk.into(), &header)?;
-    Ok(Some(chunk))
-}
-
-/// Room for a frame of `size` bytes. Bit 0 is set if it is the last one.
-fn reserve(caller: &mut Caller<'_, GuestHost>, size: u32) -> Result<u32> {
-    let forks = forks(caller.data_mut())?;
-    let largest = forks.program.largest;
-    let mut saving = forks.saving.context("a frame was saved outside a fork")?;
-    let bytes = (NODE_HEADER + size).next_multiple_of(8);
-    let host = caller.data();
-    let (capacity, used) = (word(host, saving.chunk + CHUNK_CAPACITY)?, word(host, saving.chunk + CHUNK_USED)?);
-    if used + bytes + largest > capacity {
-        match map_chunk(caller, saving.root, bytes)? {
-            Some(chunk) => {
-                put(caller.data(), saving.chunk + CHUNK_NEXT, chunk)?;
-                saving.chunk = chunk;
-            }
-            None => saving.exhausted = true,
-        }
-    }
-    let host = caller.data();
-    let used = word(host, saving.chunk + CHUNK_USED)?;
-    let node = saving.chunk + used;
-    write(&host.memory, node.into(), NODE_MAGIC)?;
-    put(host, node + 4, 1 | 1 << 16)?;
-    put(host, node + NODE_PREVIOUS, saving.last)?;
-    put(host, node + 12, size)?;
-    put(host, node + 16, bytes)?;
-    put(host, saving.chunk + CHUNK_USED, used + bytes)?;
-    self::forks(caller.data_mut())?.saving = Some(saving);
-    Ok(node + NODE_HEADER | u32::from(saving.exhausted))
-}
-
-fn commit(host: &mut GuestHost, payload: u32) -> Result<()> {
-    let saving = forks(host)?.saving.as_mut().context("a frame was saved outside a fork")?;
-    saving.last = payload - NODE_HEADER;
-    let Saving { root, last, .. } = *saving;
-    write(&host.memory, u64::from(last) + 6, &NODE_COMMITTED.to_le_bytes())?;
-    put(host, root + CHUNK_LAST, last)
 }
 
 /// Whether `error` is a thread that has saved its stack to fork.
 fn has_saved(host: &GuestHost, error: &anyhow::Error) -> bool {
-    host.forks.as_ref().is_some_and(|forks| forks.saving.is_some())
-        && error.downcast_ref::<ThrownException>().is_some()
+    let state = host.forks.as_ref().and_then(|forks| forks.state.as_ref());
+    state.is_some_and(|state| state.phase() == Phase::Saving) && error.downcast_ref::<ThrownException>().is_some()
 }
 
 /// What `result` leaves to do: as long as the thread forks, ask the kernel and
 /// go on from the saved stack.
 pub fn go_on(store: &mut Store<GuestHost>, mut result: Result<()>) -> Result<()> {
     while result.as_ref().is_err_and(|error| has_saved(store.data(), error)) {
-        let (stack, value) = ask(&mut *store)?;
-        let entry = resume(&mut *store, stack, stack, value, true)?;
-        result = run(store, entry);
+        let entry = ask(&mut *store)?;
+        result = enter(store, entry);
     }
     result
 }
 
-fn run(store: &mut Store<GuestHost>, entry: Func) -> Result<()> {
+fn enter(store: &mut Store<GuestHost>, entry: Func) -> Result<()> {
     // What the outermost function returns, a thread's exit value at most,
     // is of no use here.
     let mut results = vec![Val::I32(0); entry.ty(&store).results().len()];
@@ -237,14 +271,12 @@ fn run(store: &mut Store<GuestHost>, entry: Func) -> Result<()> {
 
 /// Run a child from its parent's saved stack.
 pub fn run_child(store: &mut Store<GuestHost>, child: &Child) -> Result<()> {
-    let prefix = forks(store.data_mut())?.program.prefix;
-    if let Some(own) = child.prefix {
-        let globals = read(&store.data().memory, child.continuation.into(), prefix as usize)?;
-        write(&store.data().memory, own.into(), &globals)?;
-    }
-    let globals = child.prefix.unwrap_or(child.continuation);
-    let entry = resume(&mut *store, child.continuation, globals, 0, child.prefix.is_none())?;
-    let result = run(store, entry);
+    let prefix = forks(store.data_mut())?.program.module.prefix;
+    let own = child.prefix.map(|at| (at.into(), prefix.into()));
+    run(store, Operation::ResumeChild { stack: child.continuation.into(), own })?;
+    let frames = frames(store)?;
+    let entry = resume(store, &frames, 0)?;
+    let result = enter(store, entry);
     go_on(store, result)?;
     ensure!(child.in_thread, "a forked program returned from its start");
     // The child's only thread is done.
@@ -252,56 +284,60 @@ pub fn run_child(store: &mut Store<GuestHost>, child: &Child) -> Result<()> {
     bail!("a program went on after its exit")
 }
 
-/// The stack is saved: fork. Returns that stack and what the call returns.
-fn ask(mut store: impl AsContextMut<Data = GuestHost>) -> Result<(u32, i32)> {
-    control(&mut store, abi::WPK_FORK_EXPORT_UNWIND_END, None)?;
-    let mut context = store.as_context_mut();
-    let forks = forks(context.data_mut())?;
-    let saving = forks.saving.take().context("nothing was saved")?;
-    let prefix = forks.program.prefix;
-    let value = if saving.exhausted {
-        -(Errno::ENOMEM as i32)
-    } else if saving.mode == fork_contract::MODE_VFORK {
-        system_call(&mut store, SYS_VFORK, [prefix.into(), 0, 0, 0, 0, 0])? as i32
+/// The stack is saved: fork. Returns the function that goes on from it.
+fn ask(store: &mut impl AsContextMut<Data = GuestHost>) -> Result<Func> {
+    run(store, Operation::Seal)?;
+    let frames = frames(store)?;
+    let value = if forks(store.as_context_mut().data_mut())?.mode == fork_contract::MODE_VFORK {
+        let prefix = with(store, |state, _| state.prefix_bytes())?;
+        system_call(&mut *store, SYS_VFORK, [prefix as i64, 0, 0, 0, 0, 0])? as i32
     } else {
-        system_call(&mut store, SYS_FORK, [0; 6])? as i32
+        system_call(&mut *store, SYS_FORK, [0; 6])? as i32
     };
-    Ok((saving.root + CHUNK_HEADER, value))
+    run(store, Operation::Resume { failed: value < 0 })?;
+    resume(store, &frames, value)
 }
 
 /// The frame that was just saved ends the stack: its callers did not save
 /// theirs. It calls what this leaves in the program's table.
 fn resume_in_place(caller: &mut Caller<'_, GuestHost>) -> Result<()> {
-    let (stack, value) = ask(&mut *caller)?;
-    let entry = resume(&mut *caller, stack, stack, value, true)?;
-    let table = export(&mut *caller, fork_resume_v1::IN_PLACE_TABLE)?.into_table();
+    let entry = match with(caller, |state, _| Ok(state.exhausted()))? {
+        Some(errno) => {
+            run(caller, Operation::ResumeExhausted)?;
+            let frames = frames(caller)?;
+            resume(caller, &frames, -(errno as i32))?
+        }
+        None => ask(caller)?,
+    };
+    let table = export(caller, fork_resume_v1::IN_PLACE_TABLE)?.into_table();
     let table = table.context("the program has no table for a resume in place")?;
     Ok(table.set(caller, 0, Ref::Func(Some(entry)))?)
 }
 
-/// The function that goes on from the saved `stack`, where the call that forked
-/// returns `value`. `globals` has the program's globals, and `owned` says that
-/// the stack is no one else's.
-fn resume(
-    mut store: impl AsContextMut<Data = GuestHost>, stack: u32, globals: u32, value: i32, owned: bool,
-) -> Result<Func> {
-    control(&mut store, abi::WPK_FORK_EXPORT_REWIND_BEGIN, Some(globals))?;
-    control(&mut store, abi::WPK_FORK_EXPORT_REWIND_END, None)?;
+/// The saved stack, from the outermost frame.
+fn frames(store: &mut impl AsContextMut<Data = GuestHost>) -> Result<Vec<Frame>> {
+    let (mut all, mut some) = (Vec::new(), [Frame::default(); 64]);
+    loop {
+        match with(store, |state, memory| state.read_frames(memory, &mut some))? {
+            0 => return Ok(all),
+            count => all.extend_from_slice(&some[..count]),
+        }
+    }
+}
+
+/// The function that goes on from the saved `frames`, where the call that
+/// forked returns `value`.
+fn resume(store: &mut impl AsContextMut<Data = GuestHost>, frames: &[Frame], value: i32) -> Result<Func> {
     let mut store = store.as_context_mut();
+    let channel = store.data().channel;
     let forks = forks(store.data_mut())?;
-    let (program, channel, base) = (forks.program.clone(), forks.channel, forks.channel_base);
+    let (program, base) = (forks.program.clone(), forks.channel_base);
     // The globals name the channel of the thread that forked.
     base.set(&mut store, Val::I32(channel as i32))?;
 
-    let host = store.data();
-    let root = stack - CHUNK_HEADER;
-    let outermost = word(host, root + CHUNK_LAST)?;
-    let (mut sites, mut node) = (Vec::new(), outermost);
-    while node != 0 {
-        let payload = node + NODE_HEADER;
-        sites.push(Site { program: 0, ordinal: word(host, payload)?, call: word(host, payload + 4)? });
-        node = word(host, node + NODE_PREVIOUS)?;
-    }
+    let outermost = frames.first().context("a fork saved no frames")?.at as u32;
+    let sites: Vec<_> =
+        frames.iter().map(|frame| Site { program: 0, ordinal: frame.function, call: frame.call }).collect();
     let bytes = &program.bytes[..];
     let index = fork_resume::Program::parse(bytes, PAGE_BYTES)?;
     let generated = fork_resume::generate(&[(&index, bytes)], &sites)?;
@@ -310,9 +346,7 @@ fn resume(
     let leaf = FuncType::new(store.engine(), [], [ValType::I32]);
     let leaf = Func::new(&mut store, leaf, move |mut caller: Caller<'_, GuestHost>, _, results| {
         // Every frame has been read.
-        if owned {
-            unmap(&mut caller, root).map_err(wasmtime::Error::from_anyhow)?;
-        }
+        run(&mut caller, Operation::Finish).map_err(wasmtime::Error::from_anyhow)?;
         results[0] = Val::I32(value);
         Ok(())
     });
@@ -334,7 +368,7 @@ fn resume(
             leaf.into()
         } else {
             let initial = match name {
-                _ if name == cursor => outermost as i32,
+                _ if name == cursor => (outermost - abi::WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET) as i32,
                 abi::WPK_FORK_RESUME_GENERATED_DEPTH_IMPORT => 0,
                 _ => bail!("generated code imports {}.{name}", import.module()),
             };
@@ -348,28 +382,12 @@ fn resume(
         .context("generated code has no entry")
 }
 
-/// Give back the chunks of a stack.
-fn unmap(caller: &mut Caller<'_, GuestHost>, root: u32) -> Result<()> {
-    let mut chunk = root;
-    while chunk != 0 {
-        let host = caller.data();
-        let (next, capacity) = (word(host, chunk + CHUNK_NEXT)?, word(host, chunk + CHUNK_CAPACITY)?);
-        let result = system_call(&mut *caller, Syscall::Munmap as u32, [chunk.into(), capacity.into(), 0, 0, 0, 0])?;
-        ensure!(result == 0, "a saved stack could not be unmapped: {result}");
-        chunk = next;
-    }
-    Ok(())
-}
-
-fn export(mut store: impl AsContextMut<Data = GuestHost>, name: &str) -> Result<Extern> {
+fn export(store: &mut impl AsContextMut<Data = GuestHost>, name: &str) -> Result<Extern> {
     let mut store = store.as_context_mut();
     let instance = forks(store.data_mut())?.instance.context("the program has not started")?;
     instance.get_export(store, name).with_context(|| format!("the program does not export {name}"))
 }
 
-/// Call an export that moves the program between running and saving.
-fn control(mut store: impl AsContextMut<Data = GuestHost>, name: &str, address: Option<u32>) -> Result<()> {
-    let function = export(&mut store, name)?.into_func().context("a control export is no function")?;
-    let arguments: Vec<Val> = address.iter().map(|&address| Val::I32(address as i32)).collect();
-    Ok(function.call(store, &arguments, &mut [])?)
+fn function(store: &mut impl AsContextMut<Data = GuestHost>, name: &str) -> Result<Func> {
+    export(store, name)?.into_func().with_context(|| format!("{name} is no function"))
 }
