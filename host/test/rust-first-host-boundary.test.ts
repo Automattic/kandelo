@@ -92,7 +92,12 @@ describe("Rust-first host boundary", () => {
       JSON.parse(readFileSync(new URL(`../../${abiPath}`, import.meta.url), "utf8")) as KernelAbi,
     );
 
-    expect(addedBoundaryEntries(baseline, current), `Host boundary grew since ${base}`).toEqual([]);
+    expect(
+      addedBoundaryEntries(baseline, current),
+      `The JavaScript host takes on more kernel work than at ${base}. Do it in Rust, or explain in the PR`
+        + " why it needs the host and ask the maintainer to approve it."
+        + " See \"Check changes to the host boundary\" in docs/development-workflow.md",
+    ).toEqual([]);
   });
 
   it("flags new selectors and changed signatures while allowing removals", () => {

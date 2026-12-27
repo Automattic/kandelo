@@ -54,6 +54,11 @@ in the ABI needs an explicit ownership review. Explain the platform primitive
 that needs the host and how a host without it reports failure. Removals pass
 the check automatically.
 
+A pull request that changes the dispatcher or `abi/snapshot.json` runs this
+check against its own base, so a PR in a stack answers only for its own
+additions. The check stays red for an addition the maintainer approves; it
+does not block the merge. Do not edit the check to make it pass.
+
 ## Targeted PR checks
 
 The Targeted PR checks workflow runs on pull requests into `develop`. It
@@ -66,11 +71,11 @@ A shared input can select several affected lanes.
 The initial checks cover published docs, workflow syntax, change-detection
 rules, selected Rust crates, host types, browser unit tests that run without
 compiled artifacts, SDK configure defaults, proxy unit tests, package
-configuration, shell syntax, and the Vitest evidence inventory. The inventory
-check runs when a test file or its inventory configuration changes. The
-checks use the runner's Python and Bash, Node 24 for JavaScript, and the
-toolchain from `rust-toolchain.toml` for Rust. Workflow lint uses the tools
-pinned in `flake.lock`. SDK tool delegation's sandbox is tested on Ubuntu
+configuration, shell syntax, the host boundary, and the Vitest evidence
+inventory. The inventory check runs when a test file or its inventory
+configuration changes. The checks use the runner's Python and Bash, Node 24
+for JavaScript, and the toolchain from `rust-toolchain.toml` for Rust.
+Workflow lint uses the tools pinned in `flake.lock`. SDK tool delegation's sandbox is tested on Ubuntu
 and macOS when a pull request changes `crates/kandelo-cc`, the compiler
 plugin, or the toolchain that builds them. Those two checks use the flake's
 `sdk-sandbox` shell. The other checks run on Ubuntu.

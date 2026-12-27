@@ -22,6 +22,18 @@ case "$check" in
         npm --prefix host ci --no-audit --no-fund
         npm --prefix host run typecheck
         ;;
+    host-boundary)
+        npm --prefix host ci --no-audit --no-fund
+        # CI checks out the merge of the PR into its base, so the first parent
+        # is the base without this PR, also for a PR in a stack. The PR's own
+        # base SHA can be older and would blame it for others' additions.
+        # Elsewhere the test finds the merge base with origin/develop itself.
+        if git rev-parse --verify --quiet 'HEAD^2' >/dev/null; then
+            SYNTH_BASE_SHA="$(git rev-parse --verify 'HEAD^1')"
+            export SYNTH_BASE_SHA
+        fi
+        npm --prefix host test -- run --config test/vitest.host-boundary.config.ts
+        ;;
     test-classes)
         # Listing files needs Vitest and its config's imports, but no built
         # artifact: the check stops before any test or global setup runs.
