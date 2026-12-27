@@ -68,9 +68,10 @@ that manifest over the partial shell with `xtask vfs-image build --base`.
 | `/bin`, `/sbin`, `/usr/bin`, `/usr/sbin` | One link to the shim per guest program. `/usr/bin/tail` is Debian's, for the runner's `tail -f /dev/null` |
 | `/usr/local` | Shared: the container's own directory, created from the guest image's and owned by 1000:1000. Homebrew's prefix |
 | `/opt/kandelo/bin` | The shim, the daemon, `kandelo-cc` and the native Node |
+| `/opt/kandelo/lib` | The compiler plugin and jemalloc, the daemon's allocator |
 | `/etc/opt/kandelo/guest-daemon.json` | Daemon configuration for the guest image, user, shared paths and delegation |
 | `/opt/kandelo/guest` | The prepared guest image and kernel |
-| `/nix/store` | The native closure: Node 24, LLVM 23.1.3 with Kandelo's lld, Binaryen |
+| `/nix/store` | The native closure: Node 24, jemalloc, LLVM 23.1.3 with Kandelo's lld, Binaryen |
 | `/run/kandelo` | The daemon's socket, lock and log (`guest.sock.log`) |
 
 The guest has `/.dockerenv`, `/etc/os-release` with `ID=kandelo`, and
@@ -118,7 +119,8 @@ The guest sees these native paths at the same path when they exist:
 `/__w`, `/__e` (read-only), `/__t`, `/github`, `/tmp`, `/var/tmp` and
 `/usr/local`. The container's `/tmp` takes the place of the kernel's tmpfs
 there (see "Building in /tmp" in the [SDK guide](sdk-guide.md#building-in-tmp)).
-Everything else in the guest root is the guest image, held in memory, and
+Everything else in the guest root is the guest image, read from its file
+as the guest needs it. What the guest writes there is held in memory and
 is lost when the daemon stops. That includes `/run`, which the kernel's
 own tmpfs serves in every Kandelo machine.
 
@@ -134,6 +136,10 @@ Each guest process and thread runs in its own Node Worker, so a script
 that starts thousands of programs starts thousands of Workers. The daemon
 has V8 compile the host's JavaScript eagerly (`--no-lazy`), so a spare
 Worker compiles it while it waits instead of after it is given a process.
+
+The shim starts the daemon with jemalloc instead of glibc's allocator,
+which kept gigabytes that finished processes had freed; `ALLOCATOR` in
+`crates/kandelo-guest-shim/src/main.rs` says why. Only the daemon uses it.
 
 ## Use it in a Dockerfile
 
