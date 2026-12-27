@@ -2,8 +2,11 @@ import { fileURLToPath } from "url";
 import path from "path";
 import fs from "fs";
 import type { Plugin } from "vite";
+import { ensureHostBindings } from "../../../../../host/scripts/ensure-bindings.mjs";
 import { resolvePackageRuntimeFile } from "../../../../../scripts/package-runtime-file";
 import { tryResolveBinary } from "../../../../../host/src/binary-resolver";
+
+ensureHostBindings();
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "../../../../..");

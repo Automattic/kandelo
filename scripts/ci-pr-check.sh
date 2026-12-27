@@ -35,6 +35,7 @@ case "$check" in
         npm --prefix apps/browser-demos ci --no-audit --no-fund
         (
             cd apps/browser-demos
+            npm run pretest:unit
             git ls-files -z -- '*.test.ts' |
                 xargs -0 node --import tsx/esm --test --
         )

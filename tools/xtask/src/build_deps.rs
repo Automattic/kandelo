@@ -35380,6 +35380,8 @@ libs = ["lib/libF3b.a"]
                 fs::copy(&source, &destination).expect("copy checkout file");
             }
         }
+        // Ignored build outputs that packages take as inputs.
+        crate::host_bindings::generate(&tmp).expect("generate the host constants");
         tmp
     }
 

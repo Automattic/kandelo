@@ -80,6 +80,14 @@ test-results/
 # tracked; browser demos and the VFS image builder consume the generated copy.
 /images/vfs/products/generated/
 
+# The host's TypeScript constants, written from the Rust definitions by
+# `xtask host-bindings`. The host's build, test and Vite configs run it when a
+# source changes (host/scripts/ensure-bindings.mjs), and so does every
+# `xtask local-build`. The reviewed ABI record is abi/snapshot.json.
+/host/src/generated/abi.ts
+/host/src/generated/program-extensions.ts
+/host/.bindings-stamp
+
 # The program package index is a projection of packages/registry/*/package.toml
 # (package identity + per-arch build cache keys). Its cache keys are a content
 # hash of the build/toolchain trees, so a committed copy drifts against whatever

@@ -15,6 +15,16 @@ use wasm_posix_shared::program_extensions::{
 };
 
 fn outputs() -> Vec<(&'static str, String)> {
+    render().1
+}
+
+/// The host's TypeScript constants, a build output (`host_bindings`).
+pub(crate) fn render_ts_module() -> String {
+    render().0
+}
+
+/// The host's TypeScript constants, and the committed files.
+fn render() -> (String, Vec<(&'static str, String)>) {
     let mut linker_symbols: Vec<&str> = wasm_posix_shared::abi::HOST_ENV_IMPORTS
         .iter()
         .filter(|entry| entry.link_time)
@@ -494,9 +504,8 @@ fn outputs() -> Vec<(&'static str, String)> {
         "reserved_module_prefix":program_extensions::RESERVED_MODULE_PREFIX,
         "extensions":extensions,
     });
-    vec![
+    let committed = vec![
         ("crates/shared-memory-instrument/helpers/group-layout.h",group_header),
-        ("host/src/generated/program-extensions.ts", ts),
         ("libc/musl-overlay/include/kandelo/kgpu_v2.h", render_kgpu_v2_header()),
         ("libc/musl-overlay/include/kandelo/memgroup.h", render_memgroup_header()),
         ("libc/glue/kandelo-loader-wire.h", c),
@@ -532,7 +541,8 @@ fn outputs() -> Vec<(&'static str, String)> {
             "libc/glue/kandelo-link-imports.txt",
             format!("{}\n", linker_symbols.join("\n")),
         ),
-    ]
+    ];
+    (ts, committed)
 }
 
 /// `kandelo.kgpu.v2`'s wire contract (review of slice 5 Task 4, I1): op

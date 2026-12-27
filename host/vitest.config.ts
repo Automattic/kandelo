@@ -1,6 +1,9 @@
 import { configDefaults, defineConfig } from "vitest/config";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
+import { ensureHostBindings } from "./scripts/ensure-bindings.mjs";
+
+ensureHostBindings();
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const viteUrlStub = resolve(__dirname, "test/fixtures/vite-url-stub.ts");

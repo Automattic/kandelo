@@ -115,6 +115,7 @@
     "check:snapshot-comparator": "node scripts/generate-snapshot-comparator.mjs --check",
     "dev": "tsup --watch",
     "typecheck": "tsup --dts-only",
+    "predocs": "node scripts/ensure-bindings.mjs",
     "docs": "typedoc",
     "test": "vitest",
     "test:teardown": "vitest run test/teardown-reclaim.test.ts test/pthread.test.ts",

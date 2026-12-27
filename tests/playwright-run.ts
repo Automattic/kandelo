@@ -4,6 +4,11 @@ import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createServer } from "node:net";
 import { join, relative } from "node:path";
+import { ensureHostBindings } from "../host/scripts/ensure-bindings.mjs";
+
+// Specs import the host's generated constants, and Playwright loads its config
+// (which imports this) first.
+ensureHostBindings();
 
 /** One identity inherited by config reloads, workers, and the owned server. */
 export function playwrightRun(configDirectory: string): { outputDir: string; globalTeardown: string } {

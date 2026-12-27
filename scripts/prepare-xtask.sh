@@ -10,7 +10,9 @@ if [ -n "${WASM_POSIX_XTASK_BIN:-}" ]; then
         /*) xtask="$WASM_POSIX_XTASK_BIN" ;;
         *) xtask="$repo_root/$WASM_POSIX_XTASK_BIN" ;;
     esac
-elif [ -z "${KANDELO_DEV_SHELL_TOOL_PATH:-}" ]; then
+elif [ -z "${KANDELO_DEV_SHELL_TOOL_PATH:-}" ] &&
+    { [ -n "${KANDELO_NIX_BIN:-}" ] || command -v nix >/dev/null; }; then
+    # Without Nix, as in some CI jobs, build with the Rust toolchain on PATH.
     # The dev shell prints a banner first.
     xtask="$(bash "$repo_root/scripts/dev-shell.sh" bash "$0" | tail -n 1)"
 else
