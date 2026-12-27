@@ -294,20 +294,37 @@ static void signals(void)
     CHECK(close(fds[1]) == 0);
 }
 
+/* A child tells its parent that its thread is asleep. Starting the child and
+ * the thread's Worker can take longer than any wait the parent would guess. */
+static void tell_asleep(const int asleep[2])
+{
+    CHECK(write(asleep[1], "a", 1) == 1);
+}
+
+static void wait_until_asleep(const int asleep[2])
+{
+    char c;
+    CHECK(close(asleep[1]) == 0); /* a child that fails reads as the end */
+    CHECK(read(asleep[0], &c, 1) == 1);
+    CHECK(close(asleep[0]) == 0);
+}
+
 /* A default action ends a process whose thread is asleep in a receive. */
 static void killed_while_asleep(void)
 {
-    int fds[2], status;
+    int fds[2], status, asleep[2];
     pair(fds);
+    CHECK(pipe(asleep) == 0);
     pid_t pid = fork();
     CHECK(pid >= 0);
     if (pid == 0) {
         struct sleeper s;
         begin_sleep(&s, fds[0], 1);
+        tell_asleep(asleep);
         end_sleep(&s);
         _exit(3);
     }
-    sleep_ms(200);
+    wait_until_asleep(asleep);
     CHECK(kill(pid, SIGTERM) == 0);
     CHECK(waitpid(pid, &status, 0) == pid && WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM);
     CHECK(close(fds[0]) == 0 && close(fds[1]) == 0);
@@ -390,15 +407,19 @@ static void timeout(void)
 
     /* A process stopped past the timeout reports it once continued. */
     limit(fds[0], SO_RCVTIMEO, 400);
+    int asleep[2];
+    CHECK(pipe(asleep) == 0);
     pid_t pid = fork();
     CHECK(pid >= 0);
     if (pid == 0) {
         start = now_ms();
+        tell_asleep(asleep); /* about to be */
         ssize_t n = recv(fds[0], &c, 1, 0);
         int error = errno;
         double took = now_ms() - start;
         _exit(n == -1 && error == EAGAIN && took >= 599 && took < 950 ? 0 : 3);
     }
+    wait_until_asleep(asleep);
     sleep_ms(100);
     CHECK(kill(pid, SIGSTOP) == 0);
     CHECK(waitpid(pid, &status, WUNTRACED) == pid && WIFSTOPPED(status));
