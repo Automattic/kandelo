@@ -733,6 +733,9 @@ pub mod device_notice_wire {
     /// The GPU device's state changed to `status` (`GpuState`). `id` is how
     /// many faults have reset it.
     pub const KIND_GPU_STATE: u32 = 5;
+    /// The server that request `id` (`kernel_host_request_start`) goes to has
+    /// taken or sent something. The host goes on writing and reading.
+    pub const KIND_HOST_REQUEST: u32 = 6;
 
     /// What an embedder shows of the GPU device.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -747,6 +750,20 @@ pub mod device_notice_wire {
         /// The restarted worker did not serve in time. As `DownAtLimit`.
         DownTimedOut = 3,
     }
+}
+
+/// HTTP requests from the host to a server in the machine
+/// (`kernel_host_request_*`).
+///
+/// The host describes a request with its method, its target, and the name and
+/// the value of each header, each of them followed by a zero byte. Its body
+/// comes behind that. The answer is a status (`u32`), the length of the
+/// fields (`u32`), the fields as in a request, and the body.
+pub mod host_request_wire {
+    pub const MAX_DESCRIPTION: usize = 1024 * 1024;
+    pub const STATUS_OFFSET: usize = 0;
+    pub const FIELDS_LENGTH_OFFSET: usize = 4;
+    pub const FIELDS_OFFSET: usize = 8;
 }
 
 /// The host's side of the GPU device's worker (`kernel_kgpu_*`).
@@ -3561,7 +3578,9 @@ pub mod abi {
     /// 137: the kernel carries the gateway that answers a browser machine's
     ///     internet connections (`kernel_net_gateway_module32_ptr` and `_len`).
     /// 138: that gateway speaks TLS too, and asks for random bytes.
-    pub const HOST_ADAPTER_VERSION: u32 = 138;
+    /// 139: the kernel carries the host's requests to a server in the machine
+    ///     (`kernel_host_request_*`).
+    pub const HOST_ADAPTER_VERSION: u32 = 139;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;
@@ -3764,6 +3783,10 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_host_adapter_manifest_len"),
         HostAdapterKernelExport::required("kernel_host_adapter_manifest_ptr"),
         HostAdapterKernelExport::required("kernel_host_program_layout"),
+        HostAdapterKernelExport::required("kernel_host_request_close"),
+        HostAdapterKernelExport::required("kernel_host_request_read"),
+        HostAdapterKernelExport::required("kernel_host_request_start"),
+        HostAdapterKernelExport::required("kernel_host_request_write"),
         HostAdapterKernelExport::required("kernel_image_request"),
         HostAdapterKernelExport::required("kernel_input_report"),
         HostAdapterKernelExport::required("kernel_install_host_stdin_pipe"),

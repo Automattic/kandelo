@@ -165,14 +165,13 @@ import { RetirementChecksService } from "./retirement-checks-service";
 import { SharedLibraries } from "./shared-libraries";
 import { readRootfsFileWithRetry } from "./process-lifecycle";
 import {
-  BoundedHttpResponseChunks,
-  buildRawHttpRequest,
-  parseRawHttpResponse,
+  describeHttpRequest,
+  httpRequestFailure,
+  readHttpResponse,
   type HttpRequest,
   type HttpResponse,
   type SendHttpRequestOptions,
 } from "./networking/in-kernel-http";
-import { HttpRequestAdmission } from "./networking/http-request-admission";
 import { WaitAsyncDeliveryBound } from "./wait-async-delivery-bound";
 import { workerEventLoopTurns } from "./worker-event-loop-turns";
 import {
@@ -1899,8 +1898,17 @@ export class CentralizedKernelWorker {
     number,
     { pending: Uint8Array[]; closeWhenDrained: boolean }
   >();
-  readonly #httpAdmission = new HttpRequestAdmission();
-  readonly #httpRequests = new Set<(error: Error) => void>();
+  /** The host's requests to servers in the machine, by the kernel's number. */
+  readonly #httpRequests = new Map<number, {
+    port: number;
+    resolve: (response: HttpResponse) => void;
+    reject: (error: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+    maxResponseBytes: number;
+    unsent: Uint8Array[];
+    received: Uint8Array[];
+    receivedBytes: number;
+  }>();
   /** pid → its host stdin pipe; only routes setStdinData/appendStdinData. */
   #hostStdinPipeByPid = new Map<number, number>();
   /** Pids whose host stdin was fully delivered and its write end closed. */
@@ -2919,8 +2927,11 @@ export class CentralizedKernelWorker {
     // [RUNTIME-WORKAROUND: WEBKIT-WORKER-WAITASYNC-LOST-WAKE] A failed
     // instance dispatches nothing, so no listener needs bounded delivery.
     this.#waitAsyncDeliveryBound.stop();
-    this.#httpAdmission.close(error);
-    for (const refuse of this.#httpRequests) refuse(error);
+    for (const { timer, reject } of this.#httpRequests.values()) {
+      this.#cancelRegisteredTimeout(timer);
+      reject(error);
+    }
+    this.#httpRequests.clear();
     this.#initialized = false;
     for (const { reject } of this.#diskWaiters.splice(0)) reject(error);
     for (const store of this.#memoryGroupStores.values()) store.close();
@@ -13595,6 +13606,14 @@ export class CentralizedKernelWorker {
             ? this.#readGuestClipboardWithinKernelEntry(entry)
             : { ok: false, reason: "timeout" });
           this.#clipboardWaits.delete(id);
+        } else if (kind === kinds.hostRequest) {
+          entry.deferProtocolEffect(() => {
+            this.#runOrDeferKernelEntry("HTTP request progress", (next) => {
+              this.#continueHttpRequestWithinKernelEntry(id, next);
+              return undefined;
+            });
+            return undefined;
+          });
         } else if (kind === kinds.audioState) {
           entry.deferObserverEffect(() => {
             this.#audioStateListener?.(status as PcmStreamState);
@@ -14910,141 +14929,111 @@ export class CentralizedKernelWorker {
   // ---------------------------------------------------------------------------
 
   /**
-   * Send an HTTP/1.1 request to a server running inside the kernel and
-   * resolve with the parsed response. Bypasses real TCP — uses
-   * `kernel_inject_connection` + `kernel_pipe_*` directly.
-   *
-   * Used by both the browser service-worker bridge and the Node host's
-   * `fetchInKernel` API (see
-   * docs/plans/2026-04-30-external-kernel-http-request-interface.md).
+   * Send an HTTP request to a server in the machine and resolve with its
+   * response. The kernel is the server's client (`kernel_host_request_*`):
+   * here the request goes to it in pieces, and the response comes back so.
    */
-  async sendHttpRequest(
+  sendHttpRequest(
     port: number,
     request: HttpRequest,
     opts: SendHttpRequestOptions = {},
   ): Promise<HttpResponse> {
-    const started = Date.now();
-    const timeoutMs = opts.timeoutMs ?? 60_000;
-    const ordinaryIoBytes = Math.max(0, selectRootfsIoBytes(this.config.kernelMaxPages) - 2 * 1024 * 1024);
-    const concurrent = Math.max(1, Math.min(16, Math.floor(ordinaryIoBytes / (1024 * 1024))));
-    const release = await this.#httpAdmission.acquire(concurrent, timeoutMs);
-    if (release === null) return { status: 504, headers: {}, body: new Uint8Array(0) };
-    let response: HttpResponse;
-    try {
-      const remaining = timeoutMs - (Date.now() - started);
-      if (remaining <= 0) return { status: 504, headers: {}, body: new Uint8Array(0) };
-      response = await this.#sendAdmittedHttpRequest(port, request, { ...opts, timeoutMs: remaining });
-    } finally {
-      release();
-    }
-    const retryBudget = opts.emptyResponseRetries ?? 1;
-    if (retryBudget > 0 && (request.method === "GET" || request.method === "HEAD")
-      && response.status === 200 && Object.keys(response.headers).length === 0 && response.body.length === 0) {
-      return this.sendHttpRequest(port, request, { ...opts, emptyResponseRetries: retryBudget - 1,
-        timeoutMs: Math.max(0, timeoutMs - (Date.now() - started)) });
-    }
-    return response;
-  }
-
-  async #sendAdmittedHttpRequest(
-    port: number,
-    request: HttpRequest,
-    opts: SendHttpRequestOptions,
-  ): Promise<HttpResponse> {
-    const timeoutMs = opts.timeoutMs ?? 60_000;
-    const maxResponseBytes = opts.maxResponseBytes ?? Number.MAX_SAFE_INTEGER;
-    if (!Number.isSafeInteger(maxResponseBytes) || maxResponseBytes < 1) {
-      throw new Error("in-kernel HTTP response bound must be a positive safe integer");
-    }
-    const label = opts.debugLabel ?? `${request.method} ${request.url}`;
-    const rawRequest = buildRawHttpRequest(request);
-
-    const target = this.pickListenerTarget(port);
-    if (!target) {
-      throw new Error(`No in-kernel listener for port ${port}`);
-    }
-
-    // Synthetic remote — picked from the ephemeral range so the kernel
-    // doesn't think two simultaneous external calls share a 4-tuple.
-    const remotePort = 1024 + Math.floor(Math.random() * 60_000);
-    const { recvPipeIdx, connectionId } = this.#injectHttpConnection(target, remotePort, label);
-    const sendPipeIdx = recvPipeIdx + 1;
-    const globalPipePid = 0;
-
-    // Pump the response.
-    const response = await this.pumpHttpResponse(
-      globalPipePid,
-      sendPipeIdx,
-      recvPipeIdx,
-      timeoutMs,
-      maxResponseBytes,
-      request.method,
-      label,
-      rawRequest,
-      connectionId,
-    );
-    return response;
-  }
-
-  #injectHttpConnection(target: { pid: number; fd: number }, remotePort: number, label: string): {
-    recvPipeIdx: number; connectionId: number;
-  } {
-    let connection: { recvPipeIdx: number; connectionId: number } | undefined;
-    this.#runImmediateKernelEntry(`host HTTP connection injection ${label}`, entry => {
-      const recvPipeIdx = this.#injectIncomingVirtualTcpConnection(target,
-        [127, 0, 0, 1], remotePort, [127, 0, 0, 1], entry);
-      if (recvPipeIdx < 0) {
-        connection = { recvPipeIdx, connectionId: 0 };
-        return undefined;
+    return new Promise((resolve, reject) => {
+      const timeoutMs = opts.timeoutMs ?? 60_000;
+      if (!Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > 0x7fff_ffff) {
+        throw new RangeError(`invalid HTTP request timeout ${timeoutMs}`);
       }
-      const identify = entry.instance.exports.kernel_tcp_connection_id as (recv: number, send: number) => number;
-      const connectionId = identify(recvPipeIdx, recvPipeIdx + 1);
-      if (!Number.isSafeInteger(connectionId) || connectionId <= 0) {
-        const failure = new Error("HTTP injection did not mint its backing identity");
-        this.#failKernelInstance(failure);
-        throw failure;
+      const maxResponseBytes = opts.maxResponseBytes ?? Number.MAX_SAFE_INTEGER;
+      if (!Number.isSafeInteger(maxResponseBytes) || maxResponseBytes < 1) {
+        throw new RangeError(`invalid HTTP response bound ${maxResponseBytes}`);
       }
-      connection = { recvPipeIdx, connectionId };
-      return undefined;
-    });
-    if (connection === undefined) throw new Error("HTTP injection did not return owned backing");
-    if (connection.recvPipeIdx < 0) {
-      throw new Error(`[in-kernel-http ${label}] kernel_inject_connection failed (${connection.recvPipeIdx})`);
-    }
-    return connection;
-  }
-
-  #retireHttpConnection(
-    recvPipeIdx: number, sendPipeIdx: number, connectionId: number, abort: boolean,
-    complete: () => void,
-  ): void {
-    const refuse = (error: unknown) => {
-      this.#failKernelInstance(error instanceof Error ? error : new Error(String(error)));
-      this.#rethrowKernelEntryFatal(error);
-    };
-    if (this.#kernelFatalError !== null) return;
-    try {
-      this.#runOrDeferKernelEntry("retire injected HTTP connection", entry => {
-        try {
-          const identify = entry.instance.exports.kernel_tcp_connection_id as (recv: number, send: number) => number;
-          if (identify(recvPipeIdx, sendPipeIdx) !== connectionId) {
-            throw new Error("HTTP connection no longer owns its pipe backing");
-          }
-          if (abort) {
-            const reset = entry.instance.exports.kernel_reset_tcp_connection as (recv: number, send: number, token: number) => number;
-            const status = reset(recvPipeIdx, sendPipeIdx, connectionId);
-            if (status !== 0) throw new Error(`HTTP connection reset failed (${status})`);
-          }
-          this.#closeTcpPipeReadWithinKernelEntry(sendPipeIdx, entry);
-          this.#closeTcpPipeWriteWithinKernelEntry(recvPipeIdx, entry);
-          entry.deferProtocolEffect(() => {
-            complete();
+      if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
+      const description = describeHttpRequest(request);
+      const body = plainUint8Array(request.body ?? new Uint8Array(0), "HTTP request body");
+      this.#runOrDeferKernelEntry("HTTP request start", (entry) => {
+        const start = entry.instance.exports.kernel_host_request_start as
+          (port: number, description: number, body: bigint) => number;
+        const id = start(port, description.byteLength, BigInt(body.byteLength));
+        if (id < 0) {
+          reject(httpRequestFailure(port, -id));
+          return undefined;
+        }
+        const timer = this.#registerTimeout(() => {
+          this.#runOrDeferKernelEntry("HTTP request timeout", (late) => {
+            const timedOut = { status: 504, headers: {}, body: new Uint8Array(0) };
+            this.#endHttpRequestWithinKernelEntry(id, timedOut, late);
             return undefined;
           });
-        } catch (error) { this.#rethrowKernelEntryFatal(error); refuse(error); }
+        }, timeoutMs);
+        this.#httpRequests.set(id, {
+          port, resolve, reject, timer, maxResponseBytes,
+          unsent: [description, body].filter((part) => part.byteLength > 0),
+          received: [], receivedBytes: 0,
+        });
+        this.#continueHttpRequestWithinKernelEntry(id, entry);
         return undefined;
       });
-    } catch (error) { this.#rethrowKernelEntryFatal(error); refuse(error); }
+    });
+  }
+
+  /** Give the server what it takes of a request, and take what it has sent. */
+  #continueHttpRequestWithinKernelEntry(id: number, entry: KernelWorkerEntryContext): void {
+    const request = this.#httpRequests.get(id);
+    if (request === undefined) return;
+    const scratch = this.#requireTcpScratchRegion();
+    let end: HttpResponse | Error | undefined;
+    while (request.unsent.length > 0) {
+      const next = request.unsent[0]!;
+      const length = Math.min(next.byteLength, scratch.capacity);
+      const taken = scratch.withLease((lease) => {
+        lease.copyFrom(next, 0, 0, length);
+        return this.#invokeEntryScratchExport(entry, lease, "kernel_host_request_write", [
+          id, lease.exportPointer(0, length), length,
+        ]);
+      });
+      if (taken < 0) {
+        end = httpRequestFailure(request.port, -taken);
+        break;
+      }
+      if (taken === next.byteLength) request.unsent.shift();
+      else request.unsent[0] = next.subarray(taken);
+      if (taken < length) break;
+    }
+    while (end === undefined) {
+      const got = scratch.withLease((lease) => {
+        const count = this.#invokeEntryScratchExport(entry, lease, "kernel_host_request_read", [
+          id, lease.exportPointer(0, scratch.capacity), scratch.capacity,
+        ]);
+        return count > 0 ? lease.copyOut(0, count) : count;
+      });
+      if (got === -EAGAIN) break;
+      if (got === 0) {
+        end = readHttpResponse(request.received);
+      } else if (typeof got === "number") {
+        end = httpRequestFailure(request.port, -got);
+      } else {
+        request.received.push(got);
+        request.receivedBytes += got.byteLength;
+        if (request.receivedBytes > request.maxResponseBytes) {
+          end = new Error(`in-kernel HTTP response exceeds its ${request.maxResponseBytes}-byte bound`);
+        }
+      }
+    }
+    if (end !== undefined) this.#endHttpRequestWithinKernelEntry(id, end, entry);
+    else this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+  }
+
+  #endHttpRequestWithinKernelEntry(
+    id: number, end: HttpResponse | Error, entry: KernelWorkerEntryContext,
+  ): void {
+    const request = this.#httpRequests.get(id);
+    if (request === undefined) return;
+    this.#httpRequests.delete(id);
+    this.#cancelRegisteredTimeout(request.timer);
+    (entry.instance.exports.kernel_host_request_close as (id: number) => number)(id);
+    this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+    if (end instanceof Error) request.reject(end);
+    else request.resolve(end);
   }
 
   /**
@@ -15289,117 +15278,6 @@ export class CentralizedKernelWorker {
       throw new KernelReentrantEntryError("host connection injection");
     }
     return result;
-  }
-
-  /**
-   * Pump response bytes out of `sendPipeIdx` until the server closes its
-   * write end. Resolves with the parsed response, or with status 504 on
-   * timeout. Closes both pipe ends before resolving.
-   */
-  private pumpHttpResponse(
-    pid: number,
-    sendPipeIdx: number,
-    recvPipeIdx: number,
-    timeoutMs: number,
-    maxResponseBytes: number,
-    requestMethod: string,
-    label: string,
-    rawRequest: Uint8Array,
-    connectionId: number,
-  ): Promise<HttpResponse> {
-    return new Promise<HttpResponse>((resolve, reject) => {
-      const chunks = new BoundedHttpResponseChunks(maxResponseBytes);
-      const start = Date.now();
-      let settled = false;
-      let settling = false;
-      let timer: ReturnType<typeof setTimeout> | null = null;
-      let requestOffset = 0;
-      let operationFailure: { cause: unknown } | undefined;
-      const refuse = (cause: unknown) => reject(new Error(`[in-kernel-http ${label}] response pump failed`, { cause }));
-      const failedKernel = (error: Error) => {
-        if (settled) return;
-        settled = true;
-        settling = true;
-        if (timer !== null) this.#cancelRegisteredTimeout(timer);
-        this.#httpRequests.delete(failedKernel);
-        const cause = operationFailure === undefined ? error
-          : new AggregateError([operationFailure.cause, error], "HTTP request and connection cleanup failed");
-        this.#scheduleMicrotaskListenerRoot("HTTP request fatal rejection", () => refuse(cause), true);
-      };
-      this.#httpRequests.add(failedKernel);
-      if (this.#kernelFatalError !== null) { failedKernel(this.#kernelFatalError); return; }
-      const finish = (response: HttpResponse | undefined, failure: { cause: unknown } | undefined, abort: boolean) => {
-        if (settled || settling) return;
-        settling = true;
-        operationFailure = failure;
-        if (timer !== null) this.#cancelRegisteredTimeout(timer);
-        this.#retireHttpConnection(recvPipeIdx, sendPipeIdx, connectionId, abort,
-          () => {
-            if (settled) return;
-            settled = true;
-            this.#httpRequests.delete(failedKernel);
-            if (failure !== undefined) refuse(failure.cause);
-            else if (response !== undefined) resolve(response);
-          });
-      };
-
-      const tick = () => {
-        if (settled || settling) return;
-        // Drain whatever is currently in the pipe.
-        try {
-          if (Date.now() - start > timeoutMs) {
-            finish({ status: 504, headers: {}, body: new Uint8Array(0) }, undefined, true);
-            return;
-          }
-          const chunk = this.readPipeAvailable(pid, sendPipeIdx);
-          const gotData = chunk !== null;
-          if (chunk) {
-            chunks.push(chunk);
-          }
-
-          const writeOpen = this.isPipeWriteOpen(pid, sendPipeIdx);
-
-          if (!writeOpen && !gotData) {
-            // Server closed its end and we drained all bytes.
-            const raw = chunks.concat();
-            finish(parseRawHttpResponse(raw, requestMethod), undefined, false);
-            return;
-          }
-
-          let wroteData = false;
-          if (writeOpen && requestOffset < rawRequest.byteLength) {
-            const count = this.writePipeData(pid, recvPipeIdx, rawRequest.subarray(requestOffset));
-            requestOffset += count;
-            wroteData = count > 0;
-          }
-
-          // Re-arm. Tight when bytes were flowing, slower poll otherwise.
-          const nextTimer = this.#registerTimeout(() => {
-            if (timer !== nextTimer) return;
-            timer = null;
-            tick();
-          }, gotData || wroteData ? 0 : 2);
-          timer = nextTimer;
-        } catch (cause) {
-          this.#rethrowKernelEntryFatal(cause);
-          if (cause instanceof KernelReentrantEntryError) {
-            // Another entry, or a process Worker in its in-thread kernel,
-            // owns the kernel; a refused pipe entry had no effect, so poll
-            // again on a later turn.
-            const nextTimer = this.#registerTimeout(() => {
-              if (timer !== nextTimer) return;
-              timer = null;
-              tick();
-            }, 1);
-            timer = nextTimer;
-            return;
-          }
-          finish(undefined, { cause }, true);
-        }
-      };
-
-      tick();
-    });
   }
 
   /**

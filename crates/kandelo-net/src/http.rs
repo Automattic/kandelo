@@ -76,9 +76,16 @@ impl RequestHead {
 /// Reads a request's head. Returns it with its length, or `None` until all of
 /// it has arrived.
 ///
+pub fn request_head(input: &[u8]) -> Result<Option<(RequestHead, usize)>, Malformed> {
+    let Some((lines, length)) = head_lines(input)? else { return Ok(None) };
+    Ok(Some((request_lines(&lines)?, length)))
+}
+
+/// The lines of a head without its blank last one, and the length of it all.
+///
 /// RFC 9112 §2.2 allows a bare LF as a line ending. A head may use either
 /// ending, but not both, and no other CR.
-pub fn request_head(input: &[u8]) -> Result<Option<(RequestHead, usize)>, Malformed> {
+fn head_lines(input: &[u8]) -> Result<Option<(Vec<&[u8]>, usize)>, Malformed> {
     let Some(first) = find(input, b'\n', 0) else { return Ok(None) };
     let crlf = first > 0 && input[first - 1] == b'\r';
     let mut lines: Vec<&[u8]> = Vec::new();
@@ -95,7 +102,7 @@ pub fn request_head(input: &[u8]) -> Result<Option<(RequestHead, usize)>, Malfor
         }
         start = end + 1;
         if line.is_empty() {
-            return request_lines(&lines).map(|head| Some((head, start)));
+            return Ok(Some((lines, start)));
         }
         lines.push(line);
     }
@@ -109,26 +116,8 @@ fn request_lines(lines: &[&[u8]]) -> Result<RequestHead, Malformed> {
         words.next().filter(|word| !word.is_empty()).ok_or(Malformed("an incomplete request line"))
     };
     let (method, target, version) = (word()?, word()?, word()?);
-    let headers: Vec<Header> = fields
-        .iter()
-        .filter_map(|line| {
-            let colon = line.iter().position(|&byte| byte == b':').filter(|&colon| colon > 0)?;
-            Some(Header {
-                name: String::from_utf8_lossy(line[..colon].trim_ascii()).into_owned(),
-                value: line[colon + 1..].trim_ascii().into(),
-            })
-        })
-        .collect();
-    let mut length = None;
-    for value in headers.iter().filter(|header| header.is("content-length")) {
-        for value in value.value.split(|&byte| byte == b',') {
-            let value = decimal(value.trim_ascii()).ok_or(Malformed("a bad Content-Length"))?;
-            if length.is_some_and(|length| length != value) {
-                return Err(Malformed("two different Content-Lengths"));
-            }
-            length = Some(value);
-        }
-    }
+    let headers: Vec<Header> = fields.iter().filter_map(|line| field(line)).collect();
+    let length = content_length(&headers)?;
     let body = match (lists(&headers, "transfer-encoding", "chunked"), length) {
         (true, Some(_)) => return Err(Malformed("a Content-Length beside chunks")),
         (true, None) => BodyLength::Chunked,
@@ -141,6 +130,29 @@ fn request_lines(lines: &[&[u8]]) -> Result<RequestHead, Malformed> {
         headers,
         body,
     })
+}
+
+fn field(line: &[u8]) -> Option<Header> {
+    let colon = line.iter().position(|&byte| byte == b':').filter(|&colon| colon > 0)?;
+    Some(Header {
+        name: String::from_utf8_lossy(line[..colon].trim_ascii()).into_owned(),
+        value: line[colon + 1..].trim_ascii().into(),
+    })
+}
+
+/// The length that all Content-Length fields agree on.
+fn content_length(headers: &[Header]) -> Result<Option<usize>, Malformed> {
+    let mut length = None;
+    for value in headers.iter().filter(|header| header.is("content-length")) {
+        for value in value.value.split(|&byte| byte == b',') {
+            let value = decimal(value.trim_ascii()).ok_or(Malformed("a bad Content-Length"))?;
+            if length.is_some_and(|length| length != value) {
+                return Err(Malformed("two different Content-Lengths"));
+            }
+            length = Some(value);
+        }
+    }
+    Ok(length)
 }
 
 fn decimal(text: &[u8]) -> Option<usize> {
@@ -237,6 +249,214 @@ fn chunk_size(line: &[u8]) -> Result<usize, Malformed> {
     }
     let digits = core::str::from_utf8(digits).map_err(|_| bad)?;
     usize::from_str_radix(digits, 16).map_err(|_| bad)
+}
+
+/// Writes the head of a request with `body` bytes behind it. The server is to
+/// end the connection after its answer, unless `headers` say otherwise.
+pub fn write_request_head(
+    out: &mut Vec<u8>,
+    method: &[u8],
+    target: &[u8],
+    headers: &[(&[u8], &[u8])],
+    body: u64,
+) -> Result<(), Malformed> {
+    if !is_token(method) {
+        return Err(Malformed("a bad method"));
+    }
+    if target.is_empty() || target.iter().any(|&byte| byte <= b' ' || byte == 0x7f) {
+        return Err(Malformed("a bad request target"));
+    }
+    let mut line = |parts: &[&[u8]]| parts.iter().for_each(|part| out.extend_from_slice(part));
+    line(&[method, b" ", target, b" HTTP/1.1\r\n"]);
+    let mut announce = body != 0;
+    let mut close = true;
+    for &(name, value) in headers {
+        if !is_token(name) || !is_field_value(value) {
+            return Err(Malformed("a bad header"));
+        }
+        if name.eq_ignore_ascii_case(b"transfer-encoding") {
+            return Err(Malformed("a Transfer-Encoding for a body of known length"));
+        }
+        if name.eq_ignore_ascii_case(b"content-length") {
+            announce = true;
+            continue;
+        }
+        close &= !name.eq_ignore_ascii_case(b"connection");
+        line(&[name, b": ", value, b"\r\n"]);
+    }
+    if announce {
+        line(&[alloc::format!("Content-Length: {body}\r\n").as_bytes()]);
+    }
+    if close {
+        line(&[b"Connection: close\r\n"]);
+    }
+    line(&[b"\r\n"]);
+    Ok(())
+}
+
+fn is_field_value(value: &[u8]) -> bool {
+    !value.iter().any(|&byte| byte == 0x7f || byte < b' ' && byte != b'\t')
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResponseHead {
+    pub status: u16,
+    pub headers: Vec<Header>,
+}
+
+/// A head that is longer than this is refused.
+pub const MAX_RESPONSE_HEAD: usize = 256 * 1024;
+
+/// Reads a server's response as it arrives.
+#[derive(Debug)]
+pub struct Response {
+    to_head: bool,
+    /// What has arrived and cannot be read without more behind it.
+    held: Vec<u8>,
+    body_state: ResponseBody,
+    pub head: Option<ResponseHead>,
+    /// The body so far. The caller may take it at any time.
+    pub body: Vec<u8>,
+}
+
+#[derive(Debug)]
+enum ResponseBody {
+    /// The head comes first.
+    Ahead,
+    Length(usize),
+    Chunked(Chunks),
+    UntilClose,
+    Done,
+}
+
+impl Response {
+    /// The answer to a HEAD request (`to_head`) has no body, whatever it says.
+    pub fn new(to_head: bool) -> Self {
+        Self {
+            to_head,
+            held: Vec::new(),
+            body_state: ResponseBody::Ahead,
+            head: None,
+            body: Vec::new(),
+        }
+    }
+
+    pub fn done(&self) -> bool {
+        matches!(self.body_state, ResponseBody::Done)
+    }
+
+    pub fn has_begun(&self) -> bool {
+        self.head.is_some() || !self.held.is_empty()
+    }
+
+    /// Reads the next bytes from the server. Bytes behind the response are
+    /// ignored.
+    pub fn read(&mut self, input: &[u8]) -> Result<(), Malformed> {
+        let joined;
+        let mut input = input;
+        if !self.held.is_empty() {
+            self.held.extend_from_slice(input);
+            joined = core::mem::take(&mut self.held);
+            input = &joined;
+        }
+        loop {
+            match &mut self.body_state {
+                ResponseBody::Ahead => {
+                    let Some((lines, length)) = head_lines(input)? else { break };
+                    let head = response_lines(&lines)?;
+                    input = &input[length..];
+                    // An interim response, such as 100 Continue.
+                    if head.status < 200 && head.status != 101 {
+                        continue;
+                    }
+                    self.body_state = response_body(&head, self.to_head)?;
+                    self.head = Some(head);
+                }
+                ResponseBody::Length(left) => {
+                    let taken = input.len().min(*left);
+                    *left -= taken;
+                    self.body.extend_from_slice(&input[..taken]);
+                    if *left != 0 {
+                        return Ok(());
+                    }
+                    self.body_state = ResponseBody::Done;
+                }
+                ResponseBody::Chunked(chunks) => {
+                    let taken = chunks.read(input)?;
+                    self.body.append(&mut chunks.body);
+                    input = &input[taken..];
+                    if !chunks.done() {
+                        break;
+                    }
+                    self.body_state = ResponseBody::Done;
+                }
+                ResponseBody::UntilClose => {
+                    self.body.extend_from_slice(input);
+                    return Ok(());
+                }
+                ResponseBody::Done => return Ok(()),
+            }
+        }
+        if input.len() > MAX_RESPONSE_HEAD {
+            return Err(Malformed("a head without an end"));
+        }
+        self.held = input.to_vec();
+        Ok(())
+    }
+
+    /// The server closed the connection.
+    pub fn end(&mut self) -> Result<(), Malformed> {
+        match self.body_state {
+            ResponseBody::UntilClose | ResponseBody::Done => {
+                self.body_state = ResponseBody::Done;
+                Ok(())
+            }
+            _ => Err(Malformed("a response that ends early")),
+        }
+    }
+}
+
+fn response_lines(lines: &[&[u8]]) -> Result<ResponseHead, Malformed> {
+    let bad = Malformed("a bad status line");
+    let (status_line, fields) = lines.split_first().ok_or(bad)?;
+    let rest = status_line
+        .strip_prefix(b"HTTP/1.1 ")
+        .or_else(|| status_line.strip_prefix(b"HTTP/1.0 "))
+        .ok_or(bad)?;
+    let (status, reason) = rest.split_at_checked(3).ok_or(bad)?;
+    let status = decimal(status).filter(|status| (100..600).contains(status)).ok_or(bad)?;
+    if !reason.is_empty() && reason[0] != b' ' {
+        return Err(bad);
+    }
+    let headers = fields
+        .iter()
+        .map(|line| {
+            field(line)
+                .filter(|header| {
+                    is_token(header.name.as_bytes()) && is_field_value(&header.value)
+                })
+                .ok_or(Malformed("a bad header"))
+        })
+        .collect::<Result<_, _>>()?;
+    Ok(ResponseHead { status: status as u16, headers })
+}
+
+fn response_body(head: &ResponseHead, to_head: bool) -> Result<ResponseBody, Malformed> {
+    if to_head || matches!(head.status, 101 | 204 | 304) {
+        return Ok(ResponseBody::Done);
+    }
+    let length = content_length(&head.headers)?;
+    let mut encodings = head.headers.iter().filter(|header| header.is("transfer-encoding"));
+    let Some(encoding) = encodings.next() else {
+        return Ok(length.map_or(ResponseBody::UntilClose, ResponseBody::Length));
+    };
+    if length.is_some() {
+        return Err(Malformed("a Content-Length beside a Transfer-Encoding"));
+    }
+    if encodings.next().is_some() || !encoding.value.eq_ignore_ascii_case(b"chunked") {
+        return Err(Malformed("an unknown Transfer-Encoding"));
+    }
+    Ok(ResponseBody::Chunked(Chunks::default()))
 }
 
 /// What a response body's length is announced as.
@@ -409,6 +629,98 @@ mod tests {
         for text in ["x\r\n", "\r\n", "-1\r\n", "1\r\nabc", "fffffffffffffffff\r\n"] {
             assert!(Chunks::default().read(text.as_bytes()).is_err(), "{text:?}");
         }
+    }
+
+    fn answer(to_head: bool, text: &str) -> Result<Response, Malformed> {
+        let mut whole = Response::new(to_head);
+        whole.read(text.as_bytes())?;
+        whole.end()?;
+        for piece in 1..text.len() {
+            let mut response = Response::new(to_head);
+            for part in text.as_bytes().chunks(piece) {
+                response.read(part)?;
+            }
+            response.end()?;
+            assert_eq!((&response.head, &response.body), (&whole.head, &whole.body), "{piece}");
+        }
+        Ok(whole)
+    }
+
+    #[test]
+    fn a_response_ends_where_its_head_says() {
+        for (head, body, ends) in [
+            ("HTTP/1.1 200 OK\r\nContent-Length: 5", "hello", true),
+            ("HTTP/1.1 200 OK\r\nTransfer-Encoding: Chunked", "3\r\nhel\r\n2\r\nlo\r\n0\r\nA: b\r\n\r\n", true),
+            ("HTTP/1.0 200", "hello", false),
+            ("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 5", "hello", true),
+        ] {
+            let text = alloc::format!("{head}\r\n\r\n{body}");
+            let mut response = answer(false, &text).unwrap();
+            assert_eq!(response.head.as_ref().unwrap().status, 200);
+            assert_eq!(response.body, b"hello", "{text:?}");
+            if ends {
+                response.read(b"more").unwrap();
+                assert_eq!(response.body, b"hello");
+                let mut open = Response::new(false);
+                open.read(text.as_bytes()).unwrap();
+                assert!(open.done());
+                open = Response::new(false);
+                open.read(&text.as_bytes()[..text.len() - 1]).unwrap();
+                assert!(open.end().is_err());
+            }
+        }
+        for (to_head, status) in [(true, 200), (false, 204), (false, 304)] {
+            let text = alloc::format!("HTTP/1.1 {status} x\r\nContent-Length: 9\r\n\r\n");
+            assert_eq!(answer(to_head, &text).unwrap().body, b"");
+        }
+    }
+
+    #[test]
+    fn a_malformed_response_is_refused() {
+        for text in [
+            "",
+            "no head",
+            "not-http 200 maybe\r\n\r\n",
+            "HTTP/1.1 200OK\r\n\r\n",
+            "HTTP/1.1 600 x\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nno colon\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nA b: 1\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nA: \u{1}\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: x\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\nab",
+            "HTTP/1.1 200 OK\r\nContent-Length: 1\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip, chunked\r\n\r\n0\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nabc\r\n0\r\n\r\n",
+        ] {
+            assert!(answer(false, text).is_err(), "{text:?}");
+        }
+        assert!(Response::new(false).read(&[b'a'; MAX_RESPONSE_HEAD + 1]).is_err());
+    }
+
+    #[test]
+    fn a_request_says_how_long_its_body_is_and_that_it_is_the_last() {
+        let write = |method: &str, target: &str, headers: &[(&[u8], &[u8])], body| {
+            let mut out = Vec::new();
+            write_request_head(&mut out, method.as_bytes(), target.as_bytes(), headers, body)
+                .map(|()| String::from_utf8(out).unwrap())
+        };
+        assert_eq!(
+            write("POST", "/x?y=1", &[(b"Host", b"h")], 7).unwrap(),
+            "POST /x?y=1 HTTP/1.1\r\nHost: h\r\nContent-Length: 7\r\nConnection: close\r\n\r\n"
+        );
+        assert_eq!(
+            write("GET", "/", &[(b"content-length", b"9"), (b"connection", b"x")], 0).unwrap(),
+            "GET / HTTP/1.1\r\nconnection: x\r\nContent-Length: 0\r\n\r\n"
+        );
+        assert_eq!(
+            write("GET", "/", &[], 0).unwrap(),
+            "GET / HTTP/1.1\r\nConnection: close\r\n\r\n"
+        );
+        assert!(write("GET /", "/", &[], 0).is_err());
+        assert!(write("GET", "/ HTTP/1.1\r\nA: b", &[], 0).is_err());
+        assert!(write("GET", "/", &[(b"A", b"b\r\nC: d")], 0).is_err());
+        assert!(write("GET", "/", &[(b"A b", b"")], 0).is_err());
+        assert!(write("GET", "/", &[(b"Transfer-Encoding", b"chunked")], 0).is_err());
     }
 
     #[test]

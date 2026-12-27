@@ -4,6 +4,7 @@ import { createServer, type ServerResponse } from "node:http";
 import { once } from "node:events";
 import ts from "typescript";
 import { waitForHttpPreview as currentProbe } from "../../apps/browser-demos/lib/init/http-preview-readiness";
+import { formatErrorSummary } from "../src/host-diagnostic";
 
 const beforeRoot = process.env.KANDELO_PREVIEW_READINESS_BEFORE_ROOT;
 const file = beforeRoot
@@ -52,9 +53,9 @@ function consumer() {
     raw.push(pending.then(() => {}, () => {}));
     return pending;
   };
-  const mark = new Function("waitForHttpPreview", "HTTP_PORT", "window",
+  const mark = new Function("waitForHttpPreview", "HTTP_PORT", "window", "formatErrorSummary",
     compile(functionText("previewUrlForPath") + "\n" + functionText("maybeMarkWebReady")) + "\nreturn maybeMarkWebReady;",
-  )(probe, 80, { location: { href: "http://127.0.0.1/" } });
+  )(probe, 80, { location: { href: "http://127.0.0.1/" } }, formatErrorSummary);
   let disposeText = "";
   const visit = (node: ts.Node) => {
     if (ts.isCallExpression(node) && ts.isPropertyAccessExpression(node.expression)

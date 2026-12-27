@@ -1,6 +1,5 @@
-import { MessageChannel } from "node:worker_threads";
 /**
- * External HTTP request interface — prototype test.
+ * HTTP requests from the host to a server in the machine.
  *
  * Boots NodeKernelHost with `tiny-http-server.wasm` (a single-shot HTTP/1.1
  * server in C) and uses `host.fetchInKernel(port, request)` to send a
@@ -9,10 +8,12 @@ import { MessageChannel } from "node:worker_threads";
  *
  * See docs/plans/2026-04-30-external-kernel-http-request-interface.md.
  */
-import { describe, it, expect } from "vitest";
+import { MessageChannel } from "node:worker_threads";
+import { afterAll, beforeAll, describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
+import { compileSdkFixture } from "./support/compile-sdk-fixture";
 import {
   buildRawHttpRequest,
   parseRawHttpResponse,
@@ -154,6 +155,57 @@ describe.skipIf(!tinyServerPath)("external HTTP request interface", () => {
     } finally {
       await host.destroy();
     }
+  }, 30_000);
+});
+
+describe("requests to a server that answers many", () => {
+  let fixture: ReturnType<typeof compileSdkFixture>;
+  let host: NodeKernelHost;
+  let exited: Promise<number>;
+  const PORT = 8087;
+  const send = (url: string, body: Uint8Array | null = null, options = {}) =>
+    host.fetchInKernel(PORT, { method: body ? "POST" : "GET", url, headers: { Host: "h" }, body }, options);
+
+  beforeAll(async () => {
+    fixture = compileSdkFixture(new URL("./fixtures/http-echo-server.c", import.meta.url));
+    let listening!: () => void;
+    const ready = new Promise<void>((resolve) => { listening = resolve; });
+    host = new NodeKernelHost({ maxWorkers: 4, onStdout: () => listening() });
+    await host.init();
+    exited = host.spawn(loadWasm(fixture.programPath), ["http-echo-server", String(PORT)]);
+    await ready;
+  }, 600_000);
+  afterAll(async () => {
+    await host?.destroy();
+    fixture?.cleanup();
+  });
+
+  it("carries bodies larger than the kernel holds, both ways", async () => {
+    const body = Uint8Array.from({ length: 3_000_000 }, (_, at) => (at * 7 + (at >> 8)) & 0xff);
+    const response = await send("/echo", body);
+    expect(response.status).toBe(200);
+    expect(response.headers).toEqual({ Vary: "a, b" });
+    expect(Buffer.compare(response.body, body)).toBe(0);
+    expect((await send("/size/1000000")).body.byteLength).toBe(1_000_000);
+  }, 30_000);
+
+  it("answers a burst of requests, each once", async () => {
+    const first = Number(new TextDecoder().decode((await send("/count")).body));
+    const answers = await Promise.all(Array.from({ length: 64 }, () => send("/count")));
+    const counts = answers.map(({ body }) => Number(new TextDecoder().decode(body))).sort((a, b) => a - b);
+    expect(counts).toEqual(Array.from({ length: 64 }, (_, at) => first + 1 + at));
+  }, 30_000);
+
+  it("asks once more when a server hangs up without an answer", async () => {
+    expect((await send("/mute")).status).toBe(200);
+  }, 30_000);
+
+  it("refuses a response larger than the caller allows, and a malformed request", async () => {
+    await expect(send("/size/1000000", null, { maxResponseBytes: 100_000 })).rejects.toThrow(/100000-byte bound/);
+    await expect(send("/a b")).rejects.toThrow(/malformed/);
+    await expect(send("/a\0b")).rejects.toThrow(/zero byte/);
+    expect((await send("/quit")).status).toBe(200);
+    expect(await exited).toBe(0);
   }, 30_000);
 });
 

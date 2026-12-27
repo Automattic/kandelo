@@ -75,6 +75,8 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_input_report",
   "kernel_rootfs_stat_lease",
   "kernel_host_program_layout",
+  "kernel_host_request_read",
+  "kernel_host_request_write",
   "kernel_inject_datagram",
   "kernel_ioctl",
   "kernel_kgpu_complete",
@@ -205,6 +207,9 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_group_operation":
       return REQUIRED_POINTER_0_5_7;
     case "kernel_memory_group_storage_snapshot":
+      return REQUIRED_POINTER_1;
+    case "kernel_host_request_read":
+    case "kernel_host_request_write":
       return REQUIRED_POINTER_1;
     case "kernel_memory_group_storage_action":
       return REQUIRED_POINTER_0_5;
@@ -443,6 +448,8 @@ function isKernelScratchExportName(
     case "kernel_syscall_history":
     case "kernel_syscall_trace_drain":
     case "kernel_take_device_notices":
+    case "kernel_host_request_read":
+    case "kernel_host_request_write":
     case "kernel_input_report":
     case "kernel_tcgetattr":
     case "kernel_tcsetattr":

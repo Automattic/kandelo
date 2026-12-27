@@ -12,6 +12,7 @@
       "host_adapter",
       "host_channel_scalar_contract",
       "host_input_wire",
+      "host_request_wire",
       "image_request_wire",
       "kernel_exports",
       "kernel_imports",
@@ -1408,7 +1409,8 @@
       "clipboardGuestText": 2,
       "clipboardOffer": 1,
       "gpuState": 5,
-      "gpuWorker": 4
+      "gpuWorker": 4,
+      "hostRequest": 6
     },
     "offsets": {
       "id": 4,
@@ -2615,7 +2617,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 138,
+      "required_host_adapter_version": 139,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2863,6 +2865,10 @@
       "kernel_host_adapter_manifest_len",
       "kernel_host_adapter_manifest_ptr",
       "kernel_host_program_layout",
+      "kernel_host_request_close",
+      "kernel_host_request_read",
+      "kernel_host_request_start",
+      "kernel_host_request_write",
       "kernel_image_request",
       "kernel_input_report",
       "kernel_install_host_stdin_pipe",
@@ -2938,7 +2944,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 138,
+    "version": 139,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -3113,6 +3119,11 @@
       "number": 386
     }
   ],
+  "host_request_wire": {
+    "fields": 8,
+    "fieldsLength": 4,
+    "status": 0
+  },
   "image_request_wire": {
     "current": 0,
     "exec_retired": 1,
@@ -5050,6 +5061,26 @@
       "kind": "func",
       "name": "kernel_host_program_layout",
       "signature": "(i32,i32,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_host_request_close",
+      "signature": "(i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_host_request_read",
+      "signature": "(i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_host_request_start",
+      "signature": "(i32,i32,i64) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_host_request_write",
+      "signature": "(i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",

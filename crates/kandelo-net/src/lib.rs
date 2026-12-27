@@ -11,12 +11,20 @@
 //!
 //! The host supplies only `fetch`, the reading of response bodies and random
 //! numbers.
+//!
+//! The kernel uses [`http`] too, without the rest, for the requests that a host
+//! sends to a server in the machine.
 #![no_std]
 extern crate alloc;
 
+#[cfg(feature = "gateway")]
 pub mod certificate;
+#[cfg(feature = "gateway")]
 pub mod fields;
+#[cfg(feature = "gateway")]
 pub mod gateway;
 pub mod http;
+#[cfg(feature = "gateway")]
 pub mod proxy;
+#[cfg(feature = "gateway")]
 pub mod tls;

@@ -59,6 +59,14 @@ pub fn push(kind: u32, id: u32, status: i32) {
     crate::wakeup::push_device_notice();
 }
 
+/// [`push`] unless the host has yet to collect the same notice.
+pub fn push_once(kind: u32, id: u32) {
+    let notice = DeviceNotice { kind, id, status: 0 };
+    if !with_queue(|queue| queue.contains(&notice)) {
+        push(kind, id, 0);
+    }
+}
+
 /// The oldest `max` notices. The rest stay queued in order.
 pub fn take(max: usize) -> Vec<DeviceNotice> {
     with_queue(|queue| {

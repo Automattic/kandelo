@@ -158,8 +158,8 @@ Kandelo network. Its address field accepts paths on the current site or
 `http://peer-N:PORT/path`, and `http://10.89.0.N:PORT/path`.
 Network HTTP travels through the same worker-owned session TCP backend as
 guest sockets, with partial writes, receive backpressure, bounded responses,
-timeouts and cancellation on leave. Local requests retain the existing
-injected-listener bridge. Node and browser `fetchInKernel` expose the same
+timeouts and cancellation on leave. The kernel sends local requests to
+this computer's servers itself. Node and browser `fetchInKernel` expose the same
 optional `hostname` destination; omitting it selects the local listener.
 Changing destinations retires the old bridge and its listeners. Leaving the
 room closes a network preview and restores the computer's original local

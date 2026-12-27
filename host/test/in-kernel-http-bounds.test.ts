@@ -2,15 +2,15 @@ import { EventEmitter } from "node:events";
 import type { Socket } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCentralizedKernelWorkerTestDouble } from "../src/kernel-worker";
-import { createKernelEntryGatedInstance, isKernelExportFailure, KernelEntryGate } from "../src/kernel-entry-gate";
+import { createKernelEntryGatedInstance, KernelEntryGate } from "../src/kernel-entry-gate";
 import { allocateKernelScratchRegion } from "../src/kernel-scratch";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
 import { SessionHttpClient } from "../src/networking/session-http";
 import type { NetworkIO } from "../src/types";
+import { DEVICE_NOTICE_WIRE, ERRNO, WAKEUP_EVENT_FIELDS, WAKEUP_EVENT_RESERVED_INDICES, WAKEUP_EVENT_TYPES } from "../src/generated/abi";
 
 import {
   BoundedHttpResponseChunks,
-  buildRawHttpRequest,
   parseRawHttpResponse,
 } from "../src/networking/in-kernel-http";
 
@@ -19,14 +19,11 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function httpPumpHarness() {
+function tcpPumpHarness() {
   const memory = new WebAssembly.Memory({ initial: 2, maximum: 2 });
   const operations = {
-    inject: (): number => 10,
-    identify: (_recv: number, _send: number): number => 1,
     write: (_bytes: Uint8Array): number => 0,
     read: (_pipeIndex: number): Uint8Array | null => null,
-    writeOpen: (_pipeIndex: number): boolean => true,
   };
   const worker = createCentralizedKernelWorkerTestDouble();
   const closeRead = vi.fn((_pid: number, _pipeIndex: number) => 0);
@@ -40,8 +37,8 @@ function httpPumpHarness() {
       view.setInt32(pointer + 4, 3, true);
       return 1;
     },
-    kernel_inject_connection: () => operations.inject(),
-    kernel_tcp_connection_id: (recv: number, send: number) => operations.identify(recv, send),
+    kernel_inject_connection: () => 10,
+    kernel_tcp_connection_id: () => 1,
     kernel_reset_tcp_connection: reset,
     kernel_report_tcp_peer_reset: reportReset,
     kernel_tcp_connection_owner_reset: () => 0,
@@ -53,7 +50,7 @@ function httpPumpHarness() {
       new Uint8Array(memory.buffer, pointer, bytes.length).set(bytes);
       return bytes.length;
     },
-    kernel_pipe_is_write_open: (_pid: number, pipeIndex: number) => Number(operations.writeOpen(pipeIndex)),
+    kernel_pipe_is_write_open: () => 1,
     kernel_pipe_is_read_open: () => 1,
     kernel_pipe_has_readers: () => 1,
     kernel_pipe_close_read: closeRead,
@@ -64,13 +61,13 @@ function httpPumpHarness() {
   const instance = createKernelEntryGatedInstance(rawInstance, gate);
   const scratch = allocateKernelScratchRegion(memory, instance.exports.kernel_alloc_scratch as (capacity: number) => number, 65536, 4, "HTTP pump test scratch", instance);
   worker.testAuthority.initializeKernelForTest({ instance, gate, mainScratch: scratch, tcpScratch: scratch });
-  return { worker, operations, closeRead, closeWrite, reset, reportReset, gate };
+  return { worker, operations, closeRead, closeWrite, reset, reportReset };
 }
 
 describe("incoming TCP duplex pump", () => {
   it("reports a send reset immediately and drains delivered bytes through receive backpressure", async () => {
     vi.useFakeTimers();
-    const { worker, operations, reset, reportReset, closeRead, closeWrite } = httpPumpHarness();
+    const { worker, operations, reset, reportReset, closeRead, closeWrite } = tcpPumpHarness();
     const resetError = Object.assign(new Error("connection reset"), { errno: 104 });
     const unavailable = Object.assign(new Error("temporarily unavailable"), { errno: 11 });
     const peer = {
@@ -119,7 +116,7 @@ describe("incoming TCP duplex pump", () => {
 
   it("drains delivered Node socket bytes after an ECONNRESET event", async () => {
     vi.useFakeTimers();
-    const { worker, operations, reportReset, closeRead, closeWrite } = httpPumpHarness();
+    const { worker, operations, reportReset, closeRead, closeWrite } = tcpPumpHarness();
     const socket = Object.assign(new EventEmitter(), {
       remoteAddress: "127.0.0.1",
       remotePort: 36000,
@@ -156,271 +153,117 @@ describe("incoming TCP duplex pump", () => {
   });
 });
 
-describe("in-kernel HTTP duplex pump", () => {
-  it("defers timeout retirement while the native gate is occupied and settles only after close", async () => {
-    const now = vi.spyOn(Date, "now").mockReturnValue(0);
-    const timers = vi.spyOn(globalThis, "setTimeout");
-    const { worker, reset, closeRead, closeWrite, gate } = httpPumpHarness();
-    let settled = false;
-    const result = worker.sendHttpRequest(80, { method: "GET", url: "/waiting", headers: {}, body: null },
-      { timeoutMs: 0.5 }).then(response => { settled = true; return response; });
-    await Promise.resolve();
-    const callback = timers.mock.calls.at(-1)![0] as () => void;
-    clearTimeout(timers.mock.results.at(-1)!.value);
-    now.mockReturnValue(3);
-    gate.invokeKernelExport("retirement test outer export", () => {
-      callback();
-      expect(reset).not.toHaveBeenCalled();
-      expect(closeRead).not.toHaveBeenCalled();
-      expect(closeWrite).not.toHaveBeenCalled();
-      expect(settled).toBe(false);
+describe("the host's side of a request to a server in the machine", () => {
+  /** A kernel with one request, whose server takes `room` bytes and sends `answer`. */
+  function requestHarness() {
+    const memory = new WebAssembly.Memory({ initial: 2, maximum: 2 });
+    const kernel = {
+      room: 0, taken: [] as number[], answer: new Uint8Array(0), ended: false, error: 0, noticed: false,
+      close: vi.fn(() => 0),
+    };
+    const { record_size: size, offsets, kinds } = DEVICE_NOTICE_WIRE;
+    const exports = {
+      kernel_host_request_start: () => 1,
+      kernel_host_request_write: (_id: number, pointer: number, length: number) => {
+        const count = Math.min(kernel.room, length);
+        kernel.taken.push(...new Uint8Array(memory.buffer, pointer, count));
+        kernel.room -= count;
+        return count;
+      },
+      kernel_host_request_read: (_id: number, pointer: number, capacity: number) => {
+        if (kernel.error) return -kernel.error;
+        const count = Math.min(kernel.answer.byteLength, capacity);
+        if (count === 0) return kernel.ended ? 0 : -ERRNO.EAGAIN;
+        new Uint8Array(memory.buffer, pointer, count).set(kernel.answer.subarray(0, count));
+        kernel.answer = kernel.answer.subarray(count);
+        return count;
+      },
+      kernel_host_request_close: kernel.close,
+      kernel_drain_wakeup_events: (pointer: number) => {
+        if (!kernel.noticed) return 0;
+        const view = new DataView(memory.buffer, pointer);
+        view.setUint32(WAKEUP_EVENT_FIELDS.idx.offset, WAKEUP_EVENT_RESERVED_INDICES.deviceNotice, true);
+        view.setUint8(WAKEUP_EVENT_FIELDS.wakeType.offset, WAKEUP_EVENT_TYPES.readable);
+        return 1;
+      },
+      kernel_take_device_notices: (pointer: number) => {
+        kernel.noticed = false;
+        const view = new DataView(memory.buffer, pointer, size);
+        view.setUint32(offsets.kind, kinds.hostRequest, true);
+        view.setUint32(offsets.id, 1, true);
+        view.setInt32(offsets.status, 0, true);
+        return 1;
+      },
+    };
+    const worker = createCentralizedKernelWorkerTestDouble();
+    const gate = new KernelEntryGate();
+    const rawInstance = createKernelScratchTestInstance(4, memory, () => exports, () => 1024, 4, Object.keys(exports));
+    const instance = createKernelEntryGatedInstance(rawInstance, gate);
+    const scratch = allocateKernelScratchRegion(memory, instance.exports.kernel_alloc_scratch as (capacity: number) => number, 65536, 4, "HTTP request test scratch", instance);
+    worker.testAuthority.initializeKernelForTest({ instance, gate, mainScratch: scratch, tcpScratch: scratch });
+    const notice = async () => {
+      kernel.noticed = true;
+      worker.testAuthority.drainWakeupEventsForTest();
+      await Promise.resolve();
+    };
+    const send = (options = {}) => worker.sendHttpRequest(80,
+      { method: "POST", url: "/", headers: { A: "b" }, body: Uint8Array.of(1, 2, 3) }, options);
+    return { worker, kernel, notice, send };
+  }
+
+  const described = (body: string) => new Uint8Array([
+    201, 0, 0, 0, 4, 0, 0, 0, ...new TextEncoder().encode(`C\0d\0${body}`),
+  ]);
+
+  it("goes on when the kernel says so, and loses no bytes", async () => {
+    const { kernel, notice, send } = requestHarness();
+    kernel.room = 5;
+    const response = send();
+    kernel.answer = described("hel");
+    kernel.room = 100;
+    await notice();
+    expect(new Uint8Array(kernel.taken)).toEqual(
+      new Uint8Array([...new TextEncoder().encode("POST\0/\0A\0b\0"), 1, 2, 3]));
+    expect(kernel.close).not.toHaveBeenCalled();
+    kernel.answer = new TextEncoder().encode("lo");
+    kernel.ended = true;
+    await notice();
+    expect(await response).toEqual({
+      status: 201, headers: { C: "d" }, body: new TextEncoder().encode("hello"),
     });
-    expect((await result).status).toBe(504);
-    expect(reset).toHaveBeenCalledExactlyOnceWith(10, 11, 1);
-    expect(closeRead).toHaveBeenCalledExactlyOnceWith(0, 11);
-    expect(closeWrite).toHaveBeenCalledExactlyOnceWith(0, 10);
+    expect(kernel.close).toHaveBeenCalledExactlyOnceWith(1);
   });
 
-  it("rejects deferred retirement after an unrelated fatal failure without retrying native close", async () => {
-    const now = vi.spyOn(Date, "now").mockReturnValue(0);
-    const timers = vi.spyOn(globalThis, "setTimeout");
-    const { worker, reset, closeRead, closeWrite, gate } = httpPumpHarness();
-    const result = worker.sendHttpRequest(80, { method: "GET", url: "/queued", headers: {}, body: null }, { timeoutMs: 0.5 });
-    await Promise.resolve();
-    const callback = timers.mock.calls.at(-1)![0] as () => void;
-    clearTimeout(timers.mock.results.at(-1)!.value);
-    now.mockReturnValue(3);
+  it("answers 504 when the time is over", async () => {
+    vi.useFakeTimers();
+    const { kernel, send } = requestHarness();
+    const response = send({ timeoutMs: 10 });
+    await vi.runAllTimersAsync();
+    expect((await response).status).toBe(504);
+    expect(kernel.close).toHaveBeenCalledExactlyOnceWith(1);
+  });
+
+  it("says why a request failed", async () => {
+    for (const [error, text] of [
+      [ERRNO.ECONNREFUSED, "No in-kernel listener for port 80"],
+      [ERRNO.EPROTO, "no valid HTTP response"],
+      [ERRNO.ECONNRESET, "errno 104"],
+    ] as const) {
+      const { kernel, send } = requestHarness();
+      kernel.error = error;
+      await expect(send()).rejects.toThrow(text);
+      expect(kernel.close).toHaveBeenCalledExactlyOnceWith(1);
+    }
+  });
+
+  it("fails with the kernel, whose request it leaves alone", async () => {
+    const { worker, kernel, send } = requestHarness();
     const failure = new Error("unrelated kernel failure");
-    const refused = expect(result).rejects.toThrow("response pump failed");
-    gate.invokeKernelExport("retirement test poisoned outer export", () => {
-      callback();
-      worker.failPersistenceWriter(failure);
-    });
+    const refused = expect(send()).rejects.toBe(failure);
+    worker.failPersistenceWriter(failure);
     await refused;
-    expect(reset).not.toHaveBeenCalled();
-    expect(closeRead).not.toHaveBeenCalled();
-    expect(closeWrite).not.toHaveBeenCalled();
-  });
-
-  it("fails closed before wakeups if injection cannot prove the minted identity", async () => {
-    const { worker, operations, reset, closeRead, closeWrite } = httpPumpHarness();
-    operations.identify = () => 0;
-    await expect(worker.sendHttpRequest(80, { method: "GET", url: "/unproven", headers: {}, body: null }))
-      .rejects.toThrow("backing identity");
-    expect(reset).not.toHaveBeenCalled();
-    expect(closeRead).not.toHaveBeenCalled();
-    expect(closeWrite).not.toHaveBeenCalled();
-  });
-
-  it("rejects an active pump after a timer-driven export failure while preserving its fatal identity", async () => {
-    const timers = vi.spyOn(globalThis, "setTimeout");
-    const { worker, operations, reset, closeRead, closeWrite } = httpPumpHarness();
-    const result = worker.sendHttpRequest(80, { method: "GET", url: "/active-fatal", headers: {}, body: null });
-    const refusal = result.catch(error => error);
-    await Promise.resolve();
-    const callback = timers.mock.calls.at(-1)![0] as () => void;
-    clearTimeout(timers.mock.results.at(-1)!.value);
-    operations.read = () => { throw new Error("timer-driven native failure"); };
-    expect(callback).toThrow("kernel export kernel_pipe_read failed");
-    const error = await refusal;
-    expect(error.message).toContain("response pump failed");
-    expect(isKernelExportFailure(error.cause)).toBe(true);
-    expect(reset).not.toHaveBeenCalled();
-    expect(closeRead).not.toHaveBeenCalled();
-    expect(closeWrite).not.toHaveBeenCalled();
-  });
-
-  it("preserves the request failure and refuses stale backing without closing its successor", async () => {
-    const { worker, operations, reset, closeRead, closeWrite } = httpPumpHarness();
-    let identifications = 0;
-    let read = false;
-    operations.identify = () => ++identifications;
-    operations.read = () => {
-      if (read) return null;
-      read = true;
-      return new Uint8Array(6);
-    };
-    const error = await worker.sendHttpRequest(80, { method: "GET", url: "/stale", headers: {}, body: null },
-      { maxResponseBytes: 5 }).catch(error => error);
-    expect(error).toBeInstanceOf(Error);
-    expect(error.cause).toBeInstanceOf(AggregateError);
-    expect(error.cause.errors[0].message).toContain("5-byte bound");
-    expect(error.cause.errors[1].message).toContain("no longer owns");
-    expect(reset).not.toHaveBeenCalled();
-    expect(closeRead).not.toHaveBeenCalled();
-    expect(closeWrite).not.toHaveBeenCalled();
-  });
-
-  it("reports cleanup refusal rather than a successful timeout acknowledgement", async () => {
-    vi.useFakeTimers();
-    const { worker, reset, closeRead, closeWrite } = httpPumpHarness();
-    reset.mockReturnValue(-12);
-    const result = worker.sendHttpRequest(80, { method: "GET", url: "/uncertain", headers: {}, body: null }, { timeoutMs: 1 });
-    const refused = expect(result).rejects.toThrow("response pump failed");
-    await vi.runAllTimersAsync();
-    await refused;
-    expect(reset).toHaveBeenCalledExactlyOnceWith(10, 11, 1);
-    expect(closeRead).not.toHaveBeenCalled();
-    expect(closeWrite).not.toHaveBeenCalled();
-  });
-
-  it("successfully drains an asset burst in bounded batches", async () => {
-    vi.useFakeTimers();
-    const { worker, operations, closeRead, closeWrite, reset } = httpPumpHarness();
-    let injected = 0;
-    let peak = 0;
-    let ready = false;
-    const replied = new Set<number>();
-    operations.inject = () => {
-      const pipeIndex = 10 + 2 * injected++;
-      peak = Math.max(peak, injected - closeRead.mock.calls.length);
-      return pipeIndex;
-    };
-    operations.read = pipeIndex => {
-      if (!ready || replied.has(pipeIndex)) return null;
-      replied.add(pipeIndex);
-      return new TextEncoder().encode("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
-    };
-    operations.writeOpen = pipeIndex => !replied.has(pipeIndex);
-    const requests = Array.from({ length: 64 }, (_, index) => worker.sendHttpRequest(80, {
-      method: "GET", url: `/asset-${index}.js`, headers: {}, body: null,
-    }, { timeoutMs: 1000 }));
-    await Promise.resolve();
-    expect(injected).toBe(16);
-    ready = true;
-    await vi.runAllTimersAsync();
-    const results = await Promise.all(requests);
-    expect(results.every(result => result.status === 200 && new TextDecoder().decode(result.body) === "ok")).toBe(true);
-    expect(injected).toBe(64);
-    expect(peak).toBe(16);
-    expect(closeRead).toHaveBeenCalledTimes(64);
-    expect(closeWrite).toHaveBeenCalledTimes(64);
-    expect(reset).not.toHaveBeenCalled();
-    expect(new Set(closeRead.mock.calls.map(arguments_ => arguments_[1])).size).toBe(64);
-  });
-
-  it("releases admission after injection refusal without retrying ENOMEM", async () => {
-    vi.useFakeTimers();
-    const { worker, operations } = httpPumpHarness();
-    let injections = 0;
-    operations.inject = () => { injections++; return -12; };
-    const refused = await Promise.allSettled(Array.from({ length: 64 }, () => worker.sendHttpRequest(80, {
-      method: "GET", url: "/refused", headers: {}, body: null,
-    })));
-    expect(refused.every(result => result.status === "rejected" && String(result.reason).includes("failed (-12)"))).toBe(true);
-    expect(injections).toBe(64);
-    operations.inject = () => 10;
-    let replied = false;
-    operations.read = () => {
-      if (replied) return null;
-      replied = true;
-      return new TextEncoder().encode("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
-    };
-    operations.writeOpen = () => !replied;
-    const result = worker.sendHttpRequest(80, { method: "GET", url: "/available", headers: {}, body: null });
-    await vi.runAllTimersAsync();
-    expect((await result).status).toBe(200);
-  });
-
-  it("releases the first permit before retrying empty GET responses", async () => {
-    vi.useFakeTimers();
-    const { worker, operations, closeRead } = httpPumpHarness();
-    let injected = 0;
-    let peak = 0;
-    const replied = new Set<number>();
-    operations.inject = () => {
-      const pipeIndex = 10 + 2 * injected++;
-      peak = Math.max(peak, injected - closeRead.mock.calls.length);
-      return pipeIndex;
-    };
-    operations.read = pipeIndex => {
-      if (replied.has(pipeIndex)) return null;
-      replied.add(pipeIndex);
-      return new TextEncoder().encode(pipeIndex < 42 ? "HTTP/1.1 200 OK\r\n\r\n"
-        : "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
-    };
-    operations.writeOpen = pipeIndex => !replied.has(pipeIndex);
-    const requests = Array.from({ length: 20 }, () => worker.sendHttpRequest(80, {
-      method: "GET", url: "/retry", headers: {}, body: null,
-    }, { timeoutMs: 1000 }));
-    await vi.runAllTimersAsync();
-    expect((await Promise.all(requests)).every(result => new TextDecoder().decode(result.body) === "ok")).toBe(true);
-    expect(injected).toBe(36);
-    expect(peak).toBeLessThanOrEqual(16);
-  });
-
-  it("bounds simultaneous connection injection across an HTTP asset burst", async () => {
-    vi.useFakeTimers();
-    const { worker, operations, closeRead } = httpPumpHarness();
-    let injected = 0;
-    let peak = 0;
-    operations.inject = () => {
-      injected++;
-      peak = Math.max(peak, injected - closeRead.mock.calls.length);
-      return 10;
-    };
-    const requests = Array.from({ length: 64 }, (_, index) => worker.sendHttpRequest(80, {
-      method: "GET", url: `/asset-${index}.js`, headers: {}, body: null,
-    }, { timeoutMs: 100 }));
-    await Promise.resolve();
-    expect(injected).toBeLessThanOrEqual(16);
-    await vi.runAllTimersAsync();
-    const results = await Promise.all(requests);
-    expect(results.every(result => result.status === 504)).toBe(true);
-    expect(peak).toBeLessThanOrEqual(16);
-  });
-
-  it("retries full and partial request writes without losing bytes", async () => {
-    vi.useFakeTimers();
-    const { worker, operations, closeRead, closeWrite } = httpPumpHarness();
-    const request = { method: "POST", url: "/upload", headers: {}, body: new Uint8Array(210_000).fill(37) };
-    const expected = buildRawHttpRequest(request);
-    const received: number[] = [];
-    let calls = 0;
-    let responded = false;
-    operations.write = bytes => {
-      calls++;
-      const count = calls % 3 === 0 ? 0 : Math.min(32_768, bytes.length);
-      received.push(...bytes.subarray(0, count));
-      return count;
-    };
-    operations.read = () => {
-      if (received.length !== expected.length || responded) return null;
-      responded = true;
-      return new TextEncoder().encode("HTTP/1.1 201 Created\r\nContent-Length: 2\r\n\r\nok");
-    };
-    operations.writeOpen = () => !responded;
-    const result = worker.sendHttpRequest(80, request);
-    await vi.runAllTimersAsync();
-    expect((await result).status).toBe(201);
-    expect(new Uint8Array(received)).toEqual(expected);
-    expect(closeRead).toHaveBeenCalledExactlyOnceWith(0, 11);
-    expect(closeWrite).toHaveBeenCalledExactlyOnceWith(0, 10);
-  });
-
-  it("times out a stalled request and releases both host pipe ends", async () => {
-    vi.useFakeTimers();
-    const { worker, closeRead, closeWrite, reset } = httpPumpHarness();
-    const result = worker.sendHttpRequest(80, { method: "POST", url: "/", headers: {}, body: Uint8Array.of(1) }, { timeoutMs: 10 });
-    await vi.runAllTimersAsync();
-    expect((await result).status).toBe(504);
-    expect(closeRead).toHaveBeenCalledOnce();
-    expect(closeWrite).toHaveBeenCalledOnce();
-    expect(reset).toHaveBeenCalledExactlyOnceWith(10, 11, 1);
-  });
-
-  it("enforces the caller's response ceiling through the actual pump", async () => {
-    const { worker, operations, closeRead, closeWrite } = httpPumpHarness();
-    let read = false;
-    operations.read = () => {
-      if (read) return null;
-      read = true;
-      return new Uint8Array(6);
-    };
-    await expect(worker.sendHttpRequest(80, { method: "GET", url: "/", headers: {}, body: null }, { maxResponseBytes: 5 }))
-      .rejects.toThrow("response pump failed");
-    expect(closeRead).toHaveBeenCalledOnce();
-    expect(closeWrite).toHaveBeenCalledOnce();
+    await expect(send()).rejects.toBe(failure);
+    expect(kernel.close).not.toHaveBeenCalled();
   });
 });
 

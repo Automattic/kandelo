@@ -1882,6 +1882,7 @@ dependencies = [
 name = "runtime-core"
 version = "0.1.0"
 dependencies = [
+ "kandelo-net",
  "kandelo-program-policy",
  "kgpu-stream",
  "miniz_oxide",

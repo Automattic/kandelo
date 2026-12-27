@@ -1285,7 +1285,6 @@ async function handleHttpRequest(requestId: number, request: any) {
         headers: request.headers ?? {},
         body: request.body ?? null,
       },
-      { debugLabel: `req#${requestId}` },
     );
     portRef.postMessage({
       type: "http-response",

@@ -363,8 +363,8 @@ Process Worker → SharedArrayBuffer channel → Atomics.notify
 ```
 Browser fetch → Service Worker intercepts
 → MessagePort → BrowserKernel.fetchInKernel() → Kernel Worker
-→ kernel_inject_connection() → pipe write (raw HTTP)
-→ nginx (Wasm) accepts, processes → pipe read (response)
+→ kernel_host_request_*() → the kernel connects and sends the request
+→ nginx (Wasm) accepts, processes → the kernel reads the response
 → MessagePort → Service Worker → browser Response
 ```
 
