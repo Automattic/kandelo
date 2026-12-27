@@ -22,8 +22,8 @@
       "process_layout_contract",
       "process_metadata_contract",
       "process_snapshot_wire",
-      "record_completion_wire",
       "select_bitmap_channel",
+      "serve_call_wire",
       "thread_slot_contract",
       "wait_completion_wire",
       "wakeup_event_wire",
@@ -2615,7 +2615,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 134,
+      "required_host_adapter_version": 135,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2684,7 +2684,6 @@
       "kernel_group_place_release",
       "kernel_group_place_reserve",
       "kernel_group_place_stop",
-      "kernel_handle_channel_record_complete",
       "kernel_library_variant_admit",
       "kernel_memory_group_capabilities",
       "kernel_memory_group_protocol_version",
@@ -2703,8 +2702,7 @@
       "kernel_set_machine_usage",
       "kernel_set_max_addr",
       "kernel_settle_wakeup_events",
-      "kernel_signal_dequeue_has_work",
-      "kernel_wait_park_followup"
+      "kernel_signal_dequeue_has_work"
     ],
     "optional_kernel_features": 0,
     "process_memory_access": {
@@ -2861,8 +2859,6 @@
       "kernel_get_process_state",
       "kernel_give_back_thread_slot",
       "kernel_handle_channel",
-      "kernel_handle_channel_record",
-      "kernel_handle_guest_call",
       "kernel_hold_if_stopped",
       "kernel_host_adapter_manifest_len",
       "kernel_host_adapter_manifest_ptr",
@@ -2910,6 +2906,7 @@
       "kernel_rootfs_check_image",
       "kernel_rootfs_export_image",
       "kernel_rootfs_storage_digest",
+      "kernel_serve_call",
       "kernel_set_current_tid",
       "kernel_set_cwd",
       "kernel_set_main_channel_addr",
@@ -2939,7 +2936,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 134,
+    "version": 135,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5034,21 +5031,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_handle_channel_record",
-      "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_handle_channel_record_complete",
-      "signature": "(i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_handle_guest_call",
-      "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_hold_if_stopped",
       "signature": "(i32,i32) -> (i64)"
     },
@@ -5619,6 +5601,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_serve_call",
+      "signature": "(i32,i32,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_set_cpu_count",
       "signature": "(i32) -> (i32)"
     },
@@ -5865,11 +5852,6 @@
     {
       "kind": "func",
       "name": "kernel_wait_next_timeout_ns",
-      "signature": "() -> (i64)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_wait_park_followup",
       "signature": "() -> (i64)"
     },
     {
@@ -10942,9 +10924,6 @@
     ],
     "transport": "ordinary syscall channel; arguments are 32-bit object ids or counts"
   },
-  "record_completion_wire": {
-    "exit_signal_base": 256
-  },
   "select_bitmap_channel": {
     "max_nfds": 8388611,
     "slot_width": "max(128, ceil(nfds / 64) * 8)",
@@ -10954,6 +10933,14 @@
       "except",
       "pselect_sigmask"
     ]
+  },
+  "serve_call_wire": {
+    "ended": 256,
+    "next_timeout_argument": 0,
+    "record": 1,
+    "settle": 4,
+    "settled": 2147483648,
+    "signals": 2
   },
   "spawn_contract": {
     "action_record": {

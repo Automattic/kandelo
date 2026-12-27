@@ -5105,81 +5105,6 @@ fn channel_guest_io(syscall: u32, args: &[i64; 6]) -> ChannelDispatchOutcome {
     guest_io_result(result)
 }
 
-/// Dispatch one request whose guest set `REQUEST_FLAG_OPAQUE_RECORD`.
-///
-/// Same channel layout and result contract as [`kernel_handle_channel`], but
-/// the data region must hold a record for the syscall named in the header
-/// (see [`ChannelTransport`]). A missing, malformed, or contradictory record
-/// completes the calling syscall with `EINVAL` and dispatches nothing. A
-/// record request never resumes a parked request, so it takes no retry token.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_handle_channel_record(
-    scratch_ptr: usize,
-    capacity: u32,
-    pid: u32,
-) -> i32 {
-    use wasm_posix_shared::channel::MIN_CHANNEL_SIZE;
-
-    if capacity as usize != MIN_CHANNEL_SIZE {
-        unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
-        return -(Errno::EINVAL as i32);
-    }
-    handle_owned_channel_allocation(
-        scratch_ptr,
-        capacity as usize,
-        pid,
-        ChannelTransport::Record,
-    )
-}
-
-/// Run one opaque request and prepare its signal handoff without leaving the
-/// kernel. The host still owns channel publication and may retain an earlier
-/// prepared signal by using the ordinary record export.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_handle_channel_record_complete(
-    scratch_ptr: usize,
-    capacity: u32,
-    pid: u32,
-    tid: u32,
-    deliver: u32,
-) -> i32 {
-    use wasm_posix_shared::{channel, kernel_scratch_wire};
-    use wasm_posix_shared::abi::RECORD_COMPLETION_EXIT;
-
-    if capacity as usize != channel::MIN_CHANNEL_SIZE || deliver > 1 {
-        unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
-        return -(Errno::EINVAL as i32);
-    }
-    if scratch_ptr == 0 || scratch_ptr.checked_add(capacity as usize).is_none() {
-        unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
-        return -(Errno::EFAULT as i32);
-    }
-    let bind = kernel_set_current_tid(pid, tid);
-    if bind < 0 {
-        return bind;
-    }
-    // The ordinary export writes syscall failures to the response header and
-    // consumes task binding, including when record validation fails.
-    let syscall = unsafe { ((scratch_ptr + channel::SYSCALL_OFFSET) as *const u32).read_unaligned() };
-    let capture = syscalls::stat_lease::begin(u32::from_le(syscall), deliver);
-    kernel_handle_channel_record(scratch_ptr, capacity, pid);
-    drop(capture);
-    let exit = kernel_get_process_exit_signal(pid);
-    if exit > 0 {
-        return RECORD_COMPLETION_EXIT + exit;
-    }
-    let errno = unsafe { ((scratch_ptr + channel::ERRNO_OFFSET) as *const u32).read_unaligned() };
-    if deliver == 0 || u32::from_le(errno) == wasm_posix_shared::wait_completion_wire::PARKED_ERRNO {
-        return 0;
-    }
-    kernel_dequeue_signal(
-        pid,
-        tid,
-        (scratch_ptr + channel::SIG_BASE) as *mut u8,
-        kernel_scratch_wire::SIGNAL_DELIVERY_BYTES,
-    )
-}
-
 /// Convert a raw widened-channel pointer without first narrowing it through
 /// `i32`.
 ///
@@ -15898,14 +15823,7 @@ pub extern "C" fn kernel_wait_next_timeout_ns() -> i64 {
 /// that was pending when the thread parked -- so the host collects
 /// completions now; otherwise what [`kernel_wait_next_timeout_ns`] answers
 /// (`-1` for no timed park, else nanoseconds until the earliest deadline).
-///
-/// WHY one call: a fresh park is almost never decided at once, and collecting
-/// completions to find that out costs the host a scratch lease and a record
-/// copy. This runs the same signal sweep the drain would and only reports.
-/// It is optional and additive: a host facing a kernel without it collects
-/// as before.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_wait_park_followup() -> i64 {
+fn next_timeout_after_park() -> i64 {
     if settle_parks() {
         return -2;
     }

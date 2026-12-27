@@ -2056,7 +2056,7 @@ mod tests {
         );
     }
 
-    /// What `kernel_wait_park_followup` (through `settle`) finds right after
+    /// What `kernel_serve_call` (through `settle`) finds right after
     /// a park: a signal already pending for the parking thread decides the
     /// park at once, with no generation in between. The host must collect
     /// it now (the export answers -2); nothing else would drain it.

@@ -173,7 +173,6 @@ kernel_hold_if_stopped(pid, tid) → wait_generation | 0
 kernel_launch_spawn(pid, caller_tid, path_addr, path_len, blob_addr, blob_len, pid_out_addr) → wait_generation | -errno
 kernel_program_report(facts_ptr, facts_len, out_ptr, out_len) → effect_bytes | -errno
 kernel_remove_process(pid) → 0
-kernel_handle_guest_call(channel_offset, channel_capacity, pid) → result
 kernel_handle_channel(channel_offset, channel_capacity, pid) → result
 kernel_launch_first(pid, path_ptr, path_len) → request_token | -errno
 kernel_launch_exec(pid, caller_tid, dirfd, path_addr, argv_addr, envp_addr, flags) → wait_generation | -errno
@@ -195,7 +194,7 @@ kernel_thread_launch_failed(pid, tid) → 0 | -errno
 kernel_give_back_thread_slot(pid, slot, surely) → 0 | -errno
 kernel_alloc_scratch(size) → kernel_owned_pointer | 0
 
-kernel_handle_guest_call(scratch_ptr, capacity, pid) → result (arguments as the program passed them; a call that has to wait is parked)
+kernel_serve_call(scratch_ptr, capacity, pid, tid, options) → 0 | caught_signum | 256 + ending_signum | -errno (a whole request, as the program made it)
 kernel_enum_procs(buf, capacity) → complete_snapshot_bytes | -errno
 kernel_process_metadata_begin(pid) → transaction_token | -errno
 kernel_process_metadata_stage(pid, transaction_token, kind, buf, len) → 0 | -errno
@@ -280,8 +279,12 @@ pending state. The quota is not a device read limit, and 1 MiB has no special
 read semantics. The existing seeded image-build source still supplies build
 kernels; aligned windows preserve its block consumption.
 
-The host passes every call on as the program made it
-(`kernel_handle_guest_call`), with the six argument words in the fixed header.
+The host passes every call on as the program made it, with the six argument
+words in the fixed header, and the kernel serves it in one entry
+(`kernel_serve_call`): it binds the task, notes the call in the trace, runs it,
+prepares a caught signal, and settles what the call changed for others. The
+options say what the host can do with the answer (`serve_call` in
+`crates/shared/src/lib.rs`).
 Rust reads the arguments from the program, once
 (`runtime_core::guest_request`), and writes the results there. It keeps the
 whole call when it has to wait ([Blocking Syscalls and Retry](#blocking-syscalls-and-retry)).
@@ -1215,11 +1218,8 @@ Process Worker                          Kernel Worker (host)
    ─── blocks ───                      5. Atomics.waitAsync detects change
                                         6. Read channel: syscall + args;
                                            capture and clear request_flags
-                                        7. Call kernel_handle_guest_call(offset,
-                                                                         capacity, pid)
-                                           (kernel_handle_channel_record(offset,
-                                           capacity, pid) for a request with
-                                           REQUEST_FLAG_OPAQUE_RECORD)
+                                        7. Call kernel_serve_call(offset,
+                                           capacity, pid, tid, options)
                                         8. Kernel reads args from process memory
                                         9. Kernel executes syscall logic
                                        10. Kernel writes return_value + errno
@@ -1284,8 +1284,8 @@ argument (`ioctl` by request, `fcntl` locks, `prctl` names, `epoll_wait`'s
 event array, `select`/`pselect6`) are marshalled by small hand-written cases
 in the same file.
 
-The host hands a flagged request to `kernel_handle_channel_record` instead of
-`kernel_handle_guest_call`. The kernel decodes the record with the
+The host tells `kernel_serve_call` that a flagged request is a record
+(`serve_call::RECORD`). The kernel decodes the record with the
 bounds-checked decoder in
 `crates/runtime-core/src/channel_record_decode.rs`. It lays each span back
 into the scratch layout the existing validators accept, dispatches, and copies

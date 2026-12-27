@@ -1,3 +1,7 @@
+import {
+  CH_ARGS, CH_ARG_SIZE, CH_ERRNO, CH_SIG_BASE, KERNEL_SCRATCH_SIGNAL_DELIVERY_BYTES, KERNEL_WAIT_PARKED_ERRNO, SERVE_CALL,
+} from "../../src/generated/abi";
+
 type WasmValueType = "i32" | "i64";
 
 interface WasmFunctionSignature {
@@ -222,15 +226,7 @@ function signatures(
       parameters: [pointer, i32, i32],
       result: i32,
     },
-    kernel_handle_channel_record: {
-      parameters: [pointer, i32, i32],
-      result: i32,
-    },
-    kernel_handle_channel_record_complete: {
-      parameters: [pointer, i32, i32, i32, i32],
-      result: i32,
-    },
-    kernel_handle_guest_call: { parameters: [pointer, i32, i32], result: i32 },
+    kernel_serve_call: { parameters: [pointer, i32, i32, i32, i32], result: i32 },
     kernel_inject_datagram: {
       parameters: [
         i32, i32, i32, i32, i32, i32,
@@ -535,7 +531,7 @@ export function createKernelScratchTestInstance(
     : new Set([
       "kernel_alloc_scratch",
       ...includedExports,
-      ...(includedExports.includes("kernel_handle_channel") ? ["kernel_handle_guest_call"] : []),
+      ...(includedExports.includes("kernel_handle_channel") ? ["kernel_serve_call"] : []),
     ]);
   const excluded = new Set(excludedExports);
   const entries = Object.entries(signatures(pointerWidth)).filter(
@@ -607,9 +603,24 @@ export function createKernelScratchTestInstance(
         return allocator(Number(args[0]));
       }
       const modelled = resolveExports();
-      // A fixture that models one call models it however the host makes it.
-      const implementation = modelled[name]
-        ?? (name === "kernel_handle_guest_call" ? modelled.kernel_handle_channel : undefined);
+      const implementation = modelled[name];
+      // A fixture that models the parts of serving a call models the whole.
+      if (name === "kernel_serve_call" && implementation === undefined) {
+        const [pointer, capacity, pid, tid, options] = args;
+        const bound = Number(modelled.kernel_set_current_tid?.(pid, tid) ?? 0);
+        if (bound < 0) return bound;
+        modelled.kernel_handle_channel?.(pointer, capacity, pid);
+        const signal = Number(modelled.kernel_get_process_exit_signal?.(pid) ?? 0);
+        if (signal > 0) return SERVE_CALL.ended + signal;
+        const channel = new DataView(memory.buffer, Number(pointer));
+        if (channel.getUint32(CH_ERRNO, true) === KERNEL_WAIT_PARKED_ERRNO) {
+          channel.setBigInt64(CH_ARGS + CH_ARG_SIZE * SERVE_CALL.next_timeout_argument, -2n, true);
+          return 0;
+        }
+        if ((Number(options) & SERVE_CALL.signals) === 0) return 0;
+        const record = typeof pointer === "bigint" ? pointer + BigInt(CH_SIG_BASE) : Number(pointer) + CH_SIG_BASE;
+        return modelled.kernel_dequeue_signal?.(pid, tid, record, KERNEL_SCRATCH_SIGNAL_DELIVERY_BYTES) ?? 0;
+      }
       // Every channel syscall is reported to the kernel's syscall trace and
       // failure history, and every process removal forgets that history.
       // Fixtures that do not model the trace have nothing to record; a test

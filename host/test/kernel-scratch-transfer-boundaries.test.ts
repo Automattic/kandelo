@@ -184,11 +184,11 @@ function makeScratchHarness(
       : length > 0n && (address === 0n || address + length > BigInt(processBytes.length)) ? EFAULT : 0;
     view.setBigInt64(CH_RETURN, error ? -1n : length, true);
     view.setUint32(CH_ERRNO, error, true);
-    return error ? -error : Number(length);
+    return 0;
   });
   kernelExports = {
     kernel_handle_channel: handleChannel,
-    kernel_handle_guest_call: handleGuestIo,
+    kernel_serve_call: handleGuestIo,
     kernel_dequeue_signal: () => 0,
     // PTY input drains kernel wakeup events; these fixtures queue none.
     kernel_drain_wakeup_events: () => 0,
@@ -331,7 +331,7 @@ function dispatchScratchBoundarySyscallWithArgs(
   dispatchScratchBoundarySyscall(harness);
 }
 
-it("passes each syscall to the kernel's trace and forgets it with the exact registration", () => {
+it("tells the kernel's trace of a call that the host takes part in, and forgets it with the exact registration", () => {
   const harness = makeScratchHarness();
   prepareGenericSyscallHarness(harness, 4);
   const { worker, channel } = harness;
@@ -339,14 +339,14 @@ it("passes each syscall to the kernel's trace and forgets it with the exact regi
   const forgotten = vi.fn();
   harness.kernelExports.kernel_trace_syscall = traced;
   harness.kernelExports.kernel_process_detached = forgotten;
-  // AT_FDCWD (-100) checks the sign of the high half; a wasm32 `long` is
-  // 32 bits, so the program's third argument arrives as 2.
-  dispatchScratchBoundarySyscallWithArgs(harness, ABI_SYSCALLS.Fcntl, [-100, 1, 0x1_0000_0002]);
+  // The kernel notes a call that it serves itself. A thread's number is an
+  // `int`, and a wasm32 `long` is 32 bits.
+  dispatchScratchBoundarySyscallWithArgs(harness, ABI_SYSCALLS.ThreadCancel, [-65536, 1, 0x1_0000_0002]);
 
   expect(traced).toHaveBeenCalledTimes(1);
   const [pid, , nr, a0lo, a0hi, a1lo, a1hi, a2lo, a2hi] = traced.mock.calls[0];
-  expect([pid, nr]).toEqual([channel.pid, ABI_SYSCALLS.Fcntl]);
-  expect([a0lo >>> 0, a0hi >>> 0]).toEqual([0xffff_ff9c, 0xffff_ffff]);
+  expect([pid, nr]).toEqual([channel.pid, ABI_SYSCALLS.ThreadCancel]);
+  expect([a0lo | 0, a0hi | 0]).toEqual([-65536, -1]);
   expect([a1lo, a1hi]).toEqual([1, 0]);
   expect([a2lo, a2hi]).toEqual([2, 0]);
 
