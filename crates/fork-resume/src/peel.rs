@@ -1320,6 +1320,28 @@ impl<'a> Peeler<'_, 'a, '_> {
         Ok(())
     }
 
+    /// Whether the call at `index` is a fork sink's, to the code that resumes
+    /// it in place: `RESUME_IN_PLACE`, the entry's table slot, the call.
+    ///
+    /// WHY such a call becomes a tail call here: the new code is this frame
+    /// from the same point, so it replaces this copy. Were it only called, a
+    /// loop that forks would leave one copy on the stack for each fork, with
+    /// the instance holding its code, until the stack or memory ran out. The
+    /// new code also gives back the frame's scratch storage, to the same
+    /// address, so nothing after the call is lost. The shipped body's own call
+    /// stays: it runs once, below every generated copy.
+    fn resumes_in_place(&self, index: usize) -> bool {
+        let Some(import) = self.program.resume_in_place else {
+            return false;
+        };
+        index >= 2
+            && matches!(self.ops[index - 1], Operator::I32Const { .. })
+            && matches!(
+                self.ops[index - 2],
+                Operator::Call { function_index } if function_index == import
+            )
+    }
+
     /// Copy `range` of the source into the context of `level`. Returns
     /// whether control can fall off the end of the range.
     fn translate(
@@ -1374,6 +1396,12 @@ impl<'a> Peeler<'_, 'a, '_> {
                 }
             }
             let instruction = match op {
+                Operator::CallIndirect { type_index, table_index }
+                    if !self.detached && self.resumes_in_place(index) =>
+                {
+                    dead |= inner == 0;
+                    self.imports.op(Operator::ReturnCallIndirect { type_index, table_index })?
+                }
                 Operator::LocalGet { local_index } => Instruction::LocalGet(local_index),
                 Operator::LocalSet { local_index } => Instruction::LocalSet(local_index),
                 Operator::LocalTee { local_index } => Instruction::LocalTee(local_index),

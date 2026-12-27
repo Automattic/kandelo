@@ -18,7 +18,7 @@
 use crate::map::{self, Activation};
 use alloc::{vec, vec::Vec};
 use anyhow::{Context, Result, bail, ensure};
-use wasm_posix_program_abi::abi;
+use wasm_posix_program_abi::{abi, program_extensions::fork_resume_v1};
 use wasmparser::{
     BinaryReader, Chunk, CompositeInnerType, FuncToValidate, FuncType, FuncValidator, FunctionBody,
     GlobalType, MemoryType, Parser, Payload, SubType, TableType, TypeRef, ValType, Validator,
@@ -59,6 +59,9 @@ pub struct Program {
     /// Type index of each function, imports included.
     pub(crate) functions: Vec<u32>,
     pub(crate) imported_functions: u32,
+    /// The import a fork sink calls to be resumed in place
+    /// (`fork_resume_v1::RESUME_IN_PLACE`).
+    pub(crate) resume_in_place: Option<u32>,
     /// Where the Code section's contents start and end.
     code: core::ops::Range<usize>,
     /// What every function's validator shares.
@@ -123,6 +126,7 @@ impl Program {
             type_groups: Vec::new(),
             functions: Vec::new(),
             imported_functions: 0,
+            resume_in_place: None,
             code: 0..0,
             resources: None,
             globals: Vec::new(),
@@ -174,8 +178,14 @@ impl Program {
                 }
                 Payload::ImportSection(reader) => {
                     for import in reader.into_imports() {
-                        match import?.ty {
+                        let import = import?;
+                        match import.ty {
                             TypeRef::Func(ty) | TypeRef::FuncExact(ty) => {
+                                if import.module == fork_resume_v1::MODULE
+                                    && import.name == fork_resume_v1::RESUME_IN_PLACE
+                                {
+                                    program.resume_in_place = Some(program.imported_functions);
+                                }
                                 program.functions.push(ty);
                                 program.imported_functions += 1;
                             }
