@@ -201,7 +201,8 @@ const RecordDecl *pointeeRecord(QualType T) {
 
 class Visitor : public RecursiveASTVisitor<Visitor> {
 public:
-  Visitor(ASTContext &C) : Ctx(C), MC(C.createMangleContext()) {}
+  Visitor(ASTContext &C, bool DropExtraArguments)
+      : Ctx(C), MC(C.createMangleContext()), DropExtraArguments(DropExtraArguments) {}
 
   bool VisitCastExpr(CastExpr *E) {
     QualType From = E->getSubExpr()->getType(), To = E->getType();
@@ -272,7 +273,7 @@ public:
     // Arguments of calls that never move a function between types.
     const FunctionDecl *FD = E->getDirectCallee();
     if (!FD)
-      if (const FunctionType *T = fnType(E->getCallee()->getType()); T && isa<FunctionNoProtoType>(T))
+      if (const FunctionType *T = fnType(E->getCallee()->getType()); T && dropsExtraArguments(T))
         kandeloUnprototypedCalls().insert(mangleType(QualType(T, 0)));
     if (!FD || !FD->getIdentifier()) return true;
     llvm::StringRef n = FD->getName();
@@ -290,6 +291,15 @@ public:
         markArgs();
     }
     return true;
+  }
+
+  // Do calls through a pointer to this type drop the arguments the function
+  // doesn't take (UnprototypedCallPass)? A variadic call can't: its last Wasm
+  // argument is the variable argument list.
+  bool dropsExtraArguments(const FunctionType *T) const {
+    if (isa<FunctionNoProtoType>(T)) return true;
+    const auto *P = dyn_cast<FunctionProtoType>(T);
+    return DropExtraArguments && P && !P->isVariadic() && !Ctx.getLangOpts().CPlusPlus;
   }
 
   bool VisitRecordDecl(RecordDecl *R) {
@@ -332,6 +342,7 @@ public:
 private:
   ASTContext &Ctx;
   std::unique_ptr<MangleContext> MC;
+  bool DropExtraArguments;
   std::set<const DeclRefExpr *> InCallee;
   std::set<std::string> Seen;
   std::set<const Expr *> SafeArg;
@@ -946,10 +957,10 @@ struct WasmCastDiags {
 
 class WasmSignatureCasts : public RecursiveASTVisitor<WasmSignatureCasts> {
 public:
-  WasmSignatureCasts(const CompilerInstance &CI, ASTContext &C, const WasmCastDiags &IDs)
+  WasmSignatureCasts(const CompilerInstance &CI, ASTContext &C, const WasmCastDiags &IDs, bool DropExtraArguments)
       : Ctx(C), Diags(C.getDiagnostics()), Gen(CreateLLVMCodeGen(CI, "kandelo-wasm-signatures", LLVM)),
         NamedFn(IDs.NamedFn), Converted(IDs.Converted), PassedFn(IDs.PassedFn), CastHere(IDs.CastHere),
-        Variadic(IDs.Variadic) {
+        Variadic(IDs.Variadic), DropExtraArguments(DropExtraArguments) {
     Gen->Initialize(C);
   }
 
@@ -971,7 +982,7 @@ public:
       // The function itself: its declared type is the one it is called by.
       const auto *Own = FD->getType()->getAs<FunctionProtoType>();
       std::optional<std::string> Has = Own ? signature(Own) : std::nullopt;
-      if (Has && *Has != *Call) Diags.Report(E->getBeginLoc(), NamedFn) << E->getType() << FD << *Has << *Call;
+      if (Has && traps(*Has, *Call)) Diags.Report(E->getBeginLoc(), NamedFn) << E->getType() << FD << *Has << *Call;
       return true;
     }
     const FunctionProtoType *From = callable(Sub->getType());
@@ -982,7 +993,7 @@ public:
       return true;
     }
     std::optional<std::string> Has = signature(From);
-    if (Has && *Has != *Call) Diags.Report(E->getBeginLoc(), Converted) << Sub->getType() << E->getType() << *Has << *Call;
+    if (Has && traps(*Has, *Call)) Diags.Report(E->getBeginLoc(), Converted) << Sub->getType() << E->getType() << *Has << *Call;
     return true;
   }
 
@@ -1016,7 +1027,7 @@ public:
       for (const auto &[Arg, FD] : It->second) {
         const auto *Own = FD->getType()->getAs<FunctionProtoType>();
         std::optional<std::string> Has = Own ? signature(Own) : std::nullopt;
-        if (!Has || *Has == *Call) continue;
+        if (!Has || !traps(*Has, *Call)) continue;
         Diags.Report(Arg->getBeginLoc(), PassedFn) << FD << Fn << Casts.front()->getType() << *Has << *Call;
         Diags.Report(Casts.front()->getBeginLoc(), CastHere) << Casts.front()->getType();
       }
@@ -1029,9 +1040,22 @@ private:
   llvm::LLVMContext LLVM;
   std::unique_ptr<CodeGenerator> Gen;
   unsigned NamedFn, Converted, PassedFn, CastHere, Variadic;
+  bool DropExtraArguments;
   std::map<const ParmVarDecl *, std::vector<const ExplicitCastExpr *>> ParamCasts;
   std::map<std::pair<const FunctionDecl *, unsigned>, std::vector<std::pair<const Expr *, const FunctionDecl *>>>
       Passed;
+
+  // Does calling a function of signature Has as Call trap? Not if they are the
+  // same, nor when the unit's calls drop extra arguments and Has takes the
+  // first ones of Call and returns the same.
+  bool traps(StringRef Has, StringRef Call) const {
+    if (Has == Call) return false;
+    if (!DropExtraArguments) return true;
+    auto [HasParams, HasResult] = Has.split(") -> ");
+    auto [CallParams, CallResult] = Call.split(") -> ");
+    if (HasResult != CallResult || !CallParams.consume_front(HasParams)) return true;
+    return HasParams != "(" && !CallParams.starts_with(",");
+  }
 
   // The prototyped function type a value of type T calls, if any. Member
   // function pointers are not Wasm table calls.
@@ -1144,8 +1168,8 @@ std::string remappedMainFile(const CompilerInstance &CI, const SourceManager &SM
 
 class Consumer : public ASTConsumer {
 public:
-  Consumer(bool Relaxed, const CompilerInstance &CI, WasmCastDiags CastDiags)
-      : Relaxed(Relaxed), CI(CI), CastDiags(CastDiags) {}
+  Consumer(bool Relaxed, bool DropExtraArguments, const CompilerInstance &CI, WasmCastDiags CastDiags)
+      : Relaxed(Relaxed), DropExtraArguments(DropExtraArguments), CI(CI), CastDiags(CastDiags) {}
   void HandleTranslationUnit(ASTContext &C) override {
     // One process may compile several translation units (`clang -c a.c b.c`
     // runs cc1 in-process per file): start from nothing, so a unit whose
@@ -1165,20 +1189,20 @@ public:
     // reading a struct through an unrelated struct type is defined here and
     // the analysis must keep such read-backs (SO/SD) from this unit.
     if (Relaxed) kandeloAstFacts() += "AL\trelaxed\n";
-    Visitor V(C);
+    Visitor V(C, DropExtraArguments);
     V.TraverseDecl(C.getTranslationUnitDecl());
     SlotVisitor SV(C);
     SV.TraverseDecl(C.getTranslationUnitDecl());
     // Lowering types after an error could meet declarations clang rejected.
     if (!C.getDiagnostics().hasUncompilableErrorOccurred()) {
-      WasmSignatureCasts W(CI, C, CastDiags);
+      WasmSignatureCasts W(CI, C, CastDiags, DropExtraArguments);
       W.TraverseDecl(C.getTranslationUnitDecl());
       W.checkPassedFunctions();
     }
   }
 
 private:
-  bool Relaxed;
+  bool Relaxed, DropExtraArguments;
   const CompilerInstance &CI;
   WasmCastDiags CastDiags;
 };
@@ -1194,10 +1218,23 @@ protected:
     // passes run exactly where the library's would.
     CI.getCodeGenOpts().PassBuilderCallbacks.push_back(kandeloRegisterCallTypesPasses);
 #endif
-    return std::make_unique<Consumer>(static_cast<bool>(CI.getCodeGenOpts().RelaxedAliasing), CI,
+    return std::make_unique<Consumer>(static_cast<bool>(CI.getCodeGenOpts().RelaxedAliasing), DropExtraArguments, CI,
                                       WasmCastDiags::create(CI));
   }
-  bool ParseArgs(const CompilerInstance &, const std::vector<std::string> &) override { return true; }
+  // `-Xclang -plugin-arg-kandelo-fncasts -Xclang drop-extra-arguments`, which
+  // the SDK passes for -fkandelo-drop-extra-arguments (crates/kandelo-cc).
+  bool ParseArgs(const CompilerInstance &CI, const std::vector<std::string> &Args) override {
+    for (const std::string &A : Args) {
+      if (A != "drop-extra-arguments") {
+        DiagnosticsEngine &D = CI.getDiagnostics();
+        D.Report(D.getCustomDiagID(DiagnosticsEngine::Error, "unknown argument '%0' for plugin kandelo-fncasts")) << A;
+        return false;
+      }
+      DropExtraArguments = true;
+    }
+    return true;
+  }
+  bool DropExtraArguments = false;
   // Before the main action, so the facts exist when code generation runs the
   // LLVM pass that writes the section.
   ActionType getActionType() override { return AddBeforeMainAction; }

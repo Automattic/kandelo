@@ -157,9 +157,11 @@ bool &kandeloOtherSanitizers() {
   return b;
 }
 
-// Type ids of the unprototyped function types this unit calls through a
-// pointer. C mangles `int ()` differently from `int (void)`, so clang's CFI
-// type id on a call says which it is (UnprototypedCallPass).
+// Type ids of the function types whose calls through a pointer in this unit
+// drop the arguments the function doesn't take: those without a prototype,
+// and with -fkandelo-drop-extra-arguments every other C function type too. C
+// mangles `int ()` differently from `int (void)`, so clang's CFI type id on a
+// call says which it is (UnprototypedCallPass).
 std::set<std::string> &kandeloUnprototypedCalls() {
   static std::set<std::string> s;
   return s;
@@ -593,6 +595,9 @@ struct TagPass : PassInfoMixin<TagPass> {
 // checks the arguments of every other call, so only these can disagree
 // without a cast that names the wrong type (KandeloFnCasts.cpp warns about
 // those). Every other call is unchanged. C23 and C++ have no such types.
+// [SDK-WORKAROUND: extra-arguments] (docs/sdk-workarounds.md)
+// A project built on such casts, as GLib is, asks for the same treatment of
+// its prototyped calls with -fkandelo-drop-extra-arguments.
 //
 // The test is Wasm GC's ref.test on the table entry, so an object with such
 // a call needs that feature.

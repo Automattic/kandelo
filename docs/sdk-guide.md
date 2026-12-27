@@ -870,6 +870,9 @@ such check: there a call that passes an unused extra argument usually
 works, so ports carry mismatches that only Kandelo exposes. The SDK makes
 one of these mismatches work: an extra argument at a call through a pointer
 without a prototype ([`unprototyped-call`](sdk-workarounds.md#unprototyped-call)).
+A project can ask for the same in all its C calls with
+`-fkandelo-drop-extra-arguments`
+([`extra-arguments`](sdk-workarounds.md#extra-arguments)).
 
 The SDK's compiler plugin (see below) warns where a function-pointer cast
 makes such a call possible. The warning is in Clang's

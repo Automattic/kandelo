@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -129,6 +129,34 @@ describe.each([["32"], ["64"]] as const)("wasm%s calls through unprototyped poin
 it("keep the precise fork analysis", () => {
   expect(program("32", "-O2").instrumenter).not.toContain("compiler facts not used");
 }, 120_000);
+
+// GLib's casts name a type with a prototype, so a project like it asks for
+// the same rules with a flag (docs/sdk-workarounds.md, `extra-arguments`).
+describe.each([["32"], ["64"]] as const)("wasm%s calls with -fkandelo-drop-extra-arguments", (arch) => {
+  const test = arch === "64" && !hasSysroot64 ? it.skip : it;
+  const build = (name: string, ...flags: string[]) => {
+    const path = join(dir, `${name}${arch}.wasm`);
+    const built = spawnSync(join(repoRoot, `sdk/bin/wasm${arch}posix-cc`),
+      ["-O2", ...flags, join(repoRoot, "host/test/fixtures/extra-arguments.c"), "-o", path], { cwd: repoRoot, encoding: "utf8" });
+    expect(built.status, built.stderr).toBe(0);
+    return { path, warnings: built.stderr.match(/traps on WebAssembly/g)?.length ?? 0 };
+  };
+
+  test("drop the arguments the function does not take", async () => {
+    const { path, warnings } = build("extra", "-fkandelo-drop-extra-arguments");
+    // Only the casts whose call can still trap: another result or argument type.
+    expect(warnings).toBe(2);
+    const stdout = "both a user\nboth b user\ndestroy a\ndestroy b\ncompare 0\nclass_init\nscale 4.5\n";
+    expect(await run(path)).toEqual({ exitCode: 0, stdout });
+    expect(await run(path, "wrong")).toEqual({ exitCode: signalExitStatus(SIGILL), stdout });
+  }, 120_000);
+
+  test("still trap without the flag", async () => {
+    const { path, warnings } = build("strict");
+    expect(warnings).toBe(5);
+    expect(await run(path)).toEqual({ exitCode: signalExitStatus(SIGILL), stdout: "both a user\nboth b user\n" });
+  }, 120_000);
+});
 
 it("cost nothing where no call lacks a prototype", () => {
   const source = join(dir, "prototyped.c");
