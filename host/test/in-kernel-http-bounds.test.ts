@@ -29,7 +29,6 @@ function httpPumpHarness() {
     writeOpen: (_pipeIndex: number): boolean => true,
   };
   const worker = createCentralizedKernelWorkerTestDouble();
-  const readable = vi.fn();
   const closeRead = vi.fn((_pid: number, _pipeIndex: number) => 0);
   const closeWrite = vi.fn((_pid: number, _pipeIndex: number) => 0);
   const reset = vi.fn((_recv: number, _send: number, _token: number) => 0);
@@ -65,8 +64,7 @@ function httpPumpHarness() {
   const instance = createKernelEntryGatedInstance(rawInstance, gate);
   const scratch = allocateKernelScratchRegion(memory, instance.exports.kernel_alloc_scratch as (capacity: number) => number, 65536, 4, "HTTP pump test scratch", instance);
   worker.testAuthority.initializeKernelForTest({ instance, gate, mainScratch: scratch, tcpScratch: scratch });
-  worker.testAuthority.configureScratchBoundaryHooksForTest({ scheduleWakeBlockedRetries: readable });
-  return { worker, operations, readable, closeRead, closeWrite, reset, reportReset, gate };
+  return { worker, operations, closeRead, closeWrite, reset, reportReset, gate };
 }
 
 describe("incoming TCP duplex pump", () => {
@@ -205,11 +203,10 @@ describe("in-kernel HTTP duplex pump", () => {
   });
 
   it("fails closed before wakeups if injection cannot prove the minted identity", async () => {
-    const { worker, operations, readable, reset, closeRead, closeWrite } = httpPumpHarness();
+    const { worker, operations, reset, closeRead, closeWrite } = httpPumpHarness();
     operations.identify = () => 0;
     await expect(worker.sendHttpRequest(80, { method: "GET", url: "/unproven", headers: {}, body: null }))
       .rejects.toThrow("backing identity");
-    expect(readable).not.toHaveBeenCalled();
     expect(reset).not.toHaveBeenCalled();
     expect(closeRead).not.toHaveBeenCalled();
     expect(closeWrite).not.toHaveBeenCalled();
@@ -375,7 +372,7 @@ describe("in-kernel HTTP duplex pump", () => {
 
   it("retries full and partial request writes without losing bytes", async () => {
     vi.useFakeTimers();
-    const { worker, operations, readable, closeRead, closeWrite } = httpPumpHarness();
+    const { worker, operations, closeRead, closeWrite } = httpPumpHarness();
     const request = { method: "POST", url: "/upload", headers: {}, body: new Uint8Array(210_000).fill(37) };
     const expected = buildRawHttpRequest(request);
     const received: number[] = [];
@@ -397,7 +394,6 @@ describe("in-kernel HTTP duplex pump", () => {
     await vi.runAllTimersAsync();
     expect((await result).status).toBe(201);
     expect(new Uint8Array(received)).toEqual(expected);
-    expect(readable).toHaveBeenCalled();
     expect(closeRead).toHaveBeenCalledExactlyOnceWith(0, 11);
     expect(closeWrite).toHaveBeenCalledExactlyOnceWith(0, 10);
   });

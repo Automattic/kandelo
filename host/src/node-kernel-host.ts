@@ -949,14 +949,6 @@ export class NodeKernelHost {
     }) as Promise<boolean>;
   }
 
-  wakeBlockedReaders(pipeIdx: number): void {
-    this.sendToWorker({ type: "wake_blocked_readers", pipeIdx });
-  }
-
-  wakeBlockedWriters(pipeIdx: number): void {
-    this.sendToWorker({ type: "wake_blocked_writers", pipeIdx });
-  }
-
   /**
    * Report the display a CRTC is shown on. Mirrors
    * `BrowserKernel.kmsSetDisplaySize`: the kernel derives the connector's

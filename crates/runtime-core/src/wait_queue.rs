@@ -137,6 +137,8 @@ pub enum WaitKind {
     /// A data-transfer syscall that returned `EAGAIN` (or, for `connect`,
     /// `EINPROGRESS`/`EALREADY`) and holds a pinned target.
     Transfer { operation: BlockingRetryOperation },
+    /// Any other call that the kernel runs again (`crate::blocked_call`).
+    Call,
     /// `poll` / `ppoll`.
     Poll,
     /// `select` / `pselect6`.

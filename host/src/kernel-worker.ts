@@ -94,7 +94,6 @@ import {
   type KmsDisplayReportResult,
   type KmsDisplaySize,
 } from "./kernel";
-import { resolveIoctlContract } from "./ioctl-contract";
 import {
   createKernelEntryScopedInstance,
   hasValidatedKernelEntryExport,
@@ -113,7 +112,6 @@ import {
   checkedWasmPointer,
   plainUint8Array,
   KernelScratchError,
-  reserveKernelScratchRegion,
   validateKernelScratchRegionOwnership,
   type KernelScratchExportName,
   type KernelScratchExportPointer,
@@ -126,7 +124,6 @@ import {
   channelDiagnosticArguments,
   channelResultKind,
   normalizeChannelScalarArguments,
-  DIRECT_READINESS_ADDRESS_SLOTS,
   type ChannelScalarValue,
 } from "./channel-scalar-contract";
 import {
@@ -199,7 +196,6 @@ import {
   CH_ARGS,
   CH_ARGS_COUNT,
   CH_DATA,
-  CH_DATA_SIZE,
   CH_ERRNO,
   CH_REQUEST_FLAGS,
   CH_REQUEST_FLAG_DEFER_SIGNAL_DELIVERY,
@@ -224,22 +220,15 @@ import {
   CHANNEL_REQUEST_FLAG_OPAQUE_RECORD,
   HOST_INTERCEPTED_SYSCALLS,
   HOST_RAW_SYSCALLS,
-  KERNEL_SCRATCH_SOCKADDR_STORAGE_BYTES,
-  KERNEL_SCRATCH_SOCKET_OPTION_INPUT_MAX_BYTES,
-  KERNEL_SCRATCH_SOCKET_OPTION_MAX_BYTES,
   KERNEL_SCRATCH_SIGNAL_DELIVERY_BYTES,
   PROCESS_STATE_EXITED,
   PROCESS_STATE_RUNNING,
   PROCESS_STATE_STOPPED,
   POSIX_ARG_MAX_BYTES,
-  POSIX_NAME_MAX_BYTES,
-  XATTR_SIZE_MAX_BYTES,
-  POSIX_NGROUPS_MAX,
   POSIX_PATH_MAX_BYTES,
   PROCESS_FORK_MODE_FORK,
   PROCESS_FORK_MODE_VFORK,
   MAX_REPORTABLE_TRANSFER_BYTES,
-  MAX_TRANSFER_ALLOCATION_BYTES,
   PROCESS_METADATA_ENTRY_MAX_BYTES,
   PROCESS_METADATA_KIND_ARGV,
   PROCESS_METADATA_KIND_ENVIRONMENT,
@@ -278,15 +267,9 @@ import {
   PROCESS_SNAPSHOT_UID_OFFSET,
   PROCESS_SNAPSHOT_VSIZE_OFFSET,
   type ProcessForkMode,
-  PRCTL_NAME_BYTES,
-  PR_GET_NAME,
-  PR_SET_NAME,
-  SCHED_AFFINITY_MASK_SIZE,
   SIGNAL_ACTION_RESTART,
   STRUCT_SIZE_WASM_STAT,
   SYSCALL_ARGS,
-  GUEST_CALLS,
-  kernelRetryResultIsFinal,
   WAKEUP_EVENT_FIELDS,
   WAKEUP_EVENT_RECORD_BYTES,
   WAKEUP_EVENT_RESERVED_INDICES,
@@ -407,7 +390,6 @@ const ENETUNREACH = 101;
 const EFAULT = 14;
 const EIO = 5;
 const EINVAL = 22;
-const EMSGSIZE = 90;
 const EOVERFLOW = 75;
 const ENOMEM = 12;
 const ENAMETOOLONG = 36;
@@ -427,25 +409,6 @@ class KernelTaskBindingError extends Error {
   ) {
     super(detail ?? `Kernel rejected tid ${tid} for process ${pid}: errno ${errno}`);
     this.name = "KernelTaskBindingError";
-  }
-}
-
-/**
- * A JavaScript exception escaped while Rust held the global transfer
- * reservation in Executing state.
- *
- * This error must escape the syscall entry point. Rust deliberately retains
- * ownership of the Vec, but a trap prevents its Executing state and active
- * borrow from reaching the normal Ready transition. Neither cancellation nor
- * process-local teardown can prove that the kernel-wide token is reusable.
- */
-class KernelTransferExecuteTrapError extends Error {
-  constructor(message: string, readonly trappedCause?: unknown) {
-    // Keep the native cause chain as well as the stable named field. Node and
-    // browser consoles then expose the actual missing export/Wasm trap in the
-    // normal fatal diagnostic instead of printing only this ownership wrapper.
-    super(message, { cause: trappedCause });
-    this.name = "KernelTransferExecuteTrapError";
   }
 }
 
@@ -478,29 +441,6 @@ class KernelBlockingRetryProtocolError extends Error {
     super(message);
     this.name = "KernelBlockingRetryProtocolError";
   }
-}
-
-function cstringCopySize(
-  memory: CapturedProcessRead,
-  ptr: number,
-  capacity: number,
-  tooLongErrno: number,
-): { size: number } | { errno: number } {
-  if (!Number.isSafeInteger(ptr) || ptr <= 0 || ptr >= memory.byteLength) {
-    return { errno: EFAULT };
-  }
-  if (capacity <= 0) return { errno: tooLongErrno };
-
-  const memoryAvailable = memory.byteLength - ptr;
-  const scanLength = Math.min(memoryAvailable, capacity);
-  let nul: number;
-  try { nul = memory.findZero(ptr, scanLength); }
-  catch { return { errno: EFAULT }; }
-  if (nul >= 0) return { size: nul + 1 };
-
-  return {
-    errno: memoryAvailable < capacity ? EFAULT : tooLongErrno,
-  };
 }
 
 /**
@@ -546,238 +486,6 @@ function checkedProcessMemoryViewRange(
   return range;
 }
 
-function checkedAlignUp(
-  value: number,
-  alignment: number,
-  field: string,
-): number {
-  if (
-    !Number.isSafeInteger(value)
-    || value < 0
-    || !Number.isSafeInteger(alignment)
-    || alignment <= 0
-  ) {
-    throw new KernelScratchError(`${field} is not a safe nonnegative integer`, EINVAL);
-  }
-  const remainder = value % alignment;
-  const aligned = remainder === 0 ? value : value + alignment - remainder;
-  if (!Number.isSafeInteger(aligned) || aligned < value) {
-    throw new KernelScratchError(`${field} alignment overflows`, EINVAL);
-  }
-  return aligned;
-}
-
-/**
- * Complete-result operations whose public caller capacity can exceed the
- * largest result Kandelo can produce. This is not permission to return a
- * prefix: the generated platform maximum proves the complete result fits.
- */
-function boundedChannelArgumentSize(
-  syscallNr: number,
-  argIndex: number,
-): number | undefined {
-  if (syscallNr === ABI_SYSCALLS.Readdir && argIndex === 2) {
-    return POSIX_NAME_MAX_BYTES;
-  }
-  if (syscallNr === ABI_SYSCALLS.GetEnv && argIndex === 1) {
-    return PROCESS_METADATA_ENTRY_MAX_BYTES;
-  }
-  // Linux clamps an xattr value or name-list buffer to XATTR_SIZE_MAX
-  // (XATTR_LIST_MAX for lists, the same 64 KiB): no result can be longer.
-  if (
-    (
-      (
-        syscallNr === ABI_SYSCALLS.Getxattr
-        || syscallNr === ABI_SYSCALLS.Lgetxattr
-        || syscallNr === ABI_SYSCALLS.Fgetxattr
-      )
-      && argIndex === 2
-    )
-    || (
-      (
-        syscallNr === ABI_SYSCALLS.Listxattr
-        || syscallNr === ABI_SYSCALLS.Llistxattr
-        || syscallNr === ABI_SYSCALLS.Flistxattr
-      )
-      && argIndex === 1
-    )
-  ) {
-    return XATTR_SIZE_MAX_BYTES;
-  }
-  if (syscallNr === ABI_SYSCALLS.MqTimedreceive && argIndex === 1) {
-    return MAX_REPORTABLE_TRANSFER_BYTES;
-  }
-  return undefined;
-}
-
-/** The only generic operation for which an internal short count is legal. */
-function shortChannelArgumentSize(
-  syscallNr: number,
-  argIndex: number,
-): number | undefined {
-  if (syscallNr === ABI_SYSCALLS.Getdents64 && argIndex === 1) {
-    return CH_DATA_SIZE;
-  }
-  return undefined;
-}
-
-/**
- * Return a proven ceiling for a process-size scalar before projecting it to a
- * JavaScript Number. A wasm64 caller may supply a capacity above 2^53 even
- * though the complete result is bounded by a much smaller platform maximum.
- */
-function semanticChannelProcessSizeCeiling(
-  syscallNr: number,
-  sizeArgIndex: number,
-): number | undefined {
-  const descriptors = SYSCALL_ARGS[syscallNr];
-  if (!descriptors) return undefined;
-
-  let ceiling: number | undefined;
-  for (const descriptor of descriptors) {
-    if (
-      descriptor.size.type !== "arg"
-      || descriptor.size.argIndex !== sizeArgIndex
-      || (descriptor.size.multiplier ?? 1) !== 1
-      || (descriptor.size.add ?? 0) !== 0
-    ) {
-      continue;
-    }
-    const candidate =
-      shortChannelArgumentSize(syscallNr, descriptor.argIndex)
-      ?? boundedChannelArgumentSize(syscallNr, descriptor.argIndex);
-    if (candidate === undefined) {
-      return undefined;
-    }
-    ceiling = ceiling === undefined ? candidate : Math.min(ceiling, candidate);
-  }
-  return ceiling;
-}
-
-function dereferencedChannelOutputMaximum(
-  syscallNr: number,
-  argIndex: number,
-): number | undefined {
-  if (
-    (
-      syscallNr === ABI_SYSCALLS.Getsockname
-      || syscallNr === ABI_SYSCALLS.Getpeername
-    )
-    && argIndex === 1
-  ) {
-    return KERNEL_SCRATCH_SOCKADDR_STORAGE_BYTES;
-  }
-  if (syscallNr === ABI_SYSCALLS.Getsockopt && argIndex === 3) {
-    return KERNEL_SCRATCH_SOCKET_OPTION_MAX_BYTES;
-  }
-  return undefined;
-}
-
-function applyNullableDereferencePairPresence(
-  descriptors: SyscallArgDesc[],
-  rawArgs: readonly bigint[],
-  adjustedArgs: ChannelScalarValue[],
-): SyscallArgDesc[] {
-  let ignoredLengthArgs: number[] | undefined;
-  for (const descriptor of descriptors) {
-    if (
-      descriptor.size.type !== "deref"
-      || descriptor.nullable !== true
-      || rawArgs[descriptor.argIndex] !== 0n
-    ) {
-      continue;
-    }
-    const lengthArgIndex = descriptor.size.argIndex;
-    const hasPresentConsumer = descriptors.some((candidate) =>
-      candidate.size.type === "deref"
-      && candidate.size.argIndex === lengthArgIndex
-      && rawArgs[candidate.argIndex] !== 0n
-    );
-    if (!hasPresentConsumer) {
-      ignoredLengthArgs ??= [];
-      if (!ignoredLengthArgs.includes(lengthArgIndex)) {
-        ignoredLengthArgs.push(lengthArgIndex);
-      }
-    }
-  }
-  if (ignoredLengthArgs === undefined) return descriptors;
-
-  for (const index of ignoredLengthArgs) {
-    // WHY: a nullable value-result buffer controls whether its paired length
-    // pointer participates at all. Canonicalize the absent pair before either
-    // side can read ignored caller memory; Rust then validates the same null
-    // pair without learning a process-space pointer.
-    adjustedArgs[index] = 0;
-  }
-  return descriptors.filter(
-    (descriptor) => !ignoredLengthArgs.includes(descriptor.argIndex),
-  );
-}
-
-function validateCompleteChannelInputSize(
-  syscallNr: number,
-  argIndex: number,
-  size: number,
-): void {
-  const isSocketAddress =
-    syscallNr === ABI_SYSCALLS.Bind && argIndex === 1;
-  if (isSocketAddress) validateSocketAddressInputSize(size);
-  if (
-    (
-      syscallNr === ABI_SYSCALLS.Setxattr
-      || syscallNr === ABI_SYSCALLS.Lsetxattr
-      || syscallNr === ABI_SYSCALLS.Fsetxattr
-    )
-    && argIndex === 2
-    && size > XATTR_SIZE_MAX_BYTES
-  ) {
-    // Linux XATTR_SIZE_MAX. Refusing here avoids copying a value no
-    // filesystem could accept.
-    throw new KernelScratchError("xattr value exceeds XATTR_SIZE_MAX", E2BIG);
-  }
-  if (
-    syscallNr === ABI_SYSCALLS.Setsockopt
-    && argIndex === 3
-    && size > KERNEL_SCRATCH_SOCKET_OPTION_INPUT_MAX_BYTES
-  ) {
-    throw new KernelScratchError(
-      "socket option exceeds the supported native maximum",
-      EINVAL,
-    );
-  }
-  // setgroups must refuse a list longer than NGROUPS_MAX (EINVAL);
-  // getgroups instead bounds its buffer (see boundedChannelArgumentSize).
-  if (
-    syscallNr === ABI_SYSCALLS.Setgroups
-    && argIndex === 1
-    && size > POSIX_NGROUPS_MAX * 4
-  ) {
-    throw new KernelScratchError(
-      "supplementary group count exceeds NGROUPS_MAX",
-      EINVAL,
-    );
-  }
-  if (
-    syscallNr === ABI_SYSCALLS.MqTimedsend
-    && argIndex === 1
-    && size > MAX_REPORTABLE_TRANSFER_BYTES
-  ) {
-    throw new KernelScratchError(
-      "message exceeds the maximum reportable queue message size",
-      EMSGSIZE,
-    );
-  }
-}
-
-function validateSocketAddressInputSize(size: number): void {
-  if (size > KERNEL_SCRATCH_SOCKADDR_STORAGE_BYTES) {
-    throw new KernelScratchError(
-      "socket address exceeds sockaddr_storage capacity",
-      EINVAL,
-    );
-  }
-}
-
 /**
  * Maximum combined exec argv + environment representation: UTF-8 strings,
  * their terminating NUL bytes, and one source-width pointer per entry plus
@@ -789,14 +497,6 @@ const KERNEL_WAKE_BACKGROUND = 1;
 const KERNEL_WAKE_SETTLED = 2;
 const KERNEL_WAKE_QUIET = 4;
 
-const SYS_FUTEX = ABI_SYSCALLS.Futex;
-const SYS_SCHED_GETAFFINITY = ABI_SYSCALLS.SchedGetaffinity;
-const SYS_PRCTL = ABI_SYSCALLS.Prctl;
-
-/** Syscall numbers for signals */
-const SYS_KILL = ABI_SYSCALLS.Kill;
-const SYS_TKILL = ABI_SYSCALLS.Tkill;
-const SYS_RT_SIGQUEUEINFO = ABI_SYSCALLS.RtSigqueueinfo;
 
 /** Syscall numbers for fork/exec/clone */
 const SYS_EXECVE = HOST_INTERCEPTED_SYSCALLS.SYS_EXECVE;
@@ -807,13 +507,9 @@ const SYS_SPAWN = HOST_INTERCEPTED_SYSCALLS.SYS_SPAWN;
 const SYS_CLONE = ABI_SYSCALLS.Clone;
 const SYS_EXIT = ABI_SYSCALLS.Exit;
 const SYS_EXIT_GROUP = ABI_SYSCALLS.ExitGroup;
-const SYS_WAIT4 = ABI_SYSCALLS.Wait4;
-const SYS_WAITID = ABI_SYSCALLS.Waitid;
 /** SYS_THREAD_CANCEL: host-side wake-up for deferred pthread cancellation.
  * See libc/musl-overlay/src/thread/wasm32posix/pthread_cancel.c for the design. */
 const SYS_THREAD_CANCEL = ABI_SYSCALLS.ThreadCancel;
-
-/** waitid idtype */
 
 /** SIGCHLD */
 const SIGCHLD = 17;
@@ -829,7 +525,6 @@ const SIGKILL = 9;
 const SYS_IOCTL = ABI_SYSCALLS.Ioctl;
 const DRM_IOCTL_WPK_OWNED_RESOURCE = 0xc14064e7;
 const OWNED_RESOURCE_BYTES = 320;
-const OWNED_RESOURCE_POLL = 11;
 const OWNED_RESOURCE_MMAP = 4;
 const OWNED_RESOURCE_MMAP_EXACT = 13;
 const OWNED_RESOURCE_UNMAP_EXACT = 14;
@@ -840,14 +535,9 @@ const SYS_MUNMAP = ABI_SYSCALLS.Munmap;
 const SYS_MPROTECT = ABI_SYSCALLS.Mprotect;
 const SYS_BRK = ABI_SYSCALLS.Brk;
 const SYS_MREMAP = ABI_SYSCALLS.Mremap;
-const SYS_MADVISE = ABI_SYSCALLS.Madvise;
-const SYS_MSYNC = ABI_SYSCALLS.Msync;
-const SYS_MLOCK = ABI_SYSCALLS.Mlock;
-const SYS_MLOCK2 = ABI_SYSCALLS.Mlock2;
-const SYS_MUNLOCK = ABI_SYSCALLS.Munlock;
 const SYS_READ = ABI_SYSCALLS.Read;
 
-/** mmap flags */
+/** mremap flag */
 const MREMAP_FIXED = 0x02;
 const AT_FDCWD = AT_FLAGS.AT_FDCWD;
 
@@ -855,39 +545,6 @@ const AT_FDCWD = AT_FLAGS.AT_FDCWD;
 const CLONE_PARENT_SETTID = 0x00100000;
 const CLONE_CHILD_CLEARTID = 0x00200000;
 const CLONE_CHILD_SETTID = 0x01000000;
-
-/** Futex commands whose overloaded argument slots have pointer meaning. */
-const FUTEX_WAIT = 0;
-const FUTEX_REQUEUE = 3;
-const FUTEX_CMP_REQUEUE = 4;
-const FUTEX_WAKE_OP = 5;
-const FUTEX_WAIT_BITSET = 9;
-const FUTEX_PRIVATE_FLAG = 128;
-const FUTEX_CLOCK_REALTIME = 256;
-
-function alignWasmPageLength(len: number): number {
-  return Math.ceil(len / WASM_PAGE_SIZE) * WASM_PAGE_SIZE;
-}
-
-/** Syscall numbers for scatter/gather I/O */
-/** fcntl commands that take a struct flock pointer */
-const SYS_FCNTL = ABI_SYSCALLS.Fcntl;
-
-
-/** POSIX message queue syscall numbers */
-
-const SYS_OPEN = ABI_SYSCALLS.Open;
-const SYS_OPENAT = ABI_SYSCALLS.Openat;
-
-const F_GETLK = 5;
-const F_SETLK = 6;
-const F_SETLKW = 7;
-const F_GETLK64 = 12;
-const F_SETLK64 = 13;
-const F_SETLKW64 = 14;
-const F_OFD_GETLK = 36;
-const F_OFD_SETLK = 37;
-const F_OFD_SETLKW = 38;
 
 /** The kernel's synthetic init (`process_table::SYNTHETIC_INIT_PID`). */
 const SYNTHETIC_INIT_PID = 1;
@@ -909,142 +566,31 @@ function enableKernelTmpfs(instance: WebAssembly.Instance): void {
   }
 }
 
-/**
+function bytesView(bytes: Uint8Array): DataView {
+  return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
 
-/**
- * Calls whose complete request must survive a host EAGAIN park.
- */
-export const GENERIC_BLOCKING_SNAPSHOT_SYSCALLS = new Set<number>([
-  ABI_SYSCALLS.Open,
-  ABI_SYSCALLS.Openat,
-  ABI_SYSCALLS.Truncate,
-  ABI_SYSCALLS.Ftruncate,
-  ABI_SYSCALLS.Fallocate,
+/** Calls that this host takes part in: it runs programs and threads. It passes
+ * all others on as the program made them. */
+const HOST_CALLS: ReadonlySet<number> = new Set([
+  SYS_FORK, SYS_VFORK, SYS_SPAWN, SYS_EXECVE, SYS_EXECVEAT, SYS_CLONE, SYS_EXIT, SYS_EXIT_GROUP, SYS_THREAD_CANCEL,
+]);
+
+/** Calls that change the memory of a whole group, for which the kernel needs
+ * more than one turn (`#beginGroupMapping`). */
+const GROUP_MEMORY_CALLS: ReadonlySet<number> = new Set([
+  SYS_MMAP, SYS_MUNMAP, SYS_MPROTECT, SYS_MREMAP, SYS_BRK,
 ]);
 
 /** Scratch area layout in kernel Memory for kernel_handle_channel.
  * Same as channel layout but used as the kernel-side buffer. */
 const SCRATCH_SIZE = CH_TOTAL_SIZE;
 
-interface PlannedChannelScratchArg {
-  desc: SyscallArgDesc;
-  processPointer: number;
-  scratchOffset: number;
-  size: number;
-  inputBytes: Uint8Array | null;
-}
-
-interface PlannedScratchWrite {
-  argIndex: number;
-  scratchOffset: number;
-  size: number;
-  inputBytes: Uint8Array | null;
-}
-
-interface PlannedChannelDispatchResult {
-  retVal: number;
-  publicationRetVal: ChannelScalarValue;
-  rawRetVal: bigint;
-  errVal: number;
-  outputWrites: ChannelOutputWrite[];
-  /** The kernel decided this EAGAIN is the caller's answer
-   * (`KERNEL_FINAL_EAGAIN_ERRNO`): publish it, never retry it. */
-  eagainFinal?: boolean;
-}
-
-/**
- * A complete, host-owned channel plan for a syscall whose first kernel pass
- * may park on EAGAIN.
- *
- * WHY: the guest mailbox and every nested pointer it names remain mutable
- * while the issuing thread sleeps. A retry must therefore stage only these
- * detached values and bytes; re-reading either the mailbox or process tables
- * would silently turn one logical syscall into a different operation.
- */
-interface PlannedBlockingChannelDispatch {
-  readonly syscallNr: number;
-  readonly adjustedArgs: readonly ChannelScalarValue[];
-  readonly plannedZeroLengthScratchArgMask: number;
-  readonly plannedScratchWrites: readonly PlannedScratchWrite[];
-  readonly plannedChannelScratchArgs: readonly PlannedChannelScratchArg[];
-  readonly plannedChannelCapacity: number;
-  readonly schedGetaffinityOutputInvalid: boolean;
-  /**
-   * Full caller timeout before any bounded per-attempt conversion.
-   * Present only for readiness syscalls whose public timeout lives outside
-   * the generated pointer descriptors.
-   */
-  readonly readinessTimeoutMs?: number;
-}
-
-function isOwnedResourceDispatch(plan: PlannedBlockingChannelDispatch): boolean {
-  return plan.syscallNr === SYS_IOCTL
-    && Number(plan.adjustedArgs[1]) === DRM_IOCTL_WPK_OWNED_RESOURCE;
-}
-
-function ownedResourceInput(plan: PlannedBlockingChannelDispatch): DataView {
-  const arg = plan.plannedChannelScratchArgs.find(
-    (arg) => arg.desc.argIndex === 2,
-  );
-  if (!arg?.inputBytes || arg.inputBytes.byteLength !== OWNED_RESOURCE_BYTES) {
-    throw new Error("owned-resource retry has no complete immutable input");
-  }
-  return new DataView(
-    arg.inputBytes.buffer,
-    arg.inputBytes.byteOffset,
-    arg.inputBytes.byteLength,
-  );
-}
-
-/** Read only detached receipt bytes; guest memory is mutable while parked. */
-function ownedPollRemainingMs(
-  plan: PlannedBlockingChannelDispatch,
-  output: readonly ChannelOutputWrite[],
-): number | undefined {
-  if (!isOwnedResourceDispatch(plan)) return undefined;
-  const input = ownedResourceInput(plan);
-  if (input.getUint32(4, true) !== OWNED_RESOURCE_POLL) return undefined;
-  const arg = plan.plannedChannelScratchArgs.find(
-    (arg) => arg.desc.argIndex === 2,
-  )!;
-  const bytes = output.find((write) => write.ptr === arg.processPointer)?.bytes;
-  if (bytes?.byteLength !== OWNED_RESOURCE_BYTES) {
-    throw new Error("owned-resource poll has no complete detached receipt");
-  }
-  const receipt = new DataView(
-    bytes.buffer,
-    bytes.byteOffset,
-    bytes.byteLength,
-  );
-  if (
-    receipt.getUint32(0, true) !== 1
-    || receipt.getUint32(4, true) !== OWNED_RESOURCE_POLL
-    || receipt.getBigUint64(8, true) !== input.getBigUint64(8, true)
-    || receipt.getBigUint64(16, true) !== input.getBigUint64(16, true)
-    || receipt.getUint32(24, true) !== input.getUint32(24, true)
-    || receipt.getUint32(28, true) !== 0
-    || receipt.getInt32(32, true) !== -1
-    || receipt.getUint32(36, true) !== 0
-    || receipt.getUint32(40, true) !== 16
-    || receipt.getUint32(44, true) !== 0
-    || receipt.getInt32(48, true) !== -EAGAIN
-    || receipt.getUint32(52, true) !== 3
-    || receipt.getUint32(56, true) !== 0x4f574e31
-    || receipt.getUint32(60, true) !== 0
-    || receipt.getUint32(64, true) !== input.getUint32(64, true)
-    || receipt.getUint32(68, true) !== 0
-    || receipt.getInt32(72, true) !== input.getInt32(72, true)
-    || bytes.subarray(80).some((byte) => byte !== 0)
-  ) throw new Error("owned-resource poll returned a mismatched pending receipt");
-  const timeout = input.getInt32(72, true);
-  const remaining = receipt.getInt32(76, true);
-  if (
-    timeout === 0
-    || (timeout < 0 ? remaining !== -1 : remaining <= 0 || remaining > timeout)
-  ) {
-    throw new Error("owned-resource poll returned an invalid remaining budget");
-  }
-  return remaining;
+/** What a group's thread asks of an owned resource: the only argument that this
+ * host copies for the kernel, because the call takes more than one turn. */
+interface OwnedResourceArgument {
+  readonly address: number;
+  readonly bytes: Uint8Array;
 }
 
 /**
@@ -1526,13 +1072,6 @@ function createThreadChannelAttachment(
   return { attachment, pending };
 }
 
-interface ReservedTransferScratch {
-  // A token exists before its pointer/capacity can be validated. Retain it so
-  // every non-trapping path can settle the Rust reservation exactly once.
-  region: KernelScratchRegion | null;
-  token: bigint;
-}
-
 interface PendingEntropyRead {
   token: bigint;
   tid: number;
@@ -1562,19 +1101,8 @@ interface PendingGroupMapping extends PendingGroupImageOperation {
   readonly args: readonly bigint[];
   cancel?: number;
   scheduled: boolean;
-  ownedMapping?: { dispatch: PlannedBlockingChannelDispatch };
+  ownedMapping?: OwnedResourceArgument;
 }
-interface GenericBlockingRetrySnapshot extends FrozenCancellationPointIdentity {
-  readonly kind: "generic-channel";
-  readonly syscallNr: number;
-  readonly origArgs: number[];
-  readonly argDescs: SyscallArgDesc[] | undefined;
-  readonly dispatch: PlannedBlockingChannelDispatch;
-  readonly retryToken: bigint;
-}
-
-type BlockingRetrySnapshot = GenericBlockingRetrySnapshot;
-
 /** Callbacks for fork/exec/exit handling. */
 export interface CentralizedKernelCallbacks {
   /**
@@ -1703,11 +1231,6 @@ interface ScratchBoundaryTestHooks {
   readonly getPtrWidth?: (pid: number) => 4 | 8;
   readonly guestTidForChannel?: (channel: ChannelInfo) => number;
   readonly afterProcessMemorySnapshot?: (channel: ChannelInfo) => void;
-  readonly handleBlockingRetry?: (
-    channel: ChannelInfo,
-    syscallNr: number,
-    origArgs: number[],
-  ) => void;
   readonly isRegisteredChannel?: (channel: ChannelInfo) => boolean;
   readonly completeChannel?: (
     channel: ChannelInfo,
@@ -1729,8 +1252,6 @@ interface ScratchBoundaryTestHooks {
     signum: number,
     queueSignal?: boolean,
   ) => void;
-  readonly scheduleWakeBlockedRetries?: () => void;
-  readonly retrySyscall?: (channel: ChannelInfo) => void;
 }
 
 type DetachedCopybackTestOptions =
@@ -2189,7 +1710,6 @@ export class CentralizedKernelWorker {
    * dedicated Worker; process-local recovery cannot make a global Executing
    * token safe.
    */
-  #largeTransferScratchInUse = false;
   /**
    * A fatal latch is stronger than throwing from one waitAsync continuation.
    *
@@ -2371,27 +1891,6 @@ export class CentralizedKernelWorker {
     FrozenChannelRequest
   >();
   readonly #groupChannelBindings = new Map<ChannelInfo, GroupChannelPlatformBinding>();
-  /** Cached kernel memory typed array view (invalidated on memory.grow) */
-  /** Pending poll/ppoll retries keyed by exact channel generation. */
-  private pendingPollRetries = new Map<ChannelInfo, {
-    cancellationPoint: boolean;
-    cancellationWakeAllowed: boolean;
-    timer: any;  // setImmediate or setTimeout handle
-    channel: ChannelInfo;
-  }>();
-  /**
-   * Immutable request state for retryable data-transfer syscalls.
-   *
-   * ChannelInfo object identity is the execution-generation key: exec may
-   * reuse both pid and mailbox offset, but it cannot inherit this entry. No
-   * value in this map retains a process-memory or kernel-scratch view.
-   */
-  private blockingRetrySnapshots = new Map<
-    ChannelInfo,
-    BlockingRetrySnapshot
-  >();
-  /** Flag to coalesce cross-process wakeup microtasks */
-  private wakeScheduled = false;
   /** The one host timer that re-enters the kernel at its next park
    * deadline (`kernel_wait_next_timeout_ns`), and when it is due. */
   #kernelWaitTimer: ReturnType<typeof setTimeout> | undefined;
@@ -2403,10 +1902,10 @@ export class CentralizedKernelWorker {
    * syscall or otherwise untracked target leaves this armed until the thread's
    * next marked cancellation point (the guest pthread bit remains authoritative). */
   private pendingCancels = new Set<ChannelInfo>();
-  /** Profiling data: syscallNr → {count, totalTimeMs, retries} */
+  /** Profiling data: syscallNr → {count, totalTimeMs} */
   private profileData: Map<
     number,
-    { count: number; totalTimeMs: number; retries: number }
+    { count: number; totalTimeMs: number }
   > | null = PROFILING ? new Map() : null;
   /**
    * Host-supplied stdin. fd 0 of a spawned (non-PTY) process is the read end
@@ -2708,7 +2207,6 @@ export class CentralizedKernelWorker {
         this.#kernelPointerWidth = mainOwner.pointerWidth;
         this.#scratchRegion = mainOwner.region;
         this.#tcpScratchRegion = tcpOwner?.region ?? null;
-        this.#largeTransferScratchInUse = false;
         this.#kernelFatalError = null;
         this.#initialized = true;
       },
@@ -2727,8 +2225,6 @@ export class CentralizedKernelWorker {
           afterProcessMemorySnapshot:
             options.afterProcessMemorySnapshot
               ?? previous?.afterProcessMemorySnapshot,
-          handleBlockingRetry:
-            options.handleBlockingRetry ?? previous?.handleBlockingRetry,
           isRegisteredChannel:
             options.isRegisteredChannel ?? previous?.isRegisteredChannel,
           completeChannel:
@@ -2739,11 +2235,6 @@ export class CentralizedKernelWorker {
             options.relistenChannel ?? previous?.relistenChannel,
           sendSignalToProcess:
             options.sendSignalToProcess ?? previous?.sendSignalToProcess,
-          scheduleWakeBlockedRetries:
-            options.scheduleWakeBlockedRetries
-              ?? previous?.scheduleWakeBlockedRetries,
-          retrySyscall:
-            options.retrySyscall ?? previous?.retrySyscall,
         });
       },
       completeDetachedCopybackForTest: (options): void => {
@@ -3461,7 +2952,6 @@ export class CentralizedKernelWorker {
     // A poisoned generation can never execute or explicitly settle a parked
     // request again. Drop every detached snapshot synchronously so neither
     // guest memory nor a future kernel generation remains retained.
-    this.blockingRetrySnapshots.clear();
     this.activeChannelRequests.clear();
     this.stopPolling();
     for (const channel of this.activeChannels) {
@@ -5142,9 +4632,8 @@ export class CentralizedKernelWorker {
    * Preserve i64 channel slots until a handwritten host path has decided
    * which arguments are process addresses.
    *
-   * Generated descriptors perform this proof while planning their transfer.
-   * The syscalls below bypass that planner or use process addresses again
-   * during host-side memory bookkeeping. Normalizing only their pointer-sized
+   * The kernel does this for a call that it serves. The calls below are those
+   * that the host takes part in. Normalizing only their pointer-sized
    * slots keeps signed scalar arguments signed while preventing a wasm64
    * address from being rounded or narrowed to a low wasm32 address.
    */
@@ -5164,11 +4653,6 @@ export class CentralizedKernelWorker {
         return;
       case SYS_MUNMAP:
       case SYS_MPROTECT:
-      case SYS_MADVISE:
-      case SYS_MSYNC:
-      case SYS_MLOCK:
-      case SYS_MLOCK2:
-      case SYS_MUNLOCK:
         this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 0, `syscall ${syscallNr} address`);
         this.#checkProcessSizeArgument(args, stagedArgs, rawArgs, pointerWidth, 1, `syscall ${syscallNr} length`);
         this.#checkProcessRangeEnd(args, 0, 1, `syscall ${syscallNr} range`);
@@ -5218,49 +4702,6 @@ export class CentralizedKernelWorker {
         }
         if ((flags & (CLONE_CHILD_CLEARTID | CLONE_CHILD_SETTID)) !== 0) {
           this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 4, "clone child tid pointer");
-        }
-        return;
-      }
-      case SYS_WAIT4:
-        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "wait4 status pointer");
-        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 3, "wait4 rusage pointer");
-        return;
-      case SYS_WAITID:
-        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "waitid siginfo pointer");
-        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 4, "waitid rusage pointer");
-        return;
-      case SYS_FUTEX: {
-        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 0, "futex uaddr");
-        const op = Number(BigInt.asUintN(32, rawArgs[1] ?? 0n));
-        args[1] = op;
-        const command =
-          op & ~(FUTEX_PRIVATE_FLAG | FUTEX_CLOCK_REALTIME);
-        if (command === FUTEX_WAIT || command === FUTEX_WAIT_BITSET) {
-          this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 3, "futex timeout pointer");
-        }
-        if (
-          command === FUTEX_REQUEUE
-          || command === FUTEX_CMP_REQUEUE
-          || command === FUTEX_WAKE_OP
-        ) {
-          this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 4, "futex uaddr2");
-        }
-        return;
-      }
-      case SYS_FCNTL: {
-        const command = args[1];
-        if (
-          command === F_GETLK
-          || command === F_SETLK
-          || command === F_SETLKW
-          || command === F_GETLK64
-          || command === F_SETLK64
-          || command === F_SETLKW64
-          || command === F_OFD_GETLK
-          || command === F_OFD_SETLK
-          || command === F_OFD_SETLKW
-        ) {
-          this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "fcntl flock pointer");
         }
         return;
       }
@@ -5325,21 +4766,8 @@ export class CentralizedKernelWorker {
             EINVAL,
           );
         }
-        const semanticCeiling = semanticChannelProcessSizeCeiling(
-          syscallNr,
-          index,
-        );
-        // WHY: a complete-result capacity is not a demand to materialize the
-        // caller's entire size_t. Clamp in bigint space before Number
-        // conversion so a valid wasm64 capacity above 2^53 cannot be rejected
-        // or rounded before the independently bounded range proof.
-        const stagedProcessSize = semanticCeiling === undefined
-          ? processSize
-          : processSize > BigInt(semanticCeiling)
-            ? BigInt(semanticCeiling)
-            : processSize;
         if (
-          stagedProcessSize > BigInt(Number.MAX_SAFE_INTEGER)
+          processSize > BigInt(Number.MAX_SAFE_INTEGER)
         ) {
           throw new KernelScratchError(
             `syscall ${syscallNr} arg ${index} exceeds the guest/host size domain`,
@@ -5349,8 +4777,8 @@ export class CentralizedKernelWorker {
         // Host control flow and planner arithmetic consume args; publish the
         // same exact value there instead of retaining the default signed-i32
         // low-word projection while Rust sees a different staged size.
-        args[index] = Number(stagedProcessSize);
-        stagedArgs[index] = stagedProcessSize;
+        args[index] = Number(processSize);
+        stagedArgs[index] = processSize;
       } else if (kind === "exact-u32") {
         if (physical > 0xffff_ffffn) {
           throw new KernelScratchError(
@@ -5426,391 +4854,28 @@ export class CentralizedKernelWorker {
     }
   }
 
-  /**
-   * Stage and execute one already-captured generic channel request.
-   *
-   * This is deliberately the only consumer of PlannedBlockingChannelDispatch:
-   * both the first pass and every retry therefore use identical pointer,
-   * capacity, and output-detachment rules without consulting guest request
-   * memory.
-   */
-  #executePlannedBlockingChannelDispatch(
-    channel: ChannelInfo,
-    plan: PlannedBlockingChannelDispatch,
-    entry: KernelWorkerEntryContext,
-    retryToken = 0n,
-    finishOwnedMappings = true,
-  ): PlannedChannelDispatchResult {
-    if (retryToken !== 0n && channel.source instanceof GroupProcessAddressSpace) {
-      try {
-        for (const argument of plan.plannedChannelScratchArgs) {
-          if (argument.desc.direction === "out" || argument.desc.direction === "inout") {
-            checkProcessWriteRange(channel.source, argument.processPointer, argument.size);
-          }
-        }
-      } catch {
-        if (!this.#cancelHostOwnedKernelWait(channel, plan.syscallNr, entry)) {
-          this.#failBlockingRetryProtocol("Cannot retire a grouped retry with inaccessible output");
-        }
-        return { retVal: -1, publicationRetVal: -1, rawRetVal: -1n, errVal: EFAULT, outputWrites: [] };
-      }
-    }
-    const dispatched = this.#executeCapacityOwnedChannel(
-      channel,
-      plan.plannedChannelCapacity,
-      entry,
-      (lease) => {
-        const kernelView = lease.dataView(0, CH_DATA);
-        kernelView.setUint32(CH_SYSCALL, plan.syscallNr, true);
-        for (let index = 0; index < CH_ARGS_COUNT; index++) {
-          kernelView.setBigInt64(
-            CH_ARGS + index * CH_ARG_SIZE,
-            BigInt(plan.adjustedArgs[index] ?? 0),
-            true,
-          );
-        }
-        if (plan.plannedZeroLengthScratchArgMask !== 0) {
-          for (let argIndex = 0; argIndex < CH_ARGS_COUNT; argIndex++) {
-            if (
-              (
-                plan.plannedZeroLengthScratchArgMask
-                & (1 << argIndex)
-              ) !== 0
-            ) {
-              // The empty pointer is allocator-relative and valid only for
-              // this exact lease. Never retain it in the replay plan.
-              lease.writeAddress(
-                CH_ARGS + argIndex * CH_ARG_SIZE,
-                CH_DATA,
-                0,
-                "u64-le",
-              );
-            }
-          }
-        }
-        for (const write of plan.plannedScratchWrites) {
-          if (write.inputBytes) {
-            lease.copyFrom(
-              write.inputBytes,
-              write.scratchOffset,
-              0,
-              write.size,
-            );
-          } else {
-            lease.fill(0, write.scratchOffset, write.size);
-          }
-          lease.writeAddress(
-            CH_ARGS + write.argIndex * CH_ARG_SIZE,
-            write.scratchOffset,
-            write.size,
-            "u64-le",
-          );
-        }
-      },
-      (lease) => {
-        const kernelView = lease.dataView(0, CH_DATA);
-        const rawRetVal = kernelView.getBigInt64(CH_RETURN, true);
-        const rawErrno = kernelView.getUint32(CH_ERRNO, true);
-        let { retVal, publicationRetVal, errVal } =
-          this.normalizeKernelSyscallResult(
-            channel,
-            plan.syscallNr,
-            rawRetVal,
-            rawErrno,
-          );
-        if (
-          plan.syscallNr === SYS_SCHED_GETAFFINITY
-          && plan.schedGetaffinityOutputInvalid
-          && retVal >= 0
-        ) {
-          retVal = -1;
-          publicationRetVal = -1;
-          errVal = EFAULT;
-        }
-        const outputWrites: ChannelOutputWrite[] = [];
-        let outputContractViolation = false;
-        for (const planned of plan.plannedChannelScratchArgs) {
-          const { desc } = planned;
-          if (desc.direction !== "out" && desc.direction !== "inout") {
-            continue;
-          }
-          if (desc.direction === "out" && retVal < 0) continue;
-
-          let copySize = planned.size;
-          const copyOutLength = desc.copyOutLength;
-          if (
-            desc.direction === "out"
-            && copyOutLength?.type === "u32-field"
-          ) {
-            const lengthSource = plan.plannedChannelScratchArgs.find(
-              (candidate) =>
-                candidate.desc.argIndex === copyOutLength.argIndex,
-            );
-            const lengthEnd =
-              copyOutLength.offset + Uint32Array.BYTES_PER_ELEMENT;
-            if (
-              lengthSource === undefined
-              || !Number.isSafeInteger(lengthEnd)
-              || lengthEnd > lengthSource.size
-            ) {
-              throw new KernelScratchError(
-                "generated output-length field is outside its staged argument",
-                EIO,
-              );
-            }
-            const actualLength = lease
-              .dataView(
-                lengthSource.scratchOffset + copyOutLength.offset,
-                Uint32Array.BYTES_PER_ELEMENT,
-              )
-              .getUint32(0, true);
-            // WHY: a non-byte-count syscall may identify its complete output
-            // through another generated record, but that producer field never
-            // grants authority beyond this argument's owned capacity.
-            if (actualLength > planned.size) {
-              outputContractViolation = true;
-              break;
-            }
-            copySize = actualLength;
-          } else if (
-            desc.direction === "out"
-            && copyOutLength?.type === "return-value"
-          ) {
-            // A zero-capacity query may return a bounded logical count without
-            // producing bytes. Validate that producer count and its complete
-            // byte extent before the no-copy exit so the query cannot publish
-            // an impossible result.
-            if (
-              !Number.isSafeInteger(retVal)
-              || retVal < 0
-              || retVal > copyOutLength.maxValue
-            ) {
-              outputContractViolation = true;
-              break;
-            }
-            const actualLength = retVal * copyOutLength.multiplier;
-            if (
-              !Number.isSafeInteger(actualLength)
-              || actualLength < 0
-            ) {
-              outputContractViolation = true;
-              break;
-            }
-            if (planned.size === 0) continue;
-            if (actualLength > planned.size) {
-              outputContractViolation = true;
-              break;
-            }
-            copySize = actualLength;
-          } else if (
-            desc.direction === "out"
-            && desc.size.type === "arg"
-          ) {
-            // WHY: a successful byte count is also the producer's claimed
-            // write extent. Silently clamping an over-report would publish
-            // success for bytes that never fit the owned allocation.
-            if (retVal > planned.size) {
-              outputContractViolation = true;
-              break;
-            }
-            copySize = Math.min(retVal, copySize);
-          } else if (
-            desc.direction === "out"
-            && desc.size.type === "deref"
-          ) {
-            const derefArgIndex = desc.size.argIndex;
-            const lengthRecord = plan.plannedChannelScratchArgs.find(
-              (candidate) =>
-                candidate.desc.argIndex === derefArgIndex,
-            );
-            if (lengthRecord === undefined || lengthRecord.size !== 4) {
-              throw new KernelScratchError(
-                "dereferenced output lacks its staged socklen_t record",
-                EIO,
-              );
-            }
-            const actualLength = lease
-              .dataView(lengthRecord.scratchOffset, 4)
-              .getUint32(0, true);
-            const supportedMaximum = dereferencedChannelOutputMaximum(
-              plan.syscallNr,
-              desc.argIndex,
-            );
-            // WHY: the caller's socklen_t is only its copy capacity. A kernel
-            // may legitimately report a longer value after truncation, but it
-            // may never claim bytes beyond the complete generated producer
-            // bound used to size this owned scratch allocation.
-            if (
-              supportedMaximum === undefined
-              || actualLength > supportedMaximum
-            ) {
-              outputContractViolation = true;
-              break;
-            }
-            copySize = Math.min(actualLength, copySize);
-          }
-          if (copySize <= 0) continue;
-          outputWrites.push({
-            ptr: planned.processPointer,
-            bytes: lease.copyOut(planned.scratchOffset, copySize),
-          });
-        }
-        if (outputContractViolation) {
-          // A producer-contract violation is an ordinary EIO result, not a
-          // Wasm trap. Discard even earlier detached records so no partial
-          // output becomes observable.
-          retVal = -1;
-          publicationRetVal = -1;
-          errVal = EIO;
-          outputWrites.length = 0;
-        }
-        return {
-          retVal,
-          publicationRetVal,
-          rawRetVal,
-          errVal,
-          outputWrites,
-          eagainFinal: rawErrno === KERNEL_FINAL_EAGAIN_ERRNO && errVal === EAGAIN,
-        };
-      },
-      retryToken,
-    );
-    const result = dispatched.value ?? {
-      retVal: -1,
-      publicationRetVal: -1,
-      rawRetVal: -1n,
-      errVal: dispatched.errno,
-      outputWrites: [],
-    };
-    if (isOwnedResourceDispatch(plan) && result.retVal === 0) {
-      return this.#finishOwnedResourceMapping(
-        channel,
-        plan,
-        result,
-        entry,
-        finishOwnedMappings,
-      );
-    }
-    return result;
-  }
-
-  /** Complete a Rust-reserved mapping before publishing any guest success. */
-  #finishOwnedResourceMapping(
-    channel: ChannelInfo,
-    plan: PlannedBlockingChannelDispatch,
-    result: PlannedChannelDispatchResult,
-    entry: KernelWorkerEntryContext,
-    allowed: boolean,
-  ): PlannedChannelDispatchResult {
-    const argument = plan.plannedChannelScratchArgs.find(
-      (arg) => arg.desc.argIndex === 2,
-    );
-    const output = result.outputWrites.find(
-      (write) => write.ptr === argument?.processPointer,
-    );
-    if (output?.bytes.byteLength !== OWNED_RESOURCE_BYTES) {
-      this.#failBlockingRetryProtocol("owned-resource result has no full receipt");
-    }
-    const packet = new DataView(
-      output.bytes.buffer, output.bytes.byteOffset, output.bytes.byteLength,
-    );
-    const action = packet.getUint32(4, true);
-    if ((action !== OWNED_RESOURCE_MMAP && action !== OWNED_RESOURCE_MMAP_EXACT)
-      || packet.getUint32(52, true) !== 3) return result;
-    if (!allowed) {
-      this.#failBlockingRetryProtocol("owned mapping finish left a pending receipt");
-    }
+  /** The argument of an ioctl of a group's thread that maps or unmaps an owned
+   * resource: that changes the memory of the whole group. */
+  #ownedMappingArgument(
+    channel: ChannelInfo, syscallNr: number, rawArgs: readonly bigint[],
+  ): OwnedResourceArgument | undefined {
+    if (syscallNr !== SYS_IOCTL || Number(BigInt.asUintN(32, rawArgs[1]!)) !== DRM_IOCTL_WPK_OWNED_RESOURCE) return undefined;
     try {
-      const input = ownedResourceInput(plan);
-      const exact = action === OWNED_RESOURCE_MMAP_EXACT;
-      const bodyBytes = exact ? 40 : 32;
-      const mappingIdentity = exact ? packet.getBigUint64(96, true) : 0n;
-      const token = packet.getUint32(24, true);
-      const transaction = packet.getBigUint64(8, true);
-      if (
-        packet.getUint32(0, true) !== 1
-        || input.getUint32(4, true) !== action
-        || packet.getUint32(40, true) !== bodyBytes
-        || (exact && mappingIdentity === 0n)
-        || packet.getInt32(48, true) !== 0
-        || packet.getUint32(56, true) !== 0x4f574e31
-        || token !== input.getUint32(24, true)
-        || transaction !== input.getBigUint64(8, true)
-      ) throw new Error("mismatched pending mapping receipt");
-      const ptrWidth = this.getPtrWidth(channel.pid);
-      const address = checkedWasmPointer(
-        packet.getBigUint64(64, true), ptrWidth, "owned mapping address",
+      const memory = captureProcessRead(channel.source);
+      const { pointer } = checkedProcessMemoryViewRange(
+        memory, rawArgs[2]!, OWNED_RESOURCE_BYTES, this.getPtrWidth(channel.pid), "owned resource",
       );
-      const length = checkedWasmPointer(
-        packet.getBigUint64(72, true), ptrWidth, "owned mapping length",
-      );
-      const args = [address, length, packet.getUint32(88, true), packet.getUint32(92, true)];
-      const finish = this.#kernelInstanceForEntry(entry).exports
-        .kernel_owned_mapping_finish as
-        ((pid: number, tid: number, token: number, transaction: bigint, errno: number) => number)
-        | undefined;
-      if (!finish || finish(
-        channel.pid, this.guestTidForChannel(channel), token, transaction, 0,
-      ) !== 0) throw new Error("kernel rejected exact mapping construction finish");
-
-      // Recover the canonical sealed receipt instead of manufacturing success
-      // from the requested finish decision: native backing admission can fail.
-      const bytes = output.bytes.slice();
-      const recovery = new DataView(bytes.buffer);
-      recovery.setUint32(4, 6, true); // READ_LAST: never repeat the constructor.
-      recovery.setBigUint64(16, 0n, true);
-      recovery.setUint32(28, 0, true);
-      recovery.setInt32(32, -1, true);
-      bytes.fill(0, 36, 56);
-      bytes.fill(0, 64);
-      const recovered = this.#executePlannedBlockingChannelDispatch(
-        channel,
-        {
-          ...plan,
-          plannedScratchWrites: plan.plannedScratchWrites.map((write) =>
-            write.argIndex === 2 ? {...write, inputBytes: bytes} : write),
-          plannedChannelScratchArgs: plan.plannedChannelScratchArgs.map((arg) =>
-            arg.desc.argIndex === 2 ? {...arg, inputBytes: bytes} : arg),
-        },
-        entry,
-        0n,
-        false,
-      );
-      const sealedBytes = recovered.outputWrites.find(
-        (write) => write.ptr === argument!.processPointer,
-      )?.bytes;
-      if (recovered.retVal !== 0 || sealedBytes?.byteLength !== OWNED_RESOURCE_BYTES) {
-        throw new Error("mapping finish has no complete canonical receipt");
-      }
-      const sealed = new DataView(sealedBytes.buffer, sealedBytes.byteOffset, sealedBytes.byteLength);
-      if (
-        sealed.getUint32(0, true) !== 1
-        || sealed.getUint32(4, true) !== action
-        || sealed.getUint32(40, true) !== bodyBytes
-        || (exact && sealed.getBigUint64(96, true) !== mappingIdentity)
-        || sealed.getUint32(52, true) !== 1
-        || sealed.getUint32(24, true) !== token
-        || sealed.getBigUint64(8, true) !== transaction
-        || sealed.getUint32(56, true) !== 0x4f574e31
-        || sealed.getBigUint64(64, true) !== BigInt(address)
-        || sealed.getBigUint64(72, true) !== BigInt(length)
-        || sealed.getUint32(88, true) !== args[2]
-        || sealed.getUint32(92, true) !== args[3]
-      ) throw new Error("mapping finish returned a different transaction");
-      if (sealed.getInt32(48, true) < 0) return recovered;
-      if (sealed.getInt32(48, true) !== 0) {
-        throw new Error("mapping finish contradicted its admission result");
-      }
       if (channel.source instanceof GroupProcessAddressSpace) {
-        fillProcessBytes(channel.source, address, alignWasmPageLength(length), 0);
+        channel.source.checkAccessRange(pointer, OWNED_RESOURCE_BYTES, "read");
+        checkProcessWriteRange(channel.source, pointer, OWNED_RESOURCE_BYTES);
       }
-      // WHY: finishing and zeroing stay in this one serialized entry.
-      // A lost guest reply can only recover a sealed receipt; it never repeats
-      // these memory effects over later writes or a replacement at this address.
-      return recovered;
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      this.#failBlockingRetryProtocol("owned mapping construction failed", error);
+      const bytes = memory.readBytes(pointer, OWNED_RESOURCE_BYTES);
+      const action = bytesView(bytes).getUint32(4, true);
+      return action === OWNED_RESOURCE_MMAP || action === OWNED_RESOURCE_MMAP_EXACT || action === OWNED_RESOURCE_UNMAP_EXACT
+        ? { address: pointer, bytes }
+        : undefined;
+    } catch {
+      return undefined; // The kernel says what is wrong with it.
     }
   }
 
@@ -7136,7 +6201,6 @@ export class CentralizedKernelWorker {
     }
     if (wrote || closed) {
       entry.deferProtocolEffect(() => {
-        this.notifyPipeReadable(pipeIdx);
         return undefined;
       });
     }
@@ -7373,7 +6437,6 @@ export class CentralizedKernelWorker {
       ((ptyIdx: number, rows: number, cols: number) => number) | undefined;
     if (!kernelPtySetWinsize) return;
     kernelPtySetWinsize(ptyIdx, rows, cols);
-    this.scheduleWakeBlockedRetries(kernelEntry);
   }
 
   /**
@@ -7388,12 +6451,6 @@ export class CentralizedKernelWorker {
     this.#runOrDeferKernelEntry(
       "PTY output drain",
       (entry) => {
-        if (wakeSlaveReader) {
-          entry.deferProtocolEffect(() => {
-            this.wakeAllBlockedRetries();
-            this.scheduleWakeBlockedRetries();
-          });
-        }
         if (!this.ptyOutputCallbacks.has(ptyIdx)) return;
         const data = this.#readPtyMasterWithinKernelEntry(ptyIdx, entry);
         if (data === null) return;
@@ -7847,9 +6904,6 @@ export class CentralizedKernelWorker {
     // Clean up network listeners/endpoints for this process.
     this.#cleanupProcessNetworkWithinKernelEntry(pid, entry);
 
-    // Clean up pending poll retries
-    this.cleanupPendingPollRetries(pid);
-
     // Remove from kernel process table
     this.#removeFromKernelProcessTableWithinKernelEntry(pid, entry);
 
@@ -7940,8 +6994,6 @@ export class CentralizedKernelWorker {
     detached(pid);
     this.processes.delete(pid);
     this.#releaseHostStdinForExitedProcess(pid, entry);
-    // Clean up pending poll retries
-    this.cleanupPendingPollRetries(pid);
     // Clean up network listeners/endpoints for this process.
     this.#cleanupProcessNetworkWithinKernelEntry(pid, entry);
     return true;
@@ -8671,8 +7723,6 @@ export class CentralizedKernelWorker {
     // before closing CLOEXEC descriptors. The host must now forget only the
     // corresponding detached request plans; calling release again would
     // confuse an exact lifecycle handoff with an idempotent numeric lookup.
-    this.#forgetBlockingRetrySnapshotsAfterKernelLifecycle(pid);
-    this.cleanupPendingPollRetries(pid);
     for (const channel of this.pendingCancels) {
       if (channel.pid === pid) this.pendingCancels.delete(channel);
     }
@@ -8968,16 +8018,6 @@ export class CentralizedKernelWorker {
           { token: grouped.token }), entry);
     }
     this.retireChannelListener(channel);
-    const retrySnapshot = this.blockingRetrySnapshots.get(channel);
-    if (retrySnapshot) {
-      this.#cancelHostOwnedKernelWait(
-        channel,
-        retrySnapshot.syscallNr,
-        entry,
-      );
-    }
-    this.#releaseBlockingRetrySnapshot(channel, entry);
-    this.cancelParkedFifoOpen(channel, entry, retrySnapshot?.syscallNr);
     this.retireChannelHostWaits(channel, entry);
   }
 
@@ -9002,13 +8042,6 @@ export class CentralizedKernelWorker {
     this.activeChannelRequests?.delete(channel);
     this.pendingCancels?.delete(channel);
 
-
-    const poll = this.pendingPollRetries?.get(channel);
-    if (poll?.timer !== null && poll?.timer !== undefined) {
-      this.#cancelRegisteredTimeout(poll.timer);
-      clearImmediate(poll.timer);
-    }
-    this.pendingPollRetries?.delete(channel);
   }
 
   /** Gather even partially detached channel objects before process teardown. */
@@ -9021,12 +8054,6 @@ export class CentralizedKernelWorker {
       channels.add(channel);
     }
     for (const channel of this.activeChannels ?? []) {
-      if (channel.pid === pid) channels.add(channel);
-    }
-    for (const channel of this.pendingPollRetries?.keys() ?? []) {
-      if (channel.pid === pid) channels.add(channel);
-    }
-    for (const channel of this.blockingRetrySnapshots?.keys() ?? []) {
       if (channel.pid === pid) channels.add(channel);
     }
     for (const channel of this.pendingEntropyReads?.keys() ?? []) {
@@ -9661,9 +8688,9 @@ export class CentralizedKernelWorker {
           && owner.token === reply.token);
         if (!selected) throw new MemoryGroupProtocolFault('Kernel-selected completion blocker has no native binding');
         const [target, owner] = selected;
-        const blocked = this.#disposeGroupChannelBlocker(target, entry);
+        // The kernel holds every wait, so there is none here to end.
         const next = owner.store.completion(owner.receipt, protocol.commands.interrupted, entry,
-          { token: reply.token, argument: blocked ? 1 : 0 });
+          { token: reply.token, argument: 0 });
         this.#driveGroupChannelEffect(target, owner, next, entry);
         if (binding.token === undefined) return;
         reply = binding.store.completion(binding.receipt, protocol.commands.poll, entry, { token: binding.token });
@@ -9759,18 +8786,6 @@ export class CentralizedKernelWorker {
       }
       throw new MemoryGroupProtocolFault(`Unexpected grouped completion effect ${reply.effect}`);
     }
-  }
-
-  #disposeGroupChannelBlocker(channel: ChannelInfo, entry: KernelWorkerEntryContext): boolean {
-    if (!this.pendingPollRetries.has(channel)) return false;
-    const poll = this.pendingPollRetries.get(channel);
-    for (const timer of [poll?.timer]) if (timer !== null && timer !== undefined) {
-      this.#cancelRegisteredTimeout(timer); clearImmediate(timer);
-    }
-    this.pendingPollRetries.delete(channel);
-    this.clearReadinessWait(channel, entry);
-    this.#releaseBlockingRetrySnapshot(channel, entry);
-    return true;
   }
 
   #completeGroupChannel(channel: ChannelInfo, value: ChannelScalarValue, errno: number,
@@ -9989,7 +9004,7 @@ export class CentralizedKernelWorker {
         const elapsed = performance.now() - start;
         let profileEntry = this.profileData!.get(nr);
         if (!profileEntry) {
-          profileEntry = { count: 0, totalTimeMs: 0, retries: 0 };
+          profileEntry = { count: 0, totalTimeMs: 0 };
           this.profileData!.set(nr, profileEntry);
         }
         profileEntry.count++;
@@ -10010,15 +9025,6 @@ export class CentralizedKernelWorker {
         // return state. A process-local EIO would invite another call into a
         // generation whose mutation boundary is now unknown.
         console.error(`[handleSyscall] KERNEL-FATAL ${err.message}`);
-        this.#failKernelInstance(err);
-        return;
-      }
-      if (err instanceof KernelTransferExecuteTrapError) {
-        // WHY: completing one process with EIO would leave every other process
-        // attached to a kernel whose global transfer Vec is stranded in
-        // Executing state. Permanently stop every listener before the entry
-        // layer terminates the dedicated Worker.
-        console.error("[handleSyscall] KERNEL-FATAL", err);
         this.#failKernelInstance(err);
         return;
       }
@@ -10569,7 +9575,6 @@ export class CentralizedKernelWorker {
   ): boolean {
     if (!this.#hasEnded(channel.pid)) return false;
     this.retireChannelHostWaits(channel, entry);
-    this.#forgetBlockingRetrySnapshotAfterKernelLifecycle(channel);
 
     const processView = processDataView(channel.source, channel.channelOffset);
     const syscallNr = processView.getUint32(CH_SYSCALL, true);
@@ -10682,14 +9687,17 @@ export class CentralizedKernelWorker {
     // addresses stay bigint in adjustedArgs; ProcessSize is first normalized
     // to the guest width, then projected to Number only after an exact safe-
     // integer proof because planner arithmetic consumes it.
-    const guestCall = GUEST_CALLS.has(syscallNr);
+    const grouped = channel.source instanceof GroupProcessAddressSpace;
+    const ownedArgument = grouped ? this.#ownedMappingArgument(channel, syscallNr, rawArgs) : undefined;
+    const groupMapping = grouped && (GROUP_MEMORY_CALLS.has(syscallNr) || ownedArgument !== undefined);
+    const passedOn = !HOST_CALLS.has(syscallNr) && !groupMapping;
     const adjustedArgs = normalizeChannelScalarArguments(syscallNr, rawArgs);
     const origArgs: number[] = adjustedArgs.map((value, index) =>
       typeof value === "number"
         ? value
         : Number(BigInt.asIntN(32, rawArgs[index] ?? 0n))
     );
-    if (!guestCall) try {
+    if (!passedOn) try {
       this.checkGeneratedExactScalarArguments(
         channel,
         syscallNr,
@@ -10730,10 +9738,8 @@ export class CentralizedKernelWorker {
       logEntry = this.#lastSyscallLineWithinKernelEntry(channel.pid, entry);
     }
 
-    if (channel.source instanceof GroupProcessAddressSpace
-        && (syscallNr === SYS_MMAP || syscallNr === SYS_MUNMAP || syscallNr === SYS_MPROTECT
-          || syscallNr === SYS_MREMAP || syscallNr === SYS_BRK)) {
-      this.#beginGroupMapping(channel, syscallNr, adjustedArgs, entry);
+    if (groupMapping) {
+      this.#beginGroupMapping(channel, syscallNr, adjustedArgs, entry, ownedArgument);
       return;
     }
 
@@ -10815,1062 +9821,7 @@ export class CentralizedKernelWorker {
       return;
     }
 
-    if (guestCall) {
-      if (logging) console.error(logEntry);
-      this.#handleGuestCall(channel, syscallNr, rawArgs, origArgs, entry);
-      return;
-    }
-
-    // (fcntl lock commands and flock go through the normal kernel path: the
-    // kernel reads the caller's `struct flock` itself and parks a blocking
-    // request (runtime_core::wait_retry).)
-
-    // (SysV msgsnd/msgrcv/msgctl/shmctl/semctl and the POSIX mqueue syscalls
-    // now go through the normal kernel path. Their caller structures —
-    // `msgbuf`'s native `long` prefix, the cmd-dependent `msqid_ds`/`shmid_ds`
-    // buffer, semctl's `union semun` — are declared KernelDereferenced, so the
-    // kernel reads and writes them itself in the caller's data model.)
-
-    // --- Normal syscall path ---
-    // Linux requires room for one kernel-word mask and a kernel-word-aligned
-    // length. The descriptor marshals only the fixed four bytes Kandelo can
-    // write, so a larger valid request is not constrained by channel capacity.
-    if (
-      syscallNr === SYS_SCHED_GETAFFINITY
-      && (
-        origArgs[1] < SCHED_AFFINITY_MASK_SIZE
-        || origArgs[1] % SCHED_AFFINITY_MASK_SIZE !== 0
-      )
-    ) {
-      this.completeChannel(
-        channel,
-        syscallNr,
-        origArgs,
-        undefined,
-        -1,
-        EINVAL,
-        [],
-        entry,
-      );
-      return;
-    }
-
-    // Process pointer args: copy data between process and kernel memory
-    const pointerWidth = this.getPtrWidth(channel.pid);
-    let argDescs = SYSCALL_ARGS[syscallNr];
-    if (argDescs) {
-      argDescs = applyNullableDereferencePairPresence(
-        argDescs,
-        rawArgs,
-        adjustedArgs,
-      );
-    }
-    if (syscallNr === SYS_PRCTL) {
-      const option = Number(BigInt.asUintN(32, rawArgs[0]!));
-      adjustedArgs[0] = option;
-      if (option === PR_SET_NAME || option === PR_GET_NAME) {
-        // WHY: only the two thread-name operations interpret arg2 as a
-        // process pointer. Every other prctl option owns scalar semantics, so
-        // a generic pointer descriptor would either read an arbitrary caller
-        // address or replace the scalar with a scratch pointer.
-        argDescs = [{
-          argIndex: 1,
-          direction: option === PR_SET_NAME ? "in" : "out",
-          size: { type: "fixed", size: PRCTL_NAME_BYTES },
-          required: true,
-        }];
-      } else {
-        adjustedArgs[1] = Number(
-          BigInt.asUintN(32, BigInt.asUintN(pointerWidth * 8, rawArgs[1]!)),
-        );
-        argDescs = [];
-      }
-    }
-    if (syscallNr === SYS_IOCTL) {
-      const request = Number(BigInt.asUintN(32, rawArgs[1]!));
-      const contract = resolveIoctlContract(request);
-      adjustedArgs[1] = request;
-      adjustedArgs[3] = 0;
-
-      if (!contract) {
-        // WHY: an unknown ioctl must reach the device with no staged process
-        // pointer. The kernel can then report EBADF/ENOTTY/ENOSYS without an
-        // unrelated caller-memory read or write.
-        adjustedArgs[2] = 0;
-        argDescs = [];
-      } else {
-        const size = pointerWidth === 8
-          ? contract.wasm64Size
-          : contract.wasm32Size;
-        if (size === null) {
-          // The request is known, but its nested pointer layout cannot be
-          // represented losslessly for this caller data model.
-          this.completeChannel(
-            channel,
-            syscallNr,
-            origArgs,
-            undefined,
-            -1,
-            EOVERFLOW,
-            [],
-            entry,
-          );
-          return;
-        }
-
-        switch (contract.argKind) {
-          case "none":
-            adjustedArgs[2] = 0;
-            argDescs = [];
-            break;
-          case "scalar-i32": {
-            const rawScalar = BigInt.asUintN(pointerWidth * 8, rawArgs[2]!);
-            // WHY: ScalarI32 defines only the low 32 bits. In particular,
-            // wasm64 C varargs may leave the wider transport slot's upper
-            // half unspecified when musl's ioctl wrapper reads an `int`
-            // argument. Those non-semantic bits must neither trigger a
-            // pointer-style EOVERFLOW nor reach Rust. No caller range exists
-            // for this request and no scratch bytes are staged.
-            adjustedArgs[2] = Number(BigInt.asUintN(32, rawScalar));
-            argDescs = [];
-            break;
-          }
-          case "pointer":
-            if (contract.direction === "none") {
-              throw new Error(
-                `ioctl 0x${request.toString(16)} pointer has no direction`,
-              );
-            }
-            adjustedArgs[3] = size;
-            argDescs = [{
-              argIndex: 2,
-              direction: contract.direction,
-              size: { type: "fixed", size },
-              required: true,
-            }];
-            break;
-        }
-      }
-    }
-    let dataOffset = 0; // Offset within scratch data area for allocations
-    let schedGetaffinityOutputInvalid = false;
-    const plannedChannelScratchArgs: PlannedChannelScratchArg[] = [];
-    const plannedScratchWrites: PlannedScratchWrite[] = [];
-    const capturedDerefU32Inputs: Array<{
-      processPointer: number;
-      value: number;
-    } | undefined> = [];
-    let plannedZeroLengthScratchArgMask = 0;
-
-    if (argDescs) {
-      this.#scratchBoundaryTestHooks?.afterProcessMemorySnapshot?.(channel);
-      // A kernel-dereferenced argument is read and written by the kernel
-      // itself, through the cross-memory primitives. The host stages no bytes
-      // for it and plans no subregion; it publishes the caller's own address,
-      // canonicalized to its full physical bits so a wasm64 pointer above
-      // 4 GiB cannot alias its low word. A null pointer is passed through
-      // unchanged: the correct errno is per-syscall — and, for the IPC
-      // control calls, per-command — so it is the kernel's decision.
-      for (const desc of argDescs) {
-        if (desc.size.type !== "kernel-dereferenced") continue;
-        try {
-          adjustedArgs[desc.argIndex] = canonicalGuestUnsignedScalar(
-            rawArgs[desc.argIndex] ?? 0n,
-            pointerWidth,
-            `syscall ${syscallNr} arg ${desc.argIndex} pointer`,
-          );
-        } catch {
-          this.completeChannel(
-            channel,
-            syscallNr,
-            origArgs,
-            undefined,
-            -1,
-            EFAULT,
-            [],
-            entry,
-          );
-          return;
-        }
-      }
-      argDescs = argDescs.filter(
-        (desc) => desc.size.type !== "kernel-dereferenced",
-      );
-
-      // Capture every pointer-derived size before planning any subregion.
-      // WHY: descriptor order is generated ABI data and may change. If the
-      // four-byte length slot were staged first, rereading the guest later to
-      // size its companion output would allow another thread to make Rust see
-      // a larger capacity than the host-owned subregion was planned for.
-      for (const desc of argDescs) {
-        if (desc.size.type !== "deref") continue;
-        const rawOuterPointer = rawArgs[desc.argIndex]!;
-        if (rawOuterPointer === 0n) continue;
-        try {
-          checkedWasmPointer(
-            canonicalGuestUnsignedScalar(
-              rawOuterPointer,
-              pointerWidth,
-              `syscall ${syscallNr} arg ${desc.argIndex} pointer`,
-            ),
-            pointerWidth,
-            `syscall ${syscallNr} arg ${desc.argIndex} pointer`,
-          );
-        } catch {
-          this.completeChannel(
-            channel,
-            syscallNr,
-            origArgs,
-            undefined,
-            -1,
-            EFAULT,
-            [],
-            entry,
-          );
-          return;
-        }
-        const rawDerefPtr = rawArgs[desc.size.argIndex]!;
-        if (rawDerefPtr === 0n) {
-          this.completeChannel(
-            channel,
-            syscallNr,
-            origArgs,
-            undefined,
-            -1,
-            EFAULT,
-            [],
-            entry,
-          );
-          return;
-        }
-        let derefPtr: number;
-        try {
-          derefPtr = checkedProcessMemoryViewRange(
-            processMem,
-            rawDerefPtr,
-            4,
-            pointerWidth,
-            `syscall ${syscallNr} length pointer`,
-          ).pointer;
-        } catch {
-          this.completeChannel(
-            channel,
-            syscallNr,
-            origArgs,
-            undefined,
-            -1,
-            EFAULT,
-            [],
-            entry,
-          );
-          return;
-        }
-        const existing = capturedDerefU32Inputs[desc.size.argIndex];
-        if (existing !== undefined) {
-          if (existing.processPointer !== derefPtr) {
-            this.completeChannel(
-              channel,
-              syscallNr,
-              origArgs,
-              undefined,
-              -1,
-              EINVAL,
-              [],
-              entry,
-            );
-            return;
-          }
-          continue;
-        }
-        let value: number;
-        try {
-          value = processMem.dataView(derefPtr, 4).getUint32(0, true);
-        } catch {
-          this.completeChannel(channel, syscallNr, origArgs, undefined, -1, EFAULT, [], entry);
-          return;
-        }
-        capturedDerefU32Inputs[desc.size.argIndex] = { processPointer: derefPtr, value };
-      }
-
-      // Resolve every Deref capacity before descriptor-order-dependent
-      // planning. The paired socklen_t record may appear before or after its
-      // output descriptor in generated metadata, but both must observe the
-      // same captured, supported capacity.
-      for (const desc of argDescs) {
-        if (
-          desc.size.type !== "deref"
-          || rawArgs[desc.argIndex] === 0n
-        ) continue;
-        const captured = capturedDerefU32Inputs[desc.size.argIndex];
-        const supportedMaximum = dereferencedChannelOutputMaximum(
-          syscallNr,
-          desc.argIndex,
-        );
-        if (captured === undefined || supportedMaximum === undefined) {
-          this.completeChannel(
-            channel,
-            syscallNr,
-            origArgs,
-            undefined,
-            -1,
-            EINVAL,
-            [],
-            entry,
-          );
-          return;
-        }
-        // WHY: socklen_t is a capacity, not a demand to reserve every caller
-        // byte. The complete supported result cannot exceed this maximum.
-        captured.value = Math.min(captured.value, supportedMaximum);
-      }
-
-      for (const desc of argDescs) {
-        let argumentSizedBytes: number | undefined;
-        if (desc.size.type === "arg") {
-          const normalizedCount = adjustedArgs[desc.size.argIndex]!;
-          const rawCount = typeof normalizedCount === "bigint"
-            ? normalizedCount
-            : BigInt(normalizedCount);
-          if (
-            rawCount < 0n
-            || rawCount > BigInt(Number.MAX_SAFE_INTEGER)
-          ) {
-            this.completeChannel(
-              channel,
-              syscallNr,
-              origArgs,
-              undefined,
-              -1,
-              EINVAL,
-              [],
-              entry,
-            );
-            return;
-          }
-          const multiplier = desc.size.multiplier ?? 1;
-          const add = desc.size.add ?? 0;
-          argumentSizedBytes = Number(rawCount) * multiplier + add;
-          if (
-            !Number.isSafeInteger(argumentSizedBytes)
-            || argumentSizedBytes < 0
-          ) {
-            this.completeChannel(
-              channel,
-              syscallNr,
-              origArgs,
-              undefined,
-              -1,
-              EINVAL,
-              [],
-              entry,
-            );
-            return;
-          }
-          if (argumentSizedBytes === 0) {
-            // WHY: a zero-length buffer lends no caller bytes, so its raw
-            // wasm64 pointer bits are intentionally ignored. Resolve it to a
-            // checked non-null kernel-scratch address under the final lease:
-            // Rust slices require non-null pointers even at length zero.
-            adjustedArgs[desc.argIndex] = 0;
-            plannedZeroLengthScratchArgMask |= 1 << desc.argIndex;
-            if (desc.direction === "out") {
-              // WHY: zero caller capacity does not erase a byte-count
-              // producer contract, including one whose byte count comes from
-              // another staged output record (for example readdir d_namlen).
-              // Retain the empty owned region in the plan so a kernel that
-              // claims a positive transfer is rejected.
-              plannedChannelScratchArgs.push({
-                desc,
-                processPointer: 0,
-                scratchOffset: CH_DATA + dataOffset,
-                size: 0,
-                inputBytes: null,
-              });
-            }
-            continue;
-          }
-        }
-        const rawPtr = rawArgs[desc.argIndex]!;
-        const deferSchedGetaffinityOutputError =
-          syscallNr === SYS_SCHED_GETAFFINITY
-          && desc.argIndex === 2
-          && desc.direction === "out";
-        let ptr: number;
-        try {
-          ptr = checkedWasmPointer(
-            canonicalGuestUnsignedScalar(
-              rawPtr,
-              pointerWidth,
-              `syscall ${syscallNr} arg ${desc.argIndex} pointer`,
-            ),
-            pointerWidth,
-            `syscall ${syscallNr} arg ${desc.argIndex} pointer`,
-          );
-        } catch {
-          if (deferSchedGetaffinityOutputError) {
-            // WHY: Linux resolves the selected task before copying the mask.
-            // Keep a lossy/invalid guest pointer out of kernel memory, but
-            // still dispatch through safe scratch so ESRCH can take precedence
-            // over the eventual EFAULT.
-            schedGetaffinityOutputInvalid = true;
-            ptr = 0;
-          } else {
-            this.completeChannel(
-              channel,
-              syscallNr,
-              origArgs,
-              undefined,
-              -1,
-              EFAULT,
-              [],
-              entry,
-            );
-            return;
-          }
-        }
-        if (rawPtr === 0n && !deferSchedGetaffinityOutputError) {
-          if (desc.required === true || desc.nullable !== true) {
-            // WHY: every descriptor with a positive extent needs an owned
-            // channel subregion. Null is valid only when the shared contract
-            // says so explicitly; absence of `required` must not silently
-            // turn fixed outputs such as pipefd[2] into nullable pointers.
-            // Arg-sized zero-length buffers were canonicalized above.
-            this.completeChannel(
-              channel,
-              syscallNr,
-              origArgs,
-              undefined,
-              -1,
-              EFAULT,
-              [],
-              entry,
-            );
-            return;
-          }
-          continue;
-        }
-
-        // Compute size of data to copy
-        let size: number;
-        if (desc.size.type === "cstring") {
-          const result = cstringCopySize(
-            processMem,
-            ptr,
-            desc.size.maxBytes,
-            desc.size.tooLongErrno,
-          );
-          if ("errno" in result) {
-            this.completeChannel(
-              channel,
-              syscallNr,
-              origArgs,
-              undefined,
-              -1,
-              result.errno,
-              [],
-              entry,
-            );
-            return;
-          }
-          size = result.size;
-        } else if (desc.size.type === "arg") {
-          size = argumentSizedBytes!;
-        } else if (desc.size.type === "deref") {
-          // Dereference: arg is a pointer to a u32 value (e.g. socklen_t*)
-          const rawDerefPtr = rawArgs[desc.size.argIndex]!;
-          if (rawDerefPtr === 0n) {
-            // WHY: the outer pointer is non-null here, so its separate length
-            // pointer is the only source of the destination capacity. Without
-            // it no owned channel subregion can be planned; forwarding the
-            // caller pointer would cross address spaces before Rust rejects
-            // the malformed pair.
-            this.completeChannel(
-              channel,
-              syscallNr,
-              origArgs,
-              undefined,
-              -1,
-              EFAULT,
-              [],
-              entry,
-            );
-            return;
-          }
-          let derefPtr: number;
-          try {
-            derefPtr = checkedProcessMemoryViewRange(
-              processMem,
-              rawDerefPtr,
-              4,
-              pointerWidth,
-              `syscall ${syscallNr} length pointer`,
-            ).pointer;
-          } catch {
-            this.completeChannel(
-              channel,
-              syscallNr,
-              origArgs,
-              undefined,
-              -1,
-              EFAULT,
-              [],
-              entry,
-            );
-            return;
-          }
-          const captured = capturedDerefU32Inputs[desc.size.argIndex];
-          if (
-            captured === undefined
-            || captured.processPointer !== derefPtr
-          ) {
-            this.completeChannel(
-              channel,
-              syscallNr,
-              origArgs,
-              undefined,
-              -1,
-              EINVAL,
-              [],
-              entry,
-            );
-            return;
-          }
-          size = captured.value;
-        } else if (desc.size.type === "fixed") {
-          size = desc.size.size;
-        } else if (desc.size.type === "process-layout") {
-          size = pointerWidth === 8
-            ? desc.size.wasm64Size
-            : desc.size.wasm32Size;
-        } else {
-          // Every kernel-dereferenced descriptor was filtered out above: the
-          // host stages no bytes for one, so it has no size to compute here.
-          throw new KernelScratchError(
-            `syscall ${syscallNr} arg ${desc.argIndex} has no host-computed size`,
-            EIO,
-          );
-        }
-
-        if (!Number.isSafeInteger(size) || size < 0) {
-          this.completeChannel(
-            channel,
-            syscallNr,
-            origArgs,
-            undefined,
-            -1,
-            EINVAL,
-            [],
-            entry,
-          );
-          return;
-        }
-        if (size === 0) {
-          // Never leak a process-space pointer into the kernel address space,
-          // even when the associated count is zero. The final lease supplies
-          // a non-null allocator-owned empty address for Rust slice validity.
-          adjustedArgs[desc.argIndex] = 0;
-          plannedZeroLengthScratchArgMask |= 1 << desc.argIndex;
-          if (
-            desc.size.type === "deref"
-            && (desc.direction === "out" || desc.direction === "inout")
-          ) {
-            // WHY: zero caller capacity still leaves a value-result producer
-            // contract: the paired socklen_t may report the complete result,
-            // but never more than the generated platform maximum. Retain the
-            // zero-capacity region in the plan so post-dispatch validation
-            // cannot be skipped merely because there are no bytes to copy.
-            plannedChannelScratchArgs.push({
-              desc,
-              processPointer: ptr,
-              scratchOffset: CH_DATA + dataOffset,
-              size: 0,
-              inputBytes: null,
-            });
-          }
-          continue;
-        }
-
-        try {
-          validateCompleteChannelInputSize(
-            syscallNr,
-            desc.argIndex,
-            size,
-          );
-        } catch (error) {
-          this.#rejectScratchTransfer(channel, error, entry);
-          return;
-        }
-
-        if (desc.size.type === "arg") {
-          const multiplier = desc.size.multiplier ?? 1;
-          const simpleCount = multiplier === 1 && (desc.size.add ?? 0) === 0;
-          const semanticCeiling = simpleCount
-            ? shortChannelArgumentSize(syscallNr, desc.argIndex)
-              ?? boundedChannelArgumentSize(syscallNr, desc.argIndex)
-            : undefined;
-          if (semanticCeiling !== undefined && size > semanticCeiling) {
-            // Only the two short-safe calls or a separately generated
-            // complete-result maximum may rewrite a caller count. Every other
-            // variable extent retains its exact operation semantics and uses a
-            // Rust-owned large channel below.
-            size = semanticCeiling;
-            adjustedArgs[desc.size.argIndex] = Math.floor(size / multiplier);
-          }
-          // A result counted in entries (getgroups) never holds more than the
-          // descriptor's maximum, so lend no more than that. The caller's
-          // count is forwarded unchanged: Rust derives the same extent from
-          // the shared descriptor and judges the count itself (a negative
-          // gidsetsize is EINVAL).
-          const copyOut = desc.copyOutLength;
-          if (
-            desc.direction === "out"
-            && multiplier > 1
-            && copyOut?.type === "return-value"
-          ) {
-            size = Math.min(size, copyOut.maxValue * copyOut.multiplier);
-          }
-        }
-
-        let processRangeValid = true;
-        try {
-          checkedProcessMemoryViewRange(
-            processMem,
-            rawPtr,
-            size,
-            pointerWidth,
-            `syscall ${syscallNr} arg ${desc.argIndex} data`,
-          );
-          if (channel.source instanceof GroupProcessAddressSpace) {
-            if (desc.direction === "in" || desc.direction === "inout") {
-              channel.source.checkAccessRange(ptr, size, "read");
-            }
-            if (desc.direction === "out" || desc.direction === "inout") {
-              checkProcessWriteRange(channel.source, ptr, size);
-            }
-          }
-        } catch {
-          if (deferSchedGetaffinityOutputError) {
-            // Linux resolves the requested task before copying its affinity
-            // mask. Use safe kernel scratch now, then convert a successful
-            // lookup to EFAULT below; an ESRCH result must take precedence.
-            schedGetaffinityOutputInvalid = true;
-            processRangeValid = false;
-          } else {
-            this.completeChannel(
-              channel,
-              syscallNr,
-              origArgs,
-              undefined,
-              -1,
-              EFAULT,
-              [],
-              entry,
-            );
-            return;
-          }
-        }
-
-        const scratchOffset = CH_DATA + dataOffset;
-        let inputBytes: Uint8Array | null = null;
-        if (
-          processRangeValid
-          && (desc.direction === "in" || desc.direction === "inout")
-        ) {
-          const captured = capturedDerefU32Inputs[desc.argIndex];
-          if (captured !== undefined) {
-            if (size !== 4 || captured.processPointer !== ptr) {
-              this.completeChannel(
-                channel,
-                syscallNr,
-                origArgs,
-                undefined,
-                -1,
-                EINVAL,
-                [],
-                entry,
-              );
-              return;
-            }
-            inputBytes = new Uint8Array(4);
-            new DataView(inputBytes.buffer).setUint32(
-              0,
-              captured.value,
-              true,
-            );
-          } else {
-            inputBytes = processMem.readBytes(ptr, size);
-          }
-        }
-        const plannedArg: PlannedChannelScratchArg = {
-          desc,
-          processPointer: ptr,
-          scratchOffset,
-          size,
-          inputBytes,
-        };
-        plannedChannelScratchArgs.push(plannedArg);
-        plannedScratchWrites.push({
-          argIndex: desc.argIndex,
-          scratchOffset,
-          size,
-          inputBytes,
-        });
-
-        // Install the allocator-selected pointer only while the final
-        // exclusive lease is active.
-        adjustedArgs[desc.argIndex] = 0;
-
-        dataOffset += size;
-        if (!Number.isSafeInteger(dataOffset)) {
-          this.completeChannel(
-            channel,
-            syscallNr,
-            origArgs,
-            undefined,
-            -1,
-            E2BIG,
-            [],
-            entry,
-          );
-          return;
-        }
-        // Kernel exports may dereference i64-bearing structs and scalar output
-        // slots directly. Keep every following allocation eight-byte aligned;
-        // CH_DATA itself is eight-byte aligned.
-        try {
-          dataOffset = checkedAlignUp(
-            dataOffset,
-            8,
-            `syscall ${syscallNr} scratch footprint`,
-          );
-        } catch (error) {
-          this.#rejectScratchTransfer(channel, error, entry);
-          return;
-        }
-      }
-      if (syscallNr === ABI_SYSCALLS.SetEnv) {
-        const name = plannedChannelScratchArgs.find(
-          (planned) => planned.desc.argIndex === 0,
-        );
-        const value = plannedChannelScratchArgs.find(
-          (planned) => planned.desc.argIndex === 1,
-        );
-        const encodedEntryBytes = name && value
-          ? name.size + value.size - 1
-          : Number.NaN;
-        if (
-          !Number.isSafeInteger(encodedEntryBytes)
-          || encodedEntryBytes > PROCESS_METADATA_ENTRY_MAX_BYTES
-        ) {
-          this.completeChannel(
-            channel,
-            syscallNr,
-            origArgs,
-            undefined,
-            -1,
-            E2BIG,
-            [],
-            entry,
-          );
-          return;
-        }
-      }
-      // WHY: guest inputs are detached into host-owned bytes during planning.
-      // File-backed mmap preparation and other callbacks below may re-enter
-      // host code, so no bytes enter shared kernel scratch until the one lease
-      // that also writes the header and invokes kernel_handle_channel.
-    }
-
-
-    try {
-      // The fixed channel remains the cheap path. Only a complete aligned
-      // footprint beyond it reserves the Rust-owned token channel.
-      let plannedChannelCapacity: number;
-      try {
-        plannedChannelCapacity = checkedAlignUp(
-          CH_DATA + dataOffset,
-          8,
-          `syscall ${syscallNr} total channel capacity`,
-        );
-      } catch (error) {
-        this.#rejectScratchTransfer(channel, error, entry);
-        return;
-      }
-      plannedChannelCapacity = Math.max(
-        CH_TOTAL_SIZE,
-        plannedChannelCapacity,
-      );
-      if (plannedChannelCapacity > MAX_TRANSFER_ALLOCATION_BYTES) {
-        this.completeChannel(
-          channel,
-          syscallNr,
-          origArgs,
-          undefined,
-          -1,
-          E2BIG,
-          [],
-          entry,
-        );
-        return;
-      }
-      // sysinfo returns the host's memory and load as of now, not as of boot.
-      if (syscallNr === ABI_SYSCALLS.Sysinfo) {
-        this.#reportMachineUsage(this.#kernelInstanceForEntry(entry));
-      }
-      this.currentHandlePid = channel.pid;
-      // DIAGNOSTIC: globalThis.__sysprof aggregates per-(pid,syscall_nr)
-      // timing across kernel_handle_channel calls so we can dump a profile
-      // afterward (via globalThis.__sysprofDump()). Off by default — flip on
-      // from the demo page right before the slow operation, off after.
-      // Also tracks wall-clock gap since *this* pid's previous syscall — that
-      // gap is the time the pid spent in user wasm code, the actual perf
-      // bottleneck when kernel-side handling itself is fast.
-      const sysprof = (globalThis as { __sysprof?: boolean }).__sysprof;
-      const sysprofStart = sysprof ? performance.now() : 0;
-      if (sysprof) {
-        type GapRow = { count: number; gapTotalMs: number; gapMaxMs: number };
-        const g = globalThis as {
-          __sysprofGap?: Map<number, GapRow>;
-          __sysprofLastSeen?: Map<number, number>;
-        };
-        if (!g.__sysprofGap) g.__sysprofGap = new Map();
-        if (!g.__sysprofLastSeen) g.__sysprofLastSeen = new Map();
-        const last = g.__sysprofLastSeen.get(channel.pid);
-        if (last !== undefined) {
-          const gap = sysprofStart - last;
-          let row = g.__sysprofGap.get(channel.pid);
-          if (!row) {
-            row = { count: 0, gapTotalMs: 0, gapMaxMs: 0 };
-            g.__sysprofGap.set(channel.pid, row);
-          }
-          row.count++;
-          row.gapTotalMs += gap;
-          if (gap > row.gapMaxMs) row.gapMaxMs = gap;
-        }
-        g.__sysprofLastSeen.set(channel.pid, sysprofStart);
-      }
-      const plannedDispatch: PlannedBlockingChannelDispatch = {
-        syscallNr,
-        adjustedArgs: adjustedArgs.slice(),
-        plannedZeroLengthScratchArgMask,
-        plannedScratchWrites: plannedScratchWrites.slice(),
-        plannedChannelScratchArgs: plannedChannelScratchArgs.slice(),
-        plannedChannelCapacity,
-        schedGetaffinityOutputInvalid,
-      };
-      if (channel.source instanceof GroupProcessAddressSpace && isOwnedResourceDispatch(plannedDispatch)) {
-        const action = ownedResourceInput(plannedDispatch).getUint32(4, true);
-        if (action === OWNED_RESOURCE_MMAP || action === OWNED_RESOURCE_MMAP_EXACT || action === OWNED_RESOURCE_UNMAP_EXACT) {
-          this.#beginGroupMapping(channel, syscallNr, adjustedArgs, entry, plannedDispatch);
-          return;
-        }
-      }
-      let kernelResult: PlannedChannelDispatchResult;
-      try {
-        const executed = this.activeChannelRequests.get(channel)?.executed;
-        kernelResult = executed === undefined
-          ? this.#executePlannedBlockingChannelDispatch(channel, plannedDispatch, entry)
-          : {
-            retVal: Number(executed.value),
-            publicationRetVal: Number(executed.value),
-            rawRetVal: executed.value,
-            errVal: executed.errno,
-            outputWrites: [],
-          };
-      } catch (err) {
-        this.#rethrowKernelEntryFatal(err);
-        if (
-          this.#kernelFatalError !== null
-          ||
-          err instanceof KernelTransferExecuteTrapError
-          || err instanceof KernelTaskBindingError
-          || err instanceof KernelReentrantEntryError
-        ) {
-          throw err;
-        }
-        // If the kernel throws (e.g., invalid memory access), complete the
-        // channel with -EIO to unblock the process rather than deadlocking.
-        const recentSyscalls = this.#syscallHistoryWithinKernelEntry(channel.pid, entry);
-        const throwEntry = logEntry || recentSyscalls.split("\n").at(-1)?.trim() || `syscall ${syscallNr}`;
-        console.error(throwEntry + " = KERNEL THROW");
-        if (recentSyscalls) {
-          console.error(
-            `[handleSyscall] recent syscalls for pid=${channel.pid}:\n${recentSyscalls}`,
-          );
-        }
-        console.error(
-          `[handleSyscall] kernel threw for pid=${channel.pid} syscall=${syscallNr} args=[${diagnosticArgs}]:`,
-          err,
-        );
-        if (
-          !this.#cancelHostOwnedKernelWait(channel, syscallNr, entry)
-        ) {
-          this.#failBlockingRetryProtocol(
-            `kernel wait cleanup failed after syscall ${syscallNr} dispatch error`,
-            err,
-          );
-        }
-        this.completeChannelRawAndRelisten(channel, -5, 5, entry); // -EIO
-        return;
-      } finally {
-        this.currentHandlePid = 0;
-        if (sysprof) {
-          const elapsed = performance.now() - sysprofStart;
-          type ProfRow = { count: number; totalMs: number; maxMs: number };
-          const g = globalThis as { __sysprofTable?: Map<string, ProfRow> };
-          if (!g.__sysprofTable) g.__sysprofTable = new Map();
-          const key = `${channel.pid}:${syscallNr}`;
-          let row = g.__sysprofTable.get(key);
-          if (!row) {
-            row = { count: 0, totalMs: 0, maxMs: 0 };
-            g.__sysprofTable.set(key, row);
-          }
-          row.count++;
-          row.totalMs += elapsed;
-          if (elapsed > row.maxMs) row.maxMs = elapsed;
-          if (elapsed > 50) {
-            console.warn(
-              `[sysprof] slow pid=${channel.pid} nr=${syscallNr} ${elapsed.toFixed(1)}ms args=[${diagnosticArgs.join(",")}]`,
-            );
-          }
-        }
-      }
-
-      // Stop signal death before any host postprocessing can re-enter the kernel
-      // or mutate state for an execution that must never resume.
-      if (this.#getProcessExitSignal(channel.pid, entry) > 0) {
-        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-        return;
-      }
-
-      // The kernel result and every descriptor output are host-owned now.
-      // Postprocessing below may run nested synthetic syscalls or wake another
-      // channel, so it must never retain or reread the shared allocation.
-      let { retVal, publicationRetVal, errVal } = kernelResult;
-      if (errVal === KERNEL_WAIT_PARKED_ERRNO) {
-        if (logging) console.error(logEntry + " = (parked in kernel)");
-        this.#parkInKernel(channel, syscallNr, origArgs[0], Number(kernelResult.rawRetVal), entry);
-        return;
-      }
-
-      // --- Signal delivery ---
-      // After each syscall, check if the kernel has a pending Handler signal.
-      // If so, dequeue it and write delivery info to the process channel.
-      // The glue code (channel_syscall.c) will invoke the handler after waking.
-      // Dequeue carries the exact kernel-owned TID explicitly, so notification
-      // routing cannot leak one channel's ambient task context into another.
-      // futex's EAGAIN is a final answer ("the word changed"), not a request
-      // to block: the kernel owns the futex wait and parks it itself. The
-      // same holds for rt_sigtimedwait, whose EAGAIN is POSIX's "timed out"
-      // (or a zero-timeout poll that found nothing), and for advisory locks,
-      // whose EAGAIN is a non-blocking caller's answer (LOCK_NB, F_SETLK):
-      // the kernel parks a blocking lock request itself.
-      const isRetryResult =
-        retVal === -1
-        && !kernelRetryResultIsFinal(syscallNr)
-        && kernelResult.eagainFinal !== true
-        && errVal === EAGAIN;
-      const retryDisposition =
-        isRetryResult
-          ? this.#cancellationPointIdentity(channel)
-          : undefined;
-      const deliveredSignal = this.#dequeueSignalForDelivery(
-        channel,
-        entry,
-        errVal === EINTR_ERRNO && DIRECT_READINESS_ADDRESS_SLOTS[syscallNr] !== undefined,
-      );
-
-      // --- Blocking syscall handling ---
-      // 1. EAGAIN: kernel returned EAGAIN for a blocking syscall.
-      //    Schedule async retry — the process stays blocked on Atomics.wait.
-      if (isRetryResult) {
-        if (logging) {
-          console.error(logEntry + " = -1 (EAGAIN, will retry)");
-        }
-        if (
-          GENERIC_BLOCKING_SNAPSHOT_SYSCALLS.has(syscallNr)
-          || isOwnedResourceDispatch(plannedDispatch)
-        ) {
-          if (!retryDisposition) {
-            this.#failBlockingRetryProtocol(
-              `syscall ${syscallNr} EAGAIN has no frozen blocking disposition`,
-            );
-          }
-          if (
-            !this.#rememberBlockingRetrySnapshot(
-              channel,
-              {
-                ...retryDisposition,
-                kind: "generic-channel",
-                syscallNr,
-                origArgs: origArgs.slice(),
-                argDescs,
-                dispatch: plannedDispatch,
-                retryToken: 0n,
-              },
-              entry,
-            )
-          ) return;
-        }
-        this.handleBlockingRetry(
-          channel,
-          syscallNr,
-          origArgs,
-          kernelResult.outputWrites,
-          entry,
-          false,
-          deliveredSignal,
-        );
-        return;
-      }
-
-      // --- Signal generation: wake blocked peers + reap terminating actions ---
-      // kill(), tkill()/pthread_kill(), and rt_sigqueueinfo() can all target a
-      // thread parked in a host-owned blocking operation. They can also apply
-      // process-wide stop/continue/terminate actions synchronously.
-      //
-      // Blocked syscalls of the target that this host retries (pipe, poll,
-      // select) have to look again (scheduleWakeBlockedRetries).
-      if (
-        errVal === 0 &&
-        (syscallNr === SYS_KILL ||
-          syscallNr === SYS_TKILL ||
-          syscallNr === SYS_RT_SIGQUEUEINFO)
-      ) {
-        // Apply STOPPED/CONTINUED transitions before waking a target's deferred
-        // syscall. `kill` has no descriptor output, so this scratch reuse is safe.
-        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-        this.scheduleWakeBlockedRetries(entry);
-        // Kernel-parked waits (wait4/waitid, sigtimedwait, sigsuspend,
-        // futex, sleeps) are decided by the kernel's own signal settle, which
-        // the drain above already ran.
-      }
-
-      // --- Normal completion ---
-      if (logging) {
-        console.error(
-          logEntry
-            + this.formatSyscallReturn(
-              syscallNr,
-              publicationRetVal,
-              errVal,
-            ),
-        );
-      }
-      this.completeChannel(
-        channel,
-        syscallNr,
-        origArgs,
-        argDescs,
-        publicationRetVal,
-        errVal,
-        kernelResult.outputWrites,
-        entry,
-      );
-    } catch (err) {
-      this.#rethrowKernelEntryFatal(err);
-      throw err;
-    }
+    this.#handleGuestCall(channel, syscallNr, rawArgs, origArgs, logging ? logEntry : "", entry);
   }
 
   #captureChannelRecord(channel: ChannelInfo, processMem: CapturedProcessRead): Uint8Array {
@@ -11980,7 +9931,6 @@ export class CentralizedKernelWorker {
       this.#rethrowKernelEntryFatal(err);
       if (
         this.#kernelFatalError !== null
-        || err instanceof KernelTransferExecuteTrapError
         || err instanceof KernelTaskBindingError
         || err instanceof KernelReentrantEntryError
       ) {
@@ -12020,6 +9970,7 @@ export class CentralizedKernelWorker {
 
     // The combined export has already dequeued the caught signal.
     if (!combined) this.#dequeueSignalForDelivery(channel, entry);
+
     if (recordOut !== null) {
       writeProcessBytes(channel.source, channel.channelOffset + CH_DATA, recordOut);
     }
@@ -12224,7 +10175,6 @@ export class CentralizedKernelWorker {
     }
     // Completion is the logical lifetime boundary even when publication is
     // parked behind SIGSTOP or observed only by a test hook.
-    this.#releaseBlockingRetrySnapshot(channel, entry);
     this.#finishChannelRequest(channel);
     const testHook = this.#scratchBoundaryTestHooks?.completeChannel;
     if (testHook) {
@@ -12290,11 +10240,6 @@ export class CentralizedKernelWorker {
     // materialization until after wake processing would expose stale bytes.
     // The stopped child's mailbox status/notification remains parked below.
     this.materializePreparedChannelCompletion(channel, prepared, entry);
-
-    // The syscall is logically complete even if publication must wait for a
-    // future SIGCONT. Retire one-shot timeout/deadline state now so no second
-    // completion can race the parked one.
-    this.clearReadinessWait(channel, entry);
 
     // Drain PTY output buffers before notifying the process — slave writes
     // produce data in the PTY output_buf that needs to reach the host (xterm.js).
@@ -12387,10 +10332,7 @@ export class CentralizedKernelWorker {
     channel.heldResult = undefined;
     if (heldResult === undefined) {
       // It had not begun, or has to try again.
-      entry.deferProtocolEffect(() => {
-        if (this.blockingRetrySnapshots.has(channel)) this.retrySyscall(channel);
-        else this.handleSyscall(channel);
-      });
+      entry.deferProtocolEffect(() => { this.handleSyscall(channel); return undefined; });
       return;
     }
     // A handler that is due already keeps its place. Otherwise there may be
@@ -12501,65 +10443,6 @@ export class CentralizedKernelWorker {
     }
   }
 
-  /** Release a kernel-owned FIFO rendezvous before a host path retires or
-   * completes the parked open without re-entering the original syscall. */
-  private cancelParkedFifoOpen(
-    channel: ChannelInfo,
-    entry: KernelWorkerEntryContext,
-    capturedSyscallNr?: number,
-  ): boolean {
-    if (!this.#kernelInstance || !this.#kernelMemory) return false;
-    if (
-      !this.#isProcessExecutionActiveWithinKernelEntry(
-        channel.pid,
-        entry,
-      )
-    ) {
-      return false;
-    }
-    let syscallNr = capturedSyscallNr;
-    if (syscallNr === undefined) {
-      const snapshot = this.blockingRetrySnapshots.get(channel);
-      syscallNr = snapshot?.syscallNr;
-    }
-    if (syscallNr === undefined) {
-      try {
-        syscallNr = processDataView(channel.source, channel.channelOffset).getUint32(CH_SYSCALL, true);
-      } catch {
-        return false;
-      }
-    }
-    if (syscallNr !== SYS_OPEN && syscallNr !== SYS_OPENAT) return false;
-    return this.#cancelHostOwnedKernelWait(channel, syscallNr, entry);
-  }
-
-  /**
-   * Abort Rust state retained by a host-owned wait that cannot re-enter its
-   * normal terminal syscall path.
-   *
-   * WHY: SYS_THREAD_CANCEL is an idempotent kernel cleanup primitive for the
-   * exact TID. It releases FIFO rendezvous state before the host publishes an
-   * unrelated EIO/EINTR result.
-   */
-  #cancelHostOwnedKernelWait(
-    channel: ChannelInfo,
-    syscallNr: number,
-    entry: KernelWorkerEntryContext,
-  ): boolean {
-    const snapshot = this.blockingRetrySnapshots.get(channel);
-    const ownedPoll = syscallNr === SYS_IOCTL
-      && snapshot?.kind === "generic-channel"
-      && isOwnedResourceDispatch(snapshot.dispatch)
-      && ownedResourceInput(snapshot.dispatch).getUint32(4, true)
-        === OWNED_RESOURCE_POLL;
-    if (
-      syscallNr !== SYS_OPEN
-      && syscallNr !== SYS_OPENAT
-      && !ownedPoll
-    ) return true;
-    return this.#cancelLiveTaskKernelWait(channel, entry);
-  }
-
   /**
    * Validate one exact live task and retire any Rust state that could outlive
    * a host-published cancellation result.
@@ -12597,42 +10480,6 @@ export class CentralizedKernelWorker {
       // Process/thread teardown also owns idempotent kernel-side cleanup.
       return false;
     }
-  }
-
-  /**
-   * Consume a cancellation only at the last synchronous boundary before a
-   * marked request becomes host-owned parked state.
-   *
-   * A pending marker belongs to the pthread, not to an arbitrary syscall
-   * number. Plain `__syscallN` requests leave it armed for the thread's next
-   * real cancellation point. CP requests that retained Rust wait state first
-   * release that state through the same exact-task cleanup path.
-   */
-  private interruptPendingCancellationBeforeRegistration(
-    channel: ChannelInfo,
-    syscallNr: number,
-    cancellationIdentity: FrozenCancellationPointIdentity,
-    entry: KernelWorkerEntryContext,
-  ): boolean {
-    if (
-      !cancellationIdentity.cancellationPoint
-      || !cancellationIdentity.cancellationWakeAllowed
-    ) return false;
-    if (!this.pendingCancels.has(channel)) return false;
-
-    if (!this.#cancelLiveTaskKernelWait(channel, entry)) {
-      this.#failBlockingRetryProtocol(
-        `cancellation cleanup failed for syscall ${syscallNr}`,
-      );
-    }
-    this.pendingCancels.delete(channel);
-    this.completeChannelRawAndRelisten(
-      channel,
-      -EINTR_ERRNO,
-      EINTR_ERRNO,
-      entry,
-    );
-    return true;
   }
 
   /**
@@ -12714,8 +10561,6 @@ export class CentralizedKernelWorker {
     // CH_STATUS below, not off these maps — a worker parked on accept(),
     // epoll_pwait(), a socket read, or a futex may not appear in any of these
     // maps, but it is always sitting at CH_PENDING on its channel.
-    for (const e of this.pendingPollRetries.values()) if (e.timer) this.#cancelRegisteredTimeout(e.timer);
-    this.pendingPollRetries.clear();
     for (const [channel, pending] of this.pendingEntropyReads) {
       if (pending.timer !== null) this.#cancelRegisteredTimeout(pending.timer);
       const cancel = entry.instance.exports.kernel_entropy_read_cancel as
@@ -12726,11 +10571,6 @@ export class CentralizedKernelWorker {
     for (const pending of this.pendingGroupMappings.values()) {
       pending.cancel = (EIO | MEMORY_GROUP_PROTOCOL.driver.transport_gone) >>> 0;
       this.retiringGroupMappings.add(pending); this.#cancelGroupMapping(pending, entry);
-    }
-    // Teardown has not yet transitioned these live tasks in Rust. Consume
-    // every exact target pin before discarding the immutable host plans.
-    for (const channel of Array.from(this.blockingRetrySnapshots.keys())) {
-      this.#releaseBlockingRetrySnapshot(channel, entry);
     }
 
     // Wake every channel (process main threads + pthreads) that is parked in
@@ -12885,22 +10725,6 @@ export class CentralizedKernelWorker {
     // CH_STATUS below, not these maps (a blocked read/accept may not appear in
     // any of them, but always sits at CH_PENDING). Mirrors the global method's
     // pre-wake sweep, filtered by pid.
-    const ownsChannel = (channel: ChannelInfo): boolean => channel.pid === pid;
-    const dropChannelKeyed = <V extends { timer?: ReturnType<typeof setTimeout> }>(
-      map: Map<ChannelInfo, V>,
-    ): void => {
-      for (const [channel, value] of [...map]) {
-        if (!ownsChannel(channel)) continue;
-        if (value.timer) this.#cancelRegisteredTimeout(value.timer);
-        map.delete(channel);
-      }
-    };
-    dropChannelKeyed(this.pendingPollRetries);
-    for (const channel of Array.from(this.blockingRetrySnapshots.keys())) {
-      if (ownsChannel(channel)) {
-        this.#releaseBlockingRetrySnapshot(channel, entry);
-      }
-    }
 
     const getExitStatus = this.#kernelInstanceIfAvailableForEntry(entry)?.exports
       .kernel_get_process_exit_status as ((pid: number) => number) | undefined;
@@ -13413,14 +11237,12 @@ export class CentralizedKernelWorker {
       });
       return;
     }
-    this.#releaseBlockingRetrySnapshot(channel, entry);
     this.#finishChannelRequest(channel);
     const testHook = this.#scratchBoundaryTestHooks?.completeChannelRaw;
     if (testHook) {
       testHook(channel, retVal, errVal);
       return;
     }
-    this.clearReadinessWait(channel, entry);
     const prepared: PreparedChannelCompletion = {
       kind: "raw",
       outputWrites: [],
@@ -13470,81 +11292,6 @@ export class CentralizedKernelWorker {
       entry,
       true,
     );
-  }
-
-  /**
-   * Public wake helper for host-side pipe writes (TCP bridges, HTTP
-   * bridges, etc.). Call this AFTER directly writing into a pipe via
-   * `kernel_pipe_write` or `kernel_inject_connection`.
-   *
-   * In order:
-   *   1. Wake any process blocked in poll/ppoll/pselect6 whose
-   *      `pipeIndices` includes this pipe (`pendingPollRetries`).
-   *      Pass `pidFilter` only when ownership cannot be shared. Accepted TCP
-   *      pipes omit it because fork children can inherit the same connection.
-   *   2. Schedule a broad wake (`scheduleWakeBlockedRetries`) for
-   *      everything else.
-   *
-   * Calls that wait in the kernel need neither.
-   * Without step 1, blocked pollers wait for the fallback timer in
-   * `handleBlockingRetry` to fire, which is the bug behind PR fixing
-   * the WordPress LAMP demo's slow install.php (see commit history).
-   */
-  public notifyPipeReadable(pipeIdx: number, pidFilter?: number): void {
-    this.#runOrDeferKernelEntry(
-      `pipe readable notification index=${pipeIdx}`,
-      (entry) => {
-        this.#notifyPipeReadableWithinKernelEntry(
-          pipeIdx,
-          pidFilter,
-          entry,
-        );
-        return undefined;
-      },
-    );
-  }
-
-  #notifyPipeReadableWithinKernelEntry(
-    pipeIdx: number,
-    pidFilter: number | undefined,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    // Broad wake for any other pending retries
-    this.scheduleWakeBlockedRetries(entry);
-  }
-
-  /**
-   * Public wake helper for host-side pipe reads (response pump in
-   * the TCP/HTTP bridges). Call this AFTER directly reading data
-   * from a pipe so any process blocked writing because the pipe was
-   * full, or polling that pipe for writability, can resume. A broad
-   * wake still runs for wait classes without pipe identities.
-   */
-  public notifyPipeWritable(pipeIdx: number): void {
-    this.#runOrDeferKernelEntry(
-      `pipe writable notification index=${pipeIdx}`,
-      (entry) => {
-        this.#notifyPipeWritableWithinKernelEntry(pipeIdx, entry);
-        return undefined;
-      },
-    );
-  }
-
-  #notifyPipeWritableWithinKernelEntry(
-    pipeIdx: number,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    this.scheduleWakeBlockedRetries(entry);
-  }
-
-  /** Cancel all pending poll retries for a given pid (used during cleanup) */
-  private cleanupPendingPollRetries(pid: number): void {
-    for (const [key, entry] of this.pendingPollRetries) {
-      if (entry.channel.pid === pid) {
-        if (entry.timer) this.#cancelRegisteredTimeout(entry.timer);
-        this.pendingPollRetries.delete(key);
-      }
-    }
   }
 
   /**
@@ -13616,9 +11363,7 @@ export class CentralizedKernelWorker {
       // the task (host_publish_wait_completion). Retire what
       // completeChannelRaw would, without publishing a second time.
       if ((flags & WAIT_COMPLETION_FLAGS.published) !== 0) {
-        this.#releaseBlockingRetrySnapshot(channel, entry);
         this.#finishChannelRequest(channel);
-        this.clearReadinessWait(channel, entry);
         entry.deferProtocolEffect(() => {
           channel.handling = false;
           if (this.isRegisteredChannel(channel)) this.relistenChannel(channel);
@@ -13784,14 +11529,11 @@ export class CentralizedKernelWorker {
     }
     if (events.length === 0) return;
 
-    let needBroadWake = false;
     let needWaitCompletionDrain = false;
     let needDeviceNotices = false;
 
     for (const { wakeIdx, wakeType } of events) {
-      // A reserved index names no pipe. fenceReady (a fence signaled)
-      // falls through as a readable record, whose only effect is the broad
-      // retry.
+      // A reserved index names no pipe.
       if (wakeIdx === WAKEUP_EVENT_RESERVED_INDICES.deviceNotice) {
         needDeviceNotices = true;
         continue;
@@ -13816,121 +11558,12 @@ export class CentralizedKernelWorker {
           this.#pumpHostStdin(wakeIdx, entry);
         }
       }
-
-      if (
-        wakeType &
-        (WAKEUP_EVENT_TYPES.readable
-          | WAKEUP_EVENT_TYPES.writable
-          | WAKEUP_EVENT_TYPES.accept
-          | WAKEUP_EVENT_TYPES.datagramWritable)
-      ) {
-        needBroadWake = true;
-      }
     }
 
-    // Any kernel readiness event may affect poll/select retries. Every one
-    // of them retries through the ordinary path, including a ppoll/pselect6
-    // that installed a temporary signal mask.
-    //
-    // WHY masked waits are not held back: they used to be, by 50 ms, so that
-    // a signal a peer sent just AFTER its write ("write, then kill") would
-    // land before the wait returned readiness. POSIX does not ask for that
-    // order. pselect() and ppoll() must install the mask and wait as one
-    // atomic step, so a signal that the mask unblocks and that is pending or
-    // generated while the call is blocked interrupts it (EINTR). Once a
-    // descriptor is ready the call may complete instead, restoring the
-    // caller's mask; a signal generated afterwards stays pending until the
-    // caller unblocks it (XSH 2.4.1). Nothing can be lost here: the kernel
-    // keeps the temporary mask installed for as long as the wait is parked,
-    // and generating a signal retries parked waits at once (the
-    // kill/tkill/rt_sigqueueinfo branch of syscall completion, and
-    // sendSignalToProcess for host-originated signals). The delay fixed no
-    // conformance case once the Sortix runners stopped claiming Kandelo
-    // lacks SIGSTOP, and it cost every shell at a prompt -- bash waits for
-    // input in a masked pselect6 -- up to 50 ms per keystroke.
     if (needDeviceNotices) this.#drainDeviceNoticesWithinKernelEntry(entry);
     if (needWaitCompletionDrain) {
       this.#settleKernelWaitsWithinKernelEntry(entry);
     }
-    if (needBroadWake) {
-      this.scheduleWakeBlockedRetries(entry);
-    }
-  }
-
-  /**
-   * Schedule a microtask to wake all blocked poll/pselect6 retries.
-   * Coalesced via wakeScheduled flag — multiple calls within the same
-   * microtask batch result in only one wake cycle. This catches cross-process
-   * pipe writes, socket connections, and other state changes that unblock
-   * another process's pending poll/select.
-   */
-  private scheduleWakeBlockedRetries(
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    const testHook =
-      this.#scratchBoundaryTestHooks?.scheduleWakeBlockedRetries;
-    if (testHook) {
-      testHook();
-      return;
-    }
-    const schedule = (): undefined => {
-      if (this.wakeScheduled) return undefined;
-      if (this.pendingPollRetries.size === 0) return undefined;
-      this.wakeScheduled = true;
-      // Use setImmediate (not queueMicrotask) so that timer callbacks
-      // (setTimeout/setInterval) can interleave.  In browsers, microtask
-      // chains from queueMicrotask starve all macrotasks, breaking progress
-      // updates and timeouts.  setImmediate goes through the polyfill which
-      // yields to the timer queue periodically.
-      setImmediate(() => {
-        this.wakeScheduled = false;
-        this.wakeAllBlockedRetries();
-      });
-      return undefined;
-    };
-    // WHY: scheduler callbacks are host effects and must not run while Rust
-    // owns mutable kernel state. Their retry operations enter through fresh
-    // public roots after this exact scope has been revoked.
-    if (entry) entry.deferProtocolEffect(schedule);
-    else schedule();
-  }
-
-  /**
-   * Wake all blocked poll/pselect6 retries by cancelling their setImmediate
-   * timers and immediately re-executing the syscalls.
-   */
-  private wakeAllBlockedRetries(): void {
-    // Snapshot and clear — retries may re-add themselves if still not ready
-    const pollEntries = Array.from(this.pendingPollRetries.entries());
-    this.pendingPollRetries.clear();
-
-    for (const [_key, entry] of pollEntries) {
-      if (!this.isRegisteredChannel(entry.channel)) continue;
-      if (entry.timer !== null) {
-        this.#cancelRegisteredTimeout(entry.timer);
-      }
-      this.retrySyscall(entry.channel);
-    }
-
-  }
-
-  /**
-   * Clear readiness deadline and any still-parked retry for a completed call.
-   *
-   * `entry` is required wherever one is active: the kernel entry gate refuses
-   * an unbound export call while a kernel entry is open, so retiring the wait
-   * has to go through that entry's bound facade.
-   */
-  private clearReadinessWait(
-    channel: ChannelInfo,
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    const pollEntry = this.pendingPollRetries.get(channel);
-    if (pollEntry) {
-      if (pollEntry.timer !== null) this.#cancelRegisteredTimeout(pollEntry.timer);
-      this.pendingPollRetries.delete(channel);
-    }
-
   }
 
   /**
@@ -14052,22 +11685,6 @@ export class CentralizedKernelWorker {
       return;
     }
 
-    // 4) Poll/ppoll retry timer — retire the tracked retry and complete the
-    //    exact cancellation point with EINTR.
-    const pollEntry = this.pendingPollRetries.get(target);
-    if (isWakeableCancellationPoint(pollEntry)) {
-      this.pendingCancels.delete(target);
-      if (pollEntry.timer !== null) this.#cancelRegisteredTimeout(pollEntry.timer);
-      this.pendingPollRetries.delete(target);
-      this.completeChannelRawAndRelisten(
-        target,
-        -EINTR_ERRNO,
-        EINTR_ERRNO,
-        entry,
-      );
-      return;
-    }
-
     // 7) No tracked blocking state — the target either hasn't reached the
     //    blocking entry yet, or its handler is synchronous and will pick
     //    up pendingCancels the next time it enters a blocking operation.
@@ -14092,24 +11709,22 @@ export class CentralizedKernelWorker {
 
     let totalCalls = 0;
     let totalTime = 0;
-    let totalRetries = 0;
 
     console.error('\n=== Syscall Profile ===');
-    console.error(`${'Syscall'.padEnd(8)} ${'Count'.padStart(10)} ${'Time(ms)'.padStart(12)} ${'Avg(ms)'.padStart(10)} ${'Retries'.padStart(10)}`);
-    console.error('-'.repeat(52));
+    console.error(`${'Syscall'.padEnd(8)} ${'Count'.padStart(10)} ${'Time(ms)'.padStart(12)} ${'Avg(ms)'.padStart(10)}`);
+    console.error('-'.repeat(42));
 
     for (const [nr, data] of entries) {
       totalCalls += data.count;
       totalTime += data.totalTimeMs;
-      totalRetries += data.retries;
       console.error(
-        `${String(nr).padEnd(8)} ${String(data.count).padStart(10)} ${data.totalTimeMs.toFixed(2).padStart(12)} ${(data.totalTimeMs / data.count).toFixed(3).padStart(10)} ${String(data.retries).padStart(10)}`
+        `${String(nr).padEnd(8)} ${String(data.count).padStart(10)} ${data.totalTimeMs.toFixed(2).padStart(12)} ${(data.totalTimeMs / data.count).toFixed(3).padStart(10)}`
       );
     }
 
-    console.error('-'.repeat(52));
+    console.error('-'.repeat(42));
     console.error(
-      `${'TOTAL'.padEnd(8)} ${String(totalCalls).padStart(10)} ${totalTime.toFixed(2).padStart(12)} ${(totalTime / (totalCalls || 1)).toFixed(3).padStart(10)} ${String(totalRetries).padStart(10)}`
+      `${'TOTAL'.padEnd(8)} ${String(totalCalls).padStart(10)} ${totalTime.toFixed(2).padStart(12)} ${(totalTime / (totalCalls || 1)).toFixed(3).padStart(10)}`
     );
     console.error('=== End Profile ===\n');
   }
@@ -14158,116 +11773,6 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Publish the first detached plan for one exact mailbox generation.
-   *
-   * A later EAGAIN pass may only continue the existing logical operation;
-   * never replace its plan with state observed after the guest started
-   * waiting.
-   */
-  #rememberBlockingRetrySnapshot(
-    channel: ChannelInfo,
-    snapshot: BlockingRetrySnapshot,
-    entry: KernelWorkerEntryContext,
-  ): boolean {
-    const existing = this.blockingRetrySnapshots.get(channel);
-    if (existing) return true;
-
-    const tokenForRetry = this.#kernelInstanceForEntry(entry).exports
-      .kernel_blocking_retry_token as
-      | ((
-          pid: number,
-          tid: number,
-          syscallNr: number,
-        ) => bigint)
-      | undefined;
-    if (typeof tokenForRetry !== "function") {
-      this.#failBlockingRetryProtocol(
-        "kernel blocking-retry token export is unavailable after EAGAIN",
-      );
-    }
-    let retryToken: unknown;
-    try {
-      retryToken = tokenForRetry(
-        channel.pid,
-        this.guestTidForChannel(channel),
-        snapshot.syscallNr,
-      );
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      this.#failBlockingRetryProtocol(
-        "kernel blocking-retry token query threw after EAGAIN",
-        error,
-      );
-    }
-    if (
-      (
-        retryToken === -BigInt(ENOENT)
-        || retryToken === -BigInt(ESRCH)
-      )
-      && this.#retireBlockingRetryCaptureAfterExitedProcess(channel, entry)
-    ) {
-      return false;
-    }
-    if (
-      typeof retryToken !== "bigint"
-      || retryToken < 0n
-      || retryToken > (1n << 63n) - 1n
-    ) {
-      this.#failBlockingRetryProtocol(
-        `kernel returned invalid blocking-retry token ${String(retryToken)}`,
-      );
-    }
-    this.blockingRetrySnapshots.set(channel, {
-      ...snapshot,
-      retryToken,
-    });
-    return true;
-  }
-
-  /**
-   * Consume one kernel-owned target binding before the host forgets its exact
-   * channel-generation snapshot.
-   */
-  #releaseBlockingRetrySnapshot(
-    channel: ChannelInfo,
-    entry: KernelWorkerEntryContext | undefined,
-  ): void {
-    const snapshot = this.blockingRetrySnapshots.get(channel);
-    if (!snapshot) {
-      return;
-    }
-    if (snapshot.retryToken === 0n) {
-      this.blockingRetrySnapshots.delete(channel);
-      return;
-    }
-    if (!entry) {
-      this.#failBlockingRetryProtocol(
-        "blocking-retry target release has no kernel entry",
-      );
-    }
-    const release = this.#kernelInstanceForEntry(entry).exports
-      .kernel_blocking_retry_release as
-      | ((pid: number, tid: number, token: bigint) => number)
-      | undefined;
-    if (typeof release !== "function") {
-      this.#failBlockingRetryProtocol(
-        "kernel blocking-retry release export is unavailable",
-      );
-    }
-    const result = release(
-      channel.pid,
-      this.guestTidForChannel(channel),
-      snapshot.retryToken,
-    );
-    if (!Number.isSafeInteger(result) || result !== 0) {
-      this.#failBlockingRetryProtocol(
-        `kernel rejected blocking-retry release: ${result}`,
-      );
-    }
-    this.blockingRetrySnapshots.delete(channel);
-  }
-
-  /**
    * Fail closed when the host can no longer prove one retry target's identity.
    */
   #failBlockingRetryProtocol(
@@ -14287,329 +11792,23 @@ export class CentralizedKernelWorker {
     throw error;
   }
 
-  /**
-   * Forget host state only after an independently verified Rust lifecycle
-   * transition already consumed the corresponding target binding.
-   */
-  #forgetBlockingRetrySnapshotAfterKernelLifecycle(
-    channel: ChannelInfo,
-  ): void {
-    this.blockingRetrySnapshots.delete(channel);
-  }
-
-  #forgetBlockingRetrySnapshotsAfterKernelLifecycle(pid: number): void {
-    for (const channel of this.blockingRetrySnapshots.keys()) {
-      if (channel.pid === pid) {
-        this.blockingRetrySnapshots.delete(channel);
-      }
-    }
-  }
-
-  /**
-   * An EAGAIN result can race terminating signal delivery inside Rust: the
-   * lifecycle cleanup then consumes the new pin—or the complete task—before
-   * JavaScript asks for its token. Accept ENOENT/ESRCH only after the
-   * independent process-state export proves that exact process is already
-   * Exited.
-   */
-  #retireBlockingRetryCaptureAfterExitedProcess(
-    channel: ChannelInfo,
-    entry: KernelWorkerEntryContext,
-  ): boolean {
-    const getState = this.#kernelInstanceForEntry(entry).exports
-      .kernel_get_process_state as ((pid: number) => number) | undefined;
-    if (
-      typeof getState !== "function"
-      || getState(channel.pid) !== PROCESS_STATE_EXITED
-    ) {
-      return false;
-    }
-    this.#forgetBlockingRetrySnapshotsAfterKernelLifecycle(channel.pid);
-    // The kernel reports the end, which answers this channel, unless it has.
-    if (!this.handleExitedProcessChannel(channel, entry)) this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-    return true;
-  }
-
-  #replayBlockingRetrySnapshot(
-    channel: ChannelInfo,
-    snapshot: BlockingRetrySnapshot,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    switch (snapshot.kind) {
-      case "generic-channel":
-        this.#replayGenericBlockingRetry(channel, snapshot, entry);
-        return;
-    }
-  }
-
-  #replayGenericBlockingRetry(
-    channel: ChannelInfo,
-    snapshot: GenericBlockingRetrySnapshot,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    let result: PlannedChannelDispatchResult;
-    try {
-      result = this.#executePlannedBlockingChannelDispatch(
-        channel,
-        snapshot.dispatch,
-        entry,
-        snapshot.retryToken,
-      );
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      if (
-        this.#kernelFatalError !== null
-        || error instanceof KernelTransferExecuteTrapError
-        || error instanceof KernelTaskBindingError
-        || error instanceof KernelReentrantEntryError
-      ) {
-        throw error;
-      }
-      if (
-        !this.#cancelHostOwnedKernelWait(
-          channel,
-          snapshot.syscallNr,
-          entry,
-        )
-      ) {
-        this.#failBlockingRetryProtocol(
-          `kernel wait cleanup failed for syscall ${snapshot.syscallNr}`,
-          error,
-        );
-      }
-      this.completeChannelRawAndRelisten(channel, -1, EIO, entry);
-      return;
-    }
-
-    if (this.#getProcessExitSignal(channel.pid, entry) > 0) {
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-      return;
-    }
-
-    const deliveredSignal = this.#dequeueSignalForDelivery(channel, entry);
-    if (this.#finishSignalTermination(channel, entry)) return;
-
-    if (result.retVal === -1 && result.errVal === EAGAIN) {
-      this.handleBlockingRetry(
-        channel,
-        snapshot.syscallNr,
-        snapshot.origArgs,
-        result.outputWrites,
-        entry,
-        true,
-        deliveredSignal,
-      );
-      return;
-    }
-
-    this.completeChannel(
-      channel,
-      snapshot.syscallNr,
-      snapshot.origArgs,
-      snapshot.argDescs,
-      result.publicationRetVal,
-      result.errVal,
-      result.outputWrites,
-      entry,
-    );
-  }
-
-  private handleBlockingRetry(
-    channel: ChannelInfo,
-    syscallNr: number,
-    origArgs: number[],
-    detachedOutput: ChannelOutputWrite[] = [],
-    entry: KernelWorkerEntryContext,
-    replayingDetachedSnapshot = false,
-    deliveredSignal = 0,
-  ): void {
-    const testHook = this.#scratchBoundaryTestHooks?.handleBlockingRetry;
-    if (testHook) {
-      testHook(channel, syscallNr, origArgs);
-      return;
-    }
-    if (!this.isRegisteredChannel(channel)) return;
-    const retainedRetrySnapshot =
-      this.blockingRetrySnapshots.get(channel);
-    const retainedGenericSnapshot =
-      retainedRetrySnapshot?.kind === "generic-channel"
-        ? retainedRetrySnapshot
-        : undefined;
-    const cancellationIdentity: FrozenCancellationPointIdentity =
-      retainedRetrySnapshot
-      ?? this.#cancellationPointIdentity(channel);
-
-    // A caught handler signal interrupts only an operation that would
-    // otherwise park. Every blocking path reaches completion here after its
-    // exact Rust retry binding has been captured.
-    if (deliveredSignal > 0) {
-      // WHY: an owned poll has a kernel receipt even though the host owns
-      // its timer. Retire that exact task's wait before publishing EINTR,
-      // or later cleanup could mistake it for a still-running call.
-      if (
-        retainedGenericSnapshot
-        && isOwnedResourceDispatch(retainedGenericSnapshot.dispatch)
-        && !this.#cancelHostOwnedKernelWait(channel, syscallNr, entry)
-      ) {
-        this.#failBlockingRetryProtocol("owned-resource signal cleanup failed");
-      }
-      // An interrupted ioctl publishes its in/out argument as the kernel left
-      // it in this last attempt, as every other failed ioctl already does
-      // and as Linux's drm_ioctl copies an _IOWR argument back on failure.
-      // DRM_IOCTL_WAIT_VBLANK relies on it: the kernel rewrote a RELATIVE
-      // request to its ABSOLUTE target, so libdrm's EINTR retry (and an
-      // SA_RESTART resubmission) continues the same wait.
-      this.completeChannel(
-        channel,
-        syscallNr,
-        origArgs,
-        SYSCALL_ARGS[syscallNr],
-        -1,
-        EINTR_ERRNO,
-        syscallNr === SYS_IOCTL ? detachedOutput : [],
-        entry,
-      );
-      return;
-    }
-
-    // From here every path installs host-owned parked state. Delay cancellation
-    // consumption until all terminal outcomes above are known.
-    if (
-      this.interruptPendingCancellationBeforeRegistration(
-        channel,
-        syscallNr,
-        cancellationIdentity,
-        entry,
-      )
-    ) return;
-
-    if (PROFILING) {
-      const entry = this.profileData!.get(syscallNr);
-      if (entry) entry.retries++;
-    }
-
-    // WHY: Rust owns the poll deadline. Restarting the original timeout at
-    // every retry, or using an unrelated host clock to derive it, stretches
-    // short waits under load. Its detached receipt supplies only the current
-    // remaining budget; the normal timer is merely a readiness safety wake.
-    let retryDelayMs = 10;
-    if (
-      retainedGenericSnapshot
-      && isOwnedResourceDispatch(retainedGenericSnapshot.dispatch)
-    ) {
-      let remaining: number | undefined;
-      try {
-        remaining = ownedPollRemainingMs(
-          retainedGenericSnapshot.dispatch,
-          detachedOutput,
-        );
-      } catch (error) {
-        this.#failBlockingRetryProtocol(
-          "invalid owned-resource pending receipt",
-          error,
-        );
-      }
-      if (remaining !== undefined && remaining >= 0) {
-        retryDelayMs = Math.min(retryDelayMs, remaining);
-      }
-    }
-
-    // Default: retry via setTimeout to avoid starving other processes.
-    // Register in pendingPollRetries so wakeAllBlockedRetries can cancel
-    // the timer and retry immediately when state changes.
-    const retryFn = () => {
-      const pending = this.pendingPollRetries.get(channel);
-      if (!pending || pending.timer !== timer) return;
-      this.pendingPollRetries.delete(channel);
-      if (this.isRegisteredChannel(channel)) {
-        this.retrySyscall(channel);
-      }
-    };
-    const timer = this.#registerTimeout(retryFn, retryDelayMs);
-    this.pendingPollRetries.set(channel, {
-      ...this.#cancellationPointIdentity(channel),
-      timer,
-      channel,
-    });
-  }
-
-  /**
-   * Retry one exact channel generation.
-   *
-   * Data-transfer snapshots bypass the mutable mailbox entirely. Legacy
-   * blocking families retain their existing parser until they are migrated to
-   * an equally complete operation-specific plan.
-   */
-  private retrySyscall(channel: ChannelInfo): void {
-    const testHook = this.#scratchBoundaryTestHooks?.retrySyscall;
-    if (testHook) {
-      testHook(channel);
-      return;
-    }
-    if (this.#kernelFatalError !== null) {
-      channel.handling = true;
-      return;
-    }
-    // Deferred retry callbacks can outlive an exec image. Never consult or
-    // mutate the replacement generation through a discarded channel object.
-    if (!this.isRegisteredChannel(channel)) return;
-    this.#runOrDeferChannelKernelEntry(
-      channel,
-      "syscall retry",
-      (entry) => {
-        this.#retrySyscallWithinKernelEntry(channel, entry);
-        return undefined;
-      },
-    );
-  }
-
-  #retrySyscallWithinKernelEntry(
-    channel: ChannelInfo,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    if (this.#holdIfStopped(channel, entry)) return;
-
-    // Check if the process was killed by a signal while blocking.
-    // This handles cases like sigsuspend + cross-process SIGABRT where
-    // deliver_pending_signals marks the target as Exited.
-    if (this.#getProcessExitSignal(channel.pid, entry) > 0) {
-        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-      return;
-    }
-
-    const grouped = this.pendingGroupImageOperations.get(channel);
-    if (grouped) {
-      this.#advanceGroupMapping(grouped, entry);
-      return;
-    }
-    const entropy = this.pendingEntropyReads.get(channel);
-    if (entropy) {
-      this.#advanceEntropyRead(channel, entropy, entry);
-      return;
-    }
-    const snapshot = this.blockingRetrySnapshots.get(channel);
-    if (snapshot) {
-      this.#replayBlockingRetrySnapshot(channel, snapshot, entry);
-      return;
-    }
-
-    // Call the already-gated body directly for non-snapshotted blockers.
-    // Re-entering the public wrapper here would put this selected mailbox
-    // behind itself again.
-    this.#handleSyscallWithinKernelEntry(channel, entry);
-  }
-
-  /** Serve a call whose arguments the kernel reads from the program itself. */
+  /** Pass a call on as the program made it. The kernel reads its arguments
+   * from the program itself, and writes its results there. */
   #handleGuestCall(
     channel: ChannelInfo,
     syscallNr: number,
     rawArgs: readonly bigint[],
     origArgs: number[],
+    logEntry: string,
     entry: KernelWorkerEntryContext,
   ): void {
-    let value = -1n;
-    let errno: number = EIO;
-    try {
+    if (logEntry) console.error(logEntry);
+    // sysinfo returns the machine's memory and load as of now, not as of boot.
+    if (syscallNr === ABI_SYSCALLS.Sysinfo) this.#reportMachineUsage(this.#kernelInstanceForEntry(entry));
+    const executed = this.activeChannelRequests.get(channel)?.executed;
+    let value = executed?.value ?? -1n;
+    let errno = executed?.errno ?? EIO;
+    if (!executed) try {
       this.#bindKernelTidForChannel(channel, entry);
       this.currentHandlePid = channel.pid;
       this.#requireMainScratchRegion().withLease((lease) => {
@@ -14626,7 +11825,6 @@ export class CentralizedKernelWorker {
     } catch (error) {
       this.#rethrowKernelEntryFatal(error);
       if (this.#kernelFatalError !== null
-        || error instanceof KernelTransferExecuteTrapError
         || error instanceof KernelTaskBindingError
         || error instanceof KernelReentrantEntryError) throw error;
       console.error(`[kernel-worker] system call ${syscallNr} failed for pid=${channel.pid}`, error);
@@ -14642,10 +11840,12 @@ export class CentralizedKernelWorker {
       this.#queueEntropyRead(channel, value, entry);
       return;
     }
-    const result = Number(value);
-    this.#dequeueSignalForDelivery(channel, entry, result > 0);
+    const { retVal, publicationRetVal, errVal } =
+      this.normalizeKernelSyscallResult(channel, syscallNr, value, errno);
+    this.#dequeueSignalForDelivery(channel, entry, retVal > 0);
     if (this.#finishSignalTermination(channel, entry)) return;
-    this.completeChannel(channel, syscallNr, origArgs, undefined, result, errno, [], entry);
+    if (logEntry) console.error(logEntry + this.formatSyscallReturn(syscallNr, publicationRetVal, errVal));
+    this.completeChannel(channel, syscallNr, origArgs, undefined, publicationRetVal, errVal, [], entry);
   }
 
   /**
@@ -14697,7 +11897,7 @@ export class CentralizedKernelWorker {
   }
 
   #beginGroupMapping(channel: ChannelInfo, syscall: number, args: readonly ChannelScalarValue[],
-    entry: KernelWorkerEntryContext, ownedDispatch?: PlannedBlockingChannelDispatch): void {
+    entry: KernelWorkerEntryContext, ownedArgument?: OwnedResourceArgument): void {
     const previous = this.pendingGroupMappings.get(channel);
     if (previous) { this.#advanceGroupMapping(previous, entry); return; }
     const registration = this.processes.get(channel.pid), request = this.activeChannelRequests.get(channel);
@@ -14726,7 +11926,7 @@ export class CentralizedKernelWorker {
     // Host custody is allocated before asking Rust to retain a metadata plan.
     const pending: PendingGroupMapping = { channel, registration, request, receipt, syscall, args: Object.freeze(copied),
       store: grouped.store, finished, finish, scheduled: false, done: false,
-      ownedMapping: ownedDispatch ? { dispatch: ownedDispatch } : undefined };
+      ownedMapping: ownedArgument };
     this.pendingGroupImageOperations.set(channel, pending);
     this.pendingGroupMappings.set(channel, pending); this.#advanceGroupMapping(pending, entry);
   }
@@ -14748,11 +11948,10 @@ export class CentralizedKernelWorker {
         if (pending.cancel !== undefined) {
           this.#completeGroupDriverTransport(pending, undefined, entry); return;
         }
-        const payload = pending.ownedMapping?.dispatch.plannedChannelScratchArgs.find(arg => arg.desc.argIndex === 2)?.inputBytes;
         reply = pending.store.operation(pending.receipt, protocol.commands.begin, 0n, 0, entry, {
           kind: pending.syscall === SYS_FORK ? protocol.kinds.fork
             : pending.syscall === SYS_CLONE ? protocol.kinds.clone : pending.ownedMapping ? protocol.kinds.ownedMapping : protocol.kinds.mapping,
-          syscall: pending.syscall, args: pending.args, payload: payload ?? undefined,
+          syscall: pending.syscall, args: pending.args, payload: pending.ownedMapping?.bytes,
         });
       } else {
         const cancellation = pending.cancel;
@@ -14822,11 +12021,10 @@ export class CentralizedKernelWorker {
     }
     if (!reply || !(reply.flags & MEMORY_GROUP_PROTOCOL.driver.flags.deliver) || !this.#groupOperationTransportCurrent(pending)) return;
     if (reply.flags & MEMORY_GROUP_PROTOCOL.driver.flags.ownedPacket) {
-      const argument = pending.ownedMapping!.dispatch.plannedChannelScratchArgs.find(arg => arg.desc.argIndex === 2)!;
       this.#dequeueSignalForDelivery(pending.channel, entry);
       if (this.#finishSignalTermination(pending.channel, entry)) return;
       this.completeChannel(pending.channel, SYS_IOCTL, [], undefined, reply.value, reply.errno,
-        [{ ptr: argument.processPointer, bytes: reply.payload }], entry);
+        [{ ptr: pending.ownedMapping!.address, bytes: reply.payload }], entry);
     } else if (pending.syscall === SYS_FORK && reply.errno === 0) {
       // The kernel made the child, and launches it as any other.
       this.#launchBeganWithinKernelEntry(pending.channel, SYS_FORK, [], BigInt(reply.value), entry);
@@ -14926,281 +12124,6 @@ export class CentralizedKernelWorker {
     this.#dequeueSignalForDelivery(channel, entry, result > 0);
     if (this.#finishSignalTermination(channel, entry)) return;
     this.completeChannelRawAndRelisten(channel, result < 0 ? -1 : result, result < 0 ? -result : 0, entry);
-  }
-
-  #beginLargeTransferScratch(
-    minimumCapacity: number,
-    entry: KernelWorkerEntryContext,
-  ): { reservation: ReservedTransferScratch | null; errno: number } {
-    const kernelExports = this.#kernelInstanceForEntry(entry).exports;
-    const begin = kernelExports.kernel_transfer_scratch_begin as
-      ((capacity: KernelPointer) => bigint) | undefined;
-    const pointer = kernelExports.kernel_transfer_scratch_pointer as
-      ((token: bigint) => KernelPointer) | undefined;
-    const capacity = kernelExports.kernel_transfer_scratch_capacity as
-      ((token: bigint) => KernelPointer) | undefined;
-    const cancel = kernelExports.kernel_transfer_scratch_cancel as
-      ((token: bigint) => number) | undefined;
-    if (
-      typeof begin !== "function"
-      || typeof pointer !== "function"
-      || typeof capacity !== "function"
-      || typeof cancel !== "function"
-    ) {
-      return { reservation: null, errno: EIO };
-    }
-
-    let token: bigint | null = null;
-    let beginErrno = EIO;
-    try {
-      const rawToken = begin(this.toKernelPtr(minimumCapacity));
-      if (typeof rawToken !== "bigint") {
-        throw new KernelScratchError(
-          "kernel returned a non-i64 transfer scratch token",
-          EIO,
-        );
-      }
-      if (rawToken <= 0n) {
-        const rawErrno = -rawToken;
-        beginErrno = rawErrno > 0n
-            && rawErrno <= BigInt(MAX_KERNEL_TASK_ID)
-          ? Number(rawErrno)
-          : EIO;
-        return { reservation: null, errno: beginErrno };
-      }
-      token = rawToken;
-      const region = reserveKernelScratchRegion(
-        this.#kernelMemory!,
-        () => ({
-          pointer: pointer(rawToken),
-          capacity: capacity(rawToken),
-        }),
-        minimumCapacity,
-        this.#kernelPointerWidth,
-        "kernel reserved I/O transfer scratch",
-        // The region factory binds allocator ownership to the persistent
-        // gated façade. `entry` proves this reservation belongs to that exact
-        // generation; scoped façades are deliberately non-transferable.
-        this.#kernelInstance!,
-      );
-      return { reservation: { region, token }, errno: 0 };
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      if (this.#kernelFatalError !== null) {
-        // A scoped begin/pointer/capacity export exception has already
-        // poisoned the gate. Its Rust reservation state is uncertain, so it
-        // must unwind to generation shutdown without guest completion or a
-        // speculative cancel.
-        throw new KernelTransferExecuteTrapError(
-          "kernel transfer reservation query trapped",
-          error,
-        );
-      }
-      // WHY: begin returning a token transfers cleanup authority even when its
-      // pointer or capacity is malformed. Keep the token so the caller can
-      // cancel the reservation without ever trusting the invalid range.
-      return {
-        reservation: token === null ? null : { region: null, token },
-        errno: beginErrno,
-      };
-    }
-  }
-
-  #cancelLargeTransferScratch(
-    token: bigint,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    const cancel = this.#kernelInstanceForEntry(entry).exports
-      .kernel_transfer_scratch_cancel as
-      ((token: bigint) => number) | undefined;
-    if (typeof cancel !== "function") {
-      throw new KernelScratchError(
-        "kernel transfer scratch cancel export is unavailable",
-        EIO,
-      );
-    }
-    const result = cancel(token);
-    if (result !== 0) {
-      throw new KernelScratchError(
-        "kernel rejected transfer scratch cancellation: " + String(result),
-        EIO,
-      );
-    }
-  }
-
-  /**
-   * Execute one widened channel whose complete aligned footprint exceeds the
-   * ordinary fixed mailbox.
-   *
-   * The token export receives only `{pid, tid, token}`. Rust derives the Vec's
-   * base and initialized length after the Reserved → Executing transition; no
-   * host pointer or capacity can replace that allocator-owned authority.
-   */
-  #executeReservedChannelDispatch<T>(
-    channel: ChannelInfo,
-    totalCapacity: number,
-    entry: KernelWorkerEntryContext,
-    stage: (lease: KernelScratchLease) => void,
-    finish: (lease: KernelScratchLease) => T,
-    retryToken = 0n,
-  ): { value: T | null; errno: number } {
-    if (this.#largeTransferScratchInUse) {
-      throw new KernelReentrantEntryError(
-        "kernel_transfer_channel_execute reservation",
-      );
-    }
-    this.#largeTransferScratchInUse = true;
-
-    let reservation: ReservedTransferScratch | null = null;
-    let value: T | null = null;
-    let errno = EIO;
-    let executeStarted = false;
-    let executeReturned = false;
-    let pendingError: unknown;
-    let fatalError: KernelTransferExecuteTrapError | null = null;
-    try {
-      const begun = this.#beginLargeTransferScratch(totalCapacity, entry);
-      reservation = begun.reservation;
-      errno = begun.errno;
-      if (reservation?.region) {
-        const activeToken = reservation.token;
-        value = reservation.region.withLease((lease) => {
-          // WHY: this is an intentionally rigid stage → execute → finish
-          // transaction. Callers never receive an execute closure or entry
-          // authority, so they cannot omit, duplicate, defer, or reorder the
-          // one Rust transition that owns this token.
-          stage(lease);
-          executeStarted = true;
-          const tid = this.guestTidForChannel(channel);
-          const rawResult = this.#invokeEntryScratchExport(
-            entry,
-            lease,
-            "kernel_transfer_channel_execute",
-            [channel.pid, tid, activeToken, retryToken],
-          );
-          executeReturned = true;
-          if (rawResult !== 0) {
-            const transportErrno =
-              Number.isInteger(rawResult) && rawResult < 0
-                ? -rawResult
-                : EIO;
-            if (transportErrno === ESRCH) {
-              throw new KernelTaskBindingError(
-                channel.pid,
-                tid,
-                transportErrno,
-                "kernel rejected reserved-channel task binding",
-              );
-            }
-            throw new KernelScratchError(
-              `kernel rejected reserved-channel transport: ${rawResult}`,
-              transportErrno,
-            );
-          }
-          return finish(lease);
-        });
-        errno = 0;
-      }
-    } catch (error) {
-      if (isKernelExportFailure(error)) {
-        fatalError = new KernelTransferExecuteTrapError(
-          executeStarted && !executeReturned
-            ? "kernel channel transfer trapped with a global reservation active"
-            : "kernel channel reservation export trapped",
-          error,
-        );
-      } else if (error instanceof KernelTransferExecuteTrapError) {
-        fatalError = error;
-      } else if (executeStarted && !executeReturned) {
-        fatalError = new KernelTransferExecuteTrapError(
-          "kernel channel transfer trapped with a global reservation active",
-          error,
-        );
-      } else {
-        pendingError = error;
-      }
-    } finally {
-      if (reservation?.region) {
-        try {
-          reservation.region.revoke();
-        } catch (error) {
-          fatalError ??= new KernelTransferExecuteTrapError(
-            "kernel channel transfer lease could not be revoked",
-            error,
-          );
-        }
-      }
-      if (reservation && fatalError === null) {
-        try {
-          this.#cancelLargeTransferScratch(reservation.token, entry);
-        } catch (error) {
-          this.#rethrowKernelEntryFatal(error);
-          fatalError = new KernelTransferExecuteTrapError(
-            "kernel channel transfer reservation could not be settled",
-            error,
-          );
-        }
-      }
-      if (fatalError === null) this.#largeTransferScratchInUse = false;
-    }
-
-    if (fatalError !== null) throw fatalError;
-    if (pendingError !== undefined) throw pendingError;
-    return { value, errno };
-  }
-
-  /**
-   * Execute a complete channel layout in the cheap reusable mailbox when it
-   * fits, otherwise in one token-owned Rust allocation.
-   */
-  #executeCapacityOwnedChannel<T>(
-    channel: ChannelInfo,
-    totalCapacity: number,
-    entry: KernelWorkerEntryContext,
-    stage: (lease: KernelScratchLease) => void,
-    finish: (lease: KernelScratchLease) => T,
-    retryToken = 0n,
-  ): { value: T | null; errno: number } {
-    if (totalCapacity > CH_TOTAL_SIZE) {
-      return this.#executeReservedChannelDispatch(
-        channel,
-        totalCapacity,
-        entry,
-        stage,
-        finish,
-        retryToken,
-      );
-    }
-
-    // Bind before leasing the reusable mailbox. The binding export can invoke
-    // synchronous host hooks; staging first would let such a hook either
-    // observe partial bytes or collide with the active lease.
-    this.#bindKernelTidForChannel(channel, entry);
-    const value = this.#requireMainScratchRegion().withLease((lease) => {
-      // WHY: keep the fixed-mailbox path structurally identical to the
-      // reservation path: all writes finish before the one kernel call, and
-      // every readback occurs before the lease is revoked.
-      stage(lease);
-      const previousHandlePid = this.currentHandlePid;
-      this.currentHandlePid = channel.pid;
-      try {
-        this.#invokeEntryScratchExport(
-          entry,
-          lease,
-          "kernel_handle_channel",
-          [
-            lease.exportPointer(0, CH_TOTAL_SIZE),
-            CH_TOTAL_SIZE,
-            channel.pid,
-            retryToken,
-          ],
-        );
-      } finally {
-        this.currentHandlePid = previousHandlePid;
-      }
-      return finish(lease);
-    });
-    return { value, errno: 0 };
   }
 
   /**
@@ -15800,7 +12723,6 @@ export class CentralizedKernelWorker {
     // Rust's committed process-exit transition consumed every retry binding.
     // Drop the now-dead image's detached plans without issuing a second
     // numeric release against an Exited process.
-    this.#forgetBlockingRetrySnapshotsAfterKernelLifecycle(channel.pid);
     // The kernel reports the end as it does any other, and that answers this
     // channel too.
     this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
@@ -15817,13 +12739,10 @@ export class CentralizedKernelWorker {
     const registration = this.processes.get(pid);
     if (registration?.ended !== undefined) return;
     if (registration) registration.ended = status;
-    this.#forgetBlockingRetrySnapshotsAfterKernelLifecycle(pid);
     const running = registration !== undefined && registration.channels.length > 0;
     this.#wakeParentForSigchld(parentPid, entry);
     if (running) this.#retireExitedProcessChannels(registration, entry);
     entry.deferProtocolEffect(() => {
-      // The kernel closed its descriptors, which others may wait for.
-      this.scheduleWakeBlockedRetries();
       if (!running) this.cleanupTcpListeners(pid);
       this.callbacks.onExit?.(pid, status);
       return undefined;
@@ -15973,75 +12892,6 @@ export class CentralizedKernelWorker {
     this.sendSignalToProcess(parentPid, SIGCHLD, false, entry);
   }
 
-  #validateKernelSignalTargetTid(targetTid: number): number {
-    // -ESRCH is part of the export's contract: the process exited between
-    // the signal queue and this interrupt attempt (e.g. a killactive close
-    // racing the client teardown). Nothing is left to wake — map it to
-    // "no target". Any other negative value is protocol corruption.
-    if (targetTid === -ESRCH) return 0;
-    if (!Number.isSafeInteger(targetTid) || targetTid < 0) {
-      this.#failBlockingRetryProtocol(
-        `kernel returned invalid signal target TID ${targetTid}`,
-      );
-    }
-    return targetTid;
-  }
-
-  /**
-   * Select one exact signal target through the required kernel authority.
-   *
-   * WHY: treating a missing export or malformed TID as "no target" could leave
-   * a deliverable signal stranded while a host-owned wait remains parked.
-   */
-  #pickKernelSignalTargetTid(
-    pid: number,
-    signum: number,
-    entry: KernelWorkerEntryContext,
-  ): number {
-    const pickSignalTarget = this.#kernelInstanceForEntry(entry).exports
-      .kernel_pick_signal_target_tid as
-        ((targetPid: number, signal: number) => number) | undefined;
-    if (typeof pickSignalTarget !== "function") {
-      this.#failBlockingRetryProtocol(
-        "kernel signal-target selection export is unavailable",
-      );
-    }
-    return this.#validateKernelSignalTargetTid(
-      pickSignalTarget(pid, signum),
-    );
-  }
-
-  /**
-   * Query deliverability through the required kernel authority.
-   *
-   * Rust owns pending/blocked/ignored signal state. Only exact 0/1 results are
-   * valid; truthiness would turn ABI corruption into an observable wake race.
-   */
-  #kernelThreadHasDeliverable(
-    pid: number,
-    tid: number,
-    entry: KernelWorkerEntryContext,
-  ): boolean {
-    const threadHasDeliverable = this.#kernelInstanceForEntry(entry).exports
-      .kernel_thread_has_deliverable as
-        ((targetPid: number, targetTid: number) => number) | undefined;
-    if (typeof threadHasDeliverable !== "function") {
-      this.#failBlockingRetryProtocol(
-        "kernel deliverable-signal query export is unavailable",
-      );
-    }
-    const result = threadHasDeliverable(pid, tid);
-    // -ESRCH: the process (or that thread) is already gone — nothing is
-    // deliverable. Part of the export's contract, not corruption.
-    if (result === -ESRCH) return false;
-    if (result !== 0 && result !== 1) {
-      this.#failBlockingRetryProtocol(
-        `kernel returned invalid deliverable-signal state ${result}`,
-      );
-    }
-    return result === 1;
-  }
-
   /**
    * Notify the kernel that a thread has exited.
    *
@@ -16168,7 +13018,6 @@ export class CentralizedKernelWorker {
     if (channel) {
       // kernel_thread_exit consumed this TID's exact retry binding before it
       // removed task authority. Host retirement must not release it twice.
-      this.#forgetBlockingRetrySnapshotAfterKernelLifecycle(channel);
     }
     try {
       this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
@@ -16267,53 +13116,8 @@ export class CentralizedKernelWorker {
       )
     ) return;
 
-    // Signal generation can synchronously stop or continue one or many
-    // processes. Consume those transition events before any deliverability
-    // query or blocked-syscall retry observes the target.
+    // This stops, continues or ends processes, and ends waits.
     this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-
-    // A default action may have ended it. The drain above retired its Workers.
-    if (this.#hasEnded(targetPid)) return;
-    if (this.#getProcessExitSignal(targetPid, entry) > 0) return;
-
-    // Select the exact eligible thread before waking a per-thread blocking
-    // channel. A process-level "some thread accepts this" answer is not enough:
-    // waking a different sleeper can complete its nanosleep early while leaving
-    // the shared signal pending for the intended thread.
-    const targetTid = this.#pickKernelSignalTargetTid(
-      targetPid,
-      signum,
-      entry,
-    );
-    if (targetTid <= 0) return;
-
-    // Ignored and default-ignore signals are consumed inside the kernel. Do
-    // not shorten a sleep merely because its mask would have accepted a
-    // signal that is no longer pending.
-    if (!this.#kernelThreadHasDeliverable(targetPid, targetTid, entry)) return;
-
-    // Signal is deliverable — wake any blocking syscall for this process
-
-    // 2. Pending ppoll/poll retry — wake ALL threads for this pid.
-    //    Snapshot-and-skip-if-replaced: retrySyscall runs handleSyscall
-    //    synchronously, and a wait that remains blocked can reinsert the SAME
-    //    exact-channel key via pendingPollRetries.set. JS Map iterators are not
-    //    snapshots — a deleted-then-reinserted key reappears at the tail and
-    //    the raw for..of would revisit it forever, livelocking the whole
-    //    kernel worker thread. Mirror wakeBlockedPoll /
-    //    wakeAllBlockedRetries.
-    const pollMatches = Array.from(this.pendingPollRetries.entries()).filter(
-      ([, e]) => e.channel.pid === targetPid,
-    );
-    for (const [key, pollEntry] of pollMatches) {
-      if (this.pendingPollRetries.get(key) !== pollEntry) continue;
-      if (pollEntry.timer) this.#cancelRegisteredTimeout(pollEntry.timer);
-      this.pendingPollRetries.delete(key);
-      if (this.processes.has(targetPid)) {
-        this.retrySyscall(pollEntry.channel);
-      }
-    }
-
   }
 
   /**
@@ -17064,7 +13868,6 @@ export class CentralizedKernelWorker {
         if (result !== 0) console.warn(`[kernel-worker] kernel_input_report returned ${result}`);
       });
       this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-      this.scheduleWakeBlockedRetries(entry);
     });
   }
 
@@ -17256,7 +14059,6 @@ export class CentralizedKernelWorker {
     this.#runOrDeferKernelEntry("exchange source answered", (entry) => {
       const answered = entry.instance.exports.kernel_exchange_source_answered as () => void;
       answered();
-      this.scheduleWakeBlockedRetries(entry);
       return undefined;
     });
   }
@@ -17276,8 +14078,6 @@ export class CentralizedKernelWorker {
         // Required exports: kernel instantiation already proved they exist.
         const setListener = entry.instance.exports.kernel_exchange_set_listener as (present: number) => number;
         setListener(present ? 1 : 0);
-        // The consumer may be parked reading `events`; the new line wakes it.
-        this.scheduleWakeBlockedRetries(entry);
         resolve();
         return undefined;
       });
@@ -17392,7 +14192,6 @@ export class CentralizedKernelWorker {
         });
         if (result.ok) {
           // A consumer parked on `events` must see the new line.
-          this.scheduleWakeBlockedRetries(entry);
           this.#drainExchangeNotificationsWithinKernelEntry(entry);
         }
         resolve(result);
@@ -17452,7 +14251,6 @@ export class CentralizedKernelWorker {
           ]);
         });
         // A stream's writers parked on a full FIFO now get EPIPE.
-        this.scheduleWakeBlockedRetries(entry);
         resolve(result);
         return undefined;
       });
@@ -17476,7 +14274,6 @@ export class CentralizedKernelWorker {
             Number(source & 0xffff_ffffn), Number(source >> 32n),
           ]);
         });
-        if (result > 0) this.scheduleWakeBlockedRetries(entry);
         this.#drainExchangeIfPendingWithinKernelEntry(entry);
         resolve(result);
         return undefined;
@@ -17492,7 +14289,6 @@ export class CentralizedKernelWorker {
         const end = entry.instance.exports.kernel_exchange_stream_end as
           (sourceLo: number, sourceHi: number, failed: number) => number;
         const result = end(Number(source & 0xffff_ffffn), Number(source >> 32n), failed ? 1 : 0);
-        this.scheduleWakeBlockedRetries(entry);
         this.#drainExchangeIfPendingWithinKernelEntry(entry);
         resolve(result);
         return undefined;
@@ -17511,7 +14307,6 @@ export class CentralizedKernelWorker {
             lease.exportPointer(0, EXCHANGE_ID_BYTES), EXCHANGE_ID_BYTES,
           ]);
         });
-        this.scheduleWakeBlockedRetries(entry);
         resolve(result);
         return undefined;
       });
@@ -17537,7 +14332,6 @@ export class CentralizedKernelWorker {
           ]);
           return count < 0 ? count : lease.copyOut(EXCHANGE_ID_BYTES, count);
         });
-        if (result instanceof Uint8Array && result.byteLength > 0) this.scheduleWakeBlockedRetries(entry);
         resolve(result);
         return undefined;
       });
@@ -17955,7 +14749,6 @@ export class CentralizedKernelWorker {
           );
         }
         this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-        this.scheduleWakeBlockedRetries(entry);
         return undefined;
       },
       descriptor,
@@ -18520,7 +15313,6 @@ export class CentralizedKernelWorker {
         throw failure;
       }
       connection = { recvPipeIdx, connectionId };
-      entry.deferProtocolEffect(() => { this.scheduleWakeBlockedRetries(); return undefined; });
       return undefined;
     });
     if (connection === undefined) throw new Error("HTTP injection did not return owned backing");
@@ -18554,8 +15346,6 @@ export class CentralizedKernelWorker {
           this.#closeTcpPipeReadWithinKernelEntry(sendPipeIdx, entry);
           this.#closeTcpPipeWriteWithinKernelEntry(recvPipeIdx, entry);
           entry.deferProtocolEffect(() => {
-            this.notifyPipeReadable(recvPipeIdx);
-            this.scheduleWakeBlockedRetries();
             complete();
             return undefined;
           });
@@ -18563,21 +15353,6 @@ export class CentralizedKernelWorker {
         return undefined;
       });
     } catch (error) { this.#rethrowKernelEntryFatal(error); refuse(error); }
-  }
-
-  /**
-   * Synchronously cancel any pending poll/ppoll waiting on the given pid
-   * so the in-kernel server's accept loop fires this tick. Used by
-   * sendHttpRequest right after injecting a connection.
-   */
-  private wakeTargetPollNow(pid: number): void {
-    for (const [key, entry] of this.pendingPollRetries) {
-      if (entry.channel.pid !== pid) continue;
-      if (entry.timer !== null) this.#cancelRegisteredTimeout(entry.timer);
-      this.pendingPollRetries.delete(key);
-      if (this.isRegisteredChannel(entry.channel)) this.retrySyscall(entry.channel);
-      break;
-    }
   }
 
   /**
@@ -18816,44 +15591,12 @@ export class CentralizedKernelWorker {
           address[3]!,
           peerPort,
         );
-        if (result >= 0) {
-          entry.deferProtocolEffect(() => {
-            this.scheduleWakeBlockedRetries();
-            return undefined;
-          });
-        }
       },
     );
     if (deferred || result === undefined) {
       throw new KernelReentrantEntryError("host connection injection");
     }
     return result;
-  }
-
-  wakeBlockedReaders(pipeIdx: number): void {
-    this.#runOrDeferKernelEntry(
-      `external pipe readable wake index=${pipeIdx}`,
-      (entry) => {
-        // Keep direct-reader, poller, and broad wake sequencing identical to
-        // every other host-side pipe write.
-        this.#notifyPipeReadableWithinKernelEntry(
-          pipeIdx,
-          undefined,
-          entry,
-        );
-        return undefined;
-      },
-    );
-  }
-
-  wakeBlockedWriters(pipeIdx: number): void {
-    this.#runOrDeferKernelEntry(
-      `external pipe writable wake index=${pipeIdx}`,
-      (entry) => {
-        this.#notifyPipeWritableWithinKernelEntry(pipeIdx, entry);
-        return undefined;
-      },
-    );
   }
 
   /**
@@ -18920,7 +15663,6 @@ export class CentralizedKernelWorker {
           const gotData = chunk !== null;
           if (chunk) {
             chunks.push(chunk);
-            this.notifyPipeWritable(sendPipeIdx);
           }
 
           const writeOpen = this.isPipeWriteOpen(pid, sendPipeIdx);
@@ -18937,7 +15679,6 @@ export class CentralizedKernelWorker {
             const count = this.writePipeData(pid, recvPipeIdx, rawRequest.subarray(requestOffset));
             requestOffset += count;
             wroteData = count > 0;
-            if (wroteData) this.notifyPipeReadable(recvPipeIdx);
           }
 
           // Re-arm. Tight when bytes were flowing, slower poll otherwise.
@@ -19038,8 +15779,6 @@ export class CentralizedKernelWorker {
             clientSocket,
             connections,
           );
-          this.wakeTargetPollNow(target.pid);
-          this.scheduleWakeBlockedRetries();
           return undefined;
         });
       },
@@ -19204,9 +15943,6 @@ export class CentralizedKernelWorker {
       this.#runOrDeferKernelEntry(
         `Node TCP pump pid=${pid}`,
         (entry) => {
-          let wroteAny = false;
-          let closedRecvPipeWrite = false;
-          let closedSendPipeRead = false;
           const outbound: Uint8Array[] = [];
           if (
             !recvPipeWriteClosed
@@ -19222,7 +15958,6 @@ export class CentralizedKernelWorker {
                 entry,
               );
               if (written <= 0) break;
-              wroteAny = true;
               if (written >= chunk.byteLength) inboundQueue.shift();
               else inboundQueue[0] = chunk.subarray(written);
             }
@@ -19235,7 +15970,6 @@ export class CentralizedKernelWorker {
             if (!recvPipeWriteClosed) {
               this.#closeTcpPipeWriteWithinKernelEntry(recvPipeIdx, entry);
               recvPipeWriteClosed = true;
-              closedRecvPipeWrite = true;
             }
           }
 
@@ -19282,22 +16016,14 @@ export class CentralizedKernelWorker {
             if (!recvPipeWriteClosed) {
               this.#closeTcpPipeWriteWithinKernelEntry(recvPipeIdx, entry);
               recvPipeWriteClosed = true;
-              closedRecvPipeWrite = true;
             }
             if (!sendPipeReadClosed) {
               this.#closeTcpPipeReadWithinKernelEntry(sendPipeIdx, entry);
               sendPipeReadClosed = true;
-              closedSendPipeRead = true;
             }
           }
 
           entry.deferProtocolEffect(() => {
-            if (wroteAny || closedRecvPipeWrite || shouldReportReset) {
-              this.notifyPipeReadable(recvPipeIdx);
-            }
-            if (outbound.length > 0 || closedSendPipeRead || shouldReportReset) {
-              this.notifyPipeWritable(sendPipeIdx);
-            }
             for (const bytes of outbound) {
               if (!clientSocket.destroyed) {
                 clientSocket.write(Buffer.from(bytes));
@@ -19425,8 +16151,6 @@ export class CentralizedKernelWorker {
         const connectionId = this.#tcpConnectionIdWithinKernelEntry(recvPipeIdx, entry);
         result = 0;
         entry.deferProtocolEffect(() => {
-          this.wakeTargetPollNow(pid);
-          this.scheduleWakeBlockedRetries();
           this.#startIncomingVirtualTcpConnectionPump(
             pid,
             recvPipeIdx,
@@ -19575,8 +16299,6 @@ export class CentralizedKernelWorker {
       this.#runOrDeferKernelEntry(
         `virtual TCP pump pid=${targetPid} pipe=${recvPipeIdx}`,
         (entry) => {
-          let notifyReadable = false;
-          let notifyWritable = false;
           let shutdownPeerRead = false;
           let shutdownPeerWrite = false;
           let closePeer = false;
@@ -19584,7 +16306,7 @@ export class CentralizedKernelWorker {
 
           if (peerSendClosed && sendPipeReadOpen) {
             this.#closeTcpPipeReadWithinKernelEntry(sendPipeIdx, entry);
-            sendPipeReadOpen = false; notifyWritable = true;
+            sendPipeReadOpen = false;
           }
           if (!abortRequested) {
             const readOpen = recvPipeWriteOpen
@@ -19611,7 +16333,6 @@ export class CentralizedKernelWorker {
                   entry,
                 );
                 recvPipeWriteOpen = false;
-                notifyReadable = true;
               }
             } else if (pendingInbound) {
               const written = this.writePipeChunked(
@@ -19622,7 +16343,6 @@ export class CentralizedKernelWorker {
               );
               if (written > 0) {
                 madeProgress = true;
-                notifyReadable = true;
                 pendingInbound =
                   written === pendingInbound.byteLength
                     ? null
@@ -19642,7 +16362,6 @@ export class CentralizedKernelWorker {
               );
               recvPipeWriteOpen = false;
               madeProgress = true;
-              notifyReadable = true;
             }
 
             if (!peerReset && pendingOutbound === null && sendPipeReadOpen) {
@@ -19651,7 +16370,6 @@ export class CentralizedKernelWorker {
                 sendPipeIdx,
                 entry,
               );
-              if (pendingOutbound) notifyWritable = true;
               if (pendingOutbound) madeProgress = true;
             }
 
@@ -19691,8 +16409,6 @@ export class CentralizedKernelWorker {
           if (!abortRequested && peerReset && (!resetReported || resetDrained)) {
             this.#reportTcpPeerResetWithinKernelEntry(recvPipeIdx, connectionId, resetDrained, entry);
             resetReported = true;
-            notifyReadable = true;
-            notifyWritable = true;
           }
           if (abortRequested || closePeer || resetDrained) {
             if (recvPipeWriteOpen) {
@@ -19702,7 +16418,6 @@ export class CentralizedKernelWorker {
               );
               recvPipeWriteOpen = false;
               madeProgress = true;
-              notifyReadable = true;
             }
             if (sendPipeReadOpen) {
               this.#closeTcpPipeReadWithinKernelEntry(
@@ -19711,7 +16426,6 @@ export class CentralizedKernelWorker {
               );
               sendPipeReadOpen = false;
               madeProgress = true;
-              notifyWritable = true;
             }
             cleaned = true;
           }
@@ -19719,12 +16433,6 @@ export class CentralizedKernelWorker {
           entry.deferProtocolEffect(() => {
             // These notifications run before another entry can reuse a raw
             // index; nonterminal records still own both referenced slots.
-            if (notifyReadable) {
-              this.notifyPipeReadable(recvPipeIdx);
-            }
-            if (notifyWritable) {
-              this.notifyPipeWritable(sendPipeIdx);
-            }
             try {
               if (abortRequested) {
                 peer.abort();
@@ -19737,7 +16445,6 @@ export class CentralizedKernelWorker {
             } catch {
               abortRequested = true;
             }
-            this.scheduleWakeBlockedRetries();
             if (!cleaned) {
               // Zero-length/EAGAIN/full-pipe states retain owned bytes but
               // back off instead of spinning a zero-delay timer forever.
@@ -19856,7 +16563,6 @@ export class CentralizedKernelWorker {
       );
     });
     if (result < 0) return -result;
-    this.scheduleWakeBlockedRetries(entry);
     return 0;
   }
 
@@ -20037,7 +16743,6 @@ export class CentralizedKernelWorker {
             lease.exportPointer(0, CH_TOTAL_SIZE),
             CH_TOTAL_SIZE,
             channel.pid,
-            0n,
           ],
         );
         const resultView = lease.dataView(0, CH_TOTAL_SIZE);

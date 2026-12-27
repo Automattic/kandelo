@@ -95,23 +95,19 @@ it('serves kgpu.v2 to a grouped program across the kernel/host boundary', async 
     expect(r.retireStatus).toBe(0);
     expect(r.waitResult).toBe(0);
 
-    // R13: a submit that meets a full outbox is held by the host's EAGAIN
-    // retry, not answered, and commits with the next seqno after a drain.
+    // R13: a submit that meets a full outbox is held by the kernel,
+    // not answered, and commits with the next seqno after a drain.
     expect(r.filled).toBe(r.seqno + FILL);
     // K6/M5: a KGPU_SUBMIT_NONBLOCK submit against the same full outbox is
-    // answered at once with EAGAIN (the kernel's FINAL_EAGAIN_ERRNO, which
-    // the host publishes instead of retrying), having committed nothing.
+    // answered at once with EAGAIN, having committed nothing.
     expect(r.stdout).toContain(`nonblock ${-EAGAIN} 0\n`);
     expect(r.heldBeforeDrain).toBe(false);
-    expect(r.fullCount).toBe(FILL);
-    expect(r.fullLast).toBe(r.filled);
     expect(r.heldResult).toBe(0);
     expect(r.heldSeqno).toBe(r.filled + 1);
-    expect(r.admitted).toEqual([
-      { kind: KGPU_SUBMISSION_SUBMIT, context: r.context, seqno: r.heldSeqno, extents: 1, buffers: 0 },
-    ]);
+    expect(r.drained).toEqual(Array.from({ length: FILL + 1 }, (_, at) => (
+      { kind: KGPU_SUBMISSION_SUBMIT, context: r.context, seqno: r.seqno + 1 + at, extents: 1, buffers: 0 })));
 
-    // A context lost while the submit retries answers -EIO; its undrained
+    // A context lost while the submit waits answers -EIO; its undrained
     // records are dropped, and (R16) the executor's own loss report also
     // releases its drained work, so a later Retired for it changes nothing.
     expect(r.refilled).toBe(r.heldSeqno + FILL);
@@ -139,8 +135,7 @@ it('serves kgpu.v2 to a grouped program across the kernel/host boundary', async 
 
 // R11 at the import itself: a wrong size or an unknown op never becomes a
 // request, so the host stages at most the op's struct; a right one becomes
-// request 605 on the caller's channel with no flag that forbids the host's
-// EAGAIN retry.
+// request 605 on the caller's channel with no flag that forbids waiting.
 it('issues request 605 only for an op and size from the generated table', () => {
   const page = 65536, root = page, channel = 4096;
   const memory = new WebAssembly.Memory({ initial: 16, maximum: 16, shared: true });

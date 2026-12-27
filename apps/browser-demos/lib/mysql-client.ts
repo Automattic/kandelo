@@ -77,7 +77,6 @@ export class MySqlBrowserClient {
     if (recvPipeIdx < 0) throw new Error("Failed to inject connection");
     const sendPipeIdx = recvPipeIdx + 1;
 
-    kernel.wakeBlockedReaders(recvPipeIdx);
 
     const client = new MySqlBrowserClient(kernel, target.pid, recvPipeIdx, sendPipeIdx);
     try {
@@ -100,7 +99,6 @@ export class MySqlBrowserClient {
     payload[0] = 0x03; // COM_QUERY
     payload.set(encoder.encode(sql), 1);
     await this.sendPacket(payload);
-    this.kernel.wakeBlockedReaders(this.recvPipeIdx);
 
     const resp = await this.readPacket();
     if (!resp || resp.length === 0) {
@@ -205,7 +203,6 @@ export class MySqlBrowserClient {
     responsePayload[wp++] = 0; // auth data length = 0
 
     await this.sendPacket(responsePayload.subarray(0, wp));
-    this.kernel.wakeBlockedReaders(this.recvPipeIdx);
 
     // Read OK or ERR
     const authResp = await this.readPacket();

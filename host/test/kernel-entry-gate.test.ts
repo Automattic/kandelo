@@ -45,12 +45,12 @@ describe("KernelEntryGate", () => {
       let gated!: WebAssembly.Instance;
       const implementations: Record<string, unknown> = {
         kernel_handle_channel: vi.fn(() => {
-          const nested = gated.exports.kernel_transfer_scratch_cancel as
-            (token: bigint) => number;
-          expect(() => nested(1n)).toThrow(KernelReentrantEntryError);
+          const nested = gated.exports.kernel_commit_process_exit as
+            (status: number) => number;
+          expect(() => nested(1)).toThrow(KernelReentrantEntryError);
           return 0;
         }),
-        kernel_transfer_scratch_cancel: nestedRaw,
+        kernel_commit_process_exit: nestedRaw,
       };
       const instance = testInstance(pointerWidth, gate, implementations);
       gated = instance.gated;
@@ -71,9 +71,8 @@ describe("KernelEntryGate", () => {
         pointer: number | bigint,
         capacity: number,
         pointerWidth: number,
-        retryToken: bigint,
       ) => number;
-      expect(handle(pointerWidth === 8 ? 0n : 0, 0, pointerWidth, 0n))
+      expect(handle(pointerWidth === 8 ? 0n : 0, 0, pointerWidth))
         .toBe(0);
       expect(nestedRaw).not.toHaveBeenCalled();
     },
@@ -86,7 +85,7 @@ describe("KernelEntryGate", () => {
       4,
       memory,
       () => ({
-        kernel_transfer_scratch_cancel: inner,
+        kernel_commit_process_exit: inner,
       }),
       () => 4096,
     );
@@ -100,9 +99,9 @@ describe("KernelEntryGate", () => {
     );
     expect(inner).not.toHaveBeenCalled();
 
-    const cancel = first.exports.kernel_transfer_scratch_cancel as
-      (token: bigint) => number;
-    expect(cancel(1n)).toBe(0);
+    const cancel = first.exports.kernel_commit_process_exit as
+      (status: number) => number;
+    expect(cancel(1)).toBe(0);
     expect(inner).toHaveBeenCalledOnce();
   });
 
@@ -146,10 +145,9 @@ describe("KernelEntryGate", () => {
         pointer: number | bigint,
         capacity: number,
         pointerWidth: number,
-        retryToken: bigint,
       ) => number;
 
-      expect(handle(pointerWidth === 8 ? 0n : 0, 0, pointerWidth, 0n))
+      expect(handle(pointerWidth === 8 ? 0n : 0, 0, pointerWidth))
         .toBe(0);
       expect(order).toEqual([]);
       await Promise.resolve();
@@ -262,25 +260,25 @@ describe("KernelEntryGate", () => {
     const gate = new KernelEntryGate();
     const order: string[] = [];
     const { gated } = testInstance(4, gate, {
-      kernel_transfer_scratch_cancel: () => {
+      kernel_commit_process_exit: () => {
         order.push("allowed");
         return 0;
       },
     });
-    const unscoped = gated.exports.kernel_transfer_scratch_cancel as
-      (token: bigint) => number;
+    const unscoped = gated.exports.kernel_commit_process_exit as
+      (status: number) => number;
 
     gate.invokeKernelExport("outer", () => {
       gate.runOrDeferVoidIngress("host-only", () => {
         order.push("host-only");
-        expect(() => unscoped(1n)).toThrow(KernelReentrantEntryError);
+        expect(() => unscoped(1)).toThrow(KernelReentrantEntryError);
       });
       gate.runOrDeferVoidIngress("scoped", (scope) => {
         order.push("scoped");
         const scoped = createKernelEntryScopedInstance(gated, scope);
-        const cancel = scoped.exports.kernel_transfer_scratch_cancel as
-          (token: bigint) => number;
-        expect(cancel(1n)).toBe(0);
+        const cancel = scoped.exports.kernel_commit_process_exit as
+          (status: number) => number;
+        expect(cancel(1)).toBe(0);
       });
       gate.runOrDeferVoidIngress(
         "follower",
@@ -311,8 +309,8 @@ describe("KernelEntryGate", () => {
       );
     };
     const { gated } = testInstance(4, gate, {
-      kernel_transfer_scratch_cancel: (token: bigint) => {
-        if (token === 1n) {
+      kernel_commit_process_exit: (token: number) => {
+        if (token === 1) {
           order.push("first");
           ingress("nested");
         } else {
@@ -326,14 +324,14 @@ describe("KernelEntryGate", () => {
       expect(gate.runOrDeferVoidIngress("chunked input", (scope) => {
         order.push("selected");
         const scoped = createKernelEntryScopedInstance(gated, scope);
-        const cancel = scoped.exports.kernel_transfer_scratch_cancel as
-          (token: bigint) => number;
-        expect(cancel(1n)).toBe(0);
+        const cancel = scoped.exports.kernel_commit_process_exit as
+          (status: number) => number;
+        expect(cancel(1)).toBe(0);
         expect(() => gate.invokeKernelExport(
           "callback-borrowed result export",
           () => order.push("stolen"),
         )).toThrow(KernelReentrantEntryError);
-        expect(cancel(2n)).toBe(0);
+        expect(cancel(2)).toBe(0);
       })).toBe(true);
       ingress("follower");
     });
@@ -425,9 +423,9 @@ describe("KernelEntryGate", () => {
     const gate = new KernelEntryGate();
     const rawCancel = vi.fn(() => 0);
     const { gated } = testInstance(4, gate, {
-      kernel_transfer_scratch_cancel: rawCancel,
+      kernel_commit_process_exit: rawCancel,
     });
-    const coerce = vi.fn(() => "kernel_transfer_scratch_cancel");
+    const coerce = vi.fn(() => "kernel_commit_process_exit");
     const hostileName = { toString: coerce } as unknown as string;
 
     expect(() => hasValidatedKernelEntryExport(gated, hostileName))
@@ -442,15 +440,15 @@ describe("KernelEntryGate", () => {
     const gate = new KernelEntryGate();
     const rawCancel = vi.fn(() => 0);
     const { raw, gated } = testInstance(4, gate, {
-      kernel_transfer_scratch_cancel: rawCancel,
+      kernel_commit_process_exit: rawCancel,
     });
     const binding = validatedKernelEntryCallable(
       gated,
-      "kernel_transfer_scratch_cancel",
+      "kernel_commit_process_exit",
     )!;
-    const persistent = gated.exports.kernel_transfer_scratch_cancel as
-      (token: bigint) => number;
-    const rawCallable = raw.exports.kernel_transfer_scratch_cancel;
+    const persistent = gated.exports.kernel_commit_process_exit as
+      (status: number) => number;
+    const rawCallable = raw.exports.kernel_commit_process_exit;
 
     expect(Object.isFrozen(binding)).toBe(true);
     expect(binding.call).toBe(persistent);
@@ -459,12 +457,12 @@ describe("KernelEntryGate", () => {
 
     gate.runOrDeferVoidIngress("callable validation scope", (scope) => {
       const scoped = createKernelEntryScopedInstance(gated, scope);
-      const scopedCallable = scoped.exports.kernel_transfer_scratch_cancel as
-        (token: bigint) => number;
+      const scopedCallable = scoped.exports.kernel_commit_process_exit as
+        (status: number) => number;
       expect(scopedCallable).not.toBe(binding.call);
-      expect(() => Reflect.apply(binding.call, undefined, [1n]))
+      expect(() => Reflect.apply(binding.call, undefined, [1]))
         .toThrow(KernelReentrantEntryError);
-      expect(scopedCallable(1n)).toBe(0);
+      expect(scopedCallable(1)).toBe(0);
     });
     expect(rawCancel).toHaveBeenCalledOnce();
   });
@@ -473,29 +471,29 @@ describe("KernelEntryGate", () => {
     const gate = new KernelEntryGate();
     const order: string[] = [];
     const { gated } = testInstance(4, gate, {
-      kernel_transfer_scratch_cancel: () => {
+      kernel_commit_process_exit: () => {
         order.push("export");
         return 0;
       },
     });
-    let extractedScoped!: (token: bigint) => number;
+    let extractedScoped!: (status: number) => number;
 
     expect(gate.runOrDeferVoidIngress(
       "immediate split phase",
       (scope, effects) => {
         order.push("scoped");
         const scoped = createKernelEntryScopedInstance(gated, scope);
-        extractedScoped = scoped.exports.kernel_transfer_scratch_cancel as
-          (token: bigint) => number;
-        expect(extractedScoped(1n)).toBe(0);
+        extractedScoped = scoped.exports.kernel_commit_process_exit as
+          (status: number) => number;
+        expect(extractedScoped(1)).toBe(0);
         effects.deferObserverEffect(() => {
           order.push("post:first");
-          expect(() => extractedScoped(2n)).toThrow(
+          expect(() => extractedScoped(2)).toThrow(
             /scope is no longer active/,
           );
-          const ordinary = gated.exports.kernel_transfer_scratch_cancel as
-            (token: bigint) => number;
-          expect(() => ordinary(3n)).toThrow(KernelReentrantEntryError);
+          const ordinary = gated.exports.kernel_commit_process_exit as
+            (status: number) => number;
+          expect(() => ordinary(3)).toThrow(KernelReentrantEntryError);
           expect(gate.runOrDeferVoidIngress(
             "post reentry",
             (reentryScope) => {
@@ -505,9 +503,9 @@ describe("KernelEntryGate", () => {
                 reentryScope,
               );
               const cancel =
-                reentryInstance.exports.kernel_transfer_scratch_cancel as
-                  (token: bigint) => number;
-              expect(cancel(4n)).toBe(0);
+                reentryInstance.exports.kernel_commit_process_exit as
+                  (status: number) => number;
+              expect(cancel(4)).toBe(0);
             },
           )).toBe(true);
           order.push("post:second");
@@ -537,7 +535,7 @@ describe("KernelEntryGate", () => {
     const failure = new Error("immediate observer failed");
     const after = vi.fn(() => 0);
     const { gated } = testInstance(4, gate, {
-      kernel_transfer_scratch_cancel: after,
+      kernel_commit_process_exit: after,
     });
 
     expect(() => gate.runOrDeferVoidIngress(
@@ -549,9 +547,9 @@ describe("KernelEntryGate", () => {
       },
     )).not.toThrow();
 
-    const cancel = gated.exports.kernel_transfer_scratch_cancel as
-      (token: bigint) => number;
-    expect(cancel(1n)).toBe(0);
+    const cancel = gated.exports.kernel_commit_process_exit as
+      (status: number) => number;
+    expect(cancel(1)).toBe(0);
     expect(after).toHaveBeenCalledOnce();
   });
 
@@ -583,11 +581,11 @@ describe("KernelEntryGate", () => {
 
   it("reports a trapped scoped export only after all entry authority is revoked", () => {
     let gate!: KernelEntryGate;
-    let scopedCancel!: (token: bigint) => number;
+    let scopedCancel!: (status: number) => number;
     const queuedIngress = vi.fn();
     const rawReentry = vi.fn(() => 0);
     const onFatal = vi.fn((failure: Error) => {
-      expect(() => scopedCancel(2n)).toThrow(/scope is no longer active/);
+      expect(() => scopedCancel(2)).toThrow(/scope is no longer active/);
       expect(gate.runOrDeferVoidIngress(
         "fatal observer ingress",
         () => {
@@ -604,7 +602,7 @@ describe("KernelEntryGate", () => {
     gate = new KernelEntryGate(onFatal);
     const rawTrap = new Error("synthetic scoped export trap");
     const { gated } = testInstance(4, gate, {
-      kernel_transfer_scratch_cancel: () => {
+      kernel_commit_process_exit: () => {
         throw rawTrap;
       },
     });
@@ -615,9 +613,9 @@ describe("KernelEntryGate", () => {
         "scoped export trap",
         (scope) => {
           const scoped = createKernelEntryScopedInstance(gated, scope);
-          scopedCancel = scoped.exports.kernel_transfer_scratch_cancel as
-            (token: bigint) => number;
-          scopedCancel(1n);
+          scopedCancel = scoped.exports.kernel_commit_process_exit as
+            (status: number) => number;
+          scopedCancel(1);
         },
       );
     } catch (error) {
@@ -625,7 +623,7 @@ describe("KernelEntryGate", () => {
     }
 
     expect(trapped.message).toBe(
-      "kernel export kernel_transfer_scratch_cancel failed",
+      "kernel export kernel_commit_process_exit failed",
     );
     expect(trapped.cause).toBe(rawTrap);
     expect(onFatal).toHaveBeenCalledOnce();
@@ -637,7 +635,7 @@ describe("KernelEntryGate", () => {
     const onFatal = vi.fn();
     const gate = new KernelEntryGate(onFatal);
     const { gated } = testInstance(4, gate, {
-      kernel_transfer_scratch_cancel: () => {
+      kernel_commit_process_exit: () => {
         throw rawTrap;
       },
     });
@@ -649,10 +647,10 @@ describe("KernelEntryGate", () => {
         "same-scope export catch",
         (scope) => {
           const scoped = createKernelEntryScopedInstance(gated, scope);
-          const cancel = scoped.exports.kernel_transfer_scratch_cancel as
-            (token: bigint) => number;
+          const cancel = scoped.exports.kernel_commit_process_exit as
+            (status: number) => number;
           try {
-            cancel(1n);
+            cancel(1);
           } catch (error) {
             expect(isKernelExportFailure(error)).toBe(true);
             expect(onFatal).not.toHaveBeenCalled();
@@ -760,11 +758,11 @@ describe("KernelEntryGate", () => {
       return 0;
     });
     const { gated } = testInstance(4, gate, {
-      kernel_transfer_scratch_cancel: rawCancel,
+      kernel_commit_process_exit: rawCancel,
     });
-    const ordinary = gated.exports.kernel_transfer_scratch_cancel as
-      (token: bigint) => number;
-    let extractedScoped!: (token: bigint) => number;
+    const ordinary = gated.exports.kernel_commit_process_exit as
+      (status: number) => number;
+    let extractedScoped!: (status: number) => number;
 
     gate.invokeKernelExport("outer", () => {
       gate.runOrDeferVoidIngress(
@@ -772,15 +770,15 @@ describe("KernelEntryGate", () => {
         (scope, effects) => {
           order.push("scoped");
           const scoped = createKernelEntryScopedInstance(gated, scope);
-          extractedScoped = scoped.exports.kernel_transfer_scratch_cancel as
-            (token: bigint) => number;
-          expect(extractedScoped(1n)).toBe(0);
+          extractedScoped = scoped.exports.kernel_commit_process_exit as
+            (status: number) => number;
+          expect(extractedScoped(1)).toBe(0);
           effects.deferObserverEffect(() => {
             order.push("post");
-            expect(() => extractedScoped(2n)).toThrow(
+            expect(() => extractedScoped(2)).toThrow(
               /scope is no longer active/,
             );
-            expect(() => ordinary(3n)).toThrow(KernelReentrantEntryError);
+            expect(() => ordinary(3)).toThrow(KernelReentrantEntryError);
             expect(gate.runOrDeferVoidIngress(
               "post reentry",
               (reentryScope) => {
@@ -790,9 +788,9 @@ describe("KernelEntryGate", () => {
                   reentryScope,
                 );
                 const cancel =
-                  reentryInstance.exports.kernel_transfer_scratch_cancel as
-                    (token: bigint) => number;
-                expect(cancel(4n)).toBe(0);
+                  reentryInstance.exports.kernel_commit_process_exit as
+                    (status: number) => number;
+                expect(cancel(4)).toBe(0);
               },
             )).toBe(true);
           });
@@ -821,33 +819,33 @@ describe("KernelEntryGate", () => {
   it("revokes transaction scope and admits only a fresh public ingress", async () => {
     const gate = new KernelEntryGate();
     const order: string[] = [];
-    const rawCancel = vi.fn((token: bigint) => {
+    const rawCancel = vi.fn((token: number) => {
       order.push(`export:${token}`);
       return 0;
     });
     const { gated } = testInstance(4, gate, {
-      kernel_transfer_scratch_cancel: rawCancel,
+      kernel_commit_process_exit: rawCancel,
     });
-    const ordinary = gated.exports.kernel_transfer_scratch_cancel as
-      (token: bigint) => number;
-    let extractedScoped!: (token: bigint) => number;
+    const ordinary = gated.exports.kernel_commit_process_exit as
+      (status: number) => number;
+    let extractedScoped!: (status: number) => number;
 
     expect(gate.runOrDeferVoidIngress(
       "transaction owner",
       (scope, effects) => {
         order.push("scope");
         const scoped = createKernelEntryScopedInstance(gated, scope);
-        extractedScoped = scoped.exports.kernel_transfer_scratch_cancel as
-          (token: bigint) => number;
+        extractedScoped = scoped.exports.kernel_commit_process_exit as
+          (status: number) => number;
         effects.deferProtocolTransactionStart(() => {
           order.push("transaction");
           // WHY: the transaction can outlive the selected kernel scratch
           // bytes. Neither its revoked scope nor the ordinary façade grants
           // ambient Wasm authority after this asynchronous boundary.
-          expect(() => extractedScoped(1n)).toThrow(
+          expect(() => extractedScoped(1)).toThrow(
             /scope is no longer active/,
           );
-          expect(() => ordinary(2n)).toThrow(KernelReentrantEntryError);
+          expect(() => ordinary(2)).toThrow(KernelReentrantEntryError);
           expect(gate.runOrDeferVoidIngress(
             "fresh transaction ingress",
             (freshScope) => {
@@ -857,9 +855,9 @@ describe("KernelEntryGate", () => {
                 freshScope,
               );
               const cancel =
-                fresh.exports.kernel_transfer_scratch_cancel as
-                  (token: bigint) => number;
-              expect(cancel(3n)).toBe(0);
+                fresh.exports.kernel_commit_process_exit as
+                  (status: number) => number;
+              expect(cancel(3)).toBe(0);
             },
           )).toBe(false);
         });
@@ -1054,17 +1052,17 @@ describe("KernelEntryGate", () => {
     const gate = new KernelEntryGate();
     const order: string[] = [];
     const implementation = vi.fn(() => { order.push("export"); return 7; });
-    const { gated } = testInstance(4, gate, { kernel_transfer_scratch_cancel: implementation });
+    const { gated } = testInstance(4, gate, { kernel_commit_process_exit: implementation });
     let staleScope!: Parameters<typeof invokeKernelEntryScopedOperation>[0];
     gate.runImmediateVoidIngress("ownership handoff", (scope) => {
       staleScope = scope;
       const scoped = createKernelEntryScopedInstance(gated, scope);
-      const ordinaryCall = gated.exports.kernel_transfer_scratch_cancel as (token: bigint) => number;
-      const scopedCall = scoped.exports.kernel_transfer_scratch_cancel as (token: bigint) => number;
-      expect(invokeKernelEntryScopedOperation(scope, gated, () => ordinaryCall(1n), () => {
+      const ordinaryCall = gated.exports.kernel_commit_process_exit as (status: number) => number;
+      const scopedCall = scoped.exports.kernel_commit_process_exit as (status: number) => number;
+      expect(invokeKernelEntryScopedOperation(scope, gated, () => ordinaryCall(1), () => {
         order.push("handoff");
-        expect(() => ordinaryCall(2n)).toThrow(KernelReentrantEntryError);
-        expect(() => scopedCall(3n)).toThrow(KernelReentrantEntryError);
+        expect(() => ordinaryCall(2)).toThrow(KernelReentrantEntryError);
+        expect(() => scopedCall(3)).toThrow(KernelReentrantEntryError);
       })).toBe(7);
       return undefined;
     });
@@ -1157,7 +1155,7 @@ describe("KernelEntryGate", () => {
     type Scope = Parameters<typeof invokeKernelEntryScopedOperation>[0];
     const gate = new KernelEntryGate();
     const implementation = vi.fn(() => 7);
-    const { gated } = testInstance(4, gate, { kernel_transfer_scratch_cancel: implementation });
+    const { gated } = testInstance(4, gate, { kernel_commit_process_exit: implementation });
     gate.runImmediateVoidIngress("forgery", (scope) => {
       expect(Reflect.ownKeys(scope)).toEqual([]);
       const prototype = Object.getPrototypeOf(scope) as {
@@ -1173,7 +1171,7 @@ describe("KernelEntryGate", () => {
           .toThrow(/requires a registered void-ingress scope/);
       }
       const scoped = createKernelEntryScopedInstance(gated, scope);
-      expect((scoped.exports.kernel_transfer_scratch_cancel as (token: bigint) => number)(1n))
+      expect((scoped.exports.kernel_commit_process_exit as (status: number) => number)(1))
         .toBe(7);
       return undefined;
     });
@@ -1184,20 +1182,20 @@ describe("KernelEntryGate", () => {
     type Scope = Parameters<typeof invokeKernelEntryScopedOperation>[0];
     const gate = new KernelEntryGate();
     const implementation = vi.fn(() => 0);
-    const { gated } = testInstance(4, gate, { kernel_transfer_scratch_cancel: implementation });
+    const { gated } = testInstance(4, gate, { kernel_commit_process_exit: implementation });
     let firstScope!: Scope;
-    let firstCall!: (token: bigint) => number;
+    let firstCall!: (status: number) => number;
     let firstDefer!: (operation: () => undefined) => undefined;
     gate.runImmediateVoidIngress("first", (scope, effects) => {
       firstScope = scope;
       firstCall = createKernelEntryScopedInstance(gated, scope)
-        .exports.kernel_transfer_scratch_cancel as (token: bigint) => number;
+        .exports.kernel_commit_process_exit as (status: number) => number;
       firstDefer = effects.deferObserverEffect;
       return undefined;
     });
     const stale = vi.fn(() => undefined);
     gate.runImmediateVoidIngress("second", () => {
-      expect(() => firstCall(1n)).toThrow(/scope is no longer active/);
+      expect(() => firstCall(1)).toThrow(/scope is no longer active/);
       expect(() => invokeKernelEntryScopedOperation(firstScope, gated, () => 0))
         .toThrow(/scope is no longer active/);
       expect(() => firstDefer(stale)).toThrow(/effect registration is no longer active/);
@@ -1211,7 +1209,7 @@ describe("KernelEntryGate", () => {
     const gate = new KernelEntryGate();
     const rawCancel = vi.fn(() => 0);
     const instance = testInstance(4, gate, {
-      kernel_transfer_scratch_cancel: rawCancel,
+      kernel_commit_process_exit: rawCancel,
     });
 
     expect(gate.runOrDeferVoidIngress("scoped façade", (scope) => {
@@ -1222,33 +1220,33 @@ describe("KernelEntryGate", () => {
       const injected = vi.fn(() => 0);
       expect(Reflect.set(
         scopedExports,
-        "kernel_transfer_scratch_cancel",
+        "kernel_commit_process_exit",
         injected,
       )).toBe(false);
       expect(Reflect.defineProperty(
         scopedExports,
-        "kernel_transfer_scratch_cancel",
+        "kernel_commit_process_exit",
         { value: injected },
       )).toBe(false);
       expect(Reflect.setPrototypeOf(scopedExports, { injected })).toBe(false);
       expect(Reflect.preventExtensions(scopedExports)).toBe(true);
-      const cancel = scoped.exports.kernel_transfer_scratch_cancel as
-        (token: bigint) => number;
+      const cancel = scoped.exports.kernel_commit_process_exit as
+        (status: number) => number;
       expect(Reflect.deleteProperty(
         scopedExports,
-        "kernel_transfer_scratch_cancel",
+        "kernel_commit_process_exit",
       )).toBe(true);
       expect(Reflect.set(
         scopedExports,
-        "kernel_transfer_scratch_cancel",
+        "kernel_commit_process_exit",
         injected,
       )).toBe(false);
       expect(Reflect.defineProperty(
         scopedExports,
-        "kernel_transfer_scratch_cancel",
+        "kernel_commit_process_exit",
         { value: injected },
       )).toBe(false);
-      expect(cancel(1n)).toBe(0);
+      expect(cancel(1)).toBe(0);
       expect(injected).not.toHaveBeenCalled();
       expect(rawCancel).toHaveBeenCalledOnce();
     })).toBe(false);
@@ -1259,7 +1257,7 @@ describe("KernelEntryGate", () => {
     const gateB = new KernelEntryGate();
     const gateBExport = vi.fn(() => 0);
     const { gated: gatedB } = testInstance(4, gateB, {
-      kernel_transfer_scratch_cancel: gateBExport,
+      kernel_commit_process_exit: gateBExport,
     });
 
     expect(gateA.runOrDeferVoidIngress("gate A", (scopeA) => {
@@ -1317,14 +1315,14 @@ describe("KernelEntryGate", () => {
             "first arrival",
             () => {
               order.push("first");
-              const later = gated.exports.kernel_transfer_scratch_cancel as
-                (token: bigint) => number;
-              expect(() => later(1n)).toThrow(KernelReentrantEntryError);
+              const later = gated.exports.kernel_commit_process_exit as
+                (status: number) => number;
+              expect(() => later(1)).toThrow(KernelReentrantEntryError);
             },
           )).toBe(true);
           return 0;
         }),
-        kernel_transfer_scratch_cancel: laterRaw,
+        kernel_commit_process_exit: laterRaw,
       };
       const instance = testInstance(pointerWidth, gate, implementations);
       gated = instance.gated;
@@ -1332,10 +1330,9 @@ describe("KernelEntryGate", () => {
         pointer: number | bigint,
         capacity: number,
         width: number,
-        retryToken: bigint,
       ) => number;
-      const later = gated.exports.kernel_transfer_scratch_cancel as
-        (token: bigint) => number;
+      const later = gated.exports.kernel_commit_process_exit as
+        (status: number) => number;
 
       // Queue this callback before the outer export queues the gate's drain.
       // Its ingress still arrived after "first" and may not overtake it.
@@ -1346,7 +1343,7 @@ describe("KernelEntryGate", () => {
             order.push("second");
           },
         )).toBe(true);
-        expect(() => later(2n)).toThrow(KernelReentrantEntryError);
+        expect(() => later(2)).toThrow(KernelReentrantEntryError);
       });
 
       expect(handle(
@@ -1355,7 +1352,7 @@ describe("KernelEntryGate", () => {
         pointerWidth,
         0n,
       )).toBe(0);
-      expect(() => later(3n)).toThrow(KernelReentrantEntryError);
+      expect(() => later(3)).toThrow(KernelReentrantEntryError);
       expect(order).toEqual([]);
 
       await preExistingPromise;
@@ -1364,7 +1361,7 @@ describe("KernelEntryGate", () => {
       // Generic FIFO callbacks and both overtaking attempts have zero export
       // authority. Only the later call after the queue is empty reaches Wasm.
       expect(laterRaw).not.toHaveBeenCalled();
-      expect(later(4n)).toBe(0);
+      expect(later(4)).toBe(0);
       expect(laterRaw).toHaveBeenCalledOnce();
     },
   );
@@ -1395,7 +1392,6 @@ describe("KernelEntryGate", () => {
         pointer: number | bigint,
         capacity: number,
         width: number,
-        retryToken: bigint,
       ) => number;
 
       let trapped!: Error & { cause?: unknown };
@@ -1438,7 +1434,7 @@ describe("KernelEntryGate", () => {
       const deferred = vi.fn();
       const fatal = new Error("synthetic fatal kernel state");
       const implementations: Record<string, unknown> = {
-        kernel_transfer_io_execute: vi.fn(() => {
+        kernel_commit_process_exit: vi.fn(() => {
           expect(gate.runOrDeferVoidIngress(
             "must be discarded",
             () => {
@@ -1450,39 +1446,12 @@ describe("KernelEntryGate", () => {
         }),
       };
       const { gated } = testInstance(pointerWidth, gate, implementations);
-      const execute = gated.exports.kernel_transfer_io_execute as (
-        pid: number,
-        tid: number,
-        token: bigint,
-        length: number | bigint,
-        syscall: number,
-        fd: number,
-        offset: bigint,
-        retryToken: bigint,
-      ) => number;
+      const execute = gated.exports.kernel_commit_process_exit as (status: number) => number;
 
-      expect(execute(
-        1,
-        1,
-        1n,
-        pointerWidth === 8 ? 0n : 0,
-        0,
-        0,
-        0n,
-        0n,
-      )).toBe(0);
+      expect(execute(0)).toBe(0);
       await Promise.resolve();
       expect(deferred).not.toHaveBeenCalled();
-      expect(() => execute(
-        1,
-        1,
-        1n,
-        pointerWidth === 8 ? 0n : 0,
-        0,
-        0,
-        0n,
-        0n,
-      )).toThrow(fatal);
+      expect(() => execute(0)).toThrow(fatal);
     },
   );
 });

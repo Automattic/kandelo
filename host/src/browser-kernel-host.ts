@@ -1599,16 +1599,6 @@ export class BrowserKernel {
     }) as Promise<boolean>;
   }
 
-  /** Wake any process blocked on reading the given pipe. */
-  wakeBlockedReaders(pipeIdx: number): void {
-    this.sendToKernel({ type: "wake_blocked_readers", pipeIdx });
-  }
-
-  /** Wake any process blocked on writing to the given pipe. */
-  wakeBlockedWriters(pipeIdx: number): void {
-    this.sendToKernel({ type: "wake_blocked_writers", pipeIdx });
-  }
-
   /**
    * Send an HTTP request to a server running inside the kernel and return
    * the parsed response. Bypasses real TCP — uses the kernel's

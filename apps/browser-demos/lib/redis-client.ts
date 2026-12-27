@@ -82,7 +82,6 @@ export class RedisBrowserClient {
 
     // Send command
     await this.kernel.pipeWrite(GLOBAL_PIPE_PID, this.recvPipeIdx, encoder.encode(cmd));
-    this.kernel.wakeBlockedReaders(this.recvPipeIdx);
 
     // Read response
     return await this.readResponse();

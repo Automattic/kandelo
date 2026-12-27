@@ -17,8 +17,6 @@ export interface KernelPipeTransport {
   pipeCloseWrite(pid: number, pipeIdx: number): void;
   pipeCloseRead(pid: number, pipeIdx: number): void;
   pipeIsWriteOpen(pid: number, pipeIdx: number): Promise<boolean>;
-  wakeBlockedReaders(pipeIdx: number): void;
-  wakeBlockedWriters(pipeIdx: number): void;
 }
 
 export type UninitializedKernelPipeOperation =

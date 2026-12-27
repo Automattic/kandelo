@@ -88,8 +88,8 @@ waits_in "$1" transfer-unix transfer-sendto transfer-readv transfer-writev trans
     transfer-timerfd transfer-signalfd transfer-terminal transfer-timeout transfer-cancel transfer-stopped
 waits_in "$1" copy queue-received queue-sent queue-timeout sysv semaphore
 waits_in "$1" poll-pipe poll-hangup poll-room poll-eventfd poll-timerfd poll-terminal poll-shutdown poll-timeout \
-    poll-cancel ppoll-ready select pselect-ready
-waits_in "$1" timer-repeats timer-alarm timer-absolute
+    poll-epoll poll-added poll-cancel ppoll-ready select pselect-ready
+waits_in "$1" open timer-repeats timer-alarm timer-overrun timer-absolute timer-silent timer-ends
 echo "Wasmtime guest waited in calls on pipes, sockets, events, timers, a terminal, queues and semaphores"
 "$runner" image "$work/spawn.kandelo-disk" "$work/spawn.wasm"
 "$runner" exec "$1" "$work/spawn.kandelo-disk" "$work/spawn.wasm" -- spawn > "$work/stdout"

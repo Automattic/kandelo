@@ -30,6 +30,7 @@
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/soundcard.h>
+#include <sys/stat.h>
 #include <sys/time.h>
 #include <sys/timerfd.h>
 #include <sys/uio.h>
@@ -1213,6 +1214,42 @@ static void poll_cancel(void) {
     CHECK(pthread_join(call.thread, &result) == 0 && result == PTHREAD_CANCELED);
 }
 
+/* An open of a FIFO waits for the other side. */
+static ssize_t call_open(struct call *c) { return open("/tmp/blocked-fifo", c->fd); }
+
+static void open_waits(int mine, int other) {
+    struct call call;
+    unlink("/tmp/blocked-fifo");
+    CHECK(mkfifo("/tmp/blocked-fifo", 0600) == 0);
+    start(&call, mine, call_open);
+    /* What waits is the open, not the name. */
+    int last = open("/tmp/blocked-fifo", other);
+    CHECK(last >= 0 && unlink("/tmp/blocked-fifo") == 0);
+    finish(&call);
+    CHECK(call.result >= 0 && call.result != last);
+    int out = mine == O_WRONLY ? (int)call.result : last, in = mine == O_WRONLY ? last : (int)call.result;
+    char byte;
+    CHECK(write(out, "x", 1) == 1 && read(in, &byte, 1) == 1 && byte == 'x');
+    close(out);
+    close(in);
+}
+
+static void open_reads(void) { open_waits(O_RDONLY, O_WRONLY); }
+static void open_writes(void) { open_waits(O_WRONLY, O_RDONLY); }
+
+static void open_cancelled(void) {
+    struct call call;
+    void *result;
+    unlink("/tmp/blocked-fifo");
+    CHECK(mkfifo("/tmp/blocked-fifo", 0600) == 0);
+    start(&call, O_RDONLY, call_open);
+    CHECK(pthread_cancel(call.thread) == 0);
+    CHECK(pthread_join(call.thread, &result) == 0 && result == PTHREAD_CANCELED);
+    /* It gave up its place: no reader is there. */
+    CHECK(open("/tmp/blocked-fifo", O_WRONLY | O_NONBLOCK) == -1 && errno == ENXIO);
+    CHECK(unlink("/tmp/blocked-fifo") == 0);
+}
+
 /* Timers that send this program a signal. */
 static void hold_signal(int signal) {
     sigset_t held;
@@ -1414,6 +1451,9 @@ static const struct { const char *name; void (*run)(void); } cases[] = {
     { "select-timeout", select_time },
     { "pselect-signal", pselect_signal },
     { "pselect-ready", pselect_ready },
+    { "open-reader", open_reads },
+    { "open-writer", open_writes },
+    { "open-cancel", open_cancelled },
     { "timer-repeats", timer_repeats },
     { "timer-alarm", timer_alarm },
     { "timer-overrun", timer_overrun },

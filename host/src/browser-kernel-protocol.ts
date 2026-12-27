@@ -51,8 +51,6 @@ export type {
   PtyWriteMessage,
   SetStdinDataMessage,
   TerminateProcessMessage,
-  WakeBlockedReadersMessage,
-  WakeBlockedWritersMessage,
   HttpRequestMessage,
   PrepareVfsDirectoryMessage,
   WriteVfsFileMessage,
@@ -102,8 +100,6 @@ import type {
   PtyWriteMessage,
   SetStdinDataMessage,
   TerminateProcessMessage,
-  WakeBlockedReadersMessage,
-  WakeBlockedWritersMessage,
   HttpRequestMessage,
   PrepareVfsDirectoryMessage,
   WriteVfsFileMessage,
@@ -478,8 +474,6 @@ export type MainToKernelMessage =
   | PipeCloseReadMessage
   | PipeCloseWriteMessage
   | PipeIsWriteOpenMessage
-  | WakeBlockedReadersMessage
-  | WakeBlockedWritersMessage
   | IsStdinConsumedMessage
   | SignalProcessMessage
   | PickListenerTargetMessage

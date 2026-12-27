@@ -9,14 +9,6 @@ import {
 const reservationSettlementAllowances = [
   {
     owner:
-      "CentralizedKernelWorker.#executeReservedChannelDispatch",
-    why:
-      "The catch records the branded execute trap, then its finally revokes "
-      + "the lease and deliberately skips cancellation because Rust settlement "
-      + "is unknown before throwing one fatal wrapper.",
-  },
-  {
-    owner:
       "CentralizedKernelWorker.#replaceProcessMetadataWithinKernelEntry",
     why:
       "The metadata transaction catch records a branded stage or commit trap "
@@ -255,7 +247,6 @@ describe("kernel export-failure catch audit", () => {
     );
     expect(formatKernelExportFailureAudit(result)).toEqual([]);
     expect(result.exportBearingOwners).toEqual(expect.arrayContaining([
-      "CentralizedKernelWorker.#beginLargeTransferScratch",
       "CentralizedKernelWorker.#handleSpawn",
     ]));
   });

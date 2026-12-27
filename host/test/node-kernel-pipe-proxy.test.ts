@@ -95,17 +95,13 @@ describe("NodeKernelHost kernel-pipe proxy parity", () => {
     await expect(openPromise).resolves.toBe(true);
   });
 
-  it("forwards close and wake notifications without a response channel", () => {
+  it("forwards closes without a response channel", () => {
     const { host, sent } = fixture();
     host.pipeCloseWrite(0, 20);
     host.pipeCloseRead(0, 21);
-    host.wakeBlockedReaders(20);
-    host.wakeBlockedWriters(21);
-    expect(sent.slice(-4)).toEqual([
+    expect(sent.slice(-2)).toEqual([
       { type: "pipe_close_write", pid: 0, pipeIdx: 20 },
       { type: "pipe_close_read", pid: 0, pipeIdx: 21 },
-      { type: "wake_blocked_readers", pipeIdx: 20 },
-      { type: "wake_blocked_writers", pipeIdx: 21 },
     ]);
   });
 
@@ -117,7 +113,6 @@ describe("NodeKernelHost kernel-pipe proxy parity", () => {
 
     expect(entry).toContain("kernelWorker.readPipeAvailable(msg.pid, msg.pipeIdx)");
     expect(entry).toContain("kernelWorker.writePipeData(msg.pid, msg.pipeIdx, msg.data)");
-    expect(entry).toContain("kernelWorker.notifyPipeReadable(msg.pipeIdx)");
     expect(entry).toContain("kernelWorker.injectConnection(");
     expect(entry).toContain("kernelWorker.closePipeRead(msg.pid, msg.pipeIdx)");
     expect(entry).toContain("kernelWorker.closePipeWrite(msg.pid, msg.pipeIdx)");

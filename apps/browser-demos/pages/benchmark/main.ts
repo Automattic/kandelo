@@ -450,7 +450,6 @@ async function runWordPress(): Promise<Record<string, number>> {
       "GET / HTTP/1.0\r\nHost: localhost\r\nConnection: close\r\n\r\n",
     );
     await kernel.pipeWrite(0, recvPipeIdx, httpReq);
-    kernel.wakeBlockedReaders(recvPipeIdx);
 
     // Wait for first bytes of HTTP response (time to first byte)
     const deadline = Date.now() + 180_000;

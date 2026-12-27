@@ -184,7 +184,6 @@ The footer shows pending pipe reader/writer counts — non-zero values at shutdo
 
 - Only available in Node.js (relies on `process.env`).
 - Measures host-side wall-clock time, which includes both kernel Wasm execution and any host I/O (filesystem, network). It does not isolate kernel computation from host latency.
-- Retry counts track how often a syscall was re-queued due to EAGAIN, not the total number of underlying host retries.
 
 The syscall trace subscription is independent of the timing profiler. Call
 `subscribeSyscalls()` on a running Node or browser kernel host to receive trace

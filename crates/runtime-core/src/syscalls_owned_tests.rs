@@ -9,30 +9,8 @@ fn call(proc: &mut Process, host: &mut MockHostIO, packet: W::Packet) -> W::Pack
     sys_ioctl(proc, host, -1, W::REQUEST, &mut bytes).unwrap();
     let response: W::Packet = unsafe { core::ptr::read_unaligned(bytes.as_ptr().cast()) };
     assert_eq!(response.magic, W::MAGIC);
-    if matches!(response.action, W::MMAP | W::MMAP_EXACT) && response.state == W::PENDING && response.result == 0 {
-        // This fixture models the host's accepted construction decision. Real
-        // Wasm Memory grow/zero/prime belongs to the matching adapter tests.
-        let tid = current_tid_for_process(proc);
-        crate::owned_resource::finish_mapping(
-            proc,
-            &mut AdvisoryLockManager::new(),
-            host,
-            tid,
-            response.token,
-            response.transaction,
-            0,
-        )
-        .unwrap();
-        return call(
-            proc,
-            host,
-            W::Packet {
-                action: W::READ_LAST,
-                token: response.token,
-                transaction: response.transaction,
-                ..Default::default()
-            },
-        );
+    if matches!(response.action, W::MMAP | W::MMAP_EXACT) {
+        assert_ne!(response.state, W::PENDING, "a mapping is made before it is answered");
     }
     response
 }

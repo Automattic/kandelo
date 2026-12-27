@@ -4510,15 +4510,6 @@ fixedSize: {}, maxCallerSize: {} }},\n",
         shared::extension_requests::PSYNC_V1));
     out.push_str(&format!("export const EXTENSION_REQUEST_STACK_FAULT_V1 = {} as const;\n\n",
         shared::extension_requests::STACK_FAULT_V1));
-    out.push_str("export function kernelRetryResultIsFinal(request: number): boolean {\n");
-    out.push_str("  return ");
-    for (i, number) in shared::host_abi::KERNEL_FINAL_RETRY_RESULTS.iter().enumerate() {
-        if i != 0 { out.push_str(" || "); }
-        out.push_str(&format!("request === {number}"));
-    }
-    out.push_str(";\n}\n\n");
-    let guest_calls: Vec<String> = shared::host_abi::GUEST_CALLS.iter().map(u32::to_string).collect();
-    out.push_str(&format!("export const GUEST_CALLS: ReadonlySet<number> = new Set([{}]);\n\n", guest_calls.join(", ")));
     out.push_str("export const SYSCALL_ARGS: Record<number, SyscallArgDesc[]> = {\n");
     for entry in shared::host_abi::SYSCALL_ARG_DESCRIPTORS
         .iter()
@@ -5420,8 +5411,6 @@ fn declared_snapshot_sections() -> Sections {
     s.add(KernelHost, "kifs_stat_certificate_wire", json!(
         shared::stat_cache_wire::FIELDS.iter().copied().collect::<BTreeMap<_, _>>()
     ));
-    s.add(KernelHost, "guest_calls", json!(shared::host_abi::GUEST_CALLS));
-    s.add(KernelHost, "kernel_final_retry_results", json!(shared::host_abi::KERNEL_FINAL_RETRY_RESULTS));
     s.add(Program, "ioctl_request_contracts", ioctl_request_contracts());
     s.add(Program, "ioctl_request_families", ioctl_request_families());
     s.add(Program, "channel_status_codes", channel_status_codes());

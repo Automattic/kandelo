@@ -11,11 +11,19 @@
 //! An argument the kernel follows itself
 //! ([`SyscallArgSize::KernelDereferenced`]) stays the program's address.
 
-use wasm_posix_shared::abi::extended_syscalls::SYS_ACCEPT4;
+use wasm_posix_shared::abi::extended_syscalls as ext;
+use wasm_posix_shared::channel::DATA_SIZE;
 use wasm_posix_shared::channel_scalar::{self, ChannelScalarKind};
-use wasm_posix_shared::host_abi::{SyscallArgDesc, SyscallArgDirection, SyscallArgSize};
-use wasm_posix_shared::kernel_scratch_wire::SOCKADDR_STORAGE_BYTES;
-use wasm_posix_shared::platform_limits::MAX_REPORTABLE_TRANSFER_BYTES;
+use wasm_posix_shared::host_abi::{SyscallArgCopyOutLength, SyscallArgDesc, SyscallArgDirection, SyscallArgSize};
+use wasm_posix_shared::ioctl_contract::{IoctlArgKind, IoctlDirection, request_contract};
+use wasm_posix_shared::kernel_scratch_wire::{
+    PRCTL_NAME_BYTES, SOCKADDR_STORAGE_BYTES, SOCKET_OPTION_INPUT_MAX_BYTES, SOCKET_OPTION_MAX_BYTES,
+};
+use wasm_posix_shared::platform_limits::{
+    MAX_REPORTABLE_TRANSFER_BYTES, NAME_MAX_BYTES, NGROUPS_MAX, PROCESS_METADATA_ENTRY_MAX_BYTES,
+    XATTR_SIZE_MAX_BYTES,
+};
+use wasm_posix_shared::prctl::{PR_GET_NAME, PR_SET_NAME};
 use wasm_posix_shared::{Errno, ProcessMemoryAccess, Syscall};
 
 use crate::IoBuffer;
@@ -28,7 +36,7 @@ const MAX_COPIES: usize = 3;
 /// An address argument and the kernel's copy of what it names.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Copied {
-    desc: &'static SyscallArgDesc,
+    desc: SyscallArgDesc,
     address: u64,
     /// Where the copy starts, in bytes.
     offset: usize,
@@ -76,21 +84,97 @@ pub fn scalar_arguments(nr: u32, raw: &[i64; 6], pointer_width: u8) -> Result<[i
 /// The most bytes a result of this argument can have, for one whose room the
 /// program gives in memory of its own.
 fn largest_result(nr: u32, index: usize) -> Option<usize> {
-    let names_a_socket = match Syscall::from_u32(nr) {
-        Some(Syscall::Recvfrom) => index == 4,
-        Some(Syscall::Accept) => index == 1,
-        _ => nr == SYS_ACCEPT4 && index == 1,
-    };
-    names_a_socket.then_some(SOCKADDR_STORAGE_BYTES as usize)
+    match (Syscall::from_u32(nr), index) {
+        (Some(Syscall::Recvfrom), 4)
+        | (Some(Syscall::Accept | Syscall::Getsockname | Syscall::Getpeername), 1) => {
+            Some(SOCKADDR_STORAGE_BYTES as usize)
+        }
+        (Some(Syscall::Getsockopt), 3) => Some(SOCKET_OPTION_MAX_BYTES as usize),
+        (None, 1) if nr == ext::SYS_ACCEPT4 => Some(SOCKADDR_STORAGE_BYTES as usize),
+        _ => None,
+    }
+}
+
+/// The most bytes a call can use of a buffer that the program may make any
+/// size. A program that offers more offers this much.
+fn largest_use(nr: u32, index: usize) -> Option<usize> {
+    match (Syscall::from_u32(nr), nr, index) {
+        (Some(Syscall::Readdir), _, 2) => Some(NAME_MAX_BYTES),
+        (Some(Syscall::GetEnv), _, 1) => Some(PROCESS_METADATA_ENTRY_MAX_BYTES),
+        // May say less than it could: the program asks again.
+        (Some(Syscall::Getdents64), _, 1) => Some(DATA_SIZE),
+        (_, ext::SYS_GETXATTR | ext::SYS_LGETXATTR | ext::SYS_FGETXATTR, 2)
+        | (_, ext::SYS_LISTXATTR | ext::SYS_LLISTXATTR | ext::SYS_FLISTXATTR, 1) => Some(XATTR_SIZE_MAX_BYTES),
+        (_, ext::SYS_MQ_TIMEDRECEIVE, 1) => Some(MAX_REPORTABLE_TRANSFER_BYTES),
+        _ => None,
+    }
 }
 
 /// Refuse an argument larger than the call could use, before it is copied.
 fn check_size(nr: u32, index: usize, size: usize) -> Result<(), Errno> {
-    let limit = match (Syscall::from_u32(nr), index) {
-        (Some(Syscall::Sendto), 4) | (Some(Syscall::Connect), 1) => SOCKADDR_STORAGE_BYTES as usize,
-        _ => MAX_REPORTABLE_TRANSFER_BYTES,
+    let (limit, error) = match (Syscall::from_u32(nr), nr, index) {
+        (Some(Syscall::Sendto), _, 4) | (Some(Syscall::Connect | Syscall::Bind), _, 1) => {
+            (SOCKADDR_STORAGE_BYTES as usize, Errno::EINVAL)
+        }
+        (Some(Syscall::Setsockopt), _, 3) => (SOCKET_OPTION_INPUT_MAX_BYTES as usize, Errno::EINVAL),
+        (Some(Syscall::Setgroups), _, 1) => (NGROUPS_MAX * 4, Errno::EINVAL),
+        (_, ext::SYS_SETXATTR | ext::SYS_LSETXATTR | ext::SYS_FSETXATTR, 2) => (XATTR_SIZE_MAX_BYTES, Errno::E2BIG),
+        _ => (MAX_REPORTABLE_TRANSFER_BYTES, Errno::EINVAL),
     };
-    if size > limit { Err(Errno::EINVAL) } else { Ok(()) }
+    if size > limit { Err(error) } else { Ok(()) }
+}
+
+/// The address argument of a call whose second argument says what it does:
+/// `ioctl` and `prctl`. Fills in the numbers that depend on it. `None` for a
+/// call that takes only numbers.
+fn argument_of_request(
+    nr: u32,
+    raw: &[i64; 6],
+    args: &mut [i64; 6],
+    pointer_width: u8,
+) -> Result<Option<SyscallArgDesc>, Errno> {
+    let desc = |arg_index, direction, size| SyscallArgDesc {
+        arg_index,
+        direction,
+        size: SyscallArgSize::Fixed { size },
+        nullable: false,
+        required: true,
+        copy_out_length: None,
+    };
+    if Syscall::from_u32(nr) == Some(Syscall::Ioctl) {
+        let contract = request_contract(raw[1] as u32);
+        (args[2], args[3]) = (0, 0);
+        // A request nobody knows still reaches its device, which refuses it.
+        let Some(contract) = contract else { return Ok(None) };
+        let size = contract.size_for_pointer_width(pointer_width).ok_or(Errno::EOVERFLOW)?;
+        let direction = match (contract.arg_kind, contract.direction) {
+            (IoctlArgKind::None, _) => return Ok(None),
+            (IoctlArgKind::ScalarI32, _) => {
+                // An `int`: the rest of the word may hold anything.
+                args[2] = i64::from(raw[2] as u32);
+                return Ok(None);
+            }
+            (_, IoctlDirection::None) => return Err(Errno::EIO),
+            (_, IoctlDirection::In) => SyscallArgDirection::In,
+            (_, IoctlDirection::Out) => SyscallArgDirection::Out,
+            (_, IoctlDirection::InOut) => SyscallArgDirection::InOut,
+        };
+        args[3] = i64::from(size);
+        return Ok(Some(desc(2, direction, size)));
+    }
+    let direction = match raw[0] as u32 {
+        PR_SET_NAME => SyscallArgDirection::In,
+        PR_GET_NAME => SyscallArgDirection::Out,
+        _ => {
+            args[1] = i64::from(raw[1] as u32);
+            return Ok(None);
+        }
+    };
+    Ok(Some(desc(1, direction, PRCTL_NAME_BYTES)))
+}
+
+fn takes_a_request(nr: u32) -> bool {
+    nr == Syscall::Ioctl as u32 || nr == ext::SYS_PRCTL
 }
 
 impl GuestRequest {
@@ -109,8 +193,16 @@ impl GuestRequest {
             data: IoBuffer::new(),
             copies: [None; MAX_COPIES],
         };
-        let descriptor = wasm_posix_shared::host_abi::request_arg_descriptor(nr);
-        let descs = descriptor.map_or(&[][..], |descriptor| descriptor.args);
+        let own;
+        let descs = if takes_a_request(nr) {
+            own = argument_of_request(nr, &raw, &mut request.args, pointer_width)?;
+            own.as_slice()
+        } else {
+            wasm_posix_shared::host_abi::request_arg_descriptor(nr).map_or(&[][..], |descriptor| descriptor.args)
+        };
+        if nr == ext::SYS_SCHED_GETAFFINITY && (request.args[1] < 4 || request.args[1] % 4 != 0) {
+            return Err(Errno::EINVAL);
+        }
         // Read once, whatever the order of the descriptions: the room for a
         // result and the word that says how much there is must agree.
         let mut lengths = [None; 6];
@@ -134,25 +226,58 @@ impl GuestRequest {
         for desc in descs {
             let index = desc.arg_index as usize;
             let length = match desc.size {
-                SyscallArgSize::KernelDereferenced => continue,
+                SyscallArgSize::KernelDereferenced => {
+                    request.args[index] = address(raw[index], pointer_width)? as i64;
+                    continue;
+                }
                 SyscallArgSize::Arg { arg_index, multiplier, add } => {
-                    let count = usize::try_from(request.args[arg_index as usize]).map_err(|_| Errno::EINVAL)?;
-                    count
+                    let count = &mut request.args[arg_index as usize];
+                    if let Some(most) = largest_use(nr, index) {
+                        // A size, which may be more than an `i64` holds.
+                        *count = (*count as u64).min(most as u64) as i64;
+                    }
+                    let count = usize::try_from(*count).map_err(|_| Errno::EINVAL)?;
+                    let length = count
                         .checked_mul(multiplier as usize)
                         .and_then(|length| length.checked_add(add as usize))
-                        .ok_or(Errno::EINVAL)?
+                        .ok_or(Errno::EINVAL)?;
+                    match desc.copy_out_length {
+                        // It never holds more entries than that.
+                        Some(SyscallArgCopyOutLength::ReturnValue { multiplier, max_value }) => {
+                            length.min(max_value as usize * multiplier as usize)
+                        }
+                        _ => length,
+                    }
                 }
                 SyscallArgSize::Deref { arg_index } => lengths[arg_index as usize].unwrap_or(0) as usize,
                 SyscallArgSize::Fixed { size } => size as usize,
                 SyscallArgSize::ProcessLayout { wasm32_size, wasm64_size } => {
                     if pointer_width == 4 { wasm32_size as usize } else { wasm64_size as usize }
                 }
-                SyscallArgSize::CString { .. } => return Err(Errno::ENOSYS),
+                SyscallArgSize::CString { max_bytes, too_long_errno } => {
+                    let at = address(raw[index], pointer_width)?;
+                    if at == 0 && !desc.required {
+                        request.args[index] = 0;
+                        continue;
+                    }
+                    let too_long = Errno::from_u32(too_long_errno).ok_or(Errno::EIO)?;
+                    let offset = request.data.len() * 8;
+                    let size = request.read_string(host, pid, at, max_bytes as usize, too_long)?;
+                    request.copies[copied] = Some(Copied { desc: *desc, address: at, offset, size });
+                    copied += 1;
+                    continue;
+                }
             };
             // An empty buffer's address is not looked at.
             let ignored = length == 0 && matches!(desc.size, SyscallArgSize::Arg { .. });
-            let at = if ignored { 0 } else { address(raw[index], pointer_width)? };
-            if at == 0 && !ignored {
+            let mut at = if ignored { 0 } else { address(raw[index], pointer_width)? };
+            if nr == ext::SYS_SCHED_GETAFFINITY
+                && (at == 0 || host.proc_validate_range(pid, at, length, ProcessMemoryAccess::Write) < 0)
+            {
+                // Whether the task exists comes first. No program has the last
+                // byte of all memory, so writing the answer there fails.
+                at = u64::MAX;
+            } else if at == 0 && !ignored {
                 if desc.required {
                     return Err(Errno::EFAULT);
                 }
@@ -161,6 +286,7 @@ impl GuestRequest {
             }
             check_size(nr, index, length)?;
             if length != 0
+                && at != u64::MAX
                 && desc.direction != SyscallArgDirection::In
                 && host.proc_validate_range(pid, at, length, ProcessMemoryAccess::Write) < 0
             {
@@ -178,8 +304,13 @@ impl GuestRequest {
                     None => {}
                 }
             }
-            request.copies[copied] = Some(Copied { desc, address: at, offset, size: length });
+            request.copies[copied] = Some(Copied { desc: *desc, address: at, offset, size: length });
             copied += 1;
+        }
+        if Syscall::from_u32(nr) == Some(Syscall::SetEnv)
+            && request.copies.iter().flatten().map(|copy| copy.size).sum::<usize>() > PROCESS_METADATA_ENTRY_MAX_BYTES + 1
+        {
+            return Err(Errno::E2BIG);
         }
         // The copies do not move any more.
         let start = request.data.as_ptr() as usize;
@@ -189,6 +320,45 @@ impl GuestRequest {
             request.args[copy.desc.arg_index as usize] = (start + offset) as i64;
         }
         Ok(request)
+    }
+
+    /// Copy the string at `at`, which with its NUL has at most `limit` bytes.
+    /// Returns its size.
+    fn read_string(
+        &mut self,
+        host: &mut dyn HostIO,
+        pid: i32,
+        at: u64,
+        limit: usize,
+        too_long: Errno,
+    ) -> Result<usize, Errno> {
+        // Divides the size of a page, which is the least a program has: what
+        // follows the string's end may not be there.
+        const STEP: usize = 256;
+        if at == 0 {
+            return Err(Errno::EFAULT);
+        }
+        let start = self.data.len() * 8;
+        let mut size = 0;
+        while size < limit {
+            let from = at.checked_add(size as u64).ok_or(Errno::EFAULT)?;
+            let step = (STEP - (from % STEP as u64) as usize).min(limit - size);
+            let words = (start + size + step).div_ceil(8);
+            self.data.try_reserve(words - self.data.len())?;
+            self.data.resize(words, 0);
+            let bytes = &mut self.bytes_mut()[start + size..start + size + step];
+            if host.proc_read_bytes(pid, from, bytes) < 0 {
+                return Err(Errno::EFAULT);
+            }
+            if let Some(end) = bytes.iter().position(|&byte| byte == 0) {
+                size += end + 1;
+                // The next copy follows this one.
+                self.data.truncate((start + size).div_ceil(8));
+                return Ok(size);
+            }
+            size += step;
+        }
+        Err(too_long)
     }
 
     /// The arguments as the dispatcher takes them.
@@ -212,20 +382,30 @@ impl GuestRequest {
     }
 
     /// Copy the results of the call to the program. `result` is what it
-    /// returned, or `None` if it failed.
+    /// returned, or `None` if it failed. An `ioctl` that failed or has to wait
+    /// still says how far it got.
     pub fn write_results(&self, host: &mut dyn HostIO, pid: u32, result: Option<i64>) -> Result<(), Errno> {
         for copy in self.copies.iter().flatten() {
             let size = match (copy.desc.direction, copy.desc.size, result) {
-                (SyscallArgDirection::In, ..) | (.., None) => continue,
+                (SyscallArgDirection::In, ..) => continue,
+                (SyscallArgDirection::InOut, ..) if takes_a_request(self.nr) => copy.size,
+                (.., None) => continue,
                 (SyscallArgDirection::InOut, ..) => copy.size,
-                // A datagram may be longer than the room for it.
-                (SyscallArgDirection::Out, SyscallArgSize::Arg { .. }, Some(result)) => {
-                    copy.size.min(usize::try_from(result).unwrap_or(0))
+                (SyscallArgDirection::Out, size, Some(result)) => {
+                    let result = usize::try_from(result).unwrap_or(0);
+                    copy.size.min(match (copy.desc.copy_out_length, size) {
+                        (Some(SyscallArgCopyOutLength::U32Field { arg_index, offset }), _) => {
+                            self.word_of(arg_index, offset)? as usize
+                        }
+                        (Some(SyscallArgCopyOutLength::ReturnValue { multiplier, .. }), _) => {
+                            result.saturating_mul(multiplier as usize)
+                        }
+                        // A datagram may be longer than the room for it.
+                        (None, SyscallArgSize::Arg { .. }) => result,
+                        (None, SyscallArgSize::Deref { arg_index }) => self.word_of(arg_index, 0)? as usize,
+                        (None, _) => copy.size,
+                    })
                 }
-                (SyscallArgDirection::Out, SyscallArgSize::Deref { arg_index }, _) => {
-                    copy.size.min(self.word_of(arg_index)? as usize)
-                }
-                (SyscallArgDirection::Out, ..) => copy.size,
             };
             let bytes = &self.bytes()[copy.offset..copy.offset + size];
             if size != 0 && host.proc_write_bytes(pid as i32, copy.address, bytes) < 0 {
@@ -241,8 +421,9 @@ impl GuestRequest {
         self.bytes().get(copy.offset..copy.offset + copy.size)
     }
 
-    fn word_of(&self, index: u8) -> Result<u32, Errno> {
-        let word = self.argument(index).and_then(|bytes| bytes.get(..4)).ok_or(Errno::EIO)?;
+    fn word_of(&self, index: u8, offset: u32) -> Result<u32, Errno> {
+        let offset = offset as usize;
+        let word = self.argument(index).and_then(|bytes| bytes.get(offset..offset + 4)).ok_or(Errno::EIO)?;
         Ok(u32::from_le_bytes(word.try_into().map_err(|_| Errno::EIO)?))
     }
 }
@@ -333,5 +514,117 @@ mod tests {
         assert_eq!((args[0], args[2], args[3]), (-1, 0x8000_0000, 1 << 40));
         assert_eq!(scalar_arguments(nr, &[0, 0, 1 << 40, 0, 0, 0], 4), Err(Errno::EINVAL));
         assert_eq!(scalar_arguments(nr, &[0, 0, 1 << 40, 0, 0, 0], 8).unwrap()[2], 1 << 40);
+    }
+
+    #[test]
+    fn a_string_ends_where_the_program_ended_it() {
+        let mut host = GuestMemoryHost::new(0, 0x4000);
+        let long = [b'a'; 700];
+        host.poke(0x10f0, &long);
+        let request = read(&mut host, Syscall::Open, [0x10f0, 0, 0, 0, 0, 0]).unwrap();
+        assert_eq!(request.argument(0).unwrap(), [&long[..], b"\0"].concat());
+        // The last string of the program's memory, and one that does not end in it.
+        host.poke(0x3ffb, b"/etc\0");
+        assert_eq!(read(&mut host, Syscall::Open, [0x3ffb, 0, 0, 0, 0, 0]).unwrap().argument(0).unwrap(), b"/etc\0");
+        host.poke(0x3fff, b"c");
+        assert_eq!(read(&mut host, Syscall::Open, [0x3ffb, 0, 0, 0, 0, 0]), Err(Errno::EFAULT));
+        assert_eq!(read(&mut host, Syscall::Open, [0; 6]), Err(Errno::EFAULT));
+        let mut host = GuestMemoryHost::new(0, 0x4000);
+        host.poke(0x1000, &[b'a'; 4096]);
+        assert_eq!(read(&mut host, Syscall::Open, [0x1000, 0, 0, 0, 0, 0]), Err(Errno::ENAMETOOLONG));
+        // The dispatcher checks that copies follow each other.
+        host.poke(0x2000, b"name\0");
+        let pair = read(&mut host, Syscall::Rename, [0x2000, 0x2000, 0, 0, 0, 0]).unwrap();
+        assert_eq!((pair.args()[1] - pair.args()[0], pair.region().unwrap().end().unwrap()), (8, pair.args()[0] as usize + 16));
+        // Two strings that are one entry.
+        host.poke(0x2ffb, b"X\0");
+        assert_eq!(read(&mut host, Syscall::SetEnv, [0x2ffb, 0x3000, 1, 0, 0, 0]).unwrap().argument(1).unwrap(), b"\0");
+    }
+
+    #[test]
+    fn what_an_ioctl_takes_depends_on_the_request() {
+        use wasm_posix_shared::ioctl_contract::IOCTL_REQUEST_CONTRACTS;
+        let mut host = GuestMemoryHost::new(0, 0x4000);
+        host.poke(DATA, &[7; 64]);
+        let find = |kind, direction| {
+            IOCTL_REQUEST_CONTRACTS.iter()
+                .find(|contract| contract.arg_kind == kind && contract.direction == direction
+                    && contract.wasm32_size.is_some_and(|size| size <= 64))
+                .unwrap()
+        };
+        let mut call = |request: u32, argument: i64| {
+            read(&mut host, Syscall::Ioctl, [3, i64::from(request as i32), argument, 99, 0, 0])
+        };
+        let numbers = |request: GuestRequest| (request.args()[2], request.args()[3], request.copies[0].is_some());
+        assert_eq!(numbers(call(0xdead_beef, DATA as i64).unwrap()), (0, 0, false), "nobody knows it");
+        let none = find(IoctlArgKind::None, IoctlDirection::None).request;
+        assert_eq!(numbers(call(none, DATA as i64).unwrap()), (0, 0, false));
+        let number = find(IoctlArgKind::ScalarI32, IoctlDirection::None).request;
+        assert_eq!(numbers(call(number, 5 | 1 << 40).unwrap()), (5, 0, false));
+        let both = find(IoctlArgKind::Pointer, IoctlDirection::InOut);
+        assert_eq!(call(both.request, 0), Err(Errno::EFAULT));
+        let mut request = call(both.request, DATA as i64).unwrap();
+        assert_eq!(request.args()[3], i64::from(both.wasm32_size.unwrap()));
+        assert_eq!(request.argument(2).unwrap()[..4], [7; 4]);
+        request.bytes_mut()[0] = 9;
+        request.write_results(&mut host, 1, None).unwrap();
+        assert_eq!(host.peek(DATA, 1), [9], "a failed one says how far it got");
+    }
+
+    #[test]
+    fn a_program_names_its_thread_with_an_address_and_nothing_else() {
+        let mut host = GuestMemoryHost::new(0, 0x4000);
+        host.poke(DATA, b"worker\0");
+        let mut call = |option: u32, argument| {
+            GuestRequest::read(&mut host, 1, 4, ext::SYS_PRCTL, &[i64::from(option), argument, 0, 0, 0, 0])
+        };
+        assert_eq!(call(PR_SET_NAME, DATA as i64).unwrap().argument(1).unwrap()[..7], *b"worker\0");
+        assert_eq!(call(PR_GET_NAME, 0), Err(Errno::EFAULT));
+        assert_eq!(call(1, 1 << 40 | 9).unwrap().args()[1], 9);
+    }
+
+    #[test]
+    fn a_result_is_as_long_as_the_call_says() {
+        let mut host = GuestMemoryHost::new(0, 0x4000);
+        // Counts groups, not bytes, and has no room for more than there can be.
+        let count = NGROUPS_MAX as i64 * 8;
+        let mut groups = read(&mut host, Syscall::Getgroups, [count, DATA as i64, 0, 0, 0, 0]).unwrap();
+        assert_eq!((groups.args()[0], groups.argument(1).unwrap().len()), (count, NGROUPS_MAX * 4));
+        groups.bytes_mut().fill(5);
+        groups.write_results(&mut host, 1, Some(2)).unwrap();
+        assert_eq!(host.peek(DATA, 12), [5, 5, 5, 5, 5, 5, 5, 5, 0, 0, 0, 0]);
+        // More room than a list of names can take.
+        let list = [DATA as i64, 0x3000, -1, 0, 0, 0];
+        host.poke(DATA, b"/\0");
+        assert_eq!(GuestRequest::read(&mut host, 1, 8, ext::SYS_LISTXATTR, &list), Err(Errno::EFAULT));
+        let list = [DATA as i64, 0x3000, 16, 0, 0, 0];
+        assert_eq!(GuestRequest::read(&mut host, 1, 8, ext::SYS_LISTXATTR, &list).unwrap().args()[2], 16);
+        let value = [DATA as i64, DATA as i64, 0x3000, XATTR_SIZE_MAX_BYTES as i64 + 1, 0, 0];
+        assert_eq!(GuestRequest::read(&mut host, 1, 8, ext::SYS_SETXATTR, &value), Err(Errno::E2BIG));
+    }
+
+    #[test]
+    fn an_unknown_task_matters_more_than_where_its_processors_go() {
+        let mut host = GuestMemoryHost::new(0, 0x4000);
+        let mut call = |size, at| GuestRequest::read(&mut host, 1, 4, ext::SYS_SCHED_GETAFFINITY, &[0, size, at, 0, 0, 0]);
+        assert_eq!(call(3, DATA as i64), Err(Errno::EINVAL));
+        for nowhere in [0, 0x9000] {
+            let request = call(4, nowhere).unwrap();
+            assert_eq!(request.write_results(&mut GuestMemoryHost::new(0, 0x4000), 1, Some(4)), Err(Errno::EFAULT));
+        }
+    }
+
+    #[test]
+    fn every_described_call_fits() {
+        use wasm_posix_shared::host_abi::SYSCALL_ARG_DESCRIPTORS;
+        for call in SYSCALL_ARG_DESCRIPTORS {
+            let copies = call.args.iter().filter(|desc| desc.size != SyscallArgSize::KernelDereferenced).count();
+            assert!(copies <= MAX_COPIES, "{}", call.syscall_number);
+            for desc in call.args {
+                if matches!(desc.size, SyscallArgSize::Deref { .. }) {
+                    assert!(largest_result(call.syscall_number, desc.arg_index as usize).is_some(), "{}", call.syscall_number);
+                }
+            }
+        }
     }
 }

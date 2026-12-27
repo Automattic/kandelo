@@ -27,8 +27,6 @@ const FORBIDDEN_WORKER_MEMBERS = new Set([
   "kernelMemory",
   "largeTransferScratchInUse",
   "processes",
-  "retrySyscall",
-  "scheduleWakeBlockedRetries",
   "scratchOffset",
   "scratchRegion",
   "tcpScratchRegion",

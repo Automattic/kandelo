@@ -31,11 +31,8 @@
 //! descriptors REPLACE only the host's former pointer-copy step. Every span
 //! `offset` is relative to `DATA_OFFSET`, and the whole record tail must stay
 //! below the reserved signal area (the inline budget is
-//! `DATA_SIZE - SIG_AREA_SIZE = 65480` bytes). Payloads too large for the
-//! inline budget reuse the SAME record encoded into a transfer-scratch-backed
-//! channel (`kernel_transfer_scratch_begin` / `kernel_transfer_channel_execute`);
-//! the span offsets are simply larger `u32`s and the decoder is identical.
-//! There is therefore no `Scratch` span kind.
+//! `DATA_SIZE - SIG_AREA_SIZE = 65480` bytes). A call with more than that keeps
+//! its raw arguments, which the kernel reads from the program.
 //!
 //! # Completeness contract — pointer-bearing syscall shapes → six span kinds
 //!

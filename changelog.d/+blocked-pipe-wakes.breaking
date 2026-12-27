@@ -1,0 +1,1 @@
+**`wakeBlockedReaders` and `wakeBlockedWriters` are gone** from `NodeKernelHost` and `BrowserKernel`. Remove the calls: a write to or a read from a pipe wakes whoever waits for it by itself.

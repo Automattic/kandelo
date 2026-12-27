@@ -139,7 +139,7 @@ fn park(pid: u32, tid: u32, call: Call) -> Result<Option<u64>, Errno> {
         let table = unsafe { &*PROCESS_TABLE.0.get() };
         // Gone if a signal ended the process in the attempt.
         let Some(proc) = table.get(pid).filter(|proc| proc.is_live_explicit_tid(tid)) else { return Ok(None) };
-        let Some(Wait { sources, probe, timeout_ns, until, timed_out }) = wait_of(proc, &call) else { return Ok(None) };
+        let Some(Wait { sources, probe, timeout_ns, until, timed_out }) = wait_of(proc, tid, &call) else { return Ok(None) };
         let left = match until {
             Some(until) => Some(until_realtime(until)?),
             None => timeout_ns.map(|ns| i64::try_from(ns).unwrap_or(i64::MAX)),
@@ -150,7 +150,8 @@ fn park(pid: u32, tid: u32, call: Call) -> Result<Option<u64>, Errno> {
         let kind = if readiness {
             WaitKind::Poll
         } else {
-            WaitKind::Transfer { operation: crate::blocked_retry::BlockingRetryOperation::from_syscall(call.nr)? }
+            crate::blocked_retry::BlockingRetryOperation::from_syscall(call.nr)
+                .map_or(WaitKind::Call, |operation| WaitKind::Transfer { operation })
         };
         // `crate::syscall_restart` decides for a call that asks what is ready.
         let restartable = readiness || timeout_ns.is_none();
@@ -171,12 +172,12 @@ fn park(pid: u32, tid: u32, call: Call) -> Result<Option<u64>, Errno> {
 
 /// What `call`, which goes on waiting, has to wait for now, if that can have
 /// changed: an epoll that it asks about may watch more than before.
-fn wait_again(pid: u32, blocked: &mut BlockedCall) -> Option<Vec<WakeSource>> {
+fn wait_again(pid: u32, tid: u32, blocked: &mut BlockedCall) -> Option<Vec<WakeSource>> {
     if !asks_what_is_ready(&blocked.call) {
         return None;
     }
     let table = unsafe { &*PROCESS_TABLE.0.get() };
-    let wait = wait_of(table.get(pid)?, &blocked.call)?;
+    let wait = wait_of(table.get(pid)?, tid, &blocked.call)?;
     if wait.probe && !blocked.probe {
         let now = crate::wait_park::now_ns(&mut WasmHostIO).ok()?;
         crate::wait_park::with(|parks| parks.probe_calls_from(now));
@@ -200,7 +201,7 @@ pub(super) fn settle_calls(dirty: &[WakeSource], now: Option<i64>) -> bool {
         let blocks = result_needs_target(blocked.call.nr, outcome.channel_errno);
         if blocks && !blocked.over {
             blocked.token = pin_of(pid, tid);
-            let sources = wait_again(pid, &mut blocked);
+            let sources = wait_again(pid, tid, &mut blocked);
             crate::wait_park::with(|parks| {
                 parks.keep_call(id, blocked);
                 if let Some(sources) = sources {

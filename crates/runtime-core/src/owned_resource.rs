@@ -380,6 +380,36 @@ fn source_kind(proc: &Process, token: u32) -> Result<Option<Kind>, Errno> {
         .ok_or(Errno::EBADF)
 }
 
+/// What a program asks for by `ioctl`. A mapping that this reserves is made
+/// before anything of it is answered. Only a group's takes more than one turn,
+/// and has a driver of its own (`crate::group_memory_change`).
+pub(crate) fn request(
+    proc: &mut Process,
+    locks: &mut AdvisoryLockManager,
+    host: &mut dyn HostIO,
+    fd: i32,
+    bytes: &mut [u8],
+) -> Result<(), Errno> {
+    ioctl(proc, locks, host, fd, bytes)?;
+    let reply = read_packet(bytes)?;
+    if !matches!(reply.action, W::MMAP | W::MMAP_EXACT) || reply.state != W::PENDING {
+        return Ok(());
+    }
+    let tid = crate::syscalls::current_tid_for_process(proc);
+    finish_mapping(proc, locks, host, tid, reply.token, reply.transaction, 0)?;
+    // The receipt says how that ended.
+    let last = W::Packet {
+        version: W::VERSION,
+        action: W::READ_LAST,
+        token: reply.token,
+        transaction: reply.transaction,
+        fd: -1,
+        ..Default::default()
+    };
+    write_packet(bytes, last);
+    ioctl(proc, locks, host, fd, bytes)
+}
+
 /// Entry is reached only for this new request. Negative legacy descriptors
 /// retain their ordinary EBADF behavior; they are never capability integers.
 pub(crate) fn ioctl(
@@ -988,8 +1018,8 @@ pub(crate) fn prepare_fork(
     Ok(inherited)
 }
 
-/// Host construction must finish before the entry lease releases or any
-/// guest success is published. Token/transaction owns the reserved interval;
+/// Construction must finish before the kernel is left or any guest success is
+/// published. Token/transaction owns the reserved interval;
 /// READ_LAST is read-only and never grows, zeroes, rebinds or re-primes it.
 pub(crate) fn has_pending_mapping(proc: &Process) -> bool {
     proc.memory.has_pending_memory_change() || proc.owned_resources.resources.iter().any(|r| {

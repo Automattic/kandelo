@@ -3504,12 +3504,15 @@ pub mod abi {
     ///     transfers to and whichever thread makes it
     ///     (`kernel_handle_guest_call`).
     /// 130: connections, copies between descriptors, message queues and
-    ///     semaphores wait in the kernel, too (`host_abi::GUEST_CALLS`).
+    ///     semaphores wait in the kernel, too.
     /// 131: `poll` and `select` wait in the kernel, too, and the host keeps no
     ///     timeout (`kernel_wait_deadline_*` are gone).
     /// 132: the kernel keeps the timers of processes (`host_set_alarm` and
     ///     `host_set_posix_timer` are gone).
-    pub const HOST_ADAPTER_VERSION: u32 = 132;
+    /// 133: the kernel reads the arguments of every call from the program, and
+    ///     a host makes no call again (`kernel_blocking_retry_*` and
+    ///     `kernel_transfer_*` are gone).
+    pub const HOST_ADAPTER_VERSION: u32 = 133;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3633,8 +3636,6 @@ pub mod abi {
         HostAdapterKernelExport::required("__abi_version"),
         HostAdapterKernelExport::required("kernel_alloc_scratch"),
         HostAdapterKernelExport::required("kernel_background_step"),
-        HostAdapterKernelExport::required("kernel_blocking_retry_release"),
-        HostAdapterKernelExport::required("kernel_blocking_retry_token"),
         HostAdapterKernelExport::required("kernel_clipboard_await_guest_text"),
         HostAdapterKernelExport::required("kernel_clipboard_guest_read"),
         HostAdapterKernelExport::required("kernel_clipboard_offer"),
@@ -3733,7 +3734,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_pcm_reconcile"),
         HostAdapterKernelExport::required("kernel_pcm_transport_len"),
         HostAdapterKernelExport::required("kernel_pcm_transport_ptr"),
-        HostAdapterKernelExport::required("kernel_pick_signal_target_tid"),
         HostAdapterKernelExport::required("kernel_pick_tcp_listener_target"),
         HostAdapterKernelExport::required("kernel_pipe_has_readers"),
         HostAdapterKernelExport::required("kernel_process_attach_exe_handle"),
@@ -3782,15 +3782,8 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_tcp_connection_owner_reset"),
         HostAdapterKernelExport::required("kernel_thread_create"),
         HostAdapterKernelExport::required("kernel_thread_exit"),
-        HostAdapterKernelExport::required("kernel_thread_has_deliverable"),
         HostAdapterKernelExport::required("kernel_thread_launch_failed"),
         HostAdapterKernelExport::required("kernel_trace_syscall"),
-        HostAdapterKernelExport::required("kernel_transfer_channel_execute"),
-        HostAdapterKernelExport::required("kernel_transfer_io_execute"),
-        HostAdapterKernelExport::required("kernel_transfer_scratch_begin"),
-        HostAdapterKernelExport::required("kernel_transfer_scratch_cancel"),
-        HostAdapterKernelExport::required("kernel_transfer_scratch_capacity"),
-        HostAdapterKernelExport::required("kernel_transfer_scratch_pointer"),
         HostAdapterKernelExport::required("kernel_validate_task"),
         HostAdapterKernelExport::required("kernel_wait_next_timeout_ns"),
         HostAdapterKernelExport::optional("kernel_wait_park_followup"),
@@ -4600,14 +4593,8 @@ pub mod abi {
         }
 
         #[test]
-        fn host_adapter_requires_every_host_owned_retry_authority_export() {
-            for required in [
-                "kernel_blocking_retry_release",
-                "kernel_blocking_retry_token",
-                "kernel_dequeue_signal",
-                "kernel_pick_signal_target_tid",
-                "kernel_thread_has_deliverable",
-            ] {
+        fn host_adapter_requires_the_signal_export() {
+            for required in ["kernel_dequeue_signal"] {
                 assert!(
                     HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS
                         .binary_search(&required)

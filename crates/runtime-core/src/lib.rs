@@ -138,7 +138,6 @@ pub mod terminal;
 pub mod tmpfs;
 #[cfg(test)]
 pub(crate) mod test_fixtures;
-pub mod transfer;
 pub mod unix_socket;
 pub mod wait_child;
 pub mod wait_epoll;

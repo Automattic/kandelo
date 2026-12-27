@@ -219,7 +219,7 @@ function signatures(
       result: i32,
     },
     kernel_handle_channel: {
-      parameters: [pointer, i32, i32, i64],
+      parameters: [pointer, i32, i32],
       result: i32,
     },
     kernel_handle_channel_record: {
@@ -231,18 +231,6 @@ function signatures(
       result: i32,
     },
     kernel_handle_guest_call: { parameters: [pointer, i32, i32], result: i32 },
-    kernel_blocking_retry_token: {
-      parameters: [i32, i32, i32],
-      result: i64,
-    },
-    kernel_blocking_retry_release: {
-      parameters: [i32, i32, i64],
-      result: i32,
-    },
-    kernel_owned_mapping_finish: {
-      parameters: [i32, i32, i32, i64, i32],
-      result: i32,
-    },
     kernel_inject_datagram: {
       parameters: [
         i32, i32, i32, i32, i32, i32,
@@ -380,10 +368,6 @@ function signatures(
       parameters: [i32],
       result: i32,
     },
-    kernel_pick_signal_target_tid: {
-      parameters: [i32, i32],
-      result: i32,
-    },
     kernel_pty_master_read: {
       parameters: [i32, pointer, i32],
       result: i32,
@@ -470,10 +454,6 @@ function signatures(
       parameters: [],
       result: i64,
     },
-    kernel_thread_has_deliverable: {
-      parameters: [i32, i32],
-      result: i32,
-    },
     kernel_trace_syscall: {
       parameters: [i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32, i32],
     },
@@ -513,32 +493,8 @@ function signatures(
       parameters: [i32, i32],
       result: i32,
     },
-    kernel_transfer_scratch_begin: {
-      parameters: [pointer],
-      result: i64,
-    },
-    kernel_transfer_scratch_pointer: {
-      parameters: [i64],
-      result: pointer,
-    },
-    kernel_transfer_scratch_capacity: {
-      parameters: [i64],
-      result: pointer,
-    },
-    kernel_transfer_scratch_cancel: {
-      parameters: [i64],
-      result: i32,
-    },
-    kernel_transfer_io_execute: {
-      parameters: [i32, i32, i64, pointer, i32, i32, i64, i64],
-      result: i32,
-    },
     kernel_entropy_read_step: { parameters: [i32, i32, i64, i32], result: i32 },
     kernel_entropy_read_cancel: { parameters: [i32, i32, i64], result: i32 },
-    kernel_transfer_channel_execute: {
-      parameters: [i32, i32, i64, i64],
-      result: i32,
-    },
     kernel_truncate: {
       parameters: [pointer, i32, i64],
       result: i32,
@@ -578,7 +534,11 @@ export function createKernelScratchTestInstance(
 ): WebAssembly.Instance {
   const selected = includedExports === undefined
     ? undefined
-    : new Set(["kernel_alloc_scratch", ...includedExports]);
+    : new Set([
+      "kernel_alloc_scratch",
+      ...includedExports,
+      ...(includedExports.includes("kernel_handle_channel") ? ["kernel_handle_guest_call"] : []),
+    ]);
   const excluded = new Set(excludedExports);
   const entries = Object.entries(signatures(pointerWidth)).filter(
     ([name]) =>
@@ -648,7 +608,10 @@ export function createKernelScratchTestInstance(
       if (name === "kernel_alloc_scratch") {
         return allocator(Number(args[0]));
       }
-      const implementation = resolveExports()[name];
+      const modelled = resolveExports();
+      // A fixture that models one call models it however the host makes it.
+      const implementation = modelled[name]
+        ?? (name === "kernel_handle_guest_call" ? modelled.kernel_handle_channel : undefined);
       // Ordinary synthetic descriptors are not entropy producers. Tests for
       // entropy continuations override these exports explicitly.
       if (implementation === undefined && name === "kernel_entropy_read_cancel") return 0;

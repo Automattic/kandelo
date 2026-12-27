@@ -111,19 +111,20 @@ async function execute() {
   const retireStatus = await complete(completion(KGPU_COMPLETION_RETIRED, context!, seqno!));
   const [waitResult] = await waitFor('wait');
 
-  // 2. Fill the outbox; the next submit must be held by the host's EAGAIN
-  //    retry until a drain frees room, and then report its real seqno.
+  // 2. Fill the outbox; the kernel must hold the next submit until a drain
+  //    frees room, and then report its real seqno. It may run between two
+  //    drains, so what it queued can come with either.
   note('phase 2');
   const go = () => kernel.appendStdinData(pid, new Uint8Array([0x67]));
   go();
   const [filled] = await waitFor('filled');
   await sleep(400);
   const heldBeforeDrain = lines('held').length > 0;
-  const full = await drainAll();
+  const drained = await drainAll();
   const [heldResult, heldSeqno] = await waitFor('held');
-  const admitted = await drainAll();
+  drained.push(...await drainAll());
 
-  // 3. Fill again and lose the context while the next submit is retrying.
+  // 3. Fill again and lose the context while the next submit waits.
   note('phase 3');
   go();
   const [refilled] = await waitFor('filled', 2);
@@ -141,7 +142,7 @@ async function execute() {
     stdout, stderr, fatal, diagnostics, kicks, kicksAfterSubmit,
     badSize: lines('bad-size')[0], badOp: lines('bad-op')[0],
     createResult, context, submitResult, seqno, first, waitedBeforeRetire, retireStatus, waitResult,
-    filled, heldBeforeDrain, fullCount: full.length, fullLast: full.at(-1)?.seqno, heldResult, heldSeqno, admitted,
+    filled, heldBeforeDrain, drained, heldResult, heldSeqno,
     refilled, lostBeforeLoss, lossStatus, lostResult, lostSeqno, afterLossCount: afterLoss.length,
     pinnedBeforeRetire, finalRetireStatus, pinnedAfterRetire,
   };

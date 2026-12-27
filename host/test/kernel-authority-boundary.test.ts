@@ -50,7 +50,6 @@ const hiddenWorkerNames = [
   "finishSignalTermination",
   "startTcpListener",
   "handleSyscallWithinKernelEntry",
-  "retrySyscallWithinKernelEntry",
   "kernelInstanceForEntry",
   "kernelEntryContext",
   "invokeEntryScratchExport",

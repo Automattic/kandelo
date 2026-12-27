@@ -5159,3 +5159,22 @@ and the exports `kernel_posix_timer_fire` and
 timers, too, and `kernel_drain_wait_completions` sends their signals.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 133
+
+A host passes every call to `kernel_handle_guest_call` as the program made it,
+except those that it takes part in itself: programs, threads and the memory of a
+group. The kernel reads the arguments from the program, and any call that has to
+wait does so in the kernel. It also finishes a mapping of an owned resource
+before it answers.
+
+`kernel_handle_channel` takes no retry token. Gone, because no host makes a call
+again or copies large arguments: `kernel_blocking_retry_token`,
+`kernel_blocking_retry_release`, `kernel_transfer_scratch_begin`,
+`kernel_transfer_scratch_pointer`, `kernel_transfer_scratch_capacity`,
+`kernel_transfer_scratch_cancel`, `kernel_transfer_io_execute`,
+`kernel_transfer_channel_execute`, and the list `GUEST_CALLS`. Also gone, because
+the host has no wait of its own to end by a signal: `kernel_pick_signal_target_tid`
+and `kernel_thread_has_deliverable`.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

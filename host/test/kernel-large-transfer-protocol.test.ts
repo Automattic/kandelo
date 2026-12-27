@@ -29,8 +29,6 @@ import {
 } from "../src/generated/abi";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
 const ENOMEM = 12;
-const EINVAL = 22;
-const EIO = 5;
 const LARGE_LENGTH = CH_DATA_SIZE + 1;
 
 afterEach(() => {
@@ -175,8 +173,6 @@ function makeTransferHarness(
     scratchInstance,
   );
   kernelExports = {
-    kernel_blocking_retry_release: vi.fn(() => 0),
-    kernel_blocking_retry_token: vi.fn(() => 701n),
     kernel_handle_channel: () => 0,
     kernel_handle_guest_call: guestExecute,
     kernel_dequeue_signal: () => 0,
@@ -225,7 +221,6 @@ function makeTransferHarness(
     // Avoid installing a waitAsync listener in these synchronous protocol
     // tests. Completion still publishes the genuine process mailbox.
     usePolling: true,
-    pendingPollRetries: new Map(),
     pendingSelectRetries: new Map(),
     ptyOutputCallbacks: new Map(),
   });
@@ -358,7 +353,7 @@ describe("kernel-owned large transfer reservation protocol", () => {
       const channelView = new DataView(harness.channel.memory.buffer);
       expect(channelView.getUint32(CH_STATUS, true))
         .toBe(CHANNEL_STATUS_COMPLETE);
-      expect(channelView.getBigInt64(CH_RETURN, true)).toBe(0n);
+      expect(channelView.getBigInt64(CH_RETURN, true)).toBe(1n);
       expect(channelView.getUint32(CH_ERRNO, true)).toBe(0);
       expect(wakeDrain).toHaveBeenCalledOnce();
       expect(harness.onKernelFatal).not.toHaveBeenCalled();
@@ -754,7 +749,6 @@ describe("kernel transfer fatal latch", () => {
         .toBe(CHANNEL_STATUS_PENDING);
 
       harness.worker.handleSyscall(harness.channel);
-      harness.worker.retrySyscall(harness.channel);
       harness.worker.listenOnChannel(harness.channel);
 
       expect(execute).toHaveBeenCalledOnce();
@@ -818,28 +812,6 @@ describe("guest-address scalar I/O transport", () => {
 
 describe("bounded entropy continuations", () => {
 
-  it.each(["handleSyscall", "retrySyscall"])(
-    "resumes the active entropy read through %s without reparsing a changed mailbox", ingress => {
-      vi.useFakeTimers();
-      const h = makeTransferHarness(4);
-      setEntropyPending(h, 904n);
-      const dispatch = h.kernelExports.kernel_handle_guest_call;
-      const step = vi.fn(() => 65536);
-      h.kernelExports.kernel_entropy_read_step = step;
-      writeSyscall(h.channel, ABI_SYSCALLS.Read, [7n, 1024n, BigInt(LARGE_LENGTH)]);
-      h.worker.handleSyscall(h.channel);
-      writeSyscall(h.channel, ABI_SYSCALLS.Getpid, [99n, 0n, 0n]);
-      h.worker[ingress](h.channel);
-      expect(dispatch).toHaveBeenCalledTimes(1);
-      expect(step).toHaveBeenCalledWith(h.channel.pid, h.channel.pid, 904n, 0);
-      expect(readChannelCompletion(h.channel)).toEqual({
-        status: CHANNEL_STATUS_COMPLETE, retVal: 65536, errno: 0,
-      });
-      expect(h.worker.pendingEntropyReads.size).toBe(0);
-      expect(vi.getTimerCount()).toBe(0);
-    },
-  );
-
   it.each([4, 8] as const)("publishes one syscall after bounded turns at width %i", async width => {
     vi.useFakeTimers();
     const h = makeTransferHarness(width);
@@ -889,68 +861,5 @@ describe("bounded entropy continuations", () => {
     expect(step.mock.calls[0][3]).toBe(1);
     expect(readChannelCompletion(h.channel)).toEqual({ status: CHANNEL_STATUS_COMPLETE, retVal: 65536, errno: 0 });
     expect(h.worker.pendingCancels.has(h.channel)).toBe(false);
-  });
-});
-function invokeWidenedChannel(h: TransferHarness): void {
-  // A value of the largest size does not fit the ordinary channel.
-  writeSyscall(h.channel, ABI_SYSCALLS.Fsetxattr, [7n, 1024n, 2048n, 65536n, 0n]);
-  h.worker.handleSyscall(h.channel);
-}
-
-describe("remaining widened-channel reservation failures", () => {
-  it.each([4, 8] as const)("propagates admission failure without querying a token at width %i", width => {
-    const h = makeTransferHarness(width);
-    h.kernelExports.kernel_transfer_scratch_begin = vi.fn(() => -BigInt(ENOMEM));
-    invokeWidenedChannel(h);
-    expect(h.pointer).not.toHaveBeenCalled();
-    expect(h.capacity).not.toHaveBeenCalled();
-    expect(h.channelExecute).not.toHaveBeenCalled();
-    expect(h.cancel).not.toHaveBeenCalled();
-    expect(readChannelCompletion(h.channel)).toEqual({ status: CHANNEL_STATUS_COMPLETE, retVal: -1, errno: ENOMEM });
-  });
-
-  it.each([4, 8] as const)("settles invalid allocation descriptions before dispatch at width %i", width => {
-    for (const kind of ["null", "short", "outside-memory"] as const) {
-      const h = makeTransferHarness(width);
-      if (kind === "null") h.kernelExports.kernel_transfer_scratch_pointer = () => kernelPointer(width, 0);
-      if (kind === "short") h.kernelExports.kernel_transfer_scratch_capacity = () => kernelPointer(width, CH_TOTAL_SIZE - 1);
-      if (kind === "outside-memory") h.kernelExports.kernel_transfer_scratch_pointer = () => kernelPointer(width, h.kernelBytes.length - 8);
-      invokeWidenedChannel(h);
-      expect(h.channelExecute, kind).not.toHaveBeenCalled();
-      expect(h.cancel, kind).toHaveBeenCalledExactlyOnceWith(101n);
-      expect(readChannelCompletion(h.channel), kind).toEqual({ status: CHANNEL_STATUS_COMPLETE, retVal: -1, errno: EIO });
-    }
-  });
-
-  it.each([4, 8] as const)("fail-stops execute traps without another cleanup export at width %i", async width => {
-    const h = makeTransferHarness(width);
-    const trap = new Error("widened channel execute trap");
-    h.kernelExports.kernel_transfer_channel_execute = vi.fn(() => { throw trap; });
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    expect(() => invokeWidenedChannel(h)).toThrow();
-    await Promise.resolve();
-    expect(h.cancel).not.toHaveBeenCalled();
-    expect(h.onKernelFatal).toHaveBeenCalledOnce();
-    expect(h.worker.isKernelInitialized()).toBe(false);
-    expect(readChannelCompletion(h.channel).status).toBe(CHANNEL_STATUS_PENDING);
-  });
-
-  it.each([4, 8] as const)("fail-stops a refused cancellation before publication at width %i", async width => {
-    const h = makeTransferHarness(width);
-    const execute = vi.fn(() => {
-      const view = new DataView(h.kernelBytes.buffer, h.transferOffset);
-      view.setBigInt64(CH_RETURN, BigInt(LARGE_LENGTH), true);
-      view.setUint32(CH_ERRNO, 0, true);
-      return 0;
-    });
-    h.kernelExports.kernel_transfer_channel_execute = execute;
-    h.kernelExports.kernel_transfer_scratch_cancel = vi.fn(() => -EINVAL);
-    vi.spyOn(console, "error").mockImplementation(() => {});
-    expect(() => invokeWidenedChannel(h)).toThrow(/could not be settled/);
-    await Promise.resolve();
-    expect(execute).toHaveBeenCalledOnce();
-    expect(h.onKernelFatal).toHaveBeenCalledOnce();
-    expect(h.worker.isKernelInitialized()).toBe(false);
-    expect(readChannelCompletion(h.channel).status).toBe(CHANNEL_STATUS_PENDING);
   });
 });
