@@ -439,13 +439,13 @@ mod tests {
         let (mut table, parent, child) = family();
         let mut host = crate::syscalls::tests::MockHostIO::new();
         let worker = child + 1000;
-        host.task_cpu.insert((child, child), (2_000_000_000, 1_000));
-        host.task_cpu.insert((child, worker), (500_000_000, 0));
         {
             let process = table.get_mut(child).unwrap();
             process.add_thread(crate::process::ThreadInfo::new(worker, 0, 0, 0));
             // What the child itself reaped earlier.
             process.cpu.children = CpuTime::new(1_000_000_000, 0);
+            process.cpu.set_used(child, 2_000_000_000, 1_000);
+            process.cpu.set_used(worker, 500_000_000, 0);
             crate::syscalls::sys_exit(process, &mut host, 0);
         }
         let whole = CpuTime::new(3_500_000_000, 1_000);

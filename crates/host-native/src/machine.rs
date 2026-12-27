@@ -31,7 +31,7 @@ use crate::tasks::{Event, Held, Launch, Parked, Start, Tasks};
 use crate::user::{Kernel, User};
 use crate::{
     deferred, disk, forks, GUEST_THREAD_STACK, GUEST_WASM_STACK, Guest, GuestExit, KernelHost, LIMIT, PROGRAM_HANDLE,
-    Startup, TaskCpu, answer, check, i64_at, link_kernel, read, u32_at, u64_at,
+    Startup, answer, check, i64_at, link_kernel, read, u32_at, u64_at,
     wasm_memory, write, write_answer,
 };
 
@@ -114,7 +114,6 @@ impl Machine {
                 deferred: deferred::Deferred::new(startup.deferred.clone()),
                 disk: disk::Disk::new(startup.saved.clone().unwrap_or_default()),
                 clock_start: Instant::now(),
-                task_cpu: BTreeMap::new(),
             },
         );
         let kernel = link_kernel(&kernel_engine, &kernel_module, &mut store)?;
@@ -339,7 +338,6 @@ impl Machine {
         self.main_channels.insert(pid, channel);
         let host = self.store.data_mut();
         host.guests.insert(pid, program.guest.memory.clone());
-        host.task_cpu.insert((pid, pid), TaskCpu::default());
         self.tasks.start(pid, pid, &program.guest, channel, None, start)?;
         self.programs.insert(pid, program);
         Ok(())
@@ -561,24 +559,13 @@ impl Machine {
 
     /// Let the thread go on with what others wrote to shared memory meanwhile.
     fn let_go_after_wait(&mut self, pid: u32, tid: u32) -> Result<()> {
-        ensure!(self.exchange_shared_memory(pid)?, "process {pid} lost what it shares");
+        let settled: u32 = self.call("kernel_settle_wakeup_events", pid)?;
+        ensure!(settled & wakeup_event_wire::SETTLED_NOT_SHARED == 0, "process {pid} lost what it shares");
         self.let_go(pid, tid)
     }
 
-    /// A call of process `pid` is answered, but for what it shares with others.
-    /// Returns whether that worked too.
-    fn exchange_shared_memory(&mut self, pid: u32) -> Result<bool> {
-        let settled: u32 = self.call("kernel_settle_wakeup_events", pid)?;
-        Ok(settled & wakeup_event_wire::SETTLED_NOT_SHARED == 0)
-    }
-
-    fn cpu(&mut self, pid: u32, tid: u32) -> &mut TaskCpu {
-        self.store.data_mut().task_cpu.entry((pid, tid)).or_default()
-    }
-
-    fn park(&mut self, pid: u32, tid: u32, generation: u64) -> Result<()> {
+    fn park(&mut self, tid: u32, generation: u64) -> Result<()> {
         self.parked += 1;
-        self.cpu(pid, tid).leave_kernel(Instant::now());
         self.tasks.park(tid, Parked { generation, held: None })
     }
 
@@ -596,7 +583,6 @@ impl Machine {
         if self.hold(pid, tid, Held::Answer)? {
             return Ok(());
         }
-        self.cpu(pid, tid).guest_started = Some(Instant::now());
         self.tasks.answer(tid)
     }
 
@@ -609,7 +595,6 @@ impl Machine {
             return Ok(());
         }
         let (guest, channel) = self.tasks.channel(tid)?;
-        self.cpu(pid, tid).enter_kernel(Instant::now());
         let mut request = vec![0; MIN_CHANNEL_SIZE];
         request[SYSCALL_OFFSET..].copy_from_slice(&read(
             &guest, channel + SYSCALL_OFFSET as u64, MIN_CHANNEL_SIZE - SYSCALL_OFFSET,
@@ -640,14 +625,13 @@ impl Machine {
                 )?
             };
             if wait >= 0 {
-                self.park(pid, tid, wait as u64)?;
+                self.park(tid, wait as u64)?;
                 return self.launch();
             }
             answer(&guest, channel, wait as i32)?;
         } else if !self.ordinary_call(pid, tid, &guest, channel, &request)? {
             return Ok(());
         }
-        self.cpu(pid, tid).leave_kernel(Instant::now());
         // -1 while the process lives. One that ended may already be reaped.
         if self.call::<_, i32>("kernel_get_process_exit_status", pid)? == -1 {
             self.let_go(pid, tid)?;
@@ -668,7 +652,7 @@ impl Machine {
         let value = i64_at(&result, RETURN_OFFSET);
         let errno = u32_at(&result, ERRNO_OFFSET);
         if errno == wait::PARKED_ERRNO {
-            self.park(pid, tid, value as u64)?;
+            self.park(tid, value as u64)?;
             let (user, kernel) = self.user();
             user.act(kernel)?;
             return Ok(false);
@@ -687,7 +671,6 @@ impl Machine {
         let launch = Launch::decode(&read(&self.memory, self.scratch.into(), LENGTH as usize)?)?;
         match self.tasks.start_thread(pid, &self.programs[&pid].guest, &launch) {
             Ok(()) => {
-                self.cpu(pid, launch.tid).guest_started = Some(Instant::now());
                 Ok(launch.tid as i32)
             }
             Err(error) => {
@@ -710,7 +693,6 @@ impl Machine {
                 return Err(error);
             }
             self.tasks.ended(tid)?;
-            self.store.data_mut().task_cpu.remove(&(pid, tid));
             if !self.tasks.any_of(pid) {
                 self.store.data_mut().guests.remove(&pid);
                 let old = self.programs.remove(&pid).context("a program ended twice")?;
@@ -726,7 +708,6 @@ impl Machine {
         // The kernel clears the thread's word and wakes who joins it.
         let word: i64 = self.call("kernel_thread_exit", (pid, tid, 1))?;
         ensure!(word >= 0, "thread {tid} exit returned {word}");
-        self.store.data_mut().task_cpu.remove(&(pid, tid));
         if let Some(slot) = self.tasks.ended(tid)? {
             self.checked("kernel_give_back_thread_slot", (pid, slot, 1))?;
         }

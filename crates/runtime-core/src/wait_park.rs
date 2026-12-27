@@ -1522,10 +1522,7 @@ pub fn with<R>(f: impl FnOnce(&mut Parks) -> R) -> R {
 /// absolute deadline, only [`Parks::next_timeout_ns`]'s relative answer, so
 /// no host changes when this clock does.
 pub fn now_ns(host: &mut dyn crate::process::HostIO) -> Result<MonotonicNs, Errno> {
-    let (sec, nsec) = host.host_clock_gettime(wasm_posix_shared::clock::CLOCK_MONOTONIC)?;
-    sec.checked_mul(1_000_000_000)
-        .and_then(|ns| ns.checked_add(nsec))
-        .ok_or(Errno::EOVERFLOW)
+    host.host_monotonic_ns()
 }
 
 /// Record the generation of the park the current syscall just made.

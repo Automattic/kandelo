@@ -11765,9 +11765,9 @@ pub fn sys_clock_gettime(
 ) -> Result<WasmTimespec, Errno> {
     if let Some(clock) = cpu_clock(proc, tid, clock_id) {
         let time = match clock {
-            CpuClock::Process(pid) if pid == proc.pid => crate::cpu_time::process_cpu(proc, host)?,
+            CpuClock::Process(pid) if pid == proc.pid => crate::cpu_time::process_cpu(proc, host),
             CpuClock::Thread(thread) if thread == proc.pid || proc.get_thread(thread).is_some() => {
-                crate::cpu_time::thread_cpu(proc, host, thread)?
+                crate::cpu_time::thread_cpu(proc, host, thread)
             }
             _ => return Err(Errno::EINVAL),
         };
@@ -23057,8 +23057,8 @@ pub fn sys_getrusage(
         return Err(Errno::EINVAL);
     }
     let time = match who {
-        RUSAGE_SELF => crate::cpu_time::process_cpu(proc, host)?,
-        RUSAGE_THREAD => crate::cpu_time::thread_cpu(proc, host, tid)?,
+        RUSAGE_SELF => crate::cpu_time::process_cpu(proc, host),
+        RUSAGE_THREAD => crate::cpu_time::thread_cpu(proc, host, tid),
         RUSAGE_CHILDREN => proc.cpu.children,
         _ => return Err(Errno::EINVAL),
     };
@@ -25791,9 +25791,6 @@ pub(crate) mod tests {
         dri_cleanup_status: i32,
         /// Order of DRI/GL cleanup import calls.
         dri_cleanup_calls: Vec<&'static str>,
-        /// `task_cpu_time` answers, (user, system) ns per (pid, tid). A task
-        /// not listed answers ESRCH, as a host with no channel for it does.
-        pub(crate) task_cpu: std::collections::HashMap<(u32, u32), (u64, u64)>,
     }
 
     impl MockHostIO {
@@ -25841,7 +25838,6 @@ pub(crate) mod tests {
                 clock_error: None,
                 clock_gettime_calls: 0,
                 monotonic_time: None,
-                task_cpu: std::collections::HashMap::new(),
                 file_owners: std::collections::HashMap::new(),
                 file_modes: std::collections::HashMap::new(),
                 file_times: std::collections::HashMap::new(),
@@ -26294,10 +26290,6 @@ pub(crate) mod tests {
 
     impl HostIO for MockHostIO {
         fn kms_cursor_supported(&mut self) -> bool { self.cursor_supported }
-
-        fn task_cpu_time(&mut self, pid: u32, tid: u32) -> Result<(u64, u64), Errno> {
-            self.task_cpu.get(&(pid, tid)).copied().ok_or(Errno::ESRCH)
-        }
 
         fn host_udp_source_address(&mut self, _dst: &[u8; 4]) -> Result<[u8; 4], Errno> {
             self.udp_source_result
@@ -36282,8 +36274,8 @@ pub(crate) mod tests {
         proc.add_thread(crate::process::ThreadInfo::new(9, 0, 0, 0));
         proc.cpu.gone = crate::cpu_time::CpuTime::new(1_000_000_000, 0);
         let mut host = MockHostIO::new();
-        host.task_cpu.insert((7, 7), (2_000_000_000, 500));
-        host.task_cpu.insert((7, 9), (300, 4_000_000_000));
+        proc.cpu.set_used(7, 2_000_000_000, 500);
+        proc.cpu.set_used(9, 300, 4_000_000_000);
         let process = 7_000_000_800;
         assert_eq!(timespec_ns(sys_clock_gettime(&proc, &mut host, 9, CLOCK_PROCESS_CPUTIME_ID).unwrap()), process);
         assert_eq!(timespec_ns(sys_clock_gettime(&proc, &mut host, 9, CLOCK_THREAD_CPUTIME_ID).unwrap()), 4_000_000_300);
@@ -45119,8 +45111,8 @@ pub(crate) mod tests {
         proc.add_thread(crate::process::ThreadInfo::new(2, 0, 0, 0));
         proc.cpu.gone = crate::cpu_time::CpuTime::new(1_000_000_000, 0);
         let mut host = MockHostIO::new();
-        host.task_cpu.insert((1, 1), (1_500_000_000, 250_000_000));
-        host.task_cpu.insert((1, 2), (500_000_000, 0));
+        proc.cpu.set_used(1, 1_500_000_000, 250_000_000);
+        proc.cpu.set_used(2, 500_000_000, 0);
         let mut buf = [0xFFu8; wasm_posix_shared::WASM_RUSAGE_WIRE_SIZE as usize];
         sys_getrusage(&mut proc, &mut host, 1, RUSAGE_SELF, &mut buf).unwrap();
         assert_eq!(rusage_times(&buf), (3, 0, 0, 250_000));
@@ -45133,8 +45125,8 @@ pub(crate) mod tests {
         let mut proc = Process::new(1);
         proc.add_thread(crate::process::ThreadInfo::new(2, 0, 0, 0));
         let mut host = MockHostIO::new();
-        host.task_cpu.insert((1, 1), (9_000_000_000, 0));
-        host.task_cpu.insert((1, 2), (500_000_000, 7_000));
+        proc.cpu.set_used(1, 9_000_000_000, 0);
+        proc.cpu.set_used(2, 500_000_000, 7_000);
         let mut buf = [0u8; wasm_posix_shared::WASM_RUSAGE_WIRE_SIZE as usize];
         sys_getrusage(&mut proc, &mut host, 2, RUSAGE_THREAD, &mut buf).unwrap();
         assert_eq!(rusage_times(&buf), (0, 500_000, 0, 7));
@@ -45146,19 +45138,19 @@ pub(crate) mod tests {
         let mut proc = Process::new(1);
         proc.cpu.children = crate::cpu_time::CpuTime::new(2_000_001_000, 3_000);
         let mut host = MockHostIO::new();
-        host.task_cpu.insert((1, 1), (9_000_000_000, 0));
+        proc.cpu.set_used(1, 9_000_000_000, 0);
         let mut buf = [0u8; wasm_posix_shared::WASM_RUSAGE_WIRE_SIZE as usize];
         sys_getrusage(&mut proc, &mut host, 1, RUSAGE_CHILDREN, &mut buf).unwrap();
         assert_eq!(rusage_times(&buf), (2, 1, 0, 3));
     }
 
     #[test]
-    fn getrusage_counts_a_thread_without_a_channel_as_idle() {
+    fn getrusage_counts_a_thread_that_made_no_call_as_idle() {
         use wasm_posix_shared::rusage::RUSAGE_SELF;
         let mut proc = Process::new(1);
         proc.add_thread(crate::process::ThreadInfo::new(2, 0, 0, 0));
         let mut host = MockHostIO::new();
-        host.task_cpu.insert((1, 1), (1_000, 0));
+        proc.cpu.set_used(1, 1_000, 0);
         let mut buf = [0u8; wasm_posix_shared::WASM_RUSAGE_WIRE_SIZE as usize];
         sys_getrusage(&mut proc, &mut host, 1, RUSAGE_SELF, &mut buf).unwrap();
         assert_eq!(rusage_times(&buf), (0, 1, 0, 0));
@@ -45182,15 +45174,13 @@ pub(crate) mod tests {
         let mut proc = Process::new(1);
         proc.add_thread(crate::process::ThreadInfo::new(2, 0, 0, 0));
         let mut host = MockHostIO::new();
-        host.task_cpu.insert((1, 1), (1_000, 0));
-        host.task_cpu.insert((1, 2), (5_000_000, 7_000));
+        proc.cpu.set_used(1, 1_000, 0);
+        proc.cpu.set_used(2, 5_000_000, 7_000);
         let mut locks = AdvisoryLockManager::new();
         cleanup_exiting_thread_with_state(&mut proc, &mut locks, &mut host, 2).unwrap();
-        // The host forgets the gone thread's channel; its time stays counted.
-        host.task_cpu.remove(&(1, 2));
         assert_eq!(proc.cpu.gone, crate::cpu_time::CpuTime::new(5_000_000, 7_000));
         assert_eq!(
-            crate::cpu_time::process_cpu(&proc, &mut host).unwrap(),
+            crate::cpu_time::process_cpu(&proc, &mut host),
             crate::cpu_time::CpuTime::new(5_001_000, 7_000)
         );
     }
@@ -45200,14 +45190,14 @@ pub(crate) mod tests {
         let mut proc = Process::new(1);
         proc.add_thread(crate::process::ThreadInfo::new(2, 0, 0, 0));
         let mut host = MockHostIO::new();
-        host.task_cpu.insert((1, 1), (3_000, 30));
-        host.task_cpu.insert((1, 2), (4_000, 40));
+        proc.cpu.set_used(1, 3_000, 30);
+        proc.cpu.set_used(2, 4_000, 40);
         commit_exec_state(&mut proc, &mut host, 1).unwrap();
-        // The new image's main thread starts on a new channel from zero.
-        host.task_cpu.clear();
-        host.task_cpu.insert((1, 1), (100, 0));
+        // The new image's main thread starts from zero.
+        assert!(!proc.cpu.has_clock(1) && !proc.cpu.has_clock(2));
+        proc.cpu.set_used(1, 100, 0);
         assert_eq!(
-            crate::cpu_time::process_cpu(&proc, &mut host).unwrap(),
+            crate::cpu_time::process_cpu(&proc, &mut host),
             crate::cpu_time::CpuTime::new(7_100, 70)
         );
     }

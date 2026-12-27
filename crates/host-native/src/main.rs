@@ -14,7 +14,6 @@ mod tasks;
 mod user;
 
 use anyhow::{Context, Result, bail, ensure};
-use runtime_core::cpu_time::CpuTime;
 use runtime_core::positioned_storage::PositionedStorage;
 use runtime_core::rootfs;
 use sha2::{Digest, Sha256};
@@ -346,42 +345,6 @@ struct KernelHost {
     deferred: deferred::Deferred,
     disk: disk::Disk,
     clock_start: Instant,
-    /// By process and thread.
-    task_cpu: BTreeMap<(u32, u32), TaskCpu>,
-}
-
-/// Estimate time for one guest thread using the same boundaries
-/// as the JavaScript hosts. A parked request owns neither running interval.
-#[derive(Default)]
-struct TaskCpu {
-    total: CpuTime,
-    guest_started: Option<Instant>,
-    kernel_started: Option<Instant>,
-}
-
-impl TaskCpu {
-    fn enter_kernel(&mut self, now: Instant) {
-        if let Some(start) = self.guest_started.take() {
-            self.total.user_ns = self.total.user_ns.saturating_add(elapsed_ns(start, now));
-        }
-        self.kernel_started = Some(now);
-    }
-
-    fn sample(&self, now: Instant) -> CpuTime {
-        let in_kernel = self
-            .kernel_started
-            .map_or(0, |start| elapsed_ns(start, now));
-        self.total.saturating_add(CpuTime::new(0, in_kernel))
-    }
-
-    fn leave_kernel(&mut self, now: Instant) {
-        self.total = self.sample(now);
-        self.kernel_started = None;
-    }
-}
-
-fn elapsed_ns(start: Instant, end: Instant) -> u64 {
-    u64::try_from(end.duration_since(start).as_nanos()).unwrap_or(u64::MAX)
 }
 
 fn link_kernel(
@@ -487,31 +450,9 @@ fn link_kernel(
             0
         },
     )?;
-    linker.func_wrap(
-        "env",
-        "host_task_cpu_time",
-        |caller: Caller<'_, KernelHost>,
-         pid: u32,
-         tid: u32,
-         user_ptr: u32,
-         system_ptr: u32|
-         -> i32 {
-            let host = caller.data();
-            let Some(user) = memory_range(&host.memory, u64::from(user_ptr), 8) else {
-                return -(Errno::EFAULT as i32);
-            };
-            let Some(system) = memory_range(&host.memory, u64::from(system_ptr), 8) else {
-                return -(Errno::EFAULT as i32);
-            };
-            let Some(cpu) = host.task_cpu.get(&(pid, tid)) else {
-                return -(Errno::ESRCH as i32);
-            };
-            let CpuTime { user_ns, system_ns } = cpu.sample(Instant::now());
-            write_range(user, &user_ns.to_le_bytes());
-            write_range(system, &system_ns.to_le_bytes());
-            0
-        },
-    )?;
+    linker.func_wrap("env", "host_monotonic_ns", |caller: Caller<'_, KernelHost>| -> f64 {
+        caller.data().clock_start.elapsed().as_nanos() as f64
+    })?;
     linker.func_wrap(
         "env",
         "host_proc_validate_range",
@@ -1111,34 +1052,4 @@ fn link_process_objects(
         linker.define(&mut *store, namespace, name, binding)?;
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn cpu_time_excludes_startup_and_time_parked() {
-        let start = Instant::now();
-        let at = |ms| start + Duration::from_millis(ms);
-        let time = |user: u64, system: u64| CpuTime::new(user * 1_000_000, system * 1_000_000);
-        let mut cpu = TaskCpu::default();
-
-        cpu.enter_kernel(at(10));
-        assert_eq!(cpu.sample(at(12)), time(0, 2));
-        cpu.leave_kernel(at(13));
-        cpu.guest_started = Some(at(14));
-
-        cpu.enter_kernel(at(20));
-        cpu.leave_kernel(at(22));
-        assert_eq!(cpu.sample(at(100)), time(6, 5));
-
-        cpu.enter_kernel(at(100));
-        assert_eq!(cpu.sample(at(101)), time(6, 6));
-        cpu.leave_kernel(at(102));
-        cpu.guest_started = Some(at(103));
-
-        cpu.enter_kernel(at(107));
-        assert_eq!(cpu.sample(at(109)), time(10, 9));
-    }
 }

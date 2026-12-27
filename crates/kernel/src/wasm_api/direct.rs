@@ -24,6 +24,7 @@
 //! marking played the same role for its Giant lock).
 use super::*;
 use core::cell::Cell;
+use crate::cpu_time::At;
 use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use crate::kernel_sync::{Futex, KernelLock, TimedFutex, WakeWord, WasmFutex, DEFAULT_SPINS};
 use crate::socket::StreamPipes;
@@ -267,6 +268,8 @@ pub struct DirectThread {
     /// its Worker's `host_proc_*` imports translate them through the group's
     /// page tables, with the same write checks the kernel Worker applies.
     grouped: bool,
+    /// Whether the thread's CPU clock is known to run. Asked once.
+    clock_runs: Cell<bool>,
     scratch: usize,
     stack_base: usize,
     stack_size: usize,
@@ -507,6 +510,7 @@ pub extern "C" fn kernel_direct_self_attach(
             tid: Cell::new(tid),
             image: Cell::new(image),
             grouped,
+            clock_runs: Cell::new(false),
             scratch,
             stack_base,
             stack_size,
@@ -2273,6 +2277,9 @@ fn locked_step(s: &mut LockedStep) {
     let note_after = may_rerun || matches!(nr, SYS_OPEN | SYS_OPENAT);
     if s.first {
         s.first = false;
+        if !t.clock_runs.replace(true) {
+            start_clock(pid, tid);
+        }
         match eligible(t, nr, &s.args, 0) {
             Some(guest_io) => {
                 s.guest_io = guest_io;
@@ -2287,7 +2294,7 @@ fn locked_step(s: &mut LockedStep) {
         }
     }
     if s.woke {
-        note_direct_sleep(pid, tid, false);
+        note_thread_at(pid, tid, At::Program);
     }
     // The host is ending the process. Nothing was transferred, and what the
     // call held is released here, so it can be made again on the channel. A
@@ -2705,25 +2712,15 @@ fn sleep_on_channel(s: &mut LockedStep, chan: WaitChannel) {
 /// Sleep after this step: the thread is registered on what it waits for.
 fn sleep_registered(s: &mut LockedStep) {
     s.t.sleeps.fetch_add(1, Ordering::Relaxed);
-    note_direct_sleep(s.t.pid.get(), s.t.tid.get(), true);
+    note_thread_at(s.t.pid.get(), s.t.tid.get(), |_| At::Waiting);
     s.outcome = Outcome::Sleep;
 }
 
-/// Record that thread `tid` of `pid` goes to sleep in a direct call
-/// (`begin`) or woke from it, so its CPU time leaves the sleep out
-/// (`runtime_core::cpu_time`). Runs with the kernel lock held.
-fn note_direct_sleep(pid: u32, tid: u32, begin: bool) {
-    let Ok(now) = crate::wait_park::now_ns(&mut WasmHostIO) else { return };
-    let now = now.max(0) as u64;
-    // SAFETY: the kernel lock is held and no other reference into the table
-    // is live across this call.
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    if let Some(proc) = table.get_mut(pid) {
-        if begin {
-            proc.cpu.begin_direct_sleep(tid, now);
-        } else {
-            proc.cpu.end_direct_sleep(tid, now);
-        }
+/// The CPU clock of a thread whose first call this may be.
+fn start_clock(pid: u32, tid: u32) {
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    if table.get(pid).is_some_and(|proc| !proc.cpu.has_clock(tid)) {
+        note_thread_at(pid, tid, At::Program);
     }
 }
 

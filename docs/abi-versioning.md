@@ -99,6 +99,7 @@ a thread's time when `getrusage`, a CPU-time clock, a thread exit, an exec or
 a process exit needs it. Rebuild the kernel and host together. Programs keep
 ABI 56: no syscall or descriptor changes, and libc answers `times()` from
 `getrusage` and the monotonic clock.
+Host adapter 136 removed the import again.
 
 ## Grouped syscall capture and dispatch
 
@@ -5201,5 +5202,16 @@ It replaces `kernel_handle_guest_call`, `kernel_handle_channel_record`,
 `kernel_handle_channel` stays for a call that a host makes itself, as when it
 cancels a wait. With `SETTLE`, the program's shared memory is exchanged with
 others in the same entry, and a call that this fails for is answered `EIO`.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 136
+
+The kernel keeps the CPU time of each thread itself. A thread's clock starts
+with its first system call, whether the kernel Worker or the thread's own Worker
+runs it, and stands while the thread waits. Gone: the import
+`host_task_cpu_time`. New: the import `host_monotonic_ns() -> f64`, which the
+kernel uses for its own deadlines and clocks. It costs a host much less than
+`host_clock_gettime`, which writes its answer to kernel memory.
 
 Programs keep ABI 56. Rebuild the kernel and host together.

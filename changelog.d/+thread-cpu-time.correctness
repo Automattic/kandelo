@@ -1,0 +1,1 @@
+**The CPU time of short threads is counted.** `getrusage`, `clock()` and the CPU-time clocks lost the time of a thread that computed and ended without a system call that needed the kernel Worker.

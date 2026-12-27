@@ -505,6 +505,7 @@ function instantiateKernel(source: DirectKernelPreparation): KernelInstance {
       view.setBigInt64(nsec, ns % 1_000_000_000n, true);
       return 0;
     },
+    host_monotonic_ns: (): number => Number(monotonicNs()),
     host_getrandom: (ptr: number, len: number): number => {
       const count = Math.min(len >>> 0, GETRANDOM_MAX_BYTES);
       if (count === 0) return 0;
