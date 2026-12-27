@@ -10,7 +10,7 @@
 //!    it, so no kernel unit test could observe a readiness divergence at all.
 //! 3. `FetchNetworkBackend.poll` (a backend that is gone).
 //! 4. `TcpNetworkBackend.poll` (`host/src/networking/tcp-backend.ts`).
-//! 5. `TlsNetworkBackend.poll` (`host/src/networking/tls-network-backend.ts`),
+//! 5. `TlsNetworkBackend.poll` (a backend that is gone),
 //!    itself two rules behind one `if` — an HTTP branch and a tunnel branch.
 //! 6. `VirtualTcpPeer.poll` (`host/src/networking/virtual-network.ts`).
 //! 7. `VirtualNetworkBackend.poll`'s `return events` fallback for a peer that
@@ -150,7 +150,7 @@ mod tests {
     fn hangup_and_pollout_are_mutually_exclusive() {
         // POSIX: "POLLHUP and POLLOUT are mutually exclusive: a stream can
         // never be writable if a hangup has occurred." The fetch backend and
-        // the HTTP branch of `tls-network-backend.ts` reported POLLOUT
+        // the HTTP branch of the TLS backend reported POLLOUT
         // unconditionally alongside POLLHUP.
         let revents = stream_revents(facts::HANGUP | facts::SEND_READY, ALL);
         assert_eq!(revents & POLLOUT, 0);

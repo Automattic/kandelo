@@ -1328,7 +1328,7 @@ upstream proxy echoing it in `Access-Control-Allow-Headers` so the browser
 preflight passes. Until then `unpack` in `crates/kandelo-net/src/gateway.rs` is the
 compatibility shim.
 
-**Files:** `host/src/networking/tls-network-backend.ts`,
+**Files:** `crates/kandelo-net/src/gateway.rs`,
 `crates/kandelo-net/src/proxy.rs`,
 `apps/browser-demos/public/service-worker.js`,
 `apps/browser-demos/vite/dev-cors-proxy.ts`, upstream CORS proxy deployment
@@ -1955,25 +1955,6 @@ root in the warning, so a later no-browser/no-open-descriptor pass can safely
 reclaim it. Do not infer ownership solely from a filename prefix or age, and
 do not turn missing receipts into permission to sweep global WebKit storage.
 This is test-runner housekeeping, not a filesystem durability guarantee.
-
-### Await TLS record writes before closing their streams
-
-ScummVM game-download and activity-replacement coverage exposed Chromium
-page errors saying `Cannot write to a CLOSED writable stream`, independently
-of the Firefox canvas failure. The stack reaches the vendored browser TLS
-implementation's `writeTLSRecord`: its final
-`clientDownstreamWriter.write(record)` promise is not awaited or returned.
-The caller can therefore finish encryption before the stream write settles,
-and a rejected write is not observed by its surrounding async operation.
-
-Preserve write ordering and backpressure through record emission, handle
-shutdown while encryption is pending, and retire stream owners explicitly.
-Add deterministic deferred-write/close tests. Do not suppress browser page
-errors in activity tests or treat an error-free game render as proof that
-the download's asynchronous owners finished successfully.
-
-**Files:** `host/src/networking/tls/1_2/connection.ts`,
-`host/src/networking/tls-network-backend.ts`.
 
 ### Honor listener backlog and define accept preparation headroom
 

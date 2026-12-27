@@ -46,7 +46,7 @@ import { openOpfsDeferredByteStorage } from "./vfs/opfs-deferred-byte-storage";
 import { BrowserTimeProvider } from "./vfs/time";
 import { opfsDiskDirectory, OpfsOverlayStorageFile, overlayStorageReader } from "./vfs/overlay-storage";
 import { NoValidOverlayGenerationError, OlderComputerError, UnconfirmedDiskError, UnfinishedDiskError } from "./vfs/saved-computer";
-import { TlsNetworkBackend } from "./networking/tls-network-backend";
+import { WebGateway } from "./networking/web-gateway";
 import { BROWSER_MITM_CA_BUNDLE_PATH, withBrowserMitmCaEnv } from "./networking/browser-mitm-ca-env";
 import { KernelScratchError } from "./kernel-scratch";
 import { ERRNO, FILE_MODES } from "./generated/abi";
@@ -340,7 +340,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
     throw new Error("A saved disk needs a name and no image beside it");
   }
   const { corsProxy } = msg.config;
-  const tlsBackend = new TlsNetworkBackend({
+  const web = new WebGateway({
     dnsAliases: msg.config.dnsAliases,
     corsProxy,
     onCorsProxyDiagnostic: (message) =>
@@ -378,8 +378,8 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   // The session network wraps the browser backend for the machine's life, so
   // a network session can start or end while guest programs are running.
   io.network = msg.remoteNetwork
-    ? await remoteSegmentRuntime.initialize(msg.remoteNetwork, tlsBackend)
-    : remoteSegmentRuntime.install(tlsBackend);
+    ? await remoteSegmentRuntime.initialize(msg.remoteNetwork, web)
+    : remoteSegmentRuntime.install(web);
 
   // Create worker adapter for spawning sub-workers
   // Process and pthread Workers belong to the Worker supervisor, the
@@ -521,8 +521,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   // Programs' connections to the web end in this Worker, which answers them
   // with fetch(). The service worker sends cross-origin requests through the
   // CORS proxy in development and in production alike.
-  await tlsBackend.init(kernelWorker.netGatewayModule());
-  const caCertPem = tlsBackend.getCACertPEM();
+  const caCertPem = web.start(kernelWorker.netGatewayModule());
 
   // Install the TLS-MITM CA certificate so guest OpenSSL trusts it. This runs
   // after `init` because the kernel owns `/`, and before any guest process is

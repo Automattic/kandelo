@@ -89,7 +89,7 @@ declare global {
         ptyInput?: PtyInput;
         corsProxy?: BrowserCorsProxyConfig | null;
         /** Guest host names mapped to exact upstream URLs (see
-         *  TlsNetworkBackendOptions.dnsAliases). */
+         *  WebGatewayOptions.dnsAliases). */
         dnsAliases?: Record<string, string>;
         /** Read the kernel worker's module cache counters before teardown. */
         wasmModuleCacheStats?: boolean;

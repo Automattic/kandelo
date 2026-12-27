@@ -22,7 +22,7 @@ import {
 import { createServer, type Server } from "node:http";
 import { execSync, spawn } from "node:child_process";
 import { runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
-import { TlsNetworkBackend } from "../../../../host/src/networking/tls-network-backend";
+import { WebGateway } from "../../../../host/src/networking/web-gateway";
 import { kernelNetGatewayModule } from "../../../../host/test/support/syscall-submit-module";
 import { tryResolveBinary } from "../../../../host/src/binary-resolver";
 import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
@@ -154,7 +154,7 @@ describe.skipIf(!hasGit)("Git", () => {
  * 3. Serves the repo via a local Node.js HTTP server
  * 4. Wasm git clones from a host-only test alias
  *
- * TlsNetworkBackend converts git's raw TCP socket operations into
+ * WebGateway converts git's raw TCP socket operations into
  * fetch() calls. git-remote-http (fork+exec'd by git) handles the HTTP
  * transport protocol.
  */
@@ -233,10 +233,10 @@ describe.skipIf(!hasGit || !hasGitRemoteHttp)("Git HTTP clone", () => {
     { timeout: 60_000 },
     async () => {
       const io = createOwnedGuestIo(guestRoot);
-      const network = new TlsNetworkBackend({
+      const network = new WebGateway({
         dnsAliases: { [hostAlias]: `http://127.0.0.1:${httpPort}` },
       });
-      await network.init(await kernelNetGatewayModule());
+      network.start(await kernelNetGatewayModule());
       io.network = network;
 
       const cloneDir = `/clone-${Date.now()}`;
@@ -307,7 +307,7 @@ describe.skipIf(!hasGit || !hasGitRemoteHttp)("Git HTTP clone", () => {
  * This is the deterministic, no-external-network counterpart to the manual
  * browser demo verification. It exercises the whole browser clone path end to
  * end against a local git-http-backend server:
- *   - `TlsNetworkBackend` terminates the guest's real TLS at :443 and re-issues
+ *   - `WebGateway` terminates the guest's real TLS at :443 and re-issues
  *     each request via fetch() (keep-alive reuse across info/refs + upload-pack)
  *   - git gzip-compresses the upload-pack fetch command; the backend de-gzips it
  *   - git-remote-http verifies the per-session MITM cert via GIT_SSL_CAINFO,
@@ -430,8 +430,8 @@ describe.skipIf(!hasGit || !hasGitRemoteHttp || !gitHttpBackend)(
       "clones over HTTPS: TLS-MITM keep-alive + gzip request body + MITM CA trust",
       { timeout: 90_000 },
       async () => {
-        const backend = new TlsNetworkBackend();
-        await backend.init(await kernelNetGatewayModule());
+        const backend = new WebGateway();
+        const certificate = backend.start(await kernelNetGatewayModule());
 
         // Route the MITM's outbound fetch() for the alias host to the local
         // smart-HTTP server; everything else falls through to real fetch.
@@ -459,7 +459,7 @@ describe.skipIf(!hasGit || !hasGitRemoteHttp || !gitHttpBackend)(
         // what the browser kernel worker does at runtime.
         const caDir = join(guestRoot, "etc/ssl/certs");
         mkdirSync(caDir, { recursive: true });
-        writeFileSync(join(caDir, "ca-certificates.crt"), backend.getCACertPEM());
+        writeFileSync(join(caDir, "ca-certificates.crt"), certificate);
 
         const cloneDir = `/clone-${Date.now()}`;
         const cloneHostDir = join(guestRoot, cloneDir.slice(1));

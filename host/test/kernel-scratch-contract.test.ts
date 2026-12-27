@@ -1432,16 +1432,16 @@ const auditAllowances: AuditAllowance[] = [
     why: "The retirement checks rewriter (crates/retirement-checks, embedded in the kernel) imports only its private memory above and two functions over the program's immutable module bytes and the rewritten copy; the kernel build check forbids any other import. It never sees kernel or program memory.",
   },
   {
-    key: "host/src/networking/web-gateway.ts::<module>::wasm-memory-authority::new WebAssembly.Memory({ initial: NET_GATEWAY_INITIAL_PAGES, maximum: NET_GATEWAY_MAX_PAGES, })",
+    key: "host/src/networking/web-gateway.ts::WebGateway.start::wasm-memory-authority::new WebAssembly.Memory({ initial: NET_GATEWAY_INITIAL_PAGES, maximum: NET_GATEWAY_MAX_PAGES, })",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
     why: "The network gateway's own memory: unshared, private to the one WebGateway that creates it and bounded by NET_GATEWAY_MAX_PAGES. Only the gateway instance below imports it; bytes of guest connections and web responses are copied in and out. No kernel or program memory is involved.",
   },
   {
-    key: "host/src/networking/web-gateway.ts::WebGateway.constructor::wasm-instance-authority::new WebAssembly.Instance(module, { env })",
+    key: "host/src/networking/web-gateway.ts::WebGateway.start::wasm-instance-authority::new WebAssembly.Instance(module, { env })",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
-    why: "The network gateway (crates/kandelo-net, embedded in the kernel) imports only its private memory above and functions that start, read and cancel web requests; the kernel build check forbids any other import. It never sees kernel or program memory.",
+    why: "The network gateway (crates/kandelo-net, embedded in the kernel) imports only its private memory above and functions that start, read and cancel web requests and give random bytes; the kernel build check forbids any other import. It never sees kernel or program memory.",
   },
   {
     key: "host/src/fork-on-demand-resume.ts::prepareOnDemandResume::wasm-instance-authority::new WebAssembly.Instance(module, imports)",

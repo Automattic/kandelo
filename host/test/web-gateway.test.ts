@@ -1,6 +1,6 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
 import { EagainError } from "../src/networking/eagain-error";
-import { TlsNetworkBackend, type TlsMitmConnection, type TlsNetworkBackendOptions } from "../src/networking/tls-network-backend";
+import { WebGateway, type WebGatewayOptions } from "../src/networking/web-gateway";
 import { ERRNO, NET_READINESS } from "../src/generated/abi";
 import { kernelNetGatewayModule } from "./support/syscall-submit-module";
 
@@ -14,9 +14,9 @@ vi.mock("../src/networking/cors-proxy-session", () => ({
     send(url, init),
 }));
 
-async function open(options?: TlsNetworkBackendOptions): Promise<TlsNetworkBackend> {
-  const backend = new TlsNetworkBackend(options);
-  await backend.init(await kernelNetGatewayModule());
+async function open(options?: WebGatewayOptions): Promise<WebGateway> {
+  const backend = new WebGateway(options);
+  backend.start(await kernelNetGatewayModule());
   return backend;
 }
 
@@ -52,7 +52,7 @@ afterEach(() => {
 });
 
 function sendGet(
-  backend: Pick<TlsNetworkBackend, "send">,
+  backend: Pick<WebGateway, "send">,
   handle: number,
   path: string,
   host = "example.com",
@@ -70,7 +70,7 @@ function sendGet(
 }
 
 async function recvWhenReady(
-  backend: Pick<TlsNetworkBackend, "recv">,
+  backend: Pick<WebGateway, "recv">,
   handle: number,
 ): Promise<Uint8Array> {
   const deadline = Date.now() + 1_000;
@@ -93,7 +93,7 @@ const CHUNKED_END = "0\r\n\r\n";
 /** Read until the guest would consider the response complete: the chunked
  *  terminator, or EOF. Responses now arrive in pieces as they stream. */
 async function recvResponse(
-  backend: Pick<TlsNetworkBackend, "recv">,
+  backend: Pick<WebGateway, "recv">,
   handle: number,
 ): Promise<string> {
   let text = "";
@@ -148,45 +148,8 @@ function controlledBody(): {
   };
 }
 
-/**
- * Loopback stand-in for the TLS 1.2 server engine. The real engine encrypts the
- * server's plaintext response asynchronously before it surfaces on
- * clientEnd.downstream; forwarding each record a macrotask late reproduces that
- * ordering — the window in which the EOF race surfaced.
- */
-class LoopbackMitmTls implements TlsMitmConnection {
-  clientEnd = {
-    upstream: new TransformStream<Uint8Array, Uint8Array>(),
-    downstream: new TransformStream<Uint8Array, Uint8Array>(),
-  };
-  serverEnd = {
-    upstream: new TransformStream<Uint8Array, Uint8Array>(),
-    downstream: new TransformStream<Uint8Array, Uint8Array>(),
-  };
-
-  constructor() {
-    const encrypted = this.clientEnd.downstream.writable.getWriter();
-    this.serverEnd.downstream.readable
-      .pipeTo(
-        new WritableStream({
-          async write(chunk) {
-            await new Promise((resolve) => setTimeout(resolve, 0));
-            await encrypted.write(chunk);
-          },
-          async close() {
-            await encrypted.close();
-          },
-        }),
-      )
-      .catch(() => {});
-  }
-
-  async TLSHandshake(): Promise<void> {}
-  async close(): Promise<void> {}
-}
-
 async function waitForReadable(
-  backend: Pick<TlsNetworkBackend, "readiness">,
+  backend: Pick<WebGateway, "readiness">,
   handle: number,
 ): Promise<void> {
   const deadline = Date.now() + 1_000;
@@ -240,7 +203,7 @@ it("rejects mixed request-head line endings before dispatching a Fetch request",
   }
 });
 
-describe("TlsNetworkBackend on a cleartext port", () => {
+describe("WebGateway without TLS", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
@@ -291,9 +254,10 @@ describe("TlsNetworkBackend on a cleartext port", () => {
       });
       const backend = await open();
       for (const reset of [false, true]) {
-        backend.connect(1, new Uint8Array([93, 184, 216, 34]), 80);
-        backend.send(1, encoder.encode("POST /log HTTP/1.1\r\nHost: h\r\nContent-Length: 2\r\n\r\nhi"), 0);
-        backend.close(1, reset);
+        const handle = reset ? 2 : 1;
+        backend.connect(handle, new Uint8Array([93, 184, 216, 34]), 80);
+        backend.send(handle, encoder.encode("POST /log HTTP/1.1\r\nHost: h\r\nContent-Length: 2\r\n\r\nhi"), 0);
+        backend.close(handle, reset);
         await new Promise((resolve) => setImmediate(resolve));
       }
       expect(made).toEqual(["POST http://h/log hi"]);
@@ -377,7 +341,7 @@ describe("TlsNetworkBackend on a cleartext port", () => {
   });
 });
 
-describe("TlsNetworkBackend HTTP proxy path", () => {
+describe("WebGateway requests", () => {
   describe("getaddrinfo", () => {
     it("returns numeric IPv4 literals without synthesizing a DNS address", async () => {
       const backend = await open();
@@ -709,232 +673,5 @@ describe("TlsNetworkBackend HTTP proxy path", () => {
     await expect(recvWhenReady(backend, 1)).rejects.toMatchObject({ errno: ERRNO.EIO });
     expect(onCorsProxyDiagnostic).toHaveBeenCalledWith(expect.stringContaining("cannot relay POST request"));
     expect(fetchMock).not.toHaveBeenCalled();
-  });
-});
-
-describe("TlsNetworkBackend TLS MITM path", () => {
-  it("polls and peeks encrypted response bytes before reporting EOF", async () => {
-    const body = "mitm-response-body";
-    vi.stubGlobal(
-      "fetch",
-      vi.fn().mockResolvedValue(
-        new Response(body, { headers: { "content-type": "text/plain" } }),
-      ),
-    );
-
-    let tls!: LoopbackMitmTls;
-    const backend = await open({
-      createTlsConnection: () => (tls = new LoopbackMitmTls()),
-    });
-
-    const addr = backend.getaddrinfo("example.com");
-    backend.connect(1, addr, 443);
-
-    // Stand in for the TLS engine handing the decrypted request to the backend.
-    await tls.serverEnd.upstream.writable
-      .getWriter()
-      .write(encoder.encode("GET /readme HTTP/1.1\r\nHost: example.com\r\n\r\n"));
-
-    await waitForReadable(backend, 1);
-    const peeked = backend.recv(1, 8, MSG_PEEK);
-    expect(backend.readiness(1) & NET_READINESS.RECV_READY)
-      .toBe(NET_READINESS.RECV_READY);
-    const consumed = backend.recv(1, 8, 0);
-    expect(peeked).toEqual(consumed);
-    const response = decoder.decode(consumed) + await recvResponse(backend, 1);
-    expect(response).toContain("200");
-    expect(dechunk(response)).toBe(body);
-  });
-
-  it("streams an HTTPS body to the guest as it arrives", async () => {
-    const body = controlledBody();
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(body.stream)));
-    let tls!: LoopbackMitmTls;
-    const backend = await open({
-      createTlsConnection: () => (tls = new LoopbackMitmTls()),
-    });
-    backend.connect(1, backend.getaddrinfo("example.com"), 443);
-    await tls.serverEnd.upstream.writable
-      .getWriter()
-      .write(encoder.encode("GET /big.zip HTTP/1.1\r\nHost: example.com\r\n\r\n"));
-
-    body.push("early-bytes");
-    let seen = "";
-    while (!seen.includes("early-bytes")) {
-      seen += decoder.decode(await recvWhenReady(backend, 1));
-    }
-    expect(seen).not.toContain(CHUNKED_END);
-
-    body.push("late-bytes");
-    body.end();
-    const rest = await recvResponse(backend, 1);
-    expect(dechunk(seen + rest)).toBe("early-byteslate-bytes");
-  });
-
-  it.each(["consumes the records", "disconnects"])(
-    "backpressures encrypted records until the guest %s",
-    async (action) => {
-      const tls = new LoopbackMitmTls();
-      const downstream = new TransformStream<Uint8Array, Uint8Array>();
-      tls.clientEnd.downstream = downstream;
-      const backend = await open({ createTlsConnection: () => tls });
-        backend.connect(1, backend.getaddrinfo("example.com"), 443);
-      const writer = downstream.writable.getWriter();
-      const recordBytes = 16 * 1024;
-      const recordCount = 40;
-      let delivered = 0;
-      const producer = (async () => {
-        for (let index = 0; index < recordCount; index++) {
-          await writer.write(new Uint8Array(recordBytes).fill(index));
-          delivered++;
-        }
-        await writer.close();
-      })();
-      void producer.catch(() => {});
-
-      try {
-        // Let all immediately readable stream records reach the receive queue.
-        await new Promise<void>(resolve => setImmediate(resolve));
-        expect(delivered).toBeGreaterThan(0);
-        expect(delivered).toBeLessThan(recordCount);
-        const peeked = backend.recv(1, recordBytes, MSG_PEEK);
-        expect(peeked).toEqual(new Uint8Array(recordBytes));
-
-        if (action === "disconnects") {
-          backend.close(1);
-          const outcome = await producer.then(() => "completed", () => "cancelled");
-          expect(outcome).toBe("cancelled");
-          return;
-        }
-
-        const received = new Uint8Array(recordCount * recordBytes);
-        let offset = 0;
-        for (;;) {
-          const bytes = await recvWhenReady(backend, 1);
-          if (bytes.length === 0) break;
-          received.set(bytes, offset);
-          offset += bytes.length;
-        }
-        await producer;
-        expect(offset).toBe(received.length);
-        for (let index = 0; index < recordCount; index++) {
-          expect(received.subarray(index * recordBytes, (index + 1) * recordBytes))
-            .toEqual(new Uint8Array(recordBytes).fill(index));
-        }
-      } finally {
-        backend.close(1);
-        await producer.catch(() => {});
-      }
-    },
-    15_000,
-  );
-
-  it("closes an HTTPS response cut short instead of completing it", async () => {
-    const body = controlledBody();
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(body.stream)));
-    let tls!: LoopbackMitmTls;
-    const backend = await open({
-      createTlsConnection: () => (tls = new LoopbackMitmTls()),
-    });
-    backend.connect(1, backend.getaddrinfo("example.com"), 443);
-    await tls.serverEnd.upstream.writable
-      .getWriter()
-      .write(encoder.encode("GET /flaky HTTP/1.1\r\nHost: example.com\r\n\r\n"));
-
-    body.push("partial");
-    // Erroring a stream discards chunks still queued in it, so let the guest
-    // receive the partial body before the upstream breaks.
-    let seen = "";
-    while (!seen.includes("partial")) {
-      seen += decoder.decode(await recvWhenReady(backend, 1));
-    }
-    body.fail(new Error("network reset"));
-    // EOF without the zero-length chunk: a chunked decoder reports a
-    // truncated transfer, never a 502 forged after a 200 head.
-    const response = seen + await recvResponse(backend, 1);
-    expect(response).toContain("200");
-    expect(response).toContain("partial");
-    expect(response).not.toContain(CHUNKED_END);
-    expect(response).not.toContain("502");
-  });
-
-  it("routes decrypted HTTPS requests through the configured CORS proxy", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response("proxied TLS"));
-    vi.stubGlobal("fetch", fetchMock);
-    const proxyPrefix = "https://kandelo.test/proxy?";
-    let tls!: LoopbackMitmTls;
-    const backend = await open({
-      corsProxy: {
-        url: proxyPrefix,
-        allowedRequestHeaderNames: [],
-        allowAnonymousGetHeaderOmission: true,
-      },
-      createTlsConnection: () => (tls = new LoopbackMitmTls()),
-    });
-
-    const addr = backend.getaddrinfo("example.com");
-    backend.connect(2, addr, 443);
-    await tls.serverEnd.upstream.writable
-      .getWriter()
-      .write(encoder.encode("GET /secure HTTP/1.1\r\nHost: example.com\r\n\r\n"));
-    await waitForReadable(backend, 2);
-
-    expect(fetchMock).toHaveBeenCalledWith(
-      `${proxyPrefix}https://example.com/secure`,
-      expect.any(Object),
-    );
-  });
-
-  it("appends repeated decrypted fields in order for direct HTTPS Fetch", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response("direct TLS"));
-    installRecordingHeaders();
-    vi.stubGlobal("fetch", fetchMock);
-    let tls!: LoopbackMitmTls;
-    const backend = await open({
-      createTlsConnection: () => (tls = new LoopbackMitmTls()),
-    });
-
-    backend.connect(3, backend.getaddrinfo("example.com"), 443);
-    await tls.serverEnd.upstream.writable.getWriter().write(encoder.encode(
-      "GET /direct HTTP/1.1\r\n" +
-      "Host: example.com\r\n" +
-      "X-Repeat: first\r\n" +
-      "x-repeat: second\r\n\r\n",
-    ));
-    await waitForReadable(backend, 3);
-
-    expectAppendCalls((fetchMock.mock.calls[0][1] as RequestInit).headers as Headers, [
-      ["X-Repeat", "first"],
-      ["x-repeat", "second"],
-    ]);
-  });
-
-  it("projects decrypted HTTPS immediately before proxy dispatch", async () => {
-    const fetchMock = vi.fn().mockResolvedValue(new Response("proxied TLS"));
-    installRecordingHeaders();
-    vi.stubGlobal("fetch", fetchMock);
-    let tls!: LoopbackMitmTls;
-    const backend = await open({
-      corsProxy: {
-        url: "https://proxy.example/?",
-        allowedRequestHeaderNames: ["X-Allowed"],
-        allowAnonymousGetHeaderOmission: false,
-      },
-      createTlsConnection: () => (tls = new LoopbackMitmTls()),
-    });
-
-    backend.connect(3, backend.getaddrinfo("example.com"), 443);
-    await tls.serverEnd.upstream.writable.getWriter().write(encoder.encode(
-      "GET /secure HTTP/1.1\r\n" +
-      "Host: example.com\r\n" +
-      "X-Allowed: first\r\n" +
-      "x-allowed: second\r\n\r\n",
-    ));
-    await waitForReadable(backend, 3);
-
-    expect(fetchMock.mock.calls[0][0]).toBe("https://proxy.example/?https://example.com/secure");
-    expect(Array.from((fetchMock.mock.calls[0][1] as RequestInit).headers as Headers)).toEqual([
-      ["x-allowed", "first, second"],
-    ]);
   });
 });
