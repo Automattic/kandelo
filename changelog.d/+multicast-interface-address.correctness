@@ -1,0 +1,1 @@
+**Multicast works from a computer's own address in a network session.** A program that chose its address with `IP_MULTICAST_IF` got "Address not available", because the kernel compared it with an address range that sessions no longer use.

@@ -11768,11 +11768,15 @@ fn kernel_setsockopt_for_process_width(
     } else {
         0
     };
-    let result = match syscalls::sys_setsockopt(proc, fd, level, optname, optval) {
+    let mut host = WasmHostIO;
+    let result = match if level == IPPROTO_IP && optname == IP_MULTICAST_IF {
+        syscalls::sys_setsockopt_multicast_interface(proc, &mut host, fd, optval.to_le_bytes())
+    } else {
+        syscalls::sys_setsockopt(proc, fd, level, optname, optval)
+    } {
         Ok(()) => 0,
         Err(e) => -(e as i32),
     };
-    let mut host = WasmHostIO;
     deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
     result
 }

@@ -13787,10 +13787,6 @@ fn bind_device_allows_ipv6(sock: &crate::socket::SocketInfo, addr: [u8; 16]) -> 
     }
 }
 
-fn is_virtual_network_addr(addr: [u8; 4]) -> bool {
-    addr[0] == 10 && addr[1] == 88
-}
-
 /// A destination that names every host on a link: the limited broadcast
 /// address, or the configured interface's directed (subnet) broadcast
 /// address. Sending to either needs `SO_BROADCAST`. Only a destination that
@@ -15949,6 +15945,29 @@ pub fn sys_getsockopt_peercred(proc: &Process, fd: i32) -> Result<(u32, u32, u32
 }
 
 /// Set socket option value.
+/// `IP_MULTICAST_IF`: send multicast from the interface that has this
+/// address, or from the default one again for `0.0.0.0`.
+pub fn sys_setsockopt_multicast_interface(
+    proc: &mut Process,
+    host: &mut dyn HostIO,
+    fd: i32,
+    addr: [u8; 4],
+) -> Result<(), Errno> {
+    use wasm_posix_shared::socket::{IP_MULTICAST_IF, IPPROTO_IP};
+    let entry = proc.fd_table.get(fd)?;
+    let ofd = proc.ofd_table.get(entry.ofd_ref.0).ok_or(Errno::EBADF)?;
+    if ofd.file_type != FileType::Socket {
+        return Err(Errno::ENOTSOCK);
+    }
+    let sock_idx = (-(ofd.host_handle + 1)) as usize;
+    let mut sock = proc.sockets.get_mut(sock_idx).ok_or(Errno::EBADF)?;
+    let mut interface = || host.host_network_interface().map(|interface| interface.address);
+    if addr != [0; 4] && !is_loopback_addr(addr) && interface() != Some(addr) {
+        return Err(Errno::EADDRNOTAVAIL);
+    }
+    sock.set_option(IPPROTO_IP, IP_MULTICAST_IF, u32::from_le_bytes(addr))
+}
+
 pub fn sys_setsockopt(
     proc: &mut Process,
     fd: i32,
@@ -15986,14 +16005,6 @@ pub fn sys_setsockopt(
             _ => Err(Errno::ENOPROTOOPT),
         },
         IPPROTO_IP => match optname {
-            IP_MULTICAST_IF => {
-                let addr = value.to_le_bytes();
-                if addr != [0; 4] && !is_loopback_addr(addr) && !is_virtual_network_addr(addr) {
-                    return Err(Errno::EADDRNOTAVAIL);
-                }
-                sock.set_option(level, optname, value)?;
-                Ok(())
-            }
             IP_MULTICAST_TTL => {
                 if value > u8::MAX as u32 {
                     return Err(Errno::EINVAL);
@@ -40865,13 +40876,40 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn multicast_leaves_from_an_address_of_this_machine() {
+        use wasm_posix_shared::socket::*;
+        let mut proc = Process::new(9055);
+        let mut host = MockHostIO::new();
+        let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
+        let session = [10, 89, 0, 3];
+        for (address, choice, result) in [
+            (None, session, Err(Errno::EADDRNOTAVAIL)),
+            (None, [127, 0, 0, 1], Ok(())),
+            (Some(session), session, Ok(())),
+            (Some(session), [10, 89, 0, 4], Err(Errno::EADDRNOTAVAIL)),
+            (Some(session), [10, 88, 0, 3], Err(Errno::EADDRNOTAVAIL)),
+            (Some(session), [0; 4], Ok(())),
+        ] {
+            host.network_interface = address.map(|address| crate::netif::InterfaceConfig {
+                address,
+                netmask: [255, 255, 255, 0],
+            });
+            assert_eq!(
+                sys_setsockopt_multicast_interface(&mut proc, &mut host, fd, choice),
+                result,
+                "{address:?} {choice:?}"
+            );
+        }
+        sys_close(&mut proc, &mut host, fd).unwrap();
+    }
+
+    #[test]
     fn test_udp_connected_multicast_uses_the_existing_loopback_interface() {
         use wasm_posix_shared::socket::*;
         let mut proc = Process::new(9053);
         let mut host = MockHostIO::new();
         let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
-        sys_setsockopt(&mut proc, fd, IPPROTO_IP, IP_MULTICAST_IF,
-            u32::from_le_bytes([127, 0, 0, 1])).unwrap();
+        sys_setsockopt_multicast_interface(&mut proc, &mut host, fd, [127, 0, 0, 1]).unwrap();
         let mut destination = [0u8; 16];
         destination[0] = AF_INET as u8;
         destination[2..4].copy_from_slice(&9000u16.to_be_bytes());
@@ -49496,13 +49534,7 @@ impl HostIO for NetMock {
         }
         let sender = table.get_mut(pids[0]).unwrap();
         let fd = sys_socket(sender, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
-        sys_setsockopt(
-            sender,
-            fd,
-            IPPROTO_IP,
-            IP_MULTICAST_IF,
-            u32::from_le_bytes(lo),
-        )
+        sys_setsockopt_multicast_interface(sender, &mut host, fd, lo)
         .unwrap();
         let mut destination = bind;
         destination[4..8].copy_from_slice(&group);
@@ -49932,13 +49964,7 @@ impl HostIO for NetMock {
         };
         assert!(proc.sockets.get(recv_idx).unwrap().dgram_queue.is_empty());
 
-        sys_setsockopt(
-            &mut proc,
-            default_sender,
-            IPPROTO_IP,
-            IP_MULTICAST_IF,
-            u32::from_le_bytes(lo),
-        )
+        sys_setsockopt_multicast_interface(&mut proc, &mut host, default_sender, lo)
         .unwrap();
         assert_eq!(
             sys_sendto(
@@ -49966,7 +49992,7 @@ impl HostIO for NetMock {
         assert_eq!(&selected_buf[..selected_len], b"selected-loopback");
         assert_eq!(&selected_from[4..8], &lo);
 
-        sys_setsockopt(&mut proc, default_sender, IPPROTO_IP, IP_MULTICAST_IF, 0).unwrap();
+        sys_setsockopt_multicast_interface(&mut proc, &mut host, default_sender, [0; 4]).unwrap();
         sys_setsockopt_bindtodevice(&mut proc, default_sender, b"lo\0").unwrap();
         assert_eq!(
             sys_sendto(

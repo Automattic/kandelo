@@ -85,6 +85,12 @@ describe("ordinary guest UDP state in dedicated Node kernel workers", () => {
       expect(outputs[1]).toContain("eth0 flags=0x43 addr=10.89.0.2 netmask=255.255.255.0 broadcast=10.89.0.255\n");
       expect(await hosting.spawn(probe, ["interface-observation"])).toBe(0);
       expect(outputs[0]).toContain("eth0 flags=0x43 addr=10.89.0.1 netmask=255.255.255.0 broadcast=10.89.0.255\n");
+      // Multicast can leave from this machine's address, and from no other.
+      for (const [address, errno] of [["10.89.0.1", 0], ["10.89.0.2", 99]] as const) {
+        outputs[0] = "";
+        expect(await hosting.spawn(probe, ["interface-observation", "multicast", address])).toBe(0);
+        expect(outputs[0]).toBe(`multicast errno=${errno}\n`);
+      }
       expect(stderr).toBe("");
     } finally { await Promise.all([hosting.destroy(), joiner.destroy()]); }
   }, 30_000);
