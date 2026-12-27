@@ -51,13 +51,6 @@ export function isDirectPrepareMessage(value: unknown): value is DirectPrepareMe
     && (value as { type?: unknown }).type === "direct_prepare";
 }
 
-export type HostToWorkerMessage =
-  | DirectPrepareMessage
-  | CentralizedWorkerInitMessage
-  | CentralizedThreadInitMessage
-  | WorkerTerminateMessage
-  | ExecReplyMessage;
-
 /**
  * Init message for centralized-mode Workers.
  * These Workers don't instantiate a kernel — they use channel IPC
@@ -339,8 +332,6 @@ export type WorkerToHostMessage =
   | WorkerMemoryQuiescentMessage
   | WorkerExecRetiredMessage
   | WorkerErrorMessage
-  | ExecRequestMessage
-  | ExecCompleteMessage
   | VmInterruptTimerMessage
   | ForkHostImportWakeMessage
   | ForkResumeModuleMessage
@@ -405,17 +396,6 @@ export interface WorkerErrorMessage {
   wasmIndirectCallTrap?: WasmIndirectCallTrap;
 }
 
-export interface ExecRequestMessage {
-  type: "exec_request";
-  pid: number;
-  path: string;
-}
-
-export interface ExecCompleteMessage {
-  type: "exec_complete";
-  pid: number;
-}
-
 export interface VmInterruptTimerMessage {
   type: "vm_interrupt_timer";
   pid: number;
@@ -454,10 +434,4 @@ export interface ForkHostImportWakeMessage {
   type: "fork_host_import";
   /** Contains scalar identity/sequence fields only; the SAB moved at init. */
   wake: ForkExternrefImportWake;
-}
-
-export interface ExecReplyMessage {
-  type: "exec_reply";
-  wasmBytes: ArrayBuffer;
-  programBytes?: ArrayBuffer;
 }

@@ -17,7 +17,7 @@ import {
   buildRawHttpRequest,
   parseRawHttpResponse,
   type HttpRequest,
-} from "../src/networking";
+} from "../src/networking/in-kernel-http";
 
 const tinyServerPath = tryResolveBinary("programs/tiny-http-server.wasm");
 

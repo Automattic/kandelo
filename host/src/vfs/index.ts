@@ -3,7 +3,6 @@
 // (`MemoryFileSystem`, `resolveMountSetIdCapability`, the materialization-plan
 // verbs and their types) is deleted; nothing outside this file imported those
 // names through the barrel when they were removed.
-export { vfsPathIsWithin } from "./vfs";
 export type { HostFileOffset } from "../types";
 export type {
   VfsDirEntrySnapshot,
@@ -12,17 +11,14 @@ export type {
 export { HostDirectories } from "./host-directories";
 export type { HostMount } from "./host-directories";
 export {
-  createClosedLazyAssetFetcher,
   loadClosedLazyAssetSources,
   MAX_CLOSED_LAZY_ASSETS,
   MAX_CLOSED_LAZY_ASSET_BYTES,
-  snapshotClosedLazyAssets,
 } from "./closed-lazy-assets";
 export type {
   ClosedLazyAsset,
   ClosedLazyAssetSource,
 } from "./closed-lazy-assets";
-export { OverlayStorageFile } from "./overlay-storage";
 export { OpfsOverlayStorageFile } from "./overlay-storage";
 export type { PersistentOverlayStorage } from "./overlay-storage";
 export { NodeTimeProvider, BrowserTimeProvider } from "./time";
@@ -33,7 +29,4 @@ export type {
   VfsChangeKind,
   VfsChangeListener,
 } from "./types";
-export { PATHCONF_NAMES } from "../generated/abi";
-export { backendPathconf } from "../pathconf";
-export type { PathconfProfile } from "../pathconf";
 export type { PathconfValue } from "../types";

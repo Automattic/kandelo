@@ -9,39 +9,6 @@ import {
 export const FORK_SAVE_BUFFER_SIZE = PROCESS_MEMORY_FORK_SAVE_BUFFER_SIZE;
 export const FORK_SAVE_CONTROL_PREFIX_SIZE = PROCESS_MEMORY_FORK_SAVE_CONTROL_PREFIX_SIZE;
 
-/** Where everything is in the image of a memory-group process, as the kernel
- * tells it. Of an ordinary one a host sees only its `ProcessLayout`. */
-export interface ProcessMemoryLayout {
-  /** Initial WebAssembly.Memory pages required before user code starts. */
-  initialPages: number;
-  /** Maximum pages configured for this process. */
-  maximumPages: number;
-  /** First byte of host-owned control memory after linker-owned data. */
-  controlBase: number;
-  /** First guest-managed byte after the host-owned control slab. */
-  controlEnd: number;
-  /** Main thread syscall channel byte offset. */
-  channelOffset: number;
-  /** Page containing the main thread syscall channel header. */
-  channelPage: number;
-  /** Initial program break after host-owned control pages. */
-  brkBase: number;
-  /** Lower bound for automatic mmap allocation. */
-  mmapBase: number;
-  /** Highest brk address permitted; legacy compatibility field. */
-  brkLimit: number;
-  /** Highest mmap address permitted by the process memory maximum. */
-  maxAddr: number;
-  /** First page after the main control area; dynamic pthread slots may start here. */
-  firstThreadSlotPage: number;
-  /** @deprecated Use firstThreadSlotPage or per-slot channel offsets. */
-  firstThreadBasePage: number;
-  /** Exclusive page limit for preallocated thread allocations. */
-  threadArenaEndPage: number;
-  /** Maximum concurrent pthread slots for this process. */
-  threadSlotCount: number;
-}
-
 export interface ProcessMemoryAllocationRequest {
   ptrWidth: 4 | 8;
   initialPages: number;
