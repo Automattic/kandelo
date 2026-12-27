@@ -95,15 +95,6 @@ describe("ending a program", () => {
     expect(f.results).toHaveLength(1);
   });
 
-  it("does not enter the kernel for a Worker that died holding its lock", async () => {
-    const f = await programDriverFixture();
-    const image = f.run(PID);
-    vi.mocked(f.kernel.failIfDirectWorkerHeldLock).mockReturnValue(true);
-    await f.driver.failed(PID, image, "workerLost", 139);
-    expect(f.log).toEqual([]);
-    expect(f.driver.hasEnded(image)).toBe(false);
-  });
-
   it.each([true, false])("publishes the exit of a child that gets no image once (it ended first: %s)", async (first) => {
     const f = await programDriverFixture();
     f.driver.launching(PID);

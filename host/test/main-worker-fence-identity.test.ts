@@ -19,9 +19,11 @@ function listenerControl(ptrWidth: 4 | 8) {
   const mainQuiescent = vi.spyOn(observations, "mainQuiescent");
   const unexpected = () => { throw Error("unexpected non-fence listener path"); };
   const finalizations = vi.fn(), diagnostics = vi.fn(), timerDispatches = vi.fn();
+  const failIfDirectWorkerHeldLock = vi.fn(() => false);
   const intentionallyTerminated = new WeakSet<object>(), ended = new WeakSet<object>();
   const events = programWorkerEvents<ReturnType<typeof makeGeneration>>({
-    kernel: () => ({ sharedLibraries: { listen() {} }, connectForkResume: unexpected, rememberForkResumeModule: unexpected }) as never,
+    kernel: () => ({ sharedLibraries: { listen() {} }, connectForkResume: unexpected, rememberForkResumeModule: unexpected,
+      failIfDirectWorkerHeldLock }) as never,
     current: pid => processes.get(pid),
     intentionallyTerminated,
     programs: {
@@ -33,7 +35,7 @@ function listenerControl(ptrWidth: 4 | 8) {
     reportDiagnostic: diagnostics,
   });
   events.listen(original.worker, PID); events.listen(other.worker, OTHER);
-  return { original, other, mainQuiescent, finalizations, diagnostics, timerDispatches, intentionallyTerminated, ended, events,
+  return { original, other, mainQuiescent, finalizations, failIfDirectWorkerHeldLock, diagnostics, timerDispatches, intentionallyTerminated, ended, events,
     replace() { const next = makeGeneration(); processes.set(PID, next); observations.admit(PID, next); events.listen(next.worker, PID); return next; },
   };
 }
@@ -71,6 +73,13 @@ for (const width of [4, 8] as const) {
         else expect(r.mainQuiescent).not.toHaveBeenCalled();
       });
     }
+    it("a Worker that died holding the kernel lock is not reported to the kernel", () => {
+      const r = listenerControl(width);
+      r.failIfDirectWorkerHeldLock.mockReturnValue(true);
+      r.original.worker.simulateMessage({ type: "error", pid: PID, message: "unreachable" });
+      expect(r.failIfDirectWorkerHeldLock).toHaveBeenCalledExactlyOnceWith(PID, r.original.memory, PID);
+      expect(r.finalizations).not.toHaveBeenCalled();
+    });
     it("old Worker ACK cannot settle a replacement generation", () => {
       const r = listenerControl(width), next = r.replace();
       for (const type of ["memory_quiescent", "exec_retired"] as const) r.original.worker.simulateMessage({ type, pid: PID });

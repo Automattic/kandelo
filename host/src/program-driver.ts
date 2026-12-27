@@ -66,7 +66,6 @@ export type ProgramDriverKernel = Pick<
   | "programReport"
   | "canReportPrograms"
   | "notifyHostProcessCrashed"
-  | "failIfDirectWorkerHeldLock"
   | "killBlockedProcessForTeardown"
   | "beginKernelTeardown"
   | "deactivateProcess"
@@ -254,12 +253,6 @@ export class ProgramDriver<Info extends ProgramImage> {
     trap?: WasmIndirectCallTrap,
     reason: EndReason = "trap",
   ): Promise<void> {
-    if (
-      !this.hasEnded(image)
-      // Before any kernel entry for this process: a Worker that died holding
-      // the kernel lock would make that entry wait forever.
-      && this.#host.kernel().failIfDirectWorkerHeldLock(pid, addressSpaceOf(image))
-    ) return;
     const failure = hostProcessFailureCode(cause) | (trap ?? 0) << 8;
     await this.#end(pid, image, reason, { a: REASON.failed, b: status, c: failure });
   }

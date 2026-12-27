@@ -39,6 +39,10 @@ describe("Wasm trap signal classification", () => {
       category: "stack",
       signum: SIGSEGV,
     });
+    expect(classifyWasmCrashSignal("InternalError: too much recursion")).toMatchObject({
+      category: "stack",
+      signum: SIGSEGV,
+    });
   });
 
   it("maps generic Wasm bounds traps to SIGSEGV", () => {

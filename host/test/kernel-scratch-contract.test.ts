@@ -835,6 +835,9 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#tcpConnectionIdWithinKernelEntry::kernel-export-direct-use::identify(recvPipeIdx, recvPipeIdx + 1)",
   ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#tcpOwnerResetWithinKernelEntry::kernel-export-direct-use::query(sendPipeIdx, connectionId)",
+  ),
   // The routed peer reset reports only owned pipe IDs, a token and a drain flag.
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#reportTcpPeerResetWithinKernelEntry::kernel-export-direct-use::report(recvPipeIdx, recvPipeIdx + 1, connectionId, Number(drained))",
@@ -2462,7 +2465,7 @@ const auditAllowances: AuditAllowance[] = [
     why: "The positioned image composer checks exactly six byte-transport imports, owns its private nonshared module memory, and lends bounded windows to a token-bound target. It cannot access a running kernel instance; Rust owns format construction and verification.",
   },
   {
-    key: "host/src/dylink.ts::instantiateSharedLibrarySteps.create::wasm-instance-authority::new WebAssembly.Instance(created, instanceImports)",
+    key: "host/src/dylink.ts::instantiateSharedLibrarySteps.link::wasm-instance-authority::new WebAssembly.Instance(created, instanceImports)",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
     why: "Instantiates a user process's dynamically linked shared library with that activation's wrapped process imports. The optional synchronous wrapper binds stack capture to the owning module; the instantiation never receives kernel memory.",

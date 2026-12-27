@@ -150,6 +150,7 @@ const TRAP_PATTERNS: TrapPattern[] = [
       /call stack exhausted/i,
       /stack overflow/i,
       /stack exhausted/i,
+      /too much recursion/i,
     ],
   },
 ];

@@ -94,6 +94,7 @@ async function actualCloneRetirementControl(
     // Direct syscalls are off in these launches, as on the default backend.
     directAttachment: () => undefined,
     // With direct syscalls off no thread holds an in-thread kernel instance.
+    failIfDirectWorkerHeldLock: () => false,
     releaseDirectThread() {},
     // This fixture has no platform clock transport.
     getWorkerRealtimeClock: () => undefined,
@@ -107,7 +108,7 @@ async function actualCloneRetirementControl(
   } satisfies Pick<CentralizedKernelWorker,
     "wasmModules" | "sharedLibraries" | "isExecHandoffActive" | "isProcessExecutionActive" | "attachThreadChannel" | "giveBackThreadSlot" |
     "getKernelAbiVersion" | "getKernelAbiContractDigest" | "getWorkerRealtimeClock" | "syscallSubmitModules" | "forkResumeStatus" | "retirementChecksModule" |
-    "directAttachment" | "releaseDirectThread" | "programArtifactPolicy" |
+    "directAttachment" | "failIfDirectWorkerHeldLock" | "releaseDirectThread" | "programArtifactPolicy" |
     "workerMayStart" | "settleRetiredChannelListeners" | "finalizeThreadExit"
   >);
   const intentionallyTerminated = new WeakSet<object>();
