@@ -4,8 +4,7 @@
 use fork_instrument::streaming::{NativePipeline, PipelineOptions, scan};
 use wasmparser::{Operator, Parser, Payload, Validator, WasmFeatures};
 
-/// The source functions, which come first, as instructions.
-fn source_functions(wat: &str, count: usize) -> Vec<Vec<String>> {
+fn instrument(wat: &str) -> Vec<u8> {
     let input = wat::parse_str(wat).unwrap();
     let scan = scan(&input).unwrap();
     let reaching = scan.reaching_from_seeds([0], false).unwrap();
@@ -24,6 +23,12 @@ fn source_functions(wat: &str, count: usize) -> Vec<Vec<String>> {
     Validator::new_with_features(WasmFeatures::all())
         .validate_all(&output)
         .unwrap();
+    output
+}
+
+/// The source functions, which come first, as instructions.
+fn source_functions(wat: &str, count: usize) -> Vec<Vec<String>> {
+    let output = instrument(wat);
     Parser::new(0)
         .parse_all(&output)
         .filter_map(|payload| match payload.unwrap() {
@@ -85,4 +90,69 @@ fn an_activation_has_one_block_and_one_try_table_of_its_own() {
     let last = |body: &[String]| body[body.len() - 2..].to_vec();
     assert!(last(&bodies[0])[0].starts_with("Call "), "{:?}", bodies[0]);
     assert_eq!(last(&bodies[0]), last(&bodies[1]));
+}
+
+/// A large C++ library has tens of thousands of globals that only hold an
+/// address. Generated resume code imports those its functions read.
+#[test]
+fn resume_exports_leave_out_address_globals_no_activation_uses() {
+    let output = instrument(
+        r#"(module
+        (import "h" "fork" (func $fork (result i32)))
+        (import "GOT.mem" "used" (global $used (mut i32)))
+        (import "GOT.mem" "unused" (global $unused (mut i32)))
+        (import "env" "__stack_limit" (global $limit (mut i32)))
+        (memory 2)
+        (global $constant_used i32 (i32.const 1))
+        (global $constant_unused i32 (i32.const 2))
+        (global $state (mut i32) (i32.const 3))
+        (func (result i32)
+          (i32.add
+            (i32.add (global.get $used) (global.get $constant_used))
+            (call $fork)))
+        (func (result i32)
+          (i32.add (global.get $unused) (global.get $constant_unused))))"#,
+    );
+    let prefix = wasm_posix_program_abi::abi::WPK_FORK_RESUME_GLOBAL_EXPORT_PREFIX;
+    let mut exported = Vec::new();
+    let mut source_globals = Vec::new();
+    let mut globals = 0;
+    for payload in Parser::new(0).parse_all(&output) {
+        match payload.unwrap() {
+            Payload::ImportSection(section) => {
+                for import in section.into_imports() {
+                    let import = import.unwrap();
+                    if matches!(import.ty, wasmparser::TypeRef::Global(_)) {
+                        source_globals.push((globals, import.name.to_string()));
+                        globals += 1;
+                    }
+                }
+            }
+            Payload::GlobalSection(section) => {
+                for (offset, global) in section.into_iter().enumerate() {
+                    let mut value = global.unwrap().init_expr.get_operators_reader();
+                    if let (Operator::I32Const { value }, 0..3) = (value.read().unwrap(), offset) {
+                        source_globals.push((globals, value.to_string()));
+                    }
+                    globals += 1;
+                }
+            }
+            Payload::ExportSection(section) => {
+                for export in section {
+                    if let Some(index) = export.unwrap().name.strip_prefix(prefix) {
+                        exported.push(index.parse::<u32>().unwrap());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let left_out: Vec<_> = source_globals
+        .iter()
+        .filter(|(index, _)| !exported.contains(index))
+        .map(|(_, name)| name.as_str())
+        .collect();
+    assert_eq!(left_out, ["unused", "2"]);
+    // Those the instrumenter adds are all there.
+    assert_eq!(exported.len(), globals as usize - 2);
 }

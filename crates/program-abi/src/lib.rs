@@ -775,9 +775,10 @@ pub mod abi {
     pub const WPK_FORK_RESUME_FLAG_KNOWN_MASK: u32 = WPK_FORK_RESUME_FLAG_CATCH_SELECTOR
         | WPK_FORK_RESUME_FLAG_REFERENCES
         | WPK_FORK_RESUME_FLAG_SCRATCH;
-    /// Export-name prefixes under which an on-demand program exposes each
-    /// global, table, memory and tag by its index, so generated resume code
-    /// can import the same entities.
+    /// Export-name prefixes under which an on-demand program exposes its
+    /// globals, tables, memories and tags by index, so generated resume code
+    /// can import the same entities. It leaves out globals that generated code
+    /// can't need.
     pub const WPK_FORK_RESUME_GLOBAL_EXPORT_PREFIX: &str = "__wpk_fork_resume_global_";
     pub const WPK_FORK_RESUME_TABLE_EXPORT_PREFIX: &str = "__wpk_fork_resume_table_";
     pub const WPK_FORK_RESUME_MEMORY_EXPORT_PREFIX: &str = "__wpk_fork_resume_memory_";

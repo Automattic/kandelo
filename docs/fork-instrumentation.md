@@ -2252,8 +2252,11 @@ that tells `crates/fork-resume` how to generate the code that resumes saved
 frames, and a 12-byte `kandelo.wpk_fork.resume_header` with the largest
 frame payload, which a forking process reads without copying the map. It
 has no replay resume thunks and no `__wpk_fork_resume_catalog`, so the
-host takes no replay resume-table slots for it. It exports every global,
-table, memory and tag by index plus `__wpk_fork_resume_functions`, a table
+host takes no replay resume-table slots for it. It exports its globals,
+tables, memories and tags by index, except globals that only hold an address
+(a `GOT` slot or a constant) and that no activation body uses: a C++ library
+has tens of thousands of those. It also exports
+`__wpk_fork_resume_functions`, a table
 of the functions generated code can call: what the activation bodies call
 or reference and what the map names, listed in the map in index order. The
 instrumenter narrows the table to that list from the bodies it finally
