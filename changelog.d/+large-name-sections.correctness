@@ -1,0 +1,1 @@
+**A program or library may have more than 64 MiB of function names.** Linking LLVM's `libMLIR` failed with "name section exceeds streaming metadata budget". The linker's fork preparation now allows 1 GiB, as it does for its other tables.

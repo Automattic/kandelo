@@ -174,8 +174,9 @@ before synthetic dispatch locals exist, with explicit state/work/output
 budgets. The emitter visits
 every body, including bodies outside a fork closure, and spools code and
 data sections to private temporary files. Its default limits are 32 MiB per
-source/emitted function and 64 MiB per buffered metadata section; these are
-emitter buffer limits, not a process-memory guarantee. Compiler-fact text is
+source/emitted function and 1 GiB per buffered metadata section, such as the
+function names, which exceed 64 MiB in LLVM's libMLIR; these are emitter
+buffer limits, not a process-memory guarantee. Compiler-fact text is
 read as bounded lines across concatenated plain/compressed custom sections;
 compressed objects are not materialized in full. Defaults are 1 MiB per line,
 512 MiB decoded per object and 16 GiB decoded total. Definition-only binding

@@ -24,7 +24,9 @@ impl Default for EmitLimits {
     fn default() -> Self {
         Self {
             max_function_bytes: 32 * 1024 * 1024,
-            max_metadata_section_bytes: 64 * 1024 * 1024,
+            // WHY: a program's size decides how much this takes, above all for the
+            // names of its functions. Those of LLVM's libMLIR exceed 64 MiB.
+            max_metadata_section_bytes: crate::limits::MODULE_METADATA_BYTES,
             max_spooled_section_bytes: u64::from(u32::MAX),
         }
     }

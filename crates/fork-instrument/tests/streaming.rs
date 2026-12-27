@@ -349,6 +349,42 @@ fn spools_large_data_and_preserves_leading_dylink_and_build_input_policy() {
     assert!(file.metadata().unwrap().len() > 1024 * 1024);
 }
 
+/// The names of the functions in LLVM's libMLIR take more than 64 MiB.
+#[test]
+fn emits_a_name_section_larger_than_64_mib() {
+    const FUNCTIONS: u32 = 700;
+    let name = "n".repeat(100_000);
+    let mut types = wasm_encoder::TypeSection::new();
+    types.ty().function([], []);
+    let mut functions = wasm_encoder::FunctionSection::new();
+    let mut code = wasm_encoder::CodeSection::new();
+    let mut names = wasm_encoder::NameMap::new();
+    for index in 0..FUNCTIONS {
+        functions.function(0);
+        let mut body = wasm_encoder::Function::new([]);
+        body.instructions().end();
+        code.function(&body);
+        names.append(index, &name);
+    }
+    let mut name_section = wasm_encoder::NameSection::new();
+    name_section.functions(&names);
+    let mut module = wasm_encoder::Module::new();
+    module.section(&types).section(&functions).section(&code).section(&name_section);
+    let input = module.finish();
+    assert!(input.len() > 64 * 1024 * 1024);
+
+    let mut output = Vec::new();
+    emit_remapped(
+        &scan(&input).unwrap(),
+        &mut RoundtripReencoder,
+        &mut output,
+        EmitLimits::default(),
+    )
+    .unwrap();
+    // Not assert_eq!, which would print both modules.
+    assert!(output == input, "the module changed");
+}
+
 #[test]
 fn shifted_helper_imports_preserve_normal_execution_on_node() {
     struct AddHelper;
