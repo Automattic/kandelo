@@ -11,6 +11,7 @@
 //! An argument the kernel follows itself
 //! ([`SyscallArgSize::KernelDereferenced`]) stays the program's address.
 
+use wasm_posix_shared::abi::extended_syscalls::SYS_ACCEPT4;
 use wasm_posix_shared::channel_scalar::{self, ChannelScalarKind};
 use wasm_posix_shared::host_abi::{SyscallArgDesc, SyscallArgDirection, SyscallArgSize};
 use wasm_posix_shared::kernel_scratch_wire::SOCKADDR_STORAGE_BYTES;
@@ -75,14 +76,18 @@ pub fn scalar_arguments(nr: u32, raw: &[i64; 6], pointer_width: u8) -> Result<[i
 /// The most bytes a result of this argument can have, for one whose room the
 /// program gives in memory of its own.
 fn largest_result(nr: u32, index: usize) -> Option<usize> {
-    let names_a_socket = matches!(Syscall::from_u32(nr), Some(Syscall::Recvfrom));
-    (names_a_socket && index == 4).then_some(SOCKADDR_STORAGE_BYTES as usize)
+    let names_a_socket = match Syscall::from_u32(nr) {
+        Some(Syscall::Recvfrom) => index == 4,
+        Some(Syscall::Accept) => index == 1,
+        _ => nr == SYS_ACCEPT4 && index == 1,
+    };
+    names_a_socket.then_some(SOCKADDR_STORAGE_BYTES as usize)
 }
 
 /// Refuse an argument larger than the call could use, before it is copied.
 fn check_size(nr: u32, index: usize, size: usize) -> Result<(), Errno> {
     let limit = match (Syscall::from_u32(nr), index) {
-        (Some(Syscall::Sendto), 4) => SOCKADDR_STORAGE_BYTES as usize,
+        (Some(Syscall::Sendto), 4) | (Some(Syscall::Connect), 1) => SOCKADDR_STORAGE_BYTES as usize,
         _ => MAX_REPORTABLE_TRANSFER_BYTES,
     };
     if size > limit { Err(Errno::EINVAL) } else { Ok(()) }
@@ -211,7 +216,7 @@ impl GuestRequest {
     pub fn write_results(&self, host: &mut dyn HostIO, pid: u32, result: Option<i64>) -> Result<(), Errno> {
         for copy in self.copies.iter().flatten() {
             let size = match (copy.desc.direction, copy.desc.size, result) {
-                (SyscallArgDirection::In, ..) | (SyscallArgDirection::Out, _, None) => continue,
+                (SyscallArgDirection::In, ..) | (.., None) => continue,
                 (SyscallArgDirection::InOut, ..) => copy.size,
                 // A datagram may be longer than the room for it.
                 (SyscallArgDirection::Out, SyscallArgSize::Arg { .. }, Some(result)) => {
@@ -230,9 +235,14 @@ impl GuestRequest {
         Ok(())
     }
 
+    /// The kernel's copy of what argument `index` names, if it names something.
+    pub fn argument(&self, index: u8) -> Option<&[u8]> {
+        let copy = self.copies.iter().flatten().find(|copy| copy.desc.arg_index == index)?;
+        self.bytes().get(copy.offset..copy.offset + copy.size)
+    }
+
     fn word_of(&self, index: u8) -> Result<u32, Errno> {
-        let copy = self.copies.iter().flatten().find(|copy| copy.desc.arg_index == index).ok_or(Errno::EIO)?;
-        let word = self.bytes().get(copy.offset..copy.offset + 4).ok_or(Errno::EIO)?;
+        let word = self.argument(index).and_then(|bytes| bytes.get(..4)).ok_or(Errno::EIO)?;
         Ok(u32::from_le_bytes(word.try_into().map_err(|_| Errno::EIO)?))
     }
 }

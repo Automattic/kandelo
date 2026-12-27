@@ -94,7 +94,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_program_report",
   "kernel_memory_group_storage_snapshot",
   "kernel_memory_group_task_receipt",
-  "kernel_mq_drain_notification",
   "kernel_pipe2",
   "kernel_pipe_read",
   "kernel_pipe_write",
@@ -242,7 +241,6 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_handle_channel_record_complete":
     case "kernel_rootfs_stat_lease":
     case "kernel_handle_guest_call":
-    case "kernel_mq_drain_notification":
     case "kernel_poll":
     case "kernel_rootfs_set_foreign_mount_roots":
     case "kernel_watch_fs_changes":
@@ -420,7 +418,6 @@ function isKernelScratchExportName(
     case "kernel_kgpu_complete":
     case "kernel_kgpu_drain":
     case "kernel_kgpu_readback":
-    case "kernel_mq_drain_notification":
     case "kernel_pipe2":
     case "kernel_pipe_read":
     case "kernel_pipe_write":

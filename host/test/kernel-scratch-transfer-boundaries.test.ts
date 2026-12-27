@@ -701,30 +701,6 @@ describe("kernel scratch transfer capacity regressions", () => {
     );
   });
 
-  it("fails closed when the mqueue notification drain returns an errno", () => {
-    const harness = makeScratchHarness();
-    const sendSignalToProcess = vi.fn();
-    harness.worker.testAuthority.configureScratchBoundaryHooksForTest({
-      sendSignalToProcess,
-    });
-    harness.kernelExports.kernel_mq_drain_notification = vi.fn(() => -EINVAL);
-
-    // Seed a plausible stale record. A negative kernel return must not make
-    // these reusable bytes observable as a fresh notification.
-    const stale = new DataView(
-      harness.kernelBytes.buffer,
-      harness.scratchOffset,
-      8,
-    );
-    stale.setUint32(0, 123, true);
-    stale.setUint32(4, 10, true);
-
-    expect(() => harness.worker.drainMqueueNotification()).toThrow(
-      /kernel mqueue notification drain returned invalid result -22/,
-    );
-    expect(sendSignalToProcess).not.toHaveBeenCalled();
-  });
-
   it("chunks PTY input at the exact scratch capacity and capacity + 1", () => {
     for (const length of [CH_TOTAL_SIZE, CH_TOTAL_SIZE + 1]) {
       const harness = makeScratchHarness();

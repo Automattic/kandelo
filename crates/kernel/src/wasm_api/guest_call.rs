@@ -2,6 +2,7 @@
 //! the kernel (`runtime_core::blocked_call`).
 
 use super::*;
+use crate::blocked_retry::result_needs_target;
 use crate::blocked_call::{Arguments, BlockedCall, Call, Wait, wait_of};
 use crate::wait_park::Resume;
 use crate::wait_queue::{WaitKind, WakeSource};
@@ -34,6 +35,12 @@ fn refuse(error: Errno) -> ChannelDispatchOutcome {
     ChannelDispatchOutcome::narrow(-(error as i32))
 }
 
+/// The error a program gets for `errno`: a caller that does not want to wait
+/// gets `EAGAIN`.
+fn answer(errno: u32) -> u32 {
+    if errno == wasm_posix_shared::wait_completion_wire::FINAL_EAGAIN_ERRNO { Errno::EAGAIN as u32 } else { errno }
+}
+
 fn serve(pid: u32, nr: u32, raw: &[i64; 6]) -> ChannelDispatchOutcome {
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     let tid = table.current_tid();
@@ -46,8 +53,8 @@ fn serve(pid: u32, nr: u32, raw: &[i64; 6]) -> ChannelDispatchOutcome {
         }
     };
     let outcome = run(pid, &call, 0);
-    if outcome.channel_errno != Errno::EAGAIN as u32 {
-        return outcome;
+    if !result_needs_target(nr, outcome.channel_errno) {
+        return ChannelDispatchOutcome { channel_errno: answer(outcome.channel_errno), ..outcome };
     }
     match park(pid, tid, call) {
         Ok(None) => outcome,
@@ -98,6 +105,13 @@ fn release_pin(pid: u32, tid: u32, token: i64) {
     }
 }
 
+/// Nanoseconds until `seconds` and `nanoseconds` on the real-time clock.
+fn until_realtime((seconds, nanoseconds): (i64, i64)) -> Result<i64, Errno> {
+    let (now, part) = HostIO::host_clock_gettime(&mut WasmHostIO, wasm_posix_shared::clock::CLOCK_REALTIME)?;
+    let left = seconds.saturating_sub(now).saturating_mul(1_000_000_000);
+    Ok(left.saturating_add(nanoseconds.saturating_sub(part)).max(0))
+}
+
 /// Let `call`, which found nothing, wait. `None` if it must not.
 fn park(pid: u32, tid: u32, call: Call) -> Result<Option<u64>, Errno> {
     let token = pin_of(pid, tid);
@@ -105,11 +119,16 @@ fn park(pid: u32, tid: u32, call: Call) -> Result<Option<u64>, Errno> {
         let table = unsafe { &*PROCESS_TABLE.0.get() };
         // Gone if a signal ended the process in the attempt.
         let Some(proc) = table.get(pid).filter(|proc| proc.is_live_explicit_tid(tid)) else { return Ok(None) };
-        let Some(Wait { sources, probe, timeout_ns }) = wait_of(proc, &call) else { return Ok(None) };
-        let now = if probe || timeout_ns.is_some() { crate::wait_park::now_ns(&mut WasmHostIO)? } else { 0 };
-        let deadline = timeout_ns.map(|ns| now.saturating_add(i64::try_from(ns).unwrap_or(i64::MAX)));
+        let Some(Wait { sources, probe, timeout_ns, until, timed_out }) = wait_of(proc, &call) else { return Ok(None) };
+        let left = match until {
+            Some(until) => Some(until_realtime(until)?),
+            None => timeout_ns.map(|ns| i64::try_from(ns).unwrap_or(i64::MAX)),
+        };
+        let now = if probe || left.is_some() { crate::wait_park::now_ns(&mut WasmHostIO)? } else { 0 };
+        let deadline = left.map(|left| now.saturating_add(left));
         let operation = crate::blocked_retry::BlockingRetryOperation::from_syscall(call.nr)?;
-        let call = BlockedCall { call, token, probe, restartable: timeout_ns.is_none(), missed: false };
+        let restartable = timeout_ns.is_none();
+        let call = BlockedCall { call, token, probe, timed_out, restartable, missed: false };
         crate::wait_park::with(|parks| {
             if probe {
                 parks.probe_calls_from(now);
@@ -136,14 +155,14 @@ pub(super) fn settle_calls(dirty: &[WakeSource], now: Option<i64>) -> bool {
             continue;
         }
         let outcome = run(pid, &blocked.call, blocked.token);
-        if outcome.channel_errno == Errno::EAGAIN as u32 {
+        if result_needs_target(blocked.call.nr, outcome.channel_errno) {
             blocked.token = pin_of(pid, tid);
             crate::wait_park::with(|parks| parks.keep_call(id, blocked));
             continue;
         }
         let value = match outcome.channel_errno {
             0 => outcome.channel_result as i32,
-            errno => -(errno as i32),
+            errno => -(answer(errno) as i32),
         };
         let flags = publish_directly(pid, tid, value);
         crate::wait_park::with(|parks| parks.finish_call(id, blocked, value, flags));

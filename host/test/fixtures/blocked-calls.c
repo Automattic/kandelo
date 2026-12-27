@@ -11,6 +11,8 @@
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <mqueue.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
@@ -19,6 +21,10 @@
 #include <string.h>
 #include <sys/eventfd.h>
 #include <sys/ioctl.h>
+#include <sys/ipc.h>
+#include <sys/msg.h>
+#include <sys/sem.h>
+#include <sys/sendfile.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/soundcard.h>
@@ -515,6 +521,420 @@ static void stopped(void) {
     close(ends[1]);
 }
 
+static ssize_t call_accept(struct call *call) {
+    call->from_length = sizeof call->from;
+    return accept(call->fd, (struct sockaddr *)&call->from, &call->from_length);
+}
+
+static ssize_t call_accept4(struct call *call) {
+    return accept4(call->fd, NULL, NULL, SOCK_CLOEXEC);
+}
+
+static int listener(struct sockaddr_in *address) {
+    socklen_t length = sizeof *address;
+    int fd = socket(AF_INET, SOCK_STREAM, 0);
+    memset(address, 0, sizeof *address);
+    address->sin_family = AF_INET;
+    address->sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK(fd >= 0 && bind(fd, (struct sockaddr *)address, length) == 0);
+    CHECK(listen(fd, 4) == 0 && getsockname(fd, (struct sockaddr *)address, &length) == 0);
+    return fd;
+}
+
+static void accepts(void) {
+    struct sockaddr_in address, own;
+    socklen_t length = sizeof own;
+    struct call call;
+    int server = listener(&address), client = socket(AF_INET, SOCK_STREAM, 0);
+    start(&call, server, call_accept);
+    CHECK(connect(client, (struct sockaddr *)&address, sizeof address) == 0);
+    finish(&call);
+    CHECK(call.result >= 0 && call.from_length == sizeof own);
+    CHECK(getsockname(client, (struct sockaddr *)&own, &length) == 0);
+    CHECK(((struct sockaddr_in *)&call.from)->sin_port == own.sin_port);
+    close(call.result);
+    close(client);
+    close(server);
+}
+
+/* The connection comes from another process. */
+static void accepts_from_process(void) {
+    struct sockaddr_in address;
+    struct call call;
+    int server = listener(&address), status;
+    start(&call, server, call_accept4);
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (child == 0) {
+        int client = socket(AF_INET, SOCK_STREAM, 0);
+        _exit(connect(client, (struct sockaddr *)&address, sizeof address) == 0 ? 0 : 1);
+    }
+    finish(&call);
+    CHECK(call.result >= 0 && fcntl(call.result, F_GETFD) == FD_CLOEXEC);
+    CHECK(waitpid(child, &status, 0) == child && status == 0);
+    close(call.result);
+    close(server);
+}
+
+static void accept_timeout(void) {
+    struct timeval limit = { 0, 90000 };
+    struct sockaddr_in address;
+    struct call call;
+    int server = listener(&address);
+    CHECK(setsockopt(server, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit) == 0);
+    start(&call, server, call_accept);
+    finish(&call);
+    CHECK(call.result == -1 && call.error == EAGAIN && call.took >= 85);
+    CHECK(fcntl(server, F_SETFL, O_NONBLOCK) == 0);
+    CHECK(accept(server, NULL, NULL) == -1 && errno == EAGAIN);
+    close(server);
+}
+
+static int copy_from;
+
+static ssize_t call_sendfile(struct call *call) { return sendfile(call->fd, copy_from, NULL, 5); }
+static ssize_t call_splice(struct call *call) { return splice(copy_from, NULL, call->fd, NULL, 5, 0); }
+
+/* Returns how much it took to fill the pipe. */
+static size_t fill(int fd) {
+    static const char data[4096];
+    size_t total = 0;
+    ssize_t count;
+    CHECK(fcntl(fd, F_SETFL, O_NONBLOCK) == 0);
+    while ((count = write(fd, data, sizeof data)) > 0) total += count;
+    CHECK(errno == EAGAIN && fcntl(fd, F_SETFL, 0) == 0);
+    return total;
+}
+
+static void drain(int fd, size_t total) {
+    static char data[4096];
+    while (total > 0) {
+        ssize_t count = read(fd, data, total < sizeof data ? total : sizeof data);
+        CHECK(count > 0);
+        total -= count;
+    }
+}
+
+/* From a file to a pipe that has no room. */
+static void copies_to_pipe(void) {
+    char data[8];
+    int ends[2];
+    struct call call;
+    CHECK(pipe(ends) == 0);
+    copy_from = open("/tmp/blocked-calls", O_RDWR | O_CREAT | O_TRUNC, 0600);
+    CHECK(copy_from >= 0 && write(copy_from, "bytes", 5) == 5 && lseek(copy_from, 0, SEEK_SET) == 0);
+    size_t total = fill(ends[1]);
+    start(&call, ends[1], call_sendfile);
+    drain(ends[0], total);
+    finish(&call);
+    CHECK(call.result == 5 && read(ends[0], data, sizeof data) == 5 && memcmp(data, "bytes", 5) == 0);
+    CHECK(lseek(copy_from, 0, SEEK_CUR) == 5);
+    close(copy_from);
+    close(ends[0]);
+    close(ends[1]);
+    unlink("/tmp/blocked-calls");
+}
+
+static void close_pipes(int first[2], int second[2]) {
+    for (int i = 0; i < 2; i++) {
+        close(first[i]);
+        close(second[i]);
+    }
+}
+
+static void copies_from_empty_pipe(void) {
+    char data[8];
+    int from[2], to[2];
+    struct call call;
+    CHECK(pipe(from) == 0 && pipe(to) == 0);
+    CHECK(splice(from[0], NULL, to[1], NULL, 5, SPLICE_F_NONBLOCK) == -1 && errno == EAGAIN);
+    copy_from = from[0];
+    start(&call, to[1], call_splice);
+    CHECK(write(from[1], "empty", 5) == 5);
+    finish(&call);
+    CHECK(call.result == 5 && read(to[0], data, sizeof data) == 5 && memcmp(data, "empty", 5) == 0);
+    close_pipes(from, to);
+}
+
+static void copies_to_full_pipe(void) {
+    char data[8];
+    int from[2], to[2];
+    struct call call;
+    CHECK(pipe(from) == 0 && pipe(to) == 0);
+    size_t total = fill(to[1]);
+    CHECK(write(from[1], "fully", 5) == 5);
+    copy_from = from[0];
+    start(&call, to[1], call_splice);
+    drain(to[0], total);
+    finish(&call);
+    CHECK(call.result == 5 && read(to[0], data, sizeof data) == 5 && memcmp(data, "fully", 5) == 0);
+    close_pipes(from, to);
+}
+
+static struct timespec until;
+
+static ssize_t call_mq_receive(struct call *call) {
+    unsigned priority = 0;
+    ssize_t count = mq_receive(call->fd, call->data, sizeof call->data, &priority);
+    call->from_length = priority;
+    return count;
+}
+
+static ssize_t call_mq_send(struct call *call) { return mq_send(call->fd, "second", 6, 3); }
+
+static ssize_t call_mq_timedreceive(struct call *call) {
+    return mq_timedreceive(call->fd, call->data, sizeof call->data, NULL, &until);
+}
+
+/* A queue with room for one message. */
+static mqd_t queue(void) {
+    struct mq_attr attributes = { .mq_maxmsg = 1, .mq_msgsize = 64 };
+    mqd_t fd = mq_open("/blocked-calls", O_RDWR | O_CREAT | O_EXCL, 0600, &attributes);
+    CHECK(fd != (mqd_t)-1 && mq_unlink("/blocked-calls") == 0);
+    return fd;
+}
+
+static void message_received(void) {
+    struct call call;
+    mqd_t fd = queue();
+    start(&call, fd, call_mq_receive);
+    CHECK(mq_send(fd, "first", 5, 7) == 0);
+    finish(&call);
+    CHECK(call.result == 5 && memcmp(call.data, "first", 5) == 0 && call.from_length == 7);
+    mq_close(fd);
+}
+
+static void message_sent(void) {
+    char data[64];
+    struct call call;
+    mqd_t fd = queue();
+    CHECK(mq_send(fd, "first", 5, 0) == 0);
+    start(&call, fd, call_mq_send);
+    CHECK(mq_receive(fd, data, sizeof data, NULL) == 5);
+    finish(&call);
+    CHECK(call.result == 0);
+    CHECK(mq_receive(fd, data, sizeof data, NULL) == 6 && memcmp(data, "second", 6) == 0);
+
+    struct mq_attr attributes = { .mq_flags = O_NONBLOCK };
+    CHECK(mq_setattr(fd, &attributes, NULL) == 0);
+    CHECK(mq_receive(fd, data, sizeof data, NULL) == -1 && errno == EAGAIN);
+    mq_close(fd);
+}
+
+static void message_queue_timeout(void) {
+    struct timespec now;
+    struct call call;
+    mqd_t fd = queue();
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_nsec += 90000000;
+    if (until.tv_nsec >= 1000000000) {
+        until.tv_nsec -= 1000000000;
+        until.tv_sec++;
+    }
+    start(&call, fd, call_mq_timedreceive);
+    finish(&call);
+    clock_gettime(CLOCK_REALTIME, &now);
+    CHECK(call.result == -1 && call.error == ETIMEDOUT);
+    CHECK(now.tv_sec > until.tv_sec || (now.tv_sec == until.tv_sec && now.tv_nsec >= until.tv_nsec));
+    mq_close(fd);
+}
+
+static volatile sig_atomic_t notified;
+static void on_notice(int number) { (void)number; notified++; }
+static ssize_t call_poll(struct call *call) {
+    (void)call;
+    return poll(NULL, 0, -1);
+}
+
+/* A message that a waiting receiver takes notifies nobody. The next one does,
+ * and the signal ends the call in which its receiver waits. */
+static void message_queue_notice(void) {
+    char data[64];
+    struct sigaction action = { .sa_handler = on_notice };
+    struct sigevent event = { .sigev_notify = SIGEV_SIGNAL, .sigev_signo = SIGUSR2 };
+    struct call call;
+    sigset_t block;
+    mqd_t fd = queue();
+    notified = 0;
+    CHECK(sigaction(SIGUSR2, &action, NULL) == 0 && mq_notify(fd, &event) == 0);
+    start(&call, fd, call_mq_receive);
+    CHECK(mq_send(fd, "taken", 5, 0) == 0);
+    finish(&call);
+    CHECK(call.result == 5 && notified == 0);
+
+    start(&call, -1, call_poll);
+    sigemptyset(&block);
+    sigaddset(&block, SIGUSR2);
+    CHECK(pthread_sigmask(SIG_BLOCK, &block, NULL) == 0);
+    CHECK(mq_send(fd, "told", 4, 0) == 0);
+    finish(&call);
+    CHECK(call.result == -1 && call.error == EINTR && notified == 1);
+    CHECK(pthread_sigmask(SIG_UNBLOCK, &block, NULL) == 0);
+    CHECK(mq_receive(fd, data, sizeof data, NULL) == 4);
+    mq_close(fd);
+}
+
+struct message { long type; char text[64]; };
+
+static ssize_t call_msgrcv(struct call *call) {
+    struct message message;
+    ssize_t count = msgrcv(call->fd, &message, sizeof message.text, 2, 0);
+    if (count > 0) memcpy(call->data, message.text, count);
+    return count;
+}
+
+static ssize_t call_msgsnd(struct call *call) {
+    struct message message = { 3, "waited" };
+    return msgsnd(call->fd, &message, 6, 0);
+}
+
+static void send_message(int id, long type, const char *text) {
+    struct message message = { type, "" };
+    strcpy(message.text, text);
+    CHECK(msgsnd(id, &message, strlen(text), IPC_NOWAIT) == 0);
+}
+
+static void set_room(int id, unsigned long bytes) {
+    struct msqid_ds state;
+    CHECK(msgctl(id, IPC_STAT, &state) == 0);
+    state.msg_qbytes = bytes;
+    CHECK(msgctl(id, IPC_SET, &state) == 0);
+}
+
+static void sysv_received(void) {
+    struct call call;
+    int id = msgget(IPC_PRIVATE, 0600);
+    CHECK(id >= 0);
+    start(&call, id, call_msgrcv);
+    /* Not the type it waits for. */
+    send_message(id, 1, "other");
+    usleep(20000);
+    send_message(id, 2, "wanted");
+    finish(&call);
+    CHECK(call.result == 6 && memcmp(call.data, "wanted", 6) == 0);
+    CHECK(msgctl(id, IPC_RMID, NULL) == 0);
+}
+
+/* A receiver makes room for a sender. */
+static void sysv_sent(void) {
+    struct message message;
+    struct call call;
+    int id = msgget(IPC_PRIVATE, 0600);
+    CHECK(id >= 0);
+    set_room(id, 8);
+    send_message(id, 1, "other");
+    start(&call, id, call_msgsnd);
+    CHECK(msgrcv(id, &message, sizeof message.text, 0, IPC_NOWAIT) == 5);
+    finish(&call);
+    CHECK(call.result == 0 && msgrcv(id, &message, sizeof message.text, 3, IPC_NOWAIT) == 6);
+    CHECK(memcmp(message.text, "waited", 6) == 0 && msgctl(id, IPC_RMID, NULL) == 0);
+}
+
+/* So does an owner who lets the queue hold more. */
+static void sysv_grown(void) {
+    struct call call;
+    int id = msgget(IPC_PRIVATE, 0600);
+    CHECK(id >= 0);
+    set_room(id, 4);
+    start(&call, id, call_msgsnd);
+    set_room(id, 64);
+    finish(&call);
+    CHECK(call.result == 0 && msgctl(id, IPC_RMID, NULL) == 0);
+}
+
+static void sysv_removed(void) {
+    struct call call;
+    int id = msgget(IPC_PRIVATE, 0600);
+    CHECK(id >= 0);
+    start(&call, id, call_msgrcv);
+    CHECK(msgctl(id, IPC_RMID, NULL) == 0);
+    finish(&call);
+    CHECK(call.result == -1 && call.error == EIDRM);
+}
+
+union semun { int val; struct semid_ds *buf; unsigned short *array; };
+
+static struct sembuf operations[2];
+static int operation_count;
+
+static ssize_t call_semop(struct call *call) { return semop(call->fd, operations, operation_count); }
+
+static void operate(int count, struct sembuf first, struct sembuf second) {
+    operations[0] = first;
+    operations[1] = second;
+    operation_count = count;
+}
+
+static const struct sembuf none, give = { 0, 1, 0 };
+
+static int semaphore_set(int first) {
+    union semun value = { .val = first };
+    int id = semget(IPC_PRIVATE, 2, 0600);
+    CHECK(id >= 0 && semctl(id, 0, SETVAL, value) == 0);
+    return id;
+}
+
+static void semaphore_taken(void) {
+    struct sembuf one = give;
+    struct call call;
+    int id = semaphore_set(0);
+    operate(1, (struct sembuf){ 0, -1, 0 }, none);
+    start(&call, id, call_semop);
+    CHECK(semctl(id, 0, GETNCNT) == 1 && semctl(id, 0, GETZCNT) == 0 && semctl(id, 1, GETNCNT) == 0);
+    CHECK(semop(id, &one, 1) == 0);
+    finish(&call);
+    CHECK(call.result == 0 && semctl(id, 0, GETVAL) == 0 && semctl(id, 0, GETNCNT) == 0);
+    CHECK(semctl(id, 0, IPC_RMID) == 0);
+}
+
+static void semaphore_zero(void) {
+    union semun value = { .val = 0 };
+    struct call call;
+    int id = semaphore_set(2);
+    operate(1, (struct sembuf){ 0, 0, 0 }, none);
+    start(&call, id, call_semop);
+    CHECK(semctl(id, 0, GETZCNT) == 1 && semctl(id, 0, GETNCNT) == 0);
+    CHECK(semctl(id, 0, SETVAL, value) == 0);
+    finish(&call);
+    CHECK(call.result == 0 && semctl(id, 0, IPC_RMID) == 0);
+}
+
+static void semaphores_set(void) {
+    unsigned short values[2] = { 0, 1 };
+    union semun value = { .array = values };
+    struct call call;
+    int id = semaphore_set(1);
+    operate(2, (struct sembuf){ 0, 0, 0 }, (struct sembuf){ 1, -1, 0 });
+    start(&call, id, call_semop);
+    CHECK(semctl(id, 0, SETALL, value) == 0);
+    finish(&call);
+    CHECK(call.result == 0 && semctl(id, 1, GETVAL) == 0 && semctl(id, 0, IPC_RMID) == 0);
+}
+
+/* The first operation waits. When it can be done, the second cannot, and does
+ * not want to wait. */
+static void semaphore_refused(void) {
+    struct sembuf one = give;
+    struct call call;
+    int id = semaphore_set(0);
+    operate(2, (struct sembuf){ 0, -1, 0 }, (struct sembuf){ 1, -1, IPC_NOWAIT });
+    start(&call, id, call_semop);
+    CHECK(semop(id, &one, 1) == 0);
+    finish(&call);
+    CHECK(call.result == -1 && call.error == EAGAIN && semctl(id, 0, GETVAL) == 1);
+    CHECK(semctl(id, 0, IPC_RMID) == 0);
+}
+
+static void semaphores_removed(void) {
+    struct call call;
+    int id = semaphore_set(0);
+    operate(1, (struct sembuf){ 0, -1, 0 }, none);
+    start(&call, id, call_semop);
+    CHECK(semctl(id, 0, IPC_RMID) == 0);
+    finish(&call);
+    CHECK(call.result == -1 && call.error == EIDRM);
+}
+
 static const struct { const char *name; void (*run)(void); } cases[] = {
     { "transfer-udp-read", udp_read },
     { "transfer-udp-recv", udp_recv },
@@ -541,6 +961,25 @@ static const struct { const char *name; void (*run)(void); } cases[] = {
     { "transfer-restart", signal_restarts },
     { "transfer-cancel", cancelled },
     { "transfer-stopped", stopped },
+    { "connection-accept", accepts },
+    { "connection-process", accepts_from_process },
+    { "connection-timeout", accept_timeout },
+    { "copy-file", copies_to_pipe },
+    { "copy-from-empty-pipe", copies_from_empty_pipe },
+    { "copy-to-full-pipe", copies_to_full_pipe },
+    { "queue-received", message_received },
+    { "queue-sent", message_sent },
+    { "queue-timeout", message_queue_timeout },
+    { "queue-notice", message_queue_notice },
+    { "sysv-received", sysv_received },
+    { "sysv-sent", sysv_sent },
+    { "sysv-grown", sysv_grown },
+    { "sysv-removed", sysv_removed },
+    { "semaphore-taken", semaphore_taken },
+    { "semaphore-zero", semaphore_zero },
+    { "semaphore-set", semaphores_set },
+    { "semaphore-refused", semaphore_refused },
+    { "semaphore-removed", semaphores_removed },
 };
 
 static int selected(const char *name, int argc, char **argv) {

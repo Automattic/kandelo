@@ -7,6 +7,7 @@
 use alloc::string::String;
 use crate::{IoBuffer, PreparedMap};
 use crate::prepared_map::{MapMemory, PreparedEntry};
+use crate::wait_queue::WakeSource;
 use wasm_posix_shared::{platform_limits, signal::NSIG, Errno};
 
 // Access mode flags
@@ -164,7 +165,6 @@ pub struct MqueueTable {
     next_queue_id: Option<MqQueueId>,
     next_mqd: Option<u32>,
     next_pin_id: Option<MqPinId>,
-    pending_notification: Option<MqNotification>,
 }
 
 impl MqueueTable {
@@ -177,18 +177,7 @@ impl MqueueTable {
             next_queue_id: Some(MqQueueId(1)),
             next_mqd: Some(MQD_BASE),
             next_pin_id: Some(MqPinId(1)),
-            pending_notification: None,
         }
-    }
-
-    /// Store a pending notification for the host to read after mq_send.
-    pub fn set_pending_notification(&mut self, notif: MqNotification) {
-        self.pending_notification = Some(notif);
-    }
-
-    /// Take and return the pending notification, if any.
-    pub fn take_pending_notification(&mut self) -> Option<MqNotification> {
-        self.pending_notification.take()
     }
 
     fn next_free_mqd(&self) -> Result<(u32, Option<u32>), Errno> {
@@ -283,6 +272,11 @@ impl MqueueTable {
         self.resolve_descriptor(MqDescriptorAuthority::Public(mqd))
             .ok()
             .map(|descriptor| descriptor.nonblock)
+    }
+
+    /// What tells that the queue of `mqd` gained or lost a message.
+    pub fn wake_source(&self, mqd: u32) -> Option<WakeSource> {
+        self.descriptors.get(&mqd).map(|descriptor| WakeSource::MessageQueue(descriptor.queue_id.0))
     }
 
     /// Return the captured O_NONBLOCK policy for one pinned operation.
@@ -562,9 +556,8 @@ impl MqueueTable {
 
         if queue.messages.len() >= queue.maxmsg as usize {
             if descriptor.nonblock {
-                return Err(Errno::EAGAIN);
+                crate::wait_park::note_eagain_final();
             }
-            // Return EAGAIN for host retry.
             return Err(Errno::EAGAIN);
         }
 
@@ -600,8 +593,11 @@ impl MqueueTable {
             None => queue.messages.push(msg),
         }
 
-        // Fire notification if queue was empty
-        let notification = if was_empty {
+        let source = WakeSource::MessageQueue(descriptor.queue_id.0);
+        crate::wait_park::note_source_ready(source);
+        // POSIX: a message for which a receiver waits notifies nobody, "as if
+        // the queue remains empty".
+        let notification = if was_empty && !crate::wait_park::receiver_waits(source) {
             queue.notification.take()
         } else {
             None
@@ -645,12 +641,13 @@ impl MqueueTable {
 
         if queue.messages.is_empty() {
             if descriptor.nonblock {
-                return Err(Errno::EAGAIN);
+                crate::wait_park::note_eagain_final();
             }
             return Err(Errno::EAGAIN);
         }
 
         let msg = queue.messages.remove(0);
+        crate::wait_park::note_source_ready(WakeSource::MessageQueue(descriptor.queue_id.0));
         Ok(MqRecvResult {
             data: msg.data,
             priority: msg.priority,

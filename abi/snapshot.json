@@ -2586,6 +2586,17 @@
     63,
     137,
     138,
+    53,
+    384,
+    54,
+    294,
+    290,
+    291,
+    333,
+    334,
+    339,
+    338,
+    342,
     120
   ],
   "host_adapter": {
@@ -2642,7 +2653,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 129,
+      "required_host_adapter_version": 130,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2890,7 +2901,6 @@
       "kernel_get_process_exec_generation",
       "kernel_get_process_exit_signal",
       "kernel_get_process_state",
-      "kernel_get_socket_timeout_ms",
       "kernel_give_back_thread_slot",
       "kernel_handle_channel",
       "kernel_handle_channel_record",
@@ -2902,7 +2912,6 @@
       "kernel_image_request",
       "kernel_input_report",
       "kernel_install_host_stdin_pipe",
-      "kernel_is_fd_nonblock",
       "kernel_kgpu_attach",
       "kernel_kgpu_backing",
       "kernel_kgpu_complete",
@@ -2982,7 +2991,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 129,
+    "version": 130,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5022,11 +5031,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_get_socket_timeout_ms",
-      "signature": "(i32,i32,i32) -> (i64)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_get_stack_pointer",
       "signature": "() -> (i32)"
     },
@@ -5164,11 +5168,6 @@
       "kind": "func",
       "name": "kernel_ioctl",
       "signature": "(i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_is_fd_nonblock",
-      "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5344,11 +5343,6 @@
       "kind": "func",
       "name": "kernel_memory_grow_gate_addr",
       "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_mq_drain_notification",
-      "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",

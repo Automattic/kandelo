@@ -225,7 +225,6 @@ import {
   HOST_INTERCEPTED_SYSCALLS,
   HOST_RAW_SYSCALLS,
   POLL_EVENTS,
-  KERNEL_SCRATCH_MQUEUE_NOTIFICATION_BYTES,
   KERNEL_SCRATCH_SOCKADDR_STORAGE_BYTES,
   KERNEL_SCRATCH_SOCKET_OPTION_INPUT_MAX_BYTES,
   KERNEL_SCRATCH_SOCKET_OPTION_MAX_BYTES,
@@ -430,8 +429,6 @@ const ENOENT = 2;
 const ENOSYS = 38;
 const ENOTSUP = 95;
 const EHOSTUNREACH = 113;
-const EALREADY = 114;
-const EINPROGRESS = 115;
 const EINTR_ERRNO = 4;
 const MAX_KERNEL_TASK_ID = 0x7fff_ffff;
 
@@ -677,9 +674,7 @@ function dereferencedChannelOutputMaximum(
 ): number | undefined {
   if (
     (
-      syscallNr === SYS_ACCEPT
-      || syscallNr === SYS_ACCEPT4
-      || syscallNr === ABI_SYSCALLS.Getsockname
+      syscallNr === ABI_SYSCALLS.Getsockname
       || syscallNr === ABI_SYSCALLS.Getpeername
     )
     && argIndex === 1
@@ -739,8 +734,7 @@ function validateCompleteChannelInputSize(
   size: number,
 ): void {
   const isSocketAddress =
-    (syscallNr === ABI_SYSCALLS.Bind || syscallNr === SYS_CONNECT)
-      && argIndex === 1;
+    syscallNr === ABI_SYSCALLS.Bind && argIndex === 1;
   if (isSocketAddress) validateSocketAddressInputSize(size);
   if (
     (
@@ -871,13 +865,6 @@ const SYS_MLOCK = ABI_SYSCALLS.Mlock;
 const SYS_MLOCK2 = ABI_SYSCALLS.Mlock2;
 const SYS_MUNLOCK = ABI_SYSCALLS.Munlock;
 const SYS_READ = ABI_SYSCALLS.Read;
-const SYS_SENDFILE = ABI_SYSCALLS.Sendfile;
-const SYS_COPY_FILE_RANGE = ABI_SYSCALLS.CopyFileRange;
-const SYS_SPLICE = ABI_SYSCALLS.Splice;
-const SYS_ACCEPT = ABI_SYSCALLS.Accept;
-const SYS_ACCEPT4 = ABI_SYSCALLS.Accept4;
-const SYS_CONNECT = ABI_SYSCALLS.Connect;
-
 
 /** mmap flags */
 const MREMAP_FIXED = 0x02;
@@ -905,13 +892,8 @@ function alignWasmPageLength(len: number): number {
 /** fcntl commands that take a struct flock pointer */
 const SYS_FCNTL = ABI_SYSCALLS.Fcntl;
 
-const SYS_SEMOP = ABI_SYSCALLS.Semop;
-const IPC_NOWAIT = 0x800;
-const SPLICE_F_NONBLOCK = 0x02;
 
 /** POSIX message queue syscall numbers */
-const SYS_MQ_TIMEDSEND = ABI_SYSCALLS.MqTimedsend;
-const SYS_MQ_TIMEDRECEIVE = ABI_SYSCALLS.MqTimedreceive;
 
 const SYS_OPEN = ABI_SYSCALLS.Open;
 const SYS_OPENAT = ABI_SYSCALLS.Openat;
@@ -997,86 +979,17 @@ function enableKernelWaitQueue(instance: WebAssembly.Instance): void {
 }
 
 /**
- * Generic-channel data transfers whose complete request must survive a host
- * EAGAIN park. Vector/message transfers have dedicated snapshot kinds below.
+ * Calls whose complete request must survive a host EAGAIN park.
  */
 export const GENERIC_BLOCKING_SNAPSHOT_SYSCALLS = new Set<number>([
   ABI_SYSCALLS.Open,
-  ABI_SYSCALLS.Accept,
-  ABI_SYSCALLS.Connect,
   ABI_SYSCALLS.Poll,
   ABI_SYSCALLS.Openat,
   ABI_SYSCALLS.Truncate,
   ABI_SYSCALLS.Ftruncate,
   ABI_SYSCALLS.Fallocate,
   ABI_SYSCALLS.Ppoll,
-  ABI_SYSCALLS.MqTimedsend,
-  ABI_SYSCALLS.MqTimedreceive,
-  ABI_SYSCALLS.Semop,
-  ABI_SYSCALLS.Sendfile,
-  ABI_SYSCALLS.CopyFileRange,
-  ABI_SYSCALLS.Splice,
-  ABI_SYSCALLS.Accept4,
 ]);
-
-/**
- * Read semop's public IPC_NOWAIT policy only from the already-detached wire.
- *
- * WHY: the guest may mutate either the semid or any sembuf while parked. The
- * first channel plan is the logical request; mailbox/process memory is never a
- * policy source after Rust has returned EAGAIN and pinned the target.
- */
-function plannedSemopHasNowait(
-  writes: readonly PlannedScratchWrite[],
-): boolean {
-  const operations = writes.find((write) => write.argIndex === 1);
-  if (
-    !operations
-    || operations.inputBytes === null
-    || operations.inputBytes.byteLength !== operations.size
-    || operations.size % 6 !== 0
-  ) {
-    throw new KernelScratchError(
-      "semop plan does not contain a complete detached sembuf array",
-      EIO,
-    );
-  }
-  for (let offset = 4; offset < operations.size; offset += 6) {
-    const flags =
-      operations.inputBytes[offset]!
-      | (operations.inputBytes[offset + 1]! << 8);
-    if ((flags & IPC_NOWAIT) !== 0) return true;
-  }
-  return false;
-}
-
-/**
- * Resolve request-local nonblocking policy from the first detached plan.
- *
- * A retry cannot consult the guest mailbox again: doing so would let a parked
- * caller turn a blocking operation into a different terminal request (or vice
- * versa). Descriptor-level O_NONBLOCK is handled separately while the first
- * exact kernel entry is still active.
- */
-function plannedRequestForbidsEagainRetry(
-  syscallNr: number,
-  adjustedArgs: readonly ChannelScalarValue[],
-  writes: readonly PlannedScratchWrite[],
-): boolean {
-  if (syscallNr === SYS_SEMOP) {
-    // A zero-operation semop is a valid no-op and intentionally has no staged
-    // sembuf record. Rust returns success, so there is no EAGAIN policy to
-    // derive from bytes that do not exist.
-    if (adjustedArgs[2] === 0 || adjustedArgs[2] === 0n) return false;
-    return plannedSemopHasNowait(writes);
-  }
-  if (syscallNr !== SYS_SPLICE) return false;
-  const rawFlags = adjustedArgs[5] ?? 0;
-  const flags = typeof rawFlags === "bigint"
-    ? Number(BigInt.asUintN(32, rawFlags))
-    : rawFlags >>> 0;
-  return (flags & SPLICE_F_NONBLOCK) !== 0;
-}
 
 /** Scratch area layout in kernel Memory for kernel_handle_channel.
  * Same as channel layout but used as the kernel-side buffer. */
@@ -1125,7 +1038,6 @@ interface PlannedBlockingChannelDispatch {
   readonly plannedChannelScratchArgs: readonly PlannedChannelScratchArg[];
   readonly plannedChannelCapacity: number;
   readonly schedGetaffinityOutputInvalid: boolean;
-  readonly retryForbiddenByCallFlags: boolean;
   /**
    * Full caller timeout before any bounded per-attempt conversion.
    * Present only for readiness syscalls whose public timeout lives outside
@@ -1730,16 +1642,7 @@ interface PendingGroupMapping extends PendingGroupImageOperation {
   scheduled: boolean;
   ownedMapping?: { dispatch: PlannedBlockingChannelDispatch };
 }
-interface BlockingRetryDisposition extends FrozenCancellationPointIdentity {
-  /** Request-local flags such as MSG_DONTWAIT forbid a host-owned park. */
-  readonly retryForbiddenByCallFlags: boolean;
-  /** Exact first-attempt descriptor policy; never re-resolve after fd reuse. */
-  readonly fdWasNonblocking: boolean;
-  /** Exact first-attempt socket timeout, captured only for a blocking retry. */
-  readonly applicableSocketTimeoutMs: number;
-}
-
-interface GenericBlockingRetrySnapshot extends BlockingRetryDisposition {
+interface GenericBlockingRetrySnapshot extends FrozenCancellationPointIdentity {
   readonly kind: "generic-channel";
   readonly syscallNr: number;
   readonly origArgs: number[];
@@ -1979,21 +1882,6 @@ interface ImmediatePollTimeoutCopybackTestOptions {
   readonly outputBytes: Uint8Array;
 }
 
-type CapacityProbeDestination = "null" | "guarded";
-
-interface KernelCapacityProbeResult {
-  readonly result: number;
-  readonly guardedBytes: Uint8Array;
-}
-
-interface MqueueNotificationCapacityProbeTestOptions {
-  readonly registrationWitness: ChannelInfo;
-  readonly descriptor: number;
-  readonly triggerNotification: boolean;
-  readonly destination: CapacityProbeDestination;
-  readonly capacity: number;
-}
-
 interface ThreadTransportStateTestResult {
   readonly channelTidEntries: number;
   readonly activeThreadChannels: number;
@@ -2026,9 +1914,6 @@ interface CentralizedKernelWorkerTestAuthority {
   drainWakeupEventsForTest(): void;
   armDirectDoorbellForTest(address: number): void;
   dispatchRegisteredMainChannelForAdvisoryLockTest(pid: number): void;
-  probeMqueueNotificationCapacityForTest(
-    options: MqueueNotificationCapacityProbeTestOptions,
-  ): KernelCapacityProbeResult;
   inspectThreadTransportStateForLifecycleTest(
     pid: number,
   ): ThreadTransportStateTestResult;
@@ -2666,11 +2551,6 @@ export class CentralizedKernelWorker {
   }>();
   /** Flag to coalesce cross-process wakeup microtasks */
   private wakeScheduled = false;
-  /** Socket timeout timers: channel → timer. When a socket read/write
-   * blocks and has SO_RCVTIMEO/SO_SNDTIMEO set, a timer is scheduled
-   * to complete the syscall with EAGAIN. Cleared when the operation
-   * completes before the timeout. */
-  private socketTimeoutTimers = new Map<ChannelInfo, ReturnType<typeof setTimeout>>();
   /** The one host timer that re-enters the kernel at its next park
    * deadline (`kernel_wait_next_timeout_ns`), and when it is due. */
   #kernelWaitTimer: ReturnType<typeof setTimeout> | undefined;
@@ -3369,15 +3249,11 @@ export class CentralizedKernelWorker {
                 plannedChannelScratchArgs: [plannedPollfd],
                 plannedChannelCapacity: CH_TOTAL_SIZE,
                 schedGetaffinityOutputInvalid: false,
-                retryForbiddenByCallFlags: false,
                 readinessTimeoutMs: 0,
               },
               retryToken: 0n,
               cancellationPoint: false,
               cancellationWakeAllowed: false,
-              retryForbiddenByCallFlags: false,
-              fdWasNonblocking: false,
-              applicableSocketTimeoutMs: 0,
             });
             this.handleBlockingRetry(
               channel,
@@ -3477,194 +3353,6 @@ export class CentralizedKernelWorker {
             return undefined;
           },
         );
-      },
-      probeMqueueNotificationCapacityForTest: (options) => {
-        const outcome: {
-          inputError?: TypeError;
-          value?: KernelCapacityProbeResult;
-        } = {};
-        // WHY: this test seam names one fixed producer and one fixed consumer.
-        // Select immediate ingress before reading caller-owned options so a
-        // busy rejection neither retains nor later replays their witness.
-        this.#runImmediateKernelEntry(
-          "mqueue notification capacity probe",
-          (entry) => {
-            let registrationWitness: ChannelInfo;
-            let descriptor: number;
-            let triggerNotification: boolean;
-            let destination: CapacityProbeDestination;
-            let capacity: number;
-            try {
-              registrationWitness = options.registrationWitness;
-              descriptor = options.descriptor;
-              triggerNotification = options.triggerNotification;
-              destination = options.destination;
-              capacity = options.capacity;
-            } catch {
-              outcome.inputError = new TypeError(
-                "mqueue notification capacity probe options are invalid",
-              );
-              return undefined;
-            }
-            const channelSnapshot =
-              this.#snapshotCapacityProbeMainChannel(
-                registrationWitness,
-                "mqueue notification capacity probe",
-              );
-            if (channelSnapshot.inputError !== undefined) {
-              outcome.inputError = channelSnapshot.inputError;
-              return undefined;
-            }
-            const validCapacity = destination === "null"
-              ? capacity === KERNEL_SCRATCH_MQUEUE_NOTIFICATION_BYTES
-              : destination === "guarded"
-                && (
-                  capacity
-                    === KERNEL_SCRATCH_MQUEUE_NOTIFICATION_BYTES - 1
-                  || capacity
-                    === KERNEL_SCRATCH_MQUEUE_NOTIFICATION_BYTES
-                  || capacity
-                    === KERNEL_SCRATCH_MQUEUE_NOTIFICATION_BYTES + 1
-                );
-            if (
-              !Number.isSafeInteger(descriptor)
-              || descriptor < 0
-              || descriptor > MAX_KERNEL_TASK_ID
-              || (
-                triggerNotification !== true
-                && triggerNotification !== false
-              )
-              || !Number.isSafeInteger(capacity)
-              || !validCapacity
-            ) {
-              outcome.inputError = new TypeError(
-                "mqueue notification capacity probe arguments are invalid",
-              );
-              return undefined;
-            }
-            const { channel, pointerWidth } = channelSnapshot;
-
-            if (triggerNotification) {
-              // WHY the message byte goes in the CALLER's memory:
-              // `mq_timedsend`'s buffer is declared KernelDereferenced, so
-              // arg 1 is a guest address the kernel reads through the
-              // cross-memory primitives. Staging it in kernel scratch and
-              // passing a scratch offset — which this probe used to do, back
-              // when the host marshalled the message — would now make the
-              // kernel read the guest's memory at that offset instead.
-              //
-              // The channel's own data area is guest memory this host already
-              // owns for this channel, so it is the natural place to put one
-              // byte without inventing an allocation.
-              const messageAddress = channel.channelOffset + CH_DATA;
-              new Uint8Array(channel.memory.buffer)[messageAddress] = 0x51;
-              const sent = this.#requireMainScratchRegion().withLease(
-                (lease) => {
-                  lease.fill(0, 0, CH_TOTAL_SIZE);
-                  const view = lease.dataView(0, CH_TOTAL_SIZE);
-                  view.setUint32(CH_STATUS, CH_PENDING, true);
-                  view.setUint32(CH_SYSCALL, SYS_MQ_TIMEDSEND, true);
-                  view.setBigInt64(CH_ARGS, BigInt(descriptor), true);
-                  view.setBigInt64(
-                    CH_ARGS + CH_ARG_SIZE,
-                    BigInt(messageAddress),
-                    true,
-                  );
-                  view.setBigInt64(
-                    CH_ARGS + 2 * CH_ARG_SIZE,
-                    1n,
-                    true,
-                  );
-                  view.setBigInt64(
-                    CH_ARGS + 3 * CH_ARG_SIZE,
-                    0n,
-                    true,
-                  );
-                  view.setBigInt64(
-                    CH_ARGS + 4 * CH_ARG_SIZE,
-                    0n,
-                    true,
-                  );
-                  view.setBigInt64(
-                    CH_ARGS + 5 * CH_ARG_SIZE,
-                    BigInt(pointerWidth),
-                    true,
-                  );
-                  this.#bindKernelTidForChannel(channel, entry);
-                  const previousHandlePid = this.currentHandlePid;
-                  this.currentHandlePid = channel.pid;
-                  try {
-                    this.#invokeEntryScratchExport(
-                      entry,
-                      lease,
-                      "kernel_handle_channel",
-                      [
-                        lease.exportPointer(0, CH_TOTAL_SIZE),
-                        CH_TOTAL_SIZE,
-                        channel.pid,
-                        0n,
-                      ],
-                    );
-                  } finally {
-                    this.currentHandlePid = previousHandlePid;
-                  }
-                  return {
-                    value: Number(view.getBigInt64(CH_RETURN, true)),
-                    errno: view.getUint32(CH_ERRNO, true),
-                  };
-                },
-              );
-              if (sent.value !== 0 || sent.errno !== 0) {
-                throw new Error(
-                  "mqueue notification capacity probe trigger failed",
-                );
-              }
-            }
-
-            const guardedLength =
-              KERNEL_SCRATCH_MQUEUE_NOTIFICATION_BYTES + 2;
-            const probe = this.#requireMainScratchRegion().withLease(
-              (lease) => {
-                lease.fill(0xa5, 0, guardedLength);
-                let result: number;
-                if (destination === "null") {
-                  const drain = this.#kernelInstanceForEntry(entry).exports
-                    .kernel_mq_drain_notification as (
-                      outPtr: KernelPointer,
-                      outCapacity: number,
-                    ) => number;
-                  result = drain(
-                    this.#kernelPointerWidth === 8 ? 0n : 0,
-                    capacity,
-                  );
-                } else {
-                  result = this.#invokeEntryScratchExport(
-                    entry,
-                    lease,
-                    "kernel_mq_drain_notification",
-                    [
-                      lease.exportPointer(1, capacity),
-                      capacity,
-                    ],
-                  );
-                }
-                return {
-                  result,
-                  guardedBytes: lease.copyOut(0, guardedLength),
-                };
-              },
-            );
-            outcome.value = Object.freeze(probe);
-            return undefined;
-          },
-        );
-        if (outcome.inputError !== undefined) throw outcome.inputError;
-        if (outcome.value === undefined) {
-          throw new Error(
-            "mqueue notification capacity probe returned no result",
-          );
-        }
-        return outcome.value;
       },
       inspectThreadTransportStateForLifecycleTest: (pid) => {
         const outcome: {
@@ -8538,14 +8226,6 @@ export class CentralizedKernelWorker {
     // Clean up pending select retries
     this.cleanupPendingSelectRetries(pid);
     this.#retireKernelWaitsForProcess(pid, entry);
-    // Clean up pending pipe readers/writers
-    // Clean up socket timeout timers for this process
-    for (const [ch, timer] of this.socketTimeoutTimers) {
-      if (ch.pid === pid) {
-        this.#cancelRegisteredTimeout(timer);
-        this.socketTimeoutTimers.delete(ch);
-      }
-    }
 
     // Remove from kernel process table
     this.#removeFromKernelProcessTableWithinKernelEntry(pid, entry);
@@ -9599,12 +9279,6 @@ export class CentralizedKernelWorker {
         this.posixTimers.delete(key);
       }
     }
-    for (const [ch, timer] of this.socketTimeoutTimers) {
-      if (ch.pid === pid) {
-        this.#cancelRegisteredTimeout(timer);
-        this.socketTimeoutTimers.delete(ch);
-      }
-    }
 
     // Keep a zero-channel registration until the replacement is installed.
     // Network endpoints use process presence as their liveness signal; deleting
@@ -9940,10 +9614,6 @@ export class CentralizedKernelWorker {
     }
     this.pendingSelectRetries?.delete(channel);
     channel.readinessFinalCheck = undefined;
-
-    const socketTimer = this.socketTimeoutTimers?.get(channel);
-    if (socketTimer !== undefined) this.#cancelRegisteredTimeout(socketTimer);
-    this.socketTimeoutTimers?.delete(channel);
   }
 
   /** Gather even partially detached channel objects before process teardown. */
@@ -10706,7 +10376,7 @@ export class CentralizedKernelWorker {
       this.#cancelRegisteredTimeout(timer); clearImmediate(timer);
     }
     this.pendingPollRetries.delete(channel); this.pendingSelectRetries.delete(channel);
-    this.clearSocketTimeout(channel); this.clearReadinessWait(channel, entry);
+    this.clearReadinessWait(channel, entry);
     this.#releaseBlockingRetrySnapshot(channel, entry);
     return true;
   }
@@ -11231,75 +10901,6 @@ export class CentralizedKernelWorker {
       throw new TypeError(`${purpose} main channel is not pending`);
     }
     return channel;
-  }
-
-  /**
-   * Resolve the exact current main-channel generation accepted by the two
-   * fixed capacity probes.
-   *
-   * Call only after immediate ingress has been selected. The returned channel
-   * remains host-owned, while the caller receives only detached result bytes.
-   */
-  #snapshotCapacityProbeMainChannel(
-    registrationWitness: ChannelInfo,
-    purpose: string,
-  ):
-    | {
-        readonly channel: ChannelInfo;
-        readonly pointerWidth: 4 | 8;
-        readonly inputError?: undefined;
-      }
-    | {
-        readonly channel?: undefined;
-        readonly pointerWidth?: undefined;
-        readonly inputError: TypeError;
-      } {
-    const invalidWitness = (): {
-      readonly channel?: undefined;
-      readonly pointerWidth?: undefined;
-      readonly inputError: TypeError;
-    } => ({
-      inputError: new TypeError(
-        `${purpose} requires the exact current registered main channel`,
-      ),
-    });
-    try {
-      const pid = registrationWitness.pid;
-      const memory = registrationWitness.memory;
-      const channelOffset = registrationWitness.channelOffset;
-      const registration = this.processes.get(pid);
-      const channel = registration?.channels[0];
-      if (
-        !Number.isSafeInteger(pid)
-        || pid <= 0
-        || pid > MAX_KERNEL_TASK_ID
-        || registration === undefined
-        || registration.pid !== pid
-        || channel === undefined
-        || channel !== registrationWitness
-        || channel.pid !== pid
-        || channel.memory !== memory
-        || registration.memory !== memory
-        || memory === this.#kernelMemory
-        || channel.channelOffset !== channelOffset
-        || !Number.isSafeInteger(channelOffset)
-        || channelOffset < 0
-        || channelOffset % KERNEL_ENTRY_I32_BYTES !== 0
-        || (registration.ptrWidth !== 4 && registration.ptrWidth !== 8)
-      ) {
-        return invalidWitness();
-      }
-      const buffer = memory.buffer;
-      if (channelOffset > buffer.byteLength - CH_TOTAL_SIZE) {
-        return invalidWitness();
-      }
-      return {
-        channel,
-        pointerWidth: registration.ptrWidth,
-      };
-    } catch {
-      return invalidWitness();
-    }
   }
 
   /**
@@ -12716,17 +12317,6 @@ export class CentralizedKernelWorker {
         );
         return;
       }
-      let retryForbiddenByCallFlags = false;
-      try {
-        retryForbiddenByCallFlags = plannedRequestForbidsEagainRetry(
-          syscallNr,
-          adjustedArgs,
-          plannedScratchWrites,
-        );
-      } catch (error) {
-        this.#rejectScratchTransfer(channel, error, entry);
-        return;
-      }
       // sysinfo returns the host's memory and load as of now, not as of boot.
       if (syscallNr === ABI_SYSCALLS.Sysinfo) {
         this.#reportMachineUsage(this.#kernelInstanceForEntry(entry));
@@ -12771,7 +12361,6 @@ export class CentralizedKernelWorker {
         plannedChannelScratchArgs: plannedChannelScratchArgs.slice(),
         plannedChannelCapacity,
         schedGetaffinityOutputInvalid,
-        retryForbiddenByCallFlags,
         readinessTimeoutMs,
       };
       if (channel.source instanceof GroupProcessAddressSpace && isOwnedResourceDispatch(plannedDispatch)) {
@@ -12868,15 +12457,6 @@ export class CentralizedKernelWorker {
         this.#parkInKernel(channel, syscallNr, origArgs[0], Number(kernelResult.rawRetVal), entry);
         return;
       }
-      // --- POSIX mqueue notification ---
-      // After mq_timedsend, the kernel may have a pending notification (signal
-      // to deliver when a message arrives on a previously empty queue).
-      const routedMqNotification =
-        syscallNr === SYS_MQ_TIMEDSEND && retVal === 0;
-      if (routedMqNotification) {
-        this.drainMqueueNotification(entry);
-        if (this.#finishSignalTermination(channel, entry)) return;
-      }
 
       // --- Signal delivery ---
       // After each syscall, check if the kernel has a pending Handler signal.
@@ -12884,12 +12464,6 @@ export class CentralizedKernelWorker {
       // The glue code (channel_syscall.c) will invoke the handler after waking.
       // Dequeue carries the exact kernel-owned TID explicitly, so notification
       // routing cannot leak one channel's ambient task context into another.
-      const isPendingInetConnect = this.#isPendingInetConnect(
-        syscallNr,
-        retVal,
-        errVal,
-        plannedDispatch,
-      );
       // futex's EAGAIN is a final answer ("the word changed"), not a request
       // to block: the kernel owns the futex wait and parks it itself. The
       // same holds for rt_sigtimedwait, whose EAGAIN is POSIX's "timed out"
@@ -12900,64 +12474,21 @@ export class CentralizedKernelWorker {
         retVal === -1
         && !kernelRetryResultIsFinal(syscallNr)
         && kernelResult.eagainFinal !== true
-        && (
-          errVal === EAGAIN
-          || errVal === EINPROGRESS
-          || errVal === EALREADY
-        );
+        && errVal === EAGAIN;
       const retryDisposition =
         isRetryResult
-        && (
-          syscallNr !== SYS_CONNECT
-          || errVal === EAGAIN
-          || isPendingInetConnect
-        )
-          ? this.#captureBlockingRetryDisposition(
-              channel,
-              syscallNr,
-              origArgs,
-              entry,
-              plannedDispatch.retryForbiddenByCallFlags,
-            )
+          ? this.#cancellationPointIdentity(channel)
           : undefined;
       const deliveredSignal = this.#dequeueSignalForDelivery(
         channel,
         entry,
-        (retryDisposition?.applicableSocketTimeoutMs ?? 0) > 0
-          || (errVal === EINTR_ERRNO && DIRECT_READINESS_ADDRESS_SLOTS[syscallNr] !== undefined),
+        errVal === EINTR_ERRNO && DIRECT_READINESS_ADDRESS_SLOTS[syscallNr] !== undefined,
       );
-      if (
-        routedMqNotification
-        && this.#finishSignalTermination(channel, entry)
-      ) return;
 
       // --- Blocking syscall handling ---
-      // Host-delegated AF_INET connect has its own public pending errnos. Keep
-      // EINPROGRESS/EALREADY visible to non-blocking callers, while blocking
-      // callers remain parked in the same host-owned retry loop as EAGAIN.
-      // The sockaddr-family guard deliberately excludes AF_UNIX from this
-      // transport-specific retry rule.
-      if (
-        this.handlePendingInetConnect(
-          channel,
-          syscallNr,
-          origArgs,
-          retVal,
-          errVal,
-          argDescs,
-          plannedDispatch,
-          entry,
-          undefined,
-          deliveredSignal,
-          retryDisposition,
-        )
-      ) {
-        return;
-      }
-
       // 1. EAGAIN: kernel returned EAGAIN for a blocking syscall.
       //    Schedule async retry — the process stays blocked on Atomics.wait.
-      if (isRetryResult && errVal === EAGAIN) {
+      if (isRetryResult) {
         if (logging) {
           console.error(logEntry + " = -1 (EAGAIN, will retry)");
         }
@@ -12985,23 +12516,6 @@ export class CentralizedKernelWorker {
               entry,
             )
           ) return;
-          if (retryDisposition.retryForbiddenByCallFlags) {
-            // The first pass created a stable Rust pin before returning
-            // EAGAIN. Complete through the normal boundary so that exact pin
-            // is released even though the request's immutable flags forbid
-            // parking a retry.
-            this.completeChannel(
-              channel,
-              syscallNr,
-              origArgs,
-              argDescs,
-              -1,
-              EAGAIN,
-              kernelResult.outputWrites,
-              entry,
-            );
-            return;
-          }
         }
         this.handleBlockingRetry(
           channel,
@@ -13485,7 +12999,6 @@ export class CentralizedKernelWorker {
     // The syscall is logically complete even if publication must wait for a
     // future SIGCONT. Retire one-shot timeout/deadline state now so no second
     // completion can race the parked one.
-    this.clearSocketTimeout(channel);
     this.clearReadinessWait(channel, entry);
 
     // Drain PTY output buffers before notifying the process — slave writes
@@ -14618,7 +14131,6 @@ export class CentralizedKernelWorker {
       testHook(channel, retVal, errVal);
       return;
     }
-    this.clearSocketTimeout(channel);
     this.clearReadinessWait(channel, entry);
     const prepared: PreparedChannelCompletion = {
       kind: "raw",
@@ -14956,7 +14468,6 @@ export class CentralizedKernelWorker {
       if ((flags & WAIT_COMPLETION_FLAGS.published) !== 0) {
         this.#releaseBlockingRetrySnapshot(channel, entry);
         this.#finishChannelRequest(channel);
-        this.clearSocketTimeout(channel);
         this.clearReadinessWait(channel, entry);
         entry.deferProtocolEffect(() => {
           channel.handling = false;
@@ -15291,17 +14802,6 @@ export class CentralizedKernelWorker {
       // Re-dispatch to the right handler — SYS_SELECT and SYS_PSELECT6 have
       // different time-struct shapes (timeval vs timespec).
       this.retrySyscall(entry.channel);
-    }
-  }
-
-  /**
-   * Cancel a pending socket timeout timer for a channel.
-   */
-  private clearSocketTimeout(channel: ChannelInfo): void {
-    const timer = this.socketTimeoutTimers.get(channel);
-    if (timer !== undefined) {
-      this.#cancelRegisteredTimeout(timer);
-      this.socketTimeoutTimers.delete(channel);
     }
   }
 
@@ -15680,134 +15180,6 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Route a host-delegated AF_INET connect that has not completed yet.
-   *
-   * The Rust kernel translates HostIO's internal EAGAIN sentinel into the
-   * connect(2) API's EINPROGRESS (first attempt) or EALREADY (repeat attempt).
-   * A non-blocking guest must observe that exact errno. A blocking guest must
-   * remain asleep while the host periodically re-enters the kernel to query
-   * the same connection; that retry never starts a second host connection.
-   */
-  #isPendingInetConnect(
-    syscallNr: number,
-    retVal: number,
-    errVal: number,
-    plannedDispatch: PlannedBlockingChannelDispatch,
-  ): boolean {
-    if (
-      syscallNr !== SYS_CONNECT
-      || retVal !== -1
-      || (errVal !== EINPROGRESS && errVal !== EALREADY)
-    ) {
-      return false;
-    }
-
-    const address = plannedDispatch.plannedScratchWrites.find(
-      (write) => write.argIndex === 1,
-    );
-    if (
-      !address
-      || address.inputBytes === null
-      || address.size < 2
-      || address.inputBytes.byteLength !== address.size
-    ) return false;
-    const AF_INET = 2;
-    return new DataView(
-      address.inputBytes.buffer,
-      address.inputBytes.byteOffset,
-      address.inputBytes.byteLength,
-    ).getUint16(0, true) === AF_INET;
-  }
-
-  private handlePendingInetConnect(
-    channel: ChannelInfo,
-    syscallNr: number,
-    origArgs: number[],
-    retVal: number,
-    errVal: number,
-    argDescs: SyscallArgDesc[] | undefined,
-    plannedDispatch: PlannedBlockingChannelDispatch,
-    entry: KernelWorkerEntryContext,
-    retainedSnapshot?: GenericBlockingRetrySnapshot,
-    deliveredSignal = 0,
-    firstAttemptDisposition?: BlockingRetryDisposition,
-  ): boolean {
-    if (
-      !this.#isPendingInetConnect(
-        syscallNr,
-        retVal,
-        errVal,
-        plannedDispatch,
-      )
-    ) return false;
-
-    let snapshot = retainedSnapshot;
-    if (!snapshot) {
-      if (!firstAttemptDisposition) {
-        this.#failBlockingRetryProtocol(
-          "pending connect has no frozen blocking disposition",
-        );
-      }
-      if (
-        !this.#rememberBlockingRetrySnapshot(
-          channel,
-          {
-            ...firstAttemptDisposition,
-            kind: "generic-channel",
-            syscallNr,
-            origArgs: origArgs.slice(),
-            argDescs,
-            dispatch: plannedDispatch,
-            retryToken: 0n,
-          },
-          entry,
-        )
-      ) return true;
-      snapshot = this.blockingRetrySnapshots.get(channel) as
-        | GenericBlockingRetrySnapshot
-        | undefined;
-      if (!snapshot) return true;
-    }
-    if (snapshot.fdWasNonblocking) {
-      this.completeChannel(
-        channel,
-        syscallNr,
-        origArgs,
-        argDescs,
-        -1,
-        errVal,
-        [],
-        entry,
-      );
-    } else if (deliveredSignal > 0) {
-      // Rust created the exact connect retry binding before reporting its
-      // internal pending errno. Complete only after that binding has been
-      // captured above, so EINTR publication consumes it exactly once.
-      this.completeChannel(
-        channel,
-        syscallNr,
-        origArgs,
-        argDescs,
-        -1,
-        EINTR_ERRNO,
-        [],
-        entry,
-      );
-    } else {
-      this.handleBlockingRetry(
-        channel,
-        syscallNr,
-        snapshot.origArgs,
-        [],
-        entry,
-        retainedSnapshot !== undefined,
-        0,
-      );
-    }
-    return true;
-  }
-
-  /**
    * Publish the first detached plan for one exact mailbox generation.
    *
    * A later EAGAIN pass may only continue the existing logical operation;
@@ -16073,34 +15445,8 @@ export class CentralizedKernelWorker {
       return;
     }
 
-    const routedMqNotification =
-      snapshot.syscallNr === SYS_MQ_TIMEDSEND
-      && result.retVal === 0;
-    if (routedMqNotification) {
-      this.drainMqueueNotification(entry);
-      if (this.#finishSignalTermination(channel, entry)) return;
-    }
-    const deliveredSignal = this.#dequeueSignalForDelivery(
-      channel,
-      entry,
-      snapshot.applicableSocketTimeoutMs > 0,
-    );
+    const deliveredSignal = this.#dequeueSignalForDelivery(channel, entry);
     if (this.#finishSignalTermination(channel, entry)) return;
-
-    if (
-      this.handlePendingInetConnect(
-        channel,
-        snapshot.syscallNr,
-        snapshot.origArgs,
-        result.retVal,
-        result.errVal,
-        snapshot.argDescs,
-        replayDispatch,
-        entry,
-        snapshot,
-        deliveredSignal,
-      )
-    ) return;
 
     if (result.retVal === -1 && result.errVal === EAGAIN) {
       this.handleBlockingRetry(
@@ -16128,144 +15474,6 @@ export class CentralizedKernelWorker {
     );
   }
 
-  #blockingRetryNonblockingDescriptors(
-    syscallNr: number,
-    origArgs: readonly number[],
-  ): readonly number[] {
-    switch (syscallNr) {
-      case SYS_ACCEPT:
-      case SYS_ACCEPT4:
-      case SYS_CONNECT:
-      case SYS_MQ_TIMEDSEND:
-      case SYS_MQ_TIMEDRECEIVE:
-        return [origArgs[0]!];
-      case SYS_SENDFILE:
-        return [origArgs[0]!, origArgs[1]!];
-      case SYS_COPY_FILE_RANGE:
-      case SYS_SPLICE:
-        return [origArgs[0]!, origArgs[2]!];
-      default:
-        return [];
-    }
-  }
-
-  #blockingRetrySocketTimeoutDirection(
-    syscallNr: number,
-  ): 0 | 1 | null {
-    switch (syscallNr) {
-      case SYS_ACCEPT:
-      case SYS_ACCEPT4:
-        return 1;
-      case SYS_CONNECT:
-      case SYS_SENDFILE:
-        return 0;
-      default:
-        return null;
-    }
-  }
-
-  /**
-   * Freeze whether the first EAGAIN operation may park and, only then, the
-   * exact OFD's socket timeout.
-   *
-   * WHY: request flags, descriptor flags, and timeout all belong to the same
-   * logical attempt. Querying any of them after a host wait could apply a
-   * replacement numeric fd's policy; querying timeout before MSG_DONTWAIT or
-   * O_NONBLOCK would also add avoidable Rust work to a terminal EAGAIN.
-   */
-  #captureBlockingRetryDisposition(
-    channel: ChannelInfo,
-    syscallNr: number,
-    origArgs: readonly number[],
-    entry: KernelWorkerEntryContext,
-    retryForbiddenByCallFlags: boolean,
-  ): BlockingRetryDisposition {
-    const cancellationIdentity = this.#cancellationPointIdentity(channel);
-    if (retryForbiddenByCallFlags) {
-      return {
-        ...cancellationIdentity,
-        retryForbiddenByCallFlags: true,
-        fdWasNonblocking: false,
-        applicableSocketTimeoutMs: 0,
-      };
-    }
-
-    const descriptors = this.#blockingRetryNonblockingDescriptors(
-      syscallNr,
-      origArgs,
-    );
-    let fdWasNonblocking = false;
-    if (descriptors.length > 0) {
-      const isFdNonblock = this.#kernelInstanceForEntry(entry).exports
-        .kernel_is_fd_nonblock as
-        ((pid: number, fd: number) => number) | undefined;
-      if (typeof isFdNonblock !== "function") {
-        this.#failBlockingRetryProtocol(
-          "kernel descriptor nonblocking export is unavailable after EAGAIN",
-        );
-      }
-      for (const fd of descriptors) {
-        const result = isFdNonblock(channel.pid, fd);
-        if (result !== 0 && result !== 1) {
-          this.#failBlockingRetryProtocol(
-            `kernel returned invalid nonblocking state ${result} for fd ${fd}`,
-          );
-        }
-        fdWasNonblocking ||= result === 1;
-      }
-    }
-    if (fdWasNonblocking) {
-      return {
-        ...cancellationIdentity,
-        retryForbiddenByCallFlags: false,
-        fdWasNonblocking: true,
-        applicableSocketTimeoutMs: 0,
-      };
-    }
-
-    const timeoutDirection =
-      this.#blockingRetrySocketTimeoutDirection(syscallNr);
-    if (timeoutDirection === null) {
-      return {
-        ...cancellationIdentity,
-        retryForbiddenByCallFlags: false,
-        fdWasNonblocking: false,
-        applicableSocketTimeoutMs: 0,
-      };
-    }
-    const getTimeout = this.#kernelInstanceForEntry(entry).exports
-      .kernel_get_socket_timeout_ms as
-      | ((pid: number, fd: number, isReceive: number) => bigint)
-      | undefined;
-    if (typeof getTimeout !== "function") {
-      this.#failBlockingRetryProtocol(
-        "kernel socket-timeout export is unavailable after EAGAIN",
-      );
-    }
-    const rawTimeout = getTimeout(
-      channel.pid,
-      origArgs[0]!,
-      timeoutDirection,
-    );
-    if (
-      typeof rawTimeout !== "bigint"
-      || rawTimeout < -1n
-      || rawTimeout > BigInt(Number.MAX_SAFE_INTEGER)
-    ) {
-      this.#failBlockingRetryProtocol(
-        `kernel returned invalid socket timeout ${String(rawTimeout)}`,
-      );
-    }
-    return {
-      ...cancellationIdentity,
-      retryForbiddenByCallFlags: false,
-      fdWasNonblocking: false,
-      // Rust documents -1 for a non-socket descriptor.
-      applicableSocketTimeoutMs:
-        rawTimeout > 0n ? Number(rawTimeout) : 0,
-    };
-  }
-
   private handleBlockingRetry(
     channel: ChannelInfo,
     syscallNr: number,
@@ -16286,11 +15494,6 @@ export class CentralizedKernelWorker {
       this.blockingRetrySnapshots.get(channel);
     const retainedGenericSnapshot =
       retainedRetrySnapshot?.kind === "generic-channel"
-        ? retainedRetrySnapshot
-        : undefined;
-    const retryDisposition: BlockingRetryDisposition | undefined =
-      retainedRetrySnapshot
-      && "applicableSocketTimeoutMs" in retainedRetrySnapshot
         ? retainedRetrySnapshot
         : undefined;
     const cancellationIdentity: FrozenCancellationPointIdentity =
@@ -16480,34 +15683,9 @@ export class CentralizedKernelWorker {
     // (epoll_pwait parks in the kernel;
     //  it never reaches this generic blocking-retry path.)
 
-    const needsFrozenDescriptorPolicy =
-      this.#blockingRetryNonblockingDescriptors(
-        syscallNr,
-        origArgs,
-      ).length > 0;
-    if (needsFrozenDescriptorPolicy && !retryDisposition) {
-      this.#failBlockingRetryProtocol(
-        `syscall ${syscallNr} retry has no frozen blocking disposition`,
-      );
-    }
-    if (retryDisposition?.retryForbiddenByCallFlags || retryDisposition?.fdWasNonblocking) {
-      this.completeChannel(
-        channel,
-        syscallNr,
-        origArgs,
-        SYSCALL_ARGS[syscallNr],
-        -1,
-        EAGAIN,
-        [],
-        entry,
-      );
-      return;
-    }
-
     // A caught handler signal interrupts only an operation that would
-    // otherwise park. The call-flag and descriptor nonblocking checks above
-    // retain their public EAGAIN result, while every blocking path reaches
-    // completion here after its exact Rust retry binding has been captured.
+    // otherwise park. Every blocking path reaches completion here after its
+    // exact Rust retry binding has been captured.
     if (deliveredSignal > 0) {
       // WHY: an owned poll has a kernel receipt even though the host owns
       // its timer. Retire that exact task's wait before publishing EINTR,
@@ -16538,9 +15716,8 @@ export class CentralizedKernelWorker {
       return;
     }
 
-    // From here every path installs host-owned parked state: a socket timeout,
-    // pipe/listener registration, or fallback retry timer. Delay cancellation
-    // consumption until all terminal/nonblocking outcomes above are known.
+    // From here every path installs host-owned parked state. Delay cancellation
+    // consumption until all terminal outcomes above are known.
     if (
       this.interruptPendingCancellationBeforeRegistration(
         channel,
@@ -16549,102 +15726,6 @@ export class CentralizedKernelWorker {
         entry,
       )
     ) return;
-
-    // Socket timeout check: if a read/write-like syscall blocks on a host
-    // socket with SO_RCVTIMEO or SO_SNDTIMEO set, or an accept on a listener
-    // with SO_RCVTIMEO set, schedule a timer that ends it with EAGAIN, as
-    // POSIX reports an expired socket timeout (ETIMEDOUT means a connection
-    // timed out). A transfer on a kernel pipe-backed socket parks in the
-    // kernel, which answers the same.
-    const socketTimeoutMs =
-      retryDisposition?.applicableSocketTimeoutMs ?? 0;
-    if (
-      !replayingDetachedSnapshot
-      && socketTimeoutMs > 0
-      && (
-        syscallNr === SYS_SENDFILE
-        || syscallNr === SYS_ACCEPT
-        || syscallNr === SYS_ACCEPT4
-      )
-      && !this.socketTimeoutTimers.has(channel)
-    ) {
-      const timer = this.#registerTimeout(() => {
-        if (this.socketTimeoutTimers.get(channel) !== timer) return;
-        this.socketTimeoutTimers.delete(channel);
-        // WHY: the call is over, so nothing may retry it. A registration left
-        // behind makes a later wake-up run whatever call this thread is
-        // making by then a second time. Completing the call below retires its
-        // readiness wait, inside a kernel entry.
-        if (this.isRegisteredChannel(channel)) {
-          this.#runOrDeferChannelKernelEntry(
-            channel,
-            "socket timeout",
-            (timeoutEntry) => {
-              this.completeChannel(
-                channel,
-                syscallNr,
-                origArgs,
-                SYSCALL_ARGS[syscallNr],
-                -1,
-                EAGAIN,
-                [],
-                timeoutEntry,
-              );
-              return undefined;
-            },
-          );
-        }
-      }, socketTimeoutMs);
-      this.socketTimeoutTimers.set(channel, timer);
-    }
-
-    // Event-driven wakeup for accept/accept4: register the listening socket's
-    // accept-readiness token so local connect/injected connection wakes the
-    // accept immediately instead of waiting for the fallback timer.
-    if (syscallNr === SYS_ACCEPT || syscallNr === SYS_ACCEPT4) {
-      let acceptIdx =
-        this.blockingRetryWakeTargets.get(channel)?.acceptIndex;
-      if (!replayingDetachedSnapshot) {
-        const fd = origArgs[0];
-        const getAcceptWakeIdx = this.#kernelInstanceForEntry(entry).exports
-          .kernel_get_fd_accept_wake_idx as
-          ((pid: number, fd: number) => number) | undefined;
-        acceptIdx = getAcceptWakeIdx?.(channel.pid, fd);
-        if (
-          acceptIdx !== undefined
-          && acceptIdx >= 0
-          && this.blockingRetrySnapshots.has(channel)
-        ) {
-          this.blockingRetryWakeTargets.set(channel, {
-            ...this.blockingRetryWakeTargets.get(channel),
-            acceptIndex: acceptIdx,
-          });
-        }
-      }
-      if (acceptIdx !== undefined && acceptIdx >= 0) {
-          const retryFn = () => {
-            const pending = this.pendingPollRetries.get(channel);
-            if (!pending || pending.timer !== timer) return;
-            this.pendingPollRetries.delete(channel);
-            if (this.isRegisteredChannel(channel)) {
-              this.retrySyscall(channel);
-            }
-          };
-          const timer = this.#registerTimeout(retryFn, 10);
-          this.pendingPollRetries.set(channel, {
-            ...this.#cancellationPointIdentity(channel),
-            timer,
-            channel,
-            pipeIndices: [],
-            acceptIndices: [acceptIdx],
-          });
-          if (PROFILING) {
-            const entry = this.profileData!.get(syscallNr);
-            if (entry) entry.retries++;
-          }
-          return;
-      }
-    }
 
     if (PROFILING) {
       const entry = this.profileData!.get(syscallNr);
@@ -22989,76 +22070,6 @@ export class CentralizedKernelWorker {
       return { retVal: -EINTR_ERRNO, errVal: EINTR_ERRNO };
     }
     return captured;
-  }
-
-  // =========================================================================
-  // POSIX mqueue notification drain
-  // =========================================================================
-
-  /**
-   * After mq_timedsend, check if the kernel has a pending notification
-   * (a signal to deliver when a message arrives on a previously empty queue).
-   * The notification is stored in the kernel's MqueueTable and drained here.
-   */
-  private drainMqueueNotification(
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    const drain = this.#kernelInstanceForEntry(entry).exports.kernel_mq_drain_notification as
-      ((
-        outPtr: KernelPointer,
-        outCapacity: number,
-      ) => number) | undefined;
-    if (!drain) return;
-
-    const notification = this.#requireMainScratchRegion().withLease((lease) => {
-      const hasPending = this.#invokeEntryScratchExport(
-        entry,
-        lease,
-        "kernel_mq_drain_notification",
-        [
-          lease.exportPointer(
-            0,
-            KERNEL_SCRATCH_MQUEUE_NOTIFICATION_BYTES,
-          ),
-          KERNEL_SCRATCH_MQUEUE_NOTIFICATION_BYTES,
-        ],
-      );
-      if (
-        !Number.isSafeInteger(hasPending)
-        || hasPending < 0
-        || hasPending > 1
-      ) {
-        // WHY: a negative errno is not a truthy "pending" result. Decoding
-        // the unchanged reusable bytes would fabricate a notification from a
-        // previous operation.
-        throw new KernelScratchError(
-          `kernel mqueue notification drain returned invalid result ${hasPending}`,
-          Number.isSafeInteger(hasPending) && hasPending < 0
-            ? -hasPending
-            : EIO,
-        );
-      }
-      if (hasPending === 0) return null;
-      const view = lease.dataView(
-        0,
-        KERNEL_SCRATCH_MQUEUE_NOTIFICATION_BYTES,
-      );
-      return {
-        pid: view.getUint32(0, true),
-        signo: view.getUint32(4, true),
-      };
-    });
-    // Rust has already queued SI_MESGQ with its full-width sigval.
-    // sendSignalToProcess reuses main scratch, so release the output lease
-    // before waking and processing the detached notification.
-    if (notification && notification.signo > 0) {
-      this.sendSignalToProcess(
-        notification.pid,
-        notification.signo,
-        false,
-        entry,
-      );
-    }
   }
 
   // ---- DRI/KMS presenter wiring ------------------------------------------

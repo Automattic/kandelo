@@ -3213,10 +3213,6 @@ pub(crate) fn render_ts_module() -> String {
         shared::kernel_scratch_wire::FD_PAIR_BYTES
     ));
     out.push_str(&format!(
-        "export const KERNEL_SCRATCH_MQUEUE_NOTIFICATION_BYTES = {} as const;\n",
-        shared::kernel_scratch_wire::MQUEUE_NOTIFICATION_BYTES
-    ));
-    out.push_str(&format!(
         "export const KERNEL_SCRATCH_SOCKLEN_BYTES = {} as const;\n",
         shared::kernel_scratch_wire::SOCKLEN_BYTES
     ));

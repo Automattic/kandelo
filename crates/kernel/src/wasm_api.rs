@@ -8052,17 +8052,7 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
                             .get(sender_pid)
                             .map(Process::real_uid)
                             .unwrap_or(0);
-                        if queue_mqueue_signal_notification(
-                            process_table,
-                            notif,
-                            sender_pid,
-                            sender_uid,
-                        ) {
-                            // The host consumes only detached pid/signo wake
-                            // metadata. Rust already owns the SI_MESGQ queue
-                            // entry and its full-width sigval.
-                            table.set_pending_notification(notif);
-                        }
+                        queue_mqueue_signal_notification(process_table, notif, sender_pid, sender_uid);
                     }
                     0
                 }
@@ -8697,54 +8687,23 @@ fn queue_mqueue_signal_notification(
     notification: crate::mqueue::MqNotification,
     sender_pid: u32,
     sender_uid: u32,
-) -> bool {
+) {
     const SI_MESGQ: i32 = -3;
 
     if notification.signo == 0 {
-        return false;
+        return;
     }
     let Some(target) = process_table.get_mut(notification.pid) else {
-        return false;
+        return;
     };
-    target.raise_signal_with_metadata(
+    if target.raise_signal_with_metadata(
         notification.signo,
         notification.value_bits,
         SI_MESGQ,
         sender_pid,
         sender_uid,
-    )
-}
-
-/// Drain pending mqueue notification. Writes (pid: u32, signo: u32) to out_ptr.
-///
-/// The signal and its full-width `sigev_value` have already been queued in
-/// Rust. This detached record gives the host only the process/signum needed to
-/// wake blocked work; it must not synthesize a second signal.
-/// Returns 1 if a notification was pending, 0 otherwise.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_mq_drain_notification(out_ptr: *mut u8, out_capacity: u32) -> i32 {
-    if out_ptr.is_null() {
-        return -(Errno::EFAULT as i32);
-    }
-    if out_capacity != wasm_posix_shared::kernel_scratch_wire::MQUEUE_NOTIFICATION_BYTES {
-        return -(Errno::EINVAL as i32);
-    }
-    let table = unsafe { crate::mqueue::global_mqueue_table() };
-    match table.take_pending_notification() {
-        Some(notif) => {
-            let pid_bytes = notif.pid.to_le_bytes();
-            let signo_bytes = notif.signo.to_le_bytes();
-            unsafe {
-                for i in 0..4 {
-                    *out_ptr.add(i) = pid_bytes[i];
-                }
-                for i in 0..4 {
-                    *out_ptr.add(4 + i) = signo_bytes[i];
-                }
-            }
-            1
-        }
-        None => 0,
+    ) {
+        crate::wakeup::push_signal_queued();
     }
 }
 
@@ -16131,90 +16090,6 @@ pub extern "C" fn kernel_find_listener_fd_by_accept_wake(pid: u32, wake_idx: u32
         .get(pid)
         .and_then(|proc| syscalls::find_listener_fd_by_accept_wake(proc, wake_idx))
         .unwrap_or(-1)
-}
-
-/// Check if a file descriptor has O_NONBLOCK set.
-/// Returns 1 if non-blocking, 0 if blocking, -1 if fd not found.
-///
-/// Recognizes regular fds from the process fd/ofd tables AND mqueue
-/// descriptors (from the global MqueueTable; descriptor numbers are in the
-/// 0x40000000+ range and not in any `proc.fd_table`). This lets the host's
-/// handleBlockingRetry use a single nonblock check for both real fds and
-/// mq_timedsend/mq_timedreceive.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_is_fd_nonblock(pid: u32, fd: i32) -> i32 {
-    // mqueue descriptors live in a separate global table.
-    let mq_table = unsafe { crate::mqueue::global_mqueue_table() };
-    if let Some(nb) = mq_table.is_nonblock(fd as u32) {
-        return if nb { 1 } else { 0 };
-    }
-
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    let proc = match table.get(pid) {
-        Some(p) => p,
-        None => return -1,
-    };
-    let entry = match proc.fd_table.get(fd) {
-        Ok(e) => e,
-        Err(_) => return -1,
-    };
-    let ofd = match proc.ofd_table.get(entry.ofd_ref.0) {
-        Some(o) => o,
-        None => return -1,
-    };
-    if ofd.file_type == crate::ofd::FileType::PcmPlayback {
-        return match crate::audio::is_nonblock(ofd.host_handle) {
-            Ok(true) => 1,
-            Ok(false) => 0,
-            Err(_) => -1,
-        };
-    }
-    if ofd.status_flags() & wasm_posix_shared::flags::O_NONBLOCK != 0 {
-        1
-    } else {
-        0
-    }
-}
-
-/// Get socket timeout in milliseconds for a fd.
-/// is_recv: 1 = SO_RCVTIMEO, 0 = SO_SNDTIMEO.
-/// Returns timeout in ms, 0 if no timeout, -1 if fd is not a socket.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_get_socket_timeout_ms(pid: u32, fd: i32, is_recv: i32) -> i64 {
-    use crate::ofd::FileType;
-
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    let proc = match table.get(pid) {
-        Some(p) => p,
-        None => return -1,
-    };
-    let entry = match proc.fd_table.get(fd) {
-        Ok(e) => e,
-        Err(_) => return -1,
-    };
-    let ofd = match proc.ofd_table.get(entry.ofd_ref.0) {
-        Some(o) => o,
-        None => return -1,
-    };
-    if ofd.file_type != FileType::Socket {
-        return -1;
-    }
-    let sock_idx = (-(ofd.host_handle + 1)) as usize;
-    let sock = match proc.sockets.get(sock_idx) {
-        Some(s) => s,
-        None => return -1,
-    };
-    let timeout_us = if is_recv != 0 {
-        sock.recv_timeout_us
-    } else {
-        sock.send_timeout_us
-    };
-    // Convert microseconds to milliseconds (round up to avoid 0ms for non-zero timeouts)
-    if timeout_us == 0 {
-        0
-    } else {
-        ((timeout_us + 999) / 1000) as i64
-    }
 }
 
 // ── PTY host exports ──

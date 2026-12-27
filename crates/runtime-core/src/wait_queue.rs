@@ -148,6 +148,14 @@ pub enum WakeSource {
     Launch(u64),
     /// The counter of the eventfd with this backing index changed.
     EventFd(u32),
+    /// A POSIX message queue gained or lost a message. The number is its
+    /// identity, not a descriptor.
+    MessageQueue(u64),
+    /// A System V message queue changed or is gone. The number is its
+    /// generation, not its public ID, which may be used again.
+    SysvQueue(u64),
+    /// The same for a System V semaphore set.
+    SemaphoreSet(u64),
     /// Something else that a descriptor can be ready for changed: a datagram
     /// queue, a terminal, a timer, a device, a file that is being fetched.
     Readiness,

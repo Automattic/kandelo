@@ -203,8 +203,9 @@ pub fn push(idx: u32, wake_type: u8) {
         #[cfg(feature = "direct-entry")]
         crate::sleepq::wake_pipe(idx);
     }
-    #[cfg(feature = "direct-entry")]
     if wake_type == WAKE_ACCEPT {
+        crate::wait_park::note_source_ready(crate::wait_queue::WakeSource::Accept(idx));
+        #[cfg(feature = "direct-entry")]
         crate::sleepq::wake_channel(crate::sleepq::WaitChannel::Accept(idx));
     }
     let (source, events) = match wake_type {
@@ -289,6 +290,14 @@ pub fn push_eventfd_changed(idx: usize) {
 /// A kernel device with no pipe token can now satisfy a parked read or poll.
 pub fn push_device_readable() {
     append_coalesced(wakeup_event_wire::IDX_FENCE_READY, WAKE_READABLE);
+}
+
+/// The kernel queued a signal for another process, in whose name the host may
+/// still hold a poll. The kernel can do so while the host collects wait
+/// completions, so it asks for a drain as a timer expiry does.
+pub fn push_signal_queued() {
+    push_device_readable();
+    set_timer_expiry_unreported(true);
 }
 
 /// [`crate::device_notice`] has something for the host. A notice queued while

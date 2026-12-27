@@ -2784,7 +2784,6 @@ pub mod kernel_scratch_wire {
     pub const SIGNAL_ALT_SIZE_OFFSET: usize = SIGNAL_ALT_SP_OFFSET + SIGNAL_ALT_SP_BYTES;
     pub const SIGNAL_DELIVERY_BYTES: u32 = (SIGNAL_ALT_SIZE_OFFSET + SIGNAL_ALT_SIZE_BYTES) as u32;
     pub const FD_PAIR_BYTES: u32 = 8;
-    pub const MQUEUE_NOTIFICATION_BYTES: u32 = 8;
     pub const SOCKLEN_BYTES: u32 = 4;
     /// Complete generic native socket-address container accepted or produced
     /// at the syscall boundary (`struct sockaddr_storage`).
@@ -3504,7 +3503,9 @@ pub mod abi {
     /// 129: a call that transfers data waits in the kernel, whatever it
     ///     transfers to and whichever thread makes it
     ///     (`kernel_handle_guest_call`).
-    pub const HOST_ADAPTER_VERSION: u32 = 129;
+    /// 130: connections, copies between descriptors, message queues and
+    ///     semaphores wait in the kernel, too (`host_abi::GUEST_CALLS`).
+    pub const HOST_ADAPTER_VERSION: u32 = 130;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3682,7 +3683,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_get_process_exec_generation"),
         HostAdapterKernelExport::required("kernel_get_process_exit_signal"),
         HostAdapterKernelExport::required("kernel_get_process_state"),
-        HostAdapterKernelExport::required("kernel_get_socket_timeout_ms"),
         HostAdapterKernelExport::required("kernel_give_back_thread_slot"),
         HostAdapterKernelExport::optional("kernel_group_completion"),
         HostAdapterKernelExport::optional("kernel_group_memory_break"),
@@ -3702,7 +3702,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_image_request"),
         HostAdapterKernelExport::required("kernel_input_report"),
         HostAdapterKernelExport::required("kernel_install_host_stdin_pipe"),
-        HostAdapterKernelExport::required("kernel_is_fd_nonblock"),
         HostAdapterKernelExport::required("kernel_kgpu_attach"),
         HostAdapterKernelExport::required("kernel_kgpu_backing"),
         HostAdapterKernelExport::required("kernel_kgpu_complete"),
@@ -4604,8 +4603,6 @@ pub mod abi {
                 "kernel_blocking_retry_release",
                 "kernel_blocking_retry_token",
                 "kernel_dequeue_signal",
-                "kernel_get_socket_timeout_ms",
-                "kernel_is_fd_nonblock",
                 "kernel_pick_signal_target_tid",
                 "kernel_thread_has_deliverable",
             ] {

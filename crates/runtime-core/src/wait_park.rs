@@ -66,6 +66,7 @@ use alloc::collections::{BTreeMap, VecDeque};
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 
+use wasm_posix_shared::abi::extended_syscalls as ext;
 use wasm_posix_shared::wait_completion_wire as wire;
 use wasm_posix_shared::Errno;
 
@@ -178,8 +179,7 @@ impl Resume {
             // A sleep that ran its course succeeded.
             Resume::Sleep { .. } | Resume::Epoll(_) => 0,
             // Child waits and suspends carry no deadline.
-            // POSIX: a socket's timeout is EAGAIN/EWOULDBLOCK.
-            Resume::Call(_) => -(Errno::EAGAIN as i32),
+            Resume::Call(call) => -(call.timed_out as i32),
             Resume::Child(_) | Resume::Suspend | Resume::Retry(_) | Resume::Launch(_) => {
                 -(Errno::ETIMEDOUT as i32)
             }
@@ -1062,6 +1062,16 @@ impl Parks {
         }
     }
 
+    /// The calls that wait for `source`.
+    fn calls_waiting_for(&self, source: WakeSource) -> impl Iterator<Item = &BlockedCall> {
+        self.queue.iter().filter(move |sleeper| sleeper.sources.contains(&source)).filter_map(|sleeper| {
+            match self.resume.get(&sleeper.id) {
+                Some(Resume::Call(call)) => Some(call),
+                _ => None,
+            }
+        })
+    }
+
     /// `call` is answered.
     pub fn finish_call(&mut self, id: WaiterId, call: BlockedCall, value: i32, flags: u32) {
         if let Some(wakeup) = self.queue.remove_with_reason(id, WakeReason::Source(WakeSource::Readiness)) {
@@ -1502,6 +1512,21 @@ pub fn note_parked_result(generation: u64) {
 
 pub fn take_parked_result() -> Option<u64> {
     with(|p| p.last_park.take())
+}
+
+/// Whether a call waits for a message from the POSIX message queue `source`.
+pub fn receiver_waits(source: WakeSource) -> bool {
+    with(|p| p.calls_waiting_for(source).any(|call| call.call.nr == ext::SYS_MQ_TIMEDRECEIVE))
+}
+
+/// How many `semop` calls that wait for semaphore set `source` do operations
+/// that `counts`.
+pub fn semaphore_operations(source: WakeSource, counts: impl Fn(&[crate::ipc::SemOp]) -> bool) -> usize {
+    with(|p| {
+        p.calls_waiting_for(source)
+            .filter(|call| call.call.semaphore_operations().is_ok_and(|operations| counts(&operations)))
+            .count()
+    })
 }
 
 /// Record that the `EAGAIN` the current syscall answers is the caller's
