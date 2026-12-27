@@ -2,7 +2,8 @@
 name = "kandelo-glsl"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+# Part of programs, so not under the platform's GPL; see /LICENSE.
+license = "MIT"
 publish = false
 
 # The GLSL ES 1.00 front end kandelo-gl compiles and links shaders with:

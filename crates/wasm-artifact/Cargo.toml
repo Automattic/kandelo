@@ -2,7 +2,8 @@
 name = "wasm-artifact"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+# Part of programs, so not under the platform's GPL; see /LICENSE.
+license = "MIT"
 description = "Kandelo's single authority for reading a WebAssembly artifact and judging it against the ABI epoch"
 publish = false
 

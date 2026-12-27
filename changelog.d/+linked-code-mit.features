@@ -1,0 +1,1 @@
+**Kandelo code that becomes part of programs is under the MIT license.** The OpenGL ES driver, the libffi adapters and the system call module for language runtimes were under the GPL, which could extend to programs that contain them. See [LICENSE](https://github.com/Automattic/kandelo/blob/main/LICENSE).

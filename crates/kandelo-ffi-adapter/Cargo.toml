@@ -2,7 +2,8 @@
 name = "kandelo-ffi-adapter"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+# Part of programs, so not under the platform's GPL; see /LICENSE.
+license = "MIT"
 description = "Typed guest Wasm adapters for Kandelo's libffi target backend"
 publish = false
 

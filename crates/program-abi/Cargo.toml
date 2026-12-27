@@ -2,5 +2,6 @@
 name = "wasm-posix-program-abi"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+# Part of programs, so not under the platform's GPL; see /LICENSE.
+license = "MIT"
 publish = false

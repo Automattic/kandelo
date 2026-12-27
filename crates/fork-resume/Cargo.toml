@@ -2,7 +2,8 @@
 name = "fork-resume"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+# Part of programs, so not under the platform's GPL; see /LICENSE.
+license = "MIT"
 publish = false
 description = "Generates Wasm modules that resume fork frames saved by on-demand instrumented programs"
 
