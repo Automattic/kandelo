@@ -1,3 +1,4 @@
+import { forkCoreWithoutKernel } from "./support/fork-core-without-kernel";
 import { describe, expect, it } from "vitest";
 import {
   ForkActivationRegistry,
@@ -9,7 +10,6 @@ import {
 } from "../src/fork-exception-provider";
 import {
   ForkModuleStateArena,
-  ForkTableDirtyTracker,
 } from "../src/fork-module-state";
 
 const PAGE_SIZE = 65_536;
@@ -46,7 +46,6 @@ function registration(
       restoreTables: () => {},
     },
     exceptionProvider,
-    tableDirty: new ForkTableDirtyTracker(),
   };
 }
 
@@ -66,6 +65,7 @@ function activeRegistry(
   const registry = new ForkActivationRegistry(
     memory,
     "exception broker test",
+    forkCoreWithoutKernel(memory),
     allocate,
     () => {},
   );

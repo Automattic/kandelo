@@ -984,6 +984,7 @@ name = "kandelo"
 version = "0.1.0"
 dependencies = [
  "dlmalloc",
+ "process-runtime",
  "runtime-core",
  "spin",
  "wasm-posix-shared",

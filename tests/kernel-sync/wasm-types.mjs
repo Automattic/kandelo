@@ -63,6 +63,22 @@ export function stubImports(sigs, memory, impls = {}, calls = new Map()) {
   return { env };
 }
 
+// The kernel's copies to and from a program's memory: `guest.memory`, a
+// Uint8Array that may be replaced by a larger one.
+export function guestCopies(kmem, guest) {
+  const copy = (at, size, act) => {
+    if (Number(at) + size > guest.memory.length) return -14;
+    act(new Uint8Array(kmem.buffer), Number(at));
+    return 0;
+  };
+  return {
+    host_proc_read_bytes: (_, at, to, size) =>
+      copy(at, size, (kernel, from) => kernel.set(guest.memory.subarray(from, from + size), to >>> 0)),
+    host_proc_write_bytes: (_, at, from, size) =>
+      copy(at, size, (kernel, to) => guest.memory.set(kernel.subarray(from >>> 0, (from >>> 0) + size), to)),
+  };
+}
+
 // Give kernel instance `k` (exports) its own thread descriptor for `pid`,
 // owned by Worker `owner` (its kernel lock identity, 2 to 2^31 - 1), the way
 // host/src/direct/direct-kernel-instance.ts does: borrow the kernel's boot

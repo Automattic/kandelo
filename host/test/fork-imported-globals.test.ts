@@ -20,7 +20,6 @@ import {
   ForkImportedTableBindingKind,
   ForkModuleStateArena,
   ForkModuleStateRecordKind,
-  ForkTableDirtyTracker,
 } from "../src/fork-module-state";
 import {
   WPK_FORK_IMPORTED_GLOBALS_HEADER_SIZE,
@@ -739,22 +738,6 @@ describe("fork imported-global provider planning", () => {
       );
       prepared.complete(instance);
     }
-    const parentTrackers = new Map([
-      [1, new ForkTableDirtyTracker()],
-      [2, new ForkTableDirtyTracker()],
-    ]);
-    parentTrackers.get(1)!.markPages(1, 2n, 1n);
-    parentTrackers.get(2)!.markPages(1, 7n, 1n);
-    capture.bindTableDirtyTrackers(parentTrackers);
-    expect(parentTrackers.get(1)!.ownsState(1)).toBe(true);
-    expect(parentTrackers.get(2)!.ownsState(1)).toBe(false);
-    parentTrackers.get(1)!.markPages(1, 11n, 1n);
-    expect(
-      [0, 1, 2].map((ordinal) =>
-        parentTrackers.get(2)!.pageAt(1, ordinal)
-      ),
-    ).toEqual([2n, 7n, 11n]);
-
     const memory = new WebAssembly.Memory({ initial: 4 });
     const allocations = allocator(memory);
     const arena = new ForkModuleStateArena(
@@ -803,7 +786,6 @@ describe("fork imported-global provider planning", () => {
       maximum: 4,
     });
     const instances = new Map<number, WebAssembly.Instance>();
-    let exportReads = 0;
     for (const activationId of planner.instantiationOrder()) {
       const instance = new WebAssembly.Instance(
         module,
@@ -812,31 +794,8 @@ describe("fork imported-global provider planning", () => {
         }) as WebAssembly.Imports,
       );
       instances.set(activationId, instance);
-      planner.registerInstance(activationId, {
-        get exports() { exportReads += 1; return instance.exports; },
-      });
+      planner.registerInstance(activationId, instance);
     }
-    const childTrackers = new Map([
-      [1, new ForkTableDirtyTracker()],
-      [2, new ForkTableDirtyTracker()],
-    ]);
-    childTrackers.get(1)!.markPages(1, 3n, 1n);
-    childTrackers.get(2)!.markPages(1, 9n, 1n);
-    planner.bindTableDirtyTrackers(childTrackers);
-    // Each library a program loads binds every journal again, so a bind must
-    // not list the exports of the libraries before it.
-    const firstReads = exportReads;
-    planner.bindTableDirtyTrackers(childTrackers);
-    expect(firstReads).toBeGreaterThan(0);
-    expect(exportReads).toBe(firstReads);
-    expect(childTrackers.get(1)!.ownsState(1)).toBe(true);
-    expect(childTrackers.get(2)!.ownsState(1)).toBe(false);
-    childTrackers.get(2)!.markPages(1, 12n, 1n);
-    expect(
-      [0, 1, 2].map((ordinal) =>
-        childTrackers.get(1)!.pageAt(1, ordinal)
-      ),
-    ).toEqual([3n, 9n, 12n]);
     expect(instances.get(1)!.exports.__wpk_fork_table_1)
       .toBe(instances.get(2)!.exports.__wpk_fork_table_1);
     expect(instances.get(1)!.exports.__wpk_fork_table_1).toBe(childTable);

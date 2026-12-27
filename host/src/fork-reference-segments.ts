@@ -1,6 +1,5 @@
 import {
   ForkModuleStateRecordKind,
-  type ForkModuleStateArena,
   type ForkModuleStateRecord,
   type ForkModuleStateRecordView,
 } from "./fork-module-state";
@@ -529,13 +528,18 @@ interface SegmentState {
   ordinal: bigint;
 }
 
+/** Where records go: an arena that is being filled. */
+export interface ForkRecordSink {
+  appendRecord(record: ForkModuleStateRecord): void;
+}
+
 class SegmentWriter {
   private readonly buffer: Uint8Array;
   private used = 0;
   private logicalOffset = 0n;
 
   constructor(
-    private readonly arena: ForkModuleStateArena,
+    private readonly arena: ForkRecordSink,
     private readonly ownerId: number,
     private readonly section: ReferenceSection,
     private readonly state: SegmentState,
@@ -607,7 +611,7 @@ class SegmentWriter {
  * list merely to serialize it.
  */
 export function appendSegmentedForkReferenceTransaction(
-  arena: ForkModuleStateArena,
+  arena: ForkRecordSink,
   ownerId: number,
   nodes: ForkReferenceSequence<ForkReferenceRecipeEntry>,
   vectors: ForkReferenceSequence<ForkReferenceVector>,
@@ -763,16 +767,16 @@ export function encodeSegmentedForkReferenceRecords(
   options: ForkReferenceSegmentEncodingOptions = {},
 ): ForkModuleStateRecord[] {
   const records: ForkModuleStateRecord[] = [];
-  const sink = {
+  const sink: ForkRecordSink = {
     appendRecord(record: ForkModuleStateRecord): void {
       records.push({
         ...record,
         payload: record.payload.slice(),
       });
     },
-  } as Pick<ForkModuleStateArena, "appendRecord">;
+  };
   appendSegmentedForkReferenceTransaction(
-    sink as ForkModuleStateArena,
+    sink,
     ownerId,
     nodes,
     vectors,

@@ -365,6 +365,28 @@ pub mod fork_contract {
     pub const MODE_VFORK: u32 = Mode::Vfork as u32;
 }
 
+/// What the kernel's `kernel_fork_core_*` exports and their caller, a
+/// JavaScript host's Worker, say to each other: the steps of a fork that only
+/// the engine can do (`crates/process-runtime`). The numbers are projected into
+/// the host's generated ABI module.
+pub mod fork_core {
+    /// A call's answer when the program cannot go on.
+    pub const FAULT: i64 = i64::MIN;
+
+    // Operations.
+    pub const CANCEL: u32 = 0;
+    pub const SAVE_TABLES: u32 = 1;
+    pub const RESTORE_TABLES: u32 = 2;
+
+    // Steps.
+    pub const STEP_DONE: u32 = 0;
+    pub const STEP_CALL: u32 = 1;
+    pub const STEP_WRITE_IDENTITY: u32 = 2;
+    pub const STEP_CHECK_IDENTITY: u32 = 3;
+    pub const STEP_REFERENCES: u32 = 4;
+    pub const STEP_ADD_RECORDS: u32 = 5;
+}
+
 /// The in-thread kernel's entry, `kernel_direct_syscall`: which syscalls the
 /// syscall submit module (`crates/syscall-submit`) offers it and what it
 /// answers. The kernel decides each call's eligibility; the submit module
@@ -3461,7 +3483,10 @@ pub mod abi {
     ///     `kernel_shared_mapping_inherit` is left.
     /// 126: the kernel empties a full redo journal inside the write that needs
     ///     the room; `kernel_rootfs_take_compaction_request` is gone.
-    pub const HOST_ADAPTER_VERSION: u32 = 126;
+    /// 127: a program's Worker runs its side of fork in its own kernel instance
+    ///     (`kernel_fork_core_*`, `host_proc_map`, `host_proc_unmap`): so far
+    ///     the changed table pages and copying tables to other threads.
+    pub const HOST_ADAPTER_VERSION: u32 = 127;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;

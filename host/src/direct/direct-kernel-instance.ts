@@ -47,6 +47,9 @@ const repeatInstantiations = !gateInstantiations && isJavaScriptCoreRuntime(
   (globalThis as { navigator?: { userAgent?: string } }).navigator?.userAgent,
 );
 
+/** 1 in JavaScriptCore, whose Workers have little stack (`kernel_direct_reserve_stack`). */
+const SMALL_STACK = gateInstantiations || repeatInstantiations ? 1 : 0;
+
 /**
  * Call this once for each kernel memory that arrives in a message, before any
  * use. Attaching allocates in memory that another Worker may just have added.
@@ -106,6 +109,13 @@ function bridge32(): WebAssembly.Module {
   return bridgeModule;
 }
 
+/** bridge64.wat in this directory, assembled: bridge32's counterpart for a wasm64 process. */
+const BRIDGE64_BASE64 =
+  "AGFzbQEAAAABDwJgAn5/AX9gBH9+f38BfwIoAwFrBm1lbW9yeQIDAYCAAQFwBm1lbW9yeQIHAICABAFiA3BpZAN/AAMFBAABAQEHSwMUaG9zdF9wcm9jX3JlYWRfYnl0ZXMAARVob3N0X3Byb2Nfd3JpdGVfYnl0ZXMAAhhob3N0X3Byb2NfdmFsaWRhdGVfcmFuZ2UAAwqHAQQaAQF+PwFCEIYhAiAAIAJYIAGtIAIgAH1YcQsmACAAIwBHBEBBcg8LIAEgAxAARQRAQXIPCyACIAEgA/wKAAFBAAsmACAAIwBHBEBBcg8LIAEgAxAARQRAQXIPCyABIAIgA/wKAQBBAAscACAAIwBHBEBBcg8LIAEgAhAARQRAQXIPC0EACwCBAQRuYW1lAQoBAAdpbnJhbmdlAlwEAAMABGFkZHIBA2xlbgIEc2l6ZQEEAANwaWQBBGFkZHICA2RzdAMDbGVuAgQAA3BpZAEEYWRkcgIDc3JjAwNsZW4DBAADcGlkAQRhZGRyAgNsZW4DBmFjY2VzcwYHAgABawEBcAcHAQAEc2VsZg==";
+
+const bridge64 = (): WebAssembly.Module =>
+  new WebAssembly.Module(Uint8Array.from(atob(BRIDGE64_BASE64), (c) => c.charCodeAt(0)));
+
 /**
  * groupbridge32.wat in this directory, assembled (tools/xtask checks the
  * copy): bridge32's counterpart for a process in a shared-memory group.
@@ -147,7 +157,7 @@ export interface DirectGroupMemory {
   readonly access: { readonly live: Function; readonly check: Function; readonly span: Function; readonly load: Function };
 }
 
-/** Guest memory an in-thread kernel serves: a flat wasm32 Memory or a group's. */
+/** Guest memory an in-thread kernel serves: a process's own Memory or a group's. */
 type DirectGuestMemory = WebAssembly.Memory | DirectGroupMemory;
 
 function isGroupMemory(value: unknown): value is DirectGroupMemory {
@@ -156,8 +166,34 @@ function isGroupMemory(value: unknown): value is DirectGroupMemory {
     && group.memory instanceof WebAssembly.Memory && typeof group.access?.span === "function";
 }
 
+/** The kernel's `kernel_fork_core_*` exports (crates/kernel/src/wasm_api/fork_core.rs). */
+export type ForkCoreCall =
+  | "open" | "add_module" | "remove_module" | "begin" | "step" | "reserve_record" | "commit_record" | "find_record"
+  | "next_record" | "take_records" | "release_records" | "mark_table" | "changed_pages" | "changed_page"
+  | "saves_table" | "set_saves_table" | "share_table";
+
+/** What a program's side of fork may do with this thread's instance of the kernel. */
+export interface ThreadKernel {
+  call(name: ForkCoreCall, ...values: (number | bigint)[]): number | bigint;
+  /** A copy of bytes in kernel memory that the kernel gave the address of. */
+  read(address: number, bytes: number): Uint8Array<ArrayBuffer>;
+}
+
+/**
+ * How the kernel maps memory in this process: a system call of this thread on
+ * its channel, which every process can make. Each throws an error with an
+ * `errno` if it fails.
+ */
+export interface GuestMappings {
+  map(bytes: number): number;
+  unmap(address: number, bytes: number): void;
+}
+
 export interface DirectKernel {
-  syscall: (chan: bigint) => number;
+  /** Runs a system call here. Undefined if this process sends all of them to the kernel Worker. */
+  syscall: ((chan: bigint) => number) | undefined;
+  /** Attach now, if no system call did. Throws if the kernel refuses this thread. */
+  kernel(): ThreadKernel;
   /** Host imports the instance reached that this Worker cannot serve. */
   unsupportedImports: Map<string, number>;
   stat(which: number): number;
@@ -187,6 +223,12 @@ function checkedKernelRange(memory: WebAssembly.Memory, pointer: number, length:
   const start = pointer >>> 0;
   if (!Number.isInteger(length) || length < 0) return -1;
   return start + length <= memory.buffer.byteLength ? start : -1;
+}
+
+function copyKernelBytes(memory: WebAssembly.Memory, address: number, bytes: number): Uint8Array<ArrayBuffer> {
+  const start = checkedKernelRange(memory, address, bytes);
+  if (start < 0) throw new Error("the kernel gave an address outside its memory");
+  return new Uint8Array(memory.buffer, start, bytes).slice();
 }
 const isNode = typeof process !== "undefined" && !!process.versions?.node;
 
@@ -247,27 +289,27 @@ function exitWhileHoldingLock(kernel: Record<string, unknown>, memory: WebAssemb
 }
 
 /**
- * The submit module's in-thread kernel entry for a Worker that may
- * run direct syscalls. Returns null (the program keeps the channel path) for
- * configurations the in-thread kernel does not serve: wasm64 processes. A
- * grouped Worker passes its `DirectGroupMemory` instead of a Memory.
+ * This Worker's own instance of the kernel. Its system call entry is for the
+ * submit module; a wasm64 process, and one whose machine keeps system calls
+ * in the kernel Worker, gets none, but forks with the kernel's help all the
+ * same. A grouped Worker passes its `DirectGroupMemory` instead of a Memory.
  *
- * Nothing is attached until the Worker makes its Nth eligible syscall
- * (KANDELO_DIRECT_ATTACH_AFTER on Node, default 1): one that makes none uses
- * no kernel-memory stack and scratch. Attach takes the kernel instance this
- * Worker prepared while it waited as a spare (`prepareDirectKernel`), or
- * instantiates one, binds it to this process's memory through the
- * guest-memory bridge, borrows the kernel's boot stack to create this
- * thread's descriptor, moves the instance to its own stack and TLS, and
- * points the trampoline at the kernel's export.
+ * Nothing is attached until something needs it: `kernel()`, or the Worker's
+ * Nth eligible syscall (KANDELO_DIRECT_ATTACH_AFTER on Node, default 1). A
+ * Worker that needs neither uses no kernel-memory stack and scratch. Attach
+ * takes the kernel instance this Worker prepared while it waited as a spare
+ * (`prepareDirectKernel`), or instantiates one, binds it to this process's
+ * memory through the guest-memory bridge, borrows the kernel's boot stack to
+ * create this thread's descriptor, moves the instance to its own stack and
+ * TLS, and points the trampoline at the kernel's export.
  */
 export function attachDirectKernel(
   attachment: DirectKernelAttachment | undefined,
   processMemory: DirectGuestMemory | unknown,
   ptrWidth: 4 | 8,
+  mappings: GuestMappings,
 ): DirectKernel | null {
-  const grouped = isGroupMemory(processMemory);
-  if (!attachment || ptrWidth !== 4 || !(processMemory instanceof WebAssembly.Memory || grouped)) {
+  if (!attachment || !(processMemory instanceof WebAssembly.Memory || isGroupMemory(processMemory))) {
     // This process will not attach: let a prepared instance go.
     prepared = null;
     return null;
@@ -275,6 +317,11 @@ export function attachDirectKernel(
   const attachAfter = Math.max(1, Number(env("KANDELO_DIRECT_ATTACH_AFTER") ?? 1));
   const unsupportedImports = new Map<string, number>();
   let kernel: Record<string, unknown> | null = null;
+  const attach = (): void => {
+    if (kernel === null) {
+      kernel = instantiateAndAttach(attachment, processMemory, ptrWidth, mappings, unsupportedImports);
+    }
+  };
   let failed = false;
   let firstCalls = 0;
   let table!: WebAssembly.Table;
@@ -283,9 +330,11 @@ export function attachDirectKernel(
     // Debug mode keeps this JavaScript entry installed and forwards (a
     // table holds only Wasm functions); otherwise this runs until attach.
     if (debug) return debug(chan);
-    if (failed || ++firstCalls < attachAfter) return DIRECT_FALLBACK;
+    if (failed || (kernel === null && ++firstCalls < attachAfter)) return DIRECT_FALLBACK;
     try {
-      kernel = instantiateAndAttach(attachment, processMemory, unsupportedImports);
+      attach();
+      // Fork code may have attached this thread before, with more of the stack left.
+      (kernel!.kernel_direct_reserve_stack as (small: number) => void)(SMALL_STACK);
     } catch (error) {
       failed = true;
       // The kernel refuses a thread that is no longer a live task of the
@@ -296,7 +345,7 @@ export function attachDirectKernel(
       }
       return DIRECT_FALLBACK;
     }
-    const syscall = kernel.kernel_direct_syscall as (chan: bigint) => number;
+    const syscall = kernel!.kernel_direct_syscall as (chan: bigint) => number;
     // The debug wrapper reads the channel from flat process memory.
     if (env("KANDELO_DIRECT_DEBUG") === "1" && processMemory instanceof WebAssembly.Memory) {
       debug = debugSyscall(syscall, processMemory, attachment.pid, unsupportedImports);
@@ -305,10 +354,23 @@ export function attachDirectKernel(
     table.set(0, syscall as unknown as WebAssembly.ExportValue);
     return syscall(chan);
   };
-  const exports = new WebAssembly.Instance(trampoline(), { h: { first } }).exports as Record<string, unknown>;
-  table = exports.table as WebAssembly.Table;
+  let entry: DirectKernel["syscall"];
+  if (attachment.syscalls && ptrWidth === 4) {
+    const exports = new WebAssembly.Instance(trampoline(), { h: { first } }).exports as Record<string, unknown>;
+    table = exports.table as WebAssembly.Table;
+    entry = exports.call as (chan: bigint) => number;
+  }
   return {
-    syscall: exports.call as (chan: bigint) => number,
+    syscall: entry,
+    kernel: () => {
+      attach();
+      const exports = kernel!;
+      return {
+        call: (name, ...values) =>
+          (exports[`kernel_fork_core_${name}`] as (...values: (number | bigint)[]) => number | bigint)(...values),
+        read: (address, bytes) => copyKernelBytes(attachment.memory, address, bytes),
+      };
+    },
     unsupportedImports,
     stat: (which: number) => (kernel ? (kernel.kernel_direct_stat as (w: number) => number)(which) : 0),
     poisonIfHeld: () =>
@@ -323,8 +385,8 @@ interface KernelInstance {
   instance: WebAssembly.Instance;
   /** procslots.wat's table: filled with the process's bridge32 exports at attach. */
   slots: WebAssembly.Table;
-  /** At attach: where this instance counts what it cannot serve, and the attachment's clock. */
-  bind(unsupportedImports: Map<string, number>, clock: DirectKernelAttachment["clock"]): void;
+  /** At attach: where this instance counts what it cannot serve, the attachment's clock and the process's mappings. */
+  bind(unsupportedImports: Map<string, number>, clock: DirectKernelAttachment["clock"], mappings: GuestMappings): void;
 }
 
 /** What this Worker's prepared instance was made from. */
@@ -389,6 +451,16 @@ function instantiateKernel(source: DirectKernelPreparation): KernelInstance {
   let unsupportedImports = new Map<string, number>();
   let realtimeNs: (() => bigint) | null = null; // set when the kernel binds
   let timeOrigin = 0;
+  let mappings: GuestMappings | null = null;
+  // WHY it never throws: that would unwind the kernel's frames and leave its
+  // stack pointer where it was.
+  const errnoOf = (act: (mappings: GuestMappings) => number): number => {
+    try {
+      return mappings === null ? -ENOSYS : act(mappings);
+    } catch (error) {
+      return -((error as { errno?: number }).errno || EIO);
+    }
+  };
   const unsupported = (name: string): void => {
     const count = (unsupportedImports.get(name) ?? 0) + 1;
     unsupportedImports.set(name, count);
@@ -451,6 +523,9 @@ function instantiateKernel(source: DirectKernelPreparation): KernelInstance {
       new Uint8Array(memory.buffer, start, count).set(bytes);
       return count;
     },
+    host_proc_map: (bytes: bigint): bigint => BigInt(errnoOf((guest) => guest.map(Number(bytes)))),
+    host_proc_unmap: (address: bigint, bytes: bigint): number =>
+      errnoOf((guest) => (guest.unmap(Number(address), Number(bytes)), 0)),
     host_kernel_wake: () => unsupported("host_kernel_wake"),
     host_kernel_alarm: () => unsupported("host_kernel_alarm"),
     // [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] A thread asleep in
@@ -486,8 +561,9 @@ function instantiateKernel(source: DirectKernelPreparation): KernelInstance {
     kernelId,
     instance,
     slots: slotsExports.table as WebAssembly.Table,
-    bind(map, clock) {
+    bind(map, clock, guest) {
       unsupportedImports = map;
+      mappings = guest;
       const { realtimeMinusMonotonicNs } = clock;
       realtimeNs = clock.realtime
         ? realtimeClockReader(clock.realtime)
@@ -506,20 +582,21 @@ function takePrepared(kernelId: number): KernelInstance | null {
 
 /**
  * The kernel instance's host_proc_* functions for process `pid`: bridge32.wat
- * over a flat Memory, or groupbridge32.wat over a group's memory and this
- * image's page table. @internal Exported for tests.
+ * or bridge64.wat over its own Memory, or groupbridge32.wat over a group's
+ * memory and this image's page table. @internal Exported for tests.
  */
 export function instantiateGuestBridge(
   memory: WebAssembly.Memory,
   growGate: number,
   pid: number,
   guest: DirectGuestMemory,
+  ptrWidth: 4 | 8 = 4,
 ): Record<string, WebAssembly.ExportValue> {
   const immutable = (value: "i32" | "i64", initial: number | bigint): WebAssembly.Global =>
     new WebAssembly.Global({ value, mutable: false }, initial);
   const instance = instantiateOnKernelMemory(memory, growGate, () =>
     guest instanceof WebAssembly.Memory
-      ? new WebAssembly.Instance(bridge32(), {
+      ? new WebAssembly.Instance(ptrWidth === 8 ? bridge64() : bridge32(), {
           k: { memory },
           p: { memory: guest },
           b: { pid: immutable("i32", pid) },
@@ -551,8 +628,9 @@ export function bindGuestBridge(
   growGate: number,
   pid: number,
   guest: DirectGuestMemory,
+  ptrWidth: 4 | 8 = 4,
 ): void {
-  const bridge = instantiateGuestBridge(memory, growGate, pid, guest);
+  const bridge = instantiateGuestBridge(memory, growGate, pid, guest, ptrWidth);
   slots.set(0, bridge.host_proc_read_bytes);
   slots.set(1, bridge.host_proc_write_bytes);
   slots.set(2, bridge.host_proc_validate_range);
@@ -562,6 +640,8 @@ export function bindGuestBridge(
 function instantiateAndAttach(
   attachment: DirectKernelAttachment,
   processMemory: DirectGuestMemory,
+  ptrWidth: 4 | 8,
+  mappings: GuestMappings,
   unsupportedImports: Map<string, number>,
 ): Record<string, unknown> {
   const { kernelId, module, memory, imports, growGate, pid, tid, owner } = attachment;
@@ -574,10 +654,9 @@ function instantiateAndAttach(
     ?? instantiateKernel({ kernelId, module, memory, imports, growGate });
   // The program may have left little of the engine's stack. If it is too little
   // for the kernel this traps, before any lock is taken.
-  (bound.instance.exports.kernel_direct_reserve_stack as (small: number) => void)(
-    gateInstantiations || repeatInstantiations ? 1 : 0);
-  bindGuestBridge(bound.slots, memory, growGate, pid, processMemory);
-  bound.bind(unsupportedImports, attachment.clock);
+  (bound.instance.exports.kernel_direct_reserve_stack as (small: number) => void)(SMALL_STACK);
+  bindGuestBridge(bound.slots, memory, growGate, pid, processMemory, ptrWidth);
+  bound.bind(unsupportedImports, attachment.clock, mappings);
   const kernel = bound.instance.exports as Record<string, unknown>;
   const stackPointer = kernel.__stack_pointer as WebAssembly.Global;
   const initTls = kernel.__wasm_init_tls as (p: number) => void;

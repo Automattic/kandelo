@@ -1,7 +1,4 @@
 import {
-  type ForkModuleStateArena,
-} from "./fork-module-state";
-import {
   type ForkReferenceRecipeEntry,
   type ForkReferenceRecipeNode,
 } from "./fork-reference-recipes";
@@ -18,6 +15,7 @@ import {
   type DecodedSegmentedForkReferenceTransaction,
   type ForkReferenceDirectory,
   type ForkReferenceVector,
+  type ForkRecordSink,
   type MutableForkReferenceVectorInternIndex,
 } from "./fork-reference-segments";
 import { ForkFunctionCatalog } from "./fork-function-catalog";
@@ -494,7 +492,7 @@ export class ForkReferenceTransaction {
     this.pendingGc.delete(recipeId);
   }
 
-  sealInto(arena: ForkModuleStateArena): Uint8Array {
+  sealInto(arena: ForkRecordSink): Uint8Array {
     this.requirePhase("capture", "seal reference capture");
     if (this.scratchReservations.length !== 0) {
       throw new Error(

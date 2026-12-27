@@ -4,14 +4,16 @@ Normally every Kandelo system call travels from the calling process Worker to
 the kernel Worker and back. The in-thread kernel lets a process Worker run some
 system calls itself, in its own instance of the kernel module on the shared
 kernel memory. A call it cannot run there falls back to the channel path
-unchanged.
+unchanged. The same instance runs the program's side of `fork`
+([The program's side of fork](#the-programs-side-of-fork)).
 
 It is on by default for wasm32 programs on both JavaScript hosts. The kernel
 side is the `direct-entry` cargo feature of `crates/kernel` (which enables the
 `runtime-core` feature of the same name), a default feature, so shipped
 kernels have it; an embedder that does not run guests on several threads may
 build without it. `lock-order` adds the lock-order checker described below.
-The host option `directSyscalls: false` turns the path off. Every SDK program
+The host option `directSyscalls: false` turns the path off for system calls.
+Every SDK program
 uses it with no change to the program: the program hands
 each request to the host's syscall submit module, which decides how it
 travels (see [The submit module](#the-submit-module)).
@@ -81,7 +83,8 @@ The offered syscalls and the answers are defined once, in
 `wasm_posix_shared::direct_entry`; the submit module and the kernel read the
 same constant, and `cargo xtask dump-abi` projects the answers into
 `host/src/generated/abi.ts`. Because the list lives in the module, a Worker
-whose program never makes an eligible call never attaches a kernel instance.
+whose program never makes an eligible call attaches a kernel instance only if
+its side of `fork` needs one.
 
 A program in a shared-memory group has virtual addresses, so this module
 cannot serve it. Its Worker gets `host/src/direct/groupsubmit.wat` instead,
@@ -329,6 +332,7 @@ instance at a time borrows under a boot-area word.
 |---|---|
 | Kernel stack per thread | 4 KiB (the host may ask for more) |
 | Kernel scratch per thread | 8 KiB: the channel header plus a staged path or record; larger requests fall back |
+| State of a thread's forks | 32 KiB, its stack included, made at the first call that needs it |
 | Shared lock-held stack | 1 MiB, one for the whole machine |
 | Boot stack | 32 KiB, one for the whole machine |
 
@@ -594,7 +598,12 @@ enter it and compare that with the stack's limit, although the code that needs
 the frame is in a branch that never runs. With too little room the overflow
 happens there: the program dies with `SIGSEGV`, as for any stack overflow, and
 nothing else is affected. Attaching a kernel instance makes the same check
-first (`kernel_direct_reserve_stack`).
+first (`kernel_direct_reserve_stack`), and so does a thread's first in-thread
+call, because fork code may have attached the thread when more of the stack was
+left. There it runs under JavaScript, which can catch the overflow: such a
+thread makes its system calls through the channel. This check asks for 32 KiB
+more than a call needs, because the thread's next calls can come from a little
+deeper.
 
 How much the kernel needs is the engine's, so it is measured, with 21 kinds of
 system calls (2026-12-26):
@@ -653,19 +662,20 @@ The host uses the direct path when the kernel has the `direct-entry` exports
 and the program imports `kandelo.syscall-submit.v1` or `.v2`; every program
 linked with the current SDK imports version 2. `directSyscalls: false` on
 `NodeKernelHost` or `BrowserKernel` (`KernelConfig.directSyscalls`) turns it
-off, and so does `KANDELO_DIRECT_SYSCALLS=0` on Node: no Worker then gets an
-attachment, and each links the submit module's channel export.
+off, and so does `KANDELO_DIRECT_SYSCALLS=0` on Node: each Worker then links the
+submit module's channel export (`DirectKernelAttachment.syscalls` is false).
 
 A Worker attaches its kernel instance on its first eligible syscall
 (`KANDELO_DIRECT_ATTACH_AFTER` on Node names a later one; the calls before it
-use the channel). Attaching binds a kernel instance to the process and
+use the channel), or when its side of `fork` first needs it. Attaching binds a kernel instance to the process and
 creates the thread's descriptor (below); each direct call then saves about
 33 µs over the channel.
 
 While the kernel Worker's syscall log (`enableSyscallLog`,
 `KERNEL_SYSCALL_LOG` on Node, or `syscallLogPtrWidth: 4`) covers wasm32
-processes, no Worker attaches, so the log shows every call. The syscall profiler (`WASM_POSIX_PROFILE`) times
-kernel Worker entries only and does not see direct calls.
+processes, no Worker runs a call itself, so the log shows every call. The
+syscall profiler (`WASM_POSIX_PROFILE`) times kernel Worker entries only and does
+not see direct calls.
 `getDirectSyscallCounts()` on
 `NodeKernelHost` and `BrowserKernel` reports, per syscall, how many calls ran
 directly and how many fell back.
@@ -685,7 +695,8 @@ attaches:
    whose table is still empty.
 2. Instantiate the bridge module (`host/src/direct/bridge32.wat`), which
    copies between kernel memory and this process's memory only,
-   bounds-checked in Wasm, and put its exports in that table. For a grouped
+   bounds-checked in Wasm, and put its exports in that table. For a wasm64
+   process it is `host/src/direct/bridge64.wat`. For a grouped
    process the bridge is `host/src/direct/groupbridge32.wat`, which copies
    between kernel memory and the group's memory. It checks and translates
    every guest range with the SDK access module (`group_access.rs` compiled
@@ -716,8 +727,29 @@ throwing while the kernel lock is held. Every other host import belongs to the
 kernel Worker; the eligibility rules above keep direct calls away from them.
 Should one be reached anyway, the instance answers `ENOSYS` and logs a console
 error naming the import, so the gap is visible rather than a silent failure.
-Process and pthread Workers of wasm32 processes attach, grouped ones
-included; each thread has its own kernel instance, stack and descriptor.
+Process and pthread Workers attach, grouped ones included; each thread has its
+own kernel instance, stack and descriptor. Those of wasm64 processes run no
+system calls there, only their side of `fork`.
+
+### The program's side of fork
+
+What a forking thread keeps about its forks, and the order of the steps, is
+Rust: `crates/process-runtime`, which the Wasmtime host links directly. In a
+JavaScript host it is part of the kernel module and runs in the thread's own
+instance. `crates/kernel/src/wasm_api/fork_core.rs` exports it
+(`kernel_fork_core_*`) and `host/src/fork-core.ts` calls it. So far it does the
+list of changed table pages and the copying of tables to the program's other
+threads; `host/src/fork-process-continuation.ts` still does the fork itself.
+
+- A step that only the engine can do, such as calling an export of the program,
+  is returned to JavaScript, which does it and asks for the next one.
+- The state is one block of 32 KiB for each thread that needs it, its own stack
+  included. Whatever grows with the program is in the program's memory, because
+  kernel memory never shrinks.
+- The calls hold the kernel lock only while they make that block. They map
+  memory in the program by a system call on the thread's channel
+  (`host_proc_map`, `host_proc_unmap`), and the kernel Worker that serves it may
+  need the lock.
 
 ### The kernel Worker
 
@@ -1067,7 +1099,7 @@ the features. The `vitest` suite runs the glue test on the shipped kernel.
 
 ## Limits
 
-- wasm64 processes always use the channel.
+- System calls of wasm64 processes always use the channel.
 - Waits with a signal mask (`ppoll`, `pselect`, `epoll_pwait`) use the
   channel.
 - A grouped process's calls that would sleep take the channel (above).

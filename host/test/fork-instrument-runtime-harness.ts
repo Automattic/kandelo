@@ -1,3 +1,4 @@
+import { forkCoreWithoutKernel } from "./support/fork-core-without-kernel";
 import {
   buildForkActivationStateImports,
   ForkActivationRegistry,
@@ -59,6 +60,7 @@ export class SingleActivationForkRuntime {
     this.registry = new ForkActivationRegistry(
       memory,
       `${label}: activation registry`,
+      forkCoreWithoutKernel(memory),
     );
     this.coordinator = new ForkProcessContinuationCoordinator(
       memory,

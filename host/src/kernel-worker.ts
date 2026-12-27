@@ -20342,8 +20342,9 @@ export class CentralizedKernelWorker {
    * Whether process and pthread Workers may run eligible syscalls in their
    * own kernel instance (docs/in-thread-kernel.md): `KernelConfig.directSyscalls`
    * (default true), and on Node `KANDELO_DIRECT_SYSCALLS=0` turns it off.
-   * Off, no Worker gets an attachment, so each links the syscall submit
-   * module's channel export (host/src/syscall-submit.ts).
+   * Off, each links the syscall submit module's channel export
+   * (host/src/syscall-submit.ts); a Worker's kernel instance then only
+   * helps its program to fork.
    */
   get #directSyscallsEnabled(): boolean {
     return this.config.directSyscalls !== false
@@ -20484,15 +20485,9 @@ export class CentralizedKernelWorker {
    * What a spare Worker needs to instantiate a kernel instance before it is
    * given a process (`prepareDirectKernel` in
    * host/src/direct/direct-kernel-instance.ts), or undefined when this
-   * kernel or host does not run direct syscalls.
+   * kernel cannot run in a Worker.
    */
   directPreparation(): DirectKernelPreparation | undefined {
-    if (!this.#directSyscallsEnabled) return undefined;
-    // The syscall log prints each channel call as the kernel Worker serves
-    // it; a direct call never passes through here, so while the log covers
-    // wasm32 processes (the only ones that call directly) every call takes
-    // the channel and the log stays complete.
-    if (this.config.enableSyscallLog || this.config.syscallLogPtrWidth === 4) return undefined;
     const access = getWasmPosixKernelRuntimeAccess(this.#kernel);
     const module = access.module();
     const memory = this.#kernelMemory;
@@ -20570,10 +20565,11 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * What a process Worker needs to run direct syscalls, or undefined when
-   * this kernel or host does not run them. Nothing is allocated here: the
-   * Worker attaches lazily, creating its own descriptor in kernel memory on
-   * its first eligible syscall (see host/src/direct/direct-kernel-instance.ts).
+   * What a process Worker needs to run its own kernel instance, for direct
+   * syscalls and for its side of fork, or undefined when this kernel cannot.
+   * Nothing is allocated here: the Worker attaches lazily, creating its own
+   * descriptor in kernel memory when it first needs it (see
+   * host/src/direct/direct-kernel-instance.ts).
    */
   directAttachment(
     pid: number,
@@ -20598,6 +20594,12 @@ export class CentralizedKernelWorker {
     const real = toNs(this.io.clockGettime(0));
     return {
       ...preparation, pid, tid, owner,
+      // The syscall log prints each channel call as the kernel Worker serves
+      // it; a direct call never passes through here, so while the log covers
+      // wasm32 processes (the only ones that call directly) every call takes
+      // the channel and the log stays complete.
+      syscalls: this.#directSyscallsEnabled
+        && !this.config.enableSyscallLog && this.config.syscallLogPtrWidth !== 4,
       lifeLock: `kandelo-worker-life:${this.#directLifeLockScope}:${owner}`,
       clock: {
         timeOrigin: performance.timeOrigin,
@@ -23924,6 +23926,8 @@ export interface DirectKernelPreparation {
 export interface DirectKernelAttachment extends DirectKernelPreparation {
   pid: number;
   tid: number;
+  /** Whether the Worker runs eligible syscalls itself, or sends all of them to the kernel Worker. */
+  syscalls: boolean;
   /**
    * The Worker's owner id: the descriptor this attach creates belongs to it,
    * and it is the thread's kernel lock identity (2 to 2^31 - 1).

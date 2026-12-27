@@ -3,7 +3,10 @@ import { processMetadataBytes, type ProcessMetadataEntry } from "./process-metad
 import { decodeProgramText, privateProgramBytes, type ProgramBytes } from "./program-bytes";
 import { ProcessImportFailures } from "./process-import-failure";
 import { beginProcessWorkerExecution, isProcessWorkerStartupCanceled } from "./worker-quiescence";
-import { attachDirectKernel, type DirectKernel } from "./direct/direct-kernel-instance";
+import {
+  attachDirectKernel, type DirectKernel, type GuestMappings, type ThreadKernel,
+} from "./direct/direct-kernel-instance";
+import { ForkCore } from "./fork-core";
 import { syscallSubmitImports } from "./syscall-submit";
 import {
   GROUPED_WORKER_EXTENSIONS,
@@ -697,6 +700,23 @@ function continuationMmap(
     );
   }
   return result;
+}
+
+/** How the kernel maps this process's memory (`GuestMappings`). */
+function guestMappings(
+  memory: ProcessMemorySource,
+  channelOffset: number,
+  groupedWait32?: GroupedWorkerWait32,
+): GuestMappings {
+  return {
+    map: (bytes) => continuationMmap(memory, channelOffset, bytes, "fork", groupedWait32),
+    unmap: (address, bytes) => continuationMunmap(memory, channelOffset, address, bytes, "fork", groupedWait32),
+  };
+}
+
+function requireThreadKernel(kernel: DirectKernel | null): ThreadKernel {
+  if (kernel === null) throw new Error("this kernel cannot run in a program's Worker, which fork needs");
+  return kernel.kernel();
 }
 
 function continuationMunmap(
@@ -1506,16 +1526,6 @@ function createProcessDylinkActivationOwner(
               typedReferenceProvider,
             );
           }
-          options.importedStateCapture?.bindTableDirtyTrackers(
-            new Map(
-              options.registry
-                .activations()
-                .map((activation) => [
-                  activation.activationId,
-                  activation.tableDirty,
-                ]),
-            ),
-          );
           if (replaying && !restoreSnapshot) {
             const threadBootstrap =
               instance.exports[WPK_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP];
@@ -3807,7 +3817,7 @@ function createProcessTableReplicationOwner(options: {
   readonly generationAddress: number;
   readonly registry: ForkActivationRegistry;
   readonly dlopen: DlopenSupport;
-  readonly newArena: () => ForkModuleStateArena;
+  readonly releaseTableState: (root: number) => void;
   readonly materializeModules: (snapshot: DylinkForkArchiveSnapshot) => void;
   readonly restoreSnapshots: boolean;
   /**
@@ -3828,12 +3838,6 @@ function createProcessTableReplicationOwner(options: {
   let suppressInitialSnapshotRestore = !options.restoreSnapshots;
   const mutationContexts: Array<{ readonly deferPublication: boolean }> = [];
 
-  const releaseArena = (root: number): void => {
-    if (root === 0) return;
-    const arena = options.newArena();
-    arena.attach(root);
-    arena.release();
-  };
   const replica = new DylinkForkTableReplica(
     options.dlopen.archive,
     (snapshot, previousGeneration) => {
@@ -3851,10 +3855,7 @@ function createProcessTableReplicationOwner(options: {
         snapshot.tableStateRoot !== 0 &&
         snapshot.tableCheckpointGeneration > previousGeneration
       ) {
-        const arena = options.newArena();
-        arena.attach(snapshot.tableStateRoot);
-        options.registry.restoreTableState(arena);
-        // The archive, not this temporary validated view, owns the mappings.
+        options.registry.restoreTableState(snapshot.tableStateRoot);
         patchFloor = snapshot.tableCheckpointGeneration;
       }
       for (const patch of snapshot.tablePatches) {
@@ -3895,20 +3896,12 @@ function createProcessTableReplicationOwner(options: {
   };
 
   const publishLocked = (): DylinkForkArchiveSnapshot => {
-    const arena = options.newArena();
-    arena.begin();
-    let root: number;
-    try {
-      root = options.registry.captureTableState(arena);
-    } catch (error) {
-      if (arena.hasActiveArena()) arena.release();
-      throw error;
-    }
+    const root = options.registry.captureTableState();
     let publication;
     try {
       publication = options.dlopen.archive.publishTableState(root);
     } catch (error) {
-      arena.release();
+      options.releaseTableState(root);
       throw error;
     }
     replica.adoptPublishedGeneration(publication.snapshot.generation);
@@ -3916,7 +3909,7 @@ function createProcessTableReplicationOwner(options: {
       publication.previousTableStateRoot !== 0 &&
       publication.previousTableStateRoot !== root
     ) {
-      releaseArena(publication.previousTableStateRoot);
+      options.releaseTableState(publication.previousTableStateRoot);
     }
     deferredPublication = false;
     return publication.snapshot;
@@ -4263,7 +4256,8 @@ export async function centralizedWorkerMain(
     // Its entry is the kernel instance's own export, so the call stays
     // inside Wasm. A grouped Worker's guest addresses are virtual: its
     // in-thread kernel gets the group's memory and this image's page table.
-    const directKernel = attachDirectKernel(initData.direct, grouped?.directMemory ?? memory, ptrWidth);
+    const directKernel = attachDirectKernel(initData.direct, grouped?.directMemory ?? memory, ptrWidth,
+      guestMappings(memory, channelOffset, grouped?.wait32));
     if (directKernel) directKernelForFaults = directKernel;
     // The program's `kandelo.syscall-submit.v1`/`.v2` import: the kernel's submit
     // module on this memory, trying the direct kernel first when there is
@@ -4464,9 +4458,13 @@ export async function centralizedWorkerMain(
       // captures its own references, so its scratch comes from its own
       // mappings like any process's.
       let borrowedReplayAttached = false;
+      const forkCore = new ForkCore(
+        memory, ptrWidth, channelOffset, () => requireThreadKernel(directKernel), `pid=${pid}`,
+      );
       const activationRegistry = new ForkActivationRegistry(
         memory,
         `pid=${pid}: fork activations`,
+        forkCore,
         (size) => borrowedWorkspace && !borrowedReplayAttached
           ? borrowedWorkspace.allocateScratch(size)
           : continuationMmap(
@@ -4933,7 +4931,7 @@ export async function centralizedWorkerMain(
         generationAddress: tableGenerationAddress,
         registry: activationRegistry,
         dlopen: dlopenSupport,
-        newArena: newModuleStateArena,
+        releaseTableState: (root) => forkCore.releaseRecords(root),
         materializeModules: (snapshot) => {
           // A module another thread loaded gets this thread's own TLS block.
           // A fork child's inherited modules come first, through the
@@ -5224,16 +5222,6 @@ export async function centralizedWorkerMain(
           mainTypedReferenceProvider,
         );
       }
-      importedStateCapture?.bindTableDirtyTrackers(
-        new Map(
-          activationRegistry
-            .activations()
-            .map((activation) => [
-              activation.activationId,
-              activation.tableDirty,
-            ]),
-        ),
-      );
       if (!initData.isForkChild) {
         try {
           // Registration harvests static roots before bootstrap consumes the
@@ -5299,16 +5287,6 @@ export async function centralizedWorkerMain(
             `pid=${pid}: fork child lost its pre-instantiation reference plan`,
           );
         }
-        importedStatePlanner.bindTableDirtyTrackers(
-          new Map(
-            activationRegistry
-              .activations()
-              .map((activation) => [
-                activation.activationId,
-                activation.tableDirty,
-              ]),
-          ),
-        );
         const early = earlyChildReferences;
         const adoptEarlyReferences = (): void => {
           early.adoptInto(activationRegistry.currentReferences());
@@ -6783,10 +6761,14 @@ export async function centralizedThreadWorkerMain(
           ),
         `pid=${pid} tid=${tid}`,
       );
+    const threadForkCore = new ForkCore(
+      memory, ptrWidth, channelOffset, () => requireThreadKernel(threadDirectKernel), `pid=${pid} tid=${tid}`,
+    );
     const threadActivationRegistry = hasForkInstrumentation
       ? new ForkActivationRegistry(
           memory,
           `pid=${pid} tid=${tid}: fork activations`,
+          threadForkCore,
           (size) =>
             continuationMmap(
               memory,
@@ -6950,7 +6932,8 @@ export async function centralizedThreadWorkerMain(
     );
     // As in the process Worker: this thread's own kernel instance under its
     // own owner id, which the submit module below calls.
-    threadDirectKernel = attachDirectKernel(initData.direct, grouped?.directMemory ?? memory, ptrWidth);
+    threadDirectKernel = attachDirectKernel(initData.direct, grouped?.directMemory ?? memory, ptrWidth,
+      guestMappings(memory, channelOffset, grouped?.wait32));
     const threadSubmitImports = syscallSubmitImports(module, {
       modules: initData.syscallSubmit,
       memory,
@@ -7150,7 +7133,7 @@ export async function centralizedThreadWorkerMain(
         generationAddress: processGenerationAddress,
         registry: threadActivationRegistry,
         dlopen: threadDlopenSupport,
-        newArena: newThreadModuleStateArena,
+        releaseTableState: (root) => threadForkCore.releaseRecords(root),
         materializeModules: (snapshot) => {
           // Every module is another thread's to this one: its own TLS blocks.
           threadDlopenSupport.replayDlopens(snapshot, { threadLocalStorage: "fresh" });
@@ -7312,16 +7295,6 @@ export async function centralizedThreadWorkerMain(
         // root harvesting and table-dirty registration must precede it just as
         // they do for the process-main bootstrap.
         threadBootstrap();
-        threadImportedStateCapture?.bindTableDirtyTrackers(
-          new Map(
-            threadActivationRegistry
-              .activations()
-              .map((activation) => [
-                activation.activationId,
-                activation.tableDirty,
-              ]),
-          ),
-        );
       } catch (error) {
         threadTableReplication?.abortActiveMutations();
         threadProcessContinuation.unregisterActivation(0);

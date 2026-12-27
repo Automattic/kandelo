@@ -15,7 +15,6 @@ import {
   ForkImportedTableBindingKind,
   ForkModuleStateArena,
   ForkModuleStateRecordKind,
-  ForkTableDirtyTracker,
   FORK_MODULE_STATE_DESCRIPTOR_SIZE,
   FORK_MODULE_STATE_DESCRIPTOR_VERSION,
   FORK_MODULE_STATE_REQUIRED_FLAGS,
@@ -108,61 +107,6 @@ describe("fork module template identity", () => {
     const source = storage.subarray(7, 264);
     expect(computeForkModuleTemplateIdSync(source))
       .toEqual(await computeForkModuleTemplateId(source));
-  });
-});
-
-describe("fork table dirty journal", () => {
-  it("merges mutation ranges and enumerates pages deterministically", () => {
-    const tracker = new ForkTableDirtyTracker();
-    tracker.markPages(7, 20n, 3n);
-    tracker.markPages(7, 4n, 2n);
-    tracker.markPages(7, 6n, 4n);
-    tracker.markPages(7, 9n, 12n);
-    tracker.markPages(7, 5n, 0n);
-
-    expect(tracker.pageCount(7)).toBe(19);
-    expect(
-      Array.from({ length: tracker.pageCount(7) }, (_, ordinal) =>
-        tracker.pageAt(7, ordinal)
-      ),
-    ).toEqual(Array.from({ length: 19 }, (_, index) => BigInt(index + 4)));
-    expect(() => tracker.pageAt(7, 19)).toThrow("has no page ordinal");
-  });
-
-  it("round-trips unsigned i64 page bits through signed Wasm BigInt", () => {
-    const tracker = new ForkTableDirtyTracker();
-    tracker.markPages(1, -1n, 1n);
-    expect(tracker.pageCount(1)).toBe(1);
-    expect(tracker.pageAt(1, 0)).toBe(-1n);
-  });
-
-  it("unions per-activation journals for one imported Table identity", () => {
-    const provider = new ForkTableDirtyTracker();
-    const consumer = new ForkTableDirtyTracker();
-    provider.markPages(4, 1n, 2n);
-    consumer.markPages(9, 7n, 1n);
-    consumer.aliasOwner(9, provider, 4);
-    expect(provider.ownsState(4)).toBe(true);
-    expect(consumer.ownsState(9)).toBe(false);
-    provider.markPages(4, 12n, 2n);
-    consumer.markPages(9, 20n, 1n);
-
-    const expected = [1n, 2n, 7n, 12n, 13n, 20n];
-    for (const [tracker, owner] of [[provider, 4], [consumer, 9]] as const) {
-      expect(tracker.pageCount(owner)).toBe(expected.length);
-      expect(expected.map((_, index) => tracker.pageAt(owner, index)))
-        .toEqual(expected);
-    }
-
-    // A provider can be dlclosed while its physical Table remains reachable
-    // through a consumer import. Ownership moves without severing the merged
-    // mutation journal or losing pages written through the old provider.
-    provider.setStateOwner(4, false);
-    consumer.setStateOwner(9, true);
-    expect(provider.ownsState(4)).toBe(false);
-    expect(consumer.ownsState(9)).toBe(true);
-    expect(expected.map((_, index) => consumer.pageAt(9, index)))
-      .toEqual(expected);
   });
 });
 

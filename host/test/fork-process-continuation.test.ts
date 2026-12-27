@@ -1,3 +1,4 @@
+import { forkCoreWithoutKernel } from "./support/fork-core-without-kernel";
 import { describe, expect, it } from "vitest";
 import {
   ForkActivationRegistry,
@@ -9,7 +10,6 @@ import {
 } from "../src/fork-continuation";
 import {
   ForkModuleStateArena,
-  ForkTableDirtyTracker,
 } from "../src/fork-module-state";
 import { ForkProcessContinuationCoordinator } from "../src/fork-process-continuation";
 import { FORK_REPLAY_EVENT_SEGMENT_CAPACITY } from "../src/fork-replay-events";
@@ -130,7 +130,6 @@ function fakeActivation(
         saveTables: (id) => { calls.push(`save-tables:${id}`); },
         restoreTables: (id) => { calls.push(`restore-tables:${id}`); },
       },
-      tableDirty: new ForkTableDirtyTracker(),
     },
     state: () => state,
   };
@@ -148,7 +147,7 @@ function makeCoordinator(
   arena: ForkModuleStateArena;
   continuations: Map<number, LinkedForkContinuation>;
 } {
-  const registry = new ForkActivationRegistry(memory, `${label}: registry`);
+  const registry = new ForkActivationRegistry(memory, `${label}: registry`, forkCoreWithoutKernel(memory));
   const coordinator = new ForkProcessContinuationCoordinator(
     memory,
     registry,
