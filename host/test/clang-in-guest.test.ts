@@ -126,8 +126,8 @@ describe.skipIf(!available)("base shell in-guest compiler", () => {
       "/usr/bin/cc", "/usr/bin/c++", "/usr/bin/clang", "/usr/bin/clang++", "/usr/lib/llvm/bin/clang",
       "/usr/lib/llvm/bin/wasm-ld", "/usr/lib/llvm/bin/llvm-ar",
       "/usr/lib/llvm/bin/llvm-ranlib", "/usr/lib/llvm/bin/llvm-nm",
-      "/usr/lib/kandelo/wasm32posix/sysroot/lib/libc.a",
-      "/usr/lib/kandelo/wasm32posix/sysroot/include/c++/v1/vector",
+      "/usr/lib/libc.a",
+      "/usr/include/c++/v1/vector",
     ]) {
       expect(image.isPathDeferred(path), `${path} must be a lazy reference in shell.kandelo-disk`).toBe(true);
     }

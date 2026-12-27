@@ -225,4 +225,4 @@ Limits:
   `wasm-ld`'s 46 MB output mapping exhausts the kernel's I/O budget, and
   the link fails with `I/O error`.
 - Without `-sdk`, as for `--version`, the compiler warns that it found no C
-  library; compiles pass `-sdk /usr/lib/kandelo/wasm32posix/sysroot`.
+  library; compiles pass `-sdk /usr`, the guest's wasm32 sysroot.

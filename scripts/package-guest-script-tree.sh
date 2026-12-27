@@ -61,10 +61,10 @@ kandelo_package_guest_script_tree() {
     [ -d "$stage/usr" ] || { echo "ERROR: $pkg installed nothing under /usr" >&2; return 1; }
     rm -rf "$stage/usr/share/man" "$stage/usr/share/info" "$stage/usr/share/emacs"
     # The SDK sysroot a cross-configured package was built against is the
-    # guest SDK's sysroot inside Kandelo.
+    # guest's /usr inside Kandelo.
     local -a maps=()
     if [ -n "${WASM_POSIX_SYSROOT:-}" ]; then
-        maps+=(--map "$WASM_POSIX_SYSROOT=/usr/lib/kandelo/wasm32posix/sysroot")
+        maps+=(--map "$WASM_POSIX_SYSROOT=/usr")
     fi
     python3 "$repo_root/scripts/rewrite-guest-tool-paths.py" \
         "$stage/usr" ${maps[@]+"${maps[@]}"} "$work" "$repo_root" "$src"

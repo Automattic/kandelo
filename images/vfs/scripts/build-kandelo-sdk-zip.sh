@@ -7,7 +7,7 @@
 # the SDK driver (wasm32posix-cc and the other SDK tools) and wasm-opt — into
 # a single archive. The demo registers this as a lazy archive with mount
 # prefix /usr/, so entries become /usr/lib/llvm/bin/clang,
-# /usr/lib/kandelo/wasm32posix/sysroot/..., /usr/bin/cc, and so on. On first exec of cc
+# /usr/include/stdio.h, /usr/lib/libc.a, /usr/bin/cc, and so on. On first exec of cc
 # (or clang), the whole archive is fetched and unpacked in one go.
 #
 # The SDK driver is the build machine's driver (crates/kandelo-cc) compiled
@@ -131,6 +131,29 @@ echo "    clang dir:  $CLANG_DIR"
 echo "    libcxx dir: $LIBCXX_DIR"
 echo "    resources:  $HOST_CLANG_RESOURCE_DIR"
 
+# --- include, lib — the wasm32 sysroot: musl, graphics libraries, libc++ ---
+# The archive is mounted at /usr, so the sysroot is the guest's own /usr:
+# its headers are /usr/include and its libraries /usr/lib, where a Unix
+# system keeps them (docs/filesystem-layout.md). Only the SDK's declared
+# sysroot content: the shared build-machine sysroot also holds whatever
+# other tools staged there (scripts/build-programs.sh copies GTK, glib,
+# SDL2 and other fixture libraries into it), and those are not inputs of
+# this archive. The freshness stamps (.kandelo-*) stay behind too: they
+# hash this checkout's inputs, so they differ between checkouts whose
+# libraries are byte-identical. It is staged first, because
+# stage-sdk-sysroot.sh checks an empty destination.
+sysroot_stage_args=("$SYSROOT_DIR" "$STAGING")
+if [ -n "$LIBDRM_PREFIX" ]; then
+    sysroot_stage_args+=("$LIBDRM_PREFIX")
+fi
+bash "$SCRIPT_DIR/stage-sdk-sysroot.sh" "${sysroot_stage_args[@]}"
+cp "$LIBCXX_DIR/lib/libc++.a" "$STAGING/lib/libc++.a"
+cp "$LIBCXX_DIR/lib/libc++abi.a" "$STAGING/lib/libc++abi.a"
+# A C++ shared library links the unwinder's per-module context from it.
+cp "$LIBCXX_DIR/lib/libunwind-module.a" "$STAGING/lib/libunwind-module.a"
+mkdir -p "$STAGING/include/c++"
+cp -RL "$LIBCXX_DIR/include/c++/v1" "$STAGING/include/c++/v1"
+
 # --- lib/llvm/bin — the toolchain binaries, stored without .wasm ---
 mkdir -p "$STAGING/lib/llvm/bin"
 cp -L "$CLANG_DIR/clang.wasm" "$STAGING/lib/llvm/bin/clang"
@@ -154,25 +177,6 @@ mkdir -p "$STAGING/lib/llvm/lib/clang/$CLANG_MAJOR"
 # Only target-independent headers belong in the guest resource tree. Host
 # compiler-rt libraries (e.g. Darwin Mach-O archives) are not guest libraries.
 cp -RL "$HOST_CLANG_RESOURCE_DIR/include" "$STAGING/lib/llvm/lib/clang/$CLANG_MAJOR/"
-
-# --- lib/kandelo/wasm32posix/sysroot — musl, graphics libraries, libc++ ---
-# Only the SDK's declared sysroot content: the shared build-machine sysroot
-# also holds whatever other tools staged there (scripts/build-programs.sh
-# copies GTK, glib, SDL2 and other fixture libraries into it), and those are
-# not inputs of this archive. The freshness stamps (.kandelo-*) stay behind
-# too: they hash this checkout's inputs, so they differ between checkouts
-# whose libraries are byte-identical.
-sysroot_stage_args=("$SYSROOT_DIR" "$STAGING/lib/kandelo/wasm32posix/sysroot")
-if [ -n "$LIBDRM_PREFIX" ]; then
-    sysroot_stage_args+=("$LIBDRM_PREFIX")
-fi
-bash "$SCRIPT_DIR/stage-sdk-sysroot.sh" "${sysroot_stage_args[@]}"
-cp "$LIBCXX_DIR/lib/libc++.a" "$STAGING/lib/kandelo/wasm32posix/sysroot/lib/libc++.a"
-cp "$LIBCXX_DIR/lib/libc++abi.a" "$STAGING/lib/kandelo/wasm32posix/sysroot/lib/libc++abi.a"
-# A C++ shared library links the unwinder's per-module context from it.
-cp "$LIBCXX_DIR/lib/libunwind-module.a" "$STAGING/lib/kandelo/wasm32posix/sysroot/lib/libunwind-module.a"
-mkdir -p "$STAGING/lib/kandelo/wasm32posix/sysroot/include/c++"
-cp -RL "$LIBCXX_DIR/include/c++/v1" "$STAGING/lib/kandelo/wasm32posix/sysroot/include/c++/v1"
 
 # --- lib/kandelo/wasm32posix/glue — the glue sources AND their headers. The SDK driver
 # compiles the glue into every executable it links (the same way it does on
