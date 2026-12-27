@@ -1,0 +1,1 @@
+**A shared library can now be linked without any object files of its own.** The linker used to reject one that only links to another library, as Python's `libpython3.so` does, because it learned from the object files that shared memory was allowed. [SDK guide](https://github.com/Automattic/kandelo/blob/main/docs/sdk-guide.md)
