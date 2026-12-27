@@ -1,0 +1,1 @@
+**`renameat2` honours its flags.** The kernel ignored them, so a rename with `RENAME_NOREPLACE` could replace an existing file. It now fails with EEXIST. Other flags, such as `RENAME_EXCHANGE`, fail with EINVAL.

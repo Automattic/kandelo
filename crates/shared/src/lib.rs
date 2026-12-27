@@ -1958,6 +1958,8 @@ pub mod flags {
     pub const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
     pub const AT_REMOVEDIR: u32 = 0x200;
     pub const AT_EMPTY_PATH: u32 = 0x1000;
+    /// renameat2: fail when the new name exists.
+    pub const RENAME_NOREPLACE: u32 = 1;
 }
 
 /// Per-call read/write flags (`RWF_*`) carried by `preadv2`/`pwritev2`.

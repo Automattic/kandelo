@@ -5843,13 +5843,14 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
             // SYS_RENAMEAT: (olddirfd, oldpath, newdirfd, newpath)
             let old = channel_const_ptr!(1, u8);
             let new = channel_const_ptr!(3, u8);
-            kernel_renameat(
+            kernel_renameat2(
                 a1,
                 old,
                 channel_cstr_len!(old),
                 a3,
                 new,
                 channel_cstr_len!(new),
+                0,
             )
         }
         97 => {
@@ -6992,16 +6993,16 @@ fn dispatch_channel_syscall(nr: u32, args: &[i64; 6], scratch_region: ChannelScr
         // -- Filesystem --
         306 => {
             // SYS_RENAMEAT2: (olddirfd, oldpath, newdirfd, newpath, flags)
-            // Ignore flags (RENAME_NOREPLACE, RENAME_EXCHANGE) — delegate to renameat
             let old = channel_const_ptr!(1, u8);
             let new = channel_const_ptr!(3, u8);
-            kernel_renameat(
+            kernel_renameat2(
                 a1,
                 old,
                 channel_cstr_len!(old),
                 a3,
                 new,
                 channel_cstr_len!(new),
+                a5 as u32,
             )
         }
         308 => {
@@ -11659,19 +11660,20 @@ pub fn kernel_mkdirat(dirfd: i32, path_ptr: *const u8, path_len: u32, mode: u32)
 
 /// renameat() - rename relative to directory fds.
 /// Returns 0 on success, negative errno on error.
-pub fn kernel_renameat(
+pub fn kernel_renameat2(
     olddirfd: i32,
     old_ptr: *const u8,
     old_len: u32,
     newdirfd: i32,
     new_ptr: *const u8,
     new_len: u32,
+    flags: u32,
 ) -> i32 {
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     let mut host = WasmHostIO;
     let oldpath = unsafe { slice::from_raw_parts(old_ptr, old_len as usize) };
     let newpath = unsafe { slice::from_raw_parts(new_ptr, new_len as usize) };
-    let result = match syscalls::sys_renameat(proc, &mut host, olddirfd, oldpath, newdirfd, newpath)
+    let result = match syscalls::sys_renameat2(proc, &mut host, olddirfd, oldpath, newdirfd, newpath, flags)
     {
         Ok(()) => 0,
         Err(e) => -(e as i32),
