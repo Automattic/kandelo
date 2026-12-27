@@ -93,3 +93,31 @@ test("terminal worker entries still have synthetic exports removed", async () =>
 test("the real Vite adapter refuses an emitted reverse edge", async () => {
   await assert.rejects(realWorkerBundle(true), /imports worker entry .* whose exports are stripped/u);
 });
+test("a worker nested in a page is emitted minified and in one-byte characters", async () => {
+  // V8 stores a script with any character outside Latin-1 at two bytes a
+  // character, once for every guest process and thread.
+  const root = mkdtempSync(join(tmpdir(), "kandelo-worker-size-"));
+  try {
+    writeFileSync(join(root, "worker.ts"), `const describe = (unusedName: string) => {
+      // removed
+      return \`worker — \${unusedName}… → done\`;
+    };
+    globalThis.postMessage(describe("control"));`);
+    writeFileSync(join(root, "page.ts"),
+      `new Worker(new URL("./worker.ts", import.meta.url), { type: "module" });`);
+    const { minify, terserOptions } = config.build ?? {};
+    const { format, rollupOptions } = config.worker ?? {};
+    const result = await viteBuild({ configFile: false, root, logLevel: "silent",
+      worker: { format, rollupOptions },
+      build: { write: false, minify, terserOptions, rollupOptions: { input: join(root, "page.ts") } } });
+    assert.ok("output" in result);
+    const worker = result.output.find(item => /worker-.*\.js$/u.test(item.fileName));
+    assert.ok(worker);
+    const code = worker.type === "chunk" ? worker.code : String(worker.source);
+    assert.doesNotMatch(code, /[^\x00-\x7f]/u);
+    assert.doesNotMatch(code.trim(), /\n|unusedName/u);
+    const sent: string[] = [];
+    new Function("postMessage", "globalThis", code)(undefined, { postMessage: (text: string) => sent.push(text) });
+    assert.deepEqual(sent, ["worker — control… → done"]);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
