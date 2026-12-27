@@ -1,8 +1,8 @@
 /**
  * Node code and tests match V8's wording for two engine errors: a strict
  * assignment to a getter-only accessor, which names the object that owns
- * the accessor, and an ArrayBuffer or SharedArrayBuffer length beyond the
- * engine's limit. The expected lines were recorded from Node 24 (V8).
+ * the accessor, and a rejected ArrayBuffer or SharedArrayBuffer length.
+ * The expected lines were recorded from Node 24 (V8).
  * Upstream tests: parallel/test-whatwg-url-custom-properties and
  * sequential/test-buffer-creation-regression.
  */
@@ -33,6 +33,12 @@ show('ab', () => new ArrayBuffer(2 ** 53));
 show('abmax', () => new ArrayBuffer(1, { maxByteLength: 2 ** 53 }));
 show('sab', () => new SharedArrayBuffer(2 ** 53));
 show('sabmax', () => new SharedArrayBuffer(1, { maxByteLength: 2 ** 53 }));
+show('negative', () => new ArrayBuffer(-1));
+show('overmax', () => new SharedArrayBuffer(2, { maxByteLength: 1 }));
+// An error thrown while converting the argument is not about the length.
+show('valueof', () => new ArrayBuffer({ valueOf() { throw new RangeError('mine'); } }));
+// The stack header shows the same text.
+try { new URL('http://a/').origin = 'x'; } catch (e) { console.log('stack', e.stack.split('\n')[0]); }
 `;
 
 const EXPECTED = [
@@ -50,6 +56,10 @@ const EXPECTED = [
   "abmax RangeError: Invalid array buffer max length",
   "sab RangeError: Invalid array buffer length",
   "sabmax RangeError: Invalid array buffer max length",
+  "negative RangeError: Invalid array buffer length",
+  "overmax RangeError: Invalid array buffer max length",
+  "valueof RangeError: mine",
+  "stack TypeError: Cannot set property origin of [object URL] which has only a getter",
 ];
 
 function stage(): Uint8Array | Promise<Uint8Array> {

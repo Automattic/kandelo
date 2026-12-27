@@ -790,46 +790,6 @@ bool NodePropertyKeyDiagnostic(JSContext* cx, JS::HandleId id, std::string& out)
   return true;
 }
 
-void ReportNodeGetterOnlyError(JSContext* cx, JS::HandleObject holder,
-                               JS::HandleId id) {
-  std::string key, owner;
-  try {
-    if (!NodePropertyKeyDiagnostic(cx, id, key) ||
-        !NodeObjectDiagnostic(cx, holder, owner)) {
-      return;
-    }
-  } catch (const std::bad_alloc&) {
-    JS_ReportOutOfMemory(cx);
-    return;
-  }
-  auto format = [](void*, unsigned) -> const JSErrorFormatString* {
-    static constexpr auto error = NodeDiagnosticFormat(
-        "JSMSG_GETTER_ONLY", node_diagnostics::kGetterOnly);
-    return &error;
-  };
-  JS_ReportErrorNumberUTF8(cx, format, nullptr, 0, key.c_str(), owner.c_str());
-}
-
-void ReportNodeArrayBufferLengthError(
-    JSContext* cx, JS::RealmCreationOptions::ArrayBufferLengthKind kind) {
-  if (kind == JS::RealmCreationOptions::ArrayBufferLengthKind::MaxByteLength) {
-    auto format = [](void*, unsigned) -> const JSErrorFormatString* {
-      static constexpr auto error = NodeDiagnosticFormat(
-          "NodeInvalidArrayBufferMaxLength",
-          node_diagnostics::kInvalidArrayBufferMaxLength);
-      return &error;
-    };
-    JS_ReportErrorNumberASCII(cx, format, nullptr, 0);
-    return;
-  }
-  auto format = [](void*, unsigned) -> const JSErrorFormatString* {
-    static constexpr auto error = NodeDiagnosticFormat(
-        "NodeInvalidArrayBufferLength", node_diagnostics::kInvalidArrayBufferLength);
-    return &error;
-  };
-  JS_ReportErrorNumberASCII(cx, format, nullptr, 0);
-}
-
 void ReportNodeStringRepeatError(JSContext* cx, double count) {
   if (node_diagnostics::IsInvalidRepeatCount(count)) {
     JS::RootedValue value(cx, JS::DoubleValue(count));
@@ -907,8 +867,6 @@ Local<Context> Context::New(Isolate* isolate,ExtensionConfiguration* extensions,
   options.creationOptions().setTypedArrayLengthErrorReporter(ReportNodeTypedArrayLength);
   options.creationOptions().setStringRepeatErrorReporter(ReportNodeStringRepeatError);
   options.creationOptions().setSymbolToStringErrorReporter(ReportNodeSymbolToStringError);
-  options.creationOptions().setGetterOnlyErrorReporter(ReportNodeGetterOnlyError);
-  options.creationOptions().setArrayBufferLengthErrorReporter(ReportNodeArrayBufferLengthError);
   options.creationOptions().setPrivateReadErrorReporter(ReportNodePrivateReadError);
   options.creationOptions().setCaptureCallReceivers(true);
   options.creationOptions().setNodeNativeFunctionSource(true);

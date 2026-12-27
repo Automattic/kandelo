@@ -1,0 +1,362 @@
+# Purpose: let an embedding see what an engine error is about while the
+# error is created: the native function whose argument was rejected and
+# that parameter's name, or the object that owns the property a failed
+# property operation reached, and the key.
+# js/src/vm/JSContext.h adds js::AutoErrorOrigin, a scope that records
+# these facts on the context around one report, and JSContext.cpp adds
+# JS::GetReportingErrorOrigin (declared in js/public/ErrorReport.h) to read
+# them from the error-created hook.
+# js/src/jsapi.cpp records the accessor's holder when ObjectOpResult reports
+# JSMSG_GETTER_ONLY. js/src/vm/ArrayBufferObject.{h,cpp} and
+# SharedArrayObject.cpp record the constructor and "length" or
+# "maxByteLength" when the constructors reject a length.
+#
+# Reason: Node code and tests observe V8's messages for these errors, such
+# as "Cannot set property origin of [object URL] which has only a getter"
+# and "Invalid array buffer length". The getter-only text names the holder,
+# here URL.prototype, not the assignment target, and ObjectOpResult keeps
+# only the error code, so the bridge cannot find the holder afterwards. The
+# buffer-length errors share error numbers with unrelated failures, so the
+# number alone does not say which argument was rejected. Node tests
+# parallel/test-whatwg-url-custom-properties and
+# sequential/test-buffer-creation-regression assert this text.
+#
+# Justification: this replaces two patches that let the bridge report these
+# errors in place of the engine (PR #2120 review: Node compatibility belongs
+# in the bridge). The engine's algorithms, error types, error numbers and
+# messages are unchanged. The facts are recorded only at these report
+# sites, after any conversion that can run script, so ordinary calls pay
+# nothing and no user error receives them. The bridge chooses V8's wording
+# when it sees the facts.
+#
+# Exit: drop when SpiderMonkey's error reports carry these facts, or when
+# Node stops asserting V8's wording for these errors.
+--- a/js/public/ErrorReport.h
++++ b/js/public/ErrorReport.h
+@@ -470,6 +470,19 @@ extern JS_PUBLIC_API void PrintError(FILE* file,
+                                      const JS::ErrorReportBuilder& builder,
+                                      bool reportWarnings);
+ 
++/**
++ * What the error the engine is reporting right now is about, for an
++ * embedding's error-created hook (JS::SetEmbeddingErrorStackHooks). Returns
++ * false when the report records nothing. Otherwise any of the facts may still
++ * be empty: |callee| and |parameter| name a function whose argument was
++ * rejected and that parameter's name in its specification ("length",
++ * "maxByteLength"); |holder| and |id| name the object that owns the property
++ * a failed property operation reached, and the property key.
++ */
++extern JS_PUBLIC_API bool GetReportingErrorOrigin(
++    JSContext* cx, MutableHandleObject callee, const char** parameter,
++    MutableHandleObject holder, MutableHandleId id);
++
+ }  // namespace JS
+ 
+ /*
+--- a/js/src/jsapi.cpp
++++ b/js/src/jsapi.cpp
+@@ -156,6 +156,25 @@ static bool ErrorTakesObjectArgument(unsigned msg) {
+   return argCount == 2;
+ }
+ 
++// The object that owns the setter-less accessor a failed [[Set]] reached,
++// found again without side effects: the failure carries only its error code.
++// The prototype chain cannot change between that [[Set]] and this report.
++// Proxies, resolve hooks and interceptors make the lookup impure; those
++// failures record no holder.
++static NativeObject* GetterOnlyHolder(JSContext* cx, JSObject* obj, jsid id) {
++  NativeObject* holder = nullptr;
++  PropertyResult prop;
++  if (!LookupPropertyPure(cx, obj, id, &holder, &prop) ||
++      !prop.isNativeProperty()) {
++    return nullptr;
++  }
++  PropertyInfo info = prop.propertyInfo();
++  if (!info.isAccessorProperty() || holder->getSetter(info)) {
++    return nullptr;
++  }
++  return holder;
++}
++
+ bool JS::ObjectOpResult::reportError(JSContext* cx, HandleObject obj,
+                                      HandleId id) {
+   static_assert(unsigned(OkCode) == unsigned(JSMSG_NOT_AN_ERROR),
+@@ -169,6 +188,13 @@ bool JS::ObjectOpResult::reportError(JSContext* cx, HandleObject obj,
+     return ReportValueError(cx, code_, JSDVG_IGNORE_STACK, val, nullptr);
+   }
+ 
++  mozilla::Maybe<js::AutoErrorOrigin> origin;
++  if (code_ == JSMSG_GETTER_ONLY) {
++    if (NativeObject* holder = GetterOnlyHolder(cx, obj, id)) {
++      origin.emplace(cx, nullptr, nullptr, holder, id);
++    }
++  }
++
+   if (ErrorTakesArguments(code_)) {
+     UniqueChars propName =
+         IdToPrintableUTF8(cx, id, IdToPrintableBehavior::IdIsPropertyKey);
+--- a/js/src/vm/ArrayBufferObject.cpp
++++ b/js/src/vm/ArrayBufferObject.cpp
+@@ -170,6 +170,43 @@ uint64_t js::WasmReservedBytes() { return wasmReservedBytes; }
+   return true;
+ }
+ 
++void js::ReportConstructorLengthError(JSContext* cx, HandleObject callee,
++                                      const char* parameter,
++                                      unsigned errorNumber) {
++  AutoErrorOrigin origin(cx, callee, parameter, nullptr,
++                         JS::PropertyKey::Void());
++  JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr, errorNumber);
++}
++
++bool js::ToConstructorLength(JSContext* cx, HandleObject callee, HandleValue v,
++                             const char* parameter, uint64_t* length) {
++  if (v.isInt32() && v.toInt32() >= 0) {
++    *length = uint64_t(v.toInt32());
++    return true;
++  }
++  // ToIndex step 2 (ToIntegerOrInfinity) can run script, whose errors are not
++  // about this argument, so it runs before the origin is recorded.
++  double integer;
++  if (!ToInteger(cx, v, &integer)) {
++    return false;
++  }
++  AutoErrorOrigin origin(cx, callee, parameter, nullptr,
++                         JS::PropertyKey::Void());
++  RootedValue number(cx, NumberValue(integer));
++  return ToIndex(cx, number, length);
++}
++
++bool js::CheckConstructedArrayBufferLength(JSContext* cx, HandleObject callee,
++                                           uint64_t nbytes,
++                                           const char* parameter,
++                                           unsigned errorNumber) {
++  if (MOZ_LIKELY(nbytes <= ArrayBufferObject::ByteLengthLimit)) {
++    return true;
++  }
++  ReportConstructorLengthError(cx, callee, parameter, errorNumber);
++  return false;
++}
++
+ void* js::MapBufferMemory(wasm::AddressType t, wasm::PageSize pageSize,
+                           size_t mappedSize, size_t initialCommittedSize) {
+   MOZ_ASSERT(mappedSize % gc::SystemPageSize() == 0);
+@@ -1139,8 +1176,9 @@ bool ArrayBufferObject::class_constructor(JSContext* cx, unsigned argc,
+   }
+ 
+   // Step 2.
++  RootedObject callee(cx, &args.callee());
+   uint64_t byteLength;
+-  if (!ToIndex(cx, args.get(0), &byteLength)) {
++  if (!ToConstructorLength(cx, callee, args.get(0), "length", &byteLength)) {
+     return false;
+   }
+ 
+@@ -1156,14 +1194,16 @@ bool ArrayBufferObject::class_constructor(JSContext* cx, unsigned argc,
+     }
+     if (!val.isUndefined()) {
+       uint64_t maxByteLengthInt;
+-      if (!ToIndex(cx, val, &maxByteLengthInt)) {
++      if (!ToConstructorLength(cx, callee, val, "maxByteLength",
++                               &maxByteLengthInt)) {
+         return false;
+       }
+ 
+       // 25.1.3.1 AllocateArrayBuffer, step 3.a.
+       if (byteLength > maxByteLengthInt) {
+-        JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+-                                  JSMSG_ARRAYBUFFER_LENGTH_LARGER_THAN_MAXIMUM);
++        ReportConstructorLengthError(
++            cx, callee, "maxByteLength",
++            JSMSG_ARRAYBUFFER_LENGTH_LARGER_THAN_MAXIMUM);
+         return false;
+       }
+       maxByteLength = mozilla::Some(maxByteLengthInt);
+@@ -1179,13 +1219,16 @@ bool ArrayBufferObject::class_constructor(JSContext* cx, unsigned argc,
+   }
+ 
+   // 25.1.3.1, step 5 (Inlined 6.2.9.1 CreateByteDataBlock, step 2).
+-  if (!CheckArrayBufferTooLarge(cx, byteLength)) {
++  if (!CheckConstructedArrayBufferLength(cx, callee, byteLength, "length",
++                                         JSMSG_BAD_ARRAY_LENGTH)) {
+     return false;
+   }
+ 
+   if (maxByteLength) {
+     // 25.1.3.1, step 8.a.
+-    if (!CheckArrayBufferTooLarge(cx, *maxByteLength)) {
++    if (!CheckConstructedArrayBufferLength(cx, callee, *maxByteLength,
++                                           "maxByteLength",
++                                           JSMSG_BAD_ARRAY_LENGTH)) {
+       return false;
+     }
+ 
+--- a/js/src/vm/ArrayBufferObject.h
++++ b/js/src/vm/ArrayBufferObject.h
+@@ -58,6 +58,24 @@ void UnmapBufferMemory(wasm::AddressType t, void* dataStart, size_t mappedSize,
+ // Return the number of bytes currently reserved for WebAssembly memory
+ uint64_t WasmReservedBytes();
+ 
++// ArrayBuffer and SharedArrayBuffer constructors report a rejected length
++// argument with the constructor and the parameter's specification name
++// ("length", "maxByteLength") as the error's origin (js::AutoErrorOrigin), so
++// an embedding can describe the failure in its own terms.
++void ReportConstructorLengthError(JSContext* cx, JS::HandleObject callee,
++                                  const char* parameter, unsigned errorNumber);
++// ToIndex for a constructor's length argument; reports as above.
++[[nodiscard]] bool ToConstructorLength(JSContext* cx, JS::HandleObject callee,
++                                       JS::HandleValue v, const char* parameter,
++                                       uint64_t* length);
++// Refuses a length beyond ArrayBufferObject::ByteLengthLimit; reports as
++// above.
++[[nodiscard]] bool CheckConstructedArrayBufferLength(JSContext* cx,
++                                                     JS::HandleObject callee,
++                                                     uint64_t nbytes,
++                                                     const char* parameter,
++                                                     unsigned errorNumber);
++
+ // The inheritance hierarchy for the various classes relating to typed arrays
+ // is as follows.
+ //
+--- a/js/src/vm/JSContext.cpp
++++ b/js/src/vm/JSContext.cpp
+@@ -647,6 +647,22 @@ static void PrintErrorImpl(FILE* file, JS::ConstUTF8CharsZ toStringResult,
+   }
+ }
+ 
++JS_PUBLIC_API bool JS::GetReportingErrorOrigin(JSContext* cx,
++                                               MutableHandleObject callee,
++                                               const char** parameter,
++                                               MutableHandleObject holder,
++                                               MutableHandleId id) {
++  AutoErrorOrigin* origin = cx->errorOrigin;
++  if (!origin) {
++    return false;
++  }
++  callee.set(origin->callee);
++  *parameter = origin->parameter;
++  holder.set(origin->holder);
++  id.set(origin->id);
++  return true;
++}
++
+ JS_PUBLIC_API void JS::PrintError(FILE* file, JSErrorReport* report,
+                                   bool reportWarnings) {
+   PrintErrorImpl(file, JS::ConstUTF8CharsZ(), report, reportWarnings);
+@@ -1301,6 +1317,7 @@ JSContext::JSContext(JSRuntime* runtime, const JS::ContextOptions& options)
+       enteredPolicy(this, nullptr),
+ #endif
+       generatingError(this, false),
++      errorOrigin(this, nullptr),
+       cycleDetectorVector_(this, this),
+       data(nullptr),
+       asyncStackForNewActivations_(this),
+--- a/js/src/vm/JSContext.h
++++ b/js/src/vm/JSContext.h
+@@ -49,6 +49,7 @@ namespace js {
+ class NativeFrameMetadata;
+ 
+ class AutoAllocInAtomsZone;
++class AutoErrorOrigin;
+ class AutoMaybeLeaveAtomsZone;
+ class AutoRealm;
+ struct PortableBaselineStack;
+@@ -822,6 +823,9 @@ struct JS_PUBLIC_API JSContext : public JS::RootingContext,
+   /* True if generating an error, to prevent runaway recursion. */
+   js::ContextData<bool> generatingError;
+ 
++  /* What the error being reported now is about; see AutoErrorOrigin. */
++  js::ContextData<js::AutoErrorOrigin*> errorOrigin;
++
+  private:
+   /* State for object and array toSource conversion. */
+   js::ContextData<js::AutoCycleDetector::Vector> cycleDetectorVector_;
+@@ -1290,6 +1294,42 @@ inline JSContext* JSRuntime::mainContextFromOwnThread() {
+ 
+ namespace js {
+ 
++// Records what the error reported inside this scope is about, for an
++// embedding's error-created hook (JS::GetReportingErrorOrigin). Open it only
++// around the report itself, after any conversion that can run script, so the
++// facts never reach an unrelated error. The innermost scope applies.
++class MOZ_RAII AutoErrorOrigin {
++ public:
++  AutoErrorOrigin(JSContext* cx, JSObject* callee, const char* parameter,
++                  JSObject* holder, jsid id)
++      : cx_(cx),
++        prev_(cx->errorOrigin),
++        callee(cx, callee),
++        parameter(parameter),
++        holder(cx, holder),
++        id(cx, id) {
++    cx->errorOrigin = this;
++  }
++  ~AutoErrorOrigin() {
++    MOZ_ASSERT(cx_->errorOrigin == this);
++    cx_->errorOrigin = prev_;
++  }
++
++ private:
++  JSContext* const cx_;
++  AutoErrorOrigin* const prev_;
++
++ public:
++  // The function whose argument was rejected, and the parameter's name in
++  // its specification.
++  JS::Rooted<JSObject*> callee;
++  const char* const parameter;
++  // For a failed property operation: the object that owns the property, and
++  // the property key.
++  JS::Rooted<JSObject*> holder;
++  JS::Rooted<jsid> id;
++};
++
+ struct MOZ_RAII AutoResolving {
+  public:
+   AutoResolving(JSContext* cx, HandleObject obj, HandleId id)
+--- a/js/src/vm/SharedArrayObject.cpp
++++ b/js/src/vm/SharedArrayObject.cpp
+@@ -619,8 +619,9 @@ bool SharedArrayBufferObject::class_constructor(JSContext* cx, unsigned argc,
+   }
+ 
+   // Step 2.
++  RootedObject callee(cx, &args.callee());
+   uint64_t byteLength;
+-  if (!ToIndex(cx, args.get(0), &byteLength)) {
++  if (!ToConstructorLength(cx, callee, args.get(0), "length", &byteLength)) {
+     return false;
+   }
+ 
+@@ -636,14 +637,16 @@ bool SharedArrayBufferObject::class_constructor(JSContext* cx, unsigned argc,
+     }
+     if (!val.isUndefined()) {
+       uint64_t maxByteLengthInt;
+-      if (!ToIndex(cx, val, &maxByteLengthInt)) {
++      if (!ToConstructorLength(cx, callee, val, "maxByteLength",
++                               &maxByteLengthInt)) {
+         return false;
+       }
+ 
+       // 25.2.2.1 AllocateSharedArrayBuffer, step 3.a.
+       if (byteLength > maxByteLengthInt) {
+-        JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+-                                  JSMSG_ARRAYBUFFER_LENGTH_LARGER_THAN_MAXIMUM);
++        ReportConstructorLengthError(
++            cx, callee, "maxByteLength",
++            JSMSG_ARRAYBUFFER_LENGTH_LARGER_THAN_MAXIMUM);
+         return false;
+       }
+       maxByteLength = mozilla::Some(maxByteLengthInt);
+@@ -663,9 +666,9 @@ bool SharedArrayBufferObject::class_constructor(JSContext* cx, unsigned argc,
+ 
+   // 25.2.2.1, step 7 (Inlined 6.2.9.2 CreateSharedByteDataBlock, step 1).
+   // Refuse to allocate too large buffers.
+-  if (allocLength > ArrayBufferObject::ByteLengthLimit) {
+-    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+-                              JSMSG_SHARED_ARRAY_BAD_LENGTH);
++  if (!CheckConstructedArrayBufferLength(
++          cx, callee, allocLength, maxByteLength ? "maxByteLength" : "length",
++          JSMSG_SHARED_ARRAY_BAD_LENGTH)) {
+     return false;
+   }
+ 
