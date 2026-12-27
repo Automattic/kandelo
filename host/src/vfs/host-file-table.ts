@@ -45,16 +45,24 @@ export class HostFileTable {
 
   /** The handle of a file that was just opened, or undefined if there is no room. */
   add(fd: number, mount: number, ofProgram: boolean): number | undefined {
-    if (fd >= 1 << (31 - DESCRIPTOR_SHIFT)) return undefined;
-    const state = (fd << DESCRIPTOR_SHIFT) | OPEN | (ofProgram ? OF_PROGRAM : 0);
+    const place = this.room;
+    if (place === undefined || fd >= 1 << (31 - DESCRIPTOR_SHIFT)) return undefined;
+    const word = HEADER + place * STRIDE;
+    Atomics.store(this.words, word + 1, mount);
+    Atomics.store(this.words, word, (fd << DESCRIPTOR_SHIFT) | OPEN | (ofProgram ? OF_PROGRAM : 0));
+    Atomics.store(this.words, NEXT, (place + 1) % CAPACITY);
+    return (ofProgram ? HOST_FILES_OF_PROGRAMS : HOST_FILES_OF_WORKER) + place;
+  }
+
+  /**
+   * A place for one more file, or undefined. It stays free for the kernel
+   * call that asks, since only calls take places.
+   */
+  get room(): number | undefined {
     const start = Atomics.load(this.words, NEXT);
     for (let step = 0; step < CAPACITY; step++) {
       const place = (start + step) % CAPACITY;
-      const word = HEADER + place * STRIDE;
-      if (Atomics.compareExchange(this.words, word, 0, state) !== 0) continue;
-      Atomics.store(this.words, word + 1, mount);
-      Atomics.store(this.words, NEXT, (place + 1) % CAPACITY);
-      return (ofProgram ? HOST_FILES_OF_PROGRAMS : HOST_FILES_OF_WORKER) + place;
+      if (Atomics.load(this.words, HEADER + place * STRIDE) === 0) return place;
     }
     return undefined;
   }

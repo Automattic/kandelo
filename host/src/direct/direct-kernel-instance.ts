@@ -236,9 +236,9 @@ function copyKernelBytes(memory: WebAssembly.Memory, address: number, bytes: num
 }
 const isNode = typeof process !== "undefined" && !!process.versions?.node;
 
-/** The kernel imports that look names up in host directories and use files there. */
+/** The kernel imports that find and change names in host directories and use files there. */
 export interface HostLookupImports {
-  host_openat(dir: bigint, name: number, nameLength: number, flags: number): bigint;
+  host_openat(dir: bigint, name: number, nameLength: number, flags: number, mode: number): bigint;
   host_close(handle: bigint): number;
   host_fstatat(dir: bigint, name: number, nameLength: number, flags: number, stat: number): number;
   host_lstat_components(
@@ -247,6 +247,20 @@ export interface HostLookupImports {
   host_pread(handle: bigint, buffer: number, length: number, offsetLow: number, offsetHigh: number): number;
   host_pwrite(handle: bigint, buffer: number, length: number, offsetLow: number, offsetHigh: number): number;
   host_fstat(handle: bigint, stat: number): number;
+  host_mkdirat(dir: bigint, name: number, nameLength: number, mode: number): number;
+  host_unlinkat(dir: bigint, name: number, nameLength: number, flags: number): number;
+  host_renameat(
+    oldDir: bigint, oldName: number, oldLength: number, newDir: bigint, newName: number, newLength: number): number;
+  host_linkat(
+    oldDir: bigint, oldName: number, oldLength: number, newDir: bigint, newName: number, newLength: number,
+    flags: number): number;
+  host_symlinkat(target: number, targetLength: number, dir: bigint, name: number, nameLength: number): number;
+  host_fchmodat(dir: bigint, name: number, nameLength: number, mode: number): number;
+  host_fchmod(handle: bigint, mode: number): number;
+  host_utimensat(
+    dir: bigint, name: number, nameLength: number, atimeSec: bigint, atimeNsec: bigint, mtimeSec: bigint,
+    mtimeNsec: bigint, flags: number): number;
+  host_ftruncate(handle: bigint, length: bigint): number;
 }
 /** The kernel memory a host import was lent, one checked range at a time. */
 export interface LentKernelMemory {
@@ -526,7 +540,7 @@ function instantiateKernel(source: DirectKernelPreparation): KernelInstance {
   };
   /**
    * What a host directory import answers, or `ENOSYS` where this Worker serves
-   * none: the kernel then leaves the call to the kernel Worker (`host_lookup` in
+   * none: the kernel then leaves the call to the kernel Worker (`in_host_directory` in
    * crates/kernel/src/wasm_api.rs).
    */
   const lookUp = <T>(refused: T, run: (imports: HostLookupImports) => T): T => {
@@ -626,6 +640,24 @@ function instantiateKernel(source: DirectKernelPreparation): KernelInstance {
       lookUp(-ENOSYS, (host) => host.host_pwrite(...call)),
     host_fstat: (...call: Parameters<HostLookupImports["host_fstat"]>) =>
       lookUp(-ENOSYS, (host) => host.host_fstat(...call)),
+    host_mkdirat: (...call: Parameters<HostLookupImports["host_mkdirat"]>) =>
+      lookUp(-ENOSYS, (host) => host.host_mkdirat(...call)),
+    host_unlinkat: (...call: Parameters<HostLookupImports["host_unlinkat"]>) =>
+      lookUp(-ENOSYS, (host) => host.host_unlinkat(...call)),
+    host_renameat: (...call: Parameters<HostLookupImports["host_renameat"]>) =>
+      lookUp(-ENOSYS, (host) => host.host_renameat(...call)),
+    host_linkat: (...call: Parameters<HostLookupImports["host_linkat"]>) =>
+      lookUp(-ENOSYS, (host) => host.host_linkat(...call)),
+    host_symlinkat: (...call: Parameters<HostLookupImports["host_symlinkat"]>) =>
+      lookUp(-ENOSYS, (host) => host.host_symlinkat(...call)),
+    host_fchmodat: (...call: Parameters<HostLookupImports["host_fchmodat"]>) =>
+      lookUp(-ENOSYS, (host) => host.host_fchmodat(...call)),
+    host_fchmod: (...call: Parameters<HostLookupImports["host_fchmod"]>) =>
+      lookUp(-ENOSYS, (host) => host.host_fchmod(...call)),
+    host_utimensat: (...call: Parameters<HostLookupImports["host_utimensat"]>) =>
+      lookUp(-ENOSYS, (host) => host.host_utimensat(...call)),
+    host_ftruncate: (...call: Parameters<HostLookupImports["host_ftruncate"]>) =>
+      lookUp(-ENOSYS, (host) => host.host_ftruncate(...call)),
     host_kernel_wake: () => unsupported("host_kernel_wake"),
     host_kernel_alarm: () => unsupported("host_kernel_alarm"),
     // [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] A thread asleep in

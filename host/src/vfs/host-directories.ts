@@ -10,13 +10,9 @@
 import * as fs from "node:fs";
 import * as nodePath from "node:path";
 import { hostFilePositionForNodeRead, hostFilePositionToSafeNumber } from "../file-offset";
-import { DIRENT_TYPES, AT_FLAGS, OPEN_FLAGS } from "../generated/abi";
+import { DIRENT_TYPES, OPEN_FLAGS } from "../generated/abi";
 import { backendPathconf } from "../pathconf";
-import {
-  nativeEntryInode,
-  setNativeTimes,
-  stampNativeStatusChange,
-} from "../platform/native-metadata";
+import { nativeEntryInode } from "../platform/native-metadata";
 import { DEFAULT_STATFS_BLOCK_SIZE, DEFAULT_STATFS_NAMELEN } from "../statfs";
 import type {
   HostFileOffset,
@@ -29,8 +25,9 @@ import type {
   StatfsResult,
 } from "../types";
 import { HOST_FILES_OF_PROGRAMS, HOST_FILES_OF_WORKER } from "../generated/abi";
+import { HostChanges } from "./host-changes";
 import type { HostFileTable } from "./host-file-table";
-import { hostError, HostLookups, NATIVE_FILE_MODE, sameFile, type HostDirectory, type HostMount, type HostMountRoot } from "./host-lookups";
+import { hostError, sameFile, type HostDirectory, type HostMount, type HostMountRoot } from "./host-lookups";
 import { NodeTimeProvider } from "./time";
 import { ST_NOSUID, type TimeProvider } from "./types";
 
@@ -92,7 +89,7 @@ export interface ProgramFiles {
   close(handle: number): void;
 }
 
-export class HostDirectories extends HostLookups<File> implements PlatformIO, HostFiles {
+export class HostDirectories extends HostChanges<File> implements PlatformIO, HostFiles {
   network?: NetworkIO;
   private readonly mounts: HostMount[];
   /** The roots the kernel was given, for {@link lookupRoots}. */
@@ -153,9 +150,9 @@ export class HostDirectories extends HostLookups<File> implements PlatformIO, Ho
     const open = this.programFiles?.table.get(handle);
     if (open === undefined) return super.entry(handle);
     const { mount } = this.roots[open.mount]!;
-    // Programs open files only to read, so nothing asks for the native path.
+    // The table has no path. Only `fstatfs` and an append ask for one.
     const directory = process.platform === "linux" ? `/proc/self/fd/${open.fd}` : mount.hostPath;
-    return { kind: "file", mount, directory, path: directory, fd: open.fd, writable: false };
+    return { kind: "file", mount, directory, path: directory, fd: open.fd, writable: true };
   }
 
   private file(handle: number): File {
@@ -167,9 +164,7 @@ export class HostDirectories extends HostLookups<File> implements PlatformIO, Ho
   openat(directoryHandle: number, name: string, flags: number, mode: number): number {
     if ((flags & OPEN_FLAGS.O_DIRECTORY) !== 0) return this.openDirectory(directoryHandle, name);
     const parent = this.directory(directoryHandle);
-    // Only an exclusive open tells that this call made the file.
-    const created = (flags & OPEN_FLAGS.O_CREAT) !== 0 && (flags & OPEN_FLAGS.O_EXCL) !== 0;
-    const { path, fd } = this.openFile(directoryHandle, name, flags);
+    const { path, fd } = this.openFile(directoryHandle, name, flags, mode);
     const file: File = {
       kind: "file",
       mount: parent.mount,
@@ -181,11 +176,6 @@ export class HostDirectories extends HostLookups<File> implements PlatformIO, Ho
     const handle = this.issueFile(file);
     try {
       if ((flags & OPEN_FLAGS.O_APPEND) !== 0) this.appender(file);
-      if (created) {
-        // The process's umask may have taken the owner's own access away.
-        fs.fchmodSync(fd, NATIVE_FILE_MODE);
-        if (parent.mount.nativePermissions) this.fchmod(handle, mode);
-      }
       return handle;
     } catch (error) {
       this.close(handle);
@@ -219,11 +209,16 @@ export class HostDirectories extends HostLookups<File> implements PlatformIO, Ho
   append(handle: number, buffer: Uint8Array, length: number): number {
     const file = this.file(handle);
     const fd = this.appender(file);
-    // A file renamed or removed before its first append has no name to open.
-    // Write at the end it has now.
-    return fd === undefined
-      ? fs.writeSync(file.fd, buffer, 0, length, fs.fstatSync(file.fd).size)
-      : fs.writeSync(fd, buffer, 0, length, null);
+    // A file renamed or removed before its first append has no name to open,
+    // and outside Linux neither has one that a program's Worker opened. Write
+    // at the end it has now.
+    if (fd === undefined) return fs.writeSync(file.fd, buffer, 0, length, fs.fstatSync(file.fd).size);
+    try {
+      return fs.writeSync(fd, buffer, 0, length, null);
+    } finally {
+      // Nothing keeps a second descriptor of a program's file.
+      if (ofProgram(handle)) fs.closeSync(fd);
+    }
   }
 
   /**
@@ -291,72 +286,7 @@ export class HostDirectories extends HostLookups<File> implements PlatformIO, Ho
     if (entry.kind === "directory") {
       return this.changeMode(entry.mount, this.verified(entry), mode, (native) => fs.chmodSync(entry.path, native));
     }
-    const stat = fs.fstatSync(entry.fd, { bigint: true });
-    return this.changeMode(entry.mount, stat, mode, (native) => fs.fchmodSync(entry.fd, native));
-  }
-
-  fchmodat(directory: number, name: string, mode: number): boolean {
-    const path = this.child(directory, name);
-    const { mount } = this.entry(directory);
-    return this.changeMode(mount, fs.lstatSync(path, { bigint: true }), mode, (native) => fs.chmodSync(path, native));
-  }
-
-  /**
-   * A guest gave an entry this mode. The kernel keeps it; with
-   * `nativePermissions` the native entry gets it too. Returns whether the
-   * entry's native change time is now the time of that change.
-   *
-   * WHY: a host mount normally never changes native modes, and a file the
-   * guest creates is owner-only natively. When the native directory is what
-   * the guest leaves behind, that loses every mode the guest set once the
-   * kernel exits. The owner keeps read and write, and search on directories,
-   * so the host can still open what the guest made; set-id and sticky bits
-   * stay guest-only.
-   */
-  private changeMode(
-    mount: HostMount,
-    stat: fs.BigIntStats,
-    mode: number,
-    chmod: (native: number) => void,
-  ): boolean {
-    if (!mount.nativePermissions || stat.isSymbolicLink()) return stampNativeStatusChange(stat, chmod);
-    chmod((mode & 0o777) | (stat.isDirectory() ? 0o700 : 0o600));
-    return true;
-  }
-
-  mkdirat(directory: number, name: string, mode: number): void {
-    fs.mkdirSync(this.child(directory, name), { mode });
-    if (this.entry(directory).mount.nativePermissions) this.fchmodat(directory, name, mode);
-  }
-
-  unlinkat(directory: number, name: string, flags: number): void {
-    const path = this.child(directory, name);
-    if ((flags & AT_FLAGS.AT_REMOVEDIR) !== 0) fs.rmdirSync(path);
-    else fs.unlinkSync(path);
-  }
-
-  renameat(oldDirectory: number, oldName: string, newDirectory: number, newName: string): void {
-    fs.renameSync(this.child(oldDirectory, oldName), this.child(newDirectory, newName));
-  }
-
-  linkat(oldDirectory: number, oldName: string, newDirectory: number, newName: string): void {
-    fs.linkSync(this.child(oldDirectory, oldName), this.child(newDirectory, newName));
-  }
-
-  /** `target` is opaque data stored verbatim; only `name` names an entry. */
-  symlinkat(target: string, directory: number, name: string): void {
-    fs.symlinkSync(target, this.child(directory, name));
-  }
-
-  utimensatAt(
-    directory: number,
-    name: string,
-    atimeSec: number,
-    atimeNsec: number,
-    mtimeSec: number,
-    mtimeNsec: number,
-  ): void {
-    setNativeTimes(this.child(directory, name), atimeSec, atimeNsec, mtimeSec, mtimeNsec);
+    return this.changeFileMode(entry.mount, entry.fd, mode);
   }
 
   readdir(handle: number): { name: string; type: number; ino: bigint } | null {

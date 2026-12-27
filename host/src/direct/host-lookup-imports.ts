@@ -1,6 +1,6 @@
 // Host directories of an in-thread kernel: the kernel's host_* imports that
-// find names in them and read, write and close files there, served in the
-// process Worker.
+// find and change names in them and use files there, served in the process
+// Worker.
 //
 // WHY here and not on the channel: a stat or a read of a host file is a few
 // microseconds of work, and the round trip to the kernel Worker costs many
@@ -23,27 +23,37 @@ import { OPEN_FLAGS, STRUCT_SIZE_WASM_STAT } from "../generated/abi";
 import { encodeComponentWalk, encodeWasmStat, negErrno } from "../host-file-records";
 import type { StatResult } from "../types";
 import { HostFileTable, type OpenHostFile } from "../vfs/host-file-table";
-import { HostLookups, type HostMountRoot } from "../vfs/host-lookups";
+import { HostChanges } from "../vfs/host-changes";
+import { hostError, type HostMountRoot } from "../vfs/host-lookups";
 import type { HostLookupImports, LentKernelMemory } from "./direct-kernel-instance";
 
 const EFAULT = -14;
+const EINVAL = -22;
+const EOVERFLOW = -75;
 /** The kernel Worker must do it; nothing was done here. */
 const ELSEWHERE = -38; // ENOSYS
 /** The first handle made here: far above any the kernel Worker gives out. */
 const FIRST_HANDLE = 2 ** 40;
 
-class ProgramLookups extends HostLookups {
+class ProgramDirectories extends HostChanges {
   constructor(private readonly roots: readonly HostMountRoot[]) {
     super(FIRST_HANDLE, roots);
   }
 
-  /** Open an entry to read it. Returns its handle, or undefined if `files` has no room. */
-  openShared(files: HostFileTable, directory: number, name: string, flags: number): number | undefined {
+  /** Open an entry as a file, or create it. Returns its handle. */
+  openShared(files: HostFileTable, directory: number, name: string, flags: number, mode: number): number {
+    // Before the open, which may create the file.
+    if (files.room === undefined) return ELSEWHERE;
     const { mount } = this.directory(directory);
-    const { fd } = this.openFile(directory, name, flags);
+    const { fd } = this.openFile(directory, name, flags, mode);
     const handle = files.add(fd, this.roots.findIndex((root) => root.mount === mount), true);
-    if (handle === undefined) fs.closeSync(fd);
-    return handle;
+    if (handle !== undefined) return handle;
+    fs.closeSync(fd);
+    throw hostError("EMFILE", "the descriptor's number is too high");
+  }
+
+  fchmod({ fd, mount }: OpenHostFile, mode: number): boolean {
+    return this.changeFileMode(this.roots[mount]!.mount, fd, mode);
   }
 
   fstat({ fd, mount }: OpenHostFile): StatResult {
@@ -60,7 +70,7 @@ export function hostLookupImports(
   roots: readonly HostMountRoot[],
   openFiles?: SharedArrayBuffer,
 ): HostLookupImports {
-  const lookups = new ProgramLookups(roots);
+  const directories = new ProgramDirectories(roots);
   const files = openFiles && new HostFileTable(openFiles);
   /** Reads go through it: it is not shared memory, which some file systems' reads refuse. */
   let staging = new Uint8Array(0);
@@ -80,6 +90,11 @@ export function hostLookupImports(
       return negErrno(error);
     }
   };
+  /** `lookUp` of a call that names two entries. */
+  const lookUpTwo = (
+    first: number, firstLength: number, second: number, secondLength: number,
+    change: (first: string, second: string) => void,
+  ): number => lookUp(first, firstLength, (one) => lookUp(second, secondLength, (two) => (change(one, two), 0)));
   /**
    * What `use` returns for an open file, or the errno it failed with. The
    * kernel Worker serves the files that the table lacks.
@@ -94,14 +109,14 @@ export function hostLookupImports(
     }
   };
   return {
-    host_openat: (dir, name, nameLength, flags) => BigInt(lookUp(name, nameLength, (entry) => {
-      if ((flags & OPEN_FLAGS.O_DIRECTORY) !== 0) return lookups.openDirectory(Number(dir), entry);
+    host_openat: (dir, name, nameLength, flags, mode) => BigInt(lookUp(name, nameLength, (entry) => {
+      if ((flags & OPEN_FLAGS.O_DIRECTORY) !== 0) return directories.openDirectory(Number(dir), entry);
       if (files === undefined) return ELSEWHERE;
-      return lookups.openShared(files, Number(dir), entry, flags) ?? ELSEWHERE;
+      return directories.openShared(files, Number(dir), entry, flags, mode);
     })),
     host_close: (handle) => {
       try {
-        if (files?.get(Number(handle)) === undefined) return lookups.close(Number(handle));
+        if (files?.get(Number(handle)) === undefined) return directories.close(Number(handle));
         const fd = files.close(Number(handle));
         if (fd !== undefined) fs.closeSync(fd);
         return 0;
@@ -120,23 +135,48 @@ export function hostLookupImports(
         : fs.writeSync(fd, bytes, 0, length, hostFilePositionToSafeNumber(position(offsetLow, offsetHigh)));
     }),
     host_fstat: (handle, stat) => withFile(handle, (file) => {
-      encodeWasmStat(statView, lookups.fstat(file));
+      encodeWasmStat(statView, directories.fstat(file));
       return kernel.write(stat, statBytes) ? 0 : EFAULT;
     }),
     host_fstatat: (dir, name, nameLength, flags, stat) => lookUp(name, nameLength, (entry) => {
-      encodeWasmStat(statView, lookups.fstatat(Number(dir), entry, flags));
+      encodeWasmStat(statView, directories.fstatat(Number(dir), entry, flags));
       return kernel.write(stat, statBytes) ? 0 : EFAULT;
     }),
     host_lstat_components: (dir, names, namesLength, stats, statsLength, outcome) =>
       lookUp(names, namesLength, (joined) => {
         const capacity = Math.floor(statsLength / STRUCT_SIZE_WASM_STAT);
-        const walk = lookups.lstatComponents(Number(dir), joined.split("/").slice(0, capacity));
+        const walk = directories.lstatComponents(Number(dir), joined.split("/").slice(0, capacity));
         const found = encodeComponentWalk(walk, capacity);
         return kernel.write(stats, found.stats) && kernel.write(outcome, found.outcome) ? found.count : EFAULT;
       }),
     host_readlinkat: (dir, name, nameLength, target, targetLength) => lookUp(name, nameLength, (entry) => {
-      const bytes = encoder.encode(lookups.readlinkat(Number(dir), entry)).subarray(0, targetLength);
+      const bytes = encoder.encode(directories.readlinkat(Number(dir), entry)).subarray(0, targetLength);
       return kernel.write(target, bytes) ? bytes.length : EFAULT;
+    }),
+    host_mkdirat: (dir, name, nameLength, mode) =>
+      lookUp(name, nameLength, (entry) => (directories.mkdirat(Number(dir), entry, mode), 0)),
+    host_unlinkat: (dir, name, nameLength, flags) =>
+      lookUp(name, nameLength, (entry) => (directories.unlinkat(Number(dir), entry, flags), 0)),
+    host_renameat: (oldDir, oldName, oldLength, newDir, newName, newLength) =>
+      lookUpTwo(oldName, oldLength, newName, newLength, (from, to) =>
+        directories.renameat(Number(oldDir), from, Number(newDir), to)),
+    host_linkat: (oldDir, oldName, oldLength, newDir, newName, newLength) =>
+      lookUpTwo(oldName, oldLength, newName, newLength, (from, to) =>
+        directories.linkat(Number(oldDir), from, Number(newDir), to)),
+    host_symlinkat: (target, targetLength, dir, name, nameLength) =>
+      lookUpTwo(target, targetLength, name, nameLength, (text, entry) =>
+        directories.symlinkat(text, Number(dir), entry)),
+    // 0 when the native file system recorded the time of the change, else 1.
+    host_fchmodat: (dir, name, nameLength, mode) =>
+      lookUp(name, nameLength, (entry) => directories.fchmodat(Number(dir), entry, mode) ? 0 : 1),
+    host_fchmod: (handle, mode) => withFile(handle, (file) => directories.fchmod(file, mode) ? 0 : 1),
+    host_utimensat: (dir, name, nameLength, atimeSec, atimeNsec, mtimeSec, mtimeNsec) =>
+      lookUp(name, nameLength, (entry) => (directories.utimensatAt(
+        Number(dir), entry, Number(atimeSec), Number(atimeNsec), Number(mtimeSec), Number(mtimeNsec)), 0)),
+    host_ftruncate: (handle, length) => withFile(handle, ({ fd }) => {
+      if (length < 0n) return EINVAL;
+      if (length > BigInt(Number.MAX_SAFE_INTEGER)) return EOVERFLOW;
+      return fs.ftruncateSync(fd, Number(length)), 0;
     }),
   };
 }
