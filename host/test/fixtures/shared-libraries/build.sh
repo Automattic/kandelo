@@ -32,6 +32,8 @@ library top "$OUT" -L"$OUT/link" -lbase
 program "$OUT/program-a" $PROGRAM_CC "$SRC/program-a.c" -L"$OUT/link" -ltop -lbase
 program "$OUT/program-b" $PROGRAM_CC "$SRC/program-b.c" -L"$OUT/link" -ltop -lbase
 program "$OUT/program-b-runpath" $PROGRAM_CC "$SRC/program-b.c" -L"$OUT/link" -ltop -lbase -Wl,-rpath,/opt/fixture/lib
+program "$OUT/program-b-origin" $PROGRAM_CC "$SRC/program-b.c" -L"$OUT/link" -ltop -lbase \
+    -Wl,-rpath,'/none:$ORIGIN/../lib:${ORIGIN}/none'
 # A program that opens the libraries by name instead of linking them.
 program "$OUT/program-c" $STATIC_CC -O2 -ldl "$SRC/program-c.c" -Wl,--export-dynamic \
     $(printf -- "-Wl,-u,%s " puts fflush strcat strstr dlclose __cxa_atexit)

@@ -68,11 +68,10 @@ describe.skipIf(!available)("GNU build tools inside Kandelo (Node host, build im
     expect(configureLog).toMatch(/checking whether we are cross compiling\.\.\. no/);
     expect(configureLog).toMatch(/checking for greeting >= 1\.0\.\.\. yes/);
     expect(configureLog).toMatch(/checking whether to use NLS\.\.\. yes/);
-    // Kandelo executables cannot link against shared libraries, but
-    // dlopen loads side modules: the shipped libtool describes that loader
-    // and builds only -module libraries shared (guest-plugins.test.ts);
-    // calc's convenience library is linked in statically.
-    expect(configureLog).toMatch(/checking dynamic linker characteristics\.\.\. Kandelo dlopen \(modules only\)/);
+    // The shipped libtool describes Kandelo's shared libraries
+    // (guest-plugins.test.ts); calc's convenience library is linked in
+    // statically.
+    expect(configureLog).toMatch(/checking dynamic linker characteristics\.\.\. Kandelo libc/);
     expect(configureLog).toMatch(/checking whether to build shared libraries\.\.\. yes/);
 
     expect(read("version.out")).toBe("calc (kandelo-calc) 1.0\nhello from pkg-config\n");

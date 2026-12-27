@@ -84,6 +84,17 @@ describe.each([["wasm32", "sysroot"], ["wasm64", "sysroot64"]])("%s programs lin
     expect((await machine.run("/bin/program-b")).exitCode).toBe(127);
   });
 
+  it.skipIf(!ready)("finds them beside the program through $ORIGIN in its run path", { timeout: 60_000 }, async () => {
+    const program = join(out, "program-b-origin.wasm");
+    await boot({ ...files("/opt/fixture/lib"), "/opt/fixture/bin/program-b": program, "/bin/program-b-origin": program });
+    expect(await machine.run("/opt/fixture/bin/program-b", ["program-b"])).toEqual(PROGRAM_B_OUTPUT);
+    // The directory is the program's own, so a copy elsewhere finds nothing.
+    expect((await machine.run("/bin/program-b-origin", ["program-b"])).exitCode).toBe(127);
+    // Only a run path expands it.
+    expect((await machine.run("/bin/program-b", ["program-b"], ["LD_LIBRARY_PATH=$ORIGIN/../opt/fixture/lib"])).exitCode)
+      .toBe(127);
+  });
+
   it.skipIf(!ready).each([
     ["a missing library", { "/usr/lib/libtop.so.1": undefined }, "library not found in the library search path: libtop.so.1"],
     ["a missing dependency of a library", { "/usr/lib/libbase.so.1": undefined },

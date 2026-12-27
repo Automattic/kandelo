@@ -1,4 +1,4 @@
-/* An ordinary installed library: Libtool builds it static only. */
+/* A shared library that the program use-counter is linked against. */
 int counter_next(void) {
     static int n;
     return ++n;

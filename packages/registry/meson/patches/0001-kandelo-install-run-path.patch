@@ -1,0 +1,65 @@
+# Rewrite the run path of a program when Meson installs it.
+#
+# A program Meson links against a shared library of its project has a run
+# path to it in the build tree. `meson install` replaces that with the
+# project's install_rpath, which it can do in ELF, Mach-O and XCOFF files.
+# It ignored Kandelo's WebAssembly programs, so an installed program kept
+# the build tree's run path and did not get the one the project asked for.
+#
+# Exit: Drop once upstream Meson supports Kandelo's run paths.
+--- a/mesonbuild/scripts/depfixer.py
++++ b/mesonbuild/scripts/depfixer.py
+@@ -728,7 +728,44 @@
+         with Elf(fname, verbose) as e:
+             # note: e.get_rpath() and e.get_runpath() may be useful
+             e.fix_rpath(fname, rpath_dirs_to_remove, new_rpath)
++
++def fix_wasm(fname: str, rpath_dirs_to_remove: T.Set[bytes], new_rpath: T.Optional[bytes]) -> bool:
++    """Fix the run path of a WebAssembly program for Kandelo.
+ 
++    Its linker writes a data segment that its C library reads at startup. It
++    starts with little-endian 32-bit words: the magic "KDL1", the segment's
++    size, two counts and the run path's offset in the segment, or 0. The run
++    path is a NUL-terminated string. Libraries have none. Returns whether the
++    file is a WebAssembly module.
++    """
++    with open(fname, 'rb') as f:
++        if f.read(4) != b'\0asm':
++            return False
++        content = b'\0asm' + f.read()
++    if new_rpath is None:
++        return True
++    at = content.find(b'KDL1')
++    while at != -1 and at + 24 <= len(content):
++        size, _, _, offset = struct.unpack_from('<4I', content, at + 4)
++        end = content.find(b'\0', at + offset, at + size)
++        if 24 <= offset < size <= len(content) - at and end != -1:
++            break
++        at = content.find(b'KDL1', at + 1)
++    else:
++        return True
++    old = content[at + offset:end]
++    # Keep old entries, except the build's own and the X padding.
++    paths: OrderedSet[bytes] = OrderedSet(new_rpath.split(b':') if new_rpath else [])
++    paths.update(p for p in old.split(b':') if p.strip(b'X') and p not in rpath_dirs_to_remove)
++    new = b':'.join(paths)
++    if len(old) < len(new):
++        raise SystemExit(f'New run path must not be longer than the old one.\n Old: {old!r}\n New: {new!r}')
++    if new != old:
++        with open(fname, 'r+b') as f:
++            f.seek(at + offset)
++            f.write(new.ljust(len(old), b'\0'))
++    return True
++
+ def get_darwin_rpaths(fname: str) -> OrderedSet[str]:
+     p, out, _ = Popen_safe(['otool', '-l', fname], stderr=subprocess.DEVNULL)
+     if p.returncode != 0:
+@@ -824,7 +861,7 @@
+             return
+         if system == 'aix':
+             fix_aix(fname, rpath_dirs_to_remove, new_rpath, verbose)
+-        else:
++        elif not fix_wasm(fname, rpath_dirs_to_remove, new_rpath):
+             fix_elf(fname, rpath_dirs_to_remove, new_rpath, verbose)
+         return
+     except SystemExit as e:
