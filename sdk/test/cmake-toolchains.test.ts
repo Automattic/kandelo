@@ -40,9 +40,16 @@ if(NOT HAVE_PUTS OR HAVE_MISSING_FUNCTION)
   message(FATAL_ERROR "Incorrect link probes: puts=\${HAVE_PUTS} missing=\${HAVE_MISSING_FUNCTION}")
 endif()
 
+# Stops with an error if link-time optimization doesn't work.
+include(CheckIPOSupported)
+check_ipo_supported(LANGUAGES C)
+set(CMAKE_INTERPROCEDURAL_OPTIMIZATION ON)
+add_library(message STATIC message.c)
 add_executable(sdk_probe main.c)
+target_link_libraries(sdk_probe message)
 `);
-    writeFileSync(join(dir, "main.c"), '#include <stdio.h>\nint main(void) { return puts("SDK"); }\n');
+    writeFileSync(join(dir, "message.c"), 'const char *message(void) { return "SDK"; }\n');
+    writeFileSync(join(dir, "main.c"), '#include <stdio.h>\nconst char *message(void);\nint main(void) { return puts(message()); }\n');
     execFileSync("cmake", [
       "-S", dir, "-B", build,
       `-DCMAKE_TOOLCHAIN_FILE=${join(repo, "sdk", "cmake", toolchain)}`,
