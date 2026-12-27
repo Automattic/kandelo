@@ -67,6 +67,10 @@ inputs = [
   "host/src/vfs/storage-memory-budget.ts",
   "images/vfs/lib/positioned-image-targets.ts",
   "host/src/generated/program-extensions.ts",
+  "host/src/fork-resume-service.ts",
+  "host/src/program-bytes.ts",
+  "host/src/retirement-checks-service.ts",
+  "host/src/retirement-checks.ts",
   "host/src/program-extensions.ts",
   "host/src/wasm-module-reflection.ts",
 ]

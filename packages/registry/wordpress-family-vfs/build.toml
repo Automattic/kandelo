@@ -31,6 +31,7 @@ inputs = [
   "host/src/vfs",
   "host/src/file-offset.ts",
   "host/src/program-extensions.ts",
+  "host/src/program-bytes.ts",
   "host/src/generated/program-extensions.ts",
   "host/src/wasm-module-reflection.ts",
   "web-libs/kandelo-session/src/demo-config-vfs.ts",
