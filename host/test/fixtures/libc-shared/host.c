@@ -5,6 +5,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#ifdef FORKS
+#include <sys/wait.h>
+#endif
 #ifdef THREADS
 #include <pthread.h>
 static void *nothing(void *argument) { return argument; }
@@ -22,6 +25,11 @@ int main(int argc, char **argv)
 #ifdef THREADS
     pthread_t thread;
     if (pthread_create(&thread, 0, nothing, 0) || pthread_join(thread, 0)) return say("no threads");
+#endif
+#ifdef FORKS
+    pid_t child = fork();
+    if (!child) _exit(0);
+    if (child < 0 || waitpid(child, 0, 0) != child) return say("no fork");
 #endif
     void *library = dlopen(argv[1], RTLD_NOW);
     if (!library) return say(dlerror());

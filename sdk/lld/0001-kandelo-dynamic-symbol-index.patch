@@ -29,6 +29,10 @@
 #   addresses) and are not also Wasm exports. With -shared, no indexed
 #   symbol is an export; only a program on loader v3 can load the result.
 #   Its index also has a row for __wasm_call_ctors, which libc calls.
+# - MarkLive.cpp, MarkLive.h, Config.h, Driver.cpp: in a program that has fork
+#   and a live module mapper, also keep vfork, _Fork, forkpty, daemon and
+#   wordexp, which libc.so does not have. Without this, vim could not load
+#   Python's library, which uses forkpty, or Ruby's, which uses vfork.
 # - Writer.cpp: index the libc symbols that a program able to load modules
 #   contains, also without --export-dynamic, so that its modules can use them.
 # - MarkLive.cpp, InputFiles.cpp, InputFiles.h, Writer.cpp: let a program that
@@ -269,13 +273,16 @@
    // A tuple of (reference, extractedFile, sym). Used by --why-extract=.
    llvm::SmallVector<std::tuple<std::string, const InputFile *, const Symbol &>,
                      0>
-@@ -290,6 +357,10 @@ struct Ctx {
+@@ -290,6 +357,13 @@ struct Ctx {
  
  extern Ctx ctx;
  
 +// The functions of Kandelo's libc that start threads and end them.
 +inline constexpr llvm::StringLiteral kandeloThreadFunctions[] = {
 +    "pthread_create", "pthread_cancel", "thrd_create", "thrd_exit"};
++// The functions of Kandelo's libc that fork, besides fork itself.
++inline constexpr llvm::StringLiteral kandeloForkFunctions[] = {
++    "vfork", "_Fork", "forkpty", "daemon", "wordexp"};
 +
  void errorOrWarn(const llvm::Twine &msg);
  
@@ -525,7 +532,7 @@
    ctx.arg.shlibSigCheck = !args.hasArg(OPT_no_shlib_sigcheck);
    ctx.arg.stripAll = args.hasArg(OPT_strip_all);
    ctx.arg.stripDebug = args.hasArg(OPT_strip_debug);
-@@ -845,6 +1008,496 @@ static Symbol *handleUndefined(StringRef name, const char *option) {
+@@ -845,6 +1008,509 @@ static Symbol *handleUndefined(StringRef name, const char *option) {
    return sym;
  }
  
@@ -699,6 +706,19 @@
 +}
 +
 +// Kandelo: --as-needed. Forget the libraries no input uses, as ld does.
++// Whether the program uses fork, before unused code is removed. The SDK gives
++// every program an object that defines it.
++static bool usesFork() {
++  auto *fork = dyn_cast_or_null<DefinedFunction>(symtab->find("fork"));
++  if (!fork)
++    return false;
++  auto refers = [&](InputFile *file) {
++    return file != fork->getFile() && is_contained(file->getSymbols(), fork);
++  };
++  return ctx.arg.kandeloForkForPlugins || fork->forceExport ||
++         any_of(ctx.objectFiles, refers) || any_of(ctx.bitcodeFiles, refers);
++}
++
 +static void dropUnneededLibraries() {
 +  if (llvm::none_of(ctx.sharedFiles, [](SharedFile *f) { return f->asNeeded; }))
 +    return;
@@ -1022,7 +1042,7 @@
  static void handleLibcall(StringRef name) {
    Symbol *sym = symtab->find(name);
    if (sym && sym->isLazy() && isa<BitcodeFile>(sym->getFile())) {
-@@ -1283,7 +1936,8 @@ static void splitSections() {
+@@ -1283,7 +1949,8 @@ static void splitSections() {
  
  static bool isKnownZFlag(StringRef s) {
    // For now, we only support a very limited set of -z flags
@@ -1032,7 +1052,7 @@
  }
  
  // Report a warning for an unknown -z option.
-@@ -1395,6 +2049,16 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
+@@ -1395,6 +2062,19 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
    for (auto *arg : args.filtered(OPT_undefined))
      handleUndefined(arg->getValue(), "<internal>");
  
@@ -1045,11 +1065,14 @@
 +  linkKandeloLibraries();
 +  if (errorCount())
 +    return;
++  if (!ctx.arg.shared && findKandeloModuleMap() && usesFork())
++    for (StringRef name : kandeloForkFunctions)
++      handleUndefined(name, "<plugins>");
 +
    // Handle the `--export <sym>` options
    // This works like --undefined but also exports the symbol if its found
    for (auto &iter : ctx.arg.exportedSymbols)
-@@ -1503,6 +2167,8 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
+@@ -1503,6 +2183,8 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
      symtab->handleWeakUndefines();
    }
  
@@ -1058,23 +1081,16 @@
    if (entrySym)
      entrySym->setHidden(false);
  
-@@ -1519,6 +2185,23 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
+@@ -1519,6 +2201,16 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
    // Do size optimizations: garbage collection
    markLive();
  
 +  // Side modules can bind the process fork entry when the main program
 +  // already links it. The mapping import alone does not make a program fork.
-+  // Any process-owned loader version's mapping import counts.
-+  for (StringRef name : {"__kandelo_map_module_v3", "__kandelo_map_module_v2",
-+                         "__kandelo_map_module_v1"}) {
-+    Symbol *map = symtab->find(name);
-+    if (!map || !map->isLive() || !isa<UndefinedFunction>(map))
-+      continue;
++  if (Symbol *map = findKandeloModuleMap(); map && map->isLive())
 +    if (Symbol *fork = symtab->find("fork");
 +        fork && fork->isLive() && isa<DefinedFunction>(fork))
 +      fork->forceExport = true;
-+    break;
-+  }
 +
 +  defineKandeloLibraryAddresses();
 +  defineKandeloThreadLocals();
@@ -1454,7 +1470,22 @@
  
  #define DEBUG_TYPE "lld"
  
-@@ -142,6 +143,56 @@ void MarkLive::run() {
+@@ -52,6 +53,14 @@ private:
+ 
+ } // namespace
+ 
++Symbol *findKandeloModuleMap() {
++  for (StringRef name : {"__kandelo_map_module_v3", "__kandelo_map_module_v2",
++                         "__kandelo_map_module_v1"})
++    if (Symbol *map = symtab->find(name); map && isa<UndefinedFunction>(map))
++      return map;
++  return nullptr;
++}
++
+ void MarkLive::enqueue(Symbol *sym) {
+   if (!sym || sym->isLive())
+     return;
+@@ -142,6 +151,61 @@ void MarkLive::run() {
  
    mark();
  
@@ -1462,13 +1493,9 @@
 +  // survives the final link. Threads alone do not: wasm-fork-instrument
 +  // gives a program that can map modules table barriers that reconcile each
 +  // pthread Worker's table, with or without fork.
-+  // Any process-owned loader version's mapping import counts.
-+  Symbol *map = nullptr;
-+  for (StringRef name : {"__kandelo_map_module_v3", "__kandelo_map_module_v2",
-+                         "__kandelo_map_module_v1"})
-+    if (Symbol *candidate = symtab->find(name);
-+        candidate && candidate->isLive() && isa<UndefinedFunction>(candidate))
-+      map = candidate;
++  Symbol *map = findKandeloModuleMap();
++  if (map && !map->isLive())
++    map = nullptr;
 +  if (!ctx.arg.shared && ctx.arg.kandeloForkForPlugins && map) {
 +    auto *fork = dyn_cast_or_null<DefinedFunction>(symtab->find("fork"));
 +    if (!fork) {
@@ -1476,6 +1503,15 @@
 +      return;
 +    }
 +    enqueue(fork);
++    mark();
++  }
++  // Modules get the rest of the functions that fork from the program too. They
++  // add little to a program that has fork.
++  if (Symbol *fork = symtab->find("fork");
++      !ctx.arg.shared && map && fork && fork->isLive()) {
++    for (StringRef name : kandeloForkFunctions)
++      if (auto *function = dyn_cast_or_null<DefinedFunction>(symtab->find(name)))
++        enqueue(function);
 +    mark();
 +  }
 +  // Modules start threads through the program, because libc.so does not have
@@ -1511,7 +1547,7 @@
    // If we have any non-discarded init functions, mark `__wasm_call_ctors` as
    // live so that we assign it an index and call it.
    if (isCallCtorsLive())
-@@ -174,6 +225,11 @@ void MarkLive::mark() {
+@@ -174,6 +238,11 @@ void MarkLive::mark() {
            continue;
        }
  
@@ -1523,6 +1559,23 @@
        enqueue(sym);
      }
    }
+--- a/lld/wasm/MarkLive.h
++++ b/lld/wasm/MarkLive.h
+@@ -11,8 +11,14 @@
+ 
+ namespace lld::wasm {
+ 
++class Symbol;
++
+ void markLive();
+ 
++// The import that Kandelo's loader maps modules with, of any loader version,
++// or null when the link has no loader.
++Symbol *findKandeloModuleMap();
++
+ } // namespace lld::wasm
+ 
+ #endif // LLD_WASM_MARKLIVE_H
 --- a/lld/wasm/Options.td
 +++ b/lld/wasm/Options.td
 @@ -38,6 +38,17 @@ multiclass B<string name, string help1, string help2> {
@@ -2106,7 +2159,7 @@
  
      StringRef name = sym->getName();
      LLVM_DEBUG(dbgs() << "Export: " << name << "\n");
-@@ -1071,6 +1193,412 @@ OutputSegment *Writer::createOutputSegment(StringRef name) {
+@@ -1071,6 +1193,413 @@ OutputSegment *Writer::createOutputSegment(StringRef name) {
    return s;
  }
  
@@ -2167,7 +2220,8 @@
 +      flags |= KandeloRowPrivate;
 +    if (!sym->isExported() && !fromLibc &&
 +        !(offers && !sym->isHidden() &&
-+          (isAllocator(sym->getName()) || isLoader(sym->getName()))))
++          (isAllocator(sym->getName()) || isLoader(sym->getName()))) &&
++        !(offers && is_contained(kandeloForkFunctions, sym->getName())))
 +      continue;
 +    auto *function = dyn_cast<DefinedFunction>(sym);
 +    if (!function && !isa<DefinedData>(sym))
@@ -2519,7 +2573,7 @@
  void Writer::createOutputSegments() {
    for (ObjFile *file : ctx.objectFiles) {
      for (InputChunk *segment : file->segments) {
-@@ -1092,6 +1620,23 @@ void Writer::createOutputSegments() {
+@@ -1092,6 +1621,23 @@ void Writer::createOutputSegments() {
      }
    }
  
@@ -2543,7 +2597,7 @@
    // Sort segments by type, placing .bss last. Note that one requirement of
    // this sort is that all eventually-active segments must come first in
    // case `combineActiveOutputSegments` is used. When combined the relative
-@@ -1551,16 +2096,43 @@ void Writer::createApplyDataRelocationsFunction() {
+@@ -1551,16 +2097,43 @@ void Writer::createApplyDataRelocationsFunction() {
    LLVM_DEBUG(dbgs() << "createApplyDataRelocationsFunction\n");
    // First write the body's contents to a string.
    std::string bodyContent;
@@ -2592,7 +2646,7 @@
        LLVM_DEBUG(dbgs() << "skipping empty __wasm_apply_data_relocs\n");
        return;
      }
-@@ -1569,14 +2141,35 @@ void Writer::createApplyDataRelocationsFunction() {
+@@ -1569,14 +2142,35 @@ void Writer::createApplyDataRelocationsFunction() {
  
    // __wasm_apply_data_relocs
    // Function that applies relocations to data segment post-instantiation.
@@ -2630,7 +2684,7 @@
  }
  
  void Writer::createApplyTLSRelocationsFunction() {
-@@ -1588,7 +2181,7 @@ void Writer::createApplyTLSRelocationsFunction() {
+@@ -1588,7 +2182,7 @@ void Writer::createApplyTLSRelocationsFunction() {
      for (const OutputSegment *seg : segments)
        if (seg->isTLS())
          for (const InputChunk *inSeg : seg->inputSegments)
@@ -2639,7 +2693,7 @@
  
      writeU8(os, WASM_OPCODE_END, "END");
    }
-@@ -1642,14 +2235,32 @@ void Writer::createCallCtorsFunction() {
+@@ -1642,14 +2236,32 @@ void Writer::createCallCtorsFunction() {
      raw_string_ostream os(bodyContent);
      writeUleb128(os, 0, "num locals");
  
@@ -2672,7 +2726,7 @@
  
      writeU8(os, WASM_OPCODE_END, "END");
    }
-@@ -1811,6 +2422,14 @@ void Writer::run() {
+@@ -1811,6 +2423,14 @@ void Writer::run() {
    log("-- layoutMemory");
    layoutMemory();
  
@@ -2687,7 +2741,7 @@
    if (!ctx.arg.relocatable) {
      // Create linker synthesized __start_SECNAME/__stop_SECNAME symbols
      // This has to be done after memory layout is performed.
-@@ -1857,8 +2476,15 @@ void Writer::run() {
+@@ -1857,8 +2477,15 @@ void Writer::run() {
    calculateImports();
    log("-- scanRelocations");
    scanRelocations();
@@ -2703,7 +2757,7 @@
    log("-- createSyntheticInitFunctions");
    createSyntheticInitFunctions();
    log("-- assignIndexes");
-@@ -1866,6 +2492,9 @@ void Writer::run() {
+@@ -1866,6 +2493,9 @@ void Writer::run() {
    log("-- calculateInitFunctions");
    calculateInitFunctions();
  
