@@ -206,7 +206,7 @@
  JS_PUBLIC_API SavedFrameResult GetSavedFrameFunctionDisplayName(
      JSContext* cx, JSPrincipals* principals, HandleObject savedFrame,
      MutableHandleString namep,
-@@ -1680,6 +1729,20 @@
+@@ -1682,6 +1731,20 @@
                                    iter.pc(), &activation, sourceKind,
                                    metadata)) {
          return false;
@@ -227,7 +227,7 @@
        }
      }
  
-@@ -1822,11 +1885,15 @@
+@@ -1824,11 +1887,15 @@
                                    location.line(), location.column(), callee->fullDisplayAtom(),
                                    causeAtom, nullptr, callee->realm()->principals(), script->mutedErrors(),
                                    Nothing(), nullptr, nullptr, CaptureScriptKind(script), metadata)) return false;
@@ -243,7 +243,7 @@
    frame.set(cachedParentFrame);
    for (size_t i = stackChain.length(); i != 0; i--) {
      MutableHandle<SavedFrame::Lookup> lookup = stackChain[i - 1];
-@@ -1847,9 +1914,26 @@
+@@ -1849,9 +1916,26 @@
        }
      }
  
@@ -273,7 +273,7 @@
      }
  
      if (capture.is<JS::AllFrames>() && lookup.framePtr()) {
-@@ -1861,6 +1945,7 @@
+@@ -1863,6 +1947,7 @@
      }
    }
  

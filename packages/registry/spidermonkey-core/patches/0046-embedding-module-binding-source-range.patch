@@ -219,7 +219,7 @@ diff --git a/js/src/vm/ErrorObject.cpp b/js/src/vm/ErrorObject.cpp
 index 912a673..1ef8fad 100644
 --- a/js/src/vm/ErrorObject.cpp
 +++ b/js/src/vm/ErrorObject.cpp
-@@ -1228,6 +1228,7 @@ bool CopyExtraData(JSContext* cx, uint8_t** cursor, JSErrorReport* copy,
+@@ -1240,6 +1240,7 @@ bool CopyExtraData(JSContext* cx, uint8_t** cursor, JSErrorReport* copy,
    copy->isMuted = report->isMuted;
    copy->exnType = report->exnType;
    copy->isWarning_ = report->isWarning_;

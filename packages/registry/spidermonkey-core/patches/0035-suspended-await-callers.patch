@@ -102,7 +102,7 @@
  class AsyncGeneratorObject;
 --- a/js/src/vm/ErrorObject.cpp
 +++ b/js/src/vm/ErrorObject.cpp
-@@ -1123,7 +1123,7 @@
+@@ -1135,7 +1135,7 @@
      RootedObject stack(cx);
      if (*limit > 0) {
        if (!CaptureCurrentStack(
@@ -141,16 +141,16 @@
  #include "vm/JSScript.h"
  #include "vm/Realm.h"
  #include "vm/SavedFrame.h"
-@@ -1104,7 +1107,7 @@
+@@ -1106,7 +1109,7 @@
      if (handled) stack.set(nullptr);
      return true;
    }
--  return CaptureCurrentStack(cx, stack, StackCapture(MaxFrames(limit)), startAfter);
-+  return CaptureCurrentStack(cx, stack, StackCapture(MaxFrames(limit, handled)), startAfter);
+-  return CaptureCurrentStack(cx, stack, StackCapture(MaxFrames(limit)), start);
++  return CaptureCurrentStack(cx, stack, StackCapture(MaxFrames(limit, handled)), start);
  }
  
  JS_PUBLIC_API bool InitEmbeddingErrorStack(
-@@ -1485,6 +1488,24 @@
+@@ -1487,6 +1490,24 @@
    return capture.match(m);
  }
  
@@ -175,7 +175,7 @@
  bool SavedStacks::insertFrames(JSContext* cx, MutableHandle<SavedFrame*> frame,
                                 JS::StackCapture&& capture,
                                 HandleObject startAtObj) {
-@@ -1635,25 +1656,8 @@
+@@ -1637,25 +1658,8 @@
      // chain.
      if (seenStartAt) {
        framePushed = true;
@@ -203,7 +203,7 @@
        RefPtr<NativeFrameMetadata> metadata;
        if (!iter.isWasm() && cx->embedderFrameMetadataCapture) {
          NativeFrameMetadata* owned = nullptr;
-@@ -1770,6 +1774,42 @@
+@@ -1772,6 +1776,42 @@
      }
    }
  
@@ -246,7 +246,7 @@
    // Iterate through |stackChain| in reverse order and get or create the
    // actual SavedFrame instances.
    frame.set(cachedParentFrame);
-@@ -2015,13 +2055,17 @@
+@@ -2017,13 +2057,17 @@
    }
  
    RootedScript script(cx, iter.script());

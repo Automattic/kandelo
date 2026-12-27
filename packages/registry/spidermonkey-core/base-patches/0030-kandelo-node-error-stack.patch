@@ -6,33 +6,43 @@
 # created internally by SpiderMonkey. Wrapping the public Error constructor
 # in the bridge misses those errors. Keep engine creation/capture hooks;
 # Node's CallSite formatting, caching and prepareStackTrace policy belong
-# in the bridge. The guest OS cannot observe these internal JavaScript
-# events.
+# in the bridge. The limit hook also receives the new.target an Error is
+# constructed for, which only the engine knows at capture time, and may name
+# the function whose frames the capture omits. The bridge uses this for V8's
+# rule that Error subclass constructor frames are left out. The guest OS
+# cannot observe these internal JavaScript events.
 #
 # Retained provisionally; see README.md: Future work: platform omissions.
 
 --- a/js/public/Stack.h
 +++ b/js/public/Stack.h
-@@ -145,6 +145,25 @@
+@@ -145,6 +145,32 @@
      StackCapture&& capture = StackCapture(AllFrames()),
      HandleObject startAfter = nullptr);
 
 +
 +/**
 + * Optional embedding policy for Error stacks. A limit hook sets handled only
-+ * for realms it owns; zero then captures no frames. The created hook can
-+ * install real lazy preparation/accessors using the captured SavedFrame chain.
-+ * Other realms keep the original engine behavior. Hooks must preserve pending
-+ * exceptions and return false on failure; they must not fabricate frame data.
++ * for realms it owns; zero then captures no frames. newTarget is the
++ * constructor an Error is being constructed for when it is not the native
++ * Error constructor itself (a subclass or Reflect.construct), otherwise null.
++ * When the engine has no startAfter function, the hook may set one; the
++ * capture then omits frames through that function's newest frame. The created
++ * hook can install real lazy preparation/accessors using the captured
++ * SavedFrame chain. Other realms keep the original engine behavior. Hooks must
++ * preserve pending exceptions and return false on failure; they must not
++ * fabricate frame data.
 + */
-+using ErrorStackLimitHook = bool (*)(JSContext*, uint32_t* limit, bool* handled);
++using ErrorStackLimitHook = bool (*)(JSContext*, HandleObject newTarget,
++                                     uint32_t* limit, bool* handled,
++                                     MutableHandleObject startAfter);
 +using ErrorStackCreatedHook = bool (*)(JSContext*, HandleObject target,
 +                                      HandleObject stack, bool* handled);
 +extern JS_PUBLIC_API void SetEmbeddingErrorStackHooks(
 +    JSRuntime* rt, ErrorStackLimitHook limit, ErrorStackCreatedHook created);
 +extern JS_PUBLIC_API bool CaptureCurrentStackForError(
 +    JSContext* cx, MutableHandleObject stack, uint32_t fallbackLimit,
-+    HandleObject startAfter = nullptr);
++    HandleObject startAfter = nullptr, HandleObject newTarget = nullptr);
 +extern JS_PUBLIC_API bool InitEmbeddingErrorStack(
 +    JSContext* cx, HandleObject target, HandleObject stack, bool* handled);
 +
@@ -52,7 +62,7 @@
    // Hooks called when script private references are created and destroyed.
 --- a/js/src/vm/SavedStacks.cpp
 +++ b/js/src/vm/SavedStacks.cpp
-@@ -1039,6 +1039,39 @@
+@@ -1039,6 +1039,41 @@
           (lastFrame || sb.append('\n'));
  }
 
@@ -65,19 +75,21 @@
 +
 +JS_PUBLIC_API bool CaptureCurrentStackForError(
 +    JSContext* cx, MutableHandleObject stack, uint32_t fallbackLimit,
-+    HandleObject startAfter) {
++    HandleObject startAfter, HandleObject newTarget) {
 +  js::AssertHeapIsIdle();
 +  CHECK_THREAD(cx);
 +  bool handled = false;
 +  uint32_t limit = fallbackLimit;
++  RootedObject start(cx, startAfter);
 +  auto hook = cx->runtime()->embeddingErrorStackLimit.ref();
-+  if (hook && !hook(cx, &limit, &handled)) return false;
++  if (hook && !hook(cx, newTarget, &limit, &handled, &start)) return false;
++  MOZ_ASSERT_IF(startAfter, start == startAfter);
 +  // MaxFrames(0) means unlimited to SavedStacks, not an empty error stack.
 +  if (limit == 0) {
 +    if (handled) stack.set(nullptr);
 +    return true;
 +  }
-+  return CaptureCurrentStack(cx, stack, StackCapture(MaxFrames(limit)), startAfter);
++  return CaptureCurrentStack(cx, stack, StackCapture(MaxFrames(limit)), start);
 +}
 +
 +JS_PUBLIC_API bool InitEmbeddingErrorStack(
@@ -94,26 +106,47 @@
                                      MutableHandleString stringp, size_t indent,
 --- a/js/src/vm/ErrorObject.cpp
 +++ b/js/src/vm/ErrorObject.cpp
-@@ -691,4 +691,6 @@
+@@ -327,7 +327,14 @@
+
+   mozilla::Maybe<uint32_t> limit = GetStackTraceLimit(cx);
+   RootedObject stack(cx);
+-  if (!CaptureStack(cx, &stack, limit.valueOr(0))) {
++  // Report a constructor other than the native Error constructor, so an
++  // embedding can choose which of its frames the stack keeps.
++  RootedObject newTarget(cx);
++  if (args.isConstructing() && &args.newTarget().toObject() != &args.callee()) {
++    newTarget = &args.newTarget().toObject();
++  }
++  if (!JS::CaptureCurrentStackForError(cx, &stack, limit.valueOr(0), nullptr,
++                                       newTarget)) {
+     return nullptr;
+   }
+
+@@ -691,4 +698,6 @@
    }
 
 +  bool handled;
 +  if (!JS::InitEmbeddingErrorStack(cx, errObject, stack, &handled)) return nullptr;
    return errObject;
  }
-@@ -1111,6 +1113,11 @@
+@@ -1111,6 +1120,16 @@
    }
 
    mozilla::Maybe<uint32_t> limit = GetStackTraceLimit(cx);
 +  bool embeddingHandled = false;
 +  uint32_t embeddingLimit = MAX_REPORTED_STACK_DEPTH;
 +  auto limitHook = cx->runtime()->embeddingErrorStackLimit.ref();
-+  if (limitHook && !limitHook(cx, &embeddingLimit, &embeddingHandled)) return false;
++  Rooted<JSObject*> start(cx, caller);
++  if (limitHook && !limitHook(cx, nullptr, &embeddingLimit, &embeddingHandled, &start)) {
++    return false;
++  }
++  MOZ_ASSERT_IF(caller, start == caller);
++  caller = start;
 +  if (embeddingHandled) limit = mozilla::Some(embeddingLimit);
    RootedValue stackVal(cx, UndefinedValue());
    if (limit.isSome()) {
      RootedObject stack(cx);
-@@ -1119,4 +1126,13 @@
+@@ -1119,4 +1140,13 @@
                cx, &stack, JS::StackCapture(JS::MaxFrames(*limit)), caller)) {
          return false;
 +      }
@@ -127,7 +160,7 @@
 +        return true;
        }
      }
-@@ -1295,10 +1311,7 @@
+@@ -1295,10 +1323,7 @@
 
  bool js::CaptureStack(JSContext* cx, MutableHandleObject stack,
                        uint32_t limit) {

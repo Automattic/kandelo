@@ -14,7 +14,7 @@
 
 --- a/js/src/vm/ErrorObject.cpp
 +++ b/js/src/vm/ErrorObject.cpp
-@@ -1930,6 +1930,35 @@
+@@ -1942,6 +1942,35 @@
    return copy;
  }
 

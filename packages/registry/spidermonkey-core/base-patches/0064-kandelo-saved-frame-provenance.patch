@@ -191,7 +191,7 @@
    initLine(lookup.line());
    initColumn(lookup.column());
    initFunctionDisplayName(lookup.functionDisplayName());
-@@ -1591,13 +1635,40 @@
+@@ -1593,13 +1637,40 @@
      // chain.
      if (seenStartAt) {
        framePushed = true;
