@@ -587,12 +587,12 @@ export class RemoteVirtualNetwork implements NetworkIO {
     if (!backend?.shutdown) throw Object.assign(new Error("EOPNOTSUPP"), {errno:95});
     backend.shutdown(handle,how);
   }
-  close(handle?: number): void {
+  close(handle?: number, reset = false): void {
     if (handle !== undefined) {
       this.connectErrors.delete(handle); this.localTcpConnecting.delete(handle);
-      if (this.tcp?.has(handle)) this.tcp.close(handle);
-      else if (this.localTcpHandles.delete(handle)) this.local?.close(handle);
-      else this.fallback?.close(handle);
+      if (this.tcp?.has(handle)) this.tcp.close(handle, reset);
+      else if (this.localTcpHandles.delete(handle)) this.local?.close(handle, reset);
+      else this.fallback?.close(handle, reset);
       return;
     }
     if (this.closed) return;

@@ -345,7 +345,7 @@ mod tests {
         ) -> Result<usize, wasm_posix_shared::Errno> {
             unimplemented!()
         }
-        fn host_net_close(&mut self, _: i32) -> Result<(), wasm_posix_shared::Errno> {
+        fn host_net_close(&mut self, _: i32, _: bool) -> Result<(), wasm_posix_shared::Errno> {
             unimplemented!()
         }
         fn host_net_listen(&mut self, _: i32, _: u16, _: &[u8; 4]) -> Result<(), wasm_posix_shared::Errno> {

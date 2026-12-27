@@ -302,12 +302,12 @@ export class SessionNetwork implements NetworkIO {
     this.fallback!.shutdown!(handle, how);
   }
 
-  close(handle: number): void {
+  close(handle: number, reset = false): void {
     if (this.resetHandles.delete(handle)) return;
     const service = this.serviceHandles.get(handle);
-    if (service) { this.serviceHandles.delete(handle); service.close(handle); return; }
-    if (this.segmentHandles.delete(handle)) { this.segment?.close(handle); return; }
-    this.fallback?.close(handle);
+    if (service) { this.serviceHandles.delete(handle); service.close(handle, reset); return; }
+    if (this.segmentHandles.delete(handle)) { this.segment?.close(handle, reset); return; }
+    this.fallback?.close(handle, reset);
   }
 
   getaddrinfo(hostname: string): Uint8Array {

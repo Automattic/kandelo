@@ -104,7 +104,6 @@ PATCH_SET=(
     "listen-success-exit.patch"
     "udp-listen-single-socket.patch"
     "disable-pktinfo.patch"
-    "disable-abortive-linger.patch"
 )
 echo "==> Verifying Kandelo netcat portability patches..."
 for patch_name in "${PATCH_SET[@]}"; do
@@ -138,11 +137,6 @@ fi
 
 if ! grep -q "/\\* #  define USE_PKTINFO \\*/" src/netcat.h; then
     echo "ERROR: disable-pktinfo.patch is missing from src/netcat.h" >&2
-    exit 1
-fi
-
-if ! grep -q "Kandelo cannot yet model abortive SO_LINGER" src/network.c; then
-    echo "ERROR: disable-abortive-linger.patch is missing from src/network.c" >&2
     exit 1
 fi
 

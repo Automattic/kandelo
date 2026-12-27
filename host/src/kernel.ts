@@ -2304,8 +2304,8 @@ export class WasmPosixKernel {
             this.io.network.shutdown(handle, how); return 0;
           } catch (error: any) { return Number.isInteger(error?.errno) && error.errno > 0 && error.errno <= 4095 ? -error.errno : -5; }
         },
-        host_net_close: (handle: number): number => {
-          return this.#hostNetClose(handle);
+        host_net_close: (handle: number, reset: number): number => {
+          return this.#hostNetClose(handle, reset !== 0);
         },
         host_net_listen: (fd: number, port: number, addrA: number, addrB: number, addrC: number, addrD: number): number => {
           return this.#hostNetListen(fd, port, addrA, addrB, addrC, addrD);
@@ -4681,10 +4681,10 @@ export class WasmPosixKernel {
     }
   }
 
-  #hostNetClose(handle: number): number {
+  #hostNetClose(handle: number, reset: boolean): number {
     if (!this.io.network) return 0;
     try {
-      this.io.network.close(handle);
+      this.io.network.close(handle, reset);
       return 0;
     } catch {
       return 0;

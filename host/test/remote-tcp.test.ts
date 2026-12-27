@@ -99,6 +99,15 @@ describe('bounded remote TCP', () => {
     for(let i=0;i<20;i++) { expect(client.send(new Uint8Array(16384),0)).toBe(16384); p.drain(); }
     expect(p.b.streamCount).toBe(1); client.close(); p.drain(); expect(p.a.streamCount).toBe(0); expect(p.b.streamCount).toBe(0);
   });
+  it('resets on close when asked, unless both ends have sent a FIN', () => {
+    const p = pair();
+    const open = p.connect(); open.client.close(true); p.drain();
+    errno(() => open.server.recv(1, 0), 104);
+    const q = pair();
+    const done = q.connect(); done.client.shutdown(1); done.server.shutdown(1); q.drain();
+    done.client.close(true); q.drain();
+    expect(done.server.recv(1, 0)).toHaveLength(0);
+  });
   it('aborts both directions and preserves data the surviving peer received', () => {
     const p = pair();
     const { client, server } = p.connect();

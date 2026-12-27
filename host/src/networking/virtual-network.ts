@@ -170,7 +170,9 @@ class VirtualTcpPeer implements TcpConnectionPeer {
     }
   }
 
-  close(): void {
+  close(reset = false): void {
+    // Once both ends have sent a FIN, a reset tells the peer nothing.
+    if (reset && !(this.writeClosed && this.peer?.writeClosed)) { this.abort(); return; }
     notifyReadiness(this);
     if (this.peer) notifyReadiness(this.peer);
     this.writeClosed = true;
@@ -641,9 +643,9 @@ export class VirtualNetworkBackend implements NetworkIO {
     conn.shutdown(how);
   }
 
-  close(handle: number): void {
+  close(handle: number, reset = false): void {
     const conn = this.connections.get(handle);
-    if (conn) conn.close();
+    if (conn) conn.close(reset);
     this.connections.delete(handle);
     this.localEndpoints.delete(handle);
     this.connectErrors.delete(handle);

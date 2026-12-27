@@ -324,7 +324,7 @@ unsafe extern "C" {
     fn host_net_readiness_generation(handle: i32, direction: u32) -> i64;
     fn host_net_local_endpoint(handle: i32) -> i64;
     fn host_net_shutdown(handle: i32, how: u32) -> i32;
-    fn host_net_close(handle: i32) -> i32;
+    fn host_net_close(handle: i32, reset: u32) -> i32;
     fn host_net_listen(
         fd: i32,
         port: u32,
@@ -1148,8 +1148,8 @@ impl HostIO for WasmHostIO {
     fn host_net_shutdown(&mut self, handle: i32, how: u32) -> Result<(), Errno> {
         i32_to_result(unsafe { host_net_shutdown(handle, how) })
     }
-    fn host_net_close(&mut self, handle: i32) -> Result<(), Errno> {
-        let result = unsafe { host_net_close(handle) };
+    fn host_net_close(&mut self, handle: i32, reset: bool) -> Result<(), Errno> {
+        let result = unsafe { host_net_close(handle, u32::from(reset)) };
         i32_to_result(result)
     }
 
@@ -16941,9 +16941,9 @@ pub extern "C" fn kernel_inject_connection(
     if sock.state != SocketState::Listening {
         return -(Errno::EINVAL as i32);
     }
-    // The injected transport does not yet carry the listener's linger
-    // contract through final close. Leave its accept queue untouched.
-    if sock.linger_onoff != 0 {
+    // The accepted socket inherits the listener's linger, and its close can't
+    // wait for the host's queue yet. Leave the accept queue untouched.
+    if sock.linger_onoff != 0 && sock.linger_seconds != 0 {
         return -(Errno::EOPNOTSUPP as i32);
     }
     let shared_idx = match sock.shared_backlog_idx {
@@ -17021,6 +17021,16 @@ pub extern "C" fn kernel_tcp_connection_id(recv: u32, send: u32) -> u32 {
     } else {
         0
     }
+}
+/// Whether the machine's end closed this injected connection with a reset:
+/// 1 if so, 0 if not or if the pipe now carries another connection. The host
+/// then resets the outside peer instead of ending the connection in order.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_tcp_connection_owner_reset(send: u32, token: u32) -> i32 {
+    let pipes = unsafe { crate::pipe::global_pipe_table() };
+    i32::from(pipes.get(send as usize).is_some_and(|pipe| {
+        token != 0 && pipe.tcp_connection_id() == token && pipe.was_reset_by_owner()
+    }))
 }
 /// Reset only backing still carrying this connection's identity. A half-close
 /// may have released one pipe; its index must not authorize its replacement.

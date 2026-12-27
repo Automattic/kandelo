@@ -161,7 +161,7 @@ impl HostIO for MutableHost {
     ) -> Result<usize, Errno> {
         panic!("recv")
     }
-    fn host_net_close(&mut self, _handle: i32) -> Result<(), Errno> {
+    fn host_net_close(&mut self, _handle: i32, _reset: bool) -> Result<(), Errno> {
         panic!("net close")
     }
     fn host_net_listen(&mut self, _fd: i32, _port: u16, _address: &[u8; 4]) -> Result<(), Errno> {

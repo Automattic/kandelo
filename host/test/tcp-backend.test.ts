@@ -234,6 +234,31 @@ describe("TcpNetworkBackend", () => {
   });
 });
 
+describe("TcpNetworkBackend close", () => {
+  it.each([
+    ["in order by default", false, "end"],
+    ["with a reset when asked", true, "ECONNRESET"],
+  ])("ends the connection %s", async (_name, reset, expected) => {
+    let resolveEnding!: (ending: string) => void;
+    const ending = new Promise<string>((resolve) => { resolveEnding = resolve; });
+    const server = net.createServer((socket) => {
+      socket.resume();
+      socket.on("end", () => resolveEnding("end"));
+      socket.on("error", (error: NodeJS.ErrnoException) => resolveEnding(error.code ?? "error"));
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    try {
+      const backend = new TcpNetworkBackend();
+      backend.connect(11, LOOPBACK, (server.address() as net.AddressInfo).port);
+      await waitForConnected(backend, 11);
+      backend.close(11, reset);
+      expect(await ending).toBe(expected);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+});
+
 describe('Node TCP host shutdown',()=>{
  it('sends FIN while preserving reads and exposes its NAT-side local endpoint',async()=>{
   const server=net.createServer({allowHalfOpen:true},socket=>{socket.on('data',()=>{});socket.on('end',()=>socket.end('reply'));});

@@ -62,7 +62,7 @@ impl HostIO for ScriptedHost {
     fn host_net_connect_status(&mut self, _: i32) -> Result<(), Errno> { unimplemented!() }
     fn host_net_send(&mut self, _: i32, _: &[u8], _: u32) -> Result<usize, Errno> { unimplemented!() }
     fn host_net_recv(&mut self, _: i32, _: u32, _: u32, _: &mut [u8]) -> Result<usize, Errno> { unimplemented!() }
-    fn host_net_close(&mut self, _: i32) -> Result<(), Errno> { unimplemented!() }
+    fn host_net_close(&mut self, _: i32, _: bool) -> Result<(), Errno> { unimplemented!() }
     fn host_net_listen(&mut self, _: i32, _: u16, _: &[u8; 4]) -> Result<(), Errno> { unimplemented!() }
     fn host_getaddrinfo(&mut self, _: &[u8], _: &mut [u8]) -> Result<usize, Errno> { unimplemented!() }
 }

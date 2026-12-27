@@ -462,9 +462,11 @@ describe.skipIf(!ncPath)("virtual network nc integration", () => {
     const server = serverResult.value;
     const client = clientResult.value;
 
-    expect(server.exitCode).toBe(0);
-    expect(server.stderr).toBe("");
-    expect(server.stdout).toContain("from-nc\n");
+    // GNU netcat closes with SO_LINGER and no time to linger, so the server
+    // reads the data and then the reset, which it reports as an error.
+    expect(server.stdout).toBe("from-nc\n");
+    expect(server.stderr).toBe("read(net): Connection reset by peer\n");
+    expect(server.exitCode).toBe(1);
     expect(client.exitCode).toBe(0);
   }, 15_000);
 

@@ -310,8 +310,9 @@ export interface TcpConnectionPeer {
   readinessGeneration?(direction: number): bigint;
   /** Disable one or both directions without resetting the connection. */
   shutdown(how: number): void;
-  /** Orderly close: flush/FIN the write half and orphan the receive half. */
-  close(): void;
+  /** Orderly close: flush/FIN the write half and orphan the receive half.
+   * With `reset`, abort instead, unless both directions have already ended. */
+  close(reset?: boolean): void;
   /** Abort immediately and make both peers observe a connection reset. */
   abort(): void;
 }
@@ -386,7 +387,9 @@ export interface NetworkIO {
   localEndpoint?(handle: number): NetworkAddress;
   /** Disable stream directions while preserving the connection handle. */
   shutdown?(handle: number, how: number): void;
-  close(handle: number): void;
+  /** Release the connection: deliver what is queued and end it in order, or
+   * with `reset` drop it and reset the connection. */
+  close(handle: number, reset?: boolean): void;
   getaddrinfo(hostname: string): Uint8Array; // Returns 4-byte IPv4
   listenTcp?(listenerId: string, addr: Uint8Array, port: number, target: TcpListenTarget): number;
   closeTcpListener?(listenerId: string): void;
