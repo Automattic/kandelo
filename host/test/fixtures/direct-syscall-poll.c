@@ -279,6 +279,21 @@ static void signals_and_cancel(void)
     CHECK(close(ep) == 0 && close(fds[0]) == 0 && close(fds[1]) == 0);
 }
 
+/* A child tells its parent that its thread is asleep. Starting the child and
+ * the thread's Worker can take longer than any wait the parent would guess. */
+static void tell_asleep(const int asleep[2])
+{
+    CHECK(write(asleep[1], "a", 1) == 1);
+}
+
+static void wait_until_asleep(const int asleep[2])
+{
+    char c;
+    CHECK(close(asleep[1]) == 0); /* a child that fails reads as the end */
+    CHECK(read(asleep[0], &c, 1) == 1);
+    CHECK(close(asleep[0]) == 0);
+}
+
 /* A default action ends a process whose thread is asleep in a wait. */
 static void killed_while_asleep(void)
 {
@@ -286,16 +301,18 @@ static void killed_while_asleep(void)
     CHECK(pipe(fds) == 0 && ep >= 0);
     watch(ep, fds[0], EPOLLIN);
     for (int how = 0; how < HOWS; how++) {
-        int status;
+        int status, asleep[2];
+        CHECK(pipe(asleep) == 0);
         pid_t pid = fork();
         CHECK(pid >= 0);
         if (pid == 0) {
             struct sleeper s;
             begin_sleep(&s, how, how == EPOLL ? ep : fds[0], POLLIN, -1);
+            tell_asleep(asleep);
             end_sleep(&s, NULL);
             _exit(3);
         }
-        sleep_ms(200);
+        wait_until_asleep(asleep);
         CHECK(kill(pid, SIGTERM) == 0);
         CHECK(waitpid(pid, &status, 0) == pid && WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM);
     }
@@ -339,15 +356,17 @@ static void timeouts(void)
 
     /* So does one whose process stops and continues meanwhile. */
     for (int how = 0; how < HOWS; how++) {
+        int status, asleep[2];
+        CHECK(pipe(asleep) == 0);
         pid_t pid = fork();
         CHECK(pid >= 0);
         if (pid == 0) {
             begin_sleep(&s, how, how == EPOLL ? ep : fds[0], POLLIN, 1500);
+            tell_asleep(asleep);
             end_sleep(&s, NULL);
             _exit(s.n == 0 && s.took >= 1499 && s.took < 2100 ? 0 : 3);
         }
-        int status;
-        sleep_ms(500);
+        wait_until_asleep(asleep);
         CHECK(kill(pid, SIGSTOP) == 0);
         CHECK(waitpid(pid, &status, WUNTRACED) == pid && WIFSTOPPED(status));
         sleep_ms(200);
