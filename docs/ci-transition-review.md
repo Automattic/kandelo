@@ -3,7 +3,8 @@
 Review baseline: `6d5ebb19b24572480edebd5dc355dfca36ae63c6`.
 This is the adaptation review for the develop/daily-promotion policy proposed
 in [PR #1689](https://github.com/Automattic/kandelo/pull/1689).
-Replacement daily automation is not implemented or enabled by this review.
+This review records the transition decisions at that baseline. For the
+daily workflow and rollout, see [Development and daily promotion](development-workflow.md#daily-validation-and-promotion).
 
 ## Disabled execution entry points
 
@@ -123,7 +124,8 @@ The replacement must explicitly account for:
 - SDK tests, runtime-workaround repros, package-owned acceptance tests, slow
   browser cases, determinism and clean Rust acceptance: explicitly document
   their required daily or separate cadence before claiming a full gate.
-- Checks that only the removed gate ran: `scripts/test-package-build-roots.sh`,
+- Checks that only the removed gate ran, now separate suites in the daily
+  workflow: `scripts/test-package-build-roots.sh`,
   `scripts/test-agent-skills.sh`, `evals/build-waiting/test_agent_job.py`,
   `scripts/check-sdk-link-contract.py` with its test, and
   `scripts/check-program-env-imports.sh` after the test programs are built.

@@ -1,0 +1,6 @@
+**Validate a batch of changes before it reaches `main`.** Maintainers can run
+the build and test suites for a specific `develop` commit on demand or on a
+daily schedule once the workflow is on `main`. With promotion enabled, a
+passing run publishes the tested browser app as an immutable GitHub release
+and fast-forwards `main` to that commit. See the
+[setup guide](https://github.com/Automattic/kandelo/blob/develop/docs/development-workflow.md#bootstrap-and-enablement).

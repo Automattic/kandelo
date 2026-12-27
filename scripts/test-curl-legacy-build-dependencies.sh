@@ -30,7 +30,8 @@ awk '
 ' "$REPO_ROOT/run.sh" >"$fixture_repo/run.sh"
 chmod 0755 "$fixture_repo/run.sh"
 
-for helper in browser-memory64-example-fixtures.sh wasm-artifact-guards.sh; do
+for helper in browser-memory64-example-fixtures.sh wasm-artifact-guards.sh \
+    program-build-inputs.sh; do
     printf ':\n' >"$fixture_repo/scripts/$helper"
 done
 printf ':\n' >"$fixture_repo/sdk/activate.sh"

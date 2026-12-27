@@ -1,0 +1,25 @@
+name: Set up the captured daily candidate
+description: Keep the workflow's validation scripts and check out the exact candidate.
+inputs:
+  candidate:
+    description: Captured develop commit SHA
+    required: true
+  submodules:
+    description: Submodule paths required by this job
+    default: ''
+runs:
+  using: composite
+  steps:
+    - uses: ./.github/actions/setup-nix
+    - name: Switch to the captured candidate
+      shell: bash
+      env:
+        CANDIDATE: ${{ inputs.candidate }}
+      run: |
+        # Keep orchestration from the same commit as the workflow.
+        cp scripts/ci-daily-validation.sh scripts/package-daily-web-release.sh "$RUNNER_TEMP/"
+        git checkout --detach "$CANDIDATE"
+    - uses: ./.github/actions/fetch-submodules
+      if: inputs.submodules != ''
+      with:
+        submodules: ${{ inputs.submodules }}
