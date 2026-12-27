@@ -1,5 +1,5 @@
 //! Deadlines of the kernel's devices, which share the host's one kernel timer
-//! with parked calls and timerfds (`kernel_wait_next_timeout_ns`).
+//! with parked calls, timerfds and process timers (`kernel_wait_next_timeout_ns`).
 
 use crate::process::HostIO;
 use crate::process_table::ProcessTable;

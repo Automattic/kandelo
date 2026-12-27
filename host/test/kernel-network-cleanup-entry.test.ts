@@ -11,14 +11,12 @@ import {
 import { allocateKernelScratchRegion } from "../src/kernel-scratch";
 import { CH_TOTAL_SIZE } from "../src/generated/abi";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
-import { emptyProcessTimerCleanup } from "./kernel-worker-test-scratch";
 
 const KERNEL_EXPORT_NAMES = [
   "kernel_drain_wakeup_events",
   "kernel_get_memory_pages",
   "kernel_inject_datagram",
   "kernel_remove_process",
-  "kernel_take_process_timer_cleanup",
 ] as const;
 
 function kernelPointer(
@@ -57,7 +55,6 @@ function makeHarness(
     kernel_get_memory_pages: () => 256,
     kernel_inject_datagram: () => 0,
     kernel_remove_process: () => 0,
-    kernel_take_process_timer_cleanup: emptyProcessTimerCleanup(kernelMemory),
     ...options.implementations,
   };
   const gate = options.gate ?? new KernelEntryGate();

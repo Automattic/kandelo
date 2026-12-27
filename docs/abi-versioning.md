@@ -5149,3 +5149,13 @@ Gone, because only the host's own timeouts needed them:
 `kernel_take_pty_readiness_changed`.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 132
+
+The kernel keeps the timers of processes. Gone, because only a host's own
+timers needed them: the imports `host_set_alarm` and `host_set_posix_timer`,
+and the exports `kernel_posix_timer_fire` and
+`kernel_take_process_timer_cleanup`. `kernel_wait_next_timeout_ns` counts these
+timers, too, and `kernel_drain_wait_completions` sends their signals.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

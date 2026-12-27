@@ -797,7 +797,6 @@ function createWorker(overrides: Record<string, unknown>, prepare?: (exports: Re
     {
       kernelExports: exports,
       kernelExportNames: [
-        "kernel_take_process_timer_cleanup",
         "kernel_thread_create",
         "kernel_thread_launch_failed",
         // registerProcess reads the mandatory image generation under its

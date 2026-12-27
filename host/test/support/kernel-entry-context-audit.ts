@@ -170,7 +170,6 @@ const ASYNC_CONSTRUCTOR_CALLBACK_OBJECTS = new Map([
           "getKmsCanvas",
           "getProcessMemory",
           "markKmsCanvasGlOwned",
-          "onAlarm",
           "onExec",
           "onMapHostAnonymous",
           "onMapHostFile",

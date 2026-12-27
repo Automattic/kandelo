@@ -408,12 +408,6 @@ mod tests {
         fn host_fchmod(&mut self, _: i64, _: u32) -> Result<bool, Errno> {
             Err(Errno::ENOSYS)
         }
-        fn host_set_alarm(&mut self, _: u32) -> Result<(), Errno> {
-            Ok(())
-        }
-        fn host_set_posix_timer(&mut self, _: i32, _: i32, _: i64, _: i64) -> Result<(), Errno> {
-            Ok(())
-        }
         fn host_getrandom(&mut self, _: &mut [u8]) -> Result<usize, Errno> {
             Err(Errno::ENOSYS)
         }

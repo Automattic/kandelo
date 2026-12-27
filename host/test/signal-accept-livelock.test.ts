@@ -37,7 +37,6 @@ import {
 import {
   createKernelScratchTestInstance,
 } from "./support/kernel-scratch-instance";
-import { emptyProcessTimerCleanup } from "./kernel-worker-test-scratch";
 import { reportEnds } from "./support/ended-processes";
 
 const SIGCHLD = 17;
@@ -123,8 +122,6 @@ function createWorkerHarness(
   implementations.kernel_drain_wakeup_events = () => 0;
   implementations.kernel_wait_next_timeout_ns = () => -1n;
   const { end } = reportEnds(implementations, kernelMemory, () => 0);
-  implementations.kernel_take_process_timer_cleanup =
-    emptyProcessTimerCleanup(kernelMemory);
 
   const gate = new KernelEntryGate();
   const rawInstance = createKernelScratchTestInstance(

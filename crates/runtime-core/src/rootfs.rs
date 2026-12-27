@@ -11003,7 +11003,7 @@ pub(crate) mod tests {
         let image = image_declaring(None);
         let entries = load_image(image.len() as u64, image_host(&image)).expect("load");
         // No clock, no records: neither is stamped with a guess.
-        let mut broken = crate::test_fixtures::ClockHost { monotonic: Err(Errno::EIO), clock_reads: 0 };
+        let mut broken = crate::test_fixtures::ClockHost { monotonic: Err(Errno::EIO), realtime: None, clock_reads: 0 };
         record_root_image_loaded(&mut broken, entries);
         assert!(kernel_log().is_empty());
         // Nothing loaded, nothing to say about it.

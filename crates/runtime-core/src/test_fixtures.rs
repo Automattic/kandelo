@@ -306,6 +306,7 @@ pub(crate) fn tiny_image() -> &'static [u8] {
 /// instead of seeing an invented answer.
 pub(crate) struct ClockHost {
     pub monotonic: Result<(i64, i64), Errno>,
+    pub realtime: Option<Result<(i64, i64), Errno>>,
     /// How many times the clock was read, so a test can tell that a site
     /// consulted the host rather than skipping the timestamp.
     pub clock_reads: usize,
@@ -313,14 +314,17 @@ pub(crate) struct ClockHost {
 
 impl ClockHost {
     pub(crate) fn at(sec: i64, nsec: i64) -> Self {
-        ClockHost { monotonic: Ok((sec, nsec)), clock_reads: 0 }
+        ClockHost { monotonic: Ok((sec, nsec)), realtime: None, clock_reads: 0 }
     }
 }
 
 impl crate::process::HostIO for ClockHost {
     fn host_clock_gettime(&mut self, clock_id: u32) -> Result<(i64, i64), Errno> {
-        assert_eq!(clock_id, wasm_posix_shared::clock::CLOCK_MONOTONIC, "the kernel log reads the monotonic clock");
         self.clock_reads += 1;
+        if clock_id == wasm_posix_shared::clock::CLOCK_REALTIME {
+            return self.realtime.expect("only a test that sets it reads the real-time clock");
+        }
+        assert_eq!(clock_id, wasm_posix_shared::clock::CLOCK_MONOTONIC);
         self.monotonic
     }
     // A process that dies closes its standard descriptors; closing is the one
@@ -333,8 +337,6 @@ impl crate::process::HostIO for ClockHost {
     fn host_ftruncate(&mut self, _: i64, _: i64) -> Result<(), Errno> { unimplemented!() }
     fn host_fsync(&mut self, _: i64) -> Result<(), Errno> { unimplemented!() }
     fn host_fchmod(&mut self, _: i64, _: u32) -> Result<bool, Errno> { unimplemented!() }
-    fn host_set_alarm(&mut self, _: u32) -> Result<(), Errno> { unimplemented!() }
-    fn host_set_posix_timer(&mut self, _: i32, _: i32, _: i64, _: i64) -> Result<(), Errno> { unimplemented!() }
     fn bind_framebuffer(&mut self, _: i32, _: usize, _: usize, _: u32, _: u32, _: u32, _: u32) { unimplemented!() }
     fn unbind_framebuffer(&mut self, _: i32) { unimplemented!() }
     fn fb_write(&mut self, _: i32, _: usize, _: &[u8]) { unimplemented!() }

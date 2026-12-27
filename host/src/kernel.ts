@@ -462,8 +462,6 @@ export interface KmsDisplayReportResult {
 }
 
 export interface KernelCallbacks {
-  onAlarm?: (seconds: number) => number;
-  onPosixTimer?: (timerId: number, signo: number, valueMs: number, intervalMs: number) => number;
   onNetListen?: (fd: number, port: number, addr: [number, number, number, number]) => number;
   /** Packed IPv4 source in network byte order, or a negative errno. */
   onUdpSourceAddress?: (destination: [number, number, number, number]) => number;
@@ -1825,14 +1823,6 @@ export class WasmPosixKernel {
         },
         host_fchmod: (handle: bigint, mode: number): number => {
           return this.#hostFchmod(handle, mode);
-        },
-        host_set_alarm: (seconds: number): number => {
-          return this.#hostSetAlarm(seconds);
-        },
-        host_set_posix_timer: (timerId: number, signo: number, valueMsLo: number, valueMsHi: number, intervalMsLo: number, intervalMsHi: number): number => {
-          const valueMs = (valueMsHi >>> 0) * 0x100000000 + (valueMsLo >>> 0);
-          const intervalMs = (intervalMsHi >>> 0) * 0x100000000 + (intervalMsLo >>> 0);
-          return this.#hostSetPosixTimer(timerId, signo, valueMs, intervalMs);
         },
         host_getrandom: (bufPtr: KernelPointer, bufLen: number): number => {
           try {
@@ -3419,22 +3409,6 @@ export class WasmPosixKernel {
     } catch (error) {
       return negErrno(error);
     }
-  }
-
-  // ---- Phase 14: Alarm ----
-
-  #hostSetAlarm(seconds: number): number {
-    if (this.callbacks.onAlarm) {
-      return this.callbacks.onAlarm(seconds);
-    }
-    return 0;
-  }
-
-  #hostSetPosixTimer(timerId: number, signo: number, valueMs: number, intervalMs: number): number {
-    if (this.callbacks.onPosixTimer) {
-      return this.callbacks.onPosixTimer(timerId, signo, valueMs, intervalMs);
-    }
-    return 0;
   }
 
   // ---- Public API: Socket & Poll operations ----

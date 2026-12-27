@@ -84,7 +84,7 @@ import type { VfsDirEntrySnapshot, VfsPathStat } from "./vfs/vfs";
 import { assertVfsFileRange } from "./vfs/file-range";
 import { FileReadBuffer, FileReadBufferError } from "./vfs/file-read-buffer";
 
-import { LongTimeouts, MAX_ENGINE_TIMER_DELAY_MS } from "./long-timeout";
+import { LongTimeouts } from "./long-timeout";
 import {
   getWasmPosixKernelRuntimeAccess,
   storageErrno,
@@ -396,11 +396,6 @@ const GROUP_PLACE_PATIENCE_MS = 5000;
 const CH_IDLE = CHANNEL_STATUS_IDLE;
 const CH_COMPLETE = CHANNEL_STATUS_COMPLETE;
 
-/** SIGEV_NONE crosses the host timer boundary as signal number zero. */
-export function shouldDeliverPosixTimerSignal(signo: number): boolean {
-  return Number.isInteger(signo) && signo > 0 && signo <= 64;
-}
-
 /** Errno values */
 const E2BIG = 7;
 const ESRCH = 3;
@@ -415,7 +410,6 @@ const EINVAL = 22;
 const EMSGSIZE = 90;
 const EOVERFLOW = 75;
 const ENOMEM = 12;
-const ERANGE = 34;
 const ENAMETOOLONG = 36;
 const ENOENT = 2;
 const ENOSYS = 38;
@@ -823,7 +817,6 @@ const SYS_THREAD_CANCEL = ABI_SYSCALLS.ThreadCancel;
 
 /** SIGCHLD */
 const SIGCHLD = 17;
-const SIGALRM = 14;
 /** SIGKILL — used as the host-owned "exit now" marker handed to the guest
  *  glue after Rust has already committed process death (see
  *  killAllBlockedForTeardown and borrowed-process completion below). It is never
@@ -1699,13 +1692,6 @@ interface TcpListenerCleanupPlan {
   readonly listenerServersToClose: readonly import("net").Server[];
 }
 
-interface ProcessHostTimerCleanupPlan {
-  readonly cancelAlarm: boolean;
-  readonly posixTimerIds: readonly number[];
-  /** Coherence failure to raise only after every named host handle is retired. */
-  readonly mismatch: string | null;
-}
-
 /**
  * Module-private observation seams for the legacy scratch-boundary suite.
  *
@@ -2353,19 +2339,6 @@ export class CentralizedKernelWorker {
       `No kernel-validated TID for non-main channel ${channel.channelOffset} of process ${channel.pid}`,
     );
   }
-  /** Alarm timers per process: pid → NodeJS.Timeout */
-  private alarmTimers = new Map<number, ReturnType<typeof setTimeout>>();
-  /** POSIX timers: "pid:timerId" → {timeout, interval?, signo} */
-  private posixTimers = new Map<
-    string,
-    {
-      timeout: ReturnType<typeof setTimeout>;
-      interval?: ReturnType<typeof setInterval>;
-      /** Re-armed one-shot for an interval longer than an engine timer. */
-      longInterval?: ReturnType<typeof setTimeout>;
-      signo: number;
-    }
-  >();
   /** TCP listeners: "pid:fd" → { server, pid, port, connections } */
   private tcpListeners = new Map<string, TcpListenerBridge>();
   /** TCP listener targets: port → listener aliases for round-robin dispatch.
@@ -2582,31 +2555,6 @@ export class CentralizedKernelWorker {
         this.#kgpuHost?.onKick();
         this.callbacks.onKgpuKick?.();
       },
-      onAlarm: (seconds: number): number => {
-        const pid = this.currentHandlePid;
-        if (pid === 0) return 0;
-
-        this.cancelAlarmTimerForProcess(pid);
-
-        if (seconds > 0) {
-          const timer = this.#registerTimeout(() => {
-            if (this.alarmTimers.get(pid) !== timer) return;
-            this.alarmTimers.delete(pid);
-            // WHY: the timer runs after the syscall import and its Rust entry
-            // have both returned. Open a fresh lexical scope instead of
-            // letting an asynchronous callback recover ambient Wasm authority.
-            this.#runOrDeferKernelEntry(
-              `alarm expiry pid=${pid}`,
-              (entry) => {
-                this.sendSignalToProcess(pid, SIGALRM, true, entry);
-                return undefined;
-              },
-            );
-          }, seconds * 1000);
-          this.alarmTimers.set(pid, timer);
-        }
-        return 0;
-      },
       onNetListen: (fd: number, port: number, addr: [number, number, number, number]): number => {
         const pid = this.currentHandlePid;
         if (pid === 0) return 0;
@@ -2678,84 +2626,6 @@ export class CentralizedKernelWorker {
         const key = `${pid}:${handle}`;
         this.io.network.unbindUdp(key);
         this.udpBindings.delete(key);
-        return 0;
-      },
-      onPosixTimer: (timerId: number, signo: number, valueMs: number, intervalMs: number): number => {
-        const pid = this.currentHandlePid;
-        if (pid === 0) return 0;
-        const key = `${pid}:${timerId}`;
-
-        // Cancel any existing timer for this slot
-        const existing = this.posixTimers.get(key);
-        if (existing) {
-          this.#cancelRegisteredTimeout(existing.timeout);
-          if (existing.interval) clearInterval(existing.interval);
-          if (existing.longInterval) {
-            this.#cancelRegisteredTimeout(existing.longInterval);
-          }
-          this.posixTimers.delete(key);
-        }
-
-        if (valueMs > 0 || intervalMs > 0) {
-          // valueMs > 0 means armed (0 = disarm, kernel ensures >= 1ms for armed timers)
-          const delay = Math.max(0, valueMs);
-          // #registerTimeout, not setTimeout: an expiry or interval past an
-          // engine timer's 2^31-1 ms limit must still fire on time.
-          const timeout = this.#registerTimeout(() => {
-            const current = this.posixTimers.get(key);
-            if (!current || current.timeout !== timeout) return;
-            if (!this.processes.has(pid)) {
-              this.posixTimers.delete(key);
-              return;
-            }
-            this.firePosixTimer(pid, timerId, signo);
-
-            // Set up repeating interval if needed
-            if (intervalMs > MAX_ENGINE_TIMER_DELAY_MS) {
-              const rearm = (): void => {
-                const next = this.#registerTimeout(() => {
-                  const intervalEntry = this.posixTimers.get(key);
-                  if (!intervalEntry || intervalEntry.longInterval !== next) {
-                    return;
-                  }
-                  if (!this.processes.has(pid)) {
-                    this.posixTimers.delete(key);
-                    return;
-                  }
-                  this.firePosixTimer(pid, timerId, signo);
-                  rearm();
-                }, intervalMs);
-                const entry = this.posixTimers.get(key);
-                if (entry?.timeout === timeout) entry.longInterval = next;
-                else this.#cancelRegisteredTimeout(next);
-              };
-              rearm();
-            } else if (intervalMs > 0) {
-              const iv = setInterval(() => {
-                const intervalEntry = this.posixTimers.get(key);
-                if (!intervalEntry || intervalEntry.interval !== iv) {
-                  clearInterval(iv);
-                  return;
-                }
-                if (!this.processes.has(pid)) {
-                  clearInterval(iv);
-                  this.posixTimers.delete(key);
-                  return;
-                }
-                this.firePosixTimer(pid, timerId, signo);
-              }, intervalMs);
-              const entry = this.posixTimers.get(key);
-              if (entry?.timeout === timeout) {
-                entry.interval = iv;
-              } else {
-                clearInterval(iv);
-              }
-            } else {
-              this.posixTimers.delete(key);
-            }
-          }, delay);
-          this.posixTimers.set(key, { timeout, signo });
-        }
         return 0;
       },
     });
@@ -7966,7 +7836,6 @@ export class CentralizedKernelWorker {
     this.#revokeStatLeaseBinding(pid, registration.memory);
     this.#releaseDirectDescriptorsWithinKernelEntry(this.#directOwnersOf(pid, registration.source), entry);
 
-    this.#retireProcessHostTimersWithinKernelEntry(pid, entry, true);
     this.retireAsyncChannelsForProcess(pid, entry);
 
     this.releaseProcessViews(pid, registration.source);
@@ -8025,193 +7894,6 @@ export class CentralizedKernelWorker {
     this.removeFromKernelProcessTable(pid);
   }
 
-  private cancelAlarmTimerForProcess(pid: number): void {
-    const alarmTimer = this.alarmTimers.get(pid);
-    if (alarmTimer === undefined) return;
-    // WHY: browser timer handles may be zero, and deleting the exact identity
-    // before cancellation makes an already-queued old callback inert even if
-    // the numeric PID is registered again.
-    this.alarmTimers.delete(pid);
-    this.#cancelRegisteredTimeout(alarmTimer);
-  }
-
-  private hostPosixTimerIdsForProcess(pid: number): number[] {
-    const prefix = `${pid}:`;
-    const timerIds: number[] = [];
-    for (const key of this.posixTimers.keys()) {
-      if (!key.startsWith(prefix)) continue;
-      const timerId = Number(key.slice(prefix.length));
-      if (!Number.isSafeInteger(timerId) || timerId < 0 || timerId > 0xffff_ffff) {
-        throw new Error(`invalid host POSIX timer identity ${key}`);
-      }
-      timerIds.push(timerId);
-    }
-    return timerIds;
-  }
-
-  /** Materialize Rust-owned timer identities before a process can be reaped. */
-  #prepareProcessHostTimerCleanupWithinKernelEntry(
-    pid: number,
-    entry: KernelWorkerEntryContext,
-    allowMissingRustProcess: boolean,
-  ): ProcessHostTimerCleanupPlan {
-    const scratch = this.#requireMainScratchRegion();
-    const headerBytes = 8;
-    const timerIdBytes = 4;
-    if (scratch.capacity < headerBytes + timerIdBytes) {
-      throw new KernelScratchError(
-        "kernel timer cleanup scratch cannot hold one timer identity",
-        EIO,
-      );
-    }
-    const outCapacity = scratch.capacity
-      - ((scratch.capacity - headerBytes) % timerIdBytes);
-    const maxTimerIds = (outCapacity - headerBytes) / timerIdBytes;
-    const output = scratch.withLease((lease) => {
-      const result = this.#invokeEntryScratchExport(
-        entry,
-        lease,
-        "kernel_take_process_timer_cleanup",
-        [pid, lease.exportPointer(0, outCapacity), outCapacity],
-      );
-      if (result < 0) return { result, bytes: null };
-      if (!Number.isSafeInteger(result) || result > maxTimerIds) {
-        throw new KernelScratchError(
-          `kernel returned invalid timer cleanup count ${result}`,
-          EIO,
-        );
-      }
-      return {
-        result,
-        bytes: lease.copyOut(0, headerBytes + result * timerIdBytes),
-      };
-    });
-
-    if (
-      output.result === -ERANGE
-      || (output.result === -ESRCH && allowMissingRustProcess)
-    ) {
-      // WHY: an oversized list remains wholly Rust-owned, while wait/reap may
-      // remove a zombie before asynchronous Worker detachment. In either
-      // explicit boundary, these maps are still exact platform-handle evidence
-      // and Rust has consumed no partial cleanup list.
-      return {
-        cancelAlarm: this.alarmTimers.has(pid),
-        posixTimerIds: this.hostPosixTimerIdsForProcess(pid),
-        mismatch: null,
-      };
-    }
-    if (output.result < 0) {
-      throw new KernelScratchError(
-        `kernel process timer cleanup failed: ${output.result}`,
-        -output.result,
-      );
-    }
-    const bytes = output.bytes;
-    if (bytes === null) {
-      throw new KernelScratchError(
-        "kernel timer cleanup omitted a successful output",
-        EIO,
-      );
-    }
-    const view = new DataView(
-      bytes.buffer,
-      bytes.byteOffset,
-      bytes.byteLength,
-    );
-    const headerCount = view.getUint32(4, true);
-    if (headerCount !== output.result) {
-      throw new KernelScratchError(
-        `kernel timer cleanup header count ${headerCount} did not match `
-          + `result ${output.result}`,
-        EIO,
-      );
-    }
-    const cancelAlarm = view.getUint32(0, true) !== 0;
-    const rustTimerIds: number[] = [];
-    const seenTimerIds = new Set<number>();
-    for (let index = 0; index < headerCount; index++) {
-      const timerId = view.getUint32(
-        headerBytes + index * timerIdBytes,
-        true,
-      );
-      if (seenTimerIds.has(timerId)) {
-        throw new KernelScratchError(
-          `kernel repeated timer cleanup identity ${timerId}`,
-          EIO,
-        );
-      }
-      seenTimerIds.add(timerId);
-      rustTimerIds.push(timerId);
-    }
-
-    const hostAlarmExists = this.alarmTimers.has(pid);
-    const extraHostTimerIds = this.hostPosixTimerIdsForProcess(pid)
-      .filter((timerId) => !seenTimerIds.has(timerId));
-    const mismatchParts: string[] = [];
-    if (hostAlarmExists && !cancelAlarm) {
-      mismatchParts.push("host alarm had no Rust owner");
-    }
-    if (extraHostTimerIds.length !== 0) {
-      mismatchParts.push(
-        `${extraHostTimerIds.length} host POSIX timer(s) had no Rust owner`,
-      );
-    }
-    return {
-      cancelAlarm: cancelAlarm || hostAlarmExists,
-      posixTimerIds: [...rustTimerIds, ...extraHostTimerIds],
-      mismatch: mismatchParts.length === 0 ? null : mismatchParts.join("; "),
-    };
-  }
-
-  private applyProcessHostTimerCleanup(
-    pid: number,
-    plan: ProcessHostTimerCleanupPlan,
-  ): void {
-    if (plan.cancelAlarm) this.cancelAlarmTimerForProcess(pid);
-    for (const timerId of plan.posixTimerIds) {
-      const key = `${pid}:${timerId}`;
-      const timer = this.posixTimers.get(key);
-      if (timer === undefined) continue;
-      // Delete first so an already-queued callback cannot act on a generation
-      // whose Rust timer identity has just been consumed.
-      this.posixTimers.delete(key);
-      this.#cancelRegisteredTimeout(timer.timeout);
-      if (timer.interval !== undefined) {
-        clearInterval(timer.interval);
-      }
-      if (timer.longInterval !== undefined) {
-        this.#cancelRegisteredTimeout(timer.longInterval);
-      }
-    }
-    if (plan.mismatch !== null) {
-      throw new Error(`process ${pid} timer ownership mismatch: ${plan.mismatch}`);
-    }
-  }
-
-  #retireProcessHostTimersWithinKernelEntry(
-    pid: number,
-    entry: KernelWorkerEntryContext,
-    allowMissingRustProcess = false,
-  ): void {
-    const plan = this.#prepareProcessHostTimerCleanupWithinKernelEntry(
-      pid,
-      entry,
-      allowMissingRustProcess,
-    );
-    if (
-      !plan.cancelAlarm
-      && plan.posixTimerIds.length === 0
-      && plan.mismatch === null
-    ) {
-      return;
-    }
-    entry.deferProtocolEffect(() => {
-      this.applyProcessHostTimerCleanup(pid, plan);
-      return undefined;
-    });
-  }
-
   deactivateProcess(
     pid: number,
     space?: ProcessMemorySource,
@@ -8248,7 +7930,6 @@ export class CentralizedKernelWorker {
     if (space && registration.source !== space) return false;
     this.#revokeStatLeaseBinding(pid, registration.memory);
     this.#releaseDirectDescriptorsWithinKernelEntry(this.#directOwnersOf(pid, registration.source), entry);
-    this.#retireProcessHostTimersWithinKernelEntry(pid, entry, true);
     this.retireAsyncChannelsForProcess(pid, entry);
     this.releaseProcessViews(pid, registration.source);
     this.activeChannels = this.activeChannels.filter((ch) => ch.pid !== pid);
@@ -8960,9 +8641,7 @@ export class CentralizedKernelWorker {
   /**
    * Remove old channel/registration state for a process about to exec.
    * Does NOT remove from kernel process table (exec keeps the same pid).
-   * Preserves alarm()/ITIMER_REAL, but cancels timer_create() timers: POSIX
-   * keeps interval timers across exec and deletes per-process POSIX timers.
-  */
+   */
   prepareProcessForExec(
     pid: number,
     space?: ProcessMemorySource,
@@ -9004,17 +8683,6 @@ export class CentralizedKernelWorker {
     // Thread mailbox identity belongs to the old image even though exec
     // preserves the process id. Rust retires its own clear-TID metadata.
     this.clearProcessThreadTransportState(pid);
-
-    for (const [key, entry] of this.posixTimers) {
-      if (key.startsWith(`${pid}:`)) {
-        this.#cancelRegisteredTimeout(entry.timeout);
-        if (entry.interval) clearInterval(entry.interval);
-        if (entry.longInterval) {
-          this.#cancelRegisteredTimeout(entry.longInterval);
-        }
-        this.posixTimers.delete(key);
-      }
-    }
 
     // Keep a zero-channel registration until the replacement is installed.
     // Network endpoints use process presence as their liveness signal; deleting
@@ -16150,7 +15818,6 @@ export class CentralizedKernelWorker {
     if (registration?.ended !== undefined) return;
     if (registration) registration.ended = status;
     this.#forgetBlockingRetrySnapshotsAfterKernelLifecycle(pid);
-    this.#retireProcessHostTimersWithinKernelEntry(pid, entry, true);
     const running = registration !== undefined && registration.channels.length > 0;
     this.#wakeParentForSigchld(parentPid, entry);
     if (running) this.#retireExitedProcessChannels(registration, entry);
@@ -16508,31 +16175,6 @@ export class CentralizedKernelWorker {
     } finally {
       this.#removeChannelWithinKernelEntry(pid, channelOffset, entry);
     }
-  }
-
-  /** Queue one host-scheduled expiration through the ABI-required kernel path. */
-  private firePosixTimer(pid: number, timerId: number, signum: number): void {
-    this.#runOrDeferKernelEntry(
-      `POSIX timer expiration pid=${pid}`,
-      (entry) => {
-        const fire = this.#kernelInstanceForEntry(entry).exports.kernel_posix_timer_fire as (
-          pid: number,
-          timerId: number,
-        ) => number;
-        const targetTid = fire(pid, timerId);
-        if (targetTid < 0) return undefined;
-
-        if (targetTid > 0) {
-          // A thread-directed expiry: the kernel's signal settle decides any
-          // park of that thread (sigtimedwait, sigsuspend, futex, ...).
-          this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-          return undefined;
-        }
-
-        this.sendSignalToProcess(pid, signum, false, entry);
-        return undefined;
-      },
-    );
   }
 
   /**

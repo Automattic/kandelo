@@ -505,10 +505,6 @@ function signatures(
       parameters: [i32, i32, pointer, i32],
       result: i32,
     },
-    kernel_take_process_timer_cleanup: {
-      parameters: [i32, pointer, i32],
-      result: i32,
-    },
     kernel_thread_create: {
       parameters: [i32, i32, i64, pointer, i32],
       result: i32,

@@ -30,6 +30,7 @@
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/soundcard.h>
+#include <sys/time.h>
 #include <sys/timerfd.h>
 #include <sys/uio.h>
 #include <sys/un.h>
@@ -1212,6 +1213,143 @@ static void poll_cancel(void) {
     CHECK(pthread_join(call.thread, &result) == 0 && result == PTHREAD_CANCELED);
 }
 
+/* Timers that send this program a signal. */
+static void hold_signal(int signal) {
+    sigset_t held;
+    sigemptyset(&held);
+    sigaddset(&held, signal);
+    CHECK(pthread_sigmask(SIG_BLOCK, &held, NULL) == 0);
+}
+
+/* Wait for a held signal; zero if it does not come in time. */
+static int expect_signal(int signal, int milliseconds, siginfo_t *info) {
+    struct timespec limit = { milliseconds / 1000, milliseconds % 1000 * 1000000L };
+    sigset_t wanted;
+    sigemptyset(&wanted);
+    sigaddset(&wanted, signal);
+    int got = sigtimedwait(&wanted, info, &limit);
+    CHECK(got == signal || (got == -1 && errno == EAGAIN));
+    return got == signal;
+}
+
+static void timer_repeats(void) {
+    hold_signal(SIGALRM);
+    struct itimerval every = { { 0, 30000 }, { 0, 5000 } }, left, none = { 0 };
+    long long start = now_ms();
+    CHECK(setitimer(ITIMER_REAL, &every, NULL) == 0);
+    for (int i = 0; i < 5; i++) CHECK(expect_signal(SIGALRM, 5000, NULL));
+    CHECK(now_ms() - start >= 124);
+    CHECK(getitimer(ITIMER_REAL, &left) == 0 && left.it_interval.tv_usec == 30000);
+    CHECK(left.it_value.tv_sec == 0 && left.it_value.tv_usec > 0 && left.it_value.tv_usec <= 30000);
+    CHECK(setitimer(ITIMER_REAL, &none, &left) == 0 && left.it_interval.tv_usec == 30000);
+    while (expect_signal(SIGALRM, 0, NULL)) {}
+    CHECK(!expect_signal(SIGALRM, 80, NULL));
+    every.it_value.tv_usec = 1000000;
+    CHECK(setitimer(ITIMER_REAL, &every, NULL) == -1 && errno == EINVAL);
+}
+
+static void timer_alarm(void) {
+    hold_signal(SIGALRM);
+    CHECK(alarm(100) == 0 && alarm(1) == 100);
+    long long start = now_ms();
+    CHECK(expect_signal(SIGALRM, 10000, NULL) && now_ms() - start >= 990);
+    CHECK(alarm(0) == 0);
+}
+
+static timer_t new_timer(clockid_t clock, int notify, int value) {
+    struct sigevent event = { .sigev_notify = notify, .sigev_signo = SIGUSR2, .sigev_value.sival_int = value };
+    timer_t timer;
+    CHECK(timer_create(clock, &event, &timer) == 0);
+    return timer;
+}
+
+static void timer_overrun(void) {
+    hold_signal(SIGUSR2);
+    timer_t timer = new_timer(CLOCK_MONOTONIC, SIGEV_SIGNAL, 42);
+    struct itimerspec every = { { 0, 10000000 }, { 0, 10000000 } }, left, none = { 0 };
+    CHECK(timer_settime(timer, 0, &every, NULL) == 0);
+    /* Busy, not waiting: it runs out all the same. */
+    for (long long start = now_ms(); now_ms() - start < 105;) {}
+    CHECK(timer_gettime(timer, &left) == 0);
+    CHECK(left.it_interval.tv_nsec == 10000000 && left.it_value.tv_nsec > 0 && left.it_value.tv_nsec <= 10000000);
+    siginfo_t info;
+    CHECK(expect_signal(SIGUSR2, 5000, &info));
+    CHECK(info.si_code == SI_TIMER && info.si_value.sival_int == 42);
+    CHECK(info.si_overrun >= 8 && timer_getoverrun(timer) == info.si_overrun);
+    CHECK(timer_settime(timer, 0, &none, &left) == 0 && left.it_interval.tv_nsec == 10000000);
+    CHECK(timer_gettime(timer, &left) == 0 && left.it_value.tv_nsec == 0 && left.it_interval.tv_nsec == 0);
+    CHECK(timer_delete(timer) == 0 && timer_gettime(timer, &left) == -1 && errno == EINVAL);
+}
+
+static void timer_absolute(void) {
+    hold_signal(SIGUSR2);
+    clockid_t clocks[] = { CLOCK_REALTIME, CLOCK_MONOTONIC };
+    for (int i = 0; i < 2; i++) {
+        timer_t timer = new_timer(clocks[i], SIGEV_SIGNAL, i);
+        struct itimerspec at = { 0 }, left;
+        struct timespec now;
+        clock_gettime(clocks[i], &at.it_value);
+        at.it_value.tv_nsec += 60000000;
+        if (at.it_value.tv_nsec >= 1000000000) at.it_value.tv_nsec -= 1000000000, at.it_value.tv_sec++;
+        CHECK(timer_settime(timer, TIMER_ABSTIME, &at, NULL) == 0);
+        /* Each Worker of a browser has a clock of its own, some of which count
+         * in milliseconds. */
+        CHECK(timer_gettime(timer, &left) == 0 && left.it_value.tv_sec == 0 && left.it_value.tv_nsec <= 62000000);
+        CHECK(expect_signal(SIGUSR2, 5000, NULL));
+        clock_gettime(clocks[i], &now);
+        CHECK(now.tv_sec > at.it_value.tv_sec
+            || (now.tv_sec == at.it_value.tv_sec && now.tv_nsec >= at.it_value.tv_nsec));
+        /* A time that has passed is due at once. */
+        CHECK(timer_settime(timer, TIMER_ABSTIME, &at, NULL) == 0 && expect_signal(SIGUSR2, 5000, NULL));
+        CHECK(timer_delete(timer) == 0);
+    }
+}
+
+static void timer_silent(void) {
+    timer_t timer = new_timer(CLOCK_MONOTONIC, SIGEV_NONE, 0);
+    struct itimerspec once = { .it_value = { 0, 30000000 } }, left;
+    CHECK(timer_settime(timer, 0, &once, NULL) == 0);
+    CHECK(timer_gettime(timer, &left) == 0 && left.it_value.tv_nsec > 0);
+    usleep(40000);
+    CHECK(timer_gettime(timer, &left) == 0 && left.it_value.tv_nsec == 0);
+    CHECK(timer_delete(timer) == 0);
+}
+
+static void timer_ends(void) {
+    pid_t child = fork();
+    if (child == 0) {
+        sigset_t none;
+        sigemptyset(&none);
+        sigprocmask(SIG_SETMASK, &none, NULL);
+        struct itimerval once = { .it_value = { 0, 20000 } };
+        setitimer(ITIMER_REAL, &once, NULL);
+        for (;;) pause();
+    }
+    int status;
+    CHECK(child > 0 && waitpid(child, &status, 0) == child);
+    CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGALRM);
+}
+
+static volatile sig_atomic_t rang;
+static void ring(int signal) { (void)signal; rang++; }
+
+static void timer_interrupts(void) {
+    struct sigaction action = { .sa_handler = ring }, before;
+    struct itimerval every = { { 0, 20000 }, { 0, 20000 } }, none = { 0 };
+    sigset_t alarms;
+    sigemptyset(&alarms);
+    sigaddset(&alarms, SIGALRM);
+    int ends[2];
+    char byte;
+    CHECK(pipe(ends) == 0 && sigaction(SIGALRM, &action, &before) == 0);
+    CHECK(pthread_sigmask(SIG_UNBLOCK, &alarms, NULL) == 0 && setitimer(ITIMER_REAL, &every, NULL) == 0);
+    for (int i = 0; i < 3; i++) CHECK(read(ends[0], &byte, 1) == -1 && errno == EINTR);
+    CHECK(rang >= 3 && setitimer(ITIMER_REAL, &none, NULL) == 0);
+    CHECK(sigaction(SIGALRM, &before, NULL) == 0);
+    close(ends[0]);
+    close(ends[1]);
+}
+
 static const struct { const char *name; void (*run)(void); } cases[] = {
     { "transfer-udp-read", udp_read },
     { "transfer-udp-recv", udp_recv },
@@ -1276,6 +1414,13 @@ static const struct { const char *name; void (*run)(void); } cases[] = {
     { "select-timeout", select_time },
     { "pselect-signal", pselect_signal },
     { "pselect-ready", pselect_ready },
+    { "timer-repeats", timer_repeats },
+    { "timer-alarm", timer_alarm },
+    { "timer-overrun", timer_overrun },
+    { "timer-absolute", timer_absolute },
+    { "timer-silent", timer_silent },
+    { "timer-ends", timer_ends },
+    { "timer-interrupts", timer_interrupts },
 };
 
 static int selected(const char *name, int argc, char **argv) {

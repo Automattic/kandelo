@@ -27,7 +27,7 @@ import {
   PROCESS_STATE_EXITED,
 } from "../src/generated/abi";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
-import { emptyProcessTimerCleanup, registeredMemory, threadExports } from "./kernel-worker-test-scratch";
+import { registeredMemory, threadExports } from "./kernel-worker-test-scratch";
 import { reportEnds } from "./support/ended-processes";
 
 const CLONE_PARENT_SETTID = 0x0010_0000;
@@ -50,7 +50,6 @@ const KERNEL_EXPORT_NAMES = [
   "kernel_set_current_tid",
   "kernel_syscall_history",
   "kernel_process_detached",
-  "kernel_take_process_timer_cleanup",
   "kernel_thread_create",
   "kernel_thread_exit",
   "kernel_thread_launch_failed",
@@ -128,7 +127,6 @@ function makeHarness(
     kernel_wait_next_timeout_ns: () => -1n,
     kernel_syscall_history: () => 0,
     kernel_process_detached: () => undefined,
-    kernel_take_process_timer_cleanup: emptyProcessTimerCleanup(kernelMemory),
     ...threadExports(kernelMemory, (pid) => registeredMemory(worker, pid), () => 73,
       implementations.kernel_thread_exit as undefined | (() => number)),
     kernel_thread_exit: () => 0,

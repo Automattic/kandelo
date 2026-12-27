@@ -277,15 +277,6 @@ unsafe extern "C" {
     fn host_ftruncate(handle: i64, length: i64) -> i32;
     fn host_fsync(handle: i64) -> i32;
     fn host_fchmod(handle: i64, mode: u32) -> i32;
-    fn host_set_alarm(seconds: u32) -> i32;
-    fn host_set_posix_timer(
-        timer_id: i32,
-        signo: i32,
-        value_ms_lo: u32,
-        value_ms_hi: u32,
-        interval_ms_lo: u32,
-        interval_ms_hi: u32,
-    ) -> i32;
     fn host_getrandom(buf_ptr: *mut u8, buf_len: u32) -> i32;
     fn host_utimensat(
         dir: i64,
@@ -1007,32 +998,6 @@ impl HostIO for WasmHostIO {
     fn host_fchmod(&mut self, handle: i64, mode: u32) -> Result<bool, Errno> {
         let result = unsafe { host_fchmod(handle, mode) };
         status_change_result(result)
-    }
-
-
-    fn host_set_alarm(&mut self, seconds: u32) -> Result<(), Errno> {
-        let result = unsafe { host_set_alarm(seconds) };
-        i32_to_result(result)
-    }
-
-    fn host_set_posix_timer(
-        &mut self,
-        timer_id: i32,
-        signo: i32,
-        value_ms: i64,
-        interval_ms: i64,
-    ) -> Result<(), Errno> {
-        let result = unsafe {
-            host_set_posix_timer(
-                timer_id,
-                signo,
-                value_ms as u32,
-                (value_ms >> 32) as u32,
-                interval_ms as u32,
-                (interval_ms >> 32) as u32,
-            )
-        };
-        i32_to_result(result)
     }
 
     fn host_getrandom(&mut self, buf: &mut [u8]) -> Result<usize, Errno> {
@@ -3990,53 +3955,6 @@ pub extern "C" fn kernel_pick_tcp_listener_target(
         Ok(None) => 0,
         Err(error) => -(error as i32),
     }
-}
-
-/// Drain the complete bounded Rust-owned timer identity list for host teardown.
-///
-/// Writes `{ u32 cancel_alarm, u32 posix_count, u32 timer_ids[posix_count] }`
-/// into the caller's exact scratch capacity. The return value is
-/// `posix_count`. If the complete list does not fit, returns `ERANGE` without
-/// consuming any timer state. A reaped limbo group identity returns `ESRCH`.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_take_process_timer_cleanup(
-    pid: u32,
-    out_ptr: *mut u8,
-    out_capacity: u32,
-) -> i32 {
-    const HEADER_BYTES: usize = 8;
-    const TIMER_ID_BYTES: usize = 4;
-
-    if out_ptr.is_null() {
-        return -(Errno::EFAULT as i32);
-    }
-    let out_capacity = out_capacity as usize;
-    if out_capacity < HEADER_BYTES + TIMER_ID_BYTES
-        || (out_capacity - HEADER_BYTES) % TIMER_ID_BYTES != 0
-    {
-        return -(Errno::EINVAL as i32);
-    }
-    let max_timer_ids = (out_capacity - HEADER_BYTES) / TIMER_ID_BYTES;
-
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let Some(proc) = table.get_mut(pid) else {
-        return -(Errno::ESRCH as i32);
-    };
-    let cleanup = match proc.take_host_timer_cleanup(max_timer_ids) {
-        Ok(cleanup) => cleanup,
-        Err(error) => return -(error as i32),
-    };
-
-    let out_len = HEADER_BYTES + cleanup.posix_timer_ids.len() * TIMER_ID_BYTES;
-    let out = unsafe { core::slice::from_raw_parts_mut(out_ptr, out_len) };
-    out[0..4].copy_from_slice(&(cleanup.cancel_alarm as u32).to_le_bytes());
-    out[4..8].copy_from_slice(&(cleanup.posix_timer_ids.len() as u32).to_le_bytes());
-    for (index, timer_id) in cleanup.posix_timer_ids.iter().enumerate() {
-        let offset = HEADER_BYTES + index * TIMER_ID_BYTES;
-        out[offset..offset + TIMER_ID_BYTES].copy_from_slice(&timer_id.to_le_bytes());
-    }
-    cleanup.posix_timer_ids.len() as i32
 }
 
 /// Record that the host observed `pid` end without the kernel seeing it
@@ -13601,49 +13519,6 @@ mod posix_timer_tests {
         assert_eq!(timer_clock_to_host_clock(CLOCK_THREAD_CPUTIME_ID), None);
         assert_eq!(timer_clock_to_host_clock(99), None);
     }
-
-    fn directed_timer(target_tid: u32) -> crate::process::PosixTimerState {
-        crate::process::PosixTimerState {
-            clock_id: CLOCK_MONOTONIC,
-            sigev_signo: 10,
-            sigev_value_bits: 77,
-            sigev_notify: SIGEV_THREAD_ID,
-            sigev_tid: target_tid,
-            interval_sec: 0,
-            interval_nsec: 0,
-            value_sec: 0,
-            value_nsec: 1,
-            notification_pending: false,
-            overrun_current: 0,
-            overrun_last: 0,
-        }
-    }
-
-    #[test]
-    fn directed_timer_fire_targets_main_and_worker_queues_exactly() {
-        let mut proc = Process::new(41);
-        proc.add_thread(crate::process::ThreadInfo::new(42, 0, 0, 0));
-        proc.posix_timers.try_push(Some(directed_timer(41))).unwrap();
-        proc.posix_timers.try_push(Some(directed_timer(42))).unwrap();
-
-        assert_eq!(queue_posix_timer_fire(&mut proc, 0), 41);
-        assert!(proc.main_thread_signals.is_pending(10));
-        assert!(!proc.get_thread(42).unwrap().signals.is_pending(10));
-
-        assert_eq!(queue_posix_timer_fire(&mut proc, 1), 42);
-        assert!(proc.get_thread(42).unwrap().signals.is_pending(10));
-    }
-
-    #[test]
-    fn directed_timer_fire_rejects_a_target_that_died_after_create() {
-        let mut proc = Process::new(41);
-        proc.add_thread(crate::process::ThreadInfo::new(42, 0, 0, 0));
-        proc.posix_timers.try_push(Some(directed_timer(42))).unwrap();
-        proc.remove_thread(42);
-
-        assert_eq!(queue_posix_timer_fire(&mut proc, 0), -(Errno::ESRCH as i32));
-        assert!(!proc.posix_timers[0].as_ref().unwrap().notification_pending);
-    }
 }
 
 /// timer_create(clock_id, sigevent_ptr, timerid_ptr, process_pointer_width)
@@ -13697,10 +13572,7 @@ pub fn kernel_timer_create(
         sigev_value_bits,
         sigev_notify,
         sigev_tid,
-        interval_sec: 0,
-        interval_nsec: 0,
-        value_sec: 0,
-        value_nsec: 0,
+        schedule: Default::default(),
         notification_pending: false,
         overrun_current: 0,
         overrun_last: 0,
@@ -13720,68 +13592,26 @@ pub fn kernel_timer_create(
     0
 }
 
-/// Queue one POSIX timer expiration in the timer owner's signal state.
+/// Read a `struct itimerspec` (four `i64`s on every caller) as
+/// (interval, value) in nanoseconds.
 ///
-/// The host owns wall-clock scheduling, but the kernel owns notification
-/// semantics and siginfo metadata. Return values tell the host which blocked
-/// signal-wait channel to wake:
-/// - positive TID: thread-directed `SIGEV_THREAD_ID`
-/// - zero: process-wide `SIGEV_SIGNAL`
-/// - negative: no notification was queued (SIGEV_NONE, overrun, or error)
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_posix_timer_fire(pid: u32, timer_id: u32) -> i32 {
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let proc = match table.get_mut(pid) {
-        Some(proc) => proc,
-        None => return -(Errno::ESRCH as i32),
-    };
-    queue_posix_timer_fire(proc, timer_id)
+/// SAFETY: `ptr` names 32 readable bytes.
+unsafe fn read_itimerspec(ptr: *const u8) -> Result<(i64, i64), Errno> {
+    use crate::process_timers::duration_ns;
+    let bytes = unsafe { slice::from_raw_parts(ptr, 32) };
+    let word = |at: usize| i64::from_le_bytes(bytes[at..at + 8].try_into().unwrap());
+    Ok((duration_ns(word(0), word(8))?, duration_ns(word(16), word(24))?))
 }
 
-fn queue_posix_timer_fire(proc: &mut Process, timer_id: u32) -> i32 {
-    let (notify, target_tid, signo, value) = {
-        let timer = match proc.posix_timers.get_mut(timer_id as usize) {
-            Some(Some(timer)) => timer,
-            _ => return -(Errno::EINVAL as i32),
-        };
-        if timer.sigev_notify == SIGEV_NONE {
-            return -(Errno::EAGAIN as i32);
-        }
-        if crate::signal::should_discard_pending(
-            timer.sigev_signo,
-            &proc.signals.get_handler(timer.sigev_signo),
-        ) {
-            return -(Errno::EAGAIN as i32);
-        }
-        if timer.notification_pending {
-            timer.overrun_current = timer.overrun_current.saturating_add(1);
-            return -(Errno::EAGAIN as i32);
-        }
-        timer.notification_pending = true;
-        (
-            timer.sigev_notify,
-            timer.sigev_tid,
-            timer.sigev_signo,
-            timer.sigev_value_bits,
-        )
-    };
-
-    match notify {
-        SIGEV_SIGNAL => {
-            proc.raise_process_timer(signo, value, timer_id);
-            0
-        }
-        SIGEV_THREAD_ID => {
-            if proc.raise_timer_for_thread(target_tid, signo, value, timer_id) {
-                target_tid as i32
-            } else {
-                if let Some(Some(timer)) = proc.posix_timers.get_mut(timer_id as usize) {
-                    timer.notification_pending = false;
-                }
-                -(Errno::ESRCH as i32)
-            }
-        }
-        _ => -(Errno::EINVAL as i32),
+/// SAFETY: `ptr` is null or names 32 writable bytes.
+unsafe fn write_itimerspec(ptr: *mut u8, (interval, value): (i64, i64)) {
+    if ptr.is_null() {
+        return;
+    }
+    let bytes = unsafe { slice::from_raw_parts_mut(ptr, 32) };
+    let words = [interval / 1_000_000_000, interval % 1_000_000_000, value / 1_000_000_000, value % 1_000_000_000];
+    for (out, word) in bytes.chunks_exact_mut(8).zip(words) {
+        out.copy_from_slice(&word.to_le_bytes());
     }
 }
 
@@ -13795,75 +13625,22 @@ pub fn kernel_timer_settime(
 ) -> i32 {
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     let mut host = WasmHostIO;
-
-    let tid = timerid as usize;
-    let timer = match proc.posix_timers.get_mut(tid) {
-        Some(Some(t)) => t,
-        _ => return -(Errno::EINVAL as i32),
-    };
-
-    // Write old value if requested
-    if !old_ptr.is_null() {
-        let buf = unsafe { slice::from_raw_parts_mut(old_ptr, 32) };
-        buf[0..8].copy_from_slice(&timer.interval_sec.to_le_bytes());
-        buf[8..16].copy_from_slice(&timer.interval_nsec.to_le_bytes());
-        buf[16..24].copy_from_slice(&timer.value_sec.to_le_bytes());
-        buf[24..32].copy_from_slice(&timer.value_nsec.to_le_bytes());
+    if new_ptr.is_null() {
+        return -(Errno::EINVAL as i32);
     }
-
-    // Read new value
-    let (int_sec, int_nsec, val_sec, val_nsec) = if new_ptr.is_null() {
-        (0i64, 0i64, 0i64, 0i64)
-    } else {
-        let buf = unsafe { slice::from_raw_parts(new_ptr, 32) };
-        (
-            i64::from_le_bytes(buf[0..8].try_into().unwrap()),
-            i64::from_le_bytes(buf[8..16].try_into().unwrap()),
-            i64::from_le_bytes(buf[16..24].try_into().unwrap()),
-            i64::from_le_bytes(buf[24..32].try_into().unwrap()),
-        )
+    let result = unsafe { read_itimerspec(new_ptr) }.and_then(|(interval, value)| {
+        let absolute = flags & TIMER_ABSTIME != 0;
+        crate::process_timers::set_posix(proc, &mut host, timerid, absolute, value, interval)
+    });
+    let result = match result {
+        Ok(old) => {
+            unsafe { write_itimerspec(old_ptr, old) };
+            0
+        }
+        Err(error) => -(error as i32),
     };
-
-    timer.interval_sec = int_sec;
-    timer.interval_nsec = int_nsec;
-    timer.value_sec = val_sec;
-    timer.value_nsec = val_nsec;
-
-    // Convert to milliseconds for the host timer.
-    // 0 = disarm, 1+ = armed.
-    let value_ms;
-    if val_sec == 0 && val_nsec == 0 {
-        value_ms = 0i64; // disarm
-    } else if flags & TIMER_ABSTIME != 0 {
-        // Absolute time: compute relative delay from current clock
-        let (now_sec, now_nsec) = host.host_clock_gettime(timer.clock_id).unwrap_or((0, 0));
-        let diff_sec = val_sec - now_sec;
-        let diff_nsec = val_nsec - now_nsec;
-        let total_ms = diff_sec * 1000 + diff_nsec / 1_000_000;
-        // Minimum 1ms for armed timers
-        value_ms = if total_ms < 1 { 1 } else { total_ms };
-    } else {
-        // Relative time — minimum 1ms for non-zero values
-        let ms = val_sec * 1000 + val_nsec / 1_000_000;
-        value_ms = if ms < 1 { 1 } else { ms };
-    }
-
-    let interval_ms = if int_sec == 0 && int_nsec == 0 {
-        0i64
-    } else {
-        let ms = int_sec * 1000 + int_nsec / 1_000_000;
-        if ms < 1 {
-            1
-        } else {
-            ms
-        } // minimum 1ms for repeating
-    };
-
-    let signo = timer.sigev_signo as i32;
-    let _ = host.host_set_posix_timer(timerid, signo, value_ms, interval_ms);
-
     deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
-    0
+    result
 }
 
 /// timer_gettime(timerid, curr_value_ptr)
@@ -13871,23 +13648,15 @@ pub fn kernel_timer_settime(
 pub fn kernel_timer_gettime(timerid: i32, curr_ptr: *mut u8) -> i32 {
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     let mut host = WasmHostIO;
-
-    let tid = timerid as usize;
-    let timer = match proc.posix_timers.get(tid) {
-        Some(Some(t)) => t,
-        _ => return -(Errno::EINVAL as i32),
+    let result = match crate::process_timers::remaining_posix(proc, &mut host, timerid) {
+        Ok(current) => {
+            unsafe { write_itimerspec(curr_ptr, current) };
+            0
+        }
+        Err(error) => -(error as i32),
     };
-
-    if !curr_ptr.is_null() {
-        let buf = unsafe { slice::from_raw_parts_mut(curr_ptr, 32) };
-        buf[0..8].copy_from_slice(&timer.interval_sec.to_le_bytes());
-        buf[8..16].copy_from_slice(&timer.interval_nsec.to_le_bytes());
-        buf[16..24].copy_from_slice(&timer.value_sec.to_le_bytes());
-        buf[24..32].copy_from_slice(&timer.value_nsec.to_le_bytes());
-    }
-
     deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
-    0
+    result
 }
 
 /// timer_getoverrun(timerid)
@@ -13911,16 +13680,9 @@ pub fn kernel_timer_delete(timerid: i32) -> i32 {
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     let mut host = WasmHostIO;
 
-    let tid = timerid as usize;
-    match proc.posix_timers.get(tid) {
-        Some(Some(_)) => {}
-        _ => return -(Errno::EINVAL as i32),
+    if let Err(error) = crate::process_timers::delete_posix(proc, &mut host, timerid) {
+        return -(error as i32);
     }
-
-    // Disarm the host timer
-    let _ = host.host_set_posix_timer(timerid, 0, 0, 0);
-    proc.remove_posix_timer_notification(timerid as u32);
-    proc.posix_timers[tid] = None;
 
     deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
     0
@@ -16290,6 +16052,7 @@ pub extern "C" fn kernel_drain_wait_completions(
     if syscalls::timerfd_fire_due(&mut WasmHostIO) {
         crate::wakeup::push_timer_expired();
     }
+    crate::process_timers::expire(table, &mut WasmHostIO);
     settle_stopped();
     settle_child_waits();
     settle_signal_waits();
@@ -16343,7 +16106,7 @@ pub extern "C" fn kernel_drain_wait_completions(
 }
 
 /// Nanoseconds until the earliest kernel-owned park deadline, device
-/// deadline or armed timerfd expiry, `0` if one has already passed (or, once, if an accounted
+/// deadline, armed timerfd expiry or process timer, `0` if one has already passed (or, once, if an accounted
 /// expiry's wake record is queued and undrained), or `-1` if nothing is
 /// timed.
 ///
@@ -16361,9 +16124,11 @@ pub extern "C" fn kernel_wait_next_timeout_ns() -> i64 {
         return 0;
     }
     let mut host = WasmHostIO;
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     let timer = syscalls::timerfd_next_timeout_ns(&mut host);
+    let signal = crate::process_timers::next_timeout_ns(table, &mut host);
     // Nothing timed: answer without the clock read (a host call).
-    let device = crate::device_deadline::next(unsafe { &mut *PROCESS_TABLE.0.get() });
+    let device = crate::device_deadline::next(table);
     let (park, device) = if device.is_some() || crate::wait_park::with(|parks| parks.has_deadline()) {
         let now = match crate::wait_park::now_ns(&mut host) {
             Ok(now) => now,
@@ -16376,7 +16141,7 @@ pub extern "C" fn kernel_wait_next_timeout_ns() -> i64 {
     } else {
         (None, None)
     };
-    park.into_iter().chain(device).chain(timer).min().unwrap_or(-1)
+    park.into_iter().chain(device).chain(timer).chain(signal).min().unwrap_or(-1)
 }
 
 /// What the host must do right after a syscall parked (`PARKED_ERRNO`):

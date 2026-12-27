@@ -33,19 +33,6 @@ export function initialProcessExecGeneration(memory: WebAssembly.Memory) {
   };
 }
 
-/** Neutral Rust-owned timer teardown result for tests without platform timers. */
-export function emptyProcessTimerCleanup(
-  memory: WebAssembly.Memory,
-): (_pid: number, outPointer: number | bigint, outCapacity: number) => number {
-  return (_pid, outPointer, outCapacity) => {
-    if (outCapacity < 12 || (outCapacity - 8) % 4 !== 0) return -22;
-    const output = new DataView(memory.buffer);
-    output.setUint32(Number(outPointer), 0, true);
-    output.setUint32(Number(outPointer) + 4, 0, true);
-    return 0;
-  };
-}
-
 /** The memory of the program that a worker under test runs as `pid`. */
 export function registeredMemory(worker: object, pid: number): WebAssembly.Memory {
   const { processes } = worker as { processes: Map<number, { memory: WebAssembly.Memory }> };
@@ -140,20 +127,15 @@ export function installKernelWorkerTestScratch(
   }
   const gate = options.gate ?? new KernelEntryGate();
   const gatedInstance = options.boundInstance ?? (() => {
-    // Most worker tests do not model platform timers. An empty, bounded
-    // Rust-owned cleanup record is the neutral production result; timer
-    // ownership tests override this implementation explicitly.
-    const defaultTimerCleanup = emptyProcessTimerCleanup(memory);
     const defaultExecGeneration = initialProcessExecGeneration(memory);
     const rawInstance = createKernelScratchTestInstance(
       pointerWidth,
       memory,
       // WHY: scratch fixtures intentionally resolve mutable test doubles at
       // call time. Rebuilding this shallow view preserves that late binding
-      // while still supplying the neutral timer implementation; capturing a
+      // while still supplying the neutral implementation; capturing a
       // one-time spread would silently ignore later fault injection.
       () => ({
-        kernel_take_process_timer_cleanup: defaultTimerCleanup,
         kernel_get_process_exec_generation: defaultExecGeneration,
         kernel_hold_if_stopped: () => 0n,
         ...options.kernelExports,

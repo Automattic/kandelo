@@ -566,7 +566,7 @@ describe("kernel entry-context static audit", () => {
          receive: () => this.#leaf(),
        });`,
       `new WasmPosixKernel({}, {}, {
-         onAlarm: () => {
+         onNetListen: () => {
            this.#leaf();
            return 0;
          },

@@ -23,7 +23,7 @@ import {
   CH_SYSCALL,
   HOST_PROCESS_FAILURES,
 } from "../src/generated/abi";
-import { installKernelWorkerTestScratch, emptyProcessTimerCleanup, registeredMemory, threadExports } from "./kernel-worker-test-scratch";
+import { installKernelWorkerTestScratch, registeredMemory, threadExports } from "./kernel-worker-test-scratch";
 import { ProcessMemoryCreatorGate } from "../src/process-memory-creator-gate";
 import { EXIT_RETIRE_SIGNAL_CODE } from "../src/worker-protocol";
 import { reportEnds } from "./support/ended-processes";
@@ -140,7 +140,6 @@ function makeCloneHarness(
     kernel_get_process_exec_generation: getExecGeneration,
     kernel_get_parent_pid: vi.fn(() => 1),
     kernel_mark_process_failed: markProcessSignaled,
-    kernel_take_process_timer_cleanup: emptyProcessTimerCleanup(kernelMemory),
     kernel_set_current_tid: vi.fn(() => 0),
     kernel_thread_exit: notifyThreadExit,
     kernel_validate_task: vi.fn(() => 0),

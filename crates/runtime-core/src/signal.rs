@@ -1644,7 +1644,7 @@ mod tests {
         use crate::test_fixtures::ClockHost;
 
         crate::kmsg::reset_test_ring();
-        let mut host = ClockHost { monotonic: Err(wasm_posix_shared::Errno::EIO), clock_reads: 0 };
+        let mut host = ClockHost { monotonic: Err(wasm_posix_shared::Errno::EIO), realtime: None, clock_reads: 0 };
         let mut proc = Process::new(57);
         terminate_process_by_signal(&mut proc, &mut host, SIGKILL);
         assert_eq!(proc.state, ProcessState::Exited);
