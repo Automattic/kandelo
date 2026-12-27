@@ -2394,7 +2394,10 @@ analysis runs in both modes. A sink saves and commits its frame, then calls
 the same import, and the host, finding storage intact, forks
 (`completeCapturedFork`) instead of failing the capture. In the parent
 the entry resumes the sink and the frames below it, the leaf returns the
-child's pid, and the sink returns to its uninstrumented callers. A child
+child's pid, and the sink returns to its uninstrumented callers. The next
+fork in the same call of the sink is made by that generated code, which
+tail-calls its own replacement: a sink that forks in a loop keeps one
+generated frame on the stack, not one for each fork. A child
 whose outermost frame is a sink starts at that frame's generated code, and
 if the sink returns, the host fails the process, as replay's
 `wpk_fork_resume_sink` does, because the frames above it were never

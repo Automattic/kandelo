@@ -16,7 +16,7 @@
  * See docs/plans/2026-12-18-on-demand-fork-resume-design.md.
  */
 import { readFileSync } from "node:fs";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { forkResumesOnDemand } from "../src/dylink";
 import { WPK_FORK_BOUNDARIES_SECTION } from "../src/generated/abi";
 import { runCentralizedProgram } from "./centralized-test-helper";
@@ -33,6 +33,8 @@ interface Case {
   readonly maxPages?: number;
   /** The instrumenter must plan fork sinks (boundaries) for the fixture. */
   readonly sinks?: boolean;
+  /** The engine stack of the program's Worker, instead of the host's 32 MiB. */
+  readonly stackMb?: number;
 }
 
 const cases: readonly Case[] = [
@@ -118,6 +120,13 @@ const cases: readonly Case[] = [
     contains: ["PRE_FORK", "SINK 1: 111", "SINK 2: 130", "SINK 3: 119", "VFORK_SINK: 158", "PASS"],
     sinks: true,
   },
+  {
+    name: "fork sinks that fork in a loop leave nothing on the stack",
+    source: new URL("./fixtures/fork-sink-loop.c", import.meta.url),
+    contains: ["PRE_FORK", "SUM 640", "PASS"],
+    sinks: true,
+    stackMb: 1,
+  },
 ];
 
 // Replay runs the same fixtures as the baseline: a case that fails there is
@@ -138,7 +147,7 @@ const runs = [
 ];
 
 describe.each(runs)("$mode fork resume ($arch)", ({ mode, args, arch, cases }) => {
-  it.each(cases)("$name", async ({ source, contains, maxProcessMemoryBytes, maxPages, sinks }) => {
+  it.each(cases)("$name", async ({ source, contains, maxProcessMemoryBytes, maxPages, sinks, stackMb }) => {
     const url = typeof source === "string"
       ? new URL(`../../programs/${source}`, import.meta.url)
       : source;
@@ -147,6 +156,7 @@ describe.each(runs)("$mode fork resume ($arch)", ({ mode, args, arch, cases }) =
       [],
       { forkInstrument: true, forkInstrumentArgs: args, arch, timeout: BUILD_TIMEOUT_MS },
     );
+    if (stackMb !== undefined) vi.stubEnv("KANDELO_NODE_WORKER_STACK_SIZE_MB", String(stackMb));
     try {
       const bytes = readFileSync(fixture.programPath);
       const module = new WebAssembly.Module(bytes);
@@ -165,6 +175,7 @@ describe.each(runs)("$mode fork resume ($arch)", ({ mode, args, arch, cases }) =
       expect(result.exitCode, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`).toBe(0);
       for (const fragment of contains) expect(result.stdout).toContain(fragment);
     } finally {
+      vi.unstubAllEnvs();
       fixture.cleanup();
     }
   }, BUILD_TIMEOUT_MS + 30_000);
