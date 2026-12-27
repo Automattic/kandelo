@@ -27,7 +27,8 @@ it.skipIf(process.env.KANDELO_PROCESS_DYNSYM_PROTOTYPE !== "1")(
     const capability = execFileSync(tool, [program, "--fork-capability-hex"], {
       encoding: "utf8",
     });
-    expect(capability.trim()).toMatch(/0104$/);
+    // Version 1; activation-state-safe and on-demand resume.
+    expect(capability.trim()).toMatch(/010c$/);
 
     const result = await runCentralizedProgram({
       programPath: program,

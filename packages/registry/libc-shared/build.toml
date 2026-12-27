@@ -1,0 +1,9 @@
+script_path = "packages/registry/libc-shared/build-libc-shared.sh"
+repo_url = "https://github.com/Automattic/kandelo.git"
+commit = "UNPUBLISHED"
+revision = 1
+inputs = [
+  "packages/registry/libc-shared/build-libc-shared.sh",
+  "scripts/package-build-roots.sh",
+  "scripts/install-local-binary.sh",
+]

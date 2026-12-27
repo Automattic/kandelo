@@ -14,10 +14,19 @@
 extern unsigned long __wasm_tp_storage[64]; /* main thread backing storage */
 extern _Thread_local unsigned long __wasm_thread_pointer;
 
+#ifdef __PIC__
+/* libc.so. The program has the thread pointer (libc/glue/dlopen.c). */
+uintptr_t __kandelo_thread_pointer(void);
+static inline uintptr_t __get_tp(void)
+{
+    return __kandelo_thread_pointer();
+}
+#else
 static inline uintptr_t __get_tp(void)
 {
     return (uintptr_t)__wasm_thread_pointer;
 }
+#endif
 
 /* Machine context "program counter" — just a placeholder field name
  * used by pthread_cancel.c to read/write the saved PC in ucontext. */
