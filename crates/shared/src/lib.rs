@@ -447,7 +447,7 @@ pub mod direct_entry {
 
     /// The syscall numbers the direct entry may run, before any per-call
     /// check.
-    pub const SYSCALLS: [u32; 101] = [
+    pub const SYSCALLS: [u32; 102] = [
         Syscall::Getpid as u32,
         Syscall::Getppid as u32,
         // Returns at once on either path; see docs/in-thread-kernel.md.
@@ -524,6 +524,9 @@ pub mod direct_entry {
         crate::abi::extended_syscalls::SYS_STATX,
         crate::abi::extended_syscalls::SYS_SET_TID_ADDRESS,
         crate::abi::extended_syscalls::SYS_PRCTL,
+        // What a terminal is, as `isatty` asks of any descriptor, and a
+        // descriptor's flags; other requests take the channel.
+        Syscall::Ioctl as u32,
         crate::abi::extended_syscalls::SYS_GETTID,
         crate::abi::extended_syscalls::SYS_GETPGID,
         Syscall::Getpgrp as u32,

@@ -114,6 +114,7 @@ with and always use the channel.
 | `getdents64` | the descriptor is a tmpfs or rootfs directory. Directories of `/proc`, `/dev` and `/sys`, and host directories, use the channel |
 | `poll`, `ppoll`, `select`, `pselect`, `epoll_pwait` (musl's `epoll_wait` too) | the call has no signal mask and every descriptor it watches is kernel state ([Waiting for readiness](#waiting-for-readiness)). If one needs the host, the whole call uses the channel. |
 | `accept`, `accept4` | the descriptor is a listening stream socket. A connection from outside the machine is accepted here too; the kernel Worker queued it |
+| `ioctl` | the request is `TIOCGWINSZ` (which `isatty` uses), `TCGETS`, `TIOCGPGRP`, `FIONBIO`, `FIOCLEX` or `FIONCLEX`, and the descriptor is not a sound stream |
 | `epoll_create`, `epoll_create1`, `epoll_ctl` | always to create a set or remove a registration; to add or change one, when the target is kernel state as for `poll`. The kernel Worker must start watching any other for a thread it has parked on the set |
 | `setsockopt`, `getsockopt`, `getsockname`, `getpeername` | the descriptor is a socket with no host connection |
 | `shutdown` | the descriptor is a stream socket that `close` would run here for |
