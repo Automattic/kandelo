@@ -1,6 +1,7 @@
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { copyProcessMetadataEntry, processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
 import type { ProgramBytes } from "./program-bytes";
+import { GROUPED_WORKER_EXTENSIONS } from "./program-extensions";
 import { compileSyscallSubmitModules, type SyscallSubmitModules } from "./syscall-submit";
 import { ForkResumeModuleCache, type ForkResumeModuleEntry } from "./fork-on-demand-resume";
 import {
@@ -2178,6 +2179,9 @@ export interface CentralizedKernelCallbacks {
    * It answers the host's next program report with what there is to do. */
   onLaunch?: () => void;
 
+  /** The kernel gave up the memory of a memory group, of this size. */
+  onGroupMemoryDropped?: (bytes: number) => void;
+
   /**
    * Called when a process calls clone (thread creation). The callback should
    * spawn a thread Worker sharing the parent's Memory. The Rust kernel has
@@ -3603,7 +3607,10 @@ export class CentralizedKernelWorker {
       this.#failKernelInstance(error);
     });
     runtimeAccess.setDirectLockHolderName((owner) => this.#directOwnerName(owner));
-    runtimeAccess.onGroupMemoryDropped(resource => this.#forgetDroppedMemoryGroupStore(resource));
+    runtimeAccess.onGroupMemoryDropped((resource, bytes) => {
+      this.#forgetDroppedMemoryGroupStore(resource);
+      this.callbacks.onGroupMemoryDropped?.(bytes);
+    });
 
     if (arguments[3] === centralizedKernelWorkerTestCapability) {
       Object.defineProperty(this, "testAuthority", {
@@ -25660,17 +25667,20 @@ export class CentralizedKernelWorker {
    * Worker's startup, mostly compiling the parser in a cold isolate. A
    * launch sends the module compiled from exactly these bytes, so the
    * result of checking them belongs to the module. The Worker still
-   * refuses a program the check failed.
+   * refuses a program the check failed. A program in a memory group may use
+   * extensions that others may not; its module is never an ordinary one.
    */
   programArtifactPolicy(
     module: WebAssembly.Module,
     bytes: ProgramBytes,
+    grouped: boolean,
   ): WasmArtifactPolicyInspection {
     let inspection = this.#programArtifactPolicies.get(module);
     if (inspection === undefined) {
       inspection = inspectWasmArtifactPolicy(bytes, {
         expectedAbi: this.kernelAbiVersion,
         expectedAbiContractDigest: this.kernelAbiContractDigest ?? undefined,
+        supportedProgramExtensions: grouped ? GROUPED_WORKER_EXTENSIONS : undefined,
       });
       this.#programArtifactPolicies.set(module, inspection);
     }

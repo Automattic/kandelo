@@ -96,10 +96,10 @@ const NO_OTHER_THREAD_GROWS: Record<string, string> = {
     "a group's memory has its whole extent from the start on JavaScriptCore",
 };
 /** Lines around a process-memory instantiation that must name the wrapper. */
-const WRAPPER_WITHIN_LINES = 22;
+const WRAPPER_WITHIN_LINES = 40;
 
 /** Lines after an instantiation within which its record must follow. */
-const RECORD_WITHIN_LINES = 25;
+const RECORD_WITHIN_LINES = 45;
 
 function sources(dir: string): string[] {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {

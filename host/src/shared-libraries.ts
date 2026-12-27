@@ -223,6 +223,7 @@ export class SharedLibraries {
    * Worker's process record is gone, so this listens to the Worker itself.
    * `own` gives an image to the Worker's process: its later threads and fork
    * children load the same library, and what it compiled is its own to use.
+   * In a memory group it is what this host compiled for it.
    */
   listen(
     worker: { on(event: "message", handler: (message: unknown) => void): unknown },
@@ -233,7 +234,8 @@ export class SharedLibraries {
       if (message.type !== "library_compiled" && message.type !== "library_requested") return;
       if (message.type === "library_compiled") own?.(message.image);
       const shared = message.type === "library_compiled"
-        ? this.report(message.path, message.image) : this.requested(message.path);
+        ? this.report(message.path, message.image)
+        : this.requested(message.path).then((image) => { if (image) own?.(image); });
       shared.catch((error: unknown) => {
         // The program is not affected; later launches compile the file again.
         console.warn(`[kernel-worker] cannot share the library ${message.path}:`, error);
@@ -254,8 +256,8 @@ export class SharedLibraries {
   }
 
   /** Share the library at `path`, which a program in a memory group opened. */
-  async requested(path: string): Promise<void> {
-    await this.#compiled(path, true);
+  requested(path: string): Promise<LibraryImage | undefined> {
+    return this.#compiled(path, true);
   }
 
   stats(): SharedLibraryStats {

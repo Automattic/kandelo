@@ -1,6 +1,9 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { CentralizedKernelWorker } from "../src/kernel-worker";
 import { NodePlatformIO } from "../src/vfs/host-directories";
+import { compileSdkFixture } from "./support/compile-sdk-fixture";
+import { groupedFixture } from "./support/grouped-fixture";
 
 /** A module with one empty function, exported as `name`. */
 function moduleExporting(name: string): ArrayBuffer {
@@ -28,12 +31,12 @@ describe("kernel host program artifact policy", () => {
     const bytes = moduleExporting("main");
     const module = await WebAssembly.compile(bytes);
 
-    const first = worker.programArtifactPolicy(module, bytes);
+    const first = worker.programArtifactPolicy(module, bytes, false);
     expect(first).toEqual(expect.objectContaining({ failures: [] }));
-    expect(worker.programArtifactPolicy(module, bytes)).toBe(first);
+    expect(worker.programArtifactPolicy(module, bytes, false)).toBe(first);
 
     const other = await WebAssembly.compile(bytes);
-    expect(worker.programArtifactPolicy(other, bytes)).not.toBe(first);
+    expect(worker.programArtifactPolicy(other, bytes, false)).not.toBe(first);
   });
 
   it("reports what the Worker refuses, for the Worker to refuse", async () => {
@@ -41,12 +44,23 @@ describe("kernel host program artifact policy", () => {
     const bytes = moduleExporting("asyncify_start_unwind");
     const module = await WebAssembly.compile(bytes);
 
-    expect(worker.programArtifactPolicy(module, bytes)?.failures)
+    expect(worker.programArtifactPolicy(module, bytes, false).failures)
       .toContain("contains asyncify_");
   });
 
-  it("leaves the check to the Worker when the launch sends no module", () => {
-    expect(kernelWorker().programArtifactPolicy(undefined, moduleExporting("main")))
-      .toBeUndefined();
-  });
+  it("accepts a program translated for a memory group only there", async () => {
+    const program = compileSdkFixture(new URL("./fixtures/direct-syscall-probe.c", import.meta.url));
+    try {
+      const translated = groupedFixture(new Uint8Array(readFileSync(program.programPath)));
+      const bytes = Uint8Array.from(translated).buffer;
+      // This kernel is not loaded, so it has no ABI for the program's to match.
+      const check = async (grouped: boolean) =>
+        kernelWorker().programArtifactPolicy(await WebAssembly.compile(bytes), bytes, grouped).failures
+          .filter((failure) => !failure.startsWith("ABI "));
+      expect(await check(true)).toEqual([]);
+      expect(await check(false)).not.toEqual([]);
+    } finally {
+      program.cleanup();
+    }
+  }, 120_000);
 });

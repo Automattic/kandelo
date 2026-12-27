@@ -184,7 +184,7 @@ export class ThreadWorkers<Image extends ThreadedImage> {
       programBytes: image.programBytes,
       programTemplateId: kernel.wasmModules.programTemplateId(image.programBytes),
       programModule: threadModule,
-      programFunctionImports: kernel.programArtifactPolicy(image.programModule, image.programBytes).functionImports,
+      programFunctionImports: kernel.programArtifactPolicy(image.programModule, image.programBytes, place !== undefined).functionImports,
       // The Worker finds the memory with what it hears of its place.
       ...(place ? { grouped: place } : { memory }),
       processChannelOffset: image.channelOffset,
@@ -320,7 +320,7 @@ export class ThreadWorkers<Image extends ThreadedImage> {
     };
 
     kernel.sharedLibraries.listen(worker, (library) => {
-      if (isCurrent()) image.libraries = [...image.libraries, library];
+      if (isCurrent() && !image.libraries.includes(library)) image.libraries = [...image.libraries, library];
     });
     worker.on("message", (raw: unknown) => {
       const message = raw as WorkerToHostMessage;
