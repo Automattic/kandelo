@@ -4,6 +4,7 @@
   "uid": 1000,
   "gid": 1000,
   "maxWorkers": 8,
+  "udpNetwork": true,
   "env": {
     "HOME": "/root",
     "TMPDIR": "/run/kandelo"

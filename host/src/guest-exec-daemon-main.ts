@@ -31,6 +31,8 @@ export interface GuestDaemonConfig {
   uid: number;
   gid: number;
   maxWorkers?: number;
+  /** Let guest programs send UDP beyond the container. Off unless set. */
+  udpNetwork?: boolean;
   /**
    * The daemon's own environment, which the shim that starts it leaves
    * empty: HOME, and TMPDIR for the delegation service's private files,
@@ -111,6 +113,7 @@ async function main(): Promise<void> {
     // copies in memory for as long as the machine runs.
     rootfsImageFile: config.image,
     enableTcpNetwork: true,
+    enableUdpNetwork: config.udpNetwork === true,
     maxWorkers: config.maxWorkers,
     extraMounts: mounts.map((mount) => ({
       mountPoint: mount.path,
