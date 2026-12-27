@@ -1,0 +1,1 @@
+**Builds inside Kandelo that use CMake's precompiled headers compile natively.** With SDK tool delegation, Kandelo hands compiles to the build machine's compiler, but not those with an `-Xclang` option, which is how CMake asks for precompiled headers. LLVM's build ran 3,403 of its 3,788 compiles in the guest because of it.

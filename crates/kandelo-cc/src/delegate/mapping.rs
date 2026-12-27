@@ -300,7 +300,7 @@ fn reports_toolchain(arg: &str) -> bool {
 /// guest cannot see, or write files the supervisor does not know to rewrite.
 fn refused_option(arg: &str) -> Option<&'static str> {
     const EXACT: &[&str] = &[
-        "-Xclang", "-Xpreprocessor", "-Xassembler", "-MJ", "-B", "-T", "-F", "-iprefix", "-iwithprefix",
+        "-Xpreprocessor", "-Xassembler", "-MJ", "-B", "-T", "-F", "-iprefix", "-iwithprefix",
         "-iwithprefixbefore", "-include-pch", "-ivfsoverlay", "-vfsoverlay", "-resource-dir", "--config",
         "-specs", "-working-directory", "-cc1", "-cc1as", "-no-integrated-as", "-fno-integrated-as",
         "--gcc-toolchain", "--gcc-install-dir", "-save-temps", "-fmodules", "-fcxx-modules",
@@ -369,6 +369,36 @@ fn prefix_map(mapper: &Mapper<'_>, arg: &str) -> Result<Option<String>, String> 
         return Err(format!("{arg}: only an absolute old prefix is translated"));
     }
     Ok(Some(format!("{option}{}={new}", mapper.path(old, Access::Read)?)))
+}
+
+/// Precompiled headers, which CMake makes and uses through `-Xclang`:
+/// `-Xclang -emit-pch` with `-Xclang -include -Xclang <header>`, then
+/// `-Xclang -include-pch -Xclang <file>` in every compile that uses it.
+/// Takes the frontend option at `args[*next]` and, for one with a file, the
+/// `-Xclang <file>` after it. Every other frontend option is refused: it can
+/// load a plugin, or name a file this module does not know about.
+///
+/// A precompiled header holds the paths of the headers in it, so the compiles
+/// that use one must run where it was made. They do, because CMake gives a
+/// target's header and its sources the same options.
+fn precompiled_header_option(mapper: &Mapper<'_>, args: &[String], next: &mut usize) -> Result<Vec<String>, String> {
+    let mut value = || {
+        let value = args.get(*next).map(String::as_str);
+        *next += 1;
+        value
+    };
+    let option = value().unwrap_or_default();
+    let frontend = |arg: String| ["-Xclang".to_string(), arg];
+    match option {
+        "-emit-pch" | "-fno-pch-timestamp" => Ok(frontend(option.into()).into()),
+        "-include" | "-include-pch" => match (value(), value()) {
+            (Some("-Xclang"), Some(file)) => {
+                Ok([frontend(option.into()), frontend(mapper.input(file)?)].concat())
+            }
+            _ => Err(format!("-Xclang {option} has no file")),
+        },
+        _ => Err(format!("-Xclang {option}: this compiler frontend option is not delegated")),
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -531,6 +561,10 @@ fn plan_compiler(mapper: &Mapper<'_>, args: &[String]) -> Result<Plan, String> {
         }
         if let Some(reason) = refused_option(arg) {
             return Err(format!("{arg}: {reason}"));
+        }
+        if arg == "-Xclang" {
+            out.extend(precompiled_header_option(mapper, &args, &mut i)?);
+            continue;
         }
         if let Some(mapped) = prefix_map(mapper, arg)? {
             out.push(mapped);
@@ -938,6 +972,43 @@ mod tests {
     }
 
     #[test]
+    fn delegates_precompiled_headers_as_cmake_asks_for_them() {
+        let f = fixture("pch");
+        for file in ["pch.hxx", "pch.hxx.pch"] {
+            std::fs::write(f.dir.join("ws/obj").join(file), "").unwrap();
+        }
+        let header = host(&f, "ws/obj/pch.hxx");
+        let made = plan(
+            Tool::Cxx,
+            &strings(&[
+                "-Winvalid-pch", "-Xclang", "-emit-pch", "-Xclang", "-include", "-Xclang", "/build/obj/pch.hxx",
+                "-o", "obj/pch.hxx.pch", "-c", "src/a.c",
+            ]),
+            "/build",
+            &f.map,
+        )
+        .unwrap();
+        assert_eq!(made.args, [
+            "-Winvalid-pch", "-Xclang", "-emit-pch", "-Xclang", "-include", "-Xclang", &header, "-o",
+            "obj/pch.hxx.pch", "-c", "src/a.c",
+        ]);
+        let used = plan(
+            Tool::Cxx,
+            &strings(&[
+                "-Xclang", "-fno-pch-timestamp", "-Xclang", "-include-pch", "-Xclang", "/build/obj/pch.hxx.pch",
+                "-Xclang", "-include", "-Xclang", "/build/obj/pch.hxx", "-c", "src/a.c",
+            ]),
+            "/build",
+            &f.map,
+        )
+        .unwrap();
+        assert_eq!(used.args, [
+            "-Xclang", "-fno-pch-timestamp", "-Xclang", "-include-pch", "-Xclang", &format!("{header}.pch"),
+            "-Xclang", "-include", "-Xclang", &header, "-c", "src/a.c",
+        ]);
+    }
+
+    #[test]
     fn delegates_a_link_that_asks_for_the_sdk_linker() {
         let f = fixture("fuse-ld");
         let plan = plan(Tool::Cc, &strings(&["-fuse-ld=lld", "-shared", "src/a.c"]), "/build", &f.map).unwrap();
@@ -953,7 +1024,12 @@ mod tests {
             (vec!["-c", "../deps/include/x.h"], "/build"),
             (vec!["-c", "src/a.c", "-o", "/deps/a.o"], "/build"),
             (vec!["-fplugin=x.so", "-c", "src/a.c"], "/build"),
-            (vec!["-Xclang", "-load", "-c", "src/a.c"], "/build"),
+            (vec!["-Xclang", "-load", "-Xclang", "/build/src/a.c", "-c", "src/a.c"], "/build"),
+            (vec!["-c", "src/a.c", "-Xclang"], "/build"),
+            (vec!["-c", "src/a.c", "-Xclang", "-include-pch"], "/build"),
+            (vec!["-c", "src/a.c", "-Xclang", "-include-pch", "/build/src/a.c"], "/build"),
+            (vec!["-c", "src/a.c", "-Xclang", "-include-pch", "-Xclang", "/etc/hosts"], "/build"),
+            (vec!["-c", "src/a.c", "-Xclang", "-include-pch", "-Xclang", "/build/missing.pch"], "/build"),
             (vec!["-B", "bin", "-c", "src/a.c"], "/build"),
             (vec!["-fuse-ld=/build/ld", "src/a.c"], "/build"),
             (vec!["-fuse-ld=gold", "src/a.c"], "/build"),
