@@ -5284,3 +5284,26 @@ longer, or `-ENOSPC`. The file must be as long as before when the answer comes.
 `shared::disk_contract::STORAGE_*` has its values.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 143
+
+The kernel moves the data of TCP connections between its pipes and the host.
+The host calls `kernel_net_changed(number)` when a connection has data, room, an
+end or an error that it did not have, or is there. 0 instead of a number says
+that a name lookup has an answer. `kernel_net_accept(port, local address, client
+address, client port)` takes on a client and returns the connection's number.
+Addresses are in network order in one word.
+
+`host_net_recv` and `host_net_send` lost their flags, and `host_net_send` may
+take less than it is given, or nothing with `EAGAIN`. Both are called only when
+the kernel has room or data.
+
+Gone, because a connection's pipes say whether it is ready:
+`host_net_readiness`, `host_net_readiness_generation` and the readiness facts,
+`kernel_report_tcp_peer_reset`, `kernel_reset_tcp_connection`,
+`kernel_tcp_connection_id`, `kernel_tcp_connection_owner_reset` and
+`kernel_pipe_has_readers`. The gateway module lost `gn_readiness` and the
+`peek` of `gn_receive`. The snapshot keeps the facts, which the digest of
+program ABI 56 covers.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

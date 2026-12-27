@@ -21,6 +21,7 @@ use wasm_posix_shared::Errno;
 use wasm_posix_shared::device_notice_wire::KIND_HOST_REQUEST;
 use wasm_posix_shared::host_request_wire as wire;
 
+use crate::net_stream::{self, Outcome};
 use crate::outside_pipes;
 use crate::process::HostIO;
 use crate::process_table::ProcessTable;
@@ -34,17 +35,14 @@ const MAX_WAITING: usize = 128;
 const IO_BYTES_PER_CONNECTION: usize = 1024 * 1024;
 
 #[derive(Clone, Copy)]
-enum Connection {
-    /// To a server in this machine, by its pipes.
-    Here {
-        /// Carries the request to the server.
-        outgoing: usize,
-        /// Carries the response.
-        incoming: usize,
-        token: u32,
-    },
-    /// To a member of the session, by its number there.
-    Member(i32),
+struct Connection {
+    /// Carries the request to the server.
+    outgoing: usize,
+    /// Carries the response.
+    incoming: usize,
+    token: u32,
+    /// To another member of the session, as a program would connect.
+    away: bool,
 }
 
 struct Request {
@@ -191,7 +189,7 @@ impl HostRequests {
             if given != 0 || request.response.done() {
                 return Ok(given);
             }
-            let received = request.receive(host, out, id);
+            let received = request.receive(out, id);
             if received == Err(Errno::EAGAIN) {
                 return Err(Errno::EAGAIN);
             }
@@ -200,10 +198,10 @@ impl HostRequests {
     }
 
     /// End a request, whether or not the response is complete.
-    pub fn close(&mut self, host: &mut dyn HostIO, id: u32) -> Result<(), Errno> {
+    pub fn close(&mut self, id: u32) -> Result<(), Errno> {
         let next = self.requests.keys().nth(max_connected()).copied();
         let mut request = self.requests.remove(&id).ok_or(Errno::EBADF)?;
-        request.disconnect(host);
+        request.disconnect();
         if let Some(next) = next {
             crate::device_notice::push_once(KIND_HOST_REQUEST, next);
         }
@@ -268,15 +266,13 @@ impl Request {
             if !may_connect || self.response.done() {
                 return Ok(());
             }
-            self.connection = Some(if self.address == [0; 4] {
+            let here = self.address == [0; 4] || session::with(|session| session.address()) == Some(self.address);
+            self.connection = Some(if here {
                 self.connect_here(table, id)?
+            } else if session::with(|session| session.reaches(self.address)) {
+                self.connect_away(host, id)?
             } else {
-                let handle = crate::socket::allocate_host_net_handle()?;
-                let to = Endpoint { address: self.address, port: self.port };
-                session::with_machine(host, None, |session, machine| {
-                    session.connect(handle, to, None, Some(id), machine)
-                })?;
-                Connection::Member(handle)
+                return Err(Errno::ENETUNREACH);
             });
         }
         if self.sent < self.head.len() {
@@ -296,22 +292,19 @@ impl Request {
         let incoming = outgoing + 1;
         let token = pipes().get(outgoing).map_or(0, |pipe| pipe.tcp_connection_id());
         outside_pipes::watch(changes(outgoing, incoming), outside_pipes::Owner::Request(id));
-        Ok(Connection::Here { outgoing, incoming, token })
+        Ok(Connection { outgoing, incoming, token, away: false })
+    }
+
+    fn connect_away(&self, host: &mut dyn HostIO, id: u32) -> Result<Connection, Errno> {
+        let to = Endpoint { address: self.address, port: self.port };
+        let made = net_stream::connect(host, to, None, crate::socket::PeerCred { pid: 0, uid: 0, gid: 0 })?;
+        let net_stream::Pipes { incoming, outgoing, token } = made;
+        outside_pipes::watch(changes(outgoing, incoming), outside_pipes::Owner::Request(id));
+        Ok(Connection { outgoing, incoming, token, away: true })
     }
 
     fn send(&mut self, data: &[u8]) -> Result<usize, Errno> {
-        let outgoing = match self.connection {
-            None => return Ok(0),
-            Some(Connection::Here { outgoing, .. }) => outgoing,
-            Some(Connection::Member(handle)) => {
-                return match session::with(|session| session.send(handle, data)) {
-                    Err(Errno::EAGAIN) => Ok(0),
-                    // The server reads no more. It may still answer.
-                    Err(Errno::EPIPE) => Ok(data.len()),
-                    sent => sent,
-                };
-            }
-        };
+        let Some(Connection { outgoing, .. }) = self.connection else { return Ok(0) };
         let pipe = pipes().get_mut(outgoing).ok_or(Errno::EIO)?;
         if !pipe.is_read_end_open() {
             // The server reads no more. It may still answer.
@@ -321,28 +314,26 @@ impl Request {
     }
 
     /// Read what the server has sent. `buffer` is only room to work in.
-    fn receive(&mut self, host: &mut dyn HostIO, buffer: &mut [u8], id: u32) -> Result<(), Errno> {
-        let (count, reset) = match self.connection.ok_or(Errno::EAGAIN)? {
-            Connection::Here { incoming, .. } => {
-                let pipe = pipes().get_mut(incoming).ok_or(Errno::EIO)?;
-                let count = pipe.recv_plain(buffer, false).bytes_read;
-                if count == 0 && !pipe.read_end_has_eof() {
-                    return Err(Errno::EAGAIN);
-                }
-                (count, pipe.was_reset_by_owner())
+    fn receive(&mut self, buffer: &mut [u8], id: u32) -> Result<(), Errno> {
+        let connection = self.connection.ok_or(Errno::EAGAIN)?;
+        if connection.away {
+            match net_stream::outcome(connection.token) {
+                Outcome::Connecting => return Err(Errno::EAGAIN),
+                Outcome::Open(_) => {}
+                Outcome::Failed(error) => return Err(error),
             }
-            Connection::Member(handle) => {
-                match session::with(|session| session.receive(handle, buffer, false)) {
-                    Err(Errno::ECONNRESET) => (0, true),
-                    received => (received?, false),
-                }
-            }
-        };
+        }
+        let pipe = pipes().get_mut(connection.incoming).ok_or(Errno::EIO)?;
+        let count = pipe.recv_plain(buffer, false).bytes_read;
+        if count == 0 && !pipe.read_end_has_eof() {
+            return Err(Errno::EAGAIN);
+        }
+        let reset = pipe.was_reset_by_owner() || pipe.pending_stream_error().is_some();
         if count != 0 {
             return self.response.read(&buffer[..count]).map_err(|_| Errno::EPROTO);
         }
         if core::mem::take(&mut self.may_retry) && !self.response.has_begun() {
-            self.disconnect(host);
+            self.disconnect();
             self.sent = 0;
             crate::device_notice::push_once(KIND_HOST_REQUEST, id);
             return Err(Errno::EAGAIN);
@@ -369,24 +360,22 @@ impl Request {
         given
     }
 
-    fn disconnect(&mut self, host: &mut dyn HostIO) {
-        let (outgoing, incoming, token) = match self.connection.take() {
-            None => return,
-            Some(Connection::Here { outgoing, incoming, token }) => (outgoing, incoming, token),
-            Some(Connection::Member(handle)) => {
-                let reset = !self.response.done();
-                return session::with_machine(host, None, |session, machine| {
-                    session.close(handle, reset, machine);
-                });
-            }
-        };
+    fn disconnect(&mut self) {
+        let Some(Connection { outgoing, incoming, token, away }) = self.connection.take() else { return };
         outside_pipes::unwatch(changes(outgoing, incoming));
         let pipes = pipes();
+        if away {
+            net_stream::forget(token);
+        }
         if !self.response.done() {
-            let _ = pipes.reset_tcp_connection(outgoing, incoming, token);
-            // SAFETY: the kernel is entered by one caller at a time.
-            unsafe { crate::socket::shared_listener_backlog_table() }
-                .cancel_injected_connection(pipes, outgoing, incoming, token);
+            if away {
+                pipes.reset_host_tcp(outgoing, incoming);
+            } else {
+                let _ = pipes.reset_tcp_connection(outgoing, incoming, token);
+                // SAFETY: the kernel is entered by one caller at a time.
+                unsafe { crate::socket::shared_listener_backlog_table() }
+                    .cancel_injected_connection(pipes, outgoing, incoming, token);
+            }
         }
         if let Some(pipe) = pipes.get_mut(incoming) {
             pipe.close_read_end();
@@ -531,9 +520,9 @@ mod tests {
         machine.answer(fd, "3\r\nllo\r\n0\r\n\r\n");
         assert_eq!(machine.read(id).unwrap(), b"llo");
         assert_eq!(machine.read(id).unwrap(), b"");
-        machine.requests.close(&mut NoopHost, id).unwrap();
+        machine.requests.close(id).unwrap();
         assert_eq!(machine.take(fd), b"");
-        assert_eq!(machine.requests.close(&mut NoopHost, id), Err(Errno::EBADF));
+        assert_eq!(machine.requests.close(id), Err(Errno::EBADF));
     }
 
     #[test]
@@ -555,7 +544,7 @@ mod tests {
         let head = b"POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 200000\r\nConnection: close\r\n\r\n";
         assert_eq!(&arrived[..head.len()], head);
         assert_eq!(arrived[head.len()..], body);
-        machine.requests.close(&mut NoopHost, id).unwrap();
+        machine.requests.close(id).unwrap();
         // The answer never came, so the server sees that the client is gone.
         let read = machine.serve(|process| sys_read(process, &mut NoopHost, fd, &mut [0]));
         assert_eq!(read, Err(Errno::ECONNRESET));
@@ -578,7 +567,7 @@ mod tests {
                 }
             }
             assert_eq!(machine.read(id), Err(Errno::EPROTO), "{method}");
-            machine.requests.close(&mut NoopHost, id).unwrap();
+            machine.requests.close(id).unwrap();
         }
     }
 
@@ -593,7 +582,7 @@ mod tests {
         machine.hang_up(fd);
         // Without the reset, the end of the connection would end the answer.
         assert_eq!(machine.read(id), Err(Errno::ECONNRESET));
-        machine.requests.close(&mut NoopHost, id).unwrap();
+        machine.requests.close(id).unwrap();
 
         // A close that has to wait for the client is not possible here.
         let listener = machine.listener;
@@ -601,7 +590,7 @@ mod tests {
         let id = machine.start(8107, "GET", 0);
         assert_eq!(machine.read(id), Err(Errno::EOPNOTSUPP));
         assert_eq!(machine.accept(), Err(Errno::EAGAIN));
-        machine.requests.close(&mut NoopHost, id).unwrap();
+        machine.requests.close(id).unwrap();
     }
 
     #[test]
@@ -618,13 +607,13 @@ mod tests {
         }
         assert_eq!(machine.accept(), Err(Errno::EAGAIN));
         noticed();
-        machine.requests.close(&mut NoopHost, ids[0]).unwrap();
+        machine.requests.close(ids[0]).unwrap();
         assert_eq!(noticed(), [ids[limit as usize]]);
         assert_eq!(machine.read(ids[limit as usize]), Err(Errno::EAGAIN));
         assert!(machine.accept().is_ok());
         assert_eq!(machine.accept(), Err(Errno::EAGAIN));
         for &id in &ids[1..] {
-            machine.requests.close(&mut NoopHost, id).unwrap();
+            machine.requests.close(id).unwrap();
         }
         for _ in 0..MAX_CONNECTED + MAX_WAITING {
             machine.requests.start(([0; 4], 8104), 1, 0).unwrap();
@@ -637,10 +626,10 @@ mod tests {
         let mut machine = Machine::new(8105);
         let id = machine.start(8106, "GET", 0);
         assert_eq!(machine.read(id), Err(Errno::ECONNREFUSED));
-        machine.requests.close(&mut NoopHost, id).unwrap();
+        machine.requests.close(id).unwrap();
         let id = machine.start(8105, "GE T", 0);
         assert_eq!(machine.read(id), Err(Errno::EINVAL));
-        machine.requests.close(&mut NoopHost, id).unwrap();
+        machine.requests.close(id).unwrap();
         assert_eq!(machine.requests.start(([0; 4], 8105), 0, 0), Err(Errno::EINVAL));
         assert_eq!(machine.requests.start(([0; 4], 8105), wire::MAX_DESCRIPTION + 1, 0), Err(Errno::E2BIG));
     }

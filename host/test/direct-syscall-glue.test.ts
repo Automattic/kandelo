@@ -586,8 +586,9 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
           if (directSyscalls) expect(counted(counts, nr).direct, context).toBeGreaterThanOrEqual(4);
           expect(counted(counts, nr).fallback, context).toBe(0);
         }
-        // The bytes themselves are the kernel Worker's to move.
-        expect(counted(counts, ABI_SYSCALLS.Read).direct, context).toBe(0);
+        const reads = counted(counts, ABI_SYSCALLS.Read);
+        if (directSyscalls) expect(reads.direct, context).toBeGreaterThanOrEqual(requests);
+        else expect(reads.direct, context).toBe(0);
       } finally {
         await host.destroy().catch(() => {});
         program.cleanup();

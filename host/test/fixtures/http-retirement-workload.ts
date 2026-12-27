@@ -61,12 +61,14 @@ export async function exerciseHttpRetirement(client: RetirementClient, pid: numb
   await command("a", "ACCEPTED");
   if ((await accepted).status !== 504) throw new Error("Expected an accepted HTTP timeout");
   observations.push(await memory("accepted-owner-retained"));
-  if (observations.at(-1)!.admission.owners.io.live < baseline + 4 * 65536) {
+  // What it has yet to read of the request.
+  const held = observations.at(-1)!.admission.owners.io.live;
+  if (held <= baseline) {
     throw new Error("Timeout discarded the accepted guest's pipe ownership");
   }
   await command("v", "PEER_RESET");
   observations.push(await memory("accepted-owner-closed"));
-  if (observations.at(-1)!.admission.owners.io.live >= baseline + 65536) {
+  if (observations.at(-1)!.admission.owners.io.live >= held) {
     throw new Error("Accepted guest close did not release pipe payload ownership");
   }
   const served = client.fetchInKernel(port, { method: "GET", url: "/available", headers: {}, body: null }, { timeoutMs: 5000 });

@@ -1,5 +1,5 @@
-import { ERRNO, NET_READINESS } from "../generated/abi";
-import type { GuestTcpPeer, NetworkAddress, NetworkIO, UdpDatagram, UdpReceiveTarget } from "../types";
+import { ERRNO } from "../generated/abi";
+import type { GuestTcpPeer, NetworkAddress, NetworkIO, NetworkStreams, UdpDatagram, UdpReceiveTarget } from "../types";
 import {
   HostTcpServiceLink, isReservedHostTcpServiceAddress, parseHostTcpServiceAddress, validHostTcpServicePort,
 } from "./host-tcp-service";
@@ -16,12 +16,15 @@ const fail = (errno: number, message = `network errno ${errno}`): never => {
  * gets this, because a service can be added while programs run.
  */
 export class ServiceNetwork implements NetworkIO {
+  changed?: (handle: number) => void;
   readonly #services = new Map<number, HostTcpServiceLink>();
   /** Guest connections to a service, and the service they belong to. */
   readonly #handles = new Map<number, HostTcpServiceLink>();
   #lastService = 0;
 
-  constructor(private readonly outside?: NetworkIO) {}
+  constructor(private readonly outside?: NetworkIO) {
+    if (outside) outside.changed = (handle) => this.changed?.(handle);
+  }
 
   /**
    * Answer guest connects to `address`:`port` with the embedder's service on
@@ -38,9 +41,9 @@ export class ServiceNetwork implements NetworkIO {
         fail(ERRNO.EADDRINUSE, `a host TCP service already answers ${parsed.join(".")}:${port}`);
       }
       const id = ++this.#lastService;
-      const link = new HostTcpServiceLink(id, parsed, port, servicePort);
+      const link = new HostTcpServiceLink(parsed, port, servicePort, (handle) => this.changed?.(handle));
       this.#services.set(id, link);
-      link.onClosed(() => this.#services.delete(id));
+      void link.closed.then(() => this.#services.delete(id));
       return id;
     } catch (error) {
       servicePort.close();
@@ -59,10 +62,9 @@ export class ServiceNetwork implements NetworkIO {
     return undefined;
   }
 
-  /** A service connection, `null` once its service closed under it, or `undefined` for others. */
-  #connection(handle: number) {
-    const link = this.#handles.get(handle);
-    return link && (link.has(handle) ? link.connection(handle) : null);
+  /** Who carries a connection. */
+  #carrier(handle: number): NetworkStreams {
+    return this.#handles.get(handle) ?? this.outside ?? fail(ERRNO.ENOTCONN);
   }
 
   get localAddress(): Uint8Array | undefined { return this.outside?.localAddress; }
@@ -72,7 +74,7 @@ export class ServiceNetwork implements NetworkIO {
     const service = this.#serviceFor(addr, port);
     if (service) {
       if (peer === undefined) return fail(ERRNO.EACCES);
-      service.connect(handle, addr, port, peer, source);
+      service.connect(handle, peer, source);
       this.#handles.set(handle, service);
       return;
     }
@@ -82,62 +84,20 @@ export class ServiceNetwork implements NetworkIO {
     this.outside.connect(handle, addr, port, source);
   }
 
-  connectStatus(handle: number): number {
-    const connection = this.#connection(handle);
-    if (connection !== undefined) return connection?.status ?? ERRNO.ECONNRESET;
-    return this.outside?.connectStatus(handle) ?? ERRNO.ENOTCONN;
-  }
-
-  /** The service connection or the way out that a handle belongs to. */
-  #owner(handle: number) {
-    const connection = this.#connection(handle);
-    if (connection === null) return fail(ERRNO.ECONNRESET);
-    return connection ?? fail(ERRNO.ENOTCONN);
-  }
-
-  send(handle: number, data: Uint8Array, flags: number): number {
-    if (this.outside && !this.#handles.has(handle)) return this.outside.send(handle, data, flags);
-    return this.#owner(handle).send(data, flags);
-  }
-
-  recv(handle: number, maxLen: number, flags: number): Uint8Array {
-    if (this.outside && !this.#handles.has(handle)) return this.outside.recv(handle, maxLen, flags);
-    return this.#owner(handle).recv(maxLen, flags);
-  }
-
-  readiness(handle: number): number {
-    const connection = this.#connection(handle);
-    if (connection === null) {
-      return NET_READINESS.ERROR | (ERRNO.ECONNRESET << NET_READINESS.ERRNO_SHIFT)
-        | NET_READINESS.RECV_EOF | NET_READINESS.SEND_CLOSED | NET_READINESS.HANGUP;
-    }
-    return (connection ?? this.outside)?.readiness?.(handle) ?? NET_READINESS.UNOBSERVABLE;
-  }
-
-  readinessGeneration(handle: number, direction: number): bigint {
-    const connection = this.#connection(handle);
-    if (connection === null) return 0x7fffffffffffffffn;
-    if (connection) return connection.readinessGeneration?.(direction) ?? -1n;
-    return this.outside?.readinessGeneration?.(handle, direction) ?? -1n;
-  }
-
+  connectStatus(handle: number): number { return this.#carrier(handle).connectStatus(handle); }
+  send(handle: number, data: Uint8Array): number { return this.#carrier(handle).send(handle, data); }
+  recv(handle: number, maxLen: number): Uint8Array { return this.#carrier(handle).recv(handle, maxLen); }
   localEndpoint(handle: number): NetworkAddress {
-    if (!this.#handles.has(handle)) return this.outside?.localEndpoint?.(handle) ?? fail(ERRNO.EOPNOTSUPP);
-    const { addr, port } = this.#owner(handle).local;
-    return { addr: addr.slice(), port };
+    return this.#carrier(handle).localEndpoint?.(handle) ?? fail(ERRNO.EOPNOTSUPP);
   }
-
   shutdown(handle: number, how: number): void {
-    if (this.#handles.has(handle)) return this.#owner(handle).shutdown(how);
-    if (!this.outside?.shutdown) return fail(ERRNO.EOPNOTSUPP);
-    this.outside.shutdown(handle, how);
+    const carrier = this.#carrier(handle);
+    if (!carrier.shutdown) return fail(ERRNO.EOPNOTSUPP);
+    carrier.shutdown(handle, how);
   }
-
   close(handle: number, reset = false): void {
-    const service = this.#handles.get(handle);
-    if (service === undefined) return this.outside?.close(handle, reset);
+    this.#carrier(handle).close(handle, reset);
     this.#handles.delete(handle);
-    service.close(handle, reset);
   }
 
   getaddrinfo(hostname: string): Uint8Array {

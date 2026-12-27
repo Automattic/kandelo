@@ -216,7 +216,9 @@ pub fn push(idx: u32, wake_type: u8) {
     // no stream exists.
     crate::exchange::streams::on_wake(idx, wake_type);
     // So may a change of any other pipe whose far end is outside the machine.
-    crate::outside_pipes::on_wake(idx, wake_type);
+    if crate::outside_pipes::on_wake(idx, wake_type) {
+        return;
+    }
     #[cfg(test)]
     {
         TEST_WAKEUP_EVENTS.with(|events| {
@@ -296,6 +298,27 @@ pub fn push_signal_queued() {
 pub fn push_device_notice() {
     append_coalesced(wakeup_event_wire::IDX_DEVICE_NOTICE, WAKE_READABLE);
     set_timer_expiry_unreported(true);
+}
+
+/// The kernel did itself all that [`push_device_notice`] asked for.
+pub fn withdraw_device_notice() {
+    let withdraw = |events: &mut Vec<WakeupEvent>| {
+        let before = events.len();
+        events.retain(|e| e.idx != wakeup_event_wire::IDX_DEVICE_NOTICE);
+        if events.len() < before && !asks_for_a_drain(events) {
+            set_timer_expiry_unreported(false);
+        }
+    };
+    #[cfg(test)]
+    TEST_WAKEUP_EVENTS.with(|events| withdraw(&mut events.borrow_mut()));
+    #[cfg(not(test))]
+    withdraw(unsafe { &mut *WAKEUP_BUFFER.events.get() });
+}
+
+/// Whether one of `events` is a report that [`take_unreported_timer_expiry`]
+/// stands for.
+fn asks_for_a_drain(events: &[WakeupEvent]) -> bool {
+    events.iter().any(|e| e.idx >= wakeup_event_wire::IDX_DEVICE_NOTICE && e.wake_type == WAKE_READABLE)
 }
 
 #[cfg(test)]
@@ -470,10 +493,7 @@ fn drain_events(events: &mut Vec<WakeupEvent>, out: &mut [u8], max_events: u32) 
     // share this channel with readiness events, so dropping overflow could
     // strand a stopped or resumed process indefinitely.
     events.drain(..count);
-    if !events
-        .iter()
-        .any(|e| e.idx >= wakeup_event_wire::IDX_DEVICE_NOTICE && e.wake_type == WAKE_READABLE)
-    {
+    if !asks_for_a_drain(events) {
         set_timer_expiry_unreported(false);
     }
     count as u32
@@ -487,6 +507,41 @@ mod tests {
         TEST_WAKEUP_EVENTS.with(|events| events.borrow_mut().clear());
         let next = unsafe { &mut *WAKEUP_BUFFER.next_accept_idx.get() };
         *next = 1;
+    }
+
+    #[test]
+    fn a_pipe_that_the_kernel_serves_itself_is_none_of_the_hosts_business() {
+        use crate::outside_pipes::{self, Owner};
+        reset();
+        let watched = [(910_001, WAKE_READABLE), (910_002, WAKE_WRITABLE)];
+        let told = || {
+            for pipe in [910_001, 910_002] {
+                push(pipe, WAKE_READABLE);
+                push(pipe, WAKE_WRITABLE);
+            }
+            TEST_WAKEUP_EVENTS.with(|events| events.borrow().iter().filter(|event| event.idx / 10 == 91_000).count())
+        };
+        outside_pipes::watch(watched, Owner::Host(910_000));
+        assert_eq!(told(), 0);
+        outside_pipes::unwatch(watched);
+        assert_eq!(told(), 4);
+    }
+
+    #[test]
+    fn a_withdrawn_notice_asks_for_nothing() {
+        reset();
+        take_unreported_timer_expiry();
+        push_device_notice();
+        withdraw_device_notice();
+        assert_eq!(pending(), 0);
+        assert!(!take_unreported_timer_expiry());
+
+        // Another report still asks for a drain.
+        push_device_notice();
+        push_timer_expired();
+        withdraw_device_notice();
+        assert_eq!(pending(), 1);
+        assert!(take_unreported_timer_expiry());
     }
 
     #[test]

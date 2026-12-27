@@ -78,7 +78,7 @@ function createTransport(
       const pump = () => {
         if (ended) return;
         try {
-          const bytes = backend.recv(handle, 64 * 1024, 0);
+          const bytes = backend.recv(handle, 64 * 1024);
           if (bytes.length === 0) {
             ended = true;
             this.push(null);
@@ -98,7 +98,7 @@ function createTransport(
     write(chunk, _encoding, callback) {
       try {
         onClientBytes(new Uint8Array(chunk));
-        backend.send(handle, new Uint8Array(chunk), 0);
+        backend.send(handle, new Uint8Array(chunk));
         callback();
       } catch (error) {
         callback(error as Error);

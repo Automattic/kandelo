@@ -91,7 +91,7 @@ impl Machine {
     /// end that is nothing.
     fn receive(&mut self) -> Result<String, Errno> {
         let mut out = Vec::new();
-        self.gateway.receive(GUEST, usize::MAX, false, &mut out, &mut self.web)?;
+        self.gateway.receive(GUEST, usize::MAX, &mut out, &mut self.web)?;
         if let Some(tls) = &mut self.tls {
             let mut records = out.as_slice();
             while !records.is_empty() {
@@ -146,10 +146,6 @@ impl Machine {
         self.body(id, body.as_bytes());
         self.end(id);
     }
-
-    fn readiness(&self) -> u32 {
-        self.gateway.readiness(GUEST).unwrap()
-    }
 }
 
 fn proxied() -> Option<Config> {
@@ -168,7 +164,6 @@ fn names(fetch: &Fetch) -> Vec<&str> {
 #[test]
 fn an_answer_reaches_the_program_as_it_arrives() {
     let mut machine = Machine::new(80, None);
-    assert_eq!(machine.readiness(), facts::SEND_READY);
     machine.send("GET /a HTTP/1.1\r\nHost: first\r\nHost: x.test\r\n").unwrap();
     assert_eq!(machine.did(), []);
     machine.send("X-One: 1\r\nx-one: 2\r\nConnection: keep-alive\r\n\r\n").unwrap();
@@ -184,15 +179,12 @@ fn an_answer_reaches_the_program_as_it_arrives() {
         "HTTP/1.1 200 OK\r\nx-a: b\r\nTransfer-Encoding: chunked\r\n\r\n"
     );
     machine.body(id, b"piece");
-    assert_eq!(machine.readiness() & facts::RECV_READY, facts::RECV_READY);
     assert_eq!(machine.receive().unwrap(), "5\r\npiece\r\n");
     assert_eq!(machine.receive(), Err(Errno::EAGAIN));
-    assert_eq!(machine.readiness(), facts::SEND_READY);
     machine.body(id, b"");
     machine.end(id);
     assert_eq!(machine.did(), [Did::Read(id), Did::Read(id), Did::Read(id)]);
     assert_eq!(machine.receive().unwrap(), "0\r\n\r\n");
-    assert_eq!(machine.readiness(), facts::RECV_EOF | facts::SEND_READY);
     assert_eq!(machine.receive().unwrap(), "");
 }
 
@@ -284,14 +276,13 @@ fn a_slow_program_holds_back_the_download() {
     }
     assert_eq!(pieces, 8);
     let mut out = Vec::new();
-    let mut read = |machine: &mut Machine, room, peek| {
-        machine.gateway.receive(GUEST, room, peek, &mut out, &mut machine.web).unwrap();
+    let mut read = |machine: &mut Machine, room| {
+        machine.gateway.receive(GUEST, room, &mut out, &mut machine.web).unwrap();
         machine.did()
     };
-    assert_eq!(read(&mut machine, 16384 * 7, true), []);
-    assert_eq!(read(&mut machine, 16384 * 3, false), []);
-    assert_eq!(read(&mut machine, 16384 * 2, false), [Did::Read(id)]);
-    assert_eq!(read(&mut machine, 16384, false), []);
+    assert_eq!(read(&mut machine, 16384 * 3), []);
+    assert_eq!(read(&mut machine, 16384 * 2), [Did::Read(id)]);
+    assert_eq!(read(&mut machine, 16384), []);
 }
 
 #[test]
@@ -303,13 +294,8 @@ fn a_failure_ends_the_answer() {
     machine.respond(id, 200, &[], true);
     machine.body(id, b"partial");
     machine.fail(id, "network reset");
-    assert_eq!(machine.readiness(), facts::RECV_READY | facts::SEND_READY);
     assert!(machine.receive().unwrap().ends_with("7\r\npartial\r\n"));
     assert_eq!(machine.receive(), Err(Errno::EIO));
-    assert_eq!(
-        machine.readiness(),
-        facts::with_errno(facts::ERROR, Errno::EIO as u32) | facts::SEND_READY
-    );
     // The next request starts over.
     machine.did();
     machine.send("GET / HTTP/1.1\r\n\r\n").unwrap();
@@ -377,7 +363,7 @@ fn what_a_program_sends_before_it_closes_still_goes_out() {
     assert_eq!((id, fetch.url.as_str()), (second, "http://h/3"));
     machine.respond(*third, 200, &[], false);
     assert_eq!(machine.did(), [Did::Cancel(*third)]);
-    assert_eq!(machine.gateway.readiness(GUEST), Err(Errno::ENOTCONN));
+    assert_eq!(machine.receive(), Err(Errno::ENOTCONN));
 }
 
 #[test]
@@ -389,7 +375,7 @@ fn closing_stops_an_answer_that_has_begun() {
     assert_eq!(machine.did(), [Did::Read(id)]);
     machine.gateway.close(GUEST, false, &mut machine.web);
     assert_eq!(machine.did(), [Did::Cancel(id)]);
-    assert_eq!(machine.gateway.readiness(GUEST), Err(Errno::ENOTCONN));
+    assert_eq!(machine.receive(), Err(Errno::ENOTCONN));
 }
 
 #[test]
@@ -406,7 +392,6 @@ fn a_reset_cancels_the_request() {
     machine.fail(id, "late");
     assert_eq!(machine.did(), []);
     assert_eq!(machine.receive(), Err(Errno::ENOTCONN));
-    assert_eq!(machine.gateway.readiness(GUEST), Err(Errno::ENOTCONN));
 }
 
 #[test]
@@ -525,7 +510,6 @@ fn a_program_that_leaves_gets_its_answers_first() {
     machine.tls.as_mut().unwrap().send_close_notify();
     machine.send_records().unwrap();
     assert_eq!(machine.receive().unwrap(), "");
-    assert_eq!(machine.readiness(), facts::RECV_EOF | facts::SEND_READY);
 }
 
 #[test]
@@ -534,7 +518,7 @@ fn a_program_without_tls_on_port_443_hears_an_alert() {
     machine.gateway.connect(GUEST, "example.com".into(), 443).unwrap();
     machine.send("GET / HTTP/1.1\r\n\r\n").unwrap();
     let mut out = Vec::new();
-    machine.gateway.receive(GUEST, 100, false, &mut out, &mut machine.web).unwrap();
+    machine.gateway.receive(GUEST, 100, &mut out, &mut machine.web).unwrap();
     assert_eq!(out[0], 21);
     assert_eq!(machine.receive().unwrap(), "");
     assert_eq!(machine.did(), []);

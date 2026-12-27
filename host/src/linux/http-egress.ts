@@ -37,6 +37,8 @@ export class LinuxHttpEgress {
   private readonly addresses = new SyntheticHostAddresses();
   private readonly grant = new Map<number, Grant>();
   private readonly active = new Map<HostTcpConnection, () => void>();
+  /** What waits for a connection of the gateway to change. */
+  private readonly waiting = new Map<number, () => void>();
   private next = 1;
   private stopped = false;
   /** The certificate that Linux programs have to trust. */
@@ -44,6 +46,7 @@ export class LinuxHttpEgress {
 
   constructor(gateway: WebAssembly.Module, private readonly options?: WebGatewayOptions) {
     this.network = new WebGateway({ ...options, maxRequestBytes: 16 * 1024 * 1024 });
+    this.network.changed = (id) => this.waiting.get(id)?.();
     this.caCertificate = this.network.start(gateway);
   }
 
@@ -122,6 +125,7 @@ export class LinuxHttpEgress {
       id = claim;
       signal.throwIfAborted();
       this.network.connect(id, grant.address, grant.port);
+      signal.addEventListener("abort", () => this.waiting.get(claim)?.());
       let uploadFailure: unknown;
       const upload = (async () => {
         if (extra?.length) this.network.send(claim, extra);
@@ -137,10 +141,10 @@ export class LinuxHttpEgress {
           signal.throwIfAborted();
           if (uploadFailure) throw uploadFailure;
           let bytes: Uint8Array;
-          try { bytes = this.network.recv(claim, CHUNK_BYTES, 0); }
+          try { bytes = this.network.recv(claim, CHUNK_BYTES); }
           catch (error) {
             if ((error as { errno?: number }).errno !== 11) throw error;
-            await new Promise(resolve => setTimeout(resolve, 4));
+            await new Promise<void>((resolve) => this.waiting.set(claim, resolve));
             continue;
           }
           if (!bytes.length) {
@@ -160,7 +164,10 @@ export class LinuxHttpEgress {
       }
     } finally {
       clearTimeout(timer);
-      if (id !== undefined) this.network.close(id);
+      if (id !== undefined) {
+        this.waiting.delete(id);
+        this.network.close(id);
+      }
       if (!graceful) connection.abort();
       input.releaseLock();
       output.releaseLock();

@@ -1018,6 +1018,12 @@ fn carries_rights(idx: Option<u32>) -> bool {
         .is_some_and(|pipe| pipe.has_ancillary())
 }
 
+/// Whether what is written to kernel pipe `idx` leaves the machine.
+fn leads_outside(idx: Option<u32>) -> bool {
+    idx.and_then(|idx| unsafe { crate::pipe::global_pipe_table() }.get(idx as usize))
+        .is_some_and(|pipe| pipe.tcp_connection_id() != 0)
+}
+
 /// Which way a call that transfers data moves it.
 #[derive(PartialEq, Eq, Clone, Copy)]
 enum Transfer {
@@ -1087,9 +1093,11 @@ fn transfer_eligible(
         FdKind::KernelFile | FdKind::Pipe(_) | FdKind::EventFd(_) => {
             matches!(nr, SYS_READ | SYS_WRITE | SYS_READV | SYS_WRITEV).then_some(guest_io)
         }
-        // The host must be told of bytes for a peer outside the machine, and
-        // of room for its bytes, which only the channel path does.
-        FdKind::Stream(StreamPipes { host_peer: true, .. }) => None,
+        // The kernel Worker takes such a piece from the program and gives it to
+        // the host in one entry. Made here, a send leaves it in the pipe, and
+        // program and kernel Worker take turns for every pipe full, which
+        // makes sending much slower.
+        FdKind::Stream(StreamPipes { send, .. }) if direction == Transfer::Send && leads_outside(send) => None,
         FdKind::Stream(StreamPipes { recv, .. }) => {
             let here = match nr {
                 // An address goes to the channel, which reports the errors
@@ -1114,13 +1122,10 @@ fn accepts(nr: u32) -> bool {
     matches!(nr, SYS_ACCEPT | SYS_ACCEPT4)
 }
 
-/// Whether `fd` is a socket whose options, names and state are all in the
-/// kernel: any but one connected, or connecting, through the host.
+/// Whether `fd` is a socket, whose options, names and state are all in the
+/// kernel.
 fn kernel_socket(proc: &Process, fd: i32) -> bool {
-    fd_ofd(proc, fd).is_some_and(|ofd| {
-        ofd.file_type == FileType::Socket
-            && proc.sockets.get((-(ofd.host_handle + 1)) as usize).is_some_and(|sock| sock.host_net_handle.is_none())
-    })
+    fd_ofd(proc, fd).is_some_and(|ofd| ofd.file_type == FileType::Socket)
 }
 
 /// How a transfer that would block waits.
@@ -1291,8 +1296,8 @@ fn register_readiness(t: &DirectThread, proc: &Process, nr: u32, args: &[i64; 6]
 
 /// Whether the last close of a descriptor of `kind` needs no host import,
 /// now or later. True for a tmpfs file in kernel memory, a kernel pipe, an
-/// eventfd, a stream socket connected within the machine with no descriptors
-/// in flight in either direction, and a rootfs file whose changes are all in kernel memory.
+/// eventfd, a connected stream socket with no descriptors in flight in either
+/// direction, and a rootfs file whose changes are all in kernel memory.
 /// On a KIFS root the last close of a file that has been unlinked by then
 /// reclaims its blocks.
 fn closes_here(kind: FdKind) -> bool {
@@ -1300,9 +1305,7 @@ fn closes_here(kind: FdKind) -> bool {
         FdKind::KernelFile | FdKind::Pipe(_) | FdKind::EventFd(_) => true,
         // Closing one end can also discard what the other direction holds,
         // when the peer is already gone.
-        FdKind::Stream(StreamPipes { recv, send, host_peer }) => {
-            !host_peer && !carries_rights(recv) && !carries_rights(send)
-        }
+        FdKind::Stream(StreamPipes { recv, send }) => !carries_rights(recv) && !carries_rights(send),
         FdKind::RootfsFile => !crate::rootfs::is_kifs_root(),
         FdKind::Listener(_) | FdKind::Other => false,
     }
@@ -1591,7 +1594,7 @@ fn eligible(t: &DirectThread, nr: u32, args: &[i64; 6], retry_token: i64) -> Opt
             kernel_socket(proc, args[0] as i32).then_some(false)
         }
         // As the socket's last close: shutting down receiving discards what
-        // is queued, and a peer outside the machine must be told.
+        // is queued.
         SYS_SHUTDOWN => match fd_kind(proc, args[0] as i32) {
             kind @ FdKind::Stream(_) => closes_here(kind).then_some(false),
             _ => None,

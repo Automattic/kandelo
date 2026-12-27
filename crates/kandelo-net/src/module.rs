@@ -30,9 +30,8 @@
 //!   trust, as text.
 //! - `gn_connect(connection, port, length)`: the host's name. 0, or a negative
 //!   errno.
-//! - `gn_send(connection, length)`, `gn_receive(connection, room, peek)`: a
+//! - `gn_send(connection, length)`, `gn_receive(connection, room)`: a
 //!   byte count, or a negative errno.
-//! - `gn_readiness(connection)`: `net_readiness` facts, or a negative errno.
 //! - `gn_close(connection, reset)`.
 //! - `gn_response(id, status, has_body, length)`: a record of the reason, the
 //!   number of headers, and each header's name and value.
@@ -245,20 +244,15 @@ mod module {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn gn_receive(connection: u32, room: usize, peek: u32) -> i32 {
+    pub extern "C" fn gn_receive(connection: u32, room: usize) -> i32 {
         call(|gateway, _, output| {
             output.clear();
             count(
                 gateway
-                    .receive(connection, room, peek != 0, output, &mut Imports)
+                    .receive(connection, room, output, &mut Imports)
                     .map(|()| output.len()),
             )
         })
-    }
-
-    #[unsafe(no_mangle)]
-    pub extern "C" fn gn_readiness(connection: u32) -> i32 {
-        call(|gateway, _, _| count(gateway.readiness(connection).map(|facts| facts as usize)))
     }
 
     #[unsafe(no_mangle)]

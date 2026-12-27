@@ -2618,7 +2618,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 142,
+      "required_host_adapter_version": 143,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2891,6 +2891,8 @@
       "kernel_link_frame",
       "kernel_link_writable",
       "kernel_mark_process_failed",
+      "kernel_net_accept",
+      "kernel_net_changed",
       "kernel_net_gateway_module32_len",
       "kernel_net_gateway_module32_ptr",
       "kernel_pcm_claim_transport",
@@ -2898,7 +2900,6 @@
       "kernel_pcm_transport_len",
       "kernel_pcm_transport_ptr",
       "kernel_pick_tcp_listener_target",
-      "kernel_pipe_has_readers",
       "kernel_process_attach_exe_handle",
       "kernel_process_attach_exe_path",
       "kernel_process_detached",
@@ -2910,8 +2911,6 @@
       "kernel_program_report",
       "kernel_reap_exited_child",
       "kernel_remove_process",
-      "kernel_report_tcp_peer_reset",
-      "kernel_reset_tcp_connection",
       "kernel_resolve_data",
       "kernel_resolve_end",
       "kernel_retirement_checks_module32_len",
@@ -2938,8 +2937,6 @@
       "kernel_syscall_trace_drain",
       "kernel_syscall_trace_set",
       "kernel_take_device_notices",
-      "kernel_tcp_connection_id",
-      "kernel_tcp_connection_owner_reset",
       "kernel_thread_create",
       "kernel_thread_exit",
       "kernel_thread_launch_failed",
@@ -2955,7 +2952,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 142,
+    "version": 143,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5320,6 +5317,16 @@
     },
     {
       "kind": "func",
+      "name": "kernel_net_accept",
+      "signature": "(i32,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_net_changed",
+      "signature": "(i32) -> ()"
+    },
+    {
+      "kind": "func",
       "name": "kernel_net_gateway_module32_len",
       "signature": "() -> (i32)"
     },
@@ -5376,11 +5383,6 @@
     {
       "kind": "func",
       "name": "kernel_pipe_close_write",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_pipe_has_readers",
       "signature": "(i32,i32) -> (i32)"
     },
     {
@@ -5502,16 +5504,6 @@
       "kind": "func",
       "name": "kernel_remove_process",
       "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_report_tcp_peer_reset",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_reset_tcp_connection",
-      "signature": "(i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5897,16 +5889,6 @@
       "kind": "func",
       "name": "kernel_tcgetattr",
       "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_tcp_connection_id",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_tcp_connection_owner_reset",
-      "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -6356,26 +6338,14 @@
     {
       "kind": "func",
       "module": "env",
-      "name": "host_net_readiness",
-      "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_net_readiness_generation",
-      "signature": "(i32,i32) -> (i64)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
       "name": "host_net_recv",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
+      "signature": "(i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
       "module": "env",
       "name": "host_net_send",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
+      "signature": "(i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",

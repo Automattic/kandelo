@@ -286,33 +286,6 @@ export interface NetworkAddress {
   port: number;
 }
 
-export interface TcpConnectionPeer {
-  send(data: Uint8Array, flags: number): number;
-  recv(maxLen: number, flags: number): Uint8Array;
-  /**
-   * Report what this engine can observe about the connection, as a
-   * `NET_READINESS` fact word (`host/src/generated/abi.ts`).
-   *
-   * This is deliberately *not* `revents`. Deciding which of
-   * POLLIN/POLLOUT/POLLERR/POLLHUP belongs in `revents` is a POSIX decision
-   * and the kernel makes it, in `runtime_core::net_readiness`. Report facts
-   * here and nothing else.
-   */
-  readiness?(): number;
-  readinessGeneration?(direction: number): bigint;
-  /** Disable one or both directions without resetting the connection. */
-  shutdown(how: number): void;
-  /** Orderly close: flush/FIN the write half and orphan the receive half.
-   * With `reset`, abort instead, unless both directions have already ended. */
-  close(reset?: boolean): void;
-  /** Abort immediately and make both peers observe a connection reset. */
-  abort(): void;
-}
-
-export interface TcpListenTarget<OpenContext = undefined> {
-  accept(peer: TcpConnectionPeer, local: NetworkAddress, remote: NetworkAddress, context?: OpenContext): number;
-}
-
 export interface UdpDatagram {
   srcAddr: Uint8Array;
   srcPort: number;
@@ -329,7 +302,34 @@ export interface UdpReceiveTarget {
   receive(datagram: UdpDatagram): number;
 }
 
-export interface NetworkIO {
+/**
+ * The connections that a host carries for a machine. The kernel gives each a
+ * number and moves its data. A call that has nothing to give or no room throws
+ * an `EagainError`; `NetworkIO.changed` then says when to ask again.
+ */
+export interface NetworkStreams {
+  /** 0 = connected, positive errno = failed, -11 = still pending (EAGAIN). */
+  connectStatus(handle: number): number;
+  /** Take data to send, and return how much of it. */
+  send(handle: number, data: Uint8Array): number;
+  /** Give data that arrived; nothing is the end of it. */
+  recv(handle: number, maxLen: number): Uint8Array;
+  /** Actual local endpoint of a connected stream, when the host exposes it. */
+  localEndpoint?(handle: number): NetworkAddress;
+  /** Disable stream directions while preserving the connection handle. */
+  shutdown?(handle: number, how: number): void;
+  /** Release the connection: deliver what is queued and end it in order, or
+   * with `reset` drop it and reset the connection. */
+  close(handle: number, reset?: boolean): void;
+}
+
+export interface NetworkIO extends NetworkStreams {
+  /**
+   * Set by the kernel's host. To be called when a connection has data, room,
+   * an end or an error that it did not have, or is there. 0 stands for the
+   * lookups of names.
+   */
+  changed?: (handle: number) => void;
   /** IPv4 address owned by this guest network stack, when known. */
   readonly localAddress?: Uint8Array;
   /** True when no port must be opened on the computer for a program that
@@ -344,33 +344,6 @@ export interface NetworkIO {
   /** Select a real routed UDP source; positive errno when no route exists. */
   udpSourceAddress?(destination: Uint8Array): Uint8Array | number;
   connect(handle: number, addr: Uint8Array, port: number, source?: NetworkAddress, peer?: GuestTcpPeer): void;
-  /** 0 = connected, positive errno = failed, -11 = still pending (EAGAIN). */
-  connectStatus(handle: number): number;
-  send(handle: number, data: Uint8Array, flags: number): number;
-  recv(handle: number, maxLen: number, flags: number): Uint8Array;
-  /**
-   * Report what this engine can observe about a connection handle, as a
-   * `NET_READINESS` fact word (`host/src/generated/abi.ts`).
-   *
-   * This is deliberately *not* `revents`. Deciding which of
-   * POLLIN/POLLOUT/POLLERR/POLLHUP belongs in `revents` is a POSIX decision
-   * and the kernel makes it, in `runtime_core::net_readiness`. Report facts
-   * here and nothing else.
-   *
-   * A backend that omits this is reported to the kernel as
-   * `NET_READINESS.UNOBSERVABLE`, whose documented handling is
-   * wake-every-round with `EAGAIN` from `recv`/`send`.
-   */
-  readiness?(handle: number): number;
-  /** Monotonic notification counter: 0 receive, 1 send. -1 means unavailable. */
-  readinessGeneration?(handle: number, direction: number): bigint;
-  /** Actual local endpoint of a connected stream, when the host exposes it. */
-  localEndpoint?(handle: number): NetworkAddress;
-  /** Disable stream directions while preserving the connection handle. */
-  shutdown?(handle: number, how: number): void;
-  /** Release the connection: deliver what is queued and end it in order, or
-   * with `reset` drop it and reset the connection. */
-  close(handle: number, reset?: boolean): void;
   getaddrinfo(hostname: string): Uint8Array; // Returns 4-byte IPv4
   bindUdp?(endpointId: string, addr: Uint8Array, port: number, target: UdpReceiveTarget): number;
   unbindUdp?(endpointId: string): void;

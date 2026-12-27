@@ -1,5 +1,3 @@
-import { EventEmitter } from "node:events";
-import type { Socket } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCentralizedKernelWorkerTestDouble } from "../src/kernel-worker";
 import { createKernelEntryGatedInstance, KernelEntryGate } from "../src/kernel-entry-gate";
@@ -10,91 +8,6 @@ import { DEVICE_NOTICE_WIRE, ERRNO, WAKEUP_EVENT_FIELDS, WAKEUP_EVENT_RESERVED_I
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
-});
-
-function tcpPumpHarness() {
-  const memory = new WebAssembly.Memory({ initial: 2, maximum: 2 });
-  const operations = {
-    write: (_bytes: Uint8Array): number => 0,
-    read: (_pipeIndex: number): Uint8Array | null => null,
-  };
-  const worker = createCentralizedKernelWorkerTestDouble();
-  const closeRead = vi.fn((_pid: number, _pipeIndex: number) => 0);
-  const closeWrite = vi.fn((_pid: number, _pipeIndex: number) => 0);
-  const reset = vi.fn((_recv: number, _send: number, _token: number) => 0);
-  const reportReset = vi.fn((_recv: number, _send: number, _token: number, _drained: number) => 0);
-  const exports = {
-    kernel_pick_tcp_listener_target: (_port: number, _exclude: number, pointer: number) => {
-      const view = new DataView(memory.buffer);
-      view.setUint32(pointer, 1, true);
-      view.setInt32(pointer + 4, 3, true);
-      return 1;
-    },
-    kernel_inject_connection: () => 10,
-    kernel_tcp_connection_id: () => 1,
-    kernel_reset_tcp_connection: reset,
-    kernel_report_tcp_peer_reset: reportReset,
-    kernel_tcp_connection_owner_reset: () => 0,
-    kernel_pipe_write: (_pid: number, _pipe: number, pointer: number, length: number) => operations.write(new Uint8Array(memory.buffer, pointer, length)),
-    kernel_pipe_read: (_pid: number, _pipe: number, pointer: number, capacity: number) => {
-      const bytes = operations.read(_pipe);
-      if (!bytes) return 0;
-      expect(bytes.length).toBeLessThanOrEqual(capacity);
-      new Uint8Array(memory.buffer, pointer, bytes.length).set(bytes);
-      return bytes.length;
-    },
-    kernel_pipe_is_write_open: () => 1,
-    kernel_pipe_is_read_open: () => 1,
-    kernel_pipe_has_readers: () => 1,
-    kernel_pipe_close_read: closeRead,
-    kernel_pipe_close_write: closeWrite,
-  };
-  const gate = new KernelEntryGate();
-  const rawInstance = createKernelScratchTestInstance(4, memory, () => exports, () => 1024, 4, Object.keys(exports));
-  const instance = createKernelEntryGatedInstance(rawInstance, gate);
-  const scratch = allocateKernelScratchRegion(memory, instance.exports.kernel_alloc_scratch as (capacity: number) => number, 65536, 4, "HTTP pump test scratch", instance);
-  worker.testAuthority.initializeKernelForTest({ instance, gate, mainScratch: scratch, tcpScratch: scratch });
-  return { worker, operations, closeRead, closeWrite, reset, reportReset };
-}
-
-describe("incoming TCP duplex pump", () => {
-  it("drains delivered Node socket bytes after an ECONNRESET event", async () => {
-    vi.useFakeTimers();
-    const { worker, operations, reportReset, closeRead, closeWrite } = tcpPumpHarness();
-    const socket = Object.assign(new EventEmitter(), {
-      remoteAddress: "127.0.0.1",
-      remotePort: 36000,
-      destroyed: false,
-      write: vi.fn(),
-      destroy() { this.destroyed = true; },
-    });
-    let capacity = 0;
-    const delivered: number[] = [];
-    operations.write = bytes => {
-      const length = Math.min(bytes.length, capacity);
-      delivered.push(...bytes.subarray(0, length));
-      return length;
-    };
-    const connections = new Set<Socket>();
-    worker["handleIncomingTcpConnection"](8080, socket as unknown as Socket, connections);
-    socket.emit("data", Buffer.from([5, 6, 7]));
-    socket.emit("error", Object.assign(new Error("connection reset"), { code: "ECONNRESET" }));
-
-    await vi.advanceTimersByTimeAsync(3);
-    expect(reportReset.mock.calls).toEqual([[10, 11, 1, 0]]);
-    expect(delivered).toEqual([]);
-    expect(closeRead).not.toHaveBeenCalled();
-    expect(closeWrite).not.toHaveBeenCalled();
-
-    capacity = 2;
-    await vi.runAllTimersAsync();
-    expect(delivered).toEqual([5, 6, 7]);
-    expect(reportReset.mock.calls).toEqual([[10, 11, 1, 0], [10, 11, 1, 1]]);
-    expect(closeRead).toHaveBeenCalledExactlyOnceWith(0, 11);
-    expect(closeWrite).toHaveBeenCalledExactlyOnceWith(0, 10);
-    expect(connections.size).toBe(0);
-    expect(socket.write).not.toHaveBeenCalled();
-  });
 });
 
 describe("the host's side of a request to a server in the machine", () => {

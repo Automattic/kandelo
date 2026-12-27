@@ -236,10 +236,9 @@ host_image_read(buf, len, offset) → bytes      (the boot image the host holds)
 host_resolve_resource(request, uri, size, reload) → ms | -errno (try once to resolve a file the image only names)
 host_resolved_store_read/_write(offset, buf, len) → bytes (scratch store the kernel lays out)
 host_getrandom(buf, len) → bytes
-host_connect(addr, port) → handle
-host_send(handle, buf, len) → bytes_sent
-host_recv(handle, buf, len) → bytes_received
-host_net_readiness(handle) → net_readiness fact word
+host_net_connect(number, addr, port, pid, uid, gid) → 0 | -errno (the connection gets there later)
+host_net_send(number, buf, len) → bytes taken | -EAGAIN
+host_net_recv(number, buf, len) → bytes | 0 at the end | -EAGAIN
 host_proc_read_bytes(pid, guest_addr_u64, dst, len) → 0 | -errno
 host_proc_write_bytes(pid, guest_addr_u64, src, len) → 0 | -errno
 host_getaddrinfo(host, port, buf, len) → count
@@ -5029,38 +5028,34 @@ by default.
 
 User-visible networking is POSIX-first. Guest programs call normal AF_UNIX, AF_INET, and partial AF_INET6 socket syscalls (`socket`, `bind`, `connect`, `listen`, `accept`, `send`, `recv`, `sendto`, `recvfrom`, `poll`, and `select`). The Rust kernel owns the socket file descriptors, datagram queues, stream listener state, loopback routing, and errno behavior. Host transports plug in below that layer through `NetworkIO`; they are backends, not the userspace-visible abstraction.
 
-### Readiness is a kernel decision; backends report facts
+### Connections with an end outside of the machine
 
-A `NetworkIO` backend never decides whether a socket is readable or
-writable. It answers `readiness(handle)` with a
-`wasm_posix_shared::net_readiness` fact word — bytes buffered, end of
-stream observed, the engine will accept a write, the write half is gone,
-the connection is torn down, a sticky error and the errno the engine
-observed. `runtime_core::net_readiness::stream_revents` turns those facts
-plus the caller's `events` into `poll` `revents`, in one place, for every
-backend on both hosts.
+A program always holds one end of a pair of kernel pipes, whatever is at the
+other end: another program, another machine of a session, or something that
+only the host reaches. So `read`, `write`, `poll`, `epoll`, waiting, `fork` and
+resets follow one set of rules, and a program can use such a connection in its
+own Worker without the kernel Worker.
 
-The split is deliberate: what an engine alone can see (a socket's
-OS-level state, a `fetch` promise's settlement) is a fact; which POLL
-bits follow from it is POSIX policy. The rule previously lived in eight
-places — the kernel, the `HostIO` default method, four backends, and two
-"no `poll` implementation" fallbacks — and the copies disagreed with
-POSIX and each other about whether `POLLHUP` is gated by `events`,
-whether it may accompany `POLLOUT`, and whether end-of-file is
-`POLLIN`.
+The kernel itself moves the data between those pipes and the host
+(`crates/runtime-core/src/net_stream.rs`). It gives each connection a number
+and calls `host_net_connect`, `_connect_status`, `_recv`, `_send`, `_shutdown`
+and `_close`. None of these waits: `EAGAIN` means that there is nothing to
+fetch or no room, and `kernel_net_changed(number)` tells the kernel to look
+again. For a client that reached a port of the computer, the host calls
+`kernel_net_accept`, and the same calls follow.
 
-A backend that cannot observe readiness reports
-`NET_READINESS.UNOBSERVABLE` rather than a readiness claim. The kernel's
-response is wake-every-round: report the requested `POLLIN`/`POLLOUT` and
-let `recv`/`send` answer `EAGAIN`.
+Neither side stores data without limit. The kernel fetches only what fits in
+the program's pipe, which holds 64 KiB and takes memory as it fills. While a
+program does not read, `SocketStreams` (`host/src/networking/socket-streams.ts`)
+stops reading the network once it holds 256 KiB. Once a MiB waits
+for the network, it takes no more, the pipe fills, and the program's writes wait.
+When a program closes a connection or ends, what it wrote still goes out first.
 
-The fact vocabulary is generated into `host/src/generated/abi.ts` by
-`cargo xtask dump-abi`, so the two sides share one definition.
-
-Backend failures on `send` and `recv` reach the guest as the errno the
-backend determined — a Node socket error's `code`, or an explicit POSIX
-`errno` — via `negErrno`, with `EIO` for a failure nothing classified.
-The transport does not choose an errno on a backend's behalf.
+On both hosts a `NetworkIO` backend implements the host's side. Its failures
+reach the kernel as the errno that the backend determined: a Node socket
+error's `code`, or an explicit POSIX `errno`, through `negErrno`, with `EIO`
+for one that nothing classified. A connection that breaks after it was there
+is reset for the program, which first reads what had arrived.
 
 Pipe-backed AF_UNIX and loopback streams use the same half-close contract:
 receive EOF is readable and is EPOLLRDHUP when requested. A peer FIN alone
@@ -5137,13 +5132,13 @@ bytes and is retired with its network connection.
 
 A **network session** puts up to 32 Kandelo machines on one link, `10.89.0.0/24`. The kernel has all of it (`crates/runtime-core/src/session`): who has which address, name and port, and where each datagram and connection goes. A host only carries frames, over one link per machine. The computer that hosts the session is `10.89.0.1`; the others have a link to it alone, and it passes on what they send each other.
 
-Normal TCP close is distinct from that abort path. Bytes queued by the closing endpoint drain before its FIN, and the peer drains those bytes before `recv` reports EOF. For a connection within one machine, the kernel keeps the closed end's receive half as an orphan: it accepts the peer's first later send and resets the connection (`PipeTable::reset_if_peer_closed`). The reset is state of the connection's two pipes, so every descriptor of the surviving socket sees it, and it wakes that socket's blocked calls. Closing with received bytes unread resets at once. Between machines of a session, the closed end instead discards what the peer still sends, until the peer closes its own write half. The Node backend uses `net.Socket` half-open state and `destroySoon()` so the operating system determines later reset timing after queued bytes and FIN. When a socket had `SO_LINGER` enabled with no time to linger, the kernel passes `reset` to `host_net_close`, and the transport drops its queued bytes and resets the connection. For a connection the host accepted, the kernel drops the bytes the host has not taken and marks it, and the host asks `kernel_tcp_connection_owner_reset` when it ends the connection. The transports reset with `resetAndDestroy()` on Node, and the kernel sends a reset frame to another machine of a session. The browser's fetch and TLS links have no TCP peer to reset; closing already cancels their requests. A positive time to linger is rejected on host-backed TCP until a close can wait for a transport to drain.
+Normal TCP close is distinct from that abort path. Bytes queued by the closing endpoint drain before its FIN, and the peer drains those bytes before `recv` reports EOF. For a connection within one machine, the kernel keeps the closed end's receive half as an orphan: it accepts the peer's first later send and resets the connection (`PipeTable::reset_if_peer_closed`). The reset is state of the connection's two pipes, so every descriptor of the surviving socket sees it, and it wakes that socket's blocked calls. Closing with received bytes unread resets at once. Between machines of a session, the closed end instead discards what the peer still sends, until the peer closes its own write half. The Node backend uses `net.Socket` half-open state and `destroySoon()` so the operating system determines later reset timing after queued bytes and FIN. When a socket had `SO_LINGER` enabled with no time to linger, the kernel passes `reset` to `host_net_close`, and the transport drops its queued bytes and resets the connection. The transports reset with `resetAndDestroy()` on Node, and the kernel sends a reset frame to another machine of a session. The browser's fetch and TLS links have no TCP peer to reset; closing already cancels their requests. A positive time to linger is rejected on host-backed TCP until a close can wait for a transport to drain.
 
 In the browser, frames travel between computers over WebRTC. On Node and under Wasmtime, an embedder supplies the link: `host/test/support/session-room.ts` joins machines in one process, and `crates/host-native/src/links.rs` joins two processes over a socket.
 
 ### Node.js
 
-`TcpNetworkBackend` uses Node.js `net.Socket` for external raw TCP. DNS uses `dns.lookup`. Node can therefore provide real socket-level TCP behavior for destinations outside the Kandelo process.
+`TcpNetworkBackend` uses Node.js `net.Socket` for external raw TCP, through `SocketStreams`, which also carries the clients that reach a listening port of the computer. DNS uses `dns.lookup`. Node can therefore provide real socket-level TCP behavior for destinations outside the Kandelo process.
 
 `NodeKernelHost` attaches this backend only with `enableTcpNetwork`. With it, guest name resolution, including libcurl's in curl and CMake's `file(DOWNLOAD)`, reaches the computer's resolver: the lookup starts asynchronously and the syscall retries until it settles. A name the resolver does not know reaches the guest as `ENOENT` (`EAI_NONAME` from `getaddrinfo`); any other resolver failure is `EIO` (`EAI_FAIL`). Without the option the machine has no egress link and no resolver, so a lookup fails with `EAI_NONAME` and curl reports `Could not resolve host`. `runGuestBuild` machines are offline in the same way.
 
@@ -5282,9 +5277,8 @@ host owns: the connection, a native copy of the guest SDK, the operator's
 configuration, and killing native processes when the machine goes away. See
 [Running SDK tools natively](sdk-guide.md#running-sdk-tools-natively).
 
-Both ends use `RemoteTcpEngine` over a MessagePort bounded by
-`SegmentPortBridge`. It has the frames and the rules of a session's
-connections. The kernel decides readiness from the engine's reported state.
+The kernel Worker and the service share a MessagePort. Each end of a connection
+sends at most 256 KiB more than the other has read.
 `host/test/host-tcp-service.test.ts` covers stream behavior, session isolation
 and a Node guest's blocking connect, `poll` and half-close.
 `apps/browser-demos/test/host-tcp-service.spec.ts` runs the guest probe through

@@ -162,15 +162,8 @@ aliases from TCP. This does not change the separate POSIX poll policy.
 Datagram capacity subscriptions use the receiver's OFD identity; its final
 owner notifies waiting writers before retiring registrations.
 
-Host-backed engines expose optional `NetworkIO.readinessGeneration(handle,
-direction)`: receive direction 0, send direction 1. These monotonically
-increasing counters record actual transport notifications independently of
-current ready bits. Weakly owned host bookkeeping dies with the transport.
-The required kernel import `host_net_readiness_generation` returns a negative
-sentinel when an adapter cannot provide this history. Level-triggered waits
-remain available; edge/exclusive waits fail with EOPNOTSUPP rather than
-silently claiming faithful delivery on such an adapter. The built-in Node
-TCP, fetch/TLS and local/remote virtual transports supply the history.
+A TCP connection to the outside has kernel pipes, too, so edge-triggered and
+exclusive waits get its notifications like those of a pipe.
 
 Signal queues similarly retain notification generations; the waiting task's
 actual shared and directed queues determine signalfd readiness. The independent

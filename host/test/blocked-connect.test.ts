@@ -9,19 +9,23 @@ const ECONNREFUSED = 111;
 
 /** An outside whose port 1 answers after a while, 2 refuses, and others say nothing. */
 function outside(): NetworkIO {
-  const started = new Map<number, { port: number; at: number }>();
-  return {
-    connect(handle, _address, port) { started.set(handle, { port, at: performance.now() }); },
-    connectStatus(handle) {
-      const connection = started.get(handle)!;
-      if (connection.port > 2 || performance.now() - connection.at < 40) return PENDING;
-      return connection.port === 1 ? 0 : ECONNREFUSED;
+  const answers = new Map<number, number>();
+  const network: NetworkIO = {
+    connect(handle, _address, port) {
+      answers.set(handle, PENDING);
+      if (port > 2) return;
+      setTimeout(() => {
+        answers.set(handle, port === 1 ? 0 : ECONNREFUSED);
+        network.changed?.(handle);
+      }, 40);
     },
+    connectStatus: (handle) => answers.get(handle)!,
     send: (_handle, data) => data.byteLength,
     recv: () => new Uint8Array(0),
-    close(handle) { started.delete(handle); },
+    close(handle) { answers.delete(handle); },
     getaddrinfo: () => new Uint8Array(4),
   };
+  return network;
 }
 
 let program: ReturnType<typeof compileSdkFixture>;

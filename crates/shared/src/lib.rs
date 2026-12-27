@@ -2122,68 +2122,6 @@ pub mod poll {
     pub const POLLRDHUP: i16 = 0x2000;
 }
 
-/// Host-observable readiness facts for a host-delegated network connection.
-///
-/// Workstream H4 (host-surface minimization), the same shape as
-/// `runtime_core::netif`. The POSIX readiness *decision* for a socket — which
-/// of `POLLIN`/`POLLOUT`/`POLLERR`/`POLLHUP` belongs in `revents` — is a
-/// kernel decision, and the kernel now makes it in exactly one place
-/// (`runtime_core::net_readiness::stream_revents`).
-///
-/// What a host engine alone can observe is *facts*: whether its buffer holds
-/// bytes, whether the peer's FIN arrived, whether the engine will accept a
-/// write. Those facts, and only those, cross the `host_net_readiness` import.
-/// The host reports; the kernel decides.
-///
-/// The low 16 bits are the fact flags below. Bits 16.. carry a POSIX errno
-/// when [`net_readiness::ERROR`] is set, so a sticky asynchronous socket error
-/// reaches `SO_ERROR` as the errno the host engine actually observed rather
-/// than one the transport invented on its behalf.
-pub mod net_readiness {
-    /// Bytes are buffered for this connection: `recv` returns >0 without
-    /// blocking.
-    pub const RECV_READY: u32 = 1 << 0;
-    /// End of stream was observed (peer FIN, or a complete response body):
-    /// `recv` returns 0 without blocking. Independent of [`RECV_READY`] — an
-    /// engine may hold buffered bytes *and* know the stream has ended.
-    pub const RECV_EOF: u32 = 1 << 1;
-    /// The engine accepts a `send` now without blocking.
-    pub const SEND_READY: u32 = 1 << 2;
-    /// The writable half is gone: `send` can no longer make progress.
-    pub const SEND_CLOSED: u32 = 1 << 3;
-    /// The connection is torn down in both directions.
-    pub const HANGUP: u32 = 1 << 4;
-    /// A sticky asynchronous error is pending. The errno is in bits 16.. ;
-    /// see [`errno_of`].
-    pub const ERROR: u32 = 1 << 5;
-    /// The engine cannot observe readiness for this connection at all.
-    ///
-    /// This is the honest encoding of a backend with no readiness source. The
-    /// kernel's documented response is wake-every-round: report the requested
-    /// `POLLIN`/`POLLOUT` so userspace runs, and let `recv`/`send` return
-    /// `EAGAIN` when the data is not actually there yet. It is a named fact
-    /// rather than an implicit default precisely because "assume everything
-    /// the caller asked for is ready" used to be an unnamed fallback in three
-    /// separate places.
-    pub const UNOBSERVABLE: u32 = 1 << 6;
-
-    /// Mask covering the fact flags; bits above this carry the errno.
-    pub const FLAG_MASK: u32 = 0x0000_ffff;
-    /// Shift for the POSIX errno carried alongside [`ERROR`].
-    pub const ERRNO_SHIFT: u32 = 16;
-
-    /// Extract the POSIX errno a host engine attached to [`ERROR`].
-    /// Returns 0 when the engine reported an error without classifying it.
-    pub const fn errno_of(facts: u32) -> u32 {
-        facts >> ERRNO_SHIFT
-    }
-
-    /// Encode `facts` together with a POSIX `errno`.
-    pub const fn with_errno(facts: u32, errno: u32) -> u32 {
-        (facts & FLAG_MASK) | (errno << ERRNO_SHIFT)
-    }
-}
-
 /// Epoll event constants.
 pub mod epoll {
     pub const EPOLLPRI: u32 = 0x0002;
@@ -2397,15 +2335,14 @@ pub mod net_gateway {
         ("gn_random", 2),
     ];
     /// Every export with its parameter and result counts.
-    pub const EXPORTS: [(&str, usize, usize); 13] = [
+    pub const EXPORTS: [(&str, usize, usize); 12] = [
         ("gn_input", 1, 1),
         ("gn_output", 0, 1),
         ("gn_configure", 1, 1),
         ("gn_certificate", 0, 1),
         ("gn_connect", 3, 1),
         ("gn_send", 2, 1),
-        ("gn_receive", 3, 1),
-        ("gn_readiness", 1, 1),
+        ("gn_receive", 2, 1),
         ("gn_close", 2, 1),
         ("gn_response", 4, 1),
         ("gn_body", 2, 1),
@@ -3596,7 +3533,10 @@ pub mod abi {
     ///     it (`kernel_disk_check_image`).
     /// 142: the kernel asks whether a saved computer's disk has room to grow and
     ///     says when it gets short (`host_disk_room`, `host_disk_storage`).
-    pub const HOST_ADAPTER_VERSION: u32 = 142;
+    /// 143: the kernel moves the data of connections with the host itself
+    ///     (`kernel_net_accept`, `kernel_net_changed`), and their pipes say
+    ///     whether they are ready.
+    pub const HOST_ADAPTER_VERSION: u32 = 143;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;
@@ -3832,6 +3772,8 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_memory_group_storage_action"),
         HostAdapterKernelExport::optional("kernel_memory_group_storage_snapshot"),
         HostAdapterKernelExport::optional("kernel_memory_group_task_receipt"),
+        HostAdapterKernelExport::required("kernel_net_accept"),
+        HostAdapterKernelExport::required("kernel_net_changed"),
         HostAdapterKernelExport::required("kernel_net_gateway_module32_len"),
         HostAdapterKernelExport::required("kernel_net_gateway_module32_ptr"),
         HostAdapterKernelExport::optional("kernel_owned_mapping_finish"),
@@ -3840,7 +3782,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_pcm_transport_len"),
         HostAdapterKernelExport::required("kernel_pcm_transport_ptr"),
         HostAdapterKernelExport::required("kernel_pick_tcp_listener_target"),
-        HostAdapterKernelExport::required("kernel_pipe_has_readers"),
         HostAdapterKernelExport::required("kernel_process_attach_exe_handle"),
         HostAdapterKernelExport::required("kernel_process_attach_exe_path"),
         HostAdapterKernelExport::required("kernel_process_detached"),
@@ -3852,8 +3793,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_program_report"),
         HostAdapterKernelExport::required("kernel_reap_exited_child"),
         HostAdapterKernelExport::required("kernel_remove_process"),
-        HostAdapterKernelExport::required("kernel_report_tcp_peer_reset"),
-        HostAdapterKernelExport::required("kernel_reset_tcp_connection"),
         HostAdapterKernelExport::required("kernel_resolve_data"),
         HostAdapterKernelExport::required("kernel_resolve_end"),
         HostAdapterKernelExport::required("kernel_retirement_checks_module32_len"),
@@ -3890,8 +3829,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_syscall_trace_drain"),
         HostAdapterKernelExport::required("kernel_syscall_trace_set"),
         HostAdapterKernelExport::required("kernel_take_device_notices"),
-        HostAdapterKernelExport::required("kernel_tcp_connection_id"),
-        HostAdapterKernelExport::required("kernel_tcp_connection_owner_reset"),
         HostAdapterKernelExport::required("kernel_thread_create"),
         HostAdapterKernelExport::required("kernel_thread_exit"),
         HostAdapterKernelExport::required("kernel_thread_launch_failed"),

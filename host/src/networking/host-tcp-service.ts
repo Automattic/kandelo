@@ -11,31 +11,14 @@
  * longer join someone else's session). A service is reachable only from
  * this machine's own guests, never from a session's other members.
  *
- * WHY the session's TCP engine on both ends: a service connection is a
- * flow-controlled byte stream with half-close and reset, which
- * `RemoteTcpEngine` already implements and the kernel already reads
- * readiness from. The kernel worker runs one engine per service as the
- * connecting side; the embedder runs one as the listening side; the two
- * exchange `remote-tcp-codec` frames over a MessagePort, bounded and
- * acknowledged by `SegmentPortBridge`. Neither side copies the protocol.
- *
- * Kernel-host contract: this is host platform I/O, as `NetworkIO` backends
- * are. The kernel still decides POSIX readiness from the facts the engine
- * reports (`runtime_core::net_readiness`).
+ * A service has one MessagePort to the kernel's Worker. Its connections share
+ * it: each end has a `ServiceStream`, which says how much it still takes, so
+ * neither side queues more than a window for a slow reader.
  */
-import { RemoteTcpEngine } from "./remote-tcp";
-import {
-  REMOTE_TCP_DATA_BYTES,
-  REMOTE_TCP_HEADER_BYTES,
-  TCP_FRAME,
-  decodeRemoteTcp,
-  encodeRemoteTcp,
-} from "./remote-tcp-codec";
-import { SegmentPortBridge, type SegmentPort } from "./remote-segment-port";
-import type { GuestTcpPeer, NetworkAddress, TcpConnectionPeer } from "../types";
-
-/** The largest frame on a service port: one full data frame. */
-export const HOST_TCP_SERVICE_FRAME_BYTES = REMOTE_TCP_HEADER_BYTES + REMOTE_TCP_DATA_BYTES;
+import type { GuestTcpPeer, NetworkAddress, NetworkStreams } from "../types";
+import { ERRNO } from "../generated/abi";
+import { EagainError } from "./eagain-error";
+import type { SegmentPort } from "./remote-segment-port";
 
 /**
  * The guest side of every service link, as getsockname() reports it. A
@@ -44,11 +27,8 @@ export const HOST_TCP_SERVICE_FRAME_BYTES = REMOTE_TCP_HEADER_BYTES + REMOTE_TCP
  */
 export const HOST_TCP_SERVICE_CLIENT_ADDRESS = Object.freeze([192, 0, 2, 2]);
 
-const GUEST_TCP_PEER_BYTES = 3 * Uint32Array.BYTES_PER_ELEMENT;
-const EAGAIN = 11;
-const EACCES = 13;
-const EINVAL = 22;
-const ECONNREFUSED = 111;
+/** How much one side may send before the other has read it. */
+const WINDOW_BYTES = 256 * 1024;
 
 const fail = (errno: number, message?: string): never => {
   throw Object.assign(new Error(message ?? `network errno ${errno}`), { errno });
@@ -70,10 +50,10 @@ export function parseHostTcpServiceAddress(address: string | ArrayLike<number>):
     ? (/^(?:\d{1,3}\.){3}\d{1,3}$/.test(address) ? address.split(".").map(Number) : [])
     : Array.from(address);
   if (octets.length !== 4 || octets.some((octet) => !Number.isInteger(octet) || octet < 0 || octet > 255)) {
-    fail(EINVAL, `invalid host TCP service address: ${String(address)}`);
+    fail(ERRNO.EINVAL, `invalid host TCP service address: ${String(address)}`);
   }
   if (octets[0] === 0 || octets[0] === 127 || octets[0] >= 224) {
-    fail(EINVAL, `a host TCP service cannot use ${octets.join(".")}`);
+    fail(ERRNO.EINVAL, `a host TCP service cannot use ${octets.join(".")}`);
   }
   return new Uint8Array(octets);
 }
@@ -85,76 +65,228 @@ export function validHostTcpServicePort(port: unknown): port is number {
 const sameAddress = (a: ArrayLike<number>, b: ArrayLike<number>) =>
   a.length === b.length && Array.from(a).every((value, index) => value === b[index]);
 
-function openBridge(port: SegmentPort): SegmentPortBridge {
-  return new SegmentPortBridge({ port, maxPayload: 0, maxControlBytes: HOST_TCP_SERVICE_FRAME_BYTES });
+type StreamMessage =
+  | { type: "data"; id: number; bytes: Uint8Array }
+  /** The reader took this much; there is room for as much again. */
+  | { type: "taken"; id: number; count: number }
+  /** The sender is done; the reader is; the connection is broken. */
+  | { type: "end" | "stop" | "reset"; id: number };
+type ServiceMessage =
+  | StreamMessage
+  | { type: "open"; id: number; port: number; peer: GuestTcpPeer }
+  | { type: "close"; reason: string };
+
+/** One end of a connection to a service. */
+class ServiceStream {
+  #unread: Uint8Array[] = [];
+  #room = WINDOW_BYTES;
+  /** A send found no room. */
+  #full = false;
+  /** Read here, and not yet reported to the other side. */
+  #taken = 0;
+  /** What the other side did. */
+  #ended = false;
+  #stopped = false;
+  /** What this side did. */
+  #finished = false;
+  #done = false;
+  #broken = false;
+
+  constructor(
+    readonly id: number,
+    private readonly post: (message: StreamMessage) => void,
+    readonly changed: () => void,
+  ) {}
+
+  /** Both sides are done, or one broke it. */
+  get over(): boolean {
+    return this.#broken || (this.#finished && this.#done && this.#ended && this.#stopped);
+  }
+
+  take(message: StreamMessage): void {
+    switch (message.type) {
+      case "data": if (!this.#done) this.#unread.push(message.bytes); break;
+      case "taken":
+        this.#room += message.count;
+        if (!this.#full) return;
+        this.#full = false;
+        break;
+      case "end": this.#ended = true; break;
+      case "stop": this.#stopped = true; break;
+      case "reset": this.#broken = true; break;
+    }
+    this.changed();
+  }
+
+  send(data: Uint8Array): number {
+    if (this.#broken) return fail(ERRNO.ECONNRESET);
+    if (this.#finished || this.#stopped) return fail(ERRNO.EPIPE);
+    const count = Math.min(data.length, this.#room);
+    this.#full = count < data.length;
+    if (count === 0) throw new EagainError();
+    this.#room -= count;
+    this.post({ type: "data", id: this.id, bytes: data.slice(0, count) });
+    return count;
+  }
+
+  recv(maxLen: number): Uint8Array {
+    const next = this.#unread[0];
+    if (next === undefined || this.#done) {
+      if (this.#broken) return fail(ERRNO.ECONNRESET);
+      if (this.#ended || this.#done) return new Uint8Array(0);
+      throw new EagainError();
+    }
+    if (next.length <= maxLen) this.#unread.shift();
+    else this.#unread[0] = next.subarray(maxLen);
+    const given = next.subarray(0, maxLen);
+    this.#taken += given.length;
+    // A sender out of room has sent a whole window, so this is always reached.
+    if (this.#taken >= WINDOW_BYTES / 2 && !this.#broken) {
+      this.post({ type: "taken", id: this.id, count: this.#taken });
+      this.#taken = 0;
+    }
+    return given;
+  }
+
+  shutdown(how: number): void {
+    if (how !== 0 && !this.#finished) {
+      this.#finished = true;
+      if (!this.#broken) this.post({ type: "end", id: this.id });
+    }
+    if (how !== 1 && !this.#done) {
+      this.#done = true;
+      this.#unread = [];
+      if (!this.#broken) this.post({ type: "stop", id: this.id });
+    }
+  }
+
+  reset(): void {
+    if (this.over) return;
+    this.#broken = true;
+    this.#unread = [];
+    this.post({ type: "reset", id: this.id });
+  }
+
+  /** The port is gone. */
+  lose(): void {
+    this.#broken = true;
+    this.changed();
+  }
+}
+
+/** The connections of a service at one end of its port. */
+class ServicePort {
+  readonly streams = new Map<number, ServiceStream>();
+  readonly closed: Promise<string>;
+  #open = true;
+  #closed!: (reason: string) => void;
+
+  constructor(
+    private readonly port: SegmentPort,
+    private readonly onOpen?: (id: number, port: number, peer: GuestTcpPeer) => void,
+  ) {
+    this.closed = new Promise((resolve) => { this.#closed = resolve; });
+    port.addEventListener("message", this.#take);
+    // Node says when the other end is gone; a browser says so with a message.
+    port.addEventListener("close", this.#gone);
+    port.start();
+  }
+
+  get isOpen(): boolean { return this.#open; }
+
+  readonly #gone = () => this.close("the service's port closed");
+  readonly #take = ({ data }: { data: ServiceMessage }) => {
+    if (data.type === "close") return this.close(data.reason);
+    if (data.type === "open") return this.onOpen?.(data.id, data.port, data.peer);
+    const stream = this.streams.get(data.id);
+    stream?.take(data);
+    this.settle(stream);
+  };
+
+  /** Forget a connection once both sides are done with it. */
+  settle(stream: ServiceStream | undefined): void {
+    if (stream?.over) this.streams.delete(stream.id);
+  }
+
+  post(message: ServiceMessage): void {
+    if (this.#open) this.port.postMessage(message, message.type === "data" ? [message.bytes.buffer as ArrayBuffer] : []);
+  }
+
+  stream(id: number, changed: () => void): ServiceStream {
+    const stream = new ServiceStream(id, (message) => this.post(message), changed);
+    this.streams.set(id, stream);
+    return stream;
+  }
+
+  close(reason: string): void {
+    if (!this.#open) return;
+    this.post({ type: "close", reason });
+    this.#open = false;
+    this.port.removeEventListener("message", this.#take);
+    this.port.removeEventListener("close", this.#gone);
+    this.port.close();
+    const lost = [...this.streams.values()];
+    this.streams.clear();
+    for (const stream of lost) stream.lose();
+    this.#closed(reason);
+  }
 }
 
 /**
- * The kernel worker's end of one service: the connecting engine. The
- * session network routes guest connects to `address`:`port` here and
- * forwards the handle's operations.
+ * The kernel Worker's end of one service. `ServiceNetwork` sends guest
+ * connections to `address`:`port` here.
  */
-export class HostTcpServiceLink {
-  private readonly bridge: SegmentPortBridge;
-  private readonly engine: RemoteTcpEngine;
-  private open = true;
-  private readonly closeListeners = new Set<() => void>();
+export class HostTcpServiceLink implements NetworkStreams {
+  readonly #port: ServicePort;
+  readonly #streams = new Map<number, { stream: ServiceStream; local: NetworkAddress }>();
+  static #nextClientPort = 49152;
 
-  constructor(readonly id: number, readonly address: Uint8Array, readonly port: number, servicePort: SegmentPort) {
-    this.bridge = openBridge(servicePort);
-    this.engine = new RemoteTcpEngine(new Uint8Array(HOST_TCP_SERVICE_CLIENT_ADDRESS), {
-      send: (frame) => this.bridge.send("tcp", encodeRemoteTcp(frame)),
-      maxData: () => REMOTE_TCP_DATA_BYTES,
-      canSend: () => this.bridge.canSend("tcp", HOST_TCP_SERVICE_FRAME_BYTES),
-      failed: (reason) => this.bridge.close(reason),
-    });
-    this.bridge.onFrame((kind, frame, release) => {
-      try {
-        if (kind !== "tcp") throw new Error("a host TCP service sent a non-TCP frame");
-        this.engine.receive(decodeRemoteTcp(frame));
-      } finally { release(); }
-    });
-    this.bridge.onWritable(() => this.engine.writable());
-    this.bridge.onClose(() => {
-      // The embedder closed the service, or broke its protocol: its streams
-      // reset, and the address stops answering.
-      this.open = false;
-      this.engine.dispose();
-      for (const listener of [...this.closeListeners]) listener();
-      this.closeListeners.clear();
-    });
+  constructor(
+    readonly address: Uint8Array,
+    readonly port: number,
+    servicePort: SegmentPort,
+    private readonly changed: (handle: number) => void,
+  ) {
+    this.#port = new ServicePort(servicePort);
   }
 
-  get isOpen(): boolean { return this.open; }
-  matches(addr: Uint8Array, port: number): boolean { return this.open && port === this.port && sameAddress(addr, this.address); }
-  onClosed(listener: () => void): void {
-    if (!this.open) queueMicrotask(listener);
-    else this.closeListeners.add(listener);
+  get closed(): Promise<string> { return this.#port.closed; }
+  matches(addr: Uint8Array, port: number): boolean {
+    return this.#port.isOpen && port === this.port && sameAddress(addr, this.address);
   }
 
-  connect(handle: number, addr: Uint8Array, port: number, peer: GuestTcpPeer, source?: NetworkAddress): void {
-    if (!this.open) fail(ECONNREFUSED);
-    const { pid, uid, gid } = peer;
-    // Only the private service port carries this opening envelope. Keep the
-    // encoded TCP frame identical to the one the session network uses.
-    this.engine.connect(handle, { addr: addr.slice(), port }, source, (frame) => {
-      const tcp = encodeRemoteTcp(frame);
-      const opening = new Uint8Array(GUEST_TCP_PEER_BYTES + tcp.byteLength);
-      const header = new DataView(opening.buffer);
-      header.setUint32(0, pid);
-      header.setUint32(4, uid);
-      header.setUint32(8, gid);
-      opening.set(tcp, GUEST_TCP_PEER_BYTES);
-      return this.bridge.send("control", opening);
-    });
+  connect(handle: number, peer: GuestTcpPeer, source?: NetworkAddress): void {
+    if (source && !sameAddress(source.addr, [0, 0, 0, 0]) && !sameAddress(source.addr, HOST_TCP_SERVICE_CLIENT_ADDRESS)) {
+      fail(ERRNO.EADDRNOTAVAIL);
+    }
+    let port = source?.port ?? 0;
+    if (port === 0) {
+      port = HostTcpServiceLink.#nextClientPort;
+      HostTcpServiceLink.#nextClientPort = port === 65535 ? 49152 : port + 1;
+    }
+    this.#port.post({ type: "open", id: handle, port, peer });
+    const local = { addr: new Uint8Array(HOST_TCP_SERVICE_CLIENT_ADDRESS), port };
+    this.#streams.set(handle, { stream: this.#port.stream(handle, () => this.changed(handle)), local });
   }
-  has(handle: number): boolean { return this.engine.has(handle); }
-  connection(handle: number): TcpConnectionPeer & { status: number; local: NetworkAddress } {
-    return this.engine.connection(handle);
+
+  #get(handle: number) { return this.#streams.get(handle) ?? fail(ERRNO.ENOTCONN); }
+
+  connectStatus(handle: number): number { return this.#streams.has(handle) ? 0 : ERRNO.ENOTCONN; }
+  send(handle: number, data: Uint8Array): number { return this.#get(handle).stream.send(data); }
+  recv(handle: number, maxLen: number): Uint8Array { return this.#get(handle).stream.recv(maxLen); }
+  localEndpoint(handle: number): NetworkAddress { return this.#get(handle).local; }
+  shutdown(handle: number, how: number): void { this.#get(handle).stream.shutdown(how); }
+  close(handle: number, reset = false): void {
+    const stream = this.#streams.get(handle)?.stream;
+    if (stream === undefined) return;
+    this.#streams.delete(handle);
+    if (reset) stream.reset();
+    else stream.shutdown(2);
+    this.#port.settle(stream);
   }
-  close(handle: number, reset = false): void { this.engine.close(handle, reset); }
+
   /** Close the service from the kernel's side (the machine is going away). */
-  dispose(): void { this.bridge.close("the machine closed the host TCP service"); }
+  dispose(): void { this.#port.close("the machine closed the host TCP service"); }
 }
 
 /** One guest connection to a host service, as Web streams. */
@@ -181,16 +313,10 @@ export interface HostTcpService {
   close(): void;
 }
 
-/**
- * The embedder's end of one service: the listening engine, with each
- * accepted connection exposed as streams. It owns `servicePort`.
- */
+/** The embedder's end of one service. It owns `servicePort`. */
 export class HostTcpServiceEndpoint implements HostTcpService {
   readonly address: string;
-  readonly closed: Promise<string>;
-  private readonly bridge: SegmentPortBridge;
-  private readonly engine: RemoteTcpEngine<GuestTcpPeer>;
-  private waiters: (() => void)[] = [];
+  readonly #port: ServicePort;
 
   constructor(
     address: Uint8Array,
@@ -199,110 +325,60 @@ export class HostTcpServiceEndpoint implements HostTcpService {
     onConnection: (connection: HostTcpConnection) => void,
   ) {
     this.address = Array.from(address).join(".");
-    this.bridge = openBridge(servicePort);
-    this.engine = new RemoteTcpEngine<GuestTcpPeer>(address.slice(), {
-      send: (frame) => this.bridge.send("tcp", encodeRemoteTcp(frame)),
-      maxData: () => REMOTE_TCP_DATA_BYTES,
-      canSend: () => this.bridge.canSend("tcp", HOST_TCP_SERVICE_FRAME_BYTES),
-      failed: (reason) => this.bridge.close(reason),
-    });
-    this.closed = new Promise((resolve) => this.bridge.onClose((reason) => {
-      this.engine.dispose();
-      this.wake();
-      resolve(reason);
-    }));
-    this.bridge.onFrame((kind, message, release) => {
-      try {
-        if (kind === "control") {
-          if (message.byteLength !== GUEST_TCP_PEER_BYTES + REMOTE_TCP_HEADER_BYTES) {
-            throw new Error("invalid host TCP opening message length");
-          }
-          const frame = decodeRemoteTcp(message.subarray(GUEST_TCP_PEER_BYTES));
-          const header = new DataView(message.buffer, message.byteOffset, GUEST_TCP_PEER_BYTES);
-          const peer = { pid: header.getUint32(0), uid: header.getUint32(4), gid: header.getUint32(8) };
-          if (frame.kind !== TCP_FRAME.open || peer.pid === 0) {
-            throw new Error("invalid host TCP opening message");
-          }
-          this.engine.receive(frame, peer);
-        } else {
-          if (kind !== "tcp") throw new Error("the kernel sent a non-TCP frame to a host TCP service");
-          const frame = decodeRemoteTcp(message);
-          if (frame.kind === TCP_FRAME.open) throw new Error("host TCP opening message lacks peer identity");
-          this.engine.receive(frame);
-        }
-      } finally { release(); this.wake(); }
-    });
-    this.bridge.onWritable(() => { this.engine.writable(); this.wake(); });
-    const result = this.engine.listen("service", address, port, {
-      accept: (peer, _local, remote, identity) => {
-        if (identity === undefined) return EACCES;
-        const connection = this.expose(peer, remote, identity);
-        // After the engine admits the stream: the callback may start I/O.
-        queueMicrotask(() => onConnection(connection));
-        return 0;
-      },
-    });
-    if (result !== 0) { this.bridge.close("the host TCP service could not listen"); fail(result); }
+    this.#port = new ServicePort(servicePort, (id, clientPort, peer) => onConnection(this.#expose(id, clientPort, peer)));
   }
 
-  close(): void { this.bridge.close("the host closed the TCP service"); }
+  get closed(): Promise<string> { return this.#port.closed; }
+  close(): void { this.#port.close("the host closed the TCP service"); }
 
-  /** Resolves at the next frame, link credit or close: when a peer's state may have changed. */
-  private activity(): Promise<void> { return new Promise((resolve) => this.waiters.push(resolve)); }
-  private wake(): void {
-    const waiters = this.waiters;
-    this.waiters = [];
-    for (const resolve of waiters) resolve();
-  }
-
-  private expose(peer: TcpConnectionPeer, remote: NetworkAddress, identity: GuestTcpPeer): HostTcpConnection {
-    let readDone = false;
-    let writeDone = false;
-    // Both directions finished: retire the stream with an orderly close.
-    const settle = () => { if (readDone && writeDone) peer.close(); };
-    const readable = new ReadableStream<Uint8Array>({
-      pull: async (controller) => {
-        for (;;) {
-          try {
-            const data = peer.recv(REMOTE_TCP_DATA_BYTES, 0);
-            if (data.length) { controller.enqueue(data); return; }
-            readDone = true; controller.close(); settle(); return;
-          } catch (error) {
-            if (errnoOf(error) === EAGAIN) { await this.activity(); continue; }
-            readDone = true; controller.error(error); return;
-          }
+  #expose(id: number, clientPort: number, peer: GuestTcpPeer): HostTcpConnection {
+    let waiters: (() => void)[] = [];
+    const wake = () => {
+      const woken = waiters;
+      waiters = [];
+      for (const resolve of woken) resolve();
+    };
+    const stream = this.#port.stream(id, wake);
+    /** Do something with the stream as soon as it does not have to wait. */
+    const when = async <T>(act: () => T): Promise<T> => {
+      for (;;) {
+        try {
+          return act();
+        } catch (error) {
+          if (errnoOf(error) !== ERRNO.EAGAIN) throw error;
+          await new Promise<void>((resolve) => waiters.push(resolve));
         }
-      },
-      cancel: () => {
-        readDone = true;
-        try { peer.shutdown(0); } catch { /* already reset */ }
-        settle();
-      },
-    }, { highWaterMark: 0 });
-    const writable = new WritableStream<Uint8Array>({
-      write: async (chunk) => {
-        let offset = 0;
-        while (offset < chunk.length) {
-          try { offset += peer.send(chunk.subarray(offset), 0); }
-          catch (error) {
-            if (errnoOf(error) === EAGAIN) { await this.activity(); continue; }
-            throw error;
-          }
-        }
-      },
-      close: () => {
-        writeDone = true;
-        try { peer.shutdown(1); } catch { /* already reset */ }
-        settle();
-      },
-      abort: () => { writeDone = readDone = true; peer.abort(); },
-    });
+      }
+    };
+    const finish = (how: number) => {
+      stream.shutdown(how);
+      this.#port.settle(stream);
+    };
+    const abort = () => {
+      stream.reset();
+      this.#port.settle(stream);
+      wake();
+    };
     return {
-      remote: { address: Array.from(remote.addr).join("."), port: remote.port },
-      peer: identity,
-      readable,
-      writable,
-      abort: () => { writeDone = readDone = true; peer.abort(); this.wake(); },
+      remote: { address: HOST_TCP_SERVICE_CLIENT_ADDRESS.join("."), port: clientPort },
+      peer,
+      readable: new ReadableStream<Uint8Array>({
+        pull: async (controller) => {
+          const data = await when(() => stream.recv(WINDOW_BYTES));
+          if (data.length > 0) return controller.enqueue(data);
+          controller.close();
+          finish(0);
+        },
+        cancel: () => finish(0),
+      }, { highWaterMark: 0 }),
+      writable: new WritableStream<Uint8Array>({
+        write: async (chunk) => {
+          for (let sent = 0; sent < chunk.length;) sent += await when(() => stream.send(chunk.subarray(sent)));
+        },
+        close: () => finish(1),
+        abort,
+      }),
+      abort,
     };
   }
 }

@@ -6,21 +6,7 @@ use core::cell::{Cell, OnceCell, Ref, RefCell, RefMut, UnsafeCell};
 use crate::io_owner::IoRc;
 use wasm_posix_shared::Errno;
 
-// ── host_net_handle cross-process refcount ───────────────────────────────
-//
-// `SocketInfo::host_net_handle` is a host-side network handle (returned by
-// `host_net_connect` / `host_net_accept`). When fork or non-forking-spawn
-// gives a child process a SocketInfo carrying this handle, both parent and
-// child reference the same host-side connection. The first close-side
-// `host_net_close` would then kill the connection for the other process —
-// this table refcounts inherited references so only the *last* close
-// actually tears down the connection.
-//
-// Mirrors the `host_handle_fork_ref` / `host_handle_close_ref` pattern in
-// `crates/kernel/src/ofd.rs` for plain-file host handles.
-
-// Process-local socket indexes cannot identify connections in a shared host
-// backend: unrelated processes routinely both own socket slot zero.
+// The numbers of connections with an end outside of the machine.
 static NEXT_HOST_NET_HANDLE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
 pub fn allocate_host_net_handle() -> Result<i32, Errno> {
     NEXT_HOST_NET_HANDLE
@@ -38,110 +24,6 @@ pub fn allocate_host_net_handle() -> Result<i32, Errno> {
         .map(|value| value as i32)
         .map_err(|_| Errno::ENOBUFS)
 }
-pub fn reserve_host_net_handle(handle: i32) {
-    if handle >= 0 {
-        NEXT_HOST_NET_HANDLE.fetch_max(handle as u32 + 1, core::sync::atomic::Ordering::Relaxed);
-    }
-}
-
-struct HostNetRefs(UnsafeCell<crate::PreparedMap<i32, u32>>);
-unsafe impl Sync for HostNetRefs {}
-
-static HOST_NET_REFS: HostNetRefs = HostNetRefs(UnsafeCell::new(crate::PreparedMap::new()));
-
-fn get_host_net_refs() -> &'static mut crate::PreparedMap<i32, u32> {
-    unsafe { &mut *HOST_NET_REFS.0.get() }
-}
-
-/// Register that a host net handle is now shared by one more process
-/// (fork or spawn child). If the handle is being inherited for the first
-/// time, sets the count to 2 (parent + child). Otherwise increments by 1.
-pub(crate) struct PreparedNetHandleRefs {
-    entries: crate::IoBuffer<(i32, u32, Option<crate::prepared_map::PreparedEntry<i32, u32>>)>,
-}
-
-impl PreparedNetHandleRefs {
-    pub(crate) fn prepare(sockets: &SocketTable, roots: &[usize]) -> Result<Self, Errno> {
-        let mut entries = crate::IoBuffer::try_with_capacity(roots.len())?;
-        for &index in roots {
-            let socket = sockets.get(index).ok_or(Errno::EBADF)?;
-            if let Some(handle) = socket.host_net_handle { entries.push((handle, 1u32, None)); }
-        }
-        entries.sort_unstable_by_key(|entry| entry.0);
-        let mut unique = 0;
-        for read in 0..entries.len() {
-            let handle = entries[read].0;
-            if unique > 0 && entries[unique - 1].0 == handle {
-                entries[unique - 1].1 = entries[unique - 1].1.checked_add(1).ok_or(Errno::EOVERFLOW)?;
-            } else {
-                entries[unique] = (handle, 1, None);
-                unique += 1;
-            }
-        }
-        entries.truncate(unique);
-        let refs = get_host_net_refs();
-        for (handle, count, prepared) in &mut entries {
-            let current = refs.get(handle).copied();
-            *count = current.unwrap_or(1).checked_add(*count).ok_or(Errno::EOVERFLOW)?;
-            if current.is_none() { *prepared = Some(refs.prepare_io(*handle, *count)?); }
-        }
-        Ok(Self { entries })
-    }
-
-    pub(crate) fn publish(self) {
-        let refs = get_host_net_refs();
-        for (handle, count, prepared) in self.entries {
-            reserve_host_net_handle(handle);
-            if let Some(prepared) = prepared {
-                refs.publish_io(prepared);
-            } else {
-                *refs.get_mut(&handle).expect("prepared network handle disappeared") = count;
-            }
-        }
-    }
-}
-
-/// A delegated connection whose last reference has gone, and how to end it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct HostNetClose {
-    pub handle: i32,
-    /// `SO_LINGER` was enabled with no time to linger.
-    pub reset: bool,
-}
-
-impl HostNetClose {
-    /// Pack this into one non-negative word: the handle, then the reset bit.
-    pub(crate) fn to_word(self) -> i64 {
-        i64::from(self.reset) << 32 | i64::from(self.handle as u32)
-    }
-
-    pub(crate) fn from_word(word: i64) -> Self {
-        Self { handle: word as i32, reset: word >> 32 != 0 }
-    }
-}
-
-/// Decrement the cross-process refcount for a host net handle. Returns
-/// `true` if `host_net_close` should now run (the count reached 0, or the
-/// handle was never shared in the first place).
-pub fn host_net_handle_close_ref(h: i32) -> bool {
-    let refs = get_host_net_refs();
-    if let Some(count) = refs.get_mut(&h) {
-        *count -= 1;
-        if *count == 0 {
-            refs.remove(&h);
-            return true;
-        }
-        return false;
-    }
-    // Not in the table → single owner, safe to close.
-    true
-}
-
-#[cfg(test)]
-pub fn host_net_handle_ref_count(h: i32) -> u32 {
-    get_host_net_refs().get(&h).copied().unwrap_or(0)
-}
-
 /// Socket address family.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SocketDomain {
@@ -856,9 +738,6 @@ fn next_socket_endpoint_id() -> u64 {
 pub struct StreamPipes {
     pub recv: Option<u32>,
     pub send: Option<u32>,
-    /// The other end is outside the machine: the host moves the bytes
-    /// between these pipes and its own connection.
-    pub host_peer: bool,
 }
 
 /// Per-socket kernel state.
@@ -910,10 +789,9 @@ pub struct SocketInfo {
     pub shut_rd: bool,
     /// Whether the write half has been shut down.
     pub shut_wr: bool,
-    /// Host-side network handle for AF_INET sockets (assigned on connect).
-    pub host_net_handle: Option<i32>,
-    /// Stable identity of a host-injected TCP connection. The guest can shut
-    /// down both pipes before it releases the accepted socket.
+    /// The number of a TCP connection with an end outside of the machine
+    /// (`crate::net_stream`), or 0. The program can shut down both pipes before
+    /// it closes the socket.
     pub(crate) host_connection_id: u32,
     /// Stored socket options as (level, optname, value) tuples.
     pub options: crate::IoBuffer<(u32, u32, u32)>,
@@ -981,15 +859,6 @@ pub struct SocketInfo {
     /// Errno cached from a failed host-delegated connect; read and cleared
     /// by SO_ERROR (Linux semantics). 0 means no error.
     pub connect_error: u32,
-    /// Host facts can keep reporting a reset after the guest has read its
-    /// error. The shared endpoint records that consumption once.
-    host_tcp_reset: Cell<Option<HostTcpReset>>,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum HostTcpReset {
-    Pending,
-    Consumed,
 }
 
 impl SocketInfo {
@@ -1008,7 +877,6 @@ impl SocketInfo {
             send_buf_idx: None,
             shut_rd: false,
             shut_wr: false,
-            host_net_handle: None,
             host_connection_id: 0,
             options: crate::IoBuffer::new(),
             linger_onoff: 0,
@@ -1037,68 +905,58 @@ impl SocketInfo {
                 .then(|| IoRc::try_new(OnceCell::new()))
                 .transpose()?,
             connect_error: 0,
-            host_tcp_reset: Cell::new(None),
         })
-    }
-
-    pub(crate) fn observe_host_tcp_reset(&self) {
-        if self.host_tcp_reset.get().is_none() {
-            self.host_tcp_reset.set(Some(HostTcpReset::Pending));
-        }
-    }
-
-    pub(crate) fn host_tcp_was_reset(&self) -> bool {
-        self.host_tcp_reset.get().is_some()
-    }
-
-    pub(crate) fn host_tcp_reset_pending(&self) -> bool {
-        self.host_tcp_reset.get() == Some(HostTcpReset::Pending)
-    }
-
-    pub(crate) fn take_host_tcp_reset(&self) -> Option<Errno> {
-        if self.host_tcp_reset_pending() {
-            self.host_tcp_reset.set(Some(HostTcpReset::Consumed));
-            Some(Errno::ECONNRESET)
-        } else {
-            None
-        }
     }
 
     pub(crate) fn is_tcp(&self) -> bool {
         self.sock_type == SocketType::Stream && matches!(self.domain, SocketDomain::Inet | SocketDomain::Inet6)
     }
 
+    /// See how a connection that this socket began has gone. A socket never
+    /// says that it is connecting once that is known.
+    fn learn_connect(&mut self) {
+        use crate::net_stream::{Outcome, outcome};
+        match outcome(self.host_connection_id) {
+            Outcome::Connecting => {}
+            Outcome::Open(local) => {
+                self.state = SocketState::Connected;
+                (self.bind_addr, self.bind_port) = (local.address, local.port);
+            }
+            Outcome::Failed(error) => {
+                self.state = SocketState::Closed;
+                self.connect_error = error as u32;
+                crate::net_stream::forget(self.host_connection_id);
+                self.host_connection_id = 0;
+                if let (Some(incoming), Some(outgoing)) = (self.recv_buf_idx.take(), self.send_buf_idx.take()) {
+                    crate::net_stream::Pipes::pair(incoming).hang_up();
+                    debug_assert_eq!(outgoing, incoming + 1);
+                }
+            }
+        }
+    }
+
     /// The kernel pipes of a connected stream socket: every `AF_UNIX` one, a
-    /// TCP connection within this machine, and one the host accepted for a
-    /// listener here. `None` for a connection the program opened to the
-    /// outside, whose bytes and readiness are the host's.
+    /// TCP connection within this machine, and one with an end outside of it.
     pub fn stream_pipes(&self) -> Option<StreamPipes> {
         if self.sock_type != SocketType::Stream || self.state != SocketState::Connected {
             return None;
         }
-        let host_peer = match self.domain {
-            SocketDomain::Unix => false,
+        match self.domain {
+            SocketDomain::Unix => {}
             SocketDomain::Inet | SocketDomain::Inet6 => {
-                if self.host_net_handle.is_some() || self.recv_buf_idx.or(self.send_buf_idx).is_none() {
-                    return None;
-                }
-                let pipes = unsafe { crate::pipe::global_pipe_table() };
-                self.host_connection_id != 0
-                    || [self.recv_buf_idx, self.send_buf_idx].into_iter().flatten()
-                        .any(|idx| pipes.get(idx).is_some_and(|pipe| pipe.tcp_connection_id() != 0))
+                self.recv_buf_idx.or(self.send_buf_idx)?;
             }
             SocketDomain::Netlink => return None,
-        };
+        }
         Some(StreamPipes {
             recv: self.recv_buf_idx.map(|idx| idx as u32),
             send: self.send_buf_idx.map(|idx| idx as u32),
-            host_peer,
         })
     }
 
-    /// Directly delegated or accepted through a host data stream.
+    /// The other end is outside of the machine.
     pub(crate) fn has_host_tcp_endpoint(&self) -> bool {
-        self.host_net_handle.is_some() || self.host_connection_id != 0
+        self.host_connection_id != 0
     }
 
     #[cfg(test)]
@@ -1177,7 +1035,6 @@ impl SocketInfo {
             send_buf_idx: self.send_buf_idx,
             shut_rd: self.shut_rd,
             shut_wr: self.shut_wr,
-            host_net_handle: self.host_net_handle,
             host_connection_id: self.host_connection_id,
             options: crate::IoBuffer::copy_from(&self.options)?,
             linger_onoff: self.linger_onoff,
@@ -1207,7 +1064,6 @@ impl SocketInfo {
                 IoRc::try_new(path.map_or_else(OnceCell::new, OnceCell::from))
             }).transpose()?,
             connect_error: 0, // don't inherit a cached host-delegated failure
-            host_tcp_reset: Cell::new(self.host_tcp_reset.get()),
         })
     }
 }
@@ -1325,17 +1181,18 @@ impl SocketEndpoint {
     }
 
     /// Retire resources only when the consumed reference owned the last live
-    /// view of the socket. Host I/O runs after the kernel tables are released.
-    pub(crate) fn retire(self) -> Option<HostNetClose> {
+    /// view of the socket.
+    pub(crate) fn retire(self) {
         let Ok(state) = self.0.try_unwrap() else {
             if has_queued_socket_rights() {
                 SOCKET_RIGHTS_NEED_COLLECTION.store(true, Relaxed);
             }
-            return None;
+            return;
         };
         let SocketEndpointState { info, unix_registration, .. } = state;
         drop(unix_registration);
         let socket = info.into_inner();
+        crate::net_stream::forget(socket.host_connection_id);
         let no_linger = socket.linger_onoff != 0 && socket.linger_seconds == 0;
         if let Some(index) = socket.shared_backlog_idx {
             unsafe { shared_listener_backlog_table() }.dec_ref(index);
@@ -1376,9 +1233,6 @@ impl SocketEndpoint {
                 pipes.free_if_closed(index);
             }
         }
-        let host_close = socket.host_net_handle
-            .filter(|&handle| host_net_handle_close_ref(handle))
-            .map(|handle| HostNetClose { handle, reset: no_linger });
         let unix_datagram = (socket.domain == SocketDomain::Unix && socket.sock_type == SocketType::Dgram)
             .then_some(socket.endpoint_id);
         // Datagram rights must reach the deferred release queue before the
@@ -1387,7 +1241,6 @@ impl SocketEndpoint {
         if let Some(endpoint_id) = unix_datagram {
             notify_unix_datagram_writable(endpoint_id);
         }
-        host_close
     }
 }
 
@@ -1601,9 +1454,11 @@ impl SocketTable {
         Ok(())
     }
 
-    /// Remove one owning slot and return a host handle that needs closing.
-    pub(crate) fn retire(&mut self, idx: usize) -> Option<HostNetClose> {
-        self.entries.get_mut(idx)?.take()?.retire()
+    /// Remove one owning slot.
+    pub(crate) fn retire(&mut self, idx: usize) {
+        if let Some(socket) = self.entries.get_mut(idx).and_then(Option::take) {
+            socket.retire();
+        }
     }
 
     #[cfg(test)]
@@ -1632,12 +1487,20 @@ impl SocketTable {
 
     /// Get a reference to socket info at `idx`.
     pub fn get(&self, idx: usize) -> Option<Ref<'_, SocketInfo>> {
-        self.entries.get(idx)?.as_ref().map(SocketEndpoint::borrow)
+        self.live(idx).map(SocketEndpoint::borrow)
     }
 
     /// Get a mutable reference to socket info at `idx`.
     pub fn get_mut(&self, idx: usize) -> Option<RefMut<'_, SocketInfo>> {
-        self.entries.get(idx)?.as_ref().map(SocketEndpoint::borrow_mut)
+        self.live(idx).map(SocketEndpoint::borrow_mut)
+    }
+
+    fn live(&self, idx: usize) -> Option<&SocketEndpoint> {
+        let socket = self.entries.get(idx)?.as_ref()?;
+        if socket.borrow().state == SocketState::Connecting {
+            socket.borrow_mut().learn_connect();
+        }
+        Some(socket)
     }
 
     pub(crate) fn mark_unix_bound(&self, index: usize) {
@@ -1986,7 +1849,9 @@ mod tests {
         let _limit = crate::io_buffer::test_budget(retained + 4 * 65536);
         for _ in 0..100 {
             let (recv, send, token) = queue_injected_connection(&mut backlogs, &mut pipes, backlog, 65536);
-            assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, retained + 4 * 65536);
+            for index in [recv, send] {
+                assert_eq!(pipes.get_mut(index).unwrap().try_write(&[7; 65536]), Ok(65536));
+            }
             pipes.reset_tcp_connection(recv, send, token).unwrap();
             assert!(backlogs.cancel_injected_connection(&mut pipes, recv, send, token));
             assert_eq!(backlogs.len(backlog), 0);
@@ -2112,39 +1977,6 @@ mod tests {
         assert_eq!(table.len(), 3);
     }
 
-    #[test]
-    fn network_reference_plan_groups_handles_and_releases_failed_nodes() {
-        let mut table = SocketTable::new();
-        let mut roots = Vec::new();
-        for handle in [920_001, 920_001, 920_002] {
-            let mut socket = SocketInfo::new(SocketDomain::Inet, SocketType::Stream, 6);
-            socket.host_net_handle = Some(handle);
-            roots.push(table.alloc(socket));
-        }
-        let baseline = crate::io_buffer::IO_MEMORY.usage().0;
-        {
-            let _limit = crate::io_buffer::test_budget(baseline);
-            assert!(matches!(PreparedNetHandleRefs::prepare(&table, &roots), Err(Errno::ENOMEM)));
-        }
-        crate::prepared_map::fail_after_allocations(1);
-        let result = PreparedNetHandleRefs::prepare(&table, &roots);
-        crate::prepared_map::fail_after_allocations(usize::MAX);
-        assert!(matches!(result, Err(Errno::ENOMEM)));
-        assert_eq!(host_net_handle_ref_count(920_001), 0);
-        assert_eq!(host_net_handle_ref_count(920_002), 0);
-        assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
-        let prepared = PreparedNetHandleRefs::prepare(&table, &roots).unwrap();
-        {
-            let _limit = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
-            prepared.publish();
-        }
-        for (handle, count) in [(920_001, 3), (920_002, 2)] {
-            assert_eq!(host_net_handle_ref_count(handle), count);
-            for remaining in (0..count).rev() { assert_eq!(host_net_handle_close_ref(handle), remaining == 0); }
-        }
-        assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
-    }
-
     /// The binding tables name a live socket; these tests need only one.
     fn one_udp_socket() -> SocketTable {
         let mut sockets = SocketTable::new();
@@ -2217,13 +2049,13 @@ mod tests {
         let index = first.alloc(info);
         let mut second = first.share_roots(&[index]).unwrap();
 
-        assert_eq!(first.retire(index), None);
+        first.retire(index);
         assert!(first.get(index).is_none());
         let pipes = unsafe { crate::pipe::global_pipe_table() };
         assert!(pipes.get(send).unwrap().is_write_end_open());
         assert!(pipes.get(recv).unwrap().has_readers());
 
-        assert_eq!(second.retire(index), None);
+        second.retire(index);
         let pipes = unsafe { crate::pipe::global_pipe_table() };
         assert!(!pipes.get(send).unwrap().is_write_end_open());
         assert!(!pipes.get(recv).unwrap().has_readers());

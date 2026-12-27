@@ -317,10 +317,8 @@ unsafe extern "C" {
         gid: u32,
     ) -> i32;
     fn host_net_connect_status(handle: i32) -> i32;
-    fn host_net_send(handle: i32, buf_ptr: *const u8, buf_len: u32, flags: u32) -> i32;
-    fn host_net_recv(handle: i32, buf_ptr: *mut u8, buf_len: u32, flags: u32) -> i32;
-    fn host_net_readiness(handle: i32) -> i32;
-    fn host_net_readiness_generation(handle: i32, direction: u32) -> i64;
+    fn host_net_send(handle: i32, buf_ptr: *const u8, buf_len: u32) -> i32;
+    fn host_net_recv(handle: i32, buf_ptr: *mut u8, buf_len: u32) -> i32;
     fn host_net_local_endpoint(handle: i32) -> i64;
     fn host_net_shutdown(handle: i32, how: u32) -> i32;
     fn host_net_close(handle: i32, reset: u32) -> i32;
@@ -566,43 +564,6 @@ fn host_stat_buffer() -> WasmStat {
         st_blksize: wasm_posix_shared::STAT_BLKSIZE_UNKNOWN,
         st_blocks: wasm_posix_shared::STAT_BLOCKS_UNKNOWN,
     }
-}
-
-/// Ask the session about a connection, if it is one of its own.
-fn in_session<R>(handle: i32, f: impl FnOnce(&mut session::Session) -> R) -> Option<R> {
-    session::with(|session| session.has(handle).then(|| f(session)))
-}
-
-/// Use a connection of the session, if it is one, and send what follows.
-fn use_in_session<R>(
-    host: &mut WasmHostIO,
-    handle: i32,
-    f: impl FnOnce(&mut session::Session) -> R,
-) -> Option<R> {
-    session::with_machine(host, None, |session, machine| {
-        let result = session.has(handle).then(|| f(session));
-        session.pump_handle(handle, machine);
-        result
-    })
-}
-
-/// Connect to a member of the session, if that is where `addr` is.
-fn connect_in_session(
-    host: &mut WasmHostIO,
-    handle: i32,
-    addr: &[u8],
-    port: u16,
-    from: Option<Endpoint>,
-) -> Option<Result<(), Errno>> {
-    let to = Endpoint { address: addr.try_into().ok()?, port };
-    session::with_machine(host, None, |session, machine| {
-        (session.address().is_some() && wire::member(to.address).is_some())
-            .then(|| {
-                let made = session.connect(handle, to, from, None, machine);
-                session.pump_handle(handle, machine);
-                made
-            })
-    })
 }
 
 impl HostIO for WasmHostIO {
@@ -1062,9 +1023,6 @@ impl HostIO for WasmHostIO {
     fn host_net_connect(
         &mut self, handle: i32, addr: &[u8], port: u16, peer: crate::socket::PeerCred,
     ) -> Result<(), Errno> {
-        if let Some(result) = connect_in_session(self, handle, addr, port, None) {
-            return result;
-        }
         i32_to_result(unsafe {
             host_net_connect(
                 handle, addr.as_ptr(), addr.len() as u32, port as u32,
@@ -1082,10 +1040,6 @@ impl HostIO for WasmHostIO {
         source_port: u16,
         peer: crate::socket::PeerCred,
     ) -> Result<(), Errno> {
-        let from = Endpoint { address: source, port: source_port };
-        if let Some(result) = connect_in_session(self, handle, addr, port, Some(from)) {
-            return result;
-        }
         i32_to_result(unsafe {
             host_net_connect_from(
                 handle,
@@ -1101,18 +1055,12 @@ impl HostIO for WasmHostIO {
         })
     }
     fn host_net_connect_status(&mut self, handle: i32) -> Result<(), Errno> {
-        if let Some(result) = in_session(handle, |session| session.status(handle)) {
-            return result;
-        }
         let result = unsafe { host_net_connect_status(handle) };
         i32_to_result(result)
     }
 
-    fn host_net_send(&mut self, handle: i32, data: &[u8], flags: u32) -> Result<usize, Errno> {
-        if let Some(result) = use_in_session(self, handle, |session| session.send(handle, data)) {
-            return result;
-        }
-        let result = unsafe { host_net_send(handle, data.as_ptr(), data.len() as u32, flags) };
+    fn host_net_send(&mut self, handle: i32, data: &[u8]) -> Result<usize, Errno> {
+        let result = unsafe { host_net_send(handle, data.as_ptr(), data.len() as u32) };
         if result < 0 {
             match Errno::from_u32((-result) as u32) {
                 Some(e) => Err(e),
@@ -1123,18 +1071,8 @@ impl HostIO for WasmHostIO {
         }
     }
 
-    fn host_net_recv(
-        &mut self,
-        handle: i32,
-        _len: u32,
-        flags: u32,
-        buf: &mut [u8],
-    ) -> Result<usize, Errno> {
-        let peek = flags & wasm_posix_shared::socket::MSG_PEEK != 0;
-        if let Some(result) = use_in_session(self, handle, |session| session.receive(handle, buf, peek)) {
-            return result;
-        }
-        let result = unsafe { host_net_recv(handle, buf.as_mut_ptr(), buf.len() as u32, flags) };
+    fn host_net_recv(&mut self, handle: i32, buf: &mut [u8]) -> Result<usize, Errno> {
+        let result = unsafe { host_net_recv(handle, buf.as_mut_ptr(), buf.len() as u32) };
         if result < 0 {
             match Errno::from_u32((-result) as u32) {
                 Some(e) => Err(e),
@@ -1142,36 +1080,10 @@ impl HostIO for WasmHostIO {
             }
         } else {
             Ok(result as usize)
-        }
-    }
-
-    fn host_net_readiness_generation(&mut self, handle: i32, direction: u32) -> Option<u64> {
-        if let Some(result) = in_session(handle, |session| session.generation(handle, direction)) {
-            return result;
-        }
-        let value = unsafe { host_net_readiness_generation(handle, direction) };
-        (value >= 0).then_some(value as u64)
-    }
-
-    fn host_net_readiness(&mut self, handle: i32) -> Result<u32, Errno> {
-        if let Some(result) = in_session(handle, |session| session.readiness(handle)) {
-            return result;
-        }
-        let result = unsafe { host_net_readiness(handle) };
-        if result < 0 {
-            match Errno::from_u32((-result) as u32) {
-                Some(e) => Err(e),
-                None => Err(Errno::EIO),
-            }
-        } else {
-            Ok(result as u32)
         }
     }
 
     fn host_net_local_endpoint(&mut self, handle: i32) -> Result<([u8; 4], u16), Errno> {
-        if let Some(result) = in_session(handle, |session| session.local_endpoint(handle)) {
-            return result.map(|local| (local.address, local.port));
-        }
         let result = unsafe { host_net_local_endpoint(handle) };
         if result < 0 {
             return Err(Errno::from_u32((-result) as u32).unwrap_or(Errno::EIO));
@@ -1180,20 +1092,9 @@ impl HostIO for WasmHostIO {
         Ok((((value >> 16) as u32).to_be_bytes(), value as u16))
     }
     fn host_net_shutdown(&mut self, handle: i32, how: u32) -> Result<(), Errno> {
-        if let Some(result) = use_in_session(self, handle, |session| session.shutdown(handle, how)) {
-            return result;
-        }
         i32_to_result(unsafe { host_net_shutdown(handle, how) })
     }
     fn host_net_close(&mut self, handle: i32, reset: bool) -> Result<(), Errno> {
-        let closed = session::with_machine(self, None, |session, machine| {
-            let known = session.has(handle);
-            session.close(handle, reset, machine);
-            known
-        });
-        if closed {
-            return Ok(());
-        }
         let result = unsafe { host_net_close(handle, u32::from(reset)) };
         i32_to_result(result)
     }
@@ -11122,7 +11023,8 @@ pub fn kernel_connect(fd: i32, addr_ptr: *const u8, addr_len: u32) -> i32 {
             if family == 2 && addr_len >= 8 {
                 // AF_INET loopback
                 let ip = [addr[4], addr[5], addr[6], addr[7]];
-                if ip == [127, 0, 0, 1] {
+                let own = session::with(|session| session.address());
+                if ip == [127, 0, 0, 1] || own == Some(ip) {
                     match cross_process_loopback_connect(table, pid, fd, addr) {
                         Ok(()) => 0,
                         Err(e) => -(e as i32),
@@ -11246,7 +11148,7 @@ fn cross_process_loopback_connect(
     // Set up client socket (in current process)
     let client_sock = proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?;
     let client_addr = if client_sock.bind_addr == [0; 4] {
-        [127, 0, 0, 1]
+        ip
     } else {
         client_sock.bind_addr
     };
@@ -11269,7 +11171,7 @@ fn cross_process_loopback_connect(
     client.global_pipes = true; // pipes are in global pipe table
     if client.bind_port == 0 {
         client.bind_port = client_port;
-        client.bind_addr = [127, 0, 0, 1];
+        client.bind_addr = ip;
     }
 
     drop(client);
@@ -11288,7 +11190,7 @@ fn cross_process_loopback_connect(
     let accept_wake_idx = listener_sock.accept_wake_idx;
 
     let pc = crate::socket::PendingConnection {
-        local_addr: [127,0,0,1],
+        local_addr: ip,
         peer_addr: client_addr,
         peer_addr6: [0; 16],
         peer_is_ipv6: false,
@@ -11523,7 +11425,7 @@ pub extern "C" fn kernel_recv(fd: i32, buf_ptr: *mut u8, buf_len: u32, flags: u3
 pub extern "C" fn kernel_shutdown(fd: i32, how: u32) -> i32 {
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
     let mut host = WasmHostIO;
-    let result = match syscalls::sys_shutdown(proc, &mut host, fd, how) {
+    let result = match syscalls::sys_shutdown(proc, fd, how) {
         Ok(()) => 0,
         Err(e) => -(e as i32),
     };
@@ -11734,7 +11636,7 @@ pub extern "C" fn kernel_getsockopt(
     }
 
     let mut host = WasmHostIO;
-    let result = match syscalls::sys_getsockopt_with_host(proc, &mut host, fd, level, optname) {
+    let result = match syscalls::sys_getsockopt(proc, fd, level, optname) {
         Ok(val) => match write_getsockopt_bytes(
             optval_ptr,
             optval_capacity,
@@ -13679,18 +13581,17 @@ pub fn kernel_getpeername(fd: i32, buf_ptr: *mut u8, addrlen_ptr: *mut u32) -> i
     } else {
         0
     };
-    let mut host = WasmHostIO;
     let result = if addrlen == 0 {
         // WHY: callers may use a zero-capacity address buffer. Do not pass its
         // semantically unused pointer to Rust's non-null raw-slice API.
-        syscalls::sys_getpeername_with_host(proc, &mut host, fd, &mut [])
+        syscalls::sys_getpeername(proc, fd, &mut [])
     } else if buf_ptr.is_null() {
         Err(Errno::EFAULT)
     } else {
         // SAFETY: the host staged exactly addrlen output bytes in
         // capacity-checked kernel scratch.
         let buf = unsafe { core::slice::from_raw_parts_mut(buf_ptr, addrlen as usize) };
-        syscalls::sys_getpeername_with_host(proc, &mut host, fd, buf)
+        syscalls::sys_getpeername(proc, fd, buf)
     };
     let result = match result {
         Ok(n) => {
@@ -13703,7 +13604,7 @@ pub fn kernel_getpeername(fd: i32, buf_ptr: *mut u8, addrlen_ptr: *mut u32) -> i
         }
         Err(e) => -(e as i32),
     };
-    deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
+    deliver_pending_signals_with_locks(proc, advisory_locks, &mut WasmHostIO);
     result
 }
 
@@ -14936,53 +14837,26 @@ pub extern "C" fn kernel_inject_connection(
         Err(error) => -(error as i32),
     }
 }
-
-/// Return the identity minted with this pair while the injection still owns
-/// both slots. The host retains it alongside its copied pipe indexes.
+/// Take on a client that reached the host's port `port` for a server here.
+/// Returns the connection's number, by which the kernel then asks the host for
+/// its data (`crate::net_stream`).
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_tcp_connection_id(recv: u32, send: u32) -> u32 {
-    if recv.checked_add(1) != Some(send) {
-        return 0;
-    }
-    let table = unsafe { crate::pipe::global_pipe_table() };
-    let token = table
-        .get(recv as usize)
-        .map(|pipe| pipe.tcp_connection_id())
-        .unwrap_or(0);
-    if table
-        .get(send as usize)
-        .is_some_and(|pipe| pipe.tcp_connection_id() == token)
-    {
-        token
-    } else {
-        0
-    }
-}
-/// Whether the machine's end closed this injected connection with a reset:
-/// 1 if so, 0 if not or if the pipe now carries another connection. The host
-/// then resets the outside peer instead of ending the connection in order.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_tcp_connection_owner_reset(send: u32, token: u32) -> i32 {
-    let pipes = unsafe { crate::pipe::global_pipe_table() };
-    i32::from(pipes.get(send as usize).is_some_and(|pipe| {
-        token != 0 && pipe.tcp_connection_id() == token && pipe.was_reset_by_owner()
-    }))
-}
-/// Reset only backing still carrying this connection's identity. A half-close
-/// may have released one pipe; its index must not authorize its replacement.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_reset_tcp_connection(recv: u32, send: u32, token: u32) -> i32 {
-    let pipes = unsafe { crate::pipe::global_pipe_table() };
-    let result = match pipes.reset_tcp_connection(recv as usize, send as usize, token) {
-        Ok(()) => {
-            unsafe { crate::socket::shared_listener_backlog_table() }
-                .cancel_injected_connection(pipes, recv as usize, send as usize, token);
-            0
-        }
+pub extern "C" fn kernel_net_accept(port: u32, local_addr: u32, peer_addr: u32, peer_port: u32) -> i32 {
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let to = Endpoint { address: local_addr.to_be_bytes(), port: port as u16 };
+    let from = Endpoint { address: peer_addr.to_be_bytes(), port: peer_port as u16 };
+    match crate::net_stream::accept(table, to, from) {
+        Ok(number) => number as i32,
         Err(error) => -(error as i32),
-    };
-    finish_machine_scm_rights_cleanup_if_pending();
-    result
+    }
+}
+
+/// The host's end of connection `number` has data, room, an end or an error
+/// that it did not have, or, for 0, a name lookup has an answer. The kernel
+/// looks when it next settles.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_net_changed(number: u32) {
+    crate::net_stream::changed(number);
 }
 
 /// Take on an HTTP request from the host to the server on `port` of this
@@ -15028,7 +14902,7 @@ pub extern "C" fn kernel_host_request_read(id: u32, out_ptr: *mut u8, out_len: u
 /// End request `id`. Unless its answer was complete, the server sees a reset.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_host_request_close(id: u32) -> i32 {
-    let result = crate::host_request::with(|requests| requests.close(&mut WasmHostIO, id));
+    let result = crate::host_request::with(|requests| requests.close(id));
     finish_machine_scm_rights_cleanup_if_pending();
     match result {
         Ok(()) => 0,
@@ -15187,28 +15061,6 @@ fn write_session_names(hosts: &str) -> i32 {
 
 fn unit_to_i32(result: Result<(), Errno>) -> i32 {
     result.map_or_else(|error| -(error as i32), |()| 0)
-}
-
-/// Report a transport-observed reset without canceling an established
-/// connection in the accept queue. The bridge can continue writing bytes
-/// already delivered to it until it reports that its receive side is drained.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_report_tcp_peer_reset(
-    recv: u32,
-    send: u32,
-    token: u32,
-    receive_drained: u32,
-) -> i32 {
-    let receive_drained = match receive_drained {
-        0 => false,
-        1 => true,
-        _ => return -(Errno::EINVAL as i32),
-    };
-    let pipes = unsafe { crate::pipe::global_pipe_table() };
-    match pipes.report_tcp_peer_reset(recv as usize, send as usize, token, receive_drained) {
-        Ok(()) => 0,
-        Err(error) => -(error as i32),
-    }
 }
 
 /// Inject a UDP datagram into the kernel's AF_INET SOCK_DGRAM receive path.
@@ -15395,26 +15247,6 @@ pub extern "C" fn kernel_pipe_is_read_open(_pid: u32, pipe_idx: u32) -> i32 {
         None => return -(Errno::EBADF as i32),
     };
     if pipe.is_read_end_open() {
-        1
-    } else {
-        0
-    }
-}
-
-/// Check if a pipe has at least one application-owned reader.
-/// Returns 1 for a real reader, 0 for a TCP discard sink or closed read end,
-/// and negative errno on error.
-///
-/// `pid` is ignored for ABI compatibility; `pipe_idx` addresses the global
-/// pipe table.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_pipe_has_readers(_pid: u32, pipe_idx: u32) -> i32 {
-    let pipe_table = unsafe { crate::pipe::global_pipe_table() };
-    let pipe = match pipe_table.get(pipe_idx as usize) {
-        Some(p) => p,
-        None => return -(Errno::EBADF as i32),
-    };
-    if pipe.has_readers() {
         1
     } else {
         0
@@ -15941,6 +15773,7 @@ pub extern "C" fn kernel_process_detached(pid: u32) {
 /// Re-decide parked waits and queue the records their outcomes produce.
 /// Each step is a flag read when nothing changed since the last pass.
 fn settle_wakeup_sources() {
+    crate::net_stream::settle(&mut WasmHostIO);
     settle_session(session::with(|session| session.role()));
     settle_child_waits();
     settle_signal_waits();
@@ -15958,6 +15791,11 @@ fn settle_wakeup_sources() {
     let direct_deadlines = crate::wait_park::with(|parks| parks.take_direct_deadlines_changed());
     if settle_parks() || direct_deadlines {
         crate::wakeup::push(0, wasm_posix_shared::wakeup_event_wire::TYPE_WAIT_COMPLETE);
+    }
+    // A notice asks for this very step. The host need not come back for it if
+    // nothing is left.
+    if crate::device_notice::is_empty() && !crate::outside_pipes::is_due() {
+        crate::wakeup::withdraw_device_notice();
     }
 }
 

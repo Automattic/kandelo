@@ -2,7 +2,7 @@ use super::*;
 use crate::pipe::DEFAULT_PIPE_CAPACITY;
 use std::collections::{BTreeMap as Map, VecDeque};
 use std::{vec, vec::Vec};
-use wasm_posix_shared::net_readiness as facts;
+use crate::net_stream::{self, Outcome, Pipes};
 
 /// The pipes and what waits for them are the kernel's, for all tests at once.
 static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -44,6 +44,45 @@ impl Accepted {
         pipes().free_if_closed(self.incoming + 1);
         pipes().get_mut(self.incoming).unwrap().close_read_end();
         pipes().free_if_closed(self.incoming);
+    }
+}
+
+/// A program's end of a connection that it made.
+#[derive(Clone, Copy, Debug)]
+struct Client(Pipes);
+
+impl Client {
+    fn status(self) -> Result<(), Errno> {
+        match net_stream::outcome(self.0.token) {
+            Outcome::Connecting => Err(Errno::EAGAIN),
+            Outcome::Open(_) => Ok(()),
+            Outcome::Failed(error) => Err(error),
+        }
+    }
+    fn send(self, data: &[u8]) -> usize {
+        self.0.outgoing().try_write(data).unwrap()
+    }
+    fn read(self) -> Result<Vec<u8>, Errno> {
+        let mut out = vec![0; DEFAULT_PIPE_CAPACITY];
+        let incoming = self.0.incoming();
+        let count = incoming.recv_plain(&mut out, false).bytes_read;
+        if count == 0 {
+            if let Some(error) = incoming.take_stream_error() {
+                return Err(error);
+            }
+            if !incoming.read_end_has_eof() {
+                return Err(Errno::EAGAIN);
+            }
+        }
+        out.truncate(count);
+        Ok(out)
+    }
+    fn close(self, reset: bool) {
+        net_stream::forget(self.0.token);
+        if reset {
+            pipes().reset_host_tcp(self.0.outgoing, self.0.incoming);
+        }
+        self.0.hang_up();
     }
 }
 
@@ -140,35 +179,28 @@ impl Room {
         }
     }
 
-    fn connect(&mut self, from: usize, handle: i32, to: Endpoint) {
+    fn connect(&mut self, from: usize, to: Endpoint) -> Result<Client, Errno> {
         let Computer { session, outside, .. } = &mut self.computers[from];
-        session.connect(handle, to, None, None, outside).unwrap();
+        let made = net_stream::begin().unwrap();
+        if let Err(error) = session.connect(made, to, None, outside) {
+            made.hang_up();
+            return Err(error);
+        }
         self.run();
+        Ok(Client(made))
     }
 
-    /// A connection between two computers. Returns the server's end.
-    fn connected(&mut self, from: usize, handle: i32, to: usize) -> Accepted {
+    /// A connection between two computers.
+    fn connected(&mut self, from: usize, to: usize) -> (Client, Accepted) {
         self.computers[to].tcp = vec![SERVER];
         self.run();
-        self.connect(from, handle, at(to as u8 + 1, 80));
-        assert_eq!(self.session(from).status(handle), Ok(()));
-        self.computers[to].outside.accepted.pop().unwrap()
-    }
-
-    fn close(&mut self, number: usize, handle: i32, reset: bool) {
-        let Computer { session, outside, .. } = &mut self.computers[number];
-        session.close(handle, reset, outside);
+        let client = self.connect(from, at(to as u8 + 1, 80)).unwrap();
+        assert_eq!(client.status(), Ok(()));
+        (client, self.computers[to].outside.accepted.pop().unwrap())
     }
 
     fn session(&mut self, number: usize) -> &mut Session {
         &mut self.computers[number].session
-    }
-
-    fn read(&mut self, number: usize, handle: i32) -> Result<Vec<u8>, Errno> {
-        let mut out = vec![0; DEFAULT_PIPE_CAPACITY];
-        let count = self.session(number).receive(handle, &mut out, false)?;
-        out.truncate(count);
-        Ok(out)
     }
 
     fn datagram(&mut self, from: usize, to: Endpoint, data: &[u8]) -> Result<(), Errno> {
@@ -322,76 +354,61 @@ fn the_host_meters_broadcasts() {
 fn connections_carry_data_both_ways_and_end_in_order() {
     for (from, to) in [(0, 1), (1, 0), (1, 2)] {
         let mut room = Room::new(2);
-        let server = room.connected(from, 5, to);
+        let (client, server) = room.connected(from, to);
         assert_eq!(server.from.address, wire::address(from as u8 + 1));
-        assert_eq!(room.session(from).local_endpoint(5), Ok(server.from));
-        assert_eq!(room.read(from, 5), Err(Errno::EAGAIN));
-        assert_eq!(room.session(from).readiness(5), Ok(facts::SEND_READY));
-        assert_eq!(room.session(from).send(5, b"ping"), Ok(4));
+        assert_eq!(net_stream::outcome(client.0.token), Outcome::Open(server.from));
+        assert_eq!(client.read(), Err(Errno::EAGAIN));
+        assert_eq!(client.send(b"ping"), 4);
         room.run();
         assert_eq!(server.read(), b"ping");
-        let before = room.session(from).generation(5, 0);
         server.write(b"pong");
         room.run();
-        assert_ne!(room.session(from).generation(5, 0), before);
-        assert_eq!(room.session(from).readiness(5), Ok(facts::RECV_READY | facts::SEND_READY));
-        let mut peeked = [0; 2];
-        assert_eq!(room.session(from).receive(5, &mut peeked, true), Ok(2));
-        assert_eq!(room.read(from, 5).unwrap(), b"pong");
+        assert_eq!(client.read().unwrap(), b"pong");
 
         // One end finishes, the other still answers.
-        assert_eq!(room.session(from).send(5, b"last"), Ok(4));
-        room.session(from).shutdown(5, 1).unwrap();
-        assert_eq!(room.session(from).send(5, b"x"), Err(Errno::EPIPE));
+        assert_eq!(client.send(b"last"), 4);
+        client.0.outgoing().shutdown_write();
         room.run();
         assert_eq!(server.read(), b"last");
         assert!(server.at_end());
         server.write(b"bye");
         server.close();
         room.run();
-        assert_eq!(room.read(from, 5).unwrap(), b"bye");
-        assert_eq!(room.read(from, 5).unwrap(), b"");
-        let over = facts::RECV_EOF | facts::SEND_CLOSED | facts::HANGUP;
-        assert_eq!(room.session(from).readiness(5), Ok(over));
-        room.close(from, 5, false);
+        assert_eq!(client.read().unwrap(), b"bye");
+        assert_eq!(client.read().unwrap(), b"");
+        client.close(false);
         room.run();
-        for computer in &room.computers {
-            assert!(computer.session.streams.is_empty() && computer.session.handles.is_empty());
-        }
+        assert!(room.computers.iter().all(|computer| computer.session.streams.is_empty()));
     }
 }
 
 #[test]
 fn a_slow_reader_holds_the_sender_back() {
     let mut room = Room::new(1);
-    let server = room.connected(1, 5, 0);
+    let (client, server) = room.connected(1, 0);
     let data: Vec<u8> = (0..400_000u32).map(|at| (at * 7 + (at >> 8)) as u8).collect();
     let mut sent = 0;
     loop {
-        match room.session(1).send(5, &data[sent..]) {
-            Ok(count) => sent += count,
-            Err(error) => {
-                assert_eq!(error, Errno::EAGAIN);
-                break;
-            }
+        let count = client.send(&data[sent..]);
+        if count == 0 {
+            break;
         }
+        sent += count;
         room.run();
     }
     // One window there and one pipe here.
     assert_eq!(sent, 2 * DEFAULT_PIPE_CAPACITY);
-    assert_eq!(room.session(1).readiness(5), Ok(0));
     let mut arrived = Vec::new();
     while arrived.len() < data.len() {
         let piece = server.read();
         assert!(!piece.is_empty());
         arrived.extend(piece);
         room.run();
-        if sent < data.len() {
-            sent += room.session(1).send(5, &data[sent..]).unwrap_or(0);
-            room.run();
-        }
+        sent += client.send(&data[sent..]);
+        room.run();
     }
     assert!(arrived == data);
+    (client.close(false), server.close());
 }
 
 #[test]
@@ -400,50 +417,51 @@ fn a_full_link_only_delays() {
     room.computers[0].tcp = vec![SERVER];
     room.run();
     room.computers[1].outside.full = vec![1];
-    room.connect(1, 5, at(1, 80));
-    assert_eq!(room.session(1).status(5), Err(Errno::EAGAIN));
+    let client = room.connect(1, at(1, 80)).unwrap();
+    assert_eq!(client.status(), Err(Errno::EAGAIN));
     room.computers[1].outside.full.clear();
     room.run();
-    assert_eq!(room.session(1).status(5), Ok(()));
+    assert_eq!(client.status(), Ok(()));
     let server = room.computers[0].outside.accepted.pop().unwrap();
 
     // Everything written before the close arrives, also when it has to wait.
     room.computers[1].outside.full = vec![1];
-    assert_eq!(room.session(1).send(5, b"farewell"), Ok(8));
-    room.close(1, 5, false);
+    assert_eq!(client.send(b"farewell"), 8);
+    client.close(false);
     room.run();
     assert_eq!(server.read(), b"");
     room.computers[1].outside.full.clear();
     room.run();
     assert_eq!(server.read(), b"farewell");
     assert!(server.at_end());
+    server.close();
 }
 
 #[test]
 fn a_connection_fails_for_the_reason_there_is() {
     let mut room = Room::new(1);
-    for (handle, to, error) in [
-        (1, at(1, 81), Errno::ECONNREFUSED),
-        (2, at(7, 80), Errno::EHOSTUNREACH),
-        (3, at(2, 81), Errno::ECONNREFUSED),
-    ] {
-        room.connect(1, handle, to);
-        assert_eq!(room.session(1).status(handle), Err(error), "{to:?}");
-        let ended = facts::ERROR | facts::RECV_EOF | facts::SEND_CLOSED | facts::HANGUP;
-        assert_eq!(room.session(1).readiness(handle), Ok(facts::with_errno(ended, error as u32)));
+    for to in [at(1, 81), at(1, 82)] {
+        let client = room.connect(1, to).unwrap();
+        assert_eq!(client.status(), Err(Errno::ECONNREFUSED));
+        client.close(false);
     }
+    assert_eq!(room.connect(1, at(7, 80)).unwrap_err(), Errno::EHOSTUNREACH);
     room.computers[0].tcp = vec![SERVER];
     room.run();
     room.computers[1].outside.full = vec![1];
-    room.connect(1, 4, at(1, 80));
+    let client = room.connect(1, at(1, 80)).unwrap();
+    // Its program goes before there is an answer.
+    let left = room.connect(1, at(1, 80)).unwrap();
+    left.close(false);
+    room.run();
     let deadline = room.session(1).next_deadline().unwrap();
     let Computer { session, outside, .. } = &mut room.computers[1];
     session.expire(deadline, outside);
-    assert_eq!(session.status(4), Err(Errno::ETIMEDOUT));
-    session.close(4, false, outside);
+    assert_eq!(client.status(), Err(Errno::ETIMEDOUT));
+    client.close(false);
     let source = Some(Endpoint { address: [1, 2, 3, 4], port: 0 });
-    session.connect(6, at(1, 80), source, None, outside).unwrap();
-    assert_eq!(session.status(6), Err(Errno::EADDRNOTAVAIL));
+    let made = net_stream::begin().unwrap();
+    assert_eq!(session.connect(made, at(1, 80), source, outside), Err(Errno::EADDRNOTAVAIL));
     outside.full.clear();
     room.run();
     assert!(room.session(1).streams.is_empty());
@@ -452,51 +470,30 @@ fn a_connection_fails_for_the_reason_there_is() {
 #[test]
 fn a_reset_is_heard_after_the_data_before_it() {
     let mut room = Room::new(1);
-    let server = room.connected(1, 5, 0);
+    let (client, server) = room.connected(1, 0);
     server.write(b"first");
     room.run();
     pipes().reset_host_tcp(server.incoming + 1, server.incoming);
     server.close();
     room.run();
-    assert_eq!(room.read(1, 5).unwrap(), b"first");
-    assert_eq!(room.read(1, 5), Err(Errno::ECONNRESET));
+    assert_eq!(client.read().unwrap(), b"first");
+    assert_eq!(client.read(), Err(Errno::ECONNRESET));
+    client.close(false);
 
-    room.close(1, 5, false);
-
-    let server = room.connected(1, 6, 0);
-    room.close(1, 6, true);
+    let (client, server) = room.connected(1, 0);
+    client.close(true);
     room.run();
     let ended = pipes().get_mut(server.incoming).unwrap().take_stream_error();
     assert_eq!(ended, Some(Errno::ECONNRESET));
     server.close();
 
     // The link goes: what the other side had not closed is reset.
-    let _server = room.connected(1, 7, 0);
+    let (client, server) = room.connected(1, 0);
     let Computer { session, outside, .. } = &mut room.computers[1];
     session.link_closed(1, "gone", outside);
-    assert_eq!(session.status(7), Err(Errno::ECONNRESET));
-    assert_eq!(session.send(7, b"x"), Err(Errno::ECONNRESET));
-    session.close(7, false, outside);
-    assert!(session.handles.is_empty());
-}
-
-#[test]
-fn a_machine_reaches_itself_at_its_session_address() {
-    let mut room = Room::new(1);
-    let server = room.connected(1, 5, 1);
-    assert_eq!(server.from.address, wire::address(2));
-    assert_eq!(room.session(1).send(5, b"me"), Ok(2));
-    assert_eq!(server.read(), b"me");
-    server.write(b"too");
-    assert_eq!(room.read(1, 5).unwrap(), b"too");
-    server.close();
-    assert_eq!(room.read(1, 5).unwrap(), b"");
-    room.close(1, 5, false);
-
-    let _server = room.connected(1, 6, 1);
-    let Computer { session, outside, .. } = &mut room.computers[1];
-    session.leave(outside);
-    assert_eq!(session.status(6), Err(Errno::ECONNRESET));
+    assert_eq!(client.read(), Err(Errno::ECONNRESET));
+    assert!(session.streams.is_empty());
+    (client.close(false), server.close());
 }
 
 #[test]

@@ -315,7 +315,8 @@ describe("Node TCP guest socket integration", () => {
 
   it("flushes a queued accepted reply after the guest closes and exits", async () => {
     const port = await unusedTcpPort();
-    const bulkBytes = 2 * 1024 * 1024;
+    // Less than the pipe and the network hold for a reader that waits.
+    const bulkBytes = 128 * 1024;
     const serverRun = runNetworkProgram({
       programPath: programPath("virtual-tcp-echo-server"),
       argv: ["virtual-tcp-echo-server", String(port), "bulk", String(bulkBytes)],

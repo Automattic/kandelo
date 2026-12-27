@@ -390,8 +390,9 @@ for (const kind of ["on", "off"] as const) {
         if (kind === "on") expect(counted(counts, nr).direct, JSON.stringify(counts)).toBeGreaterThanOrEqual(4);
         expect(counted(counts, nr).fallback, JSON.stringify(counts)).toBe(0);
       }
-      // The bytes themselves are the kernel Worker's to move.
-      expect(counted(counts, ABI_SYSCALLS.Read).direct, JSON.stringify(counts)).toBe(0);
+      const reads = counted(counts, ABI_SYSCALLS.Read).direct;
+      if (kind === "on") expect(reads, JSON.stringify(counts)).toBeGreaterThanOrEqual(8);
+      else expect(reads, JSON.stringify(counts)).toBe(0);
     } finally {
       compiled.cleanup();
     }

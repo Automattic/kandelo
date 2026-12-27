@@ -226,7 +226,7 @@ fn epoll_socket_shutdown_reports_linux_ready_masks() {
             if how == 3 {
                 sys_close(&mut p, &mut h, target).unwrap();
             } else {
-                sys_shutdown(&mut p, &mut h, target, how).unwrap();
+                sys_shutdown(&mut p, target, how).unwrap();
             }
             assert_eq!(
                 batch(&mut p, &mut h, ep, 1),
@@ -281,7 +281,7 @@ fn epoll_half_close_is_requested_rdhup_not_full_hangup() {
     .unwrap();
     assert_eq!(batch(&mut p, &mut h, ep, 1), [(EPOLLOUT, 1)]);
     sys_write(&mut p, &mut h, b, b"x").unwrap();
-    sys_shutdown(&mut p, &mut h, b, 1).unwrap();
+    sys_shutdown(&mut p, b, 1).unwrap();
     let events = batch(&mut p, &mut h, ep, 1)[0].0;
     assert_eq!(events, EPOLLIN | EPOLLOUT | EPOLLRDHUP);
     sys_read(&mut p, &mut h, a, &mut [0; 1]).unwrap();
@@ -469,7 +469,7 @@ fn epoll_forked_stream_shutdown_uses_the_shared_connection_half() {
         .ofd_table
         .link_shared_states_from(&p.ofd_table, |_| panic!("no DRI fixture"))
         .unwrap();
-    sys_shutdown(&mut child, &mut h, b, 1).unwrap();
+    sys_shutdown(&mut child, b, 1).unwrap();
     assert_eq!(batch(&mut p, &mut h, ep, 1), [(EPOLLIN | EPOLLRDHUP, 1)]);
     assert_eq!(sys_read(&mut p, &mut h, a, &mut [0; 1]), Ok(0));
     assert_eq!(
@@ -849,7 +849,7 @@ fn epoll_retry_probe_does_not_clear_an_undelivered_stale_candidate() {
 }
 
 #[test]
-fn epoll_retry_probe_refuses_host_network_authority_without_finishing_wait() {
+fn epoll_waits_for_a_connection_to_the_outside() {
     use wasm_posix_shared::socket::{AF_INET, SOCK_NONBLOCK, SOCK_STREAM};
     let mut p = Process::new(148);
     let mut h = MockHostIO::new();
@@ -879,7 +879,7 @@ fn epoll_retry_probe_refuses_host_network_authority_without_finishing_wait() {
         Err(Errno::EINPROGRESS)
     );
     let ep = sys_epoll_create1(&mut p, 0).unwrap();
-    sys_epoll_ctl(&mut p, ep, 1, fd, EPOLLIN, 19).unwrap();
+    sys_epoll_ctl(&mut p, ep, 1, fd, EPOLLOUT, 19).unwrap();
     assert_eq!(
         sys_epoll_pwait(&mut p, &mut h, ep, 1, -1, None),
         Err(Errno::EAGAIN)
@@ -888,9 +888,12 @@ fn epoll_retry_probe_refuses_host_network_authority_without_finishing_wait() {
     let tid = current_tid_for_process(&p);
     assert_eq!(
         epoll_wait_still_blocked(&mut p, &mut h, tid, token, &mut []),
-        Err(Errno::EOPNOTSUPP)
+        Ok(true)
     );
     assert_eq!(retained_epoll_token(&p), token);
+    h.net_connect_status_result = Ok(());
+    h.pump();
+    assert_eq!(epoll_wait_still_blocked(&mut p, &mut h, tid, token, &mut []), Ok(false));
 }
 
 /// The scheduler's view of one timer, robust to timerfds other tests armed in

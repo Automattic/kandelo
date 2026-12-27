@@ -21,7 +21,7 @@ use alloc::vec::Vec;
 use serde::Serialize;
 use wasm_posix_shared::Errno;
 
-use tcp::{Handle, Stream};
+use tcp::Stream;
 use wire::{Binding, Broken, Control, Datagram, Endpoint, HOST, MAX_BINDINGS, MAX_MEMBERS, Member, StreamId};
 
 const EVERYONE: [u8; 4] = [255; 4];
@@ -118,7 +118,6 @@ pub struct Session {
     announced_tcp: Vec<Binding>,
 
     streams: BTreeMap<StreamId, Stream>,
-    handles: BTreeMap<i32, Handle>,
     serial: u32,
     next_port: u16,
     /// The last connection number of each member.
@@ -188,7 +187,6 @@ impl Session {
             announced_udp: Vec::new(),
             announced_tcp: Vec::new(),
             streams: BTreeMap::new(),
-            handles: BTreeMap::new(),
             serial: 0,
             next_port: 49152,
             last_serials: BTreeMap::new(),
@@ -291,10 +289,9 @@ impl Session {
     }
 
     fn begin(&mut self, role: Role) {
-        let handles = core::mem::take(&mut self.handles);
         // A number is never used again, so that a late frame of an earlier
         // session cannot meet a connection of this one.
-        *self = Self { role, handles, serial: self.serial, next_port: self.next_port, ..Self::new() };
+        *self = Self { role, serial: self.serial, next_port: self.next_port, ..Self::new() };
         crate::outside_pipes::begin_session();
     }
 
@@ -331,7 +328,6 @@ impl Session {
 
     fn end(&mut self, reason: Option<&str>) {
         self.cut_streams(None, false);
-        self.cut_own();
         self.begin(Role::Offline);
         self.ended = reason.map(String::from);
     }
@@ -736,7 +732,6 @@ impl Session {
         }
         self.announce_udp(machine);
         self.announce(true, tcp, machine);
-        self.connect_own(machine);
         self.publish_directory(machine);
         self.pump_streams(machine);
     }
