@@ -5,6 +5,7 @@
 //! make, as `host/src/program-launcher.ts` does for JavaScript.
 
 use std::collections::{BTreeMap, VecDeque};
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::mpsc::RecvTimeoutError;
@@ -26,6 +27,7 @@ use wasmtime::{
     WasmResults,
 };
 
+use crate::links::{self, Links, News, Session};
 use crate::programs::Programs;
 use crate::tasks::{Event, Held, Launch, Parked, Start, Tasks};
 use crate::user::{Kernel, User};
@@ -84,6 +86,8 @@ pub struct Machine {
     saved: bool,
     compact: bool,
     user: User,
+    /// When the guest has to be done.
+    deadline: Instant,
 }
 
 impl Machine {
@@ -113,6 +117,7 @@ impl Machine {
                 directories: Default::default(),
                 deferred: deferred::Deferred::new(startup.deferred.clone()),
                 disk: disk::Disk::new(startup.saved.clone().unwrap_or_default()),
+                links: Default::default(),
                 clock_start: Instant::now(),
             },
         );
@@ -180,6 +185,7 @@ impl Machine {
             saved: startup.saved.is_some(),
             compact: startup.compact,
             user: User::default(),
+            deadline: Instant::now(),
         })
     }
 
@@ -208,6 +214,9 @@ impl Machine {
     /// Run the program in the host's file `path` until it ends.
     pub fn run(&mut self, path: &Path, mut startup: Startup) -> Result<GuestExit> {
         self.user.actions = core::mem::take(&mut startup.user);
+        if let Some(session) = startup.session.take() {
+            self.begin_session(session)?;
+        }
         let bytes = std::fs::read(path)?;
         let module = Module::new(&self.engine, &bytes)?;
         let forks = forks::Program::read(&bytes)?;
@@ -460,11 +469,67 @@ impl Machine {
         }
     }
 
+    // ── The session ─────────────────────────────────────────────────────────
+
+    /// Start or join a session. A joiner has its address afterwards.
+    fn begin_session(&mut self, session: Session) -> Result<()> {
+        match session {
+            Session::Host(socket) => {
+                self.checked("kernel_session_host", ())?;
+                // Others first have to start, and to compile their kernel.
+                self.deadline += 30 * LIMIT;
+                Links::listen(&socket, self.tasks.sender())
+            }
+            Session::Join(socket) => {
+                let stream = UnixStream::connect(socket).context("the socket of the session")?;
+                let link = self.store.data_mut().links.add(stream, self.tasks.sender())?;
+                let (max_payload, max_tcp_data) = links::LIMITS;
+                self.checked("kernel_session_join", (link, max_payload, max_tcp_data))?;
+                loop {
+                    let room = (self.scratch, MIN_CHANNEL_SIZE as u32);
+                    let length = self.checked("kernel_session_snapshot", room)?;
+                    let snapshot = read(&self.memory, self.scratch.into(), length as usize)?;
+                    let snapshot = String::from_utf8(snapshot)?;
+                    if snapshot.contains(r#""state":"joined""#) {
+                        self.checked("kernel_session_publish_names", ())?;
+                        return Ok(());
+                    }
+                    ensure!(snapshot.contains(r#""state":"joining""#), "did not join: {snapshot}");
+                    match self.tasks.events().recv_timeout(LIMIT)? {
+                        Event::Link(news) => self.link(news)?,
+                        _ => bail!("a guest ran before the session"),
+                    }
+                }
+            }
+        }
+    }
+
+    fn link(&mut self, news: News) -> Result<()> {
+        match news {
+            News::Arrived(stream) => {
+                self.deadline = Instant::now() + LIMIT;
+                let link = self.store.data_mut().links.add(stream, self.tasks.sender())?;
+                let (max_payload, max_tcp_data) = links::LIMITS;
+                self.checked("kernel_session_attach", (link, max_payload, max_tcp_data))?;
+            }
+            News::Frame { link, kind, frame } => {
+                write(&self.memory, self.scratch.into(), &frame)?;
+                self.checked("kernel_link_frame", (link, kind, self.scratch, frame.len() as u32))?;
+            }
+            News::Closed(link) => {
+                let reason = b"the other machine is gone";
+                write(&self.memory, self.scratch.into(), reason)?;
+                self.checked("kernel_link_closed", (link, self.scratch, reason.len() as u32))?;
+            }
+        }
+        Ok(())
+    }
+
     // ── The pump ────────────────────────────────────────────────────────────
 
     /// Serve every program until `root` has ended.
     fn serve(&mut self, root: u32) -> Result<GuestExit> {
-        let deadline = Instant::now() + LIMIT;
+        self.deadline = self.deadline.max(Instant::now()) + LIMIT;
         loop {
             if deferred::run(&mut self.store, &self.kernel, self.scratch)? {
                 for fact in core::mem::take(&mut self.awaited) {
@@ -493,7 +558,7 @@ impl Machine {
             if self.store.data().deferred.pending() {
                 continue;
             }
-            let left = deadline.saturating_duration_since(Instant::now());
+            let left = self.deadline.saturating_duration_since(Instant::now());
             ensure!(!left.is_zero(), "guest did not finish in time; {}", self.tasks.describe());
             let due: i64 = self.call("kernel_wait_next_timeout_ns", ())?;
             let timeout =
@@ -503,6 +568,7 @@ impl Machine {
             match self.tasks.events().recv_timeout(timeout) {
                 Ok(Event::Request(tid)) => self.serve_call(tid)?,
                 Ok(Event::Ended(tid, result)) => self.thread_ended(tid, result)?,
+                Ok(Event::Link(news)) => self.link(news)?,
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => bail!("every guest thread is gone"),
             }
@@ -728,7 +794,7 @@ impl Machine {
         while !self.programs.is_empty() {
             let event = self.tasks.events().recv_timeout(LIMIT);
             match event.context("a guest thread did not unwind after exit_group")? {
-                Event::Request(_) => {}
+                Event::Request(_) | Event::Link(_) => {}
                 Event::Ended(tid, result) => self.thread_ended(tid, result)?,
             }
         }

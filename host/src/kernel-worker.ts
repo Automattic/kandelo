@@ -172,6 +172,9 @@ import {
   type HttpResponse,
   type SendHttpRequestOptions,
 } from "./networking/in-kernel-http";
+import {
+  SessionLinks, type RemoteSessionSnapshot, type SessionAnswer, type SessionChange,
+} from "./networking/session-links";
 import { WaitAsyncDeliveryBound } from "./wait-async-delivery-bound";
 import { workerEventLoopTurns } from "./worker-event-loop-turns";
 import {
@@ -324,7 +327,7 @@ import {
   type PcmTransportDescriptor,
 } from "./audio/pcm-transport";
 
-import type { KernelConfig, NetworkAddress, PlatformIO, TcpConnectionPeer, UdpDatagram } from "./types";
+import type { KernelConfig, PlatformIO, UdpDatagram } from "./types";
 import type { RealtimeClockBinding } from "./vfs/time";
 
 const KERNEL_ENTRY_I32_BYTES = 4;
@@ -381,8 +384,6 @@ const CH_COMPLETE = CHANNEL_STATUS_COMPLETE;
 const E2BIG = 7;
 const ESRCH = 3;
 const EAGAIN = 11;
-const EPIPE = 32;
-const ECONNRESET = 104;
 const EADDRNOTAVAIL = 99;
 const ENETUNREACH = 101;
 const EFAULT = 14;
@@ -394,7 +395,6 @@ const ENAMETOOLONG = 36;
 const ENOENT = 2;
 const ENOSYS = 38;
 const ENOTSUP = 95;
-const EHOSTUNREACH = 113;
 const EINTR_ERRNO = 4;
 const MAX_KERNEL_TASK_ID = 0x7fff_ffff;
 
@@ -1193,8 +1193,6 @@ interface TcpListenerRegistrationPlan {
 interface ExecFdMirrorPrunePlan {
   readonly tcpListenerTargets: Map<number, TcpListenerTarget[]>;
   readonly tcpListeners: Map<string, TcpListenerBridge>;
-  readonly tcpVirtualListenerKeys: Map<number, string>;
-  readonly virtualListenerKeysToClose: readonly string[];
   readonly listenerServersToClose: readonly import("net").Server[];
 }
 
@@ -1206,8 +1204,6 @@ interface UdpBindingCleanupPlan {
 interface TcpListenerCleanupPlan {
   readonly tcpListenerTargets: Map<number, TcpListenerTarget[]>;
   readonly tcpListeners: Map<string, TcpListenerBridge>;
-  readonly tcpVirtualListenerKeys: Map<number, string>;
-  readonly virtualListenerKeysToClose: readonly string[];
   readonly listenerServersToClose: readonly import("net").Server[];
 }
 
@@ -1846,7 +1842,6 @@ export class CentralizedKernelWorker {
    *  workers), incoming connections are distributed among them. */
   private tcpListenerTargets = new Map<number, TcpListenerTarget[]>();
   /** Virtual-network listener registration key for each shared TCP port. */
-  private tcpVirtualListenerKeys = new Map<number, string>();
   /** UDP virtual-network endpoint bindings: "pid:sockIdx" */
   private udpBindings = new Set<string>();
   /** Separate scratch buffer for TCP data pumping */
@@ -1901,6 +1896,7 @@ export class CentralizedKernelWorker {
   /** The host's requests to servers in the machine, by the kernel's number. */
   readonly #httpRequests = new Map<number, {
     port: number;
+    hostname: string | undefined;
     resolve: (response: HttpResponse) => void;
     reject: (error: Error) => void;
     timer: ReturnType<typeof setTimeout>;
@@ -2043,7 +2039,9 @@ export class CentralizedKernelWorker {
         this.#kgpuHost?.onKick();
         this.callbacks.onKgpuKick?.();
       },
-      onNetListen: (fd: number, port: number, addr: [number, number, number, number]): number => {
+      onLinkSend: (link, kind, frame) => this.sessionLinks.send(link, kind, frame),
+      onLinkClose: (link, reason) => this.sessionLinks.close(link, reason),
+      onNetListen: (fd, port, addr, publish): number => {
         const pid = this.currentHandlePid;
         if (pid === 0) return 0;
         // addr is currently informational; reserved for future per-iface filtering.
@@ -2071,6 +2069,7 @@ export class CentralizedKernelWorker {
                 port,
                 exactAddr,
                 preparedPlan,
+                publish,
               );
             });
             entry.deferObserverEffect(() => {
@@ -2857,6 +2856,7 @@ export class CentralizedKernelWorker {
                   exactListener.port,
                   [0, 0, 0, 0],
                   plan,
+                  true,
                 );
                 return undefined;
               });
@@ -7537,8 +7537,6 @@ export class CentralizedKernelWorker {
     const aliasByWake = new Map<number, number | null>();
 
     const nextTcpListenerTargets = new Map(this.tcpListenerTargets);
-    const nextTcpVirtualListenerKeys = new Map(this.tcpVirtualListenerKeys);
-    const virtualListenerKeysToClose = new Set<string>();
     for (const [port, targets] of Array.from(this.tcpListenerTargets.entries())) {
       const retained: TcpListenerTarget[] = [];
       for (const target of targets) {
@@ -7560,11 +7558,6 @@ export class CentralizedKernelWorker {
       }
       if (retained.length === 0) {
         nextTcpListenerTargets.delete(port);
-        const virtualKey = nextTcpVirtualListenerKeys.get(port);
-        if (virtualKey) {
-          virtualListenerKeysToClose.add(virtualKey);
-          nextTcpVirtualListenerKeys.delete(port);
-        }
       } else {
         nextTcpListenerTargets.set(port, retained);
       }
@@ -7599,11 +7592,6 @@ export class CentralizedKernelWorker {
       const targets = nextTcpListenerTargets.get(port);
       if (!targets || targets.length === 0) {
         listenerServersToClose.add(listener.server);
-        const virtualKey = nextTcpVirtualListenerKeys.get(port);
-        if (virtualKey) {
-          virtualListenerKeysToClose.add(virtualKey);
-          nextTcpVirtualListenerKeys.delete(port);
-        }
       } else {
         const replacement = targets[0]!;
         const replacementKey = `${replacement.pid}:${replacement.fd}`;
@@ -7619,8 +7607,6 @@ export class CentralizedKernelWorker {
     return {
       tcpListenerTargets: nextTcpListenerTargets,
       tcpListeners: nextTcpListeners,
-      tcpVirtualListenerKeys: nextTcpVirtualListenerKeys,
-      virtualListenerKeysToClose: [...virtualListenerKeysToClose],
       listenerServersToClose: [...listenerServersToClose],
     };
   }
@@ -7670,14 +7656,10 @@ export class CentralizedKernelWorker {
   #publishExecFdMirrorPrune(plan: ExecFdMirrorPrunePlan): void {
     this.tcpListenerTargets = plan.tcpListenerTargets;
     this.tcpListeners = plan.tcpListeners;
-    this.tcpVirtualListenerKeys = plan.tcpVirtualListenerKeys;
 
     // All maps are authoritative before a host callback can re-enter or
     // observe this worker. The gate queues any such public ingress behind the
     // complete protocol effect.
-    for (const virtualKey of plan.virtualListenerKeysToClose) {
-      this.io.network?.closeTcpListener?.(virtualKey);
-    }
     for (const server of plan.listenerServersToClose) {
       server.close();
     }
@@ -13614,6 +13596,9 @@ export class CentralizedKernelWorker {
             });
             return undefined;
           });
+        } else if (kind === kinds.session) {
+          const session = this.#sessionSnapshotWithinKernelEntry(entry);
+          entry.deferProtocolEffect(() => { this.sessionLinks.changed(session); return undefined; });
         } else if (kind === kinds.audioState) {
           entry.deferObserverEffect(() => {
             this.#audioStateListener?.(status as PcmStreamState);
@@ -14667,13 +14652,6 @@ export class CentralizedKernelWorker {
 
     if (retained.length === 0) {
       this.tcpListenerTargets.delete(oldPort);
-      if (oldPort !== newPort) {
-        const virtualKey = this.tcpVirtualListenerKeys.get(oldPort);
-        if (virtualKey) {
-          this.io.network?.closeTcpListener?.(virtualKey);
-          this.tcpVirtualListenerKeys.delete(oldPort);
-        }
-      }
     } else {
       this.tcpListenerTargets.set(oldPort, retained);
     }
@@ -14741,8 +14719,9 @@ export class CentralizedKernelWorker {
     pid: number,
     fd: number,
     port: number,
-    addr: [number, number, number, number] = [0, 0, 0, 0],
+    addr: [number, number, number, number],
     plan: TcpListenerRegistrationPlan,
+    publish: boolean,
   ): void {
     const { liveWakeIdx, oldAlias } = plan;
     const key = `${pid}:${fd}`;
@@ -14791,35 +14770,7 @@ export class CentralizedKernelWorker {
       });
     }
 
-    if (this.io.network?.listenTcp && !this.tcpVirtualListenerKeys.has(port)) {
-      const result = this.io.network.listenTcp(
-        key,
-        new Uint8Array(addr),
-        port,
-        {
-          accept: (peer, local, remote) => {
-            const target = this.pickListenerTarget(port);
-            if (!target) return EHOSTUNREACH;
-            return this.handleIncomingVirtualTcpConnection(
-              target.pid,
-              target.fd,
-              peer,
-              remote,
-              local,
-            );
-          },
-        },
-      );
-      if (result !== 0) {
-        console.warn(`virtual TCP listener registration failed on port ${port}: errno ${result}`);
-      } else {
-        this.tcpVirtualListenerKeys.set(port, key);
-      }
-    }
-
-    // A guest virtual link has its own TCP namespace. Opening a physical
-    // listener here would make independent machines contend for the same
-    // host port and expose a virtual-only service outside its link.
+    if (!publish) return;
     if (this.io.network?.ownsTcpListener?.(new Uint8Array(addr))) return;
     if (!this.netModule) return; // Native listener publication is unavailable.
     if (reusableListener) {
@@ -14928,22 +14879,95 @@ export class CentralizedKernelWorker {
   // External HTTP request bridge (host → in-kernel server, no real TCP)
   // ---------------------------------------------------------------------------
 
+  /** The machine's network session (`crates/runtime-core/src/session`). */
+  readonly sessionLinks = new SessionLinks(this);
+
+  /** Change the session, or only look at it, when the kernel is free. */
+  changeSession(change?: SessionChange): Promise<SessionAnswer> {
+    return new Promise((resolve) => {
+      this.#runOrDeferKernelEntry("network session", (entry) => {
+        let status = 0;
+        if (change !== undefined) {
+          const [name, ...args] = change;
+          status = (entry.instance.exports[name] as (...args: number[]) => number | undefined)(...args) ?? 0;
+          this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+        }
+        const names = (entry.instance.exports.kernel_session_publish_names as () => number)();
+        const snapshot = this.#sessionSnapshotWithinKernelEntry(entry);
+        entry.deferProtocolEffect(() => { resolve({ status, names, snapshot }); return undefined; });
+        return undefined;
+      });
+    });
+  }
+
+  #sessionSnapshotWithinKernelEntry(entry: KernelWorkerEntryContext): RemoteSessionSnapshot {
+    const scratch = this.#requireTcpScratchRegion();
+    const bytes = scratch.withLease((lease) => {
+      const length = this.#invokeEntryScratchExport(entry, lease, "kernel_session_snapshot", [
+        lease.exportPointer(0, scratch.capacity), scratch.capacity,
+      ]);
+      if (length < 0) throw new Error(`session snapshot failed with errno ${-length}`);
+      return lease.copyOut(0, length);
+    });
+    return JSON.parse(new TextDecoder().decode(bytes)) as RemoteSessionSnapshot;
+  }
+
+  linkFrame(link: number, kind: number, frame: Uint8Array, taken: () => void): void {
+    this.#runOrDeferKernelEntry("session frame", (entry) => {
+      this.#lendToSession(entry, "kernel_link_frame", [link, kind], frame);
+      entry.deferProtocolEffect(() => { taken(); return undefined; });
+      return undefined;
+    });
+  }
+
+  linkWritable(): void {
+    this.#runOrDeferKernelEntry("session link room", (entry) => {
+      (entry.instance.exports.kernel_link_writable as () => void)();
+      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      return undefined;
+    });
+  }
+
+  linkClosed(link: number, reason: string): void {
+    this.#runOrDeferKernelEntry("session link end", (entry) => {
+      const text = new TextEncoder().encode(reason.slice(0, 512));
+      this.#lendToSession(entry, "kernel_link_closed", [link], text);
+      return undefined;
+    });
+  }
+
+  #lendToSession(
+    entry: KernelWorkerEntryContext, name: "kernel_link_frame" | "kernel_link_closed",
+    args: number[], bytes: Uint8Array,
+  ): void {
+    this.#requireTcpScratchRegion().withLease((lease) => {
+      lease.copyFrom(bytes, 0);
+      this.#invokeEntryScratchExport(entry, lease, name, [
+        ...args, lease.exportPointer(0, bytes.byteLength), bytes.byteLength,
+      ]);
+    });
+    this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+  }
+
   /**
-   * Send an HTTP request to a server in the machine and resolve with its
-   * response. The kernel is the server's client (`kernel_host_request_*`):
+   * Send an HTTP request to a server in the machine, or on another one of its
+   * session (`opts.hostname`), and resolve with its response. The kernel is the server's client (`kernel_host_request_*`):
    * here the request goes to it in pieces, and the response comes back so.
    */
-  sendHttpRequest(
+  async sendHttpRequest(
     port: number,
     request: HttpRequest,
     opts: SendHttpRequestOptions = {},
   ): Promise<HttpResponse> {
+    const { hostname } = opts;
+    const address = hostname === undefined ? 0 : await this.sessionLinks.resolve(hostname);
     return new Promise((resolve, reject) => {
       const timeoutMs = opts.timeoutMs ?? 60_000;
       if (!Number.isFinite(timeoutMs) || timeoutMs < 0 || timeoutMs > 0x7fff_ffff) {
         throw new RangeError(`invalid HTTP request timeout ${timeoutMs}`);
       }
-      const maxResponseBytes = opts.maxResponseBytes ?? Number.MAX_SAFE_INTEGER;
+      const maxResponseBytes = opts.maxResponseBytes
+        ?? (hostname === undefined ? Number.MAX_SAFE_INTEGER : 64 * 1024 * 1024);
       if (!Number.isSafeInteger(maxResponseBytes) || maxResponseBytes < 1) {
         throw new RangeError(`invalid HTTP response bound ${maxResponseBytes}`);
       }
@@ -14952,10 +14976,10 @@ export class CentralizedKernelWorker {
       const body = plainUint8Array(request.body ?? new Uint8Array(0), "HTTP request body");
       this.#runOrDeferKernelEntry("HTTP request start", (entry) => {
         const start = entry.instance.exports.kernel_host_request_start as
-          (port: number, description: number, body: bigint) => number;
-        const id = start(port, description.byteLength, BigInt(body.byteLength));
+          (address: number, port: number, description: number, body: bigint) => number;
+        const id = start(address, port, description.byteLength, BigInt(body.byteLength));
         if (id < 0) {
-          reject(httpRequestFailure(port, -id));
+          reject(httpRequestFailure(port, -id, hostname));
           return undefined;
         }
         const timer = this.#registerTimeout(() => {
@@ -14966,7 +14990,7 @@ export class CentralizedKernelWorker {
           });
         }, timeoutMs);
         this.#httpRequests.set(id, {
-          port, resolve, reject, timer, maxResponseBytes,
+          port, hostname, resolve, reject, timer, maxResponseBytes,
           unsent: [description, body].filter((part) => part.byteLength > 0),
           received: [], receivedBytes: 0,
         });
@@ -14992,7 +15016,7 @@ export class CentralizedKernelWorker {
         ]);
       });
       if (taken < 0) {
-        end = httpRequestFailure(request.port, -taken);
+        end = httpRequestFailure(request.port, -taken, request.hostname);
         break;
       }
       if (taken === next.byteLength) request.unsent.shift();
@@ -15010,7 +15034,7 @@ export class CentralizedKernelWorker {
       if (got === 0) {
         end = readHttpResponse(request.received);
       } else if (typeof got === "number") {
-        end = httpRequestFailure(request.port, -got);
+        end = httpRequestFailure(request.port, -got, request.hostname);
       } else {
         request.received.push(got);
         request.receivedBytes += got.byteLength;
@@ -15651,388 +15675,7 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Handle an incoming virtual-network TCP connection by injecting it into the
-   * kernel's normal AF_INET accept path and pumping bytes between the virtual
-   * stream peer and the accepted socket's global pipe pair.
-   */
-  #snapshotVirtualNetworkAddress(remote: NetworkAddress): {
-    readonly addr: [number, number, number, number];
-    readonly port: number;
-  } {
-    const exactAddr = plainUint8Array(
-      remote.addr,
-      "virtual TCP remote address",
-    );
-    const port = remote.port;
-    if (exactAddr.byteLength !== 4) {
-      throw new RangeError("virtual TCP remote address must contain four octets");
-    }
-    if (!Number.isSafeInteger(port) || port < 0 || port > 0xffff) {
-      throw new RangeError(`invalid virtual TCP remote port ${String(port)}`);
-    }
-    return {
-      addr: [
-        exactAddr[0]!,
-        exactAddr[1]!,
-        exactAddr[2]!,
-        exactAddr[3]!,
-      ],
-      port,
-    };
-  }
-
-  private handleIncomingVirtualTcpConnection(
-    pid: number,
-    listenerFd: number,
-    peer: TcpConnectionPeer,
-    remote: NetworkAddress,
-    local: NetworkAddress,
-  ): number {
-    if (!this.#initialized || this.#kernelInstance === null) return 107;
-    let localSnapshot: {readonly addr: [number,number,number,number]; readonly port:number};
-    let remoteSnapshot: {
-      readonly addr: [number, number, number, number];
-      readonly port: number;
-    };
-    try {
-      remoteSnapshot = this.#snapshotVirtualNetworkAddress(remote);
-      localSnapshot = this.#snapshotVirtualNetworkAddress(local);
-    } catch {
-      return EIO;
-    }
-    if (this.#kernelFatalError !== null) return EIO;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) return EIO;
-
-    let result: number | undefined;
-    const deferred = this.#runKernelEntryNowOrReject(
-      `virtual TCP accept pid=${pid} fd=${listenerFd}`,
-      (entry) => {
-        const recvPipeIdx = this.#injectIncomingVirtualTcpConnection(
-          { pid, fd: listenerFd },
-          remoteSnapshot.addr,
-          remoteSnapshot.port,
-          localSnapshot.addr,
-          entry,
-        );
-        if (recvPipeIdx < 0) {
-          result = -recvPipeIdx;
-          return;
-        }
-        const connectionId = this.#tcpConnectionIdWithinKernelEntry(recvPipeIdx, entry);
-        result = 0;
-        entry.deferProtocolEffect(() => {
-          this.#startIncomingVirtualTcpConnectionPump(
-            pid,
-            recvPipeIdx,
-            peer,
-            connectionId,
-          );
-          return undefined;
-        });
-      },
-    );
-    return deferred || result === undefined ? EIO : result;
-  }
-
-  #injectIncomingVirtualTcpConnection(
-    target: TcpListenerTarget,
-    remoteAddr: readonly [number, number, number, number],
-    remotePort: number,
-    localAddr: readonly [number,number,number,number],
-    entry: KernelWorkerEntryContext,
-  ): number {
-    return (
-      this.#kernelInstanceForEntry(entry).exports.kernel_inject_connection as (
-        pid: number,
-        listenerFd: number,
-        a: number,
-        b: number,
-        c: number,
-        d: number,
-        port: number,
-        local: number,
-      ) => number
-    )(
-      target.pid,
-      target.fd,
-      remoteAddr[0],
-      remoteAddr[1],
-      remoteAddr[2],
-      remoteAddr[3],
-      remotePort,
-      ((localAddr[0] << 24) | (localAddr[1] << 16) | (localAddr[2] << 8) | localAddr[3]) >>> 0,
-    );
-  }
-
-  #startIncomingVirtualTcpConnectionPump(
-    targetPid: number,
-    recvPipeIdx: number,
-    peer: TcpConnectionPeer,
-    connectionId: number,
-  ): void {
-    const sendPipeIdx = recvPipeIdx + 1;
-    let cleaned = false;
-    let abortRequested = false;
-    let peerReset = false;
-    let resetReported = false;
-    let peerSendClosed = false;
-    let peerReceiveEnded = false;
-    let guestReadShutdown = false;
-    let guestWriteShutdown = false;
-    let recvPipeWriteOpen = true;
-    let sendPipeReadOpen = true;
-    let pendingInbound: Uint8Array | null = null;
-    let pendingOutbound: Uint8Array | null = null;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-
-    const schedulePump = (delayMs = 0): void => {
-      if (timer !== null || cleaned) return;
-      const nextTimer = this.#registerTimeout(() => {
-        if (timer !== nextTimer) return;
-        timer = null;
-        pumpHostPhase();
-      }, delayMs);
-      timer = nextTimer;
-    };
-
-    const pumpHostPhase = (): void => {
-      if (cleaned) return;
-      let madeProgress = false;
-
-      // Peer methods are arbitrary host code. Flush/receive only while no
-      // kernel entry is live and retain exact copied suffixes across retries.
-      if (pendingOutbound && !abortRequested && !peerReset) {
-        try {
-          const sent = peer.send(pendingOutbound, 0);
-          if (
-            !Number.isSafeInteger(sent)
-            || sent < 0
-            || sent > pendingOutbound.byteLength
-          ) {
-            throw new Error(
-              `virtual TCP peer returned invalid send length ${String(sent)}`,
-            );
-          }
-          if (sent > 0) {
-            madeProgress = true;
-            pendingOutbound =
-              sent === pendingOutbound.byteLength
-                ? null
-                : pendingOutbound.subarray(sent);
-          }
-        } catch (error) {
-          const errno = (error as { errno?: unknown })?.errno;
-          if (errno === ECONNRESET) {
-            // The send queue can fail while the peer still owns bytes that
-            // arrived before the reset. Stop sending and keep pulling them.
-            peerReset = true;
-            pendingOutbound = null;
-          } else if (errno === EPIPE) {
-            peerSendClosed = true;
-            pendingOutbound = null;
-          } else if (errno !== EAGAIN) {
-            abortRequested = true;
-          }
-        }
-      }
-
-      if (
-        !pendingInbound
-        && !peerReceiveEnded
-        && !guestReadShutdown
-        && !abortRequested
-      ) {
-        try {
-          const received = plainUint8Array(
-            peer.recv(65536, 0),
-            "virtual TCP peer receive",
-          );
-          if (received.byteLength === 0) {
-            peerReceiveEnded = true;
-            madeProgress = true;
-          } else {
-            pendingInbound = new Uint8Array(received);
-            madeProgress = true;
-          }
-        } catch (error) {
-          const errno = (error as { errno?: unknown })?.errno;
-          if (errno === ECONNRESET) {
-            peerReset = true;
-            peerReceiveEnded = true;
-            pendingOutbound = null;
-          } else if (errno !== EAGAIN) {
-            abortRequested = true;
-          }
-        }
-      }
-
-      this.#runOrDeferKernelEntry(
-        `virtual TCP pump pid=${targetPid} pipe=${recvPipeIdx}`,
-        (entry) => {
-          let shutdownPeerRead = false;
-          let shutdownPeerWrite = false;
-          let closePeer = false;
-          let ownerReset = false;
-
-          if (peerSendClosed && sendPipeReadOpen) {
-            this.#closeTcpPipeReadWithinKernelEntry(sendPipeIdx, entry);
-            sendPipeReadOpen = false;
-          }
-          if (!abortRequested) {
-            const readOpen = recvPipeWriteOpen
-              ? this.#tcpPipeReadOpenWithinKernelEntry(
-                  recvPipeIdx,
-                  entry,
-                )
-              : false;
-            const hasReaders = recvPipeWriteOpen
-              ? this.#tcpPipeHasReadersWithinKernelEntry(
-                  recvPipeIdx,
-                  entry,
-                )
-              : false;
-            if (!readOpen) {
-              pendingInbound = null;
-              if (!guestReadShutdown) {
-                guestReadShutdown = true;
-                shutdownPeerRead = true;
-              }
-              if (recvPipeWriteOpen && !peerReset) {
-                this.#closeTcpPipeWriteWithinKernelEntry(
-                  recvPipeIdx,
-                  entry,
-                );
-                recvPipeWriteOpen = false;
-              }
-            } else if (pendingInbound) {
-              const written = this.writePipeChunked(
-                0,
-                recvPipeIdx,
-                pendingInbound,
-                entry,
-              );
-              if (written > 0) {
-                madeProgress = true;
-                pendingInbound =
-                  written === pendingInbound.byteLength
-                    ? null
-                    : pendingInbound.subarray(written);
-              }
-            }
-
-            if (
-              !peerReset
-              && peerReceiveEnded
-              && pendingInbound === null
-              && recvPipeWriteOpen
-            ) {
-              this.#closeTcpPipeWriteWithinKernelEntry(
-                recvPipeIdx,
-                entry,
-              );
-              recvPipeWriteOpen = false;
-              madeProgress = true;
-            }
-
-            if (!peerReset && pendingOutbound === null && sendPipeReadOpen) {
-              pendingOutbound = this.readPipeChunk(
-                0,
-                sendPipeIdx,
-                entry,
-              );
-              if (pendingOutbound) madeProgress = true;
-            }
-
-            const writeOpen = sendPipeReadOpen
-              ? this.#tcpPipeWriteOpenWithinKernelEntry(
-                  sendPipeIdx,
-                  entry,
-                )
-              : false;
-            if (
-              !peerReset
-              && !writeOpen
-              && pendingOutbound === null
-              && !guestWriteShutdown
-            ) {
-              guestWriteShutdown = true;
-              madeProgress = true;
-              shutdownPeerWrite = true;
-            }
-            ownerReset = !peerReset && sendPipeReadOpen
-              && this.#tcpOwnerResetWithinKernelEntry(sendPipeIdx, connectionId, entry);
-            if (ownerReset) pendingOutbound = null;
-            closePeer = !peerReset && (
-              ownerReset
-              || (!writeOpen && !hasReaders && pendingOutbound === null)
-              || (guestWriteShutdown && !recvPipeWriteOpen && pendingOutbound === null)
-            );
-          }
-
-          if (abortRequested) {
-            const reset = this.#kernelInstanceForEntry(entry).exports.kernel_reset_tcp_connection as (recv: number, send: number, token: number) => number;
-            if (reset(recvPipeIdx, sendPipeIdx, connectionId) !== 0) throw new Error("TCP bridge lost its owned socket backing during reset");
-          }
-          const resetDrained = peerReset && (
-            guestReadShutdown || (peerReceiveEnded && pendingInbound === null)
-          );
-          if (!abortRequested && peerReset && (!resetReported || resetDrained)) {
-            this.#reportTcpPeerResetWithinKernelEntry(recvPipeIdx, connectionId, resetDrained, entry);
-            resetReported = true;
-          }
-          if (abortRequested || closePeer || resetDrained) {
-            if (recvPipeWriteOpen) {
-              this.#closeTcpPipeWriteWithinKernelEntry(
-                recvPipeIdx,
-                entry,
-              );
-              recvPipeWriteOpen = false;
-              madeProgress = true;
-            }
-            if (sendPipeReadOpen) {
-              this.#closeTcpPipeReadWithinKernelEntry(
-                sendPipeIdx,
-                entry,
-              );
-              sendPipeReadOpen = false;
-              madeProgress = true;
-            }
-            cleaned = true;
-          }
-
-          entry.deferProtocolEffect(() => {
-            // These notifications run before another entry can reuse a raw
-            // index; nonterminal records still own both referenced slots.
-            try {
-              if (abortRequested) {
-                peer.abort();
-              } else if (cleaned) {
-                peer.close(ownerReset);
-              } else if (!peerReset) {
-                if (shutdownPeerRead) peer.shutdown(0);
-                if (shutdownPeerWrite) peer.shutdown(1);
-              }
-            } catch {
-              abortRequested = true;
-            }
-            if (!cleaned) {
-              // Zero-length/EAGAIN/full-pipe states retain owned bytes but
-              // back off instead of spinning a zero-delay timer forever.
-              schedulePump(madeProgress ? 0 : 2);
-            }
-            return undefined;
-          });
-        },
-      );
-    };
-
-    // First pump handoff is synchronous host-only setup. It cannot strand an
-    // injected backlog entry behind a fallible timer registration.
-    pumpHostPhase();
-  }
-
-  /**
-   * Inject a routed virtual-network UDP datagram into the kernel's normal
+   * Inject a UDP datagram from outside the machine into the kernel's normal
    * SOCK_DGRAM receive queue for the destination process.
    */
   private injectUdpDatagram(pid: number, datagram: UdpDatagram): number {
@@ -16177,19 +15820,12 @@ export class CentralizedKernelWorker {
    */
   #prepareTcpListenerCleanup(pid: number): TcpListenerCleanupPlan {
     const nextTargets = new Map(this.tcpListenerTargets);
-    const nextVirtualKeys = new Map(this.tcpVirtualListenerKeys);
-    const virtualListenerKeysToClose = new Set<string>();
 
     // Remove this pid from listener targets
     for (const [port, targets] of this.tcpListenerTargets) {
       const filtered = targets.filter(t => t.pid !== pid);
       if (filtered.length === 0) {
         nextTargets.delete(port);
-        const virtualKey = nextVirtualKeys.get(port);
-        if (virtualKey) {
-          virtualListenerKeysToClose.add(virtualKey);
-          nextVirtualKeys.delete(port);
-        }
       } else {
         nextTargets.set(port, filtered);
       }
@@ -16225,8 +15861,6 @@ export class CentralizedKernelWorker {
     return {
       tcpListenerTargets: nextTargets,
       tcpListeners: nextListeners,
-      tcpVirtualListenerKeys: nextVirtualKeys,
-      virtualListenerKeysToClose: [...virtualListenerKeysToClose],
       listenerServersToClose: [...listenerServersToClose],
     };
   }
@@ -16237,11 +15871,7 @@ export class CentralizedKernelWorker {
   ): void {
     this.tcpListenerTargets = plan.tcpListenerTargets;
     this.tcpListeners = plan.tcpListeners;
-    this.tcpVirtualListenerKeys = plan.tcpVirtualListenerKeys;
     this.tcpConnections.delete(pid);
-    for (const key of plan.virtualListenerKeysToClose) {
-      this.io.network?.closeTcpListener?.(key);
-    }
     for (const server of plan.listenerServersToClose) {
       server.close();
     }
@@ -16258,14 +15888,10 @@ export class CentralizedKernelWorker {
     this.udpBindings = udpPlan.udpBindings;
     this.tcpListenerTargets = tcpPlan.tcpListenerTargets;
     this.tcpListeners = tcpPlan.tcpListeners;
-    this.tcpVirtualListenerKeys = tcpPlan.tcpVirtualListenerKeys;
     this.tcpConnections.delete(pid);
 
     for (const key of udpPlan.endpointKeysToUnbind) {
       this.io.network?.unbindUdp?.(key);
-    }
-    for (const key of tcpPlan.virtualListenerKeysToClose) {
-      this.io.network?.closeTcpListener?.(key);
     }
     for (const server of tcpPlan.listenerServersToClose) {
       server.close();

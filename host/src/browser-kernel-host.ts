@@ -16,7 +16,7 @@ import {
   type HostTcpService,
 } from "./networking/host-tcp-service";
 import type { RemoteSegmentInit, RemoteSegmentPeer } from "./networking/remote-segment-port";
-import type { RemoteSessionSnapshot } from "./networking/remote-segment-runtime";
+import type { RemoteSessionSnapshot } from "./networking/session-links";
 import { assertVfsWatchPrefix, MAX_VFS_WATCH_PREFIXES, vfsPathIsWithin } from "./vfs/vfs";
 import { assertVfsFileRange } from "./vfs/file-range";
 import { validateStorageMemoryUsage, type StorageMemoryUsage } from "./vfs/storage-memory-budget";

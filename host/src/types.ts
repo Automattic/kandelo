@@ -329,22 +329,11 @@ export interface UdpReceiveTarget {
   receive(datagram: UdpDatagram): number;
 }
 
-/** A real connected-computer name, never a synthetic Internet lookup result. */
-export interface ConnectedComputerName {
-  readonly canonicalName: string;
-  readonly hostname: string;
-  readonly address: Uint8Array;
-}
-
 export interface NetworkIO {
-  /** Complete owned snapshots of the live membership table, including aliases. */
-  connectedComputerNames?(): readonly ConnectedComputerName[];
-  /** Changes are coalesced outside network mutation; unsubscribe before disposal. */
-  onConnectedComputerNamesChanged?(listener: () => void): () => void;
   /** IPv4 address owned by this guest network stack, when known. */
   readonly localAddress?: Uint8Array;
-  /** True when this binding belongs to a virtual link. The runtime must not
-   * also open the same port in the physical host's TCP namespace. */
+  /** True when no port must be opened on the computer for a program that
+   * listens on this address. */
   ownsTcpListener?(addr: Uint8Array): boolean;
   /**
    * Netmask of the link `localAddress` is on, in network byte order. A
@@ -383,8 +372,6 @@ export interface NetworkIO {
    * with `reset` drop it and reset the connection. */
   close(handle: number, reset?: boolean): void;
   getaddrinfo(hostname: string): Uint8Array; // Returns 4-byte IPv4
-  listenTcp?(listenerId: string, addr: Uint8Array, port: number, target: TcpListenTarget): number;
-  closeTcpListener?(listenerId: string): void;
   bindUdp?(endpointId: string, addr: Uint8Array, port: number, target: UdpReceiveTarget): number;
   unbindUdp?(endpointId: string): void;
   sendDatagram?(datagram: UdpDatagram): number;

@@ -67,7 +67,6 @@ host/test/compiled-worker-entry.test.ts	prepared-product
 host/test/compiler-builtins-guest.test.ts	prepared-product
 host/test/composer-file.test.ts	source-only
 host/test/concurrent-launch.test.ts	prepared-product
-host/test/connected-names-file.test.ts	source-only
 host/test/connected-names-kernel.test.ts	prepared-product
 host/test/continuation-library.test.ts	prepared-product
 host/test/core-image-identity.test.ts	prepared-product
@@ -378,7 +377,6 @@ host/test/native-lazy-integrity-recovery.test.ts	prepared-product
 host/test/nethack-shared-playground.test.ts	prepared-product
 host/test/nethack-special-levels.test.ts	prepared-product
 host/test/network-hostname.test.ts	source-only
-host/test/network-readiness-generation.test.ts	source-only
 host/test/node-compat-builtin-exports.test.ts	prepared-product
 host/test/node-host-mounts.test.ts	prepared-product
 host/test/node-kernel-fatal.test.ts	prepared-product
@@ -483,8 +481,6 @@ host/test/random-read.test.ts	prepared-product
 host/test/readdir-atomicity.test.ts	source-only
 host/test/realpath.test.ts	prepared-product
 host/test/remote-segment-guest.test.ts	prepared-product
-host/test/remote-segment.test.ts	source-only
-host/test/remote-session-network.test.ts	source-only
 host/test/remote-tcp-guest.test.ts	prepared-product
 host/test/remote-tcp.test.ts	source-only
 host/test/retirement-checks.test.ts	prepared-product
@@ -542,6 +538,7 @@ host/test/secure-exec.test.ts	prepared-product
 host/test/seed-mount-from-image.test.ts	prepared-product
 host/test/select-signal-guest.test.ts	prepared-product
 host/test/sendmsg-iovec-gather.test.ts	prepared-product
+host/test/session-links.test.ts	prepared-product
 host/test/session-seed.test.ts	source-only
 host/test/setpgid-group.test.ts	prepared-product
 host/test/shared-cxx.test.ts	prepared-product
@@ -642,7 +639,6 @@ host/test/vfs-prepared-listing.test.ts	prepared-product
 host/test/vfs/image-helpers.test.ts	source-only
 host/test/vim-input-repaint.test.ts	prepared-product
 host/test/virtual-network-e2e.test.ts	prepared-product
-host/test/virtual-network.test.ts	source-only
 host/test/vite-startup-output.test.ts	source-only
 host/test/vm-interrupt-timer.test.ts	source-only
 host/test/wait-async-delivery-bound.test.ts	source-only

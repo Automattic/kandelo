@@ -29,6 +29,10 @@ kandelo-program-policy = { path = "../program-policy" }
 # HTTP for the requests that a host sends to a server in the machine.
 kandelo-net = { path = "../kandelo-net", default-features = false }
 
+# The control messages of a network session are JSON.
+serde = { version = "1", default-features = false, features = ["alloc", "derive"] }
+serde_json = { version = "1", default-features = false, features = ["alloc"] }
+
 [features]
 default = ["vfs-events"]
 vfs-events = []

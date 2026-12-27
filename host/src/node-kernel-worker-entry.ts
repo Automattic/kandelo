@@ -2,8 +2,8 @@ import { Session as InspectorSession } from "node:inspector";
 import { releaseBytes } from "./program-bytes";
 import { type StagedRootfsImageStorage } from "./vfs/staged-rootfs-image";
 import { getHeapStatistics } from "node:v8";
-import { ConnectedNamesFile } from "./networking/connected-names-file";
-import { RemoteSegmentRuntime, handleRemoteNetworkMessage } from "./networking/remote-segment-runtime";
+import { ServiceNetwork } from "./networking/service-network";
+import { handleRemoteNetworkMessage } from "./networking/session-links";
 /**
  * Node.js kernel worker entry point — general-purpose, message-based.
  *
@@ -177,7 +177,7 @@ function post(msg: KernelToMainMessage) {
 }
 
 function terminatePoisonedKernelWorker(error: Error): void {
-  connectedNamesFile?.close(); connectedNamesFile = undefined;
+  closeNetwork();
   if (kernelFatalReported) return;
   kernelFatalReported = true;
   const detail = formatHostErrorDiagnostic(error);
@@ -314,8 +314,12 @@ function cleanupSessionDir(): Promise<void> {
   return sessionCleanup;
 }
 
-const remoteSegmentRuntime = new RemoteSegmentRuntime();
-let connectedNamesFile: ConnectedNamesFile | undefined;
+let services: ServiceNetwork | undefined;
+
+function closeNetwork(): void {
+  kernelWorker?.sessionLinks.dispose();
+  services?.dispose();
+}
 
 async function acquireRootfsStorageLock(path: string): Promise<import("node:sqlite").DatabaseSync> {
   if (!isAbsolute(path) || basename(path) === "." || basename(path) === "..") {
@@ -402,11 +406,7 @@ async function handleInit(msg: InitMessage) {
   } else if (msg.offlineEgressLink) {
     io.network = new OfflineEgressBackend();
   }
-  // The session network wraps the configured backend (or none) for the
-  // machine's life, so a session can start or end under running programs.
-  io.network = msg.remoteNetwork
-    ? await remoteSegmentRuntime.initialize(msg.remoteNetwork, io.network)
-    : remoteSegmentRuntime.install(io.network);
+  io.network = services = new ServiceNetwork(io.network);
 
   kernelWorker = new CentralizedKernelWorker(
     {
@@ -562,10 +562,7 @@ async function handleInit(msg: InitMessage) {
     }
   }
 
-  connectedNamesFile = new ConnectedNamesFile(kernelWorker, io.network, (error) => {
-    post({ type: "host_diagnostic", pid: 0, source: "Connected names", message: `Connected-name publication failed: ${String(error)}` });
-  });
-  await connectedNamesFile.start();
+  await kernelWorker.sessionLinks.start(msg.remoteNetwork);
 
   processMemoryCreators.assertOpen("kernel readiness");
   initReady = true;
@@ -608,8 +605,7 @@ async function performDestroy() {
         "Audio clock did not consume the queued close tail before machine teardown; the remaining tail was discarded.",
     });
   }
-  connectedNamesFile?.close(); connectedNamesFile = undefined;
-  remoteSegmentRuntime.close();
+  closeNetwork();
   kernelWorker.shutdownPcmTransport();
   await kernelWorker.shutdownKgpu();
   let persistenceSyncFailure: string | undefined;
@@ -692,7 +688,7 @@ async function handleDestroy(msg: { requestId: number }) {
   await writeHeapProfile();
   try {
     initReady = false;
-    connectedNamesFile?.close(); connectedNamesFile = undefined;
+    closeNetwork();
     // WHY: message and syscall callbacks overlap across awaits. The shared gate
     // closes admission synchronously, drains every creator that entered first,
     // and runs this terminal sweep only once. The outer worker-realm termination
@@ -774,16 +770,11 @@ function handleInjectConnection(
 
 async function handleHttpRequest(msg: HttpRequestMessage) {
   try {
-    const options = {
+    const response = await kernelWorker.sendHttpRequest(msg.port, msg.request, {
       timeoutMs: msg.timeoutMs,
       maxResponseBytes: msg.maxResponseBytes,
-    };
-    // A hostname names a machine on the Kandelo network; without one the
-    // request is for this machine. Call each directly: binding kernelWorker
-    // into a free function would let it escape the entry root.
-    const response = msg.hostname === undefined
-      ? await kernelWorker.sendHttpRequest(msg.port, msg.request, options)
-      : await remoteSegmentRuntime.fetchHttp(msg.hostname, msg.port, msg.request, options);
+      hostname: msg.hostname,
+    });
     respond(msg.requestId, response);
   } catch (e) {
     respondError(msg.requestId, String(e));
@@ -1111,7 +1102,11 @@ function handleWatchVfsChanges(msg: Extract<MainToKernelMessage, { type: "watch_
 }
 
 port.on("message", (msg: MainToKernelMessage) => {
-  if (handleRemoteNetworkMessage(remoteSegmentRuntime, msg, initReady, respond, respondError, () => connectedNamesFile!.ready())) return;
+  if (handleRemoteNetworkMessage(
+    () => kernelWorker.sessionLinks,
+    ({ address, port, servicePort }) => services!.add(address, port, servicePort),
+    msg, initReady, respond, respondError,
+  )) return;
   switch (msg.type) {
     case "init":
       void processMemoryCreators.run("kernel initialization", async () => {
@@ -1127,8 +1122,7 @@ port.on("message", (msg: MainToKernelMessage) => {
           throw error;
         }
       }).catch((error) => {
-        connectedNamesFile?.close(); connectedNamesFile = undefined;
-        remoteSegmentRuntime.close();
+        closeNetwork();
         initReady = false;
         post({
           type: "init_error",

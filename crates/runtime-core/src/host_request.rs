@@ -1,8 +1,10 @@
-//! HTTP requests from the host to a server in the machine: a page's requests
-//! that a service worker passes on, or an embedder's.
+//! HTTP requests from the host to a server in the machine, or in another one of
+//! its session: a page's requests that a service worker passes on, or an
+//! embedder's.
 //!
 //! The kernel is the server's client. It puts a connection in the accept queue
-//! of a listening socket, writes the request, and reads the response as the
+//! of a listening socket, or makes one to the other machine
+//! ([`crate::session`]), writes the request, and reads the response as the
 //! server sends it ([`kandelo_net::http`]). The host hands over the request in
 //! pieces and takes the response in pieces, so the kernel never holds more of
 //! either than a pipe does. Layouts: [`wasm_posix_shared::host_request_wire`].
@@ -13,14 +15,16 @@
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, Ordering};
 
 use kandelo_net::http::{self, Response, ResponseHead};
 use wasm_posix_shared::Errno;
 use wasm_posix_shared::device_notice_wire::KIND_HOST_REQUEST;
 use wasm_posix_shared::host_request_wire as wire;
 
+use crate::outside_pipes;
+use crate::process::HostIO;
 use crate::process_table::ProcessTable;
+use crate::session::{self, wire::Endpoint};
 
 /// Requests that have a connection at one time. Each holds two pipes.
 const MAX_CONNECTED: usize = 16;
@@ -29,15 +33,23 @@ const MAX_WAITING: usize = 128;
 /// The memory for pipes and file data that allows one more connection.
 const IO_BYTES_PER_CONNECTION: usize = 1024 * 1024;
 
-struct Connection {
-    /// Carries the request to the server.
-    outgoing: usize,
-    /// Carries the response.
-    incoming: usize,
-    token: u32,
+#[derive(Clone, Copy)]
+enum Connection {
+    /// To a server in this machine, by its pipes.
+    Here {
+        /// Carries the request to the server.
+        outgoing: usize,
+        /// Carries the response.
+        incoming: usize,
+        token: u32,
+    },
+    /// To a member of the session, by its number there.
+    Member(i32),
 }
 
 struct Request {
+    /// The member that the server is on, or 0.0.0.0 for this machine.
+    address: [u8; 4],
     port: u16,
     /// The host's description, until all of it is there.
     description: Vec<u8>,
@@ -59,45 +71,13 @@ struct Request {
 
 static REQUESTS: spin::Mutex<HostRequests> = spin::Mutex::new(HostRequests::new());
 
-/// Requests by the changes they wait for: a pipe, and `WAKE_READABLE` or
-/// `WAKE_WRITABLE`. Pipe operations call [`on_wake`] while `REQUESTS` is held.
-static WATCHED: spin::Mutex<BTreeMap<(u32, u8), u32>> = spin::Mutex::new(BTreeMap::new());
-/// Whether `WATCHED` has any: the wake hook's fast path.
-static WATCHING: AtomicBool = AtomicBool::new(false);
-
 pub fn with<R>(f: impl FnOnce(&mut HostRequests) -> R) -> R {
     f(&mut REQUESTS.lock())
 }
 
-fn changes(connection: &Connection) -> [(u32, u8); 2] {
-    [
-        (connection.outgoing as u32, crate::wakeup::WAKE_WRITABLE),
-        (connection.incoming as u32, crate::wakeup::WAKE_READABLE),
-    ]
-}
-
-fn watch(connection: &Connection, id: u32) {
-    WATCHED.lock().extend(changes(connection).map(|change| (change, id)));
-    WATCHING.store(true, Ordering::Relaxed);
-}
-
-fn unwatch(connection: &Connection) {
-    let mut watched = WATCHED.lock();
-    for change in changes(connection) {
-        watched.remove(&change);
-    }
-    WATCHING.store(!watched.is_empty(), Ordering::Relaxed);
-}
-
-/// `crate::wakeup::push` saw a change of a pipe.
-#[inline]
-pub fn on_wake(idx: u32, wake_type: u8) {
-    if WATCHING.load(Ordering::Relaxed) {
-        let id = WATCHED.lock().get(&(idx, wake_type)).copied();
-        if let Some(id) = id {
-            crate::device_notice::push_once(KIND_HOST_REQUEST, id);
-        }
-    }
+/// The changes that a request to this machine waits for.
+fn changes(outgoing: usize, incoming: usize) -> [(usize, u8); 2] {
+    [(outgoing, crate::wakeup::WAKE_WRITABLE), (incoming, crate::wakeup::WAKE_READABLE)]
 }
 
 fn pipes() -> &'static mut crate::pipe::PipeTable {
@@ -119,7 +99,12 @@ impl HostRequests {
     /// Take on a request to the server on `port`, which the host describes
     /// with the next `description_len` bytes it writes, and `body_len` bytes
     /// of body behind those.
-    pub fn start(&mut self, port: u16, description_len: usize, body_len: u64) -> Result<u32, Errno> {
+    pub fn start(
+        &mut self,
+        (address, port): ([u8; 4], u16),
+        description_len: usize,
+        body_len: u64,
+    ) -> Result<u32, Errno> {
         if self.requests.len() >= MAX_CONNECTED + MAX_WAITING {
             return Err(Errno::ENOBUFS);
         }
@@ -133,6 +118,7 @@ impl HostRequests {
         self.requests.insert(
             self.last_id,
             Request {
+                address,
                 port,
                 description: Vec::new(),
                 description_len,
@@ -152,7 +138,13 @@ impl HostRequests {
 
     /// Take the next bytes of the request. Returns how many; after fewer than
     /// `data` has, a notice says when to go on.
-    pub fn write(&mut self, table: &mut ProcessTable, id: u32, data: &[u8]) -> Result<usize, Errno> {
+    pub fn write(
+        &mut self,
+        table: &mut ProcessTable,
+        host: &mut dyn HostIO,
+        id: u32,
+        data: &[u8],
+    ) -> Result<usize, Errno> {
         let may_connect = self.may_connect(id);
         let request = self.requests.get_mut(&id).ok_or(Errno::EBADF)?;
         if request.failed.is_some() || request.response.done() {
@@ -170,7 +162,7 @@ impl HostRequests {
             }
             return Ok(taken);
         }
-        let connected = request.connect(table, id, may_connect);
+        let connected = request.connect(table, host, id, may_connect);
         request.fail_on(connected);
         if request.sent < request.head.len() {
             return Ok(0);
@@ -180,10 +172,16 @@ impl HostRequests {
 
     /// Give the host the next bytes of the response: its description, then its
     /// body. 0 is the end of it, and `EAGAIN` asks to wait for a notice.
-    pub fn read(&mut self, table: &mut ProcessTable, id: u32, out: &mut [u8]) -> Result<usize, Errno> {
+    pub fn read(
+        &mut self,
+        table: &mut ProcessTable,
+        host: &mut dyn HostIO,
+        id: u32,
+        out: &mut [u8],
+    ) -> Result<usize, Errno> {
         let may_connect = self.may_connect(id);
         let request = self.requests.get_mut(&id).ok_or(Errno::EBADF)?;
-        let connected = request.connect(table, id, may_connect);
+        let connected = request.connect(table, host, id, may_connect);
         request.fail_on(connected);
         loop {
             if let Some(error) = request.failed {
@@ -193,7 +191,7 @@ impl HostRequests {
             if given != 0 || request.response.done() {
                 return Ok(given);
             }
-            let received = request.receive(out, id);
+            let received = request.receive(host, out, id);
             if received == Err(Errno::EAGAIN) {
                 return Err(Errno::EAGAIN);
             }
@@ -202,10 +200,10 @@ impl HostRequests {
     }
 
     /// End a request, whether or not the response is complete.
-    pub fn close(&mut self, id: u32) -> Result<(), Errno> {
+    pub fn close(&mut self, host: &mut dyn HostIO, id: u32) -> Result<(), Errno> {
         let next = self.requests.keys().nth(max_connected()).copied();
         let mut request = self.requests.remove(&id).ok_or(Errno::EBADF)?;
-        request.disconnect();
+        request.disconnect(host);
         if let Some(next) = next {
             crate::device_notice::push_once(KIND_HOST_REQUEST, next);
         }
@@ -256,7 +254,13 @@ impl Request {
     }
 
     /// Connect once the request's turn has come, and send its head.
-    fn connect(&mut self, table: &mut ProcessTable, id: u32, may_connect: bool) -> Result<(), Errno> {
+    fn connect(
+        &mut self,
+        table: &mut ProcessTable,
+        host: &mut dyn HostIO,
+        id: u32,
+        may_connect: bool,
+    ) -> Result<(), Errno> {
         if self.failed.is_some() || self.head.is_empty() {
             return Ok(());
         }
@@ -264,14 +268,16 @@ impl Request {
             if !may_connect || self.response.done() {
                 return Ok(());
             }
-            let (pid, fd) = table.pick_tcp_listener_target(self.port, 0)?.ok_or(Errno::ECONNREFUSED)?;
-            // From the ports that clients use, one that no other request has.
-            let peer = ([127, 0, 0, 1], 49152 + (id % 16384) as u16);
-            let outgoing = table.inject_connection(pid, fd, peer, [127, 0, 0, 1])?;
-            let token = pipes().get(outgoing).map_or(0, |pipe| pipe.tcp_connection_id());
-            let connection = Connection { outgoing, incoming: outgoing + 1, token };
-            watch(&connection, id);
-            self.connection = Some(connection);
+            self.connection = Some(if self.address == [0; 4] {
+                self.connect_here(table, id)?
+            } else {
+                let handle = crate::socket::allocate_host_net_handle()?;
+                let to = Endpoint { address: self.address, port: self.port };
+                session::with_machine(host, None, |session, machine| {
+                    session.connect(handle, to, None, Some(id), machine)
+                })?;
+                Connection::Member(handle)
+            });
         }
         if self.sent < self.head.len() {
             let head = core::mem::take(&mut self.head);
@@ -282,9 +288,31 @@ impl Request {
         Ok(())
     }
 
+    fn connect_here(&self, table: &mut ProcessTable, id: u32) -> Result<Connection, Errno> {
+        let (pid, fd) = table.pick_tcp_listener_target(self.port, 0)?.ok_or(Errno::ECONNREFUSED)?;
+        // From the ports that clients use, one that no other request has.
+        let peer = ([127, 0, 0, 1], 49152 + (id % 16384) as u16);
+        let outgoing = table.inject_connection(pid, fd, peer, [127, 0, 0, 1])?;
+        let incoming = outgoing + 1;
+        let token = pipes().get(outgoing).map_or(0, |pipe| pipe.tcp_connection_id());
+        outside_pipes::watch(changes(outgoing, incoming), outside_pipes::Owner::Request(id));
+        Ok(Connection::Here { outgoing, incoming, token })
+    }
+
     fn send(&mut self, data: &[u8]) -> Result<usize, Errno> {
-        let Some(connection) = &self.connection else { return Ok(0) };
-        let pipe = pipes().get_mut(connection.outgoing).ok_or(Errno::EIO)?;
+        let outgoing = match self.connection {
+            None => return Ok(0),
+            Some(Connection::Here { outgoing, .. }) => outgoing,
+            Some(Connection::Member(handle)) => {
+                return match session::with(|session| session.send(handle, data)) {
+                    Err(Errno::EAGAIN) => Ok(0),
+                    // The server reads no more. It may still answer.
+                    Err(Errno::EPIPE) => Ok(data.len()),
+                    sent => sent,
+                };
+            }
+        };
+        let pipe = pipes().get_mut(outgoing).ok_or(Errno::EIO)?;
         if !pipe.is_read_end_open() {
             // The server reads no more. It may still answer.
             return Ok(data.len());
@@ -293,19 +321,28 @@ impl Request {
     }
 
     /// Read what the server has sent. `buffer` is only room to work in.
-    fn receive(&mut self, buffer: &mut [u8], id: u32) -> Result<(), Errno> {
-        let connection = self.connection.as_ref().ok_or(Errno::EAGAIN)?;
-        let pipe = pipes().get_mut(connection.incoming).ok_or(Errno::EIO)?;
-        let count = pipe.recv_plain(buffer, false).bytes_read;
+    fn receive(&mut self, host: &mut dyn HostIO, buffer: &mut [u8], id: u32) -> Result<(), Errno> {
+        let (count, reset) = match self.connection.ok_or(Errno::EAGAIN)? {
+            Connection::Here { incoming, .. } => {
+                let pipe = pipes().get_mut(incoming).ok_or(Errno::EIO)?;
+                let count = pipe.recv_plain(buffer, false).bytes_read;
+                if count == 0 && !pipe.read_end_has_eof() {
+                    return Err(Errno::EAGAIN);
+                }
+                (count, pipe.was_reset_by_owner())
+            }
+            Connection::Member(handle) => {
+                match session::with(|session| session.receive(handle, buffer, false)) {
+                    Err(Errno::ECONNRESET) => (0, true),
+                    received => (received?, false),
+                }
+            }
+        };
         if count != 0 {
             return self.response.read(&buffer[..count]).map_err(|_| Errno::EPROTO);
         }
-        if !pipe.read_end_has_eof() {
-            return Err(Errno::EAGAIN);
-        }
-        let reset = pipe.was_reset_by_owner();
         if core::mem::take(&mut self.may_retry) && !self.response.has_begun() {
-            self.disconnect();
+            self.disconnect(host);
             self.sent = 0;
             crate::device_notice::push_once(KIND_HOST_REQUEST, id);
             return Err(Errno::EAGAIN);
@@ -332,10 +369,18 @@ impl Request {
         given
     }
 
-    fn disconnect(&mut self) {
-        let Some(connection) = self.connection.take() else { return };
-        unwatch(&connection);
-        let Connection { outgoing, incoming, token } = connection;
+    fn disconnect(&mut self, host: &mut dyn HostIO) {
+        let (outgoing, incoming, token) = match self.connection.take() {
+            None => return,
+            Some(Connection::Here { outgoing, incoming, token }) => (outgoing, incoming, token),
+            Some(Connection::Member(handle)) => {
+                let reset = !self.response.done();
+                return session::with_machine(host, None, |session, machine| {
+                    session.close(handle, reset, machine);
+                });
+            }
+        };
+        outside_pipes::unwatch(changes(outgoing, incoming));
         let pipes = pipes();
         if !self.response.done() {
             let _ = pipes.reset_tcp_connection(outgoing, incoming, token);
@@ -421,15 +466,15 @@ mod tests {
 
         fn start(&mut self, port: u16, method: &str, body: u64) -> u32 {
             let description = alloc::format!("{method}\0/\0Host\0h\0");
-            let id = self.requests.start(port, description.len(), body).unwrap();
-            let taken = self.requests.write(&mut self.table, id, description.as_bytes());
+            let id = self.requests.start(([0; 4], port), description.len(), body).unwrap();
+            let taken = self.requests.write(&mut self.table, &mut NoopHost, id, description.as_bytes());
             assert_eq!(taken, Ok(description.len()));
             id
         }
 
         fn read(&mut self, id: u32) -> Result<Vec<u8>, Errno> {
             let mut out = [0; 4096];
-            self.requests.read(&mut self.table, id, &mut out).map(|count| out[..count].to_vec())
+            self.requests.read(&mut self.table, &mut NoopHost, id, &mut out).map(|count| out[..count].to_vec())
         }
 
         fn serve<R>(&mut self, f: impl FnOnce(&mut crate::process::Process) -> R) -> R {
@@ -486,10 +531,9 @@ mod tests {
         machine.answer(fd, "3\r\nllo\r\n0\r\n\r\n");
         assert_eq!(machine.read(id).unwrap(), b"llo");
         assert_eq!(machine.read(id).unwrap(), b"");
-        machine.requests.close(id).unwrap();
+        machine.requests.close(&mut NoopHost, id).unwrap();
         assert_eq!(machine.take(fd), b"");
-        assert_eq!(machine.requests.close(id), Err(Errno::EBADF));
-        assert!(!WATCHING.load(Ordering::Relaxed));
+        assert_eq!(machine.requests.close(&mut NoopHost, id), Err(Errno::EBADF));
     }
 
     #[test]
@@ -497,21 +541,21 @@ mod tests {
         let mut machine = Machine::new(8102);
         let body = std::vec![7; 200_000];
         let id = machine.start(8102, "POST", body.len() as u64);
-        let mut given = machine.requests.write(&mut machine.table, id, &body).unwrap();
+        let mut given = machine.requests.write(&mut machine.table, &mut NoopHost, id, &body).unwrap();
         assert!(given > 0 && given < 65536);
-        assert_eq!(machine.requests.write(&mut machine.table, id, &body[given..]), Ok(0));
+        assert_eq!(machine.requests.write(&mut machine.table, &mut NoopHost, id, &body[given..]), Ok(0));
         let fd = machine.accept().unwrap();
         noticed();
         let mut arrived = machine.take(fd);
         assert_eq!(noticed(), [id]);
         while given < body.len() {
-            given += machine.requests.write(&mut machine.table, id, &body[given..]).unwrap();
+            given += machine.requests.write(&mut machine.table, &mut NoopHost, id, &body[given..]).unwrap();
             arrived.extend(machine.take(fd));
         }
         let head = b"POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 200000\r\nConnection: close\r\n\r\n";
         assert_eq!(&arrived[..head.len()], head);
         assert_eq!(arrived[head.len()..], body);
-        machine.requests.close(id).unwrap();
+        machine.requests.close(&mut NoopHost, id).unwrap();
         // The answer never came, so the server sees that the client is gone.
         let read = machine.serve(|process| sys_read(process, &mut NoopHost, fd, &mut [0]));
         assert_eq!(read, Err(Errno::ECONNRESET));
@@ -534,7 +578,7 @@ mod tests {
                 }
             }
             assert_eq!(machine.read(id), Err(Errno::EPROTO), "{method}");
-            machine.requests.close(id).unwrap();
+            machine.requests.close(&mut NoopHost, id).unwrap();
         }
     }
 
@@ -549,7 +593,7 @@ mod tests {
         machine.hang_up(fd);
         // Without the reset, the end of the connection would end the answer.
         assert_eq!(machine.read(id), Err(Errno::ECONNRESET));
-        machine.requests.close(id).unwrap();
+        machine.requests.close(&mut NoopHost, id).unwrap();
 
         // A close that has to wait for the client is not possible here.
         let listener = machine.listener;
@@ -557,7 +601,7 @@ mod tests {
         let id = machine.start(8107, "GET", 0);
         assert_eq!(machine.read(id), Err(Errno::EOPNOTSUPP));
         assert_eq!(machine.accept(), Err(Errno::EAGAIN));
-        machine.requests.close(id).unwrap();
+        machine.requests.close(&mut NoopHost, id).unwrap();
     }
 
     #[test]
@@ -574,18 +618,18 @@ mod tests {
         }
         assert_eq!(machine.accept(), Err(Errno::EAGAIN));
         noticed();
-        machine.requests.close(ids[0]).unwrap();
+        machine.requests.close(&mut NoopHost, ids[0]).unwrap();
         assert_eq!(noticed(), [ids[limit as usize]]);
         assert_eq!(machine.read(ids[limit as usize]), Err(Errno::EAGAIN));
         assert!(machine.accept().is_ok());
         assert_eq!(machine.accept(), Err(Errno::EAGAIN));
         for &id in &ids[1..] {
-            machine.requests.close(id).unwrap();
+            machine.requests.close(&mut NoopHost, id).unwrap();
         }
         for _ in 0..MAX_CONNECTED + MAX_WAITING {
-            machine.requests.start(8104, 1, 0).unwrap();
+            machine.requests.start(([0; 4], 8104), 1, 0).unwrap();
         }
-        assert_eq!(machine.requests.start(8104, 1, 0), Err(Errno::ENOBUFS));
+        assert_eq!(machine.requests.start(([0; 4], 8104), 1, 0), Err(Errno::ENOBUFS));
     }
 
     #[test]
@@ -593,11 +637,11 @@ mod tests {
         let mut machine = Machine::new(8105);
         let id = machine.start(8106, "GET", 0);
         assert_eq!(machine.read(id), Err(Errno::ECONNREFUSED));
-        machine.requests.close(id).unwrap();
+        machine.requests.close(&mut NoopHost, id).unwrap();
         let id = machine.start(8105, "GE T", 0);
         assert_eq!(machine.read(id), Err(Errno::EINVAL));
-        machine.requests.close(id).unwrap();
-        assert_eq!(machine.requests.start(8105, 0, 0), Err(Errno::EINVAL));
-        assert_eq!(machine.requests.start(8105, wire::MAX_DESCRIPTION + 1, 0), Err(Errno::E2BIG));
+        machine.requests.close(&mut NoopHost, id).unwrap();
+        assert_eq!(machine.requests.start(([0; 4], 8105), 0, 0), Err(Errno::EINVAL));
+        assert_eq!(machine.requests.start(([0; 4], 8105), wire::MAX_DESCRIPTION + 1, 0), Err(Errno::E2BIG));
     }
 }

@@ -1,0 +1,75 @@
+import { MessageChannel } from "node:worker_threads";
+import { vi } from "vitest";
+import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
+import { NodeKernelHost, type NodeKernelHostOptions, type SpawnOptions } from "../../src/node-kernel-host";
+
+/** A disk with what the C library looks for, and nothing else. */
+export async function smallImage(): Promise<Uint8Array> {
+  const fs = KandeloImageFs.create();
+  for (const dir of ["/etc", "/tmp", "/root"]) fs.mkdir(dir, 0o755);
+  fs.writeFile("/etc/hosts", new TextEncoder().encode("127.0.0.1 localhost\n"), 0o644);
+  return fs.saveImage();
+}
+
+export interface Run { exitCode: number; stdout: string; stderr: string }
+
+/** Link a running machine to the host of a session. Resolves with its address. */
+export async function link(host: NodeKernelHost, joiner: NodeKernelHost, maxPayload = 65507): Promise<string> {
+  const { port1, port2 } = new MessageChannel();
+  const joined = joiner.joinRemoteNetwork({ port: port2, maxPayload, maxControlBytes: 65536 });
+  await host.attachRemotePeer({ port: port1, maxPayload, maxControlBytes: 65536 });
+  return joined;
+}
+
+/**
+ * Several machines, each with a kernel of its own, in one session. Machine
+ * `n` has the address 10.89.0.(n+1); machine 0 hosts.
+ */
+export class SessionRoom {
+  readonly hosts: NodeKernelHost[] = [];
+  readonly #outputs: { stdout: string; stderr: string }[] = [];
+
+  static async open(count: number, options: NodeKernelHostOptions = {}): Promise<SessionRoom> {
+    const room = new SessionRoom();
+    const image = await smallImage();
+    for (let number = 0; number < count; number++) {
+      const output = { stdout: "", stderr: "" };
+      const host = new NodeKernelHost({
+        rootfsImage: image.slice(), maxPages: 4096, ...options,
+        onStdout: (_pid, bytes) => { output.stdout += new TextDecoder().decode(bytes); },
+        onStderr: (_pid, bytes) => { output.stderr += new TextDecoder().decode(bytes); },
+      });
+      room.hosts.push(host);
+      room.#outputs.push(output);
+      await host.init();
+      if (number === 0) await host.hostRemoteNetwork();
+      else await link(room.hosts[0]!, host);
+    }
+    return room;
+  }
+
+  address(machine: number): string { return `10.89.0.${machine + 1}`; }
+
+  /** Run a program and collect what its machine prints meanwhile. */
+  async run(machine: number, program: ArrayBuffer, argv: string[], options?: SpawnOptions): Promise<Run> {
+    const output = this.#outputs[machine]!;
+    output.stdout = output.stderr = "";
+    const exitCode = await this.hosts[machine]!.spawn(program.slice(0), argv, options);
+    return { exitCode, ...output };
+  }
+
+  /** Resolves once every machine knows that `machine` has this port. */
+  async whenBound(machine: number, kind: "bindings" | "tcpListeners", port: number): Promise<void> {
+    const address = this.address(machine);
+    for (const host of this.hosts) {
+      await vi.waitFor(async () => {
+        const known = (await host.remoteNetworkSnapshot())[kind];
+        if (!known.some((entry) => entry.address === address && entry.port === port)) {
+          throw new Error(`port ${port} of ${address} is not known`);
+        }
+      }, { timeout: 10_000 });
+    }
+  }
+
+  async close(): Promise<void> { await Promise.all(this.hosts.map((host) => host.destroy())); }
+}

@@ -5,29 +5,30 @@ import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { NET_READINESS } from "../src/generated/abi";
 import { WebGateway } from "../src/networking/web-gateway";
 import { HostTcpServiceEndpoint, type HostTcpConnection } from "../src/networking/host-tcp-service";
-import { RemoteSegmentRuntime, SessionNetwork } from "../src/networking/remote-segment-runtime";
+import { ServiceNetwork } from "../src/networking/service-network";
 import { NodeKernelHost } from "../src/node-kernel-host";
+import { SessionRoom } from "./support/session-room";
 
 const SERVICE = new Uint8Array([192, 0, 2, 1]);
 const PEER = { pid: 123, uid: 1000, gid: 1001 };
-const runtimes: RemoteSegmentRuntime[] = [];
-afterEach(() => { for (const runtime of runtimes.splice(0)) runtime.close(); });
+const networks: ServiceNetwork[] = [];
+afterEach(() => { for (const network of networks.splice(0)) network.dispose(); });
 const errnoOf = (run: () => unknown) => { try { run(); return 0; } catch (error) { return (error as { errno?: number }).errno; } };
 
-function machine(fallback?: WebGateway) {
-  const runtime = new RemoteSegmentRuntime(); runtimes.push(runtime);
-  return { runtime, network: runtime.install(fallback) as SessionNetwork };
+function machine(outside?: WebGateway) {
+  const network = new ServiceNetwork(outside); networks.push(network);
+  return network;
 }
 
 /** A service on SERVICE:port whose connections arrive in `connections`. */
-function serve(runtime: RemoteSegmentRuntime, port = 7022) {
+function serve(network: ServiceNetwork, port = 7022) {
   const connections: HostTcpConnection[] = [];
   const arrived: (() => void)[] = [];
   const { port1, port2 } = new MessageChannel();
   const endpoint = new HostTcpServiceEndpoint(SERVICE, port, port1, (connection) => {
     connections.push(connection); for (const wake of arrived.splice(0)) wake();
   });
-  runtime.addHostTcpService(Array.from(SERVICE), port, port2);
+  network.add(Array.from(SERVICE), port, port2);
   const next = async () => {
     while (!connections.length) await new Promise<void>((resolve) => arrived.push(resolve));
     return connections.shift()!;
@@ -55,10 +56,10 @@ async function readAll(readable: ReadableStream<Uint8Array>): Promise<Uint8Array
   return out;
 }
 
-describe("host TCP services in the session network", () => {
+describe("host TCP services in a machine's network", () => {
   it("routes a guest connect to the embedder and carries both directions with half-close", async () => {
-    const { runtime, network } = machine();
-    const service = serve(runtime);
+    const network = machine();
+    const service = serve(network);
     expect(errnoOf(() => network.connect(1, SERVICE, 7022))).toBe(13);
     network.connect(1, SERVICE, 7022, undefined, PEER);
     await vi.waitFor(() => expect(network.connectStatus(1)).toBe(0));
@@ -85,8 +86,8 @@ describe("host TCP services in the session network", () => {
   });
 
   it("moves a megabyte through the credit window in both directions", async () => {
-    const { runtime, network } = machine();
-    const service = serve(runtime);
+    const network = machine();
+    const service = serve(network);
     network.connect(7, SERVICE, 7022, undefined, PEER);
     await vi.waitFor(() => expect(network.connectStatus(7)).toBe(0));
     const connection = await service.next();
@@ -123,9 +124,9 @@ describe("host TCP services in the session network", () => {
   it("resets open connections and stops routing once the embedder closes the service", async () => {
     const fallback = new WebGateway();
     const connectFallback = vi.spyOn(fallback, "connect");
-    const { runtime, network } = machine(fallback);
+    const network = machine(fallback);
     expect(errnoOf(() => network.connect(2, SERVICE, 7022))).toBe(111);
-    const service = serve(runtime);
+    const service = serve(network);
     expect(errnoOf(() => network.connect(2, SERVICE, 7023))).toBe(111);
     network.connect(3, SERVICE, 7022, undefined, PEER);
     await vi.waitFor(() => expect(network.connectStatus(3)).toBe(0));
@@ -138,38 +139,15 @@ describe("host TCP services in the session network", () => {
     expect(connectFallback).not.toHaveBeenCalled();
   });
 
-  it("keeps a host TCP service private from another machine in its network session", async () => {
-    const host = machine();
-    const joiner = machine(new WebGateway());
-    const service = serve(host.runtime);
-    const hostAddress = host.runtime.host();
-    const { port1, port2 } = new MessageChannel();
-    host.runtime.attachPeer({ port: port1, maxPayload: 65507, maxControlBytes: 65536 });
-    await expect(joiner.runtime.join({ port: port2, maxPayload: 65507, maxControlBytes: 65536 }))
-      .resolves.toBe("10.89.0.2");
-
-    const sessionAddress = new Uint8Array(hostAddress.split(".").map(Number));
-    expect(joiner.runtime.snapshot().tcpListeners).toEqual([]);
-    expect(errnoOf(() => joiner.network.connect(1, SERVICE, 7022, undefined, PEER))).toBe(111);
-    joiner.network.connect(2, sessionAddress, 7022, undefined, PEER);
-    await vi.waitFor(() => expect(joiner.network.connectStatus(2)).toBe(111));
-    joiner.network.close(2);
-
-    host.network.connect(3, SERVICE, 7022, undefined, PEER);
-    await vi.waitFor(() => expect(host.network.connectStatus(3)).toBe(0));
-    expect((await service.next()).remote.address).toBe("192.0.2.2");
-    host.network.close(3);
-  });
-
   it("refuses a second service on the same endpoint and the session's subnet", () => {
-    const { runtime } = machine();
-    serve(runtime);
+    const network = machine();
+    serve(network);
     const { port2 } = new MessageChannel();
-    expect(errnoOf(() => runtime.addHostTcpService(Array.from(SERVICE), 7022, port2))).toBe(98);
+    expect(errnoOf(() => network.add(Array.from(SERVICE), 7022, port2))).toBe(98);
     const { port2: other } = new MessageChannel();
-    expect(errnoOf(() => runtime.addHostTcpService([10, 89, 0, 9], 7022, other))).toBe(99);
+    expect(errnoOf(() => network.add([10, 89, 0, 9], 7022, other))).toBe(99);
     const { port2: loopback } = new MessageChannel();
-    expect(errnoOf(() => runtime.addHostTcpService([127, 0, 0, 1], 7022, loopback))).toBe(22);
+    expect(errnoOf(() => network.add([127, 0, 0, 1], 7022, loopback))).toBe(22);
   });
 });
 
@@ -183,6 +161,21 @@ function echoUppercase(connection: HostTcpConnection): Promise<void> {
 }
 
 describe("a guest program reaching a host TCP service (Node host)", () => {
+  it("does not share it with the other machines of a session", async () => {
+    const room = await SessionRoom.open(2);
+    try {
+      const echoes: Promise<void>[] = [];
+      await room.hosts[0]!.serveHostTcp("192.0.2.1", 7022, (connection) => { echoes.push(echoUppercase(connection)); });
+      const program = new Uint8Array(readFileSync(fixture)).buffer;
+      for (const address of ["192.0.2.1", room.address(0)]) {
+        expect(await room.run(1, program, ["host-tcp-service-client", address, "7022", "0"]))
+          .toEqual({ exitCode: 0, stdout: "connect: Connection refused (111)\n", stderr: "" });
+      }
+      expect((await room.run(0, program, [...serviceArgs, "300000"])).exitCode).toBe(0);
+      await Promise.all(echoes);
+    } finally { await room.close(); }
+  }, 60_000);
+
   async function image() {
     const fs = KandeloImageFs.create();
     for (const dir of ["/etc", "/tmp", "/root"]) fs.mkdir(dir, 0o755);

@@ -1,7 +1,7 @@
 import * as React from "react";
 import { useKernelHost } from "../kernel-host/react";
 import { parseWebPreviewAddress, type WebPreviewTarget } from "../../../../../web-libs/kandelo-session/src/web-preview-address";
-import type { RemoteSessionSnapshot } from "../../../../../host/src/networking/remote-segment-runtime";
+import type { RemoteSessionSnapshot } from "../../../../../host/src/networking/session-links";
 import { useDialogDismiss } from "./use-dialog-dismiss";
 import { countUsage } from "./usage-events";
 

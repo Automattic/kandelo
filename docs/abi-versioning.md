@@ -5245,3 +5245,22 @@ kind `KIND_HOST_REQUEST` says when to go on. The layouts are in
 `wasm_posix_shared::host_request_wire`.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 140
+
+The kernel has the machine's network session. The host starts and ends it with
+`kernel_session_host`, `_join`, `_attach` and `_leave`, and looks at it with
+`kernel_session_snapshot`, which answers in JSON. `kernel_session_publish_names`
+says whether programs can look up the members' names. A device notice of kind
+`KIND_SESSION` follows when the session begins or ends.
+
+The host only carries frames. The kernel sends one with
+`host_link_send(link, kind, ptr, len)`, which answers 0 if the link is full, and
+gives up a link with `host_link_close(link, reason, len)`. The host reports
+`kernel_link_frame`, `kernel_link_writable` and `kernel_link_closed`.
+
+`host_net_listen` has one more argument: 0 if the port belongs to the session
+and must not be opened on the computer. `kernel_host_request_start` starts with
+the address of the machine that the server is on, or 0 for this one.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

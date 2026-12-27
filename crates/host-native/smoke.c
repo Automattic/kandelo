@@ -5,12 +5,15 @@
 #include <fcntl.h>
 #include <kandelo/clipboard.h>
 #include <linux/input.h>
+#include <netdb.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/epoll.h>
 #include <sys/ioctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -191,8 +194,81 @@ static int use_shared_directory(void)
     return 0;
 }
 
+/* Waits until `fd` has one of `events`. */
+static int await(int fd, unsigned events)
+{
+    struct epoll_event event = { .events = events };
+    int set = epoll_create1(0);
+    int ready = set < 0 || epoll_ctl(set, EPOLL_CTL_ADD, fd, &event) ? -1 : epoll_wait(set, &event, 1, -1);
+    close(set);
+    return ready == 1;
+}
+
+enum { SESSION_BYTES = 300000 };
+
+/* Answers one client, on another machine of the session, with the sum of what it sends. */
+static int session_server(void)
+{
+    struct sockaddr_in address = { .sin_family = AF_INET, .sin_port = htons(7000) };
+    static unsigned char data[65536];
+    int listener = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    if (bind(listener, (struct sockaddr *)&address, sizeof address) || listen(listener, 1))
+        return 50;
+    puts("listening");
+    fflush(stdout);
+    if (!await(listener, EPOLLIN))
+        return 51;
+    int fd = accept4(listener, 0, 0, SOCK_NONBLOCK);
+    unsigned total = 0, sum = 0;
+    for (ssize_t count; (count = read(fd, data, sizeof data));) {
+        if (count < 0 && (errno != EAGAIN || !await(fd, EPOLLIN)))
+            return 52;
+        for (ssize_t at = 0; at < count; at++)
+            sum += data[at];
+        total += count < 0 ? 0 : count;
+    }
+    /* The machine goes with this program, and the answer still arrives. */
+    return total != SESSION_BYTES || dprintf(fd, "%u", sum) < 0 ? 53 : 0;
+}
+
+static int session_client(void)
+{
+    static unsigned char data[SESSION_BYTES];
+    char answer[16] = "";
+    unsigned sum = 0;
+    struct addrinfo *server, hints = { .ai_family = AF_INET, .ai_socktype = SOCK_STREAM };
+    if (getaddrinfo("host", "7000", &hints, &server))
+        return 60;
+    int fd = socket(AF_INET, SOCK_STREAM | SOCK_NONBLOCK, 0), error = -1;
+    socklen_t size = sizeof error;
+    if ((connect(fd, server->ai_addr, server->ai_addrlen) && errno != EINPROGRESS) || !await(fd, EPOLLOUT) ||
+        getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) || error)
+        return 61;
+    for (size_t at = 0; at < sizeof data; at++)
+        sum += data[at] = at * 7 + (at >> 8);
+    for (size_t sent = 0; sent < sizeof data;) {
+        ssize_t count = write(fd, data + sent, sizeof data - sent);
+        if (count < 0 && (errno != EAGAIN || !await(fd, EPOLLOUT)))
+            return 62;
+        sent += count < 0 ? 0 : count;
+    }
+    if (shutdown(fd, SHUT_WR))
+        return 63;
+    size_t length = 0;
+    for (ssize_t count; (count = read(fd, answer + length, sizeof answer - 1 - length));) {
+        if (count < 0 && (errno != EAGAIN || !await(fd, EPOLLIN)))
+            return 64;
+        length += count < 0 ? 0 : count;
+    }
+    return strtoul(answer, 0, 10) == sum ? 0 : 65;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc == 1 && !strcmp(argv[0], "session-server"))
+        return session_server();
+    if (argc == 1 && !strcmp(argv[0], "session-client"))
+        return session_client();
     if (argc == 2 && !strcmp(argv[0], "input-guest"))
         return input_guest(argv[1]);
     if (argc == 1 && !strcmp(argv[0], "flip-guest"))

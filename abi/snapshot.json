@@ -1410,7 +1410,8 @@
       "clipboardOffer": 1,
       "gpuState": 5,
       "gpuWorker": 4,
-      "hostRequest": 6
+      "hostRequest": 6,
+      "session": 7
     },
     "offsets": {
       "id": 4,
@@ -2617,7 +2618,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 139,
+      "required_host_adapter_version": 140,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2885,6 +2886,9 @@
       "kernel_launch_first",
       "kernel_launch_fork",
       "kernel_launch_spawn",
+      "kernel_link_closed",
+      "kernel_link_frame",
+      "kernel_link_writable",
       "kernel_mark_process_failed",
       "kernel_net_gateway_module32_len",
       "kernel_net_gateway_module32_ptr",
@@ -2915,6 +2919,12 @@
       "kernel_rootfs_export_image",
       "kernel_rootfs_storage_digest",
       "kernel_serve_call",
+      "kernel_session_attach",
+      "kernel_session_host",
+      "kernel_session_join",
+      "kernel_session_leave",
+      "kernel_session_publish_names",
+      "kernel_session_snapshot",
       "kernel_set_current_tid",
       "kernel_set_cwd",
       "kernel_set_main_channel_addr",
@@ -2944,7 +2954,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 139,
+    "version": 140,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5075,7 +5085,7 @@
     {
       "kind": "func",
       "name": "kernel_host_request_start",
-      "signature": "(i32,i32,i64) -> (i32)"
+      "signature": "(i32,i32,i32,i64) -> (i32)"
     },
     {
       "kind": "func",
@@ -5211,6 +5221,21 @@
       "kind": "func",
       "name": "kernel_library_variant_admit",
       "signature": "(i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_link_closed",
+      "signature": "(i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_link_frame",
+      "signature": "(i32,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_link_writable",
+      "signature": "() -> ()"
     },
     {
       "kind": "func",
@@ -5646,6 +5671,36 @@
       "kind": "func",
       "name": "kernel_serve_call",
       "signature": "(i32,i32,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_session_attach",
+      "signature": "(i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_session_host",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_session_join",
+      "signature": "(i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_session_leave",
+      "signature": "() -> ()"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_session_publish_names",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_session_snapshot",
+      "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -6211,6 +6266,18 @@
     {
       "kind": "func",
       "module": "env",
+      "name": "host_link_close",
+      "signature": "(i32,i32,i32) -> ()"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_link_send",
+      "signature": "(i32,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "module": "env",
       "name": "host_linkat",
       "signature": "(i64,i32,i32,i64,i32,i32,i32) -> (i32)"
     },
@@ -6260,7 +6327,7 @@
       "kind": "func",
       "module": "env",
       "name": "host_net_listen",
-      "signature": "(i32,i32,i32,i32,i32,i32) -> (i32)"
+      "signature": "(i32,i32,i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",

@@ -427,6 +427,15 @@ pub trait HostIO {
         Err(Errno::ENETUNREACH)
     }
     fn host_getaddrinfo(&mut self, name: &[u8], result: &mut [u8]) -> Result<usize, Errno>;
+    /// Hand a frame to a link of the machine's session (`crate::session`).
+    /// Returns `false` if the link takes nothing now.
+    fn host_link_send(&mut self, link: u32, kind: u32, frame: &[u8]) -> bool {
+        let _ = (link, kind, frame);
+        false
+    }
+    fn host_link_close(&mut self, link: u32, reason: &str) {
+        let _ = (link, reason);
+    }
     /// The machine's real assigned IPv4 address and the netmask of the link
     /// it is on, for the kernel-owned network-interface `ioctl`s and for the
     /// subnet-broadcast permission check on the one non-loopback virtual

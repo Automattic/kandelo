@@ -822,9 +822,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#reportTcpPeerResetWithinKernelEntry::kernel-export-direct-use::report(recvPipeIdx, recvPipeIdx + 1, connectionId, Number(drained))",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#startIncomingVirtualTcpConnectionPump.pumpHostPhase::kernel-export-direct-use::reset(recvPipeIdx, sendPipeIdx, connectionId)",
-  ),
-  reviewedScalarKernelExportCall(
     "apps/browser-demos/test/fixtures/reusable-kernel-export-stack-worker.ts::runProbe::kernel-export-direct-use::exports.kernel_create_process()",
   ),
   reviewedScalarKernelExportCall(
@@ -860,9 +857,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   // Two pids in, an errno out.
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.inheritProcessSharedMappings::kernel-export-direct-use::inherit(parentPid, childPid)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#injectIncomingVirtualTcpConnection::kernel-export-direct-use::( this.#kernelInstanceForEntry(entry).exports.kernel_inject_connection as ( pid: number, listenerFd: number, a: number, b: number, c: number, d: number, port: number, local: number, ) => number )( target.pid, target.fd, remoteAddr[0], remoteAddr[1], remoteAddr[2], remoteAddr[3], remotePort, ((localAddr[0] << 24) | (localAddr[1] << 16) | (localAddr[2] << 8) | localAddr[3]) >>> 0, )",
   ),
   // Scalar in, scalar out: installs a host stdin pipe for pid and returns
   // the pipe index or a negative errno. No kernel memory crosses the call.

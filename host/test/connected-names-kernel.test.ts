@@ -1,10 +1,12 @@
 import { readFileSync } from "node:fs";
 import { MessageChannel } from "node:worker_threads";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { resolveBinary } from "../src/binary-resolver";
 import { NodeKernelHost } from "../src/node-kernel-host";
-import { CONNECTED_NAMES_PATH } from "../src/networking/connected-names-file";
+import { link } from "./support/session-room";
+
+const CONNECTED_NAMES_PATH = "/run/kandelo/hosts-connected";
 
 // Real production workers and Rust/Wasm VFS, using the normal kernel product.
 // No guest Node program or DNS query runs here; those gates remain separate.
@@ -62,6 +64,15 @@ describe("connected names in the Node-host kernel VFS", () => {
       const expected = "10.89.0.1\thost\n10.89.0.2\tpeer-2\n";
       expect(await contents(host)).toBe(expected);
       expect(await contents(peer)).toBe(expected);
+      // A member hears of everyone who joins or leaves.
+      const other = await machine();
+      try {
+        await other.init(kernel());
+        expect(await link(host, other)).toBe("10.89.0.3");
+        const three = `${expected}10.89.0.3\tpeer-3\n`;
+        await vi.waitFor(async () => expect(await contents(peer)).toBe(three));
+      } finally { await other.destroy(); }
+      await vi.waitFor(async () => expect(await contents(peer)).toBe(expected));
       await peer.leaveRemoteNetwork();
       expect(await contents(peer)).toBe("");
       await host.leaveRemoteNetwork();

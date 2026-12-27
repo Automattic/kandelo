@@ -14,7 +14,7 @@ import { ACTIVITY_CHANNEL, SessionActivityPeer, activityOffersMessage } from "..
  * except guest packets, host activity offers and explicitly published dependencies.
  */
 import type { RemoteSegmentPeer } from "@host/networking/remote-segment-port";
-import type { RemoteSessionSnapshot } from "@host/networking/remote-segment-runtime";
+import type { RemoteSessionSnapshot } from "@host/networking/session-links";
 import type { PeerConnection } from "../../../web-libs/kandelo-session/src/peer-connection";
 import * as signalling from "./peer-signalling";
 import { decodeSessionInvitation } from "../../../web-libs/kandelo-session/src/session-invitation";

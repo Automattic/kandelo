@@ -14,7 +14,7 @@ if [ "$#" -ne 1 ]; then
 fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/kandelo-wasmtime-smoke.XXXXXX")"
-trap 'rm -rf -- "$work/shared" "$work/saved" "$work/older"; rm -- "$work/probe-outside" "$work/guest.wasm" "$work/threads.wasm" "$work/mappings.wasm" "$work/blocked.wasm" "$work/spawn.wasm" "$work/fork.wasm" "$work/shared-files.wasm" "$work/rootfs.kandelo-disk" "$work/spawn.kandelo-disk" "$work/stdout" "$work/stderr" 2>/dev/null || true; rmdir -- "$work"' EXIT
+trap 'rm -rf -- "$work/shared" "$work/saved" "$work/older"; rm -- "$work/server-output" "$work/session" "$work/probe-outside" "$work/guest.wasm" "$work/threads.wasm" "$work/mappings.wasm" "$work/blocked.wasm" "$work/spawn.wasm" "$work/fork.wasm" "$work/shared-files.wasm" "$work/rootfs.kandelo-disk" "$work/spawn.kandelo-disk" "$work/stdout" "$work/stderr" 2>/dev/null || true; rmdir -- "$work"' EXIT
 kernel="$1"
 host_target="$(rustc -vV | sed -n 's/^host: //p')"
 # Puts the DRM headers in the sysroot, which a rebuilt libc does not have.
@@ -128,6 +128,23 @@ echo "Wasmtime guest read a key press and a click from the input devices"
 echo "Wasmtime guest played sound in real time"
 "$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm" -- flip-guest
 echo "Wasmtime guest flipped a display at its refresh rate"
+mkfifo "$work/server-output"
+"$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm" --session-host "$work/session" -- \
+    session-server > "$work/server-output" &
+server=$!
+exec 3< "$work/server-output"
+read -r line <&3
+status=0
+"$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm" --session-join "$work/session" -- \
+    session-client || status=$?
+server_status=0
+wait "$server" || server_status=$?
+exec 3<&-
+if [ "$line" != listening ] || [ "$status" -ne 0 ] || [ "$server_status" -ne 0 ]; then
+    echo "Wasmtime machines could not talk to each other (server $server_status, client $status)" >&2
+    exit 1
+fi
+echo "Wasmtime programs on two machines found each other by name and connected"
 digest="$(shasum -a 256 "$work/rootfs.kandelo-disk" | cut -d ' ' -f 1)"
 other="$(printf x | shasum -a 256 | cut -d ' ' -f 1)"
 status=0

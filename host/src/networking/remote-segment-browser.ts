@@ -1,7 +1,6 @@
-import {REMOTE_TCP_MARKER} from './remote-tcp-codec';
-import { MAX_SEGMENT_CONTROL_BYTES } from "./remote-segment";
-import { remoteUdpPayloadLimit } from "./remote-udp-codec";
-import { SegmentPortBridge, type RemoteSegmentPeer } from "./remote-segment-port";
+import {
+  MAX_SEGMENT_CONTROL_BYTES, SegmentPortBridge, TCP_MARKER, remoteUdpPayloadLimit, type RemoteSegmentPeer,
+} from "./remote-segment-port";
 
 const MAX_RTC_BUFFER_BYTES = 1024 * 1024;
 
@@ -61,7 +60,7 @@ export function bridgeRemoteSegmentChannels(
     if (!bridge.send(kind, frame) && kind !== "udp") close();
   };
   const onUdp = (event: MessageEvent) => forward("udp", event);
-  const onControl = (event: MessageEvent) => forward(event.data instanceof ArrayBuffer && new Uint8Array(event.data)[0] === REMOTE_TCP_MARKER ? "tcp" : "control", event);
+  const onControl = (event: MessageEvent) => forward(event.data instanceof ArrayBuffer && new Uint8Array(event.data)[0] === TCP_MARKER ? "tcp" : "control", event);
   udp.binaryType = "arraybuffer"; control.binaryType = "arraybuffer";
   control.bufferedAmountLowThreshold = MAX_RTC_BUFFER_BYTES / 2;
   udp.addEventListener("message", onUdp); control.addEventListener("message", onControl);

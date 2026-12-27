@@ -215,8 +215,8 @@ pub fn push(idx: u32, wake_type: u8) {
     // change to one is an exchange notification too. One relaxed load when
     // no stream exists.
     crate::exchange::streams::on_wake(idx, wake_type);
-    // The host is also the client of a server that it sends a request to.
-    crate::host_request::on_wake(idx, wake_type);
+    // So may a change of any other pipe whose far end is outside the machine.
+    crate::outside_pipes::on_wake(idx, wake_type);
     #[cfg(test)]
     {
         TEST_WAKEUP_EVENTS.with(|events| {

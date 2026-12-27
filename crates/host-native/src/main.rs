@@ -8,6 +8,7 @@ mod deferred;
 mod directories;
 mod disk;
 mod forks;
+mod links;
 mod machine;
 mod programs;
 mod tasks;
@@ -59,7 +60,7 @@ const PROGRAM_HANDLE: i64 = 1000;
 const LIMIT: Duration = Duration::from_secs(60);
 const GUEST_WASM_STACK: usize = 32 << 20;
 const GUEST_THREAD_STACK: usize = GUEST_WASM_STACK + (4 << 20);
-const USAGE: &str = "usage: host-native image <rootfs.kandelo-disk> [<program.wasm>] | run <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> | exec <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> [--memory-pages N] [--env KEY=VALUE]... [--mount <guest path>=<directory>]... [--image-sha256 <digest>] [--deferred-files <directory> [--break-first-try]] [--saved-computer <directory> [--compact]] [--paste TEXT]... [--key CODE]... [--click X,Y]... -- <argv0> [args...]";
+const USAGE: &str = "usage: host-native image <rootfs.kandelo-disk> [<program.wasm>] | run <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> | exec <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> [--memory-pages N] [--env KEY=VALUE]... [--mount <guest path>=<directory>]... [--image-sha256 <digest>] [--deferred-files <directory> [--break-first-try]] [--saved-computer <directory> [--compact]] [--paste TEXT]... [--key CODE]... [--click X,Y]... [--session-host <socket> | --session-join <socket>] -- <argv0> [args...]";
 
 /// A volume in memory.
 #[derive(Default)]
@@ -167,6 +168,7 @@ struct Startup {
     /// Compact its disk after the guest.
     compact: bool,
     /// What this host's user does while the guest runs, in order.
+    session: Option<links::Session>,
     user: VecDeque<user::Action>,
 }
 
@@ -182,6 +184,7 @@ impl Default for Startup {
             saved: None,
             compact: false,
             user: VecDeque::new(),
+            session: None,
         }
     }
 }
@@ -201,6 +204,7 @@ impl Startup {
         let mut deferred = deferred::Source::default();
         let mut saved = None;
         let mut compact = false;
+        let mut session = None;
         loop {
             match args.next().transpose()? {
                 Some("--") => break,
@@ -242,6 +246,11 @@ impl Startup {
                     saved = Some(PathBuf::from(directory.context("missing --saved-computer value")?));
                 }
                 Some("--compact") => compact = true,
+                Some(option @ ("--session-host" | "--session-join")) => {
+                    let socket = args.next().transpose()?.context("missing socket of a session")?;
+                    let side = if option == "--session-host" { links::Session::Host } else { links::Session::Join };
+                    session = Some(side(PathBuf::from(socket)));
+                }
                 Some("--break-first-try") => deferred.break_first = true,
                 Some("--mount") => {
                     let entry = args.next().transpose()?.context("missing --mount value")?;
@@ -278,7 +287,7 @@ impl Startup {
             size <= platform_limits::ARG_MAX_BYTES,
             "guest startup metadata exceeds ARG_MAX"
         );
-        Ok(Self { argv, env, memory_pages, mounts, image_sha256, deferred, saved, compact, user })
+        Ok(Self { argv, env, memory_pages, mounts, image_sha256, deferred, saved, compact, user, session })
     }
 }
 
@@ -344,6 +353,7 @@ struct KernelHost {
     directories: directories::Directories,
     deferred: deferred::Deferred,
     disk: disk::Disk,
+    links: links::Links,
     clock_start: Instant,
 }
 
@@ -407,6 +417,7 @@ fn link_kernel(
     directories::link(&mut linker)?;
     deferred::link(&mut linker)?;
     disk::link(&mut linker)?;
+    links::link(&mut linker)?;
     linker.func_wrap(
         "env",
         "host_getrandom",

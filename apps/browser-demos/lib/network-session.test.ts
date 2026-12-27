@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { encodeSessionInvitation } from "../../../web-libs/kandelo-session/src/session-invitation";
 
-import type { RemoteSessionSnapshot } from "../../../host/src/networking/remote-segment-runtime.ts";
+import type { RemoteSessionSnapshot } from "../../../host/src/networking/session-links.ts";
 import type { PeerConnection } from "../../../web-libs/kandelo-session/src/peer-connection.ts";
 import * as realSignalling from "./peer-signalling.ts";
 import {
