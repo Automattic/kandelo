@@ -1,0 +1,25 @@
+id = "V8-SHARED-MEMORY-GROW-MISSED-ON-RECEIPT"
+kind = "bug"
+status = "confirmed"
+runtimes = ["node"]
+summary = "A worker that receives a shared WebAssembly.Memory while another worker grows it can keep the old size: memory.size is too small and memory.fill traps on valid addresses (Node 24)"
+reports = "human-only"
+
+[[repro]]
+kind = "script"
+entry = "repro.mjs"
+targets = ["node"]
+self_judging = true
+attempts = 3
+min_reproduced = 1
+timeout_seconds = 240
+
+# The dev shell's Node, V8 13.6.
+[[observed]]
+runtime = "node"
+version = "24.22.1"
+os = "macos"
+reproduced = true
+date = 2026-12-27
+source = "manual"
+released = true

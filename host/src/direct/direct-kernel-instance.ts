@@ -17,6 +17,7 @@
 
 import type { DirectKernelAttachment, DirectKernelPreparation } from "../kernel-worker";
 import { DIRECT_DONE, DIRECT_FALLBACK } from "../generated/abi";
+import { synchronizeReceivedSharedWasmMemory } from "../shared-wasm-memory-growth";
 import { realtimeClockReader } from "../vfs/time";
 import { noteKernelMemoryInstance } from "../wasm-instance-retention";
 import { createHeapSafepointImport } from "../heap-safepoint";
@@ -45,6 +46,15 @@ const gateInstantiations = isJavaScriptCoreUserAgent(
 const repeatInstantiations = !gateInstantiations && isJavaScriptCoreRuntime(
   (globalThis as { navigator?: { userAgent?: string } }).navigator?.userAgent,
 );
+
+/**
+ * Call this once for each kernel memory that arrives in a message, before any
+ * use. Attaching allocates in memory that another Worker may just have added.
+ */
+export function synchronizeReceivedKernelMemory(memory: WebAssembly.Memory): void {
+  // JavaScriptCore keeps grows and new instances apart with the gate below.
+  if (!gateInstantiations) synchronizeReceivedSharedWasmMemory(memory, 4);
+}
 
 export function instantiateOnKernelMemory(
   memory: WebAssembly.Memory,
@@ -364,6 +374,7 @@ export function prepareDirectKernel(next: DirectKernelPreparation): void {
   preparation = next;
   if (prepared !== null) return;
   try {
+    synchronizeReceivedKernelMemory(next.memory);
     prepared = instantiateKernel(preparation);
     bridge32();
     trampoline();
@@ -554,6 +565,7 @@ function instantiateAndAttach(
   unsupportedImports: Map<string, number>,
 ): Record<string, unknown> {
   const { kernelId, module, memory, imports, growGate, pid, tid, owner } = attachment;
+  synchronizeReceivedKernelMemory(memory);
   // `module` is the kernel Worker's compiled module, so engines share its
   // code: each function is compiled on its first call, mostly once per host
   // process or page rather than per Worker. docs/in-thread-kernel.md, "First
