@@ -3,6 +3,7 @@ use std::ops::Range;
 use std::sync::OnceLock;
 
 use anyhow::{Context, Result, bail, ensure};
+use fork_resume::validate::ModuleValidator;
 use wasmparser::{Encoding, ExternalKind, Operator, Parser, Payload, TypeRef, ValidPayload};
 
 /// A source location survives section growth, helper insertion and re-encoding.
@@ -110,12 +111,42 @@ pub fn features() -> wasmparser::WasmFeatures {
         | wasmparser::WasmFeatures::WIDE_ARITHMETIC
 }
 
+/// Check a module's exports, which [`ModuleValidator`] doesn't.
+pub fn check_exports(
+    section: &wasmparser::ExportSectionReader<'_>,
+    validator: &ModuleValidator,
+) -> Result<()> {
+    let types = validator.types().context("exports outside a module")?;
+    // What engines accept.
+    ensure!(section.count() <= 1_000_000, "more than a million exports");
+    let mut names = std::collections::HashSet::with_capacity(section.count() as usize);
+    for export in section.clone() {
+        let export = export?;
+        let count = match export.kind {
+            ExternalKind::Func | ExternalKind::FuncExact => types.function_count(),
+            ExternalKind::Table => types.table_count(),
+            ExternalKind::Memory => types.memory_count(),
+            ExternalKind::Global => types.global_count(),
+            ExternalKind::Tag => types.tag_count(),
+        };
+        ensure!(
+            export.index < count,
+            "export `{}` names {:?} {}, but the module has {count}",
+            export.name,
+            export.kind,
+            export.index
+        );
+        ensure!(names.insert(export.name), "duplicate export name `{}`", export.name);
+    }
+    Ok(())
+}
+
 /// Validate and summarize the exact linker bytes, one body at a time. Validator
 /// allocations are recycled; no vector of pending function validators is kept.
 pub fn scan(input: &[u8]) -> Result<Scan<'_>> {
     let mut parser = Parser::new(0);
     parser.set_features(features());
-    let mut validator = wasmparser::Validator::new_with_features(features());
+    let mut validator = ModuleValidator::new(features());
     let mut allocations = Default::default();
     let mut functions: Vec<FunctionSummary> = Vec::new();
     let mut imported_functions = 0;
@@ -230,6 +261,7 @@ pub fn scan(input: &[u8]) -> Result<Scan<'_>> {
                 }
             }
             Payload::ExportSection(section) => {
+                check_exports(&section, &validator)?;
                 for export in section {
                     let e = export?;
                     exports.push((e.name.into(), e.kind, e.index));

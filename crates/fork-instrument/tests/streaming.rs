@@ -349,6 +349,58 @@ fn spools_large_data_and_preserves_leading_dylink_and_build_input_policy() {
     assert!(file.metadata().unwrap().len() > 1024 * 1024);
 }
 
+/// The types of LLVM's libMLIR's exports exceed what wasmparser's validator
+/// takes. An export also lets a body refer to the function it names.
+#[test]
+fn accepts_more_exports_than_the_validator() {
+    let exports: String = (0..300_000)
+        .map(|index| format!("(export \"f{index}\" (func $f))"))
+        .collect();
+    let input = wat::parse_str(format!(
+        "(module
+          (func $f (param i32 i32) (drop (ref.func $f)))
+          {exports})"
+    ))
+    .unwrap();
+    assert!(wasmparser::validate(&input).is_err());
+    let scanned = scan(&input).unwrap();
+    assert_eq!(scanned.exports.len(), 300_000);
+    fork_instrument::native::validate(&input).unwrap();
+}
+
+#[test]
+fn rejects_exports_that_name_nothing_or_repeat_a_name() {
+    use wasm_encoder::{ExportKind, ExportSection, Module};
+    for (exports, message) in [
+        (&[("a", ExportKind::Memory)][..], "names Memory 0"),
+        (&[("a", ExportKind::Func)][..], "names Func 0"),
+    ] {
+        let mut section = ExportSection::new();
+        for (name, kind) in exports {
+            section.export(name, *kind, 0);
+        }
+        let mut module = Module::new();
+        module.section(&section);
+        let error = format!("{:#}", scan(&module.finish()).err().unwrap());
+        assert!(error.contains(message), "{error}");
+    }
+    let mut memories = wasm_encoder::MemorySection::new();
+    memories.memory(wasm_encoder::MemoryType {
+        minimum: 1,
+        maximum: None,
+        memory64: false,
+        shared: false,
+        page_size_log2: None,
+    });
+    let mut section = ExportSection::new();
+    section.export("a", ExportKind::Memory, 0);
+    section.export("a", ExportKind::Memory, 0);
+    let mut module = Module::new();
+    module.section(&memories).section(&section);
+    let error = format!("{:#}", scan(&module.finish()).err().unwrap());
+    assert!(error.contains("duplicate export name `a`"), "{error}");
+}
+
 /// The names of the functions in LLVM's libMLIR take more than 64 MiB.
 #[test]
 fn emits_a_name_section_larger_than_64_mib() {

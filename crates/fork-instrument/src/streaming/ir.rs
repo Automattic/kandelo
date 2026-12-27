@@ -2,6 +2,7 @@
 //! immutable original bytes; no module-wide instruction arena is constructed.
 
 use anyhow::{Context, Result, ensure};
+use fork_resume::validate::ModuleValidator;
 use wasm_encoder::reencode::Reencode;
 use wasmparser::{BlockType, Catch, Operator, Payload, ValType, ValidPayload};
 
@@ -283,7 +284,7 @@ impl<'a> BodyProvider<'_, 'a> {
 /// shared with the caller; reusable validator allocations stay in the provider.
 pub struct FunctionBodies<'a> {
     payloads: Box<dyn Iterator<Item = wasmparser::Result<Payload<'a>>> + 'a>,
-    validator: wasmparser::Validator,
+    validator: ModuleValidator,
     allocations: wasmparser::FuncValidatorAllocations,
     limits: IrLimits,
     finished: bool,
@@ -295,7 +296,7 @@ impl<'a> FunctionBodies<'a> {
         parser.set_features(super::features());
         Self {
             payloads: Box::new(parser.parse_all(input)),
-            validator: wasmparser::Validator::new_with_features(super::features()),
+            validator: ModuleValidator::new(super::features()),
             allocations: Default::default(),
             limits,
             finished: false,

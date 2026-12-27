@@ -9,7 +9,8 @@ use crate::{
     streaming::{EmitReport, PipelineLimits, features},
 };
 use anyhow::{Context, Result, bail};
-use wasmparser::{Encoding, Parser, Payload, ValidPayload, Validator};
+use fork_resume::validate::ModuleValidator;
+use wasmparser::{Encoding, Parser, Payload, ValidPayload};
 
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
@@ -206,12 +207,16 @@ fn instrument_inner(
 pub fn validate(input: &[u8]) -> Result<()> {
     let mut parser = Parser::new(0);
     parser.set_features(features());
-    let mut validator = Validator::new_with_features(features());
+    let mut validator = ModuleValidator::new(features());
     let mut allocations = Default::default();
     for payload in parser.parse_all(input) {
         let payload = payload?;
         if let Payload::Version { encoding, .. } = &payload {
             anyhow::ensure!(*encoding == Encoding::Module, "expected a core Wasm module");
+        }
+        if let Payload::ExportSection(section) = &payload {
+            crate::streaming::check_exports(section, &validator)
+                .context("validating native artifact")?;
         }
         match validator
             .payload(&payload)

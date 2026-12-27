@@ -182,6 +182,12 @@ compressed objects are not materialized in full. Defaults are 1 MiB per line,
 512 MiB decoded per object and 16 GiB decoded total. Definition-only binding
 does not validate call-site type facts.
 
+`fork_resume::validate::ModuleValidator` keeps a module's exports from
+wasmparser's validator, which refuses exports whose types add up to over a
+million: it counts them to bound the cost of comparing component types, which
+a module has none of, and LLVM's libMLIR exceeds it. The scanner checks the
+exports itself, and allows a million, as engines do.
+
 Helper function/type declarations can be frozen before emission; their bodies
 are generated and spooled one at a time. The source table barrier and segment
 drop rewrites also have a native implementation: they consume frozen hook

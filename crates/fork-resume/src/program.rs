@@ -16,12 +16,13 @@
 //! code, behind the name section, so the caller passes their contents
 //! instead of the generator reading the rest of the program to find them.
 use crate::map::{self, Activation};
+use crate::validate::ModuleValidator;
 use alloc::{vec, vec::Vec};
 use anyhow::{Context, Result, bail, ensure};
 use wasm_posix_program_abi::{abi, program_extensions::fork_resume_v1};
 use wasmparser::{
     BinaryReader, Chunk, CompositeInnerType, FuncToValidate, FuncType, FuncValidator, FunctionBody,
-    GlobalType, MemoryType, Parser, Payload, SubType, TableType, TypeRef, ValType, Validator,
+    GlobalType, MemoryType, Parser, Payload, SubType, TableType, TypeRef, ValType,
     ValidatorResources, WasmFeatures,
 };
 
@@ -140,7 +141,7 @@ impl Program {
         // The engine validated the program when it compiled it. The
         // validator is here for its per-function state, which the peeler
         // uses to track operand stack heights.
-        let mut validator = Validator::new_with_features(WasmFeatures::all());
+        let mut validator = ModuleValidator::new(WasmFeatures::all());
         let mut parser = Parser::new(0);
         let mut buffer: Vec<u8> = Vec::new();
         // Unparsed bytes start at `buffer[start]`; `read` bytes of the
@@ -231,7 +232,7 @@ impl Program {
                     // function's validator shares; the peeler sets the index
                     // and type of each.
                     let empty = FunctionBody::new(BinaryReader::new(&[], range.start));
-                    program.resources = Some(validator.code_section_entry(&empty)?);
+                    program.resources = Some(validator.validator().code_section_entry(&empty)?);
                     program.code = range;
                     // The section header and function count end here.
                     break (base + consumed, start + consumed);
