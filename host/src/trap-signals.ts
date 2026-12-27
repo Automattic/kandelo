@@ -98,6 +98,10 @@ const TRAP_PATTERNS: TrapPattern[] = [
       /remainder by zero/i,
       /integer overflow/i,
       /integer divide by zero/i,
+      // The smallest integer divided by -1, and a float no integer can hold.
+      /unrepresentable/i,
+      /invalid conversion to integer/i,
+      /out of bounds trunc operation/i,
     ],
   },
   {
@@ -109,15 +113,15 @@ const TRAP_PATTERNS: TrapPattern[] = [
       /out-of-bounds memory/i,
       /index out of bounds.*memory/i,
       /memory out of bounds/i,
-      /unaligned accesses?/i,
+      /unaligned (?:memory )?access(?:es)?/i,
     ],
   },
   {
     category: "bounds",
     cause: "memoryFault",
     patterns: [
-      /RuntimeError:[^\n]*\bindex out of bounds\b/i,
-      /table index (?:is )?out of bounds/i,
+      // Firefox's whole text for memory and call_indirect alike.
+      /\bindex (?:is )?out of bounds\b/i,
       /table index (?:is )?outside/i,
       /out of bounds table access/i,
       /out of bounds call_indirect/i,
@@ -186,6 +190,18 @@ export function classifyWasmCrashSignal(reason: unknown): WasmCrashSignalClassif
 
 export function signalExitStatus(signum: number): number {
   return 128 + signum;
+}
+
+/**
+ * What to add to the diagnostic of a failure whose text matches no trap here,
+ * or nothing. Engines change their wording, and browsers that no test runs
+ * have wording of their own. The program ends either way; this line is how a
+ * missing pattern gets noticed.
+ */
+export function unknownFailureNote(reason: unknown): string {
+  if (classifyWasmCrashSignal(reason) !== null) return "";
+  return "\nKandelo does not know this failure, so the program ends with SIGSEGV."
+    + " If this is an engine's text for a crash, host/src/trap-signals.ts lacks it.";
 }
 
 /**

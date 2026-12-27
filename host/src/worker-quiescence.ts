@@ -181,9 +181,13 @@ export function sealProcessWorkerAbsence(generation: ProcessWorkerRetirement): b
 export function createThreadWorkerReadiness() {
   let settled = false;
   let complete!: (started: boolean) => void;
-  const promise = new Promise<boolean>((resolve) => { complete = resolve; });
+  let reject!: (reason: Error) => void;
+  const promise = new Promise<boolean>((resolve, refused) => { complete = resolve; reject = refused; });
   return {
     promise,
+    get settled() { return settled; },
+    /** The Worker failed before the thread ran. */
+    fail(reason: Error) { if (!settled) { settled = true; reject(reason); } },
     ready() { if (!settled) { settled = true; complete(true); } },
     retire() { if (!settled) { settled = true; complete(false); } },
   };

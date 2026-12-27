@@ -10759,7 +10759,18 @@ attribute to a trap, vfork address-space containment, a post-commit exec
 failure and a host/kernel protocol failure keep `SIGSEGV`. The host recognizes
 engine trap text, because only the engine sees it, and reads the signals only
 from bindings generated from the Rust mapping (`HOST_PROCESS_FAILURES`) to
-report the status the kernel records.
+report the status the kernel records. Text it does not recognize still ends the
+program, and its diagnostic says so, because engines change their wording. Tests
+crash in every way in each engine to notice that
+(`host/test/support/engine-crashes.ts`). In a memory group a bad address is
+`SIGILL`: translated programs check their addresses themselves and trap with
+`unreachable`.
+
+The same holds for a thread's Worker: whatever ends it unasked ends the program,
+since its other threads could wait for it forever. Only a Worker that fails
+before the thread's function runs, for a reason that is no trap, makes
+`pthread_create` fail instead. In a memory group `pthread_create` has returned
+by then, so there the program ends.
 
 Only that process ends. The kernel records its signal death, sends `SIGCHLD`
 to its parent and wakes parked waits; the kernel log records why the host
