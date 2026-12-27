@@ -1,0 +1,1 @@
+**A program's threads use the shared libraries the program already compiled.** Each new thread used to compile and copy a library again when the program had loaded it from outside the system's library directories. A program with a 51 MB library and a thread per processor ran out of memory this way.

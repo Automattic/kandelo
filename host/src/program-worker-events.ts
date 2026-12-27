@@ -27,10 +27,15 @@ import {
   type HostProcessFailureCause,
   type WasmIndirectCallTrap,
 } from "./trap-signals";
+import type { LibraryImage } from "./library-image";
 import type { WorkerHandle } from "./worker-adapter";
 import type { WorkerToHostMessage } from "./worker-protocol";
 
-type RunningImage = ProgramImage & ProgramWorker & { readonly programModule: WebAssembly.Module; borrows?: number };
+type RunningImage = ProgramImage & ProgramWorker & {
+  readonly programModule: WebAssembly.Module;
+  libraries: readonly LibraryImage[];
+  borrows?: number;
+};
 
 export interface ProgramWorkerEventsHost<Info extends RunningImage> {
   /** Read on every use: a host creates the kernel after this record. */
@@ -104,7 +109,10 @@ export function programWorkerEvents<Info extends RunningImage>(host: ProgramWork
   }
 
   function listen(worker: WorkerHandle, pid: number): void {
-    host.kernel().sharedLibraries.listen(worker);
+    host.kernel().sharedLibraries.listen(worker, (library) => {
+      const image = running(pid, worker);
+      if (image) image.libraries = [...image.libraries, library];
+    });
 
     worker.on("error", (error: Error) => {
       const image = running(pid, worker);

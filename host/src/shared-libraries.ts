@@ -210,11 +210,17 @@ export class SharedLibraries {
   /**
    * Take the libraries a Worker compiles. A report can arrive after the
    * Worker's process record is gone, so this listens to the Worker itself.
+   * `own` gives an image to the Worker's process: its later threads and fork
+   * children load the same library, and what it compiled is its own to use.
    */
-  listen(worker: { on(event: "message", handler: (message: unknown) => void): unknown }): void {
+  listen(
+    worker: { on(event: "message", handler: (message: unknown) => void): unknown },
+    own?: (image: LibraryImage) => void,
+  ): void {
     worker.on("message", (raw) => {
       const message = raw as WorkerToHostMessage;
       if (message.type !== "library_compiled" && message.type !== "library_requested") return;
+      if (message.type === "library_compiled") own?.(message.image);
       const shared = message.type === "library_compiled"
         ? this.report(message.path, message.image) : this.requested(message.path);
       shared.catch((error: unknown) => {

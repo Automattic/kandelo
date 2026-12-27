@@ -64,7 +64,7 @@ export interface ThreadWorker extends ProgramThreadWorker {
 export type ThreadedImage = ProgramImage & {
   readonly memory: WebAssembly.Memory;
   readonly programBytes: SharedArrayBuffer;
-  readonly libraries: readonly LibraryImage[];
+  libraries: readonly LibraryImage[];
   readonly channelOffset: number;
   readonly ptrWidth: 4 | 8;
   readonly secureExec: boolean;
@@ -327,7 +327,9 @@ export class ThreadWorkers<Image extends ThreadedImage> {
       if (fatal) void host.programs.failed(pid, image, fatal.cause, fatal.exitStatus, trap, "signal");
     };
 
-    kernel.sharedLibraries.listen(worker);
+    kernel.sharedLibraries.listen(worker, (library) => {
+      if (isCurrent()) image.libraries = [...image.libraries, library];
+    });
     worker.on("message", (raw: unknown) => {
       const message = raw as WorkerToHostMessage;
       if (message.type === "thread_ready" && message.pid === pid && message.tid === tid) {
