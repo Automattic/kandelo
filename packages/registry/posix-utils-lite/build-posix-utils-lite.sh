@@ -26,7 +26,7 @@ source "$REPO_ROOT/sdk/activate.sh"
 
 UTILITIES=(
   ar asa cal cflow compress ctags cxref ed ex fuser gencat getconf gettext
-  iconv ipcrm ipcs locale man more msgfmt ngettext nm pax
+  iconv ipcrm ipcs ldd locale man more msgfmt ngettext nm pax
   strings strip uncompress uudecode uuencode what xgettext
 )
 
