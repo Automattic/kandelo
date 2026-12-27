@@ -2,7 +2,7 @@ import { parentPort, workerData } from "node:worker_threads";
 import { centralizedWorkerMain, centralizedThreadWorkerMain } from "./worker-main";
 import type { CentralizedWorkerInitMessage, CentralizedThreadInitMessage } from "./worker-protocol";
 import { runWithProcessWorkerQuiescence } from "./worker-quiescence";
-import { receiveGroupedWorkerInitialization } from "./grouped-worker-initialization";
+import { openWorkerInitialization } from "./grouped-worker-initialization";
 import { isNodeWorkerInitByMessage } from "./node-worker-initialization";
 import { storeNodeWorkerCode } from "./node-worker-code-cache";
 import { isDirectPrepareMessage, type DirectPrepareMessage } from "./worker-protocol";
@@ -67,10 +67,8 @@ if (parentPort) {
         return () => { kernelPort.off("message", deliver); kernelPort.close(); };
       })
       : undefined;
-    const first = fromKernel ? await fromKernel.next() : received;
-    const { init: initData, grouped, stopped } = await receiveGroupedWorkerInitialization(first,
-      fromKernel ? () => fromKernel.next() : () => new Promise(resolve => port.once('message', resolve)),
-      message => port.postMessage(message)).finally(() => fromKernel?.close());
+    const first = fromKernel ? await fromKernel.next().finally(() => fromKernel.close()) : received;
+    const { init: initData, grouped, stopped } = openWorkerInitialization(first);
     if (stopped) {
       await runWithProcessWorkerQuiescence(port, { pid: stopped.pid,
         ...(stopped.tid === stopped.pid ? {} : { tid: stopped.tid }), memoryGroup: stopped }, async () => {}, () => {});

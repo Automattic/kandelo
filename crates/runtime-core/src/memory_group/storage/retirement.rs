@@ -24,13 +24,6 @@ impl Storage {
         for member in self.replicas.values().filter(|member| member.image == key) {
             wait_queue::recycle(memory, root_address, member.scratch.ok_or(Errno::EIO)?.address())?;
         }
-        self.replicas.try_for_each_mut_entry(|_, member| {
-            if member.image == key {
-                member.references = References::Detached;
-                member.containment = Containment::Complete;
-            }
-            Ok(())
-        })?;
         self.revoke_source(memory, root)
     }
 
@@ -112,8 +105,7 @@ impl Storage {
             || self
                 .replicas
                 .values()
-                .any(|replica| replica.image == key && (replica.exposure != Exposure::Stopped
-                    || matches!(replica.references, References::Bound | References::Detaching)))
+                .any(|replica| replica.image == key && replica.exposure != Exposure::Stopped)
         {
             return Err(Errno::EAGAIN);
         }

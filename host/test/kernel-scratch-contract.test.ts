@@ -1046,10 +1046,10 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#replaceProcessMetadataWithinKernelEntry::kernel-export-direct-use::commit(pid, token)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#threadLaunchFailedWithinKernelEntry::kernel-export-direct-use::launchFailed(pid, tid, slotInUse ? 1 : 0)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#threadLaunchFailedWithinKernelEntry::kernel-export-direct-use::launchFailed(pid, tid)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#giveBackThreadSlotWithinKernelEntry::kernel-export-direct-use::giveBack(pid, slot)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.giveBackThreadSlot.giveBack::kernel-export-direct-use::giveBack(pid, slot, surely ? 1 : 0)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#retireKernelWaitsForProcess::kernel-export-direct-use::retire(pid)",
@@ -1353,6 +1353,11 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
 ];
 
 const auditAllowances: AuditAllowance[] = [
+  {
+    key: "host/src/wasm-instance-retention.ts::drainRetainedInstances::kernel-memory-escape::structuredClone(memory.buffer)",
+    disposition: "kernel-control",
+    why: "A Worker that is about to end makes garbage of one more reference to each shared memory it had, the kernel's among them, so that JavaScriptCore collects them. The clone shares the memory, is dropped at once, and is never read.",
+  },
   ...nodeNativeSourceMemoryAllowances,
   // In-thread kernel: direct syscalls in process Workers (direct-entry kernels).
   {
@@ -1446,26 +1451,6 @@ const auditAllowances: AuditAllowance[] = [
     disposition: "non-kernel",
     authorityOwner: "process-memory",
     why: "The grouped submit module (groupsubmit.wat) defines no memory and imports none, only the SDK access module's translated load, two host functions over the group address space and three constants of this image. Its tables hold the program's own checkpoint and this Worker's in-thread kernel entry, and only its submit export reaches the program.",
-  },
-  {
-    key: "host/src/grouped-worker-initialization.ts::own::kernel-memory-escape::Object.getPrototypeOf(value)",
-    disposition: "kernel-control",
-    why: "Validates a grouped launch's start data as a plain record and copies its own data fields. When that data carries a DirectKernelAttachment, this reads only the record's prototype and property descriptors, never the kernel Memory or its contents, and the attachment goes unchanged into the Worker's LAUNCH message, as an ordinary process Worker's start data carries it.",
-  },
-  {
-    key: "host/src/grouped-worker-initialization.ts::own::kernel-memory-escape::Object.getOwnPropertyDescriptors(value)",
-    disposition: "kernel-control",
-    why: "Validates a grouped launch's start data as a plain record and copies its own data fields. When that data carries a DirectKernelAttachment, this reads only the record's prototype and property descriptors, never the kernel Memory or its contents, and the attachment goes unchanged into the Worker's LAUNCH message, as an ordinary process Worker's start data carries it.",
-  },
-  {
-    key: "host/src/grouped-worker-initialization.ts::own::kernel-memory-escape::Object.getOwnPropertySymbols(value)",
-    disposition: "kernel-control",
-    why: "Validates a grouped launch's start data as a plain record and copies its own data fields. When that data carries a DirectKernelAttachment, this reads only the record's prototype and property descriptors, never the kernel Memory or its contents, and the attachment goes unchanged into the Worker's LAUNCH message, as an ordinary process Worker's start data carries it.",
-  },
-  {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.directAttachmentForGroupedTask::kernel-memory-return::this.directAttachment(pid, tid, registration.source)",
-    disposition: "kernel-control",
-    why: "Only when direct syscalls are enabled and pid is a registered grouped process: the attachment for that grouped Worker's launch, from directAttachment, which carries the shared kernel Memory for the Worker's own kernel instance.",
   },
   {
     key: "host/src/direct/direct-kernel-instance.ts::instantiateKernel::kernel-memory-escape::new WebAssembly.Instance(module, { env: envImports })",

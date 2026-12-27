@@ -2622,7 +2622,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 116,
+      "required_host_adapter_version": 117,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2691,7 +2691,6 @@
       "kernel_group_place_release",
       "kernel_group_place_reserve",
       "kernel_group_place_stop",
-      "kernel_group_retirement_control",
       "kernel_handle_channel_record_complete",
       "kernel_library_variant_admit",
       "kernel_memory_group_capabilities",
@@ -2963,7 +2962,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 116,
+    "version": 117,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4914,7 +4913,7 @@
     {
       "kind": "func",
       "name": "kernel_give_back_thread_slot",
-      "signature": "(i32,i32) -> (i32)"
+      "signature": "(i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -4950,11 +4949,6 @@
       "kind": "func",
       "name": "kernel_group_place_stop",
       "signature": "(i32,i64) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_group_retirement_control",
-      "signature": "(i32,i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5869,7 +5863,7 @@
     {
       "kind": "func",
       "name": "kernel_thread_launch_failed",
-      "signature": "(i32,i32,i32) -> (i32)"
+      "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -8775,56 +8769,18 @@
         "ack": 4,
         "begin": 1,
         "cancel": 3,
-        "poll": 2,
-        "threadBindingEnter": 24,
-        "threadBindingFailed": 22,
-        "threadBindingNoMemory": 23,
-        "threadBound": 5,
-        "threadDetached": 6,
-        "threadNativeCompleted": 27,
-        "threadNativeConstructorUnknown": 32,
-        "threadNativeEntered": 26,
-        "threadNativeFailed": 28,
-        "threadNativeNoMemory": 31,
-        "threadNativeNotApplied": 34,
-        "threadNativePoll": 25,
-        "threadNativeProtocolFailed": 30,
-        "threadNativeTimeout": 29,
-        "threadNativeValidate": 33,
-        "threadSetupFailed": 35,
-        "threadSetupNoMemory": 36,
-        "threadSetupUnavailable": 37
+        "poll": 2
       },
       "effects": {
         "complete": 1,
-        "detachThreadBinding": 6,
         "native": 2,
         "operation": 4,
-        "prepareThreadBinding": 5,
-        "threadBind": 45,
-        "threadCancelNative": 51,
-        "threadConnect": 46,
-        "threadContain": 52,
-        "threadDeliver": 50,
-        "threadDispose": 54,
-        "threadFailed": 56,
-        "threadFatal": 57,
-        "threadLaunch": 13,
-        "threadObjects": 44,
-        "threadReady": 48,
-        "threadReferences": 53,
-        "threadRuntime": 49,
-        "threadStart": 47,
-        "threadSucceeded": 55,
         "yield": 3
       },
       "flags": {
         "deliver": 1,
-        "nativeExecute": 32,
-        "nativePending": 64,
         "ownedPacket": 2,
-        "threadExecution": 16,
-        "threadRetired": 8
+        "threadLaunch": 16
       },
       "kinds": {
         "clone": 6,
@@ -8832,7 +8788,6 @@
         "mapping": 1,
         "ownedMapping": 3
       },
-      "native_event_limit": 64,
       "payload_bytes": 320,
       "reply_bytes": 512,
       "reply_fields": {
@@ -8860,21 +8815,6 @@
         "reservedTask": 56,
         "syscall": 4
       },
-      "thread_layout": {
-        "argPtr": 32,
-        "basePage": 4,
-        "channelOffset": 20,
-        "ctidPtr": 44,
-        "fnPtr": 28,
-        "forkSaveOffset": 16,
-        "processChannelOffset": 24,
-        "slotStartPage": 0,
-        "stackPtr": 36,
-        "tlsAllocAddr": 12,
-        "tlsOffset": 8,
-        "tlsPtr": 40
-      },
-      "thread_receipt_offset": 48,
       "transport_gone": 2147483648
     },
     "mapping": {
@@ -8928,33 +8868,6 @@
       "reserved": 12,
       "serial": 16,
       "tid": 8
-    },
-    "retirement_control": {
-      "commands": {
-        "ack": 5,
-        "beginReferences": 13,
-        "beginThread": 2,
-        "bindReferences": 12,
-        "nativeJoin": 16,
-        "platformDetached": 4,
-        "poll": 3,
-        "referencesDetached": 14,
-        "sealedAbsence": 17,
-        "workerContained": 18,
-        "workerFence": 15
-      },
-      "contain_worker": 18,
-      "detach_platform": 14,
-      "detach_references": 17,
-      "native_join_capability": 1,
-      "stop_accepted": 2,
-      "worker_joined": 1,
-      "worker_messages": {
-        "cancel": "kandelo.memory-group.worker-cancel.v3",
-        "launch": "kandelo.memory-group.worker-launch.v3",
-        "prepare": "kandelo.memory-group.worker-prepare.v3",
-        "ready": "kandelo.memory-group.worker-ready.v3"
-      }
     },
     "snapshot_bytes": 40,
     "snapshot_fields": {

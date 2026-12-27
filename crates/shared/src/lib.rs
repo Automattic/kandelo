@@ -15,7 +15,6 @@ pub mod group_storage;
 pub mod group_operation;
 pub mod group_completion;
 pub mod group_place;
-pub mod retirement_control;
 pub mod program_control;
 pub mod group_access;
 pub mod group_memory_change;
@@ -3445,7 +3444,10 @@ pub mod abi {
     ///     `_open`, `_stop`, `_release`).
     /// 116: a child that a program in a memory group forks starts like any
     ///     other. The group operation only makes it and copies its pages.
-    pub const HOST_ADAPTER_VERSION: u32 = 116;
+    /// 117: a thread in a memory group starts and ends like any other; hosts
+    ///     give every slot back and say how sure they are
+    ///     (`kernel_give_back_thread_slot`).
+    pub const HOST_ADAPTER_VERSION: u32 = 117;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3631,7 +3633,6 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_group_place_release"),
         HostAdapterKernelExport::optional("kernel_group_place_reserve"),
         HostAdapterKernelExport::optional("kernel_group_place_stop"),
-        HostAdapterKernelExport::optional("kernel_group_retirement_control"),
         HostAdapterKernelExport::required("kernel_handle_channel"),
         HostAdapterKernelExport::required("kernel_handle_channel_record"),
         HostAdapterKernelExport::optional("kernel_handle_channel_record_complete"),

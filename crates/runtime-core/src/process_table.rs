@@ -95,7 +95,6 @@ pub struct ProcessTable {
     memory_groups: crate::memory_group::MemoryGroups,
     group_operations: crate::group_operation::Operations,
     group_completions: crate::group_completion::Completions,
-    retirement_controls: crate::retirement_control::Controls,
     program_control: crate::program_control::ProgramControl,
     /// The kernel GPU device behind `kandelo.kgpu.v2` (`crate::dri::kgpu`).
     /// Held here because its submissions pin memory-group storage, which
@@ -784,112 +783,53 @@ impl ProcessTable {
     pub fn program_control(&mut self) -> &mut crate::program_control::ProgramControl {
         &mut self.program_control
     }
-    pub(crate) fn retirement_controls(&mut self) -> &mut crate::retirement_control::Controls { &mut self.retirement_controls }
     pub(crate) fn group_completions(&mut self) -> &mut crate::group_completion::Completions { &mut self.group_completions }
     pub(crate) fn group_completions_ref(&self) -> &crate::group_completion::Completions { &self.group_completions }
     pub(crate) fn group_operations(&mut self) -> &mut crate::group_operation::Operations {
         &mut self.group_operations
     }
 
-    /// Private launch-driver cancellation. Its retained stopping receipt and
-    /// unissued construction effect establish absence; the public release API
-    /// still refuses a live task/admission.
-    pub(crate) fn release_unstarted_group_thread(&mut self,
-        record: wasm_posix_shared::memory_group::ReceiptRecord, host: &mut dyn crate::process::HostIO,
+    /// Take back what thread `thread` of a memory group's program had there.
+    /// The kernel has no such thread any more, and no Worker runs it. `EAGAIN`
+    /// when something still refers to its pages: ask again.
+    pub(crate) fn release_group_thread(&mut self, thread: wasm_posix_shared::memory_group::ReceiptRecord,
+        host: &mut dyn crate::process::HostIO,
     ) -> Result<(), Errno> {
-        if record.pid == record.tid || self.validate_task(record.pid, record.tid).is_ok() { return Err(Errno::EBUSY); }
-        let admission = self.memory_groups.resolve_receipt(record)?;
-        let group = self.memory_groups.resolve_group(record.group)?;
-        let process = self.processes.get_mut(&record.pid).filter(|process| process.exec_generation == record.generation);
-        let store = self.memory_groups.storage_mut(group)?;
-        let mut memory = crate::memory_group::physical::HostMemory { resource: store.resource(), host };
-        if let Some(process) = process {
-            match process.memory.group_thread_control_interval(record) {
-                Ok((address, length)) => {
-                    let address = u32::try_from(address).map_err(|_| Errno::EIO)?;
-                    let length = u32::try_from(length).map_err(|_| Errno::EIO)?;
-                    if store.resolve(record).is_ok() {
-                        store.release_unstarted_thread(&mut memory, admission, address, length,
-                            || process.memory.release_group_thread_control(record))?;
-                    } else {
-                        let root = store.root_for_image(record)?;
-                        store.release_unconstructed_control(&mut memory, root, address, length,
-                            || process.memory.release_group_thread_control(record))?;
+        if self.validate_task(thread.pid, thread.tid).is_ok() { return Err(Errno::EBUSY); }
+        // The whole group may have ended since.
+        let Ok(group) = self.memory_groups.resolve_group(thread.group) else { return Ok(()) };
+        // After an exec or the end, its slot goes with the rest of the program.
+        let mut program = self.processes.get_mut(&thread.pid)
+            .filter(|process| process.exec_generation == thread.generation);
+        let slot = match program.as_ref().map(|process| process.memory.group_thread_control_interval(thread)) {
+            Some(Ok((address, length))) => Some((
+                u32::try_from(address).map_err(|_| Errno::EIO)?, u32::try_from(length).map_err(|_| Errno::EIO)?,
+            )),
+            // Another thread changes the program's memory just now.
+            Some(Err(Errno::EBUSY)) => return Err(Errno::EAGAIN),
+            _ => None,
+        };
+        let free_slot = || match (&mut program, slot) {
+            (Some(process), Some(_)) => process.memory.release_group_thread_control(thread),
+            _ => Ok(()),
+        };
+        if let Ok(store) = self.memory_groups.storage_mut(group) {
+            let mut memory = crate::memory_group::physical::HostMemory { resource: store.resource(), host };
+            match (store.resolve(thread), slot) {
+                (Ok(admission), _) => store.release_thread(&mut memory, admission, slot, free_slot)?,
+                (Err(_), Some((address, length))) => {
+                    if let Ok(root) = store.root_for_image(thread) {
+                        store.release_unconstructed_control(&mut memory, root, address, length, free_slot)?;
                     }
                 }
-                Err(Errno::ESRCH) => {
-                    if store.resolve(record).is_ok() { store.cancel_unpublished(&mut memory, admission)?; }
-                }
-                Err(error) => return Err(error),
+                (Err(_), None) => {}
             }
-        } else if store.resolve(record).is_ok() {
-            store.cancel_unpublished(&mut memory, admission)?;
         }
-        self.memory_groups.retire_quiescent(admission)?;
-        self.forget_released_group_completions(record, false);
-        Ok(())
-    }
-
-    /// A stopped pthread's scratch and its mapped control-slot authority end
-    /// together under the physical allocator's queue/native-observation fence.
-    pub fn release_group_storage_control(&mut self, record: wasm_posix_shared::memory_group::ReceiptRecord,
-        host: &mut dyn crate::process::HostIO,
-    ) -> Result<(), Errno> {
-        let groups = self.memory_groups();
-        let group = groups.resolve_group(record.group)?;
-        if groups.storage_mut(group)?.resolve(record).is_ok() {
-            self.release_group_storage_thread(record, host)
-        } else {
-            self.release_group_storage_unconstructed_control(record, host)
+        if let Ok(admission) = self.memory_groups.resolve_receipt(thread) {
+            self.memory_groups.begin_retirement(admission)?;
+            self.memory_groups.retire_quiescent(admission)?;
         }
-    }
-
-    pub fn release_group_storage_thread(&mut self, record: wasm_posix_shared::memory_group::ReceiptRecord,
-        host: &mut dyn crate::process::HostIO,
-    ) -> Result<(), Errno> {
-        if record.pid == record.tid { return Err(Errno::EINVAL); }
-        if self.memory_groups.resolve_receipt(record).is_ok() {
-            return Err(Errno::EBUSY);
-        }
-        let task_present = self.validate_task(record.pid, record.tid).is_ok();
-        let process = self.processes.get_mut(&record.pid).filter(|process| process.exec_generation == record.generation);
-        let Some(process) = process else {
-            let (store, admission) = self.memory_groups.storage_owner(record)?;
-            store.release_retired_image_thread(
-                &mut crate::memory_group::physical::HostMemory { resource: store.resource(), host }, admission)?;
-            self.forget_released_group_completions(record, false);
-            return Ok(());
-        };
-        if task_present { return Err(Errno::EBUSY); }
-        let (address, length) = process.memory.group_thread_control_interval(record)?;
-        let (store, admission) = self.memory_groups.storage_owner(record)?;
-        store.release_stopped_thread(&mut crate::memory_group::physical::HostMemory { resource: store.resource(), host },
-            admission, u32::try_from(address).map_err(|_| Errno::EIO)?, u32::try_from(length).map_err(|_| Errno::EIO)?,
-            || process.memory.release_group_thread_control(record))?;
-        self.forget_released_group_completions(record, false);
-        Ok(())
-    }
-
-    pub fn release_group_storage_unconstructed_control(&mut self, record: wasm_posix_shared::memory_group::ReceiptRecord,
-        host: &mut dyn crate::process::HostIO,
-    ) -> Result<(), Errno> {
-        if record.pid == record.tid { return Err(Errno::EINVAL); }
-        if self.memory_groups.resolve_receipt(record).is_ok() || self.validate_task(record.pid, record.tid).is_ok() {
-            return Err(Errno::EBUSY);
-        }
-        let process = self.processes.get_mut(&record.pid).ok_or(Errno::ESRCH)?;
-        if process.exec_generation != record.generation { return Err(Errno::ESRCH); }
-        let (address, length) = process.memory.group_thread_control_interval(record)?;
-        let group = self.memory_groups.resolve_group(record.group)?;
-        let store = self.memory_groups.storage_mut(group)?;
-        // A failed constructor has no replica, but its exact logical slot
-        // still names this image. The leader's source outlives leader exit.
-        if store.resolve(record).is_ok() { return Err(Errno::EBUSY); }
-        let root = store.root_for_image(record)?;
-        store.release_unconstructed_control(&mut crate::memory_group::physical::HostMemory { resource: store.resource(), host },
-            root, u32::try_from(address).map_err(|_| Errno::EIO)?, u32::try_from(length).map_err(|_| Errno::EIO)?,
-            || process.memory.release_group_thread_control(record))?;
-        self.forget_released_group_completions(record, false);
+        self.forget_released_group_completions(thread, false);
         Ok(())
     }
 
@@ -971,7 +911,6 @@ impl ProcessTable {
     ) -> Result<(), Errno> {
         let receipt = self.memory_groups.resolve_receipt(record)?;
         if action == wasm_posix_shared::memory_group::TaskAction::Start {
-            self.validate_clone_control_start(record)?;
             self.validate_task(record.pid, record.tid)?;
             if self
                 .processes
@@ -994,7 +933,6 @@ impl ProcessTable {
             memory_groups: crate::memory_group::MemoryGroups::new(),
             group_operations: crate::group_operation::Operations::new(),
             group_completions: crate::group_completion::Completions::new(),
-            retirement_controls: crate::retirement_control::Controls::new(),
             program_control: crate::program_control::ProgramControl::new(),
             kgpu: crate::dri::kgpu::KgpuDevice::new(),
             current_pid: 0,
@@ -2351,7 +2289,6 @@ impl ProcessTable {
         crate::image_build_determinism::thread_created(pid, tid);
         let process = self.processes.get_mut(&pid).ok_or(Errno::ESRCH)?;
         let thread_info = process.add_allocated_thread(task_id, ctid_ptr, stack_ptr, tls_ptr, psync_head);
-        thread_info.creator_tid = caller_tid;
         thread_info.signals.blocked = inherited_blocked;
         thread_info.name = inherited_name;
         Ok(tid)

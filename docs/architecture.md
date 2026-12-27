@@ -193,8 +193,8 @@ kernel_take_process_timer_cleanup(pid, out_ptr, out_capacity) → posix_count | 
 kernel_exec_target_layout(owner_pid, target, maximum_pages, threads, out_ptr, out_len) → 0 | -errno
 kernel_host_program_layout(pid, maximum_pages, threads, out_ptr, out_len) → 0 | -errno
 kernel_thread_create(pid, caller_tid, channel, out_ptr, out_len) → 0 | -errno
-kernel_thread_launch_failed(pid, tid, slot_in_use) → 0 | -errno
-kernel_give_back_thread_slot(pid, slot) → 0 | -errno
+kernel_thread_launch_failed(pid, tid) → 0 | -errno
+kernel_give_back_thread_slot(pid, slot, surely) → 0 | -errno
 kernel_alloc_scratch(size) → kernel_owned_pointer | 0
 kernel_transfer_scratch_begin(minimum_capacity) → reservation_token | -errno
 kernel_transfer_scratch_pointer(reservation_token) → kernel_owned_pointer | 0

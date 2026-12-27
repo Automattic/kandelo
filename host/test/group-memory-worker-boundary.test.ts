@@ -8,8 +8,6 @@ import { allocateKernelScratchRegion } from '../src/kernel-scratch';
 import { resolveBinary } from '../src/binary-resolver';
 import { NodeTimeProvider } from '../src/vfs/time';
 import { retryKernelEntryResult } from '../src/kernel-entry-retry';
-import { DeferredWorkerHandle } from '../src/deferred-worker-handle';
-import { MockWorkerHandle } from '../src/worker-adapter';
 import { GroupMemoryStorageRefusal } from '../src/group-memory-transport';
 import type { GroupPlace } from '../src/group-place';
 import { fixtureMemoryGroup } from './support/fixture-memory-group';
@@ -140,52 +138,6 @@ it('balances a late channel observation refused by Rust without failing the kern
     expect(worker.pendingChannelListenerCounts.get(h.channel) ?? 0).toBe(0);
     expect(worker.pendingChannelNativeObservations.size).toBe(0);
     expect(inspectBacking(h)).toEqual(before);
-  } finally { h.scratch.revoke(); }
-}, 30_000);
-
-it.each(['group', 'pid', 'tid', 'serial', 'generation'] as const)('contains a foreign terminal %s without freeing the real Rust allocation', async key => {
-  const h = await started(), source = h.space;
-  try {
-    const concrete = new MockWorkerHandle();
-    h.worker.observeMemoryGroupReplicaWorker(h.handle, concrete, { terminationProvesQuiescence: false });
-    const before = new Uint8Array(h.launch.envelope.memory.buffer, G.MEMORY_GROUP_BITMAP, G.MEMORY_GROUP_BITMAP_BYTES).slice();
-    const forged = { ...h.receipt, [key]: typeof h.receipt[key] === 'bigint' ? h.receipt[key] as bigint ^ (1n << 40n) : Number(h.receipt[key]) + 1 };
-    expect(() => concrete.simulateMessage({ type: 'memory_quiescent', pid: h.pid, memoryGroup: forged })).toThrow(/Wrong terminal/);
-    expect(() => inspectBacking(h)).toThrow();
-    expect(() => source.readBytes(0, 1)).toThrow('retired');
-    // Fatal containment makes inspection unavailable. Read only the retained
-    // test-owned backing to prove its allocation bits were not returned.
-    expect(new Uint8Array(h.launch.envelope.memory.buffer, G.MEMORY_GROUP_BITMAP, G.MEMORY_GROUP_BITMAP_BYTES)).toEqual(before);
-  } finally { h.scratch.revoke(); }
-}, 30_000);
-
-it.each([true, false])('accepts only the bound Worker fence or a concrete Node join (joins=%s)', async joins => {
-  const h = await started();
-  try {
-    const concrete = new MockWorkerHandle(), other = new MockWorkerHandle();
-    h.worker.observeMemoryGroupReplicaWorker(h.handle, concrete, { terminationProvesQuiescence: joins });
-    const before = inspectBacking(h)!.allocatedPages;
-    const fence = { type: 'memory_quiescent', pid: h.pid, memoryGroup: h.receipt };
-    other.simulateMessage(fence);
-    concrete.simulateMessage({ type: 'exit', pid: h.pid, status: 23 });
-    expect(inspectBacking(h)).toMatchObject({ exposedReplicas: 1, allocatedPages: before });
-    concrete.simulateExit(0);
-    expect(inspectBacking(h)!.exposedReplicas).toBe(joins ? 0 : 1);
-    concrete.simulateMessage(fence);
-    concrete.simulateMessage(fence); concrete.simulateExit(0);
-    await h.worker.waitForMemoryGroupReplicaQuiescence(h.handle);
-    expect(inspectBacking(h)).toMatchObject({ exposedReplicas: 0, allocatedPages: before });
-  } finally { h.scratch.revoke(); }
-}, 30_000);
-
-it.each([true, false])('knows that a Worker which the engine refused is absent (joins=%s)', async joins => {
-  const h = await started();
-  try {
-    const concrete = new DeferredWorkerHandle(() => { throw Error('no room for a Worker'); });
-    h.worker.observeMemoryGroupReplicaWorker(h.handle, concrete, { terminationProvesQuiescence: joins });
-    expect(() => concrete.start()).toThrow('no room for a Worker');
-    await concrete.terminate();
-    expect(h.worker.sealMemoryGroupReplicaWorkerAbsence(h.handle, concrete)).toBe(true);
   } finally { h.scratch.revoke(); }
 }, 30_000);
 

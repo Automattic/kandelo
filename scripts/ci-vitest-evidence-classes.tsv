@@ -222,7 +222,6 @@ host/test/grouped-sdk-execution.test.ts	prepared-product
 host/test/grouped-session-runtime.test.ts	prepared-product
 host/test/grouped-side-modules.test.ts	prepared-product
 host/test/grouped-worker-initialization.test.ts	source-only
-host/test/grouped-worker-objects.test.ts	source-only
 host/test/gtk3-smoke.test.ts	prepared-product
 host/test/guest-autotools.test.ts	prepared-product
 host/test/guest-bash-subshells.test.ts	prepared-product

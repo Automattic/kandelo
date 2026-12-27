@@ -216,11 +216,6 @@ impl Storage {
                     exposure: Exposure::Prepared,
                     pause: None,
                     pending_wait_drain: false,
-                    worker_absent: false,
-                    references: References::Unbound,
-                    native_join: false,
-                    containment: Containment::Unissued,
-                    worker_fact: 0,
                     pending_completions: 0,
                 },
             )?;

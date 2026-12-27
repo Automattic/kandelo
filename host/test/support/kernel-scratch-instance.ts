@@ -264,7 +264,7 @@ function signatures(
       result: i32,
     },
     kernel_give_back_thread_slot: {
-      parameters: [i32, i32],
+      parameters: [i32, i32, i32],
       result: i32,
     },
     kernel_input_report: {
@@ -550,7 +550,7 @@ function signatures(
       result: i32,
     },
     kernel_thread_launch_failed: {
-      parameters: [i32, i32, i32],
+      parameters: [i32, i32],
       result: i32,
     },
     kernel_transfer_scratch_begin: {

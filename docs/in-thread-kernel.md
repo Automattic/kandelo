@@ -748,11 +748,7 @@ Worker it owns.
   so there every Worker takes a few extra turns of its event loop after each
   activity, then goes quiet (`host/src/worker-event-loop-turns.ts`).
 - `create` carries the Worker's owner id and life lock, which the lock checks
-  below need. A grouped Worker is created before its init exists, so the
-  adapter sends them in `attach` just before it posts the grouped launch. The
-  two travel on different channels: when the Worker took its life lock, or
-  ended, before the supervisor handled `attach`, the supervisor starts the
-  life lock watch or runs the poison check then.
+  below need.
 - The supervisor never takes the kernel lock. It holds a kernel instance
   that never attaches (`host/src/direct/direct-lock-observer.ts`), running on
   a stack of its own (`KANDELO_DIRECT_OBSERVER_STACK`), to call

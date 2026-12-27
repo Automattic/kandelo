@@ -730,7 +730,8 @@ impl Machine {
             }
             Err(error) => {
                 eprintln!("host-native: thread {} did not start: {error:#}", launch.tid);
-                self.checked("kernel_thread_launch_failed", (pid, launch.tid, 0))?;
+                self.checked("kernel_thread_launch_failed", (pid, launch.tid))?;
+                self.checked("kernel_give_back_thread_slot", (pid, launch.slot, 1))?;
                 Ok(-(Errno::ENOMEM as i32))
             }
         }
@@ -766,7 +767,7 @@ impl Machine {
         ensure!(word >= 0, "thread {tid} exit returned {word}");
         self.store.data_mut().task_cpu.remove(&(pid, tid));
         if let Some(slot) = self.tasks.ended(tid)? {
-            self.checked("kernel_give_back_thread_slot", (pid, slot))?;
+            self.checked("kernel_give_back_thread_slot", (pid, slot, 1))?;
         }
         Ok(())
     }

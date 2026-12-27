@@ -354,7 +354,8 @@ describe("kernel TID authority", () => {
       harness.dispatch();
       await flushCloneContinuation();
       expect(readCloneCompletion(harness.channel).errno).toBe(12);
-      expect(harness.threads.kernel_give_back_thread_slot.mock.calls).toEqual(attach ? [] : [[PID, 1]]);
+      await vi.waitFor(() =>
+        expect(harness.threads.kernel_give_back_thread_slot.mock.calls).toEqual(attach ? [] : [[PID, 1, 1]]));
     } finally { consoleError.mockRestore(); }
   });
 
@@ -628,9 +629,6 @@ describe("thread channel ownership", () => {
 
 describe("clone transport with virtual images", () => {
   function group(h: ReturnType<typeof makeCloneHarness>) {
-    const callbacks = (h.worker as any).callbacks;
-    callbacks.onGroupedClone = callbacks.onClone;
-    callbacks.onClone = vi.fn(() => { throw Error('Grouped clone reached the ordinary backend'); });
     const task = { group: 7, pid: PID, tid: PID, serial: 1n, generation: 0n };
     const fixture = groupMemoryLayout({ receipt: task, initialPages: 8 });
     const { launch, source, handle: owner } = fixture;
@@ -644,10 +642,9 @@ describe("clone transport with virtual images", () => {
   const parentTidPointer = 4 * WASM_PAGE_SIZE + 256;
   const args = () => [CLONE_ARGS[0] | 0x00100000, CLONE_ARGS[1], parentTidPointer, CLONE_ARGS[3], CLONE_ARGS[4], 0];
 
-  it.each([false, true])('refuses a raw virtual transport without an actual kernel group owner (callback=%s)', callback => {
-    const h = makeCloneHarness(async () => {}), { fixture, source } = group(h);
-    const grouped = vi.fn(async () => {});
-    (h.worker as any).callbacks.onGroupedClone = callback ? grouped : undefined;
+  it('refuses a raw virtual transport without an actual kernel group owner', () => {
+    const onClone = vi.fn(async () => {});
+    const h = makeCloneHarness(onClone), { fixture, source } = group(h);
     processDataView(source).setInt32(parentTidPointer, 77, true);
     try {
       let failure: unknown;
@@ -657,8 +654,7 @@ describe("clone transport with virtual images", () => {
         cause: { message: 'Grouped channel lost its exact platform binding' },
       });
       expect(h.threads.kernel_thread_create).not.toHaveBeenCalled();
-      expect(grouped).not.toHaveBeenCalled();
-      expect((h.worker as any).callbacks.onClone).not.toHaveBeenCalled();
+      expect(onClone).not.toHaveBeenCalled();
       expect(processDataView(source).getInt32(parentTidPointer, true)).toBe(77);
     } finally { fixture.close(); }
   });

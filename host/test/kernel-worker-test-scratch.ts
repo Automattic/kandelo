@@ -67,9 +67,9 @@ export function threadExports(
   nextTid: (pid: number) => number,
   exitThread: ExitThread = () => 0,
 ) {
-  const threads = new Map<number, { slot: number; parentTid: number }>();
+  const threads = new Map<number, { parentTid: number }>();
   let lastSlot = 0;
-  const kernel_give_back_thread_slot = vi.fn((_pid: number, _slot: number) => 0);
+  const kernel_give_back_thread_slot = vi.fn((_pid: number, _slot: number, _surely: number) => 0);
   return {
     kernel_thread_create: vi.fn((
       pid: number, _caller: number, channel: bigint, out: number | bigint, _length: number,
@@ -82,7 +82,7 @@ export function threadExports(
       const address = BigInt((60 + 4 * slot) * 65_536);
       const parentTid = flags & 0x0010_0000 ? argument(2) : 0n;
       if (parentTid) new DataView(guestMemory(pid).buffer).setInt32(Number(parentTid), tid, true);
-      threads.set(tid, { slot, parentTid: Number(parentTid) });
+      threads.set(tid, { parentTid: Number(parentTid) });
       new BigUint64Array(kernelMemory.buffer, Number(out), 12).set([
         BigInt(slot), address, 4n * 65_536n, address, 65_536n,
         BigInt(tid), BigInt(request.getUint32(CH_DATA, true)), BigInt(request.getUint32(CH_DATA + 4, true)),
@@ -90,7 +90,7 @@ export function threadExports(
       ]);
       return 0;
     }),
-    kernel_thread_launch_failed: vi.fn((pid: number, tid: number, slotInUse: number) => {
+    kernel_thread_launch_failed: vi.fn((pid: number, tid: number) => {
       const thread = threads.get(tid);
       threads.delete(tid);
       const status = Number(exitThread(pid, tid, 0));
@@ -98,7 +98,6 @@ export function threadExports(
       if (thread?.parentTid) {
         Atomics.compareExchange(new Int32Array(guestMemory(pid).buffer), thread.parentTid / 4, tid, 0);
       }
-      if (thread && !slotInUse) kernel_give_back_thread_slot(pid, thread.slot);
       return 0;
     }),
     kernel_give_back_thread_slot,

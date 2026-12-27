@@ -37,6 +37,8 @@ async function actualCloneRetirementControl(
   factory?: () => WorkerHandle,
   /** When another thread's exec replaces the program. */
   execDuring?: "clone" | "clone attachment",
+  /** Whether the program cannot go on when a thread of it may still run. */
+  needsProof = false,
 ) {
   let replaced = false;
   const exec = (step: typeof execDuring) => { replaced ||= step === execDuring; };
@@ -78,7 +80,10 @@ async function actualCloneRetirementControl(
     isExecHandoffActive: () => replaced,
     isProcessExecutionActive: () => { exec("clone attachment"); return execDuring !== "clone"; },
     attachThreadChannel,
-    giveBackThreadSlot(_pid, id) { expect(slots.delete(id)).toBe(true); },
+    async giveBackThreadSlot(_pid, id, surely) {
+      if (surely) expect(slots.delete(id)).toBe(true);
+      return surely || !needsProof;
+    },
     getKernelAbiVersion: () => ABI_VERSION,
     getKernelAbiContractDigest: () => null,
     syscallSubmitModules: () => syscallSubmit,
@@ -126,6 +131,7 @@ async function actualCloneRetirementControl(
     onEnded() {}, onDetached() {}, onShutdownProgress() {}, launch() {}, observations,
     reportDiagnostic({ message }) { throw Error(message); },
   });
+  const failed = vi.fn(needsProof ? async () => {} : programs.failed.bind(programs));
   const threads = new ThreadWorkers<any>({
     kernel: () => kernelWorker as never,
     images: processes,
@@ -135,7 +141,7 @@ async function actualCloneRetirementControl(
     intentionallyTerminated,
     forkHostImports: () => ({ createWorker: () => ({ init: {}, close() {} }) }) as never,
     bindForkHostImports() {}, dispatchForkHostImport() {}, handleVmInterruptTimer() {},
-    programs, observations,
+    programs: { failed }, observations,
     reportDiagnostic: diagnostic => { diagnostics.push(diagnostic); },
   });
   const pending = threads.launch({
@@ -148,7 +154,7 @@ async function actualCloneRetirementControl(
     },
   } as ThreadChannelAttachment);
   return { pending, launched, info, programModule, programBytes, functionImports, programArtifactPolicy, slots, threads, observations, events, createWorker, settleRetiredChannelListeners,
-    attachThreadChannel, finalizeThreadExit, diagnostics,
+    attachThreadChannel, finalizeThreadExit, diagnostics, failed,
     get admitted() { return admitted; },
     /** End the process. It has no main Worker here; only its thread counts. */
     async retire(exec = false): Promise<boolean> {
@@ -314,6 +320,20 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
     await r.admitted.termination;
     await r.retire();
     expect(r.events.at(-1)).toMatchObject({ threads: 1, acknowledgedThreads: 0, threadFences: "missing" });
+  });
+
+  it(`${host} actual clone ends a program that cannot go on without a lost thread (${ptrWidth})`, async () => {
+    const r = await actualCloneRetirementControl(host, ptrWidth, "started", undefined, undefined, true);
+    await r.launched;
+    const backing = r.createWorker.mock.results[0].value;
+    backing.simulateMessage({ type: "thread_ready", pid: 41, tid: 73 });
+    await r.pending;
+    // Its Worker leaves without the message that proves it stopped.
+    backing.simulateError(Error("the engine lost it"));
+    await r.admitted.termination;
+    // Node knows that the thread has ended.
+    expect(r.failed.mock.calls).toEqual(host === "node" ? [] : [[41, r.info, "workerLost", expect.any(Number)]]);
+    expect(r.slots.size).toBe(host === "node" ? 0 : 1);
   });
 
   it(`${host} actual clone reports a thread that fails (${ptrWidth})`, async () => {

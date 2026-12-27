@@ -1,0 +1,1 @@
+**Programs in a memory group start threads faster.** `pthread_create` in a group, such as that of the desktop, takes 35% less time in Chromium, and about half in Firefox and WebKit. It returns once the thread's Worker is started, and no longer waits until that Worker is ready.

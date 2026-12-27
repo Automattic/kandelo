@@ -84,10 +84,6 @@ struct Image {
     mapping: Option<crate::IoBox<mapping::Mapping>>,
     objects: PreparedMap<u64, u8>,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum References { Unbound, Bound, Detaching, Detached }
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Containment { Unissued, Issued, Complete }
 struct Replica {
     admission: GroupAdmission,
     image: ImageKey,
@@ -95,11 +91,6 @@ struct Replica {
     exposure: Exposure,
     pause: Option<u32>,
     pending_wait_drain: bool,
-    worker_absent: bool,
-    references: References,
-    native_join: bool,
-    containment: Containment,
-    worker_fact: u32,
     pending_completions: u32,
 }
 struct NativePin {
@@ -319,11 +310,6 @@ impl Storage {
                 exposure: Exposure::Prepared,
                 pause: None,
                 pending_wait_drain: false,
-                worker_absent: false,
-                references: References::Unbound,
-                native_join: false,
-                containment: Containment::Unissued,
-                worker_fact: 0,
                 pending_completions: 0,
             },
         )?;
@@ -385,11 +371,6 @@ impl Storage {
                 exposure: Exposure::Prepared,
                 pause: None,
                 pending_wait_drain: false,
-                worker_absent: false,
-                references: References::Unbound,
-                native_join: false,
-                containment: Containment::Unissued,
-                worker_fact: 0,
                 pending_completions: 0,
             },
         )?;

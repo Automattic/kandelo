@@ -4,37 +4,34 @@ use super::*;
 use crate::memory_group::wait_queue;
 
 impl Storage {
-    /// Private to actual clone progression before it authorizes Memory delivery.
-    /// A scalar-only native Worker may exist. This proves inability to access
-    /// the backing, not native constructor absence or an engine join.
-    pub(crate) fn stop_undelivered_thread(&mut self, memory: &mut impl PhysicalMemory,
-        admission: GroupAdmission,
+    /// Take back what a thread has: its scratch pages, and `slot`, its part of
+    /// the program's address space, unless the program has none any more. No
+    /// Worker runs the thread, or none ever did. `free_slot` runs when nothing
+    /// refers to these pages. `EAGAIN` when something still does: the same call
+    /// goes on where this one stopped.
+    pub(crate) fn release_thread(&mut self, memory: &mut impl PhysicalMemory,
+        admission: GroupAdmission, slot: Option<(u32, u32)>, free_slot: impl FnOnce() -> Result<(), Errno>,
     ) -> Result<(), Errno> {
         if admission.record().pid == admission.record().tid { return Err(Errno::EINVAL); }
-        if self.owned(admission)?.exposure == Exposure::Stopped { return Ok(()); }
-        if self.owned(admission)?.exposure != Exposure::Exposed { return Err(Errno::EBUSY); }
-        self.request_stop(memory, admission)?;
-        self.note_quiescent(memory, admission)
-    }
-
-    /// Only the kernel launch driver can prove that no Worker construction
-    /// effect was issued. This is not a host-callable quiescence substitute.
-    pub(crate) fn release_unstarted_thread(&mut self, memory: &mut impl PhysicalMemory,
-        admission: GroupAdmission, address: u32, length: u32,
-        release_control: impl FnOnce() -> Result<(), Errno>,
-    ) -> Result<(), Errno> {
-        let member = self.owned(admission)?;
-        if admission.record().pid == admission.record().tid || member.exposure == Exposure::Quarantined
-            || matches!(member.references, References::Bound | References::Detaching) {
-            return Err(Errno::EBUSY);
+        let (key, root, control) = self.control(memory, admission)?;
+        match self.owned(admission)?.exposure {
+            Exposure::Quarantined => return Err(Errno::EBUSY),
+            Exposure::Prepared => {
+                memory.atomic_store(control + layout::REPLICA_RUN, 0)?;
+                self.replicas.get_mut(&admission.record().serial).unwrap().exposure = Exposure::Stopped;
+                self.images.get_mut(&key).ok_or(Errno::ESRCH)?.replicas.remove(&admission.record().serial);
+            }
+            Exposure::Exposed => {
+                self.request_stop(memory, admission)?;
+                self.note_quiescent(memory, admission)?;
+            }
+            Exposure::Stopped if self.owned(admission)?.pending_wait_drain => self.request_stop(memory, admission)?,
+            Exposure::Stopped => {}
         }
-        let key = member.image;
-        let (_, _, control) = self.control(memory, admission)?;
-        memory.atomic_store(control + layout::REPLICA_RUN, 0)?;
-        self.replicas.get_mut(&admission.record().serial).unwrap().exposure = Exposure::Stopped;
-        self.release_control_storage(memory, admission, address, length, true, release_control)?;
-        self.images.get_mut(&key).ok_or(Errno::ESRCH)?.replicas.remove(&admission.record().serial);
-        Ok(())
+        // One that the engine ended while it waited left its queue entry.
+        wait_queue::recycle(memory, root, control)?;
+        let (address, length) = slot.unwrap_or((0, 0));
+        self.release_control_storage(memory, admission, address, length, true, free_slot)
     }
 
     /// The ProcessTable MM supplies this exact task's reserved virtual slot.
@@ -67,53 +64,6 @@ impl Storage {
         }
         for frame in targets { memory.fill(frame * PAGE, PAGE, 0)?; }
         Ok(())
-    }
-
-    pub(crate) fn release_stopped_thread(
-        &mut self,
-        memory: &mut impl PhysicalMemory,
-        admission: GroupAdmission,
-        control_address: u32,
-        control_length: u32,
-        release_control: impl FnOnce() -> Result<(), Errno>,
-    ) -> Result<(), Errno> {
-        if control_length == 0 { return Err(Errno::EINVAL); }
-        let member = self.owned(admission)?;
-        if admission.record().pid == admission.record().tid || member.exposure != Exposure::Stopped
-        {
-            return Err(Errno::EBUSY);
-        }
-        if matches!(member.references, References::Bound | References::Detaching) { return Err(Errno::EAGAIN); }
-        if member.pending_wait_drain {
-            self.request_stop(memory, admission)?;
-        }
-        self.release_control_storage(
-            memory,
-            admission,
-            control_address,
-            control_length,
-            true,
-            release_control,
-        )
-    }
-
-    /// Once ProcessTable has discarded this exact image's MM, its virtual
-    /// control slot cannot be rebound. Scratch still belongs to the stopped
-    /// replica until its real native and SDK observations have settled.
-    pub(crate) fn release_retired_image_thread(
-        &mut self,
-        memory: &mut impl PhysicalMemory,
-        admission: GroupAdmission,
-    ) -> Result<(), Errno> {
-        let member = self.owned(admission)?;
-        if admission.record().pid == admission.record().tid || member.exposure != Exposure::Stopped {
-            return Err(Errno::EBUSY);
-        }
-        if matches!(member.references, References::Bound | References::Detaching) { return Err(Errno::EAGAIN); }
-        if member.pending_wait_drain {
-            self.request_stop(memory, admission)?;
-        }
-        self.release_control_storage(memory, admission, 0, 0, true, || Ok(()))
     }
 
     pub(crate) fn release_unconstructed_control(
@@ -342,7 +292,7 @@ mod tests {
             .unwrap();
         storage.note_quiescent(&mut memory, thread).unwrap();
         assert_eq!(
-            storage.release_stopped_thread(&mut memory, thread, ADDRESS, LENGTH, || panic!(
+            storage.release_thread(&mut memory, thread, Some((ADDRESS, LENGTH)), || panic!(
                 "metadata observer still owns this receipt"
             )),
             Err(Errno::EAGAIN)
@@ -351,7 +301,7 @@ mod tests {
             .settle_native_observation(thread, progress.token)
             .unwrap();
         storage
-            .release_stopped_thread(&mut memory, thread, ADDRESS, LENGTH, || Ok(()))
+            .release_thread(&mut memory, thread, Some((ADDRESS, LENGTH)), || Ok(()))
             .unwrap();
         assert_eq!(storage.resolve(thread.record()), Err(Errno::ESRCH));
     }
@@ -362,29 +312,21 @@ mod tests {
         let thread = thread(&mut groups, &mut storage, &mut memory, root);
         let mapped = physical_control(&storage, &memory, root);
         let before = storage.pool().unwrap().snapshot(&mut memory).unwrap().allocated_pages;
-        assert_eq!(storage.release_retired_image_thread(&mut memory, thread), Err(Errno::EBUSY));
         storage.note_quiescent(&mut memory, thread).unwrap();
         let progress = storage.prepare_progress(&memory, thread, super::super::ProgressTarget::Pool).unwrap().unwrap();
-        assert_eq!(storage.release_retired_image_thread(&mut memory, thread), Err(Errno::EAGAIN));
+        assert_eq!(storage.release_thread(&mut memory, thread, None, || Ok(())), Err(Errno::EAGAIN));
         storage.settle_native_observation(thread, progress.token).unwrap();
-        storage.release_retired_image_thread(&mut memory, thread).unwrap();
+        storage.release_thread(&mut memory, thread, None, || Ok(())).unwrap();
         assert_eq!(storage.pool().unwrap().snapshot(&mut memory).unwrap().allocated_pages, before - 2);
         assert_eq!(physical_control(&storage, &memory, root), mapped);
-        assert_eq!(storage.release_retired_image_thread(&mut memory, thread), Err(Errno::ESRCH));
+        assert_eq!(storage.release_thread(&mut memory, thread, None, || Ok(())), Err(Errno::ESRCH));
     }
 
     #[test]
-    fn native_target_pins_block_reuse_after_worker_stop_until_actual_settlement() {
+    fn native_target_pins_block_reuse_until_they_are_settled() {
         let (mut groups, mut storage, mut memory, root) = controls();
         let thread = thread(&mut groups, &mut storage, &mut memory, root);
         let calls = core::cell::Cell::new(0);
-        assert_eq!(
-            storage.release_stopped_thread(&mut memory, thread, ADDRESS, LENGTH, || {
-                calls.set(calls.get() + 1);
-                Ok(())
-            }),
-            Err(Errno::EBUSY)
-        );
         storage.note_quiescent(&mut memory, thread).unwrap();
         let target = physical_control(&storage, &memory, root);
         let pin = storage
@@ -397,7 +339,7 @@ mod tests {
             .unwrap()
             .allocated_pages;
         assert_eq!(
-            storage.release_stopped_thread(&mut memory, thread, ADDRESS, LENGTH, || {
+            storage.release_thread(&mut memory, thread, Some((ADDRESS, LENGTH)), || {
                 calls.set(calls.get() + 1);
                 Ok(())
             }),
@@ -415,7 +357,7 @@ mod tests {
         );
         storage.settle_native_observation(root, pin).unwrap();
         storage
-            .release_stopped_thread(&mut memory, thread, ADDRESS, LENGTH, || {
+            .release_thread(&mut memory, thread, Some((ADDRESS, LENGTH)), || {
                 calls.set(calls.get() + 1);
                 Ok(())
             })
@@ -460,7 +402,7 @@ mod tests {
         }
         let calls = core::cell::Cell::new(0);
         assert_eq!(
-            storage.release_stopped_thread(&mut memory, thread, ADDRESS, LENGTH, || {
+            storage.release_thread(&mut memory, thread, Some((ADDRESS, LENGTH)), || {
                 calls.set(1);
                 Ok(())
             }),
@@ -475,7 +417,7 @@ mod tests {
             .atomic_store(descriptor.replica + layout::REPLICA_WAIT_NODE, 0)
             .unwrap();
         storage
-            .release_stopped_thread(&mut memory, thread, ADDRESS, LENGTH, || {
+            .release_thread(&mut memory, thread, Some((ADDRESS, LENGTH)), || {
                 calls.set(1);
                 Ok(())
             })

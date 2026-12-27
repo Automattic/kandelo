@@ -1,4 +1,4 @@
-import { receiveGroupedWorkerInitialization } from "./grouped-worker-initialization";
+import { openWorkerInitialization } from "./grouped-worker-initialization";
 import { centralizedWorkerMain, centralizedThreadWorkerMain } from "./worker-main";
 import {
   isDirectPrepareMessage,
@@ -101,12 +101,8 @@ sw.onmessage = (e: MessageEvent) => {
       return () => { port.onmessage = null; port.close(); };
     })
     : undefined;
-  const nextMessage = fromKernel
-    ? () => fromKernel.next()
-    : () => new Promise<unknown>(resolve => { sw.onmessage = event => { sw.onmessage = null; resolve(event.data); }; });
-  void (fromKernel ? fromKernel.next() : Promise.resolve(e.data)).then(first =>
-    receiveGroupedWorkerInitialization(first, nextMessage, message => sw.postMessage(message)),
-  ).finally(() => fromKernel?.close()).then(async ({ init: initData, grouped, stopped }) => {
+  void (fromKernel ? fromKernel.next().finally(() => fromKernel.close()) : Promise.resolve(e.data)).then(async (first) => {
+  const { init: initData, grouped, stopped } = openWorkerInitialization(first);
   // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] Before
   // the fence that lets the kernel end this Worker, collect every instance
   // on a shared memory while their Memory objects are still alive.
