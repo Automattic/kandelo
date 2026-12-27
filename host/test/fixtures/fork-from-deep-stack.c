@@ -3,9 +3,9 @@
 // The child rebuilds its parent's stack and goes on in it, so where the parent
 // can make a system call, the child must be able to. Every try runs in a
 // process of its own: one that goes too deep dies with SIGSEGV, as any that
-// runs out of stack, or for now with SIGILL if that happens in a function of
-// the host. Halving finds the last level that does not, to the frame. A child
-// that needs a little more than its parent dies only there or just before.
+// runs out of stack, also if that happens in a function of the host. Halving
+// finds the last level that does not, to the frame. A child that needs a
+// little more than its parent dies only there or just before.
 //
 // With an argument it forks once, from that many levels.
 #include <signal.h>
@@ -38,7 +38,7 @@ static int fork_from(int levels) {
   }
   int status;
   if (child < 0 || waitpid(child, &status, 0) != child) exit(1);
-  if (WIFSIGNALED(status) && (WTERMSIG(status) == SIGSEGV || WTERMSIG(status) == SIGILL)) return 0;
+  if (WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV) return 0;
   if (status != 0) {
     printf("status %x after a fork from %d levels\n", status, levels);
     exit(1);

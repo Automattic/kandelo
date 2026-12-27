@@ -10,7 +10,7 @@ import type { RealtimeClockBinding } from "./vfs/time";
 import type { DirectKernelAttachment, DirectKernelPreparation } from "./kernel-worker";
 import type { MemoryGroupTaskReceipt } from "./memory-group-protocol";
 import type { ThreadTlsAllocation } from "./thread-slots";
-import type { WasmIndirectCallTrap } from "./trap-signals";
+import type { ImportFailureTrap, WasmIndirectCallTrap } from "./trap-signals";
 import { MEMORY_GROUP_PROTOCOL, type ProcessForkMode } from "./generated/abi";
 
 export type ForkMemoryOwnership = "copied" | "borrowed";
@@ -364,7 +364,7 @@ export interface WorkerErrorMessage {
   pid: number;
   message: string;
   /** A native trap whose message has been replaced with the platform diagnostic. */
-  importFailureTrap?: "unreachable";
+  importFailureTrap?: ImportFailureTrap;
   wasmIndirectCallTrap?: WasmIndirectCallTrap;
 }
 

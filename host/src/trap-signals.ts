@@ -192,6 +192,20 @@ export function signalExitStatus(signum: number): number {
   return 128 + signum;
 }
 
+export type ImportFailureTrap = "unreachable" | "stack overflow";
+
+/**
+ * How the program ends after `error` stopped one of its imports. The Worker
+ * traps with `unreachable` then, so that the program cannot catch it. But an
+ * import runs on the program's stack, and when that is full, it is the
+ * program that ran out of stack, not the platform that failed.
+ */
+export function importFailureTrap(error: unknown): ImportFailureTrap {
+  // The message alone: a stack trace names functions, not the failure.
+  const message = error instanceof Error ? error.message : error;
+  return classifyWasmCrashSignal(message)?.category === "stack" ? "stack overflow" : "unreachable";
+}
+
 /**
  * What to add to the diagnostic of a failure whose text matches no trap here,
  * or nothing. Engines change their wording, and browsers that no test runs

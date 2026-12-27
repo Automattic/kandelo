@@ -297,7 +297,7 @@ import {
 // native channel-syscall binaries (mariadbd, dinit, dash, coreutils,
 // everything compiled by wasm32-posix) never trigger.
 import { isWasiModule, wasiModuleDefinesMemory } from "./wasi-detect";
-import { observeWasmIndirectCallTrap } from "./trap-signals";
+import { importFailureTrap, observeWasmIndirectCallTrap } from "./trap-signals";
 import { synchronizeReceivedSharedWasmMemory } from "./shared-wasm-memory-growth";
 import { noteProcessMemoryInstance } from "./wasm-instance-retention";
 import { instantiateOnProcessMemory, instantiateOnProcessMemoryAsync } from "./instance-memory-size";
@@ -5530,7 +5530,7 @@ export async function centralizedWorkerMain(
         type: "error",
         pid: initData.pid,
         message: `Kernel worker failed: ${errMsg}`,
-        importFailureTrap: failure ? "unreachable" : undefined,
+        importFailureTrap: failure && importFailureTrap(failure.error),
         wasmIndirectCallTrap: failure ? undefined : observeWasmIndirectCallTrap(err),
       } satisfies WorkerToHostMessage);
     } catch (retirementError) {
@@ -7302,7 +7302,7 @@ export async function centralizedThreadWorkerMain(
       type: "error",
       pid,
       message: `Thread worker failed: ${message}`,
-      importFailureTrap: failure ? "unreachable" : undefined,
+      importFailureTrap: failure && importFailureTrap(failure.error),
       wasmIndirectCallTrap: failure ? undefined : observeWasmIndirectCallTrap(err),
     } satisfies WorkerToHostMessage);
   }

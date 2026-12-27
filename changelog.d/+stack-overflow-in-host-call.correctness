@@ -1,0 +1,1 @@
+**A program that runs out of stack always ends with `SIGSEGV`.** If the stack ran out inside code that the host runs for the program, for example during a `fork` from deep recursion, the program ended with `SIGILL`
