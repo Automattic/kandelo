@@ -97,6 +97,11 @@ wasm = "ipcs.wasm"
 fork_instrumentation = "disabled"
 
 [[outputs]]
+name = "ldd"
+wasm = "ldd.wasm"
+fork_instrumentation = "disabled"
+
+[[outputs]]
 name = "locale"
 wasm = "locale.wasm"
 fork_instrumentation = "disabled"

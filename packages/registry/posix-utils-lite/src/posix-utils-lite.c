@@ -818,6 +818,7 @@ static int util_msgfmt(int argc, char **argv) {
 }
 
 #include "gencat.h"
+#include "ldd.h"
 
 static void emit_po_string(FILE *out, const char *s, size_t n) {
     fputs("msgid \"", out);
@@ -1715,6 +1716,7 @@ static int dispatch(const char *name, int argc, char **argv) {
     if (streq(name, "iconv")) return util_iconv(argc, argv);
     if (streq(name, "ipcrm")) return util_ipcrm(argc, argv);
     if (streq(name, "ipcs")) return util_ipcs(argc, argv);
+    if (streq(name, "ldd")) return util_ldd(argc, argv);
     if (streq(name, "locale")) return util_locale(argc, argv);
     if (streq(name, "man")) return util_man(argc, argv);
     if (streq(name, "more")) return util_more(argc, argv);

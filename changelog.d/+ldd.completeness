@@ -1,0 +1,1 @@
+**Guests have an `ldd` command.** It lists the shared libraries a program or library needs, in the form Linux and the BSDs print. Build systems run it: GLib's introspection scanner uses it to find the libraries a program loads. Kandelo's `ldd` reads the files and never runs the program.

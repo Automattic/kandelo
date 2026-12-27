@@ -228,6 +228,7 @@
 /usr/bin/iconv f 0755 0 0 artifact=programs/wasm32/posix-utils-lite/iconv.wasm package=posix-utils-lite lazy_url=binaries/programs/wasm32/posix-utils-lite/iconv.wasm
 /usr/bin/ipcrm f 0755 0 0 artifact=programs/wasm32/posix-utils-lite/ipcrm.wasm package=posix-utils-lite lazy_url=binaries/programs/wasm32/posix-utils-lite/ipcrm.wasm
 /usr/bin/ipcs f 0755 0 0 artifact=programs/wasm32/posix-utils-lite/ipcs.wasm package=posix-utils-lite lazy_url=binaries/programs/wasm32/posix-utils-lite/ipcs.wasm
+/usr/bin/ldd f 0755 0 0 artifact=programs/wasm32/posix-utils-lite/ldd.wasm package=posix-utils-lite lazy_url=binaries/programs/wasm32/posix-utils-lite/ldd.wasm
 /usr/bin/locale f 0755 0 0 artifact=programs/wasm32/posix-utils-lite/locale.wasm package=posix-utils-lite lazy_url=binaries/programs/wasm32/posix-utils-lite/locale.wasm
 /usr/bin/man f 0755 0 0 artifact=programs/wasm32/posix-utils-lite/man.wasm package=posix-utils-lite lazy_url=binaries/programs/wasm32/posix-utils-lite/man.wasm
 /bin/more f 0755 0 0 artifact=programs/wasm32/posix-utils-lite/more.wasm package=posix-utils-lite lazy_url=binaries/programs/wasm32/posix-utils-lite/more.wasm
