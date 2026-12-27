@@ -1,0 +1,1 @@
+**Programs can fork with a library that needs nothing from the others.** A forked child stopped with a segmentation fault when such a library, for example ICU's data library, was loaded after one that does. PHP's `php-fpm` could not start its workers for this reason.

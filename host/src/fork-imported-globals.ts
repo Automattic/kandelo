@@ -816,31 +816,31 @@ export class ForkImportedGlobalPlanner {
     }
   }
 
-  instantiationOrder(): number[] {
+  /**
+   * An order that starts each activation after the ones it imports from.
+   * Many orders can do that. This one stays as close to `preferred` as it can,
+   * so a valid `preferred` comes back unchanged.
+   */
+  instantiationOrder(preferred?: readonly number[]): number[] {
     const ids = [...this.activations.keys()].sort((left, right) => left - right);
-    const dependencies = new Map<number, Set<number>>(
-      ids.map((id) => [id, new Set(this.dependenciesFor(id))]),
+    const remaining = new Set(preferred?.filter((id) => this.activations.has(id)));
+    for (const id of ids) remaining.add(id);
+    const dependencies = new Map<number, number[]>(
+      ids.map((id) => [id, this.dependenciesFor(id)]),
     );
     const order: number[] = [];
-    const remaining = new Set(ids);
     while (remaining.size !== 0) {
-      const ready = [...remaining]
-        .filter((id) =>
-          [...dependencies.get(id)!].every(
-            (dependency) => !remaining.has(dependency),
-          ))
-        .sort((left, right) => left - right);
-      if (ready.length === 0) {
+      const next = [...remaining].find((id) =>
+        dependencies.get(id)!.every((dependency) => !remaining.has(dependency)));
+      if (next === undefined) {
         const cycle = [...remaining].sort((left, right) => left - right);
         throw new Error(
           `${this.label}: imported-global provider cycle among activations `
           + cycle.join(", "),
         );
       }
-      for (const id of ready) {
-        remaining.delete(id);
-        order.push(id);
-      }
+      remaining.delete(next);
+      order.push(next);
     }
     return order;
   }

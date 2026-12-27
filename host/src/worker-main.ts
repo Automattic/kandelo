@@ -4714,7 +4714,7 @@ export async function centralizedWorkerMain(
             activationId === undefined ? [] : [activationId],
           ),
         ];
-        const plannedOrder = importedStatePlanner.instantiationOrder();
+        const plannedOrder = importedStatePlanner.instantiationOrder(archivedOrder);
         if (
           archivedOrder.length !== plannedOrder.length ||
           archivedOrder.some(

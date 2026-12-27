@@ -258,6 +258,13 @@ describe.each([["wasm32", "sysroot"], ["wasm64", "sysroot64"]])("%s programs lin
     expect(await machine.run("/bin/program-all")).toEqual({ exitCode: 0, stderr: "", stdout: "silent=111 one=1 three=1\n" });
   });
 
+  it.skipIf(!ready)("lets a program fork with a library of data loaded last", { timeout: 60_000 }, async () => {
+    const library = (name: string): [string, string] => [`/usr/lib/${name}.so.1`, join(out, `${name}.so.1`)];
+    await boot({ "/bin/program-data": join(out, "program-data.wasm"), ...Object.fromEntries(["libone", "libdata"].map(library)) });
+    expect(await machine.run("/bin/program-data")).toEqual({ exitCode: 0, stderr: "", stdout: "child=15\n" });
+    expect(machine.diagnostics).toEqual([]);
+  });
+
   it.skipIf(!ready).each([
     ["a missing library", { "/usr/lib/libtop.so.1": undefined }, "library not found in the library search path: libtop.so.1"],
     ["a missing dependency of a library", { "/usr/lib/libbase.so.1": undefined },
