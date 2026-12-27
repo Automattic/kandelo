@@ -1,0 +1,1 @@
+**A program can use up to 4 GiB of memory on Node.** Every program was limited to 1 GiB, too little for LLVM's `llvm-tblgen` and for clang on its largest files. A program now asks for more when it is linked, with `-Wl,--max-memory=4294901760`. Programs that don't ask, and programs in browsers, keep their limits.

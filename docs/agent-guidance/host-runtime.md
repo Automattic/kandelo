@@ -94,8 +94,12 @@ calls back, and an allocation made for its side effect does not happen.
 That budget is also visible to the guest, and must stay that way. A process
 address space is a bounded Wasm linear memory, so `getrlimit(RLIMIT_AS)`
 reports the real per-process ceiling rather than `RLIM_INFINITY` — it is the
-only way a program can discover a bound that differs by device (1 GiB under
-the desktop profile, 256 MiB under the constrained one). Software that sizes
+only way a program can discover a bound that differs by device (just under
+4 GiB on Node, 1 GiB under the browser's desktop profile, 256 MiB under the
+constrained one) and by program: one that doesn't ask for more when it is
+linked gets 1 GiB at most. A 32-bit address at or above 2 GiB reaches
+JavaScript as a negative number, so convert every address a program passes
+with `checkedWasmGuestPointerOffset`. Software that sizes
 one large allocation from a compile-time default is the case that breaks:
 TyrQuake's 256 MiB default heap is the entire address space under the
 constrained budget, so the Quake demo died at startup on iOS alone. Port such

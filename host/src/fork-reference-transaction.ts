@@ -1,3 +1,4 @@
+import { checkedWasmGuestPointerOffset } from "./wasm-guest-pointer";
 import {
   type ForkReferenceRecipeEntry,
   type ForkReferenceRecipeNode,
@@ -1737,14 +1738,11 @@ export class ForkReferenceTransaction {
     context: string,
   ): { offset: number; length: number } {
     this.assertU32(byteLength, `${context} byte length`);
-    const offset = typeof pointer === "bigint" ? Number(pointer) : pointer;
-    if (
-      !Number.isSafeInteger(offset)
-      || offset < 0
-      || (typeof pointer === "bigint" && BigInt(offset) !== pointer)
-    ) {
-      throw new RangeError(`${context} has an invalid guest pointer`);
-    }
+    const offset = checkedWasmGuestPointerOffset(
+      pointer,
+      typeof pointer === "bigint" ? 8 : 4,
+      context,
+    );
     const memoryLength = processMemoryByteLength(this.requireMemory());
     if (offset > memoryLength || byteLength > memoryLength - offset) {
       throw new RangeError(`${context} exceeds WebAssembly memory`);

@@ -1103,6 +1103,9 @@ fn build_clang_args_internal(
                 None => glue_sources(toolchain, links_cxx_runtime(toolchain, language, &filtered)),
             };
             args.extend(glue.leading);
+            // Before the caller's arguments, because wasm-ld takes the last:
+            // a program that needs more than the default can ask for it.
+            args.push(format!("-Wl,--max-memory={MAX_EXECUTABLE_MEMORY_SIZE}"));
             if parsed.link_dl {
                 args.push("-Wl,--kandelo-fork-for-plugins".into());
             }

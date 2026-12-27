@@ -1,10 +1,11 @@
 /**
  * RLIMIT_AS reports the address space a process actually has.
  *
- * Kandelo caps every process at a real Wasm memory ceiling that the host
- * chooses per device — 1 GiB under the desktop memory profile, 256 MiB under
- * the constrained profile browsers on small-reservation-pool devices (iOS
- * Safari) select. That bound is invisible to a guest unless getrlimit reports
+ * Kandelo caps every process at a real Wasm memory ceiling: the smaller of what
+ * the program declares (1 GiB unless its link asks for more) and what the host
+ * allows — just under 4 GiB on Node, 1 GiB under the desktop memory profile,
+ * 256 MiB under the constrained profile browsers on small-reservation-pool
+ * devices (iOS Safari) select. That bound is invisible to a guest unless getrlimit reports
  * it, and a guest told the limit is infinite will size allocations it cannot
  * have. See host/src/runtime-memory-profile.ts for why the budgets differ.
  */
@@ -52,6 +53,17 @@ describe("RLIMIT_AS describes the process address space", () => {
       expect(hard).toBeGreaterThan(declared / 2);
     },
   );
+
+  it("lets a program that asks for it use addresses above 2 GiB", async () => {
+    const result = await runCentralizedProgram({
+      programPath: join(__dirname, "../../examples/high_memory_test.wasm"),
+      argv: ["high-memory-test"],
+      useDefaultRootfs: false,
+      timeout: 30_000,
+    });
+    expect(result.stdout).toBe("HIGH_MEMORY_PASS\n");
+    expect(result.exitCode).toBe(0);
+  });
 
   it("tracks the host's ceiling rather than reporting a constant", async () => {
     const [desktop, constrained] = await Promise.all(

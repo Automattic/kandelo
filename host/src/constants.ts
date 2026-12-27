@@ -32,6 +32,14 @@ export { CH_DATA_SIZE, CH_HEADER_SIZE, CH_TOTAL_SIZE } from "./generated/abi";
 export const DEFAULT_MAX_PAGES = PROCESS_MEMORY_DEFAULT_MAX_PAGES;
 
 /**
+ * The most pages Node lets a program have, just under 4 GiB. A program gets
+ * this only if its link asks for it with `--max-memory=`; the SDK's default
+ * is `DEFAULT_MAX_PAGES`. Browsers have less address space to spare, so they
+ * keep to their memory profile (`runtime-memory-profile.ts`).
+ */
+export const NODE_MAX_PAGES = 65_535;
+
+/**
  * Default ceiling for the kernel's own wasm address space (1 GiB).
  *
  * The kernel Wasm starts at its memory import's declared minimum and grows

@@ -189,6 +189,7 @@ const TEST_PROGRAMS = [
   "masked_wait_wake_test.c",
   "rlimit_fsize_test.c",
   "rlimit_as_test.c",
+  "high_memory_test.c",
   "kernel_scratch_browser_test.c",
   "socket_timeout_options_test.c",
   "unix_listener_exec_test.c",
@@ -245,7 +246,13 @@ const WASM64_TEST_PROGRAMS = [...new Set([
   ...readBrowserMemory64FixtureSources().map(source => basename(source)),
 ])];
 
+/** Options a program needs beyond the usual ones. */
+const TEST_PROGRAM_OPTIONS: Readonly<Record<string, readonly string[]>> = {
+  "high_memory_test.c": ["-pthread", "-Wl,--max-memory=4294901760"],
+};
+
 const FORK_INSTRUMENTED_PROGRAMS = new Set([
+  "high_memory_test.c",
   "channel_request_validation_test.c",
   "setpgid_group_test.c",
   "cpu_time_test.c",
@@ -318,9 +325,10 @@ function compileCTestProgram(
   src: string,
   out: string,
   forkInstrument: boolean,
+  options: readonly string[] = [],
 ): void {
   if (!forkInstrument) {
-    execFileSync("wasm32posix-cc", [src, "-o", out], {
+    execFileSync("wasm32posix-cc", [src, ...options, "-o", out], {
       cwd: repoRoot,
       stdio: "pipe",
     });
@@ -329,7 +337,7 @@ function compileCTestProgram(
 
   const linked = `${out}.linked`;
   try {
-    execFileSync("wasm32posix-cc", [src, "-o", linked], {
+    execFileSync("wasm32posix-cc", [src, ...options, "-o", linked], {
       cwd: repoRoot,
       stdio: "pipe",
     });
@@ -469,7 +477,7 @@ export async function setup() {
     if (!programFixtureNeedsRebuild(src, out, contract)) continue;
 
     console.log(`[global-setup] Compiling ${cFile}...`);
-    compileCTestProgram(src, out, FORK_INSTRUMENTED_PROGRAMS.has(cFile));
+    compileCTestProgram(src, out, FORK_INSTRUMENTED_PROGRAMS.has(cFile), TEST_PROGRAM_OPTIONS[cFile]);
     stampProgramFixture(src, out, contract);
   }
 
