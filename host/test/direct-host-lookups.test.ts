@@ -61,16 +61,18 @@ it("answers host lookups in the program's thread as the channel does", async () 
   expect(channel.output).toContain("list /mnt: entries, work 1 times");
   expect(direct.output).toBe(channel.output);
   expect(direct.status).toBe(0);
-  const count = (name: "Stat" | "Lstat" | "Access" | "Open" | "Openat" | "Fstatat" | "Getcwd") =>
+  const count = (name: "Stat" | "Lstat" | "Access" | "Open" | "Openat" | "Fstatat" | "Getcwd"
+    | "Chdir" | "Fchdir" | "Readlink" | "Readlinkat") =>
     direct.counts?.find(({ nr }) => nr === ABI_SYSCALLS[name]) ?? { direct: 0, fallback: 0 };
   const context = JSON.stringify(direct.counts);
-  for (const name of ["Stat", "Lstat", "Access", "Fstatat", "Getcwd"] as const) {
+  for (const name of ["Stat", "Lstat", "Access", "Fstatat", "Getcwd", "Chdir", "Fchdir", "Readlink", "Readlinkat"] as const) {
     expect(count(name).fallback, `${name}: ${context}`).toBe(0);
+    expect(count(name).direct, `${name}: ${context}`).toBeGreaterThan(0);
   }
   expect(count("Lstat").direct + count("Stat").direct + count("Fstatat").direct, context).toBeGreaterThanOrEqual(40);
   // An open of a host file makes a descriptor only the kernel Worker can
   // hold; one that finds nothing ends in the program's thread.
   const opens = count("Open").fallback + count("Openat").fallback;
   expect(opens, context).toBeGreaterThanOrEqual(3);
-  expect(opens, context).toBeLessThanOrEqual(6);
+  expect(opens, context).toBeLessThanOrEqual(8);
 }, 120_000);

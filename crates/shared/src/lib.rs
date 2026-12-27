@@ -438,7 +438,7 @@ pub mod direct_entry {
 
     /// The syscall numbers the direct entry may run, before any per-call
     /// check.
-    pub const SYSCALLS: [u32; 74] = [
+    pub const SYSCALLS: [u32; 78] = [
         Syscall::Getpid as u32,
         Syscall::Getppid as u32,
         // Returns at once on either path; see docs/in-thread-kernel.md.
@@ -526,6 +526,10 @@ pub mod direct_entry {
         Syscall::Umask as u32,
         Syscall::Uname as u32,
         Syscall::Getcwd as u32,
+        Syscall::Chdir as u32,
+        Syscall::Fchdir as u32,
+        Syscall::Readlink as u32,
+        Syscall::Readlinkat as u32,
         // Within the memory the process already has.
         Syscall::Mmap as u32,
         Syscall::Munmap as u32,

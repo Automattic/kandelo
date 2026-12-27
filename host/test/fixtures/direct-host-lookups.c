@@ -23,6 +23,12 @@ static void look(const char *path) {
     show("lstat", path, lstat(path, &st), &st);
     show("stat", path, stat(path, &st), &st);
     printf("access %s: %s\n", path, access(path, R_OK) ? strerror(errno) : "ok");
+    char target[64];
+    ssize_t length = readlink(path, target, sizeof target);
+    if (length < 0) printf("readlink %s: %s\n", path, strerror(errno));
+    else printf("readlink %s: %.*s\n", path, (int)length, target);
+    length = readlinkat(AT_FDCWD, path, target, 3);
+    if (length >= 0) printf("readlinkat %s: %.*s\n", path, (int)length, target);
 }
 
 static void list(const char *path) {
@@ -52,6 +58,11 @@ int main(int argc, char **argv) {
             for (int i = 0; i < count; i++) lstat(paths[p], &st);
             clock_gettime(CLOCK_MONOTONIC, &b);
             printf("%s %.1f us\n", paths[p],
+                ((b.tv_sec - a.tv_sec) * 1e6 + (b.tv_nsec - a.tv_nsec) / 1e3) / count);
+            clock_gettime(CLOCK_MONOTONIC, &a);
+            for (int i = 0; i < count; i++) free(realpath(paths[p], NULL));
+            clock_gettime(CLOCK_MONOTONIC, &b);
+            printf("realpath %s %.1f us\n", paths[p],
                 ((b.tv_sec - a.tv_sec) * 1e6 + (b.tv_nsec - a.tv_nsec) / 1e3) / count);
         }
         return 0;
@@ -86,6 +97,19 @@ int main(int argc, char **argv) {
     look("one/moved");
     must(mkdir("made", 0750) == 0 && symlink("made", "linked") == 0, "mkdir");
     look("linked");
+
+    char *real = realpath("inside/../../one/two/three", NULL);
+    printf("realpath %s\n", real ? real : strerror(errno));
+    free(real);
+    int here = open(".", O_RDONLY | O_DIRECTORY);
+    must(here >= 0 && chdir("inside/three") == 0 && getcwd(cwd, sizeof cwd), "chdir inside");
+    printf("cwd %s\n", cwd);
+    printf("chdir none: %s\n", chdir("none") ? strerror(errno) : "ok");
+    printf("chdir file: %s\n", chdir("../../moved") ? strerror(errno) : "ok");
+    must(getcwd(cwd, sizeof cwd) != NULL, "getcwd");
+    printf("cwd %s\n", cwd);
+    must(fchdir(here) == 0 && close(here) == 0 && getcwd(cwd, sizeof cwd), "fchdir");
+    printf("cwd %s\n", cwd);
 
     // Opening: a missing name, an existing file, and creating one.
     printf("open none: %s\n", open("one/none", O_RDONLY) < 0 ? strerror(errno) : "opened");
