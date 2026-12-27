@@ -1,10 +1,12 @@
 /* Loads libuser.so and uses it from the program, a thread and a fork child.
+ * `opener early` starts the thread before it loads the library.
  * `opener <count>` instead runs itself <count> times, one after another. */
 #include <dlfcn.h>
 #include <pthread.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -16,6 +18,14 @@ static void *check(void *start)
 {
     int first = step(), second = step();
     return (void *)(long)(first == (long)start + 1 && second == (long)start + 3 && calls() == 4);
+}
+
+static pthread_barrier_t loaded;
+
+static void *check_when_loaded(void *start)
+{
+    pthread_barrier_wait(&loaded);
+    return check(start);
 }
 
 static int run_copies(const char *self, int count)
@@ -33,7 +43,11 @@ static int run_copies(const char *self, int count)
 
 int main(int argc, char **argv)
 {
-    if (argc > 1) return run_copies("/bin/opener", atoi(argv[1]));
+    int early = argc > 1 && !strcmp(argv[1], "early");
+    if (argc > 1 && !early) return run_copies("/bin/opener", atoi(argv[1]));
+    pthread_t thread;
+    if (early && (pthread_barrier_init(&loaded, 0, 2) || pthread_create(&thread, 0, check_when_loaded, (void *)9L)))
+        return 1;
     void *library = dlopen("libuser.so", RTLD_NOW);
     if (!library) {
         printf("dlopen: %s\n", dlerror());
@@ -43,9 +57,10 @@ int main(int argc, char **argv)
     calls = (int (*)(void))dlsym(library, "user_calls");
     int program = check((void *)5L) != 0;
 
-    pthread_t thread;
     void *in_thread = 0;
-    if (pthread_create(&thread, 0, check, (void *)9L) || pthread_join(thread, &in_thread)) return 1;
+    if (early) pthread_barrier_wait(&loaded);
+    else if (pthread_create(&thread, 0, check, (void *)9L)) return 1;
+    if (pthread_join(thread, &in_thread)) return 1;
 
     int status = 1;
     pid_t child = fork();

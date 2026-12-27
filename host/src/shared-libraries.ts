@@ -18,8 +18,10 @@
  * itself and takes the module only if it was compiled from the same bytes.
  *
  * Lifetime. A process record holds the images its Worker received, because a
- * fork child or thread must receive them too. Nothing else holds an image
- * beyond the module cache's bounded retention window.
+ * fork child or thread must receive them too. A program's compiled module
+ * holds the libraries it was linked against that this worker found, and the
+ * large ones its processes reported. Nothing else holds an image beyond the
+ * module cache's bounded retention window.
  */
 import { LOADER3_LIBRARY_PATH } from "./generated/program-extensions";
 import { createLibraryImage, libraryFacts, type LibraryImage } from "./library-image";
@@ -79,6 +81,16 @@ const sameBytes = (left: Uint8Array, right: Uint8Array | undefined): boolean =>
 /** Up to 128 MiB of libraries stay for 30 seconds after their last user. */
 const RETENTION = { maxBytes: 128 * 1024 * 1024, idleMs: 30_000 };
 
+/**
+ * A reported library this large stays compiled as long as the module of the
+ * program that reported it, whatever `RETENTION` allows.
+ *
+ * WHY: `prepare` does not follow a program's run path, which is how clang
+ * finds LLVM's two libraries of 120 and 222 MB. They do not fit in the window,
+ * so a build compiled them again for most files.
+ */
+const LARGE_BYTES = 16 * 1024 * 1024;
+
 export class SharedLibraries {
   readonly #modules = new WasmModuleCache({ retention: RETENTION });
   readonly #ordinary = new Images();
@@ -90,6 +102,8 @@ export class SharedLibraries {
   /** The images of each program's last launch, which hold until it starts
    * even a library too large to retain. */
   readonly #prepared = new WeakMap<WebAssembly.Module, readonly LibraryImage[]>();
+  /** The large libraries each program's processes reported, by path. */
+  readonly #reported = new WeakMap<WebAssembly.Module, Map<string, LibraryImage>>();
   #compiles = 0;
 
   constructor(
@@ -225,19 +239,26 @@ export class SharedLibraries {
    * Worker's process record is gone, so this listens to the Worker itself.
    * `own` gives an image to the Worker's process: its later threads and fork
    * children load the same library, and what it compiled is its own to use.
-   * In a memory group it is what this host compiled for it.
+   * In a memory group it is what this host compiled for it. It answers the
+   * program that process runs, if it still does.
    */
   listen(
     worker: { on(event: "message", handler: (message: unknown) => void): unknown },
-    own?: (image: LibraryImage) => void,
+    own?: (image: LibraryImage) => WebAssembly.Module | undefined,
   ): void {
     worker.on("message", (raw) => {
       const message = raw as WorkerToHostMessage;
       if (message.type === "library_read") return answerLibraryRead(message, this.reader);
       if (message.type !== "library_compiled" && message.type !== "library_requested") return;
-      if (message.type === "library_compiled") own?.(message.image);
+      let program: WebAssembly.Module | undefined;
+      if (message.type === "library_compiled") {
+        program = own?.(message.image);
+        const received = new Int32Array(message.received);
+        Atomics.store(received, 0, 1);
+        Atomics.notify(received, 0);
+      }
       const shared = message.type === "library_compiled"
-        ? this.report(message.path, message.image)
+        ? this.report(message.path, message.image, program)
         : this.requested(message.path).then((image) => { if (image) own?.(image); });
       shared.catch((error: unknown) => {
         // The program is not affected; later launches compile the file again.
@@ -246,16 +267,23 @@ export class SharedLibraries {
     });
   }
 
-  /** Share `image` if it holds the content of the file at `path`. */
-  async report(path: string, image: LibraryImage): Promise<void> {
+  /** Share `image`, which a process of `program` compiled, if it holds the
+   * content of the file at `path`. */
+  async report(path: string, image: LibraryImage, program?: WebAssembly.Module): Promise<void> {
     this.#compiles += 1;
     const { version } = image;
-    if (this.#ordinary.get(version) || await this.files.version(path) !== version) return;
-    const bytes = await this.files.read(path);
-    if (!bytes || await this.files.version(path) !== version) return;
-    const digest = await sha256(bytes);
-    if (!sameBytes(digest, image.templateId) || this.#ordinary.get(version)) return;
-    this.#hold(image, this.#ordinary);
+    if (!this.#ordinary.get(version)) {
+      if (await this.files.version(path) !== version) return;
+      const bytes = await this.files.read(path);
+      if (!bytes || await this.files.version(path) !== version) return;
+      const digest = await sha256(bytes);
+      if (!sameBytes(digest, image.templateId)) return;
+      if (!this.#ordinary.get(version)) this.#hold(image, this.#ordinary);
+    }
+    if (!program || image.bytes.byteLength < LARGE_BYTES) return;
+    let reported = this.#reported.get(program);
+    if (!reported) this.#reported.set(program, reported = new Map());
+    reported.set(path, this.#ordinary.get(version)!);
   }
 
   /** Share the library at `path`, which a program in a memory group opened. */

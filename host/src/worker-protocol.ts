@@ -389,4 +389,7 @@ export interface LibraryCompiledMessage {
   /** The file libc read, in the machine's namespace. */
   path: string;
   image: LibraryImage;
+  /** One word the kernel worker sets to 1, and notifies, once the process's
+   * later threads and fork children will receive the image. */
+  received: SharedArrayBuffer;
 }

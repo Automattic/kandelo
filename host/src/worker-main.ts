@@ -51,6 +51,7 @@ import {
 } from "./dylink";
 import {
   createLibraryImage,
+  installCompiledImage,
   installLibraryImages,
   libraryImageByVersion,
   libraryImageOf,
@@ -969,6 +970,7 @@ function buildKernelImports(
       tlsPtr: number | bigint,
       ctidPtr: number | bigint,
     ): number => {
+      processHadThreads = true;
       const SYS_CLONE_NR = ABI_SYSCALLS.Clone;
       const view = processDataView(memory);
       const base = channelOffset;
@@ -1637,7 +1639,8 @@ function installedGroupedSideModule(
   };
 }
 
-/** How this Worker gives the kernel worker a library it compiled. */
+/** How this Worker gives the kernel worker a library it compiled, or asks it
+ * to compile one. */
 let shareLibrary: ((path: string, image?: LibraryImage) => void) | undefined;
 type LibraryReader = (bytes: Uint8Array, loader: LoaderVersion) => LibraryRead;
 /** Have the kernel worker read a library that nobody has read. */
@@ -1652,15 +1655,27 @@ export function setLibraryReader(reader: LibraryReader): void {
  * later versions hold. */
 const libraryOf = (bytes: Uint8Array, loader: LoaderVersion | null | undefined): LibraryFacts =>
   decodeLibraryFacts(readLibrary(bytes, loader ?? 2).facts);
+/** Whether this Worker's process has, or had, a thread besides this one. */
+let processHadThreads = false;
 
-function connectLibraries(port: MessagePort, images: readonly LibraryImage[] | undefined): void {
+function connectLibraries(
+  port: MessagePort, images: readonly LibraryImage[] | undefined, threaded: boolean,
+): void {
   installLibraryImages(images);
   setLibraryReader((bytes, loader) =>
     askForLibrary((message) => port.postMessage(message satisfies WorkerToHostMessage), bytes, loader));
+  processHadThreads = threaded;
   shareLibrary = (path, image) => {
-    port.postMessage((image
-      ? { type: "library_compiled", path, image }
-      : { type: "library_requested", path }) satisfies WorkerToHostMessage);
+    if (!image) {
+      port.postMessage({ type: "library_requested", path } satisfies WorkerToHostMessage);
+      return;
+    }
+    const received = new SharedArrayBuffer(4);
+    port.postMessage({ type: "library_compiled", path, image, received } satisfies WorkerToHostMessage);
+    // WHY wait: the next request can be a fork or a new thread, whose Worker
+    // needs the image to find what the fork archive names.
+    Atomics.wait(new Int32Array(received), 0, 0);
+    installCompiledImage(image, processHadThreads);
   };
 }
 
@@ -2518,9 +2533,12 @@ export function buildDlopenImports(
       try { return guestModulePath(key) ?? key; } catch { return key; }
     });
   };
-  let inspected: {
-    source: number; bytes: Uint8Array<ArrayBuffer>; module: WebAssembly.Module; read: LibraryRead; facts: LibraryFacts;
-  } | undefined;
+  /** Libraries libc inspected and has not mapped yet, by the address of their
+   * bytes. libc inspects a library's dependencies before it maps it. */
+  const inspected = new Map<number, {
+    bytes: Uint8Array<ArrayBufferLike>; module: WebAssembly.Module; read: LibraryRead; facts: LibraryFacts;
+  }>();
+  let lastInspected = 0;
   let preparedGuestModule: { name: string; module: WebAssembly.Module } | undefined;
   function mapGuestModule(
     version: LoaderVersion,
@@ -2576,9 +2594,10 @@ export function buildDlopenImports(
         return transaction;
       }
       if (action === LOADER_INSPECT) {
-        inspected = undefined;
+        lastInspected = 0;
         if (readField(1) > LOADER_MAX_LIBRARY_BYTES) return -22;
         const source = guestRange(readField(0), readField(1), "guest module bytes");
+        inspected.delete(source.offset);
         const output = guestRange(readField(2), readField(3), "guest module metadata");
         const bytes = readProcessBytes(memory, source.offset, source.length);
         // The copy and not the memory, which another thread can change: other
@@ -2606,18 +2625,19 @@ export function buildDlopenImports(
         // Too little room: answer how much libc must offer.
         if (encoded.length > output.length) return encoded.length;
         writeProcessBytes(memory, output.offset, encoded);
-        inspected = { source: source.offset, bytes, module: compiled, read, facts };
+        inspected.set(lastInspected = source.offset, { bytes, module: compiled, read, facts });
         return encoded.length;
       }
       if (action === LOADER3_NAME_VERSION && version === 3) {
         const path = guestRange(readField(1), readField(2), "guest library path");
-        if (!inspected || path.length > 4096) return -22;
-        shareLibrary?.(
-          new TextDecoder().decode(readProcessBytes(memory, path.offset, path.length)),
-          // A group compiled the translation, not the bytes inspected.
-          memory instanceof WebAssembly.Memory
-            ? createLibraryImage(readField(0), inspected.module, inspected.bytes, inspected.read) : undefined,
-        );
+        const named = inspected.get(lastInspected);
+        if (!named || path.length > 4096) return -22;
+        if (!shareLibrary) return 0;
+        // A group compiled the translation, not the bytes inspected.
+        const image = memory instanceof WebAssembly.Memory
+          ? createLibraryImage(readField(0), named.module, named.bytes as Uint8Array<ArrayBuffer>, named.read) : undefined;
+        shareLibrary(new TextDecoder().decode(readProcessBytes(memory, path.offset, path.length)), image);
+        if (image) named.bytes = new Uint8Array(image.bytes);
         return 0;
       }
       if (action === LOADER_REASON) {
@@ -2659,11 +2679,11 @@ export function buildDlopenImports(
         if (preparedGuestModule || loadedLibraries.has(name) ||
             readField(1) > LOADER_MAX_LIBRARY_BYTES) return -22;
         const source = guestRange(readField(0), readField(1), "guest module bytes");
-        const prepared = inspected;
-        inspected = undefined;
-        const reuse = prepared?.source === source.offset && prepared.bytes.length === source.length;
-        // A dependency's INSPECT replaces the one-entry cache. The caller
-        // retains the original bytes through MAP, including across a fork.
+        const prepared = inspected.get(source.offset);
+        inspected.delete(source.offset);
+        const reuse = prepared?.bytes.length === source.length;
+        // A fork child did not inspect the library. The caller retains the
+        // original bytes through MAP, including across a fork.
         const bytes = reuse ? prepared.bytes :
           readProcessBytes(memory, source.offset, source.length);
         if (reuse) rememberLibraryFacts(bytes, prepared.facts);
@@ -2678,7 +2698,7 @@ export function buildDlopenImports(
         }
         // Grouped mappings instantiate the translated artifact selected by
         // the installed path and the digest of these ordinary bytes.
-        if (reuse && memory instanceof WebAssembly.Memory)
+        if (reuse && memory instanceof WebAssembly.Memory && !libraryImageOf(bytes))
           preparedGuestModule = { name, module: prepared.module };
         ownedDlopenTransactions.add(transaction);
         return transaction;
@@ -4004,7 +4024,7 @@ export async function centralizedWorkerMain(
     () => kernelExitStatus !== null,
   );
   try {
-    connectLibraries(port, initData.libraries);
+    connectLibraries(port, initData.libraries, false);
     const { memory: physicalMemory, programBytes, channelOffset, pid, startupPermit } = initData;
     if (isProcessWorkerStartupCanceled(startupPermit)) return;
     const memory = grouped?.source ?? physicalMemory;
@@ -5919,7 +5939,7 @@ export async function centralizedThreadWorkerMain(
   initData: CentralizedThreadInitMessage,
   grouped?: GroupedWorkerRuntime,
 ): Promise<void> {
-  connectLibraries(port, initData.libraries);
+  connectLibraries(port, initData.libraries, true);
   const {
     memory: physicalMemory,
     processChannelOffset,

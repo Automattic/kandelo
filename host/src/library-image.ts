@@ -104,6 +104,32 @@ export function installLibraryImages(images: readonly LibraryImage[] | undefined
   }
 }
 
+/** Images this Worker compiled that other threads of its process may lack. */
+const unknownToThreads = new WeakSet<LibraryImage>();
+
+/**
+ * Let this Worker's loader use an image it just compiled, like those of its
+ * launch message. `threaded` says that the process has, or had, other
+ * threads: they were not given this image.
+ *
+ * WHY: without the image, the loader copies the library's bytes for the fork
+ * archive and hashes and compares them for each library loaded after it. That
+ * took 40 seconds and gigabytes for LLVM's 340 MB.
+ */
+export function installCompiledImage(image: LibraryImage, threaded: boolean): void {
+  byVersion.set(image.version, image);
+  byTemplateId.set(idKey(image.templateId), image);
+  byBytes.set(image.bytes, image);
+  if (threaded) unknownToThreads.add(image);
+}
+
+/** Whether these bytes belong to an image that every Worker of the process
+ * holds, so that a record can name them by template ID alone. */
+export function isImageOfEveryThread(bytes: ArrayBufferView): boolean {
+  const image = libraryImageOf(bytes);
+  return image !== undefined && !unknownToThreads.has(image);
+}
+
 export const libraryImageByVersion = (version: number): LibraryImage | undefined =>
   byVersion.get(version);
 
