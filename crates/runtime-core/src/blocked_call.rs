@@ -230,11 +230,19 @@ fn wait_for_anything(proc: &Process, tid: u32, call: &Call) -> Option<Wait> {
         // A mapping of a file, or a file that a mapping writes to.
         Some(Syscall::Mmap | Syscall::Munmap | Syscall::Mprotect | Syscall::Mremap) => (WakeSource::Readiness, false),
         None if call.nr == ext::SYS_MSYNC => (WakeSource::Readiness, false),
-        Some(Syscall::Close | Syscall::Ioctl | Syscall::Getaddrinfo) => (WakeSource::Readiness, true),
+        // The sound that is still to be played, or whatever else a device does.
+        Some(Syscall::Close | Syscall::Ioctl) => {
+            let ofd = proc.fd_table.get(call.args()[0] as i32).ok().and_then(|entry| proc.ofd_table.get(entry.ofd_ref.0));
+            let playing = ofd.filter(|ofd| ofd.file_type == FileType::PcmPlayback)
+                .and_then(|ofd| crate::audio::wake_token_for_handle(ofd.host_handle).ok());
+            (playing.map_or(WakeSource::Readiness, WakeSource::Pipe), false)
+        }
+        // The host does not say when it has the answer.
+        Some(Syscall::Getaddrinfo) => (WakeSource::Readiness, true),
         None if call.nr == ext::SYS_FALLOCATE => (WakeSource::Readiness, false),
         // Making a group whose room belongs to one that is ending.
         None if call.nr == wasm_posix_shared::extension_requests::MEMGROUP_V1 => (WakeSource::Readiness, false),
-        None if call.nr == wasm_posix_shared::extension_requests::KGPU_V2 => (WakeSource::Readiness, true),
+        None if call.nr == wasm_posix_shared::extension_requests::KGPU_V2 => (WakeSource::Readiness, false),
         _ => return None,
     };
     Some(Wait { sources: alloc::vec![source], probe, ..Wait::default() })
@@ -243,6 +251,9 @@ fn wait_for_anything(proc: &Process, tid: u32, call: &Call) -> Option<Wait> {
 /// How `call` of thread `tid` waits now that it would block, or `None` if it
 /// must not and its error is its answer.
 pub fn wait_of(proc: &Process, tid: u32, call: &Call) -> Option<Wait> {
+    if proc.entropy_reads.delivered(tid).is_some() {
+        return Some(Wait::default());
+    }
     if let Arguments::Readiness(request) = &call.arguments {
         let mut wait = Wait { timeout_ns: request.timeout_ns, timed_out: 0, ..Wait::default() };
         for fd in request.descriptors(call.nr) {
@@ -367,6 +378,15 @@ pub struct BlockedCall {
     pub restartable: bool,
     /// What it waits for changed while its process was stopped.
     pub missed: bool,
+    /// It waits for nothing and goes on by itself, with so many bytes done.
+    pub delivered: i32,
+}
+
+impl BlockedCall {
+    /// The answer if a signal or a cancellation ends it.
+    pub fn interrupted_value(&self) -> i32 {
+        if self.delivered > 0 { self.delivered } else { -(Errno::EINTR as i32) }
+    }
 }
 
 #[cfg(test)]
@@ -380,7 +400,7 @@ mod tests {
 
     fn blocked(token: i64) -> BlockedCall {
         let call = Call { nr: Syscall::Read as u32, arguments: Arguments::Buffer([3, 0x1000, 16, 0, 0, 0]) };
-        BlockedCall { call, token, probe: false, timed_out: -(Errno::EAGAIN as i32), over: false, restartable: true, missed: false }
+        BlockedCall { call, token, probe: false, timed_out: -(Errno::EAGAIN as i32), over: false, restartable: true, missed: false, delivered: 0 }
     }
 
     fn wait(parks: &mut Parks, pid: u32, source: WakeSource, deadline: Option<i64>, call: BlockedCall) -> u64 {
@@ -390,6 +410,25 @@ mod tests {
     fn due(parks: &mut Parks, now: Option<i64>, stopped: bool) -> Vec<(WaiterId, u32, u32, BlockedCall)> {
         let dirty = parks.take_dirty_sources();
         parks.take_calls(&dirty, now, &|_| stopped)
+    }
+
+    #[test]
+    fn a_call_that_goes_on_has_a_part_of_every_turn_and_ends_with_what_it_has() {
+        let mut parks = Parks::new();
+        wait(&mut parks, 5, WakeSource::Readiness, None, BlockedCall { delivered: 100, ..blocked(0) });
+        parks.go_on_next_turn();
+        assert_eq!(parks.next_timeout_ns(7 * MS), Some(0), "nothing to wait for");
+        assert!(due(&mut parks, None, false).is_empty(), "not before the host had its turn");
+        let (id, _, _, call) = due(&mut parks, Some(7 * MS), false).pop().unwrap();
+        parks.keep_call(id, BlockedCall { delivered: 200, ..call });
+        assert_eq!(parks.next_timeout_ns(7 * MS), Some(0));
+        // A stopped process has no part, and nobody is asked to come back.
+        assert!(due(&mut parks, Some(8 * MS), true).is_empty());
+        assert_eq!(parks.next_timeout_ns(8 * MS), None);
+        let (id, _, _, call) = due(&mut parks, None, false).pop().unwrap();
+        parks.keep_call(id, call);
+        assert!(parks.cancel_task(5, 5));
+        assert_eq!(parks.take_completions().pop().map(|end| end.value), Some(200));
     }
 
     #[test]

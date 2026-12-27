@@ -96,8 +96,8 @@ pub(crate) fn disable_crtc_scanning(fb_id: u32) {
 fn legacy_commit(host: &mut dyn HostIO, pid: i32, mut commit: Commit) -> Result<(), Errno> {
     commit.check(false)?;
     // A legacy update is a blocking commit: it waits for its planes'
-    // implicit fences before taking effect, interruptibly (the host's retry
-    // runs the call again).
+    // implicit fences before taking effect, interruptibly (the kernel runs
+    // the call again).
     commit.add_implicit_fences();
     if commit.in_fences_pending() {
         return Err(Errno::EAGAIN);
@@ -1298,7 +1298,7 @@ fn set_property_legacy(
     let mut ctx = CommitContext { host, pid };
     commit.set_property(&mut ctx, proc, obj_id, prop, value)?;
     // drm_atomic_commit waits for a plane's in-fence before the state is
-    // swapped in, interruptibly; legacy_commit parks for the host's retry.
+    // swapped in, interruptibly; legacy_commit waits.
     legacy_commit(ctx.host, pid, commit)
 }
 
@@ -1391,10 +1391,9 @@ pub(crate) const DRM_VBLANK_WAIT_TIMEOUT_NS: i64 = 3_000_000_000;
 ///
 /// The counter is the host's real vblank cadence (`dri::retire_kgpu_vblank`,
 /// driven by the same present pump that retires page flips), never a
-/// synthesized value. A blocking wait returns EAGAIN, which parks the
-/// caller on the host's ordinary blocking-retry path; the vblank that
-/// reaches the target raises `dri::take_vblank_wake` so the host retries it
-/// at that vblank. `wide` selects the LP64 (wasm64) union layout.
+/// synthesized value. A blocking wait returns EAGAIN, and the kernel looks
+/// again when a vblank reaches a target (`dri::take_vblank_wake`), when the
+/// CRTC turns off, and when the time is up. `wide` selects the LP64 (wasm64) union layout.
 pub(crate) fn handle_drm_wait_vblank(
     proc: &mut Process,
     host: &mut dyn HostIO,
@@ -1534,6 +1533,7 @@ pub(crate) fn handle_drm_wait_vblank(
                 target, deadline_ns, off_generation,
             });
             buf[4..8].copy_from_slice(&(target as u32).to_le_bytes());
+            crate::wait_park::note_wait_until(deadline_ns);
             return Err(Errno::EAGAIN);
         }
         result = Err(Errno::EBUSY);

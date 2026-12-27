@@ -768,11 +768,8 @@ fn klog_at<H: HostIO + ?Sized>(
 /// is told of a change only by this, because it reports an event only for a
 /// notification; level-triggered `epoll`, `poll` and `select` re-evaluate
 /// readiness (`kmsg_device::readable`) whenever they run and need it only to
-/// run sooner. A blocking `read(2)` at the tail has no kernel-owned park:
-/// the host retries it on its own timer, exactly as for the mouse and
-/// clipboard, and finds the record by re-reading at the unchanged cursor.
-/// That retry latency is a property of how the host parks any blocking read
-/// on a character device, not of this log.
+/// run sooner. A blocking `read(2)` at the tail runs again and finds the
+/// record at the unchanged cursor.
 ///
 /// It sits where a record is written rather than on any syscall path. A
 /// record is a boot-, device- or process-lifecycle event or a failure

@@ -724,13 +724,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     disposition: "kernel-control", count: 1,
     why: "kernel_launch_exec_target_bind_image takes three i32 control identities: owner PID, retained source target and retained implementation target. Rust reads the group from its own launch decision for that owner, and validates the same live owner, source digest and implementation admission before binding descriptors. No kernel pointer, byte range or scratch reservation crosses this exact synchronous lexical kernel entry; the return is an i32 status.",
   },
-
-
-  {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.retireChannelHostWaits::kernel-export-direct-use::cancel(channel.pid, entropy.tid, entropy.token)",
-    disposition: "kernel-control",
-    why: "Retires only the exact PID/TID and opaque entropy cursor token during channel teardown. It accesses no guest memory or kernel scratch and is safe after image retirement.",
-  },
   {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#applySyscallTraceSwitch::kernel-export-direct-use::set(wanted ? 1 : 0)",
     disposition: "kernel-control",

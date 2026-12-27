@@ -185,7 +185,6 @@ import {
   SYSCALL_TRACE_TEXT_LEN_OFFSET,
   SYSCALL_TRACE_T_NS_OFFSET,
   ABI_SYSCALLS,
-  ENTROPY_READ_PENDING,
   IMAGE_REQUEST_EXEC_RETIRED,
   AT_FLAGS,
   CHANNEL_STATUS_COMPLETE,
@@ -1072,13 +1071,6 @@ function createThreadChannelAttachment(
   return { attachment, pending };
 }
 
-interface PendingEntropyRead {
-  token: bigint;
-  tid: number;
-  registration: ProcessRegistration;
-  request: object;
-  timer: ReturnType<typeof setTimeout> | null;
-}
 /** A promise, and what settles it. */
 function settlement(): { readonly promise: Promise<void>; readonly settle: () => void } {
   let settle!: () => void;
@@ -1649,7 +1641,6 @@ export class CentralizedKernelWorker {
   #taskCpu = new WeakMap<ChannelInfo, { userMs: number; systemMs: number; runningSince: number | undefined }>();
   /** The kernel entry in progress, whose time is the channel's system time. */
   #cpuSlice: { channel: ChannelInfo; start: number } | undefined = undefined;
-  private pendingEntropyReads = new Map<ChannelInfo, PendingEntropyRead>();
   private pendingGroupMappings = new Map<ChannelInfo, PendingGroupMapping>();
   private pendingGroupImageOperations = new Map<ChannelInfo, PendingGroupMapping>();
   /** Detached cleanup remains owned even after its exact channel is removed. */
@@ -8031,14 +8022,6 @@ export class CentralizedKernelWorker {
         this.#cancelGroupMapping(mapping, next); return undefined;
       }, mapping);
     }
-    const entropy = this.pendingEntropyReads?.get(channel);
-    if (entropy) {
-      if (entropy.timer !== null) this.#cancelRegisteredTimeout(entropy.timer);
-      const cancel = this.#kernelInstanceForEntry(entry).exports.kernel_entropy_read_cancel as
-        (pid: number, tid: number, token: bigint) => number;
-      cancel(channel.pid, entropy.tid, entropy.token);
-      this.pendingEntropyReads.delete(channel);
-    }
     this.activeChannelRequests?.delete(channel);
     this.pendingCancels?.delete(channel);
 
@@ -8054,9 +8037,6 @@ export class CentralizedKernelWorker {
       channels.add(channel);
     }
     for (const channel of this.activeChannels ?? []) {
-      if (channel.pid === pid) channels.add(channel);
-    }
-    for (const channel of this.pendingEntropyReads?.keys() ?? []) {
       if (channel.pid === pid) channels.add(channel);
     }
     for (const channel of this.pendingGroupMappings?.keys() ?? []) {
@@ -8862,14 +8842,6 @@ export class CentralizedKernelWorker {
       const grouped = this.pendingGroupImageOperations.get(channel);
       if (grouped) {
         this.#advanceGroupMapping(grouped, entry);
-        return null;
-      }
-      const entropy = this.pendingEntropyReads.get(channel);
-      if (entropy) {
-        if (this.#completeTerminalTeardownChannel(channel, entry)
-          || this.handleExitedProcessChannel(channel, entry)
-          || this.#holdIfStopped(channel, entry)) return null;
-        this.#advanceEntropyRead(channel, entropy, entry);
         return null;
       }
       return active;
@@ -10561,13 +10533,6 @@ export class CentralizedKernelWorker {
     // CH_STATUS below, not off these maps — a worker parked on accept(),
     // epoll_pwait(), a socket read, or a futex may not appear in any of these
     // maps, but it is always sitting at CH_PENDING on its channel.
-    for (const [channel, pending] of this.pendingEntropyReads) {
-      if (pending.timer !== null) this.#cancelRegisteredTimeout(pending.timer);
-      const cancel = entry.instance.exports.kernel_entropy_read_cancel as
-        (pid: number, tid: number, token: bigint) => number;
-      cancel(channel.pid, pending.tid, pending.token);
-    }
-    this.pendingEntropyReads.clear();
     for (const pending of this.pendingGroupMappings.values()) {
       pending.cancel = (EIO | MEMORY_GROUP_PROTOCOL.driver.transport_gone) >>> 0;
       this.retiringGroupMappings.add(pending); this.#cancelGroupMapping(pending, entry);
@@ -11836,10 +11801,6 @@ export class CentralizedKernelWorker {
       this.#parkInKernel(channel, syscallNr, origArgs[0]!, Number(value), entry);
       return;
     }
-    if (errno === (ENTROPY_READ_PENDING >>> 0)) {
-      this.#queueEntropyRead(channel, value, entry);
-      return;
-    }
     const { retVal, publicationRetVal, errVal } =
       this.normalizeKernelSyscallResult(channel, syscallNr, value, errno);
     this.#dequeueSignalForDelivery(channel, entry, retVal > 0);
@@ -12047,83 +12008,6 @@ export class CentralizedKernelWorker {
         return undefined;
       }, pending);
     }, delay);
-  }
-
-  #queueEntropyRead(channel: ChannelInfo, token: bigint, entry: KernelWorkerEntryContext): void {
-    if (token <= 0n) this.#failBlockingRetryProtocol("invalid entropy continuation token");
-    const registration = this.processes.get(channel.pid);
-    const request = this.activeChannelRequests.get(channel);
-    if (!registration || !request) this.#failBlockingRetryProtocol("entropy read has no captured task registration");
-    const pending = { token, tid: this.guestTidForChannel(channel), registration, request, timer: null };
-    this.pendingEntropyReads.set(channel, pending);
-    this.#scheduleEntropyRead(channel, pending, entry);
-  }
-
-  #scheduleEntropyRead(channel: ChannelInfo, pending: PendingEntropyRead, entry: KernelWorkerEntryContext): void {
-    // No scratch lease, Wasm view, or lexical entry survives a worker turn.
-    entry.deferProtocolEffect(() => {
-      if (this.pendingEntropyReads.get(channel) !== pending) return;
-      pending.timer = this.#registerTimeout(() => {
-        pending.timer = null;
-        this.#runOrDeferChannelKernelEntry(channel, "entropy read continuation", next => {
-          this.#advanceEntropyRead(channel, pending, next);
-          return undefined;
-        }, pending);
-      }, 0);
-    });
-  }
-
-  #advanceEntropyRead(
-    channel: ChannelInfo, pending: PendingEntropyRead, entry: KernelWorkerEntryContext,
-  ): void {
-    if (this.pendingEntropyReads.get(channel) !== pending) return;
-    if (pending.timer !== null) {
-      this.#cancelRegisteredTimeout(pending.timer);
-      pending.timer = null;
-    }
-    const currentRegistration = this.processes.get(channel.pid);
-    const generation = currentRegistration === pending.registration
-      ? this.#processExecGenerationWithinKernelEntry(channel.pid, entry) : undefined;
-    if (generation instanceof Error
-      && !(generation instanceof KernelTaskBindingError && generation.errno === ESRCH)) {
-      this.#failBlockingRetryProtocol("cannot confirm entropy read caller generation", generation);
-    }
-    if (currentRegistration !== pending.registration
-      || this.activeChannelRequests.get(channel) !== pending.request
-      || generation !== pending.registration.execGeneration) {
-      const cancel = entry.instance.exports.kernel_entropy_read_cancel as
-        (pid: number, tid: number, token: bigint) => number;
-      cancel(channel.pid, pending.tid, pending.token);
-      this.pendingEntropyReads.delete(channel);
-      return;
-    }
-    if (this.#holdIfStopped(channel, entry)) return;
-    let result: number = ENTROPY_READ_PENDING;
-    {
-      const identity = this.#cancellationPointIdentity(channel);
-      const cancelled = identity.cancellationPoint && identity.cancellationWakeAllowed
-        && this.pendingCancels.has(channel);
-      const step = entry.instance.exports.kernel_entropy_read_step as
-        (pid: number, tid: number, token: bigint, interrupted: number) => number;
-      const previousHandlePid = this.currentHandlePid;
-      this.currentHandlePid = channel.pid;
-      try {
-        result = step(channel.pid, pending.tid, pending.token,
-          cancelled ? 1 : 0);
-      } finally {
-        this.currentHandlePid = previousHandlePid;
-      }
-      if (cancelled && result !== ENTROPY_READ_PENDING) this.pendingCancels.delete(channel);
-    }
-    if (this.#finishSignalTermination(channel, entry)) return;
-    if (result === ENTROPY_READ_PENDING) {
-      this.#scheduleEntropyRead(channel, pending, entry);
-      return;
-    }
-    this.pendingEntropyReads.delete(channel);
-    this.#dequeueSignalForDelivery(channel, entry, result > 0);
-    if (this.#finishSignalTermination(channel, entry)) return;
-    this.completeChannelRawAndRelisten(channel, result < 0 ? -1 : result, result < 0 ? -result : 0, entry);
   }
 
   /**

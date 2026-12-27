@@ -10,8 +10,8 @@ use crate::prepared_map::{MapMemory, PreparedEntry};
 pub const ENTROPY_WINDOW_BYTES: usize = 65_536;
 /// Bound synchronous work before returning control to the dedicated worker.
 const WINDOWS_PER_TURN: usize = 16;
-/// Outside the negated errno range; a pending batch has no guest result yet.
-pub use wasm_posix_shared::abi::ENTROPY_READ_PENDING;
+/// Outside the negated errno range: the read goes on and has no result yet.
+pub const UNFINISHED: i32 = i32::MIN;
 
 pub struct EntropyRead {
     tid: u32,
@@ -86,10 +86,10 @@ impl EntropyRead {
         if self.delivered != 0 { self.delivered as i32 } else { -(error as i32) }
     }
 
-    pub fn step(&mut self, proc: &Process, host: &mut dyn HostIO, interrupted: bool) -> i32 {
+    pub fn step(&mut self, proc: &Process, host: &mut dyn HostIO) -> i32 {
         if proc.exec_generation != self.generation { return -(Errno::ESRCH as i32); }
         if self.delivered == self.total { return self.delivered as i32; }
-        if interrupted || proc.deliverable_for(self.tid) != 0 {
+        if proc.deliverable_for(self.tid) != 0 {
             return self.finish(Errno::EINTR);
         }
         // A resumed operation may see new protections or holes. Validate only
@@ -138,51 +138,47 @@ impl EntropyRead {
             }
             if generated < length { return self.delivered as i32; }
         }
-        if self.delivered == self.total { self.delivered as i32 } else { ENTROPY_READ_PENDING }
+        if self.delivered == self.total { self.delivered as i32 } else { UNFINISHED }
     }
 }
 
-/// Tokens never repeat within a process, including across exec and cleanup.
-pub struct EntropyReadLedger {
-    reads: PreparedMap<i64, EntropyRead>,
-    next_token: Option<i64>,
+/// The reads of a process that go on, by thread. A call that is run again
+/// goes on with its thread's.
+pub struct EntropyReads(PreparedMap<u32, EntropyRead>);
+
+impl Default for EntropyReads {
+    fn default() -> Self { Self(PreparedMap::new()) }
 }
 
-impl Default for EntropyReadLedger {
-    fn default() -> Self { Self { reads: PreparedMap::new(), next_token: Some(1) } }
-}
-
-impl EntropyReadLedger {
-    pub fn begin(&mut self, read: EntropyRead) -> Result<i64, Errno> {
-        if self.reads.values().any(|active| active.tid == read.tid) { return Err(Errno::EBUSY); }
-        let token = self.next_token.ok_or(Errno::EOVERFLOW)?;
-        let prepared = self.reads.prepare_io(token, read)?;
-        self.reads.publish_io(prepared);
-        self.next_token = token.checked_add(1);
-        Ok(token)
+impl EntropyReads {
+    /// Admitted before it publishes any bytes: putting it back later cannot
+    /// fail.
+    pub fn begin(&mut self, read: EntropyRead) -> Result<(), Errno> {
+        let prepared = self.0.prepare_io(read.tid, read)?;
+        self.0.publish_io(prepared);
+        Ok(())
     }
 
-
-    pub fn take(&mut self, tid: u32, token: i64) -> Result<EntropyReadBatch, Errno> {
-        if self.reads.get(&token).is_none_or(|read| read.tid != tid) { return Err(Errno::EINVAL); }
-        Ok(EntropyReadBatch(self.reads.remove_entry(&token).ok_or(Errno::EINVAL)?))
+    pub fn take(&mut self, tid: u32) -> Option<EntropyReadBatch> {
+        self.0.remove_entry(&tid).map(EntropyReadBatch)
     }
 
-    pub fn put_back(&mut self, batch: EntropyReadBatch) { self.reads.insert_prepared(batch.0); }
-    pub fn clear(&mut self) { self.reads.clear(); }
-    pub fn cancel_task(&mut self, tid: u32) {
-        if let Some(token) = self.reads.iter().find_map(|(token, read)| (read.tid == tid).then_some(*token)) {
-            self.reads.remove(&token);
-        }
+    pub fn put_back(&mut self, batch: EntropyReadBatch) { self.0.insert_prepared(batch.0); }
+    pub fn clear(&mut self) { self.0.clear(); }
+    pub fn cancel_task(&mut self, tid: u32) { self.0.remove(&tid); }
+
+    /// How many bytes thread `tid` has of a read that goes on.
+    pub fn delivered(&self, tid: u32) -> Option<i32> {
+        self.0.get(&tid).map(|read| read.delivered as i32)
     }
 }
 
-/// Removed from the ledger during a synchronous batch; no mutable borrow of
+/// Removed from the map during a synchronous batch; no mutable borrow of
 /// process state crosses a host import, and restoring it cannot allocate.
-pub struct EntropyReadBatch(PreparedEntry<i64, EntropyRead>);
+pub struct EntropyReadBatch(PreparedEntry<u32, EntropyRead>);
 impl EntropyReadBatch {
-    pub fn step(&mut self, proc: &Process, host: &mut dyn HostIO, interrupted: bool) -> i32 {
-        self.0.value_mut().step(proc, host, interrupted)
+    pub fn step(&mut self, proc: &Process, host: &mut dyn HostIO) -> i32 {
+        self.0.value_mut().step(proc, host)
     }
 }
 
@@ -209,9 +205,9 @@ mod tests {
             let mut turns = 0;
             loop {
                 turns += 1;
-                let result = read.step(&proc, &mut host, false);
+                let result = read.step(&proc, &mut host);
                 assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
-                if result != ENTROPY_READ_PENDING { assert_eq!(result, length as i32); break; }
+                if result != UNFINISHED { assert_eq!(result, length as i32); break; }
                 assert_eq!(read.delivered, turns * WINDOWS_PER_TURN * ENTROPY_WINDOW_BYTES);
                 assert_ne!(host.memory[read.delivered], 0xa5);
                 assert_eq!(host.memory[read.delivered + 1], 0xa5);
@@ -230,7 +226,7 @@ mod tests {
             let (proc, mut host, mut read) = fixture(length);
             host.entropy_failure_at = Some(failed_call);
             let prefix = (failed_call - 1) * ENTROPY_WINDOW_BYTES;
-            assert_eq!(read.step(&proc, &mut host, false),
+            assert_eq!(read.step(&proc, &mut host),
                 if prefix == 0 { -(Errno::EIO as i32) } else { prefix as i32 });
             assert!(host.memory[prefix + 1..].iter().all(|&byte| byte == 0xa5));
         }
@@ -239,15 +235,17 @@ mod tests {
     #[test]
     fn interruption_and_generation_change_never_replay_a_prefix() {
         let (mut proc, mut host, mut read) = fixture(4 * 1048576);
-        assert_eq!(read.step(&proc, &mut host, false), ENTROPY_READ_PENDING);
+        assert_eq!(read.step(&proc, &mut host), UNFINISHED);
         let calls = host.entropy_calls;
-        assert_eq!(read.step(&proc, &mut host, true), 1048576);
+        proc.signals.raise(10);
+        assert_eq!(read.step(&proc, &mut host), 1048576);
         assert_eq!(host.entropy_calls, calls);
         proc.exec_generation += 1;
-        assert_eq!(read.step(&proc, &mut host, false), -(Errno::ESRCH as i32));
+        assert_eq!(read.step(&proc, &mut host), -(Errno::ESRCH as i32));
         assert_eq!(host.entropy_calls, calls);
-        let (proc, mut host, mut read) = fixture(1);
-        assert_eq!(read.step(&proc, &mut host, true), -(Errno::EINTR as i32));
+        let (mut proc, mut host, mut read) = fixture(1);
+        proc.signals.raise(10);
+        assert_eq!(read.step(&proc, &mut host), -(Errno::EINTR as i32));
         assert_eq!(host.entropy_calls, 0);
     }
 
@@ -268,7 +266,7 @@ mod tests {
         let (proc, mut host, mut read) = fixture(1048576);
         let baseline = crate::io_buffer::IO_MEMORY.usage().0;
         let _limit = crate::io_buffer::test_budget(baseline);
-        assert_eq!(read.step(&proc, &mut host, false), -(Errno::ENOMEM as i32));
+        assert_eq!(read.step(&proc, &mut host), -(Errno::ENOMEM as i32));
         assert_eq!(host.entropy_calls, 0);
         assert!(host.memory.iter().all(|&byte| byte == 0xa5));
     }
@@ -280,9 +278,9 @@ mod tests {
         assert_eq!(EntropyRead::prepare(&proc, &mut host, 100, SYS_GETRANDOM, -1, 4097, 4).err(), Some(Errno::EFAULT));
         assert_eq!(host.entropy_calls, 0);
         let (proc, mut host, mut read) = fixture(2 * 1048576);
-        assert_eq!(read.step(&proc, &mut host, false), ENTROPY_READ_PENDING);
+        assert_eq!(read.step(&proc, &mut host), UNFINISHED);
         let calls = host.entropy_calls; host.write_denied = true;
-        assert_eq!(read.step(&proc, &mut host, false), 1048576);
+        assert_eq!(read.step(&proc, &mut host), 1048576);
         assert_eq!(host.entropy_calls, calls);
         assert!(host.peek(4097 + 1048576, 1048576).iter().all(|&byte| byte == 0xa5));
     }
@@ -290,9 +288,9 @@ mod tests {
     #[test]
     fn later_copy_fault_returns_the_previously_published_prefix() {
         let (proc, mut host, mut read) = fixture(2 * 1048576);
-        assert_eq!(read.step(&proc, &mut host, false), ENTROPY_READ_PENDING);
+        assert_eq!(read.step(&proc, &mut host), UNFINISHED);
         host.memory.truncate(1048576 + 1);
-        assert_eq!(read.step(&proc, &mut host, false), 1048576);
+        assert_eq!(read.step(&proc, &mut host), 1048576);
     }
 
     #[test]
@@ -333,7 +331,7 @@ mod tests {
             let mut read = EntropyRead::prepare(&proc, &mut host, 100, Syscall::Readv as u32,
                 fd, 4096, 4).unwrap().unwrap();
             host.poke(4096, &[0xff; 64]);
-            assert_eq!(read.step(&proc, &mut host, false), 165540);
+            assert_eq!(read.step(&proc, &mut host), 165540);
             assert_eq!(host.entropy_calls, 3);
             assert_eq!(host.peek(8192, 3), &[1; 3]);
             assert_eq!(host.peek(10000 + 65533, 4), &[2; 4]);
@@ -342,20 +340,18 @@ mod tests {
     }
 
     #[test]
-    fn tokens_are_task_bound_one_shot_and_not_reused_after_clear() {
-        let (proc, mut host, read) = fixture(1);
-        let mut ledger = EntropyReadLedger::default();
-        let token = ledger.begin(read).unwrap();
-        assert!(ledger.take(101, token).is_err());
-        let mut batch = ledger.take(100, token).unwrap();
-        assert!(ledger.take(100, token).is_err());
-        assert_eq!(batch.step(&proc, &mut host, false), 1);
-        drop(batch);
-        ledger.clear();
-        let read = EntropyRead::prepare(&proc, &mut host, 100, SYS_GETRANDOM, -1, 4097, 1).unwrap().unwrap();
-        assert!(ledger.begin(read).unwrap() > token);
-        ledger.cancel_task(100);
-        assert!(ledger.reads.is_empty());
+    fn a_read_that_goes_on_belongs_to_its_thread() {
+        let (proc, mut host, read) = fixture(1048576 + 1);
+        let mut reads = EntropyReads::default();
+        reads.begin(read).unwrap();
+        assert!(reads.take(101).is_none());
+        let mut batch = reads.take(100).unwrap();
+        assert!(reads.take(100).is_none());
+        assert_eq!(batch.step(&proc, &mut host), UNFINISHED);
+        reads.put_back(batch);
+        assert_eq!((reads.delivered(100), reads.delivered(101)), (Some(1048576), None));
+        reads.cancel_task(100);
+        assert!(reads.take(100).is_none());
     }
 
     #[test]
@@ -366,7 +362,7 @@ mod tests {
         let mut expected = alloc::vec![0; length];
         reference.fill_random(100, 100, &mut expected);
         host.entropy_seeded = Some(crate::image_build_determinism::Determinism::new(b"image-seed", 0).unwrap());
-        while read.step(&proc, &mut host, false) == ENTROPY_READ_PENDING {}
+        while read.step(&proc, &mut host) == UNFINISHED {}
         assert_eq!(host.peek(4097, length), expected);
         let mut next = [0; 257];
         reference.fill_random(100, 100, &mut next);

@@ -375,6 +375,8 @@ async function execute() {
       await within(create.exited, 30_000, 'create exit');
       result.createMs = Math.round(performance.now() - started);
       result.createAnswer = lines(create.pid, 'create')[0]?.[0];
+      // The program has its answer before the host has stopped the held worker.
+      for (const deadline = Date.now() + 30_000; status()?.state === 'resetting' && Date.now() < deadline;) await sleep(5);
       result.statusAfterTimeout = status();
       const late = await launchPath('/bin/kgpu-restart-wait', 'create');
       await within(late.exited, 30_000, 'late create exit');

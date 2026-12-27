@@ -5075,10 +5075,11 @@ pub extern "C" fn kernel_handle_channel(
 fn guest_io_result(result: Result<syscalls::GuestIoOutcome, Errno>) -> ChannelDispatchOutcome {
     match result {
         Ok(syscalls::GuestIoOutcome::Complete(n)) => ChannelDispatchOutcome::narrow(n as i32),
-        Ok(syscalls::GuestIoOutcome::EntropyPending(token)) => ChannelDispatchOutcome {
-            channel_result: token,
-            channel_errno: crate::entropy_read::ENTROPY_READ_PENDING as u32,
-            export_result: crate::entropy_read::ENTROPY_READ_PENDING,
+        // `guest_call` lets the call go on.
+        Ok(syscalls::GuestIoOutcome::Unfinished) => ChannelDispatchOutcome {
+            channel_result: -1,
+            channel_errno: crate::entropy_read::UNFINISHED as u32,
+            export_result: crate::entropy_read::UNFINISHED,
         },
         Err(error) => ChannelDispatchOutcome::narrow(-(error as i32)),
     }
@@ -8479,34 +8480,6 @@ fn channel_pwrite(fd: i32, buf: &[u8], offset: i64) -> i32 {
     };
     deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
     result
-}
-
-/// Execute a bounded batch. i32::MIN means pending, not a guest errno.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_entropy_read_step(pid: u32, tid: u32, token: i64, interrupted: u32) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    if let Err(error) = table.bind_current_tid(pid, tid) { return -(error as i32); }
-    let result: Result<i32, Errno> = (|| {
-        let (proc, locks) = table.current_process_and_advisory_locks().ok_or(Errno::ESRCH)?;
-        let mut batch = proc.entropy_reads.take(tid, token)?;
-        let result = batch.step(proc, &mut WasmHostIO, interrupted != 0);
-        if result == crate::entropy_read::ENTROPY_READ_PENDING { proc.entropy_reads.put_back(batch); }
-        let _ = deliver_pending_signals_for_tid_with_locks(proc, locks, &mut WasmHostIO, tid);
-        Ok(result)
-    })();
-    table.clear_current_tid_binding();
-    result.unwrap_or_else(|error| -(error as i32))
-}
-
-/// Idempotent retirement may target an exited/replaced task, but never calls
-/// host code or accesses that task's former address space.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_entropy_read_cancel(pid: u32, tid: u32, token: i64) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    if let Some(proc) = table.get_mut(pid) { let _ = proc.entropy_reads.take(tid, token); }
-    0
 }
 
 /// Duplicate a file descriptor. Returns new fd (>= 0) or negative errno.
@@ -14000,7 +13973,7 @@ fn settle_kgpu_waits() {
 // after a `host_kgpu_kick`; the executor's answers come back through
 // `kernel_kgpu_complete`. The kernel also decides when a worker runs, and tells
 // the host in device notices (`KIND_GPU_WORKER`). Both may wake parked guests or free outbox room for
-// a request the host is retrying, so the host drains wake events
+// a request that waits, so the host drains wake events
 // (`kernel_drain_wakeup_events`) after either, in the same kernel entry.
 
 /// What the host can run for the GPU device (`kgpu_host::ATTACH_*`). It makes
@@ -14512,6 +14485,7 @@ fn release_completed_retry_bindings() {
     for (pid, tid, token) in released {
         let table = unsafe { &mut *PROCESS_TABLE.0.get() };
         if let Some((proc, locks)) = table.process_and_advisory_locks(pid) {
+            proc.entropy_reads.cancel_task(tid);
             if token == 0 {
                 syscalls::cancel_fifo_open_for_owner(proc, u64::from(pid) << 32 | u64::from(tid));
                 continue;

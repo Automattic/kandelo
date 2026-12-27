@@ -7,7 +7,6 @@
       "device_notice_wire",
       "direct_readiness_address_slots",
       "dri_cleanup_status",
-      "entropy_read_wire",
       "export_deny",
       "extension_requests",
       "host_adapter",
@@ -1571,11 +1570,6 @@
     },
     "version": 1
   },
-  "entropy_read_wire": {
-    "pending_channel_errno": 2147483648,
-    "pending_channel_return": "positive process/task-bound token",
-    "pending_step_result": -2147483648
-  },
   "export_deny": {
     "deny_exact": [
       "__data_end",
@@ -2621,7 +2615,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 133,
+      "required_host_adapter_version": 134,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2832,8 +2826,6 @@
       "kernel_disk_reply",
       "kernel_disk_stop",
       "kernel_drain_wait_completions",
-      "kernel_entropy_read_cancel",
-      "kernel_entropy_read_step",
       "kernel_exchange_activate",
       "kernel_exchange_add_entry",
       "kernel_exchange_begin",
@@ -2947,7 +2939,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 133,
+    "version": 134,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4544,16 +4536,6 @@
       "kind": "func",
       "name": "kernel_dup3",
       "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_entropy_read_cancel",
-      "signature": "(i32,i32,i64) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_entropy_read_step",
-      "signature": "(i32,i32,i64,i32) -> (i32)"
     },
     {
       "kind": "func",

@@ -1059,7 +1059,7 @@ pub struct Process {
     pub psync_admitted: bool,
     pub(crate) psync_main_head: Option<crate::psync::HeldHead>,
     pub(crate) grouped_artifact: Option<crate::group_layout::Artifact>,
-    pub entropy_reads: crate::entropy_read::EntropyReadLedger,
+    pub entropy_reads: crate::entropy_read::EntropyReads,
     /// The memory this image sets aside for its threads.
     pub thread_slots: crate::thread_slots::ThreadSlots,
     /// Where the main thread's stack begins, if a thread that was not the main
@@ -1546,7 +1546,7 @@ impl Process {
             psync_admitted: false,
             psync_main_head: None,
             grouped_artifact: None,
-            entropy_reads: crate::entropy_read::EntropyReadLedger::default(),
+            entropy_reads: crate::entropy_read::EntropyReads::default(),
             thread_slots: crate::thread_slots::ThreadSlots::default(),
             thread_root: None,
             exec_requests: crate::exec_request::ExecRequests::default(),

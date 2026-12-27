@@ -3512,10 +3512,9 @@ pub mod abi {
     /// 133: the kernel reads the arguments of every call from the program, and
     ///     a host makes no call again (`kernel_blocking_retry_*` and
     ///     `kernel_transfer_*` are gone).
-    pub const HOST_ADAPTER_VERSION: u32 = 133;
-    /// A bounded entropy batch yielded without completing its guest syscall.
-    /// Negative errno values occupy -1..=-4095; this is transport-only status.
-    pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
+    /// 134: a long read of random bytes goes on in the kernel by itself
+    ///     (`kernel_entropy_read_*` are gone).
+    pub const HOST_ADAPTER_VERSION: u32 = 134;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;
@@ -3652,8 +3651,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_disk_reply"),
         HostAdapterKernelExport::required("kernel_disk_stop"),
         HostAdapterKernelExport::required("kernel_drain_wait_completions"),
-        HostAdapterKernelExport::required("kernel_entropy_read_cancel"),
-        HostAdapterKernelExport::required("kernel_entropy_read_step"),
         HostAdapterKernelExport::required("kernel_exchange_activate"),
         HostAdapterKernelExport::required("kernel_exchange_add_entry"),
         HostAdapterKernelExport::required("kernel_exchange_begin"),

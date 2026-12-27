@@ -675,7 +675,7 @@ pub fn post(handle: i64) -> Result<(), Errno> {
     Ok(())
 }
 
-/// Wait (by `EAGAIN` retry) until every byte this stream wrote has been
+/// Wait (`EAGAIN`, and look again) until every byte this stream wrote has been
 /// played. Other streams keep playing and do not delay it.
 fn drain(handle: i64, stop_when_drained: bool) -> Result<(), Errno> {
     let voice = with_stream(handle, |stream| stream.voice)?;
@@ -736,8 +736,8 @@ pub fn reset_stream(handle: i64) -> Result<(), Errno> {
     })
 }
 
-/// Explicit final close drains before fd/OFD removal. The host turns this
-/// internal EAGAIN into a blocking retry, leaving the descriptor valid.
+/// Explicit final close drains before fd/OFD removal. The close waits on this
+/// `EAGAIN`, which leaves the descriptor valid.
 pub fn preflight_close(handle: i64) -> Result<(), Errno> {
     let idx = stream_index(handle)?;
     let last = crate::descriptor_backing::with_pcm_streams(|table| table.ref_count(idx) == Some(1));

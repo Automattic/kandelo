@@ -22225,27 +22225,37 @@ impl VectorIoKind {
     }
 }
 
-/// Private dispatch outcome. Pending tokens are never guest return values.
+/// What a transfer on the program's own memory came to.
 #[derive(Debug, PartialEq, Eq)]
 pub enum GuestIoOutcome {
     Complete(usize),
-    EntropyPending(i64),
+    /// It has more to do, and goes on when the thread's call is run again.
+    Unfinished,
 }
 
 fn start_entropy_read(proc: &mut Process, host: &mut dyn HostIO, tid: u32,
     read: crate::entropy_read::EntropyRead) -> Result<GuestIoOutcome, Errno> {
-    // Admit the cursor before publishing any bytes. Taking and restoring an
-    // admitted entry cannot allocate, including after a partial batch.
     if read.is_empty() { return Ok(GuestIoOutcome::Complete(0)); }
-    let token = proc.entropy_reads.begin(read)?;
-    let mut batch = proc.entropy_reads.take(tid, token)?;
-    let result = batch.step(proc, host, false);
-    if result == crate::entropy_read::ENTROPY_READ_PENDING {
+    proc.entropy_reads.begin(read)?;
+    go_on_with_entropy_read(proc, host, tid).ok_or(Errno::EIO)?
+}
+
+/// Another part of the read of random bytes that thread `tid` began, if it did.
+fn go_on_with_entropy_read(
+    proc: &mut Process,
+    host: &mut dyn HostIO,
+    tid: u32,
+) -> Option<Result<GuestIoOutcome, Errno>> {
+    let mut batch = proc.entropy_reads.take(tid)?;
+    let result = batch.step(proc, host);
+    Some(if result == crate::entropy_read::UNFINISHED {
         proc.entropy_reads.put_back(batch);
-        Ok(GuestIoOutcome::EntropyPending(token))
+        Ok(GuestIoOutcome::Unfinished)
     } else if result < 0 {
         Err(Errno::from_u32((-result) as u32).unwrap_or(Errno::EIO))
-    } else { Ok(GuestIoOutcome::Complete(result as usize)) }
+    } else {
+        Ok(GuestIoOutcome::Complete(result as usize))
+    })
 }
 
 fn validate_guest_io_ranges(
@@ -22347,6 +22357,9 @@ pub fn sys_guest_io(proc: &mut Process, host: &mut dyn HostIO,
     locks: &mut AdvisoryLockManager, tid: u32, syscall: u32, fd: i32,
     address: u64, length: u64, offset: i64) -> Result<GuestIoOutcome, Errno> {
     use wasm_posix_shared::{Syscall, abi::extended_syscalls::SYS_GETRANDOM};
+    if let Some(outcome) = go_on_with_entropy_read(proc, host, tid) {
+        return outcome;
+    }
     if syscall == SYS_GETRANDOM {
         let read = crate::entropy_read::EntropyRead::prepare(proc, host, tid, syscall,
             -1, address, length)?.ok_or(Errno::EINVAL)?;
@@ -22421,6 +22434,9 @@ pub fn sys_vector_io(
 ) -> Result<GuestIoOutcome, Errno> {
     // Reject a descriptor that cannot carry I/O before reading caller memory,
     // so a zero-length vector on a closed or path-only fd still fails.
+    if let Some(outcome) = go_on_with_entropy_read(proc, host, tid) {
+        return outcome;
+    }
     let index = require_io_fd_access(proc, fd, kind)?;
     let entropy = kind == VectorIoKind::Read && crate::entropy_read::EntropyRead::is_device(proc, index)?;
     let operation = BlockingRetryOperation::from_syscall(syscall_nr)?;
@@ -27061,7 +27077,7 @@ pub(crate) mod tests {
             proc, host, &mut locks, 0, syscall_nr, fd, iov_addr, iovcnt, 4, kind,
         ).map(|outcome| match outcome {
             GuestIoOutcome::Complete(n) => n,
-            GuestIoOutcome::EntropyPending(_) => panic!("ordinary vector unexpectedly yielded"),
+            GuestIoOutcome::Unfinished => panic!("ordinary vector unexpectedly yielded"),
         })
     }
 

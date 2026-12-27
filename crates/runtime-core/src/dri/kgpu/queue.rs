@@ -5,8 +5,8 @@
 //! kernel never waits on the consumer, so the outbox is bounded in bytes.
 //!
 //! A guest op that would queue a record checks for room first and, without
-//! room, commits nothing and answers `EAGAIN`; the host re-executes the whole
-//! request later (Ruling R13), so the committing execution writes its outputs
+//! room, commits nothing and answers `EAGAIN`; the whole request runs again
+//! later (Ruling R13), so the committing execution writes its outputs
 //! through the ordinary output path. Only the destroy records that exit and
 //! exec cleanup queue have no caller to send back; those wait in a backlog
 //! behind the outbox, in order. The backlog is bounded by the context limit,

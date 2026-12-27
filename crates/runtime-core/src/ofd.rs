@@ -534,11 +534,11 @@ pub struct KmsFdState {
     pub pending_flips: IoBuffer<PendingFlip>,
     /// `DRM_VBLANK_EVENT` requests whose target vblank has not passed.
     pub pending_vblank_events: Vec<PendingVblankEvent>,
-    /// Blocking `DRM_IOCTL_WAIT_VBLANK` calls parked on the host's EAGAIN
-    /// retry path, one per waiting thread; see [`VblankWait`].
+    /// Blocking `DRM_IOCTL_WAIT_VBLANK` calls that wait, one per thread; see
+    /// [`VblankWait`].
     pub vblank_waits: Vec<VblankWait>,
-    /// Blocking `DRM_IOCTL_MODE_ATOMIC` calls waiting, across host EAGAIN
-    /// retries, for the flip they committed; see
+    /// Blocking `DRM_IOCTL_MODE_ATOMIC` calls waiting for the flip they
+    /// committed; see
     /// [`crate::dri::atomic::CommitWait`].
     pub commit_waits: Vec<crate::dri::atomic::CommitWait>,
     pub event_ring: crate::IoDeque<u8>,

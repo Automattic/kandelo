@@ -420,8 +420,8 @@ impl KgpuDevice {
         // An executor serves the current backing: no handoff is pending.
         self.backing_handoff = false;
         self.awaiting_backing = false;
-        // The restart is over, with or without a renderer: a create the
-        // host is retrying re-executes and meets the answer.
+        // The restart is over, with or without a renderer: a create that
+        // waits runs again and meets the answer.
         if core::mem::replace(&mut self.restarting, false) {
             crate::wakeup::push_kgpu_outbox_changed();
         }
@@ -732,8 +732,7 @@ impl KgpuDevice {
 
     /// Copy whole queued records into `out`; returns the bytes written. A
     /// buffer of `OUTBOX_CAPACITY` bytes always takes at least one record.
-    /// Freed room is announced with the hosts' broad retry, so a request the
-    /// host is retrying after `EAGAIN` re-executes.
+    /// Freed room is announced, so a request that waits for some runs again.
     ///
     /// Each drained submission is stamped with `now_ns` (host monotonic
     /// time), when the hang watchdog starts watching it.
@@ -945,7 +944,7 @@ impl KgpuDevice {
         for (_, fence) in core::mem::take(&mut self.fences) {
             fence.signal(-(Errno::EIO as i32), now);
         }
-        // A request the host is retrying now fails for good, or (a create)
+        // A request that waits now fails for good, or (a create)
         // waits for the restart, or meets the missing renderer if the
         // device stays down.
         crate::wakeup::push_kgpu_outbox_changed();
@@ -1079,7 +1078,7 @@ impl KgpuDevice {
             context: id,
             seqno: u64::MAX,
         });
-        // A request the host is retrying on this context now fails for good.
+        // A request on this context that waits now fails for good.
         crate::wakeup::push_kgpu_outbox_changed();
     }
 
@@ -1175,7 +1174,7 @@ impl KgpuDevice {
         if !self.renderer_available {
             // While a restart is scheduled the machine has a renderer that
             // is coming back: the create waits for the replacement executor
-            // (EAGAIN, which the host retries; a signal ends it with EINTR),
+            // (EAGAIN; a signal ends it with EINTR),
             // as context creation waits out a recoverable Linux GPU reset.
             // ENODEV would tell the caller there is no renderer at all, and
             // wlroots, which makes its new renderer as soon as it reads the
@@ -1243,7 +1242,7 @@ impl KgpuDevice {
     /// the ioctl with `-ERESTARTSYS`). Nothing commits before the park,
     /// so an interrupted call has no effect: the kernel answers `EINTR`
     /// while a caught signal is pending for the caller
-    /// (`ProcessTable::interrupt_host_park`), and the driver delivers it
+    /// (`ProcessTable::interrupt_before_park`), and the driver delivers it
     /// and re-issues the request, as libdrm's `drmIoctl` does. Once it
     /// commits, each WRITE entry gets the submission's kgpu fence as its
     /// exclusive writer, and each READ entry as a reader.
@@ -1423,7 +1422,7 @@ impl KgpuDevice {
     /// Whether task `(pid, tid)` must wait before committing a submission
     /// of `entries`: some BO it lists has a pending fence that ring order
     /// does not satisfy (ruling G8). If so each such fence has signaling
-    /// enabled, so its completion wakes the host's retry. The task's
+    /// enabled, so its completion runs the call again. The task's
     /// signals are not held (Task 6 review I2).
     fn wait_for_foreign_fences(&self, entries: &[Entry]) -> bool {
         let mut pending: Vec<Fence> = Vec::new();
@@ -2146,14 +2145,12 @@ impl ProcessTable {
     /// The argument size must be exactly the op's struct size (R11): the
     /// kernel's check is authoritative whatever the import prechecked.
     ///
-    /// An op that would park its caller on the host's blocking retry
-    /// (`EAGAIN`: a submission waiting for another source's fence, ruling
+    /// An op that would park its caller (`EAGAIN`: a submission waiting for another source's fence, ruling
     /// G8, or for outbox room, R13; a create waiting out a device restart,
     /// T1) answers `EINTR` instead while a caught signal is pending for the
-    /// caller (`interrupt_host_park`). A submit with
+    /// caller (`interrupt_before_park`). A submit with
     /// `KGPU_SUBMIT_NONBLOCK` never parks: its `EAGAIN` is the caller's
-    /// answer, marked final for the host (`wait_park::note_eagain_final`),
-    /// so the host completes it instead of re-executing it, as a
+    /// answer (`wait_park::note_eagain_final`), as a
     /// non-blocking descriptor answers `EAGAIN` rather than an `EINTR`.
     pub fn kgpu_request(
         &mut self,
@@ -2176,22 +2173,18 @@ impl ProcessTable {
                 crate::wait_park::note_eagain_final();
                 Err(Errno::EAGAIN)
             }
-            other => self.interrupt_host_park(pid, tid, other),
+            other => self.interrupt_before_park(pid, tid, other),
         }
     }
 
-    /// Decide, in the kernel, whether a caught signal ends a kgpu call the
-    /// host would otherwise keep retrying (ruling F18, defect D1).
+    /// Whether a caught signal ends a kgpu call before it waits (ruling F18,
+    /// defect D1).
     ///
     /// The `kandelo.kgpu.*` imports are completed by the process worker's
     /// JavaScript, not by libc's syscall trampoline, so their requests
     /// carry `REQUEST_FLAG_DEFER_SIGNAL_DELIVERY`: neither the host nor
     /// the grouped completion path dequeues a caught signal for them. The
-    /// host's blocking retry, which ends an ordinary syscall's `EAGAIN`
-    /// park with `EINTR` only once it has dequeued a handler for it,
-    /// therefore never ended a parked kgpu submission: it re-executed it
-    /// until the fence signaled, or forever. The kernel decides instead,
-    /// with the targeting every kernel-owned park uses
+    /// kernel decides, with the targeting every kernel-owned park uses
     /// (`wait_park::signal_targets_task`): an `EAGAIN` answer becomes
     /// `EINTR` when a pending, unblocked, non-ignored signal targets the
     /// caller. Every `EAGAIN` kgpu answer has committed nothing (R13, G8),
@@ -2204,7 +2197,7 @@ impl ProcessTable {
     /// again. No `SA_RESTART` restart is possible here: the import has no
     /// libc restart path, so the caller re-issues, as libdrm's `drmIoctl`
     /// re-issues every interrupted DRM ioctl.
-    fn interrupt_host_park(
+    fn interrupt_before_park(
         &self,
         pid: u32,
         tid: u32,
@@ -3362,7 +3355,7 @@ mod tests {
             );
         }
         // No renderer until the host has started a new executor: a create
-        // waits for it (the host retries EAGAIN), as it would through a
+        // waits for it (EAGAIN), as it would through a
         // Linux GPU reset, rather than hearing there is no renderer.
         assert_eq!(f.request(CREATE, &mut create_arg()), Err(Errno::EAGAIN));
         // The new executor never knew the old contexts: destroying one
@@ -4032,7 +4025,7 @@ mod tests {
     #[test]
     fn a_caught_signal_ends_a_create_waiting_for_a_restart_with_eintr() {
         // Ruling T1: the wait is interruptible, as the ioctl's other parks
-        // are (`interrupt_host_park`): EINTR while a caught signal is
+        // are (`interrupt_before_park`): EINTR while a caught signal is
         // pending, nothing allocated; the driver delivers it and re-issues
         // the create, which waits again. A blocked signal leaves the wait.
         use crate::signal::{SignalAction, SignalHandler};
