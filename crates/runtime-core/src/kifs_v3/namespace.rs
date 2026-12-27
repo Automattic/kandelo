@@ -202,7 +202,6 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         if identity == self.volume.live.identity {
             return Err(Errno::EINVAL);
         }
-        // 2026-11-30: Rotation can start because the live tail is full.
         // Stream the admitted tree and buffered ranges into the successor
         // without allocating index or payload pages in the predecessor.
         let mut candidate = self.volume.build_checkpoint(target, identity, Some(&self.write_buffer), None)?;
@@ -211,12 +210,13 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         Ok(candidate)
     }
 
-    /// Physical COW history can grow even at constant logical usage. Keep
-    /// periodic checks scalar and avoid repeatedly copying small volumes.
+    /// The file grows with every commit, even at constant logical usage. A copy
+    /// is due when it would give back at least as much as it writes, so that
+    /// copies never cost more than the writes that made them due.
     pub(crate) fn needs_compaction(&self) -> Result<bool, Errno> {
         let live = self.volume.usage().allocated_blocks() * super::BLOCK_BYTES as u64;
         let committed_bytes = super::offset(self.volume.live.end)?;
-        Ok(committed_bytes > (32 * 1024 * 1024).max(live.saturating_mul(3)))
+        Ok(committed_bytes > (32 * 1024 * 1024).max(live.saturating_mul(2)))
     }
 
     pub(crate) fn prepare_handoff(&mut self, target: S, identity: [u8; 32]) -> Result<(), Errno> {

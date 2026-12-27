@@ -2351,14 +2351,6 @@ fn io_memory_half_used() -> bool {
     used >= limit.div_ceil(2)
 }
 
-/// Whether the I/O budget is down to the eighth a persistent journal's
-/// checkpoint needs for its own staging. Dirty pages must not take that: only
-/// the checkpoint can make a full log accept them.
-fn io_memory_nearly_used() -> bool {
-    let (used, limit) = crate::io_buffer::IO_MEMORY.usage();
-    used >= limit - limit / 8
-}
-
 /// `st_mode` file-type mask and the regular-file type.
 const S_IFMT: u32 = 0o170000;
 const S_IFREG: u32 = 0o100000;
@@ -4848,12 +4840,6 @@ impl SharedMappingTable {
                             backing.settle();
                             backing.merge_changed_runs(src, snap, mapping.file_offset + offset as u64, io)
                         }
-                        // A full journal awaiting its checkpoint: nothing is
-                        // lost, and the memory comes back once the log is
-                        // empty. EAGAIN makes the caller wait for that and
-                        // run again, resuming at the unaccepted tail. ENOMEM
-                        // here would fail a mapping too large to keep dirty.
-                        Err(Errno::EAGAIN) => Err(Errno::EAGAIN),
                         Err(_) => {
                             // The unaccepted tail still lacks admission. Keep
                             // ENOMEM, retain dirty custody, and report the real
@@ -4875,19 +4861,12 @@ impl SharedMappingTable {
                     // for the refusal below leaves no room to flush. Once the
                     // budget is half used, persist each journal-sized batch as
                     // it fills, as Linux starts writeback at its dirty limit.
-                    // A refused flush keeps its pages dirty for that path,
-                    // except when a full journal refused it and memory is
-                    // nearly gone: then stop here with EAGAIN, so the
-                    // checkpoint the caller waits for still has room to run.
+                    // A refused flush keeps its pages dirty for that path.
                     if backing.dirty_page_count() >= PUBLICATION_WRITEBACK_PAGES
                         && io_memory_half_used()
                     {
-                        let flushed = backing.flush_all(io);
+                        let _ = backing.flush_all(io);
                         backing.settle();
-                        if flushed == Err(Errno::EAGAIN) && io_memory_nearly_used() {
-                            failure = Some(Errno::EAGAIN);
-                            break;
-                        }
                     }
                 }
                 Ok(false) => {}
@@ -4923,11 +4902,7 @@ impl SharedMappingTable {
         // descriptor `read` sees it.
         if backing.writes_through() {
             if let Err(error) = backing.flush_all(io) {
-                // EAGAIN is a full journal awaiting its checkpoint: the
-                // refused pages stay dirty and nothing is lost yet.
-                if error != Errno::EAGAIN {
-                    self.report_writeback_loss(pid, map_addr, &key, "write failed", io);
-                }
+                self.report_writeback_loss(pid, map_addr, &key, "write failed", io);
                 return Ok(PullOutcome::WritebackFailed(error));
             }
         }
@@ -5036,13 +5011,11 @@ impl SharedMappingTable {
         backing.settle();
         if let Some(error) = publication_error { return Err(error); }
         if let Err(error) = flushed {
-            if error != Errno::EAGAIN {
-                let (pid, addr) = self.mappings.iter().find_map(|(pid, mappings)| {
-                    let (addr, _) = mappings.iter().find(|(_, mapping)| mapping.backing_key.as_deref() == Some(key))?;
-                    Some((*pid, *addr))
-                }).unwrap_or((0, 0));
-                self.report_writeback_loss(pid, addr, key, "write failed", io);
-            }
+            let (pid, addr) = self.mappings.iter().find_map(|(pid, mappings)| {
+                let (addr, _) = mappings.iter().find(|(_, mapping)| mapping.backing_key.as_deref() == Some(key))?;
+                Some((*pid, *addr))
+            }).unwrap_or((0, 0));
+            self.report_writeback_loss(pid, addr, key, "write failed", io);
             return Err(error);
         }
         if persisted { Ok(()) } else { Err(Errno::EIO) }
@@ -5673,11 +5646,7 @@ impl SharedMappingTable {
                 .map(|backing| { let result = backing.flush_range(offset, len, io); backing.settle(); result })
                 .unwrap_or(Err(Errno::EIO));
             if let Err(error) = result {
-                // A full journal (EAGAIN) keeps the pages dirty for the write
-                // after its checkpoint; only a refused write loses data.
-                if error != Errno::EAGAIN {
-                    self.report_writeback_loss(pid, addr, key.as_deref().unwrap_or(""), "write failed", io);
-                }
+                self.report_writeback_loss(pid, addr, key.as_deref().unwrap_or(""), "write failed", io);
                 failure.get_or_insert(error);
             }
         }
@@ -6079,9 +6048,7 @@ impl SharedMappingTable {
                     // backing (see `release_file_backing_reference`), but this
                     // process's stores are no longer guaranteed to reach the
                     // file, so the loss is recorded rather than left silent.
-                    if backing.flush_range(mapping.file_offset, mapping.len as u64, io)
-                        .is_err_and(|error| error != Errno::EAGAIN)
-                    {
+                    if backing.flush_range(mapping.file_offset, mapping.len as u64, io).is_err() {
                         io.report_writeback_loss(pid, *addr, key, "write failed");
                     }
                 }
@@ -7199,49 +7166,85 @@ mod shared_mapping_tests {
         assert_eq!(table.file_backing(&key).unwrap().dirty_page_count(), 0);
     }
 
-    #[test]
-    fn pull_pressure_on_a_full_journal_waits_for_its_checkpoint_and_resumes() {
-        // A mapping larger than the I/O budget has room to keep dirty, on a
-        // journaled root whose log fills partway: the publication must ask
-        // its caller to wait (EAGAIN), not report ENOMEM or a lost write.
-        let len = 4 * FILE_PAGE_SIZE;
-        let (mut io, mut table, key, held, one_page) = pull_pressure_fixture(0, len);
-        io.poke(1, 0, &alloc::vec![b'A'; len]);
-        // Room for some dirty pages and the call's own lists, not for all four.
-        let _limit = crate::io_buffer::test_budget(held + 2 * one_page);
-        io.pwrite_error = Some(Errno::EAGAIN);
-        assert_eq!(table.flush_mappings(1, 0, len as u64, &mut io), Err(Errno::EAGAIN));
-        assert!(io.losses.is_empty());
-        assert!(!table.take_writeback_error(1, 0, len as u64));
-        // The accepted prefix is this mapping's own, so it is still current
-        // and the next boundary has nothing to refresh.
-        assert_eq!(table.mapping(1, 0).unwrap().seen_version, table.file_backing(&key).unwrap().version);
-        // The checkpoint emptied the log: the same call finishes the rest.
-        io.pwrite_error = None;
-        table.flush_mappings(1, 0, len as u64, &mut io).unwrap();
-        assert_eq!(io.files[&10], alloc::vec![b'A'; len]);
-        assert_eq!(table.file_backing(&key).unwrap().dirty_page_count(), 0);
-        assert!(io.losses.is_empty());
+    /// Process memory, and the files of the mounted rootfs.
+    struct DiskIo {
+        memory: Vec<u8>,
+        losses: usize,
     }
 
+    impl SharedMappingIo for DiskIo {
+        fn read_process(&mut self, _: u32, addr: u64, dst: &mut [u8]) -> Result<(), Errno> {
+            dst.copy_from_slice(&self.memory[addr as usize..][..dst.len()]);
+            Ok(())
+        }
+        fn write_process(&mut self, _: u32, addr: u64, src: &[u8]) -> Result<(), Errno> {
+            self.memory[addr as usize..][..src.len()].copy_from_slice(src);
+            Ok(())
+        }
+        fn process_memory_len(&mut self, _: u32) -> Option<u64> { Some(self.memory.len() as u64) }
+        fn pread(&mut self, handle: i64, offset: u64, dst: &mut [u8]) -> Result<usize, Errno> {
+            crate::rootfs::read(handle, offset as i64, dst, |_, _| Err(Errno::EIO))
+        }
+        fn pwrite(&mut self, handle: i64, offset: u64, src: &[u8]) -> Result<usize, Errno> {
+            crate::rootfs::write(handle, offset as i64, src, |_, _| Err(Errno::EIO))
+        }
+        fn content_generation(&mut self, handle: i64) -> Option<u64> {
+            crate::rootfs::content_generation(handle).ok()
+        }
+        fn fstat_handle(&mut self, handle: i64) -> Result<SharedMappingStat, Errno> {
+            let stat = crate::rootfs::fstat(handle)?;
+            Ok(SharedMappingStat {
+                dev: stat.st_dev, ino: stat.st_ino, size: stat.st_size, mode: stat.st_mode, host_handle: Some(handle),
+            })
+        }
+        fn handle_identity(&mut self, _: i64, dev: u64, ino: u64) -> Option<String> { file_identity_key(dev, ino) }
+        fn retain_file(&mut self, _: &SharedMappingStat) -> Result<(), Errno> { Ok(()) }
+        fn release_handle(&mut self, _: i64) {}
+        fn shm_read(&mut self, _: i32, _: u64, _: &mut [u8]) -> Result<(), Errno> { Err(Errno::EINVAL) }
+        fn shm_write(&mut self, _: i32, _: u64, _: &[u8]) -> Result<(), Errno> { Err(Errno::EINVAL) }
+        fn report_writeback_loss(&mut self, _: u32, _: u64, _: &str, _: &str) { self.losses += 1; }
+    }
+
+    /// Mapped pages wait in the memory that the disk needs to write them. With a
+    /// nearly full journal the disk has to empty it on the way, which takes
+    /// memory but gives back more. An empty one has nothing to give back.
     #[test]
-    fn pull_on_a_full_journal_leaves_memory_for_its_checkpoint() {
-        let len = 4 * PUBLICATION_WRITEBACK_PAGES * FILE_PAGE_SIZE;
-        let (mut io, mut table, key, held, one_page) = pull_pressure_fixture(0, len);
-        io.poke(1, 0, &alloc::vec![b'A'; len]);
-        // Room for more than one batch of dirty pages, but an eighth of the
-        // budget is gone once the first batch is dirty.
-        let limit = held + (PUBLICATION_WRITEBACK_PAGES + 32) * one_page;
-        let _limit = crate::io_buffer::test_budget(limit);
-        io.pwrite_error = Some(Errno::EAGAIN);
-        assert_eq!(table.flush_mappings(1, 0, len as u64, &mut io), Err(Errno::EAGAIN));
-        assert_eq!(table.file_backing(&key).unwrap().dirty_page_count(), PUBLICATION_WRITEBACK_PAGES);
-        assert!(limit - crate::io_buffer::IO_MEMORY.usage().0 >= 31 * one_page);
-        assert!(io.losses.is_empty());
-        io.pwrite_error = None;
-        table.flush_mappings(1, 0, len as u64, &mut io).unwrap();
-        assert_eq!(io.files[&10], alloc::vec![b'A'; len]);
-        assert_eq!(table.file_backing(&key).unwrap().dirty_page_count(), 0);
+    fn a_large_mapping_reaches_a_saved_disk_with_a_full_journal_and_little_memory() {
+        use crate::rootfs;
+        let page = FILE_PAGE_SIZE;
+        // Larger than the journal, and than the memory left for its pages.
+        let len = 6 * 1024 * 1024;
+        for (headroom, filled) in [(1 << 20, 0), (32 << 10, 3_900_000), (32 << 10, 4_100_000)] {
+            rootfs::tests::with_saved_disk(|| {
+                let write = |handle, at: usize, bytes: &[u8]| {
+                    assert_eq!(rootfs::write(handle, at as i64, bytes, |_, _| Err(Errno::EIO)), Ok(bytes.len()));
+                };
+                let flags = wasm_posix_shared::flags::O_CREAT | wasm_posix_shared::flags::O_RDWR;
+                let handle = rootfs::open(b"/mapped", flags, 0o600, 0, 0).unwrap();
+                rootfs::truncate_handle(handle, len as i64, |_, _| Err(Errno::EIO)).unwrap();
+                let other = rootfs::open(b"/other", flags, 0o600, 0, 0).unwrap();
+                for at in (0..filled).step_by(page) { write(other, at, &alloc::vec![7; page]); }
+
+                let mut io = DiskIo { memory: alloc::vec![0; len], losses: 0 };
+                let mut table = SharedMappingTable::new();
+                let stat = io.fstat_handle(handle).unwrap();
+                let key = file_identity_key(stat.dev, stat.ino).unwrap();
+                table.get_or_create_file_backing(&key, &stat, true, &mut io).unwrap().ref_count = 1;
+                table.insert_mapping(1, 0, SharedMapping::file(3, 0, len, true, true, key,
+                    IoBuffer::try_filled(len, 0).unwrap(), 0));
+                for (index, byte) in io.memory.iter_mut().enumerate() { *byte = (index / 7 + index / page) as u8 | 1; }
+
+                let limit = crate::io_buffer::IO_MEMORY.usage().0 + headroom;
+                {
+                    let _limit = crate::io_buffer::test_budget(limit);
+                    let result = table.flush_mappings(1, 0, len as u64, &mut io);
+                    assert_eq!((result, io.losses), (Ok(()), 0), "{headroom} bytes free, {filled} in the journal");
+                }
+                let mut bytes = alloc::vec![0; len];
+                rootfs::read(handle, 0, &mut bytes, |_, _| Err(Errno::EIO)).unwrap();
+                assert!(bytes == io.memory, "{headroom} bytes free, {filled} in the journal");
+            });
+        }
     }
 
     #[test]
@@ -8431,33 +8434,6 @@ mod shared_mapping_tests {
             assert_eq!(io.files[&10], b"RETRY...".to_vec());
             assert_eq!(table.file_backing(&key).unwrap().dirty_page_count(), 0);
         }
-    }
-
-    #[test]
-    fn full_journal_writeback_keeps_dirty_pages_without_recording_a_loss() {
-        // EAGAIN from the writer is a full persistent journal awaiting its
-        // checkpoint. The explicit publication reports it for a retry, but the
-        // pages stay dirty and no mapping inherits a historical msync error.
-        let mut io = MockIo::new()
-            .with_process(1, 64)
-            .with_kernel_file(10, 1, 2, b"........".to_vec());
-        let key = io.key_of(10);
-        let mut table = SharedMappingTable::new();
-        let stat = io.stat_of(10);
-        table.get_or_create_file_backing(&key, &stat, true, &mut io).unwrap().ref_count = 1;
-        table.insert_mapping(1, 0,
-            SharedMapping::file(3, 0, 8, true, true, key.clone(), IoBuffer::copy_from(b"........").unwrap(), 0));
-        io.poke(1, 0, b"FULLLOG.");
-        io.pwrite_error = Some(Errno::EAGAIN);
-        assert_eq!(table.flush_mappings(1, 0, 8, &mut io), Err(Errno::EAGAIN));
-        assert!(io.losses.is_empty());
-        assert_eq!(table.file_backing(&key).unwrap().dirty_page_count(), 1);
-        assert!(!table.take_writeback_error(1, 0, 8));
-        io.pwrite_error = None;
-        table.flush_mappings(1, 0, 8, &mut io).unwrap();
-        assert_eq!(io.files[&10], b"FULLLOG.".to_vec());
-        assert_eq!(table.file_backing(&key).unwrap().dirty_page_count(), 0);
-        assert!(io.losses.is_empty());
     }
 
     #[test]

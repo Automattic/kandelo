@@ -14,7 +14,7 @@ const kernel = new Uint8Array(readFileSync(resolveBinary("kernel.wasm")));
 it("a small kernel keeps a large namespace, mappings, writeback and streamed snapshots", async () => {
   const directory = mkdtempSync(join(tmpdir(), "kandelo-checked-pressure-"));
   let active: NodeKernelHost | undefined;
-  const phases: Array<{ phase: string; pages: number; elapsedMs: number; output: string }> = [];
+  const phases: Array<{ phase: string; kernelMaxPages: number; pages: number; elapsedMs: number; output: string }> = [];
   const memory: Array<{ phase: string; stage: string; admission: ReturnType<typeof parseFilesystemMemory>; host: StorageMemoryUsage; pages: number }> = [];
   try {
     const original = pressureImage(directory);
@@ -22,11 +22,14 @@ it("a small kernel keeps a large namespace, mappings, writeback and streamed sna
     expect(statSync(original).size).toBeGreaterThan(PRESSURE_COLD_BYTES);
     for (const phase of ["write", "reopen", "snapshot", "snapshot-reopen"]) {
       const source = phase.startsWith("snapshot") ? snapshot : original;
+      // A first start keeps the image's whole file list in memory, and that of
+      // the snapshot does not fit a kernel of 128 MiB.
+      const kernelMaxPages = phase.startsWith("snapshot") ? 3072 : 2048;
       const started = performance.now();
       let output = "";
       const accept = (_pid: number, bytes: Uint8Array) => { output = (output + new TextDecoder().decode(bytes)).slice(-16384); };
       active = new NodeKernelHost({ rootfsImageFile: source,
-        kernelMaxPages: 3072, maxPages: 1024, maxWorkers: 1,
+        kernelMaxPages, maxPages: 1024, maxWorkers: 1,
         experimentalResizablePersistencePath: join(directory, phase.startsWith("snapshot") ? "snapshot-computer" : "computer"),
         requireExistingRootfsPersistence: phase.endsWith("reopen"), onStdout: accept, onStderr: accept });
       await active.init(kernel.buffer);
@@ -40,7 +43,7 @@ it("a small kernel keeps a large namespace, mappings, writeback and streamed sna
         output = previousOutput;
         const host = await active!.getStorageMetadataMemoryUsage();
         const pages = await active!.getKernelMemoryPages();
-        expect(pages).toBeLessThanOrEqual(3072);
+        expect(pages).toBeLessThanOrEqual(kernelMaxPages);
         memory.push({ phase, stage, admission, host, pages });
       };
       await observeMemory("initialized");
@@ -71,14 +74,14 @@ it("a small kernel keeps a large namespace, mappings, writeback and streamed sna
         await observeMemory("snapshot-export-complete");
       }
       const pages = await active.getKernelMemoryPages();
-      expect(pages).toBeLessThanOrEqual(3072);
-      phases.push({ phase, pages, elapsedMs: performance.now() - started, output });
+      expect(pages).toBeLessThanOrEqual(kernelMaxPages);
+      phases.push({ phase, kernelMaxPages, pages, elapsedMs: performance.now() - started, output });
       await active.destroy();
       expect(active.getPersistenceShutdownFailure()).toBeNull();
       active = undefined;
     }
     console.info("aggregate pressure", JSON.stringify({ physicalBytes: statSync(original).size,
-      seedFiles: PRESSURE_SEED_FILES, kernelCeilingBytes: 192 * 1024 * 1024, phases, memory }));
+      seedFiles: PRESSURE_SEED_FILES, phases, memory }));
   } finally {
     await active?.destroy();
     if (active?.getPersistenceShutdownFailure() == null) rmSync(directory, { recursive: true, force: true });

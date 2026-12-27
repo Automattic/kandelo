@@ -206,13 +206,7 @@ fn fill<H: DiskHost>(
         (Source::Image { .. }, None) => Err(Refusal::Failed(Errno::EINVAL)),
         (Source::Mounted(_), Some(redo)) => {
             sealed()?;
-            // A full journal refuses this write-back with EAGAIN, and only
-            // compaction can empty it. What could not be written stays dirty
-            // and reaches the next journal.
-            match files.host.fence_mappings() {
-                Ok(()) | Err(Errno::EAGAIN) => {}
-                Err(error) => return Err(error.into()),
-            }
+            files.host.fence_mappings()?;
             let mut publishing = false;
             rootfs::rotate_kifs_v3_journal(volume.boxed(), redo.boxed(), identity, |_| {
                 publishing = true;

@@ -1303,8 +1303,7 @@ fn checkpoint_resumes_after_another_backing_file_releases_space() {
     .unwrap();
     let initial_free = rootfs::statfs(b"/").unwrap().f_bfree;
     let mut contents = vec![b'd'; 96 * 1024];
-    // Cross the maintenance threshold by overwriting the same extent.
-    // Failing to checkpoint must retain pressure and the acknowledged data.
+    // A copy that fails must retain the acknowledged data.
     for _ in 0..32 {
         assert_eq!(
             rootfs::write_file_at(b"/alias", 0, &contents, 0o600, false, |_, _| Err(Errno::EIO)),
@@ -1314,7 +1313,6 @@ fn checkpoint_resumes_after_another_backing_file_releases_space() {
     }
     rootfs::rename(b"/retired", b"/kept").unwrap();
     rootfs::sync_persistence().unwrap();
-    assert_eq!(rootfs::kifs_compaction_needed(), Ok(true));
     let predecessor = (checkpoint.image(), log.image());
     let free = rootfs::statfs(b"/").unwrap().f_bfree;
     assert_eq!(free, initial_free - (contents.len() / BLOCK_BYTES - 1) as u64);
@@ -1367,7 +1365,6 @@ fn checkpoint_resumes_after_another_backing_file_releases_space() {
             )
             .unwrap();
             verify(&contents);
-            assert_eq!(rootfs::kifs_compaction_needed(), Ok(true));
         }
         target.truncate(0).unwrap();
         target.flush().unwrap();
@@ -1382,7 +1379,6 @@ fn checkpoint_resumes_after_another_backing_file_releases_space() {
         );
         assert!((1..=available).contains(&target.len().unwrap()));
         verify(&contents);
-        assert_eq!(rootfs::kifs_compaction_needed(), Ok(true));
         assert_eq!((checkpoint.image(), log.image()), predecessor);
         assert_eq!(authority.image(), BASE);
     }
@@ -1407,7 +1403,6 @@ fn checkpoint_resumes_after_another_backing_file_releases_space() {
     )
     .unwrap();
     verify(&contents);
-    assert_eq!(rootfs::kifs_compaction_needed(), Ok(false));
     let amendment = b"next";
     assert_eq!(
         rootfs::write_file_at(b"/first", 6, amendment, 0o600, false, |_, _| Err(Errno::EIO)),
@@ -1426,7 +1421,6 @@ fn checkpoint_resumes_after_another_backing_file_releases_space() {
         )
         .unwrap();
         verify(&contents);
-        assert_eq!(rootfs::kifs_compaction_needed(), Ok(false));
     }
     rootfs::reset();
 }
@@ -1619,12 +1613,10 @@ fn repeated_rotations_keep_the_space_and_refuse_an_incomplete_log() {
 
     for generation in 1..=3 {
         let bytes = vec![generation; 768 * 1024];
-        assert_eq!(rootfs::kifs_compaction_needed(), Ok(false));
         for _ in 0..4 {
             assert_eq!(write(&bytes), Ok(bytes.len()));
             rootfs::sync_persistence().unwrap();
         }
-        assert_eq!(rootfs::kifs_compaction_needed(), Ok(true));
         let free = rootfs::statfs(b"/").unwrap().f_bfree;
         assert_eq!(free, *usage.get_or_insert(free));
         let identity = [generation; 32];
@@ -1650,7 +1642,6 @@ fn repeated_rotations_keep_the_space_and_refuse_an_incomplete_log() {
             log_creation[..usize::from(generation)]
         );
         assert_eq!((checkpoint.image(), log.image(), authority.image()), previous);
-        assert_eq!(rootfs::kifs_compaction_needed(), Ok(true));
 
         let next = Storage::default();
         let next_log = Storage::default();
@@ -1721,10 +1712,10 @@ fn fill_mounted_journal(log: &mut Storage) {
 }
 
 #[test]
-fn full_journal_reclaims_closed_orphan_during_rotation() {
+fn an_orphan_that_a_full_disk_kept_is_reclaimed_by_a_rotation() {
     let (checkpoint, inode) = base_volume(DEFAULT_VOLUME_BLOCKS);
     let mut log = Storage::default();
-    rootfs::mount_kifs_v3_journaled(Box::new(checkpoint), Box::new(log.clone()), BASE, true).unwrap();
+    rootfs::mount_kifs_v3_journaled(Box::new(checkpoint.clone()), Box::new(log.clone()), BASE, true).unwrap();
     let detached = |name: &[u8]| {
         assert_eq!(
             rootfs::write_file_at(name, 0, b"detached", 0o600, false, |_, _| Err(Errno::EIO)),
@@ -1744,11 +1735,12 @@ fn full_journal_reclaims_closed_orphan_during_rotation() {
     rootfs::sync_persistence().unwrap();
     fill_mounted_journal(&mut log);
     let free = rootfs::statfs(b"/").unwrap().f_bfree;
+    // The journal has no room for the last close, and its disk none for a
+    // checkpoint.
+    checkpoint.fail(0, Errno::ENOSPC);
     assert!(rootfs::release_handle(closed));
-    assert!(!rootfs::take_compaction_request());
-    assert_eq!(rootfs::sync_persistence(), Err(Errno::EAGAIN));
-    assert!(rootfs::take_compaction_request());
-    assert!(!rootfs::take_compaction_request());
+    assert_eq!(rootfs::sync_persistence(), Err(Errno::ENOSPC));
+    assert_eq!(rootfs::kifs_compaction_needed(), Ok(true));
 
     let refused = Storage::default();
     refused.fail(0, Errno::ENOSPC);
@@ -1761,7 +1753,7 @@ fn full_journal_reclaims_closed_orphan_during_rotation() {
     );
     assert_eq!(log.image(), before);
     assert_eq!(rootfs::statfs(b"/").unwrap().f_bfree, free);
-    assert_eq!(rootfs::sync_persistence(), Err(Errno::EAGAIN));
+    assert_eq!(rootfs::sync_persistence(), Err(Errno::ENOSPC));
 
     let probe = Storage::default();
     let refused_log = Storage::default();
@@ -1811,7 +1803,7 @@ fn full_journal_reclaims_closed_orphan_during_rotation() {
 }
 
 #[test]
-fn full_journal_can_reopen_with_a_detached_inode_and_request_rotation() {
+fn reopening_a_full_journal_reclaims_a_detached_inode() {
     let (base, inode) = base_volume(DEFAULT_VOLUME_BLOCKS);
     let mut log = Storage::default();
     rootfs::mount_kifs_v3_journaled(Box::new(base.clone()), Box::new(log.clone()), BASE, true).unwrap();
@@ -1824,31 +1816,23 @@ fn full_journal_can_reopen_with_a_detached_inode_and_request_rotation() {
     let base_image = base.image();
     let log_image = log.image();
 
+    // The second start finds the disk as the first one left it.
+    let next = Storage::from_image(base_image.clone());
+    let next_log = Storage::from_image(log_image.clone());
     for _ in 0..2 {
         rootfs::reset();
-        rootfs::mount_kifs_v3_journaled(
-            Box::new(Storage::from_image(base_image.clone())),
-            Box::new(Storage::from_image(log_image.clone())),
-            BASE,
-            false,
-        ).unwrap();
+        mount_journal(&next, &next_log, false);
         assert_eq!(rootfs::lstat(b"/detached").err(), Some(Errno::ENOENT));
-        assert_eq!(rootfs::statfs(b"/").unwrap().f_bfree, free);
-        assert_eq!(rootfs::kifs_compaction_needed(), Ok(true));
+        assert_eq!(rootfs::statfs(b"/").unwrap().f_bfree, free + 1);
+        assert_eq!(rootfs::kifs_compaction_needed(), Ok(false));
         let stat = rootfs::lstat(b"/first").unwrap();
         assert_eq!((stat.st_ino, stat.st_nlink), (inode, 3));
+        let mut bytes = [0; 8];
+        assert_eq!(read_mounted_file(b"/alias", 0, &mut bytes), Ok(8));
+        assert_eq!(bytes, [b'z'; 8]);
+        rootfs::sync_persistence().unwrap();
     }
-    let next = Storage::default();
-    let next_log = Storage::default();
-    rootfs::rotate_kifs_v3_journal(Box::new(next.clone()), Box::new(next_log.clone()), TARGET, |_| Ok(())).unwrap();
-    assert_eq!(rootfs::statfs(b"/").unwrap().f_bfree, free + 1);
-    rootfs::sync_persistence().unwrap();
-    rootfs::reset();
-    rootfs::mount_kifs_v3_journaled(Box::new(next), Box::new(next_log), TARGET, false).unwrap();
-    assert_eq!(rootfs::statfs(b"/").unwrap().f_bfree, free + 1);
-    let mut bytes = [0; 8];
-    assert_eq!(rootfs::read_file_at(b"/alias", 0, &mut bytes, |_, _| Err(Errno::EIO)), Ok(8));
-    assert_eq!(bytes, [b'z'; 8]);
+    assert_ne!(next.image(), base_image, "the full journal went into the volume");
     rootfs::reset();
 }
 
@@ -2384,71 +2368,60 @@ fn live_journal_retains_the_buffer_when_batch_pressure_requires_a_failed_sync() 
     rootfs::reset();
 }
 
+/// Each write takes one byte of journal and one block of memory, so memory
+/// fills first. The write that finds it full puts it into the volume.
 #[test]
-fn live_tail_backpressure_keeps_the_earlier_bytes_syncable() {
+fn a_full_tail_goes_into_the_volume_and_empties_the_journal() {
     let (backing, inode) = base_volume(DEFAULT_VOLUME_BLOCKS);
-    let base_image = backing.image();
     let journal = Storage::default();
     mount_journal(&backing, &journal, true);
-    let mut refused_at = None;
-    let block_bytes = BLOCK_BYTES as i64;
-    for block in 1..=2049 {
-        let at = block * block_bytes;
-        match write_mounted_file(b"/alias", at, b"x") {
-            Ok(1) => {}
-            Err(Errno::EAGAIN) => {
-                refused_at = Some(at);
-                break;
-            }
-            result => panic!("unexpected result at block {block}: {result:?}"),
+    let old_root = checkpoint_identity(&KifsVolume::open(backing.clone(), BASE).unwrap());
+    let blocks = 3 * 2048;
+    let mut at_checkpoint = Vec::new();
+    for block in 1..=blocks {
+        let (volume, log) = (backing.operations().len(), journal.operations().len());
+        assert_eq!(write_mounted_file(b"/alias", block * BLOCK_BYTES as i64, b"x"), Ok(1));
+        if backing.operations().len() != volume {
+            at_checkpoint.push((backing.operations().split_off(volume), journal.operations().split_off(log)));
         }
     }
-    let refused_at = refused_at.expect("the bounded live tail should fill");
-    let size = refused_at - block_bytes + 1;
-    assert_eq!(
-        rootfs::lstat(b"/alias").unwrap().st_size,
-        size as u64
-    );
-    assert_eq!(rootfs::kifs_compaction_needed(), Ok(true));
+    assert!((3..=5).contains(&at_checkpoint.len()), "{} checkpoints", at_checkpoint.len());
+    for (volume, log) in &at_checkpoint {
+        // Everything the root needs, the note in the journal, then the root.
+        let (last_slot, first_slot) = (volume[volume.len() - 2], volume[volume.len() - 4]);
+        assert_eq!(volume[volume.len() - 5], Edge::Flush);
+        assert!(volume[..volume.len() - 5].iter().all(|edge| matches!(edge, Edge::Write(at) if *at > BLOCK_BYTES as u64)));
+        let slots = [Edge::Write(0), Edge::Write(BLOCK_BYTES as u64)];
+        assert!(slots.contains(&first_slot) && slots.contains(&last_slot) && first_slot != last_slot);
+        assert_eq!((volume[volume.len() - 3], volume[volume.len() - 1]), (Edge::Flush, Edge::Flush));
+        // The sync of what was pending, and the note.
+        assert_eq!(log.len(), 5, "{log:?}");
+    }
+    let space = mounted_space();
     rootfs::sync_persistence().unwrap();
-    assert_eq!(backing.image(), base_image);
-    let synced_space = mounted_space();
-    let journal_image = journal.image();
-    mount_journal_after_cut(&base_image, &journal_image);
-    let stat = rootfs::lstat(b"/alias").unwrap();
-    assert_eq!((stat.st_ino, stat.st_nlink, stat.st_size), (inode, 3, size as u64));
-    let mut byte = [0];
-    assert_eq!(read_mounted_file(b"/first", size - 1, &mut byte), Ok(1));
-    assert_eq!(byte, [b'x']);
-    assert_eq!(mounted_space(), synced_space);
+    let new_root = checkpoint_identity(&KifsVolume::open(backing.clone(), BASE).unwrap());
+    assert_ne!(new_root, old_root);
+    assert!(RedoJournal::open(journal.clone(), old_root).is_err());
+    // The file holds each block once, and the index little more than once.
+    let volume_bytes = backing.clone().len().unwrap();
+    assert!(volume_bytes < blocks as u64 * BLOCK_BYTES as u64 * 5 / 4, "{volume_bytes}");
+    assert_eq!(rootfs::kifs_compaction_needed(), Ok(false));
 
-    let successor = Storage::default();
-    let successor_log = Storage::default();
-    rootfs::rotate_kifs_v3_journal(
-        Box::new(successor.clone()),
-        Box::new(successor_log.clone()),
-        TARGET,
-        |_| Ok(()),
-    )
-    .unwrap();
-    assert_eq!(write_mounted_file(b"/retired", refused_at, b"y"), Ok(1));
-    rootfs::sync_persistence().unwrap();
-    rootfs::reset();
-    rootfs::mount_kifs_v3_journaled(
-        Box::new(Storage::from_image(successor.image())),
-        Box::new(Storage::from_image(successor_log.image())),
-        TARGET,
-        false,
-    )
-    .unwrap();
-    assert_eq!(read_mounted_file(b"/alias", refused_at, &mut byte), Ok(1));
-    assert_eq!(byte, [b'y']);
-    assert_eq!(journal.image(), journal_image);
+    mount_journal_after_cut(&backing.image(), &journal.image());
+    let stat = rootfs::lstat(b"/first").unwrap();
+    assert_eq!((stat.st_ino, stat.st_nlink, stat.st_size), (inode, 3, (blocks * BLOCK_BYTES as i64 + 1) as u64));
+    assert_eq!(mounted_space(), space);
+    let mut bytes = [0; 2];
+    for block in 1..blocks {
+        assert_eq!(read_mounted_file(b"/first", block * BLOCK_BYTES as i64, &mut bytes), Ok(2));
+        assert_eq!(bytes, *b"x\0");
+    }
+    export_image(Storage::default()).unwrap();
     rootfs::reset();
 }
 
 #[test]
-fn mounted_journal_can_checkpoint_under_live_tail_pressure() {
+fn a_rotation_copies_many_small_files_in_few_writes() {
     let (base, inode) = base_volume(DEFAULT_VOLUME_BLOCKS);
     let log = Storage::default();
     rootfs::mount_kifs_v3_journaled(
@@ -2460,31 +2433,14 @@ fn mounted_journal_can_checkpoint_under_live_tail_pressure() {
     }
     rootfs::sync_persistence().unwrap();
 
-    let mut refused = false;
     let mut names = Vec::new();
-    for i in 0..4096u32 {
+    for i in 0..1000u32 {
         let name = format!("/spread-{i:04}");
-        let handle = match rootfs::open(name.as_bytes(), O_CREAT | O_RDWR, 0o640, 0, 0) {
-            Ok(handle) => handle,
-            Err(Errno::EAGAIN) => {
-                refused = true;
-                break;
-            }
-            result => panic!("unexpected open result at {i}: {result:?}"),
-        };
-        let result = rootfs::write(handle, 0, b"x", |_, _| Err(Errno::EIO));
+        let handle = rootfs::open(name.as_bytes(), O_CREAT | O_RDWR, 0o640, 0, 0).unwrap();
+        assert_eq!(rootfs::write(handle, 0, b"x", |_, _| Err(Errno::EIO)), Ok(1));
         assert!(rootfs::release_handle(handle));
-        match result {
-            Ok(1) => names.push(name),
-            Err(Errno::EAGAIN) => {
-                refused = true;
-                break;
-            }
-            result => panic!("unexpected write result at {i}: {result:?}"),
-        }
+        names.push(name);
     }
-    assert!(refused, "expected the live tail to reach backpressure");
-    assert_eq!(rootfs::kifs_compaction_needed(), Ok(true));
     rootfs::sync_persistence().unwrap();
     let free = rootfs::statfs(b"/").unwrap().f_bfree;
     let predecessor = (base.image(), log.image());

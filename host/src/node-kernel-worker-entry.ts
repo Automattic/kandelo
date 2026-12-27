@@ -1083,7 +1083,7 @@ async function handleWriteVfsFile(
     );
     // Written through the kernel so live guests see it. The kernel creates or
     // replaces the file and applies the requested mode either way.
-    await kernelWorker.rootfsWriteFileWaitingForCompaction(
+    kernelWorker.rootfsWriteFile(
       msg.path,
       msg.data,
       msg.mode & FILE_MODES.S_MODE_BITS,

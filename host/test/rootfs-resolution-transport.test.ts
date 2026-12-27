@@ -77,7 +77,7 @@ async function findProgram(kernel: PreparedExecKernel, attempt: () => number): P
   for (;;) {
     const found = attempt();
     if (found !== -11) return found;
-    expect(await awaitContent(kernel)).toEqual({ onTheWay: true, errno: 0 });
+    expect(await awaitContent(kernel)).toEqual({ onTheWay: true });
   }
 }
 

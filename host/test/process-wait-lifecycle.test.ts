@@ -1255,9 +1255,6 @@ function createWorkerHarness(
     kernel_get_process_state: vi.fn(() => PROCESS_STATE_RUNNING),
     kernel_mark_process_failed: vi.fn(() => 0),
     kernel_pick_signal_target_tid: vi.fn(() => 0),
-    // EAGAIN asks whether persistent journal pressure caused it. These
-    // lifecycle fixtures model no journal, so no compaction is requested.
-    kernel_rootfs_take_compaction_request: vi.fn(() => 0),
     kernel_set_current_tid: vi.fn(() => 0),
     kernel_wait_next_timeout_ns: vi.fn(() => -1n),
     kernel_take_process_timer_cleanup: vi.fn((

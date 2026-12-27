@@ -213,6 +213,9 @@ pub struct KifsVolume<S> {
     revision: u64,
     stat_generations: stat_invalidation::Generations,
     journal_tail_start: Option<u64>,
+    /// A journal makes edits durable. New roots stay in memory until its owner
+    /// asks for one with `publish_roots`.
+    roots_deferred: bool,
     first_write_slot: u64,
     publication_error: Option<Errno>,
     handoff_pending: bool,
@@ -285,6 +288,7 @@ impl<S: PositionedStorage> KifsVolume<S> {
             revision: 0,
             stat_generations: stat_invalidation::Generations::new(),
             journal_tail_start: None,
+            roots_deferred: false,
             first_write_slot,
             publication_error: None,
             handoff_pending: false,
@@ -888,9 +892,26 @@ impl<S: PositionedStorage> KifsVolume<S> {
         Ok(())
     }
 
-    fn publish(&mut self, mut next: Superblock) -> Result<(), Errno> {
+    fn publish(&mut self, next: Superblock) -> Result<(), Errno> {
+        if self.roots_deferred {
+            self.live = next;
+            self.published_end = next.end;
+            self.pending_operations = 0;
+            return Ok(());
+        }
+        self.publish_roots(next, |_| Ok(()))
+    }
+
+    /// Write both root replicas. `announce` runs when everything the root
+    /// refers to is durable and the root itself is not written yet.
+    fn publish_roots(
+        &mut self,
+        mut next: Superblock,
+        announce: impl FnOnce(&Superblock) -> Result<(), Errno>,
+    ) -> Result<(), Errno> {
         next.sequence = next.sequence.checked_add(1).ok_or(Errno::EOVERFLOW)?;
         self.storage.flush()?;
+        announce(&next)?;
         let first = self.first_write_slot;
         for slot in [first, 1 - first] {
             if let Err(error) = write_superblock(&mut self.storage, slot, next) {

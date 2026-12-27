@@ -1,7 +1,8 @@
-//! Ordered redo for a disposable KIFS checkpoint and its separately owned log.
-//! The generation owner supplies the checkpoint identity and storage handle.
+//! Ordered redo for a KIFS volume, in a file of its own. The journal is bound
+//! to the root it replays over. When the volume gets a new root that holds all
+//! edits, the journal starts over, bound to that one.
 use super::{
-    BLOCK_BYTES, CHECKSUM_START, InodeRecord, KifsNamespace, KifsVolume, Timestamp, checksum,
+    BLOCK_BYTES, CHECKSUM_START, InodeRecord, KifsNamespace, KifsVolume, Superblock, Timestamp, checksum,
     namespace::INODE_BYTES,
 };
 use crate::IoBuffer;
@@ -11,7 +12,7 @@ use wasm_posix_shared::Errno;
 use wasm_posix_shared::mode::{S_IFDIR, S_IFLNK, S_IFMT};
 
 mod live;
-pub(crate) use live::open_frozen_checkpoint;
+pub(crate) use live::{MountStorage, open_checkpoint};
 
 // Revision 1 (`KIFSWAL\x01`) belonged to the retired SHA-256 volumes, which
 // are refused before their journal is opened.
@@ -116,6 +117,8 @@ impl Commit {
         bytes
     }
 
+    /// `None` for a torn descriptor, and for one bound to another root. A
+    /// checkpoint leaves one of those until the next sync overwrites it.
     fn read(
         storage: &mut impl PositionedStorage,
         slot: u64,
@@ -128,8 +131,11 @@ impl Commit {
         {
             return Ok(None);
         }
-        if bytes[..8] != *MAGIC || &bytes[8..40] != identity {
+        if bytes[..8] != *MAGIC {
             return Err(Errno::EIO);
+        }
+        if &bytes[8..40] != identity {
+            return Ok(None);
         }
         Ok(Some(Self {
             sequence: read_u64(&bytes[40..]),
@@ -149,14 +155,17 @@ pub struct RedoJournal<S> {
     last_write: Option<usize>,
 }
 
-/// Bind the journal to the immutable checkpoint's identity and root sequence.
-/// The owner keeps this checkpoint frozen until handoff.
+/// Bind the journal to the volume's identity and its committed root.
 pub fn checkpoint_identity<S: PositionedStorage>(checkpoint: &KifsVolume<S>) -> [u8; 32] {
-    let encoded = checkpoint.live.encode();
+    root_identity(&checkpoint.live)
+}
+
+fn root_identity(root: &Superblock) -> [u8; 32] {
+    let encoded = root.encode();
     // 2026-12-01: Keep the volume identity's entropy and bind the exact
     // root header with its existing CRC. CRC of a header plus its own
     // checksum would have a fixed residue.
-    let mut binding = checkpoint.live.identity;
+    let mut binding = root.identity;
     binding[28..].copy_from_slice(&encoded[CHECKSUM_START..CHECKSUM_START + 4]);
     binding
 }
@@ -225,10 +234,26 @@ impl<S: PositionedStorage> RedoJournal<S> {
         }
     }
 
-    pub(crate) fn needs_checkpoint(&self) -> bool {
-        // 2026-11-30: Signal the owner before the 4 MiB log fills, so it
-        // can rotate during maintenance while a small write can still fit.
-        self.committed.end + self.pending.len() as u64 >= BATCH_LIMIT as u64
+    /// Name the root that comes next in the older descriptor, as one with an
+    /// empty journal. The newer descriptor still replays over the current root.
+    fn announce(&mut self, identity: [u8; 32]) -> Result<(), Errno> {
+        self.storage.write_all_at(
+            self.next_slot * BLOCK_BYTES as u64,
+            &Commit::EMPTY.encode(&identity),
+        )?;
+        self.storage.flush()
+    }
+
+    /// Start over after the announced root is on disk.
+    fn restart(&mut self, identity: [u8; 32]) {
+        debug_assert!(self.pending.is_empty());
+        self.identity = identity;
+        self.committed = Commit::EMPTY;
+        self.next_slot = 1 - self.next_slot;
+    }
+
+    pub(crate) fn has_pending(&self) -> bool {
+        !self.pending.is_empty()
     }
 
     /// EAGAIN asks the owner to commit a full batch or checkpoint a full log.
@@ -715,6 +740,9 @@ fn scan(
     verified(seen);
     let mut undecodable = false;
     let mut window = ScanWindow::default();
+    // What a replay applies takes memory too. Have room for the longest frame
+    // first; without it, shorter ones can still be read.
+    let _ = window.bytes.try_reserve_exact((committed.end - DATA_START).min(FRAME_LIMIT as u64) as usize);
     while seen.end < committed.end {
         let remaining = committed.end - seen.end;
         if remaining < (FRAME_HEADER + DIGEST_BYTES) as u64 {
@@ -981,7 +1009,7 @@ fn create_record<'a>(
         return Err(Errno::EINVAL);
     }
     // 2026-11-30: Store the inode shape created by KIFS. The allocator
-    // replays from the same frozen namespace, so inode numbers stay stable.
+    // replays from the same committed namespace, so inode numbers stay stable.
     record.links = if kind == S_IFDIR { 2 } else { 1 };
     record.parent = if kind == S_IFDIR { parent } else { 0 };
     record.size = symlink.map_or(0, |target| target.len() as u64);

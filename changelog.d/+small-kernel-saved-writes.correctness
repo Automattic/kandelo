@@ -1,0 +1,3 @@
+**Programs can write to a saved computer when the kernel has little memory.**
+With a limit of 64 or 96 MiB, writing a few MiB failed with "Out of memory".
+([#2410](https://github.com/Automattic/kandelo/issues/2410))

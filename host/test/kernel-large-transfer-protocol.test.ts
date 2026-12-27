@@ -206,7 +206,6 @@ function makeTransferHarness(
     kernel_drain_wakeup_events: () => 0,
     kernel_get_process_exit_signal: () => 0,
     kernel_get_process_state: () => 0,
-    kernel_rootfs_take_compaction_request: () => 0,
     // Large-transfer EAGAIN follows the same blocking retry contract as the
     // ordinary channel path. Model a blocking descriptor unless a focused
     // case replaces this export.

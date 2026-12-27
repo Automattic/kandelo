@@ -3459,7 +3459,9 @@ pub mod abi {
     ///     (`kernel_settle_wakeup_events`) and when a host lets go of one
     ///     (`kernel_process_detached`). Of the exports for shared mappings only
     ///     `kernel_shared_mapping_inherit` is left.
-    pub const HOST_ADAPTER_VERSION: u32 = 125;
+    /// 126: the kernel empties a full redo journal inside the write that needs
+    ///     the room; `kernel_rootfs_take_compaction_request` is gone.
+    pub const HOST_ADAPTER_VERSION: u32 = 126;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3713,7 +3715,6 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_rootfs_stat_lease"),
         HostAdapterKernelExport::required("kernel_rootfs_storage_digest"),
         HostAdapterKernelExport::optional("kernel_rootfs_supports_stat_lease"),
-        HostAdapterKernelExport::required("kernel_rootfs_take_compaction_request"),
         HostAdapterKernelExport::optional("kernel_set_cpu_count"),
         HostAdapterKernelExport::required("kernel_set_current_tid"),
         HostAdapterKernelExport::required("kernel_set_cwd"),

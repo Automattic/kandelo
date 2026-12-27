@@ -131,10 +131,6 @@ function signatures(
       parameters: [i32, pointer, i32],
       result: i32,
     },
-    kernel_rootfs_take_compaction_request: {
-      parameters: [],
-      result: i32,
-    },
     kernel_disk_name: {
       parameters: [i32, pointer, i32],
       result: i32,

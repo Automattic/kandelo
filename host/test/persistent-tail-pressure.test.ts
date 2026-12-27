@@ -7,7 +7,7 @@ import { NodeKernelHost } from "../src/node-kernel-host";
 
 const artifacts = join(import.meta.dirname, "../../local-binaries/source-only-v1");
 
-it("waits for compaction when uid 1000 copies three random files past the persistent tail bound", async () => {
+it("uid 1000 copies three random files, each larger than a journal", async () => {
   const directory = mkdtempSync(join(tmpdir(), "kandelo-tail-pressure-"));
   const output: string[] = [];
   const coreutils = new Uint8Array(readFileSync(join(artifacts, "programs/wasm32/coreutils/coreutils.wasm")));
@@ -44,8 +44,8 @@ it("waits for compaction when uid 1000 copies three random files past the persis
               dd if=/dev/urandom of=/run/user/1000/drop$i bs=65536 count=528
               cp /run/user/1000/drop$i /home/maker/copy$i
             done
-            # Verify after the burst; hashing between copies would give the
-            # two-second background poll time to hide the admission failure.
+            # Verify after the burst: hashing between copies would give the
+            # writeback every two seconds time to help.
             for i in 1 2 3; do
               test "$(stat -c %s /home/maker/copy$i)" = 34603008
               read -r source_hash rest < <(sha256sum /run/user/1000/drop$i)
@@ -74,12 +74,9 @@ it("waits for compaction when uid 1000 copies three random files past the persis
   }
 }, 180_000);
 
-// A host write (`write_vfs_file`, as an Activity installs its assets) waits
-// for compaction too, and resumes at the refused chunk: 70 MiB is past the
-// 63 MiB tail bound however empty the tail was, and is written in one
-// kernel entry, so the periodic compactor cannot run during it. Before
-// round 12b it failed with "rootfs write failed: ... (errno 11)".
-it("a host write past the persistent tail bound waits for compaction and keeps every byte", async () => {
+// A host write (`write_vfs_file`, as an Activity installs its assets) is one
+// kernel entry, so nothing else can empty the journal during it.
+it("a host write of many journals keeps every byte", async () => {
   const directory = mkdtempSync(join(tmpdir(), "kandelo-tail-pressure-host-"));
   const output: string[] = [];
   const coreutils = new Uint8Array(readFileSync(join(artifacts, "programs/wasm32/coreutils/coreutils.wasm")));

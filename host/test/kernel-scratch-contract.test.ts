@@ -726,15 +726,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     disposition: "kernel-control",
     why: "Retires only the exact PID/TID and opaque entropy cursor token during channel teardown. It accesses no guest memory or kernel scratch and is safe after image retirement.",
   },
-
-
-
-  {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#takeRootfsCompactionRequest::kernel-export-direct-use::take?.()",
-    disposition: "kernel-control",
-    count: 1,
-    why: "This exact export takes no arguments and consumes only a boolean maintenance request within the current entry. Its i32 result contains no pointer, borrowed range or allocator authority.",
-  },
   {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#finishOwnedResourceMapping::kernel-export-direct-use::finish( channel.pid, this.guestTidForChannel(channel), token, transaction, 0, )",
     disposition: "kernel-control",
@@ -1242,9 +1233,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.openSavedComputer::kernel-export-direct-use::reply(request, answer)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.compactSavedDisk::kernel-export-direct-use::compact()",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.stopSavedDisk::kernel-export-direct-use::stop()",

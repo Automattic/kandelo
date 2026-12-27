@@ -16,6 +16,9 @@ impl Point {
     fn value(&self) -> Option<&[u8]> {
         self.present.then(|| &self.bytes[self.key_len..])
     }
+    fn is_block(&self) -> bool {
+        self.present && self.bytes[0] == 3
+    }
 }
 
 #[derive(Default)]
@@ -74,6 +77,13 @@ impl ChangeMap {
             }
         }
         Ok(())
+    }
+    /// The references of the changed file blocks.
+    pub(super) fn blocks(&self) -> impl Iterator<Item = &[u8]> {
+        self.0.iter().filter(|point| point.is_block()).map(|point| &point.bytes[point.key_len..])
+    }
+    pub(super) fn blocks_mut(&mut self) -> impl Iterator<Item = &mut [u8]> {
+        self.0.iter_mut().filter(|point| point.is_block()).map(|point| &mut point.bytes[point.key_len..])
     }
     fn range(&self, bounds: Bounds<'_>) -> &[Point] {
         let lo = bounds
