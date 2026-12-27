@@ -256,7 +256,7 @@
         "BIND_WEAK": 128,
         "INSPECT": 1,
         "MAP": 2,
-        "MAX_IMPORTS": 8192,
+        "MAX_IMPORTS": 1000000,
         "REASON": 5,
         "RETIRE": 4,
         "TLS_BASE": 6
@@ -295,7 +295,7 @@
         "INDEX_ROW_BYTES": 16,
         "INSPECT": 1,
         "MAP": 2,
-        "MAX_IMPORTS": 8192,
+        "MAX_IMPORTS": 1000000,
         "REASON": 5,
         "RETIRE": 4,
         "TLS_BASE": 6

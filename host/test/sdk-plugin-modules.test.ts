@@ -84,6 +84,22 @@ describe.skipIf(!hasSysroot || !hasKernel || !existsSync(CC))("SDK plugin module
     expect(result.exitCode).toBe(0);
   });
 
+  it("loads a library with thousands of long symbol names", { timeout: 60_000 }, async () => {
+    const source = join(BUILD_DIR, "many-names.c");
+    const module = join(BUILD_DIR, "many-names.so");
+    // Large C++ libraries export and import tens of thousands of functions,
+    // whose names fill megabytes. A weak import needs no definition.
+    const names = Array.from({ length: 10_000 }, (_, i) => `f${i}_${"x".repeat(100)}`);
+    writeFileSync(source, readFileSync(join(FIXTURE, "plugin.c"), "utf8")
+      + names.map((name, i) => `int ${name}(void) { return ${i}; }\n`
+        + `extern int missing_${name}(void) __attribute__((weak));\n`).join("")
+      + `int (*const missing[])(void) = {${names.map((name) => `missing_${name}`).join(",")}};\n`);
+    execFileSync(CC, ["-shared", "-fPIC", "-I", FIXTURE, source, "-o", module], { stdio: "pipe" });
+    const result = await run(host, module);
+    expect(result.stderr).toBe("");
+    expect(result.stdout).toContain(pluginOutput);
+  });
+
   it("-Wl,--export-dynamic exports the same symbols as -rdynamic", { timeout: 60_000 }, async () => {
     const exportDynamic = link("host-export-dynamic", hostSource, ["-Wl,--export-dynamic"]);
     expect(exports(exportDynamic).sort()).toEqual(exports(host).sort());
