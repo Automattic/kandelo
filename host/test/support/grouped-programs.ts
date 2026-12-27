@@ -14,6 +14,8 @@ export interface GroupedProgram {
   readonly flags?: readonly string[];
   readonly args?: readonly string[];
   readonly env?: readonly string[];
+  /** What to set to `once` for the whole machine. */
+  readonly fault?: string;
   /** What it prints when all is well. */
   readonly prints: readonly string[];
   readonly status?: number;
@@ -49,6 +51,7 @@ export const GROUPED_PROGRAMS: readonly GroupedProgram[] = [
   { name: "pthread-fork", prints: ["grouped-sdk-pthread-fork PASS"] },
   { name: "pthread-churn", prints: ["grouped-sdk-pthread-churn PASS 256"] },
   { name: "sigchld-wnohang", prints: ["grouped-sdk-sigchld-wnohang PASS"] },
+  { name: "fork-refused", prints: ["grouped-sdk-fork-refused PASS"], fault: "KANDELO_TEST_FORK_WORKER_START_FAILURE" },
   // One child after another, each in the room that the last one had.
   { name: "room", prints: ["grouped-sdk-room PASS 25"], groupPages: 512, processes: 2, tasks: 2 },
   // A thread finds no room, and gets some once there is.

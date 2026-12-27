@@ -37,8 +37,7 @@ export class GroupedWorkerObjects {
   readonly worker: DeferredWorkerHandle;
 
   constructor(readonly handle: PreparedGroupReplica, readonly receipt: MemoryGroupTaskReceipt,
-    readonly generation: ForkExternrefGeneration, preparation: WorkerPreparation,
-    private releaseGeneration?: () => void) {
+    readonly generation: ForkExternrefGeneration, preparation: WorkerPreparation) {
     this.worker = new DeferredWorkerHandle(() => {
       const launch = preparation.launch();
       const prepare = createGroupedWorkerPrepare(launch.expectation);
@@ -115,6 +114,6 @@ export class GroupedWorkerObjects {
     this.initialization = undefined;
     this.cleanup?.(); this.cleanup = undefined;
     this.endpoint?.close(); this.endpoint = undefined;
-    this.releaseGeneration?.(); this.releaseGeneration = undefined; this.disposed = true;
+    this.disposed = true;
   }
 }

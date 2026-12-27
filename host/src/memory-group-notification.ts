@@ -14,7 +14,6 @@ interface SDKMemoryAccess {
   load(root: number, maximum: number, address: number, rights: number): bigint;
   store(address: number, value: number): void;
   notify(address: number, count: number, nonblocking: number): bigint;
-  wait_fork_replay(replica: number): number;
 }
 export type MemoryGroupAccess = Pick<SDKMemoryAccess, 'live' | 'length' | 'check' | 'span' | 'load'>;
 interface Publication { readonly publish: () => void; failed: boolean; error?: unknown }
@@ -39,7 +38,7 @@ function prepared(memory: WebAssembly.Memory): PreparedAccess {
   // helper imports the group memory like any other instance on it.
   noteProcessMemoryInstance(instance, () => accesses.delete(memory));
   const native = instance.exports as unknown as SDKMemoryAccess;
-  if (['version', 'live', 'length', 'check', 'span', 'load', 'store', 'notify', 'wait_fork_replay'].some(name => typeof instance.exports[name] !== 'function')
+  if (['version', 'live', 'length', 'check', 'span', 'load', 'store', 'notify'].some(name => typeof instance.exports[name] !== 'function')
       || native.version() !== G.MEMORY_GROUP_HOST_ACCESS_VERSION) throw new MemoryGroupProtocolFault('Incompatible SDK memory access helper');
   const owner: PreparedAccess = { native, translation: { live: native.live, length: native.length, check: native.check, span: native.span, load: native.load }, publish: (address, count, publish) => {
     if (publication) throw new MemoryGroupProtocolFault('Reentrant group publication');
@@ -74,8 +73,4 @@ export function publishMemoryGroupNotification(memory: WebAssembly.Memory, addre
   if (!Number.isSafeInteger(address) || address < 0 || address > 0xffffffff
       || !Number.isSafeInteger(count) || count < 0 || count > 0xffffffff) throw new RangeError('Invalid group notification');
   return prepared(memory).publish(address, count, publish);
-}
-
-export function prepareMemoryGroupForkReplay(memory: WebAssembly.Memory): (replica: number) => number {
-  return prepared(memory).native.wait_fork_replay;
 }

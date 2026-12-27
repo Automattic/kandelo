@@ -36,21 +36,6 @@ pub mod command {
     pub const ACK: u32 = 4;
     pub const THREAD_BOUND: u32 = 5;
     pub const THREAD_DETACHED: u32 = 6;
-    pub const FORK_LAUNCHED: u32 = 7;
-    pub const FORK_IMAGE_RETIRED: u32 = 8;
-    pub const FORK_DETACHED: u32 = 9;
-    pub const FORK_NATIVE_POLL: u32 = 10;
-    pub const FORK_NATIVE_ENTERED: u32 = 11;
-    pub const FORK_NATIVE_COMPLETED: u32 = 12;
-    pub const FORK_NATIVE_FAILED: u32 = 13;
-    pub const FORK_NATIVE_TIMEOUT: u32 = 14;
-    pub const FORK_NATIVE_PROTOCOL_FAILED: u32 = 15;
-    pub const FORK_NATIVE_NO_MEMORY: u32 = 16;
-    pub const FORK_NATIVE_CONSTRUCTOR_UNKNOWN: u32 = 17;
-    pub const FORK_NATIVE_VALIDATE: u32 = 18;
-    pub const FORK_NATIVE_NOT_APPLIED: u32 = 19;
-    pub const FORK_SETUP_FAILED: u32 = 20;
-    pub const FORK_SETUP_NO_MEMORY: u32 = 21;
     pub const THREAD_BINDING_FAILED: u32 = 22;
     pub const THREAD_BINDING_NO_MEMORY: u32 = 23;
     pub const THREAD_BINDING_ENTER: u32 = 24;
@@ -86,32 +71,12 @@ pub mod effect {
     pub const PREPARE_THREAD_BINDING: u32 = 5;
     pub const DETACH_THREAD_BINDING: u32 = 6;
     pub const KERNEL_THREAD_EXIT: u32 = 7;
-    pub const FORK_LAUNCH: u32 = 8;
-    pub const FORK_RETIRE_TRANSPORT: u32 = 9;
-    pub const FORK_REMOVE_TRANSPORT: u32 = 10;
-    pub const KERNEL_FORK_CREATE: u32 = 11;
-    pub const KERNEL_FORK_REMOVE: u32 = 12;
+    /// Make the child of `fork`, hand it over to its launch, or remove it. The
+    /// kernel does each in the same entry (`ProcessTable::drive_group_fork`).
+    pub const KERNEL_FORK_MAKE: u32 = 11;
+    pub const KERNEL_FORK_LAUNCH: u32 = 12;
+    pub const KERNEL_FORK_REMOVE: u32 = 14;
     pub const THREAD_LAUNCH: u32 = 13;
-    pub const FORK_OBJECTS: u32 = 24;
-    pub const FORK_PUBLISH: u32 = 25;
-    pub const FORK_BIND: u32 = 26;
-    pub const FORK_REGISTER: u32 = 27;
-    pub const FORK_CONNECT: u32 = 28;
-    pub const FORK_START: u32 = 29;
-    pub const FORK_READY: u32 = 30;
-    pub const FORK_DELIVER: u32 = 31;
-    pub const FORK_REPLAY: u32 = 32;
-    pub const FORK_RUNTIME: u32 = 33;
-    pub const FORK_CANCEL_NATIVE: u32 = 34;
-    pub const FORK_SEAL: u32 = 35;
-    pub const FORK_WAIT_STOP: u32 = 36;
-    pub const FORK_CONTAIN: u32 = 37;
-    pub const FORK_REFERENCES: u32 = 38;
-    pub const FORK_DEACTIVATE: u32 = 39;
-    pub const FORK_DISPOSE: u32 = 40;
-    pub const FORK_SUCCEEDED: u32 = 41;
-    pub const FORK_FAILED: u32 = 42;
-    pub const FORK_FATAL: u32 = 43;
     pub const THREAD_OBJECTS: u32 = 44;
     pub const THREAD_BIND: u32 = 45;
     pub const THREAD_CONNECT: u32 = 46;
@@ -231,29 +196,6 @@ impl Reply {
     }
 }
 
-pub const FORK_NATIVE_EFFECTS: &[(&str, u32)] = &[
-    ("forkObjects", effect::FORK_OBJECTS),
-    ("forkPublish", effect::FORK_PUBLISH),
-    ("forkBind", effect::FORK_BIND),
-    ("forkRegister", effect::FORK_REGISTER),
-    ("forkConnect", effect::FORK_CONNECT),
-    ("forkStart", effect::FORK_START),
-    ("forkReady", effect::FORK_READY),
-    ("forkDeliver", effect::FORK_DELIVER),
-    ("forkReplay", effect::FORK_REPLAY),
-    ("forkRuntime", effect::FORK_RUNTIME),
-    ("forkCancelNative", effect::FORK_CANCEL_NATIVE),
-    ("forkSeal", effect::FORK_SEAL),
-    ("forkWaitStop", effect::FORK_WAIT_STOP),
-    ("forkContain", effect::FORK_CONTAIN),
-    ("forkReferences", effect::FORK_REFERENCES),
-    ("forkDeactivate", effect::FORK_DEACTIVATE),
-    ("forkDispose", effect::FORK_DISPOSE),
-    ("forkSucceeded", effect::FORK_SUCCEEDED),
-    ("forkFailed", effect::FORK_FAILED),
-    ("forkFatal", effect::FORK_FATAL),
-];
-
 pub const COMMANDS: &[(&str, u32)] = &[
     ("begin", command::BEGIN),
     ("poll", command::POLL),
@@ -261,27 +203,6 @@ pub const COMMANDS: &[(&str, u32)] = &[
     ("ack", command::ACK),
     ("threadBound", command::THREAD_BOUND),
     ("threadDetached", command::THREAD_DETACHED),
-    ("forkLaunched", command::FORK_LAUNCHED),
-    ("forkImageRetired", command::FORK_IMAGE_RETIRED),
-    ("forkDetached", command::FORK_DETACHED),
-    ("forkNativePoll", command::FORK_NATIVE_POLL),
-    ("forkNativeEntered", command::FORK_NATIVE_ENTERED),
-    ("forkNativeCompleted", command::FORK_NATIVE_COMPLETED),
-    ("forkNativeFailed", command::FORK_NATIVE_FAILED),
-    ("forkNativeTimeout", command::FORK_NATIVE_TIMEOUT),
-    (
-        "forkNativeProtocolFailed",
-        command::FORK_NATIVE_PROTOCOL_FAILED,
-    ),
-    ("forkNativeNoMemory", command::FORK_NATIVE_NO_MEMORY),
-    (
-        "forkNativeConstructorUnknown",
-        command::FORK_NATIVE_CONSTRUCTOR_UNKNOWN,
-    ),
-    ("forkNativeValidate", command::FORK_NATIVE_VALIDATE),
-    ("forkNativeNotApplied", command::FORK_NATIVE_NOT_APPLIED),
-    ("forkSetupFailed", command::FORK_SETUP_FAILED),
-    ("forkSetupNoMemory", command::FORK_SETUP_NO_MEMORY),
     ("threadBindingFailed", command::THREAD_BINDING_FAILED),
     ("threadBindingNoMemory", command::THREAD_BINDING_NO_MEMORY),
     ("threadBindingEnter", command::THREAD_BINDING_ENTER),
@@ -322,9 +243,6 @@ pub const DRIVER_EFFECTS: &[(&str, u32)] = &[
     ("threadFailed", effect::THREAD_FAILED),
     ("threadFatal", effect::THREAD_FATAL),
     ("detachThreadBinding", effect::DETACH_THREAD_BINDING),
-    ("forkLaunch", effect::FORK_LAUNCH),
-    ("forkRetireTransport", effect::FORK_RETIRE_TRANSPORT),
-    ("forkRemoveTransport", effect::FORK_REMOVE_TRANSPORT),
 ];
 
 pub const NATIVE_EVENT_RECORD_LIMIT: u32 = 64;

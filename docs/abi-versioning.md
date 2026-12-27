@@ -4990,3 +4990,23 @@ had no user: `kernel_publish_process_exit`, `kernel_group_root_control`,
 `kernel_memory_group_storage_fork` and `_mapping`.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 116
+
+A child that a program in a memory group forks starts like any other. The `FORK`
+operation of `kernel_group_operation` only makes the child and copies the pages.
+When it completes without an errno, its value is the generation of the caller's
+wait, as `kernel_launch_fork` returns it, and the host makes a program report.
+The effects are `CHILD`, `FORK` and then `START` or `DROP`. For `FORK` the host
+does not copy a memory: the child's place exists, and
+`kernel_group_place_open` lets its Worker have it.
+
+The commands and effects with which the operation launched the child
+(`FORK_*`), and `kernel_group_memory_layout_install`, are gone. A child that a
+thread forks uses the process's main channel, as in an ordinary program.
+
+The word `REPLICA_FORK_REPLAY` in a thread's control record, with which the
+kernel held such a child back, has no use any more. It stays in the layout that
+programs of ABI 56 were built for.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

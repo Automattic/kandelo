@@ -1,13 +1,16 @@
 //! ProcessTable-owned continuation driver for grouped execution.
 //! Host callbacks carry platform effects and observations, never VM phases.
 mod clone;
-mod fork_launch;
 mod layout;
+#[cfg(test)]
+mod tests;
 mod thread_launch;
 use crate::{
+    fork_start::{ForkLaunch, ThreadRoot},
     group_memory_change::Description,
+    group_place::Gone,
     io_buffer::IO_MEMORY,
-    memory_group::{physical::HostMemory, storage::ProgressTarget, StorageReply},
+    memory_group::{physical::HostMemory, storage::ProgressTarget, GroupExecution, StorageReply},
     prepared_map::{MapMemory, PreparedMap, PreparedMapSlot},
     process::HostIO,
     process_table::ProcessTable,
@@ -44,14 +47,17 @@ enum Phase {
     ThreadDetach,
     ThreadExit,
     ThreadControls,
-    ForkAllocate,
+    /// Every thread of the caller stands still: make the child, and give it a
+    /// copy of the caller's pages.
+    ForkMake,
     ForkCopy,
+    /// The child is whole. From here on it is a program that starts
+    /// (`program_control`).
     ForkLaunch,
+    /// The child will not be, because of `failure`.
     ForkCancel,
-    ForkRetireTransport,
-    ForkRemoveTransport,
-    ForkRemoveKernel,
-    ForkComplete,
+    ForkRemove,
+    ForkResume,
     Done,
 }
 struct Operation {
@@ -73,9 +79,8 @@ struct Operation {
     child: Option<ReceiptRecord>,
     execution: Option<crate::memory_group::ReplicaDescriptor>,
     thread_retired: bool,
-    launch: Option<fork_launch::Launch>,
     thread_layout: Option<W::layout::Thread>,
-    fork_layout: Option<W::layout::Fork>,
+    fork: Option<ForkLaunch>,
     thread_binding_entered: bool,
     clone_task: Option<clone::Task>,
     thread_launch: Option<thread_launch::Launch>,
@@ -154,9 +159,8 @@ impl ProcessTable {
             child,
             execution: None,
             thread_retired: false,
-            launch: None,
             thread_layout: None,
-            fork_layout: None,
+            fork: None,
             thread_binding_entered: false,
             clone_task: None,
             thread_launch: None,
@@ -214,35 +218,21 @@ impl ProcessTable {
         let operation = entry.value_mut();
         if let Some(reason) = cancel {
             operation.deliver &= reason & W::TRANSPORT_GONE == 0;
-            // ForkComplete has already transferred or removed the child.
-            // Late parent cancellation can suppress delivery, never undo it.
-            if !matches!(operation.phase, Phase::Done | Phase::ForkComplete)
+            // ForkResume has already handed over or removed the child. Late
+            // parent cancellation can suppress delivery, never undo it.
+            if !matches!(operation.phase, Phase::Done | Phase::ForkResume)
                 || kind::is_thread(operation.request.kind) && !operation.thread_retired
             {
                 let committed = operation
-                    .launch
+                    .thread_launch
                     .as_ref()
-                    .is_some_and(|launch| launch.committed())
-                    || operation
-                        .thread_launch
-                        .as_ref()
-                        .is_some_and(|launch| launch.committed());
+                    .is_some_and(|launch| launch.committed());
                 if !committed {
                     operation.failure.get_or_insert(
                         Errno::from_u32(reason & !W::TRANSPORT_GONE).unwrap_or(Errno::EIO),
                     );
                     if operation.phase == Phase::ThreadLaunch {
                         operation.thread_launch.as_mut().ok_or(Errno::EIO)?.cancel();
-                    } else if operation.phase == Phase::ForkLaunch
-                        && let Some(launch) = operation.launch.as_mut()
-                        && !launch.failed()
-                    {
-                        // The host may have received FORK_LAUNCH and still be
-                        // waiting to enter its callback. Keep the phase
-                        // available for the first native poll or setup refusal.
-                        if !launch.untouched() {
-                            launch.cancel();
-                        }
                     } else {
                         operation.phase = Self::group_operation_cancellation_phase(operation);
                     }
@@ -350,186 +340,61 @@ impl ProcessTable {
         Ok(())
     }
 
-    pub fn group_operation_fork_create_input(
-        &mut self,
-        receipt: ReceiptRecord,
-        token: u64,
-    ) -> Result<u32, Errno> {
-        let operation = self
-            .group_operations()
-            .entries
-            .get(&Key {
-                group: receipt.group,
-                token,
-            })
-            .ok_or(Errno::ESRCH)?;
-        if operation.receipt != receipt || operation.phase != Phase::ForkAllocate {
-            return Err(Errno::ESRCH);
-        }
-        u32::try_from(operation.value).map_err(|_| Errno::EIO)
-    }
-
-    pub fn finish_group_operation_fork_create(
-        &mut self,
-        receipt: ReceiptRecord,
-        token: u64,
-        result: Result<u32, Errno>,
-    ) -> Result<(), Errno> {
-        self.group_operation_fork_create_input(receipt, token)?;
-        let child = match result {
-            Ok(pid) => {
-                let process = self.get_mut(pid).ok_or(Errno::ESRCH)?;
-                process.fork_child = false;
-                let generation = process.exec_generation;
-                Some(
-                    self.memory_group_prepared_admission(crate::memory_group::GroupExecution {
-                        pid,
-                        tid: pid,
-                        exec_generation: generation,
-                    })?
-                    .record(),
-                )
-            }
-            Err(_) => None,
-        };
-        let operation = self
-            .group_operations()
-            .entries
-            .get_mut(&Key {
-                group: receipt.group,
-                token,
-            })
-            .unwrap();
-        operation.child = child;
-        match result {
-            Ok(_) => operation.phase = Phase::ForkCopy,
-            Err(error) => {
-                operation.failure = Some(error);
-                operation.phase = Phase::ForkCancel;
-            }
-        }
-        Ok(())
-    }
-
-    pub fn group_operation_fork_remove_target(
-        &mut self,
-        receipt: ReceiptRecord,
-        token: u64,
-    ) -> Result<ReceiptRecord, Errno> {
-        let operation = self
-            .group_operations()
-            .entries
-            .get(&Key {
-                group: receipt.group,
-                token,
-            })
-            .ok_or(Errno::ESRCH)?;
-        if operation.receipt != receipt || operation.phase != Phase::ForkRemoveKernel {
-            return Err(Errno::ESRCH);
-        }
-        operation.child.ok_or(Errno::EIO)
-    }
-
-    pub fn finish_group_operation_fork_remove(
-        &mut self,
-        receipt: ReceiptRecord,
-        token: u64,
-        host: &mut dyn HostIO,
+    /// Do what the operation asked its caller for with `KERNEL_FORK_*`. Each
+    /// happens in the same kernel entry, because none can be undone halfway:
+    /// making the child, handing it over to `launch`, which returns the number
+    /// of the wait that ends with it, and removing it.
+    pub fn drive_group_fork(
+        &mut self, receipt: ReceiptRecord, token: u64, host: &mut dyn HostIO,
+        launch: impl FnOnce(ForkLaunch) -> Result<u64, Errno>, remove: impl FnOnce(u32),
     ) -> Result<Reply, Errno> {
-        self.group_operation_fork_remove_target(receipt, token)?;
-        self.group_operations()
-            .entries
-            .get_mut(&Key {
-                group: receipt.group,
-                token,
-            })
-            .unwrap()
-            .phase = Phase::ForkComplete;
-        self.poll_group_operation(receipt, token, None, host)
-    }
-
-    pub fn report_group_fork_effect(
-        &mut self,
-        receipt: ReceiptRecord,
-        token: u64,
-        command: u32,
-        argument: u32,
-        host: &mut dyn HostIO,
-    ) -> Result<Reply, Errno> {
-        let key = Key {
-            group: receipt.group,
-            token,
-        };
-        let operation = self
-            .group_operations()
-            .entries
-            .get(&key)
-            .ok_or(Errno::ESRCH)?;
-        if operation.receipt != receipt || operation.request.kind != kind::FORK {
+        let key = Key { group: receipt.group, token };
+        let operation = self.group_operations().entries.get(&key).ok_or(Errno::ESRCH)?;
+        if operation.receipt != receipt {
             return Err(Errno::ESRCH);
         }
-        let child = operation.child.ok_or(Errno::EIO)?;
-        let phase = operation.phase;
-        if argument != 0 {
-            if command != W::command::FORK_IMAGE_RETIRED
-                || phase != Phase::ForkRetireTransport
-                || !matches!(
-                    Errno::from_u32(argument),
-                    Some(Errno::EBUSY | Errno::EAGAIN)
-                )
-            {
-                return Err(Errno::EINVAL);
+        let (phase, extent, fork, child) = (operation.phase, operation.value, operation.fork, operation.child);
+        let failed = |operation: &mut Operation, error| {
+            operation.failure = Some(error);
+            operation.phase = Phase::ForkCancel;
+        };
+        match phase {
+            Phase::ForkMake => {
+                let extent = u32::try_from(extent).map_err(|_| Errno::EIO)?;
+                let made = self.fork_group_memory_process(receipt, extent).map(|pid| {
+                    let process = self.get_mut(pid).expect("new fork child vanished");
+                    process.fork_child = false;
+                    let exec_generation = process.exec_generation;
+                    self.memory_group_prepared_admission(GroupExecution { pid, tid: pid, exec_generation })
+                        .expect("new fork child has no admission")
+                        .record()
+                });
+                let operation = self.group_operations().entries.get_mut(&key).unwrap();
+                match made {
+                    Ok(child) => {
+                        operation.child = Some(child);
+                        operation.phase = Phase::ForkCopy;
+                    }
+                    Err(error) => failed(operation, error),
+                }
             }
-            let mut entry = self
-                .group_operations()
-                .entries
-                .remove_entry(&key)
-                .ok_or(Errno::ESRCH)?;
-            let result = self.group_operation_wait(entry.value_mut(), ProgressTarget::Pool, host);
-            self.group_operations().entries.publish_io(entry);
-            return result;
+            Phase::ForkLaunch => {
+                let begun = launch(fork.ok_or(Errno::EIO)?);
+                let operation = self.group_operations().entries.get_mut(&key).unwrap();
+                match begun.and_then(|wait| i64::try_from(wait).map_err(|_| Errno::EOVERFLOW)) {
+                    Ok(wait) => {
+                        operation.value = wait;
+                        operation.phase = Phase::ForkResume;
+                    }
+                    Err(error) => failed(operation, error),
+                }
+            }
+            Phase::ForkRemove => {
+                remove(child.ok_or(Errno::EIO)?.pid);
+                self.group_operations().entries.get_mut(&key).unwrap().phase = Phase::ForkResume;
+            }
+            _ => return Err(Errno::ESRCH),
         }
-        let next = match (command, phase) {
-            (W::command::FORK_LAUNCHED, Phase::ForkLaunch) => {
-                if !operation
-                    .launch
-                    .as_ref()
-                    .is_some_and(|launch| launch.succeeded())
-                {
-                    return Err(Errno::EBUSY);
-                }
-                let (store, admission) = self.memory_groups().storage_owner(child)?;
-                if store.status(admission)? & wasm_posix_shared::group_storage::status::PREPARED
-                    != 0
-                {
-                    return Err(Errno::EBUSY);
-                }
-                let (store, parent) = self.memory_groups().storage_owner(receipt)?;
-                store.release_operation_child(parent, token, child)?;
-                Phase::ForkComplete
-            }
-            (W::command::FORK_IMAGE_RETIRED, Phase::ForkRetireTransport) => {
-                match self.memory_groups().storage_owner(child) {
-                    Err(Errno::ESRCH) => {}
-                    _ => return Err(Errno::EBUSY),
-                }
-                Phase::ForkRemoveTransport
-            }
-            (W::command::FORK_DETACHED, Phase::ForkRemoveTransport) => Phase::ForkRemoveKernel,
-            _ => return Err(Errno::EBUSY),
-        };
-        let deliver = if next == Phase::ForkComplete {
-            match self.running_group_memory_caller(receipt.pid, receipt.tid) {
-                Ok(current) => current == receipt,
-                Err(Errno::EAGAIN) => true,
-                _ => false,
-            }
-        } else {
-            true
-        };
-        let operation = self.group_operations().entries.get_mut(&key).unwrap();
-        operation.phase = next;
-        operation.deliver &= deliver;
         self.poll_group_operation(receipt, token, None, host)
     }
 
@@ -627,26 +492,6 @@ impl ProcessTable {
                 reply.value = -1;
             }
         }
-        if operation.request.kind == kind::FORK {
-            if let Some(layout) = operation.fork_layout {
-                layout.encode(&mut reply.payload);
-            }
-            if let Some(child) = operation.child {
-                child
-                    .encode(&mut reply.payload[..32])
-                    .expect("kernel-owned child receipt");
-                reply.payload_bytes = W::PAYLOAD_BYTES as u32;
-            }
-            if let Some(descriptor) = operation.execution {
-                StorageReply {
-                    descriptor: Some(descriptor),
-                    value: 0,
-                    wait: None,
-                }
-                .encode(&mut reply.storage)
-                .expect("kernel-owned fork storage");
-            }
-        }
         if operation.owned_packet {
             reply.flags |= flags::OWNED_PACKET;
             reply.payload_bytes = W::PAYLOAD_BYTES as u32;
@@ -693,12 +538,6 @@ impl ProcessTable {
         Ok(reply)
     }
 
-    fn release_group_operation_child(&mut self, operation: &Operation) -> Result<(), Errno> {
-        let child = operation.child.ok_or(Errno::EIO)?;
-        let (store, parent) = self.memory_groups().storage_owner(operation.receipt)?;
-        store.release_operation_child(parent, operation.token, child)
-    }
-
     fn resume_group_operation(
         &mut self,
         operation: &mut Operation,
@@ -730,12 +569,7 @@ impl ProcessTable {
         let receipt = operation.receipt;
         let mut population_chunks = 0;
         for _ in 0..16 {
-            let native_fork_pending = operation.phase == Phase::ForkLaunch
-                && operation.launch.as_ref().is_some_and(|launch| {
-                    !launch.failed() && (!launch.untouched() || operation.failure.is_some())
-                });
-            if !native_fork_pending
-                && !matches!(
+            if !matches!(
                     operation.phase,
                     Phase::Cancel
                         | Phase::ThreadLaunch
@@ -743,10 +577,8 @@ impl ProcessTable {
                         | Phase::ThreadExit
                         | Phase::ThreadControls
                         | Phase::ForkCancel
-                        | Phase::ForkRetireTransport
-                        | Phase::ForkRemoveTransport
-                        | Phase::ForkRemoveKernel
-                        | Phase::ForkComplete
+                        | Phase::ForkRemove
+                        | Phase::ForkResume
                         | Phase::Done
                 )
             {
@@ -759,8 +591,7 @@ impl ProcessTable {
                     operation.phase = Self::group_operation_cancellation_phase(operation);
                 }
             }
-            if !native_fork_pending
-                && !matches!(
+            if !matches!(
                     operation.phase,
                     Phase::Cancel
                         | Phase::ThreadLaunch
@@ -768,10 +599,8 @@ impl ProcessTable {
                         | Phase::ThreadExit
                         | Phase::ThreadControls
                         | Phase::ForkCancel
-                        | Phase::ForkRetireTransport
-                        | Phase::ForkRemoveTransport
-                        | Phase::ForkRemoveKernel
-                        | Phase::ForkComplete
+                        | Phase::ForkRemove
+                        | Phase::ForkResume
                         | Phase::Done
                 )
             {
@@ -973,75 +802,19 @@ impl ProcessTable {
                         Err(error) => return Err(error),
                     }
                 }
-                Phase::ForkAllocate => {
-                    return Ok(Self::group_operation_reply(
-                        operation,
-                        effect::KERNEL_FORK_CREATE,
-                    ));
+                Phase::ForkMake => {
+                    return Ok(Self::group_operation_reply(operation, effect::KERNEL_FORK_MAKE));
                 }
                 Phase::ForkCopy => {
                     let child = operation.child.ok_or(Errno::EIO)?;
-                    match self.memory_groups().prepare_storage_fork(
-                        receipt,
-                        child,
-                        operation.epoch.ok_or(Errno::EIO)?,
-                        host,
-                    ) {
-                        Ok(descriptor) => {
-                            let (store, parent) = self.memory_groups().storage_owner(receipt)?;
-                            let child_admission = store.resolve(child)?;
-                            store.hold_operation_child(parent, operation.token, child_admission)?;
-                            operation.execution = Some(descriptor);
-                            operation.value = i64::from(child.pid);
-                            let initialized = (|| {
-                                let layout = self.group_fork_launch_layout(receipt, host)?;
-                                let channel = layout.0[6];
-                                self.install_group_fork_entry(child, layout)?;
-                                operation.fork_layout = Some(layout);
-                                let main = self
-                                    .get(receipt.pid)
-                                    .and_then(|process| u32::try_from(process.main_channel_addr).ok())
-                                    .filter(|main| *main != 0)
-                                    .ok_or(Errno::EFAULT)?;
-                                let (store, admission) =
-                                    self.memory_groups().storage_owner(child)?;
-                                let mut memory = HostMemory {
-                                    resource: store.resource(),
-                                    host,
-                                };
-                                store.initialize_fork_channel(&mut memory, admission, channel)?;
-                                // A child forked from a pthread runs on that
-                                // thread's channel: it gets the process's
-                                // dynamic-loader words there.
-                                if channel != main {
-                                    let save = |channel: u32| {
-                                        channel
-                                            .checked_sub(wasm_posix_shared::process_memory::FORK_SAVE_BUFFER_SIZE)
-                                            .ok_or(Errno::EFAULT)
-                                    };
-                                    store.adopt_fork_loader_control(
-                                        &mut memory,
-                                        admission,
-                                        save(main)?,
-                                        save(channel)?,
-                                    )?;
-                                }
-                                Ok(())
-                            })();
-                            if let Err(error) = initialized {
-                                operation.failure = Some(error);
-                                operation.phase = Phase::ForkCancel;
-                                continue;
-                            }
-                            operation.launch = Some(fork_launch::Launch::new());
+                    let epoch = operation.epoch.ok_or(Errno::EIO)?;
+                    match self.copy_for_group_fork(receipt, child, epoch, host) {
+                        Ok(fork) => {
+                            operation.fork = Some(fork);
                             operation.phase = Phase::ForkLaunch;
                         }
                         Err(Errno::EAGAIN) => {
-                            return self.group_operation_wait(
-                                operation,
-                                ProgressTarget::Pool,
-                                host,
-                            );
+                            return self.group_operation_wait(operation, ProgressTarget::Pool, host);
                         }
                         Err(error) => {
                             operation.failure = Some(error);
@@ -1050,99 +823,30 @@ impl ProcessTable {
                     }
                 }
                 Phase::ForkLaunch => {
-                    return Ok(Self::group_operation_reply(operation, effect::FORK_LAUNCH));
+                    return Ok(Self::group_operation_reply(operation, effect::KERNEL_FORK_LAUNCH));
                 }
                 Phase::ForkCancel => {
                     let Some(child) = operation.child else {
-                        operation.phase = Phase::ForkComplete;
+                        operation.phase = Phase::ForkResume;
                         continue;
                     };
-                    let state = self
-                        .memory_groups()
-                        .storage_owner(child)
-                        .and_then(|(store, admission)| store.status(admission));
-                    use wasm_posix_shared::group_storage::status as S;
-                    match state {
-                        Ok(status) if status & S::PREPARED != 0 => {
-                            self.release_group_operation_child(operation)?;
-                            let admission = self.memory_groups().resolve_receipt(child)?;
-                            match self
-                                .memory_groups()
-                                .cancel_unconstructed_with_storage(admission, host)
-                            {
-                                Ok(()) => {}
-                                Err(Errno::EAGAIN) => {
-                                    return self.group_operation_wait(
-                                        operation,
-                                        ProgressTarget::Pool,
-                                        host,
-                                    );
-                                }
-                                Err(error) => return Err(error),
-                            }
-                        }
-                        Ok(status) if status & S::IMAGE_STOPPED != 0 => {
-                            self.release_group_operation_child(operation)?;
-                            operation.phase = Phase::ForkRetireTransport;
-                            continue;
-                        }
-                        Ok(_) => {
-                            // No Worker stop proof: retain all charges and poison
-                            // this kernel, rather than inventing a failed fork.
-                            let (store, admission) = self.memory_groups().storage_owner(child)?;
-                            let resource = store.resource();
-                            let _ = store
-                                .quarantine_image(&mut HostMemory { resource, host }, admission);
-                            return Err(Errno::EBUSY);
-                        }
-                        Err(Errno::ESRCH) => {
-                            self.release_group_operation_child(operation)?;
-                            // Preparation can fail before physical storage exists.
-                            if let Ok(admission) = self.memory_groups().resolve_receipt(child) {
-                                self.memory_groups()
-                                    .cancel_unconstructed_with_storage(admission, host)?;
-                            }
+                    // No Worker ever had its pages.
+                    match self.release_group_place(child.pid, child.generation, Gone::Surely, host) {
+                        Ok(_) => operation.phase = Phase::ForkRemove,
+                        Err(Errno::EINTR) => {
+                            return self.group_operation_wait(operation, ProgressTarget::Pool, host);
                         }
                         Err(error) => return Err(error),
                     }
-                    match self
-                        .memory_groups()
-                        .retire_image(child.pid, child.generation)
-                    {
-                        Ok(()) | Err(Errno::ENOENT) => {}
-                        Err(error) => return Err(error),
-                    }
-                    operation.phase = Phase::ForkRemoveTransport;
                 }
-                Phase::ForkRetireTransport => {
-                    return Ok(Self::group_operation_reply(
-                        operation,
-                        effect::FORK_RETIRE_TRANSPORT,
-                    ));
+                Phase::ForkRemove => {
+                    return Ok(Self::group_operation_reply(operation, effect::KERNEL_FORK_REMOVE));
                 }
-                Phase::ForkRemoveTransport => {
-                    return Ok(Self::group_operation_reply(
-                        operation,
-                        effect::FORK_REMOVE_TRANSPORT,
-                    ));
-                }
-                Phase::ForkRemoveKernel => {
-                    return Ok(Self::group_operation_reply(
-                        operation,
-                        effect::KERNEL_FORK_REMOVE,
-                    ));
-                }
-                Phase::ForkComplete => match self.resume_group_operation(operation, host) {
+                Phase::ForkResume => match self.resume_group_operation(operation, host) {
                     Ok(()) => operation.phase = Phase::Done,
                     Err(Errno::EAGAIN) => {
-                        return self.group_operation_wait(
-                            operation,
-                            operation
-                                .epoch
-                                .map(ProgressTarget::Locks)
-                                .unwrap_or(ProgressTarget::Pool),
-                            host,
-                        );
+                        let target = operation.epoch.map_or(ProgressTarget::Pool, ProgressTarget::Locks);
+                        return self.group_operation_wait(operation, target, host);
                     }
                     Err(error) => return Err(error),
                 },
@@ -1204,7 +908,7 @@ impl ProcessTable {
                     }
                     if operation.request.kind == kind::FORK {
                         operation.value = i64::from(extent);
-                        operation.phase = Phase::ForkAllocate;
+                        operation.phase = Phase::ForkMake;
                         continue;
                     }
                     if operation.request.syscall == Syscall::Brk as u32 {

@@ -79,10 +79,6 @@ impl Storage {
             member.pause = Some(epoch);
             let control = member.scratch.ok_or(Errno::EIO)?.address();
             memory.atomic_store(control + layout::REPLICA_REQUEST, epoch)?;
-            // Change the gate predicate as well as notifying it: a pause must
-            // not lose its wake between a replay wait's check and atomic wait.
-            memory.atomic_compare_exchange(control + layout::REPLICA_FORK_REPLAY, layout::REPLAY_PENDING, layout::REPLAY_PAUSED)?;
-            memory.atomic_notify(control + layout::REPLICA_FORK_REPLAY, u32::MAX)?;
             Ok(())
         });
         if let Err(error) = result {
@@ -150,9 +146,7 @@ impl Storage {
                 return Err(Errno::EIO);
             }
             memory.atomic_store(control + layout::REPLICA_REQUEST, 0)?;
-            memory.atomic_compare_exchange(control + layout::REPLICA_FORK_REPLAY, layout::REPLAY_PAUSED, layout::REPLAY_PENDING)?;
             memory.atomic_notify(control + layout::REPLICA_REQUEST, u32::MAX)?;
-            memory.atomic_notify(control + layout::REPLICA_FORK_REPLAY, u32::MAX)?;
             member.pause = None;
             Ok(())
         });
@@ -448,30 +442,5 @@ impl Storage {
             // the same fact arrives while the native Promise is settling.
             member.containment = Containment::Complete;
         }
-    }
-}
-
-impl Storage {
-    pub(crate) fn commit_fork_replay(&mut self, memory: &mut impl PhysicalMemory, admission: GroupAdmission) -> Result<(), Errno> {
-        let (_, _, control) = self.control(memory, admission)?;
-        if self.owned(admission)?.exposure != Exposure::Exposed || memory.atomic_load(control + layout::REPLICA_RUN)? != 1 {
-            return Err(Errno::ESRCH);
-        }
-        if memory.atomic_compare_exchange(control + layout::REPLICA_FORK_REPLAY, layout::REPLAY_PENDING, layout::REPLAY_COMMITTED)? != layout::REPLAY_PENDING {
-            return Err(Errno::EBUSY);
-        }
-        memory.atomic_notify(control + layout::REPLICA_FORK_REPLAY, u32::MAX)?;
-        Ok(())
-    }
-    pub(crate) fn cancel_fork_replay(&mut self, memory: &mut impl PhysicalMemory, admission: GroupAdmission) -> Result<(), Errno> {
-        let (_, _, control) = self.control(memory, admission)?;
-        let address = control + layout::REPLICA_FORK_REPLAY;
-        loop {
-            let current = memory.atomic_load(address)?;
-            if current == layout::REPLAY_COMMITTED { return Err(Errno::EBUSY); }
-            if current == layout::REPLAY_CANCELLED || memory.atomic_compare_exchange(address, current, layout::REPLAY_CANCELLED)? == current { break; }
-        }
-        memory.atomic_notify(control + layout::REPLICA_FORK_REPLAY, u32::MAX)?;
-        Ok(())
     }
 }

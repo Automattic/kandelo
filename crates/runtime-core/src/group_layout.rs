@@ -50,22 +50,6 @@ impl Layout {
     pub(crate) fn artifact(bytes: &[u8], ceiling: u32) -> Result<Self, Errno> {
         Self::configured(Artifact::read(bytes)?, ceiling, wasm_posix_shared::process_memory::DEFAULT_THREAD_SLOTS)
     }
-
-    pub(crate) fn record(self, receipt: wasm_posix_shared::memory_group::ReceiptRecord) -> wasm_posix_shared::group_memory_layout::Record {
-        let v = self.0;
-        wasm_posix_shared::group_memory_layout::Record {
-            receipt,
-            initial_pages: v[0] as u32,
-            maximum_pages: v[1] as u32,
-            control_base: v[2],
-            control_end: v[3],
-            channel: v[4],
-            brk_base: v[6],
-            mmap_base: v[7],
-            brk_limit: v[8],
-            mode: wasm_posix_shared::group_memory_layout::FRESH,
-        }
-    }
 }
 
 #[cfg(test)]

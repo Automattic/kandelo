@@ -223,6 +223,8 @@ A program in a memory group starts, ends and is replaced by `exec` like any othe
 3. **Stop.** When the program ends, the kernel tells all its threads to leave, also those that wait or loop.
 4. **Release.** Once the threads have stopped, the pages go back to the group. A thread has stopped when its Worker said so (its fence), or when the engine joined it. If that is not known after 5 seconds, the group never uses the pages again.
 
+`fork` gets the child's place in another way, because the child needs a copy of pages that its parent uses. The kernel makes the parent's threads stand still, makes the child, copies the pages and lets the threads go on (`crates/runtime-core/src/group_operation.rs`). From then on the child starts as any forked child does (`runtime_core::program_control`): its Worker rebuilds the parent's stack and waits there until the kernel commits the `fork`.
+
 A place belongs to one image: a pid and its exec generation. It outlives the process record, so a parent can reap a child whose Workers are still stopping. During `exec` the old and the new image each have one.
 
 So a parent can go on while the room that its child had is still taken. Programs do not notice: whatever finds a group full waits for programs that have ended to leave it, and fails only if that does not make room (`crates/runtime-core/src/group_room.rs`). This holds for `fork`, `exec`, `posix_spawn`, new threads, `mmap` and heap growth, and for a new group that needs the name, the GPU or the memory of one whose programs have all ended.
@@ -244,7 +246,7 @@ The kernel Worker holds one physical atomic-word view per group backing. The vie
 
 For a grouped process launch, the kernel Worker can send the compiled WebAssembly module it already holds for the exact, privately owned executable bytes. The process Worker accepts this optional value through the prepared launch channel and still validates the artifact, including its imports, group layout and absence of a start section, before instantiating it. A cache miss compiles the bytes in the new Worker. Pthreads continue to prepare their thread-entry variant. [Firefox launch measurements](measurements/2026-11-26-grouped-process-module.md)
 
-The Rust fork and pthread owners select execution transactions and cancellation. Rust also selects Worker containment before reference disposal. For natural pthread exit, the host starts retirement from the logical `SYS_EXIT` notification and waits for the exact Worker stop observation. An accepted Node native join or sealed constructor absence already satisfies containment; a browser terminal fence still requires the requested platform termination. References and physical frames remain charged until their distinct acknowledgements and native waits settle.
+The Rust pthread owner selects execution transactions and cancellation. Rust also selects Worker containment before reference disposal. For natural pthread exit, the host starts retirement from the logical `SYS_EXIT` notification and waits for the exact Worker stop observation. An accepted Node native join or sealed constructor absence already satisfies containment; a browser terminal fence still requires the requested platform termination. References and physical frames remain charged until their distinct acknowledgements and native waits settle.
 
 Group shutdown seals admission and selects current members in the actual Rust `ProcessTable`, using normal signal delivery. Native creator draining starts after that stop request, so a pending or stopped launch cannot hold the shutdown open indefinitely. A constructed root awaiting readiness or backing delivery receives exact scalar-only cancellation and must return a real terminal fence. An already completed native retirement can satisfy its late acknowledgement. TypeScript retains genuine platform objects, native observations and pending platform operations. Existing IPC, fork serialization, dynamic loading, graphics presentation and build/lazy-loading helpers remain in their normal layers unless this feature placed group policy there. Moving ordinary algorithms to Rust is not a requirement of this feature.
 
@@ -318,15 +320,15 @@ to match the historical name.
 
 ## Executables and process lifecycle
 
-The kernel starts a program of a group as it does any other: its Worker is made when the place opens, and a stopped process starts when it continues. The fork and pthread owners grant construction and launch delivery for theirs after checking the exact execution and pending default signals.
+The kernel starts a program of a group as it does any other: its Worker is made when the place opens, and a stopped process starts when it continues. The pthread owner grants construction and launch delivery for threads after checking the exact execution and pending default signals.
 
-Fork and pthread effects use one host Worker object for scalar-only
+Pthread effects use one host Worker object for scalar-only
 preparation, readiness observation and memory delivery. The
 readiness observer matches the exact expectation sent to the Worker. A memory
 delivery requires a started backing Worker on that same deferred handle and
 fails if the handle has retired. Reference disposal cancels any pending
 readiness observation. Rust still selects the sequencing and failure path of
-each operation, including fork replay.
+each operation.
 
 The launch transport carries scalar identity and the backing envelope. The
 kernel Worker uses the registered image's translated address-space view for
@@ -334,7 +336,7 @@ syscall and device access. Each guest Worker constructs its own view upon
 receiving the envelope. The session reads a process's PID and replica handle
 from its Worker owner.
 
-A constructed Worker of a fork or pthread that awaits its launch
+A constructed Worker of a pthread that awaits its launch
 receives an exact scalar-only cancellation and returns its real terminal fence
 without guest memory. Readiness requires the exact host adapter version before
 memory delivery, so an older Worker cannot claim this cancellation contract.
@@ -503,16 +505,11 @@ thread exit and `dlclose`, and a child forked from a thread keeps that
 thread's values and block (its `dlclose` frees it, and `dlsym` of a
 thread-local symbol names it). A module a pthread loads serves the main
 thread and later pthreads, each with its own block, and the main thread
-can close it (`pthread_dlopen_serves_every_thread`). A grouped child
-forked from a pthread runs on that thread's channel (the kernel's fork
-layout), whose save page holds none of the dynamic loader's control words
-(archive head, writer lock, staged-load owner, generation fence). When the
-kernel copies the child's memory it also copies those words, in the
-child's memory, from below the process main channel's save buffer to below
-the child's (`Storage::adopt_fork_loader_control`, at the fork's copy
-phase), so the child's Worker finds the loaded modules to replay and the
-host only transports the launch; the ordinary child keeps the main channel
-and needs no copy. The word offsets are `process_memory::DLOPEN_*` in
+can close it (`pthread_dlopen_serves_every_thread`). A child forked from
+a thread runs on the process's main channel in its copy of the memory, as an
+ordinary child does. The save page there holds the dynamic loader's control
+words (archive head, writer lock, staged-load owner, generation fence), so the
+child's Worker finds the loaded modules to replay. The word offsets are `process_memory::DLOPEN_*` in
 `crates/shared`, generated for the host loader. A C++ side module
 with a catch handler links its own unwinder: the Wasm unwinder's landing-pad
 context is thread-local, and wasm-ld could not use another module's
@@ -581,13 +578,7 @@ budget is a physical ceiling for that group; it does not raise ordinary
 process or renderer limits. Ordinary artifacts keep the ordinary backend,
 and a grouped build launched with no group is refused. The disposable kernel Worker owns launch, fork,
 pthread, compatible exec and retirement; the embedding receives copied
-output and status. Failed fork setup first seals the exact never-started
-Worker or requests cooperative stop and joins its terminal proof. Published
-image metadata, channel observers and physical pages retire before the
-allocated Process is removed or the parent's failure returns. A stop timeout
-retains uncertain storage; it does not authorize reuse. The regression rejects
-16 setups before registration and after actual replay, verifies no waitable
-child or allocation leak, then performs a successful fork.
+output and status.
 
 Both embedding hosts also support initial grouped `spawnFromVfs` and compatible
 `posix_spawn` children of grouped parents. The kernel decides the backend of
@@ -939,30 +930,6 @@ still settles before releasing the retired transport token. STOP/CONT preflight
 preserves this terminal queue owner without reactivating the removed task.
 
 Fork, session shutdown and grouped delayed-result authority also reside in the actual kernel owners described here.
-
-Grouped fork replay uses a kernel-owned word in the existing 64-byte task
-control record. Its blocking wait is a normal stateless Rust SDK primitive.
-The actual fork operation retains native effect sequence IDs, chooses startup,
-replay commit, cancellation, stop/join and reference-detachment progression, and
-ignores late native completions without granting the next effect. Native waits
-can be cancelled while outstanding. A cancellation that arrives before the
-first native effect is entered keeps the launch until its queued callback
-settles: the native driver's next poll, or its entry of the effect it already
-polled, answers the native cancellation and disposal effects and then the failed
-fork effect and its errno, as a later cancellation does, never the refusal used
-for an unknown operation; its setup-failure report then joins the kernel's
-cleanup. Before any child Worker effect, Rust clears
-the child's copied syscall mailbox using the actual caller's kernel-owned
-channel/control slot, preserving the parent and surrounding continuation bytes.
-Exact task liveness distinguishes process exit from a stopped parent without
-waiting for host storage teardown. Memory-free Worker readiness checks the
-kernel replay protocol before the shared backing is sent.
-A committed child cannot be rolled back by
-a later parent exit. Generic native setup failures report `EIO`; an explicitly
-reported resource exhaustion remains `ENOMEM`. Constructor uncertainty retains
-custody and contains the kernel. Native and real SDK Node/browser checks cover
-this fork path. Kernel-selected group shutdown and SDK private-growth allocation
-are implemented. The current validation receipt distinguishes the tested candidate from later source integration.
 
 The actual kernel thread record retains its creator and grouped entry recipe.
 The mapping operation emits the complete pthread control/bootstrap layout;

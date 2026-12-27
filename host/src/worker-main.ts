@@ -3752,10 +3752,8 @@ export function forkSaveBufferOverrun(
 // loader owns (crates/shared process_memory::DLOPEN_*_OFFSET_*, generated).
 // Fork's memcpy carries the parent's dlopen archive into the child intact;
 // the child walks it to replay each module before wpk_fork rewind. These are
-// intentionally not relative to a pthread's rewind buffer: a grouped child
-// forked from a pthread runs on that thread's channel, and the kernel copies
-// the process's words to it before launch
-// (Storage::adopt_fork_loader_control in runtime-core).
+// intentionally not relative to a pthread's rewind buffer: a child runs on the
+// main channel, whichever thread forked.
 const DLOPEN_HEAD_OFFSET_WASM32 = PROCESS_MEMORY_DLOPEN_HEAD_OFFSET_WASM32;
 const DLOPEN_HEAD_OFFSET_WASM64 = PROCESS_MEMORY_DLOPEN_HEAD_OFFSET_WASM64;
 // Atomic host-private reader/writer arbitration between process-main dlopen
@@ -4825,7 +4823,7 @@ export async function centralizedWorkerMain(
           }
           if (initData.isForkChild) {
             const gate = initData.forkReplayGate;
-            if (!grouped && !gate) {
+            if (!gate) {
               throw new Error(
                 `pid=${pid}: fork child is missing its replay commit gate`,
               );
@@ -4837,8 +4835,7 @@ export async function centralizedWorkerMain(
               type: "fork_replay_ready",
               pid,
             } satisfies WorkerToHostMessage);
-            if (grouped) grouped.waitForForkReplay();
-            else waitForForkReplayCommit(gate!, `pid=${pid}`);
+            waitForForkReplayCommit(gate, `pid=${pid}`);
           }
           return forkResult;
         }

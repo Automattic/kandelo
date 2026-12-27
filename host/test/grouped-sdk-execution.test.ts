@@ -1,6 +1,6 @@
 // The programs of support/grouped-programs.ts on a Node machine. The browser
 // runs them in apps/browser-demos/test/grouped-sdk-execution.spec.ts.
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { GROUPED_SDK_FIXTURE_TIMEOUT_MS } from "./support/compile-sdk-fixture";
@@ -26,10 +26,13 @@ async function onMachine<T>(
     onStderr: (_pid, bytes) => output.onStderr(bytes),
     onHostDiagnostic: ({ message }) => { diagnostics.push(message); },
   });
+  // The kernel Worker gets a copy of the environment.
+  if (program.fault) vi.stubEnv(program.fault, "once");
   try {
     await host.init();
     return await use(host, output, diagnostics);
   } finally {
+    vi.unstubAllEnvs();
     await host.destroy();
   }
 }

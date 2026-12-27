@@ -196,7 +196,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = intrinsicObjectFreeze([
   "kernel_program_report",
   "kernel_memory_group_storage_snapshot",
   "kernel_memory_group_task_receipt",
-  "kernel_group_memory_layout_install",
   "kernel_mq_drain_notification",
   "kernel_pipe2",
   "kernel_pipe_read",
@@ -322,8 +321,6 @@ export function kernelScratchRequiredPointerArguments(
       return REQUIRED_POINTER_1;
     case "kernel_memory_group_storage_action":
       return REQUIRED_POINTER_0_5;
-    case "kernel_group_memory_layout_install":
-      return REQUIRED_POINTER_0;
     case "kernel_kgpu_readback":
       return REQUIRED_POINTER_7;
     case "kernel_memory_group_snapshot":
@@ -487,7 +484,6 @@ function isKernelScratchExportName(
     case "kernel_group_operation":
     case "kernel_memory_group_storage_snapshot":
     case "kernel_memory_group_storage_action":
-    case "kernel_group_memory_layout_install":
     case "kernel_memory_group_snapshot":
     case "kernel_memory_group_task_receipt":
     case "kernel_clipboard_guest_read":

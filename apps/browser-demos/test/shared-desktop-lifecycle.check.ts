@@ -75,13 +75,13 @@ async function proof(page: Page, value: string, prefix = '') {
 
 test('desktops survive twelve same-page replacements and exact guest retirement', async ({ page, browserName }, info) => {
   test.setTimeout(1_200_000);
-  const failures: string[] = [], samples: unknown[] = [], cancellations: string[] = [];
+  const failures: string[] = [], samples: unknown[] = [];
   let latest: Record<string, unknown> = {};
   const cage = new CageSession(page, info);
   page.on('pageerror', e => failures.push(e.stack || e.message));
-  page.on('console', m => { if (m.text().startsWith('[kernel-worker] grouped fork cancelled:') && cancellations.length < 200) cancellations.push(m.text()); if (m.type() === 'error' || /release acknowledgement timed out|retirement wake failed|incomplete graceful generation detach|graceful kernel-worker detach timed out|destroy drain timed out with woken process|force-terminating|terminated the kernel worker realm|kernel-worker realm termination failed/.test(m.text())) failures.push(m.text()); });
+  page.on('console', m => { if (m.type() === 'error' || /release acknowledgement timed out|retirement wake failed|incomplete graceful generation detach|graceful kernel-worker detach timed out|destroy drain timed out with woken process|force-terminating|terminated the kernel worker realm|kernel-worker realm termination failed/.test(m.text())) failures.push(m.text()); });
   await installBrowserMemoryBoundaryProbe(page);
-  const save = () => writeFileSync(info.outputPath('lifecycle.json'), JSON.stringify({ engine: browserName, samples, latest, cancellations, failures, scope: 'One persistent page/context, normal shell profiles, no reload or forced GC. Alternating live-machine replacement and guest compositor exit. Not OS footprint evidence.' }, null, 2));
+  const save = () => writeFileSync(info.outputPath('lifecycle.json'), JSON.stringify({ engine: browserName, samples, latest, failures, scope: 'One persistent page/context, normal shell profiles, no reload or forced GC. Alternating live-machine replacement and guest compositor exit. Not OS footprint evidence.' }, null, 2));
   try {
     await gotoMachine(page, 'cage', { search: { memoryProfile: 'constrained' } });
     const realm = await memoryBoundaryRealmId(page);
