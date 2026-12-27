@@ -753,6 +753,8 @@ pub fn link_choice_flags(parsed: &ParsedArgs) -> Vec<String> {
 /// [SDK-WORKAROUND: elf-link-flags] Flags build systems pass for ELF, or for
 /// libraries musl keeps in libc (docs/sdk-workarounds.md).
 const IGNORED_EXACT: &[&str] = &[
+    // The SDK's own lld links everything.
+    "-fuse-ld=lld",
     "-lpthread",
     "-fPIE",
     "-pie",
@@ -1299,8 +1301,7 @@ fn has_uncertain_link_input(parsed: &ParsedArgs) -> bool {
         return true;
     }
     parsed.other_args.iter().any(|arg| {
-        arg == "-fuse-ld=lld"
-            || arg.starts_with("-l")
+        arg.starts_with("-l")
             || arg.starts_with("-Wl,")
             || arg.starts_with('@')
     })

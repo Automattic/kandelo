@@ -1,0 +1,1 @@
+**Links that pass `-fuse-ld=lld` run on the native toolchain.** Builds inside a Kandelo guest hand compiles and links to the host's native tools, but a link with `-fuse-ld=lld`, as Binaryen's build uses, stayed in the guest, where a large one is slow and can run out of memory. The compiler drivers now accept the option as a request for the linker they already use.

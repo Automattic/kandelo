@@ -329,6 +329,11 @@ fn refused_option(arg: &str) -> Option<&'static str> {
         "--assemble", "--compile", "--for-linker", "--force-link", "--language", "--dependency-",
         "--serialize-", "--save-temps", "--sysroot", "--system-header-prefix", "--no-system-header-prefix",
     ];
+    // `lld` is the SDK's own linker, which every link uses; any other value
+    // may name a program of the guest's.
+    if arg == "-fuse-ld=lld" {
+        return None;
+    }
     if EXACT.contains(&arg) || PREFIXES.iter().any(|p| arg.starts_with(p)) {
         return Some("it loads, runs or reads something only the guest can resolve");
     }
@@ -931,6 +936,13 @@ mod tests {
     }
 
     #[test]
+    fn delegates_a_link_that_asks_for_the_sdk_linker() {
+        let f = fixture("fuse-ld");
+        let plan = plan(Tool::Cc, &strings(&["-fuse-ld=lld", "-shared", "src/a.c"]), "/build", &f.map).unwrap();
+        assert_eq!(plan.args, ["-fuse-ld=lld", "-shared", "src/a.c"]);
+    }
+
+    #[test]
     fn refuses_what_it_cannot_translate() {
         let f = fixture("refuse");
         for (args, cwd) in [
@@ -941,6 +953,8 @@ mod tests {
             (vec!["-fplugin=x.so", "-c", "src/a.c"], "/build"),
             (vec!["-Xclang", "-load", "-c", "src/a.c"], "/build"),
             (vec!["-B", "bin", "-c", "src/a.c"], "/build"),
+            (vec!["-fuse-ld=/build/ld", "src/a.c"], "/build"),
+            (vec!["-fuse-ld=gold", "src/a.c"], "/build"),
             (vec!["--version"], "/build"),
             (vec!["-print-search-dirs"], "/build"),
             (vec!["-c", "src/a.c", "-ffile-prefix-map=src=/src"], "/build"),
