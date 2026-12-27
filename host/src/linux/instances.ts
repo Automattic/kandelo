@@ -14,19 +14,17 @@ interface Instance {
   phase: "starting" | "running" | "stopping";
 }
 
+/** Including those booting. */
+const MAX_INSTANCES = 2;
+
 export class LinuxInstances {
   private readonly entries = new Map<string, Instance>();
-  private readonly max: number;
   private closing = false;
   readonly distros: ReadonlyMap<string, LinuxDistro>;
 
   constructor(options: LinuxOptions, private readonly engine: LinuxEngine) {
     this.distros = new Map([...BUILTIN_DISTROS, ...(options.distros ?? []).map((distro) => ({ ...distro }))]
       .map((distro) => [distro.name, distro]));
-    this.max = options.maxInstances ?? 2;
-    if (!Number.isSafeInteger(this.max) || this.max < 1) {
-      throw new RangeError("linux.maxInstances must be a positive integer");
-    }
   }
 
   distro(name?: string): LinuxDistro {
@@ -36,8 +34,8 @@ export class LinuxInstances {
   }
 
   open(
-    uid: number, distro: LinuxDistro, progress: (text: string) => void, network?: () => LinuxBootNetwork,
-    openDisk?: OpenLinuxDisk,
+    uid: number, distro: LinuxDistro, progress: (text: string) => void, network: (() => LinuxBootNetwork) | undefined,
+    openDisk: OpenLinuxDisk,
   ): Promise<LinuxInstance> {
     if (this.closing) throw new LinuxRunError(108, "the machine is shutting down");
     const key = this.key(uid, distro);
@@ -46,7 +44,7 @@ export class LinuxInstances {
       if (existing.stop) throw new LinuxRunError(16, `${distro.name} is stopping. Try again after it shuts down.`);
       return existing.boot;
     }
-    if (this.entries.size >= this.max) {
+    if (this.entries.size >= MAX_INSTANCES) {
       throw new LinuxRunError(16, "the machine's Linux instance limit was reached. Run linux-run --shutdown when an instance is no longer needed.");
     }
     const abort = new AbortController();

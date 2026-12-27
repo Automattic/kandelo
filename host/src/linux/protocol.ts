@@ -57,7 +57,6 @@ export function decodeWindowSize(bytes: Uint8Array): WindowSize {
 }
 
 export interface OpenRequest {
-  version: number;
   argv: string[];
   env: Record<string, string>;
   cwd?: string;
@@ -78,10 +77,9 @@ function decodeStdio(kind: number): StdioKind {
   return kind;
 }
 
-export function decodeOpen(bytes: Uint8Array, version = VERSION): OpenRequest {
+export function decodeOpen(bytes: Uint8Array): OpenRequest {
   if (bytes.length < 11) invalid("incomplete OPEN");
   const request: OpenRequest = {
-    version,
     argv: [],
     env: Object.create(null),
     size: decodeWindowSize(bytes.subarray(0, 8)),
@@ -112,7 +110,7 @@ export function decodeOpen(bytes: Uint8Array, version = VERSION): OpenRequest {
         request.cwd = value;
         break;
       case Option.KANDELO_CWD:
-        if (version < 3 || request.kandeloCwd !== undefined || !value.startsWith("/")) invalid("invalid Kandelo working directory");
+        if (request.kandeloCwd !== undefined || !value.startsWith("/")) invalid("invalid Kandelo working directory");
         request.kandeloCwd = value;
         break;
       case Option.DISTRO:
@@ -171,15 +169,16 @@ export class ProtocolReader {
     return result;
   }
 
-  async hello(): Promise<number | null> {
+  /** False when the peer closes before it says anything. */
+  async hello(): Promise<boolean> {
     const line: number[] = [];
     while (line.length < 32) {
       const byte = await this.bytes(1, line.length === 0);
-      if (!byte) return null;
+      if (!byte) return false;
       if (byte[0] === 10) {
         const match = /^linux-run\/([1-9][0-9]{0,8})$/.exec(decodeText(Uint8Array.from(line)));
-        if (!match) invalid("no shared linux-run protocol version");
-        return Math.min(Number(match[1]), VERSION);
+        if (!match || Number(match[1]) < VERSION) invalid("no shared linux-run protocol version");
+        return true;
       }
       line.push(byte[0]);
     }

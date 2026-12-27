@@ -10,7 +10,5 @@ import type { LinuxWorkerInit } from "./worker-service";
 workerEventLoopTurns();
 
 self.addEventListener("message", ({ data }: MessageEvent<LinuxWorkerInit>) => {
-  // The SDK needs its inline transport for host-owned devices. This
-  // disposable worker owns the SDK and all guest address spaces.
-  serveLinuxWorker(data, browserLinuxEngine(data.options.webSdkUrl, true));
+  serveLinuxWorker(data, browserLinuxEngine(data.options.webSdkUrl));
 }, { once: true });

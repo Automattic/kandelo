@@ -2,9 +2,9 @@
 
 import { prepareBrowserDistroImage } from "./browser-distro-image";
 import type { LinuxEngine } from "./engine";
-import { kernelOptions, startKernel } from "./unkernel";
+import { startKernel } from "./unkernel";
 
-export function browserLinuxEngine(webSdkUrl?: string, inline = false): LinuxEngine {
+export function browserLinuxEngine(webSdkUrl?: string): LinuxEngine {
   function platformProblem(): string | undefined {
     if (!globalThis.crossOriginIsolated) return "Linux needs a cross-origin isolated browser page";
     if (typeof WebAssembly !== "object") return "WebAssembly is unavailable";
@@ -27,14 +27,14 @@ export function browserLinuxEngine(webSdkUrl?: string, inline = false): LinuxEng
       const support = await sdk.checkSupport();
       if (!support.ok) throw new Error(support.problems.join("; "));
       signal.throwIfAborted();
-      progress(openDisk ? `Opening the ${distro.name} disk in your Kandelo home` : `Starting ${distro.name}`);
+      progress(`Opening the ${distro.name} disk in your Kandelo home`);
       const image = await prepareBrowserDistroImage(distro, signal, progress);
       const releaseImage = () => {
         if (image !== distro.image) URL.revokeObjectURL(image);
       };
       try {
-        const vm = await startKernel(sdk, { ...kernelOptions(distro, image), worker: !inline }, signal, network,
-          openDisk && { open: openDisk, module: () => sdk.loadKernelModule(sdk.bundledKernelUrl, { signal }) });
+        const vm = await startKernel(sdk, distro, image, signal, network, openDisk,
+          () => sdk.loadKernelModule(sdk.bundledKernelUrl, { signal }));
         void vm.exited.then(releaseImage, releaseImage);
         return vm;
       } catch (error) {

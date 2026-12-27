@@ -63,7 +63,6 @@ static int relay_input_closed;
 static int sigpipe_fds[2] = {-1, -1};
 static int pty_mode;
 static int terminal_fd = STDIN_FILENO;
-static int version;
 static int stop_pending;
 static int raw_set;
 static struct termios saved_termios;
@@ -254,10 +253,7 @@ static void handle_signal(int sig)
 		// then this process, so the Kandelo shell sees a stopped job.
 		if (!stop_pending)
 			send_signal("TSTP");
-		if (version >= 2)
-			stop_pending = 1;
-		else
-			stop_self();
+		stop_pending = 1;
 		return;
 	}
 	if (sig == SIGCONT)
@@ -365,16 +361,8 @@ static void connect_service(void)
 		read_all(response + i, 1);
 		if (response[i] != '\n')
 			continue;
-		if (i == sizeof hello - 2 && !memcmp(response, hello, i + 1)) {
-			version = LR_VERSION;
+		if (i == sizeof hello - 2 && !memcmp(response, hello, i + 1))
 			return;
-		}
-		if (i == 11 && (!memcmp(response, "linux-run/1\n", 12) ||
-		    !memcmp(response, "linux-run/2\n", 12) ||
-		    !memcmp(response, "linux-run/3\n", 12) || !memcmp(response, "linux-run/4\n", 12))) {
-			version = response[10] - '0';
-			return;
-		}
 		if (i == 5 && !memcmp(response, "error\n", 6)) {
 			uint8_t type, payload[LR_MAX_DATA_BYTES];
 			read_frame(&type, payload);
@@ -450,8 +438,6 @@ static int launch_file_agent(const char *distro, const struct user_state *state)
 		size += added;
 	}
 	connect_service();
-	if (version < 3)
-		return 127;
 	send_frame(LR_AGENT_REGISTER, registration, (size_t)size);
 	uint8_t type, payload[LR_MAX_DATA_BYTES];
 	if (read_frame(&type, payload) || type != LR_AGENT_REGISTER)
@@ -468,8 +454,7 @@ static void get_consent(const struct user_state *state, const char *distro)
 		exit(127);
 	}
 	control_request(LR_STATUS, distro, stderr);
-	if (version >= 5)
-		fputs("Linux changes use disk space in your Kandelo home.\n", stderr);
+	fputs("Linux changes use disk space in your Kandelo home.\n", stderr);
 	fputs("Enable Linux for this user? [y/N] ", stderr);
 	fflush(stderr);
 	char line[32];
@@ -627,19 +612,17 @@ int main(int argc, char **argv)
 	const char *force_pipes = getenv("LINUX_RUN_PIPES");
 	atexit(restore_terminal);
 	connect_service();
-	if (version >= 3) {
-		int error = start_file_agent(distro);
-		if (error) {
-			errno = error;
-			die("starting the Linux file agent");
-		}
+	int error = start_file_agent(distro);
+	if (error) {
+		errno = error;
+		die("starting the Linux file agent");
 	}
 	int mixed_input = 0;
 	if (!sync && (!force_pipes || strcmp(force_pipes, "1"))) {
 		if (stdin_kind == LR_STDIO_TERMINAL &&
-		    (stdout_kind == LR_STDIO_TERMINAL || (version >= 2 && stderr_kind == LR_STDIO_TERMINAL))) {
+		    (stdout_kind == LR_STDIO_TERMINAL || stderr_kind == LR_STDIO_TERMINAL)) {
 			pty_mode = tcgetattr(terminal_fd, &saved_termios) == 0;
-		} else if (version >= 2 && stdout_kind == LR_STDIO_TERMINAL &&
+		} else if (stdout_kind == LR_STDIO_TERMINAL &&
 		    stderr_kind == LR_STDIO_TERMINAL) {
 			int tty = above_stdio(open("/dev/tty", O_RDWR | O_CLOEXEC));
 			if (tty >= 0 && tcgetattr(tty, &saved_termios) == 0) {
@@ -688,7 +671,7 @@ int main(int argc, char **argv)
 		const char *cwd = getenv("LINUX_RUN_CWD");
 		if (cwd && *cwd) {
 			open_opt(LR_OPT_CWD, cwd);
-		} else if (version >= 3) {
+		} else {
 			char *local_cwd = getcwd(NULL, 0);
 			if (!local_cwd)
 				die("reading the Kandelo working directory");
@@ -824,7 +807,7 @@ int main(int argc, char **argv)
 					break;
 				}
 				case LR_QUIESCED:
-					if (version >= 2 && stop_pending) {
+					if (stop_pending) {
 						stop_pending = 0;
 						stop_self();
 					}
