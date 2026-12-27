@@ -131,7 +131,7 @@ with open(sys.argv[2], encoding="utf-8", newline="\n") as listing, \
         else:
             entry.file_size = info.st_size
             entry.compress_type = ZIP_ZSTANDARD
-            entry.compress_level = 9
+            entry.compress_level = 19
             with open(name, "rb") as source, archive.open(entry, "w") as destination:
                 shutil.copyfileobj(source, destination)
 PY

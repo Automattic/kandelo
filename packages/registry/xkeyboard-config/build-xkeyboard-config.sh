@@ -100,7 +100,7 @@ with zipfile.ZipFile(sys.argv[2], "w", compression=zipfile.ZIP_ZSTANDARD, strict
         info.create_system = 3
         info.external_attr = (stat.S_IFREG | 0o644) << 16
         info.compress_type = zipfile.ZIP_ZSTANDARD
-        info.compress_level = 9
+        info.compress_level = 19
         archive.writestr(info, path.read_bytes())
 PY
 

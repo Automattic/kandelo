@@ -1,7 +1,7 @@
 script_path = "packages/registry/kandelo-rust-sdk/build.sh"
 repo_url = "https://github.com/Automattic/kandelo.git"
 commit = "UNPUBLISHED"
-revision = 8
+revision = 9
 inputs = [
   "images/vfs/scripts/extract-deterministic-zip.py",
   "images/vfs/scripts/rust-sdk-manifest.py",

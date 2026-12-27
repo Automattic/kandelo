@@ -394,7 +394,7 @@ describe("declared shell lazy-archive inputs", () => {
       createHash("sha256").update(second).digest("hex"),
     );
     expect(createHash("sha256").update(first).digest("hex")).toBe(
-      "5b94aa7d7aef366028c141712384895fa57cd4263320d42c68a63c3d71b246f9",
+      "93b7e621aeca5785cba3cdb059b913b0a00d9f024bbcf2b317d876d813d536df",
     );
     expect(Array.from(first)).toEqual(Array.from(second));
 
@@ -748,7 +748,7 @@ describe("declared shell lazy-archive inputs", () => {
     expect(vimBundleBuildToml).toContain(
       '"images/vfs/scripts/create-deterministic-zip.sh"',
     );
-    expect(vimBundleBuildToml).toMatch(/^revision\s*=\s*5$/m);
+    expect(vimBundleBuildToml).toMatch(/^revision\s*=\s*6$/m);
     expect(nethackBundleBuildToml).toContain(
       '"packages/registry/nethack-browser-bundle/build-nethack-browser-bundle.sh"',
     );
@@ -758,7 +758,7 @@ describe("declared shell lazy-archive inputs", () => {
     expect(nethackBundleBuildToml).toContain(
       '"images/vfs/scripts/create-deterministic-zip.sh"',
     );
-    expect(nethackBundleBuildToml).toMatch(/^revision\s*=\s*6$/m);
+    expect(nethackBundleBuildToml).toMatch(/^revision\s*=\s*7$/m);
     expect(vimZipBuildScript).toContain(
       'bash "$SCRIPT_DIR/create-deterministic-zip.sh" "$STAGING" "$OUTPUT_FILE"',
     );

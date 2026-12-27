@@ -42,7 +42,7 @@ interpreter="$WORK_DIR/spidermonkey-node.wasm.zst"
 native_archive="$WORK_DIR/node-native.zip"
 npm_archive="$WORK_DIR/npm.zip"
 staged="$WORK_DIR/node-archives"
-zstd -q -f -9 -o "$interpreter" "$node_wasm"
+zstd -q -f -19 -o "$interpreter" "$node_wasm"
 rm -rf -- "$staged"
 "$WASM_POSIX_XTASK_BIN" vfs-image stage-node-archives \
     "$SOURCE_DIR/deps/npm" "$staged" \

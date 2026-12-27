@@ -1,7 +1,7 @@
 script_path = "packages/registry/cage/build-cage.sh"
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = "UNPUBLISHED"
-revision    = 7
+revision    = 8
 
 # The GL driver (the SDK sysroot's libEGL.a and libGLESv2.a) reaches this
 # key through wlroots, which declares its inputs. libgbm and libdrm are the

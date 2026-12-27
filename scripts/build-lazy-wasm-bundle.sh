@@ -29,6 +29,6 @@ test -n "$artifacts"
 while IFS= read -r artifact; do
     input="$source_dir/${artifact%.zst}"
     output="$WASM_POSIX_DEP_WORK_DIR/$artifact"
-    zstd -q -9 -o "$output" -- "$input"
+    zstd -q -19 -o "$output" -- "$input"
     install_local_binary "$name" "$output" "$artifact"
 done <<< "$artifacts"

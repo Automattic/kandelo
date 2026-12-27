@@ -132,7 +132,7 @@ pub(super) fn finalize(
             let mut archive = zip::ZipWriter::new(file);
             let options = zip::write::SimpleFileOptions::default()
                 .compression_method(zip::CompressionMethod::Zstd)
-                .compression_level(Some(9))
+                .compression_level(Some(19))
                 .last_modified_time(zip::DateTime::default())
                 .unix_permissions(0o755);
             archive

@@ -16,6 +16,6 @@ export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
 
 for tool in rustc rustdoc clippy-driver; do
     output="$WASM_POSIX_DEP_WORK_DIR/$tool.wasm.zst"
-    zstd -q -9 -o "$output" "$rustc_dir/$tool.wasm"
+    zstd -q -19 -o "$output" "$rustc_dir/$tool.wasm"
     install_local_binary rustc-browser-bundle "$output" "$tool.wasm.zst"
 done
