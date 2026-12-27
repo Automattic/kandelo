@@ -940,6 +940,7 @@ size_t String::WriteUtf8V2(Isolate* isolate,char* output,size_t length,int flags
 
 void SyncNativeExternalPressure(State&);
 void RetireNativeMemoryMeasurements(State&);
+void RetireNativeAsyncCollections(State&);
 void OnNativeMemoryGC(State&);
 int64_t AdjustNativeExternalCredit(State&,int64_t);
 struct MemoryAccount {
