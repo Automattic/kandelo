@@ -82,7 +82,7 @@ use crate::process::HostIO;
 /// canonical path it hands us: if a component is *still* a symlink, the tree
 /// changed underneath the walk, and `ELOOP` is the truthful answer rather than
 /// a silently re-followed link the kernel never authorised.
-const WALK_FLAGS: u32 = wasm_posix_shared::flags::O_DIRECTORY | wasm_posix_shared::flags::O_NOFOLLOW;
+pub const WALK_FLAGS: u32 = wasm_posix_shared::flags::O_DIRECTORY | wasm_posix_shared::flags::O_NOFOLLOW;
 
 /// A directory handle held during a walk, plus whether this walk opened it.
 ///
@@ -166,7 +166,7 @@ fn with_parent<T>(
     };
     let mut dir = DirRef::borrowed(root);
     for component in parents {
-        match host.host_openat(dir.handle, component, WALK_FLAGS, 0) {
+        match host.host_open_step(dir.handle, component) {
             Ok(next) => {
                 dir.release(host);
                 dir = DirRef {
@@ -458,7 +458,7 @@ impl HostWalk {
     /// Open `name` in `dir` as one intermediate step of a walk, with
     /// [`WALK_FLAGS`] as [`with_parent`] does, and keep the handle.
     fn open(&mut self, host: &mut dyn HostIO, dir: i64, name: &[u8]) -> Result<i64, Errno> {
-        let opened = host.host_openat(dir, name, WALK_FLAGS, 0)?;
+        let opened = host.host_open_step(dir, name)?;
         self.owned.push(opened);
         Ok(opened)
     }
@@ -1008,7 +1008,7 @@ pub fn with_containing_dir<T>(
     };
     let mut dir = DirRef::borrowed(root);
     for component in parents {
-        match host.host_openat(dir.handle, component, WALK_FLAGS, 0) {
+        match host.host_open_step(dir.handle, component) {
             Ok(next) => {
                 dir.release(host);
                 dir = DirRef {
@@ -1028,7 +1028,7 @@ pub fn with_containing_dir<T>(
     // The final component may legitimately not be a directory — `statfs` of a
     // regular file is well-formed — so descend into it only if it is one, and
     // otherwise answer from its parent, which is on the same filesystem.
-    if let Ok(next) = host.host_openat(dir.handle, last, WALK_FLAGS, 0) {
+    if let Ok(next) = host.host_open_step(dir.handle, last) {
         dir.release(host);
         dir = DirRef {
             handle: next,

@@ -1538,15 +1538,6 @@ fn eligible(t: &DirectThread, nr: u32, args: &[i64; 6], retry_token: i64) -> Opt
         return memory_eligible(pid, proc, grouped, nr, args).then_some(false);
     }
     match nr {
-        // A path may name a host-backed mount, whose operations need the
-        // kernel Worker's host handles. Until those move behind a host-service
-        // path, path syscalls run here only when no path uses host handles.
-        SYS_OPEN | SYS_OPENAT | SYS_STAT | SYS_LSTAT | SYS_STATX | SYS_FSTATAT | SYS_ACCESS | SYS_FACCESSAT
-        | SYS_FACCESSAT2 | SYS_GETCWD
-            if !crate::rootfs::no_path_uses_host_handles() =>
-        {
-            None
-        }
         // Creating or truncating a file on a KIFS volume can need its storage
         // after the change began.
         SYS_OPEN | SYS_OPENAT
@@ -1635,11 +1626,8 @@ fn eligible(t: &DirectThread, nr: u32, args: &[i64; 6], retry_token: i64) -> Opt
         SYS_LSEEK | SYS_LLSEEK => fd_ofd(proc, args[0] as i32)
             .is_some_and(|ofd| fstats_here(ofd_kind(proc, ofd)) || kernel_directory(ofd))
             .then_some(false),
-        // Its entries are in kernel memory or behind the page cache, but
-        // listing the parent of a host-backed mount asks the host about it.
-        SYS_GETDENTS64 => (crate::rootfs::no_path_uses_host_handles()
-            && fd_ofd(proc, args[0] as i32).is_some_and(kernel_directory))
-        .then_some(false),
+        // Its entries are in kernel memory or behind the page cache.
+        SYS_GETDENTS64 => fd_ofd(proc, args[0] as i32).is_some_and(kernel_directory).then_some(false),
         // With no signal pending for the thread, blocked or not, no mask can
         // make one deliverable, so the call takes no signal action (a stop
         // needs the kernel Worker). The lock keeps a signal from arriving

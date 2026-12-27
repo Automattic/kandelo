@@ -2838,7 +2838,7 @@ pub fn inspect_namespace_directory(
         }
         if crate::rootfs::claims_path(directory) {
             // A foreign mount can be attached where the image has no entry.
-            for (name, stat) in foreign_mount_directory_entries(proc, host, directory) {
+            for (name, stat) in foreign_mount_directory_entries(proc, host, directory)? {
                 if !entries.iter().any(|(entry_name, _, _)| entry_name.as_slice() == name) {
                     entries.try_push((crate::IoBuffer::copy_from(&name)?, stat, None))?;
                 }
@@ -2874,19 +2874,25 @@ pub fn inspect_namespace_directory(
     }
 }
 
+/// The mounts on entries of `directory`. A mount whose directory is gone is
+/// left out. `ENOSYS` is not that: the host side of this thread looks no
+/// names up, and the caller must fail before it moves a directory's position,
+/// so that the kernel Worker can run the call from the start.
 fn foreign_mount_directory_entries(
     proc: &Process,
     host: &mut dyn HostIO,
     directory: &[u8],
-) -> Vec<(Vec<u8>, WasmStat)> {
-    crate::rootfs::foreign_mount_children(directory)
-        .into_iter()
-        .filter_map(|name| {
-            let path = directory_entry_path(directory, &name);
-            let stat = namespace_lstat_raw(proc, host, &path).ok()?;
-            (stat.st_mode & S_IFMT == S_IFDIR).then_some((name, stat))
-        })
-        .collect()
+) -> Result<Vec<(Vec<u8>, WasmStat)>, Errno> {
+    let mut entries = Vec::new();
+    for name in crate::rootfs::foreign_mount_children(directory) {
+        let path = directory_entry_path(directory, &name);
+        match namespace_lstat_raw(proc, host, &path) {
+            Ok(stat) if stat.st_mode & S_IFMT == S_IFDIR => entries.push((name, stat)),
+            Err(Errno::ENOSYS) => return Err(Errno::ENOSYS),
+            _ => {}
+        }
+    }
+    Ok(entries)
 }
 
 /// Copy metadata without opening devices or allocating inspection descriptors.
@@ -10912,10 +10918,10 @@ pub fn sys_getdents64(
         // A pinned KIFS directory can be renamed or unlinked while it is
         // open. Use its current namespace path for mount lookup, if any.
         let foreign = if crate::rootfs::has_foreign_mounts() {
-            directory_description_path(ofd)
-                .ok()
-                .map(|directory| foreign_mount_directory_entries(proc, host, &directory))
-                .unwrap_or_default()
+            match directory_description_path(ofd) {
+                Ok(directory) => foreign_mount_directory_entries(proc, host, &directory)?,
+                Err(_) => Vec::new(),
+            }
         } else {
             Vec::new()
         };

@@ -104,12 +104,12 @@ with and always use the channel.
 |---|---|
 | `getpid`, `getppid`, `gettid`, `getpgid`, `getpgrp`, `getsid`, `getuid`, `geteuid`, `getgid`, `getegid`, `umask`, `uname`, `prctl`, `set_tid_address`, `dup`, `pipe`, `pipe2`, `sched_yield` | always |
 | `clock_gettime` | `CLOCK_REALTIME` or `CLOCK_MONOTONIC`; CPU clocks are host-accounted |
-| `open`, `openat`, `stat`, `lstat`, `fstatat`, `statx`, `getcwd`, `access`, `faccessat`, `faccessat2` | no path uses host handles: no host directory serves `/`, no host-backed mount, no legacy persistent overlay. The kernel owns every path either way; these lookups go through the kernel Worker's host side. On a KIFS root, an open that may create or truncate its file uses the channel. An open that must wait (a FIFO with no peer yet) goes to the kernel Worker, which parks it. So does an open of a device the host provides ([Devices](#devices)), and of `/proc/self/fd/N` or `/proc/self/exe` where the host holds the file |
+| `open`, `openat`, `stat`, `lstat`, `fstatat`, `statx`, `getcwd`, `access`, `faccessat`, `faccessat2` | always, but an open that must wait (a FIFO with no peer yet) goes to the kernel Worker, which parks it. So does an open of a device the host provides ([Devices](#devices)), of a file in a host directory ([Names in host directories](#names-in-host-directories)), and of `/proc/self/fd/N` or `/proc/self/exe` where the host holds the file. On a KIFS root, an open that may create or truncate its file uses the channel |
 | `read`, `write`, `readv`, `writev` | the descriptor is a tmpfs file whose bytes are in kernel memory (not a host-backed exchange file or group storage), a kernel pipe, an eventfd, or a connected stream socket (next row); `read` also for a rootfs file (below), but not `readv`, which could fill one buffer before it meets a page that is not cached |
 | `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg` | the descriptor is a connected stream socket (`AF_UNIX` or TCP), the call has no address, and it neither passes descriptors nor could receive one ([Passing descriptors](#passing-descriptors)). Datagram sockets use the channel: a datagram's arrival pushes no wake record that names its reader. A TCP connection with a peer outside the machine has kernel pipes too, so receiving on it runs here. Sending uses the channel, because the kernel Worker then takes the bytes and hands them to the host in one entry |
 | `pread`, `pwrite` | the descriptor is such a tmpfs file; `pread` also for a rootfs file |
 | `fstat`, `lseek` | the descriptor is such a tmpfs file, a rootfs file without a legacy persistent overlay, or a tmpfs or rootfs directory; `fstat` also on a pipe with no name, an eventfd or a stream socket |
-| `getdents64` | the descriptor is a tmpfs or rootfs directory, and no path uses host handles as for `open`: listing a directory asks the host about any mount in it. Directories of `/proc`, `/dev` and `/sys` use the channel |
+| `getdents64` | the descriptor is a tmpfs or rootfs directory. Directories of `/proc`, `/dev` and `/sys`, and host directories, use the channel |
 | `poll`, `ppoll`, `select`, `pselect`, `epoll_pwait` (musl's `epoll_wait` too) | the call has no signal mask and every descriptor it watches is kernel state ([Waiting for readiness](#waiting-for-readiness)). If one needs the host, the whole call uses the channel. |
 | `accept`, `accept4` | the descriptor is a listening stream socket. A connection from outside the machine is accepted here too; the kernel Worker queued it |
 | `epoll_create`, `epoll_create1`, `epoll_ctl` | always to create a set or remove a registration; to add or change one, when the target is kernel state as for `poll`. The kernel Worker must start watching any other for a thread it has parked on the set |
@@ -250,6 +250,33 @@ direct `sched_yield` still takes the kernel lock, so a caught signal is
 delivered when it returns, a default action ends the process, and a
 stopped process or a thread of a replaced image falls back to the channel,
 as for every other direct call.
+
+### Names in host directories
+
+A host directory can be mounted at `/` or below it, as the Homebrew image
+mounts `/usr/local`. Node offers its file system to every Worker of its
+process, so a process Worker looks names up there itself: it serves the
+kernel's lookup imports (`host_fstatat`, `host_lstat_components`,
+`host_readlinkat`, and `host_openat` for a directory on the way to a name)
+with `host/src/direct/host-lookup-imports.ts`. The kernel resolves the path
+as it does everywhere, and lays what guests set on the file over the host's
+answer.
+
+The Worker opens directories only while a path is resolved, and closes them
+before the call ends. An open file is a handle in the kernel Worker's table,
+so opening one is left to the kernel Worker, once the path is known to name
+it: `HostIO::host_openat` ends the in-thread call before anything changed.
+An open that finds no such file, or may not open it, ends here.
+
+A Worker that cannot look names up answers `ENOSYS`, and the kernel leaves
+the call to the kernel Worker (`host_lookup` in
+`crates/kernel/src/wasm_api.rs`). The Node host gives a Worker the mounts it
+may use (`HostFiles.lookupRoots`); browsers mount no host directory.
+
+On an M-series Mac under load, `lstat` of a file three directories below a
+mount took 22 µs, and 74 µs on the channel; of a name that is not there,
+12 and 52 µs. Names outside the mount took 1.2 µs, and 30 µs while any mount
+sent every path to the channel.
 
 ### Devices
 
@@ -1105,6 +1132,9 @@ twice. That cannot happen to `nanosleep`, which stays in the process Worker.
   Node also an unrelated host mount and a file still to be downloaded. The unit test
   `a_refused_kifs_read_leaves_nothing_behind` refuses each storage access of
   every such call in turn.
+- `host/test/direct-host-lookups.test.ts`: a program prints what every lookup
+  in a host directory says, through symlinks in and out of the mount, with
+  direct syscalls on and off, and the counters show which path ran.
 
 The `cargo-workspace` CI suite runs the first three and builds both
 `direct-entry` kernel variants; the PR check type-checks `runtime-core` with
@@ -1128,9 +1158,10 @@ the features. The `vitest` suite runs the glue test on the shipped kernel.
   only after it resolves the path. It changes nothing and is run again on the
   channel.
 - Writes to rootfs files, `readv` of one, and the first read of each page use
-  the channel. So do host-backed mounts and host-backed descriptors (devices,
-  host files), apart from advisory locks on host files and
-  directories (above), and Unix datagram sockets, `socket`,
+  the channel. So do host-backed descriptors (devices, host files), apart from
+  advisory locks on host files and directories (above), opening a file in a
+  host directory, reading a symlink with `readlink`, and Unix datagram
+  sockets, `socket`,
   `socketpair`, `bind`, `listen` and `connect`.
 - Bun has the JavaScriptCore defect of
   [`JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN`](../tests/runtime-workarounds/JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN/entry.md),

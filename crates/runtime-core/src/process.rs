@@ -67,6 +67,13 @@ pub trait HostIO {
     ) -> Result<i64, Errno> {
         Err(Errno::ENOSYS)
     }
+    /// [`host_openat`](Self::host_openat) of a directory on the way to a
+    /// name, which the walk closes before the syscall ends. Hosts implement
+    /// only `host_openat`; this names the one use of it whose handle never
+    /// outlives the call, so an in-thread call may serve it itself.
+    fn host_open_step(&mut self, dir: i64, name: &[u8]) -> Result<i64, Errno> {
+        self.host_openat(dir, name, crate::hostdir::WALK_FLAGS, 0)
+    }
     fn host_close(&mut self, handle: i64) -> Result<(), Errno>;
     fn host_read(&mut self, handle: i64, buf: &mut [u8]) -> Result<usize, Errno>;
     fn host_write(&mut self, handle: i64, buf: &[u8]) -> Result<usize, Errno>;

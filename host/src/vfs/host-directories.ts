@@ -14,13 +14,11 @@ import { DIRENT_TYPES, AT_FLAGS, OPEN_FLAGS } from "../generated/abi";
 import { backendPathconf } from "../pathconf";
 import {
   nativeEntryInode,
-  nativeStat,
   setNativeTimes,
   stampNativeStatusChange,
 } from "../platform/native-metadata";
 import { DEFAULT_STATFS_BLOCK_SIZE, DEFAULT_STATFS_NAMELEN } from "../statfs";
 import type {
-  ComponentWalk,
   HostFileOffset,
   HostFiles,
   MountRootAttributes,
@@ -30,53 +28,17 @@ import type {
   StatResult,
   StatfsResult,
 } from "../types";
+import { hostError, HostLookups, sameFile, type HostMount, type HostMountRoot } from "./host-lookups";
 import { NodeTimeProvider } from "./time";
 import { ST_NOSUID, type TimeProvider } from "./types";
+
+export type { HostMount } from "./host-lookups";
 
 /**
  * The native mode of a file the guest creates. The kernel keeps the guest's
  * own mode, and the host must be able to open the file again.
  */
 const NATIVE_FILE_MODE = 0o600;
-/** Directories whose identity is remembered; reaching it starts afresh. */
-const KNOWN_DIRECTORY_LIMIT = 4096;
-
-/** A native directory and where the guest finds it. */
-export interface HostMount {
-  /** Absolute guest path. */
-  mountPoint: string;
-  hostPath: string;
-  /** Ignore set-user-ID and set-group-ID mode bits on this mount. */
-  nosuid?: boolean;
-  /** Advisory: nothing enforces it on writes. */
-  readonly?: boolean;
-  /** The owner guests see on every entry they have not changed. Root if unset. */
-  uid?: number;
-  gid?: number;
-  /**
-   * Native files also keep the guest's permission bits, because the native
-   * directory outlives this mount: the CI image's /usr/local becomes the
-   * next image layer.
-   */
-  nativePermissions?: boolean;
-  /** The mode and owner guests see on the mounted directory itself. */
-  rootAttributes?: MountRootAttributes;
-}
-
-interface Identity {
-  dev: bigint;
-  ino: bigint;
-}
-
-interface Directory {
-  kind: "directory";
-  mount: HostMount;
-  path: string;
-  /** What the path named when it was opened. A mount's root is not checked. */
-  identity: Identity | null;
-  /** Opened on first use: most directories are only walked through. */
-  cursor?: fs.Dir;
-}
 
 interface File {
   kind: "file";
@@ -87,14 +49,6 @@ interface File {
   writable: boolean;
   /** A second descriptor that appends, once one was needed. */
   appender?: number;
-}
-
-function hostError(code: string, message: string): Error & { code: string } {
-  return Object.assign(new Error(`${code}: ${message}`), { code });
-}
-
-function sameFile(a: Identity, b: Identity): boolean {
-  return a.dev === b.dev && a.ino === b.ino;
 }
 
 /** Translate open flags as the kernel numbers them to this platform's. */
@@ -138,19 +92,15 @@ function direntType(entry: fs.Dirent): number {
   return DIRENT_TYPES.DT_UNKNOWN;
 }
 
-export class HostDirectories implements PlatformIO, HostFiles {
+export class HostDirectories extends HostLookups<File> implements PlatformIO, HostFiles {
   network?: NetworkIO;
   private readonly mounts: HostMount[];
-  /**
-   * One table for both kinds: the kernel closes a directory with the call it
-   * uses for a file. The numbers stay clear of the standard descriptors.
-   */
-  private readonly handles = new Map<number, Directory | File>();
-  private nextHandle = 100;
-  /** What each directory path named when it was last reached from its parent. */
-  private readonly known = new Map<string, Identity>();
+  /** The roots the kernel was given, for {@link lookupRoots}. */
+  private roots: HostMountRoot[] = [];
 
   constructor(mounts: readonly HostMount[], private readonly time: TimeProvider) {
+    // The numbers stay clear of the standard descriptors.
+    super(100);
     this.mounts = mounts.map((mount) => {
       const hostPath = nodePath.resolve(mount.hostPath);
       return { ...mount, hostPath: fs.existsSync(hostPath) ? fs.realpathSync(hostPath) : hostPath };
@@ -166,23 +116,19 @@ export class HostDirectories implements PlatformIO, HostFiles {
   }
 
   foreignMountRoots(): { prefix: string; handle: number; attributes?: MountRootAttributes }[] {
-    return this.mounts.map((mount) => ({
-      prefix: mount.mountPoint,
+    this.roots = this.mounts.map((mount) => ({
       handle: this.issue({ kind: "directory", mount, path: mount.hostPath, identity: null }),
+      mount,
+    }));
+    return this.roots.map(({ handle, mount }) => ({
+      prefix: mount.mountPoint,
+      handle,
       attributes: mount.rootAttributes,
     }));
   }
 
-  private issue(entry: Directory | File): number {
-    const handle = this.nextHandle++;
-    this.handles.set(handle, entry);
-    return handle;
-  }
-
-  private entry(handle: number): Directory | File {
-    const entry = this.handles.get(handle);
-    if (entry === undefined) throw hostError("EBADF", `no file has the handle ${handle}`);
-    return entry;
+  lookupRoots(): readonly HostMountRoot[] {
+    return this.roots;
   }
 
   private file(handle: number): File {
@@ -191,75 +137,9 @@ export class HostDirectories implements PlatformIO, HostFiles {
     return entry;
   }
 
-  /**
-   * The native status of a directory, once it is still the one that was
-   * opened.
-   *
-   * WHY: Node has no `openat`, so each operation gives the native system a
-   * whole path, which it resolves again. If another program on the host has
-   * since put something else in the place of a directory along it, such as a
-   * symlink out of the mount, the path reaches something else. Then this
-   * finds another file, or none. The window between the check and the
-   * operation stays; a host with `openat` has none.
-   */
-  private verified(directory: Directory): fs.BigIntStats {
-    const stat = fs.lstatSync(directory.path, { bigint: true });
-    if (directory.identity !== null && !sameFile(stat, directory.identity)) {
-      throw hostError("ENOENT", `the directory was replaced: ${directory.path}`);
-    }
-    return stat;
-  }
-
-  /** The native path of one entry of an open directory. */
-  private child(handle: number, name: string): string {
-    const directory = this.entry(handle);
-    if (directory.kind !== "directory") throw hostError("ENOTDIR", "the handle is not a directory");
-    if (directory.identity !== null) this.verified(directory);
-    return this.join(directory.path, name);
-  }
-
-  private join(directory: string, name: string): string {
-    if (name === ".") return directory;
-    if (name === "" || name === ".." || name.includes("/") || name.includes(nodePath.sep)) {
-      throw hostError("EINVAL", `not a plain name: ${name}`);
-    }
-    return directory.endsWith(nodePath.sep) ? directory + name : directory + nodePath.sep + name;
-  }
-
-  private remember(path: string, stat: fs.BigIntStats): Identity {
-    const identity = { dev: stat.dev, ino: stat.ino };
-    if (this.known.size >= KNOWN_DIRECTORY_LIMIT) this.known.clear();
-    this.known.set(path, identity);
-    return identity;
-  }
-
-  /**
-   * The real owner on the host is not exposed: guests see the mount's own,
-   * so tools that compare it with their user (git's "dubious ownership"
-   * check) see a match.
-   */
-  private report(mount: HostMount, stat: fs.BigIntStats): StatResult {
-    return { ...nativeStat(stat), uid: mount.uid ?? 0, gid: mount.gid ?? 0 };
-  }
-
   openat(directoryHandle: number, name: string, flags: number, mode: number): number {
-    const parent = this.entry(directoryHandle);
-    if (parent.kind !== "directory") throw hostError("ENOTDIR", "the handle is not a directory");
-    if ((flags & OPEN_FLAGS.O_DIRECTORY) !== 0) {
-      if (name === ".") return this.issue({ ...parent, cursor: undefined });
-      const path = this.join(parent.path, name);
-      const stat = fs.lstatSync(path, { bigint: true });
-      if (stat.isSymbolicLink()) throw hostError("ELOOP", `the entry is a symbolic link: ${path}`);
-      if (!stat.isDirectory()) throw hostError("ENOTDIR", `not a directory: ${path}`);
-      // A directory that is still what it was when reached from its parent
-      // needs no second look at the parent.
-      let identity = this.known.get(path);
-      if (identity === undefined || !sameFile(stat, identity)) {
-        this.verified(parent);
-        identity = this.remember(path, stat);
-      }
-      return this.issue({ kind: "directory", mount: parent.mount, path, identity });
-    }
+    if ((flags & OPEN_FLAGS.O_DIRECTORY) !== 0) return this.openDirectory(directoryHandle, name);
+    const parent = this.directory(directoryHandle);
     const path = this.child(directoryHandle, name);
     // Only an exclusive open tells that this call made the file.
     const created = (flags & OPEN_FLAGS.O_CREAT) !== 0 && (flags & OPEN_FLAGS.O_EXCL) !== 0;
@@ -291,13 +171,10 @@ export class HostDirectories implements PlatformIO, HostFiles {
     }
   }
 
-  close(handle: number): number {
+  override close(handle: number): number {
     const entry = this.entry(handle);
+    if (entry.kind === "directory") return super.close(handle);
     this.handles.delete(handle);
-    if (entry.kind === "directory") {
-      entry.cursor?.closeSync();
-      return 0;
-    }
     if (entry.appender !== undefined) fs.closeSync(entry.appender);
     fs.closeSync(entry.fd);
     return 0;
@@ -420,46 +297,6 @@ export class HostDirectories implements PlatformIO, HostFiles {
     return true;
   }
 
-  fstatat(directory: number, name: string, flags: number): StatResult {
-    const stat = fs.lstatSync(this.child(directory, name), { bigint: true });
-    // The kernel follows symlinks itself. One here appeared under its walk.
-    if ((flags & AT_FLAGS.AT_SYMLINK_NOFOLLOW) === 0 && stat.isSymbolicLink()) {
-      throw hostError("ELOOP", `the entry is a symbolic link: ${name}`);
-    }
-    return this.report(this.entry(directory).mount, stat);
-  }
-
-  /**
-   * One native `lstat` per name: each is looked up in a directory this walk
-   * just saw was not a symlink.
-   */
-  lstatComponents(directory: number, names: readonly string[]): ComponentWalk {
-    let path = this.child(directory, ".");
-    const { mount } = this.entry(directory);
-    const stats: StatResult[] = [];
-    let stopped: unknown;
-    let holder: { path: string; identity: Identity } | undefined;
-    let next: typeof holder;
-    for (const name of names) {
-      if (name === ".") throw hostError("EINVAL", "not a plain name: .");
-      const candidate = this.join(path, name);
-      let stat: fs.BigIntStats;
-      try {
-        stat = fs.lstatSync(candidate, { bigint: true });
-      } catch (error) {
-        stopped = error;
-        break;
-      }
-      stats.push(this.report(mount, stat));
-      holder = next;
-      if (!stat.isDirectory()) break;
-      path = candidate;
-      next = { path, identity: this.remember(path, stat) };
-    }
-    const anchor = holder === undefined ? -1 : this.issue({ kind: "directory", mount, ...holder });
-    return { stats, stopped, anchor };
-  }
-
   mkdirat(directory: number, name: string, mode: number): void {
     fs.mkdirSync(this.child(directory, name), { mode });
     if (this.entry(directory).mount.nativePermissions) this.fchmodat(directory, name, mode);
@@ -484,10 +321,6 @@ export class HostDirectories implements PlatformIO, HostFiles {
     fs.symlinkSync(target, this.child(directory, name));
   }
 
-  readlinkat(directory: number, name: string): string {
-    return fs.readlinkSync(this.child(directory, name), "utf8");
-  }
-
   utimensatAt(
     directory: number,
     name: string,
@@ -500,8 +333,7 @@ export class HostDirectories implements PlatformIO, HostFiles {
   }
 
   readdir(handle: number): { name: string; type: number; ino: bigint } | null {
-    const directory = this.entry(handle);
-    if (directory.kind !== "directory") throw hostError("ENOTDIR", "the handle is not a directory");
+    const directory = this.directory(handle);
     if (directory.cursor === undefined) {
       this.verified(directory);
       directory.cursor = fs.opendirSync(directory.path);

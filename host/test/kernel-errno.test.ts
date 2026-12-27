@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { negErrno } from "../src/kernel";
+import { negErrno } from "../src/host-file-records";
 
 describe("negErrno", () => {
   it.each([

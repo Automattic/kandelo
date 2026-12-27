@@ -1,3 +1,4 @@
+import type { HostMountRoot } from "./vfs/host-lookups";
 import type { RealtimeClockBinding } from "./vfs/time";
 
 export interface KernelConfig {
@@ -198,6 +199,12 @@ export interface HostFiles {
    * boot as the anchors for its per-component walks.
    */
   foreignMountRoots(): { prefix: string; handle: number; attributes?: MountRootAttributes }[];
+  /**
+   * The same roots as directories of the native file system, if every Worker
+   * of this host can look names up in them. A program's in-thread kernel then
+   * does (direct/host-lookup-imports.ts).
+   */
+  lookupRoots?(): readonly HostMountRoot[];
 
   /**
    * Open one component relative to a directory handle. `O_DIRECTORY` yields
