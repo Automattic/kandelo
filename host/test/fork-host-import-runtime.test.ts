@@ -250,7 +250,7 @@ describe("production fork host-import routing", () => {
       const vectorId =
         vectorProvider.exports.id as CallableFunction;
       const routedVector = workerRuntime.routeImportObject(
-        vectorConsumerBytes,
+        readWasmFunctionImports(vectorConsumerBytes),
         { m: { id: vectorId } },
       );
       expect(routedVector.m!.id).toBe(vectorId);
@@ -266,7 +266,7 @@ describe("production fork host-import routing", () => {
       const exceptionId =
         exceptionProvider.exports.id as CallableFunction;
       const routedException = workerRuntime.routeImportObject(
-        exceptionConsumerBytes,
+        readWasmFunctionImports(exceptionConsumerBytes),
         { m: { id: exceptionId } },
       );
       expect(routedException.m!.id).toBe(exceptionId);
@@ -354,7 +354,7 @@ describe("production fork host-import routing", () => {
       },
     );
     const local = (value: number): number => value + 1;
-    const routed = workerRuntime.routeImportObject(bytes, {
+    const routed = workerRuntime.routeImportObject(readWasmFunctionImports(bytes), {
       host: { opaque: () => "unsafe local fallback" },
       env: { local },
     });
@@ -417,7 +417,7 @@ describe("production fork host-import routing", () => {
         expect(ownerWorker.dispatch(wake)).toBe(true);
       },
     );
-    const routed = workerRuntime.routeImportObject(bytes, {
+    const routed = workerRuntime.routeImportObject(readWasmFunctionImports(bytes), {
       host: { opaque: () => undefined },
       env: {
         local: () => {
@@ -478,7 +478,7 @@ describe("production fork host-import routing", () => {
       },
     );
     const error = new RangeError("Worker-local range failure");
-    const routed = workerRuntime.routeImportObject(bytes, {
+    const routed = workerRuntime.routeImportObject(readWasmFunctionImports(bytes), {
       host: { opaque: () => undefined },
       env: {
         local: () => {
@@ -527,7 +527,7 @@ describe("production fork host-import routing", () => {
       [],
     );
     const routed = workerRuntime.routeImportObject(
-      taggedImportModule(),
+      readWasmFunctionImports(taggedImportModule()),
       {
         env: {
           throw_tagged: () => {
@@ -600,7 +600,7 @@ describe("production fork host-import routing", () => {
       );
       const tag = new WebAssembly.Tag({ parameters: ["i32"] });
       let arbitraryThrown: unknown;
-      const routed = workerRuntime.routeImportObject(bytes, {
+      const routed = workerRuntime.routeImportObject(readWasmFunctionImports(bytes), {
         env: {
           tag,
           throw_tagged: () => {

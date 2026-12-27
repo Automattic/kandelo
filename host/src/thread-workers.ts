@@ -64,6 +64,8 @@ export interface ThreadWorker extends ProgramThreadWorker {
 export type ThreadedImage = ProgramImage & {
   readonly memory: WebAssembly.Memory;
   readonly programBytes: SharedArrayBuffer;
+  /** The module compiled from `programBytes`. */
+  readonly programModule: WebAssembly.Module;
   libraries: readonly LibraryImage[];
   readonly channelOffset: number;
   readonly ptrWidth: 4 | 8;
@@ -198,6 +200,7 @@ export class ThreadWorkers<Image extends ThreadedImage> {
       programBytes: image.programBytes,
       programTemplateId: kernel.wasmModules.programTemplateId(image.programBytes),
       programModule: threadModule,
+      programFunctionImports: kernel.programArtifactPolicy(image.programModule, image.programBytes).functionImports,
       memory,
       processChannelOffset: image.channelOffset,
       channelOffset: slot.channelOffset,

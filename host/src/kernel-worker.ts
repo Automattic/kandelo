@@ -28054,10 +28054,9 @@ export class CentralizedKernelWorker {
    * refuses a program the check failed.
    */
   programArtifactPolicy(
-    module: WebAssembly.Module | undefined,
+    module: WebAssembly.Module,
     bytes: ProgramBytes,
-  ): WasmArtifactPolicyInspection | undefined {
-    if (module === undefined) return undefined;
+  ): WasmArtifactPolicyInspection {
     let inspection = this.#programArtifactPolicies.get(module);
     if (inspection === undefined) {
       inspection = inspectWasmArtifactPolicy(bytes, {

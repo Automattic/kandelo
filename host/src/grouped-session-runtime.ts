@@ -255,7 +255,7 @@ export class GroupedSessionRuntime {
     const process = this.processes.get(attachment.pid);
     if (this.closed || !process || process.replacing) throw Error('Grouped clone lost its image');
     await launchGroupedThreadWorker({ kernel: this.kernel, attachment,
-      adapter: this.adapter, imports: this.imports, generation: process.owner.generation, programBytes: process.bytes, libraries: process.libraries,
+      adapter: this.adapter, imports: this.imports, generation: process.owner.generation, programBytes: process.bytes, programModule: process.module, libraries: process.libraries,
       terminationProvesQuiescence: this.joins, isCurrent: thread => this.threads.get(thread.tid) === thread,
       retain: thread => this.threads.set(thread.tid, thread), discard: thread => this.threads.delete(thread.tid),
       onMessage: message => this.message(process, message),

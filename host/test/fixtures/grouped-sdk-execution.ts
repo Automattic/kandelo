@@ -576,8 +576,10 @@ export async function runSdkExecution(options: SdkExecutionOptions, machine?: Sd
           const processGeneration = attachment.pid === rootPid ? generation : children.get(attachment.pid)?.generation;
           if (!processGeneration || !processLayout) throw Error('Missing exact grouped pthread process image');
           const before = await memoryEvidence();
+          const programBytes = kernel.wasmModules.sharedProgramImage(options.programBytes);
+          const programModule = await kernel.wasmModules.programModule(programBytes);
           try { await launchGroupedThreadWorker({ libraries: [], kernel, attachment, adapter: threadAdapter, imports, generation: processGeneration,
-            programBytes: kernel.wasmModules.sharedProgramImage(options.programBytes), terminationProvesQuiescence: options.joinOnExit,
+            programBytes, programModule, terminationProvesQuiescence: options.joinOnExit,
             isCurrent: thread => threads.get(thread.tid) === thread,
             retain: thread => {
               threads.set(thread.tid, thread); retainedThreadLaunches++;
