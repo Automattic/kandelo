@@ -903,6 +903,10 @@ fn uses_an_architecture_specific_stable_identity_for_the_wasm64_sysroot() {
 fn preprocess_only_has_no_link_flags() {
     let args = build(&["-E", "foo.c"]);
     assert!(!has(&args, "-Wl,--entry=_start"));
+    let args = build(&["--driver-mode=cpp", "foo.in"]);
+    assert!(has(&args, "--driver-mode=cpp"));
+    assert!(!has(&args, "-E"));
+    assert!(!has(&args, "-Wl,--entry=_start"));
 }
 
 #[test]

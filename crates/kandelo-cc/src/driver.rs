@@ -967,7 +967,9 @@ fn build_clang_args_internal(
     if parsed.compile_only {
         args.push("-c".into());
     }
-    if parsed.preprocess_only {
+    if parsed.cpp_mode {
+        args.push("--driver-mode=cpp".into());
+    } else if parsed.preprocess_only {
         args.push("-E".into());
     }
     if parsed.assembly_only {

@@ -2,8 +2,8 @@
 //!
 //! `wasm32posix-<tool>` and `wasm64posix-<tool>`, for the tools `cc`, `c++`,
 //! `ar`, `ranlib`, `nm`, `strip`, `configure` and `pkg-config`; inside
-//! Kandelo also `cc`, `c89`, `c99`, `c++`, `clang`, `clang++`, `gcc` and
-//! `g++`. The SDK's wrapper scripts pass the name in `WASM_POSIX_INVOKED_AS`;
+//! Kandelo also `cc`, `c89`, `c99`, `c++`, `clang`, `clang++`, `cpp`, `gcc`
+//! and `g++`. The SDK's wrapper scripts pass the name in `WASM_POSIX_INVOKED_AS`;
 //! otherwise the program's own name decides. Run as `kandelo-cc`, it offers:
 //!
 //!   kandelo-cc calltypes-plugin <clang>   print the compiler plugin for <clang>,
@@ -40,6 +40,14 @@ fn run_tool(tool: &str, arch: WasmArch, args: &[String]) -> Option<Result<i32>> 
     Some(match tool {
         "cc" => compiler_main(arch, Language::C, args),
         "c++" => compiler_main(arch, Language::Cxx, args),
+        // The C preprocessor, which is clang under another name on FreeBSD
+        // too. Clang picks this mode from its own program name, but the
+        // driver runs it as clang, so ask for the mode.
+        "cpp" => {
+            let mut cpp_args = vec!["--driver-mode=cpp".to_string()];
+            cpp_args.extend_from_slice(args);
+            compiler_main(arch, Language::C, &cpp_args)
+        }
         "ar" => tools::llvm_passthrough("llvm-ar", args),
         "ranlib" => tools::llvm_passthrough("llvm-ranlib", args),
         "nm" => tools::llvm_passthrough("llvm-nm", args),
@@ -55,6 +63,7 @@ fn run_tool(tool: &str, arch: WasmArch, args: &[String]) -> Option<Result<i32>> 
 const HELP: &str = "\
 Usage: kandelo-cc calltypes-plugin CLANG
   or:  cc|c89|c99|c++|clang|clang++|gcc|g++ [CLANG-OPTION]... FILE...
+  or:  cpp [CLANG-OPTION]... [FILE]
   or:  wasm32posix-TOOL [ARG]...
 
 Compile and build programs for Kandelo: the Kandelo SDK driver.
@@ -72,6 +81,7 @@ wasm64posix-TOOL, which targets wasm64.
          clang++, as on macOS, for builds that run GCC by name.
   c++, clang++, g++, wasm32posix-c++
          the same for C++.
+  cpp    preprocess C: FILE or standard input, to standard output or -o.
   wasm32posix-ar, wasm32posix-ranlib, wasm32posix-nm
          run LLVM's llvm-ar, llvm-ranlib or llvm-nm with the arguments.
   wasm32posix-strip
