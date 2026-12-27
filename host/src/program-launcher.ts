@@ -341,7 +341,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       ptrWidth,
       kernelAbiVersion: kernel.getKernelAbiVersion(),
       kernelAbiContractDigest: kernel.getKernelAbiContractDigest() ?? undefined,
-      programArtifactPolicy: kernel.programArtifactPolicy(programModule, programBytes),
+      programArtifactPolicy: kernel.programArtifactPolicy(programModule, programBytes, place !== undefined),
       ...(start.init.isForkChild || place ? {} : { statLeaseBinding: kernel.createStatLeaseBinding(pid, memory, ptrWidth, programModule) }),
       ...start.init,
     } as CentralizedWorkerInitMessage;

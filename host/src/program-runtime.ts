@@ -385,13 +385,14 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
   /** What the kernel worker asks its host to start and end. */
   callbacks(): Pick<
     CentralizedKernelCallbacks,
-    "onLaunch" | "onClone" | "onExit"
+    "onLaunch" | "onClone" | "onExit" | "onGroupMemoryDropped"
   > {
     const { creators } = this;
     return {
       onLaunch: () => this.programs.poll(),
       onClone: (attachment) => creators.run("a pthread Worker", () => this.threads.launch(attachment)),
       onExit: (pid, status) => this.exited(pid, status),
+      onGroupMemoryDropped: (bytes) => this.#platform.memories().pressCollector(bytes),
     };
   }
 

@@ -4792,7 +4792,8 @@ The kernel decides about the first and the last, for Node and browsers alike.
   of RSS with the pace and 4.6–5.6 GiB without it; the waits added up to
   3–5% of the jobs' time, none longer than 50 ms.
 - **Running V8's collector, on Node.** The kernel worker runs it each time
-  the processes that ended since the last run had used 256 MiB. The pressure
+  the processes and memory groups that ended since the last run had used
+  256 MiB. The pressure
   below doesn't grow with a process's size, so V8 kept about 16 ended
   processes: 20 runs of `ruby` in turn took a Kandelo machine from 1.7 to
   6.6 GB, and it now stays at 2 GB. A run takes about 9 ms there. Browsers

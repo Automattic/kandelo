@@ -4121,9 +4121,7 @@ export async function centralizedWorkerMain(
     if (isProcessWorkerStartupCanceled(startupPermit)) return;
     const memory = grouped?.source ?? physicalMemory;
     const ptrWidth = initData.ptrWidth ?? 4;
-    // The kernel host's check covers ordinary launch; a grouped Worker
-    // admits extensions that launch refuses, so it checks for itself.
-    const artifactPolicy = (!grouped ? initData.programArtifactPolicy : undefined)
+    const artifactPolicy = initData.programArtifactPolicy
       ?? inspectWasmArtifactPolicy(programBytes, {
         expectedAbi: initData.kernelAbiVersion,
         expectedAbiContractDigest: initData.kernelAbiContractDigest,

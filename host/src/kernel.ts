@@ -96,7 +96,7 @@ interface WasmPosixKernelRuntimeAccess {
   /** Hear each backing the kernel drops (`host_group_memory_drop`), by its
    * resource. The kernel ends a group it created by rule, so the owner of
    * the transports learns it here. The listener only detaches host objects. */
-  readonly onGroupMemoryDropped: (listener: (resource: bigint) => void) => void;
+  readonly onGroupMemoryDropped: (listener: (resource: bigint, bytes: number) => void) => void;
   /** Compiled kernel module (in-thread kernel instances). */
   readonly module: () => WebAssembly.Module | null;
   /** TLS block size and alignment for in-thread instances, or null. */
@@ -603,7 +603,7 @@ export class WasmPosixKernel {
     | ((source: bigint, offset: bigint, dest: Uint8Array) => number)
     | undefined = undefined;
   readonly #groupMemoryResources = new GroupMemoryResources();
-  #groupMemoryDropped: ((resource: bigint) => void) | undefined;
+  #groupMemoryDropped: ((resource: bigint, bytes: number) => void) | undefined;
   /**
    * Raw VFS image byte window. The Rust kernel parses the `/` image itself — it
    * mounts the image's own filesystem, walks it, and reads its deferred-file
@@ -854,7 +854,7 @@ export class WasmPosixKernel {
           instance: () => this.#instance,
           memory: () => this.#memory,
           groupMemory: (resource: bigint) => this.#groupMemoryResources.memory(resource),
-          onGroupMemoryDropped: (listener: (resource: bigint) => void) => { this.#groupMemoryDropped = listener; },
+          onGroupMemoryDropped: (listener: (resource: bigint, bytes: number) => void) => { this.#groupMemoryDropped = listener; },
           module: () => this.#module,
           directTls: () => this.#directTls,
           directGrowGate: () => this.#directGrowGate,
@@ -1417,8 +1417,9 @@ export class WasmPosixKernel {
         host_group_memory_drop: (resource: bigint): number => {
           try {
             const id = BigInt.asUintN(64, resource);
+            const bytes = this.#groupMemoryResources.memory(id).buffer.byteLength;
             this.#groupMemoryResources.drop(id);
-            this.#groupMemoryDropped?.(id);
+            this.#groupMemoryDropped?.(id, bytes);
             return 0;
           }
           catch (error) { return error instanceof GroupMemoryResourceError ? -error.errno : -5; }

@@ -320,3 +320,10 @@ it("reports starts and ends of images only when asked to", async () => {
       : []);
   }
 });
+
+it("has the engine collect the memory of an ended memory group like that of a process", async () => {
+  const h = await programRuntimeFixture();
+  const press = vi.spyOn(h.memories, "pressCollector").mockReturnValue();
+  h.callbacks.onGroupMemoryDropped!(3 * 65536);
+  expect(press.mock.calls).toEqual([[3 * 65536]]);
+});

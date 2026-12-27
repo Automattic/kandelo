@@ -263,11 +263,14 @@ export class ProcessMemories {
     // A program can have grown it, which gives it a new buffer.
     this.#observe(id, memory.buffer);
     this.#reporter.tell({ kind: FACT.memoryEnded, program: id, a: pagesOf(memory) });
+    this.pressCollector(memory.buffer.byteLength);
+  }
+
+  /** Memory of this size was given up: make the engine collect it sooner. */
+  pressCollector(endedBytes: number): void {
     // Collecting takes milliseconds here. A turn later, the parent of the
     // program that ended has gone on.
-    if (this.#options.pressCollector) {
-      setTimeout(this.#options.pressCollector, 0, memory.buffer.byteLength);
-    }
+    if (this.#options.pressCollector) setTimeout(this.#options.pressCollector, 0, endedBytes);
   }
 
   #observe(id: number, target: object): void {

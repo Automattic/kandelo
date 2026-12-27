@@ -246,7 +246,7 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
   it(`${host} actual clone sends the program's function imports, so its Worker need not parse the program (${ptrWidth})`, async () => {
     const r = await actualCloneRetirementControl(host, ptrWidth, "started");
     await r.launched;
-    expect(r.programArtifactPolicy).toHaveBeenCalledWith(r.programModule, r.programBytes);
+    expect(r.programArtifactPolicy).toHaveBeenCalledWith(r.programModule, r.programBytes, false);
     expect(r.createWorker.mock.calls[0]![0]).toMatchObject({ programFunctionImports: r.functionImports });
     r.createWorker.mock.results[0].value.simulateMessage({ type: "thread_ready", pid: 41, tid: 73 });
     await r.pending;

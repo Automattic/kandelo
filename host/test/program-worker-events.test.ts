@@ -27,3 +27,22 @@ it("a library that a Worker compiled is there for its process's later threads", 
   worker.emit("message", { type: "library_compiled", path: "/b.so", image: compiled });
   expect(image.libraries).toEqual([received, compiled]);
 });
+
+it("a library that the host compiled for a memory group is there for its program's later threads", async () => {
+  const sharedLibraries = new SharedLibraries({
+    version: async () => 0, read: async () => null, admitTranslation: async () => undefined });
+  const compiled = { version: 2 } as LibraryImage;
+  sharedLibraries.requested = async () => compiled;
+  const worker = new EventEmitter();
+  const image = { worker, libraries: [] as readonly LibraryImage[] };
+  programWorkerEvents({
+    kernel: () => ({ sharedLibraries }),
+    current: () => image,
+    intentionallyTerminated: new WeakSet(),
+    programs: { hasEnded: () => false },
+  } as unknown as ProgramWorkerEventsHost<never>).listen(worker as never, 7);
+  // Two of its threads can open the library before the first has it.
+  for (let i = 0; i < 2; i++) worker.emit("message", { type: "library_requested", path: "/b.so" });
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(image.libraries).toEqual([compiled]);
+});

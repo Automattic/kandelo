@@ -113,7 +113,7 @@ export function programWorkerEvents<Info extends RunningImage>(host: ProgramWork
   function listen(worker: WorkerHandle, pid: number): void {
     host.kernel().sharedLibraries.listen(worker, (library) => {
       const image = running(pid, worker);
-      if (image) image.libraries = [...image.libraries, library];
+      if (image && !image.libraries.includes(library)) image.libraries = [...image.libraries, library];
     });
 
     worker.on("error", (error: Error) => {
