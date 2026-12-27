@@ -117,6 +117,21 @@ async function checkCompilerCase(host: NodeKernelHost, run: GuestRun, sample: Co
   }
 }
 
+// strip removes symbols and debugging data, not what the loader needs to find
+// a program's libraries and to run it.
+async function checkStrippedProgram(run: GuestRun): Promise<void> {
+  const result = await run([
+    "set -eu", "mkdir /tmp/strip-test", "cd /tmp/strip-test",
+    `printf 'const char *greeting(void) { return "stripped program OK"; }\\n' > greet.c`,
+    `printf '#include <stdio.h>\\nconst char *greeting(void);\\nint main(void) { puts(greeting()); return 0; }\\n' > use.c`,
+    "cc -g -fPIC -shared -o libgreet.so greet.c",
+    "cc -g use.c -L. -lgreet -Wl,-rpath,/tmp/strip-test -o use",
+    "strip use", "./use", "strip libgreet.so", "./use",
+  ].join("\n"));
+  expect(result.exitCode, `${result.stderr}\n${result.stdout}`).toBe(0);
+  expect(result.stdout).toBe("stripped program OK\nstripped program OK\n");
+}
+
 describe.skipIf(!available)("base shell in-guest compiler", () => {
   it("fetches one deferred SDK archive on first use, then compiles and runs C and C++", async () => {
     const [, shell, sdk, ...utilities] = artifacts as Uint8Array[];
@@ -190,6 +205,7 @@ describe.skipIf(artifacts[0] === null)("resident build image in-guest compiler",
       for (const sample of guestCompilerCases.filter((sample) => "alias" in sample)) {
         await checkCompilerCase(host, run, sample);
       }
+      await checkStrippedProgram(run);
     });
     expect(downloads).toEqual([]);
   }, 900_000);
