@@ -10,6 +10,9 @@ REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=build-step-input-hash.sh
 source "$REPO_ROOT/scripts/build-step-input-hash.sh"
 
+# Part of host/src, so they must be current before it is hashed.
+node "$REPO_ROOT/host/scripts/ensure-bindings.mjs"
+
 # host/dist is a pure function of host/ source + toolchain config: tsup does
 # not inline rootfs/kernel bytes into the built entries (the `@rootfs-vfs?url`
 # imports are Vite-only and unreachable from tsup's entry points), so no

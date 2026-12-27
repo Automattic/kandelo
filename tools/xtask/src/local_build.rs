@@ -2890,7 +2890,8 @@ fn run_aggregate(args: LocalBuildRunArgsV1) -> Result<(), String> {
     // Sealed package builds run tools from the root node_modules but never
     // install them; provision the locked tree here, before any node runs.
     crate::root_js_deps::ensure_root_js_dependencies(&repo)?;
-    report_phase("Generating the VFS product catalog and program index", || {
+    report_phase("Generating the host constants, VFS product catalog and program index", || {
+        crate::host_bindings::generate(&repo)?;
         generate_vfs_product_catalog(&repo)?;
         generate_program_package_index(&repo)
     })?;

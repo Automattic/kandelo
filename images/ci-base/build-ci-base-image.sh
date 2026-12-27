@@ -94,6 +94,9 @@ for file in rootfs.kandelo-disk kernel.wasm guest-programs.txt; do
   [ -s "$guest/$file" ] || { echo "build-ci-base-image: $guest/$file is missing" >&2; exit 1; }
 done
 
+# The Dockerfile bundles the host, whose constants are generated from Rust.
+node host/scripts/ensure-bindings.mjs
+
 docker buildx build \
   --platform "$platform" \
   --file images/ci-base/Dockerfile \

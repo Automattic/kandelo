@@ -19,7 +19,8 @@ class SelectionTests(unittest.TestCase):
 
     def test_changed_crate_and_interface(self):
         self.assertEqual(checks("crates/shared/src/lib.rs")[0], {
-            "package-inputs": [], "rust": ["wasm-posix-shared"],
+            # The host's TypeScript constants are generated from this crate.
+            "host": [], "package-inputs": [], "rust": ["wasm-posix-shared"],
         })
 
     def test_khronos_headers_run_their_provenance_check(self):

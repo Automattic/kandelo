@@ -12,7 +12,6 @@ import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "nod
 
 import type { Plugin, ResolvedConfig } from "vite";
 
-import { ABI_VERSION } from "../host/src/generated/abi.ts";
 import { normalizeDeploymentBase } from "../web-libs/kandelo-session/src/deployment-scope.ts";
 import {
   validateVfsAssetGroupManifest,
@@ -82,6 +81,15 @@ interface CatalogProductProjection {
 
 const mapAuthorities = new WeakMap<VfsProductDeploymentMapV1, CanonicalMapAuthority>();
 
+// Vite bundles its config, and this module with it, before the config can
+// generate host/src/generated/abi.ts; so read the committed ABI record.
+function committedAbiVersion(): number {
+  const snapshot = JSON.parse(readFileSync(new URL("../abi/snapshot.json", import.meta.url), "utf8")) as {
+    abi_version: number;
+  };
+  return snapshot.abi_version;
+}
+
 export function loadVfsProductDeploymentMap(options: {
   mapPath: string;
   sourceRoot: string;
@@ -112,6 +120,7 @@ export function loadVfsProductDeploymentMap(options: {
     throw new Error("private VFS product deployment map has unsupported identity");
   }
   const expected = generatedRegistry.products;
+  const abiVersion = committedAbiVersion();
   if (value.products.length !== expected.length) {
     throw new Error("private VFS product deployment map differs from the exact product set");
   }
@@ -173,7 +182,7 @@ export function loadVfsProductDeploymentMap(options: {
       }
       assetGroup = Object.freeze({ ...entry.asset_group, path: assetGroupPath });
     }
-    const expectedPath = vfsProductDeploymentPath(entry.id, entry.sha256, ABI_VERSION);
+    const expectedPath = vfsProductDeploymentPath(entry.id, entry.sha256, abiVersion);
     if (entry.path !== expectedPath || entry.path.includes("-candidates/")) {
       throw new Error(
         `private VFS product deployment product ${entry.id} lacks its current-ABI canonical product path`,

@@ -1,5 +1,8 @@
 import { resolve } from "node:path";
 import { defineConfig } from "../../apps/browser-demos/playwright-test";
+import { ensureHostBindings } from "../../host/scripts/ensure-bindings.mjs";
+
+ensureHostBindings();
 
 export default defineConfig({
   testDir: ".",

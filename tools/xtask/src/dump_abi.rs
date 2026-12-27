@@ -103,7 +103,6 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     let soundcard_header = render_soundcard_header();
     let clipboard_header = render_clipboard_header();
     let kgpu_stream_header = render_kgpu_stream_header();
-    let ts_module = render_ts_module();
     let go_channel = render_go_channel_constants();
     let host_imports = render_host_imports_file();
     let program_contract = render_program_contract_file(&snapshot)?;
@@ -128,7 +127,6 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     // Outside the sysroot on purpose; see render_kgpu_stream_header.
     let kgpu_stream_header_out =
         repo_root().join("crates/kgpu-stream/include/kandelo/kgpu_stream.h");
-    let ts_out = repo_root().join("host/src/generated/abi.ts");
     let go_channel_out = repo_root().join(GO_CHANNEL_FILE);
     let host_imports_out = repo_root().join("libc/glue/kandelo-host-imports.txt");
     let program_contract_out = repo_root().join(PROGRAM_CONTRACT_FILE);
@@ -177,7 +175,6 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             &kgpu_stream_header,
             "crates/kgpu-stream/include/kandelo/kgpu_stream.h",
         )?;
-        check_file(&ts_out, &ts_module, "host/src/generated/abi.ts")?;
         check_file(&go_channel_out, &go_channel, GO_CHANNEL_FILE)?;
         check_file(&host_imports_out, &host_imports, "libc/glue/kandelo-host-imports.txt")?;
         check_file(&program_contract_out, &program_contract, PROGRAM_CONTRACT_FILE)?;
@@ -215,7 +212,6 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
             "clipboard header up-to-date: {}",
             clipboard_header_out.display()
         );
-        println!("abi TS bindings up-to-date: {}", ts_out.display());
         println!("Go channel constants up-to-date: {}", go_channel_out.display());
         println!(
             "program ABI-contract digest up-to-date: {}",
@@ -248,8 +244,6 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     println!("wrote {}", clipboard_header_out.display());
     write_file(&kgpu_stream_header_out, &kgpu_stream_header)?;
     println!("wrote {}", kgpu_stream_header_out.display());
-    write_file(&ts_out, &ts_module)?;
-    println!("wrote {}", ts_out.display());
     write_file(&go_channel_out, &go_channel)?;
     println!("wrote {}", go_channel_out.display());
     write_file(&host_imports_out, &host_imports)?;
@@ -257,6 +251,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     write_file(&program_contract_out, &program_contract)?;
     println!("wrote {}", program_contract_out.display());
     crate::program_extensions::run(Vec::new())?;
+    crate::host_bindings::run(Vec::new())?;
     crate::group_memory_scan::run(&[])?;
     Ok(())
 }
@@ -1624,7 +1619,7 @@ fn oss_capability_constants() -> Vec<(&'static str, u32)> {
 /// Keep this generated from the same Rust/shared source of truth as
 /// `abi/snapshot.json`; otherwise the host can silently drift on channel
 /// offsets or syscall numbers even when the ABI check is green.
-fn render_ts_module() -> String {
+pub(crate) fn render_ts_module() -> String {
     use shared::channel;
 
     let mut out = String::new();

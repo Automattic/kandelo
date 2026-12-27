@@ -128,7 +128,8 @@ def select(paths):
         if (path.startswith(".github/workflows/") and path.endswith((".yml", ".yaml"))
                 and (ROOT / path).is_file()):
             selected.add(("workflow", path))
-        if path.startswith(("host/", "web-libs/kandelo-session/")):
+        # The host's TypeScript constants are generated from these.
+        if path.startswith(("host/", "web-libs/kandelo-session/", "crates/program-abi/", "crates/shared/")):
             selected.add(("host", ""))
         if path.startswith(("apps/browser-demos/", "web-libs/")):
             selected.add(("browser-unit", ""))

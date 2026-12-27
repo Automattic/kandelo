@@ -3705,8 +3705,9 @@ Channel scalar widths are likewise Rust-owned. The generator writes
 `host/src/generated/abi.ts` and
 `libc/musl-overlay/include/bits/kandelo_channel_scalars.h` from
 `crates/shared/src/channel_scalar.rs`; the ABI snapshot records the same
-contract. Generated freshness tests fail if TypeScript, C, and Rust disagree
-about a signed/unsigned 64-bit argument or result.
+contract. The TypeScript file is generated whenever its Rust source changes,
+and `xtask dump-abi --check` fails if the committed C header or snapshot
+disagrees with Rust about a signed/unsigned 64-bit argument or result.
 
 Native process layouts and fixed kernel wires follow the same ownership rule.
 `crates/shared/src/process_layout.rs` owns the wasm32/wasm64 native

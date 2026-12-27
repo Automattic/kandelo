@@ -4,6 +4,7 @@ import { writeFileSync } from "node:fs";
 import { dirname, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
+import { ensureHostBindings } from "../../../host/scripts/ensure-bindings.mjs";
 
 const require = createRequire(import.meta.url);
 const ts = /** @type {typeof import("typescript")} */ (require("typescript"));
@@ -116,6 +117,7 @@ function readProject(path) {
 
 /** @param {string | undefined} [reportPath] */
 export function typecheckBrowserApp(reportPath) {
+  ensureHostBindings();
   const browserPath = resolve(appRoot, "tsconfig.json");
   const nodePath = resolve(appRoot, "tsconfig.node-tests.json");
   const browser = readProject(browserPath);
