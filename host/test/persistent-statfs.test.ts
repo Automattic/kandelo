@@ -344,8 +344,6 @@ describe.skipIf(!available)("persistent root filesystem statistics", () => {
       rootfsLazyUrlBase: "https://kandelo.invalid/",
       rootfsLazyAssets: [{
         url: "https://kandelo.invalid/binaries/programs/wasm32/coreutils/coreutils.wasm",
-        sha256: createHash("sha256").update(coreutilsBytes).digest("hex"),
-        size: coreutilsBytes.byteLength,
         bytes: coreutilsBytes,
       }],
       experimentalResizablePersistencePath: join(directory, "journal"),

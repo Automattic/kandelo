@@ -76,7 +76,7 @@ import {
   type RuntimeMemoryProfile,
 } from "./runtime-memory-profile";
 import {
-  snapshotClosedLazyAssets,
+  copyClosedLazyAssets,
   type ClosedLazyAsset,
 } from "./vfs/closed-lazy-assets";
 import { awaitGracefulKernelRealmDestroyOutcome, PERSISTENT_KERNEL_REALM_DESTROY_TIMEOUT_MS } from "./kernel-realm-destroy";
@@ -879,9 +879,7 @@ export class BrowserKernel {
     }
     this.kernelFatalError = null;
     this.shuttingDown = false;
-    const closedLazyAssets = opts.closedLazyAssets === undefined
-      ? undefined
-      : snapshotClosedLazyAssets(opts.closedLazyAssets);
+    const closedLazyAssets = opts.closedLazyAssets && copyClosedLazyAssets(opts.closedLazyAssets);
     // Create the kernel worker
     if (this.processGenerationRealm === Number.MAX_SAFE_INTEGER) {
       throw new RangeError("process observation realm space exhausted");
@@ -1085,8 +1083,7 @@ export class BrowserKernel {
           transfer.push(opts.vfsImage.buffer as ArrayBuffer);
         }
         for (const asset of closedLazyAssets ?? []) {
-          // snapshotClosedLazyAssets always allocates one ordinary ArrayBuffer
-          // per binding, so transferring it cannot detach caller-owned bytes.
+          // These are copies, so the caller keeps its own.
           transfer.push(asset.bytes.buffer as ArrayBuffer);
         }
         if (this.options.remoteNetwork?.role === "joiner") {

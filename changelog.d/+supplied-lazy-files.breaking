@@ -1,0 +1,3 @@
+**Supplying deferred files yourself takes only their address and bytes.** The
+size and SHA-256 in `rootfsLazyAssets` and `closedLazyAssets` are no longer read:
+Kandelo checks the bytes against the image.

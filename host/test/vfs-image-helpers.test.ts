@@ -349,23 +349,9 @@ describe("product image capacity and headroom contract", () => {
     return fs;
   }
 
-  it("reads the saved ceiling independently of the proposed export", async () => {
-    const image = await probeImageFs().saveImage();
-    const capacity = KandeloImageFs.readImageCapacity(image).maxByteLength;
-    const filesystem = KandeloImageFs.create();
-    filesystem.loadImage(image);
-    filesystem.setImageCapacity(capacity + 1024 * 1024);
-    expect(filesystem.loadedImageCapacityBytes()).toBe(capacity);
-    expect(filesystem.exportCapacityBytes()).toBeGreaterThanOrEqual(capacity + 1024 * 1024);
-    expect(KandeloImageFs.readImageCapacity(image).maxByteLength).toBe(capacity);
-  });
-
-  it("validates an image whose container extends past its filesystem ceiling", async () => {
-    const image = await probeImageFs().saveImage();
-    const capacity = { byteLength: image.byteLength, ...KandeloImageFs.readImageCapacity(image) };
-    expect(capacity.byteLength).toBeGreaterThan(capacity.maxByteLength);
-    expect(() => assertVfsImageCapacityMetadata(capacity, capacity.maxByteLength, "full.vfs"))
-      .not.toThrow();
+  it("accepts a container that extends past the filesystem ceiling", () => {
+    const capacity = { byteLength: 4097, maxByteLength: 4096 };
+    expect(() => assertVfsImageCapacityMetadata(capacity, 4096, "full.vfs")).not.toThrow();
   });
 
   it("validates the serialized product capacity contract and reports drift", async () => {

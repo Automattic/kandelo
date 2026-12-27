@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { SHELL_LAZY_BINARY_SPECS } from "../../images/vfs/lib/init/shell-program-manifests";
@@ -93,8 +92,6 @@ describe.skipIf(!jqBinary || !bashBinary)("jq lazy shell execution", () => {
       rootfsImage: await fs.saveImage(),
       rootfsLazyAssets: [{
         url,
-        sha256: createHash("sha256").update(bytes).digest("hex"),
-        size: bytes.byteLength,
         bytes,
       }],
       onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },

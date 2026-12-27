@@ -393,13 +393,9 @@ describe.skipIf(!available)("SDK equivalence: inside Kandelo and on the build ma
         rootfsLazyAssetDirectory: lazyBase,
         rootfsLazyAssets: [{
           url: resolveImageOwnedLazyAsset(lazyBase, sdkSpec.archiveUrl)!,
-          sha256: sha256(sdk!),
-          size: sdk!.byteLength,
           bytes: sdk!,
         }, ...utilities.map((bytes, index) => ({
           url: resolveImageOwnedLazyAsset(lazyBase, shellLazyPlaceholderUrl(utilitySpecs[index]!))!,
-          sha256: sha256(bytes),
-          size: bytes.byteLength,
           bytes,
         }))],
         onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
