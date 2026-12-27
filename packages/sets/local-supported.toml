@@ -43,6 +43,10 @@ registry_non_roots = [
 ]
 
 [[packages]]
+name = "kandelo-continuation"
+class = "platform"
+
+[[packages]]
 name = "kandelo-ffi-adapter"
 class = "platform"
 

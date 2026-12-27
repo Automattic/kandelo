@@ -299,6 +299,9 @@ describe("guest SDK sysroot content", () => {
     writeFile(kandeloCcDir, "kandelo-cc.wasm");
     const binaryenDir = join(root, "binaryen");
     writeFile(binaryenDir, "wasm-opt.wasm");
+    const continuationDir = join(root, "kandelo-continuation");
+    const continuation = ["include/kandelo-continuation.h", "lib/libkandelo-continuation.a"];
+    for (const path of continuation) writeFile(continuationDir, path);
     const resourceDir = join(root, "clang-resource");
     writeFile(resourceDir, "include/stddef.h");
     // CLANG_RESOURCE_DIR skips the version comparison; the script still
@@ -310,7 +313,7 @@ describe("guest SDK sysroot content", () => {
     const output = join(root, "out", "kandelo-sdk.zip");
     const result = run(
       "bash",
-      [zipScript, clangDir, libcxxDir, kandeloCcDir, binaryenDir, output],
+      [zipScript, clangDir, libcxxDir, kandeloCcDir, binaryenDir, continuationDir, output],
       {
         CLANG_RESOURCE_DIR: resourceDir,
         PATH: `${fakeBin}:${process.env.PATH}`,
@@ -337,6 +340,7 @@ describe("guest SDK sysroot content", () => {
     expect(sysrootMembers).toEqual(
       [
         ...declared,
+        ...continuation,
         "include/c++/v1/__config",
         "include/c++/v1/vector",
         "lib/libc++.a",

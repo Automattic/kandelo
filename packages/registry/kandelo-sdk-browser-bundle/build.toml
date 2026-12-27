@@ -29,4 +29,5 @@ inputs = [
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = "UNPUBLISHED"
 # Revision 9 stages graphics libraries from the resolved libdrm package.
-revision    = 14
+# Revision 15 ships libkandelo-continuation.a and its header, for fibers.
+revision    = 15

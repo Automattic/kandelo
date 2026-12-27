@@ -1,0 +1,26 @@
+# The SDK's guest-local continuations (sdk/kandelo/continuation) as a
+# library: a function runs on its own stack, pauses and resumes later. The
+# SDK inside Kandelo ships it as -lkandelo-continuation with
+# <kandelo-continuation.h>, so that programs built there can have fibers.
+kind = "library"
+name = "kandelo-continuation"
+version = "0.1.0"
+kernel_abi = 56
+arches = ["wasm32"]
+depends_on = []
+
+[source]
+provider = "repository"
+url = "https://github.com/Automattic/kandelo"
+sha256 = "0000000000000000000000000000000000000000000000000000000000000000"
+
+[license]
+spdx = "GPL-2.0-or-later"
+url = "https://github.com/Automattic/kandelo/blob/main/COPYING"
+
+[build]
+script_path = "packages/registry/kandelo-continuation/build-kandelo-continuation.sh"
+
+[outputs]
+libs = ["lib/libkandelo-continuation.a"]
+headers = ["include/kandelo-continuation.h"]
