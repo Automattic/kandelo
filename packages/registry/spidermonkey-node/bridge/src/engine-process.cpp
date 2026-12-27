@@ -14,6 +14,7 @@
 #include "js/friend/StackLimits.h"
 #include "js/Initialization.h"
 #include "js/Context.h"
+#include "js/ContextOptions.h"
 #include "js/GCAPI.h"
 #include "jsapi.h"
 #include "kandelo-node/engine-native-api.h"
@@ -265,6 +266,12 @@ JSContext* NewProcessContext(){
   InitializeNativeContextMetadata(cx);
   if(!JS::InitSelfHostedCode(cx)){JS_DestroyContext(cx);return nullptr;}
   InitializeNativeDiagnosticFormats(cx);
+  // V8 creates a fresh object each time a literal is evaluated, and Node
+  // code expects a module-level literal it has dropped to become collectable
+  // before the module finishes evaluating (parallel/test-process-finalization).
+  // Every compile copies these context options, so module, script, eval and
+  // Function code all get the fresh-object bytecode.
+  JS::ContextOptionsRef(cx).compileOptions().setSingletonLiterals(false);
   // The shared ESR engine sweeps its tenured ArrayBuffer backing in the
   // nonincremental collector on the calling thread. Check the configuration
   // on every context so an engine update cannot silently change this mode.
