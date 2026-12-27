@@ -1915,7 +1915,7 @@ async function bootProfile(
       onHttpBridgePendingRequests: (count) => {
         if (isCurrent()) host.setWebPreviewPendingRequests(count);
       },
-      onListenTcp: (pid, _fd, port) => {
+      onListenTcp: (pid, port) => {
         if (!isCurrent()) return;
         seenPorts.add(port);
         void reportTcpListener(kernel!, pid, port, tick, isCurrent).finally(

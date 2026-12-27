@@ -322,15 +322,7 @@ unsafe extern "C" {
     fn host_net_local_endpoint(handle: i32) -> i64;
     fn host_net_shutdown(handle: i32, how: u32) -> i32;
     fn host_net_close(handle: i32, reset: u32) -> i32;
-    fn host_net_listen(
-        fd: i32,
-        port: u32,
-        addr_a: u32,
-        addr_b: u32,
-        addr_c: u32,
-        addr_d: u32,
-        publish: u32,
-    ) -> i32;
+    fn host_net_port(port: u32, listening: u32, open: u32, pid: u32);
     fn host_link_send(link: u32, kind: u32, frame_ptr: *const u8, frame_len: u32) -> i32;
     fn host_link_close(link: u32, reason_ptr: *const u8, reason_len: u32);
     fn host_udp_bind(
@@ -1099,24 +1091,9 @@ impl HostIO for WasmHostIO {
         i32_to_result(result)
     }
 
-    fn host_net_listen(&mut self, fd: i32, port: u16, addr: &[u8; 4]) -> Result<(), Errno> {
-        crate::outside_pipes::mark_session();
-        // A session has ports of its own. On the computer's, its machines
-        // would compete, and whoever can reach the computer could connect.
-        let owned = session::with(|session| session.address())
-            .is_some_and(|address| *addr == [0; 4] || *addr == address);
-        let result = unsafe {
-            host_net_listen(
-                fd,
-                port as u32,
-                addr[0] as u32,
-                addr[1] as u32,
-                addr[2] as u32,
-                addr[3] as u32,
-                u32::from(!owned),
-            )
-        };
-        i32_to_result(result)
+    fn host_net_port(&mut self, port: u16, news: Option<crate::listeners::Port>) {
+        let (open, pid) = news.map_or((false, 0), |port| (port.open, port.pid));
+        unsafe { host_net_port(u32::from(port), u32::from(news.is_some()), u32::from(open), pid) }
     }
 
     fn host_link_send(&mut self, link: u32, kind: u32, frame: &[u8]) -> bool {
@@ -4099,17 +4076,6 @@ pub extern "C" fn kernel_generate_host_signal(pid: u32, signum: u32) -> i32 {
         );
     }
     0
-}
-
-/// Return 1 when `fd` names a live descriptor in `pid`, 0 when it does not,
-/// and a negative errno when the process itself is absent.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_fd_is_open(pid: u32, fd: i32) -> i32 {
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    match table.get(pid) {
-        Some(proc) => i32::from(proc.fd_table.get(fd).is_ok()),
-        None => -(Errno::ESRCH as i32),
-    }
 }
 
 /// Snapshot the process table for the host (Kandelo Inspector → Procs tab,
@@ -14927,6 +14893,8 @@ fn settle_session(before: session::Role) {
     finish_machine_scm_rights_cleanup_if_pending();
     if session::with(|session| session.role()) != before {
         crate::device_notice::push(wasm_posix_shared::device_notice_wire::KIND_SESSION, 0, 0);
+        // Its address decides which ports are open on the computer.
+        crate::listeners::mark();
     }
     let hosts = session::hosts();
     let mut written = SESSION_NAMES.lock();
@@ -15448,21 +15416,6 @@ pub extern "C" fn kernel_epoll_wake_indices(
     count as i32
 }
 
-/// Find the lowest live listener fd carrying `wake_idx` in `pid`.
-///
-/// The wake token identifies the shared listener/open-description state across
-/// descriptor aliases. Iterating the kernel fd table lets the host remap a
-/// listener mirror after exec closes a CLOEXEC alias without guessing the
-/// process's current `RLIMIT_NOFILE` ceiling.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_find_listener_fd_by_accept_wake(pid: u32, wake_idx: u32) -> i32 {
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    table
-        .get(pid)
-        .and_then(|proc| syscalls::find_listener_fd_by_accept_wake(proc, wake_idx))
-        .unwrap_or(-1)
-}
-
 // ── PTY host exports ──
 // These exports allow the host to create and drive PTY pairs from outside
 // the kernel's syscall channel (e.g. for browser xterm.js integration).
@@ -15774,6 +15727,7 @@ pub extern "C" fn kernel_process_detached(pid: u32) {
 /// Each step is a flag read when nothing changed since the last pass.
 fn settle_wakeup_sources() {
     crate::net_stream::settle(&mut WasmHostIO);
+    crate::listeners::settle(unsafe { &*PROCESS_TABLE.0.get() }, &mut WasmHostIO);
     settle_session(session::with(|session| session.role()));
     settle_child_waits();
     settle_signal_waits();
@@ -15794,7 +15748,7 @@ fn settle_wakeup_sources() {
     }
     // A notice asks for this very step. The host need not come back for it if
     // nothing is left.
-    if crate::device_notice::is_empty() && !crate::outside_pipes::is_due() {
+    if crate::device_notice::is_empty() && !crate::outside_pipes::is_due() && !crate::listeners::is_due() {
         crate::wakeup::withdraw_device_notice();
     }
 }

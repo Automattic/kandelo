@@ -3536,7 +3536,9 @@ pub mod abi {
     /// 143: the kernel moves the data of connections with the host itself
     ///     (`kernel_net_accept`, `kernel_net_changed`), and their pipes say
     ///     whether they are ready.
-    pub const HOST_ADAPTER_VERSION: u32 = 143;
+    /// 144: the listening sockets are the only record of the ports that are
+    ///     open on the computer (`host_net_port`).
+    pub const HOST_ADAPTER_VERSION: u32 = 144;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;

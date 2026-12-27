@@ -13395,12 +13395,6 @@ pub fn listener_accept_wake_for_entry(
     sock.accept_wake_idx
 }
 
-pub fn find_listener_fd_by_accept_wake(proc: &Process, wake_idx: u32) -> Option<i32> {
-    proc.fd_table.iter().find_map(|(fd, entry)| {
-        (listener_accept_wake_for_entry(proc, entry) == Some(wake_idx)).then_some(fd)
-    })
-}
-
 fn is_netlink_socket(proc: &Process, fd: i32) -> bool {
     let Some(ofd) = proc
         .fd_table
@@ -13733,6 +13727,11 @@ fn ipv4_mapped_addr6(addr: [u8; 4]) -> [u8; 16] {
     mapped[11] = 0xff;
     mapped[12..16].copy_from_slice(&addr);
     mapped
+}
+
+/// Whether an IPv6 listener takes IPv4 clients.
+pub(crate) fn takes_ipv4(socket: &crate::socket::SocketInfo) -> bool {
+    is_unspecified_addr6(socket.bind_addr6) && !ipv6_v6only(socket)
 }
 
 fn ipv6_v6only(sock: &crate::socket::SocketInfo) -> bool {
@@ -16339,27 +16338,9 @@ fn sys_listen_impl(
         sock.shared_backlog_idx = Some(backlog_idx);
     }
 
-    // Notify the host so it can open a real TCP server. The bridge transport is
-    // IPv4 today; AF_INET6 loopback listeners are registered on the IPv4
-    // loopback transport while the guest-facing socket remains AF_INET6. This
-    // gives cross-process ::1 loopback the same accept/backlog semantics as
-    // 127.0.0.1 without exposing host-network details to the guest.
-    let port = sock.bind_port;
-    let addr = sock.bind_addr;
-    match domain {
-        SocketDomain::Inet => {
-            let _ = host.host_net_listen(fd, port, &addr);
-        }
-        SocketDomain::Inet6 => {
-            // The host transport is IPv4. Register only a genuine dual-stack
-            // wildcard listener there; native ::1 and V6ONLY listeners stay
-            // on the kernel's IPv6 loopback path and cannot admit IPv4 peers.
-            if is_unspecified_addr6(sock.bind_addr6) && !ipv6_v6only(&sock) {
-                let _ = host.host_net_listen(fd, port, &[127, 0, 0, 1]);
-            }
-        }
-        SocketDomain::Unix => {}
-        SocketDomain::Netlink => {}
+    drop(sock);
+    if matches!(domain, SocketDomain::Inet | SocketDomain::Inet6) {
+        crate::listeners::mark();
     }
     Ok(())
 }
@@ -25538,7 +25519,6 @@ pub(crate) mod tests {
         net_sent: Vec<u8>,
         net_connect_calls: Vec<(i32, Vec<u8>, u16)>,
         udp_source_result: Result<[u8; 4], Errno>,
-        net_listen_calls: Vec<(i32, u16, [u8; 4])>,
         getaddrinfo_bytes: Option<Vec<u8>>,
         getaddrinfo_reported: usize,
         pub(crate) closed_handles: Vec<i64>,
@@ -25677,7 +25657,6 @@ pub(crate) mod tests {
                 net_sent: Vec::new(),
                 net_connect_calls: Vec::new(),
                 udp_source_result: Err(Errno::ENETUNREACH),
-                net_listen_calls: Vec::new(),
                 getaddrinfo_bytes: None,
                 getaddrinfo_reported: 0,
                 closed_handles: Vec::new(),
@@ -26407,10 +26386,6 @@ pub(crate) mod tests {
         }
         fn host_net_close(&mut self, handle: i32, reset: bool) -> Result<(), Errno> {
             self.net_close_calls.push((handle, reset));
-            Ok(())
-        }
-        fn host_net_listen(&mut self, fd: i32, port: u16, addr: &[u8; 4]) -> Result<(), Errno> {
-            self.net_listen_calls.push((fd, port, *addr));
             Ok(())
         }
         fn host_getaddrinfo(&mut self, _name: &[u8], result: &mut [u8]) -> Result<usize, Errno> {
@@ -36952,30 +36927,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn listener_wake_resolver_finds_fd_above_default_nofile_limit() {
-        use crate::socket::SocketState;
-        use wasm_posix_shared::socket::{AF_INET, SOCK_STREAM};
-
-        let mut proc = Process::new(1);
-        let mut host = MockHostIO::new();
-        sys_setrlimit(&mut proc, 7, 4096, 4096).unwrap();
-        let low_fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
-        let sock_idx = test_socket_idx(&proc, low_fd);
-        let mut listener = proc.sockets.get_mut(sock_idx).unwrap();
-        listener.state = SocketState::Listening;
-        listener.accept_wake_idx = Some(77);
-        drop(listener);
-
-        let high_fd = sys_fcntl(&mut proc, low_fd, F_DUPFD, 2048).unwrap();
-        assert_eq!(high_fd, 2048);
-        sys_close(&mut proc, &mut host, low_fd).unwrap();
-
-        assert_eq!(find_listener_fd_by_accept_wake(&proc, 77), Some(high_fd));
-        assert_eq!(find_listener_fd_by_accept_wake(&proc, 78), None);
-        sys_close(&mut proc, &mut host, high_fd).unwrap();
-    }
-
-    #[test]
     fn test_socket_unsupported_domain() {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -45585,9 +45536,6 @@ impl HostIO for TrackingHostIO {
         fn host_net_close(&mut self, _handle: i32, _reset: bool) -> Result<(), Errno> {
             Ok(())
         }
-        fn host_net_listen(&mut self, _fd: i32, _port: u16, _addr: &[u8; 4]) -> Result<(), Errno> {
-            Ok(())
-        }
         fn host_getaddrinfo(&mut self, _name: &[u8], _result: &mut [u8]) -> Result<usize, Errno> {
             Err(Errno::ENOENT)
         }
@@ -46692,9 +46640,6 @@ impl HostIO for NetMock {
                 Ok(0)
             }
             fn host_net_close(&mut self, _h: i32, _reset: bool) -> Result<(), Errno> {
-                Ok(())
-            }
-            fn host_net_listen(&mut self, _f: i32, _p: u16, _a: &[u8; 4]) -> Result<(), Errno> {
                 Ok(())
             }
             fn host_getaddrinfo(&mut self, _n: &[u8], _r: &mut [u8]) -> Result<usize, Errno> {
@@ -52861,9 +52806,6 @@ impl HostIO for SymlinkMock {
             fn host_net_close(&mut self, _h: i32, _reset: bool) -> Result<(), Errno> {
                 Ok(())
             }
-            fn host_net_listen(&mut self, _f: i32, _p: u16, _a: &[u8; 4]) -> Result<(), Errno> {
-                Ok(())
-            }
             fn host_getaddrinfo(&mut self, _n: &[u8], _r: &mut [u8]) -> Result<usize, Errno> {
                 Ok(0)
             }
@@ -53039,9 +52981,6 @@ impl HostIO for LoopMock {
             fn host_net_close(&mut self, _h: i32, _reset: bool) -> Result<(), Errno> {
                 Ok(())
             }
-            fn host_net_listen(&mut self, _f: i32, _p: u16, _a: &[u8; 4]) -> Result<(), Errno> {
-                Ok(())
-            }
             fn host_getaddrinfo(&mut self, _n: &[u8], _r: &mut [u8]) -> Result<usize, Errno> {
                 Ok(0)
             }
@@ -53212,9 +53151,6 @@ impl HostIO for RelSymlinkMock {
                 Ok(0)
             }
             fn host_net_close(&mut self, _h: i32, _reset: bool) -> Result<(), Errno> {
-                Ok(())
-            }
-            fn host_net_listen(&mut self, _f: i32, _p: u16, _a: &[u8; 4]) -> Result<(), Errno> {
                 Ok(())
             }
             fn host_getaddrinfo(&mut self, _n: &[u8], _r: &mut [u8]) -> Result<usize, Errno> {

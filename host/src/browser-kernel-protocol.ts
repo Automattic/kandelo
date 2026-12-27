@@ -485,7 +485,6 @@ export interface ExitMessage {
 export interface ListenTcpMessage {
   type: "listen_tcp";
   pid: number;
-  fd: number;
   port: number;
 }
 

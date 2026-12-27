@@ -426,9 +426,6 @@ mod tests {
         fn host_net_close(&mut self, _: i32, _: bool) -> Result<(), Errno> {
             Ok(())
         }
-        fn host_net_listen(&mut self, _: i32, _: u16, _: &[u8; 4]) -> Result<(), Errno> {
-            Err(Errno::ENOSYS)
-        }
         fn host_getaddrinfo(&mut self, _: &[u8], _: &mut [u8]) -> Result<usize, Errno> {
             Err(Errno::ENOSYS)
         }

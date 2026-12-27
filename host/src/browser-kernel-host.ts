@@ -233,8 +233,8 @@ export interface BrowserKernelOptions {
    * Mirrors `NodeKernelHostOptions.onGpuDeviceState`.
    */
   onGpuDeviceState?: (state: GpuDeviceState) => void;
-  /** Called when a process requests a TCP listener (for service worker bridging) */
-  onListenTcp?: (pid: number, fd: number, port: number) => void;
+  /** Called when a port gets its first listening process. */
+  onListenTcp?: (pid: number, port: number) => void;
   /** Called when the service-worker HTTP bridge gains or completes preview requests. */
   onHttpBridgePendingRequests?: (count: number) => void;
   /** Called as lazy VFS files or archives are fetched on demand. */
@@ -2618,7 +2618,7 @@ export class BrowserKernel {
         break;
       }
       case "listen_tcp":
-        this.options.onListenTcp?.(msg.pid, msg.fd, msg.port);
+        this.options.onListenTcp?.(msg.pid, msg.port);
         break;
       case "fb_bind":
         {

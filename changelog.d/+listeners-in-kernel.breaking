@@ -1,0 +1,1 @@
+**Embedders: `onListenTcp` no longer gives a file descriptor.** `BrowserKernel` now calls it as `onListenTcp(pid, port)`, once when a port gets its first listening process. A `NetworkIO` backend that keeps ports off the computer sets `keepsPorts` instead of implementing `ownsTcpListener(addr)`.

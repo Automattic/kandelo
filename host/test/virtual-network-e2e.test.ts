@@ -202,6 +202,23 @@ describe("programs on two machines of a session", () => {
     expect(client.stdout.trim()).toBe("echo:ping");
   });
 
+  it("keep their ports to the session while it lasts", async () => {
+    const port = await unusedTcpPort();
+    const room = await SessionRoom.open(1);
+    try {
+      const serving = room.run(0, load(programPath("virtual-tcp-echo-server")), ["virtual-tcp-echo-server", String(port)]);
+      await room.whenBound(0, "tcpListeners", port);
+      await expect(new Promise((resolve, reject) => {
+        net.connect(port, "127.0.0.1").once("connect", resolve).once("error", reject);
+      })).rejects.toMatchObject({ code: "ECONNREFUSED" });
+      await room.hosts[0]!.leaveRemoteNetwork();
+      const socket = await connectLoopbackWithRetry(port);
+      expect((await readReplyAfterRequest(socket, "ping")).toString()).toBe("echo:ping");
+      expect(await serving).toEqual({ exitCode: 0, stdout: "", stderr: "" });
+      await waitForReusableTcpPort(port);
+    } finally { await room.close(); }
+  });
+
   it.skipIf(!ncPath)("talk with the packaged nc over TCP", async () => {
     const port = 24125;
     const [server, client] = await twoMachines(

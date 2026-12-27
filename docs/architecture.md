@@ -5017,14 +5017,19 @@ Bind receivers to the wildcard address: binding a multicast group address
 is not implemented. `IP_MULTICAST_TTL` is stored but is not propagated or
 enforced by virtual transports. IPv6 multicast remains unsupported.
 
-A network backend may declare `ownsTcpListener(addr)` for a virtual binding.
-The host runtime then registers only the virtual listener: separate Kandelo
-machines may listen on identical ports without opening or contending for
-physical host sockets. The Node host also supports
-`publishTcpListeners: false` while outbound TCP and DNS remain available.
-The Node PHP conformance runner uses this setting to keep guest listeners
-isolated across test workers. Other Node embedders retain the native bridge
-by default.
+The listening sockets are the only record of the ports on which a machine
+listens. Whenever one begins or ends to listen, the kernel compares them with
+what it last told the host (`crates/runtime-core/src/listeners.rs`), and the
+Node host opens or closes the computer's port accordingly. A port stays open
+while any process holds the listening socket. During a network session a server
+that listens on every address, or on the session's, belongs to the session, and
+its port on the computer is closed.
+
+Separate Kandelo machines may listen on identical ports without opening or
+contending for physical host sockets: with `publishTcpListeners: false`, which
+leaves outbound TCP and DNS available, or with a network backend that sets
+`keepsPorts`. The Node PHP conformance runner uses the former. Other Node
+embedders open the ports by default.
 
 User-visible networking is POSIX-first. Guest programs call normal AF_UNIX, AF_INET, and partial AF_INET6 socket syscalls (`socket`, `bind`, `connect`, `listen`, `accept`, `send`, `recv`, `sendto`, `recvfrom`, `poll`, and `select`). The Rust kernel owns the socket file descriptors, datagram queues, stream listener state, loopback routing, and errno behavior. Host transports plug in below that layer through `NetworkIO`; they are backends, not the userspace-visible abstraction.
 

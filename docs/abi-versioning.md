@@ -5307,3 +5307,16 @@ Gone, because a connection's pipes say whether it is ready:
 program ABI 56 covers.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 144
+
+The kernel tells the host which TCP ports programs listen on.
+`host_net_port(port, listening, open, pid)` replaces `host_net_listen`: whether
+any program listens on the port, whether it is to be open on the computer, and
+one program that listens. The kernel calls it once for each change, whatever
+caused it: `listen`, `close`, `exec`, `fork`, an exit, or a network session that
+began or ended. The host keeps no record of processes or descriptors.
+
+`kernel_fd_is_open` and `kernel_find_listener_fd_by_accept_wake` are gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

@@ -1708,7 +1708,7 @@ impl SharedBacklogTable {
             if entry.ref_count == 0 {
                 abandoned = core::mem::take(&mut entry.queue);
                 entry.in_use = false;
-                crate::outside_pipes::mark_session();
+                crate::listeners::mark();
             }
         }
         if abandoned.is_empty() {

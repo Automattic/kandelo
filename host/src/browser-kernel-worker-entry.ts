@@ -445,8 +445,8 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
     onStdout: (pid, data) => post({ type: "stdout", pid, data }),
     onStderr: (pid, data) => post({ type: "stderr", pid, data }),
   });
-  kernelWorker.setNetworkListenObserver((pid, fd, port) => {
-    post({ type: "listen_tcp", pid, fd, port });
+  kernelWorker.setNetworkListenObserver((pid, port) => {
+    post({ type: "listen_tcp", pid, port });
   });
 
   // The kernel owns `/`: hand it the boot image and the byte pipe for what the

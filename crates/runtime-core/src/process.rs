@@ -369,9 +369,8 @@ pub trait HostIO {
     /// drop bytes the host still queues, unless both directions have already
     /// ended; otherwise deliver them, then end it in order.
     fn host_net_close(&mut self, handle: i32, reset: bool) -> Result<(), Errno>;
-    /// Notify the host that an AF_INET socket is now listening, so the host
-    /// can open a real TCP server on the given port.
-    fn host_net_listen(&mut self, fd: i32, port: u16, addr: &[u8; 4]) -> Result<(), Errno>;
+    /// Programs listen on a TCP port, or none does any more.
+    fn host_net_port(&mut self, _port: u16, _news: Option<crate::listeners::Port>) {}
     /// Select the real IPv4 source for a non-loopback UDP route. Hosts without
     /// such an interface fail truthfully; route ownership belongs to the host.
     fn host_udp_source_address(&mut self, dst: &[u8; 4]) -> Result<[u8; 4], Errno> {
@@ -3078,9 +3077,6 @@ pub mod test_host {
         fn host_net_close(&mut self, _h: i32, _reset: bool) -> Result<(), Errno> {
             Ok(())
         }
-        fn host_net_listen(&mut self, _f: i32, _p: u16, _a: &[u8; 4]) -> Result<(), Errno> {
-            Ok(())
-        }
         fn host_getaddrinfo(&mut self, _n: &[u8], _r: &mut [u8]) -> Result<usize, Errno> {
             Err(Errno::ENOENT)
         }
@@ -3284,9 +3280,6 @@ pub mod test_host {
         }
         fn host_net_close(&mut self, h: i32, r: bool) -> Result<(), Errno> {
             NoopHost.host_net_close(h, r)
-        }
-        fn host_net_listen(&mut self, f: i32, p: u16, a: &[u8; 4]) -> Result<(), Errno> {
-            NoopHost.host_net_listen(f, p, a)
         }
         fn host_getaddrinfo(&mut self, n: &[u8], r: &mut [u8]) -> Result<usize, Errno> {
             NoopHost.host_getaddrinfo(n, r)
