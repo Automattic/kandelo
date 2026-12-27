@@ -2190,11 +2190,11 @@ separate, unfinished work.
    meanwhile, or another thread's exec came first. It consumes the target,
    revalidates the final retained target's exact handle, byte length, bytes,
    metadata, and execute capability, then atomically commits the in-place
-   process transition, the request's `argv` and environment included. On the kernel's own filesystems an unchanged file
-   version proves the bytes, because every write retires the version, so
+   process transition, the request's `argv` and environment included. An unchanged file version
+   proves the bytes, because every change gives the file another one, so
    they are not read again. A bound shared-memory pair uses its source and
-   image content generations the same way. Files on host filesystems have
-   neither and are re-read and, for a pair's source, re-hashed. The process's pointer width is replaced there, from the
+   image content generations the same way. Files without
+   either are re-read and, for a pair's source, re-hashed. The process's pointer width is replaced there, from the
    committed bytes, so an exec may switch between wasm32 and wasm64 and the
    host never re-registers it. Rust also derives psync admission from those
    bytes and reserves any required state before retiring the old image.
@@ -2648,7 +2648,17 @@ source may yield a separate cache entry.
 Ordinary kernel-owned files use their file version scoped to the kernel
 instance. Hard links share the underlying file's version. Writes and
 truncations retire the version. A verified standalone lazy file keeps the
-same version when its bytes are fetched and stored. An executable without
+same version when its bytes are fetched and stored.
+
+A file in a host directory can change without the kernel's knowledge, so its
+version follows from what the host reports: device, inode, size, and
+modification and change times (`hostdir/versions.rs`). No program can set the
+change time, so any change gives the file another version. File systems store
+times in steps of up to two seconds. A file whose change time is not at least
+that old has no version yet, because its next change might leave the same
+time.
+
+An executable without
 a kernel identity gets a local ID for its admitted byte buffer. Separate file
 copies or separately supplied buffers can compile separately, even with equal bytes.
 The running process keeps its module and template ID so fork works after the
@@ -2666,8 +2676,8 @@ relies on the file version alone: it keeps the versions that passed
 the file retires it. The host's check relies on the identity above and on the
 stored result for the module it compiled from those bytes. Neither keeps a
 refusal, and neither applies one answer to both an ordinary launch and a
-memory-group launch. A file without a kernel identity, such as one on a host
-mount, is checked on every launch. The process Worker still refuses a program
+memory-group launch. A file without a kernel identity, such as one in a host
+directory that has just changed, is checked on every launch. The process Worker still refuses a program
 whose stored result failed. A compile failure is reported to every caller
 waiting on it and is never cached.
 
@@ -2788,9 +2798,10 @@ running programs keep the old one.
 - Memory groups run translated code, so a library has a second module for them
   ([side modules](shared-memory-groups.md#side-modules)).
 - Each process compiles its own copy of a library that only some users may
-  read, that lies on a host mount, or that is opened by a relative path. Two programs that `dlopen` a new library
-  at the same moment can each compile it. A thread or fork child whose process
-  compiled a library compiles it again unless the report arrived first.
+  read, that has just changed in a host directory, or that is opened by a
+  relative path. Two programs that `dlopen` a new library
+  at the same moment can each compile it. A process's later threads and fork
+  children receive the libraries it compiled.
 
 `getWasmModuleCacheStats().libraries` counts the compilations and the
 libraries a new program would receive.

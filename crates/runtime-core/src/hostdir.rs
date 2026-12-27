@@ -62,6 +62,9 @@
 extern crate alloc;
 
 mod metadata;
+mod versions;
+
+pub use versions::content_version;
 
 use alloc::vec::Vec;
 use wasm_posix_shared::flags::{

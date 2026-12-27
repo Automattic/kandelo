@@ -2,12 +2,14 @@ use super::*;
 use wasm_posix_shared::flags::O_RDWR;
 
 /// A host whose opens answer from a script and which records every call.
-struct ScriptedHost {
+pub(super) struct ScriptedHost {
     opens: Vec<Result<i64, Errno>>,
     calls: Vec<Call>,
     /// `(handle, inode)` pairs; any other handle is inode 1.
     inodes: Vec<(i64, u64)>,
     mode: u32,
+    /// The time of day in seconds.
+    pub(super) now: i64,
 }
 
 #[derive(Debug, PartialEq)]
@@ -18,12 +20,13 @@ enum Call {
 }
 
 impl ScriptedHost {
-    fn new(opens: &[Result<i64, Errno>]) -> Self {
+    pub(super) fn new(opens: &[Result<i64, Errno>]) -> Self {
         ScriptedHost {
             opens: opens.to_vec(),
             calls: Vec::new(),
             inodes: Vec::new(),
             mode: S_IFREG | 0o644,
+            now: 0,
         }
     }
 }
@@ -49,7 +52,7 @@ impl HostIO for ScriptedHost {
     fn host_read(&mut self, _: i64, _: &mut [u8]) -> Result<usize, Errno> { unimplemented!() }
     fn host_write(&mut self, _: i64, _: &[u8]) -> Result<usize, Errno> { unimplemented!() }
     fn host_readdir(&mut self, _: i64, _: &mut [u8]) -> Result<Option<(u64, u32, usize)>, Errno> { unimplemented!() }
-    fn host_clock_gettime(&mut self, _: u32) -> Result<(i64, i64), Errno> { unimplemented!() }
+    fn host_clock_gettime(&mut self, _: u32) -> Result<(i64, i64), Errno> { Ok((self.now, 0)) }
     fn host_fsync(&mut self, _: i64) -> Result<(), Errno> { unimplemented!() }
     fn host_fchmod(&mut self, _: i64, _: u32) -> Result<bool, Errno> { unimplemented!() }
     fn host_set_alarm(&mut self, _: u32) -> Result<(), Errno> { unimplemented!() }

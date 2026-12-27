@@ -6,7 +6,7 @@
  */
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { tryResolveBinary } from "../src/binary-resolver";
@@ -74,6 +74,33 @@ describe.each([["wasm32", "sysroot"], ["wasm64", "sysroot64"]])("%s programs lin
       expect(await machine.libraries()).toEqual({ compiles: 2, live: 2 });
       if (programs[0] === "program-b") await machine.destroy();
     }
+  });
+
+  it.skipIf(!ready)("compiles them and programs once when they come from a host directory", { timeout: 60_000 }, async () => {
+    const hostPath = makeHostScratchTempRoot(`shared-libraries-host-${arch}-`);
+    const place = (name: string, source = name) => copyFileSync(join(out, source), join(hostPath, name));
+    for (const name of ["program-b.wasm", "libbase.so.1", "libtop.so.1"]) place(name);
+    // A file that has just changed has no version yet (hostdir/versions.rs).
+    const settle = () => new Promise((resolve) => setTimeout(resolve, 3500));
+    await settle();
+    machine = await SharedLibraryMachine.boot({}, { extraMounts: [{ mountPoint: "/usr/local/lib", hostPath, readonly: true }] });
+    const run = () => machine.run("/usr/local/lib/program-b.wasm", ["program-b"]);
+    const compiles = async () => {
+      const { compiles, libraries } = await machine.host.getWasmModuleCacheStats();
+      return { programs: compiles, libraries: libraries!.compiles };
+    };
+    expect(await run()).toEqual(PROGRAM_B_OUTPUT);
+    const first = await compiles();
+    expect(first.libraries).toBe(2);
+    expect(await run()).toEqual(PROGRAM_B_OUTPUT);
+    expect(await compiles()).toEqual(first);
+    // Another program of this computer changes a library's contents.
+    writeFileSync(join(hostPath, "libbase.so.1"), "not wasm");
+    expect((await run()).stderr).toContain("/usr/local/lib/libbase.so.1");
+    await settle();
+    expect((await run()).stderr).toContain("/usr/local/lib/libbase.so.1");
+    place("libbase.so.1");
+    expect(await run()).toEqual(PROGRAM_B_OUTPUT);
   });
 
   it.skipIf(!ready)("finds them through the program's run path and LD_LIBRARY_PATH", { timeout: 60_000 }, async () => {

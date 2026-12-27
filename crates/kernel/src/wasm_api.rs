@@ -10538,11 +10538,16 @@ pub fn kernel_fstat(fd: i32, stat_ptr: *mut u8) -> i32 {
 /// fcntl operations. Returns result (>= 0) or negative errno.
 pub fn kernel_fcntl(fd: i32, cmd: u32, arg: u32) -> i32 {
     let (_gkl, proc, advisory_locks) = unsafe { get_process_and_advisory_locks() };
-    let result = match syscalls::sys_fcntl(proc, fd, cmd, arg) {
+    let mut host = WasmHostIO;
+    let result = if cmd == wasm_posix_shared::fcntl_cmd::F_KANDELO_FILE_VERSION {
+        syscalls::sys_file_version(proc, &mut host, fd)
+    } else {
+        syscalls::sys_fcntl(proc, fd, cmd, arg)
+    };
+    let result = match result {
         Ok(val) => val,
         Err(e) => -(e as i32),
     };
-    let mut host = WasmHostIO;
     deliver_pending_signals_with_locks(proc, advisory_locks, &mut host);
     result
 }

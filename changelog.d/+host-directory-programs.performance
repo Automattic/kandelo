@@ -1,0 +1,1 @@
+**Programs and shared libraries in host directories are compiled once instead of at every start.** Kandelo reuses the compiled code of a file until the file changes, and now recognises an unchanged file in a mounted host directory by its size and times. In a Homebrew build container, starting `perl` went from 244 to 54 ms and `openssl` from 540 to 61 ms.
