@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   createCentralizedKernelWorkerTestDouble,
@@ -89,6 +89,8 @@ function makeHarness(
     implementations,
   };
 }
+
+afterEach(() => { vi.unstubAllGlobals(); });
 
 describe("kernel telemetry entry authority", () => {
   it.each([
@@ -197,10 +199,6 @@ describe("kernel telemetry entry authority", () => {
     const gate = new KernelEntryGate();
     const report = vi.fn((_pointer: number, _length: number) => 0);
     const schedulingPhaseErrors: unknown[] = [];
-    const originalDescriptor = Object.getOwnPropertyDescriptor(
-      globalThis,
-      "setImmediate",
-    );
     const scheduleImmediate = ((
       _operation: (...args: unknown[]) => void,
     ) => {
@@ -211,31 +209,14 @@ describe("kernel telemetry entry authority", () => {
       }
       return 1 as unknown as ReturnType<typeof setImmediate>;
     }) as typeof setImmediate;
-    Object.defineProperty(globalThis, "setImmediate", {
-      configurable: true,
-      writable: true,
-      value: scheduleImmediate,
+    vi.stubGlobal("setImmediate", scheduleImmediate);
+    const harness = makeHarness(4, {
+      gate,
+      exportNames: ["kernel_input_report"],
+      implementations: {
+        kernel_input_report: report,
+      },
     });
-    let harness: TelemetryHarness;
-    try {
-      harness = makeHarness(4, {
-        gate,
-        exportNames: ["kernel_input_report"],
-        implementations: {
-          kernel_input_report: report,
-        },
-      });
-    } finally {
-      if (originalDescriptor === undefined) {
-        Reflect.deleteProperty(globalThis, "setImmediate");
-      } else {
-        Object.defineProperty(
-          globalThis,
-          "setImmediate",
-          originalDescriptor,
-        );
-      }
-    }
     const state = harness.worker as unknown as {
       readonly pendingPipeReaders: Map<number, Set<unknown>>;
     };

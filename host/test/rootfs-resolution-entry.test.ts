@@ -56,7 +56,6 @@ function resolutionHarness() {
   const tasks: Array<() => void> = [];
   vi.stubGlobal("setImmediate", (task: () => void) => { tasks.push(task); return tasks.length; });
   const worker = createCentralizedKernelWorkerTestDouble();
-  vi.unstubAllGlobals();
   worker.testAuthority.initializeKernelForTest({ instance, gate, mainScratch: scratch, tcpScratch: scratch });
   /** Queue an unrelated ingress (an audio frame, say) behind an active entry. */
   const queueOtherIngress = (label: string) => {

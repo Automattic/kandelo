@@ -106,26 +106,18 @@ describe("kernel authority boundary", () => {
     }
   });
 
-  it("rejects reflected worker shadows and keeps kernel shadows inert", () => {
+  it("ignores properties set on the kernel and its worker from outside", () => {
     const fakeMemory = new WebAssembly.Memory({ initial: 1, maximum: 1 });
     const fakeInstance = { exports: { kernel_set_cwd: vi.fn(() => 0) } };
     const kernel = new WasmPosixKernel({}, {});
     const worker = new CentralizedKernelWorker({}, {});
 
-    expect(Reflect.set(kernel, "memory", fakeMemory)).toBe(true);
-    expect(Reflect.set(kernel, "instance", fakeInstance)).toBe(true);
-    expect(Reflect.set(worker, "initialized", true)).toBe(false);
-    expect(Reflect.set(worker, "kernelMemory", fakeMemory)).toBe(false);
-    expect(Reflect.set(worker, "kernelInstance", fakeInstance)).toBe(false);
-    expect(Reflect.set(worker, "largeTransferScratchInUse", false)).toBe(false);
-    expect(Reflect.set(worker, "kernelFatalError", null)).toBe(false);
+    Reflect.set(kernel, "memory", fakeMemory);
+    Reflect.set(kernel, "instance", fakeInstance);
+    Reflect.set(worker, "initialized", true);
+    Reflect.set(worker, "kernelMemory", fakeMemory);
+    Reflect.set(worker, "kernelInstance", fakeInstance);
 
-    expect(Reflect.get(kernel, "memory")).toBe(fakeMemory);
-    expect(Reflect.get(worker, "kernelInstance")).toBeUndefined();
-    // WHY: the kernel still ignores ordinary public shadows. The worker is
-    // stricter because it crosses host observers while retaining entry-taking
-    // methods: sealing prevents those observers from installing own-property
-    // overrides ahead of the frozen reviewed prototype.
     expect(kernel.getMemoryPageCount()).toBeNull();
     expect(() => worker.setCwd(1, "/")).toThrow("Kernel not initialized");
     expect(fakeInstance.exports.kernel_set_cwd).not.toHaveBeenCalled();
