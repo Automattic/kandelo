@@ -728,7 +728,7 @@ static struct guest_module *load_side(const char *path, const struct needer *by)
     int linked = 0;
     struct stat status;
     if (file.fd < 0 || fstat(file.fd, &status) < 0 || status.st_size <= 0 ||
-        status.st_size > 64 * 1024 * 1024) {
+        status.st_size > KANDELO_LOADER_MAX_LIBRARY_BYTES) {
         __kandelo_loader_set_error("cannot open side module: ", path);
         goto fail;
     }

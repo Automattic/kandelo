@@ -12,7 +12,7 @@
  */
 import { describe, it, expect, beforeAll } from "vitest";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
@@ -95,6 +95,19 @@ describe.skipIf(!hasSysroot || !hasKernel || !existsSync(CC))("SDK plugin module
         + `extern int missing_${name}(void) __attribute__((weak));\n`).join("")
       + `int (*const missing[])(void) = {${names.map((name) => `missing_${name}`).join(",")}};\n`);
     execFileSync(CC, ["-shared", "-fPIC", "-I", FIXTURE, source, "-o", module], { stdio: "pipe" });
+    const result = await run(host, module);
+    expect(result.stderr).toBe("");
+    expect(result.stdout).toContain(pluginOutput);
+  });
+
+  it("loads a library larger than 64 MiB", { timeout: 60_000 }, async () => {
+    // LLVM's library is this large.
+    const module = join(BUILD_DIR, "large.so");
+    const source = join(BUILD_DIR, "large.c");
+    writeFileSync(source, readFileSync(join(FIXTURE, "plugin.c"), "utf8")
+      + '__asm__(".section .custom_section.padding,\\"\\",@\\n.zero 70000000\\n.text\\n");\n');
+    execFileSync(CC, ["-shared", "-fPIC", "-I", FIXTURE, source, "-o", module], { stdio: "pipe" });
+    expect(statSync(module).size).toBeGreaterThan(70_000_000);
     const result = await run(host, module);
     expect(result.stderr).toBe("");
     expect(result.stdout).toContain(pluginOutput);

@@ -295,6 +295,9 @@ pub mod loader_v1 {
     /// WebAssembly JavaScript API's limit on a module's imports. An older
     /// libc refuses more than 8192.
     pub const MAX_IMPORTS: u32 = 1_000_000;
+    /// The largest library file: the WebAssembly JavaScript API's limit on a
+    /// module's size. An older libc refuses more than 64 MiB.
+    pub const MAX_LIBRARY_BYTES: u32 = 1 << 30;
     pub const BIND_DIRECT: u32 = 1;
     pub const BIND_FUNCTION_POINTER: u32 = 2;
     pub const BIND_DATA: u32 = 3;
@@ -348,6 +351,7 @@ pub mod loader_v1 {
         ("REASON", REASON),
         ("TLS_BASE", TLS_BASE),
         ("MAX_IMPORTS", MAX_IMPORTS),
+        ("MAX_LIBRARY_BYTES", MAX_LIBRARY_BYTES),
         ("BIND_DIRECT", BIND_DIRECT),
         ("BIND_FUNCTION_POINTER", BIND_FUNCTION_POINTER),
         ("BIND_DATA", BIND_DATA),
@@ -383,7 +387,7 @@ pub mod loader_v2 {
     pub use super::loader_v1::{
         ACTIVATION_FUNCTIONS, ACTIVATION_FUNCTION_PREFIX, ADVANCE, BIND_DATA, BIND_DIRECT,
         BIND_FUNCTION_POINTER, BIND_WEAK, INSPECT, LOADER_DATA, MAP, MAX_IMPORTS,
-        PROGRAM_EXPORTS, REASON, RETIRE, TLS_BASE,
+        MAX_LIBRARY_BYTES, PROGRAM_EXPORTS, REASON, RETIRE, TLS_BASE,
     };
     pub const MODULE: &str = "kandelo.loader.v2";
     pub const IMPORT: &str = "__kandelo_map_module_v2";
@@ -440,6 +444,7 @@ pub mod loader_v2 {
         ("REASON", REASON),
         ("TLS_BASE", TLS_BASE),
         ("MAX_IMPORTS", MAX_IMPORTS),
+        ("MAX_LIBRARY_BYTES", MAX_LIBRARY_BYTES),
         ("BIND_DIRECT", BIND_DIRECT),
         ("BIND_FUNCTION_POINTER", BIND_FUNCTION_POINTER),
         ("BIND_DATA", BIND_DATA),

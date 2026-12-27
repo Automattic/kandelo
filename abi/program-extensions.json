@@ -257,6 +257,7 @@
         "INSPECT": 1,
         "MAP": 2,
         "MAX_IMPORTS": 1000000,
+        "MAX_LIBRARY_BYTES": 1073741824,
         "REASON": 5,
         "RETIRE": 4,
         "TLS_BASE": 6
@@ -296,6 +297,7 @@
         "INSPECT": 1,
         "MAP": 2,
         "MAX_IMPORTS": 1000000,
+        "MAX_LIBRARY_BYTES": 1073741824,
         "REASON": 5,
         "RETIRE": 4,
         "TLS_BASE": 6

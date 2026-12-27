@@ -174,7 +174,7 @@ import {
 import { type KernelExecContentIdentity, WasmModuleCache } from "./wasm-module-cache";
 import { RetirementChecksService } from "./retirement-checks-service";
 import { SharedLibraries } from "./shared-libraries";
-import { readNamespaceFileWithRetry } from "./process-lifecycle";
+import { readRootfsFileWithRetry } from "./process-lifecycle";
 import {
   BoundedHttpResponseChunks,
   buildRawHttpRequest,
@@ -3148,7 +3148,9 @@ export class CentralizedKernelWorker {
   /** Compiled shared libraries, one per file version. */
   readonly sharedLibraries = new SharedLibraries({
     version: (path) => retryKernelEntryResult(() => this.rootfsFileVersion(path)),
-    read: (path) => readNamespaceFileWithRetry(this, path),
+    // Without the allowance for whole-file reads, as for programs: the process
+    // that loads the library has read the same file.
+    read: (path) => readRootfsFileWithRetry(this, path),
     admitTranslation: (digest) => retryKernelEntryResult(() => this.admitLibraryTranslation(digest)),
   }, async (library) => await this.#retirementChecks?.service
     .rewrite(library, { wide: detectPtrWidth(library) === 8 }));
