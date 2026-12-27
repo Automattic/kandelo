@@ -24127,6 +24127,40 @@ pub(crate) mod tests {
 
     #[cfg(feature = "vfs-events")]
     #[test]
+    fn vfs_watch_admits_watches_past_a_fixed_count() {
+        // Node's recursive fs.watch on Kandelo, chokidar and webpack's
+        // watchpack bind one watch per file or directory. Watches are limited
+        // by memory, as on other Unix systems, not by a small fixed count.
+        let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        let dir = b"/tmp/watch-many";
+        sys_mkdir(&mut proc, &mut host, dir, 0o700).unwrap();
+        let mut opened = Vec::new();
+        for i in 0..300 {
+            let path = format!("/tmp/watch-many/file{i}");
+            let file = sys_open(&mut proc, &mut host, path.as_bytes(), O_RDWR | O_CREAT, 0o600).unwrap();
+            let device = sys_open(&mut proc, &mut host, b"/dev/kandelo/fs-events", O_RDWR | O_NONBLOCK, 0).unwrap();
+            assert_eq!(sys_write(&mut proc, &mut host, device, &file.to_le_bytes()), Ok(4), "watch {i}");
+            opened.push((file, device));
+        }
+        let mut buf = [0u8; 256];
+        for &(file, device) in [opened[0], opened[299]].iter() {
+            sys_write(&mut proc, &mut host, file, b"data").unwrap();
+            assert_eq!(sys_read(&mut proc, &mut host, device, &mut buf), Ok(1));
+            assert_eq!(buf[0], 2);
+            assert_eq!(sys_read(&mut proc, &mut host, device, &mut buf), Err(Errno::EAGAIN));
+        }
+        for (i, (file, device)) in opened.into_iter().enumerate() {
+            sys_close(&mut proc, &mut host, device).unwrap();
+            sys_close(&mut proc, &mut host, file).unwrap();
+            sys_unlink(&mut proc, &mut host, format!("/tmp/watch-many/file{i}").as_bytes()).unwrap();
+        }
+        sys_rmdir(&mut proc, &mut host, dir).unwrap();
+    }
+
+    #[cfg(feature = "vfs-events")]
+    #[test]
     fn vfs_watch_tracks_actual_names_and_independent_open_descriptions() {
         let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
         let mut proc = Process::new(1);

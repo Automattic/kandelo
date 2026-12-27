@@ -4582,7 +4582,9 @@ An open description for `/dev/kandelo/fs-events` binds to a readable rootfs or
 tmpfs descriptor. Mutations queue rename and change records with raw basenames
 for immediate directory children. Duplicated watcher descriptors share the
 queue until the last reference closes. A full queue reports overflow, so a
-consumer can rescan. Watches on the same directory share a bounded index
+consumer can rescan. Watches and their queued records are charged to a
+16 MiB budget, so the number of watches follows memory rather than a
+fixed count. Bind fails with `ENOSPC` once the budget is spent. Watches on the same directory share a bounded index
 of child inodes and names. Resident directories rebuild their index after a
 namespace change. Positioned directories build their index on the first
 write and update it as names are committed. The shared index budget is
