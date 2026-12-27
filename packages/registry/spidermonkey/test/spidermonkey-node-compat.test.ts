@@ -1090,6 +1090,30 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     expect(defaulted.stdout.trim()).toBe("1");
   }, DEFAULT_TEST_TIMEOUT);
 
+  it("structured-clones process.env as a plain object", async () => {
+    // process.env is an intercepted native template; it clones through its
+    // own-property operations like an ordinary one.
+    const result = await withCiProgress(
+      "structured-clones process.env",
+      runCentralizedProgram({
+        programPath: nodeWasm!,
+        programModule: nodeModule,
+        argv: [
+          "node",
+          "-e",
+          "const c = structuredClone(process.env); console.log(Object.getPrototypeOf(c) === Object.prototype, c.FOO, JSON.stringify(c) === JSON.stringify({ ...process.env }))",
+        ],
+        env: ["FOO=bar"],
+        timeout: DEFAULT_TIMEOUT,
+      }),
+    );
+
+    expect(result.stderr).toBe("");
+    expect(result.exitCode).toBe(0);
+    // Host Node 24.21 prints "true bar true".
+    expect(result.stdout.trim()).toBe("true bar true");
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("prints ES module main error messages before SpiderMonkey stacks", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "sm-node-esm-error-"));
     const pkgDir = join(tempDir, "pkg");
