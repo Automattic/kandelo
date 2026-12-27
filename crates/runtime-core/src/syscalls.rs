@@ -13896,6 +13896,23 @@ fn is_ipv4_multicast_addr(addr: [u8; 4]) -> bool {
     (224..=239).contains(&addr[0])
 }
 
+/// Whether an AF_INET socket may bind `addr` on this machine. POSIX
+/// `bind()` fails with EADDRNOTAVAIL when "the specified address is not
+/// available from the local machine". The machine's addresses are the
+/// wildcard, the loopback network and each interface's configured address;
+/// a multicast group or a broadcast address may also be bound to receive
+/// what is sent there, as on macOS, Linux and the BSDs.
+fn is_bindable_ipv4_addr(addr: [u8; 4], host: &mut dyn HostIO) -> bool {
+    addr == [0; 4]
+        || is_loopback_addr(addr)
+        || is_ipv4_multicast_addr(addr)
+        || addr == [255; 4]
+        || crate::netif::INTERFACES.iter().any(|iface| {
+            crate::netif::interface_address(iface, host) == Some(addr)
+                || crate::netif::interface_broadcast(iface, host) == Some(addr)
+        })
+}
+
 fn udp_canonical_dst_addr(dst_addr: [u8; 4]) -> [u8; 4] {
     // Linux treats UDP connect/sendto to INADDR_ANY as a route to local
     // loopback (getpeername() reports 127.0.0.1). Preserve that generic
@@ -14112,7 +14129,9 @@ fn udp_bind_socket(
     addr: [u8; 4],
     port: u16,
 ) -> Result<(), Errno> {
-    if !bind_device_allows_ipv4(&*proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?, addr, true) {
+    if !is_bindable_ipv4_addr(addr, host)
+        || !bind_device_allows_ipv4(&*proc.sockets.get(sock_idx).ok_or(Errno::EBADF)?, addr, true)
+    {
         return Err(Errno::EADDRNOTAVAIL);
     }
 
@@ -16119,8 +16138,11 @@ pub fn sys_bind(
             if !bind_device_allows_ipv4(&sock, ip, true) {
                 return Err(Errno::EADDRNOTAVAIL);
             }
-
             drop(sock);
+            if !is_bindable_ipv4_addr(ip, host) {
+                return Err(Errno::EADDRNOTAVAIL);
+            }
+
             let assigned_port = if port == 0 {
                 allocate_ephemeral_bind_port(proc, |pid, candidate| {
                     crate::socket::tcp_can_bind(pid, sock_idx, ip, candidate)
@@ -38742,6 +38764,51 @@ pub(crate) mod tests {
         addr[3] = 0x90; // port 8080 big-endian
         let result = sys_bind(&mut proc, &mut host, fd, &addr);
         assert_eq!(result, Ok(()));
+    }
+
+    fn inet_sockaddr(ip: [u8; 4]) -> [u8; 16] {
+        let mut addr = [0u8; 16];
+        addr[0] = wasm_posix_shared::socket::AF_INET as u8;
+        addr[4..8].copy_from_slice(&ip);
+        addr
+    }
+
+    #[test]
+    fn inet_bind_refuses_an_address_the_machine_does_not_own() {
+        use wasm_posix_shared::socket::*;
+        let mut proc = Process::new(9071);
+        let mut host = MockHostIO::new();
+        for sock_type in [SOCK_STREAM, SOCK_DGRAM] {
+            let fd = sys_socket(&mut proc, &mut host, AF_INET, sock_type, 0).unwrap();
+            assert_eq!(
+                sys_bind(&mut proc, &mut host, fd, &inet_sockaddr([1, 1, 1, 1])),
+                Err(Errno::EADDRNOTAVAIL),
+            );
+            // The refusal leaves the socket unbound, so it can still bind.
+            assert_eq!(sys_bind(&mut proc, &mut host, fd, &inet_sockaddr([127, 0, 0, 9])), Ok(()));
+        }
+        // Without a configured interface, its old address is not the machine's.
+        let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
+        assert_eq!(
+            sys_bind(&mut proc, &mut host, fd, &inet_sockaddr([10, 89, 0, 2])),
+            Err(Errno::EADDRNOTAVAIL),
+        );
+    }
+
+    #[test]
+    fn inet_bind_accepts_the_configured_interface_address() {
+        use wasm_posix_shared::socket::*;
+        let mut proc = Process::new(9072);
+        let mut host = MockHostIO::new();
+        host.network_interface =
+            crate::netif::InterfaceConfig::validated([10, 89, 0, 2], [255, 255, 255, 0]);
+        let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
+        assert_eq!(sys_bind(&mut proc, &mut host, fd, &inet_sockaddr([10, 89, 0, 2])), Ok(()));
+        let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
+        assert_eq!(
+            sys_bind(&mut proc, &mut host, fd, &inet_sockaddr([10, 89, 0, 3])),
+            Err(Errno::EADDRNOTAVAIL),
+        );
     }
 
     #[test]
