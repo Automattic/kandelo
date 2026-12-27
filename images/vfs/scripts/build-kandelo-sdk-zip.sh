@@ -24,7 +24,8 @@
 # <clang-dir> is the resolved `clang` package output directory (the 5 wasm
 # binaries: clang.wasm, wasm-ld.wasm, llvm-ar.wasm, llvm-ranlib.wasm,
 # llvm-nm.wasm). <libcxx-dir> is the resolved `libcxx` package output
-# directory (lib/libc++.a, lib/libc++abi.a, include/c++/v1). <kandelo-cc-dir>
+# directory (lib/libc++.a, lib/libc++abi.a, lib/libunwind-module.a,
+# include/c++/v1). <kandelo-cc-dir>
 # holds kandelo-cc.wasm and <binaryen-dir> wasm-opt.wasm. This script does
 # not resolve packages itself — canonical package builds pass their direct
 # dependencies explicitly. stage-sdk-sysroot.sh copies the declared files
@@ -74,6 +75,7 @@ require_file "llvm-ranlib.wasm" "$CLANG_DIR/llvm-ranlib.wasm"
 require_file "llvm-nm.wasm" "$CLANG_DIR/llvm-nm.wasm"
 require_file "libc++.a" "$LIBCXX_DIR/lib/libc++.a"
 require_file "libc++abi.a" "$LIBCXX_DIR/lib/libc++abi.a"
+require_file "libunwind-module.a" "$LIBCXX_DIR/lib/libunwind-module.a"
 require_dir "libc++ headers" "$LIBCXX_DIR/include/c++/v1"
 require_file "kandelo-cc.wasm" "$KANDELO_CC_DIR/kandelo-cc.wasm"
 require_file "wasm-opt.wasm" "$BINARYEN_DIR/wasm-opt.wasm"
@@ -167,6 +169,8 @@ fi
 bash "$SCRIPT_DIR/stage-sdk-sysroot.sh" "${sysroot_stage_args[@]}"
 cp "$LIBCXX_DIR/lib/libc++.a" "$STAGING/lib/kandelo/wasm32posix/sysroot/lib/libc++.a"
 cp "$LIBCXX_DIR/lib/libc++abi.a" "$STAGING/lib/kandelo/wasm32posix/sysroot/lib/libc++abi.a"
+# A C++ shared library links the unwinder's per-module context from it.
+cp "$LIBCXX_DIR/lib/libunwind-module.a" "$STAGING/lib/kandelo/wasm32posix/sysroot/lib/libunwind-module.a"
 mkdir -p "$STAGING/lib/kandelo/wasm32posix/sysroot/include/c++"
 cp -RL "$LIBCXX_DIR/include/c++/v1" "$STAGING/lib/kandelo/wasm32posix/sysroot/include/c++/v1"
 

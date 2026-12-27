@@ -1199,6 +1199,7 @@ printf 'stamp\n' >"$kandelo_sdk_seed/.kandelo-musl.input-hash"
 : >"$kandelo_sdk_libcxx/lib/libc++abi.a"
 : >"$kandelo_sdk_libcxx/lib/libc++-pic.a"
 : >"$kandelo_sdk_libcxx/lib/libc++abi-pic.a"
+: >"$kandelo_sdk_libcxx/lib/libunwind-module.a"
 printf 'kandelo-sdk libcxx header\n' >"$kandelo_sdk_libcxx/include/c++/v1/memory"
 kandelo_sdk_before="$(tree_digest "$kandelo_sdk_seed")"
 set +e
