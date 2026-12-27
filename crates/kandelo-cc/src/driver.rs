@@ -882,7 +882,13 @@ fn build_clang_args_internal(
             eprintln!("{warning}");
         }
     }
-    let filtered = filter.filtered;
+    let mut filtered = filter.filtered;
+    if language == Language::Cxx {
+        // libc++ is the only C++ library here. The SDK names its headers and
+        // archives itself, so clang would call this option unused, and -Werror
+        // would make that an error: configure scripts test options that way.
+        filtered.retain(|arg| arg != "-stdlib=libc++");
+    }
 
     let mut parsed = parse_args(&filtered)?;
     let no_link = executable_linker == Some(Preparation::Prepared(LinkerPreparation::NoLink));

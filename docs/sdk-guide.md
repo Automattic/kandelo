@@ -262,6 +262,11 @@ that links with `wasm32posix-c++`, including a configure check. LLVM
 libunwind is statically bundled into `libc++abi.a`, so `_Unwind_*`
 symbols resolve internally, with no separate `-lunwind`.
 
+Many build systems name g++'s library, `-lstdc++`, on every system. A link
+that does gets libc++ and libc++abi, also from `cc`, as clang gives it on macOS and the
+BSDs, whose C++ library is libc++ too. The same options turn that off.
+`-stdlib=libc++` is accepted and changes nothing.
+
 ### C++ exceptions
 
 C++ exceptions work with no flag from the caller, as with every Unix C++
