@@ -561,7 +561,10 @@ fn decide(config: &Config, request: &Request) -> Result<(Tool, PathMap, Plan), S
     if let Some(reason) = mapping::environment_refusal(&request.env) {
         return Err(reason);
     }
-    let map = PathMap::new(config.roots.clone())?;
+    let mut map = PathMap::new(config.roots.clone())?;
+    if let Some(sysroot) = &config.sysroot {
+        map = map.with_system_libraries(&format!("{}/lib", super::service::GUEST_SYSROOT), &format!("{sysroot}/lib"));
+    }
     let mut plan = mapping::plan(tool, &request.args, &request.cwd, &map)?;
     // The guest's driver searches its local directories unasked; the tool
     // must search the same ones.
