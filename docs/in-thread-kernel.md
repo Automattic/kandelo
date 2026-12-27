@@ -104,7 +104,7 @@ with and always use the channel.
 |---|---|
 | `getpid`, `getppid`, `gettid`, `getpgid`, `getpgrp`, `getsid`, `getuid`, `geteuid`, `getgid`, `getegid`, `umask`, `uname`, `prctl`, `set_tid_address`, `dup`, `fchdir`, `pipe`, `pipe2`, `sched_yield` | always |
 | `clock_gettime` | `CLOCK_REALTIME` or `CLOCK_MONOTONIC`; CPU clocks are host-accounted |
-| `open`, `openat`, `stat`, `lstat`, `fstatat`, `statx`, `getcwd`, `chdir`, `readlink`, `readlinkat`, `access`, `faccessat`, `faccessat2` | always, but an open that must wait (a FIFO with no peer yet) goes to the kernel Worker, which parks it. So does an open of a device the host provides ([Devices](#devices)), of a file in a host directory ([Names in host directories](#names-in-host-directories)), and of `/proc/self/fd/N` or `/proc/self/exe` where the host holds the file. On a KIFS root, an open that may create or truncate its file uses the channel |
+| `open`, `openat`, `stat`, `lstat`, `fstatat`, `statx`, `getcwd`, `chdir`, `readlink`, `readlinkat`, `realpath`, `access`, `faccessat`, `faccessat2` | always, but an open that must wait (a FIFO with no peer yet) goes to the kernel Worker, which parks it. So does an open of a device the host provides ([Devices](#devices)), of a file in a host directory ([Names in host directories](#names-in-host-directories)), and of `/proc/self/fd/N` or `/proc/self/exe` where the host holds the file. On a KIFS root, an open that may create or truncate its file uses the channel |
 | `read`, `write`, `readv`, `writev` | the descriptor is a tmpfs file whose bytes are in kernel memory (not a host-backed exchange file or group storage), a kernel pipe, an eventfd, or a connected stream socket (next row); `read` also for a rootfs file (below), but not `readv`, which could fill one buffer before it meets a page that is not cached |
 | `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg` | the descriptor is a connected stream socket (`AF_UNIX` or TCP), the call has no address, and it neither passes descriptors nor could receive one ([Passing descriptors](#passing-descriptors)). Datagram sockets use the channel: a datagram's arrival pushes no wake record that names its reader. A TCP connection with a peer outside the machine has kernel pipes too, so receiving on it runs here. Sending uses the channel, because the kernel Worker then takes the bytes and hands them to the host in one entry |
 | `pread`, `pwrite` | the descriptor is such a tmpfs file; `pread` also for a rootfs file |
@@ -123,7 +123,7 @@ with and always use the channel.
 | `sigprocmask`, `sigaction` | no signal is pending for the thread or its process, blocked or not, so no mask or action makes one deliverable and the call takes no signal action |
 | `nanosleep`, `clock_nanosleep` | the thread is in no shared-memory group; a request or `rem` address the channel's host would reject uses the channel |
 
-`clock_gettime`, `fstat`, `sigprocmask`, `readlink` and the path calls that
+`clock_gettime`, `fstat`, `sigprocmask`, `readlink`, `realpath` and the path calls that
 return a `struct stat` run directly only when the program sends them as a record, which
 carries their buffers in the channel ([`channel_record.rs`](../crates/shared/src/channel_record.rs)).
 libc always does. The Go runtime does for `clock_gettime` and `fstat`. Its

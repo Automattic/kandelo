@@ -841,6 +841,7 @@ const SYS_CHDIR: u32 = Syscall::Chdir as u32;
 const SYS_FCHDIR: u32 = Syscall::Fchdir as u32;
 const SYS_READLINK: u32 = Syscall::Readlink as u32;
 const SYS_READLINKAT: u32 = Syscall::Readlinkat as u32;
+const SYS_REALPATH: u32 = Syscall::Realpath as u32;
 const SYS_GETPGRP: u32 = Syscall::Getpgrp as u32;
 const SYS_GETSID: u32 = Syscall::Getsid as u32;
 const SYS_GETUID: u32 = Syscall::Getuid as u32;
@@ -1392,7 +1393,7 @@ fn reruns_on_channel(nr: u32, args: &[i64; 6]) -> bool {
         // lock table, and a directory's position moves only once its entries
         // are read. The working directory changes only once the new one was
         // found.
-        SYS_GETDENTS64 | SYS_GETCWD | SYS_CHDIR | SYS_READLINK | SYS_READLINKAT | SYS_READ | SYS_PREAD | SYS_STAT | SYS_LSTAT | SYS_STATX | SYS_FSTATAT | SYS_ACCESS | SYS_FACCESSAT | SYS_FACCESSAT2
+        SYS_GETDENTS64 | SYS_GETCWD | SYS_CHDIR | SYS_READLINK | SYS_READLINKAT | SYS_REALPATH | SYS_READ | SYS_PREAD | SYS_STAT | SYS_LSTAT | SYS_STATX | SYS_FSTATAT | SYS_ACCESS | SYS_FACCESSAT | SYS_FACCESSAT2
         | SYS_FSTAT | SYS_LSEEK | SYS_LLSEEK | SYS_FCNTL => true,
         _ => false,
     }

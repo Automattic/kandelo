@@ -62,10 +62,10 @@ it("answers host lookups in the program's thread as the channel does", async () 
   expect(direct.output).toBe(channel.output);
   expect(direct.status).toBe(0);
   const count = (name: "Stat" | "Lstat" | "Access" | "Open" | "Openat" | "Fstatat" | "Getcwd"
-    | "Chdir" | "Fchdir" | "Readlink" | "Readlinkat") =>
+    | "Chdir" | "Fchdir" | "Readlink" | "Readlinkat" | "Realpath") =>
     direct.counts?.find(({ nr }) => nr === ABI_SYSCALLS[name]) ?? { direct: 0, fallback: 0 };
   const context = JSON.stringify(direct.counts);
-  for (const name of ["Stat", "Lstat", "Access", "Fstatat", "Getcwd", "Chdir", "Fchdir", "Readlink", "Readlinkat"] as const) {
+  for (const name of ["Stat", "Lstat", "Access", "Fstatat", "Getcwd", "Chdir", "Fchdir", "Readlink", "Readlinkat", "Realpath"] as const) {
     expect(count(name).fallback, `${name}: ${context}`).toBe(0);
     expect(count(name).direct, `${name}: ${context}`).toBeGreaterThan(0);
   }
