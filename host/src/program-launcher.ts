@@ -58,7 +58,8 @@ export interface LaunchedImage extends ProcessGenerationOwnership {
   programBytes: SharedArrayBuffer;
   /** Fork children inherit it, so a fork never compiles. */
   programModule: WebAssembly.Module;
-  /** The compiled libraries its Worker received (shared-libraries.ts). */
+  /** The compiled libraries its Worker received, and those its process
+   * compiled since (shared-libraries.ts). */
   libraries: readonly LibraryImage[];
   worker: WorkerHandle;
   argv: ProcessMetadataEntry[];
