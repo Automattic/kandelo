@@ -1336,6 +1336,14 @@ export interface LoadSharedLibraryOptions {
    * Route the exact final function import through the process Worker owner.
    * This runs at Proxy property resolution so duplicate declarations and
    * activation-owned exception identities are not collapsed eagerly.
+   *
+   * A function that the program or another library defines is not routed.
+   * WHY: routing puts a JavaScript function in the way, to handle what host
+   * code can throw. Libraries call each other all the time, a GTK program
+   * binds about 8,000 such imports, and every thread of it binds them again.
+   * The host functions which that code calls were routed when its own module
+   * was instantiated. All imports of a library are routed after all if one of
+   * them has another type than its definition; see `create` below.
    */
   routeFunctionImport?: (
     imported: WasmFunctionImportType,
@@ -1370,6 +1378,27 @@ function symbolOwners(
     Array.from(options.globalSymbols.keys(), (name) => [name, undefined]),
   );
   return options.globalSymbolOwners;
+}
+
+let funcrefProbe: WebAssembly.Table | undefined;
+
+/**
+ * Whether `value` is a function of a Wasm instance, which another instance
+ * calls without entering JavaScript.
+ *
+ * WHY a table: the JavaScript API has no direct question for it, but a
+ * funcref table takes these functions and refuses every other.
+ */
+function isWasmFunction(value: unknown): value is Function {
+  if (typeof value !== "function") return false;
+  funcrefProbe ??= new WebAssembly.Table({ element: "anyfunc", initial: 1 });
+  try {
+    funcrefProbe.set(0, value as never);
+  } catch {
+    return false;
+  }
+  funcrefProbe.set(0, null);
+  return true;
 }
 
 function functionTableIndex(
@@ -2415,6 +2444,8 @@ function* instantiateSharedLibrarySteps(
     const guestFunction = (importModule: string, importName: string): Function | undefined =>
       guestBindings?.functions.get(importModule)?.get(importName)
         ?? guestLocalFunctions.get(importModule)?.get(importName);
+    let bindsDirectly = true;
+    const isDirect = (value: unknown): value is Function => bindsDirectly && isWasmFunction(value);
     const routeFunctionImport = (
       moduleName: string,
       importName: string,
@@ -2505,6 +2536,7 @@ function* instantiateSharedLibrarySteps(
                 value = options.globalSymbols.get(prop);
               } else if (guestBindings) {
                 value = guestFunction("env", prop);
+                if (isDirect(value)) return value;
               } else {
                 const resolved = scopedSymbol(
                   options,
@@ -2514,6 +2546,7 @@ function* instantiateSharedLibrarySteps(
                 if (resolved !== undefined) {
                   recordProvider(resolved.owner);
                   value = resolved.value;
+                  if (isDirect(value)) return value;
                 } else if (selfFunctionImports.has(prop)) {
                   value = selfFunction(prop);
                 }
@@ -2565,7 +2598,8 @@ function* instantiateSharedLibrarySteps(
       if (importModule === "env") continue;
       imports[importModule] = new Proxy({} as Record<string, WebAssembly.ImportValue>, {
         get(_target, prop: string) {
-          return routeFunctionImport(importModule, prop, guestFunction(importModule, prop));
+          const value = guestFunction(importModule, prop);
+          return isDirect(value) ? value : routeFunctionImport(importModule, prop, value);
         },
         has(_target, prop: string) {
           return guestFunction(importModule, prop) !== undefined;
@@ -2585,7 +2619,7 @@ function* instantiateSharedLibrarySteps(
     }
 
     // Instantiate synchronously after validating the side-module fork contract.
-    const create = (created: WebAssembly.Module): WebAssembly.Instance => {
+    const link = (created: WebAssembly.Module): WebAssembly.Instance => {
       // Duplicate import declarations are told apart by the order they are read in.
       functionImportReads.clear();
       const instanceImports = preparedActivation
@@ -2595,6 +2629,21 @@ function* instantiateSharedLibrarySteps(
         throw new TypeError(`${name}: activation owner returned invalid wrapped imports`);
       }
       return new WebAssembly.Instance(created, instanceImports);
+    };
+    const create = (created: WebAssembly.Module): WebAssembly.Instance => {
+      try {
+        return link(created);
+      } catch (error) {
+        // WHY: an engine binds a Wasm function only to an import of exactly
+        // its type. C code built with another prototype of the function, such
+        // as `int f(int)` for a `void f(int)`, commonly works on other
+        // systems. A JavaScript function converts between the types, so route
+        // every import. A refused instance has run nothing and changed no
+        // memory or table. Any other link error only occurs again.
+        if (!bindsDirectly || !options.routeFunctionImport || !(error instanceof WebAssembly.LinkError)) throw error;
+        bindsDirectly = false;
+        return link(created);
+      }
     };
     // An export the loader added; it is not one of the module's symbols.
     let hiddenExport: string | undefined;
