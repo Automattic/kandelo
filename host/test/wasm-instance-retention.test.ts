@@ -72,6 +72,7 @@ const NEEDS_NO_DRAIN: Record<string, string> = {
   "host/src/fork-anyref-transit.ts": "the transit table module imports no memory",
   "host/src/fork-on-demand-resume.ts": "instantiateResumeCode checks and records each instance that imports a memory",
   "host/src/program-policy-worker.ts": "a private, non-shared memory in the policy Worker",
+  "host/src/kernel.ts": "the kernel Worker's kernel and comparator; that Worker does not retain instances",
   "host/src/group-memory-resources.ts": "the kernel Worker's scanner; that Worker does not retain instances",
   "host/src/kgpu/gpu-worker.ts": "a private, non-shared memory in the GPU Worker",
   "host/src/fork-resume-generator.ts": "a private, non-shared memory in the fork resume service's Worker",

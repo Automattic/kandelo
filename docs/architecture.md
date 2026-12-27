@@ -417,12 +417,10 @@ compiled or bundled entry receive an empty `execArgv`, so they do not load
 options such as `--conditions` are not passed to those workers. The `tsx`
 fallback keeps the inherited arguments.
 
-Kernel module instantiation snapshots the caller's exact intrinsic
-`ArrayBuffer`, typed-array, or `DataView` byte window before inspecting it.
-Pointer-width detection and `WebAssembly.compile` consume that same detached
-snapshot. This prevents an overridden view getter or a later caller mutation
-from making the host configure wasm32 imports for a different wasm64 module,
-or vice versa.
+Kernel module instantiation copies the caller's bytes before inspecting them.
+Pointer-width detection and `WebAssembly.compile` consume that same copy. So a
+later change by the caller cannot make the host configure wasm32 imports for a
+wasm64 module, or vice versa.
 
 A `WasmPosixKernel` wrapper owns exactly one instantiated kernel generation.
 `init` and `initWithMemory` are mutually exclusive one-shot entry points:
@@ -489,25 +487,14 @@ lifetime. Sequential operations reuse them cheaply. A lease rejects nested or
 promise-returning work, and a guarded data view is revoked when the lease ends,
 so a callback or retry cannot observe bytes replaced by another operation.
 The lease is revoked before the callback's return value is inspected for a
-promise/thenable, so even an adversarial `then` getter cannot perform one last
-scratch access. Bulk copies read intrinsic typed-array slots and detach output;
-constructors, slot getters, `set`, `fill`, DataView methods, and
-`Reflect.apply` are captured at module initialization. Each bulk write receiver
-spans exactly the checked allocation range, so a replaced live prototype or
-subclass override cannot widen or intercept the write, reenter the lease, or
-retain a live kernel view.
+promise. Bulk copies detach their output, and each bulk write goes to a view of
+exactly the checked allocation range. The host uses JavaScript's built-ins as
+they are: it does not guard against code of the embedder that replaces them.
 Scalar access checks the lease on every operation. The native `DataView` stays
 private and may be reused only while `Memory.buffer` has the same identity; a
 `memory.grow()` replaces that buffer and forces the complete capacity and
 current-memory proof to run again before the view is refreshed.
-Each genuine buffer identity is brand-checked once against captured native
-`ArrayBuffer`/`SharedArrayBuffer` getters. The successful getter—not its
-result—is cached, so repeated shared-memory proofs avoid an exception while
-every proof still observes the live post-growth byte length.
-Captured native memory and byte-length getters are bound once, so each live
-proof avoids constructing an argument array. Export arguments and borrowed
-ranges use private records with null prototypes; inherited numeric setters
-cannot intercept them. Validation messages are assembled only on failure.
+Validation messages are assembled only on failure.
 
 Opaque export-pointer tokens remain registered only for their synchronous
 lease. The lease links its existing private pointer records and deletes their
@@ -842,7 +829,7 @@ Rust-lent host-import destinations are deliberately separate. Rust supplies a
 pointer and capacity valid for that synchronous import, so
 `checkedWasmImportMemoryRange` normalizes the raw wasm32/wasm64 import value
 and `WasmPosixKernel.writeKernelBytes` checks that range and the producer's
-intrinsic byte span without claiming it came from the scratch allocator.
+byte length without claiming it came from the scratch allocator.
 A process-to-kernel read copies directly into this authenticated allocation
 within the synchronous import. It retains neither an intermediate full-range
 JavaScript snapshot nor a process-memory view after that call. The destination
@@ -5075,9 +5062,7 @@ original integrity metadata. An export fails if a remaining lazy reference
 has no portable HTTP or HTTPS address.
 
 The shared kernel adapter also reuses one cleared 64 KiB transport backing
-across ordinary image, disk and compaction reads. Exact views use
-captured intrinsic slots rather than caller-controlled species constructors;
-no provider receives live Rust memory. Nested borrowing refuses before
+across ordinary image, disk and compaction reads. No provider receives live Rust memory. Nested borrowing refuses before
 changing the active window, and detached backing is replaced for retry.
 Larger requests retain their existing fresh temporary allocation behavior;
 this is not a bound on every possible host request. OPFS's clean-page reader

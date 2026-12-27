@@ -1275,8 +1275,6 @@ describe("kernel entry-context static audit", () => {
     ]));
 
     const safe = auditKernelEntryContext(`
-      const intrinsicSeal = Object.seal;
-      const intrinsicFreeze = Object.freeze;
       interface KernelWorkerEntryContext {
         instance: WebAssembly.Instance;
       }
@@ -1285,7 +1283,6 @@ describe("kernel entry-context static audit", () => {
           if (new.target !== CentralizedKernelWorker) {
             throw new TypeError("CentralizedKernelWorker is final");
           }
-          intrinsicSeal(this);
         }
         #runOrDeferKernelEntry(
           _label: string,
@@ -1302,7 +1299,6 @@ describe("kernel entry-context static audit", () => {
           });
         }
       }
-      intrinsicFreeze(CentralizedKernelWorker.prototype);
     `);
     expect(safe).toEqual([]);
   });
@@ -1377,101 +1373,12 @@ describe("kernel entry-context static audit", () => {
         dispatch(): void {
           const eval = (_source: string): void => {};
           this.#runOrDeferKernelEntry("shadowed", (_entry) => {
-            eval("not the intrinsic");
+            eval("not the built-in");
             globalThis.eval?.("indirect eval");
           });
         }
       }
     `);
     expect(safe).toEqual([]);
-  });
-
-  it("requires sealed instances and a frozen prototype for TS-private entry dispatch", () => {
-    const source = (hardening: string, prelude = "") => `
-      ${prelude}
-      interface KernelWorkerEntryContext {
-        instance: WebAssembly.Instance;
-        deferObserverEffect(operation: () => void): void;
-        deferProtocolEffect(operation: () => void): void;
-      }
-      class CentralizedKernelWorker {
-        #kernelInstance: WebAssembly.Instance | null = null;
-        constructor() {
-          ${hardening.includes("rejectSubclass")
-            ? `if (new.target !== CentralizedKernelWorker) {
-                throw new TypeError("CentralizedKernelWorker is final");
-              }`
-            : ""}
-          ${hardening.includes("intrinsicSeal")
-            ? "intrinsicSeal(this);"
-            : hardening.includes("fakeSeal")
-            ? "fakeSeal(this);"
-            : ""}
-        }
-        #runOrDeferKernelEntry(
-          _label: string,
-          _operation: (entry: KernelWorkerEntryContext) => void,
-        ): void {}
-        #kernelInstanceForEntry(
-          entry: KernelWorkerEntryContext,
-        ): WebAssembly.Instance {
-          return entry.instance;
-        }
-        private dynamicEntryMethod(
-          entry: KernelWorkerEntryContext,
-        ): void {
-          void this.#kernelInstanceForEntry(entry).exports.read;
-        }
-        dispatch(): void {
-          this.#runOrDeferKernelEntry("outer", (entry) => {
-            this.dynamicEntryMethod(entry);
-          });
-        }
-      }
-      ${hardening.includes("intrinsicFreeze")
-        ? "intrinsicFreeze(CentralizedKernelWorker.prototype);"
-        : hardening.includes("fakeFreeze")
-        ? "fakeFreeze(CentralizedKernelWorker.prototype);"
-        : ""}
-    `;
-
-    const unsafe = auditKernelEntryContext(source(""));
-    expect(unsafe).toEqual(expect.arrayContaining([
-      expect.objectContaining({
-        kind: "mutable-entry-method-dispatch",
-        text: expect.stringContaining("dynamicEntryMethod"),
-      }),
-    ]));
-
-    const spoofed = auditKernelEntryContext(source(
-      "fakeSeal fakeFreeze",
-      `
-        const fakeSeal = <T>(value: T): T => value;
-        const fakeFreeze = <T>(value: T): T => value;
-      `,
-    ));
-    expect(spoofed).toEqual(expect.arrayContaining([
-      expect.objectContaining({ kind: "mutable-entry-method-dispatch" }),
-    ]));
-
-    const subclassable = auditKernelEntryContext(source(
-      "intrinsicSeal intrinsicFreeze",
-      `
-        const intrinsicSeal = Object.seal;
-        const intrinsicFreeze = Object.freeze;
-      `,
-    ));
-    expect(subclassable).toEqual(expect.arrayContaining([
-      expect.objectContaining({ kind: "mutable-entry-method-dispatch" }),
-    ]));
-
-    const hardened = auditKernelEntryContext(source(
-      "intrinsicSeal intrinsicFreeze rejectSubclass",
-      `
-        const intrinsicSeal = Object.seal;
-        const intrinsicFreeze = Object.freeze;
-      `,
-    ));
-    expect(hardened).toEqual([]);
   });
 });

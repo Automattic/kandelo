@@ -19,39 +19,6 @@ import {
   validateKernelEntryMemoryOwnership,
 } from "./kernel-entry-gate";
 
-// WHY: kernel initialization crosses host hooks before the manifest is read.
-// Capture every intrinsic that receives the private kernel Memory, its backing
-// buffer, or a view over those bytes before userland can replace globals or
-// configurable prototype accessors.
-const IntrinsicDataView = DataView;
-const IntrinsicNumber = Number;
-const IntrinsicTypeError = TypeError;
-const intrinsicApply = Reflect.apply;
-const intrinsicNumberIsSafeInteger = Number.isSafeInteger;
-const intrinsicObjectEntries = Object.entries;
-const intrinsicObjectSetPrototypeOf = Object.setPrototypeOf;
-const intrinsicArrayPush = Array.prototype.push;
-const intrinsicArrayJoin = Array.prototype.join;
-const intrinsicMemoryBuffer = Object.getOwnPropertyDescriptor(
-  WebAssembly.Memory.prototype,
-  "buffer",
-)!.get!;
-const intrinsicArrayBufferByteLength = Object.getOwnPropertyDescriptor(
-  ArrayBuffer.prototype,
-  "byteLength",
-)!.get!;
-const intrinsicSharedArrayBufferByteLength =
-  typeof SharedArrayBuffer === "undefined"
-    ? null
-    : Object.getOwnPropertyDescriptor(
-      SharedArrayBuffer.prototype,
-      "byteLength",
-    )!.get!;
-const intrinsicDataViewGetUint16 = DataView.prototype.getUint16;
-const intrinsicDataViewGetUint32 = DataView.prototype.getUint32;
-const IntrinsicUint8Array = Uint8Array;
-const intrinsicTypedArraySlice = Uint8Array.prototype.slice;
-
 export interface HostAdapterManifest {
   magic: number;
   manifestVersion: number;
@@ -64,35 +31,6 @@ export interface HostAdapterManifest {
   channelDataOffset: number;
   channelDataSize: number;
   channelMinSize: number;
-}
-
-function wasmMemoryBuffer(memory: WebAssembly.Memory): ArrayBufferLike {
-  return intrinsicApply(
-    intrinsicMemoryBuffer,
-    memory,
-    [],
-  ) as ArrayBufferLike;
-}
-
-function bufferByteLength(buffer: ArrayBufferLike): number {
-  try {
-    return intrinsicApply(
-      intrinsicArrayBufferByteLength,
-      buffer,
-      [],
-    ) as number;
-  } catch {
-    if (intrinsicSharedArrayBufferByteLength !== null) {
-      return intrinsicApply(
-        intrinsicSharedArrayBufferByteLength,
-        buffer,
-        [],
-      ) as number;
-    }
-    throw new IntrinsicTypeError(
-      "kernel Memory has no genuine attached buffer",
-    );
-  }
 }
 
 export function detectHostAdapterWorkerFeatures(): number {
@@ -140,8 +78,8 @@ export function readKernelHostAdapterManifest(
         `(expected at least ${HOST_ADAPTER_MANIFEST_SIZE})`,
     );
   }
-  const buffer = wasmMemoryBuffer(memory);
-  const memoryByteLength = bufferByteLength(buffer);
+  const buffer = memory.buffer;
+  const memoryByteLength = buffer.byteLength;
   if (pointer > memoryByteLength - HOST_ADAPTER_MANIFEST_SIZE) {
     throw new Error(
       `kernel host adapter manifest is out of bounds: ptr=${pointer} ` +
@@ -149,7 +87,7 @@ export function readKernelHostAdapterManifest(
     );
   }
 
-  const view = new IntrinsicDataView(
+  const view = new DataView(
     buffer,
     pointer,
     HOST_ADAPTER_MANIFEST_SIZE,
@@ -223,17 +161,17 @@ export function readKernelEmbeddedModuleBytes(
     requiredManifestExportValue(instance, exports.length),
     exports.length,
   );
-  const buffer = wasmMemoryBuffer(memory);
-  const memoryByteLength = bufferByteLength(buffer);
+  const buffer = memory.buffer;
+  const memoryByteLength = buffer.byteLength;
   if (length === 0 || length > memoryByteLength || pointer > memoryByteLength - length) {
     throw new Error(
       `kernel ${exports.label} is out of bounds: ptr=${pointer} ` +
         `len=${length} memory=${memoryByteLength}`,
     );
   }
-  const view = new IntrinsicUint8Array(buffer, pointer, length);
+  const view = new Uint8Array(buffer, pointer, length);
   // slice() copies into a fresh, unshared ArrayBuffer.
-  return intrinsicApply(intrinsicTypedArraySlice, view, []) as Uint8Array<ArrayBuffer>;
+  return view.slice() as Uint8Array<ArrayBuffer>;
 }
 
 export function validateKernelHostAdapterManifest(
@@ -339,10 +277,10 @@ function requiredManifestExportValue(
 
 function wasmPointerToNumber(value: number | bigint, exportName: string): number {
   const numberValue = typeof value === "bigint"
-    ? IntrinsicNumber(value)
+    ? Number(value)
     : value;
   if (
-    !intrinsicNumberIsSafeInteger(numberValue) ||
+    !Number.isSafeInteger(numberValue) ||
     numberValue < 0
   ) {
     throw new Error(
@@ -356,22 +294,14 @@ function u16(
   view: DataView,
   field: keyof typeof HOST_ADAPTER_MANIFEST_FIELDS,
 ): number {
-  return intrinsicApply(
-    intrinsicDataViewGetUint16,
-    view,
-    [HOST_ADAPTER_MANIFEST_FIELDS[field].offset, true],
-  ) as number;
+  return view.getUint16(HOST_ADAPTER_MANIFEST_FIELDS[field].offset, true) as number;
 }
 
 function u32(
   view: DataView,
   field: keyof typeof HOST_ADAPTER_MANIFEST_FIELDS,
 ): number {
-  return intrinsicApply(
-    intrinsicDataViewGetUint32,
-    view,
-    [HOST_ADAPTER_MANIFEST_FIELDS[field].offset, true],
-  ) as number;
+  return view.getUint32(HOST_ADAPTER_MANIFEST_FIELDS[field].offset, true) as number;
 }
 
 function assertManifestChannelField(
@@ -388,27 +318,23 @@ function assertManifestChannelField(
 }
 
 function formatFeatureMask(mask: number): string {
-  const names = intrinsicObjectSetPrototypeOf([], null) as string[];
+  const names: string[] = [];
   let knownMask = 0;
-  const entries = intrinsicObjectEntries(HOST_ADAPTER_WORKER_FEATURES);
+  const entries = Object.entries(HOST_ADAPTER_WORKER_FEATURES);
   for (let index = 0; index < entries.length; index++) {
     const entry = entries[index]!;
     const name = entry[0];
     const bit = entry[1];
     knownMask |= bit;
     if ((mask & bit) !== 0) {
-      intrinsicApply(intrinsicArrayPush, names, [name]);
+      names.push(name);
     }
   }
   const unknown = mask & ~knownMask;
   if (unknown !== 0) {
-    intrinsicApply(
-      intrinsicArrayPush,
-      names,
-      [`unknown(0x${unknown.toString(16)})`],
-    );
+    names.push(`unknown(0x${unknown.toString(16)})`);
   }
   return names.length === 0
     ? "none"
-    : intrinsicApply(intrinsicArrayJoin, names, [", "]) as string;
+    : names.join(", ") as string;
 }
