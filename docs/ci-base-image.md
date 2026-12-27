@@ -37,7 +37,7 @@ for every platform, so `--guest local-binaries/ci-base/guest` reuses one
 already prepared. The script pushes nothing.
 
 The guest has the shell's base programs, the developer SDK, git, curl,
-Ruby, Perl, tar and its compressors, and the autotools, gettext, pkgconf
+Ruby, Perl, tar and its compressors, and the autotools, pkgconf
 and texinfo. Every file is in the image: nothing is fetched lazily when a
 job first runs a program.
 
