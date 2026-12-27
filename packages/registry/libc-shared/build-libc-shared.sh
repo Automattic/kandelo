@@ -19,7 +19,7 @@ cd "$WORK_DIR"
 # one, so that a new one is not left out unnoticed.
 exclude='
 env/__init_tls env/__libc_start_main env/__main_void env/__main_void_adapter env/__wasm_tp
-exit/exit ldso/__dlsym ldso/dlclose ldso/dlerror ldso/dlinfo ldso/dlopen
+exit/exit ldso/__dlsym ldso/wasm32posix/dladdr ldso/dlclose ldso/dlerror ldso/dlinfo ldso/dlopen
 ldso/dlsym ldso/tlsdesc linux/clone linux/klogctl process/_Fork process/vfork process/wasm32posix/fork
 process/wasm32posix/post_fork_child signal/wasm32posix/stack_bounds
 signal/wasm32posix/stack_overflow thread/wasm32posix/__set_thread_area

@@ -22,6 +22,11 @@ struct loader_scope {
 LOADER_INTERNAL void __kandelo_loader_set_error(const char *, const char *);
 LOADER_INTERNAL int __kandelo_loader_find_symbol(const unsigned char *, size_t, const char *,
     uintptr_t *, uint32_t *, const char **);
+/* The symbol an address belongs to, or null: the function (kind 1) at that
+ * address, or the variable (kind 2) at it or nearest below it. An index of
+ * size 0 is the program's. */
+LOADER_INTERNAL const char *__kandelo_loader_find_address(const unsigned char *, size_t,
+    uint32_t, uintptr_t, uintptr_t *);
 LOADER_INTERNAL int __kandelo_loader_find_executable_symbol(const char *, uintptr_t *,
     uint32_t *, const char **);
 /* The same for libc.so, which binds only to the program's libc: every libc
