@@ -1,0 +1,1 @@
+**The shell and WordPress images are rebuilt when the host code they use changes.** Five host files their builders import were missing from the images' input lists, so changing one could leave a cached image in use.
