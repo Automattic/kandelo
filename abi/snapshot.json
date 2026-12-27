@@ -2622,7 +2622,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 117,
+      "required_host_adapter_version": 118,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2962,7 +2962,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 117,
+    "version": 118,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4469,6 +4469,11 @@
       "kind": "func",
       "name": "kernel_direct_release_owner",
       "signature": "(i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_direct_reserve_stack",
+      "signature": "(i32) -> ()"
     },
     {
       "kind": "func",

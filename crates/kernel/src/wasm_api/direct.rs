@@ -1981,6 +1981,8 @@ static RAW_ONLY: [bool; COUNTED_SYSCALLS] = {
 /// effect has happened), or [`DIRECT_EXITED`].
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
+    // No channel is at address 0.
+    reserve_stack(u32::from(chan == 0));
     let Some(t) = current_thread().filter(|t| t.pid.get() != 0) else {
         return DIRECT_FALLBACK;
     };
@@ -2857,6 +2859,93 @@ fn ensure_shared_stack() -> bool {
     } as usize;
     SHARED_STACK_BASE.store(base, Ordering::Relaxed);
     base != 0
+}
+
+// ---------------------------------------------------------------------------
+// The engine's own stack.
+//
+// A direct call runs on what the program left of its Worker's native stack,
+// and an overflow of that stack is a trap no Wasm code can catch. Inside the
+// kernel lock it would leave kernel state half-changed and stop the machine;
+// before the lock it ends only the program, as any overflow does.
+//
+// So each entry first calls a function whose frame is as large as the kernel's
+// need. Engines give a function its whole frame at entry and compare that with
+// the stack's limit. The values that make the frame large are in a branch that
+// is never taken, so a call costs one compare and no memory is touched.
+// ---------------------------------------------------------------------------
+
+/// Whether the kernel needs [`kernel_direct_reserve_64k`]: every engine but
+/// JavaScriptCore, until a Worker says otherwise.
+static RESERVE_MORE: AtomicU32 = AtomicU32::new(1);
+
+// 4096 i64 values that are live at once take 32 KiB. The loads are atomic so
+// that an engine keeps them apart, and the call makes it save them. `never`
+// is always 0, which an engine cannot see.
+core::arch::global_asm!(
+    ".macro kernel_direct_frame_32k",
+    "local.get 0",
+    "if",
+    "local.get 0",
+    ".rept 4096",
+    "local.get 0",
+    "i64.atomic.load 0",
+    ".endr",
+    "local.get 0",
+    "local.get 0",
+    "call_indirect (i32) -> ()",
+    ".rept 4095",
+    "i64.add",
+    ".endr",
+    "i64.atomic.store 0",
+    "end_if",
+    ".endm",
+    ".globl kernel_direct_reserve_32k",
+    ".hidden kernel_direct_reserve_32k",
+    ".type kernel_direct_reserve_32k,@function",
+    "kernel_direct_reserve_32k:",
+    ".functype kernel_direct_reserve_32k (i32) -> ()",
+    "kernel_direct_frame_32k",
+    "end_function",
+    ".globl kernel_direct_reserve_64k",
+    ".hidden kernel_direct_reserve_64k",
+    ".type kernel_direct_reserve_64k,@function",
+    "kernel_direct_reserve_64k:",
+    ".functype kernel_direct_reserve_64k (i32) -> ()",
+    "kernel_direct_frame_32k",
+    "local.get 0",
+    "call kernel_direct_reserve_32k",
+    "end_function",
+);
+
+unsafe extern "C" {
+    fn kernel_direct_reserve_32k(never: u32);
+    fn kernel_direct_reserve_64k(never: u32);
+}
+
+/// Trap here, without the kernel lock, unless the engine's stack has room for
+/// what follows. `never` must be 0 and not a constant.
+#[inline(always)]
+fn reserve_stack(never: u32) {
+    // SAFETY: with 0 they only return, or trap.
+    unsafe {
+        if RESERVE_MORE.load(Ordering::Relaxed) != 0 {
+            kernel_direct_reserve_64k(never);
+        } else {
+            kernel_direct_reserve_32k(never);
+        }
+    }
+}
+
+/// The host calls this before it attaches a Worker, which takes the boot
+/// lock and the kernel lock. `small` is 1 on JavaScriptCore: its Workers have
+/// about 200 KiB for Wasm in all. Elsewhere the kernel needs more than its own
+/// calls use, because V8 refuses to compile a JavaScript function, such as the
+/// host's clock, with less than 40 KiB left.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_direct_reserve_stack(small: u32) {
+    RESERVE_MORE.store(u32::from(small == 0), Ordering::Relaxed);
+    reserve_stack(u32::from(small > 1));
 }
 
 /// Set while a step runs on the shared stack. Protected by the kernel lock.

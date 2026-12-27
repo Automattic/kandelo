@@ -581,6 +581,38 @@ the kernel cannot repair it. The rule is truthful failure, not recovery:
 The kernel's next entry then traps, and the host fails that kernel instance
 with a message naming the dead holder's process (and thread).
 
+### The engine's stack
+
+An in-thread call runs on what its program left of the Worker's native stack.
+No engine lets Wasm code catch a stack overflow, so one inside kernel code
+would poison the lock and stop the machine for the mistake of one program.
+
+The kernel therefore makes sure of its room before it takes the lock. Each call
+first enters `kernel_direct_reserve_64k` (or `_32k`), a function whose frame is
+as large as its name says. Engines give a function its whole frame when they
+enter it and compare that with the stack's limit, although the code that needs
+the frame is in a branch that never runs. With too little room the overflow
+happens there: the program dies with `SIGSEGV`, as for any stack overflow, and
+nothing else is affected. Attaching a kernel instance makes the same check
+first (`kernel_direct_reserve_stack`).
+
+How much the kernel needs is the engine's, so it is measured, with 21 kinds of
+system calls (2026-12-26):
+
+| Engine | Enough | Reserved | A Worker's stack for Wasm |
+|---|--:|--:|--:|
+| V8 (Node 24, Chromium 160) | 64 KiB, 32 KiB is not | 64 KiB | about 4 MiB, 0.5 MiB |
+| Firefox 162 | 16 KiB | 64 KiB | about 1 MiB |
+| WebKit 27.2 | 16 KiB | 32 KiB | about 0.2 MiB |
+
+V8's need is not the kernel's own code: 4 KiB were enough for that, also with
+only its baseline compiler. V8 compiles a JavaScript function on its first call, throws a
+stack overflow if less than 40 KiB are left for that, and may drop the compiled
+code later. The host's clock is such a function. An import that a direct call
+reaches must therefore stay small, and new kernel code that recurses or needs
+large frames must be tried with
+`host/test/fixtures/stack-exhaustion-in-syscall.c`.
+
 ## First use
 
 Engines compile a Wasm function, or start interpreting it, when it is first
@@ -950,6 +982,9 @@ twice. That cannot happen to `nanosleep`, which stays in the process Worker.
   Worker sleeps waiting for it; the machine fails naming the process
   instead of hanging.
 
+- `host/test/stack-exhaustion-in-syscall.test.ts` and the browser spec of the
+  same name: programs and threads that run out of stack while they make system
+  calls, each of which must die alone.
 - `host/test/grouped-direct-bridge.test.ts`: the grouped bridge against
   `GroupProcessAddressSpace`, which must allow and refuse the same accesses,
   and the grouped submit module's order of checkpoints, in-thread call and

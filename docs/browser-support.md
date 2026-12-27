@@ -5386,7 +5386,10 @@ exhausts it: the worker reports the engine's stack overflow and the process
 dies with SIGSEGV (status 139). Large compilers hit this first, for example
 Clang's template instantiation (see [Compiler engine limits](#compiler-engine-limits))
 and the guest D compiler's semantic passes when `dub` builds a package. The
-linker's stack size and Kandelo's memory profiles do not change it.
+linker's stack size and Kandelo's memory profiles do not change it. A program
+that makes a system call with less than 64 KiB of that stack left, or 32 KiB in
+WebKit, dies the same way
+([the kernel's room](in-thread-kernel.md#the-engines-stack)).
 
 Playwright WebKit gives far less depth than Chromium, and how much depends
 on which tier runs the code. Depth reached by small recursive functions, one

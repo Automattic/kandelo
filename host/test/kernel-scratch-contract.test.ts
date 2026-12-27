@@ -642,6 +642,11 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     why: "KANDELO_DIRECT_DEBUG only: the same call through a JavaScript wrapper that counts results. kernel_direct_syscall is (i64)->i32: it takes the program's channel address in its own process memory and returns a DIRECT_* code. Rust reads and writes that channel through this process's bridge32 (bounds-checked in Wasm); no kernel pointer, borrowed range or scratch authority crosses the call.",
   },
   {
+    key: "host/src/direct/direct-kernel-instance.ts::instantiateAndAttach::kernel-export-direct-use::(bound.instance.exports.kernel_direct_reserve_stack as (small: number) => void)( gateInstantiations || repeatInstantiations ? 1 : 0)",
+    disposition: "kernel-control",
+    why: "Takes 0 or 1 and returns nothing. It traps if the engine's stack has too little room for the kernel, before any lock is taken, and touches one word of kernel memory that Rust owns. No pointer, borrowed range or scratch authority crosses the call.",
+  },
+  {
     key: "host/src/direct/direct-kernel-instance.ts::instantiateAndAttach::kernel-export-direct-use::(kernel.kernel_direct_attach as (d: number) => number)(desc)",
     disposition: "kernel-control",
     why: "Takes the descriptor handle kernel_direct_self_attach returned and makes it this instance's current thread; it returns an i32 status. No other pointer, borrowed range or scratch authority crosses the call.",
