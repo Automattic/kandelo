@@ -13,7 +13,7 @@ interface RegisteredModuleReflection {
 
 const registeredReflection = new WeakMap<
   WebAssembly.Module,
-  RegisteredModuleReflection
+  () => RegisteredModuleReflection
 >();
 
 /**
@@ -39,7 +39,7 @@ export function registerWasmModuleReflection(
         bytes.byteOffset + bytes.byteLength,
       ) as ArrayBuffer
     : bytes;
-  registeredReflection.set(module, {
+  const reflection = {
     imports: Object.freeze(
       readWasmImportDescriptors(exactBytes).map((descriptor) =>
         Object.freeze({ ...descriptor })
@@ -50,13 +50,14 @@ export function registerWasmModuleReflection(
         Object.freeze({ ...descriptor })
       ),
     ),
-  });
+  };
+  registeredReflection.set(module, () => reflection);
 }
 
-/** Bind reflection that was already decoded from the module's exact bytes. */
+/** Bind reflection that `reflection` decodes from the module's exact bytes. */
 export function registerDecodedWasmModuleReflection(
   module: WebAssembly.Module,
-  reflection: RegisteredModuleReflection,
+  reflection: () => RegisteredModuleReflection,
 ): void {
   registeredReflection.set(module, reflection);
 }
@@ -64,7 +65,7 @@ export function registerDecodedWasmModuleReflection(
 export function wasmModuleImports(
   module: WebAssembly.Module,
 ): readonly DecodedWasmImportDescriptor[] {
-  return registeredReflection.get(module)?.imports
+  return registeredReflection.get(module)?.().imports
     ?? (WebAssembly.Module.imports(module) as
       readonly DecodedWasmImportDescriptor[]);
 }
@@ -72,7 +73,7 @@ export function wasmModuleImports(
 export function wasmModuleExports(
   module: WebAssembly.Module,
 ): readonly DecodedWasmExportDescriptor[] {
-  return registeredReflection.get(module)?.exports
+  return registeredReflection.get(module)?.().exports
     ?? (WebAssembly.Module.exports(module) as
       readonly DecodedWasmExportDescriptor[]);
 }

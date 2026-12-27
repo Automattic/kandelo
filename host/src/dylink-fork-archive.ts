@@ -189,30 +189,40 @@ function align8(value: number): number {
   return aligned;
 }
 
+/**
+ * Library states this module made, frozen, with their providers and
+ * allocations checked and in order.
+ *
+ * WHY: every load publishes all libraries loaded before it. Copying and
+ * sorting each state again for that left 8 MB of garbage in each thread of a
+ * GTK program, which loads 20 libraries.
+ */
+const canonicalStates = new WeakSet<DylinkForkLibraryState>();
+
 function canonicalProviderDependencies(
   state: DylinkForkLibraryState,
-): string[] {
+): readonly string[] {
+  if (canonicalStates.has(state)) return state.providerDependencies ?? [];
   const dependencies = [...(state.providerDependencies ?? [])].sort();
-  const seen = new Set<string>();
-  for (const dependency of dependencies) {
+  for (const [index, dependency] of dependencies.entries()) {
     if (
       typeof dependency !== "string"
       || dependency.length === 0
       || dependency === state.name
-      || seen.has(dependency)
+      || dependency === dependencies[index - 1]
     ) {
       throw new Error(
         `${state.name}: invalid or duplicate runtime provider ${String(dependency)}`,
       );
     }
-    seen.add(dependency);
   }
   return dependencies;
 }
 
 function canonicalMemoryAllocations(
   state: DylinkForkLibraryState,
-): NonNullable<DylinkForkLibraryState["allocations"]>[number][] {
+): NonNullable<DylinkForkLibraryState["allocations"]> {
+  if (canonicalStates.has(state)) return state.allocations ?? [];
   const allocations = [...(state.allocations ?? [])]
     .map((allocation) => ({ ...allocation }))
     .sort(
@@ -2062,9 +2072,10 @@ export class DylinkForkArchive {
   }
 
   private copyLibrary(state: DylinkForkLibraryState): DylinkForkLibraryState {
+    if (canonicalStates.has(state)) return state;
     const providerDependencies = canonicalProviderDependencies(state);
     const allocations = canonicalMemoryAllocations(state);
-    return {
+    const copy: DylinkForkLibraryState = Object.freeze({
       name: state.name,
       moduleBytes: ownModuleBytes(state.moduleBytes),
       memoryBase: state.memoryBase,
@@ -2092,7 +2103,9 @@ export class DylinkForkArchive {
               tableIndex: state.initialization.tableIndex,
             },
           }),
-    };
+    });
+    canonicalStates.add(copy);
+    return copy;
   }
 
   private copyTransaction(
