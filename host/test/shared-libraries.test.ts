@@ -265,6 +265,13 @@ describe.each([["wasm32", "sysroot"], ["wasm64", "sysroot64"]])("%s programs lin
     expect(machine.diagnostics).toEqual([]);
   });
 
+  it.skipIf(!ready)("runs a library's atexit() handlers when it is unloaded", { timeout: 60_000 }, async () => {
+    await boot({ "/bin/program-leaving": join(out, "program-leaving.wasm"), "/usr/lib/libleaving.so.1": join(out, "libleaving.so.1") });
+    expect(await machine.run("/bin/program-leaving")).toEqual({
+      exitCode: 0, stderr: "", stdout: "handler ran at dlclose\nunloaded\nhandler ran at exit\nprogram's handler\n",
+    });
+  });
+
   it.skipIf(!ready).each([
     ["a missing library", { "/usr/lib/libtop.so.1": undefined }, "library not found in the library search path: libtop.so.1"],
     ["a missing dependency of a library", { "/usr/lib/libbase.so.1": undefined },

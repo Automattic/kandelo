@@ -2,6 +2,8 @@
  * Adapted from musl src/exit/atexit.c. Preserve its reverse registration
  * order and lock while allowing a side image to drain its own callbacks.
  */
+#define _GNU_SOURCE
+#include <dlfcn.h>
 #include <stdlib.h>
 #include <stdint.h>
 #include "libc.h"
@@ -21,6 +23,31 @@ static int slot;
 static volatile int lock[1];
 volatile int *const __atexit_lockptr = lock;
 
+static void call(void *function)
+{
+    ((void (*)(void))(uintptr_t)function)();
+}
+
+/* The loader's (libc/glue/dlopen.c), in a program that can load libraries. */
+extern hidden __attribute__((__weak__)) int __kandelo_loader_dladdr(uintptr_t, Dl_info *);
+
+/*
+ * Whether a library being unloaded has the handler. atexit() names no library,
+ * but once unloaded the library's code is gone, so its handlers run first, as
+ * on glibc, macOS and the BSDs. musl's own dlclose() unloads nothing.
+ *
+ * WHY atexit() doesn't record the library: when a constructor calls it, the
+ * loader may not know the library's address yet.
+ */
+static int belongs_to(const struct callbacks *block, int index, void *dso)
+{
+    if (block->dso[index] == dso) return 1;
+    Dl_info library = {0};
+    return block->function[index] == call && __kandelo_loader_dladdr &&
+           __kandelo_loader_dladdr((uintptr_t)block->argument[index], &library) &&
+           library.dli_fbase == dso;
+}
+
 void __cxa_finalize(void *dso)
 {
     for (;;) {
@@ -30,7 +57,7 @@ void __cxa_finalize(void *dso)
         while (block) {
             while (index > 0) {
                 --index;
-                if (block->function[index] && (!dso || block->dso[index] == dso))
+                if (block->function[index] && (!dso || belongs_to(block, index, dso)))
                     goto run;
             }
             block = block->next;
@@ -82,11 +109,6 @@ int __cxa_atexit(void (*function)(void *), void *argument, void *dso)
 
     UNLOCK(lock);
     return 0;
-}
-
-static void call(void *function)
-{
-    ((void (*)(void))(uintptr_t)function)();
 }
 
 int atexit(void (*function)(void))
