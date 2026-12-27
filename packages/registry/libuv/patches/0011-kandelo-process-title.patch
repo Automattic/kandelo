@@ -1,0 +1,20 @@
+# Kandelo patch rationale (O11)
+#
+# Purpose: build upstream's portable process-title storage
+# (src/unix/proctitle.c) for Kandelo, so uv_setup_args copies the
+# arguments and uv_set_process_title/uv_get_process_title work.
+# Reason: the Kandelo source list compiled only kandelo-proctitle.c, which
+# answered UV_ENOSYS, so Node's process.title was always "node" and
+# --title and process.title assignments were ignored.
+# Justification: proctitle.c is ordinary POSIX code; the platform hook it
+# calls, uv__set_process_title, lives in kandelo-proctitle.c.
+# Exit: drop when upstream libuv builds a Kandelo backend itself.
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -339,5 +339,6 @@
+        src/unix/kandelo-uptime.c
+        src/unix/linux.c
+        src/unix/kandelo-memory.c
++       src/unix/proctitle.c
+        src/unix/kandelo-proctitle.c)
+ endif()

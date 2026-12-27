@@ -273,6 +273,8 @@ int main(int argc, char** argv) {
     return 0;
   }
   CHECK(setvbuf(stdout, NULL, _IONBF, 0) == 0);
+  // As Node does, give libuv the arguments before anything else uses them.
+  argv = uv_setup_args(argc, argv);
   CHECK(UV_VERSION_MAJOR == 1 && UV_VERSION_MINOR == 52 && UV_VERSION_PATCH == 1);
   CHECK(uv_loop_size() == sizeof(uv_loop_t));
   CHECK(uv_handle_size(UV_TIMER) == sizeof(uv_timer_t));
@@ -402,12 +404,42 @@ int main(int argc, char** argv) {
   CHECK(uv_loop_close(&loop) == 0);
   passed("real-file-async-write-read-and-errors");
 
-  char title[16] = "unchanged";
-  CHECK(uv_set_process_title("probe") == UV_ENOSYS);
-  CHECK(uv_get_process_title(title, sizeof(title)) == UV_ENOSYS);
-  CHECK(strcmp(title, "unchanged") == 0);
+  char title[64];
+  char comm[32] = {0};
+  FILE* comm_file;
+  char program[64];
+  size_t storage = 0;
+  CHECK(strlen(argv[0]) < sizeof(program));
+  strcpy(program, argv[0]);
+  for (int index = 0; index < argc; index++)
+    storage += strlen(argv[index]) + 1;
+  // The title starts as argv[0], as on every upstream proctitle.c platform.
+  CHECK(uv_get_process_title(title, sizeof(title)) == 0);
+  CHECK(strcmp(title, argv[0]) == 0);
+  CHECK(uv_set_process_title("probe") == 0);
+  CHECK(uv_get_process_title(title, sizeof(title)) == 0);
+  CHECK(strcmp(title, "probe") == 0);
+  // The title is written over the original argument memory; the copy
+  // uv_setup_args returned keeps the program's arguments.
+  CHECK(strcmp(argv[0], program) == 0);
+  CHECK(uv_get_process_title(title, 5) == UV_ENOBUFS);
   CHECK(uv_get_process_title(NULL, sizeof(title)) == UV_EINVAL);
-  passed("process-title-explicit-unsupported");
+  // The kernel publishes it as the process name.
+  comm_file = fopen("/proc/self/comm", "r");
+  CHECK(comm_file != NULL);
+  CHECK(fgets(comm, sizeof(comm), comm_file) != NULL);
+  CHECK(fclose(comm_file) == 0);
+  CHECK(strcmp(comm, "probe\n") == 0);
+  // The title cannot outgrow the argument storage uv_setup_args copied:
+  // a longer one keeps as many bytes as the arguments and their NULs held.
+  static const char long_title[] =
+      "a-title-longer-than-every-argument-this-program-was-given";
+  CHECK(storage - 1 < sizeof(long_title) - 1);
+  CHECK(uv_set_process_title(long_title) == 0);
+  CHECK(uv_get_process_title(title, sizeof(title)) == 0);
+  CHECK(strlen(title) == storage - 1);
+  CHECK(strncmp(title, long_title, storage - 1) == 0);
+  passed("process-title-storage-and-process-name");
 
   size_t resident = 193;
   char status_line[128];

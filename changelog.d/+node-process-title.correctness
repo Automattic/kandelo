@@ -1,0 +1,1 @@
+**`process.title` and `node --title` work.** `process.title` was always `node`, and setting it or passing `--title` did nothing. It now starts as the command the program was run with, can be changed, and appears as the process name in `/proc/<pid>/comm` (its first 15 bytes). `ps -o args` still shows the original arguments.
