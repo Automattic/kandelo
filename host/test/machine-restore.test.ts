@@ -232,6 +232,7 @@ describe.each([
   it.each<[string, string[], boolean, (host: NodeKernelHost, pid: number) => void, (host: NodeKernelHost, pid: number) => void, string]>([
     ["input and output of the PTY of a process", [], true, () => {}, (host, pid) => host.ptyWrite(pid, line), "got foo"],
     ["input to the host pipe on descriptor 0", [], false, () => {}, (host, pid) => host.appendStdinData(pid, line), "got foo"],
+    ["input to a process that then forks", ["fork"], false, () => {}, (host, pid) => host.appendStdinData(pid, line), "child got foo"],
     [
       "the input that the host pipe had not accepted before the freeze", ["count"], false,
       (host, pid) => host.setStdinData(pid, new Uint8Array(200_000)),

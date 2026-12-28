@@ -4442,7 +4442,9 @@ export async function centralizedWorkerMain(
           } finally {
             releaseProcessForkArchiveReader();
           }
-          if (initData.isForkChild) {
+          // A process restored from a freeze starts as a fork child starts,
+          // with no parent that commits it: its own fork has no gate.
+          if (initData.isForkChild && !initData.restoredFromFreeze) {
             const gate = initData.forkReplayGate;
             if (!gate) {
               throw new Error(
