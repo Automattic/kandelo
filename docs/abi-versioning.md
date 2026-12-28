@@ -5480,3 +5480,12 @@ file, which a host for adapter 162 ignores. As before, an import that answers
 `ENOSYS`, before it did anything, leaves the call to the kernel Worker.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 164
+
+The third argument of `host_net_port` says from where a port of the computer is
+to be reached: 0 from nowhere, 1 from the computer itself, 2 from its networks,
+too. It said only whether the port is to be open. A server on a machine's
+loopback address gets 1.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

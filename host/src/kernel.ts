@@ -329,9 +329,9 @@ export interface KernelCallbacks {
   /** Who carries a connection that did not begin in the machine, or nothing if
    * `handle` is none. */
   acceptedStreams?: (handle: number) => NetworkStreams | undefined;
-  /** Whether programs listen on a port, and whether it is to be open on the
-   * computer. `pid` is one of them. */
-  onNetPort?: (port: number, listening: boolean, open: boolean, pid: number) => void;
+  /** Whether programs listen on a port, and the address of the computer on
+   * which it is to be open, if any. `pid` is one of them. */
+  onNetPort?: (port: number, listening: boolean, address: string | undefined, pid: number) => void;
   /** Hand a frame to a link of the session. `false` if the link is full. */
   onLinkSend?: (link: number, kind: number, frame: Uint8Array) => boolean;
   onLinkClose?: (link: number, reason: string) => void;
@@ -1805,8 +1805,9 @@ export class WasmPosixKernel {
         host_net_close: (handle: number, reset: number): number => {
           return this.#hostNetClose(handle, reset !== 0);
         },
-        host_net_port: (port: number, listening: number, open: number, pid: number): void => {
-          this.callbacks.onNetPort?.(port, listening !== 0, open !== 0, pid);
+        host_net_port: (port: number, listening: number, reach: number, pid: number): void => {
+          // `Reach` in crates/runtime-core/src/listeners.rs.
+          this.callbacks.onNetPort?.(port, listening !== 0, [undefined, "127.0.0.1", "0.0.0.0"][reach], pid);
         },
         host_link_send: (link: number, kind: number, framePtr: KernelPointer, frameLen: number): number => {
           const frame = this.#readKernelBytes(framePtr, frameLen);

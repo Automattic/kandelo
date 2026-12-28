@@ -3721,7 +3721,9 @@ pub mod abi {
     ///     Worker knows (`direct_entry::HOST_FILES_OF_PROGRAMS`).
     /// 163: and creates, truncates, renames, links and removes them, and
     ///     changes their attributes.
-    pub const HOST_ADAPTER_VERSION: u32 = 163;
+    /// 164: a port of the computer can be open to the computer itself only
+    ///     (`host_net_port`).
+    pub const HOST_ADAPTER_VERSION: u32 = 164;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;

@@ -1,0 +1,1 @@
+**Published guest servers stay as private as the guest made them.** With `publishTcpListeners`, the Node host opened every guest server's port on all network interfaces of the computer, also for a server that the guest had bound to its loopback address. Such a server is now published on the computer's 127.0.0.1 only.

@@ -325,7 +325,7 @@ unsafe extern "C" {
     fn host_net_local_endpoint(handle: i32) -> i64;
     fn host_net_shutdown(handle: i32, how: u32) -> i32;
     fn host_net_close(handle: i32, reset: u32) -> i32;
-    fn host_net_port(port: u32, listening: u32, open: u32, pid: u32);
+    fn host_net_port(port: u32, listening: u32, reach: u32, pid: u32);
     fn host_link_send(link: u32, kind: u32, frame_ptr: *const u8, frame_len: u32) -> i32;
     fn host_link_close(link: u32, reason_ptr: *const u8, reason_len: u32);
     fn host_udp_bind(
@@ -1109,8 +1109,8 @@ impl HostIO for WasmHostIO {
     }
 
     fn host_net_port(&mut self, port: u16, news: Option<crate::listeners::Port>) {
-        let (open, pid) = news.map_or((false, 0), |port| (port.open, port.pid));
-        unsafe { host_net_port(u32::from(port), u32::from(news.is_some()), u32::from(open), pid) }
+        let (reach, pid) = news.map_or((0, 0), |port| (port.reach as u32, port.pid));
+        unsafe { host_net_port(u32::from(port), u32::from(news.is_some()), reach, pid) }
     }
 
     fn host_link_send(&mut self, link: u32, kind: u32, frame: &[u8]) -> bool {
