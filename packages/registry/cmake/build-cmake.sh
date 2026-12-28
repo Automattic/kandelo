@@ -6,8 +6,8 @@
 #
 # The patches teach CMake the platform (packages/registry/cmake/README.md):
 # Modules/Platform/Kandelo.cmake describes the system uname names
-# "Kandelo" for native builds, and the bundled libuv uses its portable
-# POSIX backend on Kandelo.
+# "Kandelo" for native builds, the bundled libuv uses its portable POSIX
+# backend on Kandelo, and installing can edit run paths in Wasm files.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$HERE/../../.." && pwd)"
