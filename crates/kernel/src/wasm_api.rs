@@ -2285,10 +2285,29 @@ pub extern "C" fn kernel_rootfs_io_limit_bytes() -> u32 {
 /// `rootfs::load_image`.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_rootfs_load_image(image_len_lo: u32, image_len_hi: u32) -> i32 {
+    read_root_image(image_len_lo, image_len_hi, |length, source| crate::rootfs::load_image(length, source))
+}
+
+/// Check the image that `host_disk_load_image` asked for. The new computer's
+/// disk is made of it next, so its tree is not loaded. Otherwise like
+/// [`kernel_rootfs_load_image`].
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_disk_check_image(image_len_lo: u32, image_len_hi: u32) -> i32 {
+    read_root_image(image_len_lo, image_len_hi, |length, source| crate::rootfs::check_image(length, source))
+}
+
+fn read_root_image(
+    image_len_lo: u32,
+    image_len_hi: u32,
+    read: impl FnOnce(
+        u64,
+        &mut dyn FnMut(crate::rootfs::ByteReq, &mut [u8]) -> Result<usize, Errno>,
+    ) -> Result<usize, Errno>,
+) -> i32 {
     let image_len = (u64::from(image_len_hi) << 32) | u64::from(image_len_lo);
     let mut host = WasmHostIO;
     let mut ahead = crate::page_cache::ReadAhead::new(image_len);
-    match crate::rootfs::load_image(image_len, |req, b| match req {
+    match read(image_len, &mut |req, b| match req {
         crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, b, offset, size),
         crate::rootfs::ByteReq::DiscardDeferred { uri } => {
             host.discard_deferred(&uri);

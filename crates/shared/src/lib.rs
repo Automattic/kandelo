@@ -3584,7 +3584,9 @@ pub mod abi {
     ///     (`kernel_host_request_*`).
     /// 140: the kernel has the machine's network session (`kernel_session_*`,
     ///     `kernel_link_*`).
-    pub const HOST_ADAPTER_VERSION: u32 = 140;
+    /// 141: the kernel checks the image of a new saved computer without loading
+    ///     it (`kernel_disk_check_image`).
+    pub const HOST_ADAPTER_VERSION: u32 = 141;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;
@@ -3733,6 +3735,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_create_process_with_stdio"),
         HostAdapterKernelExport::required("kernel_dequeue_signal"),
         HostAdapterKernelExport::required("kernel_device_pinned_frames"),
+        HostAdapterKernelExport::required("kernel_disk_check_image"),
         HostAdapterKernelExport::required("kernel_disk_compact"),
         HostAdapterKernelExport::required("kernel_disk_maintain"),
         HostAdapterKernelExport::required("kernel_disk_name"),

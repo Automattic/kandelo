@@ -236,9 +236,9 @@ length and computes no digest.
 ### Starting a computer from an image
 
 An image and a disk have the same format, so the disk of a new computer is its
-image. The kernel first loads the image, which checks
-the tree. It then commits, in one transaction, the computer's
-identity and a capacity of at least 1 GiB, and creates an empty redo journal.
+image. The kernel first checks the image's tree, without keeping a list of its
+files in memory. It then commits, in one transaction, the computer's identity
+and a capacity of at least 1 GiB, and creates an empty redo journal.
 
 File contents are not read at this point. The kernel compares the CRC32C of a
 block each time it reads one from storage, and a program that reads a damaged

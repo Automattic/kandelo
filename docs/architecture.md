@@ -3558,9 +3558,9 @@ same. The worker entries provide storage handles.
 For a computer that keeps nothing, the worker entry hands the kernel worker the
 decoded image bytes (`configureRootfsOverlay`), and `init` calls
 `kernel_rootfs_load_image`. The kernel parses the image itself. It checks the
-volume's tree and takes the directories, metadata, deferred files and archives
-from its records in one pass (`crates/runtime-core/src/rootfs/kifs_image.rs`).
-An image whose metadata declares a different `kernelAbi`, and one in a format
+volume's tree (`crates/runtime-core/src/rootfs/image_check.rs`) and takes the
+directories, metadata, deferred files and archives from its records in the same
+pass (`kifs_image.rs` beside it). An image whose metadata declares a different `kernelAbi`, and one in a format
 from before KIFS v3, are refused (`EPROTO` / `EOPNOTSUPP`), and the boot fails
 at that cause; there is no host-side fallback.
 

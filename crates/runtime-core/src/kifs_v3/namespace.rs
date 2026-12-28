@@ -18,7 +18,7 @@ pub const ROOT_INODE: u64 = 1;
 pub const SYMLINK_TARGET: u32 = 1;
 pub const DEFERRED_FILE: u32 = 2;
 pub const IMAGE_METADATA: u32 = 3;
-pub(super) const INODE_BYTES: usize = 96;
+pub(crate) const INODE_BYTES: usize = 96;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Timestamp {

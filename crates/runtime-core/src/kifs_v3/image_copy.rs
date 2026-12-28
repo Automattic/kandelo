@@ -140,19 +140,19 @@ impl<S: PositionedStorage> KifsNamespace<S> {
             self.volume.publish_pending()?;
         }
         let mut orphans = IoBuffer::new();
-        self.volume.visit_export_range(&[6], &[7], |key, _| match key {
-            Key::Orphan(inode) => orphans.try_push(inode),
+        self.volume.visit_range(&[6], &[7], |key, _| match key {
+            Key::Orphan(inode) => orphans.try_push(inode).map(|()| true),
             _ => Err(Errno::EIO),
         })?;
         let mut archives = UsedArchives::default();
-        self.volume.visit_export_range(&[4], &[5], |key, value| {
+        self.volume.visit_range(&[4], &[5], |key, value| {
             if let Key::Attribute { inode, kind: DEFERRED_FILE, chunk: 0 } = key
                 && orphans.binary_search(&inode).is_err()
             {
                 let archive = value.first_chunk().ok_or(Errno::EIO)?;
                 archives.name(u32::from_le_bytes(*archive))?;
             }
-            Ok(())
+            Ok(true)
         })?;
         archives.record_cohorts(|id| self.archive_payload(id))?;
         let usage = self.usage();

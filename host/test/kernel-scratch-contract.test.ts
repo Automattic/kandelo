@@ -1141,15 +1141,18 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel.ts::WasmPosixKernel.umask::kernel-export-direct-use::fn(mask)",
   ),
-  // Reviewed: `kernel_rootfs_load_image` takes only the two halves of the
-  // image byte length. The kernel pulls the image bytes itself through the
+  // Reviewed: `kernel_rootfs_load_image` and `kernel_disk_check_image` take
+  // only the two halves of the image byte length. The kernel pulls the image bytes itself through the
   // `env.host_image_read` provider window installed immediately above the
   // call, so no host-staged kernel-memory borrow crosses this boundary.
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::loadImage(imageLenLo, imageLenHi)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#readRootfsImage::kernel-export-direct-use::loadImage(imageLenLo, imageLenHi)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::checkImage(imageLenLo, imageLenHi, digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#readRootfsImage::kernel-export-direct-use::checkDiskImage(imageLenLo, imageLenHi)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#readRootfsImage::kernel-export-direct-use::checkImage(imageLenLo, imageLenHi, digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7)",
   ),
   // A saved computer's exports take flags, a digest's words, a request number
   // and its answer. File bytes cross only the `host_disk_*` imports.

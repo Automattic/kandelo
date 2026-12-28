@@ -2618,7 +2618,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 140,
+      "required_host_adapter_version": 141,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2820,6 +2820,7 @@
       "kernel_create_process_with_stdio",
       "kernel_dequeue_signal",
       "kernel_device_pinned_frames",
+      "kernel_disk_check_image",
       "kernel_disk_compact",
       "kernel_disk_maintain",
       "kernel_disk_name",
@@ -2954,7 +2955,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 140,
+    "version": 141,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4501,6 +4502,11 @@
       "kind": "func",
       "name": "kernel_direct_thread_tls_block",
       "signature": "(i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_disk_check_image",
+      "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",

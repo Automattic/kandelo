@@ -46,6 +46,7 @@ use wasm_posix_shared::WasmStat;
 use wasm_posix_shared::WasmStatfs;
 use wasm_posix_shared::mode::{S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK};
 
+mod image_check;
 mod kifs_image;
 mod kifs_install;
 mod kifs_import;
@@ -462,6 +463,9 @@ struct RootfsState {
     /// Held because the image is the byte store for every `BaseSource::Image`
     /// file, for the life of the session — not just for the boot walk.
     image: Option<ImageGeometry>,
+    /// Set-id files that a disk made of the image must not trust. The check of
+    /// the image found them; a loaded tree has their mode changed already.
+    unproven_setid: crate::IoBuffer<u64>,
     verified_reads: crate::verified_read_cache::VerifiedReadCache,
     archive_verified_reads: crate::verified_read_cache::VerifiedReadCache,
     archive_readers: Vec<(u32, crate::zip_stream::MemberReader)>,
@@ -583,6 +587,7 @@ impl RootfsState {
             archives: BTreeMap::new(),
             export_timestamp_ms: None,
             image: None,
+            unproven_setid: crate::IoBuffer::new(),
             image_capacity_bytes: None,
             image_metadata: None,
             verified_reads: crate::verified_read_cache::VerifiedReadCache::new(),
@@ -2615,22 +2620,24 @@ fn export_edits<'a>(
     Ok(kifs_import::Edits { time: time.transpose()?, resolve, metadata, drop_unused_archives: true })
 }
 
-/// Make a new computer's disk of the loaded `/` image. `volume` is empty, or
+/// Make a new computer's disk of the checked `/` image. `volume` is empty, or
 /// already holds the bytes of a KIFS v3 image and nothing else.
 ///
-/// Loading checked the tree and the image's promises about it. This writes the
-/// computer's identity and size and starts an empty journal. File contents are
-/// not read: each block is checked when a program reads it. An older image is
-/// converted into the volume and compared with it. Mount the disk next: that
-/// drops the loaded tree.
+/// [`check_image`] checked the tree and the image's promises about it. This
+/// writes the computer's identity and size and starts an empty journal. File
+/// contents are not read: each block is checked when a program reads it. Mount
+/// the disk next.
 pub fn install_image(
     volume: impl crate::positioned_storage::PositionedStorage,
     journal: impl crate::positioned_storage::PositionedStorage,
     identity: [u8; 32],
     byte_source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 ) -> Result<(), Errno> {
-    let geometry = ROOTFS.with(|state| state.image).ok_or(Errno::ENODEV)?;
-    kifs_install::install(volume, journal, geometry, identity, byte_source)
+    let (geometry, unproven_setid) = ROOTFS.with(|state| {
+        let geometry = state.image.ok_or(Errno::ENODEV)?;
+        Ok((geometry, crate::IoBuffer::copy_from(&state.unproven_setid)?))
+    })?;
+    kifs_install::install(volume, journal, geometry, &unproven_setid, identity, byte_source)
 }
 
 pub fn kifs_compaction_needed() -> Result<bool, Errno> {
@@ -2750,6 +2757,29 @@ where
     kifs_image::load(&source, crate::page_cache::Source::new())
 }
 
+/// Check the `/` image that a new saved computer starts from, as
+/// [`load_image`] does, without loading its tree: [`install_image`] makes the
+/// disk of it, and the disk has the tree.
+pub fn check_image<F>(image_len: u64, byte_source: F) -> Result<usize, Errno>
+where
+    F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
+{
+    reset();
+    let source = HostImageSource { byte_source: core::cell::RefCell::new(byte_source), len: image_len, pages: None };
+    let image = image_check::check(&source, |found| {
+        if let image_check::Found::Metadata(bytes) = found {
+            // The log names the kernel the image was built for.
+            let metadata = own_metadata(bytes)?;
+            ROOTFS.with(|state| state.image_metadata = Some(metadata));
+        }
+        Ok(())
+    });
+    let image = image.inspect_err(|_| reset())?;
+    let entries = image.entries;
+    kifs_image::adopt(image_len, crate::page_cache::Source::new(), image);
+    Ok(entries)
+}
+
 /// Replace the base layer by reading the `/` image, a KIFS v3 volume, through
 /// [`ByteReq::Image`]. The host does not resolve names; it is a positioned
 /// byte window over one image it already holds.
@@ -2783,56 +2813,6 @@ where
         reset();
     }
     result
-}
-
-/// Drop set-user-ID and set-group-ID from every deferred file whose image
-/// declared no digest.
-///
-/// A deferred setuid-root binary fetched by URL with its LENGTH as the only
-/// check is bytes of the right size from wherever the host got them — a
-/// substituting host, a poisoned cache, a network position — executing as root
-/// inside the guest. Nothing in the image can say they are the right bytes, so
-/// they do not get to be root.
-///
-/// Demoted rather than refused, which is what "not honoured" means: the file
-/// still runs, as the calling user. Refusing would make every image that
-/// predates digests unbootable, and the truthful statement is not "these bytes
-/// are wrong" — it is that nothing here can tell you they are right.
-///
-/// A lazy-archive member is verifiable by its archive's digest as well as by
-/// its own. Every read of a member checks the archive it decodes
-/// ([`accept_arrival`]) and refuses (EIO) one that fails that digest, so a
-/// member extracted from it is the bytes the image named. Counting only the
-/// member's own digest stripped setgid from `/usr/bin/nethack`, whose archive
-/// the kernel checks on every fetch.
-fn demote_unverifiable_setid() {
-    ROOTFS.with(|state| {
-        let verified_archives: alloc::collections::BTreeSet<u32> = state
-            .archives
-            .iter()
-            .filter(|(_, archive)| archive.digest != crate::sdef::DIGEST_NONE)
-            .map(|(id, _)| *id)
-            .collect();
-        for slot in state.inodes.iter_mut() {
-            let Some(inode) = slot.as_mut() else { continue };
-            let (deferred, archive_verified) = match &inode.kind {
-                InodeKind::LazyMember { archive_id, .. } => {
-                    (true, verified_archives.contains(archive_id))
-                }
-                InodeKind::BaseRegular {
-                    source: BaseSource::Host,
-                    ..
-                } => (inode.deferred_base, false),
-                _ => (false, false),
-            };
-            if deferred
-                && !archive_verified
-                && inode.deferred_digest == crate::sdef::DIGEST_NONE
-            {
-                inode.demote_setid_unverified();
-            }
-        }
-    });
 }
 
 // ---------------------------------------------------------------------------

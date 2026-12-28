@@ -8,10 +8,10 @@ use crate::positioned_storage::PositionedStorage;
 
 const COMPUTER: [u8; 32] = [9; 32];
 
-/// Load an image and make a disk of it, the way a kernel does.
+/// Check an image and make a disk of it, the way a kernel does.
 fn install(image: &[u8]) -> Result<(SharedJournalStorage, SharedJournalStorage), Errno> {
     let (volume, journal) = (memory(), memory());
-    load(image)?;
+    check_image(image.len() as u64, image_host(image))?;
     install_image(volume.clone(), journal.clone(), COMPUTER, image_host(image))?;
     Ok((volume, journal))
 }
@@ -471,4 +471,22 @@ fn a_host_can_give_a_directory_an_owner_and_a_mode() {
     assert_eq!(directory(b"/dir"), (S_IFDIR | 0o755, 3, 4));
     assert_eq!(lstat(b"/to-dir").unwrap().st_mode & S_IFMT, S_IFLNK);
     assert_eq!(prepare_directory(b"/dir/dense", 0o755, 0, 0), Err(Errno::ENOTDIR));
+}
+
+/// A new computer has its image checked, and then a disk with the files in it.
+/// The list of them never comes into memory.
+#[test]
+fn a_new_computer_starts_without_a_list_of_its_files() {
+    let _guard = TestGuard::acquire();
+    for number in 0..3000 {
+        let name = alloc::format!("/file-with-a-long-name-{number}");
+        write_file_at(name.as_bytes(), 0, b"", 0o644, true, no_bytes()).unwrap();
+    }
+    let image = stage(no_bytes());
+    assert!(metadata_budget_usage().0 > 1 << 20, "a loaded tree takes memory for each file");
+    let (volume, journal) = install(&image).unwrap();
+    assert!(metadata_budget_usage().0 < 4096, "{:?}", metadata_budget_usage());
+    mount(&volume, &journal).unwrap();
+    assert!(metadata_budget_usage().0 < 16 * 1024, "{:?}", metadata_budget_usage());
+    assert!(lstat(b"/file-with-a-long-name-2999").is_ok());
 }

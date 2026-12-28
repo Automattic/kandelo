@@ -1,0 +1,4 @@
+**A computer reads far less of its image when it starts.** The index of large
+files lies between their contents, and the kernel read 64 KiB of the image for
+each kilobyte of index. It now reads ahead only where its reads follow each
+other: starting from the image of the C and C++ tools reads 6 MB, no longer 92 MB.

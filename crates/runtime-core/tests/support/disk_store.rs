@@ -192,7 +192,7 @@ impl Store {
         let Some((request, ask)) = next else { return false };
         let answer = if matches!(ask, Ask::LoadImage) {
             let image = self.state().image.clone();
-            rootfs::load_image(image.len() as u64, reader(&image)).map(|_| 0)
+            rootfs::check_image(image.len() as u64, reader(&image)).map(|_| 0)
         } else {
             if matches!(ask, Ask::List) {
                 for name in self.file_names() {
