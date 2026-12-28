@@ -19,7 +19,7 @@ extern "C" {
 
 #include <bits/alltypes.h>
 
-#include <bits/fcntl.h>
+#include <bits/open_flags.h>
 
 struct flock {
 	short l_type;
@@ -41,12 +41,8 @@ int posix_fallocate(int, off_t, off_t);
 #define O_TTY_INIT 0
 
 #define O_ACCMODE (03|O_SEARCH)
-#define O_RDONLY  00
-#define O_WRONLY  01
-#define O_RDWR    02
 
 /* POSIX.1-2024: close-on-fork */
-#define O_CLOFORK  040000000
 #define FD_CLOFORK 2
 #define F_DUPFD_CLOFORK 1028
 

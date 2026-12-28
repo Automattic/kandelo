@@ -7,7 +7,7 @@ extern "C" {
 #include <features.h>
 
 /* POSIX.1-2024: O_* flags visible from <sys/mman.h> */
-#include <fcntl.h>
+#include <bits/open_flags.h>
 
 #define __NEED_mode_t
 #define __NEED_size_t
