@@ -12,10 +12,8 @@ import {
 
 // Browser twin of host/test/dlopen-no-fork-main-e2e.test.ts: a main program
 // that can dlopen without fork makes no function resumable, so the browser
-// host must load plain and instrumented side modules, refuse ones that fork,
-// and let each pthread Worker call a module another thread mapped.
-const refused = (library: string): string =>
-  `refused: ${library}: this program cannot fork, so it cannot load a library that imports env.fork`;
+// host must load plain and instrumented side modules, whose fork() fails, and
+// let each pthread Worker call a module another thread mapped.
 // A process its host stops with a Wasm trap: 128 + SIGILL.
 const SIGILL_STATUS = 132;
 let fixture: NoForkDlopenFixture | undefined;
@@ -64,7 +62,7 @@ async function run(
   }, { program, libraries, argv });
 }
 
-test("a main program without fork loads plain and instrumented side modules and refuses forking ones", async ({ page }) => {
+test("a main program without fork loads plain and instrumented side modules, in which fork() fails", async ({ page }) => {
   const result = await run(page, fixture!.programPath, [
     "no-fork-dlopen-main",
     NO_FORK_DLOPEN_PLAIN,
@@ -77,8 +75,8 @@ test("a main program without fork loads plain and instrumented side modules and 
   expect(lines).toHaveLength(4);
   expect(lines[0]).toBe(`${NO_FORK_DLOPEN_PLAIN} value 42`);
   expect(lines[1]).toBe(`${NO_FORK_DLOPEN_INSTRUMENTED} value 42`);
-  expect(lines[2]).toContain(`${NO_FORK_DLOPEN_FORKS} ${refused(NO_FORK_DLOPEN_FORKS)}`);
-  expect(lines[3]).toContain(`${NO_FORK_DLOPEN_FORKS_RAW} ${refused(NO_FORK_DLOPEN_FORKS_RAW)}`);
+  expect(lines[2]).toBe(`${NO_FORK_DLOPEN_FORKS} value -1 (Function not implemented)`);
+  expect(lines[3]).toBe(`${NO_FORK_DLOPEN_FORKS_RAW} value -1 (Function not implemented)`);
 });
 
 for (const [mode, library, expected] of [
@@ -86,7 +84,7 @@ for (const [mode, library, expected] of [
   ["early", NO_FORK_DLOPEN_INSTRUMENTED, "early value 42"],
   ["peer", NO_FORK_DLOPEN_INSTRUMENTED, "peer value 42"],
   ["late", NO_FORK_DLOPEN_PLAIN, "late value 42"],
-  ["late", NO_FORK_DLOPEN_FORKS, `late ${refused(NO_FORK_DLOPEN_FORKS)}`],
+  ["late", NO_FORK_DLOPEN_FORKS, "late value -1"],
 ] as const) {
   test(`threads call a side module across Workers without fork (${mode}, ${library})`, async ({ page }) => {
     const result = await run(page, fixture!.threadsPath, ["no-fork-dlopen-threads", mode, library]);

@@ -150,10 +150,12 @@ fn render() -> (String, Vec<(&'static str, String)>) {
     ts.push_str(&format!(
         "export const LOADER_ACTIVATION_FUNCTIONS = {:?} as const;\n\
          export const LOADER_ACTIVATION_FUNCTION_PREFIX = {:?} as const;\n\
+         export const LOADER_FORK_STAND_IN = {:?} as const;\n\
          export const LOADER_DATA = {:?} as const;\n\
          export const LOADER_PROGRAM_EXPORTS = {:?} as const;\n",
         loader::ACTIVATION_FUNCTIONS,
         loader::ACTIVATION_FUNCTION_PREFIX,
+        loader::FORK_STAND_IN,
         loader::LOADER_DATA,
         loader::PROGRAM_EXPORTS,
     ));

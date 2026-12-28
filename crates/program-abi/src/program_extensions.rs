@@ -307,6 +307,10 @@ pub mod loader_v1 {
     /// its runtime (`ACTIVATION_FUNCTION_PREFIX`).
     pub const ACTIVATION_FUNCTIONS: &[&str] = &["fork"];
     pub const ACTIVATION_FUNCTION_PREFIX: &str = "__wpk_fork_";
+    /// The export of a program's loader (libc/glue/dlopen.c) that supplies a
+    /// side module's `fork` in a program without the fork entry: it fails with
+    /// `ENOSYS`. Hosts refuse the module in a program without this export.
+    pub const FORK_STAND_IN: &str = "__kandelo_fork_unavailable";
     /// `GOT.mem` addresses the loader supplies itself: a module's own DSO
     /// handle (C++ `__cxa_atexit` registrations name it), which is the
     /// module's memory base, never a program symbol.
@@ -386,7 +390,7 @@ pub mod loader_v1 {
 pub mod loader_v2 {
     pub use super::loader_v1::{
         ACTIVATION_FUNCTIONS, ACTIVATION_FUNCTION_PREFIX, ADVANCE, BIND_DATA, BIND_DIRECT,
-        BIND_FUNCTION_POINTER, BIND_WEAK, INSPECT, LOADER_DATA, MAP, MAX_IMPORTS,
+        BIND_FUNCTION_POINTER, BIND_WEAK, FORK_STAND_IN, INSPECT, LOADER_DATA, MAP, MAX_IMPORTS,
         MAX_LIBRARY_BYTES, PROGRAM_EXPORTS, REASON, RETIRE, TLS_BASE,
     };
     pub const MODULE: &str = "kandelo.loader.v2";
