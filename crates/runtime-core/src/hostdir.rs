@@ -472,6 +472,30 @@ impl HostWalk {
         Ok(dir)
     }
 
+    /// The directory `parents` names below `root`, reached from `parent`, the
+    /// walk's cursor for it. Without a usable cursor, or if the tree changed
+    /// under it, this walks from the mount root: that walk reports what the
+    /// path now is.
+    fn reach(
+        &mut self,
+        host: &mut dyn HostIO,
+        root: i64,
+        parents: &[&[u8]],
+        parent: Option<HostCursor>,
+    ) -> Result<i64, Errno> {
+        let reached = match parent.filter(|parent| parent.mount_root == root) {
+            Some(HostCursor { dir, opened: true, .. }) => Some(dir),
+            Some(HostCursor { dir, opened: false, .. }) => {
+                parents.last().and_then(|&name| self.open(host, dir, name).ok())
+            }
+            None => None,
+        };
+        match reached {
+            Some(dir) => Ok(dir),
+            None => self.open_path(host, root, parents),
+        }
+    }
+
     /// Close every handle this walk opened except those `keep` names.
     pub fn retain(&mut self, host: &mut dyn HostIO, keep: &[Option<HostCursor>]) {
         let prefetch = &self.prefetch;
@@ -749,19 +773,7 @@ pub fn lstat_from(
         });
         return Ok((stat, cursor));
     };
-    let reached = match parent.filter(|parent| parent.mount_root == root) {
-        Some(HostCursor { dir, opened: true, .. }) => Some(dir),
-        Some(HostCursor { dir, opened: false, .. }) => parents
-            .last()
-            .and_then(|&parent_name| walk.open(host, dir, parent_name).ok()),
-        None => None,
-    };
-    // Without a usable cursor, or if the tree changed under it, walk from the
-    // mount root: that walk reports what the path now is.
-    let dir = match reached {
-        Some(dir) => dir,
-        None => walk.open_path(host, root, parents)?,
-    };
+    let dir = walk.reach(host, root, parents, parent)?;
     let stat = metadata::present(host.host_fstatat(dir, name, wasm_posix_shared::flags::AT_SYMLINK_NOFOLLOW)?);
     let cursor = (stat.st_mode & S_IFMT == S_IFDIR).then_some(HostCursor {
         mount_root: root,
@@ -844,6 +856,21 @@ pub fn symlink(host: &mut dyn HostIO, target: &[u8], link_path: &[u8]) -> Result
     with_parent(host, link_path, |host, dir, name| {
         host.host_symlinkat(target, dir, name)
     })
+}
+
+/// [`readlink`] of a symlink a walk stopped at. `parent` is the walk's cursor
+/// for the directory that holds it.
+pub fn readlink_from(
+    host: &mut dyn HostIO,
+    path: &[u8],
+    parent: Option<HostCursor>,
+    walk: &mut HostWalk,
+    buf: &mut [u8],
+) -> Result<usize, Errno> {
+    let (root, components) = locate(path)?;
+    let (&name, parents) = components.split_last().ok_or(Errno::EINVAL)?;
+    let dir = walk.reach(host, root, parents, parent)?;
+    host.host_readlinkat(dir, name, buf)
 }
 
 /// `readlink(2)`.
