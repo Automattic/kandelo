@@ -88,6 +88,7 @@ pub(crate) struct Imports<'p> {
     /// Program globals, after the resume globals.
     globals: BTreeMap<(u32, u32), u32>,
     tables: BTreeMap<(u32, u32), u32>,
+    /// One entry for all programs, which share their memory.
     memories: BTreeMap<(u32, u32), u32>,
     tags: BTreeMap<(u32, u32), u32>,
     /// The host's tag for its own exceptions, before the programs' tags, when
@@ -499,7 +500,12 @@ impl Reencode for Imports<'_> {
         Ok(allocate(&mut self.tables, key, 0))
     }
     fn memory_index(&mut self, m: u32) -> Result<u32, wasm_encoder::reencode::Error> {
-        let key = self.key(m);
+        // The programs of one stack are modules of one process and share its
+        // memory, so it is imported from the first that needs it. WHY: each
+        // further import would make this a multi-memory module, which Safari
+        // cannot run before 27.3.
+        let known = self.memories.keys().find(|&&(_, index)| index == m).copied();
+        let key = known.unwrap_or(self.key(m));
         Ok(allocate(&mut self.memories, key, 0))
     }
     fn tag_index(&mut self, t: u32) -> Result<u32, wasm_encoder::reencode::Error> {

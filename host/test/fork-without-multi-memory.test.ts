@@ -12,6 +12,8 @@ import {
 // since 18.4 (docs/browser-support.md). In the versions between, fork and the
 // loader reach the kernel's memory in JavaScript (host/src/direct/script-bridge.ts).
 // No engine that the tests run in lacks multi-memory, so these switch it off.
+// The code generated to resume a fork must do without it as well; a test in
+// crates/fork-resume/tests/differential.rs checks that.
 const SWITCH = "KANDELO_TEST_NO_MULTI_MEMORY";
 beforeEach(() => { process.env[SWITCH] = "1"; });
 afterEach(() => { delete process.env[SWITCH]; });

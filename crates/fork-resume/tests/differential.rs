@@ -1223,3 +1223,33 @@ fn the_staged_loader_driver_has_resume_sites() -> Result<()> {
     }
     Ok(())
 }
+
+/// Safari runs modules with two memories since 27.3, and the other features
+/// that programs need since 18.4. A program and its libraries have one.
+#[test]
+fn code_for_several_programs_imports_their_memory_once() -> Result<()> {
+    let engine = engine();
+    for fixture in [LOOP_FIXTURE, CATCH_FIXTURE] {
+        let bytes = instrument(&wat::parse_str(fixture)?)?;
+        let module = Module::new(&engine, &bytes)?;
+        let capture = capture(&engine, &module, &[Fork::Unwind])?;
+        let program = Program::parse(&bytes[..], 61).map_err(Error::from_anyhow)?;
+        // The same frames again, as if a library had called the program.
+        let sites = capture.sites();
+        let both: Vec<_> = (0..2).flat_map(|program| sites.iter().map(move |&site| Site { program, ..site })).collect();
+        let generated = fork_resume::generate(&[(&program, &bytes[..]), (&program, &bytes[..])], &both)
+            .map_err(Error::from_anyhow)?;
+        let mut memories = 0;
+        for payload in wasmparser::Parser::new(0).parse_all(&generated.bytes) {
+            if let wasmparser::Payload::ImportSection(imports) = payload? {
+                for import in imports.into_imports() {
+                    memories += u32::from(matches!(import?.ty, wasmparser::TypeRef::Memory(_)));
+                }
+            }
+        }
+        ensure!(memories == 1, "{memories} memories");
+        wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all().difference(wasmparser::WasmFeatures::MULTI_MEMORY))
+            .validate_all(&generated.bytes)?;
+    }
+    Ok(())
+}
