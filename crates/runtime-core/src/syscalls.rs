@@ -18525,6 +18525,24 @@ pub fn sys_renameat(
     newdirfd: i32,
     newpath: &[u8],
 ) -> Result<(), Errno> {
+    sys_renameat2(proc, host, olddirfd, oldpath, newdirfd, newpath, 0)
+}
+
+/// renameat2: renameat with flags. Only RENAME_NOREPLACE is supported.
+pub fn sys_renameat2(
+    proc: &mut Process,
+    host: &mut dyn HostIO,
+    olddirfd: i32,
+    oldpath: &[u8],
+    newdirfd: i32,
+    newpath: &[u8],
+    flags: u32,
+) -> Result<(), Errno> {
+    use wasm_posix_shared::flags::RENAME_NOREPLACE;
+
+    if flags & !RENAME_NOREPLACE != 0 {
+        return Err(Errno::EINVAL);
+    }
     let old_entry = resolve_at_path(proc, host, olddirfd, oldpath, PathResolveOptions::NOFOLLOW)?;
     let new_options = if old_entry
         .stat
@@ -18534,7 +18552,11 @@ pub fn sys_renameat(
     } else {
         PathResolveOptions::CREATE_ENTRY
     };
-    let new_resolved = resolve_at_path(proc, host, newdirfd, newpath, new_options)?.path;
+    let new_entry = resolve_at_path(proc, host, newdirfd, newpath, new_options)?;
+    if flags & RENAME_NOREPLACE != 0 && new_entry.stat.is_some() {
+        return Err(Errno::EEXIST);
+    }
+    let new_resolved = new_entry.path;
     let old_resolved = old_entry.path;
     begin_entry_change(host, &[&old_resolved, &new_resolved])?;
     // See sys_rename: both endpoints on tmpfs → in-kernel rename; a mix → EXDEV.
@@ -46038,6 +46060,21 @@ impl HostIO for TrackingHostIO {
         let result = sys_mkdirat(&mut proc, &mut host, dirfd, b"newdir", 0o755);
         assert!(result.is_ok());
         assert_eq!(host.last_mkdir_path, b"/home/dir/newdir");
+    }
+
+    #[test]
+    fn test_renameat2_flags() {
+        const RENAME_NOREPLACE: u32 = 1;
+        const RENAME_EXCHANGE: u32 = 2;
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        host.set_missing_path(b"/tmp/free");
+        let mut rename = |new: &[u8], flags| {
+            sys_renameat2(&mut proc, &mut host, AT_FDCWD, b"/tmp/old", AT_FDCWD, new, flags)
+        };
+        assert_eq!(rename(b"/tmp/taken", RENAME_NOREPLACE), Err(Errno::EEXIST));
+        assert_eq!(rename(b"/tmp/taken", RENAME_EXCHANGE), Err(Errno::EINVAL));
+        assert_eq!(rename(b"/tmp/free", RENAME_NOREPLACE), Ok(()));
     }
 
     #[test]

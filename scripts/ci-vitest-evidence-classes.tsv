@@ -484,6 +484,7 @@ host/test/readdir-atomicity.test.ts	source-only
 host/test/realpath.test.ts	prepared-product
 host/test/remote-segment-guest.test.ts	prepared-product
 host/test/remote-tcp-guest.test.ts	prepared-product
+host/test/renameat2.test.ts	prepared-product
 host/test/retirement-checks.test.ts	prepared-product
 host/test/retro-emulators-cli-smoke.test.ts	prepared-product
 host/test/reusable-kernel-export-stack.test.ts	prepared-product
