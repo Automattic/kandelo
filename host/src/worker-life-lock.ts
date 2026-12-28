@@ -31,3 +31,22 @@ export async function holdWorkerLifeLock(
   held();
   return release;
 }
+
+/** A Web Lock that every process and pthread Worker on JavaScriptCore shares. */
+export const WORKER_EXISTS_LOCK = "kandelo-worker-exists";
+
+/**
+ * Hold `WORKER_EXISTS_LOCK` for as long as this Worker exists.
+ *
+ * [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] There, a
+ * Worker ends only once each of its instances was collected
+ * (wasm-instance-retention.ts). One that the host's code still refers to by
+ * mistake keeps the Worker, and the memory of its process, for good, and no
+ * program notices. The engine releases the lock when it ends the Worker, so
+ * whoever asks for it alone learns that every Worker has ended
+ * (apps/browser-demos/test/ended-workers.spec.ts).
+ */
+export function holdWorkerExistsLock(): void {
+  void globalThis.navigator?.locks?.request(WORKER_EXISTS_LOCK, { mode: "shared" }, () => new Promise(() => {}))
+    .catch((error: unknown) => console.warn("[worker-life-lock]", error));
+}

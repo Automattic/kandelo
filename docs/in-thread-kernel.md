@@ -919,6 +919,12 @@ instance that stays reachable is a leak, which the Worker reports every
 30 s, and the drain slows to one turn a second after 1,024 turns without
 progress.
 
+Such a leak shows in no program, only in memory. For tests, each Worker also
+shares the Web Lock `kandelo-worker-exists` for as long as it exists
+(`holdWorkerExistsLock`), and the engine grants that lock to one alone once
+the last Worker is gone. `ended-workers.spec.ts` waits for that after one
+program of each kind that keeps instances in its own way.
+
 If the Worker's activation has returned (its life lock was released), its
 fence follows at once and the supervisor answers the kernel after it, so
 the kernel sees an exact retirement. Otherwise the Worker is still running
