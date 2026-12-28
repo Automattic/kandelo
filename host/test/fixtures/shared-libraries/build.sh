@@ -104,6 +104,10 @@ program "$OUT/program-data" $STATIC_CC -O2 "$SRC/program-data.c" -L"$OUT/link" -
 $STATIC_CC -O2 -fPIC -shared "$SRC/leaving.c" -Wl,-soname,libleaving.so.1 -o "$OUT/link/libleaving.so"
 instrument --entry env.fork "$OUT/link/libleaving.so" -o "$OUT/libleaving.so.1"
 program "$OUT/program-leaving" $STATIC_CC -O2 "$SRC/program-leaving.c" -ldl
+# A library with pthread_atfork() handlers, and a program that unloads it.
+$STATIC_CC -O2 -fPIC -shared "$SRC/forking.c" -Wl,-soname,libforking.so.1 -o "$OUT/link/libforking.so"
+instrument --entry env.fork "$OUT/link/libforking.so" -o "$OUT/libforking.so.1"
+program "$OUT/program-forking" $STATIC_CC -O2 "$SRC/program-forking.c" -ldl -pthread
 # A program that opens the libraries by name instead of linking them.
 program "$OUT/program-c" $STATIC_CC -O2 -ldl "$SRC/program-c.c" -Wl,--export-dynamic \
     $(printf -- "-Wl,-u,%s " puts fflush strcat strstr dlclose __cxa_atexit)
