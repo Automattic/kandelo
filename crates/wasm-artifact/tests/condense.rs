@@ -64,8 +64,8 @@ fn programs(directory: &Path, found: &mut Vec<std::path::PathBuf>) {
     }
 }
 
-/// `KANDELO_ARTIFACT_POLICY_CORPUS` adds directories of built programs, as for
-/// `host/test/artifact-policy-parity.test.ts`.
+/// `KANDELO_ARTIFACT_POLICY_CORPUS` adds directories of built programs,
+/// separated by colons.
 #[test]
 fn built_programs_answer_the_same() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");

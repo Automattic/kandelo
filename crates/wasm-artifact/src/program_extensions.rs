@@ -671,6 +671,8 @@ mod tests {
                 klog::IMPORT,
                 "func (param i32 i32 i32) (result i32)",
             ),
+            // Retired; `kandelo.kgpu.v2` replaced it.
+            ("kandelo.kgpu.v1", "__kandelo_kgpu_v1", "func (param i32 i32 i32) (result i32)"),
             ("kandelo.psync.v2", psync::IMPORT, "func (param i32 i32 i32) (result i32)"),
             ("env", psync::IMPORT, "func (param i32 i32 i32) (result i32)"),
             (psync::MODULE, psync::IMPORT, "func (param i32 i32) (result i32)"),
@@ -902,5 +904,57 @@ mod tests {
         };
         assert!(wide(&wide_imports).is_empty(), "{:?}", wide(&wide_imports));
         assert!(!wide(&imports).is_empty());
+    }
+
+    /// What declares each interface, without the sections and tables that it
+    /// needs too: only the failures of the imports are looked at.
+    #[test]
+    fn a_program_resumes_its_continuations_one_way() {
+        let import = |module: &str, name: &str, types: &str| format!(r#"(import "{module}" "{name}" (func {types}))"#);
+        let failures = |imports: &[&String], memory: &str, supported: &[&str]| {
+            let imports: String = imports.iter().map(|import| import.as_str()).collect();
+            let bytes = wat::parse_str(format!("(module {imports} (memory {memory} 1))")).unwrap();
+            describe_failures(&read_artifact_facts(&bytes).unwrap(), supported).join("\n")
+        };
+        let sites = "(param i32 i32) (result i32)";
+        let fork = import(fork_resume::MODULE, fork_resume::FRAME_COMMIT, "(param i32)");
+        let in_fork = import(fork_resume::MODULE, fork_resume::CONTINUATION_SITES, sites);
+        let first = import(continuation_resume::MODULE, continuation_resume::SITES, sites);
+        let second = import(continuation_resume2::MODULE, continuation_resume2::SITES, sites);
+        let third = import(continuation_resume3::MODULE, continuation_resume3::SITES, "(param i32 i32 i32) (result i32)");
+        for beside in [[&fork, &second], [&fork, &third], [&fork, &in_fork]] {
+            assert!(!failures(&beside, "", IMPLEMENTED).contains("mixes"), "{beside:?}");
+        }
+        for mixed in [[&fork, &first], [&in_fork, &second], [&in_fork, &third], [&first, &second], [&first, &third], [&second, &third]] {
+            assert!(failures(&mixed, "", IMPLEMENTED).contains("mixes"), "{mixed:?}");
+        }
+
+        let wide = import(continuation_resume3::MODULE, continuation_resume3::SITES, "(param i32 i64 i32) (result i32)");
+        let signature = "incompatible function signature";
+        assert!(!failures(&[&third], "", IMPLEMENTED).contains(signature));
+        assert!(failures(&[&third], "i64", IMPLEMENTED).contains(signature));
+        assert!(!failures(&[&wide], "i64", IMPLEMENTED).contains(signature));
+        assert!(failures(&[&wide], "", IMPLEMENTED).contains(signature));
+        assert!(failures(&[&third], "", &[]).contains("unsupported required program extension"));
+    }
+
+    #[test]
+    fn a_library_declares_what_its_continuations_need() {
+        let library = continuation_library::MODULE;
+        let failures = |body: &str, supported: &[&str]| {
+            let bytes = wat::parse_str(format!("(module {body} (memory 1))")).unwrap();
+            describe_failures(&read_artifact_facts(&bytes).unwrap(), supported).join("\n")
+        };
+        let commit = format!(r#"(import "{library}" "{}" (func (param i32)))"#, continuation_library::COMMIT);
+        let accepted = format!(
+            r#"{commit} (import "{library}" "{}" (global i32)) (import "{library}" "{}" (table 1 funcref))"#,
+            continuation_library::ACTIVATION, continuation_library::SITES_TABLE,
+        );
+        assert_eq!(failures(&accepted, IMPLEMENTED), "");
+        assert!(failures(&accepted, &[]).contains("unsupported required program extension"));
+        assert!(failures(&commit.replace("(param i32)", ""), IMPLEMENTED).contains("incompatible function signature"));
+        // The name of a global.
+        assert!(failures(&commit.replace(continuation_library::COMMIT, continuation_library::KIND), IMPLEMENTED)
+            .contains("unsupported import in program extension"));
     }
 }

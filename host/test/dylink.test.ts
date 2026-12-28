@@ -8,7 +8,6 @@ import {
   createLongjmpTag,
   dylinkActivationOwnerRole,
   dylinkRefusesMapping,
-  parseDylinkSection,
   loadSharedLibrary,
   loadSharedLibrarySync,
   DynamicLinker,
@@ -31,9 +30,9 @@ import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { LINKED_FRAME_FORMAT_SECTION } from "../src/fork-continuation";
-import { ABI_VERSION } from "../src/generated/abi";
+import { ABI_VERSION, WPK_FORK_CAP_ON_DEMAND_RESUME } from "../src/generated/abi";
 import { ForkAnyrefTransitTable } from "../src/fork-anyref-transit";
-import { registerWasmModuleReflection } from "../src/wasm-module-reflection";
+import { registerDecodedWasmModuleReflection } from "../src/wasm-module-reflection";
 import { RESUME_MAP_IMPORTS } from "../src/program-extensions";
 import { continuationLibraryImports } from "../src/continuation-library";
 import {
@@ -49,6 +48,8 @@ import {
   createForkUnwindTag,
   FORK_UNWIND_TAG_IMPORT_NAME,
 } from "../src/fork-unwind-transport";
+
+import { readLibrary } from "./support/wasm-reader";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const forkInstrument = join(repoRoot, "scripts", "run-wasm-fork-instrument.sh");
@@ -539,11 +540,10 @@ describe.skipIf(!hasCompiler())("dylink.0 parser", () => {
       `int add(int a, int b) { return a + b; }`,
       "simple",
     );
-    const metadata = parseDylinkSection(wasmBytes);
-    expect(metadata).not.toBeNull();
-    expect(metadata!.memorySize).toBe(0); // No static data
-    expect(metadata!.tableSize).toBe(1);  // Canonical slot for the exported add
-    expect(metadata!.neededDynlibs).toEqual([]);
+    const { metadata } = readLibrary(wasmBytes);
+    expect(metadata.memorySize).toBe(0); // No static data
+    expect(metadata.tableSize).toBe(1);  // Canonical slot for the exported add
+    expect(metadata.neededDynlibs).toEqual([]);
   });
 
   it("parses a library with static data", () => {
@@ -555,9 +555,8 @@ describe.skipIf(!hasCompiler())("dylink.0 parser", () => {
       `,
       "with-data",
     );
-    const metadata = parseDylinkSection(wasmBytes);
-    expect(metadata).not.toBeNull();
-    expect(metadata!.memorySize).toBeGreaterThan(0); // Has static data
+    const { metadata } = readLibrary(wasmBytes);
+    expect(metadata.memorySize).toBeGreaterThan(0); // Has static data
   });
 
   it("tells a weak import from a required one", () => {
@@ -570,22 +569,21 @@ describe.skipIf(!hasCompiler())("dylink.0 parser", () => {
       `,
       "weak-import",
     );
-    expect(parseDylinkSection(wasmBytes)!.weakImports).toEqual(new Set(["optional"]));
+    expect(readLibrary(wasmBytes).metadata.weakImports).toEqual(new Set(["optional"]));
   });
 
-  it("returns null for non-shared-library Wasm", () => {
+  it("refuses Wasm that is no shared library", () => {
     // A minimal valid Wasm module (magic + version + empty)
     const normalWasm = new Uint8Array([
       0x00, 0x61, 0x73, 0x6d, // magic
       0x01, 0x00, 0x00, 0x00, // version
       0x01, 0x04, 0x01, 0x60, 0x00, 0x00, // type section
     ]);
-    const metadata = parseDylinkSection(normalWasm);
-    expect(metadata).toBeNull();
+    expect(() => readLibrary(normalWasm)).toThrow();
   });
 
-  it("returns null for non-Wasm data", () => {
-    expect(parseDylinkSection(new Uint8Array([1, 2, 3]))).toBeNull();
+  it("refuses data that is no Wasm", () => {
+    expect(() => readLibrary(new Uint8Array([1, 2, 3]))).toThrow();
   });
 });
 
@@ -604,6 +602,7 @@ describe.skipIf(!hasCompiler())("shared library loading", () => {
       heapPointer: { value: 1024 }, // Start heap at 1KB
       globalSymbols: new Map(),
       got: new Map(),
+      readLibrary,
       loadedLibraries: new Map(),
     };
   }
@@ -707,9 +706,8 @@ describe.skipIf(!hasCompiler())("shared library loading", () => {
       "funcptr",
     );
 
-    const metadata = parseDylinkSection(wasmBytes);
-    expect(metadata).not.toBeNull();
-    expect(metadata!.tableSize).toBeGreaterThan(0); // Function pointer array needs table slots
+    const { metadata } = readLibrary(wasmBytes);
+    expect(metadata.tableSize).toBeGreaterThan(0); // Function pointer array needs table slots
 
     const options = createLoadOptions();
     const lib = await loadSharedLibrary("libfuncptr.so", wasmBytes, options);
@@ -739,6 +737,7 @@ describe.skipIf(!hasCompiler())("shared library loading", () => {
         heapPointer: { value: 65536 * 2 },
         globalSymbols: new Map<string, Function | WebAssembly.Global>([["host_service", host]]),
         got: new Map(),
+        readLibrary,
         loadedLibraries: new Map(),
         routeFunctionImport: (imported, implementation) => {
           routed.push(imported.name);
@@ -845,6 +844,7 @@ describe.skipIf(!hasCompiler("wasm64posix-cc") || !hasMemory64Runtime())(
         heapPointer: { value: 65535 },
         globalSymbols: new Map(),
         got: new Map(),
+        readLibrary,
         loadedLibraries: new Map(),
         ptrWidth: 8,
       };
@@ -919,6 +919,7 @@ describe.skipIf(!hasCompiler())("synchronous loading (loadSharedLibrarySync)", (
       heapPointer: { value: 1024 },
       globalSymbols: new Map(),
       got: new Map(),
+      readLibrary,
       loadedLibraries: new Map(),
     };
   }
@@ -953,6 +954,7 @@ function createSideForkLoadOptions(): LoadSharedLibraryOptions {
     heapPointer: { value: 1024 },
     globalSymbols: new Map(),
     got: new Map(),
+    readLibrary,
     loadedLibraries: new Map(),
   };
 }
@@ -1647,6 +1649,18 @@ describe("side-module fork contract", () => {
     expect(readForkInstrumentCapabilities(module)).toBe(
       FORK_CAP_SIDE_ENTRY | FORK_CAP_ACTIVATION_STATE_SAFE,
     );
+  });
+
+  it("accepts the on-demand capability only beside the import that declares it", () => {
+    const claim = (declared: boolean, flags: number) =>
+      readForkInstrumentCapabilityClaim(new WebAssembly.Module(buildDylinkWat(`
+        (module ${declared ? `(import "${FORK_RESUME_MODULE}" "${FORK_RESUME_FRAME_COMMIT}" (func (param i32)))` : ""})
+      `, `on-demand-${declared}-${flags}`, flags) as unknown as BufferSource));
+    expect(claim(true, WPK_FORK_CAP_ON_DEMAND_RESUME).flags)
+      .toBe(FORK_CAP_ACTIVATION_STATE_SAFE | WPK_FORK_CAP_ON_DEMAND_RESUME);
+    expect(claim(false, 0).flags).toBe(FORK_CAP_ACTIVATION_STATE_SAFE);
+    expect(() => claim(false, WPK_FORK_CAP_ON_DEMAND_RESUME)).toThrow(/unknown fork-instrument capability flags/);
+    expect(() => claim(true, 0)).toThrow(`${FORK_RESUME_MODULE} requires the on-demand resume capability bit`);
   });
 
   it("rejects a malformed marker even during the ABI-16 compatibility window", () => {
@@ -2639,6 +2653,7 @@ describe("dylink replay layout and rollback", () => {
       heapPointer: { value: 1024 },
       globalSymbols: new Map(),
       got: new Map(),
+      readLibrary,
       loadedLibraries: new Map(),
       ptrWidth: 8,
     });
@@ -2838,6 +2853,7 @@ describe.skipIf(!hasCompiler())("DynamicLinker", () => {
       heapPointer: { value: 1024 },
       globalSymbols: new Map(),
       got: new Map(),
+      readLibrary,
       loadedLibraries: new Map(),
     });
   }
@@ -2877,6 +2893,7 @@ describe.skipIf(!hasCompiler())("DynamicLinker", () => {
       heapPointer: { value: 1024 },
       globalSymbols: new Map(),
       got: new Map(),
+      readLibrary,
       loadedLibraries: new Map(),
     });
     const wasmBytes = buildDylinkWat(`
@@ -2963,6 +2980,7 @@ describe.skipIf(!hasCompiler())("DynamicLinker", () => {
       heapPointer: { value: 1024 },
       globalSymbols: new Map(),
       got: new Map(),
+      readLibrary,
       loadedLibraries: new Map(),
     });
     const token = parent.beginDlopenSync(
@@ -3000,6 +3018,7 @@ describe.skipIf(!hasCompiler())("DynamicLinker", () => {
       heapPointer: { value: 1024 },
       globalSymbols: new Map(),
       got: new Map(),
+      readLibrary,
       loadedLibraries: new Map(),
     });
     child.reconcileForkModules(archived);
@@ -3108,6 +3127,7 @@ describe.skipIf(!hasCompiler())("DynamicLinker", () => {
         heapPointer: { value: 1024 },
         globalSymbols: new Map(),
         got: new Map(),
+        readLibrary,
         loadedLibraries: new Map(),
       });
     const parent = makeLinker(parentTable);
@@ -3166,6 +3186,7 @@ describe.skipIf(!hasCompiler())("DynamicLinker", () => {
           heapPointer: { value: 1024 },
           globalSymbols: new Map(),
           got: new Map(),
+          readLibrary,
           loadedLibraries: new Map(),
         }),
       };
@@ -3404,6 +3425,7 @@ describe.skipIf(!hasCompiler())("DynamicLinker", () => {
       heapPointer: { value: 1024 },
       globalSymbols: new Map([["main_data", mainData]]),
       got: new Map(),
+      readLibrary,
       loadedLibraries: new Map(),
     });
 
@@ -3436,6 +3458,7 @@ describe.skipIf(!hasCompiler())("DynamicLinker", () => {
       },
       globalSymbols: new Map(),
       got: new Map(),
+      readLibrary,
       loadedLibraries: new Map(),
     });
     const wasmBytes = buildSharedLib(
@@ -3489,6 +3512,7 @@ describe.skipIf(!hasCompiler())("DynamicLinker", () => {
       deallocateMemory: () => {},
       globalSymbols: new Map(),
       got: new Map(),
+      readLibrary,
       loadedLibraries: new Map(),
     });
     const handle = parent.dlopenSync("libfork-allocation.so", wasmBytes);
@@ -3539,6 +3563,7 @@ describe.skipIf(!hasCompiler())("DynamicLinker", () => {
       },
       globalSymbols: new Map(),
       got: new Map(),
+      readLibrary,
       loadedLibraries: new Map(),
     });
     child.reconcileForkModules(forkState);
@@ -3645,6 +3670,7 @@ describe.skipIf(!hasWat2Wasm())("weak self-import handling", () => {
       heapPointer: { value: 1024 },
       globalSymbols: new Map(),
       got: new Map(),
+      readLibrary,
       loadedLibraries: new Map(),
     };
   }
@@ -3741,7 +3767,9 @@ describe("dylinkRefusesMapping", () => {
     const registered = (name: string): WebAssembly.Module => {
       const bytes = importingBytes("kernel", name);
       const module = new WebAssembly.Module(bytes);
-      registerWasmModuleReflection(module, bytes);
+      registerDecodedWasmModuleReflection(module, () => ({
+        imports: [{ module: "kernel", name, kind: "function" }],
+      }));
       return module;
     };
     const forking = registered("kernel_fork");

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  registerWasmModuleReflection,
+  registerDecodedWasmModuleReflection,
   wasmModuleExports,
   wasmModuleImports,
 } from "../src/wasm-module-reflection";
@@ -23,9 +23,12 @@ const fixture = new Uint8Array([
 ]).buffer;
 
 describe("exact Wasm module reflection", () => {
-  it("uses registered artifact descriptors when engine reflection is unavailable", () => {
+  it("uses registered descriptors when engine reflection is unavailable", () => {
     const module = new WebAssembly.Module(fixture);
-    registerWasmModuleReflection(module, fixture);
+    registerDecodedWasmModuleReflection(module, () => ({
+      imports: [{ module: "env", name: "callback", kind: "function" }],
+      exports: [{ name: "callback", kind: "function" }],
+    }));
     const imports = vi.spyOn(WebAssembly.Module, "imports").mockImplementation(
       () => {
         throw new TypeError("engine cannot reflect this module");
@@ -51,7 +54,7 @@ describe("exact Wasm module reflection", () => {
     }
   });
 
-  it("retains native reflection for modules without registered bytes", () => {
+  it("retains native reflection for modules without registered descriptors", () => {
     const module = new WebAssembly.Module(fixture);
 
     expect(wasmModuleImports(module)).toEqual(

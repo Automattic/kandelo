@@ -23,7 +23,7 @@ export interface ArtifactPolicyOptions {
 interface Verdict { failures: string[]; abiMarkerMissing: boolean; complete: boolean }
 
 function ask<Key extends keyof Verdict>(
-  bytes: ArrayBuffer | Uint8Array, mode: "inspect" | "complete", options: ArtifactPolicyOptions = {},
+  bytes: ArrayBuffer | Uint8Array, mode: "inspect" | "contract" | "complete", options: ArtifactPolicyOptions = {},
 ): Pick<Verdict, Key> {
   const directory = mkdtempSync(join(tmpdir(), "artifact-policy-"));
   try {
@@ -44,3 +44,6 @@ export const artifactPolicyFailures = (bytes: ArrayBuffer | Uint8Array, options?
   inspectArtifact(bytes, options).failures;
 export const hasCompleteForkInstrumentation = (bytes: ArrayBuffer | Uint8Array): boolean =>
   ask<"complete">(bytes, "complete").complete;
+/** What is wrong with the fork runtime of an artifact, whatever else it is. */
+export const forkContractFailures = (bytes: ArrayBuffer | Uint8Array): string[] =>
+  ask<"failures">(bytes, "contract").failures;

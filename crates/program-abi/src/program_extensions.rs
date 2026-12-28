@@ -415,8 +415,7 @@ pub mod loader_v2 {
 
     /// Whether `module` is one a library can declare it provides: not
     /// `env`, not a `GOT.` relocation module and not a `kandelo.`
-    /// extension, which the host supplies itself. The host's copy of this
-    /// test reads these constants (host/src/program-extensions.ts).
+    /// extension, which the host supplies itself.
     pub fn is_provided_module(module: &str) -> bool {
         module != PROGRAM_MODULE
             && !module.starts_with(RELOCATION_MODULE_PREFIX)
@@ -427,8 +426,8 @@ pub mod loader_v2 {
     /// binding for every function import from a provided module
     /// ([`is_provided_module`]), such as N-API's `napi`. The one
     /// definition of which imports a v2 program or library must provide:
-    /// the host's INSPECT reads the same constants and the build's export
-    /// check (`xtask side-module-imports`) calls this.
+    /// INSPECT (`wasm_artifact::library`) and the build's export check
+    /// (`xtask side-module-imports`) call this.
     pub fn program_binding(module: &str, name: &str, function: bool, global: bool) -> Option<u32> {
         if function && is_provided_module(module) {
             return Some(BIND_DIRECT);

@@ -51,12 +51,11 @@ pub struct ArtifactPolicy<'a> {
 /// `kernel.kernel_fork`; this chooses whether the policy asks at all.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum ForkContractCheck {
-    /// Do not judge it. The default, and what the kernel's image policy uses,
-    /// whose host still judges the contract in `host/src/constants.ts`.
+    /// Do not judge it.
     #[default]
     Skip,
     /// Judge it unless the module is an unlinked relocatable object, which
-    /// has not been instrumented yet. The TypeScript policy's default.
+    /// has not been instrumented yet.
     UnlessRelocatableObject,
     /// Judge it.
     Always,
@@ -125,8 +124,6 @@ pub fn describe_facts_policy_failures_with_extensions(
     policy: &ArtifactPolicy<'_>,
     supported: &[&str],
 ) -> ArtifactPolicyReport {
-    // The failures are reported in the order `host/src/constants.ts` reports
-    // them, so the differential parity test can compare the two lists.
     let mut report = ArtifactPolicyReport::default();
 
     if facts.contains_legacy_asyncify {

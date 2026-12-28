@@ -8,14 +8,17 @@
  * exercised here.
  */
 import { describe, expect, it, vi } from "vitest";
-import { buildDlopenImports } from "../src/worker-main";
-import { describeProgramExtensionFailures, isProvidedImportModule, type LoaderVersion } from "../src/program-extensions";
+import { buildDlopenImports, setLibraryReader } from "../src/worker-main";
+import type { LoaderVersion } from "../src/program-extensions";
 import { processDataView, readProcessBytes, writeProcessBytes } from "../src/process-memory-views";
 import {
   LOADER_IMPORT, LOADER_MODULE, LOADER2_ADVANCE, LOADER2_IMPORT, LOADER2_INSPECT, LOADER2_MAP,
   LOADER2_MODULE, LOADER2_REASON, LOADER3_IMPORT, LOADER3_INSPECT_VERSION, LOADER3_MAP_VERSION, LOADER3_MODULE,
   LOADER3_NAME_VERSION,
 } from "../src/generated/program-extensions";
+import { readLibraryFile } from "./support/wasm-reader";
+
+setLibraryReader(readLibraryFile);
 
 // The guest-mapping path allocates its fork archive with mmap requests on
 // the Worker's channel. Stand in for the kernel: a bump allocator above the
@@ -225,31 +228,6 @@ describe("kandelo.loader.v2", () => {
     expect(declared.call(1, LOADER2_INSPECT, [SOURCE, SIDE_MODULE.length, METADATA, 1024])).toBe(-22);
   });
 
-  it("admits one loader version per program, as the Rust policy does", () => {
-    const loader = (module: string, importName: string) => ({
-      imports: [{ module, name: importName, kind: "function" }],
-      functions: [{ module, name: importName, signature: { params: [0x7f, 0x7f, 0x7f], results: [0x7f] } }],
-    });
-    const v1 = loader(LOADER_MODULE, LOADER_IMPORT), v2 = loader(LOADER2_MODULE, LOADER2_IMPORT);
-    expect(describeProgramExtensionFailures(v1.imports, v1.functions, [4])).toEqual([]);
-    expect(describeProgramExtensionFailures(v2.imports, v2.functions, [4])).toEqual([]);
-    expect(describeProgramExtensionFailures(
-      [...v1.imports, ...v2.imports], [...v1.functions, ...v2.functions], [4],
-    )).toEqual([`artifact mixes ${LOADER_MODULE} with ${LOADER2_MODULE}`]);
-    const v3 = loader(LOADER3_MODULE, LOADER3_IMPORT);
-    expect(describeProgramExtensionFailures(v3.imports, v3.functions, [4])).toEqual([]);
-    expect(describeProgramExtensionFailures(
-      [...v2.imports, ...v3.imports], [...v2.functions, ...v3.functions], [4],
-    )).toEqual([`artifact mixes ${LOADER2_MODULE} with ${LOADER3_MODULE}`]);
-    const abi56 = loader("env", "__wasm_dlopen");
-    expect(describeProgramExtensionFailures(
-      [...v2.imports, ...abi56.imports], [...v2.functions, ...abi56.functions], [4],
-    )).toContain("artifact mixes the ABI-56 loader with the process-owned loader");
-    // Only the version's own import name is admitted.
-    const crossed = loader(LOADER2_MODULE, LOADER_IMPORT);
-    expect(describeProgramExtensionFailures(crossed.imports, crossed.functions, [4])).not.toEqual([]);
-  });
-
   it("answers requests by file version only through v3, and only for a held library", () => {
     const { call } = loaderFixture(3);
     // v3 keeps v2's rows.
@@ -261,11 +239,5 @@ describe("kandelo.loader.v2", () => {
     for (const action of [LOADER3_INSPECT_VERSION, LOADER3_MAP_VERSION, LOADER3_NAME_VERSION]) {
       expect(older.call(2, action, [7, METADATA, 4, 0])).toBe(-22);
     }
-  });
-
-  it("binds provided modules but never env, relocations or extensions", () => {
-    expect(["napi", "wasi_snapshot_preview1"].every(isProvidedImportModule)).toBe(true);
-    expect(["env", "GOT.func", "GOT.mem", LOADER2_MODULE, "kandelo.stack.v2"].some(isProvidedImportModule))
-      .toBe(false);
   });
 });

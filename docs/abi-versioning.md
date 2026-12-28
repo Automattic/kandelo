@@ -5446,3 +5446,11 @@ kernel tells the person as for another ABI version. Before, such a program
 replaced the caller and then ended at once.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 161
+
+The reader of Wasm files that the kernel carries answers about shared libraries,
+too (`wr_library`): all that the JavaScript dynamic linker asks of a library, and
+the record that libc reads of it before it maps it.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

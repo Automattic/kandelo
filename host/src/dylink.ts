@@ -18,13 +18,12 @@ import {
   FORK_RESUME_MODULE,
   FORK_TABLES_MODULE,
   LOADER_PROGRAM_EXPORTS,
+  RESERVED_MODULE_PREFIX,
   MEMORY_GROUP_GROWTH_IMPORT,
   MEMORY_GROUP_GROWTH_MODULE,
   MEMORY_GROUP_IMPORT,
   MEMORY_GROUP_MODULE,
-  MEMORY_GROUP_SECTION,
 } from "./generated/program-extensions";
-import { describeProgramExtensionFailures } from "./program-extensions";
 import {
   checkSideModuleForkContract,
   type ForkSideModuleContract,
@@ -41,14 +40,8 @@ import {
   WPK_FORK_REQUIRED_EXPORTS,
 } from "./generated/abi";
 import {
-  describeWasmForkArtifactContractFailures,
-  detectPtrWidth,
-  extractAbiVersion,
   acceptedForkCapabilities,
   forkResumeDeclarationFailure,
-  readWasmExportDescriptors,
-  readWasmFunctionImports,
-  readWasmImportDescriptors,
   type WasmFunctionImportType,
   WPK_FORK_CORE_FRAME_IMPORT_NAMES,
 } from "./constants";
@@ -59,10 +52,12 @@ import {
 } from "./fork-unwind-transport";
 import {
   libraryFacts, libraryImageOf, ownedModuleBytes, registerLibraryImageReflection, releaseLibraryFacts,
-  type LibraryFacts,
 } from "./library-image";
 import {
-  registerWasmModuleReflection,
+  registerLibraryReflection, withoutStart,
+  type DylinkMetadata, type LibraryBinding, type LibraryFacts,
+} from "./library-facts";
+import {
   wasmModuleExports,
   wasmModuleImports,
 } from "./wasm-module-reflection";
@@ -78,8 +73,6 @@ export const SIDE_STACK_GUARD_IMPORTS: ReadonlySet<string> = new Set([
   "__kandelo_stack_overflow",
 ]);
 
-const GROUPED_SECTION_NAME = new TextEncoder().encode(MEMORY_GROUP_SECTION);
-
 export interface GroupedSideModuleBinding {
   readonly memory: WebAssembly.Memory;
   readonly root: number;
@@ -94,51 +87,35 @@ interface ResolvedGroupedSideModule extends GroupedSideModuleBinding {
   readonly resolveVariant: (name: string, ordinaryBytes: Uint8Array) => Uint8Array;
 }
 
-function moduleDeclaresGroupedMemory(bytes: Uint8Array): boolean {
-  if (
-    bytes.length < 8
-    || bytes[0] !== 0
-    || bytes[1] !== 0x61
-    || bytes[2] !== 0x73
-    || bytes[3] !== 0x6d
-  ) return false;
-  let offset = 8;
-  while (offset < bytes.length) {
-    const id = bytes[offset++]!;
-    let length = 0;
-    let shift = 0;
-    let byte = 0;
-    do {
-      if (offset >= bytes.length || shift > 28) return false;
-      byte = bytes[offset++]!;
-      length += (byte & 0x7f) * 2 ** shift;
-      shift += 7;
-    } while (byte & 0x80);
-    if (length > bytes.length - offset) return false;
-    const section = offset;
-    if (id === 0) {
-      let nameLength = 0;
-      shift = 0;
-      do {
-        if (offset >= section + length || shift > 28) return false;
-        byte = bytes[offset++]!;
-        nameLength += (byte & 0x7f) * 2 ** shift;
-        shift += 7;
-      } while (byte & 0x80);
-      if (
-        nameLength === GROUPED_SECTION_NAME.length
-        && offset + nameLength <= section + length
-        && GROUPED_SECTION_NAME.every((value, index) => bytes[offset + index] === value)
-      ) return true;
-    }
-    offset = section + length;
-  }
-  return false;
-}
-
 /** Variant bytes `resolveVariant` returned in this realm: the loader's own
  *  later steps see them again and must pass them through. */
 const resolvedGroupedVariants = new WeakSet<Uint8Array>();
+
+const factsOfBytes = new WeakMap<Uint8Array, LibraryFacts>();
+
+/** Keep what a reader said of these bytes for the loader, until it has loaded
+ * them. */
+export function rememberLibraryFacts(bytes: Uint8Array, facts: LibraryFacts): void {
+  factsOfBytes.set(bytes, facts);
+}
+
+/** What the library in these bytes says of itself. Throws for any other file. */
+function factsOf(bytes: Uint8Array, options: LoadSharedLibraryOptions): LibraryFacts {
+  const image = libraryImageOf(bytes);
+  if (image) return libraryFacts(image);
+  let facts = factsOfBytes.get(bytes);
+  if (!facts) factsOfBytes.set(bytes, facts = options.readLibrary(bytes));
+  return facts;
+}
+
+/** The facts before anything is loaded, with the library's name in the error. */
+function describe(name: string, bytes: Uint8Array, options: LoadSharedLibraryOptions): LibraryFacts {
+  try {
+    return factsOf(bytes, options);
+  } catch (error) {
+    throw new Error(`${name}: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+  }
+}
 
 function groupedSideModuleBytes(
   name: string,
@@ -163,7 +140,7 @@ function groupedSideModuleBytes(
   // is host-held state that holds the variant the kernel admitted at the
   // original dlopen. A fresh dlopen of such bytes names no library the
   // kernel could check them against.
-  if (moduleDeclaresGroupedMemory(wasmBytes)) {
+  if (factsOf(wasmBytes, options).grouped) {
     if (replay) {
       resolvedGroupedVariants.add(wasmBytes);
       return wasmBytes;
@@ -173,7 +150,7 @@ function groupedSideModuleBytes(
     );
   }
   const variant = binding.resolveVariant(path, wasmBytes);
-  if (!moduleDeclaresGroupedMemory(variant)) {
+  if (!factsOf(variant, options).grouped) {
     throw new Error(`${path}: grouped side module is missing its memory declaration`);
   }
   resolvedGroupedVariants.add(variant);
@@ -205,22 +182,6 @@ function bindGroupedSideModule(
   // start again would rewrite passive data and TLS over that snapshot.
   if (!replay) (sideInit as () => void)();
 }
-
-// dylink.0 sub-section types
-const WASM_DYLINK_MEM_INFO = 1;
-const WASM_DYLINK_NEEDED = 2;
-const WASM_DYLINK_EXPORT_INFO = 3;
-const WASM_DYLINK_IMPORT_INFO = 4;
-
-// Export/import flags
-// These are LLVM's symbol flags (BinaryFormat/Wasm.h): the low two bits are
-// the binding, of which 0x01 is weak and 0x02 local, and WASM_SYMBOL_TLS is
-// 0x100. The TLS constant used to be 0x01, so no TLS export was recognized
-// and a dlsym of a side module's thread-local object answered memoryBase +
-// its TLS offset (slice 7 round 5, found by the fork-child case).
-const WASM_DYLINK_FLAG_TLS = 0x100;
-const WASM_DYLINK_BINDING_MASK = 0x03;
-const WASM_DYLINK_BINDING_WEAK = 0x01;
 
 export const SIDE_MODULE_FORK_EXPORTS = WPK_FORK_REQUIRED_EXPORTS.map(
   ({ name }) => name,
@@ -360,432 +321,6 @@ export function dylinkRefusesMapping(
   return wasmModuleImports(module).some((imp) =>
     imp.module === "kernel" && imp.name === "kernel_clone" && imp.kind === "function"
   );
-}
-
-export interface DylinkMetadata {
-  /** Bytes of linear memory this module needs */
-  memorySize: number;
-  /** Memory alignment as power of 2 */
-  memoryAlign: number;
-  /** Number of indirect function table slots needed */
-  tableSize: number;
-  /** Table alignment as power of 2 */
-  tableAlign: number;
-  /** Dependent shared libraries (like ELF DT_NEEDED) */
-  neededDynlibs: string[];
-  /** Exports that are TLS-related */
-  tlsExports: Set<string>;
-  /** Imports that are weakly bound */
-  weakImports: Set<string>;
-}
-
-/** Read a LEB128 unsigned integer from a DataView. */
-function readVarUint(data: Uint8Array, offset: { value: number }): number {
-  let result = 0;
-  let shift = 0;
-  let byte: number;
-  do {
-    byte = data[offset.value++];
-    result |= (byte & 0x7f) << shift;
-    shift += 7;
-  } while (byte & 0x80);
-  return result >>> 0; // Ensure unsigned
-}
-
-/** Read a UTF-8 string (length-prefixed) from a byte array. */
-function readString(data: Uint8Array, offset: { value: number }): string {
-  const len = readVarUint(data, offset);
-  // [RUNTIME-WORKAROUND: CHROMIUM-TEXTDECODER-REJECTS-SHARED-VIEWS] Decode a
-  // copy, because a library image is shared memory.
-  const bytes = data.slice(offset.value, offset.value + len);
-  offset.value += len;
-  return new TextDecoder().decode(bytes);
-}
-
-/**
- * Reject automatic linear-memory writes before instantiating over a borrow.
- *
- * wasm-ld side modules use passive data plus a guarded start function. An
- * arbitrary active data segment would instead write imported Memory inside
- * WebAssembly.Instance(), before JavaScript can recover from the mutation.
- * The source module has already passed engine validation, so this parser only
- * distinguishes the standardized data-segment encodings.
- */
-function requirePassiveDataSegmentsForBorrowedReplay(
-  wasmBytes: Uint8Array,
-  name: string,
-): void {
-  const offset = { value: 8 };
-  while (offset.value < wasmBytes.length) {
-    const sectionId = wasmBytes[offset.value++]!;
-    const sectionSize = readVarUint(wasmBytes, offset);
-    const sectionEnd = offset.value + sectionSize;
-    if (sectionId !== 11) {
-      offset.value = sectionEnd;
-      continue;
-    }
-    const count = readVarUint(wasmBytes, offset);
-    for (let index = 0; index < count; index++) {
-      const flags = readVarUint(wasmBytes, offset);
-      if (flags !== 1) {
-        throw new Error(
-          `${name}: borrowed replay requires passive data segments; `
-          + `segment ${index} has flags ${flags}`,
-        );
-      }
-      const length = readVarUint(wasmBytes, offset);
-      offset.value += length;
-    }
-    if (offset.value !== sectionEnd) {
-      throw new Error(`${name}: malformed data section during borrowed replay`);
-    }
-    return;
-  }
-}
-
-/**
- * Remove only wasm-ld's recognized memory-initialization start section.
- *
- * WHY: start executes during WebAssembly.Instance() and can write the
- * suspended parent's live Memory. Complete fork replay reconstructs fresh
- * instance globals from ABI 43 state and already owns the parent's initialized
- * bytes, so wasm-ld's exported `__wasm_init_memory` start is unnecessary. An
- * arbitrary start is rejected rather than silently changing its semantics.
- */
-function withoutBorrowedReplayStart(
-  wasmBytes: Uint8Array,
-  name: string,
-): Uint8Array {
-  const retained: Uint8Array[] = [wasmBytes.subarray(0, 8)];
-  const offset = { value: 8 };
-  let retainedLength = 8;
-  let startFunctionIndex: number | undefined;
-  let wasmLdInitFunctionIndex: number | undefined;
-  while (offset.value < wasmBytes.length) {
-    const sectionStart = offset.value;
-    const sectionId = wasmBytes[offset.value++]!;
-    const sectionSize = readVarUint(wasmBytes, offset);
-    const sectionEnd = offset.value + sectionSize;
-    if (sectionId === 8) {
-      startFunctionIndex = readVarUint(wasmBytes, offset);
-      if (offset.value !== sectionEnd) {
-        throw new Error(`${name}: malformed start section during borrowed replay`);
-      }
-    } else {
-      const section = wasmBytes.subarray(sectionStart, sectionEnd);
-      retained.push(section);
-      retainedLength += section.length;
-      if (sectionId === 7) {
-        const exportOffset = { value: offset.value };
-        const exportCount = readVarUint(wasmBytes, exportOffset);
-        for (let index = 0; index < exportCount; index++) {
-          const exportName = readString(wasmBytes, exportOffset);
-          const kind = wasmBytes[exportOffset.value++]!;
-          const exportIndex = readVarUint(wasmBytes, exportOffset);
-          if (exportName === "__wasm_init_memory" && kind === 0) {
-            wasmLdInitFunctionIndex = exportIndex;
-          }
-        }
-      }
-    }
-    offset.value = sectionEnd;
-  }
-  if (startFunctionIndex === undefined) return wasmBytes;
-  if (startFunctionIndex !== wasmLdInitFunctionIndex) {
-    throw new Error(
-      `${name}: borrowed replay cannot suppress unrecognized start function `
-      + `${startFunctionIndex}; expected exported __wasm_init_memory`,
-    );
-  }
-  const result = new Uint8Array(retainedLength);
-  let writeOffset = 0;
-  for (const section of retained) {
-    result.set(section, writeOffset);
-    writeOffset += section.length;
-  }
-  return result;
-}
-
-/**
- * The same module without its start section, and the export that is its start
- * function. Undefined when the module has no start section.
- *
- * WHY: an engine runs a start function while it creates the instance, so an
- * instance could not be created again without running it twice. With the two
- * steps apart, only the instance that is kept runs it. Function indices and
- * every other section stay as they are. wasm-ld exports its start function
- * (`__wasm_init_memory`); one that is not exported gets a name no other
- * export has.
- */
-export function withDeferredStart(
-  wasmBytes: Uint8Array,
-  name: string,
-): { bytes: Uint8Array; startExport: string; addedExport: boolean } | undefined {
-  const sections: Array<{ id: number; start: number; body: number; end: number }> = [];
-  const offset = { value: 8 };
-  while (offset.value < wasmBytes.length) {
-    const start = offset.value;
-    const id = wasmBytes[offset.value++]!;
-    const size = readVarUint(wasmBytes, offset);
-    sections.push({ id, start, body: offset.value, end: offset.value + size });
-    offset.value += size;
-  }
-  const startSection = sections.find((section) => section.id === 8);
-  if (!startSection) return undefined;
-  const startIndex = readVarUint(wasmBytes, { value: startSection.body });
-
-  const exportSection = sections.find((section) => section.id === 7);
-  const names = new Set<string>();
-  let startExport: string | undefined;
-  let count = 0;
-  let entries = wasmBytes.subarray(0, 0);
-  if (exportSection) {
-    const cursor = { value: exportSection.body };
-    count = readVarUint(wasmBytes, cursor);
-    entries = wasmBytes.subarray(cursor.value, exportSection.end);
-    for (let index = 0; index < count; index++) {
-      const exportName = readString(wasmBytes, cursor);
-      const kind = wasmBytes[cursor.value++]!;
-      const exportIndex = readVarUint(wasmBytes, cursor);
-      names.add(exportName);
-      if (kind === 0 && exportIndex === startIndex) startExport ??= exportName;
-    }
-    if (cursor.value !== exportSection.end) throw new Error(`${name}: malformed export section`);
-  }
-
-  const chunks: Uint8Array[] = [wasmBytes.subarray(0, 8)];
-  let exports: Uint8Array | undefined;
-  const addedExport = startExport === undefined;
-  if (startExport === undefined) {
-    startExport = "__kandelo_deferred_start";
-    while (names.has(startExport)) startExport += "_";
-    const encoded = new TextEncoder().encode(startExport);
-    const body = [
-      varUintBytes(count + 1), entries,
-      varUintBytes(encoded.length), encoded, Uint8Array.of(0), varUintBytes(startIndex),
-    ];
-    const size = body.reduce((total, chunk) => total + chunk.length, 0);
-    exports = concatBytes([Uint8Array.of(7), varUintBytes(size), ...body]);
-  }
-  for (const section of sections) {
-    // The export section directly precedes the start section, so a module
-    // without one gets it in the start section's place.
-    if (section === (exportSection ?? startSection) && exports) chunks.push(exports);
-    else if (section !== startSection) chunks.push(wasmBytes.subarray(section.start, section.end));
-  }
-  return { bytes: concatBytes(chunks), startExport, addedExport };
-}
-
-function varUintBytes(value: number): Uint8Array {
-  const bytes: number[] = [];
-  do {
-    const rest = value >>> 7;
-    bytes.push((value & 0x7f) | (rest === 0 ? 0 : 0x80));
-    value = rest;
-  } while (value !== 0);
-  return Uint8Array.from(bytes);
-}
-
-function concatBytes(chunks: readonly Uint8Array[]): Uint8Array {
-  const result = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
-  let offset = 0;
-  for (const chunk of chunks) {
-    result.set(chunk, offset);
-    offset += chunk.length;
-  }
-  return result;
-}
-
-/**
- * Parse the dylink.0 custom section from a Wasm binary.
- * Returns null if the section is not found.
- */
-export function parseDylinkSection(wasmBytes: Uint8Array): DylinkMetadata | null {
-  // Wasm magic + version = 8 bytes
-  if (wasmBytes.length < 8) return null;
-  if (wasmBytes[0] !== 0x00 || wasmBytes[1] !== 0x61 ||
-      wasmBytes[2] !== 0x73 || wasmBytes[3] !== 0x6d) {
-    return null; // Not a Wasm binary
-  }
-
-  const offset = { value: 8 };
-
-  // The dylink.0 section must be the very first section
-  if (offset.value >= wasmBytes.length) return null;
-
-  const sectionId = wasmBytes[offset.value++];
-  if (sectionId !== 0) return null; // Must be a custom section (id=0)
-
-  const sectionSize = readVarUint(wasmBytes, offset);
-  const sectionEnd = offset.value + sectionSize;
-
-  // Read custom section name
-  const name = readString(wasmBytes, offset);
-  if (name !== "dylink.0") return null;
-
-  const metadata: DylinkMetadata = {
-    memorySize: 0,
-    memoryAlign: 0,
-    tableSize: 0,
-    tableAlign: 0,
-    neededDynlibs: [],
-    tlsExports: new Set(),
-    weakImports: new Set(),
-  };
-
-  // Parse sub-sections
-  while (offset.value < sectionEnd) {
-    const subType = readVarUint(wasmBytes, offset);
-    const subSize = readVarUint(wasmBytes, offset);
-    const subEnd = offset.value + subSize;
-
-    switch (subType) {
-      case WASM_DYLINK_MEM_INFO:
-        metadata.memorySize = readVarUint(wasmBytes, offset);
-        metadata.memoryAlign = readVarUint(wasmBytes, offset);
-        metadata.tableSize = readVarUint(wasmBytes, offset);
-        metadata.tableAlign = readVarUint(wasmBytes, offset);
-        break;
-
-      case WASM_DYLINK_NEEDED: {
-        const count = readVarUint(wasmBytes, offset);
-        for (let i = 0; i < count; i++) {
-          metadata.neededDynlibs.push(readString(wasmBytes, offset));
-        }
-        break;
-      }
-
-      case WASM_DYLINK_EXPORT_INFO: {
-        const count = readVarUint(wasmBytes, offset);
-        for (let i = 0; i < count; i++) {
-          const symName = readString(wasmBytes, offset);
-          const flags = readVarUint(wasmBytes, offset);
-          if (flags & WASM_DYLINK_FLAG_TLS) {
-            metadata.tlsExports.add(symName);
-          }
-        }
-        break;
-      }
-
-      case WASM_DYLINK_IMPORT_INFO: {
-        const count = readVarUint(wasmBytes, offset);
-        for (let i = 0; i < count; i++) {
-          readString(wasmBytes, offset); // The module's name, to step over it.
-          const field = readString(wasmBytes, offset);
-          const flags = readVarUint(wasmBytes, offset);
-          if ((flags & WASM_DYLINK_BINDING_MASK) === WASM_DYLINK_BINDING_WEAK) {
-            metadata.weakImports.add(field);
-          }
-        }
-        break;
-      }
-
-      default:
-        // Skip unknown sub-sections
-        break;
-    }
-
-    offset.value = subEnd;
-  }
-
-  return metadata;
-}
-
-/**
- * Return function exports whose indices refer to module-defined functions.
- *
- * WebAssembly.Module.exports() exposes only names and kinds. Dynamic-linker
- * self-import handling also needs the function index: an imported function can
- * be re-exported under the same name, but that is not a local definition and
- * must not receive a trampoline back to itself.
- *
- * `module` has already validated the binary before this helper is called, so
- * section bounds and LEB encodings are known to be structurally valid.
- */
-function readDefinedFunctionExports(
-  wasmBytes: Uint8Array,
-  importedFunctionCount: number,
-): Set<string> {
-  const result = new Set<string>();
-  const offset = { value: 8 };
-  while (offset.value < wasmBytes.length) {
-    const sectionId = wasmBytes[offset.value++];
-    const sectionSize = readVarUint(wasmBytes, offset);
-    const sectionEnd = offset.value + sectionSize;
-    if (sectionId !== 7) {
-      offset.value = sectionEnd;
-      continue;
-    }
-
-    const exportCount = readVarUint(wasmBytes, offset);
-    for (let i = 0; i < exportCount; i++) {
-      const name = readString(wasmBytes, offset);
-      const kind = wasmBytes[offset.value++];
-      const index = readVarUint(wasmBytes, offset);
-      if (kind === 0 && index >= importedFunctionCount) result.add(name);
-    }
-    break;
-  }
-  return result;
-}
-
-/**
- * The libraries an executable was linked against, from the custom section
- * wasm-ld writes beside the kandelo_dynlink segment (sdk/lld): each name
- * NUL-terminated. Empty for a static program.
- */
-export function decodeDynamicLibraries(wasmBytes: Uint8Array): string[] {
-  const offset = { value: 8 };
-  while (offset.value < wasmBytes.length) {
-    const id = wasmBytes[offset.value++];
-    const size = readVarUint(wasmBytes, offset);
-    const end = offset.value + size;
-    if (id === 0 && readString(wasmBytes, offset) === "kandelo.dynlink") {
-      return new TextDecoder().decode(wasmBytes.slice(offset.value, end)).split("\0").filter(Boolean);
-    }
-    offset.value = end;
-  }
-  return [];
-}
-
-/** Decode once everything the loader reads from a library's bytes. */
-export function describeLibrary(
-  wasmBytes: Uint8Array<ArrayBuffer>,
-): { readonly facts: LibraryFacts; /** The dynamic symbol index. */ readonly index: Uint8Array } {
-  const metadata = parseDylinkSection(wasmBytes);
-  if (!metadata) throw new Error("not a shared library (no dylink.0 section)");
-  const buffer = wasmBytes.byteLength === wasmBytes.buffer.byteLength
-    ? wasmBytes.buffer
-    : wasmBytes.slice().buffer;
-  const imports = readWasmImportDescriptors(buffer);
-  const instrumented = readWasmExportDescriptors(buffer);
-  let index: Uint8Array | undefined;
-  const offset = { value: 8 };
-  while (offset.value < wasmBytes.length) {
-    const id = wasmBytes[offset.value++];
-    const size = readVarUint(wasmBytes, offset);
-    const end = offset.value + size;
-    if (id === 0 && readString(wasmBytes, offset) === "kandelo.dynsym.v1") {
-      if (index) throw new Error("duplicate dynamic symbol index");
-      index = wasmBytes.subarray(offset.value, end);
-    }
-    offset.value = end;
-  }
-  if (!index) throw new Error("not a Kandelo side module (no dynamic symbol index)");
-  const complete = SIDE_MODULE_FORK_EXPORTS.every((name) =>
-    instrumented.some((entry) => entry.kind === "function" && entry.name === name));
-  const facts: LibraryFacts = {
-    ptrWidth: detectPtrWidth(buffer),
-    metadata,
-    imports,
-    exports: instrumented,
-    functionImports: readWasmFunctionImports(buffer),
-    definedFunctionExports: readDefinedFunctionExports(
-      wasmBytes, imports.filter((entry) => entry.kind === "function").length),
-    declaredAbi: extractAbiVersion(buffer),
-    forkContractFailures: complete ? describeWasmForkArtifactContractFailures(buffer) : [],
-  };
-  return { facts, index };
 }
 
 /** Align a value up to the given alignment (must be power of 2). */
@@ -1254,9 +789,11 @@ export interface LoadSharedLibraryOptions {
   guestModuleDependencies?: (moduleName: string, count: number) => string[] | undefined;
   guestModulePath?: (moduleName: string) => string | undefined;
   guestModuleGeneration?: (moduleName: string) => number | undefined;
+  /** Read a library that is no `LibraryImage`. Throws for any other file. */
+  readLibrary: (bytes: Uint8Array) => LibraryFacts;
   guestModuleBindings?: (
     moduleName: string,
-    imports: readonly WebAssembly.ModuleImportDescriptor[],
+    bindings: readonly LibraryBinding[],
     replaying: boolean,
     weakImports: ReadonlySet<string>,
   ) => GuestModuleBindings | undefined;
@@ -1763,11 +1300,8 @@ function* instantiateSharedLibrarySteps(
   validateLongjmpConfiguration(options);
   const ptrWidth = options.ptrWidth ?? 4;
   const pointerGlobalType = ptrWidth === 8 ? "i64" : "i32";
-  // Compile the exact archive bytes first. Besides producing clearer engine
-  // diagnostics, this makes the narrow section parser below operate only on a
-  // structurally valid module.
   const image = libraryImageOf(wasmBytes);
-  const facts = image && libraryFacts(image);
+  const facts = describe(name, wasmBytes, options);
   const sourceModule = image?.module ??
     (replay ? undefined : options.takeGuestCompiledModule?.(name)) ??
     // [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Compile with checks
@@ -1776,7 +1310,7 @@ function* instantiateSharedLibrarySteps(
   // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] JavaScriptCore
   // cannot reflect a module with an anyref table; answer from its bytes.
   if (image) registerLibraryImageReflection(image);
-  else registerWasmModuleReflection(sourceModule, wasmBytes);
+  else registerLibraryReflection(sourceModule, facts);
   const borrowsMemory = replay?.memoryOwnership === "borrowed";
   if (borrowsMemory) {
     if (!(memory instanceof GroupProcessAddressSpace) && !(memory.buffer instanceof SharedArrayBuffer)) {
@@ -1787,22 +1321,29 @@ function* instantiateSharedLibrarySteps(
         `${name}: borrowed replay cannot resume an in-flight dlopen initializer`,
       );
     }
-    requirePassiveDataSegmentsForBorrowedReplay(wasmBytes, name);
+    // An active data segment writes the borrowed memory while the engine makes
+    // the instance, before anything here can recover from it.
+    if (facts.activeSegment !== null) {
+      throw new Error(
+        `${name}: borrowed replay requires passive data segments; segment ${facts.activeSegment} is not`,
+      );
+    }
+    // So does a start function. The replay already owns the memory that
+    // wasm-ld's `__wasm_init_memory` made, so that one is left out. Any other
+    // is refused, because its effects are not known.
+    if (facts.start && !facts.start.initializesMemory) {
+      throw new Error(
+        `${name}: borrowed replay cannot suppress unrecognized start function `
+        + `${facts.start.function}; expected exported __wasm_init_memory`,
+      );
+    }
   }
-  const startlessBytes = borrowsMemory
-    ? withoutBorrowedReplayStart(wasmBytes, name)
-    : undefined;
-  // A module without a start function runs unchanged.
-  const borrowedModuleBytes = startlessBytes === wasmBytes ? undefined : startlessBytes;
-  const module = borrowedModuleBytes
-    ? compileGuestModule(borrowedModuleBytes as Uint8Array<ArrayBuffer>, name)
-    : sourceModule;
-  if (borrowedModuleBytes) {
-    // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] As above.
-    registerWasmModuleReflection(module, borrowedModuleBytes);
-  }
+  const borrowsStart = borrowsMemory && facts.start !== null;
+  const module = borrowsStart ? compileGuestModule(withoutStart(wasmBytes, facts.start!), name) : sourceModule;
+  // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] As above.
+  if (borrowsStart) registerLibraryReflection(module, facts);
   const moduleImports = wasmModuleImports(module);
-  const guestBindings = options.guestModuleBindings?.(name, moduleImports, replay !== undefined, metadata.weakImports);
+  const guestBindings = options.guestModuleBindings?.(name, facts.bindings, replay !== undefined, metadata.weakImports);
   checkSideModuleForkContract(
     name,
     moduleImports,
@@ -1815,12 +1356,7 @@ function* instantiateSharedLibrarySteps(
       moduleExport.kind,
     ]),
   );
-  const functionImports = facts?.functionImports ?? readWasmFunctionImports(
-    wasmBytes.buffer.slice(
-      wasmBytes.byteOffset,
-      wasmBytes.byteOffset + wasmBytes.byteLength,
-    ) as ArrayBuffer,
-  );
+  const { functionImports, definedFunctionExports } = facts;
   const functionImportsByName = new Map<string, WasmFunctionImportType[]>();
   const supportedExtensions = new Set([
     ...Object.keys(options.programExtensionImports ?? {}),
@@ -1843,11 +1379,15 @@ function* instantiateSharedLibrarySteps(
   ) {
     throw new Error(forkActivationUnavailableMessage(name, options));
   }
-  const extensionFailures = describeProgramExtensionFailures(
-    moduleImports, functionImports, [options.ptrWidth ?? 4],
-    supportedExtensions,
-  );
-  if (extensionFailures.length) throw new Error(`${name}: ${extensionFailures.join("; ")}`);
+  // Rust judges how a library uses an extension. What this process has of them
+  // is known only here.
+  const extensionFailures = new Set([
+    ...moduleImports
+      .filter((entry) => entry.module.startsWith(RESERVED_MODULE_PREFIX) && !supportedExtensions.has(entry.module))
+      .map((entry) => `unsupported required program extension ${entry.module}.${entry.name}`),
+    ...facts.extensionFailures,
+  ]);
+  if (extensionFailures.size) throw new Error(`${name}: ${[...extensionFailures].join("; ")}`);
   for (const imported of functionImports) {
     const key = `${imported.module.length}:${imported.module}${imported.name}`;
     const entries = functionImportsByName.get(key) ?? [];
@@ -1876,11 +1416,6 @@ function* instantiateSharedLibrarySteps(
   const sideEntryAvailable = forkInstrumentRoleAvailable(
     forkCapabilityClaim,
     FORK_CAP_SIDE_ENTRY,
-  );
-  const importedFunctionCount = moduleImports.filter((imp) => imp.kind === "function").length;
-  const definedFunctionExports = facts?.definedFunctionExports ?? readDefinedFunctionExports(
-    wasmBytes,
-    importedFunctionCount,
   );
   // wasm-ld can make an interposable C++ definition both an env import and a
   // module export. The main process still wins when it supplies the symbol;
@@ -1959,11 +1494,7 @@ function* instantiateSharedLibrarySteps(
     );
   }
   if (hasCompleteForkInstrumentation) {
-    const artifactBytes = facts ? undefined : wasmBytes.buffer.slice(
-      wasmBytes.byteOffset,
-      wasmBytes.byteOffset + wasmBytes.byteLength,
-    ) as ArrayBuffer;
-    const declaredAbi = facts ? facts.declaredAbi : extractAbiVersion(artifactBytes!);
+    const { declaredAbi, forkContractFailures: contractFailures } = facts;
     if (declaredAbi === null) {
       throw new Error(
         `${name}: ABI 43 fork-instrumented side module is missing __abi_version; ` +
@@ -1976,8 +1507,6 @@ function* instantiateSharedLibrarySteps(
           `but the host requires ABI ${ABI_VERSION}`,
       );
     }
-    const contractFailures = facts?.forkContractFailures
-      ?? describeWasmForkArtifactContractFailures(artifactBytes!);
     if (contractFailures.length > 0) {
       throw new Error(
         `${name}: invalid ABI 43 fork reconstruction contract: ` +
@@ -2701,14 +2230,13 @@ function* instantiateSharedLibrarySteps(
       // runs the start function. Fork instrumentation and a borrowed replay
       // leave no start section.
       const deferred = instancesCanMissGrows
-        ? withDeferredStart(borrowedModuleBytes ?? wasmBytes, name)
-        : undefined;
-      const repeatable = deferred ? compileGuestModule(deferred.bytes as Uint8Array<ArrayBuffer>, name) : module;
+        && !borrowsStart ? facts.start : null;
+      const repeatable = deferred ? compileGuestModule(withoutStart(wasmBytes, deferred), name) : module;
       const created = instantiateOnProcessMemory(memory, ptrWidth, () => create(repeatable));
       if (deferred) {
         noteProcessMemoryInstance(created);
-        if (deferred.addedExport) hiddenExport = deferred.startExport;
-        (created.exports[deferred.startExport] as () => void)();
+        if (deferred.export === null) hiddenExport = deferred.deferred;
+        (created.exports[deferred.deferred] as () => void)();
       }
       return created;
     };
@@ -3160,6 +2688,7 @@ function* instantiateSharedLibrarySteps(
     provisionalLibrary.heapReservationEnd = options.heapPointer?.value;
     provisionalLibrary.loadState = "loaded";
     if (image) releaseLibraryFacts(image);
+    else factsOfBytes.delete(wasmBytes);
     return provisionalLibrary;
   } catch (error) {
     if (
@@ -3295,10 +2824,7 @@ export async function loadSharedLibrary(
     return existing;
   }
 
-  const metadata = parseDylinkSection(wasmBytes);
-  if (!metadata) {
-    throw new Error(`${name}: not a shared library (no dylink.0 section)`);
-  }
+  const { metadata } = describe(name, wasmBytes, options);
 
   // Load dependencies first
   for (const dep of metadata.neededDynlibs) {
@@ -3373,13 +2899,8 @@ function* loadSharedLibrarySyncSteps(
     return existing;
   }
 
-  const sharedImage = libraryImageOf(wasmBytes);
-  const shared = sharedImage && libraryFacts(sharedImage).metadata;
   // The guest's dependency keys replace the names below, per process.
-  const metadata = shared ? { ...shared } : parseDylinkSection(wasmBytes);
-  if (!metadata) {
-    throw new Error(`${name}: not a shared library (no dylink.0 section)`);
-  }
+  const metadata = { ...describe(name, wasmBytes, options).metadata };
 
   const selected = options.guestModuleDependencies?.(name, metadata.neededDynlibs.length);
   if (selected) metadata.neededDynlibs = selected;

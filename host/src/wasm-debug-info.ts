@@ -1,7 +1,7 @@
 /** Worker-local diagnostic metadata; filenames never authorize file access. */
 import { sha256 } from "@noble/hashes/sha2.js";
 import { decodeProgramText, type ProgramBytes } from "./program-bytes";
-import { readWasmFunctionImports } from "./constants";
+import { readWasmImportDescriptors } from "./constants";
 
 const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 const encoder = new TextEncoder();
@@ -336,7 +336,7 @@ export class WasmDebugInfo {
     const all = sections(input);
     const code = all.filter(section => section.id === 10);
     require(code.length === 1, "expected one Code section");
-    this.imported = readWasmFunctionImports(bytes).length;
+    this.imported = readWasmImportDescriptors(bytes).filter(({ kind }) => kind === "function").length;
     const bodies = new Reader(input, code[0].start, code[0].end);
     const count = bodies.u32();
     require(count <= ROWS, "function budget exceeded");

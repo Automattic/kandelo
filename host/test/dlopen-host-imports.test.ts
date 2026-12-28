@@ -14,13 +14,16 @@ import {
 import {
   PSYNC_IMPORT, PSYNC_MODULE, PSYNC_MAGIC, PSYNC_VERSION, PSYNC_PACKET_BYTES,
 } from "../src/generated/program-extensions";
-import { buildDlopenImports } from "../src/worker-main";
+import { buildDlopenImports, setLibraryReader } from "../src/worker-main";
 import type { GroupedSideModuleBinding } from "../src/dylink";
 import { GroupProcessAddressSpace } from "../src/process-address-space";
 import { processDataView, readProcessBytes, writeProcessBytes } from "../src/process-memory-views";
 import {
   LOADER_ADVANCE, LOADER_IMPORT, LOADER_INSPECT, LOADER_MAP, LOADER_MODULE, LOADER_RETIRE,
 } from "../src/generated/program-extensions";
+import { readLibraryFile } from "./support/wasm-reader";
+
+setLibraryReader(readLibraryFile);
 
 type WasmPointer = number | bigint;
 

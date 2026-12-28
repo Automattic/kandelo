@@ -319,7 +319,7 @@ impl DescriptorKind {
         }
     }
 
-    fn from_external(kind: ExternalKind) -> DescriptorKind {
+    pub(crate) fn from_external(kind: ExternalKind) -> DescriptorKind {
         match kind {
             // `FuncExact` is the exact-reference refinement of a function
             // export. The exactness bound constrains subtyping, not the

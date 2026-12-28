@@ -68,8 +68,6 @@ fn render() -> (String, Vec<(&'static str, String)>) {
         ("LOADER3_MODULE", loader3::MODULE),
         ("LOADER3_IMPORT", loader3::IMPORT),
         ("LOADER3_LIBRARY_PATH", loader3::LIBRARY_PATH),
-        ("LOADER2_PROGRAM_MODULE", loader2::PROGRAM_MODULE),
-        ("LOADER2_RELOCATION_MODULE_PREFIX", loader2::RELOCATION_MODULE_PREFIX),
         ("STAT_CACHE_MODULE", stat_cache::MODULE),
         ("STAT_CACHE_IMPORT", stat_cache::IMPORT),
         ("PSYNC_MODULE", psync::MODULE),
@@ -133,45 +131,22 @@ fn render() -> (String, Vec<(&'static str, String)>) {
         ts.push_str(&format!("export const STACK2_{name} = {value} as const;\n"));
         rust.push_str(&format!("pub const {name}: i32 = {value};\n"));
     }
-    // The code that stands for the process memory's pointer type in
-    // FORK_RESUME_FUNCTIONS and both CONTINUATION_RESUME function lists.
-    ts.push_str(&format!("export const FORK_RESUME_POINTER = {} as const;\n", fork_resume::POINTER));
     ts.push_str(&format!("export const CLOCK_TIMESPEC_BYTES = {} as const;\n", clock::TIMESPEC_BYTES));
     for (name, value) in clock::ERRORS {
         ts.push_str(&format!("export const CLOCK_{name} = {value} as const;\n"));
     }
-    ts.push_str("export const FORK_TABLES_FUNCTIONS = [\n");
-    for (name, params, results) in fork_tables::FUNCTIONS {
+    ts.push_str("export const CONTINUATION_LIBRARY_FUNCTIONS = [\n");
+    for (name, params, results) in continuation_library::FUNCTIONS {
         ts.push_str(&format!(
             "  {{ name: {name:?}, params: {params:?}, results: {results:?} }},\n"
         ));
     }
     ts.push_str("] as const;\n");
-    for (constant, functions) in [
-        ("FORK_RESUME_FUNCTIONS", fork_resume::FUNCTIONS),
-        ("CONTINUATION_RESUME_FUNCTIONS", continuation_resume::FUNCTIONS),
-        ("CONTINUATION_RESUME2_FUNCTIONS", continuation_resume2::FUNCTIONS),
-        ("CONTINUATION_RESUME3_FUNCTIONS", continuation_resume3::FUNCTIONS),
-        ("CONTINUATION_LIBRARY_FUNCTIONS", continuation_library::FUNCTIONS),
-        ("RESUME_MAP_FUNCTIONS", resume_map::FUNCTIONS),
-    ] {
-        ts.push_str(&format!("export const {constant} = [\n"));
-        for (name, params, results) in functions {
-            ts.push_str(&format!(
-                "  {{ name: {name:?}, params: {params:?}, results: {results:?} }},\n"
-            ));
-        }
-        ts.push_str("] as const;\n");
-    }
     ts.push_str("export const CONTINUATION_LIBRARY_GLOBALS = [\n");
     for (name, mutable) in continuation_library::GLOBALS {
         ts.push_str(&format!("  {{ name: {name:?}, mutable: {mutable} }},\n"));
     }
     ts.push_str("] as const;\n");
-    ts.push_str(&format!(
-        "export const ABI56_LOADER_IMPORTS = {:?} as const;\n",
-        program_extensions::ABI56_LOADER_IMPORTS,
-    ));
     ts.push_str(&format!(
         "export const LOADER_ACTIVATION_FUNCTIONS = {:?} as const;\n\
          export const LOADER_ACTIVATION_FUNCTION_PREFIX = {:?} as const;\n\

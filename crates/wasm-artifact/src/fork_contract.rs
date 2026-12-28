@@ -8,20 +8,13 @@
 //! dynamic linker and the package publisher must therefore check the module's
 //! memory, descriptors and function types together, before the artifact runs.
 //!
-//! The dynamic linker still judges libraries with a copy of this in
-//! `host/src/constants.ts`. `host/test/artifact-policy-parity.test.ts` requires
-//! both to report the same failures, in the same order and with the same text,
-//! for every artifact the TypeScript tests build.
-//!
 //! "ABI 43" in the messages names the contract format: the epoch that
 //! introduced activation-state-safe fork artifacts. It is not the running
 //! epoch.
 //!
 //! Types are compared in their canonical binary encoding
-//! ([`crate::facts::BinaryValueType`]). The TypeScript reader compares the
-//! first byte as written, so it rejects the long spelling of an exact type
-//! (`ref null func` for `funcref`) that this module accepts. The instrumenter
-//! writes the short form, so no artifact it produces is judged differently.
+//! ([`crate::facts::BinaryValueType`]), so the long spelling of an exact type
+//! (`ref null func` for `funcref`) is the same type.
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::format;

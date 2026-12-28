@@ -36,12 +36,14 @@ export interface ProgramFacts {
   readonly loader: LoaderVersion | null;
   readonly resumesContinuationsAlone: boolean;
   readonly suspendsContinuations: boolean;
+  /** The libraries that an executable was linked against. */
+  readonly linked: readonly string[];
   readonly imports: readonly DecodedWasmImportDescriptor[];
   readonly functionImports: readonly WasmFunctionImportType[];
 }
 
 type EncodedType = number | [code: number, heapType: number, shared: boolean];
-interface EncodedFacts extends Omit<ProgramFacts, "imports" | "functionImports"> {
+export interface EncodedProgramFacts extends Omit<ProgramFacts, "imports" | "functionImports"> {
   readonly imports: readonly (readonly [module: string, name: string, kind: number])[];
   readonly signatures: readonly (readonly [params: EncodedType[], results: EncodedType[]])[];
   /** The place in `signatures` of each function in `imports`, in order. */
@@ -49,27 +51,22 @@ interface EncodedFacts extends Omit<ProgramFacts, "imports" | "functionImports">
 }
 
 /** By the kind codes of the binary format. */
-const KINDS: readonly DecodedWasmExternalKind[] = ["function", "table", "memory", "global", "tag"];
+export const KINDS: readonly DecodedWasmExternalKind[] = ["function", "table", "memory", "global", "tag"];
 const code = (type: EncodedType): number => typeof type === "number" ? type : type[0];
 const valueType = (type: EncodedType): WasmValueType => typeof type === "number"
   ? { code: type, shared: false }
   : { code: type[0], heapType: type[1], shared: type[2] };
 
-const decoded = new WeakMap<SharedArrayBuffer, ProgramFacts>();
-
-export function decodeProgramFacts(shared: SharedArrayBuffer): ProgramFacts {
-  let facts = decoded.get(shared);
-  if (facts) return facts;
-  // [RUNTIME-WORKAROUND: CHROMIUM-TEXTDECODER-REJECTS-SHARED-VIEWS] Decode a
-  // copy.
-  const { imports, signatures, functions, ...rest } =
-    JSON.parse(new TextDecoder().decode(new Uint8Array(shared).slice())) as EncodedFacts;
+/** Give each import its kind and each imported function its signature. */
+export function shapeFacts({ imports, signatures, functions, ...rest }: EncodedProgramFacts): ProgramFacts {
+  // Imports of one type share one signature: a GTK library has thousands of
+  // imported functions and a few dozen types.
   const types = signatures.map(([params, results]): WasmFunctionSignature => ({
     params: params.map(code), results: results.map(code),
     paramTypes: params.map(valueType), resultTypes: results.map(valueType),
   }));
   const functionImports: WasmFunctionImportType[] = [];
-  facts = {
+  return {
     ...rest,
     imports: imports.map(([module, name, kind], importOrdinal) => {
       if (kind === 0) {
@@ -82,6 +79,16 @@ export function decodeProgramFacts(shared: SharedArrayBuffer): ProgramFacts {
     }),
     functionImports,
   };
+}
+
+const decoded = new WeakMap<SharedArrayBuffer, ProgramFacts>();
+
+export function decodeProgramFacts(shared: SharedArrayBuffer): ProgramFacts {
+  let facts = decoded.get(shared);
+  if (facts) return facts;
+  // [RUNTIME-WORKAROUND: CHROMIUM-TEXTDECODER-REJECTS-SHARED-VIEWS] Decode a
+  // copy.
+  facts = shapeFacts(JSON.parse(new TextDecoder().decode(new Uint8Array(shared).slice())) as EncodedProgramFacts);
   decoded.set(shared, facts);
   return facts;
 }
@@ -106,17 +113,36 @@ export function sharedProgramFacts(module: WebAssembly.Module): SharedArrayBuffe
 export const programFacts = (module: WebAssembly.Module): ProgramFacts =>
   decodeProgramFacts(sharedProgramFacts(module));
 
+/** What the reader says of a library. */
+export interface LibraryRead {
+  /** JSON (`crates/wasm-artifact/src/library.rs`). */
+  readonly facts: Uint8Array;
+  /** What libc reads before it maps the library, or the negative errno with
+   * which it cannot be mapped. */
+  readonly record: Uint8Array | number;
+}
+
 interface ReaderExports {
   wr_version(): number;
   wr_contract(): number;
   wr_program(length: number, stamped: number): number;
   wr_facts(): number;
+  wr_library(length: number, loader: number): number;
+  wr_record(): number;
+  wr_record_length(): number;
+}
+
+interface Reader {
+  readonly memory: WebAssembly.Memory;
+  readonly exports: ReaderExports;
+  /** Fill `into` with the reader's bytes at `from`. */
+  copy<Into extends Uint8Array>(from: number, into: Into): Into;
 }
 
 /** The reader that the kernel carries, on a memory of its own. */
-export class ProgramReader {
-  #running: { readonly memory: WebAssembly.Memory; readonly exports: ReaderExports } | undefined;
-  #program: Uint8Array | undefined;
+export class WasmReader {
+  #running: Reader | undefined;
+  #file: Uint8Array | undefined;
 
   constructor(
     private readonly module: WebAssembly.Module,
@@ -125,32 +151,48 @@ export class ProgramReader {
   ) {}
 
   /** Read a program, and judge it as the kernel does before `exec`. */
-  read(bytes: ProgramBytes): SharedArrayBuffer {
-    const { memory, exports } = this.#running ??= this.#start();
-    this.#program = new Uint8Array(bytes);
+  program(bytes: ProgramBytes): SharedArrayBuffer {
+    return this.#read(new Uint8Array(bytes), ({ exports, copy }, length) => {
+      const facts = exports.wr_program(length, this.contract ? 1 : 0) >>> 0;
+      return copy(exports.wr_facts(), new Uint8Array(new SharedArrayBuffer(facts))).buffer;
+    });
+  }
+
+  /** Read a shared library, for a program that brings this version of the
+   * library loader. */
+  library(bytes: Uint8Array, loader: LoaderVersion): LibraryRead {
+    return this.#read(bytes, ({ exports, copy }, length) => {
+      const facts = new Uint8Array(exports.wr_library(length, loader) >>> 0);
+      copy(exports.wr_facts(), facts);
+      const record = exports.wr_record_length();
+      return { facts, record: record < 0 ? record : copy(exports.wr_record(), new Uint8Array(record)) };
+    });
+  }
+
+  #read<Result>(file: Uint8Array, ask: (reader: Reader, length: number) => Result): Result {
+    const reader = this.#running ??= this.#start();
+    this.#file = file;
     try {
-      const length = exports.wr_program(bytes.byteLength, this.contract ? 1 : 0) >>> 0;
-      const shared = new SharedArrayBuffer(length);
-      new Uint8Array(shared).set(new Uint8Array(memory.buffer, exports.wr_facts() >>> 0, length));
-      // A Wasm memory never shrinks. The next program gets a new one.
-      if (memory.buffer.byteLength > WASM_READER_INITIAL_PAGES * 0x1_0000) this.#running = undefined;
-      return shared;
+      const result = ask(reader, file.byteLength);
+      // A Wasm memory never shrinks. The next file gets a new one.
+      if (reader.memory.buffer.byteLength > WASM_READER_INITIAL_PAGES * 0x1_0000) this.#running = undefined;
+      return result;
     } catch (error) {
       this.#running = undefined;
       throw error;
     } finally {
-      this.#program = undefined;
+      this.#file = undefined;
     }
   }
 
-  #start(): { memory: WebAssembly.Memory; exports: ReaderExports } {
+  #start(): Reader {
     const memory = new WebAssembly.Memory({ initial: WASM_READER_INITIAL_PAGES, maximum: WASM_READER_MAX_PAGES });
     const instance = new WebAssembly.Instance(this.module, {
       env: {
         memory,
         wr_read: (offset: number, length: number, destination: number): number => {
           const from = offset >>> 0;
-          const part = this.#program!.subarray(from, from + (length >>> 0));
+          const part = this.#file!.subarray(from, from + (length >>> 0));
           if (part.byteLength !== length >>> 0) return -1;
           new Uint8Array(memory.buffer).set(part, destination >>> 0);
           return 0;
@@ -162,6 +204,12 @@ export class ProgramReader {
       throw new Error("the kernel's reader of Wasm files has another version; rebuild the kernel");
     }
     if (this.contract) new Uint8Array(memory.buffer, exports.wr_contract() >>> 0, 32).set(this.contract);
-    return { memory, exports };
+    return {
+      memory, exports,
+      copy(from, into) {
+        into.set(new Uint8Array(memory.buffer, from >>> 0, into.length));
+        return into;
+      },
+    };
   }
 }

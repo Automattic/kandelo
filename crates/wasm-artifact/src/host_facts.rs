@@ -12,10 +12,9 @@ use alloc::string::String;
 use alloc::vec::Vec;
 use core::fmt::Write;
 
-use crate::facts::{ArtifactFacts, BinaryValueType, DescriptorKind, FactsError, read_artifact_facts};
-use crate::policy::{ArtifactPolicy, ArtifactPolicyReport, ForkContractCheck};
+use crate::facts::{ArtifactFacts, BinaryValueType, DescriptorKind, FactsError};
+use crate::policy::ArtifactPolicyReport;
 use crate::program_extensions;
-use wasm_posix_program_abi::program_extensions::memory_group_v3::SECTION as MEMORY_GROUP_SECTION;
 
 /// Judge `module` as the kernel does before it runs a file, against the
 /// kernel's ABI `contract` if that is given, and say what a host has to know.
@@ -24,6 +23,10 @@ use wasm_posix_program_abi::program_extensions::memory_group_v3::SECTION as MEMO
 /// starts it has to give it a place in a group, and no other program one.
 #[cfg(feature = "grouped-memory")]
 pub fn judge(module: &[u8], contract: Option<&[u8]>) -> String {
+    use crate::facts::read_artifact_facts;
+    use crate::policy::{ArtifactPolicy, ForkContractCheck};
+    use wasm_posix_program_abi::program_extensions::memory_group_v3::SECTION as MEMORY_GROUP_SECTION;
+
     let facts = match read_artifact_facts(module) {
         Ok(facts) => facts,
         Err(error) => return refused(error),
@@ -44,26 +47,44 @@ pub fn judge(module: &[u8], contract: Option<&[u8]>) -> String {
     report.failures.extend(crate::host_imports::needs(&facts).map(|needs| alloc::format!("the program {needs}")));
     let contract_missing = contract.is_some()
         && crate::read_custom_section(module, crate::ABI_CONTRACT_SECTION).is_none();
-    program(&facts, &report, contract_missing, grouped)
+    program(&facts, &report, contract_missing, grouped, &crate::library::linked(module))
 }
 
 /// The answer for a file that cannot be read as a module.
 pub fn refused(error: FactsError) -> String {
     let report = ArtifactPolicyReport { failures: alloc::vec![error.0], ..ArtifactPolicyReport::default() };
-    program(&ArtifactFacts::default(), &report, false, false)
+    program(&ArtifactFacts::default(), &report, false, false, &[])
+}
+
+/// The same facts about a shared library, which is judged when a program maps
+/// it.
+pub(crate) fn library(facts: &ArtifactFacts, abi: Option<i32>, grouped: bool) -> String {
+    let report = ArtifactPolicyReport { declared_abi: abi, ..ArtifactPolicyReport::default() };
+    program(facts, &report, false, grouped, &[])
+}
+
+/// `{"error":"…"}`.
+pub fn error(error: &FactsError) -> String {
+    let mut out = String::from("{\"error\":");
+    text(&mut out, &error.0);
+    out.push('}');
+    out
 }
 
 /// `{"ptrWidth":4,"abi":56,"failures":[…],"abiMarkerMissing":false,
 /// "contractMissing":false,"grouped":false,"canFork":true,"loader":3,
 /// "resumesContinuationsAlone":false,"suspendsContinuations":false,
-/// "imports":[[module,name,kind],…],
+/// "linked":[name,…],"imports":[[module,name,kind],…],
 /// "signatures":[[params,results],…],"functions":[index into signatures,…]}`.
 ///
 /// `functions` has one entry for each imported function, in order. A type is
 /// its code, or `[code, heap type, shared]` if it needs more than one byte.
 /// `kind` is the code of the binary format, and `loader` the version of the
-/// library loader that the program brings, or null.
-fn program(facts: &ArtifactFacts, report: &ArtifactPolicyReport, contract_missing: bool, grouped: bool) -> String {
+/// library loader that the program brings, or null. `linked` names the
+/// libraries that an executable was linked against.
+fn program(
+    facts: &ArtifactFacts, report: &ArtifactPolicyReport, contract_missing: bool, grouped: bool, linked: &[&str],
+) -> String {
     let mut out = String::new();
     let _ = write!(out, "{{\"ptrWidth\":{},\"abi\":", facts.pointer_width());
     match report.declared_abi {
@@ -81,9 +102,11 @@ fn program(facts: &ArtifactFacts, report: &ArtifactPolicyReport, contract_missin
         None => out.push_str("null"),
     }
     let _ = write!(
-        out, ",\"resumesContinuationsAlone\":{},\"suspendsContinuations\":{},\"imports\":",
+        out, ",\"resumesContinuationsAlone\":{},\"suspendsContinuations\":{},\"linked\":",
         program_extensions::resumes_continuations_alone(facts), program_extensions::suspends_continuations(facts),
     );
+    list(&mut out, linked, |out, name| text(out, name));
+    out.push_str(",\"imports\":");
     list(&mut out, &facts.import_descriptors, |out, import| {
         out.push('[');
         text(out, &import.module);
@@ -115,7 +138,7 @@ fn program(facts: &ArtifactFacts, report: &ArtifactPolicyReport, contract_missin
 
 /// Whether the program carries the whole of what lets it fork. The policy has
 /// refused one that carries a part.
-fn has_fork_runtime(facts: &ArtifactFacts) -> bool {
+pub(crate) fn has_fork_runtime(facts: &ArtifactFacts) -> bool {
     wasm_posix_program_abi::abi::WPK_FORK_REQUIRED_EXPORTS.iter().all(|required| {
         facts.export_descriptors.iter()
             .any(|export| export.kind == DescriptorKind::Function && export.name == required.name)
@@ -129,7 +152,7 @@ fn value_type(out: &mut String, ty: &BinaryValueType) {
     };
 }
 
-fn list<T>(out: &mut String, items: &[T], mut item: impl FnMut(&mut String, &T)) {
+pub(crate) fn list<T>(out: &mut String, items: &[T], mut item: impl FnMut(&mut String, &T)) {
     out.push('[');
     for (index, value) in items.iter().enumerate() {
         if index > 0 {
@@ -140,7 +163,7 @@ fn list<T>(out: &mut String, items: &[T], mut item: impl FnMut(&mut String, &T))
     out.push(']');
 }
 
-fn text(out: &mut String, value: &str) {
+pub(crate) fn text(out: &mut String, value: &str) {
     out.push('"');
     for character in value.chars() {
         match character {

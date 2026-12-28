@@ -1,9 +1,9 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  detectPtrWidth,
   readWasmImportDescriptors,
 } from "../src/constants";
+import { detectPtrWidth } from "./support/pointer-width";
 import { artifactPolicyFailures } from "./support/artifact-policy";
 
 function uleb(value: number): number[] {

@@ -1,4 +1,3 @@
-import { readWasmFunctionImports } from "../../src/constants";
 import { ForkActivationRegistry } from "../../src/fork-activation-registry";
 import {
   buildForkExceptionImports,
@@ -110,7 +109,9 @@ export function runExceptionReplayGuest(recipeId: number) {
     provider: () => { throw new Error("this recipe does not use an activation provider"); },
   });
   const bytes = guestBytes("env", FORK_EXCEPTION_BROKER_THROW_RECIPE_IMPORT, [recipeId], { returnsCatchResult: true });
-  const imports = routeImportObject(readWasmFunctionImports(bytes), { env });
+  const imports = routeImportObject([{
+    module: "env", name: FORK_EXCEPTION_BROKER_THROW_RECIPE_IMPORT, signature: { params: [0x7f], results: [] },
+  }], { env });
   const instance = new WebAssembly.Instance(new WebAssembly.Module(bytes), imports);
   try {
     return { caught: (instance.exports.run as () => number)() === 1 };

@@ -1,6 +1,5 @@
 //! The fork-artifact contract, judged on modules generated from the ABI
-//! requirement tables. `host/test/artifact-policy-parity.test.ts` compares
-//! this judgement with the TypeScript one over a much larger corpus.
+//! requirement tables.
 
 use wasm_artifact::fork_contract::{
     describe_fork_artifact_contract_failures, has_complete_fork_instrumentation,

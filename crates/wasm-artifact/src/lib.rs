@@ -7,22 +7,21 @@
 //! `exec` (`crates/runtime-core/src/exec_target.rs`), by the image builder
 //! (`crates/runtime-core/src/image_policy.rs`), by the package tools
 //! (`crates/artifact-resolver`, `cargo xtask artifact-policy`), and by a
-//! JavaScript host for a program that it has as bytes. Several readers of one
+//! JavaScript host for a program that it has as bytes and for each shared
+//! library that a program loads ([`library`]). Several readers of one
 //! format drift: an artifact can then pass the gate that ran and fail the one
 //! that did not. So this crate is `no_std + alloc`, and answers all of them.
 //! JavaScript reaches it as a Wasm module that the kernel carries
 //! (`module_abi.rs`, [`host_facts`]).
 //!
-//! Two readers are left beside it: `host/src/constants.ts` judges shared
-//! libraries for the dynamic linker, and
+//! One reader is left beside it:
 //! `crates/fork-instrument/src/contract_inventory.rs` counts for the
 //! instrumenter's own guards.
 //!
 //! # The fork-artifact contract
 //!
 //! [`fork_contract`] judges the `wpk_fork` descriptor formats and their
-//! cross-module invariants. `host/test/artifact-policy-parity.test.ts` keeps
-//! the dynamic linker's copy in agreement with it.
+//! cross-module invariants.
 
 #![cfg_attr(any(target_arch = "wasm32", target_arch = "wasm64"), no_std)]
 
@@ -39,6 +38,7 @@ pub mod grouped_memory;
 pub mod host_facts;
 pub mod host_imports;
 pub mod launch_facts;
+pub mod library;
 pub mod original_program;
 pub mod policy;
 pub mod policy_surface;

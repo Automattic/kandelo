@@ -21,12 +21,13 @@
  * fork child or thread must receive them too. Nothing else holds an image
  * beyond the module cache's bounded retention window.
  */
-import { decodeDynamicLibraries } from "./dylink";
 import { LOADER3_LIBRARY_PATH } from "./generated/program-extensions";
 import { createLibraryImage, libraryFacts, type LibraryImage } from "./library-image";
-import { releaseBytes, type ProgramBytes } from "./program-bytes";
+import { releaseBytes } from "./program-bytes";
 import { sharedMemoryProgramPath } from "./shared-memory-program";
-import { programFacts } from "./program-facts";
+import { answerLibraryRead, decodeLibraryFacts } from "./library-facts";
+import type { LoaderVersion } from "./program-extensions";
+import { programFacts, type LibraryRead } from "./program-facts";
 import { WasmModuleCache } from "./wasm-module-cache";
 import type { WorkerToHostMessage } from "./worker-protocol";
 
@@ -86,8 +87,6 @@ export class SharedLibraries {
   readonly #grouped = new Images();
   /** Keeps an image exactly as long as its compiled module. */
   readonly #imageOfModule = new WeakMap<WebAssembly.Module, LibraryImage>();
-  /** What each program was linked against. */
-  readonly #needed = new WeakMap<WebAssembly.Module, readonly string[]>();
   /** The images of each program's last launch, which hold until it starts
    * even a library too large to retain. */
   readonly #prepared = new WeakMap<WebAssembly.Module, readonly LibraryImage[]>();
@@ -95,17 +94,18 @@ export class SharedLibraries {
 
   constructor(
     private readonly files: LibraryFiles,
+    /** What the reader says of a library to a loader of this version. */
+    private readonly reader: (library: Uint8Array, loader: LoaderVersion) => LibraryRead,
     /** [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] What to compile in place
      * of a library, as in the module cache (`WasmModuleCacheOptions`). */
-    private readonly rewrite?: (library: ArrayBuffer) => Promise<ArrayBuffer | undefined>,
+    private readonly rewrite?: (library: ArrayBuffer, ptrWidth: 4 | 8) => Promise<ArrayBuffer | undefined>,
   ) {}
 
   /** Have the libraries `program` was linked against, and theirs, compiled. */
-  async prepare(program: WebAssembly.Module, bytes: ProgramBytes, grouped = false): Promise<void> {
-    if (programFacts(program).loader !== 3) return;
-    let needed = this.#needed.get(program);
-    if (!needed) this.#needed.set(program, needed = decodeDynamicLibraries(new Uint8Array(bytes)));
-    const queue = needed.map((name) => ({ name, beside: "" }));
+  async prepare(program: WebAssembly.Module, grouped = false): Promise<void> {
+    const { loader, linked } = programFacts(program);
+    if (loader !== 3) return;
+    const queue = linked.map((name) => ({ name, beside: "" }));
     const seen = new Set<string>();
     const images: LibraryImage[] = [];
     this.#prepared.set(program, images);
@@ -145,11 +145,13 @@ export class SharedLibraries {
       const known = images.get(read);
       if (known) return known;
       const code = grouped ? await this.#translation(bytes) : bytes;
+      const described = this.reader(code, 3);
       this.#compiles += 1;
       const [module, digest] = await Promise.all([
-        grouped ? WebAssembly.compile(code) : this.#compile(code), sha256(code),
+        grouped ? WebAssembly.compile(code) : this.#compile(code, decodeLibraryFacts(described.facts).ptrWidth),
+        sha256(code),
       ]);
-      const image = createLibraryImage(read, module, code, digest);
+      const image = createLibraryImage(read, module, code, described, digest);
       releaseBytes(bytes.buffer);
       if (code !== bytes) releaseBytes(code.buffer);
       this.#hold(image, images);
@@ -166,10 +168,10 @@ export class SharedLibraries {
 
   /** Compile a library for ordinary processes. Code for memory groups has
    * safe points of its own. */
-  async #compile(library: Uint8Array<ArrayBuffer>): Promise<WebAssembly.Module> {
+  async #compile(library: Uint8Array<ArrayBuffer>, ptrWidth: 4 | 8): Promise<WebAssembly.Module> {
     if (!this.rewrite) return WebAssembly.compile(library);
     const copy = library.slice().buffer;
-    const checked = await this.rewrite(copy);
+    const checked = await this.rewrite(copy, ptrWidth);
     releaseBytes(copy);
     if (!checked) return WebAssembly.compile(library);
     try {
@@ -231,6 +233,7 @@ export class SharedLibraries {
   ): void {
     worker.on("message", (raw) => {
       const message = raw as WorkerToHostMessage;
+      if (message.type === "library_read") return answerLibraryRead(message, this.reader);
       if (message.type !== "library_compiled" && message.type !== "library_requested") return;
       if (message.type === "library_compiled") own?.(message.image);
       const shared = message.type === "library_compiled"
