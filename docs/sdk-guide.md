@@ -995,11 +995,14 @@ Every C/C++ compile also loads the SDK's KandeloCallTypes compiler plugin
 It records facts that the binary alone cannot show and that fork analysis
 needs to bound which functions a fork can be on the stack of: the C/C++
 function type of every indirect call and every function (clang's CFI type
-ids), vtable slots, direct calls and constant arguments, where each
-function's address flows, function-pointer casts and untyped-pointer flows
-seen in the source, and callbacks registered with standard APIs (`atexit`,
+ids), vtable slots, direct calls, where each indirect call's function was
+loaded from, function-pointer casts and untyped-pointer flows seen in the
+source, and callbacks registered with standard APIs (`atexit`,
 `pthread_create`, `sigaction`, ...). The format is described at the top of
-`KandeloCallTypes.cpp`.
+`KandeloCallTypes.cpp`. The plugin records only what the instrumenter reads,
+and a call's records leave out the name of the function they are in: C++
+names can take tens of kilobytes, so facts can otherwise outgrow the program
+and the compiler's own memory.
 
 The facts travel inside each object as a Wasm custom section named
 `kandelo.calltypes`, so they follow the object through static archives and
