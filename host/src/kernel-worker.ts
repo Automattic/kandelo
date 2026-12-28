@@ -64,16 +64,16 @@ import { hostFilePositionToSafeNumber } from "./file-offset";
  * The generated `CH_*` constants below are authoritative; this summary is
  * explanatory only and generated-file drift tests cover the live values.
  */
-import { ABI_VERSION, ERRNO, KGPU_OUTBOX_CAPACITY } from "./generated/abi";
+import { ERRNO, KGPU_OUTBOX_CAPACITY } from "./generated/abi";
 import type { KgpuReadback } from "./kgpu/protocol";
 import { KgpuHost, type GpuDeviceState, type KgpuFrameStats, type KgpuHostStatus } from "./kgpu/kgpu-host";
 import { isProcessMemoryCreatorAdmissionClosed } from "./process-memory-creator-gate";
 import { selectRootfsHostMetadataBytes } from "./runtime-memory-profile";
 import { encodeComputerStart } from "./computer-start";
 import { StorageMemoryBudget, type StorageMetadataMap } from "./vfs/storage-memory-budget";
-import { isImageIntegrity, sha256Words, type ImageIntegrity } from "./vfs/image-integrity";
+import { isImageIntegrity, type ImageIntegrity } from "./vfs/image-integrity";
 import { NoValidOverlayGenerationError, OlderComputerError, type SavedComputerOptions, UnconfirmedDiskError, UnfinishedDiskError } from "./vfs/saved-computer";
-import { type DiskDirectory, DiskFiles } from "./vfs/disk-files";
+import { DiskFiles } from "./vfs/disk-files";
 import { decodeInspectionResourceLimits } from "./vfs/rootfs-inspection";
 import {
   materializeTemporaryImage, memoryImageStorage, reportImageHashing, reportImageWrites,
@@ -209,19 +209,12 @@ import {
   THREAD_SLOT_CREATE_WAITS,
   THREAD_SLOT_GROUP_LAUNCH_BYTES,
   THREAD_SLOT_LAUNCH_RECORD_BYTES,
-  DISK_DONE_INSTALL_FAILED,
   DISK_DONE_OLDER_FORMAT,
   DISK_DONE_MOUNTED,
-  DISK_DONE_MOUNT_FAILED,
   DISK_DONE_NO_GENERATION,
   DISK_DONE_STOPPED,
   DISK_DONE_UNCONFIRMED,
   DISK_DONE_UNFINISHED,
-  DISK_OPEN_HAS_BASE,
-  DISK_OPEN_INSTALL,
-  DISK_OPEN_NOSUID,
-  DISK_OPEN_REQUIRE_EXISTING,
-  DISK_OPEN_WITHOUT_IMAGE,
   DISK_STORAGE_FULL,
   DISK_STORAGE_LOW,
   PROCESS_STARTUP_MAX_ARGV_COUNT,
@@ -876,16 +869,6 @@ export function createCentralizedKernelWorkerTestDouble(
     ],
   ) as CentralizedKernelWorkerTestDouble;
 }
-
-function refusedVolume(errno: number): Error {
-  const reason = errno === ERRNO.EOPNOTSUPP
-    ? "the volume uses the retired SHA-256 format from a development build"
-    : errno === ERRNO.EPROTO ? OTHER_ABI_IMAGE
-    : `errno ${errno}`;
-  return Object.assign(new Error(`kernel refused the KIFS v3 root volume (${reason})`), { errno });
-}
-
-const OTHER_ABI_IMAGE = `the image was built for a different kernel ABI than this build runs (ABI ${ABI_VERSION}); rebuild the image`;
 
 export class CentralizedKernelWorker {
   #kernel: WasmPosixKernel;
@@ -2249,9 +2232,8 @@ export class CentralizedKernelWorker {
   #savedDisk: { journaled: boolean } | null = null;
   #diskWaiters: { resolve(): void; reject(error: Error): void }[] = [];
 
-  /** Open the saved computer in `directory`, or make one. */
-  async openSavedComputer(directory: DiskDirectory, options: SavedComputerOptions): Promise<void> {
-    const { disk, report } = options;
+  /** Give the kernel the files of a saved computer. */
+  #provideDisk({ directory, onStorage, report }: SavedComputerOptions): void {
     const files = new DiskFiles(this.#kernel.openFiles, directory, {
       name: (request, name) => this.#resolutionEntry("disk file name", (entry) => {
         const bytes = new TextEncoder().encode(name);
@@ -2267,35 +2249,14 @@ export class CentralizedKernelWorker {
         return reply(request, answer);
       }),
     }, storageErrno);
-    let failure: Error | undefined;
     this.#kernel.setDisk({
       files,
-      loadImage: () => {
-        try {
-          this.#checkDiskImage();
-        } catch (error) { failure = error as Error; throw error; }
-      },
       note: report,
-      storage: (left) => options.onStorage?.(
+      storage: (left) => onStorage?.(
         left === DISK_STORAGE_FULL ? "full" : left === DISK_STORAGE_LOW ? "low" : "enough",
       ),
-      done: (operation, how, detail) => this.#onDiskDone(operation, how, detail),
+      done: (operation, how, detail, reason) => this.#onDiskDone(operation, how, detail, reason),
     });
-    const digest = disk?.installImageSha256;
-    const flags = (disk?.installImageSha256 !== undefined ? DISK_OPEN_INSTALL : disk !== undefined ? DISK_OPEN_WITHOUT_IMAGE : 0)
-      | (options.requireExisting ? DISK_OPEN_REQUIRE_EXISTING : 0)
-      | (digest !== undefined ? DISK_OPEN_HAS_BASE : 0)
-      | (this.#rootfsNosuid ? DISK_OPEN_NOSUID : 0);
-    const base = sha256Words(digest ?? "0".repeat(64));
-    await this.#diskOperation("open the saved computer", () => {
-      let status = -EIO;
-      this.#runImmediateKernelEntry("open the saved computer", (entry) => {
-        const instance = this.#kernelInstanceForEntry(entry);
-        const open = instance.exports.kernel_disk_open as (...args: number[]) => number;
-        status = open(flags, ...base);
-      });
-      return status;
-    }).catch((error: unknown) => { throw failure ?? error; });
   }
 
   /** Start no compaction any more, and wait for the one under way. */
@@ -2314,30 +2275,12 @@ export class CentralizedKernelWorker {
     return new Promise((resolve, reject) => { this.#diskWaiters.push({ resolve, reject }); });
   }
 
-  /** `start` gives 0 or a negated errno. */
-  #diskOperation(label: string, start: () => number): Promise<void> {
-    // It can end before the call that starts it returns.
-    const done = this.#diskDone();
-    const waiter = this.#diskWaiters[this.#diskWaiters.length - 1]!;
-    let status = -EIO;
-    try {
-      status = start();
-      if (status !== 0) waiter.reject(new KernelScratchError(`Could not ${label} (errno ${-status})`, -status));
-    } catch (error) {
-      waiter.reject(error instanceof Error ? error : new Error(String(error)));
-    }
-    if (status !== 0) this.#diskWaiters = this.#diskWaiters.filter((other) => other !== waiter);
-    return done;
-  }
-
   /** `host_disk_done`. This runs inside a kernel call, so everything that follows waits for a later turn. */
-  #onDiskDone(operation: number, how: number, detail: number): void {
-    const waiters = this.#diskWaiters;
-    this.#diskWaiters = [];
+  #onDiskDone(operation: number, how: number, detail: number, reason: string): void {
     const opening = operation === 0;
     const ended = how === DISK_DONE_MOUNTED;
     if (ended) this.#savedDisk = { journaled: detail === 1 };
-    const failure = ended ? null : this.#diskFailure(how, detail);
+    const failure = ended ? null : this.#diskFailure(how, detail, reason);
     void Promise.resolve().then(() => {
       if (failure instanceof UnconfirmedDiskError) this.failPersistenceWriter(failure);
       if (opening && ended) {
@@ -2348,33 +2291,20 @@ export class CentralizedKernelWorker {
       if (!opening && failure !== null && how !== DISK_DONE_STOPPED) {
         this.callbacks.onHostDiagnostic?.({ pid: 0, source: "Persistent rootfs", message: `The disk could not be compacted: ${failure}` });
       }
+      const waiters = this.#diskWaiters;
+      this.#diskWaiters = [];
       for (const { resolve, reject } of waiters) failure === null ? resolve() : reject(failure);
     });
   }
 
-  #diskFailure(how: number, errno: number): Error {
+  #diskFailure(how: number, errno: number, reason: string): Error {
     const cause = this.#kernel.openFiles.failure;
     if (how === DISK_DONE_NO_GENERATION) return new NoValidOverlayGenerationError({ cause });
     if (how === DISK_DONE_OLDER_FORMAT) return new OlderComputerError();
     if (how === DISK_DONE_UNFINISHED) return new UnfinishedDiskError();
     if (how === DISK_DONE_UNCONFIRMED) return new UnconfirmedDiskError(cause ?? new Error(`errno ${errno}`));
-    if (how === DISK_DONE_MOUNT_FAILED) return refusedVolume(errno);
-    const what = how === DISK_DONE_STOPPED ? "The computer stopped before its disk was compacted"
-      : how === DISK_DONE_INSTALL_FAILED ? `Filesystem installation failed (errno ${errno})`
-      : errno === ERRNO.ENOMEM ? `The kernel has too little memory for this computer's disk (errno ${errno})`
-      : `The computer's disk could not be read or written (errno ${errno})`;
-    const error = new KernelScratchError(what, how === DISK_DONE_STOPPED ? ERRNO.ESHUTDOWN : errno);
+    const error = new KernelScratchError(reason, how === DISK_DONE_STOPPED ? ERRNO.ESHUTDOWN : errno);
     return Object.assign(error, cause === undefined ? {} : { cause }, errno === ERRNO.ENOSPC ? { code: "ENOSPC" } : {});
-  }
-
-  /** Let the kernel check the image that a new computer's disk is made of. */
-  #checkDiskImage(): void {
-    let failure: Error | undefined;
-    this.#runImmediateKernelEntry("check the disk image", entry => {
-      const instance = this.#kernelInstanceForEntry(entry);
-      failure = this.#checkImageForDisk(instance);
-    });
-    if (failure !== undefined) throw failure;
   }
 
   /** `/` is a KIFS volume that the kernel writes changes to. */
@@ -2464,35 +2394,16 @@ export class CentralizedKernelWorker {
     });
   }
 
-  /** Have the kernel check the image that a new computer's disk is made of. */
-  #checkImageForDisk(instance: WebAssembly.Instance): Error | undefined {
-    this.#provideRootfsImage();
-    const { kernel_rootfs_check_image: checkImage, kernel_disk_check_image: checkDiskImage } =
-      instance.exports as Record<string, (...args: number[]) => number>;
-    const imageLength = this.#rootfsImageLength;
-    const length = [imageLength >>> 0, Math.floor(imageLength / 0x1_0000_0000)] as const;
-    const integrity = this.#rootfsImageIntegrity;
-    if (integrity !== null) {
-      const intact = checkImage!(...length, ...sha256Words(integrity.imageSha256));
-      if (intact < 0) return Object.assign(new Error(`rootfs image could not be verified (errno ${-intact})`), { errno: -intact });
-      if (intact !== 1) return Object.assign(new Error("rootfs image is damaged; refusing to boot"), { errno: ERRNO.EIO });
-    }
-    const loaded = checkDiskImage!(...length);
-    if (loaded >= 0) return undefined;
-    // An image that must be built again gets a hint: a bare errno is none.
-    const hint = loaded === -ERRNO.ENOMEM ? "; the rootfs metadata budget is too small for it"
-      : loaded === -ERRNO.EOPNOTSUPP ? "; it is in a format from before KIFS v3 and must be rebuilt"
-      : loaded === -ERRNO.EPROTO ? `; ${OTHER_ABI_IMAGE}`
-      : "";
-    return Object.assign(new Error(`kernel refused the \`/\` VFS image (errno ${-loaded})${hint}`), { errno: -loaded });
-  }
-
-  /** Start the computer. The kernel says why it does not start. */
-  #startComputer(savedComputer: boolean, contract: Uint8Array | null): void {
+  /**
+   * Start the computer, which has its files once this resolves. The kernel says
+   * why it does not start.
+   */
+  async #startComputer(savedComputer: SavedComputerOptions | undefined, contract: Uint8Array | null): Promise<void> {
     const resolution = this.#rootfsResolution;
     if (resolution !== null) this.#kernel.setRootfsResolution(resolution.resolution, resolution.store);
-    const hasImage = this.#rootfsImageLength !== 0 && resolution !== null && !savedComputer;
+    const hasImage = this.#rootfsImageLength !== 0 && resolution !== null;
     if (hasImage) this.#provideRootfsImage();
+    if (savedComputer !== undefined) this.#provideDisk(savedComputer);
     const record = encodeComputerStart({
       config: this.config, contract, gpu: this.config.gpu ?? this.#kgpuHost?.abilities,
       image: hasImage ? { length: this.#rootfsImageLength, integrity: this.#rootfsImageIntegrity } : undefined,
@@ -2500,20 +2411,25 @@ export class CentralizedKernelWorker {
     });
     this.#kernel.setExchangeSourceProvider((source, offset, dest) => this.#exchangeSources.read(source, offset, dest));
     let refused: Error | undefined;
+    let opening = false;
     this.#runImmediateKernelEntry("start the computer", (entry) => {
       const scratch = this.#requireMainScratchRegion();
       refused = scratch.withLease((lease) => {
         lease.copyFrom(record);
-        const errno = -this.#invokeEntryScratchExport(entry, lease, "kernel_start",
+        const status = this.#invokeEntryScratchExport(entry, lease, "kernel_start",
           [record.byteLength, lease.exportPointer(0, scratch.capacity), scratch.capacity]);
-        if (errno === 0) return undefined;
+        opening = status === 1;
+        if (status >= 0) return undefined;
+        const errno = -status;
         const length = new DataView(lease.copyOut(0, 4).buffer).getUint32(0, true);
         return Object.assign(new Error(new TextDecoder().decode(lease.copyOut(4, length))), { errno });
       });
-      if (refused === undefined && hasImage) this.#adoptRootfs(this.#kernelInstanceForEntry(entry));
+      if (refused === undefined && !opening && hasImage) this.#adoptRootfs(this.#kernelInstanceForEntry(entry));
     });
     // WHY not throw above: that would be fatal to the kernel, which only says no.
     if (refused !== undefined) throw refused;
+    // The end of this is reported on a later turn (`#onDiskDone`).
+    if (opening) await this.#diskDone();
   }
 
   /** Ask what the kernel mounted. */
@@ -2836,7 +2752,7 @@ export class CentralizedKernelWorker {
    * Initialize the kernel.
    * Loads kernel Wasm and validates the host adapter ABI.
    */
-  async init(kernelWasmBytes: BufferSource, savedComputer = false): Promise<void> {
+  async init(kernelWasmBytes: BufferSource, savedComputer?: SavedComputerOptions): Promise<void> {
     if (this.#kernelFatalError !== null) {
       throw new Error("cannot reinitialize a failed kernel worker");
     }
@@ -2960,7 +2876,7 @@ export class CentralizedKernelWorker {
     }
     this.#scratchRegion = initializedRuntime.mainScratch;
     this.#tcpScratchRegion = initializedRuntime.tcpScratch;
-    this.#startComputer(savedComputer, contract);
+    await this.#startComputer(savedComputer, contract);
 
     if (this.io.network) this.io.network.changed = (handle) => this.#networkChanged(handle);
     // WHY only on request: a machine is sandboxed. A program that listens

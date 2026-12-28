@@ -5774,3 +5774,17 @@ These are gone: `kernel_launch_first`, `kernel_create_process_with_stdio`,
 `kernel_memory_group_launch_join` and `kernel_memory_group_launch_target`.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 184
+
+`kernel_start` also opens the disk of a saved computer, or makes one of the
+image. The record has three more flags: `NEW_DISK`, `DISK_ONLY` and
+`DISK_MUST_EXIST`. The call returns 1 then. The host answers `host_disk_open`,
+`_remove` and `_list` as before until `host_disk_done(operation, how, detail,
+reason_ptr, reason_len)`, whose reason is text for a person.
+`DONE_IMAGE_REFUSED` (9) means that no disk can be made of the image.
+
+`kernel_disk_open`, `kernel_disk_check_image`, `kernel_rootfs_check_image` and
+`host_disk_load_image` are gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

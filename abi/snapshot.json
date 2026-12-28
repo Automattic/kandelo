@@ -1419,6 +1419,8 @@
       "sound": 15
     },
     "flags": {
+      "diskMustExist": 16384,
+      "diskOnly": 8192,
       "display": 64,
       "exchangeOnDemand": 16,
       "gpuRenders": 256,
@@ -1428,6 +1430,7 @@
       "imageBuild": 8,
       "logCalls32": 1024,
       "logCalls64": 2048,
+      "newDisk": 4096,
       "nosuid": 2,
       "provisionAtConstruction": 32,
       "savedComputer": 4
@@ -2661,7 +2664,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 183,
+      "required_host_adapter_version": 184,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2856,11 +2859,9 @@
       "kernel_create_process",
       "kernel_dequeue_signal",
       "kernel_device_pinned_frames",
-      "kernel_disk_check_image",
       "kernel_disk_compact",
       "kernel_disk_maintain",
       "kernel_disk_name",
-      "kernel_disk_open",
       "kernel_disk_reply",
       "kernel_disk_stop",
       "kernel_drain_wait_completions",
@@ -2927,7 +2928,6 @@
       "kernel_resolve_end",
       "kernel_retirement_checks_module32_len",
       "kernel_retirement_checks_module32_ptr",
-      "kernel_rootfs_check_image",
       "kernel_rootfs_export_image",
       "kernel_rootfs_storage_digest",
       "kernel_serve_call",
@@ -2963,7 +2963,7 @@
       "offset": 65608,
       "rewriter_version": 1
     },
-    "version": 183,
+    "version": 184,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4493,11 +4493,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_disk_check_image",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_disk_compact",
       "signature": "() -> (i32)"
     },
@@ -4510,11 +4505,6 @@
       "kind": "func",
       "name": "kernel_disk_name",
       "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_disk_open",
-      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5388,11 +5378,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_rootfs_check_image",
-      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_rootfs_export_image",
       "signature": "(i32,i32) -> (i32)"
     },
@@ -5742,7 +5727,7 @@
       "kind": "func",
       "module": "env",
       "name": "host_disk_done",
-      "signature": "(i32,i32,i32) -> ()"
+      "signature": "(i32,i32,i32,i32,i32) -> ()"
     },
     {
       "kind": "func",
@@ -5766,12 +5751,6 @@
       "kind": "func",
       "module": "env",
       "name": "host_disk_list",
-      "signature": "(i32) -> ()"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_disk_load_image",
       "signature": "(i32) -> ()"
     },
     {

@@ -444,7 +444,6 @@ async function handleInit(msg: InitMessage) {
   }
   if (savedComputer !== undefined) resolvedStore = await openOpfsDeferredByteStorage(savedComputer.name);
   const reader = opfsImageReader;
-  let caCertPem = "";
 
   await startComputer(msg, runtime, {
     supervisor: {
@@ -509,17 +508,6 @@ async function handleInit(msg: InitMessage) {
       processMemories = memories;
       hasMemoryGroups = config.memoryGroups !== undefined;
     },
-    kernelStarted: (kernel) => {
-      // Programs' connections to the web end in this Worker, which answers them
-      // with fetch(). The service worker sends cross-origin requests through the
-      // CORS proxy in development and in production alike.
-      caCertPem = web.start(kernel.netGatewayModule());
-      forwardFramebuffers(kernel);
-      if (platform.bridgePort) {
-        bridgePort = platform.bridgePort;
-        resetBridgePendingRequests();
-      }
-    },
     disk: () => {
       const directory = opfsDiskDirectory(savedComputer!.name, storageCloseLedger);
       return {
@@ -534,6 +522,15 @@ async function handleInit(msg: InitMessage) {
       };
     },
     filesReady: async (kernel) => {
+      // Programs' connections to the web end in this Worker, which answers them
+      // with fetch(). The service worker sends cross-origin requests through the
+      // CORS proxy in development and in production alike.
+      const caCertPem = web.start(kernel.netGatewayModule());
+      forwardFramebuffers(kernel);
+      if (platform.bridgePort) {
+        bridgePort = platform.bridgePort;
+        resetBridgePendingRequests();
+      }
       if (savedComputer !== undefined) {
         // The disk has everything now, so the image's owner may remove it.
         opfsImageReader?.close();

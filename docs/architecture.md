@@ -4333,8 +4333,8 @@ New positioned-image exports and decoded source staging use a streaming
 whole-image SHA-256 descriptor, independent of image length, rather than a
 retained array of per-MiB digests. After an export the kernel reads the
 flushed bytes back and hashes them (`kernel_rootfs_storage_digest`); a
-positioned boot has it check the complete stored image first
-(`kernel_rootfs_check_image`). These checks do not promise continual detection of
+start with an image and its digest has it check the complete stored image first
+(`kernel_start`). These checks do not promise continual detection of
 storage changes after a verified immutable image has been opened.
 
 The image module also has a build that works on files the host opens: it reads

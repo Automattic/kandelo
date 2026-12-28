@@ -59,7 +59,7 @@ function kernelMemoryPages(bytes: Uint8Array): number {
 function start(memory: WebAssembly.Memory, exports: Record<string, CallableFunction>, length: number): number {
   const record = encodeComputerStart({
     config: {} as Parameters<typeof encodeComputerStart>[0]["config"],
-    contract: null, nosuid: false, savedComputer: false, image: { length, integrity: null },
+    contract: null, nosuid: false, image: { length, integrity: null },
   });
   // A page of its own, which the kernel's allocator does not know.
   const address = memory.grow(1) * 65536;

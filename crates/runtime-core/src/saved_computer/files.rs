@@ -42,9 +42,10 @@ pub trait FileHost: Clone + Send + Sync + 'static {
 
 /// What the kernel needs beside the files.
 pub trait DiskHost: FileHost {
-    /// Load the image the host was configured with. Answered with 0, as a file.
-    fn load_image(&self, request: u32);
-    /// The image [`Self::load_image`] loaded.
+    /// See that `image` can become a disk. The host keeps the reason in words
+    /// if it cannot ([`Refusal::Image`]).
+    fn check_image(&self, image: &crate::computer_start::Image) -> Result<(), Errno>;
+    /// The image that [`Self::check_image`] has seen.
     fn image_read(&self, offset: u64, bytes: &mut [u8]) -> Result<usize, Errno>;
     /// Milliseconds on a clock that does not go back.
     fn now_ms(&self) -> u64;
@@ -195,13 +196,6 @@ impl<H: FileHost> Files<H> {
     pub(super) async fn list(&self) -> Result<Vec<Vec<u8>>, Errno> {
         self.ask(H::list).await?;
         Ok(core::mem::take(&mut self.question.lock().names))
-    }
-
-    pub(super) async fn load_image(&self) -> Result<(), Errno>
-    where
-        H: DiskHost,
-    {
-        self.ask(H::load_image).await.map(drop)
     }
 
     fn file(&self, handle: u32) -> File<H> {

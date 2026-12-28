@@ -925,23 +925,9 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel.ts::WasmPosixKernel.#publishHostDirectoryRoots::kernel-export-direct-use::setAttributes?.(BigInt(handle), attributes.mode, attributes.uid, attributes.gid)",
   ),
-  // Reviewed: `kernel_disk_check_image` and `kernel_rootfs_check_image` take
-  // the two halves of the image byte length, and the second a digest's words. The kernel pulls the image bytes itself through the
-  // `env.host_image_read` provider window installed immediately above the
-  // call, so no host-staged kernel-memory borrow crosses this boundary.
+  // A saved computer's exports take a request number and its answer. File bytes cross only the `host_disk_*` imports.
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#checkImageForDisk::kernel-export-direct-use::checkDiskImage!(...length)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#checkImageForDisk::kernel-export-direct-use::checkImage!(...length, ...sha256Words(integrity.imageSha256))",
-  ),
-  // A saved computer's exports take flags, a digest's words, a request number
-  // and its answer. File bytes cross only the `host_disk_*` imports.
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.openSavedComputer::kernel-export-direct-use::open(flags, ...base)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.openSavedComputer::kernel-export-direct-use::reply(request, answer)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#provideDisk::kernel-export-direct-use::reply(request, answer)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.stopSavedDisk::kernel-export-direct-use::stop()",

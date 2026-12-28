@@ -317,13 +317,6 @@ pub mod program_start_contract {
 /// What the kernel and its host say about a saved computer
 /// (`runtime_core::saved_computer`).
 pub mod disk_contract {
-    /// `kernel_disk_open` flags.
-    pub const OPEN_INSTALL: u32 = 1;
-    pub const OPEN_WITHOUT_IMAGE: u32 = 2;
-    pub const OPEN_REQUIRE_EXISTING: u32 = 4;
-    pub const OPEN_HAS_BASE: u32 = 8;
-    pub const OPEN_NOSUID: u32 = 16;
-
     /// How an operation ended, for `host_disk_done`.
     pub const DONE_MOUNTED: u32 = 0;
     /// The computer is from before KIFS v3, and nothing of it was changed.
@@ -335,6 +328,7 @@ pub mod disk_contract {
     pub const DONE_INSTALL_FAILED: u32 = 6;
     pub const DONE_FAILED: u32 = 7;
     pub const DONE_STOPPED: u32 = 8;
+    pub const DONE_IMAGE_REFUSED: u32 = 9;
 
     /// What is left of the room for disks, for `host_disk_storage`.
     pub const STORAGE_ENOUGH: u32 = 0;
@@ -342,11 +336,6 @@ pub mod disk_contract {
     pub const STORAGE_FULL: u32 = 2;
 
     pub const NAMES: &[(&str, u32)] = &[
-        ("OPEN_INSTALL", OPEN_INSTALL),
-        ("OPEN_WITHOUT_IMAGE", OPEN_WITHOUT_IMAGE),
-        ("OPEN_REQUIRE_EXISTING", OPEN_REQUIRE_EXISTING),
-        ("OPEN_HAS_BASE", OPEN_HAS_BASE),
-        ("OPEN_NOSUID", OPEN_NOSUID),
         ("DONE_MOUNTED", DONE_MOUNTED),
         ("DONE_OLDER_FORMAT", DONE_OLDER_FORMAT),
         ("DONE_NO_GENERATION", DONE_NO_GENERATION),
@@ -356,6 +345,7 @@ pub mod disk_contract {
         ("DONE_INSTALL_FAILED", DONE_INSTALL_FAILED),
         ("DONE_FAILED", DONE_FAILED),
         ("DONE_STOPPED", DONE_STOPPED),
+        ("DONE_IMAGE_REFUSED", DONE_IMAGE_REFUSED),
         ("STORAGE_ENOUGH", STORAGE_ENOUGH),
         ("STORAGE_LOW", STORAGE_LOW),
         ("STORAGE_FULL", STORAGE_FULL),
@@ -838,7 +828,8 @@ pub mod computer_start_wire {
     /// The image with the computer's files, which the kernel reads with
     /// `host_image_read`. 0 if there is none.
     pub const IMAGE_LENGTH: usize = 4;
-    /// With [`HAS_IMAGE_DIGEST`]: its SHA-256, in four fields.
+    /// With [`HAS_IMAGE_DIGEST`]: its SHA-256, in four fields. The kernel checks
+    /// it, except with [`NEW_DISK`].
     pub const IMAGE_DIGEST: usize = 5;
     /// With [`IMAGE_BUILD`]: where random bytes come from, and the second at
     /// which the clock begins.
@@ -865,7 +856,8 @@ pub mod computer_start_wire {
     pub const HAS_IMAGE_DIGEST: u64 = 1 << 0;
     /// The computer's files ignore set-user-ID and set-group-ID bits.
     pub const NOSUID: u64 = 1 << 1;
-    /// The host opens the disk of a saved computer next, which has the files.
+    /// The computer's files are on its disk, which `host_disk_*` gives. An image
+    /// is what a new disk is made of.
     pub const SAVED_COMPUTER: u64 = 1 << 2;
     pub const IMAGE_BUILD: u64 = 1 << 3;
     /// The agent of the exchange may start when it is needed.
@@ -881,7 +873,14 @@ pub mod computer_start_wire {
     /// (`host_debug_log`).
     pub const LOG_CALLS_32: u64 = 1 << 10;
     pub const LOG_CALLS_64: u64 = 1 << 11;
-    pub const ALL_FLAGS: u64 = (1 << 12) - 1;
+    /// Make the disk. Its first volume file already holds the image with
+    /// [`IMAGE_DIGEST`].
+    pub const NEW_DISK: u64 = 1 << 12;
+    /// The disk is there, and no image is.
+    pub const DISK_ONLY: u64 = 1 << 13;
+    /// Refuse to make a new disk.
+    pub const DISK_MUST_EXIST: u64 = 1 << 14;
+    pub const ALL_FLAGS: u64 = (1 << 15) - 1;
 }
 
 /// A request of whoever owns the machine: a page, or the program that embeds it
@@ -4014,7 +4013,9 @@ pub mod abi {
     ///     (`kernel_rootfs_export_tree` is gone).
     /// 183: the owner of the machine starts a program with one request
     ///     (`KIND_RUN_PROGRAM`), and nine functions that did so are gone.
-    pub const HOST_ADAPTER_VERSION: u32 = 183;
+    /// 184: `kernel_start` opens the disk of a saved computer, too. It returns 1
+    ///     then, and `host_disk_done` says how that ended, in words.
+    pub const HOST_ADAPTER_VERSION: u32 = 184;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;
@@ -4197,11 +4198,9 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_create_process"),
         HostAdapterKernelExport::required("kernel_dequeue_signal"),
         HostAdapterKernelExport::required("kernel_device_pinned_frames"),
-        HostAdapterKernelExport::required("kernel_disk_check_image"),
         HostAdapterKernelExport::required("kernel_disk_compact"),
         HostAdapterKernelExport::required("kernel_disk_maintain"),
         HostAdapterKernelExport::required("kernel_disk_name"),
-        HostAdapterKernelExport::required("kernel_disk_open"),
         HostAdapterKernelExport::required("kernel_disk_reply"),
         HostAdapterKernelExport::required("kernel_disk_stop"),
         HostAdapterKernelExport::required("kernel_drain_wait_completions"),
@@ -4284,7 +4283,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_resolve_end"),
         HostAdapterKernelExport::required("kernel_retirement_checks_module32_len"),
         HostAdapterKernelExport::required("kernel_retirement_checks_module32_ptr"),
-        HostAdapterKernelExport::required("kernel_rootfs_check_image"),
         HostAdapterKernelExport::required("kernel_rootfs_export_image"),
         HostAdapterKernelExport::optional("kernel_rootfs_format_version"),
         HostAdapterKernelExport::optional("kernel_rootfs_inspect_file_version"),

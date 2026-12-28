@@ -166,11 +166,11 @@ impl Machine {
             &mut store, &kernel, "kernel_rootfs_set_foreign_mount_roots", (scratch, roots.len() as u32),
         )?;
         check("mount directories", mounted)?;
+        if startup.saved.is_some() {
+            disk::lock(&mut store.data_mut().disk)?;
+        }
         start(&mut store, &kernel, &memory, scratch, &kernel_file, image.len() as u64, &startup)?;
         drop(kernel_file);
-        if startup.saved.is_some() {
-            disk::open(&mut store, &kernel, scratch)?;
-        }
         // The kernel's syscall submit module supplies the guest's
         // `kandelo.syscall-submit.v1` or `.v2` import (run_guest). Compiled for
         // the guest engine, which runs it on the guest's memory.
@@ -924,9 +924,8 @@ fn start(
     }
     if startup.saved.is_some() {
         fields[wire::FLAGS] |= wire::SAVED_COMPUTER;
-    } else {
-        fields[wire::IMAGE_LENGTH] = image_length;
     }
+    fields[wire::IMAGE_LENGTH] = image_length;
     if let Some(digest) = startup.image_sha256 {
         fields[wire::FLAGS] |= wire::HAS_IMAGE_DIGEST;
         for (field, words) in fields[wire::IMAGE_DIGEST..].iter_mut().zip(digest.chunks_exact(2)) {
@@ -939,6 +938,9 @@ fn start(
     let started: i32 = call(store, kernel, "kernel_start", place)?;
     if started == 0 {
         return Ok(());
+    }
+    if started == 1 {
+        return disk::finish(store, kernel, scratch).context("the computer does not start");
     }
     let length = u32_at(&read(memory, scratch.into(), 4)?, 0);
     let reason = read(memory, u64::from(scratch) + 4, length as usize)?;

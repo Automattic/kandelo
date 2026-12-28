@@ -3,7 +3,7 @@ import type { KernelScratchRegion } from "../../src/kernel-scratch";
 
 /** Start a kernel that no `CentralizedKernelWorker` has started, without files. */
 export function startKernel(scratch: KernelScratchRegion, config: ComputerStart["config"]) {
-  const record = encodeComputerStart({ config, contract: null, nosuid: false, savedComputer: false });
+  const record = encodeComputerStart({ config, contract: null, nosuid: false });
   const status = scratch.withLease((lease) => {
     lease.copyFrom(record);
     return lease.invokeKernelExport("kernel_start",

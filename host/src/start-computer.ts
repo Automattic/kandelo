@@ -115,8 +115,6 @@ export interface ComputerPlatform {
   /** The rest of the Worker uses these from now on. */
   made(parts: { kernel: CentralizedKernelWorker; workers: SupervisedWorkerAdapter; services: ServiceNetwork }): void;
   openedMemories(memories: ProcessMemories): void;
-  /** The kernel runs. A saved computer has no files yet. */
-  kernelStarted?(kernel: CentralizedKernelWorker): void;
   /** The folder with a saved computer's disk. */
   disk?(): DiskDirectory | Promise<DiskDirectory>;
   /** The computer has its files, and no program has started. */
@@ -188,23 +186,20 @@ export async function startComputer<Image extends LaunchedImage>(
   kernel.setExchangeRangeRequester((source, offset, length) =>
     post({ type: "exchange_range_request", source, offset, length }));
 
-  await kernel.init(message.kernelWasmBytes, savedComputer !== undefined);
+  if (savedComputer !== undefined && (image === undefined || platform.disk === undefined)) {
+    throw new Error("A saved computer needs an image or its own disk");
+  }
+  await kernel.init(message.kernelWasmBytes, savedComputer && {
+    directory: await platform.disk!(), mustExist: savedComputer.mustExist, disk: savedComputer.disk,
+    report: (text) => post({ type: "host_diagnostic", pid: 0, source: "Persistent rootfs", message: text }),
+    onStorage: (left) => post({ type: "disk_storage", left }),
+  });
   // The start message, which outlives this, would keep the compiled file.
   releaseBytes(message.kernelWasmBytes);
   memories = runtime.programs.openMemories({
     maxTotalBytes: config.maxProcessMemoryBytes, forkCopy: config.forkCopy, ...platform.memories,
   });
   platform.openedMemories(memories);
-  platform.kernelStarted?.(kernel);
-
-  if (savedComputer !== undefined) {
-    if (image === undefined || platform.disk === undefined) throw new Error("A saved computer needs an image or its own disk");
-    await kernel.openSavedComputer(await platform.disk(), {
-      requireExisting: savedComputer.mustExist, disk: savedComputer.disk,
-      report: (text) => post({ type: "host_diagnostic", pid: 0, source: "Persistent rootfs", message: text }),
-      onStorage: (left) => post({ type: "disk_storage", left }),
-    });
-  }
   await platform.filesReady?.(kernel);
   await kernel.sessionLinks.start(message.remoteNetwork);
   runtime.creators.assertOpen("kernel readiness");

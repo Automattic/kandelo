@@ -6,7 +6,8 @@
 //! here, so that every host starts a computer the same way. If anything is
 //! refused, the computer does not start, and the host shows why.
 //!
-//! The disk of a saved computer is opened after this, and brings its files.
+//! The files of a saved computer are on its disk, which is opened last. That goes
+//! on after [`start`] ([`crate::saved_computer`]).
 
 use alloc::boxed::Box;
 use alloc::format;
@@ -20,6 +21,7 @@ use wasm_posix_shared::platform_limits::MAX_KERNEL_IO_BUDGET_BYTES;
 use crate::positioned_storage::PositionedStorage;
 use crate::process::HostIO;
 use crate::process_table::ProcessTable;
+use crate::saved_computer::Options;
 use crate::{audio, exchange, exec_target, image_build_determinism, memory_group, rootfs, syscall_trace, syscalls, tmpfs};
 
 const WASM_PAGE: u64 = 65536;
@@ -82,15 +84,23 @@ impl Record<'_> {
 /// from while the computer runs.
 pub type OpenImage<'a> = &'a dyn Fn(u64) -> Box<dyn PositionedStorage + Send>;
 
+/// The image with a computer's files, which the host gives in pieces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Image {
+    pub length: u64,
+    /// Its SHA-256, if the host knows what it has to be.
+    pub digest: Option<[u8; 32]>,
+}
+
 /// Start the computer. `settle_waker` is what a memory group calls when
-/// something settles.
+/// something settles. Returns how to open its disk if it is a saved one.
 pub fn start(
     record: &[u8],
     table: &mut ProcessTable,
     host: &mut dyn HostIO,
     open_image: OpenImage<'_>,
     settle_waker: fn(),
-) -> Result<(), Refusal> {
+) -> Result<Option<Options>, Refusal> {
     if record.len() != wire::RECORD_BYTES {
         return refuse(Errno::EINVAL, format!("the start record has {} bytes, not {}", record.len(), wire::RECORD_BYTES));
     }
@@ -118,7 +128,7 @@ pub fn start(
     }
     let width = |flag, bytes| if record.has(flag) { bytes } else { 0 };
     syscall_trace::log_calls(width(wire::LOG_CALLS_32, 4) | width(wire::LOG_CALLS_64, 8));
-    let metadata = set_budgets(&record)?;
+    set_budgets(&record)?;
 
     // Files without a time of their own get this one.
     match image_build_determinism::epoch_sec() {
@@ -131,11 +141,13 @@ pub fn start(
         }
     }
     tmpfs::set_enabled(true);
-    if record.value(wire::IMAGE_LENGTH) != 0 {
-        if record.has(wire::SAVED_COMPUTER) {
-            return refuse(Errno::EINVAL, String::from("a saved computer brings its own image"));
-        }
-        mount_image(&record, host, open_image, metadata)?;
+    let image = (record.value(wire::IMAGE_LENGTH) != 0).then(|| Image {
+        length: record.value(wire::IMAGE_LENGTH),
+        digest: record.has(wire::HAS_IMAGE_DIGEST).then(|| record.digest(wire::IMAGE_DIGEST)),
+    });
+    let disk = saved_disk(&record, image)?;
+    if disk.is_none() && let Some(image) = image {
+        mount_image(&image, record.has(wire::NOSUID), open_image, host)?;
     }
 
     exchange::batches::init(record.value(wire::EXCHANGE_NONCE));
@@ -168,7 +180,7 @@ pub fn start(
     if sound != wasm_posix_shared::pcm::PCM_TRANSPORT_UNCLAIMED {
         audio::claim_transport(sound).named("the way to play sound")?;
     }
-    Ok(())
+    Ok(disk)
 }
 
 static KERNEL_PAGES: AtomicUsize = AtomicUsize::new(0);
@@ -178,15 +190,37 @@ pub fn kernel_pages() -> usize {
     KERNEL_PAGES.load(Ordering::Relaxed)
 }
 
-/// Bound what the kernel keeps. Returns how much of it is for the names and
-/// attributes of files.
-fn set_budgets(record: &Record) -> Result<u64, Refusal> {
+/// How to open the disk of a saved computer.
+fn saved_disk(record: &Record, image: Option<Image>) -> Result<Option<Options>, Refusal> {
+    let [install, without_image, require_existing] =
+        [wire::NEW_DISK, wire::DISK_ONLY, wire::DISK_MUST_EXIST].map(|flag| record.has(flag));
+    if !record.has(wire::SAVED_COMPUTER) {
+        return if install || without_image || require_existing {
+            refuse(Errno::EINVAL, String::from("only a saved computer has a disk"))
+        } else {
+            Ok(None)
+        };
+    }
+    if without_image == image.is_some() {
+        return refuse(Errno::EINVAL, String::from("a saved computer needs an image, or a disk that is there"));
+    }
+    let base = image.and_then(|image| image.digest).filter(|_| install);
+    if install && base.is_none() {
+        return refuse(Errno::EINVAL, String::from("a new disk needs the digest of its image"));
+    }
+    // The bytes on a new disk were checked when they were written there.
+    let image = image.map(|image| Image { digest: image.digest.filter(|_| !install), ..image });
+    let nosuid = record.has(wire::NOSUID);
+    Ok(Some(Options { install, without_image, require_existing, base, nosuid, image }))
+}
+
+/// Bound what the kernel keeps.
+fn set_budgets(record: &Record) -> Result<(), Refusal> {
     let [io, metadata] = budgets(record.value(wire::KERNEL_PAGES), record.value(wire::METADATA_BYTES))?;
     KERNEL_PAGES.store(record.value(wire::KERNEL_PAGES) as usize, Ordering::Relaxed);
     rootfs::set_io_budget_bytes(io as usize).named(&format!("a budget of {io} bytes for reading and writing"))?;
     rootfs::set_metadata_budget_bytes(metadata as usize)
-        .named(&format!("a budget of {metadata} bytes for the names of files"))?;
-    Ok(metadata)
+        .named(&format!("a budget of {metadata} bytes for the names of files"))
 }
 
 /// How many bytes a kernel with so many `pages` may use for reading and
@@ -208,48 +242,72 @@ fn budgets(pages: u64, metadata: u64) -> Result<[u64; 2], Refusal> {
 /// Check the image and mount it where it is. The kernel reads it as programs
 /// need it, and keeps their changes in memory.
 fn mount_image(
-    record: &Record,
-    host: &mut dyn HostIO,
+    image: &Image,
+    nosuid: bool,
     open_image: OpenImage<'_>,
-    metadata: u64,
+    host: &mut dyn HostIO,
 ) -> Result<(), Refusal> {
-    let length = record.value(wire::IMAGE_LENGTH);
-    if record.has(wire::HAS_IMAGE_DIGEST) {
-        let digest = crate::storage_digest::digest(length, |offset, bytes| host.image_read(bytes, offset))
+    read_root(image, host, |length, source| {
+        let count = rootfs::check_image(length, source)?;
+        rootfs::mount_image_in_memory(open_image(length))?;
+        Ok(count)
+    })
+    .inspect_err(|_| rootfs::reset())?;
+    // The guest must be able to walk to every host directory.
+    rootfs::ensure_foreign_mount_parents();
+    // Mounting the image forgets this, and a program could get its owner's rights.
+    rootfs::set_nosuid(nosuid);
+    rootfs::set_enabled(true);
+    Ok(())
+}
+
+/// See that `image` can become the disk of a saved computer. The disk is
+/// made of it next.
+pub fn check_image(image: &Image, host: &mut dyn HostIO) -> Result<(), Refusal> {
+    read_root(image, host, |length, source| rootfs::check_image(length, source))
+}
+
+type Source<'a> = dyn FnMut(rootfs::ByteReq, &mut [u8]) -> Result<usize, Errno> + 'a;
+
+fn read_root(
+    image: &Image,
+    host: &mut dyn HostIO,
+    read: impl FnOnce(u64, &mut Source) -> Result<usize, Errno>,
+) -> Result<(), Refusal> {
+    if let Some(expected) = image.digest {
+        let digest = crate::storage_digest::digest(image.length, |offset, bytes| host.image_read(bytes, offset))
             .named("reading the image to verify it")?;
-        if digest != record.digest(wire::IMAGE_DIGEST) {
+        if digest != expected {
             return refuse(Errno::EIO, String::from("rootfs image is damaged; refusing to boot"));
         }
     }
-    let checked = read_image(length, host, |length, source| rootfs::check_image(length, source));
-    let mounted = checked.and_then(|count| rootfs::mount_image_in_memory(open_image(length)).map(|()| count));
-    let count = mounted.or_else(|errno| {
-        rootfs::reset();
+    let count = read_image(image.length, host, read).or_else(|errno| {
+        // An image that must be built again gets a hint: a bare errno is none.
         let hint = match errno {
-            Errno::ENOMEM => format!("; rootfs metadata budget is {metadata} bytes"),
+            Errno::ENOMEM => format!("; rootfs metadata budget is {} bytes", rootfs::metadata_budget_usage().1),
             Errno::EOPNOTSUPP => String::from("; it is in a format from before KIFS v3 and must be rebuilt"),
-            Errno::EPROTO => format!(
-                "; the image was built for a different kernel ABI than this build runs (ABI {}); rebuild the image",
-                wasm_posix_shared::ABI_VERSION,
-            ),
+            Errno::EPROTO => format!("; {}", other_abi()),
             _ => String::new(),
         };
         refuse(errno, format!("kernel refused the `/` VFS image (errno {}){hint}", errno as u32))
     })?;
     rootfs::record_root_image_loaded(host, count);
-    // The guest must be able to walk to every host directory.
-    rootfs::ensure_foreign_mount_parents();
-    // Mounting the image forgets this, and a program could get its owner's rights.
-    rootfs::set_nosuid(record.has(wire::NOSUID));
-    rootfs::set_enabled(true);
     Ok(())
 }
 
+/// What is wrong with an image for another kernel.
+pub fn other_abi() -> String {
+    format!(
+        "the image was built for a different kernel ABI than this build runs (ABI {}); rebuild the image",
+        wasm_posix_shared::ABI_VERSION,
+    )
+}
+
 /// Have `read` read the root image, which the host gives in pieces.
-pub fn read_image(
+fn read_image(
     length: u64,
     host: &mut dyn HostIO,
-    read: impl FnOnce(u64, &mut dyn FnMut(rootfs::ByteReq, &mut [u8]) -> Result<usize, Errno>) -> Result<usize, Errno>,
+    read: impl FnOnce(u64, &mut Source) -> Result<usize, Errno>,
 ) -> Result<usize, Errno> {
     let mut ahead = crate::page_cache::ReadAhead::new(length);
     read(length, &mut |request, bytes| match request {
@@ -305,12 +363,12 @@ mod tests {
         fields.iter().flat_map(|field: &u64| field.to_le_bytes()).collect()
     }
 
-    fn begin(record: &[u8]) -> Result<(), Refusal> {
+    fn begin(record: &[u8]) -> Result<Option<Options>, Refusal> {
         begin_on(&mut MockHostIO::new(), record, || ()).map(|(started, ())| started)
     }
 
     /// Start a computer on `host`, and `look` at it before it is gone.
-    fn begin_on<T>(host: &mut MockHostIO, record: &[u8], look: impl FnOnce() -> T) -> Result<((), T), Refusal> {
+    fn begin_on<T>(host: &mut MockHostIO, record: &[u8], look: impl FnOnce() -> T) -> Result<(Option<Options>, T), Refusal> {
         let before = [rootfs::set_enabled(false), tmpfs::set_enabled(false)];
         rootfs::reset();
         let mut table = ProcessTable::new();
@@ -326,9 +384,34 @@ mod tests {
 
     #[test]
     fn a_computer_without_an_image_starts() {
-        assert_eq!(begin(&record(&[])), Ok(()));
-        assert_eq!(begin(&record(&[(wire::GROUP_BYTES, 1 << 30), (wire::GROUPS, 4)])), Ok(()));
-        assert_eq!(begin(&record(&[(wire::FLAGS, wire::SAVED_COMPUTER | wire::EXCHANGE_ON_DEMAND)])), Ok(()));
+        assert_eq!(begin(&record(&[])), Ok(None));
+        assert_eq!(begin(&record(&[(wire::GROUP_BYTES, 1 << 30), (wire::GROUPS, 4)])), Ok(None));
+    }
+
+    #[test]
+    fn a_saved_computer_goes_on_with_its_disk() {
+        let there = Options { without_image: true, require_existing: true, ..Options::default() };
+        let flags = wire::SAVED_COMPUTER | wire::DISK_ONLY | wire::DISK_MUST_EXIST;
+        assert_eq!(begin(&record(&[(wire::FLAGS, flags)])), Ok(Some(there)));
+
+        // The image is only looked at if there is no disk.
+        let image = Image { length: 4096, digest: None };
+        let first = Options { image: Some(image), nosuid: true, ..Options::default() };
+        let flags = wire::SAVED_COMPUTER | wire::NOSUID;
+        assert_eq!(begin(&record(&[(wire::FLAGS, flags), (wire::IMAGE_LENGTH, 4096)])), Ok(Some(first)));
+
+        let digest = [(wire::IMAGE_LENGTH, 4096), (wire::IMAGE_DIGEST, 7)];
+        let flags = wire::SAVED_COMPUTER | wire::HAS_IMAGE_DIGEST;
+        let expected = {
+            let mut expected = [0; 32];
+            expected[0] = 7;
+            expected
+        };
+        let checked = Options { image: Some(Image { digest: Some(expected), ..image }), ..Options::default() };
+        assert_eq!(begin(&record(&[&digest[..], &[(wire::FLAGS, flags)]].concat())), Ok(Some(checked)));
+        let new = Options { install: true, base: Some(expected), image: Some(image), ..Options::default() };
+        let made = begin(&record(&[&digest[..], &[(wire::FLAGS, flags | wire::NEW_DISK)]].concat()));
+        assert_eq!(made, Ok(Some(new)), "its bytes were checked before");
     }
 
     #[test]
@@ -337,7 +420,7 @@ mod tests {
         host.image = tiny_image().to_vec();
         for (flags, ignored) in [(0, false), (wire::NOSUID, true)] {
             let record = record(&[(wire::FLAGS, flags), (wire::IMAGE_LENGTH, host.image.len() as u64)]);
-            let ((), found) = begin_on(&mut host, &record, || (rootfs::is_enabled(), rootfs::is_nosuid())).unwrap();
+            let (_, found) = begin_on(&mut host, &record, || (rootfs::is_enabled(), rootfs::is_nosuid())).unwrap();
             assert_eq!(found, (true, ignored));
         }
     }
@@ -351,7 +434,7 @@ mod tests {
             (wire::LOG_CALLS_32 | wire::LOG_CALLS_64, [true, true]),
             (0, [false, false]),
         ] {
-            assert_eq!(begin(&record(&[(wire::FLAGS, flags)])), Ok(()));
+            assert_eq!(begin(&record(&[(wire::FLAGS, flags)])), Ok(None));
             assert_eq!([4, 8].map(syscall_trace::logs_calls_of), logged);
         }
     }
@@ -372,7 +455,10 @@ mod tests {
             (&[(wire::GROUP_BYTES, u64::MAX), (wire::GROUPS, 1)], Errno::EINVAL, "memory for memory groups"),
             (&[(wire::GROUP_BYTES, 1 << 30), (wire::GROUPS, 1 << 32)], Errno::EINVAL, "number of memory groups"),
             (&[(wire::SOUND, 9)], Errno::EINVAL, "way to play sound"),
-            (&[(wire::FLAGS, wire::SAVED_COMPUTER), (wire::IMAGE_LENGTH, 1)], Errno::EINVAL, "brings its own image"),
+            (&[(wire::FLAGS, wire::DISK_MUST_EXIST)], Errno::EINVAL, "only a saved computer has a disk"),
+            (&[(wire::FLAGS, wire::SAVED_COMPUTER)], Errno::EINVAL, "needs an image, or a disk"),
+            (&[(wire::FLAGS, wire::SAVED_COMPUTER | wire::DISK_ONLY), (wire::IMAGE_LENGTH, 1)], Errno::EINVAL, "needs an image, or a disk"),
+            (&[(wire::FLAGS, wire::SAVED_COMPUTER | wire::NEW_DISK), (wire::IMAGE_LENGTH, 1)], Errno::EINVAL, "digest of its image"),
         ] {
             let refusal = begin(&record(more)).expect_err(reason);
             assert_eq!(refusal.errno, errno, "{}", refusal.reason);
