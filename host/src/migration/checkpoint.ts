@@ -29,6 +29,12 @@ export interface ProcessCheckpoint {
   pid: number;
   /** The program the process runs; the kernel holds its argv and environment. */
   programBytes: ArrayBuffer;
+  /**
+   * The template ID the frozen host gave the program. The stored stack and
+   * module state of each thread name it, and it is not a function of the
+   * program bytes alone.
+   */
+  programTemplateId: Uint8Array;
   /** What the frozen host showed for the process in its diagnostics. */
   argv: ProcessMetadataEntry[];
   memory: Uint8Array;

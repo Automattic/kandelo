@@ -41,6 +41,7 @@ import type { ProgramRecord } from "./program-records";
 import type { ThreadWorkers } from "./thread-workers";
 import { hostProcessFailureExitStatus } from "./trap-signals";
 import type { VmInterruptTimerManager } from "./vm-interrupt-timer";
+import type { FrozenProgramIdentity } from "./wasm-module-cache";
 import type { WorkerHandle } from "./worker-adapter";
 import type { CentralizedWorkerInitMessage, WorkerToHostMessage } from "./worker-protocol";
 import { createProcessWorkerStartupPermit, createWorkerQuiescence, type WorkerQuiescence } from "./worker-quiescence";
@@ -474,13 +475,15 @@ export class ProgramLauncher<Image extends LaunchedImage> {
    * parks. Resolves when the Worker is ready: it has then reset the lock of
    * the dlopen archive, which the Worker of each other thread takes.
    */
-  async restore({ pid, programBytes, argv, memory: frozen, layout }: ProcessCheckpoint): Promise<void> {
+  async restore(
+    { pid, programBytes, programTemplateId, argv, memory: frozen, layout }: ProcessCheckpoint,
+  ): Promise<void> {
     const host = this.#host, kernel = this.#kernel;
     const pages = frozen.byteLength / WASM_PAGE_SIZE;
     if (!Number.isInteger(pages) || pages > layout.maximumPages) {
       throw new Error(`Pid ${pid}: the copied memory does not fit the layout of its program`);
     }
-    const { bytes, module } = await this.#compile(programBytes);
+    const { bytes, module } = await this.#compile(programBytes, { frozenTemplateId: programTemplateId });
     const memoryLease = await host.memories().fresh({ ...layout, initialPages: pages });
     const { memory } = memoryLease;
     let image: ProcessGenerationOwnership = { memory, memoryLease };
@@ -499,12 +502,12 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       host.publish(pid, prepared.image);
       host.listen(prepared.worker, pid);
       const ready = new Promise<void>((resolve, reject) => {
-        const failed = () => reject(new Error(`restored pid ${pid} did not start`));
-        prepared.worker.on("error", failed);
-        prepared.worker.on("message", (message: unknown) => {
-          const { type } = message as WorkerToHostMessage;
-          if (type === "ready") resolve();
-          if (type === "memory_quiescent") failed();
+        const failed = (cause: string) => reject(new Error(`restored pid ${pid} did not start: ${cause}`));
+        prepared.worker.on("error", (error: Error) => failed(error.message));
+        prepared.worker.on("message", (raw: unknown) => {
+          const message = raw as WorkerToHostMessage;
+          if (message.type === "ready") resolve();
+          if (message.type === "memory_quiescent") failed(message.failure?.message ?? "its Worker ended");
         });
       });
       let refusal: { error: unknown } | undefined;
@@ -561,12 +564,14 @@ export class ProgramLauncher<Image extends LaunchedImage> {
 
   /** Compile through the kernel worker's shared cache, so that the process and
    * all its fork children and threads share one module. */
-  async #compile(program: ArrayBuffer): Promise<{ bytes: SharedArrayBuffer; module: WebAssembly.Module }> {
+  async #compile(
+    program: ArrayBuffer, frozen?: FrozenProgramIdentity,
+  ): Promise<{ bytes: SharedArrayBuffer; module: WebAssembly.Module }> {
     if (!isWasmModuleBytes(program)) throw new ProgramRefusedError("ENOEXEC: program is not a WebAssembly module");
     const { wasmModules } = this.#kernel;
     let module;
     try {
-      module = await wasmModules.programModule(program);
+      module = await wasmModules.programModule(program, frozen);
     } catch (error) {
       if (!(error instanceof WebAssembly.CompileError)) throw error;
       throw new ProgramRefusedError(`ENOEXEC: program failed WebAssembly compilation: ${error.message}`);

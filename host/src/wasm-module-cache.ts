@@ -151,6 +151,14 @@ export type KernelExecContentIdentity =
   | KernelFileVersion
   | { readonly archiveKey: Uint8Array };
 
+/**
+ * The template ID a frozen machine gave a program: the stored stack and
+ * module state of each of its threads name that ID.
+ */
+export interface FrozenProgramIdentity {
+  readonly frozenTemplateId: Uint8Array;
+}
+
 const LOCAL_TEMPLATE_DOMAIN = new TextEncoder().encode("kandelo:");
 
 interface WeakEntry {
@@ -277,7 +285,9 @@ export class WasmModuleCache {
    * `WebAssembly.CompileError`) when the bytes do not compile; failures are
    * never cached.
    */
-  async programModule(bytes: ProgramBytes, proof?: KernelExecContentIdentity): Promise<WebAssembly.Module> {
+  async programModule(
+    bytes: ProgramBytes, proof?: KernelExecContentIdentity | FrozenProgramIdentity,
+  ): Promise<WebAssembly.Module> {
     const identity = this.#identify(bytes, proof);
     return this.#getOrCompile(
       "program",
@@ -410,10 +420,12 @@ export class WasmModuleCache {
     this.#cancelSweep();
   }
 
-  #identify(bytes: ProgramBytes, proof?: KernelExecContentIdentity): ContentIdentity {
+  #identify(bytes: ProgramBytes, proof?: KernelExecContentIdentity | FrozenProgramIdentity): ContentIdentity {
     const known = this.#identities.get(bytes);
     if (known && known.byteLength === bytes.byteLength) return known;
-    const identity = this.#identityOf(bytes.byteLength, proof);
+    const identity = proof && "frozenTemplateId" in proof
+      ? this.#frozenIdentity(bytes.byteLength, proof.frozenTemplateId)
+      : this.#identityOf(bytes.byteLength, proof);
     this.#identities.set(bytes, identity);
     return identity;
   }
@@ -422,6 +434,17 @@ export class WasmModuleCache {
     if (!proof || !("archiveKey" in proof)) return this.#localIdentity(byteLength, proof);
     const templateId = proof.archiveKey.slice().buffer;
     return { id: `archive:${byteLength}:${toHex(templateId)}`, byteLength, templateId };
+  }
+
+  /** No program that this cache identifies later gets the scope of a frozen
+   * ID, so none gets that ID for other bytes of the same length. */
+  #frozenIdentity(byteLength: number, frozen: Uint8Array): ContentIdentity {
+    const templateId = frozen.slice().buffer;
+    if (LOCAL_TEMPLATE_DOMAIN.every((byte, at) => frozen[at] === byte)) {
+      const scope = new DataView(templateId).getBigUint64(8, true);
+      if (scope > this.#nextScope) this.#nextScope = scope;
+    }
+    return { id: `frozen:${byteLength}:${toHex(templateId)}`, byteLength, templateId };
   }
 
   #localIdentity(byteLength: number, file?: KernelFileVersion): ContentIdentity {

@@ -1578,11 +1578,13 @@ A frozen machine holds its whole state in its memories, so a host can copy
 them and another host can run the machine again. On the Node.js host,
 `checkpoint()` returns a `MachineCheckpoint`
 (`host/src/migration/checkpoint.ts`): the kernel memory, and for each
-process its memory, its program, the layout the kernel gave it, and what
-`clone` gave each of its other threads. The
-kernel says whether the machine is frozen (`kernel_freeze_complete`): the
-copy is refused otherwise. The `restore` option of a new host takes the
-checkpoint.
+process its memory, its program, the template ID of that program, the
+layout the kernel gave it, and what `clone` gave each of its other
+threads. The stored module state names the template ID, which the frozen
+host chose and which does not follow from the program bytes, so the new
+host keeps it. The kernel says whether the machine is frozen
+(`kernel_freeze_complete`): the copy is refused otherwise. The `restore`
+option of a new host takes the checkpoint.
 
 1. The new kernel Worker instantiates the kernel, then replaces the kernel's
    memory with the copy before the first kernel call. A frozen machine has

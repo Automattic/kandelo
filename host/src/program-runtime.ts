@@ -301,6 +301,7 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
         pid, argv, layout,
         threads: this.threads.of(pid).map((thread) => thread.checkpoint),
         programBytes: privateProgramBytes(programBytes),
+        programTemplateId: this.#platform.kernel().wasmModules.programTemplateId(programBytes)!,
         memory: new Uint8Array(memory.buffer).slice(),
       };
     });

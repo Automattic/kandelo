@@ -37,6 +37,12 @@ describe.each([
     await source.init();
     let checkpoint;
     try {
+      // The host numbers the programs it runs, and a template ID holds that
+      // number: the frozen program must not be the first of its host.
+      const earlier = readFileSync(timed.programPath);
+      await source.spawn(
+        earlier.buffer.slice(earlier.byteOffset, earlier.byteOffset + earlier.byteLength), [timed.programPath],
+      );
       const bytes = readFileSync(ticker.programPath);
       void source.spawn(
         bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), [ticker.programPath],

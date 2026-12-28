@@ -110,6 +110,35 @@ describe("WasmModuleCache", () => {
     expect(cache.stats()).toMatchObject({ digests: 0, compiles: 2, hits: 1 });
   });
 
+  it("keeps the template ID a frozen machine gave a program", async () => {
+    const cache = new WasmModuleCache();
+    const bytes = moduleBytes("a");
+    const frozenTemplateId = new Uint8Array(32).fill(3);
+    const module = await cache.programModule(bytes, { frozenTemplateId });
+    expect(cache.programTemplateId(bytes)).toEqual(frozenTemplateId);
+    expect(await cache.programModule(copy(bytes), { frozenTemplateId: frozenTemplateId.slice() })).toBe(module);
+    expect(await cache.programModule(moduleBytes("b"), { frozenTemplateId: new Uint8Array(32).fill(4) }))
+      .not.toBe(module);
+  });
+
+  it("gives no later program the template ID of a frozen one", async () => {
+    const frozenHost = new WasmModuleCache();
+    await frozenHost.programModule(moduleBytes("a"));
+    const frozen = moduleBytes("b");
+    await frozenHost.programModule(frozen);
+    const frozenTemplateId = frozenHost.programTemplateId(frozen)!;
+
+    const cache = new WasmModuleCache();
+    await cache.programModule(copy(frozen), { frozenTemplateId });
+    const first = moduleBytes("c");
+    const second = moduleBytes("d");
+    await cache.programModule(first);
+    await cache.programModule(second);
+    expect(first.byteLength).toBe(frozen.byteLength);
+    expect(cache.programTemplateId(first)).not.toEqual(frozenTemplateId);
+    expect(cache.programTemplateId(second)).not.toEqual(frozenTemplateId);
+  });
+
   it("returns a copy of the fork template ID for the exact identified buffer", async () => {
     const cache = new WasmModuleCache();
     const bytes = moduleBytes("original");
