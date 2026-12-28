@@ -298,7 +298,6 @@ Native Safari has not been checked for this reproduction.
   | Exceptions with `exnref` | every program that can fork | 18.4 | it does not start |
   | 64-bit memory | wasm64 programs | 27.3 | they do not start; others run |
   | Multi-memory | the in-thread kernel's bridge to a program, the kernel's comparison of shared mappings | 27.3 | system calls go to the kernel Worker, fork copies in JavaScript ([in-thread kernel](in-thread-kernel.md)), and the kernel compares a copy |
-  | Multi-memory | code that resumes an on-demand fork from a stack with functions of a library | 27.3 | such a fork fails |
 
 - **Signal-wait engine matrix**: the real BrowserKernel worker path runs the
   wasm32 ppoll/pselect interruption matrix and wait4 unknown-option rejection
