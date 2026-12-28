@@ -292,7 +292,11 @@ console.log(cowsay.say({ text }));
   };
 }
 
-async function runNode(source: string, timeout = DEFAULT_TIMEOUT) {
+async function runNode(
+  source: string,
+  timeout = DEFAULT_TIMEOUT,
+  nodeOptions: string[] = [],
+) {
   const label =
     expect.getState().currentTestName ?? "spidermonkey node program";
   return withCiProgress(
@@ -300,7 +304,7 @@ async function runNode(source: string, timeout = DEFAULT_TIMEOUT) {
     runCentralizedProgram({
       programPath: nodeWasm!,
       programModule: nodeModule,
-      argv: ["node", "-e", source],
+      argv: ["node", ...nodeOptions, "-e", source],
       timeout,
     }),
   );
@@ -768,6 +772,44 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
       [],
       caller,
       caller,
+    ]);
+  }, DEFAULT_TEST_TIMEOUT);
+
+  // A vm timeout stops a module with an uncatchable error. V8 then returns
+  // no result from Module::Evaluate, and Node turns that into
+  // ERR_SCRIPT_EXECUTION_TIMEOUT. Node's upstream tests stop the module body
+  // and a microtask drained after it:
+  // https://github.com/nodejs/node/blob/v26.13.0/test/parallel/test-vm-timeout-escape-promise-module.js
+  // https://github.com/nodejs/node/blob/v26.13.0/test/sequential/test-vm-timeout-escape-promise-module-2.js
+  // The timeout leaves time for the module body to finish first, so the
+  // second module stops in the microtask drain on any engine. The expected
+  // results are those Node reports for the same program.
+  it("stops a vm module at its timeout as V8 does", async () => {
+    const result = await runNode(
+      [
+        "const vm = require('node:vm')",
+        "const hrtime = process.hrtime.bigint",
+        "function loop() { const start = hrtime(); while ((hrtime() - start) / 1000000n < 2000n); throw new Error('escaped timeout') }",
+        "const run = async (source) => {",
+        "  const context = vm.createContext({ loop }, { microtaskMode: 'afterEvaluate' })",
+        "  const module = new vm.SourceTextModule(source, { context })",
+        "  await module.link(() => { throw new Error('no imports') })",
+        "  try { await module.evaluate({ timeout: 500 }); return ['resolved', module.status] }",
+        "  catch (e) { return [e.code, e.message, module.status] }",
+        "}",
+        ";(async () => {",
+        "  console.log(JSON.stringify(await run('loop()')))",
+        "  console.log(JSON.stringify(await run('Promise.resolve().then(() => loop())')))",
+        "})()",
+      ].join("\n"),
+      DEFAULT_TIMEOUT,
+      ["--experimental-vm-modules", "--no-warnings"],
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.trim().split("\n").map((line) => JSON.parse(line))).toEqual([
+      ["ERR_SCRIPT_EXECUTION_TIMEOUT", "Script execution timed out after 500ms", "errored"],
+      ["ERR_SCRIPT_EXECUTION_TIMEOUT", "Script execution timed out after 500ms", "evaluated"],
     ]);
   }, DEFAULT_TEST_TIMEOUT);
 
