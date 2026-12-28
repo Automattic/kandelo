@@ -1,0 +1,1 @@
+**Kandelo gets version numbers, starting with 0.1.0.** Each version is a `v0.x.y` tag that packages such as Homebrew formulae can build from. Numbers stay below 1.0 until Kandelo is ready for it. [Versions](https://github.com/Automattic/kandelo/blob/develop/docs/development-workflow.md#versions) explains when each number changes and how a maintainer creates a version.

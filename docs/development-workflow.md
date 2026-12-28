@@ -122,6 +122,44 @@ its history into `main`: the next run must be able to distinguish already
 promoted commits from new work. When a daily run fails, leave `main` in place
 and continue integrating fixes into `develop`.
 
+## Versions
+
+Kandelo's versions are numbered `0.x.y` until it is ready for 1.0. A version
+gives other projects a fixed source to build from: the Homebrew formulae for
+Kandelo's own programs and SDK, for example. They clone the version's tag, or
+download the archive GitHub makes for it if they need no submodule, since the
+archive leaves submodules out.
+
+- Raise `x` for a version with new features or incompatible changes, and set
+  `y` to 0. Before 1.0, any `x` may change interfaces.
+- Raise `y` for a version that only fixes the one before it.
+
+The version is separate from the [ABI version](abi-versioning.md), which says
+which programs a kernel can run, and from the
+[dated updates](changelog.md#prepare-and-publish-an-update), which describe
+changes for people. It doesn't promise that every check passed; promotion to
+`main` does that.
+
+A maintainer creates a version:
+
+1. In a pull request, set the number in the workspace's `Cargo.toml`,
+   `host/package.json` and `sdk/package.json`, and update their lock files. The
+   first version, 0.1.0, is already there.
+2. Once it has merged, tag that commit. Tag a commit on `main` once daily
+   promotion runs, and on `develop` until then.
+
+```bash
+version=0.1.0
+commit='<full SHA of the merged commit>'
+git fetch origin
+git merge-base --is-ancestor "$commit" origin/develop
+git tag --annotate "v$version" --message "Kandelo $version" "$commit"
+git push origin "v$version"
+```
+
+Never move or reuse a tag. Packages record its commit, or the checksum of its
+archive, so fix a mistake with a new version.
+
 ## Manual promotion first
 
 Daily validation will be read-only: report the tested develop SHA, captured
