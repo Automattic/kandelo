@@ -552,6 +552,9 @@ for (const dependencyMode of ["known hint", "uploaded hint", "uploaded peer"] as
     const context = await browser.newContext(localIceContextOptions);
     const guest = await context.newPage();
     try {
+      // Before any program runs: with programs running, route() sometimes never
+      // returns, probably because a Worker whose program sleeps does not answer.
+      if (dependencyMode === "uploaded peer") await guest.route("**/wads/doom1.wad", route => route.abort());
       await guest.goto(link); await running(guest);
       const join = guest.getByRole("form", { name: "Join activity" });
       const action = join.getByRole("button", { name: "Join and play Doom", exact: true });
@@ -567,7 +570,6 @@ for (const dependencyMode of ["known hint", "uploaded hint", "uploaded peer"] as
         await join.getByLabel("File for Game WAD", { exact: true }).setInputFiles({ name: "my-doom.wad", mimeType: "application/octet-stream", buffer: file! });
       } else {
         await expect(join).toContainText("Receive from host");
-        await guest.route("**/wads/doom1.wad", route => route.abort());
       }
       await guest.screenshot({ path: `../../.scratch/invitation-ux-${dependencyMode.replaceAll(" ", "-")}.png`, animations: "disabled" });
       await action.click();
