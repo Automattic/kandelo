@@ -4449,8 +4449,8 @@ result, so a stale cached body costs one extra download instead of a failed
 read. If
 the reload is rejected too, the read fails with `EIO`, and that stays visible
 even if the guest library handles `EIO` by omitting a font or other data.
-Nothing retries further on its own; a later explicit read requests
-`cache: "reload"` again. For a reload, the browser service worker evicts that
+Nothing retries further on its own; a program that opens the file anew requests
+`cache: "reload"` again ("When a download is tried again" below). For a reload, the browser service worker evicts that
 exact entry from its own scoped lazy cache and replaces it from the origin.
 Node carries the same request through its transport. Content admission still
 belongs to Rust's size/digest checks, not the service worker.
@@ -4686,10 +4686,28 @@ same URI: a deployment that serves unversioned lazy URLs with a long cache
 lifetime does this, so every redeploy would otherwise fail reads for
 returning visitors. If the download that bypassed caches is refused too,
 the source disagrees with the image: the read fails with `EFBIG` for an
-oversized download and `EIO` otherwise, without changing the inode. A
-rejected digest is forgotten again, so a later explicit read resolves once
-more; an oversized download stays failed. Stream progress remains a host
-transfer observation, independent of native materialization.
+oversized download and `EIO` otherwise, without changing the inode. Stream
+progress remains a host transfer observation, independent of native
+materialization.
+
+#### When a download is tried again
+
+The kernel decides it, for every host (`crates/runtime-core/src/resolved.rs`).
+
+- One resolution makes three tries if the source is busy, the connection breaks
+  or nothing comes for 30 seconds. Any other answer, "not found" included, ends
+  it at once. After three resolutions in a row that ended without an answer, a
+  new one makes a single try, until any source answers.
+- A failure answers everybody who waited, and stays for files that are open.
+  Reading in a loop sends nothing.
+- Opening the file anew, or starting the program anew, has the next read resolve
+  it again. That holds for every failure, also "not found" and a wrong digest,
+  because a site can be repaired while a computer runs. Members of an archive
+  share the archive's download.
+- Two resolutions of one address are at least 250 ms apart, so a program that
+  opens a file in a loop is slowed down and does not flood the site.
+- A read of the page or embedder counts as a new open. An export asks once for
+  everything that failed (`KIND_RETRY_DOWNLOADS`) and then reads without that.
 
 ### Default mount layout
 

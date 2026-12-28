@@ -32,7 +32,8 @@ pub const DESCRIPTION: usize = size_of::<WasmStat>();
 enum Kind {
     DescribeFile,
     ListDirectory,
-    ReadFile { from: i64, most: u64, whole: bool },
+    ReadFile { from: i64, most: u64, whole: bool, renew: bool },
+    RetryDownloads,
 }
 
 /// How far the answer is.
@@ -81,11 +82,13 @@ impl Request {
         let kind = match word(record, wire::KIND_OFFSET) {
             wire::KIND_DESCRIBE_FILE if unused(0) => Kind::DescribeFile,
             wire::KIND_LIST_DIRECTORY if unused(0) => Kind::ListDirectory,
-            wire::KIND_READ_FILE if values[2] <= 1 && unused(3) => Kind::ReadFile {
+            wire::KIND_READ_FILE if values[2] <= 1 && values[3] <= 1 => Kind::ReadFile {
                 from: i64::try_from(values[0]).map_err(|_| Errno::EINVAL)?,
                 most: values[1],
                 whole: values[2] == 1,
+                renew: values[3] == 0,
             },
+            wire::KIND_RETRY_DOWNLOADS if unused(0) && record.len() == wire::HEADER_BYTES => Kind::RetryDownloads,
             _ => return Err(Errno::EINVAL),
         };
         let name = &record[wire::HEADER_BYTES..];
@@ -129,7 +132,11 @@ impl Request {
                     Progress::Ready { bytes, given: 0 }
                 }
                 Kind::ListDirectory => Progress::Ready { bytes: self.list(proc, host)?, given: 0 },
-                Kind::ReadFile { from, most, whole } => {
+                Kind::RetryDownloads => {
+                    crate::resolved::renew_all();
+                    Progress::Ready { bytes: IoBuffer::new(), given: 0 }
+                }
+                Kind::ReadFile { from, most, whole, renew } => {
                     let stat = self.describe(proc, host)?;
                     match stat.st_mode & S_IFMT {
                         S_IFREG => {}
@@ -138,6 +145,9 @@ impl Request {
                     }
                     if whole && stat.st_size > most {
                         return Err(Errno::EFBIG);
+                    }
+                    if renew {
+                        syscalls::inspect_namespace_renew_download(proc, host, &self.name)?;
                     }
                     let mut description = IoBuffer::new();
                     append_description(&mut description, &stat)?;
@@ -438,10 +448,10 @@ mod tests {
             assert_eq!(machine.ask(&good[..length], 4096), Err(Errno::EINVAL), "cut to {length}");
         }
         assert_eq!(machine.ask(&[&good[..], b"x"].concat(), 4096), Err(Errno::EINVAL));
-        for kind in [0, 4, 256, u32::MAX] {
+        for kind in [0, wire::KIND_RETRY_DOWNLOADS, 5, 256, u32::MAX] {
             assert_eq!(machine.ask(&record(kind, b"/file", [0; 4]), 4096), Err(Errno::EINVAL));
         }
-        for values in [[1 << 63, 1, 0, 0], [0, 1, 2, 0], [0, 1, u64::MAX, 0], [0, 1, 0, 1]] {
+        for values in [[1 << 63, 1, 0, 0], [0, 1, 2, 0], [0, 1, u64::MAX, 0], [0, 1, 0, 2]] {
             assert_eq!(machine.ask(&record(wire::KIND_READ_FILE, b"/file", values), 4096), Err(Errno::EINVAL));
         }
         assert_eq!(machine.ask(&record(wire::KIND_DESCRIBE_FILE, b"/file", [0, 1, 0, 0]), 4096), Err(Errno::EINVAL));

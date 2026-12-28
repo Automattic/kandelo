@@ -5840,6 +5840,7 @@ fn machine_request_wire() -> Value {
             "describeFile": wire::KIND_DESCRIBE_FILE,
             "listDirectory": wire::KIND_LIST_DIRECTORY,
             "readFile": wire::KIND_READ_FILE,
+            "retryDownloads": wire::KIND_RETRY_DOWNLOADS,
         },
     })
 }

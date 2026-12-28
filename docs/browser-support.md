@@ -4278,7 +4278,7 @@ download entry and a `vfs-integrity` host diagnostic. If the rejected body may
 have come from a cache, the kernel reloads it once through the service worker,
 evicting only its exact entry in the current scope's lazy cache, and the read
 waits for the reloaded body. If that body is rejected too, the read fails with
-an explicit `EIO`, and a later explicit read reloads it again. None of this
+an explicit `EIO`, and a program that opens the file anew reloads it again. None of this
 requires clearing the browser profile or deleting another deployment's caches.
 
 An unresolved failed download remains visible ahead of active transfers until

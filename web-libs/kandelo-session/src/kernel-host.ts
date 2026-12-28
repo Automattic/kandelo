@@ -68,18 +68,26 @@ export interface KernelVfsDirEntry extends KernelVfsPathStat {
  */
 export class FileNotFetchedError extends Error {}
 
-/** `kernel.readFileRangeFromVfs`, which may reject with `FileNotFetchedError`. */
-export async function readFileRange(
-  kernel: Pick<KernelLike, "readFileRangeFromVfs">, path: string, offset: number, length: number,
-): Promise<Uint8Array | null> {
-  try {
-    return await kernel.readFileRangeFromVfs!(path, offset, length);
-  } catch (error) {
-    if (error instanceof Error && "errno" in error && error.errno === ERRNO.ENODATA) {
-      throw new FileNotFetchedError(`${path} could not be downloaded.`, { cause: error });
+/**
+ * `kernel.readFileRangeFromVfs` for one export, which may reject with
+ * `FileNotFetchedError`. A download that failed before the export is tried
+ * again, and one that fails now is not tried for each file of its package.
+ */
+export function fileRangeReader(
+  kernel: Pick<KernelLike, "readFileRangeFromVfs" | "retryDownloads">,
+): KernelVfsReader["readRange"] {
+  // The kernel takes this before the reads that follow, which see its failure.
+  void kernel.retryDownloads?.().catch(() => {});
+  return async (path, offset, length) => {
+    try {
+      return await kernel.readFileRangeFromVfs!(path, offset, length, { retryDownload: false });
+    } catch (error) {
+      if (error instanceof Error && "errno" in error && error.errno === ERRNO.ENODATA) {
+        throw new FileNotFetchedError(`${path} could not be downloaded.`, { cause: error });
+      }
+      throw error;
     }
-    throw error;
-  }
+  };
 }
 
 /** Bounded reads pinned to one attached computer; replacement invalidates them. */
@@ -302,7 +310,11 @@ export interface KernelLike {
   // async round-trip to the worker, the same way writeFileToVfs is.
   /** Read a regular file. Resolves null when the path does not exist. */
   readFileFromVfs?(path: string): Promise<Uint8Array | null>;
-  readFileRangeFromVfs?(path: string, offset: number, length: number): Promise<Uint8Array | null>;
+  readFileRangeFromVfs?(
+    path: string, offset: number, length: number, options?: { retryDownload?: boolean },
+  ): Promise<Uint8Array | null>;
+  /** Have downloads that failed tried again when a file next needs them. */
+  retryDownloads?(): Promise<void>;
   /** List a directory. Resolves null when the path does not exist. */
   readDirFromVfs?(path: string): Promise<KernelVfsDirEntry[] | null>;
   /** Describe a path, following symlinks. Resolves null when it is missing. */
@@ -3071,6 +3083,7 @@ export class LiveKernelHost implements KernelHost {
     const kernel = this.kernel;
     const generation = this.vfsReadGeneration;
     if (!kernel?.readDirFromVfs || !kernel.readFileRangeFromVfs) throw new Error("This computer cannot export files.");
+    const readRange = fileRangeReader(kernel);
     const check = () => {
       // A reboot must not splice two computers' contents into one archive.
       if (this.kernel !== kernel || this.vfsReadGeneration !== generation) throw new Error("The computer changed during export. Start a new export.");
@@ -3085,7 +3098,7 @@ export class LiveKernelHost implements KernelHost {
       readRange: async (path, offset, length) => {
         check();
         if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 1 || length > 262144) throw new Error("Invalid export read range.");
-        const bytes = await readFileRange(kernel, path, offset, length);
+        const bytes = await readRange(path, offset, length);
         check();
         if (bytes && bytes.byteLength > length) throw new Error("Export read exceeded its requested size.");
         return bytes;

@@ -617,7 +617,7 @@ pub fn prepare(
         }
         retain_fd_target(proc, host, dirfd)?
     } else {
-        crate::syscalls::open_prepared_exec_target(proc, host, dirfd, path, flags)?
+        crate::syscalls::open_prepared_exec_target(proc, host, dirfd, path, flags, true)?
     };
     insert_opened_target(proc, locks, host, owner, opened)
 }
@@ -991,15 +991,22 @@ fn admit_profile(
 /// permission, a WebAssembly or `#!` header, and one `#!` level whose
 /// interpreter must itself be a program (`ENOEXEC` otherwise). Retains
 /// nothing.
+///
+/// `EAGAIN` means that bytes are still arriving, and that the caller asks
+/// again. `opened`, 0 at first, keeps for that which of the two files this
+/// spawn has opened already (`open_prepared_exec_target`).
 pub fn probe_spawn_target(
     proc: &mut Process,
     locks: &mut AdvisoryLockManager,
     host: &mut dyn HostIO,
     path: &[u8],
+    opened: &mut u8,
 ) -> Result<(), Errno> {
-    match probe_one(proc, locks, host, path)? {
+    let mut renew = |file: u8| core::mem::replace(opened, (*opened).max(file)) < file;
+    let first = renew(1);
+    match probe_one(proc, locks, host, path, first)? {
         None => Ok(()),
-        Some(interpreter) => match probe_one(proc, locks, host, interpreter.as_bytes())? {
+        Some(interpreter) => match probe_one(proc, locks, host, interpreter.as_bytes(), renew(2))? {
             None => Ok(()),
             Some(_) => Err(Errno::ENOEXEC),
         },
@@ -1012,9 +1019,10 @@ fn probe_one(
     locks: &mut AdvisoryLockManager,
     host: &mut dyn HostIO,
     path: &[u8],
+    renew: bool,
 ) -> Result<Option<alloc::string::String>, Errno> {
     let opened =
-        crate::syscalls::open_prepared_exec_target(proc, host, wasm_posix_shared::flags::AT_FDCWD, path, 0)?;
+        crate::syscalls::open_prepared_exec_target(proc, host, wasm_posix_shared::flags::AT_FDCWD, path, 0, renew)?;
     let header = match proc.ofd_table.get(opened.ofd_ref.0) {
         Some(ofd) => {
             let handle = ofd.host_handle;
@@ -1492,6 +1500,7 @@ pub fn attach_exe_path(
         wasm_posix_shared::flags::AT_FDCWD,
         path,
         0,
+        false,
     )?;
     install_exe(proc, locks, host, opened.ofd_ref);
     Ok(())
