@@ -1102,8 +1102,7 @@ fn atomic_object(host: &mut dyn HostIO, obj_id: u32) -> Result<&'static [u32], E
     }
 }
 
-/// One thread's blocking atomic commit, parked on the host's EAGAIN retry
-/// path.
+/// One thread's blocking atomic commit, which waits.
 ///
 /// WHY: Linux's blocking commit (`drm_atomic_helper_commit`) swaps in the
 /// new state at its point of no return and then, in `commit_tail`, waits
@@ -1117,7 +1116,7 @@ fn atomic_object(host: &mut dyn HostIO, obj_id: u32) -> Result<&'static [u32], E
 /// signals stay pending (`waits_uninterruptibly`, consulted when the kernel
 /// dequeues a signal for delivery), as in TASK_UNINTERRUPTIBLE; default
 /// actions still apply. The parked thread can issue no other system call,
-/// so the host's retry of its ioctl is the only call that finds the record.
+/// so only its ioctl, run again, finds the record.
 #[derive(Clone, Copy, Debug)]
 pub struct CommitWait {
     pub pid: u32,
@@ -1209,7 +1208,7 @@ pub fn atomic_ioctl(
     }
     let blocking = !test_only && req.flags & DRM_MODE_ATOMIC_NONBLOCK == 0;
     if blocking {
-        // The host's retry of this thread's parked commit: a commit already
+        // This thread's commit, run again: a commit already
         // applied only waits for its flip; one waiting for the previous
         // commit runs again from the start once that one completed.
         let alive = |t: u32| t == proc.pid || proc.get_thread(t).is_some();
@@ -1259,7 +1258,7 @@ pub fn atomic_ioctl(
     // drm_atomic_helper_commit: a blocking commit waits for its planes'
     // in-fences (explicit, or its buffers' implicit writers) before its
     // state is swapped in, interruptibly. Parking it without a record keeps
-    // it interruptible; the retry runs it again.
+    // it interruptible; it runs again from the start.
     commit.add_implicit_fences();
     if blocking && commit.in_fences_pending() {
         return Err(Errno::EAGAIN);

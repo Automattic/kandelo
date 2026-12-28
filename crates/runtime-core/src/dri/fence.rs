@@ -36,9 +36,9 @@
 //!
 //! # Waiters
 //!
-//! Kandelo's waiters are parked syscalls (the host's EAGAIN retry), poll and
-//! epoll readiness, and eventfd triggers. A signal raises one coalesced wake
-//! notification ([`take_wake`]) so the host retries parked callers, notifies
+//! Kandelo's waiters are parked syscalls, poll and epoll readiness, and
+//! eventfd triggers. A signal raises one coalesced wake notification
+//! ([`take_wake`]) that runs the parked syscalls again, notifies
 //! epoll interests on `sync_file` and dma-buf descriptions, and fires armed
 //! sync-object eventfds. Nothing here runs while no fence signals.
 

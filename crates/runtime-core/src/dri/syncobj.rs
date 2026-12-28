@@ -12,9 +12,9 @@
 //! Waits keep Linux's snapshot rule: the fences a wait observes are the ones
 //! its sync objects held when it began (or, with `WAIT_FOR_SUBMIT`, the first
 //! fence attached afterwards); resetting or replacing a sync object's fence
-//! does not change a wait already in progress. A blocking wait parks on the
-//! host's EAGAIN retry path; the per-task record that carries its snapshot
-//! across retries is dropped when the call completes, a handler signal
+//! does not change a wait already in progress. The kernel runs a blocking wait
+//! again when a fence signals or is attached; the per-task record that carries
+//! its snapshot from one look to the next is dropped when the call completes, a handler signal
 //! interrupts it, or its task or process goes away.
 
 extern crate alloc;
@@ -97,7 +97,7 @@ impl fmt::Debug for Syncobj {
     }
 }
 
-/// A wait in progress, carried across the host's EAGAIN retries.
+/// A wait in progress, from one look to the next.
 struct PendingWait {
     pid: u32,
     tid: u32,
@@ -735,8 +735,10 @@ fn take_wait(pid: u32, tid: u32, request: u32, args: &[u8]) -> Option<PendingWai
     taken.filter(|w| w.request == request && w.args == args)
 }
 
-fn park(wait: PendingWait) -> Errno {
+/// Let `wait` go on until `ends` on the monotonic clock.
+fn park(wait: PendingWait, ends: i64) -> Errno {
     with_globals(|g| g.waits.push(wait));
+    crate::wait_park::note_wait_until(ends);
     Errno::EAGAIN
 }
 
@@ -797,7 +799,7 @@ fn wait(proc: &mut Process, host: &mut dyn HostIO, ns: &SharedSyncobjs, request:
         fence.enable_signaling();
     }
     state.args = buf.to_vec();
-    Err(park(state))
+    Err(park(state, req.timeout_nsec))
 }
 
 /// `drm_syncobj_find_fence` for `TRANSFER`. With `WAIT_FOR_SUBMIT` an
@@ -821,10 +823,11 @@ fn find_fence_for_transfer(proc: &mut Process, request: u32, buf: &[u8], src: &S
     if let Some(fence) = state.entries[0].fence.clone() {
         return Ok(fence);
     }
-    if now >= state.deadline_ns {
+    let ends = state.deadline_ns;
+    if now >= ends {
         return Err(Errno::ETIME);
     }
-    Err(park(state))
+    Err(park(state, ends))
 }
 
 #[cfg(all(test, feature = "direct-entry"))]

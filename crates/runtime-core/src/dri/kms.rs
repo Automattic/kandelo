@@ -647,6 +647,8 @@ pub fn vblank_off_generation() -> u32 {
 pub(crate) fn note_vblank_transition(was_active: bool) {
     if was_active && !crtc_active() {
         dev().vblank_off_generation = dev().vblank_off_generation.wrapping_add(1);
+        // It ends the waits for a vblank and for a commit it dropped.
+        crate::wakeup::push_device_readable();
     }
 }
 

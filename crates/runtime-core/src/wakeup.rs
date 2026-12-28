@@ -347,10 +347,9 @@ pub fn push_timer_deadline_changed() {
 }
 
 /// A GPU device drained records from its outbox, or lost a context: a
-/// `kandelo.kgpu.v2` request the host is retrying after `EAGAIN` (no room)
-/// may now succeed or fail for good. It has no pipe token, so it travels as
-/// the same untargeted record as [`push_fence_ready`] and hosts apply their
-/// broad retry; the retried request re-executes from scratch in the kernel.
+/// `kandelo.kgpu.v2` request that waits (for room, or a renderer) may now
+/// succeed or fail for good. Like [`push_fence_ready`] it names nothing, and
+/// the request runs again from the start.
 pub fn push_kgpu_outbox_changed() {
     append_coalesced(wakeup_event_wire::IDX_FENCE_READY, WAKE_READABLE);
 }

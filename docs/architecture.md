@@ -196,8 +196,6 @@ kernel_give_back_thread_slot(pid, slot, surely) → 0 | -errno
 kernel_alloc_scratch(size) → kernel_owned_pointer | 0
 
 kernel_handle_guest_call(scratch_ptr, capacity, pid) → result (arguments as the program passed them; a call that has to wait is parked)
-kernel_entropy_read_step(pid, tid, token, interrupted) → bytes | -errno | ENTROPY_READ_PENDING
-kernel_entropy_read_cancel(pid, tid, token) → 0
 kernel_enum_procs(buf, capacity) → complete_snapshot_bytes | -errno
 kernel_process_metadata_begin(pid) → transaction_token | -errno
 kernel_process_metadata_stage(pid, transaction_token, kind, buf, len) → 0 | -errno
@@ -272,11 +270,10 @@ producer, copies any
 `readv()` table once (bounded by `IOV_MAX`), and validates each destination
 through the nonallocating `host_proc_validate_range` import. It generates and
 copies one window at a time into the guest, reusing bounded kernel scratch.
-The first batch runs in that same dispatch; after sixteen windows it can
-yield to the worker with an opaque task-bound token in the private result
-header (`errno = ENTROPY_READ_PENDING as u32`, `return = token`); only admitted
-destination metadata and progress survive between turns.
-Each continuation checks the original process registration and image generation.
+The first batch runs in that same dispatch. After sixteen windows the call is
+parked like one that waits, and goes on once the host has had a turn
+(`kernel_wait_next_timeout_ns` answers 0); only admitted destination metadata
+and progress survive between turns.
 A later error or interruption returns the delivered prefix; before progress it
 returns errno. Cancellation, thread exit, exec, and process teardown retire
 pending state. The quota is not a device read limit, and 1 MiB has no special
@@ -1407,14 +1404,13 @@ queue or semaphore set (also when that is removed), its FIFO's other side for an
 `open`, or, for everything else that can become ready (datagrams, terminals,
 timers, signals, devices, files that are still being fetched), any such change.
 A few calls look again every 10 ms because nobody tells the kernel what they
-wait for: those on connections to a network outside the machine, `getaddrinfo`,
-and blocking ioctls and closes of devices. A copy waits for both of its ends. A
-socket timeout is the wait's deadline, and so is the time given to
-`mq_timedreceive`; a `connect` that runs out of time leaves the connection to go
-on (`EINPROGRESS`). The calls of a stopped process are run when it goes on. The
-host learns the answer from `kernel_drain_wait_completions`;
-`kernel_direct_set_host_interest`, the last act of each of its kernel entries,
-says whether to drain soon.
+wait for: those on connections to a network outside the machine, and
+`getaddrinfo`. A copy waits for both of its ends. A socket timeout is the wait's
+deadline, and so is the time given to `mq_timedreceive`; a `connect` that runs
+out of time leaves the connection to go on (`EINPROGRESS`). The calls of a
+stopped process are run when it goes on. The host learns the answer from
+`kernel_drain_wait_completions`; `kernel_direct_set_host_interest`, the last act
+of each of its kernel entries, says whether to drain soon.
 
 Calls about mappings are no exception: the kernel copies between shared
 memories itself, and a mapping waits for a file that is being fetched like a

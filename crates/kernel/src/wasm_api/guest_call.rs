@@ -31,6 +31,11 @@ pub extern "C" fn kernel_handle_guest_call(scratch_ptr: usize, capacity: u32, pi
     outcome.export_result
 }
 
+/// Whether a call that ended with `errno` has not been answered.
+fn would_block(nr: u32, errno: u32) -> bool {
+    errno == crate::entropy_read::UNFINISHED as u32 || result_needs_target(nr, errno)
+}
+
 fn refuse(error: Errno) -> ChannelDispatchOutcome {
     ChannelDispatchOutcome::narrow(-(error as i32))
 }
@@ -53,7 +58,7 @@ fn serve(pid: u32, nr: u32, raw: &[i64; 6]) -> ChannelDispatchOutcome {
         }
     };
     let outcome = run(pid, &mut call, 0, false);
-    if !result_needs_target(nr, outcome.channel_errno) {
+    if !would_block(nr, outcome.channel_errno) {
         return ChannelDispatchOutcome { channel_errno: answer(outcome.channel_errno), ..outcome };
     }
     match park(pid, tid, call) {
@@ -73,6 +78,7 @@ fn serve(pid: u32, nr: u32, raw: &[i64; 6]) -> ChannelDispatchOutcome {
 /// Run `call` for the task that is bound, on what `token` pins, for the `last`
 /// time if its time is up.
 fn run(pid: u32, call: &mut Call, token: i64, last: bool) -> ChannelDispatchOutcome {
+    let _ = crate::wait_park::take_wait_until();
     // SAFETY: nothing is in an empty region.
     let nothing = || ChannelScratchRegion::new(8, 0).expect("an empty region");
     match &mut call.arguments {
@@ -118,6 +124,12 @@ fn pin_of(pid: u32, tid: u32) -> i64 {
     table.get(pid).and_then(|proc| proc.blocked_retries.token_of(tid)).unwrap_or(0)
 }
 
+/// How much `tid` has of a read of random bytes that goes on, or 0.
+fn delivered_to(pid: u32, tid: u32) -> i32 {
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    table.get(pid).and_then(|proc| proc.entropy_reads.delivered(tid)).unwrap_or(0)
+}
+
 fn release_pin(pid: u32, tid: u32, token: i64) {
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     if let Some((proc, locks)) = table.process_and_advisory_locks(pid) {
@@ -144,8 +156,10 @@ fn park(pid: u32, tid: u32, call: Call) -> Result<Option<u64>, Errno> {
             Some(until) => Some(until_realtime(until)?),
             None => timeout_ns.map(|ns| i64::try_from(ns).unwrap_or(i64::MAX)),
         };
+        let ends = crate::wait_park::take_wait_until();
         let now = if probe || left.is_some() { crate::wait_park::now_ns(&mut WasmHostIO)? } else { 0 };
-        let deadline = left.map(|left| now.saturating_add(left));
+        let deadline = left.map(|left| now.saturating_add(left)).or(ends);
+        let delivered = delivered_to(pid, tid);
         let readiness = asks_what_is_ready(&call);
         let kind = if readiness {
             WaitKind::Poll
@@ -155,10 +169,13 @@ fn park(pid: u32, tid: u32, call: Call) -> Result<Option<u64>, Errno> {
         };
         // `crate::syscall_restart` decides for a call that asks what is ready.
         let restartable = readiness || timeout_ns.is_none();
-        let call = BlockedCall { call, token, probe, timed_out, over: false, restartable, missed: false };
+        let call = BlockedCall { call, token, probe, timed_out, over: false, restartable, missed: false, delivered };
         crate::wait_park::with(|parks| {
             if probe {
                 parks.probe_calls_from(now);
+            }
+            if delivered > 0 {
+                parks.go_on_next_turn();
             }
             parks.park(pid, tid, kind, sources, deadline, Resume::Call(call))
         })
@@ -198,9 +215,10 @@ pub(super) fn settle_calls(dirty: &[WakeSource], now: Option<i64>) -> bool {
             continue;
         }
         let outcome = run(pid, &mut blocked.call, blocked.token, blocked.over);
-        let blocks = result_needs_target(blocked.call.nr, outcome.channel_errno);
+        let blocks = would_block(blocked.call.nr, outcome.channel_errno);
         if blocks && !blocked.over {
             blocked.token = pin_of(pid, tid);
+            blocked.delivered = delivered_to(pid, tid);
             let sources = wait_again(pid, tid, &mut blocked);
             crate::wait_park::with(|parks| {
                 parks.keep_call(id, blocked);

@@ -17,7 +17,6 @@ import {
   CH_ARGS,
   CH_ARG_SIZE,
   CH_DATA_SIZE,
-  ENTROPY_READ_PENDING,
   CH_ERRNO,
   CH_REQUEST_FLAGS,
   CH_RETURN,
@@ -771,11 +770,6 @@ function setGuestResult(h: TransferHarness, result: bigint, errno = 0): void {
   });
 }
 
-function setEntropyPending(h: TransferHarness, token: bigint): void {
-  setGuestResult(h, token, ENTROPY_READ_PENDING >>> 0);
-  h.worker.processes.get(h.channel.pid).execGeneration = 0n;
-}
-
 describe("guest-address scalar I/O transport", () => {
   it.each([4, 8] as const)("passes arguments once without allocating a payload at width %i", width => {
     const h = makeTransferHarness(width);
@@ -807,59 +801,5 @@ describe("guest-address scalar I/O transport", () => {
     expect(h.begin).not.toHaveBeenCalled();
     expect(h.execute).not.toHaveBeenCalled();
     expect(readChannelCompletion(h.channel)).toEqual({ status: CHANNEL_STATUS_COMPLETE, retVal: -1, errno: ENOMEM });
-  });
-});
-
-describe("bounded entropy continuations", () => {
-
-  it.each([4, 8] as const)("publishes one syscall after bounded turns at width %i", async width => {
-    vi.useFakeTimers();
-    const h = makeTransferHarness(width);
-    setEntropyPending(h, 901n);
-    const step = vi.fn().mockReturnValueOnce(ENTROPY_READ_PENDING).mockReturnValueOnce(LARGE_LENGTH);
-    h.kernelExports.kernel_entropy_read_step = step;
-    writeSyscall(h.channel, ABI_SYSCALLS.Read, [7n, 1024n, BigInt(LARGE_LENGTH)]);
-    h.worker.handleSyscall(h.channel);
-    expect(step).not.toHaveBeenCalled();
-    expect(readChannelCompletion(h.channel).status).toBe(CHANNEL_STATUS_PENDING);
-    expect(h.begin).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(2);
-    expect(step).toHaveBeenCalledTimes(2);
-    expect(readChannelCompletion(h.channel)).toEqual({ status: CHANNEL_STATUS_COMPLETE, retVal: LARGE_LENGTH, errno: 0 });
-    expect(h.worker.pendingEntropyReads.size).toBe(0);
-  });
-
-  it("cancels a stale registration without writing its mailbox", async () => {
-    vi.useFakeTimers();
-    const h = makeTransferHarness(4);
-    setEntropyPending(h, 902n);
-    const step = vi.fn(() => ENTROPY_READ_PENDING), cancel = vi.fn(() => 0);
-    h.kernelExports.kernel_entropy_read_step = step;
-    h.kernelExports.kernel_entropy_read_cancel = cancel;
-    writeSyscall(h.channel, ABI_SYSCALLS.Read, [7n, 1024n, BigInt(LARGE_LENGTH)]);
-    h.worker.handleSyscall(h.channel);
-    h.worker.processes.set(h.channel.pid, { ...h.worker.processes.get(h.channel.pid) });
-    await vi.advanceTimersByTimeAsync(1);
-    expect(step).not.toHaveBeenCalled();
-    expect(cancel).toHaveBeenCalledWith(h.channel.pid, h.channel.pid, 902n);
-    expect(readChannelCompletion(h.channel).status).toBe(CHANNEL_STATUS_PENDING);
-    expect(h.worker.pendingEntropyReads.size).toBe(0);
-  });
-
-  it("returns the delivered prefix on cancellation between batches", async () => {
-    vi.useFakeTimers();
-    const h = makeTransferHarness(4);
-    setEntropyPending(h, 903n);
-    const step = vi.fn(() => 65536);
-    h.kernelExports.kernel_entropy_read_step = step;
-    writeSyscall(h.channel, ABI_SYSCALLS.Read, [7n, 1024n, BigInt(LARGE_LENGTH)]);
-    new DataView(h.channel.memory.buffer).setUint32(CH_REQUEST_FLAGS,
-      CHANNEL_REQUEST_FLAG_CANCELLATION_POINT | CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED, true);
-    h.worker.handleSyscall(h.channel);
-    h.worker.pendingCancels.add(h.channel);
-    await vi.advanceTimersByTimeAsync(1);
-    expect(step.mock.calls[0][3]).toBe(1);
-    expect(readChannelCompletion(h.channel)).toEqual({ status: CHANNEL_STATUS_COMPLETE, retVal: 65536, errno: 0 });
-    expect(h.worker.pendingCancels.has(h.channel)).toBe(false);
   });
 });

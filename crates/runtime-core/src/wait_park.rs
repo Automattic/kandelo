@@ -305,6 +305,8 @@ pub struct Parks {
     /// The current syscall's `EAGAIN` is its final answer
     /// (`note_eagain_final`).
     eagain_final: bool,
+    /// When the call that is running gives up (`note_wait_until`).
+    wait_until: Option<MonotonicNs>,
     /// Set whenever a child's waitable state changes; cleared by the kernel
     /// pass that re-polls parked `wait4`/`waitid` callers.
     children_dirty: bool,
@@ -374,6 +376,7 @@ impl Parks {
             sweep_pids: Vec::new(),
             last_park: None,
             eagain_final: false,
+            wait_until: None,
             children_dirty: false,
             exit_notices: Vec::new(),
             stop_notices: Vec::new(),
@@ -572,8 +575,8 @@ impl Parks {
                 self.released_retry_bindings.push((wakeup.pid, wakeup.tid, op.token()));
             }
             // (A call has no direct sleeper.) An open holds a place at its
-            // FIFO instead of a pin.
-            Some(Resume::Call(call)) if call.token > 0 || call.call.opens() => {
+            // FIFO instead of a pin, and a read of random bytes the rest of it.
+            Some(Resume::Call(call)) if call.token > 0 || call.call.opens() || call.delivered > 0 => {
                 self.released_retry_bindings.push((wakeup.pid, wakeup.tid, call.token));
             }
             Some(Resume::Epoll(request)) => {
@@ -1034,7 +1037,7 @@ impl Parks {
             }
             let due = call.missed
                 || call.over
-                || probing && call.probe
+                || probing && (call.probe || call.delivered > 0)
                 || sleeper.sources.iter().any(|source| dirty.contains(source));
             if due && stopped(sleeper.pid) {
                 call.missed = true;
@@ -1064,10 +1067,19 @@ impl Parks {
         self.call_probe_at.get_or_insert(now.saturating_add(crate::wait_epoll::PROBE_INTERVAL_NS));
     }
 
+    /// Some call goes on without waiting for anything, once the host has had
+    /// its turn.
+    pub fn go_on_next_turn(&mut self) {
+        self.call_probe_at = Some(0);
+    }
+
     /// `call` still waits for what it waited for from the start.
     pub fn keep_call(&mut self, id: WaiterId, call: BlockedCall) {
         // It is gone if its process ended meanwhile.
         if self.queue.get(id).is_some() {
+            if call.delivered > 0 {
+                self.call_probe_at = Some(0);
+            }
             self.resume.insert(id, Resume::Call(call));
         }
     }
@@ -1268,6 +1280,7 @@ impl Parks {
                 let remainder = resume.and_then(Resume::interrupted_remainder);
                 let value = match resume {
                     Some(Resume::Retry(op)) => op.interrupted_value(),
+                    Some(Resume::Call(call)) => call.interrupted_value(),
                     _ => -(Errno::EINTR as i32),
                 };
                 let written = resume.and_then(Resume::queued_write);
@@ -1292,11 +1305,11 @@ impl Parks {
         let woken = self.queue.cancel_task(pid, tid);
         let any = !woken.is_empty();
         for wakeup in woken {
-            self.finish(
-                wakeup,
-                -(Errno::EINTR as i32),
-                wire::FLAG_CANCELLED,
-            );
+            let value = match self.resume.get(&wakeup.id) {
+                Some(Resume::Call(call)) => call.interrupted_value(),
+                _ => -(Errno::EINTR as i32),
+            };
+            self.finish(wakeup, value, wire::FLAG_CANCELLED);
         }
         any
     }
@@ -1556,6 +1569,16 @@ pub fn note_eagain_final() {
 
 pub fn take_eagain_final() -> bool {
     with(|p| core::mem::take(&mut p.eagain_final))
+}
+
+/// The call that answers `EAGAIN` waits no longer than until `at` on the
+/// monotonic clock: it is run again then, and says itself what its end is.
+pub fn note_wait_until(at: MonotonicNs) {
+    with(|p| p.wait_until = Some(at));
+}
+
+pub fn take_wait_until() -> Option<MonotonicNs> {
+    with(|p| p.wait_until.take())
 }
 
 /// Whether a live park owns this exact blocked-retry binding.

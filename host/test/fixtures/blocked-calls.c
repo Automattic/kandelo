@@ -24,6 +24,7 @@
 #include <sys/ioctl.h>
 #include <sys/ipc.h>
 #include <sys/msg.h>
+#include <sys/random.h>
 #include <sys/sem.h>
 #include <sys/select.h>
 #include <sys/sendfile.h>
@@ -1387,6 +1388,60 @@ static void timer_interrupts(void) {
     close(ends[1]);
 }
 
+/* Half a second of sound is played before either of these ends. */
+static void sound_ends(void) {
+    static char silence[4000];
+    int fd = open("/dev/dsp", O_WRONLY), format = AFMT_U8, channels = 1, rate = 8000;
+    memset(silence, 0x80, sizeof silence);
+    CHECK(fd >= 0 && ioctl(fd, SNDCTL_DSP_SETFMT, &format) == 0 && ioctl(fd, SNDCTL_DSP_CHANNELS, &channels) == 0);
+    CHECK(ioctl(fd, SNDCTL_DSP_SPEED, &rate) == 0 && rate == 8000);
+    long long began = now_ms();
+    CHECK(write(fd, silence, sizeof silence) == sizeof silence && ioctl(fd, SNDCTL_DSP_SYNC, 0) == 0);
+    CHECK(now_ms() - began >= 400);
+    began = now_ms();
+    CHECK(write(fd, silence, sizeof silence) == sizeof silence && close(fd) == 0);
+    CHECK(now_ms() - began >= 400);
+}
+
+enum { MEBIBYTE = 1 << 20 };
+
+/* Longer than the kernel works for one caller at a time. */
+static void random_bytes(void) {
+    size_t length = 3 * MEBIBYTE + 29;
+    unsigned char *bytes = calloc(length + 1, 1), any = 0;
+    int fd = open("/dev/urandom", O_RDONLY);
+    struct iovec parts[2] = { { bytes, MEBIBYTE + 5 }, { bytes + MEBIBYTE + 5, length - MEBIBYTE - 5 } };
+    CHECK(bytes != NULL && fd >= 0);
+    for (int how = 0; how < 3; how++) {
+        memset(bytes, 0, length);
+        ssize_t count = how == 0 ? getrandom(bytes, length, 0) : how == 1 ? read(fd, bytes, length) : readv(fd, parts, 2);
+        CHECK(count == (ssize_t)length);
+        for (size_t i = length - 29; i < length; i++) any |= bytes[i];
+        CHECK(any != 0 && bytes[length] == 0);
+    }
+    close(fd);
+    free(bytes);
+}
+
+/* A caught signal ends it with what there is. */
+static void random_interrupted(void) {
+    size_t length = 32 * MEBIBYTE;
+    char *bytes = malloc(length);
+    struct sigaction action = { .sa_handler = ring }, before;
+    struct itimerval every = { { 0, 2000 }, { 0, 2000 } }, none = { 0 };
+    sigset_t alarms;
+    sigemptyset(&alarms);
+    sigaddset(&alarms, SIGALRM);
+    CHECK(bytes != NULL && sigaction(SIGALRM, &action, &before) == 0);
+    CHECK(pthread_sigmask(SIG_UNBLOCK, &alarms, NULL) == 0 && setitimer(ITIMER_REAL, &every, NULL) == 0);
+    ssize_t count;
+    do count = getrandom(bytes, length, 0); while (count == -1 && errno == EINTR);
+    CHECK(setitimer(ITIMER_REAL, &none, NULL) == 0);
+    CHECK(count > 0 && count < (ssize_t)length && count % MEBIBYTE == 0);
+    CHECK(sigaction(SIGALRM, &before, NULL) == 0);
+    free(bytes);
+}
+
 static const struct { const char *name; void (*run)(void); } cases[] = {
     { "transfer-udp-read", udp_read },
     { "transfer-udp-recv", udp_recv },
@@ -1461,6 +1516,9 @@ static const struct { const char *name; void (*run)(void); } cases[] = {
     { "timer-silent", timer_silent },
     { "timer-ends", timer_ends },
     { "timer-interrupts", timer_interrupts },
+    { "sound-ends", sound_ends },
+    { "random-bytes", random_bytes },
+    { "random-interrupted", random_interrupted },
 };
 
 static int selected(const char *name, int argc, char **argv) {

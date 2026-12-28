@@ -5178,3 +5178,12 @@ the host has no wait of its own to end by a signal: `kernel_pick_signal_target_t
 and `kernel_thread_has_deliverable`.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 134
+
+A long read of random bytes is a call that waits like any other: it is parked
+after a mebibyte and goes on when the host collects completions, for which
+`kernel_wait_next_timeout_ns` answers 0. Gone: `kernel_entropy_read_step`,
+`kernel_entropy_read_cancel` and `ENTROPY_READ_PENDING`.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

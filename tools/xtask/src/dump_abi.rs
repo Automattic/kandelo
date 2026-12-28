@@ -3753,10 +3753,6 @@ pub(crate) fn render_ts_module() -> String {
     out.push_str(" as const;");
     out.push('\n');
     out.push_str(&format!(
-        "export const ENTROPY_READ_PENDING = {} as const;\n",
-        shared::abi::ENTROPY_READ_PENDING
-    ));
-    out.push_str(&format!(
         "export const IMAGE_REQUEST_CURRENT = {} as const;\nexport const IMAGE_REQUEST_EXEC_RETIRED = {} as const;\n",
         shared::abi::IMAGE_REQUEST_CURRENT,
         shared::abi::IMAGE_REQUEST_EXEC_RETIRED
@@ -4979,11 +4975,6 @@ fn declared_snapshot_sections() -> Sections {
     s.add(KernelHost, "kgpu_host_contract", kgpu_host_contract());
     s.add(KernelHost, "host_input_wire", host_input_wire());
     s.add(KernelHost, "wait_completion_wire", wait_completion_wire());
-    s.add(KernelHost, "entropy_read_wire", json!({
-        "pending_step_result": shared::abi::ENTROPY_READ_PENDING,
-        "pending_channel_errno": shared::abi::ENTROPY_READ_PENDING as u32,
-        "pending_channel_return": "positive process/task-bound token",
-    }));
     s.add(KernelHost, "image_request_wire", json!({
         "current": shared::abi::IMAGE_REQUEST_CURRENT,
         "exec_retired": shared::abi::IMAGE_REQUEST_EXEC_RETIRED,

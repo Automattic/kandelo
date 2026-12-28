@@ -493,8 +493,6 @@ function signatures(
       parameters: [i32, i32],
       result: i32,
     },
-    kernel_entropy_read_step: { parameters: [i32, i32, i64, i32], result: i32 },
-    kernel_entropy_read_cancel: { parameters: [i32, i32, i64], result: i32 },
     kernel_truncate: {
       parameters: [pointer, i32, i64],
       result: i32,
@@ -612,9 +610,6 @@ export function createKernelScratchTestInstance(
       // A fixture that models one call models it however the host makes it.
       const implementation = modelled[name]
         ?? (name === "kernel_handle_guest_call" ? modelled.kernel_handle_channel : undefined);
-      // Ordinary synthetic descriptors are not entropy producers. Tests for
-      // entropy continuations override these exports explicitly.
-      if (implementation === undefined && name === "kernel_entropy_read_cancel") return 0;
       // Every channel syscall is reported to the kernel's syscall trace and
       // failure history, and every process removal forgets that history.
       // Fixtures that do not model the trace have nothing to record; a test
