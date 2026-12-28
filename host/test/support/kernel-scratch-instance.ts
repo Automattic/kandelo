@@ -500,6 +500,7 @@ function signatures(
       parameters: [i32, i32, i32],
       result: i32,
     },
+    kernel_tcp_connection_owner_reset: { parameters: [i32, i32], result: i32 },
     kernel_report_tcp_peer_reset: {
       parameters: [i32, i32, i32, i32],
       result: i32,
