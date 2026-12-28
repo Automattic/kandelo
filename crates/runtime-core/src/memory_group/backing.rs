@@ -13,15 +13,6 @@ pub struct StorageReply {
     pub wait: Option<super::storage::ProgressWait>,
 }
 impl StorageReply {
-    /// A retry observation may outlive source access. It carries no root,
-    /// replica, scratch or layout capability that could launch execution.
-    pub(crate) fn encode_progress(observer: wasm_posix_shared::memory_group::ReceiptRecord,
-        resource: u64, wait: super::storage::ProgressWait, output: &mut [u8]) -> Result<(), Errno> {
-        Self { descriptor: None, value: wait.token, wait: Some(wait) }.encode(output)?;
-        observer.encode(&mut output[..32])?;
-        output[32..40].copy_from_slice(&resource.to_le_bytes());
-        Ok(())
-    }
     pub fn encode(&self, output: &mut [u8]) -> Result<(), Errno> {
         use wasm_posix_shared::group_storage::REPLY_BYTES;
         if output.len() != REPLY_BYTES {

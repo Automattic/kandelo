@@ -5,8 +5,35 @@ use crate::{
     memory_group::{ImageLayout, MemoryGroupLimits},
 };
 use wasm_posix_shared::{group_storage::Action, memory_group::TaskAction};
-use W::effect as E;
+use Effect as E;
 use crate::group_test_host::Host;
+/// Stands for the launch of a child, which ends as `launch` says.
+struct Launches {
+    launch: Result<(), Errno>,
+    made: Option<ForkLaunch>,
+    removed: Option<u32>,
+}
+impl Launches {
+    fn new(launch: Result<(), Errno>) -> Self {
+        Self { launch, made: None, removed: None }
+    }
+}
+impl Forks for Launches {
+    fn launch(&mut self, caller: ReceiptRecord, token: u64, fork: ForkLaunch) -> Result<(), Errno> {
+        self.made = Some(fork);
+        self.launch?;
+        // Nobody waits when a test takes each step itself.
+        let _ = crate::wait_park::with(|parks| parks.turn_into_launch(caller.group, token, LAUNCH));
+        Ok(())
+    }
+    fn remove(&mut self, child: u32) {
+        self.removed = Some(child);
+    }
+}
+/// The number of a child's launch.
+const LAUNCH: u64 = 7;
+const FORK: Request = Request { kind: Kind::Fork, syscall: wasm_posix_shared::abi::host_intercepted::SYS_FORK, args: [0; 6] };
+
 struct Fixture<H> {
     process: ProcessFixture,
     host: H,
@@ -90,13 +117,8 @@ fn fixture() -> Fixture<Host> {
         65536 + 32,
     )
     .unwrap();
-    let mut input = [0; W::REQUEST_BYTES];
-    input[..4].copy_from_slice(&kind::FORK.to_le_bytes());
-    input[4..8]
-        .copy_from_slice(&wasm_posix_shared::abi::host_intercepted::SYS_FORK.to_le_bytes());
-    let first = table
-        .begin_group_operation(parent.record(), &input, &mut host)
-        .unwrap();
+    let operation = table.admit_group_operation(parent.record(), FORK, [0; PAYLOAD_BYTES], Look::Now).unwrap();
+    let first = table.poll_group_operation(parent.record(), operation, &mut host).unwrap();
     let epoch = host
         .group_memory_atomic_load(
             descriptor.resource,
@@ -115,25 +137,20 @@ fn fixture() -> Fixture<Host> {
     // the exact retry observation before polling, just as the platform
     // dispatcher does after its native wait completes. Leaving this pin
     // behind must prevent later image reclamation.
-    if first.effect == E::WAIT_NATIVE {
+    if first.effect == E::WaitWord {
         table.memory_groups().storage_action(parent.record(), Action::SettleNative,
             first.wait_token, 0, &mut host).unwrap();
     }
     let table = &mut process.table;
-    let (mut wait, mut child) = (None, 0);
-    let mut reply = table.poll_group_operation(parent.record(), first.operation, None, &mut host).unwrap();
-    while reply.effect != E::COMPLETE {
-        let launch = |fork: ForkLaunch| {
-            (child, wait) = (fork.child, Some(fork));
-            Ok(77)
-        };
-        reply = table
-            .drive_group_fork(parent.record(), first.operation, &mut host, launch, |_| panic!("the fork failed"))
-            .unwrap();
+    let mut launches = Launches::new(Ok(()));
+    let mut step = table.poll_group_operation(parent.record(), operation, &mut host).unwrap();
+    while step.effect != E::Complete {
+        step = table.drive_group_fork(parent.record(), operation, &mut host, &mut launches).unwrap();
     }
-    assert_eq!((reply.errno, reply.value), (0, 77), "the caller waits for the launch");
-    assert_eq!(wait.unwrap().continuation, 65536 + 32);
-    table.acknowledge_group_operation(parent.record(), first.operation).unwrap();
+    assert_eq!((step.errno, launches.removed), (0, None));
+    let ForkLaunch { child, continuation, .. } = launches.made.unwrap();
+    assert_eq!(continuation, 65536 + 32);
+    table.acknowledge_group_operation(parent.record(), operation).unwrap();
     let child = table.open_group_place(child, &mut host).unwrap().receipt;
     Fixture { process, host, parent: parent.record(), child, resource: descriptor.resource }
 }
@@ -243,34 +260,34 @@ fn completion_count<H: HostIO>(f: &mut Fixture<H>) -> u32 {
 fn grouped_mapping_defers_orphan_collection_while_notification_queue_is_locked() {
     use wasm_posix_shared::{mmap, program_extensions::memory_group_v3 as L};
     fn mapping<H: HostIO>(f: &mut Fixture<H>, syscall: Syscall, args: [u64; 6], mut contend: bool) -> u32 {
-        let request = Request { kind: kind::MAPPING, syscall: syscall as u32, args };
+        let request = Request { kind: Kind::Mapping, syscall: syscall as u32, args };
         let table = &mut f.process.table;
-        let token = table.admit_group_operation(f.parent, request, [0; W::PAYLOAD_BYTES], Look::Host).unwrap();
-        let mut reply = table.poll_group_operation(f.parent, token, None, &mut f.host).unwrap();
+        let token = table.admit_group_operation(f.parent, request, [0; PAYLOAD_BYTES], Look::Now).unwrap();
+        let mut reply = table.poll_group_operation(f.parent, token, &mut f.host).unwrap();
         for _ in 0..16 {
-            if reply.effect == E::COMPLETE {
+            if reply.effect == E::Complete {
                 assert_eq!(reply.errno, 0);
                 f.process.table.acknowledge_group_operation(f.parent, token).unwrap();
                 return reply.value as u32;
             }
-            assert!(matches!(reply.effect, E::WAIT_NATIVE | E::YIELD));
+            assert!(matches!(reply.effect, E::WaitWord | E::Yield));
             let (store, admission) = f.process.table.memory_groups().storage_owner(f.parent).unwrap();
             let descriptor = store.descriptor(admission).unwrap();
             let epoch = f.host.group_memory_atomic_load(f.resource, descriptor.replica + L::REPLICA_REQUEST).unwrap();
             f.host.group_memory_atomic_store(f.resource, descriptor.replica + L::REPLICA_ACK, epoch).unwrap();
-            if reply.effect == E::WAIT_NATIVE {
+            if reply.effect == E::WaitWord {
                 f.process.table.memory_groups().storage_action(f.parent, Action::SettleNative,
                     reply.wait_token, 0, &mut f.host).unwrap();
             }
             if contend {
                 let mut host = MappingContentionHost(&mut f.host, descriptor.root + L::ROOT_GROW_LOCK, 0);
-                let result = f.process.table.poll_group_operation(f.parent, token, None, &mut host);
+                let result = f.process.table.poll_group_operation(f.parent, token, &mut host);
                 assert!(host.2 >= 2, "contention must occur after removed-page inspection");
                 f.host.group_memory_atomic_store(f.resource, L::WAIT_HEADER, 0).unwrap();
                 reply = result.unwrap();
                 contend = false;
             } else {
-                reply = f.process.table.poll_group_operation(f.parent, token, None, &mut f.host).unwrap();
+                reply = f.process.table.poll_group_operation(f.parent, token, &mut f.host).unwrap();
             }
         }
         panic!("mapping did not finish");
@@ -769,32 +786,24 @@ fn grouped_completion_failed_signal_copy_retains_first_handler_and_never_dequeue
 }
 
 /// Let the parent ask for a thread in its channel.
-fn ask_for_thread(f: &mut Fixture<Host>, flags: u32, parent_word: u32) -> [u8; W::REQUEST_BYTES] {
+fn ask_for_thread(f: &mut Fixture<Host>, flags: u32, parent_word: u32) -> Request {
     use wasm_posix_shared::channel::{ARG_SIZE, ARGS_OFFSET};
     let channel = f.process.table.group_task_channel(f.parent).unwrap();
     for (index, value) in [flags, 0x17000, parent_word, 0x13000, CHILD_WORD].into_iter().enumerate() {
         clone_word(f, channel + (ARGS_OFFSET + index * ARG_SIZE) as u32, Some(value));
         clone_word(f, channel + (ARGS_OFFSET + index * ARG_SIZE) as u32 + 4, Some(0));
     }
-    let mut bytes = [0; W::REQUEST_BYTES];
-    bytes[..4].copy_from_slice(&kind::CLONE.to_le_bytes());
-    bytes[4..8].copy_from_slice(&wasm_posix_shared::abi::extended_syscalls::SYS_CLONE.to_le_bytes());
-    bytes
+    Request { kind: Kind::Clone, syscall: wasm_posix_shared::abi::extended_syscalls::SYS_CLONE, args: [0; 6] }
 }
 #[test]
 fn an_operation_waits_for_the_pages_of_a_program_that_has_ended() {
     let mut f = clone_fixture();
     // Nearly all that the group has.
-    let mut request = [0; W::REQUEST_BYTES];
-    request[..4].copy_from_slice(&kind::MAPPING.to_le_bytes());
-    request[4..8].copy_from_slice(&(wasm_posix_shared::Syscall::Mmap as u32).to_le_bytes());
     let taken = f.process.table.memory_groups();
     let group = taken.resolve_group(f.parent.group).unwrap();
     let taken = taken.storage_allocated_pages(group, &mut f.host).unwrap();
-    for (index, value) in [0, u64::from(2048 - taken + 1) * 65536, 3, 0x22, u64::MAX, 0].into_iter().enumerate() {
-        request[8 + index * 8..16 + index * 8].copy_from_slice(&value.to_le_bytes());
-    }
-    let request = W::Request::decode(&request).unwrap();
+    let args = [0, u64::from(2048 - taken + 1) * 65536, 3, 0x22, u64::MAX, 0];
+    let request = Request { kind: Kind::Mapping, syscall: Syscall::Mmap as u32, args };
     let waits = |f: &mut Fixture<_>| {
         f.process.table.group_operation_awaits_room(f.parent, &request, &mut f.host).unwrap()
     };
@@ -813,13 +822,11 @@ const PARENT_WORD: u32 = 0x12000;
 const CHILD_WORD: u32 = 0x12004;
 
 /// Go on with an operation of the parent, whose Workers stand still when asked.
-fn go_on(f: &mut Fixture<Host>, reply: &Reply, cancel: Option<Errno>) -> Reply {
+fn go_on(f: &mut Fixture<Host>, reply: &Step, cancel: Option<Errno>) -> Step {
     use wasm_posix_shared::program_extensions::memory_group_v3 as G;
     let table = &mut f.process.table;
-    if reply.wait_token != 0 && reply.effect == E::WAIT_NATIVE {
-        let settle = Action::SettleNative;
-        let observer = ReceiptRecord::decode(&reply.storage[..32]).unwrap();
-        table.memory_groups().storage_action(observer, settle, reply.wait_token, 0, &mut f.host).unwrap();
+    if reply.wait_token != 0 && reply.effect == E::WaitWord {
+        table.group_memory_woken(f.resource, reply.wait_token).unwrap();
     }
     let pid = f.parent.pid;
     let threads = table.get(pid).unwrap().threads.iter().map(|thread| thread.tid);
@@ -829,32 +836,37 @@ fn go_on(f: &mut Fixture<Host>, reply: &Reply, cancel: Option<Errno>) -> Reply {
         let epoch = f.host.group_memory_atomic_load(f.resource, worker.replica + G::REPLICA_REQUEST).unwrap();
         f.host.group_memory_atomic_store(f.resource, worker.replica + G::REPLICA_ACK, epoch).unwrap();
     }
-    table.poll_group_operation(f.parent, reply.operation, cancel.map(|error| error as u32), &mut f.host).unwrap()
+    if let Some(error) = cancel {
+        ProcessTable::cancel_group_operation(table.group_call(f.parent.group, reply.operation).unwrap(), error);
+    }
+    table.poll_group_operation(f.parent, reply.operation, &mut f.host).unwrap()
 }
 
-fn finish(f: &mut Fixture<Host>, mut reply: Reply) -> Reply {
+fn finish(f: &mut Fixture<Host>, mut reply: Step) -> Step {
     for _ in 0..32 {
-        if reply.effect == E::COMPLETE {
+        if reply.effect == E::Complete {
             f.process.table.acknowledge_group_operation(f.parent, reply.operation).unwrap();
             return reply;
         }
         reply = go_on(f, &reply, None);
     }
-    panic!("the operation did not end: {}", reply.effect);
+    panic!("the operation did not end: {:?}", reply.effect);
 }
 
-fn begin(f: &mut Fixture<Host>, request: &[u8]) -> Reply {
-    f.process.table.begin_group_operation(f.parent, request, &mut f.host).unwrap()
+fn begin(f: &mut Fixture<Host>, request: Request) -> Step {
+    let table = &mut f.process.table;
+    let token = table.admit_group_operation(f.parent, request, [0; PAYLOAD_BYTES], Look::Now).unwrap();
+    table.poll_group_operation(f.parent, token, &mut f.host).unwrap()
 }
 
 /// Make a thread of the parent. Returns its receipt and the id of its slot.
 fn make_thread(f: &mut Fixture<Host>) -> (ReceiptRecord, u32) {
     let request = ask_for_thread(f, THREAD_FLAGS, PARENT_WORD);
-    let reply = begin(f, &request);
+    let reply = begin(f, request);
     let reply = finish(f, reply);
-    assert_eq!((reply.errno, reply.flags & flags::THREAD_LAUNCH), (0, flags::THREAD_LAUNCH));
+    assert_eq!(reply.errno, 0);
     let thread = f.process.table.memory_group_task(f.parent.pid, reply.value as u32).unwrap().unwrap();
-    (thread.record(), u32::from_le_bytes(reply.payload[..4].try_into().unwrap()))
+    (thread.record(), reply.thread.unwrap().0.slot.id)
 }
 
 fn end_thread(f: &mut Fixture<Host>, thread: ReceiptRecord) {
@@ -882,7 +894,7 @@ fn an_operation_waits_for_what_a_thread_that_has_ended_still_has() {
     for _ in 0..more {
         make_thread(&mut f);
     }
-    let request = W::Request::decode(&ask_for_thread(&mut f, THREAD_FLAGS, PARENT_WORD)).unwrap();
+    let request = ask_for_thread(&mut f, THREAD_FLAGS, PARENT_WORD);
     let waits = |f: &mut Fixture<_>| {
         f.process.table.group_operation_awaits_room(f.parent, &request, &mut f.host).unwrap()
     };
@@ -899,10 +911,13 @@ fn a_thread_starts_as_any_other_does() {
     use wasm_posix_shared::process_memory::{PAGES_PER_THREAD_SLOT, WASM_PAGE_SIZE as PAGE};
     let mut f = clone_fixture();
     let request = ask_for_thread(&mut f, THREAD_FLAGS, PARENT_WORD);
-    let reply = begin(&mut f, &request);
+    let reply = begin(&mut f, request);
     let reply = finish(&mut f, reply);
     let tid = reply.value as u32;
-    let field = |at: usize| u64::from_le_bytes(reply.payload[at * 8..at * 8 + 8].try_into().unwrap());
+    let (launch, descriptor) = reply.thread.unwrap();
+    let mut record = [0; 96];
+    launch.encode(&mut record);
+    let field = |at: usize| u64::from_le_bytes(record[at * 8..at * 8 + 8].try_into().unwrap());
     let thread = f.process.table.memory_group_task(f.parent.pid, tid).unwrap().unwrap().record();
     let proc = f.process.table.get(f.parent.pid).unwrap();
     let (address, length) = proc.memory.group_thread_control_interval(thread).unwrap();
@@ -915,7 +930,7 @@ fn a_thread_starts_as_any_other_does() {
     assert_eq!((state.slot, state.entry), (Some(field(0) as u32), Some((37, 91))));
     assert_eq!(clone_word(&mut f, PARENT_WORD, None), tid);
     // What its Worker gets of the group's memory is its own.
-    assert_eq!(ReceiptRecord::decode(&reply.storage[..32]).unwrap(), thread);
+    assert_eq!(descriptor.receipt, thread);
 }
 
 #[test]
@@ -925,8 +940,8 @@ fn a_bad_request_makes_no_thread() {
     let before = in_use(&mut f);
     let refused = |f: &mut Fixture<Host>, flags, parent_word, errno: Errno| {
         let request = ask_for_thread(f, flags, parent_word);
-        let reply = begin(f, &request);
-        assert_eq!((reply.effect, reply.errno), (E::COMPLETE, errno as u32), "{flags:x} {parent_word:x}");
+        let reply = begin(f, request);
+        assert_eq!((reply.effect, reply.errno), (E::Complete, errno as u32), "{flags:x} {parent_word:x}");
         finish(f, reply);
         assert_eq!(clone_word(f, PARENT_WORD, None), 0x1234);
     };
@@ -941,8 +956,8 @@ fn a_bad_request_makes_no_thread() {
     let read_only = |f: &mut Fixture<Host>, rights| f.host.group_memory_atomic_store(f.resource, entry, rights).unwrap();
     let request = ask_for_thread(&mut f, THREAD_FLAGS, PARENT_WORD);
     read_only(&mut f, rights & !2);
-    let reply = begin(&mut f, &request);
-    assert_eq!((reply.effect, reply.errno), (E::COMPLETE, Errno::EFAULT as u32));
+    let reply = begin(&mut f, request);
+    assert_eq!((reply.effect, reply.errno), (E::Complete, Errno::EFAULT as u32));
     finish(&mut f, reply);
     read_only(&mut f, rights);
     assert_eq!(in_use(&mut f), before);
@@ -956,21 +971,20 @@ fn a_clone_that_is_cancelled_leaves_nothing() {
         let mut f = clone_fixture();
         let before = in_use(&mut f);
         let request = ask_for_thread(&mut f, THREAD_FLAGS, PARENT_WORD);
-        let mut reply = begin(&mut f, &request);
+        let mut reply = begin(&mut f, request);
         assert_eq!(clone_word(&mut f, PARENT_WORD, None), f.child.pid + 1);
         // Another waits for its turn, and has not begun.
-        let queued = begin(&mut f, &request);
-        assert_eq!(queued.effect, E::WAIT_OPERATION);
-        let queued = f.process.table
-            .poll_group_operation(f.parent, queued.operation, Some(Errno::EIO as u32), &mut f.host).unwrap();
-        assert_eq!((queued.effect, queued.errno), (E::COMPLETE, Errno::EIO as u32));
+        let queued = begin(&mut f, request);
+        assert_eq!(queued.effect, E::WaitOperation);
+        let queued = go_on(&mut f, &queued, Some(Errno::EIO));
+        assert_eq!((queued.effect, queued.errno), (E::Complete, Errno::EIO as u32));
         finish(&mut f, queued);
         for _ in 0..steps {
             clone_word(&mut f, PARENT_WORD, Some(0x778899));
         }
         reply = go_on(&mut f, &reply, Some(Errno::ENOMEM));
         let reply = finish(&mut f, reply);
-        assert_eq!((reply.errno, reply.value, reply.flags & flags::THREAD_LAUNCH), (Errno::ENOMEM as u32, -1, 0));
+        assert_eq!((reply.errno, reply.value, reply.thread.is_none()), (Errno::ENOMEM as u32, -1, true));
         assert_eq!(clone_word(&mut f, PARENT_WORD, None), if steps == 0 { 0 } else { 0x778899 });
         assert_eq!(clone_word(&mut f, CHILD_WORD, None), 0x5678, "it never ran");
         assert!(f.process.table.get(f.parent.pid).unwrap().threads.is_empty());
@@ -1040,7 +1054,7 @@ fn a_child_of_a_thread_goes_on_in_that_threads_function() {
     let channel = f.process.table.group_task_channel(thread).unwrap();
     clone_word(&mut f, channel - wasm_posix_shared::process_memory::FORK_SAVE_BUFFER_SIZE, Some(65536 + 32));
     f.parent = thread;
-    let (reply, made, _) = fork_again(&mut f, Ok(1));
+    let (reply, made, _) = fork_again(&mut f, Ok(()));
     assert_eq!(reply.errno, 0);
     let root = made.unwrap().root.unwrap();
     assert_eq!((root.function, root.argument, root.address as u32 + 0x2_0000), (37, 91, channel));
@@ -1069,33 +1083,18 @@ fn a_fork_child_does_not_make_its_parents_call_again() {
 }
 
 /// Fork again. `launch` says what comes of handing over the child.
-fn fork_again(
-    f: &mut Fixture<Host>, launch: Result<u64, Errno>,
-) -> (Reply, Option<ForkLaunch>, Option<u32>) {
-    let mut request = [0; W::REQUEST_BYTES];
-    request[..4].copy_from_slice(&kind::FORK.to_le_bytes());
-    request[4..8].copy_from_slice(&wasm_posix_shared::abi::host_intercepted::SYS_FORK.to_le_bytes());
-    let table = &mut f.process.table;
-    let mut reply = table.begin_group_operation(f.parent, &request, &mut f.host).unwrap();
-    let operation = reply.operation;
-    let (mut made, mut removed) = (None, None);
+fn fork_again(f: &mut Fixture<Host>, launch: Result<(), Errno>) -> (Step, Option<ForkLaunch>, Option<u32>) {
+    let (mut step, mut launches) = (begin(f, FORK), Launches::new(launch));
     for _ in 0..16 {
-        let table = &mut f.process.table;
-        reply = match reply.effect {
-            E::COMPLETE => {
-                table.acknowledge_group_operation(f.parent, operation).unwrap();
-                return (reply, made, removed);
+        step = match step.effect {
+            E::Complete => {
+                f.process.table.acknowledge_group_operation(f.parent, step.operation).unwrap();
+                return (step, launches.made, launches.removed);
             }
-            E::KERNEL_FORK_MAKE | E::KERNEL_FORK_LAUNCH | E::KERNEL_FORK_REMOVE => {
-                let hand_over = |fork| {
-                    made = Some(fork);
-                    launch
-                };
-                table.drive_group_fork(f.parent, operation, &mut f.host, hand_over, |pid| removed = Some(pid)).unwrap()
+            E::ForkMake | E::ForkLaunch | E::ForkRemove => {
+                f.process.table.drive_group_fork(f.parent, step.operation, &mut f.host, &mut launches).unwrap()
             }
-            _ => {
-                go_on(f, &reply, None)
-            }
+            _ => go_on(f, &step, None),
         };
     }
     panic!("the fork did not end");
@@ -1123,7 +1122,7 @@ fn a_broken_stack_makes_no_child() {
     let anchor = channel - wasm_posix_shared::process_memory::FORK_SAVE_BUFFER_SIZE;
     for stack in [0, 32, 65536 + 33, 0xffff_0020] {
         clone_word(&mut f, anchor, Some(stack));
-        let (reply, made, removed) = fork_again(&mut f, Ok(1));
+        let (reply, made, removed) = fork_again(&mut f, Ok(()));
         assert_eq!((reply.errno, made), (Errno::EFAULT as u32, None), "{stack:x}");
         assert!(removed.is_some());
     }
@@ -1146,18 +1145,41 @@ fn stand_still(f: &mut Fixture<Host>) {
 }
 
 fn call(f: &mut Fixture<Host>, tid: u32, syscall: Syscall, args: [i64; 6]) -> Result<GroupCall, Errno> {
-    f.process.table.serve_group_call(f.parent.pid, tid, syscall as u32, &args, &mut f.host).unwrap()
+    f.process.table.serve_group_call(f.parent.pid, tid, syscall as u32, &args, &mut Launches::new(Ok(())), &mut f.host).unwrap()
 }
 
-/// The answers the kernel has for calls that waited: task and value.
-fn answers() -> alloc::vec::Vec<(u32, i32)> {
+/// What the kernel has to say of calls that waited: task, value and flags.
+fn told() -> alloc::vec::Vec<(u32, i32, u32)> {
     use wasm_posix_shared::wait_completion_wire as wire;
     let mut out = [0; 8 * wire::RECORD_BYTES];
     let count = crate::wait_park::with(|parks| parks.drain(&mut out, 8, 0, &|_| false, &mut |_, _, _| true));
     let word = |record: &[u8], at: usize| u32::from_le_bytes(record[at..at + 4].try_into().unwrap());
     out.chunks_exact(wire::RECORD_BYTES).take(count as usize)
         .filter(|record| word(record, wire::FLAGS_OFFSET) & wire::FLAG_ENDED == 0)
-        .map(|record| (word(record, wire::TID_OFFSET), word(record, wire::VALUE_OFFSET) as i32)).collect()
+        .map(|record| {
+            (word(record, wire::TID_OFFSET), word(record, wire::VALUE_OFFSET) as i32, word(record, wire::FLAGS_OFFSET))
+        }).collect()
+}
+
+/// The answers to calls that waited: task and value.
+fn answers() -> alloc::vec::Vec<(u32, i32)> {
+    told().into_iter().map(|(tid, value, flags)| {
+        assert_eq!(flags, 0);
+        (tid, value)
+    }).collect()
+}
+
+/// Let the calls that wait go on until the kernel has something to say.
+fn wait_for_news(f: &mut Fixture<Host>, launches: &mut Launches) -> alloc::vec::Vec<(u32, i32, u32)> {
+    for _ in 0..16 {
+        stand_still(f);
+        f.process.table.settle_group_calls(0, launches, &mut f.host);
+        let news = told();
+        if !news.is_empty() {
+            return news;
+        }
+    }
+    panic!("the call does not end");
 }
 
 const PAGE: i64 = 65536;
@@ -1187,7 +1209,7 @@ fn a_mapping_call_waits_in_the_kernel_until_the_threads_stand_still() {
         for _ in 0..8 {
             stand_still(&mut f);
             if f.process.table.next_group_call().is_some() {
-                f.process.table.settle_group_calls(0, &mut f.host);
+                f.process.table.settle_group_calls(0, &mut Launches::new(Ok(())), &mut f.host);
             }
             let answers = answers();
             if !answers.is_empty() {
@@ -1211,7 +1233,7 @@ fn a_mapping_call_answers_at_once_if_it_can() {
     assert_eq!(call(&mut f, tid, Syscall::Brk, [0; 6]), Ok(GroupCall::Done(at, 0)));
     assert_eq!(call(&mut f, tid, Syscall::Mmap, [1 << 32, PAGE, 3, 0x22, -1, 0]), Err(Errno::EFAULT));
     let mut ordinary = |syscall: Syscall, args| {
-        f.process.table.serve_group_call(tid, tid, syscall as u32, &args, &mut f.host).is_none()
+        f.process.table.serve_group_call(tid, tid, syscall as u32, &args, &mut Launches::new(Ok(())), &mut f.host).is_none()
     };
     assert!(ordinary(Syscall::Getpid, [0; 6]));
     assert!(ordinary(Syscall::Ioctl, [1, 0x5413, 0, 0, 0, 0]));
@@ -1230,7 +1252,71 @@ fn a_mapping_call_of_a_program_that_ends_is_undone() {
     for (_, token) in core::mem::take(&mut f.host.waits) {
         f.process.table.group_memory_woken(f.resource, token).unwrap();
     }
-    f.process.table.settle_group_calls(0, &mut f.host);
+    f.process.table.settle_group_calls(0, &mut Launches::new(Ok(())), &mut f.host);
     assert!(f.process.table.group_operations().entries.is_empty());
     assert_eq!((answers(), in_use(&mut f).1), (alloc::vec![], before));
+}
+
+#[test]
+fn a_clone_waits_and_then_asks_again_for_its_thread() {
+    use wasm_posix_shared::wait_completion_wire::FLAG_CONTINUED;
+    let mut f = clone_fixture();
+    let (pid, before) = (f.parent.pid, in_use(&mut f));
+    let ask = |f: &mut Fixture<Host>| {
+        ask_for_thread(f, THREAD_FLAGS, PARENT_WORD);
+        f.process.table.create_group_thread(pid, pid, &mut Launches::new(Ok(())), &mut f.host).unwrap()
+    };
+    assert!(matches!(ask(&mut f), Ok(GroupThread::Waits(_))));
+    assert_eq!(wait_for_news(&mut f, &mut Launches::new(Ok(()))), [(pid, 0, FLAG_CONTINUED)]);
+    let Ok(GroupThread::Made((launch, descriptor))) = ask(&mut f) else { panic!("there is a thread") };
+    assert_eq!(descriptor.receipt.tid, launch.start.tid);
+    assert!(f.process.table.group_operations().entries.is_empty());
+
+    // The program ends before anybody comes for its next thread.
+    assert!(matches!(ask(&mut f), Ok(GroupThread::Waits(_))));
+    wait_for_news(&mut f, &mut Launches::new(Ok(())));
+    assert!(f.process.table.get_mut(pid).unwrap().record_normal_exit(0));
+    let parent = f.parent;
+    f.process.table.end_group_calls_of(pid, parent.generation, 0, &mut Launches::new(Ok(())), &mut f.host);
+    assert!(f.process.table.group_operations().entries.is_empty());
+    assert_eq!(release(&mut f, parent), Ok(true));
+    assert!(in_use(&mut f).1 < before.1);
+}
+
+#[test]
+fn a_clone_that_waits_can_fail() {
+    let mut f = clone_fixture();
+    let pid = f.parent.pid;
+    ask_for_thread(&mut f, THREAD_FLAGS, PARENT_WORD);
+    let mut launches = Launches::new(Ok(()));
+    let asked = f.process.table.create_group_thread(pid, pid, &mut launches, &mut f.host).unwrap();
+    assert!(matches!(asked, Ok(GroupThread::Waits(_))));
+    let operation = f.process.table.group_operations().entries.iter().next().map(|(key, _)| key.token).unwrap();
+    ProcessTable::cancel_group_operation(f.process.table.group_call(f.parent.group, operation).unwrap(), Errno::ENOMEM);
+    assert_eq!(wait_for_news(&mut f, &mut launches), [(pid, -(Errno::ENOMEM as i32), 0)]);
+    assert!(f.process.table.get(pid).unwrap().threads.is_empty());
+}
+
+#[test]
+fn the_wait_of_a_fork_becomes_that_of_the_launch() {
+    use wasm_posix_shared::wait_completion_wire::FLAG_LAUNCH;
+    let mut f = clone_fixture();
+    let (pid, mut launches) = (f.parent.pid, Launches::new(Ok(())));
+    let fork = |f: &mut Fixture<Host>, launches: &mut Launches| {
+        f.process.table.serve_group_fork(pid, pid, launches, &mut f.host).unwrap().unwrap()
+    };
+    let generation = fork(&mut f, &mut launches);
+    assert_eq!(wait_for_news(&mut f, &mut launches), [(pid, 0, FLAG_LAUNCH)]);
+    assert!(f.process.table.group_operations().entries.is_empty(), "the caller's threads run again");
+    let child = launches.made.unwrap().child;
+    crate::wait_park::with(|parks| {
+        parks.finish_launch(LAUNCH, child as i32);
+        let [answer] = parks.take_completions()[..] else { panic!("one answer") };
+        assert_eq!((answer.generation, answer.value), (generation, child as i32));
+    });
+
+    let mut refused = Launches::new(Err(Errno::EAGAIN));
+    fork(&mut f, &mut refused);
+    assert_eq!(wait_for_news(&mut f, &mut refused), [(pid, -(Errno::EAGAIN as i32), 0)]);
+    assert_eq!(refused.removed, refused.made.map(|fork| fork.child));
 }

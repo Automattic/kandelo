@@ -3008,7 +3008,8 @@ pub extern "C" fn kernel_set_max_addr(pid: u32, max_addr: usize) -> i32 {
 
 /// Do what a `clone` asks for in the channel of task `caller_tid`, up to the
 /// thread's Worker (`thread_create`). Writes what the host needs to start
-/// that Worker to `out` (`thread_slot_contract`).
+/// that Worker to `out` (`thread_slot_contract`), and answers 0. In a memory
+/// group the caller may have to wait first (`CREATE_WAITS`).
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_thread_create(
     pid: u32,
@@ -3022,6 +3023,14 @@ pub extern "C" fn kernel_thread_create(
         return -(Errno::EFAULT as i32);
     }
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    if let Some(made) = group_calls::create_thread(table, pid, caller_tid) {
+        if out_len < contract::GROUP_LAUNCH_BYTES {
+            return -(Errno::EFAULT as i32);
+        }
+        // SAFETY: the host lends the whole record.
+        let out = unsafe { core::slice::from_raw_parts_mut(out_ptr, contract::GROUP_LAUNCH_BYTES as usize) };
+        return made.and_then(|made| group_calls::write_thread(made, out)).unwrap_or_else(|error| -(error as i32));
+    }
     let launch = match crate::thread_create::create(table, &mut WasmHostIO, pid, caller_tid, channel) {
         Ok(launch) => launch,
         Err(error) => return -(error as i32),
@@ -3426,48 +3435,6 @@ pub extern "C" fn kernel_group_completion(input_ptr: *const u8, input_len: u32, 
         Ok(W::REPLY_BYTES as i32)
     })();
     result.unwrap_or_else(|error: Errno| -(error as i32))
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_group_operation(receipt_ptr: *const u8, receipt_len: u32,
-    command: u32, token: u64, argument: u32, request_ptr: *const u8, request_len: u32,
-    out_ptr: *mut u8, capacity: u32,
-) -> i32 {
-    use wasm_posix_shared::{group_operation as W, memory_group::{ReceiptRecord, RECEIPT_BYTES}};
-    if receipt_ptr.is_null() || out_ptr.is_null() { return -(Errno::EFAULT as i32); }
-    if receipt_len as usize != RECEIPT_BYTES || capacity as usize != W::REPLY_BYTES { return -(Errno::EINVAL as i32); }
-    let receipt = match ReceiptRecord::decode(unsafe { core::slice::from_raw_parts(receipt_ptr, RECEIPT_BYTES) }) {
-        Ok(receipt) => receipt, Err(error) => return -(error as i32),
-    };
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let mut result = match command {
-        W::command::BEGIN if token == 0 && argument == 0 => {
-            if request_ptr.is_null() || request_len as usize != W::REQUEST_BYTES { return -(Errno::EINVAL as i32); }
-            table.begin_group_operation(receipt, unsafe { core::slice::from_raw_parts(request_ptr, W::REQUEST_BYTES) }, &mut WasmHostIO)
-        }
-        W::command::POLL if request_len == 0 && argument == 0 => table.poll_group_operation(receipt, token, None, &mut WasmHostIO),
-        W::command::CANCEL if request_len == 0 => table.poll_group_operation(receipt, token, Some(argument), &mut WasmHostIO),
-        W::command::ACK if request_len == 0 && argument == 0 => {
-            return table.acknowledge_group_operation(receipt, token).map(|()| 0).unwrap_or_else(|error| -(error as i32));
-        }
-        _ => return -(Errno::EINVAL as i32),
-    };
-    // Native lifecycle effects execute in this same real kernel entry. JS
-    // cannot supply a target PID or advance a different continuation's phase.
-    for _ in 0..8 {
-        let Ok(reply) = &result else { break; };
-        let operation = reply.operation;
-        match reply.effect {
-            W::effect::KERNEL_FORK_MAKE | W::effect::KERNEL_FORK_LAUNCH | W::effect::KERNEL_FORK_REMOVE => {
-                let launch = |fork| program_launch::launch_group_fork(receipt.pid, receipt.tid, fork);
-                result = table.drive_group_fork(receipt, operation, &mut WasmHostIO, launch, program_launch::take_back);
-            }
-            _ => break,
-        }
-    }
-    result.and_then(|reply| reply.encode(unsafe { core::slice::from_raw_parts_mut(out_ptr, W::REPLY_BYTES) }))
-        .map(|()| W::REPLY_BYTES as i32).unwrap_or_else(|error| -(error as i32))
 }
 
 #[unsafe(no_mangle)]
@@ -15495,7 +15462,7 @@ pub extern "C" fn kernel_drain_wait_completions(
         let pid = word(wire::PID_OFFSET);
         if word(wire::FLAGS_OFFSET) & wire::FLAG_ENDED != 0 {
             publish_process_exit(pid);
-        } else {
+        } else if word(wire::FLAGS_OFFSET) & wire::FLAG_LAUNCH == 0 {
             // It goes on with the answer.
             note_thread_at(pid, word(wire::TID_OFFSET), crate::cpu_time::At::Program);
         }

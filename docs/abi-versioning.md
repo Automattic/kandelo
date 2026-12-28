@@ -5387,3 +5387,23 @@ The value of a finished wait can be an address from 2 GiB on, which is a negativ
 number that is no errno (below -4095).
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 157
+
+`fork` and `clone` of a program in a memory group wait in the kernel too, and
+`kernel_group_operation` is gone, with the record that a host passed along for
+each step.
+
+- `kernel_launch_fork` serves every `fork`. In a memory group the child is made
+  later. Then the kernel reports a wait completion with `FLAG_LAUNCH`, which ends
+  no wait: the host makes a program report, as after `kernel_launch_fork`.
+- `kernel_thread_create` answers `CREATE_WAITS` when the caller has to wait, and
+  writes the generation of the wait. The wait ends with `FLAG_CONTINUED`, and the
+  host makes the request again, or with an error. For a program in a memory group
+  the record is longer (`GROUP_LAUNCH_BYTES`): what the thread's Worker needs to
+  find its memory follows.
+
+A host that ends a program has nothing to wait for before
+`kernel_group_place_release`, which ends what the program had asked for.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

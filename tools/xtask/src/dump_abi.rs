@@ -4068,6 +4068,8 @@ pub(crate) fn render_ts_module() -> String {
     for (name, value) in [
         ("RECORD_BYTES", shared::thread_slot_contract::RECORD_BYTES),
         ("LAUNCH_RECORD_BYTES", shared::thread_slot_contract::LAUNCH_RECORD_BYTES),
+        ("GROUP_LAUNCH_BYTES", shared::thread_slot_contract::GROUP_LAUNCH_BYTES),
+        ("CREATE_WAITS", shared::thread_slot_contract::CREATE_WAITS as u32),
     ] {
         out.push_str(&format!("export const THREAD_SLOT_{name} = {value} as const;\n"));
     }
@@ -5590,6 +5592,8 @@ fn thread_slot_contract() -> Value {
     json!({
         "record_bytes": contract::RECORD_BYTES,
         "launch_record_bytes": contract::LAUNCH_RECORD_BYTES,
+        "group_launch_bytes": contract::GROUP_LAUNCH_BYTES,
+        "create_waits": contract::CREATE_WAITS,
         "fork_launch_record_bytes": shared::fork_launch_contract::RECORD_BYTES,
     })
 }
@@ -5957,12 +5961,13 @@ fn render_ts_wait_completion_wire() -> String {
     }
     out.push_str("} as const;\n");
     out.push_str(&format!(
-        "export const WAIT_COMPLETION_FLAGS = {{\n  suppressRestart: {},\n  cancelled: {},\n  published: {},\n  continued: {},\n  ended: {},\n}} as const;\n\n",
+        "export const WAIT_COMPLETION_FLAGS = {{\n  suppressRestart: {},\n  cancelled: {},\n  published: {},\n  continued: {},\n  ended: {},\n  launch: {},\n}} as const;\n\n",
         wire::FLAG_SUPPRESS_RESTART,
         wire::FLAG_CANCELLED,
         wire::FLAG_PUBLISHED,
         wire::FLAG_CONTINUED,
-        wire::FLAG_ENDED
+        wire::FLAG_ENDED,
+        wire::FLAG_LAUNCH
     ));
     out
 }
@@ -8415,18 +8420,6 @@ fn memory_group_contract() -> Value {
         "snapshot_bytes":group::SNAPSHOT_BYTES,
         "receipt_fields":fields(group::RECEIPT_FIELDS),
         "snapshot_fields":fields(group::SNAPSHOT_FIELDS),
-        "driver": {
-            "request_bytes": shared::group_operation::REQUEST_BYTES,
-            "reply_bytes": shared::group_operation::REPLY_BYTES,
-            "payload_bytes": shared::group_operation::PAYLOAD_BYTES,
-            "request_fields": fields(shared::group_operation::REQUEST_FIELDS),
-            "reply_fields": fields(shared::group_operation::REPLY_FIELDS),
-            "transport_gone": shared::group_operation::TRANSPORT_GONE,
-            "commands": shared::group_operation::COMMANDS.iter().copied().collect::<BTreeMap<_,_>>(),
-            "kinds": { "mapping": shared::group_operation::kind::MAPPING, "ownedMapping": shared::group_operation::kind::OWNED_MAPPING, "clone": shared::group_operation::kind::CLONE, "fork": shared::group_operation::kind::FORK },
-            "effects": shared::group_operation::DRIVER_EFFECTS.iter().copied().collect::<BTreeMap<_,_>>(),
-            "flags": { "deliver": shared::group_operation::flags::DELIVER, "ownedPacket": shared::group_operation::flags::OWNED_PACKET, "threadLaunch": shared::group_operation::flags::THREAD_LAUNCH },
-        },
         "completion": {
             "retirement_codes": { "exec": shared::group_completion::RETIRE_EXEC_CODE, "exit": shared::group_completion::RETIRE_EXIT_CODE },
             "request_bytes": shared::group_completion::REQUEST_BYTES, "reply_bytes": shared::group_completion::REPLY_BYTES,

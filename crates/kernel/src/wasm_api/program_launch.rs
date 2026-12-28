@@ -366,6 +366,9 @@ pub extern "C" fn kernel_launch_fork(
 ) -> i64 {
     let begun = (|| {
         let mode = Mode::from_u32(mode).ok_or(Errno::EINVAL)?;
+        if let Some(begun) = if mode == Mode::Fork { group_calls::fork(pid, caller_tid) } else { None } {
+            return begun;
+        }
         let (place, room) = match mode {
             Mode::Fork => (Place::Fork, [0, 0]),
             Mode::Vfork => {
@@ -387,11 +390,16 @@ pub extern "C" fn kernel_launch_fork(
     wait_or_errno(begun)
 }
 
-/// Launch the child that the memory group of task `caller_tid` of `pid` made
-/// for its `fork` (`runtime_core::group_operation`). Returns the generation of
-/// the caller's wait.
-pub(super) fn launch_group_fork(pid: u32, caller_tid: u32, launch: ForkLaunch) -> Result<u64, Errno> {
-    begin(Place::Fork, pid, caller_tid, Asked::Fork { mode: Mode::Fork, room: [0, 0], launch: Some(launch) })
+/// Launch the child that the memory group of `caller` made for its `fork`,
+/// which is operation `token` (`runtime_core::group_operation`). Its wait goes
+/// on as that of the launch.
+pub(super) fn launch_group_fork(
+    caller: wasm_posix_shared::memory_group::ReceiptRecord, token: u64, launch: ForkLaunch,
+) -> Result<(), Errno> {
+    let asked = Asked::Fork { mode: Mode::Fork, room: [0, 0], launch: Some(launch) };
+    begin_with(Place::Fork, caller.pid, caller.tid, asked, |id| {
+        crate::wait_park::with(|parks| parks.turn_into_launch(caller.group, token, id))
+    })
 }
 
 /// Write what the host needs for the `FORK` of `program` to `out`
@@ -445,19 +453,29 @@ pub extern "C" fn kernel_launch_first(pid: u32, path_ptr: usize, path_len: usize
 /// Park the caller and launch what it `asked` for. Returns the generation of
 /// its wait.
 fn begin(place: Place, pid: u32, tid: u32, asked: Asked) -> Result<u64, Errno> {
+    begin_with(place, pid, tid, asked, |id| {
+        crate::wait_park::with(|parks| {
+            parks.park(
+                pid,
+                tid,
+                crate::wait_queue::WaitKind::Launch,
+                alloc::vec![crate::wait_queue::WakeSource::Launch(id)],
+                None,
+                crate::wait_park::Resume::Launch(id),
+            )
+        })
+    })
+}
+
+/// Launch what `tid` of `pid` `asked` for. `park` lets it wait for the launch
+/// with the number it is given.
+fn begin_with<T>(
+    place: Place, pid: u32, tid: u32, asked: Asked, park: impl FnOnce(u64) -> Result<T, Errno>,
+) -> Result<T, Errno> {
     let mut parked = Err(Errno::EIO);
     with_program_control(|control, launches| {
         control.launch(launches, place, pid, tid, |id| {
-            parked = crate::wait_park::with(|parks| {
-                parks.park(
-                    pid,
-                    tid,
-                    crate::wait_queue::WaitKind::Launch,
-                    alloc::vec![crate::wait_queue::WakeSource::Launch(id)],
-                    None,
-                    crate::wait_park::Resume::Launch(id),
-                )
-            });
+            parked = park(id);
             // Without this the launch ends before it does anything.
             if parked.is_ok() {
                 launches_ask(id, asked);

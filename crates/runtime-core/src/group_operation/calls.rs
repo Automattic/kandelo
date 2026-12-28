@@ -1,5 +1,6 @@
-//! Calls that change the memory of a whole group: `mmap`, `munmap`, `mprotect`,
-//! `mremap`, `brk`, and the `ioctl` that maps or unmaps an owned resource.
+//! The calls that work on the memory of a whole group: `mmap`, `munmap`,
+//! `mprotect`, `mremap`, `brk`, the `ioctl` that maps or unmaps an owned
+//! resource, `fork` and `clone`.
 //!
 //! Each is an operation of this driver, which holds the program's threads still
 //! while it works. It goes as far as it can at once. If it then has to wait,
@@ -10,6 +11,7 @@ use super::*;
 use crate::guest_request::scalar_arguments;
 use crate::wait_park::{self, Resume};
 use crate::wait_queue::{MonotonicNs, WaitKind, WakeSource};
+use wasm_posix_shared::abi::{extended_syscalls::SYS_CLONE, host_intercepted::SYS_FORK};
 use wasm_posix_shared::dri_owned;
 
 const NS_PER_MS: MonotonicNs = 1_000_000;
@@ -17,14 +19,24 @@ const NS_PER_MS: MonotonicNs = 1_000_000;
 /// When the kernel looks at an operation again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Look {
-    /// The host asks for each step (`kernel_group_operation`).
-    Host,
     Now,
     At(MonotonicNs),
     /// Once the engine's wait with this number is over.
     Word(u64),
     /// Once this earlier operation on the same program is over.
     After(u64),
+    /// It is over, and made a thread that the host has yet to come for
+    /// (`ProcessTable::create_group_thread`).
+    Claim,
+}
+
+/// What a `fork` needs of the kernel around this crate.
+pub trait Forks {
+    /// Launch the child that is made. The wait of the call with operation
+    /// `token` becomes that of the launch.
+    fn launch(&mut self, caller: ReceiptRecord, token: u64, fork: ForkLaunch) -> Result<(), Errno>;
+    /// Remove the child process, which never ran.
+    fn remove(&mut self, child: u32);
 }
 
 /// What became of a call.
@@ -36,11 +48,19 @@ pub enum GroupCall {
     Waits(u64),
 }
 
+/// What became of a `clone`.
+pub enum GroupThread {
+    /// The thread, and what its Worker needs of the group's memory.
+    Made((ThreadLaunch, crate::memory_group::ReplicaDescriptor)),
+    /// The caller waits in the kernel, in the park with this generation.
+    Waits(u64),
+}
+
 impl ProcessTable {
     /// Serve call `nr` of task `tid` of `pid`. `None` if it is not one that
     /// changes a group's memory.
     pub fn serve_group_call(
-        &mut self, pid: u32, tid: u32, nr: u32, raw: &[i64; 6], host: &mut dyn HostIO,
+        &mut self, pid: u32, tid: u32, nr: u32, raw: &[i64; 6], forks: &mut dyn Forks, host: &mut dyn HostIO,
     ) -> Option<Result<GroupCall, Errno>> {
         let maps = [Syscall::Mmap, Syscall::Munmap, Syscall::Mprotect, Syscall::Mremap, Syscall::Brk];
         let maps = maps.iter().any(|&call| call as u32 == nr);
@@ -53,7 +73,7 @@ impl ProcessTable {
             Ok(args) => args.map(|arg| arg as u64),
             Err(error) => return Some(Err(error)),
         };
-        let mut packet = [0; W::PAYLOAD_BYTES];
+        let mut packet = [0; PAYLOAD_BYTES];
         if owned {
             // The kernel's ordinary handler says what is wrong with an
             // argument that cannot be read or written, and does all else.
@@ -71,31 +91,94 @@ impl ProcessTable {
             // A question changes nothing, so nobody has to stand still.
             return Some(self.group_memory_break(pid, tid).map(|at| GroupCall::Done(at as i64, 0)));
         }
-        let kind = if owned { kind::OWNED_MAPPING } else { kind::MAPPING };
-        Some(self.begin_group_call(receipt, Request { kind, syscall: nr, args }, packet, host))
+        let kind = if owned { Kind::OwnedMapping } else { Kind::Mapping };
+        Some(self.begin_group_call(receipt, Request { kind, syscall: nr, args }, packet, forks, host))
+    }
+
+    /// Serve `fork` for task `tid` of `pid`. Its wait, whose generation this
+    /// returns, becomes that of the child's launch. `None` if the program is in
+    /// no memory group.
+    pub fn serve_group_fork(
+        &mut self, pid: u32, tid: u32, forks: &mut dyn Forks, host: &mut dyn HostIO,
+    ) -> Option<Result<u64, Errno>> {
+        let receipt = self.memory_group_task(pid, tid).ok()??.record();
+        let request = Request { kind: Kind::Fork, syscall: SYS_FORK, args: [0; 6] };
+        Some((|| {
+            let token = self.admit_group_operation(receipt, request, [0; PAYLOAD_BYTES], Look::Now)?;
+            let generation = self.park_group_call(receipt, token)?;
+            if let Some(step) = self.go_on_with_group_call(receipt, token, forks, host) {
+                Self::answer_group_call(receipt.group, token, &step);
+            }
+            Ok(generation)
+        })())
+    }
+
+    /// Serve `clone` for task `tid` of `pid`: make the thread it asks for, up to
+    /// its Worker. If that has to wait, the wait ends with
+    /// `FLAG_CONTINUED` once there is a thread, and the host asks again. `None`
+    /// if the program is in no memory group.
+    pub fn create_group_thread(
+        &mut self, pid: u32, tid: u32, forks: &mut dyn Forks, host: &mut dyn HostIO,
+    ) -> Option<Result<GroupThread, Errno>> {
+        let receipt = self.memory_group_task(pid, tid).ok()??.record();
+        let made = self.group_operations().entries.iter().find_map(|(key, operation)| {
+            (operation.receipt == receipt && operation.look == Look::Claim).then_some((key.token, operation.thread))
+        });
+        if let Some((token, thread)) = made {
+            self.end_group_operation(receipt, token);
+            return Some(Ok(GroupThread::Made(thread.expect("a claim is for a thread"))));
+        }
+        let request = Request { kind: Kind::Clone, syscall: SYS_CLONE, args: [0; 6] };
+        Some((|| {
+            let token = self.admit_group_operation(receipt, request, [0; PAYLOAD_BYTES], Look::Now)?;
+            let Some(step) = self.go_on_with_group_call(receipt, token, forks, host) else {
+                return self.park_group_call(receipt, token).map(GroupThread::Waits);
+            };
+            match step.thread {
+                Some(thread) => {
+                    self.end_group_operation(receipt, token);
+                    Ok(GroupThread::Made(thread))
+                }
+                None => Err(Errno::from_u32(step.errno).unwrap_or(Errno::EIO)),
+            }
+        })())
     }
 
     fn begin_group_call(
-        &mut self, receipt: ReceiptRecord, request: Request, packet: [u8; W::PAYLOAD_BYTES], host: &mut dyn HostIO,
+        &mut self, receipt: ReceiptRecord, request: Request, packet: [u8; PAYLOAD_BYTES], forks: &mut dyn Forks,
+        host: &mut dyn HostIO,
     ) -> Result<GroupCall, Errno> {
         let token = self.admit_group_operation(receipt, request, packet, Look::Now)?;
-        if let Some(answer) = self.go_on_with_group_call(receipt, token, host) {
-            return Ok(GroupCall::Done(answer.value, answer.errno));
+        if let Some(step) = self.go_on_with_group_call(receipt, token, forks, host) {
+            return Ok(GroupCall::Done(step.value, step.errno));
         }
-        let parked = wait_park::with(|parks| {
-            let source = WakeSource::GroupCall { group: receipt.group, token };
-            let sources = alloc::vec![source];
+        self.park_group_call(receipt, token).map(GroupCall::Waits)
+    }
+
+    /// Let the caller of operation `token` wait for it.
+    fn park_group_call(&mut self, receipt: ReceiptRecord, token: u64) -> Result<u64, Errno> {
+        let sources = alloc::vec![WakeSource::GroupCall { group: receipt.group, token }];
+        wait_park::with(|parks| {
             parks.park(receipt.pid, receipt.tid, WaitKind::GroupCall, sources, None, Resume::GroupCall)
-        });
-        if let Err(error) = &parked {
+        })
+        .inspect_err(|&error| {
             // Nobody hears of its end. It undoes what it did.
-            let operation = self.group_call(receipt.group, token).expect("the operation was admitted just now");
-            operation.failure = Some(*error);
+            let operation = self.group_call(receipt.group, token).expect("the operation is not over");
             operation.deliver = false;
-            operation.phase = Self::group_operation_cancellation_phase(operation);
             operation.look = Look::Now;
-        }
-        parked.map(GroupCall::Waits)
+            Self::cancel_group_operation(operation, error);
+        })
+    }
+
+    fn end_group_operation(&mut self, receipt: ReceiptRecord, token: u64) {
+        self.acknowledge_group_operation(receipt, token)
+            .unwrap_or_else(|error| panic!("operation {token} of {receipt:?} did not end: {error:?}"));
+    }
+
+    fn answer_group_call(group: u32, token: u64, step: &Step) {
+        let value = if step.errno == 0 { step.value as i32 } else { -(step.errno as i32) };
+        // The caller of a `fork` that worked waits for the launch by now.
+        wait_park::with(|parks| parks.finish_group_call(group, token, value));
     }
 
     pub(super) fn group_call(&mut self, group: u32, token: u64) -> Option<&mut Operation> {
@@ -103,50 +186,56 @@ impl ProcessTable {
     }
 
     /// Go on with a call's operation until it is over or has to wait. Returns
-    /// its answer when it is over.
-    fn go_on_with_group_call(&mut self, receipt: ReceiptRecord, token: u64, host: &mut dyn HostIO) -> Option<Reply> {
+    /// its answer when it is over. One that made a thread stays, for whoever
+    /// starts the thread to end it.
+    fn go_on_with_group_call(
+        &mut self, receipt: ReceiptRecord, token: u64, forks: &mut dyn Forks, host: &mut dyn HostIO,
+    ) -> Option<Step> {
+        let never = |error: Errno| -> ! { panic!("operation {token} of {receipt:?} failed: {error:?}") };
+        let mut step = self.poll_group_operation(receipt, token, host).unwrap_or_else(|error| never(error));
         loop {
-            let mut reply = self
-                .poll_group_operation(receipt, token, None, host)
-                .unwrap_or_else(|error| panic!("operation {token} of {receipt:?} failed: {error:?}"));
             let later = |host: &mut dyn HostIO, ms: u32| {
                 // Without a clock it is always time.
                 wait_park::now_ns(host).map_or(Look::Now, |now| Look::At(now + MonotonicNs::from(ms) * NS_PER_MS))
             };
-            let look = match reply.effect {
-                effect::COMPLETE => {
-                    let address = self.group_call(receipt.group, token).map_or(0, |operation| operation.request.args[2]);
-                    if reply.flags & (flags::OWNED_PACKET | flags::DELIVER) == flags::OWNED_PACKET | flags::DELIVER
-                        && host.proc_write_bytes(receipt.pid as i32, address, &reply.payload) != 0
-                    {
-                        (reply.value, reply.errno) = (-1, Errno::EFAULT as u32);
+            let look = match step.effect {
+                Effect::Complete => {
+                    if let Some(packet) = step.packet {
+                        let address = self.group_call(receipt.group, token).map_or(0, |operation| operation.request.args[2]);
+                        if host.proc_write_bytes(receipt.pid as i32, address, &packet) != 0 {
+                            (step.value, step.errno) = (-1, Errno::EFAULT as u32);
+                        }
                     }
-                    self.acknowledge_group_operation(receipt, token)
-                        .unwrap_or_else(|error| panic!("operation {token} of {receipt:?} did not end: {error:?}"));
-                    return Some(reply);
+                    if step.thread.is_some() {
+                        self.group_call(receipt.group, token).expect("it is over just now").look = Look::Claim;
+                    } else {
+                        self.end_group_operation(receipt, token);
+                    }
+                    return Some(step);
                 }
-                effect::YIELD if reply.delay == 0 => Look::Now,
-                effect::YIELD => later(host, reply.delay),
-                effect::WAIT_OPERATION => match self.group_call(receipt.group, reply.wait_token).map(|other| other.look) {
-                    Some(Look::Host) | None => later(host, 1),
-                    Some(_) => Look::After(reply.wait_token),
-                },
-                effect::WAIT_NATIVE => {
+                Effect::ForkMake | Effect::ForkLaunch | Effect::ForkRemove => {
+                    step = self.drive_group_fork(receipt, token, host, forks).unwrap_or_else(|error| never(error));
+                    continue;
+                }
+                Effect::Yield if step.delay == 0 => Look::Now,
+                Effect::Yield => later(host, step.delay),
+                Effect::WaitOperation => Look::After(step.wait_token),
+                Effect::WaitWord => {
                     let store = self.memory_groups().storage_owner(receipt).expect("it has an operation").0;
                     let resource = store.resource();
-                    let (address, expected) = (reply.wait_address, reply.wait_expected);
-                    match host.group_memory_wait(resource, address, expected, reply.delay, reply.wait_token) {
-                        Ok(true) => Look::Word(reply.wait_token),
+                    let (address, expected) = (step.wait_address, step.wait_expected);
+                    match host.group_memory_wait(resource, address, expected, step.delay, step.wait_token) {
+                        Ok(true) => Look::Word(step.wait_token),
                         changed => {
-                            self.settle_group_memory_wait(receipt.group, reply.wait_token);
+                            self.settle_group_memory_wait(receipt.group, step.wait_token);
                             if changed.is_ok() {
+                                step = self.poll_group_operation(receipt, token, host).unwrap_or_else(|error| never(error));
                                 continue;
                             }
                             later(host, 1)
                         }
                     }
                 }
-                effect => panic!("operation {token} of {receipt:?} asks for {effect}"),
             };
             self.group_call(receipt.group, token).expect("it is not over").look = look;
             return None;
@@ -187,22 +276,40 @@ impl ProcessTable {
 
     /// Go on with every waiting call for which it is time at `now`, and answer
     /// those that are over.
-    pub fn settle_group_calls(&mut self, now: MonotonicNs, host: &mut dyn HostIO) {
+    pub fn settle_group_calls(&mut self, now: MonotonicNs, forks: &mut dyn Forks, host: &mut dyn HostIO) {
         // One that is over lets the next go on, but none gets two turns.
         let mut after = Key { group: 0, token: 0 };
         while let Some((key, receipt)) = self.group_operations().entries.iter().find_map(|(key, operation)| {
             let due = match operation.look {
                 Look::Now => true,
                 Look::At(at) => at <= now,
-                Look::Host | Look::Word(_) | Look::After(_) => false,
+                Look::Word(_) | Look::After(_) | Look::Claim => false,
             };
             (due && *key > after).then_some((*key, operation.receipt))
         }) {
             after = key;
-            let Some(reply) = self.go_on_with_group_call(receipt, key.token, host) else { continue };
-            let value = if reply.errno == 0 { reply.value as i32 } else { -(reply.errno as i32) };
-            wait_park::with(|parks| parks.finish_group_call(key.group, key.token, value));
+            let Some(step) = self.go_on_with_group_call(receipt, key.token, forks, host) else { continue };
+            if step.thread.is_none() {
+                Self::answer_group_call(key.group, key.token, &step);
+            } else if !wait_park::with(|parks| parks.continue_group_call(key.group, key.token)) {
+                // Its program has ended, and takes the thread along.
+                self.end_group_operation(receipt, key.token);
+            }
         }
+    }
+
+    /// Program `generation` of `pid` is gone. What it asked for still ends, and
+    /// then lets go of its pages.
+    pub fn end_group_calls_of(
+        &mut self, pid: u32, generation: u64, now: MonotonicNs, forks: &mut dyn Forks, host: &mut dyn HostIO,
+    ) {
+        while let Some((token, receipt)) = self.group_operations().entries.iter().find_map(|(key, operation)| {
+            let of_it = operation.receipt.pid == pid && operation.receipt.generation == generation;
+            (of_it && operation.look == Look::Claim).then_some((key.token, operation.receipt))
+        }) {
+            self.end_group_operation(receipt, token);
+        }
+        self.settle_group_calls(now, forks, host);
     }
 
     /// Operation `token` is over. One that waited for it goes on.

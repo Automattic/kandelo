@@ -33,10 +33,6 @@ interface ImageTransport {
 }
 export type GroupMemoryBackingSnapshot = Readonly<Record<typeof P.storage.snapshot_fields[number], number>>;
 
-export interface GroupOperationRequest {
-  readonly kind: number; readonly syscall: number; readonly args: readonly bigint[];
-  readonly payload?: Uint8Array;
-}
 export interface GroupCompletionRequest {
   readonly channel?: number; readonly token?: bigint; readonly observation?: bigint;
   readonly value?: bigint; readonly errno?: number; readonly argument?: number;
@@ -47,14 +43,6 @@ export interface GroupCompletionEffect {
   readonly resource: bigint; readonly observation: bigint; readonly address: number;
   readonly expected: number; readonly syscall: number; readonly requestFlags: number; readonly delay: number;
 }
-export interface GroupOperationEffect {
-  readonly effect: number; readonly flags: number; readonly operation: bigint;
-  readonly value: number; readonly errno: number; readonly length: number; readonly delay: number;
-  readonly waitToken: bigint; readonly payload: Uint8Array;
-  readonly storage: Uint8Array;
-  readonly progress?: () => Promise<void>;
-}
-
 /** Disposable-kernel platform transport. Every allocation, PTE transaction,
  * barrier, status and release decision is made by ProcessTable's Rust owner.
  * These maps retain JS sources, envelopes and completion Promises only; they
@@ -94,38 +82,6 @@ export class GroupMemoryTransport {
       const bytes = lease.copyOut(P.receipt_bytes, status);
       return { status: 0, bytes, value: new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getBigUint64(P.storage.reply_fields.value, true) };
     });
-  }
-
-  operation(receipt: MemoryGroupTaskReceipt, command: number, token: bigint, argument: number,
-    entry: GroupMemoryEntry, request?: GroupOperationRequest): GroupOperationEffect | undefined {
-    const protocol = P.driver, begin = command === protocol.commands.begin;
-    if (begin && this.#closed) this.#fault('Grouped platform transport is closed');
-    const wire = new Uint8Array(begin ? protocol.request_bytes : 0);
-    if (begin) {
-      if (!request) this.#fault('Missing operation request');
-      const view = new DataView(wire.buffer), fields = protocol.request_fields;
-      view.setUint32(fields.kind, request.kind, true); view.setUint32(fields.syscall, request.syscall, true);
-      for (let at = 0; at < 6; at++) view.setBigUint64(fields.args + at * 8, BigInt.asUintN(64, request.args[at] ?? 0n), true);
-      if (request.payload) {
-        if (request.payload.length !== protocol.payload_bytes) this.#fault('Invalid operation payload extent');
-        wire.set(request.payload, fields.payload);
-      }
-    }
-    const bytes = this.#scratch.withLease(lease => {
-      lease.copyFrom(encodeMemoryGroupReceipt(receipt)); if (begin) lease.copyFrom(wire, P.receipt_bytes);
-      const output = P.receipt_bytes + protocol.request_bytes;
-      const count = lease.invokeKernelExportScoped(entry.scope, 'kernel_group_operation', [
-        lease.exportPointer(0, P.receipt_bytes), P.receipt_bytes, command, token, argument,
-        lease.exportPointer(P.receipt_bytes, wire.length), wire.length,
-        lease.exportPointer(output, protocol.reply_bytes), protocol.reply_bytes,
-      ]);
-      if (count < 0) throw new GroupMemoryStorageRefusal(-count);
-      if (command === protocol.commands.ack && count === 0) return undefined;
-      if (count !== protocol.reply_bytes) this.#fault('Invalid operation reply extent');
-      return lease.copyOut(output, count);
-    });
-    if (!bytes) return undefined;
-    return this.#operationReply(bytes, receipt, begin ? undefined : token);
   }
 
   /** The actual kernel selects completion progression. This adapter copies the
@@ -199,37 +155,6 @@ export class GroupMemoryTransport {
     this.#replicas.delete(handle);
   }
 
-  #operationReply(bytes: Uint8Array, receipt: MemoryGroupTaskReceipt, token?: bigint): GroupOperationEffect {
-    const protocol = P.driver;
-    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength), fields = protocol.reply_fields;
-    decodeMemoryGroupReceipt(bytes.slice(fields.receipt, fields.receipt + P.receipt_bytes), receipt);
-    const operation = view.getBigUint64(fields.operation, true);
-    if (operation === 0n || token !== undefined && operation !== token) this.#fault('Wrong operation reply token');
-    const effect = view.getUint32(fields.effect, true), payloadBytes = view.getUint32(fields.payloadBytes, true);
-    if (!Object.values(protocol.effects).includes(effect as any)
-        || payloadBytes > protocol.payload_bytes) this.#fault('Invalid operation effect');
-    const value = Number(view.getBigInt64(fields.value, true)), delay = view.getUint32(fields.delay, true);
-    if (!Number.isSafeInteger(value) || delay > 1000) this.#fault('Invalid operation result');
-    const waitToken = view.getBigUint64(fields.waitToken, true);
-    let progress: (() => Promise<void>) | undefined;
-    if (effect === protocol.effects.native) {
-      const observer = decodeMemoryGroupReceipt(bytes.slice(fields.storage, fields.storage + P.receipt_bytes),
-        { group: receipt.group, pid: receipt.pid, tid: receipt.pid, generation: receipt.generation });
-      const resource = view.getBigUint64(fields.storage + P.storage.reply_fields.resource, true);
-      const address = view.getUint32(fields.waitAddress, true), expected = view.getUint32(fields.waitExpected, true);
-      const memory = this.host.memory(resource);
-      const observation = new NativeI32Observation(new Int32Array(memory.buffer, address, 1),
-        () => this.host.settleNative(observer, waitToken));
-      progress = () => {
-        const wait = observation.arm(expected, delay);
-        return wait.async ? wait.value.then(() => undefined) : Promise.resolve();
-      };
-    }
-    return Object.freeze({ effect, operation, flags: view.getUint32(fields.flags, true), value,
-      errno: view.getUint32(fields.errno, true), length: view.getUint32(fields.length, true),
-      delay, waitToken, progress, storage: bytes.slice(fields.storage, fields.storage + P.storage.reply_bytes),
-      payload: bytes.slice(fields.payload, fields.payload + payloadBytes) });
-  }
   #checked(handle: PreparedGroupReplica, action: number, entry: GroupMemoryEntry, token = 0n, argument = 0): bigint {
     const result = this.action(this.receipt(handle), action, entry, token, argument);
     if (result.status !== 0) this.#fault(`Kernel storage action ${action} refused: errno ${-result.status}`);
