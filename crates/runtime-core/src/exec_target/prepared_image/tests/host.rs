@@ -146,9 +146,6 @@ impl HostIO for MutableHost {
     fn host_net_close(&mut self, _handle: i32, _reset: bool) -> Result<(), Errno> {
         panic!("net close")
     }
-    fn host_net_listen(&mut self, _fd: i32, _port: u16, _address: &[u8; 4]) -> Result<(), Errno> {
-        panic!("listen")
-    }
     fn host_getaddrinfo(&mut self, _name: &[u8], _result: &mut [u8]) -> Result<usize, Errno> {
         panic!("resolve")
     }

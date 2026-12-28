@@ -2556,24 +2556,25 @@ impl ProcessTable {
         Ok(recv_pipe_idx)
     }
 
-    /// Where IPv4 servers listen.
-    pub fn tcp_listening(&self) -> Vec<crate::session::wire::Endpoint> {
-        use crate::socket::{SocketDomain, SocketType};
+    /// Where servers listen for IPv4 clients, each with one process that does. One that listens on every IPv6
+    /// address takes them, too, unless it asked not to.
+    pub fn tcp_listening(&self) -> Vec<(u32, crate::session::wire::Endpoint)> {
+        use crate::socket::SocketDomain;
         let mut found = Vec::new();
-        for process in self.processes.values().filter(|process| process.state == ProcessState::Running) {
+        for (&pid, process) in self.processes.iter().filter(|(_, process)| process.state == ProcessState::Running) {
             for index in 0..process.sockets.len() {
                 let Some(socket) = process.sockets.get(index) else { continue };
-                if socket.state == SocketState::Listening
-                    && socket.domain == SocketDomain::Inet
-                    && socket.sock_type == SocketType::Stream
-                {
-                    let endpoint = crate::session::wire::Endpoint {
-                        address: socket.bind_addr,
-                        port: socket.bind_port,
-                    };
-                    if !found.contains(&endpoint) {
-                        found.push(endpoint);
-                    }
+                if socket.state != SocketState::Listening {
+                    continue;
+                }
+                let address = match socket.domain {
+                    SocketDomain::Inet => socket.bind_addr,
+                    SocketDomain::Inet6 if crate::syscalls::takes_ipv4(&socket) => [0; 4],
+                    _ => continue,
+                };
+                let endpoint = crate::session::wire::Endpoint { address, port: socket.bind_port };
+                if !found.iter().any(|(_, known)| *known == endpoint) {
+                    found.push((pid, endpoint));
                 }
             }
         }

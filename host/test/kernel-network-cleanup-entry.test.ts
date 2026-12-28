@@ -90,14 +90,10 @@ function makeHarness(
 
 function networkSnapshot(worker: Record<string, any>): {
   readonly udp: string[];
-  readonly targetPorts: number[];
-  readonly listenerKeys: string[];
   readonly processPids: number[];
 } {
   return {
     udp: [...worker.udpBindings].sort(),
-    targetPorts: [...worker.tcpListenerTargets.keys()].sort(),
-    listenerKeys: [...worker.tcpListeners.keys()].sort(),
     processPids: [...worker.processes.keys()].sort(),
   };
 }
@@ -109,7 +105,7 @@ describe("network cleanup entry authority", () => {
     ["wasm32", 4],
     ["wasm64", 8],
   ] as const)(
-    "%s publishes complete UDP/TCP cleanup before reentrant host callbacks",
+    "%s publishes complete UDP cleanup before reentrant host callbacks",
     async (_name, pointerWidth) => {
       const callbackSnapshots: ReturnType<typeof networkSnapshot>[] = [];
       const reentryErrors: unknown[] = [];
@@ -128,12 +124,6 @@ describe("network cleanup entry authority", () => {
         } catch (error) {
           reentryErrors.push(error);
         }
-      };
-      const finalServer = {
-        close: vi.fn(() => observe("server close")),
-      };
-      const sharedServer = {
-        close: vi.fn(() => observe("shared server close")),
       };
       const network = {
         connect: vi.fn(),
@@ -177,22 +167,6 @@ describe("network cleanup entry authority", () => {
           }],
         ]),
         udpBindings: new Set(["41:7", "42:9"]),
-        tcpListenerTargets: new Map([
-          [8_000, [{ pid: 41, fd: 4 }]],
-          [8_001, [{ pid: 41, fd: 5 }, { pid: 42, fd: 6 }]],
-        ]),
-        tcpListeners: new Map([
-          ["41:4", {
-            server: finalServer,
-            pid: 41,
-            port: 8_000,
-          }],
-          ["41:5", {
-            server: sharedServer,
-            pid: 41,
-            port: 8_001,
-          }],
-        ]),
         usePolling: true,
       });
 
@@ -201,19 +175,13 @@ describe("network cleanup entry authority", () => {
 
       expect(order).toEqual([
         "UDP unbind",
-        "server close",
       ]);
       const completeState = {
         udp: ["42:9"],
-        targetPorts: [8_001],
-        listenerKeys: ["42:6"],
         processPids: [42],
       };
-      expect(callbackSnapshots).toEqual([
-        completeState,
-        completeState,
-      ]);
-      expect(reentryErrors).toHaveLength(2);
+      expect(callbackSnapshots).toEqual([completeState]);
+      expect(reentryErrors).toHaveLength(1);
       for (const error of reentryErrors) {
         expect(error).toBeInstanceOf(KernelReentrantEntryError);
         expect(
@@ -226,10 +194,6 @@ describe("network cleanup entry authority", () => {
       expect(harness.worker.unregisterProcess(41)).toBe(true);
       expect(removeProcess).toHaveBeenCalledExactlyOnceWith(41);
       expect(network.unbindUdp).toHaveBeenCalledExactlyOnceWith("41:7");
-      expect(finalServer.close).toHaveBeenCalledOnce();
-      expect(sharedServer.close).not.toHaveBeenCalled();
-      expect(harness.worker.tcpListeners.get("42:6")?.server)
-        .toBe(sharedServer);
       expect(harness.worker.getKernelMemoryPages()).toBe(256);
     },
   );

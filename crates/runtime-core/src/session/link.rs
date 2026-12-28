@@ -66,7 +66,7 @@ pub fn settle(table: &mut ProcessTable, host: &mut dyn HostIO) -> bool {
     if !crate::outside_pipes::take_session_due() {
         return false;
     }
-    let tcp = table.tcp_listening();
+    let tcp: Vec<Endpoint> = table.tcp_listening().into_iter().map(|(_, endpoint)| endpoint).collect();
     with_machine(host, Some(table), |session, machine| session.settle(&tcp, machine));
     true
 }

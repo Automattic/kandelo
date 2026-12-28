@@ -26,7 +26,7 @@ export class OfflineEgressBackend implements NetworkIO {
   // This machine has no host ingress either. The kernel carries loopback;
   // publishing its listeners as Node servers leaks the guest port namespace
   // and makes independent conformance runs contend for port 49152.
-  ownsTcpListener(_addr: Uint8Array): boolean { return true; }
+  readonly keepsPorts = true;
 
   get localAddress(): Uint8Array { return this.egress.localAddress; }
   get localNetmask(): Uint8Array { return this.egress.localNetmask; }

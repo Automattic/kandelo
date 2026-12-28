@@ -107,8 +107,8 @@ pub fn link(linker: &mut Linker<KernelHost>) -> Result<()> {
     // port on the computer for it.
     linker.func_wrap(
         "env",
-        "host_net_listen",
-        |_fd: i32, _port: u32, _a: u32, _b: u32, _c: u32, _d: u32, _publish: u32| -> i32 { 0 },
+        "host_net_port",
+        |_port: u32, _listening: u32, _open: u32, _pid: u32| {},
     )?;
     linker.func_wrap(
         "env",

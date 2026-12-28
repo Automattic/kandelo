@@ -2618,7 +2618,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 143,
+      "required_host_adapter_version": 144,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2952,7 +2952,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 143,
+    "version": 144,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4737,18 +4737,8 @@
     },
     {
       "kind": "func",
-      "name": "kernel_fd_is_open",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_fdatasync",
       "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_find_listener_fd_by_accept_wake",
-      "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -6326,14 +6316,14 @@
     {
       "kind": "func",
       "module": "env",
-      "name": "host_net_listen",
-      "signature": "(i32,i32,i32,i32,i32,i32,i32) -> (i32)"
+      "name": "host_net_local_endpoint",
+      "signature": "(i32) -> (i64)"
     },
     {
       "kind": "func",
       "module": "env",
-      "name": "host_net_local_endpoint",
-      "signature": "(i32) -> (i64)"
+      "name": "host_net_port",
+      "signature": "(i32,i32,i32,i32) -> ()"
     },
     {
       "kind": "func",

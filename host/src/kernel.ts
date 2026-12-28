@@ -459,7 +459,9 @@ export interface KernelCallbacks {
   /** `publish` is false for a port that belongs to the machine's session. */
   /** Connections that reached a port of the computer. */
   acceptedStreams?: NetworkStreams & { has(handle: number): boolean };
-  onNetListen?: (fd: number, port: number, addr: [number, number, number, number], publish: boolean) => number;
+  /** Whether programs listen on a port, and whether it is to be open on the
+   * computer. `pid` is one of them. */
+  onNetPort?: (port: number, listening: boolean, open: boolean, pid: number) => void;
   /** Hand a frame to a link of the session. `false` if the link is full. */
   onLinkSend?: (link: number, kind: number, frame: Uint8Array) => boolean;
   onLinkClose?: (link: number, reason: string) => void;
@@ -1923,8 +1925,8 @@ export class WasmPosixKernel {
         host_net_close: (handle: number, reset: number): number => {
           return this.#hostNetClose(handle, reset !== 0);
         },
-        host_net_listen: (fd: number, port: number, addrA: number, addrB: number, addrC: number, addrD: number, publish: number): number => {
-          return this.callbacks.onNetListen?.(fd, port, [addrA, addrB, addrC, addrD], publish !== 0) ?? 0;
+        host_net_port: (port: number, listening: number, open: number, pid: number): void => {
+          this.callbacks.onNetPort?.(port, listening !== 0, open !== 0, pid);
         },
         host_link_send: (link: number, kind: number, framePtr: KernelPointer, frameLen: number): number => {
           const frame = this.#readKernelBytes(framePtr, frameLen);

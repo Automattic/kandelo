@@ -796,7 +796,7 @@ const kernel = new BrowserKernel({
   env?: string[],              // Environment variables
   onStdout?: (data: Uint8Array) => void,
   onStderr?: (data: Uint8Array) => void,
-  onListenTcp?: (pid, fd, port) => void,  // Called when process binds a port
+  onListenTcp?: (pid, port) => void,      // Called when a port gets its first listening process
   threadModule?: WebAssembly.Module,       // Pre-compiled module for threads
 });
 
@@ -921,7 +921,7 @@ await new Promise<void>((resolve) => {
 kernel.sendBridgePort(bridge.detachHostPort(), 8080);
 
 // When nginx starts listening, load iframe
-kernel.options.onListenTcp = (pid, fd, port) => {
+kernel.options.onListenTcp = (pid, port) => {
   document.getElementById("frame").src = APP_PREFIX;
 };
 ```

@@ -1172,41 +1172,14 @@ export interface CentralizedKernelCallbacks {
   onExitGroup?: (pid: number) => void;
 }
 
-interface TcpListenerBridge {
-  server: import("net").Server;
-  pid: number;
-  port: number;
-}
-
 interface TcpListenerTarget {
   pid: number;
   fd: number;
-  /** Stable kernel accept-queue identity retained even if this fd is closed. */
-  acceptWakeIdx?: number;
-}
-
-interface TcpListenerRegistrationPlan {
-  readonly liveWakeIdx: number;
-  readonly oldAlias:
-    | Readonly<{ fd: number; acceptWakeIdx?: number }>
-    | null;
-}
-
-interface ExecFdMirrorPrunePlan {
-  readonly tcpListenerTargets: Map<number, TcpListenerTarget[]>;
-  readonly tcpListeners: Map<string, TcpListenerBridge>;
-  readonly listenerServersToClose: readonly import("net").Server[];
 }
 
 interface UdpBindingCleanupPlan {
   readonly udpBindings: Set<string>;
   readonly endpointKeysToUnbind: readonly string[];
-}
-
-interface TcpListenerCleanupPlan {
-  readonly tcpListenerTargets: Map<number, TcpListenerTarget[]>;
-  readonly tcpListeners: Map<string, TcpListenerBridge>;
-  readonly listenerServersToClose: readonly import("net").Server[];
 }
 
 /**
@@ -1334,10 +1307,6 @@ interface CentralizedKernelWorkerTestAuthority {
     readonly memory: WebAssembly.Memory;
     readonly channelOffsets: readonly number[];
     readonly pointerWidth?: 4 | 8;
-    readonly tcpListener?: Readonly<{
-      readonly fd: number;
-      readonly port: number;
-    }>;
   }): readonly ChannelInfo[];
   replaceKernelForScratchBoundaryTest(kernel: WasmPosixKernel): void;
   replaceTcpScratchForScratchBoundaryTest(
@@ -1837,12 +1806,6 @@ export class CentralizedKernelWorker {
       `No kernel-validated TID for non-main channel ${channel.channelOffset} of process ${channel.pid}`,
     );
   }
-  /** TCP listeners: "pid:fd" → { server, pid, port } */
-  private tcpListeners = new Map<string, TcpListenerBridge>();
-  /** TCP listener targets: port → listener aliases for round-robin dispatch.
-   *  When multiple processes share a listening socket (e.g., nginx master forks
-   *  workers), incoming connections are distributed among them. */
-  private tcpListenerTargets = new Map<number, TcpListenerTarget[]>();
   /** Virtual-network listener registration key for each shared TCP port. */
   /** UDP virtual-network endpoint bindings: "pid:sockIdx" */
   private udpBindings = new Set<string>();
@@ -1911,6 +1874,9 @@ export class CentralizedKernelWorker {
   #hostStdinPipeByPid = new Map<number, number>();
   /** Pids whose host stdin was fully delivered and its write end closed. */
   #hostStdinDelivered = new Set<number>();
+  /** The ports on which programs listen, and the server of each that is open
+   * on the computer. The kernel says which (`onNetPort`). */
+  readonly #listeningPorts = new Map<number, import("net").Server | undefined>();
   /** Connections that reached a port of the computer, for a server here. */
   readonly #acceptedStreams = new SocketStreams((handle) => this.#networkChanged(handle));
   /** Connections of which the kernel has yet to hear that they changed. */
@@ -1941,7 +1907,7 @@ export class CentralizedKernelWorker {
   private ptyOutputCallbacks = new Map<number, (data: Uint8Array) => void>();
 
   private networkListenObserver:
-    | ((pid: number, fd: number, port: number) => void)
+    | ((pid: number, port: number) => void)
     | undefined;
   /** KMS stats SAB per CRTC. Slots [0..4] are the GPU worker's presented
    *  frames (frame count, timestamp, width, height, draw µs); slots [5,6]
@@ -2038,44 +2004,7 @@ export class CentralizedKernelWorker {
       onLinkSend: (link, kind, frame) => this.sessionLinks.send(link, kind, frame),
       onLinkClose: (link, reason) => this.sessionLinks.close(link, reason),
       acceptedStreams: this.#acceptedStreams,
-      onNetListen: (fd, port, addr, publish): number => {
-        const pid = this.currentHandlePid;
-        if (pid === 0) return 0;
-        // addr is currently informational; reserved for future per-iface filtering.
-        const exactAddr = [...addr] as [number, number, number, number];
-        this.#runOrDeferKernelEntry(
-          "TCP listener registration",
-          (entry) => {
-            if (!this.#kernelInstance) {
-              throw new Error(
-                "Kernel is not initialized for TCP listener registration",
-              );
-            }
-            const preparedPlan = this.#prepareTcpListenerRegistration(
-              pid,
-              fd,
-              port,
-              entry,
-            );
-            // Binding the transport is required for the accepted listen
-            // result to remain live; an unexpected throw poisons the batch.
-            entry.deferProtocolEffect(() => {
-              this.#startTcpListenerHostPhase(
-                pid,
-                fd,
-                port,
-                exactAddr,
-                preparedPlan,
-                publish,
-              );
-            });
-            entry.deferObserverEffect(() => {
-              this.networkListenObserver?.(pid, fd, port);
-            });
-          },
-        );
-        return 0;
-      },
+      onNetPort: (port, listening, open, pid) => this.#setListeningPort(port, listening, open, pid),
       onUdpSourceAddress: (destination: [number, number, number, number]): number => {
         const selected = this.io.network?.udpSourceAddress?.(new Uint8Array(destination));
         if (typeof selected === "number") return -selected;
@@ -2702,10 +2631,6 @@ export class CentralizedKernelWorker {
         // generation observed by lifecycle callbacks. Read and validate every
         // caller-owned property only while the host-operation barrier is held,
         // then publish the replacement in one synchronous commit.
-        let registeredPid = 0;
-        let listener:
-          | Readonly<{ fd: number; port: number }>
-          | undefined;
         const staged = this.#kernelEntryGate.runSerializedHostOperation(
           "lifecycle test process registration replacement",
           () => {
@@ -2716,7 +2641,6 @@ export class CentralizedKernelWorker {
             const memory = options.memory;
             const pointerWidth = options.pointerWidth ?? 4;
             const channelOffsets = [...options.channelOffsets];
-            const requestedListener = options.tcpListener;
             if (
               !Number.isSafeInteger(pid)
               || pid <= 0
@@ -2727,20 +2651,6 @@ export class CentralizedKernelWorker {
             if (pointerWidth !== 4 && pointerWidth !== 8) {
               throw new TypeError(
                 "lifecycle test pointer width is invalid",
-              );
-            }
-            if (
-              requestedListener !== undefined
-              && (
-                !Number.isSafeInteger(requestedListener.fd)
-                || requestedListener.fd < 0
-                || !Number.isSafeInteger(requestedListener.port)
-                || requestedListener.port < 0
-                || requestedListener.port > 0xffff
-              )
-            ) {
-              throw new TypeError(
-                "lifecycle test TCP listener identity is invalid",
               );
             }
             if (memory === this.#kernelMemory) {
@@ -2784,13 +2694,6 @@ export class CentralizedKernelWorker {
             for (let index = 0; index < channels.length; index++) {
               exposedChannels.push(channels[index]!);
             }
-            registeredPid = pid;
-            listener = requestedListener === undefined
-              ? undefined
-              : Object.freeze({
-                  fd: requestedListener.fd,
-                  port: requestedListener.port,
-                });
             return {
               pid, memory, pointerWidth, channels,
               exposedChannels: Object.freeze(exposedChannels),
@@ -2831,36 +2734,6 @@ export class CentralizedKernelWorker {
         );
         if (generationError !== undefined) throw generationError;
         const channels = staged.exposedChannels;
-        if (listener !== undefined) {
-          const exactListener = listener;
-          // WHY: the optional listener setup carries only validated scalars
-          // out of the host-registration barrier and then follows the exact
-          // production entry/host-phase split. No test receives a listener
-          // map, kernel view, or generic mutation primitive.
-          this.#runImmediateKernelEntry(
-            "TCP listener fork lifecycle test registration",
-            (entry) => {
-              const plan = this.#prepareTcpListenerRegistration(
-                registeredPid,
-                exactListener.fd,
-                exactListener.port,
-                entry,
-              );
-              entry.deferProtocolEffect(() => {
-                this.#startTcpListenerHostPhase(
-                  registeredPid,
-                  exactListener.fd,
-                  exactListener.port,
-                  [0, 0, 0, 0],
-                  plan,
-                  true,
-                );
-                return undefined;
-              });
-              return undefined;
-            },
-          );
-        }
         return channels;
       },
       replaceKernelForScratchBoundaryTest: (kernel): void => {
@@ -6077,7 +5950,7 @@ export class CentralizedKernelWorker {
 
   /** Observe a successfully registered kernel TCP listener. */
   setNetworkListenObserver(
-    observer: (pid: number, fd: number, port: number) => void,
+    observer: (pid: number, port: number) => void,
   ): void {
     this.networkListenObserver = observer;
   }
@@ -7412,271 +7285,6 @@ export class CentralizedKernelWorker {
       secureExec: transition.secureExec,
       retiredChannelOffsets: new Set(transition.retiredChannelOffsets),
     };
-  }
-
-  /** Snapshot stable accept-queue identities before CLOEXEC closes aliases. */
-  #snapshotExecTcpListenerWakeIdsWithinKernelEntry(
-    pid: number,
-    entry: KernelWorkerEntryContext,
-  ): Map<string, number> {
-    const getAcceptWake = this.#kernelInstanceForEntry(entry).exports
-      .kernel_get_fd_accept_wake_idx as
-      ((pid: number, fd: number) => number) | undefined;
-    const snapshot = new Map<string, number>();
-    if (!getAcceptWake) return snapshot;
-
-    for (const [port, targets] of this.tcpListenerTargets) {
-      for (const target of targets) {
-        if (target.pid !== pid) continue;
-        // A target's stored queue token is its stable identity even after the
-        // numeric fd closes or is reused by a different listener.
-        const wakeIdx =
-          target.acceptWakeIdx ?? getAcceptWake(pid, target.fd);
-        if (wakeIdx >= 0) snapshot.set(`${port}:${target.fd}`, wakeIdx);
-      }
-    }
-    const prefix = `${pid}:`;
-    for (const [key, listener] of this.tcpListeners) {
-      if (!key.startsWith(prefix)) continue;
-      const fd = Number(key.slice(prefix.length));
-      const target = this.tcpListenerTargets.get(listener.port)
-        ?.find(entry => entry.pid === pid && entry.fd === fd);
-      const wakeIdx = target?.acceptWakeIdx ?? getAcceptWake(pid, fd);
-      if (wakeIdx >= 0) snapshot.set(`${listener.port}:${fd}`, wakeIdx);
-    }
-    return snapshot;
-  }
-
-  /** Resolve one listener identity in another process after fork/spawn actions. */
-  private resolveInheritedListenerFd(
-    pid: number,
-    preferredFd: number,
-    wakeIdx?: number,
-    entry?: KernelWorkerEntryContext,
-  ): { fd: number; acceptWakeIdx?: number } | null {
-    const getAcceptWake = this.#kernelInstanceForEntry(entry).exports
-      .kernel_get_fd_accept_wake_idx as
-      ((pid: number, fd: number) => number) | undefined;
-    if (!getAcceptWake) {
-      return {
-        fd: preferredFd,
-        ...(wakeIdx !== undefined ? { acceptWakeIdx: wakeIdx } : {}),
-      };
-    }
-
-    const liveWakeIdx = getAcceptWake(pid, preferredFd);
-    if (wakeIdx === undefined) {
-      return liveWakeIdx >= 0
-        ? { fd: preferredFd, acceptWakeIdx: liveWakeIdx }
-        : null;
-    }
-    if (liveWakeIdx === wakeIdx) {
-      return { fd: preferredFd, acceptWakeIdx: wakeIdx };
-    }
-
-    const findListenerFd = this.#kernelInstanceForEntry(entry).exports
-      .kernel_find_listener_fd_by_accept_wake as
-      ((pid: number, wakeIdx: number) => number) | undefined;
-    let resolvedFd = findListenerFd?.(pid, wakeIdx) ?? -1;
-    if (!findListenerFd) {
-      // Compatibility with ABI 16 kernels predating the additive resolver.
-      for (let fd = 0; fd < 1024; fd++) {
-        if (getAcceptWake(pid, fd) === wakeIdx) {
-          resolvedFd = fd;
-          break;
-        }
-      }
-    }
-    return resolvedFd >= 0
-      ? { fd: resolvedFd, acceptWakeIdx: wakeIdx }
-      : null;
-  }
-
-  /**
-   * Install host-only descriptor mirrors for a kernel child that already
-   * exists. This runs synchronously before async Worker launch so parent exec
-   * cannot close the final listener backend in the handoff window.
-   */
-  private inheritHostFdMirrors(
-    parentPid: number,
-    childPid: number,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    const getAcceptWake = this.#kernelInstanceForEntry(entry).exports
-      .kernel_get_fd_accept_wake_idx as
-      ((pid: number, fd: number) => number) | undefined;
-    for (const [, targets] of this.tcpListenerTargets) {
-      for (const parentTarget of targets.filter(
-        (target) => target.pid === parentPid,
-      )) {
-        const parentWakeIdx =
-          parentTarget.acceptWakeIdx ??
-          (() => {
-            const wakeIdx = getAcceptWake?.(parentPid, parentTarget.fd) ?? -1;
-            return wakeIdx >= 0 ? wakeIdx : undefined;
-          })();
-        const childTarget = this.resolveInheritedListenerFd(
-          childPid,
-          parentTarget.fd,
-          parentWakeIdx,
-          entry,
-        );
-        if (!childTarget
-            || targets.some(target =>
-              target.pid === childPid && target.fd === childTarget.fd)) continue;
-        targets.push({ pid: childPid, ...childTarget });
-      }
-    }
-    // Epoll registrations need no host copy: the kernel carries epoll
-    // instances into the child with the rest of its fork state.
-  }
-
-  /**
-   * Materialize the complete host-only fd mirror state after CLOEXEC.
-   *
-   * WHY: this helper may issue many identity queries, but it must not publish
-   * a partial replacement while Rust owns the entry. The returned plan holds
-   * no entry authority and is committed in one detached protocol effect.
-   */
-  #prepareExecFdMirrorPruneWithinKernelEntry(
-    pid: number,
-    listenerWakeSnapshot: Map<string, number>,
-    entry: KernelWorkerEntryContext,
-  ): ExecFdMirrorPrunePlan | null {
-    const fdIsOpen = this.#kernelInstanceForEntry(entry).exports
-      .kernel_fd_is_open as
-      ((pid: number, fd: number) => number) | undefined;
-    if (!fdIsOpen) return null;
-    const prefix = `${pid}:`;
-    const aliasByWake = new Map<number, number | null>();
-
-    const nextTcpListenerTargets = new Map(this.tcpListenerTargets);
-    for (const [port, targets] of Array.from(this.tcpListenerTargets.entries())) {
-      const retained: TcpListenerTarget[] = [];
-      for (const target of targets) {
-        if (target.pid !== pid) {
-          retained.push(target);
-          continue;
-        }
-        const fd = this.#resolveExecListenerFdWithinKernelEntry(
-          pid,
-          port,
-          target.fd,
-          listenerWakeSnapshot,
-          aliasByWake,
-          entry,
-        );
-        if (fd !== null && !retained.some(entry => entry.pid === pid && entry.fd === fd)) {
-          retained.push({ ...target, pid, fd });
-        }
-      }
-      if (retained.length === 0) {
-        nextTcpListenerTargets.delete(port);
-      } else {
-        nextTcpListenerTargets.set(port, retained);
-      }
-    }
-
-    const nextTcpListeners = new Map(this.tcpListeners);
-    const removedByPort = new Map<number, TcpListenerBridge>();
-    for (const [key, listener] of Array.from(this.tcpListeners.entries())) {
-      if (!key.startsWith(prefix)) continue;
-      const fd = Number(key.slice(prefix.length));
-      const replacementFd = this.#resolveExecListenerFdWithinKernelEntry(
-        pid,
-        listener.port,
-        fd,
-        listenerWakeSnapshot,
-        aliasByWake,
-        entry,
-      );
-      if (replacementFd === fd) continue;
-      nextTcpListeners.delete(key);
-      if (replacementFd === null) {
-        removedByPort.set(listener.port, listener);
-      } else {
-        const replacementKey = `${pid}:${replacementFd}`;
-        if (!nextTcpListeners.has(replacementKey)) {
-          nextTcpListeners.set(replacementKey, { ...listener, pid });
-        }
-      }
-    }
-    const listenerServersToClose = new Set<import("net").Server>();
-    for (const [port, listener] of removedByPort) {
-      const targets = nextTcpListenerTargets.get(port);
-      if (!targets || targets.length === 0) {
-        listenerServersToClose.add(listener.server);
-      } else {
-        const replacement = targets[0]!;
-        const replacementKey = `${replacement.pid}:${replacement.fd}`;
-        if (!nextTcpListeners.has(replacementKey)) {
-          nextTcpListeners.set(
-            replacementKey,
-            { ...listener, pid: replacement.pid },
-          );
-        }
-      }
-    }
-
-    return {
-      tcpListenerTargets: nextTcpListenerTargets,
-      tcpListeners: nextTcpListeners,
-      listenerServersToClose: [...listenerServersToClose],
-    };
-  }
-
-  /** Resolve one pre-exec listener identity without retaining entry authority. */
-  #resolveExecListenerFdWithinKernelEntry(
-    pid: number,
-    port: number,
-    oldFd: number,
-    listenerWakeSnapshot: Map<string, number>,
-    aliasByWake: Map<number, number | null>,
-    entry: KernelWorkerEntryContext,
-  ): number | null {
-    const fdIsOpen = this.#kernelInstanceForEntry(entry).exports
-      .kernel_fd_is_open as
-      ((pid: number, fd: number) => number) | undefined;
-    if (!fdIsOpen) return null;
-    const wakeIdx = listenerWakeSnapshot.get(`${port}:${oldFd}`);
-    const getAcceptWake = this.#kernelInstanceForEntry(entry).exports
-      .kernel_get_fd_accept_wake_idx as
-      ((pid: number, fd: number) => number) | undefined;
-    if (wakeIdx === undefined || !getAcceptWake) {
-      return fdIsOpen(pid, oldFd) === 1 ? oldFd : null;
-    }
-    if (getAcceptWake(pid, oldFd) === wakeIdx) return oldFd;
-    if (aliasByWake.has(wakeIdx)) return aliasByWake.get(wakeIdx)!;
-    const findListenerFd = this.#kernelInstanceForEntry(entry).exports
-      .kernel_find_listener_fd_by_accept_wake as
-      ((pid: number, wakeIdx: number) => number) | undefined;
-    let candidate = findListenerFd?.(pid, wakeIdx) ?? -1;
-    // ABI 16 kernels built before the additive resolver export can still
-    // recover aliases within their historical default descriptor range.
-    if (!findListenerFd) {
-      for (let fd = 0; fd < 1024; fd++) {
-        if (getAcceptWake(pid, fd) === wakeIdx) {
-          candidate = fd;
-          break;
-        }
-      }
-    }
-    const alias = candidate >= 0 ? candidate : null;
-    aliasByWake.set(wakeIdx, alias);
-    return alias;
-  }
-
-  /** Publish one materialized exec mirror replacement outside Wasm authority. */
-  #publishExecFdMirrorPrune(plan: ExecFdMirrorPrunePlan): void {
-    this.tcpListenerTargets = plan.tcpListenerTargets;
-    this.tcpListeners = plan.tcpListeners;
-
-    // All maps are authoritative before a host callback can re-enter or
-    // observe this worker. The gate queues any such public ingress behind the
-    // complete protocol effect.
-    for (const server of plan.listenerServersToClose) {
-      server.close();
-    }
   }
 
   /**
@@ -12386,7 +11994,6 @@ export class CentralizedKernelWorker {
     this.#wakeParentForSigchld(parentPid, entry);
     if (running) this.#retireExitedProcessChannels(registration, entry);
     entry.deferProtocolEffect(() => {
-      if (!running) this.cleanupTcpListeners(pid);
       this.callbacks.onExit?.(pid, status);
       return undefined;
     });
@@ -12988,7 +12595,7 @@ export class CentralizedKernelWorker {
     const deferred = this.#runKernelEntryNowOrReject(
       "first TCP listener query",
       () => {
-        const next = this.tcpListenerTargets.keys().next();
+        const next = this.#listeningPorts.keys().next();
         port = next.done ? null : next.value;
         completed = true;
         return undefined;
@@ -14540,9 +14147,7 @@ export class CentralizedKernelWorker {
   /** Keep what this host has for a process in step with a launch, before
    * anything else can use the kernel. */
   #followLaunchWithinKernelEntry({ kind, program, task: pid, a, b, c }: ProgramRecord, entry: KernelWorkerEntryContext): void {
-    const { child, prepare, start, drop } = PROGRAM_CONTROL.effects;
-    // A child shares its parent's descriptors.
-    if (kind === child) return this.inheritHostFdMirrors(a, pid, entry);
+    const { prepare, start, drop } = PROGRAM_CONTROL.effects;
     if (kind === prepare) this.#launchTargets.set(program, a);
     if (kind !== start && kind !== drop) return;
     const target = this.#launchTargets.get(program);
@@ -14550,11 +14155,6 @@ export class CentralizedKernelWorker {
     // A `fork` child runs what its parent does.
     if (kind === drop || target === undefined) return;
     if (c === 1) this.#retireReplacedImageWithinKernelEntry(pid, target, b === 1, entry);
-    // The commit closed some of them.
-    const wakes = this.#snapshotExecTcpListenerWakeIdsWithinKernelEntry(pid, entry);
-    const plan = this.#prepareExecFdMirrorPruneWithinKernelEntry(pid, wakes, entry);
-    if (plan === null) return;
-    entry.deferProtocolEffect(() => { this.#publishExecFdMirrorPrune(plan); return undefined; });
   }
 
   /** The kernel committed exec target `target` in the place of what `pid`
@@ -14590,185 +14190,21 @@ export class CentralizedKernelWorker {
   // TCP bridge — injects real TCP connections into kernel pipe-buffer sockets
   // ---------------------------------------------------------------------------
 
-  /**
-   * Start a TCP server for a listening socket, bridging real TCP connections
-   * into the kernel's pipe-buffer-backed accept path.
-   */
-  private reconcileReusedTcpListenerKey(
-    pid: number,
-    fd: number,
-    newPort: number,
-    oldTarget: TcpListenerTarget | undefined,
-    existing: TcpListenerBridge,
-    oldAlias: Readonly<{ fd: number; acceptWakeIdx?: number }> | null,
-  ): TcpListenerBridge | undefined {
-    const oldPort = existing.port;
-    const oldTargets = this.tcpListenerTargets.get(oldPort) ?? [];
-    const retained = oldTargets.filter(target =>
-      !(target.pid === pid && target.fd === fd));
-    if (
-      oldTarget
-      && oldAlias
-      && oldAlias.fd !== fd
-      && !retained.some(target =>
-        target.pid === pid && target.fd === oldAlias.fd)
-    ) {
-      retained.push({ pid, ...oldAlias });
+  /** Open or close a port of the computer as the kernel says. */
+  #setListeningPort(port: number, listening: boolean, open: boolean, pid: number): void {
+    let server = this.#listeningPorts.get(port);
+    if (open && server === undefined && this.netModule && !this.io.network?.keepsPorts) {
+      server = this.netModule.createServer({ allowHalfOpen: true }, (socket) => this.#acceptConnection(port, socket));
+      server.on("error", (error) => console.error(`TCP listener error on port ${port}:`, error));
+      server.listen(port, "0.0.0.0");
+    } else if (!open) {
+      server?.close();
+      server = undefined;
     }
-
-    if (retained.length === 0) {
-      this.tcpListenerTargets.delete(oldPort);
-    } else {
-      this.tcpListenerTargets.set(oldPort, retained);
-    }
-
-    const oldKey = `${pid}:${fd}`;
-    this.tcpListeners.delete(oldKey);
-    if (oldTarget && oldAlias && oldAlias.fd !== fd) {
-      const aliasKey = `${pid}:${oldAlias.fd}`;
-      if (!this.tcpListeners.has(aliasKey)) {
-        this.tcpListeners.set(aliasKey, existing);
-      }
-    } else if (retained.length > 0) {
-      const replacement = retained[0]!;
-      const replacementKey = `${replacement.pid}:${replacement.fd}`;
-      if (!this.tcpListeners.has(replacementKey)) {
-        this.tcpListeners.set(replacementKey, {
-          ...existing,
-          pid: replacement.pid,
-        });
-      }
-    } else if (oldPort !== newPort) {
-      existing.server.close();
-    }
-
-    // A listener on the same port can keep using the already-bound Node
-    // server while the target identity moves to the newly reused fd.
-    return oldPort === newPort ? existing : undefined;
-  }
-
-  #prepareTcpListenerRegistration(
-    pid: number,
-    fd: number,
-    _port: number,
-    entry: KernelWorkerEntryContext,
-  ): TcpListenerRegistrationPlan {
-    const key = `${pid}:${fd}`;
-    const getAcceptWake = this.#kernelInstanceForEntry(entry).exports
-      .kernel_get_fd_accept_wake_idx as
-      ((pid: number, fd: number) => number) | undefined;
-    const liveWakeIdx = getAcceptWake?.(pid, fd) ?? -1;
-    const existing = this.tcpListeners.get(key);
-    const oldTarget = existing
-      ? this.tcpListenerTargets
-        .get(existing.port)
-        ?.find((target) => target.pid === pid && target.fd === fd)
-      : undefined;
-    const resolvedOldAlias = oldTarget?.acceptWakeIdx !== undefined
-      ? this.resolveInheritedListenerFd(
-        pid,
-        fd,
-        oldTarget.acceptWakeIdx,
-        entry,
-      )
-      : null;
-    const oldAlias = resolvedOldAlias === null
-      ? null
-      : Object.freeze({ ...resolvedOldAlias });
-    // WHY: host listener publication runs only after the entry token is
-    // revoked. Carry an immutable scalar identity, never a live kernel view or
-    // a mutable target-map entry, across that boundary.
-    return Object.freeze({ liveWakeIdx, oldAlias });
-  }
-
-  #startTcpListenerHostPhase(
-    pid: number,
-    fd: number,
-    port: number,
-    addr: [number, number, number, number],
-    plan: TcpListenerRegistrationPlan,
-    publish: boolean,
-  ): void {
-    const { liveWakeIdx, oldAlias } = plan;
-    const key = `${pid}:${fd}`;
-    let reusableListener: TcpListenerBridge | undefined;
-    const existing = this.tcpListeners.get(key);
-    if (existing) {
-      const existingTarget = this.tcpListenerTargets
-        .get(existing.port)
-        ?.find((target) => target.pid === pid && target.fd === fd);
-      const existingWakeIdx = existingTarget?.acceptWakeIdx;
-      if (
-        (existingWakeIdx === undefined && existing.port === port) ||
-        (existingWakeIdx !== undefined && existingWakeIdx === liveWakeIdx)
-      ) {
-        if (
-          existingTarget &&
-          existingWakeIdx === undefined &&
-          liveWakeIdx >= 0
-        ) {
-          existingTarget.acceptWakeIdx = liveWakeIdx;
-        }
-        return;
-      }
-      reusableListener = this.reconcileReusedTcpListenerKey(
-        pid,
-        fd,
-        port,
-        existingTarget,
-        existing,
-        oldAlias,
-      );
-    }
-
-    // Register this pid:fd as a fallback/readiness target for this port.
-    // Runtime target selection is Rust-owned; Node and browser still need this
-    // mirror to retain bridge resources and stable accept-wakeup identities.
-    if (!this.tcpListenerTargets.has(port)) {
-      this.tcpListenerTargets.set(port, []);
-    }
-    const targets = this.tcpListenerTargets.get(port)!;
-    if (!targets.some(t => t.pid === pid && t.fd === fd)) {
-      targets.push({
-        pid,
-        fd,
-        ...(liveWakeIdx >= 0 ? { acceptWakeIdx: liveWakeIdx } : {}),
-      });
-    }
-
-    if (!publish) return;
-    if (this.io.network?.ownsTcpListener?.(new Uint8Array(addr))) return;
-    if (!this.netModule) return; // Native listener publication is unavailable.
-    if (reusableListener) {
-      this.tcpListeners.set(key, {
-        ...reusableListener,
-        pid,
-        port,
-      });
-      return;
-    }
-
-    // If another process already has a TCP server on this port, share it
-    for (const [, listener] of this.tcpListeners) {
-      if (listener.port === port) {
-        this.tcpListeners.set(key, listener);
-        return;
-      }
-    }
-
-    const net = this.netModule;
-
-    const server = net.createServer({ allowHalfOpen: true }, (socket) => this.#acceptConnection(port, socket));
-
-    server.listen(port, "0.0.0.0", () => {
-      // Server is ready
-    });
-
-    server.on("error", (err) => {
-      console.error(`TCP listener error on port ${port}:`, err);
-    });
-
-    this.tcpListeners.set(key, { server, pid, port });
+    const known = this.#listeningPorts.has(port);
+    if (!listening) this.#listeningPorts.delete(port);
+    else this.#listeningPorts.set(port, server);
+    if (listening && !known) this.networkListenObserver?.(pid, port);
   }
 
   /** Select the Rust-authoritative listener target for host-side injection. */
@@ -15452,9 +14888,8 @@ export class CentralizedKernelWorker {
     entry: KernelWorkerEntryContext,
   ): void {
     const udpPlan = this.#prepareUdpBindingCleanup(pid);
-    const tcpPlan = this.#prepareTcpListenerCleanup(pid);
     entry.deferProtocolEffect(() => {
-      this.#publishProcessNetworkCleanup(pid, udpPlan, tcpPlan);
+      this.#publishProcessNetworkCleanup(udpPlan);
       return undefined;
     });
   }
@@ -15474,96 +14909,14 @@ export class CentralizedKernelWorker {
     };
   }
 
-  /**
-   * Build a complete TCP mirror replacement without invoking host callbacks.
-   */
-  #prepareTcpListenerCleanup(pid: number): TcpListenerCleanupPlan {
-    const nextTargets = new Map(this.tcpListenerTargets);
-
-    // Remove this pid from listener targets
-    for (const [port, targets] of this.tcpListenerTargets) {
-      const filtered = targets.filter(t => t.pid !== pid);
-      if (filtered.length === 0) {
-        nextTargets.delete(port);
-      } else {
-        nextTargets.set(port, filtered);
-      }
-    }
-
-    const nextListeners = new Map(this.tcpListeners);
-    const listenerServersToClose = new Set<import("net").Server>();
-    const keyPrefix = `${pid}:`;
-    for (const [key, entry] of Array.from(this.tcpListeners)) {
-      if (!key.startsWith(keyPrefix)) continue;
-      nextListeners.delete(key);
-      // Accepted sockets have independent pipe ownership and may still belong
-      // to a fork child. Their pumps close them when the final pipe references
-      // disappear; listener teardown only stops new accepts.
-      const remainingTargets = nextTargets.get(entry.port);
-      if (!remainingTargets || remainingTargets.length === 0) {
-        listenerServersToClose.add(entry.server);
-      } else {
-        // Fork inheritance adds listener targets without re-running listen(2).
-        // Keep the shared server reachable under a surviving owner's key so
-        // final-owner cleanup can close it instead of leaking the port.
-        const replacement = remainingTargets[0]!;
-        const replacementKey = `${replacement.pid}:${replacement.fd}`;
-        if (!nextListeners.has(replacementKey)) {
-          nextListeners.set(replacementKey, {
-            ...entry,
-            pid: replacement.pid,
-          });
-        }
-      }
-    }
-
-    return {
-      tcpListenerTargets: nextTargets,
-      tcpListeners: nextListeners,
-      listenerServersToClose: [...listenerServersToClose],
-    };
-  }
-
-  #publishTcpListenerCleanup(
-    pid: number,
-    plan: TcpListenerCleanupPlan,
-  ): void {
-    this.tcpListenerTargets = plan.tcpListenerTargets;
-    this.tcpListeners = plan.tcpListeners;
-    for (const server of plan.listenerServersToClose) {
-      server.close();
-    }
-  }
-
-  #publishProcessNetworkCleanup(
-    pid: number,
-    udpPlan: UdpBindingCleanupPlan,
-    tcpPlan: TcpListenerCleanupPlan,
-  ): void {
-    // Publish every replacement before the first callback. Reentrant void
+  #publishProcessNetworkCleanup(udpPlan: UdpBindingCleanupPlan): void {
+    // Publish the replacement before the first callback. Reentrant void
     // ingress can join the gate after this complete record; roots that owe a
     // synchronous result reject reentrancy rather than returning a fiction.
     this.udpBindings = udpPlan.udpBindings;
-    this.tcpListenerTargets = tcpPlan.tcpListenerTargets;
-    this.tcpListeners = tcpPlan.tcpListeners;
-
     for (const key of udpPlan.endpointKeysToUnbind) {
       this.io.network?.unbindUdp?.(key);
     }
-    for (const server of tcpPlan.listenerServersToClose) {
-      server.close();
-    }
-  }
-
-  /**
-   * Clean up all TCP listeners and connections from an already detached host
-   * phase. Scoped callers use #cleanupProcessNetworkWithinKernelEntry.
-   */
-  private cleanupTcpListeners(pid: number): void {
-    this.#publishTcpListenerCleanup(
-      pid,
-      this.#prepareTcpListenerCleanup(pid),
-    );
   }
 
   /** Run a system call the program did not ask for, as the thread of `channel`. */

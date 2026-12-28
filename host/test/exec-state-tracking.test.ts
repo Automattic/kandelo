@@ -568,64 +568,18 @@ describe("exec host-state transition", () => {
     }
   });
 
-  // Epoll registrations need no exec-time pruning here: the kernel owns them
-  // and drops those whose description close-on-exec closed.
-  it("keeps a listener whose original descriptor an exec closed", () => {
-    const kernelMemory = new WebAssembly.Memory({ initial: 4, maximum: 8 });
-    const listener = {
-      server: { close: vi.fn() },
-      pid: 7,
-      port: 8080,
-      connections: new Set(),
-    };
-    const worker = createWorker({
-      processes: pendingExecProcesses(),
-      currentHandlePid: 0,
-      kernelMemory,
-      kernelInstance: {
-        exports: {
-          kernel_program_report: replacement(kernelMemory),
-          kernel_fd_is_open: (_pid: number, fd: number) => fd === 2048 ? 1 : 0,
-          kernel_get_fd_accept_wake_idx: (_pid: number, fd: number) =>
-            fd === 2048 ? 41 : -1,
-          kernel_find_listener_fd_by_accept_wake: (_pid: number, wakeIdx: number) =>
-            wakeIdx === 41 ? 2048 : -1,
-        },
-      },
-      tcpListenerTargets: new Map([[8080, [{
-        pid: 7,
-        fd: 4,
-        acceptWakeIdx: 41,
-      }]]]),
-      tcpListeners: new Map([["7:4", listener]]),
-    });
-
-    worker.programReport(encodeProgramRecords([PREPARED]), () => {});
-    expect(worker.tcpListenerTargets.get(8080)).toEqual([{
-      pid: 7,
-      fd: 2048,
-      acceptWakeIdx: 41,
-    }]);
-    expect(worker.tcpListeners.get("7:2048")).toEqual(listener);
-    expect(listener.server.close).not.toHaveBeenCalled();
-  });
-
-  it("tells of a child that ended before it had a program, and closes its listeners", () => {
-    const onExit = vi.fn(), close = [vi.fn(), vi.fn()];
+  it("tells of a child that ended before it had a program", () => {
+    const onExit = vi.fn();
     let end!: (pid: number, status: number) => void;
     const kernelMemory = new WebAssembly.Memory({ initial: 2, maximum: 2 });
     const worker = createWorker({
       callbacks: { onExit },
       kernelMemory,
       kernelInstance: { exports: { kernel_wait_next_timeout_ns: () => -1n } },
-      tcpListeners: new Map([8, 9].map((pid, index) =>
-        [`${pid}:4`, { server: { close: close[index] }, pid, port: 8000 + pid, connections: new Set() }])),
     }, (exports) => { ({ end } = reportEnds(exports, kernelMemory, () => 0)); });
     end(8, 137);
     worker.drainAndProcessWakeupEvents();
     expect(onExit).toHaveBeenCalledExactlyOnceWith(8, 137);
-    expect(close[0]).toHaveBeenCalledOnce();
-    expect(close[1]).not.toHaveBeenCalled();
   });
 });
 

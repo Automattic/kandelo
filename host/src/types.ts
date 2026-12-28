@@ -332,9 +332,8 @@ export interface NetworkIO extends NetworkStreams {
   changed?: (handle: number) => void;
   /** IPv4 address owned by this guest network stack, when known. */
   readonly localAddress?: Uint8Array;
-  /** True when no port must be opened on the computer for a program that
-   * listens on this address. */
-  ownsTcpListener?(addr: Uint8Array): boolean;
+  /** No port of a program is opened on the computer. */
+  readonly keepsPorts?: boolean;
   /**
    * Netmask of the link `localAddress` is on, in network byte order. A
    * stack that reports an address must report its netmask: the kernel

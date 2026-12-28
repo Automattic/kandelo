@@ -943,10 +943,6 @@ describe("Rust-owned process wait lifecycle", () => {
       const worker = createWorkerHarness({
         kernel_pick_tcp_listener_target: pickTarget,
       }, kernelPtrWidth, kernelMemory);
-      // The host mirror is deliberately contradictory. Process/fd selection
-      // comes from Rust; JS retains this map only for bridge resources.
-      worker.tcpListenerTargets = new Map([[8080, [{ pid: 1, fd: 3 }]]]);
-
       expect(worker.pickListenerTarget(8080)).toEqual({ pid: 44, fd: 7 });
       expect(pickTarget).toHaveBeenCalledWith(
         8080,

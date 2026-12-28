@@ -83,10 +83,6 @@ function signatures(
       parameters: [i32, i32],
       result: i64,
     },
-    kernel_fd_is_open: {
-      parameters: [i32, i32],
-      result: i32,
-    },
     kernel_epoll_wake_indices: {
       parameters: [i32, i32, i32, pointer, i32],
       result: i32,
@@ -105,10 +101,6 @@ function signatures(
     },
     kernel_swap_poll_sigmask: {
       parameters: [i32, i32, i64],
-      result: i32,
-    },
-    kernel_find_listener_fd_by_accept_wake: {
-      parameters: [i32, i32],
       result: i32,
     },
     kernel_fork_launch: {

@@ -104,7 +104,7 @@ export class ServiceNetwork implements NetworkIO {
     return this.outside?.getaddrinfo(hostname) ?? fail(ERRNO.ENOENT);
   }
 
-  ownsTcpListener(addr: Uint8Array): boolean { return this.outside?.ownsTcpListener?.(addr) === true; }
+  get keepsPorts(): boolean { return this.outside?.keepsPorts === true; }
 
   udpSourceAddress(destination: Uint8Array): Uint8Array | number {
     return this.outside?.udpSourceAddress?.(destination) ?? ERRNO.ENETUNREACH;
