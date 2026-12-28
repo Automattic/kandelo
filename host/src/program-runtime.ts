@@ -297,21 +297,23 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
       if (space !== undefined) {
         throw new Error(`a checkpoint of a process in a memory group is not supported (pid ${pid})`);
       }
-      if (this.threads.of(pid).length > 0) {
-        throw new Error(`a checkpoint of a process with threads is not supported (pid ${pid})`);
-      }
       return {
         pid, argv, layout,
+        threads: this.threads.of(pid).map((thread) => thread.checkpoint),
         programBytes: privateProgramBytes(programBytes),
         memory: new Uint8Array(memory.buffer).slice(),
       };
     });
   }
 
-  /** Rebuild the Worker of each process of a restored machine. */
+  /** Rebuild the Worker of each process of a restored machine, then of each
+   * of its other threads. */
   async restore(processes: readonly ProcessCheckpoint[]): Promise<void> {
     for (const process of processes) {
       await this.creators.run("a restored process Worker", () => this.#launcher.restore(process));
+      for (const thread of process.threads) {
+        await this.creators.run("a restored thread Worker", () => this.threads.restore(process.pid, thread));
+      }
     }
   }
 

@@ -436,12 +436,18 @@ function coverCheckpointEntry(instance: WebAssembly.Instance): void {
  * freeze ends (`park_frozen` in crates/kernel/src/wasm_api/guest_call.rs).
  * The kernel answers at once when no freeze is armed.
  *
+ * When the host ended the park to retire the Worker, because its process was
+ * killed or its machine destroyed while frozen, the thread leaves through
+ * `exit` as libc does after any call that a teardown ended
+ * (`libc/glue/channel_syscall.c`).
+ *
  * @internal Exported so the request is tested without a kernel Worker.
  */
 export function parkCheckpointedThread(
   memory: ProcessMemorySource,
   channelOffset: number,
   label: string,
+  exit: (status: number) => void,
   groupedWait32?: GroupedWorkerWait32,
 ): void {
   const channel = new WorkerChannelIPC(memory, channelOffset, groupedWait32);
@@ -457,6 +463,7 @@ export function parkCheckpointedThread(
   const err = channel.view().getUint32(channelOffset + CH_ERRNO, true);
   clearDeferredSignalDelivery(channel.view(), channelOffset);
   channel.resetStatus();
+  if (isProcessTeardownInterrupt(channel.view(), channelOffset, err || -result)) return exit(128 + SIGKILL);
   if (err || result < 0) {
     throw new Error(`${label}: checkpoint park failed errno=${err || -result}`);
   }
@@ -494,6 +501,7 @@ function checkpointCapture(options: {
   readonly memory: ProcessMemorySource;
   readonly channelOffset: number;
   readonly groupedWait32?: GroupedWorkerWait32;
+  readonly exit: (status: number) => void;
   readonly acquire: () => void;
   readonly release: () => void;
   readonly addRecords: () => void;
@@ -546,7 +554,7 @@ function checkpointCapture(options: {
     park: (): void => {
       const continuation = coordinator();
       continuation.sealCapture();
-      parkCheckpointedThread(options.memory, options.channelOffset, options.label, options.groupedWait32);
+      parkCheckpointedThread(options.memory, options.channelOffset, options.label, options.exit, options.groupedWait32);
       continuation.beginParentReplay();
     },
   };
@@ -557,6 +565,7 @@ function noCheckpointCapture(memory: ProcessMemorySource, channelOffset: number,
   return checkpointCapture({
     label, memory, channelOffset,
     coordinator: () => undefined,
+    exit: () => {},
     acquire: () => {},
     release: () => {},
     addRecords: () => {},
@@ -4373,6 +4382,7 @@ export async function centralizedWorkerMain(
         memory,
         channelOffset,
         groupedWait32: grouped?.wait32,
+        exit: kernelImports.kernel_exit,
         acquire: (): void => {
           if (!processDlopenSupport || !processTableReplication) {
             throw new Error(`pid=${pid}: fork archive owner is not initialized`);
@@ -4978,7 +4988,7 @@ export async function centralizedWorkerMain(
       }
 
       if (initData.restoredFromFreeze) {
-        parkCheckpointedThread(memory, channelOffset, `pid=${pid}`, grouped?.wait32);
+        parkCheckpointedThread(memory, channelOffset, `pid=${pid}`, kernelImports.kernel_exit, grouped?.wait32);
       }
       for (;;) {
         let transportedForkUnwind = false;
@@ -6041,12 +6051,14 @@ export async function centralizedThreadWorkerMain(
       memory,
       channelOffset,
       groupedWait32: grouped?.wait32,
+      exit: kernelImports.kernel_exit,
       acquire: (): void => {
         acquirePthreadForkLock();
         threadTableReplication?.reconcileUnderLock();
       },
       release: releasePthreadForkLock,
       addRecords: () => threadImportedStateCapture?.appendTo(threadForkCore),
+      restored: initData.restoredFromFreeze,
     });
     const threadResumeLeaf = (): unknown =>
       threadCheckpoint.capturing() ? threadCheckpoint.unwind() : kernelImports.kernel_fork(Number(forkMode));
@@ -6253,6 +6265,38 @@ export async function centralizedThreadWorkerMain(
         )
       : importObject;
     const guardedThreadImports = grouped ? grouped.imports(routedThreadImportObject, channelOffset, importFailures) : routedThreadImportObject;
+    // A restored thread starts as a fork child's main thread does: its
+    // frames and records are in the copied memory, below its own channel, so
+    // it attaches that stored stack in place of a call to `fnPtr`.
+    let restoredStack: { readonly stack: number; readonly planner: ForkImportedGlobalPlanner } | undefined;
+    if (initData.restoredFromFreeze) {
+      const registry = threadActivationRegistry;
+      if (!threadProcessContinuation || !registry || !threadResumesOnDemand) {
+        throw new Error(
+          `pid=${pid} tid=${tid}: a restored thread requires on-demand wasm-fork-instrument exports`,
+        );
+      }
+      if (threadDlopenSupport.readForkState().libraries.some(({ activationId }) => activationId !== undefined)) {
+        throw new Error(
+          `pid=${pid} tid=${tid}: restoring a thread of a process with a loaded side module is not supported`,
+        );
+      }
+      const anchor = processDataView(memory);
+      const anchorAddr = channelOffset - FORK_BUF_SIZE;
+      const stack = ptrWidth === 8 ? Number(anchor.getBigUint64(anchorAddr, true)) : anchor.getUint32(anchorAddr, true);
+      if (!Number.isSafeInteger(stack) || stack <= 0) {
+        throw new Error(`pid=${pid} tid=${tid}: restored thread has no stored stack`);
+      }
+      const records = readForkModuleStateRoot(memory, stack, ptrWidth);
+      threadForkCore.openReferences(records);
+      const planner = new ForkImportedGlobalPlanner(
+        threadForkCore.records(records),
+        new Map<number, WebAssembly.Module>([[0, module]]),
+        registry.references,
+        `pid=${pid} tid=${tid}: restored imported activation state`,
+      );
+      restoredStack = { stack, planner };
+    }
     let threadMainImportedState: PreparedForkParentActivation | undefined;
     // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE]
     // The process's other threads run and may grow its memory while this one
@@ -6261,13 +6305,16 @@ export async function centralizedThreadWorkerMain(
     // serves one instantiation.
     const instance = instantiateOnProcessMemory(physicalMemory, ptrWidth, () => {
       threadMainImportedState?.abort();
+      const reconstructedThreadImports = restoredStack
+        ? restoredStack.planner.importsForActivation(0, guardedThreadImports as unknown as ForkWasmImports)
+        : guardedThreadImports;
       threadMainImportedState = threadImportedStateCapture?.prepareActivation(
         0,
         module,
-        guardedThreadImports,
+        reconstructedThreadImports,
       );
       return new WebAssembly.Instance(module, (threadMainImportedState?.imports ??
-        guardedThreadImports) as WebAssembly.Imports);
+        reconstructedThreadImports) as WebAssembly.Imports);
     });
     noteProcessMemoryInstance(instance);
     threadInstance = instance;
@@ -6299,6 +6346,7 @@ export async function centralizedThreadWorkerMain(
         threadForkModule!,
         threadResumesOnDemand ? undefined : forkResumeSourceFromInstance(module, instance),
       );
+      restoredStack?.planner.registerInstance(0, instance);
       try {
         // The pthread bootstrap consumes passive element segments, so static
         // root harvesting and table-dirty registration must precede it just as
@@ -6340,7 +6388,9 @@ export async function centralizedThreadWorkerMain(
     // The host reserves the executable TLS range before starting this worker.
     const wasmInitTls = instance.exports.__wasm_init_tls as
       ((addr: number | bigint) => void) | undefined;
-    if (wasmInitTls && tlsOffset > 0) {
+    // The TLS block of a restored thread is live state in the copied
+    // memory, and the attach below restores `__tls_base`.
+    if (wasmInitTls && tlsOffset > 0 && !initData.restoredFromFreeze) {
       const size = instance.exports.__tls_size;
       const align = instance.exports.__tls_align;
       if (
@@ -6374,6 +6424,11 @@ export async function centralizedThreadWorkerMain(
       ((tp: number | bigint) => void) | undefined;
     if (wasmThreadInit && tlsPtr > 0) {
       wasmThreadInit(ptrWidth === 8 ? BigInt(tlsPtr) : tlsPtr);
+    }
+
+    if (restoredStack && threadProcessContinuation) {
+      threadProcessContinuation.attachChild({ stack: restoredStack.stack });
+      restoredStack.planner.clear();
     }
 
     // Call the thread function via indirect function table
@@ -6445,6 +6500,9 @@ export async function centralizedThreadWorkerMain(
     // This acknowledges TLS/table/channel setup, not terminal quiescence.
     port.postMessage({ type: "thread_ready", pid, tid } satisfies WorkerToHostMessage);
     let result = 0;
+    if (initData.restoredFromFreeze) {
+      parkCheckpointedThread(memory, channelOffset, `pid=${pid} tid=${tid}`, kernelImports.kernel_exit, grouped?.wait32);
+    }
     if (hasForkInstrumentation && threadProcessContinuation) {
       for (;;) {
         let transportedForkUnwind = false;

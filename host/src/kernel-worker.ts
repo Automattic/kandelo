@@ -18,6 +18,7 @@ import { sharedMemoryProgramPath, MemoryGroupSourceDigests } from './shared-memo
 import type { HostDiagnostic } from "./host-diagnostic.js";
 import { readRecordFields } from "./kernel-record";
 import { decodeThreadLaunch, type KernelThreadLaunch, type KernelThreadSlot } from './thread-slots';
+import type { ThreadCheckpoint } from './migration/checkpoint';
 import { decodeProcessLayout, type ProcessLayout, type ProcessMemoryLimits } from './process-layout';
 import { retryKernelEntryResult } from './kernel-entry-retry';
 import { GroupProcessAddressSpace, ProcessAddressFault, type NativeI32Observation } from "./process-address-space";
@@ -4180,11 +4181,29 @@ export class CentralizedKernelWorker {
         this.#freeze = {
           settle: (failure) => failure === undefined ? resolve() : reject(failure),
           timeout: this.#registerTimeout(() => this.#abandonFreeze(), timeoutMs),
+          restored: true,
         };
         this.#settleCompleteFreeze(entry);
         return undefined;
       });
     });
+  }
+
+  /**
+   * The attachment of one thread of a restored machine. No clone ran in
+   * this host, so none made an attachment; the kernel memory holds the
+   * task, and `attachThreadChannel` has the kernel validate it. Only the
+   * restore that `holdRestoredFreeze` waits for may ask.
+   */
+  restoredThreadAttachment(pid: number, thread: ThreadCheckpoint): ThreadChannelAttachment {
+    const registration = this.processes.get(pid);
+    if (this.#freeze?.restored !== true || !registration) {
+      throw new Error(`no restore waits for a thread of process ${pid}`);
+    }
+    return createThreadChannelAttachment(
+      this, pid, thread.tid, { ...thread, parentTidPtr: 0 }, undefined,
+      registration.memory, registration.source, registration.channels[0]!, undefined,
+    ).attachment;
   }
 
   /**
@@ -7972,6 +7991,8 @@ export class CentralizedKernelWorker {
   #freeze: {
     readonly settle: (failure?: Error) => void;
     readonly timeout: ReturnType<typeof setTimeout>;
+    /** `holdRestoredFreeze` made it: the threads it waits for are rebuilt. */
+    readonly restored?: true;
   } | null = null;
 
   /** What `kernel_serve_call` said of what the call changed for others, until

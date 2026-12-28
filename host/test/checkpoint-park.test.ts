@@ -5,6 +5,7 @@ import {
   CH_ERRNO,
   CH_REQUEST_FLAGS,
   CH_RETURN,
+  CH_SIG_SIGNUM,
   CH_STATUS,
   CH_SYSCALL,
   CH_REQUEST_FLAG_DEFER_SIGNAL_DELIVERY,
@@ -55,7 +56,7 @@ describe("checkpoint park request", () => {
       }
     });
 
-    parkCheckpointedThread(memory, CHANNEL, "foo");
+    parkCheckpointedThread(memory, CHANNEL, "foo", vi.fn());
 
     expect(request).toEqual([
       CHECKPOINT_PARK_SYSCALL,
@@ -71,9 +72,24 @@ describe("checkpoint park request", () => {
     const memory = channelMemory();
     completeWith(memory, -1n, 4);
 
-    expect(() => parkCheckpointedThread(memory, CHANNEL, "foo")).toThrow(
+    expect(() => parkCheckpointedThread(memory, CHANNEL, "foo", vi.fn())).toThrow(
       "foo: checkpoint park failed errno=4",
     );
+    const view = new DataView(memory.buffer);
+    expect(view.getUint32(CHANNEL + CH_REQUEST_FLAGS, true)).toBe(0);
+    expect(view.getInt32(CHANNEL + CH_STATUS, true)).toBe(CHANNEL_STATUS_IDLE);
+  });
+});
+
+describe("checkpoint park ended by a teardown", () => {
+  it("leaves through the exit call when the host queued SIGKILL, and releases the channel", () => {
+    const memory = channelMemory();
+    const exit = vi.fn();
+    completeWith(memory, -1n, 4, (view) => view.setUint32(CHANNEL + CH_SIG_SIGNUM, 9, true));
+
+    parkCheckpointedThread(memory, CHANNEL, "foo", exit);
+
+    expect(exit).toHaveBeenCalledExactlyOnceWith(128 + 9);
     const view = new DataView(memory.buffer);
     expect(view.getUint32(CHANNEL + CH_REQUEST_FLAGS, true)).toBe(0);
     expect(view.getInt32(CHANNEL + CH_STATUS, true)).toBe(CHANNEL_STATUS_IDLE);

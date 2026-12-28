@@ -241,6 +241,13 @@ export interface CentralizedThreadInitMessage {
   ctidPtr: number;
   /** Pre-allocated executable TLS range in shared process memory. */
   tls: ThreadTlsAllocation;
+  /**
+   * The process memory is a copy from a frozen machine and holds this
+   * thread's stored stack. The Worker rebuilds the instance around it as a
+   * fork child does, parks until the thaw, then resumes in place of a call
+   * to `fnPtr`.
+   */
+  restoredFromFreeze?: boolean;
   /** Pointer width: 4 for wasm32, 8 for wasm64. Defaults to 4. */
   ptrWidth?: 4 | 8;
 }

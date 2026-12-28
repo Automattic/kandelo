@@ -1811,7 +1811,7 @@ const auditAllowances: AuditAllowance[] = [
     why: "The kernel Worker's adapter for Workers the Worker supervisor owns (host/src/supervised-worker-adapter.ts). It transports a process or thread init, or the spare preparation (the shared kernel Memory and Module, for a spare to instantiate its own kernel instance), to the supervisor by structured clone, where the supervisor's ordinary Worker adapter hands it on to the Worker exactly as the kernel Worker's adapter did before (worker-entry.ts, worker-entry-browser.ts). The guest program receives the syscall trampoline, never the Memory.",
   },
   {
-    key: "host/src/thread-workers.ts::<module>::kernel-memory-escape::host.createWorker(init)",
+    key: "host/src/thread-workers.ts::ThreadWorkers.#start::kernel-memory-escape::host.createWorker(init)",
     disposition: "kernel-control",
     why: "The one launcher of pthread Workers for both hosts. Its init may carry the in-thread kernel's shared Memory (CentralizedKernelWorker.directAttachment), and host.createWorker is the entry's supervised adapter, reviewed above. The guest program receives the syscall trampoline, never the Memory.",
   },
@@ -2438,7 +2438,7 @@ const auditAllowances: AuditAllowance[] = [
     why: "Instantiates the kernel module with its private kernel-memory import object.",
   },
   {
-    key: "host/src/worker-main.ts::centralizedThreadWorkerMain::wasm-instance-authority::new WebAssembly.Instance(module, (threadMainImportedState?.imports ?? guardedThreadImports) as WebAssembly.Imports)",
+    key: "host/src/worker-main.ts::centralizedThreadWorkerMain::wasm-instance-authority::new WebAssembly.Instance(module, (threadMainImportedState?.imports ?? reconstructedThreadImports) as WebAssembly.Imports)",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
     why: "This thread worker executes a user module against the activation-owned wrapped view of that process's imports.",

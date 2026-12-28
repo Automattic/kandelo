@@ -1,4 +1,5 @@
 import type { ProcessLayout } from "../process-layout";
+import type { KernelThreadSlot } from "../thread-slots";
 import type { ProcessMetadataEntry } from "../process-metadata-entry";
 
 /**
@@ -12,6 +13,18 @@ export interface MachineCheckpoint {
   processes: ProcessCheckpoint[];
 }
 
+/** What `clone` gave one thread. The kernel memory holds the thread and its
+ * slot; it does not hold which slot the thread has. */
+export interface ThreadCheckpoint {
+  tid: number;
+  fnPtr: number;
+  argPtr: number;
+  stackPtr: number;
+  tlsPtr: number;
+  ctidPtr: number;
+  slot: KernelThreadSlot;
+}
+
 export interface ProcessCheckpoint {
   pid: number;
   /** The program the process runs; the kernel holds its argv and environment. */
@@ -22,4 +35,6 @@ export interface ProcessCheckpoint {
   /** The layout the kernel gave the program. The kernel memory holds it too,
    * and refuses a channel that is not where it put one. */
   layout: ProcessLayout;
+  /** Every thread but the first, which the process Worker runs. */
+  threads: ThreadCheckpoint[];
 }

@@ -42,7 +42,7 @@ import type { ThreadWorkers } from "./thread-workers";
 import { hostProcessFailureExitStatus } from "./trap-signals";
 import type { VmInterruptTimerManager } from "./vm-interrupt-timer";
 import type { WorkerHandle } from "./worker-adapter";
-import type { CentralizedWorkerInitMessage } from "./worker-protocol";
+import type { CentralizedWorkerInitMessage, WorkerToHostMessage } from "./worker-protocol";
 import { createProcessWorkerStartupPermit, createWorkerQuiescence, type WorkerQuiescence } from "./worker-quiescence";
 
 const ESRCH = 3;
@@ -471,7 +471,8 @@ export class ProgramLauncher<Image extends LaunchedImage> {
    * Rebuild the Worker of one process of a restored machine. The kernel
    * memory already holds the process; its own memory holds its stored stack,
    * as the memory of a fork child does, so the Worker starts as one and
-   * parks.
+   * parks. Resolves when the Worker is ready: it has then reset the lock of
+   * the dlopen archive, which the Worker of each other thread takes.
    */
   async restore({ pid, programBytes, argv, memory: frozen, layout }: ProcessCheckpoint): Promise<void> {
     const host = this.#host, kernel = this.#kernel;
@@ -497,10 +498,20 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       image = prepared.image;
       host.publish(pid, prepared.image);
       host.listen(prepared.worker, pid);
+      const ready = new Promise<void>((resolve, reject) => {
+        const failed = () => reject(new Error(`restored pid ${pid} did not start`));
+        prepared.worker.on("error", failed);
+        prepared.worker.on("message", (message: unknown) => {
+          const { type } = message as WorkerToHostMessage;
+          if (type === "ready") resolve();
+          if (type === "memory_quiescent") failed();
+        });
+      });
       let refusal: { error: unknown } | undefined;
       const outcome = await this.#run(pid, prepared, { failed: (error) => { refusal = { error }; return true; } });
       if (refusal) throw refusal.error;
       if (outcome !== "running") await host.programs.exited(pid, outcome, undefined, prepared.image);
+      else await ready;
     } catch (error) {
       await host.programs.abandoned(pid, image);
       throw error;

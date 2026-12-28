@@ -1578,7 +1578,8 @@ A frozen machine holds its whole state in its memories, so a host can copy
 them and another host can run the machine again. On the Node.js host,
 `checkpoint()` returns a `MachineCheckpoint`
 (`host/src/migration/checkpoint.ts`): the kernel memory, and for each
-process its memory, its program and the layout the kernel gave it. The
+process its memory, its program, the layout the kernel gave it, and what
+`clone` gave each of its other threads. The
 kernel says whether the machine is frozen (`kernel_freeze_complete`): the
 copy is refused otherwise. The `restore` option of a new host takes the
 checkpoint.
@@ -1595,7 +1596,9 @@ checkpoint.
 3. The host registers each process with its copied memory and starts its
    Worker as it starts a fork child: the memory holds a stored stack, and
    the Worker builds the instance around it. The Worker then submits the
-   park request.
+   park request. Once that Worker is ready, each other thread gets its
+   channel back at the slot it had, and its Worker attaches the stack
+   stored below that channel in the same way.
 4. When the kernel lists no task that has not parked, `init` resolves. The
    machine is frozen, as it was when it was copied. `thaw` runs it: each
    Worker resumes its stack to the checkpoint import.
@@ -1603,12 +1606,16 @@ checkpoint.
 A restore that does not complete within its timeout rejects and names each
 thread that did not park.
 
-`checkpoint()` refuses a machine it cannot restore yet: a process with a
-second thread, or a process in a memory group. A restore refuses a machine
-whose `/` comes from an image. The browser host has neither call yet. A
-restored kernel keeps the host handles and the monotonic clock readings of
-the frozen machine: a restore on another computer is not supported until
-the host reopens those handles and continues that clock.
+`checkpoint()` refuses a machine it cannot restore yet: one with a process
+in a memory group. A restore refuses a machine whose `/` comes from an
+image, and a thread of a process that loaded a side module. The browser
+host has neither call yet. A restored kernel keeps the host handles and
+the monotonic clock readings of the frozen machine: a restore on another
+computer is not supported until the host reopens those handles and
+continues that clock.
+
+A machine that is destroyed, or a process that is killed, while frozen
+ends each park request: the Worker of the thread stops and resumes nothing.
 
 ## Multi-Process Model
 
