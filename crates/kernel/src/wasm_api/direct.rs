@@ -619,6 +619,14 @@ pub extern "C" fn kernel_direct_release_owner(owner: u32) -> u32 {
     freed
 }
 
+/// Free every descriptor: no Worker that made one exists in this host
+/// (`kernel_freeze_restored`). The caller holds the kernel lock.
+pub(super) fn release_all() {
+    for desc in core::mem::take(unsafe { &mut *REGISTRY.0.get() }) {
+        destroy(desc);
+    }
+}
+
 /// Take the kernel lock for a kernel-Worker entry. Recursive.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_direct_bkl_enter() {

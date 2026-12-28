@@ -30,6 +30,7 @@ import type { MemoryGroupLaunch } from "./memory-group-launch";
 import { createFreshProcessMemory, ProcessMemoryRefusedError, type FreshProcessMemory, type ProcessMemories } from "./process-memories";
 import { FORK_SAVE_BUFFER_SIZE } from "./process-memory";
 import { isProcessMemoryCreatorAdmissionClosed } from "./process-memory-creator-gate";
+import type { ProcessCheckpoint } from "./migration/checkpoint";
 import { prepareChannel } from "./process-memory-views";
 import type { ProcessLayout, ProcessMemoryLimits } from "./process-layout";
 import { addressSpaceOf, type createProcessLifecycle, type ProcessGenerationOwnership } from "./process-lifecycle";
@@ -135,7 +136,7 @@ export interface ProgramLauncherHost<Image extends LaunchedImage> {
   tracing(): boolean;
 }
 
-type StartKind = "first" | "spawn" | "exec" | "fork" | "vfork";
+type StartKind = "first" | "spawn" | "exec" | "fork" | "vfork" | "restore";
 
 /** What a test sets to `once`, for the machine or for one program, to have the
  * engine refuse a Worker, and the refusal's text. */
@@ -462,6 +463,46 @@ export class ProgramLauncher<Image extends LaunchedImage> {
         // Preserve the original failure.
         try { kernel.removeProcessFromKernelTable(pid); } catch { /* it is gone */ }
       }
+      throw error;
+    }
+  }
+
+  /**
+   * Rebuild the Worker of one process of a restored machine. The kernel
+   * memory already holds the process; its own memory holds its stored stack,
+   * as the memory of a fork child does, so the Worker starts as one and
+   * parks.
+   */
+  async restore({ pid, programBytes, argv, memory: frozen, layout }: ProcessCheckpoint): Promise<void> {
+    const host = this.#host, kernel = this.#kernel;
+    const pages = frozen.byteLength / WASM_PAGE_SIZE;
+    if (!Number.isInteger(pages) || pages > layout.maximumPages) {
+      throw new Error(`Pid ${pid}: the copied memory does not fit the layout of its program`);
+    }
+    const { bytes, module } = await this.#compile(programBytes);
+    const memoryLease = await host.memories().fresh({ ...layout, initialPages: pages });
+    const { memory } = memoryLease;
+    let image: ProcessGenerationOwnership = { memory, memoryLease };
+    try {
+      new Uint8Array(memory.buffer).set(frozen);
+      prepareChannel(memory, layout.channelOffset);
+      await this.#registerNew(pid, { memory, memoryLease, layout }, {});
+      const secureExec = await retryKernelEntryResult(() => kernel.processSecureExec(pid));
+      const prepared = this.#prepare({
+        kind: "restore", pid, programBytes: bytes, programModule: module, memoryLease, layout,
+        channelOffset: layout.channelOffset, secureExec, argv,
+        libraries: kernel.sharedLibraries.forProgram(module),
+        init: { isForkChild: true, forkMode: PROCESS_FORK_MODE_FORK, restoredFromFreeze: true },
+      });
+      image = prepared.image;
+      host.publish(pid, prepared.image);
+      host.listen(prepared.worker, pid);
+      let refusal: { error: unknown } | undefined;
+      const outcome = await this.#run(pid, prepared, { failed: (error) => { refusal = { error }; return true; } });
+      if (refusal) throw refusal.error;
+      if (outcome !== "running") await host.programs.exited(pid, outcome, undefined, prepared.image);
+    } catch (error) {
+      await host.programs.abandoned(pid, image);
       throw error;
     }
   }

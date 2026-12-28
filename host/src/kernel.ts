@@ -131,6 +131,30 @@ export function getWasmPosixKernelRuntimeAccess(
  */
 const PROGRAM_IMAGE_HANDLE_BASE = 2 ** 48;
 
+/**
+ * Replace a new kernel's memory with the memory of a frozen machine.
+ *
+ * The instance exists already, so its data segments are applied and its
+ * mutable globals hold their initial values. A frozen machine has no kernel
+ * call in progress, so its globals held the same values when its memory was
+ * copied. The pages grown here are the pages the frozen kernel grew itself:
+ * its allocator state, now in this memory, describes each of them.
+ */
+function adoptFrozenKernelMemory(
+  memory: WebAssembly.Memory, pointerWidth: 4 | 8, frozen: Uint8Array,
+): void {
+  const fresh = memory.buffer.byteLength;
+  if (frozen.byteLength < fresh || frozen.byteLength % 65536 !== 0) {
+    throw new Error(
+      `cannot restore a ${frozen.byteLength}-byte kernel memory into a kernel ` +
+        `whose new memory is ${fresh} bytes`,
+    );
+  }
+  const pages = (frozen.byteLength - fresh) / 65536;
+  memory.grow(pointerWidth === 8 ? BigInt(pages) as unknown as number : pages);
+  new Uint8Array(memory.buffer).set(frozen);
+}
+
 const wasmPosixKernelTestCapability = {};
 
 interface WasmPosixKernelTestHarnessOptions {
@@ -920,8 +944,11 @@ export class WasmPosixKernel {
    * Load and instantiate the kernel Wasm module exactly once.
    *
    * @param wasmBytes - The compiled kernel Wasm binary
+   * @param frozenMemory - The kernel memory of a frozen machine, copied by
+   *   `CentralizedKernelWorker.checkpointKernelMemory`. It replaces this
+   *   kernel's memory before the first kernel call.
    */
-  async init(wasmBytes: BufferSource): Promise<void> {
+  async init(wasmBytes: BufferSource, frozenMemory?: Uint8Array): Promise<void> {
     this.#beginInitialization();
     try {
       const { module, pointerWidth, initialPages } =
@@ -940,6 +967,7 @@ export class WasmPosixKernel {
         this.#kernelEntryGate,
       );
       this.#module = module;
+      if (frozenMemory !== undefined) adoptFrozenKernelMemory(memory, pointerWidth, frozenMemory);
       // In-thread kernel (`direct-entry` kernels, the shipped default): every
       // entry from this Worker takes the big kernel lock that process
       // Workers take in their own kernel instances. Recursive for this

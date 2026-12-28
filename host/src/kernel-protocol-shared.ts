@@ -19,6 +19,7 @@ import type { HttpRequest, HttpResponse } from "./networking/in-kernel-http";
 import type { DiskStorage } from "./vfs/disk-files";
 import type { LazyDownloadEvent } from "./vfs/lazy-download-event";
 import type { GpuDeviceState } from "./kgpu/kgpu-host";
+import type { MachineCheckpoint } from "./migration/checkpoint";
 import type { RemoteSegmentPeer, SegmentPort } from "./networking/remote-segment-port";
 
 import type {
@@ -82,6 +83,21 @@ export interface FreezeRequestMessage {
 export interface ThawRequestMessage {
   type: "thaw";
   requestId: number;
+}
+
+/** Copy the state of a frozen machine (`checkpoint`). Answered with a
+ * `MachineCheckpoint`, or with an error when the machine is not frozen. */
+export interface CheckpointRequestMessage {
+  type: "checkpoint";
+  requestId: number;
+}
+
+/** Start a machine from a `MachineCheckpoint` in place of a new one. `init`
+ * answers once every restored thread has parked, or fails after
+ * `timeoutMs`; the machine then stays frozen until `thaw`. */
+export interface RestoreInit {
+  checkpoint: MachineCheckpoint;
+  timeoutMs: number;
 }
 
 /** Register a stats SAB for a CRTC (`CentralizedKernelWorker.attachKmsStats`

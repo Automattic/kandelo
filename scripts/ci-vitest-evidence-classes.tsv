@@ -343,6 +343,7 @@ host/test/love-audio.test.ts	prepared-product
 host/test/lseek-invalid-guest.test.ts	prepared-product
 host/test/machine-freeze.test.ts	prepared-product
 host/test/machine-requests.test.ts	source-only
+host/test/machine-restore.test.ts	prepared-product
 host/test/main-envp.test.ts	prepared-product
 host/test/main-worker-absence.test.ts	prepared-product
 host/test/main-worker-fence-identity.test.ts	source-only

@@ -1,5 +1,6 @@
 import { Session as InspectorSession } from "node:inspector";
 import { releaseBytes } from "./program-bytes";
+import type { MachineCheckpoint } from "./migration/checkpoint";
 import { type StagedRootfsImageStorage } from "./vfs/staged-rootfs-image";
 import { getHeapStatistics } from "node:v8";
 import { ServiceNetwork } from "./networking/service-network";
@@ -484,7 +485,11 @@ async function handleInit(msg: InitMessage) {
     kernelWorker.setExchangeByteLimit(msg.config.exchangeByteLimit);
   }
   await kernelWorker.init(msg.kernelWasmBytes,
-    msg.experimentalResizablePersistencePath !== undefined);
+    msg.experimentalResizablePersistencePath !== undefined, msg.restore?.checkpoint.kernelMemory);
+  // The kernel forgets the host that froze the machine before this host
+  // reports anything of its own.
+  const everyThreadParked = msg.restore && kernelWorker.holdRestoredFreeze(msg.restore.timeoutMs);
+  void everyThreadParked?.catch(() => {});
   // The start message, which outlives this, would keep the compiled file.
   releaseBytes(msg.kernelWasmBytes);
   processMemories = programs.openMemories({
@@ -497,7 +502,8 @@ async function handleInit(msg: InitMessage) {
   // so it reports no platform fact.
   if (msg.config.memoryGroups !== undefined) {
     const { totalBytes, maximumGroups } = msg.config.memoryGroups;
-    const configured = await retryKernelEntryResult(() =>
+    // A restored kernel holds the budget of the machine that was frozen.
+    const configured = msg.restore ? 0 : await retryKernelEntryResult(() =>
       kernelWorker.configureMemoryGroupMachine(totalBytes, maximumGroups));
     if (configured < 0) throw new Error(`Invalid memory-group machine budget: errno ${-configured}`);
     hasMemoryGroups = true;
@@ -540,6 +546,11 @@ async function handleInit(msg: InitMessage) {
   }
 
   await kernelWorker.sessionLinks.start(msg.remoteNetwork);
+
+  if (msg.restore) {
+    await runtime.restore(msg.restore.checkpoint.processes);
+    await everyThreadParked;
+  }
 
   processMemoryCreators.assertOpen("kernel readiness");
   initReady = true;
@@ -813,6 +824,15 @@ port.on("message", (msg: MainToKernelMessage) => {
       break;
     case "export_rootfs_image_to_file":
       void handleExportRootfsImageToFile(msg);
+      break;
+    case "checkpoint":
+      void kernelWorker.checkpointKernelMemory().then((kernelMemory) => {
+        const checkpoint: MachineCheckpoint = { kernelMemory, processes: runtime.checkpoint() };
+        post({ type: "response", requestId: msg.requestId, result: checkpoint },
+          [kernelMemory, ...checkpoint.processes.map((process) => process.memory)]
+            .map((bytes) => bytes.buffer as ArrayBuffer));
+      }).catch((err: unknown) => post({ type: "response", requestId: msg.requestId, result: undefined,
+        error: (err as Error)?.message ?? String(err) }));
       break;
     default:
       if (!serve(msg satisfies ServedRequest)) {

@@ -5,6 +5,8 @@ export type { ProcessGenerationEvent } from "./process-generation-observation";
 import { DEFAULT_KERNEL_MAX_PAGES } from "./constants";
 import { exchangeByteLimit } from "./exchange-controller";
 import { MachineHost, type MachineHostOptions } from "./machine-host";
+import type { RestoreInit } from "./kernel-protocol-shared";
+import type { MachineCheckpoint } from "./migration/checkpoint";
 import { HostFileTable } from "./vfs/host-file-table";
 /**
  * NodeKernelHost — Main-thread proxy that communicates with a dedicated
@@ -179,6 +181,12 @@ export interface NodeKernelHostOptions extends MachineHostOptions {
    *     to a VFS-only world yet.
    */
   rootfsImage?: "default" | ArrayBuffer | Uint8Array;
+  /**
+   * Run the machine a `checkpoint()` of another host holds, in place of a
+   * new one. `init` resolves once every restored thread has parked, or
+   * rejects after `timeoutMs`; the machine then stays frozen until `thaw`.
+   */
+  restore?: RestoreInit;
   /**
    * Run the listed guest SDK programs (compiler, linker, archiver, symbol
    * lister) as the build machine's native SDK tool when every path they use
@@ -562,6 +570,7 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
             exchangeActivation: this.options.exchange?.activation ?? "on-demand",
           },
           rootfsImage: rootfsImage ?? undefined,
+          restore: this.options.restore,
           rootfsImageFile: this.options.rootfsImageFile,
           rootfsImageIntegrity: this.options.rootfsImageIntegrity,
           rootfsNosuid: this.options.rootfsNosuid,
@@ -695,6 +704,15 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
     }
 
     return { pid, exit };
+  }
+
+  /**
+   * Copy the state of the frozen machine: its kernel memory and the memory
+   * of each process. `restore` in the options of another host runs it
+   * again. Rejects when the machine is not frozen.
+   */
+  checkpoint(): Promise<MachineCheckpoint> {
+    return this.ask({ type: "checkpoint" });
   }
 
   /**

@@ -14119,6 +14119,34 @@ pub extern "C" fn kernel_freeze_disarm() -> i32 {
     0
 }
 
+/// Whether the machine is frozen: a freeze is armed and every live task has
+/// parked. Only then does a copy of the machine's memories hold its whole
+/// state.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_freeze_complete() -> u32 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    crate::freeze::with(|freeze| freeze.is_complete(table)) as u32
+}
+
+/// This kernel memory was copied from a frozen machine into a new host:
+/// wait for every live task to park again (`Freeze::restored`). What the
+/// memory holds of the host that froze it is dropped: the programs and
+/// memories that host reported, and the descriptors of its Workers. Returns
+/// 0, or `-EINVAL` when the copy was not taken while a freeze was armed.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_freeze_restored() -> i32 {
+    let _gkl = GklGuard::acquire();
+    if let Err(error) = crate::freeze::with(|freeze| freeze.restored()) {
+        return -(error as i32);
+    }
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    *table.program_control() = crate::program_control::ProgramControl::new();
+    #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+    direct::release_all();
+    0
+}
+
 /// The `index`th task that has not parked: its pid in the high 32 bits and
 /// its tid in the low 32; -1 past the last one.
 #[unsafe(no_mangle)]

@@ -484,6 +484,9 @@ interface CheckpointCapture {
  * `acquire` takes the fork archive reader that `release` gives back. It
  * must not wait for the archive writer: a peer parked in the same freeze
  * holds a reader until the thaw.
+ *
+ * `restored` says that the memory is a copy from a frozen machine: the stack
+ * is stored already, and this Worker attached to it as a fork child does.
  */
 function checkpointCapture(options: {
   readonly label: string;
@@ -494,8 +497,9 @@ function checkpointCapture(options: {
   readonly acquire: () => void;
   readonly release: () => void;
   readonly addRecords: () => void;
+  readonly restored?: boolean;
 }): CheckpointCapture {
-  let capturing = false;
+  let capturing = options.restored === true;
   const coordinator = (): ForkProcessContinuationCoordinator => {
     const coordinator = options.coordinator();
     if (!coordinator) {
@@ -511,7 +515,7 @@ function checkpointCapture(options: {
     unwind: (): void => {
       const continuation = coordinator();
       const phase = continuation.phaseName();
-      if (capturing && (phase === "parent-replay" || phase === "abort-replay")) {
+      if (capturing && (phase === "parent-replay" || phase === "abort-replay" || options.restored && phase === "child-replay")) {
         capturing = false;
         try {
           continuation.finishReplay();
@@ -4379,6 +4383,7 @@ export async function centralizedWorkerMain(
         },
         release: releaseProcessForkArchiveReader,
         addRecords: () => importedStateCapture?.appendTo(forkCore),
+        restored: initData.restoredFromFreeze,
       });
       /** What the innermost resumed frame calls: the import its capture began at. */
       const resumeLeaf = (): unknown =>
@@ -4972,6 +4977,9 @@ export async function centralizedWorkerMain(
         replayEntry = resumeStart;
       }
 
+      if (initData.restoredFromFreeze) {
+        parkCheckpointedThread(memory, channelOffset, `pid=${pid}`, grouped?.wait32);
+      }
       for (;;) {
         let transportedForkUnwind = false;
         try {

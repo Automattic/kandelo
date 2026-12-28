@@ -3254,7 +3254,9 @@ export class CentralizedKernelWorker {
    * Initialize the kernel.
    * Loads kernel Wasm and validates the host adapter ABI.
    */
-  async init(kernelWasmBytes: BufferSource, deferRootfsMount = false): Promise<void> {
+  async init(
+    kernelWasmBytes: BufferSource, deferRootfsMount = false, frozenKernelMemory?: Uint8Array,
+  ): Promise<void> {
     if (this.#kernelFatalError !== null) {
       throw new Error("cannot reinitialize a failed kernel worker");
     }
@@ -3273,7 +3275,10 @@ export class CentralizedKernelWorker {
       kernelWasmBuffer,
       ABI_CONTRACT_SECTION,
     )?.slice() ?? null;
-    await this.#kernel.init(kernelWasmBytes);
+    if (frozenKernelMemory !== undefined && this.#rootfsImageLength !== 0) {
+      throw new Error("restoring a machine whose / comes from an image is not supported");
+    }
+    await this.#kernel.init(kernelWasmBytes, frozenKernelMemory);
     // WHY: these capabilities belong only to the worker that owns the gate.
     // Public kernel accessors expose neither mutable Memory nor raw callables.
     const runtimeAccess = getWasmPosixKernelRuntimeAccess(this.#kernel);
@@ -3383,7 +3388,9 @@ export class CentralizedKernelWorker {
         enableKernelTmpfs(instance);
         if (!deferRootfsMount) rootfsLoadFailure = this.#maybeLoadKernelRootfs(instance);
         if (rootfsLoadFailure !== undefined) return undefined;
-        this.#initExchange(instance);
+        // A restored kernel holds its exchange state, the issuer of its
+        // identifiers included.
+        this.#initExchange(instance, frozenKernelMemory !== undefined);
 
         // Blocking-wait deadlines are kernel state on CLOCK_MONOTONIC, not
         // host wall-clock arithmetic. Hand that authority over before any
@@ -4153,6 +4160,50 @@ export class CentralizedKernelWorker {
         return undefined;
       });
     });
+  }
+
+  /**
+   * Hold the freeze of a machine restored from `checkpointKernelMemory`:
+   * its kernel is armed, and no thread of this host has parked. Resolves
+   * once the Worker of every live thread is rebuilt and has parked; the
+   * machine then stays frozen until `thaw`. Rejects, and thaws, after
+   * `timeoutMs`, as `freeze` does.
+   */
+  holdRestoredFreeze(timeoutMs: number): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      this.#runOrDeferKernelEntry("machine restore", (entry) => {
+        const restored = this.#kernelInstanceForEntry(entry).exports.kernel_freeze_restored as () => number;
+        if (restored() < 0) {
+          reject(new Error("the kernel memory was not copied from a frozen machine"));
+          return undefined;
+        }
+        this.#freeze = {
+          settle: (failure) => failure === undefined ? resolve() : reject(failure),
+          timeout: this.#registerTimeout(() => this.#abandonFreeze(), timeoutMs),
+        };
+        this.#settleCompleteFreeze(entry);
+        return undefined;
+      });
+    });
+  }
+
+  /**
+   * Copy the kernel memory of a frozen machine. With the memory of each
+   * process it is the machine's whole state: `init` of another kernel
+   * Worker takes the copy, and `holdRestoredFreeze` waits for the threads.
+   */
+  async checkpointKernelMemory(): Promise<Uint8Array> {
+    await new Promise<void>((resolve, reject) => {
+      this.#runOrDeferKernelEntry("machine checkpoint", (entry) => {
+        const complete = this.#kernelInstanceForEntry(entry).exports.kernel_freeze_complete as () => number;
+        if (complete() === 0) reject(new Error("the machine is not frozen"));
+        else resolve();
+        return undefined;
+      });
+    });
+    // The entry above has returned and every thread is parked, so no kernel
+    // call is in progress: the copy holds the kernel lock free.
+    return new Uint8Array(this.#kernelMemory!.buffer).slice();
   }
 
   /**
@@ -10833,16 +10884,18 @@ export class CentralizedKernelWorker {
     this.#exchangeByteLimit = bytes;
   }
 
-  #initExchange(instance: WebAssembly.Instance): void {
+  #initExchange(instance: WebAssembly.Instance, restored: boolean): void {
     const init = instance.exports.kernel_exchange_init as
       | ((lo: number, hi: number) => number)
       | undefined;
     if (typeof init !== "function") {
       throw new Error("kernel lacks kernel_exchange_init; rebuild the kernel for this ABI");
     }
-    const nonce = new Uint32Array(2);
-    globalThis.crypto.getRandomValues(nonce);
-    init(nonce[0]!, nonce[1]!);
+    if (!restored) {
+      const nonce = new Uint32Array(2);
+      globalThis.crypto.getRandomValues(nonce);
+      init(nonce[0]!, nonce[1]!);
+    }
     if (this.#exchangeByteLimit !== null) {
       const configure = instance.exports.kernel_exchange_configure as
         (lo: number, hi: number) => number;

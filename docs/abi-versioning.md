@@ -5677,7 +5677,11 @@ never sets the flag, so no call of its own is ended early. The program
 digest is unchanged.
 
 The kernel exports `kernel_freeze_arm`, `_disarm`, `_pending` and
-`_pending_reason`. `kernel_serve_call` takes the option
+`_pending_reason`. `kernel_freeze_complete` says whether every task has
+parked, so that a host may copy the machine, and `kernel_freeze_restored`
+tells a kernel whose memory is such a copy that it runs in a new host
+([machine checkpoint and restore](architecture.md#machine-checkpoint-and-restore)).
+`kernel_serve_call` takes the option
 `serve_call::CHECKPOINT` for a request that carries the flag, and serves
 channel request 416 (`PARK_SYSCALL`), which a process Worker submits and no
 program does. `kernel_serve_call` and `kernel_dequeue_signal` answer

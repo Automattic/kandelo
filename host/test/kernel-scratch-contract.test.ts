@@ -723,6 +723,16 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     why: "Host147 kernel_freeze_pending with index 0 tells the host whether any task still has to park. It returns one i64; no pointer or scratch authority crosses the call.",
   },
   {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.holdRestoredFreeze::kernel-export-direct-use::restored()",
+    disposition: "kernel-control", count: 1,
+    why: "Host147 kernel_freeze_restored takes no arguments and returns 0 or an errno. Rust clears the parked tasks, the program control and the in-thread kernel descriptors of the copied machine; no pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.checkpointKernelMemory::kernel-export-direct-use::complete()",
+    disposition: "kernel-control", count: 1,
+    why: "Host147 kernel_freeze_complete takes no arguments and returns 1 when the freeze is armed and every task has parked, else 0. No pointer or scratch authority crosses the call.",
+  },
+  {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#scheduleBackgroundStep::kernel-export-direct-use::step()",
     disposition: "kernel-control", count: 1,
     why: "Host49 kernel_background_step takes no arguments and runs one bounded step of Rust-owned background work, returning i32 flags. No pointer or scratch authority crosses the call.",
@@ -1453,6 +1463,26 @@ const auditAllowances: AuditAllowance[] = [
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#armDirectDoorbell::kernel-view::new Int32Array(this.#kernelMemory.buffer)",
     disposition: "kernel-read",
     why: "The direct-syscall doorbell word reported by kernel_direct_doorbell_addr, range- and alignment-checked against the kernel buffer. The kernel Worker only loads and waits on it (Atomics.load, Atomics.waitAsync) and never writes; a static address stays valid when the memory grows.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.checkpointKernelMemory::kernel-view::new Uint8Array(this.#kernelMemory!.buffer)",
+    disposition: "kernel-read",
+    why: "A machine checkpoint copies the whole kernel memory of a frozen machine. kernel_freeze_complete has answered that every guest thread is parked and its kernel entry has returned, so nothing writes the memory during the copy; the caller gets the copy, never the view.",
+  },
+  {
+    key: "host/src/kernel.ts::adoptFrozenKernelMemory::kernel-memory-escape::memory.grow(pointerWidth === 8 ? BigInt(pages) as unknown as number : pages)",
+    disposition: "kernel-control",
+    why: "A restore grows the new kernel memory to the size of the frozen kernel memory before any kernel call. The next statement overwrites every page, so the frozen kernel's allocator state describes each grown page.",
+  },
+  {
+    key: "host/src/kernel.ts::adoptFrozenKernelMemory::kernel-view::new Uint8Array(memory.buffer)",
+    disposition: "kernel-control",
+    why: "A restore replaces the whole memory of a kernel that has run no call with the memory of a frozen machine. The view covers the whole buffer and is dropped after the one copy.",
+  },
+  {
+    key: "host/src/kernel.ts::adoptFrozenKernelMemory::kernel-write::new Uint8Array(memory.buffer).set(frozen)",
+    disposition: "kernel-control",
+    why: "A restore replaces the whole memory of a kernel that has run no call with the memory of a frozen machine. The source is exactly as long as the grown buffer.",
   },
   {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.directPreparation::kernel-memory-return::memory",

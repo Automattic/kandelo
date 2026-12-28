@@ -3865,7 +3865,9 @@ pub mod abi {
     /// 177: the reader of Wasm files also names the frames of a captured stack
     ///     (`wr_stack`).
     /// 178: machine freeze (`kernel_freeze_arm`, `_disarm`, `_pending` and
-    ///     `_pending_reason`). `kernel_serve_call` takes
+    ///     `_pending_reason`), copy of a frozen machine and its restore in a
+    ///     new host (`kernel_freeze_complete`, `kernel_freeze_restored`).
+    ///     `kernel_serve_call` takes
     ///     `serve_call::CHECKPOINT` and serves the park request of
     ///     `kandelo.checkpoint.v1`, and a signal dequeue answers
     ///     `serve_call::REQUEST` for a record that holds a checkpoint request.
@@ -4049,9 +4051,11 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_fork_resume_module32_len"),
         HostAdapterKernelExport::required("kernel_fork_resume_module32_ptr"),
         HostAdapterKernelExport::required("kernel_freeze_arm"),
+        HostAdapterKernelExport::required("kernel_freeze_complete"),
         HostAdapterKernelExport::required("kernel_freeze_disarm"),
         HostAdapterKernelExport::required("kernel_freeze_pending"),
         HostAdapterKernelExport::required("kernel_freeze_pending_reason"),
+        HostAdapterKernelExport::required("kernel_freeze_restored"),
         HostAdapterKernelExport::required("kernel_get_parent_pid"),
         HostAdapterKernelExport::required("kernel_get_process_exec_generation"),
         HostAdapterKernelExport::required("kernel_get_process_exit_signal"),

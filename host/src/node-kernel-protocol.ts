@@ -1,7 +1,9 @@
 import type {
+  CheckpointRequestMessage,
   InitErrorMessage,
   KernelFatalMessage,
   PtyOutputMessage,
+  RestoreInit,
   SharedToOwner,
   SharedToWorker,
   StderrMessage,
@@ -88,6 +90,8 @@ export interface InitMessage {
    * With neither source, the worker falls back to `NodePlatformIO`.
    */
   rootfsImage?: ArrayBuffer;
+  /** Run the machine this checkpoint holds; no rootfs image may be given. */
+  restore?: RestoreInit;
   rootfsImageFile?: string;
   rootfsImageIntegrity?: import("./vfs/image-integrity").ImageIntegrity;
   experimentalResizablePersistencePath?: string;
@@ -169,6 +173,7 @@ export interface ExportRootfsImageToFileMessage {
 
 export type MainToKernelMessage =
   | SharedToWorker
+  | CheckpointRequestMessage
   | InitMessage
   | SpawnMessage
   | ExportRootfsImageToFileMessage;

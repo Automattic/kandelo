@@ -17,6 +17,7 @@ import type { CentralizedKernelWorker, CentralizedKernelCallbacks } from "./kern
 import type { PtyOutputMessage } from "./kernel-protocol-shared";
 import { isGone, MACHINE_REQUEST } from "./machine-request";
 import type { MemoryGroupLaunch } from "./memory-group-launch";
+import type { ProcessCheckpoint } from "./migration/checkpoint";
 import { OwnedJobs } from "./owned-jobs";
 import { ProcessGenerationObservations, type ProcessGenerationEventData } from "./process-generation-observation";
 import {
@@ -25,6 +26,7 @@ import {
 import type { ProcessMemories } from "./process-memories";
 import { ProcessMemoryCreatorGate } from "./process-memory-creator-gate";
 import type { ProcessMetadataEntry } from "./process-metadata-entry";
+import { privateProgramBytes } from "./program-bytes";
 import { ProgramDriver } from "./program-driver";
 import { ProgramLauncher, type LaunchedImage } from "./program-launcher";
 import { programWorkerEvents } from "./program-worker-events";
@@ -282,6 +284,34 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
   assertIdle(): void {
     if (!this.idle) {
       throw new Error("rootfs export requires a quiescent kernel with no live or tearing-down processes");
+    }
+  }
+
+  /**
+   * Copy the memory and the program of each process of a frozen machine.
+   * Every thread is parked, so no guest code changes a memory during the
+   * copy.
+   */
+  checkpoint(): ProcessCheckpoint[] {
+    return [...this.images].map(([pid, { space, memory, programBytes, argv, layout }]) => {
+      if (space !== undefined) {
+        throw new Error(`a checkpoint of a process in a memory group is not supported (pid ${pid})`);
+      }
+      if (this.threads.of(pid).length > 0) {
+        throw new Error(`a checkpoint of a process with threads is not supported (pid ${pid})`);
+      }
+      return {
+        pid, argv, layout,
+        programBytes: privateProgramBytes(programBytes),
+        memory: new Uint8Array(memory.buffer).slice(),
+      };
+    });
+  }
+
+  /** Rebuild the Worker of each process of a restored machine. */
+  async restore(processes: readonly ProcessCheckpoint[]): Promise<void> {
+    for (const process of processes) {
+      await this.creators.run("a restored process Worker", () => this.#launcher.restore(process));
     }
   }
 

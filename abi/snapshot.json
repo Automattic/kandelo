@@ -2814,9 +2814,11 @@
       "kernel_fork_resume_module32_len",
       "kernel_fork_resume_module32_ptr",
       "kernel_freeze_arm",
+      "kernel_freeze_complete",
       "kernel_freeze_disarm",
       "kernel_freeze_pending",
       "kernel_freeze_pending_reason",
+      "kernel_freeze_restored",
       "kernel_get_parent_pid",
       "kernel_get_process_exec_generation",
       "kernel_get_process_exit_signal",
@@ -4825,6 +4827,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_freeze_complete",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_freeze_disarm",
       "signature": "() -> (i32)"
     },
@@ -4837,6 +4844,11 @@
       "kind": "func",
       "name": "kernel_freeze_pending_reason",
       "signature": "(i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_freeze_restored",
+      "signature": "() -> (i32)"
     },
     {
       "kind": "func",

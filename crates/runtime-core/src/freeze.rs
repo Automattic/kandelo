@@ -75,6 +75,18 @@ impl Freeze {
         Ok(())
     }
 
+    /// The machine's memories were copied into a new host while the freeze
+    /// was armed. No thread of this host has parked: each task parks again
+    /// once its Worker is rebuilt, so `pending` lists the tasks the restore
+    /// still waits for.
+    pub fn restored(&mut self) -> Result<(), Errno> {
+        if !self.armed {
+            return Err(Errno::EINVAL);
+        }
+        self.parked.clear();
+        Ok(())
+    }
+
     /// The kernel ended the blocked call of this task with `EINTR`.
     pub fn interrupted(&mut self, pid: u32, tid: u32) {
         self.restart.insert((pid, tid));
@@ -112,6 +124,11 @@ impl Freeze {
             self.parked.insert((pid, tid));
         }
         self.armed
+    }
+
+    /// Whether a freeze is armed and every live task has parked.
+    pub fn is_complete(&self, table: &ProcessTable) -> bool {
+        self.armed && self.pending(table).is_empty()
     }
 
     /// Every live task that has not parked, with the reason.
@@ -185,6 +202,22 @@ mod tests {
         assert_eq!(freeze.take_request(7, 7), checkpoint_v1::REQUEST_UNWIND);
         freeze.disarm().unwrap();
         assert_eq!(freeze.take_request(7, 7), 0);
+    }
+
+    #[test]
+    fn a_restored_freeze_waits_for_every_task_to_park_again() {
+        let (table, pid) = table_with_process();
+        let mut freeze = Freeze::new();
+        assert_eq!(freeze.restored(), Err(Errno::EINVAL), "the copy was not taken from a frozen machine");
+        assert!(!freeze.is_complete(&table), "no freeze is armed");
+        freeze.arm().unwrap();
+        assert!(!freeze.is_complete(&table));
+        assert!(freeze.parked(pid, pid));
+        assert!(freeze.is_complete(&table));
+        assert_eq!(freeze.restored(), Ok(()));
+        assert!(!freeze.is_complete(&table));
+        assert_eq!(freeze.pending(&table), [(pid, pid, Pending::Running)]);
+        assert_eq!(freeze.arm(), Err(Errno::EBUSY), "a restored freeze stays armed");
     }
 
     #[test]

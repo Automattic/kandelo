@@ -1572,6 +1572,44 @@ times out.
 
 The native host (`crates/host-native`) does not arm a freeze.
 
+### Machine checkpoint and restore
+
+A frozen machine holds its whole state in its memories, so a host can copy
+them and another host can run the machine again. On the Node.js host,
+`checkpoint()` returns a `MachineCheckpoint`
+(`host/src/migration/checkpoint.ts`): the kernel memory, and for each
+process its memory, its program and the layout the kernel gave it. The
+kernel says whether the machine is frozen (`kernel_freeze_complete`): the
+copy is refused otherwise. The `restore` option of a new host takes the
+checkpoint.
+
+1. The new kernel Worker instantiates the kernel, then replaces the kernel's
+   memory with the copy before the first kernel call. A frozen machine has
+   no kernel call in progress, so the new instance's globals match.
+2. The copy holds an armed freeze. `kernel_freeze_restored` clears its list
+   of parked tasks, so the kernel lists every live task as not parked: the
+   kernel, not the host, decides which threads the restore waits for. The
+   same call drops what the copy holds of the host that froze the machine:
+   the programs and memories that host reported, and the in-thread kernel
+   descriptors of its Workers.
+3. The host registers each process with its copied memory and starts its
+   Worker as it starts a fork child: the memory holds a stored stack, and
+   the Worker builds the instance around it. The Worker then submits the
+   park request.
+4. When the kernel lists no task that has not parked, `init` resolves. The
+   machine is frozen, as it was when it was copied. `thaw` runs it: each
+   Worker resumes its stack to the checkpoint import.
+
+A restore that does not complete within its timeout rejects and names each
+thread that did not park.
+
+`checkpoint()` refuses a machine it cannot restore yet: a process with a
+second thread, or a process in a memory group. A restore refuses a machine
+whose `/` comes from an image. The browser host has neither call yet. A
+restored kernel keeps the host handles and the monotonic clock readings of
+the frozen machine: a restore on another computer is not supported until
+the host reopens those handles and continues that clock.
+
 ## Multi-Process Model
 
 ### Task identity allocation
