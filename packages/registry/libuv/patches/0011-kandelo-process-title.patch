@@ -11,8 +11,7 @@
 # Exit: drop when upstream libuv builds a Kandelo backend itself.
 --- a/CMakeLists.txt
 +++ b/CMakeLists.txt
-@@ -339,5 +339,6 @@
-        src/unix/kandelo-uptime.c
+@@ -340,4 +340,5 @@
         src/unix/linux.c
         src/unix/kandelo-memory.c
 +       src/unix/proctitle.c
