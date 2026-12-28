@@ -44,6 +44,13 @@ describe("installed host package", () => {
     ]) {
       cpSync(join(repoRoot, "host", file), join(isolatedHost, file));
     }
+    // The build generates the ABI constants unless they are current. Those just
+    // copied are: Vitest's configuration sees to that before any test. Give the
+    // build what it compares them with, so that it need not build xtask here.
+    cpSync(join(repoRoot, "host", ".bindings-stamp"), join(isolatedHost, ".bindings-stamp"));
+    for (const sources of ["crates", "tools"]) {
+      symlinkSync(join(repoRoot, sources), join(isolatedRepo, sources), "dir");
+    }
     symlinkSync(
       join(repoRoot, "host", "node_modules"),
       join(isolatedHost, "node_modules"),

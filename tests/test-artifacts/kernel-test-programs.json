@@ -35,7 +35,6 @@
         "host/test/exec-while-thread-runs.test.ts",
         "host/test/exec.test.ts",
         "host/test/fixtures/ordinary-nonzero-exit.ts",
-        "host/test/spawn-pid-authority.test.ts",
         "host/test/vfork-lifecycle-guest.test.ts",
         "packages/registry/ruby/test/posix-spawn.test.ts",
         "scripts/ci-run-test-suite.sh",
@@ -54,28 +53,6 @@
         "host/test/exec.test.ts",
         "host/test/wasm64.test.ts",
         "run.sh"
-      ]
-    },
-    {
-      "id": "ifhwaddr:wasm32",
-      "name": "ifhwaddr",
-      "arch": "wasm32",
-      "source": "programs/ifhwaddr.c",
-      "binary": "programs/wasm32/ifhwaddr.wasm",
-      "resolver_path": "programs/ifhwaddr.wasm",
-      "consumers": [
-        "host/test/ifhwaddr.test.ts"
-      ]
-    },
-    {
-      "id": "ifhwaddr:wasm64",
-      "name": "ifhwaddr",
-      "arch": "wasm64",
-      "source": "programs/ifhwaddr.c",
-      "binary": "programs/wasm64/ifhwaddr.wasm",
-      "resolver_path": "programs/wasm64/ifhwaddr.wasm",
-      "consumers": [
-        "host/test/ifhwaddr.test.ts"
       ]
     },
     {
@@ -124,8 +101,8 @@
     {
       "name": "ifhwaddr",
       "wasm": "ifhwaddr.wasm",
-      "disposition": "migrated-fixture",
-      "fixture": "ifhwaddr:wasm32"
+      "disposition": "retired",
+      "reason": "The shared fixture was retired: host/test/ifhwaddr.test.ts compiles programs/ifhwaddr.c itself, for both pointer widths."
     },
     {
       "name": "mmap_shared_test",
