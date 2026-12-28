@@ -1747,7 +1747,7 @@ below fires.** Every `wasm-opt` run Kandelo makes at a level that schedules
 the pass (`-O3`, `-O4`, `-Os`, `-Oz`) passes
 `--skip-pass=constraint-analysis`: the fork instrumenter's post-instrumentation
 `-Os`, the SDK driver's post-link job for modules that do not fork, and the
-`-Oz` steps of the image-module and program-policy builds. The sites carry
+`-Oz` steps of the image-module and GPU executor builds. The sites carry
 the `[RUNTIME-WORKAROUND: BINARYEN-133-CONSTRAINT-ANALYSIS]` tag; the
 registry entry
 [`BINARYEN-133-CONSTRAINT-ANALYSIS`](../tests/runtime-workarounds/BINARYEN-133-CONSTRAINT-ANALYSIS/entry.md)

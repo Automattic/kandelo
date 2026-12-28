@@ -13,7 +13,7 @@ scripts/dev-shell.sh bash benchmarks/shared-libraries/build.sh \
 scripts/dev-shell.sh bash -c '
   cd apps/browser-demos
   VITE_CONFIG_NATIVE_IGNORE_WARNING=true \
-  KANDELO_BROWSER_DEMO_INPUTS=program-policy-test \
+  KANDELO_BROWSER_DEMO_INPUTS=program-compatibility-test \
   KANDELO_SHLIB_BENCH_DIST=$PWD/../../.scratch/bench-dist \
   npx vite build --config ../../benchmarks/shared-libraries/browser/vite.config.ts'
 scripts/dev-shell.sh bash -c '

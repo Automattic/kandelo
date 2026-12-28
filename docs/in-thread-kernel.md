@@ -796,8 +796,8 @@ Worker it owns.
 
 - The supervisor owns every process and pthread Worker and the spare pool
   (`SpareWorkerPool`), through the hosts' ordinary `WorkerAdapter`. Other
-  Worker kinds (the GPU worker, program-policy workers, the browser's
-  process-memory factory) stay with the kernel Worker; none of them imports
+  Worker kinds (the GPU worker, the browser's process-memory
+  factory) stay with the kernel Worker; none of them imports
   the kernel memory.
 - The kernel Worker's adapter (`host/src/supervised-worker-adapter.ts`)
   stays synchronous: `createWorker` makes a `MessageChannel` for the

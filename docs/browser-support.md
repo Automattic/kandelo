@@ -4371,8 +4371,7 @@ binding-free static edge that would still evaluate the stripped entry.
 
 Optional php, SQLite, and benchmark inputs still depend on ambient build
 outputs and are therefore rejected under SourceOnly; the supported root build
-inputs are `main`, `kandelo`, `program-compatibility-test`, and
-`program-policy-test`.
+inputs are `main`, `kandelo`, and `program-compatibility-test`.
 The configured SourceOnly root remains the only external filesystem root in
 Vite's allow list, and direct `/@fs/` requests for its members remain forbidden.
 Other pathname resolver APIs validate the named file and artifact policy

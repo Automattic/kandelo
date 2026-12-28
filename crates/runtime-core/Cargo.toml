@@ -24,7 +24,6 @@ sha2 = { version = "0.10", default-features = false, features = ["compress"] }
 # the kernel ABI, so image builds and the kernel judge artifacts with one
 # reader rather than a second hand-rolled one.
 wasm-artifact = { path = "../wasm-artifact", features = ["grouped-memory"] }
-kandelo-program-policy = { path = "../program-policy" }
 
 # HTTP for the requests that a host sends to a server in the machine.
 kandelo-net = { path = "../kandelo-net", default-features = false }

@@ -145,8 +145,8 @@ A future incompatible fork change needs an explicit compatibility decision and
 corresponding version/baseline changes, not a silent snapshot refresh.
 
 User-built forking programs cannot be automatically upgraded in this stage.
-They may require rebuilding and instrumentation with the current SDK after a
-contract change. Admission must refuse incompatible programs before execution,
+They have to be built again with the current SDK after the program ABI is
+raised, and may have to be after another contract change. Admission must refuse incompatible programs before execution,
 preserve their files, and explain the rebuild requirement. A mere tool build
 change is not evidence of incompatibility. Ordinary nonforking programs are
 not subject to an instrumentation requirement just because they are custom.
@@ -156,10 +156,11 @@ must replace already installed package files and unresolved lazy references as
 one compatible package/dependency set. It does not require an automatic guest
 compiler, mandatory retention of original Wasm, or an archive of old runtimes.
 
-In the future stage, accept uninstrumented user programs and prepare them on
-demand. Retain their exact original bytes in a protected, known store, with a
-verified association to the executable, its permissions and instrumentation
-contract. Do not expose execute-only source bytes through a publicly readable
+Converting older self-built programs automatically is a possible later
+project; nothing of it runs today. It would accept uninstrumented user programs
+and prepare them on demand. It would have to retain their exact original bytes
+in a protected, known store, with a verified association to the executable, its
+permissions and instrumentation contract. Do not expose execute-only source bytes through a publicly readable
 original store. When an upgrade invalidates derived instrumentation, restore
 the original as the authoritative source and prepare it on next use; eager
 preparation is optional. Activation and invalidation must be recoverable and
@@ -431,8 +432,8 @@ identity are unchanged; resource limits do not become content identities.
 The reader reserves a conservative 4 KiB diagnostic allowance in its requested
 metadata budget. This is not a physical allocator reservation. The parser's
 error construction can still allocate a small String/Box infallibly on malformed
-input under actual allocator exhaustion. The isolated inspection path below
-contains that failure; it does not make direct in-kernel parser calls fallible.
+input under actual allocator exhaustion. Nothing contains that failure: an
+automatic service would have to parse outside the kernel.
 Compiler process/workspace admission and the trusted transformation executor
 remain explicit before claiming complete automatic-preparation memory/ENOMEM
 behavior. Ordinary artifact consumers still use the fuller catalog and have
@@ -456,56 +457,11 @@ verify its output through this portable reader. They do not exercise a new
 Node/browser service. Already admitted programs must retain the ordinary fast
 path; absence of a new receipt must not force re-preparation of every package.
 
-### Failure-contained Rust inspection
+Preparation starts from the full bytes and parses them in the kernel. An
+earlier module that parsed them in a Worker of its own was never connected
+to installation or execution, and is gone.
 
-`kandelo-program-policy` builds a small Rust/Wasm inspection module, not a
-second kernel. Its only import is a private, unshared linear memory created
-inside a disposable worker. It has no filesystem, OPFS, process, network or
-live-kernel-memory capability. Source bytes are independent copies. Node and
-browser adapters use the same module and fixed result protocol.
-
-The version-1 inspection record is exactly 160 bytes. It binds source length
-and SHA-256, metadata/work limits, ABI and contract identity, original content
-reference, pointer width and the metadata needed for a preparation decision.
-This is an ephemeral trusted-runtime message, not a filesystem record, cache
-receipt or guest-supplied certificate. Its source digest does not authenticate
-its other fields. Only output from the current trusted inspection worker may
-enter the parser-free kernel path; never recover these records from saved
-computer files or accept a caller's invented record.
-
-The standalone module caps input at 64 MiB, requested live Rust allocations
-at 96 MiB, and private linear memory at 128 MiB. Callers can request smaller
-limits. The controller admits aggregate jobs before worker construction,
-charging declared linear-memory maximum, independent input copies, the fixed
-result and adapter overhead. Node also caps and charges the JavaScript young
-heap, old heap and stack. These are explicit workspace controls, not a
-universal bound on engine compilation, allocator overhead or whole-system
-physical memory.
-
-Malformed-input diagnostic allocation failure traps only the inspection
-instance. The worker reports allocation refusal when the allocator flag is
-available, otherwise a trap. Every outcome awaits exact worker termination
-before releasing its job/workspace charge. Failed retirement retains both
-the worker handle and admission until a later successful drain. Closing the
-controller stops admission synchronously, cancels admitted work, drains
-retirements and disposes the browser bootstrap URL. Browser bootstrap code
-is bounded and loaded once per controller before an offline inspection phase;
-it is current runtime code, not an archive of old runtimes.
-
-Rust can decode the fixed record and verify exact source/budget binding,
-construct a preparation plan, check original/output content and bind a paired
-execution image without reparsing Wasm metadata. A native denial-of-allocation
-test covers those parser-free operations. The initial preparation decision
-requests transformation for a raw program importing the fork primitive without
-prepared fork surface; already prepared programs and nonfork programs do not
-become compiler jobs merely because the preparer changed. A `NotNeeded`
-decision is not full executable admission: ordinary artifact/fork validation,
-compilation, source permission checks and final commit still apply.
-
-This worker and parser-free path are implemented but not connected to ordinary
-automatic install/exec. Original access authorization, trusted helper launch,
-sealed output custody and cache publication remain required. Production must
-not call the direct parsing methods and claim inspection-worker containment.
+### Launching a preparation tool
 
 The initial-tool launch primitive uses kernel-host adapter 4 without changing
 the ABI-56 program baseline. Rust can retain a readonly, anonymous current-runtime tool for a

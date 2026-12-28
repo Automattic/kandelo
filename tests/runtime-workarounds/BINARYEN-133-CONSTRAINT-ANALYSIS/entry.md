@@ -51,7 +51,7 @@ Kandelo runs `wasm-opt` at levels that schedule the pass:
   schedules (`-O<level>` from the compile flags, so `-O3`, `-Os` and `-Oz`
   builds run the pass);
 - `-Oz` in the build scripts of two Rust modules, the image module and the
-  program-policy module.
+  GPU executor.
 
 With LLVM 23, FFmpeg's `ff_spatial_dwt` (`libavcodec/snow_dwt.c`) triggers
 the abort. The ffmpeg package's instrumented `ffplay` failed to build: the
@@ -75,7 +75,6 @@ gets `--skip-pass=constraint-analysis`. Tagged sites:
   in `run_compiler_driver`.
 - `crates/kandelo-image-module/build-wasm.sh`: the `wasm-opt -Oz` shrink
   step.
-- `crates/program-policy/build-wasm.sh`: the `wasm-opt -Oz` step.
 - `crates/gpu-executor/build-wasm.sh`: the `wasm-opt -Oz` step.
 - Tests: `crates/fork-instrument/tests/cli_post_optimize.rs`
   (`the_default_level_is_os` checks the flag reaches `wasm-opt`) and

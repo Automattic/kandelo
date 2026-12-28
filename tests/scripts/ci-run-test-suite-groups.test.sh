@@ -130,7 +130,6 @@ mkdir -p \
     "$FIXTURE/local-binaries" \
     "$FIXTURE/apps/browser-demos" \
     "$FIXTURE/apps/browser-demos/public" \
-    "$FIXTURE/crates/program-policy" \
     "$FIXTURE/crates/shared/src" \
     "$FIXTURE/packages/registry/zip/test" \
     "$FIXTURE/bin"
@@ -162,8 +161,6 @@ printf '%s\t%s\n' \
     > "$FIXTURE/scripts/ci-vitest-evidence-classes.tsv"
 printf '%s\n' 'pub const ABI_VERSION: u32 = 42;' \
     > "$FIXTURE/crates/shared/src/lib.rs"
-printf '%s\n' '#!/bin/bash' '[ "${1:-}" = --verify-fresh ]' \
-    > "$FIXTURE/crates/program-policy/build-wasm.sh"
 mkdir -p "$FIXTURE/crates/kandelo-image-module"
 printf '%s\n' '#!/bin/bash' '[ "${1:-}" = --verify-fresh ] && [ -f local-binaries/kandelo_image_module32.wasm ]' \
     > "$FIXTURE/crates/kandelo-image-module/build-wasm.sh"

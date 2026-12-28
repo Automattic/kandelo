@@ -2352,18 +2352,6 @@ const auditAllowances: AuditAllowance[] = [
     why: "The image-builder bridge instantiates `kandelo_image_module32.wasm`, a no_std module whose import object is ABSENT -- the second argument is not passed at all, so it declares no imports and receives none. It owns its own linear memory, holds the image tree being BUILT, and is addressed only through its `sm_*` exports; it runs in whatever context builds an image (a build script, a test, or a browser page) and reaches neither kernel memory nor any guest's. The bytes it instantiates come from `installModuleBytes`, which exists because the browser cannot read the module off disk the way Node can.",
   },
   {
-    key: 'host/src/program-policy-worker.ts::inspectPolicyInWorker::wasm-memory-authority::new WebAssembly.Memory({ initial: 32, maximum: request.memoryPages })',
-    disposition: "non-kernel",
-    authorityOwner: "process-memory",
-    why: "Each disposable metadata worker creates private nonshared memory. Its maximum and independent source copies are charged before launch; it receives neither kernel nor guest linear memory and returns only an independent fixed-size record.",
-  },
-  {
-    key: 'host/src/program-policy-worker.ts::inspectPolicyInWorker::wasm-instance-authority::new WebAssembly.Instance(request.module, { env: { memory } })',
-    disposition: "non-kernel",
-    authorityOwner: "process-memory",
-    why: "This is the small Rust metadata module, not a kernel. The sole supplied import is freshly created private worker memory, with no filesystem, OPFS, process or device capabilities. Worker retirement owns the entire instance after success, refusal, cancellation or parser allocation failure.",
-  },
-  {
     key: 'images/vfs/lib/kandelo-image-fs.ts::KandeloImageFs.instantiatePositioned::wasm-instance-authority::new WebAssembly.Instance(module, { env })',
     disposition: "non-kernel",
     authorityOwner: "process-memory",

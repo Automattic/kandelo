@@ -337,8 +337,7 @@ the kernel's later messages, relays the Worker's messages, errors and exit
 back to the kernel Worker, and never takes the kernel lock, so it sees a Worker die even while the kernel Worker is
 blocked on that lock ([in-thread kernel](in-thread-kernel.md#the-worker-supervisor)).
 The kernel Worker uses `SupervisedWorkerAdapter`, whose `createWorker` stays
-synchronous. Other Workers (GPU, program policy, the browser's process-memory
-factory) belong to the kernel Worker.
+synchronous. Other Workers (GPU, the browser's process-memory factory) belong to the kernel Worker.
 
 `NodeWorkerAdapter` prefers the compiled worker entry distributed with the
 host package. In a source checkout without `host/dist`, it bundles the
