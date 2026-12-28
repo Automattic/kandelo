@@ -1587,6 +1587,9 @@ checkpoint carries the memory of each memory group, and the kernel memory
 holds where each process is in it. The kernel says whether the machine is
 frozen (`kernel_freeze_complete`): the copy is refused otherwise. The
 `restore` option of a new host takes the checkpoint.
+`encodeMessage` and `decodeMessage` (`host/src/migration/codec.ts`) turn a
+checkpoint into bytes and back, for a host that structured clone does not
+reach.
 
 1. The new kernel Worker instantiates the kernel, then replaces the kernel's
    memory with the copy before the first kernel call. A frozen machine has
