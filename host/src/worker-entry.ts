@@ -6,7 +6,8 @@ import { openWorkerInitialization } from "./grouped-worker-initialization";
 import { isNodeWorkerInitByMessage } from "./node-worker-initialization";
 import { storeNodeWorkerCode } from "./node-worker-code-cache";
 import { isDirectPrepareMessage, type DirectPrepareMessage } from "./worker-protocol";
-import { prepareDirectKernel } from "./direct/direct-kernel-instance";
+import { prepareDirectKernel, serveHostLookups } from "./direct/direct-kernel-instance";
+import { hostLookupImports } from "./direct/host-lookup-imports";
 import { holdWorkerLifeLock } from "./worker-life-lock";
 import { isKernelPortMessage, type LifeLockHeldMessage } from "./worker-supervisor-protocol";
 import { readKernelPort } from "./kernel-port-reader";
@@ -42,6 +43,8 @@ export function receiveNodeWorkerInit(
   }
   return Promise.resolve(workerDataValue);
 }
+
+serveHostLookups(hostLookupImports);
 
 if (parentPort) {
   // Capture the narrowed port for the asynchronous closure. The top-level

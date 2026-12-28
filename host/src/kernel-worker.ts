@@ -84,6 +84,7 @@ import {
 } from "./machine-request";
 
 import { LongTimeouts } from "./long-timeout";
+import type { HostMountRoot } from "./vfs/host-lookups";
 import {
   getWasmPosixKernelRuntimeAccess,
   storageErrno,
@@ -12140,6 +12141,7 @@ export class CentralizedKernelWorker {
         realtime: this.getWorkerRealtimeClock(),
         realtimeMinusMonotonicNs: real - mono,
       },
+      hostRoots: this.io.lookupRoots?.(),
     };
   }
 
@@ -14012,6 +14014,8 @@ export interface DirectKernelAttachment extends DirectKernelPreparation {
     /** Used without `realtime`: realtime minus monotonic when attached. */
     realtimeMinusMonotonicNs: bigint;
   };
+  /** The host directories the Worker can look names up in itself, if any. */
+  hostRoots?: readonly HostMountRoot[];
 }
 
 /** Control-arm spin budget before arming waitAsync (0 = off). */

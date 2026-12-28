@@ -24,13 +24,11 @@ const roots = {
   image: { reads: true, paths: true },
   "image file": { reads: true, paths: true },
   "journaled KIFS computer": { reads: true, paths: true },
-  // A path might name the host mount, but an open image file does not.
-  "image beside a host mount": { reads: true, paths: false },
+  "image beside a host mount": { reads: true, paths: true },
 } as const;
 type Root = keyof typeof roots;
 
 const readCalls = ["Read", "Pread", "Fstat", "Llseek"] as const;
-// Listing a directory asks the host about any mount below it.
 const pathCalls = ["Open", "Stat", "Access", "Getdents64"] as const;
 
 let directory: string;

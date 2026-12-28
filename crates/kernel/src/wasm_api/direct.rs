@@ -837,6 +837,11 @@ const SYS_DUP2: u32 = Syscall::Dup2 as u32;
 const SYS_DUP3: u32 = Syscall::Dup3 as u32;
 const SYS_SIGACTION: u32 = Syscall::Sigaction as u32;
 const SYS_GETCWD: u32 = Syscall::Getcwd as u32;
+const SYS_CHDIR: u32 = Syscall::Chdir as u32;
+const SYS_FCHDIR: u32 = Syscall::Fchdir as u32;
+const SYS_READLINK: u32 = Syscall::Readlink as u32;
+const SYS_READLINKAT: u32 = Syscall::Readlinkat as u32;
+const SYS_REALPATH: u32 = Syscall::Realpath as u32;
 const SYS_GETPGRP: u32 = Syscall::Getpgrp as u32;
 const SYS_GETSID: u32 = Syscall::Getsid as u32;
 const SYS_GETUID: u32 = Syscall::Getuid as u32;
@@ -1386,8 +1391,9 @@ fn reruns_on_channel(nr: u32, args: &[i64; 6]) -> bool {
         SYS_OPEN | SYS_OPENAT => open_flags(nr, args) & wasm_posix_shared::flags::O_CREAT == 0,
         // A lock reads the file's size (`SEEK_END`) before it changes the
         // lock table, and a directory's position moves only once its entries
-        // are read.
-        SYS_GETDENTS64 | SYS_GETCWD | SYS_READ | SYS_PREAD | SYS_STAT | SYS_LSTAT | SYS_STATX | SYS_FSTATAT | SYS_ACCESS | SYS_FACCESSAT | SYS_FACCESSAT2
+        // are read. The working directory changes only once the new one was
+        // found.
+        SYS_GETDENTS64 | SYS_GETCWD | SYS_CHDIR | SYS_READLINK | SYS_READLINKAT | SYS_REALPATH | SYS_READ | SYS_PREAD | SYS_STAT | SYS_LSTAT | SYS_STATX | SYS_FSTATAT | SYS_ACCESS | SYS_FACCESSAT | SYS_FACCESSAT2
         | SYS_FSTAT | SYS_LSEEK | SYS_LLSEEK | SYS_FCNTL => true,
         _ => false,
     }
@@ -1538,15 +1544,6 @@ fn eligible(t: &DirectThread, nr: u32, args: &[i64; 6], retry_token: i64) -> Opt
         return memory_eligible(pid, proc, grouped, nr, args).then_some(false);
     }
     match nr {
-        // A path may name a host-backed mount, whose operations need the
-        // kernel Worker's host handles. Until those move behind a host-service
-        // path, path syscalls run here only when no path uses host handles.
-        SYS_OPEN | SYS_OPENAT | SYS_STAT | SYS_LSTAT | SYS_STATX | SYS_FSTATAT | SYS_ACCESS | SYS_FACCESSAT
-        | SYS_FACCESSAT2 | SYS_GETCWD
-            if !crate::rootfs::no_path_uses_host_handles() =>
-        {
-            None
-        }
         // Creating or truncating a file on a KIFS volume can need its storage
         // after the change began.
         SYS_OPEN | SYS_OPENAT
@@ -1635,11 +1632,8 @@ fn eligible(t: &DirectThread, nr: u32, args: &[i64; 6], retry_token: i64) -> Opt
         SYS_LSEEK | SYS_LLSEEK => fd_ofd(proc, args[0] as i32)
             .is_some_and(|ofd| fstats_here(ofd_kind(proc, ofd)) || kernel_directory(ofd))
             .then_some(false),
-        // Its entries are in kernel memory or behind the page cache, but
-        // listing the parent of a host-backed mount asks the host about it.
-        SYS_GETDENTS64 => (crate::rootfs::no_path_uses_host_handles()
-            && fd_ofd(proc, args[0] as i32).is_some_and(kernel_directory))
-        .then_some(false),
+        // Its entries are in kernel memory or behind the page cache.
+        SYS_GETDENTS64 => fd_ofd(proc, args[0] as i32).is_some_and(kernel_directory).then_some(false),
         // With no signal pending for the thread, blocked or not, no mask can
         // make one deliverable, so the call takes no signal action (a stop
         // needs the kernel Worker). The lock keeps a signal from arriving
@@ -2067,7 +2061,7 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
         // The arguments that will run are the record's, so eligibility is
         // judged by those, whatever the program wrote in the header.
         args = record_args(data);
-    } else if matches!(nr, SYS_OPEN | SYS_ACCESS) {
+    } else if matches!(nr, SYS_OPEN | SYS_ACCESS | SYS_CHDIR) {
         if !stage_path(t, &mut args, 0) {
             return fallback();
         }
@@ -2097,7 +2091,7 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
             | SYS_SENDMSG | SYS_RECVMSG | SYS_EPOLL_PWAIT | SYS_EPOLL_CREATE | SYS_EPOLL_CREATE1 | SYS_SHUTDOWN
             | SYS_DUP | SYS_DUP2 | SYS_DUP3 | SYS_SET_TID_ADDRESS | SYS_GETTID | SYS_GETPGID | SYS_GETPGRP
             | SYS_GETSID | SYS_GETUID | SYS_GETEUID | SYS_GETGID | SYS_GETEGID | SYS_UMASK
-            | SYS_MMAP | SYS_MUNMAP | SYS_MPROTECT | SYS_BRK
+            | SYS_MMAP | SYS_MUNMAP | SYS_MPROTECT | SYS_BRK | SYS_FCHDIR
     ) {
         // A pointer-bearing syscall libc did not marshal as a record.
         return fallback();

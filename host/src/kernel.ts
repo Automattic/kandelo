@@ -3,6 +3,7 @@ import { readImportSignatures, type ImportSignature } from "./direct/wasm-import
 import type { HostDiagnostic } from "./host-diagnostic.js";
 import { recordComparisonMemoryShape, lookupComparisonMemoryShape, getSnapshotComparatorModule } from "./process-snapshot-comparator";
 import { fillMemoryBytes } from "./memory-fill";
+import { encodeComponentWalk, encodeWasmStat, HOST_COMPONENT_WALK_OUTCOME_SIZE, NEG_ERRNO_BY_NAME, negErrno } from "./host-file-records";
 import { GroupProcessAddressSpace, processAddressFromWasm, type ProcessAddressSpace } from "./process-address-space";
 import { MemoryGroupProtocolFault } from "./memory-group-protocol";
 /**
@@ -51,11 +52,6 @@ import {
   STRUCT_SIZE_WASM_DIRENT,
   STRUCT_SIZE_WASM_POLL_FD,
   STRUCT_SIZE_WASM_STAT,
-  WASM_STAT_RDEV_OFFSET,
-  WASM_STAT_BLKSIZE_OFFSET,
-  WASM_STAT_BLOCKS_OFFSET,
-  WASM_STAT_BLKSIZE_UNKNOWN,
-  WASM_STAT_BLOCKS_UNKNOWN,
   STRUCT_SIZE_WASM_STATFS,
   STATFS_FLAGS,
   WASM_DIRENT_INO_OFFSET,
@@ -137,7 +133,6 @@ export function getWasmPosixKernelRuntimeAccess(
   return access;
 }
 
-const MAX_U64 = (1n << 64n) - 1n;
 /**
  * The first host handle a program image is held by (see `#programImages`):
  * far above any handle a `PlatformIO` backend allocates, and still a safe
@@ -264,15 +259,6 @@ function dataViewSetBigUint64(
   view.setBigUint64(byteOffset, value, littleEndian);
 }
 
-function dataViewSetInt32(
-  view: DataView,
-  byteOffset: number,
-  value: number,
-  littleEndian = false,
-): void {
-  view.setInt32(byteOffset, value, littleEndian);
-}
-
 function dataViewSetUint32(
   view: DataView,
   byteOffset: number,
@@ -294,19 +280,6 @@ function u64FromWords(lo: number, hi: number): bigint {
     | BigInt(lo >>> 0);
 }
 
-function exactU64(value: number | bigint, field: string): bigint {
-  if (typeof value === "bigint") {
-    if (value >= 0n && value <= MAX_U64) return value;
-  } else if (Number.isSafeInteger(value) && value >= 0) {
-    return BigInt(value);
-  }
-  const error = new Error(
-    `EOVERFLOW: ${field} is not exactly representable as an unsigned 64-bit value`,
-  ) as Error & { code: string };
-  error.code = "EOVERFLOW";
-  throw error;
-}
-
 function bufferSourceToArrayBuffer(source: BufferSource): ArrayBuffer {
   const view = ArrayBuffer.isView(source)
     ? new Uint8Array(source.buffer, source.byteOffset, source.byteLength)
@@ -314,118 +287,14 @@ function bufferSourceToArrayBuffer(source: BufferSource): ArrayBuffer {
   return Uint8Array.from(view).buffer;
 }
 
-/**
- * Map filesystem error codes to negative errno values.
- * Handles both Node.js-style string codes ("ENOENT") and
- * numeric codes from SFSError (2, 17, etc.).
- * Returns -EIO for unknown errors.
- */
-const NEG_ERRNO_BY_NAME: Readonly<Record<string, number>> = {
-  EPERM: -1,
-  ENOENT: -2,
-  ESRCH: -3,
-  EINTR: -4,
-  EIO: -5,
-  ENXIO: -6,
-  E2BIG: -7,
-  ENOEXEC: -8,
-  EBADF: -9,
-  ECHILD: -10,
-  EAGAIN: -11,
-  EWOULDBLOCK: -11,
-  ENOMEM: -12,
-  EACCES: -13,
-  EFAULT: -14,
-  EBUSY: -16,
-  EEXIST: -17,
-  EXDEV: -18,
-  ENODEV: -19,
-  ENOTDIR: -20,
-  EISDIR: -21,
-  EINVAL: -22,
-  ENFILE: -23,
-  EMFILE: -24,
-  ENOTTY: -25,
-  ETXTBSY: -26,
-  EFBIG: -27,
-  ENOSPC: -28,
-  ESPIPE: -29,
-  EROFS: -30,
-  EMLINK: -31,
-  EPIPE: -32,
-  ERANGE: -34,
-  EDEADLK: -35,
-  ENAMETOOLONG: -36,
-  ENOSYS: -38,
-  ENOTEMPTY: -39,
-  ELOOP: -40,
-  ENOMSG: -42,
-  EIDRM: -43,
-  ENODATA: -61,
-  EOVERFLOW: -75,
-  ENOTSOCK: -88,
-  EDESTADDRREQ: -89,
-  EMSGSIZE: -90,
-  EPROTOTYPE: -91,
-  ENOPROTOOPT: -92,
-  EPROTONOSUPPORT: -93,
-  EOPNOTSUPP: -95,
-  ENOTSUP: -95,
-  EAFNOSUPPORT: -97,
-  EADDRINUSE: -98,
-  EADDRNOTAVAIL: -99,
-  ENETUNREACH: -101,
-  ECONNABORTED: -103,
-  ECONNRESET: -104,
-  EISCONN: -106,
-  ENOTCONN: -107,
-  ESHUTDOWN: -108,
-  ETIMEDOUT: -110,
-  ECONNREFUSED: -111,
-  EALREADY: -114,
-  EINPROGRESS: -115,
-};
-
 /** {@link negErrno} for a file of a saved computer: no quota left is no space left. */
 export function storageErrno(error: unknown): number {
   const quota = typeof error === "object" && error !== null && "code" in error && error.code === "EDQUOT";
   return quota ? -28 : negErrno(error);
 }
 
-export function negErrno(err: unknown): number {
-  if (err && typeof err === "object" && "code" in err) {
-    const code = (err as { code: string | number }).code;
-    // Numeric errno (e.g. `SFSError` from `vfs/vfs-errors.ts`), which uses
-    // negative codes (-2 for ENOENT, -17 for EEXIST, etc.)
-    if (typeof code === "number" && code !== 0) {
-      return code < 0 ? code : -code;
-    }
-    if (typeof code === "string") {
-      const mapped = NEG_ERRNO_BY_NAME[code];
-      if (mapped !== undefined) return mapped;
-    }
-  }
-  if (err && typeof err === "object" && "errno" in err) {
-    const errno = (err as { errno: unknown }).errno;
-    if (typeof errno === "number" && Number.isInteger(errno) && errno !== 0) {
-      return errno < 0 ? errno : -errno;
-    }
-  }
-  // Check error message for errno names (e.g. plain Error("ENOENT") from DeviceFS)
-  if (err instanceof Error) {
-    const name = /^([A-Z][A-Z0-9_]*)\b/.exec(err.message)?.[1];
-    if (name !== undefined) {
-      const mapped = NEG_ERRNO_BY_NAME[name];
-      if (mapped !== undefined) return mapped;
-    }
-  }
-  return -5; // EIO
-}
-
 /** Size of the WasmStat struct in bytes (repr(C) layout). */
 const WASM_STAT_SIZE = STRUCT_SIZE_WASM_STAT;
-/** `host_lstat_components` outcome: anchor i64, stopping errno i32, 4 reserved bytes. */
-const HOST_COMPONENT_WALK_OUTCOME_SIZE = 16;
 
 /** Size of the WasmStatfs struct in bytes (repr(C) layout). */
 const WASM_STATFS_SIZE = STRUCT_SIZE_WASM_STATFS;
@@ -3041,22 +2910,8 @@ export class WasmPosixKernel {
       // any symlink. See `HostIO::host_lstat_components`.
       const names = this.#readComponentFromMemory(namesPtr, namesLen).split("/");
       const walk = this.#files.lstatComponents(Number(dir), names.slice(0, statsCap));
-      const count = Math.min(walk.stats.length, statsCap);
-      const stats = new Uint8Array(count * WASM_STAT_SIZE);
-      const statsView = new DataView(stats.buffer);
-      for (let i = 0; i < count; i++) {
-        encodeWasmStat(statsView, walk.stats[i]!, i * WASM_STAT_SIZE);
-      }
+      const { count, stats, outcome } = encodeComponentWalk(walk, statsCap);
       this.#writeKernelBytes(statsDestination, stats);
-      const outcome = new Uint8Array(HOST_COMPONENT_WALK_OUTCOME_SIZE);
-      const outcomeView = new DataView(outcome.buffer);
-      dataViewSetBigInt64(outcomeView, 0, BigInt(walk.anchor), true);
-      dataViewSetInt32(
-        outcomeView,
-        8,
-        walk.stopped === undefined ? 0 : -negErrno(walk.stopped),
-        true,
-      );
       this.#writeKernelBytes(outcomeDestination, outcome);
       return count;
     } catch (e) {
@@ -4326,29 +4181,4 @@ export class WasmPosixKernel {
     }
   }
 
-}
-
-/** Encode `stat` as the kernel-host stat record at `offset` in `dv`. */
-function encodeWasmStat(dv: DataView, stat: StatResult, offset = 0): void {
-  dataViewSetBigUint64(dv, offset + 0, exactU64(stat.dev, "st_dev"), true);
-  dataViewSetBigUint64(dv, offset + 8, exactU64(stat.ino, "st_ino"), true);
-  dataViewSetUint32(dv, offset + 16, stat.mode, true);
-  dataViewSetUint32(dv, offset + 20, stat.nlink, true);
-  dataViewSetUint32(dv, offset + 24, stat.uid, true);
-  dataViewSetUint32(dv, offset + 28, stat.gid, true);
-  dataViewSetBigUint64(dv, offset + 32, BigInt(stat.size), true);
-
-  const writeTimestamp = (field: number, milliseconds: number) => {
-    const seconds = Math.floor(milliseconds / 1000);
-    const nanoseconds = Math.floor((milliseconds - seconds * 1000) * 1_000_000);
-    dataViewSetBigInt64(dv, offset + field, BigInt(seconds), true);
-    dataViewSetUint32(dv, offset + field + 8, nanoseconds, true);
-  };
-  writeTimestamp(40, stat.atimeMs);
-  writeTimestamp(56, stat.mtimeMs);
-  writeTimestamp(72, stat.ctimeMs);
-  dataViewSetBigUint64(dv, offset + WASM_STAT_RDEV_OFFSET, exactU64(stat.rdev ?? 0n, "st_rdev"), true);
-  dataViewSetUint32(dv, offset + WASM_STAT_BLKSIZE_OFFSET, stat.blksize ?? WASM_STAT_BLKSIZE_UNKNOWN, true);
-  dataViewSetBigUint64(dv, offset + WASM_STAT_BLOCKS_OFFSET,
-    exactU64(stat.blocks ?? WASM_STAT_BLOCKS_UNKNOWN, "st_blocks"), true);
 }

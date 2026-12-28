@@ -734,9 +734,19 @@ impl HostIO for WasmHostIO {
         flags: u32,
         mode: u32,
     ) -> Result<i64, Errno> {
+        // The handle outlives the call, and only the kernel Worker's host
+        // side can hold it.
+        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+        direct::leave_to_kernel_worker()?;
         let result =
             unsafe { host_openat(dir, name.as_ptr(), name.len() as u32, flags, mode) };
         checked_host_i64_result(result)
+    }
+
+    fn host_open_step(&mut self, dir: i64, name: &[u8]) -> Result<i64, Errno> {
+        let flags = crate::hostdir::WALK_FLAGS;
+        let result = unsafe { host_openat(dir, name.as_ptr(), name.len() as u32, flags, 0) };
+        host_lookup(checked_host_i64_result(result))
     }
 
     fn host_fstatat(&mut self, dir: i64, name: &[u8], flags: u32) -> Result<WasmStat, Errno> {
@@ -745,7 +755,7 @@ impl HostIO for WasmHostIO {
         let result = unsafe {
             host_fstatat(dir, name.as_ptr(), name.len() as u32, flags, stat_ptr)
         };
-        i32_to_result(result)?;
+        host_lookup(i32_to_result(result))?;
         Ok(crate::file_metadata::complete_host_stat(stat))
     }
 
@@ -771,7 +781,7 @@ impl HostIO for WasmHostIO {
                 outcome.as_mut_ptr(),
             )
         };
-        let count = checked_host_transfer_result(result, stats.len())?;
+        let count = host_lookup(checked_host_transfer_result(result, stats.len()))?;
         for stat in &mut stats[..count] {
             *stat = crate::file_metadata::complete_host_stat(*stat);
         }
@@ -2290,6 +2300,18 @@ fn host_storage() -> Result<(), Errno> {
     #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
     direct::refuse_worker_only_import()?;
     Ok(())
+}
+
+/// The result of a lookup in a host directory. An in-thread call asks its own
+/// Worker's host side, which answers `ENOSYS` where only the kernel Worker's
+/// can look names up; the call then runs there. A lookup changes nothing, so
+/// nothing is undone.
+fn host_lookup<T>(result: Result<T, Errno>) -> Result<T, Errno> {
+    #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+    if matches!(result, Err(Errno::ENOSYS)) {
+        direct::leave_to_kernel_worker()?;
+    }
+    result
 }
 
 fn volume_identity(words: [u32; 8]) -> [u8; 32] {

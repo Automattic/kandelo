@@ -1420,22 +1420,6 @@ fn path_under_foreign(path: &[u8]) -> bool {
     })
 }
 
-/// Whether no path is served through host handles, so path syscalls can run
-/// in a process Worker. The kernel owns every path in every configuration;
-/// this asks whether the host also serves some of them: a host directory at
-/// `/`, or a host-backed mount.
-///
-/// A KIFS volume at `/` is not one of them. Its blocks are in host storage
-/// too, but a lookup reads them through the page cache, and one that misses
-/// it changes nothing before the kernel Worker runs it again.
-#[cfg(feature = "direct-entry")]
-pub fn no_path_uses_host_handles() -> bool {
-    is_enabled()
-        && host_root_handle().is_none()
-        && FOREIGN_MOUNTS.with(|prefixes| prefixes.is_empty())
-        && MOUNT_ROOTS.with(|roots| roots.is_empty())
-}
-
 /// Whether a KIFS volume is mounted at `/`.
 #[cfg(feature = "direct-entry")]
 pub fn is_kifs_root() -> bool {
@@ -7487,10 +7471,8 @@ pub(crate) mod tests {
         let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
         KifsNamespace::format(storage.clone(), DEFAULT_VOLUME_BLOCKS, [7; 32], kifs_mount::now_timestamp()).unwrap();
         mount_kifs_v3(Box::new(storage), [7; 32]).unwrap();
-        // Whether paths may be tried also depends on host mounts, which other
-        // tests register for the whole process; the guest tests check it.
         set_foreign_prefixes(b"/mnt/host");
-        assert!(is_kifs_root() && !no_path_uses_host_handles());
+        assert!(is_kifs_root());
 
         let handle = open(b"/file", O_CREAT | O_RDWR, 0o600, 0, 0).unwrap();
         // A host mount elsewhere does not matter to an open rootfs file.
