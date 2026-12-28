@@ -10,7 +10,26 @@ import type { ProcessMetadataEntry } from "../process-metadata-entry";
 export interface MachineCheckpoint {
   /** `CentralizedKernelWorker.checkpointKernelMemory`. */
   kernelMemory: Uint8Array;
+  hostInput: HostInputCheckpoint;
   processes: ProcessCheckpoint[];
+}
+
+/**
+ * How the frozen host routed the PTYs it created, and what it had yet to
+ * give the kernel. The kernel memory holds each PTY, and the pipe of each
+ * process that reads the host's standard input with the bytes no program
+ * has read yet; this names the PTYs by index.
+ */
+export interface HostInputCheckpoint {
+  /** The PTY the host created for each process it started on one. */
+  ptys: [pid: number, ptyIndex: number][];
+  /**
+   * Each request of the owner that was open, by its number, and the bytes
+   * of its record that the kernel had not taken, if any. The kernel memory
+   * holds the request under that number, and keeps only one that gives a
+   * program its input (`MachineRequests::restored`).
+   */
+  requests: [id: number, unsent: Uint8Array][];
 }
 
 /** What `clone` gave one thread. The kernel memory holds the thread and its

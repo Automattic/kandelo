@@ -15,10 +15,12 @@ let ticker: ReturnType<typeof compileSdkFixture>;
 let clock: ReturnType<typeof compileSdkFixture>;
 let timer: ReturnType<typeof compileSdkFixture>;
 let file: ReturnType<typeof compileSdkFixture>;
+let input: ReturnType<typeof compileSdkFixture>;
 let readerImage: Uint8Array;
 const READER = "/bin/reader";
 const READER_FILES = 2000;
 const BETWEEN_HOSTS_MS = 1000;
+const NO_HOST_INPUT = { ptys: [], requests: [] };
 
 beforeAll(async () => {
   const reader = compileSdkFixture(new URL("./fixtures/machine-restore-reader.c", import.meta.url), [], { forkInstrument: true });
@@ -39,6 +41,7 @@ beforeAll(async () => {
   clock = compileSdkFixture(new URL("./fixtures/machine-restore-clock.c", import.meta.url), [], { forkInstrument: true });
   timer = compileSdkFixture(new URL("./fixtures/machine-restore-timer.c", import.meta.url), [], { forkInstrument: true });
   file = compileSdkFixture(new URL("./fixtures/machine-restore-file.c", import.meta.url), [], { forkInstrument: true });
+  input = compileSdkFixture(new URL("./fixtures/machine-restore-input.c", import.meta.url), [], { forkInstrument: true });
 }, 600_000);
 
 afterAll(() => {
@@ -47,6 +50,7 @@ afterAll(() => {
   clock?.cleanup();
   timer?.cleanup();
   file?.cleanup();
+  input?.cleanup();
 });
 
 /** Each thread's counts, in the order printed. */
@@ -201,6 +205,61 @@ describe.each([
     }
   }, 60_000);
 
+  const line = new TextEncoder().encode("foo\n");
+  it.each<[string, string[], boolean, (host: NodeKernelHost, pid: number) => void, (host: NodeKernelHost, pid: number) => void, string]>([
+    ["input and output of the PTY of a process", [], true, () => {}, (host, pid) => host.ptyWrite(pid, line), "got foo"],
+    ["input to the host pipe on descriptor 0", [], false, () => {}, (host, pid) => host.appendStdinData(pid, line), "got foo"],
+    [
+      "the input that the host pipe had not accepted before the freeze", ["count"], false,
+      (host, pid) => host.setStdinData(pid, new Uint8Array(200_000)),
+      // The new owner's requests must not take the number of the kept one.
+      (host) => { for (let request = 0; request < 16; request++) void host.statVfsPath("/"); }, "read 200000",
+    ],
+  ])("delivers %s", async (_name, args, pty, beforeFreeze, afterThaw, expected) => {
+    let first = "";
+    const source = new NodeKernelHost({
+      maxWorkers: 8, directSyscalls,
+      onStdout: (_pid, data) => { first += new TextDecoder().decode(data); },
+      onPtyOutput: (_pid, data) => { first += new TextDecoder().decode(data); },
+    });
+    await source.init();
+    let checkpoint;
+    let pid!: number;
+    try {
+      const bytes = readFileSync(input.programPath);
+      void source.spawn(
+        bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), [input.programPath, ...args],
+        { pty, onStarted: (started) => { pid = started; } },
+      ).catch(() => {});
+      while (!first.includes("ready")) await new Promise((resolve) => setTimeout(resolve, 5));
+      beforeFreeze(source, pid);
+      await source.freeze(20_000);
+      checkpoint = await source.checkpoint();
+    } finally {
+      await source.destroy();
+    }
+
+    let second = "";
+    let exited!: (status: number) => void;
+    const exit = new Promise<number>((resolve) => { exited = resolve; });
+    const target = new NodeKernelHost({
+      maxWorkers: 8, directSyscalls,
+      restore: { checkpoint, timeoutMs: 20_000 },
+      onStdout: (_pid, data) => { second += new TextDecoder().decode(data); },
+      onPtyOutput: (_pid, data) => { second += new TextDecoder().decode(data); },
+      onProcessEvent: (event) => { if (event.kind === "exit" && event.pid === pid) exited(event.exitStatus!); },
+    });
+    try {
+      await target.init();
+      await target.thaw();
+      afterThaw(target, pid);
+      expect(await exit).toBe(0);
+      expect(second).toContain(expected);
+    } finally {
+      await target.destroy();
+    }
+  }, 60_000);
+
   it("continues the monotonic clock from its last reading, and does not count the time between the hosts", async () => {
     const readings = (output: string) => output.split("\n").slice(0, -1).map(Number);
     let first = "";
@@ -339,7 +398,7 @@ describe.each([
 it("refuses a kernel memory that is not a whole number of pages", async () => {
   const target = new NodeKernelHost({
     maxWorkers: 8, directSyscalls: false,
-    restore: { checkpoint: { kernelMemory: new Uint8Array(1), processes: [] }, timeoutMs: 20_000 },
+    restore: { checkpoint: { kernelMemory: new Uint8Array(1), hostInput: NO_HOST_INPUT, processes: [] }, timeoutMs: 20_000 },
   });
   try {
     await expect(target.init()).rejects.toThrow("cannot restore a 1-byte kernel memory");
@@ -353,7 +412,7 @@ it("refuses a machine whose root is a persistent volume", async () => {
   const target = new NodeKernelHost({
     maxWorkers: 8, directSyscalls: false, rootfsImage: readerImage,
     experimentalResizablePersistencePath: join(directory, "foo"),
-    restore: { checkpoint: { kernelMemory: new Uint8Array(1), processes: [] }, timeoutMs: 20_000 },
+    restore: { checkpoint: { kernelMemory: new Uint8Array(1), hostInput: NO_HOST_INPUT, processes: [] }, timeoutMs: 20_000 },
   });
   try {
     await expect(target.init()).rejects.toThrow("restoring a machine whose / is a persistent volume is not supported");

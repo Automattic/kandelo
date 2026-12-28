@@ -727,6 +727,16 @@ impl MachineRequests {
         }
     }
 
+    /// A new host runs a copy of this memory. All requests end but those that
+    /// give a program its input: the new host has the rest of their bytes.
+    pub fn restored(&mut self) {
+        while let Some(id) = self.requests.iter().find_map(|(id, request)| {
+            (!matches!(request.kind, Kind::GiveInput { .. })).then_some(*id)
+        }) {
+            self.end(id);
+        }
+    }
+
     /// Put the next bytes of the answer to request `id` in `out`. Returns how
     /// many, and whether the answer ends with them. The request ends then, and
     /// with any error but `EAGAIN`: a notice says when to ask again.
@@ -1241,6 +1251,31 @@ mod tests {
         read.extend(drain(pipe, usize::MAX >> 40));
         assert_eq!(read, [&bytes[..], b"later"].concat());
         assert_eq!(machine.ask(&give(pid, b"x", false), 4096), Err(Errno::EPIPE), "it has ended");
+        assert!(machine.requests.requests.is_empty());
+    }
+
+    #[test]
+    fn a_restore_keeps_only_the_requests_that_give_input() {
+        let mut machine = Machine::new();
+        let (pid, pipe) = reader(&mut machine);
+        let bytes = alloc::vec![7; crate::pipe::DEFAULT_PIPE_CAPACITY + 5];
+        let request = give(pid, &bytes, true);
+        let split = request.len() - 2;
+        assert_eq!(machine.begin(1, &request[..split]), Err(Errno::EAGAIN));
+        assert_eq!(machine.begin(2, &record(wire::KIND_WATCH, b"/", [0; 4])), Ok(true));
+        assert_eq!(machine.piece(2, 4096), Err(Errno::EAGAIN));
+        notified();
+
+        machine.requests.restored();
+
+        assert_eq!(machine.piece(2, 4096), Err(Errno::ESRCH));
+        let mut read = drain(pipe, usize::MAX >> 40);
+        assert_eq!(notified(), [1]);
+        assert_eq!(machine.requests.answer(1, &mut machine.table, &mut machine.host, &mut [0; 4096]), Ok((0, false)));
+        assert_eq!(machine.begin(1, &request[split..]), Ok(true));
+        assert_eq!(machine.piece(1, 4096), Ok((Vec::new(), true)));
+        read.extend(drain(pipe, usize::MAX >> 40));
+        assert_eq!(read, bytes);
         assert!(machine.requests.requests.is_empty());
     }
 

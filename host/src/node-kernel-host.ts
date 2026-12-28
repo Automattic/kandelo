@@ -534,6 +534,7 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
           this.options.maxProcessMemoryBytes
           ?? maxWorkers * maxPages * WASM_PAGE_SIZE;
         this.maxVfsFileReadBytes = selectVfsFileReadBytes(this.options.maxVfsFileReadBytes, this.options.kernelMaxPages);
+        if (this.options.restore) this.countRequestsAbove(this.options.restore.checkpoint);
         const initMsg: MainToKernelMessage = {
           type: "init",
           observeProcessGenerations: typeof this.options.onProcessGenerationEvent === "function",

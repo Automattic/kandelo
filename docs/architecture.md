@@ -1630,6 +1630,21 @@ opened again: a file mapping of a host file, a pipe the host owns, the
 bytes of a program the host supplied, and a descriptor in transit between
 two processes.
 
+The host sends the output of a PTY to the owner of the process it created
+that PTY for. The kernel memory holds each PTY, and each pipe that gives a
+process the host's standard input with the bytes no program has read yet. The
+checkpoint carries which PTY belongs to which process (`HostInputCheckpoint`
+in `host/src/migration/checkpoint.ts`). The new host sends the output of each
+PTY as the frozen host did.
+
+The owner gives standard input in a request, and the frozen host holds the
+bytes of it that the kernel has not taken. The checkpoint carries each open
+request of the owner with those bytes. `kernel_freeze_restored` keeps a
+request that gives a program its input and ends every other one, such as a
+file watch or a stream of the exchange: the owner that asked is gone. The
+new host gives the kernel the rest of the input, and its owner numbers its
+own requests above the kept ones.
+
 The monotonic clock of each host has its own origin, and the kernel holds
 its deadlines on the clock of the frozen host. The kernel records the
 `CLOCK_MONOTONIC` reading at each park, and no task reads the clock after

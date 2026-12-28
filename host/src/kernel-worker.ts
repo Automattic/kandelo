@@ -18,7 +18,7 @@ import { sharedMemoryProgramPath, MemoryGroupSourceDigests } from './shared-memo
 import type { HostDiagnostic } from "./host-diagnostic.js";
 import { readRecordFields } from "./kernel-record";
 import { decodeThreadLaunch, type KernelThreadLaunch, type KernelThreadSlot } from './thread-slots';
-import type { ThreadCheckpoint } from './migration/checkpoint';
+import type { HostInputCheckpoint, ThreadCheckpoint } from './migration/checkpoint';
 import { decodeProcessLayout, type ProcessLayout, type ProcessMemoryLimits } from './process-layout';
 import { retryKernelEntryResult } from './kernel-entry-retry';
 import { GroupProcessAddressSpace, ProcessAddressFault, type NativeI32Observation } from "./process-address-space";
@@ -82,7 +82,8 @@ import {
   type StagedRootfsImageStorage, type StagedRootfsImageProgress, type TemporaryImageStorage,
 } from "./vfs/staged-rootfs-image";
 import {
-  encodeMachineRequest, isAbsent, MACHINE_REQUEST, MachineRequestError, readFileAnswer, type MachineAnswerListener,
+  encodeMachineRequest, isAbsent, MACHINE_REQUEST, MachineRequestError, readFileAnswer, WORKER_REQUEST_IDS,
+  type MachineAnswerListener,
 } from "./machine-request";
 
 import { LongTimeouts } from "./long-timeout";
@@ -3122,8 +3123,7 @@ export class CentralizedKernelWorker {
 
   /** Ask for this Worker what the machine's owner could ask. */
   askMachine(kind: number, name: string, values?: readonly number[], body?: Uint8Array): Promise<Uint8Array[]> {
-    // The owner counts from 1 and does not come this far.
-    const id = 0x8000_0000 + (this.#ownMachineRequests++ & 0x7fff_ffff);
+    const id = WORKER_REQUEST_IDS + (this.#ownMachineRequests++ & 0x7fff_ffff);
     const all: Uint8Array[] = [];
     return new Promise((resolve, reject) => {
       this.machineRequest(id, encodeMachineRequest(kind, name, values, body), (pieces, end) => {
@@ -4215,6 +4215,38 @@ export class CentralizedKernelWorker {
         this.#settleCompleteFreeze(entry);
         return undefined;
       });
+    });
+  }
+
+  /** Which PTY this host created for which process, and what it had yet to
+   * give the kernel of each open request, for a copy of the frozen machine. */
+  checkpointHostInput(): HostInputCheckpoint {
+    return {
+      ptys: [...this.ptyIndexByPid],
+      requests: [...this.#machineAnswers].map(([id, { unsent }]) => [id, unsent?.slice() ?? new Uint8Array()]),
+    };
+  }
+
+  /**
+   * Route the PTYs of a restored machine as the frozen host did, and go on
+   * with the requests that the kernel kept. `onPtyOutput` receives the
+   * output of each PTY with the pid the host created it for. Nobody waits
+   * for the answer to a request of the frozen host. The kernel knows none
+   * that it ended (`kernel_freeze_restored`), and this forgets it then.
+   */
+  restoreHostInput(checkpoint: HostInputCheckpoint, onPtyOutput: (pid: number, data: Uint8Array) => void): void {
+    for (const [pid, ptyIndex] of checkpoint.ptys) {
+      this.ptyIndexByPid.set(pid, ptyIndex);
+      this.activePtyIndices.add(ptyIndex);
+      this.onPtyOutput(ptyIndex, (data) => onPtyOutput(pid, data));
+    }
+    this.#runOrDeferKernelEntry("restored machine requests", (entry) => {
+      for (const [id, unsent] of checkpoint.requests) {
+        if (id >= WORKER_REQUEST_IDS) this.#ownMachineRequests = Math.max(this.#ownMachineRequests, id - WORKER_REQUEST_IDS + 1);
+        this.#machineAnswers.set(id, { listener: () => {}, unsent: unsent.byteLength > 0 ? unsent : undefined });
+        this.#goOnWithMachineRequestWithinKernelEntry(id, entry);
+      }
+      return undefined;
     });
   }
 

@@ -8,6 +8,9 @@ import { ERRNO, MACHINE_REQUEST_WIRE as WIRE, STRUCT_SIZE_WASM_STAT } from "./ge
 import type { VfsChangeEvent } from "./vfs/types";
 import type { VfsDirEntrySnapshot, VfsPathStat } from "./vfs/vfs";
 
+/** The kernel Worker numbers its own requests from here, and their owner below. */
+export const WORKER_REQUEST_IDS = 0x8000_0000;
+
 /** To the kernel Worker: `record` is for the kernel. */
 export interface MachineRequestMessage {
   type: "machine_request";

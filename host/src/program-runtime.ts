@@ -17,7 +17,7 @@ import type { CentralizedKernelWorker, CentralizedKernelCallbacks } from "./kern
 import type { PtyOutputMessage } from "./kernel-protocol-shared";
 import { isGone, MACHINE_REQUEST } from "./machine-request";
 import type { MemoryGroupLaunch } from "./memory-group-launch";
-import type { ProcessCheckpoint } from "./migration/checkpoint";
+import type { MachineCheckpoint, ProcessCheckpoint } from "./migration/checkpoint";
 import { OwnedJobs } from "./owned-jobs";
 import { ProcessGenerationObservations, type ProcessGenerationEventData } from "./process-generation-observation";
 import {
@@ -307,9 +307,10 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
     });
   }
 
-  /** Rebuild the Worker of each process of a restored machine, then of each
-   * of its other threads. */
-  async restore(processes: readonly ProcessCheckpoint[]): Promise<void> {
+  /** Route input as the frozen host did, then rebuild the Worker of each
+   * process of a restored machine, then of each of its other threads. */
+  async restore({ hostInput, processes }: MachineCheckpoint): Promise<void> {
+    this.#platform.kernel().restoreHostInput(hostInput, (pid, data) => this.#platform.post({ type: "pty_output", pid, data }));
     for (const process of processes) {
       await this.creators.run("a restored process Worker", () => this.#launcher.restore(process));
       for (const thread of process.threads) {

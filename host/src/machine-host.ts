@@ -26,7 +26,7 @@ import {
 import {
   AnswerReader, buffersToTransfer, encodeMachineRequest, halves, isAbsent, isGone, joinPieces, MACHINE_REQUEST,
   MachineRequestError, readChanges, readDescription,
-  readFileAnswer, readListing,
+  readFileAnswer, readListing, WORKER_REQUEST_IDS,
 } from "./machine-request";
 import type { MemoryGroupMachineOptions } from "./memory-group-launch";
 import { validateMemoryGroupUsageList, type MemoryGroupUsage } from "./memory-group-usage";
@@ -168,6 +168,15 @@ export abstract class MachineHost<Own extends { type: string }> {
   protected exitSequence = 0;
 
   protected nextRequestId = 1;
+
+  /** The kernel of a restored machine keeps requests of the frozen owner
+   * under their numbers. Count above them. */
+  protected countRequestsAbove({ hostInput }: MachineCheckpoint): void {
+    for (const [id] of hostInput.requests) {
+      if (id < WORKER_REQUEST_IDS) this.nextRequestId = Math.max(this.nextRequestId, id + 1);
+    }
+  }
+
   protected readonly pendingRequests = new Map<number, { resolve: (val: any) => void; reject: (err: Error) => void }>();
   /** The answers of which more is to come. */
   readonly #pieces = new Map<number, Uint8Array[]>();

@@ -548,7 +548,7 @@ async function handleInit(msg: InitMessage) {
   await kernelWorker.sessionLinks.start(msg.remoteNetwork);
 
   if (msg.restore) {
-    await runtime.restore(msg.restore.checkpoint.processes);
+    await runtime.restore(msg.restore.checkpoint);
     await everyThreadParked;
   }
 
@@ -827,7 +827,9 @@ port.on("message", (msg: MainToKernelMessage) => {
       break;
     case "checkpoint":
       void kernelWorker.checkpointKernelMemory().then((kernelMemory) => {
-        const checkpoint: MachineCheckpoint = { kernelMemory, processes: runtime.checkpoint() };
+        const checkpoint: MachineCheckpoint = {
+          kernelMemory, hostInput: kernelWorker.checkpointHostInput(), processes: runtime.checkpoint(),
+        };
         post({ type: "response", requestId: msg.requestId, result: checkpoint },
           [kernelMemory, ...checkpoint.processes.map((process) => process.memory)]
             .map((bytes) => bytes.buffer as ArrayBuffer));
