@@ -32,6 +32,10 @@ inline constexpr char kUndefinedBindingSuffix[] = " is not defined";
 // key as V8 prints keys. V8 prints the doubled spaces in the two
 // "adding property" texts.
 inline constexpr char kRedefineDisallowed[] = "Cannot redefine property: {0}";
+// V8 reports a property read or write on undefined or null by the operation:
+// {0} is the key as V8 prints keys, {1} is "undefined" or "null".
+inline constexpr char kNullishPropertyRead[] = "Cannot read properties of {1} (reading '{0}')";
+inline constexpr char kNullishPropertyWrite[] = "Cannot set properties of {1} (setting '{0}')";
 inline constexpr char kProxyDefinePropertyNonConfigurable[] =
     "'defineProperty' on proxy: trap returned truish for defining non-configurable "
     "property '{0}' which is either non-existent or configurable in the proxy target";
