@@ -1495,10 +1495,9 @@ module exports a mutable `i32` global named `__kandelo_checkpoint_cover_v1`.
 The host writes 1 into it before it enters `_start` or a thread start
 function. The instrumenter replaces each call to the covered import with
 the calling frame's own coverage. The host's own answer is 1 in a Worker
-whose program resumes on demand and has its memory to itself, and 0
+whose program resumes on demand and does not borrow its memory, and 0
 otherwise: for a program without fork instrumentation or built with
-`--resume replay`, a vfork child before `exec`, and a process in a memory
-group.
+`--resume replay`, and a vfork child before `exec`.
 
 A module imports only the functions it calls, and the exported global is
 optional: admission requires no export. Admission refuses an unknown name,

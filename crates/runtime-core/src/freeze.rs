@@ -31,10 +31,8 @@ pub enum Pending {
     Running = 0,
     /// Its process is stopped; its threads are held until `SIGCONT`.
     Stopped = 1,
-    /// Its process shares one memory with other processes.
-    MemoryGroup = 2,
     /// Its process borrows its vfork parent's memory until it execs.
-    VforkChild = 3,
+    VforkChild = 2,
 }
 
 pub struct Freeze {
@@ -93,11 +91,18 @@ impl Freeze {
         self.restart.retain(|&(of, _)| of != pid);
     }
 
+    /// The request a completion of a task's call would carry now.
+    pub fn request(&self, pid: u32, tid: u32) -> u32 {
+        let unwind = if self.armed { checkpoint_v1::REQUEST_UNWIND } else { 0 };
+        let restart = if self.restart.contains(&(pid, tid)) { checkpoint_v1::REQUEST_RESTART } else { 0 };
+        unwind | restart
+    }
+
     /// The request for one completion of a task's call.
     pub fn take_request(&mut self, pid: u32, tid: u32) -> u32 {
-        let unwind = if self.armed { checkpoint_v1::REQUEST_UNWIND } else { 0 };
-        let restart = if self.restart.remove(&(pid, tid)) { checkpoint_v1::REQUEST_RESTART } else { 0 };
-        unwind | restart
+        let request = self.request(pid, tid);
+        self.restart.remove(&(pid, tid));
+        request
     }
 
     /// A task's stack is stored. Returns whether its thread has to wait for
@@ -122,8 +127,6 @@ impl Freeze {
                 Pending::Stopped
             } else if proc.vfork_child {
                 Pending::VforkChild
-            } else if matches!(table.memory_group_task(proc.pid, proc.pid), Ok(Some(_))) {
-                Pending::MemoryGroup
             } else {
                 Pending::Running
             };
@@ -198,6 +201,19 @@ mod tests {
         freeze.interrupted(7, 8);
         freeze.forget_restart(7, 8);
         assert_eq!(freeze.take_request(7, 8), checkpoint_v1::REQUEST_UNWIND);
+    }
+
+    #[test]
+    fn reading_a_request_keeps_the_restart_for_the_completion() {
+        let mut freeze = Freeze::new();
+        freeze.arm().unwrap();
+        assert_eq!(freeze.request(7, 8), checkpoint_v1::REQUEST_UNWIND);
+        freeze.interrupted(7, 8);
+        let both = checkpoint_v1::REQUEST_UNWIND | checkpoint_v1::REQUEST_RESTART;
+        assert_eq!(freeze.request(7, 8), both);
+        assert_eq!(freeze.request(7, 8), both);
+        assert_eq!(freeze.take_request(7, 8), both);
+        assert_eq!(freeze.request(7, 8), checkpoint_v1::REQUEST_UNWIND);
     }
 
     #[test]

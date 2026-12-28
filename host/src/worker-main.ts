@@ -442,8 +442,9 @@ export function parkCheckpointedThread(
   memory: ProcessMemorySource,
   channelOffset: number,
   label: string,
+  groupedWait32?: GroupedWorkerWait32,
 ): void {
-  const channel = new WorkerChannelIPC(memory, channelOffset);
+  const channel = new WorkerChannelIPC(memory, channelOffset, groupedWait32);
   const view = channel.view();
   view.setInt32(channelOffset + CH_SYSCALL, CHECKPOINT_PARK_SYSCALL, true);
   for (let i = 0; i < 6; i++) {
@@ -477,9 +478,8 @@ interface CheckpointCapture {
 
 /**
  * `coordinator` is undefined for a Worker that cannot store a stack: one
- * without on-demand fork instrumentation, a vfork child on its parent's
- * memory, or a process in a memory group. libc asks `covered` first, so
- * `unwind` is then never reached.
+ * without on-demand fork instrumentation, or a vfork child on its parent's
+ * memory. libc asks `covered` first, so `unwind` is then never reached.
  *
  * `acquire` takes the fork archive reader that `release` gives back. It
  * must not wait for the archive writer: a peer parked in the same freeze
@@ -490,6 +490,7 @@ function checkpointCapture(options: {
   readonly coordinator: () => ForkProcessContinuationCoordinator | undefined;
   readonly memory: ProcessMemorySource;
   readonly channelOffset: number;
+  readonly groupedWait32?: GroupedWorkerWait32;
   readonly acquire: () => void;
   readonly release: () => void;
   readonly addRecords: () => void;
@@ -541,7 +542,7 @@ function checkpointCapture(options: {
     park: (): void => {
       const continuation = coordinator();
       continuation.sealCapture();
-      parkCheckpointedThread(options.memory, options.channelOffset, options.label);
+      parkCheckpointedThread(options.memory, options.channelOffset, options.label, options.groupedWait32);
       continuation.beginParentReplay();
     },
   };
@@ -4361,12 +4362,13 @@ export async function centralizedWorkerMain(
         }
       };
 
-      const checkpointCovered = resumesOnDemand && !borrowedForkChild && !grouped;
+      const checkpointCovered = resumesOnDemand && !borrowedForkChild;
       const checkpoint = checkpointCapture({
         label: `pid=${pid}`,
         coordinator: () => checkpointCovered ? processContinuation : undefined,
         memory,
         channelOffset,
+        groupedWait32: grouped?.wait32,
         acquire: (): void => {
           if (!processDlopenSupport || !processTableReplication) {
             throw new Error(`pid=${pid}: fork archive owner is not initialized`);
@@ -6024,12 +6026,13 @@ export async function centralizedThreadWorkerMain(
     const threadForkUnwindTag = createForkUnwindTag();
     // See the process worker's resumePrograms.
     const threadResumePrograms = new ForkResumePrograms();
-    const threadCheckpointCovered = threadResumesOnDemand && !grouped;
+    const threadCheckpointCovered = threadResumesOnDemand;
     const threadCheckpoint = checkpointCapture({
       label: `pid=${pid} tid=${tid}`,
       coordinator: () => threadCheckpointCovered ? threadProcessContinuation ?? undefined : undefined,
       memory,
       channelOffset,
+      groupedWait32: grouped?.wait32,
       acquire: (): void => {
         acquirePthreadForkLock();
         threadTableReplication?.reconcileUnderLock();

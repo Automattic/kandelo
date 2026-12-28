@@ -11,6 +11,7 @@ use crate::{
     process_table::ProcessTable,
 };
 use wasm_posix_shared::group_storage::status as S;
+use wasm_posix_shared::program_extensions::checkpoint_v1;
 use wasm_posix_shared::{ChannelStatus, Errno, Syscall, channel as C, memory_group::ReceiptRecord};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -305,8 +306,7 @@ impl ProcessTable {
             admission,
             binding.channel + C::REQUEST_FLAGS_OFFSET as u32,
         )?;
-        let known = C::REQUEST_FLAGS_KNOWN_MASK
-            | wasm_posix_shared::program_extensions::checkpoint_v1::REQUEST_FLAG;
+        let known = C::REQUEST_FLAGS_KNOWN_MASK | checkpoint_v1::REQUEST_FLAG;
         let invalid = flags & !known != 0
             || flags & C::REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED != 0
                 && flags & C::REQUEST_FLAG_CANCELLATION_POINT == 0
@@ -317,6 +317,8 @@ impl ProcessTable {
         // Host ACK alone cannot prove that the guest already read it.
         binding.signal = None;
         binding.signal_written = false;
+        // The prior completion carried any restart a machine freeze owed.
+        crate::freeze::with(|freeze| freeze.take_request(receipt.pid, receipt.tid));
         let automatic = invalid || binding.process_exit || binding.exec_retired;
         binding.call = Some(Call {
             token,
@@ -573,9 +575,20 @@ impl ProcessTable {
         let signum = binding.signal.map_or(0, |signal| signal.signum);
         if !binding.signal_written {
             let mut bytes = [0; C::SIG_AREA_SIZE];
+            let mut rewrite = false;
             if let Some(signal) = binding.signal {
                 let encoded = crate::process_wire::encode_signal_delivery_record(signal);
                 bytes[..encoded.len()].copy_from_slice(&encoded);
+            } else if binding.call.is_some_and(|call| call.flags & checkpoint_v1::REQUEST_FLAG != 0) {
+                // A record with no caught signal carries the machine
+                // freeze's request in its handler word (crate::freeze). A
+                // preflight prepares the record of a call that is still
+                // blocked, and the request can change until the call
+                // completes, so every preparation writes it again.
+                let request = crate::freeze::with(|freeze| freeze.request(receipt.pid, receipt.tid));
+                let handler = C::SIG_HANDLER - C::SIG_BASE;
+                bytes[handler..handler + 4].copy_from_slice(&request.to_le_bytes());
+                rewrite = true;
             }
             let (store, admission) = self.memory_groups().storage_owner(receipt)?;
             let written = store.write_completion_signal(
@@ -591,7 +604,7 @@ impl ProcessTable {
                 self.fail_group_completion_image(receipt, host)?;
                 return Err(Errno::EIO);
             }
-            binding.signal_written = true;
+            binding.signal_written = !rewrite;
             self.set_completion_binding(binding);
         }
         Ok(signum)

@@ -453,8 +453,7 @@ const SYS_EXIT = ABI_SYSCALLS.Exit;
 const SYS_EXIT_GROUP = ABI_SYSCALLS.ExitGroup;
 /** `runtime_core::freeze::Pending`, by its value. */
 const FREEZE_PENDING_REASONS = [
-  "running", "its process is stopped", "its process shares a memory group",
-  "its process borrows its vfork parent's memory",
+  "running", "its process is stopped", "its process borrows its vfork parent's memory",
 ] as const;
 /** With its own number, a thread is told that its wait is over. */
 const SYS_THREAD_CANCEL = ABI_SYSCALLS.ThreadCancel;
@@ -9144,7 +9143,7 @@ export class CentralizedKernelWorker {
         if (record) lease.copyFrom(record, CH_DATA, 0, record.byteLength);
         const options = (record ? SERVE_CALL.record : 0) | (signals ? SERVE_CALL.signals : 0) | (grouped ? 0 : SERVE_CALL.settle)
           | ((requestFlags & CANCEL_WAKES) === CANCEL_WAKES ? SERVE_CALL.cancel_wakes : 0)
-          | (signals && (requestFlags & CHECKPOINT_REQUEST_FLAG) !== 0 ? SERVE_CALL.checkpoint : 0);
+          | ((requestFlags & CHECKPOINT_REQUEST_FLAG) !== 0 ? SERVE_CALL.checkpoint : 0);
         served = this.#invokeEntryScratchExport(entry, lease, "kernel_serve_call",
           [lease.exportPointer(0, CH_TOTAL_SIZE), CH_TOTAL_SIZE, channel.pid, tid, options]) as number;
         if (served < 0 || served >= SERVE_CALL.ended) return;

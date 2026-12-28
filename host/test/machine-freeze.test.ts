@@ -1,7 +1,10 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { NodeKernelHost } from "../src/node-kernel-host";
+import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
+import { groupedFixture } from "./support/grouped-fixture";
+import { TEST_MEMORY_GROUPS, memoryGroupOfPages } from "./support/memory-group";
 
 // A machine freeze (docs/architecture.md, "Machine freeze") through the
 // normal SDK, libc glue, Node host and shipped kernel: every guest thread
@@ -33,21 +36,33 @@ interface Machine {
   lines(count: number): Promise<void>;
 }
 
-async function start(programPath: string, argv: string[], directSyscalls: boolean): Promise<Machine> {
+async function start(programPath: string, argv: string[], directSyscalls: boolean, grouped: boolean): Promise<Machine> {
   let output = "";
+  let rootfsImage: Uint8Array | undefined;
+  if (grouped) {
+    const image = KandeloImageFs.create();
+    image.mkdir("/tmp", 0o1777);
+    rootfsImage = await image.saveImage();
+    image.reset();
+  }
   const host = new NodeKernelHost({
     maxWorkers: 8,
     directSyscalls,
+    ...(grouped ? { rootfsImage, maxPages: 2048, kernelMaxPages: 1024, memoryGroups: TEST_MEMORY_GROUPS } : {}),
     onStdout: (_pid, data) => { output += new TextDecoder().decode(data); },
   });
   await host.init();
   let started!: (pid: number) => void;
   const pid = new Promise<number>((resolve) => { started = resolve; });
-  const bytes = readFileSync(programPath);
+  const ordinary = readFileSync(programPath);
+  const bytes = grouped ? groupedFixture(ordinary) : ordinary;
   const exit = host.spawn(
     bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
     [programPath, ...argv],
-    { onStarted: started },
+    {
+      onStarted: started,
+      ...(grouped ? { memoryGroup: memoryGroupOfPages(2048, { maximumProcesses: 8, maximumTasks: 16 }) } : {}),
+    },
   );
   const count = (): number => output.split("\n").length - 1;
   return {
@@ -73,11 +88,12 @@ function expectContiguous(output: string): void {
 }
 
 describe.each([
-  ["with the in-thread kernel", true],
-  ["on the channel alone", false],
-])("a machine freeze %s", (_label, directSyscalls) => {
+  ["with the in-thread kernel", true, false],
+  ["on the channel alone", false, false],
+  ["in a memory group", true, true],
+])("a machine freeze %s", (_label, directSyscalls, grouped) => {
   it("parks every thread, runs nothing while frozen, and loses no step after the thaw", async () => {
-    const machine = await start(ticker.programPath, [], directSyscalls);
+    const machine = await start(ticker.programPath, [], directSyscalls, grouped);
     try {
       await machine.lines(20);
       for (let round = 0; round < 3; round++) {
@@ -96,7 +112,7 @@ describe.each([
   }, 120_000);
 
   it("reaches threads blocked without a timeout, and each blocked call runs again unseen", async () => {
-    const machine = await start(blocked.programPath, [], directSyscalls);
+    const machine = await start(blocked.programPath, [], directSyscalls, grouped);
     try {
       await machine.lines(1);
       // Let every thread, and the child, block.
@@ -114,7 +130,7 @@ describe.each([
   }, 120_000);
 
   it("keeps the deadline of a timed poll that it ends and runs again", async () => {
-    const machine = await start(timed.programPath, [], directSyscalls);
+    const machine = await start(timed.programPath, [], directSyscalls, grouped);
     try {
       await machine.lines(1);
       await new Promise((resolve) => setTimeout(resolve, 200));
@@ -133,7 +149,7 @@ describe.each([
   }, 120_000);
 
   it("names a thread that makes no syscall, thaws, and leaves the machine running", async () => {
-    const machine = await start(ticker.programPath, ["spin"], directSyscalls);
+    const machine = await start(ticker.programPath, ["spin"], directSyscalls, grouped);
     try {
       await machine.lines(20);
       await expect(machine.host.freeze(1_000)).rejects.toThrow(
@@ -148,7 +164,7 @@ describe.each([
   }, 120_000);
 
   it("completes when the last thread it waits for ends", async () => {
-    const machine = await start(ticker.programPath, ["spin"], directSyscalls);
+    const machine = await start(ticker.programPath, ["spin"], directSyscalls, grouped);
     try {
       await machine.lines(20);
       const frozen = machine.host.freeze(20_000);

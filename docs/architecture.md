@@ -1527,7 +1527,9 @@ and its time limit.
    channel, and its sleepers wake and submit their calls there.
 2. Each completion that delivers no caught signal takes a request from the
    kernel, which writes it into the completion's signal record. The request
-   of a marked task also carries the restart bit.
+   of a marked task also carries the restart bit. For a process in a memory
+   group the kernel writes that record each time it prepares it, and the
+   restart bit stays set until the thread's next call.
 3. libc reads the request after the syscall and calls the unwind import.
    The fork instrumentation stores the stack, as it does for `fork`, and
    the process Worker submits the park request on the thread's channel.
@@ -1553,7 +1555,6 @@ These threads never park:
   completion it reaches, as every thread of a program instrumented with
   `--resume replay` does;
 - a thread of a stopped process, which the kernel holds until `SIGCONT`;
-- a thread of a process in a memory group;
 - a vfork child that has not called `exec`, because it runs on its
   parent's memory;
 - a thread that waits for the answer to `posix_spawn` or for a
