@@ -17091,13 +17091,19 @@ fn resolve_unix_endpoint_id(
         if path_end == 0 {
             return Err(Errno::EINVAL);
         }
-        resolve_namespace_path(
+        let resolved = resolve_namespace_path(
             proc,
             host,
             &path_bytes[..path_end],
             PathResolveOptions::FOLLOW,
-        )?
-        .path
+        )?;
+        // POSIX connect() and sendto() fail with EACCES when "write access
+        // to the named socket is denied", as on macOS, Linux and the BSDs.
+        // Abstract names have no file and no permission bits.
+        if let Some(st) = resolved.stat.as_ref() {
+            check_access(proc, st, W_OK)?;
+        }
+        resolved.path
     };
     let registry = unsafe { crate::unix_socket::global_unix_socket_registry() };
     registry.lookup(&resolved).ok_or(Errno::ECONNREFUSED)
@@ -27024,6 +27030,60 @@ pub(crate) mod tests {
         let mut proc = Process::new(pid);
         set_test_credentials(&mut proc, 1000, 1000, 1000, 1000, &[]);
         proc
+    }
+
+    #[test]
+    fn unix_connect_and_sendto_need_write_access_to_the_socket_file() {
+        let _lock = UNIX_REGISTRY_LOCK.lock().unwrap();
+        let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
+        let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
+        crate::rootfs::reset();
+        crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
+        let mut root = Process::new(1);
+        let mut owner = user_process(9081);
+        let mut peer = user_process(9082);
+        let mut host = MockHostIO::new();
+
+        let sockaddr = |path: &[u8]| {
+            let mut addr = vec![0u8; 2 + path.len() + 1];
+            addr[0] = 1; // AF_UNIX
+            addr[2..2 + path.len()].copy_from_slice(path);
+            addr
+        };
+        let stream_path = b"/tmp/access_9081.sock";
+        let dgram_path = b"/tmp/access_9081.dgram";
+        for path in [stream_path.as_slice(), dgram_path.as_slice()] {
+            let resolved = crate::path::resolve_path(path, &owner.cwd);
+            unsafe { crate::unix_socket::global_unix_socket_registry() }.unregister(&resolved);
+        }
+        let stream = sockaddr(stream_path);
+        let dgram = sockaddr(dgram_path);
+
+        let listener = sys_socket(&mut owner, &mut host, 1, 1, 0).unwrap();
+        sys_bind(&mut owner, &mut host, listener, &stream).unwrap();
+        sys_listen(&mut owner, &mut host, listener, 5).unwrap();
+        let receiver = sys_socket(&mut owner, &mut host, 1, 2, 0).unwrap();
+        sys_bind(&mut owner, &mut host, receiver, &dgram).unwrap();
+        sys_chmod(&mut owner, &mut host, stream_path, 0).unwrap();
+        sys_chmod(&mut owner, &mut host, dgram_path, 0o500).unwrap();
+
+        let client = sys_socket(&mut peer, &mut host, 1, 1, 0).unwrap();
+        assert_eq!(sys_connect(&mut peer, &mut host, client, &stream), Err(Errno::EACCES));
+        let sender = sys_socket(&mut peer, &mut host, 1, 2, 0).unwrap();
+        assert_eq!(sys_sendto(&mut peer, &mut host, sender, b"x", 0, &dgram), Err(Errno::EACCES));
+        assert_eq!(sys_connect(&mut peer, &mut host, sender, &dgram), Err(Errno::EACCES));
+
+        // Write permission alone is enough, and root needs none.
+        sys_chmod(&mut owner, &mut host, stream_path, 0o200).unwrap();
+        sys_connect(&mut peer, &mut host, client, &stream).unwrap();
+        sys_chmod(&mut owner, &mut host, dgram_path, 0).unwrap();
+        let root_sender = sys_socket(&mut root, &mut host, 1, 2, 0).unwrap();
+        assert_eq!(sys_sendto(&mut root, &mut host, root_sender, b"x", 0, &dgram), Ok(1));
+
+        for path in [stream_path.as_slice(), dgram_path.as_slice()] {
+            let resolved = crate::path::resolve_path(path, &owner.cwd);
+            unsafe { crate::unix_socket::global_unix_socket_registry() }.unregister(&resolved);
+        }
     }
 
     #[test]
