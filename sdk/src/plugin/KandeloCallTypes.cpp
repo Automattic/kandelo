@@ -17,9 +17,7 @@
 //    so the optimizer sees the same IR as an ordinary build. Metadata on
 //    calls survives inlining and cloning.
 // 2. Optimizer last (just before code generation): describe every remaining
-//    call, every function's type ids, every vtable slot, constant and
-//    pass-through call arguments, and which call sites stay reachable when
-//    one integer parameter has a known value. The AST half
+//    call, every function's type ids and every vtable slot. The AST half
 //    (KandeloFnCasts.cpp, same dylib and process) appends its lines.
 //
 // Output: the text below is carried by a Wasm custom section named
@@ -48,27 +46,20 @@
 //        an internal-linkage type id is `L:<module-id>:<n>`, n numbering the
 //        module's distinct ids in first-use order
 //   V	fn	classid	offset               vtable slot
-//   C	fn	site	callee               direct call (aliases resolved)
-//   S	fn	site	wasm-sig	icall	typeid
-//   S	fn	site	wasm-sig	vcall	classid	offset
-//   S	fn	site	wasm-sig	untyped
-//   A	fn	site	arg	c	width	value   constant integer argument (unsigned)
-//   A	fn	site	arg	p	param            argument is the caller's parameter
-//   K	fn	param	width	value|*	sites   call sites reachable from entry
-//        when the parameter equals value (`*` = equals none of the values
-//        the function compares it with). Absent = every site reachable.
+//   C		site	callee               direct call (aliases resolved)
+//   S		site	wasm-sig	icall	typeid
+//   S		site	wasm-sig	vcall	classid	offset
+//   S		site	wasm-sig	untyped
+//        The empty field once repeated the enclosing function's name, which
+//        its F line gives. WHY not: a C++ name can take tens of kilobytes,
+//        and a function has many calls.
 //   D	fn	nindirect	ncalls
 //   R	registry	fn|*|?   a callback passed to a standard registration
 //        API (* = not a known function, ? = the API's address escapes); a
 //        third field is the function's linked name, as in F
 //   R	registry	%N	mangled-fn   the enclosing function forwards its
 //        parameter N to a registration API
-//   X	fn	kind	detail   where an address-taken function's address goes:
-//        field <struct>:<index> (stored into a struct field, or a struct
-//        field of a global initializer), arg <callee>:<index>, ret,
-//        global <name> (a non-struct global initializer), other
-//   P	fn	param	kind	detail   the same for a pointer parameter's value
-//   Y	fn	site	kind	detail   where an indirect call's callee was loaded
+//   Y		site	kind	detail   where an indirect call's callee was loaded
 //        from: field <struct>:<index>, global <name>, arg <index>, other
 //   O	global                         holds only already-installed handlers
 // followed by the AST half's lines (see KandeloFnCasts.cpp).
@@ -81,8 +72,8 @@
 //   - each function it defines carries its name and unit (kandelo.source);
 //   - internal type ids become their `L:<module-id>:<n>` strings, which stay
 //     distinct when the linker merges modules;
-//   - the lines about the source (flow facts, O, the AST half's) travel as
-//     one chunk in the bitcode (kandelo.unit).
+//   - the lines about the source (O, the AST half's) travel as one chunk
+//     in the bitcode (kandelo.unit).
 // wasm-ld then runs emitLinkFacts just before it generates code for a module
 // (kandeloAddLinkFactsPass below; sdk/lld's patch calls it). It writes one
 // chunk describing the calls and functions as they are then, and the source
@@ -93,7 +84,6 @@
 //
 // Wasm-ld runs ThinLTO modules on several threads of one process, so code
 // that runs at the link must not use the compile's shared state below.
-#include "llvm/Analysis/ConstantFolding.h"
 #include "llvm/Demangle/Demangle.h"
 #include "llvm/IR/CFG.h"
 #include "llvm/IR/Constants.h"
@@ -320,83 +310,6 @@ std::string loadOrigin(Value *C) {
   return "other\t";
 }
 
-// Where each use of an address-taken function sends its address.
-void addressRecords(Value &Root, const std::string &prefix, raw_ostream &os,
-                    const std::function<std::string(StringRef)> &nm) {
-  std::set<std::string> seen;
-  std::set<Value *> visited;
-  auto emit = [&](const std::string &kind, const std::string &detail) {
-    std::string k = kind + "\t" + detail;
-    if (seen.insert(k).second) os << prefix << k << "\n";
-  };
-  std::function<void(Value *, int)> walk = [&](Value *V, int depth) {
-    if (!visited.insert(V).second) return;
-    for (Use &U : V->uses()) {
-      User *Us = U.getUser();
-      if (auto *CB = dyn_cast<CallBase>(Us)) {
-        if (CB->isCallee(&U)) continue;
-        Function *Callee = directCallee(CB);
-        if (!CB->isArgOperand(&U)) emit("other", "call-operand");
-        else if (Callee) emit("arg", nm(Callee->getName()) + ":" + std::to_string(CB->getArgOperandNo(&U)));
-        else emit("other", "indirect-call-arg");
-      } else if (auto *SI = dyn_cast<StoreInst>(Us)) {
-        if (SI->getValueOperand() != V) { emit("other", "store-address"); continue; }
-        Value *Ptr = stripCastsOnly(SI->getPointerOperand());
-        if (auto *AI = dyn_cast<AllocaInst>(Ptr); AI && !AI->getAllocatedType()->isStructTy() && depth < 6) {
-          // A local variable: follow its loads.
-          for (User *LU : AI->users())
-            if (auto *LI = dyn_cast<LoadInst>(LU)) walk(LI, depth + 1);
-          continue;
-        }
-        std::string f = fieldOf(SI->getPointerOperand());
-        if (!f.empty()) emit("field", f);
-        else if (auto *GV = dyn_cast<GlobalVariable>(stripCastsOnly(SI->getPointerOperand()))) emit("global", GV->getName().str());
-        else emit("other", "store");
-      } else if (isa<ReturnInst>(Us)) {
-        emit("ret", "");
-      } else if (isa<ICmpInst>(Us)) {
-        continue;
-      } else if (auto *CE = dyn_cast<ConstantExpr>(Us); CE && depth < 4 && CE->isCast()) {
-        walk(CE, depth + 1);
-      } else if ((isa<BitCastInst>(Us) || isa<PHINode>(Us) || isa<SelectInst>(Us)) && depth < 6) {
-        walk(Us, depth + 1);
-      } else if (auto *C = dyn_cast<Constant>(Us)) {
-        // Part of a global initializer: find the struct and field.
-        bool done = false;
-        if (auto *CS = dyn_cast<ConstantStruct>(C)) {
-          for (unsigned i = 0; i < CS->getNumOperands(); ++i)
-            if (stripCastsOnly(CS->getOperand(i)) == stripCastsOnly(V)) {
-              StructType *ST = CS->getType();
-              emit("field", (ST->hasName() ? kandeloRemapIRRecordName(ST->getName()) : std::string("anon")) + ":" + std::to_string(i));
-              done = true;
-            }
-        }
-        if (!done) {
-          if (isa<ConstantArray>(C) || isa<ConstantVector>(C)) {
-            // An array element: classify by the arrays' users.
-            if (depth < 4) walk(C, depth + 1); else emit("other", "array");
-          } else if (auto *GV = dyn_cast<GlobalVariable>(C)) {
-            emit("global", GV->getName().str());
-          } else {
-            emit("other", "constant");
-          }
-        }
-      } else if (auto *GV = dyn_cast<GlobalVariable>(Us)) {
-        emit("global", GV->getName().str());
-      } else {
-        emit("other", Us->getValueID() < Value::InstructionVal ? "value" : cast<Instruction>(Us)->getOpcodeName());
-      }
-    }
-  };
-  walk(&Root, 0);
-}
-
-// Flow facts gathered before optimization, written by EmitPass.
-std::map<const Module *, std::string> &flowFacts() {
-  static std::map<const Module *, std::string> m;
-  return m;
-}
-
 // [SDK-WORKAROUND: envp-main] (docs/sdk-workarounds.md)
 // A C program may define main with a third parameter, the environment, as
 // macOS, Linux and the BSDs accept. On wasm32, clang gives main(void) and
@@ -442,35 +355,16 @@ struct TagPass : PassInfoMixin<TagPass> {
   PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
     LLVMContext &Ctx = M.getContext();
     bool changed = false;
-    {
-      // Flow facts need struct-typed field addressing, which the optimizer
-      // canonicalizes away: collect them now. Indirect calls carry their
-      // callee's origin as metadata, which survives inlining.
-      std::string buf;
-      raw_string_ostream fo(buf);
-      auto nm = [](StringRef n) { return demangle(n.str()); };
-      for (Function &Fn : M) {
-        if (Fn.isIntrinsic()) continue;
-        bool taken = false;
-        for (const Use &U : Fn.uses()) {
-          auto *CB = dyn_cast<CallBase>(U.getUser());
-          if (!(CB && CB->isCallee(&U))) { taken = true; break; }
-        }
-        if (taken) addressRecords(Fn, "X\t" + nm(Fn.getName()) + "\t", fo, nm);
-        if (Fn.isDeclaration()) continue;
-        for (Argument &A : Fn.args())
-          if (A.getType()->isPointerTy())
-            addressRecords(A, "P\t" + nm(Fn.getName()) + "\t" + std::to_string(A.getArgNo()) + "\t", fo, nm);
-        for (Instruction &I : instructions(Fn)) {
-          auto *CB = dyn_cast<CallBase>(&I);
-          if (!CB || CB->getCalledFunction() || CB->isInlineAsm() || isa<IntrinsicInst>(CB)) continue;
-          if (directCallee(CB)) continue;
-          CB->setMetadata("kandelo.origin", MDNode::get(Ctx, {MDString::get(Ctx, loadOrigin(CB->getCalledOperand()))}));
-          changed = true;
-        }
+    // The optimizer canonicalizes struct field addresses away, so record now
+    // where each indirect call's callee was loaded from. Metadata on the call
+    // survives inlining.
+    for (Function &F : M)
+      for (Instruction &I : instructions(F)) {
+        auto *CB = dyn_cast<CallBase>(&I);
+        if (!CB || CB->isInlineAsm() || isa<IntrinsicInst>(CB) || directCallee(CB)) continue;
+        CB->setMetadata("kandelo.origin", MDNode::get(Ctx, {MDString::get(Ctx, loadOrigin(CB->getCalledOperand()))}));
+        changed = true;
       }
-      flowFacts()[&M] = fo.str();
-    }
     for (Function &F : M) {
       if (F.isDeclaration()) continue;
       std::map<Value *, std::vector<Metadata *>> tests;
@@ -949,102 +843,6 @@ bool isSite(Instruction &I) {
   return true;
 }
 
-// Cast chains from a parameter to a compared value.
-struct Use1 { Value *V; bool injective; };
-
-void castUses(Value *P, bool injective, int depth, std::vector<Use1> &out) {
-  out.push_back({P, injective});
-  if (depth >= 3) return;
-  for (User *U : P->users()) {
-    auto *CI = dyn_cast<CastInst>(U);
-    if (!CI || !CI->getType()->isIntegerTy()) continue;
-    if (isa<ZExtInst>(CI) || isa<SExtInst>(CI)) castUses(CI, injective, depth + 1, out);
-    else if (isa<TruncInst>(CI)) castUses(CI, false, depth + 1, out);
-  }
-}
-
-// Evaluate V with the parameter fixed, folding only pure integer operations.
-// Returns null when the value is not a known constant.
-Constant *evalWith(Value *V, Argument *P, Constant *PV, const DataLayout &DL,
-                   std::map<Value *, Constant *> &memo, int depth = 0) {
-  if (V == P) return PV;
-  if (auto *C = dyn_cast<Constant>(V)) return isa<ConstantExpr>(C) ? nullptr : C;
-  auto it = memo.find(V);
-  if (it != memo.end()) return it->second;
-  Constant *R = nullptr;
-  auto *I = dyn_cast<Instruction>(V);
-  if (I && depth < 16 && !I->mayReadOrWriteMemory() && !isa<PHINode>(I) && !isa<CallBase>(I) &&
-      (isa<CastInst>(I) || isa<BinaryOperator>(I) || isa<CmpInst>(I) || isa<SelectInst>(I)) &&
-      I->getType()->isIntegerTy()) {
-    SmallVector<Constant *, 4> ops;
-    bool all = true;
-    for (Value *O : I->operands()) {
-      Constant *C = evalWith(O, P, PV, DL, memo, depth + 1);
-      if (!C) { all = false; break; }
-      ops.push_back(C);
-    }
-    if (all) R = ConstantFoldInstOperands(I, ops, DL);
-    if (R && !isa<ConstantInt>(R)) R = nullptr;
-  }
-  memo[V] = R;
-  return R;
-}
-
-// Blocks reachable from entry with parameter P == PV (PV null: P equals
-// none of the values in `cands`; only injective eq/ne/switch tests fold).
-std::set<BasicBlock *> reachable(Function &F, Argument *P, Constant *PV,
-                                 const std::set<Value *> &injectiveUses,
-                                 const std::set<uint64_t> &cands, const DataLayout &DL) {
-  std::map<Value *, Constant *> memo;
-  std::set<BasicBlock *> seen;
-  std::vector<BasicBlock *> work{&F.getEntryBlock()};
-  // For the `*` case: V is an injective (zext/sext) chain of P, so V == K
-  // only if P == trunc(K). Every such trunc(K) is a candidate, and in this
-  // case P equals no candidate, so V differs from K.
-  auto starDiffers = [&](Value *V, ConstantInt *K) -> bool {
-    if (PV || !injectiveUses.count(V)) return false;
-    unsigned w = P->getType()->getIntegerBitWidth();
-    if (K->getBitWidth() < w) return false;
-    return cands.count(K->getValue().trunc(w).getZExtValue()) != 0;
-  };
-  while (!work.empty()) {
-    BasicBlock *B = work.back();
-    work.pop_back();
-    if (!seen.insert(B).second) continue;
-    Instruction *T = B->getTerminator();
-    if (!T) continue;
-    if (auto *Br = dyn_cast<CondBrInst>(T)) {
-      Value *C = Br->getCondition();
-      if (PV) {
-        if (auto *K = dyn_cast_or_null<ConstantInt>(evalWith(C, P, PV, DL, memo))) {
-          work.push_back(Br->getSuccessor(K->isOne() ? 0 : 1));
-          continue;
-        }
-      } else if (auto *IC = dyn_cast<ICmpInst>(C); IC && IC->isEquality()) {
-        auto *K = dyn_cast<ConstantInt>(IC->getOperand(1));
-        if (K && starDiffers(IC->getOperand(0), K)) {
-          bool eq = IC->getPredicate() == ICmpInst::ICMP_EQ;
-          work.push_back(Br->getSuccessor(eq ? 1 : 0));
-          continue;
-        }
-      }
-    } else if (auto *Sw = dyn_cast<SwitchInst>(T)) {
-      if (PV) {
-        if (auto *K = dyn_cast_or_null<ConstantInt>(evalWith(Sw->getCondition(), P, PV, DL, memo))) {
-          work.push_back(Sw->findCaseValue(K)->getCaseSuccessor());
-          continue;
-        }
-      } else if (injectiveUses.count(Sw->getCondition())) {
-        bool all = true;
-        for (auto &Case : Sw->cases()) all &= starDiffers(Sw->getCondition(), Case.getCaseValue());
-        if (all) { work.push_back(Sw->getDefaultDest()); continue; }
-      }
-    }
-    for (BasicBlock *S : successors(B)) work.push_back(S);
-  }
-  return seen;
-}
-
 // A file-local `struct sigaction` global written only by sigaction() as its
 // `old` argument (forkfd's old_sigaction): it can only ever hold a handler
 // that was already installed (or SIG_DFL/SIG_IGN). Calling through it, or
@@ -1203,15 +1001,13 @@ public:
       auto *Off = mdconst::dyn_extract<ConstantInt>(T->getOperand(0));
       if (Off && Off->isZero()) os << "T\t" << fn << "\t" << typeId(T->getOperand(1)) << "\n";
     }
-    std::vector<std::pair<Instruction *, unsigned>> siteOf;
     unsigned site = 0, nind = 0;
     for (Instruction &I : instructions(F)) {
       if (!isSite(I)) continue;
       auto *CB = cast<CallBase>(&I);
       unsigned s = site++;
-      siteOf.push_back({&I, s});
       if (Function *Callee = directCallee(CB)) {
-        os << "C\t" << fn << "\t" << s << "\t" << nm(*Callee) << "\n";
+        os << "C\t\t" << s << "\t" << nm(*Callee) << "\n";
         StringRef callee = Callee->getName();
         for (const RegistryArg &R : kRegistries) {
           if (callee != R.callee || R.arg >= CB->arg_size()) continue;
@@ -1237,88 +1033,26 @@ public:
         bool any = false;
         if (MDNode *N = CB->getMetadata("kandelo.icall")) {
           for (const MDOperand &O : N->operands()) {
-            os << "S\t" << fn << "\t" << s << "\t" << sig << "\ticall\t" << typeId(O.get()) << "\n";
+            os << "S\t\t" << s << "\t" << sig << "\ticall\t" << typeId(O.get()) << "\n";
             any = true;
           }
         }
         if (MDNode *N = CB->getMetadata("kandelo.vcall")) {
           for (unsigned i = 0; i + 1 < N->getNumOperands(); i += 2) {
             auto *K = mdconst::dyn_extract<ConstantInt>(N->getOperand(i + 1));
-            os << "S\t" << fn << "\t" << s << "\t" << sig << "\tvcall\t"
+            os << "S\t\t" << s << "\t" << sig << "\tvcall\t"
                << typeId(N->getOperand(i)) << "\t" << (K ? K->getSExtValue() : 0) << "\n";
             any = true;
           }
         }
         if (MDNode *O = CB->getMetadata("kandelo.origin"))
-          os << "Y\t" << fn << "\t" << s << "\t" << cast<MDString>(O->getOperand(0))->getString() << "\n";
+          os << "Y\t\t" << s << "\t" << cast<MDString>(O->getOperand(0))->getString() << "\n";
         else
-          os << "Y\t" << fn << "\t" << s << "\tother\tno-origin\n";
+          os << "Y\t\t" << s << "\tother\tno-origin\n";
         if (!any)
-          os << "S\t" << fn << "\t" << s << "\t" << sig << "\tuntyped\t"
+          os << "S\t\t" << s << "\t" << sig << "\tuntyped\t"
              << (F.getMetadata("kandelo.hadtests") ? "" : "fn-without-tests ")
              << describe(CB->getCalledOperand()) << "\n";
-      }
-      for (unsigned a = 0; a < CB->arg_size(); ++a) {
-        Value *A = CB->getArgOperand(a);
-        if (auto *K = dyn_cast<ConstantInt>(A); K && K->getBitWidth() <= 64)
-          os << "A\t" << fn << "\t" << s << "\t" << a << "\tc\t" << K->getBitWidth() << "\t"
-             << K->getZExtValue() << "\n";
-        else if (auto *P = dyn_cast<Argument>(A); P && P->getParent() == &F)
-          os << "A\t" << fn << "\t" << s << "\t" << a << "\tp\t" << P->getArgNo() << "\n";
-      }
-    }
-    // Conditional reachability of call sites, one integer parameter at a time.
-    if (site > 0) {
-      for (Argument &P : F.args()) {
-        if (!P.getType()->isIntegerTy() || P.getType()->getIntegerBitWidth() > 64) continue;
-        std::vector<Use1> uses;
-        castUses(&P, true, 0, uses);
-        std::set<Value *> injective;
-        std::set<uint64_t> cands;
-        unsigned w = P.getType()->getIntegerBitWidth();
-        auto addCand = [&](const APInt &k, bool) {
-          APInt v = k.getBitWidth() >= w ? k.trunc(w) : k.zext(w);
-          cands.insert(v.getZExtValue());
-        };
-        for (Use1 &U : uses) {
-          if (U.injective) injective.insert(U.V);
-          for (User *Us : U.V->users()) {
-            if (auto *IC = dyn_cast<ICmpInst>(Us)) {
-              auto *K = dyn_cast<ConstantInt>(IC->getOperand(1));
-              if (!K || IC->getOperand(0) != U.V) continue;
-              addCand(K->getValue(), U.injective);
-              if (!IC->isEquality()) {
-                addCand(K->getValue() + 1, U.injective);
-                addCand(K->getValue() - 1, U.injective);
-              }
-            } else if (auto *Sw = dyn_cast<SwitchInst>(Us)) {
-              if (Sw->getCondition() != U.V) continue;
-              for (auto &Case : Sw->cases()) addCand(Case.getCaseValue()->getValue(), U.injective);
-            }
-          }
-        }
-        if (cands.empty() || cands.size() > 64) continue;
-        // Record every candidate and `*` when any of them removes a site:
-        // the analysis must tell "a candidate with every site reachable"
-        // from "not a candidate".
-        std::vector<std::pair<std::string, std::string>> rows;
-        bool removes = false;
-        auto add = [&](const std::set<BasicBlock *> &R, const std::string &val) {
-          std::string list;
-          unsigned n = 0;
-          for (auto &[I, s] : siteOf)
-            if (R.count(I->getParent())) { list += (n++ ? "," : "") + std::to_string(s); }
-          removes |= n != site;
-          rows.push_back({val, list});
-        };
-        for (uint64_t c : cands) {
-          Constant *PV = ConstantInt::get(P.getType(), c);
-          add(reachable(F, &P, PV, injective, cands, DL), std::to_string(c));
-        }
-        add(reachable(F, &P, nullptr, injective, cands, DL), "*");
-        if (removes)
-          for (auto &[val, list] : rows)
-            os << "K\t" << fn << "\t" << P.getArgNo() << "\t" << w << "\t" << val << "\t" << list << "\n";
       }
     }
     os << "D\t" << fn << "\t" << nind << "\t" << site << "\n";
@@ -1421,9 +1155,6 @@ void addCodeChunk(Module &M, StringRef Text) {
 
 // Facts about the source that do not depend on the generated code.
 void sourceLines(Module &M, raw_ostream &os) {
-  // Flow facts collected before optimization (TagPass).
-  os << flowFacts()[&M];
-  flowFacts().erase(&M);
   // Globals that only ever hold already-installed signal handlers.
   for (GlobalVariable &G : M.globals())
     if (oldactOnly(&G)) os << "O\t" << G.getName() << "\n";
@@ -1532,7 +1263,6 @@ struct EmitPass : PassInfoMixin<EmitPass> {
       os.flush();
       addCodeChunk(M, text);
     }
-    flowFacts().erase(&M);
     kandeloAstFacts().clear();
     kandeloModuleId().clear();
     kandeloPathRemapper() = nullptr;

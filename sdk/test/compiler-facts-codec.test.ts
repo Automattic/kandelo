@@ -8,7 +8,7 @@ import { expect, it } from 'vitest';
 
 it('preserves every record when the compiler packs a large facts chunk', async () => {
   const root = mkdtempSync(join(tmpdir(), 'kandelo-packed-facts-'));
-  const names = Array.from({ length: 512 }, (_, i) => `large_facts_${i}_${'x'.repeat(180)}`);
+  const names = Array.from({ length: 1024 }, (_, i) => `large_facts_${i}_${'x'.repeat(320)}`);
   try {
     const source = join(root, 'large.c');
     const object = join(root, 'large.o');
@@ -36,6 +36,10 @@ it('preserves every record when the compiler packs a large facts chunk', async (
     const definitions = records.split('\n').filter(line => line.startsWith('F\t'));
     expect(definitions).toHaveLength(names.length);
     for (const name of names) expect(definitions.some(line => line.startsWith(`F\t${name}\t`))).toBe(true);
+    // The three calls of each function don't repeat its name.
+    const calls = records.split('\n').filter(line => /^[CSY]\t/.test(line));
+    expect(calls).toHaveLength(names.length * 3 * 2);
+    for (const line of calls) expect(line.split('\t')[1]).toBe('');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -44,15 +48,12 @@ it('preserves every record when the compiler packs a large facts chunk', async (
 it('remaps lambda locations in IR record fields across build directories', async () => {
   const root = mkdtempSync(join(tmpdir(), 'kandelo-record-facts-'));
   const sourceText = [
-    'template <typename Callable> struct Holder { struct Entry { void *address; }; };',
+    'template <typename Callable> struct Holder { struct Entry { void (*address)(); }; };',
     'template <typename Callable> __attribute__((noinline))',
-    'void store(typename Holder<Callable>::Entry *entry, void *address) { entry->address = address; }',
-    'extern void observe(void *);',
-    'void record(void *address) {',
+    'void call(typename Holder<Callable>::Entry *entry) { entry->address(); }',
+    'void record(void *entry) {',
     '  auto lambda = [] {};',
-    '  Holder<decltype(lambda)>::Entry entry;',
-    '  store<decltype(lambda)>(&entry, address);',
-    '  observe(&entry);',
+    '  call<decltype(lambda)>(static_cast<Holder<decltype(lambda)>::Entry *>(entry));',
     '}',
   ].join('\n');
   try {
@@ -75,7 +76,7 @@ it('remaps lambda locations in IR record fields across build directories', async
     );
     expect(sections).toHaveLength(1);
     const records = Buffer.from(sections[0]!).toString('utf8');
-    expect(records).toContain('field\tstruct.Holder<(lambda at /kandelo/record-facts/record.cc:6:17)>::Entry:0');
+    expect(records).toContain('field\tstruct.Holder<(lambda at /kandelo/record-facts/record.cc:5:17)>::Entry:0');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

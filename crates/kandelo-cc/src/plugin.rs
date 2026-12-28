@@ -2,9 +2,9 @@
 //! compile loads, and on the build machine, building and caching it.
 //!
 //! Every C/C++ compile through the SDK loads the plugin. It records per-
-//! function facts about calls (CFI type ids of indirect calls, where function
-//! addresses flow, function-pointer casts) into a `kandelo.calltypes` custom
-//! section of each object. Fork instrumentation reads them from the linked
+//! function facts about calls (CFI type ids of indirect calls,
+//! function-pointer casts, registered callbacks) into a `kandelo.calltypes`
+//! custom section of each object. Fork instrumentation reads them from the linked
 //! module (docs/sdk-guide.md, "Compiler facts for fork instrumentation").
 //! The plugin also implements the `unprototyped-call` and `envp-main`
 //! workarounds (docs/sdk-workarounds.md).
