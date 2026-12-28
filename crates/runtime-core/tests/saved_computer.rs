@@ -5,6 +5,7 @@ use runtime_core::positioned_storage::PositionedStorage;
 use runtime_core::rootfs;
 use runtime_core::saved_computer::{Mounted, Options, Refusal, SavedComputer};
 use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 #[path = "support/disk_store.rs"]
@@ -230,6 +231,164 @@ fn an_interrupted_compaction_keeps_everything_that_was_saved() {
             rootfs::reset();
         }
     }
+}
+
+/// What the files of a computer held after each edit.
+struct History {
+    trees: Vec<BTreeMap<String, Vec<u8>>>,
+    /// The last tree that a sync acknowledged.
+    synced: usize,
+    round: usize,
+}
+
+impl History {
+    fn edit(
+        &mut self,
+        change: impl FnOnce(&mut BTreeMap<String, Vec<u8>>),
+        result: Result<(), Errno>,
+    ) -> Result<(), Errno> {
+        result?;
+        let mut tree = self.trees.last().unwrap().clone();
+        change(&mut tree);
+        self.trees.push(tree);
+        Ok(())
+    }
+
+    fn write(&mut self, name: String, offset: usize, bytes: &[u8]) -> Result<(), Errno> {
+        let source = |_, _: &mut [u8]| Err(Errno::EIO);
+        if !self.trees.last().unwrap().contains_key(&name) {
+            let created = rootfs::write_file_at(name.as_bytes(), 0, b"", 0o644, false, source);
+            self.edit(|tree| drop(tree.insert(name.clone(), Vec::new())), created.map(drop))?;
+        }
+        let result = rootfs::write_file_at(name.as_bytes(), offset as i64, bytes, 0o644, false, source);
+        self.edit(|tree| {
+            let file = tree.entry(name).or_default();
+            file.resize(file.len().max(offset + bytes.len()), 0);
+            file[offset..][..bytes.len()].copy_from_slice(bytes);
+        }, result.map(|count| assert_eq!(count, bytes.len())))
+    }
+
+    /// Edits of every kind, then a sync. The small ones stay buffered outside
+    /// the tree.
+    fn step(&mut self) -> Result<(), Errno> {
+        let round = self.round;
+        let byte = round as u8;
+        self.write(format!("/small{}", round % 40), round % 90, &[byte; 10])?;
+        self.write(format!("/big{}", round % 3), round * 1000 % 7000, &vec![byte; 150_000])?;
+        self.write(format!("/small{}", (round + 7) % 40), 5000, &[byte; 3])?;
+        let (from, to) = (format!("/small{}", (round + 3) % 40), format!("/moved{}", round % 5));
+        if self.trees.last().unwrap().contains_key(&from) {
+            self.edit(|tree| {
+                let file = tree.remove(&from).unwrap();
+                tree.insert(to.clone(), file);
+            }, rootfs::rename(from.as_bytes(), to.as_bytes()))?;
+        }
+        if round % 4 == 3 {
+            let name = format!("/big{}", round % 3);
+            self.edit(|tree| drop(tree.remove(&name)), rootfs::unlink(name.as_bytes()))?;
+        }
+        rootfs::sync_persistence()?;
+        self.synced = self.trees.len() - 1;
+        self.round += 1;
+        Ok(())
+    }
+
+    /// Whether the mounted files are those after the last sync, or after one
+    /// of the edits that followed it.
+    fn check(&self, context: &str) {
+        let source = |_, _: &mut [u8]| Err(Errno::EIO);
+        let names: BTreeSet<_> = self.trees.iter().flat_map(|tree| tree.keys()).collect();
+        let mut found = BTreeMap::new();
+        for name in names {
+            let Ok(stat) = rootfs::lstat(name.as_bytes()) else { continue };
+            let mut bytes = vec![0; stat.st_size as usize];
+            assert_eq!(rootfs::read_file_at(name.as_bytes(), 0, &mut bytes, source), Ok(bytes.len()), "{context}");
+            found.insert(name.clone(), bytes);
+        }
+        assert!(self.trees[self.synced..].contains(&found), "{context}: {:?}", found.keys());
+    }
+}
+
+/// A full journal goes into the volume while a program waits for its write.
+#[test]
+fn an_interrupted_checkpoint_keeps_everything_that_was_saved() {
+    let _alone = alone();
+    let image = image();
+    let (store, computer) = installed(&image, true);
+    let tree = BTreeMap::from([("/file".to_string(), b"original".to_vec())]);
+    let mut history = History { trees: vec![tree], synced: 0, round: 0 };
+    let written = |store: &Store| store.contents("g0.volume");
+    // The disk before the step that writes the volume. The second time, the
+    // older root is in the other slot, and the journal starts with a note.
+    let mut full = Vec::new();
+    let mut before = written(&store);
+    while full.len() < 2 {
+        let disk = store.copy();
+        let (round, trees) = (history.round, history.trees.last().unwrap().clone());
+        history.step().unwrap();
+        history.trees.drain(..history.synced);
+        history.synced = 0;
+        if written(&store) != before {
+            before = written(&store);
+            full.push((disk, round, trees));
+        }
+        assert!(history.round < 100);
+    }
+    history.check("without a fault");
+    check_volume("without a fault");
+    assert_eq!(store.file_names().len(), 5, "no other generation was made");
+    drop(computer);
+    drop(store);
+
+    let start = |disk: &Store, round, tree: &BTreeMap<_, _>| {
+        let store = disk.restart(Kept::All);
+        let (computer, result) = store.open(FROM_DISK);
+        assert_eq!(result, MOUNTED);
+        (store, computer, History { trees: vec![tree.clone()], synced: 0, round })
+    };
+    let faults = [Kept::All, Kept::Nothing, Kept::Torn, Kept::Last].map(|kept| (Fault::PowerLoss, kept));
+    let faults = [faults.as_slice(), &[(Fault::Fail(Errno::ENOSPC), Kept::All)]].concat();
+    for (second, (disk, round, tree)) in full.iter().enumerate() {
+        let (store, computer, mut history) = start(disk, *round, tree);
+        let before = store.state().calls;
+        history.step().unwrap();
+        let calls = store.state().calls - before;
+        drop(computer);
+        // Most of them move blocks that nothing refers to yet.
+        let calls = (0..calls).filter(|call| call + 14 >= calls || second == 0 && call % 40 == 0);
+        for call in calls {
+            for &(fault, kept) in &faults {
+                let (store, computer, mut history) = start(disk, *round, tree);
+                store.fail_at(call, fault);
+                let result = history.step();
+                assert!(store.hit());
+                let context = format!("{fault:?} at call {call}, then {kept:?}; {result:?}");
+                if matches!(fault, Fault::Fail(_)) {
+                    history.check(&context);
+                    // Unless it is open which root the disk has, programs go
+                    // on, and the next edit that needs the room makes it.
+                    if rootfs::sync_persistence().is_ok() {
+                        history.step().unwrap();
+                        history.check(&context);
+                        check_volume(&context);
+                    }
+                }
+                drop(computer);
+                let store = store.restart(kept);
+                let (_computer, result) = store.open(FROM_DISK);
+                assert_eq!(result, MOUNTED, "{context}");
+                history.check(&context);
+                check_volume(&context);
+                rootfs::reset();
+            }
+        }
+    }
+}
+
+/// A copy checks each block and what the volume counts.
+fn check_volume(context: &str) {
+    rootfs::export_volume(Memory::default(), None, |_, _| Err(Errno::EIO))
+        .unwrap_or_else(|error| panic!("{context}: {error:?}"));
 }
 
 /// Programs run while the host opens and removes files.

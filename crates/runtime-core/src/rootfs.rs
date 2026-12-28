@@ -38,6 +38,7 @@ use core::hint::spin_loop;
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 
 use crate::block_source::BlockSource;
+use crate::kifs_v3::redo_journal::MountStorage;
 use crate::directory_entries::{DirectoryEntries, PreparedDirectoryName};
 use crate::metadata_budget::{MetadataReservation, ROOTFS_METADATA};
 use wasm_posix_shared::Errno;
@@ -907,7 +908,6 @@ impl RootfsGlobal {
 unsafe impl Sync for RootfsGlobal {}
 
 static ROOTFS: RootfsGlobal = RootfsGlobal::new();
-static KIFS_JOURNAL_COMPACTION_REQUEST: AtomicBool = AtomicBool::new(false);
 
 #[derive(Clone, Copy)]
 struct InodeMetadata {
@@ -960,11 +960,6 @@ impl InodeMetadata {
 enum NamespaceTimestamp {
     Modified,
     Changed,
-}
-
-pub fn take_compaction_request() -> bool {
-    KIFS_JOURNAL_COMPACTION_REQUEST.load(Ordering::Relaxed)
-        && KIFS_JOURNAL_COMPACTION_REQUEST.swap(false, Ordering::Relaxed)
 }
 
 pub fn image_length() -> Option<u64> {
@@ -1606,7 +1601,6 @@ fn iter_to_dir_handle(idx: u32) -> i64 {
 /// repopulating from a fresh image or manifest and by tests for isolation.
 pub fn reset() {
     STAT_CERTIFICATION_SUPPORTED.store(false, Ordering::Release);
-    KIFS_JOURNAL_COMPACTION_REQUEST.store(false, Ordering::Relaxed);
     crate::syscalls::reset_stat_results();
     revoke_stat_routes();
     clear_fifo_registry();
@@ -2655,7 +2649,7 @@ pub fn prepare_kifs_handoff(
             return Err(Errno::ENOTSUP);
         }
         let _no_fill = crate::page_cache::suspend_fill();
-        mount.namespace.prepare_handoff(target, identity)
+        mount.namespace.prepare_handoff(MountStorage::direct(target), identity)
     })
 }
 
@@ -2666,7 +2660,7 @@ pub fn activate_kifs_handoff(active: Box<dyn crate::positioned_storage::Position
         if mount.is_journaled() {
             return Err(Errno::ENOTSUP);
         }
-        mount.namespace.activate_handoff(cached(active))
+        mount.namespace.activate_handoff(MountStorage::direct(cached(active)))
     })
 }
 
@@ -2689,7 +2683,7 @@ pub fn mount_kifs_v3(
     install_mounted_kifs(kifs_mount::MountedKifs::open(cached(storage), identity)?)
 }
 
-/// Mount a disposable KIFS checkpoint and its separately owned journal.
+/// Mount a KIFS volume and its separately owned journal.
 /// The caller holds the exclusive lease to both handles. Initialization is
 /// explicit so a missing journal is an error on reopen.
 pub fn mount_kifs_v3_journaled(
@@ -10544,12 +10538,71 @@ pub(crate) mod tests {
         RedoJournal::create(journal.clone(), checkpoint_identity(&checkpoint)).unwrap();
     }
 
+    /// Run with an empty saved disk at `/`.
+    pub(crate) fn with_saved_disk(run: impl FnOnce()) {
+        let _guard = TestGuard::acquire();
+        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
+        let storage = || SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
+        let (volume, journal) = (storage(), storage());
+        stage_kifs_v3(volume.clone(), crate::kifs_v3::DEFAULT_VOLUME_BLOCKS, [7; 32], no_bytes()).unwrap();
+        mount_kifs_v3_journaled(Box::new(volume), Box::new(journal), [7; 32], true).unwrap();
+        run();
+    }
+
     /// Make a saved computer's disk of the loaded image and mount it.
     fn mount_loaded_image(image: &[u8]) {
         let storage = || SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
         let (volume, journal) = (storage(), storage());
         install_image(volume.clone(), journal.clone(), [1; 32], image_host(image)).unwrap();
         mount_kifs_v3_journaled(Box::new(volume), Box::new(journal), [1; 32], false).unwrap();
+    }
+
+    /// A computer keeps edits in memory until they are 4 MiB of journal or
+    /// 8 MiB of tail. One with less memory writes them into its disk earlier,
+    /// and opens the disk of one that had more.
+    #[test]
+    fn a_disk_takes_more_than_the_memory_for_edits_holds() {
+        let _guard = TestGuard::acquire();
+        let image = tiny_image().to_vec();
+        load_image(image.len() as u64, image_host(&image)).unwrap();
+        let storage = || SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
+        let (volume, journal) = (storage(), storage());
+        install_image(volume.clone(), journal.clone(), [1; 32], image_host(&image)).unwrap();
+        let mount = || mount_kifs_v3_journaled(
+            Box::new(volume.clone()), Box::new(journal.clone()), [1; 32], false,
+        );
+        mount().unwrap();
+        let chunk = |index: usize| vec![index as u8 | 1; 60_000];
+        let fill = |chunks: core::ops::Range<usize>| {
+            for index in chunks {
+                let bytes = chunk(index);
+                let written = write_file_at(b"/filled", index as i64 * 60_000, &bytes, 0o644, false, no_bytes());
+                assert_eq!(written, Ok(bytes.len()), "chunk {index}");
+                let name = format!("/note-{index}");
+                assert_eq!(write_file_at(name.as_bytes(), 0, b"note", 0o644, false, no_bytes()), Ok(4));
+            }
+        };
+        // Each byte is charged twice, so this is 1 MiB of buffers.
+        let small = 2 * 1024 * 1024;
+        let used = crate::io_buffer::IO_MEMORY.usage().0;
+        {
+            let _limit = crate::io_buffer::test_budget(used + small);
+            fill(0..200);
+        }
+        // 3 MiB in the journal, and less than that for its replay.
+        fill(200..250);
+        sync_persistence().unwrap();
+        reset();
+        let used = crate::io_buffer::IO_MEMORY.usage().0;
+        let _limit = crate::io_buffer::test_budget(used + small);
+        mount().unwrap();
+        for index in 0..250 {
+            let mut bytes = vec![0; 60_000];
+            assert_eq!(read_file_at(b"/filled", index as i64 * 60_000, &mut bytes, no_bytes()), Ok(60_000));
+            assert!(bytes == chunk(index), "chunk {index}");
+        }
+        assert_eq!(lstat(b"/note-249").unwrap().st_size, 4);
+        reset();
     }
 
     fn build_small_overlay() {

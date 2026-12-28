@@ -1,0 +1,4 @@
+**Saved computers write as fast on a full disk as on an empty one.** About
+every 4 MiB of writes used to copy the whole disk, so filling 1 GiB on Node
+slowed down from 20 MB/s to 1 MB/s. Now only the changes are written.
+([#2409](https://github.com/Automattic/kandelo/issues/2409))

@@ -348,6 +348,15 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         Ok(())
     }
 
+    /// Move every edit held here into the tree.
+    pub(in crate::kifs_v3) fn materialize_buffered(&mut self) -> Result<(), Errno> {
+        self.materialize_recent_write()?;
+        while let Some(range) = self.write_buffer.ranges.last() {
+            self.materialize_range(range.inode)?;
+        }
+        Ok(())
+    }
+
     fn materialize_recent_inode(&mut self, inode: u64) -> Result<(), Errno> {
         if self.write_buffer.previous.is_some_and(|(owner, _)| owner == inode) {
             self.materialize_recent_write()?;

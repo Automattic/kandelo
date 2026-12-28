@@ -1078,34 +1078,6 @@ const WRITE_LIKE_SYSCALLS = new Set<number>([
 ]);
 
 /**
- * Persistent namespace mutations also arrive as records from existing
- * program binaries. Keep that wire valid and replay its detached bytes
- * if the kernel needs a journal checkpoint.
- */
-export const RECORD_COMPACTION_SYSCALLS: ReadonlySet<number> = new Set([
-  ABI_SYSCALLS.Mkdir,
-  ABI_SYSCALLS.Rmdir,
-  ABI_SYSCALLS.Unlink,
-  ABI_SYSCALLS.Rename,
-  ABI_SYSCALLS.Link,
-  ABI_SYSCALLS.Symlink,
-  ABI_SYSCALLS.Chmod,
-  ABI_SYSCALLS.Chown,
-  ABI_SYSCALLS.Unlinkat,
-  ABI_SYSCALLS.Mkdirat,
-  ABI_SYSCALLS.Renameat,
-  ABI_SYSCALLS.Fchmodat,
-  ABI_SYSCALLS.Fchownat,
-  ABI_SYSCALLS.Linkat,
-  ABI_SYSCALLS.Symlinkat,
-  ABI_SYSCALLS.Utimensat,
-  ABI_SYSCALLS.Mknod,
-  ABI_SYSCALLS.Mknodat,
-  ABI_SYSCALLS.Renameat2,
-  ABI_SYSCALLS.Fchmodat2,
-]);
-
-/**
  * Generic-channel data transfers whose complete request must survive a host
  * EAGAIN park. Vector/message transfers have dedicated snapshot kinds below.
  */
@@ -1123,11 +1095,8 @@ export const GENERIC_BLOCKING_SNAPSHOT_SYSCALLS = new Set<number>([
   ABI_SYSCALLS.Connect,
   ABI_SYSCALLS.Poll,
   ABI_SYSCALLS.Openat,
-  ...RECORD_COMPACTION_SYSCALLS,
   ABI_SYSCALLS.Truncate,
   ABI_SYSCALLS.Ftruncate,
-  ABI_SYSCALLS.Fchmod,
-  ABI_SYSCALLS.Fchown,
   ABI_SYSCALLS.Fallocate,
   ABI_SYSCALLS.Ppoll,
   ABI_SYSCALLS.MqTimedsend,
@@ -1903,7 +1872,6 @@ interface PendingGroupMapping extends PendingGroupImageOperation {
   ownedMapping?: { dispatch: PlannedBlockingChannelDispatch };
 }
 interface BlockingRetryDisposition extends FrozenCancellationPointIdentity {
-  readonly persistenceBackpressure?: boolean;
   /** Request-local flags such as MSG_DONTWAIT forbid a host-owned park. */
   readonly retryForbiddenByCallFlags: boolean;
   /** Exact first-attempt descriptor policy; never re-resolve after fd reuse. */
@@ -1953,19 +1921,10 @@ interface SelectBlockingRetrySnapshot
   readonly retryToken: bigint;
 }
 
-interface RecordCompactionRetrySnapshot extends FrozenCancellationPointIdentity {
-  readonly kind: "record-compaction";
-  readonly syscallNr: number;
-  readonly origArgs: number[];
-  readonly record: Uint8Array;
-  readonly retryToken: 0n;
-}
-
 type BlockingRetrySnapshot =
   | GenericBlockingRetrySnapshot
   | SelectBlockingRetrySnapshot
-  | GuestIoBlockingRetrySnapshot
-  | RecordCompactionRetrySnapshot;
+  | GuestIoBlockingRetrySnapshot;
 
 interface BlockingRetryWakeTargets {
   readonly readPipeIndex?: number;
@@ -2362,76 +2321,6 @@ function refusedVolume(errno: number): Error {
 const OTHER_ABI_IMAGE = `the image was built for a different kernel ABI than this build runs (ABI ${ABI_VERSION}); rebuild the image`;
 
 export class CentralizedKernelWorker {
-  #rootfsCompactionHandler: (() => Promise<void>) | null = null;
-  #rootfsCompactionWait: Promise<number> | null = null;
-
-  setRootfsCompactionHandler(handler: () => Promise<void>): void {
-    this.#rootfsCompactionHandler = handler;
-  }
-
-  #takeRootfsCompactionRequest(entry: KernelWorkerEntryContext): boolean {
-    const take = this.#kernelInstanceForEntry(entry).exports.kernel_rootfs_take_compaction_request as (() => number) | undefined;
-    return take?.() === 1 && this.#rootfsCompactionHandler !== null;
-  }
-
-  /** Run the requested persistent checkpoint once for every waiter; resolves
-   * with 0 or the errno the checkpoint failed with. */
-  #awaitRootfsCompaction(): Promise<number> {
-    let wait = this.#rootfsCompactionWait;
-    if (wait === null) {
-      let resolve!: (errno: number) => void;
-      wait = new Promise<number>(done => { resolve = done; });
-      this.#rootfsCompactionWait = wait;
-      const finish = (errno: number) => { this.#rootfsCompactionWait = null; resolve(errno); };
-      void Promise.resolve().then(() => {
-        if (this.#rootfsCompactionHandler === null) throw new Error("The saved computer has no compactor");
-        return this.#rootfsCompactionHandler();
-      }).then(() => finish(0), error => {
-        const errno = typeof error === "object" && error !== null
-          ? "code" in error && error.code === "ENOSPC" ? ERRNO.ENOSPC
-            : "errno" in error && typeof error.errno === "number" && error.errno > 0 && error.errno !== EAGAIN
-              ? error.errno : ERRNO.EIO
-          : ERRNO.EIO;
-        finish(errno);
-      });
-    }
-    return wait;
-  }
-
-  /** The compaction an exec target waits for, when its mapped-file fence or
-   * its read met a full persistent journal. */
-  storageCompaction(): Promise<number> | null {
-    let requested = false;
-    this.#runImmediateKernelEntry("take KIFS compaction request", entry => {
-      requested = this.#takeRootfsCompactionRequest(entry);
-      return undefined;
-    });
-    return requested ? this.#awaitRootfsCompaction() : null;
-  }
-
-  #waitForRootfsCompaction(channel: ChannelInfo, syscallNr: number, origArgs: number[], entry: KernelWorkerEntryContext): void {
-    const pending = { ...this.#cancellationPointIdentity(channel), timer: null, channel, pipeIndices: [] };
-    this.pendingPollRetries.set(channel, pending);
-    // The detached effect only schedules a fresh host microtask. Promise
-    // construction and I/O begin after entry/scratch revocation, before an
-    // ordinary readiness wake can retire this maintenance wait.
-    entry.deferProtocolEffect(() => {
-      this.#scheduleMicrotaskListenerRoot("persistent compaction", () => {
-        if (this.pendingPollRetries.get(channel) !== pending || this.#kernelFatalError !== null) return;
-        void this.#awaitRootfsCompaction().then(errno => {
-          // A signal, cancellation or teardown may have retired this exact wait.
-          if (this.pendingPollRetries.get(channel) !== pending) return;
-          this.pendingPollRetries.delete(channel);
-          if (!this.isRegisteredChannel(channel) || this.#kernelFatalError !== null) return;
-          if (errno === 0) this.retrySyscall(channel);
-          else this.#runOrDeferChannelKernelEntry(channel, "persistent compaction failure", failureEntry => {
-            this.completeChannel(channel, syscallNr, origArgs, SYSCALL_ARGS[syscallNr], -1, errno, [], failureEntry);
-          });
-        });
-      });
-    });
-  }
-
   #kernel: WasmPosixKernel;
   #kernelEntryGate: KernelEntryGate;
   #statLeasePublisher?: StatLeasePublisher;
@@ -4676,19 +4565,6 @@ export class CentralizedKernelWorker {
       });
       return status;
     }).catch((error: unknown) => { throw failure ?? error; });
-    this.setRootfsCompactionHandler(() => this.compactSavedDisk());
-  }
-
-  /** Compact the disk now, or wait for the compaction under way. */
-  compactSavedDisk(): Promise<void> {
-    return this.#diskOperation("compact the saved computer", () => {
-      let status = -EIO;
-      this.#runImmediateKernelEntry("compact the saved computer", (entry) => {
-        const compact = this.#kernelInstanceForEntry(entry).exports.kernel_disk_compact as () => number;
-        status = compact();
-      });
-      return status;
-    });
   }
 
   /** Start no compaction any more, and wait for the one under way. */
@@ -5258,52 +5134,8 @@ export class CentralizedKernelWorker {
    * `mode`; the remainder are positioned continuations. Runs in one kernel entry.
    * Throws `KernelScratchError` (POSIX errno) on failure, or
    * `KernelReentrantEntryError` if a kernel entry is already active.
-   * A caller that can wait uses {@link rootfsWriteFileWaitingForCompaction},
-   * which this fails with `EAGAIN` where that one would wait.
    */
   rootfsWriteFile(path: string, data: Uint8Array, mode: number): void {
-    const stopped = this.#rootfsWriteFileFrom(path, data, mode, 0);
-    if (stopped !== null) {
-      throw new KernelScratchError(`rootfs write failed: ${path} (errno ${EAGAIN})`, EAGAIN);
-    }
-  }
-
-  /**
-   * {@link rootfsWriteFile} for a host request that can wait, such as an
-   * Activity installing its assets (`write_vfs_file`). A saved computer's
-   * disk whose redo journal is full refuses the next chunk with `EAGAIN`
-   * and asks for compaction, having accepted none of that chunk. A guest
-   * syscall waits for the compactor and retries
-   * (`#waitForRootfsCompaction`); this does the same for the host's write,
-   * and resumes at the refused chunk. WHY resume rather than restart: a
-   * file larger than the tail bound could never be written from its start
-   * in one entry. Without this, a 4 MiB WAD written after a busy boot failed
-   * with "rootfs write failed (errno 11)" (slice 7 round 12b). A refusal
-   * at the same offset after a compaction is reported, not retried again.
-   */
-  async rootfsWriteFileWaitingForCompaction(path: string, data: Uint8Array, mode: number): Promise<void> {
-    let from = 0;
-    let compactedAt: number | null = null;
-    for (;;) {
-      const stopped = this.#rootfsWriteFileFrom(path, data, mode, from);
-      if (stopped === null) return;
-      const handler = this.#rootfsCompactionHandler;
-      if (handler === null || compactedAt === stopped) {
-        throw new KernelScratchError(`rootfs write failed: ${path} (errno ${EAGAIN})`, EAGAIN);
-      }
-      await handler();
-      compactedAt = stopped;
-      from = stopped;
-    }
-  }
-
-  /**
-   * The chunks of {@link rootfsWriteFile} from byte `from` on (truncating
-   * only when `from` is 0), in one kernel entry. Returns null when every
-   * chunk landed, or the offset of the chunk the overlay refused with
-   * `EAGAIN` while requesting compaction; throws for any other failure.
-   */
-  #rootfsWriteFileFrom(path: string, data: Uint8Array, mode: number, from: number): number | null {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     const encodedPath = new TextEncoder().encode(path);
     const pathLen = encodedPath.byteLength;
@@ -5313,7 +5145,6 @@ export class CentralizedKernelWorker {
     // A routine errno must NOT throw inside the ingress (that is a fatal kernel
     // fault); capture it and raise it after the entry returns.
     let failErrno = 0;
-    let compactionAt: number | null = null;
     this.#runImmediateKernelEntry(
       "kernel rootfs write file",
       (entry) => {
@@ -5329,8 +5160,8 @@ export class CentralizedKernelWorker {
           failErrno = ENAMETOOLONG;
           return undefined;
         }
-        let dataOffset = from;
-        let first = from === 0;
+        let dataOffset = 0;
+        let first = true;
         // A single crossing even for empty data: the truncating first write
         // creates/empties the file.
         for (;;) {
@@ -5365,8 +5196,7 @@ export class CentralizedKernelWorker {
             return 0;
           });
           if (errno !== 0) {
-            if (errno === EAGAIN && this.#takeRootfsCompactionRequest(entry)) compactionAt = dataOffset;
-            else failErrno = errno;
+            failErrno = errno;
             break;
           }
           dataOffset += chunkLen;
@@ -5379,7 +5209,6 @@ export class CentralizedKernelWorker {
     if (failErrno !== 0) {
       throw new KernelScratchError(`rootfs write failed: ${path} (errno ${failErrno})`, failErrno);
     }
-    return compactionAt;
   }
 
   /**
@@ -13454,7 +13283,6 @@ export class CentralizedKernelWorker {
               origArgs,
               entry,
               plannedDispatch.retryForbiddenByCallFlags,
-              errVal === EAGAIN && this.#takeRootfsCompactionRequest(entry),
             )
           : undefined;
       const deliveredSignal = this.#dequeueSignalForDelivery(
@@ -13523,7 +13351,7 @@ export class CentralizedKernelWorker {
               entry,
             )
           ) return;
-          if (retryDisposition.retryForbiddenByCallFlags && !retryDisposition.persistenceBackpressure) {
+          if (retryDisposition.retryForbiddenByCallFlags) {
             // The first pass created a stable Rust pin before returning
             // EAGAIN. Complete through the normal boundary so that exact pin
             // is released even though the request's immutable flags forbid
@@ -13549,8 +13377,6 @@ export class CentralizedKernelWorker {
           entry,
           false,
           deliveredSignal,
-          undefined,
-          retryDisposition?.persistenceBackpressure === true,
         );
         return;
       }
@@ -13638,9 +13464,7 @@ export class CentralizedKernelWorker {
    *
    * There are NO plannedScratchWrites and NO plannedChannelScratchArgs: the
    * record carries every pointer span, so the host performs zero per-syscall
-   * marshalling. Namespace mutations can wait for journal compaction and
-   * then replay the exact record. The other record-eligible calls complete
-   * after signal delivery.
+   * marshalling. A call that can block does not arrive here.
    */
   #handleRecordSyscall(
     channel: ChannelInfo,
@@ -13751,31 +13575,8 @@ export class CentralizedKernelWorker {
       return;
     }
 
-    const compactionRequested = errVal === EAGAIN
-      && RECORD_COMPACTION_SYSCALLS.has(syscallNr)
-      && this.#takeRootfsCompactionRequest(entry);
     // The combined export has already dequeued the caught signal.
-    const deliveredSignal = combined ? completion : this.#dequeueSignalForDelivery(channel, entry);
-    if (compactionRequested) {
-      if (deliveredSignal > 0) {
-        errVal = EINTR_ERRNO;
-      } else {
-        const cancellation = this.#cancellationPointIdentity(channel);
-        if (!this.interruptPendingCancellationBeforeRegistration(channel, syscallNr, cancellation, entry)) {
-          this.blockingRetrySnapshots.set(channel, {
-            ...cancellation,
-            kind: "record-compaction",
-            syscallNr,
-            origArgs,
-            record: recordIn,
-            retryToken: 0n,
-          });
-          this.#waitForRootfsCompaction(channel, syscallNr, origArgs, entry);
-        }
-        return;
-      }
-    }
-
+    if (!combined) this.#dequeueSignalForDelivery(channel, entry);
     if (recordOut !== null) {
       writeProcessBytes(channel.source, channel.channelOffset + CH_DATA, recordOut);
     }
@@ -16631,7 +16432,7 @@ export class CentralizedKernelWorker {
    */
   #rememberBlockingRetrySnapshot(
     channel: ChannelInfo,
-    snapshot: Exclude<BlockingRetrySnapshot, RecordCompactionRetrySnapshot>,
+    snapshot: BlockingRetrySnapshot,
     entry: KernelWorkerEntryContext,
   ): boolean {
     const existing = this.blockingRetrySnapshots.get(channel);
@@ -16816,9 +16617,6 @@ export class CentralizedKernelWorker {
       case "guest-io":
         this.#handleGuestIo(channel, snapshot.request, entry, snapshot);
         return;
-      case "record-compaction":
-        this.#handleRecordSyscall(channel, snapshot.syscallNr, snapshot.origArgs, snapshot.record, "", entry);
-        return;
       case "select":
         if (snapshot.syscallNr === SYS_PSELECT6) {
           this.handlePselect6(channel, snapshot.origArgs, entry, snapshot);
@@ -16933,7 +16731,6 @@ export class CentralizedKernelWorker {
         true,
         deliveredSignal,
         isFinalReadinessCheck ? 0 : undefined,
-        this.#takeRootfsCompactionRequest(entry),
       );
       return;
     }
@@ -17033,12 +16830,8 @@ export class CentralizedKernelWorker {
     origArgs: readonly number[],
     entry: KernelWorkerEntryContext,
     retryForbiddenByCallFlags: boolean,
-    persistenceBackpressure = false,
   ): BlockingRetryDisposition {
-    const cancellationIdentity = {
-      ...this.#cancellationPointIdentity(channel),
-      persistenceBackpressure,
-    };
+    const cancellationIdentity = this.#cancellationPointIdentity(channel);
     if (retryForbiddenByCallFlags) {
       return {
         ...cancellationIdentity,
@@ -17133,7 +16926,6 @@ export class CentralizedKernelWorker {
     replayingDetachedSnapshot = false,
     deliveredSignal = 0,
     effectiveReadinessTimeoutMs?: number,
-    persistenceBackpressure = false,
   ): void {
     const testHook = this.#scratchBoundaryTestHooks?.handleBlockingRetry;
     if (testHook) {
@@ -17349,13 +17141,7 @@ export class CentralizedKernelWorker {
         `syscall ${syscallNr} retry has no frozen blocking disposition`,
       );
     }
-    // Maintenance may wait even for O_NONBLOCK regular-file transfers. Keep
-    // the original policy, though: a later retry may block on a pipe/socket
-    // instead, in which case its public EAGAIN must still complete immediately.
-    if (
-      !persistenceBackpressure
-      && (retryDisposition?.retryForbiddenByCallFlags || retryDisposition?.fdWasNonblocking)
-    ) {
+    if (retryDisposition?.retryForbiddenByCallFlags || retryDisposition?.fdWasNonblocking) {
       this.completeChannel(
         channel,
         syscallNr,
@@ -17421,11 +17207,6 @@ export class CentralizedKernelWorker {
     // POSIX reports an expired socket timeout (ETIMEDOUT means a connection
     // timed out). A transfer on a kernel pipe-backed socket parks in the
     // kernel, which answers the same.
-    if (persistenceBackpressure) {
-      this.#waitForRootfsCompaction(channel, syscallNr, origArgs, entry);
-      return;
-    }
-
     const socketTimeoutMs =
       retryDisposition?.applicableSocketTimeoutMs ?? 0;
     if (
@@ -18509,11 +18290,9 @@ export class CentralizedKernelWorker {
       this.#queueEntropyRead(channel, result.rawRetVal, entry);
       return;
     }
-    const persistenceBackpressure = result.errVal === EAGAIN
-      && this.#takeRootfsCompactionRequest(entry);
     const disposition = replaySnapshot ?? (result.errVal === EAGAIN
       ? this.#captureBlockingRetryDisposition(channel, syscallNr, origArgs, entry,
-          vectorRequestForbidsEagainRetry(syscallNr, origArgs), persistenceBackpressure)
+          vectorRequestForbidsEagainRetry(syscallNr, origArgs))
       : undefined);
     const deliveredSignal = this.#dequeueSignalForDelivery(channel, entry,
       result.retVal > 0 || (disposition?.applicableSocketTimeoutMs ?? 0) > 0);
@@ -18527,7 +18306,7 @@ export class CentralizedKernelWorker {
         }, entry)) return;
       }
       this.handleBlockingRetry(channel, syscallNr, origArgs, [], entry,
-        replaySnapshot !== undefined, deliveredSignal, undefined, persistenceBackpressure);
+        replaySnapshot !== undefined, deliveredSignal);
       return;
     }
     this.completeChannel(channel, syscallNr, origArgs, undefined,
@@ -19163,7 +18942,7 @@ export class CentralizedKernelWorker {
   }
 
   /** Wait for bytes that a launch needs; see `awaitContent`. */
-  awaitContent(): Promise<{ onTheWay: boolean; errno: number }> {
+  awaitContent(): Promise<{ onTheWay: boolean }> {
     return awaitContent(this);
   }
 

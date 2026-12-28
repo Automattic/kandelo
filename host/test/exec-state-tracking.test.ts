@@ -208,12 +208,8 @@ describe("a program that the kernel found", () => {
     expect(program.targetBytes).toBe(image);
   });
 
-  it("waits for a storage compaction the kernel asks for, or a moment if nothing is coming", async () => {
-    for (const errno of [0, 28]) {
-      const kernel = programKernel(preparedExecFixture, { storageCompaction: () => Promise.resolve(errno) });
-      expect(await awaitContent(kernel)).toEqual({ onTheWay: true, errno });
-    }
-    expect(await awaitContent(programKernel(preparedExecFixture))).toEqual({ onTheWay: false, errno: 0 });
+  it("waits a moment if no bytes are coming", async () => {
+    expect(await awaitContent(programKernel(preparedExecFixture))).toEqual({ onTheWay: false });
   });
 
   it("gets the build for a memory group bound, if there is one", async () => {

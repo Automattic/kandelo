@@ -558,6 +558,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     };
     if (kind === EFFECT.awaitContent) {
       void programs.answered().then(() => this.#kernel.awaitContent())
+        .then(({ onTheWay }) => ({ onTheWay, errno: 0 }))
         .catch((error) => ({ onTheWay: true, errno: launchErrno(error) }))
         .then(({ onTheWay, errno }) =>
           programs.launchFact({ kind: FACT.content, program: id, a: onTheWay ? 1 : 0, b: errno }));

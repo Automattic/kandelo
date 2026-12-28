@@ -61,8 +61,7 @@
 //! mask pointer, so absent this entry the guest would marshal it onto the
 //! record fast-path, which performs no EAGAIN park and would leak the
 //! kernel's blocking EAGAIN straight to the caller.
-//! Existing programs can send namespace mutations as opaque records. The
-//! host retains their captured records when a journal compaction is required.
+//! Programs send namespace mutations as opaque records. Those never block.
 //!
 //! Every value here is drawn from [`crate::Syscall`],
 //! [`crate::abi::extended_syscalls`], or [`crate::abi::host_intercepted`], so
@@ -142,7 +141,8 @@ pub const HOST_RAW_SYSCALLS: &[u32] = &[
     Syscall::Ftruncate as u32,
     Syscall::Truncate as u32,
     ext::SYS_FALLOCATE,
-    // --- CAP: fd metadata with a pinned descriptor across journal compaction ---
+    // --- Fd metadata. These no longer block, but a record in their place would
+    // change what programs send ---
     Syscall::Fchmod as u32,
     Syscall::Fchown as u32,
     // --- CAP: kernel-parked sleep; `rem` is written at drain time, so the

@@ -132,14 +132,14 @@ describe.each(Object.keys(roots) as Root[])("files on %s", root => {
   }, 120_000);
 });
 
-it("files on a saved computer read back exactly while its journal is compacted", async () => {
+it("files on a saved computer read back exactly while its journal goes into the volume", async () => {
   const quiet = await run("journaled KIFS computer", "warm");
   const result = await run("journaled KIFS computer", "churn");
   expect(result, JSON.stringify(result)).toMatchObject({ status: 0, stdout: "ok\n", stderr: "", diagnostics: [] });
-  // A read that meets a compaction or a change goes to the kernel.
+  // A read that meets a checkpoint or a change goes to the kernel.
   const reads = counted(result.counts, ABI_SYSCALLS.Pread);
   expect(reads.direct, JSON.stringify(result.counts)).toBeGreaterThan(reads.fallback);
-  // Only compaction writes the volume, so the 1 MiB file reached it that way.
+  // Only a checkpoint writes the volume, so the 1 MiB file reached it that way.
   const volumeBytes = (files: Record<string, number>) => {
     const volumes = Object.entries(files).filter(([name]) => name.endsWith(".volume"));
     expect(volumes, JSON.stringify(files)).toHaveLength(1);

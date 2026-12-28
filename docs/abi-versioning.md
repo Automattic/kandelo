@@ -5068,3 +5068,12 @@ These exports are gone: `kernel_shared_mapping_process_count`,
 `kernel_report_host_mapping_writeback_error`.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 126
+
+The kernel empties a full redo journal inside the write that needs the room, so
+no file system call asks the host to wait. `kernel_rootfs_take_compaction_request`
+is gone. `kernel_disk_maintain` still begins the compaction that gives back the
+space of old blocks.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

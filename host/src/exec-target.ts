@@ -53,9 +53,6 @@ export interface PreparedExecKernel {
   execTargetLayout(ownerPid: number, target: number, limits: ProcessMemoryLimits): ProcessLayout | number;
   /** Attest the exact fully observed bytes of a kernel-owned file version. */
   execTargetContentIdentity?(ownerPid: number, target: number): KernelExecContentIdentity | undefined;
-  /** The storage compaction the kernel waits for, which gives an errno, or
-   * `null` when it waits for none. */
-  storageCompaction?(): Promise<number> | null;
   /** The next settlement of a deferred fetch in flight, or `null` when none
    *  is; see `CentralizedKernelWorker.deferredFetchSettled`. Optional: a
    *  kernel without a deferred pipe never returns EAGAIN for one. */
@@ -95,16 +92,13 @@ function errnoFromNegativeResult(result: number | bigint): number {
 }
 
 /** Wait until bytes that the kernel said are not here may have arrived.
- * `onTheWay` is false if nothing says that they are coming. A nonzero `errno`
- * says that they will not. */
+ * `onTheWay` is false if nothing says that they are coming. */
 export async function awaitContent(
-  kernel: Pick<PreparedExecKernel, "storageCompaction" | "deferredFetchSettled">,
-): Promise<{ onTheWay: boolean; errno: number }> {
-  const compaction = await retryKernelEntryResult(() => kernel.storageCompaction?.() ?? null);
-  if (compaction !== null) return { onTheWay: true, errno: compaction };
+  kernel: Pick<PreparedExecKernel, "deferredFetchSettled">,
+): Promise<{ onTheWay: boolean }> {
   const inFlight = kernel.deferredFetchSettled?.() ?? null;
   await (inFlight ?? new Promise((resolve) => setTimeout(resolve, EXEC_EAGAIN_RETRY_DELAY_MS)));
-  return { onTheWay: inFlight !== null, errno: 0 };
+  return { onTheWay: inFlight !== null };
 }
 
 /** Call `attempt` until the bytes it needs have arrived. */
@@ -115,8 +109,7 @@ async function untilArrived(kernel: PreparedExecKernel, attempt: () => number): 
     if (result !== -EAGAIN) return result;
     if (idleMs >= EXEC_EAGAIN_MAX_WAIT_MS) return -ETIMEDOUT;
     const started = performance.now();
-    const { onTheWay, errno } = await awaitContent(kernel);
-    if (errno !== 0) return -errno;
+    const { onTheWay } = await awaitContent(kernel);
     if (!onTheWay) idleMs += performance.now() - started;
   }
 }

@@ -131,11 +131,10 @@ bytes and preserve the last bootable generation through publication.
 
 Compaction writes the live contents of the disk to a new volume with its own
 seal and journal.
-New writes and metadata mutations, from guests or from the host's own
-whole-file writes, wait for a compaction when the redo journal is full. This maintenance pressure is not
+A write or a change of names that finds the redo journal full first moves the
+journal's changes into the volume, and then proceeds. That is not
 reported as `ENOSPC`; logical filesystem capacity and actual host quota still
-produce `ENOSPC`. When the underlying storage refuses a write, flush or truncate for lack of space, the host emits a `storage-capacity` diagnostic once per boot. Logical capacity refusals occur in the kernel. Waiting does not acknowledge data. Already accepted dirty data can
-still flush while new mutations wait.
+produce `ENOSPC`. When the underlying storage refuses a write, flush or truncate for lack of space, the host emits a `storage-capacity` diagnostic once per boot. Logical capacity refusals occur in the kernel.
 Activation controls identify the acknowledged writable generation. A valid
 older archive is not necessarily a fresh recovery copy. Damage to the latest
 activated generation must not silently select stale acknowledged state;
@@ -319,8 +318,25 @@ makes the accepted bytes visible in the live mount. Accepted writes
 remain buffered until the log drains. Backing-store quota and I/O
 errors can surface at that point, including during `fsync`. Failed syncs
 leave accepted dirty bytes available for retry while the mount is alive.
-The journal bounds memory and log space and applies backpressure before
-admitting more changes.
+
+The journal holds 4 MiB, and the kernel up to 8 MiB of new blocks and index
+pages that only the journal makes durable. When either is full, or memory for
+them runs out, the write that needs the room makes a checkpoint:
+
+1. It flushes the journal.
+2. It writes the new blocks and pages into the volume file, after everything
+   the committed root uses, and flushes the file.
+3. It writes a descriptor for an empty journal, bound to the new root, over the
+   older of the journal's two descriptors, and flushes it.
+4. It writes and flushes the two copies of the new root, one after the other.
+
+A restart that finds the previous root ignores the new descriptor and replays
+the journal. One that finds the new root ignores the old descriptor and has
+nothing to replay. A failure before step 4 leaves the live files complete and
+the journal in force, and the write reports the error. A failure in step 4
+leaves it open which root a restart finds, so the mount accepts no more changes.
+A checkpoint copies only what changed since the last one. Shared file mappings
+are written back by the same rules.
 
 Successful `fsync` means Node's `fsyncSync` or Chromium, Firefox, and
 WebKit's OPFS access-handle `flush()` acknowledged the log and its commit
@@ -434,18 +450,9 @@ new generation, a restart checks that generation and repairs the other control.
 Conflicting controls or an absent active volume fail recovery, and so do
 leftover files of a generation without any controls.
 
-A full redo log refuses further writes with `EAGAIN` and asks for a
-compaction; the call that met it waits for that and runs again.
-Shared file mappings follow the same rule. When their writeback meets a
-full log, the refused pages stay dirty in the kernel and are not recorded
-as lost. `munmap`, `MAP_FIXED`, `msync` and exec or spawn target
-preparation wait for the compaction and retry, as ordinary calls do. The
-compaction's own fence of mapped files does not wait for that writeback:
-it copies the committed state, and the retained pages are written
-into the successor log by the retried call.
-
-During use, the runtime requests compaction when the committed file exceeds
-both 32 MiB and three times the live allocation. It checks each time the host
+Checkpoints never overwrite what an earlier root used, so the volume file
+grows. During use, the runtime requests compaction when the file exceeds
+both 32 MiB and twice the live allocation. It checks each time the host
 has it write changes back (`kernel_disk_maintain`), which happens every 2
 seconds, and rests 30 seconds after a failure. Compaction copies reachable records under a
 new seal. Mutations are held through publication. The running kernel
@@ -474,7 +481,7 @@ report open workload failures separately from historical evidence.
 | Obligation | Coverage and boundary |
 | --- | --- |
 | Dirty-data visibility and failed writeback | `host/test/saved-computer.test.ts` and `apps/browser-demos/test/saved-computer.spec.ts` cover write, partial-write and flush failures, retained dirty reads, sync errors and reopening. Guest write success and sync success remain distinct. |
-| Interrupted disks and journals | `crates/runtime-core/tests/saved_computer.rs` installs, opens and compacts a computer once for every call to the host: the call fails, or power is lost there and unflushed bytes and names survive, are lost or are torn. |
+| Interrupted disks and journals | `crates/runtime-core/tests/saved_computer.rs` installs, opens and compacts a computer once for every call to the host: the call fails, or power is lost there and unflushed bytes and names survive, are lost or are torn. A checkpoint of a full journal is interrupted the same way, and all files are compared with a model. |
 | Computers from an earlier version | The same Rust tests, `host/test/saved-computer.test.ts` and `apps/browser-demos/test/partial-image.spec.ts` check that an older computer is refused and that its files stay. |
 | Cancellation and uncertain owners | `host/test/storage-close-ledger.test.ts`, the composer and image-stager client tests and `apps/browser-demos/test/persistent-boot-quarantine.spec.ts` cover draining admitted work, failed close, superseded boots and retained ownership. A timeout never grants reuse authority. |
 | Block checking and large images | `crates/runtime-core/src/kifs_v3/tests.rs`, `apps/browser-demos/test/kifs-v3-image.spec.ts`, the boot-I/O tests and `host/test/saved-computer-pressure.test.ts` cover damaged input, demand reads, bounded caches and larger-than-kernel images. Opening a disk is not a complete scrub of untouched blocks. |

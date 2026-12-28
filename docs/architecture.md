@@ -2991,16 +2991,10 @@ is half used, publication to a write-through backing also persists each
 persistent-journal batch of dirty pages (64 pages) as it fills, as Linux
 starts writeback at its dirty limit; a refused early flush keeps its pages
 dirty for the refusal path. Below that, publication adds no per-page
-flush. When a full persistent journal refuses the flush and memory is nearly
-used up, publication stops, returns `EAGAIN` and records no loss: the caller
-(`munmap`, `msync`, `MAP_FIXED`) waits for the journal's checkpoint and runs
-again from the unaccepted tail, so a mapping larger than the memory left for
-dirty pages still completes. It stops while an eighth of the budget is free,
-because the checkpoint needs I/O memory itself. The journal's in-memory pages
-follow the same rule: once they hold 1 MiB, memory that refuses their growth
-asks for a checkpoint, which releases them, instead of failing with `ENOMEM`.
-A mapping that was current stays current after such a
-partial publication. Any other failed pressure
+flush. The journal's own memory never stands in the way: a write that it has no
+room for first moves the journal into the volume, which releases that memory.
+A mapping that was current stays current after a
+partial publication. A failed pressure
 writeback retains dirty custody and records the writeback loss; the
 unaccepted tail still returns its original admission failure. A retry
 cannot replay an accepted prefix over a later descriptor write. Failure invalidation walks resident cache entries without
@@ -3943,29 +3937,13 @@ data file. Browser flush still does not establish OS/device power-loss safety.
 The [durability contract](persistence-durability.md#release-acceptance-map) describes
 recovery coverage and the limits of application-level checks.
 
-The redo log bounds admission of new changes; it is not filesystem capacity.
-When a change does not fit, Rust returns an internal `EAGAIN`
-and records a compaction request. The shared kernel worker consumes the request
-through `kernel_rootfs_take_compaction_request`, retains the syscall's copied
-arguments and existing descriptor retry authority, and asks for a compaction
-at once (`kernel_disk_compact`).
-Both Node and browser wait for its end rather than for the check that follows
-every periodic writeback. Concurrent waiters share one compaction.
-The compactor's ordinary failure backoff does not delay a demand request.
-A host write of a whole file (`write_vfs_file`, used for example when an
-Activity installs its assets) waits the same way and then resumes at the
-chunk the disk refused, which accepted none of that chunk's bytes
-(`rootfsWriteFileWaitingForCompaction`). Restarting from the file's start
-could never fit a file larger than the bound into one kernel entry.
-
-After successful activation, the worker retries the original operation. This
-also covers namespace mutations such as create and rename; their path bytes
-are retained while waiting, including operations sent as opaque records by
-existing binaries. Regular-file `O_NONBLOCK` does not bypass storage
-maintenance. An actual compaction failure completes current waiters with its
-storage errno (`ENOSPC` for quota, `ENOMEM` for admission, otherwise `EIO`),
-without caching that failure for future calls. Existing logical capacity
-checks still reject writes that do not fit.
+The redo log bounds the changes that are not in the volume yet; it is not
+filesystem capacity. A change that does not fit first moves the others into the
+volume, inside the same system call (`KifsNamespace::checkpoint`). The host has
+no part in it beyond the reads, writes and flushes that Rust asks for. See the
+[durability contract](persistence-durability.md#live-writes-synchronization-and-power-failure).
+A storage failure there completes the call with its errno, `ENOSPC` for quota.
+Existing logical capacity checks still reject writes that do not fit.
 
 Buffered file data and metadata, ordinary and archive read tables, chunks and
 buffers share an I/O admission pool. The pool also owns retained mapping

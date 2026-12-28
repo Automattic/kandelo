@@ -1924,9 +1924,6 @@ fn dispatch_locked(
     if kernel_set_current_tid(pid, t.tid.get()) < 0 {
         return (-1, Errno::ESRCH as u32);
     }
-    // Only this attempt's EAGAIN may ask the host to compact, as in
-    // `handle_owned_channel_allocation`.
-    let _ = crate::rootfs::take_compaction_request();
     let region = match ChannelScratchRegion::new(
         t.scratch + channel::DATA_OFFSET,
         DIRECT_SCRATCH_BYTES - channel::DATA_OFFSET,

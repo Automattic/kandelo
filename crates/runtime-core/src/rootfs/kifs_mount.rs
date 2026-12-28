@@ -3,7 +3,7 @@
 use super::*;
 use crate::kifs_v3::{InodeRecord, KifsNamespace, KifsVolume, Portable, ROOT_INODE, Timestamp};
 use crate::kifs_v3::redo_journal::{
-    MAX_BATCH_WRITE_BYTES, Mutation, RedoJournal, apply_live_mutation, open_frozen_checkpoint,
+    MAX_BATCH_WRITE_BYTES, MountStorage, Mutation, RedoJournal, apply_live_mutation, open_checkpoint,
 };
 use crate::positioned_storage::PositionedStorage;
 
@@ -11,12 +11,13 @@ use crate::ofd::{DirectoryResume, OfdPath};
 
 pub(super) struct MountedKifs {
     pub(super) directory_paths: crate::IoBuffer<(u64, OfdPath)>,
-    pub(super) namespace: KifsNamespace<Box<dyn PositionedStorage + Send>>,
+    pub(super) namespace: KifsNamespace<MountStorage>,
     exec_content_ids: BTreeMap<u64, core::num::NonZeroU64>,
     journal: Option<RedoJournal<Box<dyn PositionedStorage + Send>>>,
     orphan_error: Option<Errno>,
-    rotation_error: Option<Errno>,
-    rotation_requested: bool,
+    /// It is open which root or generation a restart finds, so this mount
+    /// must not acknowledge another edit.
+    fenced: Option<Errno>,
 }
 
 pub(super) enum OpenTarget<'a> {
@@ -29,7 +30,7 @@ impl MountedKifs {
         storage: Box<dyn PositionedStorage + Send>,
         identity: [u8; 32],
     ) -> Result<Self, Errno> {
-        let mut namespace = KifsNamespace::open(KifsVolume::open(storage, identity)?)?;
+        let mut namespace = KifsNamespace::open(KifsVolume::open(MountStorage::direct(storage), identity)?)?;
         namespace.recover_orphans()?;
         namespace.enable_lookup_cache();
         namespace.enable_group_commit();
@@ -39,8 +40,7 @@ impl MountedKifs {
             directory_paths: crate::IoBuffer::new(),
             journal: None,
             orphan_error: None,
-            rotation_error: None,
-            rotation_requested: false,
+            fenced: None,
         })
     }
 
@@ -51,40 +51,36 @@ impl MountedKifs {
         initialize: bool,
     ) -> Result<Self, Errno> {
         let checkpoint = KifsVolume::open(storage, identity)?;
-        let (mut namespace, binding) = open_frozen_checkpoint(checkpoint)?;
+        let (mut namespace, binding) = open_checkpoint(checkpoint)?;
         let mut journal = if initialize {
             RedoJournal::create(journal_storage, binding)?
         } else {
             RedoJournal::open(journal_storage, binding)?
         };
-        journal.replay(|mutation| apply_live_mutation(&mut namespace, mutation))?;
-        // 2026-11-30: Replay restores detached inodes before the new mount
-        // forgets their old pins. Record reclamation in the same order as any
-        // later allocations so another replay sees the same quota and inode state.
-        let mut orphan_error = None;
-        while let Some(inode) = namespace.first_orphan()? {
-            let mutation = Mutation::Reclaim { inode };
-            let result = journal.stage_buffered(mutation, || {
-                namespace.prepare_journal_metadata(mutation)?;
-                namespace.reclaim_unlinked(inode)
-            });
-            // 2026-11-30: A valid full log can outlive a descriptor. Keep
-            // its orphan marker charged until a successor can reclaim it.
-            if result == Err(Errno::EAGAIN) {
-                orphan_error = Some(Errno::EAGAIN);
-                break;
+        journal.replay(|mutation| match apply_live_mutation(&mut namespace, mutation) {
+            // The computer that wrote the journal can have had more memory.
+            // Its edits are not in the volume yet, so this is no checkpoint.
+            Err(Errno::EAGAIN | Errno::ENOMEM) if namespace.has_tail() => {
+                namespace.spill()?;
+                apply_live_mutation(&mut namespace, mutation)
             }
-            result?;
-        }
-        Ok(Self {
+            result => result,
+        })?;
+        let mut mount = Self {
             namespace,
             exec_content_ids: BTreeMap::new(),
             directory_paths: crate::IoBuffer::new(),
             journal: Some(journal),
-            orphan_error,
-            rotation_error: None,
-            rotation_requested: false,
-        })
+            orphan_error: None,
+            fenced: None,
+        };
+        // 2026-11-30: Replay restores detached inodes before the new mount
+        // forgets their old pins. Record reclamation in the same order as any
+        // later allocations so another replay sees the same quota and inode state.
+        while let Some(inode) = mount.namespace.first_orphan()? {
+            mount.mutate(Mutation::Reclaim { inode }, |namespace| namespace.reclaim_unlinked(inode))?;
+        }
+        Ok(mount)
     }
 
     /// Write a successor and its empty log, then `publish` it. Until then an
@@ -113,31 +109,27 @@ impl MountedKifs {
             checkpoint = successor.into_volume();
             checkpoint.verify()?;
         }
-        let (namespace, binding) = open_frozen_checkpoint(checkpoint)?;
+        let (namespace, binding) = open_checkpoint(checkpoint)?;
         let journal = RedoJournal::create(log, binding)?;
         // 2026-11-30: An uncertain authority write leaves both pairs
         // available for reopen. The old mount must stop acknowledging edits.
         if let Err(error) = publish(binding) {
-            self.rotation_error = Some(error);
+            self.fenced = Some(error);
             return Err(error);
         }
         self.namespace = namespace;
         self.journal = Some(journal);
         self.orphan_error = None;
-        self.rotation_requested = false;
         Ok(())
     }
 
     pub(super) fn needs_compaction(&self) -> Result<bool, Errno> {
-        match &self.journal {
-            Some(journal) => Ok(self.rotation_error.is_none()
-                && (self.rotation_requested || self.orphan_error.is_some() || journal.needs_checkpoint())),
-            None => self.namespace.needs_compaction(),
-        }
+        Ok(self.fenced.is_none()
+            && (self.orphan_error.is_some() || self.namespace.needs_compaction()?))
     }
 
     fn admit_journal_mutation(&self) -> Result<(), Errno> {
-        self.rotation_error.map_or(Ok(()), Err)
+        self.fenced.map_or(Ok(()), Err)
     }
 
     pub(super) fn is_journaled(&self) -> bool {
@@ -155,13 +147,30 @@ impl MountedKifs {
         self.namespace.copy_as_image(target, crate::image_reader::IMAGE_IDENTITY, portable)
     }
 
-    fn request_journal_rotation(&mut self, can_retry: bool) {
-        self.rotation_requested = true;
-        // 2026-11-30: Hand backpressure to the existing compaction wait
-        // only for retryable calls. Last close already consumed its handle.
-        if can_retry {
-            KIFS_JOURNAL_COMPACTION_REQUEST.store(true, Ordering::Relaxed);
+    /// Do `edit`, which stages a mutation in the journal and applies it. A full
+    /// journal or tail is written into the volume first. So is a tail that
+    /// other users of kernel memory leave no room to grow.
+    fn journaled<R>(
+        &mut self,
+        mut edit: impl FnMut(
+            &mut RedoJournal<Box<dyn PositionedStorage + Send>>,
+            &mut KifsNamespace<MountStorage>,
+        ) -> Result<R, Errno>,
+    ) -> Result<R, Errno> {
+        self.admit_journal_mutation()?;
+        let journal = self.journal.as_mut().ok_or(Errno::EIO)?;
+        match edit(journal, &mut self.namespace) {
+            Err(Errno::EAGAIN) => {}
+            Err(Errno::ENOMEM) if self.namespace.has_tail() || journal.has_pending() => {}
+            result => return result,
         }
+        let checkpoint = self.namespace.checkpoint(journal);
+        self.fenced = self.namespace.publication_error();
+        checkpoint?;
+        // An empty journal and tail take any one edit. EAGAIN on a file would
+        // make its program wait for something that never comes.
+        edit(journal, &mut self.namespace)
+            .map_err(|error| if error == Errno::EAGAIN { Errno::EIO } else { error })
     }
 
     // 2026-11-30: Admit the redo record before the regular namespace
@@ -170,34 +179,26 @@ impl MountedKifs {
     fn mutate<R>(
         &mut self,
         mutation: Mutation<'_>,
-        apply: impl FnOnce(&mut KifsNamespace<Box<dyn PositionedStorage + Send>>) -> Result<R, Errno>,
+        mut apply: impl FnMut(&mut KifsNamespace<MountStorage>) -> Result<R, Errno>,
     ) -> Result<R, Errno> {
-        self.admit_journal_mutation()?;
-        let result = match &mut self.journal {
-            Some(journal) => {
-                journal.stage_buffered(mutation, || {
-                    self.namespace.prepare_journal_metadata(mutation)?;
-                    apply(&mut self.namespace)
-                })
-            }
-            None => apply(&mut self.namespace),
-        };
-        if self.journal.is_some() && matches!(result, Err(Errno::EAGAIN)) {
-            self.request_journal_rotation(!matches!(mutation, Mutation::Reclaim { .. }));
+        if self.journal.is_none() {
+            return apply(&mut self.namespace);
         }
-        result
+        self.journaled(|journal, namespace| {
+            journal.stage_buffered(mutation, || {
+                namespace.prepare_journal_metadata(mutation)?;
+                apply(namespace)
+            })
+        })
     }
 
     pub(super) fn sync(&mut self) -> Result<(), Errno> {
         match &mut self.journal {
             Some(journal) => {
-                if let Some(error) = self.rotation_error {
+                if let Some(error) = self.fenced {
                     return Err(error);
                 }
                 journal.sync()?;
-                if self.orphan_error == Some(Errno::EAGAIN) {
-                    self.request_journal_rotation(true);
-                }
                 self.orphan_error.map_or(Ok(()), Err)
             }
             None => self.namespace.sync(),
@@ -342,15 +343,12 @@ impl MountedKifs {
         // 2026-12-03: Retire the compiled-image key on both write paths.
         // Buffered bytes are visible to exec before the journal is synced.
         self.retire_exec_content_id(number);
-        match &mut self.journal {
-            Some(journal) => {
-                let result = journal.stage_live_write(&mut self.namespace, number, offset, buf, time);
-                if result == Err(Errno::EAGAIN) {
-                    self.request_journal_rotation(true);
-                }
-                result?;
-            }
-            None => self.namespace.write_file(number, offset, buf, time)?,
+        if self.is_journaled() {
+            self.journaled(|journal, namespace| {
+                journal.stage_live_write(namespace, number, offset, buf, time)
+            })?;
+        } else {
+            self.namespace.write_file(number, offset, buf, time)?;
         }
         inode.content_gen = inode.content_gen.wrapping_add(1);
         Ok(buf.len())

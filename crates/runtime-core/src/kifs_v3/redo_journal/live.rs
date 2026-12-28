@@ -1,29 +1,89 @@
-//! Positioned storage for a frozen checkpoint and the mounted journal's live tree.
-use super::checkpoint_identity;
+//! A mounted volume whose edits a redo journal records.
+//!
+//! New pages and blocks stay in memory, in a tail that starts where the
+//! committed volume ends. Sync writes only the journal. When either is full,
+//! [`KifsNamespace::checkpoint`] writes the tail into the volume and starts the
+//! journal over.
+use super::{RedoJournal, root_identity};
 use crate::IoBuffer;
-use crate::kifs_v3::{BLOCK_BYTES, KifsNamespace, KifsVolume, SUPERBLOCK_BYTES, offset};
+use crate::filesystem_tree::{CHILD_BYTES, PAGE_BYTES, Page, PageRef};
+use crate::kifs_v3::{
+    AppendWindow, BLOCK_BYTES, BLOCK_UNITS, CHECKPOINT_APPEND_WINDOW_BYTES, KifsNamespace, KifsVolume,
+    LIVE_BLOCK_DIGEST, append, checksum, offset, page_cache::PageCache,
+};
 use crate::positioned_storage::PositionedStorage;
 use alloc::boxed::Box;
 use wasm_posix_shared::Errno;
 
 const LIVE_TAIL_LIMIT: usize = 8 * 1024 * 1024;
-/// A tail this long is worth a checkpoint when memory refuses its growth.
-/// A shorter one frees too little: asking again could loop without progress.
-const RECLAIMABLE_TAIL_BYTES: usize = 1024 * 1024;
+/// The tail grows by pieces, so that it never needs room for a copy of itself.
+const PIECE_BYTES: usize = 64 * 1024;
 
-// 2026-11-30: Let KIFS validate and expose buffered operations using its
-// normal tree. Its new pages and root slots stay in admitted memory.
-// The separate journal is the only storage that sync acknowledges.
-struct LiveStorage {
-    base: Box<dyn PositionedStorage + Send>,
-    base_end: u64,
-    tail: IoBuffer<u8>,
-    roots: [Option<[u8; SUPERBLOCK_BYTES]>; 2],
+/// The file of a mounted volume, and the tail kept in memory after it.
+pub(crate) struct MountStorage {
+    file: Box<dyn PositionedStorage + Send>,
+    /// Without one, everything goes to the file.
+    tail: Option<Tail>,
 }
 
-pub(crate) fn open_frozen_checkpoint(
+struct Tail {
+    start: u64,
+    length: usize,
+    pieces: IoBuffer<IoBuffer<u8>>,
+}
+
+impl Tail {
+    fn at(end: u64) -> Self {
+        // The end was checked when the volume reached it.
+        let start = offset(end).expect("a valid volume end");
+        Self { start, length: 0, pieces: IoBuffer::new() }
+    }
+
+    fn read(&self, at: usize, dst: &mut [u8]) -> Result<(), Errno> {
+        at.checked_add(dst.len()).filter(|&end| end <= self.length).ok_or(Errno::EIO)?;
+        let mut read = 0;
+        while read < dst.len() {
+            let (piece, within) = ((at + read) / PIECE_BYTES, (at + read) % PIECE_BYTES);
+            let count = (PIECE_BYTES - within).min(dst.len() - read);
+            dst[read..read + count].copy_from_slice(&self.pieces[piece][within..within + count]);
+            read += count;
+        }
+        Ok(())
+    }
+
+    /// EAGAIN when the tail is full: a checkpoint empties it. A write that
+    /// memory has no room for changes nothing.
+    fn write(&mut self, at: usize, src: &[u8]) -> Result<(), Errno> {
+        if at > self.length {
+            return Err(Errno::EIO);
+        }
+        let end = at.checked_add(src.len()).filter(|&end| end <= LIVE_TAIL_LIMIT).ok_or(Errno::EAGAIN)?;
+        while self.pieces.len() * PIECE_BYTES < end {
+            self.pieces.try_push(IoBuffer::try_filled(PIECE_BYTES, 0)?)?;
+        }
+        let mut written = 0;
+        while written < src.len() {
+            let (piece, within) = ((at + written) / PIECE_BYTES, (at + written) % PIECE_BYTES);
+            let count = (PIECE_BYTES - within).min(src.len() - written);
+            self.pieces[piece][within..within + count].copy_from_slice(&src[written..written + count]);
+            written += count;
+        }
+        self.length = self.length.max(end);
+        Ok(())
+    }
+}
+
+impl MountStorage {
+    pub(crate) fn direct(file: Box<dyn PositionedStorage + Send>) -> Self {
+        Self { file, tail: None }
+    }
+}
+
+/// Keep what follows `base` in memory until a checkpoint. Returns what its
+/// journal must be bound to.
+pub(crate) fn open_checkpoint(
     base: KifsVolume<Box<dyn PositionedStorage + Send>>,
-) -> Result<(KifsNamespace<Box<dyn PositionedStorage + Send>>, [u8; 32]), Errno> {
+) -> Result<(KifsNamespace<MountStorage>, [u8; 32]), Errno> {
     if base.pending_operations != 0
         || base.publication_error.is_some()
         || base.handoff_pending
@@ -31,21 +91,16 @@ pub(crate) fn open_frozen_checkpoint(
     {
         return Err(Errno::EBUSY);
     }
-    let binding = checkpoint_identity(&base);
+    let binding = root_identity(&base.live);
     let committed = base.live;
     let first_write_slot = base.first_write_slot;
-    let base_end = offset(committed.end)?;
-    let storage: Box<dyn PositionedStorage + Send> = Box::new(LiveStorage {
-        base: base.into_storage(),
-        base_end,
-        tail: IoBuffer::new(),
-        roots: [None; 2],
-    });
+    let storage = MountStorage { file: base.into_storage(), tail: Some(Tail::at(committed.end)) };
     // 2026-12-02: Open or build already selected the checkpoint's committed
-    // roots under this owner's handle. The empty overlay retains that exact
+    // roots under this owner's handle. The empty tail retains that exact
     // commit, so wrapping it needs no second read of the root replicas.
     let mut volume = KifsVolume::from_committed(storage, committed, first_write_slot);
     volume.verify_root()?;
+    volume.roots_deferred = true;
     // 2026-11-30: Only the wrapper created here owns every byte after
     // the verified checkpoint. Scope the in-memory references to it.
     volume.journal_tail_start = Some(committed.end);
@@ -55,115 +110,218 @@ pub(crate) fn open_frozen_checkpoint(
     Ok((namespace, binding))
 }
 
-impl PositionedStorage for LiveStorage {
+impl KifsNamespace<MountStorage> {
+    /// Whether a checkpoint would free memory.
+    pub(crate) fn has_tail(&self) -> bool {
+        self.volume.storage.tail.as_ref().is_some_and(|tail| tail.length != 0)
+    }
+
+    /// Move the tail to the file, past the committed volume, where a restart
+    /// ignores it. Everything stays readable and the journal stays needed.
+    pub(crate) fn spill(&mut self) -> Result<(), Errno> {
+        self.volume.spill()
+    }
+
+    /// Make the volume hold every edit, and empty the journal.
+    ///
+    /// A restart finds the previous root and the whole journal until the new
+    /// root is on disk, and after that the new root and an empty journal. The
+    /// new root is written last, so an error before it changes nothing that a
+    /// restart sees, and the live tree remains complete after any error.
+    pub(crate) fn checkpoint(
+        &mut self,
+        journal: &mut RedoJournal<impl PositionedStorage>,
+    ) -> Result<(), Errno> {
+        journal.sync()?;
+        self.volume.spill()?;
+        // Without a tail, the edits that are still buffered and their index
+        // go to the file too, and need no memory of their own.
+        self.volume.storage.tail = None;
+        self.volume.journal_tail_start = None;
+        let result = self.write_back(journal);
+        let end = self.volume.live.end;
+        self.volume.recent_block.reference = None;
+        self.volume.replaced_block = None;
+        self.volume.storage.tail = Some(Tail::at(end));
+        self.volume.journal_tail_start = Some(end);
+        result
+    }
+
+    fn write_back(
+        &mut self,
+        journal: &mut RedoJournal<impl PositionedStorage>,
+    ) -> Result<(), Errno> {
+        self.materialize_buffered()?;
+        self.volume.publish_pending()?;
+        let live = self.volume.live;
+        self.volume.publish_roots(live, |root| journal.announce(root_identity(root)))?;
+        journal.restart(root_identity(&self.volume.live));
+        Ok(())
+    }
+
+    /// The error that leaves it open which root a restart finds.
+    pub(crate) fn publication_error(&self) -> Option<Errno> {
+        self.volume.publication_error
+    }
+}
+
+impl KifsVolume<MountStorage> {
+    /// Copy what the live tree still uses of the tail. Its pages and blocks
+    /// get the digests that they do not need in memory, and new positions.
+    fn spill(&mut self) -> Result<(), Errno> {
+        let (Some(start), Some(tail)) = (self.journal_tail_start, &self.storage.tail) else {
+            return Ok(());
+        };
+        if tail.length == 0 {
+            return Ok(());
+        }
+        // Its pages are about to move, and memory can be what ran out.
+        let mut cache = PageCache::new();
+        cache.inherit_budget(&self.cache);
+        self.cache = cache;
+        let mut copy = TailCopy {
+            file: &mut self.storage.file,
+            tail,
+            start,
+            end: start,
+            window: AppendWindow::try_new(CHECKPOINT_APPEND_WINDOW_BYTES)?,
+        };
+        let root = copy.page(self.live.root, self.live.level)?;
+        let first = copy.end;
+        for block in self.epoch.points.blocks() {
+            let block = PageRef::decode(block, self.live.end)?;
+            if block.number >= start {
+                copy.block(block)?;
+            }
+        }
+        if let Some(window) = &mut copy.window {
+            window.drain(copy.file)?;
+        }
+        let end = copy.end;
+
+        // Nothing from here on can fail. The blocks of the edits went into the
+        // file in order, so their references need no list.
+        let mut number = first;
+        for block in self.epoch.points.blocks_mut() {
+            let from = u64::from_le_bytes(block[..8].try_into().unwrap());
+            if from >= start {
+                let mut bytes = [0; BLOCK_BYTES];
+                tail.read(((from - start) as usize) * PAGE_BYTES, &mut bytes).expect("copied above");
+                block.copy_from_slice(&PageRef { number, digest: checksum::digest(&bytes) }.encode());
+                number += BLOCK_UNITS;
+            }
+        }
+        debug_assert_eq!(number, end);
+        self.live.root = root;
+        self.live.end = end;
+        self.published_end = end;
+        self.storage.tail = Some(Tail::at(end));
+        self.journal_tail_start = Some(end);
+        // These name positions that now hold something else.
+        self.recent_block.reference = None;
+        self.replaced_block = None;
+        self.stream_cursor = Default::default();
+        Ok(())
+    }
+}
+
+struct TailCopy<'a> {
+    file: &'a mut Box<dyn PositionedStorage + Send>,
+    tail: &'a Tail,
+    start: u64,
+    end: u64,
+    window: Option<AppendWindow>,
+}
+
+impl TailCopy<'_> {
+    fn read(&self, reference: PageRef, bytes: &mut [u8]) -> Result<(), Errno> {
+        self.tail.read((offset(reference.number)? - self.tail.start) as usize, bytes)
+    }
+
+    fn append(&mut self, bytes: &[u8]) -> Result<PageRef, Errno> {
+        append(self.file, &mut self.end, bytes, self.window.as_mut(), None)
+    }
+
+    /// Children go first: a page only refers to what precedes it.
+    fn page(&mut self, reference: PageRef, level: u8) -> Result<PageRef, Errno> {
+        if reference.number < self.start {
+            return Ok(reference);
+        }
+        let mut copy = IoBuffer::try_filled(PAGE_BYTES, 0)?;
+        self.read(reference, &mut copy)?;
+        if checksum::digest(&copy) != reference.digest {
+            return Err(Errno::EIO);
+        }
+        let page = Page::open(&copy, level)?;
+        page.verify_records(reference, level)?;
+        for slot in 0..page.count {
+            let page = Page::open(&copy, level)?;
+            let (key, value) = page.record(slot)?;
+            if level == 0 && key[0] != 3 {
+                continue;
+            }
+            let child = PageRef::decode(value, reference.number)?;
+            if child.number >= self.start {
+                let at = page.value_offset(slot, key.len());
+                let child = if level == 0 { self.block(child)? } else { self.page(child, level - 1)? };
+                copy[at..at + CHILD_BYTES].copy_from_slice(&child.encode());
+            }
+        }
+        self.append(&copy)
+    }
+
+    fn block(&mut self, reference: PageRef) -> Result<PageRef, Errno> {
+        if reference.digest != LIVE_BLOCK_DIGEST {
+            return Err(Errno::EIO);
+        }
+        let mut bytes = [0; BLOCK_BYTES];
+        self.read(reference, &mut bytes)?;
+        self.append(&bytes)
+    }
+}
+
+impl PositionedStorage for MountStorage {
     fn len(&mut self) -> Result<u64, Errno> {
-        Ok(self.base_end + self.tail.len() as u64)
+        match &self.tail {
+            Some(tail) => Ok(tail.start + tail.length as u64),
+            None => self.file.len(),
+        }
     }
 
     fn read_exact_at(&mut self, offset: u64, dst: &mut [u8]) -> Result<(), Errno> {
-        let end = offset.checked_add(dst.len() as u64).ok_or(Errno::EIO)?;
-        if end > self.len()? {
-            return Err(Errno::EIO);
+        let Some(tail) = &self.tail else {
+            return self.file.read_exact_at(offset, dst);
+        };
+        let in_file = tail.start.saturating_sub(offset).min(dst.len() as u64) as usize;
+        let (from_file, from_tail) = dst.split_at_mut(in_file);
+        if !from_tail.is_empty() {
+            tail.read((offset + in_file as u64 - tail.start) as usize, from_tail)?;
         }
-        let base_bytes = self.base_end.saturating_sub(offset).min(dst.len() as u64) as usize;
-        if base_bytes != 0 {
-            self.base.read_exact_at(offset, &mut dst[..base_bytes])?;
-            for (slot, root) in self.roots.iter().enumerate() {
-                if let Some(root) = root {
-                    let start = (slot * BLOCK_BYTES) as u64;
-                    let first = start.max(offset);
-                    let last = (start + SUPERBLOCK_BYTES as u64).min(offset + base_bytes as u64);
-                    if first < last {
-                        dst[(first - offset) as usize..(last - offset) as usize].copy_from_slice(
-                            &root[(first - start) as usize..(last - start) as usize],
-                        );
-                    }
-                }
-            }
-        }
-        if base_bytes != dst.len() {
-            let start = (offset + base_bytes as u64 - self.base_end) as usize;
-            dst[base_bytes..].copy_from_slice(&self.tail[start..(end - self.base_end) as usize]);
+        if !from_file.is_empty() {
+            self.file.read_exact_at(offset, from_file)?;
         }
         Ok(())
     }
 
     fn write_all_at(&mut self, offset: u64, src: &[u8]) -> Result<(), Errno> {
-        if offset < self.base_end {
-            let slot = match offset {
-                0 => 0,
-                value if value == BLOCK_BYTES as u64 => 1,
-                _ => return Err(Errno::EIO),
-            };
-            self.roots[slot] = Some(src.try_into().map_err(|_| Errno::EIO)?);
-            return Ok(());
-        }
-
-        let start = usize::try_from(offset - self.base_end).map_err(|_| Errno::EAGAIN)?;
-        if start > self.tail.len() {
-            return Err(Errno::EIO);
-        }
-        let end = start
-            .checked_add(src.len())
-            .filter(|&end| end <= LIVE_TAIL_LIMIT)
-            .ok_or(Errno::EAGAIN)?;
-        if end > self.tail.len() {
-            if end > self.tail.capacity() {
-                let capacity = end.max((2 * self.tail.capacity()).min(LIVE_TAIL_LIMIT));
-                // The checkpoint EAGAIN asks for releases the whole tail, so
-                // a refused growth is backpressure like a full tail, not the
-                // end of memory. Other users can hold most of the I/O budget:
-                // a large shared mapping keeps a copy of itself there.
-                self.tail.try_reserve_exact(capacity - self.tail.len()).map_err(|error| {
-                    if error == Errno::ENOMEM && self.tail.len() >= RECLAIMABLE_TAIL_BYTES { Errno::EAGAIN } else { error }
-                })?;
-            }
-            self.tail.resize(end, 0);
-        }
-        self.tail[start..end].copy_from_slice(src);
-        Ok(())
+        let Some(tail) = &mut self.tail else {
+            return self.file.write_all_at(offset, src);
+        };
+        let at = offset.checked_sub(tail.start).ok_or(Errno::EIO)?;
+        tail.write(usize::try_from(at).map_err(|_| Errno::EAGAIN)?, src)
     }
 
     fn flush(&mut self) -> Result<(), Errno> {
-        Ok(())
+        match self.tail {
+            Some(_) => Ok(()),
+            None => self.file.flush(),
+        }
     }
 
-    fn truncate(&mut self, _len: u64) -> Result<(), Errno> {
-        Err(Errno::EOPNOTSUPP)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::io_buffer::{IO_MEMORY, test_budget};
-
-    struct Empty;
-    impl PositionedStorage for Empty {
-        fn len(&mut self) -> Result<u64, Errno> { Ok(0) }
-        fn read_exact_at(&mut self, _: u64, _: &mut [u8]) -> Result<(), Errno> { Err(Errno::EIO) }
-        fn write_all_at(&mut self, _: u64, _: &[u8]) -> Result<(), Errno> { Err(Errno::EIO) }
-        fn flush(&mut self) -> Result<(), Errno> { Ok(()) }
-        fn truncate(&mut self, _: u64) -> Result<(), Errno> { Err(Errno::EOPNOTSUPP) }
-    }
-
-    #[test]
-    fn a_long_tail_that_memory_refuses_to_grow_asks_for_a_checkpoint() {
-        let block = [7; BLOCK_BYTES];
-        for (length, refusal) in [
-            (RECLAIMABLE_TAIL_BYTES, Errno::EAGAIN),
-            (RECLAIMABLE_TAIL_BYTES - BLOCK_BYTES, Errno::ENOMEM),
-        ] {
-            let _serial = test_budget(IO_MEMORY.usage().1);
-            let mut tail = IoBuffer::try_with_capacity(length).unwrap();
-            tail.resize(length, 1);
-            let mut live = LiveStorage { base: Box::new(Empty), base_end: 0, tail, roots: [None; 2] };
-            IO_MEMORY.set_limit(IO_MEMORY.usage().0).unwrap();
-            assert_eq!(live.write_all_at(length as u64, &block), Err(refusal));
-            // Bytes already accepted are still there and still writable.
-            assert_eq!(live.tail.len(), length);
-            live.write_all_at(0, &block).unwrap();
-            assert_eq!(live.tail[..BLOCK_BYTES], block);
+    fn truncate(&mut self, length: u64) -> Result<(), Errno> {
+        match self.tail {
+            Some(_) => Err(Errno::EOPNOTSUPP),
+            None => self.file.truncate(length),
         }
     }
 }

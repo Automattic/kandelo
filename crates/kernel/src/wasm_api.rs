@@ -2383,11 +2383,6 @@ pub extern "C" fn kernel_rootfs_metadata_used_bytes() -> u32 {
 }
 
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_take_compaction_request() -> u32 {
-    u32::from(crate::rootfs::take_compaction_request())
-}
-
-#[unsafe(no_mangle)]
 pub extern "C" fn kernel_rootfs_set_io_budget_bytes(limit: u32) -> i32 {
     match crate::rootfs::set_io_budget_bytes(limit as usize) {
         Ok(()) => 0,
@@ -3825,7 +3820,6 @@ pub extern "C" fn kernel_group_completion(input_ptr: *const u8, input_len: u32, 
             && reply.request_flags == 0
             && request.receipt.pid == request.receipt.tid
         {
-            let _ = crate::rootfs::take_compaction_request();
             let receipt = request.receipt;
             let table = unsafe { &mut *PROCESS_TABLE.0.get() };
             table.bind_current_tid(receipt.pid, receipt.tid)?;
@@ -5297,11 +5291,6 @@ fn handle_owned_channel_allocation<const GUEST_IO: bool>(
     transport: ChannelTransport,
 ) -> i32 {
     use wasm_posix_shared::channel::*;
-
-    // A partial successful transfer (or a privileged host mutation) can leave
-    // a tail request behind. Only this attempt's EAGAIN may ask the host to
-    // compact; otherwise an unrelated pipe/socket EAGAIN could inherit it.
-    let _ = crate::rootfs::take_compaction_request();
 
     if offset == 0 || allocation_capacity < MIN_CHANNEL_SIZE {
         unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
@@ -8636,11 +8625,9 @@ fn fence_current_fd(fd: i32) -> Result<(), Errno> {
         return Ok(());
     };
     let mut io = WasmSharedMappingIo::for_table(table);
-    table.fence_handle(handle, &mut io).inspect_err(|&error| {
+    table.fence_handle(handle, &mut io).inspect_err(|_| {
         // The call that fails with this tells its description, once.
-        if error != Errno::EAGAIN {
-            runtime_core::writeback_loss::take_ofd_writeback_error(description);
-        }
+        runtime_core::writeback_loss::take_ofd_writeback_error(description);
     })
 }
 

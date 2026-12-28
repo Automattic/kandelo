@@ -32,6 +32,8 @@ pub enum Kept {
     Nothing,
     /// The first bytes of the last write to each file.
     Torn,
+    /// The last write to each file, and none before it.
+    Last,
 }
 
 pub enum Ask {
@@ -134,11 +136,27 @@ impl Store {
         let names: Names = names.iter().map(|(name, bytes)| {
             let bytes = bytes.lock().unwrap();
             let mut live = if matches!(kept, Kept::All) { bytes.live.clone() } else { bytes.flushed.clone() };
-            if let (Kept::Torn, Some((offset, write))) = (kept, &bytes.last_write) {
-                let torn = &write[..write.len().min(73)];
+            if let (Kept::Torn | Kept::Last, Some((offset, write))) = (kept, &bytes.last_write) {
+                let torn = &write[..if matches!(kept, Kept::Torn) { write.len().min(73) } else { write.len() }];
                 live.resize(live.len().max(offset + torn.len()), 0);
                 live[*offset..][..torn.len()].copy_from_slice(torn);
             }
+            (name.clone(), Arc::new(Mutex::new(Bytes { flushed: live.clone(), live, last_write: None })))
+        }).collect();
+        Self(Arc::new(Mutex::new(State {
+            flushed_names: names.clone(),
+            names,
+            can_flush_names: state.can_flush_names,
+            image: state.image.clone(),
+            ..State::default()
+        })))
+    }
+
+    /// The files as they are now, for a disk of its own.
+    pub fn copy(&self) -> Self {
+        let state = self.state();
+        let names: Names = state.names.iter().map(|(name, bytes)| {
+            let live = bytes.lock().unwrap().live.clone();
             (name.clone(), Arc::new(Mutex::new(Bytes { flushed: live.clone(), live, last_write: None })))
         }).collect();
         Self(Arc::new(Mutex::new(State {
