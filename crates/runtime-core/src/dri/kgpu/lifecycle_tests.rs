@@ -105,6 +105,53 @@ fn a_dead_worker_is_replaced_after_the_delay() {
 }
 
 #[test]
+fn a_restored_machine_gets_a_new_worker_at_once_and_counts_no_fault() {
+    let mut f = hosted();
+    let old = f.first_worker();
+    f.table.kgpu_restored(&f.host, SECOND);
+    assert_eq!(orders(), [Start(2)]);
+    assert_eq!(f.request(CREATE, &mut create_arg()), Err(Errno::EAGAIN));
+    // Words of the worker of the frozen host change nothing.
+    f.gone(1, SECOND);
+    assert_eq!(orders(), []);
+    f.ready(2, SECOND);
+    assert_eq!(orders(), [], "the embedder was told of no fault");
+    assert_eq!(f.submit(old, 0).0, Err(Errno::EIO));
+    f.create();
+    f.gone(2, 2 * SECOND);
+    assert_eq!(orders(), [Told(Restarting, 1)]);
+}
+
+#[test]
+fn a_restored_machine_without_a_worker_starts_none() {
+    let mut f = hosted();
+    f.table.kgpu_restored(&f.host, SECOND);
+    assert_eq!(orders(), []);
+    assert_eq!(f.table.kgpu_state(), GpuWorkerState::Idle);
+    f.first_worker();
+}
+
+#[test]
+fn a_restored_machine_keeps_a_device_that_is_down_at_the_limit() {
+    let mut f = hosted();
+    f.first_worker();
+    for generation in 1..=3 {
+        let at = u64::from(generation) * SECOND;
+        f.gone(generation, at);
+        f.expire(at + 100 * MILLI);
+        f.ready(generation + 1, at + 200 * MILLI);
+    }
+    f.gone(4, 4 * SECOND);
+    orders();
+    let (device, groups) = f.table.kgpu_parts();
+    device.attach(groups, true, true);
+    f.table.kgpu_restored(&f.host, 5 * SECOND);
+    assert_eq!(orders(), []);
+    assert_eq!(f.table.kgpu_state(), GpuWorkerState::Down);
+    assert_eq!(f.request(CREATE, &mut create_arg()), Err(Errno::ENODEV));
+}
+
+#[test]
 fn a_crash_loop_ends_until_the_embedder_restarts_the_device() {
     let mut f = hosted();
     f.first_worker();

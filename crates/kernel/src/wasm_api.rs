@@ -14155,11 +14155,13 @@ fn new_host_monotonic_ns() -> Result<i64, Errno> {
 
 /// This kernel memory was copied from a frozen machine into a new host:
 /// wait for every live task to park again (`Freeze::restored`), continue
-/// the monotonic clock from the reading the last task parked at, open the
-/// machine's host files again (`syscalls::restore_host_files`), end the
-/// requests of the owner that the new host cannot go on with
-/// (`MachineRequests::restored`), and forget the Workers and calls of the
-/// memory groups (`ProcessTable::restore_group_completions`). What the
+/// the monotonic clock from the reading the last task parked at, take the
+/// GPU device from the worker of the frozen host
+/// (`ProcessTable::kgpu_restored`), open the machine's host files again
+/// (`syscalls::restore_host_files`), end the requests of the owner that the
+/// new host cannot go on with (`MachineRequests::restored`), and forget the
+/// Workers and calls of the memory groups
+/// (`ProcessTable::restore_group_completions`). What the
 /// memory holds of the host that froze it is dropped: the programs and
 /// memories that host reported, and the descriptors of its Workers. Returns
 /// 0, `-EINVAL` when the copy was not taken while a freeze was armed, or
@@ -14182,6 +14184,7 @@ pub extern "C" fn kernel_freeze_restored() -> i32 {
     *table.program_control() = crate::program_control::ProgramControl::new();
     #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
     direct::release_all();
+    table.kgpu_restored(&WasmHostIO, kgpu_now_ns());
     crate::machine_request::with(|requests| requests.restored());
     match syscalls::restore_host_files(table, &mut WasmHostIO)
         .and_then(|()| table.restore_group_completions(&mut WasmHostIO))

@@ -260,6 +260,33 @@ impl KgpuDevice {
         }
     }
 
+    /// The machine runs in a new host (`crate::freeze`), and the worker ended
+    /// with the frozen host. Take the device from that worker as a reset
+    /// does, and start the worker of the new host, or wait for a backing.
+    /// This is no fault: `RESTART_LIMIT` counts nothing and the embedder is
+    /// told nothing. A device that had no worker stays as it is.
+    pub fn restored(&mut self, groups: &mut MemoryGroups, now_ns: u64) {
+        let worked = self.life.worker != Worker::None || self.life.start_at.is_some();
+        self.life.worker = Worker::None;
+        self.life.start_at = None;
+        self.life.restart_asked = false;
+        self.backing_handoff = false;
+        if self.replay_pending {
+            // `attach` of the new host set it for a device that is down.
+            self.renderer_available = false;
+        }
+        if !worked || !self.life.runs {
+            return;
+        }
+        self.detach_executor(groups, now_ns);
+        self.restarting = true;
+        self.restart_since_ns = now_ns;
+        self.awaiting_backing = self.backing.is_none();
+        if !self.awaiting_backing {
+            self.start();
+        }
+    }
+
     /// The embedder restarts the device, whatever the restart policy decided.
     /// Returns whether a worker is on its way.
     pub fn restart(&mut self, now_ns: u64) -> bool {

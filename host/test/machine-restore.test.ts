@@ -18,6 +18,7 @@ let clock: ReturnType<typeof compileSdkFixture>;
 let timer: ReturnType<typeof compileSdkFixture>;
 let file: ReturnType<typeof compileSdkFixture>;
 let input: ReturnType<typeof compileSdkFixture>;
+let flipper: ReturnType<typeof compileSdkFixture>;
 let readerImage: Uint8Array;
 let groupedImage: Uint8Array;
 const READER = "/bin/reader";
@@ -52,6 +53,7 @@ beforeAll(async () => {
   timer = compileSdkFixture(new URL("./fixtures/machine-restore-timer.c", import.meta.url), [], { forkInstrument: true });
   file = compileSdkFixture(new URL("./fixtures/machine-restore-file.c", import.meta.url), [], { forkInstrument: true });
   input = compileSdkFixture(new URL("./fixtures/machine-restore-input.c", import.meta.url), [], { forkInstrument: true });
+  flipper = compileSdkFixture(new URL("../../programs/kgpu-kms-dumb.c", import.meta.url), [], { forkInstrument: true });
 }, 600_000);
 
 afterAll(() => {
@@ -61,6 +63,7 @@ afterAll(() => {
   timer?.cleanup();
   file?.cleanup();
   input?.cleanup();
+  flipper?.cleanup();
 });
 
 /** Each thread's counts, in the order printed. */
@@ -440,4 +443,51 @@ it("refuses a machine whose root is a persistent volume", async () => {
     await target.destroy();
     rmSync(directory, { recursive: true, force: true });
   }
+}, 120_000);
+
+it("runs a program that flips pages on the GPU display again in a new host, and it loses no flip", async () => {
+  const machine = {
+    maxWorkers: 8, directSyscalls: true, rootfsImage: groupedImage, maxPages: 2048, kernelMaxPages: 1024,
+    memoryGroups: TEST_MEMORY_GROUPS,
+  };
+  let first = "";
+  const source = new NodeKernelHost({
+    ...machine, onStdout: (_pid, data) => { first += new TextDecoder().decode(data); },
+  });
+  await source.init();
+  let checkpoint;
+  let pid!: number;
+  try {
+    const bytes = groupedFixture(readFileSync(flipper.programPath));
+    void source.spawn(
+      bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), [flipper.programPath, "120"],
+      {
+        onStarted: (started) => { pid = started; },
+        memoryGroup: memoryGroupOfPages(2048, { maximumProcesses: 8, maximumTasks: 16, gpu: true }),
+      },
+    ).catch(() => {});
+    while (first.split("\n").length < 6) await new Promise((resolve) => setTimeout(resolve, 5));
+    await source.freeze(20_000);
+    checkpoint = await source.checkpoint();
+  } finally {
+    await source.destroy();
+  }
+
+  let second = "";
+  let exited!: (status: number) => void;
+  const exit = new Promise<number>((resolve) => { exited = resolve; });
+  const target = new NodeKernelHost({
+    ...machine, restore: { checkpoint, timeoutMs: 20_000 },
+    onStdout: (_pid, data) => { second += new TextDecoder().decode(data); },
+    onProcessEvent: (event) => { if (event.kind === "exit" && event.pid === pid) exited(event.exitStatus!); },
+  });
+  try {
+    await target.init();
+    await target.thaw();
+    expect(await exit, second).toBe(0);
+  } finally {
+    await target.destroy();
+  }
+  expect(second).toContain("kms ok");
+  expect((first + second).split("\n").filter((line) => line.startsWith("flip "))).toHaveLength(120);
 }, 120_000);

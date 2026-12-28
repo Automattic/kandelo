@@ -1672,9 +1672,25 @@ place of opening one, then registers the process and starts each Worker as
 it does for any restored process. The Worker attaches to the initialized
 address space, as a thread does, and parks. A restore fails with `ENOTSUP`
 when a memory group holds state the new host cannot rebuild: a native
-wait, frames a device holds (a GPU buffer), an operation in progress, an
-image that is stopping or paused, or a task whose call was detached or
-whose image was ending.
+wait, frames a device still holds, an operation in progress, an image that
+is stopping or paused, or a task whose call was detached or whose image
+was ending.
+
+The GPU worker ends with the frozen host, and the kernel memory still
+holds the device as that worker served it. `kernel_freeze_restored` takes
+the device from that worker as a device reset does
+(`KgpuDevice::restored`): each GL context is lost, each submission in
+flight is dropped and its frames are released, and the device is down. This
+is not a fault: the restart limit does not count it and the embedder is
+told of no fault. The kernel then orders a worker from the new host at
+once, or when a group has the GPU if none has it. Until that worker serves,
+the kernel gives the display its vblanks. The kernel replays the device
+state to the new worker, as it does after a reset: the live buffer objects,
+then the current scanout, color stage and cursor. The vblank that applies
+the replay completes a flip that was pending at the freeze. As after a
+reset, the contents of a GPU buffer object are lost and a guest creates
+its GL context again. A device that had no worker gets none until its
+first record.
 
 A machine that is destroyed, or a process that is killed, while frozen
 ends each park request: the Worker of the thread stops and resumes nothing.
