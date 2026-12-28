@@ -13824,6 +13824,14 @@ fn is_loopback_addr(addr: [u8; 4]) -> bool {
     addr[0] == 127
 }
 
+/// The IPv4 destination a stream connect reaches. A connect to the wildcard
+/// address means this host: macOS, Linux and the BSDs deliver it to the
+/// local machine, and Linux reports 127.0.0.1 as the peer. AF_INET6 maps
+/// `::` to `::1` the same way.
+pub fn local_stream_destination(addr: [u8; 4]) -> [u8; 4] {
+    if addr == [0; 4] { [127, 0, 0, 1] } else { addr }
+}
+
 fn is_loopback_addr6(addr: [u8; 16]) -> bool {
     addr == [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
 }
@@ -16869,13 +16877,15 @@ fn sys_connect_impl(
             // connection allocates pipes or an external connection reaches
             // HostIO and changes the socket to Connecting.
             let (ip, port) = parse_sockaddr_in(addr)?;
+            let ip = local_stream_destination(ip);
             if !bind_device_allows_ipv4(&sock, ip, false) {
                 return Err(Errno::ENETUNREACH);
             }
 
-            // The machine's own addresses.
-            let is_loopback =
-                ip == [127, 0, 0, 1] || crate::session::with(|session| session.address()) == Some(ip);
+            // The loopback network and the machine's own address stay on
+            // this machine; only other destinations reach HostIO.
+            let is_loopback = is_loopback_addr(ip)
+                || crate::session::with(|session| session.address()) == Some(ip);
 
             if is_loopback && domain == SocketDomain::Inet {
                 let socket_type = sock.sock_type;
@@ -50920,6 +50930,56 @@ impl HostIO for NetMock {
         sys_close(&mut proc, &mut host, client4).unwrap();
         sys_close(&mut proc, &mut host, conflicting4).unwrap();
         sys_close(&mut proc, &mut host, server6).unwrap();
+    }
+
+    #[test]
+    fn inet_stream_connect_to_this_host_stays_on_the_machine() {
+        let mut proc = Process::new(9091);
+        let mut host = MockHostIO::new();
+        use wasm_posix_shared::socket::*;
+
+        let port = 23109u16;
+        let inet = |ip: [u8; 4]| {
+            let mut addr = [0u8; 16];
+            addr[0] = AF_INET as u8;
+            addr[2..4].copy_from_slice(&port.to_be_bytes());
+            addr[4..8].copy_from_slice(&ip);
+            addr
+        };
+
+        // A V6ONLY wildcard listener takes no IPv4 connection, so the
+        // wildcard and the rest of the loopback network are refused here
+        // instead of leaving the machine.
+        let mut v6_any = [0u8; 28];
+        v6_any[0] = AF_INET6 as u8;
+        v6_any[2..4].copy_from_slice(&port.to_be_bytes());
+        let server6 = sys_socket(&mut proc, &mut host, AF_INET6, SOCK_STREAM, 0).unwrap();
+        sys_setsockopt(&mut proc, server6, IPPROTO_IPV6, IPV6_V6ONLY, 1).unwrap();
+        sys_bind(&mut proc, &mut host, server6, &v6_any).unwrap();
+        sys_listen(&mut proc, &mut host, server6, 4).unwrap();
+        for ip in [[0, 0, 0, 0], [127, 0, 0, 7]] {
+            let refused = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
+            assert_eq!(sys_connect(&mut proc, &mut host, refused, &inet(ip)), Err(Errno::ECONNREFUSED));
+            sys_close(&mut proc, &mut host, refused).unwrap();
+        }
+
+        let server4 = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
+        sys_bind(&mut proc, &mut host, server4, &inet([0; 4])).unwrap();
+        sys_listen(&mut proc, &mut host, server4, 4).unwrap();
+        for (ip, peer) in [([0, 0, 0, 0], [127, 0, 0, 1]), ([127, 0, 0, 7], [127, 0, 0, 7])] {
+            let client = sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
+            sys_connect(&mut proc, &mut host, client, &inet(ip)).unwrap();
+            let mut name = [0u8; 16];
+            let len = sys_getpeername(&mut proc, client, &mut name).unwrap();
+            assert_eq!(&name[..len], &inet(peer)[..len]);
+            let accepted = sys_accept(&mut proc, &mut host, server4).unwrap();
+            for fd in [accepted, client] {
+                sys_close(&mut proc, &mut host, fd).unwrap();
+            }
+        }
+        for fd in [server4, server6] {
+            sys_close(&mut proc, &mut host, fd).unwrap();
+        }
     }
 
     #[test]
