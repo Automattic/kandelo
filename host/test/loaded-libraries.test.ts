@@ -128,7 +128,7 @@ describe("a report of a compiled library", () => {
 
   const libraries = (versions: number[], content: Uint8Array | null = bytes) => new SharedLibraries({
     version: async () => versions.shift()!,
-    read: async () => content,
+    read: async () => content && new Uint8Array(content),
     admitTranslation: async () => undefined,
   }, readLibraryFile);
 

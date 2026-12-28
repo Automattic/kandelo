@@ -1,6 +1,6 @@
 import { askForLibrary, decodeLibraryFacts, registerLibraryReflection, type LibraryFacts } from "./library-facts";
 import { processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
-import { privateProgramBytes, type ProgramBytes } from "./program-bytes";
+import { privateProgramBytes, releaseBytes, type ProgramBytes } from "./program-bytes";
 import { ProcessImportFailures } from "./process-import-failure";
 import { beginProcessWorkerExecution, isProcessWorkerStartupCanceled } from "./worker-quiescence";
 import {
@@ -2546,10 +2546,15 @@ export function buildDlopenImports(
   };
   /** Libraries libc inspected and has not mapped yet, by the address of their
    * bytes. libc inspects a library's dependencies before it maps it. */
-  const inspected = new Map<number, {
+  interface InspectedLibrary {
     bytes: Uint8Array<ArrayBufferLike>; module: WebAssembly.Module; read: LibraryRead; facts: LibraryFacts;
-  }>();
+  }
+  const inspected = new Map<number, InspectedLibrary>();
   let lastInspected = 0;
+  /** What libc asked to inspect when it offered too little room. It asks again
+   * at once, with enough. WHY kept: only libraries with over 1 MiB of metadata
+   * get here. LLVM's take seconds to compile and hundreds of MB. */
+  let unanswered: { offset: number; length: number; library: InspectedLibrary; record: Uint8Array } | undefined;
   let preparedGuestModule: { name: string; module: WebAssembly.Module } | undefined;
   function mapGuestModule(
     version: LoaderVersion,
@@ -2604,12 +2609,20 @@ export function buildDlopenImports(
         ownedDlopenTransactions.add(transaction);
         return transaction;
       }
+      const repeated = action === LOADER_INSPECT ? unanswered : undefined;
+      unanswered = undefined;
       if (action === LOADER_INSPECT) {
         lastInspected = 0;
         if (readField(1) > LOADER_MAX_LIBRARY_BYTES) return -22;
         const source = guestRange(readField(0), readField(1), "guest module bytes");
         inspected.delete(source.offset);
         const output = guestRange(readField(2), readField(3), "guest module metadata");
+        if (repeated?.offset === source.offset && repeated.length === source.length &&
+            repeated.record.length <= output.length) {
+          writeProcessBytes(memory, output.offset, repeated.record);
+          inspected.set(lastInspected = source.offset, repeated.library);
+          return repeated.record.length;
+        }
         const bytes = readProcessBytes(memory, source.offset, source.length);
         // The copy and not the memory, which another thread can change: other
         // programs may get these facts with the module compiled here.
@@ -2633,10 +2646,14 @@ export function buildDlopenImports(
         // libc may name the file next, and then other Workers run this module.
         const compiled = compileGuestModule(
           bytes as Uint8Array<ArrayBuffer>, "a side module", version === 3 && shareLibrary !== undefined);
+        const library = { bytes, module: compiled, read, facts };
         // Too little room: answer how much libc must offer.
-        if (encoded.length > output.length) return encoded.length;
+        if (encoded.length > output.length) {
+          unanswered = { ...source, library, record: encoded };
+          return encoded.length;
+        }
         writeProcessBytes(memory, output.offset, encoded);
-        inspected.set(lastInspected = source.offset, { bytes, module: compiled, read, facts });
+        inspected.set(lastInspected = source.offset, library);
         return encoded.length;
       }
       if (action === LOADER3_NAME_VERSION && version === 3) {
@@ -2648,7 +2665,10 @@ export function buildDlopenImports(
         const image = memory instanceof WebAssembly.Memory
           ? createLibraryImage(readField(0), named.module, named.bytes as Uint8Array<ArrayBuffer>, named.read) : undefined;
         shareLibrary(new TextDecoder().decode(readProcessBytes(memory, path.offset, path.length)), image);
-        if (image) named.bytes = new Uint8Array(image.bytes);
+        if (image) {
+          releaseBytes(named.bytes.buffer as ArrayBuffer);
+          named.bytes = new Uint8Array(image.bytes);
+        }
         return 0;
       }
       if (action === LOADER_REASON) {

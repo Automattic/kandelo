@@ -319,8 +319,10 @@ export class SharedLibraries {
     if (!this.#ordinary.get(version)) {
       if (await this.files.version(path) !== version) return;
       const bytes = await this.files.read(path);
-      if (!bytes || await this.files.version(path) !== version) return;
+      if (!bytes) return;
       const digest = await sha256(bytes);
+      releaseBytes(bytes.buffer);
+      if (await this.files.version(path) !== version) return;
       if (!sameBytes(digest, image.templateId)) return;
       if (!this.#ordinary.get(version)) this.#hold(image, this.#ordinary);
     }
