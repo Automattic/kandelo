@@ -29,8 +29,16 @@ import {
  * `crates/kandelo-image-module` has no import section at all — not even `env.memory`.
  * That is verified on every build of the module rather than assumed here, and
  * it is what makes this a bridge to a self-contained component rather than a
- * new host surface: a host implements nothing for it. The separate positioned
- * variant imports one read function for OPFS-backed composition.
+ * new host surface: a host implements nothing for it.
+ *
+ * # Images that do not fit in memory
+ *
+ * The separate positioned variant reads its base image from a file, builds in
+ * another, and writes the result to a third
+ * ({@link KandeloImageFs.createFromPositionedImage},
+ * {@link KandeloImageFs.exportImageTo}). On Node and in a browser's Worker
+ * those files can be larger than the module's 4 GiB. Neither variant keeps the
+ * list of files in memory.
  */
 
 /** Metadata a builder reads back, as `lstat` returns it. */
@@ -52,7 +60,8 @@ interface ModuleExports {
   memory: WebAssembly.Memory;
   sm_alloc(len: number): number;
   sm_free(ptr: number, len: number): void;
-  sm_stage_kifs_v3?: (target: number, capacityBlocks: bigint, identity: number) => bigint;
+  sm_set_work_file?: (file: number) => void;
+  sm_export_image_to?: (file: number) => bigint;
   sm_check_image_positioned?: (lengthLo: number, lengthHi: number, ...sha256Words: number[]) => number;
   sm_image_policy?: (operation: number, input: number, inputLength: number, output: number, outputCapacity: number) => number;
   sm_original_program_reference?: (program: number, length: number, originalLength: bigint, digest: number) => number;
@@ -170,7 +179,8 @@ function canonicalize(path: string): string {
 
 export class KandeloImageFs {
   private exportOwner: object | null = null;
-  private staging = false;
+  /** The file that the image is built in, when it is not in memory. */
+  private workFile: number | null = null;
 
   getMemoryPages(): number {
     return this.exports.memory.buffer.byteLength / 65536;
@@ -252,6 +262,8 @@ export class KandeloImageFs {
     imageLength: number,
     readAt: (offset: number, destination: Uint8Array) => number,
     sourceSha256?: string,
+    /** An empty file to build in. Without one, what changes is kept in memory. */
+    work?: PositionedImageTarget,
   ): KandeloImageFs {
     if (!Number.isSafeInteger(imageLength) || imageLength <= 0) {
       throw new Error("positioned VFS image length is invalid");
@@ -269,15 +281,27 @@ export class KandeloImageFs {
     }
     const load = fs.exports.sm_load_image_positioned;
     if (typeof load !== "function") throw new Error("positioned VFS image module lacks its load export");
+    fs.buildIn(work);
     fs.check(load(lengthLo, lengthHi), "loadImagePositioned", "");
     fs.refreshLoadedImageState();
     return fs;
   }
 
-  static createPositioned(moduleBytes: Uint8Array, rootMode = 0o755): KandeloImageFs {
+  static createPositioned(moduleBytes: Uint8Array, rootMode = 0o755, work?: PositionedImageTarget): KandeloImageFs {
     const fs = this.instantiatePositioned(moduleBytes, () => -ERRNO.ENOSYS);
+    fs.buildIn(work);
     fs.check(fs.exports.sm_reset(rootMode, 0, 0), "reset", "/");
     return fs;
+  }
+
+  private buildIn(work: PositionedImageTarget | undefined): void {
+    if (work === undefined) return;
+    const setWorkFile = this.exports.sm_set_work_file;
+    if (this.targets === undefined || typeof setWorkFile !== "function") {
+      throw new Error("Only a positioned image module builds in a file");
+    }
+    this.workFile = this.targets.attach(work);
+    setWorkFile(this.workFile);
   }
 
   private static instantiatePositioned(
@@ -417,6 +441,9 @@ export class KandeloImageFs {
     // filesystem with no root fails every path operation, so the state between
     // the two old calls was never one anything wanted.
     this.check(this.exports.sm_reset(rootMode, 0, 0), "reset", "/");
+    // The next image is built in memory.
+    if (this.workFile !== null) this.targets?.detach(this.workFile);
+    this.workFile = null;
     this.lastMetadata = null;
     this.archiveIdsNeedRefresh = false;
   }
@@ -1631,7 +1658,6 @@ export class KandeloImageFs {
     this.lastMetadata = undefined;
     this.requestedCapacityBytes = this.loadedImageCapacityBytes();
     this.archiveIdsNeedRefresh = true;
-    this.refreshArchiveIds();
     this.lastMetadata = this.getImageMetadata();
   }
 
@@ -1770,34 +1796,19 @@ export class KandeloImageFs {
     }
   }
 
-  /** Stage and verify a standalone KIFS v3 volume in an empty positioned target. */
-  stageKifsV3To(target: PositionedImageTarget, capacityBlocks: number, identity: Uint8Array): number {
-    if (this.staging || this.targets === undefined) {
-      throw new Error("KIFS v3 staging requires an idle positioned image module");
+  /** Write the tree as an image to `target`, an empty file. Returns its length. */
+  exportImageTo(target: PositionedImageTarget): number {
+    const write = this.exports.sm_export_image_to;
+    if (this.targets === undefined || typeof write !== "function") {
+      throw new Error("Only a positioned image module writes to a file");
     }
-    const stage = this.exports.sm_stage_kifs_v3;
-    if (typeof stage !== "function") throw new Error("Image module lacks its KIFS v3 writer");
-    if (!Number.isSafeInteger(capacityBlocks) || capacityBlocks < 2 || identity.length !== 32) {
-      throw new KandeloImageError(ERRNO.EINVAL, "stageKifsV3", "");
-    }
-    this.staging = true;
-    let token: number | undefined;
-    let pointer = 0;
+    const token = this.targets.attach(target);
     try {
-      token = this.targets.attach(target);
-      pointer = this.exports.sm_alloc(identity.length);
-      if (pointer === 0) throw new KandeloImageError(ERRNO.ENOMEM, "stageKifsV3", "");
-      this.mem.set(identity, pointer);
-      const result = stage(token, BigInt(capacityBlocks), pointer);
-      if (result < 0n) throw new KandeloImageError(Number(-result), "stageKifsV3", "");
-      if (result > BigInt(Number.MAX_SAFE_INTEGER)) {
-        throw new KandeloImageError(ERRNO.EOVERFLOW, "stageKifsV3", "");
-      }
-      return Number(result);
+      const length = write(token);
+      if (length < 0n) throw new KandeloImageError(Number(-length), "exportImageTo", "");
+      return Number(length);
     } finally {
-      if (pointer !== 0) this.exports.sm_free(pointer, identity.length);
-      if (token !== undefined) this.targets.detach(token);
-      this.staging = false;
+      this.targets.detach(token);
     }
   }
 

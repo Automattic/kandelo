@@ -4332,11 +4332,13 @@ positioned boot has it check the complete stored image first
 (`kernel_rootfs_check_image`). These checks do not promise continual detection of
 storage changes after a verified immutable image has been opened.
 
-The image module also has a build that works on files the host opens
-(`KandeloImageFs.createPositioned`), instead of on memory. Its host imports are
-only positioned reads and token-bound target size, read, write, truncate and
-flush operations. It hashes images as the browser stages them. The default
-image module has no imports.
+The image module also has a build that works on files the host opens: it reads
+its base image from one (`KandeloImageFs.createFromPositionedImage`), builds in
+a second, and writes the result to a third (`exportImageTo`). None of them has
+to fit in memory. Its host imports are only positioned reads and token-bound
+target size, read, write and flush operations. It hashes images as the browser
+stages them. The default image module has no imports, and keeps in memory what
+the other one keeps in files.
 
 Whole-file host inspection uses a bounded ordinary result buffer rather than
 retaining every read chunk and allocating another whole-file merge. Node and
@@ -4832,9 +4834,9 @@ allocates no shared-memory buffer for it.
 
 ### Building images
 
-Images are written by the Rust image writer
-(`crates/runtime-core/src/rootfs/kifs_import.rs`), with the same code that
-reads and writes a saved computer's disk. TypeScript builders reach it through
+Images are written by the Rust image writer, with the same code that
+reads and writes a saved computer's disk: a builder makes its files on a disk of
+its own (`crates/runtime-core/src/rootfs/image_build.rs`). TypeScript builders reach it through
 `KandeloImageFs` (`images/vfs/lib/kandelo-image-fs.ts`), a wrapper over
 `crates/kandelo-image-module`: a zero-import wasm module (it has no import
 section at all, which its build script verifies) staged as
@@ -4857,13 +4859,13 @@ Explicit image-builder set-ID modes are restored after a successful patch,
 preserving the producer's existing metadata contract; guest writes still use
 the kernel's ordinary set-ID-clearing rules.
 
-The nonpersistent copy-on-write backend remains resident: materializing a
-borrowed file must fit the native address space and available heap, or return
-`ENOMEM` before replacing the borrowed inode. Writes at unrepresentable
-resident-buffer offsets return `EFBIG`; reads beyond resident EOF return zero
-instead of wrapping onto the low word. This is distinct from a saved
-computer's disk, whose positioned file offsets and logical sizes can exceed runtime
-memory.
+A computer that is not saved keeps new and changed files in memory:
+materializing a borrowed file must fit the native address space and available
+heap, or return `ENOMEM` before replacing the borrowed inode. Writes at
+unrepresentable resident-buffer offsets return `EFBIG`; reads beyond resident
+EOF return zero instead of wrapping onto the low word. This is distinct from a
+builder's disk and a saved computer's, whose positioned file offsets and logical
+sizes can exceed runtime memory.
 
 A builder creates a tree (`KandeloImageFs.create()`), writes files,
 directories, symlinks and ownership into it, registers lazy files and lazy
@@ -4879,9 +4881,8 @@ programs is still checked by the TypeScript artifact reader in
 is not yet used by the hosts or the image policy;
 `host/test/artifact-policy-parity.test.ts` keeps the two in agreement.)
 
-`cargo xtask vfs-image` builds an image on a disk of its own, a KIFS v3 volume
-in a work file beside the output (`crates/runtime-core/src/rootfs/image_build.rs`).
-Files go there through the same code as on a saved computer, so neither the
+`cargo xtask vfs-image` keeps the disk that it builds on in a work file beside
+the output. Files go there through the same code as on a saved computer, so neither the
 contents nor the list of files have to fit in memory; the largest input file of a
 lazy archive still does. A base image is read where it is, and the work file has
 only the changes. The finished disk is then copied as an image, in the order

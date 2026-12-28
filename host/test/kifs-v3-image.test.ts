@@ -7,7 +7,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { imageActivationRecord } from "../../apps/browser-demos/test/support/image-activation-record";
 import {
-  buildKifsGuestFixture, capacityProgram, imageIdentity, kifsGuestPath, kifsGuestProgram, kifsGuestSuccess,
+  buildKifsGuestFixture, capacityProgram, kifsGuestPath, kifsGuestProgram, kifsGuestSuccess,
 } from "./fixtures/kifs-v3-guest";
 import { readSavedShellPrograms } from "./fixtures/kifs-v3-shell";
 
@@ -163,7 +163,10 @@ describe("KIFS v3 images", () => {
 
   it("refuses a volume that belongs to a saved computer", async () => {
     const saved = mkdtempSync(join(tmpdir(), "kandelo-kifs-v3-saved-"));
-    const host = new NodeKernelHost({ rootfsImage: Uint8Array.from(buildKifsGuestFixture(saved, Buffer.alloc(32, 0x63)).image) });
+    const path = join(saved, "computer");
+    const owner = new NodeKernelHost({ rootfsImageFile: fixture.path, experimentalResizablePersistencePath: path });
+    try { await owner.init(kernel); } finally { await owner.destroy(); }
+    const host = new NodeKernelHost({ rootfsImageFile: `${path}.g0.volume` });
     try {
       await expect(host.init(kernel)).rejects.toThrow("errno 5");
     } finally {

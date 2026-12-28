@@ -14,36 +14,31 @@ export function positionedFailure(error: unknown): number {
 
 export class PositionedImageTargets {
   private nextToken = 1;
-  private active: { token: number; target: PositionedImageTarget } | null = null;
-  private attaching = false;
+  private readonly active = new Map<number, PositionedImageTarget>();
 
   constructor(private readonly memory: () => WebAssembly.Memory | undefined) {}
 
   attach(target: PositionedImageTarget): number {
-    if (this.active !== null || this.attaching) throw new Error("Image target is busy");
     if (this.nextToken > 0xffff_ffff) throw new Error("Image target tokens exhausted");
-    this.attaching = true;
-    try {
-      const snapshot = Object.freeze({
-        len: target.len.bind(target),
-        readExactAt: target.readExactAt.bind(target),
-        writeAllAt: target.writeAllAt.bind(target),
-        flush: target.flush.bind(target),
-      });
-      const token = this.nextToken++;
-      this.active = { token, target: snapshot };
-      return token;
-    } finally { this.attaching = false; }
+    const snapshot = Object.freeze({
+      len: target.len.bind(target),
+      readExactAt: target.readExactAt.bind(target),
+      writeAllAt: target.writeAllAt.bind(target),
+      flush: target.flush.bind(target),
+    });
+    const token = this.nextToken++;
+    this.active.set(token, snapshot);
+    return token;
   }
 
   detach(token: number): void {
-    if (this.active?.token !== token) throw new Error("Image target owner mismatch");
-    this.active = null;
+    if (!this.active.delete(token)) throw new Error("Image target owner mismatch");
   }
 
   private target(token: number): PositionedImageTarget {
-    if (this.active?.token !== (token >>> 0)) throw Object.assign(new Error("Stale image target"), { code: "EBADF" });
-    return this.active.target;
+    const target = this.active.get(token >>> 0);
+    if (target === undefined) throw Object.assign(new Error("Stale image target"), { code: "EBADF" });
+    return target;
   }
 
   private position(offset: bigint): number {

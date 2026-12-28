@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import {
-  buildKifsGuestFixture, capacityProgram, imageIdentity, kifsGuestPath, kifsGuestProgram, kifsGuestSuccess,
+  buildKifsGuestFixture, capacityProgram, kifsGuestPath, kifsGuestProgram, kifsGuestSuccess,
 } from "../../../host/test/fixtures/kifs-v3-guest";
 import { readSavedShellPrograms } from "../../../host/test/fixtures/kifs-v3-shell";
 import { expect } from "../playwright-test";

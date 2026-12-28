@@ -1,5 +1,5 @@
-//! Write a volume to a file that the host holds, for the builders of volumes
-//! that are too large to keep here.
+//! Files that the host holds, for images that are too large to keep here.
+use alloc::boxed::Box;
 use runtime_core::positioned_storage::PositionedStorage;
 use wasm_posix_shared::Errno;
 
@@ -13,7 +13,8 @@ unsafe extern "C" {
 /// The most the host moves in one call.
 const TRANSFER_BYTES: usize = 64 * 1024;
 
-struct VolumeTarget(u32);
+/// A file that the host attached, by its number.
+pub(super) struct HostFile(pub u32);
 
 fn count(result: i64) -> Result<u64, Errno> {
     u64::try_from(result)
@@ -49,7 +50,7 @@ fn transfer(
     Ok(())
 }
 
-impl PositionedStorage for VolumeTarget {
+impl PositionedStorage for HostFile {
     fn len(&mut self) -> Result<u64, Errno> {
         count(unsafe { host_image_target_size(self.0) })
     }
@@ -76,26 +77,64 @@ impl PositionedStorage for VolumeTarget {
     }
 }
 
-/// Build and verify a standalone KIFS v3 image in an empty target.
-///
-/// # Safety
-/// `identity` addresses 32 readable bytes in the image module's memory.
+/// The image that [`super::sm_load_image_positioned`] loads. It is only read.
+pub(super) struct HostImage(pub u64);
+
+impl PositionedStorage for HostImage {
+    fn len(&mut self) -> Result<u64, Errno> {
+        Ok(self.0)
+    }
+
+    fn read_exact_at(&mut self, offset: u64, bytes: &mut [u8]) -> Result<(), Errno> {
+        let mut done = 0;
+        while done < bytes.len() {
+            match super::read_host_image(offset + done as u64, &mut bytes[done..])? {
+                0 => return Err(Errno::EIO),
+                count => done += count,
+            }
+        }
+        Ok(())
+    }
+
+    fn write_all_at(&mut self, _: u64, _: &[u8]) -> Result<(), Errno> {
+        Err(Errno::EROFS)
+    }
+
+    fn flush(&mut self) -> Result<(), Errno> {
+        Ok(())
+    }
+
+    fn truncate(&mut self, _: u64) -> Result<(), Errno> {
+        Err(Errno::EROFS)
+    }
+}
+
+struct WorkFile(core::cell::Cell<Option<u32>>);
+
+// SAFETY: one builder drives this module on one thread, as for the allocator.
+unsafe impl Sync for WorkFile {}
+
+static WORK: WorkFile = WorkFile(core::cell::Cell::new(None));
+
+/// Build the next image in this file of the host's, which is empty, and not in
+/// memory: the next [`super::sm_reset`] or load takes it.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn sm_stage_kifs_v3(
-    target: u32,
-    capacity_blocks: u64,
-    identity: *const [u8; 32],
-) -> i64 {
-    let stage = || {
-        let identity = unsafe { identity.as_ref() }.copied().ok_or(Errno::EINVAL)?;
+pub extern "C" fn sm_set_work_file(file: u32) {
+    WORK.0.set(Some(file));
+}
+
+pub(super) fn take_work_file() -> Option<Box<dyn PositionedStorage + Send>> {
+    WORK.0.take().map(|file| Box::new(HostFile(file)) as _)
+}
+
+/// Write the tree as an image to an empty file of the host's. Returns its
+/// length.
+#[unsafe(no_mangle)]
+pub extern "C" fn sm_export_image_to(file: u32) -> i64 {
+    let export = || {
         super::seal_export_archives()?;
-        let volume = runtime_core::rootfs::stage_kifs_v3(
-            VolumeTarget(target),
-            capacity_blocks,
-            identity,
-            super::image_source,
-        )?;
-        position(volume.into_volume().into_storage().len()?)
+        runtime_core::rootfs::export_volume(HostFile(file), None, super::no_source)?;
+        position(HostFile(file).len()?)
     };
-    stage().unwrap_or_else(|error| i64::from(super::err(error)))
+    export().unwrap_or_else(|error| i64::from(super::err(error)))
 }
