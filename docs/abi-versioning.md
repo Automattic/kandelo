@@ -5546,8 +5546,8 @@ The references that a program holds when it forks (functions, exceptions,
 objects) are kept by Rust, in the program's memory. The host adds, defines and
 loads them with 19 new functions of the fork core, from
 `kernel_fork_core_open_references` and `kernel_fork_core_add_reference` to
-`kernel_fork_core_make_reference`. In the child, Rust gives the host one step at
-a time to make them again. The host no longer encodes them.
+`kernel_fork_core_make_reference`. To make them again, in the child and in the
+parent, Rust gives the host one step at a time. The host no longer encodes them.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
 

@@ -1584,9 +1584,9 @@ exception catalogs, and only then applies the process table journal and
 activation replay.
 
 Mutable Dylink `GOT.func` imports are part of that saved module state.
-During fresh-child instantiation, the imported-global planner reads their
-existing KFMS mutable-global snapshots and initializes each loader-owned
-GOT cell with the exact parent table index. It does not search the
+During fresh-child instantiation, the host (`host/src/fork-module-imports.ts`)
+reads the saved values of those globals and initializes each loader-owned GOT
+cell with the exact parent table index. It does not search the
 not-yet-restored main table and append a duplicate function. Duplicate
 imports of one GOT symbol must carry identical saved values, and later
 side-export publication must recreate the same index. A saved self-export
@@ -2882,6 +2882,17 @@ providers first, restores module state second, then consumes continuation
 frames. Capture, successful replay, abort replay, process-image replacement,
 and worker teardown clear transaction-local tables so
 instrumentation does not retain stale GC roots.
+
+### Where a module's imported globals and tables come from
+
+A module can export a global that it imports, or start its own from it, so a
+child must have the right one before the module exists. The parent notes each
+import that the child's host cannot make by itself: a number, a reference, or
+the global or table of another module. Each is a record of its own, with the
+module and the number of the import. An import without a record, such as a GOT
+cell or the program's function table, is made by the child's host as in the
+parent. The host works this out at a thread's first fork
+(`host/src/fork-module-imports.ts`).
 
 ### How references are saved
 
