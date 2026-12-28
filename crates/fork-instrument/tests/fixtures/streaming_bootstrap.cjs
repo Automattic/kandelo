@@ -46,7 +46,7 @@ function verifyBackend(backend) {
   const parent = instantiate(moduleUnderTest);
   assert.equal(parent.exports.starts.value, 0);
   assert.deepEqual(parent.observations, []);
-  assert.equal(parent.table.get(index(1)), null);
+  assert.equal(parent.table.get(index(1))(), 9, 'instantiation places plain functions');
   assert.equal(new Uint8Array(parent.memory.buffer)[9], 0);
   parent.exports.wpk_fork_module_bootstrap();
   assertInitialized(parent);
@@ -85,7 +85,7 @@ function verifyBackend(backend) {
       assert.throws(() => owner.exports.probe_active_element(), WebAssembly.RuntimeError);
     } else if (mode === 'fork') {
       owner.exports.probe_active_data();
-      owner.exports.probe_active_element();
+      assert.throws(() => owner.exports.probe_active_element(), WebAssembly.RuntimeError);
       assert.equal(new Uint8Array(owner.memory.buffer)[32], 65,
         'fork restore keeps constructor segments physically available');
     }
