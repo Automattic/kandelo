@@ -49,6 +49,11 @@ script retries against a recovered cache and then reports the substituter as
 the failure it is. Set `WASM_POSIX_ALLOW_SOURCE_BOOTSTRAP=1` only when you
 genuinely intend to bootstrap on a system `cache.nixos.org` does not serve.
 
+Each command gets its own `TMPDIR` (`/tmp/nix-shell.*`), which
+`scripts/dev-shell-run.sh` removes when the command and all it started have
+ended. A server that Node.js or Python started and that outlives the command
+keeps the folder, and it then stays behind.
+
 CI installs Nix through `.github/actions/setup-nix`, the single place where
 substituter settings live. Give every job `timeout-minutes`, so a degraded
 substituter fails fast rather than burning a six-hour runner.

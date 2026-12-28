@@ -207,6 +207,8 @@ if [ "$shell_name" != default ]; then
     nix_develop+=("$repo_root#$shell_name")
     gcroot_dir="$gcroot_dir/$shell_name"
 fi
+# Removes the folder for temporary files that Nix makes for each command.
+run_in_shell=(bash "$repo_root/scripts/dev-shell-run.sh")
 if mkdir -p "$gcroot_dir" 2>/dev/null && [ -w "$gcroot_dir" ]; then
     gcroot_args=(--profile "$gcroot_dir/profile")
 fi
@@ -222,9 +224,9 @@ fi
 # `${#arr[@]}` is used instead of expanding a possibly-empty array so the
 # fallback path stays safe under `set -u` on macOS's bash 3.2.
 if [ "${#gcroot_args[@]}" -gt 0 ]; then
-    warm=("${nix_develop[@]}" "${gcroot_args[@]}" --command true)
+    warm=("${nix_develop[@]}" "${gcroot_args[@]}" --command "${run_in_shell[@]}" true)
 else
-    warm=("${nix_develop[@]}" --command true)
+    warm=("${nix_develop[@]}" --command "${run_in_shell[@]}" true)
 fi
 
 is_transient_nix_fetch_failure() {
@@ -335,4 +337,4 @@ done
 
 # Closure is realized, so this cannot trip the watchdog. Running it
 # unwrapped also keeps stdout a tty for `dev-shell.sh bash`.
-exec "${nix_develop[@]}" --command "${dev_command[@]}"
+exec "${nix_develop[@]}" --command "${run_in_shell[@]}" "${dev_command[@]}"
