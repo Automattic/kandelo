@@ -26018,6 +26018,31 @@ fork_instrumentation = "auto"
         );
     }
 
+    #[test]
+    fn the_kernel_package_names_every_crate_that_the_kernel_embeds() {
+        // The kernel's build script builds these crates as Wasm modules. They
+        // are no dependencies of the kernel crate, so `cargo:kandelo` leaves
+        // them out, and a change in one that is not named here would leave an
+        // old kernel in the cache.
+        let root = repo_root();
+        let read = |path: &str| fs::read_to_string(root.join(path)).unwrap_or_else(|e| panic!("read {path}: {e}"));
+        let inputs = read("packages/registry/kernel/build.toml");
+        let mut embedded = 0;
+        for (path, field, prefix) in [
+            ("crates/kernel/build/private_module.rs", "    package: \"", ""),
+            ("crates/kernel/build/program_module.rs", "    name: \"", "kandelo-"),
+        ] {
+            for name in read(path).lines().filter_map(|line| line.strip_prefix(field)?.strip_suffix("\",")) {
+                embedded += 1;
+                assert!(
+                    inputs.contains(&format!("\"cargo:{prefix}{name}\"")),
+                    "packages/registry/kernel/build.toml does not name cargo:{prefix}{name}, which {path} embeds",
+                );
+            }
+        }
+        assert!(embedded >= 6, "found only {embedded} embedded modules");
+    }
+
     fn write_inert_cargo_fixture(root: &Path, fork_depends_on_helper: bool) {
         fs::create_dir_all(root.join("crates/fork-instrument")).unwrap();
         fs::create_dir_all(root.join("crates/helper")).unwrap();

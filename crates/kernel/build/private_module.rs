@@ -6,7 +6,7 @@
 //! `retirement-checks-module`; `kernel_retirement_checks_module32_*`), the
 //! network gateway (`crates/kandelo-net`, binary `kandelo-net-module`;
 //! `kernel_net_gateway_module32_*`) and the reader of Wasm files
-//! (`crates/wasm-artifact`, binary `wasm-artifact-module`;
+//! (`crates/wasm-reader`, binary `wasm-reader-module`;
 //! `kernel_wasm_reader_module32_*`).
 //!
 //! WHY THE KERNEL CARRIES THEM: the generator reads the resume maps that this
@@ -85,8 +85,8 @@ pub const NET_GATEWAY: Module = Module {
 };
 
 pub const WASM_READER: Module = Module {
-    package: "wasm-artifact",
-    inputs: &["crates/program-abi/src", "crates/shared/src"],
+    package: "wasm-reader",
+    inputs: &["crates/wasm-artifact", "crates/program-abi/src", "crates/shared/src"],
     optimize: "s",
     import_module: reader::IMPORT_MODULE,
     memory: reader::IMPORT_MEMORY,

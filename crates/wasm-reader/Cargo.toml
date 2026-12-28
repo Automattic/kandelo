@@ -1,0 +1,29 @@
+[package]
+name = "wasm-reader"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "The reader of WebAssembly files (crates/wasm-artifact) as a Wasm module for the JavaScript hosts"
+publish = false
+
+# WHY a crate of its own: `wasm-artifact` is a part of the fork instrumenter and
+# of tools that packages build from a short list of crates. What only this module
+# needs, `wasm-posix-shared` first, would be an input of all of them.
+#
+# The kernel builds and embeds it (crates/kernel/build/private_module.rs).
+[[bin]]
+name = "wasm-reader-module"
+path = "src/module_abi.rs"
+required-features = ["standalone"]
+test = false
+bench = false
+
+[features]
+standalone = ["dep:dlmalloc"]
+
+[dependencies]
+wasm-artifact = { path = "../wasm-artifact", features = ["grouped-memory"] }
+wasm-posix-shared = { path = "../shared" }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+dlmalloc = { version = "0.2.14", default-features = false, optional = true }
