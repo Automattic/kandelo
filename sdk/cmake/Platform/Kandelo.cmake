@@ -17,3 +17,11 @@ foreach(_lang C CXX)
   # it links, to the dlopen(3) modules it loads.
   set(CMAKE_EXE_EXPORTS_${_lang}_FLAG "-Wl,--export-dynamic")
 endforeach()
+# Link each program and library with the run path it is installed with. CMake
+# otherwise links for the build tree and replaces the path on install, which
+# it can do only for ELF and XCOFF files: with Ninja, configuring a project
+# that sets INSTALL_RPATH, such as LLVM, stops. A cross build never runs what
+# it built from the build tree, so nothing needs the other path.
+if(NOT DEFINED CMAKE_BUILD_WITH_INSTALL_RPATH)
+  set(CMAKE_BUILD_WITH_INSTALL_RPATH ON)
+endif()

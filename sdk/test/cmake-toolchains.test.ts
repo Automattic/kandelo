@@ -63,3 +63,39 @@ target_link_libraries(sdk_probe message)
     rmSync(dir, { recursive: true, force: true });
   }
 }, 120_000);
+
+it.each(["Ninja", "Unix Makefiles"])("%s builds install a run path, as LLVM's do", (generator) => {
+  const dir = mkdtempSync(join(tmpdir(), "kandelo-cmake-rpath-"));
+  const [build, prefix] = [join(dir, "build"), join(dir, "prefix")];
+  const env = {
+    ...process.env,
+    PATH: [join(repo, "sdk", "bin"), process.env.PATH].join(delimiter),
+    WASM_POSIX_SYSROOT: join(repo, "sysroot"),
+  };
+
+  try {
+    writeFileSync(join(dir, "CMakeLists.txt"), `
+cmake_minimum_required(VERSION 3.18)
+project(run_path C)
+add_library(message SHARED message.c)
+add_library(greeting SHARED greeting.c)
+target_link_libraries(greeting message)
+set_target_properties(greeting PROPERTIES INSTALL_RPATH "/opt/greeting/lib")
+install(TARGETS message greeting LIBRARY DESTINATION lib)
+`);
+    writeFileSync(join(dir, "message.c"), 'const char *message(void) { return "SDK"; }\n');
+    writeFileSync(join(dir, "greeting.c"), 'const char *message(void);\nconst char *greeting(void) { return message(); }\n');
+    execFileSync("cmake", [
+      "-G", generator, "-S", dir, "-B", build, `-DCMAKE_INSTALL_PREFIX=${prefix}`,
+      `-DCMAKE_TOOLCHAIN_FILE=${join(repo, "sdk", "cmake", "kandelo-toolchain.cmake")}`,
+    ], { env });
+    execFileSync("cmake", ["--build", build, "--target", "install"], { env });
+
+    const library = readFileSync(join(prefix, "lib", "libgreeting.so"));
+    expect(library.includes("/opt/greeting/lib")).toBe(true);
+    // The build machine's own directory means nothing in Kandelo.
+    expect(library.includes(build)).toBe(false);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 120_000);
