@@ -1,3 +1,4 @@
+import { ForkRecordList } from "./support/fork-record-list";
 import { execFileSync } from "node:child_process";
 import {
   mkdtempSync,
@@ -12,13 +13,12 @@ import {
   ForkImportedGlobalCapture,
   ForkImportedGlobalPlanner,
   type ForkImportedReferenceProvider,
-  type ForkWasmImports,
 } from "../src/fork-imported-globals";
 import {
+  decodeForkImportedGlobalBindings,
   decodeForkImportedTableBindings,
   ForkImportedGlobalBindingKind,
   ForkImportedTableBindingKind,
-  ForkModuleStateArena,
   ForkModuleStateRecordKind,
 } from "../src/fork-module-state";
 import {
@@ -225,21 +225,6 @@ function compileModule(
   }
 }
 
-function allocator(memory: WebAssembly.Memory) {
-  let next = PAGE_SIZE;
-  return {
-    allocate(size: number): number {
-      const address = next;
-      next += Math.ceil(size / 8) * 8;
-      if (next > memory.buffer.byteLength) {
-        memory.grow(Math.ceil((next - memory.buffer.byteLength) / PAGE_SIZE));
-      }
-      return address;
-    },
-    deallocate(): void {},
-  };
-}
-
 function referenceGlobal(typeCode: number, recipeId: number): Uint8Array {
   const payload = new Uint8Array(WPK_FORK_MODULE_STATE_GLOBAL_HEADER_SIZE + 4);
   const view = new DataView(payload.buffer);
@@ -303,16 +288,8 @@ describe("fork imported-global provider planning", () => {
       ]),
     );
     const memory = new WebAssembly.Memory({ initial: 3 });
-    const allocations = allocator(memory);
-    const arena = new ForkModuleStateArena(
-      memory,
-      4,
-      allocations.allocate,
-      allocations.deallocate,
-      "saved base-import scalars",
-    );
-    arena.begin();
-    arena.appendModule({ activationId: 1, templateId: new Uint8Array(32).fill(1) });
+    const arena = new ForkRecordList();
+    arena.appendModule(1);
     for (const [ownerId, typeCode, value] of [
       [1, WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I32, 7],
       [2, WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I32, 7],
@@ -354,7 +331,6 @@ describe("fork imported-global provider planning", () => {
       },
     ]);
     arena.appendImportedTableBindings([]);
-    arena.seal();
 
     const planner = new ForkImportedGlobalPlanner(
       arena.records(),
@@ -394,16 +370,8 @@ describe("fork imported-global provider planning", () => {
       ]),
     );
     const memory = new WebAssembly.Memory({ initial: 3 });
-    const allocations = allocator(memory);
-    const arena = new ForkModuleStateArena(
-      memory,
-      4,
-      allocations.allocate,
-      allocations.deallocate,
-      "conflicting base-import scalars",
-    );
-    arena.begin();
-    arena.appendModule({ activationId: 1, templateId: new Uint8Array(32).fill(1) });
+    const arena = new ForkRecordList();
+    arena.appendModule(1);
     for (const [ownerId, value] of [[1, 7], [2, 8]] as const) {
       arena.appendRecord({
         kind: ForkModuleStateRecordKind.MutableGlobal,
@@ -426,7 +394,6 @@ describe("fork imported-global provider planning", () => {
       typeCode: WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I32,
     })));
     arena.appendImportedTableBindings([]);
-    arena.seal();
     const planner = new ForkImportedGlobalPlanner(
       arena.records(),
       new Map([[1, module]]),
@@ -510,17 +477,9 @@ describe("fork imported-global provider planning", () => {
     preparedConsumer.complete(parentConsumer);
 
     const memory = new WebAssembly.Memory({ initial: 4 });
-    const allocations = allocator(memory);
-    const arena = new ForkModuleStateArena(
-      memory,
-      4,
-      allocations.allocate,
-      allocations.deallocate,
-      "imported-global capture",
-    );
-    arena.begin();
-    arena.appendModule({ activationId: 1, templateId: new Uint8Array(32).fill(1) });
-    arena.appendModule({ activationId: 2, templateId: new Uint8Array(32).fill(2) });
+    const arena = new ForkRecordList();
+    arena.appendModule(1);
+    arena.appendModule(2);
     for (const [ownerId, typeCode, recipeId] of [
       [1, WPK_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF, 1],
       [2, WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF, 2],
@@ -533,7 +492,9 @@ describe("fork imported-global provider planning", () => {
         payload: referenceGlobal(typeCode, recipeId),
       });
     }
-    const capturedBindings = capture.appendTo(arena);
+    capture.appendTo(arena);
+    const capturedBindings = decodeForkImportedGlobalBindings(arena.records().find(
+      ({ kind }) => kind === ForkModuleStateRecordKind.ImportedGlobalBindings)!.payload);
     expect(capturedBindings.map((binding) => binding.kind)).toEqual([
       ForkImportedGlobalBindingKind.RawReference,
       ForkImportedGlobalBindingKind.RawReference,
@@ -543,7 +504,6 @@ describe("fork imported-global provider planning", () => {
       sourceActivation: 1,
       sourceOwner: 1,
     });
-    arena.seal();
 
     const childInstances = new Map<number, WebAssembly.Instance>();
     const childToken = Object.freeze({ generation: "child" });
@@ -648,19 +608,11 @@ describe("fork imported-global provider planning", () => {
     preparedConsumer.complete(parentConsumer);
 
     const memory = new WebAssembly.Memory({ initial: 4 });
-    const allocations = allocator(memory);
-    const arena = new ForkModuleStateArena(
-      memory,
-      4,
-      allocations.allocate,
-      allocations.deallocate,
-      "imported-table capture",
-    );
-    arena.begin();
-    arena.appendModule({ activationId: 1, templateId: new Uint8Array(32).fill(1) });
-    arena.appendModule({ activationId: 2, templateId: new Uint8Array(32).fill(2) });
+    const arena = new ForkRecordList();
+    arena.appendModule(1);
+    arena.appendModule(2);
     capture.appendTo(arena);
-    const tableRecord = arena.recordsForCapture().find(
+    const tableRecord = arena.records().find(
       (record) => record.kind === ForkModuleStateRecordKind.ImportedTableBindings,
     )!;
     expect(decodeForkImportedTableBindings(tableRecord.payload)).toEqual([{
@@ -671,7 +623,6 @@ describe("fork imported-global provider planning", () => {
       reserved: 0,
       kind: ForkImportedTableBindingKind.ActivationTable,
     }]);
-    arena.seal();
 
     const planner = new ForkImportedGlobalPlanner(
       arena.records(),
@@ -739,19 +690,11 @@ describe("fork imported-global provider planning", () => {
       prepared.complete(instance);
     }
     const memory = new WebAssembly.Memory({ initial: 4 });
-    const allocations = allocator(memory);
-    const arena = new ForkModuleStateArena(
-      memory,
-      4,
-      allocations.allocate,
-      allocations.deallocate,
-      "host table aliases",
-    );
-    arena.begin();
-    arena.appendModule({ activationId: 1, templateId: new Uint8Array(32).fill(1) });
-    arena.appendModule({ activationId: 2, templateId: new Uint8Array(32).fill(2) });
+    const arena = new ForkRecordList();
+    arena.appendModule(1);
+    arena.appendModule(2);
     capture.appendTo(arena);
-    const tableBindingRecord = arena.recordsForCapture().find(
+    const tableBindingRecord = arena.records().find(
       (record) => record.kind === ForkModuleStateRecordKind.ImportedTableBindings,
     )!;
     expect(decodeForkImportedTableBindings(tableBindingRecord.payload)).toEqual([
@@ -772,7 +715,6 @@ describe("fork imported-global provider planning", () => {
         kind: ForkImportedTableBindingKind.BaseImport,
       },
     ]);
-    arena.seal();
 
     const planner = new ForkImportedGlobalPlanner(
       arena.records(),
@@ -816,17 +758,9 @@ describe("fork imported-global provider planning", () => {
       }]),
     );
     const memory = new WebAssembly.Memory({ initial: 3 });
-    const allocations = allocator(memory);
-    const arena = new ForkModuleStateArena(
-      memory,
-      4,
-      allocations.allocate,
-      allocations.deallocate,
-      "cycle",
-    );
-    arena.begin();
-    arena.appendModule({ activationId: 1, templateId: new Uint8Array(32).fill(1) });
-    arena.appendModule({ activationId: 2, templateId: new Uint8Array(32).fill(2) });
+    const arena = new ForkRecordList();
+    arena.appendModule(1);
+    arena.appendModule(2);
     arena.appendImportedGlobalBindings([
       {
         consumerActivation: 1,
@@ -856,7 +790,6 @@ describe("fork imported-global provider planning", () => {
       },
     ]);
     arena.appendImportedTableBindings([]);
-    arena.seal();
     const planner = new ForkImportedGlobalPlanner(
       arena.records(),
       new Map([[1, cycleModule], [2, cycleModule]]),
@@ -887,20 +820,9 @@ describe("fork imported-global provider planning", () => {
       }]),
     );
     const memory = new WebAssembly.Memory({ initial: 3 });
-    const allocations = allocator(memory);
-    const arena = new ForkModuleStateArena(
-      memory,
-      4,
-      allocations.allocate,
-      allocations.deallocate,
-      "typed reference dependency closure",
-    );
-    arena.begin();
+    const arena = new ForkRecordList();
     for (const activationId of [1, 2, 3]) {
-      arena.appendModule({
-        activationId,
-        templateId: new Uint8Array(32).fill(activationId),
-      });
+      arena.appendModule(activationId);
     }
     arena.appendImportedGlobalBindings([{
       consumerActivation: 3,
@@ -916,7 +838,6 @@ describe("fork imported-global provider planning", () => {
       typeCode: WPK_FORK_MODULE_STATE_GLOBAL_TYPE_EXTERNREF,
     }]);
     arena.appendImportedTableBindings([]);
-    arena.seal();
 
     const registered = new Set<number>();
     const token = Object.freeze({ child: true });

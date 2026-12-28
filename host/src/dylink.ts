@@ -4205,13 +4205,13 @@ export class DynamicLinker {
 
   /**
    * A fork child's instances replayed the archived TLS base (the loading
-   * thread's block), and the fork arena then restored each one's
+   * thread's block), and the fork's records then restored each one's
    * `__tls_base` as the forking thread had it. When the forking thread had
    * its own block (`threadLocalStorage: "fresh"`), the child's only thread
    * now uses that copied block: track it as this Worker's, so dlclose
    * unmaps it, and relocate the module's thread-local exports to it, so a
    * `dlsym` of a thread-local symbol names the forking thread's object
-   * (slice 7 round 5, C4). Run once, after the arena restore and before
+   * (slice 7 round 5, C4). Run once, after that restore and before
    * the child runs guest code.
    */
   adoptForkingThreadTls(): void {

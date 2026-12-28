@@ -1,3 +1,4 @@
+import type { ForkCore } from "./fork-core";
 import {
   WPK_FORK_GLOBAL_CATALOG_EXPORT_PREFIX,
   WPK_FORK_MODULE_STATE_GLOBAL_TYPE_ANYREF,
@@ -7,6 +8,8 @@ import {
   WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I32,
   WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I64,
   WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX,
+  WPK_FORK_IMPORTED_GLOBAL_BINDINGS_OWNER,
+  WPK_FORK_IMPORTED_TABLE_BINDINGS_OWNER,
 } from "./generated/abi";
 import {
   findForkGlobalSnapshot,
@@ -17,7 +20,9 @@ import {
   type ForkImportedGlobalState,
   type ForkImportedTableBinding,
   type ForkImportedTableState,
-  type ForkModuleStateArena,
+  encodeForkImportedGlobalBindings,
+  encodeForkImportedTableBindings,
+  ForkModuleStateRecordKind,
   type ForkModuleStateRecord,
   importedGlobalBindingsForChild,
   importedTableBindingsForChild,
@@ -434,13 +439,13 @@ export class ForkImportedGlobalCapture {
     }
   }
 
-  appendTo(arena: ForkModuleStateArena): readonly ForkImportedGlobalBinding[] {
+  appendTo(core: Pick<ForkCore, "appendRecord" | "records" | "recordsUnderWay">): void {
     if (this.prepared.size !== 0) {
       throw new Error(
         `${this.label}: cannot snapshot with ${this.prepared.size} incomplete activation(s)`,
       );
     }
-    const records = arena.recordsForCapture();
+    const records = core.records(core.recordsUnderWay());
     const globalCoordinates = this.globalCoordinates();
     const tableCoordinates = this.tableCoordinates();
     const bindings: ForkImportedGlobalBinding[] = [];
@@ -486,9 +491,18 @@ export class ForkImportedGlobalCapture {
         left.consumerActivation - right.consumerActivation
         || left.consumerOwner - right.consumerOwner,
     );
-    arena.appendImportedGlobalBindings(bindings);
-    arena.appendImportedTableBindings(tableBindings);
-    return bindings;
+    core.appendRecord({
+      kind: ForkModuleStateRecordKind.ImportedGlobalBindings,
+      activationId: 0,
+      ownerId: WPK_FORK_IMPORTED_GLOBAL_BINDINGS_OWNER,
+      payload: encodeForkImportedGlobalBindings(bindings),
+    });
+    core.appendRecord({
+      kind: ForkModuleStateRecordKind.ImportedTableBindings,
+      activationId: 0,
+      ownerId: WPK_FORK_IMPORTED_TABLE_BINDINGS_OWNER,
+      payload: encodeForkImportedTableBindings(tableBindings),
+    });
   }
 
   clear(): void {

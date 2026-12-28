@@ -159,7 +159,7 @@ export type DecodedForkReferenceTransaction =
   DecodedSegmentedForkReferenceTransaction;
 
 /**
- * Validate and expose the one process-wide reference graph in a sealed arena.
+ * Validate and expose the one process-wide reference graph in a fork's records.
  *
  * This is shared by fresh-child reconstruction and the kernel-side externref
  * owner. WHY: the owner must acquire the child's numeric handle lease before
@@ -492,7 +492,7 @@ export class ForkReferenceTransaction {
     this.pendingGc.delete(recipeId);
   }
 
-  sealInto(arena: ForkRecordSink): Uint8Array {
+  sealInto(sink: ForkRecordSink): Uint8Array {
     this.requirePhase("capture", "seal reference capture");
     if (this.scratchReservations.length !== 0) {
       throw new Error(
@@ -515,7 +515,7 @@ export class ForkReferenceTransaction {
       );
     }
     const manifest = appendSegmentedForkReferenceTransaction(
-      arena,
+      sink,
       FORK_REFERENCE_TRANSACTION_OWNER_ID,
       this.nodes,
       this.referenceVectors,

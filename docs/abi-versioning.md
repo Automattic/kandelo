@@ -5088,3 +5088,14 @@ and the copying of tables to a program's other threads. The kernel imports
 the kernel Worker answers them with `-ENOSYS`.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 128
+
+The fork itself runs there too: the program's saved frames and their order, the
+records of its globals and tables, and the steps of saving, resuming and giving
+up (`kernel_fork_core_reserve_frame`, `_commit_frame`, `_read_frames`,
+`_next_frame`, `_replay_frame`, `_prefix_bytes`, `_exhausted`, `_records`; more
+operations of `_begin`, which takes two more numbers). What a program keeps in
+its memory during a fork has the same format as before.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

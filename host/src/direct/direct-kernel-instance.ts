@@ -170,7 +170,8 @@ function isGroupMemory(value: unknown): value is DirectGroupMemory {
 export type ForkCoreCall =
   | "open" | "add_module" | "remove_module" | "begin" | "step" | "reserve_record" | "commit_record" | "find_record"
   | "next_record" | "take_records" | "release_records" | "mark_table" | "changed_pages" | "changed_page"
-  | "saves_table" | "set_saves_table" | "share_table";
+  | "saves_table" | "set_saves_table" | "share_table" | "reserve_frame" | "commit_frame" | "read_frames"
+  | "next_frame" | "replay_frame" | "prefix_bytes" | "exhausted" | "records";
 
 /** What a program's side of fork may do with this thread's instance of the kernel. */
 export interface ThreadKernel {

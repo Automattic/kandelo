@@ -40,7 +40,6 @@ const include = [
   "test/fork-reference-transaction.test.ts",
   "test/fork-activation-registry.test.ts",
   "test/fork-early-reference-provider.test.ts",
-  "test/fork-process-continuation.test.ts",
   "test/kernel-scratch-contract.test.ts",
   "test/browser-kernel.test.ts",
   "test/browser-pcm-driver.test.ts",

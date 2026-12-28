@@ -8,33 +8,14 @@ import {
   buildForkActivationStateImports,
   ForkActivationRegistry,
   type ForkActivationRegistration,
+  FORK_MODULE_TABLE_STATE_RESTORE_EXPORT,
+  FORK_MODULE_TABLE_STATE_SAVE_EXPORT,
 } from "../src/fork-activation-registry";
-import {
-  ForkModuleStateArena,
-} from "../src/fork-module-state";
 import {
   WPK_FORK_REFERENCE_IMPORT_GC_CAPTURE_LAYOUT,
 } from "../src/generated/abi";
 
 const PAGE_SIZE = 65_536;
-
-function makeArena(memory: WebAssembly.Memory, label: string): ForkModuleStateArena {
-  let next = PAGE_SIZE;
-  return new ForkModuleStateArena(
-    memory,
-    4,
-    (size) => {
-      const address = next;
-      next += size;
-      if (next > memory.buffer.byteLength) {
-        memory.grow(Math.ceil((next - memory.buffer.byteLength) / PAGE_SIZE));
-      }
-      return address;
-    },
-    () => {},
-    label,
-  );
-}
 
 function emptyCatalog(): WebAssembly.Table {
   return new WebAssembly.Table({
@@ -89,19 +70,18 @@ function registration(
 ): ForkActivationRegistration {
   return {
     activationId,
-    instance: { exports: {} } as unknown as WebAssembly.Instance,
+    instance: {
+      exports: {
+        wpk_fork_state: () => 0,
+        [FORK_MODULE_TABLE_STATE_SAVE_EXPORT]: (id: number) => { calls.push(`save-tables:${id}`); },
+        [FORK_MODULE_TABLE_STATE_RESTORE_EXPORT]: (id: number) => { calls.push(`restore-tables:${id}`); },
+      },
+    } as unknown as WebAssembly.Instance,
     templateId: new Uint8Array(32).fill(activationId + 1),
     functionCatalog: emptyCatalog(),
     staticRootCatalog: emptyStaticRootCatalog(),
     staticRootHarvest: () => {},
-    moduleState: {
-      bootstrap: () => { calls.push(`bootstrap:${activationId}`); },
-      save: (id) => { calls.push(`save:${id}`); },
-      restore: (id) => { calls.push(`restore:${id}`); },
-      finishRestore: (id) => { calls.push(`finish-restore:${id}`); },
-      saveTables: (id) => { calls.push(`save-tables:${id}`); },
-      restoreTables: (id) => { calls.push(`restore-tables:${id}`); },
-    },
+    bootstrap: () => { calls.push(`bootstrap:${activationId}`); },
     typedReferenceProvider: {
       clear: options.clear ?? (() => { calls.push(`clear:${activationId}`); }),
       abort: options.abort ?? (() => { calls.push(`abort:${activationId}`); }),
@@ -109,15 +89,16 @@ function registration(
   };
 }
 
-/** The kernel that keeps the changed table pages. */
-let machine: ForkCoreMachine | undefined;
+const machine = new ForkCoreMachine();
+const MODULE = { prefix: 8 };
 
+/** A thread of a program whose memory grows with each mapping. */
 function registry(memory: WebAssembly.Memory, label: string): ForkActivationRegistry {
-  return new ForkActivationRegistry(
-    memory,
-    label,
-    (machine ??= new ForkCoreMachine()).thread(memory, label),
-  );
+  const mappings = {
+    allocate: (bytes: number) => memory.grow(bytes / PAGE_SIZE) * PAGE_SIZE,
+    deallocate: () => {},
+  };
+  return new ForkActivationRegistry(memory, label, machine.thread(memory, label, { mappings }));
 }
 
 /** The changed pages of a table, as a module's own code asks for them. */
@@ -144,84 +125,27 @@ describe("ForkActivationRegistry", () => {
     );
   });
 
-  it("captures and restores every activation in deterministic id order", () => {
+  it("saves and restores the tables of every activation in the order of their ids", () => {
     const memory = new WebAssembly.Memory({ initial: 8 });
     const calls: string[] = [];
-    const parent = registry(memory, "parent");
-    parent.registerActivation(registration(7, calls));
-    parent.registerActivation(registration(0, calls));
-    parent.bootstrapActivation(0);
-    parent.bootstrapActivation(7);
-
-    const arena = makeArena(memory, "parent arena");
-    arena.begin();
-    parent.beginCapture(arena);
-    expect(calls).toEqual([
-      "bootstrap:0",
-      "bootstrap:7",
-      "save:0",
-      "save:7",
+    const one = registry(memory, "one thread");
+    one.registerActivation(registration(7, calls), MODULE);
+    one.registerActivation(registration(0, calls), MODULE);
+    one.bootstrapActivation(0);
+    one.bootstrapActivation(7);
+    const records = one.captureTableState();
+    // Another thread needs what was saved. This one keeps no root of it.
+    expect(calls.splice(0)).toEqual([
+      "bootstrap:0", "bootstrap:7", "save-tables:0", "save-tables:7", "abort:0", "abort:7",
     ]);
-    parent.sealCapture();
-    parent.beginParentReplay();
-    parent.restoreModuleState();
-    parent.finishReplay();
-    expect(calls.slice(-6)).toEqual([
-      "restore:0",
-      "restore:7",
-      "finish-restore:0",
-      "finish-restore:7",
-      "clear:0",
-      "clear:7",
-    ]);
-    expect(parent.phaseName()).toBe("idle");
-  });
 
-  it("attaches a fresh child only after the complete activation set exists", () => {
-    const parentMemory = new WebAssembly.Memory({ initial: 8 });
-    const parent = registry(parentMemory, "parent");
-    parent.registerActivation(registration(0, []));
-    parent.registerActivation(registration(2, []));
-    const parentArena = makeArena(parentMemory, "parent arena");
-    const root = parentArena.begin();
-    parent.beginCapture(parentArena);
-    parent.sealCapture();
-
-    const childMemory = new WebAssembly.Memory({
-      initial: parentMemory.buffer.byteLength / PAGE_SIZE,
-    });
-    new Uint8Array(childMemory.buffer).set(new Uint8Array(parentMemory.buffer));
-    const childArena = new ForkModuleStateArena(
-      childMemory,
-      4,
-      () => { throw new Error("attached child arena must not allocate"); },
-      () => {},
-      "child arena",
-    );
-    childArena.attach(root);
-
-    const childCalls: string[] = [];
-    const child = registry(childMemory, "child");
-    child.registerActivation(registration(0, childCalls));
-    expect(() => child.attachChild(childArena)).toThrow(
-      "copied module activations do not match",
-    );
-    child.registerActivation(registration(2, childCalls));
-    child.attachChild(childArena);
-    child.currentReferences().materializeAllTyped = () => {
-      childCalls.push("materialize-typed");
-    };
-    child.restoreModuleState();
-    child.finishReplay();
-    expect(childCalls).toEqual([
-      "materialize-typed",
-      "restore:0",
-      "restore:2",
-      "finish-restore:0",
-      "finish-restore:2",
-      "clear:0",
-      "clear:2",
-    ]);
+    const other = registry(memory, "another thread");
+    other.registerActivation(registration(0, calls), MODULE);
+    expect(() => other.restoreTableState(records)).toThrow("a module that was saved is not there");
+    calls.splice(0);
+    other.registerActivation(registration(7, calls), MODULE);
+    other.restoreTableState(records);
+    expect(calls).toEqual(["restore-tables:0", "restore-tables:7", "clear:0", "clear:7"]);
   });
 
   it("drops every provider root even when one cleanup reports an error", () => {
@@ -233,15 +157,14 @@ describe("ForkActivationRegistry", () => {
         calls.push("abort:0");
         throw new Error("first cleanup failed");
       },
-    }));
-    owner.registerActivation(registration(1, calls));
-    const arena = makeArena(memory, "cleanup arena");
-    arena.begin();
-    owner.beginCapture(arena);
+    }), MODULE);
+    owner.registerActivation(registration(1, calls), MODULE);
+    owner.steps({}).references("begin");
 
     expect(() => owner.abort()).toThrow("first cleanup failed");
     expect(calls.slice(-2)).toEqual(["abort:0", "abort:1"]);
-    expect(owner.phaseName()).toBe("idle");
+    // Only an idle registry does this.
+    owner.unregisterActivation(1);
   });
 
   it("keeps weak static identity across later forks and forgets it on unregister", () => {
@@ -258,21 +181,17 @@ describe("ForkActivationRegistry", () => {
       ...registration(0, []),
       staticRootCatalog: harvest,
       staticRootHarvest: () => {},
-    });
+    }, MODULE);
     expect(harvest.get(0)).toBeNull();
 
-    for (const label of ["first fork", "later fork"]) {
-      const arena = makeArena(memory, label);
-      arena.begin();
-      owner.beginCapture(arena);
+    for (let fork = 0; fork < 2; fork++) {
+      owner.steps({}).references("begin");
       expect(owner.currentReferences().encodeExternref(root)).toBe(1);
       owner.abort();
     }
 
     owner.unregisterActivation(0);
-    const afterUnload = makeArena(memory, "after unload");
-    afterUnload.begin();
-    owner.beginCapture(afterUnload);
+    owner.steps({}).references("begin");
     expect(() => owner.currentReferences().encodeExternref(root)).toThrow(
       "fork: the program holds a value of its host",
     );
@@ -282,8 +201,8 @@ describe("ForkActivationRegistry", () => {
   it("keeps table owner ordinals activation-local", () => {
     const memory = new WebAssembly.Memory({ initial: 2 });
     const owner = registry(memory, "tables");
-    owner.registerActivation(registration(0, []));
-    owner.registerActivation(registration(1, []));
+    owner.registerActivation(registration(0, []), MODULE);
+    owner.registerActivation(registration(1, []), MODULE);
     expect(changedPages(owner, 0, 3)).toEqual([]);
     owner.forkCore(0).markTable(0, 3, 1n, 1n);
     owner.forkCore(1).markTable(1, 3, 9n, 1n);
@@ -300,7 +219,7 @@ describe("ForkActivationRegistry", () => {
       maximum: 4_096,
     });
     const owner = registry(memory, "host table mutation");
-    const attached = machine!.attached;
+    const attached = machine.attached;
     const first = registration(0, []);
     const second = registration(1, []);
     owner.registerActivation({
@@ -308,15 +227,15 @@ describe("ForkActivationRegistry", () => {
       instance: {
         exports: { __wpk_fork_table_3: table },
       } as unknown as WebAssembly.Instance,
-    });
+    }, MODULE);
     owner.registerActivation({
       ...second,
       instance: {
         exports: { __wpk_fork_table_9: table },
       } as unknown as WebAssembly.Instance,
-    });
+    }, MODULE);
     // A thread that only loads libraries keeps nothing in the kernel.
-    expect(machine!.attached).toBe(attached);
+    expect(machine.attached).toBe(attached);
     expect(owner.forkCore(0).savesTable(0, 3)).toBe(true);
     expect(owner.forkCore(1).savesTable(1, 9)).toBe(false);
 
@@ -355,7 +274,7 @@ describe("ForkActivationRegistry", () => {
       ...registration(0, []),
       instance: parentModule.instance,
       functionCatalog: parentModule.functionCatalog,
-    });
+    }, MODULE);
     // A second activation aliases the same physical process Table. The patch
     // target deliberately uses that non-canonical coordinate.
     parent.registerActivation({
@@ -363,7 +282,7 @@ describe("ForkActivationRegistry", () => {
       instance: {
         exports: { __wpk_fork_table_9: parentModule.mutableTable },
       } as unknown as WebAssembly.Instance,
-    });
+    }, MODULE);
 
     const parentFirst = parentModule.functionCatalog.get(0);
     const parentSecond = parentModule.functionCatalog.get(1);
@@ -390,13 +309,13 @@ describe("ForkActivationRegistry", () => {
       ...registration(0, []),
       instance: childModule.instance,
       functionCatalog: childModule.functionCatalog,
-    });
+    }, MODULE);
     child.registerActivation({
       ...registration(1, []),
       instance: {
         exports: { __wpk_fork_table_9: childModule.mutableTable },
       } as unknown as WebAssembly.Instance,
-    });
+    }, MODULE);
     child.applyFuncrefTablePatch({ ...first!, generation: 1 });
     child.applyFuncrefTablePatch({ ...growth!, generation: 2 });
 
@@ -432,7 +351,7 @@ describe("ForkActivationRegistry", () => {
       instance: {
         exports: { __wpk_fork_table_4: table },
       } as unknown as WebAssembly.Instance,
-    });
+    }, MODULE);
     expect(owner.captureFuncrefTablePatch(0, 4, 0, 1)).toBeNull();
   });
 });

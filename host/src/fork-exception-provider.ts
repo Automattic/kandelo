@@ -433,7 +433,7 @@ export interface ForkExceptionReferenceReplayImports {
  *
  * Every callback has only scalar parameters. The sole reference transfer is a
  * thrown exception caught by JavaScript and immediately re-thrown into another
- * provider; no reference enters the continuation or module-state arena.
+ * provider; no reference enters a saved frame or record.
  */
 export function buildForkExceptionImports(
   options: ForkExceptionImportOptions,

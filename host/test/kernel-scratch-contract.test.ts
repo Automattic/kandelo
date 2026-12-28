@@ -534,14 +534,6 @@ const ownershipSeeds: OwnershipSeed[] = [
     why: "The WASI shim operates on its guest process memory.",
   },
   {
-    declaration:
-      "host/src/fork-continuation.ts::LinkedForkContinuation.$param:memory",
-    target: "value",
-    owner: "process-memory",
-    form: "memory",
-    why: "Fork continuation frames live in process memory.",
-  },
-  {
     declaration: "host/src/dylink.ts::LoadSharedLibraryOptions.memory",
     target: "value",
     owner: "process-memory",
@@ -612,7 +604,8 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall("tests/kernel-sync/fork-core-check.mjs::<module>::kernel-export-direct-use::kernel.kernel_direct_lock_holder()"),
   reviewedScalarKernelExportCall("tests/kernel-sync/fork-core-check.mjs::<module>::kernel-export-direct-use::kernel.kernel_direct_release_owner(101)"),
   reviewedScalarKernelExportCall("tests/kernel-sync/fork-core-check.mjs::<module>::kernel-export-direct-use::kernel.kernel_direct_release_owner(102)"),
-  reviewedScalarKernelExportCall("tests/kernel-sync/fork-core-check.mjs::Thread.constructor::kernel-export-direct-use::k.kernel_fork_core_open(width, BigInt(3 * PAGE), 0)"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/fork-core-check.mjs::<module>::kernel-export-direct-use::kernel.kernel_direct_release_owner(103)"),
+  reviewedScalarKernelExportCall("tests/kernel-sync/fork-core-check.mjs::Thread.constructor::kernel-export-direct-use::k.kernel_fork_core_open(width, BigInt(CHANNEL), 0)"),
   // In-thread kernel (direct-entry kernels, the shipped default): calls of
   // the kernel_direct_* exports, from the kernel Worker and from a process
   // Worker's own kernel instance.
@@ -1970,7 +1963,7 @@ const auditAllowances: AuditAllowance[] = [
     why: "A bounds-checked copy, taken at once, of the report and the constant texts whose addresses the kernel's side of fork gave this thread: at most 40 bytes, or a text's own length. The view never leaves the function and nothing writes through it.",
   },
   {
-    key: "tests/kernel-sync/fork-core-check.mjs::Thread.constructor::kernel-pointer-export-bypass::Object.assign(this, { k, kmem, guest, width, tables: new Map() })",
+    key: "tests/kernel-sync/fork-core-check.mjs::Thread.constructor::kernel-pointer-export-bypass::Object.assign(this, { k, kmem, guest, width, tables: new Map(), states: new Map() })",
     disposition: "kernel-control",
     why: "In-thread kernel check of the program's side of fork under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script, as process Workers do, with an array as the program's memory; no Kandelo runtime, guest program or persistent state is involved.",
   },
@@ -2001,7 +1994,7 @@ const auditAllowances: AuditAllowance[] = [
     why: "In-thread kernel check of the program's side of fork under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script, as process Workers do, with an array as the program's memory; no Kandelo runtime, guest program or persistent state is involved.",
   },
   {
-    key: "tests/kernel-sync/fork-core-check.mjs::Thread.constructor::kernel-memory-escape::Object.assign(this, { k, kmem, guest, width, tables: new Map() })",
+    key: "tests/kernel-sync/fork-core-check.mjs::Thread.constructor::kernel-memory-escape::Object.assign(this, { k, kmem, guest, width, tables: new Map(), states: new Map() })",
     disposition: "kernel-control",
     why: "In-thread kernel check of the program's side of fork under tests/kernel-sync/, run by the cargo-workspace CI suite against a freshly built direct-entry kernel. It creates its own kernel memory and kernel instances in a standalone Node script, as process Workers do, with an array as the program's memory; no Kandelo runtime, guest program or persistent state is involved.",
   },
@@ -2430,24 +2423,6 @@ const auditAllowances: AuditAllowance[] = [
     disposition: "non-kernel",
     authorityOwner: "process-memory",
     why: "This browser epoll reproduction creates its test process memory, not the kernel's linear memory.",
-  },
-  {
-    key: "apps/browser-demos/test/fixtures/borrowed-active-side-replay-browser-worker.ts::<module>::wasm-instance-authority::new WebAssembly.Instance(mainModule, { ...extensionImports, env: { memory, ...mainEnv }, kernel: { kernel_fork: finishBorrowedFork }, })",
-    disposition: "non-kernel",
-    authorityOwner: "process-memory",
-    why: "This isolated browser worker instantiates the user process's main fork-replay module against the request-owned process memory and wrapped continuation imports.",
-  },
-  {
-    key: "apps/browser-demos/test/fixtures/borrowed-active-side-replay-browser-worker.ts::<module>::wasm-instance-authority::new WebAssembly.Instance(sideModule, { ...extensionImports, env: { memory, ...sideEnv }, })",
-    disposition: "non-kernel",
-    authorityOwner: "process-memory",
-    why: "This isolated browser worker instantiates the user process's side module against the same request-owned process memory and activation-specific replay imports.",
-  },
-  {
-    key: 'apps/browser-demos/test/fixtures/borrowed-fork-replay-browser-worker.ts::<module>::wasm-instance-authority::new WebAssembly.Instance(module, { ...runtime.extensionImports, env: { memory, ...runtime.envImports, }, kernel: { kernel_fork: () => { if (runtime.coordinator.phaseName() !== "child-replay") { throw new Error( `borrowed browser child reached fork while ` + runtime.coordinator.phaseName(), ); } runtime.coordinator.finishReplay(); return 0; }, }, })',
-    disposition: "non-kernel",
-    authorityOwner: "process-memory",
-    why: "This isolated browser worker instantiates one user process replay activation against request-owned memory and the test runtime's wrapped fork imports.",
   },
   {
     key: "apps/browser-demos/test/fixtures/reusable-kernel-export-stack-worker.ts::runProbe::wasm-instance-authority::WebAssembly.instantiate(module, imports)",

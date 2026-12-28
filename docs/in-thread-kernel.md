@@ -737,9 +737,11 @@ What a forking thread keeps about its forks, and the order of the steps, is
 Rust: `crates/process-runtime`, which the Wasmtime host links directly. In a
 JavaScript host it is part of the kernel module and runs in the thread's own
 instance. `crates/kernel/src/wasm_api/fork_core.rs` exports it
-(`kernel_fork_core_*`) and `host/src/fork-core.ts` calls it. So far it does the
-list of changed table pages and the copying of tables to the program's other
-threads; `host/src/fork-process-continuation.ts` still does the fork itself.
+(`kernel_fork_core_*`) and `host/src/fork-core.ts` calls it. It keeps the saved
+frames and their order, the records of each module's globals and tables, the
+list of changed table pages, and the sequence of steps. JavaScript still does
+what needs the engine: references to functions, exceptions and objects
+(`host/src/fork-reference-*.ts`), and resuming the stack.
 
 - A step that only the engine can do, such as calling an export of the program,
   is returned to JavaScript, which does it and asks for the next one.
@@ -1022,7 +1024,8 @@ twice. That cannot happen to `nanosleep`, which stays in the process Worker.
 
 - `host/test/stack-exhaustion-in-syscall.test.ts` and the browser spec of the
   same name: programs and threads that run out of stack while they make system
-  calls, each of which must die alone.
+  calls, each of which must die alone, and forks from the deepest stack that has
+  room, whose children must be able to go on.
 - `host/test/grouped-direct-bridge.test.ts`: the grouped bridge against
   `GroupProcessAddressSpace`, which must allow and refuse the same accesses,
   and the grouped submit module's order of checkpoints, in-thread call and

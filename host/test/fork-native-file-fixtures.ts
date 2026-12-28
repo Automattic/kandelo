@@ -1,15 +1,10 @@
+import { SingleActivationForkRuntime } from "./fork-instrument-runtime-harness";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describeWasmForkArtifactContractFailures } from "../src/constants";
-import {
-  LinkedForkContinuation,
-  readLinkedFrameFormat,
-} from "../src/fork-continuation";
-import { ForkModuleStateArena } from "../src/fork-module-state";
-import { SingleActivationForkRuntime } from "./fork-instrument-runtime-harness";
 
 function compileFixture(
   tool: string,
@@ -83,38 +78,10 @@ function assertProductionReplay(tool: string, directory: string): void {
   const bytes = compileFixture(tool, directory, source, ["--resume", "replay"]);
   const module = new WebAssembly.Module(bytes);
   const memory = new WebAssembly.Memory({ initial: 8 });
-  let nextFrame = 65_536;
-  let nextArena = 5 * 65_536;
-  const continuation = new LinkedForkContinuation(
-    memory,
-    readLinkedFrameFormat(module),
-    (size) => {
-      const address = nextFrame;
-      nextFrame += size;
-      return address;
-    },
-    () => {},
-    "native file smoke",
-  );
   const runtime = new SingleActivationForkRuntime({
     module,
     moduleBytes: bytes,
     memory,
-    continuation,
-    newArena: () => new ForkModuleStateArena(
-      memory,
-      4,
-      (size) => {
-        const address = nextArena;
-        nextArena += size;
-        if (nextArena > memory.buffer.byteLength) {
-          memory.grow(Math.ceil((nextArena - memory.buffer.byteLength) / 65_536));
-        }
-        return address;
-      },
-      () => {},
-      "native file smoke state",
-    ),
     label: "native file smoke",
   });
   const instance = new WebAssembly.Instance(module, {
@@ -139,5 +106,5 @@ function assertProductionReplay(tool: string, directory: string): void {
   assert.equal(run(), 84);
   assert.equal((instance.exports.visits as WebAssembly.Global).value, 1);
   assert.equal((instance.exports.wpk_fork_state as () => number)(), 0);
-  assert.equal(continuation.hasActiveContinuation(), false);
+  assert.equal(runtime.mappedBytes(), 0);
 }

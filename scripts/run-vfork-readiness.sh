@@ -41,8 +41,6 @@ host_tests=(
   test/vfork-side-module-fixture.test.ts
   test/worker-quiescence.test.ts
   test/vfork-lifecycle-guest.test.ts
-  test/fork-process-continuation.test.ts
-  test/fork-borrowed-replay.test.ts
   test/fork-from-dlopen-side-module-e2e.test.ts
   test/fork-memory-clone-guest.test.ts
   test/process-table-replication.test.ts
@@ -50,7 +48,6 @@ host_tests=(
 )
 browser_tests=(
   test/vfork-lifecycle.spec.ts
-  test/borrowed-fork-replay.spec.ts
 )
 
 if $integration; then
