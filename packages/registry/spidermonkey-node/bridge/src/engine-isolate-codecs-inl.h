@@ -336,6 +336,10 @@ void Isolate::Initialize(Isolate* isolate,const CreateParams& params){
       if(auto* limit=params.constraints.stack_limit()){
         uintptr_t base=data.cx->nativeStackBase();CHECK(uintptr_t(limit)<base);
         JS_SetNativeStackQuota(data.cx,size_t(base-uintptr_t(limit)));
+      } else {
+        // Otherwise V8 takes --stack-size from the stack position where the
+        // isolate starts. SpiderMonkey's own default is 512 KiB on wasm32.
+        JS_SetNativeStackQuota(data.cx,bridge::NativeStackQuotaBytes());
       }
       data.state=std::make_shared<State>(data.cx,isolate);
       if(RegisterNativeEngineState(data.state)){
