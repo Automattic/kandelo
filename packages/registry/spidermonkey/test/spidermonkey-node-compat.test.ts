@@ -1246,6 +1246,51 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     expect(result.stdout.trim()).toBe("true true true");
   }, DEFAULT_TEST_TIMEOUT);
 
+  // V8 names the value that cannot be cloned with its side-effect-free
+  // string form, and Node's tests match that text:
+  // https://github.com/nodejs/node/blob/v26.13.0/test/parallel/test-worker-message-port-transfer-native.js
+  // Host Node 24.21 prints the expected lines.
+  it("names values that cannot be cloned in V8's words", async () => {
+    const result = await runNode(
+      [
+        "const { MessageChannel } = require('worker_threads');",
+        "const v8 = require('v8');",
+        "const { proxy, revoke } = Proxy.revocable({}, {}); revoke();",
+        "const shrunk = new ArrayBuffer(8, { maxByteLength: 16 });",
+        "const view = new Uint8Array(shrunk, 4, 4); shrunk.resize(2);",
+        "const values = [function foo() {}, () => 1, class A {}, new Proxy({}, {}), proxy,",
+        "  Symbol('s'), Object(Symbol('t')), new WeakMap(), { a() {} },",
+        "  function foo() {}.bind(null), [].push, view];",
+        "for (const value of values) {",
+        "  try { structuredClone(value); console.log('cloned'); } catch (e) { console.log(e.name, e.message); }",
+        "}",
+        "const { port1 } = new MessageChannel();",
+        "try { port1.postMessage(function foo() {}); } catch (e) { console.log(e.name, e.message); }",
+        "port1.close();",
+        "try { v8.serialize(new SharedArrayBuffer(1)); } catch (e) { console.log(e.name, e.message); }",
+      ].join("\n"),
+    );
+
+    expect(result.stderr).toBe("");
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.trim().split("\n")).toEqual([
+      "DataCloneError function foo() {} could not be cloned.",
+      "DataCloneError () => 1 could not be cloned.",
+      "DataCloneError class A {} could not be cloned.",
+      "DataCloneError #<Object> could not be cloned.",
+      "DataCloneError null could not be cloned.",
+      "DataCloneError Symbol(s) could not be cloned.",
+      "DataCloneError [object Symbol] could not be cloned.",
+      "DataCloneError #<WeakMap> could not be cloned.",
+      "DataCloneError a() {} could not be cloned.",
+      "DataCloneError function () { [native code] } could not be cloned.",
+      "DataCloneError function push() { [native code] } could not be cloned.",
+      "DataCloneError [object Object] could not be cloned.",
+      "DataCloneError function foo() {} could not be cloned.",
+      "Error #<SharedArrayBuffer> could not be cloned.",
+    ]);
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("prints ES module main error messages before SpiderMonkey stacks", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "sm-node-esm-error-"));
     const pkgDir = join(tempDir, "pkg");

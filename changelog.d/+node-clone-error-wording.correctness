@@ -1,0 +1,1 @@
+**Node names values that cannot be cloned as V8 does.** `structuredClone()`, `postMessage()` and `v8.serialize()` now say, for example, "function foo() {} could not be cloned." or "#<WeakMap> could not be cloned." instead of "Object could not be cloned", so code and tests that match V8's message see the same text.
