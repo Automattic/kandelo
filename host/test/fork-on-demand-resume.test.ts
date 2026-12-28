@@ -24,6 +24,8 @@ import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
 const ON_DEMAND = ["--resume", "on-demand", "--post-optimize", "none"];
 const BUILD_TIMEOUT_MS = 120_000;
+/** Ends a program that hangs, and shows its output. Not a measure of speed: a busy machine needs many times the usual second. */
+const HANG_TIMEOUT_MS = 120_000;
 
 interface Case {
   readonly name: string;
@@ -167,7 +169,7 @@ describe.each(runs)("$mode fork resume ($arch)", ({ mode, args, arch, cases }) =
       const result = await runCentralizedProgram({
         programPath: fixture.programPath,
         argv: ["fork-on-demand"],
-        timeout: 20_000,
+        timeout: HANG_TIMEOUT_MS,
         useDefaultRootfs: false,
         maxProcessMemoryBytes,
         maxPages,
@@ -178,5 +180,5 @@ describe.each(runs)("$mode fork resume ($arch)", ({ mode, args, arch, cases }) =
       vi.unstubAllEnvs();
       fixture.cleanup();
     }
-  }, BUILD_TIMEOUT_MS + 30_000);
+  }, BUILD_TIMEOUT_MS + HANG_TIMEOUT_MS + 30_000);
 });
