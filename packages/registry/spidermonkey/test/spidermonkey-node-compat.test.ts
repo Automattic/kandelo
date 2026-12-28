@@ -1312,6 +1312,60 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     expect(result.stdout.trim()).toBe("test true undefined true 0");
   }, DEFAULT_TEST_TIMEOUT);
 
+  // V8 names a heap snapshot's object node after the object's constructor and
+  // names property edges by key, as test/common/heap.js's
+  // validateSnapshot('Klass', ...) expects:
+  // https://github.com/nodejs/node/blob/v26.13.0/test/common/heap.js
+  // 'test' and 'x' are values SpiderMonkey shares between runtimes; numbers
+  // appear only with exposeNumericValues. Host Node 24.21 prints these lines.
+  it("names heap snapshot objects after their constructors", async () => {
+    const result = await runCentralizedProgram({
+      programPath: nodeWasm!,
+      programModule: nodeModule,
+      argv: [
+        "node",
+        "-e",
+        [
+          "const v8 = require('v8');",
+          "class Klass { numeric = 1234; nonNumeric = 'test'; }",
+          "class List extends Array {}",
+          "function Legacy() { this.legacy = 'legacy value'; }",
+          "const list = List.from(['x']);",
+          "list.listed = 'x';",
+          "globalThis.keep = [new Klass(), list, new Legacy(),",
+          "  { [Symbol.toStringTag]: 'Tagged', tagged: 'x' }, { plain: 'x' }];",
+          "const read = async (s) => { let t = ''; for await (const c of s) t += c; return JSON.parse(t); };",
+          "(async () => {",
+          "  for (const options of [{}, { exposeInternals: true }, { exposeNumericValues: true }]) {",
+          "    const { snapshot: { meta }, nodes, edges, strings } = await read(v8.getHeapSnapshot(options));",
+          "    const nf = meta.node_fields.length, ef = meta.edge_fields.length;",
+          "    const nt = meta.node_types[0];",
+          "    const found = new Set();",
+          "    for (let i = 0, e = 0; i < nodes.length; i += nf) {",
+          "      const name = strings[nodes[i + 1]], type = nt[nodes[i]], count = nodes[i + 4];",
+          "      for (let k = 0; k < count; k++, e += ef) {",
+          "        found.add(`${name} ${type} ${strings[edges[e + 1]]} ${strings[nodes[edges[e + 2] + 1]]}`);",
+          "      }",
+          "    }",
+          "    console.log(['Klass object nonNumeric test', 'List object listed x', 'Legacy object legacy legacy value',",
+          "      'Tagged object tagged x', 'Object object plain x', 'Klass object numeric smi number']",
+          "      .map((k) => found.has(k)).join(' '));",
+          "  }",
+          "})();",
+        ].join("\n"),
+      ],
+      timeout: DEFAULT_TIMEOUT,
+    });
+
+    expect(result.stderr).toBe("");
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.trim().split("\n")).toEqual([
+      "true true true true true false",
+      "true true true true true false",
+      "true true true true true true",
+    ]);
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("prints ES module main error messages before SpiderMonkey stacks", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "sm-node-esm-error-"));
     const pkgDir = join(tempDir, "pkg");
