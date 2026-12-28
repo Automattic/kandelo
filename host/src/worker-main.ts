@@ -1414,6 +1414,7 @@ function createProcessDylinkActivationOwner(
               );
             }
             importedStatePreparation.complete(instance);
+            importedStatePreparation = null;
             importedStateRegistered = true;
           }
           exceptionProvider = forkExceptionProviderFromInstance(
@@ -1676,6 +1677,16 @@ function connectLibraries(
     // needs the image to find what the fork archive names.
     Atomics.wait(new Int32Array(received), 0, 0);
     installCompiledImage(image, processHadThreads);
+  };
+}
+
+/** What a library calls when nothing defines its weak import. Not inside the
+ * loader, whose variables it would keep (see `releaseOnce` in dylink.ts). */
+function unresolvedWeakImport(module: string, name: string, importFailures: ProcessImportFailures | undefined) {
+  return (): unknown => {
+    const error = new WebAssembly.RuntimeError(`unresolved weak side import ${module}.${name}`);
+    if (importFailures) return importFailures.trap(error);
+    throw error;
   };
 }
 
@@ -2889,11 +2900,7 @@ export function buildDlopenImports(
           const moduleLocalFunctions = inModule(localFunctions, module);
           const nameAddress = readGuestWord(view, index * 3 + 1);
           if (!address && !nameAddress && !provider && weakImports.has(name)) {
-            moduleFunctions.set(name, () => {
-              const error = new WebAssembly.RuntimeError(`unresolved weak side import ${module}.${name}`);
-              if (importFailures) return importFailures.trap(error);
-              throw error;
-            });
+            moduleFunctions.set(name, unresolvedWeakImport(module, name, importFailures));
             return;
           }
           const memoryLength = processMemoryByteLength(memory);

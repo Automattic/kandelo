@@ -38,11 +38,16 @@ export type ForkWasmImports = Readonly<
 interface ParentActivation {
   readonly activationId: number;
   readonly module: WebAssembly.Module;
+  readonly instance: WebAssembly.Instance;
+  /** What the instance got for its global imports that was not a
+   * `WebAssembly.Global`, by import ordinal. */
+  readonly rawGlobals: ReadonlyMap<number, unknown>;
+}
+
+/** An activation with the descriptors of its imports, decoded for one fork. */
+interface CapturedActivation extends ParentActivation {
   readonly globalDescriptors: readonly ForkImportedGlobalState[];
   readonly tableDescriptors: readonly ForkImportedTableState[];
-  readonly globalBindings: ReadonlyMap<number, unknown>;
-  readonly tableBindings: ReadonlyMap<number, WebAssembly.Table>;
-  instance?: WebAssembly.Instance;
 }
 
 interface GlobalCoordinate {
@@ -134,6 +139,9 @@ const tableCatalogs = new WeakMap<WebAssembly.Instance, readonly CatalogedTable[
  * Listing the exports each time made a desktop with about 20 libraries a
  * process produce 350 MB of garbage while it booted. An instance's exports
  * never change.
+ *
+ * WHY names and not `Object.entries`: that makes a pair for each of the
+ * 420,000 exports of LLVM's libraries, in every thread.
  */
 export function tableCatalog(instance: WebAssembly.Instance, label: string): readonly CatalogedTable[] {
   const known = tableCatalogs.get(instance);
@@ -154,6 +162,7 @@ export function tableCatalog(instance: WebAssembly.Instance, label: string): rea
       table,
     });
   }
+  catalog.sort((left, right) => left.ownerId - right.ownerId);
   tableCatalogs.set(instance, catalog);
   return catalog;
 }
@@ -277,88 +286,64 @@ function importAccesses(
 }
 
 /**
- * Wrap an import object so each global declaration records the exact raw
- * JavaScript value observed by WebAssembly instantiation.
+ * Wrap an import object to record the values WebAssembly reads for global
+ * imports that are not a `WebAssembly.Global`: numbers and references.
  *
- * Duplicate `(module,name)` declarations are not collapsed. A getter may
- * legally return a different value for each declaration, and Wasm performs
- * each declaration's own type conversion. The child planner installs the same
- * ordered getter sequence.
+ * WHY only those: the module exports every global it imports, and the
+ * JavaScript API gives an imported Global back as the same object, so a fork
+ * can find it there. Keeping a table of them took each thread of a program
+ * tens of megabytes when it used libraries like LLVM's, with 36,000 imported
+ * globals.
+ *
+ * The API reads one value for each import, in the order the module declares
+ * them. Duplicate `(module,name)` declarations therefore stay apart.
  */
 function recordingImports(
   module: WebAssembly.Module,
   imports: ForkWasmImports,
-  globalDescriptors: readonly ForkImportedGlobalState[],
-  tableDescriptors: readonly ForkImportedTableState[],
-  capturedGlobals: Map<number, unknown>,
-  capturedTables: Map<number, unknown>,
-): ForkWasmImports {
-  const accessPlan = importAccesses(
-    module,
-    globalDescriptors,
-    tableDescriptors,
-    "fork parent import capture",
-  );
-  const byModule = new Map<string, Map<string, ImportAccess[]>>();
-  for (const descriptor of [...globalDescriptors, ...tableDescriptors]) {
-    let names = byModule.get(descriptor.module);
-    if (!names) {
-      names = new Map();
-      byModule.set(descriptor.module, names);
-    }
-    names.set(
-      descriptor.name,
-      accessPlan.get(importKey(descriptor.module, descriptor.name))!,
-    );
-  }
-
-  const topLevel = new Map<string, object>();
-  for (const [moduleName, names] of byModule) {
-    const source = requireImportNamespace(imports, moduleName);
-    const ordinals = new Map<string, number>();
-    topLevel.set(moduleName, new Proxy(source as object, {
+  rawGlobals: Map<number, unknown>,
+): { readonly imports: ForkWasmImports; readonly complete: () => boolean } {
+  const declarations = wasmModuleImports(module);
+  let next = 0;
+  const namespaces = new Map<string, object>();
+  const namespace = (moduleName: string): object =>
+    new Proxy(requireImportNamespace(imports, moduleName) as object, {
       get(target, property, receiver) {
-        if (typeof property !== "string") {
-          return Reflect.get(target, property, receiver);
-        }
-        const declarations = names.get(property);
-        if (!declarations) return Reflect.get(target, property, receiver);
-        const ordinal = ordinals.get(property) ?? 0;
-        const access = declarations[ordinal];
-        if (!access) {
+        const value = Reflect.get(target, property, receiver);
+        if (typeof property !== "string") return value;
+        const declaration = declarations[next];
+        if (declaration?.module !== moduleName || declaration.name !== property) {
           throw new Error(
-            `WebAssembly read imported global ${JSON.stringify(moduleName)}.`
-            + `${JSON.stringify(property)} more than ${declarations.length} time(s)`,
+            `WebAssembly read import ${JSON.stringify(moduleName)}.`
+            + `${JSON.stringify(property)} out of order`,
           );
         }
-        ordinals.set(property, ordinal + 1);
-        const value = Reflect.get(target, property, receiver);
-        if (access.owned?.kind === "global") {
-          capturedGlobals.set(access.owned.descriptor.ownerId, value);
-        } else if (access.owned?.kind === "table") {
-          capturedTables.set(access.owned.descriptor.ownerId, value);
+        if (declaration.kind === "global" && !(value instanceof WebAssembly.Global)) {
+          rawGlobals.set(next, value);
         }
+        next += 1;
         return value;
       },
-    }));
-  }
-
-  return new Proxy(imports as object, {
-    get(target, property, receiver) {
-      if (typeof property === "string" && topLevel.has(property)) {
-        return topLevel.get(property);
-      }
-      return Reflect.get(target, property, receiver);
-    },
-  }) as ForkWasmImports;
+    });
+  return {
+    complete: () => next === declarations.length,
+    imports: new Proxy(imports as object, {
+      get(target, property, receiver) {
+        if (typeof property !== "string") return Reflect.get(target, property, receiver);
+        let wrapped = namespaces.get(property);
+        if (!wrapped) namespaces.set(property, wrapped = namespace(property));
+        return wrapped;
+      },
+    }) as ForkWasmImports,
+  };
 }
 
 /**
  * Parent-side capture of imported-global identity and raw binding semantics.
  *
  * This owner is process-lifetime state, not per-fork reference state. It holds
- * only already-live activation instances/import values and drops the temporary
- * declaration map after each prepared instantiation completes or aborts.
+ * only already-live activation instances and raw import values. Each fork
+ * decodes the import descriptors from the module again.
  */
 export class ForkImportedGlobalCapture {
   private readonly activations = new Map<number, ParentActivation>();
@@ -375,10 +360,8 @@ export class ForkImportedGlobalCapture {
     if (this.activations.has(activationId) || this.prepared.has(activationId)) {
       throw new Error(`${this.label}: activation ${activationId} is already prepared`);
     }
-    const globalDescriptors = readForkImportedGlobals(module);
-    const tableDescriptors = readForkImportedTables(module);
-    const capturedGlobals = new Map<number, unknown>();
-    const capturedTables = new Map<number, unknown>();
+    const rawGlobals = new Map<number, unknown>();
+    const recording = recordingImports(module, imports, rawGlobals);
     this.prepared.add(activationId);
     let finished = false;
     const finish = (): void => {
@@ -389,44 +372,16 @@ export class ForkImportedGlobalCapture {
       this.prepared.delete(activationId);
     };
     return {
-      imports: recordingImports(
-        module,
-        imports,
-        globalDescriptors,
-        tableDescriptors,
-        capturedGlobals,
-        capturedTables,
-      ),
+      imports: recording.imports,
       complete: (instance) => {
         finish();
-        for (const descriptor of globalDescriptors) {
-          if (!capturedGlobals.has(descriptor.ownerId)) {
-            throw new Error(
-              `${this.label}: WebAssembly did not resolve imported global `
-              + `${activationId}:${descriptor.ownerId}`,
-            );
-          }
+        if (!recording.complete()) {
+          throw new Error(
+            `${this.label}: WebAssembly did not resolve every import of `
+            + `activation ${activationId}`,
+          );
         }
-        const tables = new Map<number, WebAssembly.Table>();
-        for (const descriptor of tableDescriptors) {
-          const value = capturedTables.get(descriptor.ownerId);
-          if (!(value instanceof WebAssembly.Table)) {
-            throw new Error(
-              `${this.label}: WebAssembly did not resolve imported table `
-              + `${activationId}:${descriptor.ownerId}`,
-            );
-          }
-          tables.set(descriptor.ownerId, value);
-        }
-        this.activations.set(activationId, {
-          activationId,
-          module,
-          globalDescriptors,
-          tableDescriptors,
-          globalBindings: capturedGlobals,
-          tableBindings: tables,
-          instance,
-        });
+        this.activations.set(activationId, { activationId, module, instance, rawGlobals });
       },
       abort: finish,
     };
@@ -446,11 +401,16 @@ export class ForkImportedGlobalCapture {
       );
     }
     const records = core.records(core.recordsUnderWay());
-    const globalCoordinates = this.globalCoordinates();
-    const tableCoordinates = this.tableCoordinates();
+    const activations = this.orderedActivations().map((activation) => ({
+      ...activation,
+      globalDescriptors: readForkImportedGlobals(activation.module),
+      tableDescriptors: readForkImportedTables(activation.module),
+    }));
+    const globalCoordinates = this.globalCoordinates(activations);
+    const tableCoordinates = this.tableCoordinates(activations);
     const bindings: ForkImportedGlobalBinding[] = [];
     const tableBindings: ForkImportedTableBinding[] = [];
-    for (const activation of this.orderedActivations()) {
+    for (const activation of activations) {
       for (const descriptor of activation.globalDescriptors) {
         const snapshot = findForkGlobalSnapshot(
           records,
@@ -463,7 +423,9 @@ export class ForkImportedGlobalCapture {
             + `${descriptor.ownerId} snapshot type does not match KFIG`,
           );
         }
-        const value = activation.globalBindings.get(descriptor.ownerId)!;
+        const value = activation.rawGlobals.has(descriptor.importOrdinal)
+          ? activation.rawGlobals.get(descriptor.importOrdinal)
+          : this.exportedImport(activation, catalogName(descriptor.ownerId), WebAssembly.Global);
         bindings.push(this.captureBinding(
           activation.activationId,
           descriptor,
@@ -476,7 +438,7 @@ export class ForkImportedGlobalCapture {
         tableBindings.push(this.captureTableBinding(
           activation.activationId,
           descriptor,
-          activation.tableBindings.get(descriptor.ownerId)!,
+          this.exportedImport(activation, tableCatalogName(descriptor.ownerId), WebAssembly.Table),
           tableCoordinates,
         ));
       }
@@ -516,13 +478,30 @@ export class ForkImportedGlobalCapture {
     );
   }
 
-  private globalCoordinates(): WeakMap<WebAssembly.Global, GlobalCoordinate[]> {
+  /** A global or table the activation imports, from the module's own catalog. */
+  private exportedImport<T extends WebAssembly.Global | WebAssembly.Table>(
+    { activationId, instance }: ParentActivation,
+    name: string,
+    kind: abstract new (...args: never[]) => T,
+  ): T {
+    const value = instance.exports[name];
+    if (!(value instanceof kind)) {
+      throw new Error(
+        `${this.label}: activation ${activationId} does not export ${name}`,
+      );
+    }
+    return value;
+  }
+
+  private globalCoordinates(
+    activations: readonly CapturedActivation[],
+  ): WeakMap<WebAssembly.Global, GlobalCoordinate[]> {
     const coordinates = new WeakMap<WebAssembly.Global, GlobalCoordinate[]>();
-    for (const activation of this.orderedActivations()) {
+    for (const activation of activations) {
       const importedOwners = new Set(
         activation.globalDescriptors.map(({ ownerId }) => ownerId),
       );
-      for (const [name, value] of Object.entries(activation.instance!.exports)) {
+      for (const [name, value] of Object.entries(activation.instance.exports)) {
         if (!name.startsWith(WPK_FORK_GLOBAL_CATALOG_EXPORT_PREFIX)) continue;
         const ownerText = name.slice(WPK_FORK_GLOBAL_CATALOG_EXPORT_PREFIX.length);
         if (!/^[1-9][0-9]*$/.test(ownerText)) {
@@ -545,13 +524,15 @@ export class ForkImportedGlobalCapture {
     return coordinates;
   }
 
-  private tableCoordinates(): WeakMap<WebAssembly.Table, TableCoordinate[]> {
+  private tableCoordinates(
+    activations: readonly CapturedActivation[],
+  ): WeakMap<WebAssembly.Table, TableCoordinate[]> {
     const coordinates = new WeakMap<WebAssembly.Table, TableCoordinate[]>();
-    for (const activation of this.orderedActivations()) {
+    for (const activation of activations) {
       const importedOwners = new Set(
         activation.tableDescriptors.map(({ ownerId }) => ownerId),
       );
-      for (const { ownerId, table } of tableCatalog(activation.instance!, this.label)) {
+      for (const { ownerId, table } of tableCatalog(activation.instance, this.label)) {
         const entries = coordinates.get(table) ?? [];
         entries.push({
           activationId: activation.activationId,
