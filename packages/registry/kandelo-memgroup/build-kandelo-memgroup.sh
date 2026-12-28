@@ -14,10 +14,11 @@ REPO_ROOT="$(cd "$SCRIPT_DIR/../../.." && pwd)"
 
 # shellcheck source=/dev/null
 source "$REPO_ROOT/scripts/package-build-roots.sh"
+# shellcheck source=/dev/null
+source "$REPO_ROOT/scripts/package-stage-crates.sh"
 kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 WORK_DIR="$KANDELO_PACKAGE_WORK_DIR"
 TRIPLE="wasm32-unknown-kandelo-std"
-MEMBERS=(kandelo-memgroup shared program-abi)
 
 for tool in cargo rustc wasm32posix-cc; do
     command -v "$tool" >/dev/null || { echo "ERROR: $tool not found; enter scripts/dev-shell.sh" >&2; exit 1; }
@@ -25,25 +26,7 @@ done
 
 SRC_DIR="$WORK_DIR/src"
 rm -rf "$SRC_DIR"
-mkdir -p "$SRC_DIR/crates"
-for member in "${MEMBERS[@]}"; do
-    cp -R "$REPO_ROOT/crates/$member" "$SRC_DIR/crates/$member"
-    rm -rf "$SRC_DIR/crates/$member/target" "$SRC_DIR/crates/$member/tests"
-    # Everything from [dev-dependencies] to the next table goes: development
-    # dependencies are not part of the packaged program.
-    awk '/^\[dev-dependencies\]/ { skip = 1; next } /^\[/ { skip = 0 } !skip' \
-        "$REPO_ROOT/crates/$member/Cargo.toml" > "$SRC_DIR/crates/$member/Cargo.toml"
-done
-cp "$REPO_ROOT/Cargo.lock" "$SRC_DIR/Cargo.lock"
-# The workspace package fields and release profile the members inherit,
-# copied from the repository's Cargo.toml.
-{
-    printf '[workspace]\nresolver = "2"\nexclude = [".kandelo-rust", ".kandelo-patched-crates", ".kandelo-vendor"]\nmembers = ['
-    for member in "${MEMBERS[@]}"; do printf '"crates/%s", ' "$member"; done
-    printf ']\n\n'
-    sed -n '/^\[workspace.package\]/,/^$/p' "$REPO_ROOT/Cargo.toml"
-    sed -n '/^\[profile.release\]/,/^$/p' "$REPO_ROOT/Cargo.toml"
-} > "$SRC_DIR/Cargo.toml"
+kandelo_stage_crates "$REPO_ROOT" kandelo-memgroup "$SRC_DIR"
 
 TARGET_DIR="$WORK_DIR/target"
 (

@@ -60,6 +60,19 @@ case "$check" in
             -- the_file_list_of_an_image_stays_small | tee "$RUNNER_TEMP/image-size.log"
         grep -q '1 passed' "$RUNNER_TEMP/image-size.log"
         ;;
+    crate-lists)
+        # These tests build nothing; they read Cargo's metadata.
+        target="$(rustc -vV | awk '/^host: / { print $2 }')"
+        cargo test --locked --package xtask --bin xtask --target "$target" \
+            -- stage_crates:: fork_instrument_tool_input_hash | tee "$RUNNER_TEMP/crate-lists.log"
+        # A filter that matches no test passes, so ask for each result.
+        for name in recipes_take_crates_from_cargo_and_name_them_as_inputs \
+            a_staged_workspace_has_every_crate_that_its_manifests_name \
+            the_kernel_package_names_every_crate_that_the_kernel_embeds \
+            fork_instrument_tool_input_hash_shell_script_matches_cargo_closure; do
+            grep -q "$name \.\.\. ok" "$RUNNER_TEMP/crate-lists.log" || { echo "$name did not run" >&2; exit 1; }
+        done
+        ;;
     rust)
         target="$(rustc -vV | awk '/^host: / { print $2 }')"
         if [ "$#" -eq 0 ]; then

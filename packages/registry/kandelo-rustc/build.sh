@@ -3,28 +3,18 @@ set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
 source "$repo/scripts/package-build-roots.sh"
+source "$repo/scripts/package-stage-crates.sh"
 kandelo_package_prepare_build_roots "$here" wasm32
 work="$KANDELO_PACKAGE_WORK_DIR"
 src="$work/src"
 rm -rf "$src"
-mkdir -p "$src/crates"
 # The program is a workspace crate built natively for the build machine and
-# here for Kandelo, like kandelo-cc: stage it with its path dependencies and
-# the workspace lockfile.
-for member in kandelo-rustc wasm-artifact program-abi; do
-  cp -R "$repo/crates/$member" "$src/crates/$member"
-  rm -rf "$src/crates/$member/target" "$src/crates/$member/tests"
-  awk '/^\[dev-dependencies\]/ { skip = 1; next } /^\[/ { skip = 0 } !skip' \
-    "$repo/crates/$member/Cargo.toml" > "$src/crates/$member/Cargo.toml"
-done
-cp "$repo/Cargo.lock" "$src/Cargo.lock"
+# here for Kandelo, like kandelo-cc.
+# Not with the repository's release profile, which optimizes for size.
+kandelo_stage_crates "$repo" kandelo-rustc "$src" --default-profile
 # build.rs reuses xtask's canonical ABI digest calculation.
 mkdir -p "$src/tools/xtask/src"
 cp "$repo/tools/xtask/src/local_abi_identity.rs" "$src/tools/xtask/src/"
-{
-  printf '[workspace]\nresolver = "2"\nmembers = ["crates/kandelo-rustc", "crates/wasm-artifact", "crates/program-abi"]\n\n'
-  sed -n '/^\[workspace.package\]/,/^$/p' "$repo/Cargo.toml"
-} > "$src/Cargo.toml"
 source "$repo/sdk/activate.sh"
 # Bind user executables to the same program surface as the SDK's packages.
 # The resolver's prepared xtask is preferred; a standalone recipe builds it

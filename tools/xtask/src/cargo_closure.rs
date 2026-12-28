@@ -146,10 +146,13 @@ fn workspace_graph(repo_root: &Path) -> Result<Arc<WorkspaceGraph>, String> {
     Ok(graph)
 }
 
-pub(crate) fn cargo_closure_paths(
+/// The directories of a workspace crate and of every workspace crate that it
+/// is built from, optional and build dependencies included. Cargo reads the
+/// manifests of all of them, whichever features are on.
+pub(crate) fn cargo_closure_crates(
     repo_root: &Path,
     crate_name: &str,
-) -> Result<Vec<String>, String> {
+) -> Result<BTreeSet<String>, String> {
     let by_name =
         workspace_graph(repo_root).map_err(|e| format!("`{crate_name}` closure: {e}"))?;
 
@@ -179,6 +182,14 @@ pub(crate) fn cargo_closure_paths(
         }
     }
 
+    Ok(dirs)
+}
+
+pub(crate) fn cargo_closure_paths(
+    repo_root: &Path,
+    crate_name: &str,
+) -> Result<Vec<String>, String> {
+    let mut dirs = cargo_closure_crates(repo_root, crate_name)?;
     // Workspace files that decide the compiled output but are not graph
     // nodes: `.cargo/config.toml` (codegen/link flags), the root manifest
     // (the release profile: LTO, opt-level), the lock file (registry
