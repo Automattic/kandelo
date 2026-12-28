@@ -3,6 +3,7 @@ import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
 import { resolveBinary } from "../../../host/src/binary-resolver";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
+import { groupedFixture } from "../../../host/test/support/grouped-fixture";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 import { installBrowserMemoryBoundaryProbe, memoryBoundaryFailures } from "./support/browser-memory-boundary";
 
@@ -22,14 +23,16 @@ test.afterAll(() => {
 });
 
 for (const program of ["ticker", "blocked", "spin"] as const)
-for (const kind of ["on", "off"] as const) {
-  test(`freeze and thaw a ${program} program with direct syscalls ${kind}`, async ({ page, baseURL }) => {
+for (const kind of ["with direct syscalls on", "with direct syscalls off", "in a memory group"] as const) {
+  test(`freeze and thaw a ${program} program ${kind}`, async ({ page, baseURL }) => {
     test.setTimeout(120_000);
     const kernelBytes = readFileSync(resolveBinary("kernel.wasm"));
     const image = KandeloImageFs.create();
     image.mkdir("/bin", 0o755);
     image.mkdir("/tmp", 0o1777);
-    image.writeFile("/bin/probe", readFileSync((program === "blocked" ? blocked : ticker).programPath), 0o755);
+    const ordinary = readFileSync((program === "blocked" ? blocked : ticker).programPath);
+    const grouped = kind === "in a memory group";
+    image.writeFile("/bin/probe", grouped ? groupedFixture(ordinary) : ordinary, 0o755);
     const imageBytes = await image.saveImage();
     await page.route("**/__freeze_kernel", route => route.fulfill({ body: Buffer.from(kernelBytes) }));
     await page.route("**/__freeze_image", route => route.fulfill({ body: Buffer.from(imageBytes) }));
@@ -39,7 +42,7 @@ for (const kind of ["on", "off"] as const) {
     await page.goto(new URL("/trap-signal-test.html", baseURL).href);
     const module = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
     try {
-      const result = await page.evaluate(async ({ url, program, directSyscalls }) => {
+      const result = await page.evaluate(async ({ url, program, directSyscalls, grouped }) => {
         const { BrowserKernel } = await import(/* @vite-ignore */ url);
         const state = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
         const kernel = new BrowserKernel({ kernelOwnedFs: true, directSyscalls,
@@ -59,7 +62,10 @@ for (const kind of ["on", "off"] as const) {
           while (count() < target) await pause(5);
         };
         const child = await kernel.spawnFromVfs(
-          "/bin/probe", program === "spin" ? ["probe", "spin"] : ["probe"], { uid: 1000, gid: 1000 },
+          "/bin/probe", program === "spin" ? ["probe", "spin"] : ["probe"], {
+            uid: 1000, gid: 1000,
+            ...(grouped ? { memoryGroup: { create: { memoryBytes: 2048 * 65536, maximumProcesses: 8, maximumTasks: 16 } } } : {}),
+          },
         );
         let moved = false;
         let refusal = "";
@@ -90,7 +96,7 @@ for (const kind of ["on", "off"] as const) {
         }
         if (status === null) await kernel.terminateProcess(child.pid, 0);
         return { ...state, status, moved, refusal };
-      }, { url: new URL(`/@fs${module}`, baseURL).href, program, directSyscalls: kind === "on" });
+      }, { url: new URL(`/@fs${module}`, baseURL).href, program, directSyscalls: kind !== "with direct syscalls off", grouped });
       expect(result.stderr).toBe("");
       expect(result.diagnostics).toEqual([]);
       if (program === "blocked") {
