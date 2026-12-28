@@ -6,8 +6,7 @@ import { BrowserPcmMirror } from "./audio/browser-pcm-mirror";
 import { BrowserFramebufferMirrors } from "./framebuffer/browser-mirror";
 import { markPcmFatalError, pcmControlWords, snapshotPcmTransport } from "./audio/pcm-transport";
 import { ServiceNetwork } from "./networking/service-network";
-import { SharedPorts } from "./networking/host-tcp-service";
-import { handleRemoteNetworkMessage } from "./networking/session-links";
+import { machineRequests, type ServedRequest } from "./machine-requests";
 import { formatErrorSummary, formatHostErrorDiagnostic } from "./host-diagnostic";
 /**
  * Kernel Worker Entry Point — Dedicated web worker that hosts the
@@ -50,13 +49,12 @@ import { NoValidOverlayGenerationError, OlderComputerError, UnconfirmedDiskError
 import { WebGateway } from "./networking/web-gateway";
 import { BROWSER_MITM_CA_BUNDLE_PATH, withBrowserMitmCaEnv } from "./networking/browser-mitm-ca-env";
 import { KernelScratchError } from "./kernel-scratch";
-import { ERRNO, FILE_MODES } from "./generated/abi";
+import { ERRNO } from "./generated/abi";
 import {
   createProcessMemoryRetirementPressureHook,
   type ForkAddressSpaceCopy,
 } from "./process-memory";
 import type { ProcessMemories } from "./process-memories";
-import { buffersToTransfer } from "./machine-request";
 import type {
   MainToKernelMessage,
   KernelToMainMessage,
@@ -79,7 +77,6 @@ const storageCloseLedger = new StorageCloseLedger();
 let resolvedStore: ResolvedStore | undefined;
 let workerAdapter: SupervisedWorkerAdapter;
 let io: PlatformIO;
-const vfsChangeSubscriptions = new Map<string, () => void>();
 let processMemories: ProcessMemories;
 let processForkCopy: ForkAddressSpaceCopy | undefined;
 let processMemoryFactory: BrowserProcessMemoryFactory | undefined;
@@ -145,7 +142,7 @@ const runtime = new ProgramRuntime<ProcessInfo>({
   fatal: (error) => terminatePoisonedKernelWorker(error),
 });
 const {
-  images: processes, programs, terminals: ptyByPid, creators: processMemoryCreators,
+  images: processes, programs, creators: processMemoryCreators,
   snapshotGate: rootfsSnapshotGate, jobs: ownedJobs,
 } = runtime;
 const { reportHostDiagnostic, respond, respondError } = runtime.lifecycle;
@@ -283,14 +280,6 @@ function resetBridgePendingRequests(): void {
 function formatError(err: unknown): string {
   return formatHostErrorDiagnostic(err);
 }
-
-function respondTransferredBytes(requestId: number, result: Uint8Array) {
-  post(
-    { type: "response", requestId, result },
-    [result.buffer as ArrayBuffer],
-  );
-}
-
 
 /** How much all processes may use together. */
 function openProcessMemories(limits: ProcessLimits, forkCopy: ForkAddressSpaceCopy | undefined): void {
@@ -667,156 +656,6 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
 
 // ── Terminate ──
 
-// Mutate the mounted filesystem from inside its owning worker. This keeps the
-// VFS SAB off the persistent browser main thread while allowing harnesses to
-// stage transient files between process spawns.
-function handleWatchVfsChanges(msg: Extract<MainToKernelMessage, { type: "watch_vfs_changes" }>) {
-  if (msg.enabled) {
-    if (!vfsChangeSubscriptions.has(msg.prefix)) {
-      const off = kernelWorker.subscribeVfsChanges(msg.prefix, event => post({ type: "vfs_change", event }));
-      vfsChangeSubscriptions.set(msg.prefix, off);
-    }
-  } else {
-    vfsChangeSubscriptions.get(msg.prefix)?.();
-    vfsChangeSubscriptions.delete(msg.prefix);
-  }
-}
-
-async function handleWriteVfsFile(msg: Extract<MainToKernelMessage, { type: "write_vfs_file" }>): Promise<void> {
-  if (!kernelWorker?.servesRoot) { respondError(msg.requestId, "VFS is not initialized"); return; }
-  let releaseMutation: (() => void) | undefined;
-  try {
-    releaseMutation = rootfsSnapshotGate.beginMutation("write a rootfs file");
-    // Written through the kernel so live guests see it. The kernel creates or
-    // replaces the file and applies the requested mode either way.
-    kernelWorker.rootfsWriteFile(
-      msg.path,
-      msg.data,
-      msg.mode & FILE_MODES.S_MODE_BITS,
-    );
-    kernelWorker.syncRootfsPersistence();
-    respond(msg.requestId, true);
-  } catch (err) {
-    respondError(msg.requestId, formatError(err));
-  } finally {
-    releaseMutation?.();
-  }
-}
-
-function handlePrepareVfsDirectory(msg: Extract<MainToKernelMessage, { type: "prepare_vfs_directory" }>) {
-  if (!kernelWorker?.servesRoot) { respondError(msg.requestId, "VFS is not initialized"); return; }
-  let releaseMutation: (() => void) | undefined;
-  try {
-    releaseMutation = rootfsSnapshotGate.beginMutation("prepare a rootfs directory");
-    kernelWorker.rootfsPrepareDirectory(msg.path, msg.mode, msg.uid, msg.gid);
-    kernelWorker.syncRootfsPersistence();
-    respond(msg.requestId, true);
-  } catch (err) {
-    respondError(msg.requestId, formatError(err));
-  } finally {
-    releaseMutation?.();
-  }
-}
-
-function handleUnlinkVfsFile(msg: Extract<MainToKernelMessage, { type: "unlink_vfs_file" }>) {
-  if (!kernelWorker?.servesRoot) { respondError(msg.requestId, "VFS is not initialized"); return; }
-  let releaseMutation: (() => void) | undefined;
-  try {
-    releaseMutation = rootfsSnapshotGate.beginMutation("unlink a rootfs file");
-    // The kernel answers false for a path that is not there, as before.
-    respond(msg.requestId, kernelWorker.rootfsUnlinkFile(msg.path));
-  } catch (err) {
-    respondError(msg.requestId, formatError(err));
-  } finally {
-    releaseMutation?.();
-  }
-}
-
-async function handleClipboardGuestWait(
-  msg: Extract<MainToKernelMessage, { type: "clipboard_guest_wait" }>,
-) {
-  if (!initReady) {
-    respondError(msg.requestId, "clipboard copy-out requires an initialized kernel");
-    return;
-  }
-  try {
-    respond(
-      msg.requestId,
-      await kernelWorker.waitForGuestClipboardText({ timeoutMs: msg.timeoutMs }),
-    );
-  } catch (error) {
-    respondError(msg.requestId, error instanceof Error ? error.message : String(error));
-  }
-}
-
-async function handleExchangeRequest(
-  msg: Extract<MainToKernelMessage, { type: "exchange_request" }>,
-) {
-  if (!initReady) {
-    respondError(msg.requestId, "exchange requires an initialized kernel");
-    return;
-  }
-  try {
-    respond(msg.requestId, await kernelWorker.exchangeRequest(msg.request));
-  } catch (error) {
-    respondError(msg.requestId, error instanceof Error ? error.message : String(error));
-  }
-}
-
-function handleExchangeRange(msg: Extract<MainToKernelMessage, { type: "exchange_range" }>) {
-  if (!initReady) return;
-  if (msg.bytes !== undefined) {
-    kernelWorker.exchangeFulfillRange(msg.source, msg.offset, msg.requested, msg.bytes);
-  } else {
-    kernelWorker.exchangeFailRange(msg.source, msg.errno);
-  }
-}
-
-async function handleClipboardOffer(
-  msg: Extract<MainToKernelMessage, { type: "clipboard_offer" }>,
-) {
-  if (!initReady) {
-    respondError(msg.requestId, "clipboard offer requires an initialized kernel");
-    return;
-  }
-  try {
-    respond(
-      msg.requestId,
-      await kernelWorker.offerClipboardText(msg.text, { timeoutMs: msg.timeoutMs }),
-    );
-  } catch (error) {
-    respondError(msg.requestId, error instanceof Error ? error.message : String(error));
-  }
-}
-
-async function handleExportRootfsImage(
-  msg: Extract<MainToKernelMessage, { type: "export_rootfs_image" }>,
-) {
-  if (!kernelWorker?.hasRootfs()) {
-    respondError(msg.requestId, "VFS is not initialized");
-    return;
-  }
-  if (!initReady) {
-    respondError(msg.requestId, "rootfs export requires an initialized kernel");
-    return;
-  }
-  try {
-    const image = await rootfsSnapshotGate.runSnapshot(async () => {
-      if (
-        !runtime.idle
-      ) {
-        throw new Error(
-          "rootfs export requires a quiescent kernel with no live or tearing-down processes",
-        );
-      }
-      return kernelWorker.exportRootfsImageBytes(() => openOpfsDeferredByteStorage());
-    });
-    respondTransferredBytes(msg.requestId, image);
-  } catch (error) {
-    respondError(msg.requestId, formatError(error));
-  }
-}
-
 async function handleExportRootfsImageToFile(
   msg: Extract<MainToKernelMessage, { type: "export_rootfs_image_to_file" }>,
 ) {
@@ -884,9 +723,7 @@ async function handleExportRootfsImageToFile(
   });
   try {
     const result = msg.portable ? await save() : await rootfsSnapshotGate.runSnapshot(async () => {
-      if (!runtime.idle) {
-        throw new Error("rootfs export requires a quiescent kernel with no live or tearing-down processes");
-      }
+      runtime.assertIdle();
       return save();
     });
     respond(msg.requestId, result);
@@ -897,19 +734,6 @@ async function handleExportRootfsImageToFile(
 
 function handleIsStdinConsumed(msg: Extract<MainToKernelMessage, { type: "is_stdin_consumed" }>) {
   respond(msg.requestId, kernelWorker.isStdinConsumed(msg.pid));
-}
-
-function handleSignalProcess(
-  msg: Extract<MainToKernelMessage, { type: "signal_process" }>,
-) {
-  try {
-    respond(
-      msg.requestId,
-      kernelWorker.signalProcess(msg.pid, msg.signum),
-    );
-  } catch (error) {
-    respondError(msg.requestId, formatError(error));
-  }
 }
 
 async function performDestroy() {
@@ -1033,18 +857,6 @@ async function handleDestroy(
 
 // ── PTY ──
 
-function handlePtyWrite(msg: Extract<MainToKernelMessage, { type: "pty_write" }>) {
-  const ptyIdx = ptyByPid.get(msg.pid);
-  if (ptyIdx === undefined) return;
-  kernelWorker.ptyMasterWrite(ptyIdx, msg.data);
-}
-
-function handlePtyResize(msg: Extract<MainToKernelMessage, { type: "pty_resize" }>) {
-  const ptyIdx = ptyByPid.get(msg.pid);
-  if (ptyIdx === undefined) return;
-  kernelWorker.ptySetWinsize(ptyIdx, msg.rows, msg.cols);
-}
-
 // ── HTTP request bridge (runs inside kernel worker) ──
 //
 // Two callers:
@@ -1108,36 +920,6 @@ async function handleHttpRequest(requestId: number, request: any) {
   }
 }
 
-/**
- * Direct main-thread → in-kernel HTTP request. Mirrors the SW bridge path
- * but doesn't require a transferred MessagePort. Replies via the
- * `response` message (resolves to an HttpResponse, or rejects with an
- * error string).
- */
-async function handleHttpRequestMessage(msg: {
-  requestId: number;
-  port: number;
-  request: any;
-  timeoutMs?: number;
-  maxResponseBytes?: number;
-  hostname?: string;
-}) {
-  if (!kernelWorker.isKernelInitialized()) {
-    respondError(msg.requestId, "Kernel not initialized");
-    return;
-  }
-  try {
-    const response = await kernelWorker.sendHttpRequest(msg.port, msg.request, {
-      timeoutMs: msg.timeoutMs,
-      maxResponseBytes: msg.maxResponseBytes,
-      hostname: msg.hostname,
-    });
-    respond(msg.requestId, response);
-  } catch (e) {
-    respondError(msg.requestId, e instanceof Error ? e.message : String(e));
-  }
-}
-
 // ── Message dispatch ──
 
 const sw = globalThis as unknown as {
@@ -1145,15 +927,17 @@ const sw = globalThis as unknown as {
   postMessage(msg: unknown, transfer?: Transferable[]): void;
 };
 
-const sharedPorts = new SharedPorts(post);
+const serve = machineRequests({
+  kernel: () => kernelWorker,
+  services: () => services!,
+  ready: () => initReady,
+  runtime,
+  post,
+  openTemporary: () => openOpfsDeferredByteStorage(),
+});
 
 sw.onmessage = (e: MessageEvent) => {
   const msg = e.data as MainToKernelMessage;
-  if (handleRemoteNetworkMessage(
-    () => kernelWorker,
-    ({ address, port, servicePort }) => services!.add(address, port, servicePort),
-    sharedPorts, msg, initReady, respond, respondError,
-  )) return;
   switch (msg.type) {
     case "init":
       void processMemoryCreators.run("kernel initialization", () =>
@@ -1173,28 +957,7 @@ sw.onmessage = (e: MessageEvent) => {
         });
       });
       break;
-    case "read_owned_job":
-    case "cancel_owned_job":
-      try {
-        if (msg.type === "cancel_owned_job") ownedJobs.cancel(msg.jobId);
-        respond(msg.requestId, ownedJobs.read(msg.jobId, msg.offset, msg.limit));
-      } catch (error) { respondError(msg.requestId, formatError(error)); }
-      break;
-    case "release_owned_job":
-      try {
-        ownedJobs.release(msg.jobId);
-        respond(msg.requestId, true);
-      } catch (error) { respondError(msg.requestId, formatError(error)); }
-      break;
-    case "machine_request":
-      kernelWorker.machineRequest(msg.record, (pieces, end) => post(
-        { type: "machine_answer", requestId: msg.requestId, pieces, end },
-        buffersToTransfer(pieces),
-      ));
-      break;
     case "spawn": void runtime.spawn(msg, withBrowserMitmCaEnv(msg.env ?? defaultEnv)); break;
-    case "terminate_process": void runtime.terminate(msg); break;
-    case "net_gateway_module": respond(msg.requestId, kernelWorker.netGatewayModule()); break;
     case "set_process_limits":
       try {
         if (!initReady || processes.size > 0) throw new Error("Process limits must be set before the first process");
@@ -1203,76 +966,12 @@ sw.onmessage = (e: MessageEvent) => {
         respond(msg.requestId, true);
       } catch (error) { respondError(msg.requestId, formatError(error)); }
       break;
-    case "write_vfs_file": void handleWriteVfsFile(msg); break;
-    case "prepare_vfs_directory": handlePrepareVfsDirectory(msg); break;
-    case "unlink_vfs_file": handleUnlinkVfsFile(msg); break;
-    case "export_rootfs_image": void handleExportRootfsImage(msg); break;
     case "export_rootfs_image_to_file":
       void storageCloseLedger.run(() => handleExportRootfsImageToFile(msg))
         .catch(error => respondError(msg.requestId, formatError(error)));
       break;
-    case "clipboard_offer": void handleClipboardOffer(msg); break;
-    case "exchange_request": void handleExchangeRequest(msg); break;
-    case "exchange_range": handleExchangeRange(msg); break;
-    case "clipboard_guest_wait": void handleClipboardGuestWait(msg); break;
-    case "append_stdin_data": kernelWorker.appendStdinData(msg.pid, msg.data); break;
-    case "set_stdin_data": kernelWorker.setStdinData(msg.pid, msg.data); break;
-    case "pty_write": handlePtyWrite(msg); break;
-    case "pty_resize": handlePtyResize(msg); break;
     case "is_stdin_consumed": handleIsStdinConsumed(msg); break;
-    case "signal_process": handleSignalProcess(msg); break;
-    case "http_request": handleHttpRequestMessage(msg); break;
     case "destroy": void handleDestroy(msg); break;
-    case "get_fork_count": {
-      // Round-trip access to the kernel's per-process fork counter for
-      // tests asserting SYS_SPAWN didn't fall back to fork. Mirrors the
-      // Node-side `get_fork_count` request in node-kernel-worker-entry.ts.
-      try {
-        const count = kernelWorker.getForkCount(msg.pid);
-        respond(msg.requestId, count);
-      } catch (err) {
-        respondError(msg.requestId, (err as Error)?.message ?? String(err));
-      }
-      break;
-    }
-    case "get_kernel_memory_pages": {
-      try {
-        respond(msg.requestId, kernelWorker.getKernelMemoryPages());
-      } catch (err) {
-        respondError(msg.requestId, (err as Error)?.message ?? String(err));
-      }
-      break;
-    }
-    case "get_memory_group_usage": {
-      void runtime.memoryGroupUsage().then(
-        usage => respond(msg.requestId, usage),
-        error => respondError(msg.requestId, formatError(error)),
-      );
-      break;
-    }
-    case "get_storage_metadata_memory_usage": {
-      try {
-        respond(msg.requestId, kernelWorker.rootfsTransportMetadataBudget().snapshot());
-      } catch (err) {
-        respondError(msg.requestId, (err as Error)?.message ?? String(err));
-      }
-      break;
-    }
-    case "get_wasm_module_cache_stats":
-      respond(msg.requestId, { ...kernelWorker.wasmModules.stats(), libraries: kernelWorker.sharedLibraries.stats() });
-      break;
-    case "get_gpu_status":
-      respond(msg.requestId, kernelWorker.kgpuStatus());
-      break;
-    case "get_direct_syscall_counts":
-      respond(msg.requestId, kernelWorker.directSyscallCounts() ?? null);
-      break;
-    case "restart_gpu":
-      void kernelWorker.restartKgpu().then(
-        () => respond(msg.requestId, undefined),
-        error => respondError(msg.requestId, formatError(error)),
-      );
-      break;
     case "audio_snapshot":
       try {
         respond(msg.requestId, snapshotPcmTransport(kernelWorker.claimPcmTransport(true)));
@@ -1283,62 +982,13 @@ sw.onmessage = (e: MessageEvent) => {
     case "pcm_output_failed":
       markPcmFatalError(pcmControlWords(kernelWorker.claimPcmTransport(true)));
       break;
-    case "enum_procs": {
-      // Snapshot the kernel's process table for the Inspector → Procs tab.
-      // Mirrors the Node-side handler in node-kernel-worker-entry.ts —
-      // dual-host parity is load-bearing here.
-      try {
-        respond(msg.requestId, kernelWorker.enumProcs());
-      } catch (err) {
-        respondError(msg.requestId, (err as Error)?.message ?? String(err));
-      }
-      break;
-    }
-    case "read_proc_maps": {
-      try {
-        respond(msg.requestId, kernelWorker.readProcMaps(msg.pid));
-      } catch (err) {
-        respondError(msg.requestId, (err as Error)?.message ?? String(err));
-      }
-      break;
-    }
-    case "set_syscall_trace": {
-      if (msg.enabled) kernelWorker.enableSyscallTrace();
-      else kernelWorker.disableSyscallTrace();
-      break;
-    }
-    case "watch_vfs_changes": handleWatchVfsChanges(msg); break;
-    case "drain_syscall_trace": {
-      try {
-        respond(msg.requestId, kernelWorker.drainSyscallTrace());
-      } catch (err) {
-        respondError(msg.requestId, (err as Error)?.message ?? String(err));
-      }
-      break;
-    }
-    case "kms_attach_stats":
-      kernelWorker.attachKmsStats(msg.crtcId, msg.stats);
-      break;
     case "fb_release_generation_ack":
       acknowledgeMainFramebufferRelease(msg.requestId);
       break;
-    case "kms_set_display_size":
-      kernelWorker.setKmsDisplaySize(msg.crtcId, msg.width, msg.height, msg.physicalMm, msg.grid).then(
-        result => respond(msg.requestId, result),
-        error => respondError(msg.requestId, formatError(error)),
-      );
-      break;
-    case "input_report":
-      kernelWorker.reportInput(msg.records);
-      break;
     default: {
-      // Every typed MainToKernelMessage must have a case above. Browser
-      // tooling also sends a few deliberately out-of-band control messages,
-      // which remain handled below after the compile-time exhaustiveness
-      // check.
-      const exhaustive: never = msg;
-      void exhaustive;
-      // Handle non-protocol messages (e.g., bridge port transfer)
+      if (serve(msg satisfies ServedRequest)) return;
+      // Browser tooling also sends a few messages outside the protocol, such
+      // as the bridge port.
       const raw = e.data as any;
       if (raw?.type === "sysprof_start") {
         (globalThis as { __sysprof?: boolean }).__sysprof = true;
