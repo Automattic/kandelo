@@ -3,8 +3,9 @@
  *
  * Worker message handlers may overlap whenever an async handler yields. A
  * rootfs snapshot must therefore close the gate synchronously, wait for
- * already-started mutations, and keep later mutations out until saveImage()
- * has either completed or failed.
+ * programs that are being started, and keep others from starting until
+ * saveImage() has either completed or failed. The kernel copies the files in
+ * one call, so a request to change one needs no gate.
  */
 export class RootfsSnapshotGate {
   private snapshotActive = false;

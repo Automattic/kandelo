@@ -132,16 +132,16 @@ if [ "$(cat "$work/stdout")" != 'pasted text' ]; then
     exit 1
 fi
 echo "Wasmtime guest took pasted text and the host heard that it did"
-"$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm" --key KeyA -- \
+"$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm" --write '/note=written ' --print /note --key KeyA -- \
     input-guest /dev/input/event0 > "$work/stdout"
 "$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm" --click 639,0 -- \
     input-guest /dev/input/event1 >> "$work/stdout"
-if [ "$(cat "$work/stdout")" != '1:30:1 1:30:0 3:0:65535 1:272:1 1:272:0 ' ]; then
-    echo "Wasmtime guest did not read the key press and the click" >&2
+if [ "$(cat "$work/stdout")" != 'written 1:30:1 1:30:0 3:0:65535 1:272:1 1:272:0 ' ]; then
+    echo "Wasmtime guest did not read the key press and the click, or its host not write a file" >&2
     cat "$work/stdout" >&2
     exit 1
 fi
-echo "Wasmtime guest read a key press and a click from the input devices"
+echo "Wasmtime host wrote a file, and the guest read a key press and a click"
 "$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm" -- sound-guest
 echo "Wasmtime guest played sound in real time"
 "$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm" -- flip-guest

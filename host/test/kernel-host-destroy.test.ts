@@ -162,7 +162,7 @@ describe("kernel host destroy containment boundary", () => {
     }
     expect(testable.pendingRequests.size).toBe(0);
     testable.request = request;
-    await expect(host.readFileFromVfs("/after-destroy")).rejects.toThrow("VFS read requires an initialized kernel");
+    await expect(host.readFileFromVfs("/after-destroy")).rejects.toThrow("rootfs read requires an initialized kernel");
     await expect(host.fetchInKernel(80, { method: "GET", url: "/after-destroy", headers: {}, body: null }))
       .rejects.toThrow("kernel host is not accepting requests");
     expect(testable.pendingRequests.size).toBe(0);

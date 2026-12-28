@@ -230,14 +230,14 @@ Native Safari has not been checked for this reproduction.
   not establish release acceptance of the new source candidate.
 - **The kernel owns the filesystem** (`kernel.boot()`): the page hands `BrowserKernel` a pre-built VFS image, the main thread zstd-decodes it and transfers the bytes to the kernel worker, and the kernel parses it and serves `/` itself (`docs/architecture.md`, "Filesystem"); the scratch mounts and `/dev/shm` are an in-kernel tmpfs. The worker then exec()s `argv[0]` as the first user process. The main thread holds no filesystem and is not in the FS hot path. Service-supervised demos run dinit under the first kernel-allocated user PID (100); PID 1 remains the kernel's synthetic init reservation. Single-program demos exec the language interpreter directly.
   Browser harnesses that must stage a transient file between process spawns use
-  `BrowserKernel`'s worker RPC methods (`writeFileToVfs`,
+  `BrowserKernel`'s methods (`writeFileToVfs`,
   `prepareVfsDirectory`, and `unlinkFileFromVfs`, with
   `readFileSnapshotFromVfs` to restore a file later). The owning
-  worker performs those through kernel exports (`kernel_rootfs_write_file`, `kernel_rootfs_prepare_directory`,
-  `kernel_rootfs_unlink_file`), so live guests see the change and the main
-  thread never touches filesystem state. On both hosts, `writeFileToVfs` also
-  asks Rust to sync rootfs persistence after the final positioned chunk and
-  before acknowledging success. A journal or storage-flush failure rejects the
+  worker passes those to the kernel as
+  [requests](architecture.md#requests-of-the-machines-owner), so live guests see
+  the change and the main thread never touches filesystem state. On both hosts,
+  Rust syncs rootfs persistence after the last bytes of `writeFileToVfs` and
+  before the answer. A journal or storage-flush failure rejects the
   write; an acknowledged install does not leave its last cached blocks behind
   on page refresh. This is not transactional file replacement: interruption
   before acknowledgment can leave a partial file. Ordinary guest `write` and
@@ -263,12 +263,11 @@ Native Safari has not been checked for this reproduction.
   descriptors.
   `subscribeVfsChanges(prefix, cb)` reports native rootfs and scratch-storage
   changes on both hosts. It is disabled until a prefix is watched. Events
-  invalidate current state after the kernel call ends, and a bounded queue
-  refreshes watched directories on overflow. See `docs/webmcp.md` for limits.
+  are hints to look again, and a bounded queue refreshes a watched directory on
+  overflow. See `docs/webmcp.md` for limits.
   A quiescent machine can return durable root-image bytes through
   `BrowserKernel.exportRootfsImage()`. The worker rejects export while a guest
-  process or teardown is live, serializes it against the same staging and lazy
-  materialization RPCs, and returns the image the kernel writes of its live
+  process or teardown is live, and returns the image the kernel writes of its live
   `/` (`kernel_rootfs_export_image`). Scratch mounts and `/dev/shm`
   are boot-local and are recreated when those bytes start another machine.
   `BrowserKernel.exportBootableImage(file)` stages a portable disk image in an

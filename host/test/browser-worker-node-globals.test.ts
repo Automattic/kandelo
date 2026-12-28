@@ -272,7 +272,7 @@ describe("browser kernel worker import graph", () => {
     // Guards the guard: a resolver that silently resolved nothing would make
     // every assertion below vacuously true.
     expect(modules.length).toBeGreaterThan(50);
-    expect(modules).toContain(join(SRC, "vfs/vfs.ts"));
+    expect(modules).toContain(join(SRC, "kernel-worker.ts"));
   });
 
   it("evaluates no Node-only global when its modules load", () => {

@@ -107,17 +107,11 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_read_proc_maps",
   "kernel_recv",
   "kernel_resolve_data",
-  "kernel_rootfs_prepare_directory",
-  "kernel_rootfs_rename_file",
   "kernel_rootfs_set_foreign_mount_roots",
   "kernel_rootfs_storage_digest",
-  "kernel_watch_fs_changes",
-  "kernel_drain_fs_changes",
   "kernel_rootfs_inspect_file_version",
   "kernel_library_variant_admit",
   "kernel_rootfs_lazy_resource_limits",
-  "kernel_rootfs_unlink_file",
-  "kernel_rootfs_write_file",
   "kernel_select",
   "kernel_send",
   "kernel_session_snapshot",
@@ -238,12 +232,8 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_rootfs_stat_lease":
     case "kernel_poll":
     case "kernel_rootfs_set_foreign_mount_roots":
-    case "kernel_watch_fs_changes":
-    case "kernel_drain_fs_changes":
     case "kernel_rootfs_inspect_file_version":
     case "kernel_library_variant_admit":
-    case "kernel_rootfs_prepare_directory":
-    case "kernel_rootfs_unlink_file":
     case "kernel_truncate":
     case "kernel_uname":
     case "kernel_exchange_cancel":
@@ -276,8 +266,6 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_exchange_read_output":
       // the ID at arg 0, the data buffer at arg 4.
       return REQUIRED_POINTER_0_4;
-    case "kernel_rootfs_rename_file":
-      return REQUIRED_POINTER_0_2;
     case "kernel_rootfs_lazy_resource_limits":
       return REQUIRED_POINTER_1;
     case "kernel_fork_launch":
@@ -315,9 +303,6 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_exec_request_read":
     case "kernel_exec_target_layout":
       return REQUIRED_POINTER_4;
-    case "kernel_rootfs_write_file":
-      // path bytes at arg 0, data buffer at arg 4.
-      return REQUIRED_POINTER_0_4;
     case "kernel_getsockopt":
       return REQUIRED_POINTER_3_5;
     case "kernel_inject_datagram":
@@ -411,17 +396,11 @@ function isKernelScratchExportName(
     case "kernel_recv":
     case "kernel_disk_name":
     case "kernel_resolve_data":
-    case "kernel_rootfs_rename_file":
     case "kernel_rootfs_set_foreign_mount_roots":
     case "kernel_rootfs_storage_digest":
-    case "kernel_watch_fs_changes":
-    case "kernel_drain_fs_changes":
     case "kernel_rootfs_inspect_file_version":
     case "kernel_library_variant_admit":
     case "kernel_rootfs_lazy_resource_limits":
-    case "kernel_rootfs_prepare_directory":
-    case "kernel_rootfs_unlink_file":
-    case "kernel_rootfs_write_file":
     case "kernel_select":
     case "kernel_send":
     case "kernel_set_cwd":

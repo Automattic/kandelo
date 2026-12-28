@@ -1,19 +1,52 @@
-//! Bounded notifications from the authoritative filesystem, enabled on demand.
+//! Changes of files, for whoever watches a directory
+//! (`machine_request_wire::KIND_WATCH`).
 //!
-//! These are hints to re-read current state, not a durable audit log. Overflow
-//! invalidates each watched directory rather than silently losing a change.
-use alloc::{collections::VecDeque, vec::Vec};
-use core::sync::atomic::{AtomicBool, Ordering};
+//! These are hints to look again, not a record of what happened. If there are
+//! too many to keep, the watched directory itself has changed.
+use alloc::collections::{BTreeMap, VecDeque};
+use alloc::vec::Vec;
+#[cfg(not(test))]
+use core::cell::UnsafeCell;
+
+use wasm_posix_shared::device_notice_wire::KIND_MACHINE_REQUEST;
+use wasm_posix_shared::machine_request_wire::{CHANGED, REMOVED};
+use wasm_posix_shared::platform_limits::PATH_MAX_BYTES;
 use wasm_posix_shared::{Errno, WasmStat};
 
-const MAX_PREFIXES: usize = 16;
+const MAX_WATCHES: usize = 16;
 const MAX_EVENTS: usize = 256;
-static ENABLED: AtomicBool = AtomicBool::new(false);
-static STATE: spin::Mutex<Changes> = spin::Mutex::new(Changes::new());
 
-struct Changes {
-    prefixes: Vec<Vec<u8>>,
+/// One request to watch.
+struct Watch {
+    prefix: Vec<u8>,
     events: VecDeque<(u8, Vec<u8>)>,
+    /// Whoever asked has had every change, and waits for a notice.
+    waits: bool,
+}
+
+/// By the numbers of the requests.
+type Watches = BTreeMap<u32, Watch>;
+
+#[cfg(not(test))]
+struct Shared(UnsafeCell<Watches>);
+// SAFETY: the kernel is entered by one caller at a time.
+#[cfg(not(test))]
+unsafe impl Sync for Shared {}
+#[cfg(not(test))]
+static WATCHES: Shared = Shared(UnsafeCell::new(BTreeMap::new()));
+
+// Native unit tests run in parallel, and each has files of its own.
+#[cfg(test)]
+std::thread_local! {
+    static TEST_WATCHES: core::cell::RefCell<Watches> = const { core::cell::RefCell::new(BTreeMap::new()) };
+}
+
+fn with<R>(f: impl FnOnce(&mut Watches) -> R) -> R {
+    #[cfg(test)]
+    return TEST_WATCHES.with(|watches| f(&mut watches.borrow_mut()));
+    // SAFETY: see `Shared`. No `f` here leaves this module.
+    #[cfg(not(test))]
+    f(unsafe { &mut *WATCHES.0.get() })
 }
 
 fn within(prefix: &[u8], path: &[u8]) -> bool {
@@ -21,97 +54,107 @@ fn within(prefix: &[u8], path: &[u8]) -> bool {
         || (path.starts_with(prefix) && (prefix == b"/" || path.get(prefix.len()) == Some(&b'/')))
 }
 
-impl Changes {
-    const fn new() -> Self {
-        Self {
-            prefixes: Vec::new(),
-            events: VecDeque::new(),
-        }
-    }
-    fn watch(&mut self, prefix: &[u8], enabled: bool) -> Result<(), Errno> {
-        if prefix.first() != Some(&b'/')
-            || prefix.len() > 4096
-            || prefix.windows(2).any(|pair| pair == b"//")
-            || prefix.contains(&0)
-            || (prefix.len() > 1 && prefix.ends_with(b"/"))
-            || prefix
-                .split(|b| *b == b'/')
-                .any(|c| c == b"." || c == b"..")
-        {
+impl Watch {
+    fn new(prefix: &[u8]) -> Result<Self, Errno> {
+        let canonical = prefix == b"/"
+            || (prefix.first() == Some(&b'/')
+                && !prefix.contains(&0)
+                && prefix[1..].split(|byte| *byte == b'/').all(|name| !matches!(name, b"" | b"." | b"..")));
+        if !canonical || prefix.len() > PATH_MAX_BYTES {
             return Err(Errno::EINVAL);
         }
-        if enabled && !self.prefixes.iter().any(|p| p == prefix) {
-            if self.prefixes.len() == MAX_PREFIXES {
-                return Err(Errno::ENOSPC);
-            }
-            self.prefixes.push(prefix.to_vec());
-        } else if !enabled {
-            self.prefixes.retain(|p| p != prefix);
-            self.events
-                .retain(|(_, path)| self.prefixes.iter().any(|p| within(p, path)));
-        }
-        Ok(())
+        Ok(Self { prefix: prefix.to_vec(), events: VecDeque::new(), waits: false })
     }
-    fn publish(&mut self, kind: u8, path: &[u8]) {
-        if !self.prefixes.iter().any(|p| within(p, path)) {
-            return;
-        }
-        if let Some(event) = self.events.iter_mut().find(|(_, p)| p == path) {
+
+    fn add(&mut self, kind: u8, path: &[u8]) {
+        if let Some(event) = self.events.iter_mut().find(|(_, known)| known == path) {
             event.0 = kind;
-            return;
+        } else if self.events.len() == MAX_EVENTS {
+            self.look_again();
+        } else {
+            self.events.push_back((kind, path.to_vec()));
         }
-        if self.events.len() == MAX_EVENTS {
-            self.invalidate();
-        }
-        self.events.push_back((kind, path.to_vec()));
     }
-    fn invalidate(&mut self) {
+
+    /// Anything under the prefix may have changed.
+    fn look_again(&mut self) {
         self.events.clear();
-        for prefix in &self.prefixes {
-            self.events.push_back((1, prefix.clone()));
-        }
+        self.events.push_back((CHANGED, self.prefix.clone()));
     }
-    fn drain(&mut self, out: &mut [u8]) -> Result<usize, Errno> {
+
+    fn take(&mut self, out: &mut [u8]) -> Result<usize, Errno> {
         let mut used = 0;
         while let Some((kind, path)) = self.events.front() {
-            let len = 5 + path.len();
-            if len > out.len() - used {
+            let end = used + 5 + path.len();
+            let Some(record) = out.get_mut(used..end) else {
                 if used == 0 {
                     return Err(Errno::EOVERFLOW);
                 }
                 break;
-            }
-            out[used] = *kind;
-            out[used + 1..used + 5].copy_from_slice(&(path.len() as u32).to_le_bytes());
-            out[used + 5..used + len].copy_from_slice(path);
-            used += len;
+            };
+            record[0] = *kind;
+            record[1..5].copy_from_slice(&(path.len() as u32).to_le_bytes());
+            record[5..].copy_from_slice(path);
+            used = end;
             self.events.pop_front();
         }
         Ok(used)
     }
-    fn has_pending(&self) -> bool {
-        !self.events.is_empty()
-    }
 }
 
-pub fn watch(prefix: &[u8], enabled: bool) -> Result<(), Errno> {
-    let mut state = STATE.lock();
-    state.watch(prefix, enabled)?;
-    ENABLED.store(!state.prefixes.is_empty(), Ordering::Relaxed);
-    Ok(())
+/// Keep the changes of `prefix` and what is under it for request `id`.
+pub fn watch(id: u32, prefix: &[u8]) -> Result<(), Errno> {
+    let new = Watch::new(prefix)?;
+    with(|watches| {
+        if watches.len() == MAX_WATCHES {
+            return Err(Errno::ENOSPC);
+        }
+        watches.insert(id, new);
+        Ok(())
+    })
 }
 
-/// No allocation or mutex acquisition when nobody watches the filesystem.
+/// Take the changes that request `id` does not know yet, as many as `out` has
+/// room for. A notice follows `EAGAIN` when there is one.
+pub fn take(id: u32, out: &mut [u8]) -> Result<usize, Errno> {
+    with(|watches| {
+        let watch = watches.get_mut(&id).ok_or(Errno::ESRCH)?;
+        let count = watch.take(out)?;
+        watch.waits = count == 0;
+        if watch.waits { Err(Errno::EAGAIN) } else { Ok(count) }
+    })
+}
+
+pub fn end(id: u32) {
+    with(|watches| watches.remove(&id));
+}
+
+fn nobody_watches() -> bool {
+    with(|watches| watches.is_empty())
+}
+
+/// Tell each watch that `concerns` picks.
+fn tell(concerns: impl Fn(&Watch) -> bool, add: impl Fn(&mut Watch)) {
+    with(|watches| {
+        for (id, watch) in watches.iter_mut().filter(|(_, watch)| concerns(watch)) {
+            add(watch);
+            if core::mem::take(&mut watch.waits) {
+                crate::device_notice::push_once(KIND_MACHINE_REQUEST, *id);
+            }
+        }
+    });
+}
+
+/// `path` is new or has changed ([`CHANGED`]), or is gone ([`REMOVED`]).
 pub fn publish(kind: u8, path: &[u8]) {
-    if ENABLED.load(Ordering::Relaxed) {
-        STATE.lock().publish(kind, path);
-    }
+    debug_assert!(matches!(kind, CHANGED | REMOVED));
+    tell(|watch| within(&watch.prefix, path), |watch| watch.add(kind, path));
 }
 
 /// An OFD keeps the name used to open it, while its inode can be renamed or
 /// replaced at that name. Never turn a stale name into a precise close hint.
 pub fn publish_close(path: &[u8], handle: i64) {
-    if !ENABLED.load(Ordering::Relaxed) {
+    if nobody_watches() {
         return;
     }
     // WHY: perform metadata work only for active subscriptions. An old name
@@ -124,14 +167,12 @@ pub fn publish_close(path: &[u8], handle: i64) {
     } else {
         Some(true)
     };
-    // Writes to a now-unlinked inode change no directory entry. Its earlier
-    // unlink already notified consumers; do not refresh unrelated tool dirs.
-    let Some(still_names_inode) = still_names_inode else { return; };
-    let mut state = STATE.lock();
-    if still_names_inode {
-        state.publish(1, path);
-    } else {
-        state.invalidate();
+    match still_names_inode {
+        Some(true) => publish(CHANGED, path),
+        Some(false) => tell(|_| true, Watch::look_again),
+        // Writes to a now-unlinked inode change no directory entry. Its earlier
+        // unlink already notified consumers; do not refresh unrelated tool dirs.
+        None => {}
     }
 }
 
@@ -146,18 +187,10 @@ fn close_name_status(
     }
 }
 
-pub fn drain(out: &mut [u8]) -> Result<usize, Errno> {
-    STATE.lock().drain(out)
-}
-
-/// Readiness only: leave every queued record for the normal bounded drain.
-#[inline]
-pub fn has_pending() -> bool {
-    ENABLED.load(Ordering::Relaxed) && STATE.lock().has_pending()
-}
-
 #[cfg(test)]
 mod tests {
+    extern crate std;
+
     use super::*;
     fn file_stat(ino: u64, nlink: u32) -> WasmStat {
         WasmStat {
@@ -169,81 +202,85 @@ mod tests {
             st_blocks: 0,
         }
     }
-    #[test]
-    fn watches_components_coalesces_and_unsubscribes() {
-        let mut state = Changes::new();
-        state.watch(b"/etc/mcp", true).unwrap();
-        state.publish(1, b"/etc/mcp-old/a");
-        state.publish(1, b"/etc/mcp/a");
-        state.publish(2, b"/etc/mcp/a");
-        assert_eq!(state.events.len(), 1);
-        let mut out = [0; 32];
-        assert_eq!(state.drain(&mut out).unwrap(), 15);
-        assert_eq!(out[0], 2);
-        assert_eq!(&out[5..15], b"/etc/mcp/a");
-        state.watch(b"/etc/mcp", false).unwrap();
-        state.publish(1, b"/etc/mcp/a");
-        assert!(state.events.is_empty());
+    fn taken(id: u32, room: usize) -> Result<Vec<(u8, Vec<u8>)>, Errno> {
+        let mut out = alloc::vec![0; room];
+        let count = take(id, &mut out)?;
+        let mut left = &out[..count];
+        let mut events = Vec::new();
+        while !left.is_empty() {
+            let length = u32::from_le_bytes(left[1..5].try_into().unwrap()) as usize;
+            events.push((left[0], left[5..5 + length].to_vec()));
+            left = &left[5 + length..];
+        }
+        Ok(events)
     }
-    #[test]
-    fn readiness_survives_partial_drain_and_clears_after_unsubscribe() {
-        let mut state = Changes::new();
-        state.watch(b"/etc/mcp", true).unwrap();
-        assert!(!state.has_pending());
-        state.publish(1, b"/elsewhere/a");
-        assert!(!state.has_pending());
-        state.publish(1, b"/etc/mcp/a");
-        state.publish(1, b"/etc/mcp/b");
-        assert!(state.has_pending());
-        assert_eq!(state.drain(&mut [0; 15]).unwrap(), 15);
-        assert!(state.has_pending());
-        assert_eq!(state.drain(&mut [0; 15]).unwrap(), 15);
-        assert!(!state.has_pending());
-        state.publish(1, b"/etc/mcp/c");
-        state.watch(b"/etc/mcp", false).unwrap();
-        assert!(!state.has_pending());
+
+    fn notices() -> Vec<u32> {
+        crate::device_notice::take(usize::MAX).iter().map(|notice| notice.id).collect()
     }
+
     #[test]
-    fn overflow_keeps_a_refresh_for_every_watched_prefix() {
-        let mut state = Changes::new();
-        state.watch(b"/etc/mcp", true).unwrap();
-        state.watch(b"/home/maker/mcp", true).unwrap();
+    fn a_watch_hears_once_of_each_path_under_its_prefix() {
+        watch(1, b"/etc/mcp").unwrap();
+        watch(2, b"/").unwrap();
+        publish(CHANGED, b"/etc/mcp-old/a");
+        publish(CHANGED, b"/etc/mcp/a");
+        publish(REMOVED, b"/etc/mcp/a");
+        assert_eq!(taken(1, 64).unwrap(), [(REMOVED, b"/etc/mcp/a".to_vec())]);
+        assert_eq!(taken(1, 64), Err(Errno::EAGAIN));
+        assert_eq!(taken(2, 64).unwrap().len(), 2, "each has its own");
+        end(1);
+        assert_eq!(taken(1, 64), Err(Errno::ESRCH));
+        end(2);
+        assert!(nobody_watches());
+    }
+
+    #[test]
+    fn a_notice_follows_only_when_somebody_waits() {
+        watch(1, b"/etc").unwrap();
+        publish(CHANGED, b"/etc/a");
+        assert_eq!(notices(), [0; 0], "it has not asked yet");
+        publish(CHANGED, b"/etc/b");
+        assert_eq!(taken(1, 11).unwrap().len(), 1, "there is room for one");
+        assert_eq!(taken(1, 11).unwrap().len(), 1);
+        assert_eq!(taken(1, 11), Err(Errno::EAGAIN));
+        publish(CHANGED, b"/elsewhere");
+        assert_eq!(notices(), [0; 0]);
+        publish(CHANGED, b"/etc/c");
+        publish(CHANGED, b"/etc/d");
+        assert_eq!(notices(), [1]);
+        assert_eq!(taken(1, 5), Err(Errno::EOVERFLOW));
+        assert_eq!(taken(1, 64).unwrap().len(), 2, "nothing is lost for lack of room");
+        end(1);
+    }
+
+    #[test]
+    fn too_many_changes_become_one_of_the_prefix() {
+        watch(1, b"/etc/mcp").unwrap();
+        watch(2, b"/home").unwrap();
+        publish(CHANGED, b"/home/a");
         for i in 0..=MAX_EVENTS {
-            state.publish(1, alloc::format!("/etc/mcp/{i}").as_bytes());
+            publish(REMOVED, alloc::format!("/etc/mcp/{i}").as_bytes());
         }
-        assert!(state.events.iter().any(|(_, p)| p == b"/etc/mcp"));
-        assert!(state.events.iter().any(|(_, p)| p == b"/home/maker/mcp"));
-        assert!(state.drain(&mut [0; 1]).is_err());
-        assert!(!state.events.is_empty());
+        assert_eq!(taken(1, 64).unwrap(), [(CHANGED, b"/etc/mcp".to_vec())]);
+        assert_eq!(taken(2, 64).unwrap(), [(CHANGED, b"/home/a".to_vec())], "of no other watch");
+        end(1);
+        end(2);
     }
+
     #[test]
-    fn rejects_ambiguous_or_unbounded_watches() {
-        let mut state = Changes::new();
-        for path in [
-            b"relative".as_slice(),
-            b"/etc/../mcp",
-            b"/etc/mcp/",
-            b"/a\0b",
-        ] {
-            assert_eq!(state.watch(path, true), Err(Errno::EINVAL));
+    fn a_prefix_has_one_spelling_and_watches_are_bounded() {
+        for path in [b"".as_slice(), b"relative", b"/etc/../mcp", b"/etc/mcp/", b"/etc//mcp", b"//", b"/a\0b"] {
+            assert_eq!(watch(0, path), Err(Errno::EINVAL));
         }
-        for i in 0..MAX_PREFIXES {
-            state
-                .watch(alloc::format!("/{i}").as_bytes(), true)
-                .unwrap();
+        assert_eq!(watch(0, &[b"/".as_slice(), &[b'a'; PATH_MAX_BYTES]].concat()), Err(Errno::EINVAL));
+        for id in 0..MAX_WATCHES as u32 {
+            watch(id, b"/same").unwrap();
         }
-        assert_eq!(state.watch(b"/extra", true), Err(Errno::ENOSPC));
-    }
-    #[test]
-    fn unknown_current_name_refreshes_every_watch_without_stale_file_hints() {
-        let mut state = Changes::new();
-        state.watch(b"/etc/mcp", true).unwrap();
-        state.watch(b"/home/maker/mcp", true).unwrap();
-        state.publish(2, b"/etc/mcp/old.json");
-        state.invalidate();
-        assert_eq!(state.events.len(), 2);
-        assert!(state.events.iter().all(|(kind, path)| *kind == 1 && state.prefixes.contains(path)));
-        assert!(state.events.iter().all(|(_, path)| path != b"/etc/mcp/old.json"));
+        assert_eq!(watch(99, b"/extra"), Err(Errno::ENOSPC));
+        for id in 0..MAX_WATCHES as u32 {
+            end(id);
+        }
     }
     #[test]
     fn closing_an_unlinked_inode_never_looks_up_its_old_name() {

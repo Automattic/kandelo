@@ -2656,8 +2656,8 @@ mod tests {
 
     #[test]
     fn host_whole_file_access_reaches_scratch_files() {
-        // The host's `read_vfs_file`/`write_vfs_file` reach a scratch file the
-        // same way they reach a rootfs one: by path, through the kernel.
+        // The owner of the machine reaches a scratch file the same way as one
+        // of the rootfs: by path.
         let p = b"/tmp/host_whole_file";
         assert_eq!(write_file_at(p, 0, b"hello", 0o640, true).unwrap(), 5);
         assert_eq!(lstat(p).unwrap().st_mode & 0o7777, 0o640);

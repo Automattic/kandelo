@@ -832,6 +832,25 @@ pub mod machine_request_wire {
     /// and reads with value 3, so that a package that is gone costs one wait
     /// and not one for each of its files.
     pub const KIND_RETRY_DOWNLOADS: u32 = 4;
+    /// Create or replace the regular file `name`, with value 0 as its mode.
+    /// Its bytes follow the name, and value 1 says how many they are. If
+    /// value 3 is 1, the answer comes after a saved computer has the change on
+    /// its disk.
+    pub const KIND_WRITE_FILE: u32 = 5;
+    /// Make the directory `name` and those above it, unless they are there,
+    /// and give it a mode, a user and a group (values 0 to 2). Value 3 is as
+    /// above.
+    pub const KIND_PREPARE_DIRECTORY: u32 = 6;
+    /// Remove the file `name`, which is not a directory.
+    pub const KIND_REMOVE_FILE: u32 = 7;
+    /// Tell of changes of `name` and what is under it. The answer has, for
+    /// each path, a byte ([`CHANGED`] or [`REMOVED`]), a `u32` length and the
+    /// path. It goes on until the host ends it. If there were too many changes
+    /// to keep, `name` itself has changed.
+    pub const KIND_WATCH: u32 = 8;
+
+    pub const CHANGED: u8 = 1;
+    pub const REMOVED: u8 = 2;
 }
 
 /// HTTP requests from the host to a server in the machine
@@ -3623,7 +3642,9 @@ pub mod abi {
     ///     `kernel_group_operation` is gone.
     /// 158: the owner of a computer can have failed downloads tried again
     ///     (`KIND_RETRY_DOWNLOADS`), and can read without that.
-    pub const HOST_ADAPTER_VERSION: u32 = 158;
+    /// 159: requests to change files and to hear of changes are records too,
+    ///     and the host can end a request (`kernel_machine_request_end`).
+    pub const HOST_ADAPTER_VERSION: u32 = 159;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;
@@ -3886,7 +3907,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_rootfs_export_image"),
         HostAdapterKernelExport::optional("kernel_rootfs_format_version"),
         HostAdapterKernelExport::optional("kernel_rootfs_inspect_file_version"),
-        HostAdapterKernelExport::optional("kernel_rootfs_rename_file"),
         HostAdapterKernelExport::optional("kernel_rootfs_stat_lease"),
         HostAdapterKernelExport::required("kernel_rootfs_storage_digest"),
         HostAdapterKernelExport::optional("kernel_rootfs_supports_stat_lease"),

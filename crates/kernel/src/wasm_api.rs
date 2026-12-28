@@ -2642,141 +2642,6 @@ pub extern "C" fn kernel_set_image_build_determinism(
     }
 }
 
-
-/// Write `buf_len` bytes at `offset` from kernel memory `buf_ptr..buf_len` to the
-/// rootfs file named by `path_ptr..path_len`, creating it if absent. When
-/// `truncate` is nonzero the file is emptied first and its mode set to `mode`
-/// (the host "replace this whole file" contract); otherwise the bytes land at
-/// `offset` and an existing file's mode is preserved (chunked continuation).
-/// Host-facing so the host's `/` writes land in the authoritative overlay and are
-/// visible to live guests. Returns bytes written (>=0) or a negative errno. See
-/// `rootfs::write_file_at`.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_write_file(
-    path_ptr: *const u8,
-    path_len: u32,
-    offset_lo: u32,
-    offset_hi: i32,
-    buf_ptr: usize,
-    buf_len: usize,
-    mode: u32,
-    truncate: i32,
-) -> i32 {
-    // A host write lands after stores already made through a mapping, rather
-    // than being overwritten by them at a later publication; see
-    // `fence_channel_storage`.
-    if let Err(error) = fence_all_mapped_files() {
-        return -(error as i32);
-    }
-    if buf_len > i32::MAX as usize {
-        return -(Errno::EOVERFLOW as i32);
-    }
-    if buf_len != 0 && (buf_ptr == 0 || buf_ptr.checked_add(buf_len).is_none()) {
-        return -(Errno::EFAULT as i32);
-    }
-    let path = unsafe { core::slice::from_raw_parts(path_ptr, path_len as usize) };
-    let buf: &[u8] = if buf_len == 0 {
-        &[]
-    } else {
-        unsafe { core::slice::from_raw_parts(buf_ptr as *const u8, buf_len) }
-    };
-    let offset = ((offset_hi as i64) << 32) | i64::from(offset_lo);
-    // Scratch paths are tmpfs's.
-    if crate::tmpfs::claims_path(path) {
-        return match crate::tmpfs::write_file_at(path, offset, buf, mode, truncate != 0) {
-            Ok(written) => written as i32,
-            Err(error) => -(error as i32),
-        };
-    }
-    let mut host = WasmHostIO;
-    match crate::rootfs::write_file_at(
-        path,
-        offset,
-        buf,
-        mode,
-        truncate != 0,
-        |req, b| match req {
-            crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, b, offset, size),
-            crate::rootfs::ByteReq::DiscardDeferred { uri } => {
-                host.discard_deferred(&uri);
-                Ok(0)
-            }
-            crate::rootfs::ByteReq::Image { offset } => host.image_read(b, offset),
-        },
-    ) {
-        Ok(written) => written as i32,
-        Err(error) => -(error as i32),
-    }
-}
-
-/// Atomically rename a staged entry in the kernel-owned namespace. Both paths
-/// are canonical absolute paths lent from the host's kernel scratch allocation.
-/// The existing VFS rename keeps open readers on the previous inode alive.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_rename_file(
-    old_ptr: *const u8,
-    old_len: u32,
-    new_ptr: *const u8,
-    new_len: u32,
-) -> i32 {
-    if old_len == 0 || new_len == 0 {
-        return -(Errno::ENOENT as i32);
-    }
-    if old_ptr.is_null() || new_ptr.is_null() {
-        return -(Errno::EFAULT as i32);
-    }
-    if let Err(error) = fence_all_mapped_files() {
-        return -(error as i32);
-    }
-    let old = unsafe { core::slice::from_raw_parts(old_ptr, old_len as usize) };
-    let new = unsafe { core::slice::from_raw_parts(new_ptr, new_len as usize) };
-    match syscalls::rename_kernel_file(&mut WasmHostIO, old, new) {
-        Ok(()) => 0,
-        Err(error) => -(error as i32),
-    }
-}
-
-/// Remove the non-directory rootfs entry named by `path_ptr..path_len`.
-/// Returns 0 or a negative errno (`ENOENT` when nothing is there, `EISDIR` for
-/// a directory). Host-facing so a host that stages files into the kernel-owned
-/// `/` between process spawns (the browser's `unlinkFileFromVfs`) can remove
-/// them again through the authority that owns them; the host has no `/` mount
-/// of its own to unlink from. See `rootfs::unlink`.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_unlink_file(path_ptr: *const u8, path_len: u32) -> i32 {
-    let path = unsafe { core::slice::from_raw_parts(path_ptr, path_len as usize) };
-    // Scratch paths are tmpfs's.
-    let removed = if crate::tmpfs::claims_path(path) {
-        crate::tmpfs::unlink(path)
-    } else {
-        crate::rootfs::unlink(path)
-    };
-    match removed {
-        Ok(()) => 0,
-        Err(error) => -(error as i32),
-    }
-}
-
-/// Give the rootfs directory named by `path_ptr..path_len` an owner and a mode,
-/// making it and the directories above it if they are missing. Returns 0 or a
-/// negative errno (`ENOTDIR` for an entry of another kind, `EROFS` for the
-/// kernel's scratch paths, whose layout the image declares). Host-facing so a
-/// host can finish a new computer's disk before anything runs on it. See
-/// `rootfs::prepare_directory`.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_prepare_directory(
-    path_ptr: *const u8, path_len: u32, mode: u32, uid: u32, gid: u32,
-) -> i32 {
-    let path = unsafe { core::slice::from_raw_parts(path_ptr, path_len as usize) };
-    if crate::tmpfs::claims_path(path) {
-        return -(Errno::EROFS as i32);
-    }
-    match crate::rootfs::prepare_directory(path, mode, uid, gid) {
-        Ok(()) => 0,
-        Err(error) => -(error as i32),
-    }
-}
-
 // The host reads the snapshot in one kernel entry. It holds only copied
 // metadata, and its lock covers only that.
 static INSPECTION_URLS: spin::Mutex<crate::IoBuffer<u8>> = spin::Mutex::new(crate::IoBuffer::new());
@@ -14697,20 +14562,19 @@ fn write_session_names(hosts: &str) -> i32 {
             Err(error) => return -(error as i32),
         }
     }
+    unit_to_i32(replace_session_names(hosts))
+}
+
+fn replace_session_names(hosts: &str) -> Result<(), Errno> {
     let staged = [SESSION_HOSTS, b".staged"].concat();
-    let length = staged.len() as u32;
-    let written = kernel_rootfs_write_file(
-        staged.as_ptr(), length, 0, 0, hosts.as_ptr() as usize, hosts.len(), 0o644, 1,
-    );
-    if written < 0 {
-        return written;
+    let process = inspection_init()?;
+    fence_all_mapped_files()?;
+    syscalls::write_kernel_file(process, &mut WasmHostIO, &staged, 0, hosts.as_bytes(), Some(0o644))?;
+    let replaced = syscalls::rename_kernel_file(&mut WasmHostIO, &staged, SESSION_HOSTS);
+    if replaced.is_err() {
+        let _ = syscalls::remove_kernel_file(process, &mut WasmHostIO, &staged);
     }
-    let renamed =
-        kernel_rootfs_rename_file(staged.as_ptr(), length, SESSION_HOSTS.as_ptr(), SESSION_HOSTS.len() as u32);
-    if renamed < 0 {
-        kernel_rootfs_unlink_file(staged.as_ptr(), length);
-    }
-    renamed
+    replaced
 }
 
 fn unit_to_i32(result: Result<(), Errno>) -> i32 {
@@ -16081,38 +15945,6 @@ pub extern "C" fn kernel_kms_crtc_scanning(crtc_id: u32) -> u32 {
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_kms_last_frame_us(crtc_id: u32) -> u64 {
     crate::dri::kms_last_frame_us(crtc_id)
-}
-
-/// Enable notifications for one canonical absolute guest prefix. No host path
-/// is resolved here: events come from the operations that own filesystem state.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_watch_fs_changes(path_ptr: *const u8, path_len: u32, enabled: i32) -> i32 {
-    if path_ptr.is_null() || path_len == 0 || path_len > 4096 { return -(Errno::EINVAL as i32); }
-    let path = unsafe { slice::from_raw_parts(path_ptr, path_len as usize) };
-    match crate::fs_changes::watch(path, enabled != 0) {
-        Ok(()) => 0,
-        Err(error) => -(error as i32),
-    }
-}
-
-/// Non-consuming readiness check. Hosts need not open a second ingress or
-/// allocate a scratch lease when a watched filesystem has no queued changes.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_fs_changes_pending() -> i32 {
-    i32::from(crate::fs_changes::has_pending())
-}
-
-/// Drain complete records: kind byte (1 modify, 2 delete), u32 little-endian
-/// path length, then path bytes. Overflow queues prefix refreshes, never a lie
-/// that a dropped event's path did not change.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_drain_fs_changes(out_ptr: *mut u8, out_len: u32) -> i32 {
-    if out_ptr.is_null() || out_len == 0 || out_len > i32::MAX as u32 { return -(Errno::EINVAL as i32); }
-    let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
-    match crate::fs_changes::drain(out) {
-        Ok(read) => read as i32,
-        Err(error) => -(error as i32),
-    }
 }
 
 /// The mounted KIFS format version, or zero when no KIFS image or volume is mounted.

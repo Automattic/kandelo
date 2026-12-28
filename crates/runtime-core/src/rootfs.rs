@@ -4258,7 +4258,7 @@ where
 
 /// Write `buf` at `offset` to the rootfs file named by `path`, creating it if
 /// absent. When `truncate` is set the file is first emptied and its mode set to
-/// `mode` ("replace this whole file" — the host `write_vfs_file` contract);
+/// `mode` ("replace this whole file", as `machine_request` does);
 /// otherwise an existing file's mode is preserved and the bytes land at
 /// `offset` (chunked continuation). An unmodified base file is copied into the
 /// overlay first (via `byte_source`) so a partial write keeps the untouched bytes.
@@ -4307,8 +4307,7 @@ where
     let result = write(handle, offset, buf, byte_source);
     release_handle(handle);
     // open(O_CREAT) preserves an existing file's mode, so a truncating replace
-    // sets it explicitly — create and replace then behave alike, matching the
-    // host write_vfs_file handler.
+    // sets it explicitly — create and replace then behave alike.
     if truncate {
         chmod(&resolved, mode & 0o7777)?;
     }

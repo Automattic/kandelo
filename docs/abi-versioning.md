@@ -5415,3 +5415,17 @@ again for every download that failed. A read of a file asks again by itself, unl
 its value 3 is 1. A program does the same by opening the file or starting it.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 159
+
+Requests to write a file, to prepare a directory, to remove a file and to watch
+a directory are records too (`machine_request_wire`). `kernel_machine_request`
+takes a long record in pieces and returns 0 until it has all of it.
+`kernel_machine_request_end` ends a request, which a watch needs.
+
+`kernel_rootfs_write_file`, `kernel_rootfs_unlink_file`,
+`kernel_rootfs_prepare_directory`, `kernel_rootfs_rename_file`,
+`kernel_watch_fs_changes`, `kernel_drain_fs_changes` and
+`kernel_fs_changes_pending` are gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

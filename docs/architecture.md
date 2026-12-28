@@ -2931,8 +2931,8 @@ and so also before the `pread` that fills a `MAP_PRIVATE` copy. `fsync`,
 `fdatasync` and `truncate` fence inside their exports because the host calls
 those exports directly too. Operations that name the file by path rather
 than descriptor (`truncate`, an `O_TRUNC` open, an exec or spawn target, and
-the host's `kernel_machine_answer`, `kernel_rootfs_write_file` and filesystem
-exports) fence every mapped file
+the host's `kernel_machine_request` and `kernel_machine_answer`) fence every
+mapped file
 instead of resolving the path before dispatch; nothing is done when no
 file is mapped. A publication the file refuses fails the descriptor
 operation with its error. Without
@@ -4479,21 +4479,11 @@ it. That can be a public blob of GitHub's container registry (`ghcr.io`), such
 as a Homebrew bottle. Either way the kernel checks the bytes against the image
 as it does a download.
 
-The host changes kernel-owned files only through kernel exports
-(`kernel_rootfs_write_file`, `kernel_rootfs_prepare_directory`,
-`kernel_rootfs_unlink_file`, `kernel_rootfs_rename_file`). Writes, unlink and
-the browser's TLS root certificate use these methods. It reads files with the
-[requests below](#requests-of-the-machines-owner), including those of foreign
-mounts and across links between mounts.
-
-`CentralizedKernelWorker.rootfsRenameFile` publishes a staged entry with the
-existing tmpfs/rootfs rename operation, preserving open readers on the old
-inode and the native FIFO/Unix-socket registration policy. It accepts canonical
-absolute paths through two checked kernel scratch spans and does not borrow a
-guest process identity. Cross-authority moves fail with `EXDEV`; a kernel
-without the optional export fails with `ENOSYS`. Callers stage a complete file
-before renaming it: `rootfsWriteFile` truncates in place and is not itself an
-atomic publication primitive. Both hosts share this worker implementation.
+The host reads and changes files with the
+[requests below](#requests-of-the-machines-owner) only, the browser's TLS root
+certificate included. Reads reach those of foreign mounts and cross links
+between mounts. Changes reach the files that the kernel keeps itself, in the
+root filesystem and the scratch filesystems. Elsewhere they fail with `EROFS`.
 
 `ConnectedNamesFile` publishes `/run/kandelo/hosts-connected` in the dedicated
 kernel worker on both hosts. The native `/run` layout supplies its root-owned
@@ -4556,14 +4546,16 @@ remains supported and is separate from lazy archive activation.
 storage on both hosts. Rust queues a changed canonical path when a writable
 file description closes, a name is renamed or unlinked, or the host stages
 file bytes. Read-only closes produce no event. With no watchers, this path
-allocates no notification records and takes no notification lock.
+allocates no notification records.
 
-The kernel retains at most 16 canonical directory prefixes and 256 distinct
-pending paths. Repeated changes to one path coalesce into its latest hint.
-Overflow invalidates every watched directory so consumers can read its
-current state again. The host schedules a fresh gated kernel call on the
-next worker turn, copies the records through a scratch lease, and invokes
-observers only after that call ends. A pending drain coalesces requests. Observers cannot borrow kernel memory or interrupt a native mutation.
+A watch is a [request](#requests-of-the-machines-owner) whose answer goes on
+until the host ends it. The kernel keeps at most 16 of them, each with a
+canonical directory prefix and up to 256 distinct paths that the host has not
+taken. Repeated changes to one path coalesce into its latest hint. On overflow,
+the watched directory itself has changed, so consumers can read its current
+state again. The first change after the host took all of them raises the notice
+for the request, in the same kernel entry. The page gets the records as they
+are and calls the observers.
 Image tool registration handles both file hints and directory refreshes.
 
 A file description retains the path used to open it. Renaming that file or
@@ -4605,16 +4597,24 @@ kind, the length of a name, and four numbers. The name follows.
 
 `kernel_machine_request` takes a request on and puts the beginning of its
 answer in the record's place. `kernel_machine_answer` gives the rest, piece by
-piece, so the kernel never holds a whole file for one. A request that has to wait, for a file that
-is fetched first, stays in the kernel: the answer is `EAGAIN`, and a
-`KIND_MACHINE_REQUEST` notice says when to ask again. No host has a retry loop
-of its own. The bytes go to the page as they are, and the page reads them.
+piece, so the kernel never holds a whole file for one. A request that has to
+wait, for a file that is fetched first or for a change of a watched directory,
+stays in the kernel: the answer is `EAGAIN`, and a `KIND_MACHINE_REQUEST`
+notice says when to ask again. No host has a retry loop of its own. The bytes
+go to the page as they are, and the page reads them. `kernel_machine_request_end`
+ends a request whose answer nobody wants any more.
+
+The bytes to write follow the name. A record that is longer than the host's
+buffer goes to the kernel in several calls of `kernel_machine_request` with
+nothing in between. A copy of the filesystem for an image is one kernel call,
+so it has all or nothing of such a write. The page decides whether a saved
+computer must have a change on its disk before the answer.
 
 The owner may do with files what root may. Still, a page can be wrong or taken
 over, so Rust checks each field of a record and refuses what it does not know.
 
-Reading files is the first group of requests in this form. The others still are
-messages of their own (`kernel-protocol-shared.ts`) with an export each.
+Reading, changing and watching files are in this form. The other requests still
+are messages of their own (`kernel-protocol-shared.ts`) with an export each.
 
 `NodeKernelHost` and `BrowserKernel` have a common base, `MachineHost`
 (`machine-host.ts`). A request that both hosts serve belongs there. The two
@@ -4882,8 +4882,8 @@ layer). The main thread zstd-decodes it and transfers the bytes to the kernel
 worker, which hands them to the kernel; the main thread holds no filesystem.
 Once the kernel exists and before any guest process launches, browser
 networking writes its generated per-session MITM root to
-`/etc/ssl/certs/ca-certificates.crt` through the kernel
-(`kernel_rootfs_write_file`). It does so only when the image already has
+`/etc/ssl/certs/ca-certificates.crt` with a
+[request](#requests-of-the-machines-owner) to the kernel. It does so only when the image already has
 `/etc/ssl/certs`, the directory a package with a TLS client installs; an image
 without it gets no certificate and no directory. The image-owned
 OpenSSL configuration and compiled-in `/etc/ssl/cert.pem` trust path remain
@@ -4968,9 +4968,10 @@ Kernel-owned machines expose a durable export through
 `NodeKernelHost.exportRootfsImage()` and `BrowserKernel.exportRootfsImage()`.
 Export is available only after a VFS-backed kernel has initialized and every
 guest process and worker teardown has completed. The owning worker closes a
-snapshot gate before its first asynchronous wait, drains host-side mutations
-that started earlier, and rejects later spawns, materializing reads, writes,
-unlinks, and concurrent exports until serialization settles. The kernel
+snapshot gate before its first asynchronous wait, lets programs that are being
+started finish that, and rejects later spawns and concurrent exports until
+serialization settles. Requests to read or change files need no gate: the
+kernel copies the filesystem in one call, so each comes before or after it. It
 writes its live `/` as a KIFS v3 volume (`kernel_rootfs_export_image`): the
 base tree with every guest change reconciled into it, sized to its contents
 with the growth ceiling recorded as a number. The volume is written at
@@ -10942,20 +10943,6 @@ generated-file/snapshot checks for ABI-adjacent work and real Chromium
 evidence for shared browser runtime changes. Report exact commands, counts,
 unexpected failures, skipped suites, and environmental blocks rather than
 using a narrow passing suite as a broad readiness claim.
-
-### Filesystem notification readiness
-
-The host checks `kernel_fs_changes_pending` after each operation with active
-watches, in the same entry. It schedules a separate drain only when records
-are pending. Actual record copies and observer callbacks retain their
-existing ownership and worker-turn boundaries on Node and browser.
-
-An operation helper receives the live entry explicitly for this scalar
-read. The entry-construction function creates the context and orders its
-effects; it does not call kernel exports. Gateways forward only the
-original operation and the gate callback's exact scope and effect
-registrar. Notification callbacks and their captured state are created
-only on the active-watch path.
 
 ### Native desktop measurement endpoint
 

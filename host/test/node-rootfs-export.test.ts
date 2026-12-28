@@ -14,6 +14,7 @@ import { zipSync } from "fflate";
 import { describe, expect, it } from "vitest";
 
 import { tryResolveBinary } from "../src/binary-resolver";
+import { ERRNO } from "../src/generated/abi";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { parseZipCentralDirectory } from "../../images/vfs/lib/zip";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
@@ -188,11 +189,11 @@ describe("NodeKernelHost rootfs export contract", () => {
   it("rejects export before initialization without starting a worker", async () => {
     const host = new NodeKernelHost({ rootfsImage: new Uint8Array() });
     await expect(host.readFileFromVfs("/missing")).rejects.toThrow(
-      "VFS read requires an initialized kernel",
+      "rootfs read requires an initialized kernel",
     );
     await expect(
       host.writeFileToVfs("/tmp/file", new Uint8Array([1])),
-    ).rejects.toThrow("VFS write requires an initialized kernel");
+    ).rejects.toThrow("rootfs write requires an initialized kernel");
     await expect(host.exportRootfsImage()).rejects.toThrow(
       "rootfs export requires an initialized kernel",
     );
@@ -208,7 +209,7 @@ describe("NodeKernelHost rootfs export contract", () => {
         await expect(host.readFileFromVfs("/missing")).resolves.toBeNull();
         await expect(
           host.writeFileToVfs("/tmp/file", new Uint8Array([1])),
-        ).rejects.toThrow("VFS is not initialized");
+        ).rejects.toMatchObject({ errno: ERRNO.ENOENT });
         await expect(host.exportRootfsImage()).rejects.toThrow(
           "rootfs export requires a VFS-backed kernel",
         );
@@ -217,6 +218,28 @@ describe("NodeKernelHost rootfs export contract", () => {
       }
     },
   );
+
+  it.skipIf(!haveKernel)("has all or nothing of a file that is written meanwhile", async () => {
+    const host = new NodeKernelHost({ rootfsImage: await createRootfs() });
+    try {
+      await host.init(asArrayBuffer(new Uint8Array(readFileSync(kernelPath!))));
+      // More than the kernel takes in one piece.
+      const files = [11, 22, 33].map((byte) => ({ path: `/var/lib/${byte}`, bytes: new Uint8Array(3_000_001).fill(byte) }));
+      const [before, during, after] = files.map(({ path, bytes }) => () => host.writeFileToVfs(path, bytes));
+      const first = before!();
+      const exporting = host.exportRootfsImage();
+      await Promise.all([first, during!()]);
+      const image = readBack(await exporting);
+      await after!();
+      expect(readFile(image, files[0]!.path)).toEqual(files[0]!.bytes);
+      for (const { path, bytes } of files.slice(1)) {
+        expect(() => readFile(image, path)).toThrow("ENOENT");
+        expect(await host.readFileFromVfs(path)).toEqual(bytes);
+      }
+    } finally {
+      await host.destroy();
+    }
+  });
 
   it.skipIf(!haveKernel)(
     "transfers exact bytes, preserves lazy descriptors, and reboots from the export",

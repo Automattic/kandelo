@@ -1,5 +1,5 @@
 import type { CentralizedKernelWorker } from "../../src/kernel-worker";
-import { listMachineDirectory, readMachineFile } from "../support/machine-requests";
+import { listMachineDirectory, readMachineFile, writeMachineFile } from "../support/machine-requests";
 
 export async function exerciseInspectionAdmission(worker: CentralizedKernelWorker) {
   worker.rootfsLazyResourceLimits().dispose();
@@ -18,7 +18,7 @@ export async function exerciseInspectionAdmission(worker: CentralizedKernelWorke
   const ioAfter = worker.rootfsIoMemory().used;
   const { data, mode } = await readMachineFile(worker, "/state");
   const entries = (await listMachineDirectory(worker, "/")).length;
-  worker.rootfsWriteFile("/after-inspection-refusal", new TextEncoder().encode("usable journal"), 0o640);
+  await writeMachineFile(worker, "/after-inspection-refusal", new TextEncoder().encode("usable journal"), 0o640);
   worker.syncRootfsPersistence();
   return { failure, before, remaining: budget.used, ioBefore, ioAfter,
     state: new TextDecoder().decode(data), mode: mode & 0o7777, entries };

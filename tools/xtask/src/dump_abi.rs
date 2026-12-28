@@ -5841,7 +5841,13 @@ fn machine_request_wire() -> Value {
             "listDirectory": wire::KIND_LIST_DIRECTORY,
             "readFile": wire::KIND_READ_FILE,
             "retryDownloads": wire::KIND_RETRY_DOWNLOADS,
+            "writeFile": wire::KIND_WRITE_FILE,
+            "prepareDirectory": wire::KIND_PREPARE_DIRECTORY,
+            "removeFile": wire::KIND_REMOVE_FILE,
+            "watch": wire::KIND_WATCH,
         },
+        "changed": wire::CHANGED,
+        "removed": wire::REMOVED,
     })
 }
 

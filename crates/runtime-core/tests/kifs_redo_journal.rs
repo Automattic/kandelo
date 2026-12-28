@@ -1184,7 +1184,7 @@ fn mounted_journal_replays_ordered_writes_namespace_and_orphans() {
     let initial_io = journal.operations();
     rootfs::set_now(400, 0);
     rootfs::mkdir(b"/watched", 0o750, 1, 2).unwrap();
-    fs_changes::watch(b"/watched", true).unwrap();
+    fs_changes::watch(1, b"/watched").unwrap();
     let write = |path: &[u8], offset, bytes: &[u8]| {
         rootfs::write_file_at(path, offset, bytes, 0o600, false, |_, _| Err(Errno::EIO))
     };
@@ -1211,7 +1211,7 @@ fn mounted_journal_replays_ordered_writes_namespace_and_orphans() {
     assert_eq!(read(b"/watched/sym", &mut buffer), Ok(7));
     assert_eq!(&buffer[..7], b"bEDITed");
     let mut notices = [0; 128];
-    let length = fs_changes::drain(&mut notices).unwrap();
+    let length = fs_changes::take(1, &mut notices).unwrap();
     assert!(
         notices[..length]
             .windows(b"/watched/temp".len())
@@ -1238,7 +1238,7 @@ fn mounted_journal_replays_ordered_writes_namespace_and_orphans() {
     assert_eq!(rootfs::sync_persistence(), Err(Errno::ENOSPC));
     assert_eq!(read(b"/alias", &mut buffer), Ok(7));
     assert_eq!(&buffer[..7], b"bEDITed");
-    assert_eq!(fs_changes::drain(&mut notices), Ok(0));
+    assert_eq!(fs_changes::take(1, &mut notices), Err(Errno::EAGAIN));
     rootfs::sync_persistence().unwrap();
     let failed_checkpoint = Storage::default();
     failed_checkpoint.fail(0, Errno::ENOSPC);
@@ -1286,7 +1286,7 @@ fn mounted_journal_replays_ordered_writes_namespace_and_orphans() {
     );
     assert_eq!(exported.read_file(original, 0, &mut buffer), Ok(7));
     assert_eq!(&buffer[..7], b"bEDITed");
-    fs_changes::watch(b"/watched", false).unwrap();
+    fs_changes::end(1);
     rootfs::reset();
 }
 

@@ -17,7 +17,6 @@ interface RootfsExportAcceptanceResult {
   teardownProcessExitCode: number;
   teardownExportError: string;
   overlappingExportError: string;
-  overlappingWriteError: string;
   lazyReadText: string;
   lateWritePresentInExport: boolean;
   writeAfterExportText: string;
@@ -59,7 +58,7 @@ const lazyRaceUrl =
 const lazyRacePath = "/opt/lazy-export-race";
 const lazyRaceText = "lazy mutation completed before export\n";
 const lazyRaceBytes = new TextEncoder().encode(lazyRaceText);
-const lateWritePath = "/state/rejected-during-export.txt";
+const lateWritePath = "/state/written-after-export.txt";
 const lateWriteText = "write succeeds only after export\n";
 
 function projectFixtureDir(projectName: string): URL {
@@ -176,9 +175,6 @@ test("browser rootfs export rejects unsafe races and reboots its snapshot", asyn
   );
   expect(result.overlappingExportError).toContain(
     "rootfs export is already in progress",
-  );
-  expect(result.overlappingWriteError).toContain(
-    "rootfs export is in progress; cannot write a rootfs file",
   );
   expect(result.lazyReadText).toBe(lazyRaceText);
   expect(result.lateWritePresentInExport).toBe(false);
