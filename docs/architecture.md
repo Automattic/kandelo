@@ -4912,6 +4912,8 @@ contents nor the list of files have to fit in memory; the largest input file of 
 lazy archive still does. A base image is read where it is, and the work file has
 only the changes. The finished disk is then copied as an image, in the order
 that makes equal inputs give equal bytes.
+The copy has the index pages of the volume behind its other pages, because it
+compresses better that way.
 
 Image builds are reproducible. Files a builder stages without a time are
 stamped with Kandelo's reference instant, and builds that run software inside

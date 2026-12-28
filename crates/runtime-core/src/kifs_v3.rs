@@ -3,6 +3,7 @@
 //! its appended pages before updating both durable root replicas.
 use crate::IoBuffer;
 use crate::filesystem_tree::{
+    CHILD_BYTES,
     EncodedKey, MAX_LEVEL, MAX_VALUE_BYTES, PAGE_BYTES, Page, PageBuilder, PageRef, decode_key,
 };
 use crate::positioned_storage::PositionedStorage;
@@ -71,7 +72,7 @@ impl Usage {
     pub(crate) fn add_blocks(&mut self, count: u64) {
         self.data_blocks += count;
         self.metadata_bytes +=
-            count * record_bytes(&[0; 17], crate::filesystem_tree::CHILD_BYTES);
+            count * record_bytes(&[0; 17], CHILD_BYTES);
     }
 
     pub(crate) fn add_metadata(&mut self, key: Key<'_>, value: &[u8]) -> Result<(), Errno> {
@@ -803,10 +804,8 @@ impl<S: PositionedStorage> KifsVolume<S> {
 
     fn scan(&mut self) -> Result<Tree<'_, S>, Errno> {
         let mut tree = self.tree();
-        tree.scan = Some(ScanWindow {
-            bytes: IoBuffer::try_filled(BLOCK_BYTES, 0)?,
-            start: None,
-        });
+        let window = || Ok(ScanWindow { bytes: IoBuffer::try_filled(BLOCK_BYTES, 0)?, start: None });
+        tree.scan = Some([window()?, window()?]);
         Ok(tree)
     }
 
@@ -1103,7 +1102,8 @@ struct Tree<'a, S> {
     base_usage: Usage,
     base_edits: Option<&'a ChangeMap>,
     edits: ChangeMap,
-    scan: Option<ScanWindow>,
+    /// For leaves, and for the index pages between them, which can be far away.
+    scan: Option<[ScanWindow; 2]>,
     appends: Option<AppendWindow>,
     try_append_window: bool,
 }
@@ -1337,6 +1337,7 @@ impl<S: PositionedStorage> Tree<'_, S> {
                 return Err(Errno::EIO);
             }
         } else if let Some(scan) = &mut self.scan {
+            let scan = &mut scan[usize::from(level != 0)];
             let start = reference.number / BLOCK_UNITS * BLOCK_UNITS;
             if scan.start != Some(start) {
                 let length = (self.end - start).min(BLOCK_UNITS) as usize * PAGE_BYTES;
@@ -1481,7 +1482,7 @@ impl<S: PositionedStorage> Tree<'_, S> {
         output: &mut [u8; BLOCK_BYTES],
     ) -> Result<Option<PageRef>, Errno> {
         let key = EncodedKey::new(Key::Block { inode, block })?;
-        let mut value = [0; crate::filesystem_tree::CHILD_BYTES];
+        let mut value = [0; CHILD_BYTES];
         let Some((length, leaf)) = self
             .lookup(root, key.bytes(), &mut value)
             .map_err(|error| {
@@ -1624,11 +1625,19 @@ fn append(
     })
 }
 
+/// Most memory for the leaves that no index page has yet: about 15,000 of them.
+const WAITING_LEAVES_BYTES: usize = if cfg!(test) { 128 * 1024 } else { 1024 * 1024 };
+
 /// Build a sealed volume from sorted records. Images, migration and
 /// compaction can all stream into this builder.
 pub struct KifsVolumeBuilder<S> {
     storage: S,
     levels: IoBuffer<PageBuilder>,
+    /// Leaves that are written, as the length and bytes of the first key and
+    /// the reference. Their index pages are written together, because the
+    /// leaves compress better without them in between: with 29,000 files the
+    /// whole image is 1.6 % smaller.
+    waiting_leaves: IoBuffer<u8>,
     pending_pages: IoBuffer<u8>,
     pending_units: u64,
     append_window: Option<AppendWindow>,
@@ -1660,6 +1669,7 @@ impl<S: PositionedStorage> KifsVolumeBuilder<S> {
         Ok(Self {
             storage,
             levels,
+            waiting_leaves: IoBuffer::new(),
             pending_pages: IoBuffer::try_filled(BLOCK_BYTES, 0)?,
             pending_units: 0,
             append_window: None,
@@ -1762,11 +1772,46 @@ impl<S: PositionedStorage> KifsVolumeBuilder<S> {
         }
         if !self.levels[index].push(key, value) {
             let (first, reference) = self.spill(level)?;
-            self.push_at(level + 1, &first, &reference.encode())?;
+            if level == 0 {
+                self.push_leaf(&first, reference)?;
+            } else {
+                self.push_at(level + 1, &first, &reference.encode())?;
+            }
             if !self.levels[index].push(key, value) {
                 return Err(Errno::EIO);
             }
         }
+        Ok(())
+    }
+
+    fn push_leaf(&mut self, first: &EncodedKey, reference: PageRef) -> Result<(), Errno> {
+        let length = 2 + first.bytes().len() + CHILD_BYTES;
+        if self.waiting_leaves.len() + length > WAITING_LEAVES_BYTES
+            || self.waiting_leaves.try_reserve(length).is_err()
+        {
+            self.push_waiting_leaves()?;
+            if self.waiting_leaves.try_reserve(length).is_err() {
+                return self.push_at(1, first, &reference.encode());
+            }
+        }
+        self.waiting_leaves.extend_from_slice(&(first.bytes().len() as u16).to_le_bytes());
+        self.waiting_leaves.extend_from_slice(first.bytes());
+        self.waiting_leaves.extend_from_slice(&reference.encode());
+        Ok(())
+    }
+
+    fn push_waiting_leaves(&mut self) -> Result<(), Errno> {
+        let mut leaves = core::mem::take(&mut self.waiting_leaves);
+        let mut rest = &leaves[..];
+        while let Some((length, entry)) = rest.split_first_chunk() {
+            let length = usize::from(u16::from_le_bytes(*length));
+            let (first, entry) = entry.split_at_checked(length).ok_or(Errno::EIO)?;
+            let (reference, entry) = entry.split_at_checked(CHILD_BYTES).ok_or(Errno::EIO)?;
+            self.push_at(1, &EncodedKey::from_bytes(first), reference)?;
+            rest = entry;
+        }
+        leaves.clear();
+        self.waiting_leaves = leaves;
         Ok(())
     }
 
@@ -1812,6 +1857,12 @@ impl<S: PositionedStorage> KifsVolumeBuilder<S> {
             return Err(Errno::EINVAL);
         }
         let mut level = 0;
+        if !self.waiting_leaves.is_empty() || self.levels.len() > 1 {
+            let (first, reference) = self.spill(0)?;
+            self.push_leaf(&first, reference)?;
+            self.push_waiting_leaves()?;
+            level = 1;
+        }
         while usize::from(level) + 1 < self.levels.len() {
             let (first, reference) = self.spill(level)?;
             self.push_at(level + 1, &first, &reference.encode())?;
@@ -2047,7 +2098,7 @@ impl<S: PositionedStorage> Transaction<'_, S> {
         let count = bytes.len() / BLOCK_BYTES;
         debug_assert!(count > 0 && count <= BLOCK_BATCH && bytes.len() % BLOCK_BYTES == 0);
         let mut keys = [[0u8; 17]; BLOCK_BATCH];
-        let mut references = [[0u8; crate::filesystem_tree::CHILD_BYTES]; BLOCK_BATCH];
+        let mut references = [[0u8; CHILD_BYTES]; BLOCK_BATCH];
         let start = self.tree.end;
         let direct = bytes.len() >= APPEND_WINDOW_BYTES;
         let stage_run =

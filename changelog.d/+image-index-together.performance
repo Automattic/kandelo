@@ -1,0 +1,3 @@
+**The shell image downloads a little faster.** The builder now writes the index
+of an image's files in one piece, which compresses better: the image is 23 KB
+(1.6 %) smaller. A computer also starts with fewer reads from its image.
