@@ -105,11 +105,16 @@ bool Limit(JSContext* cx, JS::HandleObject state, int32_t* limit) {
   }
   *limit = -1; return true;
 }
-bool LimitHook(JSContext* cx, uint32_t* limit, bool* handled) {
+bool LimitHook(JSContext* cx, JS::HandleObject newTarget, uint32_t* limit, bool* handled,
+               JS::MutableHandleObject startAfter) {
   JS::RootedObject state(cx, State(cx));
   if (!state) return !JS_IsExceptionPending(cx);
   int32_t count;
   if (!Limit(cx, state, &count)) return false;
+  // V8 builds an Error's stack as Error.captureStackTrace(error, new.target)
+  // does: frames through the newest new.target frame are left out, so a
+  // subclass constructor never appears, and none remain if it is not running.
+  if (newTarget && !startAfter) startAfter.set(newTarget);
   *handled = true; *limit = count < 0 ? 0 : uint32_t(count); return true;
 }
 JSObject* Frame(JSContext* cx, JS::HandleValue receiver) {

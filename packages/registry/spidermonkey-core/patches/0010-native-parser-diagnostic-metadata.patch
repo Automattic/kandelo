@@ -480,7 +480,7 @@
   private:
 --- a/js/src/vm/ErrorObject.cpp
 +++ b/js/src/vm/ErrorObject.cpp
-@@ -1160,15 +1160,22 @@
+@@ -1172,15 +1172,22 @@
  }
 
  size_t ExtraMallocSize(JSErrorReport* report) {
@@ -507,7 +507,7 @@
  }
 
  size_t ExtraMallocSize(JSErrorNotes::Note* note) { return 0; }
-@@ -1195,6 +1202,28 @@
+@@ -1207,6 +1214,28 @@
                                report->tokenOffset());
    }
 
@@ -536,7 +536,7 @@
    /* Copy non-pointer members. */
    copy->isMuted = report->isMuted;
    copy->exnType = report->exnType;
-@@ -1229,6 +1258,7 @@
+@@ -1241,6 +1270,7 @@
     *   char array with characters for message_
     *   char array with characters for filename
     *   char16_t array with characters for linebuf (only for JSErrorReport)

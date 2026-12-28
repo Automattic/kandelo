@@ -357,7 +357,7 @@
    return SavedFrameResult::Ok;
  }
 
-@@ -1853,17 +1900,46 @@
+@@ -1855,17 +1902,46 @@
    if (seenStartAt && captureAwaiters && cx->activeErrorStackJob &&
        (iter.done() || reachedAwaitBoundary) && stackChain.length() < visibleLimit) {
      RootedObject job(cx, cx->activeErrorStackJob.ref()->get());

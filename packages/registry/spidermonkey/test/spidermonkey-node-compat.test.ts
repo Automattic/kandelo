@@ -701,6 +701,47 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     ]);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // V8 captures a new Error's stack as Error.captureStackTrace(error, new.target)
+  // would: frames through the newest new.target frame are left out, so Error
+  // subclass constructors never appear, and no frames remain when new.target
+  // is not running. Other constructors keep their frames. The expected frames
+  // are those V8 reports for the same program.
+  it("omits Error subclass constructor frames as V8 does", async () => {
+    const result = await runNode(
+      [
+        "const vm = require('node:vm')",
+        "const filename = 'subclass.js'",
+        `const source = ${JSON.stringify([
+          "class Field extends Error { status = 'ok' }",
+          "class Default extends Error {}",
+          "class Nested extends Field {}",
+          "class Explicit extends TypeError { constructor(m) { super(m) } }",
+          "class Holder { constructor() { this.error = new Error('held') } }",
+          "class Derived extends Holder {}",
+          "function Elsewhere() {}",
+          "function Present() { return Reflect.construct(Error, ['present'], Present) }",
+          "function make(kind) { switch (kind) { case 0: return new Field('a'); case 1: return new Default('b'); case 2: return new Nested('c'); case 3: return new Explicit('d'); case 4: return new Derived().error; case 5: return Reflect.construct(Error, ['absent'], Elsewhere); case 6: return Present(); case 7: return Error('call') } }",
+          "[0, 1, 2, 3, 4, 5, 6, 7].map((kind) => make(kind).stack)",
+        ].join("\n"))}`,
+        "Error.prepareStackTrace = (error, frames) => frames.filter((f) => f.getFileName() === filename).map((f) => [f.getFunctionName(), f.getLineNumber(), f.isConstructor()])",
+        "console.log(JSON.stringify(new vm.Script(source, { filename }).runInThisContext()))",
+      ].join("\n"),
+    );
+
+    expect(result.exitCode).toBe(0);
+    const caller = [["make", 9, false], [null, 10, false], [null, 10, false]];
+    expect(JSON.parse(result.stdout.trim())).toEqual([
+      caller,
+      caller,
+      caller,
+      caller,
+      [["Holder", 5, true], ["Derived", 6, true], ...caller],
+      [],
+      caller,
+      caller,
+    ]);
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("loads CommonJS files with relative require, JSON, and package main resolution", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "sm-node-cjs-"));
     writeFileSync(join(tempDir, "data.json"), JSON.stringify({ value: 41 }));

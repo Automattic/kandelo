@@ -2,7 +2,7 @@
 # SavedFrame parent remains in use for other stack captures.
 --- a/js/src/vm/SavedStacks.cpp
 +++ b/js/src/vm/SavedStacks.cpp
-@@ -1571,7 +1571,11 @@
+@@ -1573,7 +1573,11 @@
                                         ? &startAtObj->as<JSFunction>()
                                         : nullptr);
    bool seenStartAt = !startAt;
@@ -15,7 +15,7 @@
    RootedField<LocationValue, 1> location(roots);
    RootedField<JSAtom*, 2> displayAtom(roots);
    RootedField<JSAtom*, 3> causeAtom(roots);
-@@ -1654,8 +1658,10 @@
+@@ -1656,8 +1660,10 @@
  
      // If we haven't yet seen the start, then don't add anything to the stack
      // chain.
@@ -28,7 +28,7 @@
        auto sourceKind = iter.isWasm() ? SavedFrame::KandeloSourceKind::Wasm
                                        : CaptureScriptKind(iter.script());
        RefPtr<NativeFrameMetadata> metadata;
-@@ -1721,6 +1727,13 @@
+@@ -1723,6 +1729,13 @@
        break;
      }
  
@@ -42,7 +42,7 @@
      if (hasAsyncStackToAdopt) {
        // Atomize the async cause string. There should only be a few
        // different strings used.
-@@ -1774,12 +1787,14 @@
+@@ -1776,12 +1789,14 @@
      }
    }
  

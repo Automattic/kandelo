@@ -1,0 +1,1 @@
+**Error subclass stacks match Node.** A stack trace for an instance of a custom `Error` subclass, such as `class HttpError extends Error {}`, listed the subclass constructor as its first frame. Node leaves those frames out, so the stack now starts where the error was created, as it does in Node. Constructors of other classes still appear, as they do in Node.
