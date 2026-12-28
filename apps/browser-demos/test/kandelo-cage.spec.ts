@@ -53,7 +53,9 @@ test("Cage reports computer storage bootstrap failure before launching a guest",
     "Opening browser computer storage (navigator.storage.getDirectory) failed: UnknownError: original storage failure",
     { timeout: 30_000 },
   );
-  expect(await page.evaluate(() => (window as unknown as { storageFailureCalls: number }).storageFailureCalls)).toBe(1);
+  // The page asks before it starts anything, the computer library asks once and
+  // does not try again, and the page asks once more to explain the failure.
+  expect(await page.evaluate(() => (window as unknown as { storageFailureCalls: number }).storageFailureCalls)).toBe(3);
   expect(workers).toEqual([]);
 });
 

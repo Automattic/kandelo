@@ -41,7 +41,11 @@ async function waitForShell(page: Page): Promise<void> {
 test("guest df enumerates filesystems without persistence", async ({ page, baseURL }) => {
   test.setTimeout(180_000);
   const filesystem = KandeloImageFs.create();
-  for (const directory of ["/bin", "/etc", "/home", "/home/maker"]) filesystem.mkdir(directory, 0o755);
+  for (const directory of ["/bin", "/etc", "/home", "/home/maker", "/usr", "/usr/libexec", "/usr/libexec/kandelo"]) {
+    filesystem.mkdir(directory, 0o755);
+  }
+  // The kernel mounts /run/kandelo/exchange when the image has its agent.
+  filesystem.writeFile("/usr/libexec/kandelo/exchange-agent", new Uint8Array(), 0o755);
   for (const program of ["bash", "coreutils"]) {
     filesystem.writeFile("/bin/" + program,
       readFileSync(resolveBinary(`programs/wasm32/${program}/${program}.wasm`)), 0o755);
@@ -133,8 +137,8 @@ test("Kandelo shell-created files survive repeated OPFS reloads", async ({ playw
       await runTerminalCommand(page,
         `set -eu
 read -r filesystem total used_before free_before percent mount < <(df -P -k / | tail -n 1)
-test "$total" -gt 0
-test "$total" -lt 1048576
+test "$total" -ge 1048576
+test "$used_before" -gt 0
 mkdir -p /home/projects/persist-check
 printf 'one\\n' > /home/projects/persist-check/note
 sync

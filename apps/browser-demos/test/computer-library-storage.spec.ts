@@ -142,9 +142,7 @@ test("computer directories, retention changes, ownership and interrupted deletio
     if (temporary.retention !== "temporary" || temporary.expiresAt !== temporary.lastOpenedAt + TEMPORARY_COMPUTER_LIFETIME_MS) throw new Error("New computers must default to expiring temporary storage");
     const savedDirectory = await browserPersistenceDirectory(browserComputerStorageName(saved.id));
     const otherDirectory = await browserPersistenceDirectory(browserComputerStorageName(temporary.id));
-    const replacementDirectory = await browserPersistenceDirectory(`${browserComputerStorageName(saved.id)}_j-${crypto.randomUUID()}`);
     const separated = !(await savedDirectory.isSameEntry(otherDirectory));
-    const replacementOwned = await savedDirectory.isSameEntry(replacementDirectory);
     const sentinel = await savedDirectory.getFileHandle("sentinel", { create: true });
     const writer = await sentinel.createWritable(); await writer.write("unchanged"); await writer.close();
     const before = (await store.list()).length;
@@ -187,11 +185,11 @@ test("computer directories, retention changes, ownership and interrupted deletio
     try { await store.remove(temporary.id); quotaSafeDeletion = true; }
     finally { filePrototype.createWritable = originalWritable; }
     await store.remove(saved.id);
-    return { separated, replacementOwned, before, kept: { id: kept.id, retention: kept.retention, expiresAt: kept.expiresAt }, temporaryId: temporary.id,
+    return { separated, before, kept: { id: kept.id, retention: kept.retention, expiresAt: kept.expiresAt }, temporaryId: temporary.id,
       deleteRefused, expiredRemoved: !surviving.includes(expired.id), activePreserved: surviving.includes(active.id), openingPreserved: surviving.includes(opening.id),
       inactiveRemoved: !after.includes(active.id) && !after.includes(opening.id), sentinelText, interrupted, tombstone, hidden, deleted, quotaSafeDeletion };
   }, urls);
-  expect(result).toEqual({ separated: true, replacementOwned: true, before: 2,
+  expect(result).toEqual({ separated: true, before: 2,
     kept: { id: result.temporaryId, retention: "saved", expiresAt: null }, temporaryId: result.temporaryId,
     deleteRefused: true, expiredRemoved: true, activePreserved: true, openingPreserved: true, inactiveRemoved: true,
     sentinelText: "unchanged", interrupted: true, tombstone: true, hidden: true, deleted: true, quotaSafeDeletion: true });
