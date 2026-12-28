@@ -23,6 +23,9 @@ class SelectionTests(unittest.TestCase):
             "host": [], "package-inputs": [], "rust": ["wasm-posix-shared"],
         })
 
+    def test_image_scripts_are_type_checked_with_the_host(self):
+        self.assertIn("host", checks("images/vfs/scripts/opcache-fpm.ts")[0])
+
     def test_khronos_headers_run_their_provenance_check(self):
         for path in (
             "libc/musl-overlay/include/GLES3/gl3.h",

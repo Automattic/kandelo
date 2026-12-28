@@ -53,7 +53,7 @@ if (stream_get_meta_data($socket)['timed_out']) exit(1);
 
 const FCGI_MAX_RECORD_BYTES = 65_535;
 
-function frame(type: number, content = new Uint8Array()): Buffer {
+function frame(type: number, content: Uint8Array = new Uint8Array()): Buffer {
   const header = Buffer.alloc(8);
   header[0] = 1;
   header[1] = type;
