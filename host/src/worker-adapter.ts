@@ -123,6 +123,7 @@ import { NODE_WORKER_INIT_BY_MESSAGE } from "./node-worker-initialization";
 import { createNodeWorkerCodeCache, NODE_WORKER_CODE_BOOTSTRAP, type NodeWorkerCode } from "./node-worker-code-cache";
 import { compiledWorkerEntryIsCurrent } from "./compiled-worker-entry";
 import { postSparePreparation, SPARE_WORKERS, SpareWorkerPool } from "./spare-worker-pool";
+import { avoidWasmCodeCollectorCrash } from "./v8-wasm-code-gc";
 import type { DirectKernelPreparation } from "./kernel-worker";
 
 // Wasm guest stacks consume the embedding worker's native stack when engines
@@ -265,6 +266,7 @@ export class NodeWorkerAdapter implements WorkerAdapter {
     entryUrl?: URL,
     private readonly sourceOptions: { bundleSource?: boolean } = {},
   ) {
+    avoidWasmCodeCollectorCrash();
     // WHY: arbitrary custom entries may read workerData directly and do not
     // understand Kandelo's marker/message protocol. Only the built-in entry can
     // safely select the new transport without changing the public custom-entry
