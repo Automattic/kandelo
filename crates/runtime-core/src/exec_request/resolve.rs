@@ -1,5 +1,7 @@
 //! From a request to the program that will run.
 
+use alloc::{format, string::String};
+
 use wasm_posix_shared::Errno;
 
 use crate::exec_target::{self, Admission, PreparedExecOwner};
@@ -33,7 +35,15 @@ impl ProcessTable {
                     return Err(error);
                 }
                 Ok((target, Admission::Program)) => return Ok(target),
-                Ok((_, Admission::Refused(reasons))) => reasons.join("; "),
+                Ok((target, Admission::Refused(reasons))) => {
+                    match self.other_version(pid, token, target, expected_abi) {
+                        Some(refusal) => {
+                            self.tell_person(host, pid, &refusal);
+                            refusal
+                        }
+                        None => reasons.join("; "),
+                    }
+                }
                 Ok((_, Admission::Script(script))) => {
                     // The script's own set-ID bits are never applied: its file
                     // is given up before the interpreter's is looked up.
@@ -52,6 +62,39 @@ impl ProcessTable {
             let proc = self.get_mut(pid).ok_or(Errno::ESRCH)?;
             proc.exec_requests.get_mut(token)?.refusal = refusal;
             return Err(Errno::ENOEXEC);
+        }
+    }
+
+    /// What a person should know about a program that was built for another
+    /// version of Kandelo, or `None` for any other.
+    fn other_version(&self, pid: u32, token: u32, target: u32, expected_abi: u32) -> Option<String> {
+        let proc = self.get(pid)?;
+        let bytes = exec_target::artifact_bytes(proc, pid, target).ok()?;
+        let built_for = wasm_artifact::read_abi_version(bytes)?;
+        if i64::from(built_for) == i64::from(expected_abi) {
+            return None;
+        }
+        // A file's name may hold what a terminal takes for a command.
+        let name = String::from_utf8_lossy(&proc.exec_requests.get(token).ok()?.name)
+            .replace(char::is_control, "?");
+        Some(format!(
+            "{name} was built for another version of Kandelo (program ABI {built_for}, this one has \
+             {expected_abi}). Build it again, or install a current copy."
+        ))
+    }
+
+    /// Write `text` to the kernel log and to the terminal of `pid`.
+    ///
+    /// WHY the kernel writes to a terminal: `ENOEXEC` is all that a program
+    /// learns, and shells make "Exec format error" of it, or run the file as a
+    /// script. The BSDs' kernels tell the person the same way (`uprintf`).
+    fn tell_person(&self, host: &mut dyn HostIO, pid: u32, text: &str) {
+        crate::kmsg::klog(host, crate::kmsg::KlogSite::ProgramOfOtherVersion, format_args!("pid {pid}: {text}"));
+        let terminal = self.get(pid).and_then(crate::syscalls::terminal_of);
+        if let Some(pty) = terminal.and_then(crate::pty::get_pty)
+            && pty.master_refs != 0
+        {
+            pty.tell_person(&format!("Kandelo: {text}"));
         }
     }
 

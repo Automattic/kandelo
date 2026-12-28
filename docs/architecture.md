@@ -2013,8 +2013,11 @@ separate, unfinished work.
    where Linux allows several). The kernel then judges the program's exact bytes
    against the ABI-epoch artifact policy (a WebAssembly module, no legacy
    Asyncify, the expected ABI marker, the fork-instrumentation contract); a
-   refusal is `ENOEXEC`. A request that
-   finds no program keeps no file.
+   refusal is `ENOEXEC`. For a program built for another ABI, the kernel also
+   says so, with the program's name, in the kernel log and on the terminal of
+   the process that asked. It writes to the terminal because `ENOEXEC` is all
+   the caller learns, and a shell makes "Exec format error" of it or runs the
+   file as a script. A request that finds no program keeps no file.
 4. The host takes the request's final arguments and, with
    `kernel_exec_target_size` and `kernel_exec_target_read`, a copy of the exact
    bytes the kernel holds. It skips the copy when a running or recent program

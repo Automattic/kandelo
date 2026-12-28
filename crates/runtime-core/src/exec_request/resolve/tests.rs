@@ -98,6 +98,59 @@ fn a_program_is_found_and_gets_its_arguments_when_it_is_committed() {
 }
 
 #[test]
+fn a_person_is_told_of_a_program_built_for_another_version() {
+    let _table = crate::pty::test_table_lock();
+    crate::kmsg::reset_test_ring();
+    crate::kmsg::with_ring(|ring| ring.set_clock_baseline(0));
+    let mut machine = Machine::new();
+    let other = ABI_VERSION - 1;
+    let program = wat::parse_str(format!(
+        r#"(module (func (export "__abi_version") (result i32) i32.const {other}))"#
+    ))
+    .unwrap();
+    machine.host.add_executable(b"/bin/old\x1b[2J", 0o755, &program);
+    let refusal = format!(
+        "/bin/old?[2J was built for another version of Kandelo (program ABI {other}, this one has \
+         {ABI_VERSION}). Build it again, or install a current copy."
+    );
+    // Without a terminal, the kernel log and whoever asked for it still say so.
+    let token = machine.ask("/bin/old\x1b[2J", &["old"]);
+    assert_eq!(machine.resolve(token), Err(Errno::ENOEXEC));
+    assert_eq!(machine.entries(token, kind::KIND_EXEC_REFUSAL), [refusal.as_str()]);
+    let logged = crate::kmsg::with_ring(|ring| {
+        String::from_utf8(ring.read_at(ring.oldest_seq()).unwrap().text.to_vec()).unwrap()
+    });
+    assert_eq!(logged, format!("pid {}: {refusal}", machine.pid));
+
+    let terminal = crate::pty::alloc_pty(0, 0).unwrap();
+    let pty = crate::pty::get_pty(terminal).unwrap();
+    (pty.master_refs, pty.slave_refs) = (1, 1);
+    let proc = machine.table.get_mut(machine.pid).unwrap();
+    proc.open_descriptor(crate::ofd::FileType::PtySlave, 0, b"/dev/pts/0", 0, |_, _| Ok(terminal as i64)).unwrap();
+    let mut screen = || {
+        let mut bytes = [0; 512];
+        let count = crate::pty::get_pty(terminal).unwrap().master_read(&mut bytes);
+        String::from_utf8(bytes[..count].to_vec()).unwrap()
+    };
+    let token = machine.ask("/bin/old\x1b[2J", &["old"]);
+    assert_eq!(machine.resolve(token), Err(Errno::ENOEXEC));
+    assert_eq!(screen(), format!("Kandelo: {refusal}\r\n"));
+    // A shell that tries again at once does not repeat it, a later one does.
+    let token = machine.ask("/bin/old\x1b[2J", &["old"]);
+    assert_eq!(machine.resolve(token), Err(Errno::ENOEXEC));
+    assert_eq!(screen(), "");
+    crate::pty::get_pty(terminal).unwrap().slave_write(b"$ ");
+    let token = machine.ask("/bin/old\x1b[2J", &["old"]);
+    assert_eq!(machine.resolve(token), Err(Errno::ENOEXEC));
+    assert_eq!(screen(), format!("$ Kandelo: {refusal}\r\n"));
+    // Nothing about a file that is no program.
+    let token = machine.ask("/bin/text", &["text"]);
+    assert_eq!(machine.resolve(token), Err(Errno::ENOEXEC));
+    assert_eq!(screen(), "");
+    crate::pty::free_pty(terminal);
+}
+
+#[test]
 fn a_commit_installs_the_layout_the_host_made_the_memory_for() {
     use crate::process_layout::Limits;
     let limits = Limits { maximum_pages: 300, threads: 1 };

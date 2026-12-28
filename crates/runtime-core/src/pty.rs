@@ -2,6 +2,7 @@ extern crate alloc;
 
 use crate::terminal::TerminalState;
 use alloc::collections::VecDeque;
+use alloc::string::String;
 use core::cell::UnsafeCell;
 
 /// Maximum number of concurrent PTY pairs.
@@ -38,6 +39,8 @@ pub struct PtyPair {
     pub master_refs: u32,
     /// Number of open file descriptors referencing the slave side.
     pub slave_refs: u32,
+    /// The kernel's own last message, while nothing followed it.
+    last_message: Option<String>,
 }
 
 impl PtyPair {
@@ -53,6 +56,7 @@ impl PtyPair {
             locked: true, // locked until unlockpt()
             master_refs: 0,
             slave_refs: 0,
+            last_message: None,
         }
     }
 
@@ -223,6 +227,7 @@ impl PtyPair {
     /// data into the output buffer for the master to read.
     pub fn slave_write(&mut self, data: &[u8]) -> usize {
         if !data.is_empty() {
+            self.last_message = None;
             crate::epoll::notify(crate::epoll::Source::Pty(self.index, true), 0x41);
         }
         if !data.is_empty() && !self.master_has_data() {
@@ -240,6 +245,17 @@ impl PtyPair {
             }
         }
         data.len()
+    }
+
+    /// Write a line from the kernel to the person at this terminal, unless it
+    /// would only repeat the line before it. A shell can try the same thing
+    /// twice: `bash` calls `posix_spawn`, then `fork` and `execve`.
+    pub fn tell_person(&mut self, message: &str) {
+        if self.last_message.as_deref() != Some(message) {
+            self.slave_write(message.as_bytes());
+            self.slave_write(b"\n");
+            self.last_message = Some(String::from(message));
+        }
     }
 
     /// Read from the master side (reads slave's output).

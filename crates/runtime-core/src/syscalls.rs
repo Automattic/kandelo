@@ -3719,6 +3719,15 @@ fn open_fifo(proc: &mut Process, pipe_idx: usize, path: &[u8], oflags: u32) -> R
     install_fifo_open(proc, pipe_idx, prepared, fd_flags, side)
 }
 
+/// The process's terminal, which `/dev/tty` opens: the one it has a file
+/// descriptor of.
+pub(crate) fn terminal_of(proc: &Process) -> Option<usize> {
+    proc.fd_table.iter().find_map(|(_, entry)| {
+        let ofd = proc.ofd_table.get(entry.ofd_ref.0)?;
+        (ofd.file_type == FileType::PtySlave).then_some(ofd.host_handle as usize)
+    })
+}
+
 /// Publish one new PTY endpoint OFD as an fd, undoing both ownership layers
 /// if the descriptor table rejects publication.
 fn publish_pty_fd(proc: &mut Process, _host: &mut dyn HostIO, file_type: FileType, pty_idx: usize, status_flags: u32, fd_flags: u32, path: Vec<u8>) -> Result<i32, Errno> {
@@ -3846,10 +3855,7 @@ pub fn sys_open(
     // /dev/tty — open controlling terminal (alias for current session's PTY or stdin)
     if resolved == b"/dev/tty" {
         // Check if any open fd refers to a PTY slave — use that
-        let pty_idx = proc.fd_table.iter().find_map(|(_, entry)| {
-            let ofd = proc.ofd_table.get(entry.ofd_ref.0)?;
-            (ofd.file_type == FileType::PtySlave).then_some(ofd.host_handle as usize)
-        });
+        let pty_idx = terminal_of(proc);
         if let Some(pty_idx) = pty_idx {
             let status_flags = oflags & !CREATION_FLAGS;
             let fd_flags = oflags_to_fd_flags(oflags);
@@ -17959,10 +17965,7 @@ pub fn sys_openat(
 
     // /dev/tty — open controlling terminal
     if resolved == b"/dev/tty" {
-        let pty_idx = proc.fd_table.iter().find_map(|(_, entry)| {
-            let ofd = proc.ofd_table.get(entry.ofd_ref.0)?;
-            (ofd.file_type == FileType::PtySlave).then_some(ofd.host_handle as usize)
-        });
+        let pty_idx = terminal_of(proc);
         if let Some(pty_idx) = pty_idx {
             let status_flags = oflags & !CREATION_FLAGS;
             let fd_flags = oflags_to_fd_flags(oflags);

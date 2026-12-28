@@ -634,14 +634,16 @@ pub enum KlogSite {
     ProtectionNotEnforced,
     /// The Wasm engine reported an indirect call signature mismatch or null target.
     WasmIndirectCallTrap,
+    /// A program that was built for another version of Kandelo did not start.
+    ProgramOfOtherVersion,
 }
 
-const _: () = assert!((KlogSite::WasmIndirectCallTrap as u32) < KMSG_EVENT_CALLSITES);
+const _: () = assert!((KlogSite::ProgramOfOtherVersion as u32) < KMSG_EVENT_CALLSITES);
 
 impl KlogSite {
     /// Every site, for tests that must hold for all of them.
     #[cfg(test)]
-    pub(crate) const ALL: [KlogSite; 12] = [
+    pub(crate) const ALL: [KlogSite; 13] = [
         KlogSite::BootIdentity,
         KlogSite::RootImageMounted,
         KlogSite::DeviceFirstOpen,
@@ -654,6 +656,7 @@ impl KlogSite {
         KlogSite::HostCapabilityUnavailable,
         KlogSite::ProtectionNotEnforced,
         KlogSite::WasmIndirectCallTrap,
+        KlogSite::ProgramOfOtherVersion,
     ];
 
     /// The limiter slot this site owns.
@@ -675,7 +678,8 @@ impl KlogSite {
             | KlogSite::MmapFileUnreadable
             | KlogSite::HostCapabilityUnavailable
             | KlogSite::ProtectionNotEnforced
-            | KlogSite::WasmIndirectCallTrap => LOG_WARNING,
+            | KlogSite::WasmIndirectCallTrap
+            | KlogSite::ProgramOfOtherVersion => LOG_WARNING,
         }
     }
 }

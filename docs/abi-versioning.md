@@ -12,6 +12,10 @@ this, the project maintains:
 3. A CI check that refuses to let the snapshot drift from source, and
    refuses no-bump snapshot changes unless they are narrowly additive.
 
+A binary of another version does not start: `execve` and `posix_spawn` give
+`ENOEXEC`. The kernel says why, with the binary's name and both versions, on
+the caller's terminal and in the kernel log.
+
 **Agents and humans alike: do not change the kernel ABI incompatibly
 without bumping `ABI_VERSION`.** The check is structural, not a
 convention — CI enforces it.
