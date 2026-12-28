@@ -174,7 +174,8 @@ dub run --skip-registry=all --force
 ```
 
 The Node acceptance runner creates a partial guest image with both SDKs. It
-checks binary128 at compile time, fetches the dependency into an empty
+checks binary128 at compile time, compiles with debug information and
+without naming the program, fetches the dependency into an empty
 cache, runs the project, which starts a child process, and its unit test, and verifies the ABI digest on
 both generated executables. It then boots the saved guest filesystem with
 network egress disabled and forces a rebuild from the cached source.
