@@ -1,0 +1,94 @@
+# Purpose: an embedding option, JS::PrefableCompileOptions::
+# setSingletonLiterals(false), that makes run-once code create a fresh
+# object for each evaluation of a constant object or array literal instead
+# of sharing one object owned by the script. js/public/CompileOptions.h
+# adds the option, on by default so SpiderMonkey's behavior is unchanged,
+# and BytecodeEmitter::checkSingletonContext honors it.
+#
+# Reason: module top-level code is always run-once
+# (CompileOptions::setModule), and there a literal such as
+# { name: 'collected' } compiles to JSOp::Object: the script owns the one
+# object, which stays reachable until the module finishes evaluating.
+# V8 creates a fresh object every time, and Node code and tests rely on a
+# dropped literal becoming collectable while the module still runs.
+# parallel/test-process-finalization drops one, collects garbage and
+# expects its WeakRef to be empty. Every public module compile entry point
+# sets run-once itself, so an embedding cannot avoid it.
+#
+# Justification: ECMAScript lets an engine keep objects alive, so this is
+# a lifetime choice, not a defect. With the option off, such a literal
+# compiles to the bytecode function code already gets for it; its value,
+# shape and semantics are unchanged, and only its identity per evaluation
+# and its lifetime differ. Embeddings that leave the option on are
+# unaffected.
+#
+# Exit: drop when SpiderMonkey stops sharing literal objects in run-once
+# code, or gains an equivalent public option.
+--- a/js/public/CompileOptions.h
++++ b/js/public/CompileOptions.h
+@@ -132,6 +132,7 @@ class JS_PUBLIC_API PrefableCompileOptions {
+             JS::Prefs::experimental_explicit_resource_management()),
+ #endif
+         sourcePhaseImports_(JS::Prefs::experimental_source_phase_imports()),
++        singletonLiterals_(true),
+         throwOnAsmJSValidationFailure_(false) {
+   }
+
+@@ -151,6 +152,18 @@ class JS_PUBLIC_API PrefableCompileOptions {
+     return *this;
+   }
+
++  // Whether run-once code may compile a literal whose keys and values are all
++  // constants to a single object owned by the script (JSOp::Object), instead
++  // of creating a fresh object each time the literal is evaluated. The shared
++  // object lives as long as the script, so an embedding whose programs expect
++  // a dropped literal to become collectable while the script still runs can
++  // turn this off.
++  bool singletonLiterals() const { return singletonLiterals_; }
++  PrefableCompileOptions& setSingletonLiterals(bool enabled) {
++    singletonLiterals_ = enabled;
++    return *this;
++  }
++
+   // Enable/disable support for parsing '//(#@) source(Mapping)?URL=' pragmas.
+   bool sourcePragmas() const { return sourcePragmas_; }
+   PrefableCompileOptions& setSourcePragmas(bool flag) {
+@@ -191,6 +204,7 @@ class JS_PUBLIC_API PrefableCompileOptions {
+     PrintFields_(explicitResourceManagement_);
+ #  endif
+     PrintFields_(sourcePhaseImports_);
++    PrintFields_(singletonLiterals_);
+ #  undef PrintFields_
+
+     switch (asmJSOption_) {
+@@ -227,6 +241,8 @@ class JS_PUBLIC_API PrefableCompileOptions {
+
+   bool sourcePhaseImports_ : 1;
+
++  bool singletonLiterals_ : 1;
++
+   // ==== asm.js options. ====
+   bool throwOnAsmJSValidationFailure_ : 1;
+
+@@ -419,6 +435,9 @@ class JS_PUBLIC_API TransitiveCompileOptions {
+   bool sourcePhaseImports() const {
+     return prefableOptions_.sourcePhaseImports();
+   }
++  bool singletonLiterals() const {
++    return prefableOptions_.singletonLiterals();
++  }
+   bool throwOnAsmJSValidationFailure() const {
+     return prefableOptions_.throwOnAsmJSValidationFailure();
+   }
+--- a/js/src/frontend/BytecodeEmitter.cpp
++++ b/js/src/frontend/BytecodeEmitter.cpp
+@@ -1375,7 +1375,8 @@ bool BytecodeEmitter::isInLoop() const {
+
+ bool BytecodeEmitter::checkSingletonContext() const {
+   MOZ_ASSERT_IF(sc->treatAsRunOnce(), sc->isTopLevelContext());
+-  return sc->treatAsRunOnce() && !isInLoop();
++  return sc->treatAsRunOnce() && !isInLoop() &&
++         compilationState.input.options.singletonLiterals();
+ }
+
+ bool BytecodeEmitter::needsImplicitThis() const {

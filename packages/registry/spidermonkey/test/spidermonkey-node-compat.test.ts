@@ -1143,6 +1143,36 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     expect(result.stdout.trim()).toBe("true bar true");
   }, DEFAULT_TEST_TIMEOUT);
 
+  // V8 creates a fresh object each time a literal is evaluated, so a
+  // module-level literal the module drops can be collected while the module
+  // is still evaluating. Node's upstream test reads one through a WeakRef:
+  // https://github.com/nodejs/node/blob/v26.13.0/test/fixtures/process/finalization-cleanup.mjs
+  // Host Node 24 prints "true true".
+  it("collects dropped module-level literals before the module finishes", async () => {
+    const result = await runCentralizedProgram({
+      programPath: nodeWasm!,
+      programModule: nodeModule,
+      argv: [
+        "node",
+        "--expose-gc",
+        "--input-type=module",
+        "-e",
+        [
+          "let o = { name: 'x' };",
+          "let a = [1, 2];",
+          "const ro = new WeakRef(o), ra = new WeakRef(a);",
+          "o = a = undefined;",
+          "await new Promise((resolve) => setImmediate(resolve));",
+          "gc();",
+          "console.log(ro.deref() === undefined, ra.deref() === undefined);",
+        ].join("\n"),
+      ],
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.trim()).toBe("true true");
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("prints ES module main error messages before SpiderMonkey stacks", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "sm-node-esm-error-"));
     const pkgDir = join(tempDir, "pkg");
