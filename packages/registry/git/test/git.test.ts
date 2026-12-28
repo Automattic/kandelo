@@ -22,7 +22,6 @@ import {
 import { createServer, type Server } from "node:http";
 import { execSync, spawn } from "node:child_process";
 import { runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
-import { FetchNetworkBackend } from "../../../../host/src/networking/fetch-backend";
 import { TlsNetworkBackend } from "../../../../host/src/networking/tls-network-backend";
 import { tryResolveBinary } from "../../../../host/src/binary-resolver";
 import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
@@ -154,7 +153,7 @@ describe.skipIf(!hasGit)("Git", () => {
  * 3. Serves the repo via a local Node.js HTTP server
  * 4. Wasm git clones from a host-only test alias
  *
- * The FetchNetworkBackend converts git's raw TCP socket operations into
+ * TlsNetworkBackend converts git's raw TCP socket operations into
  * fetch() calls. git-remote-http (fork+exec'd by git) handles the HTTP
  * transport protocol.
  */
@@ -233,8 +232,8 @@ describe.skipIf(!hasGit || !hasGitRemoteHttp)("Git HTTP clone", () => {
     { timeout: 60_000 },
     async () => {
       const io = createOwnedGuestIo(guestRoot);
-      io.network = new FetchNetworkBackend({
-        hostAliases: { [hostAlias]: "127.0.0.1" },
+      io.network = new TlsNetworkBackend({
+        dnsAliases: { [hostAlias]: `http://127.0.0.1:${httpPort}` },
       });
 
       const cloneDir = `/clone-${Date.now()}`;

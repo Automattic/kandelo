@@ -43,7 +43,6 @@ host/test/browser-worker-adapter.test.ts	source-only
 host/test/browser-worker-node-globals.test.ts	source-only
 host/test/bun-extract-guest.test.ts	prepared-product
 host/test/bun-run-guest.test.ts	prepared-product
-host/test/byte-range-fetch.test.ts	source-only
 host/test/cage-smoke.test.ts	prepared-product
 host/test/cargo-in-guest.test.ts	prepared-product
 host/test/catch-ref-fresh-worker.test.ts	prepared-product
@@ -136,7 +135,6 @@ host/test/exec-while-thread-runs.test.ts	prepared-product
 host/test/exec.test.ts	prepared-product
 host/test/extended-shell-image.test.ts	prepared-product
 host/test/fchmodat-gnulib-probe.test.ts	prepared-product
-host/test/fetch-backend.test.ts	source-only
 host/test/fifo-lifecycle-guest.test.ts	prepared-product
 host/test/file-read-buffer.test.ts	source-only
 host/test/filesystem-layout.test.ts	prepared-product
@@ -625,6 +623,7 @@ host/test/time-provider.test.ts	source-only
 host/test/timerfd-signalfd-scratch.test.ts	prepared-product
 host/test/timerfd-wake-latency.test.ts	prepared-product
 host/test/tls-network-backend-real-client.test.ts	prepared-product
+host/test/tls-network-backend.test.ts	source-only
 host/test/transfer-kernel-wait.test.ts	prepared-product
 host/test/trap-signals.test.ts	source-only
 host/test/udp-between-processes.test.ts	prepared-product

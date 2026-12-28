@@ -1,0 +1,1 @@
+**Embedders: two unused network helpers are gone.** `FetchNetworkBackend` (with `FetchBackendOptions`) and `fetchByteRange` (with `ByteRange` and `ByteRangeFetchResult`) are no longer exported by the host package. Nothing in Kandelo used them. Browser machines keep reaching the web as before.

@@ -4,7 +4,7 @@ import type { NetworkAddress, NetworkIO, UdpDatagram, UdpReceiveTarget } from ".
 import { EgressLink } from "./egress-link";
 import { NodeUdpNat } from "./node-udp-nat";
 import { lookup } from "dns";
-import { EagainError } from "./fetch-backend";
+import { EagainError } from "./eagain-error";
 import { parseNumericIpv4Hostname, validateDnsHostname } from "./hostname";
 import { NET_READINESS } from "../generated/abi";
 
@@ -59,8 +59,7 @@ export function dnsLookupFailureErrno(err: { code?: unknown } | null | undefined
  * `connect`/`data`/`error` callbacks that we'd be waiting for — classic
  * intra-thread deadlock.
  *
- * Instead we mirror `FetchNetworkBackend`: kick off the I/O asynchronously,
- * stash the state, and throw `EagainError` (errno 11) from `recv` when no
+ * Instead, we start the I/O asynchronously, stash the state, and throw `EagainError` (errno 11) from `recv` when no
  * data is buffered yet. The kernel maps that to `-EAGAIN`, the wasm program's
  * `O_NONBLOCK` socket sees it, the QuickJS event loop yields back to libuv,
  * the network event fires, the buffer fills, and the program's next poll

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { EagainError } from "../src/networking/fetch-backend";
+import { EagainError } from "../src/networking/eagain-error";
 import {
   LocalVirtualNetwork,
   VIRTUAL_NETWORK_ERRNO,

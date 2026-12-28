@@ -2791,9 +2791,7 @@ slice. An entity-tag `If-Range` is confirmed against the proxy-exposed
 so through the browser a date `If-Range` always takes the full-request path.
 `If-Range` without `Range` is meaningless and is dropped, as servers must
 ignore it. Several `If-Range` fields are joined, as Fetch joins them, and
-never match. Kandelo's own multi-read code, which issues no `If-Range`, passes
-the ETag it already saw to `fetchByteRange()` as `entityTag` and fails the
-read if an answer carries a different one.
+never match.
 
 **Development (`__kandelo_cors_proxy`).** The Vite relay implements the same
 profile. Its server-side Fetch requests explicitly use `same-origin` mode;
@@ -2833,15 +2831,10 @@ that signal pending, including in a plain pass-through worker. A direct
 abort of a relay request cancels upstream in both engines.
 
 **Reading an answer.** A `200` answer to a ranged request is legal HTTP: any
-server or relay may ignore `Range`. Kandelo code that issues a ranged read
-must use `fetchByteRange()` from `host/src/networking/byte-range-fetch.ts`.
-It returns `partial` only for a `206` whose `Content-Range` answers the range
-requested: the exact bounded range (clamped to the entity's end), the final
-bytes for a suffix range, or a run starting at the requested position for an
-open-ended range. Its `bytes()` rejects a body of the wrong length. A `200`
-becomes `whole-entity`, a body that starts at offset 0 and is never the
-slice. Any other answer, including a `206` for a different range or with a
-different `ETag` than `entityTag`, becomes `failed`.
+server or relay may ignore `Range`, and its body then starts at offset 0. Code
+that issues a ranged read must check that a `206`'s `Content-Range` answers the
+range it asked for and that the body has that length, and must never take the
+first bytes of a `200` for the slice.
 
 Guest HTTP(S) requests reach the proxy through the same profile and get the
 relayed status unchanged. The Node.js host never projects guest requests; it

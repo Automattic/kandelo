@@ -7,7 +7,7 @@ import type {
   UdpDatagram,
   UdpReceiveTarget,
 } from "../types";
-import { EagainError } from "./fetch-backend";
+import { EagainError } from "./eagain-error";
 import { parseNumericIpv4Hostname, validateDnsHostname } from "./hostname";
 import { NET_READINESS } from "../generated/abi";
 

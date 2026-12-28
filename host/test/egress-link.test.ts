@@ -1,12 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { FetchNetworkBackend } from "../src/networking/fetch-backend";
 import { TcpNetworkBackend } from "../src/networking/tcp-backend";
 import { TlsNetworkBackend } from "../src/networking/tls-network-backend";
 import type { NetworkIO } from "../src/types";
 
 const receiver = { receive: () => 0 };
 const backends: [string, () => NetworkIO][] = [
-  ["browser fetch", () => new FetchNetworkBackend()],
   ["browser TLS", () => new TlsNetworkBackend()],
   ["Node sockets", () => new TcpNetworkBackend()],
 ];
@@ -35,7 +33,7 @@ describe.each(backends)("the %s egress link", (_name, create) => {
 
 describe("fetch-backed streams", () => {
   it("report this machine's side of the NAT from getsockname", () => {
-    const network = new FetchNetworkBackend();
+    const network = new TlsNetworkBackend();
     const remote = network.getaddrinfo("example.com");
     network.connect(1, remote, 80);
     network.connect(2, remote, 80, { addr: new Uint8Array([10, 0, 2, 15]), port: 40000 });

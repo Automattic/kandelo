@@ -1,5 +1,5 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
-import { FetchNetworkBackend, EagainError } from "../src/networking/fetch-backend";
+import { EagainError } from "../src/networking/eagain-error";
 import { TlsNetworkBackend, type TlsMitmConnection } from "../src/networking/tls-network-backend";
 import { NET_READINESS } from "../src/generated/abi";
 
@@ -190,13 +190,10 @@ async function waitForReadable(
   throw new Error("timed out waiting for readable bytes");
 }
 
-it.each([
-  ["plain Fetch", () => new FetchNetworkBackend()],
-  ["TLS adapter on a cleartext port", () => new TlsNetworkBackend()],
-] as const)("waits for the full LF-delimited request body with %s", async (_name, makeBackend) => {
+it("waits for the full LF-delimited request body", async () => {
   const fetchMock = vi.fn().mockResolvedValue(new Response("legacy request"));
   vi.stubGlobal("fetch", fetchMock);
-  const backend = makeBackend();
+  const backend = new TlsNetworkBackend();
   backend.connect(1, backend.getaddrinfo("example.test"), 80);
   try {
     backend.send(
@@ -222,7 +219,7 @@ it.each([
 it("rejects mixed request-head line endings before dispatching a Fetch request", () => {
   const fetchMock = vi.fn();
   vi.stubGlobal("fetch", fetchMock);
-  const backend = new FetchNetworkBackend();
+  const backend = new TlsNetworkBackend();
   backend.connect(1, backend.getaddrinfo("example.test"), 80);
   try {
     expect(() => backend.send(
@@ -236,14 +233,14 @@ it("rejects mixed request-head line endings before dispatching a Fetch request",
   }
 });
 
-describe("FetchNetworkBackend", () => {
+describe("TlsNetworkBackend on a cleartext port", () => {
   afterEach(() => {
     vi.restoreAllMocks();
   });
 
   describe("getaddrinfo", () => {
     it("returns a 4-byte address for DNS names that can be deferred to fetch", () => {
-      const backend = new FetchNetworkBackend();
+      const backend = new TlsNetworkBackend();
       const addr = backend.getaddrinfo("example.com");
       expect(addr.length).toBe(4);
       // 198.18.0.0/15: never routed on the internet, and clear of a
@@ -253,75 +250,32 @@ describe("FetchNetworkBackend", () => {
     });
 
     it("never gives two names the same address", () => {
-      const backend = new FetchNetworkBackend();
+      const backend = new TlsNetworkBackend();
       const seen = new Set<string>();
       for (let i = 0; i < 2000; i++) seen.add(Array.from(backend.getaddrinfo(`host-${i}.example`)).join("."));
       expect(seen.size).toBe(2000);
     });
 
     it("returns deterministic results for same hostname", () => {
-      const backend = new FetchNetworkBackend();
+      const backend = new TlsNetworkBackend();
       const addr1 = backend.getaddrinfo("example.com");
       const addr2 = backend.getaddrinfo("example.com");
       expect(addr1).toEqual(addr2);
-    });
-
-    it("returns numeric IPv4 literals without synthesizing a DNS address", () => {
-      const backend = new FetchNetworkBackend();
-      expect(Array.from(backend.getaddrinfo("2130706433"))).toEqual([127, 0, 0, 1]);
-      expect(Array.from(backend.getaddrinfo("127.1"))).toEqual([127, 0, 0, 1]);
-      expect(Array.from(backend.getaddrinfo("127.1.1"))).toEqual([127, 1, 0, 1]);
-      expect(Array.from(backend.getaddrinfo("127.0.0.1"))).toEqual([127, 0, 0, 1]);
-    });
-
-    it("rejects malformed numeric IPv4 literals", () => {
-      const backend = new FetchNetworkBackend();
-      expect(() => backend.getaddrinfo("4294967296")).toThrow("ENOENT");
-      expect(() => backend.getaddrinfo("1..2")).toThrow("ENOENT");
-      expect(() => backend.getaddrinfo("9999.9999.9999.9999")).toThrow("ENOENT");
-      expect(() => backend.getaddrinfo("1.2.3.256")).toThrow("ENOENT");
-    });
-
-    it("rejects syntactically invalid DNS names", () => {
-      const backend = new FetchNetworkBackend();
-      expect(backend.getaddrinfo("example.com.")).toHaveLength(4);
-      expect(() => backend.getaddrinfo(".toto.toto.toto")).toThrow("ENOENT");
-      expect(() => backend.getaddrinfo(`www.${"x".repeat(100)}.com`)).toThrow("ENOENT");
-    });
-
-    it("rejects the reserved invalid zone without rejecting unqualified names", () => {
-      const backend = new FetchNetworkBackend();
-      expect(backend.getaddrinfo("dummy-host-name").length).toBe(4);
-      expect(() => backend.getaddrinfo("totes.invalid")).toThrow("ENOENT");
-    });
-
-    it("allows explicitly aliased unqualified names", () => {
-      const backend = new FetchNetworkBackend({
-        hostAliases: { registry: "registry.npmjs.org" },
-      });
-      expect(backend.getaddrinfo("registry").length).toBe(4);
     });
   });
 
   describe("connect", () => {
     it("succeeds for port 80", () => {
-      const backend = new FetchNetworkBackend();
+      const backend = new TlsNetworkBackend();
       expect(() => {
         backend.connect(1, new Uint8Array([93, 184, 216, 34]), 80);
-      }).not.toThrow();
-    });
-
-    it("succeeds for port 443 (uses https:// scheme for fetch)", () => {
-      const backend = new FetchNetworkBackend();
-      expect(() => {
-        backend.connect(1, new Uint8Array([93, 184, 216, 34]), 443);
       }).not.toThrow();
     });
   });
 
   describe("close", () => {
     it("cleans up connection state", () => {
-      const backend = new FetchNetworkBackend();
+      const backend = new TlsNetworkBackend();
       backend.connect(1, new Uint8Array([93, 184, 216, 34]), 80);
       backend.close(1);
       expect(() => backend.recv(1, 100, 0)).toThrow();
@@ -330,7 +284,7 @@ describe("FetchNetworkBackend", () => {
 
   describe("recv without send", () => {
     it("throws EAGAIN when no fetch has completed", () => {
-      const backend = new FetchNetworkBackend();
+      const backend = new TlsNetworkBackend();
       backend.connect(1, new Uint8Array([93, 184, 216, 34]), 80);
       expect(() => backend.recv(1, 100, 0)).toThrow(EagainError);
     });
@@ -338,7 +292,7 @@ describe("FetchNetworkBackend", () => {
 
   describe("readiness", () => {
     it("reports facts only — a fresh connection accepts a write and has nothing to read", () => {
-      const backend = new FetchNetworkBackend();
+      const backend = new TlsNetworkBackend();
       backend.connect(1, new Uint8Array([93, 184, 216, 34]), 80);
       // No `events` argument exists to echo back: this backend can no longer
       // claim readiness the caller merely asked about. It reports that the
@@ -353,7 +307,7 @@ describe("FetchNetworkBackend", () => {
       // used to report POLLHUP here, alongside an unconditional POLLOUT —
       // a pair POSIX calls mutually exclusive.
       vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("hi")));
-      const backend = new FetchNetworkBackend();
+      const backend = new TlsNetworkBackend();
       const addr = backend.getaddrinfo("example.com");
       backend.connect(1, addr, 80);
       backend.send(
@@ -371,60 +325,11 @@ describe("FetchNetworkBackend", () => {
     });
   });
 
-  it("honors MSG_PEEK without consuming buffered response bytes", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("hello")));
-    const backend = new FetchNetworkBackend();
-    const addr = backend.getaddrinfo("example.com");
-    backend.connect(1, addr, 80);
-    backend.send(
-      1,
-      encoder.encode("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n"),
-      0,
-    );
-
-    const first = decoder.decode(await recvWhenReady(backend, 1));
-    expect(first).toContain("hello");
-
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("world")));
-    backend.send(
-      1,
-      encoder.encode("GET /2 HTTP/1.1\r\nHost: example.com\r\n\r\n"),
-      0,
-    );
-    await waitForReadable(backend, 1);
-    const peeked = decoder.decode(backend.recv(1, 4, MSG_PEEK));
-    const consumed = decoder.decode(backend.recv(1, 4, 0));
-    expect(peeked).toBe(consumed);
-  });
-
-  describe("hostAliases", () => {
-    it("rewrites the fetch target while preserving the request port", () => {
-      const fetchMock = vi
-        .spyOn(globalThis, "fetch")
-        .mockResolvedValue(new Response("ok"));
-      const backend = new FetchNetworkBackend({
-        hostAliases: { "guest-host.test": "127.0.0.1" },
-      });
-      const addr = backend.getaddrinfo("guest-host.test");
-      backend.connect(1, addr, 8080);
-
-      const request = new TextEncoder().encode(
-        "GET /repo/info/refs HTTP/1.1\r\nHost: guest-host.test:8080\r\n\r\n",
-      );
-      expect(backend.send(1, request, 0)).toBe(request.length);
-
-      expect(fetchMock).toHaveBeenCalledWith(
-        "http://127.0.0.1:8080/repo/info/refs",
-        expect.any(Object),
-      );
-    });
-  });
-
   it("keeps repeated guest fields for direct Fetch and uses the last Host occurrence", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response("ok"));
     installRecordingHeaders();
     vi.stubGlobal("fetch", fetchMock);
-    const backend = new FetchNetworkBackend();
+    const backend = new TlsNetworkBackend();
     const addr = backend.getaddrinfo("example.com");
     backend.connect(1, addr, 80);
 
@@ -442,46 +347,6 @@ describe("FetchNetworkBackend", () => {
     expectAppendCalls(options.headers as Headers, [
       ["X-Repeat", "first"],
       ["x-repeat", "second"],
-    ]);
-  });
-
-  it("projects only the fallback Fetch after a direct Fetch failure", async () => {
-    const fetchMock = vi.fn()
-      .mockRejectedValueOnce(new TypeError("CORS blocked"))
-      .mockResolvedValueOnce(new Response("proxied"));
-    installRecordingHeaders();
-    vi.stubGlobal("fetch", fetchMock);
-    const backend = new FetchNetworkBackend({
-      corsProxy: {
-        url: "https://proxy.example/?",
-        allowedRequestHeaderNames: ["X-Repeat"],
-        allowAnonymousGetHeaderOmission: true,
-      },
-    });
-    const addr = backend.getaddrinfo("example.com");
-    backend.connect(1, addr, 80);
-
-    backend.send(1, encoder.encode(
-      "GET /fallback HTTP/1.1\r\n" +
-      "Host: example.com\r\n" +
-      "X-Repeat: first\r\n" +
-      "x-repeat: second\r\n" +
-      "X-Blocked: direct-only\r\n\r\n",
-    ), 0);
-    await recvWhenReady(backend, 1);
-
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(fetchMock.mock.calls[0][0]).toBe("http://example.com/fallback");
-    expectAppendCalls((fetchMock.mock.calls[0][1] as RequestInit).headers as Headers, [
-      ["X-Repeat", "first"],
-      ["x-repeat", "second"],
-      ["X-Blocked", "direct-only"],
-    ]);
-    expect(fetchMock.mock.calls[1][0]).toBe("https://proxy.example/?http://example.com/fallback");
-    // The session transport clones Headers before Fetch. Inspect the fields
-    // sent over that boundary: cloning preserves values, not append history.
-    expect(Array.from((fetchMock.mock.calls[1][1] as RequestInit).headers as Headers)).toEqual([
-      ["x-repeat", "first, second"],
     ]);
   });
 });

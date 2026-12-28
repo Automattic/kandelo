@@ -1972,7 +1972,7 @@ Add deterministic deferred-write/close tests. Do not suppress browser page
 errors in activity tests or treat an error-free game render as proof that
 the download's asynchronous owners finished successfully.
 
-**Files:** `packages/registry/openssl/src/tls/1_2/connection.ts`,
+**Files:** `host/src/networking/tls/1_2/connection.ts`,
 `host/src/networking/tls-network-backend.ts`.
 
 ### Honor listener backlog and define accept preparation headroom

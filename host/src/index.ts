@@ -20,13 +20,10 @@ export type {
   StatResult,
   StatfsResult,
 } from "./types";
-export { TcpNetworkBackend, FetchNetworkBackend } from "./networking";
-export { BrowserCorsProxy, fetchByteRange, validateBrowserCorsProxyConfig } from "./networking";
+export { TcpNetworkBackend } from "./networking";
+export { BrowserCorsProxy, validateBrowserCorsProxyConfig } from "./networking";
 export type {
   BrowserCorsProxyConfig,
-  ByteRange,
-  ByteRangeFetchResult,
-  FetchBackendOptions,
   HttpHeaderOccurrence,
   HttpRequest,
   HttpResponse,
