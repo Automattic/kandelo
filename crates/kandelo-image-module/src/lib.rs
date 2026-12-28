@@ -1454,11 +1454,9 @@ pub unsafe extern "C" fn sm_register_lazy_file(
 ///
 /// # Why a POLICY and not a `statfs`
 ///
-/// The builders' `assertVfsImageHeadroom` reads `statfs`, multiplies free
-/// blocks by block size, compares two numbers and formats a message. Exposing
-/// `statfs` would have been one line and would have left that arithmetic and
-/// that judgement in TypeScript — moving a syscall rather than a decision, and
-/// leaving the host doing MORE work.
+/// Exposing `statfs` would have been one line and would have left the
+/// arithmetic and the judgement in TypeScript — moving a syscall rather than a
+/// decision, and leaving the host doing MORE work.
 ///
 /// `image_policy::check_headroom` already performs exactly this computation
 /// over `KandeloImageFs::statfs`, so what crosses the boundary is the verdict plus the
@@ -1469,10 +1467,7 @@ pub unsafe extern "C" fn sm_register_lazy_file(
 ///
 /// The module ABI does not grow WITHOUT AN ARGUMENT, and the argument here is
 /// that the host ends up doing less: a primitive and a computation in
-/// TypeScript become one verdict. It is also what lets
-/// `vfs-image-helpers.ts` — the funnel every builder reaches the format
-/// through — be typed against an interface (`VfsImageFilesystem`) rather than
-/// an implementation.
+/// TypeScript become one verdict.
 ///
 /// # Safety
 /// `out_ptr`/`out_len` must describe a writable range when `out_len` is nonzero.

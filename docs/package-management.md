@@ -515,7 +515,7 @@ What each producer step does to keep its bytes a function of its inputs:
 
 - **File metadata.** The image writer stamps every inode with
   `SOURCE_DATE_EPOCH`, or `KANDELO_REFERENCE_EPOCH_SECONDS` when unset
-  (`images/vfs/scripts/vfs-image-helpers.ts`). The Nix dev shell sets
+  (`tools/xtask/src/vfs_image_build.rs`). The Nix dev shell sets
   `SOURCE_DATE_EPOCH=315532800` (1980-01-01), so that is the instant package
   builds ship. The image module's live tree carries the reference instant
   instead, so any build step that boots Kandelo and records timestamps must

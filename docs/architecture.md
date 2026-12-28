@@ -4984,7 +4984,7 @@ from the canonical rootfs (`images/vfs/lib/rootfs-etc-overlay.ts`).
 | Shell | `shell.kandelo-disk` | resolver-owned `packages/registry/shell/build-shell.sh` from the reviewed package closure | `kernel.spawnFromVfs` → image-owned Bash |
 
 Build scripts are in `images/vfs/scripts/` and share common helpers
-(`vfs-image-helpers.ts` for write primitives and publication checks,
+(`vfs-image-helpers.ts` for write primitives,
 `dinit-image-helpers.ts` for the dinit binary, standard rootfs files and
 service files). The Node counterparts of the service demos consume these same
 images: they write transient runtime configuration into a private copy of the

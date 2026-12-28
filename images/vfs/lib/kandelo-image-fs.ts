@@ -819,8 +819,7 @@ export class KandeloImageFs {
   }
 
   /**
-   * Read into `buf`. `position` of `null` means "from the handle's cursor",
-   * matching the callers in `vfs-image-helpers.ts`.
+   * Read into `buf`. `position` of `null` means "from the handle's cursor".
    */
   read(handle: number, buf: Uint8Array, position: number | null, length: number): number {
     const open = this.openFiles.get(handle);
