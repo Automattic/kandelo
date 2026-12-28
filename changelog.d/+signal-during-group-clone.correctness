@@ -1,0 +1,1 @@
+**A signal that a program handles can no longer cost it a new thread in a memory group.** If it came just as `pthread_create` ran, the thread was made but never started, in rare cases.

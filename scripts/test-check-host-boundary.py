@@ -5,20 +5,6 @@ import unittest
 
 check = runpy.run_path(str(Path(__file__).with_name("check-host-boundary.py")))
 
-WORKER = """
-const HOST_CALLS: ReadonlySet<number> = new Set([
-  SYS_FORK, // not SYS_OLD
-]);
-class Worker {
-  #handleSyscallInner(
-    channel: Channel,
-  ): void {
-    if (!HOST_CALLS.has(syscallNr)) return;
-    if (syscallNr === ABI_SYSCALLS.Later) return;
-  }
-  trace() { return SYS_UNRELATED; }
-}
-"""
 SNAPSHOT = {
     "kernel_imports": [
         {"name": "memory", "kind": "memory"},
@@ -35,15 +21,13 @@ without = "Fails."
 memory = { signature = "memory", why = "Bytes." }
 host_read = { signature = "(i32) -> (i32)", why = "Reads." }
 [group.calls]
-SYS_FORK = "Forks."
 SYS_SPAWN = "Spawns."
-"ABI_SYSCALLS.Later" = "Waits."
 """
 
 
 def problems(text):
     entries, found = check["listed"](text)
-    return found + check["differences"](entries, check["needed"](SNAPSHOT, WORKER))
+    return found + check["differences"](entries, check["needed"](SNAPSHOT))
 
 
 class HostBoundaryTests(unittest.TestCase):
@@ -52,7 +36,7 @@ class HostBoundaryTests(unittest.TestCase):
 
     def test_each_mismatch_is_named(self):
         for old, new, expected in (
-            ('SYS_FORK = "Forks."\n', "", 'call SYS_FORK: not listed'),
+            ('SYS_SPAWN = "Spawns."\n', "", 'call SYS_SPAWN: not listed'),
             ('"Reads."', '" "', "import host_read: say what it is for"),
             ("(i32) -> (i32)", "(i64) -> (i32)", "import host_read: is now (i32) -> (i32)"),
             ("[group.calls]", '[group.calls]\nSYS_OLD = "Was."', "call SYS_OLD: the kernel no longer needs it"),

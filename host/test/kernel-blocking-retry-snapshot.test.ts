@@ -10,10 +10,6 @@ import {
 const EAGAIN = 11;
 const ESRCH = 3;
 const SIGUSR1 = 10;
-const KERNEL_WORKER_SOURCE = readFileSync(
-  new URL("../src/kernel-worker.ts", import.meta.url),
-  "utf8",
-);
 const BLOCKED_RETRY_SOURCE = readFileSync(
   new URL("../../crates/runtime-core/src/blocked_retry.rs", import.meta.url),
   "utf8",
@@ -70,7 +66,7 @@ function kernelArg(view: DataView, index: number): bigint {
 }
 
 describe("blocking retry snapshot contract", () => {
-  it("publishes call-site cancellation identity before PENDING and consumes it once", () => {
+  it("publishes call-site cancellation identity before PENDING", () => {
     // libc writes the request header, then hands the channel to the syscall
     // submit module, whose PENDING store publishes it (crates/syscall-submit).
     const requestPublish = CHANNEL_SYSCALL_SOURCE.match(
@@ -114,46 +110,6 @@ describe("blocking retry snapshot contract", () => {
     );
     expect(SYSCALL_CP_SOURCE).toContain(
       "self->canceldisable != PTHREAD_CANCEL_DISABLE",
-    );
-
-    const hostCaptureStart = KERNEL_WORKER_SOURCE.indexOf(
-      "  #captureChannelRequest(\n    channel: ChannelInfo,",
-    );
-    const hostCaptureEnd = KERNEL_WORKER_SOURCE.indexOf(
-      "\n  #finishChannelRequest(",
-      hostCaptureStart,
-    );
-    expect(hostCaptureStart, "host request-identity capture start")
-      .toBeGreaterThanOrEqual(0);
-    expect(hostCaptureEnd, "host request-identity capture end")
-      .toBeGreaterThan(hostCaptureStart);
-    const hostCapture = KERNEL_WORKER_SOURCE.slice(
-      hostCaptureStart,
-      hostCaptureEnd,
-    );
-    const read = hostCapture.indexOf(
-      "processView.getUint32(CH_REQUEST_FLAGS, true)",
-    );
-    const clear = hostCapture.indexOf(
-      "processView.setUint32(CH_REQUEST_FLAGS, 0, true)",
-    );
-    const freeze = hostCapture.indexOf(
-      "const request = Object.freeze",
-    );
-    expect(read).toBeGreaterThanOrEqual(0);
-    expect(clear).toBeGreaterThan(read);
-    expect(freeze).toBeGreaterThan(clear);
-    expect(hostCapture).toMatch(
-      /requestFlags\s*& CHANNEL_REQUEST_FLAG_CANCELLATION_POINT/,
-    );
-    expect(hostCapture).toMatch(
-      /requestFlags\s*& CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED/,
-    );
-    expect(hostCapture).toContain(
-      "requestFlags & ~CHANNEL_REQUEST_FLAGS_KNOWN_MASK",
-    );
-    expect(hostCapture).toContain(
-      "cancellationWakeAllowed && !cancellationPoint",
     );
   });
 

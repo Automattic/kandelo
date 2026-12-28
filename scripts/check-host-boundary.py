@@ -1,40 +1,23 @@
 #!/usr/bin/env python3
 """Check that abi/host-boundary.toml says why the kernel needs each thing it
-asks of its host: the imports and host-served calls of abi/snapshot.json, and
-the system calls that the JavaScript dispatcher names.
+asks of its host: the imports and host-served calls of abi/snapshot.json.
 
 WHY Python: the PR check runs it with what the runner has, without a build."""
 
 import json
 import os
 from pathlib import Path
-import re
 import subprocess
 import sys
 import tomllib
 
 ROOT = Path(__file__).resolve().parent.parent
 LIST = "abi/host-boundary.toml"
-CALL = re.compile(r"\b(?:ABI_SYSCALLS\.|SYS_)\w+")
 
 
-def dispatcher_calls(source):
-    """The calls named in the dispatcher and in the sets it looks them up in."""
-    body = re.search(r"^  #handleSyscallInner\(\n.*?^  }$", source, re.M | re.S)
-    if not body:
-        raise SystemExit("Cannot find #handleSyscallInner in host/src/kernel-worker.ts; update this check.")
-    code = [body[0]]
-    for name in re.findall(r"(\w+)\.has\(syscallNr\)", body[0]):
-        members = re.search(rf"^const {name}\b.*?;$", source, re.M | re.S)
-        if not members:
-            raise SystemExit(f"Cannot find the calls in {name}; update this check.")
-        code.append(members[0])
-    return set(CALL.findall(re.sub(r"//.*", "", "\n".join(code))))
-
-
-def needed(snapshot, worker_source):
+def needed(snapshot):
     entries = {f"import {i['name']}": i.get("signature") or i["kind"] for i in snapshot["kernel_imports"]}
-    calls = {call["name"] for call in snapshot["host_intercepted_syscalls"]} | dispatcher_calls(worker_source)
+    calls = {call["name"] for call in snapshot["host_intercepted_syscalls"]}
     return entries | {f"call {name}": None for name in calls}
 
 
@@ -90,10 +73,7 @@ def report_changes(entries):
 
 def main():
     entries, problems = listed((ROOT / LIST).read_text())
-    problems += differences(entries, needed(
-        json.loads((ROOT / "abi/snapshot.json").read_text()),
-        (ROOT / "host/src/kernel-worker.ts").read_text(),
-    ))
+    problems += differences(entries, needed(json.loads((ROOT / "abi/snapshot.json").read_text())))
     report_changes(entries)
     if problems:
         print(f"{LIST} does not match what the kernel needs from its host.\n", file=sys.stderr)

@@ -232,7 +232,7 @@ describe("kernel export-failure catch audit", () => {
     const result = auditKernelExportFailureCatches(source);
     expect(formatKernelExportFailureAudit(result)).toEqual([]);
     expect(result.exportBearingOwners).toEqual(expect.arrayContaining([
-      "CentralizedKernelWorker.#handleSpawn",
+      "CentralizedKernelWorker.#afterRequestWithinKernelEntry",
     ]));
   });
 });

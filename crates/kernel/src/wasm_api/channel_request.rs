@@ -1,9 +1,10 @@
 //! The requests that programs make through their channels. A host says that one
 //! is there, and hears what is left for it to do. The kernel reads the request
 //! from the channel, serves it, and answers into the channel.
-//!
-//! Programs of memory groups still have a protocol of their own
-//! (`runtime_core::group_completion`).
+
+mod grouped;
+
+pub(super) use grouped::{clone_waits, cloned, lost};
 
 use super::*;
 use crate::cpu_time::At;
@@ -34,21 +35,37 @@ pub extern "C" fn kernel_channel_request(
 /// The answer to a request that the host takes part in (`channel_request::CLONE`).
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_channel_answer(pid: u32, tid: u32, channel: u64, value: i64, errno: u32) -> i32 {
-    let request = crate::wait_park::take_request(pid, tid)
-        .unwrap_or(Request { channel, flags: 0, state: RequestState::Waits });
+    let request = grouped::served(pid, tid)
+        .or_else(|| crate::wait_park::take_request(pid, tid))
+        .unwrap_or(Request { channel, flags: 0, state: RequestState::Waits, group: None });
     match finish(pid, tid, request, value, errno, false) {
         Ok(state) => (state | news()) as i32,
         Err(error) => -(error as i32),
     }
 }
 
+/// The host has a channel at address `channel` for thread `tid` of `pid`,
+/// which runs or is about to. Returns 0 or a negated errno.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_channel_attach(pid: u32, tid: u32, channel: u64) -> i32 {
+    grouped::attach(pid, tid, channel).map_or_else(|error| -(error as i32), |()| 0)
+}
+
 /// End the request of a thread that is to leave its program, which is image
 /// `generation` of the process, for `reason` (`channel_request::PROCESS_ENDED`,
-/// `IMAGE_REPLACED` or `HOST_STOPS`). It writes where `pid` has its memory: a
-/// host changes that only after the threads of a replaced image have left.
+/// `IMAGE_REPLACED` or `HOST_STOPS`). `CHANNEL_CLOSED`: the thread has left.
+/// It writes where `pid` has its memory: a host changes that only after the
+/// threads of a replaced image have left. Returns whether the thread was told to
+/// leave.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_channel_retire(pid: u32, tid: u32, channel: u64, generation: u64, reason: u32) {
+pub extern "C" fn kernel_channel_retire(pid: u32, tid: u32, channel: u64, generation: u64, reason: u32) -> u32 {
     use crate::process_table::ImageRequest;
+    if let Some(receipt) = grouped::receipt(pid, tid, generation) {
+        return grouped::retire(receipt, reason).into();
+    }
+    if reason == left::CHANNEL_CLOSED {
+        return 0;
+    }
     let _gkl = GklGuard::acquire();
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     // A thread of the program that runs now can have the same number.
@@ -63,6 +80,7 @@ pub extern "C" fn kernel_channel_retire(pid: u32, tid: u32, channel: u64, genera
     }
     let nr = read_u32(pid, channel, SYSCALL_OFFSET).unwrap_or(0);
     retire(pid, channel, nr, reason);
+    1
 }
 
 /// Log the last call of thread `tid`, which ended with `answer` or waits.
@@ -86,13 +104,12 @@ fn log(pid: u32, tid: u32, answer: Option<Answer>) {
 
 fn request(scratch: usize, pid: u32, tid: u32, channel: u64, generation: u64) -> Result<u32, Errno> {
     use crate::process_table::ImageRequest;
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    let mut header = [0u8; DATA_OFFSET];
-    let word = |header: &[u8], at: usize| u32::from_le_bytes(header[at..at + 4].try_into().unwrap());
-    if WasmHostIO.proc_read_bytes(pid as i32, channel, &mut header) != 0 {
-        return Err(Errno::EFAULT);
+    if let Some(receipt) = grouped::receipt(pid, tid, generation) {
+        return grouped::request(scratch, channel, receipt);
     }
-    let nr = word(&header, SYSCALL_OFFSET);
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    let header = read_header(pid, channel)?;
+    let nr = header_word(&header, SYSCALL_OFFSET);
     // The program may be over, or another may run in its place. Its threads
     // can still ask, and leave with the answer.
     let running = |proc: &crate::process::Process| {
@@ -113,15 +130,15 @@ fn request(scratch: usize, pid: u32, tid: u32, channel: u64, generation: u64) ->
         return Ok(left::WAITS);
     }
     if is_stopped(pid) {
-        crate::wait_park::keep_request(pid, tid, Request { channel, flags: 0, state: RequestState::New });
+        crate::wait_park::keep_request(pid, tid, Request { channel, flags: 0, state: RequestState::New, group: None });
         kernel_hold_if_stopped(pid, tid);
         return Ok(left::WAITS);
     }
     let _ = crate::wait_park::take_request(pid, tid);
-    let flags = word(&header, REQUEST_FLAGS_OFFSET);
+    let flags = header_word(&header, REQUEST_FLAGS_OFFSET);
     // They count for this request only.
     WasmHostIO.proc_write_bytes(pid as i32, channel + REQUEST_FLAGS_OFFSET as u64, &[0; 4]);
-    let request = Request { channel, flags, state: RequestState::Waits };
+    let request = Request { channel, flags, state: RequestState::Waits, group: None };
     let is_record = flags & REQUEST_FLAG_OPAQUE_RECORD != 0;
     if flags & !REQUEST_FLAGS_KNOWN_MASK != 0
         || flags & CANCEL == REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED
@@ -129,6 +146,38 @@ fn request(scratch: usize, pid: u32, tid: u32, channel: u64, generation: u64) ->
     {
         return finish(pid, tid, request, -1, Errno::EINVAL as u32, false).map(|state| state | news());
     }
+    act(scratch, pid, tid, request, &header)
+}
+
+type Header = [u8; DATA_OFFSET];
+
+fn read_header(pid: u32, channel: u64) -> Result<Header, Errno> {
+    let mut header = [0u8; DATA_OFFSET];
+    if WasmHostIO.proc_read_bytes(pid as i32, channel, &mut header) != 0 {
+        return Err(Errno::EFAULT);
+    }
+    Ok(header)
+}
+
+fn header_word(header: &Header, at: usize) -> u32 {
+    u32::from_le_bytes(header[at..at + 4].try_into().unwrap())
+}
+
+/// The call waits. Its thread hears of the answer later.
+fn keep(pid: u32, tid: u32, request: Request) -> Result<u32, Errno> {
+    log(pid, tid, None);
+    match request.group {
+        Some((receipt, _)) => grouped::waits(receipt),
+        None => {
+            crate::wait_park::keep_request(pid, tid, request);
+            Ok(left::WAITS)
+        }
+    }
+}
+
+/// Do what a running program asks for.
+fn act(scratch: usize, pid: u32, tid: u32, request: Request, header: &Header) -> Result<u32, Errno> {
+    let nr = header_word(header, SYSCALL_OFFSET);
     let raw: [i64; 6] = core::array::from_fn(|index| {
         let at = ARGS_OFFSET + index * ARG_SIZE;
         i64::from_le_bytes(header[at..at + ARG_SIZE].try_into().unwrap())
@@ -137,7 +186,9 @@ fn request(scratch: usize, pid: u32, tid: u32, channel: u64, generation: u64) ->
     match nr {
         ext::SYS_CLONE => {
             note();
-            crate::wait_park::keep_request(pid, tid, request);
+            if request.group.is_none() {
+                crate::wait_park::keep_request(pid, tid, request);
+            }
             Ok(left::CLONE)
         }
         host::SYS_FORK | host::SYS_VFORK | host::SYS_SPAWN | host::SYS_EXECVE | host::SYS_EXECVEAT => {
@@ -150,7 +201,12 @@ fn request(scratch: usize, pid: u32, tid: u32, channel: u64, generation: u64) ->
                 let _gkl = GklGuard::acquire();
                 kernel_thread_exit_in_table(unsafe { &mut *PROCESS_TABLE.0.get() }, pid, tid, true)?;
             }
-            publish(pid, channel, 0, 0);
+            match request.group {
+                Some((receipt, _)) => {
+                    grouped::retire(receipt, left::PROCESS_ENDED);
+                }
+                None => publish(pid, request.channel, 0, 0),
+            }
             Ok(left::THREAD_ENDED | news())
         }
         _ if nr == Syscall::Exit as u32 || nr == ext::SYS_EXIT_GROUP => {
@@ -165,7 +221,7 @@ fn request(scratch: usize, pid: u32, tid: u32, channel: u64, generation: u64) ->
             // The end of the program answers all of its threads.
             Ok(news() | left::EVENTS)
         }
-        _ => serve(scratch, pid, tid, request, nr, &header, is_record),
+        _ => serve(scratch, pid, tid, request, nr, header),
     }
 }
 
@@ -189,16 +245,13 @@ fn launch(pid: u32, tid: u32, request: Request, nr: u32, raw: &[i64; 6]) -> Resu
     if begun < 0 {
         return finish(pid, tid, request, -1, -begun as u32, false).map(|state| state | news());
     }
-    crate::wait_park::keep_request(pid, tid, request);
-    log(pid, tid, None);
-    Ok(left::WAITS | left::PROGRAMS | left::EVENTS)
+    Ok(keep(pid, tid, request)? | left::PROGRAMS | left::EVENTS)
 }
 
 /// Serve a call that needs nothing of the host but its imports.
-fn serve(
-    scratch: usize, pid: u32, tid: u32, request: Request, nr: u32, header: &[u8; DATA_OFFSET], is_record: bool,
-) -> Result<u32, Errno> {
+fn serve(scratch: usize, pid: u32, tid: u32, request: Request, nr: u32, header: &Header) -> Result<u32, Errno> {
     let Request { channel, flags, .. } = request;
+    let is_record = flags & REQUEST_FLAG_OPAQUE_RECORD != 0;
     // SAFETY: the host lends the whole channel for this call. `kernel_serve_call`
     // has it between the two uses here.
     let room = || unsafe { slice::from_raw_parts_mut(scratch as *mut u8, MIN_CHANNEL_SIZE) };
@@ -219,7 +272,8 @@ fn serve(
             return Err(Errno::EFAULT);
         }
     }
-    let signals = flags & REQUEST_FLAG_DEFER_SIGNAL_DELIVERY == 0;
+    // The books of a group say when its threads get a signal.
+    let signals = flags & REQUEST_FLAG_DEFER_SIGNAL_DELIVERY == 0 && request.group.is_none();
     let options = serve_call::SETTLE
         | if is_record { serve_call::RECORD } else { 0 }
         | if signals { serve_call::SIGNALS } else { 0 }
@@ -235,8 +289,6 @@ fn serve(
     let word = |at: usize| u32::from_le_bytes(room()[at..at + 4].try_into().unwrap());
     let (value, errno) = (long(RETURN_OFFSET), word(ERRNO_OFFSET));
     if errno == wasm_posix_shared::wait_completion_wire::PARKED_ERRNO {
-        crate::wait_park::keep_request(pid, tid, request);
-        log(pid, tid, None);
         let next = long(ARGS_OFFSET + serve_call::NEXT_TIMEOUT_ARGUMENT * ARG_SIZE);
         // -1: nothing is timed. -2: some wait is over already. 0: a time is
         // up, which the kernel says only once, and others may follow.
@@ -246,7 +298,7 @@ fn serve(
             -1 => 0,
             _ => left::TIMER,
         };
-        return Ok(left::WAITS | then);
+        return Ok(keep(pid, tid, request)? | then);
     }
     // What the call gives the program is there before the answer.
     if is_record {
@@ -260,7 +312,13 @@ fn serve(
     let errno = guest_call::answer(errno);
     // A call that did a part of its work is not made again.
     let no_restart = !is_record && value > 0;
-    let state = conclude(pid, tid, request, Answer { value, errno, signal: caught > 0, no_restart });
+    let state = match request.group {
+        Some((receipt, token)) => {
+            log(pid, tid, Some(Answer { value, errno, signal: false, no_restart }));
+            grouped::answer(receipt, token, value, errno, no_restart)?
+        }
+        None => conclude(pid, tid, request, Answer { value, errno, signal: caught > 0, no_restart }),
+    };
     let stat = [Syscall::Stat as u32, Syscall::Lstat as u32, Syscall::Fstatat as u32].contains(&nr);
     let certificate = is_record && signals && caught == 0 && value == 0 && errno == 0 && stat && state == left::ANSWERED;
     Ok(state | events | if certificate { left::STAT } else { 0 })
@@ -271,7 +329,7 @@ fn serve(
 /// `no_restart`: the call is not made again after the signal's handler.
 fn finish(pid: u32, tid: u32, request: Request, value: i64, errno: u32, no_restart: bool) -> Result<u32, Errno> {
     let mut caught = 0;
-    if request.flags & REQUEST_FLAG_DEFER_SIGNAL_DELIVERY == 0 {
+    if request.flags & REQUEST_FLAG_DEFER_SIGNAL_DELIVERY == 0 && request.group.is_none() {
         let mut record = [0u8; SIG_AREA_SIZE];
         if signal_dequeue_has_work(pid, tid, true) != 0 {
             caught = kernel_dequeue_signal(pid, tid, record.as_mut_ptr(), signal_wire::SIGNAL_DELIVERY_BYTES);
@@ -290,6 +348,13 @@ fn finish(pid: u32, tid: u32, request: Request, value: i64, errno: u32, no_resta
     // The program goes on with all that it shares with others, or not at all.
     let shared = shared_memory::exchange_at_completion(pid).is_ok();
     let (value, errno) = if shared { (value, errno) } else { (-1, Errno::EIO as u32) };
+    if let Some((receipt, token)) = request.group {
+        if over(pid) {
+            return Ok(left::EVENTS);
+        }
+        log(pid, tid, Some(Answer { value, errno, signal: false, no_restart }));
+        return grouped::answer(receipt, token, value, errno, no_restart);
+    }
     Ok(conclude(pid, tid, request, Answer { value, errno, signal: caught > 0, no_restart }))
 }
 
@@ -312,12 +377,17 @@ fn conclude(pid: u32, tid: u32, request: Request, answer: Answer) -> u32 {
 /// The wait of thread `tid` ended with `value`, as `flags`
 /// (`wait_completion_wire`) say. Give it the answer. Returns whether the host
 /// has to hear of it: it listens to no channel whose request waits, and looks
-/// for the thread's next request now. It answers the requests of memory groups.
+/// for the thread's next request now.
 pub(super) fn deliver(pid: u32, tid: u32, value: i32, flags: u32) -> bool {
     use wasm_posix_shared::wait_completion_wire::*;
     // `publish_directly` has answered it.
     if flags & FLAG_PUBLISHED != 0 {
         return true;
+    }
+    // Small negative numbers are errors. Others can be addresses.
+    let errno = if (-4095..0).contains(&value) { value.unsigned_abs() } else { 0 };
+    if let Some(receipt) = grouped::current(pid, tid) {
+        return grouped::deliver(receipt, value, errno, flags);
     }
     let Some(request) = crate::wait_park::take_request(pid, tid) else { return true };
     if flags & FLAG_CONTINUED != 0 {
@@ -340,8 +410,6 @@ pub(super) fn deliver(pid: u32, tid: u32, value: i32, flags: u32) -> bool {
             }
         }
     }
-    // Small negative numbers are errors. Others can be addresses.
-    let errno = if (-4095..0).contains(&value) { value.unsigned_abs() } else { 0 };
     has_answer(finish(pid, tid, request, value.into(), errno, flags & FLAG_SUPPRESS_RESTART != 0))
 }
 

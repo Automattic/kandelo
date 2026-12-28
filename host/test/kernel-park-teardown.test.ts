@@ -7,7 +7,7 @@ import { expect, it, vi } from "vitest";
 import { createCentralizedKernelWorkerTestDouble } from "../src/kernel-worker";
 import {
   ABI_SYSCALLS, CH_ERRNO, CH_RETURN, CH_SIG_SI_CODE, CH_SIG_SIGNUM, CH_STATUS, CH_SYSCALL, CHANNEL_REQUEST,
-  CHANNEL_STATUS_COMPLETE, CHANNEL_STATUS_PENDING, HOST_INTERCEPTED_SYSCALLS, IMAGE_REQUEST_EXEC_RETIRED,
+  CHANNEL_STATUS_COMPLETE, CHANNEL_STATUS_PENDING, HOST_INTERCEPTED_SYSCALLS,
 } from "../src/generated/abi";
 import { EXEC_RETIRE_SIGNAL_CODE, EXIT_RETIRE_SIGNAL_CODE } from "../src/worker-protocol";
 import { installKernelWorkerTestScratch } from "./kernel-worker-test-scratch";
@@ -32,7 +32,6 @@ function waitingProgram(channelOffsets = [MAIN]) {
         return 8;
       },
       kernel_get_process_exit_status: () => exitStatus,
-      kernel_image_request: () => IMAGE_REQUEST_EXEC_RETIRED,
       kernel_drain_wakeup_events: () => 0,
     },
   });

@@ -13,6 +13,10 @@ use crate::{
 use wasm_posix_shared::group_storage::status as S;
 use wasm_posix_shared::{ChannelStatus, Errno, Syscall, channel as C, memory_group::ReceiptRecord};
 
+mod channel;
+pub use channel::{Left, Taken};
+use channel::Look;
+
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 struct Key(u32, u64);
 impl MapMemory for Key {
@@ -40,6 +44,11 @@ struct Call {
     relisten: bool,
     terminal: bool,
     dispatched: bool,
+    /// A signal's handler does not make the call again.
+    no_restart: bool,
+    /// The thread that this `clone` asks for is made, and the host starts it.
+    cloned: bool,
+    look: Look,
 }
 #[derive(Clone, Copy)]
 struct Binding {
@@ -331,6 +340,9 @@ impl ProcessTable {
             relisten: false,
             terminal: false,
             dispatched: false,
+            no_restart: false,
+            cloned: false,
+            look: Look::Rest,
         });
         self.set_completion_binding(binding);
         self.group_completions().next = next;
@@ -370,8 +382,19 @@ impl ProcessTable {
         call.value = value;
         call.errno = errno;
         call.phase = Phase::Ready;
+        // There is nothing to interrupt any more. Left, it would end the next
+        // call that waits.
+        binding.interrupt = false;
         self.set_completion_binding(binding);
         Ok(())
+    }
+    /// The answered call of thread `receipt` is not made again after a signal's
+    /// handler, whether that signal is here or comes before the thread hears.
+    pub fn keep_group_answer(&mut self, receipt: ReceiptRecord, host: &mut dyn HostIO) -> Result<(), Errno> {
+        let mut binding = self.completion_binding(receipt)?;
+        binding.call.as_mut().ok_or(Errno::ESRCH)?.no_restart = true;
+        self.set_completion_binding(binding);
+        self.prepare_group_completion_signal(receipt, true, host).map(|_| ())
     }
     /// Called only after actual Rust thread cleanup commits. A host boolean
     /// at publication time cannot manufacture the removed task's EXIT permit.
@@ -471,7 +494,11 @@ impl ProcessTable {
         if !binding.interrupt || call.phase != Phase::Captured {
             return Err(Errno::EBUSY);
         }
-        if blocked || crate::wait_park::with(|parks| parks.owns_task(receipt.pid, receipt.tid)) {
+        // A thread that a `clone` makes would have no Worker without its caller.
+        let (waits, stays) = crate::wait_park::with(|parks| {
+            (parks.owns_task(receipt.pid, receipt.tid), parks.outlasts_signals(receipt.pid, receipt.tid))
+        });
+        if blocked || waits && !stays {
             let process = self.get_mut(receipt.pid).ok_or(Errno::ESRCH)?;
             if process.exec_generation != receipt.generation {
                 return Err(Errno::ESRCH);
@@ -643,7 +670,8 @@ impl ProcessTable {
                         current.tid,
                     )?;
                 } else {
-                    self.prepare_group_completion_signal(current, false, host)?;
+                    let no_restart = binding.call.is_some_and(|call| call.no_restart);
+                    self.prepare_group_completion_signal(current, no_restart, host)?;
                 }
             }
             if self.get(receipt.pid).is_none_or(|process| {
@@ -881,250 +909,6 @@ impl ProcessTable {
         binding.call.as_mut().unwrap().dispatched = true;
         self.set_completion_binding(binding);
         Ok(Effect::Dispatch)
-    }
-
-    fn completion_reply(
-        &self,
-        receipt: ReceiptRecord,
-        token: u64,
-        effect: u32,
-    ) -> wasm_posix_shared::group_completion::Reply {
-        let mut reply = wasm_posix_shared::group_completion::Reply::new(receipt, token, effect);
-        if let Ok(binding) = self.completion_binding(receipt) {
-            reply.channel = binding.channel;
-            if let Some(call) = binding.call {
-                reply.token = call.token;
-                reply.value = call.value;
-                reply.errno = call.errno;
-                reply.syscall = call.syscall;
-                reply.request_flags = call.flags;
-            }
-        }
-        reply
-    }
-    fn encode_completion_effect(
-        &self,
-        receipt: ReceiptRecord,
-        token: u64,
-        effect: Effect,
-    ) -> wasm_posix_shared::group_completion::Reply {
-        use wasm_posix_shared::group_completion::{effect as E, flags as F};
-        let (target, token) = if let Effect::InterruptTransport { receipt, token, .. } = effect {
-            (receipt, token)
-        } else {
-            (receipt, token)
-        };
-        let kind = match effect {
-            Effect::Captured => E::CAPTURED,
-            Effect::Dispatch => E::DISPATCH,
-            Effect::InterruptTransport { .. } => E::INTERRUPT,
-            Effect::WaitStopped => E::STOPPED,
-            Effect::Retry { .. } => E::RETRY,
-            Effect::Observe { .. } => E::OBSERVE,
-            Effect::CancelObservation { .. } => E::CANCEL_OBSERVATION,
-            Effect::Published { .. } => E::PUBLISHED,
-            Effect::Discarded => E::DISCARDED,
-            Effect::Fatal => E::FATAL,
-        };
-        let mut reply = self.completion_reply(target, token, kind);
-        match effect {
-            Effect::Retry { delay } => reply.delay = delay,
-            Effect::Observe { resource, wait } | Effect::CancelObservation { resource, wait } => {
-                reply.resource = resource;
-                reply.observation = wait.token;
-                reply.address = wait.address;
-                reply.expected = wait.expected;
-                reply.delay = 10;
-            }
-            Effect::Published { relisten, terminal } => {
-                if relisten {
-                    reply.flags |= F::RELISTEN;
-                }
-                if terminal {
-                    reply.flags |= F::TERMINAL;
-                }
-            }
-            _ => {}
-        }
-        reply
-    }
-    fn group_channel_dispatch_reply(
-        &mut self,
-        receipt: ReceiptRecord,
-        token: u64,
-        host: &mut dyn HostIO,
-    ) -> Result<wasm_posix_shared::group_completion::Reply, Errno> {
-        use wasm_posix_shared::group_completion::effect as E;
-        match self.dispatch_group_channel_request(receipt, token, host) {
-            Ok(effect) => Ok(self.encode_completion_effect(receipt, token, effect)),
-            Err(Errno::ENOMEM) => {
-                let mut reply = self.completion_reply(receipt, token, E::RETRY);
-                reply.delay = 10;
-                Ok(reply)
-            }
-            Err(error) => Err(error),
-        }
-    }
-
-    pub fn group_completion_control(
-        &mut self,
-        request: wasm_posix_shared::group_completion::Request,
-        host: &mut dyn HostIO,
-    ) -> Result<wasm_posix_shared::group_completion::Reply, Errno> {
-        use wasm_posix_shared::group_completion::{command as C, effect as E, flags as F};
-        let record = request.receipt;
-        match request.command {
-            C::BIND => {
-                self.bind_group_completion_channel(record, request.channel)?;
-                return Ok(self.completion_reply(record, 0, E::ACKNOWLEDGED));
-            }
-            C::CAPTURE | C::CAPTURE_EXECUTE => {
-                if self.group_request_outlived_image(record)? {
-                    return Ok(self.completion_reply(record, 0, E::ACKNOWLEDGED));
-                }
-                let call = match self.capture_group_channel_request(record, host) {
-                    Ok(call) => call,
-                    Err(_) if self.completion_binding(record)?.fatal => return Ok(self.completion_reply(record, 0, E::FATAL)),
-                    Err(error) => return Err(error),
-                };
-                // The intrinsic can complete during dispatch and select a
-                // different task's interrupt token. Expose the caller's token
-                // to the host first for that path and automatic completion.
-                if request.command != C::CAPTURE
-                    && !call.automatic
-                    && call.syscall != wasm_posix_shared::extension_requests::MEMORY_GROUP_GROW_V1
-                {
-                    return self.group_channel_dispatch_reply(record, call.token, host);
-                }
-                let mut reply = self.completion_reply(record, call.token, E::CAPTURED);
-                if call.automatic {
-                    reply.flags |= F::AUTOMATIC;
-                }
-                if call.invalid {
-                    reply.flags |= F::INVALID;
-                }
-                return Ok(reply);
-            }
-            C::COMPLETE => self.complete_group_channel_request(
-                record,
-                request.token,
-                request.value,
-                request.errno,
-            )?,
-            C::POLL => {}
-            C::DISPATCH => return self.group_channel_dispatch_reply(record, request.token, host),
-            C::RETURNED => {
-                let mut binding = self.completion_binding(record)?;
-                let call = binding.call.filter(|call| call.token == request.token).ok_or(Errno::ESRCH)?;
-                if call.phase == Phase::Captured && call.dispatched && binding.signal.is_some() {
-                    binding.interrupt = true;
-                    self.set_completion_binding(binding);
-                }
-            }
-            C::TERMINAL => {
-                if self.group_channel_gone(record) {
-                    return Ok(self.completion_reply(record, 0, E::ACKNOWLEDGED));
-                }
-                let mut binding = self.completion_binding(record)?;
-                if !binding.natural_exit && !binding.process_exit && !binding.exec_retired { return Err(Errno::ESRCH); }
-                if self.group_request_outlived_image(record)? {
-                    return Ok(self.completion_reply(record, 0, E::ACKNOWLEDGED));
-                }
-                if binding.call.is_none() {
-                    match self.capture_group_channel_request(record, host) {
-                        Ok(_) => binding = self.completion_binding(record)?,
-                        Err(Errno::EBUSY) => return Ok(self.completion_reply(record, 0, E::ACKNOWLEDGED)),
-                        Err(error) => return Err(error),
-                    }
-                }
-                if request.token != 0 && binding.call.unwrap().token != request.token { return Err(Errno::ESRCH); }
-                if binding.call.unwrap().phase == Phase::Captured {
-                    binding.call.as_mut().unwrap().phase = Phase::Ready;
-                    self.set_completion_binding(binding);
-                }
-                let token = binding.call.unwrap().token;
-                let effect = self.poll_group_channel_completion(record, token, host)?;
-                return Ok(self.encode_completion_effect(record, token, effect));
-            }
-            C::DETACH => {
-                if !self.group_channel_gone(record) {
-                    self.detach_group_completion_channel(record)?;
-                }
-                return Ok(self.completion_reply(record, 0, E::ACKNOWLEDGED));
-            }
-            C::OBSERVED => self.settle_group_completion_observation(
-                record,
-                request.token,
-                request.observation,
-            )?,
-            C::ACK => {
-                self.acknowledge_group_channel_completion(record, request.token)?;
-                return Ok(wasm_posix_shared::group_completion::Reply::new(
-                    record,
-                    request.token,
-                    E::ACKNOWLEDGED,
-                ));
-            }
-            C::INTERRUPTED => self.report_group_completion_interrupt(
-                record,
-                request.token,
-                request.argument != 0,
-            )?,
-            C::SIGNAL => {
-                let binding = self.completion_binding(record)?;
-                if binding.call.map_or(0, |call| call.token) != request.token {
-                    return Err(Errno::ESRCH);
-                }
-                let signal =
-                    self.prepare_group_completion_signal(record, request.argument != 0, host);
-                if self.completion_binding(record)?.fatal {
-                    return Ok(self.completion_reply(record, request.token, E::FATAL));
-                }
-                let mut reply = self.completion_reply(record, request.token, E::SIGNAL);
-                reply.value = i64::from(signal?);
-                return Ok(reply);
-            }
-            C::RESUME => {
-                self.completion_binding(record)?;
-                if self.get(record.pid).is_none_or(|process| {
-                    process.exec_generation != record.generation
-                        || matches!(process.state, ProcessState::Exited | ProcessState::Limbo)
-                        || process.exit_signal != 0
-                }) {
-                    return Ok(self.completion_reply(record, 0, E::DISCARDED));
-                }
-                if self.get(record.pid).unwrap().state == ProcessState::Stopped {
-                    return Ok(self.completion_reply(record, 0, E::STOPPED));
-                }
-                let effect = self.preflight_group_completion_signals(record, host, true);
-                if self.completion_binding(record)?.fatal {
-                    return Ok(self.completion_reply(record, 0, E::FATAL));
-                }
-                if let Some(effect) = effect? {
-                    return Ok(self.encode_completion_effect(record, 0, effect));
-                }
-                let state = self.get(record.pid).ok_or(Errno::ESRCH)?;
-                let kind = if state.state == ProcessState::Stopped {
-                    E::STOPPED
-                } else if state.state != ProcessState::Running || state.exit_signal != 0 {
-                    E::DISCARDED
-                } else {
-                    E::RESUMED
-                };
-                return Ok(self.completion_reply(record, 0, kind));
-            }
-            _ => return Err(Errno::EINVAL),
-        }
-        let effect = match self.poll_group_channel_completion(record, request.token, host) {
-            Ok(effect) => effect,
-            Err(Errno::ENOMEM) => {
-                let mut reply = self.completion_reply(record, request.token, E::RETRY);
-                reply.delay = 10;
-                return Ok(reply);
-            }
-            Err(error) => return Err(error),
-        };
-        Ok(self.encode_completion_effect(record, request.token, effect))
     }
     pub fn acknowledge_group_channel_completion(
         &mut self,

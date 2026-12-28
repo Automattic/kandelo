@@ -72,7 +72,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_kgpu_readback",
   "kernel_memory_group_snapshot",
   "kernel_memory_group_storage_action",
-  "kernel_group_completion",
   "kernel_group_place_open",
   "kernel_group_place_reserve",
   "kernel_program_report",
@@ -160,10 +159,6 @@ export function kernelScratchRequiredPointerArguments(
 ): readonly number[] {
   switch (name) {
     case "kernel_program_report":
-      return REQUIRED_POINTER_0_2;
-    case "kernel_group_completion":
-      // Rust decodes the entire request before mutation and copies its reply
-      // before returning; neither scratch pointer is retained by ProcessTable.
       return REQUIRED_POINTER_0_2;
     case "kernel_group_place_open":
       return REQUIRED_POINTER_1;
@@ -286,7 +281,6 @@ function isKernelScratchExportName(
   value: string,
 ): value is KernelScratchExportName {
   switch (value) {
-    case "kernel_group_completion":
     case "kernel_program_report":
     case "kernel_group_place_open":
     case "kernel_group_place_reserve":

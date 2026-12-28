@@ -1,7 +1,6 @@
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 import { privateProgramBytes, type ProgramBytes } from "../src/program-bytes";
-import { groupMemoryLayout } from './support/group-memory-layout';
-import { processDataView } from "../src/process-memory-views";
+import { } from './support/group-memory-layout';
 import { readFileSync } from "node:fs";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import {
@@ -34,7 +33,6 @@ import {
   CH_STATUS,
   CH_SYSCALL,
   HOST_INTERCEPTED_SYSCALLS,
-  IMAGE_REQUEST_EXEC_RETIRED,
   PROGRAM_CONTROL,
 } from "../src/generated/abi";
 import { encodeProgramRecords } from "../src/program-records";
@@ -47,44 +45,12 @@ const preparedExecProduct = compileSdkFixture(new URL("../../programs/exec-child
 const preparedExecFixture = new Uint8Array(readFileSync(preparedExecProduct.programPath));
 afterAll(() => preparedExecProduct.cleanup());
 
-function groupedExecInput() {
-  const task = { group: 7, pid: 7, tid: 7, serial: 1n, generation: 0n };
-  const fixture = groupMemoryLayout({ receipt: task, initialPages: 8 });
-  const { launch, source } = fixture;
-  const ptes = new Uint32Array(launch.envelope.memory.buffer, launch.expectation.root + 64, 16);
-  [ptes[0], ptes[7]] = [ptes[7], ptes[0]];
-  [ptes[1], ptes[4]] = [ptes[4], ptes[1]];
-  return { fixture, source, ptes, memory: launch.envelope.memory };
-}
-
 /** What the kernel's module cache does for a launch (`sharedProgramImage`). */
 function shareProgramImage(bytes: ProgramBytes): SharedArrayBuffer {
   const image = new SharedArrayBuffer(bytes.byteLength);
   new Uint8Array(image).set(new Uint8Array(bytes));
   return image;
 }
-
-describe("exec from an explicit image source", () => {
-  it.each([HOST_INTERCEPTED_SYSCALLS.SYS_EXECVE, HOST_INTERCEPTED_SYSCALLS.SYS_EXECVEAT])("refuses an unowned virtual exec transport before launching syscall %i", syscall => {
-    const { fixture, source, ptes, memory } = groupedExecInput();
-    const channel = { ...createChannel(7, memory, 6 * 65536), source }, launch = vi.fn();
-    const worker = createWorker({ processes: new Map([[7, { execGeneration: 0n, channels: [channel], memory, source }]]),
-      kernelInstance: { exports: { kernel_launch_exec: launch } } });
-    const path = 65536 - 2;
-    try {
-      source.writeBytes(path, Uint8Array.of(47, 120, 0)); ptes[1] &= ~1;
-      const view = processDataView(source, channel.channelOffset);
-      view.setInt32(CH_STATUS, CHANNEL_STATUS_PENDING, true); view.setUint32(CH_SYSCALL, syscall, true);
-      const args = syscall === HOST_INTERCEPTED_SYSCALLS.SYS_EXECVE ? [path, 0, 0] : [-100, path, 0, 0, 0];
-      args.forEach((arg, i) => view.setBigInt64(CH_ARGS + i * CH_ARG_SIZE, BigInt(arg), true));
-      let failure: unknown;
-      try { worker.handleSyscall(channel); } catch (error) { failure = error; }
-      expect(failure).toMatchObject({ cause: { message: 'Grouped channel lost its exact platform binding' } });
-      expect(launch).not.toHaveBeenCalled();
-      expect(view.getUint32(CH_STATUS, true)).toBe(CHANNEL_STATUS_PENDING);
-    } finally { fixture.close(); }
-  });
-});
 
 /** A kernel double whose target 31, for request 5, holds `bytes`. */
 function programKernel(
@@ -529,7 +495,7 @@ describe("exec host-state transition", () => {
       kernelInstance: { exports: { kernel_wait_next_timeout_ns: () => -1n } },
     }, (exports) => { ({ end } = reportEnds(exports, kernelMemory, () => 0)); });
     end(8, 137);
-    worker.drainAndProcessWakeupEvents();
+    worker.testAuthority.drainWakeupEventsForTest();
     expect(onExit).toHaveBeenCalledExactlyOnceWith(8, 137);
   });
 });
@@ -612,11 +578,6 @@ function createWorker(overrides: Record<string, unknown>, prepare?: (exports: Re
     if (!Object.prototype.hasOwnProperty.call(suppliedExports, name)) {
       exports[name] = vi.fn(() => 0);
     }
-  }
-  // Fixtures that commit an exec model Rust having moved the process past
-  // every image registered here, so it retires their channels' requests.
-  if (!Object.prototype.hasOwnProperty.call(suppliedExports, "kernel_image_request")) {
-    exports.kernel_image_request = vi.fn(() => IMAGE_REQUEST_EXEC_RETIRED);
   }
   prepare?.(exports);
   const kernelMemory = overrides.kernelMemory instanceof WebAssembly.Memory

@@ -5,7 +5,6 @@ import base from "./vitest.config.ts";
 // This same source-only selection runs locally and in the browser smoke CI.
 // No global fixture compiler: these cases need no guest binaries or images.
 const include = [
-  "test/advisory-lock-retry.test.ts",
   "test/channel-listener-admission.test.ts",
   "test/channel-listener-scheduling.test.ts",
   "test/clone-tid-authority.test.ts",

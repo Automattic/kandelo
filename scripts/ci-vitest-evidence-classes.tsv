@@ -5,7 +5,6 @@ host/test/abi-contract-digest.test.ts	source-only
 host/test/abi-version.test.ts	prepared-product
 host/test/accept-signal-guest.test.ts	prepared-product
 host/test/advisory-lock-kernel.test.ts	prepared-product
-host/test/advisory-lock-retry.test.ts	source-only
 host/test/at-empty-path.test.ts	prepared-product
 host/test/audio-integration.test.ts	prepared-product
 host/test/audio-mix.test.ts	prepared-product

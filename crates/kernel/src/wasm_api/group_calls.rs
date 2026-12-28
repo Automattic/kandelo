@@ -86,7 +86,9 @@ pub(super) fn settle() {
         return;
     }
     let _gkl = GklGuard::acquire();
-    table.settle_group_calls(now(), &mut Forks, &mut WasmHostIO);
+    let now = now();
+    table.settle_group_calls(now, &mut Forks, &mut WasmHostIO);
+    table.settle_group_requests(now, &mut WasmHostIO).unwrap_or_else(|error| channel_request::lost(error));
 }
 
 /// The wait `token` that `host_group_memory_wait` began on memory `resource`

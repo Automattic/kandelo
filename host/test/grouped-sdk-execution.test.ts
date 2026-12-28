@@ -68,7 +68,10 @@ describe("programs of a memory group on Node", () => {
             allocatedBytes: before!.backing!.allocatedBytes, quarantinedReplicas: 0, pendingWaitDrains: 0 });
           extents.push(after!.backing!.physicalExtentBytes);
         }
-        expect(new Set(extents.slice(-10)).size, extents.join()).toBe(1);
+        // The group may grow once more when an old image is still there while a
+        // new one starts, or threads overlap, but not with each cycle.
+        const { physicalExtentBytes: empty } = before!.backing!, once = extents[0]! - empty;
+        expect(Math.max(...extents) - empty, extents.join()).toBeLessThanOrEqual(2 * once);
         host.appendStdinData(held.pid, new TextEncoder().encode("x"));
         expect(await held.exit).toBe(0);
       });

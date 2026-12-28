@@ -1444,7 +1444,8 @@ pub mod wait_completion_wire {
     pub const FLAG_PUBLISHED: u32 = 4;
     /// This was no system call: the process of the thread was stopped
     /// (`kernel_hold_if_stopped`), and goes on now. The host does with the
-    /// thread what it held back.
+    /// thread what it held back. Or the thread is one of a memory group and has
+    /// its answer: the host looks for its next request.
     pub const FLAG_CONTINUED: u32 = 8;
     /// No wait at all: process `pid` ended. `value` is its exit status, or
     /// 128 and the signal that ended it, and `tid` is the parent it had. The
@@ -4027,13 +4028,9 @@ pub mod abi {
     /// 188: a program's arguments and environment come only with its launch;
     ///     `kernel_process_metadata_begin`, `_stage`, `_commit` and `_cancel` are
     ///     gone.
-    pub const HOST_ADAPTER_VERSION: u32 = 188;
-    /// `kernel_image_request`: the channel belongs to the process's current
-    /// image, so the request dispatches normally.
-    pub const IMAGE_REQUEST_CURRENT: i32 = 0;
-    /// `kernel_image_request`: exec replaced the channel's image. The host
-    /// answers the request with the exec retirement marker.
-    pub const IMAGE_REQUEST_EXEC_RETIRED: i32 = 1;
+    /// 189: the kernel answers programs of memory groups in their channels, too.
+    ///     `kernel_group_completion` and `kernel_image_request` are gone.
+    pub const HOST_ADAPTER_VERSION: u32 = 189;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;
@@ -4194,6 +4191,8 @@ pub mod abi {
         pub const IMAGE_REPLACED: u32 = 1;
         /// The host stops the computer, or a program that hangs.
         pub const HOST_STOPS: u32 = 2;
+        /// The thread has left, or never came. Nobody reads the channel.
+        pub const CHANNEL_CLOSED: u32 = 3;
     }
 
     /// Sorted single source for generated host checks and artifact admission.
@@ -4204,6 +4203,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_alloc_scratch"),
         HostAdapterKernelExport::required("kernel_background_step"),
         HostAdapterKernelExport::required("kernel_channel_answer"),
+        HostAdapterKernelExport::required("kernel_channel_attach"),
         HostAdapterKernelExport::required("kernel_channel_request"),
         HostAdapterKernelExport::required("kernel_channel_retire"),
         HostAdapterKernelExport::required("kernel_commit_process_exit"),
@@ -4232,7 +4232,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_get_process_exit_signal"),
         HostAdapterKernelExport::required("kernel_get_process_state"),
         HostAdapterKernelExport::required("kernel_give_back_thread_slot"),
-        HostAdapterKernelExport::optional("kernel_group_completion"),
         HostAdapterKernelExport::optional("kernel_group_memory_woken"),
         HostAdapterKernelExport::optional("kernel_group_place_open"),
         HostAdapterKernelExport::optional("kernel_group_place_release"),
@@ -4247,7 +4246,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_host_request_read"),
         HostAdapterKernelExport::required("kernel_host_request_start"),
         HostAdapterKernelExport::required("kernel_host_request_write"),
-        HostAdapterKernelExport::required("kernel_image_request"),
         HostAdapterKernelExport::required("kernel_install_host_stdin_pipe"),
         HostAdapterKernelExport::required("kernel_kgpu_backing"),
         HostAdapterKernelExport::required("kernel_kgpu_complete"),
