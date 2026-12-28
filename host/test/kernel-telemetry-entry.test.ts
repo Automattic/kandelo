@@ -218,9 +218,9 @@ describe("kernel telemetry entry authority", () => {
       },
     });
     const state = harness.worker as unknown as {
-      readonly pendingPipeReaders: Map<number, Set<unknown>>;
+      readonly pendingPollRetries: Map<unknown, unknown>;
     };
-    state.pendingPipeReaders.set(1, new Set());
+    state.pendingPollRetries.set({}, { channel: { pid: 1 }, timer: null, pipeIndices: [] });
 
     harness.worker.reportInput(evdevRecords([1, 2, 0, 3], [1, 0, 0, 0]));
     expect(report.mock.calls.map(([, length]) => length)).toEqual([2 * HOST_INPUT_WIRE.headerBytes]);

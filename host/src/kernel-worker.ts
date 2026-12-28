@@ -230,7 +230,6 @@ import {
   KERNEL_SCRATCH_SOCKET_OPTION_INPUT_MAX_BYTES,
   KERNEL_SCRATCH_SOCKET_OPTION_MAX_BYTES,
   KERNEL_SCRATCH_SIGNAL_DELIVERY_BYTES,
-  SOCKET_MSG_TRUNC,
   PROCESS_STATE_EXITED,
   PROCESS_STATE_RUNNING,
   PROCESS_STATE_STOPPED,
@@ -293,6 +292,7 @@ import {
   STRUCT_SIZE_WASM_POLL_FD,
   STRUCT_SIZE_WASM_STAT,
   SYSCALL_ARGS,
+  GUEST_CALLS,
   kernelRetryResultIsFinal,
   WASM_POLL_FD_EVENTS_OFFSET,
   WASM_POLL_FD_FD_OFFSET,
@@ -621,28 +621,18 @@ function boundedChannelArgumentSize(
   ) {
     return XATTR_SIZE_MAX_BYTES;
   }
-  if (
-    (
-      syscallNr === ABI_SYSCALLS.Recv
-      || syscallNr === ABI_SYSCALLS.Recvfrom
-      || syscallNr === ABI_SYSCALLS.MqTimedreceive
-    )
-    && argIndex === 1
-  ) {
+  if (syscallNr === ABI_SYSCALLS.MqTimedreceive && argIndex === 1) {
     return MAX_REPORTABLE_TRANSFER_BYTES;
   }
   return undefined;
 }
 
-/** The only generic operations for which an internal short count is legal. */
+/** The only generic operation for which an internal short count is legal. */
 function shortChannelArgumentSize(
   syscallNr: number,
   argIndex: number,
 ): number | undefined {
-  if (
-    (syscallNr === ABI_SYSCALLS.Getrandom && argIndex === 0)
-    || (syscallNr === ABI_SYSCALLS.Getdents64 && argIndex === 1)
-  ) {
+  if (syscallNr === ABI_SYSCALLS.Getdents64 && argIndex === 1) {
     return CH_DATA_SIZE;
   }
   return undefined;
@@ -689,11 +679,10 @@ function dereferencedChannelOutputMaximum(
     (
       syscallNr === SYS_ACCEPT
       || syscallNr === SYS_ACCEPT4
-      || syscallNr === SYS_RECVFROM
       || syscallNr === ABI_SYSCALLS.Getsockname
       || syscallNr === ABI_SYSCALLS.Getpeername
     )
-    && (argIndex === 1 || argIndex === 4)
+    && argIndex === 1
   ) {
     return KERNEL_SCRATCH_SOCKADDR_STORAGE_BYTES;
   }
@@ -701,19 +690,6 @@ function dereferencedChannelOutputMaximum(
     return KERNEL_SCRATCH_SOCKET_OPTION_MAX_BYTES;
   }
   return undefined;
-}
-
-function isInputChannelByteCountResult(
-  syscallNr: number,
-  argIndex: number,
-): boolean {
-  return argIndex === 1
-    && (
-      syscallNr === ABI_SYSCALLS.Write
-      || syscallNr === ABI_SYSCALLS.Pwrite
-      || syscallNr === ABI_SYSCALLS.Send
-      || syscallNr === ABI_SYSCALLS.Sendto
-    );
 }
 
 function applyNullableDereferencePairPresence(
@@ -764,8 +740,7 @@ function validateCompleteChannelInputSize(
 ): void {
   const isSocketAddress =
     (syscallNr === ABI_SYSCALLS.Bind || syscallNr === SYS_CONNECT)
-      && argIndex === 1
-    || syscallNr === SYS_SENDTO && argIndex === 4;
+      && argIndex === 1;
   if (isSocketAddress) validateSocketAddressInputSize(size);
   if (
     (
@@ -799,25 +774,6 @@ function validateCompleteChannelInputSize(
   ) {
     throw new KernelScratchError(
       "supplementary group count exceeds NGROUPS_MAX",
-      EINVAL,
-    );
-  }
-  if (
-    (
-      syscallNr === ABI_SYSCALLS.Send
-      || syscallNr === ABI_SYSCALLS.Sendto
-    )
-    && (
-      argIndex === 1
-      || (
-        syscallNr === ABI_SYSCALLS.Sendto
-        && argIndex === 1
-      )
-    )
-    && size > MAX_REPORTABLE_TRANSFER_BYTES
-  ) {
-    throw new KernelScratchError(
-      "transfer byte count exceeds the channel result domain",
       EINVAL,
     );
   }
@@ -914,24 +870,14 @@ const SYS_MSYNC = ABI_SYSCALLS.Msync;
 const SYS_MLOCK = ABI_SYSCALLS.Mlock;
 const SYS_MLOCK2 = ABI_SYSCALLS.Mlock2;
 const SYS_MUNLOCK = ABI_SYSCALLS.Munlock;
-const SYS_WRITE = ABI_SYSCALLS.Write;
 const SYS_READ = ABI_SYSCALLS.Read;
-const SYS_PREAD = ABI_SYSCALLS.Pread;
-const SYS_PWRITE = ABI_SYSCALLS.Pwrite;
 const SYS_SENDFILE = ABI_SYSCALLS.Sendfile;
 const SYS_COPY_FILE_RANGE = ABI_SYSCALLS.CopyFileRange;
 const SYS_SPLICE = ABI_SYSCALLS.Splice;
-const SYS_SEND = ABI_SYSCALLS.Send;
-const SYS_RECV = ABI_SYSCALLS.Recv;
-const SYS_SENDTO = ABI_SYSCALLS.Sendto;
-const SYS_RECVFROM = ABI_SYSCALLS.Recvfrom;
-const SYS_SENDMSG = ABI_SYSCALLS.Sendmsg;
-const SYS_RECVMSG = ABI_SYSCALLS.Recvmsg;
 const SYS_ACCEPT = ABI_SYSCALLS.Accept;
 const SYS_ACCEPT4 = ABI_SYSCALLS.Accept4;
 const SYS_CONNECT = ABI_SYSCALLS.Connect;
 
-const MSG_DONTWAIT = 0x0040;
 
 /** mmap flags */
 const MREMAP_FIXED = 0x02;
@@ -956,19 +902,12 @@ function alignWasmPageLength(len: number): number {
 }
 
 /** Syscall numbers for scatter/gather I/O */
-const SYS_WRITEV = ABI_SYSCALLS.Writev;
-const SYS_READV = ABI_SYSCALLS.Readv;
-const SYS_PREADV = ABI_SYSCALLS.Preadv;
-const SYS_PWRITEV = ABI_SYSCALLS.Pwritev;
-const SYS_PREADV2 = ABI_SYSCALLS.Preadv2;
-const SYS_PWRITEV2 = ABI_SYSCALLS.Pwritev2;
 /** fcntl commands that take a struct flock pointer */
 const SYS_FCNTL = ABI_SYSCALLS.Fcntl;
 
 const SYS_SEMOP = ABI_SYSCALLS.Semop;
 const IPC_NOWAIT = 0x800;
 const SPLICE_F_NONBLOCK = 0x02;
-const RWF_NOWAIT = 0x08;
 
 /** POSIX message queue syscall numbers */
 const SYS_MQ_TIMEDSEND = ABI_SYSCALLS.MqTimedsend;
@@ -1057,40 +996,12 @@ function enableKernelWaitQueue(instance: WebAssembly.Instance): void {
   }
 }
 
-/** Read-like syscalls that may block on pipe/socket data */
-const READ_LIKE_SYSCALLS = new Set<number>([
-  ABI_SYSCALLS.Read,
-  ABI_SYSCALLS.Recv,
-  ABI_SYSCALLS.Recvfrom,
-  ABI_SYSCALLS.Pread,
-  ABI_SYSCALLS.Readv,
-  ABI_SYSCALLS.Recvmsg,
-]);
-/** Write-like syscalls that may produce pipe/socket data */
-const WRITE_LIKE_SYSCALLS = new Set<number>([
-  ABI_SYSCALLS.Write,
-  ABI_SYSCALLS.Send,
-  ABI_SYSCALLS.Sendto,
-  ABI_SYSCALLS.Pwrite,
-  ABI_SYSCALLS.Writev,
-  ABI_SYSCALLS.Sendmsg,
-  ABI_SYSCALLS.Sendfile,
-]);
-
 /**
  * Generic-channel data transfers whose complete request must survive a host
  * EAGAIN park. Vector/message transfers have dedicated snapshot kinds below.
  */
 export const GENERIC_BLOCKING_SNAPSHOT_SYSCALLS = new Set<number>([
   ABI_SYSCALLS.Open,
-  ABI_SYSCALLS.Read,
-  ABI_SYSCALLS.Write,
-  ABI_SYSCALLS.Pread,
-  ABI_SYSCALLS.Pwrite,
-  ABI_SYSCALLS.Recv,
-  ABI_SYSCALLS.Send,
-  ABI_SYSCALLS.Recvfrom,
-  ABI_SYSCALLS.Sendto,
   ABI_SYSCALLS.Accept,
   ABI_SYSCALLS.Connect,
   ABI_SYSCALLS.Poll,
@@ -1106,20 +1017,6 @@ export const GENERIC_BLOCKING_SNAPSHOT_SYSCALLS = new Set<number>([
   ABI_SYSCALLS.CopyFileRange,
   ABI_SYSCALLS.Splice,
   ABI_SYSCALLS.Accept4,
-  // Every syscall whose argument is `SyscallArgSize::KernelDereferenced` and
-  // which can block. They reach the kernel through the ordinary descriptor
-  // path, so a blocked one takes an ordinary generic-channel snapshot; without
-  // an entry here it would arrive at `handleBlockingRetry` with no frozen
-  // disposition, and a syscall that names a descriptor treats that as a fatal
-  // protocol error rather than a retry.
-  ABI_SYSCALLS.Writev,
-  ABI_SYSCALLS.Readv,
-  ABI_SYSCALLS.Preadv,
-  ABI_SYSCALLS.Pwritev,
-  ABI_SYSCALLS.Preadv2,
-  ABI_SYSCALLS.Pwritev2,
-  ABI_SYSCALLS.Sendmsg,
-  ABI_SYSCALLS.Recvmsg,
 ]);
 
 /**
@@ -1181,44 +1078,6 @@ function plannedRequestForbidsEagainRetry(
   return (flags & SPLICE_F_NONBLOCK) !== 0;
 }
 
-function syscallHasMsgDontwait(syscallNr: number, args: number[]): boolean {
-  let flags: number | undefined;
-  switch (syscallNr) {
-    case SYS_SEND:
-    case SYS_RECV:
-    case SYS_SENDTO:
-    case SYS_RECVFROM:
-      flags = args[3];
-      break;
-    case SYS_SENDMSG:
-    case SYS_RECVMSG:
-      flags = args[2];
-      break;
-    default:
-      return false;
-  }
-  return flags !== undefined && (flags & MSG_DONTWAIT) !== 0;
-}
-
-/**
- * `preadv2`/`pwritev2` with `RWF_NOWAIT` must not park on a blocking retry.
- *
- * Argument 5 is the caller's own `flags` word. The host used to overwrite that
- * slot with the calling process's pointer width, so this had to read it before
- * the overwrite; the width is registered per process now, and the slot carries
- * nothing but what the guest passed. The kernel refuses any RWF_* bit it does
- * not implement, so a request that reaches here asked only for behaviour that
- * exists.
- */
-function vectorRequestForbidsEagainRetry(
-  syscallNr: number,
-  args: readonly number[],
-): boolean {
-  return (
-    syscallNr === SYS_PREADV2
-    || syscallNr === SYS_PWRITEV2
-  ) && ((args[5] ?? 0) & RWF_NOWAIT) !== 0;
-}
 /** Scratch area layout in kernel Memory for kernel_handle_channel.
  * Same as channel layout but used as the kernel-side buffer. */
 const SCRATCH_SIZE = CH_TOTAL_SIZE;
@@ -1889,21 +1748,6 @@ interface GenericBlockingRetrySnapshot extends BlockingRetryDisposition {
   readonly retryToken: bigint;
 }
 
-/** Original guest addresses; Rust owns any admitted payload and pinned OFD. */
-interface GuestIoRequest {
-  readonly syscallNr: number;
-  readonly origArgs: number[];
-  readonly adjustedArgs: readonly ChannelScalarValue[];
-}
-
-interface GuestIoBlockingRetrySnapshot extends BlockingRetryDisposition {
-  readonly kind: "guest-io";
-  readonly syscallNr: number;
-  readonly origArgs: number[];
-  readonly request: GuestIoRequest;
-  readonly retryToken: bigint;
-}
-
 interface SelectBlockingRetrySnapshot
   extends FrozenCancellationPointIdentity {
   readonly kind: "select";
@@ -1923,12 +1767,9 @@ interface SelectBlockingRetrySnapshot
 
 type BlockingRetrySnapshot =
   | GenericBlockingRetrySnapshot
-  | SelectBlockingRetrySnapshot
-  | GuestIoBlockingRetrySnapshot;
+  | SelectBlockingRetrySnapshot;
 
 interface BlockingRetryWakeTargets {
-  readonly readPipeIndex?: number;
-  readonly writePipeIndex?: number;
   readonly acceptIndex?: number;
   readonly pollPipeIndices?: readonly number[];
   readonly pollAcceptIndices?: readonly number[];
@@ -2791,8 +2632,6 @@ export class CentralizedKernelWorker {
     channel: ChannelInfo;
     pipeIndices: number[];
     acceptIndices?: number[];
-    /** Generic write-like fallback that has no targetable pipe token. */
-    isWriteRetry?: boolean;
   }>();
   /**
    * Immutable request state for retryable data-transfer syscalls.
@@ -2827,31 +2666,6 @@ export class CentralizedKernelWorker {
   }>();
   /** Flag to coalesce cross-process wakeup microtasks */
   private wakeScheduled = false;
-  /** Pending pipe/socket readers: pipeIdx → array of waiting channels.
-   * When a read-like syscall returns EAGAIN on a pipe/socket fd, the reader
-   * is registered here instead of using a blind setImmediate retry.
-   * When a write completes to the same pipe, readers are woken immediately. */
-  private pendingPipeReaders = new Map<
-    number,
-    Array<{
-      channel: ChannelInfo;
-      pid: number;
-      cancellationPoint: boolean;
-      cancellationWakeAllowed: boolean;
-    }>
-  >();
-  /** Pending pipe/socket writers: sendPipeIdx → array of waiting channels.
-   * When a write-like syscall returns EAGAIN on a pipe/socket fd (buffer full),
-   * the writer is registered here. When a read drains the pipe, writers wake. */
-  private pendingPipeWriters = new Map<
-    number,
-    Array<{
-      channel: ChannelInfo;
-      pid: number;
-      cancellationPoint: boolean;
-      cancellationWakeAllowed: boolean;
-    }>
-  >();
   /** Socket timeout timers: channel → timer. When a socket read/write
    * blocks and has SO_RCVTIMEO/SO_SNDTIMEO set, a timer is scheduled
    * to complete the syscall with EAGAIN. Cleared when the operation
@@ -5663,7 +5477,7 @@ export class CentralizedKernelWorker {
         if (state.pending.length > 0 || state.closeWhenDrained) return true;
       }
       return false;
-    });
+    }, () => this.#requestKernelWaitSettle());
     if (this.#kernelInstance === null || this.#kernelMemory === null) {
       throw new Error("kernel initialization did not publish its runtime");
     }
@@ -5906,48 +5720,6 @@ export class CentralizedKernelWorker {
     );
   }
 
-  /**
-   * Preserve i64 channel slots until a handwritten host path has decided
-   * which arguments are process addresses.
-   *
-   * Generated descriptors perform this proof while planning their transfer.
-   * The syscalls below bypass that planner or use process addresses again
-   * during host-side memory bookkeeping. Normalizing only their pointer-sized
-   * slots keeps signed scalar arguments signed while preventing a wasm64
-   * address from being rounded or narrowed to a low wasm32 address.
-   */
-  /**
-   * Canonicalize the scatter/gather table pointer a zero count makes
-   * meaningless.
-   *
-   * POSIX does not inspect `iov` when `iovcnt` is zero, so a caller may leave
-   * anything at all in that slot -- including bits no pointer of its data
-   * model could hold. Normalize it to the null the kernel will ignore, before
-   * the generated process-address contract can reject a value that names
-   * nothing. `examples/kernel_scratch_browser_test.c` pins this with
-   * `UINTPTR_MAX - 15` across all six vector syscalls and both caller widths.
-   *
-   * The count itself is deliberately NOT checked here: the kernel owns the
-   * table walk, so `IOV_MAX` is its bound to enforce and its EINVAL to report.
-   */
-  private normalizeIgnoredVectorTablePointer(
-    syscallNr: number,
-    rawArgs: bigint[],
-  ): void {
-    switch (syscallNr) {
-      case SYS_WRITEV:
-      case SYS_READV:
-      case SYS_PREADV:
-      case SYS_PWRITEV:
-      case SYS_PREADV2:
-      case SYS_PWRITEV2:
-        if ((rawArgs[2] ?? 0n) === 0n) rawArgs[1] = 0n;
-        return;
-      default:
-        return;
-    }
-  }
-
   // WHY: methods rather than per-call closures: this check runs for every
   // syscall, and closures over the argument arrays were allocated even for
   // syscalls (the common case) that carry no process address.
@@ -6038,6 +5810,16 @@ export class CentralizedKernelWorker {
     }
   }
 
+  /**
+   * Preserve i64 channel slots until a handwritten host path has decided
+   * which arguments are process addresses.
+   *
+   * Generated descriptors perform this proof while planning their transfer.
+   * The syscalls below bypass that planner or use process addresses again
+   * during host-side memory bookkeeping. Normalizing only their pointer-sized
+   * slots keeps signed scalar arguments signed while preventing a wasm64
+   * address from being rounded or narrowed to a low wasm32 address.
+   */
   private checkHandwrittenProcessAddressArguments(
     channel: ChannelInfo,
     syscallNr: number,
@@ -6137,14 +5919,6 @@ export class CentralizedKernelWorker {
         }
         return;
       }
-      // writev/readv/preadv/pwritev/preadv2/pwritev2 are deliberately absent:
-      // their iovec table is a generated process-address slot now, validated
-      // by `checkGeneratedExactScalarArguments`, and the count is the kernel's
-      // to bound because it owns the table walk.
-      case SYS_SENDMSG:
-      case SYS_RECVMSG:
-        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "message header pointer");
-        return;
       case SYS_PSELECT6:
         this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "pselect6 read fd_set pointer");
         this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "pselect6 write fd_set pointer");
@@ -6175,15 +5949,6 @@ export class CentralizedKernelWorker {
         }
         return;
       }
-      case SYS_WRITE:
-      case SYS_PWRITE:
-      case SYS_READ:
-      case SYS_PREAD:
-        if ((rawArgs[2] ?? 0n) > BigInt(CH_DATA_SIZE)) {
-          this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "large I/O buffer pointer");
-          this.#checkProcessSizeArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "large I/O byte count");
-        }
-        return;
     }
   }
 
@@ -6297,8 +6062,7 @@ export class CentralizedKernelWorker {
     if (errVal !== 0) {
       // A kernel-owned park carries its generation in the return slot; the
       // post-dispatch path reads it from the raw value.
-      if (errVal === KERNEL_WAIT_PARKED_ERRNO
-        || (syscallNr === SYS_READV && errVal === (ENTROPY_READ_PENDING >>> 0))) {
+      if (errVal === KERNEL_WAIT_PARKED_ERRNO) {
         return { retVal: -1, publicationRetVal: -1, errVal };
       }
       if (rawRetVal !== -1n) {
@@ -6452,22 +6216,6 @@ export class CentralizedKernelWorker {
         let outputContractViolation = false;
         for (const planned of plan.plannedChannelScratchArgs) {
           const { desc } = planned;
-          if (
-            desc.direction === "in"
-            && retVal >= 0
-            && isInputChannelByteCountResult(
-              plan.syscallNr,
-              desc.argIndex,
-            )
-            && retVal > planned.size
-          ) {
-            // WHY: a successful byte-count producer cannot have consumed more
-            // caller bytes than this exact detached input subregion contained.
-            // Treat an over-report as a protocol failure just like an output
-            // producer exceeding its owned destination.
-            outputContractViolation = true;
-            break;
-          }
           if (desc.direction !== "out" && desc.direction !== "inout") {
             continue;
           }
@@ -6543,21 +6291,10 @@ export class CentralizedKernelWorker {
             desc.direction === "out"
             && desc.size.type === "arg"
           ) {
-            const permitsTruncatedDatagramLength =
-              (
-                plan.syscallNr === SYS_RECV
-                || plan.syscallNr === SYS_RECVFROM
-              )
-              && desc.argIndex === 1
-              && (
-                Number(plan.adjustedArgs[3] ?? 0)
-                & SOCKET_MSG_TRUNC
-              ) !== 0;
-            // WHY: except for POSIX MSG_TRUNC datagram semantics, a successful
-            // byte count is also the producer's claimed write extent. Silently
-            // clamping an over-report would publish success for bytes that
-            // never fit the owned allocation.
-            if (retVal > planned.size && !permitsTruncatedDatagramLength) {
+            // WHY: a successful byte count is also the producer's claimed
+            // write extent. Silently clamping an over-report would publish
+            // success for bytes that never fit the owned allocation.
+            if (retVal > planned.size) {
               outputContractViolation = true;
               break;
             }
@@ -8322,9 +8059,6 @@ export class CentralizedKernelWorker {
     if (!kernelPtySetWinsize) return;
     kernelPtySetWinsize(ptyIdx, rows, cols);
     this.scheduleWakeBlockedRetries(kernelEntry);
-    // The SIGWINCH the kernel may just have raised ends any kernel-owned park
-    // (a sleep, a futex) of the thread it targets. Collect those decisions.
-    this.#settleKernelWaitsWithinKernelEntry(kernelEntry);
   }
 
   /**
@@ -8805,8 +8539,6 @@ export class CentralizedKernelWorker {
     this.cleanupPendingSelectRetries(pid);
     this.#retireKernelWaitsForProcess(pid, entry);
     // Clean up pending pipe readers/writers
-    this.cleanupPendingPipeReaders(pid);
-    this.cleanupPendingPipeWriters(pid);
     // Clean up socket timeout timers for this process
     for (const [ch, timer] of this.socketTimeoutTimers) {
       if (ch.pid === pid) {
@@ -9845,8 +9577,6 @@ export class CentralizedKernelWorker {
       this.#retireKernelWaitsForProcess(pid, entry);
       return undefined;
     });
-    this.cleanupPendingPipeReaders(pid);
-    this.cleanupPendingPipeWriters(pid);
 
     for (const channel of this.pendingCancels) {
       if (channel.pid === pid) this.pendingCancels.delete(channel);
@@ -10211,8 +9941,6 @@ export class CentralizedKernelWorker {
     this.pendingSelectRetries?.delete(channel);
     channel.readinessFinalCheck = undefined;
 
-    this.removePendingPipeReader(channel);
-    this.removePendingPipeWriter(channel);
     const socketTimer = this.socketTimeoutTimers?.get(channel);
     if (socketTimer !== undefined) this.#cancelRegisteredTimeout(socketTimer);
     this.socketTimeoutTimers?.delete(channel);
@@ -10247,16 +9975,6 @@ export class CentralizedKernelWorker {
     }
     for (const channel of this.pendingCancels ?? []) {
       if (channel.pid === pid) channels.add(channel);
-    }
-    for (const readers of this.pendingPipeReaders?.values() ?? []) {
-      for (const reader of readers) {
-        if (reader.channel.pid === pid) channels.add(reader.channel);
-      }
-    }
-    for (const writers of this.pendingPipeWriters?.values() ?? []) {
-      for (const writer of writers) {
-        if (writer.channel.pid === pid) channels.add(writer.channel);
-      }
     }
     for (const channel of channels) {
       this.retireExactChannelAsyncState(channel, entry);
@@ -10982,16 +10700,12 @@ export class CentralizedKernelWorker {
   }
 
   #disposeGroupChannelBlocker(channel: ChannelInfo, entry: KernelWorkerEntryContext): boolean {
-    let blocked = this.pendingPollRetries.has(channel) || this.pendingSelectRetries.has(channel);
-    for (const readers of this.pendingPipeReaders.values()) if (readers.some(row => row.channel === channel)) blocked = true;
-    for (const writers of this.pendingPipeWriters.values()) if (writers.some(row => row.channel === channel)) blocked = true;
-    if (!blocked) return false;
+    if (!this.pendingPollRetries.has(channel) && !this.pendingSelectRetries.has(channel)) return false;
     const poll = this.pendingPollRetries.get(channel), select = this.pendingSelectRetries.get(channel);
     for (const timer of [poll?.timer, select?.timer]) if (timer !== null && timer !== undefined) {
       this.#cancelRegisteredTimeout(timer); clearImmediate(timer);
     }
     this.pendingPollRetries.delete(channel); this.pendingSelectRetries.delete(channel);
-    this.removePendingPipeReader(channel); this.removePendingPipeWriter(channel);
     this.clearSocketTimeout(channel); this.clearReadinessWait(channel, entry);
     this.#releaseBlockingRetrySnapshot(channel, entry);
     return true;
@@ -11976,14 +11690,14 @@ export class CentralizedKernelWorker {
     // addresses stay bigint in adjustedArgs; ProcessSize is first normalized
     // to the guest width, then projected to Number only after an exact safe-
     // integer proof because planner arithmetic consumes it.
-    this.normalizeIgnoredVectorTablePointer(syscallNr, rawArgs);
+    const guestCall = GUEST_CALLS.has(syscallNr);
     const adjustedArgs = normalizeChannelScalarArguments(syscallNr, rawArgs);
     const origArgs: number[] = adjustedArgs.map((value, index) =>
       typeof value === "number"
         ? value
         : Number(BigInt.asIntN(32, rawArgs[index] ?? 0n))
     );
-    try {
+    if (!guestCall) try {
       this.checkGeneratedExactScalarArguments(
         channel,
         syscallNr,
@@ -12109,44 +11823,11 @@ export class CentralizedKernelWorker {
       return;
     }
 
-    if (
-      ((syscallNr === SYS_READ || syscallNr === SYS_WRITE
-        || syscallNr === SYS_PREAD || syscallNr === SYS_PWRITE)
-        && ((origArgs[2] ?? 0) > CH_DATA_SIZE || channel.source instanceof GroupProcessAddressSpace))
-      || (syscallNr === ABI_SYSCALLS.Getrandom
-        && (BigInt.asUintN(64, rawArgs[1] ?? 0n) > BigInt(CH_DATA_SIZE) || channel.source instanceof GroupProcessAddressSpace))
-    ) {
-      try {
-        const random = syscallNr === ABI_SYSCALLS.Getrandom;
-        const addressIndex = random ? 0 : 1;
-        const lengthIndex = random ? 1 : 2;
-        const pointerWidth = this.getPtrWidth(channel.pid);
-        adjustedArgs[addressIndex] = canonicalGuestUnsignedScalar(
-          rawArgs[addressIndex] ?? 0n, pointerWidth, "guest I/O address",
-        );
-        adjustedArgs[lengthIndex] = canonicalGuestUnsignedScalar(
-          rawArgs[lengthIndex] ?? 0n, pointerWidth, "guest I/O length",
-        );
-        origArgs[lengthIndex] = Number(adjustedArgs[lengthIndex]);
-      } catch (error) {
-        this.#rejectScratchTransfer(channel, error, entry);
-        return;
-      }
-      this.#handleGuestIo(channel, {
-        syscallNr, origArgs: origArgs.slice(), adjustedArgs: adjustedArgs.slice(),
-      }, entry);
+    if (guestCall) {
+      if (logging) console.error(logEntry);
+      this.#handleGuestCall(channel, syscallNr, rawArgs, origArgs, entry);
       return;
     }
-
-    // (writev/readv/preadv/pwritev/preadv2/pwritev2 now go through the normal
-    // kernel path. Their `struct iovec` table is declared KernelDereferenced,
-    // so the kernel walks the caller's table and its buffers itself, in the
-    // caller's data model, and gathers or scatters in one operation.)
-
-    // (sendmsg/recvmsg now go through the normal kernel path. `struct
-    // msghdr` is declared KernelDereferenced, so the kernel walks the caller's
-    // header, its iovec table and its CMSG chain itself, in the caller's data
-    // model.)
 
     // (fcntl lock commands and flock go through the normal kernel path: the
     // kernel reads the caller's `struct flock` itself and parks a blocking
@@ -12520,24 +12201,12 @@ export class CentralizedKernelWorker {
             // Rust slices require non-null pointers even at length zero.
             adjustedArgs[desc.argIndex] = 0;
             plannedZeroLengthScratchArgMask |= 1 << desc.argIndex;
-            if (
-              (
-                desc.direction === "in"
-                && isInputChannelByteCountResult(
-                  syscallNr,
-                  desc.argIndex,
-                )
-              )
-              || (
-                desc.direction === "out"
-              )
-            ) {
+            if (desc.direction === "out") {
               // WHY: zero caller capacity does not erase a byte-count
               // producer contract, including one whose byte count comes from
               // another staged output record (for example readdir d_namlen).
               // Retain the empty owned region in the plan so a kernel that
-              // claims a positive transfer is rejected unless the syscall
-              // explicitly permits a complete truncated datagram length.
+              // claims a positive transfer is rejected.
               plannedChannelScratchArgs.push({
                 desc,
                 processPointer: 0,
@@ -13053,16 +12722,7 @@ export class CentralizedKernelWorker {
           syscallNr,
           adjustedArgs,
           plannedScratchWrites,
-        )
-          || syscallHasMsgDontwait(syscallNr, origArgs)
-          // WHY origArgs and not adjustedArgs: `origArgs` is the guest's own
-          // argument view, captured before the descriptor path rewrites
-          // pointer slots to stage scratch. preadv2/pwritev2's `flags` lives
-          // in the sixth slot, which the host no longer overwrites at all --
-          // the caller's pointer width is registered per process -- so both
-          // views agree on it today. This reads the guest's view regardless,
-          // because that is the one that is defined to carry `flags`.
-          || vectorRequestForbidsEagainRetry(syscallNr, origArgs);
+        );
       } catch (error) {
         this.#rejectScratchTransfer(channel, error, entry);
         return;
@@ -13203,36 +12863,9 @@ export class CentralizedKernelWorker {
       // Postprocessing below may run nested synthetic syscalls or wake another
       // channel, so it must never retain or reread the shared allocation.
       let { retVal, publicationRetVal, errVal } = kernelResult;
-      if (syscallNr === SYS_READV && errVal === (ENTROPY_READ_PENDING >>> 0)) {
-        this.#queueEntropyRead(channel, kernelResult.rawRetVal, entry);
-        return;
-      }
       if (errVal === KERNEL_WAIT_PARKED_ERRNO) {
-        // The kernel parked this request and will decide its result. Record
-        // only the park generation a completion must match. A pthread_cancel
-        // that arrived before the park is consumed by the kernel's exact-task
-        // cleanup, which ends the park with EINTR; the settle below publishes
-        // that, or a signal that was already pending for this thread.
         if (logging) console.error(logEntry + " = (parked in kernel)");
-        channel.kernelWaitGeneration = Number(kernelResult.rawRetVal);
-        this.#observeSyscallBlocked(channel, syscallNr, origArgs[0], 'kernel', entry);
-        const identity = this.#cancellationPointIdentity(channel);
-        if (
-          identity.cancellationPoint
-          && identity.cancellationWakeAllowed
-          && this.pendingCancels.has(channel)
-          && !this.#cancelLiveTaskKernelWait(channel, entry)
-        ) {
-          this.#failBlockingRetryProtocol(
-            "cancellation of a kernel-parked wait failed",
-          );
-        }
-        // Collect only when the kernel says a park is already decided (-2;
-        // also without the export). Otherwise just keep the deadline timer.
-        const followup = (this.#kernelInstanceForEntry(entry).exports
-          .kernel_wait_park_followup as (() => bigint) | undefined)?.() ?? -2n;
-        if (followup === -2n) this.#settleKernelWaitsWithinKernelEntry(entry);
-        else this.#armKernelWaitTimer(followup);
+        this.#parkInKernel(channel, syscallNr, origArgs[0], Number(kernelResult.rawRetVal), entry);
         return;
       }
       // --- POSIX mqueue notification ---
@@ -13291,7 +12924,6 @@ export class CentralizedKernelWorker {
         channel,
         entry,
         (retryDisposition?.applicableSocketTimeoutMs ?? 0) > 0
-          || (retVal > 0 && syscallNr === SYS_READV)
           || (errVal === EINTR_ERRNO && DIRECT_READINESS_ADDRESS_SLOTS[syscallNr] !== undefined),
       );
       if (
@@ -14278,8 +13910,6 @@ export class CentralizedKernelWorker {
     // maps, but it is always sitting at CH_PENDING on its channel.
     for (const e of this.pendingPollRetries.values()) if (e.timer) this.#cancelRegisteredTimeout(e.timer);
     for (const e of this.pendingSelectRetries.values()) if (e.timer) this.#cancelRegisteredTimeout(e.timer);
-    this.pendingPipeReaders.clear();
-    this.pendingPipeWriters.clear();
     this.pendingPollRetries.clear();
     this.pendingSelectRetries.clear();
     for (const [channel, pending] of this.pendingEntropyReads) {
@@ -14464,16 +14094,6 @@ export class CentralizedKernelWorker {
     };
     dropChannelKeyed(this.pendingPollRetries);
     dropChannelKeyed(this.pendingSelectRetries);
-    for (const [pipeIdx, waiters] of [...this.pendingPipeReaders]) {
-      const kept = waiters.filter((w) => w.pid !== pid);
-      if (kept.length) this.pendingPipeReaders.set(pipeIdx, kept);
-      else this.pendingPipeReaders.delete(pipeIdx);
-    }
-    for (const [pipeIdx, waiters] of [...this.pendingPipeWriters]) {
-      const kept = waiters.filter((w) => w.pid !== pid);
-      if (kept.length) this.pendingPipeWriters.set(pipeIdx, kept);
-      else this.pendingPipeWriters.delete(pipeIdx);
-    }
     for (const channel of Array.from(this.blockingRetrySnapshots.keys())) {
       if (ownsChannel(channel)) {
         this.#releaseBlockingRetrySnapshot(channel, entry);
@@ -15180,16 +14800,15 @@ export class CentralizedKernelWorker {
    * `kernel_pipe_write` or `kernel_inject_connection`.
    *
    * In order:
-   *   1. Wake any process blocked in read/recv on this pipe
-   *      (`pendingPipeReaders`).
-   *   2. Wake any process blocked in poll/ppoll/pselect6 whose
+   *   1. Wake any process blocked in poll/ppoll/pselect6 whose
    *      `pipeIndices` includes this pipe (`pendingPollRetries`).
    *      Pass `pidFilter` only when ownership cannot be shared. Accepted TCP
    *      pipes omit it because fork children can inherit the same connection.
-   *   3. Schedule a broad wake (`scheduleWakeBlockedRetries`) for
+   *   2. Schedule a broad wake (`scheduleWakeBlockedRetries`) for
    *      everything else.
    *
-   * Without step 2, blocked pollers wait for the fallback timer in
+   * Calls that wait in the kernel need neither.
+   * Without step 1, blocked pollers wait for the fallback timer in
    * `handleBlockingRetry` to fire, which is the bug behind PR fixing
    * the WordPress LAMP demo's slow install.php (see commit history).
    */
@@ -15212,24 +14831,9 @@ export class CentralizedKernelWorker {
     pidFilter: number | undefined,
     entry: KernelWorkerEntryContext,
   ): void {
-    // 0. Transfers parked in the kernel. A host-side write into the pipe
-    // (host stdin, a TCP or exchange bridge) queued the kernel's readiness
-    // event; settling it lets the kernel re-run those parked calls now
-    // rather than at some unrelated later entry.
-    this.#requestKernelWaitSettle();
-    // 1. Blocked readers
-    const readers = this.pendingPipeReaders.get(pipeIdx);
-    if (readers && readers.length > 0) {
-      this.pendingPipeReaders.delete(pipeIdx);
-      for (const reader of readers) {
-        if (this.isRegisteredChannel(reader.channel)) {
-          this.retrySyscall(reader.channel);
-        }
-      }
-    }
-    // 2. Blocked pollers watching this pipe.
+    // Blocked pollers watching this pipe.
     this.wakeBlockedPollRetriesForPipe(pipeIdx, pidFilter);
-    // 3. Broad wake for any other pending retries
+    // Broad wake for any other pending retries
     this.scheduleWakeBlockedRetries(entry);
   }
 
@@ -15254,17 +14858,6 @@ export class CentralizedKernelWorker {
     pipeIdx: number,
     entry: KernelWorkerEntryContext,
   ): void {
-    // Kernel-parked writers too; see #notifyPipeReadableWithinKernelEntry.
-    this.#requestKernelWaitSettle();
-    const writers = this.pendingPipeWriters.get(pipeIdx);
-    if (writers && writers.length > 0) {
-      this.pendingPipeWriters.delete(pipeIdx);
-      for (const writer of writers) {
-        if (this.isRegisteredChannel(writer.channel)) {
-          this.retrySyscall(writer.channel);
-        }
-      }
-    }
     this.wakeBlockedPollRetriesForPipe(pipeIdx);
     this.scheduleWakeBlockedRetries(entry);
   }
@@ -15457,7 +15050,6 @@ export class CentralizedKernelWorker {
     let ptyReadinessChanged = false;
     if (
       this.pendingPollRetries.size > 0 || this.pendingSelectRetries.size > 0
-      || this.pendingPipeReaders.size > 0 || this.pendingPipeWriters.size > 0
     ) {
       const takePtyReadiness = this.#kernelInstanceForEntry(entry).exports
         .kernel_take_pty_readiness_changed as (() => number) | undefined;
@@ -15551,7 +15143,6 @@ export class CentralizedKernelWorker {
     if (events.length === 0 && !ptyReadinessChanged) return;
 
     let needBroadWake = false;
-    let needDatagramWriterWake = false;
     let needWaitCompletionDrain = false;
     let needDeviceNotices = false;
 
@@ -15577,33 +15168,10 @@ export class CentralizedKernelWorker {
         this.#wakeParentForSigchld(this.getParentPid(wakeIdx, entry), entry);
       }
 
-      if (wakeType & WAKEUP_EVENT_TYPES.readable) {
-        // Pipe became readable — wake pending readers on this pipe
-        const readers = this.pendingPipeReaders.get(wakeIdx);
-        if (readers && readers.length > 0) {
-          this.pendingPipeReaders.delete(wakeIdx);
-          for (const reader of readers) {
-            if (this.isRegisteredChannel(reader.channel)) {
-              this.retrySyscall(reader.channel);
-            }
-          }
-        }
-      }
-
       if (wakeType & WAKEUP_EVENT_TYPES.writable) {
         // A reader drained (or closed) a host stdin pipe: feed it more.
         if (this.#hostStdinPipes.has(wakeIdx)) {
           this.#pumpHostStdin(wakeIdx, entry);
-        }
-        // Pipe became writable — wake pending writers on this pipe
-        const writers = this.pendingPipeWriters.get(wakeIdx);
-        if (writers && writers.length > 0) {
-          this.pendingPipeWriters.delete(wakeIdx);
-          for (const writer of writers) {
-            if (this.isRegisteredChannel(writer.channel)) {
-              this.retrySyscall(writer.channel);
-            }
-          }
         }
       }
 
@@ -15616,15 +15184,6 @@ export class CentralizedKernelWorker {
 
       if (wakeType & WAKEUP_EVENT_TYPES.accept) {
         this.wakeBlockedAccept(wakeIdx);
-      }
-
-      if (wakeType & WAKEUP_EVENT_TYPES.datagramWritable) {
-        // Datagram queues have no pipe token that identifies every blocked
-        // sender. Retry generic blocked writes synchronously so a short
-        // SO_SNDTIMEO cannot win after the send has become ready or acquired
-        // an immediate error. Poll, select, and epoll use the broad path
-        // below.
-        needDatagramWriterWake = true;
       }
 
       if (
@@ -15662,26 +15221,8 @@ export class CentralizedKernelWorker {
     if (needWaitCompletionDrain) {
       this.#settleKernelWaitsWithinKernelEntry(entry);
     }
-    if (needDatagramWriterWake) {
-      this.wakeBlockedFallbackWriters();
-    }
     if (needBroadWake) {
       this.scheduleWakeBlockedRetries(entry);
-    }
-  }
-
-  /** Retry write-like fallback entries that have no targetable pipe token. */
-  private wakeBlockedFallbackWriters(): void {
-    const matches = Array.from(this.pendingPollRetries.entries()).filter(
-      ([, entry]) => entry.isWriteRetry,
-    );
-    for (const [key, entry] of matches) {
-      if (this.pendingPollRetries.get(key) !== entry) continue;
-      this.pendingPollRetries.delete(key);
-      if (entry.timer !== null) this.#cancelRegisteredTimeout(entry.timer);
-      if (this.isRegisteredChannel(entry.channel)) {
-        this.retrySyscall(entry.channel);
-      }
     }
   }
 
@@ -15703,7 +15244,7 @@ export class CentralizedKernelWorker {
     }
     const schedule = (): undefined => {
       if (this.wakeScheduled) return undefined;
-      if (this.pendingPollRetries.size === 0 && this.pendingSelectRetries.size === 0 && this.pendingPipeReaders.size === 0 && this.pendingPipeWriters.size === 0) return undefined;
+      if (this.pendingPollRetries.size === 0 && this.pendingSelectRetries.size === 0) return undefined;
       this.wakeScheduled = true;
       // Use setImmediate (not queueMicrotask) so that timer callbacks
       // (setTimeout/setInterval) can interleave.  In browsers, microtask
@@ -15750,60 +15291,6 @@ export class CentralizedKernelWorker {
       // Re-dispatch to the right handler — SYS_SELECT and SYS_PSELECT6 have
       // different time-struct shapes (timeval vs timespec).
       this.retrySyscall(entry.channel);
-    }
-
-    // Also wake all pending pipe readers — a cross-process write may have
-    // made data available on pipes that readers are waiting on.
-    if (this.pendingPipeReaders.size > 0) {
-      const pipeEntries = Array.from(this.pendingPipeReaders.entries());
-      this.pendingPipeReaders.clear();
-      for (const [, readers] of pipeEntries) {
-        for (const reader of readers) {
-          if (this.isRegisteredChannel(reader.channel)) {
-            this.retrySyscall(reader.channel);
-          }
-        }
-      }
-    }
-
-    // Also wake all pending pipe writers — a cross-process read may have
-    // drained pipe buffer space that writers are waiting on.
-    if (this.pendingPipeWriters.size > 0) {
-      const writerEntries = Array.from(this.pendingPipeWriters.entries());
-      this.pendingPipeWriters.clear();
-      for (const [, writers] of writerEntries) {
-        for (const writer of writers) {
-          if (this.isRegisteredChannel(writer.channel)) {
-            this.retrySyscall(writer.channel);
-          }
-        }
-      }
-    }
-  }
-
-  /**
-   * Remove a process's entries from pendingPipeReaders.
-   * Called during process cleanup.
-   */
-  private cleanupPendingPipeReaders(pid: number): void {
-    for (const [pipeIdx, readers] of this.pendingPipeReaders) {
-      const filtered = readers.filter(r => r.pid !== pid);
-      if (filtered.length === 0) {
-        this.pendingPipeReaders.delete(pipeIdx);
-      } else {
-        this.pendingPipeReaders.set(pipeIdx, filtered);
-      }
-    }
-  }
-
-  private cleanupPendingPipeWriters(pid: number): void {
-    for (const [pipeIdx, writers] of this.pendingPipeWriters) {
-      const filtered = writers.filter(w => w.pid !== pid);
-      if (filtered.length === 0) {
-        this.pendingPipeWriters.delete(pipeIdx);
-      } else {
-        this.pendingPipeWriters.set(pipeIdx, filtered);
-      }
     }
   }
 
@@ -15953,70 +15440,6 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Remove a channel from pending pipe readers (all pipes).
-   * Called when a socket timeout fires to clean up the reader registration.
-   */
-  private removePendingPipeReader(channel: ChannelInfo): void {
-    if (!this.pendingPipeReaders) return;
-    for (const [pipeIdx, readers] of this.pendingPipeReaders) {
-      const filtered = readers.filter((r) => r.channel !== channel);
-      if (filtered.length === 0) {
-        this.pendingPipeReaders.delete(pipeIdx);
-      } else if (filtered.length !== readers.length) {
-        this.pendingPipeReaders.set(pipeIdx, filtered);
-      }
-    }
-  }
-
-  /**
-   * Remove a channel from pending pipe writers (all pipes).
-   */
-  private removePendingPipeWriter(channel: ChannelInfo): void {
-    if (!this.pendingPipeWriters) return;
-    for (const [pipeIdx, writers] of this.pendingPipeWriters) {
-      const filtered = writers.filter((w) => w.channel !== channel);
-      if (filtered.length === 0) {
-        this.pendingPipeWriters.delete(pipeIdx);
-      } else if (filtered.length !== writers.length) {
-        this.pendingPipeWriters.set(pipeIdx, filtered);
-      }
-    }
-  }
-
-  /**
-   * Retry the exact write/writev mailbox selected for a caught signal.
-   *
-   * PCM backpressure uses the generic writable-token registry, but the signal
-   * path historically retried only poll-timer entries. Leaving a PCM writer
-   * here meant its handler could not run until the audio clock happened to
-   * make the original write succeed. Re-entering the kernel lets it return
-   * EINTR before progress, or preserve a short successful write if capacity
-   * became available concurrently.
-   */
-  private retryPendingWriterForCaughtSignal(pid: number, tid: number): boolean {
-    for (const writers of this.pendingPipeWriters.values()) {
-      const writer = writers.find(({ channel }) => {
-        if (
-          channel.pid !== pid ||
-          this.guestTidForChannel(channel) !== tid
-        ) {
-          return false;
-        }
-        const syscallNr = processDataView(channel.source, channel.channelOffset).getUint32(CH_SYSCALL, true);
-        return syscallNr === SYS_WRITE || syscallNr === SYS_WRITEV;
-      });
-      if (!writer) continue;
-
-      this.removePendingPipeWriter(writer.channel);
-      if (this.isRegisteredChannel(writer.channel)) {
-        this.retrySyscall(writer.channel);
-      }
-      return true;
-    }
-    return false;
-  }
-
-  /**
    * SYS_THREAD_CANCEL — wake a thread that is blocked in a cancellation-point
    * syscall so its glue (__syscall_cp) can observe the pending cancel flag
    * and run pthread_exit(PTHREAD_CANCELED).
@@ -16033,8 +15456,6 @@ export class CentralizedKernelWorker {
    *     it with -EINTR; the host publishes that completion.
    *   - nanosleep/clock_nanosleep and rt_sigtimedwait: cancel the exact timer,
    *     discard any retained deadline/output state, and complete with -EINTR.
-   *   - pipe read/write blocked on pendingPipeReaders/Writers: remove the
-   *     registration and complete the channel with -EINTR.
    *   - poll/select/advisory-lock waits scheduled with a retry timer: clear
    *     the timer and complete with -EINTR.
    *   - wait-family child waits: remove the exact waiter and complete with
@@ -16169,45 +15590,7 @@ export class CentralizedKernelWorker {
       return;
     }
 
-    // 7) Pipe/socket reader/writer registration — unregister and wake.
-    let wokePipe = false;
-    for (const [pipeIdx, readers] of this.pendingPipeReaders) {
-      const filtered = readers.filter(
-        (reader) =>
-          reader.channel !== target
-          || !isWakeableCancellationPoint(reader),
-      );
-      if (filtered.length !== readers.length) {
-        if (filtered.length === 0) this.pendingPipeReaders.delete(pipeIdx);
-        else this.pendingPipeReaders.set(pipeIdx, filtered);
-        wokePipe = true;
-      }
-    }
-    for (const [pipeIdx, writers] of this.pendingPipeWriters) {
-      const filtered = writers.filter(
-        (writer) =>
-          writer.channel !== target
-          || !isWakeableCancellationPoint(writer),
-      );
-      if (filtered.length !== writers.length) {
-        if (filtered.length === 0) this.pendingPipeWriters.delete(pipeIdx);
-        else this.pendingPipeWriters.set(pipeIdx, filtered);
-        wokePipe = true;
-      }
-    }
-    if (wokePipe) {
-      this.pendingCancels.delete(target);
-      this.clearSocketTimeout(target);
-      this.completeChannelRawAndRelisten(
-        target,
-        -EINTR_ERRNO,
-        EINTR_ERRNO,
-        entry,
-      );
-      return;
-    }
-
-    // 8) No tracked blocking state — the target either hasn't reached the
+    // 7) No tracked blocking state — the target either hasn't reached the
     //    blocking entry yet, or its handler is synchronous and will pick
     //    up pendingCancels the next time it enters a blocking operation.
     //    Do NOT write the channel here: the in-flight handleSyscall owns
@@ -16250,7 +15633,6 @@ export class CentralizedKernelWorker {
     console.error(
       `${'TOTAL'.padEnd(8)} ${String(totalCalls).padStart(10)} ${totalTime.toFixed(2).padStart(12)} ${(totalTime / (totalCalls || 1)).toFixed(3).padStart(10)} ${String(totalRetries).padStart(10)}`
     );
-    console.error(`Pending pipe readers: ${this.pendingPipeReaders.size}, writers: ${this.pendingPipeWriters.size}`);
     console.error('=== End Profile ===\n');
   }
 
@@ -16616,9 +15998,6 @@ export class CentralizedKernelWorker {
       case "generic-channel":
         this.#replayGenericBlockingRetry(channel, snapshot, entry);
         return;
-      case "guest-io":
-        this.#handleGuestIo(channel, snapshot.request, entry, snapshot);
-        return;
       case "select":
         if (snapshot.syscallNr === SYS_PSELECT6) {
           this.handlePselect6(channel, snapshot.origArgs, entry, snapshot);
@@ -16754,22 +16133,6 @@ export class CentralizedKernelWorker {
     origArgs: readonly number[],
   ): readonly number[] {
     switch (syscallNr) {
-      case SYS_READ:
-      case SYS_WRITE:
-      case SYS_PREAD:
-      case SYS_PWRITE:
-      case SYS_READV:
-      case SYS_WRITEV:
-      case SYS_PREADV:
-      case SYS_PWRITEV:
-      case SYS_PREADV2:
-      case SYS_PWRITEV2:
-      case SYS_RECV:
-      case SYS_SEND:
-      case SYS_RECVFROM:
-      case SYS_SENDTO:
-      case SYS_RECVMSG:
-      case SYS_SENDMSG:
       case SYS_ACCEPT:
       case SYS_ACCEPT4:
       case SYS_CONNECT:
@@ -16790,25 +16153,9 @@ export class CentralizedKernelWorker {
     syscallNr: number,
   ): 0 | 1 | null {
     switch (syscallNr) {
-      case SYS_READ:
-      case SYS_PREAD:
-      case SYS_READV:
-      case SYS_PREADV:
-      case SYS_PREADV2:
-      case SYS_RECV:
-      case SYS_RECVFROM:
-      case SYS_RECVMSG:
       case SYS_ACCEPT:
       case SYS_ACCEPT4:
         return 1;
-      case SYS_WRITE:
-      case SYS_PWRITE:
-      case SYS_WRITEV:
-      case SYS_PWRITEV:
-      case SYS_PWRITEV2:
-      case SYS_SEND:
-      case SYS_SENDTO:
-      case SYS_SENDMSG:
       case SYS_CONNECT:
       case SYS_SENDFILE:
         return 0;
@@ -17215,8 +16562,7 @@ export class CentralizedKernelWorker {
       !replayingDetachedSnapshot
       && socketTimeoutMs > 0
       && (
-        READ_LIKE_SYSCALLS.has(syscallNr)
-        || WRITE_LIKE_SYSCALLS.has(syscallNr)
+        syscallNr === SYS_SENDFILE
         || syscallNr === SYS_ACCEPT
         || syscallNr === SYS_ACCEPT4
       )
@@ -17229,8 +16575,6 @@ export class CentralizedKernelWorker {
         // behind makes a later wake-up run whatever call this thread is
         // making by then a second time. Completing the call below retires its
         // readiness wait, inside a kernel entry.
-        this.removePendingPipeReader(channel);
-        this.removePendingPipeWriter(channel);
         if (this.isRegisteredChannel(channel)) {
           this.#runOrDeferChannelKernelEntry(
             channel,
@@ -17252,94 +16596,6 @@ export class CentralizedKernelWorker {
         }
       }, socketTimeoutMs);
       this.socketTimeoutTimers.set(channel, timer);
-    }
-
-    // Event-driven pipe/socket wakeup: if this is a read-like syscall on a
-    // pipe/socket fd, register the reader so a matching write can wake it
-    // immediately instead of polling via setImmediate.
-    if (READ_LIKE_SYSCALLS.has(syscallNr)) {
-      let pipeIdx =
-        this.blockingRetryWakeTargets.get(channel)?.readPipeIndex;
-      if (!replayingDetachedSnapshot) {
-        const getFdPipeIdx = this.#kernelInstanceForEntry(entry).exports
-          .kernel_get_fd_pipe_idx as
-          ((pid: number, fd: number) => number) | undefined;
-        pipeIdx = getFdPipeIdx?.(channel.pid, origArgs[0]);
-        if (
-          pipeIdx !== undefined
-          && pipeIdx >= 0
-          && this.blockingRetrySnapshots.has(channel)
-        ) {
-          this.blockingRetryWakeTargets.set(channel, {
-            ...this.blockingRetryWakeTargets.get(channel),
-            readPipeIndex: pipeIdx,
-          });
-        }
-      }
-      if (pipeIdx !== undefined && pipeIdx >= 0) {
-        let readers = this.pendingPipeReaders.get(pipeIdx);
-        if (!readers) {
-          readers = [];
-          this.pendingPipeReaders.set(pipeIdx, readers);
-        }
-        if (!readers.some(r => r.channel === channel)) {
-          readers.push({
-            ...this.#cancellationPointIdentity(channel),
-            channel,
-            pid: channel.pid,
-          });
-          this.#observeSyscallBlocked(channel, syscallNr, origArgs[0], 'pipe-read', entry);
-        }
-        if (PROFILING) {
-          const profile = this.profileData!.get(syscallNr);
-          if (profile) profile.retries++;
-        }
-        return;
-      }
-    }
-
-    // Event-driven pipe/socket wakeup for writes: if a write-like syscall
-    // blocks because the pipe/socket send buffer is full, register the writer
-    // so a matching read (draining the pipe) can wake it immediately.
-    if (WRITE_LIKE_SYSCALLS.has(syscallNr)) {
-      let pipeIdx =
-        this.blockingRetryWakeTargets.get(channel)?.writePipeIndex;
-      if (!replayingDetachedSnapshot) {
-        const getSendPipeIdx = this.#kernelInstanceForEntry(entry).exports
-          .kernel_get_fd_send_pipe_idx as
-          ((pid: number, fd: number) => number) | undefined;
-        pipeIdx = getSendPipeIdx?.(channel.pid, origArgs[0]);
-        if (
-          pipeIdx !== undefined
-          && pipeIdx >= 0
-          && this.blockingRetrySnapshots.has(channel)
-        ) {
-          this.blockingRetryWakeTargets.set(channel, {
-            ...this.blockingRetryWakeTargets.get(channel),
-            writePipeIndex: pipeIdx,
-          });
-        }
-      }
-      if (pipeIdx !== undefined && pipeIdx >= 0) {
-        let writers = this.pendingPipeWriters.get(pipeIdx);
-        if (!writers) {
-          writers = [];
-          this.pendingPipeWriters.set(pipeIdx, writers);
-        }
-        if (!writers.some(w => w.channel === channel)) {
-          writers.push({
-            ...this.#cancellationPointIdentity(channel),
-            channel,
-            pid: channel.pid,
-          });
-          this.#observeSyscallBlocked(channel, syscallNr, origArgs[0], 'pipe-write', entry);
-        }
-        if (PROFILING) {
-          const profile = this.profileData!.get(syscallNr);
-          if (profile) profile.retries++;
-        }
-        return;
-      }
     }
 
     // Event-driven wakeup for accept/accept4: register the listening socket's
@@ -17438,7 +16694,6 @@ export class CentralizedKernelWorker {
       timer,
       channel,
       pipeIndices: [],
-      isWriteRetry: WRITE_LIKE_SYSCALLS.has(syscallNr),
     });
   }
 
@@ -18225,94 +17480,88 @@ export class CentralizedKernelWorker {
     );
   }
 
-  /** Execute guest-address I/O in a fixed header (all grouped scalar I/O). */
-  #executeGuestIo(
+  /** Serve a call whose arguments the kernel reads from the program itself. */
+  #handleGuestCall(
     channel: ChannelInfo,
-    request: GuestIoRequest,
+    syscallNr: number,
+    rawArgs: readonly bigint[],
+    origArgs: number[],
     entry: KernelWorkerEntryContext,
-    retryToken: bigint,
-  ): { retVal: number; errVal: number; rawRetVal: bigint } {
-    this.#bindKernelTidForChannel(channel, entry);
-    return this.#requireMainScratchRegion().withLease((lease) => {
-      const header = lease.dataView(0, CH_DATA);
-      header.setUint32(CH_SYSCALL, request.syscallNr, true);
-      for (let index = 0; index < CH_ARGS_COUNT; index++) {
-        header.setBigInt64(CH_ARGS + index * CH_ARG_SIZE,
-          BigInt(request.adjustedArgs[index] ?? 0), true);
-      }
-      const previousHandlePid = this.currentHandlePid;
-      this.currentHandlePid = channel.pid;
-      try {
-        this.#invokeEntryScratchExport(entry, lease, "kernel_handle_guest_io", [
-          lease.exportPointer(0, CH_TOTAL_SIZE), CH_TOTAL_SIZE, channel.pid, retryToken,
-        ]);
-      } finally {
-        this.currentHandlePid = previousHandlePid;
-      }
-      // Reacquire after dispatch: a kernel allocation may grow its memory.
-      const result = lease.dataView(0, CH_DATA);
-      const rawRetVal = result.getBigInt64(CH_RETURN, true);
-      const errVal = result.getUint32(CH_ERRNO, true);
-      if (errVal === (ENTROPY_READ_PENDING >>> 0)) {
-        return { retVal: -1, errVal, rawRetVal };
-      }
-      const length = BigInt(request.adjustedArgs[
-        request.syscallNr === ABI_SYSCALLS.Getrandom ? 1 : 2
-      ] ?? 0);
-      if ((errVal !== 0 && rawRetVal !== -1n)
-        || (errVal === 0 && (rawRetVal < 0n || rawRetVal > length
-          || rawRetVal > BigInt(MAX_REPORTABLE_TRANSFER_BYTES)))) {
-        return { retVal: -1, errVal: EIO, rawRetVal };
-      }
-      return { retVal: Number(rawRetVal), errVal, rawRetVal };
-    });
-  }
-
-  #handleGuestIo(
-    channel: ChannelInfo,
-    request: GuestIoRequest,
-    entry: KernelWorkerEntryContext,
-    replaySnapshot?: GuestIoBlockingRetrySnapshot,
   ): void {
-    const { syscallNr, origArgs } = request;
-    let result: { retVal: number; errVal: number; rawRetVal: bigint };
+    let value = -1n;
+    let errno: number = EIO;
     try {
-      result = this.#executeGuestIo(channel, request, entry, replaySnapshot?.retryToken ?? 0n);
+      this.#bindKernelTidForChannel(channel, entry);
+      this.currentHandlePid = channel.pid;
+      this.#requireMainScratchRegion().withLease((lease) => {
+        const request = lease.dataView(0, CH_DATA);
+        request.setUint32(CH_SYSCALL, syscallNr, true);
+        rawArgs.forEach((word, index) => request.setBigInt64(CH_ARGS + index * CH_ARG_SIZE, word, true));
+        this.#invokeEntryScratchExport(entry, lease, "kernel_handle_guest_call",
+          [lease.exportPointer(0, CH_TOTAL_SIZE), CH_TOTAL_SIZE, channel.pid]);
+        // The kernel's memory may have grown.
+        const answer = lease.dataView(0, CH_DATA);
+        value = answer.getBigInt64(CH_RETURN, true);
+        errno = answer.getUint32(CH_ERRNO, true);
+      });
     } catch (error) {
       this.#rethrowKernelEntryFatal(error);
       if (this.#kernelFatalError !== null
         || error instanceof KernelTransferExecuteTrapError
         || error instanceof KernelTaskBindingError
         || error instanceof KernelReentrantEntryError) throw error;
-      console.error("[kernel-worker] guest I/O failed for pid=" + channel.pid, error);
-      result = { retVal: -1, errVal: EIO, rawRetVal: -1n };
+      console.error(`[kernel-worker] system call ${syscallNr} failed for pid=${channel.pid}`, error);
+    } finally {
+      this.currentHandlePid = 0;
     }
     if (this.#finishSignalTermination(channel, entry)) return;
-    if (result.errVal === (ENTROPY_READ_PENDING >>> 0)) {
-      this.#queueEntropyRead(channel, result.rawRetVal, entry);
+    if (errno === KERNEL_WAIT_PARKED_ERRNO) {
+      this.#parkInKernel(channel, syscallNr, origArgs[0]!, Number(value), entry);
       return;
     }
-    const disposition = replaySnapshot ?? (result.errVal === EAGAIN
-      ? this.#captureBlockingRetryDisposition(channel, syscallNr, origArgs, entry,
-          vectorRequestForbidsEagainRetry(syscallNr, origArgs))
-      : undefined);
-    const deliveredSignal = this.#dequeueSignalForDelivery(channel, entry,
-      result.retVal > 0 || (disposition?.applicableSocketTimeoutMs ?? 0) > 0);
+    if (errno === (ENTROPY_READ_PENDING >>> 0)) {
+      this.#queueEntropyRead(channel, value, entry);
+      return;
+    }
+    const result = Number(value);
+    this.#dequeueSignalForDelivery(channel, entry, result > 0);
     if (this.#finishSignalTermination(channel, entry)) return;
-    if (result.retVal === -1 && result.errVal === EAGAIN) {
-      if (!replaySnapshot) {
-        if (!disposition) this.#failBlockingRetryProtocol("guest I/O lacks retry disposition");
-        if (!this.#rememberBlockingRetrySnapshot(channel, {
-          ...disposition, kind: "guest-io", syscallNr, origArgs,
-          request, retryToken: 0n,
-        }, entry)) return;
-      }
-      this.handleBlockingRetry(channel, syscallNr, origArgs, [], entry,
-        replaySnapshot !== undefined, deliveredSignal);
-      return;
+    this.completeChannel(channel, syscallNr, origArgs, undefined, result, errno, [], entry);
+  }
+
+  /**
+   * The kernel keeps this request and decides its result. Record only the
+   * generation that a completion must match. A pthread_cancel that arrived
+   * before is applied by the kernel's exact-task cleanup, which ends the wait
+   * with EINTR; the settle below publishes that, or a signal that was already
+   * pending for this thread.
+   */
+  #parkInKernel(
+    channel: ChannelInfo,
+    syscallNr: number,
+    target: number,
+    generation: number,
+    entry: KernelWorkerEntryContext,
+  ): void {
+    channel.kernelWaitGeneration = generation;
+    this.#observeSyscallBlocked(channel, syscallNr, target, 'kernel', entry);
+    const identity = this.#cancellationPointIdentity(channel);
+    if (
+      identity.cancellationPoint
+      && identity.cancellationWakeAllowed
+      && this.pendingCancels.has(channel)
+      && !this.#cancelLiveTaskKernelWait(channel, entry)
+    ) {
+      this.#failBlockingRetryProtocol(
+        "cancellation of a kernel-parked wait failed",
+      );
     }
-    this.completeChannel(channel, syscallNr, origArgs, undefined,
-      result.retVal, result.errVal, [], entry);
+    // Collect only when the kernel says a park is already decided (-2;
+    // also without the export). Otherwise just keep the deadline timer.
+    const followup = (this.#kernelInstanceForEntry(entry).exports
+      .kernel_wait_park_followup as (() => bigint) | undefined)?.() ?? -2n;
+    if (followup === -2n) this.#settleKernelWaitsWithinKernelEntry(entry);
+    else this.#armKernelWaitTimer(followup);
   }
 
   #readGroupMemoryBreak(pid: number, tid: number, entry: KernelWorkerEntryContext): number {
@@ -19964,10 +19213,6 @@ export class CentralizedKernelWorker {
 
     // Signal is deliverable — wake any blocking syscall for this process
 
-    // PCM and pipe write/writev waits live in the targeted writable registry,
-    // not the poll-timer map below. Retry only the signal-selected thread.
-    if (this.retryPendingWriterForCaughtSignal(targetPid, targetTid)) return;
-
     // 2. Pending ppoll/poll retry — wake ALL threads for this pid.
     //    Snapshot-and-skip-if-replaced: retrySyscall runs handleSyscall
     //    synchronously, and a wait that remains blocked can reinsert the SAME
@@ -20931,16 +20176,19 @@ export class CentralizedKernelWorker {
   /** The side that offered `source` answered a range request. */
   exchangeFulfillRange(source: bigint, offset: bigint, requested: number, bytes: Uint8Array): void {
     this.#exchangeSources.fulfill(source, offset, requested, bytes);
-    this.#runOrDeferKernelEntry("exchange source bytes and wake", (entry) => {
-      this.scheduleWakeBlockedRetries(entry);
-      return undefined;
-    });
+    this.#exchangeSourceAnswered();
   }
 
   /** The side that offered `source` can no longer read it (EIO by default). */
   exchangeFailRange(source: bigint, errno?: number): void {
     this.#exchangeSources.fail(source, errno);
-    this.#runOrDeferKernelEntry("exchange source failure and wake", (entry) => {
+    this.#exchangeSourceAnswered();
+  }
+
+  #exchangeSourceAnswered(): void {
+    this.#runOrDeferKernelEntry("exchange source answered", (entry) => {
+      const answered = entry.instance.exports.kernel_exchange_source_answered as () => void;
+      answered();
       this.scheduleWakeBlockedRetries(entry);
       return undefined;
     });
@@ -21137,7 +20385,7 @@ export class CentralizedKernelWorker {
           ]);
         });
         // A stream's writers parked on a full FIFO now get EPIPE.
-        this.#wakeExchangeReadersWithinKernelEntry(entry);
+        this.scheduleWakeBlockedRetries(entry);
         resolve(result);
         return undefined;
       });
@@ -21161,7 +20409,7 @@ export class CentralizedKernelWorker {
             Number(source & 0xffff_ffffn), Number(source >> 32n),
           ]);
         });
-        if (result > 0) this.#wakeExchangeReadersWithinKernelEntry(entry);
+        if (result > 0) this.scheduleWakeBlockedRetries(entry);
         this.#drainExchangeIfPendingWithinKernelEntry(entry);
         resolve(result);
         return undefined;
@@ -21177,7 +20425,7 @@ export class CentralizedKernelWorker {
         const end = entry.instance.exports.kernel_exchange_stream_end as
           (sourceLo: number, sourceHi: number, failed: number) => number;
         const result = end(Number(source & 0xffff_ffffn), Number(source >> 32n), failed ? 1 : 0);
-        this.#wakeExchangeReadersWithinKernelEntry(entry);
+        this.scheduleWakeBlockedRetries(entry);
         this.#drainExchangeIfPendingWithinKernelEntry(entry);
         resolve(result);
         return undefined;
@@ -21196,7 +20444,7 @@ export class CentralizedKernelWorker {
             lease.exportPointer(0, EXCHANGE_ID_BYTES), EXCHANGE_ID_BYTES,
           ]);
         });
-        this.#wakeExchangeReadersWithinKernelEntry(entry);
+        this.scheduleWakeBlockedRetries(entry);
         resolve(result);
         return undefined;
       });
@@ -21222,7 +20470,7 @@ export class CentralizedKernelWorker {
           ]);
           return count < 0 ? count : lease.copyOut(EXCHANGE_ID_BYTES, count);
         });
-        if (result instanceof Uint8Array && result.byteLength > 0) this.#wakeExchangeReadersWithinKernelEntry(entry);
+        if (result instanceof Uint8Array && result.byteLength > 0) this.scheduleWakeBlockedRetries(entry);
         resolve(result);
         return undefined;
       });
@@ -21250,28 +20498,18 @@ export class CentralizedKernelWorker {
     });
   }
 
-  /**
-   * An exchange operation changed a FIFO whose other end is the host. A guest
-   * transfer blocked on it is parked in the kernel, which re-runs it when its
-   * readiness event is drained; drain now, then wake the host-owned waits
-   * (poll, select) as before.
-   */
-  #wakeExchangeReadersWithinKernelEntry(entry: KernelWorkerEntryContext): void {
-    this.#requestKernelWaitSettle();
-    this.scheduleWakeBlockedRetries(entry);
-  }
-
   #kernelWaitSettleScheduled = false;
 
   /**
    * Drain the kernel's wake events in an entry of their own, soon.
    *
-   * A host operation that writes into or reads from a kernel pipe directly
-   * (host stdin, the TCP, HTTP and exchange bridges) changes readiness that a
-   * transfer parked in the kernel waits on; the kernel re-runs such a park
-   * when its wake events are drained. The drain can complete channels and
-   * retire processes, so it runs as its own entry rather than in the middle
-   * of the caller's, whose detached effects must keep their order.
+   * An entry that is no system call (terminal input, a bridge's bytes, a file
+   * that arrived) can change what a call in the kernel waits for. The kernel
+   * runs such a call again when its wake events are drained, and says at the
+   * end of each entry whether that is owed (`kernel_direct_set_host_interest`).
+   * The drain can complete channels and retire processes, so it runs as its
+   * own entry rather than in the middle of the caller's, whose detached
+   * effects must keep their order.
    */
   #requestKernelWaitSettle(): void {
     if (this.#kernelWaitSettleScheduled) return;

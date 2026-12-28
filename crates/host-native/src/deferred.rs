@@ -52,6 +52,12 @@ impl Deferred {
         self.alarm.map(|at| at.saturating_duration_since(now))
     }
 
+    /// Whether [`run`] has something to do. A call that the kernel runs again
+    /// can ask for a file, or end what other readers wait for.
+    pub fn pending(&self) -> bool {
+        !self.asked.is_empty() || self.step || self.settled
+    }
+
     /// Note the `host_kernel_wake` bits.
     fn wake(&mut self, events: i32) {
         self.step |= events & STEP_MORE != 0;

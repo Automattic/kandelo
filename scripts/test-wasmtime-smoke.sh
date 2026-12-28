@@ -14,7 +14,7 @@ if [ "$#" -ne 1 ]; then
 fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/kandelo-wasmtime-smoke.XXXXXX")"
-trap 'rm -rf -- "$work/shared" "$work/saved" "$work/older"; rm -- "$work/probe-outside" "$work/guest.wasm" "$work/threads.wasm" "$work/mappings.wasm" "$work/spawn.wasm" "$work/fork.wasm" "$work/shared-files.wasm" "$work/rootfs.kandelo-disk" "$work/spawn.kandelo-disk" "$work/stdout" "$work/stderr" 2>/dev/null || true; rmdir -- "$work"' EXIT
+trap 'rm -rf -- "$work/shared" "$work/saved" "$work/older"; rm -- "$work/probe-outside" "$work/guest.wasm" "$work/threads.wasm" "$work/mappings.wasm" "$work/blocked.wasm" "$work/spawn.wasm" "$work/fork.wasm" "$work/shared-files.wasm" "$work/rootfs.kandelo-disk" "$work/spawn.kandelo-disk" "$work/stdout" "$work/stderr" 2>/dev/null || true; rmdir -- "$work"' EXIT
 kernel="$1"
 host_target="$(rustc -vV | sed -n 's/^host: //p')"
 # Puts the DRM headers in the sysroot, which a rebuilt libc does not have.
@@ -22,6 +22,8 @@ bash scripts/build-dri-stubs.sh
 wasm32posix-cc -O2 crates/host-native/smoke.c -o "$work/guest.wasm"
 wasm32posix-cc -O2 programs/thread-limit.c --kandelo-thread-slots 2 -o "$work/threads.wasm"
 wasm32posix-cc -O2 host/test/fixtures/mapping-memory.c -o "$work/mappings.wasm"
+wasm32posix-cc -O2 host/test/fixtures/blocked-calls.c -o "$work/blocked.wasm"
+scripts/run-wasm-fork-instrument.sh "$work/blocked.wasm" -o "$work/blocked.wasm"
 wasm32posix-cc -O2 crates/host-native/spawn.c -o "$work/spawn.wasm"
 wasm32posix-cc -O2 crates/host-native/fork.c -o "$work/fork.wasm"
 scripts/run-wasm-fork-instrument.sh "$work/fork.wasm" -o "$work/fork.wasm"
@@ -72,6 +74,16 @@ if [ "$(cat "$work/stdout")" != MAPPING_MEMORY_PASS ]; then
     exit 1
 fi
 echo "Wasmtime guest mapped, moved, grew and reused memory"
+# All but UDP and caught signals, which this host does not have.
+"$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/blocked.wasm" -- blocked-calls \
+    transfer-unix transfer-sendto transfer-readv transfer-writev transfer-stream transfer-eventfd \
+    transfer-timerfd transfer-signalfd transfer-terminal transfer-timeout transfer-cancel transfer-stopped > "$work/stdout" || true
+if [ "$(tail -n 1 "$work/stdout")" != PASS ]; then
+    echo "Wasmtime guest did not go on after a call that had to wait" >&2
+    cat "$work/stdout" >&2
+    exit 1
+fi
+echo "Wasmtime guest waited in calls on pipes, sockets, events, timers and a terminal"
 "$runner" image "$work/spawn.kandelo-disk" "$work/spawn.wasm"
 "$runner" exec "$1" "$work/spawn.kandelo-disk" "$work/spawn.wasm" -- spawn > "$work/stdout"
 if [ "$(cat "$work/stdout")" != spawned ]; then

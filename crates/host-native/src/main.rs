@@ -560,6 +560,10 @@ fn link_kernel(
             0
         },
     )?;
+    // This host answers every call through `kernel_drain_wait_completions`.
+    linker.func_wrap("env", "host_publish_wait_completion", |_: i32, _: u64, _: i64, _: u32| -> i32 {
+        -(Errno::ENOSYS as i32)
+    })?;
     linker.func_wrap(
         "env",
         "host_proc_copy_memory",

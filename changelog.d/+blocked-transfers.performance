@@ -1,0 +1,1 @@
+**Programs that wait for a datagram go on at once.** A blocked `recv` or `send` on a Unix datagram socket used to look for its message only every 10 to 30 ms. It now ends within about 0.1 ms, in Node.js and in every browser. Reading 256 KiB from a file in one call also takes 30 to 45% less time.

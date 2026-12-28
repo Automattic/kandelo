@@ -1,0 +1,344 @@
+//! A system call that waits in the kernel until it can be answered.
+//!
+//! The kernel keeps the whole call: what the program asked for, read once
+//! when it started, and a pin on what it asked it of
+//! (`crate::blocked_retry`). When something it waits for changes, the kernel
+//! runs it again. The host only learns the answer.
+
+use alloc::vec::Vec;
+
+use wasm_posix_shared::abi::extended_syscalls as ext;
+use wasm_posix_shared::flags::O_NONBLOCK;
+use wasm_posix_shared::rwf_flags::RWF_NOWAIT;
+use wasm_posix_shared::socket::MSG_DONTWAIT;
+use wasm_posix_shared::{Errno, Syscall};
+
+use crate::guest_request::{GuestRequest, scalar_arguments};
+use crate::ofd::FileType;
+use crate::process::{HostIO, Process};
+use crate::wait_queue::WakeSource;
+
+/// Which way a call moves data.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Receive,
+    Send,
+}
+
+/// The direction of a call that transfers data, or `None` for any other.
+pub fn transfer(nr: u32) -> Option<Direction> {
+    match Syscall::from_u32(nr) {
+        Some(Syscall::Read | Syscall::Pread | Syscall::Readv | Syscall::Recv | Syscall::Recvfrom | Syscall::Recvmsg) => {
+            Some(Direction::Receive)
+        }
+        Some(Syscall::Write | Syscall::Pwrite | Syscall::Writev | Syscall::Send | Syscall::Sendto | Syscall::Sendmsg) => {
+            Some(Direction::Send)
+        }
+        Some(_) => None,
+        None => match nr {
+            ext::SYS_PREADV | ext::SYS_PREADV2 => Some(Direction::Receive),
+            ext::SYS_PWRITEV | ext::SYS_PWRITEV2 => Some(Direction::Send),
+            _ => None,
+        },
+    }
+}
+
+/// How the dispatcher gets a call's arguments.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Arguments {
+    /// One buffer, which the kernel reads or writes in the program's memory.
+    Buffer([i64; 6]),
+    /// Structures the handler follows in the program's memory.
+    Structures([i64; 6]),
+    /// Copies in the kernel's memory.
+    Copied(GuestRequest),
+}
+
+/// A call as the program made it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Call {
+    pub nr: u32,
+    pub arguments: Arguments,
+}
+
+impl Call {
+    pub fn read(
+        host: &mut dyn HostIO,
+        pid: u32,
+        pointer_width: u8,
+        nr: u32,
+        raw: &[i64; 6],
+    ) -> Result<Self, Errno> {
+        let syscall = Syscall::from_u32(nr);
+        let named = match syscall {
+            Some(Syscall::Sendto) => raw[5] as u32 != 0,
+            Some(Syscall::Recvfrom) => raw[4] != 0,
+            _ => false,
+        };
+        let structures = matches!(
+            syscall,
+            Some(Syscall::Readv | Syscall::Writev | Syscall::Sendmsg | Syscall::Recvmsg)
+        ) || matches!(nr, ext::SYS_PREADV | ext::SYS_PREADV2 | ext::SYS_PWRITEV | ext::SYS_PWRITEV2);
+        let arguments = if named {
+            Arguments::Copied(GuestRequest::read(host, pid, pointer_width, nr, raw)?)
+        } else if structures {
+            let mut raw = *raw;
+            if !matches!(syscall, Some(Syscall::Sendmsg | Syscall::Recvmsg)) && raw[2] == 0 {
+                // An empty table's address is not looked at.
+                raw[1] = 0;
+            }
+            Arguments::Structures(scalar_arguments(nr, &raw, pointer_width)?)
+        } else {
+            Arguments::Buffer(buffer_arguments(nr, raw, pointer_width)?)
+        };
+        Ok(Self { nr, arguments })
+    }
+
+    fn args(&self) -> &[i64; 6] {
+        match &self.arguments {
+            Arguments::Buffer(args) | Arguments::Structures(args) => args,
+            Arguments::Copied(request) => request.args(),
+        }
+    }
+
+    /// The caller asked this call not to wait.
+    fn must_not_wait(&self) -> bool {
+        let args = self.args();
+        match Syscall::from_u32(self.nr) {
+            Some(Syscall::Send | Syscall::Recv | Syscall::Sendto | Syscall::Recvfrom) => {
+                args[3] as u32 & MSG_DONTWAIT != 0
+            }
+            Some(Syscall::Sendmsg | Syscall::Recvmsg) => args[2] as u32 & MSG_DONTWAIT != 0,
+            _ => matches!(self.nr, ext::SYS_PREADV2 | ext::SYS_PWRITEV2) && args[5] as u32 & RWF_NOWAIT != 0,
+        }
+    }
+}
+
+/// The scalars of a call with one buffer. Its address stays the program's.
+fn buffer_arguments(nr: u32, raw: &[i64; 6], pointer_width: u8) -> Result<[i64; 6], Errno> {
+    use wasm_posix_shared::platform_limits::MAX_REPORTABLE_TRANSFER_BYTES;
+    let mut args = scalar_arguments(nr, raw, pointer_width)?;
+    // Not looked at if the buffer is empty.
+    args[1] = if args[2] == 0 { 0 } else { crate::guest_request::address(raw[1], pointer_width)? as i64 };
+    if matches!(Syscall::from_u32(nr), Some(Syscall::Recv | Syscall::Recvfrom)) {
+        // The size of a buffer is no request for so much.
+        args[2] = (args[2] as u64).min(MAX_REPORTABLE_TRANSFER_BYTES as u64) as i64;
+    }
+    Ok(args)
+}
+
+/// What a call that would block waits for.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Wait {
+    pub sources: Vec<WakeSource>,
+    /// Something it waits for changes without telling the kernel, which has
+    /// to look again from time to time.
+    pub probe: bool,
+    /// The socket's timeout for this direction.
+    pub timeout_ns: Option<u64>,
+}
+
+/// How `call` waits now that it would block, or `None` if it must not and
+/// `EAGAIN` is its answer.
+pub fn wait_of(proc: &Process, call: &Call) -> Option<Wait> {
+    let direction = transfer(call.nr)?;
+    let ofd = proc.ofd_table.get(proc.fd_table.get(call.args()[0] as i32).ok()?.ofd_ref.0)?;
+    let nonblocking = match ofd.file_type {
+        FileType::PcmPlayback => crate::audio::is_nonblock(ofd.host_handle).unwrap_or(false),
+        _ => ofd.status_flags() & O_NONBLOCK != 0,
+    };
+    if call.must_not_wait() || nonblocking {
+        return None;
+    }
+    let mut wait = Wait { sources: Vec::new(), probe: false, timeout_ns: None };
+    wait.sources.push(match ofd.file_type {
+        FileType::Pipe if ofd.host_handle < 0 => WakeSource::Pipe((-(ofd.host_handle + 1)) as u32),
+        FileType::Pipe => {
+            wait.probe = true;
+            WakeSource::Readiness
+        }
+        FileType::EventFd => WakeSource::EventFd((-(ofd.host_handle + 1)) as u32),
+        FileType::PcmPlayback => {
+            crate::audio::wake_token_for_handle(ofd.host_handle).map_or(WakeSource::Readiness, WakeSource::Pipe)
+        }
+        FileType::Socket => {
+            let sock = proc.sockets.get((-(ofd.host_handle + 1)) as usize)?;
+            let (pipe, timeout_us) = match direction {
+                Direction::Receive => (sock.recv_buf_idx, sock.recv_timeout_us),
+                Direction::Send => (sock.send_buf_idx, sock.send_timeout_us),
+            };
+            wait.timeout_ns = (timeout_us > 0).then(|| (timeout_us as u64).saturating_mul(1000));
+            wait.probe = pipe.is_none() && sock.host_net_handle.is_some();
+            // A datagram's arrival is told to who has shown an interest.
+            sock.poll_identity.set(Some(ofd.ofd_id));
+            pipe.map_or(WakeSource::Readiness, |pipe| WakeSource::Pipe(pipe as u32))
+        }
+        _ => WakeSource::Readiness,
+    });
+    Some(wait)
+}
+
+/// A call that waits.
+#[derive(Debug, PartialEq, Eq)]
+pub struct BlockedCall {
+    pub call: Call,
+    /// The pin on what it acts on, or 0.
+    pub token: i64,
+    pub probe: bool,
+    /// Whether `SA_RESTART` may make the call again after a caught signal. A
+    /// call with a socket timeout would wait its whole timeout once more.
+    pub restartable: bool,
+    /// What it waits for changed while its process was stopped.
+    pub missed: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::wait_park::{Parks, Resume};
+    use crate::wait_queue::{WaitKind, WaiterId};
+    use alloc::vec;
+
+    const MS: i64 = 1_000_000;
+
+    fn blocked(token: i64) -> BlockedCall {
+        let call = Call { nr: Syscall::Read as u32, arguments: Arguments::Buffer([3, 0x1000, 16, 0, 0, 0]) };
+        BlockedCall { call, token, probe: false, restartable: true, missed: false }
+    }
+
+    fn wait(parks: &mut Parks, pid: u32, source: WakeSource, deadline: Option<i64>, call: BlockedCall) -> u64 {
+        parks.park(pid, pid, WaitKind::Poll, vec![source], deadline, Resume::Call(call)).unwrap()
+    }
+
+    fn due(parks: &mut Parks, now: Option<i64>, stopped: bool) -> Vec<(WaiterId, u32, u32, BlockedCall)> {
+        let dirty = parks.take_dirty_sources();
+        parks.take_calls(&dirty, now, &|_| stopped)
+    }
+
+    #[test]
+    fn a_call_waits_unless_it_or_its_descriptor_says_not_to() {
+        use wasm_posix_shared::socket::{AF_INET, SOCK_DGRAM};
+        let mut proc = Process::new(1);
+        let mut host = crate::process::test_host::GuestMemoryHost::new(0, 0x1000);
+        let (reader, writer) = crate::syscalls::sys_pipe(&mut proc).unwrap();
+        let socket = crate::syscalls::sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
+        let mut wait = |proc: &Process, nr: u32, raw: [i64; 6]| {
+            wait_of(proc, &Call::read(&mut host, 1, 4, nr, &raw).unwrap())
+        };
+        let read = |fd: i32| (Syscall::Read as u32, [i64::from(fd), 0x100, 8, 0, 0, 0]);
+        let recv = |flags: u32| (Syscall::Recvfrom as u32, [i64::from(socket), 0x100, 8, i64::from(flags), 0, 0]);
+
+        let pipe = wait(&proc, read(reader).0, read(reader).1).unwrap();
+        assert!(matches!(pipe.sources[..], [WakeSource::Pipe(_)]) && !pipe.probe && pipe.timeout_ns.is_none());
+        let vector = [i64::from(writer), 0, 0, 0, 0, i64::from(RWF_NOWAIT)];
+        assert_eq!(wait(&proc, ext::SYS_PWRITEV, vector).unwrap(), pipe, "that is no argument of this call");
+        assert_eq!(wait(&proc, ext::SYS_PWRITEV2, vector), None);
+
+        assert_eq!(wait(&proc, recv(MSG_DONTWAIT).0, recv(MSG_DONTWAIT).1), None);
+        let datagram = wait(&proc, recv(0).0, recv(0).1).unwrap();
+        assert_eq!((&datagram.sources[..], datagram.probe), (&[WakeSource::Readiness][..], false));
+        let index = -(proc.ofd_table.get(proc.fd_table.get(socket).unwrap().ofd_ref.0).unwrap().host_handle + 1);
+        let mut options = proc.sockets.get_mut(index as usize).unwrap();
+        options.recv_timeout_us = 5;
+        options.host_net_handle = Some(3);
+        drop(options);
+        let outside = wait(&proc, recv(0).0, recv(0).1).unwrap();
+        assert_eq!((outside.probe, outside.timeout_ns), (true, Some(5000)));
+
+        for fd in [reader, socket] {
+            let index = proc.fd_table.get(fd).unwrap().ofd_ref.0;
+            proc.ofd_table.set_status_flags(index, O_NONBLOCK);
+            assert_eq!(wait(&proc, read(fd).0, read(fd).1), None);
+        }
+    }
+
+    #[test]
+    fn a_sound_stream_says_itself_whether_a_write_waits() {
+        use wasm_posix_shared::flags::O_WRONLY;
+        let mut proc = Process::new(1);
+        let mut host = crate::process::test_host::GuestMemoryHost::new(0, 0x1000);
+        let sound = proc
+            .open_descriptor(FileType::PcmPlayback, O_WRONLY, b"/dev/dsp", 0, |_, _| crate::audio::open_stream())
+            .unwrap();
+        let write = Call::read(&mut host, 1, 4, Syscall::Write as u32, &[i64::from(sound), 0x100, 8, 0, 0, 0]).unwrap();
+        assert!(wait_of(&proc, &write).is_some());
+        let handle = proc.ofd_table.get(proc.fd_table.get(sound).unwrap().ofd_ref.0).unwrap().host_handle;
+        // As SNDCTL_DSP_NONBLOCK does, which leaves the descriptor's flags.
+        crate::audio::set_nonblock(handle, true).unwrap();
+        assert_eq!(wait_of(&proc, &write), None);
+    }
+
+    #[test]
+    fn a_call_runs_again_only_when_what_it_waits_for_changes() {
+        let mut parks = Parks::new();
+        let generation = wait(&mut parks, 4, WakeSource::Pipe(7), None, blocked(9));
+        parks.note_source_ready(WakeSource::Pipe(8));
+        parks.note_source_ready(WakeSource::Readiness);
+        assert!(!parks.awaits_settle() && due(&mut parks, Some(MS), false).is_empty(), "other changes");
+
+        parks.note_source_ready(WakeSource::Pipe(7));
+        assert!(parks.awaits_settle());
+        let (id, _, _, call) = due(&mut parks, None, false).pop().unwrap();
+        parks.keep_call(id, call);
+        assert!(due(&mut parks, None, false).is_empty(), "nothing changed since");
+
+        parks.note_source_ready(WakeSource::Pipe(7));
+        let (id, _, _, call) = due(&mut parks, None, false).pop().unwrap();
+        parks.finish_call(id, call, 5, 0);
+        assert!(parks.awaits_settle(), "the host does not know the answer yet");
+        let done = parks.take_completions();
+        assert_eq!((done[0].generation, done[0].value), (generation, 5));
+        assert_eq!(parks.take_released_retry_bindings(), vec![(4, 4, 9)]);
+    }
+
+    #[test]
+    fn a_call_looks_once_more_when_its_time_is_up() {
+        let mut parks = Parks::new();
+        wait(&mut parks, 4, WakeSource::Pipe(7), Some(5 * MS), blocked(1));
+        assert!(due(&mut parks, Some(4 * MS), false).is_empty());
+        let (id, _, _, call) = due(&mut parks, Some(5 * MS), false).pop().unwrap();
+        parks.keep_call(id, call);
+        parks.expire(5 * MS);
+        assert_eq!(parks.take_completions()[0].value, -(Errno::EAGAIN as i32));
+        assert_eq!(parks.take_released_retry_bindings(), vec![(4, 4, 1)]);
+    }
+
+    #[test]
+    fn only_a_call_whose_source_is_silent_looks_from_time_to_time() {
+        let mut parks = Parks::new();
+        wait(&mut parks, 4, WakeSource::Readiness, None, blocked(1));
+        assert_eq!(parks.next_timeout_ns(0), None);
+        wait(&mut parks, 5, WakeSource::Readiness, None, BlockedCall { probe: true, ..blocked(2) });
+        parks.probe_calls_from(0);
+        assert_eq!(parks.next_timeout_ns(0), Some(10 * MS));
+        let (id, pid, _, call) = due(&mut parks, Some(10 * MS), false).pop().unwrap();
+        assert_eq!(pid, 5);
+        parks.keep_call(id, call);
+        assert_eq!(parks.next_timeout_ns(10 * MS), Some(10 * MS));
+        parks.retire_process(5);
+        assert!(due(&mut parks, Some(20 * MS), false).is_empty());
+        assert_eq!(parks.next_timeout_ns(20 * MS), None, "nobody looks any more");
+    }
+
+    #[test]
+    fn a_stopped_process_makes_its_calls_when_it_goes_on() {
+        let mut parks = Parks::new();
+        wait(&mut parks, 4, WakeSource::Pipe(7), None, blocked(1));
+        parks.note_source_ready(WakeSource::Pipe(7));
+        assert!(due(&mut parks, None, true).is_empty());
+        assert!(!parks.awaits_settle(), "nothing to do until it goes on");
+        assert_eq!(due(&mut parks, None, false).len(), 1);
+        assert!(due(&mut parks, None, false).is_empty());
+    }
+
+    #[test]
+    fn a_call_that_is_gone_is_not_put_back() {
+        let mut parks = Parks::new();
+        wait(&mut parks, 4, WakeSource::Pipe(7), None, blocked(1));
+        parks.note_source_ready(WakeSource::Pipe(7));
+        let (id, _, _, call) = due(&mut parks, None, false).pop().unwrap();
+        parks.retire_process(4);
+        parks.keep_call(id, call);
+        assert!(parks.is_empty() && parks.take_released_retry_bindings().is_empty());
+    }
+}

@@ -3501,7 +3501,10 @@ pub mod abi {
     ///     (`kernel_fork_core_*`, `host_proc_map`, `host_proc_unmap`): so far
     ///     the changed table pages and copying tables to other threads.
     /// 128: and the fork itself: its frames, their order, its records and steps.
-    pub const HOST_ADAPTER_VERSION: u32 = 128;
+    /// 129: a call that transfers data waits in the kernel, whatever it
+    ///     transfers to and whichever thread makes it
+    ///     (`kernel_handle_guest_call`).
+    pub const HOST_ADAPTER_VERSION: u32 = 129;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3659,6 +3662,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_exchange_read_output"),
         HostAdapterKernelExport::required("kernel_exchange_release_output"),
         HostAdapterKernelExport::required("kernel_exchange_set_listener"),
+        HostAdapterKernelExport::required("kernel_exchange_source_answered"),
         HostAdapterKernelExport::required("kernel_exchange_stream_end"),
         HostAdapterKernelExport::required("kernel_exchange_stream_push"),
         HostAdapterKernelExport::required("kernel_exchange_stream_read"),
@@ -3690,7 +3694,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_handle_channel"),
         HostAdapterKernelExport::required("kernel_handle_channel_record"),
         HostAdapterKernelExport::optional("kernel_handle_channel_record_complete"),
-        HostAdapterKernelExport::required("kernel_handle_guest_io"),
+        HostAdapterKernelExport::required("kernel_handle_guest_call"),
         HostAdapterKernelExport::required("kernel_hold_if_stopped"),
         HostAdapterKernelExport::required("kernel_host_adapter_manifest_len"),
         HostAdapterKernelExport::required("kernel_host_adapter_manifest_ptr"),

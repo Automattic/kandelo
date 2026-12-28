@@ -202,7 +202,7 @@ kernel_transfer_scratch_capacity(reservation_token) → reservation_capacity | 0
 kernel_transfer_scratch_cancel(reservation_token) → 0 | -errno
 kernel_transfer_io_execute(pid, tid, reservation_token, len, syscall, fd, offset, retry_token) → bytes | -errno
 kernel_transfer_channel_execute(pid, tid, reservation_token, retry_token) → 0 | -errno
-kernel_handle_guest_io(scratch_ptr, capacity, pid, retry_token) → result (private guest-pointer transport)
+kernel_handle_guest_call(scratch_ptr, capacity, pid) → result (arguments as the program passed them; a call that has to wait is parked)
 kernel_entropy_read_step(pid, tid, token, interrupted) → bytes | -errno | ENTROPY_READ_PENDING
 kernel_entropy_read_cancel(pid, tid, token) → 0
 kernel_enum_procs(buf, capacity) → complete_snapshot_bytes | -errno
@@ -295,19 +295,15 @@ pending state. The quota is not a device read limit, and 1 MiB has no special
 read semantics. The existing seeded image-build source still supplies build
 kernels; aligned windows preserve its block consumption.
 
-Other transfers retain their existing single-operation pipe, datagram, and
-OFD semantics. Large scalar requests use `kernel_handle_guest_io` with the original guest
-address and length in the fixed header. Rust gathers write bytes once into an
-admitted `IoBuffer` and retains it with the pinned open file description across
-EAGAIN, using the same retry state as `writev`. The host retains only scalar
-arguments and a retry token, with no payload-sized JavaScript snapshot or
-separate admission/release calls. This transport has a dedicated host handler;
-ordinary mailbox plans and scratch dispatch use their fixed channel export.
-The kernel specializes the guest-address transport at compile time. Ordinary
-`readv` selects entropy inside its existing kernel dispatch and returns its
-continuation token directly with that read's result, with no preliminary host
-probe or global pending-token lookup. Host continuation lookups run only for
-an already-active request or retry. Existing widened-channel reservations for
+Every call that transfers data (`read` to `recvmsg`, the positioned and vector
+forms, and `getrandom`) uses `kernel_handle_guest_call`, with the arguments in
+the fixed header as the program passed them. Rust reads them, gathers write
+bytes once into an admitted `IoBuffer`, and keeps the whole call when it has to
+wait ([Blocking Syscalls and Retry](#blocking-syscalls-and-retry)). The host
+copies nothing and keeps nothing of the request. The entropy continuation token
+returns with the call's result, with no preliminary host probe. Host
+continuation lookups run only for an already-active request.
+Existing widened-channel reservations for
 other syscalls are unchanged. Large scalar payload admission refusal is
 `ENOMEM`; no memory
 ceiling is raised. Freeing scratch permits heap reuse but cannot shrink Wasm
@@ -506,8 +502,8 @@ final stage, Rust call, and output snapshot happen in one lease without an
 only those detached writes; `completeChannel` never rereads reusable scratch
 after the lease has ended.
 
-An `EAGAIN` retry must preserve more than the copied bytes. The host freezes an
-immutable request snapshot, while Rust pins any exact resource selected by the
+A call that the host still retries must preserve more than the copied bytes. The
+host freezes an immutable request snapshot, while Rust pins any exact resource selected by the
 first attempt and exposes an opaque positive retry token. That token is bound
 to the process, task, and normalized operation; it is not an fd, queue id,
 pointer, or allocation address. Reentry reconstructs scratch only from the
@@ -635,8 +631,7 @@ CALLER's `cmsghdr` size — 32 control bytes hold five descriptors for a wasm32
 receiver and four for a wasm64 one — receives into one contiguous buffer, and
 scatters the result across the caller's iovecs. It publishes `msg_namelen`,
 `msg_controllen` and `msg_flags` only for a delivered message, including a
-zero-length one: on EAGAIN the host parks a retry and calls again with the
-same header, so zeroing `msg_controllen` would leave that retry with no
+zero-length one: a call that waits runs again with the same header, so zeroing `msg_controllen` would leave that retry with no
 control capacity.
 
 SCM_RIGHTS output uses a fixed 4 KiB stack window rather than allocating a
@@ -1470,7 +1465,21 @@ deadlines, while catcher time is still charged to the interrupted call. The
 internal timestamp request defers caught-signal publication so a signal
 already pending at ppoll entry still interrupts ppoll itself.
 
-For a represented retry, the initial call uses token zero. Before returning
+**A call that transfers data waits in the kernel.** When it would block, the
+kernel keeps it (`runtime_core::blocked_call`): its arguments, copies of what
+they name as they were when the call started, and a pin on the open file
+description, so neither a peer thread nor a reused descriptor number changes
+it. It runs again when something it waits for changes: its pipe, its eventfd,
+or, for everything else that can become ready (datagrams, terminals, timers,
+signals, devices, files that are still being fetched), any such change. No
+timer looks again, with one exception: a connection to a network outside the
+machine tells the kernel nothing, so a call on one looks every 10 ms. A socket
+timeout is the wait's deadline. The calls of a stopped process are run when it
+goes on. The host learns the answer from
+`kernel_drain_wait_completions`; `kernel_direct_set_host_interest`, the last
+act of each of its kernel entries, says whether to drain soon.
+
+For a call that the host retries, the initial call uses token zero. Before returning
 `EAGAIN`, Rust pins any exact target required by that operation. The host
 detaches the complete request, queries the authoritative token, and either
 completes a nonblocking call or parks the immutable snapshot. A later wake

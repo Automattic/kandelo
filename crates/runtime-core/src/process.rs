@@ -2013,14 +2013,13 @@ impl Process {
     }
 
     /// Byte address of task `tid`'s syscall channel, if the kernel knows it:
-    /// the main thread's registered channel (`kernel_set_main_channel_addr`).
-    ///
-    /// `None` for any other task: a caller that needs the channel (a parked
-    /// transfer) leaves it on the host's path. A pthread's channel is in the
-    /// slot the kernel gave it (`ThreadState::slot`), which this does not use
-    /// yet.
+    /// the main thread's registered one (`kernel_set_main_channel_addr`), or
+    /// the one in the slot of a pthread.
     pub fn task_channel_addr(&self, tid: u32) -> Option<u64> {
-        (tid == self.pid && self.main_channel_addr != 0).then_some(self.main_channel_addr)
+        if tid == self.pid {
+            return (self.main_channel_addr != 0).then_some(self.main_channel_addr);
+        }
+        self.thread_slots.channel(self.get_thread(tid)?.slot?)
     }
 
     /// Find a thread by TID.

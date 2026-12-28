@@ -789,7 +789,7 @@ rather than a semantic gap, in order of expected value:
 
 - the quiescence query is one host import per pulled process; a completion
   that pulls many processes could ask once for all of them;
-- kernel-direct wait completions (`publish_transfer_directly`) are refused
+- kernel-direct wait completions (`publish_directly`) are refused
   for any process with a shared mapping and could run the completion pull
   in the kernel instead;
 - a file mapping that can be written to keeps a second copy of its bytes in the

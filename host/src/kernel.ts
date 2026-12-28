@@ -105,8 +105,9 @@ interface WasmPosixKernelRuntimeAccess {
   readonly directGrowGate: () => number | null;
   /** The kernel module's import signatures (in-thread kernels only). */
   readonly directImports: () => ImportSignature[] | null;
-  /** Install the probe for "this Worker holds parked channel requests". */
-  readonly setDirectHostInterest: (probe: () => boolean) => void;
+  /** Install the probe for "this Worker holds parked channel requests", and
+   * what to do when a kernel entry leaves calls that can go on. */
+  readonly setDirectHostInterest: (probe: () => boolean, settle: () => void) => void;
   /**
    * Without taking the kernel lock: if the Worker `owner` holds it,
    * poison it (the Worker died inside kernel code). Returns whether it did;
@@ -549,7 +550,7 @@ export class WasmPosixKernel {
   #directLockHolder: (() => number) | null = null;
   #directLockHolderName: ((owner: number) => string | undefined) | null = null;
   #directImports: ImportSignature[] | null = null;
-  #directHostInterest: (() => boolean) | null = null;
+  #directHostInterest: { probe: () => boolean; settle: () => void } | null = null;
   #memory: WebAssembly.Memory | null = null;
   #memoryGeneration: object = Object.freeze({});
   readonly #kernelEntryGate = new KernelEntryGate();
@@ -844,7 +845,9 @@ export class WasmPosixKernel {
           directTls: () => this.#directTls,
           directGrowGate: () => this.#directGrowGate,
           directImports: () => this.#directImports,
-          setDirectHostInterest: (probe: () => boolean) => { this.#directHostInterest = probe; },
+          setDirectHostInterest: (probe: () => boolean, settle: () => void) => {
+            this.#directHostInterest = { probe, settle };
+          },
           directPoisonIfHolder: (owner: number) => this.#directPoisonIfHolder?.(owner) === 1,
           setDirectLockHolderName: (name: (owner: number) => string | undefined) => {
             this.#directLockHolderName = name;
@@ -1096,7 +1099,7 @@ export class WasmPosixKernel {
       ) {
         const enter = rawExports.kernel_direct_bkl_enter as () => void;
         const exit = rawExports.kernel_direct_bkl_exit as () => void;
-        const setInterest = rawExports.kernel_direct_set_host_interest as ((v: number) => void) | undefined;
+        const setInterest = rawExports.kernel_direct_set_host_interest as ((v: number) => number) | undefined;
         const lockHolder = rawExports.kernel_direct_lock_holder;
         if (typeof lockHolder === "function") this.#directLockHolder = lockHolder as () => number;
         let depth = 0;
@@ -1107,9 +1110,12 @@ export class WasmPosixKernel {
           describeEntryFailure: () => this.#directLockEntryFailure(),
           exit: () => {
             // Last act of an outermost entry, still under the lock: tell
-            // direct entries whether this Worker holds parked requests.
-            if (depth === 1 && setInterest && this.#directHostInterest) {
-              setInterest(this.#directHostInterest() ? 1 : 0);
+            // direct entries whether this Worker holds parked requests, and
+            // learn whether the entry changed something that a call in the
+            // kernel waits for.
+            const interest = this.#directHostInterest;
+            if (depth === 1 && setInterest && interest) {
+              if (setInterest(interest.probe() ? 1 : 0) === 1) interest.settle();
             }
             depth--;
             exit();
@@ -2134,7 +2140,7 @@ export class WasmPosixKernel {
             return -14;
           }
         },
-        // Kernel-published wait result (crates/kernel `publish_transfer_directly`):
+        // Kernel-published wait result (crates/kernel `publish_directly`):
         // the same writes and wake as the worker's own publication.
         host_publish_wait_completion: (pid: number, channel: bigint, ret: bigint, errno: number): number => {
           let procMem: WebAssembly.Memory;

@@ -136,14 +136,6 @@ function makeHarness(): EntryHarness {
       ptrWidth: 4 | 8;
     }>;
     activeChannels: TestChannel[];
-    pendingPipeReaders: Map<
-      number,
-      Array<{ channel: TestChannel; pid: number }>
-    >;
-    pendingPipeWriters: Map<
-      number,
-      Array<{ channel: TestChannel; pid: number }>
-    >;
     pendingPollRetries: Map<
       TestChannel,
       {
@@ -181,14 +173,6 @@ function makeHarness(): EntryHarness {
 
 function mutableState(harness: EntryHarness) {
   return harness.worker as unknown as {
-    pendingPipeReaders: Map<
-      number,
-      Array<{ channel: TestChannel; pid: number }>
-    >;
-    pendingPipeWriters: Map<
-      number,
-      Array<{ channel: TestChannel; pid: number }>
-    >;
     pendingPollRetries: Map<
       TestChannel,
       {
@@ -329,10 +313,6 @@ describe("teardown and pipe notifications at the kernel entry gate", () => {
   it("serializes interleaved readable and sequential writable retries", async () => {
     const harness = makeHarness();
     const state = mutableState(harness);
-    state.pendingPipeReaders.set(PIPE_INDEX, [{
-      channel: harness.channel,
-      pid: PID,
-    }]);
     state.pendingPollRetries.set(harness.channel, {
       timer: null,
       channel: harness.channel,
@@ -342,7 +322,6 @@ describe("teardown and pipe notifications at the kernel entry gate", () => {
 
     harness.implementations.kernel_is_fd_nonblock = () => {
       harness.worker.notifyPipeReadable(PIPE_INDEX);
-      expect(state.pendingPipeReaders.has(PIPE_INDEX)).toBe(true);
       expect(state.pendingPollRetries.has(harness.channel)).toBe(true);
       expect(harness.handleChannel).not.toHaveBeenCalled();
       return 0;
@@ -354,20 +333,19 @@ describe("teardown and pipe notifications at the kernel entry gate", () => {
     expect(harness.handleChannel).not.toHaveBeenCalled();
     await Promise.resolve();
 
-    expect(state.pendingPipeReaders.has(PIPE_INDEX)).toBe(false);
     expect(state.pendingPollRetries.has(harness.channel)).toBe(false);
-    // The same mailbox appeared in both targeted collections. The gate's
-    // exact-channel dedupe permits one retry, never two overlapping dispatches.
     expect(harness.handleChannel).toHaveBeenCalledOnce();
 
     harness.handleChannel.mockClear();
     harness.completeChannel.mockClear();
-    state.pendingPipeWriters.set(PIPE_INDEX, [{
+    state.pendingPollRetries.set(harness.channel, {
+      timer: null,
       channel: harness.channel,
-      pid: PID,
-    }]);
+      pipeIndices: [PIPE_INDEX],
+      acceptIndices: [],
+    });
     harness.worker.notifyPipeWritable(PIPE_INDEX);
-    expect(state.pendingPipeWriters.has(PIPE_INDEX)).toBe(false);
+    expect(state.pendingPollRetries.has(harness.channel)).toBe(false);
     expect(harness.handleChannel).not.toHaveBeenCalled();
     await Promise.resolve();
 

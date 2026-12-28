@@ -78,7 +78,7 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_handle_channel_record_complete",
   "kernel_input_report",
   "kernel_rootfs_stat_lease",
-  "kernel_handle_guest_io",
+  "kernel_handle_guest_call",
   "kernel_host_program_layout",
   "kernel_inject_datagram",
   "kernel_ioctl",
@@ -241,7 +241,7 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_handle_channel_record":
     case "kernel_handle_channel_record_complete":
     case "kernel_rootfs_stat_lease":
-    case "kernel_handle_guest_io":
+    case "kernel_handle_guest_call":
     case "kernel_mq_drain_notification":
     case "kernel_poll":
     case "kernel_rootfs_set_foreign_mount_roots":
@@ -414,7 +414,7 @@ function isKernelScratchExportName(
     case "kernel_handle_channel_record":
     case "kernel_handle_channel_record_complete":
     case "kernel_rootfs_stat_lease":
-    case "kernel_handle_guest_io":
+    case "kernel_handle_guest_call":
     case "kernel_inject_datagram":
     case "kernel_ioctl":
     case "kernel_kgpu_complete":

@@ -393,7 +393,7 @@ unsafe extern "C" {
     /// process or channel cannot be reached, or the host declines (a cancel
     /// pending for that channel, or a channel it does not hold as parked);
     /// the kernel then queues the result for the host as usual. See
-    /// `publish_transfer_directly`.
+    /// `publish_directly`.
     fn host_publish_wait_completion(pid: i32, channel_addr: u64, ret: i64, errno: u32) -> i32;
     fn host_proc_read_bytes(pid: i32, addr: u64, dst_ptr: *mut u8, len: u32) -> i32;
     fn host_proc_validate_range(pid: i32, addr: u64, len: u32, access: u32) -> i32;
@@ -495,6 +495,7 @@ impl crate::resolved::ResolutionPorts for ImportResolutionPorts {
     }
 
     fn wake(&mut self, events: i32) {
+        note_settled_content(events);
         unsafe { host_kernel_wake(events as u32) };
     }
 
@@ -2060,7 +2061,16 @@ pub extern "C" fn kernel_background_step() -> i32 {
     // no syscall after it, so the lifetime pass asks for this step itself
     // (`wake_for_memory_group_settle`).
     settle_memory_groups();
-    crate::resolved::step(&mut ImportResolutionPorts)
+    let events = crate::resolved::step(&mut ImportResolutionPorts);
+    note_settled_content(events);
+    events
+}
+
+/// A call that reads a file may wait until its content is there.
+fn note_settled_content(events: i32) {
+    if events & (crate::resolved::STEP_SETTLED | crate::resolved::STEP_QUIET) != 0 {
+        crate::wait_park::note_readiness();
+    }
 }
 
 /// Read the approximate Wasm stack pointer for debugging.
@@ -5227,27 +5237,6 @@ fn dispatch_request<const GUEST_IO: bool>(
     } else {
         dispatch_channel_result(syscall_nr, args, scratch_region)
     };
-    // A blocking transfer on a kernel pipe that would block parks here, after
-    // the first attempt ran on the host-staged buffer (the hot path is
-    // unchanged); see `park_blocked_transfer`.
-    if has_task_binding
-        && !GUEST_IO
-        && retry_token == 0
-        && outcome.channel_errno == Errno::EAGAIN as u32
-        && matches!(
-            syscall_nr,
-            crate::wait_retry::SYS_READ
-                | crate::wait_retry::SYS_WRITE
-                | crate::wait_retry::SYS_SEND
-                | crate::wait_retry::SYS_RECV
-                | crate::wait_retry::SYS_SENDTO
-                | crate::wait_retry::SYS_RECVFROM
-        )
-    {
-        if let Some(result) = park_blocked_transfer(syscall_nr, args) {
-            outcome = ChannelDispatchOutcome::narrow(result);
-        }
-    }
     // A kernel-owned park answers `ret = generation, errno = PARKED_ERRNO`
     // (see `wasm_posix_shared::wait_completion_wire`). Always consume the
     // cell so a generation can never leak into a later entry's result.
@@ -5283,7 +5272,7 @@ fn dispatch_request<const GUEST_IO: bool>(
 /// area. The ordinary public export keeps its exact fixed-capacity ABI below;
 /// the tokenized large-channel export can call this same implementation with a
 /// larger Rust-owned allocation without weakening that public boundary.
-fn handle_owned_channel_allocation<const GUEST_IO: bool>(
+fn handle_owned_channel_allocation(
     offset: usize,
     allocation_capacity: usize,
     pid: u32,
@@ -5403,7 +5392,7 @@ fn handle_owned_channel_allocation<const GUEST_IO: bool>(
     // kernel memory terms. The JS layer sets pointer args as absolute
     // kernel-memory addresses, so we pass them through unchanged.
 
-    let outcome = dispatch_request::<GUEST_IO>(pid, syscall_nr, &args, scratch_region, retry_token);
+    let outcome = dispatch_request::<false>(pid, syscall_nr, &args, scratch_region, retry_token);
 
     // Write result back to channel
     let out = unsafe {
@@ -5444,27 +5433,13 @@ pub extern "C" fn kernel_handle_channel(
         unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
         return -(Errno::EINVAL as i32);
     }
-    handle_owned_channel_allocation::<false>(
+    handle_owned_channel_allocation(
         scratch_ptr,
         capacity as usize,
         pid,
         retry_token,
         ChannelTransport::Raw,
     )
-}
-
-/// Dispatch large scalar I/O using the original guest address and length.
-/// Only this private transport interprets these pointer slots as guest memory;
-/// ordinary raw/record channels retain their existing scratch interpretation.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_handle_guest_io(scratch_ptr: usize, capacity: u32,
-    pid: u32, retry_token: i64) -> i32 {
-    if capacity as usize != wasm_posix_shared::channel::MIN_CHANNEL_SIZE {
-        unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
-        return -(Errno::EINVAL as i32);
-    }
-    handle_owned_channel_allocation::<true>(scratch_ptr, capacity as usize, pid,
-        retry_token, ChannelTransport::Raw)
 }
 
 fn guest_io_result(result: Result<syscalls::GuestIoOutcome, Errno>) -> ChannelDispatchOutcome {
@@ -5518,7 +5493,7 @@ pub extern "C" fn kernel_handle_channel_record(
         unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
         return -(Errno::EINVAL as i32);
     }
-    handle_owned_channel_allocation::<false>(
+    handle_owned_channel_allocation(
         scratch_ptr,
         capacity as usize,
         pid,
@@ -9078,7 +9053,7 @@ pub extern "C" fn kernel_transfer_channel_execute(
 
         // handle_owned_channel_allocation consumes the exact binding and runs
         // the same SCM_RIGHTS cleanup boundary as the ordinary channel.
-        let _syscall_mirror = handle_owned_channel_allocation::<false>(
+        let _syscall_mirror = handle_owned_channel_allocation(
             bytes.as_mut_ptr() as usize,
             bytes.len(),
             pid,
@@ -15257,182 +15232,21 @@ fn release_completed_retry_bindings() {
     }
 }
 
-/// The kernel pipe whose readiness decides a blocking receive on `fd`: a
-/// kernel pipe's read end, or a socket's receive buffer.
-fn transfer_recv_pipe(proc: &Process, fd: i32) -> Option<u32> {
-    use crate::ofd::FileType;
-    let entry = proc.fd_table.get(fd).ok()?;
-    let ofd = proc.ofd_table.get(entry.ofd_ref.0)?;
-    match ofd.file_type {
-        FileType::Pipe if ofd.host_handle < 0 => Some((-(ofd.host_handle + 1)) as u32),
-        FileType::Socket => proc
-            .sockets
-            .get((-(ofd.host_handle + 1)) as usize)
-            .and_then(|sock| sock.recv_buf_idx)
-            .map(|idx| idx as u32),
-        _ => None,
-    }
-}
-
-/// The kernel pipe whose readiness decides a blocking send on `fd`.
-fn transfer_send_pipe(proc: &Process, fd: i32) -> Option<u32> {
-    use crate::ofd::FileType;
-    let entry = proc.fd_table.get(fd).ok()?;
-    let ofd = proc.ofd_table.get(entry.ofd_ref.0)?;
-    match ofd.file_type {
-        FileType::Pipe if ofd.host_handle < 0 => Some((-(ofd.host_handle + 1)) as u32),
-        FileType::Socket => proc
-            .sockets
-            .get((-(ofd.host_handle + 1)) as usize)
-            .and_then(|sock| sock.send_buf_idx)
-            .map(|idx| idx as u32),
-        _ => None,
-    }
-}
-
-/// Park a `read`/`write`/`recv`/`send` (or `recvfrom`/`sendto` with no
-/// address) that answered EAGAIN for a blocking caller on a kernel pipe or
-/// pipe-backed socket. Returns the dispatch result to publish instead (the
-/// park, or the error that prevented it), or `None` when the EAGAIN is the
-/// caller's own answer: a non-blocking descriptor, `MSG_DONTWAIT`, or an
-/// endpoint whose readiness the kernel does not see (a host-delegated
-/// socket, a PCM stream, a terminal), which stays on the host's retry path
-/// for now.
-///
-/// The first attempt ran on the host's staged copy of the buffer. The park
-/// keeps the caller's own buffer address instead, read from the caller's
-/// request in its channel (`Process::task_channel_addr`), so nothing staged
-/// outlives this call: the re-execution (`wait_retry::transfer_once`) reads
-/// or writes the caller's memory directly. The open file description is
-/// pinned, as for a parked lock.
-fn park_blocked_transfer(syscall_nr: u32, staged: &[i64; 6]) -> Option<i32> {
-    use crate::wait_retry::{
-        transfer_reads, MAX_PARKED_TRANSFER, SYS_READ, SYS_RECVFROM, SYS_SENDTO, SYS_WRITE,
-    };
-    use wasm_posix_shared::channel::{ARGS_COUNT, ARGS_OFFSET, ARG_SIZE};
-
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let tid = table.current_tid();
-    let (proc, locks) = table.current_process_and_advisory_locks()?;
-    let fd = staged[0] as i32;
-    let flags = if syscall_nr == SYS_READ || syscall_nr == SYS_WRITE {
-        0
-    } else {
-        staged[3] as u32
-    };
-    if flags & wasm_posix_shared::socket::MSG_DONTWAIT != 0 {
-        return None;
-    }
-    // An address argument (a datagram's peer) stays on the host's path; with
-    // none, sendto/recvfrom are send/recv.
-    let has_address = match syscall_nr {
-        SYS_RECVFROM => staged[4] != 0 || staged[5] != 0,
-        SYS_SENDTO => staged[4] != 0,
-        _ => false,
-    };
-    if has_address {
-        return None;
-    }
-    let ofd = proc
-        .fd_table
-        .get(fd)
-        .ok()
-        .and_then(|entry| proc.ofd_table.get(entry.ofd_ref.0))?;
-    if ofd.status_flags() & wasm_posix_shared::flags::O_NONBLOCK != 0 {
-        return None;
-    }
-    let reads = transfer_reads(syscall_nr);
-    // SO_RCVTIMEO / SO_SNDTIMEO, in nanoseconds; 0 when unset or not a socket.
-    let timeout_ns: u64 = if ofd.file_type == crate::ofd::FileType::Socket {
-        proc.sockets
-            .get((-(ofd.host_handle + 1)) as usize)
-            .map(|sock| if reads { sock.recv_timeout_us } else { sock.send_timeout_us })
-            .map(|us| (us as u64).saturating_mul(1_000))
-            .unwrap_or(0)
-    } else {
-        0
-    };
-    let pipe = if reads {
-        transfer_recv_pipe(proc, fd)
-    } else {
-        transfer_send_pipe(proc, fd)
-    }?;
-    // The park re-reads the caller's request from its channel; a task without
-    // one here (a pthread) stays on the host's retry path.
-    let channel = proc.task_channel_addr(tid)?;
-
-    let mut host = WasmHostIO;
-    let task = channel_guest_task(proc);
-    let outcome = (|| -> Result<syscalls::ParkOutcome, Errno> {
-        // The caller's request as it wrote it. Its descriptor and count must
-        // be the ones the host staged; anything else is a broken channel.
-        let mut raw = [0u8; ARGS_COUNT * ARG_SIZE];
-        if host.proc_read_bytes(task.pid as i32, channel + ARGS_OFFSET as u64, &mut raw) < 0 {
-            return Err(Errno::EIO);
-        }
-        let arg = |i: usize| {
-            let v = u64::from_le_bytes(raw[i * ARG_SIZE..(i + 1) * ARG_SIZE].try_into().unwrap());
-            if task.pointer_width == 4 { v as u32 as u64 } else { v }
-        };
-        let (caller_fd, buf, count) = (arg(0) as u32 as i32, arg(1), arg(2));
-        if caller_fd != fd || count != staged[2] as u64 || count > MAX_PARKED_TRANSFER {
-            return Err(Errno::EIO);
-        }
-        let token = syscalls::ensure_blocking_retry_ofd_binding(
-            proc, locks, &mut host, tid, syscall_nr, fd, None,
-        )?;
-        let deadline = if timeout_ns > 0 {
-            Some(crate::wait_park::now_ns(&mut host)?.saturating_add(timeout_ns as i64))
-        } else {
-            None
-        };
-        let op = crate::wait_retry::RetryOp::Transfer {
-            syscall: syscall_nr,
-            fd,
-            buf,
-            count,
-            flags,
-            pipe,
-            token,
-            restartable: timeout_ns == 0,
-        };
-        let operation = crate::blocked_retry::BlockingRetryOperation::from_syscall(syscall_nr)?;
-        let parked = crate::wait_park::with(|parks| {
-            parks.park(
-                task.pid,
-                task.tid,
-                crate::wait_queue::WaitKind::Transfer { operation },
-                alloc::vec![op.source()],
-                deadline,
-                crate::wait_park::Resume::Retry(op),
-            )
-        });
-        match parked {
-            Ok(generation) => Ok(syscalls::ParkOutcome::Parked(generation)),
-            Err(error) => {
-                let _ = syscalls::release_blocking_retry_binding(proc, locks, &mut host, tid, token);
-                Err(error)
-            }
-        }
-    })();
-    Some(report_park(outcome))
-}
-
-/// Re-execute every parked call whose source fired (`wait_retry`). A call
-/// that would still block stays parked; anything else is its answer.
-fn settle_retry_waits() {
+/// Re-execute every parked call whose source fired, and at time `now`, if it
+/// was read, those that have to look for themselves or whose time is up. A
+/// call that would still block stays parked; anything else is its answer.
+fn settle_retry_waits(mut now: Option<i64>) {
     // A re-executed transfer can itself change a pipe's readiness (a read
     // frees room a parked writer needs), so loop until a pass decides
     // nothing new. Every pass that continues consumed a readiness change; a
     // pass with nothing dirty ends it.
     for _ in 0..64 {
-        if !settle_retry_waits_once() {
+        if !settle_retry_waits_once(now.take()) {
             return;
         }
     }
 }
 
-/// One re-execution pass; returns whether anything was dirty.
 /// Publish a parked transfer's successful result straight into the task's
 /// channel, from inside the kernel entry that made it ready, and return the
 /// completion flags to queue (`FLAG_PUBLISHED`, or 0 when the host must
@@ -15477,8 +15291,8 @@ fn settle_retry_waits() {
 ///   the syscall boundary, so it takes the queued path.
 /// - A stopped process, a dead or unknown task, or an unregistered channel
 ///   address takes the queued path.
-fn publish_transfer_directly(pid: u32, tid: u32, op: &crate::wait_retry::RetryOp, value: i32) -> u32 {
-    if !matches!(op, crate::wait_retry::RetryOp::Transfer { .. }) || value < 0 {
+fn publish_directly(pid: u32, tid: u32, value: i32) -> u32 {
+    if value < 0 {
         return 0;
     }
     let table = unsafe { &*PROCESS_TABLE.0.get() };
@@ -15503,10 +15317,13 @@ fn publish_transfer_directly(pid: u32, tid: u32, op: &crate::wait_retry::RetryOp
     }
 }
 
-fn settle_retry_waits_once() -> bool {
-    let waiters = crate::wait_park::with(|p| p.take_dirty_retry_waiters());
+/// One re-execution pass; returns whether it ran anything.
+fn settle_retry_waits_once(now: Option<i64>) -> bool {
+    let dirty = crate::wait_park::with(|parks| parks.take_dirty_sources());
+    let called = guest_call::settle_calls(&dirty, now);
+    let waiters = crate::wait_park::with(|parks| parks.retry_waiters(&dirty));
     if waiters.is_empty() {
-        return false;
+        return called;
     }
     let mut host = WasmHostIO;
     for (id, pid, tid, op) in waiters {
@@ -15525,11 +15342,7 @@ fn settle_retry_waits_once() -> bool {
             Ok(value) => value,
             Err(error) => -(error as i32),
         };
-        let flags = match op {
-            crate::wait_retry::RetryOp::Transfer { .. } => publish_transfer_directly(pid, tid, &op, value),
-            _ => 0,
-        };
-        crate::wait_park::with(|p| p.finish_retry_waiter_with_flags(id, op, value, flags));
+        crate::wait_park::with(|p| p.finish_retry_waiter(id, op, value));
     }
     true
 }
@@ -16404,47 +16217,6 @@ pub extern "C" fn kernel_get_socket_timeout_ms(pid: u32, fd: i32, is_recv: i32) 
     }
 }
 
-/// Look up the send pipe/buffer index for a fd (for writing).
-/// For pipe fds: returns the pipe index.
-/// For socket fds: returns send_buf_idx. For PCM playback: returns the
-/// stream's writable-capacity wake token.
-/// Returns -1 if the fd has no targeted writable wake token.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_get_fd_send_pipe_idx(pid: u32, fd: i32) -> i32 {
-    use crate::ofd::FileType;
-
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    let proc = match table.get(pid) {
-        Some(p) => p,
-        None => return -1,
-    };
-    let entry = match proc.fd_table.get(fd) {
-        Ok(e) => e,
-        Err(_) => return -1,
-    };
-    let ofd = match proc.ofd_table.get(entry.ofd_ref.0) {
-        Some(o) => o,
-        None => return -1,
-    };
-    match ofd.file_type {
-        FileType::Pipe if ofd.host_handle < 0 => (-(ofd.host_handle + 1)) as i32,
-        FileType::Socket => {
-            let sock_idx = (-(ofd.host_handle + 1)) as usize;
-            match proc.sockets.get(sock_idx) {
-                Some(sock) => match sock.send_buf_idx {
-                    Some(idx) => idx as i32,
-                    None => -1,
-                },
-                None => -1,
-            }
-        }
-        FileType::PcmPlayback => crate::audio::wake_token_for_handle(ofd.host_handle)
-            .map(|token| token as i32)
-            .unwrap_or(-1),
-        _ => -1,
-    }
-}
-
 // ── PTY host exports ──
 // These exports allow the host to create and drive PTY pairs from outside
 // the kernel's syscall channel (e.g. for browser xterm.js integration).
@@ -16758,7 +16530,7 @@ fn settle_wakeup_sources() {
     settle_child_waits();
     settle_signal_waits();
     release_orphaned_ofd_locks();
-    settle_retry_waits();
+    settle_retry_waits(None);
     settle_kgpu_waits();
     settle_memory_groups();
     if crate::wait_park::with(|parks| parks.epoll_ready()) {
@@ -16853,7 +16625,7 @@ pub extern "C" fn kernel_drain_wait_completions(
     settle_child_waits();
     settle_signal_waits();
     release_orphaned_ofd_locks();
-    settle_retry_waits();
+    settle_retry_waits(now);
     settle_kgpu_waits();
     settle_memory_groups();
     if let Some(now) = now {
@@ -17257,6 +17029,13 @@ pub extern "C" fn kernel_exchange_stream_push(
     )
 }
 
+/// The host got bytes of an input's source that a read had to wait for, or
+/// learned that there are none.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_exchange_source_answered() {
+    crate::wait_park::note_readiness();
+}
+
 /// The host stream behind input `source` ended: cleanly (`failed` 0; readers
 /// see end-of-file) or with an error (readers see EIO).
 #[unsafe(no_mangle)]
@@ -17603,5 +17382,6 @@ pub mod direct;
 pub mod fork_core;
 mod group_place;
 mod mapping_calls;
+mod guest_call;
 mod program_launch;
 mod shared_memory;

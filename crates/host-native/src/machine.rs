@@ -15,9 +15,10 @@ use wasm_posix_shared::abi::{
     HOST_ADAPTER_MANIFEST_MAGIC, HOST_ADAPTER_MANIFEST_SIZE, HOST_ADAPTER_VERSION,
     HostAdapterManifest, extended_syscalls::SYS_CLONE, host_intercepted::{SYS_EXECVE, SYS_EXECVEAT, SYS_FORK, SYS_SPAWN, SYS_VFORK},
 };
+use wasm_posix_shared::host_abi::GUEST_CALLS;
 use wasm_posix_shared::program_control::{Record, effect, fact};
 use wasm_posix_shared::{
-    ABI_VERSION, Errno, Syscall, channel::*, flags, fork_contract, fork_launch_contract, pcm, process_layout_contract, process_memory,
+    ABI_VERSION, Errno, channel::*, flags, fork_contract, fork_launch_contract, pcm, process_layout_contract, process_memory,
     process_metadata_contract as metadata, thread_slot_contract, wait_completion_wire as wait,
     wakeup_event_wire,
 };
@@ -499,6 +500,9 @@ impl Machine {
                 }
                 return Ok(GuestExit { status, parked: self.parked });
             }
+            if self.store.data().deferred.pending() {
+                continue;
+            }
             let left = deadline.saturating_duration_since(Instant::now());
             ensure!(!left.is_zero(), "guest did not finish in time; {}", self.tasks.describe());
             let due: i64 = self.call("kernel_wait_next_timeout_ns", ())?;
@@ -539,7 +543,7 @@ impl Machine {
             let completion = read(&self.memory, self.scratch.into(), wait::RECORD_BYTES)?;
             let flags = u32_at(&completion, wait::FLAGS_OFFSET);
             ensure!(
-                flags & !(wait::FLAG_CONTINUED | wait::FLAG_ENDED) == 0,
+                flags & !(wait::FLAG_CONTINUED | wait::FLAG_ENDED | wait::FLAG_CANCELLED) == 0,
                 "unsupported wait completion"
             );
             let (pid, tid) =
@@ -666,12 +670,10 @@ impl Machine {
         &mut self, pid: u32, tid: u32, guest: &SharedMemory, channel: u64, number: u32, mut request: Vec<u8>,
         mut token: i64,
     ) -> Result<bool> {
-        const SCALAR_IO: [Syscall; 4] =
-            [Syscall::Read, Syscall::Write, Syscall::Pread, Syscall::Pwrite];
-        let via_guest_io = SCALAR_IO.iter().any(|&call| call as u32 == number);
+        let as_passed = GUEST_CALLS.contains(&number);
         let is_record = u32_at(&request, REQUEST_FLAGS_OFFSET) & REQUEST_FLAG_OPAQUE_RECORD != 0;
         let mut argument = None;
-        if !is_record && !via_guest_io {
+        if !is_record && !as_passed {
             stage_raw_request(guest, self.scratch, number, &mut request)?;
             argument = stage_ioctl(guest, self.scratch, number, &mut request)?;
         }
@@ -679,9 +681,10 @@ impl Machine {
         let length = MIN_CHANNEL_SIZE as u32;
         let _: i32 = if is_record {
             self.call("kernel_handle_channel_record", (self.scratch, length, pid))?
+        } else if as_passed {
+            self.call("kernel_handle_guest_call", (self.scratch, length, pid))?
         } else {
-            let name = if via_guest_io { "kernel_handle_guest_io" } else { "kernel_handle_channel" };
-            self.call(name, (self.scratch, length, pid, token))?
+            self.call("kernel_handle_channel", (self.scratch, length, pid, token))?
         };
         let result = read(&self.memory, self.scratch.into(), MIN_CHANNEL_SIZE)?;
         let mut value = i64_at(&result, RETURN_OFFSET);
@@ -696,7 +699,7 @@ impl Machine {
             user.act(kernel)?;
             return Ok(false);
         }
-        if errno == Errno::EAGAIN as u32 {
+        if errno == Errno::EAGAIN as u32 && !as_passed {
             if token == 0 {
                 token = self.call("kernel_blocking_retry_token", (pid, tid, number))?;
             }

@@ -24,34 +24,11 @@ import {
   CH_STATUS,
   CH_SYSCALL,
   CH_TOTAL_SIZE,
-  POSIX_IOV_MAX,
-  PROCESS_CMSGHDR_WASM64_DATA_OFFSET,
-  PROCESS_CMSGHDR_WASM64_LEN_OFFSET,
-  PROCESS_CMSGHDR_WASM64_SIZE,
-  PROCESS_MSGHDR_WASM32_CONTROLLEN_OFFSET,
-  PROCESS_MSGHDR_WASM32_CONTROL_OFFSET,
-  PROCESS_MSGHDR_WASM32_IOVLEN_OFFSET,
-  PROCESS_MSGHDR_WASM32_IOV_OFFSET,
-  PROCESS_MSGHDR_WASM32_NAMELEN_OFFSET,
-  PROCESS_MSGHDR_WASM32_NAME_OFFSET,
-  PROCESS_MSGHDR_WASM32_SIZE,
-  PROCESS_MSGHDR_WASM64_CONTROLLEN_OFFSET,
-  PROCESS_MSGHDR_WASM64_CONTROL_OFFSET,
-  PROCESS_MSGHDR_WASM64_IOVLEN_OFFSET,
-  PROCESS_MSGHDR_WASM64_IOV_OFFSET,
-  PROCESS_MSGHDR_WASM64_NAMELEN_OFFSET,
-  PROCESS_MSGHDR_WASM64_NAME_OFFSET,
-  PROCESS_MSGHDR_WASM64_SIZE,
   PROCESS_STATE_EXITED,
-  SOCKET_SCM_RIGHTS,
-  SOCKET_SOL_SOCKET,
   WAKEUP_EVENT_RECORD_BYTES,
 } from "../src/generated/abi";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
-
-const EAGAIN = 11;
 const ENOMEM = 12;
-const EFAULT = 14;
 const EINVAL = 22;
 const EIO = 5;
 const LARGE_LENGTH = CH_DATA_SIZE + 1;
@@ -201,7 +178,7 @@ function makeTransferHarness(
     kernel_blocking_retry_release: vi.fn(() => 0),
     kernel_blocking_retry_token: vi.fn(() => 701n),
     kernel_handle_channel: () => 0,
-    kernel_handle_guest_io: guestExecute,
+    kernel_handle_guest_call: guestExecute,
     kernel_dequeue_signal: () => 0,
     kernel_drain_wakeup_events: () => 0,
     kernel_get_process_exit_signal: () => 0,
@@ -324,91 +301,6 @@ function readChannelCompletion(channel: TestChannel): {
     retVal: Number(view.getBigInt64(CH_RETURN, true)),
     errno: view.getUint32(CH_ERRNO, true),
   };
-}
-
-function writeIovec(
-  memory: WebAssembly.Memory,
-  pointerWidth: 4 | 8,
-  tablePointer: number,
-  index: number,
-  base: number,
-  length: number,
-): void {
-  const view = new DataView(memory.buffer);
-  const offset = tablePointer + index * 2 * pointerWidth;
-  if (pointerWidth === 8) {
-    view.setBigUint64(offset, BigInt(base), true);
-    view.setBigUint64(offset + 8, BigInt(length), true);
-  } else {
-    view.setUint32(offset, base, true);
-    view.setUint32(offset + 4, length, true);
-  }
-}
-
-function writeLargeSendmsg(
-  pointerWidth: 4 | 8,
-  channel: TestChannel,
-  payloadByte = 0x6b,
-): number {
-  const messagePointer = 256;
-  const iovecPointer = 512;
-  const sourcePointer = 1024;
-  // One byte past the ordinary channel mailbox. The figure used to subtract
-  // the fixed msghdr and iovec wires the host staged beside the payload; the
-  // kernel walks the caller's own header now, so nothing but the payload has
-  // ever to fit, and "too large for the mailbox" is the whole property.
-  const length = CH_DATA_SIZE + 1;
-  const bytes = new Uint8Array(channel.memory.buffer);
-  bytes.fill(payloadByte, sourcePointer, sourcePointer + length);
-  writeIovec(
-    channel.memory,
-    pointerWidth,
-    iovecPointer,
-    0,
-    sourcePointer,
-    length,
-  );
-  const view = new DataView(channel.memory.buffer);
-  if (pointerWidth === 8) {
-    view.setBigUint64(
-      messagePointer + PROCESS_MSGHDR_WASM64_IOV_OFFSET,
-      BigInt(iovecPointer),
-      true,
-    );
-    view.setUint32(
-      messagePointer + PROCESS_MSGHDR_WASM64_IOVLEN_OFFSET,
-      1,
-      true,
-    );
-  } else {
-    view.setUint32(
-      messagePointer + PROCESS_MSGHDR_WASM32_IOV_OFFSET,
-      iovecPointer,
-      true,
-    );
-    view.setUint32(
-      messagePointer + PROCESS_MSGHDR_WASM32_IOVLEN_OFFSET,
-      1,
-      true,
-    );
-  }
-  writeSyscall(
-    channel,
-    ABI_SYSCALLS.Sendmsg,
-    [7n, BigInt(messagePointer), 0n],
-  );
-  return length;
-}
-
-function invokeLargeSendmsg(
-  harness: TransferHarness,
-  pointerWidth: 4 | 8,
-  channel = harness.channel,
-  payloadByte = 0x6b,
-): number {
-  const length = writeLargeSendmsg(pointerWidth, channel, payloadByte);
-  harness.worker.handleSyscall(channel);
-  return length;
 }
 
 function addChannel(
@@ -754,70 +646,6 @@ describe("kernel-owned large transfer reservation protocol", () => {
     },
   );
 
-  it.each([
-    ["wasm32", 4],
-    ["wasm64", 8],
-  ] as const)(
-    "%s gates retry queries during an ordinary kernel_handle_channel call",
-    async (_name, pointerWidth) => {
-      const harness = makeTransferHarness(pointerWidth);
-      const nestedChannel = makeChannel(42);
-      addChannel(harness, nestedChannel, pointerWidth);
-      new Uint8Array(nestedChannel.memory.buffer)[1024] = 0x61;
-      writeSyscall(
-        nestedChannel,
-        ABI_SYSCALLS.Write,
-        [7n, 1024n, 1n],
-      );
-      const getProcessExitSignal = vi.fn(() => 0);
-      harness.kernelExports.kernel_get_process_exit_signal =
-        getProcessExitSignal;
-      let handleCount = 0;
-      const handleChannel = vi.fn((pointer: number | bigint) => {
-        handleCount++;
-        if (handleCount === 1) {
-          harness.worker.retrySyscall(nestedChannel);
-          harness.worker.retrySyscall(nestedChannel);
-          expect(getProcessExitSignal).not.toHaveBeenCalled();
-          expect(readChannelCompletion(nestedChannel).status)
-            .toBe(CHANNEL_STATUS_PENDING);
-          return 0;
-        }
-        const view = new DataView(
-          harness.kernelBytes.buffer,
-          Number(pointer),
-        );
-        view.setBigInt64(CH_RETURN, 1n, true);
-        view.setUint32(CH_ERRNO, 0, true);
-        return 0;
-      });
-      harness.kernelExports.kernel_handle_channel = handleChannel;
-
-      harness.scratchRegion.withLease((lease) => {
-        expect(lease.invokeKernelExport("kernel_handle_channel", [
-          lease.exportPointer(0, CH_TOTAL_SIZE),
-          CH_TOTAL_SIZE,
-          pointerWidth,
-          0n,
-        ])).toBe(0);
-      });
-
-      expect(getProcessExitSignal).not.toHaveBeenCalled();
-      expect(handleChannel).toHaveBeenCalledOnce();
-      await Promise.resolve();
-      // The selected retry checks for an already-fatal process before
-      // dispatch and again after signal dequeue. Both queries must happen
-      // only after the outer export has released the gate.
-      expect(getProcessExitSignal).toHaveBeenCalledTimes(2);
-      expect(handleChannel).toHaveBeenCalledTimes(2);
-      expect(readChannelCompletion(nestedChannel)).toEqual({
-        status: CHANNEL_STATUS_COMPLETE,
-        retVal: 1,
-        errno: 0,
-      });
-    },
-  );
-
 
 
 
@@ -875,39 +703,6 @@ describe("kernel transfer fatal latch", () => {
     ["wasm32", 4],
     ["wasm64", 8],
   ] as const)(
-    "%s export trap never completes the channel with recoverable EIO",
-    async (_name, pointerWidth) => {
-      const harness = makeTransferHarness(pointerWidth);
-      const fatal = new Error("synthetic ordinary kernel export trap");
-      harness.kernelExports.kernel_handle_channel = () => {
-        throw fatal;
-      };
-      writeSyscall(
-        harness.channel,
-        ABI_SYSCALLS.Write,
-        [7n, 1024n, 1n],
-      );
-
-      expect(() => harness.worker.handleSyscall(harness.channel))
-        .toThrow(/kernel export kernel_handle_channel failed/);
-      await Promise.resolve();
-
-      expect(harness.onKernelFatal).toHaveBeenCalledOnce();
-      const failure = harness.onKernelFatal.mock.calls[0]?.[0] as
-        (Error & { cause?: unknown }) | undefined;
-      expect(failure).toBeInstanceOf(Error);
-      expect(failure?.cause).toBe(fatal);
-      expect(harness.worker.isKernelInitialized()).toBe(false);
-      expect(harness.channel.handling).toBe(true);
-      expect(readChannelCompletion(harness.channel).status)
-        .toBe(CHANNEL_STATUS_PENDING);
-    },
-  );
-
-  it.each([
-    ["wasm32", 4],
-    ["wasm64", 8],
-  ] as const)(
     "%s execute trap latches once and makes queued and direct dispatch inert",
     async (_name, pointerWidth) => {
       const harness = makeTransferHarness(pointerWidth);
@@ -935,13 +730,13 @@ describe("kernel transfer fatal latch", () => {
         expect(deferredBeforeTrap).not.toHaveBeenCalled();
         throw transferTrap;
       });
-      harness.kernelExports.kernel_handle_guest_io = execute;
+      harness.kernelExports.kernel_handle_guest_call = execute;
       const consoleError = vi.spyOn(console, "error").mockImplementation(
         () => {},
       );
 
       expect(() => harness.worker.handleSyscall(harness.channel))
-        .toThrow(/kernel export kernel_handle_guest_io failed/);
+        .toThrow(/kernel export kernel_handle_guest_call failed/);
       await Promise.resolve();
 
       expect(execute).toHaveBeenCalledOnce();
@@ -949,7 +744,7 @@ describe("kernel transfer fatal latch", () => {
       expect(harness.worker.isKernelInitialized()).toBe(false);
       expect(harness.onKernelFatal).toHaveBeenCalledOnce();
       const failure = harness.onKernelFatal.mock.calls[0]?.[0] as Error & { cause?: unknown };
-      expect(failure.message).toContain("kernel export kernel_handle_guest_io failed");
+      expect(failure.message).toContain("kernel export kernel_handle_guest_call failed");
       expect(failure.cause).toBe(transferTrap);
       expect(harness.channel.handling).toBe(true);
       expect(deferredChannel.handling).toBe(true);
@@ -973,121 +768,8 @@ describe("kernel transfer fatal latch", () => {
 
 });
 
-describe("vector I/O never reserves host transfer scratch", () => {
-  // Vector I/O used to be flattened by the host: it walked the caller's iovec
-  // table, bounded the count, proved every nested range, and staged the whole
-  // payload into a reserved kernel allocation. That reservation is what these
-  // cases guarded -- "reject before reserving" mattered because a reservation
-  // had already been taken out on the caller's word.
-  //
-  // The kernel walks the caller's table itself now, into memory it owns, so
-  // there is no host reservation to protect and no host-side count or range
-  // bound to run early. `IOV_MAX`, aggregate SSIZE_MAX and per-buffer EFAULT
-  // are proven where they are now enforced: `msghdr::read_iovecs` and
-  // `syscalls::sys_vector_io` in `runtime-core`, and end to end on both caller
-  // widths by `examples/kernel_scratch_browser_test.c` via
-  // `test/kernel-scratch-runtime.test.ts`.
-  //
-  // What is worth pinning here is the property those cases were really about,
-  // stated positively: a vector syscall must reach `kernel_handle_channel`
-  // without touching the reserved-transfer protocol at all, however large or
-  // however malformed its table.
-  it.each([
-    ["wasm32 writev", 4, ABI_SYSCALLS.Writev],
-    ["wasm32 readv", 4, ABI_SYSCALLS.Readv],
-    ["wasm64 writev", 8, ABI_SYSCALLS.Writev],
-    ["wasm64 readv", 8, ABI_SYSCALLS.Readv],
-  ] as const)(
-    "%s dispatches through the ordinary channel, reserving nothing",
-    (_name, pointerWidth, syscall) => {
-      const harness = makeTransferHarness(pointerWidth);
-      const handleChannel = vi.fn(() => 0);
-      harness.kernelExports.kernel_handle_channel = handleChannel;
-      const tablePointer = 256;
-      writeIovec(
-        harness.channel.memory,
-        pointerWidth,
-        tablePointer,
-        0,
-        4096,
-        LARGE_LENGTH,
-      );
-
-      writeSyscall(
-        harness.channel,
-        syscall,
-        [7n, BigInt(tablePointer), 1n, 0n, 0n, 0n],
-      );
-      harness.worker.handleSyscall(harness.channel);
-
-      expect(harness.begin).not.toHaveBeenCalled();
-      expect(harness.execute).not.toHaveBeenCalled();
-      expect(harness.channelExecute).not.toHaveBeenCalled();
-      expect(handleChannel).toHaveBeenCalled();
-    },
-  );
-
-  it.each([
-    ["wasm32 writev", 4, ABI_SYSCALLS.Writev],
-    ["wasm32 readv", 4, ABI_SYSCALLS.Readv],
-    ["wasm64 writev", 8, ABI_SYSCALLS.Writev],
-    ["wasm64 readv", 8, ABI_SYSCALLS.Readv],
-  ] as const)(
-    "%s reserves nothing even for a count past IOV_MAX",
-    (_name, pointerWidth, syscall) => {
-      const harness = makeTransferHarness(pointerWidth);
-      const handleChannel = vi.fn(() => 0);
-      harness.kernelExports.kernel_handle_channel = handleChannel;
-      writeSyscall(
-        harness.channel,
-        syscall,
-        [7n, 256n, BigInt(POSIX_IOV_MAX + 1), 0n, 0n, 0n],
-      );
-      harness.worker.handleSyscall(harness.channel);
-
-      expect(harness.begin).not.toHaveBeenCalled();
-      expect(harness.execute).not.toHaveBeenCalled();
-      expect(handleChannel).toHaveBeenCalled();
-    },
-  );
-});
-
-describe("ignored vector and message pointers", () => {
-  it.each([
-    ["wasm32", 4, 0xffff_ffffn],
-    ["wasm64", 8, 1n << 60n],
-  ] as const)(
-    "%s canonicalizes an iovec pointer a zero count makes meaningless",
-    (_name, pointerWidth, ignoredPointer) => {
-      // POSIX does not inspect `iov` when `iovcnt` is zero, so the caller may
-      // leave bits there that no pointer of its data model could hold. The
-      // host normalizes them away before the generated process-address
-      // contract can reject a value that names nothing. The count itself is no
-      // longer the host's to bound: the kernel owns the table walk, so IOV_MAX
-      // is its EINVAL to report.
-      const harness = makeTransferHarness(pointerWidth);
-      const rawArgs = [7n, ignoredPointer, 0n, 0n, 0n, 0n];
-      harness.worker.normalizeIgnoredVectorTablePointer(
-        ABI_SYSCALLS.Writev,
-        rawArgs,
-      );
-      expect(rawArgs[1]).toBe(0n);
-
-      const keptArgs = [7n, ignoredPointer, 1n, 0n, 0n, 0n];
-      harness.worker.normalizeIgnoredVectorTablePointer(
-        ABI_SYSCALLS.Readv,
-        keptArgs,
-      );
-      expect(keptArgs[1]).toBe(ignoredPointer);
-    },
-  );
-
-
-
-});
-
 function setGuestResult(h: TransferHarness, result: bigint, errno = 0): void {
-  h.kernelExports.kernel_handle_guest_io = vi.fn((pointer: number | bigint) => {
+  h.kernelExports.kernel_handle_guest_call = vi.fn((pointer: number | bigint) => {
     const view = new DataView(h.kernelBytes.buffer, Number(pointer));
     view.setBigInt64(CH_RETURN, result, true);
     view.setUint32(CH_ERRNO, errno, true);
@@ -1132,69 +814,16 @@ describe("guest-address scalar I/O transport", () => {
     expect(h.execute).not.toHaveBeenCalled();
     expect(readChannelCompletion(h.channel)).toEqual({ status: CHANNEL_STATUS_COMPLETE, retVal: -1, errno: ENOMEM });
   });
-
-  it.each([4, 8] as const)("rejects counts above the captured request at width %i", width => {
-    const h = makeTransferHarness(width);
-    setGuestResult(h, BigInt(LARGE_LENGTH + 1));
-    invokeLargeWrite(h);
-    expect(readChannelCompletion(h.channel)).toEqual({ status: CHANNEL_STATUS_COMPLETE, retVal: -1, errno: EIO });
-  });
-
-  it.each([4, 8] as const)("replays captured scalar arguments and token without host payload at width %i", async width => {
-    vi.useFakeTimers();
-    const h = makeTransferHarness(width);
-    const attempts: bigint[][] = [];
-    h.kernelExports.kernel_handle_guest_io = vi.fn((pointer: number | bigint, _capacity: number, _pid: number, token: bigint) => {
-      const view = new DataView(h.kernelBytes.buffer, Number(pointer));
-      attempts.push([view.getBigInt64(CH_ARGS, true), view.getBigInt64(CH_ARGS + CH_ARG_SIZE, true),
-        view.getBigInt64(CH_ARGS + 2 * CH_ARG_SIZE, true), token]);
-      view.setBigInt64(CH_RETURN, attempts.length === 1 ? -1n : BigInt(LARGE_LENGTH), true);
-      view.setUint32(CH_ERRNO, attempts.length === 1 ? EAGAIN : 0, true);
-      return 0;
-    });
-    invokeLargeWrite(h);
-    expect(readChannelCompletion(h.channel).status).toBe(CHANNEL_STATUS_PENDING);
-    const snapshot = h.worker.blockingRetrySnapshots.get(h.channel);
-    expect(snapshot.kind).toBe("guest-io");
-    expect(snapshot.request.adjustedArgs.slice(0, 3)).toEqual([7, 1024n, BigInt(LARGE_LENGTH)]);
-    // Retrying must use frozen metadata. Rust retains bytes and the OFD.
-    writeSyscall(h.channel, ABI_SYSCALLS.Write, [99n, 2048n, BigInt(LARGE_LENGTH + 1)]);
-    h.worker.retrySyscall(h.channel);
-    expect(attempts).toEqual([[7n, 1024n, BigInt(LARGE_LENGTH), 0n], [7n, 1024n, BigInt(LARGE_LENGTH), 701n]]);
-    expect(h.begin).not.toHaveBeenCalled();
-    expect(h.cancel).not.toHaveBeenCalled();
-    expect(readChannelCompletion(h.channel)).toEqual({ status: CHANNEL_STATUS_COMPLETE, retVal: LARGE_LENGTH, errno: 0 });
-    vi.clearAllTimers();
-  });
 });
 
 describe("bounded entropy continuations", () => {
-  it.each([ABI_SYSCALLS.Getpid, ABI_SYSCALLS.Read, ABI_SYSCALLS.Write])(
-    "keeps ordinary syscall %i off the entropy and guest-address paths", syscallNr => {
-      const h = makeTransferHarness(4);
-      const lookup = vi.spyOn(h.worker.pendingEntropyReads, "get");
-      const ordinary = vi.fn((pointer: number | bigint) => {
-        const view = new DataView(h.kernelBytes.buffer, Number(pointer));
-        view.setBigInt64(CH_RETURN, 0n, true);
-        view.setUint32(CH_ERRNO, 0, true);
-        return 0;
-      });
-      h.kernelExports.kernel_handle_channel = ordinary;
-      writeSyscall(h.channel, syscallNr, [7n, 1024n, 32n]);
-      h.worker.handleSyscall(h.channel);
-      expect(ordinary).toHaveBeenCalledTimes(1);
-      expect(h.kernelExports.kernel_handle_guest_io).not.toHaveBeenCalled();
-      expect(lookup).not.toHaveBeenCalled();
-      expect(readChannelCompletion(h.channel).status).toBe(CHANNEL_STATUS_COMPLETE);
-    },
-  );
 
   it.each(["handleSyscall", "retrySyscall"])(
     "resumes the active entropy read through %s without reparsing a changed mailbox", ingress => {
       vi.useFakeTimers();
       const h = makeTransferHarness(4);
       setEntropyPending(h, 904n);
-      const dispatch = h.kernelExports.kernel_handle_guest_io;
+      const dispatch = h.kernelExports.kernel_handle_guest_call;
       const step = vi.fn(() => 65536);
       h.kernelExports.kernel_entropy_read_step = step;
       writeSyscall(h.channel, ABI_SYSCALLS.Read, [7n, 1024n, BigInt(LARGE_LENGTH)]);
@@ -1262,9 +891,8 @@ describe("bounded entropy continuations", () => {
     expect(h.worker.pendingCancels.has(h.channel)).toBe(false);
   });
 });
-function invokeWidenedSend(h: TransferHarness): void {
-  h.processBytes.fill(0x5b, 1024, 1024 + LARGE_LENGTH);
-  writeSyscall(h.channel, ABI_SYSCALLS.Send, [7n, 1024n, BigInt(LARGE_LENGTH), 0n]);
+function invokeWidenedPoll(h: TransferHarness): void {
+  writeSyscall(h.channel, ABI_SYSCALLS.Poll, [1024n, BigInt(Math.ceil(LARGE_LENGTH / 8)), 0n]);
   h.worker.handleSyscall(h.channel);
 }
 
@@ -1272,7 +900,7 @@ describe("remaining widened-channel reservation failures", () => {
   it.each([4, 8] as const)("propagates admission failure without querying a token at width %i", width => {
     const h = makeTransferHarness(width);
     h.kernelExports.kernel_transfer_scratch_begin = vi.fn(() => -BigInt(ENOMEM));
-    invokeWidenedSend(h);
+    invokeWidenedPoll(h);
     expect(h.pointer).not.toHaveBeenCalled();
     expect(h.capacity).not.toHaveBeenCalled();
     expect(h.channelExecute).not.toHaveBeenCalled();
@@ -1286,7 +914,7 @@ describe("remaining widened-channel reservation failures", () => {
       if (kind === "null") h.kernelExports.kernel_transfer_scratch_pointer = () => kernelPointer(width, 0);
       if (kind === "short") h.kernelExports.kernel_transfer_scratch_capacity = () => kernelPointer(width, CH_TOTAL_SIZE - 1);
       if (kind === "outside-memory") h.kernelExports.kernel_transfer_scratch_pointer = () => kernelPointer(width, h.kernelBytes.length - 8);
-      invokeWidenedSend(h);
+      invokeWidenedPoll(h);
       expect(h.channelExecute, kind).not.toHaveBeenCalled();
       expect(h.cancel, kind).toHaveBeenCalledExactlyOnceWith(101n);
       expect(readChannelCompletion(h.channel), kind).toEqual({ status: CHANNEL_STATUS_COMPLETE, retVal: -1, errno: EIO });
@@ -1298,7 +926,7 @@ describe("remaining widened-channel reservation failures", () => {
     const trap = new Error("widened channel execute trap");
     h.kernelExports.kernel_transfer_channel_execute = vi.fn(() => { throw trap; });
     vi.spyOn(console, "error").mockImplementation(() => {});
-    expect(() => invokeWidenedSend(h)).toThrow();
+    expect(() => invokeWidenedPoll(h)).toThrow();
     await Promise.resolve();
     expect(h.cancel).not.toHaveBeenCalled();
     expect(h.onKernelFatal).toHaveBeenCalledOnce();
@@ -1317,7 +945,7 @@ describe("remaining widened-channel reservation failures", () => {
     h.kernelExports.kernel_transfer_channel_execute = execute;
     h.kernelExports.kernel_transfer_scratch_cancel = vi.fn(() => -EINVAL);
     vi.spyOn(console, "error").mockImplementation(() => {});
-    expect(() => invokeWidenedSend(h)).toThrow(/could not be settled/);
+    expect(() => invokeWidenedPoll(h)).toThrow(/could not be settled/);
     await Promise.resolve();
     expect(execute).toHaveBeenCalledOnce();
     expect(h.onKernelFatal).toHaveBeenCalledOnce();

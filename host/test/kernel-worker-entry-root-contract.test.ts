@@ -26,8 +26,6 @@ const FORBIDDEN_WORKER_MEMBERS = new Set([
   "kernelInstance",
   "kernelMemory",
   "largeTransferScratchInUse",
-  "pendingPipeReaders",
-  "pendingPipeWriters",
   "processes",
   "retrySyscall",
   "scheduleWakeBlockedRetries",

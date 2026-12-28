@@ -612,6 +612,9 @@ impl EpollInstance {
 /// epoll table is borrowed. Only subscribers to this source and their parents
 /// are visited; repeated notifications occupy no additional queue storage.
 pub fn notify(source: Source, events: u32) {
+    if !matches!(source, Source::Pipe(..) | Source::Accept(_)) {
+        crate::wait_park::note_readiness();
+    }
     with_epolls(|table| table.notify_source(source, events));
 }
 

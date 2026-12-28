@@ -10,6 +10,7 @@
       "entropy_read_wire",
       "export_deny",
       "extension_requests",
+      "guest_calls",
       "host_adapter",
       "host_channel_scalar_contract",
       "host_input_wire",
@@ -2568,6 +2569,25 @@
     ],
     "storage": "private-fixed-Float32-and-Int32-inline-payload-banks; WebGL2-source-offset-length"
   },
+  "guest_calls": [
+    3,
+    4,
+    64,
+    65,
+    82,
+    81,
+    295,
+    296,
+    297,
+    298,
+    55,
+    56,
+    62,
+    63,
+    137,
+    138,
+    120
+  ],
   "host_adapter": {
     "host_process_failures": {
       "addressSpaceContained": {
@@ -2622,7 +2642,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 128,
+      "required_host_adapter_version": 129,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2851,6 +2871,7 @@
       "kernel_exchange_read_output",
       "kernel_exchange_release_output",
       "kernel_exchange_set_listener",
+      "kernel_exchange_source_answered",
       "kernel_exchange_stream_end",
       "kernel_exchange_stream_push",
       "kernel_exchange_stream_read",
@@ -2873,7 +2894,7 @@
       "kernel_give_back_thread_slot",
       "kernel_handle_channel",
       "kernel_handle_channel_record",
-      "kernel_handle_guest_io",
+      "kernel_handle_guest_call",
       "kernel_hold_if_stopped",
       "kernel_host_adapter_manifest_len",
       "kernel_host_adapter_manifest_ptr",
@@ -2961,7 +2982,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 128,
+    "version": 129,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4482,7 +4503,7 @@
     {
       "kind": "func",
       "name": "kernel_direct_set_host_interest",
-      "signature": "(i32) -> ()"
+      "signature": "(i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -4673,6 +4694,11 @@
       "kind": "func",
       "name": "kernel_exchange_set_listener",
       "signature": "(i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_exchange_source_answered",
+      "signature": "() -> ()"
     },
     {
       "kind": "func",
@@ -4941,11 +4967,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_get_fd_send_pipe_idx",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_get_fork_count",
       "signature": "(i32) -> (i64)"
     },
@@ -5091,8 +5112,8 @@
     },
     {
       "kind": "func",
-      "name": "kernel_handle_guest_io",
-      "signature": "(i32,i32,i32,i64) -> (i32)"
+      "name": "kernel_handle_guest_call",
+      "signature": "(i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",

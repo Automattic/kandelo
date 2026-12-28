@@ -234,7 +234,7 @@ function signatures(
       parameters: [pointer, i32, i32, i32, i32],
       result: i32,
     },
-    kernel_handle_guest_io: { parameters: [pointer, i32, i32, i64], result: i32 },
+    kernel_handle_guest_call: { parameters: [pointer, i32, i32], result: i32 },
     kernel_blocking_retry_token: {
       parameters: [i32, i32, i32],
       result: i64,

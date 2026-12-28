@@ -220,11 +220,13 @@ mod wasm_api_source_guards {
         }
         // The device alone decides; the glue must not park or answer itself.
         assert!(!body.contains("wait_park::"), "channel_kgpu parks on its own");
-        assert_eq!(
-            source.matches("    settle_retry_waits();\n    settle_kgpu_waits();").count(),
-            2,
-            "both wake-event and wait-completion drains must settle kgpu waits"
-        );
+        for drain in ["    settle_retry_waits(None);\n", "    settle_retry_waits(now);\n"] {
+            assert_eq!(
+                source.matches(&alloc::format!("{drain}    settle_kgpu_waits();")).count(),
+                1,
+                "both wake-event and wait-completion drains must settle kgpu waits"
+            );
+        }
     }
 
     /// `kandelo.kgpu.v1` was retired by the Rust GPU switch: request 604
@@ -270,9 +272,9 @@ mod wasm_api_source_guards {
 
         // Every transport answers from `dispatch_request`, so the finish runs
         // before the reply is written: here, and in the in-thread kernel.
-        let start = source.find("fn handle_owned_channel_allocation<").expect("channel transport");
+        let start = source.find("fn handle_owned_channel_allocation(").expect("channel transport");
         let transport = &source[start..start + source[start..].find("\n}\n").expect("end")];
-        let run = transport.find("dispatch_request::<GUEST_IO>(").expect("run the request");
+        let run = transport.find("dispatch_request::<false>(").expect("run the request");
         let reply = transport
             .find("copy_from_slice(&outcome.channel_result.to_le_bytes())")
             .expect("write the channel reply");

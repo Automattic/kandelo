@@ -15,6 +15,7 @@ host/test/bash-fork-resume.test.ts	prepared-product
 host/test/bash-read-timeout.test.ts	prepared-product
 host/test/benchmark-image-read.test.ts	source-only
 host/test/binary-resolver.test.ts	prepared-product
+host/test/blocked-calls.test.ts	prepared-product
 host/test/blocked-syscall-signal-death.test.ts	prepared-product
 host/test/bounded-vfs-file-read.test.ts	prepared-product
 host/test/browser-computer-storage.test.ts	source-only
@@ -78,7 +79,6 @@ host/test/cpu-time.test.ts	prepared-product
 host/test/crash-each-way.test.ts	prepared-product
 host/test/cxx-runtime-guest.test.ts	prepared-product
 host/test/cxx-terminate.test.ts	prepared-product
-host/test/datagram-wakeup.test.ts	source-only
 host/test/dbus-smoke.test.ts	prepared-product
 host/test/deferred-fetch.test.ts	source-only
 host/test/deferred-worker-start.test.ts	source-only
@@ -616,6 +616,7 @@ host/test/sysv-shm-departed-peer.test.ts	prepared-product
 host/test/tcp-backend.test.ts	source-only
 host/test/tcp-peer-closed.test.ts	prepared-product
 host/test/tcp-reset-on-close.test.ts	prepared-product
+host/test/tcp-reset-while-waiting.test.ts	prepared-product
 host/test/teardown-reclaim.test.ts	prepared-product
 host/test/terminal-attributes-api.test.ts	prepared-product
 host/test/terminate-process-wait.test.ts	prepared-product
