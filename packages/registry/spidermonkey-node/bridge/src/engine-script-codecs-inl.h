@@ -119,6 +119,8 @@ const JSErrorFormatString* NodeParserErrorFormat(void* data, unsigned number) {
       "JSMSG_BAD_DESTRUCT_DECL", node_diagnostics::kMissingDestructuringInitializer);
   static constexpr auto scriptImport = NodeDiagnosticFormat(
       "JSMSG_IMPORT_DECL_AT_TOP_LEVEL", node_diagnostics::kScriptImport);
+  static constexpr auto scriptImportMeta = NodeDiagnosticFormat(
+      "JSMSG_IMPORT_META_OUTSIDE_MODULE", node_diagnostics::kScriptImportMeta);
   switch (number) {
     case JSMSG_BAD_CONST_DECL:
       return &constInitializer;
@@ -127,10 +129,145 @@ const JSErrorFormatString* NodeParserErrorFormat(void* data, unsigned number) {
     case JSMSG_IMPORT_DECL_AT_TOP_LEVEL:
       if (!InModule) return &scriptImport;
       break;
+    case JSMSG_IMPORT_META_OUTSIDE_MODULE:
+      return &scriptImportMeta;
     default:
       break;
   }
   return js::GetErrorMessage(data, number);
+}
+
+// V8's name for the token a parser diagnostic describes. The engine supplies
+// canonical token metadata, never source text: an identifier or reserved
+// word carries its word, and punctuators read as their quoted description.
+using node_diagnostics::UnexpectedToken;
+UnexpectedToken NodeUnexpectedToken(const JS::ParserDiagnostic& diagnostic) {
+  using js::frontend::TokenKind;
+  const auto kind = TokenKind(diagnostic.actualToken);
+  if (diagnostic.escaped && diagnostic.word) {
+    for (const char* word : node_diagnostics::kEscapableReservedWords)
+      if (!std::strcmp(word, diagnostic.word)) return UnexpectedToken::EscapedKeyword;
+    return UnexpectedToken::Identifier;
+  }
+  switch (kind) {
+    case TokenKind::Eof: return UnexpectedToken::EndOfInput;
+    case TokenKind::Number: case TokenKind::BigInt: return UnexpectedToken::Number;
+    case TokenKind::String: return UnexpectedToken::String;
+    case TokenKind::TemplateHead: case TokenKind::NoSubsTemplate:
+      return UnexpectedToken::Template;
+    case TokenKind::RegExp: return UnexpectedToken::RegExp;
+    case TokenKind::Await: case TokenKind::Enum: return UnexpectedToken::Reserved;
+    case TokenKind::Let: case TokenKind::Static: case TokenKind::Yield:
+    case TokenKind::Implements: case TokenKind::Interface: case TokenKind::Package:
+    case TokenKind::Private: case TokenKind::Protected: case TokenKind::Public:
+      return UnexpectedToken::StrictReserved;
+    // V8 scans these contextual words as tokens of their own, which read as
+    // themselves; it scans every other contextual word as an identifier.
+    case TokenKind::Async: case TokenKind::Get: case TokenKind::Set:
+    case TokenKind::Of:
+#ifdef ENABLE_EXPLICIT_RESOURCE_MANAGEMENT
+    case TokenKind::Using:
+#endif
+#ifdef ENABLE_DECORATORS
+    case TokenKind::Accessor:
+#endif
+      return UnexpectedToken::Other;
+    default: break;
+  }
+  if (kind == TokenKind::Name || kind == TokenKind::PrivateName ||
+      js::frontend::TokenKindIsContextualKeyword(kind))
+    return UnexpectedToken::Identifier;
+  return UnexpectedToken::Other;
+}
+// V8 reports these engine diagnostics through ReportUnexpectedToken: a
+// token helper's mismatch, an unexpected token, a reserved word or other
+// token where a binding name belongs, an export outside a module's top
+// level, and input after the end of a script, module or body.
+bool NodeReportsUnexpectedToken(const JSErrorReport& report) {
+  using Origin = JS::ParserDiagnostic::Origin;
+  const auto& diagnostic = report.parserDiagnostic;
+  if (!diagnostic.tokenLine ||
+      diagnostic.actualToken >= uint16_t(js::frontend::TokenKind::Limit) ||
+      diagnostic.actualToken == uint16_t(js::frontend::TokenKind::Eol))
+    return false;
+  switch (diagnostic.origin) {
+    case Origin::TrailingInput: return true;
+    case Origin::UnexpectedToken:
+      return report.errorNumber == JSMSG_UNEXPECTED_TOKEN ||
+             report.errorNumber == JSMSG_UNEXPECTED_TOKEN_NO_EXPECT ||
+             report.errorNumber == JSMSG_INVALID_ID ||
+             report.errorNumber == JSMSG_NO_VARIABLE_NAME ||
+             report.errorNumber == JSMSG_EXPORT_DECL_AT_TOP_LEVEL;
+    // V8 names the unterminated list or its own await rule for these.
+    case Origin::TokenMismatch:
+      return ReviewedTokenMismatch(report.errorNumber) &&
+             report.errorNumber != JSMSG_PAREN_AFTER_ARGS &&
+             report.errorNumber != JSMSG_FOR_AWAIT_OUTSIDE_ASYNC;
+    default: return false;
+  }
+}
+// Restate a compiler error as V8 does, at the token V8 names: SpiderMonkey
+// reports a lookahead failure at the token before it, and a body closed early
+// at the token after the body. The diagnostic's own token extent gives V8's
+// position; the line of context is kept only while it still holds that token.
+// Other reports keep the engine's words and position.
+bool FormatNodeCompileError(JSContext* cx, JSErrorReport* report) {
+  const auto& diagnostic = report->parserDiagnostic;
+  std::string message;
+  try {
+    const auto fill = [](const char* format, const char* argument) {
+      std::string text(format);
+      const auto at = text.find("{0}");
+      if (at != std::string::npos) text.replace(at, 3, argument);
+      return text;
+    };
+    if (report->errorNumber == JSMSG_REDECLARED_VAR &&
+        diagnostic.origin == JS::ParserDiagnostic::Origin::Redeclaration &&
+        diagnostic.identifier) {
+      message = fill(node_diagnostics::kRedeclaration, diagnostic.identifier);
+    } else if (NodeReportsUnexpectedToken(*report)) {
+      const auto token = NodeUnexpectedToken(diagnostic);
+      std::string text;
+      if (diagnostic.word) {
+        text = diagnostic.word;
+      } else {
+        text = js::frontend::TokenKindToDesc(
+            js::frontend::TokenKind(diagnostic.actualToken));
+        if (text.size() > 2 && text.front() == '\'' && text.back() == '\'')
+          text = text.substr(1, text.size() - 2);
+      }
+      message = fill(node_diagnostics::UnexpectedTokenMessage(token, diagnostic.strict),
+                     text.c_str());
+    } else {
+      return true;
+    }
+  } catch (const std::bad_alloc&) {
+    JS_ReportOutOfMemory(cx);
+    return false;
+  }
+  JS::UniqueChars owned(js_pod_malloc<char>(message.size() + 1));
+  if (!owned) {
+    JS_ReportOutOfMemory(cx);
+    return false;
+  }
+  std::memcpy(owned.get(), message.c_str(), message.size() + 1);
+  report->replaceOwnedMessage(owned.release());
+  if (diagnostic.tokenLine) {
+    const int64_t shift = int64_t(diagnostic.tokenColumn) -
+                          int64_t(report->column.oneOriginValue());
+    const int64_t offset = int64_t(report->tokenOffset()) + shift;
+    if (report->linebuf() && diagnostic.tokenLine == report->lineno &&
+        offset >= 0 && uint64_t(offset) <= report->linebufLength()) {
+      // Same buffer and ownership; only the token's place within it moves.
+      report->initBorrowedLinebuf(report->linebuf(), report->linebufLength(),
+                                  size_t(offset));
+    } else {
+      report->clearLinebuf();
+    }
+    report->lineno = diagnostic.tokenLine;
+    report->column = JS::ColumnNumberOneOrigin(diagnostic.tokenColumn);
+  }
+  return true;
 }
 
 JSString* FormatNodeModuleResolutionError(JSContext* cx, unsigned number,
@@ -968,7 +1105,8 @@ Local<Value> Script::GetResourceName(){return NativeScriptValue(ScriptRecord(*th
 void bridge::InitializeNativeDiagnosticFormats(JSContext* cx) {
   JS::ContextOptionsRef(cx)
       .setDynamicScriptErrorFormat(NodeParserErrorFormat<false>)
-      .setModuleResolutionErrorFormatter(FormatNodeModuleResolutionDiagnostic);
+      .setModuleResolutionErrorFormatter(FormatNodeModuleResolutionDiagnostic)
+      .setCompileErrorFormatter(FormatNodeCompileError);
 }
 
 }

@@ -16,15 +16,10 @@ JSObject* MessageRecord(Frame& frame,const Data& value){
   auto* object=UnwrapObject(frame.cx,value.cell().value);
   CHECK(object&&JS::GetClass(object)==&nativeMessageClass);return object;
 }
-JSString* NativeSourceLine(JSContext* cx,js::ScriptSource* source,uint32_t line){
-  if(line<source->startLine())return nullptr;
-  mozilla::Maybe<js::ScriptSource::DataReader> reader;bool loaded;
-  if(!source->tryLoadSource(cx,reader,&loaded)||!loaded)return nullptr;
-  // The reader keeps length and text consistent while compression can run.
-  JS::RootedString text(cx,(*reader)->substring(cx,0,(*reader)->length()));if(!text)return nullptr;
+// The zero-based line `remaining` of text, split at ECMAScript line terminators.
+JSString* NativeTextLine(JSContext* cx,JS::HandleString text,uint32_t remaining){
   JS::AutoStableStringChars chars(cx);if(!chars.initTwoByte(cx,text))return nullptr;
   const auto* data=chars.twoByteChars();size_t length=JS_GetStringLength(text),start=0;
-  uint32_t remaining=line-source->startLine();
   for(size_t index=0;index<=length;++index){
     const bool end=index==length;
     if(!end&&data[index]!='\n'&&data[index]!='\r'&&data[index]!=0x2028&&data[index]!=0x2029)continue;
@@ -34,6 +29,14 @@ JSString* NativeSourceLine(JSContext* cx,js::ScriptSource* source,uint32_t line)
     --remaining;start=index+1;
   }
   return nullptr;
+}
+JSString* NativeSourceLine(JSContext* cx,js::ScriptSource* source,uint32_t line){
+  if(line<source->startLine())return nullptr;
+  mozilla::Maybe<js::ScriptSource::DataReader> reader;bool loaded;
+  if(!source->tryLoadSource(cx,reader,&loaded)||!loaded)return nullptr;
+  // The reader keeps length and text consistent while compression can run.
+  JS::RootedString text(cx,(*reader)->substring(cx,0,(*reader)->length()));if(!text)return nullptr;
+  return NativeTextLine(cx,text,line-source->startLine());
 }
 // A failed parse has no compiled script. Keep its supplied origin on an
 // ephemeron keyed by the actual SyntaxError, without retaining the error or
@@ -145,12 +148,33 @@ Local<Message> NativeMessage(Isolate* isolate,Local<Value> exception,JS::HandleO
     JS::SetReservedSlot(record,MessageResource,JS::StringValue(saved.getSource()));
   }
   JS::RootedString sourceLine(cx);
+  // The report's own position, rather than a stack frame's, names the failure.
+  bool reportPosition=false;
   if(report->linebuf()){
+    reportPosition=true;
     // Compiler diagnostics own their actual source line independently of the caller stack.
     sourceLine=JS_NewUCStringCopyN(cx,report->linebuf(),report->linebufLength());if(!sourceLine)return {};
     line=report->lineno;column=report->column.oneOriginValue();if(column)--column;
     if(!source||source->id()!=report->sourceId){source=nullptr;sourceRecord=nullptr;}
     if(report->filename){JS::RootedString name(cx,JS_NewStringCopyUTF8Z(cx,report->filename));if(!name)return {};JS::SetReservedSlot(record,MessageResource,JS::StringValue(name));}
+  }else if(compilationOrigin&&report->lineno){
+    // SpiderMonkey attaches a line of context only when the failure lies on
+    // the tokenizer's current line, so a token it reached after scanning a
+    // line break has none. The report still holds the failure's position;
+    // never substitute the caller's stack. Read the line from the compiled
+    // text, whose first line is the engine's physical start line (a function
+    // body starts on the line after the engine's synthesized header).
+    reportPosition=true;
+    line=report->lineno;column=report->column.oneOriginValue();if(column)--column;
+    source=nullptr;sourceRecord=nullptr;
+    const auto physical=uint32_t(JS::GetReservedSlot(compilationOrigin,CompilationPhysicalLine).toInt32());
+    const bool functionBody=JS::GetReservedSlot(compilationOrigin,CompilationFunctionBody).toBoolean();
+    const JS::Value compiled=JS::GetReservedSlot(compilationOrigin,CompilationText);
+    if(line>=physical+(functionBody?1:0)&&compiled.isString()){
+      JS::RootedString text(cx,compiled.toString());
+      sourceLine=NativeTextLine(cx,text,line-physical-(functionBody?1:0));
+      if(!sourceLine&&JS_IsExceptionPending(cx))return {};
+    }
   }else if(source){
     sourceLine=NativeSourceLine(cx,source,line);if(!sourceLine&&JS_IsExceptionPending(cx))return {};
   }
@@ -173,9 +197,17 @@ Local<Message> NativeMessage(Isolate* isolate,Local<Value> exception,JS::HandleO
   const int64_t start=position.column-1;
   JS::SetReservedSlot(record,MessageLine,JS::Int32Value(NativeSourceApiCoordinate(position.line)));
   JS::SetReservedSlot(record,MessageColumn,JS::Int32Value(NativeSourceApiCoordinate(start)));
+  const auto& token=report->parserDiagnostic;
   if (sourceLine && report->moduleBindingLength) {
     JS::SetReservedSlot(record, MessageEndColumn,
                         JS::Int32Value(NativeSourceApiCoordinate(start + report->moduleBindingLength)));
+  } else if (sourceLine && reportPosition && token.tokenLine == report->lineno &&
+             token.tokenColumn == report->column.oneOriginValue() &&
+             token.tokenEndLine == token.tokenLine) {
+    // V8's message spans the token its parser names; a compiler report at
+    // that token carries the engine's extent for it.
+    JS::SetReservedSlot(record, MessageEndColumn, JS::Int32Value(NativeSourceApiCoordinate(
+        start + int64_t(token.tokenEndColumn) - int64_t(token.tokenColumn))));
   } else if (atThrow && sourceLine && sourceRecord && !compilationOrigin &&
              !report->linebuf()) {
     // V8's Isolate::ComputeLocation spans one UTF-16 code unit for a runtime
@@ -234,9 +266,49 @@ bool NativeDiagnosticEquals(Frame& frame,JS::HandleValue value,const char* text)
 // Pinned V8 generated keyword lookup's escaped hard/strict token groups.
 // This compares native canonical token metadata, never source or error text.
 bool NativeEscapedReservedWord(Frame& frame,JS::HandleValue word){
-  static constexpr const char* words[]={"break","case","catch","class","const","continue","debugger","default","delete","do","else","enum","export","extends","false","finally","for","function","if","implements","import","in","instanceof","interface","let","new","null","package","private","protected","public","return","static","super","switch","this","throw","true","try","typeof","var","void","while","with"};
-  for(const char* candidate:words)if(NativeDiagnosticEquals(frame,word,candidate))return true;
+  for(const char* candidate:node_diagnostics::kEscapableReservedWords)
+    if(NativeDiagnosticEquals(frame,word,candidate))return true;
   return false;
+}
+// Engine token-helper failures whose V8 counterpart is Expect or
+// ExpectSemicolon, which report the actual token as unexpected.
+bool ReviewedTokenMismatch(uint32_t code){
+  switch(code){
+    case JSMSG_BRACKET_AFTER_LIST:
+    case JSMSG_BRACKET_IN_INDEX:
+    case JSMSG_BRACKET_OPENED:
+    case JSMSG_COLON_AFTER_CASE:
+    case JSMSG_COLON_IN_COND:
+    case JSMSG_COMP_PROP_UNTERM_EXPR:
+    case JSMSG_CURLY_AFTER_CATCH:
+    case JSMSG_CURLY_AFTER_FINALLY:
+    case JSMSG_CURLY_AFTER_LIST:
+    case JSMSG_CURLY_AFTER_TRY:
+    case JSMSG_CURLY_BEFORE_CATCH:
+    case JSMSG_CURLY_BEFORE_CLASS:
+    case JSMSG_CURLY_BEFORE_FINALLY:
+    case JSMSG_CURLY_BEFORE_SWITCH:
+    case JSMSG_CURLY_BEFORE_TRY:
+    case JSMSG_CURLY_OPENED:
+    case JSMSG_FOR_AWAIT_OUTSIDE_ASYNC:
+    case JSMSG_PAREN_AFTER_ARGS:
+    case JSMSG_PAREN_AFTER_CATCH:
+    case JSMSG_PAREN_AFTER_COND:
+    case JSMSG_PAREN_AFTER_FOR:
+    case JSMSG_PAREN_AFTER_FOR_CTRL:
+    case JSMSG_PAREN_AFTER_SWITCH:
+    case JSMSG_PAREN_AFTER_WITH:
+    case JSMSG_PAREN_BEFORE_CATCH:
+    case JSMSG_PAREN_BEFORE_COND:
+    case JSMSG_PAREN_BEFORE_SWITCH:
+    case JSMSG_PAREN_BEFORE_WITH:
+    case JSMSG_PAREN_IN_PAREN:
+    case JSMSG_SEMI_AFTER_FOR_COND:
+    case JSMSG_SEMI_AFTER_FOR_INIT:
+    case JSMSG_WHILE_AFTER_DO:
+      return true;
+    default:return false;
+  }
 }
 NativeCompileDiagnosticKind NativeDiagnosticKind(Frame& frame,JS::HandleObject record){
   using Kind=NativeCompileDiagnosticKind;
@@ -273,42 +345,7 @@ NativeCompileDiagnosticKind NativeDiagnosticKind(Frame& frame,JS::HandleObject r
   if(origin==Origin::TokenMismatch){
     // Exact reviewed token-helper counterparts. New engine sites/diagnostics
     // require review and qualification instead of inheriting a broad fallback.
-    switch(code){
-      case JSMSG_BRACKET_AFTER_LIST:
-      case JSMSG_BRACKET_IN_INDEX:
-      case JSMSG_BRACKET_OPENED:
-      case JSMSG_COLON_AFTER_CASE:
-      case JSMSG_COLON_IN_COND:
-      case JSMSG_COMP_PROP_UNTERM_EXPR:
-      case JSMSG_CURLY_AFTER_CATCH:
-      case JSMSG_CURLY_AFTER_FINALLY:
-      case JSMSG_CURLY_AFTER_LIST:
-      case JSMSG_CURLY_AFTER_TRY:
-      case JSMSG_CURLY_BEFORE_CATCH:
-      case JSMSG_CURLY_BEFORE_CLASS:
-      case JSMSG_CURLY_BEFORE_FINALLY:
-      case JSMSG_CURLY_BEFORE_SWITCH:
-      case JSMSG_CURLY_BEFORE_TRY:
-      case JSMSG_CURLY_OPENED:
-      case JSMSG_FOR_AWAIT_OUTSIDE_ASYNC:
-      case JSMSG_PAREN_AFTER_ARGS:
-      case JSMSG_PAREN_AFTER_CATCH:
-      case JSMSG_PAREN_AFTER_COND:
-      case JSMSG_PAREN_AFTER_FOR:
-      case JSMSG_PAREN_AFTER_FOR_CTRL:
-      case JSMSG_PAREN_AFTER_SWITCH:
-      case JSMSG_PAREN_AFTER_WITH:
-      case JSMSG_PAREN_BEFORE_CATCH:
-      case JSMSG_PAREN_BEFORE_COND:
-      case JSMSG_PAREN_BEFORE_SWITCH:
-      case JSMSG_PAREN_BEFORE_WITH:
-      case JSMSG_PAREN_IN_PAREN:
-      case JSMSG_SEMI_AFTER_FOR_COND:
-      case JSMSG_SEMI_AFTER_FOR_INIT:
-      case JSMSG_WHILE_AFTER_DO:
-        break;
-      default:return Kind::Unclassified;
-    }
+    if(!ReviewedTokenMismatch(code))return Kind::Unclassified;
   }
   if(origin==Origin::TokenMismatch||origin==Origin::UnexpectedToken||origin==Origin::MetaProperty){
     JS::RootedValue word(frame.cx,JS::GetReservedSlot(record,MessageDiagnosticWord));
