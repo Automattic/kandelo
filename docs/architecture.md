@@ -1582,9 +1582,11 @@ process its memory, its program, the template ID of that program, the
 layout the kernel gave it, and what `clone` gave each of its other
 threads. The stored module state names the template ID, which the frozen
 host chose and which does not follow from the program bytes, so the new
-host keeps it. The kernel says whether the machine is frozen
-(`kernel_freeze_complete`): the copy is refused otherwise. The `restore`
-option of a new host takes the checkpoint.
+host keeps it. A process in a memory group has no memory of its own: the
+checkpoint carries the memory of each memory group, and the kernel memory
+holds where each process is in it. The kernel says whether the machine is
+frozen (`kernel_freeze_complete`): the copy is refused otherwise. The
+`restore` option of a new host takes the checkpoint.
 
 1. The new kernel Worker instantiates the kernel, then replaces the kernel's
    memory with the copy before the first kernel call. A frozen machine has
@@ -1612,10 +1614,9 @@ and reads file bytes from it by offset, so the restore does not load the
 image again. It installs the byte reader and the resolution of deferred
 files, and the kernel still checks an image that has a digest.
 
-`checkpoint()` refuses a machine it cannot restore yet: one with a process
-in a memory group. A restore refuses a machine whose `/` is a persistent
-volume, and a thread of a process that loaded a side module. The browser
-host has neither call yet.
+A restore refuses a machine whose `/` is a persistent volume, and a thread
+of a process that loaded a side module. The browser host has neither call
+yet.
 
 A file on a host mount is open through a handle of the frozen host, and
 the new host has no such handle. Each open file description holds the
@@ -1657,6 +1658,23 @@ The kernel keeps the timers of `alarm()`, `setitimer()` and
 `timer_settime()` on that clock, and the thaw arms the one host timer with
 the kernel's next deadline, so a timer armed before the freeze expires in
 the new host with the time it had left.
+
+The new host creates the memory of each memory group under the resource
+identity the kernel gave it, and writes the copied bytes before the first
+kernel call. The kernel memory holds state that names the Workers of the
+frozen host: the park call each grouped task had open, and the wait-queue
+node of each parked Worker in the group memory. `kernel_freeze_restored`
+forgets them and sets the channel of each grouped task idle, so the kernel
+Worker does not handle the copied park request before a Worker exists for
+it. The place of a grouped process is open in the copy. The host asks the
+kernel to describe that place, and the place of each other thread, in
+place of opening one, then registers the process and starts each Worker as
+it does for any restored process. The Worker attaches to the initialized
+address space, as a thread does, and parks. A restore fails with `ENOTSUP`
+when a memory group holds state the new host cannot rebuild: a native
+wait, frames a device holds (a GPU buffer), an operation in progress, an
+image that is stopping or paused, or a task whose call was detached or
+whose image was ending.
 
 A machine that is destroyed, or a process that is killed, while frozen
 ends each park request: the Worker of the thread stops and resumes nothing.

@@ -6,6 +6,8 @@ import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { ensureDirRecursive, writeVfsBinary } from "../../images/vfs/lib/image-helpers";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
+import { groupedFixture } from "./support/grouped-fixture";
+import { TEST_MEMORY_GROUPS, memoryGroupOfPages } from "./support/memory-group";
 
 // A frozen machine (docs/architecture.md, "Machine freeze") copied out of
 // one host and run again in another, through the normal SDK, libc glue,
@@ -17,6 +19,7 @@ let timer: ReturnType<typeof compileSdkFixture>;
 let file: ReturnType<typeof compileSdkFixture>;
 let input: ReturnType<typeof compileSdkFixture>;
 let readerImage: Uint8Array;
+let groupedImage: Uint8Array;
 const READER = "/bin/reader";
 const READER_FILES = 2000;
 const BETWEEN_HOSTS_MS = 1000;
@@ -35,6 +38,13 @@ beforeAll(async () => {
     readerImage = await fs.saveImage();
   } finally {
     reader.cleanup();
+  }
+  const image = KandeloImageFs.create();
+  try {
+    image.mkdir("/tmp", 0o1777);
+    groupedImage = await image.saveImage();
+  } finally {
+    image.reset();
   }
   ticker = compileSdkFixture(new URL("./fixtures/machine-freeze-ticker.c", import.meta.url), ["-pthread"], { forkInstrument: true });
   timed = compileSdkFixture(new URL("./fixtures/machine-freeze-timed.c", import.meta.url), [], { forkInstrument: true });
@@ -62,10 +72,16 @@ describe.each([
   ["with the in-thread kernel", true],
   ["on the channel alone", false],
 ])("a machine restore %s", (_label, directSyscalls) => {
-  it("runs every thread of a frozen program again in a new host, with no lost step", async () => {
+  it.each([
+    ["a frozen program", false],
+    ["a frozen program in a memory group", true],
+  ])("runs every thread of %s again in a new host, with no lost step", async (_name, grouped) => {
+    const machine = grouped
+      ? { rootfsImage: groupedImage, maxPages: 2048, kernelMaxPages: 1024, memoryGroups: TEST_MEMORY_GROUPS }
+      : {};
     let first = "";
     const source = new NodeKernelHost({
-      maxWorkers: 8, directSyscalls,
+      maxWorkers: 8, directSyscalls, ...machine,
       onStdout: (_pid, data) => { first += new TextDecoder().decode(data); },
     });
     await source.init();
@@ -77,10 +93,14 @@ describe.each([
       await source.spawn(
         earlier.buffer.slice(earlier.byteOffset, earlier.byteOffset + earlier.byteLength), [timed.programPath],
       );
-      const bytes = readFileSync(ticker.programPath);
+      const ordinary = readFileSync(ticker.programPath);
+      const bytes = grouped ? groupedFixture(ordinary) : ordinary;
       void source.spawn(
         bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), [ticker.programPath],
-        { onStarted: () => {} },
+        {
+          onStarted: () => {},
+          ...(grouped ? { memoryGroup: memoryGroupOfPages(2048, { maximumProcesses: 8, maximumTasks: 16 }) } : {}),
+        },
       ).catch(() => {});
       while (first.split("\n").length < 40) await new Promise((resolve) => setTimeout(resolve, 5));
       await source.freeze(20_000);
@@ -91,7 +111,7 @@ describe.each([
 
     let second = "";
     const target = new NodeKernelHost({
-      maxWorkers: 8, directSyscalls,
+      maxWorkers: 8, directSyscalls, ...machine,
       restore: { checkpoint, timeoutMs: 20_000 },
       onStdout: (_pid, data) => { second += new TextDecoder().decode(data); },
     });
@@ -398,7 +418,7 @@ describe.each([
 it("refuses a kernel memory that is not a whole number of pages", async () => {
   const target = new NodeKernelHost({
     maxWorkers: 8, directSyscalls: false,
-    restore: { checkpoint: { kernelMemory: new Uint8Array(1), hostInput: NO_HOST_INPUT, processes: [] }, timeoutMs: 20_000 },
+    restore: { checkpoint: { kernelMemory: new Uint8Array(1), hostInput: NO_HOST_INPUT, processes: [], groupMemories: [] }, timeoutMs: 20_000 },
   });
   try {
     await expect(target.init()).rejects.toThrow("cannot restore a 1-byte kernel memory");
@@ -412,7 +432,7 @@ it("refuses a machine whose root is a persistent volume", async () => {
   const target = new NodeKernelHost({
     maxWorkers: 8, directSyscalls: false, rootfsImage: readerImage,
     experimentalResizablePersistencePath: join(directory, "foo"),
-    restore: { checkpoint: { kernelMemory: new Uint8Array(1), hostInput: NO_HOST_INPUT, processes: [] }, timeoutMs: 20_000 },
+    restore: { checkpoint: { kernelMemory: new Uint8Array(1), hostInput: NO_HOST_INPUT, processes: [], groupMemories: [] }, timeoutMs: 20_000 },
   });
   try {
     await expect(target.init()).rejects.toThrow("restoring a machine whose / is a persistent volume is not supported");

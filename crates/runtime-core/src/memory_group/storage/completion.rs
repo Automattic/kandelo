@@ -102,6 +102,15 @@ impl Storage {
         let physical = self.completion_address(memory, admission, address)?;
         memory.atomic_store(physical, 0)
     }
+    /// Set the channel of a task of a restored machine idle. The copy holds
+    /// the park request of a Worker that ended with the frozen host, and
+    /// the Worker the new host starts submits its own.
+    pub(crate) fn idle_completion_channel(&self, memory: &mut impl PhysicalMemory,
+        admission: GroupAdmission, channel: u32) -> Result<(), Errno> {
+        let address = channel.checked_add(C::STATUS_OFFSET as u32).ok_or(Errno::EFAULT)?;
+        let physical = self.completion_address(memory, admission, address)?;
+        memory.atomic_store(physical, wasm_posix_shared::ChannelStatus::Idle as u32)
+    }
     pub(crate) fn write_completion_signal(
         &self,
         memory: &mut impl PhysicalMemory,

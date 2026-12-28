@@ -288,23 +288,20 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
   }
 
   /**
-   * Copy the memory and the program of each process of a frozen machine.
+   * Copy the program of each process of a frozen machine, and the memory of
+   * each one that is in no memory group.
    * Every thread is parked, so no guest code changes a memory during the
    * copy.
    */
   checkpoint(): ProcessCheckpoint[] {
-    return [...this.images].map(([pid, { space, memory, programBytes, argv, layout }]) => {
-      if (space !== undefined) {
-        throw new Error(`a checkpoint of a process in a memory group is not supported (pid ${pid})`);
-      }
-      return {
-        pid, argv, layout,
-        threads: this.threads.of(pid).map((thread) => thread.checkpoint),
-        programBytes: privateProgramBytes(programBytes),
-        programTemplateId: this.#platform.kernel().wasmModules.programTemplateId(programBytes)!,
-        memory: new Uint8Array(memory.buffer).slice(),
-      };
-    });
+    return [...this.images].map(([pid, { space, memory, programBytes, argv, layout }]) => ({
+      pid, argv, layout,
+      threads: this.threads.of(pid).map((thread) => thread.checkpoint),
+      programBytes: privateProgramBytes(programBytes),
+      programTemplateId: this.#platform.kernel().wasmModules.programTemplateId(programBytes)!,
+      // The memory of its group holds the pages of a process in one.
+      ...(space === undefined ? { memory: new Uint8Array(memory.buffer).slice() } : {}),
+    }));
   }
 
   /** Route input as the frozen host did, then rebuild the Worker of each

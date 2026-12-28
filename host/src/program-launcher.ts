@@ -470,32 +470,28 @@ export class ProgramLauncher<Image extends LaunchedImage> {
 
   /**
    * Rebuild the Worker of one process of a restored machine. The kernel
-   * memory already holds the process; its own memory holds its stored stack,
-   * as the memory of a fork child does, so the Worker starts as one and
-   * parks. Resolves when the Worker is ready: it has then reset the lock of
+   * memory already holds the process; its own memory, or its place in the
+   * memory of its group, holds its stored stack, as the memory of a fork
+   * child does, so the Worker starts as one and parks. Resolves when the Worker is ready: it has then reset the lock of
    * the dlopen archive, which the Worker of each other thread takes.
    */
   async restore(
     { pid, programBytes, programTemplateId, argv, memory: frozen, layout }: ProcessCheckpoint,
   ): Promise<void> {
     const host = this.#host, kernel = this.#kernel;
-    const pages = frozen.byteLength / WASM_PAGE_SIZE;
-    if (!Number.isInteger(pages) || pages > layout.maximumPages) {
-      throw new Error(`Pid ${pid}: the copied memory does not fit the layout of its program`);
-    }
     const { bytes, module } = await this.#compile(programBytes, { frozenTemplateId: programTemplateId });
-    const memoryLease = await host.memories().fresh({ ...layout, initialPages: pages });
-    const { memory } = memoryLease;
+    const fresh = frozen === undefined
+      ? await retryKernelEntryResult(() => this.#restoredPlace(pid, layout))
+      : await this.#restoredMemory(pid, frozen, layout);
+    const { memory, memoryLease } = fresh;
     let image: ProcessGenerationOwnership = { memory, memoryLease };
     try {
-      new Uint8Array(memory.buffer).set(frozen);
-      prepareChannel(memory, layout.channelOffset);
-      await this.#registerNew(pid, { memory, memoryLease, layout }, {});
+      const place = await this.#registerNew(pid, fresh, {});
       const secureExec = await retryKernelEntryResult(() => kernel.processSecureExec(pid));
       const prepared = this.#prepare({
-        kind: "restore", pid, programBytes: bytes, programModule: module, memoryLease, layout,
+        kind: "restore", pid, programBytes: bytes, programModule: module, memoryLease, place, layout,
         channelOffset: layout.channelOffset, secureExec, argv,
-        libraries: kernel.sharedLibraries.forProgram(module),
+        libraries: kernel.sharedLibraries.forProgram(module, place !== undefined),
         init: { isForkChild: true, forkMode: PROCESS_FORK_MODE_FORK, restoredFromFreeze: true },
       });
       image = prepared.image;
@@ -519,6 +515,25 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       await host.programs.abandoned(pid, image);
       throw error;
     }
+  }
+
+  /** A memory that holds the copy `frozen` of the memory of `pid`. */
+  async #restoredMemory(pid: number, frozen: Uint8Array, layout: ProcessLayout): Promise<FreshProcessMemory> {
+    const pages = frozen.byteLength / WASM_PAGE_SIZE;
+    if (!Number.isInteger(pages) || pages > layout.maximumPages) {
+      throw new Error(`Pid ${pid}: the copied memory does not fit the layout of its program`);
+    }
+    const memoryLease = await this.#host.memories().fresh({ ...layout, initialPages: pages });
+    const { memory } = memoryLease;
+    new Uint8Array(memory.buffer).set(frozen);
+    prepareChannel(memory, layout.channelOffset);
+    return { memory, memoryLease, layout };
+  }
+
+  /** The place that `pid` has in the copied memory of its memory group. */
+  #restoredPlace(pid: number, layout: ProcessLayout): FreshProcessMemory {
+    const place = this.#kernel.restoredGroupPlace(pid, layout);
+    return { memory: place.memory, memoryLease: place, layout, place };
   }
 
   /** Have the kernel find, judge and commit the program in the machine's file

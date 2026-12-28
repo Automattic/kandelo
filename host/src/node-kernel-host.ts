@@ -709,8 +709,8 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
 
   /**
    * Copy the state of the frozen machine: its kernel memory and the memory
-   * of each process. `restore` in the options of another host runs it
-   * again. Rejects when the machine is not frozen.
+   * of each process and of each memory group. `restore` in the options of
+   * another host runs it again. Rejects when the machine is not frozen.
    */
   checkpoint(): Promise<MachineCheckpoint> {
     return this.ask({ type: "checkpoint" });

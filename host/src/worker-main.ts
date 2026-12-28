@@ -4774,7 +4774,7 @@ export async function centralizedWorkerMain(
         throw error;
       }
       processInstance = instance;
-      grouped?.bind(instance, initData.isForkChild ? 0 : 1);
+      grouped?.bind(instance, initData.restoredFromFreeze ? 2 : initData.isForkChild ? 0 : 1);
       mainImportedStatePreparation?.complete(instance);
       mainExceptionProvider = forkExceptionProviderFromInstance(instance, importFailures.trap);
       const mainRegistration = forkActivationRegistrationFromInstance({

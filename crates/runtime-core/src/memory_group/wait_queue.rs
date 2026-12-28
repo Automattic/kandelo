@@ -230,6 +230,34 @@ pub(crate) fn recycle(
     })
 }
 
+/// The Worker that waited for `control` ended with the host of a frozen
+/// machine (`crate::freeze`) and never returns. Unlink its node and recycle
+/// it, as the returning waiter does.
+pub(crate) fn forget(
+    memory: &mut (impl PhysicalMemory + ?Sized),
+    root: u32,
+    control: u32,
+) -> Result<(), Errno> {
+    replica(memory, root, control)?;
+    locked(memory, |memory| {
+        let (at, state, previous) = registration(memory, root, control)?;
+        if at == 0 {
+            return Ok(());
+        }
+        if state == L::WAIT_WAITING {
+            let next = memory.atomic_load(at + 4)?;
+            memory.atomic_store(if previous == 0 { Q + 4 } else { previous + 4 }, next)?;
+            if memory.atomic_load(Q + 8)? == at {
+                memory.atomic_store(Q + 8, previous)?;
+            }
+        }
+        memory.atomic_store(control + L::REPLICA_WAIT_NODE, 0)?;
+        memory.atomic_store(at, L::WAIT_FREE)?;
+        let allocated = memory.atomic_load(Q + 16)?;
+        memory.atomic_store(Q + 16, allocated - 1)
+    })
+}
+
 /// The actual kernel publishes a retained result while owning Q. A busy lock
 /// is the only retryable outcome; foreign failures after entry are uncertain.
 pub(crate) fn publish<M: PhysicalMemory + ?Sized>(memory: &mut M, address: u32,
@@ -388,6 +416,37 @@ mod tests {
             assert_eq!(inspect(&mut memory, ROOT, CONTROL).unwrap(), WaitState::None);
             visit_pins(&mut memory, |_, _, _| panic!("a pin is left")).unwrap();
         }
+    }
+    #[test]
+    fn forgetting_a_waiter_recycles_its_node_and_keeps_the_others_queued() {
+        let mut memory = queued();
+        let (other, second) = (3 * L::PAGE_BYTES, FIRST + STEP);
+        memory.grow(1).unwrap();
+        for (at, value) in [
+            (other + L::REPLICA_ROOT, ROOT),
+            (other + L::REPLICA_MAGIC_OFFSET, L::REPLICA_MAGIC),
+            (other + L::REPLICA_WAIT_NODE, second),
+            (FIRST + 4, second),
+            (Q + 8, second),
+            (Q + 16, 2),
+            (second, L::WAIT_WAITING),
+            (second + 8, ROOT + 200),
+            (second + 12, ROOT),
+            (second + 16, other),
+        ] {
+            memory.atomic_store(at, value).unwrap();
+        }
+        forget(&mut memory, ROOT, CONTROL).unwrap();
+        assert_eq!(inspect(&mut memory, ROOT, CONTROL).unwrap(), WaitState::None);
+        assert_eq!(inspect(&mut memory, ROOT, other).unwrap(), WaitState::Waiting);
+        assert_eq!(memory.atomic_load(FIRST).unwrap(), L::WAIT_FREE);
+        assert_eq!(memory.atomic_load(Q + 4).unwrap(), second);
+        assert_eq!(memory.atomic_load(Q + 16).unwrap(), 1);
+        forget(&mut memory, ROOT, other).unwrap();
+        assert_eq!(memory.atomic_load(Q + 4).unwrap(), 0);
+        assert_eq!(memory.atomic_load(Q + 8).unwrap(), 0);
+        assert_eq!(memory.atomic_load(Q + 16).unwrap(), 0);
+        forget(&mut memory, ROOT, other).unwrap();
     }
     #[test]
     fn stop_invalidates_a_checkpoint_wait_even_before_queue_drain() {

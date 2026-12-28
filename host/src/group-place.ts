@@ -42,8 +42,11 @@ export class GroupPlace implements ProcessMemoryLease {
     readonly store: GroupMemoryTransport,
     readonly memory: WebAssembly.Memory,
     readonly layout: ProcessLayout,
+    /** The program of a restored machine has its place open in the copy. */
+    opened?: OpenGroupPlace,
   ) {
     this.#kernel = kernel;
+    this.#open = opened;
   }
 
   get opened(): PlacedProgram | undefined {

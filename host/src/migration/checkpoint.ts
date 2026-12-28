@@ -12,6 +12,15 @@ export interface MachineCheckpoint {
   kernelMemory: Uint8Array;
   hostInput: HostInputCheckpoint;
   processes: ProcessCheckpoint[];
+  /** The memory of each memory group. It holds every process of the group. */
+  groupMemories: GroupMemoryCheckpoint[];
+}
+
+export interface GroupMemoryCheckpoint {
+  /** The identity the kernel gave the memory. The kernel memory names it. */
+  resource: bigint;
+  maximumPages: number;
+  memory: Uint8Array;
 }
 
 /**
@@ -56,7 +65,9 @@ export interface ProcessCheckpoint {
   programTemplateId: Uint8Array;
   /** What the frozen host showed for the process in its diagnostics. */
   argv: ProcessMetadataEntry[];
-  memory: Uint8Array;
+  /** Absent for a process in a memory group: the memory of its group holds
+   * its pages, and the kernel memory holds where. */
+  memory?: Uint8Array;
   /** The layout the kernel gave the program. The kernel memory holds it too,
    * and refuses a channel that is not where it put one. */
   layout: ProcessLayout;

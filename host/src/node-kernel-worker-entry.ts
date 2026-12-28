@@ -485,7 +485,7 @@ async function handleInit(msg: InitMessage) {
     kernelWorker.setExchangeByteLimit(msg.config.exchangeByteLimit);
   }
   await kernelWorker.init(msg.kernelWasmBytes,
-    msg.experimentalResizablePersistencePath !== undefined, msg.restore?.checkpoint.kernelMemory);
+    msg.experimentalResizablePersistencePath !== undefined, msg.restore?.checkpoint);
   // The kernel forgets the host that froze the machine before this host
   // reports anything of its own.
   const everyThreadParked = msg.restore && kernelWorker.holdRestoredFreeze(msg.restore.timeoutMs);
@@ -829,9 +829,10 @@ port.on("message", (msg: MainToKernelMessage) => {
       void kernelWorker.checkpointKernelMemory().then((kernelMemory) => {
         const checkpoint: MachineCheckpoint = {
           kernelMemory, hostInput: kernelWorker.checkpointHostInput(), processes: runtime.checkpoint(),
+          groupMemories: kernelWorker.checkpointGroupMemories(),
         };
         post({ type: "response", requestId: msg.requestId, result: checkpoint },
-          [kernelMemory, ...checkpoint.processes.map((process) => process.memory)]
+          [kernelMemory, ...[...checkpoint.processes, ...checkpoint.groupMemories].flatMap(({ memory }) => memory ?? [])]
             .map((bytes) => bytes.buffer as ArrayBuffer));
       }).catch((err: unknown) => post({ type: "response", requestId: msg.requestId, result: undefined,
         error: (err as Error)?.message ?? String(err) }));

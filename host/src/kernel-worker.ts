@@ -18,7 +18,7 @@ import { sharedMemoryProgramPath, MemoryGroupSourceDigests } from './shared-memo
 import type { HostDiagnostic } from "./host-diagnostic.js";
 import { readRecordFields } from "./kernel-record";
 import { decodeThreadLaunch, type KernelThreadLaunch, type KernelThreadSlot } from './thread-slots';
-import type { HostInputCheckpoint, ThreadCheckpoint } from './migration/checkpoint';
+import type { GroupMemoryCheckpoint, HostInputCheckpoint, MachineCheckpoint, ThreadCheckpoint } from './migration/checkpoint';
 import { decodeProcessLayout, type ProcessLayout, type ProcessMemoryLimits } from './process-layout';
 import { retryKernelEntryResult } from './kernel-entry-retry';
 import { GroupProcessAddressSpace, ProcessAddressFault, type NativeI32Observation } from "./process-address-space";
@@ -775,6 +775,12 @@ function createThreadChannelAttachment(
   return { attachment, pending };
 }
 
+interface RestoredGroupTask {
+  readonly store: GroupMemoryTransport;
+  readonly receipt: MemoryGroupTaskReceipt;
+  readonly descriptor: Uint8Array;
+  readonly launch: GroupReplicaLaunch;
+}
 /** Callbacks for fork/exec/exit handling. */
 export interface CentralizedKernelCallbacks {
   /**
@@ -3278,7 +3284,8 @@ export class CentralizedKernelWorker {
    * Loads kernel Wasm and validates the host adapter ABI.
    */
   async init(
-    kernelWasmBytes: BufferSource, deferRootfsMount = false, frozenKernelMemory?: Uint8Array,
+    kernelWasmBytes: BufferSource, deferRootfsMount = false,
+    frozen?: Pick<MachineCheckpoint, "kernelMemory" | "groupMemories">,
   ): Promise<void> {
     if (this.#kernelFatalError !== null) {
       throw new Error("cannot reinitialize a failed kernel worker");
@@ -3298,10 +3305,10 @@ export class CentralizedKernelWorker {
       kernelWasmBuffer,
       ABI_CONTRACT_SECTION,
     )?.slice() ?? null;
-    if (frozenKernelMemory !== undefined && deferRootfsMount) {
+    if (frozen !== undefined && deferRootfsMount) {
       throw new Error("restoring a machine whose / is a persistent volume is not supported");
     }
-    await this.#kernel.init(kernelWasmBytes, frozenKernelMemory);
+    await this.#kernel.init(kernelWasmBytes, frozen?.kernelMemory, frozen?.groupMemories);
     // WHY: these capabilities belong only to the worker that owns the gate.
     // Public kernel accessors expose neither mutable Memory nor raw callables.
     const runtimeAccess = getWasmPosixKernelRuntimeAccess(this.#kernel);
@@ -3410,12 +3417,12 @@ export class CentralizedKernelWorker {
         // tree to the in-kernel rootfs, before any guest filesystem op runs.
         enableKernelTmpfs(instance);
         if (!deferRootfsMount) {
-          rootfsLoadFailure = this.#maybeLoadKernelRootfs(instance, frozenKernelMemory !== undefined);
+          rootfsLoadFailure = this.#maybeLoadKernelRootfs(instance, frozen !== undefined);
         }
         if (rootfsLoadFailure !== undefined) return undefined;
         // A restored kernel holds its exchange state, the issuer of its
         // identifiers included.
-        this.#initExchange(instance, frozenKernelMemory !== undefined);
+        this.#initExchange(instance, frozen !== undefined);
 
         // Blocking-wait deadlines are kernel state on CLOCK_MONOTONIC, not
         // host wall-clock arithmetic. Hand that authority over before any
@@ -4204,7 +4211,7 @@ export class CentralizedKernelWorker {
           return undefined;
         }
         if (status < 0) {
-          reject(new Error(`the kernel did not continue the clock or open the host files again (errno ${-status})`));
+          reject(new Error(`the kernel did not continue the clock, open the host files again or restore the memory groups (errno ${-status})`));
           return undefined;
         }
         this.#freeze = {
@@ -4261,10 +4268,51 @@ export class CentralizedKernelWorker {
     if (this.#freeze?.restored !== true || !registration) {
       throw new Error(`no restore waits for a thread of process ${pid}`);
     }
+    const place = registration.grouped && this.#describeRestoredGroupTask(pid, thread.tid).launch;
     return createThreadChannelAttachment(
-      this, pid, thread.tid, { ...thread, parentTidPtr: 0 }, undefined,
+      this, pid, thread.tid, { ...thread, parentTidPtr: 0 }, place,
       registration.memory, registration.source, registration.channels[0]!, undefined,
     ).attachment;
+  }
+
+  /**
+   * The place of one process of a restored machine in the memory of its
+   * group. The kernel memory holds the place and no launch ran in this
+   * host, so the kernel describes the place it has: the place is open.
+   */
+  restoredGroupPlace(pid: number, layout: ProcessLayout): GroupPlace {
+    if (this.#freeze?.restored !== true) throw new Error(`no restore waits for process ${pid}`);
+    const { store, receipt, descriptor, launch } = this.#describeRestoredGroupTask(pid, pid);
+    const handle = store.adoptProgram(descriptor, receipt);
+    this.#memoryGroupReplicas.set(handle, store);
+    const { memory, source: space } = store.processRegistration(handle);
+    return new GroupPlace(this, pid, receipt.generation, store, memory, layout, { handle, launch, space });
+  }
+
+  /** What the kernel memory of a restored machine holds of task `tid` of
+   * grouped process `pid`, and what the task's Worker needs to find its pages. */
+  #describeRestoredGroupTask(pid: number, tid: number): RestoredGroupTask {
+    let described: RestoredGroupTask | Error = new Error(`task ${tid} of process ${pid} is in no memory group`);
+    this.#runImmediateKernelEntry(`restored memory group task pid=${pid}`, (entry) => {
+      const generation = this.#processExecGenerationWithinKernelEntry(pid, entry);
+      if (generation instanceof Error) return undefined;
+      const receipt = this.#readMemoryGroupReceiptWithinKernelEntry(pid, tid, generation, entry);
+      if (typeof receipt === "number") return undefined;
+      if (!this.#memoryGroupStores.has(receipt.group)) this.#adoptMemoryGroupStore(receipt.group, entry);
+      const store = this.#memoryGroupStores.get(receipt.group)!;
+      const { status, bytes: descriptor } = store.action(receipt, MEMORY_GROUP_PROTOCOL.storage.actions.describe, entry);
+      described = status < 0
+        ? new Error(`the kernel did not describe task ${tid} of process ${pid} (errno ${-status})`)
+        : { store, receipt, descriptor, launch: store.workerLaunch(descriptor, receipt) };
+      return undefined;
+    });
+    if (described instanceof Error) throw described;
+    return described;
+  }
+
+  /** Copy the memory of each memory group of a frozen machine. */
+  checkpointGroupMemories(): GroupMemoryCheckpoint[] {
+    return getWasmPosixKernelRuntimeAccess(this.#kernel).checkpointGroupMemories();
   }
 
   /**

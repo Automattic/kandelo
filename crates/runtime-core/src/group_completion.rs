@@ -426,6 +426,31 @@ impl ProcessTable {
             Ok(())
         });
     }
+    /// The machine runs in a new host (`crate::freeze`). The call each
+    /// grouped task had open is the park of a Worker that ended with the
+    /// frozen host, as did every Worker binding and native wait of the
+    /// groups. Forget them and set each channel idle: the Worker the new
+    /// host starts for a task submits the park again. `ENOTSUP` refuses a
+    /// machine with a grouped image that was ending.
+    pub fn restore_group_completions(&mut self, host: &mut dyn HostIO) -> Result<(), Errno> {
+        self.memory_groups().restored(host)?;
+        let mut after = None;
+        loop {
+            let bindings = &self.group_completions_ref().bindings;
+            let next = match after {
+                None => bindings.iter().next(),
+                Some(key) => bindings.next_after(&key),
+            };
+            let Some((&key, &binding)) = next else { return Ok(()) };
+            after = Some(key);
+            if binding.detached || binding.natural_exit || binding.process_exit || binding.exec_retired || binding.fatal {
+                return Err(Errno::ENOTSUP);
+            }
+            let (store, admission) = self.memory_groups().storage_owner(binding.receipt)?;
+            store.idle_completion_channel(&mut HostMemory { resource: store.resource(), host }, admission, binding.channel)?;
+            self.set_completion_binding(Binding::new(binding.receipt, binding.channel));
+        }
+    }
     pub fn detach_group_completion_channel(&mut self, receipt: ReceiptRecord) -> Result<(), Errno> {
         let mut binding = self.completion_binding(receipt)?;
         binding.detached = true;

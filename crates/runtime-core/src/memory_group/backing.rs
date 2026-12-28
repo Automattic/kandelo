@@ -168,6 +168,14 @@ impl MemoryGroups {
             wait,
         })
     }
+    /// The machine runs in a new host (`crate::freeze`): reset every backing
+    /// (`Storage::restored`).
+    pub(crate) fn restored(&mut self, host: &mut dyn HostIO) -> Result<(), Errno> {
+        self.groups.try_for_each_mut_entry(|_, group| {
+            let Some(store) = group.storage.as_deref_mut() else { return Ok(()) };
+            store.restored(&mut HostMemory { resource: store.resource(), host })
+        })
+    }
     /// Reserve the kernel owner before constructing a platform Memory. The
     /// host can refuse construction but cannot substitute a larger ceiling.
     pub fn create_storage(

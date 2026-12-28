@@ -152,7 +152,7 @@ export class ThreadWorkers<Image extends ThreadedImage> {
    * thread's function. Rejects when the Worker does not start.
    */
   async restore(pid: number, thread: ThreadCheckpoint): Promise<void> {
-    await this.#start(this.#host.kernel().restoredThreadAttachment(pid, thread), true);
+    await this.#start(await retryKernelEntryResult(() => this.#host.kernel().restoredThreadAttachment(pid, thread)), true);
   }
 
   async #start(attachment: ThreadChannelAttachment, restored: boolean): Promise<void> {

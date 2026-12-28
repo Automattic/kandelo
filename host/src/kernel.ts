@@ -1,4 +1,5 @@
 import { GroupMemoryResources, GroupMemoryResourceError } from "./group-memory-resources";
+import type { GroupMemoryCheckpoint } from "./migration/checkpoint";
 import { readImportSignatures, type ImportSignature } from "./direct/wasm-import-signatures";
 import type { HostDiagnostic } from "./host-diagnostic.js";
 import { recordComparisonMemoryShape, lookupComparisonMemoryShape, getSnapshotComparatorModule } from "./process-snapshot-comparator";
@@ -80,6 +81,8 @@ interface WasmPosixKernelRuntimeAccess {
   readonly instance: () => WebAssembly.Instance | null;
   readonly memory: () => WebAssembly.Memory | null;
   readonly groupMemory: (resource: bigint) => WebAssembly.Memory;
+  /** Copy the memory of each memory group of a frozen machine. */
+  readonly checkpointGroupMemories: () => GroupMemoryCheckpoint[];
   /** Hear each backing the kernel drops (`host_group_memory_drop`), by its
    * resource. The kernel ends a group it created by rule, so the owner of
    * the transports learns it here. The listener only detaches host objects. */
@@ -717,6 +720,7 @@ export class WasmPosixKernel {
           instance: () => this.#instance,
           memory: () => this.#memory,
           groupMemory: (resource: bigint) => this.#groupMemoryResources.memory(resource),
+          checkpointGroupMemories: () => this.#groupMemoryResources.checkpoint(),
           onGroupMemoryDropped: (listener: (resource: bigint, bytes: number) => void) => { this.#groupMemoryDropped = listener; },
           module: () => this.#module,
           directTls: () => this.#directTls,
@@ -947,8 +951,12 @@ export class WasmPosixKernel {
    * @param frozenMemory - The kernel memory of a frozen machine, copied by
    *   `CentralizedKernelWorker.checkpointKernelMemory`. It replaces this
    *   kernel's memory before the first kernel call.
+   * @param frozenGroupMemories - The memory of each memory group of that
+   *   machine. The copied kernel memory names each one by its resource.
    */
-  async init(wasmBytes: BufferSource, frozenMemory?: Uint8Array): Promise<void> {
+  async init(
+    wasmBytes: BufferSource, frozenMemory?: Uint8Array, frozenGroupMemories: readonly GroupMemoryCheckpoint[] = [],
+  ): Promise<void> {
     this.#beginInitialization();
     try {
       const { module, pointerWidth, initialPages } =
@@ -968,6 +976,7 @@ export class WasmPosixKernel {
       );
       this.#module = module;
       if (frozenMemory !== undefined) adoptFrozenKernelMemory(memory, pointerWidth, frozenMemory);
+      this.#groupMemoryResources.restore(frozenGroupMemories);
       // In-thread kernel (`direct-entry` kernels, the shipped default): every
       // entry from this Worker takes the big kernel lock that process
       // Workers take in their own kernel instances. Recursive for this
