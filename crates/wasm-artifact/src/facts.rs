@@ -871,33 +871,36 @@ pub fn read_artifact_facts(bytes: &[u8]) -> Result<ArtifactFacts, FactsError> {
                 if name.starts_with("reloc.") {
                     facts.is_relocatable_object = true;
                 }
-                let data = section.data().to_vec();
+                // WHY: copy only what is kept. The kernel reads these facts
+                // within its own memory limit, and a large C++ program's
+                // `name` section alone can take hundreds of megabytes.
+                let data = || section.data().to_vec();
                 match name {
                     "dylink.0" | "dylink" => facts.is_relocatable = true,
                     "linking" => facts.is_relocatable_object = true,
                     n if n == abi::WPK_FORK_CAPABILITIES_SECTION => {
-                        facts.fork_capabilities.push(data)
+                        facts.fork_capabilities.push(data())
                     }
                     n if n == abi::WPK_FORK_LINKED_FRAME_FORMAT_SECTION => {
-                        facts.linked_frame_descriptors.push(data)
+                        facts.linked_frame_descriptors.push(data())
                     }
                     n if n == abi::WPK_FORK_MODULE_STATE_FORMAT_SECTION => {
-                        facts.module_state_descriptors.push(data)
+                        facts.module_state_descriptors.push(data())
                     }
                     n if n == abi::WPK_FORK_EXCEPTION_CODEC_SECTION => {
-                        facts.exception_codec_descriptors.push(data)
+                        facts.exception_codec_descriptors.push(data())
                     }
                     n if n == abi::WPK_FORK_IMPORTED_GLOBALS_SECTION => {
-                        facts.imported_globals_descriptors.push(data)
+                        facts.imported_globals_descriptors.push(data())
                     }
                     n if n == abi::WPK_FORK_IMPORTED_TABLES_SECTION => {
-                        facts.imported_tables_descriptors.push(data)
+                        facts.imported_tables_descriptors.push(data())
                     }
                     n if n == abi::WPK_FORK_STATIC_ROOT_CATALOG_SECTION => {
-                        facts.static_root_descriptors.push(data)
+                        facts.static_root_descriptors.push(data())
                     }
                     n if n == abi::WPK_FORK_UNWIND_TRANSPORT_SECTION => {
-                        facts.unwind_transport_descriptors.push(data)
+                        facts.unwind_transport_descriptors.push(data())
                     }
                     _ => {}
                 }

@@ -1,0 +1,1 @@
+**Starting a program with hundreds of megabytes of function names no longer crashes the kernel.** Before starting a program, the kernel reads what it needs from the file's sections. It copied every custom section first, even the ones it doesn't use, so a 585 MB Fortran compiler, 506 MB of it C++ function names, ran the kernel out of memory. It now copies only what it keeps.

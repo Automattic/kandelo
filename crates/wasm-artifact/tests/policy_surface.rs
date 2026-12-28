@@ -303,9 +303,8 @@ fn large_custom_data_is_borrowed_not_cloned() {
         peak < 4096 && largest < 4096,
         "peak={peak} largest={largest}"
     );
-    let (_, old_peak, _) = measured(|| drop(wasm_artifact::read_artifact_facts(&module).unwrap()));
-    assert!(old_peak >= 4 * 1024 * 1024 - 100);
-    println!("custom-data: catalog peak={old_peak}, bounded peak={peak}, largest={largest}");
+    let (_, peak, _) = measured(|| drop(wasm_artifact::read_artifact_facts(&module).unwrap()));
+    assert!(peak < 4096, "catalog peak={peak}");
 }
 
 #[test]
