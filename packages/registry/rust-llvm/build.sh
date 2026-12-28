@@ -37,9 +37,13 @@ common=(
 cmake -G Ninja -S "$src/llvm" -B "$work/native" "${common[@]}"
 cmake --build "$work/native" --target llvm-tblgen llvm-config -j 3
 flags="-O1 -g0 -fno-exceptions -fno-rtti -include endian.h -ffile-prefix-map=$repo=/kandelo/source -ffile-prefix-map=$work=/kandelo/build/rust-llvm"
+# CMAKE_BUILD_WITH_INSTALL_RPATH: LLVM gives its tools a run path to install,
+# and CMake refuses to rewrite one with Ninja unless programs are ELF. Only
+# static libraries are built here, so there is no run path to rewrite.
 cmake -G Ninja -S "$src/llvm" -B "$work/wasm32" "${common[@]}" \
   -DCMAKE_SYSTEM_NAME=Kandelo -DCMAKE_MODULE_PATH="$repo/sdk/cmake" \
   -DCMAKE_SYSTEM_PROCESSOR=wasm32 -DCMAKE_TRY_COMPILE_TARGET_TYPE=STATIC_LIBRARY \
+  -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
   -DCMAKE_C_COMPILER="$(command -v wasm32posix-cc)" \
   -DCMAKE_CXX_COMPILER="$(command -v wasm32posix-c++)" \
   -DCMAKE_AR="$(command -v wasm32posix-ar)" \
