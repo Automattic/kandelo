@@ -2880,7 +2880,10 @@ fields. Generated KFMS helpers save mutable globals, table length, sparse dirty
 pages, element/data segment lifetime, and typed entries. Static initialization
 is recreated by instantiation; runtime `table.set`, `table.fill`, `table.copy`,
 `table.init`, and `table.grow` effects are restored from the process-owned
-state. A generation-published table journal brings pthread replicas to the
+state. The list of changed pages is Rust (`crates/process-runtime`). It has room
+for 288 tables that are changed or shared, and 320 runs of changed pages; beyond
+that it joins the two nearest runs of a table, which saves some unchanged pages
+too. A generation-published table journal brings pthread replicas to the
 same state before indirect/table-reference use. The dynamic-link archive first
 recreates side modules at their exact memory/table bases and registers their
 function catalogs; table-state replay then resolves entries against those

@@ -2622,7 +2622,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 126,
+      "required_host_adapter_version": 127,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2961,7 +2961,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 126,
+    "version": 127,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4766,6 +4766,91 @@
     },
     {
       "kind": "func",
+      "name": "kernel_fork_core_add_module",
+      "signature": "(i32,i32,i64) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_fork_core_begin",
+      "signature": "(i32,i64) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_fork_core_changed_page",
+      "signature": "(i32,i32,i32) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_fork_core_changed_pages",
+      "signature": "(i32,i32) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_fork_core_commit_record",
+      "signature": "(i64) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_fork_core_find_record",
+      "signature": "(i32,i32,i32,i32) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_fork_core_mark_table",
+      "signature": "(i32,i32,i64,i64) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_fork_core_next_record",
+      "signature": "(i32,i64) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_fork_core_open",
+      "signature": "(i32,i64,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_fork_core_release_records",
+      "signature": "(i32,i64) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_fork_core_remove_module",
+      "signature": "(i32) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_fork_core_reserve_record",
+      "signature": "(i32,i32,i32,i64) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_fork_core_saves_table",
+      "signature": "(i32,i32) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_fork_core_set_saves_table",
+      "signature": "(i32,i32,i32) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_fork_core_share_table",
+      "signature": "(i32,i32,i32,i32) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_fork_core_step",
+      "signature": "(i32) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_fork_core_take_records",
+      "signature": "() -> (i64)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_fork_launch",
       "signature": "(i64,i32,i32) -> (i32)"
     },
@@ -6346,6 +6431,12 @@
     {
       "kind": "func",
       "module": "env",
+      "name": "host_proc_map",
+      "signature": "(i64) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "module": "env",
       "name": "host_proc_quiescent_epoch",
       "signature": "(i32) -> (i64)"
     },
@@ -6354,6 +6445,12 @@
       "module": "env",
       "name": "host_proc_read_bytes",
       "signature": "(i32,i64,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_proc_unmap",
+      "signature": "(i64,i64) -> (i32)"
     },
     {
       "kind": "func",

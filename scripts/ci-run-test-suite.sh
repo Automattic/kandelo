@@ -501,16 +501,19 @@ case "$suite" in
         # tests it, but not with the lock-order checker. Test that, build the
         # shipped (direct-entry) and debug (lock-order) Wasm kernels in their
         # own target directory (the ordinary kernel artifact stays untouched),
-        # check each one's lock with several instances on one memory, and
-        # model-check the kernel lock with loom in its standalone workspace.
+        # check each one's lock and its side of fork with several instances on
+        # one memory, and model-check the kernel lock with loom in its
+        # standalone workspace.
         cargo test -p runtime-core --lib --target "$HOST_TARGET" \
             --features direct-entry,lock-order
         for features in direct-entry direct-entry,lock-order; do
             CARGO_TARGET_DIR="$REPO_ROOT/target/direct-entry" \
                 cargo build --release -p kandelo -Z build-std=core,alloc \
                 --features "$features"
-            node tests/kernel-sync/direct-kernel-check.mjs \
-                "$REPO_ROOT/target/direct-entry/wasm32-unknown-unknown/release/kandelo_kernel.wasm"
+            for check in direct-kernel-check fork-core-check; do
+                node "tests/kernel-sync/$check.mjs" \
+                    "$REPO_ROOT/target/direct-entry/wasm32-unknown-unknown/release/kandelo_kernel.wasm"
+            done
         done
         (
             cd tests/kernel-sync

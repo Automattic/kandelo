@@ -8,7 +8,6 @@ import {
   type DylinkForkTablePatch,
 } from "../src/dylink-fork-archive";
 import type { ForkActivationRegistry } from "../src/fork-activation-registry";
-import type { ForkModuleStateArena } from "../src/fork-module-state";
 
 interface TestTableReplicationOwner {
   beginMutation(): bigint;
@@ -87,19 +86,6 @@ function dlopenFixture(archive: DylinkForkArchive): DlopenSupport {
   };
 }
 
-function arenaFixture(root: number): ForkModuleStateArena {
-  let active = false;
-  return {
-    begin: () => {
-      active = true;
-      return root;
-    },
-    attach: () => { active = true; },
-    release: () => { active = false; },
-    hasActiveArena: () => active,
-  } as unknown as ForkModuleStateArena;
-}
-
 function patch(generation?: number): DylinkForkTablePatch {
   return {
     ...(generation === undefined ? {} : { generation }),
@@ -133,7 +119,7 @@ describe("process table replication publication", () => {
       generationAddress: 64,
       registry,
       dlopen,
-      newArena: () => arenaFixture(512),
+      releaseTableState: () => {},
       materializeModules: () => {},
       restoreSnapshots: true,
       label: "patch writer",
@@ -177,7 +163,7 @@ describe("process table replication publication", () => {
       generationAddress: 64,
       registry,
       dlopen: dlopenFixture(archive),
-      newArena: () => arenaFixture(512),
+      releaseTableState: () => {},
       materializeModules: () => {},
       restoreSnapshots: false,
       label: "fork child patch reader",
@@ -210,7 +196,7 @@ describe("process table replication publication", () => {
         applyFuncrefTablePatch: () => {},
       } as unknown as ForkActivationRegistry,
       dlopen,
-      newArena: () => arenaFixture(512),
+      releaseTableState: () => {},
       materializeModules: () => {
         throw new Error("borrowed snapshot was already materialized");
       },

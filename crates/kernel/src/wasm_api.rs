@@ -17599,6 +17599,8 @@ pub extern "C" fn kernel_rootfs_stat_lease(
 
 #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
 pub mod direct;
+#[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+pub mod fork_core;
 mod group_place;
 mod mapping_calls;
 mod program_launch;

@@ -277,6 +277,9 @@ pub struct DirectThread {
     /// The part of a new mapping that is to be cleared once the thread has
     /// given the kernel lock back: its start and length.
     to_clear: Cell<(u64, u64)>,
+    /// The state of the thread's forks, or null before it is needed. Only the
+    /// owning thread writes it, under the kernel lock.
+    pub(super) fork_core: Cell<*mut fork_core::ForkCore>,
     wake: WakeWord,
     /// Set by the host when pthread_cancel targets this thread; a sleeping
     /// cancellation point with wake authority returns EINTR, as the host
@@ -296,6 +299,12 @@ pub struct DirectThread {
 // owning instance runs any syscall; `sig` and `scratch` belong to the owning
 // thread; other instances only read `pid`/`tid` under the kernel lock.
 unsafe impl Sync for DirectThread {}
+
+impl DirectThread {
+    pub(super) fn pid(&self) -> u32 {
+        self.pid.get()
+    }
+}
 
 /// Every live descriptor, so the kernel Worker can free a process's
 /// descriptors when it unregisters the process. Protected by the kernel lock.
@@ -368,7 +377,7 @@ pub static KANDELO_DIRECT_OBSERVER_STACK: DirectObserverStack =
 #[thread_local]
 static THREAD: Cell<*const DirectThread> = Cell::new(core::ptr::null());
 
-fn current_thread() -> Option<&'static DirectThread> {
+pub(super) fn current_thread() -> Option<&'static DirectThread> {
     let ptr = THREAD.get();
     // SAFETY: descriptors live until `kernel_direct_release_owner` frees
     // them, which the host calls only after this instance's Worker is gone.
@@ -380,10 +389,10 @@ fn me() -> u32 {
 }
 
 /// Kernel lock guard for direct entries.
-struct Bkl(u32);
+pub(super) struct Bkl(u32);
 
 impl Bkl {
-    fn acquire() -> Self {
+    pub(super) fn acquire() -> Self {
         let id = me();
         lock_order::acquire(lock_order::BKL_CLASS);
         BKL.acquire::<KernelFutex>(id, DEFAULT_SPINS);
@@ -506,6 +515,7 @@ pub extern "C" fn kernel_direct_self_attach(
             tls_align,
             sig: SigArea(core::cell::UnsafeCell::new([0; channel::SIG_DELIVERY_SIZE])),
             to_clear: Cell::new((0, 0)),
+            fork_core: Cell::new(core::ptr::null_mut()),
             wake: WakeWord::new(),
             cancel_requested: AtomicU32::new(0),
             torn_down: AtomicU32::new(0),
@@ -592,6 +602,7 @@ fn destroy(desc: usize) {
     use alloc::alloc::{dealloc, Layout};
     let thread = unsafe { Box::from_raw(desc as *mut DirectThread) };
     sleepq::unregister(&thread.wake);
+    fork_core::release(&thread);
     MAX_STACK_USED.fetch_max(stack_used(&thread) as u32, Ordering::Relaxed);
     unsafe {
         dealloc(thread.stack_base as *mut u8, Layout::from_size_align_unchecked(thread.stack_size, 16));
@@ -1661,11 +1672,11 @@ fn clear_mapping(pid: u32, (addr, len): (u64, u64)) -> bool {
     (addr..addr + len).step_by(ZEROES.len()).all(|addr| write_proc(pid, addr, ZEROES.as_ptr() as usize, ZEROES.len()))
 }
 
-fn read_proc(pid: u32, addr: u64, dst: usize, len: usize) -> bool {
+pub(super) fn read_proc(pid: u32, addr: u64, dst: usize, len: usize) -> bool {
     unsafe { host_proc_read_bytes(pid as i32, addr, dst as *mut u8, len as u32) == 0 }
 }
 
-fn write_proc(pid: u32, addr: u64, src: usize, len: usize) -> bool {
+pub(super) fn write_proc(pid: u32, addr: u64, src: usize, len: usize) -> bool {
     unsafe { host_proc_write_bytes(pid as i32, addr, src as *const u8, len as u32) == 0 }
 }
 
@@ -2109,7 +2120,7 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
         ring: false,
     };
     loop {
-        run_on_shared_stack(&mut step);
+        on_shared_stack(|| locked_step(&mut step));
         match step.outcome {
             Outcome::Done => break,
             Outcome::Sleep => {
@@ -2914,17 +2925,27 @@ core::arch::global_asm!(
     "local.get 0",
     "call kernel_direct_reserve_32k",
     "end_function",
+    ".globl kernel_direct_reserve_96k",
+    ".hidden kernel_direct_reserve_96k",
+    ".type kernel_direct_reserve_96k,@function",
+    "kernel_direct_reserve_96k:",
+    ".functype kernel_direct_reserve_96k (i32) -> ()",
+    "kernel_direct_frame_32k",
+    "local.get 0",
+    "call kernel_direct_reserve_64k",
+    "end_function",
 );
 
 unsafe extern "C" {
     fn kernel_direct_reserve_32k(never: u32);
     fn kernel_direct_reserve_64k(never: u32);
+    fn kernel_direct_reserve_96k(never: u32);
 }
 
 /// Trap here, without the kernel lock, unless the engine's stack has room for
 /// what follows. `never` must be 0 and not a constant.
 #[inline(always)]
-fn reserve_stack(never: u32) {
+pub(super) fn reserve_stack(never: u32) {
     // SAFETY: with 0 they only return, or trap.
     unsafe {
         if RESERVE_MORE.load(Ordering::Relaxed) != 0 {
@@ -2936,14 +2957,25 @@ fn reserve_stack(never: u32) {
 }
 
 /// The host calls this before it attaches a Worker, which takes the boot
-/// lock and the kernel lock. `small` is 1 on JavaScriptCore: its Workers have
+/// lock and the kernel lock, and again at a thread's first in-thread call. It
+/// asks for 32 KiB more than a call does: calls that follow come from slightly
+/// deeper in the program, and a thread that has no room for them had better use
+/// the channel from the start. `small` is 1 on JavaScriptCore: its Workers have
 /// about 200 KiB for Wasm in all. Elsewhere the kernel needs more than its own
 /// calls use, because V8 refuses to compile a JavaScript function, such as the
 /// host's clock, with less than 40 KiB left.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_direct_reserve_stack(small: u32) {
     RESERVE_MORE.store(u32::from(small == 0), Ordering::Relaxed);
-    reserve_stack(u32::from(small > 1));
+    let never = u32::from(small > 1);
+    // SAFETY: as in `reserve_stack`.
+    unsafe {
+        if small == 0 {
+            kernel_direct_reserve_96k(never);
+        } else {
+            kernel_direct_reserve_64k(never);
+        }
+    }
 }
 
 /// Set while a step runs on the shared stack. Protected by the kernel lock.
@@ -2976,18 +3008,29 @@ unsafe extern "C" {
     fn kernel_direct_on_stack(f: extern "C" fn(usize), arg: usize, sp: usize);
 }
 
-/// Run one locked step on the shared stack. The caller holds the kernel lock.
-fn run_on_shared_stack(step: &mut LockedStep) {
-    extern "C" fn entry(arg: usize) {
-        locked_step(unsafe { &mut *(arg as *mut LockedStep) });
+/// Run `act` with the stack whose top is `top`.
+pub(super) fn on_stack<F: FnOnce()>(top: usize, act: F) {
+    extern "C" fn entry<F: FnOnce()>(arg: usize) {
+        // SAFETY: `arg` is the closure below, which is taken only here.
+        if let Some(act) = unsafe { &mut *(arg as *mut Option<F>) }.take() {
+            act();
+        }
     }
+    let mut act = Some(act);
+    // SAFETY: the caller owns the stack, and `act` outlives the call.
+    unsafe { kernel_direct_on_stack(entry::<F>, &raw mut act as usize, top) };
+}
+
+/// Run `act`, such as one locked step, on the shared stack. The caller holds
+/// the kernel lock.
+pub(super) fn on_shared_stack(act: impl FnOnce()) {
     // A nested entry would overwrite the running step's frames. (The
     // kernel's panic handler is not a trap, so trap explicitly.)
     if SHARED_STACK_BUSY.swap(1, Ordering::Relaxed) != 0 {
         core::arch::wasm32::unreachable();
     }
     let top = SHARED_STACK_BASE.load(Ordering::Relaxed) + SHARED_STACK_BYTES;
-    unsafe { kernel_direct_on_stack(entry, step as *mut LockedStep as usize, top) };
+    on_stack(top, act);
     SHARED_STACK_BUSY.store(0, Ordering::Relaxed);
 }
 

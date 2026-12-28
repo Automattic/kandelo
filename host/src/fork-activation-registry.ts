@@ -28,8 +28,8 @@ import {
   WPK_FORK_REFERENCE_IMPORT_VECTOR_BEGIN,
   WPK_FORK_REFERENCE_IMPORT_VECTOR_FINISH,
   WPK_FORK_REFERENCE_IMPORT_VECTOR_GET,
-  WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX,
 } from "./generated/abi";
+import type { ForkCore, ForkCoreReferences, ForkCoreSteps, ForkRecords, ForkTableName } from "./fork-core";
 import {
   FORK_ANYREF_TRANSIT_IMPORT,
   ForkAnyrefTransitTable,
@@ -37,9 +37,9 @@ import {
 import {
   ForkModuleStateArena,
   ForkModuleStateRecordKind,
-  ForkTableDirtyTracker,
   requireForkModuleTemplate,
 } from "./fork-module-state";
+import { tableCatalog, type CatalogedTable } from "./fork-imported-globals";
 import {
   FORK_FUNCTION_CATALOG_EXPORT,
   ForkFunctionCatalog,
@@ -173,12 +173,6 @@ export interface ForkActivationRegistration {
   readonly moduleState: ForkActivationModuleState;
   readonly exceptionProvider?: ForkActivationExceptionProvider;
   readonly typedReferenceProvider?: ForkActivationTypedReferenceProvider;
-  /**
-   * One journal per activation because generated owner ordinals are local to
-   * an artifact. Imported/shared table identity is deduplicated by the loader
-   * before it binds an activation to a journal.
-   */
-  readonly tableDirty: ForkTableDirtyTracker;
 }
 
 /**
@@ -242,42 +236,6 @@ function checkedTableMutationIndex(
   return result;
 }
 
-interface ForkRegisteredTableCoordinate {
-  readonly activationId: number;
-  readonly ownerId: number;
-  readonly tracker: ForkTableDirtyTracker;
-}
-
-interface ForkActivationTableCatalogEntry {
-  readonly ownerId: number;
-  readonly table: WebAssembly.Table;
-}
-
-function activationTableCatalog(
-  registration: ForkActivationRegistration,
-  label: string,
-): ForkActivationTableCatalogEntry[] {
-  const entries: ForkActivationTableCatalogEntry[] = [];
-  for (const [name, value] of Object.entries(registration.instance.exports)) {
-    if (!name.startsWith(WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX)) continue;
-    const suffix = name.slice(WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX.length);
-    const ownerId = Number(suffix);
-    if (
-      !/^[1-9][0-9]*$/.test(suffix)
-      || !Number.isSafeInteger(ownerId)
-      || ownerId > 0xffff_ffff
-    ) {
-      throw new Error(`${label}: malformed private table catalog export ${name}`);
-    }
-    if (!(value instanceof WebAssembly.Table)) {
-      throw new Error(`${label}: private table catalog ${name} is not a Table`);
-    }
-    entries.push({ ownerId, table: value });
-  }
-  entries.sort((left, right) => left.ownerId - right.ownerId);
-  return entries;
-}
-
 function copyTemplateId(value: Uint8Array): Uint8Array {
   if (!(value instanceof Uint8Array) || value.byteLength !== 32) {
     throw new TypeError("fork module template id must contain exactly 32 bytes");
@@ -318,7 +276,6 @@ export function forkActivationRegistrationFromInstance(options: {
   module?: WebAssembly.Module;
   instance: WebAssembly.Instance;
   templateId: Uint8Array;
-  tableDirty?: ForkTableDirtyTracker;
   exceptionProvider?: ForkActivationExceptionProvider;
   typedReferenceProvider?: ForkActivationTypedReferenceProvider;
 }): ForkActivationRegistration {
@@ -372,7 +329,6 @@ export function forkActivationRegistrationFromInstance(options: {
         ? forkGcCodecProviderFromInstance(activationId, options.module, instance)
         : undefined
     ),
-    tableDirty: options.tableDirty ?? new ForkTableDirtyTracker(),
   };
 }
 
@@ -392,9 +348,9 @@ export function buildForkActivationStateImports(
   tableReplication?: ForkActivationTableReplication,
 ): Record<string, WebAssembly.ImportValue> {
   assertActivationId(activationId);
-  const arena = () => registry.currentArena();
+  const arena = () => registry.currentRecords();
   const references = () => registry.currentReferences();
-  const tableDirty = () => registry.tableDirty(activationId);
+  const core = () => registry.forkCore(activationId);
   return {
     [FORK_ANYREF_TRANSIT_IMPORT]: registry.gcTransitTable(),
     [WPK_FORK_MODULE_STATE_IMPORT_RECORD_RESERVE]: (
@@ -442,17 +398,17 @@ export function buildForkActivationStateImports(
       ownerId: number,
       firstPage: number | bigint,
       pageCount: number | bigint,
-    ): void => tableDirty().markPages(ownerId, firstPage, pageCount),
+    ): void => core().markTable(activationId, ownerId, firstPage, pageCount),
     [WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_COUNT]: (
       ownerId: number,
-    ): number => tableDirty().pageCount(ownerId),
+    ): number => core().changedPages(activationId, ownerId),
     [WPK_FORK_MODULE_STATE_IMPORT_TABLE_DIRTY_PAGE]: (
       ownerId: number,
       ordinal: number,
-    ): bigint => tableDirty().pageAt(ownerId, ordinal),
+    ): bigint => core().changedPage(activationId, ownerId, ordinal),
     [WPK_FORK_MODULE_STATE_IMPORT_TABLE_STATE_OWNED]: (
       ownerId: number,
-    ): number => Number(tableDirty().ownsState(ownerId)),
+    ): number => Number(core().savesTable(activationId, ownerId)),
     [FORK_MODULE_TABLE_GENERATION_ADDR_IMPORT]:
       tableReplication?.generationAddress
       ?? new WebAssembly.Global({ value: "i64", mutable: false }, 0n),
@@ -628,10 +584,10 @@ export class ForkActivationRegistry {
   private readonly bootstrapped = new Set<number>();
   private tableCoordinates = new WeakMap<
     WebAssembly.Table,
-    ForkRegisteredTableCoordinate[]
+    ForkTableName[]
   >();
   private readonly activationTables =
-    new Map<number, ForkActivationTableCatalogEntry[]>();
+    new Map<number, readonly CatalogedTable[]>();
   // The instrumenter supplies immutable function ordinals for each activation.
   // Registration and removal require an idle registry, so capture, replay and
   // table patches all resolve against the same activation-owned snapshot.
@@ -646,9 +602,15 @@ export class ForkActivationRegistry {
   constructor(
     private readonly memory: ProcessMemorySource,
     private readonly label: string,
+    private readonly core: ForkCore,
     private readonly allocateScratch?: ForkReferenceScratchAllocate,
     private readonly deallocateScratch?: ForkReferenceScratchDeallocate,
-  ) {}
+  ) {
+    core.sharedTables = () => {
+      const tables = new Set([...this.activationTables.values()].flatMap((catalog) => catalog.map(({ table }) => table)));
+      return [...tables].map((table) => this.tableCoordinates.get(table)!).filter((names) => names.length > 1);
+    };
+  }
 
   registerActivation(registration: ForkActivationRegistration): void {
     this.requireIdle("register a module activation");
@@ -662,7 +624,7 @@ export class ForkActivationRegistry {
       ...registration,
       templateId: copyTemplateId(registration.templateId),
     };
-    const tableCatalog = activationTableCatalog(ownedRegistration, this.label);
+    const catalog = tableCatalog(ownedRegistration.instance, this.label);
     try {
       ownedRegistration.staticRootHarvest();
       this.staticRoots.register(
@@ -685,25 +647,21 @@ export class ForkActivationRegistry {
       throw error;
     }
     this.registrations.set(registration.activationId, ownedRegistration);
-    this.activationTables.set(registration.activationId, tableCatalog);
-    const affectedTables = new Set<WebAssembly.Table>();
-    for (const { ownerId, table } of tableCatalog) {
+    this.activationTables.set(registration.activationId, catalog);
+    this.core.addModule(registration.activationId);
+    for (const { ownerId, table } of catalog) {
       const coordinates = this.tableCoordinates.get(table) ?? [];
-      coordinates.push({
-        activationId: registration.activationId,
-        ownerId,
-        tracker: ownedRegistration.tableDirty,
-      });
+      const added = { activationId: registration.activationId, ownerId };
+      coordinates.push(added);
       coordinates.sort(
         (left, right) =>
           left.activationId - right.activationId
           || left.ownerId - right.ownerId,
       );
       this.tableCoordinates.set(table, coordinates);
-      affectedTables.add(table);
-    }
-    for (const table of affectedTables) {
-      this.bindTableCoordinates(table);
+      // The others are shared already, so a program with many libraries does
+      // not tell the kernel of all of them again for each one it loads.
+      this.core.shareTable(coordinates[0] === added ? coordinates : [coordinates[0]!, added]);
     }
   }
 
@@ -730,19 +688,17 @@ export class ForkActivationRegistry {
     // stronger teardown operation and is therefore correct for dlclose/exec.
     registration.exceptionProvider?.abort();
     registration.typedReferenceProvider?.abort?.();
-    const affectedTables = new Set<WebAssembly.Table>();
-    for (const { table } of this.activationTables.get(activationId) ?? []) {
-      const remaining = (this.tableCoordinates.get(table) ?? [])
-        .filter((coordinate) => coordinate.activationId !== activationId);
+    const catalog = this.activationTables.get(activationId) ?? [];
+    this.activationTables.delete(activationId);
+    this.core.removeModule(activationId);
+    for (const { table } of catalog) {
+      const before = this.tableCoordinates.get(table) ?? [];
+      const remaining = before.filter((coordinate) => coordinate.activationId !== activationId);
       if (remaining.length === 0) this.tableCoordinates.delete(table);
       else {
         this.tableCoordinates.set(table, remaining);
-        affectedTables.add(table);
+        if (remaining[0] !== before[0]) this.core.shareTable(remaining);
       }
-    }
-    this.activationTables.delete(activationId);
-    for (const table of affectedTables) {
-      this.bindTableCoordinates(table);
     }
     this.registrations.delete(activationId);
     this.functions.unregister(activationId);
@@ -760,8 +716,15 @@ export class ForkActivationRegistry {
     this.bootstrapped.add(activationId);
   }
 
-  tableDirty(activationId: number): ForkTableDirtyTracker {
-    return this.getActivation(activationId).tableDirty;
+  /** The thread's fork state in the kernel, for a module that is registered. */
+  forkCore(activationId: number): ForkCore {
+    this.getActivation(activationId);
+    return this.core;
+  }
+
+  /** Where the program's exports put their records now. */
+  currentRecords(): ForkRecords {
+    return this.phase === "table-capture" || this.phase === "table-replay" ? this.core : this.currentArena();
   }
 
   /**
@@ -806,7 +769,7 @@ export class ForkActivationRegistry {
     const finalPage = (end - 1n) >> shift;
     const pageCount = finalPage - firstPage + 1n;
     const canonical = coordinates[0]!;
-    canonical.tracker.markPages(canonical.ownerId, firstPage, pageCount);
+    this.core.markTable(canonical.activationId, canonical.ownerId, firstPage, pageCount);
   }
 
   /**
@@ -1322,111 +1285,75 @@ export class ForkActivationRegistry {
    * therefore remain aliases even when they span tables, pages, or module
    * activations.
    */
-  captureTableState(arena: ForkModuleStateArena): number {
-    this.requirePhase("idle", "capture peer table state");
-    if (!arena.hasActiveArena() || arena.isSealed()) {
-      throw new Error(
-        `${this.label}: peer table capture requires a writable module-state arena`,
-      );
-    }
-    this.gcProvenance.abortPending();
-    this.gcTransit.clear();
-    const references = new ForkReferenceTransaction(
-      this.functions,
-      this.memory,
-      this.allocateScratch,
-      this.deallocateScratch,
-      `${this.label}: peer table references`,
-      this.staticRoots,
-      this.typedReplayOwner(),
-    );
-    references.beginCapture();
-    this.references = references;
-    this.arena = arena;
-    this.phase = "table-capture";
-    try {
-      for (const activation of this.activations()) {
-        arena.appendModule({
-          activationId: activation.activationId,
-          templateId: activation.templateId,
-        });
-      }
-      for (const activation of this.activations()) {
-        activation.moduleState.saveTables(activation.activationId);
-      }
-      references.sealInto(arena);
-      const root = arena.seal();
-      // No live activation consumes capture-side recipe objects. Drop every
-      // transient codec/catalog root after the scalar arena is sealed.
-      this.abort();
-      return root;
-    } catch (error) {
-      this.abort();
-      throw error;
-    }
+  captureTableState(): number {
+    return this.withCore("capture peer table state", "table-capture", (steps) => this.core.saveTables(steps));
   }
 
   /**
-   * Apply one validated table-only snapshot to this Worker's instance graph.
+   * Apply one table-only snapshot to this Worker's instance graph.
    */
-  restoreTableState(arena: ForkModuleStateArena): void {
-    this.requirePhase("idle", "restore peer table state");
-    if (!arena.hasActiveArena() || !arena.isSealed()) {
-      throw new Error(
-        `${this.label}: peer table replay requires a validated sealed arena`,
-      );
-    }
-    this.gcTransit.clear();
+  restoreTableState(root: number): void {
+    this.withCore("restore peer table state", "table-replay", (steps) => this.core.restoreTables(root, steps), root);
+  }
+
+  private withCore<T>(
+    what: string,
+    phase: "table-capture" | "table-replay",
+    act: (steps: ForkCoreSteps) => T,
+    root = 0,
+  ): T {
+    this.requirePhase("idle", what);
     this.gcProvenance.abortPending();
-    const records = arena.recordViews();
-    const declared = records
-      .filter((record) => record.kind === ForkModuleStateRecordKind.Module)
-      .map((record) => record.activationId)
-      .sort((left, right) => left - right);
-    const registered = this.activations().map(({ activationId }) => activationId);
-    if (
-      declared.length !== registered.length
-      || declared.some((id, index) => id !== registered[index])
-    ) {
-      throw new Error(
-        `${this.label}: peer table snapshot activations do not match the local registry`,
-      );
-    }
-    for (const activation of this.activations()) {
-      requireForkModuleTemplate(
-        records,
-        activation.activationId,
-        activation.templateId,
-      );
-    }
-    const references = new ForkReferenceTransaction(
-      this.functions,
-      this.memory,
-      this.allocateScratch,
-      this.deallocateScratch,
-      `${this.label}: peer table references`,
-      this.staticRoots,
-      this.typedReplayOwner(),
-    );
-    references.attachChild(records);
-    this.references = references;
-    this.arena = arena;
-    this.phase = "table-replay";
+    this.gcTransit.clear();
+    this.phase = phase;
     try {
-      references.materializeAllTyped();
-      for (const activation of this.activations()) {
-        activation.moduleState.restoreTables(activation.activationId);
+      return act({
+        call: (activationId, name) => {
+          const { moduleState } = this.getActivation(activationId);
+          if (name === FORK_MODULE_TABLE_STATE_SAVE_EXPORT) moduleState.saveTables(activationId);
+          else if (name === FORK_MODULE_TABLE_STATE_RESTORE_EXPORT) moduleState.restoreTables(activationId);
+          else throw new Error(`${this.label}: tables alone do not need ${name}`);
+        },
+        identity: (activationId) => this.getActivation(activationId).templateId,
+        references: (step) => this.moveReferences(step, root),
+      });
+    } finally {
+      if (this.phaseName() !== "idle") this.abort();
+    }
+  }
+
+  private moveReferences(step: (typeof ForkCoreReferences)[number], root: number): void {
+    switch (step) {
+      case "begin":
+      case "restore": {
+        const references = new ForkReferenceTransaction(
+          this.functions,
+          this.memory,
+          this.allocateScratch,
+          this.deallocateScratch,
+          `${this.label}: peer table references`,
+          this.staticRoots,
+          this.typedReplayOwner(),
+        );
+        if (step === "begin") references.beginCapture();
+        else references.attachChild(this.core.records(root));
+        this.references = references;
+        if (step === "restore") references.materializeAllTyped();
+        return;
       }
-      references.finishReplay();
-      for (const activation of this.activations()) {
-        activation.exceptionProvider?.clear();
-        activation.typedReferenceProvider?.clear?.();
-      }
-      this.gcTransit.clear();
-      this.resetTransaction();
-    } catch (error) {
-      this.abort();
-      throw error;
+      case "save":
+        this.currentReferences().sealInto(this.core);
+        return;
+      case "finish":
+        // No live activation consumes what a capture saved.
+        if (this.phase === "table-capture") this.abort();
+        else this.finishReferences();
+        return;
+      case "abort":
+        this.abort();
+        return;
+      default:
+        throw new Error(`${this.label}: tables alone have no references to ${step}`);
     }
   }
 
@@ -1529,6 +1456,10 @@ export class ForkActivationRegistry {
         `${this.label}: cannot finish activation replay while registry is ${this.phase}`,
       );
     }
+    this.finishReferences();
+  }
+
+  private finishReferences(): void {
     let failure: unknown;
     try {
       this.references?.finishReplay();
@@ -1620,21 +1551,6 @@ export class ForkActivationRegistry {
       );
     }
     return entry.table;
-  }
-
-  private bindTableCoordinates(table: WebAssembly.Table): void {
-    const coordinates = this.tableCoordinates.get(table);
-    if (!coordinates || coordinates.length === 0) return;
-    const canonical = coordinates[0]!;
-    canonical.tracker.setStateOwner(canonical.ownerId, true);
-    for (const coordinate of coordinates.slice(1)) {
-      coordinate.tracker.aliasOwner(
-        coordinate.ownerId,
-        canonical.tracker,
-        canonical.ownerId,
-      );
-      coordinate.tracker.setStateOwner(coordinate.ownerId, false);
-    }
   }
 
   private requireTypedProvider(

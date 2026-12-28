@@ -1,3 +1,4 @@
+import { forkCoreWithoutKernel } from "../../../../host/test/support/fork-core-without-kernel";
 import {
   buildForkActivationStateImports,
   ForkActivationRegistry,
@@ -45,6 +46,7 @@ export class BorrowedProcessTestRuntime {
     this.registry = new ForkActivationRegistry(
       memory,
       `${label}: activation registry`,
+      forkCoreWithoutKernel(memory),
     );
     this.coordinator = new ForkProcessContinuationCoordinator(
       memory,

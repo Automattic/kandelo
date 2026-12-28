@@ -35,6 +35,7 @@ mod tests {
         for (source, file, constant) in [
             (ATTACH, "trampoline.wat", "TRAMPOLINE_BASE64"),
             (ATTACH, "bridge32.wat", "BRIDGE32_BASE64"),
+            (ATTACH, "bridge64.wat", "BRIDGE64_BASE64"),
             (ATTACH, "procslots.wat", "PROCSLOTS_BASE64"),
             (ATTACH, "groupbridge32.wat", "GROUPBRIDGE32_BASE64"),
             (SUBMIT, "groupsubmit.wat", "GROUPSUBMIT_BASE64"),

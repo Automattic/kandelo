@@ -1,3 +1,4 @@
+import { ForkCoreMachine } from "./support/fork-core-fixture";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -10,7 +11,6 @@ import {
 } from "../src/fork-activation-registry";
 import {
   ForkModuleStateArena,
-  ForkTableDirtyTracker,
 } from "../src/fork-module-state";
 import {
   WPK_FORK_REFERENCE_IMPORT_GC_CAPTURE_LAYOUT,
@@ -94,7 +94,6 @@ function registration(
     functionCatalog: emptyCatalog(),
     staticRootCatalog: emptyStaticRootCatalog(),
     staticRootHarvest: () => {},
-    tableDirty: new ForkTableDirtyTracker(),
     moduleState: {
       bootstrap: () => { calls.push(`bootstrap:${activationId}`); },
       save: (id) => { calls.push(`save:${id}`); },
@@ -110,11 +109,22 @@ function registration(
   };
 }
 
+/** The kernel that keeps the changed table pages. */
+let machine: ForkCoreMachine | undefined;
+
 function registry(memory: WebAssembly.Memory, label: string): ForkActivationRegistry {
   return new ForkActivationRegistry(
     memory,
     label,
+    (machine ??= new ForkCoreMachine()).thread(memory, label),
   );
+}
+
+/** The changed pages of a table, as a module's own code asks for them. */
+function changedPages(owner: ForkActivationRegistry, activationId: number, tableOwner: number): bigint[] {
+  const core = owner.forkCore(activationId);
+  return Array.from({ length: core.changedPages(activationId, tableOwner) },
+    (_, ordinal) => core.changedPage(activationId, tableOwner, ordinal));
 }
 
 describe("ForkActivationRegistry", () => {
@@ -274,10 +284,12 @@ describe("ForkActivationRegistry", () => {
     const owner = registry(memory, "tables");
     owner.registerActivation(registration(0, []));
     owner.registerActivation(registration(1, []));
-    owner.tableDirty(0).markPages(3, 1n, 1n);
-    owner.tableDirty(1).markPages(3, 9n, 1n);
-    expect(owner.tableDirty(0).pageAt(3, 0)).toBe(1n);
-    expect(owner.tableDirty(1).pageAt(3, 0)).toBe(9n);
+    expect(changedPages(owner, 0, 3)).toEqual([]);
+    owner.forkCore(0).markTable(0, 3, 1n, 1n);
+    owner.forkCore(1).markTable(1, 3, 9n, 1n);
+    expect(changedPages(owner, 0, 3)).toEqual([1n]);
+    expect(changedPages(owner, 1, 3)).toEqual([9n]);
+    expect(() => owner.forkCore(1).changedPage(1, 3, 1)).toThrow("a table has fewer changed pages");
   });
 
   it("attributes host table mutations to every catalog alias", () => {
@@ -288,6 +300,7 @@ describe("ForkActivationRegistry", () => {
       maximum: 4_096,
     });
     const owner = registry(memory, "host table mutation");
+    const attached = machine!.attached;
     const first = registration(0, []);
     const second = registration(1, []);
     owner.registerActivation({
@@ -302,23 +315,23 @@ describe("ForkActivationRegistry", () => {
         exports: { __wpk_fork_table_9: table },
       } as unknown as WebAssembly.Instance,
     });
-    expect(owner.tableDirty(0).ownsState(3)).toBe(true);
-    expect(owner.tableDirty(1).ownsState(9)).toBe(false);
+    // A thread that only loads libraries keeps nothing in the kernel.
+    expect(machine!.attached).toBe(attached);
+    expect(owner.forkCore(0).savesTable(0, 3)).toBe(true);
+    expect(owner.forkCore(1).savesTable(1, 9)).toBe(false);
 
     // The range crosses the ABI-defined 1,024-entry sparse-page boundary.
     owner.markTableMutation(table, 1_023, 2);
     for (const [activationId, tableOwner] of [[0, 3], [1, 9]] as const) {
-      expect(owner.tableDirty(activationId).pageCount(tableOwner)).toBe(2);
-      expect(owner.tableDirty(activationId).pageAt(tableOwner, 0)).toBe(0n);
-      expect(owner.tableDirty(activationId).pageAt(tableOwner, 1)).toBe(1n);
+      expect(changedPages(owner, activationId, tableOwner)).toEqual([0n, 1n]);
     }
 
     // Catalog removal must neither retain nor keep writing the unloaded
     // activation's coordinate.
     owner.unregisterActivation(0);
-    expect(owner.tableDirty(1).ownsState(9)).toBe(true);
+    expect(owner.forkCore(1).savesTable(1, 9)).toBe(true);
     owner.markTableMutation(table, 2_048, 1);
-    expect(owner.tableDirty(1).pageAt(9, 2)).toBe(2n);
+    expect(changedPages(owner, 1, 9)).toEqual([0n, 1n, 2n]);
   });
 
   it("rejects host mutations of tables outside activation catalogs", () => {
@@ -401,8 +414,8 @@ describe("ForkActivationRegistry", () => {
       childModule.functionCatalog.get(1),
     );
     expect(childModule.mutableTable.get(0)).not.toBe(parentFirst);
-    expect(child.tableDirty(0).pageCount(3)).toBe(1);
-    expect(child.tableDirty(1).pageCount(9)).toBe(1);
+    expect(changedPages(child, 0, 3)).toEqual([0n]);
+    expect(changedPages(child, 1, 9)).toEqual([0n]);
   });
 
   it("routes non-funcref table values to the typed checkpoint", () => {

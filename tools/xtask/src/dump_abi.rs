@@ -1653,6 +1653,18 @@ pub(crate) fn render_ts_module() -> String {
         shared::direct_entry::SYSCALLS,
     ));
     {
+        use shared::fork_core as f;
+        out.push_str(&format!(
+            "/** What the kernel's side of fork and a program's Worker say to each other (wasm_posix_shared::fork_core). */\n\
+             export const FORK_CORE_FAULT = {}n;\n\
+             export const ForkCoreOperation = {{ Cancel: {}, SaveTables: {}, RestoreTables: {} }} as const;\n\
+             export const ForkCoreStep = {{ Done: {}, Call: {}, WriteIdentity: {}, CheckIdentity: {}, References: {}, AddRecords: {} }} as const;\n\n",
+            f::FAULT, f::CANCEL, f::SAVE_TABLES, f::RESTORE_TABLES,
+            f::STEP_DONE, f::STEP_CALL, f::STEP_WRITE_IDENTITY, f::STEP_CHECK_IDENTITY, f::STEP_REFERENCES,
+            f::STEP_ADD_RECORDS,
+        ));
+    }
+    {
         use shared::syscall_submit as s;
         out.push_str(&format!(
             "/** The syscall submit module's host imports and exports (wasm_posix_shared::syscall_submit). */\n\

@@ -5077,3 +5077,14 @@ is gone. `kernel_disk_maintain` still begins the compaction that gives back the
 space of old blocks.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 127
+
+A program's Worker runs its side of `fork` in its own instance of the kernel:
+the `kernel_fork_core_*` exports, whose operations and steps are in
+`wasm_posix_shared::fork_core`. So far that is the list of changed table pages
+and the copying of tables to a program's other threads. The kernel imports
+`host_proc_map` and `host_proc_unmap`, which map memory in the calling program;
+the kernel Worker answers them with `-ENOSYS`.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

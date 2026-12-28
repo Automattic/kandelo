@@ -19,7 +19,6 @@ import {
   type ForkImportedTableState,
   type ForkModuleStateArena,
   type ForkModuleStateRecord,
-  type ForkTableDirtyTracker,
   importedGlobalBindingsForChild,
   importedTableBindingsForChild,
   readForkImportedGlobals,
@@ -116,12 +115,7 @@ function isReferenceType(typeCode: number): boolean {
     || typeCode === WPK_FORK_MODULE_STATE_GLOBAL_TYPE_ANYREF;
 }
 
-interface TableCatalogActivation {
-  readonly activationId: number;
-  readonly instance: WebAssembly.Instance;
-}
-
-interface CatalogedTable {
+export interface CatalogedTable {
   readonly ownerId: number;
   readonly table: WebAssembly.Table;
 }
@@ -129,14 +123,14 @@ interface CatalogedTable {
 const tableCatalogs = new WeakMap<WebAssembly.Instance, readonly CatalogedTable[]>();
 
 /**
- * The tables an activation exports for its journal, by owner.
+ * The tables an activation exports for the list of its changed pages, by owner.
  *
- * WHY cached: every library a program loads joins the journals of all the
- * activations before it. Listing the exports each time made a desktop with
- * about 20 libraries a process produce 350 MB of garbage while it booted.
- * An instance's exports never change.
+ * WHY cached: a load asks for them, and each fork again for every activation.
+ * Listing the exports each time made a desktop with about 20 libraries a
+ * process produce 350 MB of garbage while it booted. An instance's exports
+ * never change.
  */
-function tableCatalog(instance: WebAssembly.Instance, label: string): readonly CatalogedTable[] {
+export function tableCatalog(instance: WebAssembly.Instance, label: string): readonly CatalogedTable[] {
   const known = tableCatalogs.get(instance);
   if (known) return known;
   const catalog: CatalogedTable[] = [];
@@ -157,49 +151,6 @@ function tableCatalog(instance: WebAssembly.Instance, label: string): readonly C
   }
   tableCatalogs.set(instance, catalog);
   return catalog;
-}
-
-function aliasTableDirtyTrackers(
-  activations: readonly TableCatalogActivation[],
-  trackers: ReadonlyMap<number, ForkTableDirtyTracker>,
-  label: string,
-): void {
-  const identities = new Map<
-    WebAssembly.Table,
-    Array<{ activationId: number; ownerId: number }>
-  >();
-  for (const activation of activations) {
-    const tracker = trackers.get(activation.activationId);
-    if (!tracker) {
-      throw new Error(
-        `${label}: activation ${activation.activationId} has no table dirty tracker`,
-      );
-    }
-    for (const { ownerId, table } of tableCatalog(activation.instance, label)) {
-      const coordinates = identities.get(table) ?? [];
-      coordinates.push({ activationId: activation.activationId, ownerId });
-      identities.set(table, coordinates);
-    }
-  }
-  for (const coordinates of identities.values()) {
-    coordinates.sort(
-      (left, right) =>
-        left.activationId - right.activationId
-        || left.ownerId - right.ownerId,
-    );
-    const source = coordinates[0]!;
-    const sourceTracker = trackers.get(source.activationId)!;
-    sourceTracker.setStateOwner(source.ownerId, true);
-    for (const coordinate of coordinates.slice(1)) {
-      const tracker = trackers.get(coordinate.activationId)!;
-      tracker.aliasOwner(
-        coordinate.ownerId,
-        sourceTracker,
-        source.ownerId,
-      );
-      tracker.setStateOwner(coordinate.ownerId, false);
-    }
-  }
 }
 
 function f64Bits(value: number): bigint {
@@ -481,32 +432,6 @@ export class ForkImportedGlobalCapture {
     if (!this.activations.delete(activationId)) {
       throw new Error(`${this.label}: activation ${activationId} is not registered`);
     }
-  }
-
-  /**
-   * Join activation-local dirty journals that name the same live Table.
-   *
-   * Call this after every activation is registered and before bootstrap/start
-   * mutations when possible. Joining is still correct after mutations because
-   * `aliasOwner` merges both existing interval sets before sharing the journal.
-   */
-  bindTableDirtyTrackers(
-    trackers: ReadonlyMap<number, ForkTableDirtyTracker>,
-  ): void {
-    if (this.prepared.size !== 0) {
-      throw new Error(
-        `${this.label}: cannot bind table journals with `
-        + `${this.prepared.size} incomplete activation(s)`,
-      );
-    }
-    aliasTableDirtyTrackers(
-      this.orderedActivations().map(({ activationId, instance }) => ({
-        activationId,
-        instance: instance!,
-      })),
-      trackers,
-      this.label,
-    );
   }
 
   appendTo(arena: ForkModuleStateArena): readonly ForkImportedGlobalBinding[] {
@@ -1149,30 +1074,6 @@ export class ForkImportedGlobalPlanner {
       throw new Error(`${this.label}: activation ${activationId} was instantiated twice`);
     }
     this.instances.set(activationId, instance);
-  }
-
-  /**
-   * Join child journals before KFMS restore marks replayed sparse pages.
-   *
-   * All instances are required so aliases are derived from actual provider
-   * identity instead of guessed from import names.
-   */
-  bindTableDirtyTrackers(
-    trackers: ReadonlyMap<number, ForkTableDirtyTracker>,
-  ): void {
-    if (this.instances.size !== this.activations.size) {
-      throw new Error(
-        `${this.label}: cannot bind table journals before all `
-        + `${this.activations.size} activation(s) are instantiated`,
-      );
-    }
-    aliasTableDirtyTrackers(
-      [...this.instances]
-        .sort(([left], [right]) => left - right)
-        .map(([activationId, instance]) => ({ activationId, instance })),
-      trackers,
-      this.label,
-    );
   }
 
   clear(): void {

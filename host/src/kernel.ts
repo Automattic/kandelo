@@ -1457,6 +1457,9 @@ export class WasmPosixKernel {
         // lock's bounded waits (in-thread kernel) call this when a bound
         // expires; it returns the next bound, or -1 on engines that need none.
         host_heap_safepoint: createHeapSafepointImport(),
+        // Only a program's own Worker maps memory in it (crates/kernel's fork_core).
+        host_proc_map: (): bigint => -38n,
+        host_proc_unmap: (): number => -38,
         host_kernel_wake: (events: number): void => {
           try { this.#kernelWake?.(events >>> 0); }
           catch (error) { console.error("Kernel wake handler failed", error); }
