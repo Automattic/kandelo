@@ -71,6 +71,7 @@ pub mod guest_ptr;
 pub mod guest_recvmsg;
 pub mod guest_request;
 pub mod host_process_failure;
+pub mod host_request;
 pub mod hostdir;
 pub mod image_build_determinism;
 pub mod image_policy;

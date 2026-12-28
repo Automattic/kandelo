@@ -5234,3 +5234,14 @@ The network gateway also ends the TLS of connections to port 443. It imports
 the host installs in the machine's trust store.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 139
+
+The kernel sends the host's HTTP requests to servers in the machine:
+`kernel_host_request_start(port, description, body)` answers with a number,
+`kernel_host_request_write` takes the request, `kernel_host_request_read` hands
+out the response, and `kernel_host_request_close` ends it. A device notice of
+kind `KIND_HOST_REQUEST` says when to go on. The layouts are in
+`wasm_posix_shared::host_request_wire`.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

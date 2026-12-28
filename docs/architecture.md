@@ -5161,37 +5161,27 @@ Browsers cannot create external raw TCP or UDP sockets. Local loopback and `Loca
 
    On port 443 the gateway is a TLS 1.2 and 1.3 server (rustls, with cryptography written in Rust). At each start the machine makes itself a certificate authority with ECDSA P-256 keys, and the kernel Worker installs its certificate where the image's TLS clients look for trusted ones. Each host name gets a certificate of its own when a program first connects to it. ChaCha20-Poly1305 is chosen before AES-128-GCM, because Wasm has no AES instructions. Sessions are not resumed: a handshake here costs no network round trip. Browser `fetch()` owns the separate TLS connection to the real server.
 
-2. **Service Worker HTTP Bridge**: For server demos (nginx, WordPress), a service worker intercepts browser `fetch()` requests to a configurable URL prefix (e.g., `/app/`) and forwards them to the kernel via a MessagePort connection pump. The kernel injects the request as a TCP connection to nginx's listening socket, and nginx's response flows back through the pipe to the service worker.
+2. **Service Worker HTTP Bridge**: For server demos (nginx, WordPress), a service worker intercepts browser `fetch()` requests to a configurable URL prefix (e.g., `/app/`) and forwards them to the kernel Worker over a MessagePort. The kernel connects to nginx's listening socket, sends the request, and hands the response back.
 
-The injected HTTP pump is shared with Node's `fetchInKernel`. It retains a
-request offset across short or zero pipe writes, wakes readers after accepted
-bytes, and yields between attempts so the guest can consume the bounded TCP
-pipe. Response draining proceeds alongside request delivery, including when a
-server rejects a request before reading its entire body. One timeout covers
-both directions; completion, timeout and ordinary errors close the host's
-pipe ends. The caller's raw response byte ceiling is enforced before retaining
-each response chunk. Request and response bodies are still buffered in full;
-this is backpressure handling, not a streaming or whole-system memory bound.
+Both this bridge and Node's `fetchInKernel` use `kernel_host_request_*`
+(`crates/runtime-core/src/host_request.rs`). The kernel is the server's client.
+It puts a connection in the accept queue of a listening socket, writes the
+request, and reads the response with the same HTTP code as the network gateway.
+The host hands over the request and takes the response in pieces of at most
+64 KiB, so a large body is never whole in kernel memory. When the server has
+taken or sent something, the kernel queues a device notice, so neither side
+polls. A response ends where its head says, or with the connection if the head
+says nothing, and what follows it is ignored. A field that comes more than once
+reaches the caller as one list; cookies stay apart, one to a line. If a server
+hangs up without a byte, the kernel asks a GET or HEAD once more.
 
-One per-kernel admission gate now bounds injected HTTP work on both hosts.
-It admits at most 16 active pumps, scaled down to one per MiB of the
-profile-derived ordinary I/O allowance on smaller kernels, with a minimum
-of one. At most 128 requests wait; queue time counts against the original
-request deadline and an expired waiter never injects a connection. A full
-queue fails explicitly. Raw request construction happens after admission;
-the caller's original request/body can remain retained while waiting, so
-the queue count is not a byte bound on caller-owned inputs. Injection
-`ENOMEM` remains a real error and is not retried. Empty-response retries
-release their previous permit first and share the remaining deadline.
+At most 16 requests have a connection at one time, and fewer with a small I/O
+pool: one for each MiB of it. Each connection takes two 64 KiB pipes from the
+pool that file data also uses, so a page that asks for many files at once could
+otherwise use it up. 128 more requests wait their turn, in the order they came.
+The host measures how long a request takes, answers 504 when that is too long,
+and closes it; the server then sees a reset.
 
-Each injected connection currently charges two 64 KiB pipe buffers at twice
-capacity against the same ordinary I/O pool as filesystem work. Unbounded
-asset fan-out can therefore refuse connections even when overall system
-memory remains available. The admission gate bounds active HTTP pumps, not
-all TCP ingress or abandoned server-side backlog ownership after timeout.
-Native cancellation of unaccepted connections and admission needed to drain
-a pressured backlog remain separate acceptance work; increasing the pool is
-not a substitute for either.
 The preview also supports HTTP servers on the computer's connected Kandelo
 network. Both Node and browser `fetchInKernel(port, request, { hostname })`
 route an explicit destination through `RemoteSegmentRuntime` and its actual
@@ -5199,7 +5189,7 @@ route an explicit destination through `RemoteSegmentRuntime` and its actual
 Kandelo subnet, uses a separate host handle range above the guest i32 ABI,
 and closes pending requests on session leave or machine teardown. The shared
 client handles short writes, EAGAIN, response limits and a bounded deadline.
-Omitting `hostname` preserves the existing local injected-listener path.
+Omitting `hostname` selects this computer's own servers, as above.
 The preview service-worker bridge is retired when its destination or machine
 is replaced; its ports and event listeners do not retain a retired kernel.
 

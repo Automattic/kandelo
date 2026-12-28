@@ -3131,6 +3131,7 @@ pub(crate) fn render_ts_module() -> String {
         shared::wakeup_event_wire::SETTLED_NOT_SHARED
     ));
     out.push_str(&render_ts_device_notice_wire());
+    out.push_str(&format!("export const HOST_REQUEST_WIRE = {} as const;\n\n", host_request_wire()));
     out.push_str(&format!("export const KGPU_HOST_CONTRACT = {} as const;\n\n", kgpu_host_contract()));
     out.push_str(&format!("export const HOST_INPUT_WIRE = {} as const;\n\n", host_input_wire()));
     out.push_str(&render_ts_wait_completion_wire());
@@ -4981,6 +4982,7 @@ fn declared_snapshot_sections() -> Sections {
     s.add(KernelHost, "process_snapshot_wire", process_snapshot_wire());
     s.add(KernelHost, "wakeup_event_wire", wakeup_event_wire());
     s.add(KernelHost, "device_notice_wire", device_notice_wire());
+    s.add(KernelHost, "host_request_wire", host_request_wire());
     s.add(KernelHost, "kgpu_host_contract", kgpu_host_contract());
     s.add(KernelHost, "host_input_wire", host_input_wire());
     s.add(KernelHost, "wait_completion_wire", wait_completion_wire());
@@ -5793,6 +5795,7 @@ fn device_notice_wire() -> Value {
             "audioState": wire::KIND_AUDIO_STATE,
             "gpuWorker": wire::KIND_GPU_WORKER,
             "gpuState": wire::KIND_GPU_STATE,
+            "hostRequest": wire::KIND_HOST_REQUEST,
         },
         "gpuWorker": { "stop": wire::GPU_WORKER_STOP, "start": wire::GPU_WORKER_START },
         "gpuState": {
@@ -5801,6 +5804,15 @@ fn device_notice_wire() -> Value {
             "downAtLimit": wire::GpuState::DownAtLimit as i32,
             "downTimedOut": wire::GpuState::DownTimedOut as i32,
         },
+    })
+}
+
+fn host_request_wire() -> Value {
+    use shared::host_request_wire as wire;
+    json!({
+        "status": wire::STATUS_OFFSET,
+        "fieldsLength": wire::FIELDS_LENGTH_OFFSET,
+        "fields": wire::FIELDS_OFFSET,
     })
 }
 

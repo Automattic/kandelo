@@ -14768,95 +14768,12 @@ pub extern "C" fn kernel_inject_connection(
     peer_port: u32,
     local_addr: u32,
 ) -> i32 {
-    use crate::ofd::FileType;
-    use crate::pipe::PipeBuffer;
-    use crate::socket::{PendingConnection, SocketState};
-
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let proc = match table.get_mut(pid) {
-        Some(p) => p,
-        None => return -(Errno::ESRCH as i32),
-    };
-
-    // Look up the listener socket via fd
-    let entry = match proc.fd_table.get(listener_fd) {
-        Ok(e) => e,
-        Err(e) => return -(e as i32),
-    };
-    let ofd = match proc.ofd_table.get(entry.ofd_ref.0) {
-        Some(o) => o,
-        None => return -(Errno::EBADF as i32),
-    };
-    if ofd.file_type != FileType::Socket {
-        return -(Errno::ENOTSOCK as i32);
+    let peer = [peer_addr_a, peer_addr_b, peer_addr_c, peer_addr_d].map(|octet| octet as u8);
+    match table.inject_connection(pid, listener_fd, (peer, peer_port as u16), local_addr.to_be_bytes()) {
+        Ok(recv_pipe) => recv_pipe as i32,
+        Err(error) => -(error as i32),
     }
-    let listener_idx = (-(ofd.host_handle + 1)) as usize;
-
-    let sock = match proc.sockets.get(listener_idx) {
-        Some(s) => s,
-        None => return -(Errno::EBADF as i32),
-    };
-    if sock.state != SocketState::Listening {
-        return -(Errno::EINVAL as i32);
-    }
-    // The accepted socket inherits the listener's linger, and its close can't
-    // wait for the host's queue yet. Leave the accept queue untouched.
-    if sock.linger_onoff != 0 && sock.linger_seconds != 0 {
-        return -(Errno::EOPNOTSUPP as i32);
-    }
-    let shared_idx = match sock.shared_backlog_idx {
-        Some(i) => i,
-        // Should always be set for AF_INET/AF_INET6 listeners (sys_listen allocates
-        // it). Defensive: refuse the inject rather than fall back to a
-        // per-process backlog that fork siblings can't see.
-        None => return -(Errno::EINVAL as i32),
-    };
-    let accept_wake_idx = sock.accept_wake_idx;
-
-    if let Err(error) = unsafe { crate::socket::shared_listener_backlog_table().prepare_push(shared_idx) } {
-        return -(error as i32);
-    }
-
-    // Allocate the recv/send pipes in the GLOBAL pipe table so any process
-    // sharing this listener can read/write them after accept(). The host
-    // TCP bridge assumes the indices are consecutive (it derives
-    // sendPipeIdx as recvPipeIdx + 1), so use alloc_pair which preserves
-    // that invariant even when the free list is in play.
-    let pipe_table = unsafe { crate::pipe::global_pipe_table() };
-    let (recv_pipe_idx, send_pipe_idx) = match pipe_table.alloc_tcp_pair(65536) {
-        Ok(pair) => pair,
-        Err(error) => return -(error as i32),
-    };
-
-    let pc = PendingConnection {
-        local_addr: local_addr.to_be_bytes(),
-        peer_addr: [
-            peer_addr_a as u8,
-            peer_addr_b as u8,
-            peer_addr_c as u8,
-            peer_addr_d as u8,
-        ],
-        peer_addr6: [0; 16],
-        peer_is_ipv6: false,
-        peer_port: peer_port as u16,
-        peer_cred: None,
-        recv_pipe_idx,
-        send_pipe_idx,
-        host_connection_id: pipe_table.get(recv_pipe_idx).unwrap().tcp_connection_id(),
-    };
-    let pushed = unsafe { crate::socket::shared_listener_backlog_table().publish_prepared(shared_idx, pc) };
-    if !pushed {
-        // Slot was freed (last listener closed concurrently) — release pipes
-        pipe_table.discard_unclaimed(recv_pipe_idx);
-        pipe_table.discard_unclaimed(send_pipe_idx);
-        return -(Errno::EBADF as i32);
-    }
-
-    if let Some(idx) = accept_wake_idx {
-        crate::wakeup::push_accept(idx);
-    }
-
-    recv_pipe_idx as i32
 }
 
 /// Return the identity minted with this pair while the injection still owns
@@ -14905,6 +14822,56 @@ pub extern "C" fn kernel_reset_tcp_connection(recv: u32, send: u32, token: u32) 
     };
     finish_machine_scm_rights_cleanup_if_pending();
     result
+}
+
+/// Take on an HTTP request from the host to the server on `port`
+/// (`crate::host_request`): `description` bytes that describe it, in the form
+/// of `host_request_wire`, and `body` bytes of body. Returns its number.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_host_request_start(port: u32, description: u32, body: u64) -> i32 {
+    let Ok(port) = u16::try_from(port) else { return -(Errno::EINVAL as i32) };
+    match crate::host_request::with(|requests| requests.start(port, description as usize, body)) {
+        Ok(id) => id as i32,
+        Err(error) => -(error as i32),
+    }
+}
+
+/// Take the next bytes of request `id`. Returns how many. If it is not all,
+/// the host goes on after a `KIND_HOST_REQUEST` notice.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_host_request_write(id: u32, data_ptr: *const u8, data_len: u32) -> i32 {
+    let data = unsafe { slice::from_raw_parts(data_ptr, data_len as usize) };
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    match crate::host_request::with(|requests| requests.write(table, id, data)) {
+        Ok(taken) => taken as i32,
+        Err(error) => -(error as i32),
+    }
+}
+
+/// Give the host the next bytes of the answer to request `id`, in the form of
+/// `host_request_wire`. Returns how many, 0 at its end, and `-EAGAIN` if the
+/// host has to wait for a `KIND_HOST_REQUEST` notice.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_host_request_read(id: u32, out_ptr: *mut u8, out_len: u32) -> i32 {
+    let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let result = crate::host_request::with(|requests| requests.read(table, id, out));
+    finish_machine_scm_rights_cleanup_if_pending();
+    match result {
+        Ok(given) => given as i32,
+        Err(error) => -(error as i32),
+    }
+}
+
+/// End request `id`. Unless its answer was complete, the server sees a reset.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_host_request_close(id: u32) -> i32 {
+    let result = crate::host_request::with(|requests| requests.close(id));
+    finish_machine_scm_rights_cleanup_if_pending();
+    match result {
+        Ok(()) => 0,
+        Err(error) => -(error as i32),
+    }
 }
 
 /// Report a transport-observed reset without canceling an established

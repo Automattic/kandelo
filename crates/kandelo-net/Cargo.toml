@@ -20,20 +20,33 @@ test = false
 bench = false
 
 [features]
-standalone = ["dep:dlmalloc"]
+default = ["gateway"]
+# Everything but `http`. The kernel needs only that and leaves the rest, with
+# its cryptography, to the module.
+gateway = [
+    "dep:aes-gcm",
+    "dep:chacha20poly1305",
+    "dep:hmac",
+    "dep:miniz_oxide",
+    "dep:p256",
+    "dep:rustls",
+    "dep:sha2",
+    "dep:x25519-dalek",
+]
+standalone = ["gateway", "dep:dlmalloc"]
 
 [dependencies]
 wasm-posix-shared = { path = "../shared" }
 # rustls has the protocol; the crates below have the cryptography, in Rust
 # alone, so that it runs as Wasm without imports.
-rustls = { version = "0.23.49", default-features = false, features = ["tls12"] }
-sha2 = { version = "0.11", default-features = false }
-hmac = { version = "0.13", default-features = false }
-chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
-aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
-p256 = { version = "0.14", default-features = false, features = ["alloc", "ecdh", "ecdsa"] }
-x25519-dalek = { version = "3", default-features = false, features = ["static_secrets"] }
-miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+rustls = { version = "0.23.49", default-features = false, optional = true, features = ["tls12"] }
+sha2 = { version = "0.11", default-features = false, optional = true }
+hmac = { version = "0.13", default-features = false, optional = true }
+chacha20poly1305 = { version = "0.11", default-features = false, optional = true, features = ["alloc"] }
+aes-gcm = { version = "0.11", default-features = false, optional = true, features = ["aes", "alloc"] }
+p256 = { version = "0.14", default-features = false, optional = true, features = ["alloc", "ecdh", "ecdsa"] }
+x25519-dalek = { version = "3", default-features = false, optional = true, features = ["static_secrets"] }
+miniz_oxide = { version = "0.8", default-features = false, optional = true, features = ["with-alloc"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 dlmalloc = { version = "0.2.14", default-features = false, optional = true }

@@ -1,17 +1,14 @@
 /**
- * External HTTP request interface — shared types and HTTP/1.1 framing helpers.
+ * HTTP requests from the host to a server in a machine.
  *
- * These let host code send an HTTP request to a server running inside the
- * kernel ("in-kernel server") and receive a parsed response, without going
- * through real TCP. The actual pump runs inside the kernel worker via
- * {@link CentralizedKernelWorker.sendHttpRequest}; this file holds the
- * data shapes and the byte-level codec that both ends share.
- *
- * Prototype scope (see docs/plans/2026-04-30-external-kernel-http-request-interface.md):
- *   - Request and response bodies are buffered in full (no streaming).
- *   - Plain HTTP/1.1 only.
- *   - Each call opens a fresh injected connection (no pipelining).
+ * The kernel speaks HTTP with the servers of its own machine
+ * (`crates/runtime-core/src/host_request.rs`): here is what the host exchanges
+ * with it. The codec below serves requests to other machines of a session
+ * ({@link SessionHttpClient}). Bodies are held whole, and each request has a
+ * connection of its own.
  */
+
+import { ERRNO, HOST_REQUEST_WIRE } from "../generated/abi";
 
 export interface HttpRequest {
   /** HTTP method, e.g. "GET", "POST". */
@@ -44,16 +41,45 @@ export interface SendHttpRequestOptions {
   /** Time to wait for a complete response before bailing with status 504.
    *  Defaults to 60 seconds. */
   timeoutMs?: number;
-  /** Optional label appended to log lines for grepping in busy demos. */
-  debugLabel?: string;
-  /** Internal retry budget for a server-side close before any HTTP bytes. */
-  emptyResponseRetries?: number;
-  /** Maximum raw response bytes retained before parsing. */
+  /** The largest response to accept, with its headers. */
   maxResponseBytes?: number;
 }
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+
+/** A request without its body, as `wasm_posix_shared::host_request_wire` has it. */
+export function describeHttpRequest(request: HttpRequest): Uint8Array {
+  const parts = [request.method, request.url, ...Object.entries(request.headers).flat()];
+  if (parts.some((part) => part.includes("\0"))) throw new Error("HTTP request holds a zero byte");
+  return encoder.encode(parts.map((part) => `${part}\0`).join(""));
+}
+
+/** The response that the kernel gave in `pieces`. */
+export function readHttpResponse(pieces: Uint8Array[]): HttpResponse {
+  const bytes = concatChunks(pieces);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const { status, fieldsLength, fields } = HOST_REQUEST_WIRE;
+  const bodyAt = fields + view.getUint32(fieldsLength, true);
+  const words = decoder.decode(bytes.subarray(fields, bodyAt)).split("\0");
+  const headers: [string, string][] = [];
+  for (let at = 0; at + 1 < words.length; at += 2) headers.push([words[at]!, words[at + 1]!]);
+  return {
+    status: view.getUint32(status, true),
+    headers: Object.fromEntries(headers),
+    body: bytes.slice(bodyAt),
+  };
+}
+
+export function httpRequestFailure(port: number, errno: number): Error {
+  switch (errno) {
+    case ERRNO.ECONNREFUSED: return new Error(`No in-kernel listener for port ${port}`);
+    case ERRNO.ENOBUFS: return new Error("in-kernel HTTP admission queue is full");
+    case ERRNO.EPROTO: return new Error(`the server on port ${port} sent no valid HTTP response`);
+    case ERRNO.EINVAL: return new Error("the HTTP request is malformed");
+    default: return new Error(`HTTP request to port ${port} failed with errno ${errno}`);
+  }
+}
 
 export class BoundedHttpResponseChunks {
   private readonly chunks: Uint8Array[] = [];

@@ -464,6 +464,26 @@ function signatures(
       parameters: [i32, i32, i32, i32, i32, i32, i32, i32],
       result: i32,
     },
+    kernel_host_request_start: {
+      parameters: [i32, i32, i64],
+      result: i32,
+    },
+    kernel_host_request_write: {
+      parameters: [i32, pointer, i32],
+      result: i32,
+    },
+    kernel_host_request_read: {
+      parameters: [i32, pointer, i32],
+      result: i32,
+    },
+    kernel_host_request_close: {
+      parameters: [i32],
+      result: i32,
+    },
+    kernel_take_device_notices: {
+      parameters: [pointer, i32],
+      result: i32,
+    },
     kernel_tcp_connection_id: {
       parameters: [i32, i32],
       result: i32,

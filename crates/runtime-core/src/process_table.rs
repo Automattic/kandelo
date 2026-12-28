@@ -2522,6 +2522,64 @@ impl ProcessTable {
         Ok(Some(target))
     }
 
+    /// Put a connection from outside in the accept queue of the listening
+    /// socket at `fd`. Any process that shares the listener may accept it.
+    ///
+    /// Returns the pipe that carries what the outside sends; the next index is
+    /// the pipe that carries the answers.
+    pub fn inject_connection(
+        &mut self,
+        pid: u32,
+        fd: i32,
+        (peer_addr, peer_port): ([u8; 4], u16),
+        local_addr: [u8; 4],
+    ) -> Result<usize, Errno> {
+        let process = self.processes.get(&pid).ok_or(Errno::ESRCH)?;
+        let ofd = process.fd_table.get(fd)?.ofd_ref.0;
+        let ofd = process.ofd_table.get(ofd).ok_or(Errno::EBADF)?;
+        if ofd.file_type != FileType::Socket {
+            return Err(Errno::ENOTSOCK);
+        }
+        let listener = process.sockets.get((-(ofd.host_handle + 1)) as usize).ok_or(Errno::EBADF)?;
+        if listener.state != SocketState::Listening {
+            return Err(Errno::EINVAL);
+        }
+        // The accepted socket inherits the listener's linger, and its close can't
+        // wait for the host's queue yet. Leave the accept queue untouched.
+        if listener.linger_onoff != 0 && listener.linger_seconds != 0 {
+            return Err(Errno::EOPNOTSUPP);
+        }
+        let backlog = listener.shared_backlog_idx.ok_or(Errno::EINVAL)?;
+        let accept_wake = listener.accept_wake_idx;
+
+        // SAFETY: the kernel is entered by one caller at a time.
+        let backlogs = unsafe { crate::socket::shared_listener_backlog_table() };
+        backlogs.prepare_push(backlog)?;
+        // SAFETY: as above.
+        let pipes = unsafe { crate::pipe::global_pipe_table() };
+        let (recv_pipe_idx, send_pipe_idx) = pipes.alloc_tcp_pair(crate::pipe::DEFAULT_PIPE_CAPACITY)?;
+        let connection = crate::socket::PendingConnection {
+            local_addr,
+            peer_addr,
+            peer_addr6: [0; 16],
+            peer_is_ipv6: false,
+            peer_port,
+            peer_cred: None,
+            recv_pipe_idx,
+            send_pipe_idx,
+            host_connection_id: pipes.get(recv_pipe_idx).unwrap().tcp_connection_id(),
+        };
+        if !backlogs.publish_prepared(backlog, connection) {
+            pipes.discard_unclaimed(recv_pipe_idx);
+            pipes.discard_unclaimed(send_pipe_idx);
+            return Err(Errno::EBADF);
+        }
+        if let Some(idx) = accept_wake {
+            crate::wakeup::push_accept(idx);
+        }
+        Ok(recv_pipe_idx)
+    }
+
     fn tcp_listener_targets(&self, port: u16, exclude_pid: u32) -> impl Iterator<Item = (u32, i32)> + '_ {
         self.processes.iter().filter_map(move |(&pid, process)| {
             (pid != exclude_pid && process.state == ProcessState::Running).then_some((pid, process))

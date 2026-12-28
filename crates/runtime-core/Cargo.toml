@@ -26,6 +26,9 @@ sha2 = { version = "0.10", default-features = false, features = ["compress"] }
 wasm-artifact = { path = "../wasm-artifact", features = ["grouped-memory"] }
 kandelo-program-policy = { path = "../program-policy" }
 
+# HTTP for the requests that a host sends to a server in the machine.
+kandelo-net = { path = "../kandelo-net", default-features = false }
+
 [features]
 default = ["vfs-events"]
 vfs-events = []
