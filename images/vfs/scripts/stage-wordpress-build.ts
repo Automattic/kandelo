@@ -9,7 +9,7 @@ import {
   patchWordPressMysqliPersistentSource,
   wordpressConfig,
 } from "../../../apps/browser-demos/lib/init/wordpress-runtime-config";
-import type { VfsImageFilesystem } from "../lib/vfs-image-filesystem";
+import type { KandeloImageFs } from "../lib/kandelo-image-fs";
 import { loadBuildGuestImage } from "./build-guest-image";
 import { CACHE_DIR, prewarmOpcache } from "./opcache-prewarm";
 import { wordpressSmtpCaptureMuPlugin } from "./smtp-capture-helpers";
@@ -93,7 +93,7 @@ function prepareSources(output: string, systemTables?: string): void {
 }
 
 function stageState(
-  fs: VfsImageFilesystem,
+  fs: KandeloImageFs,
   path: string,
   destination: string,
   owner: { uid: number; gid: number },

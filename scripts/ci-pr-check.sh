@@ -21,6 +21,7 @@ case "$check" in
         npm ci --no-audit --no-fund
         npm --prefix host ci --no-audit --no-fund
         npm --prefix host run typecheck
+        host/node_modules/.bin/tsc -p images/tsconfig.typecheck.json
         ;;
     host-boundary)
         python3 scripts/test-check-host-boundary.py

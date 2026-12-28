@@ -3,12 +3,10 @@
   // without this a broken import or a signature drift in a recipe surfaces
   // only when the builder is RUN, which needs a full sysroot and a kernel.
   //
-  // Run from host/ (where the TypeScript toolchain is installed):
-  //   cd host && ./node_modules/.bin/tsc -p ../images/tsconfig.typecheck.json
-  // and require that the errors under `images/` are exactly ZERO.
-  //
-  // NOT WIRED AS A BLOCKING GATE. The program also pulls in the host files
-  // the image builders import, so errors there land in this program too.
+  // CI's `host` check runs this (scripts/ci-pr-check.sh). The TypeScript
+  // toolchain is installed in host/, and the host's generated constants must
+  // exist, so run `npm --prefix host run typecheck` first:
+  //   host/node_modules/.bin/tsc -p images/tsconfig.typecheck.json
   "compilerOptions": {
     "target": "ES2022",
     "module": "ESNext",

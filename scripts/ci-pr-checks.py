@@ -145,8 +145,9 @@ def select(paths):
         if (path.startswith(".github/workflows/") and path.endswith((".yml", ".yaml"))
                 and (ROOT / path).is_file()):
             selected.add(("workflow", path))
-        # The host's TypeScript constants are generated from these.
-        if path.startswith(("host/", "web-libs/kandelo-session/", "crates/program-abi/", "crates/shared/")):
+        # The host's TypeScript constants are generated from the crates. The
+        # image scripts import the host's code and are checked with it.
+        if path.startswith(("host/", "images/", "web-libs/kandelo-session/", "crates/program-abi/", "crates/shared/")):
             selected.add(("host", ""))
         if path.startswith(IMAGE_SIZE_PREFIXES) or path == "scripts/ci-pr-check.sh":
             selected.add(("image-size", ""))
