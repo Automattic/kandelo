@@ -45,6 +45,7 @@ function httpPumpHarness() {
     kernel_tcp_connection_id: (recv: number, send: number) => operations.identify(recv, send),
     kernel_reset_tcp_connection: reset,
     kernel_report_tcp_peer_reset: reportReset,
+    kernel_tcp_connection_owner_reset: () => 0,
     kernel_pipe_write: (_pid: number, _pipe: number, pointer: number, length: number) => operations.write(new Uint8Array(memory.buffer, pointer, length)),
     kernel_pipe_read: (_pid: number, _pipe: number, pointer: number, capacity: number) => {
       const bytes = operations.read(_pipe);
