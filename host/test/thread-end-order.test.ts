@@ -1,0 +1,65 @@
+// A thread and its program may end in any order. The kernel may have forgotten
+// a thread when the host reports its end, which must not stop the computer.
+import { afterAll, beforeAll, expect, it } from "vitest";
+import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
+import type { CentralizedKernelWorker } from "../src/kernel-worker";
+import { runCentralizedProgram } from "./centralized-test-helper";
+import { compileSdkFixture } from "./support/compile-sdk-fixture";
+
+let program: ReturnType<typeof compileSdkFixture>;
+beforeAll(() => {
+  program = compileSdkFixture(
+    new URL("./fixtures/thread-end-order.c", import.meta.url), ["-pthread"], { forkInstrument: true });
+}, 600_000);
+afterAll(() => program?.cleanup());
+
+const run = (mode: string, onKernelReady: (kernel: CentralizedKernelWorker) => void) =>
+  runCentralizedProgram({ programPath: program.programPath, argv: [program.programPath, mode], onKernelReady });
+
+const byte = new TextEncoder().encode("x");
+
+it("goes on when an exec replaces the program while a thread's Worker starts", async () => {
+  const answers: unknown[] = [];
+  const { stdout, stderr, exitCode } = await run("exec", (kernel) => {
+    let threads = 0, asked = false;
+    const attach = kernel.attachThreadChannel.bind(kernel), mayStart = kernel.workerMayStart.bind(kernel);
+    kernel.attachThreadChannel = (...args) => { attach(...args); threads += 1; };
+    kernel.workerMayStart = (pid, space) => {
+      const answer = mayStart(pid, space);
+      if (threads < 2) return answer;
+      if (answer === "running" && !answers.length) {
+        // The second thread's Worker waits here until the first thread's exec
+        // has replaced the program.
+        if (!asked) kernel.appendStdinData(pid, byte);
+        asked = true;
+        throw new KernelReentrantEntryError("held for the exec");
+      }
+      answers.push(answer);
+      return answer;
+    };
+  });
+  expect({ stdout, stderr, exitCode }).toEqual({ stdout: "replaced\n", stderr: "", exitCode: 0 });
+  expect(answers[0]).toBe("stale");
+});
+
+it("goes on when a thread's Worker fails after its program was reaped", async () => {
+  let reported = false;
+  const { stdout, stderr, exitCode } = await run("reap", (kernel) => {
+    const threads: { pid: number; tid: number; channel: number }[] = [];
+    const attach = kernel.attachThreadChannel.bind(kernel);
+    kernel.attachThreadChannel = (attachment, channel) => {
+      attach(attachment, channel);
+      threads.push({ pid: attachment.pid, tid: attachment.tid, channel });
+      if (threads.length !== 2) return;
+      // The parent makes its own thread once it has reaped the child.
+      const [ended, own] = threads;
+      setImmediate(() => {
+        // What `ThreadWorkers` does for a Worker that fails.
+        kernel.finalizeThreadExit(ended!.pid, ended!.tid, ended!.channel);
+        reported = true;
+        kernel.appendStdinData(own!.pid, byte);
+      });
+    };
+  });
+  expect({ stdout, stderr, exitCode, reported }).toEqual({ stdout: "reaped\n", stderr: "", exitCode: 0, reported: true });
+});

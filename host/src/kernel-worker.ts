@@ -11263,7 +11263,7 @@ export class CentralizedKernelWorker {
     tid: number,
     entry?: KernelWorkerEntryContext,
     threadRan = false,
-  ): number {
+  ): number | undefined {
     const threadExit = this.#kernelInstanceForEntry(entry).exports
       .kernel_thread_exit as
       ((pid: number, tid: number, clearChildTid: number) => bigint) | undefined;
@@ -11274,6 +11274,7 @@ export class CentralizedKernelWorker {
     // and ended. The kernel then performs CLONE_CHILD_CLEARTID itself -- the
     // store and the wake of a joiner parked in its futex queue.
     const result = threadExit(pid, tid, threadRan ? 1 : 0);
+    if (result === BigInt(-ESRCH)) return undefined;
     if (result < 0n) {
       const errno = Number(-result);
       throw new KernelTaskBindingError(
@@ -11370,7 +11371,11 @@ export class CentralizedKernelWorker {
     // Remove authoritative ThreadInfo, and let the kernel clear and wake the
     // CLONE_CHILD_CLEARTID word: a joiner is parked in the kernel's futex
     // queue, so only the kernel can wake it.
-    this.#notifyThreadExitWithinKernelEntry(pid, tid, entry, true);
+    //
+    // The thread may be gone already: an exec replaced its program, or the
+    // program ended and was reaped. Its channel went the same way, and another
+    // may have its place now.
+    if (this.#notifyThreadExitWithinKernelEntry(pid, tid, entry, true) === undefined) return;
     if (channel) {
       // kernel_thread_exit consumed this TID's exact retry binding before it
       // removed task authority. Host retirement must not release it twice.

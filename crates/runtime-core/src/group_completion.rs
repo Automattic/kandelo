@@ -144,6 +144,13 @@ impl ProcessTable {
             !binding.detached && binding.call.is_none() && binding.signal.is_none()
         })
     }
+    /// Whether the thread has ended and its channel went with its place
+    /// (`forget_released_group_completions`). While a program ends, a thread
+    /// may give its place back before the host is done with the channel.
+    fn group_channel_gone(&self, receipt: ReceiptRecord) -> bool {
+        self.group_completions_ref().bindings.get(&Key(receipt.group, receipt.serial)).is_none()
+            && self.validate_task(receipt.pid, receipt.tid).is_err()
+    }
     fn set_completion_binding(&mut self, binding: Binding) {
         *self
             .group_completions()
@@ -1015,6 +1022,9 @@ impl ProcessTable {
                 }
             }
             C::TERMINAL => {
+                if self.group_channel_gone(record) {
+                    return Ok(self.completion_reply(record, 0, E::ACKNOWLEDGED));
+                }
                 let mut binding = self.completion_binding(record)?;
                 if !binding.natural_exit && !binding.process_exit && !binding.exec_retired { return Err(Errno::ESRCH); }
                 if self.group_request_outlived_image(record)? {
@@ -1037,7 +1047,9 @@ impl ProcessTable {
                 return Ok(self.encode_completion_effect(record, token, effect));
             }
             C::DETACH => {
-                self.detach_group_completion_channel(record)?;
+                if !self.group_channel_gone(record) {
+                    self.detach_group_completion_channel(record)?;
+                }
                 return Ok(self.completion_reply(record, 0, E::ACKNOWLEDGED));
             }
             C::OBSERVED => self.settle_group_completion_observation(
