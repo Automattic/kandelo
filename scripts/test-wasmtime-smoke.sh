@@ -159,13 +159,13 @@ mkdir "$work/shared"
 deferred() {
     status=0
     "$runner" exec "$kernel" "$work/rootfs.kandelo-disk" "$work/guest.wasm" \
-        --deferred-files "$work/shared" --break-first-try -- deferred-guest \
+        --deferred-files "$work/shared" --break-first-try "$@" -- deferred-guest \
         > "$work/stdout" 2> "$work/stderr" || status=$?
 }
 echo 'not in the image' > "$work/shared/deferred.txt"
-deferred
-if [ "$status" -ne 0 ] || [ "$(cat "$work/stdout")" != 'not in the image' ]; then
-    echo "Wasmtime guest could not read a file the image only names (status $status)" >&2
+deferred --print /deferred
+if [ "$status" -ne 0 ] || [ "$(uniq -c "$work/stdout" | tr -s ' ')" != ' 2 not in the image' ]; then
+    echo "Wasmtime guest and its host could not both read a file the image only names (status $status)" >&2
     cat "$work/stderr" >&2
     exit 1
 fi

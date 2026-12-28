@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { openOpfsDeferredByteStorage } from "../src/vfs/opfs-deferred-byte-storage";
 import type { ResolutionKernel, RootfsResolution } from "../src/vfs/deferred-fetch";
-import { configureRootfsOverlayFromImage, readNamespaceFileRangeWithRetry, readRootfsFileWithRetry } from "../src/process-lifecycle";
+import { configureRootfsOverlayFromImage } from "../src/process-lifecycle";
 import { awaitContent, type PreparedExecKernel } from "../src/exec-target";
 
 /**
@@ -82,32 +82,17 @@ async function findProgram(kernel: PreparedExecKernel, attempt: () => number): P
 }
 
 describe("deferred resolution transport", () => {
-  it.each(["inspection", "ranged inspection", "prepared exec"])("waits out a long in-flight fetch in a %s read despite wall-clock changes", async kind => {
+  it("waits out a long in-flight fetch despite wall-clock changes", async () => {
     vi.useFakeTimers();
     let available = false;
     let finish!: () => void;
     const pending = new Promise<void>(resolve => { finish = resolve; });
-    const native = {
-      rootfsReadFile: () => {
-        if (!available) throw Object.assign(new Error("pending"), { errno: 11 });
-        return new Uint8Array([7]);
-      },
-      rootfsInspectFileRange: vi.fn((_path: string, _offset: number, _length: number) => {
-        if (!available) throw Object.assign(new Error("pending"), { errno: 11 });
-        return new Uint8Array([7]);
-      }),
-      findProgram: () => available ? 31 : -11,
-      // The kernel bounds a fetch in flight, so the reader keeps no clock.
-      deferredFetchSettled: () => pending,
-    };
+    // The kernel bounds a fetch in flight, so the reader keeps no clock.
+    const native = { deferredFetchSettled: () => pending };
     let failure: unknown;
-    let bytes: Uint8Array | number | null | undefined;
-    const operation = kind === "inspection"
-      ? readRootfsFileWithRetry(native as unknown as Parameters<typeof readRootfsFileWithRetry>[0], "/slow")
-      : kind === "ranged inspection"
-        ? readNamespaceFileRangeWithRetry(native as unknown as Parameters<typeof readNamespaceFileRangeWithRetry>[0], "/slow", 8, 1)
-        : findProgram(native as unknown as PreparedExecKernel, native.findProgram);
-    const result = operation.then(value => { bytes = value; }, error => { failure = error; });
+    let found: number | undefined;
+    const result = findProgram(native as unknown as PreparedExecKernel, () => available ? 31 : -11)
+      .then(value => { found = value; }, error => { failure = error; });
     await vi.advanceTimersByTimeAsync(20_000);
     vi.setSystemTime(Date.now() + 24 * 60 * 60 * 1000);
     await vi.advanceTimersByTimeAsync(5 * 60_000);
@@ -115,32 +100,11 @@ describe("deferred resolution transport", () => {
     available = true;
     finish();
     await result;
-    expect(bytes).toEqual(kind === "prepared exec" ? 31 : new Uint8Array([7]));
-    if (kind === "ranged inspection") expect(native.rootfsInspectFileRange).toHaveBeenCalledWith("/slow", 8, 1);
+    expect(found).toBe(31);
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it.each(["inspection", "ranged inspection"])("keeps the %s backstop for EAGAIN with no fetch in flight", async kind => {
-    vi.useFakeTimers();
-    const native = {
-      rootfsReadFile: () => { throw Object.assign(new Error("pending"), { errno: 11 }); },
-      rootfsInspectFileRange: () => { throw Object.assign(new Error("pending"), { errno: 11 }); },
-      deferredFetchSettled: () => null,
-    };
-    let failure: unknown;
-    const operation = kind === "inspection"
-      ? readRootfsFileWithRetry(native as unknown as Parameters<typeof readRootfsFileWithRetry>[0], "/stuck")
-      : readNamespaceFileRangeWithRetry(native as unknown as Parameters<typeof readNamespaceFileRangeWithRetry>[0], "/stuck", 0, 1);
-    const result = operation.catch(error => { failure = error; });
-    await vi.advanceTimersByTimeAsync(29_000);
-    expect(failure).toBeUndefined();
-    await vi.advanceTimersByTimeAsync(1_100);
-    expect(failure).toMatchObject({ errno: 110 });
-    await result;
-    expect(vi.getTimerCount()).toBe(0);
-  });
-
-  it.each(["inspection", "prepared exec"] as const)("does not charge slow transport preparation to a %s read", async kind => {
+  it("does not charge slow transport preparation to a read", async () => {
     vi.useFakeTimers();
     const { native, read, settled } = fakeNativeKernel(new Map([["programs/slow.wasm", 3]]));
     // Preparation outlasts the transfer idle timeout, the way repository
@@ -155,30 +119,18 @@ describe("deferred resolution transport", () => {
       lazyPrepare: prepare,
       lazyUrlMap: { "programs/slow.wasm": "repo/programs/slow.wasm" },
     });
-    const readThrough = (destination: Uint8Array): number => read("programs/slow.wasm", destination);
-    const kernel = {
-      rootfsReadFile: () => {
-        const bytes = new Uint8Array(3);
-        const count = readThrough(bytes);
-        if (count < 0) throw Object.assign(new Error("deferred"), { errno: -count });
-        return bytes.subarray(0, count);
-      },
-      findProgram: () => readThrough(new Uint8Array(3)),
-      deferredFetchSettled: () => settled(),
-    };
+    const kernel = { deferredFetchSettled: () => settled() };
     let failure: unknown;
-    let bytes: Uint8Array | number | null | undefined;
-    const operation = kind === "inspection"
-      ? readRootfsFileWithRetry(kernel as unknown as Parameters<typeof readRootfsFileWithRetry>[0], "/usr/bin/slow")
-      : findProgram(kernel as unknown as PreparedExecKernel, kernel.findProgram);
-    const result = operation.then(value => { bytes = value; }, error => { failure = error; });
+    let found: number | undefined;
+    const result = findProgram(kernel as unknown as PreparedExecKernel, () => read("programs/slow.wasm", new Uint8Array(3)))
+      .then(value => { found = value; }, error => { failure = error; });
     await vi.advanceTimersByTimeAsync(44_000);
     expect(failure).toBeUndefined();
     expect(fetcher).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1_000);
     await result;
     expect(failure).toBeUndefined();
-    expect(bytes).toEqual(kind === "prepared exec" ? 3 : new Uint8Array([4, 5, 6]));
+    expect(found).toBe(3);
     expect(prepare).toHaveBeenCalledWith("repo/programs/slow.wasm", expect.any(AbortSignal));
     expect(fetcher).toHaveBeenCalledTimes(1);
   });

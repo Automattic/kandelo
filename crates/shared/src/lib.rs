@@ -746,6 +746,9 @@ pub mod device_notice_wire {
     pub const KIND_HOST_REQUEST: u32 = 6;
     /// The session began or ended, or this machine got its address in it.
     pub const KIND_SESSION: u32 = 7;
+    /// Request `id` (`kernel_machine_request`) can go on. The host asks for its
+    /// answer again.
+    pub const KIND_MACHINE_REQUEST: u32 = 8;
 
     /// What an embedder shows of the GPU device.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -760,6 +763,37 @@ pub mod device_notice_wire {
         /// The restarted worker did not serve in time. As `DownAtLimit`.
         DownTimedOut = 3,
     }
+}
+
+/// A request of whoever owns the machine: a page, or the program that embeds it
+/// (`kernel_machine_request`, `kernel_machine_answer`).
+///
+/// Every kind has the same little-endian header, and the name follows it. What
+/// the values mean, and what the answer is, says each kind. An answer's
+/// descriptions of files are `WasmStat` records.
+pub mod machine_request_wire {
+    pub const KIND_OFFSET: usize = 0;
+    /// `u32`: how many bytes the name has.
+    pub const NAME_LENGTH_OFFSET: usize = 4;
+    /// Four `u64`. Those that a kind does not use are 0.
+    pub const VALUES_OFFSET: usize = 8;
+    pub const VALUE_COUNT: usize = 4;
+    pub const HEADER_BYTES: usize = 40;
+
+    /// What the kernel returns has this bit if the answer ends with these
+    /// bytes. The rest is how many they are.
+    pub const LAST: i32 = 1 << 30;
+
+    /// The file that the path `name` leads to. The answer describes it.
+    pub const KIND_DESCRIBE_FILE: u32 = 1;
+    /// The answer has, for each name in the directory `name`, a `u32` length
+    /// and the name, its description, and a `u32` length and the target if it
+    /// is a symbolic link.
+    pub const KIND_LIST_DIRECTORY: u32 = 2;
+    /// Read the regular file `name`: from the offset in value 0, up to as many
+    /// bytes as value 1 says. The answer describes the file, and its bytes
+    /// follow. If value 2 is 1, a file that has more bytes than that is EFBIG.
+    pub const KIND_READ_FILE: u32 = 3;
 }
 
 /// HTTP requests from the host to a server in the machine
@@ -3539,7 +3573,8 @@ pub mod abi {
     /// 144: the listening sockets are the only record of the ports that are
     ///     open on the computer (`host_net_port`).
     /// 145: the embedder's connections to servers here are like all others.
-    pub const HOST_ADAPTER_VERSION: u32 = 146;
+    /// 150: requests to read files are records (`kernel_machine_request`).
+    pub const HOST_ADAPTER_VERSION: u32 = 150;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;

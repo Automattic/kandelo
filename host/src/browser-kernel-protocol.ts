@@ -7,6 +7,7 @@ import type {
   ExchangeRangeRequestMessage,
   ExchangeRequestMessage,
 } from "./exchange-host";
+import type { MachineAnswerMessage, MachineRequestMessage } from "./machine-request";
 import type { RemoteSegmentInit } from "./networking/remote-segment-port";
 import type { ForkAddressSpaceCopy } from "./process-memory";
 import type { VfsChangeEvent } from "./vfs/types";
@@ -49,7 +50,6 @@ export type {
   HttpRequestMessage,
   PrepareVfsDirectoryMessage,
   WriteVfsFileMessage,
-  ReadVfsFileRangeMessage,
   ProcEventMessage,
   AttachRemotePeerMessage,
   RemoteNetworkSnapshotMessage,
@@ -95,7 +95,6 @@ import type {
   HttpRequestMessage,
   PrepareVfsDirectoryMessage,
   WriteVfsFileMessage,
-  ReadVfsFileRangeMessage,
   ProcEventMessage,
   AttachRemotePeerMessage,
   RemoteNetworkSnapshotMessage,
@@ -199,7 +198,6 @@ export interface InitMessage {
     /** Ceiling for the kernel's own wasm address space, in 64 KiB pages. */
     kernelMaxPages: number;
     rootfsMetadataBytes?: number;
-    maxVfsFileReadBytes?: number;
     /** Identifier of the runtime memory profile these budgets came from. */
     memoryProfileId: string;
     /**
@@ -263,26 +261,6 @@ export interface SpawnMessage {
   maxPages?: number;
 }
 
-export interface VfsFileSnapshot {
-  data: Uint8Array;
-  mode: number;
-}
-
-export interface ReadVfsFileMessage {
-  type: "read_vfs_file";
-  requestId: number;
-  path: string;
-  /** Return the file's permission bits with its bytes for lossless restore. */
-  includeMode?: boolean;
-}
-
-/** List one directory through the worker-owned VFS. */
-export interface ReadVfsDirMessage {
-  type: "read_vfs_dir";
-  requestId: number;
-  path: string;
-}
-
 
 /**
  * Set the limits that the machine's image asks for, before the first process.
@@ -300,13 +278,6 @@ export interface ProcessLimits {
   maxMemoryPages: number;
   /** See `InitMessage.config.maxProcessMemoryBytes`. */
   maxProcessMemoryBytes: number;
-}
-
-/** Describe one path (following symlinks) through the worker-owned VFS. */
-export interface StatVfsPathMessage {
-  type: "stat_vfs_path";
-  requestId: number;
-  path: string;
 }
 
 export interface UnlinkVfsFileMessage {
@@ -397,6 +368,7 @@ export interface RootfsImageExportProgressMessage {
 export type MainToKernelMessage =
   | InitMessage
   | ExchangeRequestMessage
+  | MachineRequestMessage
   | ExchangeRangeMessage
   | AttachRemotePeerMessage
   | RemoteNetworkSnapshotMessage
@@ -411,11 +383,7 @@ export type MainToKernelMessage =
   | OwnedJobMessage
   | SpawnMessage
   | TerminateProcessMessage
-  | ReadVfsFileMessage
-  | ReadVfsFileRangeMessage
-  | ReadVfsDirMessage
   | SetProcessLimitsMessage
-  | StatVfsPathMessage
   | PrepareVfsDirectoryMessage
   | WriteVfsFileMessage
   | UnlinkVfsFileMessage
@@ -585,6 +553,7 @@ export type KernelToMainMessage =
   | InitErrorMessage
   | KernelFatalMessage
   | ResponseMessage
+  | MachineAnswerMessage
   | ExitMessage
   | StdoutMessage
   | StderrMessage

@@ -1,4 +1,4 @@
-import { processMetadataText, type ProcessMetadataEntry } from "./process-metadata-entry";
+import { processMetadataText } from "./process-metadata-entry";
 import { releaseBytes } from "./program-bytes";
 import { type StagedRootfsImageStorage, type StagedRootfsImageProgress } from "./vfs/staged-rootfs-image";
 import { MEMORY_GROUP_PLATFORM_PROVISION_AT_CONSTRUCTION } from './generated/abi';
@@ -56,6 +56,7 @@ import {
   type ForkAddressSpaceCopy,
 } from "./process-memory";
 import type { ProcessMemories } from "./process-memories";
+import { buffersToTransfer } from "./machine-request";
 import type {
   MainToKernelMessage,
   KernelToMainMessage,
@@ -65,10 +66,6 @@ import { closeKernelRealmStorage, kernelRealmDestroyResult } from "./kernel-real
 import { StorageCloseLedger } from "./storage-close-ledger";
 import {
   configureRootfsOverlayFromImage,
-  isMissingPathError,
-  isRootfsMissingFileError,
-  readNamespaceFileWithRetry,
-  readNamespaceFileRangeWithRetry,
 } from "./process-lifecycle";
 import type { LaunchedImage } from "./program-launcher";
 import { ProgramRuntime } from "./program-runtime";
@@ -120,30 +117,13 @@ const framebufferMirrors = new BrowserFramebufferMirrors((pid, generation) => {
 let pcmMirror: BrowserPcmMirror | null = null;
 let pcmConnection: MessagePort | null = null;
 
-function basename(path: string): string {
-  const idx = path.lastIndexOf("/");
-  return idx >= 0 ? path.slice(idx + 1) : path;
-}
-
-function readServiceLogForProcess(argv: readonly ProcessMetadataEntry[] | undefined): string | null {
-  const name = basename(processMetadataText(argv?.[0] ?? ""));
-  const logPath = name === "nginx" ? "/var/log/nginx.log" : null;
-  if (!logPath) return null;
-  const bytes = readFileFromFs(logPath);
-  if (!bytes || bytes.byteLength === 0) return `${logPath}: <empty>`;
-  const text = new TextDecoder("utf-8", { fatal: false }).decode(bytes).trimEnd();
-  return `${logPath}:\n${text || "<empty>"}`;
-}
-
 function formatProcessFailureContext(pid: number): string {
   const info = processes.get(pid);
-  const serviceLog = readServiceLogForProcess(info?.argv);
   const syscalls = kernelWorker.dumpLastSyscalls(pid) || "<none>";
   return [
     `argv=${JSON.stringify(info?.argv.map(processMetadataText) ?? [])}`,
-    serviceLog,
     `last syscalls:\n${syscalls}`,
-  ].filter((line): line is string => line !== null).join("\n");
+  ].join("\n");
 }
 
 /** The programs of this machine; see program-runtime.ts. */
@@ -404,7 +384,6 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
       defaultThreadSlots: msg.config.defaultThreadSlots,
       kernelMaxPages: msg.config.kernelMaxPages,
       rootfsMetadataBytes: msg.config.rootfsMetadataBytes,
-      maxVfsFileReadBytes: msg.config.maxVfsFileReadBytes,
       enableSyscallLog: msg.config.enableSyscallLog,
       syscallLogPtrWidth: msg.config.syscallLogPtrWidth,
       directSyscalls: msg.config.directSyscalls,
@@ -687,106 +666,6 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
 // ── Process lifecycle callbacks ──
 
 // ── Terminate ──
-
-// Read a file out of the kernel-owned VFS and return its bytes (or null if it
-// does not exist / is not readable). Used by demos that collect artifacts a
-// process wrote (e.g. sqlite-test's result DB/logs) without sharing the live
-// VFS SharedArrayBuffer with the main thread.
-async function handleReadVfsFile(
-  msg: Extract<MainToKernelMessage, { type: "read_vfs_file" }>,
-) {
-  if (!kernelWorker?.servesRoot) { respond(msg.requestId, null); return; }
-  let releaseMutation: (() => void) | undefined;
-  try {
-    // A read can materialize a lazy file and is therefore serialized with
-    // snapshots even though an already-materialized read is non-mutating.
-    releaseMutation = rootfsSnapshotGate.beginMutation(
-      "read or materialize a rootfs file",
-    );
-    // The kernel owns `/` and the scratch mounts, including guest writes; a
-    // missing path or a non-regular file answers null, as before. The bytes
-    // come back in a fresh, non-shared buffer, so they structured-clone.
-    const data = await readNamespaceFileWithRetry(kernelWorker, msg.path);
-    if (data === null) {
-      respond(msg.requestId, null);
-      return;
-    }
-    respond(
-      msg.requestId,
-      msg.includeMode
-        ? {
-          data,
-          mode: kernelWorker.rootfsStat(msg.path).mode & FILE_MODES.S_MODE_BITS,
-        }
-        : data,
-    );
-  } catch (error) {
-    if (isRootfsMissingFileError(error)) respond(msg.requestId, null);
-    else respondError(msg.requestId, formatError(error));
-  } finally {
-    releaseMutation?.();
-  }
-}
-
-async function handleReadVfsFileRange(
-  msg: Extract<MainToKernelMessage, { type: "read_vfs_file_range" }>,
-) {
-  if (!kernelWorker?.servesRoot) { respond(msg.requestId, null); return; }
-  let releaseMutation: (() => void) | undefined;
-  try {
-    releaseMutation = rootfsSnapshotGate.beginMutation("read or materialize a rootfs file range");
-    const data = await readNamespaceFileRangeWithRetry(kernelWorker, msg.path, msg.offset, msg.length);
-    if (data === null) respond(msg.requestId, null);
-    else respondTransferredBytes(msg.requestId, data);
-  } catch (error) {
-    if (isRootfsMissingFileError(error)) respond(msg.requestId, null);
-    else respondError(msg.requestId, formatError(error));
-  } finally {
-    releaseMutation?.();
-  }
-}
-
-// Directory listing and stat are answered here for the same reason file reads
-// are: the worker owns the VFS, so the main thread asks instead of reaching in.
-async function handleReadVfsDir(
-  msg: Extract<MainToKernelMessage, { type: "read_vfs_dir" }>,
-) {
-  const vfs = io;
-  if (!vfs) { respond(msg.requestId, null); return; }
-  let releaseMutation: (() => void) | undefined;
-  try {
-    // Listing can materialize a deferred tree, so it is serialized with
-    // snapshots exactly as a file read is.
-    releaseMutation = rootfsSnapshotGate.beginMutation(
-      "list or materialize a rootfs directory",
-    );
-    respond(msg.requestId, await retryKernelEntryResult(() => kernelWorker.rootfsReadDirectory(msg.path)));
-  } catch (error) {
-    if (isMissingPathError(error)) respond(msg.requestId, null);
-    else respondError(msg.requestId, formatError(error));
-  } finally {
-    releaseMutation?.();
-  }
-}
-
-async function handleStatVfsPath(
-  msg: Extract<MainToKernelMessage, { type: "stat_vfs_path" }>,
-) {
-  const vfs = io;
-  if (!vfs) { respond(msg.requestId, null); return; }
-  let releaseMutation: (() => void) | undefined;
-  try {
-    releaseMutation = rootfsSnapshotGate.beginMutation(
-      "stat or materialize a rootfs path",
-    );
-    respond(msg.requestId, await retryKernelEntryResult(() => kernelWorker.rootfsStat(msg.path)));
-  } catch (error) {
-    if (isMissingPathError(error)) respond(msg.requestId, null);
-    else respondError(msg.requestId, formatError(error));
-  } finally {
-    releaseMutation?.();
-  }
-}
 
 // Mutate the mounted filesystem from inside its owning worker. This keeps the
 // VFS SAB off the persistent browser main thread while allowing harnesses to
@@ -1259,23 +1138,6 @@ async function handleHttpRequestMessage(msg: {
   }
 }
 
-// ── Filesystem helpers ──
-
-function readFileFromFs(path: string): ArrayBuffer | null {
-  // A diagnostic read (a service's log for a failure report): one immediate
-  // kernel entry, and any failure, including a busy entry gate, is "no log".
-  try {
-    const data = kernelWorker.rootfsInspectFile(path);
-    if (data.byteLength === 0) return null;
-    return data.buffer.slice(
-      data.byteOffset,
-      data.byteOffset + data.byteLength,
-    ) as ArrayBuffer;
-  } catch {
-    return null;
-  }
-}
-
 // ── Message dispatch ──
 
 const sw = globalThis as unknown as {
@@ -1324,12 +1186,15 @@ sw.onmessage = (e: MessageEvent) => {
         respond(msg.requestId, true);
       } catch (error) { respondError(msg.requestId, formatError(error)); }
       break;
+    case "machine_request":
+      kernelWorker.machineRequest(msg.record, (pieces, end) => post(
+        { type: "machine_answer", requestId: msg.requestId, pieces, end },
+        buffersToTransfer(pieces),
+      ));
+      break;
     case "spawn": void runtime.spawn(msg, withBrowserMitmCaEnv(msg.env ?? defaultEnv)); break;
     case "terminate_process": void runtime.terminate(msg); break;
     case "net_gateway_module": respond(msg.requestId, kernelWorker.netGatewayModule()); break;
-    case "read_vfs_file": void handleReadVfsFile(msg); break;
-    case "read_vfs_file_range": void handleReadVfsFileRange(msg); break;
-    case "read_vfs_dir": void handleReadVfsDir(msg); break;
     case "set_process_limits":
       try {
         if (!initReady || processes.size > 0) throw new Error("Process limits must be set before the first process");
@@ -1338,7 +1203,6 @@ sw.onmessage = (e: MessageEvent) => {
         respond(msg.requestId, true);
       } catch (error) { respondError(msg.requestId, formatError(error)); }
       break;
-    case "stat_vfs_path": void handleStatVfsPath(msg); break;
     case "write_vfs_file": void handleWriteVfsFile(msg); break;
     case "prepare_vfs_directory": handlePrepareVfsDirectory(msg); break;
     case "unlink_vfs_file": handleUnlinkVfsFile(msg); break;

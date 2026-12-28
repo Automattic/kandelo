@@ -7,6 +7,7 @@ import type {
   ExchangeRangeRequestMessage,
   ExchangeRequestMessage,
 } from "./exchange-host";
+import type { MachineAnswerMessage, MachineRequestMessage } from "./machine-request";
 import type { RemoteSegmentInit } from "./networking/remote-segment-port";
 import type { ForkAddressSpaceCopy } from "./process-memory";
 import type { VfsChangeEvent } from "./vfs/types";
@@ -46,7 +47,6 @@ export type {
   HttpRequestMessage,
   PrepareVfsDirectoryMessage,
   WriteVfsFileMessage,
-  ReadVfsFileRangeMessage,
   ProcEventMessage,
   AttachRemotePeerMessage,
   RemoteNetworkSnapshotMessage,
@@ -92,7 +92,6 @@ import type {
   HttpRequestMessage,
   PrepareVfsDirectoryMessage,
   WriteVfsFileMessage,
-  ReadVfsFileRangeMessage,
   ProcEventMessage,
   AttachRemotePeerMessage,
   RemoteNetworkSnapshotMessage,
@@ -153,7 +152,6 @@ export interface InitMessage {
     maxPages?: number;
     kernelMaxPages?: number;
     rootfsMetadataBytes?: number;
-    maxVfsFileReadBytes?: number;
     /**
      * Sampled live-allocation admission budget. Unmediated memory.grow can
      * cross it until the next allocation observes current byte lengths.
@@ -265,27 +263,6 @@ export interface SpawnMessage {
   maxAddr?: number;
 }
 
-/** Read one regular file through the worker-owned VFS. */
-export interface ReadVfsFileMessage {
-  type: "read_vfs_file";
-  requestId: number;
-  path: string;
-}
-
-/** List one directory through the worker-owned VFS. */
-export interface ReadVfsDirMessage {
-  type: "read_vfs_dir";
-  requestId: number;
-  path: string;
-}
-
-/** Describe one path (following symlinks) through the worker-owned VFS. */
-export interface StatVfsPathMessage {
-  type: "stat_vfs_path";
-  requestId: number;
-  path: string;
-}
-
 /** Report the display size (device pixels) of a CRTC's canvas element.
  *  Mirrors the Browser-side message. Feeds the virtual connector's
  *  PREFERRED mode and (with an OffscreenCanvas polyfill) the
@@ -344,6 +321,7 @@ export interface ExportRootfsImageToFileMessage {
 export type MainToKernelMessage =
   | InitMessage
   | ExchangeRequestMessage
+  | MachineRequestMessage
   | ExchangeRangeMessage
   | AttachRemotePeerMessage
   | RemoteNetworkSnapshotMessage
@@ -366,10 +344,6 @@ export type MainToKernelMessage =
   | ExportRootfsImageToFileMessage
   | ClipboardOfferMessage
   | ClipboardGuestWaitMessage
-  | ReadVfsFileMessage
-  | ReadVfsFileRangeMessage
-  | ReadVfsDirMessage
-  | StatVfsPathMessage
   | PrepareVfsDirectoryMessage
   | WriteVfsFileMessage
   | OwnedJobMessage
@@ -435,6 +409,7 @@ export type KernelToMainMessage =
   | InitErrorMessage
   | KernelFatalMessage
   | ResponseMessage
+  | MachineAnswerMessage
   | ExitMessage
   | StdoutMessage
   | StderrMessage

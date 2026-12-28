@@ -112,7 +112,7 @@ const kernelSpawnSource = readFileSync(
   new URL("../../crates/runtime-core/src/spawn.rs", import.meta.url),
   "utf8",
 );
-const kernelWasmApiSource = ["wasm_api.rs", "wasm_api/group_place.rs", "wasm_api/guest_call.rs", "wasm_api/program_launch.rs"].map((path) =>
+const kernelWasmApiSource = ["wasm_api.rs", "wasm_api/group_place.rs", "wasm_api/guest_call.rs", "wasm_api/machine_request.rs", "wasm_api/program_launch.rs"].map((path) =>
   readFileSync(new URL(`../../crates/kernel/src/${path}`, import.meta.url), "utf8")).join("\n");
 const legacySyscallImportsSource = readFileSync(
   new URL("../../libc/glue/syscall_imports.h", import.meta.url),

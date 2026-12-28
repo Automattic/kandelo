@@ -7,8 +7,9 @@ import { nodeDiskDirectory } from "../../src/vfs/node-overlay-storage";
 import { configureRootfsOverlayFromImage } from "../../src/process-lifecycle";
 import { StorageCloseLedger } from "../../src/storage-close-ledger";
 import { exerciseInspectionAdmission } from "./inspection-admission";
+import { readMachineFile } from "../support/machine-requests";
 
-const { imagePath, kernelWasm, directory, variant, phase } = workerData;
+const { imagePath, kernelWasm, directory, phase } = workerData;
 let descriptor: number | undefined;
 const storage = new StorageCloseLedger();
 let result: Record<string, unknown> = {};
@@ -24,8 +25,8 @@ try {
   await worker.init(kernelWasm);
   await worker.openSavedComputer(nodeDiskDirectory(join(directory, "computer"), storage),
     { requireExisting: phase === "recover", report: () => {} });
-  result = phase === "exercise" ? await exerciseInspectionAdmission(worker, variant)
-    : { marker: new TextDecoder().decode(worker.rootfsReadFile("/after-inspection-refusal")) };
+  result = phase === "exercise" ? await exerciseInspectionAdmission(worker)
+    : { marker: new TextDecoder().decode((await readMachineFile(worker, "/after-inspection-refusal")).data) };
   worker.syncRootfsPersistence();
 } catch (error) { failures.push(String(error)); }
 finally {

@@ -115,10 +115,6 @@ function signatures(
       parameters: [i32],
       result: i64,
     },
-    kernel_rootfs_inspect_directory: {
-      parameters: [pointer, i32, i32, pointer, i32],
-      result: i32,
-    },
     kernel_rootfs_storage_digest: {
       parameters: [i32, pointer, i32],
       result: i32,

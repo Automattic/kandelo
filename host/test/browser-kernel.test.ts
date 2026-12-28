@@ -14,6 +14,8 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { WASM_PAGE_SIZE } from "../src/constants";
+import { MACHINE_REQUEST } from "../src/machine-request";
+import { describeFile, readMachineRequest } from "./support/machine-requests";
 import type { HttpResponse } from "../src/networking";
 import { PERSISTENT_KERNEL_REALM_DESTROY_TIMEOUT_MS } from "../src/kernel-realm-destroy";
 
@@ -873,12 +875,24 @@ describe("BrowserKernel", () => {
 
     const readPromise = kernel.readFileFromVfs("/sqlite/testrunner.db");
     await new Promise((r) => setTimeout(r, 0));
-    const read = w.lastMessage("read_vfs_file");
-    expect(read).toBeDefined();
-    expect(read.path).toBe("/sqlite/testrunner.db");
-    const bytes = new Uint8Array([1, 2, 3]);
-    w.simulateMessage({ type: "response", requestId: read.requestId, result: bytes });
-    expect(await readPromise).toEqual(bytes);
+    const { requestId, record } = w.lastMessage("machine_request");
+    expect(readMachineRequest({ record })).toEqual({
+      kind: MACHINE_REQUEST.readFile, name: "/sqlite/testrunner.db", values: [0, 64 * 1024 * 1024, 1, 0] });
+    // The answer comes in pieces, and not all of them at once.
+    const answer = (pieces: Uint8Array[], end?: number) =>
+      w.simulateMessage({ type: "machine_answer", requestId, pieces, end });
+    answer([describeFile(0o100644, 3)]);
+    answer([new Uint8Array([1]), new Uint8Array([2])]);
+    answer([new Uint8Array([3])], 0);
+    expect(await readPromise).toEqual(new Uint8Array([1, 2, 3]));
+    for (const [end, outcome] of [[2, null], [20, null], [21, null],
+      [5, "rootfs read failed: /x (errno 5)"], [27, "use ranged reads"]] as const) {
+      const failed = kernel.readFileFromVfs("/x").catch((error: Error) => error.message);
+      await new Promise((r) => setTimeout(r, 0));
+      w.simulateMessage({ type: "machine_answer", requestId: w.lastMessage("machine_request").requestId, pieces: [], end });
+      if (outcome === null) expect(await failed).toBeNull();
+      else expect(await failed).toContain(outcome);
+    }
   });
 
   it("readDirFromVfs round-trips a path to the worker and back", async () => {
@@ -892,14 +906,17 @@ describe("BrowserKernel", () => {
 
     const listPromise = kernel.readDirFromVfs("/home/maker/mcp");
     await new Promise((r) => setTimeout(r, 0));
-    const list = w.lastMessage("read_vfs_dir");
-    expect(list).toBeDefined();
-    expect(list.path).toBe("/home/maker/mcp");
-    const entries = [
-      { name: "run_command.json", type: 8, mode: 0o100644, size: 12, uid: 0, gid: 0 },
-    ];
-    w.simulateMessage({ type: "response", requestId: list.requestId, result: entries });
-    expect(await listPromise).toEqual(entries);
+    const { requestId, record } = w.lastMessage("machine_request");
+    expect(readMachineRequest({ record })).toMatchObject({ kind: MACHINE_REQUEST.listDirectory, name: "/home/maker/mcp" });
+    const blob = (text: string) => [new Uint8Array(new Uint32Array([text.length]).buffer), new TextEncoder().encode(text)];
+    w.simulateMessage({ type: "machine_answer", requestId, end: 0, pieces: [
+      ...blob("run_command.json"), describeFile(0o100644, 12), ...blob(""),
+      ...blob("link"), describeFile(0o120777, 5), ...blob("there"),
+    ] });
+    expect(await listPromise).toEqual([
+      { name: "run_command.json", mode: 0o100644, size: 12, uid: 0, gid: 0 },
+      { name: "link", mode: 0o120777, size: 5, uid: 0, gid: 0, target: "there" },
+    ]);
   });
 
   it("subscribeVfsChanges watches a prefix in the worker and fans out matching events", async () => {
@@ -987,18 +1004,13 @@ describe("BrowserKernel", () => {
 
     const snapshotPromise = kernel.readFileSnapshotFromVfs("/php-src/generated.php");
     await new Promise((r) => setTimeout(r, 0));
-    const read = w.lastMessage("read_vfs_file");
-    expect(read).toMatchObject({
-      path: "/php-src/generated.php",
-      includeMode: true,
-    });
-    const snapshot = { data: new Uint8Array([1, 2]), mode: 0o751 };
     w.simulateMessage({
-      type: "response",
-      requestId: read.requestId,
-      result: snapshot,
+      type: "machine_answer",
+      requestId: w.lastMessage("machine_request").requestId,
+      pieces: [describeFile(0o100751, 2), new Uint8Array([1, 2])],
+      end: 0,
     });
-    expect(await snapshotPromise).toEqual(snapshot);
+    expect(await snapshotPromise).toEqual({ data: new Uint8Array([1, 2]), mode: 0o751 });
 
     const unlinkPromise = kernel.unlinkFileFromVfs("/php-src/generated.php");
     await new Promise((r) => setTimeout(r, 0));
@@ -1336,7 +1348,7 @@ describe("BrowserKernel", () => {
     }
     expect(worker.terminated).toBe(true);
     const sent = worker.sent.length;
-    await expect(kernel.readFileFromVfs("/after-destroy")).rejects.toThrow("kernel host is not accepting requests");
+    await expect(kernel.readFileFromVfs("/after-destroy")).rejects.toThrow("VFS read requires an initialized kernel");
     await expect(kernel.fetchInKernel(80, { method: "GET", url: "/after-destroy", headers: {}, body: null }))
       .rejects.toThrow("kernel host is not accepting requests");
     expect(worker.sent).toHaveLength(sent);

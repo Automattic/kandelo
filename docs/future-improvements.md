@@ -321,23 +321,6 @@ Also validate an actual mio consumer once Kandelo target selection is added;
 direct syscall probes alone do not establish that integration. Update the
 behavior matrix and support status only after the corresponding evidence.
 
-### Complete privileged inspection of kernel-generated virtual file bytes
-
-The bounded file-read audit reproduces an existing host-inspection gap:
-`readFileFromVfs("/proc/mounts")` returns `null` on the minimal checked-image
-fixture even though native namespace stat recognizes procfs. The Rust
-`inspect_namespace_read_file` dispatches bytes to tmpfs, rootfs or a foreign
-host handle, but does not dispatch procfs to its existing native renderer.
-Guest procfs reads have a separate implementation; this is not evidence that
-guest reads fail or that procfs content should be stored in OPFS.
-
-Complete that native dispatch and test host inspection against the same
-authoritative virtual content as guest reads on Node and browser. Do not
-synthesize procfs strings in TypeScript or treat a zero stat size as EOF:
-generated files can produce nonempty content. Preserve ordinary-file bounds,
-resource errors and namespace permissions. The bounded collector has separate
-zero-size-hint and short-read coverage; that does not close this dispatch gap.
-
 ### Finish general resource admission and lifecycle hardening
 
 The persistence memory audit exposed broader kernel and host ownership work.

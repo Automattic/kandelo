@@ -25558,7 +25558,9 @@ pub(crate) mod tests {
         /// Rootfs overlay content byte-leaves keyed by blob id, served by
         /// `fetch_deferred` for `test:blob/<id>` URIs (the one host op a
         /// host-backed rootfs base file legitimately uses).
-        base_blobs: std::collections::HashMap<u64, Vec<u8>>,
+        pub(crate) base_blobs: std::collections::HashMap<u64, Vec<u8>>,
+        /// The bytes of `base_blobs` are still on their way.
+        pub(crate) blobs_pending: bool,
         /// Recorded `(pid, crtc_id, fb_id)` for every `kms_set_fb` call so
         /// SETCRTC/PAGE_FLIP scanout latching can be asserted against.
         /// Status every DRI/GL cleanup import answers. Defaults to COMPLETE.
@@ -25687,6 +25689,7 @@ pub(crate) mod tests {
                 append_foreign_bytes: 0,
                 prepared_exec_bytes: None,
                 base_blobs: std::collections::HashMap::new(),
+                blobs_pending: false,
                 dri_cleanup_status: 0,
                 dri_cleanup_calls: Vec::new(),
             }
@@ -26226,6 +26229,9 @@ pub(crate) mod tests {
                 .and_then(|s| s.strip_prefix("test:blob/"))
                 .and_then(|s| s.parse().ok())
                 .ok_or(Errno::EIO)?;
+            if self.blobs_pending {
+                return Err(Errno::EAGAIN);
+            }
             let data = self.base_blobs.get(&blob_id).ok_or(Errno::EIO)?;
             let start = offset as usize;
             if start >= data.len() {

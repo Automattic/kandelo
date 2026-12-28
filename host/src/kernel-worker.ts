@@ -70,19 +70,19 @@ import { ABI_VERSION, ERRNO, KGPU_OUTBOX_CAPACITY } from "./generated/abi";
 import type { KgpuReadback } from "./kgpu/protocol";
 import { KgpuHost, type GpuDeviceState, type KgpuFrameStats, type KgpuHostStatus } from "./kgpu/kgpu-host";
 import { isProcessMemoryCreatorAdmissionClosed } from "./process-memory-creator-gate";
-import { selectRootfsHostMetadataBytes, selectRootfsIoBytes, selectRootfsMetadataBytes, selectVfsFileReadBytes } from "./runtime-memory-profile";
+import { selectRootfsHostMetadataBytes, selectRootfsIoBytes, selectRootfsMetadataBytes } from "./runtime-memory-profile";
 import { StorageMemoryBudget, type StorageMetadataMap } from "./vfs/storage-memory-budget";
 import { isImageIntegrity, sha256Words, type ImageIntegrity } from "./vfs/image-integrity";
 import { NoValidOverlayGenerationError, OlderComputerError, type SavedComputerOptions, UnconfirmedDiskError, UnfinishedDiskError } from "./vfs/saved-computer";
 import { type DiskDirectory, DiskFiles } from "./vfs/disk-files";
-import { decodeInspectionDirectory, decodeInspectionStat, decodeInspectionResourceLimits } from "./vfs/rootfs-inspection";
+import { decodeInspectionResourceLimits } from "./vfs/rootfs-inspection";
 import {
   materializeTemporaryImage, memoryImageStorage, reportImageHashing, reportImageWrites,
   type StagedRootfsImageStorage, type StagedRootfsImageProgress, type TemporaryImageStorage,
 } from "./vfs/staged-rootfs-image";
-import type { VfsDirEntrySnapshot, VfsPathStat } from "./vfs/vfs";
-import { assertVfsFileRange } from "./vfs/file-range";
-import { FileReadBuffer, FileReadBufferError } from "./vfs/file-read-buffer";
+import {
+  encodeMachineRequest, MACHINE_REQUEST, MachineRequestError, readFileAnswer, type MachineAnswerListener,
+} from "./machine-request";
 
 import { LongTimeouts } from "./long-timeout";
 import {
@@ -163,7 +163,6 @@ import {
 import { type KernelExecContentIdentity, WasmModuleCache } from "./wasm-module-cache";
 import { RetirementChecksService } from "./retirement-checks-service";
 import { SharedLibraries } from "./shared-libraries";
-import { readRootfsFileWithRetry } from "./process-lifecycle";
 import {
   describeHttpRequest,
   httpRequestFailure,
@@ -220,7 +219,6 @@ import {
   CHANNEL_REQUEST_FLAG_CANCELLATION_POINT,
   CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED,
   CHANNEL_REQUEST_FLAGS_KNOWN_MASK,
-  FILE_MODES,
   CHANNEL_REQUEST_FLAG_OPAQUE_RECORD,
   HOST_INTERCEPTED_SYSCALLS,
   HOST_RAW_SYSCALLS,
@@ -274,7 +272,6 @@ import {
   PROCESS_SNAPSHOT_VSIZE_OFFSET,
   type ProcessForkMode,
   SIGNAL_ACTION_RESTART,
-  STRUCT_SIZE_WASM_STAT,
   SYSCALL_ARGS,
   WAKEUP_EVENT_FIELDS,
   WAKEUP_EVENT_RECORD_BYTES,
@@ -285,6 +282,7 @@ import {
   KERNEL_FINAL_EAGAIN_ERRNO,
   KERNEL_WAIT_PARKED_ERRNO,
   DEVICE_NOTICE_WIRE,
+  MACHINE_REQUEST_WIRE,
   KGPU_EXTENT_SIZE,
   KGPU_HOST_CONTRACT,
   KGPU_RECORD_FIELDS,
@@ -1617,7 +1615,7 @@ export class CentralizedKernelWorker {
     version: (path) => retryKernelEntryResult(() => this.rootfsFileVersion(path)),
     // Without the allowance for whole-file reads, as for programs: the process
     // that loads the library has read the same file.
-    read: (path) => readRootfsFileWithRetry(this, path),
+    read: (path) => this.#readWholeFile(path),
     admitTranslation: (digest) => retryKernelEntryResult(() => this.admitLibraryTranslation(digest)),
   }, async (library) => await this.#retirementChecks?.service
     .rewrite(library, { wide: detectPtrWidth(library) === 8 }));
@@ -3366,9 +3364,8 @@ export class CentralizedKernelWorker {
 
   /**
    * The next settlement of a deferred `/` resource, or `null` when the kernel
-   * has nothing under way. A host-side reader that got `EAGAIN` from
-   * {@link rootfsReadFile} or an exec-target read awaits this instead of
-   * polling a timer. The wait ends by itself: the kernel gives up on a silent
+   * has nothing under way. A host-side reader that got `EAGAIN` from an
+   * exec-target read awaits this instead of polling a timer. The wait ends by itself: the kernel gives up on a silent
    * source, and checking runs in bounded steps. `withinMs` ends it earlier,
    * for a caller that has something else to look after.
    */
@@ -3384,170 +3381,6 @@ export class CentralizedKernelWorker {
       this.#deferredWaiters.add(settle);
       if (withinMs !== undefined) timer = this.#registerTimeout(settle, withinMs);
     });
-  }
-
-  /**
-   * Read the entire rootfs file at `path` through the in-kernel overlay. The
-   * host has no `/` mount, so this is how it reads authoritative `/` bytes:
-   * copy-on-written bytes come straight from the overlay, an unmodified base
-   * file's bytes from the image window (or, for a deferred file, the deferred
-   * provider).
-   * Runs in one kernel entry, reading region-sized chunks. Throws
-   * `KernelScratchError` (POSIX errno) on failure, or `KernelReentrantEntryError`
-   * if a kernel entry is already active (the RPC caller retries).
-   */
-  rootfsReadFile(path: string): Uint8Array<ArrayBuffer> {
-    return this.#rootfsReadFileExport(path, 0, Number.POSITIVE_INFINITY, MAX_REPORTABLE_TRANSFER_BYTES, ERRNO.EFBIG);
-  }
-
-  rootfsInspectFile(path: string): Uint8Array<ArrayBuffer> {
-    return this.#rootfsReadFileExport(path);
-  }
-
-  rootfsInspectFileRange(path: string, offset: number, length: number): Uint8Array<ArrayBuffer> {
-    assertVfsFileRange(offset, length);
-    return this.#rootfsReadFileExport(path, offset, length, length);
-  }
-
-  #rootfsReadFileExport(
-    path: string,
-    initialOffset = 0,
-    maxBytes = Number.POSITIVE_INFINITY,
-    resultLimit = selectVfsFileReadBytes(this.config.maxVfsFileReadBytes, this.config.kernelMaxPages),
-    overflowErrno: number = ENOMEM,
-  ): Uint8Array<ArrayBuffer> {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (path.length > POSIX_PATH_MAX_BYTES) {
-      throw new KernelScratchError("rootfs read path too long", ENAMETOOLONG);
-    }
-    const encodedPath = new TextEncoder().encode(path);
-    const pathLen = encodedPath.byteLength;
-    if (pathLen > POSIX_PATH_MAX_BYTES) {
-      throw new KernelScratchError("rootfs read path too long", ENAMETOOLONG);
-    }
-    let output = new Uint8Array(0);
-    // A routine errno (ENOENT/EISDIR) must NOT throw inside the ingress — a
-    // throw there is treated as a fatal kernel fault. Capture it and raise it
-    // after the entry returns.
-    let failErrno = 0;
-    let failureMessage = "";
-    this.#runImmediateKernelEntry(
-      "kernel rootfs read file",
-      (entry) => {
-        if (
-          typeof entry.instance.exports.kernel_rootfs_inspect_read_file !== "function"
-        ) {
-          failErrno = ENOSYS;
-          return undefined;
-        }
-        const region = this.#requireMainScratchRegion();
-        const bufferCap = region.capacity - pathLen;
-        if (bufferCap <= 0) {
-          failErrno = ENAMETOOLONG;
-          return undefined;
-        }
-        let hint = 0;
-        if (!Number.isFinite(maxBytes)) {
-          const statOffset = Math.ceil(pathLen / 8) * 8;
-          if (statOffset + STRUCT_SIZE_WASM_STAT > region.capacity) {
-            failErrno = ENAMETOOLONG;
-            return undefined;
-          }
-          region.withLease(lease => {
-            lease.copyFrom(encodedPath, 0, 0, pathLen);
-            const result = this.#invokeEntryScratchExport(entry, lease, "kernel_rootfs_inspect_stat", [
-              lease.exportPointer(0, pathLen), pathLen,
-              lease.exportPointer(statOffset, STRUCT_SIZE_WASM_STAT), STRUCT_SIZE_WASM_STAT,
-            ]);
-            if (result !== 0) {
-              failErrno = Number.isSafeInteger(result) && result < 0 ? -result : EIO;
-              return;
-            }
-            try {
-              const stat = decodeInspectionStat(lease.dataView(statOffset, STRUCT_SIZE_WASM_STAT));
-              if ((stat.mode & FILE_MODES.S_IFMT) !== FILE_MODES.S_IFREG) {
-                failErrno = (stat.mode & FILE_MODES.S_IFMT) === FILE_MODES.S_IFDIR ? ERRNO.EISDIR : EINVAL;
-                return;
-              }
-              hint = stat.size;
-            } catch (error) {
-              if (!(error instanceof KernelScratchError)) throw error;
-              failErrno = error.errno;
-            }
-          });
-          if (failErrno !== 0) return undefined;
-        }
-        let destination: FileReadBuffer;
-        try { destination = new FileReadBuffer(resultLimit, hint, overflowErrno); }
-        catch (error) {
-          if (!(error instanceof FileReadBufferError)) throw error;
-          failErrno = error.errno;
-          failureMessage = error.message;
-          return undefined;
-        }
-        let fileOffset = initialOffset;
-        let total = 0;
-        for (;;) {
-          const remaining = maxBytes - total;
-          if (remaining <= 0) break;
-          const chunkCap = Math.min(bufferCap, remaining, resultLimit - total + 1);
-          const res: { errno: number; bytes: Uint8Array | null } =
-            region.withLease((lease) => {
-              lease.copyFrom(encodedPath, 0, 0, pathLen);
-              const pathPtr = lease.exportPointer(0, pathLen);
-              const bufPtr = lease.exportPointer(pathLen, chunkCap);
-              const result = this.#invokeEntryScratchExport(
-                entry,
-                lease,
-                "kernel_rootfs_inspect_read_file",
-                [
-                  pathPtr,
-                  pathLen,
-                  fileOffset >>> 0,
-                  Math.floor(fileOffset / 0x1_0000_0000),
-                  bufPtr,
-                  chunkCap,
-                ],
-              );
-              if (!Number.isSafeInteger(result) || result > chunkCap) return { errno: EIO, bytes: null };
-              if (result < 0) return { errno: -result, bytes: null };
-              try { return { errno: 0, bytes: result === 0 ? null : lease.copyOut(pathLen, result) }; }
-              catch (error) {
-                if (!(error instanceof RangeError)) throw error;
-                return { errno: ENOMEM, bytes: null };
-              }
-            });
-          if (res.errno !== 0) {
-            failErrno = res.errno;
-            break;
-          }
-          if (res.bytes === null) break;
-          try { destination.append(res.bytes); }
-          catch (error) {
-            if (!(error instanceof FileReadBufferError)) throw error;
-            failErrno = error.errno;
-            failureMessage = error.message;
-            break;
-          }
-          fileOffset += res.bytes.byteLength;
-          total += res.bytes.byteLength;
-        }
-        if (failErrno === 0) {
-          output = destination.finish();
-        }
-        return undefined;
-      },
-    );
-    if (failErrno !== 0) {
-      // The path and errno are in the message because this error crosses the
-      // worker boundary as text: without them every failed read looks alike.
-      // The message still begins "rootfs read failed" for callers matching it.
-      throw new KernelScratchError(
-        `rootfs read failed: ${path} (errno ${failErrno})${failureMessage ? `: ${failureMessage}` : ""}`,
-        failErrno,
-      );
-    }
-    return output;
   }
 
   /** The image as bytes. Nothing may run meanwhile. */
@@ -3845,54 +3678,74 @@ export class CentralizedKernelWorker {
     }
   }
 
+  /** Whoever waits for more of an answer, by the kernel's number for the request. */
+  readonly #machineAnswers = new Map<number, MachineAnswerListener>();
+  #lastMachineRequest = 0;
+
   /**
-   * Return the mode bits (type + permissions) of the rootfs entry at `path`
-   * through the kernel's rootfs, for `read_vfs_file`'s includeMode variant.
-   * Throws `KernelScratchError` (POSIX errno) on failure.
+   * Pass a request of the machine's owner to the kernel, which alone reads it
+   * (machine-request.ts), and the pieces of its answer to `listener`.
    */
-  rootfsStatMode(path: string): number {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    const encodedPath = new TextEncoder().encode(path);
-    const pathLen = encodedPath.byteLength;
-    if (pathLen > POSIX_PATH_MAX_BYTES) {
-      throw new KernelScratchError("rootfs stat path too long", ENAMETOOLONG);
-    }
-    let mode = 0;
-    let failErrno = 0;
-    this.#runImmediateKernelEntry("kernel rootfs stat mode", (entry) => {
-      if (
-        typeof entry.instance.exports.kernel_rootfs_stat_mode !== "function"
-      ) {
-        failErrno = ENOSYS;
-        return undefined;
-      }
-      const region = this.#requireMainScratchRegion();
-      if (pathLen > region.capacity) {
-        failErrno = ENAMETOOLONG;
-        return undefined;
-      }
-      const result = region.withLease((lease) => {
-        lease.copyFrom(encodedPath, 0, 0, pathLen);
-        const pathPtr = lease.exportPointer(0, pathLen);
-        return this.#invokeEntryScratchExport(
-          entry,
-          lease,
-          "kernel_rootfs_stat_mode",
-          [pathPtr, pathLen],
-        );
-      });
-      if (!Number.isSafeInteger(result) || result < 0) {
-        failErrno =
-          Number.isSafeInteger(result) && result < 0 ? -result : EIO;
-      } else {
-        mode = result;
-      }
+  machineRequest(record: Uint8Array, listener: MachineAnswerListener): void {
+    const id = this.#lastMachineRequest = (this.#lastMachineRequest + 1) >>> 0;
+    this.#runOrDeferKernelEntry("machine request", (entry) => {
+      this.#takeMachineAnswerWithinKernelEntry(id, listener, entry, record);
       return undefined;
     });
-    if (failErrno !== 0) {
-      throw new KernelScratchError("rootfs stat failed", failErrno);
+  }
+
+  /** Take what there is of an answer. A notice says when there is more. */
+  #takeMachineAnswerWithinKernelEntry(
+    id: number, listener: MachineAnswerListener, entry: KernelWorkerEntryContext, record?: Uint8Array,
+  ): void {
+    const pieces: Uint8Array<ArrayBuffer>[] = [];
+    let end: number | undefined;
+    const region = this.#requireMainScratchRegion();
+    const { capacity } = region;
+    if (record !== undefined && record.byteLength > capacity) {
+      entry.deferObserverEffect(() => { listener([], ERRNO.E2BIG); });
+      return;
     }
-    return mode;
+    region.withLease((lease) => {
+      let result: number | undefined;
+      if (record !== undefined) {
+        lease.copyFrom(record, 0, 0, record.byteLength);
+        result = this.#invokeEntryScratchExport(entry, lease, "kernel_machine_request",
+          [id, record.byteLength, lease.exportPointer(0, capacity), capacity]);
+      }
+      for (;;) {
+        result ??= this.#invokeEntryScratchExport(entry, lease, "kernel_machine_answer",
+          [id, lease.exportPointer(0, capacity), capacity]);
+        if (result < 0) {
+          if (result !== -EAGAIN) end = -result;
+          return;
+        }
+        const count = result & ~MACHINE_REQUEST_WIRE.last;
+        if (count > 0) pieces.push(lease.copyOut(0, count));
+        if (count !== result) {
+          end = 0;
+          return;
+        }
+        result = undefined;
+      }
+    });
+    if (end === undefined) this.#machineAnswers.set(id, listener);
+    else this.#machineAnswers.delete(id);
+    entry.deferObserverEffect(() => { listener(pieces, end); });
+  }
+
+  /** Read a file of the machine for this Worker, or null if there is none. */
+  #readWholeFile(path: string): Promise<Uint8Array<ArrayBuffer> | null> {
+    const record = encodeMachineRequest(MACHINE_REQUEST.readFile, path, [0, MAX_REPORTABLE_TRANSFER_BYTES, 1]);
+    const all: Uint8Array[] = [];
+    return new Promise((resolve, reject) => {
+      this.machineRequest(record, (pieces, end) => {
+        all.push(...pieces);
+        if (end === 0) resolve(readFileAnswer(all).data);
+        else if (end === ERRNO.ENOENT || end === ERRNO.ENOTDIR || end === ERRNO.EISDIR) resolve(null);
+        else if (end !== undefined) reject(new MachineRequestError(`rootfs read failed: ${path} (errno ${end})`, end));
+      });
+    });
   }
 
   /** The kernel's version of a file everyone may read, or 0 when it has none. */
@@ -3930,37 +3783,6 @@ export class CentralizedKernelWorker {
       return undefined;
     });
     return admitted;
-  }
-
-  /** Inspect the authoritative namespace, including kernel scratch mounts. */
-  rootfsStat(path: string): VfsPathStat {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    const encoded = new TextEncoder().encode(path);
-    if (encoded.length >= POSIX_PATH_MAX_BYTES) {
-      throw new KernelScratchError("Inspection path too long", ENAMETOOLONG);
-    }
-    let statBytes: Uint8Array | undefined;
-    let failErrno = 0;
-    this.#runImmediateKernelEntry("inspect filesystem stat", (entry) => {
-      const region = this.#requireMainScratchRegion();
-      const outputOffset = Math.ceil(encoded.length / 8) * 8;
-      region.withLease((lease) => {
-        lease.copyFrom(encoded, 0, 0, encoded.length);
-        const result = this.#invokeEntryScratchExport(entry, lease, "kernel_rootfs_inspect_stat", [
-          lease.exportPointer(0, encoded.length), encoded.length,
-          lease.exportPointer(outputOffset, STRUCT_SIZE_WASM_STAT), STRUCT_SIZE_WASM_STAT,
-        ]);
-        if (result !== 0) {
-          failErrno = Number.isSafeInteger(result) && result < 0 ? -result : EIO;
-          return;
-        }
-        statBytes = lease.copyOut(outputOffset, STRUCT_SIZE_WASM_STAT);
-      });
-      return undefined;
-    });
-    // Routine errno must leave the ingress before becoming a host exception.
-    if (failErrno !== 0) throw new KernelScratchError("Filesystem stat failed", failErrno);
-    return decodeInspectionStat(new DataView(statBytes!.buffer, statBytes!.byteOffset, statBytes!.byteLength));
   }
 
   #vfsChangeListeners = new Map<string, Set<(event: VfsChangeEvent) => void>>();
@@ -4043,24 +3865,8 @@ export class CentralizedKernelWorker {
     });
   }
 
-  rootfsReadDirectory(path: string): VfsDirEntrySnapshot[] {
-    return this.#readRootfsInspectionSnapshot(path, decodeInspectionDirectory);
-  }
-
   rootfsLazyResourceLimits(budget = this.#rootfsTransportMetadata): StorageMetadataMap<string, number> {
-    return this.#readRootfsInspectionSnapshot(undefined, bytes => decodeInspectionResourceLimits(bytes, budget), budget);
-  }
-
-  #readRootfsInspectionSnapshot<Result>(
-    path: string | undefined,
-    decode: (bytes: Uint8Array) => Result,
-    budget = this.#rootfsTransportMetadata,
-  ): Result {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    const encoded = new TextEncoder().encode(path ?? "");
-    if (encoded.length >= POSIX_PATH_MAX_BYTES) {
-      throw new KernelScratchError("Inspection path too long", ENAMETOOLONG);
-    }
     const chunks: Uint8Array[] = [];
     const admission = budget.reserve(0);
     let offset = 0;
@@ -4071,38 +3877,27 @@ export class CentralizedKernelWorker {
     try {
       this.#runImmediateKernelEntry("inspect filesystem metadata", (entry) => {
         const region = this.#requireMainScratchRegion();
-        const outputOffset = Math.ceil(encoded.length / 8) * 8;
-        const capacity = region.capacity - outputOffset;
-        if (capacity <= 0) throw new KernelScratchError("Inspection scratch capacity", EIO);
+        const { capacity } = region;
         region.withLease((lease) => {
-          lease.copyFrom(encoded, 0, 0, encoded.length);
           for (;;) {
-            const output = lease.exportPointer(outputOffset, capacity);
-            const result = path === undefined
-              ? this.#invokeEntryScratchExport(entry, lease, "kernel_rootfs_lazy_resource_limits", [offset, output, capacity])
-              : this.#invokeEntryScratchExport(entry, lease, "kernel_rootfs_inspect_directory", [
-                  lease.exportPointer(0, encoded.length), encoded.length, offset, output, capacity,
-                ]);
+            const output = lease.exportPointer(0, capacity);
+            const result = this.#invokeEntryScratchExport(entry, lease, "kernel_rootfs_lazy_resource_limits", [offset, output, capacity]);
             if (!Number.isSafeInteger(result) || result < 0 || result > capacity) {
               failErrno = Number.isSafeInteger(result) && result < 0 ? -result : EIO;
               break;
             }
             if (result === 0) break;
-            try { admission.resize((offset + result) * (path === undefined ? 2 : 4)); }
+            try { admission.resize((offset + result) * 2); }
             catch (error) {
               if (!(error instanceof Error) || !("code" in error) || error.code !== "ENOMEM"
                 || !("errno" in error) || error.errno !== ENOMEM) throw error;
-              const cancelOutput = lease.exportPointer(outputOffset, capacity);
-              const cancelled = path === undefined
-                ? this.#invokeEntryScratchExport(entry, lease, "kernel_rootfs_lazy_resource_limits", [0xffff_ffff, cancelOutput, capacity])
-                : this.#invokeEntryScratchExport(entry, lease, "kernel_rootfs_inspect_directory", [
-                    lease.exportPointer(0, encoded.length), encoded.length, 0xffff_ffff, cancelOutput, capacity,
-                  ]);
+              const cancelOutput = lease.exportPointer(0, capacity);
+              const cancelled = this.#invokeEntryScratchExport(entry, lease, "kernel_rootfs_lazy_resource_limits", [0xffff_ffff, cancelOutput, capacity]);
               if (cancelled !== 0) throw new Error(`Filesystem inspection cancellation failed: ${cancelled}`);
               admissionFailure = error;
               break;
             }
-            chunks.push(lease.copyOut(outputOffset, result));
+            chunks.push(lease.copyOut(0, result));
             offset += result;
             if (offset > 0xffff_ffff) { failErrno = ERRNO.EOVERFLOW; break; }
           }
@@ -4114,7 +3909,7 @@ export class CentralizedKernelWorker {
       const bytes = new Uint8Array(offset);
       let at = 0;
       for (const chunk of chunks) { bytes.set(chunk, at); at += chunk.length; }
-      return decode(bytes);
+      return decodeInspectionResourceLimits(bytes, budget);
     } finally { admission.release(); }
   }
 
@@ -13153,6 +12948,15 @@ export class CentralizedKernelWorker {
           entry.deferProtocolEffect(() => {
             this.#runOrDeferKernelEntry("HTTP request progress", (next) => {
               this.#continueHttpRequestWithinKernelEntry(id, next);
+              return undefined;
+            });
+            return undefined;
+          });
+        } else if (kind === kinds.machineRequest) {
+          entry.deferProtocolEffect(() => {
+            this.#runOrDeferKernelEntry("machine request progress", (next) => {
+              const listener = this.#machineAnswers.get(id);
+              if (listener !== undefined) this.#takeMachineAnswerWithinKernelEntry(id, listener, next);
               return undefined;
             });
             return undefined;

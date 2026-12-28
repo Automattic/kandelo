@@ -87,6 +87,7 @@ pub mod kmsg;
 pub mod kmsg_device;
 pub mod side_module_variant;
 pub mod lock;
+pub mod machine_request;
 pub mod memory;
 pub mod memory_group;
 pub mod memgroup;
