@@ -23,6 +23,9 @@ self.onmessage = async (event: MessageEvent<{ name: string; mode: "write" | "ver
       return;
     }
     const size = storage.len();
+    const files = opfsDiskDirectory(name);
+    const room = [await files.hasRoom(storage, 1 << 20), await files.hasRoom(storage, 2 ** 50)];
+    const sizeAfterwards = storage.len();
     const header = new Uint8Array(4);
     const tail = new Uint8Array(3);
     storage.readExactAt(0, header);
@@ -35,7 +38,7 @@ self.onmessage = async (event: MessageEvent<{ name: string; mode: "write" | "ver
     storage.close();
     storage = null;
     await remove();
-    self.postMessage({ type: "result", size, truncatedSize, header: [...header], tail: [...tail] });
+    self.postMessage({ type: "result", size, room, sizeAfterwards, truncatedSize, header: [...header], tail: [...tail] });
   } catch (error) {
     const opened = storage;
     if (opened !== null) ignoreFailure(() => opened.close());

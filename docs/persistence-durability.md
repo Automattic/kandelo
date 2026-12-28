@@ -463,6 +463,22 @@ both controls and the mount select the new volume, the worker closes the
 previous handles and removes their files. Compaction requires space
 for the candidate alongside the source.
 
+So a disk that fills the last space can never be compacted again. To avoid
+that, the kernel asks its host for room when the computer runs and after every
+16 MiB that the disk grew. It wants room for two copies of the live data with
+64 MiB to spare for each. With less, it compacts if that gives back at least
+16 MiB and an eighth of the live data. When there is no room for even one copy,
+or storage refused a write, the host hears so (`host_disk_storage`), and hears
+again when there is room; the kernel asks every 30 seconds until then. The
+Kandelo page shows this with a link to the Library, where computers can be
+deleted. It deletes nothing itself.
+
+A browser has no single answer to that question. Chromium refuses to make a file
+longer at its real limit, while `navigator.storage.estimate()` still shows free
+space there. WebKit makes the file longer, raises the quota if it can, and shows
+in the estimate when it cannot. So the host makes the file longer and shorter
+again, and looks at both. On Node it asks the directory's file system.
+
 OPFS is local to a browser origin/profile. Browser eviction, explicit site
 data removal, private-browsing lifecycle or profile/device loss can remove
 it. The source candidate does not promise eviction immunity or a successful
@@ -487,7 +503,7 @@ report open workload failures separately from historical evidence.
 | Computers from an earlier version | The same Rust tests, `host/test/saved-computer.test.ts` and `apps/browser-demos/test/partial-image.spec.ts` check that an older computer is refused and that its files stay. |
 | Cancellation and uncertain owners | `host/test/storage-close-ledger.test.ts`, the composer and image-stager client tests and `apps/browser-demos/test/persistent-boot-quarantine.spec.ts` cover draining admitted work, failed close, superseded boots and retained ownership. A timeout never grants reuse authority. |
 | Block checking and large images | `crates/runtime-core/src/kifs_v3/tests.rs`, `apps/browser-demos/test/kifs-v3-image.spec.ts`, the boot-I/O tests and `host/test/saved-computer-pressure.test.ts` cover damaged input, demand reads, bounded caches and larger-than-kernel images. Opening a disk is not a complete scrub of untouched blocks. |
-| Host quota | Storage fault tests cover injected `ENOSPC` on Node and OPFS. `apps/browser-demos/test/persistent-browser-quota.spec.ts` additionally exercises Chromium's native quota manager. Neither fills the device's physical disk. |
+| Host quota | Storage fault tests cover injected `ENOSPC` on Node and OPFS. `apps/browser-demos/test/persistent-browser-quota.spec.ts` additionally exercises Chromium's native quota manager. `apps/browser-demos/test/opfs-overlay-storage.spec.ts` asks all three browsers whether there is room, and `apps/browser-demos/test/saved-computer-page.spec.ts` checks the notice on the page. None fills the device's physical disk. |
 | Application recovery | `apps/browser-demos/test/resizable-persistence-wordpress.spec.ts` exercises posts, uploaded bytes and stable media URLs with the source route unavailable. Chromium browser-process crashes and Firefox/WebKit page reloads are reported separately. The mixed workload adds namespace changes and a 32 MiB distinct-block working set. Historical workload cohorts do not replace a run of the current source; the manual checkpoint workflow is no longer part of these checks. |
 | Persistent POSIX parity | The saved-computer guest fixtures and persistent conformance runners cover namespace, inode, size, mapping and sync behavior. Full current-source release acceptance must identify the exact conformance selection, expected failures and skips rather than treating a demo as POSIX proof. |
 

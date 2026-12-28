@@ -11,7 +11,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result, bail, ensure};
 use wasm_posix_shared::Errno;
-use wasm_posix_shared::disk_contract::{DONE_MOUNTED, DONE_OLDER_FORMAT, DONE_STOPPED};
+use wasm_posix_shared::disk_contract::{DONE_MOUNTED, DONE_OLDER_FORMAT, DONE_STOPPED, STORAGE_ENOUGH, STORAGE_LOW};
 use wasmtime::{Caller, Instance, Linker, Store};
 
 use crate::{KernelHost, check, read, write};
@@ -21,6 +21,7 @@ enum Ask {
     Remove(String),
     List,
     LoadImage,
+    Room(u64),
 }
 
 #[derive(Default)]
@@ -63,6 +64,10 @@ impl Disk {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
                 _ => Ok(0),
             },
+            Ask::Room(bytes) => {
+                let space = rustix::fs::statvfs(&self.directory)?;
+                if space.f_bavail.saturating_mul(space.f_frsize) >= bytes { Ok(0) } else { Err(io::ErrorKind::StorageFull.into()) }
+            }
             Ask::List | Ask::LoadImage => unreachable!("answered in `pump`"),
         }
     }
@@ -142,6 +147,7 @@ pub fn pump(store: &mut Store<KernelHost>, kernel: &Instance, scratch: u32) -> R
                 Ok(handle) => handle as i32,
                 // The usual answer for a file the disk does not have.
                 Err(error) if error.kind() == io::ErrorKind::NotFound => -(Errno::ENOENT as i32),
+                Err(error) if error.kind() == io::ErrorKind::StorageFull => -(Errno::ENOSPC as i32),
                 Err(error) => errno(error),
             },
         };
@@ -190,6 +196,9 @@ pub fn link(linker: &mut Linker<KernelHost>) -> Result<()> {
     })?;
     linker.func_wrap("env", "host_disk_load_image", |mut kernel: Kernel<'_>, request: u32| {
         kernel.data_mut().disk.asked.push_back((request, Ask::LoadImage));
+    })?;
+    linker.func_wrap("env", "host_disk_room", |mut kernel: Kernel<'_>, request: u32, _handle: u32, bytes: i64| {
+        kernel.data_mut().disk.asked.push_back((request, Ask::Room(bytes as u64)));
     })?;
     linker.func_wrap("env", "host_disk_len", |kernel: Kernel<'_>, handle: u32| -> i64 {
         let length = kernel.data().disk.file(handle).and_then(|file| file.metadata());
@@ -241,6 +250,11 @@ pub fn link(linker: &mut Linker<KernelHost>) -> Result<()> {
             Ok(())
         },
     )?;
+    linker.func_wrap("env", "host_disk_storage", |left: u32| match left {
+        STORAGE_ENOUGH => eprintln!("host-native: the saved computer has enough storage again"),
+        STORAGE_LOW => eprintln!("host-native: storage for the saved computer is running low"),
+        _ => eprintln!("host-native: storage for the saved computer is full"),
+    })?;
     linker.func_wrap(
         "env",
         "host_disk_done",

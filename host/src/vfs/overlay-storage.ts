@@ -44,10 +44,9 @@ function storageError(code: "EBADF" | "EIO" | "ENOSPC" | "EOVERFLOW"): Error & {
 }
 
 function opfsStorageError(error: unknown): unknown {
-  if (error instanceof DOMException && error.name === "QuotaExceededError") {
-    return storageError("ENOSPC");
-  }
-  return error;
+  // Firefox has an exception of its own, not a DOMException, for a device without space.
+  const name = (error as { name?: unknown } | null)?.name;
+  return name === "QuotaExceededError" || name === "NS_ERROR_FILE_NO_DEVICE_SPACE" ? storageError("ENOSPC") : error;
 }
 
 function checkedPosition(offset: HostFileOffset, length: number): number {
@@ -190,6 +189,25 @@ export function opfsDiskDirectory(name: string, closeLedger?: StorageCloseLedger
         if (!(error instanceof DOMException && error.name === "NotFoundError")) throw error;
       }
     },
+    async hasRoom(file, bytes) {
+      // Chromium refuses to make a file longer at its real limit, where its
+      // estimate still shows free space. WebKit makes it longer, raises the
+      // quota if it can, and shows in the estimate when it cannot. So make the
+      // file longer and shorter again, and look at both. The usage is from
+      // before: the browser may count the longer file for a while.
+      const { usage = 0 } = await navigator.storage.estimate();
+      const length = file.len();
+      try {
+        file.truncate(length + bytes);
+      } catch (error) {
+        if ((error as { code?: unknown }).code === "ENOSPC") return false;
+        throw error;
+      } finally {
+        file.truncate(length);
+      }
+      const { quota = Infinity } = await navigator.storage.estimate();
+      return quota - usage >= bytes;
+    },
   };
 }
 
@@ -220,9 +238,8 @@ export class OpfsOverlayStorageFile implements PersistentOverlayStorage {
       return await OpfsOverlayStorageFile.openHandle(file, closeLedger);
     } catch (error) {
       if (!create && stage === "file" && error instanceof DOMException && error.name === "NotFoundError") return null;
-      if (error instanceof DOMException && error.name === "QuotaExceededError") {
-        throw opfsStorageError(error);
-      }
+      const known = opfsStorageError(error);
+      if (known !== error) throw known;
       throw new Error(`persistent overlay OPFS ${stage}: ${error}`);
     }
   }

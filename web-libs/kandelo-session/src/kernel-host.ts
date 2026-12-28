@@ -365,6 +365,9 @@ export interface KernelLike {
    * when it materializes content on first exec/open.
    */
   subscribeLazyDownloads?(cb: (event: LazyDownloadEvent) => void): () => void;
+  /** What is left of the room for a saved computer's disk. */
+  getDiskStorage?(): DiskStorage;
+  onDiskStorageChange?(cb: (left: DiskStorage) => void): () => void;
   /**
    * Subscribe to teardown progress. Emitted by the kernel worker while
    * `destroy()` reaps processes. Optional: a kernel without it reports
@@ -675,6 +678,12 @@ export type MachineAudioState =
   | "interrupted"
   | "closed"
   | "error";
+
+/**
+ * What is left of the room for a saved computer's disk. `low`: the disk can no
+ * longer be compacted, so it only grows. `full`: storage refused a write.
+ */
+export type DiskStorage = "enough" | "low" | "full";
 
 export interface KmsDisplayAttachOptions {
   /** Stable physical/layout viewport when the canvas is aspect-fitted to a
@@ -1252,6 +1261,11 @@ export interface KernelHost {
   getAudioActivity(): boolean;
   subscribeAudioActivity(cb: (active: boolean) => void): () => void;
 
+  /** What is left of the room for this computer's disk; `enough` for one that
+   *  is not saved. */
+  getDiskStorage(): DiskStorage;
+  subscribeDiskStorage(cb: (left: DiskStorage) => void): () => void;
+
   // framebuffer — mirrors /dev/fb0 into a 2D canvas and returns a handle
   // that the embedder uses to forward keyboard and mouse input for the bound
   // process. PCM output is machine-level; startAudio remains as a deprecated
@@ -1644,6 +1658,7 @@ export class LiveKernelHost implements KernelHost {
   private gpuDeviceStateListeners = new ListenerSet<GpuDeviceState | null>();
   private audioStateListeners = new ListenerSet<MachineAudioState>();
   private audioActivityListeners = new ListenerSet<boolean>();
+  private diskStorageListeners = new ListenerSet<DiskStorage>();
 
   private _descriptor: BootDescriptor;
   private presentation: DemoPresentation;
@@ -1669,6 +1684,7 @@ export class LiveKernelHost implements KernelHost {
   private offLazyDownloads: (() => void) | null = null;
   private offAudioState: (() => void) | null = null;
   private offAudioActivity: (() => void) | null = null;
+  private offDiskStorage: (() => void) | null = null;
   private audioMuted = false;
 
   private kernel?: KernelLike;
@@ -1809,6 +1825,8 @@ export class LiveKernelHost implements KernelHost {
     this.offAudioState = null;
     this.offAudioActivity?.();
     this.offAudioActivity = null;
+    this.offDiskStorage?.();
+    this.offDiskStorage = null;
     this.invalidatePtySessions(previousKernel);
     this.kernel = kernel;
     this.setGpuDeviceState(null);
@@ -1836,6 +1854,8 @@ export class LiveKernelHost implements KernelHost {
       });
     }
     this.audioActivityListeners.emit(this.getAudioActivity());
+    this.offDiskStorage = kernel.onDiskStorageChange?.((left) => this.diskStorageListeners.emit(left)) ?? null;
+    this.diskStorageListeners.emit(this.getDiskStorage());
     this.refreshTerminalAvailability();
     this.refreshFramebufferAvailability();
     this.refreshKmsAvailability();
@@ -1861,6 +1881,8 @@ export class LiveKernelHost implements KernelHost {
     this.offAudioState = null;
     this.offAudioActivity?.();
     this.offAudioActivity = null;
+    this.offDiskStorage?.();
+    this.offDiskStorage = null;
     this.invalidatePtySessions(detachedKernel);
     this.kernel = undefined;
     this.memoryGroup = undefined;
@@ -1868,6 +1890,7 @@ export class LiveKernelHost implements KernelHost {
     this.exchange.detach();
     this.audioStateListeners.emit("unavailable");
     this.audioActivityListeners.emit(false);
+    this.diskStorageListeners.emit("enough");
     // The sizes describe the DETACHED kernel's panes. Left in place, the
     // next boot's whenKmsDisplaySized would resolve at once with the
     // previous session's size, before the new pane has pushed a real size
@@ -2416,6 +2439,8 @@ export class LiveKernelHost implements KernelHost {
     this.offAudioState = null;
     this.offAudioActivity?.();
     this.offAudioActivity = null;
+    this.offDiskStorage?.();
+    this.offDiskStorage = null;
     this.setSurfaceAvailability({ terminal: false, framebuffer: false, web: false, kms: false });
     this.setDemoGuide(null);
     this.setDemoExchange(null);
@@ -3437,6 +3462,14 @@ export class LiveKernelHost implements KernelHost {
     const off = this.audioStateListeners.add(cb);
     cb(this.getAudioState());
     return off;
+  }
+
+  getDiskStorage(): DiskStorage {
+    return this.kernel?.getDiskStorage?.() ?? "enough";
+  }
+
+  subscribeDiskStorage(cb: (left: DiskStorage) => void): () => void {
+    return this.diskStorageListeners.add(cb);
   }
 
   getAudioActivity(): boolean {

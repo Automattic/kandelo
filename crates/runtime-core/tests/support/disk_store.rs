@@ -2,7 +2,7 @@
 //! last before the power goes.
 #![allow(dead_code)]
 use runtime_core::rootfs::{self, ByteReq};
-use runtime_core::saved_computer::{DiskHost, FileHost, Mounted, Operation, Options, Refusal, SavedComputer};
+use runtime_core::saved_computer::{DiskHost, FileHost, Mounted, Operation, Options, Refusal, SavedComputer, Storage};
 use std::collections::BTreeMap;
 use std::println;
 use std::string::String;
@@ -41,6 +41,7 @@ pub enum Ask {
     Remove(String),
     List,
     LoadImage,
+    Room(u64),
 }
 
 #[derive(Default)]
@@ -57,6 +58,13 @@ pub struct State {
     pub now: u64,
     pub image: Vec<u8>,
     pub done: Vec<(Operation, Result<Mounted, Refusal>)>,
+    /// How much longer a file can get. Without it, there is no limit.
+    pub room: Option<u64>,
+    /// The questions about room, and what the page was told.
+    pub asked_room: Vec<u64>,
+    pub told: Vec<Storage>,
+    /// Storage refuses to write.
+    pub full: bool,
 }
 
 /// What a host tells the kernel.
@@ -115,6 +123,10 @@ impl State {
             }
             Ask::List => Ok(0),
             Ask::LoadImage => unreachable!("answered by the driver"),
+            Ask::Room(bytes) => {
+                self.asked_room.push(bytes);
+                if self.room.is_none_or(|room| bytes <= room) { Ok(0) } else { Err(Errno::ENOSPC) }
+            }
         }
     }
 }
@@ -256,6 +268,7 @@ impl FileHost for Store {
         Ok(())
     }
     fn write(&self, handle: u32, offset: u64, bytes: &[u8]) -> Result<(), Errno> {
+        if self.state().full { return Err(Errno::ENOSPC); }
         let file = self.state().file(handle)?;
         let mut file = file.lock().unwrap();
         let end = offset as usize + bytes.len();
@@ -296,6 +309,13 @@ impl DiskHost for Store {
     }
     fn image_read(&self, offset: u64, bytes: &mut [u8]) -> Result<usize, Errno> {
         reader(&self.state().image)(ByteReq::Image { offset }, bytes)
+    }
+    fn room(&self, request: u32, handle: u32, bytes: u64) {
+        assert!(self.state().open.contains_key(&handle));
+        self.state().asked.push((request, Ask::Room(bytes)));
+    }
+    fn storage(&self, left: Storage) {
+        self.state().told.push(left);
     }
     fn now_ms(&self) -> u64 {
         self.state().now

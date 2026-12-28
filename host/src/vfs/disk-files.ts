@@ -8,12 +8,23 @@
 import { ERRNO } from "../generated/abi";
 import type { PersistentOverlayStorage } from "./overlay-storage";
 
+/**
+ * What is left of the room for saved computers. `low`: this one's disk can no
+ * longer be copied, so it only grows. `full`: storage refused a write.
+ */
+export type DiskStorage = "enough" | "low" | "full";
+
 /** A saved computer's files, by names relative to it, such as `g0.volume`. */
 export interface DiskDirectory {
   list(): Iterable<string> | AsyncIterable<string>;
   /** `null` when there is no such file and `create` is false. */
   open(name: string, create: boolean): Promise<PersistentOverlayStorage | null>;
   remove(name: string): Promise<void>;
+  /**
+   * Whether `file`, one that this directory opened, could become `bytes`
+   * longer. It is as long as before when the answer comes.
+   */
+  hasRoom(file: PersistentOverlayStorage, bytes: number): boolean | Promise<boolean>;
   /** Make the names of the files durable, where the platform can. */
   flushNames?(): void;
 }
@@ -92,6 +103,11 @@ export class DiskFiles {
       }
       return 0;
     });
+  }
+
+  room(request: number, handle: number, bytes: bigint): void {
+    this.ask(request, async () =>
+      await this.directory.hasRoom(this.files.get(handle), Number(bytes)) ? 0 : -ERRNO.ENOSPC);
   }
 
   flushNames(): void {

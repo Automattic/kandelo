@@ -4,7 +4,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use wasm_posix_shared::Errno;
 
 use super::controls::Controls;
-use super::files::{DiskHost, File, Files};
+use super::files::{DiskHost, File, FileHost, Files};
 use super::{Refusal, volume_name};
 use crate::overlay_activation::kifs_generation::{SEAL_BYTES, journaled, lineage, seal};
 use crate::overlay_activation::{ActivationRecord, Checksum};
@@ -14,9 +14,10 @@ use crate::rootfs::{self, ByteReq};
 pub(super) const FILES: [&str; 3] = ["volume", "volume-seal", "volume-redo"];
 
 /// The mounted disk.
-pub(super) struct Disk {
+pub(super) struct Disk<H: FileHost> {
     pub(super) journaled: bool,
     authority: ActivationRecord,
+    pub(super) volume: File<H>,
 }
 
 /// What to put in a new generation.
@@ -33,7 +34,7 @@ pub(super) async fn open<H: DiskHost>(
     files: &Files<H>,
     controls: &mut Controls<H>,
     expected_base: Option<[u8; 32]>,
-) -> Result<Option<Disk>, Refusal> {
+) -> Result<Option<Disk<H>>, Refusal> {
     let Some(authority) = controls.current().cloned() else { return Ok(None) };
     let Some(slot) = authority.slot else { return Ok(None) };
     let marker = files.open(&volume_name(slot, "volume-seal")).await?.ok_or(Refusal::NoGeneration)?;
@@ -51,7 +52,7 @@ pub(super) async fn open<H: DiskHost>(
     };
     controls.prepare().await?;
     mount(&volume, redo.as_ref(), authority.seal_digest)?;
-    Ok(Some(Disk { journaled: redo.is_some(), authority }))
+    Ok(Some(Disk { journaled: redo.is_some(), authority, volume }))
 }
 
 fn mount<H: DiskHost>(volume: &File<H>, redo: Option<&File<H>>, identity: [u8; 32]) -> Result<(), Refusal> {
@@ -71,7 +72,7 @@ pub(super) async fn install<H: DiskHost>(
     files: &Files<H>,
     base_digest: [u8; 32],
     in_place: bool,
-) -> Result<Disk, Refusal> {
+) -> Result<Disk<H>, Refusal> {
     let mut controls = Controls::open(files).await?;
     let image = controls.next(ActivationRecord {
         sequence: 0,
@@ -90,7 +91,7 @@ pub(super) async fn install<H: DiskHost>(
 /// Returns false when `stopped` was set before the copy.
 pub(super) async fn compact<H: DiskHost>(
     files: &Files<H>,
-    disk: &mut Disk,
+    disk: &mut Disk<H>,
     stopped: &AtomicBool,
 ) -> Result<bool, Refusal> {
     let mut controls = Controls::open(files).await?;
@@ -126,7 +127,7 @@ async fn write<H: DiskHost>(
     previous: &ActivationRecord,
     source: Source<'_>,
     journaled: bool,
-) -> Result<Disk, Refusal> {
+) -> Result<Disk<H>, Refusal> {
     controls.prepare().await?;
     let mut nonce = [0; 32];
     files.host.random(&mut nonce)?;
@@ -158,7 +159,7 @@ async fn write<H: DiskHost>(
         }
         return Err(refusal);
     }
-    Ok(Disk { journaled, authority })
+    Ok(Disk { journaled, authority, volume })
 }
 
 #[allow(clippy::too_many_arguments)]

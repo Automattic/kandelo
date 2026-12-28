@@ -2689,6 +2689,22 @@ pub fn install_image(
     kifs_install::install(volume, journal, geometry, &unproven_setid, identity, byte_source)
 }
 
+/// How large the mounted disk is.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct DiskSize {
+    /// Its file, with blocks that nothing uses any more.
+    pub file: u64,
+    /// A copy of it.
+    pub live: u64,
+}
+
+pub fn disk_size() -> Result<DiskSize, Errno> {
+    ROOTFS.with(|state| {
+        let mount = state.kifs.as_ref().ok_or(Errno::ENODEV)?;
+        mount.namespace.size()
+    })
+}
+
 pub fn kifs_compaction_needed() -> Result<bool, Errno> {
     ROOTFS.with(|state| {
         let mount = state.kifs.as_ref().ok_or(Errno::ENODEV)?;

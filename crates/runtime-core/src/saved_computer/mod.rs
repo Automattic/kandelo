@@ -35,8 +35,15 @@ pub use files::{DiskHost, FileHost};
 use files::{Files, Runner};
 use volumes::Disk;
 
-/// How long automatic compaction rests after a failure.
+/// How long automatic compaction rests after a failure, and how long to wait
+/// before asking again whether there is room.
 const REST_MS: u64 = 30_000;
+
+/// What a disk may grow before the host is asked again whether there is room.
+const GROWTH: u64 = 16 << 20;
+
+/// What there should be room for beside a copy of the disk.
+const SPARE: u64 = 64 << 20;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Operation {
@@ -48,6 +55,18 @@ pub enum Operation {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Mounted {
     pub journaled: bool,
+}
+
+/// What is left of the room that the host has for disks.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Storage {
+    #[default]
+    Enough,
+    /// The disk can hardly be copied any more. Compaction, which gives back the
+    /// space of old blocks, needs a copy, so from here on it only fills up.
+    Low,
+    /// Storage refused a write.
+    Full,
 }
 
 /// Why an operation stopped.
@@ -104,11 +123,29 @@ pub struct Options {
 }
 
 pub struct SavedComputer<H: DiskHost> {
-    runner: Runner<H, Result<Mounted, Refusal>>,
+    runner: Runner<H, Ended>,
     operation: Operation,
-    saved: Arc<Mutex<Option<Disk>>>,
+    saved: Arc<Mutex<Option<Disk<H>>>>,
     stopped: Arc<AtomicBool>,
+    /// Somebody waits for a compaction, not only for the look at the disk that
+    /// is under way.
+    wanted: Arc<AtomicBool>,
     rest_until: u64,
+    storage: Storage,
+    /// The size of the disk's file when the host was asked about room.
+    asked_at: Option<u64>,
+}
+
+struct Ended {
+    /// `None` when nothing had to be done and nobody asked for it.
+    result: Option<Result<Mounted, Refusal>>,
+    storage: Option<Storage>,
+}
+
+impl From<Result<Mounted, Refusal>> for Ended {
+    fn from(result: Result<Mounted, Refusal>) -> Self {
+        Self { result: Some(result), storage: None }
+    }
 }
 
 impl<H: DiskHost> SavedComputer<H> {
@@ -118,7 +155,10 @@ impl<H: DiskHost> SavedComputer<H> {
             operation: Operation::Open,
             saved: Arc::default(),
             stopped: Arc::default(),
+            wanted: Arc::default(),
             rest_until: 0,
+            storage: Storage::Enough,
+            asked_at: None,
         }
     }
 
@@ -130,14 +170,17 @@ impl<H: DiskHost> SavedComputer<H> {
         }
         let (files, saved) = (self.runner.files.clone(), self.saved.clone());
         self.start(Operation::Open, async move {
-            let opened = open(&files, options).await?;
-            rootfs::set_nosuid(options.nosuid);
-            // Programs must be able to walk to every host directory.
-            rootfs::ensure_foreign_mount_parents();
-            rootfs::set_enabled(true);
-            let mounted = Mounted { journaled: opened.journaled };
-            *saved.lock() = Some(opened);
-            Ok(mounted)
+            let opened = async {
+                let opened = open(&files, options).await?;
+                rootfs::set_nosuid(options.nosuid);
+                // Programs must be able to walk to every host directory.
+                rootfs::ensure_foreign_mount_parents();
+                rootfs::set_enabled(true);
+                let mounted = Mounted { journaled: opened.journaled };
+                *saved.lock() = Some(opened);
+                Ok(mounted)
+            };
+            opened.await.into()
         });
         Ok(())
     }
@@ -147,31 +190,43 @@ impl<H: DiskHost> SavedComputer<H> {
         if self.stopped.load(Ordering::Relaxed) {
             return Err(Errno::ESHUTDOWN);
         }
-        if self.runner.is_running() {
-            return if self.operation == Operation::Compact { Ok(()) } else { Err(Errno::EBUSY) };
+        if self.runner.is_running() && self.operation != Operation::Compact {
+            return Err(Errno::EBUSY);
         }
-        let mut disk = self.saved.lock().take().ok_or(Errno::ENODEV)?;
-        let (files, place, stopped) = (self.runner.files.clone(), self.saved.clone(), self.stopped.clone());
-        self.start(Operation::Compact, async move {
-            let result = volumes::compact(&files, &mut disk, &stopped).await;
-            let mounted = Mounted { journaled: disk.journaled };
-            *place.lock() = Some(disk);
-            if result? { Ok(mounted) } else { Err(Refusal::Stopped) }
-        });
-        Ok(())
+        self.wanted.store(true, Ordering::Relaxed);
+        if self.runner.is_running() { Ok(()) } else { self.look_after_disk(false) }
     }
 
-    /// Compact when the disk has grown enough. The host asks after it wrote
-    /// the disk's changes back.
-    pub fn compact_if_needed(&mut self) {
-        if !self.runner.is_running()
-            && !self.stopped.load(Ordering::Relaxed)
-            && self.runner.files.host.now_ms() >= self.rest_until
-            && self.saved.lock().is_some()
-            && rootfs::kifs_compaction_needed() == Ok(true)
-        {
-            let _ = self.compact();
+    /// Compact when the disk has grown enough, and see that there is room for
+    /// it. The host calls this after it wrote the disk's changes back.
+    pub fn maintain(&mut self) {
+        if self.runner.is_running() || self.stopped.load(Ordering::Relaxed) || self.saved.lock().is_none() {
+            return;
         }
+        let Ok(size) = rootfs::disk_size() else { return };
+        let rested = self.runner.files.host.now_ms() >= self.rest_until;
+        let grown = self.asked_at.is_none_or(|before| size.file >= before.saturating_add(GROWTH));
+        let ask = grown
+            || self.runner.files.has_refused()
+            || (rested && self.storage != Storage::Enough);
+        if ask || (rested && rootfs::kifs_compaction_needed() == Ok(true)) {
+            let _ = self.look_after_disk(ask);
+        }
+    }
+
+    fn look_after_disk(&mut self, ask: bool) -> Result<(), Errno> {
+        let mut disk = self.saved.lock().take().ok_or(Errno::ENODEV)?;
+        let files = self.runner.files.clone();
+        let (place, stopped, wanted) = (self.saved.clone(), self.stopped.clone(), self.wanted.clone());
+        if ask {
+            self.asked_at = rootfs::disk_size().ok().map(|size| size.file);
+        }
+        self.start(Operation::Compact, async move {
+            let ended = look_after(&files, &mut disk, ask, &stopped, &wanted).await;
+            *place.lock() = Some(disk);
+            ended
+        });
+        Ok(())
     }
 
     /// Start no compaction any more. True when one is under way: the host
@@ -193,18 +248,26 @@ impl<H: DiskHost> SavedComputer<H> {
         Ok(())
     }
 
-    fn start(&mut self, operation: Operation, task: impl Future<Output = Result<Mounted, Refusal>> + Send + 'static) {
+    fn start(&mut self, operation: Operation, task: impl Future<Output = Ended> + Send + 'static) {
         self.operation = operation;
         let ended = self.runner.start(task);
         self.ended(ended);
     }
 
-    fn ended(&mut self, result: Option<Result<Mounted, Refusal>>) {
-        let Some(result) = result else { return };
+    fn ended(&mut self, ended: Option<Ended>) {
+        let Some(Ended { result, storage }) = ended else { return };
         let host = &self.runner.files.host;
-        if result.is_err() {
+        self.wanted.store(false, Ordering::Relaxed);
+        // Storage that refused a write is full until there is room.
+        let storage = storage.filter(|&left| (self.storage, left) != (Storage::Full, Storage::Low));
+        if let Some(storage) = storage && storage != self.storage {
+            self.storage = storage;
+            host.storage(storage);
+        }
+        if matches!(result, Some(Err(_))) || self.storage != Storage::Enough {
             self.rest_until = host.now_ms().saturating_add(REST_MS);
         }
+        let Some(result) = result else { return };
         if matches!(result, Err(Refusal::Unconfirmed(_))) {
             self.stopped.store(true, Ordering::Relaxed);
         }
@@ -212,7 +275,72 @@ impl<H: DiskHost> SavedComputer<H> {
     }
 }
 
-async fn open<H: DiskHost>(files: &Files<H>, options: Options) -> Result<Disk, Refusal> {
+/// Compact the disk if it is worth it, or if somebody wants it. With `ask`,
+/// also see how much room there is, and compact earlier when it gets short:
+/// once a copy does not fit, nothing can make the disk smaller.
+async fn look_after<H: DiskHost>(
+    files: &Files<H>,
+    disk: &mut Disk<H>,
+    ask: bool,
+    stopped: &AtomicBool,
+    wanted: &AtomicBool,
+) -> Ended {
+    let (mut result, mut storage) = (None, None);
+    let mut due = rootfs::kifs_compaction_needed() == Ok(true);
+    if ask {
+        let refused = files.take_refused();
+        // A host that cannot tell has not said that there is too little.
+        let room = async |disk: &Disk<H>, copies: u64| {
+            let live = rootfs::disk_size().map_or(0, |size| size.live);
+            files.has_room(&disk.volume, live.saturating_add(SPARE).saturating_mul(copies)).await.unwrap_or(true)
+        };
+        storage = Some(Storage::Enough);
+        if !room(disk, 2).await {
+            let size = rootfs::disk_size().unwrap_or_default();
+            let old = size.file.saturating_sub(size.live);
+            due |= old >= GROWTH.max(size.live / 8);
+            let mut fits = room(disk, 1).await;
+            if fits && due && !stopped.load(Ordering::Relaxed) {
+                let compacted = compact(files, disk, stopped).await;
+                if compacted.is_err() {
+                    return Ended { result: Some(compacted), storage: Some(Storage::Low) };
+                }
+                result = Some(compacted);
+                wanted.store(false, Ordering::Relaxed);
+                due = false;
+                fits = room(disk, 1).await;
+            }
+            if !fits {
+                storage = Some(if refused { Storage::Full } else { Storage::Low });
+                // A copy would only fill what is left.
+                due = false;
+            }
+        }
+    }
+    // A request that comes while this waits joins it.
+    if result.is_none() || wanted.load(Ordering::Relaxed) {
+        if stopped.load(Ordering::Relaxed) {
+            result = Some(Err(Refusal::Stopped));
+        } else if due || wanted.load(Ordering::Relaxed) {
+            result = Some(compact(files, disk, stopped).await);
+        }
+    }
+    Ended { result, storage }
+}
+
+async fn compact<H: DiskHost>(
+    files: &Files<H>,
+    disk: &mut Disk<H>,
+    stopped: &AtomicBool,
+) -> Result<Mounted, Refusal> {
+    if volumes::compact(files, disk, stopped).await? {
+        Ok(Mounted { journaled: disk.journaled })
+    } else {
+        Err(Refusal::Stopped)
+    }
+}
+
+async fn open<H: DiskHost>(files: &Files<H>, options: Options) -> Result<Disk<H>, Refusal> {
     let mut controls = match Controls::open(files).await {
         // The first record can be torn. Nothing was on the disk then.
         Err(Refusal::NoGeneration) if unfinished(files, None).await? => {

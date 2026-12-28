@@ -1,5 +1,7 @@
 /** What a host and the page say about a saved computer. The kernel has the rest (`runtime-core::saved_computer`). */
 
+import type { DiskStorage } from "./disk-files";
+
 export type PersistenceBootReport = (message: string) => void;
 
 /** A computer whose disk needs no image file beside it. */
@@ -15,6 +17,8 @@ export interface SavedComputerOptions {
   requireExisting?: boolean;
   disk?: SavedDiskSource;
   report: PersistenceBootReport;
+  /** Called when {@link DiskStorage} changes. It starts as `enough`. */
+  onStorage?(left: DiskStorage): void;
 }
 
 export class NoValidOverlayGenerationError extends Error {

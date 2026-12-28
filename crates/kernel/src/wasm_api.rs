@@ -48,7 +48,7 @@ use crate::process_snapshot_wire::{
 use crate::signal::{
     deliver_pending_signals_for_tid_with_locks, deliver_pending_signals_with_locks,
 };
-use crate::saved_computer::{DiskHost, FileHost, Mounted, Operation, Options, Refusal, SavedComputer};
+use crate::saved_computer::{DiskHost, FileHost, Mounted, Operation, Options, Refusal, SavedComputer, Storage};
 use crate::session::{self, wire::{self, Datagram, Endpoint}};
 use crate::syscalls;
 use crate::lifecycle::{
@@ -181,7 +181,7 @@ unsafe extern "C" {
     // dormant until it is wired.
     fn host_image_read(buf_ptr: *mut u8, buf_len: u32, offset_lo: u32, offset_hi: u32) -> i32;
     // The files of a saved computer, by name relative to it
-    // (`runtime_core::saved_computer`). The host answers the first four later,
+    // (`runtime_core::saved_computer`). The host answers the first five later,
     // never before the import returns, with `kernel_disk_reply(request, ...)`.
     // The rest act at once on a handle that such an answer gave.
     fn host_disk_open(request: u32, name_ptr: *const u8, name_len: u32, create: u32);
@@ -190,6 +190,9 @@ unsafe extern "C" {
     fn host_disk_list(request: u32);
     // Load the image the host was configured with.
     fn host_disk_load_image(request: u32);
+    // Whether an open file could become `bytes` longer: 0, or `-ENOSPC`. It is
+    // as long as before when the answer comes.
+    fn host_disk_room(request: u32, handle: u32, bytes: i64);
     fn host_disk_len(handle: u32) -> i64;
     fn host_disk_read(handle: u32, offset: i64, ptr: *mut u8, len: u32) -> i32;
     fn host_disk_write(handle: u32, offset: i64, ptr: *const u8, len: u32) -> i32;
@@ -200,6 +203,9 @@ unsafe extern "C" {
     fn host_disk_flush_names() -> i32;
     // A message for the operator; `upgrade` is 1 for one about an upgrade.
     fn host_disk_note(text_ptr: *const u8, text_len: u32);
+    // What is left of the room for disks changed, to a
+    // `disk_contract::STORAGE_*`. It starts as enough.
+    fn host_disk_storage(left: u32);
     // An operation ended: opening (0) or compacting (1). `how` is a
     // `disk_contract::DONE_*`. `detail` is the errno of a failure, and 1 for a
     // mounted disk with a journal. The host only records it.
@@ -2450,6 +2456,20 @@ impl DiskHost for HostDisk {
     fn fence_mappings(&self) -> Result<(), Errno> {
         fence_all_mapped_files()
     }
+    fn room(&self, request: u32, handle: u32, bytes: u64) {
+        let bytes = i64::try_from(bytes).unwrap_or(i64::MAX);
+        unsafe { host_disk_room(request, handle, bytes) }
+    }
+    fn storage(&self, left: Storage) {
+        use wasm_posix_shared::disk_contract as contract;
+        unsafe {
+            host_disk_storage(match left {
+                Storage::Enough => contract::STORAGE_ENOUGH,
+                Storage::Low => contract::STORAGE_LOW,
+                Storage::Full => contract::STORAGE_FULL,
+            })
+        }
+    }
     fn done(&self, operation: Operation, result: Result<Mounted, Refusal>) {
         use wasm_posix_shared::disk_contract as contract;
         let (how, detail) = match result {
@@ -2512,13 +2532,13 @@ pub extern "C" fn kernel_disk_reply(request: u32, answer: i32) -> i32 {
     disk_result(saved_computer(|computer| computer.reply(request, answer)))
 }
 
-/// Write the changes of a mounted volume back, and begin a compaction if it
-/// has grown enough. The host calls this every few seconds while the machine
+/// Write the changes of a mounted volume back, and look after its size: compact
+/// it when it has grown enough, and see that there is room for that. The host calls this every few seconds while the machine
 /// runs, and hears of a compaction through `host_disk_done`.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_disk_maintain() -> i32 {
     let result = crate::rootfs::write_back_volume();
-    saved_computer(|computer| computer.compact_if_needed());
+    saved_computer(|computer| computer.maintain());
     disk_result(result)
 }
 

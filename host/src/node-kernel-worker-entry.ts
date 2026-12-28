@@ -16,7 +16,7 @@ import { handleRemoteNetworkMessage } from "./networking/session-links";
  *   Main → Worker: init, spawn, append_stdin_data, set_stdin_data,
  *                  pty_write, pty_resize, terminate_process, destroy
  *   Worker → Main: ready, response, exit, stdout, stderr, host_diagnostic,
- *                  pty_output, lazy_download
+ *                  pty_output, lazy_download, disk_storage
  */
 import { parentPort } from "node:worker_threads";
 import {
@@ -553,6 +553,7 @@ async function handleInit(msg: InitMessage) {
       await kernelWorker.openSavedComputer(nodeDiskDirectory(path, storageCloseLedger), {
         requireExisting: msg.requireExistingRootfsPersistence,
         report: (message) => post({ type: "host_diagnostic", pid: 0, source: "Persistent rootfs", message }),
+        onStorage: (left) => post({ type: "disk_storage", left }),
       });
       findRepositoryFiles(true);
     } catch (error) {

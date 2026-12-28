@@ -20,6 +20,7 @@
  * a mechanical merge.
  */
 import type { HttpRequest, HttpResponse } from "./networking/in-kernel-http";
+import type { DiskStorage } from "./vfs/disk-files";
 import type { LazyDownloadEvent } from "./vfs/lazy-download-event";
 import type { GpuDeviceState } from "./kgpu/kgpu-host";
 import type { RemoteSegmentPeer, SegmentPort } from "./networking/remote-segment-port";
@@ -184,6 +185,11 @@ export interface PtyOutputMessage {
 export interface LazyDownloadMessage {
   type: "lazy_download";
   event: LazyDownloadEvent;
+}
+
+export interface DiskStorageMessage {
+  type: "disk_storage";
+  left: DiskStorage;
 }
 
 export interface AppendStdinDataMessage {
