@@ -1,5 +1,5 @@
-//! Calls whose arguments come as the program passed them, and which wait in
-//! the kernel (`runtime_core::blocked_call`).
+//! Requests of programs, each served in one kernel entry, and the calls among
+//! them that wait in the kernel (`runtime_core::blocked_call`).
 
 use super::*;
 use crate::blocked_retry::result_needs_target;
@@ -7,28 +7,90 @@ use crate::blocked_call::{Arguments, BlockedCall, Call, Wait, wait_of};
 use crate::wait_park::Resume;
 use crate::wait_queue::{WaitKind, WakeSource};
 
-/// Serve a call of the task that `kernel_set_current_tid` named. The six
-/// argument words in the channel at `scratch_ptr` are the program's own. The
-/// answer goes where `kernel_handle_channel` puts it; a call that has to wait
-/// is `PARKED_ERRNO`, and `EAGAIN` is always the program's.
+/// Serve one request of thread `tid` of `pid`. The channel at `scratch_ptr`
+/// holds what the program wrote in its own: the number, the six argument words
+/// and, with `serve_call::RECORD`, the record. The answer goes where
+/// `kernel_handle_channel` puts it, and `EAGAIN` is always the program's. A
+/// call that has to wait is `PARKED_ERRNO`. See `serve_call` for the rest.
 #[unsafe(no_mangle)]
-pub extern "C" fn kernel_handle_guest_call(scratch_ptr: usize, capacity: u32, pid: u32) -> i32 {
+pub extern "C" fn kernel_serve_call(scratch_ptr: usize, capacity: u32, pid: u32, tid: u32, options: u32) -> i32 {
+    use wasm_posix_shared::abi::serve_call::*;
     use wasm_posix_shared::channel::*;
+    use wasm_posix_shared::wait_completion_wire::PARKED_ERRNO;
+    use wasm_posix_shared::wakeup_event_wire::SETTLED_NOT_SHARED as NOT_SHARED;
     if scratch_ptr == 0 || capacity as usize != MIN_CHANNEL_SIZE {
-        unsafe { &mut *PROCESS_TABLE.0.get() }.clear_current_tid_binding();
         return -(Errno::EINVAL as i32);
     }
-    // SAFETY: the host lends the whole channel for this call.
-    let header = unsafe { core::slice::from_raw_parts_mut(scratch_ptr as *mut u8, DATA_OFFSET) };
-    let nr = u32::from_le_bytes(header[SYSCALL_OFFSET..SYSCALL_OFFSET + 4].try_into().unwrap());
+    let bound = kernel_set_current_tid(pid, tid);
+    if bound < 0 {
+        return bound;
+    }
+    // SAFETY: the host lends the whole channel for this call. No other view of
+    // it is alive while this one is used.
+    let header = || unsafe { core::slice::from_raw_parts_mut(scratch_ptr as *mut u8, DATA_OFFSET) };
+    let nr = u32::from_le_bytes(header()[SYSCALL_OFFSET..SYSCALL_OFFSET + 4].try_into().unwrap());
     let raw = core::array::from_fn(|index| {
         let at = ARGS_OFFSET + index * ARG_SIZE;
-        i64::from_le_bytes(header[at..at + ARG_SIZE].try_into().unwrap())
+        i64::from_le_bytes(header()[at..at + ARG_SIZE].try_into().unwrap())
     });
-    let outcome = serve(pid, nr, &raw);
-    header[RETURN_OFFSET..RETURN_OFFSET + 8].copy_from_slice(&outcome.channel_result.to_le_bytes());
-    header[ERRNO_OFFSET..ERRNO_OFFSET + 4].copy_from_slice(&outcome.channel_errno.to_le_bytes());
-    outcome.export_result
+    crate::syscall_trace::note(&mut WasmHostIO, pid, tid, nr, raw);
+    let signals = options & SIGNALS != 0;
+    if options & RECORD != 0 {
+        // A record names its own memory. Anything that is none is `EINVAL`.
+        let capture = syscalls::stat_lease::begin(nr, signals.into());
+        handle_owned_channel_allocation(scratch_ptr, capacity as usize, pid, ChannelTransport::Record);
+        drop(capture);
+    } else {
+        let outcome = serve(pid, nr, &raw);
+        header()[RETURN_OFFSET..RETURN_OFFSET + 8].copy_from_slice(&outcome.channel_result.to_le_bytes());
+        header()[ERRNO_OFFSET..ERRNO_OFFSET + 4].copy_from_slice(&outcome.channel_errno.to_le_bytes());
+    }
+    let ended = || Some(kernel_get_process_exit_signal(pid)).filter(|signal| *signal > 0).map(|signal| ENDED + signal);
+    if let Some(ended) = ended() {
+        return ended;
+    }
+    let errno = u32::from_le_bytes(header()[ERRNO_OFFSET..ERRNO_OFFSET + 4].try_into().unwrap());
+    if errno == PARKED_ERRNO {
+        let at = ARGS_OFFSET + NEXT_TIMEOUT_ARGUMENT * ARG_SIZE;
+        header()[at..at + ARG_SIZE].copy_from_slice(&next_timeout_after_park().to_le_bytes());
+        return 0;
+    }
+    let mut caught = 0;
+    if signals && signal_dequeue_has_work(pid, tid, true) != 0 {
+        let record = (scratch_ptr + SIG_BASE) as *mut u8;
+        caught = kernel_dequeue_signal(pid, tid, record, wasm_posix_shared::kernel_scratch_wire::SIGNAL_DELIVERY_BYTES);
+        if let Some(ended) = ended() {
+            return ended;
+        }
+        let result = i64::from_le_bytes(header()[RETURN_OFFSET..RETURN_OFFSET + 8].try_into().unwrap());
+        if caught > 0 && options & RECORD == 0 && result > 0 {
+            keep_answer(pid, tid, record);
+        }
+    }
+    if options & SETTLE != 0 && caught >= 0 {
+        // The program goes on with all that it shares with others, or not at all.
+        let mut settled = kernel_settle_wakeup_events(pid) | SETTLED;
+        if settled & NOT_SHARED != 0 {
+            settled &= !NOT_SHARED;
+            let failed = refuse(Errno::EIO);
+            header()[RETURN_OFFSET..RETURN_OFFSET + 8].copy_from_slice(&failed.channel_result.to_le_bytes());
+            header()[ERRNO_OFFSET..ERRNO_OFFSET + 4].copy_from_slice(&failed.channel_errno.to_le_bytes());
+        }
+        header()[STATUS_OFFSET..STATUS_OFFSET + 4].copy_from_slice(&settled.to_le_bytes());
+    }
+    caught
+}
+
+/// The call whose signal was just caught did something, and must not be made
+/// again for `SA_RESTART`. `record` is the delivery record.
+fn keep_answer(pid: u32, tid: u32, record: *mut u8) {
+    use wasm_posix_shared::channel::{SIG_BASE, SIG_FLAGS};
+    let _ = kernel_signal_suppress_restart(pid, tid);
+    // SAFETY: a whole record is there.
+    unsafe {
+        let flags = record.add(SIG_FLAGS - SIG_BASE).cast::<u32>();
+        flags.write_unaligned((u32::from_le(flags.read_unaligned()) & !wasm_posix_shared::signal::SA_RESTART).to_le());
+    }
 }
 
 /// Whether a call that ended with `errno` has not been answered.

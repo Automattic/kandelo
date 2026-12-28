@@ -5187,3 +5187,19 @@ after a mebibyte and goes on when the host collects completions, for which
 `kernel_entropy_read_cancel` and `ENTROPY_READ_PENDING`.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 135
+
+`kernel_serve_call(scratch, capacity, pid, tid, options)` serves one request of a
+program in one entry: it binds the task, notes the call in the trace, runs it
+with its arguments from the program or from a record, prepares the delivery
+record of a caught signal, and settles what the call changed for others. Its
+options and answers are in `wasm_posix_shared::abi::serve_call`.
+
+It replaces `kernel_handle_guest_call`, `kernel_handle_channel_record`,
+`kernel_handle_channel_record_complete` and `kernel_wait_park_followup`.
+`kernel_handle_channel` stays for a call that a host makes itself, as when it
+cancels a wait. With `SETTLE`, the program's shared memory is exchanged with
+others in the same entry, and a call that this fails for is answered `EIO`.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

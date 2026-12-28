@@ -147,7 +147,7 @@ function makeTransferHarness(
     const length = view.getBigInt64(CH_ARGS + (random ? 1 : 2) * CH_ARG_SIZE, true);
     view.setBigInt64(CH_RETURN, length, true);
     view.setUint32(CH_ERRNO, 0, true);
-    return Number(length);
+    return 0;
   });
   const onKernelFatal = vi.fn();
 
@@ -173,7 +173,7 @@ function makeTransferHarness(
   );
   kernelExports = {
     kernel_handle_channel: () => 0,
-    kernel_handle_guest_call: guestExecute,
+    kernel_serve_call: guestExecute,
     kernel_dequeue_signal: () => 0,
     kernel_drain_wakeup_events: () => 0,
     kernel_get_process_exit_signal: () => 0,
@@ -724,13 +724,13 @@ describe("kernel transfer fatal latch", () => {
         expect(deferredBeforeTrap).not.toHaveBeenCalled();
         throw transferTrap;
       });
-      harness.kernelExports.kernel_handle_guest_call = execute;
+      harness.kernelExports.kernel_serve_call = execute;
       const consoleError = vi.spyOn(console, "error").mockImplementation(
         () => {},
       );
 
       expect(() => harness.worker.handleSyscall(harness.channel))
-        .toThrow(/kernel export kernel_handle_guest_call failed/);
+        .toThrow(/kernel export kernel_serve_call failed/);
       await Promise.resolve();
 
       expect(execute).toHaveBeenCalledOnce();
@@ -738,7 +738,7 @@ describe("kernel transfer fatal latch", () => {
       expect(harness.worker.isKernelInitialized()).toBe(false);
       expect(harness.onKernelFatal).toHaveBeenCalledOnce();
       const failure = harness.onKernelFatal.mock.calls[0]?.[0] as Error & { cause?: unknown };
-      expect(failure.message).toContain("kernel export kernel_handle_guest_call failed");
+      expect(failure.message).toContain("kernel export kernel_serve_call failed");
       expect(failure.cause).toBe(transferTrap);
       expect(harness.channel.handling).toBe(true);
       expect(deferredChannel.handling).toBe(true);
@@ -762,11 +762,11 @@ describe("kernel transfer fatal latch", () => {
 });
 
 function setGuestResult(h: TransferHarness, result: bigint, errno = 0): void {
-  h.kernelExports.kernel_handle_guest_call = vi.fn((pointer: number | bigint) => {
+  h.kernelExports.kernel_serve_call = vi.fn((pointer: number | bigint) => {
     const view = new DataView(h.kernelBytes.buffer, Number(pointer));
     view.setBigInt64(CH_RETURN, result, true);
     view.setUint32(CH_ERRNO, errno, true);
-    return errno ? -errno : Number(result);
+    return 0;
   });
 }
 

@@ -113,7 +113,6 @@ function createRetryHarness(
   options: {
     readonly channelOffsets?: readonly number[];
     readonly maximumProcessPages?: number;
-    readonly combinedRecordCompletion?: boolean;
   } = {},
 ): RetryHarness {
   const pid = 41;
@@ -143,7 +142,6 @@ function createRetryHarness(
     kernel_get_socket_timeout_ms: vi.fn(() => 0n),
     kernel_generate_host_signal: () => 0,
     kernel_handle_channel: () => 0,
-    kernel_handle_channel_record: () => 0,
     kernel_is_fd_nonblock: () => 0,
     kernel_hold_if_stopped: () => 0n,
     kernel_set_current_tid: () => 0,
@@ -155,7 +153,6 @@ function createRetryHarness(
     kernel_drain_wakeup_events: vi.fn(() => 0),
     kernel_wait_next_timeout_ns: vi.fn(() => -1n),
   };
-  if (options.combinedRecordCompletion) kernelExports.kernel_handle_channel_record_complete = () => 0;
   const onKernelFatal = vi.fn();
   const worker = createCentralizedKernelWorkerTestDouble({
     callbacks: { onKernelFatal },

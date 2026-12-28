@@ -11,7 +11,7 @@ import {
 } from "./fork-resume-service";
 import { CERT_BYTES, importsStatCache, StatLeasePublisher, type StatLeaseBinding } from "./stat-lease";
 import type { ImportSignature } from "./direct/wasm-import-signatures";
-import { RECORD_COMPLETION_EXIT } from "./generated/abi";
+import { SERVE_CALL } from "./generated/abi";
 import { encodeMemoryGroupCreate, encodeMemoryGroupName, type MemoryGroupAttributes } from './memory-group-launch';
 import { sharedMemoryProgramPath, MemoryGroupSourceDigests } from './shared-memory-program';
 import type { HostDiagnostic } from "./host-diagnostic.js";
@@ -6462,6 +6462,7 @@ export class CentralizedKernelWorker {
    */
   private drainAllPtyOutputs(entry?: KernelWorkerEntryContext): void {
     if (this.activePtyIndices.size === 0) return;
+    this.#settledByCall = undefined;
     for (const ptyIdx of this.activePtyIndices) {
       if (!entry) {
         this.#queuePtyOutputDrain(ptyIdx);
@@ -9690,54 +9691,31 @@ export class CentralizedKernelWorker {
       this.#rejectScratchTransfer(channel, error, entry);
       return;
     }
-    const diagnosticArgs = channelDiagnosticArguments(origArgs, adjustedArgs);
-
-    const registration = this.processes.get(channel.pid);
-    // The kernel records the call, as the program passed it, for the
-    // syscall trace and the process's failure history; the in-thread
-    // kernel records its direct calls the same way.
-    this.#traceChannelSyscallWithinKernelEntry(channel, syscallNr, diagnosticArgs, entry);
-
     // Syscall logging (enable globally via enableSyscallLog, or filter by
     // process pointer width via syscallLogPtrWidth — useful when a single
     // wasm64 process in a mixed-arch demo needs a focused trace).
     const widthFilter = this.config.syscallLogPtrWidth;
-    const matchesWidthFilter = widthFilter !== undefined
-      && registration?.ptrWidth === widthFilter;
-    const logging = !!this.config.enableSyscallLog || matchesWidthFilter;
-    let logEntry = "";
-    if (logging) {
-      logEntry = this.#lastSyscallLineWithinKernelEntry(channel.pid, entry);
-    }
+    const logging = !!this.config.enableSyscallLog
+      || widthFilter !== undefined && this.processes.get(channel.pid)?.ptrWidth === widthFilter;
 
-    if (groupMapping) {
-      this.#beginGroupMapping(channel, syscallNr, adjustedArgs, entry, ownedArgument);
+    // The guest put the arguments of some calls into a record. Its header flag,
+    // which it writes for every request, says so, and not the record's magic:
+    // that may be left over from an earlier request.
+    const isRecord = ((this.activeChannelRequests.get(channel)?.requestFlags
+      ?? processView.getUint32(CH_REQUEST_FLAGS, true)) & CHANNEL_REQUEST_FLAG_OPAQUE_RECORD) !== 0;
+    if (isRecord || passedOn) {
+      const record = isRecord ? this.#captureChannelRecord(channel, processMem) : undefined;
+      this.#serveCall(channel, syscallNr, rawArgs, origArgs, record, logging, entry);
       return;
     }
 
-    // --- Phase 2 opaque record fast-path (Option A) ---
-    // A non-RAW syscall self-marshalled its pointer arguments into a record at
-    // CH_DATA and set REQUEST_FLAG_OPAQUE_RECORD in the channel header. Transport
-    // that byte region blindly to the kernel and return, bypassing the entire
-    // Tier-A intercept ladder and Tier-B descriptor machinery below. The record
-    // decision is read from the header flag (written fresh every request beside
-    // the syscall number), NOT the data-buffer magic: that magic can be stale in
-    // a fork child or a reused per-thread channel slot, while the header cannot.
-    // #captureChannelRequest already answered a RAW syscall carrying the flag
-    // with EINVAL, so only non-RAW syscalls reach this branch.
-    const channelRequestFlags =
-      this.activeChannelRequests.get(channel)?.requestFlags
-      ?? processView.getUint32(CH_REQUEST_FLAGS, true);
-    if ((channelRequestFlags & CHANNEL_REQUEST_FLAG_OPAQUE_RECORD) !== 0) {
-      if (logging) console.error(logEntry);
-      this.#handleRecordSyscall(
-        channel,
-        syscallNr,
-        origArgs,
-        this.#captureChannelRecord(channel, processMem),
-        logging ? logEntry : "",
-        entry,
-      );
+    // The kernel notes a call that it serves itself in the syscall trace and
+    // the process's failure history. These it has to be told of.
+    this.#traceChannelSyscallWithinKernelEntry(channel, syscallNr, channelDiagnosticArguments(origArgs, adjustedArgs), entry);
+    const logEntry = logging ? this.#lastSyscallLineWithinKernelEntry(channel.pid, entry) : "";
+
+    if (groupMapping) {
+      this.#beginGroupMapping(channel, syscallNr, adjustedArgs, entry, ownedArgument);
       return;
     }
 
@@ -9790,10 +9768,7 @@ export class CentralizedKernelWorker {
     if (syscallNr === SYS_THREAD_CANCEL) {
       if (logging) console.error(logEntry);
       this.handleThreadCancel(channel, origArgs, entry);
-      return;
     }
-
-    this.#handleGuestCall(channel, syscallNr, rawArgs, origArgs, logging ? logEntry : "", entry);
   }
 
   #captureChannelRecord(channel: ChannelInfo, processMem: CapturedProcessRead): Uint8Array {
@@ -9814,171 +9789,6 @@ export class CentralizedKernelWorker {
     const record = processMem.readBytes(recordStart, recordLength);
     record.set(recordHeader, 0);
     return record;
-  }
-
-  /**
-   * Phase 2 opaque-record blind transport (Option A).
-   *
-   * The guest self-marshalled this non-RAW syscall's pointer arguments into a
-   * `channel_record` at CH_DATA and set REQUEST_FLAG_OPAQUE_RECORD. The host
-   * does not inspect the record: it blind-copies the data region into the
-   * kernel lease, calls kernel_handle_channel_record (which decodes,
-   * validates, dispatches, and writes OUT/InOut results back into the record
-   * at the span offsets, or answers EINVAL for a missing, malformed, or
-   * contradictory record), copies the data region back to process memory,
-   * then delivers any pending signal and completes the channel.
-   *
-   * There are NO plannedScratchWrites and NO plannedChannelScratchArgs: the
-   * record carries every pointer span, so the host performs zero per-syscall
-   * marshalling. A call that can block does not arrive here.
-   */
-  #handleRecordSyscall(
-    channel: ChannelInfo,
-    syscallNr: number,
-    origArgs: number[],
-    recordIn: Uint8Array,
-    logEntry: string,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    const recordLength = recordIn.byteLength;
-    let rawRetVal = -1n;
-    let errVal = EIO;
-    let recordOut: Uint8Array | null = null;
-    // Grouped channels publish signals and results through their Rust-owned
-    // completion protocol. The combined export prepares ordinary memory.
-    const combined = !(channel.source instanceof GroupProcessAddressSpace)
-      && typeof this.#kernelInstanceForEntry(entry).exports.kernel_handle_channel_record_complete === "function";
-    const deliver = combined && ((this.activeChannelRequests.get(channel)?.requestFlags
-      ?? new DataView(channel.memory.buffer, channel.channelOffset).getUint32(CH_REQUEST_FLAGS, true))
-      & CH_REQUEST_FLAG_DEFER_SIGNAL_DELIVERY) === 0;
-    const tid = combined ? this.guestTidForChannel(channel) : 0;
-    let completion = 0;
-    let signalBytes: Uint8Array | undefined;
-    if (!combined) this.#bindKernelTidForChannel(channel, entry);
-    this.currentHandlePid = channel.pid;
-    try {
-      recordOut = this.#requireMainScratchRegion().withLease((lease) => {
-        // Stamp the syscall number for the kernel header (the kernel checks
-        // the record names the same syscall) and blind-copy the record data
-        // region into the lease. No arg words or scratch pointers are staged:
-        // the record is authoritative for both scalars and pointer spans.
-        lease.dataView(0, CH_DATA).setUint32(CH_SYSCALL, syscallNr, true);
-        lease.copyFrom(recordIn, CH_DATA, 0, recordLength);
-        // WHY a separate export: the transport choice travels as the entry
-        // point, so the kernel decodes a record only for a request whose
-        // guest set REQUEST_FLAG_OPAQUE_RECORD, and kernel_handle_channel
-        // never mistakes staged or stale data-region bytes for a record. A
-        // missing, malformed, or contradictory record comes back as EINVAL in
-        // the channel header like any other syscall result.
-        if (combined) {
-          completion = this.#invokeEntryScratchExport(
-            entry,
-            lease,
-            "kernel_handle_channel_record_complete",
-            [lease.exportPointer(0, CH_TOTAL_SIZE), CH_TOTAL_SIZE, channel.pid, tid, Number(deliver)],
-          ) as number;
-          if (completion < 0 || completion >= RECORD_COMPLETION_EXIT) return null;
-          if (completion > 0) {
-            signalBytes = lease.copyOut(CH_SIG_BASE, KERNEL_SCRATCH_SIGNAL_DELIVERY_BYTES);
-          }
-        } else {
-          this.#invokeEntryScratchExport(
-            entry,
-            lease,
-            "kernel_handle_channel_record",
-            [lease.exportPointer(0, CH_TOTAL_SIZE), CH_TOTAL_SIZE, channel.pid],
-          );
-        }
-        const view = lease.dataView(0, CH_DATA);
-        rawRetVal = view.getBigInt64(CH_RETURN, true);
-        errVal = view.getUint32(CH_ERRNO, true);
-        // The kernel wrote OUT/InOut results back into the record at their
-        // span offsets, all inside the record; copy the record back so the
-        // guest's __unmarshal_channel_record can deliver them to caller
-        // pointers. Stopping at the record also leaves the guest's signal
-        // area at the end of the data region to #dequeueSignalForDelivery.
-        return lease.copyOut(CH_DATA, recordLength);
-      });
-    } catch (err) {
-      this.#rethrowKernelEntryFatal(err);
-      if (
-        this.#kernelFatalError !== null
-        || err instanceof KernelTaskBindingError
-        || err instanceof KernelReentrantEntryError
-      ) {
-        throw err;
-      }
-      const recent = this.#syscallHistoryWithinKernelEntry(channel.pid, entry);
-      console.error(
-        (logEntry || `syscall ${syscallNr}`)
-          + " = KERNEL THROW (record path)",
-      );
-      if (recent) {
-        console.error(
-          `[handleRecordSyscall] recent syscalls for pid=${channel.pid}:\n${recent}`,
-        );
-      }
-      console.error(
-        `[handleRecordSyscall] kernel threw for pid=${channel.pid} `
-          + `syscall=${syscallNr}:`,
-        err,
-      );
-      this.completeChannelRawAndRelisten(channel, -5, 5, entry); // -EIO
-      return;
-    } finally {
-      this.currentHandlePid = 0;
-    }
-
-    // A terminating signal action may have marked the process dead inside the
-    // kernel call; do not post-process an execution that must not resume.
-    if (combined && completion < 0) {
-      throw new KernelTaskBindingError(channel.pid, tid, -completion);
-    }
-    // The combined export encodes termination with the signal number.
-    if (combined ? completion > RECORD_COMPLETION_EXIT : this.#getProcessExitSignal(channel.pid, entry) > 0) {
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-      return;
-    }
-
-    // The combined export has already dequeued the caught signal.
-    if (!combined) this.#dequeueSignalForDelivery(channel, entry);
-
-    if (recordOut !== null) {
-      writeProcessBytes(channel.source, channel.channelOffset + CH_DATA, recordOut);
-    }
-
-    const { publicationRetVal, errVal: normErr } =
-      this.normalizeKernelSyscallResult(channel, syscallNr, rawRetVal, errVal);
-
-    if (deliver) {
-      const signalArea = new Uint8Array(
-        channel.memory.buffer, channel.channelOffset + CH_SIG_BASE, CH_SIG_AREA_SIZE,
-      );
-      if (signalBytes) signalArea.set(signalBytes);
-      else signalArea.fill(0);
-    }
-
-    if (logEntry) {
-      console.error(
-        logEntry
-          + this.formatSyscallReturn(syscallNr, publicationRetVal, normErr),
-      );
-    }
-    const token = deliver && completion === 0 && rawRetVal === 0n && normErr === 0
-      && (syscallNr === ABI_SYSCALLS.Stat || syscallNr === ABI_SYSCALLS.Lstat || syscallNr === ABI_SYSCALLS.Fstatat)
-      ? this.#statLeaseTokenFor(channel.pid, channel.memory)
-      : undefined;
-    this.completeChannel(
-      channel,
-      syscallNr,
-      origArgs,
-      undefined,
-      publicationRetVal,
-      normErr,
-      [],
-      entry,
-      token === undefined ? undefined : { token, tid },
-    );
   }
 
   /**
@@ -10265,6 +10075,10 @@ export class CentralizedKernelWorker {
    * which it does before each answer. Spares a kernel call or two for every
    * system call of a machine without stopped processes. */
   #someoneStopped = false;
+
+  /** What `kernel_serve_call` said of what the call changed for others, until
+   * the host acts on it or changes something itself. */
+  #settledByCall: number | undefined;
 
   /**
    * The thread of `channel` is at the boundary of a system call: it wants
@@ -11430,7 +11244,8 @@ export class CentralizedKernelWorker {
     const settleFn = exports.kernel_settle_wakeup_events as ((completing: number) => number) | undefined;
     // A thread of an image that exec replaced has no part in it any more.
     const completing = channel && this.processes.get(channel.pid)?.source === channel.source ? channel.pid : 0;
-    const settled = settleFn ? settleFn(completing) : WAKEUP_SETTLED_STOPPED | 1;
+    const settled = this.#settledByCall ?? (settleFn ? settleFn(completing) : WAKEUP_SETTLED_STOPPED | 1);
+    this.#settledByCall = undefined;
     if (completion && (settled & WAKEUP_SETTLED_NOT_SHARED) !== 0) {
       completion.retVal = -EIO;
       completion.errVal = EIO;
@@ -11700,6 +11515,7 @@ export class CentralizedKernelWorker {
   ): void {
     const conns = this.tcpConnections.get(pid);
     if (!conns || conns.length === 0) return;
+    this.#settledByCall = undefined;
 
     if (!entry) {
       // WHY: a legacy completion without an explicit entry context owns no
@@ -11757,56 +11573,97 @@ export class CentralizedKernelWorker {
     throw error;
   }
 
-  /** Pass a call on as the program made it. The kernel reads its arguments
-   * from the program itself, and writes its results there. */
-  #handleGuestCall(
+  /**
+   * Have the kernel serve a request as the program made it. The kernel reads
+   * its arguments from the program itself, or from `record`, in which libc put
+   * them, and says all there is to know at once.
+   */
+  #serveCall(
     channel: ChannelInfo,
     syscallNr: number,
     rawArgs: readonly bigint[],
     origArgs: number[],
-    logEntry: string,
+    record: Uint8Array | undefined,
+    logging: boolean,
     entry: KernelWorkerEntryContext,
   ): void {
-    if (logEntry) console.error(logEntry);
     // sysinfo returns the machine's memory and load as of now, not as of boot.
     if (syscallNr === ABI_SYSCALLS.Sysinfo) this.#reportMachineUsage(this.#kernelInstanceForEntry(entry));
-    const executed = this.activeChannelRequests.get(channel)?.executed;
-    let value = executed?.value ?? -1n;
-    let errno = executed?.errno ?? EIO;
-    if (!executed) try {
-      this.#bindKernelTidForChannel(channel, entry);
+    const request = this.activeChannelRequests.get(channel);
+    const requestFlags = request?.requestFlags
+      ?? processDataView(channel.source, channel.channelOffset).getUint32(CH_REQUEST_FLAGS, true);
+    // The kernel answers a group's requests, and gives them their signals,
+    // through a protocol of its own.
+    const grouped = channel.source instanceof GroupProcessAddressSpace;
+    const signals = !grouped && (requestFlags & CH_REQUEST_FLAG_DEFER_SIGNAL_DELIVERY) === 0;
+    const tid = this.guestTidForChannel(channel);
+    let value = -1n, errno = EIO, served = 0, nextTimeout = -2n;
+    let recordOut: Uint8Array | undefined, signal: Uint8Array | undefined;
+    if (request?.executed) {
+      ({ value, errno } = request.executed);
+      this.#traceChannelSyscallWithinKernelEntry(channel, syscallNr, rawArgs, entry);
+    } else try {
       this.currentHandlePid = channel.pid;
       this.#requireMainScratchRegion().withLease((lease) => {
-        const request = lease.dataView(0, CH_DATA);
-        request.setUint32(CH_SYSCALL, syscallNr, true);
-        rawArgs.forEach((word, index) => request.setBigInt64(CH_ARGS + index * CH_ARG_SIZE, word, true));
-        this.#invokeEntryScratchExport(entry, lease, "kernel_handle_guest_call",
-          [lease.exportPointer(0, CH_TOTAL_SIZE), CH_TOTAL_SIZE, channel.pid]);
+        const header = lease.dataView(0, CH_DATA);
+        header.setUint32(CH_SYSCALL, syscallNr, true);
+        header.setUint32(CH_STATUS, 0, true);
+        rawArgs.forEach((word, index) => header.setBigInt64(CH_ARGS + index * CH_ARG_SIZE, word, true));
+        if (record) lease.copyFrom(record, CH_DATA, 0, record.byteLength);
+        const options = (record ? SERVE_CALL.record : 0) | (signals ? SERVE_CALL.signals : 0) | (grouped ? 0 : SERVE_CALL.settle);
+        served = this.#invokeEntryScratchExport(entry, lease, "kernel_serve_call",
+          [lease.exportPointer(0, CH_TOTAL_SIZE), CH_TOTAL_SIZE, channel.pid, tid, options]) as number;
+        if (served < 0 || served >= SERVE_CALL.ended) return;
         // The kernel's memory may have grown.
         const answer = lease.dataView(0, CH_DATA);
         value = answer.getBigInt64(CH_RETURN, true);
         errno = answer.getUint32(CH_ERRNO, true);
+        nextTimeout = answer.getBigInt64(CH_ARGS + SERVE_CALL.next_timeout_argument * CH_ARG_SIZE, true);
+        const settled = answer.getUint32(CH_STATUS, true);
+        if ((settled & SERVE_CALL.settled) !== 0) this.#settledByCall = (settled & ~SERVE_CALL.settled) >>> 0;
+        if (record) recordOut = lease.copyOut(CH_DATA, record.byteLength);
+        if (served > 0) signal = lease.copyOut(CH_SIG_BASE, KERNEL_SCRATCH_SIGNAL_DELIVERY_BYTES);
       });
     } catch (error) {
       this.#rethrowKernelEntryFatal(error);
       if (this.#kernelFatalError !== null
         || error instanceof KernelTaskBindingError
         || error instanceof KernelReentrantEntryError) throw error;
-      console.error(`[kernel-worker] system call ${syscallNr} failed for pid=${channel.pid}`, error);
+      console.error(`[kernel-worker] system call ${syscallNr} failed for pid=${channel.pid}; its last calls:\n${
+        this.#syscallHistoryWithinKernelEntry(channel.pid, entry)}`, error);
     } finally {
       this.currentHandlePid = 0;
     }
-    if (this.#finishSignalTermination(channel, entry)) return;
+    if (served < 0) throw new KernelTaskBindingError(channel.pid, tid, -served);
+    if (served >= SERVE_CALL.ended || this.#hasEnded(channel.pid)
+      || request?.executed && this.#getProcessExitSignal(channel.pid, entry) > 0) {
+      // The kernel reports the end, which answers this channel.
+      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      return;
+    }
+    const logged = logging ? this.#lastSyscallLineWithinKernelEntry(channel.pid, entry) : "";
     if (errno === KERNEL_WAIT_PARKED_ERRNO) {
-      this.#parkInKernel(channel, syscallNr, origArgs[0]!, Number(value), entry);
+      if (logged) console.error(logged + " = (waits in the kernel)");
+      this.#parkInKernel(channel, syscallNr, origArgs[0]!, Number(value), entry, nextTimeout);
       return;
     }
     const { retVal, publicationRetVal, errVal } =
       this.normalizeKernelSyscallResult(channel, syscallNr, value, errno);
-    this.#dequeueSignalForDelivery(channel, entry, retVal > 0);
-    if (this.#finishSignalTermination(channel, entry)) return;
-    if (logEntry) console.error(logEntry + this.formatSyscallReturn(syscallNr, publicationRetVal, errVal));
-    this.completeChannel(channel, syscallNr, origArgs, undefined, publicationRetVal, errVal, [], entry);
+    if (grouped) {
+      this.#dequeueSignalForDelivery(channel, entry, !record && retVal > 0);
+      if (this.#finishSignalTermination(channel, entry)) return;
+    } else if (signals) {
+      if (signal) writeProcessBytes(channel.source, channel.channelOffset + CH_SIG_BASE, signal);
+      else fillProcessBytes(channel.source, channel.channelOffset + CH_SIG_BASE, CH_SIG_AREA_SIZE, 0);
+    }
+    if (recordOut) writeProcessBytes(channel.source, channel.channelOffset + CH_DATA, recordOut);
+    if (logged) console.error(logged + this.formatSyscallReturn(syscallNr, publicationRetVal, errVal));
+    const token = record && signals && served === 0 && value === 0n && errVal === 0
+      && (syscallNr === ABI_SYSCALLS.Stat || syscallNr === ABI_SYSCALLS.Lstat || syscallNr === ABI_SYSCALLS.Fstatat)
+      ? this.#statLeaseTokenFor(channel.pid, channel.memory)
+      : undefined;
+    this.completeChannel(channel, syscallNr, origArgs, undefined, publicationRetVal, errVal, [], entry,
+      token === undefined ? undefined : { token, tid });
   }
 
   /**
@@ -11822,6 +11679,7 @@ export class CentralizedKernelWorker {
     target: number,
     generation: number,
     entry: KernelWorkerEntryContext,
+    nextTimeout = -2n,
   ): void {
     channel.kernelWaitGeneration = generation;
     this.#observeSyscallBlocked(channel, syscallNr, target, 'kernel', entry);
@@ -11836,12 +11694,10 @@ export class CentralizedKernelWorker {
         "cancellation of a kernel-parked wait failed",
       );
     }
-    // Collect only when the kernel says a park is already decided (-2;
-    // also without the export). Otherwise just keep the deadline timer.
-    const followup = (this.#kernelInstanceForEntry(entry).exports
-      .kernel_wait_park_followup as (() => bigint) | undefined)?.() ?? -2n;
-    if (followup === -2n) this.#settleKernelWaitsWithinKernelEntry(entry);
-    else this.#armKernelWaitTimer(followup);
+    // Collect only if a wait may be over already (-2). Otherwise just keep the
+    // deadline timer.
+    if (nextTimeout === -2n) this.#settleKernelWaitsWithinKernelEntry(entry);
+    else this.#armKernelWaitTimer(nextTimeout);
   }
 
   #readGroupMemoryBreak(pid: number, tid: number, entry: KernelWorkerEntryContext): number {

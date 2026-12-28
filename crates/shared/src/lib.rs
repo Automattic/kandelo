@@ -2409,9 +2409,8 @@ pub mod channel {
     /// request (beside the syscall number), exactly like
     /// [`REQUEST_FLAG_CANCELLATION_POINT`], so it can never be stale. The host
     /// keys the record vs raw transport decision on this bit and carries it to
-    /// the kernel as the entry point (`kernel_handle_channel_record` instead of
-    /// `kernel_handle_channel`); the kernel never infers a record from the
-    /// magic. The flag on a host-raw syscall, a missing or malformed record, or
+    /// the kernel as an option (`abi::serve_call::RECORD`); the kernel never
+    /// infers a record from the magic. The flag on a host-raw syscall, a missing or malformed record, or
     /// a record naming a different syscall than the header is `EINVAL` to that
     /// one request.
     pub const REQUEST_FLAG_OPAQUE_RECORD: u32 = 1 << 3;
@@ -3514,7 +3513,8 @@ pub mod abi {
     ///     `kernel_transfer_*` are gone).
     /// 134: a long read of random bytes goes on in the kernel by itself
     ///     (`kernel_entropy_read_*` are gone).
-    pub const HOST_ADAPTER_VERSION: u32 = 134;
+    /// 135: one entry serves a program's request (`kernel_serve_call`).
+    pub const HOST_ADAPTER_VERSION: u32 = 135;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;
@@ -3624,9 +3624,28 @@ pub mod abi {
         }
     }
 
-    /// A positive record completion at this offset plus the signal number
-    /// reports process termination. Lower values describe caught delivery.
-    pub const RECORD_COMPLETION_EXIT: i32 = 256;
+    /// `kernel_serve_call` serves one request of a program: the whole of what
+    /// the kernel does for it, in one entry. It answers 0, the number of a
+    /// caught signal whose delivery record it left at `channel::SIG_BASE`,
+    /// `ENDED` plus the signal that ended the process, or a negative errno if
+    /// there is no such task.
+    pub mod serve_call {
+        /// The request came as a record, at `channel::DATA_OFFSET`.
+        pub const RECORD: u32 = 1;
+        /// The program can act on a caught signal once it has the answer.
+        pub const SIGNALS: u32 = 2;
+        /// Go on to what the call changed for others, which the host does itself
+        /// for a memory group. The status word then holds what
+        /// `kernel_settle_wakeup_events` answers for the program, plus
+        /// `SETTLED`. A call after which the program cannot see what others
+        /// share with it fails with `EIO`.
+        pub const SETTLE: u32 = 4;
+        pub const SETTLED: u32 = 1 << 31;
+        pub const ENDED: i32 = 256;
+        /// For a call that waits (`PARKED_ERRNO`), this argument word holds what
+        /// `kernel_wait_next_timeout_ns` answers, or -2 if the wait is over.
+        pub const NEXT_TIMEOUT_ARGUMENT: usize = 0;
+    }
 
     /// Sorted single source for generated host checks and artifact admission.
     /// Keep scheduled records after promotion so the reviewed deadline remains
@@ -3694,9 +3713,6 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_group_place_reserve"),
         HostAdapterKernelExport::optional("kernel_group_place_stop"),
         HostAdapterKernelExport::required("kernel_handle_channel"),
-        HostAdapterKernelExport::required("kernel_handle_channel_record"),
-        HostAdapterKernelExport::optional("kernel_handle_channel_record_complete"),
-        HostAdapterKernelExport::required("kernel_handle_guest_call"),
         HostAdapterKernelExport::required("kernel_hold_if_stopped"),
         HostAdapterKernelExport::required("kernel_host_adapter_manifest_len"),
         HostAdapterKernelExport::required("kernel_host_adapter_manifest_ptr"),
@@ -3758,6 +3774,7 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_rootfs_stat_lease"),
         HostAdapterKernelExport::required("kernel_rootfs_storage_digest"),
         HostAdapterKernelExport::optional("kernel_rootfs_supports_stat_lease"),
+        HostAdapterKernelExport::required("kernel_serve_call"),
         HostAdapterKernelExport::optional("kernel_set_cpu_count"),
         HostAdapterKernelExport::required("kernel_set_current_tid"),
         HostAdapterKernelExport::required("kernel_set_cwd"),
@@ -3783,7 +3800,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_trace_syscall"),
         HostAdapterKernelExport::required("kernel_validate_task"),
         HostAdapterKernelExport::required("kernel_wait_next_timeout_ns"),
-        HostAdapterKernelExport::optional("kernel_wait_park_followup"),
     ];
 
     const fn host_adapter_export_count(

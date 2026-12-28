@@ -13,7 +13,8 @@ import { createCentralizedKernelWorkerTestDouble } from "../src/kernel-worker";
 import { installKernelWorkerTestScratch } from "./kernel-worker-test-scratch";
 
 function sharedMemory(): WebAssembly.Memory {
-  return new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
+  // Two pages, for a whole channel.
+  return new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
 }
 
 // The kernel keeps shared memory (`SharedMappingTable` in

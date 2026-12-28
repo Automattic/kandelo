@@ -43,8 +43,8 @@ Kandelo uses a single kernel Wasm instance that holds a `ProcessTable` and serve
   the child's pid
 - `kernel_launch_spawn(pid, caller_tid, …, pid_out)` — validate the calling task, park it, and launch what it asks for: allocate the child PID, apply spawn attributes and file actions, find and commit the program, and answer the caller
 - `kernel_remove_process(pid)` — clean up on exit
-- `kernel_handle_guest_call(offset, capacity, pid)` — run a syscall of a
-  process, whose arguments the kernel reads from the process itself
+- `kernel_serve_call(offset, capacity, pid, tid, options)` — serve one syscall
+  of a thread, whose arguments the kernel reads from the process itself
 - `kernel_handle_channel(offset, capacity, pid)` — run a syscall whose
   arguments the host copied, which it does for the mappings it makes
 

@@ -30,9 +30,8 @@ const HOST_MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER;
  * WHY: this is deliberately a narrow lifetime allowlist, not a list of every
  * kernel export. Each Rust implementation was reviewed to consume or copy its
  * borrowed bytes before returning. `kernel_handle_channel` and
- * `kernel_handle_channel_record` (the same implementation on the record
- * transport) scope their raw mailbox view to decoding/publishing and clear the
- * active task binding;
+ * `kernel_serve_call` scope their raw mailbox view to decoding/publishing and
+ * clear the active task binding;
  * `kernel_process_metadata_stage` copies one complete entry into a token-owned
  * Rust vector before returning; both executable-target prepare exports copy
  * the path before returning. Executable admission, executable content
@@ -72,11 +71,9 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_getrusage",
   "kernel_getsockopt",
   "kernel_handle_channel",
-  "kernel_handle_channel_record",
-  "kernel_handle_channel_record_complete",
+  "kernel_serve_call",
   "kernel_input_report",
   "kernel_rootfs_stat_lease",
-  "kernel_handle_guest_call",
   "kernel_host_program_layout",
   "kernel_inject_datagram",
   "kernel_ioctl",
@@ -232,10 +229,8 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_take_device_notices":
     case "kernel_input_report":
     case "kernel_handle_channel":
-    case "kernel_handle_channel_record":
-    case "kernel_handle_channel_record_complete":
+    case "kernel_serve_call":
     case "kernel_rootfs_stat_lease":
-    case "kernel_handle_guest_call":
     case "kernel_poll":
     case "kernel_rootfs_set_foreign_mount_roots":
     case "kernel_watch_fs_changes":
@@ -400,10 +395,8 @@ function isKernelScratchExportName(
     case "kernel_getrusage":
     case "kernel_getsockopt":
     case "kernel_handle_channel":
-    case "kernel_handle_channel_record":
-    case "kernel_handle_channel_record_complete":
+    case "kernel_serve_call":
     case "kernel_rootfs_stat_lease":
-    case "kernel_handle_guest_call":
     case "kernel_inject_datagram":
     case "kernel_ioctl":
     case "kernel_kgpu_complete":

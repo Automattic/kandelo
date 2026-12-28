@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail, ensure};
 use wasm_posix_shared::abi::{
     HOST_ADAPTER_MANIFEST_MAGIC, HOST_ADAPTER_MANIFEST_SIZE, HOST_ADAPTER_VERSION,
-    HostAdapterManifest, extended_syscalls::SYS_CLONE, host_intercepted::{SYS_EXECVE, SYS_EXECVEAT, SYS_FORK, SYS_SPAWN, SYS_VFORK},
+    HostAdapterManifest, extended_syscalls::SYS_CLONE, serve_call, host_intercepted::{SYS_EXECVE, SYS_EXECVEAT, SYS_FORK, SYS_SPAWN, SYS_VFORK},
 };
 use wasm_posix_shared::program_control::{Record, effect, fact};
 use wasm_posix_shared::{
@@ -615,8 +615,6 @@ impl Machine {
             &guest, channel + SYSCALL_OFFSET as u64, MIN_CHANNEL_SIZE - SYSCALL_OFFSET,
         )?);
         let number = u32_at(&request, SYSCALL_OFFSET);
-        self.checked("kernel_set_current_tid", (pid, tid))
-            .with_context(|| format!("dispatch guest syscall {number}"))?;
         if number == SYS_CLONE {
             let returned = self.clone_thread(pid, tid, channel)?;
             answer(&guest, channel, returned)?;
@@ -650,7 +648,8 @@ impl Machine {
             return Ok(());
         }
         self.cpu(pid, tid).leave_kernel(Instant::now());
-        if self.call::<_, i32>("kernel_get_process_exit_status", pid)? < 0 {
+        // -1 while the process lives. One that ended may already be reaped.
+        if self.call::<_, i32>("kernel_get_process_exit_status", pid)? == -1 {
             self.let_go(pid, tid)?;
         }
         Ok(())
@@ -662,21 +661,17 @@ impl Machine {
     ) -> Result<bool> {
         let is_record = u32_at(request, REQUEST_FLAGS_OFFSET) & REQUEST_FLAG_OPAQUE_RECORD != 0;
         write(&self.memory, self.scratch.into(), request)?;
-        let call = if is_record { "kernel_handle_channel_record" } else { "kernel_handle_guest_call" };
-        let _: i32 = self.call(call, (self.scratch, MIN_CHANNEL_SIZE as u32, pid))?;
+        let options = serve_call::SETTLE | if is_record { serve_call::RECORD } else { 0 };
+        let served: i32 = self.call("kernel_serve_call", (self.scratch, MIN_CHANNEL_SIZE as u32, pid, tid, options))?;
+        ensure!(served >= 0, "serve guest syscall {}: {served}", u32_at(request, SYSCALL_OFFSET));
         let result = read(&self.memory, self.scratch.into(), MIN_CHANNEL_SIZE)?;
-        let mut value = i64_at(&result, RETURN_OFFSET);
-        let mut errno = u32_at(&result, ERRNO_OFFSET);
+        let value = i64_at(&result, RETURN_OFFSET);
+        let errno = u32_at(&result, ERRNO_OFFSET);
         if errno == wait::PARKED_ERRNO {
             self.park(pid, tid, value as u64)?;
             let (user, kernel) = self.user();
             user.act(kernel)?;
             return Ok(false);
-        }
-        // One that ended has given it up, and can be reaped by this.
-        let runs = self.call::<_, i32>("kernel_get_process_exit_status", pid)? < 0;
-        if runs && !self.exchange_shared_memory(pid)? {
-            (value, errno) = (-1, Errno::EIO as u32);
         }
         write_answer(guest, channel, value, errno, is_record.then_some(&result[DATA_OFFSET..]))?;
         Ok(true)
