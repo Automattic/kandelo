@@ -8,7 +8,7 @@ extern "C" {
 #include <features.h>
 
 /* POSIX.1-2024: O_* flags visible from <unistd.h> */
-#include <fcntl.h>
+#include <bits/open_flags.h>
 
 #define STDIN_FILENO  0
 #define STDOUT_FILENO 1

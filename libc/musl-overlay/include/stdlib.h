@@ -89,7 +89,7 @@ size_t __ctype_get_mb_cur_max(void);
  || defined(_BSD_SOURCE)
 
 /* POSIX.1-2024: O_* flags visible from <stdlib.h> */
-#include <fcntl.h>
+#include <bits/open_flags.h>
 
 #define WNOHANG    1
 #define WUNTRACED  2

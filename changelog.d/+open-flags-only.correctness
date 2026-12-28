@@ -1,0 +1,1 @@
+**Programs can name their own variables `open`, `openat` or `fcntl` again.** `<stdlib.h>`, `<unistd.h>` and `<sys/mman.h>` declared all of `<fcntl.h>`, which no other system does, so GTK 3 did not build. They now define only the `O_*` flags that POSIX.1-2024 asks of them. A program that calls `open()` has to include `<fcntl.h>`.
