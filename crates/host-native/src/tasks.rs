@@ -18,11 +18,13 @@ use wasmtime::SharedMemory;
 use crate::{GUEST_THREAD_STACK, Guest, PAGE_BYTES, Startup, atomic_status, read, u32_at, u64_at};
 use std::sync::atomic::Ordering;
 
-/// What a guest thread tells the pump. The number is its thread id.
+/// What the pump waits for. A number is the id of a guest thread.
 pub enum Event {
     Request(u32),
     /// It has left the guest, and cannot touch its memory any more.
     Ended(u32, Result<()>),
+    /// Not from a guest thread.
+    Link(crate::links::News),
 }
 
 /// A request the kernel keeps until it can be finished.
@@ -122,6 +124,10 @@ impl Tasks {
             send,
             tasks: BTreeMap::new(),
         }
+    }
+
+    pub fn sender(&self) -> Sender<Event> {
+        self.send.clone()
     }
 
     pub fn events(&self) -> &Receiver<Event> {

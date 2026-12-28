@@ -14848,6 +14848,53 @@ fn udp6_send_datagram(
     Ok(buf.len())
 }
 
+/// Queue a datagram from a machine of the session at this one's sockets.
+/// Returns whether one of them takes it.
+pub(crate) fn deliver_session_udp(
+    datagram: &crate::session::wire::Datagram,
+    cast: crate::session::Cast,
+) -> bool {
+    use crate::session::Cast;
+    let (from, to) = (datagram.from, datagram.to);
+    let mut delivered = false;
+    for endpoint in crate::socket::udp_sockets(to.address, to.port) {
+        let mut target = endpoint.borrow_mut();
+        let accepts = match cast {
+            Cast::One => udp_socket_accepts_datagram(&target, from.address, from.port),
+            Cast::Broadcast => {
+                target.bind_addr == [0; 4]
+                    && udp_socket_accepts_datagram(&target, from.address, from.port)
+            }
+            Cast::Multicast(interface) => udp_socket_accepts_multicast_datagram(
+                &target, to.address, from.address, from.port, interface,
+            ),
+        };
+        if !accepts {
+            continue;
+        }
+        udp_queue_datagram(&mut target, || Ok(crate::socket::Datagram {
+            data: crate::IoBuffer::copy_from(datagram.data)?,
+            src_addr: from.address,
+            src_addr6: [0; 16],
+            dst_addr: to.address,
+            dst_addr6: [0; 16],
+            src_port: from.port,
+            src_endpoint_id: 0,
+            src_unix_name: None,
+            ipv6_tclass: 0,
+            src_pid: 0,
+            src_uid: 0,
+            src_gid: 0,
+            ancillary_fds: crate::pipe::AncillaryFds::new(),
+        }));
+        delivered = true;
+        if cast == Cast::One {
+            break;
+        }
+    }
+    delivered
+}
+
 pub fn inject_udp_datagram_into(
     proc: &mut Process,
     dst_addr: [u8; 4],

@@ -456,7 +456,11 @@ export interface KmsDisplayReportResult {
 }
 
 export interface KernelCallbacks {
-  onNetListen?: (fd: number, port: number, addr: [number, number, number, number]) => number;
+  /** `publish` is false for a port that belongs to the machine's session. */
+  onNetListen?: (fd: number, port: number, addr: [number, number, number, number], publish: boolean) => number;
+  /** Hand a frame to a link of the session. `false` if the link is full. */
+  onLinkSend?: (link: number, kind: number, frame: Uint8Array) => boolean;
+  onLinkClose?: (link: number, reason: string) => void;
   /** Packed IPv4 source in network byte order, or a negative errno. */
   onUdpSourceAddress?: (destination: [number, number, number, number]) => number;
   onUdpBind?: (handle: number, addr: [number, number, number, number], port: number) => number;
@@ -1916,8 +1920,16 @@ export class WasmPosixKernel {
         host_net_close: (handle: number, reset: number): number => {
           return this.#hostNetClose(handle, reset !== 0);
         },
-        host_net_listen: (fd: number, port: number, addrA: number, addrB: number, addrC: number, addrD: number): number => {
-          return this.#hostNetListen(fd, port, addrA, addrB, addrC, addrD);
+        host_net_listen: (fd: number, port: number, addrA: number, addrB: number, addrC: number, addrD: number, publish: number): number => {
+          return this.callbacks.onNetListen?.(fd, port, [addrA, addrB, addrC, addrD], publish !== 0) ?? 0;
+        },
+        host_link_send: (link: number, kind: number, framePtr: KernelPointer, frameLen: number): number => {
+          const frame = this.#readKernelBytes(framePtr, frameLen);
+          return Number(this.callbacks.onLinkSend?.(link, kind, frame) ?? false);
+        },
+        host_link_close: (link: number, reasonPtr: KernelPointer, reasonLen: number): void => {
+          const reason = this.#readKernelBytes(reasonPtr, reasonLen);
+          this.callbacks.onLinkClose?.(link, new TextDecoder().decode(reason));
         },
         host_udp_bind: (handle: number, addrA: number, addrB: number, addrC: number, addrD: number, port: number): number => {
           return this.#hostUdpBind(handle, addrA, addrB, addrC, addrD, port);
@@ -4226,13 +4238,6 @@ export class WasmPosixKernel {
     } catch {
       return 0;
     }
-  }
-
-  #hostNetListen(fd: number, port: number, addrA: number, addrB: number, addrC: number, addrD: number): number {
-    if (this.callbacks.onNetListen) {
-      return this.callbacks.onNetListen(fd, port, [addrA, addrB, addrC, addrD]);
-    }
-    return 0;
   }
 
   #hostUdpBind(handle: number, addrA: number, addrB: number, addrC: number, addrD: number, port: number): number {

@@ -465,7 +465,7 @@ function signatures(
       result: i32,
     },
     kernel_host_request_start: {
-      parameters: [i32, i32, i64],
+      parameters: [i32, i32, i32, i64],
       result: i32,
     },
     kernel_host_request_write: {

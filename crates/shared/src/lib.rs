@@ -736,6 +736,8 @@ pub mod device_notice_wire {
     /// The server that request `id` (`kernel_host_request_start`) goes to has
     /// taken or sent something. The host goes on writing and reading.
     pub const KIND_HOST_REQUEST: u32 = 6;
+    /// The session began or ended, or this machine got its address in it.
+    pub const KIND_SESSION: u32 = 7;
 
     /// What an embedder shows of the GPU device.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -3580,7 +3582,9 @@ pub mod abi {
     /// 138: that gateway speaks TLS too, and asks for random bytes.
     /// 139: the kernel carries the host's requests to a server in the machine
     ///     (`kernel_host_request_*`).
-    pub const HOST_ADAPTER_VERSION: u32 = 139;
+    /// 140: the kernel has the machine's network session (`kernel_session_*`,
+    ///     `kernel_link_*`).
+    pub const HOST_ADAPTER_VERSION: u32 = 140;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;
@@ -3804,6 +3808,9 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_launch_fork"),
         HostAdapterKernelExport::required("kernel_launch_spawn"),
         HostAdapterKernelExport::optional("kernel_library_variant_admit"),
+        HostAdapterKernelExport::required("kernel_link_closed"),
+        HostAdapterKernelExport::required("kernel_link_frame"),
+        HostAdapterKernelExport::required("kernel_link_writable"),
         HostAdapterKernelExport::required("kernel_mark_process_failed"),
         HostAdapterKernelExport::optional("kernel_memory_group_capabilities"),
         HostAdapterKernelExport::optional("kernel_memory_group_protocol_version"),
@@ -3847,6 +3854,12 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_rootfs_storage_digest"),
         HostAdapterKernelExport::optional("kernel_rootfs_supports_stat_lease"),
         HostAdapterKernelExport::required("kernel_serve_call"),
+        HostAdapterKernelExport::required("kernel_session_attach"),
+        HostAdapterKernelExport::required("kernel_session_host"),
+        HostAdapterKernelExport::required("kernel_session_join"),
+        HostAdapterKernelExport::required("kernel_session_leave"),
+        HostAdapterKernelExport::required("kernel_session_publish_names"),
+        HostAdapterKernelExport::required("kernel_session_snapshot"),
         HostAdapterKernelExport::optional("kernel_set_cpu_count"),
         HostAdapterKernelExport::required("kernel_set_current_tid"),
         HostAdapterKernelExport::required("kernel_set_cwd"),

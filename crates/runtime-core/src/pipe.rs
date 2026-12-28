@@ -756,6 +756,11 @@ impl PipeBuffer {
         );
         crate::wakeup::push(self.pipe_idx, crate::wakeup::WAKE_READABLE);
     }
+    /// How many bytes readers have taken so far.
+    pub(crate) fn stream_position(&self) -> u64 {
+        self.stream_position
+    }
+
     pub fn write_shutdown(&self) -> bool {
         self.socket_write_shutdown
     }

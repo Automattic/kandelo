@@ -393,10 +393,20 @@ pub(crate) fn udp_register(
 
 pub fn udp_unregister(pid: u32, sock_idx: usize) {
     remove_binding_owner(udp_bindings(), pid, sock_idx);
+    crate::outside_pipes::mark_session();
 }
 
 pub fn udp_cleanup_process(pid: u32) {
     cleanup_binding_owner_pid(udp_bindings(), pid);
+    crate::outside_pipes::mark_session();
+}
+
+/// Where IPv4 datagram sockets are bound.
+pub fn udp_bound() -> alloc::vec::Vec<crate::session::wire::Endpoint> {
+    udp_bindings()
+        .iter()
+        .map(|binding| crate::session::wire::Endpoint { address: binding.addr, port: binding.port })
+        .collect()
 }
 
 pub struct UdpEndpoints {
@@ -1835,6 +1845,7 @@ impl SharedBacklogTable {
             if entry.ref_count == 0 {
                 abandoned = core::mem::take(&mut entry.queue);
                 entry.in_use = false;
+                crate::outside_pipes::mark_session();
             }
         }
         if abandoned.is_empty() {

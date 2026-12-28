@@ -92,7 +92,6 @@ function networkSnapshot(worker: Record<string, any>): {
   readonly udp: string[];
   readonly targetPorts: number[];
   readonly listenerKeys: string[];
-  readonly virtualPorts: number[];
   readonly connectionPids: number[];
   readonly processPids: number[];
 } {
@@ -100,7 +99,6 @@ function networkSnapshot(worker: Record<string, any>): {
     udp: [...worker.udpBindings].sort(),
     targetPorts: [...worker.tcpListenerTargets.keys()].sort(),
     listenerKeys: [...worker.tcpListeners.keys()].sort(),
-    virtualPorts: [...worker.tcpVirtualListenerKeys.keys()].sort(),
     connectionPids: [...worker.tcpConnections.keys()].sort(),
     processPids: [...worker.processes.keys()].sort(),
   };
@@ -156,7 +154,6 @@ describe("network cleanup entry authority", () => {
             nestedUnregisterError = error;
           }
         }),
-        closeTcpListener: vi.fn(() => observe("virtual listener close")),
       };
       const removeProcess = vi.fn(() => 0);
       harness = makeHarness(pointerWidth, {
@@ -186,10 +183,6 @@ describe("network cleanup entry authority", () => {
           [8_000, [{ pid: 41, fd: 4 }]],
           [8_001, [{ pid: 41, fd: 5 }, { pid: 42, fd: 6 }]],
         ]),
-        tcpVirtualListenerKeys: new Map([
-          [8_000, "virtual:8000"],
-          [8_001, "virtual:8001"],
-        ]),
         tcpListeners: new Map([
           ["41:4", {
             server: finalServer,
@@ -216,23 +209,20 @@ describe("network cleanup entry authority", () => {
 
       expect(order).toEqual([
         "UDP unbind",
-        "virtual listener close",
         "server close",
       ]);
       const completeState = {
         udp: ["42:9"],
         targetPorts: [8_001],
         listenerKeys: ["42:6"],
-        virtualPorts: [8_001],
         connectionPids: [42],
         processPids: [42],
       };
       expect(callbackSnapshots).toEqual([
         completeState,
         completeState,
-        completeState,
       ]);
-      expect(reentryErrors).toHaveLength(3);
+      expect(reentryErrors).toHaveLength(2);
       for (const error of reentryErrors) {
         expect(error).toBeInstanceOf(KernelReentrantEntryError);
         expect(
@@ -245,12 +235,8 @@ describe("network cleanup entry authority", () => {
       expect(harness.worker.unregisterProcess(41)).toBe(true);
       expect(removeProcess).toHaveBeenCalledExactlyOnceWith(41);
       expect(network.unbindUdp).toHaveBeenCalledExactlyOnceWith("41:7");
-      expect(network.closeTcpListener)
-        .toHaveBeenCalledExactlyOnceWith("virtual:8000");
       expect(finalServer.close).toHaveBeenCalledOnce();
       expect(sharedServer.close).not.toHaveBeenCalled();
-      expect(harness.worker.tcpVirtualListenerKeys.get(8_001))
-        .toBe("virtual:8001");
       expect(harness.worker.tcpListeners.get("42:6")?.server)
         .toBe(sharedServer);
       expect(harness.worker.getKernelMemoryPages()).toBe(256);

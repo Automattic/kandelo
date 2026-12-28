@@ -5796,6 +5796,7 @@ fn device_notice_wire() -> Value {
             "gpuWorker": wire::KIND_GPU_WORKER,
             "gpuState": wire::KIND_GPU_STATE,
             "hostRequest": wire::KIND_HOST_REQUEST,
+            "session": wire::KIND_SESSION,
         },
         "gpuWorker": { "stop": wire::GPU_WORKER_STOP, "start": wire::GPU_WORKER_START },
         "gpuState": {

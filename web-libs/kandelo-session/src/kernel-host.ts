@@ -15,7 +15,7 @@ import type { WebPreviewTarget } from "./web-preview-address";
 import { advanceLazyDownloadSummary } from "./lazy-download";
 import { KANDELO_DISK_EXTENSION } from "./disk-image-name";
 import type { RemoteSegmentPeer } from "../../../host/src/networking/remote-segment-port";
-import type { RemoteSessionSnapshot } from "../../../host/src/networking/remote-segment-runtime";
+import type { RemoteSessionSnapshot } from "../../../host/src/networking/session-links";
 import type { MemoryGroupUsage } from "../../../host/src/memory-group-usage";
 import type { StagedRootfsImageProgress } from "../../../host/src/vfs/staged-rootfs-image";
 

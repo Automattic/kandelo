@@ -1,12 +1,12 @@
 import { processMetadataText, type ProcessMetadataEntry } from "./process-metadata-entry";
 import { releaseBytes } from "./program-bytes";
 import { type StagedRootfsImageStorage, type StagedRootfsImageProgress } from "./vfs/staged-rootfs-image";
-import { ConnectedNamesFile } from "./networking/connected-names-file";
 import { MEMORY_GROUP_PLATFORM_PROVISION_AT_CONSTRUCTION } from './generated/abi';
 import { BrowserPcmMirror } from "./audio/browser-pcm-mirror";
 import { BrowserFramebufferMirrors } from "./framebuffer/browser-mirror";
 import { markPcmFatalError, pcmControlWords, snapshotPcmTransport } from "./audio/pcm-transport";
-import { RemoteSegmentRuntime, handleRemoteNetworkMessage } from "./networking/remote-segment-runtime";
+import { ServiceNetwork } from "./networking/service-network";
+import { handleRemoteNetworkMessage } from "./networking/session-links";
 import { formatErrorSummary, formatHostErrorDiagnostic } from "./host-diagnostic";
 /**
  * Kernel Worker Entry Point — Dedicated web worker that hosts the
@@ -247,7 +247,7 @@ function acknowledgeMainFramebufferRelease(requestId: number): void {
 }
 
 function terminatePoisonedKernelWorker(error: Error): void {
-  connectedNamesFile?.close(); connectedNamesFile = undefined;
+  closeNetwork();
   if (kernelFatalReported) return;
   kernelFatalReported = true;
   const detail = formatError(error);
@@ -322,8 +322,12 @@ function openProcessMemories(limits: ProcessLimits, forkCopy: ForkAddressSpaceCo
   });
 }
 
-const remoteSegmentRuntime = new RemoteSegmentRuntime();
-let connectedNamesFile: ConnectedNamesFile | undefined;
+let services: ServiceNetwork | undefined;
+
+function closeNetwork(): void {
+  kernelWorker?.sessionLinks.dispose();
+  services?.dispose();
+}
 
 async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   if (msg.observeProcessGenerations === true) runtime.observe();
@@ -375,11 +379,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   }
   io = new BrowserTimeProvider();
 
-  // The session network wraps the browser backend for the machine's life, so
-  // a network session can start or end while guest programs are running.
-  io.network = msg.remoteNetwork
-    ? await remoteSegmentRuntime.initialize(msg.remoteNetwork, web)
-    : remoteSegmentRuntime.install(web);
+  io.network = services = new ServiceNetwork(web);
 
   // Create worker adapter for spawning sub-workers
   // Process and pthread Workers belong to the Worker supervisor, the
@@ -652,10 +652,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
 
   if (msg.experimentalResizablePersistenceName !== undefined) installBrowserCa();
 
-  connectedNamesFile = new ConnectedNamesFile(kernelWorker, io.network, (error) => {
-    post({ type: "host_diagnostic", pid: 0, source: "Connected names", message: `Connected-name publication failed: ${String(error)}` });
-  });
-  await connectedNamesFile.start();
+  await kernelWorker.sessionLinks.start(msg.remoteNetwork);
 
   processMemoryCreators.assertOpen("kernel readiness");
   initReady = true;
@@ -1157,7 +1154,7 @@ async function performDestroy() {
   try {
     closeKernelRealmStorage([
       () => framebufferMirrors.clear(),
-      () => { connectedNamesFile?.close(); connectedNamesFile = undefined; remoteSegmentRuntime.close(); },
+      closeNetwork,
       () => { pcmMirror?.close(); pcmMirror = null; },
       () => { pcmConnection?.close(); pcmConnection = null; },
       () => kernelWorker?.disposeRootfsDeferredTransport(),
@@ -1204,7 +1201,7 @@ async function handleDestroy(
 ) {
   try {
     initReady = false;
-    connectedNamesFile?.close(); connectedNamesFile = undefined;
+    closeNetwork();
     // WHY: browser message and syscall callbacks overlap whenever an async
     // handler yields. The shared gate closes admission synchronously, drains
     // every creator already in flight, and runs this terminal sweep only once.
@@ -1324,16 +1321,11 @@ async function handleHttpRequestMessage(msg: {
     return;
   }
   try {
-    const options = {
+    const response = await kernelWorker.sendHttpRequest(msg.port, msg.request, {
       timeoutMs: msg.timeoutMs,
       maxResponseBytes: msg.maxResponseBytes,
-    };
-    // A hostname names a machine on the Kandelo network; without one the
-    // request is for this machine. Call each directly: binding kernelWorker
-    // into a free function would let it escape the entry root.
-    const response = msg.hostname === undefined
-      ? await kernelWorker.sendHttpRequest(msg.port, msg.request, options)
-      : await remoteSegmentRuntime.fetchHttp(msg.hostname, msg.port, msg.request, options);
+      hostname: msg.hostname,
+    });
     respond(msg.requestId, response);
   } catch (e) {
     respondError(msg.requestId, e instanceof Error ? e.message : String(e));
@@ -1366,15 +1358,18 @@ const sw = globalThis as unknown as {
 
 sw.onmessage = (e: MessageEvent) => {
   const msg = e.data as MainToKernelMessage;
-  if (handleRemoteNetworkMessage(remoteSegmentRuntime, msg, initReady, respond, respondError, () => connectedNamesFile!.ready())) return;
+  if (handleRemoteNetworkMessage(
+    () => kernelWorker.sessionLinks,
+    ({ address, port, servicePort }) => services!.add(address, port, servicePort),
+    msg, initReady, respond, respondError,
+  )) return;
   switch (msg.type) {
     case "init":
       void processMemoryCreators.run("kernel initialization", () =>
         storageCloseLedger.run(() => handleInit(msg))).catch((err) => {
         if (err instanceof UnconfirmedDiskError) kernelWorker.failPersistenceWriter(err);
         const error = formatError(err);
-        connectedNamesFile?.close(); connectedNamesFile = undefined;
-        remoteSegmentRuntime.close();
+        closeNetwork();
         initReady = false;
         console.error("[kernel-worker] init failed:", err);
         post({

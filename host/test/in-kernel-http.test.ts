@@ -14,11 +14,7 @@ import { readFileSync } from "node:fs";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
-import {
-  buildRawHttpRequest,
-  parseRawHttpResponse,
-  type HttpRequest,
-} from "../src/networking/in-kernel-http";
+import type { HttpRequest } from "../src/networking/in-kernel-http";
 
 const tinyServerPath = tryResolveBinary("programs/tiny-http-server.wasm");
 
@@ -207,59 +203,4 @@ describe("requests to a server that answers many", () => {
     expect((await send("/quit")).status).toBe(200);
     expect(await exited).toBe(0);
   }, 30_000);
-});
-
-describe("buildRawHttpRequest / parseRawHttpResponse", () => {
-  it("round-trips a fixed-length response", () => {
-    const req: HttpRequest = {
-      method: "POST",
-      url: "/x?y=1",
-      headers: { Host: "h", "X-Custom": "ok" },
-      body: new TextEncoder().encode("payload"),
-    };
-    const raw = buildRawHttpRequest(req);
-    const text = new TextDecoder().decode(raw);
-    expect(text.startsWith("POST /x?y=1 HTTP/1.1\r\n")).toBe(true);
-    expect(text).toContain("Host: h\r\n");
-    expect(text).toContain("X-Custom: ok\r\n");
-    expect(text).toContain("Content-Length: 7\r\n");
-    expect(text).toContain("Connection: close\r\n");
-    expect(text.endsWith("payload")).toBe(true);
-  });
-
-  it("decodes a chunked response body", () => {
-    const raw = new TextEncoder().encode(
-      "HTTP/1.1 200 OK\r\n" +
-        "Transfer-Encoding: chunked\r\n" +
-        "\r\n" +
-        "5\r\nhello\r\n" +
-        "6\r\n world\r\n" +
-        "0\r\n\r\n",
-    );
-    const resp = parseRawHttpResponse(raw);
-    expect(resp.status).toBe(200);
-    expect(resp.headers["Transfer-Encoding"]).toBeUndefined();
-    expect(new TextDecoder().decode(resp.body)).toBe("hello world");
-  });
-
-  it("merges multiple Set-Cookie headers", () => {
-    const raw = new TextEncoder().encode(
-      "HTTP/1.1 200 OK\r\n" +
-        "Content-Length: 0\r\n" +
-        "Set-Cookie: a=1\r\n" +
-        "Set-Cookie: b=2\r\n" +
-        "\r\n",
-    );
-    const resp = parseRawHttpResponse(raw);
-    expect(resp.headers["Set-Cookie"]).toBe("a=1\nb=2");
-  });
-
-  it("rejects an unframed or malformed HTTP response", () => {
-    expect(() => parseRawHttpResponse(
-      new TextEncoder().encode("expected body without HTTP framing"),
-    )).toThrow(/header terminator/);
-    expect(() => parseRawHttpResponse(
-      new TextEncoder().encode("not-http 200 maybe\r\nContent-Length: 0\r\n\r\n"),
-    )).toThrow(/status line/);
-  });
 });

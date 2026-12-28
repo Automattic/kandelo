@@ -1,7 +1,7 @@
 import * as net from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { LocalVirtualNetwork } from "../src/networking/virtual-network";
-import type { NetworkIO, TcpConnectionPeer } from "../src/types";
+import { TcpNetworkBackend } from "../src/networking/tcp-backend";
+import type { NetworkIO } from "../src/types";
 import { NodePlatformIO } from "../src/vfs/host-directories";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
@@ -11,6 +11,13 @@ beforeAll(() => {
   fixture = compileSdkFixture(new URL("./fixtures/tcp-reset-while-waiting.c", import.meta.url), [], { forkInstrument: true });
 }, 600_000);
 afterAll(() => { fixture?.cleanup(); });
+
+/** Every address leads to this computer. */
+class Loopback extends TcpNetworkBackend {
+  override connect(handle: number, _address: Uint8Array, port: number): void {
+    super.connect(handle, new Uint8Array([127, 0, 0, 1]), port);
+  }
+}
 
 const run = (argv: string[], network?: NetworkIO) => runCentralizedProgram({
   programPath: fixture.programPath,
@@ -22,25 +29,21 @@ const run = (argv: string[], network?: NetworkIO) => runCentralizedProgram({
 describe("a TCP connection to the outside on which a call waits", () => {
   it.each([["held", "recv: Resource temporarily unavailable\n"], ["killed", "killed: 9\n"]])(
     "is reset when the last who has it open lets go (%s)", async (how, stdout) => {
-      const machines = new LocalVirtualNetwork({ network: [10, 88, 0, 0], prefixLength: 24 });
-      let accepted: TcpConnectionPeer | undefined;
-      machines.attachMachine({ id: "server", address: [10, 88, 0, 2] }).listenTcp!(
-        "server", new Uint8Array([10, 88, 0, 2]), 8080,
-        { accept(peer) { accepted = peer; return 0; } },
-      );
       let reset = 0;
-      const watch = setInterval(() => {
-        try { accepted?.recv(1, 0); } catch (error) {
-          if ((error as { errno?: number }).errno === 104) reset ||= performance.now();
-        }
-      }, 10);
+      const server = net.createServer((socket) => {
+        socket.on("error", (error: NodeJS.ErrnoException) => {
+          if (error.code === "ECONNRESET") reset ||= performance.now();
+        });
+      });
+      await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+      const { port } = server.address() as net.AddressInfo;
       try {
-        const result = await run([how, "10.88.0.2", "8080"], machines.attachMachine({ id: "client", address: [10, 88, 0, 3] }));
+        const result = await run([how, "192.0.2.1", String(port)], new Loopback());
         expect(result.stdout, result.stderr).toBe(stdout);
         expect(reset, "the peer saw a reset").toBeGreaterThan(0);
         expect(performance.now() - reset, "before the program ended").toBeGreaterThan(500);
       } finally {
-        clearInterval(watch);
+        await new Promise((resolve) => server.close(resolve));
       }
     }, 30_000);
 

@@ -5126,11 +5126,11 @@ verified before it is written to the package-declared temporary destination
 and the application starts. This channel serves only explicitly published
 bytes and is retired with its network connection.
 
-`LocalVirtualNetwork` (`host/src/networking/virtual-network.ts`) is an in-memory `NetworkIO` backend for multiple Kandelo machines in the same JS session. Each machine receives a `VirtualNetworkBackend` with a stable virtual IPv4 address and optional hostnames. The backend delivers UDP datagrams as bounded message queues and creates paired TCP streams for accepted connections. When a machine detaches, its listeners and endpoints are removed. Direct virtual endpoints observe an explicit connection reset; an accepted pipe-bridged endpoint currently maps that reset to EOF/EPIPE because the pipe ABI has no pending-socket-error channel.
+A **network session** puts up to 32 Kandelo machines on one link, `10.89.0.0/24`. The kernel has all of it (`crates/runtime-core/src/session`): who has which address, name and port, and where each datagram and connection goes. A host only carries frames, over one link per machine. The computer that hosts the session is `10.89.0.1`; the others have a link to it alone, and it passes on what they send each other.
 
-Normal TCP close is distinct from that abort path. Bytes queued by the closing endpoint drain before its FIN, and the peer drains those bytes before `recv` reports EOF. For a connection within one machine, the kernel keeps the closed end's receive half as an orphan: it accepts the peer's first later send and resets the connection (`PipeTable::reset_if_peer_closed`). The reset is state of the connection's two pipes, so every descriptor of the surviving socket sees it, and it wakes that socket's blocked calls. Closing with received bytes unread resets at once. The local virtual transport between machines instead discards later peer sends until the peer closes its own write half. The Node backend uses `net.Socket` half-open state and `destroySoon()` so the operating system determines later reset timing after queued bytes and FIN. When a socket had `SO_LINGER` enabled with no time to linger, the kernel passes `reset` to `host_net_close`, and the transport drops its queued bytes and resets the connection. For a connection the host accepted, the kernel drops the bytes the host has not taken and marks it, and the host asks `kernel_tcp_connection_owner_reset` when it ends the connection. The transports reset with `resetAndDestroy()` on Node, and a reset frame or an aborted endpoint on virtual networks. The browser's fetch and TLS links have no TCP peer to reset; closing already cancels their requests. A positive time to linger is rejected on host-backed TCP until a close can wait for a transport to drain.
+Normal TCP close is distinct from that abort path. Bytes queued by the closing endpoint drain before its FIN, and the peer drains those bytes before `recv` reports EOF. For a connection within one machine, the kernel keeps the closed end's receive half as an orphan: it accepts the peer's first later send and resets the connection (`PipeTable::reset_if_peer_closed`). The reset is state of the connection's two pipes, so every descriptor of the surviving socket sees it, and it wakes that socket's blocked calls. Closing with received bytes unread resets at once. Between machines of a session, the closed end instead discards what the peer still sends, until the peer closes its own write half. The Node backend uses `net.Socket` half-open state and `destroySoon()` so the operating system determines later reset timing after queued bytes and FIN. When a socket had `SO_LINGER` enabled with no time to linger, the kernel passes `reset` to `host_net_close`, and the transport drops its queued bytes and resets the connection. For a connection the host accepted, the kernel drops the bytes the host has not taken and marks it, and the host asks `kernel_tcp_connection_owner_reset` when it ends the connection. The transports reset with `resetAndDestroy()` on Node, and the kernel sends a reset frame to another machine of a session. The browser's fetch and TLS links have no TCP peer to reset; closing already cancels their requests. A positive time to linger is rejected on host-backed TCP until a close can wait for a transport to drain.
 
-Browser network sessions build on this backend: each computer's kernel worker runs a `RemoteVirtualNetwork` (`host/src/networking/remote-segment.ts`), which keeps routing and endpoint state in a `LocalVirtualNetwork` and exchanges traffic with the other computers over WebRTC. Node.js tests (`host/test/virtual-network-e2e.test.ts`) attach several machines to one network and carry packaged Netcat UDP and TCP traffic between them.
+In the browser, frames travel between computers over WebRTC. On Node and under Wasmtime, an embedder supplies the link: `host/test/support/session-room.ts` joins machines in one process, and `crates/host-native/src/links.rs` joins two processes over a socket.
 
 ### Node.js
 
@@ -5149,7 +5149,7 @@ Node embedders that publish real host services retain their existing bridge.
 
 ### Browser
 
-Browsers cannot create external raw TCP or UDP sockets. Local loopback and `LocalVirtualNetwork` sockets work because they are virtual sockets behind the POSIX layer. External browser networking is HTTP-oriented:
+Browsers cannot create external raw TCP or UDP sockets. Loopback sockets and the sockets of a network session work because the kernel has both ends of them, or a link that carries frames. External browser networking is HTTP-oriented:
 
 1. **Network gateway** (`crates/kandelo-net`): The far end of a guest's internet connections. It speaks HTTP/1.x with the program, decides which web requests to make, and writes the answers back as they arrive. The rules for what a request may carry through a CORS proxy are there too. It is a Wasm module that the kernel carries, on a private memory of its own; `WebGateway` (`host/src/networking/web-gateway.ts`) instantiates it in the kernel Worker, puts it behind the guest's sockets, calls `fetch()` when it asks, and hands it the pieces of each response.
 
@@ -5182,42 +5182,56 @@ otherwise use it up. 128 more requests wait their turn, in the order they came.
 The host measures how long a request takes, answers 504 when that is too long,
 and closes it; the server then sees a reset.
 
-The preview also supports HTTP servers on the computer's connected Kandelo
-network. Both Node and browser `fetchInKernel(port, request, { hostname })`
-route an explicit destination through `RemoteSegmentRuntime` and its actual
-`SessionNetwork` TCP backend. This path accepts only destinations within the
-Kandelo subnet, uses a separate host handle range above the guest i32 ABI,
-and closes pending requests on session leave or machine teardown. The shared
-client handles short writes, EAGAIN, response limits and a bounded deadline.
-Omitting `hostname` selects this computer's own servers, as above.
+A request can also go to a server on another machine of the session:
+`fetchInKernel(port, request, { hostname })`, on Node and in the browser, takes
+a member's name or address. The kernel then makes a session connection instead
+of a local one; everything else is the same. Leaving the session ends the
+request. Without `hostname` the server is this machine's own.
 The preview service-worker bridge is retired when its destination or machine
 is replaced; its ports and event listeners do not retain a retired kernel.
 
-`TcpNetworkBackend`, `WebGateway`, and `LocalVirtualNetwork` share one numeric-address and hostname validator. It accepts decimal one-, two-, three-, and four-component IPv4 forms within their component widths, rejects malformed or overflowing numeric forms, enforces ASCII host-label syntax and DNS length limits, and preserves one trailing root dot. The Node TCP backend resolves validated names through the host resolver. The browser HTTP fetch/TLS bridges synthesize IPv4 mappings for syntactically acceptable DNS names; `LocalVirtualNetwork` resolves only aliases registered by attached machines. None of the browser paths adds browser DNS resolution or AF_INET6 transport.
+`TcpNetworkBackend` and `WebGateway` share one numeric-address and hostname validator. It accepts decimal one-, two-, three-, and four-component IPv4 forms within their component widths, rejects malformed or overflowing numeric forms, enforces ASCII host-label syntax and DNS length limits, and preserves one trailing root dot. The Node TCP backend resolves validated names through the host resolver. The browser HTTP fetch/TLS bridges synthesize IPv4 mappings for syntactically acceptable DNS names; the kernel itself resolves the names of a session's machines before it asks either. None of the browser paths adds browser DNS resolution or AF_INET6 transport.
 
-Each of these internet backends presents itself to the guest as a NAT link of its own, the shape QEMU's user-mode networking gives a guest (`host/src/networking/egress-link.ts`). The guest owns `10.0.2.15/24` on it; every off-link destination is behind the host, and `getsockname` on an internet stream reports `10.0.2.15` with the stream's port, never the host's real address. The browser bridges hand out made-up addresses from `198.18.0.0/15`, the range reserved for benchmarking networks: it is never routed on the internet and cannot overlap a session's `10.89.0.0/24` or a virtual link's subnet, and addresses are assigned in order, so two names never share one. On the Node host the gateway also carries UDP when the host sets `enableUdpNetwork` as well as `enableTcpNetwork` (`host/src/networking/node-udp-nat.ts`): each guest socket that sends beyond the machine gets a host socket of its own, and only addresses it has sent to may answer. Without the option it carries TCP only, like the browser's, as a page cannot open a UDP socket. There, and for multicast, broadcast and the machine's own `eth0` address everywhere, a datagram fails with `EHOSTUNREACH`, POSIX's "the destination host cannot be reached (... a remote router cannot reach it)": the route exists, and the router on it cannot deliver UDP. It is neither dropped silently nor reported as `ENETUNREACH`, which would deny the route TCP uses. Where the gateway carries no UDP, a program that sends it beyond the machine sees that error; a Doom LAN server, for example, must run with `-privateserver`, because its internet master-server registration fails and fbdoom stops with a fatal error on a failed send.
+Each of these internet backends presents itself to the guest as a NAT link of its own, the shape QEMU's user-mode networking gives a guest (`host/src/networking/egress-link.ts`). The guest owns `10.0.2.15/24` on it; every off-link destination is behind the host, and `getsockname` on an internet stream reports `10.0.2.15` with the stream's port, never the host's real address. The browser bridges hand out made-up addresses from `198.18.0.0/15`, the range reserved for benchmarking networks: it is never routed on the internet and cannot overlap a session's `10.89.0.0/24`, and addresses are assigned in order, so two names never share one. On the Node host the gateway also carries UDP when the host sets `enableUdpNetwork` as well as `enableTcpNetwork` (`host/src/networking/node-udp-nat.ts`): each guest socket that sends beyond the machine gets a host socket of its own, and only addresses it has sent to may answer. Without the option it carries TCP only, like the browser's, as a page cannot open a UDP socket. There, and for multicast, broadcast and the machine's own `eth0` address everywhere, a datagram fails with `EHOSTUNREACH`, POSIX's "the destination host cannot be reached (... a remote router cannot reach it)": the route exists, and the router on it cannot deliver UDP. It is neither dropped silently nor reported as `ENETUNREACH`, which would deny the route TCP uses. Where the gateway carries no UDP, a program that sends it beyond the machine sees that error; a Doom LAN server, for example, must run with `-privateserver`, because its internet master-server registration fails and fbdoom stops with a fatal error on a failed send.
 
 WebRTC or proxy-based external transports should attach as additional `NetworkIO` backends behind the same POSIX socket layer rather than adding host-specific socket APIs visible to guest programs.
 
-`RemoteVirtualNetwork` extends the local backend with a worker-owned IPv4
-star segment: one `10.89.0.0/24` link whose hosting computer is `10.89.0.1` and
-forwards every packet between the computers that join it. A session starts and
-ends while machines run. Each kernel worker installs a `SessionNetwork` for the
-machine's whole life. It handles host TCP services and routes traffic to the
-session or the configured fallback backend.
-`RemoteSegmentRuntime` attaches and detaches segments through worker messages.
-Hosting assigns `10.89.0.1`. Joining waits for the host's directory to assign
-the next free address. Wildcard UDP
-sockets and TCP listeners opened before a session are replayed into it, so a
-program that was already listening hears the session. Leaving removes the
-address, resets streams that used it, and keeps wildcard sockets for the next
-session; when a host leaves, its joiners observe the session ending and why.
-Both `NodeKernelHost` and `BrowserKernel` expose `hostRemoteNetwork`,
-`joinRemoteNetwork`, `attachRemotePeer`, `leaveRemoteNetwork` and
-`remoteNetworkSnapshot`, and transfer native MessagePorts to their dedicated
-kernel workers. Address ownership, forwarding, bindings and error decisions stay
-in the worker. Paired Node MessagePorts exercise the same segment. Node has no
-built-in WebRTC implementation; the RTC adapter is a browser transport boundary.
+A session starts and ends while machines run, like a cable plugged into a
+running computer. `NodeKernelHost` and `BrowserKernel` expose
+`hostRemoteNetwork`, `joinRemoteNetwork`, `attachRemotePeer`,
+`leaveRemoteNetwork` and `remoteNetworkSnapshot`, and transfer a MessagePort for
+each link to the kernel Worker. There `SessionLinks`
+(`host/src/networking/session-links.ts`) hands frames to the kernel and sends
+the frames the kernel makes. A joiner gets the next free address in the
+directory that the hosting computer sends, and the kernel gives up after 30
+seconds without one.
+
+While a machine is in a session, its `eth0` is the session's, and what programs
+send to `10.89.0.0/24`, to a broadcast address or to a multicast group goes
+there. Everything else still goes the machine's way to the internet. Programs
+that already listened on `0.0.0.0` are heard in the session as soon as it
+starts: the kernel announces the ports that its sockets have. Leaving resets
+the session's connections and keeps those sockets. When the hosting computer
+leaves, the session ends for everyone, and the snapshot says why.
+
+The members have the names `host` and `peer-N`. `getaddrinfo()` asks the kernel,
+which knows them. For programs that resolve names themselves, the kernel also
+writes them to `/run/kandelo/hosts-connected`, in the form of `/etc/hosts`,
+before it answers whoever changed the session.
+
+A TCP connection to another machine is a pair of 64 KiB pipes on each side, as
+one within a machine is. A program holds one end of the pair. The kernel holds
+the other and moves the bytes in frames of at most 16 KiB. A sender may be 64
+KiB ahead of the reader, which is what the reader's pipe holds. What a program
+wrote before it closed still arrives. A link that is full only delays: the
+kernel compares what the other side should know with what it was told, and tells
+the rest when there is room. A connection that gets no answer fails after ten
+seconds.
+
+The frames have not changed since the first version of sessions, so machines of
+different ages can meet. Their format is in
+`crates/runtime-core/src/session/wire.rs`. A machine that breaks the rules, for
+example by sending from another's address, loses its link.
 
 A **host TCP service** lets an embedder accept its machine's guest TCP
 connections on an IPv4 address and port, like QEMU user networking's
@@ -5231,9 +5245,9 @@ and group IDs at `connect()` time. The kernel supplies those values in the
 service's private opening message. Closing the service unregisters it and
 resets its open connections.
 
-`SessionNetwork` routes connects to registered endpoints before the session
-and the internet backend. Services are private to the registering machine
-and stay outside the session's routing and listener directory. TCP connects
+`ServiceNetwork` (`host/src/networking/service-network.ts`) routes connects to
+registered endpoints before the machine's way to the internet. Services are
+private to the registering machine, and no session knows of them. TCP connects
 to `192.0.2.1` (TEST-NET-1) return `ECONNREFUSED` unless a service is
 registered for the destination port. The guest end of a service connection
 uses `192.0.2.2`. Registration rejects wildcard, loopback, multicast and
@@ -5260,23 +5274,23 @@ configuration, and killing native processes when the machine goes away. See
 [Running SDK tools natively](sdk-guide.md#running-sdk-tools-natively).
 
 Both ends use `RemoteTcpEngine` over a MessagePort bounded by
-`SegmentPortBridge`, sharing the session's rules for flow control, half-close
-and reset. The kernel decides readiness from the engine's reported state.
+`SegmentPortBridge`. It has the frames and the rules of a session's
+connections. The kernel decides readiness from the engine's reported state.
 `host/test/host-tcp-service.test.ts` covers stream behavior, session isolation
 and a Node guest's blocking connect, `poll` and half-close.
 `apps/browser-demos/test/host-tcp-service.spec.ts` runs the guest probe through
 the browser host.
 
-The browser adapter carries raw unreliable UDP frames and reliable directory
-messages through bounded port bridges. Each direction admits at most 128 frames
-and one MiB of pending bytes. UDP payloads are bounded by 65,507 bytes and the
-negotiated SCTP ceiling minus a 16-byte header. Excess payloads return EMSGSIZE;
-full worker-side admission returns EAGAIN. RTC send-buffer pressure may drop
-admitted UDP frames. Control congestion closes the connection rather than
-silently losing address or binding state. Host forwarding checks ingress source
-ownership and the destination link's payload ceiling. Membership is capped at
-32 computers, the host included, and 16 UDP bindings and TCP listeners per
-computer, which keeps the directory within one 64 KiB control message.
+Each direction of a MessagePort admits at most 128 frames and one MiB that the
+other side has not taken (`SegmentPortBridge`). In the browser, datagrams travel
+on an unreliable WebRTC channel and everything else on a reliable one. A
+datagram has at most 65,507 bytes, and at most what a WebRTC message can carry
+less a header of 16. A larger one fails with `EMSGSIZE`, and `EAGAIN` says that
+the link is full. WebRTC may still drop a datagram it took. The hosting computer
+checks that each frame comes from the address of its link. A session has at most
+32 computers, and each announces at most 16 ports, UDP and TCP together, so that
+the directory fits in one message of 64 KiB. One more UDP `bind()` fails with
+`ENOBUFS`; one more TCP listener works, but not for other machines.
 
 A broadcast to `255.255.255.255` or to the session's `10.89.0.255` reaches
 every computer with a wildcard UDP socket on its port, the sender included; a
@@ -5285,16 +5299,15 @@ copy and sends one to the host, which delivers to every other member and never
 back to the sender. Because the host copies each broadcast up to 31 times, it
 meters what each member may originate (a burst of 64, refilled at 64 per
 second); excess broadcasts are dropped and counted in the snapshot. The kernel
-requires `SO_BROADCAST` for both addresses. IPv4 multicast uses the same
-bounded forwarding and shared traffic budget, excluding the source computer;
-the kernel owns its optional local loopback and membership filtering.
-Multicast does not require `SO_BROADCAST`. External raw UDP delivery remains
-outside this segment's contract.
+requires `SO_BROADCAST` for both addresses. A multicast datagram
+goes the same way under the same limit, except back to its sender, whose own
+copy depends on `IP_MULTICAST_LOOP`. Only sockets that joined the group get it.
+It does not require `SO_BROADCAST`.
 
-The interface the kernel reports follows the host's assignment. A `NetworkIO`
-that reports `localAddress` also reports `localNetmask`, and every
-`LocalVirtualNetwork` declares the subnet its link carries. The kernel serves
-`SIOCGIFFLAGS`, `SIOCGIFNETMASK` and `SIOCGIFBRDADDR` from that pair, and libc's
+Outside a session, the interface the kernel reports is the host's to assign: a
+`NetworkIO` that reports `localAddress` also reports `localNetmask`. The kernel
+serves `SIOCGIFFLAGS`, `SIOCGIFNETMASK` and `SIOCGIFBRDADDR` from that pair or
+from the session's, and libc's
 `getifaddrs` is built on those ioctls, so a program that enumerates interfaces
 sees `eth0` as, for example, `10.89.0.2/24` with broadcast `10.89.0.255` while
 joined. Outside a session `eth0` is the internet egress link, `10.0.2.15/24`,

@@ -2580,6 +2580,30 @@ impl ProcessTable {
         Ok(recv_pipe_idx)
     }
 
+    /// Where IPv4 servers listen.
+    pub fn tcp_listening(&self) -> Vec<crate::session::wire::Endpoint> {
+        use crate::socket::{SocketDomain, SocketType};
+        let mut found = Vec::new();
+        for process in self.processes.values().filter(|process| process.state == ProcessState::Running) {
+            for index in 0..process.sockets.len() {
+                let Some(socket) = process.sockets.get(index) else { continue };
+                if socket.state == SocketState::Listening
+                    && socket.domain == SocketDomain::Inet
+                    && socket.sock_type == SocketType::Stream
+                {
+                    let endpoint = crate::session::wire::Endpoint {
+                        address: socket.bind_addr,
+                        port: socket.bind_port,
+                    };
+                    if !found.contains(&endpoint) {
+                        found.push(endpoint);
+                    }
+                }
+            }
+        }
+        found
+    }
+
     fn tcp_listener_targets(&self, port: u16, exclude_pid: u32) -> impl Iterator<Item = (u32, i32)> + '_ {
         self.processes.iter().filter_map(move |(&pid, process)| {
             (pid != exclude_pid && process.state == ProcessState::Running).then_some((pid, process))
