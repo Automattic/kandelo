@@ -738,8 +738,9 @@ about 5 KB, compressed, to a program that can load libraries.
   libraries. `posix_spawn()`, `popen()` and `system()` work in every program.
 - Asynchronous I/O (`aio_read()`), timers (`timer_create()`) and `mq_notify()`
   need a program that contains them, because they start threads inside libc.
-- libc.so works with programs built with the same version of libc's internal
-  headers. With others, `dlopen()` fails with "the program was built with
+- libc.so works on the state of the program's libc, so it works with programs
+  whose libc lays out its internal structures alike: all programs of one ABI
+  version. With others, `dlopen()` fails with "the program was built with
   another libc", and the program must be linked again.
 - There is no libc.so for wasm64 yet. There, link the missing function into
   the program with `-Wl,-u,<symbol>`.
