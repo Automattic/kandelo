@@ -9,21 +9,25 @@
 # substitute that completion call without changing loader behavior; the OS
 # has no role here. Keep this agreed extension until a reviewed replacement
 # preserves evaluation, cross-context results, promises, errors and
-# lifetimes.
+# lifetimes. Node validates static import attributes too, so the owner
+# predicate also lifts the engine's static unsupported-key rejection for
+# owned module records; V8 likewise hands every attribute to the host.
 #
 # Retained provisionally; see README.md: Future work: platform omissions.
 
 --- a/js/public/Modules.h
 +++ b/js/public/Modules.h
-@@ -101,6 +101,27 @@
+@@ -101,6 +101,29 @@
   */
  extern JS_PUBLIC_API void SetModuleLoadHook(JSRuntime* rt, ModuleLoadHook func);
 
 +/**
 + * Optional callback-value dynamic import for embedding-owned script records.
 + * The owner predicate must not allocate or execute JavaScript. Only owned
-+ * records use this callback and admit arbitrary string-valued attributes;
-+ * all other records retain the original HostLoadImportedModule path.
++ * records use this callback and admit arbitrary string-valued attributes,
++ * in their static imports as well as dynamic ones, because the embedding
++ * validates attributes itself; all other records retain the original
++ * HostLoadImportedModule path and attribute checks.
 + * A native callback failure propagates its pending exception or termination.
 + * Argument-conversion and attribute errors retain import Promise rejection.
 + */
@@ -125,7 +129,37 @@
  }
 
  JS_PUBLIC_API JS::ModuleMetadataHook JS::GetModuleMetadataHook(JSRuntime* rt) {
-@@ -2890,7 +2934,8 @@
+@@ -1703,6 +1747,19 @@
+   return FailWithPendingException(cx, state);
+ }
+
++// A record owned through SetModuleDynamicImportValueHook belongs to an
++// embedding that validates import attributes itself, for static imports as
++// well as dynamic ones. The owner predicate neither allocates nor runs JS.
++static bool EmbeddingValidatesImportAttributes(JSContext* cx,
++                                               Handle<ModuleObject*> module) {
++  auto owner = cx->runtime()->moduleDynamicImportValueOwner.ref();
++  if (!owner) {
++    return false;
++  }
++  RootedValue privateValue(cx, JS::GetModulePrivate(module));
++  return owner(privateValue);
++}
++
+ // https://tc39.es/proposal-source-phase-imports/#sec-InnerModuleLoading
+ // InnerModuleLoading ( state, module, loadType )
+ enum class LoadType { Single, RecursiveLoad };
+@@ -1749,7 +1806,8 @@
+     for (const RequestedModule& request : module->requestedModules()) {
+       moduleRequest = request.moduleRequest();
+       // https://tc39.es/proposal-import-attributes/#sec-InnerModuleLoading
+-      if (moduleRequest->hasFirstUnsupportedAttributeKey()) {
++      if (moduleRequest->hasFirstUnsupportedAttributeKey() &&
++          !EmbeddingValidatesImportAttributes(cx, module)) {
+         if (!FailWithUnsupportedAttributeException(cx, state, moduleRequest)) {
+           return false;
+         }
+@@ -2890,7 +2948,8 @@
  // NOTE: The caller needs to handle the promise.
  static bool EvaluateDynamicImportOptions(
      JSContext* cx, HandleValue optionsArg,
@@ -135,7 +169,7 @@
    // Step 11. If options is not undefined, then
    if (optionsArg.isUndefined()) {
      return true;
-@@ -2993,7 +3038,7 @@
+@@ -2993,7 +3052,7 @@
      // host hook is deeply unclear, and so right now embedders will not have
      // the ability to alter or extend the set of supported attributes.
      // See https://bugzilla.mozilla.org/show_bug.cgi?id=1840723.
@@ -144,7 +178,7 @@
        UniqueChars printableKey = AtomToPrintableString(cx, keyAtom);
        if (!printableKey) {
          return false;
-@@ -3041,8 +3086,10 @@
+@@ -3041,8 +3100,10 @@
      return nullptr;
    }
 
@@ -156,7 +190,7 @@
      if (!RejectPromiseWithPendingError(cx, promise.as<PromiseObject>())) {
        return nullptr;
      }
-@@ -3056,7 +3103,13 @@
+@@ -3056,7 +3117,13 @@
                                          HandleValue specifierArg,
                                          HandleValue optionsArg,
                                          HandleObject promise,
@@ -171,7 +205,7 @@
    RootedString specifier(cx, ToString(cx, specifierArg));
    if (!specifier) {
      return false;
-@@ -3078,5 +3131,6 @@
+@@ -3078,5 +3145,6 @@
      MOZ_ASSERT(phase == ImportPhase::Evaluation);
      Rooted<ImportAttributeVector> attributes(cx);
 -    if (!EvaluateDynamicImportOptions(cx, optionsArg, &attributes)) {
@@ -179,7 +213,7 @@
 +                                      callbackValueImport)) {
        return false;
      }
-@@ -3088,6 +3142,15 @@
+@@ -3088,6 +3156,15 @@
    }
    if (!moduleRequest) {
      return false;

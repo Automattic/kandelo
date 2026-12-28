@@ -1620,6 +1620,30 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     });
   }, DEFAULT_TEST_TIMEOUT);
 
+  // V8 hands every static import attribute to the host, and Node's loader
+  // rejects keys other than `type` with its own error.
+  // https://github.com/nodejs/node/blob/v26.13.0/lib/internal/modules/esm/assert.js
+  // https://github.com/nodejs/node/blob/v26.13.0/test/parallel/test-vm-module-link.js
+  it("lets Node validate static import attributes as V8 does", async () => {
+    const result = await runNode(
+      [
+        "const fs = require('node:fs')",
+        "const dir = fs.mkdtempSync('/tmp/attrs-')",
+        "fs.writeFileSync(dir + '/data.json', '{\"x\":1}')",
+        "fs.writeFileSync(dir + '/bad.mjs', \"import d from './data.json' with { type: 'json', n1: 'v1' }; export default d;\")",
+        "fs.writeFileSync(dir + '/ok.mjs', \"import d from './data.json' with { type: 'json' }; export default d.x;\")",
+        "import(dir + '/bad.mjs').then(() => console.log('loaded'), (e) => console.log(e.name, e.code, e.message.startsWith('Import attribute \"n1\" with value \"v1\" is not supported')))",
+        "  .then(() => import(dir + '/ok.mjs')).then((ns) => console.log('ok', ns.default))",
+      ].join("\n"),
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.trim().split("\n")).toEqual([
+      "TypeError ERR_IMPORT_ATTRIBUTE_UNSUPPORTED true",
+      "ok 1",
+    ]);
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("shares guest memory with a Node worker and waits for termination", async () => {
     const result = await runNode(
       `
