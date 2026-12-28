@@ -243,7 +243,7 @@ pub struct MemoryManager {
     reserved_regions: IoBuffer<ReservedRegion>,
     /// Current program break (for brk).
     program_break: usize,
-    /// Upper bound for mmap allocation (default 1GB = Wasm max-memory).
+    /// Upper bound for mmap allocation (1GB until [`Self::set_address_space_end`]).
     max_addr: usize,
     /// Lower bound for automatic mmap allocation.
     mmap_base: usize,
@@ -295,8 +295,7 @@ impl MemoryManager {
     /// net for non-standard binaries that lack `__heap_base`.
     const INITIAL_BRK: usize = 0x01000000;
 
-    /// The address space limit until [`Self::set_address_space_end`] (1GB,
-    /// matching the SDK's default --max-memory).
+    /// The address space limit until [`Self::set_address_space_end`] (1GB).
     const DEFAULT_MAX_ADDR: usize = 0x40000000;
 
     pub fn new() -> Self {

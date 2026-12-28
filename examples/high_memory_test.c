@@ -1,6 +1,6 @@
 /*
- * A program linked with --max-memory= can use more than 2 GiB, and system
- * calls, signals, threads and fork accept addresses up there.
+ * A program can use more than 2 GiB on Node, and system calls, signals,
+ * threads and fork accept addresses up there.
  *
  * WebAssembly hands a 32-bit address to JavaScript as a signed number, so host
  * code that forgets to convert it fails only at or above 2 GiB. The program

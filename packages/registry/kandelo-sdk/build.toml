@@ -41,4 +41,5 @@ commit      = "UNPUBLISHED"
 # Revision 17 honours a program's own --max-memory.
 # Revision 18 links libraries whose function names exceed 64 MiB.
 # Revision 19 ships libkandelo-continuation.a and its header, for fibers.
-revision    = 19
+# Revision 20 lets the host decide how much memory a program may use.
+revision    = 20

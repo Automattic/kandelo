@@ -96,8 +96,8 @@ address space is a bounded Wasm linear memory, so `getrlimit(RLIMIT_AS)`
 reports the real per-process ceiling rather than `RLIM_INFINITY` — it is the
 only way a program can discover a bound that differs by device (just under
 4 GiB on Node, 1 GiB under the browser's desktop profile, 256 MiB under the
-constrained one) and by program: one that doesn't ask for more when it is
-linked gets 1 GiB at most. A 32-bit address at or above 2 GiB reaches
+constrained one) and by program: one linked with a lower `--max-memory=`
+gets no more than that. A 32-bit address at or above 2 GiB reaches
 JavaScript as a negative number, so convert every address a program passes
 with `checkedWasmGuestPointerOffset`. Software that sizes
 one large allocation from a compile-time default is the case that breaks:

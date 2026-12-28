@@ -2,7 +2,7 @@
  * RLIMIT_AS reports the address space a process actually has.
  *
  * Kandelo caps every process at a real Wasm memory ceiling: the smaller of what
- * the program declares (1 GiB unless its link asks for more) and what the host
+ * the program declares (all that a host may allow, by default) and what the host
  * allows — just under 4 GiB on Node, 1 GiB under the desktop memory profile,
  * 256 MiB under the constrained profile browsers on small-reservation-pool
  * devices (iOS Safari) select. That bound is invisible to a guest unless getrlimit reports
@@ -54,7 +54,7 @@ describe("RLIMIT_AS describes the process address space", () => {
     },
   );
 
-  it("lets a program that asks for it use addresses above 2 GiB", async () => {
+  it("lets a program use addresses above 2 GiB", async () => {
     const result = await runCentralizedProgram({
       programPath: join(__dirname, "../../examples/high_memory_test.wasm"),
       argv: ["high-memory-test"],

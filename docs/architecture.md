@@ -10908,7 +10908,7 @@ The SDK (`sdk/`) provides `wasm32posix-cc` which wraps clang with:
 - `-fwasm-exceptions` for compiles with C++ input (C++ exceptions on by default)
 - `--sysroot=<path to musl sysroot>`
 - Links: `channel_syscall.c` + `compiler_rt.c` + `crt1.o` + `libc.a`
-- Linker flags: `--import-memory --shared-memory --max-memory=1073741824`
+- Linker flags: `--import-memory --shared-memory --max-memory=4294901760`
 
 For programs that use `fork()` or fork-like helpers, the in-tree
 `wasm-fork-instrument` tool (see

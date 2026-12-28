@@ -12,7 +12,7 @@ use kandelo_cc::driver::{
 };
 use kandelo_cc::flags::{
     CallTypesPlugin, filter_args, parse_args,
-    MAX_EXECUTABLE_MEMORY_SIZE, MIN_FUNCTION_TABLE_BASE, STACK_SIZE_REQUESTED_SYMBOL,
+    MAX_MAIN_THREAD_STACK_SIZE, MIN_FUNCTION_TABLE_BASE, STACK_SIZE_REQUESTED_SYMBOL,
 };
 use kandelo_cc::toolchain::{LocalDirs, Toolchain};
 
@@ -452,15 +452,15 @@ fn a_static_compile_and_link_keeps_dynamic_for_clang_to_reject() {
 }
 
 #[test]
-fn a_program_can_ask_for_more_memory_than_the_default() {
+fn a_program_can_ask_for_another_memory_limit() {
     let maximums = |args: &[&str]| -> Vec<String> {
         build(args).into_iter().filter(|arg| arg.contains("--max-memory=")).collect()
     };
-    assert_eq!(maximums(&["foo.c", "-o", "foo.wasm"]), ["-Wl,--max-memory=1073741824"]);
+    assert_eq!(maximums(&["foo.c", "-o", "foo.wasm"]), ["-Wl,--max-memory=4294901760"]);
     // wasm-ld takes the last.
     assert_eq!(
-        maximums(&["foo.c", "-Wl,--max-memory=4294901760", "-o", "foo.wasm"]),
-        ["-Wl,--max-memory=1073741824", "-Wl,--max-memory=4294901760"]
+        maximums(&["foo.c", "-Wl,--max-memory=1073741824", "-o", "foo.wasm"]),
+        ["-Wl,--max-memory=4294901760", "-Wl,--max-memory=1073741824"]
     );
 }
 
@@ -1053,7 +1053,7 @@ fn rejects_executable_links_without_the_matching_clang_trace_preparation() {
     let error = try_build_with(
         &["foo.c", "-o", "foo.wasm"],
         &toolchain(),
-        MAX_EXECUTABLE_MEMORY_SIZE + 1,
+        MAX_MAIN_THREAD_STACK_SIZE + 1,
     )
     .unwrap_err();
     assert!(

@@ -248,7 +248,7 @@ const WASM64_TEST_PROGRAMS = [...new Set([
 
 /** Options a program needs beyond the usual ones. */
 const TEST_PROGRAM_OPTIONS: Readonly<Record<string, readonly string[]>> = {
-  "high_memory_test.c": ["-pthread", "-Wl,--max-memory=4294901760"],
+  "high_memory_test.c": ["-pthread"],
 };
 
 const FORK_INSTRUMENTED_PROGRAMS = new Set([
