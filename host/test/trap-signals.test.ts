@@ -6,6 +6,7 @@ import {
   classifyWasmCrashSignal,
   hostProcessFailureExitStatus,
   hostProcessFailureSignal,
+  importFailureTrap,
   observeWasmIndirectCallTrap,
   signalExitStatus,
   SIGFPE,
@@ -32,6 +33,17 @@ describe("Wasm trap signal classification", () => {
     expect(messages.map((message, at) => ({
       name: engineCrashes[at]!.name, message, signal: classifyWasmCrashSignal(message)?.signum ?? null,
     }))).toEqual(engineCrashes.map(({ name, signal }) => ({ name, message: expect.any(String), signal })));
+  });
+
+  it("tells a full stack from a failed platform when an import stops", () => {
+    const overflow = new RangeError("Maximum call stack size exceeded");
+    expect(importFailureTrap(overflow)).toBe("stack overflow");
+    expect(importFailureTrap(new Error("too much recursion"))).toBe("stack overflow");
+    const failure = new Error("no such service");
+    failure.stack = "Error: no such service\n    at stack overflow";
+    expect(importFailureTrap(failure)).toBe("unreachable");
+    expect(classifiedTrapExitStatus(importFailureTrap(overflow))).toBe(signalExitStatus(SIGSEGV));
+    expect(classifiedTrapExitStatus(importFailureTrap(failure))).toBe(signalExitStatus(SIGILL));
   });
 
   it("notes a failure it does not know, and only that", () => {
