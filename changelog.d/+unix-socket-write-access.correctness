@@ -1,0 +1,1 @@
+**Connecting to a Unix-domain socket needs write permission on its file.** `connect()` and `sendto()` to a pathname socket whose file the caller cannot write now fail with `EACCES`, as POSIX specifies and macOS, Linux and the BSDs do. Before, a `chmod 0` socket still accepted connections from other users.
