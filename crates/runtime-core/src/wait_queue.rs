@@ -94,6 +94,9 @@ pub enum WakeSource {
     /// The program with this number started, or will not start
     /// (`crate::program_control`).
     Launch(u64),
+    /// Operation `token` on a program of memory group `group` is over
+    /// (`crate::group_operation`).
+    GroupCall { group: u32, token: u64 },
     /// The counter of the eventfd with this backing index changed.
     EventFd(u32),
     /// A POSIX message queue gained or lost a message. The number is its
@@ -160,6 +163,8 @@ pub enum WaitKind {
     Kgpu,
     /// `posix_spawn`, until its program starts.
     Launch,
+    /// A call that changes the memory of a whole group, until it has.
+    GroupCall,
 }
 
 /// One parked task.

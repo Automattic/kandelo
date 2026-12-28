@@ -172,6 +172,9 @@ unsafe extern "C" {
     fn host_group_memory_atomic_store(resource: u64, address: u32, value: u32) -> i32;
     fn host_group_memory_atomic_compare_exchange(resource: u64, address: u32, expected: u32, replacement: u32) -> i64;
     fn host_group_memory_atomic_notify(resource: u64, address: u32, count: u32) -> i32;
+    // 1 if the wait has begun: `kernel_group_memory_woken` follows, never
+    // before this returns. 0 if the word is not `expected`.
+    fn host_group_memory_wait(resource: u64, address: u32, expected: u32, ms: u32, token: u64) -> i32;
     // Positioned read of the VFS image's own container bytes, so the kernel can
     // parse the image it booted from instead of consuming a tree the host
     // walked for it (`rootfs::load_image`). There is exactly one image per
@@ -673,6 +676,12 @@ impl HostIO for WasmHostIO {
         #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
         direct::refuse_worker_only_import()?;
         checked_group_memory_word(unsafe { host_group_memory_atomic_notify(resource, address, count) } as i64)
+    }
+    fn group_memory_wait(&mut self, resource: u64, address: u32, expected: u32, ms: u32, token: u64) -> Result<bool, Errno> {
+        #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
+        direct::refuse_worker_only_import()?;
+        checked_group_memory_word(unsafe { host_group_memory_wait(resource, address, expected, ms, token) } as i64)
+            .map(|began| began != 0)
     }
     fn group_memory_read(&self, resource: u64, address: u32, output: &mut [u8]) -> Result<(), Errno> {
         #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
@@ -3352,13 +3361,6 @@ pub extern "C" fn kernel_memory_group_protocol_version() -> u32 {
 pub extern "C" fn kernel_memory_group_capabilities() -> u32 {
     wasm_posix_shared::memory_group::CAPABILITY_ADMISSION | wasm_posix_shared::group_memory_change::CAPABILITY
         | wasm_posix_shared::group_exec::CAPABILITY
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_group_memory_break(pid: u32, tid: u32) -> i64 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    table.group_memory_break(pid, tid).map(|address| address as i64).unwrap_or_else(|error| -(error as i64))
 }
 
 #[unsafe(no_mangle)]
@@ -15380,6 +15382,7 @@ fn settle_wakeup_sources() {
     release_orphaned_ofd_locks();
     settle_retry_waits(None);
     settle_kgpu_waits();
+    group_calls::settle();
     settle_memory_groups();
     // A direct sleeper's park with a deadline (in-thread kernel) also needs
     // the host's park timer re-armed, which the completion settle does.
@@ -15451,6 +15454,7 @@ pub extern "C" fn kernel_drain_wait_completions(
     release_orphaned_ofd_locks();
     settle_retry_waits(now);
     settle_kgpu_waits();
+    group_calls::settle();
     settle_memory_groups();
     if let Some(now) = now {
         crate::device_deadline::expire(table, &mut WasmHostIO, now);
@@ -16193,6 +16197,7 @@ pub extern "C" fn kernel_rootfs_stat_lease(
 pub mod direct;
 #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
 pub mod fork_core;
+mod group_calls;
 mod group_place;
 mod mapping_calls;
 mod guest_call;

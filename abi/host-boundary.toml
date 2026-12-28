@@ -27,18 +27,6 @@ SYS_EXIT_GROUP = "Ends a process with all its threads."
 SYS_THREAD_CANCEL = "The JavaScript host still ends some waits of a cancelled thread itself. The Wasmtime host leaves the call to the kernel."
 
 [[group]]
-name = "Mappings of a memory group"
-needs = "The memory of a group can only change while no thread of the group runs, and only the host can hold the threads. It passes the call on in several steps; the kernel decides each."
-without = "Runs no memory groups (docs/shared-memory-groups.md). The kernel serves these calls for every other program."
-
-[group.calls]
-SYS_MMAP = "Adds memory to the group."
-SYS_MUNMAP = "Takes memory from the group."
-SYS_MPROTECT = "Changes who may use a range."
-SYS_MREMAP = "Moves or resizes a mapping."
-SYS_BRK = "Moves the end of the heap."
-
-[[group]]
 name = "The kernel's own memory and threads"
 needs = "The engine makes the kernel's memory and runs its threads."
 without = "Cannot start the kernel without `memory`. Answers `host_heap_safepoint` with -1."
@@ -110,6 +98,7 @@ host_group_memory_atomic_load = { signature = "(i64,i32) -> (i64)", why = "Reads
 host_group_memory_atomic_store = { signature = "(i64,i32,i32) -> (i32)", why = "Writes such a word." }
 host_group_memory_atomic_compare_exchange = { signature = "(i64,i32,i32,i32) -> (i64)", why = "Changes such a word if it is as expected." }
 host_group_memory_atomic_notify = { signature = "(i64,i32,i32) -> (i32)", why = "Wakes threads that wait on a word." }
+host_group_memory_wait = { signature = "(i64,i32,i32,i32,i64) -> (i32)", why = "Waits until such a word is notified, and enters the kernel then. A program's own code writes the word when it stands still, and knows only its group's memory, not the kernel's." }
 
 [[group]]
 name = "Open files and the console"

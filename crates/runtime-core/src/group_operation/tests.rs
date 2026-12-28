@@ -243,14 +243,10 @@ fn completion_count<H: HostIO>(f: &mut Fixture<H>) -> u32 {
 fn grouped_mapping_defers_orphan_collection_while_notification_queue_is_locked() {
     use wasm_posix_shared::{mmap, program_extensions::memory_group_v3 as L};
     fn mapping<H: HostIO>(f: &mut Fixture<H>, syscall: Syscall, args: [u64; 6], mut contend: bool) -> u32 {
-        let mut input = [0; W::REQUEST_BYTES];
-        input[..4].copy_from_slice(&kind::MAPPING.to_le_bytes());
-        input[4..8].copy_from_slice(&(syscall as u32).to_le_bytes());
-        for (index, value) in args.into_iter().enumerate() {
-            input[8 + index * 8..16 + index * 8].copy_from_slice(&value.to_le_bytes());
-        }
-        let mut reply = f.process.table.begin_group_operation(f.parent, &input, &mut f.host).unwrap();
-        let token = reply.operation;
+        let request = Request { kind: kind::MAPPING, syscall: syscall as u32, args };
+        let table = &mut f.process.table;
+        let token = table.admit_group_operation(f.parent, request, [0; W::PAYLOAD_BYTES], Look::Host).unwrap();
+        let mut reply = table.poll_group_operation(f.parent, token, None, &mut f.host).unwrap();
         for _ in 0..16 {
             if reply.effect == E::COMPLETE {
                 assert_eq!(reply.errno, 0);
@@ -1131,4 +1127,110 @@ fn a_broken_stack_makes_no_child() {
         assert_eq!((reply.errno, made), (Errno::EFAULT as u32, None), "{stack:x}");
         assert!(removed.is_some());
     }
+}
+
+/// Let every thread of the parent that was asked to stand still do so, and
+/// end the engine's waits.
+fn stand_still(f: &mut Fixture<Host>) {
+    use wasm_posix_shared::program_extensions::memory_group_v3 as G;
+    let threads = f.process.table.get(f.parent.pid).unwrap().threads.iter().map(|thread| thread.tid);
+    for tid in core::iter::once(f.parent.pid).chain(threads).collect::<alloc::vec::Vec<_>>() {
+        let task = f.process.table.memory_group_task(f.parent.pid, tid).unwrap().unwrap();
+        let Ok(worker) = f.process.table.memory_groups().storage_descriptor(task) else { continue };
+        let epoch = f.host.group_memory_atomic_load(f.resource, worker.replica + G::REPLICA_REQUEST).unwrap();
+        f.host.group_memory_atomic_store(f.resource, worker.replica + G::REPLICA_ACK, epoch).unwrap();
+    }
+    for (_, token) in core::mem::take(&mut f.host.waits) {
+        f.process.table.group_memory_woken(f.resource, token).unwrap();
+    }
+}
+
+fn call(f: &mut Fixture<Host>, tid: u32, syscall: Syscall, args: [i64; 6]) -> Result<GroupCall, Errno> {
+    f.process.table.serve_group_call(f.parent.pid, tid, syscall as u32, &args, &mut f.host).unwrap()
+}
+
+/// The answers the kernel has for calls that waited: task and value.
+fn answers() -> alloc::vec::Vec<(u32, i32)> {
+    use wasm_posix_shared::wait_completion_wire as wire;
+    let mut out = [0; 8 * wire::RECORD_BYTES];
+    let count = crate::wait_park::with(|parks| parks.drain(&mut out, 8, 0, &|_| false, &mut |_, _, _| true));
+    let word = |record: &[u8], at: usize| u32::from_le_bytes(record[at..at + 4].try_into().unwrap());
+    out.chunks_exact(wire::RECORD_BYTES).take(count as usize)
+        .filter(|record| word(record, wire::FLAGS_OFFSET) & wire::FLAG_ENDED == 0)
+        .map(|record| (word(record, wire::TID_OFFSET), word(record, wire::VALUE_OFFSET) as i32)).collect()
+}
+
+const PAGE: i64 = 65536;
+const MAP_PRIVATE_MEMORY: [i64; 6] = [0, PAGE, 3, 0x22, -1, 0];
+
+#[test]
+fn a_mapping_call_waits_in_the_kernel_until_the_threads_stand_still() {
+    let mut f = clone_fixture();
+    let (first, second) = (f.parent.pid, make_thread(&mut f).0.tid);
+    let mapped = |f: &Fixture<_>| f.process.table.get(first).unwrap().memory.mappings().len();
+    let before = mapped(&f);
+    for tid in [first, second] {
+        assert!(matches!(call(&mut f, tid, Syscall::Mmap, MAP_PRIVATE_MEMORY), Ok(GroupCall::Waits(_))));
+    }
+    // It is halfway through, so a signal does not end it.
+    let process = f.process.table.get_mut(first).unwrap();
+    process.signals.set_action(10, crate::signal::SignalAction {
+        handler: crate::signal::SignalHandler::Handler(0xabcd), flags: 0, mask: 0,
+    }).unwrap();
+    assert!(process.raise_for_thread(first, 10));
+    crate::wait_park::settle_signals(&mut f.process.table);
+    assert_eq!((mapped(&f), answers()), (before, alloc::vec![]));
+    assert_eq!(f.process.table.next_group_call(), None, "nothing to look at before a thread moves");
+
+    // One pass does the first call, and begins the second.
+    for expected in [first, second] {
+        for _ in 0..8 {
+            stand_still(&mut f);
+            if f.process.table.next_group_call().is_some() {
+                f.process.table.settle_group_calls(0, &mut f.host);
+            }
+            let answers = answers();
+            if !answers.is_empty() {
+                let [(tid, at)] = answers[..] else { panic!("{answers:?}") };
+                assert_eq!(tid, expected);
+                let mappings = f.process.table.get(first).unwrap().memory.mappings();
+                assert!(mappings.iter().any(|mapping| mapping.addr == at as usize), "{at:#x}");
+                break;
+            }
+        }
+    }
+    assert_eq!(mapped(&f), before + 2);
+    assert!(f.process.table.group_operations().entries.is_empty());
+}
+
+#[test]
+fn a_mapping_call_answers_at_once_if_it_can() {
+    let mut f = clone_fixture();
+    let tid = f.parent.tid;
+    let at = f.process.table.get(tid).unwrap().memory.get_brk() as i64;
+    assert_eq!(call(&mut f, tid, Syscall::Brk, [0; 6]), Ok(GroupCall::Done(at, 0)));
+    assert_eq!(call(&mut f, tid, Syscall::Mmap, [1 << 32, PAGE, 3, 0x22, -1, 0]), Err(Errno::EFAULT));
+    let mut ordinary = |syscall: Syscall, args| {
+        f.process.table.serve_group_call(tid, tid, syscall as u32, &args, &mut f.host).is_none()
+    };
+    assert!(ordinary(Syscall::Getpid, [0; 6]));
+    assert!(ordinary(Syscall::Ioctl, [1, 0x5413, 0, 0, 0, 0]));
+}
+
+#[test]
+fn a_mapping_call_of_a_program_that_ends_is_undone() {
+    let mut f = clone_fixture();
+    let (tid, before) = (f.parent.tid, in_use(&mut f).1);
+    assert!(matches!(call(&mut f, tid, Syscall::Mmap, MAP_PRIVATE_MEMORY), Ok(GroupCall::Waits(_))));
+    let (pid, generation) = (f.parent.pid, f.parent.generation);
+    crate::syscalls::sys_exit(f.process.table.get_mut(pid).unwrap(), &mut f.host, 0);
+    crate::wait_park::retire_process(pid);
+    f.process.table.stop_group_place(pid, generation, &mut f.host).unwrap();
+    // Its Worker leaves without a word: the engine's wait ends by its time.
+    for (_, token) in core::mem::take(&mut f.host.waits) {
+        f.process.table.group_memory_woken(f.resource, token).unwrap();
+    }
+    f.process.table.settle_group_calls(0, &mut f.host);
+    assert!(f.process.table.group_operations().entries.is_empty());
+    assert_eq!((answers(), in_use(&mut f).1), (alloc::vec![], before));
 }

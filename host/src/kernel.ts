@@ -606,6 +606,7 @@ export class WasmPosixKernel {
     | ((source: bigint, offset: bigint, dest: Uint8Array) => number)
     | undefined = undefined;
   readonly #groupMemoryResources = new GroupMemoryResources();
+  #groupMemoryWoken: ((resource: bigint, token: bigint) => void) | undefined;
   #groupMemoryDropped: ((resource: bigint, bytes: number) => void) | undefined;
   /**
    * Raw VFS image byte window. The Rust kernel parses the `/` image itself — it
@@ -771,6 +772,11 @@ export class WasmPosixKernel {
   ): void {
     this.#kernelWake = wake;
     this.#kernelAlarm = alarm;
+  }
+
+  /** Where the end of a wait that `host_group_memory_wait` began goes. */
+  setGroupMemoryWoken(woken: (resource: bigint, token: bigint) => void): void {
+    this.#groupMemoryWoken = woken;
   }
 
   setRootfsExportLazyResolver(resolve: (uri: string) => URL): void {
@@ -1363,6 +1369,11 @@ export class WasmPosixKernel {
         },
         host_group_memory_atomic_notify: (resource: bigint, address: number, count: number): number => {
           try { return this.#groupMemoryResources.notify(BigInt.asUintN(64, resource), address >>> 0, count >>> 0); }
+          catch (error) { return error instanceof GroupMemoryResourceError ? -error.errno : -5; }
+        },
+        host_group_memory_wait: (resource: bigint, address: number, expected: number, ms: number, token: bigint): number => {
+          const id = BigInt.asUintN(64, resource), over = () => this.#groupMemoryWoken?.(id, BigInt.asUintN(64, token));
+          try { return this.#groupMemoryResources.wait(id, address >>> 0, expected >>> 0, ms >>> 0, over) ? 1 : 0; }
           catch (error) { return error instanceof GroupMemoryResourceError ? -error.errno : -5; }
         },
         host_group_memory_next_nonzero: (resource: bigint, address: number, words: number): bigint => {

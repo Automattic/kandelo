@@ -43,7 +43,7 @@ pub extern "C" fn kernel_serve_call(scratch_ptr: usize, capacity: u32, pid: u32,
         handle_owned_channel_allocation(scratch_ptr, capacity as usize, pid, ChannelTransport::Record);
         drop(capture);
     } else {
-        let outcome = serve(pid, nr, &raw);
+        let outcome = group_calls::serve(pid, tid, nr, &raw).unwrap_or_else(|| serve(pid, nr, &raw));
         header()[RETURN_OFFSET..RETURN_OFFSET + 8].copy_from_slice(&outcome.channel_result.to_le_bytes());
         header()[ERRNO_OFFSET..ERRNO_OFFSET + 4].copy_from_slice(&outcome.channel_errno.to_le_bytes());
     }

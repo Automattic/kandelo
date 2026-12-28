@@ -319,6 +319,13 @@ impl Storage {
         Ok(token)
     }
 
+    /// The engine's wait with pin `token` is over.
+    pub(crate) fn settle_wait(&mut self, token: u64) -> Result<(), Errno> {
+        self.pins.remove(&token).ok_or(Errno::ESRCH)?;
+        crate::memory_group::note_storage_released();
+        Ok(())
+    }
+
     /// Only actual native Promise settlement (or synchronous wait completion)
     /// ends a host observation. Waking the target does not consume this token.
     pub(crate) fn settle_native_observation(

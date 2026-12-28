@@ -88,6 +88,15 @@ export class GroupMemoryResources {
     if (!u32(count)) fail(ERRNO.EINVAL);
     return Atomics.notify(this.#wordResource(id, address).words, address / 4, count);
   }
+  /** Call `over` once somebody notifies the word at `address`, or after
+   * `milliseconds`. Returns false, and never calls it, if the word is not
+   * `expected` any more. */
+  wait(id: bigint, address: number, expected: number, milliseconds: number, over: () => void): boolean {
+    if (!u32(expected) || !u32(milliseconds)) fail(ERRNO.EINVAL);
+    const wait = Atomics.waitAsync(this.#wordResource(id, address).words, address / 4, expected | 0, milliseconds);
+    if (wait.async) void wait.value.then(over);
+    return wait.async;
+  }
 
   #resource(id: bigint): Resource { return this.#resources.get(id) ?? fail(ERRNO.ENOENT); }
   #bytes(id: bigint, address: number, length: number): Uint8Array {

@@ -1,9 +1,12 @@
 //! ProcessTable-owned continuation driver for grouped execution.
 //! Host callbacks carry platform effects and observations, never VM phases.
+mod calls;
 mod clone;
 mod layout;
 #[cfg(test)]
 mod tests;
+pub use calls::GroupCall;
+use calls::Look;
 use crate::{
     fork_start::{ForkLaunch, ThreadRoot},
     thread_create::{ThreadLaunch, ThreadStart},
@@ -62,6 +65,7 @@ enum Phase {
 struct Operation {
     receipt: ReceiptRecord,
     token: u64,
+    look: Look,
     request: Request,
     phase: Phase,
     epoch: Option<u32>,
@@ -104,20 +108,28 @@ impl ProcessTable {
         input: &[u8],
         host: &mut dyn HostIO,
     ) -> Result<Reply, Errno> {
-        let mut request = Request::decode(input)?;
+        let request = Request::decode(input)?;
         match request.kind {
-            kind::MAPPING
-                if matches!(request.syscall,
-                n if n == Syscall::Mmap as u32 || n == Syscall::Munmap as u32
-                    || n == Syscall::Mprotect as u32 || n == Syscall::Mremap as u32 || n == Syscall::Brk as u32) =>
-                {}
             kind::CLONE
                 if request.syscall == wasm_posix_shared::abi::extended_syscalls::SYS_CLONE => {}
             kind::FORK if request.syscall == wasm_posix_shared::abi::host_intercepted::SYS_FORK => {
             }
-            kind::OWNED_MAPPING if request.syscall == Syscall::Ioctl as u32 => {}
             _ => return Err(Errno::EINVAL),
         }
+        let token = self.admit_group_operation(receipt, request, [0; W::PAYLOAD_BYTES], Look::Host)?;
+        match self.poll_group_operation(receipt, token, None, host) {
+            Ok(reply) => Ok(reply),
+            Err(error) => {
+                panic!("retained group operation failed for {receipt:?}/{token}: {error:?}")
+            }
+        }
+    }
+
+    /// Take in an operation. It has its place among those of its program, and
+    /// has done nothing yet.
+    fn admit_group_operation(
+        &mut self, receipt: ReceiptRecord, mut request: Request, packet: [u8; W::PAYLOAD_BYTES], look: Look,
+    ) -> Result<u64, Errno> {
         if self.running_group_memory_caller(receipt.pid, receipt.tid)? != receipt {
             return Err(Errno::ESRCH);
         }
@@ -129,15 +141,12 @@ impl ProcessTable {
             request.args[3] = u64::from(request.args[3] as u32);
         }
         let slot = PreparedMapSlot::new_in(&IO_MEMORY, 0)?;
-        let mut packet = [0; W::PAYLOAD_BYTES];
-        if request.kind == kind::OWNED_MAPPING {
-            packet.copy_from_slice(&input[64..]);
-        }
         let (store, admission) = self.memory_groups().storage_owner(receipt)?;
         let token = store.begin_image_operation(admission)?;
         let operation = Operation {
             receipt,
             token,
+            look,
             request,
             phase: Phase::Queued,
             epoch: None,
@@ -170,12 +179,7 @@ impl ProcessTable {
             }
         };
         self.group_operations().entries.publish_io(entry);
-        match self.poll_group_operation(receipt, token, None, host) {
-            Ok(reply) => Ok(reply),
-            Err(error) => {
-                panic!("retained group operation failed for {receipt:?}/{token}: {error:?}")
-            }
-        }
+        Ok(token)
     }
 
     /// A prepared map node retains its I/O reservation across driving. The
@@ -304,6 +308,7 @@ impl ProcessTable {
         let (store, admission) = self.memory_groups().storage_owner(receipt)?;
         store.finish_image_operation(admission, token)?;
         self.group_operations().entries.remove(&key);
+        self.after_group_operation(receipt.group, token);
         Ok(())
     }
 
@@ -472,8 +477,12 @@ impl ProcessTable {
                     if let Some(blocker) =
                         store.blocking_image_operation(admission, operation.token)?
                     {
-                        let mut reply =
-                            Self::group_operation_reply(operation, effect::WAIT_OPERATION);
+                        // The host knows only of operations that it drives.
+                        let hidden = operation.look == Look::Host
+                            && self.group_call(receipt.group, blocker).is_some_and(|other| other.look != Look::Host);
+                        let effect = if hidden { effect::YIELD } else { effect::WAIT_OPERATION };
+                        let mut reply = Self::group_operation_reply(operation, effect);
+                        reply.delay = 1;
                         reply.wait_token = blocker;
                         return Ok(reply);
                     }

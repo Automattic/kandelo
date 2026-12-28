@@ -205,7 +205,7 @@ spans before it reads or writes any bytes. A range-only permission check asks
 Rust to validate the range directly. Both operations check the live image
 binding. [Grouped transfer measurements](measurements/2026-11-26-grouped-transfer-scan.md)
 
-Image-mutating mappings, `fork` and the slots of new threads enter a kernel-owned operation queue. Rust issues exact task-bound tokens and permits only the earliest live operation on an image to begin its pause. Cancelling an operation from the middle cannot let its successor bypass an earlier operation. Outstanding operations prevent image reclamation; an owning task's scratch cannot retire while its operation remains live. Host promises wake continuations, which must recheck Rust readiness before proceeding.
+Image-mutating mappings, `fork` and the slots of new threads enter a kernel-owned operation queue. Rust issues exact task-bound tokens and permits only the earliest live operation on an image to begin its pause. Cancelling an operation from the middle cannot let its successor bypass an earlier operation. Outstanding operations prevent image reclamation; an owning task's scratch cannot retire while its operation remains live. A mapping call that has to wait does so in the kernel, like any other call: for an earlier operation, for a time, or for a word in the group's memory (`host_group_memory_wait`; `crates/runtime-core/src/group_operation/calls.rs`). `fork` and new threads are still driven by the host, step by step.
 
 Rust combines adjacent frames when clearing a pool selection. Fork copies a
 run only when both the parent and child physical pages are consecutive.
