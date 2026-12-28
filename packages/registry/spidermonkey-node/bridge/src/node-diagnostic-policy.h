@@ -41,6 +41,11 @@ inline constexpr Format kGetterOnly{
 // {1} is the object the delete targeted, formatted as for kGetterOnly.
 inline constexpr Format kCantDelete{
     "Cannot delete property '{0}' of {1}", 2, ErrorKind::Type};
+// {1} is the receiver's typeof ("object" or "function"); {2} is the
+// receiver, formatted as for kGetterOnly.
+inline constexpr Format kStrictReadOnlyProperty{
+    "Cannot assign to read only property '{0}' of {1} '{2}'", 3,
+    ErrorKind::Type};
 inline constexpr Format kInvalidArrayBufferLength{
     "Invalid array buffer length", 0, ErrorKind::Range};
 inline constexpr Format kInvalidArrayBufferMaxLength{
