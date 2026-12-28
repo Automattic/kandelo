@@ -27,9 +27,73 @@ inline constexpr Format kScriptImportMeta{
 // V8 reports a strict assignment to an undeclared name as "<name> is not
 // defined", the same text as a read (error-stack.cpp).
 inline constexpr char kUndefinedBindingSuffix[] = " is not defined";
-// V8's text for a refused redefinition of a non-configurable property is
-// "Cannot redefine property: <key>" (error-stack.cpp).
-inline constexpr char kRedefineDisallowedPrefix[] = "Cannot redefine property: ";
+// V8's texts for object-model refusals that SpiderMonkey words differently
+// (error-stack.cpp maps engine error numbers to them). {0} is the property
+// key as V8 prints keys. V8 prints the doubled spaces in the two
+// "adding property" texts.
+inline constexpr char kRedefineDisallowed[] = "Cannot redefine property: {0}";
+inline constexpr char kProxyDefinePropertyNonConfigurable[] =
+    "'defineProperty' on proxy: trap returned truish for defining non-configurable "
+    "property '{0}' which is either non-existent or configurable in the proxy target";
+inline constexpr char kProxyDefinePropertyNonConfigurableWritable[] =
+    "'defineProperty' on proxy: trap returned truish for defining non-configurable "
+    "property '{0}' which cannot be non-writable, unless there exists a corresponding "
+    "non-configurable, non-writable own property of the target object.";
+inline constexpr char kProxyDefinePropertyNonExtensible[] =
+    "'defineProperty' on proxy: trap returned truish for adding property '{0}'  "
+    "to the non-extensible proxy target";
+inline constexpr char kProxyDefinePropertyIncompatible[] =
+    "'defineProperty' on proxy: trap returned truish for adding property '{0}'  "
+    "that is incompatible with the existing property in the proxy target";
+inline constexpr char kProxyDefinePropertyFalsish[] =
+    "'defineProperty' on proxy: trap returned falsish for property '{0}'";
+inline constexpr char kProxyDeletePropertyNonExtensible[] =
+    "'deleteProperty' on proxy: trap returned truish for property '{0}' but the "
+    "proxy target is non-extensible";
+inline constexpr char kProxyDeletePropertyFalsish[] =
+    "'deleteProperty' on proxy: trap returned falsish for property '{0}'";
+inline constexpr char kProxyGetOwnPropertyDescriptorIncompatible[] =
+    "'getOwnPropertyDescriptor' on proxy: trap returned descriptor for property '{0}' "
+    "that is incompatible with the existing property in the proxy target";
+inline constexpr char kProxyGetOwnPropertyDescriptorInvalid[] =
+    "'getOwnPropertyDescriptor' on proxy: trap returned neither object nor "
+    "undefined for property '{0}'";
+inline constexpr char kProxyGetOwnPropertyDescriptorNonConfigurable[] =
+    "'getOwnPropertyDescriptor' on proxy: trap reported non-configurability for "
+    "property '{0}' which is either non-existent or configurable in the proxy target";
+inline constexpr char kProxyGetOwnPropertyDescriptorNonConfigurableWritable[] =
+    "'getOwnPropertyDescriptor' on proxy: trap reported non-configurable and "
+    "non-writable for property '{0}' which is non-configurable, writable in the "
+    "proxy target";
+inline constexpr char kProxyGetPrototypeOfInvalid[] =
+    "'getPrototypeOf' on proxy: trap returned neither object nor null";
+inline constexpr char kProxyGetPrototypeOfNonExtensible[] =
+    "'getPrototypeOf' on proxy: proxy target is non-extensible but the trap did "
+    "not return its actual prototype";
+inline constexpr char kProxyOwnKeysMissing[] =
+    "'ownKeys' on proxy: trap result did not include '{0}'";
+inline constexpr char kProxyOwnKeysNonExtensible[] =
+    "'ownKeys' on proxy: trap returned extra keys but proxy target is non-extensible";
+inline constexpr char kProxyOwnKeysDuplicateEntries[] =
+    "'ownKeys' on proxy: trap returned duplicate entries";
+inline constexpr char kProxyPreventExtensionsExtensible[] =
+    "'preventExtensions' on proxy: trap returned truish but the proxy target is "
+    "extensible";
+inline constexpr char kProxyPreventExtensionsFalsish[] =
+    "'preventExtensions' on proxy: trap returned falsish";
+inline constexpr char kProxySetFrozenData[] =
+    "'set' on proxy: trap returned truish for property '{0}' which exists in the "
+    "proxy target as a non-configurable and non-writable data property with a "
+    "different value";
+inline constexpr char kProxySetFrozenAccessor[] =
+    "'set' on proxy: trap returned truish for property '{0}' which exists in the "
+    "proxy target as a non-configurable and non-writable accessor property without "
+    "a setter";
+inline constexpr char kProxySetFalsish[] =
+    "'set' on proxy: trap returned falsish for property '{0}'";
+inline constexpr char kProxySetPrototypeOfNonExtensible[] =
+    "'setPrototypeOf' on proxy: trap returned truish for setting a new prototype "
+    "on the non-extensible proxy target";
 // V8 refuses a global declaration that conflicts with a non-configurable
 // property with one text: a TypeError from eval, a SyntaxError from a script.
 inline constexpr Format kEvalRedeclaration{

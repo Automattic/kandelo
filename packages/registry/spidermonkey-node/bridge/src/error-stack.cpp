@@ -973,49 +973,151 @@ bool PropertyKeyFromSource(std::u16string_view source, std::u16string* out) {
   return true;
 }
 
-// SpiderMonkey reports a refused redefinition of a non-configurable property
-// as "can't redefine non-configurable property <key source>"; V8, whose text
-// Node's code and tests observe, says "Cannot redefine property: <key>".
-// ObjectOpResult keeps only the error code, so the key is recovered from the
-// engine's own message, split around the {0} of its format string.
-bool NormalizeRedefineMessage(JSContext* cx, JS::HandleObject target,
-                              JS::HandleObject captureMap) {
+struct EngineMessageRule {
+  unsigned errorNumber;
+  // When set, the rule applies only if the message's {1} field, SpiderMonkey's
+  // explanation of the refusal, is exactly this text.
+  const char* details;
+  const char* text;
+};
+
+// SpiderMonkey's text for the {1} explanations that V8 reports with texts of
+// their own (ScriptedProxyHandler::defineProperty, step 16b and the step
+// after it). The compat test covers both, so a change in the engine's wording
+// fails there instead of silently selecting the generic text.
+constexpr char kDefineConfigurableAsNonConfigurable[] =
+    "proxy can't define an existing configurable property as non-configurable";
+constexpr char kDefineWritableAsNonWritable[] =
+    "proxy can't define an existing non-configurable writable property as non-writable";
+
+// Object-model refusals that SpiderMonkey and V8 word differently, Node code
+// and tests observing V8's text. Each SpiderMonkey error number here comes
+// from exactly one operation (for proxies, one trap), so the number and the
+// key are all V8's text needs; rules are tried in order. Kept in the engine's
+// words: JSMSG_CANT_REPORT_E_AS_NE and JSMSG_CANT_REPORT_NC_AS_NE (raised by
+// the getOwnPropertyDescriptor, has and ownKeys traps alike),
+// JSMSG_PROXY_REVOKED (V8 names the operation), JSMSG_MUST_REPORT_SAME_VALUE,
+// JSMSG_MUST_REPORT_UNDEFINED, JSMSG_PROXY_EXTENSIBILITY and
+// JSMSG_PROXY_CONSTRUCT_OBJECT (V8 prints values the message lacks),
+// JSMSG_CANT_DELETE (also the ordinary delete operator's error), and
+// JSMSG_PROXY_SETPROTOTYPEOF_RETURNED_FALSE (V8's text differs by caller:
+// Object.setPrototypeOf adds "for property 'undefined'", the runtime path
+// does not).
+constexpr EngineMessageRule kEngineMessageRules[] = {
+    {JSMSG_CANT_REDEFINE_PROP, nullptr, diagnostics::kRedefineDisallowed},
+    {JSMSG_CANT_DEFINE_NEW, nullptr, diagnostics::kProxyDefinePropertyNonExtensible},
+    {JSMSG_CANT_DEFINE_NE_AS_NC, nullptr, diagnostics::kProxyDefinePropertyNonConfigurable},
+    {JSMSG_CANT_DEFINE_INVALID, kDefineConfigurableAsNonConfigurable,
+     diagnostics::kProxyDefinePropertyNonConfigurable},
+    {JSMSG_CANT_DEFINE_INVALID, kDefineWritableAsNonWritable,
+     diagnostics::kProxyDefinePropertyNonConfigurableWritable},
+    {JSMSG_CANT_DEFINE_INVALID, nullptr, diagnostics::kProxyDefinePropertyIncompatible},
+    {JSMSG_PROXY_DEFINE_RETURNED_FALSE, nullptr, diagnostics::kProxyDefinePropertyFalsish},
+    {JSMSG_CANT_DELETE_NON_EXTENSIBLE, nullptr, diagnostics::kProxyDeletePropertyNonExtensible},
+    {JSMSG_PROXY_DELETE_RETURNED_FALSE, nullptr, diagnostics::kProxyDeletePropertyFalsish},
+    {JSMSG_PROXY_GETOWN_OBJORUNDEF, nullptr, diagnostics::kProxyGetOwnPropertyDescriptorInvalid},
+    {JSMSG_CANT_REPORT_INVALID, nullptr, diagnostics::kProxyGetOwnPropertyDescriptorIncompatible},
+    {JSMSG_CANT_REPORT_NE_AS_NC, nullptr, diagnostics::kProxyGetOwnPropertyDescriptorNonConfigurable},
+    {JSMSG_CANT_REPORT_C_AS_NC, nullptr, diagnostics::kProxyGetOwnPropertyDescriptorNonConfigurable},
+    {JSMSG_CANT_REPORT_W_AS_NW, nullptr,
+     diagnostics::kProxyGetOwnPropertyDescriptorNonConfigurableWritable},
+    {JSMSG_BAD_GETPROTOTYPEOF_TRAP_RETURN, nullptr, diagnostics::kProxyGetPrototypeOfInvalid},
+    {JSMSG_INCONSISTENT_GETPROTOTYPEOF_TRAP, nullptr, diagnostics::kProxyGetPrototypeOfNonExtensible},
+    {JSMSG_CANT_SKIP_NC, nullptr, diagnostics::kProxyOwnKeysMissing},
+    {JSMSG_CANT_REPORT_NEW, nullptr, diagnostics::kProxyOwnKeysNonExtensible},
+    {JSMSG_OWNKEYS_DUPLICATE, nullptr, diagnostics::kProxyOwnKeysDuplicateEntries},
+    {JSMSG_CANT_REPORT_AS_NON_EXTENSIBLE, nullptr, diagnostics::kProxyPreventExtensionsExtensible},
+    {JSMSG_PROXY_PREVENTEXTENSIONS_RETURNED_FALSE, nullptr,
+     diagnostics::kProxyPreventExtensionsFalsish},
+    {JSMSG_CANT_SET_NW_NC, nullptr, diagnostics::kProxySetFrozenData},
+    {JSMSG_CANT_SET_WO_SETTER, nullptr, diagnostics::kProxySetFrozenAccessor},
+    {JSMSG_PROXY_SET_RETURNED_FALSE, nullptr, diagnostics::kProxySetFalsish},
+    {JSMSG_INCONSISTENT_SETPROTOTYPEOF_TRAP, nullptr, diagnostics::kProxySetPrototypeOfNonExtensible},
+};
+
+// Splits an engine message into its {0} and {1} fields by matching it against
+// the error number's format string. A field the format lacks stays empty.
+bool SplitEngineMessage(std::u16string_view text, std::string_view format,
+                        std::u16string_view* first, std::u16string_view* second) {
+  auto equals = [](std::u16string_view wide, std::string_view ascii) {
+    if (wide.size() != ascii.size()) return false;
+    for (size_t i = 0; i < ascii.size(); ++i) if (wide[i] != char16_t(ascii[i])) return false;
+    return true;
+  };
+  const size_t field0 = format.find("{0}");
+  if (field0 == std::string_view::npos) return equals(text, format);
+  const size_t field1 = format.find("{1}");
+  MOZ_RELEASE_ASSERT(field1 == std::string_view::npos || field1 > field0);
+  const std::string_view prefix = format.substr(0, field0);
+  const std::string_view suffix = format.substr(field1 == std::string_view::npos ? field0 + 3 : field1 + 3);
+  if (text.size() < prefix.size() + suffix.size() || !equals(text.substr(0, prefix.size()), prefix) ||
+      !equals(text.substr(text.size() - suffix.size()), suffix)) return false;
+  std::u16string_view fields = text.substr(prefix.size(), text.size() - prefix.size() - suffix.size());
+  if (field1 == std::string_view::npos) { *first = fields; return true; }
+  // The explanation in {1} is engine text without the separator; a key's
+  // source form may contain it, so split at its last occurrence.
+  const std::string_view middle = format.substr(field0 + 3, field1 - field0 - 3);
+  for (size_t at = fields.size() >= middle.size() ? fields.size() - middle.size() + 1 : 0; at-- > 0;) {
+    if (equals(fields.substr(at, middle.size()), middle)) {
+      *first = fields.substr(0, at);
+      *second = fields.substr(at + middle.size());
+      return true;
+    }
+  }
+  return false;
+}
+
+// Rewrites an engine TypeError listed in kEngineMessageRules in V8's words.
+// An error keeps only its number, so the key comes from the engine's own
+// message; a message that does not parse keeps the engine's text.
+bool NormalizeObjectModelMessage(JSContext* cx, JS::HandleObject target,
+                                 JS::HandleObject captureMap) {
   if (!target->is<js::ErrorObject>()) return true;
   auto& error = target->as<js::ErrorObject>();
   if (error.type() != JSEXN_TYPEERR) return true;
   const auto* report = error.getErrorReport();
-  if (!report || report->errorNumber != JSMSG_CANT_REDEFINE_PROP) return true;
+  if (!report) return true;
+  bool listed = false;
+  for (const auto& rule : kEngineMessageRules) listed |= rule.errorNumber == report->errorNumber;
+  if (!listed) return true;
   JS::RootedValue key(cx, JS::ObjectValue(*target));
   JS::RootedValue existing(cx);
   if (!JS::GetWeakMapEntry(cx, captureMap, key, &existing)) return false;
   if (!existing.isUndefined()) return true;
 
-  const JSErrorFormatString* format = js::GetErrorMessage(nullptr, JSMSG_CANT_REDEFINE_PROP);
-  std::string_view pattern(format->format);
-  const size_t field = pattern.find("{0}");
-  MOZ_RELEASE_ASSERT(field != std::string_view::npos);
-  const std::string_view prefix = pattern.substr(0, field), suffix = pattern.substr(field + 3);
   JS::RootedString message(cx, error.getMessage());
   if (!message) return true;
   JSLinearString* linear = JS_EnsureLinearString(cx, message);
   if (!linear) return false;
   std::u16string text(JS::GetLinearStringLength(linear), u'\0');
   JS::CopyLinearStringChars(text.data(), linear, text.size());
-  auto matches = [&](size_t at, std::string_view ascii) {
-    for (size_t i = 0; i < ascii.size(); ++i) if (text[at + i] != char16_t(ascii[i])) return false;
-    return true;
-  };
-  if (text.size() < prefix.size() + suffix.size() || !matches(0, prefix) ||
-      !matches(text.size() - suffix.size(), suffix)) return true;
-  std::u16string name;
-  const std::u16string_view source(text.data() + prefix.size(), text.size() - prefix.size() - suffix.size());
-  if (!PropertyKeyFromSource(source, &name)) return true;
-  std::u16string rewritten;
-  for (const char* c = diagnostics::kRedefineDisallowedPrefix; *c; ++c) rewritten.push_back(char16_t(*c));
-  rewritten.append(name);
-  JS::RootedString replacement(cx, JS_NewUCStringCopyN(cx, rewritten.data(), rewritten.size()));
-  if (!replacement) return false;
-  return JS_DefineProperty(cx, target, "message", replacement, 0);
+  const JSErrorFormatString* format = js::GetErrorMessage(nullptr, report->errorNumber);
+  std::u16string_view source, details;
+  if (!SplitEngineMessage(text, format->format, &source, &details)) return true;
+  for (const auto& rule : kEngineMessageRules) {
+    if (rule.errorNumber != report->errorNumber) continue;
+    if (rule.details) {
+      std::string_view expected(rule.details);
+      if (details.size() != expected.size()) continue;
+      bool same = true;
+      for (size_t i = 0; i < expected.size(); ++i) same &= details[i] == char16_t(expected[i]);
+      if (!same) continue;
+    }
+    std::string_view templ(rule.text);
+    std::u16string rewritten;
+    const size_t field = templ.find("{0}");
+    for (char c : templ.substr(0, field)) rewritten.push_back(char16_t(c));
+    if (field != std::string_view::npos) {
+      std::u16string name;
+      if (!PropertyKeyFromSource(source, &name)) return true;
+      rewritten.append(name);
+      for (char c : templ.substr(field + 3)) rewritten.push_back(char16_t(c));
+    }
+    JS::RootedString replacement(cx, JS_NewUCStringCopyN(cx, rewritten.data(), rewritten.size()));
+    if (!replacement) return false;
+    return JS_DefineProperty(cx, target, "message", replacement, 0);
+  }
+  return true;
 }
 bool CreatedHook(JSContext* cx, JS::HandleObject target, JS::HandleObject stack, bool* handled) {
   JS::RootedObject state(cx, State(cx));
@@ -1041,7 +1143,7 @@ bool CreatedHook(JSContext* cx, JS::HandleObject target, JS::HandleObject stack,
   }
   JS::RootedObject map(cx, &JS::GetReservedSlot(state, Cache).toObject());
   if (!NormalizeUndefinedBindingMessage(cx, target, map)) return false;
-  if (!NormalizeRedefineMessage(cx, target, map)) return false;
+  if (!NormalizeObjectModelMessage(cx, target, map)) return false;
   int32_t limit;
   if (!Limit(cx, state, &limit)) return false;
   JS::RootedObject capture(cx, JS_NewObject(cx, &kCapture));
