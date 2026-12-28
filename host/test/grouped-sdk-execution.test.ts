@@ -3,7 +3,7 @@
 import { afterAll, describe, expect, it, vi } from "vitest";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { runCentralizedProgram } from "./centralized-test-helper";
-import { GROUPED_SDK_FIXTURE_TIMEOUT_MS } from "./support/compile-sdk-fixture";
+import { compileSdkFixture, GROUPED_SDK_FIXTURE_TIMEOUT_MS } from "./support/compile-sdk-fixture";
 import { groupedProgram, groupedProgramFiles, pathOf } from "./support/grouped-program-files";
 import { endsByItself, GroupedConsole, GROUPED_PROGRAMS, groupOf, groupsAfter, HOLDER, type GroupedProgram } from "./support/grouped-programs";
 import { TEST_MEMORY_GROUPS } from "./support/memory-group";
@@ -85,7 +85,7 @@ describe("programs of a memory group on Node", () => {
 });
 
 // What a program may do does not depend on where its memory is.
-it.runIf(only === undefined).each(["fork", "pthread", "pthread-churn", "mapping", "legacy-mapping", "resident", "private-file"])(
+it.runIf(only === undefined).each(["fork", "pthread", "pthread-churn", "detached-threads", "mapping", "legacy-mapping", "resident", "private-file"])(
   "runs %s in a memory of its own", async (name) => {
     const { ordinary } = files.build(groupedProgram(name));
     const run = await runCentralizedProgram({ programPath: ordinary.programPath, argv: [`grouped-sdk-${name}`, "ordinary"],
@@ -93,3 +93,17 @@ it.runIf(only === undefined).each(["fork", "pthread", "pthread-churn", "mapping"
     expect(run).toMatchObject({ exitCode: 0, stderr: "" });
     expect(run.stdout).toContain(`grouped-sdk-${name} PASS`);
   }, GROUPED_SDK_FIXTURE_TIMEOUT_MS + 90_000);
+
+// The assembly that ends a detached thread differs between the two.
+it.runIf(only === undefined)("runs detached-threads as a 64-bit program", async () => {
+  const program = groupedProgram("detached-threads");
+  const fixture = compileSdkFixture(new URL("./fixtures/grouped-sdk-detached-threads.c", import.meta.url), [], { arch: "wasm64" });
+  try {
+    const run = await runCentralizedProgram({ programPath: fixture.programPath, argv: [program.name],
+      timeout: 60_000, maxPages: 2048, rootfsImage: await files.image(program) });
+    expect(run).toMatchObject({ exitCode: 0, stderr: "" });
+    expect(run.stdout).toContain(program.prints[0]);
+  } finally {
+    fixture.cleanup();
+  }
+}, GROUPED_SDK_FIXTURE_TIMEOUT_MS);

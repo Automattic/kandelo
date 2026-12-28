@@ -1050,17 +1050,6 @@ eight tests still use it as the record of a final release. Replace it
 with what those callers actually need, or remove it with its tests'
 assertions moved to the kernel's BO registry.
 
-### Let detached threads exit in memory-group processes
-
-A detached thread that exits inside a memory-group process crashes the
-whole process with SIGSEGV; ordinary processes are unaffected.
-`libc/musl-overlay/src/thread/wasm32posix/__unmapself.c` unmaps the
-thread's own stack and then makes the exit syscall, which still needs
-that stack. In a group the unmap takes effect at once, so the syscall
-faults. The fix is in libc, so it relinks every package and belongs with
-a world rebuild. Found by the grouped exit-threads probe; joinable
-threads, which that test and gtk3 use, are fine.
-
 ### Run the wlcompositor smokes grouped
 
 Twenty-one `wlcompositor`-family Node smokes and `kandelo-wayland.spec.ts`

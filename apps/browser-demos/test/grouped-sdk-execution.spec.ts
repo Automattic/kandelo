@@ -27,13 +27,15 @@ test.afterAll(() => {
 
 /** Run `program` `times` times on one machine. After each run, what is left of
  * its memory group. Or, if `endsAtOnce`, whether the machine then ended by
- * itself. */
-async function run(page: Page, program: GroupedProgram, times: number, { holds = false, endsAtOnce = false } = {}) {
+ * itself. If `alone`, the program does not run in a group. */
+async function run(
+  page: Page, program: GroupedProgram, times: number, { holds = false, endsAtOnce = false, alone = false } = {},
+) {
   const image = `${program.name}.vfs`;
-  writeFileSync(join(directory, image), await files.image(program, holds ? [HOLDER] : []));
+  writeFileSync(join(directory, image), await files.image(program, holds ? [HOLDER] : [], alone));
   await installBrowserMemoryBoundaryProbe(page);
   await page.goto(`/@fs${directory}/index.html`);
-  return page.evaluate(async ({ root, directory, image, name, times, holds, endsAtOnce }) => {
+  return page.evaluate(async ({ root, directory, image, name, times, holds, endsAtOnce, inGroup }) => {
     const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
     const { endsByItself, GROUPED_PROGRAMS, GroupedConsole, groupOf, groupsAfter } = await import(`/@fs${root}/host/test/support/grouped-programs.ts`);
     const program = GROUPED_PROGRAMS.find((program: GroupedProgram) => program.name === name);
@@ -46,7 +48,7 @@ async function run(page: Page, program: GroupedProgram, times: number, { holds =
     });
     try {
       await host.initFromOwnedImage({ kernelWasm: await load("kernel.wasm"), vfsImage: await load(image) });
-      const memoryGroup = groupOf(program);
+      const memoryGroup = inGroup ? groupOf(program) : null;
       const members = holds ? 1 : 0;
       const alone = (groups: { admission: { images: number } }[]) =>
         members === 0 ? groups.length === 0 : groups.length === 1 && groups[0]!.admission.images === members;
@@ -68,7 +70,7 @@ async function run(page: Page, program: GroupedProgram, times: number, { holds =
     } finally {
       await host.destroy();
     }
-  }, { root, directory, image, name: program.name, times, holds, endsAtOnce });
+  }, { root, directory, image, name: program.name, times, holds, endsAtOnce, inGroup: !alone });
 }
 
 for (const program of GROUPED_PROGRAMS) {
@@ -80,6 +82,14 @@ for (const program of GROUPED_PROGRAMS) {
     expect(await memoryBoundaryFailures(page)).toEqual([]);
   });
 }
+
+test("runs detached-threads in a memory of its own", async ({ page }) => {
+  test.setTimeout(GROUPED_SDK_FIXTURE_TIMEOUT_MS + 90_000);
+  const program = groupedProgram("detached-threads");
+  const { runs: [only], diagnostics } = await run(page, program, 1, { alone: true });
+  expect(only, JSON.stringify(diagnostics)).toMatchObject({ status: 0, stderr: "" });
+  expect(only.stdout).toContain(program.prints[0]);
+});
 
 for (const name of ["pthread", "exit-busy-thread", "native-wait-exit", "anonymous-shared", "exec-with-threads"]) {
   test(`runs ${name} again and again in the same pages`, async ({ page }) => {

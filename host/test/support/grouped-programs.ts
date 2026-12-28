@@ -51,6 +51,7 @@ export const GROUPED_PROGRAMS: readonly GroupedProgram[] = [
   { name: "pthread", prints: ["grouped-sdk-pthread PASS tls-init-growth-wait32-wait64-join"] },
   { name: "pthread-fork", prints: ["grouped-sdk-pthread-fork PASS"] },
   { name: "pthread-churn", prints: ["grouped-sdk-pthread-churn PASS 256"] },
+  { name: "detached-threads", prints: ["grouped-sdk-detached-threads PASS 512"] },
   { name: "exit-busy-thread", prints: ["grouped-sdk-exit-busy-thread PASS"] },
   { name: "sigchld-wnohang", prints: ["grouped-sdk-sigchld-wnohang PASS"] },
   { name: "fork-refused", prints: ["grouped-sdk-fork-refused PASS"], fault: "KANDELO_TEST_FORK_WORKER_START_FAILURE" },
@@ -103,7 +104,7 @@ export const HOLDER: GroupedProgram = { name: "inspection", prints: [] };
 /** What a test needs of a `NodeKernelHost` or a `BrowserKernel`. */
 export interface GroupedMachine {
   spawnFromVfs(path: string, argv: string[], options: {
-    memoryGroup: MemoryGroupLaunch;
+    memoryGroup?: MemoryGroupLaunch;
     env: string[];
     /** Without it a `NodeKernelHost` ends the program's input at once. */
     onStarted: () => void;
@@ -144,8 +145,11 @@ export class GroupedConsole {
     return held;
   }
 
-  /** Run the file `path` for `program`, in `memoryGroup`. */
-  async run(machine: GroupedMachine, program: GroupedProgram, path: string, memoryGroup = groupOf(program)): Promise<GroupedRun> {
+  /** Run the file `path` for `program`, in `memoryGroup`, or in a memory of
+   * its own if that is `null`. */
+  async run(
+    machine: GroupedMachine, program: GroupedProgram, path: string, memoryGroup: MemoryGroupLaunch | null = groupOf(program),
+  ): Promise<GroupedRun> {
     this.#stdout = this.#stderr = this.#line = "";
     const pid = Promise.withResolvers<number>();
     this.#hear = (line) => {
@@ -155,7 +159,9 @@ export class GroupedConsole {
     const argv = [`grouped-sdk-${program.name}`, ...program.args ?? []];
     // `exec` and its kin tell a first run by its number of arguments.
     if (program.source?.startsWith("exec-")) argv.splice(1, 0, "0");
-    const started = await machine.spawnFromVfs(path, argv, { memoryGroup, env: [...program.env ?? []], onStarted() {} });
+    const started = await machine.spawnFromVfs(path, argv, {
+      ...(memoryGroup && { memoryGroup }), env: [...program.env ?? []], onStarted() {},
+    });
     pid.resolve(started.pid);
     const status = await started.exit;
     this.#hear = undefined;

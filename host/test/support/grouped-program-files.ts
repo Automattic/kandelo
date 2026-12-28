@@ -9,13 +9,15 @@ export function groupedProgramFiles() {
     fixtures.build(new URL(`../fixtures/grouped-sdk-${source}.c`, import.meta.url), [...flags]);
   return {
     build: ({ name, source = name, flags }: GroupedProgram) => build(source, flags),
-    /** An image with `program` as `path`, and what it execs. */
-    async image(program: GroupedProgram, others: readonly GroupedProgram[] = []): Promise<Uint8Array> {
+    /** An image with `program` as `path`, and what it execs. If `alone`, the
+     * program does not run in a group but in a memory of its own. */
+    async image(program: GroupedProgram, others: readonly GroupedProgram[] = [], alone = false): Promise<Uint8Array> {
       const image = KandeloImageFs.create();
       try {
         image.mkdir("/tmp", 0o1777);
         image.mkdir("/bin", 0o755);
-        for (const each of [program, ...others]) image.writeFile(pathOf(each), this.build(each).groupedBytes, 0o755);
+        if (alone) image.writeFile(pathOf(program), this.build(program).ordinaryBytes, 0o755);
+        else for (const each of [program, ...others]) image.writeFile(pathOf(each), this.build(each).groupedBytes, 0o755);
         const { target } = program;
         image.writeFile(EXEC_TARGET, (target ? build(target.source, target.flags) : this.build(program)).groupedBytes, 0o755);
         return await image.saveImage();
