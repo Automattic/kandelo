@@ -67,6 +67,14 @@ class SelectionTests(unittest.TestCase):
         self.assertNotIn("test-classes", checks("host/src/kernel-worker.ts")[0])
         self.assertNotIn("test-classes", checks("host/test/fixtures/new-thing.c")[0])
 
+    def test_host_boundary_check_covers_what_it_reads(self):
+        for path in ("abi/host-boundary.toml", "abi/snapshot.json",
+                     "host/src/kernel-worker.ts", "scripts/check-host-boundary.py"):
+            selected, unmatched = checks(path)
+            self.assertIn("host-boundary", selected, path)
+            self.assertEqual(unmatched, [])
+        self.assertNotIn("host-boundary", checks("host/src/kernel.ts")[0])
+
     def test_workflow_checks_itself(self):
         path = ".github/workflows/targeted-pr-checks.yml"
         matrix, matched_paths, unmatched = selector["select"]([path])

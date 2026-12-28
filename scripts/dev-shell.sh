@@ -168,9 +168,6 @@ nix_develop=(
     --keep KANDELO_AGENT_JOBS_DIR \
     --keep WASM_POSIX_RESOLUTION_POLICY \
     --keep WASM_POSIX_SOURCE_ONLY_BINARY_ROOT \
-    --keep SYNTH_BASE_SHA \
-    --keep SYNTH_HEAD_SHA \
-    --keep SYNTHETIC_MERGE_SHA \
     --keep RUNNER_TEMP \
     --keep RUNNER_OS \
     --keep RUNNER_ARCH \

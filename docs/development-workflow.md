@@ -37,22 +37,30 @@ updates follow GitHub's default-branch behavior and need separate review.
 See GitHub's [default branch documentation](https://docs.github.com/en/repositories/configuring-branches-and-merges-in-your-repository/managing-branches-in-your-repository/changing-the-default-branch)
 and [CLI PR documentation](https://cli.github.com/manual/gh_pr_create).
 
-## Check changes to the host boundary
+## Change what the kernel needs from its host
 
-Fetch `origin/develop` and install the host dependencies before checking
-changes to the syscall dispatcher or kernel ABI.
+`abi/host-boundary.toml` lists everything the kernel asks of its host: each
+kernel import, and each system call that the JavaScript host takes part in.
+Every entry says what it is for. Its group says what only the host has, and
+what a host without that answers.
+
+When a change needs something new from the host, first see whether Rust can
+do it with what is there. If not, add an entry. When the signature of an
+import changes, update it, and the reason too if that changed. Remove the
+entry of an import or call that is gone.
 
 ```bash
-bash scripts/dev-shell.sh npm --prefix host test -- run --config test/vitest.host-boundary.config.ts
+python3 scripts/check-host-boundary.py
 ```
 
-The test derives the host boundary from the checkout and its merge base with
-`origin/develop`. A synthetic validation run sets `SYNTH_BASE_SHA` to compare
-against its captured base commit. A new syscall-specific reference in the
-JavaScript dispatcher, a new or changed kernel import, or a new host intercept
-in the ABI needs an explicit ownership review. Explain the platform primitive
-that needs the host and how a host without it reports failure. Removals pass
-the check automatically.
+The check compares the list with `abi/snapshot.json` and the JavaScript
+dispatcher, and names the line to add, change or remove. It runs on each pull
+request that changes one of these files, and names what the pull request adds
+in its summary. `scripts/check-abi-version.sh` runs it, too.
+
+The review of the pull request is the approval. The reviewer sees the reason
+in the diff and judges whether the host is really needed; the check only sees
+that there is one. Merging approves the entry.
 
 ## Targeted PR checks
 
@@ -66,11 +74,11 @@ A shared input can select several affected lanes.
 The initial checks cover published docs, workflow syntax, change-detection
 rules, selected Rust crates, host types, browser unit tests that run without
 compiled artifacts, SDK configure defaults, proxy unit tests, package
-configuration, shell syntax, and the Vitest evidence inventory. The inventory
-check runs when a test file or its inventory configuration changes. The
-checks use the runner's Python and Bash, Node 24 for JavaScript, and the
-toolchain from `rust-toolchain.toml` for Rust. Workflow lint uses the tools
-pinned in `flake.lock`. SDK tool delegation's sandbox is tested on Ubuntu
+configuration, shell syntax, the host boundary, and the Vitest evidence
+inventory. The inventory check runs when a test file or its inventory
+configuration changes. The checks use the runner's Python and Bash, Node 24
+for JavaScript, and the toolchain from `rust-toolchain.toml` for Rust.
+Workflow lint uses the tools pinned in `flake.lock`. SDK tool delegation's sandbox is tested on Ubuntu
 and macOS when a pull request changes `crates/kandelo-cc`, the compiler
 plugin, or the toolchain that builds them. Those two checks use the flake's
 `sdk-sandbox` shell. The other checks run on Ubuntu.
@@ -92,9 +100,7 @@ that automation is already running:
 2. Build and run the full daily test inventory against that fixed candidate,
    using the pinned development shell and artifacts built from its sources.
    Do not narrow the inventory with PR path filters. Cover Rust, Node.js,
-   browsers, ABI, the Rust-first host boundary check against the captured
-   `main` SHA, package tooling and the
-   libc/POSIX/Sortix conformance suites;
+   browsers, ABI, package tooling and the libc/POSIX/Sortix conformance suites;
    retain suite counts, expected failures, skips and logs. The CI review must
    explicitly account for additional acceptance and service-contract checks.
 3. Promote only after every required check succeeds. Failed, skipped,

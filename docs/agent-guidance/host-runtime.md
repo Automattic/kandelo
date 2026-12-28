@@ -18,10 +18,11 @@ Some TypeScript paths still interpret syscall arguments, drive blocking
 retries or sequence fork state. When work changes a decision in one of those
 paths, move the affected decision to Rust before extending it. Document the
 specific platform constraint and removal condition for any maintainer-approved
-exception. For an added or expanded host capability, identify the concrete
-primitive, show why the existing interface is insufficient, and specify how a
-host without it reports failure. Follow the [ABI guide](abi.md) for wire
-changes.
+exception. For an added or expanded host capability, show why the existing
+interface is insufficient, and add it to `abi/host-boundary.toml` with the
+concrete primitive and what a host without it answers. The review of that
+entry [approves it](../development-workflow.md#change-what-the-kernel-needs-from-its-host).
+Follow the [ABI guide](abi.md) for wire changes.
 
 Maintainer-approved exceptions in force:
 

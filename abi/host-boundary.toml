@@ -1,0 +1,246 @@
+# What the kernel needs from its host, and why. `scripts/check-host-boundary.py`
+# compares it with the kernel and fails if an entry is missing, has no reason or
+# is no longer needed. A PR that adds an entry gets it approved in review: see
+# "Change what the kernel needs from its host" in docs/development-workflow.md.
+#
+# needs    what only the host has
+# without  what a host answers that does not have it
+# imports  functions the kernel calls: their signature and what they are for
+# calls    system calls the JavaScript host takes part in, and what for
+#
+# Every host has to define every import, or the kernel does not start.
+
+[[group]]
+name = "Running programs"
+needs = "Only the host can compile a program, start it on a thread of its own and end it."
+without = "Runs no programs. A host without threads answers `clone` with ENOSYS."
+
+[group.calls]
+SYS_FORK = "Starts the child from a copy of the caller's memory."
+SYS_VFORK = "Starts the child on the caller's memory."
+SYS_SPAWN = "Starts a new program."
+SYS_EXECVE = "Replaces the program that runs in a process."
+SYS_EXECVEAT = "As SYS_EXECVE."
+SYS_CLONE = "Starts a thread."
+SYS_EXIT = "Ends a thread."
+SYS_EXIT_GROUP = "Ends a process with all its threads."
+SYS_THREAD_CANCEL = "The JavaScript host still ends some waits of a cancelled thread itself. The Wasmtime host leaves the call to the kernel."
+
+[[group]]
+name = "Mappings of a memory group"
+needs = "The memory of a group can only change while no thread of the group runs, and only the host can hold the threads. It passes the call on in several steps; the kernel decides each."
+without = "Runs no memory groups (docs/shared-memory-groups.md). The kernel serves these calls for every other program."
+
+[group.calls]
+SYS_MMAP = "Adds memory to the group."
+SYS_MUNMAP = "Takes memory from the group."
+SYS_MPROTECT = "Changes who may use a range."
+SYS_MREMAP = "Moves or resizes a mapping."
+SYS_BRK = "Moves the end of the heap."
+
+[[group]]
+name = "The kernel's own memory and threads"
+needs = "The engine makes the kernel's memory and runs its threads."
+without = "Cannot start the kernel without `memory`. Answers the others with -1 or 0."
+
+[group.imports]
+memory = { signature = "memory", why = "The shared memory that the kernel runs in." }
+host_heap_safepoint = { signature = "() -> (i64)", why = "Lets JavaScriptCore finish a garbage collection while a thread waits (JSC-BLOCKED-WAIT-GC-STARVATION). Other engines answer -1." }
+host_is_thread_worker = { signature = "() -> (i32)", why = "Not needed any more: every host answers 0. Remove it with the next change of the host adapter version." }
+
+[[group]]
+name = "Time and random numbers"
+needs = "Only the platform has clocks and a source of randomness."
+without = "`host_clock_gettime` fails with an errno, `host_monotonic_ns` is negative, `host_getrandom` fails with ENOSYS. A weak random source is no substitute."
+
+[group.imports]
+host_clock_gettime = { signature = "(i32,i32,i32) -> (i32)", why = "Reads a clock." }
+host_monotonic_ns = { signature = "() -> (f64)", why = "Reads the monotonic clock without a pointer, which a call in every system call can afford." }
+host_getrandom = { signature = "(i32,i32) -> (i32)", why = "Fills a buffer with secure random bytes." }
+
+[[group]]
+name = "Later work"
+needs = "Only the host can enter the kernel again later: on its task queue or after a time."
+without = "Every host must have these. Deferred files and the checks of a saved computer's storage depend on them."
+
+[group.imports]
+host_kernel_wake = { signature = "(i32) -> ()", why = "Asks for `kernel_background_step`, and tells waiting readers to try again." }
+host_kernel_alarm = { signature = "(i32) -> ()", why = "Asks for one `kernel_background_step` after a time." }
+
+[[group]]
+name = "Memory of a program"
+needs = "A program's memory is an object of the engine that the kernel cannot address."
+without = "Every host that runs programs must have these. Three only save time: `host_publish_wait_completion` may answer ENOSYS, `host_proc_quiescent_epoch` -1, and the kernel takes the longer way."
+
+[group.imports]
+host_proc_read_bytes = { signature = "(i32,i64,i32,i32) -> (i32)", why = "Copies from a program to the kernel." }
+host_proc_write_bytes = { signature = "(i32,i64,i32,i32) -> (i32)", why = "Copies from the kernel to a program." }
+host_proc_validate_range = { signature = "(i32,i64,i32,i32) -> (i32)", why = "Checks a range that a program named, without a copy." }
+host_proc_compare_bytes = { signature = "(i32,i64,i32,i32) -> (i32)", why = "Compares a range with bytes of the kernel's, to find what a program changed in a shared mapping." }
+host_proc_copy_memory = { signature = "(i32,i64,i64,i64) -> (i32)", why = "Copies within a program, for `mremap`." }
+host_proc_clear_memory = { signature = "(i32,i64,i64) -> (i32)", why = "Clears a range for a new mapping." }
+host_proc_grow_memory = { signature = "(i32,i64) -> (i64)", why = "Makes a program's memory larger." }
+host_proc_quiescent_epoch = { signature = "(i32) -> (i64)", why = "Says whether anything can have changed the memory since the kernel last looked." }
+host_publish_wait_completion = { signature = "(i32,i64,i64,i32) -> (i32)", why = "Wakes a waiting thread at once with its result." }
+
+[[group]]
+name = "Memory for a fork in progress"
+needs = "The kernel that runs in a program's own Worker has to map memory there, by a call of that thread."
+without = "Answers ENOSYS outside a program's own Worker."
+
+[group.imports]
+host_proc_map = { signature = "(i64) -> (i64)", why = "Maps memory in the calling program." }
+host_proc_unmap = { signature = "(i64,i64) -> (i32)", why = "Unmaps it." }
+
+[[group]]
+name = "Memory of a group"
+needs = "Only the engine can make, grow and share the memory that the programs of a memory group use together. It is not the kernel's memory, so each access needs the host."
+without = "Fails with EOPNOTSUPP, and the group is not created (docs/shared-memory-groups.md)."
+
+[group.imports]
+host_group_memory_create = { signature = "(i64,i32,i32) -> (i32)", why = "Makes the memory." }
+host_group_memory_drop = { signature = "(i64) -> (i32)", why = "Lets go of it." }
+host_group_memory_pages = { signature = "(i64) -> (i32)", why = "Says how large it is." }
+host_group_memory_grow = { signature = "(i64,i32) -> (i32)", why = "Makes it larger." }
+host_group_memory_read = { signature = "(i64,i32,i32,i32) -> (i32)", why = "Copies out of it." }
+host_group_memory_write = { signature = "(i64,i32,i32,i32) -> (i32)", why = "Copies into it." }
+host_group_memory_fill = { signature = "(i64,i32,i32,i32) -> (i32)", why = "Fills a range." }
+host_group_memory_copy = { signature = "(i64,i32,i32,i32) -> (i32)", why = "Copies within it." }
+host_group_memory_next_nonzero = { signature = "(i64,i32,i32) -> (i64)", why = "Finds the next word that is not zero, in one call for a whole range." }
+host_group_memory_atomic_load = { signature = "(i64,i32) -> (i64)", why = "Reads a word that other threads change." }
+host_group_memory_atomic_store = { signature = "(i64,i32,i32) -> (i32)", why = "Writes such a word." }
+host_group_memory_atomic_compare_exchange = { signature = "(i64,i32,i32,i32) -> (i64)", why = "Changes such a word if it is as expected." }
+host_group_memory_atomic_notify = { signature = "(i64,i32,i32) -> (i32)", why = "Wakes threads that wait on a word." }
+
+[[group]]
+name = "Open files and the console"
+needs = "The bytes are the platform's: a file of the computer in a mounted directory, a program that the host started, or the output of the host itself."
+without = "Fails with EBADF for a handle that it did not give out."
+
+[group.imports]
+host_read = { signature = "(i64,i32,i32) -> (i32)", why = "Reads the host's input." }
+host_write = { signature = "(i64,i32,i32) -> (i32)", why = "Writes the host's standard output or error." }
+host_pread = { signature = "(i64,i32,i32,i32,i32) -> (i32)", why = "Reads a file at a position." }
+host_pwrite = { signature = "(i64,i32,i32,i32,i32) -> (i32)", why = "Writes a file at a position." }
+host_append = { signature = "(i64,i32,i32) -> (i32)", why = "Writes at the end of a file, which other programs of the computer can move." }
+host_fstat = { signature = "(i64,i32) -> (i32)", why = "Describes an open file." }
+host_ftruncate = { signature = "(i64,i64) -> (i32)", why = "Changes a file's length." }
+host_fsync = { signature = "(i64) -> (i32)", why = "Makes a file durable." }
+host_fchmod = { signature = "(i64,i32) -> (i32)", why = "Changes the mode of an open file." }
+host_close = { signature = "(i64) -> (i32)", why = "Closes a handle." }
+
+[[group]]
+name = "Directories of the computer"
+needs = "Only the platform can look up names in a directory of the computer. It gets one name and an open directory at a time: paths, `..` and symbolic links are the kernel's."
+without = "Mounts no directory, as in a browser, and the kernel calls none of these."
+
+[group.imports]
+host_openat = { signature = "(i64,i32,i32,i32,i32) -> (i64)", why = "Opens a name." }
+host_fstatat = { signature = "(i64,i32,i32,i32,i32) -> (i32)", why = "Describes a name." }
+host_lstat_components = { signature = "(i64,i32,i32,i32,i32,i32) -> (i32)", why = "Describes a run of names in one call, for speed." }
+host_mkdirat = { signature = "(i64,i32,i32,i32) -> (i32)", why = "Makes a directory." }
+host_unlinkat = { signature = "(i64,i32,i32,i32) -> (i32)", why = "Removes a name." }
+host_renameat = { signature = "(i64,i32,i32,i64,i32,i32) -> (i32)", why = "Renames." }
+host_linkat = { signature = "(i64,i32,i32,i64,i32,i32,i32) -> (i32)", why = "Makes a hard link." }
+host_symlinkat = { signature = "(i32,i32,i64,i32,i32) -> (i32)", why = "Makes a symbolic link." }
+host_readlinkat = { signature = "(i64,i32,i32,i32,i32) -> (i32)", why = "Reads a symbolic link." }
+host_fchmodat = { signature = "(i64,i32,i32,i32) -> (i32)", why = "Changes the mode of a name." }
+host_utimensat = { signature = "(i64,i32,i32,i64,i64,i64,i64,i32) -> (i32)", why = "Sets the times of a name." }
+host_readdir = { signature = "(i64,i32,i32,i32) -> (i32)", why = "Lists a directory." }
+host_fstatfs = { signature = "(i64,i32) -> (i32)", why = "Describes the file system." }
+host_fpathconf = { signature = "(i64,i32,i32) -> (i32)", why = "Says what limits the file system has." }
+
+[[group]]
+name = "The image and files it only names"
+needs = "The image that a machine starts from, and files that it names by address, are wherever the host keeps them: on a disk, on the network or in a cache."
+without = "Fails with ENOSYS, or ENOTSUP for an address that cannot be shared. Programs get an error when they read such a file."
+
+[group.imports]
+host_image_read = { signature = "(i32,i32,i32,i32) -> (i32)", why = "Reads the image." }
+host_resolve_resource = { signature = "(i32,i32,i32,i32,i32,i32) -> (i32)", why = "Tries once to fetch a file. When to try again is the kernel's decision." }
+host_resolve_cancel = { signature = "(i32) -> ()", why = "Ends such a fetch." }
+host_resolution_failed = { signature = "(i32,i32,i32) -> ()", why = "Tells the operator that a file could not be fetched or was damaged." }
+host_resolved_store_read = { signature = "(i32,i32,i32,i32) -> (i32)", why = "Reads from the host's storage for fetched files." }
+host_resolved_store_write = { signature = "(i32,i32,i32,i32) -> (i32)", why = "Writes to it." }
+host_resolve_export_lazy_url = { signature = "(i32,i32,i32,i32) -> (i32)", why = "Gives the full address of a file for an exported image; only the page knows what an address is relative to." }
+
+[[group]]
+name = "Files given to a program"
+needs = "A person or an embedder offers a file, which stays with the host until a program reads it."
+without = "Offers none. A read fails with EIO."
+
+[group.imports]
+host_exchange_source_read = { signature = "(i32,i32,i32,i32,i32,i32) -> (i32)", why = "Reads a part of such a file." }
+
+[[group]]
+name = "Saved computers"
+needs = "A saved computer is files in the storage of the host: OPFS in a browser, a directory elsewhere. The kernel decides what is in them and when they are written."
+without = "Opens no saved computer (`kernel_disk_open`), and the kernel calls none of these. Without a way to measure storage, `host_disk_room` answers any error but ENOSPC."
+
+[group.imports]
+host_disk_open = { signature = "(i32,i32,i32,i32) -> ()", why = "Opens or makes a file." }
+host_disk_remove = { signature = "(i32,i32,i32) -> ()", why = "Removes a file." }
+host_disk_list = { signature = "(i32) -> ()", why = "Lists the files." }
+host_disk_load_image = { signature = "(i32) -> ()", why = "Loads the image for a computer's first start." }
+host_disk_len = { signature = "(i32) -> (i64)", why = "Says how long a file is." }
+host_disk_read = { signature = "(i32,i64,i32,i32) -> (i32)", why = "Reads a file." }
+host_disk_write = { signature = "(i32,i64,i32,i32) -> (i32)", why = "Writes a file." }
+host_disk_truncate = { signature = "(i32,i64) -> (i32)", why = "Changes a file's length." }
+host_disk_flush = { signature = "(i32) -> (i32)", why = "Makes a file durable." }
+host_disk_flush_names = { signature = "() -> (i32)", why = "Makes the names of the files durable; 0 where the platform has no such step." }
+host_disk_close = { signature = "(i32) -> ()", why = "Closes a file." }
+host_disk_room = { signature = "(i32,i32,i64) -> ()", why = "Asks whether a file could still grow. Only the platform knows its quota and free space." }
+host_disk_storage = { signature = "(i32) -> ()", why = "Reports that storage runs low or is enough again, so that the host can tell the person." }
+host_disk_note = { signature = "(i32,i32) -> ()", why = "Gives the operator a message." }
+host_disk_done = { signature = "(i32,i32,i32) -> ()", why = "Reports that opening or compacting has ended." }
+
+[[group]]
+name = "Connections to the outside"
+needs = "Only the platform can reach a network. The kernel has the sockets, their data and their state."
+without = "Connecting fails with ECONNREFUSED, a name is not found (ENOENT), and a port is open only within the machine."
+
+[group.imports]
+host_net_connect = { signature = "(i32,i32,i32,i32,i32,i32,i32) -> (i32)", why = "Begins a connection." }
+host_net_connect_from = { signature = "(i32,i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)", why = "Begins one from an address that the program chose." }
+host_net_connect_status = { signature = "(i32) -> (i32)", why = "Says whether it is there yet." }
+host_net_send = { signature = "(i32,i32,i32) -> (i32)", why = "Sends as much as the platform takes." }
+host_net_recv = { signature = "(i32,i32,i32) -> (i32)", why = "Takes what has arrived." }
+host_net_shutdown = { signature = "(i32,i32) -> (i32)", why = "Ends one direction." }
+host_net_close = { signature = "(i32,i32) -> (i32)", why = "Ends a connection." }
+host_net_local_endpoint = { signature = "(i32) -> (i64)", why = "Says which address and port the platform gave it." }
+host_net_port = { signature = "(i32,i32,i32,i32) -> ()", why = "Opens or closes a port on the computer." }
+host_getaddrinfo = { signature = "(i32,i32,i32,i32) -> (i32)", why = "Looks up a name." }
+host_network_interface = { signature = "(i32) -> (i32)", why = "Says which address and netmask the machine was given; 0 if none." }
+
+[[group]]
+name = "Datagrams to the outside"
+needs = "Only the platform or the network that the machine belongs to can carry them."
+without = "Binding works for the wildcard address and fails with EADDRNOTAVAIL for others. Sending fails with ENETUNREACH."
+
+[group.imports]
+host_udp_bind = { signature = "(i32,i32,i32,i32,i32,i32) -> (i32)", why = "Asks for a port on the network." }
+host_udp_unbind = { signature = "(i32) -> (i32)", why = "Gives it back." }
+host_udp_send = { signature = "(i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)", why = "Sends a datagram." }
+host_udp_source_address = { signature = "(i32,i32,i32,i32) -> (i64)", why = "Says from which address a destination is reached." }
+
+[[group]]
+name = "Links to other machines"
+needs = "A link is a WebRTC channel, a `MessagePort` or a socket, which only the host can open. What goes over it is the kernel's."
+without = "Offers no link, so the machine is in no session and the kernel calls neither."
+
+[group.imports]
+host_link_send = { signature = "(i32,i32,i32,i32) -> (i32)", why = "Sends a frame, or says that the link is full." }
+host_link_close = { signature = "(i32,i32,i32) -> ()", why = "Ends a link." }
+
+[[group]]
+name = "Display and GPU"
+needs = "Only the host can show pixels or reach a GPU."
+without = "Ignores the calls; `host_kms_drop_master` answers 0. Programs run and nothing is shown, and a program that asks for a GPU gets ENODEV."
+
+[group.imports]
+host_bind_framebuffer = { signature = "(i32,i32,i32,i32,i32,i32,i32) -> ()", why = "Says where in a program's memory the pixels of /dev/fb0 are." }
+host_unbind_framebuffer = { signature = "(i32) -> ()", why = "Says that they are gone." }
+host_fb_write = { signature = "(i32,i32,i32,i32) -> ()", why = "Hands over pixels that a program wrote with `write`." }
+host_kms_set_master = { signature = "(i32,i64,i64) -> ()", why = "Says which program owns the display." }
+host_kms_drop_master = { signature = "(i32,i64,i64) -> (i32)", why = "Says that it no longer does." }
+host_kgpu_kick = { signature = "() -> ()", why = "Says that work for the GPU is waiting." }
