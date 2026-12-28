@@ -10612,9 +10612,9 @@ pub fn kernel_connect(fd: i32, addr_ptr: *const u8, addr_len: u32) -> i32 {
             let family = u16::from_le_bytes([addr[0], addr[1]]);
             if family == 2 && addr_len >= 8 {
                 // AF_INET loopback
-                let ip = [addr[4], addr[5], addr[6], addr[7]];
+                let ip = syscalls::local_stream_destination([addr[4], addr[5], addr[6], addr[7]]);
                 let own = session::with(|session| session.address());
-                if ip == [127, 0, 0, 1] || own == Some(ip) {
+                if ip[0] == 127 || own == Some(ip) {
                     match cross_process_loopback_connect(table, pid, fd, addr) {
                         Ok(()) => 0,
                         Err(e) => -(e as i32),
@@ -10660,7 +10660,7 @@ fn cross_process_loopback_connect(
     use wasm_posix_shared::socket::{IPPROTO_IPV6, IPV6_V6ONLY};
 
     let port = u16::from_be_bytes([addr[2], addr[3]]);
-    let ip = [addr[4], addr[5], addr[6], addr[7]];
+    let ip = syscalls::local_stream_destination([addr[4], addr[5], addr[6], addr[7]]);
 
     // Validate the client and snapshot its process-local socket index before
     // searching or mutating any other process.
