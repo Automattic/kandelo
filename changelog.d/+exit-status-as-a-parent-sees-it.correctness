@@ -1,0 +1,1 @@
+**An embedder gets a program's exit status as a parent process does.** The status that `spawn` resolves to, and that `onProcessEvent` reports, has only the low eight bits of what the program passed to `exit`, as `waitpid` gives them. A program that ends with `exit(-1)` therefore reports 255, where it reported -1 before.

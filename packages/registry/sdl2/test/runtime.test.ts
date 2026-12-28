@@ -162,7 +162,7 @@ it("SDL's test timer logs the timeout and exits with TEST_ABORTED", async () => 
     const guest = new Uint8Array(readFileSync(join(temp, "test-timeout.wasm")));
     const status = await host.spawn(guest.buffer, ["test-timeout"]);
     expect(output).toContain("TestCaseTimeout timer expired. Aborting test run.");
-    expect(status).toBe(-1); // NodeKernelHost exposes the raw exit(TEST_ABORTED) value.
+    expect(status).toBe(255); // exit(TEST_ABORTED), which is -1, as a parent sees it.
   } finally {
     await host.destroy();
   }
