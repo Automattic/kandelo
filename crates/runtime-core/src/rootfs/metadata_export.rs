@@ -126,28 +126,73 @@ pub(super) fn read_tree(offset: usize, output: &mut [u8], expected: Option<TreeS
     })
 }
 
-fn lazy<'a>(state: &'a RootfsState, walk: &mut Walk<'a>, sink: &mut Sink<'_>, file_count: u32) -> Result<u32, Errno> {
+struct LazyFile<'a> {
+    path: &'a [u8],
+    inode: u64,
+    size: u64,
+    archive: u32,
+    source_path: &'a [u8],
+    payload: &'a [u8],
+    uri: &'a [u8],
+    digest: &'a [u8],
+}
+
+impl LazyFile<'_> {
+    fn put(&self, sink: &mut Sink<'_>) -> Result<(), Errno> {
+        sink.bytes(self.path)?;
+        sink.u64(self.inode)?;
+        sink.u64(self.size)?;
+        sink.u32(self.archive)?;
+        for bytes in [self.source_path, self.payload, self.uri, self.digest] {
+            sink.bytes(bytes)?;
+        }
+        Ok(())
+    }
+}
+
+fn lazy(state: &mut RootfsState, sink: &mut Sink<'_>, file_count: u32) -> Result<u32, Errno> {
     sink.u32(file_count)?;
     sink.u32(u32::try_from(state.archives.len()).map_err(|_| Errno::EINVAL)?)?;
     let mut count = 0u32;
-    walk.visit(state, |inode, path| {
+    if let Some(mount) = &mut state.kifs {
+        image_build::visit_deferred(mount, |path, inode, file| {
+            count = count.checked_add(1).ok_or(Errno::EINVAL)?;
+            LazyFile {
+                path,
+                inode,
+                size: file.size,
+                archive: file.archive,
+                source_path: file.source_path(),
+                payload: &file.payload,
+                uri: file.uri(),
+                digest: &file.digest,
+            }.put(sink)
+        })?;
+        return lazy_archives(state, sink).map(|()| count);
+    }
+    Walk::new().visit(state, |inode, path| {
         let (size, archive, source_path) = match &inode.kind {
             InodeKind::LazyMember { archive_id, source_path, size } => (*size, *archive_id, source_path.as_slice()),
             InodeKind::BaseRegular { size, source: BaseSource::Host, .. }
                 if inode.deferred_base || !inode.deferred_payload.is_empty() => (*size, 0, &[][..]),
             _ => return Ok(()),
         };
-        sink.bytes(path)?;
-        sink.u64(inode.ino)?;
-        sink.u64(size)?;
-        sink.u32(archive)?;
-        sink.bytes(source_path)?;
-        sink.bytes(&inode.deferred_payload)?;
-        sink.bytes(&inode.deferred_uri)?;
-        sink.bytes(&inode.deferred_digest)?;
         count = count.checked_add(1).ok_or(Errno::EINVAL)?;
-        Ok(())
+        LazyFile {
+            path,
+            inode: inode.ino,
+            size,
+            archive,
+            source_path,
+            payload: &inode.deferred_payload,
+            uri: &inode.deferred_uri,
+            digest: &inode.deferred_digest,
+        }.put(sink)
     })?;
+    lazy_archives(state, sink).map(|()| count)
+}
+
+fn lazy_archives(state: &RootfsState, sink: &mut Sink<'_>) -> Result<(), Errno> {
     for (id, archive) in &state.archives {
         sink.u32(*id)?;
         sink.u64(archive.size)?;
@@ -155,20 +200,19 @@ fn lazy<'a>(state: &'a RootfsState, walk: &mut Walk<'a>, sink: &mut Sink<'_>, fi
         sink.bytes(&archive.uri)?;
         sink.bytes(&archive.digest)?;
     }
-    Ok(count)
+    Ok(())
 }
 
 pub(super) fn serialize_lazy(output: Option<&mut [u8]>) -> Result<usize, Errno> {
     ROOTFS.with(|state| {
-        let mut walk = Walk::new();
         let mut probe = Sink::new(None, 0);
-        let files = lazy(state, &mut walk, &mut probe, 0)?;
+        let files = lazy(state, &mut probe, 0)?;
         let length = probe.position;
         i32::try_from(length).map_err(|_| Errno::ERANGE)?;
         if let Some(output) = output {
             if output.len() < length { return Err(Errno::ERANGE); }
             let mut sink = Sink::new(Some(&mut output[..length]), 0);
-            lazy(state, &mut walk, &mut sink, files)?;
+            lazy(state, &mut sink, files)?;
         }
         Ok(length)
     })

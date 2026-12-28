@@ -1,6 +1,7 @@
 //! Expand declared copies from a verified component disk as ordinary nodes.
 
-use super::{Content, Entry, canonical_path, compose, parse_replacements, valid_name};
+use super::image_file::{ImageFile, Spool};
+use super::{Content, Entry, canonical_path, edit, parse_replacements, valid_name};
 use runtime_core::rootfs;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -106,7 +107,7 @@ fn bind_copies(
 ) -> Result<Vec<Entry>, String> {
     let mut bound = Vec::new();
     let mut previous = None::<&Path>;
-    let mut disk = Vec::new();
+    let mut spool = Spool::create()?;
     for entry in entries {
         let Content::ImageCopy(declaration) = &entry.content else {
             bound.push(entry);
@@ -118,8 +119,7 @@ fn bind_copies(
             })?;
             if previous != Some(input.as_path()) {
                 rootfs::reset();
-                disk = compose::read_disk(input, false)?.0;
-                rootfs::load_image_for_composition(disk.len() as u64, compose::image_source(&disk))
+                rootfs::open_image(ImageFile::open(input)?.storage())
                     .map_err(|error| format!("load component {}: {error:?}", input.display()))?;
                 previous = Some(input.as_path());
             }
@@ -143,7 +143,7 @@ fn bind_copies(
                 ));
             }
             let first = bound.len();
-            copy_tree(&entry, &declaration.source, &entry.path, &disk, &mut bound)?;
+            copy_tree(&entry, &declaration.source, &entry.path, &mut spool, &mut bound)?;
             for path in &entry.replaces {
                 if !bound[first..]
                     .iter()
@@ -193,15 +193,19 @@ fn copy_tree(
     entry: &Entry,
     source: &str,
     target: &str,
-    disk: &[u8],
+    spool: &mut Spool,
     bound: &mut Vec<Entry>,
 ) -> Result<(), String> {
     let stat = stat(source)?;
     let content = match stat.st_mode & mode::S_IFMT {
         mode::S_IFDIR => Content::ImportedDirectory,
-        mode::S_IFREG => Content::Generated(
-            compose::read_resident(source, disk.len(), compose::image_source(disk))?.1,
-        ),
+        mode::S_IFREG => {
+            let start = spool.length();
+            edit::read_resident_parts(source, u64::MAX, |bytes| {
+                spool.add(bytes).map_err(|error| format!("copy component file: {error}"))
+            })?;
+            Content::Copied(spool.since(start))
+        }
         mode::S_IFLNK => {
             let mut bytes = [0; PATH_MAX_BYTES];
             let length = rootfs::readlink(source.as_bytes(), &mut bytes)
@@ -240,7 +244,7 @@ fn copy_tree(
                 entry,
                 &format!("{source}/{child}"),
                 &format!("{target}/{child}"),
-                disk,
+                spool,
                 bound,
             )?;
         }
@@ -291,7 +295,7 @@ mod tests {
         let program = find("/new/program");
         assert_eq!((program.mode, program.uid, program.gid), (0o750, 456, 123));
         assert_eq!(program.replaces, ["/new/program"]);
-        assert!(matches!(&program.content, Content::Generated(bytes) if bytes == b"exact payload"));
+        assert!(matches!(&program.content, Content::Copied(bytes) if std::io::read_to_string(bytes.clone()).unwrap() == "exact payload"));
         assert!(
             matches!(&find("/new/alias").content, Content::Link(target) if target == "program")
         );

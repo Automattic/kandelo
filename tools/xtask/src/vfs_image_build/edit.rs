@@ -2,19 +2,19 @@
 //! to a host directory, and make one ad-hoc edit to an image in place.
 //!
 //! Both read an image the way the kernel does, through
-//! `rootfs::load_image_for_composition`. That loader refuses an image built
+//! `rootfs::open_image`. That check refuses an image built
 //! for another kernel ABI and authenticates every archive cohort seal before
 //! it accepts the tree, so neither verb can act on an image whose sealed
 //! claims were altered: `extract` writes nothing and `add` saves nothing.
 //! `add` then edits the loaded tree with the same calls the builders use and
 //! exports it with the capacity and metadata the image already declared.
 
-use super::{compress_image, export_growing_image, write_resident_file};
-use crate::vfs_image_describe::load_container;
+use super::image_file::{ImageFile, is_compressed, no_source, work_disk};
+use super::{export_growing_image, write_resident_file};
 use runtime_core::{image_policy, image_reader::ImageReader, rootfs};
 use std::collections::BTreeSet;
 use std::fs;
-use std::io;
+use std::io::{self, Write};
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use wasm_posix_shared::{Errno, KANDELO_REFERENCE_EPOCH_SECONDS, WasmStat, mode};
@@ -36,24 +36,23 @@ Adds one entry to an existing image in place. The parent directory must exist.\n
 contents and takes the new mode and owner. Defaults: mode 0644 for a file,\n\
 0755 for a directory; a symlink's mode is always 0777. UID and GID default to 0.";
 
-/// Load an image file into the kernel's composition state and return the
-/// decompressed container, whose bytes back every file the image holds.
+/// Mount an image to look into it, and return it decompressed.
 ///
 /// The error names what a person can act on: an image for another kernel ABI
 /// is intact and stale, not corrupt, and a seal that does not authenticate
 /// means the image changed after it was sealed.
-pub(crate) fn load_checked(path: &Path) -> Result<Vec<u8>, String> {
-    let image = load_container(path)?;
+pub(crate) fn load_checked(path: &Path) -> Result<ImageFile, String> {
+    let image = ImageFile::open(path)?;
+    checked(path, &image, rootfs::open_image(image.storage()))?;
+    Ok(image)
+}
+
+fn checked(path: &Path, image: &ImageFile, loaded: Result<usize, Errno>) -> Result<(), String> {
     let label = path.display();
-    rootfs::reset();
-    match rootfs::load_image_for_composition(
-        image.len() as u64,
-        super::compose::image_source(&image),
-    ) {
-        Ok(_) => Ok(image),
+    match loaded {
+        Ok(_) => Ok(()),
         Err(Errno::EPROTO) => {
-            let bytes = image.as_slice();
-            let reader = ImageReader::open(&bytes).ok();
+            let reader = ImageReader::open(image).ok();
             let metadata = reader.as_ref().and_then(ImageReader::metadata);
             match image_policy::check_declared_abi(metadata, wasm_posix_shared::ABI_VERSION) {
                 Err(image_policy::PolicyViolation::DeclaredAbi { declared, expected }) => {
@@ -90,7 +89,8 @@ fn now_seconds() -> Result<i64, String> {
 #[derive(Debug)]
 enum Kind {
     Directory,
-    File(Vec<u8>),
+    /// Its size. The bytes stay in the image until they are written.
+    File(u64),
     Link(String),
 }
 
@@ -107,29 +107,45 @@ fn stat(path: &str) -> Result<WasmStat, String> {
     rootfs::lstat(path.as_bytes()).map_err(|error| format!("lstat {path}: {error:?}"))
 }
 
-/// Read `size` bytes of a resident regular file from the loaded image.
-fn read_bytes(image: &[u8], path: &str, size: usize) -> Result<Vec<u8>, String> {
-    let mut bytes = vec![0; size];
+/// Read `size` bytes of a resident regular file from the mounted image.
+fn read_parts(
+    path: &str,
+    size: u64,
+    mut take: impl FnMut(&[u8]) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut buffer = vec![0; size.min(1 << 20) as usize];
     let mut offset = 0;
-    while offset < bytes.len() {
-        let count = rootfs::read_file_at(
-            path.as_bytes(),
-            offset as i64,
-            &mut bytes[offset..],
-            super::compose::image_source(image),
-        )
-        .map_err(|error| format!("read {path}: {error:?}"))?;
+    while offset < size {
+        let wanted = (size - offset).min(buffer.len() as u64) as usize;
+        let count =
+            rootfs::read_file_at(path.as_bytes(), offset as i64, &mut buffer[..wanted], no_source)
+                .map_err(|error| format!("read {path}: {error:?}"))?;
         if count == 0 {
             return Err(format!("read {path}: short read at {offset}"));
         }
-        offset += count;
+        take(&buffer[..count])?;
+        offset += count as u64;
     }
-    Ok(bytes)
+    Ok(())
 }
 
 /// The bytes of the resident regular file `path` in the image
 /// [`load_checked`] loaded, refusing a deferred or larger-than-`max` file.
-pub(crate) fn read_resident_file(image: &[u8], path: &str, max: u64) -> Result<Vec<u8>, String> {
+pub(crate) fn read_resident_file(path: &str, max: u64) -> Result<Vec<u8>, String> {
+    let mut bytes = Vec::new();
+    read_resident_parts(path, max, |part| {
+        bytes.extend_from_slice(part);
+        Ok(())
+    })?;
+    Ok(bytes)
+}
+
+/// [`read_resident_file`] for a file that need not fit in memory.
+pub(super) fn read_resident_parts(
+    path: &str,
+    max: u64,
+    take: impl FnMut(&[u8]) -> Result<(), String>,
+) -> Result<(), String> {
     let st = stat(path)?;
     if st.st_mode & mode::S_IFMT != mode::S_IFREG {
         return Err(format!("{path} is not a regular file"));
@@ -142,7 +158,7 @@ pub(crate) fn read_resident_file(image: &[u8], path: &str, max: u64) -> Result<V
     if st.st_size > max {
         return Err(format!("{path} exceeds {max} bytes"));
     }
-    read_bytes(image, path, st.st_size as usize)
+    read_parts(path, st.st_size, take)
 }
 
 fn read_link(path: &str) -> Result<String, String> {
@@ -187,7 +203,7 @@ pub(super) fn child_names(path: &str) -> Result<Vec<String>, String> {
 
 /// Every directory, file and symlink, parents first. Deferred files and
 /// special files are reported rather than read.
-fn collect(image: &[u8]) -> Result<(Vec<Node>, Vec<String>, Vec<String>), String> {
+fn collect() -> Result<(Vec<Node>, Vec<String>, Vec<String>), String> {
     let mut nodes = Vec::new();
     let mut deferred = Vec::new();
     let mut special = Vec::new();
@@ -210,7 +226,7 @@ fn collect(image: &[u8]) -> Result<(Vec<Node>, Vec<String>, Vec<String>), String
                     deferred.push(path);
                     continue;
                 }
-                Kind::File(read_bytes(image, &path, st.st_size as usize)?)
+                Kind::File(st.st_size)
             }
             _ => {
                 special.push(path);
@@ -262,7 +278,7 @@ fn write_tree(out: &Path, nodes: &[Node], force: bool) -> Result<(), String> {
                     .map_err(|error| fail(&dest, error))?;
                 directories.push((dest, node.mode));
             }
-            Kind::File(bytes) => {
+            Kind::File(size) => {
                 if let Some(meta) = &existing
                     && (!force || meta.is_dir())
                 {
@@ -271,7 +287,10 @@ fn write_tree(out: &Path, nodes: &[Node], force: bool) -> Result<(), String> {
                 if existing.is_some() {
                     fs::remove_file(&dest).map_err(|error| fail(&dest, error))?;
                 }
-                fs::write(&dest, bytes).map_err(|error| fail(&dest, error))?;
+                let mut file = fs::File::create(&dest).map_err(|error| fail(&dest, error))?;
+                read_parts(&node.path, *size, |bytes| {
+                    file.write_all(bytes).map_err(|error| fail(&dest, error))
+                })?;
                 fs::set_permissions(&dest, fs::Permissions::from_mode(node.mode))
                     .map_err(|error| fail(&dest, error))?;
             }
@@ -363,14 +382,14 @@ pub(crate) fn run_extract(args: &[String]) -> Result<(), String> {
 }
 
 fn extract(image_path: &Path, out: &Path, force: bool, manifest: bool) -> Result<(), String> {
-    let image = load_checked(image_path)?;
+    load_checked(image_path)?;
     if out.exists() && !force {
         return Err(format!(
             "{} already exists (use --force to extract over it)",
             out.display()
         ));
     }
-    let (nodes, deferred, special) = collect(&image)?;
+    let (nodes, deferred, special) = collect()?;
     if !deferred.is_empty() {
         return Err(format!(
             "{}: {} deferred file(s) have no bytes in the image and cannot be extracted: {}",
@@ -520,9 +539,12 @@ pub(crate) fn run_add(args: &[String]) -> Result<(), String> {
 }
 
 fn add(image_path: &Path, request: &AddRequest<'_>) -> Result<(), String> {
-    let original =
-        fs::read(image_path).map_err(|error| format!("{}: {error}", image_path.display()))?;
-    let image = load_checked(image_path)?;
+    let compressed = fs::File::open(image_path)
+        .and_then(|file| is_compressed(&file))
+        .map_err(|error| format!("{}: {error}", image_path.display()))?;
+    let image = ImageFile::open(image_path)?;
+    let work = work_disk(image_path)?;
+    checked(image_path, &image, rootfs::build_from_image(work, image.storage()))?;
     let path = request.path;
     let bytes = match (request.kind, request.operand) {
         (AddKind::File, Some(source)) => {
@@ -571,13 +593,9 @@ fn add(image_path: &Path, request: &AddRequest<'_>) -> Result<(), String> {
                 check(rootfs::unlink(path.as_bytes()))?;
             }
             let mode = request.mode.unwrap_or(0o644);
-            check(write_resident_file(
-                path.as_bytes(),
-                mode,
-                request.uid,
-                request.gid,
-                bytes.as_deref().unwrap_or_default(),
-            ))?;
+            let mut contents = bytes.as_deref().unwrap_or_default();
+            write_resident_file(path.as_bytes(), mode, request.uid, request.gid, &mut contents, &mut Vec::new())
+                .map_err(|error| format!("{path}: {error}"))?;
             // A chown may clear set-ID bits, so the declared mode goes last.
             check(rootfs::chmod(path.as_bytes(), mode))?;
         }
@@ -618,34 +636,8 @@ fn add(image_path: &Path, request: &AddRequest<'_>) -> Result<(), String> {
     // metadata. Inodes keep their own timestamps.
     let capacity = rootfs::image_capacity_bytes().unwrap_or(0);
     let metadata = image_metadata()?;
-    let exported = export_growing_image(
-        capacity,
-        None,
-        &metadata,
-        super::compose::image_source(&image),
-    )?;
-    let encoded = if original.starts_with(&ZSTD_MAGIC) {
-        compress_image(&exported).map_err(|error| format!("compress image: {error}"))?
-    } else {
-        exported
-    };
-    let temporary = image_path.with_file_name(format!(
-        "{}.tmp-{}",
-        image_path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or("image"),
-        std::process::id()
-    ));
-    fs::write(&temporary, &encoded)
-        .and_then(|()| fs::rename(&temporary, image_path))
-        .map_err(|error| {
-            let _ = fs::remove_file(&temporary);
-            format!("{}: {error}", image_path.display())
-        })
+    export_growing_image(capacity, None, &metadata, image_path)?.save(image_path, compressed, |_| Ok(()))
 }
-
-const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
 
 fn image_metadata() -> Result<Vec<u8>, String> {
     let length =
@@ -673,11 +665,11 @@ fn image_state_guard() -> Option<std::sync::MutexGuard<'static, ()>> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Metadata, build, read_manifest};
+    use super::super::{Metadata, build, compress_image, read_manifest};
     use super::*;
     use runtime_core::seal;
 
-    const ZSTD: [u8; 4] = ZSTD_MAGIC;
+    const ZSTD: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
 
     /// Build an image the way `vfs-image build` does, from a manifest and a
     /// source tree written into `dir`.
@@ -1117,8 +1109,8 @@ mod tests {
     /// Two archives in one sealed cohort, as the image module writes them.
     fn sealed_cohort_image(mut edit: impl FnMut(&mut [u8])) -> Vec<u8> {
         let _guard = super::super::lock_image_state_for_test();
-        rootfs::reset();
-        rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
+        let output = std::env::temp_dir().join("image");
+        super::super::begin(&output).unwrap();
         rootfs::mkdir(b"/opt", 0o755, 0, 0).unwrap();
         for (archive_id, name) in [(3u32, "tools"), (4, "docs")] {
             rootfs::declare_archive(archive_id, 8_000_000).unwrap();
@@ -1143,7 +1135,7 @@ mod tests {
                 0o644,
                 0,
                 0,
-                40 + u64::from(archive_id),
+                0,
                 b"",
                 b"",
                 b"",
@@ -1155,8 +1147,7 @@ mod tests {
             edit(&mut payload);
             rootfs::set_archive_payload(archive_id, &payload).unwrap();
         }
-        let image =
-            super::super::export_image(64 << 20, None, b"", |_, _| Err(Errno::EIO)).unwrap();
+        let image = super::super::export_image(64 << 20, None, b"", &output).unwrap().bytes();
         rootfs::reset();
         image
     }

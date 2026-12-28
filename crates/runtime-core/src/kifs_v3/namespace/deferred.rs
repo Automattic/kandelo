@@ -122,18 +122,21 @@ pub(crate) fn visit_stream<'k>(
     Ok(())
 }
 
+fn file_key(inode: u64) -> impl Fn(u32) -> Key<'static> {
+    move |chunk| Key::Attribute { inode, kind: DEFERRED_FILE, chunk }
+}
+
 impl<S: PositionedStorage> KifsNamespace<S> {
     pub(crate) fn deferred_file(&mut self, inode: u64) -> Result<Option<Descriptor>, Errno> {
-        let file = self.descriptor(
-            |chunk| Key::Attribute {
-                inode,
-                kind: DEFERRED_FILE,
-                chunk,
-            },
-            false,
-            false,
-        )?;
+        let file = self.descriptor(file_key(inode), false, false)?;
         Ok(file.map(|(description, _)| description))
+    }
+
+    pub(crate) fn deferred_file_and_payload(
+        &mut self,
+        inode: u64,
+    ) -> Result<Option<(Descriptor, IoBuffer<u8>)>, Errno> {
+        self.descriptor(file_key(inode), false, true)
     }
 
     pub(crate) fn archive(&mut self, id: u32) -> Result<Descriptor, Errno> {

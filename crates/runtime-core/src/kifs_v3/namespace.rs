@@ -618,14 +618,19 @@ impl<S: PositionedStorage> KifsNamespace<S> {
             if record.mode & S_IFMT != S_IFREG {
                 return Err(Errno::EINVAL);
             }
-            reject_deferred(Errno::EROFS, tx.lookup(
-                Key::Attribute {
-                    inode,
-                    kind: DEFERRED_FILE,
-                    chunk: 0,
-                },
-                &mut [],
-            ))?;
+            if size == 0 {
+                // An empty file needs no bytes from elsewhere.
+                tx.remove_attribute(inode, DEFERRED_FILE)?;
+            } else {
+                reject_deferred(Errno::EROFS, tx.lookup(
+                    Key::Attribute {
+                        inode,
+                        kind: DEFERRED_FILE,
+                        chunk: 0,
+                    },
+                    &mut [],
+                ))?;
+            }
             if size < record.size {
                 let width = BLOCK_BYTES as u64;
                 let removed = tx.remove_blocks_from(inode, size.div_ceil(width))?;
@@ -685,15 +690,60 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         &mut self,
         parent: u64,
         name: &[u8],
-        mut record: InodeRecord,
+        record: InodeRecord,
         symlink: Option<&[u8]>,
     ) -> Result<u64, Errno> {
-        let kind = record.mode & S_IFMT;
-        if (kind == S_IFLNK) != symlink.is_some()
+        if (record.mode & S_IFMT == S_IFLNK) != symlink.is_some()
             || symlink.is_some_and(|target| target.is_empty() || target.contains(&0))
         {
             return Err(Errno::EINVAL);
         }
+        let size = symlink.map_or(0, |target| target.len() as u64);
+        self.create_with(parent, name, record, size, |inode, mut put| {
+            let key = |chunk| Key::Attribute { inode, kind: SYMLINK_TARGET, chunk };
+            symlink.map_or(Ok(()), |target| deferred::visit_stream(&mut put, key, &[target]))
+        })
+    }
+
+    /// Publish a file of `size` bytes that are elsewhere.
+    pub(crate) fn create_deferred(
+        &mut self,
+        parent: u64,
+        name: &[u8],
+        record: InodeRecord,
+        size: u64,
+        file: &deferred::AssembledDescriptor<'_>,
+    ) -> Result<u64, Errno> {
+        self.create_with(parent, name, record, size, |inode, mut put| {
+            file.encode(false, |chunk| Key::Attribute { inode, kind: DEFERRED_FILE, chunk }, &mut put)
+        })
+    }
+
+    /// Say anew where the bytes of a deferred file are.
+    pub(crate) fn describe_deferred(
+        &mut self,
+        inode: u64,
+        file: &deferred::AssembledDescriptor<'_>,
+    ) -> Result<(), Errno> {
+        self.transaction(|transaction| {
+            transaction.remove_attribute(inode, DEFERRED_FILE)?;
+            let mut put = |key: Key<'_>, value: &[u8]| transaction.put_metadata(key, value);
+            file.encode(false, |chunk| Key::Attribute { inode, kind: DEFERRED_FILE, chunk }, &mut put)
+        })
+    }
+
+    fn create_with(
+        &mut self,
+        parent: u64,
+        name: &[u8],
+        mut record: InodeRecord,
+        size: u64,
+        describe: impl FnOnce(
+            u64,
+            &mut dyn FnMut(Key<'_>, &[u8]) -> Result<(), Errno>,
+        ) -> Result<(), Errno>,
+    ) -> Result<u64, Errno> {
+        let kind = record.mode & S_IFMT;
         self.transaction(|transaction| {
             let mut directory = transaction_inode(transaction, parent)?.ok_or(Errno::ENOENT)?;
             if directory.mode & S_IFMT != S_IFDIR {
@@ -706,7 +756,7 @@ impl<S: PositionedStorage> KifsNamespace<S> {
             let inode = transaction.allocate_inode()?;
             record.links = if kind == S_IFDIR { 2 } else { 1 };
             record.parent = if kind == S_IFDIR { parent } else { 0 };
-            record.size = symlink.map_or(0, |target| target.len() as u64);
+            record.size = size;
             record.data_blocks = 0;
             if kind == S_IFDIR {
                 directory.links = directory.links.checked_add(1).ok_or(Errno::EMLINK)?;
@@ -722,19 +772,7 @@ impl<S: PositionedStorage> KifsNamespace<S> {
                 super::Edit::point(inode_key.bytes(), Some(&record.encode()?)),
                 super::Edit::point(dirent_key.bytes(), Some(&inode.to_le_bytes())),
             ])?;
-            if let Some(target) = symlink {
-                for (chunk, bytes) in target.chunks(MAX_VALUE_BYTES).enumerate() {
-                    let chunk = u32::try_from(chunk).map_err(|_| Errno::EFBIG)?;
-                    transaction.put_metadata(
-                        Key::Attribute {
-                            inode,
-                            kind: SYMLINK_TARGET,
-                            chunk,
-                        },
-                        bytes,
-                    )?;
-                }
-            }
+            describe(inode, &mut |key, value| transaction.put_metadata(key, value))?;
             Ok(inode)
         })
     }

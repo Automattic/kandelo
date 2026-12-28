@@ -1,7 +1,7 @@
 //! The standalone KIFS volume behind the guest rootfs dispatch.
 
 use super::*;
-use crate::kifs_v3::{InodeRecord, KifsNamespace, KifsVolume, Portable, ROOT_INODE, Timestamp};
+use crate::kifs_v3::{Copy, InodeRecord, KifsNamespace, KifsVolume, ROOT_INODE, Timestamp};
 use crate::kifs_v3::redo_journal::{
     MAX_BATCH_WRITE_BYTES, MountStorage, Mutation, RedoJournal, apply_live_mutation, open_checkpoint,
 };
@@ -136,15 +136,15 @@ impl MountedKifs {
         self.journal.is_some()
     }
 
-    pub(super) fn copy_as_image(
+    pub(super) fn copy_as_image<T: PositionedStorage>(
         &mut self,
-        target: impl PositionedStorage,
-        portable: Option<Portable<'_>>,
-    ) -> Result<u64, Errno> {
+        target: T,
+        copy: Copy<'_>,
+    ) -> Result<KifsVolume<T>, Errno> {
         // 2026-12-02: An exported image must come from a known generation.
         // Reuse the handoff fence before touching the snapshot target.
         self.admit_journal_mutation()?;
-        self.namespace.copy_as_image(target, crate::image_reader::IMAGE_IDENTITY, portable)
+        self.namespace.copy_as_image(target, crate::image_reader::IMAGE_IDENTITY, copy)
     }
 
     /// Do `edit`, which stages a mutation in the journal and applies it. A full
@@ -354,7 +354,7 @@ impl MountedKifs {
         Ok(buf.len())
     }
 
-    fn parent<'a>(&mut self, components: &[&'a [u8]]) -> Result<(u64, &'a [u8]), Errno> {
+    pub(super) fn parent<'a>(&mut self, components: &[&'a [u8]]) -> Result<(u64, &'a [u8]), Errno> {
         let (&name, ancestors) = components.split_last().ok_or(Errno::EBUSY)?;
         let (parent, _) = self.lookup(ancestors)?;
         Ok((parent, name))
@@ -856,6 +856,13 @@ impl RootfsState {
         kifs.mutate(Mutation::Truncate { inode: number, size, time }, |namespace| {
             namespace.truncate_file(number, size, time)
         })?;
+        if size == 0 {
+            // Nothing of it is elsewhere any more, for open descriptors too.
+            inode.kind = InodeKind::VolumeRegular;
+            inode.deferred_base = false;
+            inode.deferred_digest = crate::sdef::DIGEST_NONE;
+            inode.deferred_uri = OwnedMetadata::empty(&ROOTFS_METADATA);
+        }
         inode.content_gen = inode.content_gen.wrapping_add(1);
         Ok(())
     }

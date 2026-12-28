@@ -5,10 +5,9 @@
 use runtime_core::rootfs;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use wasm_posix_shared::{Errno, KANDELO_REFERENCE_EPOCH_SECONDS};
 
@@ -20,6 +19,7 @@ mod derived;
 mod eager_budget;
 pub(crate) mod edit;
 pub(crate) mod entries;
+pub(crate) mod image_file;
 mod image_tree;
 mod inherit;
 pub(crate) mod layout;
@@ -36,6 +36,8 @@ mod shell_checks;
 pub(crate) mod shell_demo;
 pub(crate) mod shell_sdk;
 mod staged_tree;
+
+use image_file::{ImageFile, no_source, work_disk};
 
 const USAGE: &str = "usage: xtask vfs-image build <manifest> <source-tree> -o <output> \
 [--manifest-fragment <path>] [--repo-root <path>] [--sab-size <bytes>] \
@@ -77,6 +79,8 @@ enum Content {
     ImportedDirectory,
     File(Option<PathBuf>),
     Generated(Vec<u8>),
+    /// Taken out of another image.
+    Copied(image_file::Section),
     Artifact {
         path: PathBuf,
         source_path: Option<PathBuf>,
@@ -679,6 +683,22 @@ fn validate_manifest_entries(entries: &[Entry]) -> Result<(), String> {
     Ok(())
 }
 
+fn build_file(
+    entries: &[Entry],
+    source_tree: &Path,
+    repo: &Path,
+    capacity: u64,
+    timestamp: u64,
+    metadata: &[u8],
+    output: &Path,
+) -> Result<ImageFile, String> {
+    rootfs::set_now(KANDELO_REFERENCE_EPOCH_SECONDS as i64, 0);
+    let result = build_tree(entries, source_tree, repo, capacity, timestamp, metadata, output);
+    rootfs::reset();
+    result
+}
+
+#[cfg(test)]
 fn build(
     entries: &[Entry],
     source_tree: &Path,
@@ -687,11 +707,16 @@ fn build(
     timestamp: u64,
     metadata: &[u8],
 ) -> Result<Vec<u8>, String> {
-    rootfs::set_now(KANDELO_REFERENCE_EPOCH_SECONDS as i64, 0);
-    rootfs::reset();
-    let result = build_tree(entries, source_tree, repo, capacity, timestamp, metadata);
-    rootfs::reset();
-    result
+    let output = &repo.join("image");
+    build_file(entries, source_tree, repo, capacity, timestamp, metadata, output)
+        .map(|image| image.bytes())
+}
+
+/// Begin an image with nothing but `/`, in a work file on the disk where
+/// `output` will be.
+fn begin(output: &Path) -> Result<(), String> {
+    rootfs::build_image(work_disk(output)?, 0o755, 0, 0)
+        .map_err(|error| format!("begin an image: {error:?}"))
 }
 
 fn build_tree(
@@ -701,12 +726,13 @@ fn build_tree(
     capacity: u64,
     timestamp: u64,
     metadata: &[u8],
-) -> Result<Vec<u8>, String> {
+    output: &Path,
+) -> Result<ImageFile, String> {
     let archives = archives::plan(entries, repo)?;
-    rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).map_err(|e| format!("create root: {e:?}"))?;
+    begin(output)?;
     apply_entries(entries, source_tree, repo, None)?;
     archives::install(archives, &mut 0)?;
-    export_image(capacity, timestamp, metadata, |_, _| Err(Errno::EIO))
+    export_image(capacity, timestamp, metadata, output)
 }
 
 fn apply_entries(
@@ -750,25 +776,33 @@ fn apply_entries(
             .iter()
             .filter(|entry| !overlay.is_some_and(|paths| paths.contains(entry.path.as_str())))
     };
+    let mut buffer = Vec::new();
     for entry in new_entries() {
         let path = entry.path.as_bytes();
-        let read = |source: PathBuf| {
-            fs::read(&source)
-                .map(Cow::Owned)
-                .map_err(|error| format!("{}: {}: {error}", entry.location, source.display()))
+        let open = |source: PathBuf| {
+            let open = || {
+                let file = fs::File::open(&source)?;
+                Ok((file.metadata()?.len(), Box::new(file) as Box<dyn Read>))
+            };
+            open().map_err(|error: io::Error| {
+                format!("{}: {}: {error}", entry.location, source.display())
+            })
         };
-        let (bytes, lazy_url): (Cow<'_, [u8]>, _) = match &entry.content {
+        let ((length, mut contents), lazy_url) = match &entry.content {
             Content::File(src) => (
-                read(match src {
+                open(match src {
                     Some(path) => repo.join(path),
                     None => source_tree.join(&entry.path[1..]),
                 })?,
                 None,
             ),
             Content::Artifact { path, lazy_url, .. } => {
-                (read(repo.join(path))?, lazy_url.as_deref())
+                (open(repo.join(path))?, lazy_url.as_deref())
             }
-            Content::Generated(bytes) => (Cow::Borrowed(bytes), None),
+            Content::Generated(bytes) => {
+                ((bytes.len() as u64, Box::new(bytes.as_slice()) as Box<dyn Read>), None)
+            }
+            Content::Copied(bytes) => ((bytes.length(), Box::new(bytes.clone()) as Box<dyn Read>), None),
             Content::Tree(_) => {
                 return Err(format!("{}: unbound staged tree", entry.location));
             }
@@ -787,20 +821,21 @@ fn apply_entries(
             }
             _ => continue,
         };
-        if entry.mode & 0o111 != 0 && entry.inheritance.is_some() && bytes.is_empty() {
+        if entry.mode & 0o111 != 0 && entry.inheritance.is_some() && length == 0 {
             return Err(format!(
                 "{}: executable fallback for {} is empty",
                 entry.location, entry.path
             ));
         }
+        let unreadable =
+            |error: io::Error| format!("{}: read {}: {error}", entry.location, entry.path);
         if entry.materialize {
+            let mut bytes = Vec::new();
+            contents.read_to_end(&mut bytes).map_err(unreadable)?;
             compose::materialize(entry, &bytes)?;
         } else if let Some(url) = lazy_url {
-            let digest = Sha256::digest(bytes.as_ref()).into();
-            check(
-                entry,
-                insert_standalone(entry, url, bytes.len() as u64, Some(&digest)),
-            )?;
+            let (length, digest) = image_file::digest(contents).map_err(unreadable)?;
+            check(entry, insert_standalone(entry, url, length, Some(&digest)))?;
         } else {
             if overlay.is_some() {
                 check(
@@ -808,10 +843,8 @@ fn apply_entries(
                     rootfs::mkdir_parents_checked(path, 0o755, 0, 0).map(|_| ()),
                 )?;
             }
-            check(
-                entry,
-                write_resident_file(path, entry.mode, entry.uid, entry.gid, &bytes),
-            )?;
+            write_resident_file(path, entry.mode, entry.uid, entry.gid, &mut contents, &mut buffer)
+                .map_err(|error| format!("{}: {}: {error}", entry.location, entry.path))?;
         }
     }
     for entry in new_entries() {
@@ -836,9 +869,9 @@ fn export_image(
     capacity: u64,
     timestamp: impl Into<Option<u64>>,
     metadata: &[u8],
-    source: impl FnMut(rootfs::ByteReq, &mut [u8]) -> Result<usize, Errno>,
-) -> Result<Vec<u8>, String> {
-    let (image, declared) = write_image(capacity, timestamp.into(), metadata, source)?;
+    output: &Path,
+) -> Result<ImageFile, String> {
+    let (image, declared) = write_image(capacity, timestamp.into(), metadata, output)?;
     let block = runtime_core::kifs_v3::BLOCK_BYTES as u64;
     if declared > capacity.next_multiple_of(block) {
         return Err(format!("image does not fit its declared capacity of {capacity} bytes"));
@@ -851,61 +884,24 @@ fn export_growing_image(
     capacity: u64,
     timestamp: Option<u64>,
     metadata: &[u8],
-    source: impl FnMut(rootfs::ByteReq, &mut [u8]) -> Result<usize, Errno>,
-) -> Result<Vec<u8>, String> {
-    write_image(capacity, timestamp, metadata, source).map(|(image, _)| image)
+    output: &Path,
+) -> Result<ImageFile, String> {
+    write_image(capacity, timestamp, metadata, output).map(|(image, _)| image)
 }
 
 fn write_image(
     capacity: u64,
     timestamp: Option<u64>,
     metadata: &[u8],
-    source: impl FnMut(rootfs::ByteReq, &mut [u8]) -> Result<usize, Errno>,
-) -> Result<(Vec<u8>, u64), String> {
+    output: &Path,
+) -> Result<(ImageFile, u64), String> {
     rootfs::set_image_options(capacity, timestamp, metadata)
         .map_err(|e| format!("set image options: {e:?}"))?;
-    let mut image = MemoryVolume::default();
-    let declared = rootfs::export_volume(&mut image, None, source)
+    let image = ImageFile::create(output)?;
+    let declared = rootfs::export_volume(image.storage(), None, no_source)
         .map_err(|e| format!("export image: {e:?}"))?;
-    Ok((image.0, declared))
+    Ok((image, declared))
 }
-
-/// An image being written, in memory.
-#[derive(Default)]
-pub(crate) struct MemoryVolume(pub Vec<u8>);
-
-impl runtime_core::positioned_storage::PositionedStorage for &mut MemoryVolume {
-    fn len(&mut self) -> Result<u64, Errno> {
-        Ok(self.0.len() as u64)
-    }
-
-    fn read_exact_at(&mut self, offset: u64, bytes: &mut [u8]) -> Result<(), Errno> {
-        let start = usize::try_from(offset).map_err(|_| Errno::EIO)?;
-        let end = start.checked_add(bytes.len()).ok_or(Errno::EIO)?;
-        bytes.copy_from_slice(self.0.get(start..end).ok_or(Errno::EIO)?);
-        Ok(())
-    }
-
-    fn write_all_at(&mut self, offset: u64, bytes: &[u8]) -> Result<(), Errno> {
-        let start = usize::try_from(offset).map_err(|_| Errno::EFBIG)?;
-        let end = start.checked_add(bytes.len()).ok_or(Errno::EFBIG)?;
-        if end > self.0.len() {
-            self.0.resize(end, 0);
-        }
-        self.0[start..end].copy_from_slice(bytes);
-        Ok(())
-    }
-
-    fn flush(&mut self) -> Result<(), Errno> {
-        Ok(())
-    }
-
-    fn truncate(&mut self, length: u64) -> Result<(), Errno> {
-        self.0.resize(usize::try_from(length).map_err(|_| Errno::EFBIG)?, 0);
-        Ok(())
-    }
-}
-
 
 fn insert_standalone(
     entry: &Entry,
@@ -937,13 +933,36 @@ fn write_resident_file(
     mode: u32,
     uid: u32,
     gid: u32,
-    bytes: &[u8],
-) -> Result<(), Errno> {
-    let written = rootfs::write_file_at(path, 0, bytes, mode, true, |_, _| Err(Errno::EIO))?;
-    if written != bytes.len() {
-        return Err(Errno::EIO);
+    contents: &mut dyn Read,
+    buffer: &mut Vec<u8>,
+) -> Result<(), String> {
+    buffer.resize(1 << 20, 0);
+    let mut offset = 0;
+    loop {
+        let mut filled = 0;
+        while filled < buffer.len() {
+            match contents.read(&mut buffer[filled..]) {
+                Ok(0) => break,
+                Ok(count) => filled += count,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        // An empty file is written once too.
+        if filled != 0 || offset == 0 {
+            let written =
+                rootfs::write_file_at(path, offset, &buffer[..filled], mode, offset == 0, no_source)
+                    .map_err(|error| format!("{error:?}"))?;
+            if written != filled {
+                return Err("short write".into());
+            }
+        }
+        offset += filled as i64;
+        if filled < buffer.len() {
+            break;
+        }
     }
-    rootfs::chown(path, uid, gid, false)
+    rootfs::chown(path, uid, gid, false).map_err(|error| format!("{error:?}"))
 }
 
 pub fn run(args: &[String]) -> Result<(), String> {
@@ -1063,6 +1082,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
     }
     let output = output.ok_or("missing -o <output>")?;
     let compress = compress || output.ends_with(".zst");
+    let output = Path::new(output);
     if standalone_product && (base.is_some() || kernel_abi.is_some() || overlay_metadata.is_some())
     {
         return Err(
@@ -1223,6 +1243,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
                 metadata: compose_metadata,
                 eager_budget,
                 timestamp: epoch * 1000,
+                output,
             },
             selection,
             &artifacts,
@@ -1243,39 +1264,35 @@ pub fn run(args: &[String]) -> Result<(), String> {
             Some(path) => compose::standalone_metadata(path)?,
             None => metadata,
         };
-        let image = build(
+        let image = build_file(
             &entries,
             Path::new(source_tree),
             repo,
             capacity,
             epoch * 1000,
             &metadata,
+            output,
         )?;
         (image, None)
     };
     if standalone_product {
         validate_product_image(&image, Some(standalone_capacity()?))?;
     }
-    let bytes = if compress {
-        compress_image(&image).map_err(|error| format!("compress image: {error}"))?
-    } else {
-        image
-    };
-    if let (Some((path, budget)), Some(content)) = (eager_budget, eager_content) {
-        budget.check(path, &content, Some(bytes.len() as u64))?;
-    }
-    fs::write(output, bytes).map_err(|error| format!("{output}: {error}"))
+    image.save(output, compress, |stored| match (eager_budget, eager_content) {
+        (Some((path, budget)), Some(content)) => budget.check(path, &content, Some(stored)),
+        _ => Ok(()),
+    })
 }
 
-fn validate_product_image(image: &[u8], capacity: Option<u64>) -> Result<(), String> {
+fn validate_product_image(image: &ImageFile, capacity: Option<u64>) -> Result<(), String> {
     use runtime_core::{
         image_policy::{self, PolicyViolation},
         image_reader::ImageReader,
     };
-    let fs = ImageReader::open(&image)
+    let fs = ImageReader::open(image)
         .map_err(|error| format!("inspect product image: {error:?}"))?;
     if let Some(capacity) = capacity {
-        if image.len() as u64 > capacity {
+        if image.length()? > capacity {
             return Err(format!(
                 "product image does not fit its {capacity}-byte profile"
             ));
@@ -1296,13 +1313,11 @@ fn validate_product_image(image: &[u8], capacity: Option<u64>) -> Result<(), Str
     )
 }
 
-pub(crate) fn compress_image(image: &[u8]) -> io::Result<Vec<u8>> {
-    // A streaming frame with a known source length, the encoding published
-    // images have always used; the bulk encoder can choose different blocks.
-    let mut encoder = zstd::stream::Encoder::new(Vec::new(), 19)?;
-    encoder.set_pledged_src_size(Some(image.len() as u64))?;
-    encoder.write_all(image)?;
-    encoder.finish()
+#[cfg(test)]
+fn compress_image(image: &[u8]) -> io::Result<Vec<u8>> {
+    let mut output = Vec::new();
+    image_file::compress_image(image, image.len() as u64, &mut output)?;
+    Ok(output)
 }
 
 // Image commands normally run in separate processes. Tests share the one

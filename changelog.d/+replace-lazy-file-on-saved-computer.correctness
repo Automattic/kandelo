@@ -1,0 +1,3 @@
+**A saved computer can replace a file that is downloaded on first use.** Opening
+one with `O_TRUNC`, as shells and editors do to overwrite a file, failed with
+`EROFS`. Changing only part of such a file still does.

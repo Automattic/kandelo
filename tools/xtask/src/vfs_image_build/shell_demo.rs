@@ -171,14 +171,13 @@ pub(crate) fn describe_partial_image(
     let label = image_path.display();
     let (image, demo_config) = {
         let read = super::edit::load_checked(image_path).and_then(|image| {
-            let demo = super::edit::read_resident_file(&image, DEMO_CONFIG_PATH, MAX_DEMO_BYTES as u64)?;
+            let demo = super::edit::read_resident_file(DEMO_CONFIG_PATH, MAX_DEMO_BYTES as u64)?;
             Ok((image, demo))
         });
         runtime_core::rootfs::reset();
         read?
     };
-    let bytes = image.as_slice();
-    let reader = runtime_core::image_reader::ImageReader::open(&bytes)
+    let reader = runtime_core::image_reader::ImageReader::open(&image)
         .map_err(|error| format!("{label}: read image metadata: {error:?}"))?;
     let metadata: serde_json::Value = match reader.metadata() {
         Some(bytes) => serde_json::from_slice(bytes)

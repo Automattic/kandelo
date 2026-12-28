@@ -490,3 +490,32 @@ fn a_new_computer_starts_without_a_list_of_its_files() {
     assert!(metadata_budget_usage().0 < 16 * 1024, "{:?}", metadata_budget_usage());
     assert!(lstat(b"/file-with-a-long-name-2999").is_ok());
 }
+
+/// Emptying a file whose bytes are elsewhere needs none of them, so it is a
+/// file of the disk's own from then on.
+#[test]
+fn a_disk_can_replace_what_is_in_a_deferred_file() {
+    let _guard = TestGuard::acquire();
+    let (volume, journal) = install(&stage(image_host(&build_every_kind_of_entry()))).unwrap();
+    mount(&volume, &journal).unwrap();
+    assert!(lazy_info(b"/big.bin").unwrap().0);
+    let before = lstat(b"/big.bin").unwrap();
+    let reader = open(b"/big.bin", O_RDONLY, 0, 0, 0).unwrap();
+    let writer = open(b"/big.bin", O_RDWR | O_TRUNC, 0, 0, 0).unwrap();
+    assert_eq!(write(writer, 0, b"mine", no_bytes()), Ok(4));
+    for handle in [reader, writer] {
+        let mut bytes = [0; 8];
+        assert_eq!(read(handle, 0, &mut bytes, no_bytes()), Ok(4));
+        assert_eq!(&bytes[..4], b"mine");
+        release_handle(handle);
+    }
+    let check = || {
+        assert!(!lazy_info(b"/big.bin").unwrap().0);
+        assert_eq!(content(b"/big.bin"), b"mine");
+        assert_eq!(lstat(b"/big.bin").unwrap().st_ino, before.st_ino);
+    };
+    check();
+    sync_persistence().unwrap();
+    mount(&volume, &journal).unwrap();
+    check();
+}

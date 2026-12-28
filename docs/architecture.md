@@ -4879,6 +4879,14 @@ programs is still checked by the TypeScript artifact reader in
 is not yet used by the hosts or the image policy;
 `host/test/artifact-policy-parity.test.ts` keeps the two in agreement.)
 
+`cargo xtask vfs-image` builds an image on a disk of its own, a KIFS v3 volume
+in a work file beside the output (`crates/runtime-core/src/rootfs/image_build.rs`).
+Files go there through the same code as on a saved computer, so neither the
+contents nor the list of files have to fit in memory; the largest input file of a
+lazy archive still does. A base image is read where it is, and the work file has
+only the changes. The finished disk is then copied as an image, in the order
+that makes equal inputs give equal bytes.
+
 Image builds are reproducible. Files a builder stages without a time are
 stamped with Kandelo's reference instant, and builds that run software inside
 the image boot their kernel with `imageBuildDeterminism`.

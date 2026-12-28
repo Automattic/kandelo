@@ -170,7 +170,7 @@ fn checkpoint_batch_falls_back_to_one_block() {
     assert_eq!(batch.bytes.len(), BLOCK_BYTES);
     batch.append(location);
     assert!(!batch.can_append(location));
-    batch.drain(&mut storage, None, |slot, payload| {
+    batch.drain(&mut storage, None, |slot, payload, _| {
         assert_eq!(slot, 0);
         assert_eq!(*payload, block);
         Ok(())

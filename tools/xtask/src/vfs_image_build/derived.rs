@@ -1,12 +1,13 @@
 //! Metadata and output limits shared by products assembled from the package shell.
 
-use runtime_core::{
-    image_policy::Headroom,
-    rootfs::{self, ByteReq},
-};
+use super::image_file::{digest, no_source};
+use runtime_core::{image_policy::Headroom, rootfs};
 use serde::{Deserialize, Serialize};
+#[cfg(test)]
 use sha2::{Digest, Sha256};
-use wasm_posix_shared::{ABI_VERSION, Errno};
+use std::fs::File;
+use std::path::Path;
+use wasm_posix_shared::ABI_VERSION;
 
 pub(super) const STANDARD_CAPACITY: u64 = 768 << 20;
 pub(super) const IO_BUDGET: usize = 48 << 20;
@@ -44,6 +45,18 @@ pub(super) struct BaseImage {
 }
 
 impl BaseImage {
+    /// The image at `path` as it is stored.
+    pub(super) fn of(path: &Path) -> Result<Self, String> {
+        let digest = File::open(path).and_then(digest);
+        let (bytes, sha256) = digest.map_err(|error| format!("{}: {error}", path.display()))?;
+        Ok(Self {
+            sha256: sha256.iter().map(|byte| format!("{byte:02x}")).collect(),
+            bytes: usize::try_from(bytes).map_err(|_| format!("{} is too large", path.display()))?,
+            kernel_abi: ABI_VERSION,
+        })
+    }
+
+    #[cfg(test)]
     pub(super) fn new(image: &[u8]) -> Self {
         Self {
             sha256: format!("{:x}", Sha256::digest(image)),
@@ -153,14 +166,12 @@ pub(super) fn metadata(
     .map_err(|error| error.to_string())
 }
 
-pub(super) fn check_headroom(
-    source: &mut dyn FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
-) -> Result<(), String> {
+pub(super) fn check_headroom() -> Result<(), String> {
     let bounds = Headroom {
         minimum_free_bytes: MIN_FREE_BYTES,
         minimum_free_inodes: MIN_FREE_INODES,
     };
-    let outcome = rootfs::check_export_headroom(&bounds, source)
+    let outcome = rootfs::check_export_headroom(&bounds, no_source)
         .map_err(|error| format!("inspect derived image headroom: {error:?}"))?;
     if !outcome.met {
         return Err(format!(
