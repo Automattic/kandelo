@@ -74,9 +74,9 @@ for (const directSyscalls of [true, false]) {
         if (!destroyed) await kernel.destroy();
       }
     }, { url: new URL(`/@fs${module}`, baseURL).href, directSyscalls, alone: ended === "alone" });
-    // The main thread and eight others. Without direct syscalls a Worker
-    // takes no life lock.
-    expect(result.asleep).toBe(directSyscalls ? 9 : 0);
+    // The main thread and eight others. Without direct syscalls, a Worker
+    // still has a kernel instance of its own, for fork, and so a life lock.
+    expect(result.asleep).toBe(9);
     expect(result.left, "Workers left asleep").toBe(0);
     // Under the time the host waits before it ends Workers by force.
     expect(result.took).toBeLessThan(1400);
