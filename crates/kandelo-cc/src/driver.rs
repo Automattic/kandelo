@@ -9,12 +9,13 @@ use crate::exec::{
     start,
 };
 use crate::flags::{
-    DEFAULT_MAIN_THREAD_STACK_SIZE, MAX_EXECUTABLE_MEMORY_SIZE, ParsedArgs, ResponseFileContents,
-    THREAD_SLOT_NONE, THREAD_SLOT_USE_HOST_DEFAULT, calltypes_plugin_flags, compile_flags,
-    compiles_cxx, cxx_compile_flags, default_visibility_flags, expand_response_files, filter_args,
-    function_table_base, host_imports_allowance, infer_thread_slot_declaration, join, link_flags,
-    needs_linking, parse_args, read_text_file, requested_stack_size, requests_cfi,
-    shared_link_flags, thread_slot_declaration_define, tokenize_gnu_response_file,
+    DEFAULT_MAIN_THREAD_STACK_SIZE, DEFAULT_MAX_MEMORY_SIZE, MAX_MAIN_THREAD_STACK_SIZE,
+    ParsedArgs, ResponseFileContents, THREAD_SLOT_NONE, THREAD_SLOT_USE_HOST_DEFAULT,
+    calltypes_plugin_flags, compile_flags, compiles_cxx, cxx_compile_flags,
+    default_visibility_flags, expand_response_files, filter_args, function_table_base,
+    host_imports_allowance, infer_thread_slot_declaration, join, link_flags, needs_linking,
+    parse_args, read_text_file, requested_stack_size, requests_cfi, shared_link_flags,
+    thread_slot_declaration_define, tokenize_gnu_response_file,
 };
 use crate::node_path::{self, basename, cwd, is_absolute, resolve};
 use crate::toolchain::{Toolchain, read_abi_contract_digest, resolve_lld_major};
@@ -1112,10 +1113,10 @@ fn build_clang_args_internal(
                         .into());
                     }
                 };
-            if prepared_stack_size.is_some_and(|size| size > MAX_EXECUTABLE_MEMORY_SIZE) {
+            if prepared_stack_size.is_some_and(|size| size > MAX_MAIN_THREAD_STACK_SIZE) {
                 return Err(format!(
                     "prepared main-thread stack size must be a non-negative integer no greater than \
-                     {MAX_EXECUTABLE_MEMORY_SIZE} bytes"
+                     {MAX_MAIN_THREAD_STACK_SIZE} bytes"
                 ));
             }
             // Executable build: place platform definitions before caller
@@ -1131,8 +1132,8 @@ fn build_clang_args_internal(
             };
             args.extend(glue.leading);
             // Before the caller's arguments, because wasm-ld takes the last:
-            // a program that needs more than the default can ask for it.
-            args.push(format!("-Wl,--max-memory={MAX_EXECUTABLE_MEMORY_SIZE}"));
+            // a program can ask for another limit.
+            args.push(format!("-Wl,--max-memory={DEFAULT_MAX_MEMORY_SIZE}"));
             if parsed.link_dl {
                 args.push("-Wl,--kandelo-fork-for-plugins".into());
             }

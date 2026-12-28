@@ -1165,7 +1165,7 @@ package's build tree.
 -Wl,--export=_start               # Export the host-invoked process entry
 -Wl,--import-memory                # Memory provided by host
 -Wl,--shared-memory                # Enable SharedArrayBuffer
--Wl,--max-memory=1073741824        # 1 GiB max memory, unless you ask for more (see below)
+-Wl,--max-memory=4294901760        # Just under 4 GiB, or what the host allows (see below)
 -Wl,-z,stack-size=8388608          # 8 MiB main-thread shadow stack (see below)
 -Wl,--table-base=3                 # First function-table index (see below)
 -Wl,--global-base=1114112          # Data segment start
@@ -1417,25 +1417,30 @@ not stack requests. Caller response-file contents are never rewritten.
 The SDK accepts LLVM's UTF-8, UTF-16LE-BOM, and UTF-16BE-BOM response
 encodings, inside Kandelo as on the build machine.
 Invalid spellings stay visible to LLVM so it can reject them; a valid stack
-larger than 1 GiB, the SDK's default executable memory, fails in the driver
+larger than 1 GiB, the SDK's limit for a stack, fails in the driver
 instead of being silently replaced by the floor. An explicit request below
 8 MiB is honoured verbatim rather than silently raised, with a warning on
 stderr naming the hazard; programs such as SpiderMonkey that explicitly need
 16 MiB retain that larger reservation the same way. The floor and scanner
 live in `crates/kandelo-cc/src/flags.rs`, shared by both SDK builds.
 
-### Programs that need more than 1 GiB
+### How much memory a program may use
 
-A program may use 1 GiB of memory by default. To let one use more, link it
-with a larger limit, up to 4294901760 bytes (one page under 4 GiB):
+A program may use as much memory as its host allows. Node allows just under
+4 GiB (`maxPages`), which is all a 32-bit program can address; browsers allow
+1 GiB, or 256 MiB where address space is short. macOS, Linux and the BSDs
+don't limit a program by default either. `getrlimit(RLIMIT_AS)` reports the
+limit that applies.
+
+To give a program less, link it with a lower limit in bytes, a multiple of
+65,536:
 
 ```
-cc -Wl,--max-memory=4294901760 -o big big.c
+cc -Wl,--max-memory=1073741824 -o small small.c
 ```
 
-The program gets the smaller of this limit and what the host allows. Node
-allows just under 4 GiB (`maxPages`); browsers allow 1 GiB, or 256 MiB where
-address space is short. `getrlimit(RLIMIT_AS)` reports the limit that applies.
+Programs linked before this became the default carry a limit of 1 GiB until
+they are linked again.
 
 ### Files linked automatically
 

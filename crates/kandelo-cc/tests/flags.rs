@@ -5,7 +5,7 @@
 use kandelo_cc::Result;
 use kandelo_cc::arch::{Language, WasmArch};
 use kandelo_cc::flags::{
-    DEFAULT_MAIN_THREAD_STACK_SIZE, MAX_EXECUTABLE_MEMORY_SIZE, MAX_RESPONSE_FILE_EXPANSIONS,
+    DEFAULT_MAIN_THREAD_STACK_SIZE, MAX_MAIN_THREAD_STACK_SIZE, MAX_RESPONSE_FILE_EXPANSIONS,
     MIN_FUNCTION_TABLE_BASE, ResponseFileContents, STACK_SIZE_REQUESTED_SYMBOL, THREAD_SLOT_NONE,
     THREAD_SLOT_USE_HOST_DEFAULT, compile_flags, compiles_cxx, default_visibility_flags,
     filter_args, function_table_base, infer_thread_slot_declaration, link_flags,
@@ -660,8 +660,8 @@ fn stack_size_does_not_let_invalid_integer_digits_influence_the_floor() {
 
 #[test]
 fn stack_size_rejects_requests_larger_than_the_executable_memory_maximum() {
-    let limit = "exceeds the SDK's 1073741824-byte executable memory limit";
-    let decimal = format!("{}", MAX_EXECUTABLE_MEMORY_SIZE + 1);
+    let limit = "exceeds the SDK's 1073741824-byte stack limit";
+    let decimal = format!("{}", MAX_MAIN_THREAD_STACK_SIZE + 1);
     for value in [
         decimal.as_str(),
         "010000000001",

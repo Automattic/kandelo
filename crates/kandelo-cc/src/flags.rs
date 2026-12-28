@@ -252,8 +252,11 @@ pub const DEFAULT_MAIN_THREAD_STACK_SIZE: u64 = 8 * 1024 * 1024;
 /// `-z stack-size=` writes (libc/musl-overlay/src/env/__libc_start_main.c).
 pub const STACK_SIZE_REQUESTED_SYMBOL: &str = "__kandelo_stack_size_requested";
 /// The most memory a program may use when its link does not say, with
-/// `--max-memory=`. Also the largest main-thread stack.
-pub const MAX_EXECUTABLE_MEMORY_SIZE: u64 = 1024 * 1024 * 1024;
+/// `--max-memory=`: one page under 4 GiB, all that a Node host allows, so the
+/// host decides rather than the link.
+pub const DEFAULT_MAX_MEMORY_SIZE: u64 = 65_535 * 65_536;
+/// The largest main-thread stack.
+pub const MAX_MAIN_THREAD_STACK_SIZE: u64 = 1024 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
 enum ParsedStackSize {
@@ -301,7 +304,7 @@ fn parse_lld_stack_size(value: &str) -> ParsedStackSize {
         return ParsedStackSize::Overflow;
     }
     let parsed = u64::from_str_radix(significant, radix).expect("digits already checked");
-    if parsed > MAX_EXECUTABLE_MEMORY_SIZE {
+    if parsed > MAX_MAIN_THREAD_STACK_SIZE {
         return ParsedStackSize::Overflow;
     }
     ParsedStackSize::Valid(parsed)
@@ -521,7 +524,7 @@ pub fn requested_stack_size(
     let mut consider = |value: &str| -> Result<()> {
         match parse_lld_stack_size(value) {
             ParsedStackSize::Overflow => Err(format!(
-                "stack-size={value} exceeds the SDK's {MAX_EXECUTABLE_MEMORY_SIZE}-byte executable memory limit"
+                "stack-size={value} exceeds the SDK's {MAX_MAIN_THREAD_STACK_SIZE}-byte stack limit"
             )),
             ParsedStackSize::Invalid => Ok(()),
             ParsedStackSize::Valid(requested) => {
