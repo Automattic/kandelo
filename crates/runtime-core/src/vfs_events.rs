@@ -17,12 +17,19 @@ pub(crate) const RENAME: u8 = 1;
 pub(crate) const CHANGE: u8 = 2;
 const OVERFLOW: u8 = 3;
 const MAX_EVENTS: usize = 32;
-const MAX_WATCHES: usize = 256;
+/// Memory for every watch and its queued records. A watch is admitted while
+/// its base cost fits, so the number of watches follows memory, not a fixed
+/// count; development tools watch one file or directory per descriptor.
+/// Exhausting it makes `bind` fail with ENOSPC, the watch-limit error of
+/// other Unix systems, and makes a full queue report overflow.
+const WATCH_BUDGET_BYTES: usize = 16 * 1024 * 1024;
+static WATCH_BUDGET: MetadataBudget = MetadataBudget::new(WATCH_BUDGET_BYTES);
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 static WATCHES: spin::Mutex<WatchList> = spin::Mutex::new(WatchList {
     entries: Vec::new(),
     directories: Vec::new(),
+    ready: Vec::new(),
 });
 static NEXT_DIRECTORY_VERSION: AtomicU64 = AtomicU64::new(1);
 static DIRECTORY_INDEX_BUDGET: MetadataBudget = MetadataBudget::new(2 * 1024 * 1024);
@@ -52,6 +59,10 @@ impl DirectoryVersion {
 struct WatchList {
     entries: Vec<Watch>,
     directories: Vec<(FileId, DirectoryIndex)>,
+    /// Scratch list of descriptions that became readable during one dispatch.
+    /// `bind` keeps its capacity at least the number of watches, so a VFS
+    /// mutation never allocates to report readiness.
+    ready: Vec<OfdId>,
 }
 
 #[derive(Default)]
@@ -216,7 +227,17 @@ struct Watch {
     owner: OfdId,
     target: FileId,
     directory: Option<WatchedDirectory>,
+    /// Grows with unread records up to MAX_EVENTS; always holds room for the
+    /// overflow record.
     queue: VecDeque<Record>,
+    /// Charges the watch and its queue capacity to WATCH_BUDGET.
+    reservation: MetadataReservation<'static>,
+}
+
+fn watch_charge(records: usize) -> Result<usize, Errno> {
+    records.checked_mul(size_of::<Record>())
+        .and_then(|queue| queue.checked_add(size_of::<Watch>()))
+        .ok_or(Errno::ENOMEM)
 }
 
 #[derive(Clone, Copy)]
@@ -232,7 +253,7 @@ impl Watch {
                 return;
             }
         }
-        if self.queue.len() == MAX_EVENTS || name.len() > 255 {
+        if self.queue.len() == MAX_EVENTS || name.len() > 255 || !self.reserve_record() {
             self.queue.clear();
             kind = OVERFLOW;
             name = b"";
@@ -240,6 +261,19 @@ impl Watch {
         let mut record = Record { kind, length: name.len() as u8, name: [0; 255] };
         record.name[..name.len()].copy_from_slice(name);
         self.queue.push_back(record);
+    }
+
+    /// Make room for one more record within the budget.
+    fn reserve_record(&mut self) -> bool {
+        if self.queue.len() < self.queue.capacity() { return true; }
+        let records = (self.queue.capacity() * 2).clamp(1, MAX_EVENTS);
+        if watch_charge(records).and_then(|bytes| self.reservation.resize(bytes)).is_err() { return false; }
+        if self.queue.try_reserve_exact(records - self.queue.len()).is_err() {
+            // Charge only the capacity the queue kept.
+            let _ = watch_charge(self.queue.capacity()).and_then(|bytes| self.reservation.resize(bytes));
+            return false;
+        }
+        true
     }
 }
 
@@ -254,17 +288,20 @@ pub(crate) fn active() -> bool {
 pub(crate) fn bind(device: &OpenFileDesc, target: FileId, directory: Option<WatchedDirectory>) -> Result<(), Errno> {
     let mut watches = WATCHES.lock();
     if watches.entries.iter().any(|watch| watch.owner == device.ofd_id) { return Err(Errno::EBUSY); }
-    if watches.entries.len() == MAX_WATCHES { return Err(Errno::ENOSPC); }
+    let mut reservation = WATCH_BUDGET.reserve(watch_charge(1)?).map_err(|_| Errno::ENOSPC)?;
     watches.entries.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
+    let watch_count = watches.entries.len() + 1;
+    watches.ready.try_reserve(watch_count).map_err(|_| Errno::ENOMEM)?;
     let mut queue = VecDeque::new();
-    queue.try_reserve_exact(MAX_EVENTS).map_err(|_| Errno::ENOMEM)?;
+    queue.try_reserve_exact(1).map_err(|_| Errno::ENOMEM)?;
+    reservation.resize(watch_charge(queue.capacity())?).map_err(|_| Errno::ENOSPC)?;
     if directory.is_some() {
         if let Err(position) = watches.directories.binary_search_by_key(&target, |(id, _)| *id) {
             watches.directories.try_reserve(1).map_err(|_| Errno::ENOMEM)?;
             watches.directories.insert(position, (target, DirectoryIndex::default()));
         }
     }
-    watches.entries.push(Watch { owner: device.ofd_id, target, directory, queue });
+    watches.entries.push(Watch { owner: device.ofd_id, target, directory, queue, reservation });
     device.mark_vfs_watch();
     ACTIVE.store(true, Ordering::Release);
     Ok(())
@@ -299,24 +336,28 @@ pub(crate) fn read(owner: OfdId, buf: &mut [u8]) -> Result<usize, Errno> {
 }
 
 fn dispatch(mut publish: impl FnMut(&mut Watch, &mut [(FileId, DirectoryIndex)])) {
-    let mut ready = [OfdId(0); MAX_WATCHES];
-    let mut count = 0;
-    {
+    // Readiness is notified after the lock is released, so the scratch list
+    // is taken out of the watch list for the notification and then returned.
+    let mut ready = {
         let mut watches = WATCHES.lock();
-        let WatchList { entries, directories } = &mut *watches;
+        let WatchList { entries, directories, ready } = &mut *watches;
         for watch in entries {
             let empty = watch.queue.is_empty();
             publish(watch, directories);
             if empty && !watch.queue.is_empty() {
-                ready[count] = watch.owner;
-                count += 1;
+                ready.push(watch.owner);
             }
         }
-    }
-    for &owner in &ready[..count] {
+        if ready.is_empty() { return; }
+        core::mem::take(ready)
+    };
+    for &owner in &ready {
         crate::epoll::notify(crate::epoll::Source::Description(owner), EPOLLIN | EPOLLRDNORM);
     }
-    if count != 0 { crate::wakeup::push_device_readable(); }
+    crate::wakeup::push_device_readable();
+    ready.clear();
+    let mut watches = WATCHES.lock();
+    if watches.ready.capacity() < ready.capacity() { watches.ready = ready; }
 }
 
 pub(crate) type Lookup = fn(&[u8]) -> Result<WasmStat, Errno>;
