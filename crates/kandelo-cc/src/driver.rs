@@ -733,6 +733,7 @@ fn links_cxx_library(toolchain: &Toolchain, filtered: &[String]) -> bool {
     }
     directories.extend(toolchain.local_dirs.lib.clone());
     directories.push(join(&toolchain.sysroot, "lib"));
+    directories.extend(toolchain.local_dirs.library_path.iter().cloned());
     let find = |file: &str| {
         directories
             .iter()
@@ -995,6 +996,15 @@ fn build_clang_args_internal(
     // process loads its own, and each thread sets it up again.
     if linking && !classify_link && !parsed.relocatable {
         args.push("-Wl,--as-needed".into());
+    }
+    // The guest's `LIBRARY_PATH`, where the guest's own clang puts it: after
+    // `-L` directories and the sysroot's, before the caller's inputs. The
+    // build machine's clang ignores the variable, because it builds for
+    // another system than its own.
+    if linking && cfg!(not(target_os = "kandelo")) {
+        for dir in &toolchain.local_dirs.library_path {
+            args.extend(["-Xlinker".to_string(), format!("-L{dir}")]);
+        }
     }
     let defer_executable_inputs = linking && !classify_link && !parsed.shared && !parsed.relocatable;
     // Static link semantics depend on the caller's exact ordering of objects,

@@ -2732,8 +2732,9 @@ delegation, when any of these is true:
 - The command asks about the toolchain (`-v`, `--version`, `-###`,
   `-print-*`, `-dump*`, `--help`): the answer describes the guest's.
 - The guest environment sets a toolchain location or search path
-  (`WASM_POSIX_LLVM_DIR`, `WASM_POSIX_SYSROOT`, `CPATH`, `LIBRARY_PATH`,
-  `COMPILER_PATH`, `CCC_*` and similar).
+  (`WASM_POSIX_LLVM_DIR`, `WASM_POSIX_SYSROOT`, `CPATH`, `COMPILER_PATH`,
+  `CCC_*` and similar), or `LIBRARY_PATH` names a directory that is not on
+  a host-backed mount.
 - A compile or link would search the guest's `/usr/local/include` or
   `/usr/local/lib` (see [Default search
   directories](#default-search-directories)), which holds files, and

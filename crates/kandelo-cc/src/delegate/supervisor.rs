@@ -489,6 +489,7 @@ fn tool_environment(config: &Config, request: &Request, plan: &Plan, map: &PathM
                 && key != GLUE_CACHE_ENV
                 && key != DELEGATED_ENV
                 && key != LOCAL_DIRS_ENV
+                && key != crate::toolchain::LIBRARY_PATH_ENV
         })
         .cloned()
         .collect();
@@ -522,6 +523,9 @@ fn tool_environment(config: &Config, request: &Request, plan: &Plan, map: &PathM
     env.push((DELEGATED_ENV.into(), "1".into()));
     let local: Vec<String> = plan.local_dirs.iter().map(|(host, guest)| format!("{host}={guest}")).collect();
     env.push((LOCAL_DIRS_ENV.into(), local.join("\n")));
+    if let Some(dirs) = &plan.library_path {
+        env.push((crate::toolchain::LIBRARY_PATH_ENV.into(), dirs.clone()));
+    }
     // Debug info and `__FILE__` for files on the mounts, and clang's own
     // headers. Not the SDK sysroot and glue: the driver already maps those
     // to the same stable paths on both systems.
@@ -570,6 +574,7 @@ fn decide(config: &Config, request: &Request) -> Result<(Tool, PathMap, Plan), S
     // must search the same ones.
     if matches!(tool, Tool::Cc | Tool::Cxx) {
         plan.local_dirs = mapping::local_dirs(&map, &request.cwd, &request.searched_dirs)?;
+        plan.library_path = mapping::library_path(&map, &request.cwd, &request.env)?;
     }
     Ok((tool, map, plan))
 }
@@ -1337,6 +1342,7 @@ mod tests {
             rewrite_dependencies: Vec::new(),
             rewrite_line_markers: Vec::new(),
             local_dirs: Vec::new(),
+            library_path: None,
         };
         let env = tool_environment(&config, &request, &plan, &map);
         let caches: Vec<&str> =
@@ -1364,6 +1370,7 @@ mod tests {
             rewrite_dependencies: Vec::new(),
             rewrite_line_markers: Vec::new(),
             local_dirs: Vec::new(),
+            library_path: None,
         };
         let values = |env: &[(String, String)], name: &str| -> Vec<String> {
             env.iter().filter(|(key, _)| key == name).map(|(_, value)| value.clone()).collect()
