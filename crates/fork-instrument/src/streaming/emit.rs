@@ -443,7 +443,7 @@ where
                     let mut section = wasm_encoder::ElementSection::new();
                     for element in s {
                         let mut element = element?;
-                        if matches!(element.kind, wasmparser::ElementKind::Active { .. }) {
+                        if super::bootstrap::fills_table(&element) {
                             element.kind = wasmparser::ElementKind::Passive;
                         }
                         transform.parse_element(&mut section, element)?;

@@ -624,7 +624,12 @@ This validates provider components, not a complete native fork artifact,
 production bootstrap, browser behavior or end-to-end memory improvement.
 
 `ModuleBootstrapPlan` discovers active segment schedules without copying data
-payloads. `FrozenModuleBootstrap` freezes three initialization phases. Parent
+payloads. Active element segments that list functions by index stay active:
+instantiation fills the tables, which each phase would otherwise do first, and
+V8 then makes function objects only for the slots a program uses. Segments of
+expressions are converted, because a fork takes the identity of the objects
+they create from the live segment. `FrozenModuleBootstrap` freezes three
+initialization phases. Parent
 bootstrap applies elements, then data, then the original start, once. Thread
 bootstrap applies local table baselines and consumes converted active segments
 without copying data or calling start. Fork restore applies only table baselines
@@ -633,8 +638,8 @@ until the later module-state finish phase. Offset expressions become immutable
 globals, preserving the VM's extended-constant evaluation. Logical initial drop
 flags still describe the original active, passive and declared segments.
 
-The bounded writer can defer original initialization: active segments become
-passive at their original indices, the original start moves to its explicit
+The bounded writer can defer original initialization: active data segments and
+element segments of expressions become passive at their original indices, the original start moves to its explicit
 helper, and a missing data-count section is inserted before code. Data payloads
 continue through the disk spool. Node tests cover memory32/table32 and
 memory64/table64, overlapping initializer order, empty segments, extended

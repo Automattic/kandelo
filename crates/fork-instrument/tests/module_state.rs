@@ -1014,7 +1014,6 @@ fn node_fresh_instance_restores_no_seed_module_state_and_segment_lifetime() {
       for (const name of [
         "try_late_elem",
         "try_late_data",
-        "try_active_elem",
         "try_active_data",
       ]) {
         try {

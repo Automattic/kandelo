@@ -1,5 +1,6 @@
 //! Move original instantiation work into explicit parent/thread/restore phases.
 //! Segment indices and bytes stay original; only active segment modes change.
+//! Active segments of plain functions stay as they are (`fills_table`).
 use super::{FrozenDeclarations, FrozenImports, ModuleDeclarationBuilder, Scan};
 use anyhow::{Context, Result, ensure};
 use wasm_encoder::{
@@ -95,10 +96,12 @@ impl<'a> ModuleBootstrapPlan<'a> {
                         output
                             .element_dropped
                             .push(!matches!(element.kind, ElementKind::Passive));
+                        let fills_table = fills_table(&element);
                         if let ElementKind::Active {
                             table_index,
                             offset_expr,
                         } = element.kind
+                            && fills_table
                         {
                             charge_offset(&mut metadata, &mut work, &offset_expr)?;
                             let len = match element.items {
@@ -292,6 +295,20 @@ impl FrozenModuleBootstrap {
     pub fn emit_helper(&self, ordinal: u32, limit: usize) -> Result<Function> {
         emit::helper(self, ordinal, limit)
     }
+}
+/// Whether the bootstrap fills the table from this segment, which becomes
+/// passive. Instantiation does it for segments that list functions by index:
+/// every bootstrap phase runs once in a fresh instance, so the result is the
+/// same, and nothing can read such a segment later. Segments of expressions
+/// can create objects, whose identity a fork takes from the live segment.
+///
+/// WHY: V8 makes a function object only for the slots a program uses when it
+/// fills a table from an active segment, but for every slot with table.init.
+/// That cost each thread of rustc, whose table has 72,000 functions, 22 MB
+/// and 10 ms.
+pub(super) fn fills_table(element: &wasmparser::Element<'_>) -> bool {
+    matches!(element.kind, ElementKind::Active { .. })
+        && !matches!(element.items, ElementItems::Functions(_))
 }
 fn charge(metadata: &mut usize, bytes: usize) -> Result<()> {
     *metadata = metadata
