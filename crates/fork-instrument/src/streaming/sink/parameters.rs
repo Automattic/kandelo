@@ -1,5 +1,7 @@
 //! Direct argument proofs without recursively retaining caller bodies.
 
+use std::sync::Arc;
+
 use anyhow::{Context, Result, ensure};
 use rusqlite::params;
 
@@ -209,7 +211,7 @@ impl Environment for RecordEnvironment<'_, '_, '_> {
         Ok(CallEffect {
             returned: Some(Value::Unknown),
             thrown: ALL_TAGS,
-            targets: Vec::new(),
+            targets: Arc::default(),
             external: false,
         })
     }

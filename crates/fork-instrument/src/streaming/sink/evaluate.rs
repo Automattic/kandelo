@@ -1143,7 +1143,7 @@ impl<E: Environment> Walk<'_, '_, E> {
         )?;
         self.charge(effect.targets.len() + 1)?;
         if self.options.record_targets {
-            let mut targets = effect.targets;
+            let mut targets = effect.targets.to_vec();
             targets.retain(|target| *target != u32::MAX);
             if effect.external {
                 targets.push(u32::MAX - 1);

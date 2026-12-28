@@ -1,6 +1,9 @@
 //! Policy-backed interpretation with bounded, function-local specialization.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::{
+    collections::{BTreeMap, VecDeque},
+    sync::Arc,
+};
 
 use anyhow::{Result, ensure};
 
@@ -33,7 +36,7 @@ impl Default for InterpreterLimits {
             evaluation: Limits::default(),
             specialization_depth: 3,
             specialization_cache_bytes: None,
-            resolved_target_cache_bytes: 2 * 1024 * 1024,
+            resolved_target_cache_bytes: 16 * 1024 * 1024,
             decoded_body_cache_bytes: 8 * 1024 * 1024,
         }
     }
@@ -153,6 +156,11 @@ pub(super) struct FrozenSinkInterpreter<'p, 's, 'a> {
 impl<'p, 's, 'a> FrozenSinkInterpreter<'p, 's, 'a> {
     pub(super) fn frame_escaped(&self) -> &[bool] {
         self.inner.frame_escaped()
+    }
+
+    /// Changes whenever another frame is found to escape.
+    pub(super) fn escape_generation(&self) -> usize {
+        self.inner.escape_generation
     }
 
     pub(super) fn evaluate_stable(
@@ -491,11 +499,11 @@ impl Environment for Calls<'_, '_, '_, '_, '_> {
             if cacheable && let Some(targets) = self.interpreter.resolved_targets.get(&key) {
                 targets
             } else {
-                let targets = plan.resolve(point, invocation, selector, tail)?;
+                let mut targets = plan.resolve(point, invocation, selector, tail)?;
                 if cacheable {
                     self.interpreter.resolved_targets.insert(
                         key,
-                        &targets,
+                        &mut targets,
                         self.interpreter.limits.resolved_target_cache_bytes,
                     );
                 }
@@ -505,13 +513,13 @@ impl Environment for Calls<'_, '_, '_, '_, '_> {
             return Ok(CallEffect {
                 returned: None,
                 thrown: 0,
-                targets: Vec::new(),
+                targets: Arc::default(),
                 external: false,
             });
         }
         let mut returned = selected.external.then_some(Value::Unknown);
         let mut thrown = if selected.external { ALL_TAGS } else { 0 };
-        for &function in &selected.functions {
+        for &function in selected.functions.iter() {
             if function == u32::MAX {
                 returned = Some(Value::Unknown);
                 continue;
@@ -526,7 +534,7 @@ impl Environment for Calls<'_, '_, '_, '_, '_> {
             && !tail
             && !selected.external
             && self.depth < self.interpreter.limits.specialization_depth
-            && let [function] = selected.functions.as_slice()
+            && let [function] = selected.functions.as_ref()
             && let Some(info) = plan.original_program().functions.get(*function as usize)
             && !info.imported
             && info.small

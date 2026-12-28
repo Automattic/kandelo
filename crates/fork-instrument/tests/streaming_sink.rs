@@ -68,7 +68,7 @@ impl Environment for Env {
         Ok(CallEffect {
             returned: Some(Value::Unknown),
             thrown: 0,
-            targets: vec![0, 1],
+            targets: vec![0, 1].into(),
             external: false,
         })
     }
@@ -571,7 +571,7 @@ impl Environment for SummaryEnvironment<'_, '_, '_> {
         Ok(CallEffect {
             returned: returned.then_some(Value::Unknown),
             thrown,
-            targets: resolved.functions,
+            targets: resolved.functions.into(),
             external: resolved.external,
         })
     }
@@ -1133,13 +1133,13 @@ fn native_registry_policy_unions_atfork_callbacks_and_preserves_literal_slot_pri
         plan.resolve(point, invocation, Value::Unknown, false)
             .unwrap()
             .functions,
-        vec![0, 1]
+        [0, 1].into()
     );
     assert_eq!(
         plan.resolve(point, invocation, Value::Constant(2), false)
             .unwrap()
             .functions,
-        vec![2]
+        [2].into()
     );
 }
 
@@ -1216,7 +1216,10 @@ fn native_cancellation_policy_requires_absence_of_local_writers() {
             )
             .unwrap();
         assert_eq!(selected.cut, cut);
-        assert_eq!(selected.functions, if cut { vec![] } else { vec![callee] });
+        assert_eq!(
+            selected.functions,
+            if cut { [].into() } else { [callee].into() }
+        );
     }
 }
 
@@ -1254,16 +1257,16 @@ fn native_signal_policy_records_required_gates_and_excludes_tail_dispatch() {
         assert_eq!(
             normal.functions,
             if policy == SignalPolicy::Gate {
-                vec![u32::MAX]
+                [u32::MAX].into()
             } else {
-                vec![0, 1]
+                [0, 1].into()
             }
         );
         assert_eq!(
             plan.resolve(point, invocation, Value::Unknown, true)
                 .unwrap()
                 .functions,
-            vec![0, 1]
+            [0, 1].into()
         );
         assert_eq!(
             plan.required_signal_gates().collect::<Vec<_>>(),
@@ -1323,7 +1326,7 @@ fn native_cleanup_policy_keeps_per_caller_handlers_and_empty_groups_on_disk() {
                 false,
             )
             .unwrap();
-        assert_eq!(targets.functions, expected);
+        assert_eq!(targets.functions, expected.into());
         assert!(!targets.external);
         assert!(!targets.cut);
     }

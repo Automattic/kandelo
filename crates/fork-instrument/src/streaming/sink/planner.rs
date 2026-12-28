@@ -1,6 +1,9 @@
 //! Disk-backed fork closure and child-continuation sink fixed points.
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    sync::Arc,
+};
 
 use anyhow::{Context, Result, ensure};
 use rusqlite::params;
@@ -9,7 +12,7 @@ use wasmparser::Operator;
 use super::engine::FrozenSinkInterpreter;
 use super::{
     ALL_TAGS, CallEffect, Environment, Evaluation, Injection, InterpreterLimits, Invocation,
-    Options, PolicyLimits, PolicyPlan, Program, SinkInterpreter, SummaryLimits, Tags, Value,
+    Options, PolicyLimits, PolicyPlan, Program, SinkInterpreter, State, SummaryLimits, Tags, Value,
     evaluate, join_value,
 };
 use crate::{
@@ -19,6 +22,10 @@ use crate::{
 
 const EXT: u32 = u32::MAX - 1;
 const PROBE: Tags = 1 << 62;
+/// Ordinary runs kept for one function while its handlers are checked.
+const CATCHER_RUN_BYTES: usize = 16 * 1024 * 1024;
+/// Ordinary runs kept while children are planned.
+const CHILD_RUN_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug)]
 pub struct SinkLimits {
@@ -150,6 +157,58 @@ struct Child {
     thrown: Tags,
 }
 
+/// States an ordinary run of a function reaches after chosen instructions.
+/// WHY: a child's run starts from them, and the fixed points below run each
+/// function several times with different injections.
+struct NormalRun {
+    /// Newly escaped frames change how calls are specialized.
+    generation: usize,
+    points: BTreeSet<usize>,
+    states: BTreeMap<usize, State>,
+}
+
+impl NormalRun {
+    fn bytes(&self) -> usize {
+        let states = self.states.values().map(|state| {
+            let values = state.locals.len() + state.stack.len() + 2 * state.memory.len();
+            256 + values * size_of::<Value>()
+        });
+        256 + self.points.len() * 16 + states.sum::<usize>()
+    }
+}
+
+struct NormalRuns {
+    functions: BTreeMap<u32, NormalRun>,
+    bytes: usize,
+    limit: usize,
+}
+
+impl NormalRuns {
+    fn new(limit: usize) -> Self {
+        Self {
+            functions: BTreeMap::new(),
+            bytes: 0,
+            limit,
+        }
+    }
+
+    fn take(&mut self, function: u32) -> Option<NormalRun> {
+        let run = self.functions.remove(&function)?;
+        self.bytes -= run.bytes();
+        Some(run)
+    }
+
+    /// WHY: the work list goes round the functions, so dropping old runs for
+    /// new ones would drop each just before its next use. Keep those that fit.
+    fn put(&mut self, function: u32, run: NormalRun) {
+        let bytes = run.bytes();
+        if bytes <= self.limit.saturating_sub(self.bytes) {
+            self.bytes += bytes;
+            self.functions.insert(function, run);
+        }
+    }
+}
+
 struct Planner<'p, 's, 'a> {
     plan: &'p PolicyPlan<'p, 's, 'a>,
     engine: FrozenSinkInterpreter<'p, 's, 'a>,
@@ -221,15 +280,30 @@ impl<'a> Planner<'_, '_, 'a> {
         &mut self,
         body: &FunctionIr<'a>,
         injections: &BTreeMap<usize, Injection>,
+        points: &BTreeSet<usize>,
+        runs: &mut NormalRuns,
     ) -> Result<Evaluation> {
-        let states: BTreeSet<_> = injections.keys().copied().collect();
+        let function = body.function;
         loop {
-            let disabled = self.engine.frame_escaped()[body.function as usize];
-            let normal = self.normal(body, Some(&states), disabled)?;
-            if normal.unsupported {
-                return Ok(normal);
-            }
-            let disabled = self.engine.frame_escaped()[body.function as usize];
+            let generation = self.engine.escape_generation();
+            let known = runs
+                .take(function)
+                .filter(|run| run.generation == generation && points.is_subset(&run.points));
+            let normal = if let Some(run) = known {
+                run
+            } else {
+                let disabled = self.engine.frame_escaped()[function as usize];
+                let normal = self.normal(body, Some(points), disabled)?;
+                if normal.unsupported {
+                    return Ok(normal);
+                }
+                NormalRun {
+                    generation: self.engine.escape_generation(),
+                    points: points.clone(),
+                    states: normal.states,
+                }
+            };
+            let disabled = self.engine.frame_escaped()[function as usize];
             let work = self.remaining()?;
             let result = self.engine.evaluate(
                 body,
@@ -247,6 +321,7 @@ impl<'a> Planner<'_, '_, 'a> {
             if result.frame_escaped && !disabled {
                 continue;
             }
+            runs.put(function, normal);
             return Ok(result);
         }
     }
@@ -437,11 +512,14 @@ impl<'a> Planner<'_, '_, 'a> {
             .body_provider(self.limits.interpreter.ir);
         let mut catches = vec![0u64; self.n + 1];
         for function in 0..self.n as u32 {
-            if program.functions[function as usize].imported {
+            // Only a function that can reach the fork catches what a fork
+            // child throws, and evaluating each handler takes long.
+            if program.functions[function as usize].imported || !self.reaching[function as usize] {
                 continue;
             }
             let body = provider.load(function)?;
             let mut bits = 0;
+            let mut landings = Vec::new();
             for region in &body.regions {
                 if region.kind == RegionKind::LegacyTry {
                     bits = ALL_TAGS;
@@ -483,19 +561,27 @@ impl<'a> Planner<'_, '_, 'a> {
                         payload.push(Value::Exception(PROBE));
                     }
                     let key = target.opener.unwrap();
-                    let injections = BTreeMap::from([(
-                        key,
-                        Injection {
-                            returned: None,
-                            thrown: 0,
-                            payload: Some(payload),
-                        },
-                    )]);
-                    let result = self.child(&body, &injections)?;
-                    if result.unsupported || result.returned.is_some() || result.thrown & PROBE == 0
-                    {
-                        bits |= caught;
-                    }
+                    landings.push((key, payload, caught));
+                }
+            }
+            // One ordinary run serves every handler of the function.
+            let points = landings.iter().map(|(key, ..)| *key).collect();
+            let mut runs = NormalRuns::new(CATCHER_RUN_BYTES);
+            for (key, payload, caught) in landings {
+                if caught & !bits & !PROBE == 0 {
+                    continue;
+                }
+                let injections = BTreeMap::from([(
+                    key,
+                    Injection {
+                        returned: None,
+                        thrown: 0,
+                        payload: Some(payload),
+                    },
+                )]);
+                let result = self.child(&body, &injections, &points, &mut runs)?;
+                if result.unsupported || result.returned.is_some() || result.thrown & PROBE == 0 {
+                    bits |= caught;
                 }
             }
             catches[function as usize] = bits & !PROBE;
@@ -572,6 +658,7 @@ impl<'a> Planner<'_, '_, 'a> {
         let effect_limit = cache_budget / 256;
         let mut target_budget = cache_budget / 2;
         let mut target_groups = BTreeMap::<i64, Vec<u32>>::new();
+        let mut runs = NormalRuns::new(CHILD_RUN_BYTES);
         while let Some(function) = queue.pop_front() {
             queued[function as usize] = false;
             let mut injections = BTreeMap::new();
@@ -590,8 +677,11 @@ impl<'a> Planner<'_, '_, 'a> {
             )?;
             let mut rows = query.query([function])?;
             let mut targets = Vec::new();
+            // Its other calls may gain injections in a later run.
+            let mut points = BTreeSet::new();
             while let Some(row) = rows.next()? {
                 let instruction: usize = row.get(0)?;
+                points.insert(instruction);
                 let group: i64 = row.get(1)?;
                 let (effect, vfork) = if let Some(&effect) = effects.get(&group) {
                     effect
@@ -648,7 +738,7 @@ impl<'a> Planner<'_, '_, 'a> {
                 Child::default()
             } else {
                 let body = provider.load(function)?;
-                let output = self.child(&body, &injections)?;
+                let output = self.child(&body, &injections, &points, &mut runs)?;
                 if output.unsupported {
                     Child {
                         returned: Some(Value::Unknown),
@@ -795,7 +885,7 @@ impl Environment for Modes<'_, '_, '_> {
         Ok(CallEffect {
             returned: (!selected.cut).then_some(Value::Unknown),
             thrown: if selected.cut { 0 } else { ALL_TAGS },
-            targets: Vec::new(),
+            targets: Arc::default(),
             external: false,
         })
     }
@@ -838,4 +928,28 @@ fn next_terminates(program: &Program<'_, '_>, body: &FunctionIr<'_>, label: Regi
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn full_run_store_keeps_the_runs_it_has() {
+        let run = || NormalRun {
+            generation: 0,
+            points: BTreeSet::from([1]),
+            states: BTreeMap::new(),
+        };
+        let mut runs = NormalRuns::new(2 * run().bytes());
+        for function in 0..3 {
+            runs.put(function, run());
+        }
+        assert!(runs.take(2).is_none());
+        assert!(runs.take(0).is_some());
+        runs.put(2, run());
+        assert!(runs.take(1).is_some());
+        assert!(runs.take(2).is_some());
+        assert_eq!(runs.bytes, 0);
+    }
 }
