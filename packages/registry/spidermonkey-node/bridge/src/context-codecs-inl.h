@@ -944,6 +944,14 @@ Local<Context> Context::New(Isolate* isolate,ExtensionConfiguration* extensions,
   entry.CaptureAutoQueue(context);
   JS_FireOnNewGlobalObject(frame.cx,global);
   if(!JS::InitRealmStandardClasses(frame.cx))return {};
+  // SpiderMonkey defines its non-standard InternalError constructor on every
+  // global. V8 has no such global, so a Node context leaves it off. Errors of
+  // that type still take their prototype from the realm, not from this
+  // property, and the resolve hook does not define a resolved class again.
+  bool deleted=false;
+  if(!JS_DeleteProperty(frame.cx,global,"InternalError")||
+     !JS_HasProperty(frame.cx,global,"InternalError",&deleted))return {};
+  CHECK(!deleted);
   if (objectTemplate.IsEmpty()) {
     // A plain Node global has a per-realm prototype between it and
     // Object.prototype. Worker bootstrap installs its scope on that object.

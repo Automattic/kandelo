@@ -1153,6 +1153,7 @@ bool Invoke(JSContext* cx,unsigned argc,JS::Value* vp) {
 #include "kandelo-node/engine-memory-measurement-inl.h"
 
 #include "kandelo-node/extras-tracing-upstream/deps/v8/src/builtins/builtins-trace.cc"
+#include "kandelo-node/engine-console-inl.h"
 #include "kandelo-node/engine-extras-codecs-inl.h"
 
 #include "kandelo-node/engine-cpu-profiler-codecs-inl.h"

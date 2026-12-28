@@ -71,7 +71,7 @@ def build(args):
         'fast-call-metadata.cpp', 'metadata-values-codecs-inl.h', 'data-array-codecs-inl.h', 'engine-script-api.h', 'engine-script-codecs-inl.h', 'engine-decoded-origin-inl.h',
         'node-stencil-cache-format.h', 'engine-code-cache-codecs-inl.h',
         'engine-gc-api.h', 'engine-gc-codecs-inl.h', 'engine-isolate-codecs-inl.h',
-        'engine-extras-runtime.h', 'engine-extras-runtime-undef.h', 'engine-extras-codecs-inl.h',
+        'engine-extras-runtime.h', 'engine-extras-runtime-undef.h', 'engine-extras-codecs-inl.h', 'engine-console-inl.h',
         'engine-cpu-profiler-data.h', 'engine-cpu-profiler-codecs-inl.h', 'engine-profiler-stream-support.h',
         'engine-heap-profiler-data.h', 'engine-heap-profiler-codecs-inl.h',
         'engine-heap-snapshot-data.h', 'engine-heap-snapshot-codecs-inl.h',

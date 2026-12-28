@@ -84,6 +84,14 @@
       "files": ["engine-extras-runtime.h", "engine-extras-runtime-undef.h", "engine-extras-codecs-inl.h"]
     },
     {
+      "id": "context-console",
+      "owner": "spidermonkey-node",
+      "why": "Give every context the console object V8 installs: a global that vm contexts see and the extras binding member Node's inspector binding reads. Without an inspector there is no console delegate, so its methods return undefined as V8's do.",
+      "protectingContracts": ["CLI/context bootstrap and native cleanup"],
+      "testLimit": "The compat test checks the object's shape and that its methods run without output. Inspector delivery of console calls needs an inspector and its own family acceptance.",
+      "files": ["engine-console-inl.h"]
+    },
+    {
       "id": "profiling-and-heap-data",
       "owner": "spidermonkey-node",
       "why": "Feed original portable profile-tree, sampling and heap JSON algorithms with actual owner-thread SpiderMonkey frames, allocation/weak-edge observations and heap graph data. Native producers must stop/join before their callback records and engine owners retire.",

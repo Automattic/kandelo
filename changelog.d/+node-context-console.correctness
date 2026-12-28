@@ -1,0 +1,1 @@
+**Script in a `vm` context can call `console` methods, as in Node.** V8 gives every context its own `console` object, but contexts created by `vm` had none, so `console.log` there threw "console is not defined". Each context now has V8's `console`. Without an inspector attached, its methods print nothing, as in Node.

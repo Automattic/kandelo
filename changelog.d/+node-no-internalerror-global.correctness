@@ -1,0 +1,1 @@
+**`node` no longer exposes SpiderMonkey's `InternalError` global.** Every global, including those of `vm` contexts, had a non-standard `InternalError` constructor that Node on V8 does not have. It is now left off, so the global names match Node's.
