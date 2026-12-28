@@ -2,6 +2,7 @@ import * as React from "react";
 import { flushSync } from "react-dom";
 import markUrl from "../assets/kandelo-mark.png";
 import type { MachineStatus } from "../../../../../web-libs/kandelo-session/src/kernel-host";
+import { useProgramsOfOtherVersion } from "../kernel-host/react";
 import type { SessionPhase } from "../../../lib/network-session";
 import { CommunityLinks } from "./CommunityLinks";
 
@@ -228,7 +229,9 @@ export const Dock: React.FC<{
   const internalsAnchor = useDockPopoverAnchor(internalsOpen, internalsPopup, shellRef, internalsButtonRef, 980);
   const themeAnchor = useDockPopoverAnchor(themeOpen, themePopup, shellRef, themeButtonRef, 360);
   const moreAnchor = useDockPopoverAnchor(moreOpen, true, shellRef, moreButtonRef, 260);
-  const statusLabel = formatMachineStatus(status);
+  // Its programs cannot start (OtherVersionNotice.tsx), but its files can be read.
+  const filesOnly = useProgramsOfOtherVersion() && status === "running";
+  const statusLabel = filesOnly ? "Files only" : formatMachineStatus(status);
   const title = machineTitle || "Kandelo computer";
 
   const clampDockCenter = React.useCallback((center: number, width?: number): number => {
@@ -543,7 +546,7 @@ export const Dock: React.FC<{
               <img src={markUrl} alt="" />
               <span className="kdock-status-copy">
                 <button type="button" className="kdock-status-title" onClick={() => onSelectPane(null)} title={`${title}: ${statusLabel}`} aria-label={`Current computer: ${title}, ${statusLabel}`}>{title}</button>
-                <span className="kdock-status-text" data-status={status}>
+                <span className="kdock-status-text" data-status={filesOnly ? "files-only" : status}>
                   <span className="kdock-status-dot" />
                   {statusLabel}
                   {temporary && <button type="button" className="kdock-temporary-badge" title="Keep this temporary computer on this device" aria-label="Keep this temporary computer" disabled={!onKeepComputer} onClick={onKeepComputer}>Temporary</button>}

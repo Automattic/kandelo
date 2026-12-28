@@ -1,4 +1,5 @@
 import * as React from "react";
+import { useProgramsOfOtherVersion } from "../kernel-host/react";
 import type { PackageSessionControls } from "./use-package-sessions";
 import type { NetworkSession } from "./use-network-session";
 import { activityCatalog, canLaunchLocally } from "./activity-launcher";
@@ -25,12 +26,14 @@ export const ActivitiesPanel: React.FC<{
   const [filter, setFilter] = React.useState("");
   const [category, setCategory] = React.useState<ActivityCategory>("apps");
   const networkBusy = session.state.phase === "hosting" || session.state.phase === "joining";
-  const blocked = !running || activity.busy;
+  const filesOnly = useProgramsOfOtherVersion();
+  const blocked = !running || filesOnly || activity.busy;
   const rows = activityCatalog(activity.imageCatalog, activity.catalog).filter(row => row.category === category
     && `${row.title} ${row.summary}`.toLocaleLowerCase().includes(filter.trim().toLocaleLowerCase()));
   return <section className="kcomputer-activities" aria-label="Installed activities">
     {!running && <p role="status">Start a computer to use its activities.</p>}
-    {running && !activity.ready && !activity.error && <p role="status">Reading installed activity declarations…</p>}
+    {filesOnly && <p role="status">The programs of this computer cannot run in this version of Kandelo.</p>}
+    {running && !filesOnly && !activity.ready && !activity.error && <p role="status">Reading installed activity declarations…</p>}
     {activity.error && <p role="alert">{activity.error}</p>}
     {activity.progress && <p role="status">{activity.progress}</p>}
     <div className="kactivity-browse">

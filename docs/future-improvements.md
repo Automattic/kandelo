@@ -172,6 +172,45 @@ to run on the storage-owning application origin. Loading archived runtimes
 would add maintenance and trust obligations and is not the preferred design.
 Incompatibility must never silently reset or delete a saved computer.
 
+### Copy files from an old computer into a new one
+
+A computer that was made with another version of Kandelo opens, but none of its
+programs run. Its files can be exported and added to a new computer by hand.
+Kandelo could do this for the person: "Copy your files into a new computer".
+
+What it takes:
+
+- **Read the old disk without starting anything.** This works today: the kernel
+  mounts it, and the page reads its files.
+- **Choose what belongs to the person.** That is what they added or changed
+  since the computer was made. It needs a comparison with the original image,
+  which the kernel refuses for an image of another version
+  (`check_declared_abi`). A caller that only reads files should be able to ask
+  for it. Images in an old format cannot be opened (`EOPNOTSUPP`), and an
+  original image may no longer be available. Then the choice has to be by
+  folder, `/home` first.
+- **Decide about files that both computers have.** A changed
+  `/etc/passwd` or `.bashrc` can hold something the person wants, or undo what
+  the new version changed. Never overwrite one silently: keep the new file, put
+  the old one beside it and list all of them. Files that were deleted in the old
+  computer stay in the new one.
+- **Keep owners, modes, times and links.** A ZIP loses most of them. Copy from
+  one disk to the other in the kernel, or through an archive that keeps them.
+  User and group numbers have to mean the same in both computers. Where the new
+  one has other names for them, ask or map them.
+- **Leave out programs, and say so.** What a package installed cannot run
+  either way. List the packages, so that the person can install them again.
+  Programs they compiled themselves have to be compiled again: copy the sources,
+  and mark the old binaries. Scripts can be copied like any other file.
+- **Leave out data that only an old program can read**, or say that it may need
+  a conversion. A database directory is the main case: export it with the old
+  version before the update.
+- **Copy into a new computer, and keep the old one** until the person deletes
+  it. The device needs room for both. If the copy stops halfway, the new
+  computer is thrown away, and nothing else has changed.
+
+A first version could copy only `/home`, with a list of what was left out.
+
 ### Model semantic ABI transitions in Rust-owned machine-readable data
 
 The checked-in structural ABI snapshot detects covered layout, number,

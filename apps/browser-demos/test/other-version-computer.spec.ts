@@ -43,6 +43,8 @@ for (const [name, init] of [["shell", undefined], ["init", { program: "/bin/old"
     await expect(notice).toBeVisible({ timeout: 120_000 });
     await expect(notice).toContainText("Its programs cannot run in this version.");
     await expect(page.getByText("attachPty failed")).toHaveCount(0);
+    await expect(page.locator(".kdock-status-text")).toHaveText(/^Files only/);
+    await expect(page.getByRole("button", { name: /^Current computer: .*, Files only$/ })).toBeVisible();
     await expect(page.locator(".kmprogress-overlay")).toBeHidden();
     await notice.getByRole("button", { name: "Export files…", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Export files", exact: true });
