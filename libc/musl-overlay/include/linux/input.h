@@ -8,8 +8,8 @@
  *
  * The kernel only *implements* a subset of the evdev surface at runtime:
  * a keyboard and a pointer, and the read-only EVIOCG* queries grouped
- * below with what each returns. Every other 'E' request returns ENOTTY.
- * Force-feedback, MT-slot, and keymap structs are not marshalled here.
+ * below with what each returns. Every other 'E' request returns ENOTTY,
+ * and no device reports EV_FF, the force-feedback event type.
  *
  * Any change to the struct/ioctl marshalling here is part of the kernel
  * ABI — bump ABI_VERSION.
@@ -34,6 +34,9 @@ typedef uint16_t __u16;
 #ifndef __u32
 typedef uint32_t __u32;
 #endif
+#ifndef __u64
+typedef unsigned long long __u64;
+#endif
 #ifndef __s8
 typedef int8_t   __s8;
 #endif
@@ -55,6 +58,11 @@ struct input_event {
     __u16 code;
     __s32 value;
 };
+#define input_event_sec  time.tv_sec
+#define input_event_usec time.tv_usec
+
+/* What EVIOCGVERSION returns. */
+#define EV_VERSION 0x010001
 
 /* Returned by EVIOCGID. Total 8 bytes. */
 struct input_id {
@@ -91,6 +99,7 @@ struct input_id {
 #define BUS_CEC			0x1E
 #define BUS_INTEL_ISHTP		0x1F
 #define BUS_AMD_SFH		0x20
+#define BUS_SDW			0x21
 
 /* MT_TOOL types: the values an ABS_MT_TOOL_TYPE event carries. Verbatim
  * from <linux/input.h>, where upstream keeps them beside the bus types.
@@ -152,9 +161,140 @@ struct input_absinfo {
  * kernel does not implement these and returns ENOTTY at runtime; a
  * portable consumer treats ENOTTY as "unsupported" and degrades.
  * EVIOCGRAB is refused on purpose: every reader sees every event, so
- * reporting a grab as held would be false. (The keymap-v2,
- * force-feedback, and event-mask ioctls that require extra structs are
- * omitted until they are marshalled.) */
+ * reporting a grab as held would be false. */
+struct input_keymap_entry {
+#define INPUT_KEYMAP_BY_INDEX (1 << 0)
+    __u8  flags;
+    __u8  len;
+    __u16 index;
+    __u32 keycode;
+    __u8  scancode[32];
+};
+
+struct input_mask {
+    __u32 type;
+    __u32 codes_size;
+    __u64 codes_ptr;
+};
+
+/* Force feedback: effects a game plays on a joystick or a wheel. */
+struct ff_replay {
+    __u16 length;
+    __u16 delay;
+};
+
+struct ff_trigger {
+    __u16 button;
+    __u16 interval;
+};
+
+struct ff_envelope {
+    __u16 attack_length;
+    __u16 attack_level;
+    __u16 fade_length;
+    __u16 fade_level;
+};
+
+struct ff_constant_effect {
+    __s16 level;
+    struct ff_envelope envelope;
+};
+
+struct ff_ramp_effect {
+    __s16 start_level;
+    __s16 end_level;
+    struct ff_envelope envelope;
+};
+
+struct ff_condition_effect {
+    __u16 right_saturation;
+    __u16 left_saturation;
+    __s16 right_coeff;
+    __s16 left_coeff;
+    __u16 deadband;
+    __s16 center;
+};
+
+struct ff_periodic_effect {
+    __u16 waveform;
+    __u16 period;
+    __s16 magnitude;
+    __s16 offset;
+    __u16 phase;
+    struct ff_envelope envelope;
+    __u32 custom_len;
+    __s16 *custom_data;
+};
+
+struct ff_rumble_effect {
+    __u16 strong_magnitude;
+    __u16 weak_magnitude;
+};
+
+struct ff_haptic_effect {
+    __u16 hid_usage;
+    __u16 vendor_id;
+    __u8  vendor_waveform_page;
+    __u16 intensity;
+    __u16 repeat_count;
+    __u16 retrigger_period;
+};
+
+struct ff_effect {
+    __u16 type;
+    __s16 id;
+    __u16 direction;
+    struct ff_trigger trigger;
+    struct ff_replay replay;
+    union {
+        struct ff_constant_effect constant;
+        struct ff_ramp_effect ramp;
+        struct ff_periodic_effect periodic;
+        struct ff_condition_effect condition[2]; /* one for each axis */
+        struct ff_rumble_effect rumble;
+        struct ff_haptic_effect haptic;
+    } u;
+};
+
+#define FF_STATUS_STOPPED 0x00
+#define FF_STATUS_PLAYING 0x01
+#define FF_STATUS_MAX     0x01
+
+/* Effect types */
+#define FF_HAPTIC         0x4f
+#define FF_RUMBLE         0x50
+#define FF_PERIODIC       0x51
+#define FF_CONSTANT       0x52
+#define FF_SPRING         0x53
+#define FF_FRICTION       0x54
+#define FF_DAMPER         0x55
+#define FF_INERTIA        0x56
+#define FF_RAMP           0x57
+#define FF_EFFECT_MIN     FF_HAPTIC
+#define FF_EFFECT_MAX     FF_RAMP
+
+/* Waveforms of periodic effects */
+#define FF_SQUARE         0x58
+#define FF_TRIANGLE       0x59
+#define FF_SINE           0x5a
+#define FF_SAW_UP         0x5b
+#define FF_SAW_DOWN       0x5c
+#define FF_CUSTOM         0x5d
+#define FF_WAVEFORM_MIN   FF_SQUARE
+#define FF_WAVEFORM_MAX   FF_CUSTOM
+
+/* Properties of the device */
+#define FF_GAIN           0x60
+#define FF_AUTOCENTER     0x61
+#define FF_MAX_EFFECTS    FF_GAIN
+#define FF_MAX            0x7f
+#define FF_CNT            (FF_MAX + 1)
+
+#define EVIOCGKEYCODE_V2    _IOR('E', 0x04, struct input_keymap_entry)
+#define EVIOCSKEYCODE_V2    _IOW('E', 0x04, struct input_keymap_entry)
+#define EVIOCSFF            _IOW('E', 0x80, struct ff_effect)
+#define EVIOCGMASK          _IOR('E', 0x92, struct input_mask)
+#define EVIOCSMASK          _IOW('E', 0x93, struct input_mask)
 #define EVIOCGREP           _IOR('E', 0x03, unsigned int[2])
 #define EVIOCSREP           _IOW('E', 0x03, unsigned int[2])
 #define EVIOCGKEYCODE       _IOR('E', 0x04, unsigned int[2])
