@@ -1,7 +1,9 @@
 /* Print what getifaddrs() reports, one interface per line:
  *   <name> flags=<hex> addr=<a> netmask=<m> broadcast=<b>
  * with "-" for an absent address. With "send ADDRESS", send one UDP
- * datagram there instead and print "send errno=<n>" (0 on success). */
+ * datagram there instead and print "send errno=<n>" (0 on success). With
+ * "multicast ADDRESS", choose that address for multicast and print
+ * "multicast errno=<n>". */
 #include <arpa/inet.h>
 #include <ifaddrs.h>
 #include <net/if.h>
@@ -26,6 +28,14 @@ int main(int argc, char **argv) {
         if (fd < 0 || inet_pton(AF_INET, argv[2], &dst.sin_addr) != 1) return 2;
         ssize_t sent = sendto(fd, "x", 1, 0, (struct sockaddr *)&dst, sizeof dst);
         printf("send errno=%d\n", sent == 1 ? 0 : errno);
+        return 0;
+    }
+    if (argc == 3 && !strcmp(argv[1], "multicast")) {
+        int fd = socket(AF_INET, SOCK_DGRAM, 0);
+        struct in_addr from;
+        if (fd < 0 || inet_pton(AF_INET, argv[2], &from) != 1) return 2;
+        int result = setsockopt(fd, IPPROTO_IP, IP_MULTICAST_IF, &from, sizeof from);
+        printf("multicast errno=%d\n", result == 0 ? 0 : errno);
         return 0;
     }
     struct ifaddrs *list;

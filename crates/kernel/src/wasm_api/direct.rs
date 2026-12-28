@@ -30,7 +30,7 @@ use crate::kernel_sync::{Futex, KernelLock, TimedFutex, WakeWord, WasmFutex, DEF
 use crate::socket::StreamPipes;
 use runtime_core::direct_sleep::{DirectSleep, SleepStep};
 use runtime_core::sleepq::{self, WaitChannel};
-use wasm_posix_shared::{channel, Syscall};
+use wasm_posix_shared::{channel, socket::{IP_MULTICAST_IF, IPPROTO_IP}, Syscall};
 
 #[link(wasm_import_module = "env")]
 unsafe extern "C" {
@@ -1585,6 +1585,8 @@ fn eligible(t: &DirectThread, nr: u32, args: &[i64; 6], retry_token: i64) -> Opt
         SYS_EPOLL_CTL => (!crate::syscalls::epoll_ctl_reads_event(args[1] as i32)
             || fd_ofd(proc, args[2] as i32).is_none_or(|ofd| ofd_kind(proc, ofd) != FdKind::Other))
             .then_some(false),
+        // Only the kernel Worker can ask the host for the machine's address.
+        SYS_SETSOCKOPT if (args[1] as u32, args[2] as u32) == (IPPROTO_IP, IP_MULTICAST_IF) => None,
         SYS_SETSOCKOPT | SYS_GETSOCKOPT | SYS_GETSOCKNAME | SYS_GETPEERNAME => {
             kernel_socket(proc, args[0] as i32).then_some(false)
         }
