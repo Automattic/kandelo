@@ -1,9 +1,8 @@
 import { PcmTransportMode } from "./audio/pcm-transport";
 import { Session as InspectorSession } from "node:inspector";
-import { releaseBytes } from "./program-bytes";
 import { type StagedRootfsImageStorage } from "./vfs/staged-rootfs-image";
 import { getHeapStatistics } from "node:v8";
-import { ServiceNetwork } from "./networking/service-network";
+import type { ServiceNetwork } from "./networking/service-network";
 import { readSyscallCounts } from "./process-answers";
 import { MACHINE_REQUEST } from "./machine-request";
 import { machineRequests, type ServedRequest } from "./machine-requests";
@@ -45,7 +44,7 @@ import type { ResolvedStore } from "./vfs/resolved-store";
 import { openNodeDeferredByteStorage } from "./vfs/node-deferred-byte-storage";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { CentralizedKernelWorker } from "./kernel-worker";
+import type { CentralizedKernelWorker } from "./kernel-worker";
 import { retryKernelEntryResult } from "./kernel-entry-retry";
 import { HostDirectories, NodePlatformIO, type ProgramFiles } from "./vfs/host-directories";
 import { HostFileTable } from "./vfs/host-file-table";
@@ -55,7 +54,6 @@ import {
   NodeTimeProvider,
 } from "./vfs";
 import type { LazyFetch } from "./vfs/lazy-download-event";
-import type { LazyPrepare } from "./vfs/deferred-fetch";
 import { imageReadFromContainer } from "./vfs/deferred-fetch";
 import { NodeImageReader } from "./vfs/node-image-reader";
 import { copySessionSeedTrees } from "./vfs/session-seed";
@@ -63,7 +61,7 @@ import { createClosedLazyAssetFetcher, createClosedLazyAssetSourceFetcher } from
 import { TcpNetworkBackend } from "./networking/tcp-backend";
 import { OfflineEgressBackend } from "./networking/offline-egress-backend";
 import { NodeLazyAssetResolver } from "./node-lazy-asset-resolver";
-import { SupervisedWorkerAdapter } from "./supervised-worker-adapter";
+import type { SupervisedWorkerAdapter } from "./supervised-worker-adapter";
 import { nodeKgpuConfig } from "./kgpu-node";
 import { createNodeForkResumeServiceWorker } from "./fork-resume-service-node";
 import { createProcessMemoryRetirementPressureHook } from "./process-memory";
@@ -74,14 +72,13 @@ import type {
   MainToKernelMessage,
   KernelToMainMessage,
   InitMessage,
+  NodePlatform,
 } from "./node-kernel-protocol";
 import { formatHostErrorDiagnostic } from "./host-diagnostic";
 import { closeKernelRealmStorageAsync, kernelRealmDestroyResult } from "./kernel-realm-destroy";
 import { StorageCloseLedger } from "./storage-close-ledger";
-import {
-  configureRootfsOverlayFromImage,
-} from "./process-lifecycle";
 import { ProgramRuntime } from "./program-runtime";
+import { startComputer } from "./start-computer";
 
 if (!parentPort) {
   throw new Error("node-kernel-worker-entry must run in a worker_thread");
@@ -124,12 +121,6 @@ const processMemoryRetirementPressureHook =
     reclamationMeasurementPressure,
     v8Collector(),
   );
-/** The transport this boot resolves the `/` image's deferred addresses
- *  through: a closed-asset bundle, a closed-asset source, or the dev fallback
- *  in `mountHostDirectories`. Handed to the kernel's rootfs in `handleInit`
- *  as the fetcher behind `host_resolve_resource`. */
-let rootfsLazyFetcher: LazyFetch | undefined;
-let rootfsLazyPrepare: LazyPrepare | undefined;
 let resolvedStore: ResolvedStore | undefined;
 let initReady = false;
 let kernelFatalReported = false;
@@ -249,19 +240,19 @@ function createRepoLazyAssetFetcher(): LazyFetch {
   };
 }
 
-function programFiles(msg: InitMessage): ProgramFiles {
+function programFiles(platform: NodePlatform): ProgramFiles {
   return {
-    table: new HostFileTable(msg.openHostFiles),
+    table: new HostFileTable(platform.openHostFiles),
     close: (handle) => post({ type: "close_host_file", handle }),
   };
 }
 
 /** The host directories of a machine whose kernel serves `/`. */
-async function mountHostDirectories(msg: InitMessage): Promise<HostDirectories> {
+async function mountHostDirectories(platform: NodePlatform): Promise<HostDirectories> {
   sessionDir = mkdtempSync(join(tmpdir(), "wasm-posix-session-"));
   try {
-    const seeds = copySessionSeedTrees(msg.sessionSeedTrees ?? [], sessionDir);
-    return new HostDirectories([...seeds, ...(msg.extraMounts ?? [])], new NodeTimeProvider(), programFiles(msg));
+    const seeds = copySessionSeedTrees(platform.sessionSeedTrees ?? [], sessionDir);
+    return new HostDirectories([...seeds, ...(platform.extraMounts ?? [])], new NodeTimeProvider(), programFiles(platform));
   } catch (error) {
     await cleanupSessionDir();
     throw error;
@@ -294,8 +285,6 @@ function cleanupSessionDir(): Promise<void> {
       }
     }
     sessionDir = null;
-    rootfsLazyFetcher = undefined;
-    rootfsLazyPrepare = undefined;
   });
   return sessionCleanup;
 }
@@ -334,7 +323,7 @@ async function acquireRootfsStorageLock(path: string): Promise<import("node:sqli
  * or none.
  */
 function nodeMachineUsage(
-  setting: InitMessage["config"]["machineUsage"],
+  setting: NodePlatform["machineUsage"],
 ): (() => MachineUsage) | undefined {
   if (setting === undefined) return undefined;
   if (setting !== "host") return () => setting;
@@ -345,195 +334,85 @@ function nodeMachineUsage(
 }
 
 async function handleInit(msg: InitMessage) {
-  if (msg.observeProcessGenerations === true) runtime.observe();
-  processMemoryCreators.assertOpen("kernel initialization");
+  const { config, lazyFiles, platform, savedComputer, supervisorPort } = msg;
   initReady = false;
-  if (msg.rootfsImageFile !== undefined) {
-    if (msg.rootfsImage !== undefined) {
-      throw new Error("rootfs image cannot have both file and in-memory sources");
-    }
-    nodeImageReader = NodeImageReader.open(msg.rootfsImageFile);
-  } else if (msg.rootfsImageIntegrity !== undefined) {
+  if (platform.imageFile !== undefined) {
+    if (platform.image !== undefined) throw new Error("rootfs image cannot have both file and in-memory sources");
+    nodeImageReader = NodeImageReader.open(platform.imageFile);
+  } else if (platform.imageFileIntegrity !== undefined) {
     throw new Error("rootfs image file integrity requires a file source");
   }
-  const hasRootfsImage = msg.rootfsImage !== undefined || nodeImageReader !== null;
-  // Process and pthread Workers belong to the Worker supervisor, the
-  // kernel Worker's sibling (host/src/worker-supervisor.ts).
-  const supervisorPort = msg.supervisorPort;
-  workerAdapter = new SupervisedWorkerAdapter({
-    postMessage: (message, transfer) =>
-      supervisorPort.postMessage(message, (transfer ?? []) as unknown as import("node:worker_threads").Transferable[]),
-    onMessage: (handler) => supervisorPort.on("message", handler),
-  });
-  // Read at each spare's start, once the kernel below exists.
-  workerAdapter.setSparePreparation(() => kernelWorker?.directPreparation());
-  if (!hasRootfsImage && (msg.sessionSeedTrees?.length ?? 0) > 0) {
-    throw new Error("sessionSeedTrees requires rootfsImage");
-  }
-
-  const io: PlatformIO = hasRootfsImage
-    ? await mountHostDirectories(msg)
-    : new NodePlatformIO(programFiles(msg));
-  if (hasRootfsImage) {
-    rootfsLazyFetcher = msg.rootfsLazyAssets !== undefined
-      ? createClosedLazyAssetFetcher(msg.rootfsLazyAssets)
-      : msg.rootfsLazyAssetSources !== undefined
-      ? createClosedLazyAssetSourceFetcher(msg.rootfsLazyAssetSources)
-      : createRepoLazyAssetFetcher();
-    const fromRepository = msg.rootfsLazyAssets === undefined && msg.rootfsLazyAssetSources === undefined;
-    rootfsLazyPrepare = fromRepository ? prepareRepoLazyAsset : undefined;
-  }
-  if (msg.enableTcpNetwork && msg.offlineEgressLink) {
+  const reader = nodeImageReader;
+  const image = reader !== null
+    ? { read: (at: number, into: Uint8Array) => reader.readAt(at, into), length: reader.length, integrity: platform.imageFileIntegrity }
+    : platform.image && { read: imageReadFromContainer(new Uint8Array(platform.image)), length: platform.image.byteLength };
+  if (image === undefined && (platform.sessionSeedTrees?.length ?? 0) > 0) throw new Error("sessionSeedTrees requires rootfsImage");
+  if (platform.enableTcpNetwork && platform.offlineEgressLink) {
     throw new Error("enableTcpNetwork and offlineEgressLink are exclusive: a machine has one egress link");
   }
-  if (msg.enableTcpNetwork) {
-    io.network = new TcpNetworkBackend({ udp: msg.enableUdpNetwork });
-  } else if (msg.offlineEgressLink) {
-    io.network = new OfflineEgressBackend();
-  }
-  io.network = services = new ServiceNetwork(io.network);
+  const io: PlatformIO = image === undefined ? new NodePlatformIO(programFiles(platform)) : await mountHostDirectories(platform);
+  if (platform.enableTcpNetwork) io.network = new TcpNetworkBackend({ udp: platform.enableUdpNetwork });
+  else if (platform.offlineEgressLink) io.network = new OfflineEgressBackend();
+  const fromRepository = image !== undefined && lazyFiles.closedAssets === undefined && platform.lazyAssetSources === undefined;
+  if (image !== undefined && savedComputer !== undefined) resolvedStore = openNodeDeferredByteStorage(sessionDir!);
 
-  kernelWorker = new CentralizedKernelWorker(
-    {
-      maxWorkers: msg.config.maxWorkers,
-      dataBufferSize: msg.config.dataBufferSize ?? 65536,
-      useSharedMemory: msg.config.useSharedMemory ?? true,
-      kernelMaxPages: msg.config.kernelMaxPages,
-      rootfsMetadataBytes: msg.config.rootfsMetadataBytes,
-      // A backing grows on demand here.
-      memoryGroups: msg.config.memoryGroups,
-      exchange: { byteLimit: msg.config.exchangeByteLimit, activation: msg.config.exchangeActivation },
-      sound: PcmTransportMode.Silent,
-      maxProcessPages: msg.config.maxPages,
-      defaultThreadSlots: msg.config.defaultThreadSlots,
-      enableSyscallLog: !!process.env.KERNEL_SYSCALL_LOG,
-      directSyscalls: msg.config.directSyscalls,
-      publishTcpListeners: msg.publishTcpListeners,
-      // Node has no WebGL renderer (D-6), so the audit has no context to
-      // instrument here; the option is still parsed for host parity.
-      imageBuildDeterminism: msg.config.imageBuildDeterminism,
-      cpuCount: msg.config.cpuCount,
-      machineUsage: nodeMachineUsage(msg.config.machineUsage),
-      // The kgpu GPU worker: renderer "null" unless the embedder supplied a
-      // WebGL 2 factory (kgpu-node.ts).
-      kgpu: nodeKgpuConfig(msg.config.kgpuWebGL2Factory, msg.config.displayPort),
-      forkResumeServiceWorker: createNodeForkResumeServiceWorker,
+  await startComputer(msg, runtime, {
+    supervisor: {
+      postMessage: (message, transfer) =>
+        supervisorPort.postMessage(message, (transfer ?? []) as unknown as import("node:worker_threads").Transferable[]),
+      onMessage: (handler) => supervisorPort.on("message", handler),
     },
     io,
-    {
-      onProcessMemoryTarget: (memory, target) => {
-        processMemories?.observe(memory, target);
-      },
-      onKernelFatal: terminatePoisonedKernelWorker,
-      onHostDiagnostic: (diagnostic) => {
-        console.error(diagnostic.message);
-        post({ type: "host_diagnostic", ...diagnostic });
-      },
-      onGpuDeviceState: (state) => post({ type: "gpu_device_state", state }),
-      ...runtime.callbacks(),
+    config: {
+      dataBufferSize: platform.dataBufferSize ?? 65536,
+      enableSyscallLog: !!process.env.KERNEL_SYSCALL_LOG,
+      publishTcpListeners: platform.publishTcpListeners,
+      imageBuildDeterminism: platform.imageBuildDeterminism,
+      cpuCount: platform.cpuCount,
+      machineUsage: nodeMachineUsage(platform.machineUsage),
+      // The kgpu GPU worker: renderer "null" unless the embedder supplied a
+      // WebGL 2 factory (kgpu-node.ts).
+      kgpu: nodeKgpuConfig(platform.kgpuWebGL2Factory, platform.displayPort),
+      forkResumeServiceWorker: createNodeForkResumeServiceWorker,
+      sound: PcmTransportMode.Silent,
     },
-  );
-
-  kernelWorker.setProcessOutputCallbacks({
-    onStdout: (pid, data) => {
-      post({
-        type: "stdout",
-        pid,
-        data: new Uint8Array(data),
-      });
+    image,
+    fetchLazyFile: image === undefined ? undefined
+      : lazyFiles.closedAssets !== undefined ? createClosedLazyAssetFetcher(lazyFiles.closedAssets)
+      : platform.lazyAssetSources !== undefined ? createClosedLazyAssetSourceFetcher(platform.lazyAssetSources)
+      : createRepoLazyAssetFetcher(),
+    prepareLazyFile: fromRepository ? prepareRepoLazyAsset : undefined,
+    resolvedStore,
+    memories: { pressCollector: processMemoryRetirementPressureHook },
+    made: ({ kernel, workers, services: network }) => {
+      kernelWorker = kernel;
+      workerAdapter = workers;
+      services = network;
     },
-    onStderr: (pid, data) => {
-      post({
-        type: "stderr",
-        pid,
-        data: new Uint8Array(data),
-      });
+    openedMemories: (memories) => {
+      processMemories = memories;
+      hasMemoryGroups = config.memoryGroups !== undefined;
     },
+    disk: async () => {
+      persistentOverlayLock = await acquireRootfsStorageLock(savedComputer!.name);
+      return nodeDiskDirectory(savedComputer!.name, storageCloseLedger);
+    },
+    filesReady: (kernel) => {
+      kernel.pcmTransport();
+      if (!fromRepository) return;
+      // Read metadata after native validation, outside a Wasm import callback.
+      // Freshness checking still starts only on the first lazy read, off-thread.
+      // A volume's own names are resolved one by one, as they are read.
+      const names = savedComputer === undefined ? kernel.rootfsLazyResourceLimits() : undefined;
+      repoLazyAssetResolver = new NodeLazyAssetResolver(
+        [...(names?.keys() ?? [])].filter((url) => !/^[a-z][a-z0-9+.-]*:/i.test(url)),
+      );
+      names?.dispose();
+    },
+    fatal: terminatePoisonedKernelWorker,
+    post,
   });
-
-  // The kernel owns `/`: hand it the boot image and the byte pipe for what the
-  // image does not carry before `init` loads them.
-  if (hasRootfsImage) {
-    const reader = nodeImageReader;
-    const rootfsContainer = msg.rootfsImage === undefined
-      ? null
-      : new Uint8Array(msg.rootfsImage);
-    if (msg.experimentalResizablePersistencePath !== undefined) {
-      if (sessionDir === null) throw new Error("Persistent rootfs byte storage requires a session directory");
-      resolvedStore = openNodeDeferredByteStorage(sessionDir!);
-    }
-    configureRootfsOverlayFromImage(kernelWorker, {
-      imageRead: reader === null
-        ? imageReadFromContainer(rootfsContainer!)
-        : (at, destination) => reader.readAt(at, destination),
-      imageLength: reader?.length ?? rootfsContainer!.byteLength,
-      integrity: msg.rootfsImageIntegrity,
-      onLazyProgress: (event) => post({ type: "lazy_download", event }),
-      nosuid: msg.rootfsNosuid === true,
-      lazyFetcher: rootfsLazyFetcher,
-      lazyPrepare: rootfsLazyPrepare,
-      resolvedStore,
-      lazyUrlBase: msg.rootfsLazyUrlBase,
-      lazyAssetDirectory: msg.rootfsLazyAssetDirectory,
-    });
-  }
-
-  // Kandelo exchange: the main thread has the bytes of the files it offered.
-  kernelWorker.setExchangeRangeRequester((source, offset, length) => {
-    post({ type: "exchange_range_request", source, offset, length });
-  });
-  await kernelWorker.init(msg.kernelWasmBytes,
-    msg.experimentalResizablePersistencePath !== undefined);
-  // The start message, which outlives this, would keep the compiled file.
-  releaseBytes(msg.kernelWasmBytes);
-  processMemories = programs.openMemories({
-    maxTotalBytes: msg.config.maxProcessMemoryBytes,
-    pressCollector: processMemoryRetirementPressureHook,
-    forkCopy: msg.config.forkCopy,
-  });
-  hasMemoryGroups = msg.config.memoryGroups !== undefined;
-  /** A volume's own names are resolved one by one, as they are read. */
-  const findRepositoryFiles = (volume: boolean) => {
-    if (rootfsLazyPrepare === undefined) return;
-    // Read metadata after native validation, outside a Wasm import callback.
-    // Freshness checking still starts only on the first lazy read, off-thread.
-    const names = volume ? undefined : kernelWorker.rootfsLazyResourceLimits();
-    repoLazyAssetResolver = new NodeLazyAssetResolver(
-      [...(names?.keys() ?? [])].filter((url) => !/^[a-z][a-z0-9+.-]*:/i.test(url)),
-    );
-    names?.dispose();
-  };
-  if (msg.experimentalResizablePersistencePath === undefined) {
-    findRepositoryFiles(false);
-  }
-
-  kernelWorker.pcmTransport();
-
-  const path = msg.experimentalResizablePersistencePath;
-  if (msg.requireExistingRootfsPersistence && path === undefined) {
-    throw new Error("requireExistingRootfsPersistence requires a path");
-  }
-  if (path !== undefined) {
-    const lock = await acquireRootfsStorageLock(path);
-    try {
-      persistentOverlayLock = lock;
-      await kernelWorker.openSavedComputer(nodeDiskDirectory(path, storageCloseLedger), {
-        requireExisting: msg.requireExistingRootfsPersistence,
-        report: (message) => post({ type: "host_diagnostic", pid: 0, source: "Persistent rootfs", message }),
-        onStorage: (left) => post({ type: "disk_storage", left }),
-      });
-      findRepositoryFiles(true);
-    } catch (error) {
-      if (persistentOverlayLock !== lock) lock.close();
-      throw error;
-    }
-  }
-
-  await kernelWorker.sessionLinks.start(msg.remoteNetwork);
-
-  processMemoryCreators.assertOpen("kernel readiness");
   initReady = true;
-  kernelWorker.startRootfsWriteback();
   post({ type: "ready" });
 }
 

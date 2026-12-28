@@ -7,9 +7,8 @@ import type {
   StderrMessage,
   StdoutMessage,
 } from "./kernel-protocol-shared";
-import type { MemoryGroupLaunch, MemoryGroupMachineOptions } from './memory-group-launch';
-import type { RemoteSegmentInit } from "./networking/remote-segment-port";
-import type { ForkAddressSpaceCopy } from "./process-memory";
+import type { MemoryGroupLaunch } from './memory-group-launch';
+import type { StartMessage } from "./start-computer";
 import type { ImageIntegrity } from "./vfs/image-integrity";
 import type { OpfsFileReference } from "./vfs/opfs-file-reference";
 import type { StagedRootfsImageProgress } from "./vfs/staged-rootfs-image";
@@ -20,116 +19,43 @@ import type { StagedRootfsImageProgress } from "./vfs/staged-rootfs-image";
  * The kernel worker hosts the CentralizedKernelWorker and all process
  * lifecycle. The main thread is a thin UI proxy that sends messages here.
  */
-import type { ClosedLazyAsset } from "./vfs/closed-lazy-assets";
 import type { BrowserCorsProxyConfig } from "./networking/web-gateway";
 
 export type { HostDiagnostic } from "./host-diagnostic";
 
 // ── Main Thread → Kernel Worker ──
 
-export interface InitMessage {
-  type: "init";
-  /** Optional process-image scalar observation, selected before any spawn. */
-  observeProcessGenerations?: boolean;
-  /** Native port ownership passes to this kernel worker during init. */
-  remoteNetwork?: RemoteSegmentInit;
-  kernelWasmBytes: ArrayBuffer;
+export type InitMessage = StartMessage<MessagePort, BrowserPlatform>;
+
+/** What only a browser knows of a computer that starts. */
+export interface BrowserPlatform {
   /**
-   * Decoded VFS image bytes (a `KandeloImageFs.saveImage()` result, or a
-   * zstd-decoded `.kandelo-disk`). The kernel worker hands them to the kernel,
-   * which parses the image and owns `/`; an imported image's seal is checked
-   * by the verified image-mount resolver first. No VFS buffer is shared with
-   * the main thread. Demos that need `/etc/{passwd,group,hosts,services}` bake
-   * them into the image.
+   * The computer's image: its bytes (what `KandeloImageFs.saveImage()` gives,
+   * or a decoded `.kandelo-disk`), or its file, which the kernel Worker opens.
+   * Null if a saved computer's own disk has everything.
    */
-  vfsImage: Uint8Array;
-  /** Positioned OPFS source in place of `vfsImage`; opened by the kernel worker. */
-  opfsImage?: OpfsFileReference;
-  opfsImageIntegrity?: ImageIntegrity;
-  /** A saved computer that needs no image: its own disk has everything. */
-  savedDisk?: import("./vfs/saved-computer").SavedDiskSource;
-  experimentalResizablePersistenceName?: string;
-  requireExistingRootfsPersistence?: boolean;
-  /** Ignore set-user-ID and set-group-ID mode bits on `/`. */
-  rootfsNosuid?: boolean;
-  /** Base URL for relative lazy file/archive URLs stored in vfsImage. */
-  lazyUrlBase?: string;
-  /**
-   * Where this deployment serves addresses the image records, for a
-   * deployment that serves those bytes somewhere other than where the image
-   * names them (hashed production asset names, or an image-owned scheme such
-   * as the shell image's `kandelo-lazy:`). Consulted before `lazyUrlBase`.
-   *
-   * The image's address is canonical and nothing rewrites it; this is
-   * transport policy, so it travels as data. A table rather than a resolver,
-   * because the deployment knows every asset it serves without asking the
-   * image what it contains. An address the table does not carry is resolved
-   * through `lazyAssetDirectory`, then against `lazyUrlBase`, or fetched as
-   * written.
-   */
-  lazyUrlMap?: Readonly<Record<string, string>>;
-  /**
-   * Where this deployment serves package members (an absolute URL ending in
-   * `/`): an asset group's directory, or the dev server's lazy-asset route.
-   * Every address in the image-owned grammar (`binaries/programs/...` or
-   * `kandelo-lazy:programs/...`, each naming its package-mirror path)
-   * resolves to its member path under it, so the deployment needs no table listing what the
-   * image carries. The image itself records each body's size and SHA-256.
-   */
-  lazyAssetDirectory?: string;
-  /** Exhaustive exact-byte lazy transport for this image; no network fallback. */
-  closedLazyAssets?: ClosedLazyAsset[];
-  /**
-   * The kernel Worker's end of its channel to the Worker supervisor, which
-   * owns every process and pthread Worker (host/src/worker-supervisor.ts).
-   */
-  supervisorPort: MessagePort;
+  image: { bytes: Uint8Array } | { file: OpfsFileReference; integrity?: ImageIntegrity } | null;
   bridgePort?: MessagePort;
-  config: {
-    /** The machine's memory-group budget. The kernel creates every group. */
-    memoryGroups?: MemoryGroupMachineOptions;
-    /** Where the deployment serves `kandelo_gpu_executor32.wasm`, the kgpu
-     * GPU worker's executor. Absent, the machine has no renderer and kgpu
-     * context creation answers ENODEV. */
-    gpuExecutorUrl?: string;
-    /** Specs only: `BrowserKernelOptions.gpuTestHooks`. */
-    gpuTestHooks?: { loseContextAfter?: number; everyWorker?: boolean; capture?: string };
-    /** `BrowserKernelOptions.displayPort` (transferred), if any: where the
-     * presenter's frames go (Task 8b). */
-    displayPort?: MessagePort;
-    maxWorkers: number;
-    maxMemoryPages: number;
-    /** Ceiling for the kernel's own wasm address space, in 64 KiB pages. */
-    kernelMaxPages: number;
-    rootfsMetadataBytes?: number;
-    /** Identifier of the runtime memory profile these budgets came from. */
-    memoryProfileId: string;
-    /**
-     * Sampled live-allocation admission budget. Unmediated memory.grow can
-     * cross it until the next allocation observes current byte lengths.
-     */
-    maxProcessMemoryBytes: number;
-    /** Fork address-space copy mode; the allocator defaults to `"sparse"`. */
-    forkCopy?: ForkAddressSpaceCopy;
-    /** Forwarded to KernelConfig.directSyscalls. */
-    directSyscalls?: boolean;
-    /** Host default pthread slots for process-wasm declarations of -1. */
-    defaultThreadSlots?: number;
-    /** Bytes Kandelo exchange's `work/` and `outbox/` may hold. */
-    exchangeByteLimit?: number;
-    exchangeActivation?: "on-demand" | "off";
-    env: string[];
-    /** Forwarded to KernelConfig.enableSyscallLog — log every syscall. */
-    enableSyscallLog?: boolean;
-    /** Forwarded to KernelConfig.syscallLogPtrWidth — only log for processes
-     *  of the given pointer width. */
-    syscallLogPtrWidth?: 4 | 8;
-    /** WebGatewayOptions.dnsAliases. */
-    dnsAliases?: Record<string, string>;
-    /** Routes guest HTTP(S) and external lazy VFS downloads through a browser
-     *  proxy when the page is not controlled by Kandelo's service worker. */
-    corsProxy?: BrowserCorsProxyConfig;
-  };
+  /** Where the deployment serves `kandelo_gpu_executor32.wasm`, the kgpu
+   * GPU worker's executor. Absent, the machine has no renderer and kgpu
+   * context creation answers ENODEV. */
+  gpuExecutorUrl?: string;
+  /** Specs only: `BrowserKernelOptions.gpuTestHooks`. */
+  gpuTestHooks?: { loseContextAfter?: number; everyWorker?: boolean; capture?: string };
+  /** `BrowserKernelOptions.displayPort` (transferred), if any: where the
+   * presenter's frames go (Task 8b). */
+  displayPort?: MessagePort;
+  env: string[];
+  /** Forwarded to KernelConfig.enableSyscallLog — log every syscall. */
+  enableSyscallLog?: boolean;
+  /** Forwarded to KernelConfig.syscallLogPtrWidth — only log for processes
+   *  of the given pointer width. */
+  syscallLogPtrWidth?: 4 | 8;
+  /** WebGatewayOptions.dnsAliases. */
+  dnsAliases?: Record<string, string>;
+  /** Routes guest HTTP(S) and external lazy VFS downloads through a browser
+   *  proxy when the page is not controlled by Kandelo's service worker. */
+  corsProxy?: BrowserCorsProxyConfig;
 }
 
 export interface SpawnMessage {

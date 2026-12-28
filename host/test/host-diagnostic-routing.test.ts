@@ -68,10 +68,8 @@ describe("bounded host failure causes", () => {
 describe.each(entries)("%s kernel-worker diagnostic routing", (_name, path) => {
   const source = readFileSync(path, "utf8");
 
-  it("reserves stderr protocol messages for the kernel's real onStderr bytes", () => {
-    const stderrPosts = source.match(/type:\s*"stderr"/g) ?? [];
-    expect(stderrPosts).toHaveLength(1);
-    expect(source).toMatch(/onStderr:[\s\S]{0,160}type:\s*"stderr"/);
+  it("leaves stderr protocol messages to the shared start", () => {
+    expect(source).not.toMatch(/type:\s*"stderr"/);
   });
 
   it("routes protocol failures as host diagnostics", () => {
@@ -89,13 +87,18 @@ describe.each(entries)("%s kernel-worker diagnostic routing", (_name, path) => {
     expect(source).toMatch(
       /\bfunction\s+terminatePoisonedKernelWorker\s*\(\s*error:\s*Error\s*\)/,
     );
-    expect(source).toMatch(
-      /\bonKernelFatal:\s*terminatePoisonedKernelWorker\b/,
-    );
+    expect(source).toMatch(/\bfatal:\s*terminatePoisonedKernelWorker\b/);
     expect(source).toMatch(
       /post\(\{\s*type:\s*"kernel_fatal",\s*error:\s*detail\s*\}\)/,
     );
   });
+});
+
+it("reserves stderr protocol messages for the kernel's real onStderr bytes", () => {
+  const start = readFileSync(join(repoRoot, "host/src/start-computer.ts"), "utf8");
+  expect(start.match(/type:\s*"stderr"/g)).toHaveLength(1);
+  expect(start).toMatch(/onStderr:[\s\S]{0,160}type:\s*"stderr"/);
+  expect(start).toMatch(/\bonKernelFatal:\s*platform\.fatal\b/);
 });
 
 it("does not log an ordinary process exit from the process worker", () => {

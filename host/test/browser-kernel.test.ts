@@ -270,7 +270,7 @@ describe("BrowserKernel", () => {
     expect(new Uint8Array(init.kernelWasmBytes)).toEqual(
       new Uint8Array(kernelWasm),
     );
-    expect(init.vfsImage).toBe(vfsImage);
+    expect(init.platform.image.bytes).toBe(vfsImage);
 
     worker.simulateMessage({ type: "ready" });
     await initPromise;
@@ -326,7 +326,7 @@ describe("BrowserKernel", () => {
     const init = worker.lastMessage("init");
     expect(globalThis.fetch).toHaveBeenCalledTimes(1);
     expect(new Uint8Array(init.kernelWasmBytes)).toEqual(defaultKernel);
-    expect(init.vfsImage).toBe(vfsImage);
+    expect(init.platform.image.bytes).toBe(vfsImage);
 
     worker.simulateMessage({ type: "ready" });
     await initPromise;
@@ -360,7 +360,7 @@ describe("BrowserKernel", () => {
     expect(new Uint8Array(init.kernelWasmBytes)).toEqual(
       new Uint8Array(kernelWasm),
     );
-    expect(init.vfsImage).toEqual(defaultRootfs);
+    expect(init.platform.image.bytes).toEqual(defaultRootfs);
 
     worker.simulateMessage({ type: "ready" });
     await initPromise;
@@ -383,7 +383,7 @@ describe("BrowserKernel", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     const worker = MockWorker.instances[0]!;
     const captured = worker.sent.find(({ data }) => data?.type === "init")!;
-    const sentAsset = captured.data.closedLazyAssets[0];
+    const sentAsset = captured.data.lazyFiles.closedAssets[0];
     expect(sentAsset.bytes).not.toBe(source);
     expect(captured.transfer).toContain(sentAsset.bytes.buffer);
     expect(captured.transfer).not.toContain(source.buffer);
@@ -413,7 +413,7 @@ describe("BrowserKernel", () => {
     expect(sourceBuffer.byteLength).toBe(4);
     expect(source).toEqual(new Uint8Array([1, 2, 3, 4]));
     source.fill(9);
-    expect(captured.data.vfsImage).toEqual(new Uint8Array([1, 2, 3, 4]));
+    expect(captured.data.platform.image.bytes).toEqual(new Uint8Array([1, 2, 3, 4]));
 
     worker.simulateMessage({ type: "ready" });
     await initPromise;
@@ -436,8 +436,8 @@ describe("BrowserKernel", () => {
     const worker = MockWorker.instances[0]!;
     const captured = worker.sent.find(({ data }) => data?.type === "init")!;
     expect(owned.byteLength).toBe(0);
-    expect(captured.data.vfsImage).toEqual(new Uint8Array([4, 3, 2, 1]));
-    expect(captured.data.lazyAssetDirectory).toBe("https://example.test/deployment/vfs-group/");
+    expect(captured.data.platform.image.bytes).toEqual(new Uint8Array([4, 3, 2, 1]));
+    expect(captured.data.lazyFiles.assetDirectory).toBe("https://example.test/deployment/vfs-group/");
 
     worker.simulateMessage({ type: "ready" });
     await initPromise;
@@ -483,7 +483,7 @@ describe("BrowserKernel", () => {
 
     await new Promise((resolve) => setTimeout(resolve, 0));
     const worker = MockWorker.instances[0]!;
-    expect(worker.lastMessage("init").closedLazyAssets).toEqual([]);
+    expect(worker.lastMessage("init").lazyFiles.closedAssets).toEqual([]);
     worker.simulateMessage({ type: "ready" });
     await initPromise;
   });
@@ -519,7 +519,7 @@ describe("BrowserKernel", () => {
     expect(MockWorker.instances).toHaveLength(1);
     const w = MockWorker.instances[0]!;
     const init = w.lastMessage("init");
-    expect(init.config.corsProxy).toEqual({
+    expect(init.platform.corsProxy).toEqual({
       url: "https://proxy.example/?url=",
       allowedRequestHeaderNames: ["Accept", "content-type", "Accept"],
       allowAnonymousGetHeaderOmission: true,
@@ -1677,8 +1677,7 @@ describe("BrowserKernel", () => {
         experimentalResizablePersistenceName: name,
       });
       const rejection = expect(initialization).rejects.toThrow(outcome === "fatal" ? "injected fatal init" : "injected partial init");
-      await vi.waitFor(() => expect(MockWorker.instances.some(worker => worker.lastMessage("init")?.persistentComputerName === name
-        || worker.lastMessage("init")?.experimentalResizablePersistenceName === name)).toBe(true));
+      await vi.waitFor(() => expect(MockWorker.instances.some(worker => worker.lastMessage("init")?.savedComputer?.name === name)).toBe(true));
       const worker = MockWorker.instances[MockWorker.instances.length - 1]!;
       expect(kernel.hasUnconfirmedKernelQuiescence()).toBe(true);
       expect(held.size).toBe(2);
