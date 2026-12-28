@@ -984,27 +984,31 @@ impl HostIO for WasmHostIO {
                 return Ok(reading);
             }
         }
-        // The host's monotonic clock counts from when the machine under Kandelo
-        // booted, or from no moment at all.
-        if clock_id == wasm_posix_shared::clock::CLOCK_BOOTTIME {
-            let up = crate::kmsg::machine_uptime_nsec(self).ok_or(Errno::EIO)? as i64;
-            return Ok((up / 1_000_000_000, up % 1_000_000_000));
-        }
-        let mut sec: i64 = 0;
-        let mut nsec: i64 = 0;
-        let result =
-            unsafe { host_clock_gettime(clock_id, &mut sec as *mut i64, &mut nsec as *mut i64) };
-        i32_to_result(result)?;
-        let shift = MONOTONIC_SHIFT_NS.load(core::sync::atomic::Ordering::Relaxed);
-        if shift == 0 || !crate::image_build_determinism::is_monotonic_clock(clock_id) {
-            return Ok((sec, nsec));
-        }
-        let shifted = sec
-            .checked_mul(1_000_000_000)
-            .and_then(|ns| ns.checked_add(nsec))
-            .and_then(|ns| ns.checked_add(shift))
-            .ok_or(Errno::EOVERFLOW)?;
-        Ok((shifted.div_euclid(1_000_000_000), shifted.rem_euclid(1_000_000_000)))
+        // A machine that records or replays keeps the reading of a task in
+        // its replication log (`replication`).
+        crate::replication::clock_for_current_task(clock_id, || {
+            // The host's monotonic clock counts from when the machine under
+            // Kandelo booted, or from no moment at all.
+            if clock_id == wasm_posix_shared::clock::CLOCK_BOOTTIME {
+                let up = crate::kmsg::machine_uptime_nsec(self).ok_or(Errno::EIO)? as i64;
+                return Ok((up / 1_000_000_000, up % 1_000_000_000));
+            }
+            let mut sec: i64 = 0;
+            let mut nsec: i64 = 0;
+            let result =
+                unsafe { host_clock_gettime(clock_id, &mut sec as *mut i64, &mut nsec as *mut i64) };
+            i32_to_result(result)?;
+            let shift = MONOTONIC_SHIFT_NS.load(core::sync::atomic::Ordering::Relaxed);
+            if shift == 0 || !crate::image_build_determinism::is_monotonic_clock(clock_id) {
+                return Ok((sec, nsec));
+            }
+            let shifted = sec
+                .checked_mul(1_000_000_000)
+                .and_then(|ns| ns.checked_add(nsec))
+                .and_then(|ns| ns.checked_add(shift))
+                .ok_or(Errno::EOVERFLOW)?;
+            Ok((shifted.div_euclid(1_000_000_000), shifted.rem_euclid(1_000_000_000)))
+        })
     }
 
     fn host_monotonic_ns(&mut self) -> Result<i64, Errno> {
@@ -1051,15 +1055,19 @@ impl HostIO for WasmHostIO {
         if crate::image_build_determinism::fill_random_for_current_task(buf) {
             return Ok(buf.len());
         }
-        let result = unsafe { host_getrandom(buf.as_mut_ptr(), buf.len() as u32) };
-        if result < 0 {
-            match Errno::from_u32((-result) as u32) {
-                Some(e) => Err(e),
-                None => Err(Errno::EIO),
+        // A machine that records or replays keeps the bytes of a task in its
+        // replication log (`replication`).
+        crate::replication::random_for_current_task(buf, |buf| {
+            let result = unsafe { host_getrandom(buf.as_mut_ptr(), buf.len() as u32) };
+            if result < 0 {
+                match Errno::from_u32((-result) as u32) {
+                    Some(e) => Err(e),
+                    None => Err(Errno::EIO),
+                }
+            } else {
+                Ok(result as usize)
             }
-        } else {
-            Ok(result as usize)
-        }
+        })
     }
 
     fn host_net_connect(
@@ -14214,6 +14222,56 @@ pub extern "C" fn kernel_freeze_pending_reason(index: u32) -> u32 {
     crate::freeze::with(|freeze| freeze.pending(table))
         .get(index as usize)
         .map_or(0, |&(_, _, reason)| reason as u32)
+}
+
+/// Put the machine's replication log (`runtime_core::replication`) in
+/// `mode`, with an empty log: off (0), record (1) or replay (2). Returns 0,
+/// or `-EINVAL` for another mode.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_replication_set(mode: u32) -> i32 {
+    let _gkl = GklGuard::acquire();
+    match crate::replication::with(|replication| replication.set(mode)) {
+        Ok(()) => 0,
+        Err(error) => -(error as i32),
+    }
+}
+
+/// Move the oldest bytes of the recorded log into `out`; returns how many.
+/// `-EINVAL` when the machine does not record, `-EOVERFLOW` when the
+/// recording passed its limit before the host drained it.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_replication_drain(out_ptr: *mut u8, out_len: u32) -> i32 {
+    let _gkl = GklGuard::acquire();
+    let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
+    match crate::replication::with(|replication| replication.drain(out)) {
+        Ok(count) => count as i32,
+        Err(error) => -(error as i32),
+    }
+}
+
+/// Append the next bytes of a drained log to the log a replay serves.
+/// Returns 0, or `-EINVAL` when the machine does not replay or the bytes are
+/// not a log.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_replication_feed(bytes_ptr: *const u8, bytes_len: u32) -> i32 {
+    let _gkl = GklGuard::acquire();
+    let bytes = unsafe { slice::from_raw_parts(bytes_ptr, bytes_len as usize) };
+    match crate::replication::with(|replication| replication.feed(bytes)) {
+        Ok(()) => 0,
+        Err(error) => -(error as i32),
+    }
+}
+
+/// The first task of a replay that asked for a reading the log did not hold
+/// next: its pid in the high 32 bits and its tid in the low 32; -1 when no
+/// task diverged.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_replication_diverged() -> i64 {
+    let _gkl = GklGuard::acquire();
+    match crate::replication::with(|replication| replication.diverged()) {
+        Some((pid, tid)) => (pid as i64) << 32 | tid as i64,
+        None => -1,
+    }
 }
 
 /// Let the held threads of every process go on that was continued. What signals

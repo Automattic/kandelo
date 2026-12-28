@@ -3871,7 +3871,9 @@ pub mod abi {
     ///     `serve_call::CHECKPOINT` and serves the park request of
     ///     `kandelo.checkpoint.v1`, and a signal dequeue answers
     ///     `serve_call::REQUEST` for a record that holds a checkpoint request.
-    pub const HOST_ADAPTER_VERSION: u32 = 178;
+    /// 179: replication log of clock readings and random bytes
+    ///     (`kernel_replication_set`, `_drain`, `_feed` and `_diverged`).
+    pub const HOST_ADAPTER_VERSION: u32 = 179;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;
@@ -4122,6 +4124,10 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_program_report"),
         HostAdapterKernelExport::required("kernel_reap_exited_child"),
         HostAdapterKernelExport::required("kernel_remove_process"),
+        HostAdapterKernelExport::required("kernel_replication_diverged"),
+        HostAdapterKernelExport::required("kernel_replication_drain"),
+        HostAdapterKernelExport::required("kernel_replication_feed"),
+        HostAdapterKernelExport::required("kernel_replication_set"),
         HostAdapterKernelExport::required("kernel_resolve_data"),
         HostAdapterKernelExport::required("kernel_resolve_end"),
         HostAdapterKernelExport::required("kernel_retirement_checks_module32_len"),

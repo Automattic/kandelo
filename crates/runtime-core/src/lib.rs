@@ -130,6 +130,7 @@ pub mod pshared;
 pub mod psync;
 pub mod readiness_request;
 pub mod pty;
+pub mod replication;
 pub mod resolved;
 pub mod rootfs;
 pub mod saved_computer;

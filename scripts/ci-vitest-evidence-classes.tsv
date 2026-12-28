@@ -342,6 +342,7 @@ host/test/long-timeout.test.ts	source-only
 host/test/love-audio.test.ts	prepared-product
 host/test/lseek-invalid-guest.test.ts	prepared-product
 host/test/machine-freeze.test.ts	prepared-product
+host/test/machine-replication.test.ts	prepared-product
 host/test/machine-requests.test.ts	source-only
 host/test/machine-restore.test.ts	prepared-product
 host/test/main-envp.test.ts	prepared-product

@@ -72,6 +72,8 @@ export interface InitMessage {
     useSharedMemory?: boolean;
     /** See `NodeKernelHostOptions.imageBuildDeterminism`. */
     imageBuildDeterminism?: ImageBuildDeterminism;
+    /** See `NodeKernelHostOptions.replication`. */
+    replication?: "record";
     /** See `NodeKernelHostOptions.cpuCount`. */
     cpuCount?: number;
     /**

@@ -728,6 +728,26 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     why: "Host147 kernel_freeze_restored takes no arguments and returns 0 or an errno. Rust clears the parked tasks, the program control and the in-thread kernel descriptors of the copied machine; no pointer or scratch authority crosses the call.",
   },
   {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.init::kernel-export-direct-use::(instance.exports.kernel_replication_set as (mode: number) => number)(REPLICATION_RECORD)",
+    disposition: "kernel-control", count: 1,
+    why: "Host148 kernel_replication_set takes a mode and returns 0 or an errno. Rust starts an empty replication log; no pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#restoreReplicationWithinKernelEntry::kernel-export-direct-use::set(replication === undefined ? REPLICATION_OFF : REPLICATION_RECORD)",
+    disposition: "kernel-control", count: 1,
+    why: "Host148 kernel_replication_set gives a restored machine the mode of its new host. It takes a mode and returns 0 or an errno; no pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#restoreReplicationWithinKernelEntry::kernel-export-direct-use::set(REPLICATION_REPLAY)",
+    disposition: "kernel-control", count: 1,
+    why: "Host148 kernel_replication_set puts a restored machine in replay before the host feeds the log through scratch. It takes a mode and returns 0 or an errno; no pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.replicationDivergence::kernel-export-direct-use::(this.#kernelInstanceForEntry(entry).exports.kernel_replication_diverged as () => bigint)()",
+    disposition: "kernel-control", count: 1,
+    why: "Host148 kernel_replication_diverged takes no arguments and returns a pid and a tid packed in one i64, or -1. No pointer or scratch authority crosses the call.",
+  },
+  {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.checkpointKernelMemory::kernel-export-direct-use::complete()",
     disposition: "kernel-control", count: 1,
     why: "Host147 kernel_freeze_complete takes no arguments and returns 1 when the freeze is armed and every task has parked, else 0. No pointer or scratch authority crosses the call.",

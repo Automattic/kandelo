@@ -100,6 +100,8 @@ export function machineRequests<Program extends LaunchedImage>(
     restart_gpu: () => kernel().restartKgpu(),
     freeze: ({ timeoutMs }) => kernel().freeze(timeoutMs),
     thaw: () => kernel().thaw(),
+    drain_replication_log: () => kernel().drainReplicationLog(),
+    replication_divergence: () => kernel().replicationDivergence(),
   };
 
   return (message) => {

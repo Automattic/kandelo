@@ -1011,6 +1011,27 @@ export abstract class MachineHost<Own extends { type: string }> {
     return this.ask({ type: "checkpoint" });
   }
 
+  /**
+   * The bytes the machine recorded in its replication log since the last
+   * drain (`replication: "record"`). Drain a frozen machine before its
+   * `checkpoint()`: the next drain then holds what the machine reads after
+   * that checkpoint, the `replicationLog` to restore it with. Rejects when
+   * the machine does not record, and when the recording passed the kernel's
+   * limit before a drain.
+   */
+  drainReplicationLog(): Promise<Uint8Array> {
+    return this.ask({ type: "drain_replication_log" });
+  }
+
+  /**
+   * The first task of a machine restored with a `replicationLog` that asked
+   * for a reading the log did not hold next, or null when no task has. That
+   * task's read failed with EIO.
+   */
+  replicationDivergence(): Promise<{ pid: number; tid: number } | null> {
+    return this.ask({ type: "replication_divergence" });
+  }
+
   /** End the freeze: every parked thread runs on. */
   async thaw(): Promise<void> {
     await this.ask({ type: "thaw" });

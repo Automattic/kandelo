@@ -86,6 +86,13 @@ export interface BrowserKernelOptions extends MachineHostOptions {
    */
   restore?: RestoreInit;
   /**
+   * Record the machine's replication log: the clock readings and random
+   * bytes its tasks receive, for a copy of the machine to receive again
+   * (`drainReplicationLog`, `restore.replicationLog`). Mirrors
+   * `NodeKernelHostOptions.replication`.
+   */
+  replication?: "record";
+  /**
    * Where the deployment serves `kandelo_gpu_executor32.wasm`, the kgpu GPU
    * worker's executor. Without it the machine has no renderer and kgpu
    * context creation answers ENODEV.
@@ -921,6 +928,7 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
             memoryProfileId: this.memoryProfile.id,
             forkCopy: this.options.forkCopy,
             ...(this.options.directSyscalls === undefined ? {} : { directSyscalls: this.options.directSyscalls }),
+            replication: this.options.replication,
             defaultThreadSlots: this.options.defaultThreadSlots,
             env: this.options.env,
             enableSyscallLog: this.options.enableSyscallLog,

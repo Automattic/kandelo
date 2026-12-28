@@ -131,7 +131,7 @@ struct TaskState {
 
 /// The main thread is named by its process id in some kernel paths and by 0
 /// in others; both mean the same clock.
-fn task_key(pid: u32, tid: u32) -> (u32, u32) {
+pub(crate) fn task_key(pid: u32, tid: u32) -> (u32, u32) {
     (pid, if tid == 0 { pid } else { tid })
 }
 

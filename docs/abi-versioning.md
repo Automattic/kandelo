@@ -5693,3 +5693,12 @@ that links it rebuild, and each rebuilt program is fork instrumented,
 because a freeze unwinds its stacks.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Replication log and host adapter 179
+
+The kernel exports `kernel_replication_set`, `_drain`, `_feed` and
+`_diverged` for the
+[replication log](architecture.md#replication-log) of a machine, and both
+hosts require them. No program-surface section changes.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

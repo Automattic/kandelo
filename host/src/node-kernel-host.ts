@@ -187,6 +187,13 @@ export interface NodeKernelHostOptions extends MachineHostOptions {
    */
   restore?: RestoreInit;
   /**
+   * Record the machine's replication log: the clock readings and random
+   * bytes its tasks receive, for a copy of the machine to receive again
+   * (`drainReplicationLog`, `restore.replicationLog`). Mirrors
+   * `BrowserKernelOptions.replication`.
+   */
+  replication?: "record";
+  /**
    * Run the listed guest SDK programs (compiler, linker, archiver, symbol
    * lister) as the build machine's native SDK tool when every path they use
    * is on a host-backed `extraMounts` entry. Off by default; Node only. A
@@ -559,6 +566,7 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
             defaultThreadSlots: this.options.defaultThreadSlots,
             dataBufferSize: this.options.dataBufferSize ?? 65536,
             useSharedMemory: true,
+            replication: this.options.replication,
             imageBuildDeterminism: validImageBuildDeterminism(
               this.options.imageBuildDeterminism,
             ),

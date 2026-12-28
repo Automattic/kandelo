@@ -92,12 +92,31 @@ export interface CheckpointRequestMessage {
   requestId: number;
 }
 
+/** Drain the replication log (`drainReplicationLog`). Answered with its
+ * bytes, or with an error when the machine does not record. */
+export interface DrainReplicationLogRequestMessage {
+  type: "drain_replication_log";
+  requestId: number;
+}
+
+/** Ask which task of a replay diverged first (`replicationDivergence`).
+ * Answered with its pid and tid, or with null. */
+export interface ReplicationDivergenceRequestMessage {
+  type: "replication_divergence";
+  requestId: number;
+}
+
 /** Start a machine from a `MachineCheckpoint` in place of a new one. `init`
  * answers once every restored thread has parked, or fails after
- * `timeoutMs`; the machine then stays frozen until `thaw`. */
+ * `timeoutMs`; the machine then stays frozen until `thaw`.
+ *
+ * With `replicationLog`, the log the frozen machine recorded after the
+ * checkpoint, each task receives the clock readings and random bytes of
+ * that log in place of this host's. */
 export interface RestoreInit {
   checkpoint: MachineCheckpoint;
   timeoutMs: number;
+  replicationLog?: Uint8Array;
 }
 
 /** Register a stats SAB for a CRTC (`CentralizedKernelWorker.attachKmsStats`
@@ -342,6 +361,8 @@ export type SharedToWorker =
   | FreezeRequestMessage
   | ThawRequestMessage
   | CheckpointRequestMessage
+  | DrainReplicationLogRequestMessage
+  | ReplicationDivergenceRequestMessage
   | HttpRequestMessage
   | KmsAttachStatsMessage;
 

@@ -117,6 +117,8 @@ export interface InitMessage {
     forkCopy?: ForkAddressSpaceCopy;
     /** Forwarded to KernelConfig.directSyscalls. */
     directSyscalls?: boolean;
+    /** See `BrowserKernelOptions.replication`. */
+    replication?: "record";
     /** Host default pthread slots for process-wasm declarations of -1. */
     defaultThreadSlots?: number;
     /** Bytes Kandelo exchange's `work/` and `outbox/` may hold. */

@@ -1697,6 +1697,58 @@ first record.
 A machine that is destroyed, or a process that is killed, while frozen
 ends each park request: the Worker of the thread stops and resumes nothing.
 
+### Replication log
+
+A restored machine starts from the state of the frozen machine, and then
+reads the clock and the entropy source of its own host. Its tasks compute
+other values than the tasks of the frozen machine, when that machine runs
+on. The replication log (`crates/runtime-core/src/replication.rs`) holds
+those readings, so a copy can receive them again.
+
+1. A machine started with `replication: "record"` writes each clock reading
+   and each run of random bytes that the kernel gives a task to a byte log
+   in kernel memory, with the pid and the tid of that task. The two host
+   imports `host_clock_gettime` and `host_getrandom` are the only source of
+   those values, and the kernel records there. The monotonic reading in the
+   log is the one the task received, after the shift of a restore.
+2. `drainReplicationLog()` moves the recorded bytes to the host. The host
+   does not read them: their format belongs to the kernel. A drain of a
+   frozen machine ends at the freeze, so the next drain holds what the
+   machine reads after a checkpoint of that freeze.
+3. `restore` with a `replicationLog` puts the new kernel in replay and feeds
+   it the log, after `kernel_freeze_restored` has read the clock of the new
+   host. Each task then receives its own readings in their recorded order,
+   and the kernel does not ask the host.
+
+A reading enters the log only when the kernel makes it for a task: while a
+call of that task is bound for dispatch. The kernel also reads the clock
+for itself, for example when a host timer fires and the kernel checks the
+deadlines of parked waits. The count of those reads follows the timers of
+the host, so they go to the host in every mode. A process Worker answers
+`CLOCK_REALTIME` by itself in a machine without a log; in a machine that
+records or replays, that read goes to the kernel.
+
+A task of a replay that asks for a reading the log does not hold next has
+diverged: another clock, random bytes where a clock reading is next, or a
+read past the end of the log. The read fails with `EIO`, and
+`replicationDivergence()` names the first task that diverged.
+
+Limits:
+
+- The log holds no order between tasks and no host event. Input, timer
+  expiry, network bytes and the order in which the kernel serves tasks
+  come from the host of the copy. A task whose reads follow from those
+  diverges.
+- A blocked call that the host tries again reads the clock once for each
+  try, and the count of tries follows the timers of the host.
+- The realtime read that decides the timeout of `mq_timedsend` and
+  `mq_timedreceive` does not pass through the log.
+- A recording holds at most 16 MiB between two drains. A recording that
+  passes the limit drops its log, and each later drain fails.
+- A copy that is restored without a log, by a host without
+  `replication: "record"`, reads its own host: the restore turns the mode
+  of the copy off.
+
 ## Multi-Process Model
 
 ### Task identity allocation

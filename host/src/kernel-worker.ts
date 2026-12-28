@@ -506,6 +506,10 @@ const SCRATCH_SIZE = CH_TOTAL_SIZE;
 
 /** Bytes leased to read a program's last system calls. */
 const SYSCALL_HISTORY_BYTES = 16 * 1024;
+/** The modes of `kernel_replication_set` (crates/runtime-core/src/replication.rs). */
+const REPLICATION_OFF = 0;
+const REPLICATION_RECORD = 1;
+const REPLICATION_REPLAY = 2;
 
 /** Syscall number → name mapping for logging */
 export const SYSCALL_NAMES: Record<number, string> = ABI_SYSCALL_NAMES;
@@ -3401,6 +3405,12 @@ export class CentralizedKernelWorker {
           }
         }
 
+        // A machine that records its replication log records from its first
+        // process (`KernelConfig.replication`).
+        if (this.config.replication === "record") {
+          (instance.exports.kernel_replication_set as (mode: number) => number)(REPLICATION_RECORD);
+        }
+
         // Report the host's processors before any guest can ask how many
         // there are. An older kernel without the export keeps one.
         const cpuCount = this.config.cpuCount;
@@ -4214,6 +4224,13 @@ export class CentralizedKernelWorker {
           reject(new Error(`the kernel did not continue the clock, open the host files again or restore the memory groups (errno ${-status})`));
           return undefined;
         }
+        // The copy holds the replication mode of the frozen machine; this
+        // host decides its own. The kernel has made its restore reads of this
+        // host's clock, so a replay starts at the first read of a task.
+        if (this.#restoreReplicationWithinKernelEntry(entry) < 0) {
+          reject(new Error("the replication log of the restore is not a log this kernel reads"));
+          return undefined;
+        }
         this.#freeze = {
           settle: (failure) => failure === undefined ? resolve() : reject(failure),
           timeout: this.#registerTimeout(() => this.#abandonFreeze(), timeoutMs),
@@ -4232,6 +4249,90 @@ export class CentralizedKernelWorker {
       ptys: [...this.ptyIndexByPid],
       requests: [...this.#machineAnswers].map(([id, { unsent }]) => [id, unsent?.slice() ?? new Uint8Array()]),
     };
+  }
+
+  #restoreReplicationWithinKernelEntry(entry: KernelWorkerEntryContext): number {
+    const replication = this.config.replication;
+    const set = this.#kernelInstanceForEntry(entry).exports.kernel_replication_set as (mode: number) => number;
+    if (replication === undefined || replication === "record") {
+      return set(replication === undefined ? REPLICATION_OFF : REPLICATION_RECORD);
+    }
+    set(REPLICATION_REPLAY);
+    const log = replication.replay;
+    const scratch = this.#requireMainScratchRegion();
+    return scratch.withLease((lease) => {
+      for (let offset = 0; offset < log.byteLength; offset += scratch.capacity) {
+        const length = Math.min(log.byteLength - offset, scratch.capacity);
+        lease.copyFrom(log, 0, offset, length);
+        const status = this.#invokeEntryScratchExport(
+          entry,
+          lease,
+          "kernel_replication_feed",
+          [lease.exportPointer(0, length), length],
+        );
+        if (status < 0) return status;
+      }
+      return 0;
+    });
+  }
+
+  /**
+   * The bytes the machine recorded in its replication log since the last
+   * drain. A drain of a frozen machine ends at the freeze, so the next drain
+   * holds what the machine reads after a checkpoint of that freeze: the log
+   * to give with that checkpoint (`RestoreInit.replicationLog`). Rejects
+   * when the machine does not record, and when the recording passed the
+   * kernel's limit before a drain.
+   */
+  drainReplicationLog(): Promise<Uint8Array> {
+    return new Promise<Uint8Array>((resolve, reject) => {
+      this.#runOrDeferKernelEntry("replication log drain", (entry) => {
+        const scratch = this.#requireMainScratchRegion();
+        const pieces: Uint8Array[] = [];
+        for (;;) {
+          const piece = scratch.withLease((lease) => {
+            const count = this.#invokeEntryScratchExport(
+              entry,
+              lease,
+              "kernel_replication_drain",
+              [lease.exportPointer(0, scratch.capacity), scratch.capacity],
+            );
+            return count < 0 ? count : lease.copyOut(0, count);
+          });
+          if (typeof piece === "number") {
+            reject(new Error(piece === -EINVAL
+              ? "the machine does not record a replication log"
+              : "the replication log passed the kernel's limit before it was drained"));
+            return undefined;
+          }
+          if (piece.byteLength === 0) break;
+          pieces.push(piece);
+        }
+        const log = new Uint8Array(pieces.reduce((length, piece) => length + piece.byteLength, 0));
+        let offset = 0;
+        for (const piece of pieces) {
+          log.set(piece, offset);
+          offset += piece.byteLength;
+        }
+        resolve(log);
+        return undefined;
+      });
+    });
+  }
+
+  /**
+   * The first task of a replaying machine that asked for a reading its
+   * replication log did not hold next, or null when no task has. That
+   * task's read failed with EIO.
+   */
+  replicationDivergence(): Promise<{ pid: number; tid: number } | null> {
+    return new Promise((resolve) => {
+      this.#runOrDeferKernelEntry("replication divergence", (entry) => {
+        const task = (this.#kernelInstanceForEntry(entry).exports.kernel_replication_diverged as () => bigint)();
+        resolve(task < 0n ? null : { pid: Number(task >> 32n), tid: Number(task & 0xffff_ffffn) });
+        return undefined;
+      });
+    });
   }
 
   /**
@@ -11343,7 +11444,9 @@ export class CentralizedKernelWorker {
   }
 
   getWorkerRealtimeClock(): PlatformIO["workerRealtimeClock"] {
-    return this.config.imageBuildDeterminism ? undefined : this.io.workerRealtimeClock;
+    // A task of a recording or replaying machine reads the wall clock in the
+    // kernel, where the replication log holds the reading.
+    return this.config.imageBuildDeterminism || this.config.replication ? undefined : this.io.workerRealtimeClock;
   }
 
   /** The kernel's reader of Wasm files (crates/wasm-artifact). */
