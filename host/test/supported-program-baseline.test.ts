@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { describeWasmArtifactPolicyFailures } from "../src/constants";
+import { artifactPolicyFailures } from "./support/artifact-policy";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { resolveBinary } from "../src/binary-resolver";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
@@ -56,7 +56,7 @@ describe("supported program baseline: unchanged previously compiled programs", (
   afterAll(async () => { await host?.destroy(); });
 
   it("refuses unchanged retired ABI-55 bytes without deleting or restamping them", async () => {
-    expect(describeWasmArtifactPolicyFailures(Uint8Array.from(retired).buffer, { expectedAbi: 56 }))
+    expect(artifactPolicyFailures(retired, { expectedAbi: 56 }))
       .toContain("ABI 55, expected 56");
     await expect(host.spawnFromVfs("/bin/retired-abi55", ["retired-abi55"], {
       ownedJob: { id: "retired-abi55", timeoutMs: 30_000 },

@@ -2,13 +2,9 @@ import { describe, expect, it } from "vitest";
 
 import {
   detectPtrWidth,
-  describeWasmArtifactPolicyFailures,
-  inspectWasmArtifactPolicy,
-  readWasmFunctionImports,
   readWasmImportDescriptors,
-  readWasmImportNames,
-  wasmImportsKernelFork,
 } from "../src/constants";
+import { artifactPolicyFailures } from "./support/artifact-policy";
 
 function uleb(value: number): number[] {
   const bytes: number[] = [];
@@ -72,25 +68,15 @@ describe("fork artifact parsing with recursive GC types", () => {
   it("keeps function type indices aligned across struct and array types", () => {
     const wasm = gcForkImportFixture();
 
-    expect(readWasmImportNames(wasm)).toEqual([
-      "kernel.kernel_fork",
-      "env.gc_table",
-      "env.gc_global",
-      "env.memory",
-    ]);
     expect(readWasmImportDescriptors(wasm)).toEqual([
       { module: "kernel", name: "kernel_fork", kind: "function" },
       { module: "env", name: "gc_table", kind: "table" },
       { module: "env", name: "gc_global", kind: "global" },
       { module: "env", name: "memory", kind: "memory" },
     ]);
-    expect(wasmImportsKernelFork(wasm)).toBe(true);
     expect(detectPtrWidth(wasm)).toBe(8);
 
-    const failures = describeWasmArtifactPolicyFailures(wasm);
-    const inspection = inspectWasmArtifactPolicy(wasm);
-    expect(inspection.failures).toEqual(failures);
-    expect(inspection.functionImports).toEqual(readWasmFunctionImports(wasm));
+    const failures = artifactPolicyFailures(wasm);
     expect(failures.join("\n")).not.toContain("cannot validate");
     expect(failures.join("\n")).not.toContain("non-function type");
     expect(failures).toContain(

@@ -65,18 +65,8 @@ import {
   WPK_FORK_STATIC_ROOT_CATALOG_VERSION,
   WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX,
 } from "../src/generated/abi";
-import {
-  describeWasmArtifactPolicyFailures,
-  inspectWasmArtifactPolicy,
-  extractAbiVersion,
-  wasmContainsLegacyAsyncify,
-  wasmIsRelocatableObject,
-  readWasmCustomSectionNames,
-  readWasmExportNames,
-  readWasmImportNames,
-  wasmHasCompleteForkInstrumentation,
-  wasmImportsKernelFork,
-} from "../src/constants";
+import { extractAbiVersion, readWasmExportDescriptors, readWasmImportDescriptors } from "../src/constants";
+import { artifactPolicyFailures, hasCompleteForkInstrumentation, inspectArtifact } from "./support/artifact-policy";
 import {
   FORK_UNWIND_TAG_IMPORT_MODULE,
   FORK_UNWIND_TAG_IMPORT_NAME,
@@ -795,11 +785,11 @@ describe("extractAbiVersion", () => {
       exports: [{ name: "_start", kind: 0, index: 0 }],
     });
     expect(extractAbiVersion(wasm)).toBeNull();
-    expect(inspectWasmArtifactPolicy(wasm, { expectedAbi: 7 })).toMatchObject({
+    expect(inspectArtifact(wasm, { expectedAbi: 7 })).toMatchObject({
       failures: [],
       abiMarkerMissing: true,
     });
-    expect(inspectWasmArtifactPolicy(wasm).abiMarkerMissing).toBe(false);
+    expect(inspectArtifact(wasm).abiMarkerMissing).toBe(false);
   });
 
   it("reads the i32.const after the ctors-call prefix", () => {
@@ -809,11 +799,11 @@ describe("extractAbiVersion", () => {
       exports: [{ name: "__abi_version", kind: 0, index: 0 }],
     });
     expect(extractAbiVersion(wasm)).toBe(7);
-    expect(inspectWasmArtifactPolicy(wasm, { expectedAbi: 7 })).toMatchObject({
+    expect(inspectArtifact(wasm, { expectedAbi: 7 })).toMatchObject({
       failures: [],
       abiMarkerMissing: false,
     });
-    expect(inspectWasmArtifactPolicy(wasm, { expectedAbi: 8 })).toMatchObject({
+    expect(inspectArtifact(wasm, { expectedAbi: 8 })).toMatchObject({
       failures: ["ABI 7, expected 8"],
       abiMarkerMissing: false,
     });
@@ -901,8 +891,7 @@ describe("wasm artifact policy helpers", () => {
       funcBodies: [abiVersionBody(1)],
       exports: [{ name: "asyncify_start_unwind", kind: 0, index: 0 }],
     });
-    expect(wasmContainsLegacyAsyncify(instrumented)).toBe(true);
-    expect(describeWasmArtifactPolicyFailures(instrumented))
+    expect(artifactPolicyFailures(instrumented))
       .toContain("contains asyncify_");
 
     // A module that only mentions the word, as the kernel's own artifact
@@ -913,8 +902,7 @@ describe("wasm artifact policy helpers", () => {
       funcBodies: [abiVersionBody(1)],
       exports: [{ name: "detector", kind: 0, index: 0 }],
     });
-    expect(wasmContainsLegacyAsyncify(mentionsOnly)).toBe(false);
-    expect(describeWasmArtifactPolicyFailures(mentionsOnly))
+    expect(artifactPolicyFailures(mentionsOnly))
       .not.toContain("contains asyncify_");
   });
 
@@ -932,12 +920,11 @@ describe("wasm artifact policy helpers", () => {
       ],
     });
 
-    expect(readWasmImportNames(wasm)).toEqual([
-      "kernel.kernel_fork",
-      "kernel.kernel_clone",
+    expect(readWasmImportDescriptors(wasm)).toEqual([
+      { module: "kernel", name: "kernel_fork", kind: "function" },
+      { module: "kernel", name: "kernel_clone", kind: "function" },
     ]);
-    expect(readWasmExportNames(wasm)).toContain("wpk_fork_state");
-    expect(wasmImportsKernelFork(wasm)).toBe(true);
+    expect(readWasmExportDescriptors(wasm)).toContainEqual({ name: "wpk_fork_state", kind: "function" });
   });
 
   it("flags fork-capable wasm without the complete instrumentation exports", () => {
@@ -951,8 +938,8 @@ describe("wasm artifact policy helpers", () => {
       ],
     });
 
-    expect(wasmHasCompleteForkInstrumentation(wasm)).toBe(false);
-    const failures = describeWasmArtifactPolicyFailures(wasm, { expectedAbi: 12 });
+    expect(hasCompleteForkInstrumentation(wasm)).toBe(false);
+    const failures = artifactPolicyFailures(wasm, { expectedAbi: 12 });
     expect(failures.some((failure) =>
       failure.startsWith("incomplete wasm-fork-instrument exports; missing ")
       && failure.includes("__wpk_fork_ref_decode_exnref")
@@ -976,13 +963,13 @@ describe("wasm artifact policy helpers", () => {
         "__wpk_fork_module_state_table_dirty_mark",
       ],
     });
-    expect(describeWasmArtifactPolicyFailures(optimized, { expectedAbi: ABI_VERSION }))
+    expect(artifactPolicyFailures(optimized, { expectedAbi: ABI_VERSION }))
       .toEqual([]);
 
     const noCommit = completeForkWasm({
       omitRuntimeImports: ["__wpk_fork_frame_commit"],
     });
-    expect(describeWasmArtifactPolicyFailures(noCommit, { expectedAbi: ABI_VERSION }))
+    expect(artifactPolicyFailures(noCommit, { expectedAbi: ABI_VERSION }))
       .toContain("incomplete fork linked-frame imports; missing env.__wpk_fork_frame_commit");
 
     // A module whose fork-path frames were all optimized away keeps no
@@ -991,22 +978,22 @@ describe("wasm artifact policy helpers", () => {
     const noFrames = completeForkWasm({
       omitRuntimeImports: WPK_FORK_REQUIRED_IMPORTS.map(({ name }) => name),
     });
-    expect(describeWasmArtifactPolicyFailures(noFrames, { expectedAbi: ABI_VERSION }))
+    expect(artifactPolicyFailures(noFrames, { expectedAbi: ABI_VERSION }))
       .toEqual([]);
   });
 
   it("accepts the complete ABI 43 contract for wasm32 and wasm64", () => {
     for (const pointerWidth of [4, 8] as const) {
       const wasm = completeForkWasm({ pointerWidth });
-      expect(wasmHasCompleteForkInstrumentation(wasm)).toBe(true);
-      expect(describeWasmArtifactPolicyFailures(wasm, { expectedAbi: ABI_VERSION })).toEqual([]);
+      expect(hasCompleteForkInstrumentation(wasm)).toBe(true);
+      expect(artifactPolicyFailures(wasm, { expectedAbi: ABI_VERSION })).toEqual([]);
     }
   });
 
   it("rejects the obsolete no-argument process-fork import", () => {
     const wasm = completeForkWasm({ kernelForkParams: [] });
-    expect(wasmHasCompleteForkInstrumentation(wasm)).toBe(false);
-    expect(describeWasmArtifactPolicyFailures(wasm, {
+    expect(hasCompleteForkInstrumentation(wasm)).toBe(false);
+    expect(artifactPolicyFailures(wasm, {
       expectedAbi: ABI_VERSION,
     })).toContain(
       "ABI 43 process-fork import kernel.kernel_fork has the wrong "
@@ -1049,22 +1036,22 @@ describe("wasm artifact policy helpers", () => {
 
     for (const { label, options, diagnostic } of cases) {
       const wasm = completeForkWasm(options);
-      expect(wasmHasCompleteForkInstrumentation(wasm), label).toBe(false);
-      expect(describeWasmArtifactPolicyFailures(wasm).join("\n"), label)
+      expect(hasCompleteForkInstrumentation(wasm), label).toBe(false);
+      expect(artifactPolicyFailures(wasm).join("\n"), label)
         .toContain(diagnostic);
     }
   });
 
   it("requires module-state ownership metadata in the same pointer-width epoch", () => {
     const missing = completeForkWasm({ moduleStatePayloads: [] });
-    expect(describeWasmArtifactPolicyFailures(missing).join("\n"))
+    expect(artifactPolicyFailures(missing).join("\n"))
       .toContain(`missing required ${WPK_FORK_MODULE_STATE_FORMAT_SECTION} descriptor`);
 
     const mismatched = completeForkWasm({
       pointerWidth: 8,
       moduleStatePayloads: [moduleStateDescriptor(4)],
     });
-    expect(describeWasmArtifactPolicyFailures(mismatched).join("\n"))
+    expect(artifactPolicyFailures(mismatched).join("\n"))
       .toContain("pointer width 4 does not match linked frames 8");
   });
 
@@ -1085,8 +1072,8 @@ describe("wasm artifact policy helpers", () => {
     ]);
     const wasm = completeForkWasm({ exceptionCodecPayloads: [descriptor] });
 
-    expect(wasmHasCompleteForkInstrumentation(wasm)).toBe(true);
-    expect(describeWasmArtifactPolicyFailures(wasm, {
+    expect(hasCompleteForkInstrumentation(wasm)).toBe(true);
+    expect(artifactPolicyFailures(wasm, {
       expectedAbi: ABI_VERSION,
     })).toEqual([]);
   });
@@ -1150,7 +1137,7 @@ describe("wasm artifact policy helpers", () => {
     ];
 
     for (const { label, payloads, diagnostic } of cases) {
-      const failures = describeWasmArtifactPolicyFailures(
+      const failures = artifactPolicyFailures(
         completeForkWasm({ exceptionCodecPayloads: payloads }),
       );
       expect(failures.join("\n"), label).toContain(diagnostic);
@@ -1159,21 +1146,21 @@ describe("wasm artifact policy helpers", () => {
 
   it("requires pre-instantiation global recipes and private codec bindings", () => {
     const missingGlobals = completeForkWasm({ importedGlobalsPayloads: [] });
-    expect(describeWasmArtifactPolicyFailures(missingGlobals).join("\n"))
+    expect(artifactPolicyFailures(missingGlobals).join("\n"))
       .toContain(`missing required ${WPK_FORK_IMPORTED_GLOBALS_SECTION} descriptor`);
 
     const missingTables = completeForkWasm({ importedTablesPayloads: [] });
-    expect(describeWasmArtifactPolicyFailures(missingTables).join("\n"))
+    expect(artifactPolicyFailures(missingTables).join("\n"))
       .toContain(`missing required ${WPK_FORK_IMPORTED_TABLES_SECTION} descriptor`);
 
     // The activation global and runtime tables are optional when absent:
     // wasm-opt removes them when no code uses them, and a module cannot use
     // an import it does not declare. Present ones are checked exactly.
     const missingActivation = completeForkWasm({ includeActivationImport: false });
-    expect(describeWasmArtifactPolicyFailures(missingActivation)).toEqual([]);
+    expect(artifactPolicyFailures(missingActivation)).toEqual([]);
 
     const missingResumeTable = completeForkWasm({ includeResumeTable: false });
-    expect(describeWasmArtifactPolicyFailures(missingResumeTable)).toEqual([]);
+    expect(artifactPolicyFailures(missingResumeTable)).toEqual([]);
   });
 
   it("binds duplicate and table64 import recipes one declaration at a time", () => {
@@ -1231,8 +1218,8 @@ describe("wasm artifact policy helpers", () => {
       importedTablesPayloads: [descriptor],
     });
 
-    expect(wasmHasCompleteForkInstrumentation(wasm)).toBe(true);
-    expect(describeWasmArtifactPolicyFailures(wasm, {
+    expect(hasCompleteForkInstrumentation(wasm)).toBe(true);
+    expect(artifactPolicyFailures(wasm, {
       expectedAbi: ABI_VERSION,
     })).toEqual([]);
   });
@@ -1288,7 +1275,7 @@ describe("wasm artifact policy helpers", () => {
 
     for (const { label, options, diagnostic } of cases) {
       expect(
-        describeWasmArtifactPolicyFailures(
+        artifactPolicyFailures(
           completeForkWasm(options),
         ).join("\n"),
         label,
@@ -1356,8 +1343,8 @@ describe("wasm artifact policy helpers", () => {
       importedGlobalsPayloads: [descriptor],
     });
 
-    expect(wasmHasCompleteForkInstrumentation(wasm)).toBe(true);
-    expect(describeWasmArtifactPolicyFailures(wasm, {
+    expect(hasCompleteForkInstrumentation(wasm)).toBe(true);
+    expect(artifactPolicyFailures(wasm, {
       expectedAbi: ABI_VERSION,
     })).toEqual([]);
   });
@@ -1411,7 +1398,7 @@ describe("wasm artifact policy helpers", () => {
 
     for (const { label, options, diagnostic } of cases) {
       expect(
-        describeWasmArtifactPolicyFailures(
+        artifactPolicyFailures(
           completeForkWasm(options),
         ).join("\n"),
         label,
@@ -1460,7 +1447,7 @@ describe("wasm artifact policy helpers", () => {
 
     for (const { label, options, diagnostic } of cases) {
       expect(
-        describeWasmArtifactPolicyFailures(
+        artifactPolicyFailures(
           completeForkWasm(options),
         ).join("\n"),
         label,
@@ -1525,9 +1512,9 @@ describe("wasm artifact policy helpers", () => {
 
     for (const { label, options, diagnostic } of cases) {
       const wasm = completeForkWasm(options);
-      expect(wasmHasCompleteForkInstrumentation(wasm)).toBe(false);
+      expect(hasCompleteForkInstrumentation(wasm)).toBe(false);
       expect(
-        describeWasmArtifactPolicyFailures(wasm).join("\n"),
+        artifactPolicyFailures(wasm).join("\n"),
         label,
       ).toContain(diagnostic);
     }
@@ -1535,15 +1522,15 @@ describe("wasm artifact policy helpers", () => {
 
   it("does not let an ABI 42 artifact masquerade as ABI 43 with a copied capability", () => {
     const wasm = completeForkWasm({ abiVersion: ABI_VERSION - 1 });
-    expect(describeWasmArtifactPolicyFailures(wasm, {
+    expect(artifactPolicyFailures(wasm, {
       expectedAbi: ABI_VERSION,
     })).toContain(`ABI ${ABI_VERSION - 1}, expected ${ABI_VERSION}`);
   });
 
   it("does not let a reentrant legacy loader import carry the ABI 43 safety claim", () => {
     const wasm = completeForkWasm({ includeLegacyDlopenImport: true });
-    expect(wasmHasCompleteForkInstrumentation(wasm)).toBe(false);
-    expect(describeWasmArtifactPolicyFailures(wasm)).toContain(
+    expect(hasCompleteForkInstrumentation(wasm)).toBe(false);
+    expect(artifactPolicyFailures(wasm)).toContain(
       "ABI 43 fork artifact retains reentrant env.__wasm_dlopen; " +
         "rebuild and reinstrument it with the staged loader lowering",
     );
@@ -1551,8 +1538,8 @@ describe("wasm artifact policy helpers", () => {
 
   it("does not let a native start section carry the ABI 43 safety claim", () => {
     const wasm = completeForkWasm({ includeNativeStart: true });
-    expect(wasmHasCompleteForkInstrumentation(wasm)).toBe(false);
-    expect(describeWasmArtifactPolicyFailures(wasm)).toContain(
+    expect(hasCompleteForkInstrumentation(wasm)).toBe(false);
+    expect(artifactPolicyFailures(wasm)).toContain(
       "ABI 43 fork artifact retains 1 native Wasm start section; rebuild and " +
         "reinstrument it so initialization is owned by wpk_fork_module_bootstrap",
     );
@@ -1560,7 +1547,7 @@ describe("wasm artifact policy helpers", () => {
 
   it("does not accept a fork capability without an ABI epoch marker", () => {
     const wasm = completeForkWasm({ includeAbiMarker: false });
-    expect(describeWasmArtifactPolicyFailures(wasm, {
+    expect(artifactPolicyFailures(wasm, {
       expectedAbi: ABI_VERSION,
     })).toContain(
       `ABI ${ABI_VERSION} fork artifact is missing __abi_version; ` +
@@ -1570,16 +1557,16 @@ describe("wasm artifact policy helpers", () => {
 
   it("rejects descriptor and module-memory pointer-width drift", () => {
     const wasm = completeForkWasm({ pointerWidth: 8, memoryPointerWidth: 4 });
-    expect(wasmHasCompleteForkInstrumentation(wasm)).toBe(false);
-    expect(describeWasmArtifactPolicyFailures(wasm)).toContain(
+    expect(hasCompleteForkInstrumentation(wasm)).toBe(false);
+    expect(artifactPolicyFailures(wasm)).toContain(
       "ABI 43 linked-frame descriptor declares an 8-byte pointer but the module memory uses 4-byte addresses",
     );
   });
 
   it("rejects function signatures that drift from the descriptor pointer width", () => {
     const wasm = completeForkWasm({ pointerWidth: 8, exportPointerWidth: 4 });
-    expect(wasmHasCompleteForkInstrumentation(wasm)).toBe(false);
-    expect(describeWasmArtifactPolicyFailures(wasm)).toContain(
+    expect(hasCompleteForkInstrumentation(wasm)).toBe(false);
+    expect(artifactPolicyFailures(wasm)).toContain(
       "ABI 43 wasm-fork-instrument export wpk_fork_abort_begin has the wrong signature; expected (i64) -> ()",
     );
   });
@@ -1592,8 +1579,7 @@ describe("wasm artifact policy helpers", () => {
       exports: [{ name: "__abi_version", kind: 0, index: 1 }],
     });
 
-    expect(wasmImportsKernelFork(wasm)).toBe(false);
-    expect(describeWasmArtifactPolicyFailures(wasm, { expectedAbi: 12 })).toEqual([]);
+    expect(artifactPolicyFailures(wasm, { expectedAbi: 12 })).toEqual([]);
   });
 
   it("flags missing required exports", () => {
@@ -1603,7 +1589,7 @@ describe("wasm artifact policy helpers", () => {
       exports: [{ name: "__abi_version", kind: 0, index: 0 }],
     });
 
-    expect(describeWasmArtifactPolicyFailures(wasm, {
+    expect(artifactPolicyFailures(wasm, {
       expectedAbi: 12,
       requiredExports: ["__abi_version", "kernel_host_adapter_manifest_ptr"],
     })).toEqual([
@@ -1614,7 +1600,7 @@ describe("wasm artifact policy helpers", () => {
   it("flags executable wasm missing the ABI and entrypoint exports", () => {
     const wasm = buildWasm({});
 
-    expect(describeWasmArtifactPolicyFailures(wasm, {
+    expect(artifactPolicyFailures(wasm, {
       expectedAbi: 12,
       requiredExports: ["__abi_version", "_start"],
     })).toEqual([
@@ -1631,10 +1617,7 @@ describe("wasm artifact policy helpers", () => {
       exports: [{ name: "__abi_version", kind: 0, index: 1 }],
     });
 
-    expect(readWasmCustomSectionNames(wasm)).toContain("linking");
-    expect(wasmIsRelocatableObject(wasm)).toBe(true);
-    expect(wasmImportsKernelFork(wasm)).toBe(true);
-    expect(describeWasmArtifactPolicyFailures(wasm, { expectedAbi: 12 })).toEqual([]);
+    expect(artifactPolicyFailures(wasm, { expectedAbi: 12 })).toEqual([]);
   });
 
   it("allows fork imports when an output explicitly disables fork instrumentation", () => {
@@ -1645,7 +1628,7 @@ describe("wasm artifact policy helpers", () => {
       exports: [{ name: "__abi_version", kind: 0, index: 1 }],
     });
 
-    expect(describeWasmArtifactPolicyFailures(wasm, {
+    expect(artifactPolicyFailures(wasm, {
       expectedAbi: 12,
       requireForkInstrumentation: false,
       forbidForkInstrumentation: true,
@@ -1667,7 +1650,7 @@ describe("wasm artifact policy helpers", () => {
       ],
     });
 
-    expect(describeWasmArtifactPolicyFailures(wasm, {
+    expect(artifactPolicyFailures(wasm, {
       expectedAbi: 12,
       requireForkInstrumentation: false,
       forbidForkInstrumentation: true,
@@ -1684,11 +1667,10 @@ describe.skipIf(!existsSync(builtNodeBinary))("built node.wasm artifact policy",
     const bytes = readFileSync(builtNodeBinary);
     const wasm = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
 
-    expect(describeWasmArtifactPolicyFailures(wasm, {
+    expect(artifactPolicyFailures(wasm, {
       expectedAbi: ABI_VERSION,
     })).toEqual([]);
-    expect(wasmContainsLegacyAsyncify(wasm)).toBe(false);
-    expect(readWasmExportNames(wasm).filter((name) => name.startsWith("wpk_fork_"))).not.toEqual([]);
+    expect(hasCompleteForkInstrumentation(wasm)).toBe(true);
   });
 });
 

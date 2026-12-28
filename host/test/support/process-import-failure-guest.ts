@@ -10,6 +10,7 @@ import { CH_RETURN, CH_SIG_SIGNUM, CH_SIG_SI_CODE, CH_SYSCALL } from "../../src/
 import { ProcessImportFailures } from "../../src/process-import-failure";
 import { centralizedWorkerMain } from "../../src/worker-main";
 import { EXIT_RETIRE_SIGNAL_CODE, type WorkerToHostMessage } from "../../src/worker-protocol";
+import { plainProgramFacts } from "./program-facts";
 
 // WHY an empty module: these hand-built guests import no
 // kandelo.syscall-submit version, so the Worker never instantiates the submit
@@ -82,7 +83,7 @@ export async function runWorkerImportGuest(exitMarker = false) {
         }
       },
     } as unknown as Parameters<typeof centralizedWorkerMain>[0], {
-      type: "centralized_init", pid, memory, channelOffset, programBytes, secureExec: false, syscallSubmit: UNUSED_SYSCALL_SUBMIT, forkResumeStatus: new SharedArrayBuffer(4),
+      type: "centralized_init", pid, memory, channelOffset, programBytes, programFacts: plainProgramFacts(new WebAssembly.Module(source)), secureExec: false, syscallSubmit: UNUSED_SYSCALL_SUBMIT, forkResumeStatus: new SharedArrayBuffer(4),
     });
   } finally {
     Atomics.wait = wait;

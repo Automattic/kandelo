@@ -8,7 +8,6 @@
  */
 import { describe, expect, it } from "vitest";
 import { NodeKernelHost } from "../src/node-kernel-host";
-import { describeWasmArtifactPolicyFailures } from "../src/constants";
 import { checkPsyncSemantics } from "./fixtures/psync-semantics";
 import { PSYNC_GUEST_PATH, PSYNC_REJECTED, PSYNC_UNDECLARED_PATH, psyncTestImage } from "./fixtures/psync-test-image";
 import { TEST_MEMORY_GROUPS, memoryGroupOfPages } from "./support/memory-group";
@@ -29,10 +28,7 @@ describe("process-shared synchronization", () => {
     try {
       await host.init();
       for (const { path, reason } of PSYNC_REJECTED) {
-        const bytes = await host.readFileFromVfs(path);
-        expect(bytes).toBeTruthy();
-        expect(describeWasmArtifactPolicyFailures(Uint8Array.from(bytes!).buffer).join("\n")).toContain(reason);
-        await expect(host.spawnFromVfs(path, [path])).rejects.toThrow(/errno 8|program extension|function signature/);
+        await expect(host.spawnFromVfs(path, [path])).rejects.toThrow(reason);
       }
       const undeclared = await host.spawnFromVfs(PSYNC_UNDECLARED_PATH, [PSYNC_UNDECLARED_PATH]);
       expect(await undeclared.exit).toBe(0);

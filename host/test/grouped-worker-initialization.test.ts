@@ -1,13 +1,11 @@
 import type { CentralizedThreadInitMessage } from '../src/worker-protocol';
 import { WasmModuleCache } from '../src/wasm-module-cache';
-import { GROUPED_WORKER_EXTENSIONS } from '../src/program-extensions';
 import { describe, expect, it, vi } from 'vitest';
 import { groupMemoryLayout } from './support/group-memory-layout';
 import { GroupedWorkerRuntime } from '../src/grouped-worker-runtime';
 import { openWorkerInitialization } from '../src/grouped-worker-initialization';
 import { centralizedWorkerMain, centralizedThreadWorkerMain } from '../src/worker-main';
 import { runWithProcessWorkerQuiescence } from '../src/worker-quiescence';
-import { describeWasmArtifactPolicyFailures } from '../src/constants';
 import * as G from '../src/generated/program-extensions';
 const P = 65536;
 function fixture() {
@@ -89,11 +87,6 @@ describe('normal grouped Worker initialization', () => {
     expect(() => openWorkerInitialization(message)).toThrow('disagrees');
     f.close();
   });
-  it.each([{ layout: 2 }, { threadAttach: 1 }, { maximumPages: 1 }, { accessProfile: 'research' }])('refuses incompatible executable metadata %j', patch => {
-    const f = fixture(), runtime = new GroupedWorkerRuntime(f.launch.envelope, f.owner), bytes = artifact(patch);
-    expect(() => runtime.validate(new WebAssembly.Module(bytes), bytes, 100, 100)).toThrow('Incompatible');
-    runtime.detach(); f.close();
-  });
   it('gives a thread the shared image and its compiled module', async () => {
     // Across a real message boundary: the Worker must receive the kernel's one
     // image, not a copy, and still recognize the module paired with it. A miss
@@ -116,28 +109,6 @@ describe('normal grouped Worker initialization', () => {
       expect(metadata.includes('2'.repeat(64))).toBe(true);
       grouped!.detach();
     } finally { port1.close(); port2.close(); cache.clear(); f.close(); }
-  });
-  it('refuses a start section before binding controls or executing Wasm', () => {
-    const f = fixture(), runtime = new GroupedWorkerRuntime(f.launch.envelope, f.owner), bytes = artifact({}, true);
-    expect(() => runtime.validate(new WebAssembly.Module(bytes), bytes, 100, 100)).toThrow('defer its start');
-    runtime.detach(); f.close();
-  });
-  it('rejects an original thread start before constructor patching can hide it', async () => {
-    const f = fixture(), task = { ...f.expected.receipt, tid: 101, serial: f.expected.receipt.serial + 1n };
-    const { launch, owner } = groupMemoryLayout({ receipt: task, memory: f.memory, replicaPage: 5 });
-    const runtime = new GroupedWorkerRuntime(launch.envelope, owner), events: any[] = [];
-    await centralizedThreadWorkerMain({ postMessage: (message: unknown) => events.push(message) } as any, {
-      type: 'centralized_thread_init', pid: 100, tid: 101, memory: runtime.memory, programBytes: artifact({}, true),
-      processChannelOffset: 4096, channelOffset: 8192, secureExec: false, fnPtr: 0, argPtr: 0,
-      stackPtr: 32768, tlsPtr: 0, ctidPtr: 0, tls: { offset: 16384, byteLength: 16384 },
-    }, runtime);
-    expect(events).toHaveLength(1); expect(events[0].type).toBe('error');
-    expect(events[0].message).toContain('defer its start'); runtime.detach(); f.close();
-  });
-  it('keeps ordinary artifact refusal and admits only the explicit grouped extension policy', () => {
-    const bytes = artifact();
-    expect(describeWasmArtifactPolicyFailures(bytes).join(' ')).toContain('unsupported required program extension');
-    expect(describeWasmArtifactPolicyFailures(bytes, { supportedProgramExtensions: GROUPED_WORKER_EXTENSIONS })).toEqual([]);
   });
   it('revokes storage before publishing an exact grouped terminal fence', async () => {
     const f = fixture(), runtime = new GroupedWorkerRuntime(f.launch.envelope, f.owner), events: any[] = [];

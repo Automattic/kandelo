@@ -1997,7 +1997,7 @@ every executable link. Before ABI 47 an executable could leave any symbol
 undefined and the host stubbed unknown imports with a throwing function, so
 configure checks accepted functions Kandelo lacks and programs trapped when
 they first called one. An ABI 47 host refuses to instantiate a program that
-imports anything undeclared from `env` (`host/src/env-imports.ts`), and
+imports anything undeclared from `env` (`crates/wasm-artifact/src/host_imports.rs`), and
 `scripts/check-program-env-imports.sh` surveys built programs for the same
 rule. Both read the fork runtime's imports from the declarations too,
 including `WPK_FORK_GLOBAL_IMPORTS`, the two immutable globals fork
@@ -2739,7 +2739,7 @@ Semantic changes (not visible to the snapshot):
   way. Targets a `posix_spawnp` PATH walk would retry (`ENOENT`, `EACCES`)
   are still refused before any file action.
 - **The fork-instrumentation contract** was still checked by the host's
-  TypeScript (`describeWasmArtifactPolicyFailures`), because
+  TypeScript, because
   `crates/wasm-artifact` did not yet carry the `wpk_fork` decoders. Since host
   adapter 82 the kernel checks it.
 - **The Node host's `execPrograms`, `execProgramBytes` and `onResolveExec`
@@ -5427,5 +5427,22 @@ takes a long record in pieces and returns 0 until it has all of it.
 `kernel_rootfs_prepare_directory`, `kernel_rootfs_rename_file`,
 `kernel_watch_fs_changes`, `kernel_drain_fs_changes` and
 `kernel_fs_changes_pending` are gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 160
+
+The kernel carries the reader of Wasm files (`crates/wasm-artifact`), at
+`kernel_wasm_reader_module32_ptr` and `_len`. The JavaScript hosts ask it once
+for each program what it imports, with which types, and whether it may run, and
+give the answer to every Worker that runs the program. Its interface is
+`wasm_posix_shared::wasm_reader`.
+
+`kernel_set_program_contract(first, second, third, fourth)` tells the kernel the
+32 bytes of its own `kandelo.abi.contract` stamp, before the first program.
+`exec` and `posix_spawn` now fail with `ENOEXEC` for a program that was built
+with another contract, or that imports from `env` what no host provides, and the
+kernel tells the person as for another ABI version. Before, such a program
+replaced the caller and then ended at once.
 
 Programs keep ABI 56. Rebuild the kernel and host together.

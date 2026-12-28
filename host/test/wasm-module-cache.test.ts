@@ -1,3 +1,4 @@
+import { plainProgramFacts } from "./support/program-facts";
 import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -496,8 +497,10 @@ describe("program reflection in the kernel's realm", () => {
   it("keeps a compiled program's imports readable when the engine cannot reflect them", async () => {
     // Safari's JavaScriptCore throws from WebAssembly.Module.imports() for
     // fork artifacts with tag and GC reference imports. Kernel-side policy
-    // must read the imports from the exact bytes the cache compiled.
-    const module = await new WasmModuleCache().programModule(importingModule.slice(0));
+    // must have the imports from the reader of the bytes the cache compiled.
+    const read = vi.fn(() => plainProgramFacts(new WebAssembly.Module(importingModule)));
+    const module = await new WasmModuleCache({ read }).programModule(importingModule.slice(0));
+    expect(read).toHaveBeenCalledOnce();
     const imports = vi.spyOn(WebAssembly.Module, "imports").mockImplementation(() => {
       throw new TypeError("WebAssembly.Module.imports unable to produce import descriptors for the given module");
     });

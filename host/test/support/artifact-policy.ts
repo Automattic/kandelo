@@ -1,0 +1,46 @@
+/**
+ * The program policy (`crates/wasm-artifact`), asked through
+ * `cargo xtask artifact-policy`, for tests that judge artifacts they build.
+ */
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { prepareRuntimeMetadataXtask } from "../../../scripts/package-runtime-file";
+
+const repoRoot = resolve(import.meta.dirname, "../../..");
+
+export interface ArtifactPolicyOptions {
+  expectedAbi?: number;
+  /** In hexadecimal. */
+  expectedAbiContractDigest?: string;
+  requiredExports?: readonly string[];
+  forbiddenExports?: readonly string[];
+  requireForkInstrumentation?: boolean;
+  forbidForkInstrumentation?: boolean;
+}
+
+interface Verdict { failures: string[]; abiMarkerMissing: boolean; complete: boolean }
+
+function ask<Key extends keyof Verdict>(
+  bytes: ArrayBuffer | Uint8Array, mode: "inspect" | "complete", options: ArtifactPolicyOptions = {},
+): Pick<Verdict, Key> {
+  const directory = mkdtempSync(join(tmpdir(), "artifact-policy-"));
+  try {
+    const path = join(directory, "artifact.wasm");
+    writeFileSync(path, bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+    return JSON.parse(execFileSync(
+      prepareRuntimeMetadataXtask(repoRoot), ["artifact-policy", "--requests", "-"],
+      { cwd: repoRoot, encoding: "utf8", input: JSON.stringify([{ path, mode, options }]) },
+    ))[0];
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+export const inspectArtifact = (bytes: ArrayBuffer | Uint8Array, options?: ArtifactPolicyOptions) =>
+  ask<"failures" | "abiMarkerMissing">(bytes, "inspect", options);
+export const artifactPolicyFailures = (bytes: ArrayBuffer | Uint8Array, options?: ArtifactPolicyOptions): string[] =>
+  inspectArtifact(bytes, options).failures;
+export const hasCompleteForkInstrumentation = (bytes: ArrayBuffer | Uint8Array): boolean =>
+  ask<"complete">(bytes, "complete").complete;

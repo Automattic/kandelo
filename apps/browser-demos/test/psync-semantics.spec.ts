@@ -30,7 +30,6 @@ for (const backend of ["ordinary", "memory-group"] as const) {
     await page.goto(`/@fs${directory}/index.html`);
     const result = await page.evaluate(async ({ repository, directory, backend, program, undeclared, rejected }) => {
       const { BrowserKernel } = await import(`/@fs${repository}/host/src/browser-kernel-host.ts`);
-      const { describeWasmArtifactPolicyFailures } = await import(`/@fs${repository}/host/src/constants.ts`);
       const [kernelWasm, vfsImage] = await Promise.all(["kernel.wasm", "rootfs.vfs"].map(async asset => {
         const response = await fetch(`/@fs${directory}/${asset}`);
         if (!response.ok) throw Error(`Could not load ${asset}: ${response.status}`);
@@ -49,14 +48,10 @@ for (const backend of ["ordinary", "memory-group"] as const) {
       try {
         await host.initFromOwnedImage({ kernelWasm, vfsImage });
         for (const { path, reason } of rejected) {
-          const bytes = await host.readFileFromVfs(path);
-          if (!bytes || !describeWasmArtifactPolicyFailures(Uint8Array.from(bytes).buffer).join("\n").includes(reason)) {
-            throw Error(`Expected ${reason} for ${path}`);
-          }
           try {
             await host.spawnFromVfs(path, [path]);
           } catch (error) {
-            if (/errno 8|program extension|function signature/.test(String(error))) continue;
+            if (String(error).includes(reason)) continue;
             throw error;
           }
           throw Error(`Host admitted invalid psync artifact ${path}`);

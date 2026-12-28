@@ -39,7 +39,7 @@
  */
 
 import type { SharedLibraryStats } from "./shared-libraries";
-import { registerWasmModuleReflection } from "./wasm-module-reflection";
+import { bindProgramFacts } from "./program-facts";
 import { isSharedProgramBytes, privateProgramBytes, releaseBytes, type ProgramBytes } from "./program-bytes";
 
 /** Which instantiation shape of a program's bytes a module was compiled for. */
@@ -129,6 +129,8 @@ export interface WasmModuleCacheOptions {
    * original.
    */
   readonly rewrite?: (image: ProgramBytes) => Promise<ArrayBuffer | undefined>;
+  /** Read a program while the engine compiles it. */
+  readonly read?: (program: ProgramBytes) => SharedArrayBuffer;
   readonly retention?: WasmModuleRetentionPolicy;
   readonly now?: () => number;
 }
@@ -206,6 +208,7 @@ function remember(
 export class WasmModuleCache {
   readonly #compile: (bytes: ArrayBuffer) => Promise<WebAssembly.Module>;
   readonly #rewrite: WasmModuleCacheOptions["rewrite"];
+  readonly #read: WasmModuleCacheOptions["read"];
   readonly #retention: WasmModuleRetentionPolicy;
   readonly #now: () => number;
   readonly #entries = new Map<string, WeakEntry>();
@@ -263,6 +266,7 @@ export class WasmModuleCache {
   constructor(options: WasmModuleCacheOptions = {}) {
     this.#compile = options.compile ?? ((bytes) => WebAssembly.compile(bytes));
     this.#rewrite = options.rewrite;
+    this.#read = options.read;
     this.#retention = options.retention ?? DEFAULT_WASM_MODULE_RETENTION;
     this.#now = options.now ?? (() => performance.now());
   }
@@ -280,7 +284,7 @@ export class WasmModuleCache {
       identity,
       // The rewriter's Worker reads the image, and the launch shares it with
       // its own Workers next: make the one shared copy now.
-      () => this.#compileBytes(
+      () => this.#compileProgram(
         this.#rewrite && !isSharedProgramBytes(bytes) ? this.sharedProgramImage(bytes) : bytes,
       ),
     );
@@ -319,13 +323,13 @@ export class WasmModuleCache {
       if (patched !== source) {
         this.#stats.threadCompiles += 1;
         if (source !== programBytes) releaseBytes(source);
-        return this.#compileBytes(patched).finally(() => releaseBytes(patched));
+        return this.#compileBytes(patched).then(({ module }) => module).finally(() => releaseBytes(patched));
       }
       if (source !== programBytes) releaseBytes(source);
       return this.#getOrCompile(
         "program",
         identity,
-        () => this.#compileBytes(programBytes),
+        () => this.#compileProgram(programBytes),
       );
     });
   }
@@ -483,27 +487,28 @@ export class WasmModuleCache {
     return compilation;
   }
 
-  async #compileBytes(bytes: ProgramBytes): Promise<WebAssembly.Module> {
+  async #compileProgram(bytes: ProgramBytes): Promise<WebAssembly.Module> {
+    const { module, facts } = await this.#compileBytes(bytes, this.#read);
+    if (facts) bindProgramFacts(module, facts);
+    return module;
+  }
+
+  async #compileBytes(
+    bytes: ProgramBytes, read?: WasmModuleCacheOptions["read"],
+  ): Promise<{ module: WebAssembly.Module; facts?: SharedArrayBuffer }> {
     const start = this.#now();
     this.#stats.compiles += 1;
     this.#stats.compiledBytes += bytes.byteLength;
     try {
       const source = await this.#rewrite?.(bytes) ?? privateProgramBytes(bytes);
-      let module: WebAssembly.Module;
       try {
-        module = await this.#compile(source);
+        // The engine compiles on its own threads while this one reads.
+        const [module, facts] = await Promise.all([this.#compile(source), (async () => read?.(bytes))()]);
+        return { module, facts };
       } finally {
         // `source` is the caller's own buffer when that one is private.
         if (source !== bytes) releaseBytes(source);
       }
-      // WHY: [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] Safari's
-      // JavaScriptCore compiles fork artifacts, which import an anyref
-      // table, but throws from WebAssembly.Module.imports() on them.
-      // Kernel-side policy (stat cache, psync) reads a program's imports in
-      // this realm, so bind the module to its exact bytes here, as process
-      // workers already do for the modules they compile.
-      registerWasmModuleReflection(module, bytes);
-      return module;
     } catch (error) {
       this.#stats.compileFailures += 1;
       throw error;

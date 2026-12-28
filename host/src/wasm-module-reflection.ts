@@ -8,7 +8,8 @@ import {
 
 interface RegisteredModuleReflection {
   readonly imports: readonly DecodedWasmImportDescriptor[];
-  readonly exports: readonly DecodedWasmExportDescriptor[];
+  /** Without this, the engine is asked. */
+  readonly exports?: readonly DecodedWasmExportDescriptor[];
 }
 
 const registeredReflection = new WeakMap<

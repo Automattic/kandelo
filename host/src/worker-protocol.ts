@@ -1,5 +1,4 @@
 import type { GroupReplicaLaunch } from "./group-memory-transport";
-import type { WasmArtifactPolicyInspection, WasmFunctionImportType } from "./constants";
 import type { ProcessMetadataEntry } from "./process-metadata-entry";
 import type { StatLeaseBinding } from "./stat-lease";
 import type { SyscallSubmitModules } from "./syscall-submit";
@@ -102,6 +101,16 @@ export interface CentralizedWorkerInitMessage {
   /** User program bytes (compiled with channel_syscall.c — no kernel imports).
    * Shared, not copied, for kernel-admitted images; see program-bytes.ts. */
   programBytes: SharedArrayBuffer;
+  /**
+   * What `programBytes` says of itself, read and judged once for all Workers
+   * that run it (program-facts.ts).
+   *
+   * WHY: reading it here parsed the whole program in every Worker. That took a
+   * large program 4 ms or more, and left about 50 MB of garbage for one of
+   * 36 MB. A thread soon blocks in a syscall, and no engine collects the
+   * garbage of a blocked Worker, so every thread kept that memory.
+   */
+  programFacts: SharedArrayBuffer;
   /** Template key for the original program from the owning kernel worker's cache. */
   programTemplateId?: Uint8Array;
   /** Pre-compiled WebAssembly module (avoids recompilation in web workers) */
@@ -164,27 +173,6 @@ export interface CentralizedWorkerInitMessage {
   forkLaunchRootFromCaller?: boolean;
   /** Pointer width: 4 for wasm32, 8 for wasm64. Defaults to 4. */
   ptrWidth?: 4 | 8;
-  /**
-   * Kernel's advertised ABI version (read from its `__abi_version`
-   * export at kernel startup). Worker compares against the program's
-   * own `__abi_version` export and refuses mismatches.
-   */
-  kernelAbiVersion?: number;
-  /**
-   * Kernel's ABI-contract digest (32 bytes, read from the kernel wasm's own
-   * `kandelo.abi.contract` custom section at startup). The worker compares
-   * this against the program's own stamp and refuses a mismatch even when the
-   * ABI version NUMBERS coincide. Uint8Array clones fine across postMessage.
-   * Absent when the kernel build predates the stamp.
-   */
-  kernelAbiContractDigest?: Uint8Array;
-  /**
-   * The kernel host's policy check of `programBytes`, made with this
-   * message's `kernelAbiVersion` and `kernelAbiContractDigest`, which the
-   * Worker uses instead of checking the same bytes again. Absent when the
-   * message carries no `programModule` the check is cached for.
-   */
-  programArtifactPolicy?: WasmArtifactPolicyInspection;
 }
 
 /**
@@ -223,21 +211,11 @@ export interface CentralizedThreadInitMessage {
   /** Per-thread startup arbitration when its process exits during loading. */
   startupPermit?: Int32Array;
   programBytes: SharedArrayBuffer;
+  /** As in `CentralizedWorkerInitMessage`. */
+  programFacts: SharedArrayBuffer;
   /** Template key for the original program before any thread-specific patch. */
   programTemplateId?: Uint8Array;
   programModule?: WebAssembly.Module;
-  /**
-   * The function imports of `programBytes`, from the kernel host's policy
-   * check of them, which runs once per module, when the process starts.
-   * Undefined for a program with no fork support or other extension: the check
-   * reads no list for it, so the thread does.
-   *
-   * WHY: reading them parses the whole program and leaves about 50 MB of
-   * garbage for a 36 MB one. A thread soon blocks in a syscall, and an engine
-   * collects no garbage in a blocked Worker, so every thread kept that memory
-   * for as long as it lived.
-   */
-  programFunctionImports: readonly WasmFunctionImportType[] | undefined;
   /** Absent for a program in a memory group, whose memory is in `grouped`. */
   memory: WebAssembly.Memory;
   /** As in `CentralizedWorkerInitMessage`. */
@@ -257,10 +235,6 @@ export interface CentralizedThreadInitMessage {
   tls: ThreadTlsAllocation;
   /** Pointer width: 4 for wasm32, 8 for wasm64. Defaults to 4. */
   ptrWidth?: 4 | 8;
-  /** See [`CentralizedWorkerInitMessage#kernelAbiVersion`]. */
-  kernelAbiVersion?: number;
-  /** See [`CentralizedWorkerInitMessage#kernelAbiContractDigest`]. */
-  kernelAbiContractDigest?: Uint8Array;
 }
 
 export interface WorkerTerminateMessage {

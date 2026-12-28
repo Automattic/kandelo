@@ -308,6 +308,17 @@ impl DescriptorKind {
         }
     }
 
+    /// As `WebAssembly.Module.imports()` names it.
+    pub fn name(self) -> &'static str {
+        match self {
+            DescriptorKind::Function => "function",
+            DescriptorKind::Table => "table",
+            DescriptorKind::Memory => "memory",
+            DescriptorKind::Global => "global",
+            DescriptorKind::Tag => "tag",
+        }
+    }
+
     fn from_external(kind: ExternalKind) -> DescriptorKind {
         match kind {
             // `FuncExact` is the exact-reference refinement of a function

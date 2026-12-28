@@ -1126,8 +1126,8 @@ dependencies = [
  "runtime-core",
  "rustix",
  "sha2 0.10.9",
+ "wasm-artifact",
  "wasm-posix-shared",
- "wasmparser 0.247.0",
  "wasmtime",
 ]
 
@@ -2510,9 +2510,11 @@ dependencies = [
 name = "wasm-artifact"
 version = "0.1.0"
 dependencies = [
+ "dlmalloc",
  "serde",
  "serde_json",
  "wasm-posix-program-abi",
+ "wasm-posix-shared",
  "wasmparser 0.247.0",
  "wat",
 ]

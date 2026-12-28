@@ -438,7 +438,8 @@ pub extern "C" fn kernel_fork_launch(program: u64, out_ptr: *mut u8, out_len: u3
 /// arguments and environment the process has. Returns its exec request, or a
 /// negated errno if no launch began. The host then makes a program report; the
 /// launch ends with `START` or `DROP`. `DROP` with `EPROTO` means that the
-/// program was built for another program ABI.
+/// program was built for another version of Kandelo, or needs what this one
+/// does not provide.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_launch_first(pid: u32, path_ptr: usize, path_len: usize) -> i32 {
     let begun: Result<u32, Errno> = (|| {

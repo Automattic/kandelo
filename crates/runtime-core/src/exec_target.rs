@@ -3,7 +3,7 @@ extern crate alloc;
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::num::NonZeroU64;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use wasm_posix_shared::flags::{AT_EMPTY_PATH, AT_SYMLINK_NOFOLLOW};
 use wasm_posix_shared::mode::{S_ISGID, S_ISUID};
@@ -936,6 +936,35 @@ impl PassedVersions {
     }
 }
 
+/// The ABI contract of this kernel's build (`kernel_set_program_contract`).
+/// The ABI version can be the same across a change of the program surface; the
+/// contract is not.
+struct Contract {
+    known: AtomicBool,
+    words: [AtomicU64; 4],
+}
+
+static CONTRACT: Contract = Contract { known: AtomicBool::new(false), words: [const { AtomicU64::new(0) }; 4] };
+
+/// Refuse programs built with another contract from now on. To be called once,
+/// before the first program: versions that passed are not checked again.
+pub fn set_program_contract(contract: [u8; 32]) {
+    for (word, bytes) in CONTRACT.words.iter().zip(contract.as_chunks::<8>().0) {
+        word.store(u64::from_le_bytes(*bytes), Ordering::Relaxed);
+    }
+    CONTRACT.known.store(true, Ordering::Release);
+}
+
+pub(crate) fn program_contract() -> Option<[u8; 32]> {
+    CONTRACT.known.load(Ordering::Acquire).then(|| {
+        let mut contract = [0; 32];
+        for (bytes, word) in contract.as_chunks_mut::<8>().0.iter_mut().zip(&CONTRACT.words) {
+            *bytes = word.load(Ordering::Relaxed).to_le_bytes();
+        }
+        contract
+    })
+}
+
 fn admit_profile(
     proc: &Process,
     owner_pid: u32,
@@ -956,31 +985,35 @@ fn admit_profile(
     if version.is_some_and(|version| PASSED.contains(version, grouped)) {
         return Ok(Admission::Program);
     }
+    let contract = program_contract();
     let policy = wasm_artifact::ArtifactPolicy {
         expected_abi: Some(expected_abi),
+        expected_abi_contract_digest: contract.as_ref().map(|contract| &contract[..]),
         // An unlinked object has not been instrumented, so the contract does
         // not apply to it; it fails as an executable for other reasons.
         fork_contract: wasm_artifact::ForkContractCheck::UnlessRelocatableObject,
         ..wasm_artifact::ArtifactPolicy::default()
     };
-    let report = if grouped {
-        match wasm_artifact::read_artifact_facts(bytes) {
-            Ok(facts) => wasm_artifact::grouped_memory::describe_failures(bytes, &facts, &policy),
-            Err(error) => wasm_artifact::policy::ArtifactPolicyReport {
-                failures: alloc::vec![error.0],
-                ..Default::default()
-            },
+    let failures = match wasm_artifact::read_artifact_facts(bytes) {
+        Ok(facts) => {
+            let report = if grouped {
+                wasm_artifact::grouped_memory::describe_failures(bytes, &facts, &policy)
+            } else {
+                wasm_artifact::policy::describe_facts_policy_failures(bytes, &facts, &policy)
+            };
+            let mut failures = report.failures;
+            failures.extend(wasm_artifact::host_imports::needs(&facts).map(|needs| alloc::format!("the program {needs}")));
+            failures
         }
-    } else {
-        wasm_artifact::describe_artifact_policy_failures(bytes, &policy)
+        Err(error) => alloc::vec![error.0],
     };
-    if report.failures.is_empty() {
+    if failures.is_empty() {
         if let Some(version) = version {
             PASSED.insert(version, grouped);
         }
         Ok(Admission::Program)
     } else {
-        Ok(Admission::Refused(report.failures))
+        Ok(Admission::Refused(failures))
     }
 }
 

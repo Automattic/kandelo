@@ -13,6 +13,6 @@ process-runtime = { path = "../process-runtime" }
 rustix = { version = "1", features = ["fs"] }
 runtime-core = { path = "../runtime-core" }
 sha2 = "0.10"
+wasm-artifact = { path = "../wasm-artifact" }
 wasm-posix-shared = { path = "../shared" }
-wasmparser = "0.247"
 wasmtime = { version = "48", default-features = false, features = ["anyhow", "cranelift", "runtime", "std", "threads", "gc", "gc-drc"] }

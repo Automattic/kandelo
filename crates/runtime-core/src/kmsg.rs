@@ -634,7 +634,8 @@ pub enum KlogSite {
     ProtectionNotEnforced,
     /// The Wasm engine reported an indirect call signature mismatch or null target.
     WasmIndirectCallTrap,
-    /// A program that was built for another version of Kandelo did not start.
+    /// A program that was built for another version of Kandelo, or needs what
+    /// this one lacks, did not start.
     ProgramOfOtherVersion,
 }
 

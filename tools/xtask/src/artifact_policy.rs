@@ -8,12 +8,10 @@
 //!
 //! `xtask artifact-policy --requests <FILE|->` reads a JSON array of requests
 //! and prints a JSON array of results in the same order. A request is
-//! `{ "path", "mode", "options" }`: `mode` is `inspect` (the policy, as
-//! `inspectWasmArtifactPolicy` in `host/src/constants.ts`), `contract` (the
-//! fork-artifact contract alone) or `complete` (whether the file is completely
-//! fork-instrumented). `options` uses the TypeScript option names. The
-//! differential test `host/test/artifact-policy-parity.test.ts` drives this
-//! form to compare the Rust policy with the TypeScript one.
+//! `{ "path", "mode", "options" }`: `mode` is `inspect` (the policy),
+//! `contract` (the fork-artifact contract alone) or `complete` (whether the
+//! file is completely fork-instrumented). The host's tests judge the artifacts
+//! that they build in this form (`host/test/support/artifact-policy.ts`).
 
 use std::fs;
 use std::io::Read;

@@ -323,6 +323,45 @@ pub fn declares_psync(bytes: &[u8]) -> bool {
     false
 }
 
+/// The version of the process-owned loader (`kandelo.loader.v<N>`) that the
+/// program imports. Admission refuses one that imports two.
+pub fn loader_version(facts: &ArtifactFacts) -> Option<u8> {
+    let imports = |module: &str, name: &str| {
+        facts.function_import_entries.iter().any(|entry| entry.module == module && entry.name == name)
+    };
+    if imports(loader3::MODULE, loader3::IMPORT) {
+        Some(3)
+    } else if imports(loader2::MODULE, loader2::IMPORT) {
+        Some(2)
+    } else if imports(loader::MODULE, loader::IMPORT) {
+        Some(1)
+    } else {
+        None
+    }
+}
+
+/// Whether the host generates the code that resumes the program's guest-local
+/// continuations, and the program has no part in a fork.
+pub fn resumes_continuations_alone(facts: &ArtifactFacts) -> bool {
+    let imports = |module: &str| facts.import_descriptors.iter().any(|entry| entry.module == module);
+    imports(continuation_resume::MODULE)
+        || ((imports(continuation_resume2::MODULE) || imports(continuation_resume3::MODULE))
+            && !imports(fork_resume::MODULE))
+}
+
+/// Whether a program that loads libraries suspends guest-local continuations
+/// (the SDK's fibers), with or without a fork path.
+///
+/// A program built with `--resume replay` says so only by the capture kind it
+/// exports, and one built before `kandelo.continuation-library.v1` not at all.
+pub fn suspends_continuations(facts: &ArtifactFacts) -> bool {
+    facts.import_descriptors.iter().any(|entry| {
+        [continuation_resume::MODULE, continuation_resume2::MODULE, continuation_resume3::MODULE]
+            .contains(&entry.module.as_str())
+            || (entry.module == fork_resume::MODULE && entry.name == fork_resume::CONTINUATION_SITES)
+    }) || facts.exports.contains_key(continuation_library::KIND)
+}
+
 pub fn describe_failures(facts: &ArtifactFacts, supported: &[&str]) -> Vec<String> {
     let mut failures = Vec::new();
     let imports_module = |module: &str| {

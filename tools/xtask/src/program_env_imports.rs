@@ -21,35 +21,11 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use wasm_posix_shared::abi;
 use wasmparser::{Encoding, Parser, Payload};
 
 /// Names a program may import from `env`.
 pub(crate) fn allowed_env_imports() -> BTreeSet<&'static str> {
-    let mut allowed: BTreeSet<&'static str> =
-        abi::HOST_ENV_IMPORTS.iter().map(|import| import.name).collect();
-    for import in abi::WPK_FORK_REQUIRED_IMPORTS {
-        if import.module == "env" {
-            allowed.insert(import.name);
-        }
-    }
-    for import in abi::WPK_FORK_REQUIRED_TABLE_IMPORTS {
-        if import.module == "env" {
-            allowed.insert(import.name);
-        }
-    }
-    for import in abi::WPK_FORK_GLOBAL_IMPORTS {
-        if import.module == "env" {
-            allowed.insert(import.name);
-        }
-    }
-    if abi::WPK_FORK_UNWIND_TAG_IMPORT_MODULE == "env" {
-        allowed.insert(abi::WPK_FORK_UNWIND_TAG_IMPORT_NAME);
-    }
-    // `env.__wpk_fork_boundary`: imported only by a module with boundary
-    // functions, so it is not among the required imports.
-    allowed.insert(abi::WPK_FORK_BOUNDARY_IMPORT);
-    allowed
+    wasm_artifact::host_imports::provided().map(|(name, _)| name).collect()
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -158,6 +134,7 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use wasm_posix_shared::abi;
 
     fn leb(mut value: usize, out: &mut Vec<u8>) {
         loop {

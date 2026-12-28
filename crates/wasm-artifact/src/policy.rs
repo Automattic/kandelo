@@ -19,6 +19,11 @@ use crate::facts::{read_artifact_facts, ArtifactFacts};
 /// ask this question". A caller that knows less — a resolver that has no live
 /// kernel to name an epoch, say — asks fewer questions rather than a weaker
 /// version of the same one.
+/// What to say of a program whose ABI contract is not the kernel's, after its
+/// name.
+pub const OTHER_CONTRACT: &str = "was built for another version of Kandelo (its program ABI has the \
+    same number but not the same contents). Build it again, or install a current copy.";
+
 #[derive(Debug, Default, Clone)]
 pub struct ArtifactPolicy<'a> {
     /// The ABI epoch the artifact must declare, when the caller knows it.
@@ -68,6 +73,8 @@ pub struct ArtifactPolicyReport {
     pub warnings: Vec<String>,
     /// The policy named an ABI epoch and the artifact declares none.
     pub abi_marker_missing: bool,
+    /// The ABI epoch the artifact declares.
+    pub declared_abi: Option<i32>,
 }
 
 impl ArtifactPolicyReport {
@@ -150,10 +157,7 @@ pub fn describe_facts_policy_failures_with_extensions(
                 crate::ABI_CONTRACT_SECTION
             )),
             Some(actual) if !digests_equal(actual, expected_digest) => {
-                report.failures.push(String::from(
-                    "ABI contract digest mismatch — guest built against a different ABI \
-                     snapshot than the running kernel; rebuild the guest",
-                ))
+                report.failures.push(format!("the program {OTHER_CONTRACT}"))
             }
             Some(_) => {}
         }
@@ -189,6 +193,7 @@ pub fn describe_facts_policy_failures_with_extensions(
 
     let has_fork_surface = facts.has_fork_artifact_surface();
     report.abi_marker_missing = policy.expected_abi.is_some() && declared_abi.is_none();
+    report.declared_abi = declared_abi;
 
     // The fork capability bits name an ABI-epoch contract. Without the marker,
     // copied capability metadata could make a previous epoch's transform look

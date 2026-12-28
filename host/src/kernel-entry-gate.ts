@@ -1187,6 +1187,8 @@ export type KernelHostAdapterManifestScalarExport =
   | "kernel_fork_resume_module32_len"
   | "kernel_net_gateway_module32_ptr"
   | "kernel_net_gateway_module32_len"
+  | "kernel_wasm_reader_module32_ptr"
+  | "kernel_wasm_reader_module32_len"
   // [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] And below.
   | "kernel_retirement_checks_module32_ptr"
   | "kernel_retirement_checks_module32_len";
@@ -1220,6 +1222,8 @@ export function readValidatedKernelHostAdapterManifestScalar(
     && exportName !== "kernel_fork_resume_module32_len"
     && exportName !== "kernel_net_gateway_module32_ptr"
     && exportName !== "kernel_net_gateway_module32_len"
+    && exportName !== "kernel_wasm_reader_module32_ptr"
+    && exportName !== "kernel_wasm_reader_module32_len"
     && exportName !== "kernel_retirement_checks_module32_ptr"
     && exportName !== "kernel_retirement_checks_module32_len"
   ) {

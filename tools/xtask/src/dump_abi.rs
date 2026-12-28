@@ -3945,6 +3945,16 @@ pub(crate) fn render_ts_module() -> String {
     }
     out.push('\n');
 
+    out.push_str("/** The reader of Wasm files (wasm_posix_shared::wasm_reader). */\n");
+    for (name, value) in [
+        ("VERSION", u64::from(shared::wasm_reader::VERSION)),
+        ("INITIAL_PAGES", shared::wasm_reader::INITIAL_PAGES),
+        ("MAX_PAGES", shared::wasm_reader::MAX_PAGES),
+    ] {
+        out.push_str(&format!("export const WASM_READER_{name} = {value} as const;\n"));
+    }
+    out.push('\n');
+
     out.push_str("/** The network gateway module (wasm_posix_shared::net_gateway). */\n");
     for (name, value) in [
         ("INITIAL_PAGES", shared::net_gateway::INITIAL_PAGES),
