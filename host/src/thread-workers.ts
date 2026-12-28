@@ -16,6 +16,7 @@ import {
   DeferredWorkerHandle,
   type WorkerAbsence,
 } from "./deferred-worker-handle";
+import { WORKER_LEFT } from "./generated/abi";
 import type { HostDiagnostic } from "./host-diagnostic";
 import { retryKernelEntryResult, retryKernelEntryResultForGeneration } from "./kernel-entry-retry";
 import {
@@ -33,13 +34,12 @@ import {
   hostProcessFailureExitStatus,
   observeWasmIndirectCallTrap,
   unknownFailureNote,
-  type WasmIndirectCallTrap,
 } from "./trap-signals";
 import type { WorkerHandle } from "./worker-adapter";
+import type { WorkerFailure } from "./worker-failure";
 import { patchWasmForThread } from "./worker-main";
 import type {
   CentralizedThreadInitMessage,
-  WorkerErrorMessage,
   WorkerToHostMessage,
 } from "./worker-protocol";
 import {
@@ -56,9 +56,6 @@ export interface ThreadWorker extends ProgramThreadWorker {
   readonly startupPermit: Int32Array;
   readonly workerAbsence: WorkerAbsence;
   readonly workerQuiescence: WorkerQuiescence;
-  readonly execRetirement: WorkerQuiescence;
-  /** Settled when worker-main reports the thread left the guest by exiting. */
-  readonly threadExit: WorkerQuiescence;
   readonly readiness: ReturnType<typeof createThreadWorkerReadiness>;
   termination?: Promise<void>;
 }
@@ -213,8 +210,6 @@ export class ThreadWorkers<Image extends ThreadedImage> {
       workerAbsence: createWorkerAbsence(worker, () =>
         host.observations.threadAbsent(image, launched)),
       workerQuiescence: createWorkerQuiescence(),
-      execRetirement: createWorkerQuiescence(),
-      threadExit: createWorkerQuiescence(),
       readiness: createThreadWorkerReadiness(),
     };
     const roster = this.#threads.get(pid) ?? [];
@@ -295,42 +290,30 @@ export class ThreadWorkers<Image extends ThreadedImage> {
     const { tid, worker } = thread;
     const isCurrent = () => !host.intentionallyTerminated.has(worker) && isCurrentImage();
 
-    const fail = (
-      reason: string,
-      awaitQuiescence: boolean,
-      trap?: WasmIndirectCallTrap,
-      importFailureTrap?: WorkerErrorMessage["importFailureTrap"],
-    ): void => {
-      if (!isCurrent()) {
-        void end();
-        return;
+    /** The thread is done with the program. The kernel says whether it or its
+     * process had ended, or failed. */
+    const left = async (failure: WorkerFailure | undefined): Promise<void> => {
+      if (!isCurrent()) return end();
+      const { cause = "workerLost", message = "returned without an exit", trap } = failure ?? {};
+      const space = addressSpaceOf(image);
+      const meaning = await retryKernelEntryResult(() =>
+        kernel.workerLeft(pid, space, tid, failure?.cause, cloneWaits && !thread.readiness.settled));
+      if (meaning !== WORKER_LEFT.expected && isCurrent()) {
+        const failed = meaning === WORKER_LEFT.failed;
+        host.reportDiagnostic({
+          pid,
+          status: failed ? hostProcessFailureExitStatus(cause) : undefined,
+          source: "thread worker failure",
+          message: `[kernel-worker] pid=${pid} tid=${tid}: ${message}${failed ? unknownFailureNote(cause) : ""}`,
+        });
+        if (failed) {
+          void host.programs.failed(pid, image, cause, hostProcessFailureExitStatus(cause), trap, "signal");
+        } else {
+          kernel.finalizeThreadExit(pid, tid, thread.channelOffset);
+          thread.readiness.fail(new Error(message.split("\n", 1)[0]));
+        }
       }
-      const failure = importFailureTrap ?? reason;
-      const note = unknownFailureNote(failure);
-      // A Worker that could not get as far as the thread's function, for a
-      // reason that is no trap: no guest code ran, so the clone can still
-      // fail. Any other loss of a thread is one the program cannot see, and
-      // its other threads would wait for it forever, so the program ends.
-      const neverRan = note !== "" && cloneWaits && !thread.readiness.settled;
-      const cause = classifiedFailureCauseOrFallback(failure);
-      const status = hostProcessFailureExitStatus(cause);
-      host.reportDiagnostic({
-        pid,
-        status: neverRan ? undefined : status,
-        source: "thread worker failure",
-        message: `[kernel-worker] pid=${pid} tid=${tid}: ${reason}${neverRan ? "" : note}`,
-      });
-      // Before any kernel entry for this thread: a Worker that died holding
-      // the kernel lock would make that entry wait forever.
-      if (kernel.failIfDirectWorkerHeldLock(pid, addressSpaceOf(image), tid)) {
-        void end();
-        return;
-      }
-      // Without this a pthread_join of the thread would wait forever.
-      kernel.finalizeThreadExit(pid, tid, thread.channelOffset);
-      if (neverRan) thread.readiness.fail(new Error(reason.split("\n", 1)[0]));
-      if (!awaitQuiescence) void end();
-      if (!neverRan) void host.programs.failed(pid, image, cause, status, trap, "signal");
+      return end();
     };
 
     kernel.sharedLibraries.listen(worker, (library) => {
@@ -342,27 +325,21 @@ export class ThreadWorkers<Image extends ThreadedImage> {
       const message = raw as WorkerToHostMessage;
       if (message.type === "thread_ready" && message.pid === pid && message.tid === tid) {
         thread.readiness.ready();
-      } else if (message.type === "exec_retired" && message.tid === tid) {
-        thread.execRetirement.settle();
-      } else if (message.type === "thread_exit") {
-        thread.threadExit.settle();
-        // `memory_quiescent` follows once worker-main has returned. Ending the
-        // Worker here would lose that proof.
-        if (!isCurrent()) void end();
       } else if (message.type === "memory_quiescent" && message.tid === tid) {
         if (message.pid === pid) host.observations.threadQuiescent(image, thread);
         thread.workerQuiescence.settle();
-        void end();
-      } else if (message.type === "error") {
-        fail(message.message ?? "thread error", true, message.wasmIndirectCallTrap, message.importFailureTrap);
+        void left(message.failure);
       } else if (message.type === "vm_interrupt_timer") {
         if (isCurrent() && message.pid === pid) host.handleVmInterruptTimer(message, pid, image);
       } else if (message.type === "fork_resume_connect") {
         kernel.connectForkResume(message);
       }
     });
-    worker.on("error", (error: Error) =>
-      fail(`worker error: ${error.message ?? error}`, false, observeWasmIndirectCallTrap(error)));
+    worker.on("error", (error: Error) => void left({
+      message: `worker error: ${error.message ?? error}`,
+      cause: classifiedFailureCauseOrFallback(error),
+      trap: observeWasmIndirectCallTrap(error),
+    }));
   }
 
   #remove(pid: number, thread: ThreadWorker): void {

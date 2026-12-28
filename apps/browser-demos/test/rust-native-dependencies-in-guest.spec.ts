@@ -22,7 +22,7 @@ test("guest Rust reports native dependency execution and compiler limits", async
   const expectCompilerStackLimit = browserName === "webkit";
   const stackDiagnostic = expectCompilerStackLimit ? page.waitForEvent("console", {
     predicate: message => message.type() === "error" &&
-      /Thread worker failed: Maximum call stack size exceeded\./.test(message.text()),
+      /Thread \d+ of process \d+ failed: Maximum call stack size exceeded\./.test(message.text()),
     timeout: 600_000,
   }) : null;
   // Retain the original assertion failure if evaluation fails first.

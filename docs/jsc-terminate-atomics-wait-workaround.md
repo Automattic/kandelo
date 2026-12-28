@@ -118,9 +118,10 @@ runtime. Committed
 normal exit must also bypass guest deallocators, whose syscalls would otherwise
 park on a channel already closed by Rust. Pthread exit still releases host-side
 replication locks needed by the surviving process. Both main
-and pthread worker boundaries recognize terminal traps, avoid executing
-guest deallocators on the retired image, and report `exec_retired` before the
-entry wrapper reports `memory_quiescent`. The containing browser's destroy
+and pthread Workers run no guest deallocators once their thread has trapped.
+They do not look for the reason: `memory_quiescent` says how the thread left,
+and the kernel says whether that was a failure
+(`runtime_core::worker_left`). The containing browser's destroy
 deadline must also cover the worker's cleanup phases; its 15-second bound
 allows the existing exec, process, framebuffer and PCM drains to finish.
 

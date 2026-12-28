@@ -15,7 +15,7 @@ use anyhow::{Context, Result, bail, ensure};
 use sha2::{Digest, Sha256};
 use wasm_posix_shared::abi::{
     HOST_ADAPTER_MANIFEST_MAGIC, HOST_ADAPTER_MANIFEST_SIZE, HOST_ADAPTER_VERSION,
-    HostAdapterManifest, extended_syscalls::SYS_CLONE, serve_call, host_intercepted::{SYS_EXECVE, SYS_EXECVEAT, SYS_FORK, SYS_SPAWN, SYS_VFORK},
+    HostAdapterManifest, HostProcessFailure, WasmIndirectCallTrap, extended_syscalls::SYS_CLONE, serve_call, worker_left, host_intercepted::{SYS_EXECVE, SYS_EXECVEAT, SYS_FORK, SYS_SPAWN, SYS_VFORK},
 };
 use wasm_posix_shared::program_control::{Record, effect, fact};
 use wasm_posix_shared::{
@@ -806,13 +806,10 @@ impl Machine {
     /// A thread has left the guest.
     fn thread_ended(&mut self, tid: u32, result: Result<()>) -> Result<()> {
         let pid = self.tasks.process(tid)?;
+        if !self.programs[&pid].over {
+            self.judge_end(pid, tid, result)?;
+        }
         if self.programs[&pid].over {
-            // It was made to trap where it waited.
-            if let Err(error) = result
-                && error.downcast_ref::<Trap>() != Some(&Trap::UnreachableCodeReached)
-            {
-                return Err(error);
-            }
             self.tasks.ended(tid)?;
             if !self.tasks.any_of(pid) {
                 self.store.data_mut().guests.remove(&pid);
@@ -824,15 +821,33 @@ impl Machine {
             }
             return Ok(());
         }
-        result.with_context(|| format!("guest thread {tid} failed"))?;
-        ensure!(tid != pid, "guest returned before publishing exit_group");
-        // The kernel clears the thread's word and wakes who joins it.
-        let word: i64 = self.call("kernel_thread_exit", (pid, tid, 1))?;
-        ensure!(word >= 0, "thread {tid} exit returned {word}");
         if let Some(slot) = self.tasks.ended(tid)? {
             self.checked("kernel_give_back_thread_slot", (pid, slot, 1))?;
         }
         Ok(())
+    }
+
+    /// Tell the kernel how thread `tid` left the program that `pid` runs, and end
+    /// the program if that was a failure.
+    fn judge_end(&mut self, pid: u32, tid: u32, result: Result<()>) -> Result<()> {
+        if result.is_ok() && tid != pid {
+            // The kernel clears the thread's word and wakes who joins it.
+            let word: i64 = self.call("kernel_thread_exit", (pid, tid, 1))?;
+            ensure!(word >= 0, "thread {tid} exit returned {word}");
+            return Ok(());
+        }
+        let failure = result.as_ref().err().map(|error| failure_of(error));
+        let cause = failure.map_or(0, |(cause, _)| cause as u32);
+        if self.checked("kernel_worker_left", (pid, tid, cause, 0u32))? != worker_left::FAILED {
+            return Ok(());
+        }
+        match &result {
+            Ok(()) => eprintln!("host-native: process {pid} returned without an exit"),
+            Err(error) => eprintln!("host-native: thread {tid} of process {pid} failed: {error:#}"),
+        }
+        let (cause, trap) = failure.unwrap_or((HostProcessFailure::WorkerLost, 0));
+        self.checked("kernel_mark_process_failed", (pid, cause as u32, trap))?;
+        self.process_ended(pid)
     }
 
     /// The first program ended, and the machine with it.
@@ -855,6 +870,29 @@ impl Machine {
         }
         Ok(())
     }
+}
+
+/// What `error` says about the thread that it stopped: the failure, and the
+/// `WasmIndirectCallTrap` or 0.
+fn failure_of(error: &anyhow::Error) -> (HostProcessFailure, u32) {
+    use HostProcessFailure::*;
+    let cause = match error.downcast_ref::<Trap>() {
+        Some(
+            Trap::StackOverflow | Trap::MemoryOutOfBounds | Trap::HeapMisaligned | Trap::TableOutOfBounds,
+        ) => MemoryFault,
+        Some(Trap::IntegerOverflow | Trap::IntegerDivisionByZero | Trap::BadConversionToInteger) => {
+            ArithmeticTrap
+        }
+        Some(Trap::BadSignature) => {
+            return (IllegalInstruction, WasmIndirectCallTrap::SignatureMismatch as u32);
+        }
+        Some(Trap::IndirectCallToNull) => {
+            return (IllegalInstruction, WasmIndirectCallTrap::NullOrSignatureMismatch as u32);
+        }
+        Some(Trap::UnreachableCodeReached) => IllegalInstruction,
+        _ => WorkerLost,
+    };
+    (cause, 0)
 }
 
 pub fn call<P: WasmParams, R: WasmResults>(

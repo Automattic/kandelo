@@ -50,7 +50,7 @@ it('unwinds the Worker when exec retires the request it waited on', () => {
     return 'ok';
   });
   expect(() => channel.publishAndWait()).toThrow(WebAssembly.RuntimeError);
-  // The marker stays for the Worker boundary, which reports exec_retired.
+  // The marker stays until the Worker is done (`forgetToLeave`).
   expect(view.getUint32(64 + CH_SIG_SI_CODE, true))
     .toBe(MEMORY_GROUP_PROTOCOL.completion.retirement_codes.exec);
 });

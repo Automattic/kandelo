@@ -586,7 +586,7 @@ test("vfork releases its browser parent after trap and signal", async ({
   // rejecting any extra page, request, or lifecycle error.
   expect(runtimeErrors).toHaveLength(1);
   expect(runtimeErrors[0]).toMatch(
-    /console: \[process-worker\] Kernel worker failed:.*unreachable/is,
+    /console: \[process-worker\] Process \d+ failed:.*unreachable/is,
   );
   expectOrdered(result.stdout, [
     "CHILD_BEFORE_TRAP",
@@ -600,7 +600,7 @@ test("vfork releases its browser parent after trap and signal", async ({
   expect(result.diagnostics).toHaveLength(1);
   expect(result.diagnostics[0]).toMatchObject({
     status: 132,
-    source: "worker-main error message",
+    source: "process worker failure",
   });
   expect(result.diagnostics[0].message).toMatch(/unreachable/i);
 });

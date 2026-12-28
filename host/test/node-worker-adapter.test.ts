@@ -309,7 +309,7 @@ describe("Node Worker code cache", () => {
     const launch = async (isForkChild: boolean) => {
       const handle = adapter.createWorker({ type: "centralized_init", pid: 7, isForkChild });
       handles.push(handle);
-      await expect(waitForMessage(handle)).resolves.toEqual({ type: "memory_quiescent", pid: 7 });
+      await expect(waitForMessage(handle)).resolves.toMatchObject({ type: "memory_quiescent", pid: 7 });
     };
     try {
       await launch(false);

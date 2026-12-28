@@ -7,7 +7,8 @@ export class ProcessImportFailures {
   private firstFailure: { readonly error: unknown } | undefined;
 
   constructor(
-    private readonly isRetirementTrap: (error: unknown) => boolean,
+    /** Whether the thread made its exit call. The trap that ends it then is no failure. */
+    private readonly hasExited: () => boolean,
   ) {}
 
   get diagnostic(): { readonly error: unknown } | undefined {
@@ -26,15 +27,7 @@ export class ProcessImportFailures {
       try {
         result = Reflect.apply(implementation, this, args);
       } catch (error) {
-        if (!failures.diagnostic && error instanceof WebAssembly.RuntimeError) {
-          let retiring = false;
-          try {
-            retiring = failures.isRetirementTrap(error);
-          } catch {
-            // A retired mapping may be unreadable. Keep the original failure.
-          }
-          if (retiring) return trapProcessWorker();
-        }
+        if (!failures.diagnostic && failures.hasExited()) return trapProcessWorker();
         return failures.trap(error);
       }
       // A nested Wasm call can trap inside a loader transaction that rolls

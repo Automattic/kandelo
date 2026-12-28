@@ -119,7 +119,7 @@ sw.onmessage = (e: MessageEvent) => {
   if (stopped) {
     // A spare's prepared kernel instance is still registered here.
     await runWithProcessWorkerQuiescence(sw, { pid: stopped.pid,
-      ...(stopped.tid === stopped.pid ? {} : { tid: stopped.tid }), memoryGroup: stopped }, async () => {}, () => {},
+      ...(stopped.tid === stopped.pid ? {} : { tid: stopped.tid }), memoryGroup: stopped }, async () => undefined, () => {},
       drainFor(() => [preparedKernelMemory()]));
     return;
   }
@@ -145,7 +145,7 @@ sw.onmessage = (e: MessageEvent) => {
       { pid: init.pid, ...(grouped ? { memoryGroup: grouped.descriptor.receipt } : {}) },
       async () => {
         const releaseLifeLock = await holdLifeLock(init.direct?.lifeLock);
-        try { await centralizedWorkerMain(port, init, grouped); } finally { releaseLifeLock(); grouped?.detach(); }
+        try { return await centralizedWorkerMain(port, init, grouped); } finally { releaseLifeLock(); grouped?.detach(); }
       },
       (error) =>
         console.error(
@@ -161,7 +161,7 @@ sw.onmessage = (e: MessageEvent) => {
       { pid: init.pid, tid: init.tid, ...(grouped ? { memoryGroup: grouped.descriptor.receipt } : {}) },
       async () => {
         const releaseLifeLock = await holdLifeLock(init.direct?.lifeLock);
-        try { await centralizedThreadWorkerMain(port, init, grouped); } finally { releaseLifeLock(); grouped?.detach(); }
+        try { return await centralizedThreadWorkerMain(port, init, grouped); } finally { releaseLifeLock(); grouped?.detach(); }
       },
       (error) =>
         console.error(

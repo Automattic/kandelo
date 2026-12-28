@@ -5618,3 +5618,17 @@ cancels its thread, and remembers a cancel that comes while no such wait is
 there. `kernel_direct_cancel_task` is gone.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 175
+
+`kernel_worker_left(pid, tid, cause, clone_waits)` says what it means that a
+thread's Worker is done with its program: nothing, because the thread or its
+process had ended (`EXPECTED`), that the `clone` that made the thread fails
+(`DID_NOT_START`), or that the program failed (`FAILED`). `cause` is 0 for a
+thread that returned, or the `HostProcessFailure` that stopped it. A host asks
+only about the program that a process runs now.
+
+The reason beside a channel's retirement word is gone; a channel's region is
+four bytes shorter.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

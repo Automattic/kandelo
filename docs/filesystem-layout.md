@@ -39,7 +39,7 @@ use. The general-purpose layout and known gaps are documented below.
 | `/run/kandelo-services/dinitctl` | Dinit control socket in a root-owned directory with mode 0700 |
 | `/run/user/1000` | Private, maker-owned runtime directory with mode 0700 for desktop session sockets |
 | `/run/kandelo/profile` | The demo profile this boot runs (its id and a newline), written by the browser session so guest programs can read their profile's metadata in `/etc/kandelo/demo.json`; file 0644, absent on the Node host |
-| `/run/kandelo/hosts-connected` | Generated live computer names and aliases; root-owned directory 0755 and file 0644, atomically replaced by the kernel-worker network owner |
+| `/run/kandelo/hosts-connected` | The computers of the session and their addresses, in the form of `/etc/hosts`; root-owned directory 0755 and file 0644, replaced as a whole by the kernel |
 | `/tmp`, `/var/tmp` | Temporary files, with mode 1777; MariaDB's private temporary directory is `/var/tmp/mysql` |
 | `/home/maker`, `/root` | User and administrator homes |
 | `/dev`, `/proc` | Kernel-provided devices and process information; no fake on-disk substitutes |

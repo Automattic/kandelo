@@ -2596,7 +2596,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 174,
+      "required_host_adapter_version": 175,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2914,17 +2914,15 @@
       "kernel_wasi_module32_len",
       "kernel_wasi_module32_ptr",
       "kernel_wasm_reader_module32_len",
-      "kernel_wasm_reader_module32_ptr"
+      "kernel_wasm_reader_module32_ptr",
+      "kernel_worker_left"
     ],
     "required_worker_features": 7,
     "retirement_word": {
-      "image_replaced": 2,
       "offset": 65608,
-      "process_ended": 1,
-      "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 174,
+    "version": 175,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5851,6 +5849,11 @@
       "kind": "func",
       "name": "kernel_wasm_reader_module32_ptr",
       "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_worker_left",
+      "signature": "(i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "memory",

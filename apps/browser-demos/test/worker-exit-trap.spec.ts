@@ -45,7 +45,7 @@ test("process exit escapes guest exception handlers", async ({ page, baseURL }) 
   const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
   await page.goto(new URL("/trap-signal-test.html", baseURL).href);
   const result = await page.evaluate(async ({ importsUrl, abiUrl }) => {
-    const { buildKernelImportsForTest, isExecRetirementMarker } = await import(/* @vite-ignore */ importsUrl);
+    const { buildKernelImportsForTest } = await import(/* @vite-ignore */ importsUrl);
     const { CH_SIG_SIGNUM, CH_SIG_SI_CODE } = await import(/* @vite-ignore */ abiUrl);
     const { EXEC_RETIRE_SIGNAL_CODE } = await import(/* @vite-ignore */ importsUrl.replace("worker-main.ts", "worker-protocol.ts"));
     // A Wasm try_table/catch_all returns 1 if the import's exception is catchable.
@@ -69,36 +69,33 @@ test("process exit escapes guest exception handlers", async ({ page, baseURL }) 
     } catch (error) {
       trapped = error instanceof WebAssembly.RuntimeError;
     }
-    return { caught, trapped, marker: isExecRetirementMarker(view, channelOffset) };
+    return { caught, trapped };
   }, {
     importsUrl: new URL(`/@fs/${repoRoot}/host/src/worker-main.ts`, baseURL).href,
     abiUrl: new URL(`/@fs/${repoRoot}/host/src/generated/abi.ts`, baseURL).href,
   });
-  expect(result).toEqual({ caught: 1, trapped: true, marker: true });
+  expect(result).toEqual({ caught: 1, trapped: true });
 });
 
-test("platform failures trap while replayed exceptions and WASI exit keep their behavior", async ({ page, baseURL }) => {
+test("platform failures trap while replayed exceptions keep their behavior", async ({ page, baseURL }) => {
   const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../..");
   await page.goto("/trap-signal-test.html");
   const result = await page.evaluate(async (fixtureUrl) => {
     const { runWorkerImportGuest, runExceptionReplayGuest } = await import(/* @vite-ignore */ fixtureUrl);
     return {
-      loader: (await runWorkerImportGuest()).messages,
-      retiringLoader: (await runWorkerImportGuest(true)).messages,
+      loader: await runWorkerImportGuest(),
+      retiringLoader: await runWorkerImportGuest(true),
       replayed: runExceptionReplayGuest(1),
       missingRecipe: runExceptionReplayGuest(2),
     };
   }, new URL(`/@fs/${repoRoot}/host/test/support/process-import-failure-guest.ts`, baseURL).href);
-  for (const messages of [result.loader, result.retiringLoader]) {
-    expect(messages).toEqual([
-      { type: "ready", pid: 71 },
-      expect.objectContaining({
-        type: "error",
-        importFailureTrap: "unreachable",
-        message: expect.stringContaining("__wasm_dlopen_prepare bytes: memory range"),
-      }),
-    ]);
+  for (const { messages, failure } of [result.loader, result.retiringLoader]) {
+    expect(messages).toEqual([{ type: "ready", pid: 71 }]);
+    expect(failure).toEqual({
+      cause: "illegalInstruction",
+      message: expect.stringContaining("__wasm_dlopen_prepare bytes: memory range"),
+    });
   }
   expect(result.replayed).toEqual({ caught: true });
-  expect(result.missingRecipe).toEqual({ trapped: true, diagnostic: "unknown exception recipe 2" });
+  expect(result.missingRecipe).toEqual({ trapped: true, diagnostic: "test broker: fork reference 2 is not an exception" });
 });

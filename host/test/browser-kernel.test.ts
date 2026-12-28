@@ -680,7 +680,7 @@ describe("BrowserKernel", () => {
       type: "host_diagnostic",
       pid: 100,
       status: 132,
-      source: "worker-main error message",
+      source: "process worker failure",
       message: "[process-worker] RuntimeError: unreachable",
     });
 
@@ -688,7 +688,7 @@ describe("BrowserKernel", () => {
     expect(onHostDiagnostic).toHaveBeenCalledWith({
       pid: 100,
       status: 132,
-      source: "worker-main error message",
+      source: "process worker failure",
       message: "[process-worker] RuntimeError: unreachable",
     });
     expect(onStderr).not.toHaveBeenCalled();

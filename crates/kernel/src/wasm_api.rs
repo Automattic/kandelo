@@ -3662,6 +3662,24 @@ pub extern "C" fn kernel_mark_process_failed(pid: u32, cause: u32, trap: u32) ->
     }
 }
 
+/// The Worker of thread `tid` of the program that `pid` runs is done with it.
+/// `cause` is 0 if the thread returned, or the `HostProcessFailure` that
+/// stopped it. `clone_waits` is 1 while the `clone` that made the thread can
+/// still fail.
+///
+/// Returns an `abi::worker_left`, or `-EINVAL` for an unknown cause. It changes
+/// nothing: a host that hears `FAILED` reports the end of the program.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_worker_left(pid: u32, tid: u32, cause: u32, clone_waits: u32) -> i32 {
+    use runtime_core::worker_left::{How, meaning};
+    let Some(how) = How::from_wire(cause) else {
+        return -(Errno::EINVAL as i32);
+    };
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    meaning(table, pid, tid, how, clone_waits != 0)
+}
+
 /// Reap an exited direct child after wait/waitid consumes it.
 ///
 /// This keeps the parent/child/exited invariant in Rust instead of allowing

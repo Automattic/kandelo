@@ -5,11 +5,10 @@ import {
   CH_SYSCALL,
   CH_REQUEST_FLAGS,
   CHANNEL_REQUEST_FLAG_OPAQUE_RECORD,
-  CH_SIG_BASE,
   CH_SIG_SIGNUM,
   CH_SIG_SI_CODE,
 } from "../src/generated/abi";
-import { buildKernelImportsForTest, isExecRetirementMarker, isProcessTeardownInterrupt } from "../src/worker-main";
+import { buildKernelImportsForTest, isProcessTeardownInterrupt } from "../src/worker-main";
 import { EXEC_RETIRE_SIGNAL_CODE, EXIT_RETIRE_SIGNAL_CODE } from "../src/worker-protocol";
 
 describe("exec worker retirement marker", () => {
@@ -24,31 +23,7 @@ describe("exec worker retirement marker", () => {
     expect(isProcessTeardownInterrupt(view, channelOffset, 4)).toBe(false);
   });
 
-  it("reads the marker from the generated ABI layout", () => {
-    const channelOffset = 64;
-    const view = new DataView(
-      new ArrayBuffer(channelOffset + CH_SIG_SI_CODE + 4),
-    );
-    view.setUint32(channelOffset + CH_SIG_SIGNUM, 9, true);
-    view.setUint32(
-      channelOffset + CH_SIG_SI_CODE,
-      EXEC_RETIRE_SIGNAL_CODE,
-      true,
-    );
-
-    expect(isExecRetirementMarker(view, channelOffset)).toBe(true);
-
-    view.setUint32(channelOffset + CH_SIG_SI_CODE, 0, true);
-    // ABI 42 placed si_code four bytes earlier. A stale derived offset must
-    // not accidentally become worker protocol after an ABI layout change.
-    view.setUint32(
-      channelOffset + CH_SIG_BASE + 24,
-      EXEC_RETIRE_SIGNAL_CODE,
-      true,
-    );
-    expect(isExecRetirementMarker(view, channelOffset)).toBe(false);
-  });
-  it("uses trap semantics and preserves the private marker across import adapters", () => {
+  it("traps, and leaves the marker for the end of the Worker", () => {
     const memory = new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
     const channelOffset = 64;
     const view = new DataView(memory.buffer);
@@ -57,11 +32,10 @@ describe("exec worker retirement marker", () => {
     const imports = buildKernelImportsForTest(memory, channelOffset, 4);
 
     // An ordinary Error reaches libc++'s noexcept handler instead of unwinding
-    // the discarded image. A local import adapter can replace a trap object,
-    // so the worker boundary must still be able to identify its private marker.
+    // the discarded image.
     expect(() => (imports.kernel_exit as CallableFunction)(137))
       .toThrow(WebAssembly.RuntimeError);
-    expect(isExecRetirementMarker(view, channelOffset)).toBe(true);
+    expect(view.getUint32(channelOffset + CH_SIG_SI_CODE, true)).toBe(EXEC_RETIRE_SIGNAL_CODE);
   });
 
   it.each(["exit", "exec", "retired"])("%s cannot enter a guest catch-all/noexcept handler", mode => {
@@ -108,7 +82,6 @@ describe("exec worker retirement marker", () => {
     expect(() => (imports.kernel_exit as CallableFunction)(137)).toThrow(WebAssembly.RuntimeError);
     expect(view.getUint32(channelOffset + CH_SYSCALL, true)).toBe(ABI_SYSCALLS.Getpid);
     expect(view.getUint32(channelOffset + CH_SIG_SI_CODE, true)).toBe(EXIT_RETIRE_SIGNAL_CODE);
-    expect(isExecRetirementMarker(view, channelOffset)).toBe(false);
   });
 
   it("publishes a fresh raw exit after an unhandled record request is torn down", () => {

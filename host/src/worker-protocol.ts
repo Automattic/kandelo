@@ -10,7 +10,7 @@ import type { RealtimeClockBinding } from "./vfs/time";
 import type { DirectKernelAttachment, DirectKernelPreparation } from "./kernel-worker";
 import type { MemoryGroupTaskReceipt } from "./memory-group-protocol";
 import type { ThreadTlsAllocation } from "./thread-slots";
-import type { ImportFailureTrap, WasmIndirectCallTrap } from "./trap-signals";
+import type { WorkerFailure } from "./worker-failure";
 import { MEMORY_GROUP_PROTOCOL, type ProcessForkMode } from "./generated/abi";
 
 export type ForkMemoryOwnership = "copied" | "borrowed";
@@ -276,12 +276,8 @@ export function isSpareWorkerRetiredMessage(value: unknown): value is SpareWorke
 export type WorkerToHostMessage =
   | WorkerReadyMessage
   | ForkReplayReadyMessage
-  | WorkerExitMessage
-  | ThreadExitMessage
   | ThreadReadyMessage
   | WorkerMemoryQuiescentMessage
-  | WorkerExecRetiredMessage
-  | WorkerErrorMessage
   | VmInterruptTimerMessage
   | ForkResumeModuleMessage
   | LibraryCompiledMessage
@@ -299,21 +295,9 @@ export interface ForkReplayReadyMessage {
   pid: number;
 }
 
-export interface WorkerExitMessage {
-  type: "exit";
-  pid: number;
-  status: number;
-}
-
 /** Internal startup acknowledgement; never a memory-retirement fence. */
 export interface ThreadReadyMessage {
   type: "thread_ready";
-  pid: number;
-  tid: number;
-}
-
-export interface ThreadExitMessage {
-  type: "thread_exit";
   pid: number;
   tid: number;
 }
@@ -328,22 +312,8 @@ export interface WorkerMemoryQuiescentMessage {
   tid?: number;
   /** Exact grouped admission; ordinary fences omit it. */
   memoryGroup?: MemoryGroupTaskReceipt;
-}
-
-/** Internal acknowledgement that an exec-discarded process Worker unwound. */
-export interface WorkerExecRetiredMessage {
-  type: "exec_retired";
-  pid: number;
-  tid?: number;
-}
-
-export interface WorkerErrorMessage {
-  type: "error";
-  pid: number;
-  message: string;
-  /** A native trap whose message has been replaced with the platform diagnostic. */
-  importFailureTrap?: ImportFailureTrap;
-  wasmIndirectCallTrap?: WasmIndirectCallTrap;
+  /** What stopped the thread, if it did not return. */
+  failure?: WorkerFailure;
 }
 
 export interface VmInterruptTimerMessage {

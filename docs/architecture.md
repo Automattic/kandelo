@@ -410,10 +410,14 @@ valid under unrelated new state.
 Kandelo platform failures raised by guest imports trap. The shared Node.js and
 browser process-worker adapter records the original diagnostic before entering
 a Wasm `unreachable`, so guest exception handlers cannot resume a failed host
-operation. Process and pthread workers report that diagnostic through their
-worker error message alongside the trap kind. This keeps a pthread trap
-process-fatal even when the diagnostic contains no engine trap text. A
-recorded fault takes precedence over clean exit and exec retirement.
+operation. A process or pthread Worker says in its last message,
+`memory_quiescent`, what stopped its thread: the diagnostic, and the
+`HostProcessFailure` it stands for. It does not decide what that means. An
+engine stops a thread that was told to leave with the same trap as one that
+crashed, and only the kernel knows whether the thread, its process or its
+program had ended before. `kernel_worker_left` answers whether the end was
+expected, fails a `clone` whose thread never ran, or ends the process
+(`runtime_core::worker_left`). The Wasmtime runner asks the same.
 
 Host imports that implement an errno or loader-result contract still return
 those results. Fork exception replay and owner-RPC exception completions
@@ -3168,7 +3172,7 @@ Normal exit and exec wait for an exact `memory_quiescent` message from every
 process Worker and pthread Worker before dropping host aliases. A deferred
 pthread launch has a distinct absence proof: its exact handle is permanently
 sealed before any Worker construction attempt. Both hosts may then reclaim its
-slot without inventing either `memory_quiescent` or `exec_retired`. The attempt
+slot without inventing a `memory_quiescent`. The attempt
 bit is monotonic and set before factory entry; a constructor exception, null
 backing handle, timeout or `terminate()` result never proves absence. Thread
 ownership records retain this proof separately from message fences; optional
@@ -4479,26 +4483,6 @@ certificate included. Reads reach those of foreign mounts and cross links
 between mounts. Changes reach the files that the kernel keeps itself, in the
 root filesystem and the scratch filesystems. Elsewhere they fail with `EROFS`.
 
-`ConnectedNamesFile` publishes `/run/kandelo/hosts-connected` in the dedicated
-kernel worker on both hosts. The native `/run` layout supplies its root-owned
-0755 parent even for image-less boots. The publisher checks directory ownership
-and modes, writes a complete 0644 staging file, then uses atomic rename. It
-does not edit `/etc/hosts`. Its source is the network owner's complete name,
-address and alias table, including real fallback virtual networks; Internet
-lookup results and UI snapshots are not membership sources. Departures remove
-only names still owned by the departing address. A machine ID cannot be reused
-until its previous attachment is retired.
-
-Initial publication precedes worker readiness; network-control replies await
-publication too. Membership changes schedule publication outside network
-callbacks, coalescing intermediate directory updates. Disposal revokes queued
-and staged generations before network/kernel retirement. Publication or staging
-cleanup errors produce host diagnostics and reject readiness/control replies;
-they do not count an older complete file as current. Failed publication retains
-the last complete file and attempts to remove the staging name. Interface tests
-exercise these rules but do not establish four-host guest DNS behavior. The
-libc resolver has not yet been changed to consume this file.
-
 For resizable persistent browsers, host-managed TLS provisioning runs after
 the disk is open, but before the worker reports readiness. Replacement certificate bytes therefore use the ordinary
 filesystem paths of the disk, rather than leaving an ephemeral
@@ -5304,7 +5288,11 @@ leaves, the session ends for everyone, and the snapshot says why.
 The members have the names `host` and `peer-N`. `getaddrinfo()` asks the kernel,
 which knows them. For programs that resolve names themselves, the kernel also
 writes them to `/run/kandelo/hosts-connected`, in the form of `/etc/hosts`,
-before it answers whoever changed the session.
+before it answers whoever changed the session. It writes a second file and
+renames it, so a program never reads a part of the list, and leaves
+`/etc/hosts` alone. If `/run` or `/run/kandelo` is not a directory of the
+system (root, mode 0755), or a write fails, the old file stays and the kernel
+tries again at the next change.
 
 A TCP connection to another machine is a pair of 64 KiB pipes on each side, as
 one within a machine is. A program holds one end of the pair. The kernel holds

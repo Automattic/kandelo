@@ -234,20 +234,12 @@ export function observeForkReplayWorker(
       return;
     }
 
-    if (message.type === "error" || message.type === "exit") {
-      if (message.pid !== pid) {
-        protocolFailure(
-          `Worker reported ${message.type} for pid=${String(message.pid)}, expected pid=${pid}`,
-        );
-      } else if (message.type === "error") {
-        protocolFailure(
-          `Worker failed before replay readiness: ${message.message ?? "unknown error"}`,
-        );
-      } else if (message.type === "exit") {
-        protocolFailure(
-          `Worker exited before replay readiness (status=${String(message.status)})`,
-        );
-      }
+    if (message.type === "memory_quiescent") {
+      protocolFailure(message.pid !== pid
+        ? `Worker reported its end for pid=${String(message.pid)}, expected pid=${pid}`
+        : message.failure
+          ? `Worker failed before replay readiness: ${message.failure.message}`
+          : "Worker ended before replay readiness");
     }
   };
 

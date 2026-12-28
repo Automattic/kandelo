@@ -2,11 +2,10 @@ import { Worker } from "node:worker_threads";
 import { describe, expect, it } from "vitest";
 import {
   classifiedFailureCauseOrFallback,
-  classifiedTrapExitStatus,
   classifyWasmCrashSignal,
   hostProcessFailureExitStatus,
   hostProcessFailureSignal,
-  importFailureTrap,
+  importFailureCause,
   observeWasmIndirectCallTrap,
   signalExitStatus,
   SIGFPE,
@@ -37,18 +36,17 @@ describe("Wasm trap signal classification", () => {
 
   it("tells a full stack from a failed platform when an import stops", () => {
     const overflow = new RangeError("Maximum call stack size exceeded");
-    expect(importFailureTrap(overflow)).toBe("stack overflow");
-    expect(importFailureTrap(new Error("too much recursion"))).toBe("stack overflow");
+    expect(importFailureCause(overflow)).toBe("memoryFault");
+    expect(importFailureCause(new Error("too much recursion"))).toBe("memoryFault");
     const failure = new Error("no such service");
     failure.stack = "Error: no such service\n    at stack overflow";
-    expect(importFailureTrap(failure)).toBe("unreachable");
-    expect(classifiedTrapExitStatus(importFailureTrap(overflow))).toBe(signalExitStatus(SIGSEGV));
-    expect(classifiedTrapExitStatus(importFailureTrap(failure))).toBe(signalExitStatus(SIGILL));
+    expect(importFailureCause(failure)).toBe("illegalInstruction");
   });
 
   it("notes a failure it does not know, and only that", () => {
-    expect(unknownFailureNote("RuntimeError: unreachable")).toBe("");
-    expect(unknownFailureNote("RuntimeError: a new way to say it")).toContain("trap-signals.ts lacks it");
+    expect(unknownFailureNote(classifiedFailureCauseOrFallback("RuntimeError: unreachable"))).toBe("");
+    expect(unknownFailureNote(classifiedFailureCauseOrFallback("RuntimeError: a new way to say it")))
+      .toContain("trap-signals.ts lacks it");
   });
 
   it("knows the words of engines that no test runs", () => {
@@ -167,7 +165,6 @@ describe("Wasm trap signal classification", () => {
       "ABI version mismatch: program=1 kernel=2",
     ]) {
       expect(classifyWasmCrashSignal(message), message).toBeNull();
-      expect(classifiedTrapExitStatus(message), message).toBeNull();
     }
   });
 
@@ -187,7 +184,6 @@ describe("Wasm trap signal classification", () => {
     expect(signalExitStatus(SIGILL)).toBe(132);
     expect(signalExitStatus(SIGFPE)).toBe(136);
     expect(signalExitStatus(SIGSEGV)).toBe(139);
-    expect(classifiedTrapExitStatus("RuntimeError: divide by zero")).toBe(136);
     expect(classifiedFailureCauseOrFallback("not a wasm trap")).toBe("workerLost");
     expect(classifiedFailureCauseOrFallback("RuntimeError: unreachable")).toBe("illegalInstruction");
   });

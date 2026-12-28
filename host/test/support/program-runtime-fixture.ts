@@ -1,5 +1,5 @@
 import { vi } from "vitest";
-import { PROCESS_FORK_MODE_FORK, PROCESS_FORK_MODE_VFORK, PROGRAM_CONTROL } from "../../src/generated/abi";
+import { PROCESS_FORK_MODE_FORK, PROCESS_FORK_MODE_VFORK, PROGRAM_CONTROL, WORKER_LEFT } from "../../src/generated/abi";
 import type { CentralizedKernelWorker } from "../../src/kernel-worker";
 import type { PreparedProgram } from "../../src/exec-target";
 import type { ProcessLayout } from "../../src/process-layout";
@@ -123,6 +123,8 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
     forkResumeModules: () => undefined,
     retirementChecksModule: () => undefined,
     failIfDirectWorkerHeldLock: () => false,
+    // The rule is the kernel's (runtime_core::worker_left).
+    workerLeft: () => answers.lives && answers.ended === undefined ? WORKER_LEFT.failed : WORKER_LEFT.expected,
     getWorkerRealtimeClock: () => undefined,
     createStatLeaseBinding: () => undefined,
     // Direct syscalls are off in these launches.
@@ -235,6 +237,6 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
       return messages.find((message) => message.type === "response")!;
     },
     /** The Worker said that it no longer uses its memory. */
-    quiesce(image: LaunchedImage) { image.workerQuiescence.settle(); image.execRetirement.settle(); },
+    quiesce(image: LaunchedImage) { image.workerQuiescence.settle(); },
   };
 }

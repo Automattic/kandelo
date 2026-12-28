@@ -130,19 +130,16 @@ describe('normal grouped Worker initialization', () => {
     expect(() => runtime.source.readBytes(0, 1)).toThrow(WebAssembly.RuntimeError);
     runtime.detach(); f.close();
   });
-  it.each([false, true])('handles stop winning during a retirement-marker read (stop=%s)', async stopped => {
+  it('says what stopped it although the kernel took its pages back', async () => {
     const f = fixture(), runtime = new GroupedWorkerRuntime(f.launch.envelope, f.owner);
-    const failure = Error('marker storage revoked');
-    vi.spyOn(runtime.source, 'readBytes').mockImplementation(() => {
-      if (stopped) Atomics.store(new Int32Array(runtime.memory.buffer,
-        f.expected.replica + G.MEMORY_GROUP_REPLICA_RUN, 1), 0, 0);
-      throw failure;
-    });
+    const read = vi.spyOn(runtime.source, 'readBytes').mockImplementation(() => { throw Error('pages revoked'); });
     const post = vi.fn();
-    const running = centralizedWorkerMain({ postMessage: post } as any,
+    // The init has no facts about its program, so it cannot start.
+    const failure = await centralizedWorkerMain({ postMessage: post } as any,
       { ...f.init, memory: runtime.memory } as any, runtime);
-    if (stopped) { await running; expect(post).not.toHaveBeenCalled(); }
-    else await expect(running).rejects.toBe(failure);
+    expect(failure).toMatchObject({ cause: 'workerLost', message: expect.stringContaining('Process 100') });
+    expect(read).toHaveBeenCalled();
+    expect(post).not.toHaveBeenCalled();
     runtime.detach(); f.close();
   });
 });

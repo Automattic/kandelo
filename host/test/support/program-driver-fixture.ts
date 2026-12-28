@@ -50,13 +50,12 @@ export function testWorker(start = true) {
     worker,
     startupPermit,
     workerQuiescence: createWorkerQuiescence(),
-    execRetirement: createWorkerQuiescence(),
     workerAbsence: createWorkerAbsence(worker, () => {}),
   };
 }
 
 export function testThread(tid: number, start = true): ProgramThreadWorker {
-  return { ...testWorker(start), tid, threadExit: createWorkerQuiescence() };
+  return { ...testWorker(start), tid };
 }
 
 /** A host that writes down what the driver asks of it. */

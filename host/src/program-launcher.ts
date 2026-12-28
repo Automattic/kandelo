@@ -54,7 +54,6 @@ export interface LaunchedImage extends ProcessGenerationOwnership {
   startupPermit?: Int32Array;
   workerAbsence?: WorkerAbsence;
   workerQuiescence: WorkerQuiescence;
-  execRetirement: WorkerQuiescence;
   programBytes: SharedArrayBuffer;
   /** Fork children inherit it, so a fork never compiles. */
   programModule: WebAssembly.Module;
@@ -351,7 +350,6 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       ...(place ? { space: place.space } : {}),
       memoryLease,
       workerQuiescence: createWorkerQuiescence(),
-      execRetirement: createWorkerQuiescence(),
       programBytes,
       programModule,
       libraries: start.libraries,

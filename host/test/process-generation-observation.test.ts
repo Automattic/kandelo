@@ -150,10 +150,11 @@ describe("real process generation observation", () => {
 });
 
 import { readFileSync } from "node:fs";
+import { WORKER_LEFT } from "../src/generated/abi";
 
 function mainListener(process: object, worker: MockWorkerHandle, observations: ProcessGenerationObservations): void {
   programWorkerEvents<any>({
-    kernel: () => ({ sharedLibraries: { listen() {} } }) as never,
+    kernel: () => ({ sharedLibraries: { listen() {} }, workerLeft: () => WORKER_LEFT.expected }) as never,
     current: pid => pid === 41 ? process : undefined,
     intentionallyTerminated: new WeakSet(), programs: { hasEnded: () => false, async failed() {} },
     observations, traceVfork() {}, handleVmInterruptTimer() {},
