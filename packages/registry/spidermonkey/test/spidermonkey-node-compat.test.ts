@@ -1873,6 +1873,28 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     ]);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // A detailed measurement reports every other vm context, contextified or
+  // not; the expected values come from V8.
+  // https://github.com/nodejs/node/blob/v26.13.0/test/parallel/test-vm-measure-memory-multi-context.js
+  it("measures every vm context as V8 does", async () => {
+    const result = await runNode(
+      [
+        "const vm = require('node:vm')",
+        "process.removeAllListeners('warning')",
+        "const contexts = [1, 2, 3].map(() => vm.createContext({ data: new Array(100).fill('foo') }))",
+        "const plain = vm.createContext(vm.constants.DONT_CONTEXTIFY)",
+        "vm.measureMemory({ mode: 'detailed', execution: 'eager' }).then((result) => {",
+        "  console.log(JSON.stringify([contexts.length, result.other.length,",
+        "    result.other.every((r) => typeof r.jsMemoryEstimate === 'number' && r.jsMemoryRange.length === 2),",
+        "    typeof result.current.jsMemoryEstimate, typeof result.total.jsMemoryEstimate, typeof plain]))",
+        "})",
+      ].join("\n"),
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual([3, 4, true, "number", "number", "object"]);
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("shares guest memory with a Node worker and waits for termination", async () => {
     const result = await runNode(
       `

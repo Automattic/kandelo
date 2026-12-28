@@ -1,0 +1,1 @@
+**`vm.measureMemory()` now reports every `vm` context.** A detailed measurement listed no contextified `vm` contexts in `other`, because the bridge counted only globals without Node's property interceptors. It now counts both kinds, as Node on V8 does.
