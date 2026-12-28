@@ -43,6 +43,8 @@ struct EngineProcess {
   std::atomic<int32_t> stackTraceLimit{10};
   // V8's --max-old-space-size, in MiB; zero keeps the isolate's constraints.
   std::atomic<uint64_t> maxOldSpaceMiB{0};
+  // V8's --max-semi-space-size, in MiB; zero keeps the isolate's constraints.
+  std::atomic<uint64_t> maxSemiSpaceMiB{0};
   std::thread::id foreground;
 };
 EngineProcess& Process(){
@@ -78,7 +80,8 @@ bool ApplyEngineOption(std::string_view input){
         "  --no-concurrent-array-buffer-sweeping\n"
         "  --external-memory-max-reasonable-size=<GiB> (0 disables the check)\n"
         "  --stack-trace-limit=<frames> (initial Error.stackTraceLimit)\n"
-        "  --max-old-space-size=<MiB> (garbage-collected heap limit)\n",
+        "  --max-old-space-size=<MiB> (garbage-collected heap limit)\n"
+        "  --max-semi-space-size=<MiB> (young generation limit, as in V8)\n",
         JS_GetImplementationVersion());
     return true;
   }
@@ -114,6 +117,15 @@ bool ApplyEngineOption(std::string_view input){
     auto parsed=std::from_chars(value.data(),value.data()+value.size(),oldSpaceMiB);
     if(parsed.ec!=std::errc()||parsed.ptr!=value.data()+value.size())return false;
   }
+  // Node accepts V8's young-generation size in NODE_OPTIONS as well. Zero
+  // means the default, as in V8.
+  constexpr std::string_view semiSpace="--max-semi-space-size=";
+  uint64_t semiSpaceMiB=0;const bool youngLimit=option.starts_with(semiSpace);
+  if(youngLimit){
+    const auto value=option.substr(semiSpace.size());
+    auto parsed=std::from_chars(value.data(),value.data()+value.size(),semiSpaceMiB);
+    if(parsed.ec!=std::errc()||parsed.ptr!=value.data()+value.size())return false;
+  }
   // Node explicitly enables standard import attributes during ordinary startup.
   // ESR153 parses them unconditionally (Parser::importDeclaration/withClause),
   // so enabling this syntax needs no alternate parser or source rewriting.
@@ -123,7 +135,7 @@ bool ApplyEngineOption(std::string_view input){
   // rehash. Actual snapshot creation/restoration remains explicitly rejected.
   const bool freshHeapRehash=option=="--rehash-snapshot"||option=="--no-rehash-snapshot";
   if (!source && !freeze && !memory && !abort && !expose && !importAttributes &&
-      !freshHeapRehash && !immutable && !synchronousArrayBufferSweeping && !stackLimit && !heapLimit) return false;
+      !freshHeapRehash && !immutable && !synchronousArrayBufferSweeping && !stackLimit && !heapLimit && !youngLimit) return false;
   CHECK(!process.flagsFrozen);
   if (immutable) {
     process.immutableArrayBuffers.store(option == "--js-immutable-arraybuffer", std::memory_order_release);
@@ -136,6 +148,7 @@ bool ApplyEngineOption(std::string_view input){
   if(memory)process.externalMemoryReasonableGiB.store(limit,std::memory_order_release);
   if(stackLimit)process.stackTraceLimit.store(stackTraceLimit,std::memory_order_release);
   if(heapLimit)process.maxOldSpaceMiB.store(oldSpaceMiB,std::memory_order_release);
+  if(youngLimit)process.maxSemiSpaceMiB.store(semiSpaceMiB,std::memory_order_release);
   return true;
 }
 }
@@ -223,6 +236,9 @@ int32_t InitialStackTraceLimit() {
 }
 uint64_t MaxOldSpaceMiB() {
   return Process().maxOldSpaceMiB.load(std::memory_order_acquire);
+}
+uint64_t MaxSemiSpaceMiB() {
+  return Process().maxSemiSpaceMiB.load(std::memory_order_acquire);
 }
 void CheckExternalMemoryDelta(int64_t bytes){
   const auto limit=Process().externalMemoryReasonableGiB.load(std::memory_order_acquire);
