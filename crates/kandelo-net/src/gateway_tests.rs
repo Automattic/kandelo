@@ -1,5 +1,10 @@
 use super::*;
+extern crate std;
+
+use crate::tls::tests::{client, random};
 use alloc::vec;
+use rustls::ClientConnection;
+use std::io::{ErrorKind, Read, Write};
 
 const LIMIT: usize = 1 << 20;
 const GUEST: u32 = 7;
@@ -37,27 +42,73 @@ impl Host for Web {
     }
 }
 
+/// A machine with one connection. On port 443 its program speaks TLS.
 struct Machine {
     gateway: Gateway,
     web: Web,
+    tls: Option<ClientConnection>,
 }
 
 impl Machine {
     fn new(port: u16, proxy: Option<Config>) -> Self {
-        let mut gateway = Gateway::default();
+        let mut gateway = Gateway::new(random);
         let aliases = [("registry".to_string(), "https://registry.npmjs.org".to_string())];
         gateway.configure(proxy, aliases.into(), LIMIT).unwrap();
-        gateway.connect(GUEST, "example.com".into(), port);
-        Self { gateway, web: Web::default() }
+        gateway.connect(GUEST, "example.com".into(), port).unwrap();
+        let tls = (port == 443).then(|| client(gateway.authority.certificate(), "example.com", None));
+        let mut machine = Self { gateway, web: Web::default(), tls };
+        // The client speaks first, and after the server's answer again.
+        for _ in 0..2 {
+            machine.send_bytes(b"").unwrap();
+            assert_eq!(machine.receive(), Err(Errno::EAGAIN));
+        }
+        machine
     }
 
     fn send(&mut self, text: &str) -> Result<usize, Errno> {
-        self.gateway.send(GUEST, text.as_bytes(), &mut self.web)
+        self.send_bytes(text.as_bytes()).map(|_| text.len())
     }
 
+    fn send_bytes(&mut self, data: &[u8]) -> Result<usize, Errno> {
+        let Some(tls) = &mut self.tls else {
+            return self.gateway.send(GUEST, data, &mut self.web);
+        };
+        tls.writer().write_all(data).unwrap();
+        self.send_records()
+    }
+
+    /// Sends what the TLS client has to say.
+    fn send_records(&mut self) -> Result<usize, Errno> {
+        let mut records = Vec::new();
+        let tls = self.tls.as_mut().unwrap();
+        while tls.wants_write() {
+            tls.write_tls(&mut records).unwrap();
+        }
+        self.gateway.send(GUEST, &records, &mut self.web)
+    }
+
+    /// What the program reads, until there is nothing more for now. At the
+    /// end that is nothing.
     fn receive(&mut self) -> Result<String, Errno> {
         let mut out = Vec::new();
         self.gateway.receive(GUEST, usize::MAX, false, &mut out, &mut self.web)?;
+        if let Some(tls) = &mut self.tls {
+            let mut records = out.as_slice();
+            while !records.is_empty() {
+                tls.read_tls(&mut records).unwrap();
+                tls.process_new_packets().unwrap();
+            }
+            let ended = out.is_empty();
+            out = Vec::new();
+            match tls.reader().read_to_end(&mut out) {
+                // Records of the handshake: look for more.
+                Err(error) if error.kind() == ErrorKind::WouldBlock && out.is_empty() && !ended => {
+                    return self.receive();
+                }
+                Err(error) if error.kind() == ErrorKind::WouldBlock => assert!(!ended, "no close_notify"),
+                result => drop(result.unwrap()),
+            }
+        }
         Ok(String::from_utf8(out).unwrap())
     }
 
@@ -168,7 +219,7 @@ fn requests_are_answered_in_order() {
     assert_eq!(machine.receive().unwrap(), "");
     // A closed connection takes no further requests.
     machine.did();
-    assert_eq!(machine.send("GET /4 HTTP/1.1\r\n\r\n"), Ok(19));
+    machine.send("GET /4 HTTP/1.1\r\n\r\n").unwrap();
     assert_eq!(machine.did(), []);
 }
 
@@ -361,7 +412,7 @@ fn a_reset_cancels_the_request() {
 #[test]
 fn aliases_replace_a_cleartext_address() {
     let mut machine = Machine::new(80, None);
-    machine.gateway.connect(GUEST, "registry".into(), 80);
+    machine.gateway.connect(GUEST, "registry".into(), 80).unwrap();
     machine.send("GET /pkg HTTP/1.1\r\nHost: registry\r\n\r\n").unwrap();
     assert_eq!(machine.fetched().1.url, "https://registry.npmjs.org/pkg");
 }
@@ -382,7 +433,7 @@ fn compressed_requests_are_unpacked() {
                 body.len()
             ))
             .unwrap();
-        machine.gateway.send(GUEST, &body, &mut machine.web).unwrap();
+        machine.send_bytes(&body).unwrap();
         let (_, fetch) = machine.fetched();
         assert_eq!(fetch.body.as_deref(), Some(&b"want 1"[..]));
         assert_eq!(names(&fetch), [""; 0]);
@@ -456,4 +507,35 @@ fn a_stale_if_range_fetches_everything() {
     let (id, _) = machine.fetched();
     machine.respond(id, 206, &[("etag", "\"v2\"")], true);
     assert_eq!(machine.did(), [Did::Read(id)]);
+}
+
+#[test]
+fn a_program_that_leaves_gets_its_answers_first() {
+    let mut machine = Machine::new(443, None);
+    machine.tls.as_mut().unwrap().writer().write_all(b"GET /1 HTTP/1.1\r\n\r\n").unwrap();
+    machine.tls.as_mut().unwrap().send_close_notify();
+    machine.send_records().unwrap();
+    let (id, _) = machine.fetched();
+    assert_eq!(machine.receive(), Err(Errno::EAGAIN));
+    machine.answer(id, "one");
+    assert!(machine.receive().unwrap().ends_with("3\r\none\r\n0\r\n\r\n"));
+    assert_eq!(machine.receive().unwrap(), "");
+
+    let mut machine = Machine::new(443, None);
+    machine.tls.as_mut().unwrap().send_close_notify();
+    machine.send_records().unwrap();
+    assert_eq!(machine.receive().unwrap(), "");
+    assert_eq!(machine.readiness(), facts::RECV_EOF | facts::SEND_READY);
+}
+
+#[test]
+fn a_program_without_tls_on_port_443_hears_an_alert() {
+    let mut machine = Machine::new(80, None);
+    machine.gateway.connect(GUEST, "example.com".into(), 443).unwrap();
+    machine.send("GET / HTTP/1.1\r\n\r\n").unwrap();
+    let mut out = Vec::new();
+    machine.gateway.receive(GUEST, 100, false, &mut out, &mut machine.web).unwrap();
+    assert_eq!(out[0], 21);
+    assert_eq!(machine.receive().unwrap(), "");
+    assert_eq!(machine.did(), []);
 }

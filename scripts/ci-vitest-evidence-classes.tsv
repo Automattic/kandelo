@@ -621,8 +621,6 @@ host/test/thread-wasm-patch.test.ts	source-only
 host/test/time-provider.test.ts	source-only
 host/test/timerfd-signalfd-scratch.test.ts	prepared-product
 host/test/timerfd-wake-latency.test.ts	prepared-product
-host/test/tls-network-backend-real-client.test.ts	prepared-product
-host/test/tls-network-backend.test.ts	prepared-product
 host/test/transfer-kernel-wait.test.ts	prepared-product
 host/test/trap-signals.test.ts	source-only
 host/test/udp-between-processes.test.ts	prepared-product
@@ -666,6 +664,8 @@ host/test/wasm-trap.test.ts	prepared-product
 host/test/wasm64.test.ts	prepared-product
 host/test/waybar-smoke.test.ts	prepared-product
 host/test/wayland-protocols-scanner.test.ts	prepared-product
+host/test/web-gateway-real-client.test.ts	prepared-product
+host/test/web-gateway.test.ts	prepared-product
 host/test/webmcp-guest-listing.test.ts	source-only
 host/test/webmcp-launch.test.ts	prepared-product
 host/test/webmcp-observations.test.ts	source-only
@@ -736,7 +736,6 @@ packages/registry/libxml2/test/libxml2-layout.test.ts	prepared-product
 packages/registry/mandoc/test/mandoc-smoke.test.ts	prepared-product
 packages/registry/nginx/test/nginx.test.ts	prepared-product
 packages/registry/node-browser-bundle/test/npm-smoke.test.ts	prepared-product
-packages/registry/openssl/test/certificates.test.ts	prepared-product
 packages/registry/openssl/test/ssl-basic.test.ts	prepared-product
 packages/registry/php/test/php-concurrent-sqlite.test.ts	prepared-product
 packages/registry/php/test/php-curl.test.ts	prepared-product

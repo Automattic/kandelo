@@ -1,9 +1,9 @@
 //! The far end of a guest's internet connections.
 //!
-//! Each connection is one HTTP server connection as the program sees it. The
-//! gateway collects a request, has its host fetch it, and writes the answer
-//! as it arrives. It answers one request at a time; the bytes of the next
-//! ones wait.
+//! Each connection is one HTTP server connection as the program sees it, on
+//! port 443 inside TLS. The gateway collects a request, has its host fetch it,
+//! and writes the answer as it arrives. It answers one request at a time; the
+//! bytes of the next ones wait.
 use alloc::{
     collections::BTreeMap,
     format,
@@ -16,7 +16,9 @@ use crate::http::{
     BodyLength, Chunks, Framing, Header, LAST_CHUNK, RequestHead, last, request_head, write_chunk,
     write_response_head,
 };
+use crate::certificate;
 use crate::proxy::{self, Config, Said};
+use crate::tls::{Authority, Random, Server};
 
 /// A response stops being read from the web at this many unread bytes, and
 /// goes on at half as many, so a slow program holds back a large download
@@ -63,9 +65,12 @@ pub trait Host {
     fn diagnostic(&mut self, message: &str);
 }
 
+/// Who signs the certificates a machine's programs see.
+const AUTHORITY: &str = "Kandelo web gateway";
+
 /// A machine's connections to the web.
-#[derive(Default)]
 pub struct Gateway {
+    authority: Authority,
     proxy: Option<Config>,
     /// Names that stand for a web address of the embedder's choice.
     aliases: BTreeMap<String, String>,
@@ -81,16 +86,21 @@ pub struct Gateway {
 struct Connection {
     host: String,
     port: u16,
-    /// The program believes it speaks HTTPS; someone else has taken its TLS
-    /// off. Such a connection ends as a server ends one: with the reason in
-    /// an answer if there was none yet, and then closed.
-    secure: bool,
+    /// The program speaks HTTPS. Such a connection ends as a server ends
+    /// one: with the reason in an answer if there was none yet, and then
+    /// closed.
+    tls: Option<Server>,
+    /// Requests, without their TLS.
     input: Vec<u8>,
+    /// Answers that still have to be encrypted.
+    plain: Vec<u8>,
     /// The request whose body is still arriving.
     head: Option<RequestHead>,
     chunks: Chunks,
     answer: Option<Answer>,
     output: Output,
+    /// The program sends no more requests.
+    leaving: bool,
     /// Nothing follows the output, at least until the next request.
     ended: bool,
     /// What reading reports once the output is read.
@@ -154,6 +164,25 @@ impl Output {
 }
 
 impl Gateway {
+    /// A gateway for one start of a machine, with certificates of its own.
+    pub fn new(random: Random) -> Self {
+        Self {
+            authority: Authority::new(random, AUTHORITY),
+            proxy: None,
+            aliases: BTreeMap::new(),
+            request_limit: 0,
+            connections: BTreeMap::new(),
+            fetches: BTreeMap::new(),
+            last_fetch: 0,
+            said: Said::default(),
+        }
+    }
+
+    /// The certificate that a program has to trust to speak HTTPS, as text.
+    pub fn certificate(&self) -> String {
+        certificate::pem(self.authority.certificate())
+    }
+
     pub fn configure(
         &mut self,
         proxy: Option<Config>,
@@ -168,9 +197,13 @@ impl Gateway {
     }
 
     /// Opens a connection to a named host.
-    pub fn connect(&mut self, connection: u32, host: String, port: u16) {
-        let secure = port == 443;
-        self.connections.insert(connection, Connection { host, port, secure, ..Default::default() });
+    pub fn connect(&mut self, connection: u32, host: String, port: u16) -> Result<(), Errno> {
+        let tls = match port {
+            443 => Some(self.authority.serve(&host).map_err(|_| Errno::EIO)?),
+            _ => None,
+        };
+        self.connections.insert(connection, Connection { host, port, tls, ..Default::default() });
+        Ok(())
     }
 
     /// The program closed a connection. The requests it sent are still made,
@@ -212,7 +245,7 @@ impl Gateway {
     ) -> Result<usize, Errno> {
         let limit = self.request_limit;
         let open = self.connections.get_mut(&connection).ok_or(Errno::ENOTCONN)?;
-        if open.secure && open.ended {
+        if open.tls.is_some() && open.ended {
             return Ok(data.len());
         }
         let held = open.input.len() + open.chunks.body.len();
@@ -220,7 +253,26 @@ impl Gateway {
             return Err(Errno::EMSGSIZE);
         }
         open.input.try_reserve(data.len()).map_err(|_| Errno::ENOBUFS)?;
-        open.input.extend_from_slice(data);
+        let Some(tls) = &mut open.tls else {
+            open.input.extend_from_slice(data);
+            self.answer_next(connection, host)?;
+            return Ok(data.len());
+        };
+        let unread = open.output.unread().len();
+        match tls.read(data, &mut open.input, open.output.end()) {
+            Ok(ended) => open.leaving |= ended,
+            // It does not speak TLS, which an alert tells it.
+            Err(_) => {
+                open.ended = true;
+                if let Some(answer) = open.answer.take() {
+                    self.fetches.remove(&answer.fetch);
+                    host.cancel(answer.fetch);
+                }
+            }
+        }
+        if open.ended || open.output.unread().len() != unread {
+            host.changed(connection);
+        }
         self.answer_next(connection, host)?;
         Ok(data.len())
     }
@@ -292,7 +344,9 @@ impl Gateway {
         }
         if answer.head_only || matches!(status, 204 | 304) {
             let http_1_0 = answer.http_1_0;
-            write_response_head(open.output.end(), http_1_0, status, reason, &headers, Framing::NoBody);
+            open.write(|out| {
+                write_response_head(out, http_1_0, status, reason, &headers, Framing::NoBody)
+            });
             if has_body {
                 host.cancel(fetch);
             }
@@ -311,7 +365,9 @@ impl Gateway {
             }
         } else {
             answer.state = AnswerState::Streaming;
-            write_response_head(open.output.end(), false, status, reason, &headers, Framing::Chunked);
+            open.write(|out| {
+                write_response_head(out, false, status, reason, &headers, Framing::Chunked)
+            });
             open.read_on(ENOUGH, host);
             host.changed(connection);
         }
@@ -326,7 +382,7 @@ impl Gateway {
             AnswerState::Waiting => {}
             AnswerState::Streaming => {
                 if !data.is_empty() {
-                    write_chunk(open.output.end(), data);
+                    open.write(|out| write_chunk(out, data));
                     host.changed(connection);
                 }
                 open.read_on(ENOUGH, host);
@@ -346,15 +402,15 @@ impl Gateway {
     pub fn end(&mut self, fetch: u32, host: &mut dyn Host) {
         let Some((connection, open)) = self.answering(fetch) else { return };
         let answer = open.answer.as_mut().expect("answering");
-        let output = open.output.end();
-        match &answer.state {
+        let http_1_0 = answer.http_1_0;
+        match core::mem::replace(&mut answer.state, AnswerState::Waiting) {
             AnswerState::Waiting => return,
-            AnswerState::Streaming => output.extend_from_slice(LAST_CHUNK),
-            AnswerState::Collecting { status, reason, headers, body } => {
+            AnswerState::Streaming => open.write(|out| out.extend_from_slice(LAST_CHUNK)),
+            AnswerState::Collecting { status, reason, headers, body } => open.write(|out| {
                 let framing = Framing::Length(body.len());
-                write_response_head(output, answer.http_1_0, *status, reason, headers, framing);
-                output.extend_from_slice(body);
-            }
+                write_response_head(out, http_1_0, status, &reason, &headers, framing);
+                out.extend_from_slice(&body);
+            }),
         }
         self.finish(connection, host);
     }
@@ -370,9 +426,7 @@ impl Gateway {
         let open = self.connections.get_mut(&connection).expect("open");
         open.fail(&answer, reason);
         host.changed(connection);
-        if !open.secure {
-            let _ = self.answer_next(connection, host);
-        }
+        let _ = self.answer_next(connection, host);
     }
 
     fn answering(&mut self, fetch: u32) -> Option<(u32, &mut Connection)> {
@@ -394,7 +448,11 @@ impl Gateway {
         self.fetches.remove(&answer.fetch);
         // A connection without TLS reports the end of every answer. Its next
         // request takes that back.
-        open.ended = !answer.keeps_alive || !open.secure;
+        if open.tls.is_none() {
+            open.ended = true;
+        } else if !answer.keeps_alive {
+            open.hang_up();
+        }
         host.changed(connection);
         let _ = self.answer_next(connection, host);
     }
@@ -402,7 +460,7 @@ impl Gateway {
     /// Starts on the next request if all of it is here.
     fn answer_next(&mut self, connection: u32, host: &mut dyn Host) -> Result<(), Errno> {
         let open = self.connections.get_mut(&connection).expect("open");
-        if open.answer.is_some() || (open.secure && open.ended) {
+        if open.answer.is_some() || (open.tls.is_some() && open.ended) {
             return Ok(());
         }
         let Some((head, body)) = open.request().inspect_err(|_| {
@@ -411,6 +469,10 @@ impl Gateway {
             host.changed(connection);
         })?
         else {
+            if open.leaving {
+                open.hang_up();
+                host.changed(connection);
+            }
             return Ok(());
         };
         (open.error, open.ended) = (None, false);
@@ -436,12 +498,12 @@ impl Gateway {
             }
             Err(reason) => {
                 // A connection without TLS cannot tell the program why.
-                if !open.secure && self.said.is_new(&reason) {
+                if open.tls.is_none() && self.said.is_new(&reason) {
                     host.diagnostic(&reason);
                 }
                 open.fail(&answer, &reason);
                 host.changed(connection);
-                return if open.secure { Ok(()) } else { self.answer_next(connection, host) };
+                return self.answer_next(connection, host);
             }
         };
         open.answer = Some(answer);
@@ -480,10 +542,10 @@ impl Connection {
     /// The web address a request is for.
     fn url(&self, head: &RequestHead, aliases: &BTreeMap<String, String>) -> String {
         let target = &head.target;
-        if !self.secure && let Some(address) = aliases.get(&self.host) {
+        if self.tls.is_none() && let Some(address) = aliases.get(&self.host) {
             return format!("{address}{target}");
         }
-        let scheme = if self.secure { "https" } else { "http" };
+        let scheme = if self.tls.is_some() { "https" } else { "http" };
         match last(&head.headers, "host").filter(|host| !host.is_empty()) {
             Some(host) => format!("{scheme}://{}{target}", String::from_utf8_lossy(host)),
             None if matches!(self.port, 80 | 443) => format!("{scheme}://{}{target}", self.host),
@@ -491,27 +553,44 @@ impl Connection {
         }
     }
 
+    /// Appends to the answer, encrypted if the program speaks TLS.
+    fn write(&mut self, write: impl FnOnce(&mut Vec<u8>)) {
+        let Some(tls) = &mut self.tls else { return write(self.output.end()) };
+        write(&mut self.plain);
+        // It fails only before the handshake, when there is no request yet.
+        let _ = tls.write(&self.plain, self.output.end());
+        self.plain.clear();
+    }
+
+    /// Ends the connection from this side.
+    fn hang_up(&mut self) {
+        if let Some(tls) = &mut self.tls {
+            let _ = tls.finish(self.output.end());
+        }
+        self.ended = true;
+    }
+
     /// Tells the program that its request failed.
     fn fail(&mut self, answer: &Answer, reason: &str) {
-        self.ended = true;
-        if !self.secure {
-            self.error = Some(Errno::EIO);
+        if self.tls.is_none() {
+            (self.ended, self.error) = (true, Some(Errno::EIO));
             return;
         }
         // Once part of an answer is on its way, the connection's end is how
         // the program learns that the rest will not come: it sees no last
         // chunk.
-        if matches!(answer.state, AnswerState::Streaming) {
-            return;
+        if !matches!(answer.state, AnswerState::Streaming) {
+            let body = format!("Error fetching {}: {reason}", answer.url);
+            let headers = [Header::new("Content-Type", b"text/plain")];
+            let framing = Framing::Length(body.len());
+            self.write(|out| {
+                write_response_head(out, answer.http_1_0, 502, b"Bad Gateway", &headers, framing);
+                if !answer.head_only {
+                    out.extend_from_slice(body.as_bytes());
+                }
+            });
         }
-        let body = format!("Error fetching {}: {reason}", answer.url);
-        let headers = [Header::new("Content-Type", b"text/plain")];
-        let framing = Framing::Length(body.len());
-        let output = self.output.end();
-        write_response_head(output, answer.http_1_0, 502, b"Bad Gateway", &headers, framing);
-        if !answer.head_only {
-            output.extend_from_slice(body.as_bytes());
-        }
+        self.hang_up();
     }
 
     /// Asks for more of the body while no more than `most` bytes are unread.

@@ -4,7 +4,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { NodePlatformIO } from "../src/vfs/host-directories";
-import { TlsNetworkBackend } from "../src/networking/tls-network-backend";
+import { WebGateway } from "../src/networking/web-gateway";
 import { TcpNetworkBackend } from "../src/networking/tcp-backend";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -15,9 +15,9 @@ const HAS_PUBLIC_DNS = await new Promise<boolean>((resolve) =>
 
 describe("getaddrinfo override", () => {
   it("resolves numeric IP, NULL name, and hostname via getaddrinfo", async () => {
-    // Attach a TlsNetworkBackend (made-up 198.18.0.0/15 addresses, no real DNS needed)
+    // Attach a WebGateway (made-up 198.18.0.0/15 addresses, no real DNS needed)
     const io = new NodePlatformIO();
-    (io as any).network = new TlsNetworkBackend();
+    (io as any).network = new WebGateway();
 
     const { exitCode, stdout } = await runCentralizedProgram({
       programPath: join(__dirname, "../../examples/getaddrinfo_test.wasm"),
@@ -31,7 +31,7 @@ describe("getaddrinfo override", () => {
     expect(stdout).toContain("OK: NULL name resolved to 127.0.0.1");
     expect(stdout).toContain("OK: local resolution respects address family and passive flags");
 
-    // Hostname should resolve via syscall #140 → TlsNetworkBackend → 198.18.0.0/15
+    // Hostname should resolve via syscall #140 → WebGateway → 198.18.0.0/15
     expect(stdout).toContain("OK: example.com resolved to 198.18.");
 
     expect(stdout).toContain("ALL TESTS PASSED");

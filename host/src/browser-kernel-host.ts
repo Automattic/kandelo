@@ -259,7 +259,7 @@ export interface BrowserKernelOptions {
    *  (4=wasm32, 8=wasm64). Use 8 to focus on a single wasm64 process in a
    *  mixed-arch demo. */
   syscallLogPtrWidth?: 4 | 8;
-  /** Forwarded to TlsNetworkBackendOptions.dnsAliases. */
+  /** Names that stand for a web address (WebGatewayOptions.dnsAliases). */
   dnsAliases?: Record<string, string>;
   /** Browser pages that are not controlled by Kandelo's service worker can
    *  use this to route guest HTTP(S) and external lazy VFS downloads through

@@ -4,8 +4,7 @@ import type { NetBackend } from "unkernel/node";
 import { SyntheticHostAddresses } from "../networking/egress-link";
 import { parseHostTcpServiceAddress, type HostTcpConnection } from "../networking/host-tcp-service";
 import { validateSyntheticDnsHostname } from "../networking/hostname";
-import { TlsNetworkBackend } from "../networking/tls-network-backend";
-import type { WebGatewayOptions } from "../networking/web-gateway";
+import { WebGateway, type WebGatewayOptions } from "../networking/web-gateway";
 import type { GuestTcpPeer } from "../types";
 import type { FileAgent } from "./file-agent";
 import { openAgentSocket } from "./agent-socket";
@@ -34,21 +33,18 @@ function samePeer(a: GuestTcpPeer, b: GuestTcpPeer): boolean {
 /** Connects an authenticated local Kandelo agent socket to the fetch-backed
  * HTTP(S) transport. The service grants are consumed before any egress opens. */
 export class LinuxHttpEgress {
-  private readonly network: TlsNetworkBackend;
+  private readonly network: WebGateway;
   private readonly addresses = new SyntheticHostAddresses();
   private readonly grant = new Map<number, Grant>();
   private readonly active = new Map<HostTcpConnection, () => void>();
   private next = 1;
   private stopped = false;
-  private initialized?: Promise<void>;
+  /** The certificate that Linux programs have to trust. */
+  readonly caCertificate: string;
 
-  constructor(private readonly gateway: WebAssembly.Module, private readonly options?: WebGatewayOptions) {
-    this.network = new TlsNetworkBackend({ ...options, maxRequestBytes: 16 * 1024 * 1024 });
-  }
-
-  async caCertificate(): Promise<string> {
-    await (this.initialized ??= this.network.init(this.gateway));
-    return this.network.getCACertPEM();
+  constructor(gateway: WebAssembly.Module, private readonly options?: WebGatewayOptions) {
+    this.network = new WebGateway({ ...options, maxRequestBytes: 16 * 1024 * 1024 });
+    this.caCertificate = this.network.start(gateway);
   }
 
   forAgent(agent: FileAgent, peer: GuestTcpPeer): NetBackend {
@@ -124,17 +120,16 @@ export class LinuxHttpEgress {
       if (!grant || !samePeer(grant.peer, connection.peer)) return;
       this.grant.delete(claim);
       id = claim;
-      await this.caCertificate();
       signal.throwIfAborted();
       this.network.connect(id, grant.address, grant.port);
       let uploadFailure: unknown;
       const upload = (async () => {
-        if (extra?.length) this.network.send(claim, extra, 0);
+        if (extra?.length) this.network.send(claim, extra);
         for (;;) {
           const { value, done } = await input.read();
           if (done) return;
           refresh();
-          this.network.send(claim, value, 0);
+          this.network.send(claim, value);
         }
       })().catch(error => { uploadFailure = error; });
       try {

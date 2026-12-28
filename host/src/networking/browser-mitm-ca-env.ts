@@ -2,7 +2,7 @@
  * Browser-only CA trust for guest TLS clients.
  *
  * In the browser host every external HTTPS connection is terminated by the
- * TLS-MITM (see `TlsNetworkBackend`), which installs a per-session CA at
+ * TLS-MITM (crates/kandelo-net), which installs a per-session CA at
  * {@link BROWSER_MITM_CA_BUNDLE_PATH} in an image that carries its
  * directory. Standalone `curl` trusts it because its
  * libcurl falls through to `SSL_CERT_FILE` (which the demo image points at that

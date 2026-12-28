@@ -2361,18 +2361,20 @@ pub mod net_gateway {
     /// Requests are held here whole; responses pass through.
     pub const MAX_PAGES: u64 = 16384;
     /// Every function import with its parameter count.
-    pub const IMPORTS: [(&str, usize); 5] = [
+    pub const IMPORTS: [(&str, usize); 6] = [
         ("gn_fetch", 4),
         ("gn_read", 1),
         ("gn_cancel", 1),
         ("gn_changed", 1),
         ("gn_diagnostic", 2),
+        ("gn_random", 2),
     ];
     /// Every export with its parameter and result counts.
-    pub const EXPORTS: [(&str, usize, usize); 12] = [
+    pub const EXPORTS: [(&str, usize, usize); 13] = [
         ("gn_input", 1, 1),
         ("gn_output", 0, 1),
         ("gn_configure", 1, 1),
+        ("gn_certificate", 0, 1),
         ("gn_connect", 3, 1),
         ("gn_send", 2, 1),
         ("gn_receive", 3, 1),
@@ -3558,7 +3560,8 @@ pub mod abi {
     ///     gone) and reads its own clock without pointers (`host_monotonic_ns`).
     /// 137: the kernel carries the gateway that answers a browser machine's
     ///     internet connections (`kernel_net_gateway_module32_ptr` and `_len`).
-    pub const HOST_ADAPTER_VERSION: u32 = 137;
+    /// 138: that gateway speaks TLS too, and asks for random bytes.
+    pub const HOST_ADAPTER_VERSION: u32 = 138;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;

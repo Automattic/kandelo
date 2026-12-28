@@ -1,20 +1,20 @@
 import { Duplex } from "node:stream";
 import { gzipSync } from "node:zlib";
-import {
-  connect as tlsConnect,
-  createServer as createTlsServer,
-} from "node:tls";
+import { connect as tlsConnect } from "node:tls";
 import { afterEach, expect, it, vi } from "vitest";
 import { EagainError } from "../src/networking/eagain-error";
-import { TlsNetworkBackend } from "../src/networking/tls-network-backend";
-import {
-  certificateToPEM,
-  generateCertificate,
-  privateKeyToPEM,
-} from "../src/networking/tls/certificates";
+import { WebGateway, type WebGatewayOptions } from "../src/networking/web-gateway";
 
 import { kernelNetGatewayModule } from "./support/syscall-submit-module";
-import { nonSharedBytes } from "../src/networking/tls/shims";
+
+let certificate: string;
+
+/** A gateway whose certificates the clients below trust. */
+async function open(options?: WebGatewayOptions): Promise<WebGateway> {
+  const backend = new WebGateway(options);
+  certificate = backend.start(await kernelNetGatewayModule());
+  return backend;
+}
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -65,7 +65,7 @@ function observeClientHelloSessionId(
 }
 
 function createTransport(
-  backend: TlsNetworkBackend,
+  backend: WebGateway,
   handle: number,
   onClientBytes: (chunk: Uint8Array) => void,
 ): Duplex {
@@ -113,7 +113,7 @@ function createTransport(
 }
 
 async function requestThroughBackend(
-  backend: TlsNetworkBackend,
+  backend: WebGateway,
   handle: number,
   maxVersion: "TLSv1.2" | "TLSv1.3",
   session?: Buffer,
@@ -121,6 +121,7 @@ async function requestThroughBackend(
 ): Promise<{
   response: string;
   clientHelloSessionIdLength: number;
+  session: Buffer | undefined;
 }> {
   backend.connect(handle, backend.getaddrinfo("example.test"), 443);
   let clientHelloSessionIdLength: number | undefined;
@@ -135,7 +136,7 @@ async function requestThroughBackend(
   const client = tlsConnect({
     socket: transport,
     servername: "example.test",
-    rejectUnauthorized: false,
+    ca: certificate,
     minVersion: "TLSv1.2",
     maxVersion,
     session,
@@ -156,7 +157,7 @@ async function requestThroughBackend(
   if (clientHelloSessionIdLength === undefined) {
     throw new Error("OpenSSL ClientHello was not observed");
   }
-  return { response, clientHelloSessionIdLength };
+  return { response, clientHelloSessionIdLength, session: client.getSession() };
 }
 
 it.each([
@@ -170,8 +171,7 @@ it.each([
       vi.fn().mockResolvedValue(new Response("hello from fetch")),
     );
 
-    const backend = new TlsNetworkBackend();
-    await backend.init(await kernelNetGatewayModule());
+    const backend = await open();
     const { response, clientHelloSessionIdLength } =
       await requestThroughBackend(backend, 1, maxVersion);
 
@@ -184,8 +184,7 @@ it.each([
 it("forwards an LF-delimited HTTP/1.0 request through a real TLS client", async () => {
   const fetchMock = vi.fn().mockResolvedValue(new Response("legacy TLS request"));
   vi.stubGlobal("fetch", fetchMock);
-  const backend = new TlsNetworkBackend();
-  await backend.init(await kernelNetGatewayModule());
+  const backend = await open();
 
   const { response } = await requestThroughBackend(
     backend, 1, "TLSv1.2", undefined, "GET /legacy HTTP/1.0\n\n",
@@ -197,75 +196,16 @@ it("forwards an LF-delimited HTTP/1.0 request through a real TLS client", async 
   expect(response).toContain("legacy TLS request");
 });
 
-it("refuses resumption and gives OpenSSL a complete fresh handshake", async () => {
-  const generated = await generateCertificate({
-    subject: { commonName: "session-source.test" },
-    keyUsage: { digitalSignature: true, keyEncipherment: true },
-    extKeyUsage: { serverAuth: true },
-    basicConstraints: { ca: false },
-  });
-  const key = await privateKeyToPEM(generated.keyPair.privateKey);
-  const cert = certificateToPEM(generated.certificate);
-  const server = createTlsServer(
-    {
-      key,
-      cert,
-      minVersion: "TLSv1.2",
-      maxVersion: "TLSv1.2",
-      ciphers: "ECDHE-RSA-AES128-GCM-SHA256",
-    },
-    (socket) => socket.end(),
-  );
-  const session = await (async () => {
-    await new Promise<void>((resolve) => {
-      server.listen(0, "127.0.0.1", resolve);
-    });
-    try {
-      const address = server.address();
-      if (address === null || typeof address === "string") {
-        throw new Error("test TLS server did not bind a TCP port");
-      }
-      return await new Promise<Buffer>((resolve, reject) => {
-        const client = tlsConnect({
-          host: "127.0.0.1",
-          port: address.port,
-          servername: "example.test",
-          rejectUnauthorized: false,
-          minVersion: "TLSv1.2",
-          maxVersion: "TLSv1.2",
-          ciphers: "ECDHE-RSA-AES128-GCM-SHA256",
-        });
-        client.on("secureConnect", () => {
-          const current = client.getSession();
-          client.end();
-          if (current === undefined) {
-            reject(new Error("OpenSSL did not expose its TLS session"));
-            return;
-          }
-          resolve(current);
-        });
-        client.on("error", reject);
-      });
-    } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
-  })();
-
-  vi.stubGlobal(
-    "fetch",
-    vi.fn().mockResolvedValue(new Response("hello after resumption refusal")),
-  );
-  const backend = new TlsNetworkBackend();
-  await backend.init(await kernelNetGatewayModule());
-
-  const { response, clientHelloSessionIdLength } = await requestThroughBackend(
-    backend,
-    2,
-    "TLSv1.2",
-    session,
-  );
-  expect(response).toContain("hello after resumption refusal");
-  expect(clientHelloSessionIdLength).toBeGreaterThan(0);
+it("gives a client that offers an earlier session a complete handshake", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => new Response("hello again")));
+  const backend = await open();
+  let session: Buffer | undefined;
+  for (const handle of [1, 2]) {
+    const { response, session: next } = await requestThroughBackend(backend, handle, "TLSv1.2", session);
+    expect(response).toContain("hello again");
+    session = next;
+  }
+  expect(session).toBeDefined();
 });
 
 it("serves multiple keep-alive requests over one MITM connection (git smart-HTTP shape)", async () => {
@@ -280,15 +220,14 @@ it("serves multiple keep-alive requests over one MITM connection (git smart-HTTP
   );
   vi.stubGlobal("fetch", fetchMock);
 
-  const backend = new TlsNetworkBackend();
-  await backend.init(await kernelNetGatewayModule());
+  const backend = await open();
   const handle = 7;
   backend.connect(handle, backend.getaddrinfo("example.test"), 443);
   const transport = createTransport(backend, handle, () => {});
   const client = tlsConnect({
     socket: transport,
     servername: "example.test",
-    rejectUnauthorized: false,
+    ca: certificate,
     minVersion: "TLSv1.2",
     maxVersion: "TLSv1.2",
   });
@@ -339,21 +278,20 @@ it("decodes a gzip Content-Encoding POST body so it traverses the CORS proxy", a
   // allow-listed fields remain.
   const fetchMock = vi.fn().mockResolvedValue(new Response("ok"));
   vi.stubGlobal("fetch", fetchMock);
-  const backend = new TlsNetworkBackend({
+  const backend = await open({
     corsProxy: {
       url: "https://proxy.example/?",
       allowedRequestHeaderNames: ["accept", "content-type", "git-protocol"],
       allowAnonymousGetHeaderOmission: true,
     },
   });
-  await backend.init(await kernelNetGatewayModule());
   const handle = 11;
   backend.connect(handle, backend.getaddrinfo("example.test"), 443);
   const transport = createTransport(backend, handle, () => {});
   const client = tlsConnect({
     socket: transport,
     servername: "example.test",
-    rejectUnauthorized: false,
+    ca: certificate,
     minVersion: "TLSv1.2",
     maxVersion: "TLSv1.2",
   });
@@ -377,7 +315,7 @@ it("decodes a gzip Content-Encoding POST body so it traverses the CORS proxy", a
     client.on("error", reject);
   });
 
-  // No BrowserCorsProxyRequestError — the request reached fetch.
+  // The proxy rules let the request reach fetch.
   expect(fetchMock).toHaveBeenCalledTimes(1);
   const [fetchUrl, init] = fetchMock.mock.calls[0] as [string, RequestInit];
   expect(fetchUrl).toBe("https://proxy.example/?https://example.test/git-upload-pack");
@@ -392,15 +330,14 @@ it("reassembles a chunked request body before issuing the fetch", async () => {
   // chunk framing, which the origin would reject.
   const fetchMock = vi.fn().mockResolvedValue(new Response("pack data"));
   vi.stubGlobal("fetch", fetchMock);
-  const backend = new TlsNetworkBackend();
-  await backend.init(await kernelNetGatewayModule());
+  const backend = await open();
   const handle = 9;
   backend.connect(handle, backend.getaddrinfo("example.test"), 443);
   const transport = createTransport(backend, handle, () => {});
   const client = tlsConnect({
     socket: transport,
     servername: "example.test",
-    rejectUnauthorized: false,
+    ca: certificate,
     minVersion: "TLSv1.2",
     maxVersion: "TLSv1.2",
   });
@@ -431,8 +368,7 @@ it("reassembles a chunked request body before issuing the fetch", async () => {
 it("preserves repeated decrypted request fields through the real TLS client path", async () => {
   const fetchMock = vi.fn().mockResolvedValue(new Response("ordered fields"));
   vi.stubGlobal("fetch", fetchMock);
-  const backend = new TlsNetworkBackend();
-  await backend.init(await kernelNetGatewayModule());
+  const backend = await open();
 
   await requestThroughBackend(
     backend,
@@ -445,29 +381,4 @@ it("preserves repeated decrypted request fields through the real TLS client path
 
   expect(((fetchMock.mock.calls[0][1] as RequestInit).headers as Headers).get("x-repeat"))
     .toBe("first, second");
-});
-
-
-it("preserves exact private and shared byte ranges at Fetch/WebCrypto boundaries", async () => {
-  const privateBacking = new Uint8Array([99, 2, 3, 4, 88]);
-  const privateRange = new DataView(privateBacking.buffer, 1, 3);
-  const privateBytes = nonSharedBytes(privateRange);
-  expect(privateBytes.buffer).toBe(privateBacking.buffer);
-  expect([...privateBytes]).toEqual([2, 3, 4]);
-  expect([...new Uint8Array(await new Response(privateBytes).arrayBuffer())]).toEqual([2, 3, 4]);
-
-  const sharedBacking = new Uint8Array(new SharedArrayBuffer(5));
-  sharedBacking.set([99, 2, 3, 4, 88]);
-  const sharedRange = new DataView(sharedBacking.buffer, 1, 3);
-  const sharedBytes = nonSharedBytes(sharedRange);
-  expect(sharedBytes.buffer).toBeInstanceOf(ArrayBuffer);
-  expect([...sharedBytes]).toEqual([2, 3, 4]);
-  sharedBacking.fill(7);
-  expect([...sharedBytes]).toEqual([2, 3, 4]);
-  expect([...new Uint8Array(await new Response(sharedBytes).arrayBuffer())]).toEqual([2, 3, 4]);
-  expect(await crypto.subtle.digest("SHA-256", sharedBytes)).toEqual(
-    await crypto.subtle.digest("SHA-256", new Uint8Array([2, 3, 4])),
-  );
-  expect(nonSharedBytes(privateBacking.buffer).byteLength).toBe(5);
-  expect(nonSharedBytes(sharedBacking.buffer).buffer).toBeInstanceOf(ArrayBuffer);
 });

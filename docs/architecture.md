@@ -5151,7 +5151,7 @@ Node embedders that publish real host services retain their existing bridge.
 
 Browsers cannot create external raw TCP or UDP sockets. Local loopback and `LocalVirtualNetwork` sockets work because they are virtual sockets behind the POSIX layer. External browser networking is HTTP-oriented:
 
-1. **Network gateway** (`crates/kandelo-net`): The far end of a guest's internet connections. It speaks HTTP/1.x with the program, decides which web requests to make, and writes the answers back as they arrive. The rules for what a request may carry through a CORS proxy are there too. It is a Wasm module that the kernel carries, on a private memory of its own; `WebGateway` (`host/src/networking/web-gateway.ts`) instantiates it in the kernel Worker, calls `fetch()` when it asks, and hands it the pieces of each response. `TlsNetworkBackend` puts it behind the guest's sockets: on port 443 it first terminates the guest's TLS connection with a generated, in-VFS CA.
+1. **Network gateway** (`crates/kandelo-net`): The far end of a guest's internet connections. It speaks HTTP/1.x with the program, decides which web requests to make, and writes the answers back as they arrive. The rules for what a request may carry through a CORS proxy are there too. It is a Wasm module that the kernel carries, on a private memory of its own; `WebGateway` (`host/src/networking/web-gateway.ts`) instantiates it in the kernel Worker, puts it behind the guest's sockets, calls `fetch()` when it asks, and hands it the pieces of each response.
 
    Embedders set a proxy with `BrowserKernelOptions.corsProxy`. Service-worker-controlled apps may also proxy cross-origin fetches transparently.
 
@@ -5159,28 +5159,7 @@ Browsers cannot create external raw TCP or UDP sockets. Local loopback and `Loca
 
    A request that fails is answered with 502 and the reason on port 443. Without TLS, reading the socket fails with `EIO`.
 
-   The shared TLS 1.2 implementation and its upstream NOTICE live in
-   `host/src/networking/tls/`, inside the host runtime's source/declaration
-   boundary; the host build preserves its NOTICE in
-   `dist/networking/tls/NOTICE`. Fetch and WebCrypto receive
-   exact byte ranges with non-shared backing. Private views retain their
-   byte offsets; shared views are copied rather than admitted by globally
-   widening the platform's WebCrypto types.
-
-   The browser bridge deliberately declines TLS 1.2 session resumption.
-   TLS 1.3-capable clients can send a nonempty legacy session ID even without
-   an existing Kandelo session. Echoing it after selecting TLS 1.2 would
-   falsely claim that the bridge found and resumed a cached session. The
-   bridge retains no such master secrets or bounded session cache, so every
-   guest connection completes a fresh local handshake. That handshake adds
-   no network round trip. Browser `fetch()` owns the separate upstream TLS
-   connection and may reuse it independently. Node's direct TCP backend is
-   unaffected.
-
-   The shared TLS engine awaits plaintext and encrypted stream writes.
-   This preserves stream backpressure and delivers write failures to the
-   owning reader or encryption pump, including when teardown closes an
-   output stream during encryption.
+   On port 443 the gateway is a TLS 1.2 and 1.3 server (rustls, with cryptography written in Rust). At each start the machine makes itself a certificate authority with ECDSA P-256 keys, and the kernel Worker installs its certificate where the image's TLS clients look for trusted ones. Each host name gets a certificate of its own when a program first connects to it. ChaCha20-Poly1305 is chosen before AES-128-GCM, because Wasm has no AES instructions. Sessions are not resumed: a handshake here costs no network round trip. Browser `fetch()` owns the separate TLS connection to the real server.
 
 2. **Service Worker HTTP Bridge**: For server demos (nginx, WordPress), a service worker intercepts browser `fetch()` requests to a configurable URL prefix (e.g., `/app/`) and forwards them to the kernel via a MessagePort connection pump. The kernel injects the request as a TCP connection to nginx's listening socket, and nginx's response flows back through the pipe to the service worker.
 
@@ -5224,7 +5203,7 @@ Omitting `hostname` preserves the existing local injected-listener path.
 The preview service-worker bridge is retired when its destination or machine
 is replaced; its ports and event listeners do not retain a retired kernel.
 
-`TcpNetworkBackend`, `TlsNetworkBackend`, and `LocalVirtualNetwork` share one numeric-address and hostname validator. It accepts decimal one-, two-, three-, and four-component IPv4 forms within their component widths, rejects malformed or overflowing numeric forms, enforces ASCII host-label syntax and DNS length limits, and preserves one trailing root dot. The Node TCP backend resolves validated names through the host resolver. The browser HTTP fetch/TLS bridges synthesize IPv4 mappings for syntactically acceptable DNS names; `LocalVirtualNetwork` resolves only aliases registered by attached machines. None of the browser paths adds browser DNS resolution or AF_INET6 transport.
+`TcpNetworkBackend`, `WebGateway`, and `LocalVirtualNetwork` share one numeric-address and hostname validator. It accepts decimal one-, two-, three-, and four-component IPv4 forms within their component widths, rejects malformed or overflowing numeric forms, enforces ASCII host-label syntax and DNS length limits, and preserves one trailing root dot. The Node TCP backend resolves validated names through the host resolver. The browser HTTP fetch/TLS bridges synthesize IPv4 mappings for syntactically acceptable DNS names; `LocalVirtualNetwork` resolves only aliases registered by attached machines. None of the browser paths adds browser DNS resolution or AF_INET6 transport.
 
 Each of these internet backends presents itself to the guest as a NAT link of its own, the shape QEMU's user-mode networking gives a guest (`host/src/networking/egress-link.ts`). The guest owns `10.0.2.15/24` on it; every off-link destination is behind the host, and `getsockname` on an internet stream reports `10.0.2.15` with the stream's port, never the host's real address. The browser bridges hand out made-up addresses from `198.18.0.0/15`, the range reserved for benchmarking networks: it is never routed on the internet and cannot overlap a session's `10.89.0.0/24` or a virtual link's subnet, and addresses are assigned in order, so two names never share one. On the Node host the gateway also carries UDP when the host sets `enableUdpNetwork` as well as `enableTcpNetwork` (`host/src/networking/node-udp-nat.ts`): each guest socket that sends beyond the machine gets a host socket of its own, and only addresses it has sent to may answer. Without the option it carries TCP only, like the browser's, as a page cannot open a UDP socket. There, and for multicast, broadcast and the machine's own `eth0` address everywhere, a datagram fails with `EHOSTUNREACH`, POSIX's "the destination host cannot be reached (... a remote router cannot reach it)": the route exists, and the router on it cannot deliver UDP. It is neither dropped silently nor reported as `ENETUNREACH`, which would deny the route TCP uses. Where the gateway carries no UDP, a program that sends it beyond the machine sees that error; a Doom LAN server, for example, must run with `-privateserver`, because its internet master-server registration fails and fbdoom stops with a fatal error on a failed send.
 

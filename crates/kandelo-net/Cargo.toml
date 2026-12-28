@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish = false
-description = "HTTP for Kandelo's hosts: message framing, CORS proxy rules, and the gateway that answers guest connections with web requests"
+description = "HTTP and TLS for Kandelo's hosts: message framing, CORS proxy rules, certificates, and the gateway that answers guest connections with web requests"
 
 [lib]
 path = "src/lib.rs"
@@ -24,7 +24,20 @@ standalone = ["dep:dlmalloc"]
 
 [dependencies]
 wasm-posix-shared = { path = "../shared" }
+# rustls has the protocol; the crates below have the cryptography, in Rust
+# alone, so that it runs as Wasm without imports.
+rustls = { version = "0.23.49", default-features = false, features = ["tls12"] }
+sha2 = { version = "0.11", default-features = false }
+hmac = { version = "0.13", default-features = false }
+chacha20poly1305 = { version = "0.11", default-features = false, features = ["alloc"] }
+aes-gcm = { version = "0.11", default-features = false, features = ["aes", "alloc"] }
+p256 = { version = "0.14", default-features = false, features = ["alloc", "ecdh", "ecdsa"] }
+x25519-dalek = { version = "3", default-features = false, features = ["static_secrets"] }
 miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 dlmalloc = { version = "0.2.14", default-features = false, optional = true }
+
+[dev-dependencies]
+# The client in the tests, with other cryptography.
+rustls = { version = "0.23.49", default-features = false, features = ["std", "tls12", "ring"] }

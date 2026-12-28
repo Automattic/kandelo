@@ -124,7 +124,7 @@ class LinuxBroker {
         const egress = this.egress;
         const network = egress ? () => ({
           backend: egress.forAgent(agent.agent, agent.peer),
-          caCertificate: () => egress.caCertificate(),
+          caCertificate: async () => egress.caCertificate,
         }) : undefined;
         const vm = this.instances.open(uid, distro, (text) => {
           void send(Frame.PROGRESS, encodeText(text)).catch(() => {});

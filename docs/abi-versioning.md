@@ -5226,3 +5226,11 @@ interface is `wasm_posix_shared::net_gateway`. Hosts that open real connections
 do not need it.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 138
+
+The network gateway also ends the TLS of connections to port 443. It imports
+`gn_random` for its keys, and `gn_certificate` hands out the certificate that
+the host installs in the machine's trust store.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

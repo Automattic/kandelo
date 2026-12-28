@@ -13,11 +13,12 @@
 //!   value, and the body if `FETCH_BODY` is set.
 //! - `gn_read(id)`, `gn_cancel(id)`, `gn_changed(connection)`.
 //! - `gn_diagnostic(pointer, length)`: the text.
+//! - `gn_random(pointer, length)`: fills that range with random bytes.
 //!
 //! Bytes go in through a buffer: `gn_input(length)` makes room for them and
 //! says where (0 if there is none), and the next call that takes a length
-//! reads them from there. What `gn_receive` and `gn_configure` hand out is at
-//! `gn_output()`.
+//! reads them from there. What `gn_receive`, `gn_configure` and
+//! `gn_certificate` hand out is at `gn_output()`.
 //!
 //! - `gn_configure(length)`: a record of the request limit in bytes, the
 //!   number of aliases, each alias's name and address, and then, if there is
@@ -25,7 +26,10 @@
 //!   GET (0 or 1), its range alias (empty if none), the number of allowed
 //!   header names, and those. 0, or the length of the message that says what
 //!   is wrong with it.
-//! - `gn_connect(connection, port, length)`: the host's name.
+//! - `gn_certificate()`: the length of the certificate that programs have to
+//!   trust, as text.
+//! - `gn_connect(connection, port, length)`: the host's name. 0, or a negative
+//!   errno.
 //! - `gn_send(connection, length)`, `gn_receive(connection, room, peek)`: a
 //!   byte count, or a negative errno.
 //! - `gn_readiness(connection)`: `net_readiness` facts, or a negative errno.
@@ -65,6 +69,12 @@ mod module {
         fn gn_cancel(id: u32) -> i32;
         fn gn_changed(connection: u32) -> i32;
         fn gn_diagnostic(text: *const u8, length: usize) -> i32;
+        fn gn_random(buffer: *mut u8, length: usize) -> i32;
+    }
+
+    fn random(buffer: &mut [u8]) {
+        // SAFETY: the host writes exactly this range.
+        unsafe { gn_random(buffer.as_mut_ptr(), buffer.len()) };
     }
 
     struct Imports;
@@ -130,7 +140,7 @@ mod module {
         // SAFETY: the module is single-threaded and no import calls it back,
         // so this is the only reference.
         let State { gateway, input, output } = unsafe { &mut *STATE.0.get() };
-        run(gateway.get_or_insert_default(), input, output)
+        run(gateway.get_or_insert_with(|| Gateway::new(random)), input, output)
     }
 
     struct Allocator(UnsafeCell<dlmalloc::Dlmalloc>);
@@ -214,11 +224,18 @@ mod module {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "C" fn gn_certificate() -> i32 {
+        call(|gateway, _, output| {
+            *output = gateway.certificate().into_bytes();
+            output.len() as i32
+        })
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "C" fn gn_connect(connection: u32, port: u32, length: usize) -> i32 {
         call(|gateway, input, _| {
             let host = String::from_utf8_lossy(&input[..length]).into_owned();
-            gateway.connect(connection, host, port as u16);
-            0
+            count(gateway.connect(connection, host, port as u16).map(|()| 0))
         })
     }
 
