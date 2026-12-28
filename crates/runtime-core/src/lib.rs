@@ -55,6 +55,7 @@ mod group_room;
 #[cfg(test)]
 mod group_test_host;
 pub mod program_control;
+pub mod program_start;
 pub mod thread_create;
 pub mod thread_slots;
 pub mod executable_backing;

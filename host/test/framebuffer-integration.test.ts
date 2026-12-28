@@ -142,7 +142,8 @@ describe.skipIf(!existsSync(fbtestBinary))("framebuffer integration", () => {
     memory.grow(MAX_PAGES - 17);
     new Uint8Array(memory.buffer, channelOffset, CH_TOTAL_SIZE).fill(0);
 
-    kernel.registerProcess(pid, memory, [channelOffset], { ptrWidth });
+    const start = kernel.registerProcess(pid, memory, [channelOffset], { ptrWidth });
+    if ("ended" in start) throw new Error(`the process ended with ${start.ended}`);
 
     const initData: CentralizedWorkerInitMessage = {
       type: "centralized_init",
@@ -153,7 +154,7 @@ describe.skipIf(!existsSync(fbtestBinary))("framebuffer integration", () => {
       programFacts: sharedProgramFacts(await kernel.wasmModules.programModule(programBytes)),
       memory,
       channelOffset,
-      secureExec: kernel.processSecureExec(pid),
+      secureExec: start.secureExec,
       argv,
       env: [],
       ptrWidth,

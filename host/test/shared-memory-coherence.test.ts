@@ -25,7 +25,6 @@ function sharedMemory(): WebAssembly.Memory {
 function harness(settle: (completing: number) => number = () => 0) {
   const pids = [61, 62];
   const settled = vi.fn(settle);
-  const inherit = vi.fn(() => 0);
   const processes = new Map(pids.map((pid) => {
     const memory = sharedMemory();
     return [pid, { pid, memory, source: memory, channels: [{ pid, memory, source: memory, channelOffset: 0 }] }];
@@ -38,14 +37,13 @@ function harness(settle: (completing: number) => number = () => 0) {
     kernel_get_process_exit_signal: () => 0,
     kernel_set_current_tid: () => 0,
     kernel_settle_wakeup_events: settled,
-    kernel_shared_mapping_inherit: inherit,
     kernel_validate_task: () => 0,
   };
   installKernelWorkerTestScratch(
     kw as unknown as Record<string, unknown>, new WebAssembly.Memory({ initial: 2 }), 128, 4,
     { kernelExports: exports, kernelExportNames: Object.keys(exports) as never },
   );
-  return { kw, pids, settled, inherit };
+  return { kw, pids, settled };
 }
 
 function pendingChannel(h: ReturnType<typeof harness>) {
@@ -86,14 +84,6 @@ describe("shared memory at the end of a call", () => {
     (h.kw as any).completeChannel(channel, ABI_SYSCALLS.Getpid, [], undefined, 0, 0, []);
     expect(h.settled).toHaveBeenCalled();
     expect(h.settled.mock.calls.every(([pid]) => pid === 0)).toBe(true);
-  });
-
-  it("goes to a forked child, or the errno says why not", () => {
-    const h = harness();
-    expect(h.kw.inheritProcessSharedMappings(61, 62)).toBe(0);
-    h.inherit.mockReturnValue(-12);
-    expect(h.kw.inheritProcessSharedMappings(61, 62)).toBe(-12);
-    expect(h.inherit.mock.calls).toEqual([[61, 62], [61, 62]]);
   });
 
   // `host_proc_quiescent_epoch` (`CleanStamp` in runtime-core memory.rs):

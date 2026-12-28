@@ -5685,3 +5685,18 @@ These are gone: `kernel_set_program_contract`,
 `kernel_pcm_claim_transport`.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 179
+
+`kernel_program_take_memory(pid, channel, place, parent, out, out_len)` gives a
+process the memory of the program it runs next, before anything of that runs.
+It answers `RUNS`, with the program's generation and whether it has more rights
+than its caller (`AT_SECURE`), or `ENDED` with the exit status of a process that
+ended meanwhile (`program_start_contract`). A forked child also gets what its
+parent shares. After that call a host need not ask again whether the process
+lives: what ends it ends a program that is there.
+
+`kernel_set_main_channel_addr`, `kernel_process_secure_exec` and
+`kernel_shared_mapping_inherit` are gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

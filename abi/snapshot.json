@@ -23,6 +23,7 @@
       "pcm_transport_abi",
       "process_layout_contract",
       "process_metadata_contract",
+      "program_start_contract",
       "select_bitmap_channel",
       "serve_call_wire",
       "thread_slot_contract",
@@ -2628,7 +2629,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 178,
+      "required_host_adapter_version": 179,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2886,8 +2887,8 @@
       "kernel_process_metadata_cancel",
       "kernel_process_metadata_commit",
       "kernel_process_metadata_stage",
-      "kernel_process_secure_exec",
       "kernel_program_report",
+      "kernel_program_take_memory",
       "kernel_reap_exited_child",
       "kernel_remove_process",
       "kernel_resolve_data",
@@ -2906,7 +2907,6 @@
       "kernel_session_snapshot",
       "kernel_set_current_tid",
       "kernel_set_cwd",
-      "kernel_set_main_channel_addr",
       "kernel_signal_suppress_restart",
       "kernel_start",
       "kernel_syscall_history",
@@ -2932,7 +2932,7 @@
       "offset": 65608,
       "rewriter_version": 1
     },
-    "version": 178,
+    "version": 179,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5307,13 +5307,13 @@
     },
     {
       "kind": "func",
-      "name": "kernel_process_secure_exec",
-      "signature": "(i32) -> (i32)"
+      "name": "kernel_program_report",
+      "signature": "(i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
-      "name": "kernel_program_report",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
+      "name": "kernel_program_take_memory",
+      "signature": "(i32,i64,i64,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5497,11 +5497,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_set_main_channel_addr",
-      "signature": "(i32,i64) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_set_max_addr",
       "signature": "(i32,i32) -> (i32)"
     },
@@ -5554,11 +5549,6 @@
       "kind": "func",
       "name": "kernel_setuid",
       "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_shared_mapping_inherit",
-      "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -10769,6 +10759,16 @@
       }
     ],
     "transport": "ordinary syscall channel; arguments are 32-bit object ids or counts"
+  },
+  "program_start_contract": {
+    "ended": 1,
+    "fields": {
+      "generation": 0,
+      "secure": 8,
+      "status": 12
+    },
+    "record_bytes": 16,
+    "runs": 0
   },
   "select_bitmap_channel": {
     "max_nfds": 8388611,

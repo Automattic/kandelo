@@ -796,10 +796,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#answerReplacedImageRequestWithinKernelEntry::kernel-export-direct-use::decide(channel.pid, generation)",
     1,
   ),
-  // Two pids in, an errno out.
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.inheritProcessSharedMappings::kernel-export-direct-use::inherit(parentPid, childPid)",
-  ),
   // Scalar in, scalar out: installs a host stdin pipe for pid and returns
   // the pipe index or a negative errno. No kernel memory crosses the call.
   reviewedScalarKernelExportCall(
@@ -832,12 +828,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#notifyThreadExitWithinKernelEntry::kernel-export-direct-use::threadExit(pid, tid, threadRan ? 1 : 0)",
-  ),
-  // A pid and the guest-memory offset of its main channel in, a status out:
-  // the address is guest memory the kernel reads later through
-  // host_proc_read_bytes, never a kernel-memory pointer.
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#registerProcess::kernel-export-direct-use::setMainChannel(pid, BigInt(stableChannelOffsets[0]!))",
   ),
   // Kernel-owned waits (wait_park): no arguments, a relative deadline in
   // nanoseconds (or -1) out.
@@ -927,9 +917,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.stopMemoryGroup::kernel-export-direct-use::stop(group)",
   ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#processSecureExecWithinKernelEntry::kernel-export-direct-use::query(pid)",
-  ),
   // The spawn request's path and blob are caller-address-space values the
   // kernel reads from the caller's memory itself; nothing is staged.
   reviewedScalarKernelExportCall(
@@ -956,9 +943,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.execTargetSize::kernel-export-direct-use::size(ownerPid, target)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#registerProcess::kernel-export-direct-use::getProcessState?.(pid)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.validateKernelTid::kernel-export-direct-use::validateTask(pid, tid)",
@@ -1176,7 +1160,7 @@ const auditAllowances: AuditAllowance[] = [
   ...nodeNativeSourceMemoryAllowances,
   // In-thread kernel: direct syscalls in process Workers (direct-entry kernels).
   {
-    key: "host/src/program-launcher.ts::ProgramLauncher.#prepare::kernel-memory-escape::host.createWorker(this.#withStartFault(kind, init))",
+    key: "host/src/program-launcher.ts::ProgramLauncher.#describe::kernel-memory-escape::host.createWorker(this.#withStartFault(kind, init))",
     disposition: "kernel-control",
     why: "Launches a process Worker. Its init carries the DirectKernelAttachment, with the shared kernel Memory for the Worker's own kernel instance, when direct syscalls are enabled. The guest program receives the syscall trampoline, never the Memory.",
   },

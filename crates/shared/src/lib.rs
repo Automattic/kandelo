@@ -290,6 +290,24 @@ pub mod fork_launch_contract {
     pub const RECORD_BYTES: u32 = 64;
 }
 
+/// What `kernel_program_take_memory` says about the program of a process
+/// (`runtime_core::program_start`).
+pub mod program_start_contract {
+    pub const RECORD_BYTES: u32 = 16;
+    pub const RECORD_FIELDS: &[(&str, usize)] = &[
+        // u64: exec gives a process another one with every program.
+        ("generation", 0),
+        // u32: 1 if the program runs with more rights than its caller has.
+        ("secure", 8),
+        // i32: how the process ended, if the answer is `ENDED`.
+        ("status", 12),
+    ];
+    /// The process has the memory, and its program may run.
+    pub const RUNS: i32 = 0;
+    /// The process ended first.
+    pub const ENDED: i32 = 1;
+}
+
 /// What the kernel and its host say about a saved computer
 /// (`runtime_core::saved_computer`).
 pub mod disk_contract {
@@ -3923,7 +3941,9 @@ pub mod abi {
     /// 178: the host says all it knows before the first program in one record
     ///     (`computer_start_wire`, `kernel_start`), and 16 functions that did so
     ///     are gone. The kernel says in words why a computer does not start.
-    pub const HOST_ADAPTER_VERSION: u32 = 178;
+    /// 179: a process gets the memory of its next program with one call
+    ///     (`kernel_program_take_memory`).
+    pub const HOST_ADAPTER_VERSION: u32 = 179;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;
@@ -4152,8 +4172,8 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_process_metadata_cancel"),
         HostAdapterKernelExport::required("kernel_process_metadata_commit"),
         HostAdapterKernelExport::required("kernel_process_metadata_stage"),
-        HostAdapterKernelExport::required("kernel_process_secure_exec"),
         HostAdapterKernelExport::required("kernel_program_report"),
+        HostAdapterKernelExport::required("kernel_program_take_memory"),
         HostAdapterKernelExport::required("kernel_reap_exited_child"),
         HostAdapterKernelExport::required("kernel_remove_process"),
         HostAdapterKernelExport::required("kernel_resolve_data"),
@@ -4176,7 +4196,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_session_snapshot"),
         HostAdapterKernelExport::required("kernel_set_current_tid"),
         HostAdapterKernelExport::required("kernel_set_cwd"),
-        HostAdapterKernelExport::required("kernel_set_main_channel_addr"),
         HostAdapterKernelExport::optional("kernel_set_max_addr"),
         HostAdapterKernelExport::optional("kernel_settle_wakeup_events"),
         HostAdapterKernelExport::optional("kernel_signal_dequeue_has_work"),
