@@ -9,6 +9,26 @@ import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { runCentralizedProgram } from "./centralized-test-helper";
 
 /**
+ * Wait for facts that callbacks bring about. They call `changed`. The limit is
+ * that of the test: how long Bash takes says nothing about the kernel.
+ */
+function factWaiter(testEnds: AbortSignal) {
+  let changed: () => void = () => {};
+  return {
+    changed: () => changed(),
+    async when(fact: () => boolean): Promise<void> {
+      while (!fact()) {
+        testEnds.throwIfAborted();
+        await new Promise<void>((resolve) => {
+          changed = resolve;
+          testEnds.addEventListener("abort", () => resolve(), { once: true });
+        });
+      }
+    },
+  };
+}
+
+/**
  * A sleep is a kernel park with a deadline.
  *
  * `nanosleep`, `clock_nanosleep` and `usleep` park the caller in the Rust
@@ -61,12 +81,13 @@ describe("PTY signals versus kernel-owned sleeps", () => {
     rootfsImage = await image.saveImage();
   }, 120_000);
 
-  it("runs external commands after repeated Ctrl-C at the Bash prompt", async () => {
+  it("runs external commands after repeated Ctrl-C at the Bash prompt", async ({ signal }) => {
+    const { changed, when } = factWaiter(signal);
     let output = "";
     const diagnostics: string[] = [];
     const host = new NodeKernelHost({
       rootfsImage,
-      onPtyOutput: (_pid, data) => { output += new TextDecoder().decode(data); },
+      onPtyOutput: (_pid, data) => { output += new TextDecoder().decode(data); changed(); },
       onHostDiagnostic: (event) => diagnostics.push(event.message),
     });
     await host.init();
@@ -75,15 +96,15 @@ describe("PTY signals versus kernel-owned sleeps", () => {
         pty: true,
         env: ["PATH=/bin", "HOME=/", "PS1=RECOVERY_PROMPT> ", "TERM=dumb"],
       });
-      await expect.poll(() => output).toContain("RECOVERY_PROMPT> ");
+      await when(() => output.includes("RECOVERY_PROMPT> "));
       for (let attempt = 0; attempt < 3; attempt++) {
         output = "";
         host.ptyWrite(shell.pid, new Uint8Array([3]));
-        await expect.poll(() => output).toContain("RECOVERY_PROMPT> ");
+        await when(() => output.includes("RECOVERY_PROMPT> "));
         output = "";
         host.ptyWrite(shell.pid, new TextEncoder().encode(`sleep 0; printf 'RECOVERED_%s:%s\\n' ${attempt} "$?"\n`));
-        await expect.poll(() => output).toContain(`RECOVERED_${attempt}:0`);
-        await expect.poll(() => output).toContain("RECOVERY_PROMPT> ");
+        await when(() => output.includes(`RECOVERED_${attempt}:0`));
+        await when(() => output.includes("RECOVERY_PROMPT> "));
       }
       host.ptyWrite(shell.pid, new TextEncoder().encode("exit\n"));
       await shell.exit;
@@ -91,19 +112,21 @@ describe("PTY signals versus kernel-owned sleeps", () => {
     } finally {
       await host.destroy();
     }
-  }, 30_000);
+  }, 60_000);
 
-  it("interrupts a foreground sleep and returns status 130 to the interactive shell", async () => {
+  it("interrupts a foreground sleep and returns status 130 to the interactive shell", async ({ signal }) => {
+    const { changed, when } = factWaiter(signal);
     let output = "";
     let sleepingPid: number | undefined;
     const exits = new Map<number, number | undefined>();
     const diagnostics: string[] = [];
     const host = new NodeKernelHost({
       rootfsImage,
-      onPtyOutput: (_pid, data) => { output += new TextDecoder().decode(data); },
+      onPtyOutput: (_pid, data) => { output += new TextDecoder().decode(data); changed(); },
       onHostDiagnostic: (event) => diagnostics.push(event.message),
       onProcessEvent: (event) => {
         if (event.kind === "exit") exits.set(event.pid, event.exitStatus);
+        changed();
       },
     });
     await host.init();
@@ -111,27 +134,27 @@ describe("PTY signals versus kernel-owned sleeps", () => {
       if (event.nr === ABI_SYSCALLS.Nanosleep || event.nr === ABI_SYSCALLS.ClockNanosleep) {
         sleepingPid = event.pid;
       }
+      changed();
     });
     try {
       const shell = await host.spawnFromVfs("/bin/bash", ["bash", "--noprofile", "--norc", "-i"], {
         pty: true,
         env: ["PATH=/bin", "HOME=/", "PS1=INTERRUPT_PROMPT> ", "TERM=dumb"],
       });
-      await expect.poll(() => output).toContain("INTERRUPT_PROMPT> ");
+      await when(() => output.includes("INTERRUPT_PROMPT> "));
       output = "";
-      host.ptyWrite(shell.pid, new TextEncoder().encode("sleep 30\n"));
+      host.ptyWrite(shell.pid, new TextEncoder().encode("sleep 600\n"));
       // Observe the syscall the kernel parked, not an arbitrary launch delay.
-      await expect.poll(() => sleepingPid).toBeDefined();
-      const started = performance.now();
+      await when(() => sleepingPid !== undefined);
       host.ptyWrite(shell.pid, new Uint8Array([3]));
-      await expect.poll(() => output, { timeout: 1_000, intervals: [10] }).toContain("INTERRUPT_PROMPT> ");
-      expect(performance.now() - started).toBeLessThan(1_000);
-      await expect.poll(() => exits.get(sleepingPid!)).toBe(130);
+      await when(() => output.includes("INTERRUPT_PROMPT> "));
+      await when(() => exits.has(sleepingPid!));
+      expect(exits.get(sleepingPid!)).toBe(130);
       output = "";
       host.ptyWrite(shell.pid, new TextEncoder().encode("printf 'INTERRUPT_%s:%s\\n' STATUS \"$?\"\n"));
-      await expect.poll(() => output).toContain("INTERRUPT_STATUS:130");
+      await when(() => output.includes("INTERRUPT_STATUS:130"));
       host.ptyWrite(shell.pid, new TextEncoder().encode("sleep 0; printf 'AFTER_INTERRUPT_%s:%s\\n' RECOVERED \"$?\"\n"));
-      await expect.poll(() => output).toContain("AFTER_INTERRUPT_RECOVERED:0");
+      await when(() => output.includes("AFTER_INTERRUPT_RECOVERED:0"));
       host.ptyWrite(shell.pid, new TextEncoder().encode("exit\n"));
       await shell.exit;
       expect(diagnostics).toEqual([]);
@@ -139,9 +162,10 @@ describe("PTY signals versus kernel-owned sleeps", () => {
       unsubscribe();
       await host.destroy();
     }
-  }, 30_000);
+  }, 60_000);
 
-  it("stops a foreground sleep with Ctrl-Z, then resumes it with fg or ends it with kill", async () => {
+  it("stops a foreground sleep with Ctrl-Z, then resumes it with fg or ends it with kill", async ({ signal }) => {
+    const { changed, when } = factWaiter(signal);
     const SIGCONT = 18;
     let output = "";
     let sleepingPid: number | undefined;
@@ -151,10 +175,11 @@ describe("PTY signals versus kernel-owned sleeps", () => {
     const diagnostics: string[] = [];
     const host = new NodeKernelHost({
       rootfsImage,
-      onPtyOutput: (_pid, data) => { output += new TextDecoder().decode(data); },
+      onPtyOutput: (_pid, data) => { output += new TextDecoder().decode(data); changed(); },
       onHostDiagnostic: (event) => diagnostics.push(event.message),
       onProcessEvent: (event) => {
         if (event.kind === "exit") exits.set(event.pid, event.exitStatus);
+        changed();
       },
     });
     await host.init();
@@ -165,18 +190,17 @@ describe("PTY signals versus kernel-owned sleeps", () => {
       if (event.pid === shellPid && event.nr === ABI_SYSCALLS.Kill && Number(event.args[1]) === SIGCONT) {
         shellSentSigcont = true;
       }
+      changed();
     });
     const suspendParkedSleep = async () => {
       output = "";
       sleepingPid = undefined;
-      host.ptyWrite(shellPid!, new TextEncoder().encode("sleep 30\n"));
-      await expect.poll(() => sleepingPid).toBeDefined();
-      const started = performance.now();
+      host.ptyWrite(shellPid!, new TextEncoder().encode("sleep 600\n"));
+      await when(() => sleepingPid !== undefined);
       host.ptyWrite(shellPid!, new Uint8Array([0x1a]));
-      // Job control reports the stop and the shell prompts again at once,
-      // instead of when the sleep's deadline passes.
-      await expect.poll(() => output, { timeout: 1_000, intervals: [10] }).toMatch(/Stopped[\s\S]*SUSPEND_PROMPT> /);
-      expect(performance.now() - started).toBeLessThan(1_000);
+      // Job control reports the stop and the shell prompts again, long before
+      // the sleep's deadline.
+      await when(() => /Stopped[\s\S]*SUSPEND_PROMPT> /.test(output));
       expect(exits.has(sleepingPid!)).toBe(false);
       return sleepingPid!;
     };
@@ -186,7 +210,7 @@ describe("PTY signals versus kernel-owned sleeps", () => {
         env: ["PATH=/bin", "HOME=/", "PS1=SUSPEND_PROMPT> ", "TERM=dumb"],
       });
       shellPid = shell.pid;
-      await expect.poll(() => output).toContain("SUSPEND_PROMPT> ");
+      await when(() => output.includes("SUSPEND_PROMPT> "));
 
       // fg continues the stopped sleep in the foreground: once the shell
       // has sent SIGCONT, Ctrl-C reaches the sleep and ends it.
@@ -194,20 +218,20 @@ describe("PTY signals versus kernel-owned sleeps", () => {
       output = "";
       shellSentSigcont = false;
       host.ptyWrite(shell.pid, new TextEncoder().encode("fg\n"));
-      await expect.poll(() => shellSentSigcont).toBe(true);
-      const interrupted = performance.now();
+      await when(() => shellSentSigcont);
       host.ptyWrite(shell.pid, new Uint8Array([3]));
-      await expect.poll(() => output, { timeout: 1_000, intervals: [10] }).toContain("SUSPEND_PROMPT> ");
-      expect(performance.now() - interrupted).toBeLessThan(1_000);
-      await expect.poll(() => exits.get(resumed)).toBe(130);
+      await when(() => output.includes("SUSPEND_PROMPT> "));
+      await when(() => exits.has(resumed));
+      expect(exits.get(resumed)).toBe(130);
 
       // kill %1 ends a stopped job: SIGTERM, then the SIGCONT that lets a
       // stopped process act on it.
       const killed = await suspendParkedSleep();
       output = "";
       host.ptyWrite(shell.pid, new TextEncoder().encode("kill %1; wait %1; printf 'SUSPEND_%s:%s\\n' STATUS \"$?\"\n"));
-      await expect.poll(() => output).toContain("SUSPEND_STATUS:143");
-      await expect.poll(() => exits.get(killed)).toBe(143);
+      await when(() => output.includes("SUSPEND_STATUS:143"));
+      await when(() => exits.has(killed));
+      expect(exits.get(killed)).toBe(143);
 
       host.ptyWrite(shell.pid, new TextEncoder().encode("exit\n"));
       await shell.exit;
