@@ -1,0 +1,1 @@
+**Programs that support force feedback compile without changes.** `<linux/input.h>` now declares the force-feedback effects and the last few requests it left out. SDL 3 compiles its force-feedback support wherever this header exists, and stopped on the missing names. No Kandelo device has force feedback, and the kernel still answers these requests with `ENOTTY`.
