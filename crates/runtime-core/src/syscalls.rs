@@ -22976,8 +22976,11 @@ pub fn sys_setpriority(proc: &mut Process, which: i32, who: u32, prio: i32) -> R
     }
     // Clamp to [-20, 19]
     let clamped = prio.max(-20).min(19);
+    // POSIX names EACCES for lowering the nice value without privilege
+    // (macOS, Linux and the BSDs agree); EPERM is for a caller whose user
+    // ID does not match the target's, which cannot happen for self.
     if proc.effective_uid() != 0 && clamped < proc.nice {
-        return Err(Errno::EPERM);
+        return Err(Errno::EACCES);
     }
     proc.nice = clamped;
     Ok(())
@@ -41565,6 +41568,30 @@ pub(crate) mod tests {
     #[test]
     fn test_sysconf_invalid() {
         assert_eq!(sys_sysconf(9999), Err(Errno::EINVAL));
+    }
+
+    #[test]
+    fn setpriority_without_privilege_refuses_a_lower_nice_value_with_eacces() {
+        let mut proc = Process::new(1);
+        let mut credentials = proc.credentials().clone();
+        credentials.ruid = 1000;
+        credentials.euid = 1000;
+        credentials.suid = 1000;
+        proc.install_credentials(credentials);
+
+        assert_eq!(sys_setpriority(&mut proc, 0, 0, 5), Ok(()));
+        assert_eq!(sys_getpriority(&proc, 0, 0), Ok(20 - 5));
+        assert_eq!(sys_setpriority(&mut proc, 0, 0, 4), Err(Errno::EACCES));
+        assert_eq!(sys_setpriority(&mut proc, 0, 0, -20), Err(Errno::EACCES));
+        assert_eq!(sys_getpriority(&proc, 0, 0), Ok(20 - 5));
+        assert_eq!(sys_setpriority(&mut proc, 0, 0, 10), Ok(()));
+    }
+
+    #[test]
+    fn setpriority_as_root_lowers_the_nice_value() {
+        let mut proc = Process::new(1);
+        assert_eq!(sys_setpriority(&mut proc, 0, 0, -20), Ok(()));
+        assert_eq!(sys_getpriority(&proc, 0, 0), Ok(40));
     }
 
     // ---- pathconf/fpathconf tests ----
