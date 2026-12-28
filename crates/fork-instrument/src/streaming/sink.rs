@@ -76,7 +76,7 @@ pub struct CallEffect {
     /// None means no normal return; Some(Unknown) also represents void return.
     pub returned: Option<Value>,
     pub thrown: Tags,
-    pub targets: Vec<u32>,
+    pub targets: Arc<[u32]>,
     pub external: bool,
 }
 

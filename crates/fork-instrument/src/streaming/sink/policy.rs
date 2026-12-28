@@ -1,6 +1,6 @@
 //! Checked libc callback/cancellation and signal-dispatch policies.
 
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, sync::Arc};
 
 use anyhow::{Result, ensure};
 use rusqlite::params;
@@ -23,7 +23,7 @@ pub struct PolicyLimits {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PolicyTargets {
-    pub functions: Vec<u32>,
+    pub functions: Arc<[u32]>,
     pub external: bool,
     pub cut: bool,
 }
@@ -446,7 +446,7 @@ impl<'p, 's, 'a> PolicyPlan<'p, 's, 'a> {
                 }
                 // run==0 skips the handler, so the pop can return normally.
                 targets.push(u32::MAX);
-                selected.functions = targets;
+                selected.functions = targets.into();
             }
         }
         Ok(selected)
@@ -468,7 +468,7 @@ impl<'p, 's, 'a> PolicyPlan<'p, 's, 'a> {
             && self.cancel_cut(point.function, callee)
         {
             return Ok(PolicyTargets {
-                functions: Vec::new(),
+                functions: Arc::default(),
                 external: false,
                 cut: true,
             });
@@ -482,7 +482,7 @@ impl<'p, 's, 'a> PolicyPlan<'p, 's, 'a> {
                 && self.handler_keys.contains(&key)
             {
                 return Ok(PolicyTargets {
-                    functions: vec![u32::MAX],
+                    functions: Arc::from([u32::MAX]),
                     external: false,
                     cut: false,
                 });
@@ -499,7 +499,7 @@ impl<'p, 's, 'a> PolicyPlan<'p, 's, 'a> {
                         return self.finish(
                             point,
                             PolicyTargets {
-                                functions,
+                                functions: functions.into(),
                                 external: false,
                                 cut: false,
                             },
@@ -511,7 +511,7 @@ impl<'p, 's, 'a> PolicyPlan<'p, 's, 'a> {
                     return self.finish(
                         point,
                         PolicyTargets {
-                            functions,
+                            functions: functions.into(),
                             external,
                             cut: false,
                         },
@@ -528,7 +528,7 @@ impl<'p, 's, 'a> PolicyPlan<'p, 's, 'a> {
         self.finish(
             point,
             PolicyTargets {
-                functions,
+                functions: functions.into(),
                 external,
                 cut: false,
             },
