@@ -53,6 +53,20 @@ test("read failures never deliver a partial download", async ({ page }) => {
   expect(downloads).toBe(0);
 });
 
+test("a file that cannot be downloaded is left out of the ZIP, which says so", async ({ page }, testInfo) => {
+  const dialog = await openExport(page);
+  await page.evaluate(() => (window as any).__exportTest.loseFile("/home/hello.txt"));
+  const downloadEvent = page.waitForEvent("download");
+  await dialog.getByRole("button", { name: "Download ZIP", exact: true }).click();
+  const files = unzipSync(await readFile((await (await downloadEvent).path())!));
+  expect(Object.keys(files).sort()).toEqual(["MISSING-FILES.txt", "home/", "home/.config", "home/empty/", "home/link", "home/new.txt"]);
+  expect(new TextDecoder().decode(files["MISSING-FILES.txt"])).toContain("\n/home/hello.txt\n");
+  await expect(dialog.getByRole("alert")).toContainText("1 file is missing from the ZIP");
+  await dialog.getByText("Show what is missing").click();
+  await expect(dialog.getByText("/home/hello.txt", { exact: true })).toBeVisible();
+  if (testInfo.project.name === "chromium") await page.screenshot({ path: fileURLToPath(new URL("../../../.context/export-files-missing.png", import.meta.url)) });
+});
+
 test("cancellation and computer replacement stop pending exports", async ({ page }) => {
   const dialog = await openExport(page);
   let downloads = 0;

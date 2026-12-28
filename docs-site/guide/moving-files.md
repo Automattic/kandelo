@@ -27,6 +27,12 @@ packages. The reference reader runs separately and never starts guest apps.
 Its worker is closed after export or cancellation. **All files** skips the
 comparison and includes the selected tree's unchanged files as well.
 
+Programs that came with a computer are downloaded when they are first used. If
+one of these files cannot be downloaded any more, the ZIP is made without it.
+The page then says how many files are missing, and `MISSING-FILES.txt` in the
+ZIP lists them. This never happens to a file that you wrote or changed: if one
+of those cannot be read, there is no ZIP.
+
 New computers record the reference image's SHA-256 identity in browser
 computer metadata, which survives reloads. If that image changes or cannot be
 read, comparison fails explicitly; **All files** remains available. Computers

@@ -19,6 +19,7 @@ export function ExportFilesDialog({ onClose }: { onClose: () => void }) {
   const [busy, setBusy] = React.useState(false);
   const [progress, setProgress] = React.useState<ExportProgress | null>(null);
   const [message, setMessage] = React.useState("");
+  const [missing, setMissing] = React.useState<{ paths: string[]; list?: string } | null>(null);
   const [error, setError] = React.useState("");
   const { close, ...dismiss } = useDialogDismiss(dialog, () => {
     controller.current?.abort();
@@ -33,6 +34,7 @@ export function ExportFilesDialog({ onClose }: { onClose: () => void }) {
     setLoading(true);
     setError("");
     setMessage("");
+    setMissing(null);
     void (async () => {
       const entries = await host.captureVfsReader().readDir(folder);
       if (!entries) throw new Error(`Cannot read folder: ${folder}`);
@@ -53,6 +55,7 @@ export function ExportFilesDialog({ onClose }: { onClose: () => void }) {
     setBusy(true);
     setError("");
     setMessage("");
+    setMissing(null);
     setProgress(null);
     let reference: ReferenceVfsReader | undefined;
     let sink: ExportSink | undefined;
@@ -68,6 +71,7 @@ export function ExportFilesDialog({ onClose }: { onClose: () => void }) {
       const result = await exportFilesZip(reader, folder, sink, operation.signal, setProgress, reference);
       await reference?.dispose();
       reference = undefined;
+      if (result.missing.length > 0) setMissing({ paths: result.missing, list: result.missingList });
       setMessage(`ZIP handed to your browser. ${result.files} files and symbolic links exported.${mode === "changes" ? ` ${result.unchanged} unchanged ${result.unchanged === 1 ? "file" : "files"} omitted.` : ""}${result.skipped ? ` ${result.skipped} ${result.skipped === 1 ? "entry" : "entries"} excluded (virtual folders or special files).` : ""}`);
     } catch (cause) {
       await sink?.abort().catch(() => {});
@@ -89,8 +93,8 @@ export function ExportFilesDialog({ onClose }: { onClose: () => void }) {
     <p>Files are read while the computer is running. Stop apps that are writing files for a more consistent export.</p>
     <fieldset disabled={busy || status !== "running"} className="kexport-mode">
       <legend>Include</legend>
-      <label><input type="radio" name="export-mode" value="changes" checked={mode === "changes"} disabled={!referenceAvailable} onChange={() => { setMode("changes"); setMessage(""); setError(""); }} /> Added and changed files</label>
-      <label><input type="radio" name="export-mode" value="all" checked={mode === "all"} onChange={() => { setMode("all"); setMessage(""); setError(""); }} /> All files</label>
+      <label><input type="radio" name="export-mode" value="changes" checked={mode === "changes"} disabled={!referenceAvailable} onChange={() => { setMode("changes"); setMessage(""); setMissing(null); setError(""); }} /> Added and changed files</label>
+      <label><input type="radio" name="export-mode" value="all" checked={mode === "all"} onChange={() => { setMode("all"); setMessage(""); setMissing(null); setError(""); }} /> All files</label>
     </fieldset>
     {referenceAvailable ? <p>{mode === "changes" ? "Unchanged files are omitted; deleted files are not included. Apps’ generated files may appear. Comparison may download reference files." : "Includes unchanged files from the reference image too."}</p> : <p>{referenceFiles?.unavailableReason ?? "A reference image is not available for comparison. You can export all files."}</p>}
     <fieldset disabled={busy || status !== "running"}>
@@ -105,6 +109,10 @@ export function ExportFilesDialog({ onClose }: { onClose: () => void }) {
     {status !== "running" && <p role="alert">Start the computer to export its files.</p>}
     {busy && <div role="status"><p>{progress ? `${progress.files} files · ${(progress.bytes / 1048576).toFixed(1)} MB read${mode === "changes" ? ` · ${progress.unchanged} unchanged` : ""}` : mode === "changes" ? "Opening reference image…" : "Preparing export…"}</p><progress aria-label="Export progress" /><p className="kexport-path">{progress?.path}</p></div>}
     {message && <p role="status">{message}</p>}
+    {missing && <>
+      <p role="alert">{missing.paths.length === 1 ? "1 file is" : `${missing.paths.length} files are`} missing from the ZIP: part of what came with the computer, which could not be downloaded. Nothing that you wrote or changed is missing. See {missing.list} in the ZIP.</p>
+      <details><summary>Show what is missing</summary><pre className="kexport-missing">{missing.paths.join("\n")}</pre></details>
+    </>}
     {error && <p role="alert">{error}</p>}
     <footer className="kexport-actions">
       {busy ? <button type="button" className="kshare-btn" onClick={() => controller.current?.abort()}>Cancel export</button> : <button type="button" className="kshare-btn kshare-btn-primary" autoFocus disabled={loading || status !== "running"} onClick={() => void download()}>Download ZIP</button>}

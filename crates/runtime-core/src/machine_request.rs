@@ -398,6 +398,17 @@ mod tests {
     }
 
     #[test]
+    fn a_file_that_cannot_be_fetched_is_told_from_one_that_cannot_be_read() {
+        let mut machine = Machine::new();
+        machine.host.base_blobs.clear();
+        assert_eq!(machine.read(b"/file", [0, 11, 0]), Err(Errno::ENODATA));
+        // Written since, it needs nothing from there.
+        let nothing = |_: crate::rootfs::ByteReq, _: &mut [u8]| Err(Errno::EIO);
+        crate::rootfs::write_file_at(b"/file", 0, b"own", 0o640, true, nothing).unwrap();
+        assert_eq!(machine.read(b"/file", [0, 11, 0]).unwrap(), b"own");
+    }
+
+    #[test]
     fn a_request_waits_for_a_file_that_is_fetched_first() {
         let mut machine = Machine::new();
         machine.host.blobs_pending = true;

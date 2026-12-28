@@ -2655,6 +2655,9 @@ pub fn inspect_namespace_stat(
 
 /// Read a regular file through the same component-wise namespace resolver as
 /// guest stat/open. Mount-crossing links and foreign mounts retain one owner.
+///
+/// `ENODATA` means that the image says where the bytes are, and they did not
+/// come from there. Nobody has changed such a file: a change needs its bytes.
 pub fn inspect_namespace_read_file(
     proc: &Process,
     host: &mut dyn HostIO,
@@ -2689,16 +2692,22 @@ pub fn inspect_namespace_read_file(
         return crate::tmpfs::read_file_at(path, offset, out);
     }
     if crate::rootfs::claims_path(path) {
-        return crate::rootfs::read_file_at(path, offset, out, |request, buffer| match request {
+        let mut fetch_failed = false;
+        let result = crate::rootfs::read_file_at(path, offset, out, |request, buffer| match request {
             crate::rootfs::ByteReq::Deferred { uri, offset, size } => {
-                host.fetch_deferred(&uri, buffer, offset, size)
+                let fetched = host.fetch_deferred(&uri, buffer, offset, size);
+                fetch_failed |= matches!(fetched, Err(error) if error != Errno::EAGAIN);
+                fetched
             }
+            // What came was not what the image recorded.
             crate::rootfs::ByteReq::DiscardDeferred { uri } => {
+                fetch_failed = true;
                 host.discard_deferred(&uri);
                 Ok(0)
             }
             crate::rootfs::ByteReq::Image { offset } => host.image_read(buffer, offset),
         });
+        return result.map_err(|error| if fetch_failed && error != Errno::EAGAIN { Errno::ENODATA } else { error });
     }
     let handle = crate::hostdir::open(host, path, O_RDONLY, 0)?;
     let result = host.host_pread(handle, out, offset);
