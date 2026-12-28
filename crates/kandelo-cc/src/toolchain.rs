@@ -66,6 +66,27 @@ pub struct LocalDirs {
     pub include: Option<String>,
     /// The guest's `/usr/local/lib`, as this process reaches it.
     pub lib: Option<String>,
+    /// The library directories the guest's `LIBRARY_PATH` lists, as this
+    /// process reaches them.
+    pub library_path: Vec<String>,
+}
+
+/// The variable that lists directories a link searches after those named by
+/// `-L`, as in clang and GCC. Clang reads it only when it builds for the
+/// system it runs on.
+pub const LIBRARY_PATH_ENV: &str = "LIBRARY_PATH";
+
+/// The directories a `LIBRARY_PATH` value lists. As in clang and GCC, an
+/// empty element is the working directory and an empty value lists nothing.
+pub fn library_path_dirs(value: &str) -> Vec<String> {
+    if value.is_empty() {
+        return Vec::new();
+    }
+    value.split(':').map(|dir| if dir.is_empty() { "." } else { dir }.to_string()).collect()
+}
+
+fn find_library_path() -> Vec<String> {
+    library_path_dirs(&std::env::var(LIBRARY_PATH_ENV).unwrap_or_default())
 }
 
 impl LocalDirs {
@@ -74,6 +95,7 @@ impl LocalDirs {
         LocalDirs {
             include: Some(GUEST_LOCAL_INCLUDE_DIR.into()),
             lib: Some(GUEST_LOCAL_LIB_DIR.into()),
+            library_path: Vec::new(),
         }
     }
 
@@ -89,6 +111,7 @@ impl LocalDirs {
         LocalDirs {
             include: host(GUEST_LOCAL_INCLUDE_DIR),
             lib: host(GUEST_LOCAL_LIB_DIR),
+            library_path: Vec::new(),
         }
     }
 }
@@ -281,13 +304,14 @@ mod discovery {
     }
 
     /// The guest's local directories (`LocalDirs`): those the supervisor
-    /// names for a delegated call, and none for a cross build.
+    /// names for a delegated call, with `LIBRARY_PATH` as the supervisor
+    /// translated it, and none for a cross build.
     pub fn find_local_dirs() -> LocalDirs {
         if !builds_for_guest() {
             return LocalDirs::default();
         }
         let maps = std::env::var(crate::delegate::supervisor::LOCAL_DIRS_ENV).unwrap_or_default();
-        LocalDirs::from_delegated_maps(&maps)
+        LocalDirs { library_path: find_library_path(), ..LocalDirs::from_delegated_maps(&maps) }
     }
 }
 
@@ -340,7 +364,7 @@ mod discovery {
 
     /// The guest's local directories (`LocalDirs`), by their own paths.
     pub fn find_local_dirs() -> LocalDirs {
-        LocalDirs::guest()
+        LocalDirs { library_path: find_library_path(), ..LocalDirs::guest() }
     }
 }
 
@@ -457,6 +481,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn library_path_elements() {
+        assert_eq!(library_path_dirs(""), Vec::<String>::new());
+        assert_eq!(library_path_dirs("/a:b"), ["/a", "b"]);
+        assert_eq!(library_path_dirs("/a::/b:"), ["/a", ".", "/b", "."]);
+    }
+
+    #[test]
     fn a_delegated_call_reaches_only_the_local_dirs_its_supervisor_names() {
         let both = "/host/prefix/include=/usr/local/include\n/host/prefix/lib=/usr/local/lib";
         assert_eq!(
@@ -464,13 +495,15 @@ mod tests {
             LocalDirs {
                 include: Some("/host/prefix/include".into()),
                 lib: Some("/host/prefix/lib".into()),
+                library_path: Vec::new(),
             }
         );
         assert_eq!(
             LocalDirs::from_delegated_maps("/host/prefix/lib=/usr/local/lib"),
             LocalDirs {
                 include: None,
-                lib: Some("/host/prefix/lib".into())
+                lib: Some("/host/prefix/lib".into()),
+                library_path: Vec::new(),
             }
         );
         // Only the guest's local directories: no other line names one.

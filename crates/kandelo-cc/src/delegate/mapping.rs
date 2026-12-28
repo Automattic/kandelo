@@ -24,6 +24,7 @@
 use super::Tool;
 use super::translate::is_plain_path;
 use crate::flags::{ResponseFileContents, expand_response_files};
+use crate::toolchain::{LIBRARY_PATH_ENV, library_path_dirs};
 use std::path::Path;
 
 /// A guest directory the build machine can reach.
@@ -78,6 +79,8 @@ pub struct Plan {
     /// (`toolchain::LocalDirs`), as `(host, guest)` paths: those on a
     /// host-backed mount (`local_dirs`).
     pub local_dirs: Vec<(String, String)>,
+    /// The guest's `LIBRARY_PATH`, with host paths (`library_path`).
+    pub library_path: Option<String>,
 }
 
 pub struct PathMap {
@@ -718,6 +721,7 @@ fn plan_compiler(mapper: &Mapper<'_>, args: &[String]) -> Result<Plan, String> {
         rewrite_dependencies,
         rewrite_line_markers,
         local_dirs: Vec::new(),
+        library_path: None,
     })
 }
 
@@ -790,6 +794,7 @@ fn plan_ar(mapper: &Mapper<'_>, args: &[String]) -> Result<Plan, String> {
         rewrite_dependencies: Vec::new(),
         rewrite_line_markers: Vec::new(),
         local_dirs: Vec::new(),
+        library_path: None,
     })
 }
 
@@ -831,6 +836,7 @@ fn plan_files(mapper: &Mapper<'_>, args: &[String], access: Access, stdout: Stdo
         rewrite_dependencies: Vec::new(),
         rewrite_line_markers: Vec::new(),
         local_dirs: Vec::new(),
+        library_path: None,
     })
 }
 
@@ -875,6 +881,25 @@ pub fn local_dirs(map: &PathMap, guest_cwd: &str, holding_files: &[String]) -> R
     Ok(dirs)
 }
 
+/// The guest's `LIBRARY_PATH` for the tool, each directory at its host path,
+/// when the guest sets one. A directory off the mounts refuses the run, as
+/// `-L` with it would.
+pub fn library_path(map: &PathMap, guest_cwd: &str, env: &[(String, String)]) -> Result<Option<String>, String> {
+    let Some((name, value)) = env.iter().find(|(key, _)| key == LIBRARY_PATH_ENV) else {
+        return Ok(None);
+    };
+    let mapper = Mapper::new(map, guest_cwd)?;
+    let mut dirs = Vec::new();
+    for dir in library_path_dirs(value) {
+        let host = mapper.library_dir(&dir).map_err(|reason| format!("{name}: {reason}"))?;
+        if host.contains(':') {
+            return Err(format!("{name}: the host path of {dir} contains a colon"));
+        }
+        dirs.push(host);
+    }
+    Ok((!dirs.is_empty()).then(|| dirs.join(":")))
+}
+
 /// Environment variables the guest tool would read that change what it
 /// does in ways a native run cannot reproduce: toolchain locations and
 /// search paths (guest paths), and clang's debugging hooks.
@@ -883,7 +908,7 @@ pub fn environment_refusal(env: &[(String, String)]) -> Option<String> {
         "WASM_POSIX_LLVM_DIR", "WASM_POSIX_SYSROOT", "WASM_POSIX_GLUE_DIR", "WASM_POSIX_CALLTYPES_PLUGIN",
         "WASM_POSIX_SOURCE_ONLY_CACHE_ROOT", "WASM_POSIX_DEP_WORK_DIR", "WASM_POSIX_SDK_ROOT",
         "CPATH", "C_INCLUDE_PATH", "CPLUS_INCLUDE_PATH", "OBJC_INCLUDE_PATH", "OBJCPLUS_INCLUDE_PATH",
-        "LIBRARY_PATH", "COMPILER_PATH", "GCC_EXEC_PREFIX",
+        "COMPILER_PATH", "GCC_EXEC_PREFIX",
     ];
     env.iter().find_map(|(key, _)| {
         let refused = REFUSED.contains(&key.as_str())
@@ -1206,6 +1231,17 @@ mod tests {
             (crate::driver::RUN_PATH_ENV.into(), "/usr/local/opt/libpq/lib".into()),
         ]);
         assert_eq!(passed.len(), 4);
+    }
+
+    #[test]
+    fn library_path_names_host_directories() {
+        let f = fixture("library-path");
+        let search = |value: &str| library_path(&f.map, "/build", &[(LIBRARY_PATH_ENV.to_string(), value.to_string())]);
+        assert_eq!(library_path(&f.map, "/build", &[]).unwrap(), None);
+        assert_eq!(search("").unwrap(), None);
+        assert_eq!(search("/build/src:src:").unwrap(), Some(format!("{}:src:.", host(&f, "ws/src"))));
+        let refusal = search("/build/src:/opt/lib").unwrap_err();
+        assert!(refusal.contains("LIBRARY_PATH: /opt/lib is not on a host-backed mount"), "{refusal}");
     }
 
     #[test]

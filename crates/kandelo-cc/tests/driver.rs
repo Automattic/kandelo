@@ -1795,6 +1795,22 @@ fn nostdinc_and_nostdlibinc_leave_out_the_local_headers() {
 }
 
 #[test]
+fn a_link_searches_library_path_before_the_callers_inputs() {
+    let toolchain = Toolchain {
+        local_dirs: LocalDirs { library_path: strings(&["/host/a", "b"]), ..LocalDirs::guest() },
+        ..toolchain()
+    };
+    for command in [&["a.o", "-lfoo", "-o", "a.wasm"][..], &["-shared", "a.o", "-lfoo", "-o", "lib.so"]] {
+        let args = build_for(&toolchain, Language::C, command);
+        let first = position(&args, "-L/host/a");
+        assert_eq!(args[first - 1..first + 3], strings(&["-Xlinker", "-L/host/a", "-Xlinker", "-Lb"]), "{args:?}");
+        assert!(first < position(&args, "a.o"), "{args:?}");
+    }
+    let compile = build_for(&toolchain, Language::C, &["-c", "a.c"]);
+    assert!(!has(&compile, "-L/host/a"), "{compile:?}");
+}
+
+#[test]
 fn a_delegated_call_builds_the_guests_arguments_at_host_paths() {
     // The build machine's driver serving a guest's call searches what the
     // guest's driver searches, where the build machine reaches it.
