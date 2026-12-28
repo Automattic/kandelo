@@ -1694,6 +1694,76 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     ]);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // When Node's definer declines, V8 still validates the definition against
+  // the descriptor the interceptor reports, so a vm global cannot redefine a
+  // non-configurable sandbox property; the expected values come from V8.
+  // https://github.com/nodejs/node/blob/v26.13.0/test/parallel/test-vm-global-property-interceptors.js
+  it("refuses to redefine a non-configurable sandbox property as V8 does", async () => {
+    const result = await runNode(
+      [
+        "const vm = require('node:vm')",
+        "const sandbox = {}",
+        "Object.defineProperty(sandbox, 'f', {})",
+        "Object.defineProperty(sandbox, 'e', { value: 'e', configurable: true })",
+        "vm.createContext(sandbox)",
+        "const run = (code) => { try { return vm.runInContext(code, sandbox) } catch (e) { return e.name } }",
+        "console.log(JSON.stringify([",
+        "  run(\"Reflect.defineProperty(this, 'f', { value: 'newF' })\"),",
+        "  run(\"'use strict'; Object.defineProperty(this, 'f', { value: 'newF' }); 'defined'\"),",
+        "  run('typeof f'),",
+        "  run(\"Reflect.defineProperty(this, 'f', { enumerable: false })\"),",
+        "  run(\"Object.defineProperty(this, 'e', { value: 'newE' }); e\"),",
+        "  sandbox.e,",
+        "]))",
+      ].join("\n"),
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual([false, "TypeError", "undefined", true, "newE", "newE"]);
+  }, DEFAULT_TEST_TIMEOUT);
+
+  // V8 words a refused redefinition "Cannot redefine property: <key>",
+  // printing strings bare and symbols as Symbol(<description>), and a
+  // conflicting global declaration "Identifier '<name>' has already been
+  // declared".
+  it("reports refused redefinitions and redeclarations in V8's words", async () => {
+    const result = await runNode(
+      [
+        "const vm = require('node:vm')",
+        "const redefine = (key) => { const o = {}; Object.defineProperty(o, key, { value: 1 }); try { Object.defineProperty(o, key, { value: 2 }); return 'no throw' } catch (e) { return e.name + ': ' + e.message } }",
+        "const sandbox = {}",
+        "Object.defineProperty(sandbox, 'f', {})",
+        "vm.createContext(sandbox)",
+        "let inContext",
+        "try { vm.runInContext(\"'use strict'; Object.defineProperty(this, 'f', { value: 'newF' })\", sandbox); inContext = 'no throw' } catch (e) { inContext = e.name + ': ' + e.message }",
+        "console.log(JSON.stringify([",
+        "  redefine('a'), redefine('we\"ird\\n\\u00e9\\u2603'), redefine(0), redefine(Symbol('s')), redefine(Symbol()),",
+        "  redefine(Symbol.for('r')), redefine(Symbol.iterator), inContext,",
+        "]))",
+        "const declare = (code) => { try { vm.runInContext(code, sandbox); return 'ok' } catch (e) { return e.name + ': ' + e.message } }",
+        "console.log(JSON.stringify([declare(\"eval('var f = 1')\"), declare(\"eval('function f() {}')\"), declare('function f() {}')]))",
+      ].join("\n"),
+    );
+
+    expect(result.exitCode).toBe(0);
+    const [redefinitions, declarations] = result.stdout.trim().split("\n").map((line) => JSON.parse(line));
+    expect(declarations).toEqual([
+      "ok",
+      "TypeError: Identifier 'f' has already been declared",
+      "SyntaxError: Identifier 'f' has already been declared",
+    ]);
+    expect(redefinitions).toEqual([
+      "TypeError: Cannot redefine property: a",
+      "TypeError: Cannot redefine property: we\"ird\n\u00e9\u2603",
+      "TypeError: Cannot redefine property: 0",
+      "TypeError: Cannot redefine property: Symbol(s)",
+      "TypeError: Cannot redefine property: Symbol()",
+      "TypeError: Cannot redefine property: Symbol(r)",
+      "TypeError: Cannot redefine property: Symbol(Symbol.iterator)",
+      "TypeError: Cannot redefine property: f",
+    ]);
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("shares guest memory with a Node worker and waits for termination", async () => {
     const result = await runNode(
       `

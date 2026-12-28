@@ -1,0 +1,1 @@
+**Refused redefinitions and global redeclarations are reported in V8's words.** Node code and tests match V8's text, "Cannot redefine property: <key>" and "Identifier '<name>' has already been declared". SpiderMonkey's "can't redefine non-configurable property" and "redeclaration of variable" texts are now rewritten when the error is created.
