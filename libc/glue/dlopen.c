@@ -23,6 +23,7 @@ __attribute__((import_module("kandelo.loader.v3"), import_name("__kandelo_map_mo
 extern int __kandelo_map_module_v3(uintptr_t *, uint32_t, int);
 extern void __wasm_posix_signal_checkpoint(void);
 extern void __cxa_finalize(void *);
+extern void __kandelo_forget_fork_handlers(void *);
 
 /* Kandelo's fcntl command (crates/shared, fcntl_cmd). Private to libc: the
  * answer only has a meaning to the loader interface. */
@@ -184,7 +185,10 @@ static int collect_modules(void)
         if (!dead) return 0;
 
         dead->state = FINALIZING;
-        if (dead->memory_base) __cxa_finalize((void *)(uintptr_t)dead->memory_base);
+        if (dead->memory_base) {
+            __cxa_finalize((void *)(uintptr_t)dead->memory_base);
+            __kandelo_forget_fork_handlers((void *)(uintptr_t)dead->memory_base);
+        }
         uintptr_t packet[] = {(uintptr_t)dead, 0, 0, 0};
         if (__kandelo_map_module_v3(packet, sizeof(packet), KANDELO_LOADER_RETIRE) < 0) {
             __kandelo_loader_set_error("cannot retire side module: ", dead->path);

@@ -272,6 +272,20 @@ describe.each([["wasm32", "sysroot"], ["wasm64", "sysroot64"]])("%s programs lin
     });
   });
 
+  it.skipIf(!ready)("forgets a library's pthread_atfork() handlers when it is unloaded", { timeout: 60_000 }, async () => {
+    await boot({ "/bin/program-forking": join(out, "program-forking.wasm"), "/usr/lib/libforking.so.1": join(out, "libforking.so.1") });
+    const { stdout, ...result } = await machine.run("/bin/program-forking");
+    expect(result).toEqual({ exitCode: 0, stderr: "" });
+    const [loaded, unloaded] = stdout.split("unloaded\n");
+    // The parent and the child run their handlers at the same time.
+    expect(loaded.trimEnd().split("\n").sort()).toEqual([
+      "library: before fork", "library: in the child", "library: in the parent", "program: before fork",
+    ]);
+    expect(unloaded).toBe("program: before fork\n");
+    // Another thread loads and unloads the library during these forks.
+    expect(await machine.run("/bin/program-forking", ["program-forking", "race"])).toEqual({ exitCode: 0, stderr: "", stdout: "done\n" });
+  });
+
   it.skipIf(!ready).each([
     ["a missing library", { "/usr/lib/libtop.so.1": undefined }, "library not found in the library search path: libtop.so.1"],
     ["a missing dependency of a library", { "/usr/lib/libbase.so.1": undefined },

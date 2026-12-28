@@ -101,10 +101,11 @@ fn reset_in_fork_child(lock: &DriverLock<Driver>) {
 }
 
 /// Keeps the shared driver loaded for the rest of the process, by a
-/// reference to itself that nothing drops. The C library cannot remove a
-/// `pthread_atfork` handler, so a fork after the last `dlclose` would call
-/// into unloaded code. GPU contexts that are still open would also lose
-/// their owner. Mesa links its libraries `-z nodelete` for such reasons.
+/// reference to itself that nothing drops. After the last `dlclose`, GPU
+/// contexts that are still open would lose their owner. In a program linked
+/// before the C library forgot an unloaded library's `pthread_atfork`
+/// handlers, a fork would also call into unloaded code. Mesa links its
+/// libraries `-z nodelete` for such reasons.
 ///
 /// WHY only in the `shared` build: a driver inside a program never unloads,
 /// and `dlopen` would add the loader to every such program.
