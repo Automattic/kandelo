@@ -1,0 +1,1 @@
+**Node no longer exposes `Atomics.wake`.** SpiderMonkey keeps `wake`, the name `Atomics.notify` had before ES2019, but V8 removed it, so code that looks for it took a path real Node never takes and Node's `test-atomics-wake` failed. The bridge removes it from every Node context, as it already removes SpiderMonkey's `InternalError` global; `Atomics.notify` is unchanged.
