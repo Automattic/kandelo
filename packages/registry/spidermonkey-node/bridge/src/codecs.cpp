@@ -92,6 +92,7 @@
 #include "vm/ArrayBufferObject.h"
 #include "vm/ArrayBufferViewObject.h"
 #include "vm/ArrayObject.h"
+#include "vm/BoundFunctionObject.h"
 #include "vm/ErrorObject.h"
 #include "vm/JSAtomUtils.h"
 #include "vm/JSContext.h"

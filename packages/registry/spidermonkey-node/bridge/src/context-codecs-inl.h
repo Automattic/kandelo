@@ -766,6 +766,64 @@ bool NodeObjectDiagnostic(JSContext* cx, JS::HandleObject object,
   return true;
 }
 
+// V8's Object::NoSideEffectsToString for any value, as messages that name
+// the offending value show it: a proxy is described by its innermost target
+// (a revoked proxy by its null target), a bound function by V8's native-code
+// source, a Symbol by its description with a long middle elided.
+bool NodeValueDiagnostic(JSContext* cx, JS::HandleValue value, std::string& out) {
+  if (value.isSymbol()) {
+    constexpr size_t maxDescriptionLength = 128;
+    constexpr size_t retainedEndLength = 56;
+    JS::Rooted<JS::Symbol*> symbol(cx, value.toSymbol());
+    JS::RootedString description(cx, JS::GetSymbolDescription(cx, symbol));
+    out += "Symbol(";
+    if (description) {
+      size_t length = JS_GetStringLength(description);
+      JS::RootedValue part(cx);
+      if (length > maxDescriptionLength) {
+        JS::RootedString head(cx, JS_NewDependentString(cx, description, 0, retainedEndLength));
+        JS::RootedString tail(cx, JS_NewDependentString(
+            cx, description, length - retainedEndLength, retainedEndLength));
+        if (!head || !tail) return false;
+        part.setString(head);
+        if (!AppendNodeString(cx, out, part)) return false;
+        out += "...<omitted>...";
+        part.setString(tail);
+        if (!AppendNodeString(cx, out, part)) return false;
+      } else {
+        part.setString(description);
+        if (!AppendNodeString(cx, out, part)) return false;
+      }
+    }
+    out += ")";
+    return true;
+  }
+  if (!value.isObject()) {
+    // Strings, numbers, BigInts, booleans, null and undefined convert
+    // without running code.
+    JS::RootedValue text(cx, value);
+    if (!text.isString()) {
+      JS::RootedString string(cx, JS::ToString(cx, value));
+      if (!string) return false;
+      text.setString(string);
+    }
+    return AppendNodeString(cx, out, text);
+  }
+  JS::RootedObject object(cx, &value.toObject());
+  while (js::IsScriptedProxy(object)) {
+    object = js::GetProxyTargetObject(object);
+    if (!object) {
+      out += "null";
+      return true;
+    }
+  }
+  if (object->is<js::BoundFunctionObject>()) {
+    out += "function () { [native code] }";
+    return true;
+  }
+  return NodeObjectDiagnostic(cx, object, out);
+}
+
 // V8 formats a property key with the same side-effect-free conversion.
 bool NodePropertyKeyDiagnostic(JSContext* cx, JS::HandleId id, std::string& out) {
   JS::RootedValue key(cx);

@@ -30,6 +30,11 @@ struct CompiledWasmModule::Data {Data()=delete;};
 CompiledWasmModule::~CompiledWasmModule()=default;
 CompiledWasmModule::CompiledWasmModule(CompiledWasmModule&&)noexcept=default;
 
+namespace {
+// Defined with the bridge's other message formatters in context-codecs-inl.h.
+bool NodeValueDiagnostic(JSContext* cx, JS::HandleValue value, std::string& out);
+}
+
 namespace serialization {
 using Tag=internal::SerializationTag;
 using ObjectIds=JS::GCHashMap<JSObject*,uint32_t,js::StableCellHasher<JSObject*>,js::SystemAllocPolicy>;
@@ -39,6 +44,23 @@ using ObjectIds=JS::GCHashMap<JSObject*,uint32_t,js::StableCellHasher<JSObject*>
 // serializer, not to an API call frame: getters may collect and reenter.
 static bool Fail(JSContext* cx,const char* message){
   if(!JS_IsExceptionPending(cx)&&!cx->isNativeExecutionTerminating())JS_ReportErrorASCII(cx,"%s",message);
+  return false;
+}
+// V8's kDataCloneError, "% could not be cloned.", names the value the way
+// Object::NoSideEffectsToString does: "function foo() {}", "#<WeakMap>".
+static bool CloneErrorText(JSContext* cx,JS::HandleValue value,std::string& text){
+  try{
+    if(!NodeValueDiagnostic(cx,value,text))return false;
+    text+=" could not be cloned.";
+    return true;
+  }catch(const std::bad_alloc&){JS_ReportOutOfMemory(cx);return false;}
+}
+// The default delegate hooks throw a plain Error, as V8's do.
+static bool FailToClone(JSContext* cx,JS::HandleValue value){
+  if(JS_IsExceptionPending(cx)||cx->isNativeExecutionTerminating())return false;
+  std::string text;
+  if(!CloneErrorText(cx,value,text))return false;
+  JS_ReportErrorUTF8(cx,"%s",text.c_str());
   return false;
 }
 static bool WriteString(JSContext* cx,internal::ValueSerializer& wire,JS::HandleString string){
@@ -138,44 +160,22 @@ struct ValueSerializer::PrivateData final:internal::WireAllocationDelegate {
     if(delegate){Local<String> text;if(!String::NewFromUtf8(isolate,message).ToLocal(&text))return false;delegate->ThrowDataCloneError(text);return false;}
     return serialization::Fail(cx,message);
   }
-  bool SymbolCloneError(JS::HandleValue value) {
-    // Match the side-effect-free Symbol argument used by V8's clone errors.
-    constexpr size_t maxDescriptionLength = 128;
-    constexpr size_t retainedEndLength = 56;
-    JS::Rooted<JS::Symbol*> symbol(cx, value.toSymbol());
-    JS::RootedString description(cx, JS::GetSymbolDescription(cx, symbol));
-    js::JSStringBuilder message(cx);
-    if (!message.append("Symbol(")) return false;
-    if (description) {
-      if (description->length() > maxDescriptionLength) {
-        JS::RootedString prefix(cx, JS_NewDependentString(cx, description, 0, retainedEndLength));
-        if (!prefix) return false;
-        JS::RootedString suffix(cx, JS_NewDependentString(
-            cx, description, description->length() - retainedEndLength, retainedEndLength));
-        if (!suffix || !message.append(prefix) || !message.append("...<omitted>...") ||
-            !message.append(suffix)) return false;
-      } else if (!message.append(description)) {
-        return false;
-      }
-    }
-    if (!message.append(") could not be cloned.")) return false;
-    JS::RootedString text(cx, message.finishString());
-    if (!text) return false;
-    JS::RootedValue result(cx, JS::StringValue(text));
-    auto local = Current(isolate).Own<String>(result);
-    if (delegate) {
-      delegate->ThrowDataCloneError(local);
-    } else {
-      isolate->ThrowException(Exception::Error(local));
-    }
-    return false;
+  bool CloneError(JS::HandleValue value){
+    if(JS_IsExceptionPending(cx)||cx->isNativeExecutionTerminating())return false;
+    std::string text;
+    if(!serialization::CloneErrorText(cx,value,text))return false;
+    return CloneError(text.c_str());
+  }
+  bool CloneError(JS::HandleObject object){
+    JS::RootedValue value(cx,JS::ObjectValue(*object));
+    return CloneError(value);
   }
   bool Check(){
     if(JS_IsExceptionPending(cx)||cx->isNativeExecutionTerminating())return false;
-    return !wire.Failed()||CloneError("Serialization failed due to an out-of-memory condition");
+    return !wire.Failed()||CloneError("Data cannot be cloned, out of memory.");
   }
   bool Host(JS::HandleObject object){
-    if(!delegate)return CloneError("Object could not be cloned");
+    if(!delegate)return CloneError(object);
     wire.WriteTag(serialization::Tag::kHostObject);
     JS::RootedValue value(cx,JS::ObjectValue(*object));
     return delegate->WriteHostObject(isolate,Current(isolate).Own<Object>(value)).FromMaybe(false)&&Check();
@@ -224,7 +224,7 @@ struct ValueSerializer::PrivateData final:internal::WireAllocationDelegate {
     else if(value.isDouble()){wire.WriteTag(Tag::kDouble);wire.WriteDouble(value.toDouble());}
     else if(value.isBigInt()){wire.WriteTag(Tag::kBigInt);JS::Rooted<JS::BigInt*> bigint(cx,value.toBigInt());serialization::WriteBigInt(wire,bigint);}
     else if(value.isString()){JS::RootedString string(cx,value.toString());return serialization::WriteString(cx,wire,string)&&Check();}
-    else if(value.isSymbol())return SymbolCloneError(value);
+    else if(value.isSymbol())return CloneError(value);
     else if(value.isObject()){
       JS::RootedObject object(cx,js::CheckedUnwrapDynamic(&value.toObject(),cx,false));
       if(!object)return CloneError("Object could not be cloned");
@@ -241,7 +241,7 @@ struct ValueSerializer::PrivateData final:internal::WireAllocationDelegate {
       }
       if(objects.get().count()>=UINT32_MAX)return CloneError("Too many objects to serialize");
       if(!objects.get().putNew(object,uint32_t(objects.get().count()))){JS_ReportOutOfMemory(cx);return false;}
-      if(JS::IsCallable(object)||js::IsProxy(object))return CloneError("Object could not be cloned");
+      if(JS::IsCallable(object)||js::IsProxy(object))return CloneError(object);
       // Intercepted templates use the same native fields as ordinary templates.
       // Their own-property operations supply the keys and values to clone.
       const bool ordinaryObject = object->is<js::PlainObject>() || HasNativeFieldStorage(object);
@@ -288,19 +288,19 @@ struct ValueSerializer::PrivateData final:internal::WireAllocationDelegate {
         unsigned flags=0;auto native=object->as<js::RegExpObject>().getFlags().value();
         for(const auto& flag:regexpFlags)if(native&flag.second)flags|=flag.first;wire.WriteUint32(flags);
       }else if(JS::IsArrayBufferObject(object)){
-        if(JS::IsDetachedArrayBufferObject(object))return CloneError("An ArrayBuffer is detached and could not be cloned");
+        if(JS::IsDetachedArrayBufferObject(object))return CloneError("An ArrayBuffer is detached and could not be cloned.");
         auto transfer=transfers.get().lookup(object);
         if(transfer){wire.WriteTag(Tag::kArrayBufferTransfer);wire.WriteUint32(transfer->value());}
         else{
           auto& buffer=object->as<js::ArrayBufferObject>();
-          size_t length=JS::GetArrayBufferByteLength(object);if(length>UINT32_MAX)return CloneError("ArrayBuffer is too large to serialize");
+          size_t length=JS::GetArrayBufferByteLength(object);if(length>UINT32_MAX)return CloneError(object);
           wire.WriteTag(buffer.isResizable()?Tag::kResizableArrayBuffer:buffer.isImmutable()?Tag::kImmutableArrayBuffer:Tag::kArrayBuffer);wire.WriteUint32(length);
-          if(buffer.isResizable()){size_t maximum=buffer.as<js::ResizableArrayBufferObject>().maxByteLength();if(maximum>UINT32_MAX)return CloneError("ArrayBuffer is too large to serialize");wire.WriteUint32(maximum);}
+          if(buffer.isResizable()){size_t maximum=buffer.as<js::ResizableArrayBufferObject>().maxByteLength();if(maximum>UINT32_MAX)return CloneError(object);wire.WriteUint32(maximum);}
           JS::AutoCheckCannotGC nogc;bool shared;
           wire.WriteRawBytes(JS::GetArrayBufferData(object,&shared,nogc),length);
         }
       }else if(JS::IsSharedArrayBufferObject(object)){
-        if(!delegate)return CloneError("SharedArrayBuffer could not be cloned");
+        if(!delegate)return CloneError(object);
         auto id=delegate->GetSharedArrayBufferId(isolate,Current(isolate).Own<SharedArrayBuffer>(value));
         if(id.IsNothing()||!Check())return false;wire.WriteTag(Tag::kSharedArrayBuffer);wire.WriteUint32(id.FromJust());
       }else if(JS_IsArrayBufferViewObject(object)){
@@ -308,16 +308,16 @@ struct ValueSerializer::PrivateData final:internal::WireAllocationDelegate {
         auto& view=object->as<js::ArrayBufferViewObject>();
         bool resizable=view.hasResizableBuffer();
         if(view.hasDetachedBuffer()||(resizable&&!view.isSharedMemory()&&view.isOutOfBounds()))
-          return CloneError("ArrayBuffer view is detached or out of bounds and could not be cloned");
+          return CloneError(object);
         auto type=JS_GetArrayBufferViewType(object);auto tag=internal::ArrayBufferViewTag::kDataView;
         for(const auto& entry:serialization::viewTypes)if(entry.scalar==type)tag=entry.tag;
         size_t offset=JS_GetArrayBufferViewByteOffset(object),length=JS_GetArrayBufferViewByteLength(object);
-        if(offset>UINT32_MAX||length>UINT32_MAX)return CloneError("ArrayBuffer view is too large to serialize");
+        if(offset>UINT32_MAX||length>UINT32_MAX)return CloneError(object);
         uint32_t flags=(resizable&&view.isAutoLength()?1u:0u)|(resizable&&!view.isSharedMemory()?2u:0u);
         wire.WriteTag(Tag::kArrayBufferView);wire.WriteUint32(uint8_t(tag));wire.WriteUint32(offset);wire.WriteUint32(length);wire.WriteUint32(flags);
       }
-      else return CloneError("Object could not be cloned");
-    }else return CloneError("Value could not be cloned");
+      else return CloneError(object);
+    }else return CloneError(value);
     return Check();
   }
 };
@@ -477,10 +477,16 @@ struct ValueDeserializer::PrivateData {
 
 bool ValueSerializer::Delegate::HasCustomHostObject(Isolate*){return false;}
 Maybe<bool> ValueSerializer::Delegate::IsHostObject(Isolate*,Local<Object> object){return Just(object->InternalFieldCount()!=0);}
-Maybe<bool> ValueSerializer::Delegate::WriteHostObject(Isolate* isolate,Local<Object>){serialization::Fail(Current(isolate).cx,"Object could not be cloned");return {};}
-Maybe<uint32_t> ValueSerializer::Delegate::GetSharedArrayBufferId(Isolate* isolate,Local<SharedArrayBuffer>){serialization::Fail(Current(isolate).cx,"SharedArrayBuffer could not be cloned");return {};}
+Maybe<bool> ValueSerializer::Delegate::WriteHostObject(Isolate* isolate,Local<Object> object){
+  auto& frame=Current(isolate);JS::RootedValue value(frame.cx,Input(object));
+  serialization::FailToClone(frame.cx,value);return {};
+}
+Maybe<uint32_t> ValueSerializer::Delegate::GetSharedArrayBufferId(Isolate* isolate,Local<SharedArrayBuffer> buffer){
+  auto& frame=Current(isolate);JS::RootedValue value(frame.cx,Input(buffer));
+  serialization::FailToClone(frame.cx,value);return {};
+}
 Maybe<uint32_t> ValueSerializer::Delegate::GetWasmModuleTransferId(Isolate*,Local<WasmModuleObject>){return {};}
-bool ValueSerializer::Delegate::AdoptSharedValueConveyor(Isolate* isolate,SharedValueConveyor&&){return serialization::Fail(Current(isolate).cx,"Shared value could not be cloned");}
+bool ValueSerializer::Delegate::AdoptSharedValueConveyor(Isolate* isolate,SharedValueConveyor&&){return serialization::Fail(Current(isolate).cx,"shared value could not be cloned.");}
 void* ValueSerializer::Delegate::ReallocateBufferMemory(void* data,size_t size,size_t* actual){*actual=size;return std::realloc(data,size);}
 void ValueSerializer::Delegate::FreeBufferMemory(void* data){std::free(data);}
 ValueSerializer::ValueSerializer(Isolate* isolate):ValueSerializer(isolate,nullptr){}
