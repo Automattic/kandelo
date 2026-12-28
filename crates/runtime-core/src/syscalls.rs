@@ -15539,6 +15539,12 @@ pub fn sys_getsockopt(proc: &mut Process, fd: i32, level: u32, optname: u32) -> 
                 SocketDomain::Inet6 => AF_INET6,
                 SocketDomain::Netlink => AF_NETLINK,
             }),
+            // The protocol in use, also when socket() was asked for the default.
+            SO_PROTOCOL => Ok(match (sock.domain, sock.sock_type) {
+                (SocketDomain::Inet | SocketDomain::Inet6, SocketType::Stream) => IPPROTO_TCP,
+                (SocketDomain::Inet | SocketDomain::Inet6, SocketType::Dgram) => IPPROTO_UDP,
+                _ => sock.protocol,
+            }),
             // Linux semantics: return cached errno and clear it.
             SO_ERROR => {
                 drop(sock);
@@ -38426,6 +38432,22 @@ pub(crate) mod tests {
         let fd = sys_socket(&mut proc, &mut host, AF_UNIX, SOCK_STREAM, 0).unwrap();
         let val = sys_getsockopt(&mut proc, fd, SOL_SOCKET, SO_DOMAIN).unwrap();
         assert_eq!(val, AF_UNIX);
+    }
+
+    #[test]
+    fn test_getsockopt_so_protocol() {
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        use wasm_posix_shared::socket::*;
+        for (domain, sock_type, asked, expected) in [
+            (AF_UNIX, SOCK_STREAM, 0, 0),
+            (AF_INET, SOCK_STREAM, 0, IPPROTO_TCP),
+            (AF_INET6, SOCK_STREAM, IPPROTO_TCP, IPPROTO_TCP),
+            (AF_INET, SOCK_DGRAM, 0, IPPROTO_UDP),
+        ] {
+            let fd = sys_socket(&mut proc, &mut host, domain, sock_type, asked).unwrap();
+            assert_eq!(sys_getsockopt(&mut proc, fd, SOL_SOCKET, SO_PROTOCOL), Ok(expected));
+        }
     }
 
     #[test]

@@ -2168,6 +2168,7 @@ pub mod socket {
     pub const SO_RCVBUF: u32 = 8;
     pub const SO_SNDBUF: u32 = 7;
     pub const SO_TYPE: u32 = 3;
+    pub const SO_PROTOCOL: u32 = 38;
     pub const SO_DOMAIN: u32 = 39;
     pub const SO_ACCEPTCONN: u32 = 30;
     pub const SO_REUSEPORT: u32 = 15;

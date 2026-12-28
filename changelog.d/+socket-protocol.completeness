@@ -1,0 +1,1 @@
+**`getsockopt()` reports a socket's protocol.** `SO_PROTOCOL` failed with `ENOPROTOOPT`. Python asks for it when it is given an open socket, so its `multiprocessing` module could not start one. Rust's build uses that module.
