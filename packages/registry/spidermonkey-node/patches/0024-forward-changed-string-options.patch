@@ -1,0 +1,60 @@
+# Upstream defect: the options Node hands a child can turn on behavior the
+# parent has off.
+# GetOptionsAsFlags (used by the test and bench runners for each child
+# process) sends booleans only when they
+# differ from their default, but sends every non-empty string option even
+# at its default. An option given explicitly applies its implications, so
+# the default --report-signal=SIGUSR2 turns on --report-on-signal in every
+# child. Upstream Node children silently install a report signal handler;
+# on Kandelo, patch 0012 refuses report triggers at startup, so every
+# process-isolated `node --test` child exits 9.
+#
+# Purpose: send string and list options only when they differ from their
+# default, as booleans already are. The child computes the same defaults,
+# so it parses to the parent's options.
+#
+# Justification: this is Node's own forwarding rule applied to every type
+# that can carry an implication; it changes only which defaults are
+# repeated. A trigger the user asks for is still refused up front.
+#
+# Exit: drop when upstream Node forwards only changed options, or keeps
+# implications from flipping a child's options.
+--- a/src/node_options.cc
++++ b/src/node_options.cc
+@@ -2347,6 +2347,12 @@ void GetOptionsAsFlags(const FunctionCallbackInfo<Value>& args) {
+ 
+   std::vector<std::string> flags;
+   PerProcessOptions* opts = per_process::cli_options.get();
++  // A string or list option still at its default is left out, as booleans
++  // are: the child computes the same default. Forwarding one can change the
++  // child's options, because an option given explicitly applies its
++  // implications; the default --report-signal would turn on
++  // --report-on-signal, which the parent has off.
++  PerProcessOptions defaults;
+ 
+   for (const auto& item : _ppop_instance.options_) {
+     const std::string& option_name = item.first;
+@@ -2406,8 +2412,10 @@ void GetOptionsAsFlags(const FunctionCallbackInfo<Value>& args) {
+       case kString: {
+         const std::string& current_value =
+             *_ppop_instance.Lookup<std::string>(field, opts);
+-        // Only include if not empty
+-        if (!current_value.empty()) {
++        // Only include if not empty and not the default
++        if (!current_value.empty() &&
++            current_value !=
++                *_ppop_instance.Lookup<std::string>(field, &defaults)) {
+           flags.push_back(option_name + "=" + current_value);
+         }
+         break;
+@@ -2415,6 +2423,10 @@ void GetOptionsAsFlags(const FunctionCallbackInfo<Value>& args) {
+       case kStringList: {
+         const std::vector<std::string>& current_values =
+             *_ppop_instance.Lookup<StringVector>(field, opts);
++        if (current_values ==
++            *_ppop_instance.Lookup<StringVector>(field, &defaults)) {
++          break;
++        }
+         // Add each string in the list as a separate flag
+         for (const std::string& value : current_values) {
+           flags.push_back(option_name + "=" + value);

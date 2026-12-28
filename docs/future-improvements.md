@@ -2129,6 +2129,22 @@ so lifting them needs programs built again, and fits the next ABI version.
   host's `kernel-worker.ts` and `worker-main.ts`.
 - Check the buffers sized by one string (`channel_scratch.rs`).
 
+### Generate Node.js diagnostic reports
+
+Node on SpiderMonkey has no diagnostic reports. `process.report.getReport()`
+and `writeReport()` throw. Options that turn on a report trigger
+(`--report-on-signal` or `--report-signal`, `--report-uncaught-exception`,
+`--report-on-fatalerror`, `--report-on-process-timeout`) are refused at
+startup, and so are the matching `process.report` setters, with "Node.js
+diagnostic report triggers are deferred in this runtime" (spidermonkey-node
+patch 0012). Refusing up front keeps the gap
+visible instead of accepting a trigger that would never write a report.
+
+Real reports need the JavaScript stack, heap statistics and libuv handle
+lists the report format names; some of those fields come from V8 today and
+need SpiderMonkey or bridge equivalents. Implement them once Node core
+compatibility is close, then drop the refusal in patch 0012.
+
 ### Engine call-stack exhaustion is still uncatchable
 
 The linear-memory shadow stack now has a per-thread overflow check. See

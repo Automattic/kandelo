@@ -995,7 +995,8 @@ JSObject* CreateErrorStackState(JSContext* cx) {
   if (!JS_DeleteProperty(cx, errorPrototype, "stack", removedStack) ||
       !removedStack.ok()) return nullptr;
   if (!JS_GetProperty(cx, errorPrototype, "toString", &stringify) ||
-      !JS_DefineProperty(cx, error, "stackTraceLimit", 10, JSPROP_ENUMERATE)) return nullptr;
+      !JS_DefineProperty(cx, error, "stackTraceLimit", v8::bridge::InitialStackTraceLimit(),
+                         JSPROP_ENUMERATE)) return nullptr;
   JS::SetReservedSlot(state, OriginalToString, stringify);
   JS::RootedObject sitePrototype(cx, JS_NewPlainObject(cx));
   if (!sitePrototype) return nullptr;

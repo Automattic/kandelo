@@ -10,6 +10,7 @@ void InitializeNativeDiagnosticFormats(JSContext*);
 void RetireProcessContext();
 bool ExposedGcEnabled();
 bool ImmutableArrayBuffersEnabled();
+int32_t InitialStackTraceLimit();
 JSContext* NewProcessContext();
 void DestroyProcessContext(JSContext*);
 }

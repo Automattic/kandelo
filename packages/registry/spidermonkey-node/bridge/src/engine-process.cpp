@@ -39,6 +39,8 @@ struct EngineProcess {
   std::atomic<bool> sourcePhaseImports{false},abortOnUncaught{false},exposeGc{false};
   std::atomic<bool> immutableArrayBuffers{false};
   std::atomic<uint32_t> externalMemoryReasonableGiB{32};
+  // V8's --stack-trace-limit: each new context's initial Error.stackTraceLimit.
+  std::atomic<int32_t> stackTraceLimit{10};
   std::thread::id foreground;
 };
 EngineProcess& Process(){
@@ -72,7 +74,8 @@ bool ApplyEngineOption(std::string_view input){
         "  --[no-]abort-on-uncaught-exception\n"
         "  --[no-]expose-gc (synchronous full gc() only)\n"
         "  --no-concurrent-array-buffer-sweeping\n"
-        "  --external-memory-max-reasonable-size=<GiB> (0 disables the check)\n",
+        "  --external-memory-max-reasonable-size=<GiB> (0 disables the check)\n"
+        "  --stack-trace-limit=<frames> (initial Error.stackTraceLimit)\n",
         JS_GetImplementationVersion());
     return true;
   }
@@ -90,6 +93,15 @@ bool ApplyEngineOption(std::string_view input){
     auto parsed=std::from_chars(value.data(),value.data()+value.size(),limit);
     if(parsed.ec!=std::errc()||parsed.ptr!=value.data()+value.size())return false;
   }
+  // Node passes an explicit --stack-trace-limit to V8 as well as keeping it
+  // (node_options-inl.h), and the test runner gives it to every child.
+  constexpr std::string_view frames="--stack-trace-limit=";
+  int32_t stackTraceLimit=0;const bool stackLimit=option.starts_with(frames);
+  if(stackLimit){
+    const auto value=option.substr(frames.size());
+    auto parsed=std::from_chars(value.data(),value.data()+value.size(),stackTraceLimit);
+    if(parsed.ec!=std::errc()||parsed.ptr!=value.data()+value.size())return false;
+  }
   // Node explicitly enables standard import attributes during ordinary startup.
   // ESR153 parses them unconditionally (Parser::importDeclaration/withClause),
   // so enabling this syntax needs no alternate parser or source rewriting.
@@ -99,7 +111,7 @@ bool ApplyEngineOption(std::string_view input){
   // rehash. Actual snapshot creation/restoration remains explicitly rejected.
   const bool freshHeapRehash=option=="--rehash-snapshot"||option=="--no-rehash-snapshot";
   if (!source && !freeze && !memory && !abort && !expose && !importAttributes &&
-      !freshHeapRehash && !immutable && !synchronousArrayBufferSweeping) return false;
+      !freshHeapRehash && !immutable && !synchronousArrayBufferSweeping && !stackLimit) return false;
   CHECK(!process.flagsFrozen);
   if (immutable) {
     process.immutableArrayBuffers.store(option == "--js-immutable-arraybuffer", std::memory_order_release);
@@ -110,6 +122,7 @@ bool ApplyEngineOption(std::string_view input){
   if(source)process.sourcePhaseImports.store(option=="--js-source-phase-imports",std::memory_order_release);
   if(freeze)process.freezeFlagsAfterInit=option=="--freeze-flags-after-init";
   if(memory)process.externalMemoryReasonableGiB.store(limit,std::memory_order_release);
+  if(stackLimit)process.stackTraceLimit.store(stackTraceLimit,std::memory_order_release);
   return true;
 }
 }
@@ -191,6 +204,9 @@ bool AbortOnUncaughtEnabled(){return Process().abortOnUncaught.load(std::memory_
 bool ExposedGcEnabled(){return Process().exposeGc.load(std::memory_order_acquire);}
 bool ImmutableArrayBuffersEnabled() {
   return Process().immutableArrayBuffers.load(std::memory_order_acquire);
+}
+int32_t InitialStackTraceLimit() {
+  return Process().stackTraceLimit.load(std::memory_order_acquire);
 }
 void CheckExternalMemoryDelta(int64_t bytes){
   const auto limit=Process().externalMemoryReasonableGiB.load(std::memory_order_acquire);
