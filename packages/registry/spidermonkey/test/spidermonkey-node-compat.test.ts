@@ -1018,6 +1018,40 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     expect(result.stdout.trim()).toBe("3 3");
   }, DEFAULT_TEST_TIMEOUT);
 
+  it("applies --max-old-space-size from the command line and NODE_OPTIONS", async () => {
+    // Build tools raise the heap ceiling this way; an unknown engine option
+    // used to stop Node before it ran anything. The bridge reports the cell
+    // heap's cap as heap_size_limit, so the flag's MiB come back exactly.
+    // (V8 adds its young generation: host Node 24.21 prints 704 for 512.)
+    const script = "console.log(require('v8').getHeapStatistics().heap_size_limit / 2 ** 20)";
+    const fromArgv = await withCiProgress(
+      "applies --max-old-space-size",
+      runCentralizedProgram({
+        programPath: nodeWasm!,
+        programModule: nodeModule,
+        argv: ["node", "--max-old-space-size=512", "-e", script],
+        timeout: DEFAULT_TIMEOUT,
+      }),
+    );
+    expect(fromArgv.stderr).toBe("");
+    expect(fromArgv.exitCode).toBe(0);
+    expect(fromArgv.stdout.trim()).toBe("512");
+
+    const fromEnv = await withCiProgress(
+      "applies NODE_OPTIONS=--max-old-space-size",
+      runCentralizedProgram({
+        programPath: nodeWasm!,
+        programModule: nodeModule,
+        argv: ["node", "-e", script],
+        env: ["NODE_OPTIONS=--max-old-space-size=256"],
+        timeout: DEFAULT_TIMEOUT,
+      }),
+    );
+    expect(fromEnv.stderr).toBe("");
+    expect(fromEnv.exitCode).toBe(0);
+    expect(fromEnv.stdout.trim()).toBe("256");
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("prints ES module main error messages before SpiderMonkey stacks", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "sm-node-esm-error-"));
     const pkgDir = join(tempDir, "pkg");
