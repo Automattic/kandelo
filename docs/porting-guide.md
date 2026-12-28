@@ -203,7 +203,9 @@ blocking `write()` or `poll(POLLOUT)` plus nonblocking writes. See the exact
 Every `open()` is its own stream, as with FreeBSD's virtual channels: other
 programs may play at the same time, and each stream keeps its own format,
 buffer, delay and drain. The kernel mixes them at full scale; there is no
-per-stream volume ioctl yet. Up to 16 streams may be open at once; past that `open()` fails with
+per-stream volume ioctl yet. The header names the standard mixer controls
+(`SOUND_MIXER_WRITE_PCM` and the rest), so programs that use them compile;
+`ioctl()` refuses those requests with `ENOTTY`. Up to 16 streams may be open at once; past that `open()` fails with
 `EBUSY`, which SDL's enumeration treats as a busy device.
 Writes are a continuous byte stream, so an application may split a PCM frame
 across calls. `SNDCTL_DSP_SYNC` and final close pad a terminal partial frame

@@ -1426,9 +1426,10 @@ fn render_soundcard_header() -> String {
          #define DSP_CAP_OUTPUT PCM_CAP_OUTPUT\n\
          #define DSP_CAP_VIRTUAL PCM_CAP_VIRTUAL\n\
          #define DSP_CAP_DEFAULT PCM_CAP_DEFAULT\n\
-         \n\
-         #if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L\n",
+         \n",
     );
+    push_oss_mixer_names(&mut out);
+    out.push_str("\n#if defined(__STDC_VERSION__) && __STDC_VERSION__ >= 201112L\n");
     for (name, value) in oss_format_constants()
         .into_iter()
         .chain(oss_ioctl_constants())
@@ -1466,6 +1467,94 @@ fn render_soundcard_header() -> String {
          #endif /* KANDELO_SYS_SOUNDCARD_H */\n",
     );
     out
+}
+
+/// The mixer's controls, numbered as every OSS system numbers them, and the
+/// names for reading and setting each. Programs that play sound use these
+/// without checking that the header has them (mpg123, for example). They are
+/// not in the ABI snapshot, because the kernel serves none of them.
+fn push_oss_mixer_names(out: &mut String) {
+    const CONTROLS: [(&str, &str, &str); 25] = [
+        ("VOLUME", "Vol  ", "vol"),
+        ("BASS", "Bass ", "bass"),
+        ("TREBLE", "Trebl", "treble"),
+        ("SYNTH", "Synth", "synth"),
+        ("PCM", "Pcm  ", "pcm"),
+        ("SPEAKER", "Spkr ", "speaker"),
+        ("LINE", "Line ", "line"),
+        ("MIC", "Mic  ", "mic"),
+        ("CD", "CD   ", "cd"),
+        ("IMIX", "Mix  ", "mix"),
+        ("ALTPCM", "Pcm2 ", "pcm2"),
+        ("RECLEV", "Rec  ", "rec"),
+        ("IGAIN", "IGain", "igain"),
+        ("OGAIN", "OGain", "ogain"),
+        ("LINE1", "Line1", "line1"),
+        ("LINE2", "Line2", "line2"),
+        ("LINE3", "Line3", "line3"),
+        ("DIGITAL1", "Digital1", "dig1"),
+        ("DIGITAL2", "Digital2", "dig2"),
+        ("DIGITAL3", "Digital3", "dig3"),
+        ("PHONEIN", "PhoneIn", "phin"),
+        ("PHONEOUT", "PhoneOut", "phout"),
+        ("VIDEO", "Video", "video"),
+        ("RADIO", "Radio", "radio"),
+        ("MONITOR", "Monitor", "monitor"),
+    ];
+    // Requests about the whole mixer rather than one control.
+    const QUERIES: [(&str, u32); 5] = [
+        ("RECSRC", 0xff),
+        ("DEVMASK", 0xfe),
+        ("RECMASK", 0xfd),
+        ("CAPS", 0xfc),
+        ("STEREODEVS", 0xfb),
+    ];
+    // _IOR('M', n, int) and _IOWR('M', n, int).
+    const READ: u32 = 0x8004_4d00;
+    const WRITE: u32 = 0xc004_4d00;
+
+    out.push_str(
+        "/* Declared for source compatibility: Kandelo's sound device has no mixer,\n\
+         \x20* so ioctl() refuses these requests with ENOTTY. */\n",
+    );
+    out.push_str(&format!("#define SOUND_MIXER_NRDEVICES {}\n", CONTROLS.len()));
+    for (number, (name, _, _)) in CONTROLS.iter().enumerate() {
+        out.push_str(&format!("#define SOUND_MIXER_{name} {number}\n"));
+    }
+    out.push_str("#define SOUND_MIXER_NONE 31\n");
+    for (name, number) in QUERIES {
+        out.push_str(&format!("#define SOUND_MIXER_{name} 0x{number:02x}\n"));
+    }
+    out.push_str("#define SOUND_MIXER_OUTSRC SOUND_MIXER_RECSRC\n");
+    out.push_str("#define SOUND_MIXER_OUTMASK SOUND_MIXER_RECMASK\n");
+    out.push_str("#define SOUND_CAP_EXCL_INPUT 0x00000001u\n");
+    for (number, (name, _, _)) in CONTROLS.iter().enumerate() {
+        out.push_str(&format!("#define SOUND_MASK_{name} 0x{:08x}u\n", 1u32 << number));
+    }
+    out.push_str(&format!("#define MIXER_READ(dev) (0x{READ:08x}u | (dev))\n"));
+    out.push_str(&format!("#define MIXER_WRITE(dev) (0x{WRITE:08x}u | (dev))\n"));
+    let controls = CONTROLS.iter().map(|(name, _, _)| *name);
+    for name in controls.clone().chain(QUERIES.map(|(name, _)| name)) {
+        out.push_str(&format!(
+            "#define SOUND_MIXER_READ_{name} MIXER_READ(SOUND_MIXER_{name})\n"
+        ));
+    }
+    for name in controls.chain(["RECSRC"]) {
+        out.push_str(&format!(
+            "#define SOUND_MIXER_WRITE_{name} MIXER_WRITE(SOUND_MIXER_{name})\n"
+        ));
+    }
+    let list = |field: fn(&(&str, &str, &str)) -> String| {
+        CONTROLS.iter().map(field).collect::<Vec<_>>().join(", ")
+    };
+    out.push_str(&format!(
+        "#define SOUND_DEVICE_LABELS {{ {} }}\n",
+        list(|(_, label, _)| format!("\"{label}\""))
+    ));
+    out.push_str(&format!(
+        "#define SOUND_DEVICE_NAMES {{ {} }}\n",
+        list(|(_, _, name)| format!("\"{name}\""))
+    ));
 }
 
 fn oss_format_constants() -> Vec<(&'static str, u32)> {
@@ -11129,6 +11218,23 @@ mod tests {
         assert_eq!(pcm["flag_configuring"], json!(1));
         assert_eq!(pcm["flag_underrun_active"], json!(2));
         assert_eq!(pcm["flag_fatal_error"], json!(4));
+    }
+
+    #[test]
+    fn generated_soundcard_header_names_the_mixer_controls() {
+        let rendered = render_soundcard_header();
+        for definition in [
+            "#define SOUND_MIXER_NRDEVICES 25",
+            "#define SOUND_MIXER_PCM 4",
+            "#define SOUND_MIXER_MONITOR 24",
+            "#define SOUND_MASK_PCM 0x00000010u",
+            "#define MIXER_READ(dev) (0x80044d00u | (dev))",
+            "#define MIXER_WRITE(dev) (0xc0044d00u | (dev))",
+            "#define SOUND_MIXER_READ_DEVMASK MIXER_READ(SOUND_MIXER_DEVMASK)",
+            "#define SOUND_MIXER_WRITE_PCM MIXER_WRITE(SOUND_MIXER_PCM)",
+        ] {
+            assert!(rendered.contains(definition), "missing {definition}");
+        }
     }
 
     #[test]
