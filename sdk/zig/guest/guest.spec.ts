@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 import { expect, test } from "../../../apps/browser-demos/playwright-test";
@@ -61,8 +60,6 @@ test("Node compiles and runs Zig inside Kandelo", async () => {
       rootfsLazyAssetDirectory: lazyBase,
       rootfsLazyAssets: [{
         url: `${lazyBase}assets/programs/wasm32/zig.zip`,
-        sha256: createHash("sha256").update(bundleBytes).digest("hex"),
-        size: bundleBytes.byteLength,
         bytes: bundleBytes,
       }],
     }),

@@ -16,8 +16,6 @@ it("uid 1000 copies three random files, each larger than a journal", async () =>
     rootfsLazyUrlBase: "https://kandelo.invalid/",
     rootfsLazyAssets: [{
       url: "https://kandelo.invalid/binaries/programs/wasm32/coreutils/coreutils.wasm",
-      sha256: createHash("sha256").update(coreutils).digest("hex"),
-      size: coreutils.byteLength,
       bytes: coreutils,
     }],
     experimentalResizablePersistencePath: join(directory, "journal"),
@@ -85,8 +83,6 @@ it("a host write of many journals keeps every byte", async () => {
     rootfsLazyUrlBase: "https://kandelo.invalid/",
     rootfsLazyAssets: [{
       url: "https://kandelo.invalid/binaries/programs/wasm32/coreutils/coreutils.wasm",
-      sha256: createHash("sha256").update(coreutils).digest("hex"),
-      size: coreutils.byteLength,
       bytes: coreutils,
     }],
     experimentalResizablePersistencePath: join(directory, "journal"),

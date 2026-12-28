@@ -130,10 +130,7 @@ import type {
 import type { HttpRequest, HttpResponse } from "./networking/in-kernel-http";
 import type { HostDiagnosticMessage } from "./host-diagnostic";
 import type { ImageBuildDeterminism, MachineUsage } from "./types";
-import type {
-  ClosedLazyAsset,
-  ClosedLazyAssetSource,
-} from "./vfs/closed-lazy-assets";
+import type { ClosedLazyAsset, ClosedLazyAssetSource } from "./vfs/closed-lazy-assets";
 import type { NodeSessionSeedTree } from "./vfs/session-seed";
 
 export type { HttpRequest, HttpResponse };
@@ -210,7 +207,7 @@ export interface InitMessage {
   rootfsLazyAssetDirectory?: string;
   /** Exhaustive exact-byte lazy transport for this rootfs; no network fallback. */
   rootfsLazyAssets?: ClosedLazyAsset[];
-  /** Exhaustive verified sources fetched only on first use of their exact URL. */
+  /** Other addresses for lazy files of this rootfs; nothing else is fetched. */
   rootfsLazyAssetSources?: ClosedLazyAssetSource[];
   extraMounts?: Array<{
     mountPoint: string;

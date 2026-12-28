@@ -1,0 +1,4 @@
+**Files of an image can come from GitHub's container registry.** On Node,
+`rootfsLazyAssetSources` names another address for a file that the image
+downloads on first use. A public `ghcr.io` address, such as a Homebrew bottle,
+failed because that server redirects to its storage.

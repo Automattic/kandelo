@@ -44,8 +44,6 @@ async function boot() {
     rootfsLazyAssets: [{
       url: "https://freeciv.test/assets/programs/wasm32/freeciv-browser-bundle/freeciv.zip",
       bytes: archive.bytes,
-      sha256: archive.integrity.sha256,
-      size: archive.bytes.byteLength,
     }],
     onStdout: record,
     onStderr: record,

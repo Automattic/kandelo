@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { registerDeclaredShellLazyArchive, SHELL_LAZY_ARCHIVE_SPECS } from "../../images/vfs/scripts/shell-lazy-archives";
@@ -28,8 +27,7 @@ describe("Harper package on Kandelo", () => {
     const lazyDirectory = "https://kandelo.invalid/";
     const url = resolveImageOwnedLazyAsset(lazyDirectory, spec.archiveUrl)!;
     const archive = registerDeclaredShellLazyArchive(fs, spec, resolverPath => resolveBinary(resolverPath));
-    const assets = [{ url, bytes: archive.bytes, size: archive.bytes.length,
-      sha256: createHash("sha256").update(archive.bytes).digest("hex") }];
+    const assets = [{ url, bytes: archive.bytes }];
     let stdout = "";
     let stderr = "";
     let peer: HarperLspProbe | undefined;

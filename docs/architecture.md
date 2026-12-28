@@ -4599,10 +4599,13 @@ admission or invents a successful desktop state.
 Relative URIs are resolved against the deployment at fetch time: the browser
 uses `BrowserKernel`'s `lazyUrlBase`, Node the peer
 `NodeKernelHost.rootfsLazyUrlBase`. The image itself is never rewritten.
-Closed/offline acceptance can bind resolved URLs to exact caller-owned bytes
-through the closed-lazy-asset transport
-(`host/src/vfs/closed-lazy-assets.ts`), which verifies each declared byte
-count and SHA-256 before boot.
+An embedder can supply the bytes of deferred files itself
+(`NodeKernelHost`'s `rootfsLazyAssets`, `BrowserKernel`'s `closedLazyAssets`).
+Then no address reaches the network. `NodeKernelHost`'s `rootfsLazyAssetSources`
+names another address for each file instead, fetched when a program first reads
+it. That can be a public blob of GitHub's container registry (`ghcr.io`), such
+as a Homebrew bottle. Either way the kernel checks the bytes against the image
+as it does a download.
 
 The host stages and reads kernel-owned files only through kernel exports
 (`kernel_rootfs_read_file`, `kernel_rootfs_write_file`,

@@ -1,17 +1,14 @@
-import { createHash } from "node:crypto";
 import { closeSync, fstatSync, lstatSync, openSync, readFileSync, readdirSync, readSync } from "node:fs";
 import { join, posix } from "node:path";
 
 import { resolveRootfsArtifact } from "../host/src/node-kernel-host";
 import { resolveBinary, tryResolveBinaries } from "../host/src/binary-resolver";
-import {
-  MAX_CLOSED_LAZY_ASSETS,
-  MAX_CLOSED_LAZY_ASSET_BYTES,
-  type ClosedLazyAsset,
-} from "../host/src/vfs/closed-lazy-assets";
+import type { ClosedLazyAsset } from "../host/src/vfs/closed-lazy-assets";
 import { KandeloImageFs } from "../images/vfs/lib/kandelo-image-fs";
 import { ensureDirRecursive } from "../images/vfs/lib/image-helpers";
 
+/** All of them are kept in memory. */
+const MAX_LAZY_FILE_BYTES = 512 * 1024 * 1024;
 const ROOTFS_LAZY_URL_BASE = "https://kandelo-runner.invalid/";
 
 function readExactArtifact(path: string, size: number, url: string): Uint8Array {
@@ -70,12 +67,8 @@ export function prepareRunExampleRootfs(image: Uint8Array, imageModule?: Uint8Ar
     sources.set(url, size);
   }
   const totalBytes = Array.from(sources.values()).reduce((sum, size) => sum + size, 0);
-  if (
-    sources.size > MAX_CLOSED_LAZY_ASSETS
-    || !Number.isSafeInteger(totalBytes)
-    || totalBytes > MAX_CLOSED_LAZY_ASSET_BYTES
-  ) {
-    throw new Error("runner rootfs lazy files exceed the closed transport budget");
+  if (totalBytes > MAX_LAZY_FILE_BYTES) {
+    throw new Error("runner rootfs lazy files need too much memory");
   }
   const entries = Array.from(sources);
   const relPaths = entries.map(([url]) => url.slice("binaries/".length));
@@ -90,8 +83,6 @@ export function prepareRunExampleRootfs(image: Uint8Array, imageModule?: Uint8Ar
     const bytes = readExactArtifact(path, size, url);
     return {
       url: new URL(url, ROOTFS_LAZY_URL_BASE).href,
-      size,
-      sha256: createHash("sha256").update(bytes).digest("hex"),
       bytes,
     };
   });

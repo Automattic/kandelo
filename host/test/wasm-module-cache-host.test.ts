@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -39,8 +38,6 @@ function closedAsset(url: string, path: string): ClosedLazyAsset {
   const bytes = new Uint8Array(readFileSync(path));
   return {
     url,
-    sha256: createHash("sha256").update(bytes).digest("hex"),
-    size: bytes.byteLength,
     bytes,
   };
 }

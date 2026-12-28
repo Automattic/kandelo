@@ -10,15 +10,7 @@ export type {
 } from "./vfs";
 export { HostDirectories } from "./host-directories";
 export type { HostMount } from "./host-directories";
-export {
-  loadClosedLazyAssetSources,
-  MAX_CLOSED_LAZY_ASSETS,
-  MAX_CLOSED_LAZY_ASSET_BYTES,
-} from "./closed-lazy-assets";
-export type {
-  ClosedLazyAsset,
-  ClosedLazyAssetSource,
-} from "./closed-lazy-assets";
+export type { ClosedLazyAsset, ClosedLazyAssetSource } from "./closed-lazy-assets";
 export { OpfsOverlayStorageFile } from "./overlay-storage";
 export type { PersistentOverlayStorage } from "./overlay-storage";
 export { NodeTimeProvider, BrowserTimeProvider } from "./time";

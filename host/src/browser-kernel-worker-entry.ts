@@ -34,7 +34,7 @@ import { SupervisedWorkerAdapter } from "./supervised-worker-adapter";
 import { browserKgpuConfig } from "./kgpu-browser";
 import { createBrowserForkResumeServiceWorker } from "./fork-resume-service-browser";
 import { createBrowserRetirementChecksWorker } from "./retirement-checks-browser";
-import { createClosedLazyAssetFetcherFromOwnedAssets } from "./vfs/closed-lazy-assets";
+import { createClosedLazyAssetFetcher } from "./vfs/closed-lazy-assets";
 import { createBrowserLazyFetcher } from "./vfs/browser-lazy-fetcher";
 import type { PlatformIO } from "./types";
 import type { LazyFetch } from "./vfs/lazy-download-event";
@@ -368,7 +368,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   // `configureRootfsOverlayFromImage`); the image itself is never rewritten.
   let rootfsLazyFetcher: LazyFetch;
   if (msg.closedLazyAssets !== undefined) {
-    rootfsLazyFetcher = createClosedLazyAssetFetcherFromOwnedAssets(msg.closedLazyAssets);
+    rootfsLazyFetcher = createClosedLazyAssetFetcher(msg.closedLazyAssets);
   } else if (corsProxyLazyFetcher !== undefined) {
     // WHY: guest networking and lazy VFS downloads are separate fetch paths.
     // Lazy VFS must read and verify release-asset bytes, which requires CORS.

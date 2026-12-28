@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 
@@ -159,13 +158,9 @@ describe.skipIf(!available)("base shell in-guest compiler", () => {
       rootfsLazyAssetDirectory: lazyBase,
       rootfsLazyAssets: [{
         url: sdkUrl,
-        sha256: createHash("sha256").update(sdk!).digest("hex"),
-        size: sdk!.byteLength,
         bytes: sdk!,
       }, ...utilities.map((bytes, index) => ({
         url: `${lazyBase}assets/${utilityPaths[index]}`,
-        sha256: createHash("sha256").update(bytes).digest("hex"),
-        size: bytes.byteLength,
         bytes,
       }))],
       onLazyDownload: (event) => { downloads.push(event); },

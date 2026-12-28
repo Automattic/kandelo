@@ -1,5 +1,4 @@
 import { join } from "node:path";
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { resolveBinary } from "../src/binary-resolver";
@@ -74,8 +73,6 @@ it("copies large random blocks with canonical shell dd as uid 1000", async () =>
     rootfsLazyUrlBase: "https://kandelo.invalid/",
     rootfsLazyAssets: [{
       url: "https://kandelo.invalid/binaries/programs/wasm32/coreutils/coreutils.wasm",
-      sha256: createHash("sha256").update(coreutils).digest("hex"),
-      size: coreutils.byteLength,
       bytes: coreutils,
     }],
     onStdout: (_pid, data) => { output += new TextDecoder().decode(data); },

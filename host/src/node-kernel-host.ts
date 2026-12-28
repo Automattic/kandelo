@@ -71,8 +71,7 @@ import { compiledWorkerEntryIsCurrent } from "./compiled-worker-entry";
 import { nodeCompiledWorkerExecArgv } from "./worker-adapter";
 import { createDestroyProgressFanout } from "./destroy-progress-fanout";
 import {
-  snapshotClosedLazyAssets,
-  snapshotClosedLazyAssetSources,
+  copyClosedLazyAssets,
   type ClosedLazyAsset,
   type ClosedLazyAssetSource,
 } from "./vfs/closed-lazy-assets";
@@ -321,7 +320,11 @@ export interface NodeKernelHostOptions {
    * URLs fail instead of falling through to ambient network fetch.
    */
   rootfsLazyAssets?: readonly ClosedLazyAsset[];
-  /** Closed source metadata fetched and verified only on first VFS use. */
+  /**
+   * Fetch these files from other addresses than the image records, each when a
+   * program first reads it. Nothing else is fetched. An address can be a public
+   * blob of GitHub's container registry, such as a Homebrew bottle.
+   */
   rootfsLazyAssetSources?: readonly ClosedLazyAssetSource[];
   extraMounts?: Array<{
     mountPoint: string;
@@ -469,11 +472,8 @@ export class NodeKernelHost {
     if (this.options.rootfsLazyAssetSources !== undefined && !hasRootfsImage) {
       throw new Error("rootfsLazyAssetSources requires rootfsImage");
     }
-    if (
-      this.options.rootfsLazyAssets !== undefined &&
-      this.options.rootfsLazyAssetSources !== undefined
-    ) {
-      throw new Error("rootfs lazy bytes and on-demand sources are mutually exclusive");
+    if (this.options.rootfsLazyAssets !== undefined && this.options.rootfsLazyAssetSources !== undefined) {
+      throw new Error("rootfsLazyAssets and rootfsLazyAssetSources are mutually exclusive");
     }
     if (this.options.rootfsLazyUrlBase !== undefined && !hasRootfsImage) {
       throw new Error("rootfsLazyUrlBase requires rootfsImage");
@@ -494,12 +494,7 @@ export class NodeKernelHost {
       // Validates an absolute directory URL, as the worker will use it.
       resolveImageOwnedLazyAsset(this.options.rootfsLazyAssetDirectory, "kandelo-lazy:programs/probe");
     }
-    const rootfsLazyAssets = this.options.rootfsLazyAssets === undefined
-      ? undefined
-      : snapshotClosedLazyAssets(this.options.rootfsLazyAssets);
-    const rootfsLazyAssetSources = this.options.rootfsLazyAssetSources === undefined
-      ? undefined
-      : snapshotClosedLazyAssetSources(this.options.rootfsLazyAssetSources);
+    const rootfsLazyAssets = this.options.rootfsLazyAssets && copyClosedLazyAssets(this.options.rootfsLazyAssets);
     const sessionSeedTrees = this.options.sessionSeedTrees?.map(
       (seed) => ({
         sourcePath: seed.sourcePath,
@@ -710,7 +705,7 @@ export class NodeKernelHost {
           rootfsLazyUrlBase: this.options.rootfsLazyUrlBase,
           rootfsLazyAssetDirectory: this.options.rootfsLazyAssetDirectory,
           rootfsLazyAssets,
-          rootfsLazyAssetSources,
+          rootfsLazyAssetSources: this.options.rootfsLazyAssetSources?.slice(),
           extraMounts: this.options.extraMounts?.map(({ seedFromImage: _seed, ...mount }) => mount),
           sessionSeedTrees,
           enableTcpNetwork: this.options.enableTcpNetwork,

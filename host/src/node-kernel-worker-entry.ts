@@ -56,10 +56,7 @@ import type { LazyPrepare } from "./vfs/deferred-fetch";
 import { imageReadFromContainer } from "./vfs/deferred-fetch";
 import { NodeImageReader } from "./vfs/node-image-reader";
 import { copySessionSeedTrees } from "./vfs/session-seed";
-import {
-  createClosedLazyAssetFetcherFromOwnedAssets,
-  createClosedLazyAssetSourceFetcher,
-} from "./vfs/closed-lazy-assets";
+import { createClosedLazyAssetFetcher, createClosedLazyAssetSourceFetcher } from "./vfs/closed-lazy-assets";
 import { TcpNetworkBackend } from "./networking/tcp-backend";
 import { OfflineEgressBackend } from "./networking/offline-egress-backend";
 import { NodeLazyAssetResolver } from "./node-lazy-asset-resolver";
@@ -389,12 +386,12 @@ async function handleInit(msg: InitMessage) {
     : new NodePlatformIO();
   vfsExecIO = hasRootfsImage ? io : null;
   if (hasRootfsImage) {
-    const fromRepository = msg.rootfsLazyAssets === undefined && msg.rootfsLazyAssetSources === undefined;
     rootfsLazyFetcher = msg.rootfsLazyAssets !== undefined
-      ? createClosedLazyAssetFetcherFromOwnedAssets(msg.rootfsLazyAssets)
+      ? createClosedLazyAssetFetcher(msg.rootfsLazyAssets)
       : msg.rootfsLazyAssetSources !== undefined
       ? createClosedLazyAssetSourceFetcher(msg.rootfsLazyAssetSources)
       : createRepoLazyAssetFetcher();
+    const fromRepository = msg.rootfsLazyAssets === undefined && msg.rootfsLazyAssetSources === undefined;
     rootfsLazyPrepare = fromRepository ? prepareRepoLazyAsset : undefined;
   }
   if (msg.enableTcpNetwork && msg.offlineEgressLink) {

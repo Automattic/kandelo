@@ -13,7 +13,6 @@
  * kernel-worker pump end-to-end.
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { createHash } from "node:crypto";
 import { WASM_PAGE_SIZE } from "../src/constants";
 import type { HttpResponse } from "../src/networking";
 import { PERSISTENT_KERNEL_REALM_DESTROY_TIMEOUT_MS } from "../src/kernel-realm-destroy";
@@ -374,8 +373,6 @@ describe("BrowserKernel", () => {
       vfsImage: new Uint8Array(0),
       closedLazyAssets: [{
         url,
-        sha256: createHash("sha256").update(source).digest("hex"),
-        size: source.byteLength,
         bytes: source,
       }],
     });

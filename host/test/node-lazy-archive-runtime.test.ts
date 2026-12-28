@@ -43,122 +43,86 @@ function integrity(bytes: Uint8Array): { sha256: string; bytes: number } {
 }
 
 describe.skipIf(!available)("Node lazy archive runtime paths", () => {
-  // With the in-kernel rootfs owning `/`, a closed-source lazy ZIP archive
-  // must (a) be fetched from its bound source exactly once even across
-  // repeated guest reads of the same archive (the resolver's store keeps the
-  // archive after the first fetch), and (b) fail CLOSED — a real
-  // guest read fails with EIO — when the archive's transport URL is not bound
-  // to any allowed source. ZIP (`registerLazyArchive` ->
-  // `buildRootfsResolution` -> `host_resolve_resource`) is the only lazy-archive
-  // format the kernel decodes.
-  it("fetches a closed source only once and fails closed for an unbound archive", async () => {
+  // `rootfsLazyAssets` answers for the addresses it has and never reaches the
+  // network. The kernel fetches an archive once and keeps it, and checks what
+  // it got against the image. The names of the members are in the image, so
+  // `open` works either way, and a failure appears as EIO on the read.
+  it("reads a supplied archive once, and refuses a missing or changed one", async () => {
     const probeBytes = new Uint8Array(readFileSync(mountProbe));
-    const boundFile = new TextEncoder().encode("bound lazy archive\n");
-    const unboundFile = new TextEncoder().encode("unbound lazy archive\n");
-    const boundArchive = zipSync({ "etc/closed-bound": boundFile });
-    const unboundArchive = zipSync({ "etc/closed-unbound": unboundFile });
-
-    let sourceRequests = 0;
-    const server = createServer((request, response) => {
-      sourceRequests += 1;
-      if (request.url !== "/v1/bound.zip") {
-        response.writeHead(404).end();
-        return;
-      }
-      response.writeHead(200, {
-        "content-length": String(boundArchive.byteLength),
-      });
-      response.end(boundArchive);
-    });
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", () => resolve());
-    });
-    const address = server.address();
-    if (address === null || typeof address === "string") {
-      throw new Error("lazy source fixture lacks a TCP address");
-    }
-    const sourceUrl = `http://127.0.0.1:${address.port}/v1/bound.zip`;
-    const boundUrl =
-      "https://github.com/example/project/releases/download/v1/bound.zip";
-    const unboundUrl =
-      "https://github.com/example/project/releases/download/v1/unbound.zip";
-
-    // The kernel fetches a deferred resource by the address its own image
-    // recorded. Without addresses BOTH archives would be EIO, which would pass
-    // the unbound half for the wrong reason.
+    const archive = (name: string) => zipSync({ [`etc/${name}`]: new TextEncoder().encode("lazy archive\n") });
+    const address = (name: string) => `https://example.com/${name}.zip`;
     const fs = KandeloImageFs.create();
-    // The bound archive's transport is `boundUrl`, which the closed-source
-    // fetcher maps to the local `sourceUrl`; the unbound archive's transport is
-    // `unboundUrl`, absent from `rootfsLazyAssetSources`, so the fetcher rejects
-    // it and the read must surface EIO rather than silently succeeding.
-    fs.registerLazyArchive({
-      url: boundUrl,
-      entries: parseZipCentralDirectory(boundArchive),
-      mountPrefix: "/",
-      integrity: integrity(boundArchive),
-    });
-    fs.registerLazyArchive({
-      url: unboundUrl,
-      entries: parseZipCentralDirectory(unboundArchive),
-      mountPrefix: "/",
-      integrity: integrity(unboundArchive),
-    });
+    for (const name of ["supplied", "missing", "changed"]) {
+      fs.registerLazyArchive({
+        url: address(name),
+        entries: parseZipCentralDirectory(archive(name)),
+        mountPrefix: "/",
+        integrity: integrity(archive(name)),
+      });
+    }
+    const changed = archive("changed");
+    changed[changed.length - 1]! ^= 1;
 
+    let stdout = "";
+    const downloads: string[] = [];
+    const host = new NodeKernelHost({
+      rootfsImage: await fs.saveImage(),
+      rootfsLazyAssets: [
+        { url: address("supplied"), bytes: archive("supplied") },
+        { url: address("changed"), bytes: changed },
+      ],
+      onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
+      onLazyDownload: ({ status, url }) => { if (status === "complete") downloads.push(url); },
+    });
+    const read = async (name: string) => {
+      stdout = "";
+      const status = await host.spawn(arrayBuffer(probeBytes), ["mount_probe_test", "rootfs", `/etc/${name}`]);
+      return { status, stdout };
+    };
+    try {
+      await host.init(arrayBuffer(new Uint8Array(readFileSync(kernel!))));
+      for (let time = 0; time < 2; time++) {
+        expect(await read("supplied")).toEqual({ status: 0, stdout: expect.stringContaining("ROOTFS size=13") });
+      }
+      expect(downloads).toEqual([address("supplied")]);
+      for (const name of ["missing", "changed"]) {
+        expect(await read(name)).toEqual({ status: 1, stdout: expect.stringContaining("ROOTFS read-errno=5") });
+      }
+    } finally {
+      await host.destroy().catch(() => {});
+    }
+  });
+
+  it("reads an archive from another address than the image records", async () => {
+    const archive = zipSync({ "etc/elsewhere": new TextEncoder().encode("lazy archive\n") });
+    const requests: string[] = [];
+    // As ghcr.io does, the address leads to another.
+    const server = createServer((request, response) => {
+      requests.push(request.url!);
+      if (request.url === "/blob") response.writeHead(307, { location: "/storage" }).end();
+      else response.end(archive);
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const { port } = server.address() as { port: number };
+    const url = "https://example.com/elsewhere.zip";
+    const fs = KandeloImageFs.create();
+    fs.registerLazyArchive({ url, entries: parseZipCentralDirectory(archive), mountPrefix: "/", integrity: integrity(archive) });
     let stdout = "";
     const host = new NodeKernelHost({
       rootfsImage: await fs.saveImage(),
-      rootfsLazyAssetSources: [{
-        url: boundUrl,
-        sourceUrl,
-        sha256: integrity(boundArchive).sha256,
-        size: boundArchive.byteLength,
-      }],
-      onStdout: (_pid, bytes) => {
-        stdout += new TextDecoder().decode(bytes);
-      },
+      rootfsLazyAssetSources: [{ url, sourceUrl: `http://127.0.0.1:${port}/blob`, sha256: integrity(archive).sha256, size: archive.length }],
+      onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
     });
-
     try {
       await host.init(arrayBuffer(new Uint8Array(readFileSync(kernel!))));
-      expect(sourceRequests).toBe(0);
-
-      // First guest read of the bound archive materializes it (fetch #1).
-      expect(await host.spawn(arrayBuffer(probeBytes), [
-        "mount_probe_test",
-        "rootfs",
-        "/etc/closed-bound",
-      ])).toBe(0);
-      expect(stdout).toContain(`ROOTFS size=${boundFile.byteLength}`);
-      expect(sourceRequests).toBe(1);
-
-      // A second guest read of the same archive is served from cache — the
-      // bound source is NOT fetched again (fetch-once dedup).
-      stdout = "";
-      expect(await host.spawn(arrayBuffer(probeBytes), [
-        "mount_probe_test",
-        "rootfs",
-        "/etc/closed-bound",
-      ])).toBe(0);
-      expect(stdout).toContain(`ROOTFS size=${boundFile.byteLength}`);
-      expect(sourceRequests).toBe(1);
-
-      // The unbound archive's transport is not bound to any source, so the
-      // fetcher fails closed. The lazy member's metadata is known, so `open`
-      // succeeds and the failure surfaces as EIO when the bytes are read (the
-      // archive fetch cannot complete): `ROOTFS read-errno=5`.
-      stdout = "";
-      expect(await host.spawn(arrayBuffer(probeBytes), [
-        "mount_probe_test",
-        "rootfs",
-        "/etc/closed-unbound",
-      ])).toBe(1);
-      expect(stdout).toContain("ROOTFS read-errno=5");
-      // The unbound source is never even attempted against the local server.
-      expect(sourceRequests).toBe(1);
+      expect(requests).toEqual([]);
+      const probe = arrayBuffer(new Uint8Array(readFileSync(mountProbe)));
+      expect(await host.spawn(probe, ["mount_probe_test", "rootfs", "/etc/elsewhere"])).toBe(0);
+      expect(stdout).toContain("ROOTFS size=13");
+      expect(requests).toEqual(["/blob", "/storage"]);
     } finally {
       await host.destroy().catch(() => {});
-      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await new Promise((resolve) => server.close(resolve));
     }
   });
 

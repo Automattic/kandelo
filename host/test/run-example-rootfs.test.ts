@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -96,8 +95,6 @@ describe("isolated runner rootfs transport", () => {
     expect(tryResolveBinaries).toHaveBeenCalledWith(["programs/wasm32/bash/bash.wasm"]);
     expect(prepared.rootfsLazyAssets).toEqual([{
       url: "https://kandelo-runner.invalid/binaries/programs/wasm32/bash/bash.wasm",
-      size: 4,
-      sha256: createHash("sha256").update(bytes).digest("hex"),
       bytes,
     }]);
     expect(prepared.rootfsImage).toEqual(supplied);
@@ -148,7 +145,7 @@ describe("isolated runner rootfs transport", () => {
     const image = await imageWithSources([
       { url: "binaries/programs/wasm32/bash/bash.wasm", size: 512 * 1024 * 1024 + 1 },
     ]);
-    expect(() => prepareRunExampleRootfs(image)).toThrow(/transport budget/);
+    expect(() => prepareRunExampleRootfs(image)).toThrow(/too much memory/);
     expect(tryResolveBinaries).not.toHaveBeenCalled();
   });
 });
