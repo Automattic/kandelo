@@ -114,6 +114,10 @@ const OPAQUE_FLAGS_WITH_VALUE: &[&str] = &[
     "-Xassembler",
     "-Xpreprocessor",
     "-z",
+    "-u",
+    "-T",
+    "-e",
+    "-l",
 ];
 
 /// Inputs clang compiles as C++ by their suffix (clang's `types.def`).
@@ -1105,15 +1109,19 @@ pub struct ParsedArgs {
     pub source_files: Vec<String>,
     pub object_files: Vec<String>,
     pub archive_files: Vec<String>,
+    /// Is there an input that clang translates, but not from C, C++ or
+    /// Objective-C: assembly, LLVM's IR or a header? Each is in `other_args`.
+    pub other_inputs: bool,
+    /// Is one of them assembly?
+    pub assembly_inputs: bool,
     pub other_args: Vec<String>,
     /// Arguments forwarded to clang, in the exact order supplied by the caller.
     pub forwarded_args: Vec<String>,
 }
 
-const SOURCE_EXTS: &[&str] = &[".c", ".cc", ".cpp", ".cxx", ".m", ".mm", ".i", ".ii"];
-/// `.lo` and `.os` are the names Makefiles and SCons give the
-/// position-independent objects of a shared library.
-const OBJECT_EXTS: &[&str] = &[".o", ".obj", ".lo", ".os"];
+const HEADER_EXTS: &[&str] = &[".h", ".hh", ".hpp", ".hxx", ".h++", ".H"];
+const ASSEMBLY_EXTS: &[&str] = &[".s", ".S", ".sx", ".asm"];
+const IR_EXTS: &[&str] = &[".ll", ".bc"];
 const ARCHIVE_EXTS: &[&str] = &[".a"];
 
 // Flags that consume the next argument as a value (not a file path).
@@ -1141,13 +1149,6 @@ const FLAGS_WITH_VALUE: &[&str] = &[
 ];
 
 /// The text from the last `.` on, or the whole argument when it has none.
-/// `libz.so` or `libz.so.1.3`. Such a file is a link input whatever it holds:
-/// readline names the objects of its shared library `history.so`.
-fn is_shared_library_name(arg: &str) -> bool {
-    let name = arg.rsplit('/').next().unwrap_or(arg);
-    name.ends_with(".so") || name.contains(".so.")
-}
-
 fn extension(arg: &str) -> &str {
     match arg.rfind('.') {
         Some(index) => &arg[index..],
@@ -1157,6 +1158,8 @@ fn extension(arg: &str) -> &str {
 
 pub fn parse_args(args: &[String]) -> Result<ParsedArgs> {
     let mut result = ParsedArgs::default();
+    // What `-x` says the files after it hold.
+    let mut forced: Option<&str> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -1236,8 +1239,14 @@ pub fn parse_args(args: &[String]) -> Result<ParsedArgs> {
             result.output_file = args.get(i).cloned();
         } else if arg.starts_with("-o") && arg.len() > 2 {
             result.output_file = Some(arg[2..].to_string());
-        } else if FLAGS_WITH_VALUE.contains(&arg) {
+        } else if FLAGS_WITH_VALUE.contains(&arg) || OPAQUE_FLAGS_WITH_VALUE.contains(&arg) {
             // Flag that takes the next arg as its value — keep both as otherArgs.
+            if arg == "-x" {
+                forced = args
+                    .get(i + 1)
+                    .map(String::as_str)
+                    .filter(|&language| language != "none");
+            }
             result.other_args.push(arg.to_string());
             result.forwarded_args.push(arg.to_string());
             i += 1;
@@ -1245,19 +1254,42 @@ pub fn parse_args(args: &[String]) -> Result<ParsedArgs> {
                 result.other_args.push(value.clone());
                 result.forwarded_args.push(value.clone());
             }
-        } else if !arg.starts_with('-') {
+        } else if arg == "-" || !arg.starts_with(['-', '@']) {
             let ext = extension(arg);
-            if SOURCE_EXTS.contains(&ext) {
+            let assembly = match forced {
+                Some(language) => language.starts_with("assembler"),
+                None => ASSEMBLY_EXTS.contains(&ext),
+            };
+            let source = match forced {
+                Some(language) => !assembly && language != "ir" && !language.ends_with("header"),
+                None => {
+                    (C_INPUT_EXTS.contains(&ext) || CXX_INPUT_EXTS.contains(&ext))
+                        && !HEADER_EXTS.contains(&ext)
+                }
+            };
+            let other = match forced {
+                Some(_) => !source,
+                None => HEADER_EXTS.contains(&ext) || IR_EXTS.contains(&ext),
+            };
+            if assembly || other {
+                result.other_inputs = true;
+                result.assembly_inputs |= assembly;
+                result.other_args.push(arg.to_string());
+            } else if source {
                 result.source_files.push(arg.to_string());
-            } else if OBJECT_EXTS.contains(&ext) || is_shared_library_name(arg) {
-                result.object_files.push(arg.to_string());
             } else if ARCHIVE_EXTS.contains(&ext) {
                 result.archive_files.push(arg.to_string());
             } else {
-                result.other_args.push(arg.to_string());
+                // Any other name is a link input, as for every Unix compiler:
+                // Makefiles name a shared library's objects `.lo`, `.os` or
+                // `.xo`, and readline names them `history.so`.
+                result.object_files.push(arg.to_string());
             }
             result.forwarded_args.push(arg.to_string());
         } else {
+            if let Some(language) = arg.strip_prefix("-x") {
+                forced = Some(language).filter(|&language| language != "none");
+            }
             result.other_args.push(arg.to_string());
             result.forwarded_args.push(arg.to_string());
         }
@@ -1281,6 +1313,7 @@ pub fn needs_linking(parsed: &ParsedArgs) -> bool {
     !parsed.source_files.is_empty()
         || !parsed.object_files.is_empty()
         || !parsed.archive_files.is_empty()
+        || parsed.other_inputs
 }
 
 pub const THREAD_SLOT_USE_HOST_DEFAULT: i64 = -1;
@@ -1396,7 +1429,7 @@ fn raw_args_suggest_threads_or_dynamic_linking(args: &[String]) -> bool {
 }
 
 fn has_uncertain_link_input(parsed: &ParsedArgs) -> bool {
-    if !parsed.object_files.is_empty() || !parsed.archive_files.is_empty() {
+    if !parsed.object_files.is_empty() || !parsed.archive_files.is_empty() || parsed.other_inputs {
         return true;
     }
     parsed.other_args.iter().any(|arg| {
@@ -1544,23 +1577,53 @@ mod tests {
     }
 
     #[test]
-    fn extension_without_dot_is_whole_argument() {
+    fn a_file_with_an_unknown_name_is_a_link_input() {
         let parsed = parse_args(&strings(&["main.c", "lib.a", "x.o", "c", "dir.d/file"])).unwrap();
         assert_eq!(parsed.source_files, strings(&["main.c"]));
         assert_eq!(parsed.archive_files, strings(&["lib.a"]));
-        assert_eq!(parsed.object_files, strings(&["x.o"]));
-        assert_eq!(parsed.other_args, strings(&["c", "dir.d/file"]));
-    }
-
-    #[test]
-    fn a_file_named_like_a_shared_library_is_a_link_input() {
-        for input in ["history.so", "../lib/libz.so.1.3"] {
+        assert_eq!(parsed.object_files, strings(&["x.o", "c", "dir.d/file"]));
+        for input in ["module.xo", "history.so", "../lib/libz.so.1.3", "x.lo"] {
             let parsed = parse_args(&strings(&["-shared", "-o", "x", input])).unwrap();
             assert_eq!(parsed.object_files, strings(&[input]));
             assert!(needs_linking(&parsed));
         }
-        let parsed = parse_args(&strings(&["sofa.some/thing"])).unwrap();
-        assert!(!needs_linking(&parsed));
+    }
+
+    #[test]
+    fn a_value_of_an_option_is_not_an_input() {
+        for option in ["-Xlinker", "-Xclang", "-mllvm", "-u", "-z", "-T", "-e"] {
+            let parsed = parse_args(&strings(&[option, "value"])).unwrap();
+            assert!(!needs_linking(&parsed), "{option}");
+            assert_eq!(parsed.forwarded_args, strings(&[option, "value"]));
+        }
+        assert!(!needs_linking(
+            &parse_args(&strings(&["--version"])).unwrap()
+        ));
+    }
+
+    #[test]
+    fn dash_x_names_what_the_files_after_it_hold() {
+        let sources = |args: &[&str]| parse_args(&strings(args)).unwrap().source_files;
+        assert_eq!(sources(&["-x", "c", "-"]), strings(&["-"]));
+        assert_eq!(
+            sources(&["-xc++", "prog", "-x", "none", "x.o"]),
+            strings(&["prog"])
+        );
+        for (args, assembly) in [
+            (&["-x", "assembler-with-cpp", "start"][..], true),
+            (&["start.S"], true),
+            (&["-x", "ir", "prog"], false),
+            (&["prog.ll"], false),
+            (&["-x", "c++-header", "all.h"], false),
+        ] {
+            let parsed = parse_args(&strings(args)).unwrap();
+            assert!(
+                parsed.source_files.is_empty() && parsed.object_files.is_empty(),
+                "{args:?}"
+            );
+            assert!(needs_linking(&parsed), "{args:?}");
+            assert_eq!(parsed.assembly_inputs, assembly, "{args:?}");
+        }
     }
 
     #[test]

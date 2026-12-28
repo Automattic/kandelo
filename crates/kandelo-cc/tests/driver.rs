@@ -1130,6 +1130,13 @@ fn extracts_the_exact_pinned_wasm_ld_argv_from_a_clang_trace() {
         linker_args_from_clang_trace(no_link_trace, LD).unwrap(),
         None
     );
+    // Clang assembles with -cc1as, and runs no -cc1 when every input is
+    // assembly.
+    let assembly_trace = " \"/opt/llvm/bin/clang-21\" \"-cc1as\" \"-filetype\" \"obj\"\n \"/opt/llvm/bin/wasm-ld\" \"main.o\"";
+    assert_eq!(
+        linker_args_from_clang_trace(assembly_trace, LD).unwrap(),
+        Some(strings(&["main.o"]))
+    );
     expect_error(
         " \"/opt/llvm/bin/clang-21\" \"-cc1\"\n \"/opt/llvm/bin/wasm-ld\" \"one.o\"\n \"/opt/llvm/bin/wasm-ld\" \"two.o\"",
         LD,
