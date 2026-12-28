@@ -2,8 +2,9 @@
  * Kandelo exchange on the main thread: the host interface, shared by the
  * Node.js and browser hosts so both behave the same.
  *
- * The kernel worker owns exchange state; this side owns what the kernel
- * cannot: the sources behind inputs (Blobs) and the leases on outputs.
+ * The kernel owns exchange state and is asked with records
+ * (machine-request.ts); this side owns what the kernel cannot: the sources
+ * behind inputs (Blobs, streams) and the leases on outputs.
  *
  * - `offer()` stages a batch. It resolves once the batch is visible to the
  *   guest, or rejects with a typed reason. A batch waiting for a consumer
@@ -23,14 +24,18 @@
  */
 
 import {
+  encodeOffer,
   type ExchangeConsumerState,
-  formatExchangeId,
-  parseExchangeId,
-  type ExchangeNotification,
+  type ExchangeEvent,
+  type ExchangeOffered,
   type ExchangeOfferEntry,
   type ExchangeRangeMessage,
-  type ExchangeWorkerRequest,
+  readConsumer,
+  readExchangeEvents,
+  readOffered,
 } from "./exchange-host";
+import { ERRNO, MACHINE_REQUEST_WIRE } from "./generated/abi";
+import { joinPieces, MACHINE_REQUEST, MachineRequestError } from "./machine-request";
 
 /** One file or directory the host offers. */
 export interface ExchangeItem {
@@ -110,27 +115,17 @@ export interface ExchangeStats {
   listener: boolean;
 }
 
-/** How the controller talks to the kernel worker. */
+/** How the controller talks to the kernel. */
 export interface ExchangeTransport {
-  request(request: ExchangeWorkerRequest): Promise<unknown>;
+  /** Rejects with a `MachineRequestError` if the kernel refuses. */
+  ask(kind: number, name: string, values?: readonly number[], body?: Uint8Array): Promise<Uint8Array[]>;
+  /** Gives `listener` each part of an answer that goes on, until the function it returns is called. */
+  follow(kind: number, listener: (pieces: Uint8Array[]) => void): () => void;
   sendRange(message: ExchangeRangeMessage, transfer: Transferable[]): void;
 }
 
 const READ_CHUNK_BYTES = 64 * 1024;
-const EAGAIN = 11;
-
-/** A host stream feeding an input FIFO. */
-interface StreamSource {
-  reader: ReadableStreamDefaultReader<Uint8Array>;
-  /** Bytes read from the stream that the FIFO had no room for yet. */
-  pending: Uint8Array | null;
-  /** The kernel's last report of room, in bytes. */
-  room: number;
-  /** A report arrived since the pump last pushed (it is then authoritative). */
-  roomReported: boolean;
-  pumping: boolean;
-  ended: boolean;
-}
+const { goesOn: GOES_ON, ends: ENDS, fails: FAILS } = MACHINE_REQUEST_WIRE.exchange;
 
 /**
  * The exchange quota for `work/` and `outbox/`: the smaller of 256 MiB and a
@@ -140,7 +135,6 @@ export function exchangeByteLimit(kernelMaxPages: number): number {
   return Math.min(256 * 1024 * 1024, Math.floor((kernelMaxPages * 65536) / 4));
 }
 const DEFAULT_CONSUMER_TIMEOUT_MS = 30_000;
-const decoder = new TextDecoder();
 
 /**
  * A batch is tracked until it has both settled and released every source:
@@ -169,9 +163,10 @@ interface Lease {
 export class ExchangeController {
   readonly #transport: ExchangeTransport;
   readonly #sources = new Map<bigint, Blob>();
-  readonly #streams = new Map<bigint, StreamSource>();
-  /** Wakes a streamed output's reader when the kernel reports bytes. */
-  readonly #readable = new Map<string, () => void>();
+  readonly #streams = new Map<bigint, ReadableStreamDefaultReader<Uint8Array>>();
+  /** Reasons to hear of events: the listener, offers, and whoever follows the consumer. */
+  #interest = 0;
+  #stopFollowing: (() => void) | null = null;
   #nextSource = 1n;
   readonly #batches = new Map<string, BatchState>();
   readonly #leases = new Map<string, Lease>();
@@ -185,7 +180,7 @@ export class ExchangeController {
 
   /** Whether a consumer holds `events` now. */
   async consumerPresent(): Promise<boolean> {
-    return (await this.#transport.request({ op: "consumer" })) === true;
+    return (await this.consumerState()).state === "ready";
   }
 
   /**
@@ -198,22 +193,34 @@ export class ExchangeController {
   }
 
   /** Ask the kernel for its consumer state now. */
-  async consumerState(): Promise<ExchangeConsumerState | null> {
-    const state = (await this.#transport.request({ op: "consumer_state" })) as ExchangeConsumerState | null;
-    if (state !== null) this.#setConsumer(state);
-    return this.#consumer;
+  async consumerState(): Promise<ExchangeConsumerState> {
+    const state = readConsumer(await this.#transport.ask(MACHINE_REQUEST.consumer, ""));
+    this.#setConsumer(state);
+    return state;
   }
 
   /** Follow the consumer state; returns the unsubscribe function. */
   onConsumer(listener: (state: ExchangeConsumerState) => void): () => void {
     this.#consumerListeners.add(listener);
-    if (this.#consumerListeners.size === 1) this.#fireAndForget({ op: "interest", delta: 1 });
-    void this.consumerState();
+    if (this.#consumerListeners.size === 1) this.#beginInterest();
+    this.consumerState().catch(() => {});
     return () => {
-      if (this.#consumerListeners.delete(listener) && this.#consumerListeners.size === 0) {
-        this.#fireAndForget({ op: "interest", delta: -1 });
-      }
+      if (this.#consumerListeners.delete(listener) && this.#consumerListeners.size === 0) this.#endInterest();
     };
+  }
+
+  #beginInterest(): void {
+    if (this.#interest++ > 0) return;
+    try {
+      this.#stopFollowing = this.#transport.follow(
+        MACHINE_REQUEST.watchExchange, (pieces) => { this.handleEvents(readExchangeEvents(pieces)); });
+    } catch { /* The kernel is gone: nothing happens any more. */ }
+  }
+
+  #endInterest(): void {
+    if (--this.#interest > 0) return;
+    try { this.#stopFollowing?.(); } catch { /* The kernel is gone. */ }
+    this.#stopFollowing = null;
   }
 
   #setConsumer(state: ExchangeConsumerState): void {
@@ -240,43 +247,31 @@ export class ExchangeController {
         ...(item.originUrl ? { originUrl: item.originUrl } : {}),
       };
       if (item.source === undefined) {
-        return { kind: "directory", source: 0n, size: 0n, ...base };
+        return { kind: "directory", source: 0n, size: 0, ...base };
       }
       const source = this.#nextSource++;
       sources.add(source);
       if (item.source instanceof ReadableStream) {
-        this.#streams.set(source, {
-          reader: item.source.getReader(),
-          pending: null,
-          room: 0,
-          roomReported: false,
-          pumping: false,
-          ended: false,
-        });
-        return { kind: "stream", source, size: 0n, ...base };
+        this.#streams.set(source, item.source.getReader());
+        return { kind: "stream", source, size: 0, ...base };
       }
       this.#sources.set(source, item.source);
-      return { kind: "file", source, size: BigInt(item.source.size), ...base };
+      return { kind: "file", source, size: item.source.size, ...base };
     });
-    await this.#transport.request({ op: "interest", delta: 1 });
-    let result: { ok: boolean; errno?: number; batch?: Uint8Array; entries?: Uint8Array[]; committed?: boolean };
+    this.#beginInterest();
+    let offered: ExchangeOffered;
     try {
-      result = (await this.#transport.request({
-        op: "offer",
-        label: options.source ?? "api",
-        entries,
-      })) as typeof result;
+      const body = encodeOffer(entries);
+      offered = readOffered(await this.#transport.ask(
+        MACHINE_REQUEST.offerFiles, options.source ?? "api", [0, body.byteLength], body));
     } catch (error) {
       this.#dropSources(sources);
-      await this.#transport.request({ op: "interest", delta: -1 });
+      this.#endInterest();
+      if (error instanceof MachineRequestError) throw offerFailure(error.errno);
+      if (error instanceof RangeError) throw offerFailure(ERRNO.EINVAL);
       throw error;
     }
-    if (!result.ok) {
-      this.#dropSources(sources);
-      await this.#transport.request({ op: "interest", delta: -1 });
-      throw offerFailure(result.errno ?? 5);
-    }
-    const id = formatExchangeId(result.batch!);
+    const id = offered.batch;
     let settle!: (settlement: ExchangeSettlement) => void;
     const settled = new Promise<ExchangeSettlement>((resolve) => (settle = resolve));
     const state: BatchState = {
@@ -295,10 +290,7 @@ export class ExchangeController {
     // releases and stream demand after the settlement.
     const batch: ExchangeBatch = {
       id,
-      entries: result.entries!.map((entryId, index) => ({
-        id: formatExchangeId(entryId),
-        path: entries[index]!.path.join("/"),
-      })),
+      entries: offered.entries.map((entryId, index) => ({ id: entryId, path: entries[index]!.path.join("/") })),
       get status() {
         return state.status;
       },
@@ -309,10 +301,10 @@ export class ExchangeController {
       settled,
       released,
       cancel: () => {
-        this.#fireAndForget({ op: "cancel", batch: parseExchangeId(id) });
+        this.#tell(MACHINE_REQUEST.cancelOffer, id);
       },
     };
-    if (!result.committed) {
+    if (!offered.committed) {
       // Pending: wait for a consumer, bounded by the caller's patience.
       await new Promise<void>((resolve, reject) => {
         const timeout = setTimeout(() => {
@@ -340,6 +332,8 @@ export class ExchangeController {
         };
       });
     }
+    // Its FIFOs are there now.
+    for (const source of sources) void this.#feed(source);
     // Aborting after the batch is visible cancels it.
     options.signal?.addEventListener("abort", () => batch.cancel(), { once: true });
     return batch;
@@ -352,15 +346,15 @@ export class ExchangeController {
     }
     if (options.signal.aborted) return;
     this.#listener = { callback, signal: options.signal };
-    this.#fireAndForget({ op: "interest", delta: 1 });
-    this.#fireAndForget({ op: "set_listener", present: true });
+    this.#beginInterest();
+    this.#tell(MACHINE_REQUEST.acceptOutputs, "", [1]);
     options.signal.addEventListener(
       "abort",
       () => {
         if (this.#listener?.signal === options.signal) this.#listener = null;
         for (const lease of this.#leases.values()) lease.abort.abort();
-        this.#fireAndForget({ op: "set_listener", present: false });
-        this.#fireAndForget({ op: "interest", delta: -1 });
+        this.#tell(MACHINE_REQUEST.acceptOutputs, "", [0]);
+        this.#endInterest();
       },
       { once: true },
     );
@@ -402,75 +396,55 @@ export class ExchangeController {
   }
 
   /** The kernel reported what happened. */
-  handleNotifications(notifications: readonly ExchangeNotification[]): void {
-    for (const notification of notifications) {
-      switch (notification.kind) {
+  handleEvents(events: readonly ExchangeEvent[]): void {
+    for (const event of events) {
+      switch (event.kind) {
         case "committed": {
-          const state = this.#batches.get(formatExchangeId(notification.batch));
+          const state = this.#batches.get(event.batch);
           state?.commit?.();
           if (state) state.commit = undefined;
           break;
         }
         case "settled": {
-          const id = formatExchangeId(notification.batch);
+          const { batch: id, status } = event;
           const state = this.#batches.get(id);
           if (state === undefined || state.settled) break;
           state.settled = true;
           state.commit = undefined;
-          const status = decoder.decode(notification.status);
           if (state.fail) {
-            state.fail(new ExchangeOfferError("failed", status || `the batch was ${notification.outcome} before it was delivered`));
+            state.fail(new ExchangeOfferError("failed", status || `the batch was ${event.outcome} before it was delivered`));
             state.fail = undefined;
           }
-          state.settle({ outcome: notification.outcome, ...(status ? { status } : {}) });
+          state.settle({ outcome: event.outcome, ...(status ? { status } : {}) });
           this.#forgetIfDone(id, state);
           break;
         }
         case "status": {
-          const state = this.#batches.get(formatExchangeId(notification.batch));
+          const state = this.#batches.get(event.batch);
           if (state === undefined) break;
-          state.status = decoder.decode(notification.status);
+          state.status = event.status;
           for (const listener of state.statusListeners) listener(state.status);
           break;
         }
         case "source-released":
-          this.#releaseSource(notification.source);
-          break;
-        case "stream-demand": {
-          const stream = this.#streams.get(notification.source);
-          if (stream === undefined) break;
-          stream.room = notification.free;
-          stream.roomReported = true;
-          void this.#pump(notification.source, stream);
-          break;
-        }
-        case "stream-readable":
-          this.#readable.get(formatExchangeId(notification.output))?.();
+          this.#releaseSource(event.source);
           break;
         case "output-published":
-          this.#deliverOutput(notification);
+          this.#deliverOutput(event);
           break;
-        case "output-withdrawn": {
-          const id = formatExchangeId(notification.output);
-          this.#leases.get(id)?.withdraw();
-          this.#readable.get(id)?.();
+        case "output-withdrawn":
+          this.#leases.get(event.output)?.withdraw();
           break;
-        }
         case "consumer":
-          break;
-        case "consumer-state":
-          this.#setConsumer(notification.consumer);
-          break;
-        case "activation-check":
-        case "activation-timer":
+          this.#setConsumer(event.consumer);
           break;
       }
     }
   }
 
   /** A request whose answer nothing waits for; a failure (the kernel is gone) is not an unhandled rejection. */
-  #fireAndForget(request: ExchangeWorkerRequest): void {
-    this.#transport.request(request).catch(() => {});
+  #tell(kind: number, name: string, values?: readonly number[]): void {
+    this.#transport.ask(kind, name, values).catch(() => {});
   }
 
   #dropSources(sources: Set<bigint>): void {
@@ -482,65 +456,40 @@ export class ExchangeController {
 
   /** The kernel no longer reaches a stream: stop and cancel it. */
   #dropStream(source: bigint): void {
-    const stream = this.#streams.get(source);
-    if (stream === undefined) return;
+    const reader = this.#streams.get(source);
     this.#streams.delete(source);
-    stream.ended = true;
-    stream.reader.cancel().catch(() => {});
+    reader?.cancel().catch(() => {});
   }
 
-  /**
-   * Feed an input stream into its FIFO while the kernel reports room. Chunks
-   * larger than the room wait in `pending`; the next demand resumes.
-   */
-  async #pump(source: bigint, stream: StreamSource): Promise<void> {
-    if (stream.pumping || stream.ended) return;
-    stream.pumping = true;
+  /** Give the FIFO of an offered stream its bytes. Each answer comes when it had room for them. */
+  async #feed(source: bigint): Promise<void> {
+    const reader = this.#streams.get(source);
+    if (reader === undefined) return;
+    const give = (bytes: Uint8Array, then: number) => this.#transport.ask(
+      MACHINE_REQUEST.feedStream, "", [Number(source), bytes.byteLength, then], bytes);
     try {
-      while (!stream.ended && stream.room > 0) {
-        if (stream.pending === null) {
-          let next: ReadableStreamReadResult<Uint8Array>;
-          try {
-            next = await stream.reader.read();
-          } catch {
-            stream.ended = true;
-            await this.#transport.request({ op: "stream_end", source, failed: true });
-            return;
-          }
-          if (stream.ended) return;
-          if (next.done) {
-            stream.ended = true;
-            await this.#transport.request({ op: "stream_end", source, failed: false });
-            return;
-          }
-          if (next.value.byteLength === 0) continue;
-          stream.pending = next.value;
-        }
-        const chunk = stream.pending.subarray(0, stream.room);
-        stream.roomReported = false;
-        let accepted: number;
+      while (this.#streams.get(source) === reader) {
+        let next: ReadableStreamReadResult<Uint8Array>;
         try {
-          accepted = (await this.#transport.request({ op: "stream_push", source, bytes: chunk })) as number;
+          next = await reader.read();
         } catch {
-          this.#dropStream(source);
+          await give(new Uint8Array(0), FAILS);
           return;
         }
-        if (accepted < 0) {
-          // Released (ENOENT) while pumping: nothing will read it.
-          this.#dropStream(source);
-          return;
-        }
-        stream.pending = accepted < stream.pending.byteLength ? stream.pending.subarray(accepted) : null;
-        // A report that arrived during the push already counts these bytes.
-        if (!stream.roomReported) stream.room = accepted < chunk.byteLength ? 0 : stream.room - accepted;
+        if (this.#streams.get(source) !== reader) return;
+        await give(next.value ?? new Uint8Array(0), next.done ? ENDS : GOES_ON);
+        if (next.done) return;
       }
-    } finally {
-      stream.pumping = false;
+    } catch {
+      // Released: nothing will read it.
+      this.#dropStream(source);
     }
   }
 
   #releaseSource(source: bigint): void {
-    this.#sources.delete(source);
+    if (this.#sources.delete(source)) {
+      this.#transport.sendRange({ type: "exchange_range", source, offset: 0n, requested: 0, released: true }, []);
+    }
     this.#dropStream(source);
     for (const [id, state] of this.#batches) {
       if (state.sources.delete(source) && state.sources.size === 0) {
@@ -552,89 +501,53 @@ export class ExchangeController {
 
   #forgetIfDone(id: string, state: BatchState): void {
     if (state.settled && state.sources.size === 0 && this.#batches.delete(id)) {
-      this.#fireAndForget({ op: "interest", delta: -1 });
+      this.#endInterest();
     }
   }
 
   /** The one read of a streamed output: the host becomes its FIFO's reader. */
-  #readStream(id: string, output: Uint8Array, lease: Lease, maybeRelease: () => void): ReadableStream<Uint8Array> {
+  #readStream(id: string, lease: Lease, maybeRelease: () => void): ReadableStream<Uint8Array> {
     const transport = this.#transport;
-    const readable = this.#readable;
     let closed = false;
     lease.openStreams++;
     const close = () => {
       if (closed) return;
       closed = true;
-      readable.delete(id);
       lease.openStreams--;
       maybeRelease();
     };
-    const nextReport = () => new Promise<void>((resolve) => readable.set(id, resolve));
-    let report = nextReport();
-    const stream = new ReadableStream<Uint8Array>({
-      async start(controller) {
-        let started: number;
-        try {
-          started = (await transport.request({ op: "stream_start", output })) as number;
-        } catch (error) {
-          controller.error(error);
-          close();
-          return;
-        }
-        if (started < 0) {
-          controller.error(new Error(`exchange stream start failed with errno ${-started}`));
-          close();
-        }
-      },
+    return new ReadableStream<Uint8Array>({
       async pull(controller) {
         try {
-          await pullStream(controller);
+          // The answer comes when the guest has written something, or at the end.
+          const chunk = joinPieces(await transport.ask(MACHINE_REQUEST.readOutput, id, [0, READ_CHUNK_BYTES]));
+          if (chunk.byteLength > 0) {
+            controller.enqueue(chunk);
+            return;
+          }
+          const end = await transport.ask(MACHINE_REQUEST.outputEnd, id).then(
+            (pieces) => new TextDecoder().decode(joinPieces(pieces)),
+            (error: unknown) => {
+              if (error instanceof MachineRequestError && error.errno === ERRNO.ENODATA) return null;
+              throw error;
+            },
+          );
+          const failure = streamEnd(end);
+          if (failure === null) controller.close();
+          else controller.error(failure);
         } catch (error) {
-          // The kernel went away mid-read: end the stream, and with it the lease.
-          controller.error(error);
-          close();
+          controller.error(readFailure(error));
         }
+        close();
       },
       cancel() {
         close();
       },
     });
-
-    async function pullStream(controller: ReadableStreamDefaultController<Uint8Array>): Promise<void> {
-        for (;;) {
-          if (lease.released) {
-            controller.error(new Error("the exchange lease on this output has ended"));
-            close();
-            return;
-          }
-          const chunk = await transport.request({ op: "stream_read", output, length: READ_CHUNK_BYTES });
-          if (chunk instanceof Uint8Array && chunk.byteLength > 0) {
-            controller.enqueue(chunk);
-            return;
-          }
-          if (chunk instanceof Uint8Array) {
-            const failure = streamEnd((await transport.request({ op: "output_end", output })) as Uint8Array | number);
-            if (failure === null) controller.close();
-            else controller.error(failure);
-            close();
-            return;
-          }
-          if (chunk !== -EAGAIN) {
-            controller.error(new Error(`exchange stream read failed with errno ${-(chunk as number)}`));
-            close();
-            return;
-          }
-          // Nothing yet: wait for the kernel to report bytes or the end.
-          await report;
-          report = nextReport();
-        }
-    }
-    return stream;
   }
 
-  #deliverOutput(notification: Extract<ExchangeNotification, { kind: "output-published" }>): void {
-    const id = formatExchangeId(notification.output);
-    const outputBytes = notification.output;
+  #deliverOutput(event: Extract<ExchangeEvent, { kind: "output-published" }>): void {
+    const { output: id, size, stream } = event;
     const listener = this.#listener;
     const lease: Lease = {
       abort: new AbortController(),
@@ -648,7 +561,7 @@ export class ExchangeController {
       if (lease.released) return;
       lease.released = true;
       this.#leases.delete(id);
-      this.#fireAndForget({ op: "release_output", output: outputBytes });
+      this.#tell(MACHINE_REQUEST.releaseOutput, id);
     };
     const maybeRelease = () => {
       if (lease.scopeSettled && lease.openStreams === 0) release();
@@ -661,24 +574,22 @@ export class ExchangeController {
         resolve();
       };
     });
-    const size = Number(notification.size);
     const transport = this.#transport;
-    const stream = notification.stream;
     let streamRead = false;
     const output: ExchangeOutput = {
       id,
-      name: decoder.decode(notification.name),
+      name: event.name,
       kind: stream ? "stream" : "stored",
       ...(stream ? {} : { size }),
-      ...(notification.mimeType ? { mimeType: decoder.decode(notification.mimeType) } : {}),
-      derivedFrom: notification.derivedFrom.map(formatExchangeId),
+      ...(event.mimeType === "" ? {} : { mimeType: event.mimeType }),
+      derivedFrom: event.derivedFrom,
       withdrawn,
       read: (range = {}) => {
         if (lease.released) throw new Error("the exchange lease on this output has ended");
         if (stream) {
           if (streamRead) throw new Error("a streamed output can be read only once");
           streamRead = true;
-          return this.#readStream(id, outputBytes, lease, maybeRelease);
+          return this.#readStream(id, lease, maybeRelease);
         }
         let position = range.start ?? 0;
         const end = Math.min(range.end ?? size, size);
@@ -698,20 +609,14 @@ export class ExchangeController {
               return;
             }
             const length = Math.min(READ_CHUNK_BYTES, end - position);
-            let chunk: unknown;
+            let bytes: Uint8Array;
             try {
-              chunk = await transport.request({ op: "read_output", output: outputBytes, offset: position, length });
+              bytes = joinPieces(await transport.ask(MACHINE_REQUEST.readOutput, id, [position, length]));
             } catch (error) {
-              controller.error(error);
+              controller.error(readFailure(error));
               close();
               return;
             }
-            if (typeof chunk === "number") {
-              controller.error(new Error(`exchange output read failed with errno ${-chunk}`));
-              close();
-              return;
-            }
-            const bytes = chunk as Uint8Array;
             if (bytes.byteLength === 0) {
               controller.close();
               close();
@@ -731,7 +636,6 @@ export class ExchangeController {
       release();
       return;
     }
-    lease.abort.signal.addEventListener("abort", () => this.#readable.get(id)?.(), { once: true });
     let returned: void | Promise<void>;
     try {
       returned = listener.callback(output, { signal: lease.abort.signal });
@@ -745,10 +649,15 @@ export class ExchangeController {
   }
 }
 
+function readFailure(error: unknown): unknown {
+  if (!(error instanceof MachineRequestError)) return error;
+  return error.errno === ERRNO.ENOENT ? new Error("the exchange lease on this output has ended")
+    : new Error(`exchange output read failed with errno ${error.errno}`);
+}
+
 /** How a streamed output's guest declared its end, as the host stream ends. */
-function streamEnd(end: Uint8Array | number): Error | null {
-  if (typeof end === "number") return new Error("the guest ended the stream without declaring it complete");
-  const text = decoder.decode(end);
+function streamEnd(text: string | null): Error | null {
+  if (text === null) return new Error("the guest ended the stream without declaring it complete");
   if (text === "complete") return null;
   if (text.startsWith("aborted ")) return new Error(`the guest aborted the stream: ${text.slice(8)}`);
   return new Error(`the guest ended the stream as ${JSON.stringify(text)}`);
@@ -756,12 +665,12 @@ function streamEnd(end: Uint8Array | number): Error | null {
 
 function offerFailure(errno: number): ExchangeOfferError {
   switch (errno) {
-    case 6: // ENXIO
+    case ERRNO.ENXIO:
       return new ExchangeOfferError("unavailable", "this machine has no exchange agent and no consumer");
-    case 28: // ENOSPC
+    case ERRNO.ENOSPC:
       return new ExchangeOfferError("quota", "the machine's exchange limits are reached");
-    case 22: // EINVAL
-    case 17: // EEXIST
+    case ERRNO.EINVAL:
+    case ERRNO.EEXIST:
       return new ExchangeOfferError("invalid-name", "the kernel refused a name or entry");
     default:
       return new ExchangeOfferError("failed", `the kernel refused the offer (errno ${errno})`);

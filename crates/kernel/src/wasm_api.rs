@@ -14930,6 +14930,7 @@ fn settle_wakeup_sources() {
     crate::net_stream::settle(&mut WasmHostIO);
     crate::listeners::settle(unsafe { &*PROCESS_TABLE.0.get() }, &mut WasmHostIO);
     settle_session(session::with(|session| session.role()));
+    settle_exchange();
     settle_child_waits();
     settle_signal_waits();
     release_orphaned_ofd_locks();
@@ -14947,7 +14948,11 @@ fn settle_wakeup_sources() {
     }
     // A notice asks for this very step. The host need not come back for it if
     // nothing is left.
-    if crate::device_notice::is_empty() && !crate::outside_pipes::is_due() && !crate::listeners::is_due() {
+    if crate::device_notice::is_empty()
+        && !crate::outside_pipes::is_due()
+        && !crate::listeners::is_due()
+        && !crate::exchange::is_due()
+    {
         crate::wakeup::withdraw_device_notice();
     }
 }
@@ -15013,6 +15018,7 @@ pub extern "C" fn kernel_drain_wait_completions(
     settle_memory_groups();
     if let Some(now) = now {
         crate::device_deadline::expire(table, &mut WasmHostIO, now);
+        settle_exchange();
         crate::wait_park::with(|parks| {
             for (pid, tid, ns) in parks.expire(now) {
                 crate::image_build_determinism::credit_task_wait(pid, tid, ns);
@@ -15122,32 +15128,6 @@ fn next_timeout_after_park() -> i64 {
 // Kandelo exchange — files into and out of the machine (crate::exchange)
 // ---------------------------------------------------------------------------
 
-/// Every exchange ID crosses the boundary as a pointer and its length, which
-/// must be exactly 16 bytes.
-fn exchange_id_at(id_ptr: *const u8, id_len: u32) -> Result<crate::exchange::ids::ExchangeId, Errno> {
-    if id_ptr.is_null() {
-        return Err(Errno::EFAULT);
-    }
-    if id_len != 16 {
-        return Err(Errno::EINVAL);
-    }
-    // SAFETY: the host passes 16 bytes of a scratch lease it filled.
-    let bytes = unsafe { slice::from_raw_parts(id_ptr, 16) };
-    bytes.try_into().map_err(|_| Errno::EFAULT)
-}
-
-fn write_exchange_id(out_ptr: *mut u8, out_len: u32, id: &crate::exchange::ids::ExchangeId) -> Result<(), Errno> {
-    if out_ptr.is_null() {
-        return Err(Errno::EFAULT);
-    }
-    if out_len != 16 {
-        return Err(Errno::EINVAL);
-    }
-    // SAFETY: the host passes 16 writable bytes of a scratch lease.
-    unsafe { slice::from_raw_parts_mut(out_ptr, 16) }.copy_from_slice(id);
-    Ok(())
-}
-
 fn errno_result(result: Result<i32, Errno>) -> i32 {
     result.unwrap_or_else(|error| -(error as i32))
 }
@@ -15165,99 +15145,6 @@ pub extern "C" fn kernel_exchange_init(nonce_lo: u32, nonce_hi: u32) -> i32 {
 pub extern "C" fn kernel_exchange_configure(limit_lo: u32, limit_hi: u32) -> i32 {
     let limit = (u64::from(limit_hi) << 32) | u64::from(limit_lo);
     errno_result(crate::tmpfs::set_byte_limit(crate::exchange::MOUNT_PATH, Some(limit)).map(|()| 0))
-}
-
-/// Whether a host output listener exists (nonzero) or not. The consumer is
-/// told with an `outputs` line.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_exchange_set_listener(present: i32) -> i32 {
-    crate::exchange::device::set_outputs_accepting(present != 0);
-    0
-}
-
-/// 1 while a consumer holds `events`, else 0.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_exchange_consumer_present() -> i32 {
-    i32::from(crate::exchange::device::consumer_present())
-}
-
-/// Begin staging a batch offered by `label` (`drop`, `picker`, `paste`,
-/// `share`, `api`). Writes its 16-byte ID at `out_id_ptr`. Each pointer is
-/// followed by its byte length, as every scratch-lease export's is.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_exchange_begin(
-    label_ptr: *const u8,
-    label_len: u32,
-    out_id_ptr: *mut u8,
-    out_id_len: u32,
-    now_lo: u32,
-    now_hi: u32,
-) -> i32 {
-    if label_ptr.is_null() && label_len != 0 {
-        return -(Errno::EFAULT as i32);
-    }
-    // SAFETY: the host passes a range of a scratch lease it filled.
-    let label = if label_len == 0 { &[][..] } else { unsafe { slice::from_raw_parts(label_ptr, label_len as usize) } };
-    let now = (u64::from(now_hi) << 32) | u64::from(now_lo);
-    errno_result(crate::exchange::batches::begin(label, now).and_then(|id| write_exchange_id(out_id_ptr, out_id_len, &id)).map(|()| 0))
-}
-
-/// Stage one entry record (see `exchange::wire`). Writes the entry's
-/// 16-byte ID at `out_id_ptr`.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_exchange_add_entry(
-    record_ptr: *const u8,
-    record_len: u32,
-    out_id_ptr: *mut u8,
-    out_id_len: u32,
-    now_lo: u32,
-    now_hi: u32,
-) -> i32 {
-    if record_ptr.is_null() {
-        return -(Errno::EFAULT as i32);
-    }
-    // SAFETY: the host passes a range of a scratch lease it filled.
-    let record = unsafe { slice::from_raw_parts(record_ptr, record_len as usize) };
-    let now = (u64::from(now_hi) << 32) | u64::from(now_lo);
-    errno_result(
-        crate::exchange::wire::decode_entry(record)
-            .and_then(|(batch, entry)| crate::exchange::batches::add_entry(&batch, entry, now))
-            .and_then(|id| write_exchange_id(out_id_ptr, out_id_len, &id))
-            .map(|()| 0),
-    )
-}
-
-/// Commit a staged batch: 0 when it is visible now, 1 when it waits for a
-/// consumer. `-ENXIO` when nothing could ever consume it: the exchange is
-/// not mounted, or activation is on, no executable is at the agent path, and
-/// no consumer holds `events`. The host wakes parked readers afterwards.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_exchange_commit(id_ptr: *const u8, id_len: u32) -> i32 {
-    if !crate::exchange::is_mounted() {
-        return -(Errno::ENXIO as i32);
-    }
-    if !crate::exchange::device::consumer_present()
-        && crate::exchange::activation::mode() == crate::exchange::activation::Mode::OnDemand
-    {
-        match exchange_agent_available(&mut WasmHostIO) {
-            Ok(true) => {},
-            Ok(false) => return -(Errno::ENXIO as i32),
-            Err(error) => return -(error as i32),
-        }
-    }
-    errno_result(exchange_id_at(id_ptr, id_len).and_then(|id| crate::exchange::batches::commit(&id)).map(|committed| match committed {
-        crate::exchange::batches::Committed::Now => 0,
-        crate::exchange::batches::Committed::Pending => 1,
-    }))
-}
-
-/// Whether an executable is at the agent path: ordinary path resolution and
-/// exec permission, as root, from `/`.
-fn exchange_agent_available(host: &mut WasmHostIO) -> Result<bool, Errno> {
-    let init = inspection_init()?;
-    Ok(crate::syscalls::inspect_namespace_stat(init, host, crate::exchange::activation::AGENT_PATH, true)
-        .and_then(|stat| crate::syscalls::check_prepared_exec_stat(init, &stat))
-        .is_ok())
 }
 
 /// Create the agent's process record and ask for its program: a child of init,
@@ -15296,110 +15183,41 @@ pub extern "C" fn kernel_exchange_configure_activation(mode: i32) -> i32 {
     0
 }
 
-/// Decide about activation at `now`. Returns 1 when the agent's launch began:
-/// the host then makes a program report for what it has to do. Otherwise 0.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_exchange_activate(now_lo: u32, now_hi: u32) -> i32 {
+/// Do what the exchange has due: decide about the agent, let requests go on that
+/// wait for a stream, and tell the machine's owner what happened.
+fn settle_exchange() {
+    use crate::exchange::{activation, batches, streams, take_due};
+    while take_due() {
+        if activation::take_check() {
+            decide_about_exchange_agent();
+        }
+        streams::collect();
+        batches::tell_watcher();
+    }
+}
+
+fn decide_about_exchange_agent() {
     use crate::exchange::activation::{self, Decision};
-    let now = (u64::from(now_hi) << 32) | u64::from(now_lo);
     let mut host = WasmHostIO;
-    let available = match exchange_agent_available(&mut host) {
-        Ok(available) => available,
-        Err(error) => return -(error as i32),
+    let (Ok(init), Ok(now)) = (inspection_init(), crate::wait_park::now_ns(&mut host)) else {
+        return;
     };
     let decision = activation::decide(
-        now,
-        available,
+        u64::try_from(now).unwrap_or(0) / 1_000_000,
+        activation::agent_available(init, &mut host),
         crate::exchange::batches::awaiting_consumer(),
         crate::exchange::device::consumer_present(),
     );
-    match decision {
-        Decision::Launch => match create_exchange_agent(&mut host) {
+    if decision == Decision::Launch {
+        match create_exchange_agent(&mut host) {
             Ok((pid, request)) => {
                 activation::launched(pid);
                 program_launch::launch_exchange_agent(pid, request);
-                1
+                crate::wait_park::with(|parks| parks.tell_of_launch());
             }
-            Err(error) => {
-                activation::on_create_failed(error as u32);
-                0
-            }
-        },
-        Decision::Nothing => 0,
+            Err(error) => activation::on_create_failed(error as u32),
+        }
     }
-}
-
-/// Cancel a batch at any stage.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_exchange_cancel(id_ptr: *const u8, id_len: u32) -> i32 {
-    errno_result(exchange_id_at(id_ptr, id_len).and_then(|id| crate::exchange::batches::cancel(&id)).map(|()| 0))
-}
-
-/// 1 when notifications are waiting (and clears the flag), else 0.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_exchange_take_pending() -> i32 {
-    i32::from(crate::wakeup::take_exchange_pending())
-}
-
-/// Write as many whole notification records as fit; returns the bytes
-/// written, 0 when none remain.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_exchange_drain_notifications(out_ptr: *mut u8, out_len: u32) -> i32 {
-    if out_ptr.is_null() {
-        return -(Errno::EFAULT as i32);
-    }
-    // SAFETY: the host passes a writable range of a scratch lease.
-    let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
-    i32::try_from(crate::exchange::batches::drain_into(out)).unwrap_or(i32::MAX)
-}
-
-/// Read a published output's bytes at `offset`; returns the count, 0 at its
-/// end, `-ENOENT` once it is gone.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_exchange_read_output(
-    id_ptr: *const u8,
-    id_len: u32,
-    offset_lo: u32,
-    offset_hi: u32,
-    out_ptr: *mut u8,
-    out_len: u32,
-) -> i32 {
-    if out_ptr.is_null() && out_len != 0 {
-        return -(Errno::EFAULT as i32);
-    }
-    let offset = (u64::from(offset_hi) << 32) | u64::from(offset_lo);
-    let out: &mut [u8] = if out_len == 0 {
-        &mut []
-    } else {
-        // SAFETY: the host passes a writable range of a scratch lease.
-        unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) }
-    };
-    errno_result(
-        exchange_id_at(id_ptr, id_len)
-            .and_then(|id| crate::exchange::outputs::read_output(&id, offset, out))
-            .map(|count| i32::try_from(count).unwrap_or(i32::MAX)),
-    )
-}
-
-/// Write host bytes into input stream `source`'s FIFO: returns how many fit
-/// (possibly 0), `-ENOENT` once the source is released, `-EPIPE` after the
-/// host ended it. The host wakes parked readers afterwards.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_exchange_stream_push(
-    data_ptr: *const u8,
-    data_len: u32,
-    source_lo: u32,
-    source_hi: u32,
-) -> i32 {
-    if data_ptr.is_null() && data_len != 0 {
-        return -(Errno::EFAULT as i32);
-    }
-    // SAFETY: the host passes a range of a scratch lease it filled.
-    let data = if data_len == 0 { &[][..] } else { unsafe { slice::from_raw_parts(data_ptr, data_len as usize) } };
-    let source = (u64::from(source_hi) << 32) | u64::from(source_lo);
-    errno_result(
-        crate::exchange::streams::push_input(source, data).map(|count| i32::try_from(count).unwrap_or(i32::MAX)),
-    )
 }
 
 /// The host got bytes of an input's source that a read had to wait for, or
@@ -15407,62 +15225,6 @@ pub extern "C" fn kernel_exchange_stream_push(
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_exchange_source_answered() {
     crate::wait_park::note_readiness();
-}
-
-/// The host stream behind input `source` ended: cleanly (`failed` 0; readers
-/// see end-of-file) or with an error (readers see EIO).
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_exchange_stream_end(source_lo: u32, source_hi: u32, failed: i32) -> i32 {
-    let source = (u64::from(source_hi) << 32) | u64::from(source_lo);
-    errno_result(crate::exchange::streams::end_input(source, failed != 0).map(|()| 0))
-}
-
-/// The host starts reading a streamed output: it becomes the FIFO's reader.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_exchange_stream_start(id_ptr: *const u8, id_len: u32) -> i32 {
-    errno_result(exchange_id_at(id_ptr, id_len).and_then(|id| crate::exchange::streams::start_output(&id)).map(|()| 0))
-}
-
-/// Read a streamed output: the byte count, 0 at its end (the writers
-/// closed), `-EAGAIN` while a writer may still write.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_exchange_stream_read(id_ptr: *const u8, id_len: u32, out_ptr: *mut u8, out_len: u32) -> i32 {
-    if out_ptr.is_null() || out_len == 0 {
-        return -(Errno::EINVAL as i32);
-    }
-    // SAFETY: the host passes a writable range of a scratch lease.
-    let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
-    errno_result(exchange_id_at(id_ptr, id_len).and_then(|id| {
-        match crate::exchange::streams::read_output(&id, out)? {
-            crate::exchange::streams::OutputRead::Bytes(count) => Ok(i32::try_from(count).unwrap_or(i32::MAX)),
-            crate::exchange::streams::OutputRead::End => Ok(0),
-            crate::exchange::streams::OutputRead::Wait => Err(Errno::EAGAIN),
-        }
-    }))
-}
-
-/// Copy a streamed output's `user.kandelo.end` into `out`: its length,
-/// `-ENODATA` when the writer set none, `-ERANGE` if `out` is too small.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_exchange_output_end(id_ptr: *const u8, id_len: u32, out_ptr: *mut u8, out_len: u32) -> i32 {
-    if out_ptr.is_null() && out_len != 0 {
-        return -(Errno::EFAULT as i32);
-    }
-    errno_result(exchange_id_at(id_ptr, id_len).and_then(|id| {
-        let value = crate::exchange::outputs::end_state(&id)?.ok_or(Errno::ENODATA)?;
-        if value.len() > out_len as usize {
-            return Err(Errno::ERANGE);
-        }
-        // SAFETY: the host passes a writable range of a scratch lease.
-        unsafe { slice::from_raw_parts_mut(out_ptr, value.len()) }.copy_from_slice(&value);
-        Ok(i32::try_from(value.len()).unwrap_or(i32::MAX))
-    }))
-}
-
-/// The host's lease on an output ended: remove it from `outbox/`.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_exchange_release_output(id_ptr: *const u8, id_len: u32) -> i32 {
-    errno_result(exchange_id_at(id_ptr, id_len).and_then(|id| crate::exchange::outputs::release_output(&id)).map(|()| 0))
 }
 
 /// Write the oldest device notices, as whole `device_notice_wire` records, to

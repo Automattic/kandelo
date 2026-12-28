@@ -1,0 +1,8 @@
+**`CentralizedKernelWorker` no longer serves the exchange with methods of its
+own.** `exchangeOffer`, `exchangeCancel`, `exchangeReadOutput`,
+`exchangeReleaseOutput`, `exchangeStreamPush`, `exchangeStreamEnd`,
+`exchangeStreamStart`, `exchangeStreamRead`, `exchangeOutputEnd`,
+`exchangeSetListener`, `exchangeConsumerState`, `exchangeConsumerPresent`,
+`exchangeRequest`, `setExchangeHandlers` and `adjustExchangeInterest` are gone.
+Use `exchange` of `NodeKernelHost` or `BrowserKernel`, which is unchanged, or send
+the records of `machine_request_wire` with `machineRequest`.

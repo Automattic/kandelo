@@ -7,9 +7,8 @@
 //!
 //! - **Inputs.** A host `ReadableStream` becomes a FIFO in its batch. The
 //!   host holds a writer endpoint from the moment the batch appears, so a
-//!   reader's open never blocks. The host writes only what fits
-//!   ([`push_input`]), and learns of room as readers drain it (a
-//!   stream-demand notification): that is the backpressure. Ending the host
+//!   reader's open never blocks. A request brings bytes ([`feed`]), and if not
+//!   all fit, it waits until readers made room: that is the backpressure. Ending the host
 //!   stream marks the FIFO finished, so readers see end-of-file after the
 //!   buffered bytes; a host stream error makes them fail with EIO instead.
 //!   The host keeps its writer endpoint until the source is released, so a
@@ -17,7 +16,7 @@
 //!   no name and no reader remain, the source is released and the host
 //!   cancels its stream.
 //! - **Outputs.** A FIFO published from a session. The host becomes a
-//!   reader when it starts reading ([`start_output`]): until then a blocking
+//!   reader at the first [`read_output`]: until then a blocking
 //!   writer's open waits and an `O_NONBLOCK` one fails with ENXIO, as for
 //!   any FIFO without a reader. When the host's lease ends, its reader
 //!   closes, so writers get EPIPE and SIGPIPE.
@@ -27,10 +26,9 @@
 //! while it is tracked here.
 //!
 //! The pipe layer reports readiness changes through `crate::wakeup::push`.
-//! While any stream exists, [`on_wake`] marks the stream's pipe dirty and
-//! tells the host exchange notifications are waiting; [`collect`] turns dirty
-//! pipes into notifications when the host drains them. With no streams the
-//! hook is one relaxed atomic load.
+//! While any stream exists, [`on_wake`] marks the stream's pipe dirty.
+//! [`collect`], which runs when the kernel settles, lets the request go on that
+//! waits for such a pipe. With no streams the hook is one relaxed atomic load.
 
 use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::vec::Vec;
@@ -40,8 +38,9 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use wasm_posix_shared::mode::S_IFIFO;
 use wasm_posix_shared::Errno;
+use wasm_posix_shared::device_notice_wire::KIND_MACHINE_REQUEST;
 
-use super::batches::Notification;
+use super::batches::{self, Notification};
 use super::ids::ExchangeId;
 use crate::pipe::{FifoOpenSide, PipeBuffer, DEFAULT_PIPE_CAPACITY};
 
@@ -52,9 +51,11 @@ pub const MAX_UNFINISHED_OUTPUTS: usize = 8;
 enum Stream {
     /// The host writes `source` into the FIFO while `host_writer` (until its
     /// stream ends). Its endpoint is held until the source is released.
-    Input { source: u64, host_writer: bool },
-    /// A published output; the host reads it once `host_reader`.
-    Output { output: ExchangeId, host_reader: bool },
+    /// `waiting` is the owner's request that has more bytes than fit.
+    Input { source: u64, host_writer: bool, waiting: Option<u32> },
+    /// A published output; the host reads it once `host_reader`. `waiting` is
+    /// the owner's request that wants bytes when there are none.
+    Output { output: ExchangeId, host_reader: bool, waiting: Option<u32> },
 }
 
 struct Locked<T> {
@@ -116,7 +117,7 @@ fn watch(pipe_idx: usize) {
         watch.dirty.insert(pipe_idx as u32);
     });
     ACTIVE.store(true, Ordering::Relaxed);
-    crate::wakeup::push_exchange_pending();
+    super::mark_due();
 }
 
 fn unwatch(pipe_idx: usize) {
@@ -136,7 +137,8 @@ pub fn on_wake(idx: u32, wake_type: u8) {
     if !ACTIVE.load(Ordering::Relaxed) {
         return;
     }
-    if wake_type != crate::wakeup::WAKE_READABLE && wake_type != crate::wakeup::WAKE_WRITABLE {
+    // Somebody who opens the other end changes both at once.
+    if wake_type & (crate::wakeup::WAKE_READABLE | crate::wakeup::WAKE_WRITABLE) == 0 {
         return;
     }
     mark(idx);
@@ -153,7 +155,7 @@ pub fn touch(pipe_idx: usize) {
 fn mark(idx: u32) {
     let marked = WATCH.with(|watch| watch.watched.contains(&idx) && watch.dirty.insert(idx));
     if marked {
-        crate::wakeup::push_exchange_pending();
+        super::mark_due();
     }
 }
 
@@ -172,30 +174,33 @@ pub fn create_input(path: &[u8], source: u64, uid: u32, gid: u32) -> Result<(), 
             pipe.add_fifo_endpoint_ref(FifoOpenSide::Writer);
             pipe.publish_fifo_open(FifoOpenSide::Writer);
         }
-        streams.insert(pipe_idx, Stream::Input { source, host_writer: true });
+        streams.insert(pipe_idx, Stream::Input { source, host_writer: true, waiting: None });
     });
-    // The host learns the FIFO's room at the next drain.
     watch(pipe_idx);
     Ok(())
 }
 
 fn input_pipe(streams: &BTreeMap<usize, Stream>, source: u64) -> Option<(usize, bool)> {
     streams.iter().find_map(|(&pipe_idx, stream)| match *stream {
-        Stream::Input { source: s, host_writer } if s == source => Some((pipe_idx, host_writer)),
+        Stream::Input { source: s, host_writer, .. } if s == source => Some((pipe_idx, host_writer)),
         _ => None,
     })
 }
 
-/// Write host bytes into input `source`'s FIFO: as many as fit, possibly 0.
-/// ENOENT once the source is released; EPIPE after the host ended it.
-pub fn push_input(source: u64, data: &[u8]) -> Result<usize, Errno> {
+/// Write the bytes of `request` into input `source`'s FIFO: as many as fit,
+/// possibly 0. If not all do, a notice for the request follows when there is
+/// room. ENOENT once the source is released; EPIPE after the host ended it.
+pub fn feed(request: u32, source: u64, data: &[u8]) -> Result<usize, Errno> {
     STREAMS.with(|streams| {
         let (pipe_idx, host_writer) = input_pipe(streams, source).ok_or(Errno::ENOENT)?;
         if !host_writer {
             return Err(Errno::EPIPE);
         }
         let pipe = pipes().get_mut(pipe_idx).ok_or(Errno::ENOENT)?;
-        pipe.try_write(data)
+        let count = pipe.try_write(data)?;
+        let waiting = (count < data.len()).then_some(request);
+        streams.insert(pipe_idx, Stream::Input { source, host_writer, waiting });
+        Ok(count)
     })
 }
 
@@ -215,7 +220,7 @@ pub fn end_input(source: u64, failed: bool) -> Result<(), Errno> {
             // let empty reads end.
             pipe.finish_writes();
         }
-        streams.insert(pipe_idx, Stream::Input { source, host_writer: false });
+        streams.insert(pipe_idx, Stream::Input { source, host_writer: false, waiting: None });
         Ok(pipe_idx)
     })?;
     touch(pipe_idx);
@@ -228,7 +233,7 @@ pub fn register_output(pipe_idx: usize, output: ExchangeId) {
         if let Some(pipe) = pipes().get_mut(pipe_idx) {
             pipe.add_fifo_path_ref();
         }
-        streams.insert(pipe_idx, Stream::Output { output, host_reader: false });
+        streams.insert(pipe_idx, Stream::Output { output, host_reader: false, waiting: None });
     });
     watch(pipe_idx);
 }
@@ -240,7 +245,7 @@ pub fn unfinished_outputs() -> usize {
 
 fn output_pipe(streams: &BTreeMap<usize, Stream>, output: &ExchangeId) -> Option<(usize, bool)> {
     streams.iter().find_map(|(&pipe_idx, stream)| match stream {
-        Stream::Output { output: o, host_reader } if o == output => Some((pipe_idx, *host_reader)),
+        Stream::Output { output: o, host_reader, .. } if o == output => Some((pipe_idx, *host_reader)),
         _ => None,
     })
 }
@@ -250,50 +255,31 @@ pub fn is_output(output: &ExchangeId) -> bool {
     STREAMS.with(|streams| output_pipe(streams, output).is_some())
 }
 
-/// The host starts reading a streamed output: it becomes the FIFO's reader,
-/// and a writer waiting in `open` proceeds. EBUSY if it already started.
-pub fn start_output(output: &ExchangeId) -> Result<(), Errno> {
+/// Read for `request` what a streamed output's writer has written. The first
+/// read makes the host the FIFO's reader, and a writer waiting in `open`
+/// proceeds. 0 is the end. `EAGAIN` if there is nothing while a writer may still
+/// write, or has not opened yet: then a notice for the request follows.
+pub fn read_output(request: u32, output: &ExchangeId, out: &mut [u8]) -> Result<usize, Errno> {
     STREAMS.with(|streams| {
         let (pipe_idx, host_reader) = output_pipe(streams, output).ok_or(Errno::ENOENT)?;
-        if host_reader {
-            return Err(Errno::EBUSY);
-        }
         let pipe = pipes().get_mut(pipe_idx).ok_or(Errno::ENOENT)?;
-        pipe.add_fifo_endpoint_ref(FifoOpenSide::Reader);
-        pipe.publish_fifo_open(FifoOpenSide::Reader);
-        streams.insert(pipe_idx, Stream::Output { output: *output, host_reader: true });
-        Ok(())
-    })
-}
-
-/// What reading a streamed output found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum OutputRead {
-    Bytes(usize),
-    /// Empty, and a writer may still write (or has not opened yet).
-    Wait,
-    /// Empty, and the writers have closed.
-    End,
-}
-
-/// Read what a streamed output's writer has written.
-pub fn read_output(output: &ExchangeId, out: &mut [u8]) -> Result<OutputRead, Errno> {
-    STREAMS.with(|streams| {
-        let (pipe_idx, host_reader) = output_pipe(streams, output).ok_or(Errno::ENOENT)?;
         if !host_reader {
-            return Err(Errno::EINVAL);
+            pipe.add_fifo_endpoint_ref(FifoOpenSide::Reader);
+            pipe.publish_fifo_open(FifoOpenSide::Reader);
         }
-        let pipe = pipes().get_mut(pipe_idx).ok_or(Errno::ENOENT)?;
+        let mut now = |waiting| streams.insert(pipe_idx, Stream::Output { output: *output, host_reader: true, waiting });
+        now(None);
         let count = pipe.read(out);
         if count > 0 {
-            return Ok(OutputRead::Bytes(count));
+            return Ok(count);
         }
         // The host's read-only endpoint makes the hang-up sticky once a writer
         // that opened has closed; before any writer opens there is no EOF.
         if !pipe.is_write_end_open() && pipe.read_end_has_hangup() {
-            Ok(OutputRead::End)
+            Ok(0)
         } else {
-            Ok(OutputRead::Wait)
+            now(Some(request));
+            Err(Errno::EAGAIN)
         }
     })
 }
@@ -304,7 +290,10 @@ pub fn read_output(output: &ExchangeId, out: &mut [u8]) -> Result<OutputRead, Er
 pub fn close_output(output: &ExchangeId) -> Option<usize> {
     let pipe_idx = STREAMS.with(|streams| {
         let (pipe_idx, host_reader) = output_pipe(streams, output)?;
-        streams.remove(&pipe_idx);
+        // Whoever waits for its bytes learns that it is gone.
+        if let Some(Stream::Output { waiting: Some(request), .. }) = streams.remove(&pipe_idx) {
+            go_on(request);
+        }
         if let Some(pipe) = pipes().get_mut(pipe_idx) {
             if host_reader {
                 pipe.close_fifo_read_only();
@@ -322,24 +311,39 @@ pub fn close_output(output: &ExchangeId) -> Option<usize> {
     Some(pipe_idx)
 }
 
-/// Turn every stream whose pipe changed into what the host must learn:
-/// room in an input (stream demand), bytes or end-of-file in an output
-/// (stream readable), and inputs no one can reach any more (released).
-pub fn collect() -> Vec<Notification> {
+/// Request `request` waits no longer for a stream.
+pub fn give_up(request: u32) {
+    STREAMS.with(|streams| {
+        for stream in streams.values_mut() {
+            let (Stream::Input { waiting, .. } | Stream::Output { waiting, .. }) = stream;
+            if *waiting == Some(request) {
+                *waiting = None;
+            }
+        }
+    });
+}
+
+fn go_on(request: u32) {
+    crate::device_notice::push_once(KIND_MACHINE_REQUEST, request);
+}
+
+/// Look at every stream whose pipe changed. The request that waits for room in
+/// an input, or for bytes or the end of an output, goes on. Inputs that no one
+/// can reach any more are released.
+pub fn collect() {
     if !ACTIVE.load(Ordering::Relaxed) {
-        return Vec::new();
+        return;
     }
     let dirty: Vec<u32> = WATCH.with(|watch| core::mem::take(&mut watch.dirty).into_iter().collect());
-    let mut notes = Vec::new();
     let mut released = Vec::new();
     STREAMS.with(|streams| {
         for idx in dirty {
             let pipe_idx = idx as usize;
-            let Some(stream) = streams.get(&pipe_idx).copied() else {
+            let Some(stream) = streams.get_mut(&pipe_idx) else {
                 continue;
             };
             match stream {
-                Stream::Input { source, host_writer } => {
+                Stream::Input { source, waiting, .. } => {
                     // The exchange's path reference keeps the pipe allocated.
                     let Some(pipe) = pipes().get_mut(pipe_idx) else {
                         continue;
@@ -350,30 +354,29 @@ pub fn collect() -> Vec<Notification> {
                         pipe.close_write_end();
                         pipe.close_fifo_path_ref();
                         pipes().free_if_closed(pipe_idx);
+                        waiting.take().into_iter().for_each(go_on);
+                        released.push((pipe_idx, *source));
                         streams.remove(&pipe_idx);
-                        released.push(pipe_idx);
-                        notes.push(Notification::SourceReleased { source });
-                    } else if host_writer && pipe.free_space() > 0 {
-                        let free = u32::try_from(pipe.free_space()).unwrap_or(u32::MAX);
-                        notes.push(Notification::StreamDemand { source, free });
+                    } else if pipe.free_space() > 0 {
+                        waiting.take().into_iter().for_each(go_on);
                     }
                 }
-                Stream::Output { output, host_reader } => {
+                Stream::Output { waiting, .. } => {
                     let Some(pipe) = pipes().get(pipe_idx) else {
                         continue;
                     };
                     let ended = !pipe.is_write_end_open() && pipe.read_end_has_hangup();
-                    if host_reader && (pipe.available() > 0 || ended) {
-                        notes.push(Notification::StreamReadable { output });
+                    if pipe.available() > 0 || ended {
+                        waiting.take().into_iter().for_each(go_on);
                     }
                 }
             }
         }
     });
-    for pipe_idx in released {
+    for (pipe_idx, source) in released {
         unwatch(pipe_idx);
+        batches::push_notification(Notification::SourceReleased { source });
     }
-    notes
 }
 
 /// Forget every stream. Kernel teardown and tests.

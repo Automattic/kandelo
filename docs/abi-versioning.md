@@ -5632,3 +5632,23 @@ The reason beside a channel's retirement word is gone; a channel's region is
 four bytes shorter.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 176
+
+What the machine's owner asks of the exchange are records too
+(`machine_request_wire`): to offer files (`KIND_OFFER_FILES`) and take an offer
+back, to read, end and release what programs publish, to feed an offered stream,
+to say whether somebody takes outputs, and to learn who takes files.
+`KIND_WATCH_EXCHANGE` tells what happens, for as long as the owner wants.
+
+A request to feed a stream or to read one waits in the kernel, as one with
+standard input does. The kernel starts the exchange's agent itself, when it
+settles, and waits on its own timer after a failure. It reports the launch with
+`FLAG_LAUNCH` and process 0.
+
+`kernel_exchange_begin`, `_add_entry`, `_commit`, `_cancel`, `_read_output`,
+`_release_output`, `_output_end`, `_stream_push`, `_stream_end`,
+`_stream_start`, `_stream_read`, `_set_listener`, `_consumer_present`,
+`_activate`, `_take_pending` and `_drain_notifications` are gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

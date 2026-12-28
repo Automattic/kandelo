@@ -81,6 +81,49 @@ export function joinPieces(pieces: readonly Uint8Array[], start = 0): Uint8Array
   return bytes;
 }
 
+/** Writes numbers and texts as Rust reads them. */
+export class RecordWriter {
+  #bytes = new Uint8Array(256);
+  #length = 0;
+
+  /** Make room for `count` more bytes, and say where they are. */
+  #add(count: number): number {
+    const at = this.#length;
+    this.#length += count;
+    if (this.#length > this.#bytes.byteLength) {
+      const larger = new Uint8Array(Math.max(this.#length, 2 * this.#bytes.byteLength));
+      larger.set(this.#bytes);
+      this.#bytes = larger;
+    }
+    return at;
+  }
+
+  byte(value: number): void { this.#bytes[this.#add(1)] = value; }
+
+  /** A number of 32 bits. */
+  word(value: number): void {
+    const at = this.#add(4);
+    new DataView(this.#bytes.buffer).setUint32(at, value, true);
+  }
+
+  /** A number of 64 bits. */
+  number(value: number | bigint): void {
+    const at = this.#add(8);
+    new DataView(this.#bytes.buffer).setBigInt64(at, BigInt(value), true);
+  }
+
+  /** `bytes` behind their length. */
+  blob(bytes: Uint8Array): void {
+    this.word(bytes.byteLength);
+    const at = this.#add(bytes.byteLength);
+    this.#bytes.set(bytes, at);
+  }
+
+  text(value: string): void { this.blob(new TextEncoder().encode(value)); }
+
+  finish(): Uint8Array<ArrayBuffer> { return this.#bytes.slice(0, this.#length); }
+}
+
 export class AnswerReader {
   #at = 0;
   readonly #bytes: Uint8Array;

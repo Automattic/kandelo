@@ -2915,9 +2915,6 @@ fn finish(s: &mut LockedStep, ret: i64, errno: u32) {
             bump_doorbell(s);
         }
     }
-    if crate::wakeup::take_unannounced_reports() {
-        bump_doorbell(s);
-    }
     s.outcome = Outcome::Done;
     s.ret = ret;
     s.errno = errno;

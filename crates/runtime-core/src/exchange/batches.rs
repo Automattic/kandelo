@@ -13,8 +13,8 @@
 //! read were never delivered, so they stay and are announced to the next
 //! consumer (not redelivery: no consumer saw them).
 //!
-//! Every change the host must learn about is queued as a [`Notification`]
-//! for the host to drain.
+//! Every change is queued as a [`Notification`] for the owner of the machine
+//! while it watches ([`watch`]).
 
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::vec::Vec;
@@ -23,8 +23,10 @@ use core::hint::spin_loop;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use wasm_posix_shared::Errno;
+use wasm_posix_shared::device_notice_wire::KIND_MACHINE_REQUEST;
 
-use super::device;
+use super::{activation, device};
+use crate::IoBuffer;
 use super::ids::{self, ExchangeId, IdIssuer};
 use super::EXCHANGE_GID;
 
@@ -77,7 +79,7 @@ pub enum Outcome {
     Cancelled,
 }
 
-/// Something the host must learn about, drained by [`take_notifications`].
+/// Something the owner of the machine learns ([`take_events`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Notification {
     /// The batch is visible under `inbox/<id>/`.
@@ -88,8 +90,6 @@ pub enum Notification {
     Status { batch: ExchangeId, status: Vec<u8> },
     /// No name and no description of an entry with this source remain.
     SourceReleased { source: u64 },
-    /// An input stream's FIFO has room for `free` more bytes.
-    StreamDemand { source: u64, free: u32 },
     /// A guest published `outbox/<name>`; `stream` for a FIFO, whose `size`
     /// is 0.
     OutputPublished {
@@ -102,21 +102,12 @@ pub enum Notification {
     },
     /// A guest removed a published output.
     OutputWithdrawn { output: ExchangeId },
-    /// A streamed output the host reads has bytes or reached end-of-file.
-    StreamReadable { output: ExchangeId },
-    /// A consumer opened `events`, or the consumer's description went away.
-    Consumer { present: bool },
-    /// Something activation depends on changed: the host should call
-    /// `kernel_exchange_activate` with the time.
-    ActivationCheck,
     /// What the host shows about the consumer (see `activation`).
     ConsumerState {
         state: super::activation::ConsumerState,
         mode: super::activation::Mode,
         failure: Option<super::activation::Failure>,
     },
-    /// Call `kernel_exchange_activate` again after `delay_ms`: a backoff ends.
-    ActivationTimer { delay_ms: u32 },
 }
 
 /// What [`commit`] did.
@@ -148,7 +139,18 @@ struct State {
     batches: BTreeMap<ExchangeId, Batch>,
     /// Pending batches in offer order.
     pending: VecDeque<ExchangeId>,
+    /// Of the owner's request that watches. Without one nobody needs them.
     notifications: VecDeque<Notification>,
+    watcher: Option<Watcher>,
+}
+
+struct Watcher {
+    request: u32,
+    /// Events that are encoded, and how much of them the host has.
+    bytes: IoBuffer<u8>,
+    given: usize,
+    /// The host has had every event, and waits for a notice.
+    waits: bool,
 }
 
 impl State {
@@ -158,6 +160,7 @@ impl State {
             batches: BTreeMap::new(),
             pending: VecDeque::new(),
             notifications: VecDeque::new(),
+            watcher: None,
         }
     }
 }
@@ -199,7 +202,7 @@ fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
 /// Start a fresh ID issuer for this boot. `nonce` comes from the host's
 /// random source.
 pub fn init(nonce: u64) {
-    with(|state| *state = State { ids: IdIssuer::new(nonce), ..State::new() });
+    with(|state| *state = State { ids: IdIssuer::new(nonce), watcher: state.watcher.take(), ..State::new() });
 }
 
 /// Issue an ID for a new exchange item (a published output).
@@ -330,11 +333,20 @@ pub fn commit(batch: &ExchangeId) -> Result<Committed, Errno> {
                 target.phase = Phase::Pending;
                 state.pending.push_back(*batch);
                 // A batch waits for a consumer: activation may start one.
-                push(state, Notification::ActivationCheck);
+                activation::request_check();
                 Ok(Committed::Pending)
             }
         }
     })
+}
+
+/// Forget a batch that was never committed.
+pub fn abandon(batch: &ExchangeId) {
+    with(|state| {
+        if state.batches.get(batch).is_some_and(|batch| matches!(batch.phase, Phase::Staging)) {
+            state.batches.remove(batch);
+        }
+    });
 }
 
 /// The host gives up on a batch: a staging or pending one is dropped; a
@@ -487,35 +499,85 @@ pub fn on_status(batch_name: &[u8], status: &[u8]) {
     });
 }
 
-/// Drain what the host must learn about, oldest first. Released sources are
-/// reported after the settlement that released them.
-pub fn take_notifications() -> Vec<Notification> {
-    let streams = super::streams::collect();
-    let mut drained: Vec<Notification> = with(|state| state.notifications.drain(..).collect());
-    drained.extend(
-        crate::tmpfs::take_released_sources()
-            .into_iter()
-            .map(|source| Notification::SourceReleased { source }),
-    );
-    drained.extend(streams);
-    drained
+/// Request `request` of the machine's owner watches from now on. It hears first
+/// who takes files.
+pub fn watch(request: u32) -> Result<(), Errno> {
+    with(|state| {
+        if state.watcher.is_some() {
+            return Err(Errno::EBUSY);
+        }
+        state.watcher = Some(Watcher { request, bytes: IoBuffer::new(), given: 0, waits: false });
+        Ok(())
+    })?;
+    activation::report_again();
+    Ok(())
 }
 
-/// Encode as many queued notifications as fit in `out`, oldest first, and
-/// keep the rest queued. Released sources are queued at this point, after the
-/// settlements that released them. Returns the bytes written.
-pub fn drain_into(out: &mut [u8]) -> usize {
-    let streams = super::streams::collect();
-    let released = crate::tmpfs::take_released_sources();
+pub fn unwatch(request: u32) {
     with(|state| {
-        for source in released {
-            state.notifications.push_back(Notification::SourceReleased { source });
+        if state.watcher.as_ref().is_some_and(|watcher| watcher.request == request) {
+            state.watcher = None;
+            state.notifications.clear();
         }
-        state.notifications.extend(streams);
-        let queued: Vec<Notification> = state.notifications.iter().cloned().collect();
-        let (written, encoded) = super::wire::encode_into(&queued, out);
-        state.notifications.drain(..encoded);
-        written
+    });
+}
+
+/// Files that nobody reads any more release their sources. That comes after
+/// the settlement that released them.
+fn add_released_sources(state: &mut State) {
+    for source in crate::tmpfs::take_released_sources() {
+        push(state, Notification::SourceReleased { source });
+    }
+}
+
+/// Let the request that watches go on if there is something for it.
+pub fn tell_watcher() {
+    with(|state| {
+        add_released_sources(state);
+        if state.notifications.is_empty() {
+            return;
+        }
+        if let Some(watcher) = &mut state.watcher
+            && core::mem::take(&mut watcher.waits)
+        {
+            crate::device_notice::push_once(KIND_MACHINE_REQUEST, watcher.request);
+        }
+    });
+}
+
+/// Fill `out` with the next events for `request`. `EAGAIN` if there are none: a
+/// notice follows.
+pub fn take_events(request: u32, out: &mut [u8]) -> Result<usize, Errno> {
+    with(|state| {
+        add_released_sources(state);
+        let watcher = state.watcher.as_mut().filter(|watcher| watcher.request == request).ok_or(Errno::ESRCH)?;
+        if watcher.given == watcher.bytes.len() {
+            let mut bytes = IoBuffer::new();
+            for notification in &state.notifications {
+                super::wire::append_event(&mut bytes, notification)?;
+            }
+            state.notifications.clear();
+            (watcher.bytes, watcher.given) = (bytes, 0);
+        }
+        let rest = &watcher.bytes[watcher.given..];
+        watcher.waits = rest.is_empty();
+        if watcher.waits {
+            return Err(Errno::EAGAIN);
+        }
+        let count = rest.len().min(out.len());
+        out[..count].copy_from_slice(&rest[..count]);
+        watcher.given += count;
+        Ok(count)
+    })
+}
+
+/// What the owner would hear. A test that began with a reset watches.
+#[cfg(test)]
+pub fn take_notifications() -> Vec<Notification> {
+    super::streams::collect();
+    with(|state| {
+        add_released_sources(state);
+        state.notifications.drain(..).collect()
     })
 }
 
@@ -527,10 +589,11 @@ pub fn batch_path(batch: &ExchangeId) -> Vec<u8> {
     path
 }
 
-/// Queue a notification and tell the host one is waiting.
 fn push(state: &mut State, notification: Notification) {
-    state.notifications.push_back(notification);
-    crate::wakeup::push_exchange_pending();
+    if state.watcher.is_some() {
+        state.notifications.push_back(notification);
+        super::mark_due();
+    }
 }
 
 fn announce(_state: &mut State, batch: &ExchangeId) {
@@ -637,6 +700,7 @@ pub(crate) mod tests {
         pub(crate) fn acquire() -> Self {
             let device = DeviceGuard::acquire();
             init(NEXT_NONCE.fetch_add(1, Ordering::Relaxed) * 0x1_0001);
+            watch(0).unwrap();
             TestGuard { _device: device }
         }
     }
@@ -710,7 +774,7 @@ pub(crate) mod tests {
         assert_eq!(crate::tmpfs::xattr_get(&path, b"user.kandelo.source").unwrap(), b"drop");
         assert_eq!(
             take_notifications(),
-            [Notification::ActivationCheck, Notification::Committed { batch }],
+            [Notification::Committed { batch }],
             "waiting asks for activation; committing is not settling"
         );
     }

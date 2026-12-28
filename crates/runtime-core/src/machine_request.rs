@@ -24,6 +24,9 @@ use wasm_posix_shared::{Errno, WasmStat};
 
 use crate::IoBuffer;
 use crate::dri::modes::DisplayReport;
+use crate::exchange::ids::{self, ExchangeId};
+use crate::exchange::offers::Offer;
+use crate::exchange::{activation, batches, device, outputs, streams, wire as exchange_wire};
 use crate::process::{HostIO, Process};
 use crate::process_table::{ProcessTable, SYNTHETIC_INIT_PID};
 use crate::{clipboard, fs_changes, host_input, input, machine_report, rootfs, syscall_counts, syscall_trace, syscalls};
@@ -59,6 +62,23 @@ enum Kind {
     ReportDisplay { crtc: u32, report: DisplayReport },
     OfferText { length: u64, timeout_ms: u32 },
     NextSelection { timeout_ms: u32 },
+    OfferFiles { length: u64 },
+    CancelOffer,
+    AcceptOutputs(bool),
+    ReadOutput { from: u64, most: u64 },
+    OutputEnd,
+    ReleaseOutput,
+    FeedStream { source: u64, length: u64, then: Then },
+    Consumer,
+    WatchExchange,
+}
+
+/// How an offered stream goes on after some bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Then {
+    GoesOn,
+    Ends,
+    Fails,
 }
 
 impl Kind {
@@ -69,9 +89,17 @@ impl Kind {
             | Self::GiveInput { length, .. }
             | Self::Type { length, .. }
             | Self::ReportInput { length }
-            | Self::OfferText { length, .. } => Some(length),
+            | Self::OfferText { length, .. }
+            | Self::OfferFiles { length }
+            | Self::FeedStream { length, .. } => Some(length),
             _ => None,
         }
+    }
+
+    fn has_name(self) -> bool {
+        use Kind::*;
+        self.is_about_a_file()
+            || matches!(self, Watch | OfferFiles { .. } | CancelOffer | ReadOutput { .. } | OutputEnd | ReleaseOutput)
     }
 
     fn is_about_a_file(self) -> bool {
@@ -91,6 +119,12 @@ enum Progress {
     /// The host gave the bytes up to `at`. All but the `rest` of them are in
     /// the pipe. It gives no more until there is no rest.
     Giving { pipe: usize, at: u64, rest: IoBuffer<u8> },
+    /// The same for a stream, which is no pipe of a program.
+    Feeding { at: u64, rest: IoBuffer<u8> },
+    /// The bytes up to `at` are in the offer.
+    Offering { at: u64, offer: Offer },
+    /// The next bytes are at `at` in the output, of which `left` are wanted.
+    Output { id: ExchangeId, at: u64, left: u64 },
     NotBegun,
     /// The clipboard's agent has yet to do something, with this offer or, if
     /// it is 0, of its own accord.
@@ -227,14 +261,31 @@ impl Request {
                 Kind::OfferText { length: values[0], timeout_ms: number(values[1])? }
             }
             wire::KIND_NEXT_SELECTION if unused(1) => Kind::NextSelection { timeout_ms: number(values[0])? },
+            wire::KIND_OFFER_FILES if values[0] == 0 && unused(2) => Kind::OfferFiles { length: values[1] },
+            wire::KIND_CANCEL_OFFER if unused(0) => Kind::CancelOffer,
+            wire::KIND_ACCEPT_OUTPUTS if unused(1) => Kind::AcceptOutputs(flag(values[0])?),
+            wire::KIND_READ_OUTPUT if unused(2) => Kind::ReadOutput { from: values[0], most: values[1] },
+            wire::KIND_OUTPUT_END if unused(0) => Kind::OutputEnd,
+            wire::KIND_RELEASE_OUTPUT if unused(0) => Kind::ReleaseOutput,
+            wire::KIND_FEED_STREAM if unused(3) => Kind::FeedStream {
+                source: values[0],
+                length: values[1],
+                then: match values[2] {
+                    wire::exchange::GOES_ON => Then::GoesOn,
+                    wire::exchange::ENDS => Then::Ends,
+                    wire::exchange::FAILS => Then::Fails,
+                    _ => return Err(Errno::EINVAL),
+                },
+            },
+            wire::KIND_CONSUMER if unused(0) => Kind::Consumer,
+            wire::KIND_WATCH_EXCHANGE if unused(0) => Kind::WatchExchange,
             wire::KIND_TRACE_SYSCALLS if unused(1) => Kind::TraceSyscalls { on: flag(values[0])? },
             _ => return Err(Errno::EINVAL),
         };
         let length = word(record, wire::NAME_LENGTH_OFFSET) as usize;
         let (name, rest) = record[wire::HEADER_BYTES..].split_at_checked(length).ok_or(Errno::EINVAL)?;
         let has_body = kind.body().is_some();
-        let named = kind.is_about_a_file() || kind == Kind::Watch;
-        if name.contains(&0) || (!has_body && !rest.is_empty()) || (!named && !name.is_empty()) {
+        if name.contains(&0) || (!has_body && !rest.is_empty()) || (!kind.has_name() && !name.is_empty()) {
             return Err(Errno::EINVAL);
         }
         if name.len() > MAX_NAME {
@@ -255,7 +306,11 @@ impl Request {
         bytes: &[u8],
     ) -> Result<bool, Errno> {
         let length = self.kind.body().ok_or(Errno::EEXIST)?;
-        let (Progress::Taking { at, .. } | Progress::Giving { at, .. }) = self.progress else {
+        let (Progress::Taking { at, .. }
+        | Progress::Giving { at, .. }
+        | Progress::Feeding { at, .. }
+        | Progress::Offering { at, .. }) = self.progress
+        else {
             return Err(Errno::EEXIST);
         };
         let end = at + bytes.len() as u64;
@@ -287,6 +342,29 @@ impl Request {
                     held.try_reserve(bytes.len())?;
                     held.extend_from_slice(bytes);
                 }
+            }
+            Kind::FeedStream { .. } => {
+                // The host did not wait.
+                if matches!(&self.progress, Progress::Feeding { rest, .. } if !rest.is_empty()) {
+                    return Err(Errno::EINVAL);
+                }
+                self.progress = Progress::Feeding { at: end, rest: IoBuffer::copy_from(bytes)? };
+                return self.go_on(id);
+            }
+            Kind::OfferFiles { .. } => {
+                let now = syscalls::exchange_now_ms(host)?;
+                if let Progress::Taking { .. } = self.progress {
+                    self.progress = Progress::Offering { at, offer: Offer::begin(&self.name, now)? };
+                }
+                let Progress::Offering { at, offer } = &mut self.progress else { unreachable!("begun above") };
+                offer.take(bytes, now)?;
+                *at = end;
+                if end == length {
+                    let answer = offer.commit(init(table)?, host)?;
+                    self.progress = ready(answer);
+                    owe_settle();
+                }
+                return Ok(end == length);
             }
             _ => unreachable!("it has no body"),
         }
@@ -321,6 +399,28 @@ impl Request {
     /// Write what there is of a program's input. Returns whether it is all of
     /// it, and `EAGAIN` as [`Self::take`] does.
     fn go_on(&mut self, id: u32) -> Result<bool, Errno> {
+        if let (Kind::FeedStream { source, length, then }, Progress::Feeding { at, rest }) =
+            (self.kind, &mut self.progress)
+        {
+            let written = streams::feed(id, source, rest)?;
+            if written > 0 {
+                owe_settle();
+            }
+            if written < rest.len() {
+                *rest = IoBuffer::copy_from(&rest[written..])?;
+                return Err(Errno::EAGAIN);
+            }
+            *rest = IoBuffer::new();
+            if *at < length {
+                return Ok(false);
+            }
+            if then != Then::GoesOn {
+                streams::end_input(source, then == Then::Fails)?;
+                owe_settle();
+            }
+            self.progress = ready(IoBuffer::new());
+            return Ok(true);
+        }
         let (Kind::GiveInput { length, last, .. }, Progress::Giving { pipe, at, rest }) = (self.kind, &mut self.progress)
         else {
             return Ok(true);
@@ -472,17 +572,69 @@ impl Request {
                     self.progress = Progress::Asked { offer: 0 };
                     return Err(Errno::EAGAIN);
                 }
+                Kind::CancelOffer => {
+                    batches::cancel(&ids::parse(&self.name)?)?;
+                    owe_settle();
+                    return Ok(0);
+                }
+                Kind::AcceptOutputs(accept) => {
+                    device::set_outputs_accepting(accept);
+                    owe_settle();
+                    return Ok(0);
+                }
+                Kind::ReadOutput { from, most } => {
+                    let output = ids::parse(&self.name)?;
+                    if !streams::is_output(&output) {
+                        Progress::Output { id: output, at: from, left: most }
+                    } else if from != 0 || most == 0 {
+                        return Err(Errno::EINVAL);
+                    } else {
+                        let room = usize::try_from(most).unwrap_or(usize::MAX).min(out.len());
+                        // Whoever writes it may wait for a reader or for room.
+                        owe_settle();
+                        let count = streams::read_output(id, &output, &mut out[..room])?;
+                        self.progress = ready(IoBuffer::new());
+                        return Ok(count);
+                    }
+                }
+                Kind::OutputEnd => {
+                    let end = outputs::end_state(&ids::parse(&self.name)?)?.ok_or(Errno::ENODATA)?;
+                    ready(IoBuffer::copy_from(&end)?)
+                }
+                Kind::ReleaseOutput => {
+                    outputs::release_output(&ids::parse(&self.name)?)?;
+                    owe_settle();
+                    return Ok(0);
+                }
+                Kind::Consumer => {
+                    let mut bytes = IoBuffer::new();
+                    exchange_wire::append_consumer(&mut bytes, activation::consumer(init(table)?, host))?;
+                    ready(bytes)
+                }
+                Kind::WatchExchange => return batches::take_events(id, out),
                 Kind::WriteFile { .. }
                 | Kind::GiveInput { .. }
                 | Kind::Type { .. }
                 | Kind::ReportInput { .. }
-                | Kind::OfferText { .. } => unreachable!("it takes bytes first"),
+                | Kind::OfferText { .. }
+                | Kind::OfferFiles { .. }
+                | Kind::FeedStream { .. } => unreachable!("it takes bytes first"),
             };
         }
         match &mut self.progress {
             Progress::NotBegun | Progress::Asked { .. } => unreachable!("begun above"),
             // The host asks for the answer, but the file is not complete.
-            Progress::Taking { .. } | Progress::Giving { .. } => Err(Errno::EINVAL),
+            Progress::Taking { .. }
+            | Progress::Giving { .. }
+            | Progress::Feeding { .. }
+            | Progress::Offering { .. } => Err(Errno::EINVAL),
+            Progress::Output { id, at, left } => {
+                let room = usize::try_from(*left).unwrap_or(usize::MAX).min(out.len());
+                let count = outputs::read_output(id, *at, &mut out[..room])?;
+                *at += count as u64;
+                *left -= count as u64;
+                Ok(count)
+            }
             Progress::File { left: 0, whole, .. } => if *whole { Err(Errno::EFBIG) } else { Ok(0) },
             Progress::File { at, left, .. } => {
                 let room = usize::try_from(*left).unwrap_or(usize::MAX).min(out.len());
@@ -547,6 +699,9 @@ impl MachineRequests {
         if kind == Kind::Watch {
             fs_changes::watch(id, &request.name)?;
         }
+        if kind == Kind::WatchExchange {
+            batches::watch(id)?;
+        }
         let request = self.requests.entry(id).or_insert(request);
         if kind.body().is_none() {
             return Ok(true);
@@ -563,6 +718,8 @@ impl MachineRequests {
         match self.requests.remove(&id) {
             Some(Request { kind: Kind::Watch, .. }) => fs_changes::end(id),
             Some(Request { kind: Kind::OfferText { .. } | Kind::NextSelection { .. }, .. }) => clipboard::forget(id),
+            Some(Request { kind: Kind::WatchExchange, .. }) => batches::unwatch(id),
+            Some(Request { kind: Kind::FeedStream { .. } | Kind::ReadOutput { .. }, .. }) => streams::give_up(id),
             Some(Request { progress: Progress::Giving { pipe, .. }, .. }) => {
                 host_input::with(|input| input.end(id, pipe, false));
             }
@@ -743,6 +900,14 @@ mod tests {
             let mut out = alloc::vec![0; room];
             let (count, last) = self.requests.answer(id, &mut self.table, &mut self.host, &mut out)?;
             assert!(last || count > 0, "a piece brings something");
+            out.truncate(count);
+            Ok((out, last))
+        }
+
+        /// As the host asks after a notice: an answer can be empty.
+        fn piece_or_end(&mut self, id: u32) -> Result<(Vec<u8>, bool), Errno> {
+            let mut out = alloc::vec![0; 4096];
+            let (count, last) = self.requests.answer(id, &mut self.table, &mut self.host, &mut out)?;
             out.truncate(count);
             Ok((out, last))
         }
@@ -1159,6 +1324,174 @@ mod tests {
         crate::syscall_trace::forget_process(7);
     }
 
+    /// An offer of these entries by request `kind`.
+    fn offer(label: &[u8], entries: &[Vec<u8>]) -> Vec<u8> {
+        let body: Vec<u8> =
+            entries.iter().flat_map(|entry| [&(entry.len() as u32).to_le_bytes()[..], entry].concat()).collect();
+        [record(wire::KIND_OFFER_FILES, label, [0, body.len() as u64, 0, 0]), body].concat()
+    }
+
+    /// The texts of an answer from `at` on.
+    fn texts(answer: &[u8], mut at: usize) -> Vec<Vec<u8>> {
+        let mut texts = Vec::new();
+        while at < answer.len() {
+            let length = word(answer, at) as usize;
+            texts.push(answer[at + 4..at + 4 + length].to_vec());
+            at += 4 + length;
+        }
+        texts
+    }
+
+    use crate::exchange::wire::tests::entry;
+    use wire::exchange::{ENTRY_DIRECTORY, ENTRY_FILE, ENTRY_STREAM};
+
+    /// The exchange without a consumer, and nobody who watches.
+    fn exchange() -> (batches::tests::TestGuard, Machine) {
+        let guard = batches::tests::TestGuard::acquire();
+        batches::unwatch(0);
+        activation::configure(activation::Mode::Off);
+        (guard, Machine::new())
+    }
+
+    #[test]
+    fn an_offer_arrives_in_pieces_and_waits_for_a_consumer() {
+        let (_guard, mut machine) = exchange();
+        machine.begin(9, &record(wire::KIND_WATCH_EXCHANGE, b"", [0; 4])).unwrap();
+        assert_eq!(machine.piece(9, 4096), Err(Errno::EAGAIN));
+        let whole = offer(b"drop", &[
+            entry(ENTRY_FILE, &[b"photos", b"a.jpg"], 7, 5, b"image/jpeg"),
+            entry(ENTRY_DIRECTORY, &[b"empty"], 0, 0, b""),
+        ]);
+        for size in [1, 7, whole.len()] {
+            let (head, body) = whole.split_at(wire::HEADER_BYTES + 4);
+            let mut complete = machine.begin(1, head).unwrap();
+            for piece in body.chunks(size) {
+                assert!(!complete);
+                complete = machine.begin(1, piece).unwrap();
+            }
+            assert!(complete);
+            let (answer, last) = machine.piece(1, 4096).unwrap();
+            assert_eq!((answer[0], last), (0, true), "nobody takes files yet");
+            let ids = texts(&answer, 1);
+            assert_eq!(ids.len(), 3, "the batch and its entries");
+            machine.ask(&record(wire::KIND_CANCEL_OFFER, &ids[0], [0; 4]), 4096).unwrap();
+            assert_eq!(machine.ask(&record(wire::KIND_CANCEL_OFFER, &ids[0], [0; 4]), 4096), Err(Errno::ENOENT));
+            batches::tell_watcher();
+            assert_eq!(notified(), [9]);
+            let (events, _) = machine.piece(9, 4096).unwrap();
+            assert_eq!(events[..2], [wire::exchange::EVENT_SOURCE_RELEASED, 7]);
+            assert_eq!((events[9], word(&events, 10)), (wire::exchange::EVENT_SETTLED, 36));
+            assert_eq!(&events[14..50], &ids[0][..]);
+        }
+
+        device::open_events(1000, 1000).unwrap();
+        batches::on_consumer_open();
+        let answer = machine.ask(&whole, 4096).unwrap();
+        assert_eq!(answer[0], 1, "programs see it at once");
+    }
+
+    #[test]
+    fn a_failed_offer_leaves_nothing() {
+        let (_guard, mut machine) = exchange();
+        let good = entry(ENTRY_FILE, &[b"a"], 1, 1, b"");
+        let whole = offer(b"api", &[good.clone(), good.clone()]);
+        // One batch more than there can be shows that none stayed.
+        for _ in 0..=batches::MAX_BATCHES {
+            assert_eq!(machine.ask(&whole, 4096), Err(Errno::EEXIST), "two of one name");
+            assert_eq!(machine.begin(1, &offer(b"elsewhere", &[good.clone()])), Err(Errno::EINVAL));
+            assert_eq!(machine.begin(1, &offer(b"api", &[entry(ENTRY_FILE, &[b".."], 1, 1, b"")])), Err(Errno::EINVAL));
+            let mut cut = offer(b"api", &[good.clone()]);
+            cut[wire::HEADER_BYTES + 3] += 1;
+            assert_eq!(machine.begin(1, &cut), Err(Errno::EINVAL), "the last entry is not complete");
+            // The page went away in the middle.
+            machine.begin(1, &whole[..whole.len() - 9]).unwrap();
+            machine.requests.end(1);
+        }
+        assert!(machine.requests.requests.is_empty());
+        let many: Vec<_> = (0..=batches::MAX_ENTRIES)
+            .map(|index| entry(ENTRY_FILE, &[alloc::format!("f{index}").as_bytes()], 1, 1, b""))
+            .collect();
+        assert_eq!(machine.begin(1, &offer(b"api", &many)), Err(Errno::ENOSPC));
+        assert!(machine.begin(1, &offer(b"api", &many[1..])).unwrap());
+    }
+
+    #[test]
+    fn a_damaged_offer_is_refused_or_read_as_another() {
+        let (_guard, mut machine) = exchange();
+        let whole = offer(b"api", &[
+            entry(ENTRY_FILE, &[b"dir", b"a.txt"], 1, 3, b"text/plain"),
+            entry(ENTRY_STREAM, &[b"feed"], 2, 0, b""),
+        ]);
+        for at in 0..whole.len() {
+            for value in [0, 1, 0x80, 0xff] {
+                let mut damaged = whole.clone();
+                damaged[at] = value;
+                let result = machine.begin(1, &damaged);
+                if result == Ok(true) && let Ok((answer, _)) = machine.piece(1, 4096)
+                    && let [batch, _, _] = &texts(&answer, 1)[..]
+                {
+                    batches::cancel(&ids::parse(batch).unwrap()).unwrap();
+                }
+                machine.requests.end(1);
+            }
+        }
+        for _ in 0..batches::MAX_BATCHES {
+            assert!(machine.begin(1, &whole).unwrap(), "no batch stayed");
+            machine.requests.end(1);
+        }
+    }
+
+    #[test]
+    fn only_one_request_watches_the_exchange_and_it_hears_of_the_consumer_first() {
+        let (_guard, mut machine) = exchange();
+        let watch = record(wire::KIND_WATCH_EXCHANGE, b"", [0; 4]);
+        // What happened before is over.
+        batches::push_notification(batches::Notification::SourceReleased { source: 1 });
+        machine.begin(2, &watch).unwrap();
+        assert_eq!(machine.begin(3, &watch), Err(Errno::EBUSY));
+        assert!(activation::take_check(), "the kernel looks who takes files");
+        activation::decide(0, false, false, false);
+        let consumer = [wire::exchange::EVENT_CONSUMER, wire::exchange::CONSUMER_IDLE, 0, 0, 0, 0, 0, 0];
+        assert_eq!(machine.piece(2, 4096).unwrap(), (consumer.to_vec(), false));
+        assert_eq!(machine.ask(&record(wire::KIND_CONSUMER, b"", [0; 4]), 4096).unwrap(), consumer[1..]);
+        machine.requests.end(2);
+        machine.begin(3, &watch).unwrap();
+    }
+
+    fn feed(source: u64, bytes: &[u8], then: u64) -> Vec<u8> {
+        [record(wire::KIND_FEED_STREAM, b"", [source, bytes.len() as u64, then, 0]), bytes.to_vec()].concat()
+    }
+
+    #[test]
+    fn an_offered_stream_waits_for_room() {
+        let (_guard, mut machine) = exchange();
+        device::open_events(1000, 1000).unwrap();
+        let answer = machine.ask(&offer(b"api", &[entry(ENTRY_STREAM, &[b"feed"], 4, 0, b"")]), 4096).unwrap();
+        let mut path = batches::batch_path(&ids::parse(&texts(&answer, 1)[0]).unwrap());
+        path.extend_from_slice(b"/feed");
+        // SAFETY: tests that use pipes hold the exchange's guard.
+        let pipe = unsafe { crate::fifo::global_fifo_table() }.lookup(&path).unwrap();
+        let table = unsafe { crate::pipe::global_pipe_table() };
+        assert_eq!(machine.begin(6, &feed(4, b"early", wire::exchange::GOES_ON)), Err(Errno::EAGAIN), "nobody reads yet");
+        table.get_mut(pipe).unwrap().prepare_fifo_io().unwrap();
+        table.get_mut(pipe).unwrap().add_fifo_endpoint_ref(crate::pipe::FifoOpenSide::Reader);
+        table.get_mut(pipe).unwrap().publish_fifo_open(crate::pipe::FifoOpenSide::Reader);
+        assert_eq!(machine.piece_or_end(6), Ok((Vec::new(), true)));
+
+        let much = alloc::vec![b'x'; 70_000];
+        assert_eq!(machine.begin(6, &feed(4, &much, wire::exchange::ENDS)), Err(Errno::EAGAIN));
+        streams::collect();
+        notified();
+        assert_eq!(drain(pipe, 65_536).len(), 65_536);
+        streams::collect();
+        assert_eq!(notified(), [6]);
+        assert_eq!(machine.piece_or_end(6), Ok((Vec::new(), true)));
+        assert_eq!(drain(pipe, 65_536).len(), 5 + 70_000 - 65_536);
+        assert_eq!(machine.begin(6, &feed(4, b"late", wire::exchange::GOES_ON)), Err(Errno::EPIPE));
+        assert_eq!(machine.begin(6, &feed(5, b"x", wire::exchange::GOES_ON)), Err(Errno::ENOENT));
+        assert_eq!(machine.begin(6, &feed(4, b"x", 3)), Err(Errno::EINVAL));
+    }
+
     #[test]
     fn events_at_the_keyboard_come_in_pieces_of_any_size() {
         use wasm_posix_shared::host_input_wire::Record;
@@ -1264,7 +1597,7 @@ mod tests {
 
     #[test]
     fn a_damaged_record_is_refused() {
-        let mut machine = Machine::new();
+        let (_guard, mut machine) = exchange();
         let good = record(wire::KIND_READ_FILE, b"/file", [0, 11, 1, 0]);
         for length in 0..good.len() {
             assert_eq!(machine.ask(&good[..length], 4096), Err(Errno::EINVAL), "cut to {length}");
@@ -1318,6 +1651,15 @@ mod tests {
             (wire::KIND_TYPE, [100, 0, 1, 0]),
             (wire::KIND_RESIZE_TERMINAL, [100, 1 << 16, 80, 0]),
             (wire::KIND_RESIZE_TERMINAL, [100, 24, 1 << 16, 0]),
+            (wire::KIND_OFFER_FILES, [1, 0, 0, 0]),
+            (wire::KIND_CANCEL_OFFER, [0; 4]),
+            (wire::KIND_ACCEPT_OUTPUTS, [2, 0, 0, 0]),
+            (wire::KIND_READ_OUTPUT, [0, 1, 0, 0]),
+            (wire::KIND_OUTPUT_END, [0; 4]),
+            (wire::KIND_RELEASE_OUTPUT, [0; 4]),
+            (wire::KIND_FEED_STREAM, [1, 0, 3, 0]),
+            (wire::KIND_CONSUMER, [0, 0, 0, 1]),
+            (wire::KIND_WATCH_EXCHANGE, [1, 0, 0, 0]),
         ] {
             assert_eq!(machine.ask(&record(kind, b"", values), 4096), Err(Errno::EINVAL), "{kind} {values:?}");
         }
@@ -1335,6 +1677,11 @@ mod tests {
             [record(wire::KIND_GIVE_INPUT, b"", [100, 2, 1, 0]), b"ab".to_vec()].concat(),
             [record(wire::KIND_TYPE, b"", [100, 2, 0, 0]), b"ab".to_vec()].concat(),
             record(wire::KIND_RESIZE_TERMINAL, b"", [100, 24, 80, 0]),
+            record(wire::KIND_CANCEL_OFFER, b"0192f3a1-7c4e-7a2b-8f00-3c1d9e5b4a10", [0; 4]),
+            record(wire::KIND_READ_OUTPUT, b"0192f3a1-7c4e-7a2b-8f00-3c1d9e5b4a10", [0, 9, 0, 0]),
+            record(wire::KIND_RELEASE_OUTPUT, b"0192f3a1-7c4e-7a2b-8f00-3c1d9e5b4a10", [0; 4]),
+            [record(wire::KIND_FEED_STREAM, b"", [4, 2, 1, 0]), b"ab".to_vec()].concat(),
+            record(wire::KIND_WATCH_EXCHANGE, b"", [0; 4]),
         ] {
             for at in 0..good.len() {
                 for byte in 0..=u8::MAX {

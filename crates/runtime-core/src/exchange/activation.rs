@@ -6,22 +6,22 @@
 //! `posix_spawn` child. Linux's `call_usermodehelper` has the same shape.
 //!
 //! This module is the decision. It learns of events as they happen (a
-//! consumer opened or closed `events`, the agent was reaped, a launch failed)
-//! and asks the host to call back with the time ([`ActivationCheck`]); the
-//! host then calls `kernel_exchange_activate`, which runs [`decide`]. Time
-//! only matters there: the backoff after failures (250 ms, doubling, at most
-//! 5 s) and the reset once a consumer has been ready for 2 s.
+//! consumer opened or closed `events`, the agent was reaped, a launch failed),
+//! and the kernel runs [`decide`] when it next settles. Time only matters
+//! there: the backoff after failures (250 ms, doubling, at most 5 s), at whose
+//! end the kernel decides again, and the reset once a consumer has been ready
+//! for 2 s.
 //!
 //! The agent's parent is the synthetic init, which reaps it at once (init's
 //! SIGCHLD is ignored); the reap reports its status here.
-//!
-//! [`ActivationCheck`]: super::batches::Notification::ActivationCheck
 
 use core::cell::UnsafeCell;
 use core::hint::spin_loop;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use super::batches::{self, Notification};
+use crate::process::{HostIO, Process};
+use crate::wait_queue::MonotonicNs;
 
 /// The platform–image contract: an executable here means the machine accepts
 /// files.
@@ -80,6 +80,8 @@ pub enum Decision {
 
 struct State {
     mode: Mode,
+    /// [`decide`] has to look again.
+    check: bool,
     /// The agent the kernel launched last, until it is reaped.
     agent: Option<u32>,
     /// Launched and not yet seen to open `events`.
@@ -97,13 +99,16 @@ struct State {
     closed_pending: bool,
     last_failure: Option<Failure>,
     available: bool,
-    reported: Option<(ConsumerState, Mode, Option<Failure>)>,
+    reported: Option<Report>,
 }
+
+type Report = (ConsumerState, Mode, Option<Failure>);
 
 impl State {
     const fn new() -> Self {
         State {
             mode: Mode::Off,
+            check: false,
             agent: None,
             starting: false,
             failures: 0,
@@ -117,6 +122,19 @@ impl State {
             reported: None,
         }
     }
+
+    fn describe(&self, consumer_present: bool, decision: Decision) -> Report {
+        let consumer = if consumer_present {
+            ConsumerState::Ready
+        } else if self.starting || decision == Decision::Launch || self.backoff_until.is_some() {
+            ConsumerState::Starting
+        } else if self.mode == Mode::OnDemand && !self.available {
+            ConsumerState::Unavailable
+        } else {
+            ConsumerState::Idle
+        };
+        (consumer, self.mode, self.last_failure)
+    }
 }
 
 struct Global {
@@ -129,7 +147,7 @@ unsafe impl Sync for Global {}
 
 static GLOBAL: Global = Global { locked: AtomicBool::new(false), state: UnsafeCell::new(State::new()) };
 
-/// Lock order: this, then batches (notifications are pushed under it).
+/// Lock order: batches, then this.
 fn with<R>(f: impl FnOnce(&mut State) -> R) -> R {
     while GLOBAL
         .locked
@@ -159,9 +177,50 @@ pub fn mode() -> Mode {
     with(|state| state.mode)
 }
 
-/// Ask the host for a decision soon: something activation depends on changed.
+/// Something that activation depends on changed. The kernel decides when it
+/// next settles.
 pub fn request_check() {
-    batches::push_notification(Notification::ActivationCheck);
+    with(|state| state.check = true);
+    super::mark_due();
+}
+
+pub fn take_check() -> bool {
+    with(|state| core::mem::take(&mut state.check))
+}
+
+/// Somebody new wants to know who takes files.
+pub fn report_again() {
+    with(|state| state.reported = None);
+    request_check();
+}
+
+/// When the kernel has to decide again although nothing happened.
+pub fn next_deadline() -> Option<MonotonicNs> {
+    with(|state| state.backoff_until).map(|ms| MonotonicNs::try_from(ms).unwrap_or(MonotonicNs::MAX).saturating_mul(1_000_000))
+}
+
+pub fn expire(now: MonotonicNs) {
+    if next_deadline().is_some_and(|deadline| deadline <= now) {
+        request_check();
+    }
+}
+
+/// Whether an executable is at the agent path: ordinary path resolution and
+/// exec permission, as root, from `/`.
+pub fn agent_available(init: &Process, host: &mut dyn HostIO) -> bool {
+    crate::syscalls::inspect_namespace_stat(init, host, AGENT_PATH, true)
+        .and_then(|stat| crate::syscalls::check_prepared_exec_stat(init, &stat))
+        .is_ok()
+}
+
+/// Who takes files now.
+pub fn consumer(init: &Process, host: &mut dyn HostIO) -> Report {
+    let available = agent_available(init, host);
+    let present = super::device::consumer_present();
+    with(|state| {
+        state.available = available;
+        state.describe(present, Decision::Nothing)
+    })
 }
 
 /// A consumer opened `events`.
@@ -257,9 +316,7 @@ pub fn decide(now_ms: u64, agent_available: bool, awaiting_consumer: bool, consu
         }
         if state.backoff_pending {
             state.backoff_pending = false;
-            let delay = backoff_ms(state.failures);
-            state.backoff_until = Some(now_ms + delay);
-            batches::push_notification(Notification::ActivationTimer { delay_ms: delay as u32 });
+            state.backoff_until = Some(now_ms + backoff_ms(state.failures));
         }
         if state.backoff_until.is_some_and(|until| now_ms >= until) {
             state.backoff_until = None;
@@ -275,32 +332,13 @@ pub fn decide(now_ms: u64, agent_available: bool, awaiting_consumer: bool, consu
         } else {
             Decision::Nothing
         };
-        (decision, current(state, consumer_present, decision))
+        let report = state.describe(consumer_present, decision);
+        (decision, (state.reported.replace(report) != Some(report)).then_some(report))
     });
     if let Some((consumer, mode, failure)) = report {
         batches::push_notification(Notification::ConsumerState { state: consumer, mode, failure });
     }
     decision
-}
-
-/// The state to report, if it changed since the last report.
-fn current(state: &mut State, consumer_present: bool, decision: Decision) -> Option<(ConsumerState, Mode, Option<Failure>)> {
-    let consumer = if consumer_present {
-        ConsumerState::Ready
-    } else if state.starting || decision == Decision::Launch || state.backoff_until.is_some() {
-        ConsumerState::Starting
-    } else if state.mode == Mode::OnDemand && !state.available {
-        ConsumerState::Unavailable
-    } else {
-        ConsumerState::Idle
-    };
-    let now = (consumer, state.mode, state.last_failure);
-    if state.reported == Some(now) {
-        None
-    } else {
-        state.reported = Some(now);
-        Some(now)
-    }
 }
 
 /// Forget everything. Kernel teardown and tests.
@@ -317,8 +355,12 @@ mod tests {
     fn reports() -> alloc::vec::Vec<Notification> {
         take_notifications()
             .into_iter()
-            .filter(|note| matches!(note, Notification::ConsumerState { .. } | Notification::ActivationTimer { .. }))
+            .filter(|note| matches!(note, Notification::ConsumerState { .. }))
             .collect()
+    }
+
+    fn backoff_after(now_ms: u64) -> u64 {
+        next_deadline().unwrap() as u64 / 1_000_000 - now_ms
     }
 
     #[test]
@@ -362,15 +404,14 @@ mod tests {
             launched(pid);
             on_reaped(pid, 1, 0);
             assert_eq!(decide(now, true, true, false), Decision::Nothing, "backing off");
-            let delay = reports()
-                .into_iter()
-                .find_map(|note| match note {
-                    Notification::ActivationTimer { delay_ms } => Some(delay_ms),
-                    _ => None,
-                })
-                .unwrap();
+            let delay = backoff_after(now);
+            take_check();
+            expire(next_deadline().unwrap() - 1);
+            assert!(!take_check(), "not before");
+            expire(next_deadline().unwrap());
+            assert!(take_check(), "the kernel looks again by itself");
             delays.push(delay);
-            now += u64::from(delay);
+            now += delay;
         }
         assert_eq!(delays, [250, 500, 1000, 2000, 4000, 5000, 5000]);
 
@@ -386,7 +427,7 @@ mod tests {
         launched(21);
         on_launch_failed(21, 8);
         decide(now + READY_RESET_MS, true, true, false);
-        assert!(reports().contains(&Notification::ActivationTimer { delay_ms: 250 }));
+        assert_eq!(backoff_after(now + READY_RESET_MS), 250);
         reset();
     }
 
@@ -420,7 +461,7 @@ mod tests {
         launched(51);
         on_reaped(51, 1, 0);
         decide(now, true, true, false);
-        assert!(reports().contains(&Notification::ActivationTimer { delay_ms: 250 }));
+        assert_eq!(backoff_after(now), 250);
         reset();
     }
 

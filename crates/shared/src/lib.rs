@@ -915,6 +915,89 @@ pub mod machine_request_wire {
     /// ENXIO if the agent went away with it.
     pub const KIND_NEXT_SELECTION: u32 = 22;
 
+    /// Offer files to the machine's exchange, all or none of them. The name says
+    /// where they come from (`drop`, `picker`, `paste`, `share` or `api`), and
+    /// value 1 how many bytes follow: for each file a `u32` length and an entry
+    /// (see [`exchange`]). The answer has a byte, 1 if programs see the batch
+    /// already or 0 if it waits for one that takes it, and then the number of
+    /// the batch and of each entry as text, each behind a `u32` length. ENXIO
+    /// if nothing in the machine could ever take files.
+    pub const KIND_OFFER_FILES: u32 = 24;
+    /// Take back the batch `name`.
+    pub const KIND_CANCEL_OFFER: u32 = 25;
+    /// Whether somebody takes what programs publish (value 0 is 1) or not.
+    pub const KIND_ACCEPT_OUTPUTS: u32 = 26;
+    /// Read what a program published as `name`, from the offset in value 0, up
+    /// to as many bytes as value 1 says. If it is a stream, the offset is 0 and
+    /// the answer has what the program wrote since the last request. It comes
+    /// when there is something, and is empty after the end.
+    pub const KIND_READ_OUTPUT: u32 = 27;
+    /// How the program ended the stream `name`, as text. ENODATA if it did not
+    /// say.
+    pub const KIND_OUTPUT_END: u32 = 28;
+    /// Nobody needs the output `name` any more.
+    pub const KIND_RELEASE_OUTPUT: u32 = 29;
+    /// More bytes for the offered stream that has the number in value 0: value 1
+    /// says how many follow. After them the stream goes on ([`exchange::GOES_ON`]),
+    /// has ended or has failed (value 2). The answer comes when all of them are
+    /// in its pipe. ENOENT when no program can read it any more.
+    pub const KIND_FEED_STREAM: u32 = 30;
+    /// Who takes the files that are offered: the answer is an
+    /// [`exchange::EVENT_CONSUMER`] without its first byte.
+    pub const KIND_CONSUMER: u32 = 31;
+    /// Tell what happens to offers and outputs ([`exchange`]). The answer goes
+    /// on until the host ends it. It begins with who takes files. There is one
+    /// such request at a time (EBUSY).
+    pub const KIND_WATCH_EXCHANGE: u32 = 32;
+
+    /// Files into and out of a machine. All numbers are little-endian, and a
+    /// text has a `u32` length before it.
+    pub mod exchange {
+        /// An entry of an offer: a byte ([`ENTRY_FILE`] or another), the number
+        /// that the owner gave its source (`u64`), its size (`u64`, 0 unless it
+        /// is a file), its time in milliseconds (`i64`), its place in the offer
+        /// (`u32`), the count of its path's parts (`u32`) and each of them, and
+        /// its type, its address and its original name, which are empty if there
+        /// is none.
+        pub const ENTRY_FILE: u8 = 1;
+        pub const ENTRY_DIRECTORY: u8 = 2;
+        pub const ENTRY_STREAM: u8 = 3;
+
+        pub const GOES_ON: u64 = 0;
+        pub const ENDS: u64 = 1;
+        pub const FAILS: u64 = 2;
+
+        /// Each event begins with its byte. Programs see the batch (text) now.
+        pub const EVENT_COMMITTED: u8 = 1;
+        /// The batch (text) is over: a byte that says why, and its last status.
+        pub const EVENT_SETTLED: u8 = 2;
+        pub const SETTLED_REMOVED: u8 = 1;
+        pub const SETTLED_DISCARDED: u8 = 2;
+        pub const SETTLED_CANCELLED: u8 = 3;
+        /// The program that takes the batch (text) says how far it is (text).
+        pub const EVENT_STATUS: u8 = 3;
+        /// Nothing in the machine reads source `u64` any more.
+        pub const EVENT_SOURCE_RELEASED: u8 = 4;
+        /// A program published something: its number (text), a byte, 1 for a
+        /// stream, its size (`u64`), its name, its type or an empty text, and
+        /// the count (`u32`) and the numbers of what it was made from.
+        pub const EVENT_OUTPUT_PUBLISHED: u8 = 5;
+        /// A program took that output (text) back.
+        pub const EVENT_OUTPUT_WITHDRAWN: u8 = 6;
+        /// Who takes files: a `CONSUMER_*` byte, a byte that is 1 if the kernel
+        /// starts the agent when it is needed, and why it could not the last
+        /// time: a `FAILURE_*` byte and a number (`i32`).
+        pub const EVENT_CONSUMER: u8 = 7;
+        pub const CONSUMER_UNAVAILABLE: u8 = 1;
+        pub const CONSUMER_IDLE: u8 = 2;
+        pub const CONSUMER_STARTING: u8 = 3;
+        pub const CONSUMER_READY: u8 = 4;
+        pub const FAILURE_NONE: u8 = 0;
+        pub const FAILURE_EXIT: u8 = 1;
+        pub const FAILURE_SIGNAL: u8 = 2;
+        pub const FAILURE_ERRNO: u8 = 3;
+    }
+
     pub const CHANGED: u8 = 1;
     pub const REMOVED: u8 = 2;
 }
@@ -3774,7 +3857,9 @@ pub mod abi {
     ///     `kernel_direct_cancel_task` is gone.
     /// 175: the kernel says what the end of a thread's Worker means
     ///     (`kernel_worker_left`).
-    pub const HOST_ADAPTER_VERSION: u32 = 175;
+    /// 176: requests of the exchange are records too, and the kernel starts its
+    ///     agent itself (`kernel_exchange_activate` and 15 others are gone).
+    pub const HOST_ADAPTER_VERSION: u32 = 176;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;
@@ -3931,26 +4016,10 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_disk_reply"),
         HostAdapterKernelExport::required("kernel_disk_stop"),
         HostAdapterKernelExport::required("kernel_drain_wait_completions"),
-        HostAdapterKernelExport::required("kernel_exchange_activate"),
-        HostAdapterKernelExport::required("kernel_exchange_add_entry"),
-        HostAdapterKernelExport::required("kernel_exchange_begin"),
-        HostAdapterKernelExport::required("kernel_exchange_cancel"),
-        HostAdapterKernelExport::required("kernel_exchange_commit"),
         HostAdapterKernelExport::required("kernel_exchange_configure"),
         HostAdapterKernelExport::required("kernel_exchange_configure_activation"),
-        HostAdapterKernelExport::required("kernel_exchange_consumer_present"),
-        HostAdapterKernelExport::required("kernel_exchange_drain_notifications"),
         HostAdapterKernelExport::required("kernel_exchange_init"),
-        HostAdapterKernelExport::required("kernel_exchange_output_end"),
-        HostAdapterKernelExport::required("kernel_exchange_read_output"),
-        HostAdapterKernelExport::required("kernel_exchange_release_output"),
-        HostAdapterKernelExport::required("kernel_exchange_set_listener"),
         HostAdapterKernelExport::required("kernel_exchange_source_answered"),
-        HostAdapterKernelExport::required("kernel_exchange_stream_end"),
-        HostAdapterKernelExport::required("kernel_exchange_stream_push"),
-        HostAdapterKernelExport::required("kernel_exchange_stream_read"),
-        HostAdapterKernelExport::required("kernel_exchange_stream_start"),
-        HostAdapterKernelExport::required("kernel_exchange_take_pending"),
         HostAdapterKernelExport::required("kernel_exec_linked_libraries"),
         HostAdapterKernelExport::required("kernel_exec_request_read"),
         HostAdapterKernelExport::required("kernel_exec_request_resolve_image"),

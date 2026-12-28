@@ -46,17 +46,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_drain_wait_completions",
   "kernel_drain_wakeup_events",
   "kernel_epoll_wake_indices",
-  "kernel_exchange_add_entry",
-  "kernel_exchange_begin",
-  "kernel_exchange_cancel",
-  "kernel_exchange_commit",
-  "kernel_exchange_drain_notifications",
-  "kernel_exchange_output_end",
-  "kernel_exchange_read_output",
-  "kernel_exchange_release_output",
-  "kernel_exchange_stream_push",
-  "kernel_exchange_stream_read",
-  "kernel_exchange_stream_start",
   "kernel_launch_first",
   "kernel_exec_linked_libraries",
   "kernel_exec_request_read",
@@ -165,7 +154,6 @@ const REQUIRED_POINTER_3 = Object.freeze([3] as const);
 const REQUIRED_POINTER_5 = Object.freeze([5] as const);
 const REQUIRED_POINTER_3_5 = Object.freeze([3, 5] as const);
 const REQUIRED_POINTER_0_2 = Object.freeze([0, 2] as const);
-const REQUIRED_POINTER_0_4 = Object.freeze([0, 4] as const);
 const REQUIRED_POINTER_4 = Object.freeze([4] as const);
 const REQUIRED_POINTER_7 = Object.freeze([7] as const);
 const REQUIRED_POINTER_11 = Object.freeze([11] as const);
@@ -224,12 +212,6 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_library_variant_admit":
     case "kernel_truncate":
     case "kernel_uname":
-    case "kernel_exchange_cancel":
-    case "kernel_exchange_commit":
-    case "kernel_exchange_drain_notifications":
-    case "kernel_exchange_release_output":
-    case "kernel_exchange_stream_push":
-    case "kernel_exchange_stream_start":
       return REQUIRED_POINTER_0;
     case "kernel_rootfs_storage_digest":
       // the slot at arg 0, the digest out at arg 1.
@@ -243,17 +225,6 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_syscall_history":
       // the pid at arg 0, the history text out at arg 1.
       return REQUIRED_POINTER_1;
-    case "kernel_exchange_output_end":
-    case "kernel_exchange_stream_read":
-      // the ID at arg 0, the buffer out at arg 2.
-      return REQUIRED_POINTER_0_2;
-    case "kernel_exchange_add_entry":
-    case "kernel_exchange_begin":
-      // input bytes at arg 0, the 16-byte ID out at arg 2.
-      return REQUIRED_POINTER_0_2;
-    case "kernel_exchange_read_output":
-      // the ID at arg 0, the data buffer at arg 4.
-      return REQUIRED_POINTER_0_4;
     case "kernel_rootfs_lazy_resource_limits":
       return REQUIRED_POINTER_1;
     case "kernel_fork_launch":
@@ -335,17 +306,6 @@ function isKernelScratchExportName(
     case "kernel_drain_wait_completions":
     case "kernel_drain_wakeup_events":
     case "kernel_epoll_wake_indices":
-    case "kernel_exchange_add_entry":
-    case "kernel_exchange_begin":
-    case "kernel_exchange_cancel":
-    case "kernel_exchange_commit":
-    case "kernel_exchange_drain_notifications":
-    case "kernel_exchange_output_end":
-    case "kernel_exchange_read_output":
-    case "kernel_exchange_release_output":
-    case "kernel_exchange_stream_push":
-    case "kernel_exchange_stream_read":
-    case "kernel_exchange_stream_start":
     case "kernel_launch_first":
     case "kernel_exec_request_resolve_image":
     case "kernel_exec_linked_libraries":

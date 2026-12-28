@@ -1145,6 +1145,15 @@ impl Parks {
         self.end_wait_for(WakeSource::GroupCall { group, token }, 0, wire::FLAG_CONTINUED)
     }
 
+    /// The kernel launches a program for which nobody waits. The host hears that
+    /// it has something to do.
+    pub fn tell_of_launch(&mut self) {
+        self.undrained = true;
+        self.completions.push_back(Completion {
+            generation: 0, pid: 0, tid: 0, value: 0, flags: wire::FLAG_LAUNCH, remainder: None,
+        });
+    }
+
     /// The call that waits for operation `token` of `group` waits for program
     /// `id` to start from now on. The host hears that it has something to do.
     pub fn turn_into_launch(&mut self, group: u32, token: u64, id: u64) -> Result<(), Errno> {

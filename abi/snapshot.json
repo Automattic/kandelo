@@ -2596,7 +2596,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 175,
+      "required_host_adapter_version": 176,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2799,26 +2799,10 @@
       "kernel_disk_reply",
       "kernel_disk_stop",
       "kernel_drain_wait_completions",
-      "kernel_exchange_activate",
-      "kernel_exchange_add_entry",
-      "kernel_exchange_begin",
-      "kernel_exchange_cancel",
-      "kernel_exchange_commit",
       "kernel_exchange_configure",
       "kernel_exchange_configure_activation",
-      "kernel_exchange_consumer_present",
-      "kernel_exchange_drain_notifications",
       "kernel_exchange_init",
-      "kernel_exchange_output_end",
-      "kernel_exchange_read_output",
-      "kernel_exchange_release_output",
-      "kernel_exchange_set_listener",
       "kernel_exchange_source_answered",
-      "kernel_exchange_stream_end",
-      "kernel_exchange_stream_push",
-      "kernel_exchange_stream_read",
-      "kernel_exchange_stream_start",
-      "kernel_exchange_take_pending",
       "kernel_exec_linked_libraries",
       "kernel_exec_request_read",
       "kernel_exec_request_resolve_image",
@@ -2922,7 +2906,7 @@
       "offset": 65608,
       "rewriter_version": 1
     },
-    "version": 175,
+    "version": 176,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4517,31 +4501,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_exchange_activate",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_exchange_add_entry",
-      "signature": "(i32,i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_exchange_begin",
-      "signature": "(i32,i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_exchange_cancel",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_exchange_commit",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_exchange_configure",
       "signature": "(i32,i32) -> (i32)"
     },
@@ -4552,68 +4511,13 @@
     },
     {
       "kind": "func",
-      "name": "kernel_exchange_consumer_present",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_exchange_drain_notifications",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_exchange_init",
       "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",
-      "name": "kernel_exchange_output_end",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_exchange_read_output",
-      "signature": "(i32,i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_exchange_release_output",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_exchange_set_listener",
-      "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_exchange_source_answered",
       "signature": "() -> ()"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_exchange_stream_end",
-      "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_exchange_stream_push",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_exchange_stream_read",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_exchange_stream_start",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_exchange_take_pending",
-      "signature": "() -> (i32)"
     },
     {
       "kind": "func",
@@ -6530,20 +6434,63 @@
       "st_size": 32,
       "st_uid": 24
     },
+    "exchange": {
+      "consumers": {
+        "idle": 2,
+        "ready": 4,
+        "starting": 3,
+        "unavailable": 1
+      },
+      "ends": 1,
+      "entries": {
+        "directory": 2,
+        "file": 1,
+        "stream": 3
+      },
+      "events": {
+        "committed": 1,
+        "consumer": 7,
+        "outputPublished": 5,
+        "outputWithdrawn": 6,
+        "settled": 2,
+        "sourceReleased": 4,
+        "status": 3
+      },
+      "fails": 2,
+      "failures": {
+        "errno": 3,
+        "exit": 1,
+        "signal": 2
+      },
+      "goesOn": 0,
+      "settled": {
+        "cancelled": 3,
+        "discarded": 2,
+        "removed": 1
+      }
+    },
     "headerBytes": 40,
     "kind": 0,
     "kinds": {
+      "acceptOutputs": 26,
+      "cancelOffer": 25,
+      "consumer": 31,
       "describeFile": 1,
+      "feedStream": 30,
       "forkCount": 11,
       "giveInput": 16,
       "kernelMemory": 13,
       "listDirectory": 2,
       "listProcesses": 9,
       "nextSelection": 22,
+      "offerFiles": 24,
       "offerText": 21,
+      "outputEnd": 28,
       "prepareDirectory": 6,
       "processMaps": 10,
       "readFile": 3,
+      "readOutput": 27,
+      "releaseOutput": 29,
       "removeFile": 7,
       "reportDisplay": 20,
       "reportInput": 19,
@@ -6554,6 +6501,7 @@
       "traceSyscalls": 15,
       "type": 17,
       "watch": 8,
+      "watchExchange": 32,
       "writeFile": 5
     },
     "last": 1073741824,

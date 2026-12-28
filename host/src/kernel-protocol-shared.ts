@@ -22,7 +22,7 @@ import type { GpuDeviceState } from "./kgpu/kgpu-host";
 import type { RemoteSegmentPeer, SegmentPort } from "./networking/remote-segment-port";
 
 import type {
-  ExchangeNotificationsMessage, ExchangeRangeMessage, ExchangeRangeRequestMessage, ExchangeRequestMessage,
+  ExchangeRangeMessage, ExchangeRangeRequestMessage,
 } from "./exchange-host";
 import type { HostDiagnosticMessage } from "./host-diagnostic";
 import type { MachineAnswerMessage, MachineRequestEndMessage, MachineRequestMessage } from "./machine-request";
@@ -286,7 +286,6 @@ export interface DestroyProgressMessage {
 
 /** What a page or an embedder can ask of a machine on either host. */
 export type SharedToWorker =
-  | ExchangeRequestMessage
   | MachineRequestMessage
   | MachineRequestEndMessage
   | ExchangeRangeMessage
@@ -316,7 +315,6 @@ export type SharedToWorker =
 export type SharedToOwner =
   | SharedPortMessage
   | ExchangeRangeRequestMessage
-  | ExchangeNotificationsMessage
   | ResponseMessage
   | MachineAnswerMessage
   | ProcessGenerationEventMessage
