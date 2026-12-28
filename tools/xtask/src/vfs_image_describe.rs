@@ -32,10 +32,11 @@ use std::path::Path;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
+use crate::vfs_image_build::image_file::{ImageFile, no_source, work_disk};
+use runtime_core::block_source::BlockSource;
 use runtime_core::{image_reader::{ImageReader, file_type}, kifs_v3::ROOT_INODE};
 use wasm_posix_shared::Errno;
 
-const ZSTD_MAGIC: [u8; 4] = [0x28, 0xb5, 0x2f, 0xfd];
 
 #[derive(Serialize)]
 pub struct ImageDescription {
@@ -122,20 +123,8 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Decompress when the file is zstd-wrapped, otherwise take it as-is. A raw
-/// container is accepted so an intermediate can be inspected without a
-/// compression round trip.
-pub(crate) fn load_container(path: &Path) -> Result<Vec<u8>, String> {
-    let raw = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    if raw.len() >= 4 && raw[..4] == ZSTD_MAGIC {
-        zstd::decode_all(&raw[..]).map_err(|e| format!("{}: zstd decode: {e}", path.display()))
-    } else {
-        Ok(raw)
-    }
-}
-
 pub fn describe(path: &Path) -> Result<ImageDescription, String> {
-    let image = load_container(path)?;
+    let image = ImageFile::open(path)?;
     describe_container(&image, &path.display().to_string())
 }
 
@@ -145,7 +134,10 @@ pub fn describe(path: &Path) -> Result<ImageDescription, String> {
 /// built in-process. A gate that is only reachable through the filesystem can
 /// only be tested against artifacts that already exist, which is the wrong way
 /// round for a gate whose job is to notice a change.
-pub fn describe_container(image: &[u8], label: &str) -> Result<ImageDescription, String> {
+pub fn describe_container(
+    image: &(impl BlockSource + ?Sized),
+    label: &str,
+) -> Result<ImageDescription, String> {
     let fs = ImageReader::open(&image).map_err(|e| match e {
         Errno::EOPNOTSUPP => {
             format!("{label}: this image is in a format from before KIFS v3, which Kandelo no longer reads; rebuild it")
@@ -212,7 +204,7 @@ fn spell_source_path(bytes: &[u8]) -> String {
 }
 
 fn walk(
-    fs: &ImageReader<'_, &[u8]>,
+    fs: &ImageReader<'_, impl BlockSource>,
     ino: u64,
     prefix: &str,
     entries: &mut Vec<Entry>,
@@ -269,7 +261,7 @@ fn walk(
 }
 
 fn digest_file(
-    fs: &ImageReader<'_, &[u8]>,
+    fs: &ImageReader<'_, impl BlockSource>,
     ino: u64,
     size: u64,
     path: &str,
@@ -297,26 +289,10 @@ fn digest_file(
 /// asking an easier question than the first load asked. `what` names which load
 /// failed, because "the image will not load" and "the image this kernel just
 /// wrote will not load" are different bugs with the same errno.
-fn load_into_kernel(bytes: &[u8], what: &str) -> Result<usize, String> {
-    runtime_core::rootfs::load_image(bytes.len() as u64, |req, dst| match req {
-        runtime_core::rootfs::ByteReq::Image { offset } => {
-            let start = usize::try_from(offset).map_err(|_| Errno::EINVAL)?;
-            if start >= bytes.len() {
-                return Ok(0);
-            }
-            let end = core::cmp::min(start.saturating_add(dst.len()), bytes.len());
-            let n = end - start;
-            dst[..n].copy_from_slice(&bytes[start..end]);
-            Ok(n)
-        }
-        // A load walks structure, never content. Anything else means the walk
-        // reached for bytes it should not need, and saying so is more useful
-        // than serving them. No test reaches this arm, because a load requests
-        // only `Image`; it stays as the guard that would fire if a load ever
-        // did reach for content.
-        _ => Err(Errno::ENOSYS),
-    })
-    .map_err(|e| format!("{what}: {e:?}"))
+fn load_into_kernel(image: &ImageFile, what: &str) -> Result<usize, String> {
+    let work = work_disk(Path::new("."))?;
+    runtime_core::rootfs::build_from_image(work, image.storage())
+        .map_err(|e| format!("{what}: {e:?}"))
 }
 
 /// Load a real image into the kernel, export it, load the export back, and
@@ -331,28 +307,21 @@ fn load_into_kernel(bytes: &[u8], what: &str) -> Result<usize, String> {
 /// (an export assigns its own) and container fields (an export chooses its own
 /// capacity). It is not byte equality, and must not be.
 fn roundtrip(path: &Path, out: Option<&Path>) -> Result<(), String> {
-    // `load_container` already handles the `.kandelo-disk` every production image
-    // but the rootfs ships as; reusing it rather than writing a second reader
-    // keeps one answer to "what is an image file".
-    let original = load_container(path)?;
-    println!("{}: {} bytes decoded", path.display(), original.len());
+    let original = ImageFile::open(path)?;
+    println!("{}: {} bytes decoded", path.display(), original.length()?);
     println!("  loading into the kernel");
 
-    // The kernel reads its own image through a positioned byte source; here
-    // that source is the file we just read.
     let entries = load_into_kernel(&original, "load failed")
         .map_err(|e| format!("{}: {e}", path.display()))?;
     println!("  loaded {entries} entries");
 
-    let mut exported = crate::vfs_image_build::MemoryVolume::default();
-    let source = crate::vfs_image_build::compose::image_source(&original);
-    runtime_core::rootfs::export_volume(&mut exported, None, source)
+    let exported = ImageFile::create(out.unwrap_or(Path::new(".")))?;
+    runtime_core::rootfs::export_volume(exported.storage(), None, no_source)
         .map_err(|e| format!("export failed: {e:?}"))?;
-    let exported = exported.0;
-    println!("  exported {} bytes", exported.len());
+    println!("  exported {} bytes", exported.length()?);
 
     if let Some(out) = out {
-        std::fs::write(out, &exported).map_err(|e| format!("{}: {e}", out.display()))?;
+        exported.clone().save(out, false, |_| Ok(()))?;
         println!("  wrote the exported image to {}", out.display());
     }
 
@@ -534,7 +503,7 @@ pub(crate) fn print_stdout(text: &str) -> Result<(), String> {
 }
 
 /// The human-readable form: a metadata line, then aligned rows sorted by path.
-fn describe_table(image: &[u8], label: &str) -> Result<String, String> {
+fn describe_table(image: &(impl BlockSource + ?Sized), label: &str) -> Result<String, String> {
     let desc = describe_container(image, label)?;
     let root = ImageReader::open(&image)
         .and_then(|fs| fs.stat(ROOT_INODE))
@@ -604,7 +573,7 @@ fn describe_table(image: &[u8], label: &str) -> Result<String, String> {
 }
 
 #[cfg(test)]
-pub(crate) fn describe_table_for_test(image: &[u8]) -> String {
+pub(crate) fn describe_table_for_test(image: &(impl BlockSource + ?Sized)) -> String {
     describe_table(image, "test image").unwrap()
 }
 
@@ -734,10 +703,10 @@ mod tests {
         rootfs::symlink(b"../hello.txt", b"/dir/link", 0, 0).unwrap();
         rootfs::set_image_capacity(CEILING).unwrap();
         rootfs::set_export_timestamp(Some(0)).unwrap();
-        let mut image = crate::vfs_image_build::MemoryVolume::default();
-        rootfs::export_volume(&mut image, None, none).unwrap();
+        let image = ImageFile::from_bytes(b"");
+        rootfs::export_volume(image.storage(), None, none).unwrap();
         rootfs::reset();
-        image.0
+        image.bytes()
     }
 
     const CEILING: u64 = 512 * 1024;

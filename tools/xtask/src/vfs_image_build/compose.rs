@@ -5,6 +5,7 @@ use super::{
 };
 use super::{
     eager_budget::{Budget, EagerContent},
+    image_file::{ImageFile, no_source, work_disk},
     lazy_state::LazyState,
 };
 use runtime_core::rootfs::{self, ByteReq};
@@ -12,7 +13,6 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::{self, BufRead, Read};
 use std::path::Path;
 use wasm_posix_shared::{Errno, KANDELO_REFERENCE_EPOCH_SECONDS, WasmStat, mode};
 
@@ -55,42 +55,6 @@ impl Selection {
 // Same limit as the host's image transport.
 const MAX_IMAGE_BYTES: u64 = (1 << 30) + 3 * (16 << 20) + (64 << 10) + 32;
 
-fn read_image_bytes(input: impl Read) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    input.take(MAX_IMAGE_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_IMAGE_BYTES {
-        return Err(io::Error::other("base image exceeds the size limit"));
-    }
-    Ok(bytes)
-}
-
-fn decode_image(mut input: impl BufRead) -> io::Result<Vec<u8>> {
-    if input.fill_buf()?.starts_with(&[0x28, 0xb5, 0x2f, 0xfd]) {
-        let mut decoder = zstd::stream::Decoder::with_buffer(input)?;
-        decoder.window_log_max(30)?;
-        read_image_bytes(decoder)
-    } else {
-        read_image_bytes(input)
-    }
-}
-
-pub(super) fn read_disk(
-    path: &Path,
-    bind_shell: bool,
-) -> Result<(Vec<u8>, Option<derived::BaseImage>), String> {
-    let read = || {
-        let file = fs::File::open(path)?;
-        if bind_shell {
-            let encoded = read_image_bytes(file)?;
-            let base_image = derived::BaseImage::new(&encoded);
-            Ok((decode_image(encoded.as_slice())?, Some(base_image)))
-        } else {
-            Ok((decode_image(io::BufReader::new(file))?, None))
-        }
-    };
-    read().map_err(|error: io::Error| format!("{}: {error}", path.display()))
-}
-
 pub(super) struct Inputs<'a> {
     pub(super) source_tree: &'a Path,
     pub(super) repo: &'a Path,
@@ -108,6 +72,8 @@ pub(super) struct Export<'a> {
     pub(super) metadata: Metadata<'a>,
     pub(super) eager_budget: Option<(&'a Path, &'a Budget)>,
     pub(super) timestamp: u64,
+    /// Where the image will be. Work files are made on the same disk.
+    pub(super) output: &'a Path,
 }
 
 pub(super) enum Metadata<'a> {
@@ -332,7 +298,7 @@ pub(super) fn run(
     output: Export<'_>,
     selection: Option<&Path>,
     artifacts: &BTreeMap<String, std::path::PathBuf>,
-) -> Result<(Vec<u8>, Option<EagerContent>), String> {
+) -> Result<(ImageFile, Option<EagerContent>), String> {
     let selection = selection.map(Selection::load).transpose()?;
     let mut stages = Vec::new();
     for manifest in manifests {
@@ -383,7 +349,7 @@ pub(super) fn assemble(
     mut stages: Vec<Vec<Entry>>,
     inputs: Inputs<'_>,
     output: Export<'_>,
-) -> Result<(Vec<u8>, Option<EagerContent>), String> {
+) -> Result<(ImageFile, Option<EagerContent>), String> {
     let derived = matches!(output.metadata, Metadata::ShellDerived);
     if base.is_none() && has_archive_replacement(&stages) {
         return Err("replaces_archive= requires an imported base image".into());
@@ -396,10 +362,12 @@ pub(super) fn assemble(
     {
         return Err("remove requires an imported base image".into());
     }
-    let (disk, identity) = base
-        .map(|path| read_disk(path, derived))
-        .transpose()?
-        .unwrap_or_default();
+    let base = base.map(|path| Ok::<_, String>((path, ImageFile::open(path)?))).transpose()?;
+    let identity = base
+        .as_ref()
+        .filter(|_| derived)
+        .map(|(path, _)| derived::BaseImage::of(path))
+        .transpose()?;
     rootfs::set_now(KANDELO_REFERENCE_EPOCH_SECONDS as i64, 0);
     let budget = rootfs::io_budget_usage().1;
     if derived {
@@ -407,26 +375,24 @@ pub(super) fn assemble(
             .map_err(|error| format!("set derived image I/O budget: {error:?}"))?;
     }
     let result = (|| {
-        if base.is_some() {
-            rootfs::load_image_for_composition(disk.len() as u64, image_source(&disk))
+        if let Some((_, image)) = base {
+            rootfs::build_from_image(work_disk(output.output)?, image.storage())
                 .map_err(|error| format!("load base image: {error:?}"))?;
             // Before inheritance rules and overlay checks, which then judge
             // the base as the resident tree it becomes.
             if let Some(mirror) = inputs.materialize_lazy {
-                let (files, bytes) = super::materialize::run(&disk, mirror)?;
+                let (files, bytes) = super::materialize::run(mirror)?;
                 eprintln!(
                     "vfs-image build: made {files} inherited deferred files resident ({bytes} bytes) from {}",
                     mirror.display()
                 );
             }
         } else {
-            rootfs::reset();
-            rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1)
-                .map_err(|error| format!("create root: {error:?}"))?;
+            super::begin(output.output)?;
         }
         super::inherit::resolve(&mut stages)?;
         bind_stages(&mut stages, &inputs)?;
-        compose(&disk, &mut stages, inputs, output, identity.as_ref())
+        compose(&mut stages, inputs, output, identity.as_ref())
     })();
     rootfs::reset();
     if derived {
@@ -488,29 +454,13 @@ fn bind_stages(stages: &mut Vec<Vec<Entry>>, inputs: &Inputs<'_>) -> Result<(), 
     Ok(())
 }
 
-pub(crate) fn image_source(
-    disk: &[u8],
-) -> impl Fn(ByteReq, &mut [u8]) -> Result<usize, Errno> + Copy + '_ {
-    move |request, out: &mut [u8]| {
-        let ByteReq::Image { offset } = request else {
-            return Err(Errno::EIO);
-        };
-        let offset = usize::try_from(offset).map_err(|_| Errno::EIO)?;
-        let tail = disk.get(offset..).ok_or(Errno::EIO)?;
-        let count = tail.len().min(out.len());
-        out[..count].copy_from_slice(&tail[..count]);
-        Ok(count)
-    }
-}
-
 fn compose(
-    disk: &[u8],
     stages: &mut [Vec<Entry>],
     inputs: Inputs<'_>,
     output: Export<'_>,
     base_image: Option<&derived::BaseImage>,
-) -> Result<(Vec<u8>, Option<EagerContent>), String> {
-    let mut source = image_source(disk);
+) -> Result<(ImageFile, Option<EagerContent>), String> {
+    let source = no_source;
     let materialized = inputs.materialize_lazy.is_some();
     let product_overlay = matches!(output.metadata, Metadata::ProductOverlay);
     let eager_product = matches!(output.metadata, Metadata::EagerProduct(_));
@@ -601,27 +551,26 @@ fn compose(
     // Eager build images inherit a growth floor. When a caller declares a
     // profile explicitly, its capacity is also the upper bound.
     let grows = eager_product && output.capacity.is_none();
-    let bytes = if grows {
-        let bytes = super::export_growing_image(capacity, timestamp, &metadata, source)?;
-        if bytes.len() as u64 > MAX_IMAGE_BYTES {
+    let image = if grows {
+        let image = super::export_growing_image(capacity, timestamp, &metadata, output.output)?;
+        if image.length()? > MAX_IMAGE_BYTES {
             return Err(format!("image exceeds its export limit of {MAX_IMAGE_BYTES} bytes"));
         }
-        bytes
+        image
     } else {
-        export_image(capacity, timestamp, &metadata, source)?
+        export_image(capacity, timestamp, &metadata, output.output)?
     };
     if derived {
-        derived::check_headroom(&mut source)?;
+        derived::check_headroom()?;
     }
     if eager_product {
         LazyState::require_eager()?;
     }
     if derived || product_overlay || eager_product {
-        super::validate_product_image(&bytes, (!grows).then_some(capacity))?;
+        super::validate_product_image(&image, (!grows).then_some(capacity))?;
     }
-    let exported_source = image_source(&bytes);
     if composed_lazy.is_some() || output.eager_budget.is_some() || materialized {
-        rootfs::load_image_for_composition(bytes.len() as u64, exported_source)
+        rootfs::open_image(image.storage())
             .map_err(|error| format!("verify exported image: {error:?}"))?;
     }
     if materialized {
@@ -644,10 +593,10 @@ fn compose(
         let eager = eager_content
             .as_ref()
             .ok_or("shell export requires an eager-content budget")?;
-        let current = eager.wasm_programs(exported_source)?;
+        let current = eager.wasm_programs(source)?;
         super::shell_checks::check_eager_programs(&inherited, &current)?;
     }
-    Ok((bytes, eager_content))
+    Ok((image, eager_content))
 }
 
 fn has_archive_replacement(stages: &[Vec<Entry>]) -> bool {
@@ -874,6 +823,7 @@ fn check_stage<'a>(
                             entry.content,
                             Content::File(_)
                                 | Content::Generated(_)
+                                | Content::Copied(_)
                                 | Content::Link(_)
                                 | Content::Artifact { lazy_url: None, .. }
                         )
@@ -1049,12 +999,25 @@ fn existing(path: &str, directory: bool, location: &str) -> Result<Option<WasmSt
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use super::{run as run_to_file, *};
     use crate::vfs_image_build::{build, compress_image, read_manifest};
     use crate::vfs_image_describe::describe_container;
     use sha2::{Digest, Sha256};
     use std::io::Write;
     use wasm_posix_shared::KANDELO_REFERENCE_EPOCH_MILLIS;
+
+    /// The image's bytes: most checks here look for some.
+    fn run(
+        base: Option<&Path>,
+        manifests: &[&str],
+        inputs: Inputs<'_>,
+        output: Export<'_>,
+        selection: Option<&Path>,
+        artifacts: &BTreeMap<String, std::path::PathBuf>,
+    ) -> Result<(Vec<u8>, Option<EagerContent>), String> {
+        let (image, eager) = run_to_file(base, manifests, inputs, output, selection, artifacts)?;
+        Ok((image.bytes(), eager))
+    }
 
     #[test]
     fn applies_named_groups_to_verified_archive_members_and_state() {
@@ -1112,6 +1075,7 @@ mod tests {
                     metadata: Metadata::Inherited,
                     eager_budget: None,
                     timestamp,
+                    output: &repo.join("image"),
                 },
                 None,
                 &BTreeMap::new(),
@@ -1157,11 +1121,10 @@ mod tests {
             content.len()
         )).unwrap();
         let entries = read_manifest(&[manifest.to_str().unwrap()]).unwrap();
-        rootfs::reset();
-        rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
+        super::super::begin(&repo.join("image")).unwrap();
         apply_entries(&entries, repo, repo, None).unwrap();
         rootfs::link(b"/bin/program", b"/bin/hardlink").unwrap();
-        let disk = export_image(4 << 20, timestamp, b"", |_, _| Err(Errno::EIO)).unwrap();
+        let disk = export_image(4 << 20, timestamp, b"", &repo.join("image")).unwrap().bytes();
         rootfs::reset();
         let base = repo.join("base.raw");
         fs::write(&base, disk).unwrap();
@@ -1186,6 +1149,7 @@ mod tests {
                     metadata: Metadata::Inherited,
                     eager_budget: None,
                     timestamp,
+                    output: &repo.join("image"),
                 },
                 None,
                 &BTreeMap::new(),
@@ -1280,6 +1244,7 @@ mod tests {
                     metadata: Metadata::Json(&file),
                     eager_budget: None,
                     timestamp,
+                    output: &repo.join("image"),
                 },
                 None,
                 &BTreeMap::new(),
@@ -1392,6 +1357,7 @@ mod tests {
                     metadata: Metadata::Inherited,
                     eager_budget: None,
                     timestamp: KANDELO_REFERENCE_EPOCH_MILLIS,
+                    output: &repo.join("image"),
                 },
                 Some(&selection),
                 &BTreeMap::new(),
@@ -1489,6 +1455,7 @@ mod tests {
                     metadata: Metadata::Inherited,
                     eager_budget: None,
                     timestamp,
+                    output: &repo.join("image"),
                 },
                 None,
                 &BTreeMap::new(),
@@ -1604,6 +1571,7 @@ mod tests {
                     metadata: Metadata::Inherited,
                     eager_budget: None,
                     timestamp: KANDELO_REFERENCE_EPOCH_MILLIS,
+                    output: &repo.join("image"),
                 },
                 None,
                 &BTreeMap::new(),
@@ -1740,6 +1708,7 @@ mod tests {
                     metadata: Metadata::Inherited,
                     eager_budget: None,
                     timestamp,
+                    output: &repo.join("image"),
                 },
                 None,
                 &BTreeMap::new(),
@@ -1819,12 +1788,13 @@ mod tests {
                 metadata: Metadata::ProductOverlay,
                 eager_budget: None,
                 timestamp: KANDELO_REFERENCE_EPOCH_MILLIS,
+                output: &repo.join("image"),
             },
             None,
             &BTreeMap::new(),
         )
         .unwrap();
-        rootfs::load_image_for_composition(image.len() as u64, image_source(&image)).unwrap();
+        rootfs::open_image(ImageFile::from_bytes(&image).storage()).unwrap();
         assert_eq!(rootfs::image_capacity_bytes(), Some(4 << 20));
         assert_eq!(
             rootfs::lstat(b"/inherited").unwrap().st_mtime_sec,
@@ -1912,6 +1882,7 @@ mod tests {
                     metadata: Metadata::EagerProduct(EagerMetadata::Json(&metadata)),
                     eager_budget: None,
                     timestamp: KANDELO_REFERENCE_EPOCH_MILLIS,
+                    output: &repo.join("image"),
                 },
                 None,
                 &BTreeMap::from([("program".into(), program.clone())]),
@@ -2005,6 +1976,7 @@ mod tests {
                     metadata: Metadata::Standalone(b"{}"),
                     eager_budget: None,
                     timestamp: KANDELO_REFERENCE_EPOCH_MILLIS,
+                    output: &root.join("image"),
                 },
                 None,
                 &BTreeMap::new(),
@@ -2101,6 +2073,7 @@ mod tests {
                     metadata: Metadata::Inherited,
                     eager_budget: None,
                     timestamp: KANDELO_REFERENCE_EPOCH_MILLIS,
+                    output: &repo.join("image"),
                 },
                 None,
                 &BTreeMap::new(),
@@ -2189,16 +2162,14 @@ mod tests {
             let path = repo.join("base.kandelo-manifest");
             fs::write(&path, manifest).unwrap();
             let entries = read_manifest(&[path.to_str().unwrap()]).unwrap();
-            rootfs::reset();
-            rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
+            super::super::begin(&repo.join("image")).unwrap();
             let archives = super::super::archives::plan(&entries, &repo).unwrap();
             apply_entries(&entries, &repo, &repo, None).unwrap();
             super::super::archives::install(archives, &mut 0).unwrap();
             rootfs::link(b"/bin/program", b"/bin/program-hardlink").unwrap();
-            let disk = export_image(4 << 20, KANDELO_REFERENCE_EPOCH_MILLIS, b"", |_, _| {
-                Err(Errno::EIO)
-            })
-            .unwrap();
+            let disk = export_image(4 << 20, KANDELO_REFERENCE_EPOCH_MILLIS, b"", &repo.join("image"))
+                .unwrap()
+                .bytes();
             rootfs::reset();
             fs::write(&base, disk).unwrap();
         };
@@ -2221,6 +2192,7 @@ mod tests {
                     metadata: Metadata::Inherited,
                     eager_budget: None,
                     timestamp: KANDELO_REFERENCE_EPOCH_MILLIS,
+                    output: &repo.join("image"),
                 },
                 None,
                 &BTreeMap::new(),

@@ -67,7 +67,18 @@ fn adopt<V: PositionedStorage>(
         return Err(Errno::EIO);
     }
     let capacity = volume.usage().capacity_blocks.max(DEFAULT_VOLUME_BLOCKS);
-    volume.adopt(identity, capacity, |transaction| {
+    adopt_as(&mut volume, identity, capacity, unproven_setid)?;
+    Ok(volume)
+}
+
+/// Make the disk `identity` of a checked image.
+pub(super) fn adopt_as<V: PositionedStorage>(
+    volume: &mut KifsVolume<V>,
+    identity: [u8; 32],
+    capacity_blocks: u64,
+    unproven_setid: &[u64],
+) -> Result<(), Errno> {
+    volume.adopt(identity, capacity_blocks, |transaction| {
         let mut bytes = [0; INODE_BYTES];
         for &number in unproven_setid {
             if transaction.lookup(Key::Inode(number), &mut bytes)? != Some(bytes.len()) {
@@ -78,6 +89,5 @@ fn adopt<V: PositionedStorage>(
             transaction.put_metadata(Key::Inode(number), &record.encode()?)?;
         }
         Ok(())
-    })?;
-    Ok(volume)
+    })
 }

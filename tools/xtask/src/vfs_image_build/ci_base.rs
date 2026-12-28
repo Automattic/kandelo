@@ -28,8 +28,8 @@ pub(crate) fn run(args: &[String]) -> Result<(), String> {
         [image, flag, output] if flag == "--programs" => (Path::new(image), Path::new(output)),
         _ => return Err(USAGE.into()),
     };
-    let disk = edit::load_checked(image)?;
-    let result = check(&disk).and_then(|()| programs());
+    edit::load_checked(image)?;
+    let result = check().and_then(|()| programs());
     rootfs::reset();
     let programs = result.map_err(|error| format!("{}: {error}", image.display()))?;
     let mut text = programs.join("\n");
@@ -47,7 +47,7 @@ fn lstat(path: &str) -> Result<wasm_posix_shared::WasmStat, String> {
     rootfs::lstat(path.as_bytes()).map_err(|error| format!("lstat {path}: {error:?}"))
 }
 
-fn check(disk: &[u8]) -> Result<(), String> {
+fn check() -> Result<(), String> {
     // A CI job starts a fresh container, so a lazy file would be fetched in
     // every job that touches it.
     let lazy = LazyState::capture()?;
@@ -65,7 +65,7 @@ fn check(disk: &[u8]) -> Result<(), String> {
         ));
     }
     // The runner's OS check reads ID from /etc/*release; it must not be alpine.
-    let release = edit::read_resident_file(disk, "/etc/os-release", 64 << 10)?;
+    let release = edit::read_resident_file("/etc/os-release", 64 << 10)?;
     if !String::from_utf8_lossy(&release)
         .lines()
         .any(|line| line == "ID=kandelo")

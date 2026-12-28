@@ -38,6 +38,7 @@ use core::hint::spin_loop;
 use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 
 use crate::block_source::BlockSource;
+use crate::kifs_v3::deferred::AssembledDescriptor;
 use crate::kifs_v3::redo_journal::MountStorage;
 use crate::directory_entries::{DirectoryEntries, PreparedDirectoryName};
 use crate::metadata_budget::{MetadataReservation, ROOTFS_METADATA};
@@ -46,6 +47,7 @@ use wasm_posix_shared::WasmStat;
 use wasm_posix_shared::WasmStatfs;
 use wasm_posix_shared::mode::{S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT, S_IFREG, S_IFSOCK};
 
+mod image_build;
 mod image_check;
 mod kifs_image;
 mod kifs_install;
@@ -463,6 +465,8 @@ struct RootfsState {
     /// Held because the image is the byte store for every `BaseSource::Image`
     /// file, for the life of the session — not just for the boot walk.
     image: Option<ImageGeometry>,
+    /// The mounted disk is a builder's: see [`image_build`].
+    building: bool,
     /// Set-id files that a disk made of the image must not trust. The check of
     /// the image found them; a loaded tree has their mode changed already.
     unproven_setid: crate::IoBuffer<u64>,
@@ -587,6 +591,7 @@ impl RootfsState {
             archives: BTreeMap::new(),
             export_timestamp_ms: None,
             image: None,
+            building: false,
             unproven_setid: crate::IoBuffer::new(),
             image_capacity_bytes: None,
             image_metadata: None,
@@ -1981,6 +1986,9 @@ pub fn set_deferred_payload(path: &[u8], payload: &[u8]) -> Result<(), Errno> {
     if payload.len() > crate::sdef::MAX_PAYLOAD_LEN as usize {
         return Err(Errno::EINVAL);
     }
+    if ROOTFS.with(|state| state.building) {
+        return image_build::describe(path, None, Some(payload));
+    }
     let comps = split_components(path);
     ROOTFS.with(|state| {
         let root = state.mount_root()?;
@@ -2002,6 +2010,9 @@ pub fn set_deferred_source(path: &[u8], uri: &[u8], digest: &[u8]) -> Result<(),
         return Err(Errno::EINVAL);
     }
     let digest = crate::sdef::digest_from(digest)?;
+    if ROOTFS.with(|state| state.building) {
+        return image_build::describe(path, Some((uri, digest)), None);
+    }
     let comps = split_components(path);
     ROOTFS.with(|state| {
         let root = state.mount_root()?;
@@ -2026,6 +2037,11 @@ pub fn set_deferred_source(path: &[u8], uri: &[u8], digest: &[u8]) -> Result<(),
 pub fn deferred_source(
     path: &[u8],
 ) -> Result<(Vec<u8>, [u8; crate::sdef::DIGEST_LEN]), Errno> {
+    if mounted::has_positioned_namespace() {
+        let file = image_build::look(path)?.2;
+        let none = (Vec::new(), crate::sdef::DIGEST_NONE);
+        return Ok(file.map_or(none, |file| (file.uri().to_vec(), file.digest)));
+    }
     let comps = split_components(path);
     ROOTFS.with(|state| {
         let root = state.mount_root()?;
@@ -2199,6 +2215,16 @@ pub fn insert_lazy_file(
         return Err(Errno::EINVAL);
     }
     let digest = crate::sdef::digest_from(digest)?;
+    if mounted::has_positioned_namespace() {
+        // A disk numbers its files itself.
+        if ino != 0 {
+            return Err(Errno::EINVAL);
+        }
+        let file = AssembledDescriptor {
+            reference: archive_id.into(), path: source_path, uri, payload, digest,
+        };
+        return image_build::insert_deferred(path, mode, uid, gid, size, &file);
+    }
     let owned_path = own_metadata(source_path)?;
     let owned_payload = own_metadata(payload)?;
     let owned_uri = own_metadata(uri)?;
@@ -2246,6 +2272,10 @@ pub fn insert_lazy_file(
 /// reads it through this path — it lives in the deferred payload, opaque, and
 /// building an accessor for it would be a floor nobody stands on.
 pub fn lazy_info(path: &[u8]) -> Result<(bool, u64, u64, u32), Errno> {
+    if mounted::has_positioned_namespace() {
+        let (inode, size, file) = image_build::look(path)?;
+        return Ok((file.is_some(), inode, size, file.map_or(0, |file| file.archive)));
+    }
     let comps = split_components(path);
     ROOTFS.with(|state| {
         let root = state.mount_root()?;
@@ -2278,6 +2308,11 @@ pub fn lazy_info(path: &[u8]) -> Result<(bool, u64, u64, u32), Errno> {
 /// archive the byte-serving path fetches and which member within it it
 /// extracts. Exposed as an accessor for the loader's own tests.
 pub fn lazy_member_source(path: &[u8]) -> Result<(u32, Vec<u8>), Errno> {
+    if mounted::has_positioned_namespace() {
+        let file = image_build::look(path)?.2.filter(|file| file.archive != 0);
+        let file = file.ok_or(Errno::EINVAL)?;
+        return Ok((file.archive, file.source_path().to_vec()));
+    }
     let comps = split_components(path);
     ROOTFS.with(|state| {
         let root = state.mount_root()?;
@@ -2542,6 +2577,8 @@ pub fn stage_kifs_v3<S: crate::positioned_storage::PositionedStorage>(
     kifs_import::stage(target, capacity_blocks, identity, &Default::default(), byte_source)
 }
 
+pub use image_build::{build_from_image, build_image, open_image};
+
 /// Save the tree as an image: a KIFS v3 volume without an identity of its own.
 /// The builders publish this. A running computer passes `resolve` to give the
 /// copy addresses that work elsewhere, room to work in, and its own origin.
@@ -2567,17 +2604,25 @@ pub fn export_volume(
             ))
         })
         .transpose()?;
-    if ROOTFS.with(|state| state.kifs.is_some()) {
+    let mut byte_source = byte_source;
+    let edits = export_edits(resolve, portable.as_deref())?;
+    let (mounted, building) = ROOTFS.with(|state| (state.kifs.is_some(), state.building));
+    if building {
+        let capacity = export_usage(&edits, &mut byte_source)?.capacity_blocks;
+        image_build::export(target, capacity, edits.time)?;
+        return Ok(capacity * crate::kifs_v3::BLOCK_BYTES as u64);
+    }
+    if mounted {
         return ROOTFS.with(|state| {
             let mount = state.kifs.as_mut().ok_or(Errno::EIO)?;
             let portable = resolve.zip(portable.as_deref()).map(|(resolve, metadata)| {
                 crate::kifs_v3::Portable { free_blocks: PORTABLE_IMAGE_HEADROOM_BLOCKS, resolve, metadata }
             });
-            mount.copy_as_image(target, portable)
+            let copy = crate::kifs_v3::Copy { portable, ..Default::default() };
+            let image = mount.copy_as_image(target, copy)?;
+            Ok(image.usage().capacity_blocks * crate::kifs_v3::BLOCK_BYTES as u64)
         });
     }
-    let mut byte_source = byte_source;
-    let edits = export_edits(resolve, portable.as_deref())?;
     let capacity = export_usage(&edits, &mut byte_source)?.capacity_blocks;
     let identity = crate::image_reader::IMAGE_IDENTITY;
     if resolve.is_some() {
@@ -2594,7 +2639,11 @@ fn export_usage(
     edits: &kifs_import::Edits<'_>,
     byte_source: &mut impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 ) -> Result<crate::kifs_v3::Usage, Errno> {
-    let mut usage = kifs_import::usage(edits, byte_source)?;
+    let built = ROOTFS.with(|state| state.building.then(|| state.built_usage()));
+    let mut usage = match built {
+        Some(usage) => usage?,
+        None => kifs_import::usage(edits, byte_source)?,
+    };
     let needed = usage.allocated_blocks();
     usage.capacity_blocks = if edits.resolve.is_some() {
         needed + PORTABLE_IMAGE_HEADROOM_BLOCKS
@@ -10165,6 +10214,7 @@ pub(crate) mod tests {
     // load_image: the kernel parsing its own `/` image.
     // -----------------------------------------------------------------------
 
+    mod image_build;
     mod kifs_image;
     mod kifs_install;
 

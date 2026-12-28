@@ -201,12 +201,15 @@ impl WriteBuffer {
         }
     }
 
-    pub(in crate::kifs_v3) fn overlay_block(&self, inode: u64, number: u64, output: &mut [u8]) {
-        if let Some(block) = self.dirty.as_ref().filter(|block| {
+    /// Returns whether it changed the block.
+    pub(in crate::kifs_v3) fn overlay_block(&self, inode: u64, number: u64, output: &mut [u8]) -> bool {
+        let block = self.dirty.as_ref().filter(|block| {
             block.inode == inode && block.start / BLOCK_BYTES as u64 == number
-        }) {
+        });
+        if let Some(block) = block {
             output[block.changed.clone()].copy_from_slice(&block.bytes[block.changed.clone()]);
         }
+        block.is_some()
     }
 }
 

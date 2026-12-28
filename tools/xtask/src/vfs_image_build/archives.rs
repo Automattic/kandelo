@@ -649,6 +649,7 @@ fn install_archive(
             check(&spec.base, rootfs::set_archive_payload(id, &payload))?;
         }
     }
+    let mut buffer = Vec::new();
     for member in archive.members.iter().filter(|m| !m.skip) {
         let path = member.path.as_bytes();
         if !member.is_dir() || id.is_some() {
@@ -690,10 +691,8 @@ fn install_archive(
             MemberContent::ZipFile(entry) if id.is_none() => {
                 let bytes = zip::extract(&archive.bytes, entry)
                     .map_err(|error| format!("extract {:?}: {error:?}", member.path))?;
-                check(
-                    &member.path,
-                    write_resident_file(path, member.mode, spec.uid, spec.gid, &bytes),
-                )?;
+                write_resident_file(path, member.mode, spec.uid, spec.gid, &mut &bytes[..], &mut buffer)
+                    .map_err(|error| format!("{:?}: {error}", member.path))?;
                 continue;
             }
             MemberContent::ZipFile(entry) => {
@@ -767,16 +766,7 @@ mod tests {
         )
         .unwrap();
 
-        rootfs::load_image_for_composition(disk.len() as u64, |request, dst| match request {
-            rootfs::ByteReq::Image { offset } => {
-                let bytes = disk.get(offset as usize..).ok_or(Errno::EIO)?;
-                let count = bytes.len().min(dst.len());
-                dst[..count].copy_from_slice(&bytes[..count]);
-                Ok(count)
-            }
-            _ => Err(Errno::EIO),
-        })
-        .unwrap();
+        rootfs::open_image(super::super::image_file::ImageFile::from_bytes(&disk).storage()).unwrap();
         for (path, source, uri, bytes, size) in [
             (
                 "/usr/bin/tool",
@@ -877,16 +867,7 @@ mod tests {
         )
         .unwrap();
 
-        rootfs::load_image_for_composition(disk.len() as u64, |request, dst| match request {
-            rootfs::ByteReq::Image { offset } => {
-                let bytes = disk.get(offset as usize..).ok_or(Errno::EIO)?;
-                let count = bytes.len().min(dst.len());
-                dst[..count].copy_from_slice(&bytes[..count]);
-                Ok(count)
-            }
-            _ => Err(Errno::EIO),
-        })
-        .unwrap();
+        rootfs::open_image(super::super::image_file::ImageFile::from_bytes(&disk).storage()).unwrap();
         // The link is resident; following it opens the deferred target.
         let mut target = [0u8; 16];
         let length = rootfs::readlink(b"/usr/bin/alias", &mut target).unwrap();

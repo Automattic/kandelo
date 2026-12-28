@@ -248,6 +248,7 @@ fn describe_content(content: &Content, out: &mut Map<String, Value>) -> Result<(
         // Built from other declarations during composition, never parsed.
         Content::ImportedDirectory
         | Content::Generated(_)
+        | Content::Copied(_)
         | Content::InheritedLazy { .. }
         | Content::InheritedResident
         | Content::Archive(_)

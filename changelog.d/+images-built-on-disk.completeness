@@ -1,0 +1,4 @@
+**Images are no longer limited by the memory of the machine that builds them.**
+`xtask vfs-image` kept every file and the finished image in memory, and stopped
+at about 100,000 files. It now builds on disk: a tree of 200 MB takes 26 MB of
+memory instead of 500 MB, and a base image may be larger than 1 GiB.

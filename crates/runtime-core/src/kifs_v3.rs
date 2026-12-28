@@ -16,8 +16,9 @@ pub(crate) mod stat_invalidation;
 mod record_cache;
 mod stream_cursor;
 pub(crate) mod image_copy;
+pub(crate) mod over_image;
 use image_copy::ImageEdits;
-pub(crate) use image_copy::Portable;
+pub(crate) use image_copy::{Copy, Portable};
 use page_cache::PageCache;
 use record_cache::RecordCache;
 use stream_cursor::StreamCursor;
@@ -636,7 +637,7 @@ impl<S: PositionedStorage> KifsVolume<S> {
                         check_block_extent(location, leaf)?;
                         if contents == Contents::Checked {
                             if !payload_reads.can_append(location) {
-                                payload_reads.drain(storage, journal_tail_start, |_, _| Ok(()))?;
+                                payload_reads.drain(storage, journal_tail_start, |_, _, _| Ok(()))?;
                             }
                             payload_reads.append(location);
                         }
@@ -649,7 +650,7 @@ impl<S: PositionedStorage> KifsVolume<S> {
                 Ok(true)
             },
         )?;
-        payload_reads.drain(scan.storage, journal_tail_start, |_, _| Ok(()))?;
+        payload_reads.drain(scan.storage, journal_tail_start, |_, _, _| Ok(()))?;
         if found != root.usage {
             return Err(Errno::EIO);
         }
@@ -714,7 +715,7 @@ impl<S: PositionedStorage> KifsVolume<S> {
                               builder: &mut KifsVolumeBuilder<T>,
                               finish_ranges: bool| -> Result<(), Errno> {
             if let Some((inode, first_block)) = first {
-                reads.drain(storage, journal_tail_start, |slot, payload| {
+                reads.drain(storage, journal_tail_start, |slot, payload, mut digest| {
                     let block = first_block + slot as u64;
                     // Insert buffered allocations in tree order without
                     // growing the predecessor's in-memory tail.
@@ -723,11 +724,12 @@ impl<S: PositionedStorage> KifsVolume<S> {
                     }
                     if let Some(range) = ranges.next_if(|range| range.location() == (inode, block)) {
                         range.overlay_existing(payload)?;
+                        digest = None;
                     }
-                    if let Some(buffer) = buffered {
-                        buffer.overlay_block(inode, block, payload);
+                    if buffered.is_some_and(|buffer| buffer.overlay_block(inode, block, payload)) {
+                        digest = None;
                     }
-                    builder.push_block(inode, block, payload)
+                    builder.push_known_block(inode, block, payload, digest)
                 })?;
             }
             if finish_ranges {
@@ -766,7 +768,15 @@ impl<S: PositionedStorage> KifsVolume<S> {
                 let finish_ranges = !matches!(key, Key::Inode(_) | Key::Dirent { .. });
                 emit_batch(storage, &mut payload_reads, batch_start.take(), &mut builder, finish_ranges)?;
                 if let Key::Inode(inode) = key {
-                    if let Some(record) = buffered.and_then(|buffer| buffer.inode(inode)) {
+                    let buffered = buffered.and_then(|buffer| buffer.inode(inode));
+                    if buffered.is_some() || edits.as_deref().is_some_and(|edits| edits.time.is_some()) {
+                        let mut record = match buffered {
+                            Some(record) => record,
+                            None => InodeRecord::decode(value.try_into().map_err(|_| Errno::EIO)?)?,
+                        };
+                        if let Some(edits) = &edits {
+                            edits.inode(&mut record);
+                        }
                         builder.push_metadata(key, &record.encode()?)?;
                         return Ok(true);
                     }
@@ -1001,7 +1011,7 @@ impl CheckpointReadBatch {
         &mut self,
         storage: &mut impl PositionedStorage,
         journal_tail_start: Option<u64>,
-        mut emit: impl FnMut(usize, &mut [u8; BLOCK_BYTES]) -> Result<(), Errno>,
+        mut emit: impl FnMut(usize, &mut [u8; BLOCK_BYTES], Option<[u8; 32]>) -> Result<(), Errno>,
     ) -> Result<(), Errno> {
         if self.len == 0 {
             return Ok(());
@@ -1012,7 +1022,9 @@ impl CheckpointReadBatch {
         for (slot, payload) in bytes.chunks_exact_mut(BLOCK_BYTES).enumerate() {
             let location = self.locations[slot].expect("admitted checkpoint block");
             verify_block_payload(location, journal_tail_start, payload)?;
-            emit(slot, payload.try_into().unwrap())?;
+            // A block that is still in memory has no digest yet.
+            let digest = (location.digest != LIVE_BLOCK_DIGEST).then_some(location.digest);
+            emit(slot, payload.try_into().unwrap(), digest)?;
         }
         self.len = 0;
         Ok(())
@@ -1678,6 +1690,17 @@ impl<S: PositionedStorage> KifsVolumeBuilder<S> {
         block: u64,
         data: &[u8; BLOCK_BYTES],
     ) -> Result<(), Errno> {
+        self.push_known_block(inode, block, data, None)
+    }
+
+    /// [`Self::push_block`] for a block whose digest the caller has checked.
+    fn push_known_block(
+        &mut self,
+        inode: u64,
+        block: u64,
+        data: &[u8; BLOCK_BYTES],
+        digest: Option<[u8; 32]>,
+    ) -> Result<(), Errno> {
         let key = EncodedKey::new(Key::Block { inode, block })?;
         let result = (|| {
             self.check_key(&key)?;
@@ -1687,7 +1710,7 @@ impl<S: PositionedStorage> KifsVolumeBuilder<S> {
                 &mut self.end,
                 data,
                 self.append_window.as_mut(),
-                None,
+                digest,
             )?;
             self.push_record(&key, &reference.encode(), 1)
         })();
@@ -1863,6 +1886,20 @@ impl<S: PositionedStorage> Transaction<'_, S> {
         self.tree.read_block(self.next, inode, block, output)
     }
 
+    /// Remove every part of an attribute.
+    fn remove_attribute(&mut self, inode: u64, kind: u32) -> Result<(), Errno> {
+        let start = EncodedKey::new(Key::Attribute { inode, kind, chunk: 0 })?;
+        let end = match kind.checked_add(1) {
+            Some(kind) => EncodedKey::new(Key::Attribute { inode, kind, chunk: 0 })?,
+            None => EncodedKey::from_bytes(&prefix_end(4, inode)),
+        };
+        self.apply_edits(&[Edit::range(start.bytes(), end.bytes())])
+    }
+
+    fn remove_archives(&mut self) -> Result<(), Errno> {
+        self.apply_edits(&[Edit::range(&key_prefix(5, 0), &key_prefix(6, 0))])
+    }
+
     pub fn directory_is_empty(&mut self, inode: u64) -> Result<bool, Errno> {
         self.tree
             .visit_directory(self.next, inode, None, |_, _| Ok(false))
@@ -1986,9 +2023,10 @@ impl<S: PositionedStorage> Transaction<'_, S> {
         self.set_root(replacements.children().first(), level)?;
         if let Some(cache) = &mut self.tree.records {
             for edit in edits {
-                // Range erasure only removes blocks and attributes. Cached
-                // attribute misses remain valid when such keys disappear.
-                debug_assert!(edit.end.is_none() || matches!(edit.key[0], 3 | 4));
+                // Range erasure only removes blocks, attributes and archives.
+                // Cached attribute misses remain valid when such keys
+                // disappear, and nothing about the others is cached.
+                debug_assert!(edit.end.is_none() || matches!(edit.key[0], 3 | 4 | 5));
                 if edit.end.is_none() {
                     cache.remember(edit.key, edit.value);
                 }

@@ -210,7 +210,9 @@ On a saved computer's disk, opening a deferred file reads its declaration from
 the tree. The shared Rust reader verifies declared file or archive
 digests and serves ordinary reads and private file mappings. Archive
 descriptors in the mounted volume select ZIP members or standalone Zstandard
-files. A mismatch returns `EIO`. Host adapter version 9 carries the
+files. A mismatch returns `EIO`. A program can replace the contents of such a
+file by emptying it first (`O_TRUNC`). Changing part of one is not implemented
+on a saved disk, and fails with `EROFS`. Host adapter version 9 carries the
 resource length with the positioned read, so the first fetch can use bounded
 disk staging without enumerating the volume's deferred files at boot.
 

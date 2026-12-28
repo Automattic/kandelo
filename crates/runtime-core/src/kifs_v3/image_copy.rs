@@ -3,11 +3,24 @@
 //! deleted but still open. An image that starts anywhere also gets addresses
 //! that work anywhere, and a size of its own.
 use super::namespace::deferred::{AssembledDescriptor, visit_stream};
-use super::{DEFERRED_FILE, IMAGE_METADATA, Key, KifsNamespace, ROOT_INODE};
+use super::{
+    DEFERRED_FILE, EncodedKey, IMAGE_METADATA, InodeRecord, Key, KifsNamespace, KifsVolume, ROOT_INODE,
+    Timestamp, Usage, record_bytes,
+};
 use crate::IoBuffer;
 use crate::positioned_storage::PositionedStorage;
 use crate::rootfs::{ExportLazyUrlResolver, UsedArchives};
 use wasm_posix_shared::Errno;
+
+/// How an image differs from the disk it is copied from.
+#[derive(Default)]
+pub(crate) struct Copy<'a> {
+    /// The size it declares. Without one, that of the disk.
+    pub capacity_blocks: Option<u64>,
+    /// One instant for every inode, so equal builds give equal images.
+    pub time: Option<Timestamp>,
+    pub portable: Option<Portable<'a>>,
+}
 
 /// What an image needs to start on another deployment.
 pub(crate) struct Portable<'a> {
@@ -21,6 +34,7 @@ pub(crate) struct Portable<'a> {
 pub(super) struct ImageEdits<'a> {
     pub capacity_blocks: u64,
     pub orphans: &'a [u64],
+    pub time: Option<Timestamp>,
     archives: UsedArchives,
     portable: Option<Portable<'a>>,
     metadata_written: bool,
@@ -47,6 +61,12 @@ pub(super) fn belongs_to_orphan(orphans: &[u64], key: Key<'_>) -> bool {
 }
 
 impl ImageEdits<'_> {
+    /// Take an inode's record.
+    pub fn inode(&self, record: &mut InodeRecord) {
+        if let Some(time) = self.time {
+            (record.accessed, record.modified, record.changed) = (time, time, time);
+        }
+    }
 
     /// Take the records that are neither inodes nor blocks, in key order.
     pub fn record<'k>(
@@ -130,12 +150,12 @@ pub(crate) fn metadata_key(chunk: u32) -> Key<'static> {
 }
 
 impl<S: PositionedStorage> KifsNamespace<S> {
-    pub(crate) fn copy_as_image(
+    pub(crate) fn copy_as_image<T: PositionedStorage>(
         &mut self,
-        target: impl PositionedStorage,
+        target: T,
         identity: [u8; 32],
-        portable: Option<Portable<'_>>,
-    ) -> Result<u64, Errno> {
+        copy: Copy<'_>,
+    ) -> Result<KifsVolume<T>, Errno> {
         if self.volume.journal_tail_start.is_none() {
             self.volume.publish_pending()?;
         }
@@ -144,6 +164,25 @@ impl<S: PositionedStorage> KifsNamespace<S> {
             Key::Orphan(inode) => orphans.try_push(inode).map(|()| true),
             _ => Err(Errno::EIO),
         })?;
+        let archives = self.used_archives(&orphans)?;
+        let usage = self.usage();
+        let Copy { capacity_blocks, time, portable } = copy;
+        let mut edits = ImageEdits {
+            capacity_blocks: match &portable {
+                Some(portable) => usage.allocated_blocks() + portable.free_blocks,
+                None => capacity_blocks.unwrap_or(usage.capacity_blocks),
+            },
+            orphans: &orphans,
+            time,
+            archives,
+            portable,
+            metadata_written: false,
+            stream: None,
+        };
+        self.volume.build_checkpoint(target, identity, Some(&self.write_buffer), Some(&mut edits))
+    }
+
+    fn used_archives(&mut self, orphans: &[u64]) -> Result<UsedArchives, Errno> {
         let mut archives = UsedArchives::default();
         self.volume.visit_range(&[4], &[5], |key, value| {
             if let Key::Attribute { inode, kind: DEFERRED_FILE, chunk: 0 } = key
@@ -155,18 +194,54 @@ impl<S: PositionedStorage> KifsNamespace<S> {
             Ok(true)
         })?;
         archives.record_cohorts(|id| self.archive_payload(id))?;
-        let usage = self.usage();
-        let mut edits = ImageEdits {
-            capacity_blocks: portable.as_ref().map_or(usage.capacity_blocks, |portable| {
-                usage.allocated_blocks() + portable.free_blocks
-            }),
-            orphans: &orphans,
-            archives,
-            portable,
-            metadata_written: false,
-            stream: None,
-        };
-        self.volume.build_checkpoint(target, identity, Some(&self.write_buffer), Some(&mut edits))?;
-        Ok(edits.capacity_blocks * super::BLOCK_BYTES as u64)
+        Ok(archives)
+    }
+
+    /// The space that [`Self::copy_as_image`] takes, when no file is deleted
+    /// but still open. The copy leaves out archives that no file is in.
+    pub(crate) fn image_usage(&mut self) -> Result<Usage, Errno> {
+        let used = self.used_archives(&[])?;
+        let mut unused = IoBuffer::new();
+        self.volume.visit_range(&[5], &[6], |key, _| match key {
+            Key::Archive { id, chunk: 0 } => unused.try_push(id).map(|()| true),
+            _ => Ok(true),
+        })?;
+        let mut kept = IoBuffer::new();
+        for &id in unused.iter() {
+            if used.contains(id, &self.archive_payload(id)?)? {
+                kept.try_push(id)?;
+            }
+        }
+        let mut usage = self.usage();
+        self.volume.visit_range(&[5], &[6], |key, value| {
+            if let Key::Archive { id, .. } = key && kept.binary_search(&id).is_err() {
+                let size = record_bytes(EncodedKey::new(key)?.bytes(), value.len());
+                usage.metadata_bytes = usage.metadata_bytes.checked_sub(size).ok_or(Errno::EIO)?;
+            }
+            Ok(true)
+        })?;
+        Ok(usage)
+    }
+
+    /// Say what the image is and which archives its files are in, in place of
+    /// what the disk says.
+    pub(crate) fn describe_image<'a>(
+        &mut self,
+        metadata: Option<&[u8]>,
+        archives: impl Iterator<Item = (u32, AssembledDescriptor<'a>)>,
+    ) -> Result<(), Errno> {
+        self.volume.transaction(|transaction| {
+            transaction.remove_attribute(ROOT_INODE, IMAGE_METADATA)?;
+            transaction.remove_archives()?;
+            if let Some(metadata) = metadata {
+                let mut put = |key: Key<'_>, value: &[u8]| transaction.put_metadata(key, value);
+                visit_stream(&mut put, metadata_key, &[metadata])?;
+            }
+            for (id, archive) in archives {
+                let mut put = |key: Key<'_>, value: &[u8]| transaction.put_metadata(key, value);
+                archive.encode(true, |chunk| Key::Archive { id, chunk }, &mut put)?;
+            }
+            Ok(())
+        })
     }
 }

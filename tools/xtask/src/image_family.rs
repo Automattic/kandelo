@@ -228,11 +228,11 @@ fn family_artifacts(
 /// the order asked. A leading byte-order mark is dropped, as the TextDecoder
 /// that used to read them did.
 fn component_texts<const N: usize>(disk: &Path, paths: [&str; N]) -> Result<[String; N], String> {
-    let read = crate::vfs_image_build::edit::load_checked(disk).and_then(|image| {
+    let read = crate::vfs_image_build::edit::load_checked(disk).and_then(|_| {
         let mut texts = Vec::with_capacity(N);
         for path in paths {
             let bytes =
-                crate::vfs_image_build::edit::read_resident_file(&image, path, MAX_TEXT_BYTES)
+                crate::vfs_image_build::edit::read_resident_file(path, MAX_TEXT_BYTES)
                     .map_err(|error| format!("{}: {error}", disk.display()))?;
             let text = String::from_utf8(bytes)
                 .map_err(|_| format!("{}: {path} is not UTF-8", disk.display()))?;

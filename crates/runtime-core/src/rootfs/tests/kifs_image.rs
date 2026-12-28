@@ -610,7 +610,7 @@ fn a_saved_computers_volume_is_not_an_image() {
 const SEALED_TOGETHER: [&[u8]; 2] = [b"tools", b"docs"];
 
 /// Archives 11 and 12 are one sealed set; the image declares archive 3 too.
-fn declare_sealed_archives() {
+pub(super) fn declare_sealed_archives() {
     let mut identity: Vec<_> = SEALED_TOGETHER
         .iter()
         .map(|member| (member.to_vec(), crate::seal::sha256(b"{}")))
@@ -632,7 +632,7 @@ fn declare_sealed_archives() {
         });
         set_archive_payload(id, &payload.unwrap()).unwrap();
         let name = [b"/", member].concat();
-        insert_lazy_file(&name, id, member, 7, 0o644, 0, 0, u64::from(id) + 100, b"", b"", b"")
+        insert_lazy_file(&name, id, member, 7, 0o644, 0, 0, 0, b"", b"", b"")
             .unwrap();
     }
 }
@@ -641,7 +641,7 @@ fn absolute(uri: &[u8]) -> Result<crate::IoBuffer<u8>, Errno> {
     crate::IoBuffer::copy_from(&[b"https://here.invalid/", uri].concat())
 }
 
-fn export(
+pub(super) fn export(
     resolve: Option<&ExportLazyUrlResolver>,
     source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
 ) -> Vec<u8> {

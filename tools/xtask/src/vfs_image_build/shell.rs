@@ -3,14 +3,13 @@
 use super::{
     Content, Entry, MAX_TIMESTAMP_SECONDS, artifact,
     compose::{self, Selection},
-    compress_image,
     eager_budget::{Budget, EagerContent},
+    image_file::ImageFile,
     ordered_json::{Object, Value},
     parse_entry, read_sectioned_manifest, scummvm, shell_demo, shell_sdk, validate_manifest_entries,
 };
 use runtime_core::image_reader::ImageReader;
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Write;
 use std::path::Path;
 use wasm_posix_shared::{ABI_VERSION, Errno, KANDELO_REFERENCE_EPOCH_SECONDS};
 
@@ -289,11 +288,11 @@ fn prepare_stages(
 }
 
 fn check_image(
-    image: &[u8],
+    image: &ImageFile,
     omitted: &BTreeMap<String, String>,
     omitted_archives: &BTreeMap<String, String>,
 ) -> Result<(), String> {
-    let fs = ImageReader::open(&image)
+    let fs = ImageReader::open(image)
         .map_err(|error| format!("read shell image for its checks: {error:?}"))?;
     super::layout::check(&fs, "shell image", runtime_core::image_policy::LayoutScope::GeneralPurpose)?;
     for (path, location) in omitted {
@@ -402,29 +401,16 @@ fn build_shell(
             metadata: compose::Metadata::Shell(selection, optional),
             eager_budget: Some((&budget_path, &budget)),
             timestamp: epoch * 1000,
+            output,
         },
     )?;
     check_image(&image, &omitted, &omitted_archives)?;
-    let bytes = compress_image(&image).map_err(|error| format!("compress shell image: {error}"))?;
+    let file = image.stage(output, true)?;
+    let stored = file.as_file().metadata().map_err(|error| format!("size of the shell image: {error}"))?.len();
     let eager = eager.expect("measured shell content");
-    if let Some(report) = check_budget(&budget, &budget_path, &eager, bytes.len() as u64, optional)? {
+    if let Some(report) = check_budget(&budget, &budget_path, &eager, stored, optional)? {
         println!("{report}");
     }
-    let parent = output
-        .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    let mut file = tempfile::NamedTempFile::new_in(parent)
-        .map_err(|error| format!("stage shell image in {}: {error}", parent.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        file.as_file()
-            .set_permissions(std::fs::Permissions::from_mode(0o644))
-            .map_err(|error| format!("set shell image permissions: {error}"))?;
-    }
-    file.write_all(&bytes)
-        .map_err(|error| format!("write shell image: {error}"))?;
     file.persist_noclobber(output)
         .map_err(|error| format!("publish {}: {}", output.display(), error.error))?;
     Ok(())

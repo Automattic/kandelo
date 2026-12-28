@@ -12,7 +12,7 @@
 //! SHA-256 is refused: the mirror is only a transport, and the image's digest
 //! is what makes its bytes the image's.
 
-use super::{compose, lazy_state::LazyState};
+use super::lazy_state::LazyState;
 use runtime_core::resolved::{self, ResolutionPorts};
 use runtime_core::rootfs::{self, ByteReq};
 use std::collections::BTreeSet;
@@ -114,7 +114,6 @@ fn check_sources(lazy: &LazyState, mirror: &Path) -> Result<(), String> {
 /// and compares the digest with the image's before any read may use it
 /// (`runtime_core::resolved`).
 struct Transport<'a> {
-    disk: &'a [u8],
     mirror: &'a Path,
     store: &'static fs::File,
     pending: Vec<(u32, Vec<u8>)>,
@@ -137,7 +136,7 @@ fn store() -> Result<&'static fs::File, String> {
 impl Transport<'_> {
     fn bytes(&mut self, request: ByteReq, out: &mut [u8]) -> Result<usize, Errno> {
         match request {
-            ByteReq::Image { .. } => compose::image_source(self.disk)(request, out),
+            ByteReq::Image { .. } => Err(Errno::EIO),
             ByteReq::Deferred { uri, offset, size } => {
                 resolved::read(self, &uri, size, offset, out)
             }
@@ -254,11 +253,10 @@ impl ResolutionPorts for Transport<'_> {
 
 /// Make every deferred file of the loaded base resident in its own inode.
 /// Returns the number of inodes and bytes made resident.
-pub(super) fn run(disk: &[u8], mirror: &Path) -> Result<(usize, u64), String> {
+pub(super) fn run(mirror: &Path) -> Result<(usize, u64), String> {
     let lazy = LazyState::capture()?;
     check_sources(&lazy, mirror)?;
     let mut transport = Transport {
-        disk,
         mirror,
         store: store()?,
         pending: Vec::new(),

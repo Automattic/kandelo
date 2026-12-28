@@ -416,10 +416,7 @@ mod tests {
             b"",
         )
         .unwrap();
-        rootfs::load_image_for_composition(
-            disk.len() as u64,
-            super::super::compose::image_source(&disk),
-        )
+        rootfs::open_image(super::super::image_file::ImageFile::from_bytes(&disk).storage())
         .unwrap();
         let member = rootfs::lazy_info(b"/usr/bin/tool");
         let content = EagerContent::measure();

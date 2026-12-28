@@ -10,6 +10,8 @@ use runtime_core::image_reader::ImageReader;
 use runtime_core::block_source::BlockSource;
 use std::path::Path;
 
+use super::image_file::ImageFile;
+
 const USAGE: &str = "usage: xtask vfs-image check-layout [--general-purpose] <image>...\n\
 Loads each image as the kernel does and checks it against the Kandelo\n\
 filesystem layout (docs/filesystem-layout.md): no files under /usr/local,\n\
@@ -41,8 +43,8 @@ pub fn run(args: &[String]) -> Result<(), String> {
 }
 
 /// Audit an image container's bytes.
-fn check_image(image: &[u8], label: &str, scope: LayoutScope) -> Result<(), String> {
-    let fs = ImageReader::open(&image)
+fn check_image(image: &ImageFile, label: &str, scope: LayoutScope) -> Result<(), String> {
+    let fs = ImageReader::open(image)
         .map_err(|error| format!("{label}: read image for layout audit: {error:?}"))?;
     check(&fs, label, scope)
 }

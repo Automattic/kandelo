@@ -294,10 +294,10 @@ impl<S: PositionedStorage> Transaction<'_, S> {
                     self.fold_private()?;
                     return self.apply_edits(&edits[i..]);
                 }
-                // Whole-inode block and attribute ranges start at a
-                // prefix which cannot itself name a record. A truncation
-                // may instead start at a real block key.
-                let is_prefix = edit.key.len() == 9 && matches!(edit.key[0], 3 | 4);
+                // Whole-inode block and attribute ranges, and that of all
+                // archives, start at a prefix which cannot itself name a
+                // record. A truncation may instead start at a real block key.
+                let is_prefix = edit.key.len() == 9 && matches!(edit.key[0], 3 | 4 | 5);
                 if !is_prefix {
                     self.stage_point(edit.key, None, &mut old)?;
                 }
