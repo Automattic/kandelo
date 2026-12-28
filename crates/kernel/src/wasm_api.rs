@@ -363,7 +363,6 @@ unsafe extern "C" {
     /// (Workstream H4: the interface table, MAC, flags, and struct layout
     /// are kernel-owned; the assignment is the one fact only the host knows).
     fn host_network_interface(buf_ptr: *mut u8) -> i32;
-    fn host_is_thread_worker() -> i32;
     fn host_bind_framebuffer(
         pid: i32,
         addr: usize,
@@ -10688,16 +10687,10 @@ fn commit_current_task_exit(status: i32) -> i32 {
         let table = unsafe { &mut *PROCESS_TABLE.0.get() };
         let pid = table.current_pid();
         let tid = table.current_tid();
-        let thread_worker = unsafe { host_is_thread_worker() } != 0;
         committed_status = match lifecycle::run(
             table,
             &mut WasmHostIO,
-            LifecycleRequest::Exit {
-                pid,
-                tid,
-                status,
-                thread_worker,
-            },
+            LifecycleRequest::Exit { pid, tid, status },
         ) {
             Ok(LifecycleCompletion::Exit(status)) => status,
             Ok(_) => unreachable!("exit lifecycle completion"),

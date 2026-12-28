@@ -3539,7 +3539,7 @@ pub mod abi {
     /// 144: the listening sockets are the only record of the ports that are
     ///     open on the computer (`host_net_port`).
     /// 145: the embedder's connections to servers here are like all others.
-    pub const HOST_ADAPTER_VERSION: u32 = 145;
+    pub const HOST_ADAPTER_VERSION: u32 = 146;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;

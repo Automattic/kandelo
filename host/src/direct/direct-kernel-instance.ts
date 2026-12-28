@@ -483,7 +483,6 @@ function instantiateKernel(source: DirectKernelPreparation): KernelInstance {
     host_proc_read_bytes: slotsExports.host_proc_read_bytes,
     host_proc_write_bytes: slotsExports.host_proc_write_bytes,
     host_proc_validate_range: slotsExports.host_proc_validate_range,
-    host_is_thread_worker: () => 0,
     // A process Worker is never provably quiescent while it runs syscalls
     // itself, so shared-mapping proofs fall back to the conservative path.
     host_proc_quiescent_epoch: () => -1n,

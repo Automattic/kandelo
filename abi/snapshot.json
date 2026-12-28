@@ -2618,7 +2618,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 145,
+      "required_host_adapter_version": 146,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2951,7 +2951,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 145,
+    "version": 146,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -6190,12 +6190,6 @@
       "module": "env",
       "name": "host_image_read",
       "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_is_thread_worker",
-      "signature": "() -> (i32)"
     },
     {
       "kind": "func",
