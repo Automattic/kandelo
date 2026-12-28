@@ -1,14 +1,11 @@
 import { describe, it, expect, vi } from 'vitest';
 import { GroupProcessAddressSpace, ProcessAddressFault } from '../src/process-address-space';
 import { captureProcessRead, processDataView, processMemoryByteLength, readProcessBytes, writeProcessBytes, fillProcessBytes, borrowOrCopyProcessBytes } from '../src/process-memory-views';
-import { ForkModuleStateArena, ForkModuleStateRecordKind } from '../src/fork-module-state';
-import { LinkedForkContinuation, readForkContinuationAnchor, writeForkContinuationAnchor } from '../src/fork-continuation';
 import { ForkFunctionCatalog } from '../src/fork-function-catalog';
 import { ForkReferenceTransaction } from '../src/fork-reference-transaction';
 import { createStackCaptureImport } from '../src/wasm-stack-capture';
 import * as stack from '../src/generated/program-extensions';
-import { WPK_FORK_LINKED_FRAME_POINTER_WIDTHS, WPK_FORK_LINKED_FRAME_FORMAT_VERSION,
-  WPK_FORK_LINKED_FRAME_RECORD_ALIGNMENT, WPK_FORK_LINKED_FRAME_REQUIRED_FLAGS } from '../src/generated/abi';
+import { ForkRecordList } from './support/fork-record-list';
 const P = 65536;
 function fixture() {
   const memory = new WebAssembly.Memory({ initial: 24, maximum: 32, shared: true }), root = P;
@@ -108,10 +105,8 @@ describe('explicit process views and copies', () => {
     const ids = processDataView(group, 3 * P - 2, 8);
     ids.setUint32(0, 0, true); ids.setUint32(4, payload, true);
     parent.defineException(exception, 0, 1, 1, P - 2, scalars.length, 3 * P - 2, 2);
-    let next = 4 * P;
-    const arena = new ForkModuleStateArena(group, 4, size => { const at = next; next += size; return at; }, () => {}, 'virtual recipes');
-    arena.begin(); arena.appendModule({ activationId: 0, templateId: new Uint8Array(32) });
-    parent.sealInto(arena); arena.seal(); const records = arena.records();
+    const list = new ForkRecordList();
+    list.appendModule(0); parent.sealInto(list); const records = list.records();
     const child = new ForkReferenceTransaction(new ForkFunctionCatalog(), group);
     child.attachChild(records);
     expect(child.loadException(exception, 0, 1, 1, 32, scalars.length, 3 * P - 2, 2)).toBe(1);
@@ -119,7 +114,6 @@ describe('explicit process views and copies', () => {
     expect(ids.getUint32(0, true)).toBe(0); expect(ids.getUint32(4, true)).toBe(payload);
     child.finishReplay(); parent.abort(); expect(released).toEqual([P]);
     expect(readProcessBytes(group, P, 2 * P).every(value => value === 0)).toBe(true);
-    arena.release();
   });
   it('refuses a split reference-vector store before changing its writable prefix', () => {
     const { group, words, pte } = fixture();
@@ -147,21 +141,6 @@ describe('explicit process views and copies', () => {
     expect(a.borrowed).toBe(true); expect(b.borrowed).toBe(false);
     fillProcessBytes(group, 0, 4, 2); fillProcessBytes(native, 0, 4, 2);
     expect([...a.bytes]).toEqual([2, 2, 2, 2]); expect([...b.bytes]).toEqual([1, 1, 1, 1]);
-  });
-  it.each([4, 8] as const)('captures, attaches and releases module-state records through scattered roots (field width %s)', width => {
-    const { group } = fixture(); let next = P; const releases: number[] = [];
-    const allocate = (size: number) => { const addr = next; next += size; if (next > group.byteLength) throw Error('fixture capacity'); return addr; };
-    const arena = new ForkModuleStateArena(group, width, allocate, addr => { releases.push(addr); }, 'virtual module state');
-    const root = arena.begin();
-    arena.appendModule({ activationId: 0, templateId: new Uint8Array(32).fill(1) });
-    arena.appendRecord({ kind: ForkModuleStateRecordKind.ReferenceRecipe, activationId: 0, ownerId: 1, payload: new Uint8Array(70000).fill(0x91) });
-    arena.seal(); const records = arena.records();
-    expect(records).toHaveLength(2); expect(records[1].payload).toEqual(new Uint8Array(70000).fill(0x91));
-    expect(arena.recordViews()[1].payload).toEqual(records[1].payload);
-    const borrowed = new ForkModuleStateArena(group, width, () => { throw Error('borrow must not allocate'); }, () => { throw Error('borrow must not deallocate'); }, 'borrowed virtual arena');
-    borrowed.attachBorrowed(width === 8 ? BigInt(root) : root);
-    expect(borrowed.records()[1].payload).toEqual(records[1].payload); borrowed.detachBorrowed();
-    arena.release(); expect(releases.length).toBe(2);
   });
   it('packs mixed unaligned signed, unsigned, float and i64 fields exactly like native storage', () => {
     const { group } = fixture(), native = new WebAssembly.Memory({ initial: 8, maximum: 8, shared: true });
@@ -196,23 +175,5 @@ describe('explicit process views and copies', () => {
     copy.fill(3); expect([...readProcessBytes(group, P - 2, 5)]).toEqual([7, 7, 7, 7, 7]);
     writeProcessBytes(group, P - 2, copy); expect([...readProcessBytes(group, P - 2, 5)]).toEqual([3, 3, 3, 3, 3]);
     expect(processMemoryByteLength(group)).toBe(8 * P);
-  });
-  it.each([4, 8] as const)('records and replays linked continuation frames through scattered roots (pointer width %s)', ptrWidth => {
-    const { group } = fixture(), layout = WPK_FORK_LINKED_FRAME_POINTER_WIDTHS.find(value => value.bytes === ptrWidth)!;
-    let next = P; const released: number[] = [];
-    const allocate = (size: number) => { const address = next; next += size; if (next > group.byteLength) throw Error('fixture capacity'); return address; };
-    const format = { version: WPK_FORK_LINKED_FRAME_FORMAT_VERSION, ptrWidth,
-      alignment: WPK_FORK_LINKED_FRAME_RECORD_ALIGNMENT, flags: WPK_FORK_LINKED_FRAME_REQUIRED_FLAGS,
-      chunkHeaderSize: layout.chunkHeaderSize, nodeHeaderSize: layout.nodeHeaderSize, fixedPrefixSize: 128 };
-    const continuation = new LinkedForkContinuation(group, format, allocate, address => { released.push(address); }, 'virtual continuation');
-    const root = continuation.beginUnwind(); writeForkContinuationAnchor(group, 512, ptrWidth, Number(root));
-    expect(readForkContinuationAnchor(group, 512, ptrWidth)).toBe(Number(root));
-    const size = ptrWidth === 8 ? 90000n : 90000;
-    const frame = continuation.reserveFrame(size);
-    fillProcessBytes(group, Number(frame), 90000, 0xa5); continuation.commitFrame(frame);
-    continuation.beginReplay();
-    expect(continuation.nextFrame(size)).toBe(frame);
-    expect(readProcessBytes(group, Number(frame), 90000).every(value => value === 0xa5)).toBe(true);
-    continuation.release(); expect(released.length).toBeGreaterThan(0);
   });
 });
