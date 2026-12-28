@@ -118,6 +118,10 @@ struct Transport<'a> {
     store: &'static fs::File,
     pending: Vec<(u32, Vec<u8>)>,
     refused: BTreeSet<String>,
+    /// The kernel's clock. A mirror needs no pause before it is asked again,
+    /// so time passes only when the kernel waits for it.
+    now_ms: u64,
+    alarm_ms: Option<u64>,
 }
 
 /// One scratch store per process. The kernel's resolver is process-wide and
@@ -148,10 +152,17 @@ impl Transport<'_> {
     }
 
     /// Deliver every requested resolution from the mirror, then run the
-    /// kernel's checks until none is left. False when nothing was requested.
+    /// kernel's checks until none is left. If nothing is requested yet, let the
+    /// time pass that the kernel waits for. False when nothing is requested
+    /// then, either.
     fn deliver(&mut self) -> bool {
         if self.pending.is_empty() {
-            return false;
+            let Some(ms) = self.alarm_ms.take() else {
+                return false;
+            };
+            self.now_ms += ms;
+            resolved::step(self);
+            return !self.pending.is_empty();
         }
         for (request, uri) in std::mem::take(&mut self.pending) {
             let file = mirror_path(self.mirror, &uri)
@@ -187,6 +198,9 @@ impl Transport<'_> {
     fn read_whole(&mut self, path: &[u8], size: u64) -> Result<Vec<u8>, Errno> {
         let mut bytes = vec![0; usize::try_from(size).map_err(|_| Errno::EFBIG)?];
         let handle = rootfs::open(path, 0, 0, 0, 0)?;
+        // An earlier composition in this process may have had wrong bytes for
+        // it, from another mirror or before the mirror was repaired.
+        rootfs::renew_download(handle);
         let mut filled = 0;
         let result = loop {
             if filled == bytes.len() {
@@ -244,11 +258,12 @@ impl ResolutionPorts for Transport<'_> {
         Ok(src.len())
     }
     fn wake(&mut self, _events: i32) {}
-    // Every resolution ends before the next step: no time passes.
     fn now_ms(&mut self) -> u64 {
-        0
+        self.now_ms
     }
-    fn alarm(&mut self, _ms: u64) {}
+    fn alarm(&mut self, ms: u64) {
+        self.alarm_ms = Some(ms);
+    }
 }
 
 /// Make every deferred file of the loaded base resident in its own inode.
@@ -261,6 +276,8 @@ pub(super) fn run(mirror: &Path) -> Result<(usize, u64), String> {
         store: store()?,
         pending: Vec::new(),
         refused: BTreeSet::new(),
+        now_ms: 0,
+        alarm_ms: None,
     };
     let mut done = BTreeSet::new();
     let mut bytes_written = 0;
