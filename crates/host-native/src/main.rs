@@ -892,7 +892,7 @@ fn run_guest(guest: &Guest, channel: u64, start: Start) -> Result<()> {
     )?;
     linker.define(&mut store, "env", "__channel_base", base)?;
     if let Some(program) = forks {
-        store.data_mut().forks = Some(forks::Forks::new(program.clone(), channel.try_into()?, base));
+        store.data_mut().forks = Some(forks::Forks::new(program.clone(), channel.try_into()?, base)?);
         forks::link(&mut linker)?;
     }
     linker.func_wrap(
@@ -1025,7 +1025,7 @@ fn run_guest(guest: &Guest, channel: u64, start: Start) -> Result<()> {
     if let Some(forks) = &mut store.data_mut().forks {
         forks.instance = Some(instance);
     }
-    if child.is_some() || thread.is_some() {
+    if thread.is_some() {
         // The memory has everything already, but the tables are new.
         let fill_tables = instance.get_func(&mut store, abi::WPK_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP);
         if let Some(fill_tables) = fill_tables {
