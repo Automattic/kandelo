@@ -1,0 +1,1 @@
+**Stack frames of code compiled without a filename read `<anonymous>`, as in V8.** A function from `vm.compileFunction` with no `filename` showed its frame as `at :1:7`; Node on V8 prints `at <anonymous>:1:7`, and tests such as `test-vm-basic.js` match it. The Node bridge's call-site formatting now follows V8's `AppendFileLocation`.
