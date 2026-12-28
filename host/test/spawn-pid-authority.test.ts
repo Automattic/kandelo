@@ -20,7 +20,6 @@ import {
   CH_ARG_SIZE,
   CH_STATUS,
   CH_SYSCALL,
-  ABI_VERSION,
   ERRNO,
   HOST_ADAPTER_REQUIRED_KERNEL_EXPORTS,
   HOST_INTERCEPTED_SYSCALLS,
@@ -439,7 +438,6 @@ function createTaskAuthorityHarness(
   const worker = createCentralizedKernelWorkerTestDouble({
     callbacks: options.callbacks,
   });
-  Reflect.set(worker, "kernelAbiVersion", ABI_VERSION);
   const scratchPointer = installKernelWorkerTestScratch(
     worker,
     kernelMemory,
@@ -484,7 +482,6 @@ function untrackedThreadChannel(
     memory,
     channelOffset,
     i32View: new Int32Array(memory.buffer, channelOffset),
-    consecutiveSyscalls: 0,
   };
 }
 

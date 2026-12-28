@@ -67,7 +67,6 @@ interface TestChannel {
   source: WebAssembly.Memory;
   readonly channelOffset: number;
   i32View: Int32Array;
-  consecutiveSyscalls: number;
   handling: boolean;
 }
 
@@ -102,7 +101,6 @@ function makeHarness(
     memory: processMemory,
     channelOffset: 0,
     i32View: new Int32Array(processMemory.buffer),
-    consecutiveSyscalls: 0,
     handling: true,
   };
   const kernelMemory = new WebAssembly.Memory({

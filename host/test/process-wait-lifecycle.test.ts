@@ -986,7 +986,6 @@ function createChannel(pid: number, memory: WebAssembly.Memory, channelOffset = 
     memory,
     channelOffset,
     i32View: new Int32Array(memory.buffer, channelOffset),
-    consecutiveSyscalls: 0,
   };
 }
 

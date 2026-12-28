@@ -608,7 +608,6 @@ function pendingExecProcesses(pid = 7): Map<number, unknown> {
     memory,
     channelOffset,
     i32View: new Int32Array(memory.buffer, channelOffset),
-    consecutiveSyscalls: 0,
   };
   return new Map([[pid, { pid, execGeneration: 0n, memory, source: memory, channels: [channel] }]]);
 }
@@ -815,6 +814,5 @@ function createChannel(pid: number, memory: WebAssembly.Memory, channelOffset: n
     memory,
     channelOffset,
     i32View: new Int32Array(memory.buffer, channelOffset),
-    consecutiveSyscalls: 0,
   };
 }

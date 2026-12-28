@@ -730,9 +730,7 @@ creates the thread's descriptor (below); each direct call then saves about
 
 While the kernel Worker's syscall log (`enableSyscallLog`,
 `KERNEL_SYSCALL_LOG` on Node, or `syscallLogPtrWidth: 4`) covers wasm32
-processes, no Worker runs a call itself, so the log shows every call. The
-syscall profiler (`WASM_POSIX_PROFILE`) times kernel Worker entries only and does
-not see direct calls.
+processes, no Worker runs a call itself, so the log shows every call.
 `getDirectSyscallCounts()` on
 `NodeKernelHost` and `BrowserKernel` reports, per syscall, how many calls ran
 directly and how many fell back.
