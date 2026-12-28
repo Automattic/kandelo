@@ -18,7 +18,7 @@ pub(crate) struct Layout(pub(crate) [u64; 14]);
 impl Layout {
     pub(crate) fn configured(artifact: Artifact, ceiling: u32, default_slots: u32) -> Result<Self, Errno> {
         use wasm_posix_shared::process_memory as M;
-        let maximum = artifact.maximum.min(ceiling);
+        let maximum = artifact.maximum.min(ceiling).min(crate::process_layout::MOST_PAGES);
         let minimum = artifact.minimum.max(M::DEFAULT_INITIAL_PAGES);
         let crate::process_layout::ControlArea { first_page: base, channel_page, end_page: end } =
             crate::process_layout::ControlArea::place(u64::from(minimum), artifact.heap)?;
@@ -55,6 +55,18 @@ impl Layout {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_program_in_a_group_gets_up_to_4_gib() {
+        let mut artifact = Artifact::read(&crate::grouped_exec::tests::grouped(3)).unwrap();
+        for (declared, allowed, end) in [(65_536, 65_536, 65_535), (65_536, 40_000, 40_000), (40_000, 65_536, 40_000)] {
+            artifact.maximum = declared;
+            let layout = Layout::configured(artifact, allowed, 73).unwrap();
+            let mut proc = crate::process::Process::new(77);
+            crate::group_place::install_for_test(&layout, &mut proc);
+            assert_eq!(proc.memory.layout_metadata().max_addr, end * PAGE as usize);
+        }
+    }
+
     #[test]
     fn group_layout_preserves_embedder_defaults_and_artifact_ceilings() {
         let mut artifact = Artifact::read(&crate::grouped_exec::tests::grouped(3)).unwrap();
