@@ -111,6 +111,7 @@ pub mod storage_digest;
 pub mod positioned_storage;
 pub mod path;
 pub mod complete_copy;
+pub mod computer_start;
 pub mod pipe;
 pub mod process;
 pub mod process_layout;

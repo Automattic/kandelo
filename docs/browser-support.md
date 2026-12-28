@@ -3139,7 +3139,7 @@ use the composer, and it changes no file of the image.
    `BrowserKernel.boot()` / `initFromImage()` (or the ownership-taking
    `bootFromOwnedImage()` / `initFromOwnedImage()`). The main thread
    zstd-decodes it and transfers the bytes to the kernel worker; the kernel
-   loads it with `kernel_rootfs_load_image`, refusing an image whose ABI,
+   loads it with `kernel_start`, refusing an image whose ABI,
    seals or deferred-file sections it cannot verify. Files the image only
    names (lazy files and lazy archives) are resolved by the host on first
    read (`host_resolve_resource`) and kept and checked by the kernel. The

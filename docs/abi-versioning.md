@@ -5662,3 +5662,26 @@ version 6). An instance for the whole computer does this in the generator Worker
 The packets are as before.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 178
+
+`kernel_start(record_len, record_ptr, capacity)` starts a computer. The host tells it all
+that it knows before the first program in one record (`computer_start_wire`):
+processors, how much memory the kernel can have, the image and its digest,
+whether a saved computer follows, the seed and time of an image build, the
+limits of the exchange and of memory groups, whether there is a GPU, who plays
+the sound, and the contract that the kernel was built with. The kernel checks
+each field and chooses the order. If it refuses, it returns a negative
+errno and writes over the record why, in words.
+
+These are gone: `kernel_set_program_contract`,
+`kernel_set_image_build_determinism`, `kernel_set_cpu_count`,
+`kernel_rootfs_set_io_budget_bytes`, `kernel_rootfs_set_metadata_budget_bytes`,
+`kernel_set_rootfs_now`, `kernel_set_tmpfs_enabled`,
+`kernel_rootfs_load_image`, `kernel_set_rootfs_enabled`,
+`kernel_set_rootfs_nosuid`, `kernel_exchange_init`,
+`kernel_exchange_configure`, `kernel_exchange_configure_activation`,
+`kernel_memory_group_configure_machine`, `kernel_kgpu_attach` and
+`kernel_pcm_claim_transport`.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

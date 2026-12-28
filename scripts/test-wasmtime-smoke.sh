@@ -201,7 +201,7 @@ other="$(printf x | shasum -a 256 | cut -d ' ' -f 1)"
 status=0
 "$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm" --image-sha256 "$digest" -- terminate-guest || status=$?
 if [ "$status" -ne 143 ] || "$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm" \
-    --image-sha256 "$other" -- terminate-guest 2> "$work/stderr" || ! grep -q 'the image is damaged' "$work/stderr"; then
+    --image-sha256 "$other" -- terminate-guest 2> "$work/stderr" || ! grep -q 'image is damaged' "$work/stderr"; then
     echo "Wasmtime did not check the image's digest correctly (status $status)" >&2
     exit 1
 fi

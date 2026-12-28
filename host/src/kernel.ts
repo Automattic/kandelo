@@ -474,7 +474,7 @@ export class WasmPosixKernel {
    * section — so the host never builds or encodes a tree. The host resolves no
    * names here: there is exactly one image, so the provider takes only an
    * offset. Until set, `host_image_read` reports ENOSYS, so
-   * `kernel_rootfs_load_image` fails rather than reading anything.
+   * `kernel_start` fails rather than reading anything.
    */
   #rootfsImageProvider:
     | ((offset: bigint, dest: Uint8Array) => number)

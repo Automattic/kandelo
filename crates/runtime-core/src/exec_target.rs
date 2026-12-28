@@ -941,7 +941,7 @@ impl PassedVersions {
     }
 }
 
-/// The ABI contract of this kernel's build (`kernel_set_program_contract`).
+/// The ABI contract of this kernel's build (`kernel_start`).
 /// The ABI version can be the same across a change of the program surface; the
 /// contract is not.
 struct Contract {

@@ -1,3 +1,4 @@
+import type { PcmTransportMode } from "./audio/pcm-transport";
 import type { HostMountRoot } from "./vfs/host-lookups";
 import type { RealtimeClockBinding } from "./vfs/time";
 
@@ -23,6 +24,8 @@ export interface KernelConfig {
    * host sets it: V8 stops the loop.
    */
   retirementChecksWorker?: () => import("./retirement-checks-service").RetirementChecksWorker;
+  /** What the GPU worker can do, for an embedder that runs it itself. */
+  gpu?: { readonly runs: boolean; readonly renders: boolean };
   maxWorkers: number;
   dataBufferSize: number;
   useSharedMemory: boolean;
@@ -57,7 +60,19 @@ export interface KernelConfig {
    * see `runtime-memory-profile.ts`.
    */
   kernelMaxPages?: number;
+  /** The most bytes for what the kernel keeps of files' names and attributes.
+   * Absent, an eighth of its memory, up to 64 MiB. */
   rootfsMetadataBytes?: number;
+  /** The memory for all memory groups. Absent, there are none. */
+  memoryGroups?: import("./memory-group-launch").MemoryGroupMachineOptions & {
+    /** Whether a group's memory has its full size from the start. */
+    readonly provisionAtConstruction?: boolean;
+  };
+  /** The Kandelo exchange: the most bytes in it, and whether the kernel may
+   * start the image's agent when one is needed. */
+  exchange?: { readonly byteLimit?: number; readonly activation?: "on-demand" | "off" };
+  /** Who plays the sound: the host, or the kernel into nothing. */
+  sound?: PcmTransportMode;
   /**
    * Deterministic image-build mode, for kernels an image builder boots while
    * building a VFS image: `CLOCK_REALTIME` counts up from `epochSeconds` and
@@ -72,8 +87,7 @@ export interface KernelConfig {
    * Processors the machine reports to its programs through `sysconf` and
    * `sched_getaffinity`, so `nproc` and `make -j$(nproc)` see them: the
    * processors the host can run guest workers on. The kernel clamps it to
-   * 1..32. Absent, or with a kernel that predates `kernel_set_cpu_count`,
-   * the machine has one processor.
+   * 1..32. Absent, the machine has one processor.
    */
   cpuCount?: number;
   /**

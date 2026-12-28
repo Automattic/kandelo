@@ -21428,7 +21428,7 @@ pub const MAX_ONLINE_CPUS: u32 = wasm_posix_shared::SCHED_AFFINITY_MASK_SIZE * 8
 
 /// Processors the machine reports through `sysconf` and
 /// `sched_getaffinity`. The host sets it once at boot
-/// (`kernel_set_cpu_count`) from the processors it can run guest workers
+/// (`kernel_start`) from the processors it can run guest workers
 /// on. A host that never sets it gets one processor, as every machine did
 /// before the host could say.
 static ONLINE_CPUS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(1);
@@ -25604,6 +25604,8 @@ pub(crate) mod tests {
 
     /// Mock host I/O for testing.
     pub(crate) struct MockHostIO {
+        /// The image that a computer starts from.
+        pub(crate) image: Vec<u8>,
         /// Refuse opens of the host's devices, as a process Worker's kernel does.
         refuse_host_opens: bool,
         /// Every directory this double was asked to open, in order.
@@ -25761,6 +25763,7 @@ pub(crate) mod tests {
             // exposes no directory capability, and would make this mock one.
             mock_publish_root_anchor();
             MockHostIO {
+                image: Vec::new(),
                 refuse_host_opens: false,
                 opendir_paths: Vec::new(),
                 next_handle: 100,
@@ -26232,6 +26235,13 @@ pub(crate) mod tests {
     }
 
     impl HostIO for MockHostIO {
+        fn image_read(&mut self, bytes: &mut [u8], offset: u64) -> Result<usize, Errno> {
+            let rest = self.image.get(offset as usize..).ok_or(Errno::ENOSYS)?;
+            let count = rest.len().min(bytes.len());
+            bytes[..count].copy_from_slice(&rest[..count]);
+            Ok(count)
+        }
+
         fn kms_cursor_supported(&mut self) -> bool { self.cursor_supported }
 
         fn host_udp_source_address(&mut self, _dst: &[u8; 4]) -> Result<[u8; 4], Errno> {

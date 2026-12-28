@@ -3569,7 +3569,7 @@ same. The worker entries provide storage handles.
 
 For a computer that keeps nothing, the worker entry hands the kernel worker the
 decoded image bytes (`configureRootfsOverlay`), and `init` calls
-`kernel_rootfs_load_image`. The kernel parses the image itself. It checks the
+`kernel_start`. The kernel parses the image itself. It checks the
 volume's tree (`crates/runtime-core/src/rootfs/image_check.rs`) and takes the
 directories, metadata, deferred files and archives from its records in the same
 pass (`kifs_image.rs` beside it). An image whose metadata declares a different `kernelAbi`, and one in a format
@@ -7837,7 +7837,7 @@ A GPU buffer is device storage the executor holds, not a texture of the
 kernel worker's (ruling G9). Slice 5 ruling G1 made this a per-machine
 choice; since the Rust GPU switch every machine is a display machine.
 
-- **The display.** The kernel worker calls `kernel_kgpu_attach` with what it
+- **The display.** The kernel worker calls `kernel_start` with what it
   can run (an executor, a renderer)
   at init, before any process runs, on Node and in the browser. The
   embedder's only display option is the sink's port,

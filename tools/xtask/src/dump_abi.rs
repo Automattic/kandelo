@@ -2914,6 +2914,7 @@ pub(crate) fn render_ts_module() -> String {
     ));
     out.push_str(&render_ts_device_notice_wire());
     out.push_str(&format!("export const HOST_REQUEST_WIRE = {} as const;\n\n", host_request_wire()));
+    out.push_str(&format!("export const COMPUTER_START_WIRE = {} as const;\n\n", computer_start_wire()));
     out.push_str(&format!("export const MACHINE_REQUEST_WIRE = {} as const;\n\n", machine_request_wire()));
     out.push_str(&format!("export const KGPU_HOST_CONTRACT = {} as const;\n\n", kgpu_host_contract()));
     out.push_str(&format!("export const HOST_INPUT_WIRE = {} as const;\n\n", host_input_wire()));
@@ -4757,6 +4758,7 @@ fn declared_snapshot_sections() -> Sections {
     s.add(KernelHost, "wakeup_event_wire", wakeup_event_wire());
     s.add(KernelHost, "device_notice_wire", device_notice_wire());
     s.add(KernelHost, "host_request_wire", host_request_wire());
+    s.add(KernelHost, "computer_start_wire", computer_start_wire());
     s.add(KernelHost, "machine_request_wire", machine_request_wire());
     s.add(KernelHost, "kgpu_host_contract", kgpu_host_contract());
     s.add(KernelHost, "host_input_wire", host_input_wire());
@@ -5571,6 +5573,41 @@ fn host_request_wire() -> Value {
     })
 }
 
+fn computer_start_wire() -> Value {
+    use shared::computer_start_wire as wire;
+    json!({
+        "fields": {
+            "flags": wire::FLAGS,
+            "processors": wire::PROCESSORS,
+            "kernelPages": wire::KERNEL_PAGES,
+            "metadataBytes": wire::METADATA_BYTES,
+            "imageLength": wire::IMAGE_LENGTH,
+            "imageDigest": wire::IMAGE_DIGEST,
+            "buildSeed": wire::BUILD_SEED,
+            "buildEpoch": wire::BUILD_EPOCH,
+            "exchangeNonce": wire::EXCHANGE_NONCE,
+            "exchangeBytes": wire::EXCHANGE_BYTES,
+            "groupBytes": wire::GROUP_BYTES,
+            "groups": wire::GROUPS,
+            "sound": wire::SOUND,
+            "programContract": wire::PROGRAM_CONTRACT,
+        },
+        "bytes": wire::RECORD_BYTES,
+        "flags": {
+            "hasImageDigest": wire::HAS_IMAGE_DIGEST,
+            "nosuid": wire::NOSUID,
+            "savedComputer": wire::SAVED_COMPUTER,
+            "imageBuild": wire::IMAGE_BUILD,
+            "exchangeOnDemand": wire::EXCHANGE_ON_DEMAND,
+            "provisionAtConstruction": wire::PROVISION_AT_CONSTRUCTION,
+            "display": wire::DISPLAY,
+            "gpuRuns": wire::GPU_RUNS,
+            "gpuRenders": wire::GPU_RENDERS,
+            "hasContract": wire::HAS_CONTRACT,
+        },
+    })
+}
+
 fn machine_request_wire() -> Value {
     use shared::machine_request_wire::{self as wire, exchange};
     json!({
@@ -5662,7 +5699,6 @@ fn machine_request_wire() -> Value {
 fn kgpu_host_contract() -> Value {
     use shared::kgpu_host as host;
     json!({
-        "attach": { "runs": host::ATTACH_RUNS, "renders": host::ATTACH_RENDERS },
         "workerEvent": { "ready": host::WORKER_READY, "gone": host::WORKER_GONE },
         "workerStates": {
             "idle": host::GpuWorkerState::Idle as u32,

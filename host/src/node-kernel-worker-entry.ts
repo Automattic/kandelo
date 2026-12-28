@@ -1,3 +1,4 @@
+import { PcmTransportMode } from "./audio/pcm-transport";
 import { Session as InspectorSession } from "node:inspector";
 import { releaseBytes } from "./program-bytes";
 import { type StagedRootfsImageStorage } from "./vfs/staged-rootfs-image";
@@ -399,6 +400,10 @@ async function handleInit(msg: InitMessage) {
       useSharedMemory: msg.config.useSharedMemory ?? true,
       kernelMaxPages: msg.config.kernelMaxPages,
       rootfsMetadataBytes: msg.config.rootfsMetadataBytes,
+      // A backing grows on demand here.
+      memoryGroups: msg.config.memoryGroups,
+      exchange: { byteLimit: msg.config.exchangeByteLimit, activation: msg.config.exchangeActivation },
+      sound: PcmTransportMode.Silent,
       maxProcessPages: msg.config.maxPages,
       defaultThreadSlots: msg.config.defaultThreadSlots,
       enableSyscallLog: !!process.env.KERNEL_SYSCALL_LOG,
@@ -477,12 +482,6 @@ async function handleInit(msg: InitMessage) {
   kernelWorker.setExchangeRangeRequester((source, offset, length) => {
     post({ type: "exchange_range_request", source, offset, length });
   });
-  if (msg.config.exchangeActivation !== undefined) {
-    kernelWorker.setExchangeActivation(msg.config.exchangeActivation);
-  }
-  if (msg.config.exchangeByteLimit !== undefined) {
-    kernelWorker.setExchangeByteLimit(msg.config.exchangeByteLimit);
-  }
   await kernelWorker.init(msg.kernelWasmBytes,
     msg.experimentalResizablePersistencePath !== undefined);
   // The start message, which outlives this, would keep the compiled file.
@@ -492,16 +491,7 @@ async function handleInit(msg: InitMessage) {
     pressCollector: processMemoryRetirementPressureHook,
     forkCopy: msg.config.forkCopy,
   });
-  // The embedder provisions one machine budget; the kernel creates every
-  // group and charges it against that total. Node grows a backing on demand,
-  // so it reports no platform fact.
-  if (msg.config.memoryGroups !== undefined) {
-    const { totalBytes, maximumGroups } = msg.config.memoryGroups;
-    const configured = await retryKernelEntryResult(() =>
-      kernelWorker.configureMemoryGroupMachine(totalBytes, maximumGroups));
-    if (configured < 0) throw new Error(`Invalid memory-group machine budget: errno ${-configured}`);
-    hasMemoryGroups = true;
-  }
+  hasMemoryGroups = msg.config.memoryGroups !== undefined;
   /** A volume's own names are resolved one by one, as they are read. */
   const findRepositoryFiles = (volume: boolean) => {
     if (rootfsLazyPrepare === undefined) return;
@@ -517,7 +507,7 @@ async function handleInit(msg: InitMessage) {
     findRepositoryFiles(false);
   }
 
-  kernelWorker.claimPcmTransport(false);
+  kernelWorker.pcmTransport();
 
   const path = msg.experimentalResizablePersistencePath;
   if (msg.requireExistingRootfsPersistence && path === undefined) {

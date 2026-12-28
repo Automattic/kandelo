@@ -1,0 +1,338 @@
+//! How a computer starts.
+//!
+//! The host says all it knows in one record
+//! ([`wasm_posix_shared::computer_start_wire`]) before the first program. Which
+//! step comes first, what is allowed and what a missing field means is decided
+//! here, so that every host starts a computer the same way. If anything is
+//! refused, the computer does not start, and the host shows why.
+//!
+//! The disk of a saved computer is opened after this, and brings its files.
+
+use alloc::format;
+use alloc::string::String;
+
+use wasm_posix_shared::Errno;
+use wasm_posix_shared::computer_start_wire::{self as wire, MAX_KERNEL_PAGES};
+use wasm_posix_shared::platform_limits::MAX_KERNEL_IO_BUDGET_BYTES;
+
+use crate::process::HostIO;
+use crate::process_table::ProcessTable;
+use crate::{audio, exchange, exec_target, image_build_determinism, memory_group, rootfs, syscalls, tmpfs};
+
+const WASM_PAGE: u64 = 65536;
+/// What is kept in memory of the files' names and attributes.
+const MAX_METADATA: u64 = 64 << 20;
+
+/// Why a computer does not start.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Refusal {
+    pub errno: Errno,
+    /// Names the field and the reason, for the person who starts it.
+    pub reason: String,
+}
+
+impl Refusal {
+    pub fn second_start() -> Self {
+        let reason = String::from("a computer starts only once, before its first program");
+        Self { errno: Errno::EBUSY, reason }
+    }
+}
+
+fn refuse<T>(errno: Errno, reason: String) -> Result<T, Refusal> {
+    Err(Refusal { errno, reason })
+}
+
+/// Name what was refused.
+trait Named<T> {
+    fn named(self, what: &str) -> Result<T, Refusal>;
+}
+
+impl<T> Named<T> for Result<T, Errno> {
+    fn named(self, what: &str) -> Result<T, Refusal> {
+        self.map_err(|errno| Refusal { errno, reason: format!("{what} was refused (errno {})", errno as u32) })
+    }
+}
+
+struct Record<'a>(&'a [u8]);
+
+impl Record<'_> {
+    fn value(&self, field: usize) -> u64 {
+        u64::from_le_bytes(self.0[8 * field..][..8].try_into().unwrap())
+    }
+
+    /// A field that has 32 bits.
+    fn number(&self, field: usize, what: &str) -> Result<u32, Refusal> {
+        u32::try_from(self.value(field)).or_else(|_| refuse(Errno::EINVAL, format!("{what} is too large")))
+    }
+
+    /// 32 bytes in four fields.
+    fn digest(&self, field: usize) -> [u8; 32] {
+        self.0[8 * field..][..32].try_into().unwrap()
+    }
+
+    fn has(&self, flag: u64) -> bool {
+        self.value(wire::FLAGS) & flag != 0
+    }
+}
+
+/// Start the computer. `settle_waker` is what a memory group calls when
+/// something settles.
+pub fn start(
+    record: &[u8],
+    table: &mut ProcessTable,
+    host: &mut dyn HostIO,
+    settle_waker: fn(),
+) -> Result<(), Refusal> {
+    if record.len() != wire::RECORD_BYTES {
+        return refuse(Errno::EINVAL, format!("the start record has {} bytes, not {}", record.len(), wire::RECORD_BYTES));
+    }
+    let record = Record(record);
+    let unknown = record.value(wire::FLAGS) & !wire::ALL_FLAGS;
+    if unknown != 0 {
+        return refuse(Errno::EINVAL, format!("the start record has unknown flags {unknown:#x}"));
+    }
+    // A program could have seen the clock or the files as they were before.
+    if table.has_allocated_user_tasks() {
+        return Err(Refusal::second_start());
+    }
+
+    if record.has(wire::HAS_CONTRACT) {
+        exec_target::set_program_contract(record.digest(wire::PROGRAM_CONTRACT));
+    }
+    // Before anything reads a clock or asks for random bytes: the image that is
+    // built would differ each time.
+    if record.has(wire::IMAGE_BUILD) {
+        image_build_determinism::enable(&record.value(wire::BUILD_SEED).to_le_bytes(), record.value(wire::BUILD_EPOCH))
+            .named("the seed and time of an image build")?;
+    }
+    if record.value(wire::PROCESSORS) != 0 {
+        syscalls::set_online_cpus(record.value(wire::PROCESSORS).min(u32::MAX.into()) as u32);
+    }
+    let metadata = set_budgets(&record)?;
+
+    // Files without a time of their own get this one.
+    match image_build_determinism::epoch_sec() {
+        // `enable` has seen that it fits.
+        Some(epoch) => rootfs::set_now(epoch as i64, 0),
+        None => {
+            let (seconds, nanoseconds) =
+                host.host_clock_gettime(wasm_posix_shared::clock::CLOCK_REALTIME).named("reading the clock")?;
+            rootfs::set_now(seconds, nanoseconds as u32);
+        }
+    }
+    tmpfs::set_enabled(true);
+    if record.value(wire::IMAGE_LENGTH) != 0 {
+        if record.has(wire::SAVED_COMPUTER) {
+            return refuse(Errno::EINVAL, String::from("a saved computer brings its own image"));
+        }
+        load_image(&record, host, metadata)?;
+    }
+
+    exchange::batches::init(record.value(wire::EXCHANGE_NONCE));
+    if record.value(wire::EXCHANGE_BYTES) != 0 {
+        tmpfs::set_byte_limit(exchange::MOUNT_PATH, Some(record.value(wire::EXCHANGE_BYTES)))
+            .named("the limit of the exchange")?;
+    }
+    exchange::activation::configure(if record.has(wire::EXCHANGE_ON_DEMAND) {
+        exchange::activation::Mode::OnDemand
+    } else {
+        exchange::activation::Mode::Off
+    });
+    if record.value(wire::GROUP_BYTES) != 0 {
+        memory_group::set_settle_waker(settle_waker);
+        let platform = if record.has(wire::PROVISION_AT_CONSTRUCTION) {
+            memory_group::PLATFORM_PROVISION_AT_CONSTRUCTION
+        } else {
+            0
+        };
+        let groups = record.number(wire::GROUPS, "the number of memory groups")?;
+        table
+            .memory_groups()
+            .configure_machine(record.value(wire::GROUP_BYTES), groups, platform)
+            .named("the memory for memory groups")?;
+    }
+    if record.has(wire::DISPLAY) {
+        table.kgpu_attach(record.has(wire::GPU_RUNS), record.has(wire::GPU_RENDERS));
+    }
+    let sound = record.number(wire::SOUND, "the way to play sound")?;
+    if sound != wasm_posix_shared::pcm::PCM_TRANSPORT_UNCLAIMED {
+        audio::claim_transport(sound).named("the way to play sound")?;
+    }
+    Ok(())
+}
+
+/// Bound what the kernel keeps. Returns how much of it is for the names and
+/// attributes of files.
+fn set_budgets(record: &Record) -> Result<u64, Refusal> {
+    let [io, metadata] = budgets(record.value(wire::KERNEL_PAGES), record.value(wire::METADATA_BYTES))?;
+    rootfs::set_io_budget_bytes(io as usize).named(&format!("a budget of {io} bytes for reading and writing"))?;
+    rootfs::set_metadata_budget_bytes(metadata as usize)
+        .named(&format!("a budget of {metadata} bytes for the names of files"))?;
+    Ok(metadata)
+}
+
+/// How many bytes a kernel with so many `pages` may use for reading and
+/// writing, and for files' names and attributes, for which the host asked for
+/// `metadata` or for nothing. Neither takes memory now. The first also bounds
+/// what is kept for mappings and for children after a fork.
+fn budgets(pages: u64, metadata: u64) -> Result<[u64; 2], Refusal> {
+    if !(1..=MAX_KERNEL_PAGES).contains(&pages) {
+        return refuse(Errno::EINVAL, format!("the kernel's memory must have 1 to {MAX_KERNEL_PAGES} pages, not {pages}"));
+    }
+    let share = |most: u64| (pages * WASM_PAGE / 8).min(most);
+    let most = share(MAX_METADATA);
+    if metadata > most {
+        return refuse(Errno::EINVAL, format!("rootfsMetadataBytes must be no greater than {most}, not {metadata}"));
+    }
+    Ok([share(MAX_KERNEL_IO_BUDGET_BYTES as u64), if metadata == 0 { most } else { metadata }])
+}
+
+fn load_image(record: &Record, host: &mut dyn HostIO, metadata: u64) -> Result<(), Refusal> {
+    let length = record.value(wire::IMAGE_LENGTH);
+    if record.has(wire::HAS_IMAGE_DIGEST) {
+        let digest = crate::storage_digest::digest(length, |offset, bytes| host.image_read(bytes, offset))
+            .named("reading the image to verify it")?;
+        if digest != record.digest(wire::IMAGE_DIGEST) {
+            return refuse(Errno::EIO, String::from("rootfs image is damaged; refusing to boot"));
+        }
+    }
+    let count = read_image(length, host, |length, source| rootfs::load_image(length, source)).or_else(|errno| {
+        let hint = match errno {
+            Errno::ENOMEM => format!("; rootfs metadata budget is {metadata} bytes"),
+            Errno::EOPNOTSUPP => String::from("; it is in a format from before KIFS v3 and must be rebuilt"),
+            Errno::EPROTO => format!(
+                "; the image was built for a different kernel ABI than this build runs (ABI {}); rebuild the image",
+                wasm_posix_shared::ABI_VERSION,
+            ),
+            _ => String::new(),
+        };
+        refuse(errno, format!("kernel refused the `/` VFS image (errno {}){hint}", errno as u32))
+    })?;
+    rootfs::record_root_image_loaded(host, count);
+    // The guest must be able to walk to every host directory.
+    rootfs::ensure_foreign_mount_parents();
+    // Loading the image forgets this, and a program could get its owner's rights.
+    rootfs::set_nosuid(record.has(wire::NOSUID));
+    rootfs::set_enabled(true);
+    Ok(())
+}
+
+/// Have `read` read the root image, which the host gives in pieces.
+pub fn read_image(
+    length: u64,
+    host: &mut dyn HostIO,
+    read: impl FnOnce(u64, &mut dyn FnMut(rootfs::ByteReq, &mut [u8]) -> Result<usize, Errno>) -> Result<usize, Errno>,
+) -> Result<usize, Errno> {
+    let mut ahead = crate::page_cache::ReadAhead::new(length);
+    read(length, &mut |request, bytes| match request {
+        rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, bytes, offset, size),
+        rootfs::ByteReq::DiscardDeferred { uri } => {
+            host.discard_deferred(&uri);
+            Ok(0)
+        }
+        rootfs::ByteReq::Image { offset } => ahead.read(offset, bytes, |at, bytes| host.image_read(bytes, at)),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use super::*;
+    use crate::syscalls::tests::MockHostIO;
+    use crate::test_fixtures::tiny_image;
+    use alloc::vec::Vec;
+
+    /// Has the fields that every computer needs, and `more`.
+    fn record(more: &[(usize, u64)]) -> Vec<u8> {
+        let mut fields = [0; wire::FIELDS];
+        fields[wire::KERNEL_PAGES] = MAX_KERNEL_PAGES;
+        for (field, value) in more {
+            fields[*field] = *value;
+        }
+        fields.iter().flat_map(|field: &u64| field.to_le_bytes()).collect()
+    }
+
+    fn begin(record: &[u8]) -> Result<(), Refusal> {
+        begin_on(&mut MockHostIO::new(), record, || ()).map(|(started, ())| started)
+    }
+
+    /// Start a computer on `host`, and `look` at it before it is gone.
+    fn begin_on<T>(host: &mut MockHostIO, record: &[u8], look: impl FnOnce() -> T) -> Result<((), T), Refusal> {
+        let before = [rootfs::set_enabled(false), tmpfs::set_enabled(false)];
+        rootfs::reset();
+        let mut table = ProcessTable::new();
+        table.ensure_init().unwrap();
+        let result = start(record, &mut table, host, || {}).map(|started| (started, look()));
+        rootfs::set_enabled(before[0]);
+        tmpfs::set_enabled(before[1]);
+        rootfs::reset();
+        result
+    }
+
+    #[test]
+    fn a_computer_without_an_image_starts() {
+        assert_eq!(begin(&record(&[])), Ok(()));
+        assert_eq!(begin(&record(&[(wire::GROUP_BYTES, 1 << 30), (wire::GROUPS, 4)])), Ok(()));
+        assert_eq!(begin(&record(&[(wire::FLAGS, wire::SAVED_COMPUTER | wire::EXCHANGE_ON_DEMAND)])), Ok(()));
+    }
+
+    #[test]
+    fn an_image_can_be_kept_from_giving_programs_its_owners_rights() {
+        let mut host = MockHostIO::new();
+        host.image = tiny_image().to_vec();
+        for (flags, ignored) in [(0, false), (wire::NOSUID, true)] {
+            let record = record(&[(wire::FLAGS, flags), (wire::IMAGE_LENGTH, host.image.len() as u64)]);
+            let ((), found) = begin_on(&mut host, &record, || (rootfs::is_enabled(), rootfs::is_nosuid())).unwrap();
+            assert_eq!(found, (true, ignored));
+        }
+    }
+
+    #[test]
+    fn a_refusal_names_the_field_and_the_reason() {
+        let good = record(&[]);
+        for length in [0, 1, good.len() - 1] {
+            let refusal = begin(&good[..length]).unwrap_err();
+            assert_eq!((refusal.errno, refusal.reason.contains("160")), (Errno::EINVAL, true), "{}", refusal.reason);
+        }
+        for (more, errno, reason) in [
+            (&[(wire::FLAGS, 1 << 40)][..], Errno::EINVAL, "unknown flags 0x10000000000"),
+            (&[(wire::KERNEL_PAGES, 0)], Errno::EINVAL, "1 to 16384 pages, not 0"),
+            (&[(wire::KERNEL_PAGES, u64::MAX)], Errno::EINVAL, "pages"),
+            (&[(wire::METADATA_BYTES, (64 << 20) + 1)], Errno::EINVAL, "rootfsMetadataBytes must be no greater than 67108864"),
+            (&[(wire::GROUP_BYTES, 1 << 30)], Errno::EINVAL, "memory for memory groups"),
+            (&[(wire::GROUP_BYTES, u64::MAX), (wire::GROUPS, 1)], Errno::EINVAL, "memory for memory groups"),
+            (&[(wire::GROUP_BYTES, 1 << 30), (wire::GROUPS, 1 << 32)], Errno::EINVAL, "number of memory groups"),
+            (&[(wire::SOUND, 9)], Errno::EINVAL, "way to play sound"),
+            (&[(wire::FLAGS, wire::SAVED_COMPUTER), (wire::IMAGE_LENGTH, 1)], Errno::EINVAL, "brings its own image"),
+        ] {
+            let refusal = begin(&record(more)).expect_err(reason);
+            assert_eq!(refusal.errno, errno, "{}", refusal.reason);
+            assert!(refusal.reason.contains(reason), "{} does not say {reason}", refusal.reason);
+        }
+        // What the host gives as an image is none.
+        let refusal = begin(&record(&[(wire::IMAGE_LENGTH, 4096)])).unwrap_err();
+        assert!(refusal.reason.contains("kernel refused the `/` VFS image"), "{}", refusal.reason);
+        // Whatever the bytes are, there is an answer.
+        for at in 0..good.len() {
+            for byte in [1, 0x7f, 0xff] {
+                let field = at / 8;
+                // These count for the whole test process.
+                if [wire::FLAGS, wire::PROCESSORS, wire::KERNEL_PAGES, wire::METADATA_BYTES, wire::SOUND].contains(&field) {
+                    continue;
+                }
+                let mut damaged = good.clone();
+                damaged[at] = byte;
+                let _ = begin(&damaged);
+            }
+        }
+    }
+
+    #[test]
+    fn the_budgets_follow_from_the_kernels_memory() {
+        assert_eq!(budgets(MAX_KERNEL_PAGES, 0), Ok([128 << 20, 64 << 20]));
+        assert_eq!(budgets(1024, 0), Ok([8 << 20, 8 << 20]));
+        assert_eq!(budgets(1024, 1 << 20), Ok([8 << 20, 1 << 20]));
+        assert!(budgets(1024, (8 << 20) + 1).is_err());
+    }
+}

@@ -23,7 +23,7 @@ describe.skipIf(!existsSync(program))("/dev/dsp signal interruption", () => {
         io: new NodePlatformIO(),
         onKernelReady: (readyKernel) => {
           kernel = readyKernel;
-          transport = readyKernel.claimPcmTransport(false);
+          transport = readyKernel.pcmTransport();
         },
       });
 
