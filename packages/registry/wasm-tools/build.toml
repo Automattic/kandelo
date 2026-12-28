@@ -1,7 +1,7 @@
 script_path = "packages/registry/wasm-tools/build-wasm-tools.sh"
 repo_url = "https://github.com/Automattic/kandelo.git"
 commit = "UNPUBLISHED"
-revision = 2
+revision = 3
 inputs = [
   "packages/registry/wasm-tools/build-wasm-tools.sh",
   "packages/registry/wasm-tools/patches",

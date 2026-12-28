@@ -4,16 +4,26 @@
 //! nonzero if any fails; `panic` as the first argument ends in a panic,
 //! which aborts (Kandelo's Rust is panic=abort).
 
+#![feature(unix_file_vectored_at)]
+
 use std::backtrace::{Backtrace, BacktraceStatus};
-use std::fs::OpenOptions;
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io::{IoSlice, Read, Seek, SeekFrom, Write};
 use std::io::ErrorKind;
 use std::net::{TcpListener, TcpStream};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::FileExt;
+use std::os::unix::net::UnixStream;
 use std::process::Command;
 use std::sync::{Condvar, Mutex};
 use std::time::{Duration, Instant};
+
+const SIGPIPE: i32 = 13;
+const SIG_DFL: usize = 0;
+
+extern "C" {
+    fn signal(number: i32, handler: usize) -> usize;
+}
 
 fn main() {
     if std::env::args().nth(1).as_deref() == Some("panic") {
@@ -54,6 +64,38 @@ fn main() {
     drop(duplicate);
     clone.read_exact_at(&mut prefix, 0).unwrap();
     check(prefix == *b"newg", "owned descriptor clones retain independent lifetimes");
+
+    // std uses each of these only on systems it lists.
+    let path = format!("/tmp/rust-lock-{}", std::process::id());
+    let first = File::create_new(&path).unwrap();
+    let second = OpenOptions::new().read(true).open(&path).unwrap();
+    first.lock().unwrap();
+    check(
+        matches!(second.try_lock(), Err(TryLockError::WouldBlock))
+            && matches!(second.try_lock_shared(), Err(TryLockError::WouldBlock)),
+        "a locked file refuses another descriptor's lock",
+    );
+    first.unlock().unwrap();
+    second.lock_shared().unwrap();
+    check(first.try_lock_shared().is_ok(), "an unlocked file can be locked and the lock shared");
+    check(format!("{second:?}").contains(&path), "File's Debug output shows its path");
+    let written = first.write_vectored_at(&[IoSlice::new(b"one"), IoSlice::new(b"two")], 1).unwrap();
+    first.sync_data().unwrap();
+    check(
+        written == 6 && std::fs::read(&path).unwrap() == b"\0onetwo",
+        "File::write_vectored_at writes every buffer",
+    );
+    std::fs::remove_file(path).unwrap();
+
+    // std ignores SIGPIPE when a program starts; undo that.
+    let ignored = unsafe { signal(SIGPIPE, SIG_DFL) };
+    let (mut writer, reader) = UnixStream::pair().unwrap();
+    drop(reader);
+    check(
+        writer.write(b"x").is_err_and(|error| error.kind() == ErrorKind::BrokenPipe),
+        "writing to a closed socket is BrokenPipe, not SIGPIPE",
+    );
+    unsafe { signal(SIGPIPE, ignored) };
 
     // A port nothing listens on: bind one, then close it.
     let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();

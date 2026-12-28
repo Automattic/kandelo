@@ -630,6 +630,11 @@ in a private sysroot:
   `cfg_select!` lists Kandelo falls into: it is both `unix` and `wasm`, and a
   `wasm` arm can compile while bypassing the kernel (as in
   `std/src/sys/sync/futex/mod.rs`).
+- `sdk/rust/std-kandelo.patch` — smaller changes to files of `library/`,
+  applied after the overlay. Many of them add Kandelo to a list of the
+  systems std uses an interface on, such as `flock()`. std compiles without
+  such an entry but does less, and no error says so. When the nightly moves,
+  look for new lists: `grep 'target_os = "linux"'` in `library/std/src`.
 - `crates/kandelo-rustc` — the SDK's `rustc`, `cargo`, `rustdoc` and
   `clippy-driver` entry points: one program, built for Kandelo by the
   `kandelo-rustc` package and for the build machine by
