@@ -1,0 +1,1 @@
+**`pathconf()` and `fpathconf()` report the recommended transfer sizes.** `_PC_REC_XFER_ALIGN`, the three `_PC_REC_*_XFER_SIZE` names and `_PC_ALLOC_SIZE_MIN` now answer 4096, the block size of Kandelo's filesystems, instead of "no limit". libarchive's `bsdtar` could not archive a file without them: it stopped with "statvfs failed".
