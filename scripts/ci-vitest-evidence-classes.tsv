@@ -470,6 +470,7 @@ host/test/pthread-trap-semantics.test.ts	prepared-product
 host/test/pthread.test.ts	prepared-product
 host/test/pty-ownership.test.ts	prepared-product
 host/test/pty-readiness.test.ts	prepared-product
+host/test/published-listener.test.ts	prepared-product
 host/test/putenv.test.ts	prepared-product
 host/test/python-fork-resume.test.ts	prepared-product
 host/test/qt-gui-smoke.test.ts	prepared-product

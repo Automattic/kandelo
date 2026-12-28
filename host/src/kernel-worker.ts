@@ -1799,7 +1799,7 @@ export class CentralizedKernelWorker {
   #hostStdinDelivered = new Set<number>();
   /** The ports on which programs listen, and the server of each that is open
    * on the computer. The kernel says which (`onNetPort`). */
-  readonly #listeningPorts = new Map<number, import("net").Server | undefined>();
+  readonly #listeningPorts = new Map<number, { server?: import("net").Server; address?: string }>();
   /** Connections that reached a port of the computer, for a server here. */
   readonly #acceptedStreams = new SocketStreams((handle) => this.#networkChanged(handle));
   /** Connections of the embedder to servers here. */
@@ -1931,7 +1931,7 @@ export class CentralizedKernelWorker {
       onLinkSend: (link, kind, frame) => this.sessionLinks.send(link, kind, frame),
       onLinkClose: (link, reason) => this.sessionLinks.close(link, reason),
       acceptedStreams: (handle) => [this.#acceptedStreams, this.#embedderConnections].find((streams) => streams.has(handle)),
-      onNetPort: (port, listening, open, pid) => this.#setListeningPort(port, listening, open, pid),
+      onNetPort: (...news) => this.#setListeningPort(...news),
       onUdpSourceAddress: (destination: [number, number, number, number]): number => {
         const selected = this.io.network?.udpSourceAddress?.(new Uint8Array(destination));
         if (typeof selected === "number") return -selected;
@@ -13349,19 +13349,20 @@ export class CentralizedKernelWorker {
   // ---------------------------------------------------------------------------
 
   /** Open or close a port of the computer as the kernel says. */
-  #setListeningPort(port: number, listening: boolean, open: boolean, pid: number): void {
-    let server = this.#listeningPorts.get(port);
-    if (open && server === undefined && this.netModule && !this.io.network?.keepsPorts) {
-      server = this.netModule.createServer({ allowHalfOpen: true }, (socket) => this.#acceptConnection(port, socket));
-      server.on("error", (error) => console.error(`TCP listener error on port ${port}:`, error));
-      server.listen(port, "0.0.0.0");
-    } else if (!open) {
+  #setListeningPort(port: number, listening: boolean, address: string | undefined, pid: number): void {
+    const known = this.#listeningPorts.get(port);
+    let server = known?.server;
+    if (known?.address !== address) {
       server?.close();
       server = undefined;
+      if (address !== undefined && this.netModule && !this.io.network?.keepsPorts) {
+        server = this.netModule.createServer({ allowHalfOpen: true }, (socket) => this.#acceptConnection(port, socket));
+        server.on("error", (error) => console.error(`TCP listener error on port ${port}:`, error));
+        server.listen(port, address);
+      }
     }
-    const known = this.#listeningPorts.has(port);
     if (!listening) this.#listeningPorts.delete(port);
-    else this.#listeningPorts.set(port, server);
+    else this.#listeningPorts.set(port, { server, address });
     if (!listening || known) return;
     this.networkListenObserver?.(pid, port);
     for (const resolve of this.#awaitedPorts.get(port) ?? []) resolve();

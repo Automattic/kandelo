@@ -13,11 +13,25 @@ use crate::process::HostIO;
 use crate::process_table::ProcessTable;
 
 static CHANGED: AtomicBool = AtomicBool::new(false);
+
+/// From where a port of the computer is to be reached, if the host opens ports
+/// for programs at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u32)]
+pub enum Reach {
+    /// From nowhere: it is not open on the computer.
+    Machine = 0,
+    /// From the computer itself. A server on a machine's loopback address did
+    /// not ask for more.
+    Computer = 1,
+    /// From the computer's networks, too.
+    Networks = 2,
+}
+
 /// A port on which programs listen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Port {
-    /// It is to be open on the computer.
-    pub open: bool,
+    pub reach: Reach,
     /// One of the programs.
     pub pid: u32,
 }
@@ -55,12 +69,22 @@ fn news(table: &ProcessTable) -> Vec<(u16, Option<Port>)> {
         // A session has ports of its own. On the computer's, its machines
         // would compete, and whoever can reach the computer could connect.
         let of_session = session.is_some_and(|own| [[0; 4], own].contains(&listener.address));
-        now.entry(listener.port).or_insert(Port { open: false, pid }).open |= !of_session;
+        let reach = match listener.address {
+            _ if of_session => Reach::Machine,
+            [127, ..] => Reach::Computer,
+            _ => Reach::Networks,
+        };
+        let port = now.entry(listener.port).or_insert(Port { reach, pid });
+        // WHY the narrowest: a connection to the computer's port goes to any
+        // server on that port here, also to one on the loopback address.
+        if port.reach == Reach::Machine || (Reach::Computer..port.reach).contains(&reach) {
+            port.reach = reach;
+        }
     }
     let mut told = TOLD.lock();
     news.extend(told.keys().filter(|port| !now.contains_key(port)).map(|&port| (port, None)));
-    let known = |port: &u16, open: bool| told.get(port).is_some_and(|told| told.open == open);
-    news.extend(now.iter().filter(|(port, now)| !known(port, now.open)).map(|(&port, &now)| (port, Some(now))));
+    let known = |port: &u16, reach: Reach| told.get(port).is_some_and(|told| told.reach == reach);
+    news.extend(now.iter().filter(|(port, now)| !known(port, now.reach)).map(|(&port, &now)| (port, Some(now))));
     *told = now;
     news
 }
@@ -74,14 +98,16 @@ mod tests {
     #[test]
     fn the_host_hears_of_each_port_once() {
         let mut host = crate::process::test_host::GuestMemoryHost::new(0, 0x1000);
+        host.network_interface = crate::netif::InterfaceConfig::validated([10, 88, 0, 2], [255, 255, 255, 0]);
         let mut table = ProcessTable::new();
         let parent = table.create_process().unwrap();
-        let mut listen = |table: &mut ProcessTable, domain: u32, port: u16, only6: bool| {
+        let mut listen = |table: &mut ProcessTable, domain: u32, port: u16, only6: bool, host_part: [u8; 4]| {
             let process = table.get_mut(parent).unwrap();
             let fd = sys_socket(process, &mut host, domain, SOCK_STREAM, 0).unwrap();
             let mut address = [0; 28];
             address[0] = domain as u8;
             address[2..4].copy_from_slice(&port.to_be_bytes());
+            address[4..8].copy_from_slice(&host_part);
             if domain == AF_INET6 {
                 sys_setsockopt(process, fd, IPPROTO_IPV6, IPV6_V6ONLY, u32::from(only6)).unwrap();
             }
@@ -89,12 +115,21 @@ mod tests {
             sys_listen(process, &mut host, fd, 1).unwrap();
             fd
         };
-        let first = listen(&mut table, AF_INET, 21000, false);
-        listen(&mut table, AF_INET6, 21001, false);
-        listen(&mut table, AF_INET6, 21002, true);
+        let first = listen(&mut table, AF_INET, 21000, false, [0; 4]);
+        listen(&mut table, AF_INET6, 21001, false, [0; 4]);
+        listen(&mut table, AF_INET6, 21002, true, [0; 4]);
+        let local = listen(&mut table, AF_INET, 21003, false, [127, 0, 0, 1]);
 
-        let open = Some(Port { open: true, pid: parent });
-        assert_eq!(news(&table), [(21000, open), (21001, open)]);
+        let open = Some(Port { reach: Reach::Networks, pid: parent });
+        let to_computer = Some(Port { reach: Reach::Computer, pid: parent });
+        assert_eq!(news(&table), [(21000, open), (21001, open), (21003, to_computer)]);
+        // Another server on the port must not let networks reach the first one.
+        let own = listen(&mut table, AF_INET, 21003, false, [10, 88, 0, 2]);
+        assert_eq!(news(&table), []);
+        sys_close(table.get_mut(parent).unwrap(), &mut crate::process::test_host::NoopHost, own).unwrap();
+        sys_close(table.get_mut(parent).unwrap(), &mut crate::process::test_host::NoopHost, local).unwrap();
+        mark();
+        assert_eq!(news(&table), [(21003, None)]);
         // A child that shares the socket keeps the port.
         let child = table.fork_process_for_caller(parent, parent).unwrap();
         let mut closer = crate::process::test_host::NoopHost;

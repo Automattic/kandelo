@@ -5090,8 +5090,10 @@ physical host sockets.
 
 Machines are sandboxed: a server in a machine is reachable only within it,
 unless its owner asks for more. The Node host opens and closes ports of the
-computer for guest TCP listeners, on all of its network interfaces, only with
-`publishTcpListeners`, and never for a network backend that sets `keepsPorts`.
+computer for guest TCP listeners only with `publishTcpListeners`, and never for
+a network backend that sets `keepsPorts`. A server that a guest binds to its
+loopback address gets a port on the computer's 127.0.0.1, and any other one on
+all of the computer's network interfaces.
 The option does not depend on `enableTcpNetwork`, which allows the connections
 programs make. During a network session a server that listens on every address,
 or on the session's, belongs to the session, and its port on the computer is

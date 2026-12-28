@@ -3158,6 +3158,8 @@ pub mod test_host {
         pub entropy_max_window: usize,
         pub entropy_fill_calls: bool,
         pub entropy_seeded: Option<crate::image_build_determinism::Determinism>,
+        /// The machine's interface, whose address its programs may bind.
+        pub network_interface: Option<crate::netif::InterfaceConfig>,
     }
 
     impl GuestMemoryHost {
@@ -3174,6 +3176,7 @@ pub mod test_host {
                 entropy_max_window: 0,
                 entropy_fill_calls: false,
                 entropy_seeded: None,
+                network_interface: None,
             }
         }
 
@@ -3201,6 +3204,9 @@ pub mod test_host {
     }
 
     impl HostIO for GuestMemoryHost {
+        fn host_network_interface(&mut self) -> Option<crate::netif::InterfaceConfig> {
+            self.network_interface
+        }
         fn proc_grow_memory(&mut self, _pid: i32, end: u64) -> Result<u64, Errno> {
             let before = self.base + self.memory.len() as u64;
             if self.grow_limit.is_some_and(|limit| end > limit) { return Err(Errno::ENOMEM); }
