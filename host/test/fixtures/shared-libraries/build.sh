@@ -75,6 +75,8 @@ indirect run-path "$OUT/indirect/deep"
 indirect origin '/none:$ORIGIN/../deep'
 indirect mapped /guest/lib/deep -Wl,--kandelo-path-map=/guest/lib="$OUT/indirect"
 indirect searched /none -L"$OUT/indirect/deep"
+# The program doesn't call the second one either, but names it.
+indirect named /none "$OUT/indirect/deep/libdeep.so.1"
 # What a library's link options ask for. The version script comes in an
 # argument of its own, as krb5 names it.
 value=0
@@ -87,6 +89,13 @@ for name in one two three; do
 done
 program "$OUT/program-options" $STATIC_CC -O2 "$SRC/probe.c" "$SRC/program-options.c" -L"$OUT/link" \
     -Wl,--push-state,--as-needed -ltwo -Wl,--pop-state -lone -ldl
+# Which of the libraries it names a program records, without options and with
+# --no-as-needed.
+$STATIC_CC -O2 -fPIC -shared "$SRC/silent.c" -Wl,-soname,libsilent.so.1 -o "$OUT/link/libsilent.so"
+instrument --entry env.fork "$OUT/link/libsilent.so" -o "$OUT/libsilent.so.1"
+program "$OUT/program-needed" $STATIC_CC -O2 "$SRC/program-needed.c" -L"$OUT/link" -lsilent -lthree -lone -ldl
+program "$OUT/program-all" $STATIC_CC -O2 "$SRC/program-needed.c" -L"$OUT/link" \
+    -Wl,--no-as-needed -lsilent -lthree -lone -ldl
 # A program that opens the libraries by name instead of linking them.
 program "$OUT/program-c" $STATIC_CC -O2 -ldl "$SRC/program-c.c" -Wl,--export-dynamic \
     $(printf -- "-Wl,-u,%s " puts fflush strcat strstr dlclose __cxa_atexit)

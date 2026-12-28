@@ -457,6 +457,26 @@ libraries after them. All of this also applies when a build system passes a
 library as a path, such as `/usr/lib/libgreet.so` or
 `/usr/lib/libgreet.so.1.0`.
 
+**A program or library records only the shared libraries it uses.** The driver
+passes `--as-needed` to the linker, so a library on the command line that
+nothing calls is left out. Ubuntu and Gentoo do the same; Debian, Fedora and
+the BSDs record every library named. Kandelo leaves the unused ones out
+because:
+
+- Build systems name many libraries a program never uses: all that
+  `configure` found, or all that a pkg-config file lists.
+- Every recorded library must be installed, or the program doesn't start.
+  Package managers also report it as a missing dependency.
+- Each one slows every start, and more so on Kandelo. Other systems map one
+  copy of a library into all processes. On Kandelo each process loads its own,
+  and each thread sets it up again. A "hello" program that starts in 9 ms on
+  Node.js took 56 ms when it also recorded OpenSSL, zlib and libxml2.
+
+A library that another one uses without recording it stays, as with GNU ld,
+and is loaded before the one that uses it. To keep a library that nothing
+calls, for example one that only runs a constructor, put
+`-Wl,--no-as-needed` before it.
+
 A program or library takes its run path from `-Wl,-rpath`, or without one from
 the `LD_RUN_PATH` environment variable, as GNU ld does. A program needs no
 `-fPIC` to use a library's variables and the addresses of its functions, except
@@ -501,11 +521,10 @@ main: error while loading shared libraries: symbol not found: greet
 - libc is part of each program. The link includes the libc functions the
   libraries need and fails if one does not exist. A library updated later to
   need another libc function takes it from [libc.so](#libcso).
-- The link must name every library of the process, also those that only
-  another library uses, because it takes the libc functions they need from
-  them. So a library's pkg-config file lists the libraries it uses in
-  `Requires`, not `Requires.private`. A program that misses one stops at start
-  with "unresolved side module binding".
+- Link a library with the libraries it uses, so that it records them. The
+  link of a program finds those by itself. If a library records nothing, each
+  program must name what the library uses, too, or stops at start with
+  "unresolved side module binding".
 - A library calls its own ordinary functions, even when the program has one of
   the same name. A program can replace only a function that the library
   declares weak (`__attribute__((weak))`) and exports. If a library
