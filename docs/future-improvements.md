@@ -1608,6 +1608,31 @@ path stands in for.
 **Files:** `packages/registry/qt*/`, `packages/registry/quickshell/`,
 `sdk/cmake/Platform/Kandelo.cmake`
 
+### Name C++ functions as other linkers do
+
+A program's `name` section lists its functions, for stack traces and tools.
+`wasm-ld` writes C++ names there in full, such as
+`std::__1::vector<int, std::__1::allocator<int>>::push_back(int&&)`. Linkers
+for ELF (GNU ld, LLD) and Mach-O (Apple's ld) keep the mangled form,
+`_ZNSt3__16vectorIiNS_9allocatorIiEEE9push_backEOi`, which refers back to
+repeated parts instead of writing them again. Templates make the
+difference large. In the facts for one source file of LLVM's `flang`, the names of
+5,018 functions take 71 MB in full and 3.6 MB mangled. In the whole program they
+take 506 of 585 MB, and the kernel reads the file at each start. Its formula
+removes them with `strip`, so its crashes name no functions.
+
+The compiler facts (`kandelo.calltypes`) use the full names too, because
+`wasm-fork-instrument` matches them to the `name` section. Mangled names would
+shrink that file's facts from 305 MB to about 30 MB before compression, and tell
+a constructor's two variants apart, which share one full name.
+
+Change both together: the linker's `name` section (`NameSection::writeBody` in
+`sdk/lld`'s patch) and a new format of the facts. Objects compiled before that
+have facts the instrumenter can't match, so every library must be compiled
+again. Do it with an ABI change, which already needs that.
+
+**Files:** `sdk/lld/`, `sdk/src/plugin/`, `crates/fork-instrument/src/facts/`
+
 ### Stage the SDK sysroot from output receipts instead of hand lists
 
 `images/vfs/scripts/stage-sdk-sysroot.sh` copies the guest SDK's sysroot
