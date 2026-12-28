@@ -23,7 +23,6 @@ class HeapProfiler {
   v8::Isolate* const isolate;
   std::weak_ptr<v8::State> owner;
   std::vector<std::pair<v8::HeapProfiler::BuildEmbedderGraphCallback,void*>> build_embedder_graph_callbacks_;
-  std::vector<std::shared_ptr<HeapSnapshot>> snapshots_;
   // Snapshot IDs are weak: profiling must not retain the entire guest heap.
   // Keep the kind separately; a relocated cell's old header is no longer safe
   // to inspect when SpiderMonkey reports forwarding during a moving collection.
@@ -62,7 +61,7 @@ class HeapProfiler {
   }
   void Shutdown(){
     if(closed)return;AssertLive();RetireNativeHeapAllocations(*this);closed=true;
-    build_embedder_graph_callbacks_.clear();snapshots_.clear();identities.clear();nativeIdentities.clear();identityIndex.clear();owner.reset();
+    build_embedder_graph_callbacks_.clear();identities.clear();nativeIdentities.clear();identityIndex.clear();owner.reset();
   }
   void AddBuildEmbedderGraphCallback(v8::HeapProfiler::BuildEmbedderGraphCallback,void*);
   void RemoveBuildEmbedderGraphCallback(v8::HeapProfiler::BuildEmbedderGraphCallback,void*);

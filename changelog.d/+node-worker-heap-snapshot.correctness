@@ -1,0 +1,1 @@
+**Node can read a worker's heap snapshot.** `worker.getHeapSnapshot()` used to stop the whole process with "Wrong engine thread", because Node serializes the worker's snapshot on the parent's thread. The bridge now keeps captured snapshots apart from the engine that took them, so any thread can read and release one.

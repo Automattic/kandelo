@@ -267,7 +267,9 @@ const HeapSnapshot* HeapProfiler::TakeHeapSnapshot(const HeapSnapshotOptions& op
       if(!capture.Build(roots))return nullptr;
       snapshot->Finish();internal::FreezeNativeHeapAllocations(owner,*snapshot);
     }
-    owner.snapshots_.push_back(snapshot);return reinterpret_cast<const HeapSnapshot*>(snapshot.get());
+    auto& registry=internal::NativeHeapSnapshotRegistry::Get();
+    {std::lock_guard lock(registry.mutex);registry.live.emplace(snapshot.get(),snapshot);}
+    return reinterpret_cast<const HeapSnapshot*>(snapshot.get());
   }catch(const std::bad_alloc&){bridge::FatalOutOfMemory(owner.isolate,"Heap snapshot graph storage",false);}
 }
 }

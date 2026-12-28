@@ -1215,6 +1215,37 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     expect(result.stdout.trim()).toBe("true true true boom true true micro,gc true");
   }, DEFAULT_TEST_TIMEOUT);
 
+  // Node takes a worker's heap snapshot on the worker thread and serializes
+  // it on the parent's thread, as test-worker-heap-snapshot.js does:
+  // https://github.com/nodejs/node/blob/v26.13.0/test/parallel/test-worker-heap-snapshot.js
+  // Host Node 24.21 prints "true true true".
+  it("reads a worker's heap snapshot on the parent thread", async () => {
+    const result = await runCentralizedProgram({
+      programPath: nodeWasm!,
+      programModule: nodeModule,
+      argv: [
+        "node",
+        "-e",
+        [
+          "const { Worker } = require('worker_threads');",
+          "const read = async (s) => { let text = ''; for await (const c of s) text += c; return JSON.parse(text); };",
+          "const w = new Worker('setInterval(() => {}, 1000);', { eval: true });",
+          "w.once('online', async () => {",
+          "  const [a, b] = await Promise.all([w.getHeapSnapshot(), w.getHeapSnapshot()]);",
+          "  const first = await read(a), second = await read(b);",
+          "  await w.terminate();",
+          "  console.log(first.snapshot.node_count > 0, second.snapshot.node_count > 0, Array.isArray(second.strings));",
+          "});",
+        ].join("\n"),
+      ],
+      timeout: DEFAULT_TIMEOUT,
+    });
+
+    expect(result.stderr).toBe("");
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.trim()).toBe("true true true");
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("prints ES module main error messages before SpiderMonkey stacks", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "sm-node-esm-error-"));
     const pkgDir = join(tempDir, "pkg");

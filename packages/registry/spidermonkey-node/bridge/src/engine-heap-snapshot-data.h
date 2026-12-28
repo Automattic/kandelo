@@ -3,6 +3,8 @@
 #include "engine-heap-profiler-data.h"
 #include "engine-cpu-profiler-data.h"
 #include <deque>
+#include <mutex>
+#include <thread>
 #include <unordered_map>
 #include <string_view>
 namespace v8::internal {
@@ -82,6 +84,8 @@ struct NativeSnapshotProfilerData {
 class HeapSnapshot {
  public:
   std::weak_ptr<HeapProfiler> owner;
+  // The engine thread that took the snapshot; only it may update the owner.
+  std::thread::id thread=std::this_thread::get_id();
   std::deque<std::string> strings;
   std::deque<HeapEntry> nodes;
   std::deque<HeapGraphEdge> references;
@@ -120,6 +124,20 @@ class HeapSnapshot {
   }
 };
 using StringsStorage=HeapSnapshot;
+// WHY: Node's Worker::TakeHeapSnapshot (src/node_worker.cc) takes a worker's
+// snapshot on the worker thread, then serializes and deletes it on the
+// parent's thread, possibly after the worker has exited. A captured snapshot
+// is immutable native data, so it lives in this process-wide registry from
+// capture until HeapSnapshot::Delete instead of in its profiler. Serialize
+// may then run on any thread; only the owner's thread updates the profiler.
+struct NativeHeapSnapshotRegistry {
+  std::mutex mutex;
+  std::unordered_map<const HeapSnapshot*,std::shared_ptr<HeapSnapshot>> live;
+  static NativeHeapSnapshotRegistry& Get(){
+    static auto* registry=new NativeHeapSnapshotRegistry;  // Outlives every engine thread.
+    return *registry;
+  }
+};
 namespace base {
 using TimeTicks=NativeProfileTime;
 using TimeDelta=NativeProfileTime;
