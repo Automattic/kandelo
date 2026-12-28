@@ -421,9 +421,22 @@ export function tableLength(table: WebAssembly.Table): number {
   return length;
 }
 
-function growTable(table: WebAssembly.Table, delta: number): void {
+/**
+ * Grow the process table by `delta` null entries.
+ *
+ * WHY report the old end: a fork child's table starts shorter than the
+ * parent's. The child grows it when it restores the page that spans the old
+ * end, so each growth has to mark that page as changed, as growth by Wasm
+ * code does. Without it the child writes a later page past its table's end.
+ */
+function growTable(
+  { table, onTableMutation }: Pick<LoadSharedLibraryOptions, "table" | "onTableMutation">,
+  delta: number,
+): void {
+  const end = tableLength(table);
   const addressed = table as unknown as AddressedTable;
   addressed.grow(tableAddress(table, delta, "dynamic-linker table growth"));
+  if (delta > 0) onTableMutation?.(table, end, 1);
 }
 
 export function getTableEntry(
@@ -1814,12 +1827,12 @@ function* instantiateSharedLibrarySteps(
         );
       }
       if (tableBase < replay.tableBase) {
-        growTable(options.table, replay.tableBase - tableBase);
+        growTable(options, replay.tableBase - tableBase);
       }
       tableBase = replay.tableBase;
     }
     if (metadata.tableSize > 0) {
-      growTable(options.table, metadata.tableSize);
+      growTable(options, metadata.tableSize);
       ownedTableRanges.push({ first: tableBase, count: metadata.tableSize });
     }
 
@@ -1859,7 +1872,7 @@ function* instantiateSharedLibrarySteps(
       const tbl = options.table;
       const length = tableLength(tbl);
       const idx = length;
-      growTable(tbl, 1);
+      growTable(options, 1);
       setTableEntry(tbl, idx, fn);
       options.onTableMutation?.(tbl, idx, 1);
       return idx;
@@ -2627,11 +2640,11 @@ function* instantiateSharedLibrarySteps(
             );
           }
           if (savedTableIdx > tableIdx) {
-            growTable(options.table, savedTableIdx - tableIdx);
+            growTable(options, savedTableIdx - tableIdx);
             tableIdx = savedTableIdx;
           }
         }
-        growTable(options.table, 1);
+        growTable(options, 1);
         setTableEntry(options.table, tableIdx, exportValue as unknown as Function);
         ownTableSlot(ownedTableRanges, tableIdx);
         // This write is performed by the host loader, outside generated
@@ -3423,7 +3436,7 @@ export class DynamicLinker {
       const tableLengthBefore = tableLength(this.options.table);
       if (tableLengthBefore <= initialization.tableIndex) {
         growTable(
-          this.options.table,
+          this.options,
           initialization.tableIndex + 1 - tableLengthBefore,
         );
       }
@@ -3598,7 +3611,7 @@ export class DynamicLinker {
       const tableLengthBefore = tableLength(this.options.table);
       if (tableLengthBefore <= initialization.tableIndex) {
         growTable(
-          this.options.table,
+          this.options,
           initialization.tableIndex + 1 - tableLengthBefore,
         );
       }
@@ -3959,10 +3972,10 @@ export class DynamicLinker {
   private reserveInitializationSlot(): number {
     let index = tableLength(this.options.table);
     if (index === 0) {
-      growTable(this.options.table, 1);
+      growTable(this.options, 1);
       index = 1;
     }
-    growTable(this.options.table, 1);
+    growTable(this.options, 1);
     return index;
   }
 
@@ -4098,7 +4111,7 @@ export class DynamicLinker {
     const table = this.options.table;
     const length = tableLength(table);
     if (floor > 0x7fff_ffff) throw new RangeError("guest module table floor exceeds the loader limit");
-    if (floor > length) growTable(table, floor - length);
+    if (floor > length) growTable(this.options, floor - length);
     return Math.max(length, floor);
   }
 
@@ -4470,7 +4483,7 @@ export class DynamicLinker {
         }
         if (index < 0) {
           index = length;
-          growTable(this.options.table, 1);
+          growTable(this.options, 1);
           setTableEntry(this.options.table, index, symbol);
           this.options.onTableMutation?.(this.options.table, index, 1);
         }
@@ -4661,7 +4674,7 @@ export class DynamicLinker {
       }
       // Not in table yet — add it
       const idx = length;
-      growTable(table, 1);
+      growTable(this.options, 1);
       setTableEntry(table, idx, exp as unknown as Function);
       this.options.onTableMutation?.(table, idx, 1);
       this.lastError = null;
