@@ -18,6 +18,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/eventfd.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
@@ -25,6 +26,7 @@
 #include <sys/syscall.h>
 #include <sys/utsname.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -363,6 +365,39 @@ static double now_us(void)
         printf("%s %.2f\n", name, (now_us() - started) / 2000);             \
     } while (0)
 
+/* What a program asks of each descriptor: is it a terminal, and its flags. */
+static void terminals(void)
+{
+    int fds[2], on = 1, off = 0;
+    struct winsize size = { .ws_row = 7 }, set = { .ws_row = 31, .ws_col = 97 };
+    struct termios settings;
+    CHECK(pipe(fds) == 0);
+    int file = open("/tmp/direct-terminals", O_RDWR | O_CREAT | O_TRUNC, 0600);
+    int terminal = posix_openpt(O_RDWR | O_NOCTTY);
+    CHECK(file >= 0 && terminal >= 0 && ioctl(terminal, TIOCSWINSZ, &set) == 0);
+    for (int i = 0; i < ROUNDS; i++) {
+        FAILS(isatty(fds[0]) - 1, ENOTTY);
+        FAILS(isatty(file) - 1, ENOTTY);
+        FAILS(isatty(9999) - 1, EBADF);
+        FAILS(tcgetattr(fds[1], &settings), ENOTTY);
+        CHECK(size.ws_row == 7);
+        CHECK(isatty(terminal) == 1);
+        CHECK(ioctl(fds[0], FIONBIO, &on) == 0 && fcntl(fds[0], F_GETFL) & O_NONBLOCK);
+        CHECK(ioctl(fds[0], FIONBIO, &off) == 0 && !(fcntl(fds[0], F_GETFL) & O_NONBLOCK));
+        CHECK(ioctl(fds[0], FIOCLEX) == 0 && fcntl(fds[0], F_GETFD) == FD_CLOEXEC);
+        CHECK(ioctl(fds[0], FIONCLEX) == 0 && fcntl(fds[0], F_GETFD) == 0);
+    }
+    CHECK(ioctl(terminal, TIOCGWINSZ, &size) == 0 && size.ws_row == 31 && size.ws_col == 97);
+    CHECK(tcgetattr(terminal, &settings) == 0 && settings.c_lflag & ECHO);
+    settings.c_lflag &= ~(tcflag_t)ECHO;
+    CHECK(tcsetattr(terminal, TCSANOW, &settings) == 0);
+    memset(&settings, 0xff, sizeof(settings));
+    CHECK(tcgetattr(terminal, &settings) == 0 && !(settings.c_lflag & ECHO));
+    FAILS(ioctl(fds[0], FIOCLEX + 0x100), ENOTTY);
+    CHECK(close(fds[0]) == 0 && close(fds[1]) == 0 && close(file) == 0 && close(terminal) == 0);
+    CHECK(unlink("/tmp/direct-terminals") == 0);
+}
+
 static void bench(void)
 {
     struct sigaction action = { .sa_handler = on_signal };
@@ -379,6 +414,7 @@ static void bench(void)
     MEASURE("mmap_munmap_64k", { char *map = MAP(PAGE, MAP_PRIVATE); munmap(map, PAGE); });
     MEASURE("mmap_munmap_1m", { char *map = MAP(16 * PAGE, MAP_PRIVATE); munmap(map, 16 * PAGE); });
     MEASURE("brk", syscall(SYS_brk, 0));
+    MEASURE("isatty_directory", isatty(dir));
 }
 
 int main(int argc, char **argv)
@@ -390,6 +426,7 @@ int main(int argc, char **argv)
     identity();
     metadata();
     memory();
+    terminals();
     printf("ok\n");
     return 0;
 }

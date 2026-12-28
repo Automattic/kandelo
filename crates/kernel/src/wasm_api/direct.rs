@@ -856,6 +856,7 @@ const SYS_UMASK: u32 = Syscall::Umask as u32;
 const SYS_STATX: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_STATX;
 const SYS_SET_TID_ADDRESS: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_SET_TID_ADDRESS;
 const SYS_PRCTL: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_PRCTL;
+const SYS_IOCTL: u32 = Syscall::Ioctl as u32;
 const SYS_GETTID: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_GETTID;
 const SYS_GETPGID: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_GETPGID;
 const SYS_ACCEPT: u32 = Syscall::Accept as u32;
@@ -1641,6 +1642,12 @@ fn eligible(t: &DirectThread, nr: u32, args: &[i64; 6], retry_token: i64) -> Opt
             )
             .then_some(false)
         }
+        // Whether the descriptor is a terminal, the terminal's settings, and
+        // the descriptor's flags are kernel state (`stage_ioctl` passes only
+        // those requests), but the host paces a sound stream's writes.
+        SYS_IOCTL => fd_ofd(proc, args[0] as i32)
+            .is_none_or(|ofd| ofd.file_type != crate::ofd::FileType::PcmPlayback)
+            .then_some(false),
         SYS_EPOLL_CREATE | SYS_EPOLL_CREATE1 => Some(false),
         // A waiter in the kernel Worker must start watching a descriptor of
         // the host's that joins its set, so adding or changing one goes there.
@@ -1952,6 +1959,38 @@ fn stage_prctl(t: &DirectThread, args: &mut [i64; 6]) -> Option<StagedOutputs> {
     Some(outputs)
 }
 
+/// Prepare one of the `ioctl` requests the kernel answers from its own state
+/// ([`eligible`] checks the descriptor), laid out as the channel's host
+/// does. `None` for the others, and for an address whose error the channel
+/// reports.
+fn stage_ioctl(t: &DirectThread, args: &mut [i64; 6]) -> Option<StagedOutputs> {
+    use wasm_posix_shared::ioctl_contract::{
+        request_contract, FIOCLEX, FIONBIO, FIONCLEX, TCGETS, TIOCGPGRP, TIOCGWINSZ,
+    };
+    let request = args[1] as u32;
+    let mut outputs = [(0, 0, 0); 3];
+    let addr = args[2] as u32 as u64;
+    args[1] = i64::from(request);
+    args[2..].fill(0);
+    match request {
+        FIOCLEX | FIONCLEX => {}
+        TCGETS | TIOCGPGRP | TIOCGWINSZ | FIONBIO => {
+            let len = request_contract(request)?.size_for_pointer_width(4)? as usize;
+            let data = t.scratch + channel::DATA_OFFSET;
+            // Reading an answer's room also checks its address.
+            if addr == 0 || !read_proc(t.pid.get(), addr, data, len) {
+                return None;
+            }
+            (args[2], args[3]) = (data as i64, len as i64);
+            if request != FIONBIO {
+                outputs[0] = (addr, 0, len);
+            }
+        }
+        _ => return None,
+    }
+    Some(outputs)
+}
+
 /// Copy `epoll_ctl`'s event into scratch, unless the call ignores it.
 fn stage_epoll_ctl(t: &DirectThread, args: &mut [i64; 6]) -> Option<StagedOutputs> {
     let event = args[3] as u32 as u64;
@@ -2133,10 +2172,11 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
             return fallback();
         }
     } else if let SYS_POLL | SYS_PPOLL | SYS_SELECT | SYS_PSELECT6 | SYS_ACCEPT | SYS_ACCEPT4 | SYS_EPOLL_CTL
-    | SYS_PRCTL = nr
+    | SYS_PRCTL | SYS_IOCTL = nr
     {
         let staged = match nr {
             SYS_PRCTL => stage_prctl(t, &mut args),
+            SYS_IOCTL => stage_ioctl(t, &mut args),
             SYS_POLL | SYS_PPOLL => stage_poll(t, nr, &mut args),
             SYS_SELECT | SYS_PSELECT6 => stage_select(t, nr, &mut args),
             SYS_EPOLL_CTL => stage_epoll_ctl(t, &mut args),
