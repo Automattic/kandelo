@@ -22,6 +22,8 @@ inline constexpr Format kMissingDestructuringInitializer{
     "Missing initializer in destructuring declaration", 0, ErrorKind::Syntax};
 inline constexpr Format kScriptImport{
     "Cannot use import statement outside a module", 0, ErrorKind::Syntax};
+inline constexpr Format kScriptImportMeta{
+    "Cannot use 'import.meta' outside a module", 0, ErrorKind::Syntax};
 // V8 reports a strict assignment to an undeclared name as "<name> is not
 // defined", the same text as a read (error-stack.cpp).
 inline constexpr char kUndefinedBindingSuffix[] = " is not defined";
@@ -55,6 +57,45 @@ inline constexpr Format kInvalidArrayBufferMaxLength{
 // a ReferenceError (SyntheticModule::SetExport), and Node passes it on.
 inline constexpr Format kSyntheticExportUndefined{
     "Export '{0}' is not defined in module", 1, ErrorKind::Reference};
+
+// V8's parser names an unexpected token by its kind, as in
+// ParserBase::ReportUnexpectedTokenAt:
+// https://github.com/nodejs/node/blob/v26.13.0/deps/v8/src/parsing/parser.cc
+enum class UnexpectedToken {
+  EndOfInput, Number, String, Identifier, Reserved, StrictReserved,
+  Template, EscapedKeyword, RegExp, Other
+};
+// {0} is the token's source text. A reserved word that is not reserved in
+// sloppy mode code reads as an identifier there.
+inline const char* UnexpectedTokenMessage(UnexpectedToken token, bool strict) {
+  switch (token) {
+    case UnexpectedToken::EndOfInput: return "Unexpected end of input";
+    case UnexpectedToken::Number: return "Unexpected number";
+    case UnexpectedToken::String: return "Unexpected string";
+    case UnexpectedToken::Identifier: return "Unexpected identifier '{0}'";
+    case UnexpectedToken::Reserved: return "Unexpected reserved word";
+    case UnexpectedToken::StrictReserved:
+      return strict ? "Unexpected strict mode reserved word"
+                    : "Unexpected identifier '{0}'";
+    case UnexpectedToken::Template: return "Unexpected template string";
+    case UnexpectedToken::EscapedKeyword:
+      return "Keyword must not contain escaped characters";
+    case UnexpectedToken::RegExp: return "Unexpected regular expression";
+    case UnexpectedToken::Other: break;
+  }
+  return "Unexpected token '{0}'";
+}
+// {0} is the declared name.
+inline constexpr char kRedeclaration[] = "Identifier '{0}' has already been declared";
+// Pinned V8 generated keyword lookup's escaped hard and strict token groups:
+// an escaped spelling of one of these words is an escaped keyword.
+inline constexpr const char* kEscapableReservedWords[] = {
+    "break", "case", "catch", "class", "const", "continue", "debugger",
+    "default", "delete", "do", "else", "enum", "export", "extends", "false",
+    "finally", "for", "function", "if", "implements", "import", "in",
+    "instanceof", "interface", "let", "new", "null", "package", "private",
+    "protected", "public", "return", "static", "super", "switch", "this",
+    "throw", "true", "try", "typeof", "var", "void", "while", "with"};
 
 inline bool IsInvalidRepeatCount(double count) {
   return count < 0 || !std::isfinite(count);

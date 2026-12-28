@@ -2,34 +2,6 @@
   "id": "esm-wording-kandelo-copies-a",
   "cases": [
     {
-      "selector": "es-module/test-kandelo-disable-require-module-with-detection",
-      "file": "test/es-module/test-kandelo-disable-require-module-with-detection.js",
-      "origin": "kandelo",
-      "family": "loading",
-      "modules": [
-        "node:module"
-      ],
-      "contract": "Node's es-module/test-disable-require-module-with-detection with its V8-worded engine error patterns also accepting SpiderMonkey's wording; the copy pins the upstream source hash.",
-      "owners": [
-        "upstream Node modules",
-        "Kandelo spidermonkey-node bridge"
-      ]
-    },
-    {
-      "selector": "es-module/test-kandelo-require-module-dont-detect-cjs",
-      "file": "test/es-module/test-kandelo-require-module-dont-detect-cjs.js",
-      "origin": "kandelo",
-      "family": "loading",
-      "modules": [
-        "node:module"
-      ],
-      "contract": "Node's es-module/test-require-module-dont-detect-cjs with its V8-worded engine error patterns also accepting SpiderMonkey's wording; the copy pins the upstream source hash.",
-      "owners": [
-        "upstream Node modules",
-        "Kandelo spidermonkey-node bridge"
-      ]
-    },
-    {
       "selector": "es-module/test-kandelo-esm-data-urls",
       "file": "test/es-module/test-kandelo-esm-data-urls.js",
       "origin": "kandelo",
@@ -38,20 +10,6 @@
         "node:module"
       ],
       "contract": "Node's es-module/test-esm-data-urls with its V8-worded engine error patterns also accepting SpiderMonkey's wording; the copy pins the upstream source hash.",
-      "owners": [
-        "upstream Node modules",
-        "Kandelo spidermonkey-node bridge"
-      ]
-    },
-    {
-      "selector": "es-module/test-kandelo-esm-detect-ambiguous",
-      "file": "test/es-module/test-kandelo-esm-detect-ambiguous.mjs",
-      "origin": "kandelo",
-      "family": "loading",
-      "modules": [
-        "node:module"
-      ],
-      "contract": "Node's es-module/test-esm-detect-ambiguous with its V8-worded engine error patterns also accepting SpiderMonkey's wording; the copy pins the upstream source hash.",
       "owners": [
         "upstream Node modules",
         "Kandelo spidermonkey-node bridge"

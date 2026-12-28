@@ -4,11 +4,13 @@
 
 #include <atomic>
 #include <cmath>
+#include <cstring>
 #include <cstdio>
 #include <locale.h>
 #include <malloc.h>
 #include <map>
 #include <set>
+#include <string>
 #include <strings.h>
 #include <tuple>
 #include <unistd.h>
@@ -55,6 +57,7 @@
 #include "vm/BytecodeUtil.h"
 #include "vm/GeneratorObject.h"
 #include "frontend/CompilationStencil.h"
+#include "frontend/TokenStream.h"  // TokenKindToDesc
 #include "js/Object.h"
 #include "js/PropertyAndElement.h"
 #include "js/Promise.h"

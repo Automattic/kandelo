@@ -1,0 +1,310 @@
+# Kandelo patch rationale (embedding parser diagnostics: token extent and
+# compile error formatter)
+#
+# Purpose: give an embedding the exact source extent of the token a parser
+# diagnostic describes, and one point at which it may restate a compiler
+# error before the error becomes an exception.
+#
+# Reason: SpiderMonkey reports a lookahead-token error at the token before
+# it, attaches its line of context only when the error is on the tokenizer's
+# current line, and reports input after a complete script, module or
+# function body as plain text without a diagnostic. Node, through V8, names
+# and underlines the offending token itself. Node's wording stays in the
+# Node bridge; the engine supplies facts only. The existing static format
+# callback (patch 0030) cannot choose a message from the diagnostic, and
+# eval and Function compile inside the engine where no bridge code runs.
+#
+# Justification: the extent is the parser's own token position converted
+# with the tokenizer's line and column rules. TrailingInput marks the three
+# end-of-input sites. A missing binding name and a misplaced export now
+# name their token. Those reports carry the same metadata as other token
+# reports. The strict flag lets an embedding name a reserved word as strict
+# mode code does. Other embeddings install no formatter and keep the
+# existing messages, positions and lines of context.
+#
+# Exit condition: remove when upstream reports carry token extents and an
+# embedding message hook, or when the Node bridge no longer needs V8
+# parser wording.
+#
+--- a/js/public/ContextOptions.h
++++ b/js/public/ContextOptions.h
+@@ -24,6 +24,10 @@ using ModuleResolutionErrorFormatter = bool (*)(
+     JS::Handle<JSString*> specifier, JS::Handle<JSString*> name,
+     JS::MutableHandle<JSString*> message);
+ 
++// Called on the context's thread for each compiler error before it becomes an
++// exception. It may replace the report's message, position and line of context.
++using CompileErrorFormatter = bool (*)(JSContext* cx, JSErrorReport* report);
++
+ class JS_PUBLIC_API ContextOptions {
+  public:
+   // clang-format off
+@@ -206,6 +210,15 @@ class JS_PUBLIC_API ContextOptions {
+     return *this;
+   }
+ 
++  // Optional formatter for compiler errors, given their parser diagnostic.
++  CompileErrorFormatter compileErrorFormatter() const {
++    return compileErrorFormatter_;
++  }
++  ContextOptions& setCompileErrorFormatter(CompileErrorFormatter formatter) {
++    compileErrorFormatter_ = formatter;
++    return *this;
++  }
++
+   PrefableCompileOptions& compileOptions() { return compileOptions_; }
+   const PrefableCompileOptions& compileOptions() const {
+     return compileOptions_;
+@@ -236,6 +249,7 @@ class JS_PUBLIC_API ContextOptions {
+   PrefableCompileOptions compileOptions_;
+   JSErrorCallback dynamicScriptErrorFormat_ = nullptr;
+   ModuleResolutionErrorFormatter moduleResolutionErrorFormatter_ = nullptr;
++  CompileErrorFormatter compileErrorFormatter_ = nullptr;
+ };
+ 
+ JS_PUBLIC_API ContextOptions& ContextOptionsRef(JSContext* cx);
+--- a/js/public/ErrorReport.h
++++ b/js/public/ErrorReport.h
+@@ -47,15 +47,29 @@ namespace JS {
+ struct ParserDiagnostic {
+   enum class Origin : uint8_t {
+     None, TokenMismatch, UnexpectedToken, Redeclaration,
+-    MetaProperty, SourceImportWithoutCall
++    MetaProperty, SourceImportWithoutCall,
++    // Input continued after a complete script, module or standalone function.
++    // For a script or module the token is the first one after its end. For a
++    // standalone function it is the brace that closed the body early.
++    TrailingInput
+   };
+   Origin origin = Origin::None;
+   uint16_t actualToken = UINT16_MAX;
+   uint16_t expectedToken = UINT16_MAX;
+   bool escaped = false;
+   bool inModule = false;
++  // The failing code is strict mode code.
++  bool strict = false;
+   const char* word = nullptr;
+   const char* identifier = nullptr;
++  // Start and exclusive end of the token the diagnostic describes, in the
++  // report's one-origin line and column coordinates. The report itself can
++  // name another position, such as the token before a lookahead token. Zero
++  // when the diagnostic describes no token.
++  uint32_t tokenLine = 0;
++  uint32_t tokenColumn = 0;
++  uint32_t tokenEndLine = 0;
++  uint32_t tokenEndColumn = 0;
+   // Frontend reports own these allocations. A copied ErrorObject report uses
+   // borrowed pointers into its existing single report allocation instead.
+   UniqueChars ownedWord;
+@@ -206,6 +220,12 @@ class JSErrorBase {
+     message_ = JS::ConstUTF8CharsZ(messageArg, strlen(messageArg));
+   }
+ 
++  // Replace any message with an owned allocation.
++  void replaceOwnedMessage(const char* messageArg) {
++    freeMessage();
++    initOwnedMessage(messageArg);
++  }
++
+   JSString* newMessageString(JSContext* cx);
+ 
+  private:
+@@ -372,6 +392,13 @@ class JSErrorReport : public JSErrorBase {
+   void initBorrowedLinebuf(const char16_t* linebufArg, size_t linebufLengthArg,
+                            size_t tokenOffsetArg);
+ 
++  // Remove the line of context, for a report moved to another position.
++  void clearLinebuf() {
++    freeLinebuf();
++    linebufLength_ = 0;
++    tokenOffset_ = 0;
++  }
++
+   bool isWarning() const { return isWarning_; }
+ 
+  private:
+--- a/js/src/frontend/Parser.cpp
++++ b/js/src/frontend/Parser.cpp
+@@ -132,8 +132,10 @@ bool GeneralParser<ParseHandler, Unit>::fillParserTokenDiagnostic(
+   diagnostic.expectedToken = expected == TokenKind::Limit ? UINT16_MAX
+                                                           : uint16_t(expected);
+   diagnostic.inModule = pc_->atModuleLevel();
++  diagnostic.strict = pc_->sc()->strict();
+   const Token& token = lookahead ? anyChars.nextToken() : anyChars.currentToken();
+   MOZ_ASSERT(actual == TokenKind::Eol || actual == token.type);
++  fillParserTokenExtent(token.pos, &diagnostic);
+   if (actual == TokenKind::Name || actual == TokenKind::PrivateName) {
+     diagnostic.ownedWord = this->parserAtoms().toNewUTF8CharsZ(fc_, token.name());
+     if (!diagnostic.ownedWord) {
+@@ -155,6 +157,30 @@ bool GeneralParser<ParseHandler, Unit>::fillParserTokenDiagnostic(
+   return true;
+ }
+ 
++template <class ParseHandler, typename Unit>
++void GeneralParser<ParseHandler, Unit>::fillParserTokenExtent(
++    const TokenPos& pos, JS::ParserDiagnostic* diagnostic) {
++  JS::LimitedColumnNumberOneOrigin column;
++  tokenStream.computeLineAndColumn(pos.begin, &diagnostic->tokenLine, &column);
++  diagnostic->tokenColumn = column.oneOriginValue();
++  tokenStream.computeLineAndColumn(pos.end, &diagnostic->tokenEndLine,
++                                   &column);
++  diagnostic->tokenEndColumn = column.oneOriginValue();
++}
++
++template <class ParseHandler, typename Unit>
++void GeneralParser<ParseHandler, Unit>::errorWithTrailingInput(
++    TokenKind actual, const char* what) {
++  JS::ParserDiagnostic diagnostic;
++  if (!fillParserTokenDiagnostic(actual, false,
++                                 JS::ParserDiagnostic::Origin::TrailingInput,
++                                 TokenKind::Limit, &diagnostic)) {
++    return;
++  }
++  ErrorReportMixin::AutoParserDiagnostic reporting(*this, diagnostic);
++  error(JSMSG_GARBAGE_AFTER_INPUT, what, TokenKindToDesc(actual));
++}
++
+ template <class ParseHandler, typename Unit>
+ void GeneralParser<ParseHandler, Unit>::errorWithParserToken(
+     TokenKind actual, bool lookahead, JS::ParserDiagnostic::Origin origin,
+@@ -455,7 +481,7 @@ GeneralParser<ParseHandler, Unit>::parse() {
+     return errorResult();
+   }
+   if (tt != TokenKind::Eof) {
+-    error(JSMSG_GARBAGE_AFTER_INPUT, "script", TokenKindToDesc(tt));
++    errorWithTrailingInput(tt, "script");
+     return errorResult();
+   }
+ 
+@@ -547,6 +573,7 @@ void GeneralParser<ParseHandler, Unit>::reportRedeclarationHelper(
+     return;
+   }
+   diagnostic.identifier = diagnostic.ownedIdentifier.get();
++  fillParserTokenExtent(pos, &diagnostic);
+   if (prevPos == DeclaredNameInfo::npos) {
+     this->errorWithNotesAndParserDiagnosticAt(nullptr, pos.begin,
+         std::move(diagnostic), errorNumber, DeclarationKindString(prevKind),
+@@ -2033,7 +2060,7 @@ FullParseHandler::ModuleNodeResult Parser<FullParseHandler, Unit>::moduleBody(
+     return errorResult();
+   }
+   if (tt != TokenKind::Eof) {
+-    error(JSMSG_GARBAGE_AFTER_INPUT, "module", TokenKindToDesc(tt));
++    this->errorWithTrailingInput(tt, "module");
+     return errorResult();
+   }
+ 
+@@ -2467,6 +2494,15 @@ Parser<FullParseHandler, Unit>::standaloneFunction(
+     return errorResult();
+   }
+   if (tt != TokenKind::Eof) {
++    // The body's closing brace, not the token after it, is what ended the
++    // function early. A parser of the body alone would stop at that brace.
++    const uint32_t end = funbox->extent().sourceEnd;
++    MOZ_ASSERT(end > 0);
++    JS::ParserDiagnostic diagnostic;
++    diagnostic.origin = JS::ParserDiagnostic::Origin::TrailingInput;
++    diagnostic.actualToken = uint16_t(TokenKind::RightCurly);
++    this->fillParserTokenExtent(TokenPos(end - 1, end), &diagnostic);
++    ErrorReportMixin::AutoParserDiagnostic reporting(*this, diagnostic);
+     error(JSMSG_GARBAGE_AFTER_INPUT, "function body", TokenKindToDesc(tt));
+     return errorResult();
+   }
+@@ -4381,7 +4417,9 @@ GeneralParser<ParseHandler, Unit>::bindingIdentifierOrPattern(
+   }
+ 
+   if (!TokenKindIsPossibleIdentifierName(tt)) {
+-    error(JSMSG_NO_VARIABLE_NAME, TokenKindToDesc(tt));
++    errorWithParserToken(tt, false,
++        JS::ParserDiagnostic::Origin::UnexpectedToken, TokenKind::Limit,
++        JSMSG_NO_VARIABLE_NAME, TokenKindToDesc(tt));
+     return errorResult();
+   }
+ 
+@@ -4423,7 +4461,9 @@ GeneralParser<ParseHandler, Unit>::objectBindingPattern(
+       }
+ 
+       if (!TokenKindIsPossibleIdentifierName(tt)) {
+-        error(JSMSG_NO_VARIABLE_NAME, TokenKindToDesc(tt));
++        errorWithParserToken(tt, false,
++            JS::ParserDiagnostic::Origin::UnexpectedToken, TokenKind::Limit,
++            JSMSG_NO_VARIABLE_NAME, TokenKindToDesc(tt));
+         return errorResult();
+       }
+ 
+@@ -4802,7 +4842,9 @@ GeneralParser<ParseHandler, Unit>::declarationName(DeclarationKind declKind,
+                                                    Node* forInOrOfExpression) {
+   // Anything other than possible identifier is an error.
+   if (!TokenKindIsPossibleIdentifier(tt)) {
+-    error(JSMSG_NO_VARIABLE_NAME, TokenKindToDesc(tt));
++    errorWithParserToken(tt, false,
++        JS::ParserDiagnostic::Origin::UnexpectedToken, TokenKind::Limit,
++        JSMSG_NO_VARIABLE_NAME, TokenKindToDesc(tt));
+     return errorResult();
+   }
+ 
+@@ -6317,7 +6359,9 @@ GeneralParser<ParseHandler, Unit>::exportDeclaration() {
+   MOZ_ASSERT(anyChars.isCurrentTokenType(TokenKind::Export));
+ 
+   if (!pc_->atModuleLevel()) {
+-    error(JSMSG_EXPORT_DECL_AT_TOP_LEVEL);
++    errorWithParserToken(TokenKind::Export, false,
++        JS::ParserDiagnostic::Origin::UnexpectedToken, TokenKind::Limit,
++        JSMSG_EXPORT_DECL_AT_TOP_LEVEL);
+     return errorResult();
+   }
+ 
+--- a/js/src/frontend/Parser.h
++++ b/js/src/frontend/Parser.h
+@@ -968,6 +968,11 @@ class MOZ_STACK_CLASS GeneralParser : public PerHandlerParser<ParseHandler> {
+                                  JS::ParserDiagnostic::Origin origin,
+                                  TokenKind expected,
+                                  JS::ParserDiagnostic* diagnostic);
++  // Record the extent of the token at `pos` in report coordinates.
++  void fillParserTokenExtent(const TokenPos& pos,
++                             JS::ParserDiagnostic* diagnostic);
++  // Report input that continues after a complete script or module.
++  void errorWithTrailingInput(TokenKind actual, const char* what);
+   void errorWithParserToken(TokenKind actual, bool lookahead,
+                             JS::ParserDiagnostic::Origin origin,
+                             TokenKind expected, unsigned errorNumber, ...);
+--- a/js/src/vm/ErrorObject.cpp
++++ b/js/src/vm/ErrorObject.cpp
+@@ -1223,6 +1223,11 @@ bool CopyExtraData(JSContext* cx, uint8_t** cursor, JSErrorReport* copy,
+   diagnostic.expectedToken = original.expectedToken;
+   diagnostic.escaped = original.escaped;
+   diagnostic.inModule = original.inModule;
++  diagnostic.strict = original.strict;
++  diagnostic.tokenLine = original.tokenLine;
++  diagnostic.tokenColumn = original.tokenColumn;
++  diagnostic.tokenEndLine = original.tokenEndLine;
++  diagnostic.tokenEndColumn = original.tokenEndColumn;
+   if (original.word) {
+     const size_t bytes = strlen(original.word) + 1;
+     diagnostic.word = reinterpret_cast<const char*>(*cursor);
+--- a/js/src/vm/ErrorReporting.cpp
++++ b/js/src/vm/ErrorReporting.cpp
+@@ -14,6 +14,7 @@
+ #include "frontend/FrontendContext.h"  // AutoReportFrontendContext
+ #include "js/CharacterEncoding.h"      // JS::ConstUTF8CharsZ
+ #include "js/ColumnNumber.h"  // JS::ColumnNumberOneOrigin, JS::TaggedColumnNumberOneOrigin
++#include "js/ContextOptions.h"    // JS::ContextOptionsRef
+ #include "js/ErrorReport.h"           // JSErrorBase
+ #include "js/friend/ErrorMessages.h"  // js::GetErrorMessage, JSMSG_*
+ #include "js/Printf.h"                // JS_vsmprintf
+@@ -43,6 +44,16 @@ bool js::CompileError::throwError(JSContext* cx) {
+     return true;
+   }
+ 
++  // The embedding can restate the report from its parser diagnostic before
++  // the report becomes an exception. Off-thread compilation has no context,
++  // so this is the first point at which every compiler error has one.
++  if (JS::CompileErrorFormatter formatter =
++          JS::ContextOptionsRef(cx).compileErrorFormatter()) {
++    if (!formatter(cx, this)) {
++      return false;
++    }
++  }
++
+   // If there's a runtime exception type associated with this error
+   // number, set that as the pending exception.  For errors occurring at
+   // compile time, this is very likely to be a JSEXN_SYNTAXERR.

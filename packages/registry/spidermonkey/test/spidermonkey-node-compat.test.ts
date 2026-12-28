@@ -1644,6 +1644,56 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     ]);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // Node shows a SyntaxError in V8's words, at the token V8's parser names,
+  // with that token underlined. Uncaught syntax errors print this arrow
+  // message, and tests such as test-vm-syntax-error-stderr.js match it:
+  // https://github.com/nodejs/node/blob/v26.13.0/deps/v8/src/parsing/parser.cc
+  // https://github.com/nodejs/node/blob/v26.13.0/test/parallel/test-vm-syntax-error-stderr.js
+  // Host Node 24.22 prints the expected lines.
+  it("reports syntax errors in V8's words at the token V8 names", async () => {
+    const result = await runNode(
+      [
+        "const vm = require('vm');",
+        "const out = [];",
+        "const show = (e) => { const lines = e.stack.split('\\n'); return lines.slice(0, lines.findIndex((l) => l.startsWith('SyntaxError')) + 1).join('|'); };",
+        "for (const [source, filename] of [['1;\\n}', 'a.js'], ['\\n\\n  } foo', 'b.js'], ['x(\\n', 'c.js'], ['let a;\\nlet a;', 'd.js'], ['var x = 1 2;', 'e.js'], ['var if = 1;', 'h.js'], ['a = \"s\" \"t\"', 'i.js'], ['a b', 'j.js'], ['\"use strict\"; var x = 1 let', 'l.js'], ['var x = 1 #p', 'p.js']]) {",
+        "  try { new vm.Script(source, { filename }); out.push('compiled'); } catch (e) { out.push(show(e)); }",
+        "}",
+        "for (const body of ['}', '} foo', 'return 1 2']) {",
+        "  try { vm.compileFunction(body, [], { filename: 'fn.js' }); out.push('compiled'); } catch (e) { out.push(show(e)); }",
+        "}",
+        "for (const source of ['1 2', '}', 'let a; let a;']) {",
+        "  try { eval(source); } catch (e) { out.push('eval ' + e.message); }",
+        "  try { new Function(source); } catch (e) { out.push('Function ' + e.message); }",
+        "}",
+        "console.log(JSON.stringify(out));",
+      ].join("\n"),
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout.trim())).toEqual([
+      "a.js:2|}|^||SyntaxError: Unexpected token '}'",
+      "b.js:3|  } foo|  ^||SyntaxError: Unexpected token '}'",
+      "c.js:2||||SyntaxError: Unexpected end of input",
+      "d.js:2|let a;|    ^||SyntaxError: Identifier 'a' has already been declared",
+      "e.js:1|var x = 1 2;|          ^||SyntaxError: Unexpected number",
+      "h.js:1|var if = 1;|    ^^||SyntaxError: Unexpected token 'if'",
+      "i.js:1|a = \"s\" \"t\"|        ^^^||SyntaxError: Unexpected string",
+      "j.js:1|a b|  ^||SyntaxError: Unexpected identifier 'b'",
+      "l.js:1|\"use strict\"; var x = 1 let|                        ^^^||SyntaxError: Unexpected strict mode reserved word",
+      "p.js:1|var x = 1 #p|          ^^||SyntaxError: Unexpected identifier '#p'",
+      "fn.js:1|}|^||SyntaxError: Unexpected token '}'",
+      "fn.js:1|} foo|^||SyntaxError: Unexpected token '}'",
+      "fn.js:1|return 1 2|         ^||SyntaxError: Unexpected number",
+      "eval Unexpected number",
+      "Function Unexpected number",
+      "eval Unexpected token '}'",
+      "Function Unexpected token '}'",
+      "eval Identifier 'a' has already been declared",
+      "Function Identifier 'a' has already been declared",
+    ]);
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("shares guest memory with a Node worker and waits for termination", async () => {
     const result = await runNode(
       `
