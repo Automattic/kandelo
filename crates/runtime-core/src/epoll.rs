@@ -11,7 +11,6 @@ pub enum Source {
     Pty(u32, bool),
     Description(OfdId),
     Backing(crate::ofd::FileType, i64),
-    Network(i32),
     Device(i64),
     DatagramCapacity(u64),
 }
@@ -502,8 +501,7 @@ pub fn needs_sampling(sources: &[Source]) -> bool {
         || sources.iter().any(|s| {
             matches!(
                 s,
-                Source::Network(_)
-                    | Source::Device(_)
+                Source::Device(_)
                     | Source::Backing(
                         FileType::TimerFd | FileType::SignalFd | FileType::PcmPlayback,
                         _
@@ -644,28 +642,6 @@ pub fn forget(id: OfdId) {
     });
 }
 
-pub fn network_generation(handle: i32, generations: [Option<u64>; 2], terminal: u32) {
-    with_epolls(|t| {
-        t.update_generations(Source::Network(handle), |i| {
-            let mut events = 0;
-            for direction in 0..2 {
-                if generations[direction].is_some()
-                    && i.network_generations[direction].is_some()
-                    && generations[direction] != i.network_generations[direction]
-                {
-                    events |= if direction == 0 {
-                        EPOLLIN | EPOLLRDNORM | EPOLLPRI | EPOLLRDHUP | terminal
-                    } else {
-                        EPOLLOUT | EPOLLWRNORM | EPOLLWRBAND | terminal
-                    };
-                }
-            }
-            i.network_generations = generations;
-            events
-        })
-    });
-}
-
 /// An in-flight wait owns the exact description, independently of the fd number
 /// another thread may close and reuse. The backing reference also records a
 /// sleeper for EPOLLEXCLUSIVE callback selection.
@@ -732,8 +708,8 @@ pub fn signal_generation(id: OfdId, generations: [Option<u64>; 2]) {
     with_epolls(|t| {
         t.update_generations(Source::Description(id), |i| {
             let changed =
-                i.network_generations[0].is_some() && i.network_generations != generations;
-            i.network_generations = generations;
+                i.signal_generations[0].is_some() && i.signal_generations != generations;
+            i.signal_generations = generations;
             if changed { EPOLLIN } else { 0 }
         })
     });

@@ -347,41 +347,16 @@ pub trait HostIO {
         }
         self.host_net_connect(handle, addr, port, peer)
     }
-    /// Query the status of a host-delegated connect that was previously
-    /// kicked off via `host_net_connect`. Returns `Ok(())` once the TCP
-    /// handshake completed successfully, `Err(EAGAIN)` while still pending,
-    /// and `Err(<other>)` if the connect failed (e.g., ECONNREFUSED).
+    /// Whether the connection that `host_net_connect` began is there: `EAGAIN`
+    /// while nobody has answered, and else why there is none.
     fn host_net_connect_status(&mut self, handle: i32) -> Result<(), Errno>;
-    fn host_net_send(&mut self, handle: i32, data: &[u8], flags: u32) -> Result<usize, Errno>;
-    fn host_net_recv(
-        &mut self,
-        handle: i32,
-        len: u32,
-        flags: u32,
-        buf: &mut [u8],
-    ) -> Result<usize, Errno>;
-    /// Report what the host engine can observe about a delegated connection.
-    ///
-    /// The return value is a `wasm_posix_shared::net_readiness` fact word, not
-    /// `poll` `revents`: the host reports facts, the kernel decides readiness
-    /// in `crate::net_readiness::stream_revents`. See that module for why the
-    /// decision was pulled back here.
-    ///
-    /// The default is [`UNOBSERVABLE`] — the honest answer for a host with no
-    /// readiness source, and a *named* fallback rather than the old default,
-    /// which returned the caller's own `events` and so told every caller that
-    /// everything it asked about was ready.
-    ///
-    /// [`UNOBSERVABLE`]: wasm_posix_shared::net_readiness::UNOBSERVABLE
-    fn host_net_readiness(&mut self, handle: i32) -> Result<u32, Errno> {
-        let _ = handle;
-        Ok(wasm_posix_shared::net_readiness::UNOBSERVABLE)
-    }
-    /// Notification counter for the transport's receive (0) or send (1) side.
-    /// None means that edge/exclusive polling cannot be provided faithfully.
-    fn host_net_readiness_generation(&mut self, _handle: i32, _direction: u32) -> Option<u64> {
-        None
-    }
+    /// Hand over data to send. Returns how much the host took; `EAGAIN` if it
+    /// has no room, until it says that the connection changed
+    /// (`crate::net_stream::changed`).
+    fn host_net_send(&mut self, handle: i32, data: &[u8]) -> Result<usize, Errno>;
+    /// Fetch data that arrived. 0 is the end of it, and `EAGAIN` that there is
+    /// none until the host says that the connection changed.
+    fn host_net_recv(&mut self, handle: i32, buf: &mut [u8]) -> Result<usize, Errno>;
     fn host_net_local_endpoint(&mut self, handle: i32) -> Result<([u8; 4], u16), Errno> {
         let _ = handle;
         Err(Errno::EOPNOTSUPP)
@@ -848,7 +823,7 @@ pub struct EpollInterest {
     pub pending: bool,
     pub disabled: bool,
     pub sources: Vec<crate::epoll::Source>,
-    pub network_generations: [Option<u64>; 2],
+    pub signal_generations: [Option<u64>; 2],
     pub device_generation: Option<(u64, u32)>,
     /// The description is a kernel pipe, an eventfd or a Unix stream socket,
     /// whose readiness never needs the host. It holds for the description's
@@ -3094,16 +3069,10 @@ pub mod test_host {
         fn host_net_connect_status(&mut self, _h: i32) -> Result<(), Errno> {
             Ok(())
         }
-        fn host_net_send(&mut self, _h: i32, d: &[u8], _f: u32) -> Result<usize, Errno> {
+        fn host_net_send(&mut self, _h: i32, d: &[u8]) -> Result<usize, Errno> {
             Ok(d.len())
         }
-        fn host_net_recv(
-            &mut self,
-            _h: i32,
-            _l: u32,
-            _f: u32,
-            _b: &mut [u8],
-        ) -> Result<usize, Errno> {
+        fn host_net_recv(&mut self, _h: i32, _b: &mut [u8]) -> Result<usize, Errno> {
             Ok(0)
         }
         fn host_net_close(&mut self, _h: i32, _reset: bool) -> Result<(), Errno> {
@@ -3307,11 +3276,11 @@ pub mod test_host {
         fn host_net_connect_status(&mut self, h: i32) -> Result<(), Errno> {
             NoopHost.host_net_connect_status(h)
         }
-        fn host_net_send(&mut self, h: i32, d: &[u8], f: u32) -> Result<usize, Errno> {
-            NoopHost.host_net_send(h, d, f)
+        fn host_net_send(&mut self, h: i32, d: &[u8]) -> Result<usize, Errno> {
+            NoopHost.host_net_send(h, d)
         }
-        fn host_net_recv(&mut self, h: i32, l: u32, f: u32, b: &mut [u8]) -> Result<usize, Errno> {
-            NoopHost.host_net_recv(h, l, f, b)
+        fn host_net_recv(&mut self, h: i32, b: &mut [u8]) -> Result<usize, Errno> {
+            NoopHost.host_net_recv(h, b)
         }
         fn host_net_close(&mut self, h: i32, r: bool) -> Result<(), Errno> {
             NoopHost.host_net_close(h, r)
@@ -4383,41 +4352,38 @@ mod tests {
     }
 
     #[test]
-    fn fork_and_spawn_share_one_host_connection() {
+    fn a_connection_to_the_outside_ends_with_the_last_process_that_shares_it() {
         use crate::process_table::ProcessTable;
-        use crate::socket::{SocketDomain, SocketInfo, SocketType};
+        use crate::socket::{SocketDomain, SocketInfo, SocketState, SocketType};
         use crate::spawn::SpawnAttrs;
 
         let mut table = ProcessTable::new();
         let parent_pid = table.create_process().unwrap();
-
-        let handle = crate::socket::allocate_host_net_handle().unwrap();
+        let pipes = crate::net_stream::begin().unwrap();
         let mut sock = SocketInfo::new(SocketDomain::Inet, SocketType::Stream, 0);
-        sock.host_net_handle = Some(handle);
+        sock.state = SocketState::Connected;
+        (sock.recv_buf_idx, sock.send_buf_idx) = (Some(pipes.incoming), Some(pipes.outgoing));
+        (sock.global_pipes, sock.host_connection_id) = (true, pipes.token);
+        // Exiting ends the connection as closing would.
+        sock.linger_onoff = 1;
         install_socket_with_fd(table.processes.get_mut(&parent_pid).unwrap(), sock);
 
         let mut host = test_host::NoopHost;
+        let argv = [b"a".as_slice()];
         let spawn_pid = table
-            .spawn_child_for_caller(
-                parent_pid,
-                parent_pid,
-                &[b"a".as_slice()],
-                &[],
-                &[],
-                &SpawnAttrs::empty(),
-                &mut host,
-            )
+            .spawn_child_for_caller(parent_pid, parent_pid, &argv, &[], &[], &SpawnAttrs::empty(), &mut host)
             .expect("spawn_child");
         let fork_pid = table
             .fork_process_for_caller(parent_pid, parent_pid)
             .expect("fork_process");
 
-        assert!(table.remove_process(parent_pid).unwrap().host_net_closes.is_empty());
-        assert!(table.remove_process(fork_pid).unwrap().host_net_closes.is_empty());
-        assert_eq!(
-            table.remove_process(spawn_pid).unwrap().host_net_closes,
-            [crate::socket::HostNetClose { handle, reset: false }],
-        );
+        for pid in [parent_pid, fork_pid] {
+            table.remove_process(pid).unwrap();
+            assert!(!pipes.deserted() && !pipes.outgoing().was_reset_by_owner());
+        }
+        table.remove_process(spawn_pid).unwrap();
+        assert!(pipes.deserted() && pipes.outgoing().was_reset_by_owner());
+        pipes.release();
     }
 
     #[test]
@@ -4483,55 +4449,6 @@ mod tests {
         assert!(parent.sockets.get(udp_idx).unwrap().dgram_queue.is_empty());
         table.remove_process(child_pid).unwrap();
         table.remove_process(parent_pid).unwrap();
-    }
-
-    #[test]
-    fn remove_process_emits_host_net_close_only_on_last_ref() {
-        // Regression: when the last process holding a host_net_handle
-        // exits, remove_process must report it in `host_net_closes` so
-        // the kernel-export wrapper can call host_net_close. Earlier
-        // refs (parent still holding it) must NOT report it.
-        use crate::process_table::ProcessTable;
-        use crate::socket::{SocketDomain, SocketInfo, SocketType};
-        use crate::spawn::SpawnAttrs;
-
-        const HANDLE: i32 = 84;
-        let mut table = ProcessTable::new();
-        let parent_pid = table.create_process().unwrap();
-        let mut sock = SocketInfo::new(SocketDomain::Inet, SocketType::Stream, 0);
-        sock.host_net_handle = Some(HANDLE);
-        // Exiting ends the connection as closing would.
-        sock.linger_onoff = 1;
-        let _sock_idx =
-            install_socket_with_fd(table.processes.get_mut(&parent_pid).unwrap(), sock);
-
-        let mut host = test_host::NoopHost;
-        let child_pid = table
-            .spawn_child_for_caller(
-                parent_pid,
-                parent_pid,
-                &[b"a".as_slice()],
-                &[],
-                &[],
-                &SpawnAttrs::empty(),
-                &mut host,
-            )
-            .expect("spawn_child");
-
-        // Removing the child first: NOT the last reference → no close.
-        let r1 = table.remove_process(child_pid).expect("remove child");
-        assert!(
-            r1.host_net_closes.is_empty(),
-            "child exit must not emit host_net_close while parent still holds the handle"
-        );
-
-        // Removing the parent now: IS the last reference → emit close.
-        let r2 = table.remove_process(parent_pid).expect("remove parent");
-        assert_eq!(
-            r2.host_net_closes,
-            alloc::vec![crate::socket::HostNetClose { handle: HANDLE, reset: true }],
-            "parent exit must emit host_net_close for the last-ref handle"
-        );
     }
 
     #[test]

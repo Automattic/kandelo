@@ -676,9 +676,9 @@ required! {
     fn host_getrandom(b: &mut [u8]) -> Result<usize, Errno>;
     fn host_net_connect(h: i32, a: &[u8], p: u16, peer: crate::socket::PeerCred) -> Result<(), Errno>;
     fn host_net_connect_status(h: i32) -> Result<(), Errno>;
-    fn host_net_send(h: i32, d: &[u8], f: u32) -> Result<usize, Errno>;
+    fn host_net_send(h: i32, d: &[u8]) -> Result<usize, Errno>;
     fn host_net_close(h: i32, r: bool) -> Result<(), Errno>;
-    fn host_net_recv(h: i32, l: u32, f: u32, b: &mut [u8]) -> Result<usize, Errno>;
+    fn host_net_recv(h: i32, b: &mut [u8]) -> Result<usize, Errno>;
     fn host_net_listen(h: i32, p: u16, a: &[u8; 4]) -> Result<(), Errno>;
     fn host_getaddrinfo(n: &[u8], r: &mut [u8]) -> Result<usize, Errno>;
     fn bind_framebuffer(p: i32, a: usize, l: usize, w: u32, h: u32, s: u32, f: u32) -> ();
@@ -708,9 +708,9 @@ required! {
     fn host_getrandom(b: &mut [u8]) -> Result<usize, Errno>;
     fn host_net_connect(h: i32, a: &[u8], p: u16, peer: crate::socket::PeerCred) -> Result<(), Errno>;
     fn host_net_connect_status(h: i32) -> Result<(), Errno>;
-    fn host_net_send(h: i32, d: &[u8], f: u32) -> Result<usize, Errno>;
+    fn host_net_send(h: i32, d: &[u8]) -> Result<usize, Errno>;
     fn host_net_close(h: i32, r: bool) -> Result<(), Errno>;
-    fn host_net_recv(h: i32, l: u32, f: u32, b: &mut [u8]) -> Result<usize, Errno>;
+    fn host_net_recv(h: i32, b: &mut [u8]) -> Result<usize, Errno>;
     fn host_net_listen(h: i32, p: u16, a: &[u8; 4]) -> Result<(), Errno>;
     fn host_getaddrinfo(n: &[u8], r: &mut [u8]) -> Result<usize, Errno>;
     fn bind_framebuffer(p: i32, a: usize, l: usize, w: u32, h: u32, s: u32, f: u32) -> ();

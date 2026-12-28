@@ -34,6 +34,7 @@ import type {
   StatfsResult,
   GuestTcpPeer,
   NetworkAddress,
+  NetworkStreams,
 } from "./types";
 import type { PersistentOverlayStorage } from "./vfs/overlay-storage";
 import type { ResolvedStore } from "./vfs/resolved-store";
@@ -45,7 +46,6 @@ import { resolveIoctlContract } from "./ioctl-contract";
 import {
   KERNEL_SCRATCH_FD_PAIR_BYTES,
   KERNEL_SCRATCH_SOCKLEN_BYTES,
-  NET_READINESS,
   SELECT_FD_SET_BYTES,
   SELECT_FD_SETSIZE,
   STRUCT_SIZE_WASM_DIRENT,
@@ -457,6 +457,8 @@ export interface KmsDisplayReportResult {
 
 export interface KernelCallbacks {
   /** `publish` is false for a port that belongs to the machine's session. */
+  /** Connections that reached a port of the computer. */
+  acceptedStreams?: NetworkStreams & { has(handle: number): boolean };
   onNetListen?: (fd: number, port: number, addr: [number, number, number, number], publish: boolean) => number;
   /** Hand a frame to a link of the session. `false` if the link is full. */
   onLinkSend?: (link: number, kind: number, frame: Uint8Array) => boolean;
@@ -1873,11 +1875,10 @@ export class WasmPosixKernel {
         ): number => this.#hostNetConnect(handle, addrPtr, addrLen, port, {
           pid: pid >>> 0, uid: uid >>> 0, gid: gid >>> 0,
         }),
-        host_net_send: (handle: number, bufPtr: KernelPointer, bufLen: number, flags: number): number => {
-          return this.#hostNetSend(handle, bufPtr, bufLen, flags);
+        host_net_send: (handle: number, bufPtr: KernelPointer, bufLen: number): number => {
+          return this.#hostNetSend(handle, bufPtr, bufLen);
         },
-        host_net_recv: (handle: number, bufPtr: KernelPointer, bufLen: number, flags: number): number => {
-          if (!this.io.network) return -107; // -ENOTCONN
+        host_net_recv: (handle: number, bufPtr: KernelPointer, bufLen: number): number => {
           try {
             return this.#hostNetRecv(
               handle,
@@ -1886,18 +1887,10 @@ export class WasmPosixKernel {
                 bufLen,
                 "host_net_recv destination",
               ),
-              flags,
             );
           } catch {
             return -14; // EFAULT
           }
-        },
-        host_net_readiness_generation: (handle: number, direction: number): bigint => {
-          try { return this.io.network?.readinessGeneration?.(handle, direction) ?? -1n; }
-          catch { return -1n; }
-        },
-        host_net_readiness: (handle: number): number => {
-          return this.#hostNetReadiness(handle);
         },
         host_net_connect_from: (
           handle: number, addrPtr: KernelPointer, addrLen: number, port: number,
@@ -1912,7 +1905,7 @@ export class WasmPosixKernel {
         },
         host_net_local_endpoint: (handle: number): bigint => {
           try {
-            const value = this.io.network?.localEndpoint?.(handle);
+            const value = this.#networkStreams(handle)?.localEndpoint?.(handle);
             if (!value) return -95n;
             if (!(value.addr instanceof Uint8Array) || value.addr.length !== 4 || !Number.isInteger(value.port) || value.port < 1 || value.port > 65535) return -5n;
             let packed = 0n;
@@ -1922,8 +1915,9 @@ export class WasmPosixKernel {
         },
         host_net_shutdown: (handle: number, how: number): number => {
           try {
-            if (!this.io.network?.shutdown) return -95;
-            this.io.network.shutdown(handle, how); return 0;
+            const streams = this.#networkStreams(handle);
+            if (!streams?.shutdown) return -95;
+            streams.shutdown(handle, how); return 0;
           } catch (error: any) { return Number.isInteger(error?.errno) && error.errno > 0 && error.errno <= 4095 ? -error.errno : -5; }
         },
         host_net_close: (handle: number, reset: number): number => {
@@ -4137,11 +4131,19 @@ export class WasmPosixKernel {
     }
   }
 
+  /** Who carries a connection of the kernel's: what reached a port of the
+   * computer, or what a program opened. */
+  #networkStreams(handle: number): NetworkStreams | undefined {
+    const accepted = this.callbacks.acceptedStreams;
+    return accepted?.has(handle) ? accepted : this.io.network;
+  }
+
   #hostNetConnectStatus(handle: number): number {
-    if (!this.io.network) return -107; // -ENOTCONN
+    const streams = this.#networkStreams(handle);
+    if (!streams) return -107; // -ENOTCONN
     try {
       // Backend returns positive errno on failure; kernel expects negative.
-      const status = this.io.network.connectStatus(handle);
+      const status = streams.connectStatus(handle);
       return status > 0 ? -status : status;
     } catch {
       return -107; // -ENOTCONN
@@ -4152,9 +4154,9 @@ export class WasmPosixKernel {
     handle: number,
     bufPtr: KernelPointer,
     bufLen: number,
-    flags: number,
   ): number {
-    if (!this.io.network) return -107; // -ENOTCONN
+    const streams = this.#networkStreams(handle);
+    if (!streams) return -107; // -ENOTCONN
     let data: Uint8Array;
     try {
       data = this.#readKernelBytes(bufPtr, bufLen);
@@ -4162,7 +4164,7 @@ export class WasmPosixKernel {
       return -14; // EFAULT
     }
     try {
-      const sent = this.io.network.send(handle, data, flags);
+      const sent = streams.send(handle, data);
       const dataLength = data.byteLength;
       return Number.isSafeInteger(sent)
         && sent >= 0
@@ -4184,15 +4186,11 @@ export class WasmPosixKernel {
   #hostNetRecv(
     handle: number,
     destination: RustLentKernelDestination,
-    flags: number,
   ): number {
-    if (!this.io.network) return -107; // -ENOTCONN
+    const streams = this.#networkStreams(handle);
+    if (!streams) return -107; // -ENOTCONN
     try {
-      const produced = this.io.network.recv(
-        handle,
-        destination.capacity,
-        flags,
-      );
+      const produced = streams.recv(handle, destination.capacity);
       let data: Uint8Array;
       try {
         data = plainUint8Array(
@@ -4220,29 +4218,9 @@ export class WasmPosixKernel {
     }
   }
 
-  /**
-   * Forward the backend's observable facts to the kernel, which decides
-   * `revents` from them in `runtime_core::net_readiness`. Nothing here
-   * interprets readiness.
-   */
-  #hostNetReadiness(handle: number): number {
-    if (!this.io.network) return -107; // -ENOTCONN
-    const network = this.io.network;
-    // A backend with no readiness source. This used to answer
-    // `events & (POLLIN | POLLOUT)` — a readiness claim the backend had not
-    // made. Report the absence instead and let the kernel handle it.
-    if (!network.readiness) return NET_READINESS.UNOBSERVABLE;
-    try {
-      return network.readiness(handle);
-    } catch (e: any) {
-      return negErrno(e);
-    }
-  }
-
   #hostNetClose(handle: number, reset: boolean): number {
-    if (!this.io.network) return 0;
     try {
-      this.io.network.close(handle, reset);
+      this.#networkStreams(handle)?.close(handle, reset);
       return 0;
     } catch {
       return 0;

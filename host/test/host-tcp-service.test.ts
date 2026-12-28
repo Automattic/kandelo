@@ -2,7 +2,6 @@ import { readFileSync } from "node:fs";
 import { MessageChannel } from "node:worker_threads";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { NET_READINESS } from "../src/generated/abi";
 import { WebGateway } from "../src/networking/web-gateway";
 import { HostTcpServiceEndpoint, type HostTcpConnection } from "../src/networking/host-tcp-service";
 import { ServiceNetwork } from "../src/networking/service-network";
@@ -36,7 +35,7 @@ function serve(network: ServiceNetwork, port = 7022) {
   return { endpoint, next };
 }
 
-/** Drive a guest handle as the kernel would: retry until it stops answering EAGAIN. */
+/** Drive a guest handle: retry until it stops answering EAGAIN. */
 async function retry<T>(run: () => T): Promise<T> {
   for (let i = 0; i < 2000; i++) {
     try { return run(); } catch (error) {
@@ -70,7 +69,7 @@ describe("host TCP services in a machine's network", () => {
 
     // Guest -> host, then the guest's FIN ends the host's readable.
     const request = new TextEncoder().encode("hello host");
-    expect(await retry(() => network.send(1, request, 0))).toBe(request.length);
+    expect(network.send(1, request)).toBe(request.length);
     network.shutdown(1, 1);
     expect(new TextDecoder().decode(await readAll(connection.readable))).toBe("hello host");
 
@@ -78,14 +77,13 @@ describe("host TCP services in a machine's network", () => {
     const writer = connection.writable.getWriter();
     await writer.write(new TextEncoder().encode("hello guest"));
     await writer.close();
-    expect(new TextDecoder().decode(await retry(() => network.recv(1, 64, 0)))).toBe("hello guest");
-    await vi.waitFor(() => expect(network.readiness(1) & NET_READINESS.RECV_EOF).toBeTruthy());
-    expect(network.recv(1, 64, 0).length).toBe(0);
+    expect(new TextDecoder().decode(await retry(() => network.recv(1, 64)))).toBe("hello guest");
+    expect((await retry(() => network.recv(1, 64))).length).toBe(0);
     network.close(1);
     service.endpoint.close();
   });
 
-  it("moves a megabyte through the credit window in both directions", async () => {
+  it("moves a megabyte through the window in both directions", async () => {
     const network = machine();
     const service = serve(network);
     network.connect(7, SERVICE, 7022, undefined, PEER);
@@ -100,12 +98,12 @@ describe("host TCP services in a machine's network", () => {
     let received = 0;
     while (received < total) {
       if (sent < total) {
-        try { sent += network.send(7, payload.subarray(sent, Math.min(total, sent + 16384)), 0); }
+        try { sent += network.send(7, payload.subarray(sent, Math.min(total, sent + 16384))); }
         catch (error) { if ((error as { errno?: number }).errno !== 11) throw error; }
         if (sent === total) network.shutdown(7, 1);
       }
       try {
-        const data = network.recv(7, 65536, 0);
+        const data = network.recv(7, 65536);
         back.push(data); received += data.length;
       } catch (error) {
         if ((error as { errno?: number }).errno !== 11) throw error;
@@ -132,8 +130,7 @@ describe("host TCP services in a machine's network", () => {
     await vi.waitFor(() => expect(network.connectStatus(3)).toBe(0));
     await service.next();
     service.endpoint.close();
-    await vi.waitFor(() => expect(network.readiness(3) & NET_READINESS.ERROR).toBeTruthy());
-    expect(errnoOf(() => network.recv(3, 16, 0))).toBe(104);
+    await expect(retry(() => network.recv(3, 16))).rejects.toMatchObject({ errno: 104 });
     network.close(3);
     expect(errnoOf(() => network.connect(4, SERVICE, 7022))).toBe(111);
     expect(connectFallback).not.toHaveBeenCalled();

@@ -175,6 +175,7 @@ import {
 import {
   SessionLinks, type RemoteSessionSnapshot, type SessionAnswer, type SessionChange,
 } from "./networking/session-links";
+import { SocketStreams } from "./networking/socket-streams";
 import { WaitAsyncDeliveryBound } from "./wait-async-delivery-bound";
 import { workerEventLoopTurns } from "./worker-event-loop-turns";
 import {
@@ -1175,7 +1176,6 @@ interface TcpListenerBridge {
   server: import("net").Server;
   pid: number;
   port: number;
-  connections: Set<import("net").Socket>;
 }
 
 interface TcpListenerTarget {
@@ -1837,7 +1837,7 @@ export class CentralizedKernelWorker {
       `No kernel-validated TID for non-main channel ${channel.channelOffset} of process ${channel.pid}`,
     );
   }
-  /** TCP listeners: "pid:fd" → { server, pid, port, connections } */
+  /** TCP listeners: "pid:fd" → { server, pid, port } */
   private tcpListeners = new Map<string, TcpListenerBridge>();
   /** TCP listener targets: port → listener aliases for round-robin dispatch.
    *  When multiple processes share a listening socket (e.g., nginx master forks
@@ -1911,16 +1911,10 @@ export class CentralizedKernelWorker {
   #hostStdinPipeByPid = new Map<number, number>();
   /** Pids whose host stdin was fully delivered and its write end closed. */
   #hostStdinDelivered = new Set<number>();
-  /** Active TCP connections per process for piggyback flushing */
-  private tcpConnections = new Map<
-    number,
-    Array<{
-      sendPipeIdx: number;
-      clientSocket: import("net").Socket;
-      recvPipeIdx: number;
-      schedulePump: () => void;
-    }>
-  >();
+  /** Connections that reached a port of the computer, for a server here. */
+  readonly #acceptedStreams = new SocketStreams((handle) => this.#networkChanged(handle));
+  /** Connections of which the kernel has yet to hear that they changed. */
+  readonly #changedConnections = new Set<number>();
   /**
    * Per process memory, its mutation epoch: changed (from
    * `#memoryRunEpochCounter`) at every event that can release guest code
@@ -2043,6 +2037,7 @@ export class CentralizedKernelWorker {
       },
       onLinkSend: (link, kind, frame) => this.sessionLinks.send(link, kind, frame),
       onLinkClose: (link, reason) => this.sessionLinks.close(link, reason),
+      acceptedStreams: this.#acceptedStreams,
       onNetListen: (fd, port, addr, publish): number => {
         const pid = this.currentHandlePid;
         if (pid === 0) return 0;
@@ -4459,6 +4454,7 @@ export class CentralizedKernelWorker {
     this.#scratchRegion = initializedRuntime.mainScratch;
     this.#tcpScratchRegion = initializedRuntime.tcpScratch;
 
+    if (this.io.network) this.io.network.changed = (handle) => this.#networkChanged(handle);
     if (this.config.publishTcpListeners !== false) {
       try {
         const net = await import("net");
@@ -6187,7 +6183,7 @@ export class CentralizedKernelWorker {
   #pumpHostStdin(pipeIdx: number, entry: KernelWorkerEntryContext): void {
     const state = this.#hostStdinPipes.get(pipeIdx);
     if (!state) return;
-    if (!this.#tcpPipeReadOpenWithinKernelEntry(pipeIdx, entry)) {
+    if (!this.#pipeReadOpenWithinKernelEntry(pipeIdx, entry)) {
       // Every reader closed fd 0 or exited: nothing can read these bytes.
       this.#closeHostStdinPipe(pipeIdx, entry);
       return;
@@ -6223,7 +6219,7 @@ export class CentralizedKernelWorker {
       this.#hostStdinPipeByPid.delete(pid);
       this.#hostStdinDelivered.add(pid);
     }
-    this.#closeTcpPipeWriteWithinKernelEntry(pipeIdx, entry);
+    this.#closePipeWriteWithinKernelEntry(pipeIdx, entry);
   }
 
   /**
@@ -6242,7 +6238,7 @@ export class CentralizedKernelWorker {
     // through it by a descendant) still belongs to that stream.
     if (
       this.#hostStdinPipes.has(pipeIdx)
-      && !this.#tcpPipeReadOpenWithinKernelEntry(pipeIdx, entry)
+      && !this.#pipeReadOpenWithinKernelEntry(pipeIdx, entry)
     ) {
       this.#closeHostStdinPipe(pipeIdx, entry);
     }
@@ -9982,10 +9978,6 @@ export class CentralizedKernelWorker {
     // produce data in the PTY output_buf that needs to reach the host (xterm.js).
     this.drainAllPtyOutputs(entry);
 
-    // Flush TCP send pipes before notifying the process — gets PHP's
-    // response data to the browser without waiting for the next pump cycle
-    this.flushTcpSendPipes(channel.pid, entry);
-
     // This consumes process STOPPED/CONTINUED transitions before deciding
     // whether CH_STATUS may be published.
     const ended = this.#hasEnded(channel.pid);
@@ -11462,50 +11454,6 @@ export class CentralizedKernelWorker {
       `${'TOTAL'.padEnd(8)} ${String(totalCalls).padStart(10)} ${totalTime.toFixed(2).padStart(12)} ${(totalTime / (totalCalls || 1)).toFixed(3).padStart(10)}`
     );
     console.error('=== End Profile ===\n');
-  }
-
-  private flushTcpSendPipes(
-    pid: number,
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    const conns = this.tcpConnections.get(pid);
-    if (!conns || conns.length === 0) return;
-    this.#settledByCall = undefined;
-
-    if (!entry) {
-      // WHY: a legacy completion without an explicit entry context owns no
-      // authority to read kernel pipe memory. Each connection pump opens its
-      // own fresh ingress and performs the same drain there.
-      for (const conn of conns) conn.schedulePump();
-      return;
-    }
-
-    // Injected-connection pipes live in the global pipe table; pid=0
-    // tells kernel_pipe_read to use it directly. See kernel_inject_connection.
-    for (const conn of conns) {
-      const chunks: Uint8Array[] = [];
-      // Drain all available data from the send pipe (not just one chunk)
-      for (;;) {
-        const bytes = this.readPipeChunk(0, conn.sendPipeIdx, entry);
-        if (!bytes) break;
-        chunks.push(bytes);
-      }
-      const publish = (): undefined => {
-        for (const bytes of chunks) {
-          const outData = Buffer.from(bytes);
-          if (!conn.clientSocket.destroyed) {
-            conn.clientSocket.write(outData);
-          }
-        }
-        // Schedule pump to detect pipe closure (PHP closing the socket).
-        conn.schedulePump();
-        return undefined;
-      };
-      // WHY: socket writes and pump scheduling invoke host-owned code. The
-      // complete kernel pipe snapshot is already detached, so publish it only
-      // after the exact entry scope has been revoked.
-      entry.deferProtocolEffect(publish);
-    }
   }
 
   /**
@@ -14810,10 +14758,7 @@ export class CentralizedKernelWorker {
 
     const net = this.netModule;
 
-    const connections = new Set<import("net").Socket>();
-    const server = net.createServer({ allowHalfOpen: true }, (clientSocket) => {
-      this.handleIncomingTcpConnection(port, clientSocket, connections);
-    });
+    const server = net.createServer({ allowHalfOpen: true }, (socket) => this.#acceptConnection(port, socket));
 
     server.listen(port, "0.0.0.0", () => {
       // Server is ready
@@ -14823,7 +14768,7 @@ export class CentralizedKernelWorker {
       console.error(`TCP listener error on port ${port}:`, err);
     });
 
-    this.tcpListeners.set(key, { server, pid, port, connections });
+    this.tcpListeners.set(key, { server, pid, port });
   }
 
   /** Select the Rust-authoritative listener target for host-side injection. */
@@ -15322,82 +15267,7 @@ export class CentralizedKernelWorker {
     return result;
   }
 
-  /**
-   * Handle an incoming TCP connection: inject it into the kernel's listening
-   * socket's backlog and pump data between the real socket and kernel pipes.
-   */
-  private handleIncomingTcpConnection(
-    port: number,
-    clientSocket: import("net").Socket,
-    connections: Set<import("net").Socket>,
-  ): void {
-    connections.add(clientSocket);
-
-    const remoteAddr = clientSocket.remoteAddress || "127.0.0.1";
-    const remotePort = clientSocket.remotePort || 0;
-    const parts = remoteAddr.replace("::ffff:", "").split(".");
-    const address = [0, 1, 2, 3].map((index) => {
-      const value = Number(parts[index]);
-      return Number.isInteger(value) && value >= 0 && value <= 0xff
-        ? value
-        : [127, 0, 0, 1][index]!;
-    }) as [number, number, number, number];
-
-    this.#runOrDeferKernelEntry(
-      `Node TCP accept port=${port}`,
-      (entry) => {
-        const target = this.#pickListenerTargetWithinKernelEntry(port, entry);
-        if (!target) {
-          entry.deferProtocolEffect(() => {
-            connections.delete(clientSocket);
-            clientSocket.destroy();
-            return undefined;
-          });
-          return;
-        }
-        const recvPipeIdx = (
-          entry.instance.exports.kernel_inject_connection as (
-            pid: number,
-            listenerFd: number,
-            a: number,
-            b: number,
-            c: number,
-            d: number,
-            port: number,
-          ) => number
-        )(
-          target.pid,
-          target.fd,
-          address[0],
-          address[1],
-          address[2],
-          address[3],
-          remotePort,
-        );
-        if (recvPipeIdx < 0) {
-          entry.deferProtocolEffect(() => {
-            connections.delete(clientSocket);
-            clientSocket.destroy();
-            return undefined;
-          });
-          return;
-        }
-        const connectionId = this.#tcpConnectionIdWithinKernelEntry(recvPipeIdx, entry);
-        entry.deferProtocolEffect(() => {
-          this.#startNodeTcpConnectionPump(
-            target.pid,
-            recvPipeIdx,
-            connectionId,
-            clientSocket,
-            connections,
-          );
-          return undefined;
-        });
-      },
-    );
-  }
-
-  #closeTcpPipeWriteWithinKernelEntry(
+  #closePipeWriteWithinKernelEntry(
     pipeIdx: number,
     entry: KernelWorkerEntryContext,
   ): void {
@@ -15407,27 +15277,12 @@ export class CentralizedKernelWorker {
     )(0, pipeIdx);
     if (result < 0) {
       throw new Error(
-        `kernel lost TCP receive write reference ${pipeIdx}: ${result}`,
+        `kernel lost pipe write reference ${pipeIdx}: ${result}`,
       );
     }
   }
 
-  #closeTcpPipeReadWithinKernelEntry(
-    pipeIdx: number,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    const result = (
-      entry.instance.exports.kernel_pipe_close_read as
-        (pid: number, pipeIdx: number) => number
-    )(0, pipeIdx);
-    if (result < 0) {
-      throw new Error(
-        `kernel lost TCP send read reference ${pipeIdx}: ${result}`,
-      );
-    }
-  }
-
-  #tcpPipeReadOpenWithinKernelEntry(
+  #pipeReadOpenWithinKernelEntry(
     pipeIdx: number,
     entry: KernelWorkerEntryContext,
   ): boolean {
@@ -15437,259 +15292,45 @@ export class CentralizedKernelWorker {
     )(0, pipeIdx);
     if (result !== 0 && result !== 1) {
       throw new Error(
-        `kernel returned invalid TCP read-open state for ${pipeIdx}: ${result}`,
+        `kernel returned invalid read-open state for ${pipeIdx}: ${result}`,
       );
     }
     return result === 1;
   }
 
-  #tcpPipeWriteOpenWithinKernelEntry(
-    pipeIdx: number,
-    entry: KernelWorkerEntryContext,
-  ): boolean {
-    const result = (
-      entry.instance.exports.kernel_pipe_is_write_open as
-        (pid: number, pipeIdx: number) => number
-    )(0, pipeIdx);
-    if (result !== 0 && result !== 1) {
-      throw new Error(
-        `kernel returned invalid TCP write-open state for ${pipeIdx}: ${result}`,
-      );
-    }
-    return result === 1;
-  }
-
-  #tcpPipeHasReadersWithinKernelEntry(
-    pipeIdx: number,
-    entry: KernelWorkerEntryContext,
-  ): boolean {
-    const result = (
-      entry.instance.exports.kernel_pipe_has_readers as
-        (pid: number, pipeIdx: number) => number
-    )(0, pipeIdx);
-    if (result !== 0 && result !== 1) {
-      throw new Error(
-        `kernel returned invalid TCP reader state for ${pipeIdx}: ${result}`,
-      );
-    }
-    return result === 1;
-  }
-
-  #tcpConnectionIdWithinKernelEntry(recvPipeIdx: number, entry: KernelWorkerEntryContext): number {
-    const identify = this.#kernelInstanceForEntry(entry).exports.kernel_tcp_connection_id as (recv: number, send: number) => number;
-    const connectionId = identify(recvPipeIdx, recvPipeIdx + 1);
-    if (!connectionId) throw new Error("TCP injection did not mint its backing identity");
-    return connectionId;
-  }
-
-  /** Whether the guest's end closed this accepted connection with a reset. */
-  #tcpOwnerResetWithinKernelEntry(sendPipeIdx: number, connectionId: number, entry: KernelWorkerEntryContext): boolean {
-    const query = this.#kernelInstanceForEntry(entry).exports.kernel_tcp_connection_owner_reset as (send: number, token: number) => number;
-    return query(sendPipeIdx, connectionId) === 1;
-  }
-
-  #reportTcpPeerResetWithinKernelEntry(
-    recvPipeIdx: number,
-    connectionId: number,
-    drained: boolean,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    const report = this.#kernelInstanceForEntry(entry).exports.kernel_report_tcp_peer_reset as (
-      recv: number, send: number, token: number, receiveDrained: number,
-    ) => number;
-    if (report(recvPipeIdx, recvPipeIdx + 1, connectionId, Number(drained)) !== 0) {
-      throw new Error("TCP bridge lost its owned socket backing during peer reset");
-    }
-  }
-
-  #startNodeTcpConnectionPump(
-    pid: number,
-    recvPipeIdx: number,
-    connectionId: number,
-    clientSocket: import("net").Socket,
-    connections: Set<import("net").Socket>,
-  ): void {
-    const sendPipeIdx = recvPipeIdx + 1;
-    const inboundQueue: Uint8Array[] = [];
-    let clientEnded = false;
-    let clientClosed = false;
-    let guestWriteEnded = false;
-    let recvPipeWriteClosed = false;
-    let sendPipeReadClosed = false;
-    let abortRequested = false;
-    let peerReset = false;
-    let resetReported = false;
-    let ownerReset = false;
-    let cleaned = false;
-    let scheduled: ReturnType<typeof setImmediate> | null = null;
-
-    const schedulePump = (): void => {
-      if (scheduled !== null || cleaned) return;
-      const handle = setImmediate(() => {
-        if (scheduled !== handle) return;
-        scheduled = null;
-        pump();
-      });
-      scheduled = handle;
-    };
-
-    const finalizeHostCleanup = (): void => {
-      if (cleaned) return;
-      cleaned = true;
-      inboundQueue.length = 0;
-      connections.delete(clientSocket);
-      const arr = this.tcpConnections.get(pid);
-      if (arr) {
-        const index = arr.indexOf(connEntry);
-        if (index >= 0) arr.splice(index, 1);
-        if (arr.length === 0) this.tcpConnections.delete(pid);
+  /** A client reached a port of the computer that a server here listens on. */
+  #acceptConnection(port: number, socket: import("net").Socket): void {
+    // It may fail before the kernel can hear of it.
+    socket.on("error", () => {});
+    const from = (socket.remoteAddress ?? "").replace("::ffff:", "").split(".").map(Number);
+    const address = from.length === 4 ? from : [127, 0, 0, 1];
+    this.#runOrDeferKernelEntry(`TCP accept port=${port}`, (entry) => {
+      const accept = entry.instance.exports.kernel_net_accept as
+        (port: number, local: number, peer: number, peerPort: number) => number;
+      const peer = address.reduce((value, part) => value * 256 + part, 0);
+      const handle = accept(port, 0, peer, socket.remotePort ?? 0);
+      if (handle < 0) {
+        socket.destroy();
+      } else {
+        this.#acceptedStreams.add(handle, socket, true);
+        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
       }
-      if (!clientSocket.destroyed) {
-        if (ownerReset) clientSocket.resetAndDestroy();
-        else clientSocket.destroySoon();
-      }
-    };
-
-    const pump = (): void => {
-      if (cleaned) return;
-      this.#runOrDeferKernelEntry(
-        `Node TCP pump pid=${pid}`,
-        (entry) => {
-          const outbound: Uint8Array[] = [];
-          if (
-            !recvPipeWriteClosed
-            && !abortRequested
-            && this.#tcpPipeReadOpenWithinKernelEntry(recvPipeIdx, entry)
-          ) {
-            while (inboundQueue.length > 0) {
-              const chunk = inboundQueue[0]!;
-              const written = this.writePipeChunked(
-                0,
-                recvPipeIdx,
-                chunk,
-                entry,
-              );
-              if (written <= 0) break;
-              if (written >= chunk.byteLength) inboundQueue.shift();
-              else inboundQueue[0] = chunk.subarray(written);
-            }
-          } else {
-            inboundQueue.length = 0;
-          }
-          if (
-            !peerReset && ((clientEnded && inboundQueue.length === 0) || abortRequested)
-          ) {
-            if (!recvPipeWriteClosed) {
-              this.#closeTcpPipeWriteWithinKernelEntry(recvPipeIdx, entry);
-              recvPipeWriteClosed = true;
-            }
-          }
-
-          if (!abortRequested && !peerReset && !sendPipeReadClosed) {
-            for (;;) {
-              const bytes = this.readPipeChunk(0, sendPipeIdx, entry);
-              if (!bytes) break;
-              outbound.push(bytes);
-            }
-          }
-          // WHY: closing the host endpoint can synchronously reclaim the
-          // global pipe slot once the guest endpoint is already closed. The
-          // local ownership bits are authoritative after that transition;
-          // querying or notifying the raw index again could target a later
-          // reused pipe.
-          const writeOpen =
-            !sendPipeReadClosed
-            && this.#tcpPipeWriteOpenWithinKernelEntry(sendPipeIdx, entry);
-          const hasReaders =
-            !recvPipeWriteClosed
-            && this.#tcpPipeHasReadersWithinKernelEntry(recvPipeIdx, entry);
-          ownerReset ||= !peerReset && !sendPipeReadClosed
-            && this.#tcpOwnerResetWithinKernelEntry(sendPipeIdx, connectionId, entry);
-          const resetDrained = peerReset && inboundQueue.length === 0;
-          const shouldReportReset = peerReset && (!resetReported || resetDrained);
-          if (shouldReportReset) {
-            this.#reportTcpPeerResetWithinKernelEntry(recvPipeIdx, connectionId, resetDrained, entry);
-            resetReported = true;
-          }
-          const shouldEndGuestWrite =
-            !peerReset
-            && !ownerReset
-            && !writeOpen
-            && outbound.length === 0
-            && !guestWriteEnded;
-          const shouldCleanup = peerReset ? resetDrained : (
-            abortRequested
-            || ownerReset
-            || (!writeOpen && !hasReaders)
-            || (guestWriteEnded && clientEnded && inboundQueue.length === 0)
-            || (clientClosed && inboundQueue.length === 0)
-          );
-          if (shouldCleanup) {
-            if (!recvPipeWriteClosed) {
-              this.#closeTcpPipeWriteWithinKernelEntry(recvPipeIdx, entry);
-              recvPipeWriteClosed = true;
-            }
-            if (!sendPipeReadClosed) {
-              this.#closeTcpPipeReadWithinKernelEntry(sendPipeIdx, entry);
-              sendPipeReadClosed = true;
-            }
-          }
-
-          entry.deferProtocolEffect(() => {
-            for (const bytes of outbound) {
-              if (!clientSocket.destroyed) {
-                clientSocket.write(Buffer.from(bytes));
-              }
-            }
-            if (shouldEndGuestWrite) {
-              guestWriteEnded = true;
-              if (!clientSocket.destroyed && !clientSocket.writableEnded) {
-                clientSocket.end();
-              }
-            }
-            if (shouldCleanup) finalizeHostCleanup();
-            else schedulePump();
-            return undefined;
-          });
-        },
-      );
-    };
-
-    clientSocket.on("data", (chunk: Buffer) => {
-      if (cleaned) return;
-      inboundQueue.push(new Uint8Array(chunk));
-      schedulePump();
+      return undefined;
     });
-    clientSocket.on("end", () => {
-      clientEnded = true;
-      schedulePump();
-    });
-    clientSocket.on("error", (error: NodeJS.ErrnoException) => {
-      clientEnded = true;
-      peerReset = error.code === "ECONNRESET";
-      abortRequested = !peerReset;
-      clientSocket.destroy();
-      schedulePump();
-    });
-    clientSocket.on("close", () => {
-      clientClosed = true;
-      clientEnded = true;
-      schedulePump();
-    });
+  }
 
-    let conns = this.tcpConnections.get(pid);
-    if (!conns) {
-      conns = [];
-      this.tcpConnections.set(pid, conns);
-    }
-    const connEntry = {
-      sendPipeIdx,
-      clientSocket,
-      recvPipeIdx,
-      schedulePump,
-    };
-    conns.push(connEntry);
-    schedulePump();
+  /** The kernel looks after a connection when its other end changed. */
+  #networkChanged(handle: number): void {
+    this.#changedConnections.add(handle);
+    if (this.#changedConnections.size > 1) return;
+    this.#runOrDeferKernelEntry("network change", (entry) => {
+      const changed = entry.instance.exports.kernel_net_changed as (handle: number) => void;
+      const handles = [...this.#changedConnections];
+      this.#changedConnections.clear();
+      for (const each of handles) changed(each);
+      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      return undefined;
+    });
   }
 
   /**
@@ -15889,7 +15530,6 @@ export class CentralizedKernelWorker {
   ): void {
     this.tcpListenerTargets = plan.tcpListenerTargets;
     this.tcpListeners = plan.tcpListeners;
-    this.tcpConnections.delete(pid);
     for (const server of plan.listenerServersToClose) {
       server.close();
     }
@@ -15906,7 +15546,6 @@ export class CentralizedKernelWorker {
     this.udpBindings = udpPlan.udpBindings;
     this.tcpListenerTargets = tcpPlan.tcpListenerTargets;
     this.tcpListeners = tcpPlan.tcpListeners;
-    this.tcpConnections.delete(pid);
 
     for (const key of udpPlan.endpointKeysToUnbind) {
       this.io.network?.unbindUdp?.(key);

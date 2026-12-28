@@ -41,8 +41,7 @@ interface GatewayExports {
   gn_certificate(): number;
   gn_connect(connection: number, port: number, length: number): number;
   gn_send(connection: number, length: number): number;
-  gn_receive(connection: number, room: number, peek: number): number;
-  gn_readiness(connection: number): number;
+  gn_receive(connection: number, room: number): number;
   gn_close(connection: number, reset: number): number;
   gn_response(id: number, status: number, hasBody: number, length: number): number;
   gn_body(id: number, length: number): number;
@@ -56,7 +55,6 @@ interface WebRequest {
 }
 
 const DEFAULT_MAX_REQUEST_BYTES = 256 * 1024 * 1024;
-const MSG_PEEK = 0x0002;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
@@ -84,12 +82,12 @@ function record(fields: readonly (number | string | Uint8Array)[]): Uint8Array {
  * program and decides which web requests to make. This class makes them.
  */
 export class WebGateway implements NetworkIO {
+  changed?: (handle: number) => void;
   // The guest sees fetch as a NAT gateway on its own link (egress-link.ts).
   readonly #egress = new EgressLink();
   readonly #addresses = new SyntheticHostAddresses();
   readonly #requests = new Map<number, WebRequest>();
-  /** How often each open connection got something new to read. */
-  readonly #changes = new Map<number, bigint>();
+  readonly #open = new Set<number>();
   #memory!: WebAssembly.Memory;
   #module!: GatewayExports;
 
@@ -115,8 +113,7 @@ export class WebGateway implements NetworkIO {
       gn_cancel: (id: number) => { this.#cancel(id); return 0; },
       gn_changed: (handle: number) => {
         // A closed connection may still have requests on their way.
-        const changes = this.#changes.get(handle);
-        if (changes !== undefined) this.#changes.set(handle, changes + 1n);
+        if (this.#open.has(handle)) this.changed?.(handle);
         return 0;
       },
       gn_diagnostic: (pointer: number, length: number) => {
@@ -164,30 +161,22 @@ export class WebGateway implements NetworkIO {
   connect(handle: number, addr: Uint8Array, port: number, source?: NetworkAddress): void {
     this.#egress.openStream(handle, source);
     const hostname = this.#addresses.hostname(addr) ?? addr.join(".");
-    this.#changes.set(handle, 1n);
+    this.#open.add(handle);
     this.#result(this.#module.gn_connect(handle, port, this.#give(encoder.encode(hostname))));
   }
 
-  connectStatus(handle: number): number { return this.#changes.has(handle) ? 0 : ERRNO.ENOTCONN; }
+  connectStatus(handle: number): number { return this.#open.has(handle) ? 0 : ERRNO.ENOTCONN; }
 
   send(handle: number, data: Uint8Array): number {
     return this.#result(this.#module.gn_send(handle, this.#give(data)));
   }
 
-  recv(handle: number, room: number, flags: number): Uint8Array {
-    return this.#output(this.#result(this.#module.gn_receive(handle, room, flags & MSG_PEEK)));
-  }
-
-  readiness(handle: number): number { return this.#result(this.#module.gn_readiness(handle)); }
-
-  /** Sending never waits, so only what can be read changes. */
-  readinessGeneration(handle: number, direction: number): bigint {
-    const changes = this.#changes.get(handle);
-    return changes === undefined ? -1n : direction === 0 ? changes : 1n;
+  recv(handle: number, room: number): Uint8Array {
+    return this.#output(this.#result(this.#module.gn_receive(handle, room)));
   }
 
   close(handle: number, reset = false): void {
-    if (!this.#changes.delete(handle)) return;
+    if (!this.#open.delete(handle)) return;
     this.#egress.closeStream(handle);
     this.#module.gn_close(handle, Number(reset));
   }

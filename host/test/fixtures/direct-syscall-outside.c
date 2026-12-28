@@ -2,8 +2,8 @@
  * A server that waits, in its own Worker, for connections and bytes from
  * outside the machine (docs/in-thread-kernel.md). The host moves those bytes
  * between its connection and kernel pipes: poll and epoll_wait on the
- * listener and on an accepted connection must see what it does, although
- * the transfers themselves run in the kernel Worker.
+ * listener and on an accepted connection must see what it does, and the
+ * server's own transfers must tell the kernel Worker to move more.
  *
  * argv[1] is the port, argv[2] the number of HTTP requests to answer. Each
  * answer is larger than the socket buffer, so the server also waits for the

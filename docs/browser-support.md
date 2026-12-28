@@ -368,8 +368,7 @@ Browser fetch → Service Worker intercepts
 → MessagePort → Service Worker → browser Response
 ```
 
-Injected TCP pipes live in the kernel's global pipe table (`pid == 0` for
-`kernel_pipe_*` host calls), so a listener inherited across fork can accept the
+Such a connection's pipes live in the kernel's global pipe table, so a listener inherited across fork can accept the
 connection in any nginx worker. The standalone nginx image runs with
 `master_process on` and `worker_processes 2`.
 

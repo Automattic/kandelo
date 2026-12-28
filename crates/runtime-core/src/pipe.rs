@@ -19,7 +19,7 @@ pub const DEFAULT_PIPE_CAPACITY: usize = 65536;
 /// are guaranteed to be atomic.
 pub const PIPE_BUF: usize = 4096;
 
-const UNIX_STREAM_INITIAL_CAPACITY: usize = 4096;
+const INITIAL_GROWN_CAPACITY: usize = 4096;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FifoOpenSide {
@@ -341,7 +341,6 @@ pub struct ReleasedInFlightFd {
     pub final_ofd_reference: bool,
     pub host_close: Option<i64>,
     pub secondary_host_close: Option<i64>,
-    pub network_close: Option<crate::socket::HostNetClose>,
     /// Ordered graphics retirement effects, including discarded PRIME holds.
     pub dri_effects: Vec<crate::syscalls::DriReleaseEffect>,
 }
@@ -590,12 +589,14 @@ pub fn release_deferred_in_flight_resource(
         }
     }
     if had_dri { crate::ofd::note_possibly_orphaned_ofd_locks(); }
+    if let Some(socket) = release.socket {
+        socket.retire();
+    }
     ReleasedInFlightFd {
         ofd_id: release.ofd_id,
         final_ofd_reference,
         host_close,
         secondary_host_close,
-        network_close: release.socket.and_then(crate::socket::SocketEndpoint::retire),
         dri_effects,
     }
 }
@@ -709,7 +710,7 @@ impl PipeBuffer {
             self.head = 0;
             self.tail = 0;
             self.len = 0;
-            self.release_unix_stream_buffer();
+            self.release_grown_buffer();
             self.ancillary_fds.clear();
             crate::epoll::notify(
                 crate::epoll::Source::Pipe(self.pipe_idx, crate::wakeup::WAKE_READABLE),
@@ -900,8 +901,10 @@ impl PipeBuffer {
         Ok(pipe)
     }
 
-    fn new_unix_stream() -> Self {
-        let mut pipe = Self::empty(DEFAULT_PIPE_CAPACITY);
+    /// A pipe that takes memory as it holds more data, and gives it back when
+    /// nobody reads any more.
+    fn grown_on_demand(capacity: usize) -> Self {
+        let mut pipe = Self::empty(capacity);
         pipe.demand_backed = true;
         pipe
     }
@@ -991,7 +994,7 @@ impl PipeBuffer {
         }
     }
 
-    fn release_unix_stream_buffer(&mut self) {
+    fn release_grown_buffer(&mut self) {
         if self.demand_backed {
             self.buf = IoBuffer::new();
         }
@@ -1382,7 +1385,7 @@ impl PipeBuffer {
         let bytes = requested.min(self.free_space());
         let needed = self.len + bytes;
         if self.demand_backed && needed > self.buf.len() {
-            let geometric = (self.buf.len() * 2).max(UNIX_STREAM_INITIAL_CAPACITY);
+            let geometric = (self.buf.len() * 2).max(INITIAL_GROWN_CAPACITY);
             let size = geometric.max(needed).min(self.capacity);
             let mut replacement = IoBuffer::try_filled(size, 0).or_else(|error| {
                 if size == needed { return Err(error); }
@@ -1565,6 +1568,43 @@ impl PipeBuffer {
         self.stream_position = 0;
     }
 
+    /// The unread bytes, or as many of them as are in one piece.
+    pub(crate) fn front(&self) -> &[u8] {
+        &self.buf[self.head..(self.head + self.len).min(self.buf.len())]
+    }
+
+    /// Drop bytes of [`Self::front`] that were read.
+    pub(crate) fn take_front(&mut self, bytes: usize) {
+        self.consume_from_head(bytes);
+        if self.len == 0 {
+            // What comes next is in one piece again.
+            (self.head, self.tail) = (0, 0);
+        }
+    }
+
+    /// Room for more bytes in one piece, empty only if the pipe is full. A
+    /// pipe that takes memory as it fills gets some more if it has none left.
+    pub(crate) fn back(&mut self) -> Result<&mut [u8], Errno> {
+        if self.len == self.buf.len() {
+            self.prepare_write(1)?;
+        }
+        if self.len == self.buf.len() {
+            return Ok(&mut []);
+        }
+        let end = if self.tail < self.head { self.head } else { self.buf.len() };
+        Ok(&mut self.buf[self.tail..end])
+    }
+
+    /// Bytes were written to the start of [`Self::back`].
+    pub(crate) fn add_back(&mut self, bytes: usize) {
+        self.ensure_stream_sequence_room(bytes);
+        self.tail = (self.tail + bytes) % self.buf.len();
+        self.len += bytes;
+        if bytes != 0 {
+            crate::wakeup::push(self.pipe_idx, crate::wakeup::WAKE_READABLE);
+        }
+    }
+
     fn copy_from_head(&self, buf: &mut [u8], bytes: usize) {
         if bytes == 0 {
             return;
@@ -1701,7 +1741,7 @@ impl PipeBuffer {
             self.head = 0;
             self.tail = 0;
             self.len = 0;
-            self.release_unix_stream_buffer();
+            self.release_grown_buffer();
             // No process can receive these queued descriptors now. Dropping
             // them only enqueues fixed cleanup metadata; resource tables are
             // drained after this PipeBuffer borrow ends.
@@ -1729,6 +1769,7 @@ impl PipeBuffer {
             self.head = 0;
             self.tail = 0;
             self.len = 0;
+            self.release_grown_buffer();
             self.orphaned_read = self.write_count > 0;
             self.discard_unreceivable_ancillary();
             if self.ancillary_fds.is_empty() {
@@ -1943,8 +1984,8 @@ impl PipeTable {
     /// follows a freed index into an unrelated pipe allocation.
     pub fn alloc_tcp_pair(&mut self, capacity: usize) -> Result<(usize, usize), Errno> {
         let token = crate::socket::allocate_host_net_handle()? as u32;
-        let mut recv = PipeBuffer::try_new(capacity)?;
-        let mut send = PipeBuffer::try_new(capacity)?;
+        // Many connections are idle, or send little.
+        let (mut recv, mut send) = (PipeBuffer::grown_on_demand(capacity), PipeBuffer::grown_on_demand(capacity));
         recv.tcp_connection_id = token;
         send.tcp_connection_id = token;
         self.try_alloc_pair(recv, send)
@@ -2061,7 +2102,7 @@ impl PipeTable {
     /// connection are consecutive (`sendPipeIdx = recvPipeIdx + 1`); this helper
     /// preserves that invariant when reusable slots are fragmented.
     pub fn try_alloc_unix_stream_pair(&mut self) -> Result<(usize, usize), Errno> {
-        self.try_alloc_pair(PipeBuffer::new_unix_stream(), PipeBuffer::new_unix_stream())
+        self.try_alloc_pair(PipeBuffer::grown_on_demand(DEFAULT_PIPE_CAPACITY), PipeBuffer::grown_on_demand(DEFAULT_PIPE_CAPACITY))
     }
 
     pub fn try_alloc_pair(&mut self, first: PipeBuffer, second: PipeBuffer) -> Result<(usize, usize), Errno> {
@@ -2417,16 +2458,16 @@ mod tests {
 
     #[test]
     fn unix_stream_growth_preserves_wrapped_bytes_and_ancillary_positions() {
-        let mut pipe = PipeBuffer::new_unix_stream();
-        let mut output = [0; UNIX_STREAM_INITIAL_CAPACITY];
-        let first = [b'A'; UNIX_STREAM_INITIAL_CAPACITY - 1];
+        let mut pipe = PipeBuffer::grown_on_demand(DEFAULT_PIPE_CAPACITY);
+        let mut output = [0; INITIAL_GROWN_CAPACITY];
+        let first = [b'A'; INITIAL_GROWN_CAPACITY - 1];
         assert_eq!(pipe.resident_buffer_bytes(), 0);
         assert_eq!(pipe.free_space(), DEFAULT_PIPE_CAPACITY);
         assert_eq!(pipe.try_write(&first), Ok(first.len()));
         assert_eq!(pipe.read(&mut output[..first.len() - 1]), first.len() - 1);
         assert_eq!(pipe.write_with_ancillary(b"BC", vec![test_ancillary_fd(9)]), Ok(2));
         let held = crate::io_buffer::IO_MEMORY.usage().0;
-        let extra = [b'D'; UNIX_STREAM_INITIAL_CAPACITY];
+        let extra = [b'D'; INITIAL_GROWN_CAPACITY];
         {
             let _limit = crate::io_buffer::test_budget(held);
             assert_eq!(pipe.try_write(&extra), Err(Errno::ENOMEM));

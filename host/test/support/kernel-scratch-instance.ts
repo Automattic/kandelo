@@ -282,10 +282,6 @@ function signatures(
       parameters: [i32, i32],
       result: i32,
     },
-    kernel_pipe_has_readers: {
-      parameters: [i32, i32],
-      result: i32,
-    },
     kernel_pipe_is_read_open: {
       parameters: [i32, i32],
       result: i32,
@@ -482,19 +478,6 @@ function signatures(
     },
     kernel_take_device_notices: {
       parameters: [pointer, i32],
-      result: i32,
-    },
-    kernel_tcp_connection_id: {
-      parameters: [i32, i32],
-      result: i32,
-    },
-    kernel_reset_tcp_connection: {
-      parameters: [i32, i32, i32],
-      result: i32,
-    },
-    kernel_tcp_connection_owner_reset: { parameters: [i32, i32], result: i32 },
-    kernel_report_tcp_peer_reset: {
-      parameters: [i32, i32, i32, i32],
       result: i32,
     },
     kernel_pick_tcp_listener_target: {

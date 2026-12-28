@@ -92,14 +92,12 @@ function networkSnapshot(worker: Record<string, any>): {
   readonly udp: string[];
   readonly targetPorts: number[];
   readonly listenerKeys: string[];
-  readonly connectionPids: number[];
   readonly processPids: number[];
 } {
   return {
     udp: [...worker.udpBindings].sort(),
     targetPorts: [...worker.tcpListenerTargets.keys()].sort(),
     listenerKeys: [...worker.tcpListeners.keys()].sort(),
-    connectionPids: [...worker.tcpConnections.keys()].sort(),
     processPids: [...worker.processes.keys()].sort(),
   };
 }
@@ -188,18 +186,12 @@ describe("network cleanup entry authority", () => {
             server: finalServer,
             pid: 41,
             port: 8_000,
-            connections: new Set(),
           }],
           ["41:5", {
             server: sharedServer,
             pid: 41,
             port: 8_001,
-            connections: new Set(),
           }],
-        ]),
-        tcpConnections: new Map([
-          [41, []],
-          [42, []],
         ]),
         usePolling: true,
       });
@@ -215,7 +207,6 @@ describe("network cleanup entry authority", () => {
         udp: ["42:9"],
         targetPorts: [8_001],
         listenerKeys: ["42:6"],
-        connectionPids: [42],
         processPids: [42],
       };
       expect(callbackSnapshots).toEqual([

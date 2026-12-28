@@ -67,7 +67,7 @@ const EXEC_MAGIC: u32 = 0x45584543; // "EXEC"
 // another process as that exact endpoint instead of re-reading `peer_idx` as a
 // slot in its own socket table, and an `exec` round trip does not silently
 // re-identify a socket its peers are already associated with.
-const FORK_VERSION: u32 = 22;
+const FORK_VERSION: u32 = 23;
 
 // Bounds for deserialization to prevent OOM from malformed buffers.
 const MAX_FDS: u32 = 65536;
@@ -1306,7 +1306,7 @@ fn serialize_fork_state_into(proc: &Process, mut w: &mut Writer<'_>) -> Result<u
                     SocketState::Listening => 2,
                     SocketState::Connected => 3,
                     SocketState::Closed => 4,
-                    // The live host net.Socket can't cross fork.
+                    // The record is replaced by the shared socket.
                     SocketState::Connecting => 4,
                 })?;
                 // peer_idx, recv_buf_idx, send_buf_idx as Option<u32> (0xFFFFFFFF = None)
@@ -1318,7 +1318,6 @@ fn serialize_fork_state_into(proc: &Process, mut w: &mut Writer<'_>) -> Result<u
                 w.write_u32(sock.send_buf_idx.map(|v| v as u32).unwrap_or(0xFFFFFFFF))?;
                 w.write_u32(if sock.shut_rd { 1 } else { 0 })?;
                 w.write_u32(if sock.shut_wr { 1 } else { 0 })?;
-                w.write_u32(sock.host_net_handle.map(|v| v as u32).unwrap_or(0xFFFFFFFF))?;
                 // Socket options
                 if sock.options.len() > MAX_SOCKET_OPTIONS {
                     return Err(Errno::EINVAL);
@@ -1735,12 +1734,6 @@ fn deserialize_fork_state_into(buf: &[u8], child: &mut Process) -> Result<(), Er
             };
             let shut_rd = r.read_u32()? != 0;
             let shut_wr = r.read_u32()? != 0;
-            let hnh_raw = r.read_u32()?;
-            let host_net_handle = if hnh_raw == 0xFFFFFFFF {
-                None
-            } else {
-                Some(hnh_raw as i32)
-            };
             // Options
             let opt_count = read_bounded_count(&mut r, MAX_SOCKET_OPTIONS)?;
             let encoded_options_len = opt_count.checked_mul(12).ok_or(Errno::EINVAL)?;
@@ -1781,8 +1774,6 @@ fn deserialize_fork_state_into(buf: &[u8], child: &mut Process) -> Result<(), Er
             sock.send_buf_idx = send_buf_idx;
             sock.shut_rd = shut_rd;
             sock.shut_wr = shut_wr;
-            if let Some(handle) = host_net_handle { crate::socket::reserve_host_net_handle(handle); }
-            sock.host_net_handle = host_net_handle;
             sock.options = options;
             sock.bind_addr = bind_addr;
             sock.bind_port = bind_port;

@@ -1,7 +1,7 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
 import { EagainError } from "../src/networking/eagain-error";
 import { WebGateway, type WebGatewayOptions } from "../src/networking/web-gateway";
-import { ERRNO, NET_READINESS } from "../src/generated/abi";
+import { ERRNO } from "../src/generated/abi";
 import { kernelNetGatewayModule } from "./support/syscall-submit-module";
 
 // These tests observe the guest's header occurrences as the backends project
@@ -22,7 +22,6 @@ async function open(options?: WebGatewayOptions): Promise<WebGateway> {
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
-const MSG_PEEK = 0x0002;
 const NativeHeaders = globalThis.Headers;
 
 class RecordingHeaders extends NativeHeaders {
@@ -65,7 +64,6 @@ function sendGet(
       "Connection: keep-alive\r\n" +
       "\r\n",
     ),
-    0,
   );
 }
 
@@ -76,7 +74,7 @@ async function recvWhenReady(
   const deadline = Date.now() + 1_000;
   while (Date.now() < deadline) {
     try {
-      return backend.recv(handle, 4096, 0);
+      return backend.recv(handle, 4096);
     } catch (err) {
       if (err instanceof EagainError) {
         await new Promise((resolve) => setTimeout(resolve, 0));
@@ -101,7 +99,7 @@ async function recvResponse(
   while (Date.now() < deadline) {
     let bytes: Uint8Array;
     try {
-      bytes = backend.recv(handle, 4096, 0);
+      bytes = backend.recv(handle, 4096);
     } catch (err) {
       if (err instanceof EagainError) {
         await new Promise((resolve) => setTimeout(resolve, 0));
@@ -148,18 +146,6 @@ function controlledBody(): {
   };
 }
 
-async function waitForReadable(
-  backend: Pick<WebGateway, "readiness">,
-  handle: number,
-): Promise<void> {
-  const deadline = Date.now() + 1_000;
-  while (Date.now() < deadline) {
-    if ((backend.readiness(handle) & NET_READINESS.RECV_READY) !== 0) return;
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  }
-  throw new Error("timed out waiting for readable bytes");
-}
-
 it("waits for the full LF-delimited request body", async () => {
   const fetchMock = vi.fn().mockResolvedValue(new Response("legacy request"));
   vi.stubGlobal("fetch", fetchMock);
@@ -169,12 +155,11 @@ it("waits for the full LF-delimited request body", async () => {
     backend.send(
       1,
       encoder.encode("POST /legacy HTTP/1.0\nHost: example.test\nContent-Length: 4\n"),
-      0,
     );
-    backend.send(1, encoder.encode("\npa"), 0);
+    backend.send(1, encoder.encode("\npa"));
     expect(fetchMock).not.toHaveBeenCalled();
 
-    backend.send(1, encoder.encode("rt"), 0);
+    backend.send(1, encoder.encode("rt"));
     const response = await recvResponse(backend, 1);
     expect(response).toMatch(/^HTTP\/1\.0 200/);
     expect(response).toContain("legacy request");
@@ -195,7 +180,6 @@ it("rejects mixed request-head line endings before dispatching a Fetch request",
     expect(() => backend.send(
       1,
       encoder.encode("GET /legacy HTTP/1.0\nHost: example.test\r\n\n"),
-      0,
     )).toThrow(expect.objectContaining({ errno: ERRNO.EPROTO }));
     expect(fetchMock).not.toHaveBeenCalled();
   } finally {
@@ -256,7 +240,7 @@ describe("WebGateway without TLS", () => {
       for (const reset of [false, true]) {
         const handle = reset ? 2 : 1;
         backend.connect(handle, new Uint8Array([93, 184, 216, 34]), 80);
-        backend.send(handle, encoder.encode("POST /log HTTP/1.1\r\nHost: h\r\nContent-Length: 2\r\n\r\nhi"), 0);
+        backend.send(handle, encoder.encode("POST /log HTTP/1.1\r\nHost: h\r\nContent-Length: 2\r\n\r\nhi"));
         backend.close(handle, reset);
         await new Promise((resolve) => setImmediate(resolve));
       }
@@ -268,7 +252,7 @@ describe("WebGateway without TLS", () => {
       const backend = await open();
       backend.connect(1, new Uint8Array([93, 184, 216, 34]), 80);
       backend.close(1);
-      expect(() => backend.recv(1, 100, 0)).toThrow();
+      expect(() => backend.recv(1, 100)).toThrow();
     });
   });
 
@@ -276,44 +260,20 @@ describe("WebGateway without TLS", () => {
     it("throws EAGAIN when no fetch has completed", async () => {
       const backend = await open();
       backend.connect(1, new Uint8Array([93, 184, 216, 34]), 80);
-      expect(() => backend.recv(1, 100, 0)).toThrow(EagainError);
+      expect(() => backend.recv(1, 100)).toThrow(EagainError);
     });
   });
 
-  describe("readiness", () => {
-    it("reports facts only — a fresh connection accepts a write and has nothing to read", async () => {
-      const backend = await open();
-      backend.connect(1, new Uint8Array([93, 184, 216, 34]), 80);
-      // No `events` argument exists to echo back: this backend can no longer
-      // claim readiness the caller merely asked about. It reports that the
-      // engine will take a write, and nothing else.
-      expect(backend.readiness(1)).toBe(NET_READINESS.SEND_READY);
-    });
-
-    it("reports a completed empty-bodied response as end-of-stream, not hangup", async () => {
-      // A finished HTTP response is EOF on this response, not a dead
-      // connection: the kernel turns RECV_EOF into POLLIN (recv returns 0)
-      // and leaves POLLOUT set for the next keep-alive request. This backend
-      // used to report POLLHUP here, alongside an unconditional POLLOUT —
-      // a pair POSIX calls mutually exclusive.
-      vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("hi")));
-      const backend = await open();
-      const addr = backend.getaddrinfo("example.com");
-      backend.connect(1, addr, 80);
-      backend.send(
-        1,
-        new TextEncoder().encode("GET / HTTP/1.1\r\nHost: example.com\r\n\r\n"),
-        0,
-      );
-      await waitForReadable(backend, 1);
-      while (backend.recv(1, 4096, 0).length > 0) { /* drain */ }
-
-      const facts = backend.readiness(1);
-      expect(facts & NET_READINESS.RECV_EOF).toBe(NET_READINESS.RECV_EOF);
-      expect(facts & NET_READINESS.HANGUP).toBe(0);
-      expect(facts & NET_READINESS.SEND_READY).toBe(NET_READINESS.SEND_READY);
-    });
+  it("takes the next request after an answer without a length ended", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => new Response("hi")));
+    const backend = await open();
+    backend.connect(1, backend.getaddrinfo("example.com"), 80);
+    for (let turn = 0; turn < 2; turn++) {
+      sendGet(backend, 1, "/");
+      expect(dechunk(await recvResponse(backend, 1))).toBe("hi");
+    }
   });
+
 
   it("keeps repeated guest fields for direct Fetch and uses the last Host occurrence", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response("ok"));
@@ -329,7 +289,7 @@ describe("WebGateway without TLS", () => {
       "Host: example.com\r\n" +
       "X-Repeat: first\r\n" +
       "x-repeat: second\r\n\r\n",
-    ), 0);
+    ));
     await recvWhenReady(backend, 1);
 
     const [url, options] = fetchMock.mock.calls[0] as [string, RequestInit];
@@ -400,7 +360,7 @@ describe("WebGateway requests", () => {
     expect(first.toLowerCase()).not.toContain("connection: close");
 
     sendGet(backend, 1, "/second");
-    expect(() => backend.recv(1, 4096, 0)).toThrow(EagainError);
+    expect(() => backend.recv(1, 4096)).toThrow(EagainError);
 
     resolveSecond(new Response("second"));
     expect(dechunk(await recvResponse(backend, 1))).toBe("second");
@@ -449,10 +409,7 @@ describe("WebGateway requests", () => {
       seen += decoder.decode(await recvWhenReady(backend, 1));
     }
     // The upstream has not finished, so the guest is told to wait, not EOF.
-    expect(() => backend.recv(1, 4096, 0)).toThrow(EagainError);
-    // Nor does the backend report end-of-stream: the kernel decides POLLHUP
-    // from these facts, and an unfinished body must not look finished.
-    expect(backend.readiness(1) & NET_READINESS.RECV_EOF).toBe(0);
+    expect(() => backend.recv(1, 4096)).toThrow(EagainError);
 
     body.push("second-piece");
     body.end();
@@ -466,7 +423,7 @@ describe("WebGateway requests", () => {
 
     const backend = await open();
     backend.connect(1, backend.getaddrinfo("example.com"), 80);
-    backend.send(1, encoder.encode("GET /old HTTP/1.0\r\nHost: example.com\r\n\r\n"), 0);
+    backend.send(1, encoder.encode("GET /old HTTP/1.0\r\nHost: example.com\r\n\r\n"));
     const response = await recvResponse(backend, 1);
     expect(response.toLowerCase()).toContain("content-length: 6");
     expect(response.toLowerCase()).not.toContain("transfer-encoding");
@@ -490,7 +447,7 @@ describe("WebGateway requests", () => {
     await expect(async () => {
       for (;;) {
         try {
-          backend.recv(1, 4096, 0);
+          backend.recv(1, 4096);
         } catch (err) {
           if (err instanceof EagainError) {
             await new Promise((resolve) => setTimeout(resolve, 0));
@@ -523,7 +480,6 @@ describe("WebGateway requests", () => {
     backend.send(
       1,
       encoder.encode("GET /resource HTTP/1.1\r\nHost: example.com\r\n\r\n"),
-      0,
     );
     await recvWhenReady(backend, 1);
 
@@ -545,35 +501,13 @@ describe("WebGateway requests", () => {
       "Host: example.com\r\n" +
       "X-Repeat: first\r\n" +
       "x-repeat: second\r\n\r\n",
-    ), 0);
+    ));
     await recvWhenReady(backend, 1);
 
     expectAppendCalls((fetchMock.mock.calls[0][1] as RequestInit).headers as Headers, [
       ["X-Repeat", "first"],
       ["x-repeat", "second"],
     ]);
-  });
-
-  it("honors MSG_PEEK without consuming HTTP response bytes", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("peek-body")));
-    const backend = await open();
-    const addr = backend.getaddrinfo("example.com");
-    backend.connect(1, addr, 80);
-
-    sendGet(backend, 1, "/peek");
-    await recvWhenReady(backend, 1);
-
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("second-body")));
-    sendGet(backend, 1, "/peek2");
-    await recvWhenReady(backend, 1);
-
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("third-body")));
-    sendGet(backend, 1, "/peek3");
-    const peeked = decoder.decode((await recvWhenReady({
-      recv: (handle, maxLen) => backend.recv(handle, maxLen, MSG_PEEK),
-    }, 1)).subarray(0, 8));
-    const consumed = decoder.decode(backend.recv(1, 8, 0));
-    expect(peeked).toBe(consumed);
   });
 
   it("uses configured proxy projection for plain HTTP and deduplicates omission diagnostics", async () => {
@@ -601,7 +535,7 @@ describe("WebGateway requests", () => {
         "X-Allowed: one\r\n" +
         "x-allowed: two\r\n" +
         "X-Omit: ignored\r\n\r\n",
-      ), 0);
+      ));
       await recvWhenReady(backend, handle);
     }
 
@@ -668,7 +602,7 @@ describe("WebGateway requests", () => {
     backend.connect(1, backend.getaddrinfo("example.com"), 80);
     backend.send(1, encoder.encode(
       "POST /reject HTTP/1.1\r\nHost: example.com\r\nX-Blocked: value\r\nContent-Length: 0\r\n\r\n",
-    ), 0);
+    ));
 
     await expect(recvWhenReady(backend, 1)).rejects.toMatchObject({ errno: ERRNO.EIO });
     expect(onCorsProxyDiagnostic).toHaveBeenCalledWith(expect.stringContaining("cannot relay POST request"));

@@ -10,7 +10,7 @@ use alloc::{
     string::{String, ToString},
     vec::Vec,
 };
-use wasm_posix_shared::{Errno, net_readiness as facts};
+use wasm_posix_shared::Errno;
 
 use crate::http::{
     BodyLength, Chunks, Framing, Header, LAST_CHUNK, RequestHead, last, request_head, write_chunk,
@@ -282,7 +282,6 @@ impl Gateway {
         &mut self,
         connection: u32,
         room: usize,
-        peek: bool,
         out: &mut Vec<u8>,
         host: &mut dyn Host,
     ) -> Result<(), Errno> {
@@ -291,10 +290,8 @@ impl Gateway {
         if !unread.is_empty() && room > 0 {
             let taken = room.min(unread.len());
             out.extend_from_slice(&unread[..taken]);
-            if !peek {
-                open.output.read += taken;
-                open.read_on(ENOUGH / 2, host);
-            }
+            open.output.read += taken;
+            open.read_on(ENOUGH / 2, host);
             return Ok(());
         }
         match (open.error, open.ended) {
@@ -302,18 +299,6 @@ impl Gateway {
             (None, true) => Ok(()),
             (None, false) => Err(Errno::EAGAIN),
         }
-    }
-
-    /// What can be observed of a connection (`net_readiness`).
-    pub fn readiness(&self, connection: u32) -> Result<u32, Errno> {
-        let open = self.connections.get(&connection).ok_or(Errno::ENOTCONN)?;
-        let receive = match (open.output.unread().is_empty(), open.error, open.ended) {
-            (false, ..) => facts::RECV_READY,
-            (true, Some(error), _) => facts::with_errno(facts::ERROR, error as u32),
-            (true, None, true) => facts::RECV_EOF,
-            (true, None, false) => 0,
-        };
-        Ok(receive | facts::SEND_READY)
     }
 
     /// The head of a response arrived.

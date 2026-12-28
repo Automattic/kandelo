@@ -417,10 +417,10 @@ mod tests {
         fn host_net_connect_status(&mut self, _: i32) -> Result<(), Errno> {
             Err(Errno::ENOSYS)
         }
-        fn host_net_send(&mut self, _: i32, _: &[u8], _: u32) -> Result<usize, Errno> {
+        fn host_net_send(&mut self, _: i32, _: &[u8]) -> Result<usize, Errno> {
             Err(Errno::ENOSYS)
         }
-        fn host_net_recv(&mut self, _: i32, _: u32, _: u32, _: &mut [u8]) -> Result<usize, Errno> {
+        fn host_net_recv(&mut self, _: i32, _: &mut [u8]) -> Result<usize, Errno> {
             Err(Errno::ENOSYS)
         }
         fn host_net_close(&mut self, _: i32, _: bool) -> Result<(), Errno> {

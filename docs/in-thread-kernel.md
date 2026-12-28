@@ -106,7 +106,7 @@ with and always use the channel.
 | `clock_gettime` | `CLOCK_REALTIME` or `CLOCK_MONOTONIC`; CPU clocks are host-accounted |
 | `open`, `openat`, `stat`, `lstat`, `fstatat`, `statx`, `getcwd`, `access`, `faccessat`, `faccessat2` | no path uses host handles: no host directory serves `/`, no host-backed mount, no legacy persistent overlay. The kernel owns every path either way; these lookups go through the kernel Worker's host side. On a KIFS root, an open that may create or truncate its file uses the channel. An open that must wait (a FIFO with no peer yet) goes to the kernel Worker, which parks it. So does an open of a device the host provides ([Devices](#devices)), and of `/proc/self/fd/N` or `/proc/self/exe` where the host holds the file |
 | `read`, `write`, `readv`, `writev` | the descriptor is a tmpfs file whose bytes are in kernel memory (not a host-backed exchange file or group storage), a kernel pipe, an eventfd, or a connected stream socket (next row); `read` also for a rootfs file (below), but not `readv`, which could fill one buffer before it meets a page that is not cached |
-| `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg` | the descriptor is a stream socket connected within the machine (`AF_UNIX`, or TCP to a listener here), the call has no address, and it neither passes descriptors nor could receive one ([Passing descriptors](#passing-descriptors)). Datagram sockets use the channel: a datagram's arrival pushes no wake record that names its reader. So does TCP with a peer outside the machine, whose bytes the kernel Worker's host side moves |
+| `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg` | the descriptor is a connected stream socket (`AF_UNIX` or TCP), the call has no address, and it neither passes descriptors nor could receive one ([Passing descriptors](#passing-descriptors)). Datagram sockets use the channel: a datagram's arrival pushes no wake record that names its reader. A TCP connection with a peer outside the machine has kernel pipes too, so receiving on it runs here. Sending uses the channel, because the kernel Worker then takes the bytes and hands them to the host in one entry |
 | `pread`, `pwrite` | the descriptor is such a tmpfs file; `pread` also for a rootfs file |
 | `fstat`, `lseek` | the descriptor is such a tmpfs file, a rootfs file without a legacy persistent overlay, or a tmpfs or rootfs directory; `fstat` also on a pipe with no name, an eventfd or a stream socket |
 | `getdents64` | the descriptor is a tmpfs or rootfs directory, and no path uses host handles as for `open`: listing a directory asks the host about any mount in it. Directories of `/proc`, `/dev` and `/sys` use the channel |
@@ -115,7 +115,7 @@ with and always use the channel.
 | `epoll_create`, `epoll_create1`, `epoll_ctl` | always to create a set or remove a registration; to add or change one, when the target is kernel state as for `poll`. The kernel Worker must start watching any other for a thread it has parked on the set |
 | `setsockopt`, `getsockopt`, `getsockname`, `getpeername` | the descriptor is a socket with no host connection |
 | `shutdown` | the descriptor is a stream socket that `close` would run here for |
-| `close` | the descriptor is such a tmpfs file, a kernel pipe, an eventfd, a stream socket connected within the machine with no passed descriptors queued in either direction, a rootfs file without a legacy persistent overlay, or a tmpfs or rootfs directory. So does one that names nothing, and one of a description that another descriptor of the process still names. The last close of an unlinked file or directory on a KIFS root frees its blocks, so it uses the channel |
+| `close` | the descriptor is such a tmpfs file, a kernel pipe, an eventfd, a connected stream socket with no passed descriptors queued in either direction, a rootfs file without a legacy persistent overlay, or a tmpfs or rootfs directory. So does one that names nothing, and one of a description that another descriptor of the process still names. The last close of an unlinked file or directory on a KIFS root frees its blocks, so it uses the channel |
 | `dup2`, `dup3` | closing what the new descriptor names now would run here |
 | `mmap`, `munmap`, `mprotect`, `brk` | the process is in no memory group and has no `MAP_SHARED` mapping, and the call stays within the memory the process already has: a private anonymous `mmap` without `MAP_FIXED` whose address lies inside it, a `munmap` of such mappings only, a `brk` query or a break inside it, an `mprotect` that keeps read and write access. The Worker clears a new mapping after it releases the kernel lock. Growing the memory uses the channel, since the kernel Worker keeps views of it. So do the buffers `fork` maps for its own use, which hold signals back |
 | `futex` | `FUTEX_WAIT`, `FUTEX_WAKE`, `FUTEX_REQUEUE`, `FUTEX_CMP_REQUEUE`, `FUTEX_WAIT_BITSET` or `FUTEX_WAKE_BITSET`; wake-op, and a requeue whose second address the channel's host would reject, use the channel |
@@ -351,12 +351,12 @@ host has retired that Worker.
 
 ## Sleeping and wakeups
 
-A transfer on a kernel pipe, an eventfd or a stream socket connected within
-the machine that would block, on a blocking descriptor and without
-`MSG_DONTWAIT`, sleeps in the kernel rather than falling back. Such a
-socket's two directions are kernel pipes, whether it is a Unix socket or TCP
-to a listener here (`SocketInfo::stream_pipes`), so its sleepers wait on the
-pipe of their direction. An `accept` with no connection queued sleeps the same
+A transfer on a kernel pipe, an eventfd or a connected stream socket that
+would block, on a blocking descriptor and without `MSG_DONTWAIT`, sleeps in
+the kernel rather than falling back. Such a socket's two directions are
+kernel pipes, whether it is a Unix socket or TCP to a peer inside or outside
+the machine (`SocketInfo::stream_pipes`), so its sleepers wait on the pipe of
+their direction. An `accept` with no connection queued sleeps the same
 way, on the accept token of its listener, which every connection queued there
 wakes. A transfer or `accept` on a socket with a timeout for its direction
 (`SO_RCVTIMEO`, `SO_SNDTIMEO`) times itself, as a readiness wait does
@@ -420,13 +420,10 @@ they watch is a kernel event that wakes its sleepers:
   the check does not walk the set. Timers, signalfds, terminals, datagram
   sockets and nested epoll instances do not qualify.
 - A stream socket qualifies while its readiness is that of kernel pipes or of
-  an accept queue: every Unix one, a TCP listener, and a TCP connection
-  within the machine or accepted from outside. The kernel Worker writes an
-  outside peer's bytes to the pipe, which wakes the waiter like any other
-  write; only the transfers themselves use the channel. A TCP connection the
-  program opened to the outside has no pipes and does not qualify. Nor does
-  a TCP socket added to an epoll set before it is connected, since it may
-  become one, until it is removed and added again.
+  an accept queue: every Unix one, a TCP listener and a TCP connection. The
+  kernel Worker writes an outside peer's bytes to the pipe, which wakes the
+  waiter like any other write. A TCP socket added to an epoll set before it is
+  connected does not qualify until it is removed and added again.
 
 The first look runs under the kernel lock. If it finds nothing, the thread
 registers its one wake word on every source before it releases the lock: the
@@ -1118,8 +1115,8 @@ the features. The `vitest` suite runs the glue test on the shipped kernel.
   only after it resolves the path. It changes nothing and is run again on the
   channel.
 - Writes to rootfs files, `readv` of one, and the first read of each page use
-  the channel. So do host-backed mounts and host-backed descriptors (network
-  sockets, devices, host files), apart from advisory locks on host files and
+  the channel. So do host-backed mounts and host-backed descriptors (devices,
+  host files), apart from advisory locks on host files and
   directories (above), and Unix datagram sockets, `socket`,
   `socketpair`, `bind`, `listen` and `connect`.
 - Bun has the JavaScriptCore defect of

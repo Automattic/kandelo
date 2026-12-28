@@ -1,14 +1,22 @@
 import { afterEach, describe, expect, it } from "vitest";
 import * as net from "node:net";
 import { dnsLookupFailureErrno, TcpNetworkBackend } from "../src/networking/tcp-backend";
-import { NET_READINESS } from "../src/generated/abi";
+import { ERRNO } from "../src/generated/abi";
 
 const LOOPBACK = new Uint8Array([127, 0, 0, 1]);
-// The backend reports observable facts, not `poll` revents: the POSIX
-// readiness decision belongs to the kernel (`runtime_core::net_readiness`).
-const RECV_READY = NET_READINESS.RECV_READY;
-const NET_ERROR = NET_READINESS.ERROR;
-const MSG_PEEK = 0x0002;
+
+/** Do what the kernel does: ask, and ask again when the connection changed. */
+async function when<T>(backend: TcpNetworkBackend, ask: () => T): Promise<T> {
+  for (;;) {
+    const change = new Promise<void>((resolve) => { backend.changed = () => resolve(); });
+    try {
+      return ask();
+    } catch (error) {
+      if ((error as { errno?: number }).errno !== ERRNO.EAGAIN) throw error;
+      await change;
+    }
+  }
+}
 
 async function listenLoopback(): Promise<{
   server: net.Server;
@@ -43,25 +51,12 @@ async function listenLoopback(): Promise<{
   };
 }
 
-async function waitForConnected(backend: TcpNetworkBackend, handle: number): Promise<void> {
-  const deadline = Date.now() + 2_000;
-  while (Date.now() < deadline) {
-    const status = backend.connectStatus(handle);
-    if (status === 0) return;
-    if (status > 0) throw new Error(`connect failed with errno ${status}`);
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-  throw new Error("connect timed out");
-}
-
-async function waitForReadable(backend: TcpNetworkBackend, handle: number): Promise<void> {
-  const deadline = Date.now() + 2_000;
-  while (Date.now() < deadline) {
-    if ((backend.readiness(handle) & RECV_READY) !== 0) return;
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-  throw new Error("readable data timed out");
-}
+const waitForConnected = (backend: TcpNetworkBackend, handle: number) => when(backend, () => {
+  const status = backend.connectStatus(handle);
+  if (status !== 0) throw Object.assign(new Error(`connect: errno ${Math.abs(status)}`), { errno: Math.abs(status) });
+});
+const receive = async (backend: TcpNetworkBackend, handle: number, length = 99) =>
+  new TextDecoder().decode(await when(backend, () => backend.recv(handle, length)));
 
 describe("TcpNetworkBackend hostname parsing", () => {
   it.each([
@@ -104,38 +99,43 @@ describe("TcpNetworkBackend", () => {
     backend.connect(7, LOOPBACK, port);
     await waitForConnected(backend, 7);
 
-    expect(backend.send(7, new TextEncoder().encode("hello"), 0)).toBe(5);
+    expect(backend.send(7, new TextEncoder().encode("hello"))).toBe(5);
     backend.close(7);
 
     await expect(accepted).resolves.toEqual({ data: "hello", ended: true });
   });
 
-  it("honors MSG_PEEK on real Node TCP sockets", async () => {
-    let acceptedSocket!: net.Socket;
-    let resolveAccepted!: () => void;
-    const accepted = new Promise<void>((resolve) => { resolveAccepted = resolve; });
-    const server = net.createServer((socket) => {
-      acceptedSocket = socket;
-      resolveAccepted();
-    });
+  it("holds each side back while the other does not read", async () => {
+    const { promise, resolve } = Promise.withResolvers<net.Socket>();
+    const server = net.createServer((socket) => { socket.pause(); resolve(socket); });
     servers.push(server);
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", () => resolve());
-    });
-
+    await new Promise<void>((listening) => server.listen(0, "127.0.0.1", listening));
     const backend = new TcpNetworkBackend();
     backend.connect(10, LOOPBACK, (server.address() as net.AddressInfo).port);
     await waitForConnected(backend, 10);
-    await accepted;
-    acceptedSocket.write("peek-data");
-    await waitForReadable(backend, 10);
+    const peer = await promise;
+    const total = 64 * 1024 * 1024;
 
-    expect(new TextDecoder().decode(backend.recv(10, 4, MSG_PEEK))).toBe("peek");
-    expect(new TextDecoder().decode(backend.recv(10, 9, 0))).toBe("peek-data");
+    // The peer does not read: at some time nothing more is taken.
+    const piece = new Uint8Array(65536).fill(7);
+    let sent = 0;
+    const send = () => { sent += backend.send(10, piece); };
+    expect(() => { while (sent < total) send(); }).toThrowError(expect.objectContaining({ errno: ERRNO.EAGAIN }));
+    let read = 0;
+    peer.on("data", (data) => { read += data.length; }).resume();
+    await when(backend, send);
+    while (read < sent) await new Promise((next) => setImmediate(next));
 
+    // This side does not read: the network keeps most of it.
+    peer.write(new Uint8Array(total));
+    await when(backend, () => backend.recv(10, 1));
+    for (let turn = 0; turn < 200; turn++) await new Promise((next) => setImmediate(next));
+    expect(peer.writableLength).toBeGreaterThan(total / 2);
+    let received = 1;
+    while (received < total) received += (await when(backend, () => backend.recv(10, 65536))).length;
+    expect(received).toBe(total);
     backend.close(10);
-    acceptedSocket.destroy();
+    peer.destroy();
   });
 
   it("keeps the real writable half open after peer FIN", async () => {
@@ -168,23 +168,13 @@ describe("TcpNetworkBackend", () => {
     await waitForConnected(backend, 8);
     await accepted;
 
-    expect(backend.send(8, new TextEncoder().encode("before-fin"), 0)).toBe(10);
+    expect(backend.send(8, new TextEncoder().encode("before-fin"))).toBe(10);
     acceptedSocket.end();
 
-    const deadline = Date.now() + 2_000;
-    for (;;) {
-      try {
-        const eof = backend.recv(8, 16, 0);
-        if (eof.length === 0) break;
-      } catch (error) {
-        if ((error as Error & { errno?: number }).errno !== 11) throw error;
-      }
-      if (Date.now() > deadline) throw new Error("recv EOF timed out");
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
+    expect(await receive(backend, 8)).toBe("");
 
-    expect(backend.send(8, new TextEncoder().encode("after-fin-one"), 0)).toBe(13);
-    expect(backend.send(8, new TextEncoder().encode("after-fin-two"), 0)).toBe(13);
+    expect(backend.send(8, new TextEncoder().encode("after-fin-one"))).toBe(13);
+    expect(backend.send(8, new TextEncoder().encode("after-fin-two"))).toBe(13);
     await expect(afterFin).resolves.toBe("before-finafter-fin-oneafter-fin-two");
 
     backend.close(8);
@@ -211,25 +201,12 @@ describe("TcpNetworkBackend", () => {
     await waitForConnected(backend, 9);
     await accepted;
     acceptedSocket.write("delivered");
-    await waitForReadable(backend, 9);
+    // What arrived before the reset comes first.
+    expect(await receive(backend, 9, 3)).toBe("del");
     acceptedSocket.resetAndDestroy();
-
-    const deadline = Date.now() + 2_000;
-    while ((backend.readiness(9) & NET_ERROR) === 0) {
-      if (Date.now() > deadline) throw new Error("reset observation timed out");
-      await new Promise((resolve) => setTimeout(resolve, 5));
-    }
-
-    // The errno the engine actually observed rides along with the error fact,
-    // so SO_ERROR reports ECONNRESET because the socket was reset — not
-    // because a transport layer picked ECONNRESET as its generic failure.
-    expect(backend.readiness(9) >>> NET_READINESS.ERRNO_SHIFT).toBe(104);
-    expect(backend.readiness(9) & NET_READINESS.RECV_READY).toBe(NET_READINESS.RECV_READY);
-    expect(new TextDecoder().decode(backend.recv(9, 16, 0))).toBe("delivered");
-    expect(() => backend.recv(9, 16, 0)).toThrowError(expect.objectContaining({ errno: 104 }));
-
-    expect(() => backend.send(9, new TextEncoder().encode("after-reset"), 0))
-      .toThrowError(/ECONNRESET/);
+    expect(await receive(backend, 9)).toBe("ivered");
+    await expect(receive(backend, 9)).rejects.toMatchObject({ errno: ERRNO.ECONNRESET });
+    expect(() => backend.send(9, new Uint8Array(1))).toThrowError(expect.objectContaining({ errno: ERRNO.ECONNRESET }));
     backend.close(9);
   });
 });
@@ -268,9 +245,9 @@ describe('Node TCP host shutdown',()=>{
    backend.connect(41,LOOPBACK,(server.address() as net.AddressInfo).port);await waitForConnected(backend,41);
    // This machine's side of the NAT: the guest's own address, never the host's.
    expect(Array.from(backend.localEndpoint(41).addr)).toEqual([10,0,2,15]);expect(backend.localEndpoint(41).port).toBeGreaterThan(0);
-   backend.send(41,new TextEncoder().encode('request'),0);backend.shutdown(41,1);await waitForReadable(backend,41);
-   expect(new TextDecoder().decode(backend.recv(41,99,0))).toBe('reply');
-   expect(()=>backend.send(41,new Uint8Array([1]),0)).toThrowError(expect.objectContaining({errno:32}));
+   backend.send(41,new TextEncoder().encode('request'));backend.shutdown(41,1);
+   expect(await receive(backend,41)).toBe('reply');
+   expect(()=>backend.send(41,new Uint8Array([1]))).toThrowError(expect.objectContaining({errno:32}));
   }finally{backend.close(41);await new Promise<void>(resolve=>server.close(()=>resolve()));}
  });
 });

@@ -219,33 +219,33 @@ impl Default for Wait {
 /// How a call waits that does not say what it waits for, or `None` if it does
 /// not wait. A file that is being fetched counts among what the kernel hears of.
 fn wait_for_anything(proc: &Process, tid: u32, call: &Call) -> Option<Wait> {
-    let (source, probe) = match Syscall::from_u32(call.nr) {
+    let source = match Syscall::from_u32(call.nr) {
         Some(Syscall::Open | Syscall::Openat) => {
             let owner = u64::from(proc.pid) << 32 | u64::from(tid);
             // SAFETY: the kernel lock is held.
             let fifo = unsafe { crate::pipe::global_pipe_table() }.find_fifo_open(owner);
-            (fifo.map_or(WakeSource::Readiness, |index| WakeSource::Pipe(index as u32)), false)
+            fifo.map_or(WakeSource::Readiness, |index| WakeSource::Pipe(index as u32))
         }
-        Some(Syscall::Truncate | Syscall::Ftruncate) => (WakeSource::Readiness, false),
+        Some(Syscall::Truncate | Syscall::Ftruncate) => WakeSource::Readiness,
         // A mapping of a file, or a file that a mapping writes to.
-        Some(Syscall::Mmap | Syscall::Munmap | Syscall::Mprotect | Syscall::Mremap) => (WakeSource::Readiness, false),
-        None if call.nr == ext::SYS_MSYNC => (WakeSource::Readiness, false),
+        Some(Syscall::Mmap | Syscall::Munmap | Syscall::Mprotect | Syscall::Mremap) => WakeSource::Readiness,
+        None if call.nr == ext::SYS_MSYNC => WakeSource::Readiness,
         // The sound that is still to be played, or whatever else a device does.
         Some(Syscall::Close | Syscall::Ioctl) => {
             let ofd = proc.fd_table.get(call.args()[0] as i32).ok().and_then(|entry| proc.ofd_table.get(entry.ofd_ref.0));
             let playing = ofd.filter(|ofd| ofd.file_type == FileType::PcmPlayback)
                 .and_then(|ofd| crate::audio::wake_token_for_handle(ofd.host_handle).ok());
-            (playing.map_or(WakeSource::Readiness, WakeSource::Pipe), false)
+            playing.map_or(WakeSource::Readiness, WakeSource::Pipe)
         }
-        // The host does not say when it has the answer.
-        Some(Syscall::Getaddrinfo) => (WakeSource::Readiness, true),
-        None if call.nr == ext::SYS_FALLOCATE => (WakeSource::Readiness, false),
+        // The host says when it has the answer (`crate::net_stream::changed`).
+        Some(Syscall::Getaddrinfo) => WakeSource::Readiness,
+        None if call.nr == ext::SYS_FALLOCATE => WakeSource::Readiness,
         // Making a group whose room belongs to one that is ending.
-        None if call.nr == wasm_posix_shared::extension_requests::MEMGROUP_V1 => (WakeSource::Readiness, false),
-        None if call.nr == wasm_posix_shared::extension_requests::KGPU_V2 => (WakeSource::Readiness, false),
+        None if call.nr == wasm_posix_shared::extension_requests::MEMGROUP_V1 => WakeSource::Readiness,
+        None if call.nr == wasm_posix_shared::extension_requests::KGPU_V2 => WakeSource::Readiness,
         _ => return None,
     };
-    Some(Wait { sources: alloc::vec![source], probe, ..Wait::default() })
+    Some(Wait { sources: alloc::vec![source], ..Wait::default() })
 }
 
 /// How `call` of thread `tid` waits now that it would block, or `None` if it
@@ -343,7 +343,6 @@ fn watch(proc: &Process, ofd: &OpenFileDesc, direction: Option<Direction>, wait:
             if timeout_us > 0 {
                 wait.timeout_ns.get_or_insert((timeout_us as u64).saturating_mul(1000));
             }
-            wait.probe |= sources[0].is_none() && sock.host_net_handle.is_some();
             // A datagram's arrival is told to who has shown an interest.
             sock.poll_identity.set(Some(ofd.ofd_id));
             if let (SocketState::Listening, Some(listener)) = (sock.state, sock.accept_wake_idx) {
@@ -469,10 +468,8 @@ mod tests {
         let index = -(proc.ofd_table.get(proc.fd_table.get(socket).unwrap().ofd_ref.0).unwrap().host_handle + 1);
         let mut options = proc.sockets.get_mut(index as usize).unwrap();
         options.recv_timeout_us = 5;
-        options.host_net_handle = Some(3);
         drop(options);
-        let outside = wait(&proc, recv(0).0, recv(0).1).unwrap();
-        assert_eq!((outside.probe, outside.timeout_ns), (true, Some(5000)));
+        assert_eq!(wait(&proc, recv(0).0, recv(0).1).unwrap().timeout_ns, Some(5000));
 
         for fd in [reader, socket] {
             let index = proc.fd_table.get(fd).unwrap().ofd_ref.0;
@@ -563,9 +560,14 @@ mod tests {
         let socket = crate::syscalls::sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
         let connect = Call::read(&mut host, 1, 4, Syscall::Connect as u32, &[i64::from(socket), 0x100, 16, 0, 0, 0]);
         let index = -(proc.ofd_table.get(proc.fd_table.get(socket).unwrap().ofd_ref.0).unwrap().host_handle + 1);
-        proc.sockets.get_mut(index as usize).unwrap().host_net_handle = Some(3);
+        let pipes = crate::net_stream::begin().unwrap();
+        {
+            let mut socket = proc.sockets.get_mut(index as usize).unwrap();
+            (socket.state, socket.host_connection_id) = (SocketState::Connecting, pipes.token);
+            (socket.recv_buf_idx, socket.send_buf_idx) = (Some(pipes.incoming), Some(pipes.outgoing));
+        }
         let wait = wait_of(&proc, 1, &connect.unwrap()).unwrap();
-        assert!(wait.probe, "nobody says when the connection is there");
+        assert_eq!((&wait.sources[..], wait.probe), (&[WakeSource::Pipe(pipes.outgoing as u32)][..], false));
         assert_eq!(wait.timed_out, -(Errno::EINPROGRESS as i32));
     }
 

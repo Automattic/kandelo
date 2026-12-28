@@ -321,16 +321,10 @@ mod tests {
         fn host_net_connect_status(&mut self, _: i32) -> Result<(), wasm_posix_shared::Errno> {
             unimplemented!()
         }
-        fn host_net_send(&mut self, _: i32, _: &[u8], _: u32) -> Result<usize, wasm_posix_shared::Errno> {
+        fn host_net_send(&mut self, _: i32, _: &[u8]) -> Result<usize, wasm_posix_shared::Errno> {
             unimplemented!()
         }
-        fn host_net_recv(
-            &mut self,
-            _: i32,
-            _: u32,
-            _: u32,
-            _: &mut [u8],
-        ) -> Result<usize, wasm_posix_shared::Errno> {
+        fn host_net_recv(&mut self, _: i32, _: &mut [u8]) -> Result<usize, wasm_posix_shared::Errno> {
             unimplemented!()
         }
         fn host_net_close(&mut self, _: i32, _: bool) -> Result<(), wasm_posix_shared::Errno> {

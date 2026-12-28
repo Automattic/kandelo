@@ -137,16 +137,10 @@ impl HostIO for MutableHost {
     fn host_net_connect_status(&mut self, _handle: i32) -> Result<(), Errno> {
         panic!("connect status")
     }
-    fn host_net_send(&mut self, _handle: i32, _bytes: &[u8], _flags: u32) -> Result<usize, Errno> {
+    fn host_net_send(&mut self, _handle: i32, _bytes: &[u8]) -> Result<usize, Errno> {
         panic!("send")
     }
-    fn host_net_recv(
-        &mut self,
-        _handle: i32,
-        _length: u32,
-        _flags: u32,
-        _bytes: &mut [u8],
-    ) -> Result<usize, Errno> {
+    fn host_net_recv(&mut self, _handle: i32, _bytes: &mut [u8]) -> Result<usize, Errno> {
         panic!("recv")
     }
     fn host_net_close(&mut self, _handle: i32, _reset: bool) -> Result<(), Errno> {

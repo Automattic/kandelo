@@ -67,6 +67,10 @@ pub fn push_once(kind: u32, id: u32) {
     }
 }
 
+pub fn is_empty() -> bool {
+    with_queue(|queue| queue.is_empty())
+}
+
 /// The oldest `max` notices. The rest stay queued in order.
 pub fn take(max: usize) -> Vec<DeviceNotice> {
     with_queue(|queue| {

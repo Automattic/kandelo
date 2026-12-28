@@ -140,8 +140,6 @@ pub struct RemoveProcessResult {
     pub host_closes: Vec<i64>,
     /// Per-process directory-iteration closes observed before file closes.
     pub host_dir_closes: Vec<i64>,
-    /// Host network handles whose final-reference close was observed.
-    pub host_net_closes: Vec<crate::socket::HostNetClose>,
     /// DRI reference retirement effects, including final BO destruction.
     pub dri_effects: Vec<crate::syscalls::DriReleaseEffect>,
     /// Zombie children adopted by synthetic init during this removal whose
@@ -255,7 +253,6 @@ pub struct ProcessRemovalState {
 pub trait ProcessRemovalIo {
     fn close_directory(&mut self, handle: i64);
     fn close_file(&mut self, handle: i64);
-    fn close_network(&mut self, close: crate::socket::HostNetClose);
     fn release_dri_effect(&mut self, pid: u32, effect: crate::syscalls::DriReleaseEffect);
     fn unbind_framebuffer(&mut self, pid: u32);
 }
@@ -263,9 +260,6 @@ pub trait ProcessRemovalIo {
 impl<Host: crate::process::HostIO + ?Sized> ProcessRemovalIo for Host {
     fn close_directory(&mut self, handle: i64) { let _ = self.host_close(handle); }
     fn close_file(&mut self, handle: i64) { let _ = self.host_close(handle); }
-    fn close_network(&mut self, close: crate::socket::HostNetClose) {
-        let _ = self.host_net_close(close.handle, close.reset);
-    }
     fn release_dri_effect(&mut self, pid: u32, effect: crate::syscalls::DriReleaseEffect) {
         crate::syscalls::apply_dri_release_effect(pid as i32, effect, self);
     }
@@ -301,12 +295,10 @@ impl ProcessRemovalResources {
         }
         // Retire only slots authorized by a live socket OFD. Taking a slot
         // prevents two OFDs naming the same index from releasing it twice.
-        // The detached OFDs can hold any resulting host handles until the
-        // network close phase, without allocating during process removal.
-        for (_, ofd) in self.ofds.iter_mut().filter(|(_, ofd)| ofd.file_type == FileType::Socket) {
-            let index = crate::socket::SocketTable::index_from_ofd_handle(ofd.host_handle);
-            let close = index.ok().and_then(|index| self.sockets.retire(index));
-            ofd.host_handle = close.map_or(-1, crate::socket::HostNetClose::to_word);
+        for (_, ofd) in self.ofds.iter().filter(|(_, ofd)| ofd.file_type == FileType::Socket) {
+            if let Ok(index) = crate::socket::SocketTable::index_from_ofd_handle(ofd.host_handle) {
+                self.sockets.retire(index);
+            }
         }
         // Any remaining scratch slots have no owning OFD. Discard their
         // datagrams before draining deferred rights without releasing a
@@ -319,7 +311,6 @@ impl ProcessRemovalResources {
             if released.final_ofd_reference { lock_state_changed |= locks.remove_ofd(released.ofd_id).changed; }
             if let Some(handle) = released.host_close { io.close_file(handle); }
             if let Some(handle) = released.secondary_host_close { io.close_file(handle); }
-            if let Some(close) = released.network_close { io.close_network(close); }
             // The deferred receiver already owns ordered PRIME/DRI retirement;
             // a second numeric BO decref here would consume a successor hold.
             for effect in released.dri_effects { io.release_dri_effect(pid, effect); }
@@ -327,11 +318,6 @@ impl ProcessRemovalResources {
         if lock_state_changed { crate::wakeup::push_advisory_lock(); }
         if had_framebuffer_binding { io.unbind_framebuffer(pid); }
         crate::framebuffer::release_owner(pid);
-        for (_, ofd) in self.ofds.iter().filter(|(_, ofd)| ofd.file_type == FileType::Socket) {
-            if ofd.host_handle >= 0 {
-                io.close_network(crate::socket::HostNetClose::from_word(ofd.host_handle));
-            }
-        }
         crate::syscalls::maybe_release_mice(pid);
         crate::clipboard::release(pid);
     }
@@ -342,7 +328,6 @@ impl ProcessRemovalResources {
 struct CollectedRemovalIo {
     files: Vec<i64>,
     directories: Vec<i64>,
-    network: Vec<crate::socket::HostNetClose>,
     dri_effects: Vec<crate::syscalls::DriReleaseEffect>,
 }
 
@@ -350,7 +335,6 @@ struct CollectedRemovalIo {
 impl ProcessRemovalIo for CollectedRemovalIo {
     fn close_directory(&mut self, handle: i64) { self.directories.push(handle); }
     fn close_file(&mut self, handle: i64) { self.files.push(handle); }
-    fn close_network(&mut self, close: crate::socket::HostNetClose) { self.network.push(close); }
     fn release_dri_effect(&mut self, _pid: u32, effect: crate::syscalls::DriReleaseEffect) { self.dri_effects.push(effect); }
     fn unbind_framebuffer(&mut self, _pid: u32) {}
 }
@@ -436,11 +420,6 @@ fn retain_inherited_resources(
     let owned_socket_indices = socket_indices_named_by_live_ofds(&child.ofd_table, &child.sockets)?;
     let host_handle_refs = crate::ofd::PreparedHostHandleRefs::prepare(&child.ofd_table)?;
     let copy_socket_transports = sockets != InheritedSockets::SharedEndpoint;
-    let host_net_refs = if copy_socket_transports {
-        Some(crate::socket::PreparedNetHandleRefs::prepare(&child.sockets, &owned_socket_indices)?)
-    } else {
-        None
-    };
     for &sock_idx in &owned_socket_indices {
         crate::socket::prepare_inet_binding_owners(parent_pid, child.pid, sock_idx)?;
     }
@@ -523,9 +502,6 @@ fn retain_inherited_resources(
     }
     for index in owned_socket_indices {
         crate::socket::publish_inet_binding_owners(parent_pid, child.pid, index);
-    }
-    if let Some(host_net_refs) = host_net_refs {
-        host_net_refs.publish();
     }
 
     bump_inherited_dri_bos(child);
@@ -1113,7 +1089,7 @@ impl ProcessTable {
         let mut io = CollectedRemovalIo::default();
         let state = self.remove_process_with_io(pid, &mut io)?;
         Some(RemoveProcessResult { had_framebuffer_binding: state.had_framebuffer_binding,
-            host_closes: io.files, host_dir_closes: io.directories, host_net_closes: io.network, dri_effects: io.dri_effects, adopted_zombies: state.adopted_zombies })
+            host_closes: io.files, host_dir_closes: io.directories, dri_effects: io.dri_effects, adopted_zombies: state.adopted_zombies })
     }
 
     #[cfg(test)]
@@ -1121,7 +1097,7 @@ impl ProcessTable {
         let mut io = CollectedRemovalIo::default();
         let state = self.reap_process_with_io(pid, &mut io)?;
         Some(RemoveProcessResult { had_framebuffer_binding: state.had_framebuffer_binding,
-            host_closes: io.files, host_dir_closes: io.directories, host_net_closes: io.network, dri_effects: io.dri_effects, adopted_zombies: state.adopted_zombies })
+            host_closes: io.files, host_dir_closes: io.directories, dri_effects: io.dri_effects, adopted_zombies: state.adopted_zombies })
     }
 
     fn remove_process_inner(
@@ -6644,7 +6620,7 @@ mod tests {
     #[test]
     fn process_removal_streams_existing_owners_at_full_allowance_in_close_order() {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        enum RemovalEvent { Directory(i64), File(i64), Network(i32), Framebuffer(u32), Bo(u32) }
+        enum RemovalEvent { Directory(i64), File(i64), Framebuffer(u32), Bo(u32) }
         struct RemovalLog { events: [Option<RemovalEvent>; 16], length: usize }
         impl RemovalLog {
             fn record(&mut self, event: RemovalEvent) { self.events[self.length] = Some(event); self.length += 1; }
@@ -6652,7 +6628,6 @@ mod tests {
         impl ProcessRemovalIo for RemovalLog {
             fn close_directory(&mut self, handle: i64) { self.record(RemovalEvent::Directory(handle)); }
             fn close_file(&mut self, handle: i64) { self.record(RemovalEvent::File(handle)); }
-            fn close_network(&mut self, close: crate::socket::HostNetClose) { self.record(RemovalEvent::Network(close.handle)); }
             fn release_dri_effect(&mut self, _pid: u32, effect: crate::syscalls::DriReleaseEffect) {
                 match effect { crate::syscalls::DriReleaseEffect::DestroyBo(bo_id) => self.record(RemovalEvent::Bo(bo_id)),
                     _ => panic!("unexpected DRI effect") }
@@ -6677,7 +6652,6 @@ mod tests {
         crate::framebuffer::set_geometry(1280, 800).unwrap();
         let previous_owner = FB0_OWNER.swap(pid as i32, core::sync::atomic::Ordering::SeqCst);
         add_listening_socket(&mut table, pid, 8080, 10);
-        table.get_mut(pid).unwrap().sockets.get_mut(0).unwrap().host_net_handle = Some(9_999_971);
         let mut log = RemovalLog { events: [None; 16], length: 0 };
         {
             let _limit = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
@@ -6689,7 +6663,6 @@ mod tests {
             assert_eq!(&log.events[..log.length], &[
                 Some(RemovalEvent::Directory(9_900_002)), Some(RemovalEvent::File(9_900_001)),
                 Some(RemovalEvent::File(9_900_003)), Some(RemovalEvent::Framebuffer(pid)),
-                Some(RemovalEvent::Network(9_999_971)),
             ]);
             assert_eq!(FB0_OWNER.load(core::sync::atomic::Ordering::SeqCst), -1);
             assert_eq!(
@@ -6711,7 +6684,6 @@ mod tests {
         impl ProcessRemovalIo for DestroyRecorder {
             fn close_directory(&mut self, _handle: i64) {}
             fn close_file(&mut self, _handle: i64) {}
-            fn close_network(&mut self, _close: crate::socket::HostNetClose) {}
             fn unbind_framebuffer(&mut self, _pid: u32) {}
             fn release_dri_effect(&mut self, _pid: u32, effect: crate::syscalls::DriReleaseEffect) {
                 match effect { crate::syscalls::DriReleaseEffect::DestroyBo(bo_id) => assert!(self.destroyed.replace(bo_id).is_none()),
