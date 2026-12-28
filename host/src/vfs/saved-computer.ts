@@ -1,6 +1,6 @@
 /** What a host and the page say about a saved computer. The kernel has the rest (`runtime-core::saved_computer`). */
 
-import type { DiskStorage } from "./disk-files";
+import type { DiskDirectory, DiskStorage } from "./disk-files";
 
 export type PersistenceBootReport = (message: string) => void;
 
@@ -14,7 +14,9 @@ export interface SavedDiskSource {
 }
 
 export interface SavedComputerOptions {
-  requireExisting?: boolean;
+  /** Its files. Without any, the computer is made. */
+  directory: DiskDirectory;
+  mustExist?: boolean;
   disk?: SavedDiskSource;
   report: PersistenceBootReport;
   /** Called when {@link DiskStorage} changes. It starts as `enough`. */

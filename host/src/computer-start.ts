@@ -8,6 +8,7 @@ import { DEFAULT_KERNEL_MAX_PAGES } from "./constants";
 import { COMPUTER_START_WIRE as WIRE } from "./generated/abi";
 import type { KernelConfig } from "./types";
 import { sha256Words, type ImageIntegrity } from "./vfs/image-integrity";
+import type { SavedComputerOptions } from "./vfs/saved-computer";
 
 const { fields: FIELD, flags: FLAG } = WIRE;
 
@@ -18,11 +19,14 @@ export interface ComputerStart {
   readonly gpu?: { readonly runs: boolean; readonly renders: boolean };
   readonly image?: { readonly length: number; readonly integrity: ImageIntegrity | null };
   readonly nosuid: boolean;
-  readonly savedComputer: boolean;
+  /** The disk, if this is a saved computer. An image is what a new one is made of. */
+  readonly savedComputer?: Pick<SavedComputerOptions, "disk" | "mustExist">;
 }
 
 export function encodeComputerStart(start: ComputerStart): Uint8Array<ArrayBuffer> {
-  const { config, contract, gpu, image } = start;
+  const { config, contract, gpu, image, savedComputer } = start;
+  const newDisk = savedComputer?.disk?.installImageSha256;
+  const digest = newDisk ?? image?.integrity?.imageSha256;
   const { exchange, imageBuildDeterminism: build, memoryGroups } = config;
   const record = new Uint8Array(WIRE.bytes);
   const view = new DataView(record.buffer);
@@ -30,9 +34,12 @@ export function encodeComputerStart(start: ComputerStart): Uint8Array<ArrayBuffe
     values.forEach((value, index) => view.setBigUint64(8 * (field + index), BigInt(value), true));
   };
   const flags: [boolean, number][] = [
-    [image !== undefined && image.integrity !== null, FLAG.hasImageDigest],
+    [digest !== undefined, FLAG.hasImageDigest],
     [start.nosuid, FLAG.nosuid],
-    [start.savedComputer, FLAG.savedComputer],
+    [savedComputer !== undefined, FLAG.savedComputer],
+    [newDisk !== undefined, FLAG.newDisk],
+    [savedComputer?.disk !== undefined && newDisk === undefined, FLAG.diskOnly],
+    [savedComputer?.mustExist === true, FLAG.diskMustExist],
     [build !== undefined, FLAG.imageBuild],
     [exchange?.activation !== "off", FLAG.exchangeOnDemand],
     [memoryGroups?.provisionAtConstruction === true, FLAG.provisionAtConstruction],
@@ -47,12 +54,10 @@ export function encodeComputerStart(start: ComputerStart): Uint8Array<ArrayBuffe
   set(FIELD.processors, Math.max(1, Math.floor(config.cpuCount ?? 1)));
   set(FIELD.kernelPages, config.kernelMaxPages ?? DEFAULT_KERNEL_MAX_PAGES);
   set(FIELD.metadataBytes, config.rootfsMetadataBytes ?? 0);
-  if (image !== undefined) {
-    set(FIELD.imageLength, image.length);
-    // An image of another length has another digest, too.
-    const words = image.integrity === null ? [] : sha256Words(image.integrity.imageSha256);
-    words.forEach((word, index) => view.setUint32(8 * FIELD.imageDigest + 4 * index, word, true));
-  }
+  if (image !== undefined) set(FIELD.imageLength, image.length);
+  // An image of another length has another digest, too.
+  const words = digest === undefined ? [] : sha256Words(digest);
+  words.forEach((word, index) => view.setUint32(8 * FIELD.imageDigest + 4 * index, word, true));
   if (build !== undefined) set(FIELD.buildSeed, build.seed, build.epochSeconds);
   globalThis.crypto.getRandomValues(record.subarray(8 * FIELD.exchangeNonce, 8 * FIELD.exchangeNonce + 8));
   set(FIELD.exchangeBytes, exchange?.byteLimit ?? 0);

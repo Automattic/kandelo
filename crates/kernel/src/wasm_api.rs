@@ -187,7 +187,6 @@ unsafe extern "C" {
     // Answered with one `kernel_disk_name` for each file, then the reply.
     fn host_disk_list(request: u32);
     // Load the image the host was configured with.
-    fn host_disk_load_image(request: u32);
     // Whether an open file could become `bytes` longer: 0, or `-ENOSPC`. It is
     // as long as before when the answer comes.
     fn host_disk_room(request: u32, handle: u32, bytes: i64);
@@ -207,7 +206,7 @@ unsafe extern "C" {
     // An operation ended: opening (0) or compacting (1). `how` is a
     // `disk_contract::DONE_*`. `detail` is the errno of a failure, and 1 for a
     // mounted disk with a journal. The host only records it.
-    fn host_disk_done(operation: u32, how: u32, detail: u32);
+    fn host_disk_done(operation: u32, how: u32, detail: u32, reason: *const u8, reason_len: u32);
     fn host_pwrite(
         handle: i64,
         buf_ptr: *const u8,
@@ -2118,9 +2117,11 @@ pub extern "C" fn kernel_create_process() -> i32 {
 
 /// Start the computer with what the host knows
 /// (`shared::computer_start_wire`), before the first program and once. Returns
-/// 0. If the computer does not start, returns a negative errno and writes the
-/// reason in words over the record, up to `capacity` bytes: first how many there
-/// are, a `u32`, and then the text.
+/// 0, or 1 for a saved computer: its disk is being opened, and `host_disk_done`
+/// says how that ended, perhaps before this returns. If the computer does not
+/// start, returns a negative errno and writes the reason in words over the
+/// record, up to `capacity` bytes: first how many there are, a `u32`, and then
+/// the text.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_start(record_len: u32, record_ptr: *mut u8, capacity: u32) -> i32 {
     static STARTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
@@ -2142,7 +2143,17 @@ pub extern "C" fn kernel_start(record_len: u32, record_ptr: *mut u8, capacity: u
             wake_for_memory_group_settle,
         )
     };
-    let Err(refusal) = started else { return 0 };
+    let opened = started.and_then(|disk| {
+        let Some(options) = disk else { return Ok(0) };
+        saved_computer(|computer| computer.open(options)).map(|()| 1).map_err(|errno| {
+            let reason = alloc::format!("the computer's disk cannot be opened (errno {})", errno as u32);
+            crate::computer_start::Refusal { errno, reason }
+        })
+    });
+    let refusal = match opened {
+        Ok(status) => return status,
+        Err(refusal) => refusal,
+    };
     let text = refusal.reason.as_bytes();
     let count = text.len().min(bytes.len() - 4);
     bytes[..4].copy_from_slice(&(count as u32).to_le_bytes());
@@ -2195,40 +2206,6 @@ impl crate::positioned_storage::PositionedStorage for HostImage {
     fn write_all_at(&mut self, _: u64, _: &[u8]) -> Result<(), Errno> { Err(Errno::EROFS) }
     fn flush(&mut self) -> Result<(), Errno> { Ok(()) }
     fn truncate(&mut self, _: u64) -> Result<(), Errno> { Err(Errno::EROFS) }
-}
-
-/// Check the image that `host_disk_load_image` asked for. The new computer's
-/// disk is made of it next. Returns how many files it has, or a negative errno.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_disk_check_image(image_len_lo: u32, image_len_hi: u32) -> i32 {
-    let length = (u64::from(image_len_hi) << 32) | u64::from(image_len_lo);
-    let checked = crate::computer_start::read_image(length, &mut WasmHostIO, |length, source| {
-        crate::rootfs::check_image(length, source)
-    });
-    match checked {
-        Ok(count) => {
-            crate::rootfs::record_root_image_loaded(&mut WasmHostIO, count);
-            i32::try_from(count).unwrap_or(i32::MAX)
-        }
-        Err(error) => -(error as i32),
-    }
-}
-
-/// Whether the boot image is `image_len` bytes with this SHA-256 digest, given
-/// as little-endian words: 1, or 0 for a damaged image. A host that has a
-/// digest for its image asks before it loads the image.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_check_image(
-    image_len_lo: u32, image_len_hi: u32,
-    digest0: u32, digest1: u32, digest2: u32, digest3: u32,
-    digest4: u32, digest5: u32, digest6: u32, digest7: u32,
-) -> i32 {
-    let length = (u64::from(image_len_hi) << 32) | u64::from(image_len_lo);
-    let expected = volume_identity([digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7]);
-    match crate::storage_digest::digest(length, |offset, bytes| WasmHostIO.image_read(bytes, offset)) {
-        Ok(digest) => i32::from(digest == expected),
-        Err(error) => -(error as i32),
-    }
 }
 
 /// Refuse host storage and the host's open files in a process Worker's
@@ -2337,9 +2314,15 @@ impl FileHost for HostDisk {
     }
 }
 
+/// Why the image cannot become a disk (`Refusal::Image`).
+static IMAGE_REASON: spin::Mutex<Option<alloc::string::String>> = spin::Mutex::new(None);
+
 impl DiskHost for HostDisk {
-    fn load_image(&self, request: u32) {
-        unsafe { host_disk_load_image(request) }
+    fn check_image(&self, image: &crate::computer_start::Image) -> Result<(), Errno> {
+        crate::computer_start::check_image(image, &mut WasmHostIO).map_err(|refusal| {
+            *IMAGE_REASON.lock() = Some(refusal.reason);
+            refusal.errno
+        })
     }
     fn image_read(&self, offset: u64, bytes: &mut [u8]) -> Result<usize, Errno> {
         WasmHostIO.image_read(bytes, offset)
@@ -2370,6 +2353,10 @@ impl DiskHost for HostDisk {
     }
     fn done(&self, operation: Operation, result: Result<Mounted, Refusal>) {
         use wasm_posix_shared::disk_contract as contract;
+        let reason = match result {
+            Ok(_) => Default::default(),
+            Err(refusal) => IMAGE_REASON.lock().take().unwrap_or_else(|| refusal.reason()),
+        };
         let (how, detail) = match result {
             Ok(Mounted { journaled }) => (contract::DONE_MOUNTED, u32::from(journaled)),
             Err(Refusal::NoGeneration) => (contract::DONE_NO_GENERATION, 0),
@@ -2378,10 +2365,12 @@ impl DiskHost for HostDisk {
             Err(Refusal::Stopped) => (contract::DONE_STOPPED, 0),
             Err(Refusal::Unconfirmed(error)) => (contract::DONE_UNCONFIRMED, error as u32),
             Err(Refusal::Mount(error)) => (contract::DONE_MOUNT_FAILED, error as u32),
+            Err(Refusal::Image(error)) => (contract::DONE_IMAGE_REFUSED, error as u32),
             Err(Refusal::Install(error)) => (contract::DONE_INSTALL_FAILED, error as u32),
             Err(Refusal::Failed(error)) => (contract::DONE_FAILED, error as u32),
         };
-        unsafe { host_disk_done(u32::from(operation == Operation::Compact), how, detail) }
+        let operation = u32::from(operation == Operation::Compact);
+        unsafe { host_disk_done(operation, how, detail, reason.as_ptr(), reason.len() as u32) }
     }
 }
 
@@ -2393,25 +2382,6 @@ fn saved_computer<Result>(run: impl FnOnce(&mut SavedComputer<HostDisk>) -> Resu
 
 fn disk_result(result: Result<(), Errno>) -> i32 {
     match result { Ok(()) => 0, Err(error) => -(error as i32) }
-}
-
-/// Open a saved computer, or make one. `flags` are `disk_contract::OPEN_*`;
-/// the words are the SHA-256 of the image it started from, with
-/// `OPEN_HAS_BASE`. Ends with `host_disk_done`, perhaps before this returns.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_disk_open(
-    flags: u32, base0: u32, base1: u32, base2: u32, base3: u32, base4: u32, base5: u32, base6: u32, base7: u32,
-) -> i32 {
-    use wasm_posix_shared::disk_contract as contract;
-    let has = |flag| flags & flag != 0;
-    let base = volume_identity([base0, base1, base2, base3, base4, base5, base6, base7]);
-    disk_result(saved_computer(|computer| computer.open(Options {
-        install: has(contract::OPEN_INSTALL),
-        without_image: has(contract::OPEN_WITHOUT_IMAGE),
-        require_existing: has(contract::OPEN_REQUIRE_EXISTING),
-        base: has(contract::OPEN_HAS_BASE).then_some(base),
-        nosuid: has(contract::OPEN_NOSUID),
-    })))
 }
 
 /// One name, in answer to `host_disk_list`.

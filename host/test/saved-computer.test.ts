@@ -381,8 +381,7 @@ describe("a program's writes on a disk that fails", () => {
       },
       nosuid: false,
     });
-    await worker.init(kernel.slice(0));
-    await worker.openSavedComputer(disk, { report: () => {}, onStorage });
+    await worker.init(kernel.slice(0), { directory: disk, report: () => {}, onStorage });
     const pid = worker.createProcess();
     const layout = layOutProgram(worker, pid);
     const memory = new WebAssembly.Memory({ initial: layout.initialPages, maximum: layout.maximumPages, shared: true });

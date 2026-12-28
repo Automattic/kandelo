@@ -1,6 +1,7 @@
 //! A host's files for a saved computer, in memory. Any call can fail, or be the
 //! last before the power goes.
 #![allow(dead_code)]
+use runtime_core::computer_start::Image;
 use runtime_core::rootfs::{self, ByteReq};
 use runtime_core::saved_computer::{DiskHost, FileHost, Mounted, Operation, Options, Refusal, SavedComputer, Storage};
 use std::collections::BTreeMap;
@@ -40,7 +41,6 @@ pub enum Ask {
     Open(String, bool),
     Remove(String),
     List,
-    LoadImage,
     Room(u64),
 }
 
@@ -57,6 +57,8 @@ pub struct State {
     pub fault: Option<(usize, Fault)>,
     pub now: u64,
     pub image: Vec<u8>,
+    /// How much of the image was read after it was checked.
+    pub image_bytes_read: usize,
     pub done: Vec<(Operation, Result<Mounted, Refusal>)>,
     /// How much longer a file can get. Without it, there is no limit.
     pub room: Option<u64>,
@@ -122,7 +124,6 @@ impl State {
                 Ok(0)
             }
             Ask::List => Ok(0),
-            Ask::LoadImage => unreachable!("answered by the driver"),
             Ask::Room(bytes) => {
                 self.asked_room.push(bytes);
                 if self.room.is_none_or(|room| bytes <= room) { Ok(0) } else { Err(Errno::ENOSPC) }
@@ -202,17 +203,12 @@ impl Store {
     pub fn answer_next(&self, mut tell: impl FnMut(u32, Told<'_>)) -> bool {
         let next = self.state().asked.pop();
         let Some((request, ask)) = next else { return false };
-        let answer = if matches!(ask, Ask::LoadImage) {
-            let image = self.state().image.clone();
-            rootfs::check_image(image.len() as u64, reader(&image)).map(|_| 0)
-        } else {
-            if matches!(ask, Ask::List) {
-                for name in self.file_names() {
-                    tell(request, Told::Name(name.as_bytes()));
-                }
+        if matches!(ask, Ask::List) {
+            for name in self.file_names() {
+                tell(request, Told::Name(name.as_bytes()));
             }
-            self.state().answer(ask)
-        };
+        }
+        let answer = self.state().answer(ask);
         tell(request, Told::Answer(answer));
         true
     }
@@ -239,7 +235,10 @@ impl Store {
         state.flushed_names.insert(name.into(), file);
     }
 
+    /// Open the computer, with this store's image unless `options` has none.
     pub fn open(&self, options: Options) -> (SavedComputer<Self>, Result<Mounted, Refusal>) {
+        let image = options.image.unwrap_or(Image { length: self.state().image.len() as u64, digest: None });
+        let options = Options { image: (!options.without_image).then_some(image), ..options };
         let mut computer = SavedComputer::new(self.clone());
         computer.open(options).unwrap();
         let result = self.run(&mut computer);
@@ -304,11 +303,15 @@ impl FileHost for Store {
 }
 
 impl DiskHost for Store {
-    fn load_image(&self, request: u32) {
-        self.state().asked.push((request, Ask::LoadImage));
+    fn check_image(&self, _: &Image) -> Result<(), Errno> {
+        let image = self.state().image.clone();
+        rootfs::check_image(image.len() as u64, reader(&image)).map(drop)
     }
     fn image_read(&self, offset: u64, bytes: &mut [u8]) -> Result<usize, Errno> {
-        reader(&self.state().image)(ByteReq::Image { offset }, bytes)
+        let mut state = self.state();
+        let count = reader(&state.image)(ByteReq::Image { offset }, bytes)?;
+        state.image_bytes_read += count;
+        Ok(count)
     }
     fn room(&self, request: u32, handle: u32, bytes: u64) {
         assert!(self.state().open.contains_key(&handle));
