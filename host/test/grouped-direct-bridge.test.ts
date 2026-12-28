@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as G from "../src/generated/program-extensions";
 import { instantiateGuestBridge, type DirectGroupMemory } from "../src/direct/direct-kernel-instance";
 import { DIRECT_DONE, DIRECT_EXITED, DIRECT_FALLBACK, CH_STATUS, CH_SYSCALL, ABI_SYSCALLS } from "../src/generated/abi";
@@ -40,7 +40,11 @@ function errno(operation: () => void): number {
   try { operation(); return 0; } catch { return EFAULT; }
 }
 
-describe("the grouped in-thread copy bridge", () => {
+// Safari before 27.3 runs the second (host/src/direct/script-bridge.ts).
+describe.each(["Wasm", "JavaScript"])("the grouped in-thread copy bridge in %s", (language) => {
+  beforeAll(() => { if (language === "JavaScript") process.env.KANDELO_TEST_NO_MULTI_MEMORY = "1"; });
+  afterAll(() => { delete process.env.KANDELO_TEST_NO_MULTI_MEMORY; });
+
   it("allows and refuses exactly what the kernel Worker's address space does", () => {
     const { bridge, source, kernelBytes } = fixture();
     const addresses = [0, 1, PAGE - 1, PAGE, 2 * PAGE - 3, 2 * PAGE, 3 * PAGE - 1, 3 * PAGE, 4 * PAGE - 1, 4 * PAGE,

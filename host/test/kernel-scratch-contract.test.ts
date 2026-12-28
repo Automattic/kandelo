@@ -1850,6 +1850,16 @@ const auditAllowances: AuditAllowance[] = [
     why: "The one place a program's Worker calls the kernel's side of fork (crates/kernel/src/wasm_api/fork_core.rs), whose names ForkCoreCall lists. Its arguments are scalars: numbers of modules, tables, records and steps, and addresses in the program's own memory, which Rust reaches only through this process's bounds-checked bridge. It takes no kernel address, and Rust owns the state, which belongs to this thread.",
   },
   {
+    key: "host/src/direct/script-bridge.ts::scriptGuestBridge.copy::kernel-view::new Uint8Array(kernel.buffer, at, run.count)",
+    disposition: "kernel-control",
+    why: "bridge32.wat's copy for an engine without multi-memory. The kernel, on this thread and with its own buffer, asks for it by host_proc_read_bytes/write_bytes; the whole kernel range, this pid and the whole guest range are checked before the first byte moves. The view never leaves the function.",
+  },
+  {
+    key: "host/src/direct/script-bridge.ts::scriptGuestBridge.copy::kernel-write::ours.set(theirs)",
+    disposition: "kernel-control",
+    why: "host_proc_read_bytes in an engine without multi-memory: it fills the buffer that the kernel gave for it, in the range checked above, as memory.copy does in bridge32.wat.",
+  },
+  {
     key: "host/src/direct/direct-kernel-instance.ts::copyKernelBytes::kernel-view::new Uint8Array(memory.buffer, start, bytes)",
     disposition: "kernel-read",
     why: "A bounds-checked copy, taken at once, of the report and the constant texts whose addresses the kernel's side of fork gave this thread: at most 40 bytes, or a text's own length. The view never leaves the function and nothing writes through it.",
