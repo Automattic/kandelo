@@ -36,6 +36,24 @@
 # Exit: drop the hunk when upstream std treats target_os = "kandelo" as a
 # posix_spawn target that searches the child's PATH.
 #
+# Interfaces most Unix systems have (std/src/sys/{fd,fs,net,pipe,thread},
+# std/src/os/unix/net)
+#
+# Purpose: std uses file locks, fdatasync, preadv and pwritev, pipe2,
+# accept4, sockets opened close-on-exec, MSG_NOSIGNAL and clock_nanosleep
+# on Kandelo, and shows a File's path in its Debug output.
+#
+# Reason: std lists the systems it uses each of these on. Elsewhere it still
+# compiles, but does less: File::try_lock() fails as unsupported, a
+# descriptor can reach a program started by another thread before
+# close-on-exec is set, and writing to a closed socket sends SIGPIPE to a
+# program that hasn't ignored it.
+#
+# Justification: Kandelo's C library has them all.
+# programs/rust/std-boundaries checks them.
+#
+# Exit: drop each line when upstream std lists target_os = "kandelo" there.
+#
 --- a/backtrace/src/print.rs
 +++ b/backtrace/src/print.rs
 @@ -228,7 +228,9 @@
@@ -81,6 +99,194 @@
                  target_os = "hermit",
                  target_os = "trusty"
              ) => Err(io::Error::UNSUPPORTED_PLATFORM),
+--- a/std/src/os/unix/net/datagram.rs
++++ b/std/src/os/unix/net/datagram.rs
+@@ -1,5 +1,6 @@
+ #[cfg(any(
+     target_os = "linux",
++    target_os = "kandelo",
+     target_os = "android",
+     target_os = "dragonfly",
+     target_os = "freebsd",
+@@ -31,6 +32,7 @@ use crate::time::Duration;
+ use crate::{fmt, io};
+ #[cfg(not(any(
+     target_os = "linux",
++    target_os = "kandelo",
+     target_os = "android",
+     target_os = "dragonfly",
+     target_os = "freebsd",
+--- a/std/src/os/unix/net/stream.rs
++++ b/std/src/os/unix/net/stream.rs
+@@ -1,6 +1,7 @@
+ cfg_select! {
+     any(
+         target_os = "linux",
++        target_os = "kandelo",
+         target_os = "android",
+         target_os = "hurd",
+         target_os = "dragonfly",
+--- a/std/src/sys/fd/unix.rs
++++ b/std/src/sys/fd/unix.rs
+@@ -69,6 +69,7 @@ pub(crate) const fn max_iov() -> usize {
+     target_os = "android",
+     target_os = "emscripten",
+     target_os = "linux",
++    target_os = "kandelo",
+     target_os = "nto",
+     target_os = "qnx",
+ ))]
+@@ -83,6 +84,7 @@ pub(crate) const fn max_iov() -> usize {
+     target_os = "espidf",
+     target_os = "freebsd",
+     target_os = "linux",
++    target_os = "kandelo",
+     target_os = "netbsd",
+     target_os = "nuttx",
+     target_os = "nto",
+@@ -225,6 +227,7 @@ impl FileDesc {
+         target_os = "hurd",
+         target_os = "illumos",
+         target_os = "linux",
++        target_os = "kandelo",
+         target_os = "netbsd",
+         target_os = "openbsd", // OpenBSD 2.7
+         target_os = "l4re",
+@@ -252,6 +255,7 @@ impl FileDesc {
+         target_os = "hurd",
+         target_os = "illumos",
+         target_os = "linux",
++        target_os = "kandelo",
+         target_os = "netbsd",
+         target_os = "openbsd",
+         target_vendor = "apple",
+@@ -429,6 +433,7 @@ impl FileDesc {
+         target_os = "hurd",
+         target_os = "illumos",
+         target_os = "linux",
++        target_os = "kandelo",
+         target_os = "netbsd",
+         target_os = "openbsd", // OpenBSD 2.7
+         all(target_os = "macos", target_arch = "aarch64"),
+@@ -455,6 +460,7 @@ impl FileDesc {
+         target_os = "hurd",
+         target_os = "illumos",
+         target_os = "linux",
++        target_os = "kandelo",
+         target_os = "netbsd",
+         target_os = "openbsd",
+         target_vendor = "apple",
+--- a/std/src/sys/fs/unix.rs
++++ b/std/src/sys/fs/unix.rs
+@@ -314,7 +314,7 @@ fn debug_path_fd<'a, 'b>(
+ }
+ 
+ fn get_path_from_fd(fd: c_int) -> Option<PathBuf> {
+-    #[cfg(any(target_os = "linux", target_os = "illumos", target_os = "solaris"))]
++    #[cfg(any(target_os = "linux", target_os = "kandelo", target_os = "illumos", target_os = "solaris"))]
+     fn get_path(fd: c_int) -> Option<PathBuf> {
+         let mut p = PathBuf::from("/proc/self/fd");
+         p.push(&fd.to_string());
+@@ -376,6 +376,7 @@ fn get_path_from_fd(fd: c_int) -> Option<PathBuf> {
+ 
+     #[cfg(not(any(
+         target_os = "linux",
++        target_os = "kandelo",
+         target_os = "vxworks",
+         target_os = "freebsd",
+         target_os = "netbsd",
+@@ -1328,6 +1329,7 @@ impl File {
+             target_os = "freebsd",
+             target_os = "fuchsia",
+             target_os = "linux",
++            target_os = "kandelo",
+             target_os = "cygwin",
+             target_os = "android",
+             target_os = "netbsd",
+@@ -1345,6 +1347,7 @@ impl File {
+             target_os = "fuchsia",
+             target_os = "freebsd",
+             target_os = "linux",
++            target_os = "kandelo",
+             target_os = "cygwin",
+             target_os = "netbsd",
+             target_os = "openbsd",
+@@ -1367,6 +1370,7 @@ impl File {
+                 target_os = "fuchsia",
+                 target_os = "hurd",
+                 target_os = "linux",
++                target_os = "kandelo",
+                 target_os = "netbsd",
+                 target_os = "openbsd",
+                 target_os = "cygwin",
+@@ -1392,6 +1396,7 @@ impl File {
+                 target_os = "fuchsia",
+                 target_os = "hurd",
+                 target_os = "linux",
++                target_os = "kandelo",
+                 target_os = "netbsd",
+                 target_os = "openbsd",
+                 target_os = "cygwin",
+@@ -1417,6 +1422,7 @@ impl File {
+                 target_os = "fuchsia",
+                 target_os = "hurd",
+                 target_os = "linux",
++                target_os = "kandelo",
+                 target_os = "netbsd",
+                 target_os = "openbsd",
+                 target_os = "cygwin",
+@@ -1454,6 +1460,7 @@ impl File {
+                 target_os = "fuchsia",
+                 target_os = "hurd",
+                 target_os = "linux",
++                target_os = "kandelo",
+                 target_os = "netbsd",
+                 target_os = "openbsd",
+                 target_os = "cygwin",
+@@ -1491,6 +1498,7 @@ impl File {
+                 target_os = "fuchsia",
+                 target_os = "hurd",
+                 target_os = "linux",
++                target_os = "kandelo",
+                 target_os = "netbsd",
+                 target_os = "openbsd",
+                 target_os = "cygwin",
+--- a/std/src/sys/net/connection/socket/mod.rs
++++ b/std/src/sys/net/connection/socket/mod.rs
+@@ -96,6 +96,7 @@ cfg_select! {
+ cfg_select! {
+     any(
+         target_os = "linux",
++        target_os = "kandelo",
+         target_os = "android",
+         target_os = "hurd",
+         target_os = "dragonfly",
+--- a/std/src/sys/net/connection/socket/unix.rs
++++ b/std/src/sys/net/connection/socket/unix.rs
+@@ -72,6 +72,7 @@ impl Socket {
+                 target_os = "illumos",
+                 target_os = "hurd",
+                 target_os = "linux",
++                target_os = "kandelo",
+                 target_os = "netbsd",
+                 target_os = "openbsd",
+                 target_os = "cygwin",
+@@ -124,6 +125,7 @@ impl Socket {
+                     target_os = "freebsd",
+                     target_os = "illumos",
+                     target_os = "linux",
++                    target_os = "kandelo",
+                     target_os = "hurd",
+                     target_os = "netbsd",
+                     target_os = "openbsd",
+@@ -248,6 +250,7 @@ impl Socket {
+                 target_os = "freebsd",
+                 target_os = "illumos",
+                 target_os = "linux",
++                target_os = "kandelo",
+                 target_os = "hurd",
+                 target_os = "netbsd",
+                 target_os = "openbsd",
 --- a/std/src/sys/personality/mod.rs
 +++ b/std/src/sys/personality/mod.rs
 @@ -21,6 +21,7 @@
@@ -91,6 +297,16 @@
          fn rust_eh_personality() {
              core::intrinsics::abort_immediate()
          }
+--- a/std/src/sys/pipe/unix.rs
++++ b/std/src/sys/pipe/unix.rs
+@@ -19,6 +19,7 @@ pub fn pipe() -> io::Result<(Pipe, Pipe)> {
+             target_os = "hurd",
+             target_os = "illumos",
+             target_os = "linux",
++            target_os = "kandelo",
+             target_os = "netbsd",
+             target_os = "openbsd",
+             target_os = "cygwin",
 --- a/std/src/sys/process/unix/unix.rs
 +++ b/std/src/sys/process/unix/unix.rs
 @@ -47,6 +47,50 @@
@@ -273,6 +489,24 @@
              let spawn_res = spawn_fn(
                  &mut p.pid,
                  self.get_program_cstr().as_ptr(),
+--- a/std/src/sys/thread/mod.rs
++++ b/std/src/sys/thread/mod.rs
+@@ -64,6 +64,7 @@ cfg_select! {
+             target_os = "freebsd",
+             target_os = "netbsd",
+             target_os = "linux",
++            target_os = "kandelo",
+             target_os = "android",
+             target_os = "solaris",
+             target_os = "illumos",
+@@ -139,6 +140,7 @@ cfg_select! {
+     target_os = "freebsd",
+     target_os = "netbsd",
+     target_os = "linux",
++    target_os = "kandelo",
+     target_os = "android",
+     target_os = "solaris",
+     target_os = "illumos",
 --- a/std/src/sys/thread/unix.rs
 +++ b/std/src/sys/thread/unix.rs
 @@ -158,6 +158,7 @@

@@ -1,7 +1,7 @@
 script_path = "packages/registry/librsvg/build-librsvg.sh"
 repo_url    = "https://github.com/Automattic/kandelo.git"
 commit      = "UNPUBLISHED"
-revision    = 2
+revision    = 3
 
 # The build compiles Rust against a private sysroot that the build script
 # assembles from these SDK files (target spec, libc fork, std overlay).
