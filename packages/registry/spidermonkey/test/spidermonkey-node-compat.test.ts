@@ -1799,6 +1799,80 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     ]);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // Proxy invariant violations in V8's words. Each SpiderMonkey error number
+  // mapped here is raised by one trap only; the expected texts come from V8
+  // (Node 26's deps/v8/src/common/message-template.h, checked against a V8
+  // run). Errors whose number serves several traps keep SpiderMonkey's text.
+  it("reports proxy invariant violations in V8's words", async () => {
+    const result = await runNode(
+      [
+        "'use strict'",
+        "const msg = (f) => { try { f(); return 'no throw' } catch (e) { return e.name + ': ' + e.message } }",
+        "const P = (target, handler) => new Proxy(target, handler)",
+        "const yes = () => true, no = () => false",
+        "const nc = (o, k, d) => Object.defineProperty(o, k, { configurable: false, ...d })",
+        "console.log(JSON.stringify([",
+        "  msg(() => Object.defineProperty(P(Object.preventExtensions({}), { defineProperty: yes }), 'a', { value: 1 })),",
+        "  msg(() => Object.defineProperty(P({}, { defineProperty: yes }), 'a', { value: 1, configurable: false })),",
+        "  msg(() => Object.defineProperty(P({ a: 1 }, { defineProperty: yes }), 'a', { configurable: false })),",
+        "  msg(() => Object.defineProperty(P(nc({}, 'a', { value: 1, writable: true }), { defineProperty: yes }), 'a', { configurable: false, writable: false })),",
+        "  msg(() => Object.defineProperty(P(nc({}, 'a', { value: 1, writable: false }), { defineProperty: yes }), 'a', { value: 2 })),",
+        "  msg(() => Object.defineProperty(P({}, { defineProperty: no }), Symbol('s'), { value: 1 })),",
+        "  msg(() => { delete P({ a: 1 }, { deleteProperty: no }).a }),",
+        "  msg(() => { delete P(Object.preventExtensions({ a: 1 }), { deleteProperty: yes }).a }),",
+        "  msg(() => Object.getOwnPropertyDescriptor(P({}, { getOwnPropertyDescriptor: () => 1 }), 'a')),",
+        "  msg(() => Object.getOwnPropertyDescriptor(P({}, { getOwnPropertyDescriptor: () => ({}) }), 'a')),",
+        "  msg(() => Object.getOwnPropertyDescriptor(P({ a: 1 }, { getOwnPropertyDescriptor: () => ({ value: 1, configurable: false }) }), 'a')),",
+        "  msg(() => Object.getOwnPropertyDescriptor(P(nc({}, 'a', { value: 1, writable: true }), { getOwnPropertyDescriptor: () => ({ value: 1, writable: false, configurable: false }) }), 'a')),",
+        "  msg(() => Object.getOwnPropertyDescriptor(P(nc({}, 'a', { value: 1, writable: false }), { getOwnPropertyDescriptor: () => ({ value: 2, configurable: false }) }), 'a')),",
+        "  msg(() => Object.getPrototypeOf(P({}, { getPrototypeOf: () => 1 }))),",
+        "  msg(() => Object.getPrototypeOf(P(Object.preventExtensions({}), { getPrototypeOf: () => Array.prototype }))),",
+        "  msg(() => Object.keys(P(nc({}, 'a', { value: 1 }), { ownKeys: () => [] }))),",
+        "  msg(() => Object.keys(P(Object.preventExtensions({}), { ownKeys: () => ['x'] }))),",
+        "  msg(() => Object.keys(P({}, { ownKeys: () => ['a', 'a'] }))),",
+        "  msg(() => Object.preventExtensions(P({}, { preventExtensions: yes }))),",
+        "  msg(() => Object.preventExtensions(P({}, { preventExtensions: no }))),",
+        "  msg(() => { P(nc({}, 'a', { value: 1, writable: false }), { set: yes }).a = 2 }),",
+        "  msg(() => { P(nc({}, 'a', { get() {} }), { set: yes }).a = 2 }),",
+        "  msg(() => { P({}, { set: no }).a = 2 }),",
+        "  msg(() => Object.setPrototypeOf(P(Object.preventExtensions({}), { setPrototypeOf: yes }), Array.prototype)),",
+        "  msg(() => Object.defineProperty(nc({}, 'a', { value: 1 }), 'a', { value: 2 })),",
+        "  msg(() => Object.defineProperty(P({}, { defineProperty: no }), '\"q\\'', { value: 1 })),",
+        "]))",
+      ].join("\n"),
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual([
+      "TypeError: 'defineProperty' on proxy: trap returned truish for adding property 'a'  to the non-extensible proxy target",
+      "TypeError: 'defineProperty' on proxy: trap returned truish for defining non-configurable property 'a' which is either non-existent or configurable in the proxy target",
+      "TypeError: 'defineProperty' on proxy: trap returned truish for defining non-configurable property 'a' which is either non-existent or configurable in the proxy target",
+      "TypeError: 'defineProperty' on proxy: trap returned truish for defining non-configurable property 'a' which cannot be non-writable, unless there exists a corresponding non-configurable, non-writable own property of the target object.",
+      "TypeError: 'defineProperty' on proxy: trap returned truish for adding property 'a'  that is incompatible with the existing property in the proxy target",
+      "TypeError: 'defineProperty' on proxy: trap returned falsish for property 'Symbol(s)'",
+      "TypeError: 'deleteProperty' on proxy: trap returned falsish for property 'a'",
+      "TypeError: 'deleteProperty' on proxy: trap returned truish for property 'a' but the proxy target is non-extensible",
+      "TypeError: 'getOwnPropertyDescriptor' on proxy: trap returned neither object nor undefined for property 'a'",
+      "TypeError: 'getOwnPropertyDescriptor' on proxy: trap reported non-configurability for property 'a' which is either non-existent or configurable in the proxy target",
+      "TypeError: 'getOwnPropertyDescriptor' on proxy: trap reported non-configurability for property 'a' which is either non-existent or configurable in the proxy target",
+      "TypeError: 'getOwnPropertyDescriptor' on proxy: trap reported non-configurable and non-writable for property 'a' which is non-configurable, writable in the proxy target",
+      "TypeError: 'getOwnPropertyDescriptor' on proxy: trap returned descriptor for property 'a' that is incompatible with the existing property in the proxy target",
+      "TypeError: 'getPrototypeOf' on proxy: trap returned neither object nor null",
+      "TypeError: 'getPrototypeOf' on proxy: proxy target is non-extensible but the trap did not return its actual prototype",
+      "TypeError: 'ownKeys' on proxy: trap result did not include 'a'",
+      "TypeError: 'ownKeys' on proxy: trap returned extra keys but proxy target is non-extensible",
+      "TypeError: 'ownKeys' on proxy: trap returned duplicate entries",
+      "TypeError: 'preventExtensions' on proxy: trap returned truish but the proxy target is extensible",
+      "TypeError: 'preventExtensions' on proxy: trap returned falsish",
+      "TypeError: 'set' on proxy: trap returned truish for property 'a' which exists in the proxy target as a non-configurable and non-writable data property with a different value",
+      "TypeError: 'set' on proxy: trap returned truish for property 'a' which exists in the proxy target as a non-configurable and non-writable accessor property without a setter",
+      "TypeError: 'set' on proxy: trap returned falsish for property 'a'",
+      "TypeError: 'setPrototypeOf' on proxy: trap returned truish for setting a new prototype on the non-extensible proxy target",
+      "TypeError: Cannot redefine property: a",
+      "TypeError: 'defineProperty' on proxy: trap returned falsish for property '\"q''",
+    ]);
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("shares guest memory with a Node worker and waits for termination", async () => {
     const result = await runNode(
       `
