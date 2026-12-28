@@ -38,6 +38,8 @@ export interface ProgramFacts {
   readonly suspendsContinuations: boolean;
   /** The libraries that an executable was linked against. */
   readonly linked: readonly string[];
+  /** Its run path (-Wl,-rpath), as in `DylinkMetadata`. */
+  readonly runPath: readonly string[];
   readonly imports: readonly DecodedWasmImportDescriptor[];
   readonly functionImports: readonly WasmFunctionImportType[];
 }

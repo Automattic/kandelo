@@ -35,6 +35,9 @@ export interface DylinkMetadata {
   tableAlign: number;
   /** Dependent shared libraries (like ELF DT_NEEDED) */
   neededDynlibs: string[];
+  /** Lists of directories to look for them in (like ELF DT_RUNPATH). In one,
+   * $ORIGIN stands for the directory of the file itself. */
+  runPath: readonly string[];
   /** Exports that are TLS-related */
   tlsExports: ReadonlySet<string>;
   /** Imports that are weakly bound */
@@ -91,6 +94,7 @@ interface EncodedLibraryFacts {
   readonly tableSize: number;
   readonly tableAlign: number;
   readonly needed: string[];
+  readonly runPath: readonly string[];
   readonly tlsExports: readonly string[];
   readonly weakImports: readonly string[];
   readonly bindings: readonly (readonly [importOrdinal: number, kind: number])[];
@@ -113,7 +117,7 @@ export function decodeLibraryFacts(text: Uint8Array): LibraryFacts {
     metadata: {
       memorySize: encoded.memorySize, memoryAlign: encoded.memoryAlign,
       tableSize: encoded.tableSize, tableAlign: encoded.tableAlign,
-      neededDynlibs: encoded.needed,
+      neededDynlibs: encoded.needed, runPath: encoded.runPath,
       tlsExports: new Set(encoded.tlsExports),
       weakImports: new Set(encoded.weakImports),
     },

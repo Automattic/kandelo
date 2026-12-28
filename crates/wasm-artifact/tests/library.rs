@@ -26,6 +26,9 @@ fn dylink() -> Vec<u8> {
     let needed = [vec![2], name("liba.so"), name("libb.so")].concat();
     out.extend([2, needed.len() as u8]);
     out.extend(needed);
+    let run_path = [vec![1], name("$ORIGIN:/opt")].concat();
+    out.extend([5, run_path.len() as u8]);
+    out.extend(run_path);
     // One thread-local export (flag 0x100) and one that is only weak.
     let exports = [vec![2], name("tls"), vec![0x80, 2], name("f"), vec![1]].concat();
     out.extend([3, exports.len() as u8]);
@@ -55,6 +58,7 @@ fn a_library_says_where_it_goes_and_what_it_needs() {
     assert_eq!((&facts["memorySize"], &facts["memoryAlign"]), (&json!(144), &json!(4)));
     assert_eq!((&facts["tableSize"], &facts["tableAlign"]), (&json!(2), &json!(1)));
     assert_eq!(facts["needed"], json!(["liba.so", "libb.so"]));
+    assert_eq!(facts["runPath"], json!(["$ORIGIN:/opt"]));
     assert_eq!(facts["tlsExports"], json!(["tls"]));
     assert_eq!(facts["weakImports"], json!(["maybe"]));
     // By import: a direct weak one, data, and a provided module's.
