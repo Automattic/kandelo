@@ -85,25 +85,50 @@ class NativeHeapSnapshotCapture {
     CHECK(!js::gc::IsInsideNursery(static_cast<js::gc::Cell*>(pointer)));
     auto id=owner_.Identify(pointer,cell->second);identities_.emplace(pointer,id);return id;
   }
+  // V8 shows an exposed number as a "smi number" (int32) or "heap number"
+  // node with an internal "value" edge to a string node holding its digits.
   Entry* Numeric(JS::Value value){
-    CHECK(value.isNumber());char name[64];
-    auto result=std::to_chars(std::begin(name),std::end(name),value.toNumber());
+    CHECK(value.isNumber());char digits[64];
+    auto result=std::to_chars(std::begin(digits),std::end(digits),value.toNumber());
     CHECK(result.ec==std::errc{});
     // Inline values have no separate GC allocation; their storage is already
     // included in the owning object's measured size.
-    return snapshot_.Add(HeapGraphNode::kHeapNumber,std::string(name,result.ptr),owner_.FreshIdentity(),0);
+    auto* number=snapshot_.Add(HeapGraphNode::kHeapNumber,value.isInt32()?"smi number":"heap number",owner_.FreshIdentity(),0);
+    auto* text=snapshot_.Add(HeapGraphNode::kString,std::string(digits,result.ptr),owner_.FreshIdentity(),0);
+    snapshot_.Edge(number,text,"value",HeapGraphEdge::kInternal);
+    return number;
   }
-  void NumericFields(JSObject* object,Entry* entry){
-    if(options_.numerics_mode!=HeapProfiler::NumericsMode::kExposeNumericValues||!object->is<js::NativeObject>())return;
+  // The engine shares permanent atoms ("test", "length", one-character
+  // strings) and well-known symbols across runtimes, and its ubi edge walk
+  // leaves them out. V8 shows them like any other value.
+  static bool SharedEngineValue(JS::Value value){
+    return (value.isString()&&value.toString()->isPermanentAtom())||
+           (value.isSymbol()&&value.toSymbol()->isWellKnownSymbol());
+  }
+  // ubi names an object's slot edges by property key, but it has no edge for
+  // a number or a shared engine value. Add those edges, named the same way, so
+  // a property holding 'test' or 1234 appears as it does in V8. Numbers appear
+  // only with exposeNumericValues, as in V8.
+  void PropertyFields(JSObject* object,Entry* entry){
+    if(!object->is<js::NativeObject>())return;
     auto& native=object->as<js::NativeObject>();
-    for(uint32_t i=0;i<native.slotSpan();++i){
-      auto value=native.getSlot(i);if(!value.isNumber())continue;
-      const auto name="slot["+std::to_string(i)+"]";
-      snapshot_.Edge(entry,Numeric(value),name.c_str(),HeapGraphEdge::kHidden);
+    const bool numbers=options_.numerics_mode==HeapProfiler::NumericsMode::kExposeNumericValues;
+    auto target=[&](JS::Value value)->Entry*{
+      if(value.isNumber())return numbers?Numeric(value):nullptr;
+      return SharedEngineValue(value)?Add(Node(JS::GCCellPtr(value))):nullptr;
+    };
+    for(js::ShapePropertyIter<js::NoGC> iter(native.shape());!iter.done();iter++){
+      if(!iter->isDataProperty())continue;
+      auto* to=target(native.getSlot(iter->slot()));if(!to)continue;
+      const auto key=iter->key();std::string name;
+      if(key.isInt())name=std::to_string(key.toInt());
+      else if(key.isAtom())name=NativeSnapshotString(cx_,key.toAtom(),nogc_);
+      else name="**SYMBOL KEY**";  // ubi's name for a symbol-keyed slot
+      snapshot_.Edge(entry,to,name.c_str(),HeapGraphEdge::kProperty);
     }
     for(uint32_t i=0;i<native.getDenseInitializedLength();++i){
-      auto value=native.getDenseElement(i);if(!value.isNumber())continue;
-      auto* target=Numeric(value);snapshot_.Edge(entry,target,nullptr,HeapGraphEdge::kElement);
+      auto* to=target(native.getDenseElement(i));if(!to)continue;
+      snapshot_.Edge(entry,to,nullptr,HeapGraphEdge::kElement);
       snapshot_.references.back().ordinal=int(i);
     }
   }
@@ -160,11 +185,19 @@ class NativeHeapSnapshotCapture {
     else if(node.jsObjectClassName()){
       name=node.jsObjectClassName();
       if(name=="Function")type=HeapGraphNode::kClosure;
-      else if(name=="Array")type=HeapGraphNode::kArray;
       else if(name=="RegExp")type=HeapGraphNode::kRegExp;
+      else{
+        // V8 names an object node after its constructor ("Klass" for an
+        // instance of class Klass) and falls back to the class name. JS
+        // arrays are object nodes too; V8 keeps kArray for engine arrays.
+        if(auto* constructor=constructor_names::PeekNativeConstructorName(cx_,node.as<JSObject>(),nogc_))
+          name=NativeSnapshotString(cx_,constructor,nogc_);
+      }
     }else name=NativeSnapshotText(node.descriptiveTypeName()?node.descriptiveTypeName():node.typeName());
-    if(options_.snapshot_mode==HeapProfiler::HeapSnapshotMode::kExposeInternals&&!node.is<JSString>())
-      name=NativeSnapshotText(node.typeName())+" "+name;
+    // Exposing internals keeps every name and shows hidden nodes as native
+    // nodes, as V8's HeapSnapshot::expose_internals does.
+    if(options_.snapshot_mode==HeapProfiler::HeapSnapshotMode::kExposeInternals&&type==HeapGraphNode::kHidden)
+      type=HeapGraphNode::kNative;
     if(options_.context_name_resolver&&node.is<JSObject>()&&JS_IsGlobalObject(node.as<JSObject>())){
       auto& frame=Current(owner_.isolate);HandleScope scope(owner_.isolate);
       JS::RootedObject global(cx_,node.as<JSObject>());
@@ -194,7 +227,7 @@ class NativeHeapSnapshotCapture {
     if(auto identity=owner_.identityIndex.find(pointer);identity!=owner_.identityIndex.end())
       entry->traceId=owner_.identities[identity->second].traceId;
     found->second=entry;pending_.push_back(node);
-    if(node.is<JSObject>())NumericFields(node.as<JSObject>(),entry);
+    if(node.is<JSObject>())PropertyFields(node.as<JSObject>(),entry);
     return entry;
   }
   bool Walk(){
