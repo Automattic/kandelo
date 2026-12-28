@@ -10630,7 +10630,7 @@ export class CentralizedKernelWorker {
       request,
       limits,
       compileModule: (bytes, contentId) => this.wasmModules.programModule(bytes, contentId),
-      prepareLibraries: (module, grouped) => this.sharedLibraries.prepare(module, grouped),
+      prepareLibraries: (...launch) => this.sharedLibraries.prepare(...launch),
       shareProgramImage: (bytes) => this.wasmModules.sharedProgramImage(bytes),
       sharedImageOf: (contentId, byteLength) => this.wasmModules.sharedImageOf(contentId, byteLength),
     }, target, grouped);

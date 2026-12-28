@@ -7,7 +7,8 @@
 //! are nearly all of a program, and this crate reads hardly any of them. The
 //! copy keeps the numbering, so it is a module of its own that the same
 //! readers take: a function that nobody reads has an empty body, a data
-//! segment no bytes, and a custom section that nobody reads no contents.
+//! segment no bytes, and a custom section that nobody reads no contents. The
+//! data segment about the libraries of a program is kept.
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
@@ -342,11 +343,19 @@ fn data(cursor: &mut Cursor<'_, impl Source + ?Sized>, end: usize) -> Result<Vec
             cursor.append(length, &mut section)?;
         }
         let length = cursor.var_u32()?;
+        let contents = cursor.at;
         cursor.skip(length)?;
         if cursor.at > end {
             return Err(malformed());
         }
-        section.push(0);
+        cursor.at = contents;
+        if cursor.peek(length.min(4) as usize)? == crate::library::PROGRAM_LIBRARIES_MAGIC {
+            put_var_u32(length, &mut section);
+            cursor.append(length, &mut section)?;
+        } else {
+            cursor.skip(length)?;
+            section.push(0);
+        }
     }
     Ok(section)
 }

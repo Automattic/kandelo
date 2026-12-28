@@ -7,15 +7,16 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { createLibraryImage, libraryFacts, releaseLibraryFacts } from "../src/library-image";
 import { sharedMemoryProgramPath } from "../src/shared-memory-program";
+import { SharedLibraries, type Launch } from "../src/shared-libraries";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
 import { memoryGroupOfPages, TEST_MEMORY_GROUPS } from "./support/memory-group";
 import { SharedLibraryMachine } from "./support/shared-library-machine";
-import { readLibrary, readLibraryFile } from "./support/wasm-reader";
+import { readLibrary, readLibraryFile, readProgram } from "./support/wasm-reader";
 
 const root = join(__dirname, "../..");
 const kernel = tryResolveBinary("kernel.wasm") !== null;
@@ -33,6 +34,25 @@ describe.each([["wasm32", "sysroot"], ["wasm64", "sysroot64"]])("%s programs lin
   const boot = async (contents = files()) => machine = await SharedLibraryMachine.boot(contents);
   const PROGRAM_B = "program-b : counter=5 calls=0 hook=-4 compute=30 events=base,top\n";
   const PROGRAM_B_OUTPUT = { exitCode: 0, stderr: "", stdout: `${PROGRAM_B}destroy top\ndestroy base\n` };
+
+  /** The libraries compiled for a launch of the program `name`, given those in `places`. */
+  const prepare = async (name: string, launch: Launch, places: Record<string, string>) => {
+    const compiled: string[] = [];
+    const paths = Object.keys(places);
+    const libraries = new SharedLibraries({
+      version: async (path) => paths.indexOf(posix.normalize(path)) + 1,
+      read: async (path) => {
+        const place = posix.normalize(path);
+        if (!places[place]) return null;
+        compiled.push(place);
+        return new Uint8Array(readFileSync(join(out, places[place])));
+      },
+      admitTranslation: async () => undefined,
+    }, readLibraryFile);
+    const program = readProgram(new Uint8Array(readFileSync(join(out, `${name}.wasm`))));
+    await libraries.prepare(program, false, launch);
+    return { compiled, stats: libraries.stats() };
+  };
 
   beforeAll(() => {
     if (!ready) return;
@@ -170,6 +190,29 @@ describe.each([["wasm32", "sysroot"], ["wasm64", "sysroot64"]])("%s programs lin
     await machine.destroy();
     await boot(place("libtop.so.1"));
     expect((await run()).stdout).toBe("dlopen: library not found in the library search path: libbase.so.1\n");
+  });
+
+  // Otherwise each program that starts compiles its own copy (SharedLibraries.prepare).
+  it.skipIf(!ready).each([
+    ["the program's run path", "program-b-runpath", "/bin/program", "",
+      { "/opt/fixture/lib/libtop.so.1": "libtop.so.1", "/opt/fixture/lib/libbase.so.1": "libbase.so.1" }],
+    ["$ORIGIN in it", "program-b-origin", "/opt/bin/program", "",
+      { "/opt/lib/libtop.so.1": "libtop.so.1", "/opt/lib/libbase.so.1": "libbase.so.1" }],
+    ["LD_LIBRARY_PATH", "program-b-runpath", "/bin/program", "LD_LIBRARY_PATH=relative:/first",
+      { "/first/libtop.so.1": "libtop.so.1", "/first/libbase.so.1": "libbase.so.1" }],
+  ])("compiles before the start what it finds through %s", async (_, name, path, variable, places) => {
+    const { compiled, stats } = await prepare(name, { path, envp: ["HOME=/", variable] }, {
+      ...places, "/usr/lib/libtop.so.1": "libtop.so.1", "/usr/lib/libbase.so.1": "libbase.so.1",
+    });
+    expect(compiled.sort()).toEqual(Object.keys(places).sort());
+    expect(stats).toEqual({ compiles: 2, live: 2 });
+  });
+
+  it.skipIf(!ready)("compiles before the start what a library's own run path finds", async () => {
+    const { compiled } = await prepare("indirect-origin", { path: "/bin/program", envp: ["LD_LIBRARY_PATH=/opt/middle"] }, {
+      "/opt/middle/libmiddle.so.1": "indirect/origin/libmiddle.so", "/opt/deep/libdeep.so.1": "libdeep.so.1",
+    });
+    expect(compiled).toEqual(["/opt/middle/libmiddle.so.1", "/opt/deep/libdeep.so.1"]);
   });
 
   it.skipIf(!ready)("gives an ordinary program a library's variables and function addresses", { timeout: 60_000 }, async () => {

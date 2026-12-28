@@ -25,6 +25,7 @@
  */
 import { LOADER3_LIBRARY_PATH } from "./generated/program-extensions";
 import { createLibraryImage, libraryFacts, type LibraryImage } from "./library-image";
+import { processMetadataText, type ProcessMetadataEntry } from "./process-metadata-entry";
 import { releaseBytes } from "./program-bytes";
 import { sharedMemoryProgramPath } from "./shared-memory-program";
 import { answerLibraryRead, decodeLibraryFacts } from "./library-facts";
@@ -50,6 +51,28 @@ export interface LibraryFiles {
    * SHA-256 for memory groups. Answers the translation's own SHA-256. */
   admitTranslation(digest: Uint8Array): Promise<Uint8Array | undefined>;
 }
+
+export interface Launch {
+  readonly path: string;
+  readonly envp: readonly ProcessMetadataEntry[];
+}
+
+/** A library whose dependencies are looked for. */
+interface Needer {
+  readonly directory: string;
+  /** Its run path, then that of the library that needs it, and so on. */
+  readonly runPath: readonly string[];
+}
+
+const directoryOf = (path: string): string => path.slice(0, path.lastIndexOf("/"));
+
+/** Both separators libc accepts. */
+const directories = (list: string): string[] => list.split(/[:\n]/);
+
+/** The directories of the run path in `file`. */
+const runPathOf = (file: string, runPath: readonly string[]): string[] =>
+  runPath.flatMap(directories).map((directory) =>
+    directory.replace(/\$ORIGIN|\$\{ORIGIN\}/g, () => directoryOf(file)));
 
 /** Images by file version, and the compilations in progress. */
 class Images {
@@ -85,9 +108,10 @@ const RETENTION = { maxBytes: 128 * 1024 * 1024, idleMs: 30_000 };
  * A reported library this large stays compiled as long as the module of the
  * program that reported it, whatever `RETENTION` allows.
  *
- * WHY: `prepare` does not follow a program's run path, which is how clang
- * finds LLVM's two libraries of 120 and 222 MB. They do not fit in the window,
- * so a build compiled them again for most files.
+ * WHY: `prepare` does not know what a program opens with dlopen, or a program
+ * whose name is a symbolic link to where its run path starts. LLVM's
+ * libraries of 120 and 222 MB do not fit in the window, so a build compiled
+ * them again for most files.
  */
 const LARGE_BYTES = 16 * 1024 * 1024;
 
@@ -115,28 +139,48 @@ export class SharedLibraries {
     private readonly rewrite?: (library: ArrayBuffer, ptrWidth: 4 | 8) => Promise<ArrayBuffer | undefined>,
   ) {}
 
-  /** Have the libraries `program` was linked against, and theirs, compiled. */
-  async prepare(program: WebAssembly.Module, grouped = false): Promise<void> {
-    const { loader, linked } = programFacts(program);
+  /**
+   * Have the libraries `program` was linked against, and theirs, compiled.
+   * `launch` is the file it runs from and its environment.
+   *
+   * This searches as libc/glue/dlopen.c does, except that `$ORIGIN` is the
+   * directory of the name the program was started by, which can be a symbolic
+   * link, and that relative directories are skipped. A library this misses or
+   * gets wrong costs only time: the process still finds its own.
+   *
+   * WHY run paths and `LD_LIBRARY_PATH`: rustc and clang find their compiler
+   * libraries of over 200 MB that way. A build starts many of them at once,
+   * and each read and compiled the library itself, which took 1.4 GB for
+   * every rustc.
+   */
+  async prepare(
+    program: WebAssembly.Module, grouped = false, launch: Launch = { path: "", envp: [] },
+  ): Promise<void> {
+    const { loader, linked, runPath } = programFacts(program);
     if (loader !== 3) return;
-    const queue = linked.map((name) => ({ name, beside: "" }));
+    const environment = launch.envp.map(processMetadataText).find((entry) => entry.startsWith("LD_LIBRARY_PATH="));
+    const first = directories(environment?.slice("LD_LIBRARY_PATH=".length) ?? "");
+    const last = [...runPathOf(launch.path, runPath), ...LOADER3_LIBRARY_PATH.split(":")];
+    const queue: { name: string; by?: Needer }[] = linked.map((name) => ({ name }));
     const seen = new Set<string>();
     const images: LibraryImage[] = [];
     this.#prepared.set(program, images);
-    for (const { name, beside } of queue) {
+    for (const { name, by } of queue) {
       if (seen.has(name)) continue;
       seen.add(name);
-      // The search of libc/glue/dlopen.c, without the process's environment
-      // and the program's run path.
-      const paths = name.includes("/") ? [name]
-        : [...(beside ? [beside] : []), ...LOADER3_LIBRARY_PATH.split(":").map((path) => `${path}/`)]
-          .map((directory) => directory + name);
-      for (const path of paths) {
+      const paths = name.includes("/") ? [name] : [
+        ...(by ? [by.directory] : []), ...first, ...(by?.runPath ?? []), ...last,
+      ].filter((directory) => directory.startsWith("/")).map((directory) => `${directory}/${name}`);
+      for (const path of new Set(paths)) {
         const image = await this.#compiled(path, grouped);
         if (!image) continue;
         images.push(image);
-        queue.push(...libraryFacts(image).metadata.neededDynlibs.map((dependency) =>
-          ({ name: dependency, beside: path.slice(0, path.lastIndexOf("/") + 1) })));
+        const { neededDynlibs, runPath } = libraryFacts(image).metadata;
+        const needer = {
+          directory: directoryOf(path),
+          runPath: [...runPathOf(path, runPath), ...(by?.runPath ?? [])],
+        };
+        queue.push(...neededDynlibs.map((dependency) => ({ name: dependency, by: needer })));
         break;
       }
     }

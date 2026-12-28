@@ -13,6 +13,7 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use crate::facts::{ArtifactFacts, BinaryValueType, DescriptorKind, FactsError};
+use crate::library::Linked;
 use crate::policy::ArtifactPolicyReport;
 use crate::program_extensions;
 
@@ -53,14 +54,14 @@ pub fn judge(module: &[u8], contract: Option<&[u8]>) -> String {
 /// The answer for a file that cannot be read as a module.
 pub fn refused(error: FactsError) -> String {
     let report = ArtifactPolicyReport { failures: alloc::vec![error.0], ..ArtifactPolicyReport::default() };
-    program(&ArtifactFacts::default(), &report, false, false, &[])
+    program(&ArtifactFacts::default(), &report, false, false, &Linked::default())
 }
 
 /// The same facts about a shared library, which is judged when a program maps
 /// it.
 pub(crate) fn library(facts: &ArtifactFacts, abi: Option<i32>, grouped: bool) -> String {
     let report = ArtifactPolicyReport { declared_abi: abi, ..ArtifactPolicyReport::default() };
-    program(facts, &report, false, grouped, &[])
+    program(facts, &report, false, grouped, &Linked::default())
 }
 
 /// `{"error":"…"}`.
@@ -74,16 +75,17 @@ pub fn error(error: &FactsError) -> String {
 /// `{"ptrWidth":4,"abi":56,"failures":[…],"abiMarkerMissing":false,
 /// "contractMissing":false,"grouped":false,"canFork":true,"loader":3,
 /// "resumesContinuationsAlone":false,"suspendsContinuations":false,
-/// "linked":[name,…],"imports":[[module,name,kind],…],
+/// "linked":[name,…],"runPath":[directories],"imports":[[module,name,kind],…],
 /// "signatures":[[params,results],…],"functions":[index into signatures,…]}`.
 ///
 /// `functions` has one entry for each imported function, in order. A type is
 /// its code, or `[code, heap type, shared]` if it needs more than one byte.
 /// `kind` is the code of the binary format, and `loader` the version of the
 /// library loader that the program brings, or null. `linked` names the
-/// libraries that an executable was linked against.
+/// libraries that an executable was linked against, and `runPath` has its run
+/// path, if it has one.
 fn program(
-    facts: &ArtifactFacts, report: &ArtifactPolicyReport, contract_missing: bool, grouped: bool, linked: &[&str],
+    facts: &ArtifactFacts, report: &ArtifactPolicyReport, contract_missing: bool, grouped: bool, linked: &Linked<'_>,
 ) -> String {
     let mut out = String::new();
     let _ = write!(out, "{{\"ptrWidth\":{},\"abi\":", facts.pointer_width());
@@ -105,7 +107,9 @@ fn program(
         out, ",\"resumesContinuationsAlone\":{},\"suspendsContinuations\":{},\"linked\":",
         program_extensions::resumes_continuations_alone(facts), program_extensions::suspends_continuations(facts),
     );
-    list(&mut out, linked, |out, name| text(out, name));
+    list(&mut out, &linked.libraries, |out, name| text(out, name));
+    out.push_str(",\"runPath\":");
+    list(&mut out, linked.run_path.as_slice(), |out, directories| text(out, directories));
     out.push_str(",\"imports\":");
     list(&mut out, &facts.import_descriptors, |out, import| {
         out.push('[');

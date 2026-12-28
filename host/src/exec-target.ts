@@ -6,6 +6,7 @@ import {
 } from "./generated/abi";
 import { retryKernelEntryResult } from "./kernel-entry-retry";
 import { isSharedProgramBytes, releaseBytes, type ProgramBytes } from "./program-bytes";
+import type { Launch } from "./shared-libraries";
 import type { KernelExecContentIdentity } from "./wasm-module-cache";
 
 const EAGAIN = 11;
@@ -214,7 +215,7 @@ export interface ProgramPreparation {
   /** Compile, or reuse the module already compiled for, exactly these bytes. */
   readonly compileModule: CompileWasmModule;
   /** Have the libraries the target was linked against compiled for its launch. */
-  readonly prepareLibraries: (module: WebAssembly.Module, grouped: boolean) => Promise<void>;
+  readonly prepareLibraries: (module: WebAssembly.Module, grouped: boolean, launch: Launch) => Promise<void>;
   /** The one shared copy of the compiled image for every Worker that runs
    * it, after `compileModule` identified these bytes. */
   readonly shareProgramImage: (bytes: ProgramBytes) => SharedArrayBuffer;
@@ -260,7 +261,7 @@ export async function prepareProgram(
     if (!(cause instanceof WebAssembly.CompileError)) throw cause;
     throw new PreparedExecTargetError("prepared exec target failed WebAssembly compilation", ENOEXEC);
   }
-  await options.prepareLibraries(targetModule, grouped);
+  await options.prepareLibraries(targetModule, grouped, { path: name, envp });
   const targetBytes = options.shareProgramImage(programBytes);
   // Every reader uses the shared image from here on.
   if (!isSharedProgramBytes(programBytes)) releaseBytes(programBytes);

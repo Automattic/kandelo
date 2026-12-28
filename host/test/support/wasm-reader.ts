@@ -1,6 +1,6 @@
 import type { LoaderVersion } from "../../src/program-extensions";
 import { decodeLibraryFacts, type LibraryFacts } from "../../src/library-facts";
-import type { LibraryRead } from "../../src/program-facts";
+import { bindProgramFacts, type LibraryRead } from "../../src/program-facts";
 import { kernelWasmReader } from "./syscall-submit-module";
 
 const reader = await kernelWasmReader();
@@ -9,5 +9,13 @@ const reader = await kernelWasmReader();
  * a kernel Worker. */
 export const readLibraryFile = (bytes: Uint8Array, loader: LoaderVersion = 3): LibraryRead =>
   reader.library(bytes, loader);
+
+/** Compile a program file and give the module its facts, as a kernel worker
+ * does. */
+export function readProgram(bytes: Uint8Array<ArrayBuffer>): WebAssembly.Module {
+  const module = new WebAssembly.Module(bytes);
+  bindProgramFacts(module, reader.program(bytes.buffer));
+  return module;
+}
 
 export const readLibrary = (bytes: Uint8Array): LibraryFacts => decodeLibraryFacts(readLibraryFile(bytes).facts);

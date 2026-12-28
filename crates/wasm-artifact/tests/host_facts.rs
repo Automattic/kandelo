@@ -87,6 +87,27 @@ fn a_host_learns_what_to_prepare() {
 }
 
 #[test]
+fn a_host_learns_what_a_program_was_linked_against() {
+    // The header (docs/program-extensions.md), then the text.
+    let program = |run_path: u32, names: &str| {
+        let words = [u32::from_le_bytes(*b"KDL1"), 40, 1, 0, run_path, 0];
+        let segment: String = words.iter().flat_map(|word| word.to_le_bytes()).map(|byte| format!("\\{byte:02x}")).collect();
+        let module = wat::parse_str(format!(
+            r#"(module (memory 1) (@custom "kandelo.dynlink" "{names}") (data "other")
+                (data (i32.const 64) "{segment}$ORIGIN/lib:/opt\00"))"#)).unwrap();
+        [module.clone(), wasm_artifact::condense::condense(&module[..]).unwrap()].map(|module| {
+            let facts: Value = serde_json::from_str(&judge(&module, None)).unwrap();
+            (facts["linked"].clone(), facts["runPath"].clone())
+        })
+    };
+    let expected = (json!(["liba.so", "libb.so"]), json!(["$ORIGIN/lib:/opt"]));
+    assert_eq!(program(24, "liba.so\\00libb.so\\00"), [expected.clone(), expected]);
+    assert_eq!(program(0, "liba.so\\00")[1], (json!(["liba.so"]), json!([])));
+    assert_eq!(program(4000, "liba.so\\00")[1], (json!(["liba.so"]), json!([])));
+    assert_eq!(program(24, "")[1], (json!([]), json!([])));
+}
+
+#[test]
 fn a_program_for_a_memory_group_is_judged_as_one() {
     let import = r#"(import "kandelo.memory-group.v3" "memory" (memory 1 2 shared))"#;
     let undeclared = facts(&format!("(module {import})"));
