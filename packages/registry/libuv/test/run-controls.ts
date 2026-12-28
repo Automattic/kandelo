@@ -21,7 +21,7 @@ const expectedCases = [
   "real-file-async-write-read-and-errors", "process-title-storage-and-process-name",
   "physical-memory-unknown-and-rss-follows-proc-status",
   "memory-constraints-follow-real-guest-resource-limits",
-  "filesystem-watch-provider-contract",
+  "random-needs-no-descriptor", "filesystem-watch-provider-contract",
 ];
 function identity(path: string) {
   const bytes = readFileSync(path);

@@ -497,6 +497,31 @@ int main(int argc, char** argv) {
   CHECK(uv_get_constrained_memory() == (uint64_t) address_limit.rlim_cur);
   passed("memory-constraints-follow-real-guest-resource-limits");
 
+  /* uv_random() must not need a descriptor: Node seeds every isolate through
+   * it, including workers started after a process reaches RLIMIT_NOFILE. */
+  struct rlimit file_limit, reduced_file_limit;
+  int spare[64], spare_count = 0;
+  unsigned char entropy[300] = {0}, zero[sizeof(entropy)] = {0};
+  CHECK(getrlimit(RLIMIT_NOFILE, &file_limit) == 0);
+  reduced_file_limit = file_limit;
+  reduced_file_limit.rlim_cur = 32;
+  CHECK(setrlimit(RLIMIT_NOFILE, &reduced_file_limit) == 0);
+  for (;;) {
+    int fd = dup(STDOUT_FILENO);
+    if (fd < 0) {
+      CHECK(errno == EMFILE);
+      break;
+    }
+    CHECK(spare_count < (int) (sizeof(spare) / sizeof(spare[0])));
+    spare[spare_count++] = fd;
+  }
+  CHECK(open("/dev/urandom", O_RDONLY) == -1 && errno == EMFILE);
+  CHECK(uv_random(NULL, NULL, entropy, sizeof(entropy), 0, NULL) == 0);
+  CHECK(memcmp(entropy, zero, sizeof(entropy)) != 0);
+  while (spare_count > 0) CHECK(close(spare[--spare_count]) == 0);
+  CHECK(setrlimit(RLIMIT_NOFILE, &file_limit) == 0);
+  passed("random-needs-no-descriptor");
+
   check_filesystem_watch();
   uv_library_shutdown();
   printf("{\"kind\":\"libuv-backend-controls\",\"cases\":%u,\"failures\":0}\n", cases);
