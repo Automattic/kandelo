@@ -21,9 +21,13 @@ try {
     let ready!: () => void;
     const listening = new Promise<void>(resolve => { ready = resolve; });
     let output = "";
-    const network = process.argv[2] === "outbound"
-      ? { enableTcpNetwork: true, publishTcpListeners: false }
-      : { offlineEgressLink: true };
+    const network = {
+      none: {},
+      outbound: { enableTcpNetwork: true },
+      offline: { offlineEgressLink: true },
+      // The guard owns the port, so the attempt to publish it fails.
+      published: { publishTcpListeners: true },
+    }[process.argv[2]!];
     const host = new NodeKernelHost({
       ...network,
       onStdout: (_pid, data) => {

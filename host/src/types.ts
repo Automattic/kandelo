@@ -37,7 +37,7 @@ export interface KernelConfig {
    * every syscall through the kernel Worker's channel.
    */
   directSyscalls?: boolean;
-  /** Permit native TCP listener publication when the host supplies that capability. */
+  /** Publish guest TCP listeners as native ports where the host can. Off unless set. */
   publishTcpListeners?: boolean;
   /** Log syscalls only for processes with this ptrWidth (4 or 8). Useful when
    *  one wasm64 process in a multi-process demo is misbehaving and the rest

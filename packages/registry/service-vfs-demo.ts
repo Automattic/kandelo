@@ -62,6 +62,8 @@ export async function bootDinitServiceVfs(options: BootDinitServiceOptions): Pro
     maxWorkers: options.maxWorkers ?? 12,
     maxPages: options.maxPages,
     rootfsImage,
+    // The demos are servers to open from this computer.
+    publishTcpListeners: true,
     onStdout: (_pid, data) => process.stdout.write(data),
     onStderr: (_pid, data) => process.stderr.write(data),
   });

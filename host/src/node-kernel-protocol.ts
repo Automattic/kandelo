@@ -120,7 +120,7 @@ export interface InitMessage {
   enableTcpNetwork?: boolean;
   /** Let that backend also carry UDP beyond the machine. */
   enableUdpNetwork?: boolean;
-  /** Permit the worker to publish guest TCP listeners as native host ports. */
+  /** Let the worker publish guest TCP listeners as native host ports. */
   publishTcpListeners?: boolean;
   /** Attach the egress link with nothing behind its gateway
    *  (OfflineEgressBackend). Exclusive with `enableTcpNetwork`. */

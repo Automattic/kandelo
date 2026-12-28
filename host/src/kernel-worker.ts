@@ -3794,7 +3794,9 @@ export class CentralizedKernelWorker {
     this.#tcpScratchRegion = initializedRuntime.tcpScratch;
 
     if (this.io.network) this.io.network.changed = (handle) => this.#networkChanged(handle);
-    if (this.config.publishTcpListeners !== false) {
+    // WHY only on request: a machine is sandboxed. A program that listens
+    // must not open a port of this computer to its network.
+    if (this.config.publishTcpListeners) {
       try {
         const net = await import("net");
         // Vite externalizes this module as an empty stub in browsers.

@@ -17,6 +17,7 @@ afterAll(() => { fixture?.cleanup(); });
 function run(argv: string[], io = new NodePlatformIO()) {
   return runCentralizedProgram({
     programPath: fixture.programPath, argv: ["tcp-reset-on-close", ...argv], io, timeout: 20_000,
+    publishTcpListeners: argv[0] === "listen",
   });
 }
 

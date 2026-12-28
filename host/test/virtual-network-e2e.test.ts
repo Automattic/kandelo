@@ -204,7 +204,7 @@ describe("programs on two machines of a session", () => {
 
   it("keep their ports to the session while it lasts", async () => {
     const port = await unusedTcpPort();
-    const room = await SessionRoom.open(1);
+    const room = await SessionRoom.open(1, { publishTcpListeners: true });
     try {
       const serving = room.run(0, load(programPath("virtual-tcp-echo-server")), ["virtual-tcp-echo-server", String(port)]);
       await room.whenBound(0, "tcpListeners", port);
@@ -257,7 +257,7 @@ describe("Node TCP guest socket integration", () => {
     const print = (_pid: number, bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
     // The child answers after its parent is gone, so the machine has to outlive
     // the program it was started for. runCentralizedProgram's does not.
-    const machine = new NodeKernelHost({ enableTcpNetwork: true, onStdout: print, onStderr: print });
+    const machine = new NodeKernelHost({ publishTcpListeners: true, onStdout: print, onStderr: print });
     try {
       await machine.init(Uint8Array.from(kernelWasmBytes).buffer);
       const parent = machine.spawn(
@@ -287,6 +287,7 @@ describe("Node TCP guest socket integration", () => {
       programPath: programPath("virtual-tcp-echo-server"),
       argv: ["virtual-tcp-echo-server", String(port)],
       io: new NodePlatformIO(),
+      publishTcpListeners: true,
       timeout: 10_000,
     });
 
@@ -315,6 +316,7 @@ describe("Node TCP guest socket integration", () => {
         String(postFinBytes),
       ],
       io: new NodePlatformIO(),
+      publishTcpListeners: true,
       timeout: 10_000,
     });
 
@@ -338,6 +340,7 @@ describe("Node TCP guest socket integration", () => {
       programPath: programPath("virtual-tcp-echo-server"),
       argv: ["virtual-tcp-echo-server", String(port), "bulk", String(bulkBytes)],
       io: new NodePlatformIO(),
+      publishTcpListeners: true,
       timeout: 10_000,
     });
 
