@@ -117,6 +117,15 @@ void CppHeap::UpdateWeakEdges(const RootTraceContext& context){
     // yield. C++ destruction waits for a heap-idle native safe point.
     if(!record->wrapper)RetireNativeAllocation(*record);
   }
+  // A retired owner keeps its storage until DrainRetired, but its edges are
+  // no longer traced, so this or any later collection may finalize their
+  // referents. Clear each dead edge in the weak phase that knows it is dead.
+  // The destructor's write barrier must then see a live cell or undefined,
+  // as V8 drops traced handles of a swept owner without reading them.
+  const RootTraceContext sweep{context.tracer,true};
+  cppgc::Visitor visitor(sweep);
+  for(auto& record:heap.records)
+    if(record->phase==AllocationPhase::Retired&&record->storage)record->trace(record->storage,&visitor);
 }
 void CppHeap::DrainRetired(){
   auto& heap=*data_;heap.AssertForeground();
@@ -254,7 +263,9 @@ TracedRootOwner NewTracedRoot(Isolate* isolate,Local<Context> context,std::share
 void TraceTracedRoot(const RootTraceContext& context,const TracedRoot& input){
   // This hook runs without an ordinary Frame/Realm/Environment. Only barriered
   // edges are visited; no Local, getter, JS allocation or permanent root.
-  JS::TraceEdge(context.tracer, &const_cast<TracedRoot&>(input).value, "Node native traced reference");
+  auto& value=const_cast<TracedRoot&>(input).value;
+  if(!context.sweepRetired){JS::TraceEdge(context.tracer, &value, "Node native traced reference");return;}
+  if(!js::gc::TraceWeakEdge(context.tracer,&value))value.unbarrieredSet(JS::UndefinedValue());
 }
 Local<Data> ReadTracedRoot(Isolate* isolate,const TracedRoot& root){
   auto record=TracedAllocation(root);CHECK(record->heap->isolate==isolate&&root.factory);

@@ -14,6 +14,9 @@
 namespace v8 {
 struct RootTraceContext {
   JSTracer* tracer;
+  // Weak update of a retired native owner's edges. Its referents are no
+  // longer traced, so the sweep must clear dead ones before destruction.
+  bool sweepRetired=false;
 };
 namespace internal {class CpuProfiler;class HeapProfiler;}
 void RetireNativeCpuProfilers(State&);

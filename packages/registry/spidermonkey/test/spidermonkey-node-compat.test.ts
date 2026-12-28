@@ -1895,6 +1895,43 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     expect(JSON.parse(result.stdout)).toEqual([3, 4, true, "number", "number", "object"]);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // A collected vm context destroys Node's native ContextifyContext, whose
+  // TracedReference to the context must not touch the finalized global.
+  // Long-lived runners such as Jest create and drop contexts repeatedly, and
+  // Node's pummel/test-vm-memleak.js collects them in a loop:
+  // https://github.com/nodejs/node/blob/v26.13.0/test/pummel/test-vm-memleak.js
+  // Host Node 24.22 prints "true".
+  it("collects dropped vm contexts as V8 does", async () => {
+    const result = await runCentralizedProgram({
+      programPath: nodeWasm!,
+      programModule: nodeModule,
+      argv: [
+        "node",
+        "--expose-gc",
+        "-e",
+        [
+          "const vm = require('vm');",
+          "let sandbox = {};",
+          "let ctx = vm.createContext(sandbox);",
+          "let other = vm.createContext(vm.constants.DONT_CONTEXTIFY);",
+          "vm.runInContext('globalThis.x = {}', ctx);",
+          "gc();",
+          "const ref = new WeakRef(sandbox);",
+          "sandbox = ctx = other = null;",
+          "setImmediate(() => {",
+          "  gc();",
+          "  gc();",
+          "  console.log(ref.deref() === undefined);",
+          "});",
+        ].join("\n"),
+      ],
+    });
+
+    expect(result.stderr).toBe("");
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.trim()).toBe("true");
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("shares guest memory with a Node worker and waits for termination", async () => {
     const result = await runNode(
       `
