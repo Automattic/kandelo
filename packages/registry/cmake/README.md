@@ -22,11 +22,6 @@ builds:
 - Shared libraries have sonames, and programs run paths, as on other Unix
   systems. `add_library(MODULE)` builds a side module, `lib<name>.so`, that
   `dlopen` loads.
-- `cmake --install` replaces the build tree's run path in a program. CMake
-  edits run paths only in formats it knows (ELF, Mach-O, XCOFF), so the patch
-  adds Wasm. The linker puts the path in the `kandelo_dynlink` data segment
-  (`docs/program-extensions.md`).
-  It reads a file in pieces: LLVM's `libMLIR` is 279 MB.
 - `ENABLE_EXPORTS` on an executable adds `-Wl,--export-dynamic`
   (`CMAKE_EXE_EXPORTS_<LANG>_FLAG`), which exports its symbols, and the
   libc functions it links, to the modules it loads (see "Plugin modules"
@@ -39,6 +34,12 @@ builds:
 
 Kandelo is not Linux, and CMake does not say it is. `CMAKE_SYSTEM_NAME` is
 `Kandelo`; projects that branch on `Linux` take their generic Unix path.
+
+`cmake --install` replaces the build tree's run path in programs and shared
+libraries. CMake edits run paths only in formats it knows (ELF, Mach-O,
+XCOFF), so `patches/0003-wasm-run-paths.patch` adds Wasm. The linker puts a
+program's path in the `kandelo_dynlink` data segment
+(`docs/program-extensions.md`).
 
 ## Bundled and system libraries
 

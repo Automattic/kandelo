@@ -1,0 +1,459 @@
+# Let CMake edit the run paths of Wasm programs and shared libraries.
+#
+# A run path is the list of directories in which a program or library looks
+# for the shared libraries it needs. CMake writes the build tree's
+# directories there, and the installed ones when it installs the file.
+#
+# Purpose:
+# - Modules/CMakeDetermineCompilerId.cmake recognizes a Wasm file and calls
+#   its format WASM.
+# - Source/cmGeneratorTarget.cxx says that CMake can edit this format.
+# - Source/cmSystemTools.cxx finds, replaces, removes and checks the run path
+#   in such a file. It reads and writes the file in pieces.
+#
+# Reason: CMake edits run paths only in formats it knows: ELF and XCOFF in
+# its own code, Mach-O with a tool. For any other format it must link each
+# program again to install it, which only `make install` does.
+# `cmake --install` fails with "file INSTALL cannot find
+# .../CMakeRelink.dir/<name>", and the Ninja generator refuses the project.
+# The pieces are for large libraries. LLVM's libMLIR is 279 MB; holding it in
+# memory and copying it took 1.5 GB, and the install failed with
+# std::bad_alloc.
+#
+# Justification: Kandelo programs are Wasm files with run paths, as programs
+# are ELF files on Linux and the BSDs, and the editor for each format is a
+# part of CMake. No option adds one. Linking with the installed run path at
+# once (CMAKE_BUILD_WITH_INSTALL_RPATH), as cross builds for Kandelo do, would
+# avoid the edit, but programs could then not find their libraries in the
+# build tree, where projects run them as tests.
+# host/test/guest-plugins.test.ts runs `cmake --install` in Kandelo and then
+# the installed program. On libMLIR and zstd, for shorter, longer and empty
+# run paths, editing in pieces gave the same bytes as editing in memory.
+#
+# Exit: a CMake release edits run paths in Wasm files.
+--- a/Modules/CMakeDetermineCompilerId.cmake
++++ b/Modules/CMakeDetermineCompilerId.cmake
+@@ -1327,6 +1327,11 @@
+       set(CMAKE_EXECUTABLE_FORMAT "XCOFF" CACHE INTERNAL "Executable file format")
+     endif()
+ 
++    # Wasm files start with 0x00"asm".
++    if("${CMAKE_EXECUTABLE_MAGIC}" STREQUAL "0061736d")
++      set(CMAKE_EXECUTABLE_FORMAT "WASM" CACHE INTERNAL "Executable file format")
++    endif()
++
+   endif()
+   # Return the information extracted.
+   set(CMAKE_${lang}_COMPILER_ID "${CMAKE_${lang}_COMPILER_ID}" PARENT_SCOPE)
+--- a/Source/cmGeneratorTarget.cxx
++++ b/Source/cmGeneratorTarget.cxx
+@@ -1554,7 +1554,7 @@
+       // CMAKE_EXECUTABLE_FORMAT.
+       if (cmValue fmt =
+             this->Makefile->GetDefinition("CMAKE_EXECUTABLE_FORMAT")) {
+-        if (*fmt == "ELF") {
++        if (*fmt == "ELF" || *fmt == "WASM") {
+           return true;
+         }
+ #if defined(CMake_USE_XCOFF_PARSER)
+--- a/Source/cmSystemTools.cxx
++++ b/Source/cmSystemTools.cxx
+@@ -3722,7 +3722,340 @@
+ {
+   return cm::nullopt; // Not implemented.
+ }
++
++// Kandelo's programs and shared libraries are Wasm files.
++//
++// A program keeps its run path in a data segment that the linker writes and
++// the C library reads at startup.  All words are little-endian and 32 bits
++// wide:
++//
++//   "KDL1", segment size, library count, symbol count,
++//   offset of the run path from the segment's start or 0, reserved, ...
++//
++// The run path is a NUL-terminated string, so, as in an ELF file, a new value
++// no longer than the old one replaces it in place.
++//
++// A library keeps it where the WebAssembly dynamic linking convention says: in
++// subsection 5 of its first section, "dylink.0", a vector of strings.  The
++// section can change its size, so any new value fits.
++using AdjustWasmCallback =
++  std::function<bool(std::string& rpath, std::string* emsg)>;
++
++static bool ReadWasmNumber(std::string const& data,
++                           std::string::size_type& position,
++                           std::string::size_type& value)
++{
++  value = 0;
++  for (int shift = 0; shift < 35 && position < data.size(); shift += 7) {
++    unsigned char const byte = static_cast<unsigned char>(data[position++]);
++    value |= static_cast<std::string::size_type>(byte & 0x7f) << shift;
++    if ((byte & 0x80) == 0) {
++      return true;
++    }
++  }
++  return false;
++}
++
++static void AppendWasmNumber(std::string& data, std::string::size_type value)
++{
++  do {
++    unsigned char const byte = value & 0x7f;
++    value >>= 7;
++    data += static_cast<char>(value ? byte | 0x80 : byte);
++  } while (value);
++}
++
++// The run path subsection of a library's dylink.0 section.
++struct WasmLibraryRPath
++{
++  // The section after its size, and the subsection, as offsets in the file.
++  std::string::size_type SectionBegin = 0;
++  std::string::size_type SectionEnd = 0;
++  std::string::size_type Begin = std::string::npos;
++  std::string::size_type End = 0;
++  std::string RPath;
++};
+ 
++// Returns whether the file is a library.
++static bool FindWasmLibraryRPath(std::string const& content,
++                                 WasmLibraryRPath& found)
++{
++  std::string const name("\x08" "dylink.0", 9);
++  std::string::size_type at = 9; // After the header and the section's id.
++  std::string::size_type size;
++  if (content.size() < at || content[8] != '\0' ||
++      !ReadWasmNumber(content, at, size) || size > content.size() - at ||
++      content.compare(at, name.size(), name) != 0) {
++    return false;
++  }
++  found.SectionBegin = at;
++  found.SectionEnd = at + size;
++  at += name.size();
++  while (at < found.SectionEnd) {
++    std::string::size_type const begin = at;
++    char const kind = content[at++];
++    if (!ReadWasmNumber(content, at, size) || size > found.SectionEnd - at) {
++      break;
++    }
++    std::string::size_type const end = at + size;
++    if (kind == 5) {
++      std::string::size_type count;
++      std::string rpath;
++      if (!ReadWasmNumber(content, at, count)) {
++        break;
++      }
++      for (; count > 0; --count) {
++        if (!ReadWasmNumber(content, at, size) || size > end - at) {
++          return true;
++        }
++        rpath += rpath.empty() ? "" : ":";
++        rpath += content.substr(at, size);
++        at += size;
++      }
++      found.Begin = begin;
++      found.End = end;
++      found.RPath = rpath;
++      break;
++    }
++    at = end;
++  }
++  return true;
++}
++
++// A file read in pieces: a library can be too large to hold in memory.
++class WasmFile
++{
++public:
++  using Position = std::string::size_type;
++  static Position const ChunkSize = 1 << 20;
++
++  WasmFile(std::string const& file)
++    : Stream(file.c_str(), std::ios::in | std::ios::binary)
++  {
++    this->Stream.seekg(0, std::ios::end);
++    std::streamoff const size = this->Stream.tellg();
++    this->Size = size > 0 ? static_cast<Position>(size) : 0;
++  }
++
++  // Less than asked for at the end of the file, or on an error.
++  std::string Read(Position at, Position size)
++  {
++    std::string data;
++    if (at < this->Size) {
++      data.resize(std::min(size, this->Size - at));
++      this->Stream.clear();
++      this->Stream.seekg(static_cast<std::streamoff>(at));
++      this->Stream.read(&data[0], static_cast<std::streamsize>(data.size()));
++      data.resize(static_cast<Position>(this->Stream.gcount()));
++    }
++    return data;
++  }
++
++  // The file up to the end of its first section.
++  std::string ReadFirstSection()
++  {
++    std::string const start = this->Read(0, 14);
++    Position at = 9;
++    Position size;
++    if (start.size() < at || !ReadWasmNumber(start, at, size) ||
++        size > this->Size - at) {
++      return start;
++    }
++    return this->Read(0, at + size);
++  }
++
++  cmsys::ifstream Stream;
++  Position Size;
++};
++
++// Finds the run path of a program.
++static bool FindWasmProgramRPath(WasmFile& file, WasmFile::Position& begin,
++                                 std::string& rpath)
++{
++  using Position = WasmFile::Position;
++  Position const headerSize = 24;
++  for (Position chunk = 0; chunk < file.Size; chunk += WasmFile::ChunkSize) {
++    // A name that starts in this chunk may end in the next.
++    std::string const data = file.Read(chunk, WasmFile::ChunkSize + 3);
++    for (Position at = data.find("KDL1"); at != std::string::npos;
++         at = data.find("KDL1", at + 1)) {
++      std::string const header = file.Read(chunk + at, headerSize);
++      if (header.size() < headerSize) {
++        return false;
++      }
++      auto word = [&header](Position from) -> Position {
++        Position value = 0;
++        for (int i = 3; i >= 0; --i) {
++          value = (value << 8) | static_cast<unsigned char>(header[from + i]);
++        }
++        return value;
++      };
++      Position const size = word(4);
++      Position const offset = word(16);
++      if (size > file.Size - chunk - at || offset < headerSize ||
++          offset >= size) {
++        continue;
++      }
++      std::string const strings =
++        file.Read(chunk + at + offset, size - offset);
++      Position const length = strings.find('\0');
++      if (length != std::string::npos) {
++        begin = chunk + at + offset;
++        rpath = strings.substr(0, length);
++        return true;
++      }
++    }
++  }
++  return false;
++}
++
++// Replaces the file's content before a position. The rest moves, so this
++// writes a new file.
++static bool ReplaceWasmStart(std::string const& file, WasmFile& old,
++                             WasmFile::Position end, std::string const& start)
++{
++  std::string const target = cmSystemTools::GetRealPath(file);
++  std::string const temporary = cmStrCat(target, ".rpath-tmp");
++  mode_t mode = 0;
++  bool written = false;
++  {
++    cmsys::ofstream fout(temporary.c_str(),
++                         std::ios::out | std::ios::trunc | std::ios::binary);
++    fout.write(start.data(), static_cast<std::streamsize>(start.size()));
++    while (fout && end < old.Size) {
++      std::string const data = old.Read(end, WasmFile::ChunkSize);
++      if (data.empty()) {
++        break;
++      }
++      fout.write(data.data(), static_cast<std::streamsize>(data.size()));
++      end += data.size();
++    }
++    written = fout.flush() && end >= old.Size;
++  }
++  old.Stream.close();
++  if (written && cmSystemTools::GetPermissions(target, mode) &&
++      cmSystemTools::SetPermissions(temporary, mode) &&
++      cmSystemTools::RenameFile(temporary, target)) {
++    return true;
++  }
++  cmSystemTools::RemoveFile(temporary);
++  return false;
++}
++
++static cm::optional<bool> AdjustRPathWasm(std::string const& file,
++                                          AdjustWasmCallback const& adjust,
++                                          std::string* emsg, bool* changed)
++{
++  if (changed) {
++    *changed = false;
++  }
++  WasmFile wasm(file);
++  if (wasm.Read(0, 4) != std::string("\0asm", 4)) {
++    return cm::nullopt; // Not a Wasm file.
++  }
++
++  std::string have;
++  WasmFile::Position begin = std::string::npos;
++  WasmLibraryRPath library;
++  std::string const first = wasm.ReadFirstSection();
++  bool const isLibrary = FindWasmLibraryRPath(first, library);
++  if (isLibrary) {
++    begin = library.Begin;
++    have = library.RPath;
++  } else {
++    FindWasmProgramRPath(wasm, begin, have);
++  }
++  if (begin == std::string::npos) {
++    return true; // No run path to update.
++  }
++
++  std::string rpath = have;
++  if (!adjust(rpath, emsg)) {
++    return false;
++  }
++  if (rpath == have) {
++    return true;
++  }
++  bool written;
++  if (isLibrary) {
++    std::string subsection;
++    if (!rpath.empty()) {
++      std::string strings;
++      AppendWasmNumber(strings, 1);
++      AppendWasmNumber(strings, rpath.size());
++      strings += rpath;
++      subsection += '\x05';
++      AppendWasmNumber(subsection, strings.size());
++      subsection += strings;
++    }
++    std::string const section = cmStrCat(
++      first.substr(library.SectionBegin, begin - library.SectionBegin),
++      subsection,
++      first.substr(library.End, library.SectionEnd - library.End));
++    std::string start = first.substr(0, 9);
++    AppendWasmNumber(start, section.size());
++    start += section;
++    written = ReplaceWasmStart(file, wasm, library.SectionEnd, start);
++  } else if (rpath.size() > have.size()) {
++    if (emsg) {
++      *emsg = "The replacement path is too long for the run path entry.";
++    }
++    return false;
++  } else {
++    rpath.resize(have.size(), '\0');
++    cmsys::ofstream fout(file.c_str(),
++                         std::ios::in | std::ios::out | std::ios::binary);
++    written = fout.seekp(static_cast<std::streamoff>(begin)) &&
++      fout.write(rpath.data(), static_cast<std::streamsize>(rpath.size())) &&
++      fout.flush();
++  }
++  if (!written) {
++    if (emsg) {
++      *emsg = "Error writing the new run path to the file.";
++    }
++    return false;
++  }
++  if (changed) {
++    *changed = true;
++  }
++  return true;
++}
++
++static cm::optional<bool> ChangeRPathWasm(std::string const& file,
++                                          std::string const& oldRPath,
++                                          std::string const& newRPath,
++                                          bool removeEnvironmentRPath,
++                                          std::string* emsg, bool* changed)
++{
++  auto adjust = [&](std::string& rpath, std::string* error) -> bool {
++    // Make sure the current rpath contains the old rpath.
++    std::string::size_type pos = cmSystemToolsFindRPath(rpath, oldRPath);
++    if (pos == std::string::npos) {
++      // If it contains the new rpath instead then it is okay.
++      if (cmSystemToolsFindRPath(rpath, newRPath) != std::string::npos) {
++        return true;
++      }
++      if (error) {
++        *error = cmStrCat("The current RUNPATH is:\n  ", rpath,
++                          "\nwhich does not contain:\n  ", oldRPath,
++                          "\nas was expected.");
++      }
++      return false;
++    }
++    // The prefix is either empty or ends in a ':'.
++    std::string prefix = rpath.substr(0, pos);
++    if (newRPath.empty() && !prefix.empty()) {
++      prefix.pop_back();
++    }
++    // The suffix is either empty or starts in a ':'.
++    std::string const suffix = rpath.substr(pos + oldRPath.length());
++    rpath = cmStrCat(removeEnvironmentRPath ? std::string{} : prefix, newRPath,
++                     suffix);
++    return true;
++  };
++  return AdjustRPathWasm(file, adjust, emsg, changed);
++}
++
+ bool cmSystemTools::ChangeRPath(std::string const& file,
+                                 std::string const& oldRPath,
+                                 std::string const& newRPath,
+@@ -3737,6 +4070,10 @@
+         file, oldRPath, newRPath, removeEnvironmentRPath, emsg, changed)) {
+     return result.value();
+   }
++  if (cm::optional<bool> result = ChangeRPathWasm(
++        file, oldRPath, newRPath, removeEnvironmentRPath, emsg, changed)) {
++    return result.value();
++  }
+   // The file format is not recognized.  Assume it has no RPATH.
+   if (newRPath.empty()) {
+     // The caller wanted no RPATH anyway.
+@@ -3757,6 +4094,14 @@
+   }
+   if (cm::optional<bool> result =
+         SetRPathXCOFF(file, newRPath, emsg, changed)) {
++    return result.value();
++  }
++  auto adjust = [&newRPath](std::string& rpath, std::string*) -> bool {
++    rpath = newRPath;
++    return true;
++  };
++  if (cm::optional<bool> result =
++        AdjustRPathWasm(file, adjust, emsg, changed)) {
+     return result.value();
+   }
+   // The file format is not recognized.  Assume it has no RPATH.
+@@ -4144,6 +4489,14 @@
+   if (cm::optional<bool> result = RemoveRPathXCOFF(file, emsg, removed)) {
+     return result.value();
+   }
++  auto adjust = [](std::string& rpath, std::string*) -> bool {
++    rpath.clear();
++    return true;
++  };
++  if (cm::optional<bool> result =
++        AdjustRPathWasm(file, adjust, emsg, removed)) {
++    return result.value();
++  }
+   // The file format is not recognized.  Assume it has no RPATH.
+   return true;
+ }
+@@ -4185,6 +4538,16 @@
+     return false;
+   }
+ #endif
++  std::string runPath;
++  auto read = [&runPath](std::string& rpath, std::string*) -> bool {
++    runPath = rpath;
++    return true;
++  };
++  if (AdjustRPathWasm(file, read, nullptr, nullptr)) {
++    return newRPath.empty()
++      ? runPath.empty()
++      : cmSystemToolsFindRPath(runPath, newRPath) != std::string::npos;
++  }
+   // The file format is not recognized.  Assume it has no RPATH.
+   // Therefore we succeed if the new rpath is empty anyway.
+   return newRPath.empty();
