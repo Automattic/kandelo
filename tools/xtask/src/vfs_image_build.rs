@@ -19,6 +19,8 @@ mod derived;
 mod eager_budget;
 pub(crate) mod edit;
 pub(crate) mod entries;
+#[cfg(test)]
+mod file_list_size;
 pub(crate) mod image_file;
 mod image_tree;
 mod inherit;

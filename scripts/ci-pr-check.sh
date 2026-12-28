@@ -52,6 +52,13 @@ case "$check" in
         npm ci --no-audit --no-fund
         npm --prefix apps/spacefast-cors-proxy test
         ;;
+    image-size)
+        target="$(rustc -vV | awk '/^host: / { print $2 }')"
+        # A filter that matches no test passes, so ask for the one result.
+        cargo test --locked --package xtask --bin xtask --target "$target" \
+            -- the_file_list_of_an_image_stays_small | tee "$RUNNER_TEMP/image-size.log"
+        grep -q '1 passed' "$RUNNER_TEMP/image-size.log"
+        ;;
     rust)
         target="$(rustc -vV | awk '/^host: / { print $2 }')"
         if [ "$#" -eq 0 ]; then

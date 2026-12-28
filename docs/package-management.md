@@ -454,6 +454,13 @@ carry a `content_sha256`. The failure message names the budget file, each
 exceeded limit with the current total and the value recorded when the
 budget was set, and the largest eager directories and files.
 
+That check needs every package of the shell. Pull requests that change the disk
+format or the image builder run a smaller one
+(`tools/xtask/src/vfs_image_build/file_list_size.rs`): it writes an image with as
+many made-up files, folders and links as the shell has, and compares its
+compressed size with a recorded number. It notices a format that costs more for
+the same files, not a package that grows.
+
 The budget file also records `measured`, the image's totals when the
 limits were last set. Each limit may sit at most 5% above that
 measurement (the file count gets at least four files of slack), so a
