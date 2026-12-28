@@ -3569,16 +3569,18 @@ callers must treat all returned directory cookies as opaque. Cookies are
 runtime state, rebuilt with the directory tree at boot; directory file
 descriptions do not survive a machine reboot.
 
-A mounted KIFS v3 volume stores directory entries by name, and its cookies
-are positions in name order. Each open directory description records where its
-last `getdents64` call stopped (the cookie and the last name), and a call at
-that cookie resumes at the next name instead of walking from the first entry.
-So removing or adding entries while listing neither skips nor repeats another,
-and listing a directory of N entries costs about N entry lookups rather than
-N²/2, which held the shared kernel Worker for 10 ms per call (113 ms on
-Firefox) under file-heavy browser loads and starved audio. A `seekdir` to any
-other position counts from the first entry, so it is inexact once earlier
-entries have been added or removed.
+A mounted KIFS v3 volume stores directory entries by name, which has no number.
+Each open directory description therefore keeps the names it returned with the
+cookie after each (`DirectoryResume`), and a cookie means "after this name",
+also when the name is gone. So removing or adding entries neither skips nor
+repeats another, while listing and after a `seekdir`, and processes that share
+the description share this. A call resumes at the next name instead of walking
+from the first entry, so listing a directory of N entries costs about N entry
+lookups rather than N²/2, which held the shared kernel Worker for 10 ms per call
+(113 ms on Firefox) under file-heavy browser loads and starved audio. The names
+take at most 64 KiB, enough for about 3000 short ones. A longer listing keeps
+only some of them, and a `seekdir` to a place between two counts from the first
+of the two, which is inexact if entries between them were added or removed.
 
 Persistent-root `statfs` computes the canonical composed-checkpoint footprint
 from live inodes, retaining allocations held by open descriptions or

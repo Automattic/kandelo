@@ -936,37 +936,144 @@ struct SharedOfdStateInner {
     directory_resume: Cell<Option<IoBox<DirectoryResume>>>,
 }
 
-/// Where the last `getdents64` of an open description stopped, for a
-/// directory whose filesystem keeps entries by name: at `cookie`, after
-/// `name`.
+/// The names that `getdents64` returned through an open description and the
+/// position after each, for a directory whose filesystem keeps entries by name.
 ///
-/// WHY: there a cookie counts entries, so removing one that was listed
-/// already moves the rest to lower cookies. Resuming by count would skip as
-/// many entries as were removed, and a program that deletes a directory's
-/// files as it lists them would leave some behind. It would also walk to the
-/// cookie from the first entry on every call.
+/// WHY: a name has no number there. A count of the entries before it changes
+/// when one of them is removed, but POSIX lets a program go back to a position
+/// after that (`telldir`, `unlink`, `seekdir`). So a position here means "after
+/// this name", also when the name is gone.
+///
+/// Positions count entries until a listing that went back finds something else
+/// than before. What it returns from there on gets positions above all others,
+/// because the program can still hold those.
 pub struct DirectoryResume {
-    cookie: i64,
+    /// Where the last call stopped. This much is kept when memory is short.
+    last: DirectoryPlace,
     length: usize,
     name: [u8; 255],
+    /// The positions in rising order. Each has [`HISTORY_HEADER`] bytes, which
+    /// are the position, whether a run starts here, and the name's length,
+    /// and then the name.
+    history: IoBuffer<u8>,
+    highest: i64,
 }
+
+/// A position in a listing, and where the history goes on from there.
+#[derive(Clone, Copy)]
+pub(crate) struct DirectoryPlace {
+    pub(crate) cookie: i64,
+    next: usize,
+}
+
+struct ListedName<'a> {
+    cookie: i64,
+    starts_run: bool,
+    name: &'a [u8],
+    end: usize,
+}
+
+/// Room for about 3000 names of 12 bytes. A directory with more loses every
+/// other one each time this is full. A position that was lost is found by
+/// counting from the one before it, so it is inexact if entries between the
+/// two were added or removed since.
+const HISTORY_BYTES: usize = 64 * 1024;
+const HISTORY_HEADER: usize = 10;
 
 impl DirectoryResume {
     pub(crate) const fn new() -> Self {
-        Self { cookie: -1, length: 0, name: [0; 255] }
+        Self {
+            last: DirectoryPlace { cookie: -1, next: 0 },
+            length: 0,
+            name: [0; 255],
+            history: IoBuffer::new(),
+            highest: 0,
+        }
     }
 
-    /// The name to list from at `cookie`, if this is where the last call
-    /// stopped.
-    pub(crate) fn after(&self, cookie: i64) -> Option<&[u8]> {
-        (self.cookie == cookie).then(|| &self.name[..self.length])
+    fn listed(&self, at: usize) -> Option<ListedName<'_>> {
+        let header = self.history.get(at..at + HISTORY_HEADER)?;
+        let end = at + HISTORY_HEADER + header[9] as usize;
+        Some(ListedName {
+            cookie: i64::from_le_bytes(header[..8].try_into().unwrap()),
+            starts_run: header[8] != 0,
+            name: &self.history[at + HISTORY_HEADER..end],
+            end,
+        })
     }
 
-    /// Record that `cookie` follows `name`, of at most 255 bytes.
-    pub(crate) fn set(&mut self, cookie: i64, name: &[u8]) {
-        self.name[..name.len()].copy_from_slice(name);
+    /// The place of `cookie`. `name` gets the name of the closest position
+    /// that is known at or before it, which is returned with the name's
+    /// length. The entries between the two have to be counted.
+    pub(crate) fn seek(&self, cookie: i64, name: &mut [u8; 255]) -> (DirectoryPlace, Option<(i64, usize)>) {
+        if self.last.cookie == cookie {
+            name[..self.length].copy_from_slice(&self.name[..self.length]);
+            return (self.last, Some((cookie, self.length)));
+        }
+        let (mut next, mut known) = (0, None);
+        while let Some(listed) = self.listed(next).filter(|listed| listed.cookie <= cookie) {
+            next = listed.end;
+            known = Some(listed);
+        }
+        let known = known.map(|listed| {
+            name[..listed.name.len()].copy_from_slice(listed.name);
+            (listed.cookie, listed.name.len())
+        });
+        (DirectoryPlace { cookie, next }, known)
+    }
+
+    /// The position after `name`, which is the next entry from `place`.
+    pub(crate) fn after(&self, place: &DirectoryPlace, name: &[u8]) -> i64 {
+        let following = place.cookie.saturating_add(1);
+        let before = self.listed(place.next)
+            .is_some_and(|listed| listed.cookie == following && listed.name == name);
+        if before { following } else { following.max(self.highest.saturating_add(1)) }
+    }
+
+    /// Go on to `cookie`, which [`Self::after`] gave for `name`.
+    pub(crate) fn pass(&mut self, place: &mut DirectoryPlace, cookie: i64, name: &[u8]) {
+        if cookie <= self.highest {
+            place.next = self.listed(place.next).map_or(place.next, |listed| listed.end);
+        } else {
+            self.highest = cookie;
+            self.record(cookie, cookie != place.cookie.saturating_add(1), name);
+            place.next = self.history.len();
+        }
+        place.cookie = cookie;
+    }
+
+    /// Without room the position is lost, as described at [`HISTORY_BYTES`].
+    fn record(&mut self, cookie: i64, starts_run: bool, name: &[u8]) {
+        let size = HISTORY_HEADER + name.len();
+        if self.history.len() + size > HISTORY_BYTES {
+            self.thin_out();
+        }
+        if self.history.len() + size <= HISTORY_BYTES && self.history.try_reserve(size).is_ok() {
+            self.history.extend_from_slice(&cookie.to_le_bytes());
+            self.history.extend_from_slice(&[u8::from(starts_run), name.len() as u8]);
+            self.history.extend_from_slice(name);
+        }
+    }
+
+    /// Nothing can be counted across the start of a run, so all starts stay.
+    fn thin_out(&mut self) {
+        let (mut from, mut to, mut keep) = (0, 0, true);
+        while let Some(ListedName { starts_run, end, .. }) = self.listed(from) {
+            if keep || starts_run {
+                self.history.copy_within(from..end, to);
+                to += end - from;
+            }
+            keep = !keep;
+            from = end;
+        }
+        self.history.truncate(to);
+    }
+
+    /// The call stops at `place`, after `name`.
+    pub(crate) fn stop(&mut self, place: DirectoryPlace, name: &[u8]) {
+        self.last = place;
         self.length = name.len();
-        self.cookie = cookie;
+        self.name[..name.len()].copy_from_slice(name);
     }
 }
 

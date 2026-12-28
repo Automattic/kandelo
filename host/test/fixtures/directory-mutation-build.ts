@@ -9,7 +9,7 @@ if (!directoryMutationKernel && process.env.KANDELO_REQUIRE_DIRECTORY_MUTATION =
 }
 
 export async function createDirectoryMutationFixture() {
-  const program = compileSdkFixture(new URL("./directory-mutation.c", import.meta.url));
+  const program = compileSdkFixture(new URL("./directory-mutation.c", import.meta.url), [], { forkInstrument: true });
   try {
     const fs = KandeloImageFs.create();
     fs.setImageCapacity(64 * 1024 ** 2);

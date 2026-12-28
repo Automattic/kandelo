@@ -8915,6 +8915,134 @@ pub(crate) mod tests {
         assert_eq!(names.len(), 2);
     }
 
+    /// One open directory of a mounted volume. `next` gives the entries of one
+    /// call, each with the position after it.
+    struct OpenDirectory {
+        handle: i64,
+        resume: crate::ofd::DirectoryResume,
+        position: i64,
+    }
+
+    impl OpenDirectory {
+        fn open(path: &[u8]) -> Self {
+            let path = crate::ofd::OfdPath::copy_from(path).unwrap();
+            let handle = open_directory_handle(&path).unwrap();
+            Self { handle, resume: crate::ofd::DirectoryResume::new(), position: 0 }
+        }
+
+        fn next(&mut self, buffer: usize) -> Vec<(Vec<u8>, i64)> {
+            let mut buf = alloc::vec![0u8; buffer];
+            let (written, next, exhausted) =
+                getdents_for_handle(self.handle, &mut buf, self.position, &[], &mut self.resume).unwrap();
+            assert!(written > 0 || exhausted);
+            self.position = next;
+            let mut entries = Vec::new();
+            let mut record = &buf[..written];
+            while !record.is_empty() {
+                let size = u16::from_le_bytes(record[16..18].try_into().unwrap()) as usize;
+                let name = record[19..size].split(|&byte| byte == 0).next().unwrap();
+                entries.push((name.to_vec(), i64::from_le_bytes(record[8..16].try_into().unwrap())));
+                record = &record[size..];
+            }
+            entries
+        }
+
+        fn rest(&mut self) -> Vec<Vec<u8>> {
+            let mut names = Vec::new();
+            loop {
+                let entries = self.next(4096);
+                if entries.is_empty() { return names; }
+                names.extend(entries.into_iter().map(|(name, _)| name));
+            }
+        }
+    }
+
+    fn mount_kifs_directory(entries: usize) {
+        insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
+        mkdir(b"/wide", 0o755, 0, 0).unwrap();
+        for entry in 0..entries {
+            release_handle(create(alloc::format!("/wide/{entry:05}").as_bytes()));
+        }
+        let storage = SharedJournalStorage(Arc::new(Mutex::new(Vec::new())));
+        stage_kifs_v3(storage.clone(), crate::kifs_v3::DEFAULT_VOLUME_BLOCKS, [23; 32], no_bytes()).unwrap();
+        mount_kifs_v3(Box::new(storage), [23; 32]).unwrap();
+    }
+
+    /// `seekdir` to any position that `telldir` gave goes on after the name the
+    /// position belongs to, whatever was removed or added since.
+    #[test]
+    fn kifs_directory_positions_stay_valid_while_the_directory_changes() {
+        let _guard = TestGuard::acquire();
+        mount_kifs_directory(60);
+        let mut random = 0x9e37_79b9u32;
+        let mut below = |limit: usize| {
+            random ^= random << 13;
+            random ^= random >> 17;
+            random ^= random << 5;
+            random as usize % limit
+        };
+        let mut present: alloc::collections::BTreeSet<Vec<u8>> =
+            (0..60).map(|entry| alloc::format!("{entry:05}").into_bytes()).collect();
+        let mut directory = OpenDirectory::open(b"/wide");
+        // Positions, and the name each follows. All real names sort after "..".
+        let mut told = alloc::vec![(2, b"..".to_vec())];
+        assert_eq!(directory.next(48).last().unwrap().1, 2);
+        let mut after = b"..".to_vec();
+        for step in 0..4000 {
+            match below(8) {
+                0 => {
+                    let name = alloc::format!("{:05}", below(60)).into_bytes();
+                    if present.remove(&name) { unlink(&[b"/wide/", &name[..]].concat()).unwrap(); }
+                }
+                1 => {
+                    let name = alloc::format!("{:05}", below(60)).into_bytes();
+                    if present.insert(name.clone()) { release_handle(create(&[b"/wide/", &name[..]].concat())); }
+                }
+                2 => {
+                    let (position, name) = told[below(told.len())].clone();
+                    directory.position = position;
+                    after = name;
+                }
+                _ => {
+                    let entries = directory.next(32 * (1 + below(5)));
+                    let expected: Vec<_> =
+                        present.iter().filter(|name| **name > after).take(entries.len().max(1)).cloned().collect();
+                    let names: Vec<_> = entries.iter().map(|(name, _)| name.clone()).collect();
+                    assert_eq!(names, expected, "step {step}, after {after:?}");
+                    if let Some((name, position)) = entries.last() {
+                        assert_eq!(*position, directory.position);
+                        after = name.clone();
+                    }
+                    told.extend(entries.into_iter().map(|(name, position)| (position, name)));
+                }
+            }
+        }
+        release_handle(directory.handle);
+    }
+
+    #[test]
+    fn kifs_directory_positions_count_entries_where_too_many_names_were_listed() {
+        let _guard = TestGuard::acquire();
+        let entries = 6_000;
+        mount_kifs_directory(entries);
+        let mut directory = OpenDirectory::open(b"/wide");
+        assert_eq!(directory.rest().len(), entries + 2);
+        // The directory did not change, so counting is exact.
+        for entry in [0, 1, 777, 3_001, 5_998, entries - 1] {
+            directory.position = entry as i64 + 2;
+            assert_eq!(directory.next(32)[0].0, alloc::format!("{entry:05}").as_bytes());
+        }
+        // After removals every name that is left is still listed once.
+        for entry in (0..entries).step_by(2) {
+            unlink(alloc::format!("/wide/{entry:05}").as_bytes()).unwrap();
+        }
+        directory.position = 0;
+        assert_eq!(directory.rest().len(), entries / 2 + 2);
+        directory.position = 0;
+        assert_eq!(directory.rest().len(), entries / 2 + 2);
+        release_handle(directory.handle);
+    }
+
     #[test]
     fn getdents64_virtual_cookies_survive_real_root_mutation() {
         let _guard = TestGuard::acquire();

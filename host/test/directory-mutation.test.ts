@@ -7,11 +7,11 @@ import { createDirectoryMutationFixture, directoryMutationKernel } from "./fixtu
 import { readRustCompilerJob as readGuestJob } from "./fixtures/rust-guest-job";
 
 describe.skipIf(!directoryMutationKernel)("Directory cookies during mutation", () => {
-  it("moves and deletes every entry and seeks after unlink on persistent rootfs and tmpfs", async () => {
+  it.each(["a saved computer", "a boot image"])("moves and deletes every entry and seeks after unlink on %s and tmpfs", async (root) => {
     const fixture = await createDirectoryMutationFixture();
     const directory = mkdtempSync(join(tmpdir(), "kandelo-directory-mutation-"));
     const host = new NodeKernelHost({ rootfsImage: fixture.image,
-      experimentalResizablePersistencePath: join(directory, "journal") });
+      ...(root === "a saved computer" ? { experimentalResizablePersistencePath: join(directory, "computer") } : {}) });
     try {
       await host.init(Uint8Array.from(readFileSync(directoryMutationKernel!)).buffer);
       const command = await host.spawnFromVfs("/usr/bin/directory-mutation", ["directory-mutation"], {
