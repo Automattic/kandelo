@@ -1971,7 +1971,7 @@ pub extern "C" fn kernel_net_gateway_module32_len() -> u32 {
     NET_GATEWAY_MODULE32.len() as u32
 }
 
-/// The wasm32 reader of Wasm files (`crates/wasm-artifact`), built and checked
+/// The wasm32 reader of Wasm files (`crates/wasm-reader`), built and checked
 /// by this crate's build script. A JavaScript host learns from it what it has
 /// to know of a program before it links it (`wasm_posix_shared::wasm_reader`).
 static WASM_READER_MODULE32: &[u8] = include_bytes!(env!("KANDELO_WASM_READER32_WASM"));

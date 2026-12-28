@@ -2410,7 +2410,7 @@ pub mod retirement {
     );
 }
 
-/// The reader of Wasm files as a Wasm module (`crates/wasm-artifact`,
+/// The reader of Wasm files as a Wasm module (`crates/wasm-reader`,
 /// `src/module_abi.rs`), which the kernel embeds and the JavaScript hosts
 /// instantiate on a private memory. Its functions take and return i32.
 pub mod wasm_reader {

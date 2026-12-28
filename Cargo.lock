@@ -2510,11 +2510,9 @@ dependencies = [
 name = "wasm-artifact"
 version = "0.1.0"
 dependencies = [
- "dlmalloc",
  "serde",
  "serde_json",
  "wasm-posix-program-abi",
- "wasm-posix-shared",
  "wasmparser 0.247.0",
  "wat",
 ]
@@ -2593,6 +2591,15 @@ name = "wasm-posix-shared"
 version = "0.1.0"
 dependencies = [
  "wasm-posix-program-abi",
+]
+
+[[package]]
+name = "wasm-reader"
+version = "0.1.0"
+dependencies = [
+ "dlmalloc",
+ "wasm-artifact",
+ "wasm-posix-shared",
 ]
 
 [[package]]

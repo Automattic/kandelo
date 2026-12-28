@@ -8,8 +8,10 @@ inputs = [
     "Cargo.lock",
     "cargo:kandelo",
     "cargo:kandelo-syscall-submit",
+    "cargo:kandelo-wasi",
     "cargo:fork-resume",
     "cargo:kandelo-net",
+    "cargo:wasm-reader",
     # [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP]
     "cargo:retirement-checks",
 ]

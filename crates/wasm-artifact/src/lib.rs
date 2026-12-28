@@ -12,7 +12,7 @@
 //! format drift: an artifact can then pass the gate that ran and fail the one
 //! that did not. So this crate is `no_std + alloc`, and answers all of them.
 //! JavaScript reaches it as a Wasm module that the kernel carries
-//! (`module_abi.rs`, [`host_facts`]).
+//! (`crates/wasm-reader`, [`host_facts`]).
 //!
 //! One reader is left beside it:
 //! `crates/fork-instrument/src/contract_inventory.rs` counts for the
