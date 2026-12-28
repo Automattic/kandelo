@@ -59,8 +59,8 @@ struct HostFile {
 }
 
 struct HostFiles(core::cell::RefCell<Vec<HostFile>>);
-// SAFETY: only the kernel Worker works with files of host directories, one
-// kernel entry at a time.
+// SAFETY: one kernel entry runs at a time; an in-thread one holds the kernel
+// lock.
 #[cfg(not(test))]
 unsafe impl Sync for HostFiles {}
 #[cfg(not(test))]

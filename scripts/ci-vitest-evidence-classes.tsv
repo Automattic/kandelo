@@ -87,6 +87,7 @@ host/test/dev-fd-stat.test.ts	prepared-product
 host/test/dinit-image-helpers.test.ts	prepared-product
 host/test/direct-doorbell.test.ts	source-only
 host/test/direct-file-reads.test.ts	prepared-product
+host/test/direct-host-files.test.ts	prepared-product
 host/test/direct-host-lookups.test.ts	prepared-product
 host/test/direct-kernel-received-memory.test.ts	source-only
 host/test/direct-kernel-release.test.ts	source-only
@@ -233,6 +234,7 @@ host/test/host-bindings.test.ts	source-only
 host/test/host-diagnostic-routing.test.ts	source-only
 host/test/host-directories.test.ts	source-only
 host/test/host-file-guest.test.ts	prepared-product
+host/test/host-file-table.test.ts	source-only
 host/test/host-mount-at-tmp.test.ts	prepared-product
 host/test/host-owned-process-reap.test.ts	prepared-product
 host/test/host-process-pointer-width.test.ts	source-only

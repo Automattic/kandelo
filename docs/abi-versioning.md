@@ -5454,3 +5454,17 @@ too (`wr_library`): all that the JavaScript dynamic linker asks of a library, an
 the record that libc reads of it before it maps it.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 162
+
+An in-thread kernel opens, reads, writes, `fstat`s and closes files in host
+directories through its own Worker's `host_openat`, `host_pread`,
+`host_pwrite`, `host_fstat` and `host_close`. It does so for file handles in
+two ranges that every Worker of the machine knows
+(`direct_entry::HOST_FILES_OF_PROGRAMS` to `HOST_FILES_END`): files that a
+program's Worker opened, and files that the kernel Worker opened, which only
+the kernel Worker closes. An import that answers `ENOSYS` leaves the call to
+the kernel Worker, so a host that serves none of this works as before. See
+[Host directories](in-thread-kernel.md#host-directories).
+
+Programs keep ABI 56. Rebuild the kernel and host together.

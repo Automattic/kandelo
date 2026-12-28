@@ -205,6 +205,8 @@ export interface HostFiles {
    * does (direct/host-lookup-imports.ts).
    */
   lookupRoots?(): readonly HostMountRoot[];
+  /** The files of those directories that every Worker can use (vfs/host-file-table.ts). */
+  readonly openFiles?: SharedArrayBuffer;
 
   /**
    * Open one component relative to a directory handle. `O_DIRECTORY` yields

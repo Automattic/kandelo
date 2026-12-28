@@ -350,11 +350,10 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
   }
 
   // On a host directory the lock table is still the kernel's, so the same
-  // calls run in the Worker, except the two that need the host: a SEEK_END
-  // range (the file's size is in host storage) and a blocking request that
-  // conflicts, whose wait could end in the host file's last close. Those
-  // four take the channel: the two SEEK_END calls and the two waits.
-  it("runs advisory locks on a host-directory file in the Worker, except the waits and SEEK_END", async () => {
+  // calls run in the Worker, except a blocking request that conflicts: the
+  // kernel Worker opened the file, to create it, and the wait could end in
+  // the file's last close. The two waits take the channel.
+  it("runs advisory locks on a host-directory file in the Worker, except the waits", async () => {
     const hostPath = mkdtempSync(join(tmpdir(), "kandelo-direct-locks-"));
     const fs = KandeloImageFs.create();
     fs.mkdir("/bin", 0o755);
@@ -374,8 +373,8 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
       expect(await exit, stderr).toBe(0);
       expect(stdout, stderr).toBe("ok\n");
       const counts = await host.getDirectSyscallCounts();
-      expect(counted(counts, ABI_SYSCALLS.Fcntl), JSON.stringify(counts)).toMatchObject({ fallback: 4 });
-      expect(counted(counts, ABI_SYSCALLS.Fcntl).direct, JSON.stringify(counts)).toBeGreaterThanOrEqual(lockCalls.fcntl - 4);
+      expect(counted(counts, ABI_SYSCALLS.Fcntl), JSON.stringify(counts)).toMatchObject({ fallback: 2 });
+      expect(counted(counts, ABI_SYSCALLS.Fcntl).direct, JSON.stringify(counts)).toBeGreaterThanOrEqual(lockCalls.fcntl - 2);
       expect(counted(counts, ABI_SYSCALLS.Flock), JSON.stringify(counts)).toMatchObject({ fallback: 0 });
       expect(counted(counts, ABI_SYSCALLS.Flock).direct, JSON.stringify(counts)).toBeGreaterThanOrEqual(lockCalls.flock);
     } finally {

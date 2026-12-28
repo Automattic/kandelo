@@ -5,6 +5,7 @@ export type { ProcessGenerationEvent } from "./process-generation-observation";
 import { DEFAULT_KERNEL_MAX_PAGES } from "./constants";
 import { exchangeByteLimit } from "./exchange-controller";
 import { MachineHost, type MachineHostOptions } from "./machine-host";
+import { HostFileTable } from "./vfs/host-file-table";
 /**
  * NodeKernelHost — Main-thread proxy that communicates with a dedicated
  * kernel worker_thread via messages. The kernel worker owns the Wasm
@@ -21,7 +22,7 @@ import { MachineHost, type MachineHostOptions } from "./machine-host";
  */
 import type { ImageBuildDeterminism, MachineUsage } from "./types";
 import { isImageIntegrity, type ImageIntegrity } from "./vfs/image-integrity";
-import { existsSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { join, dirname, isAbsolute } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -44,7 +45,7 @@ import type {
 import { createOwnedJobLifetime } from "./owned-job-lifetime";
 import type { HttpRequest, HttpResponse } from "./networking/in-kernel-http";
 import { compiledWorkerEntryIsCurrent } from "./compiled-worker-entry";
-import { nodeCompiledWorkerExecArgv } from "./worker-adapter";
+import { nodeCompiledWorkerExecArgv, SHARED_DESCRIPTORS } from "./worker-adapter";
 import {
   copyClosedLazyAssets,
   type ClosedLazyAsset,
@@ -286,6 +287,7 @@ export interface SpawnOptions {
 export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
   protected readonly hostName = "NodeKernelHost";
   private worker!: NodeThreadWorker;
+  private readonly openHostFiles = new HostFileTable();
   /**
    * The Worker supervisor, the kernel Worker's sibling: it owns every
    * process and pthread Worker, so it sees one die even while the kernel
@@ -379,7 +381,7 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
     }
     const observationRealm = ++this.processGenerationRealm;
     this.worker = spawnHostWorkerThread();
-    const supervisor = spawnHostWorkerThread("node-worker-supervisor-entry");
+    const supervisor = spawnHostWorkerThread("node-worker-supervisor-entry", SHARED_DESCRIPTORS);
     this.supervisor = supervisor;
     const supervisorChannel = new NodeMessageChannel();
     supervisor.postMessage(
@@ -569,6 +571,7 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
           rootfsLazyAssetDirectory: this.options.rootfsLazyAssetDirectory,
           rootfsLazyAssets,
           rootfsLazyAssetSources: this.options.rootfsLazyAssetSources?.slice(),
+          openHostFiles: this.openHostFiles.memory,
           extraMounts: this.options.extraMounts?.map(({ seedFromImage: _seed, ...mount }) => mount),
           sessionSeedTrees,
           enableTcpNetwork: this.options.enableTcpNetwork,
@@ -816,6 +819,8 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
       worker.terminate(),
       supervisor?.terminate(),
     ]).then(([code]) => code).finally(() => {
+      // Node closes what the kernel Worker opened, but not these.
+      for (const fd of this.openHostFiles.ofPrograms()) closeSync(fd);
       if (this.worker === worker) {
         this.workerStarted = false;
         this.initialized = false;
@@ -831,6 +836,11 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
     if ("watch:import" in msg || "watch:require" in msg) return;
     if (this.handleSharedMessage(msg, observationRealm)) return;
     switch (msg.type) {
+      case "close_host_file": {
+        const fd = this.openHostFiles.close(msg.handle);
+        if (fd !== undefined) closeSync(fd);
+        break;
+      }
       case "ready":
       case "init_error":
         // The temporary init listener resolves readiness. The permanent
@@ -946,7 +956,7 @@ export function resolveRootfsArtifact(
   );
 }
 
-function spawnHostWorkerThread(entry = "node-kernel-worker-entry"): NodeThreadWorker {
+function spawnHostWorkerThread(entry = "node-kernel-worker-entry", options: import("node:worker_threads").WorkerOptions = {}): NodeThreadWorker {
   const entryTs = join(MODULE_DIR, entry + ".ts");
   const entryJs = join(MODULE_DIR, entry + ".js");
   const distJs = entryTs.replace(/\/src\/([^/]+)\.ts$/, "/dist/$1.js");
@@ -954,11 +964,13 @@ function spawnHostWorkerThread(entry = "node-kernel-worker-entry"): NodeThreadWo
   // Check for compiled .js version first (much faster startup)
   if (compiledWorkerEntryIsCurrent(entryTs, distJs)) {
     return new NodeThreadWorker(distJs, {
+      ...options,
       execArgv: nodeCompiledWorkerExecArgv(),
     });
   }
   if (compiledWorkerEntryIsCurrent(entryTs, entryJs)) {
     return new NodeThreadWorker(entryJs, {
+      ...options,
       execArgv: nodeCompiledWorkerExecArgv(),
     });
   }
@@ -973,7 +985,7 @@ function spawnHostWorkerThread(entry = "node-kernel-worker-entry"): NodeThreadWo
     `register();`,
     `await import('${entryUrl}');`,
   ].join("\n");
-  return new NodeThreadWorker(bootstrap, { eval: true });
+  return new NodeThreadWorker(bootstrap, { ...options, eval: true });
 }
 
 /** Copy the option, refusing values the kernel's 64-bit words cannot carry. */

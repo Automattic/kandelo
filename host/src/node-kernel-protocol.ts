@@ -102,6 +102,8 @@ export interface InitMessage {
   rootfsLazyAssets?: ClosedLazyAsset[];
   /** Other addresses for lazy files of this rootfs; nothing else is fetched. */
   rootfsLazyAssetSources?: ClosedLazyAssetSource[];
+  /** The table of the machine's open host files (vfs/host-file-table.ts). */
+  openHostFiles: SharedArrayBuffer;
   extraMounts?: Array<{
     mountPoint: string;
     hostPath: string;
@@ -191,4 +193,8 @@ export type KernelToMainMessage =
   | ExitMessage
   | StdoutMessage
   | StderrMessage
-  | PtyOutputMessage;
+  | PtyOutputMessage
+  | CloseHostFileMessage;
+
+/** The kernel closed a file that a program's Worker opened (`ProgramFiles.close`). */
+export interface CloseHostFileMessage { type: "close_host_file"; handle: number; }

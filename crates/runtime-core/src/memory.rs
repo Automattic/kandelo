@@ -3958,7 +3958,8 @@ impl SharedMappingTable {
     }
 
     /// Whether a file of the kernel's own is mapped, whose descriptor I/O can
-    /// run in a process's own Worker. That of host files never does. Handles of
+    /// run in a process's own Worker. That of host files does not while one is
+    /// mapped (`eligible` in crates/kernel/src/wasm_api/direct.rs). Handles of
     /// the kernel's own files are negative, so they come first.
     pub fn has_kernel_file_backings(&self) -> bool {
         self.fence_handles.first_key().is_some_and(|&handle| !crate::kernel_file_mapping::is_host_file(handle))

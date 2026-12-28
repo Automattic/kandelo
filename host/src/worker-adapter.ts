@@ -148,6 +148,15 @@ export function nodeWorkerStackSizeMb(
   return parsed;
 }
 
+/**
+ * WHY for programs' Workers: a file one opens in a host directory belongs to
+ * the kernel, which other processes may share it with. Node would close it
+ * with the Worker, and warn when another Worker closes it before. The Worker
+ * supervisor, which starts them, needs this too: a Worker cannot opt out if
+ * the one that starts it has not.
+ */
+export const SHARED_DESCRIPTORS = { trackUnmanagedFds: false } as const;
+
 /** @internal Exported so tests can verify resource-limit composition. */
 export function nodeWorkerOptions(
   workerData: unknown,
@@ -498,6 +507,7 @@ export class NodeWorkerAdapter implements WorkerAdapter {
       return new Worker(
         NODE_WORKER_CODE_BOOTSTRAP,
         nodeWorkerOptions({ ...NODE_WORKER_INIT_BY_MESSAGE, code }, {
+          ...SHARED_DESCRIPTORS,
           eval: true,
           execArgv: nodeCompiledWorkerExecArgv(),
         }),
@@ -513,6 +523,7 @@ export class NodeWorkerAdapter implements WorkerAdapter {
       return new Worker(
         compiledEntry,
         nodeWorkerOptions(workerDataValue, {
+          ...SHARED_DESCRIPTORS,
           execArgv: nodeCompiledWorkerExecArgv(),
         }),
       );
@@ -532,7 +543,7 @@ export class NodeWorkerAdapter implements WorkerAdapter {
 
     return new Worker(
       bootstrap,
-      nodeWorkerOptions(workerDataValue, { eval: true }),
+      nodeWorkerOptions(workerDataValue, { ...SHARED_DESCRIPTORS, eval: true }),
     );
   }
 }

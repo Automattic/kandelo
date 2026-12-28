@@ -236,14 +236,17 @@ function copyKernelBytes(memory: WebAssembly.Memory, address: number, bytes: num
 }
 const isNode = typeof process !== "undefined" && !!process.versions?.node;
 
-/** The kernel imports that look names up in host directories. */
+/** The kernel imports that look names up in host directories and use files there. */
 export interface HostLookupImports {
-  host_openat(dir: bigint, name: number, nameLength: number): bigint;
+  host_openat(dir: bigint, name: number, nameLength: number, flags: number): bigint;
   host_close(handle: bigint): number;
   host_fstatat(dir: bigint, name: number, nameLength: number, flags: number, stat: number): number;
   host_lstat_components(
     dir: bigint, names: number, namesLength: number, stats: number, statsLength: number, outcome: number): number;
   host_readlinkat(dir: bigint, name: number, nameLength: number, target: number, targetLength: number): number;
+  host_pread(handle: bigint, buffer: number, length: number, offsetLow: number, offsetHigh: number): number;
+  host_pwrite(handle: bigint, buffer: number, length: number, offsetLow: number, offsetHigh: number): number;
+  host_fstat(handle: bigint, stat: number): number;
 }
 /** The kernel memory a host import was lent, one checked range at a time. */
 export interface LentKernelMemory {
@@ -252,11 +255,12 @@ export interface LentKernelMemory {
   /** Copy `bytes` to `pointer`, or return false and write nothing. */
   write(pointer: number, bytes: Uint8Array): boolean;
 }
-type HostLookupImportsFactory = (kernel: LentKernelMemory, roots: readonly HostMountRoot[]) => HostLookupImports;
+type HostLookupImportsFactory = (
+  kernel: LentKernelMemory, roots: readonly HostMountRoot[], openFiles?: SharedArrayBuffer) => HostLookupImports;
 let hostLookupImports: HostLookupImportsFactory | null = null;
 
 /**
- * Let this Worker's in-thread kernel look names up in host directories.
+ * Let this Worker's in-thread kernel use host directories.
  * WHY a call: the Node Worker entry makes it, so that the browser's bundle
  * contains nothing of it.
  */
@@ -436,7 +440,7 @@ interface KernelInstance {
    */
   bind(
     unsupportedImports: Map<string, number>,
-    attachment: Pick<DirectKernelAttachment, "clock" | "hostRoots">,
+    attached: Pick<DirectKernelAttachment, "clock" | "hostRoots" | "hostFiles">,
     mappings: GuestMappings,
   ): void;
 }
@@ -509,6 +513,7 @@ function instantiateKernel(source: DirectKernelPreparation): KernelInstance {
   let timeOrigin = 0;
   let mappings: GuestMappings | null = null;
   let hostRoots: readonly HostMountRoot[] | undefined;
+  let hostFiles: SharedArrayBuffer | undefined;
   let hostLookups: HostLookupImports | undefined;
   const readKernel = (pointer: number, length: number): Uint8Array | undefined => {
     const start = checkedKernelRange(memory, pointer, length);
@@ -520,13 +525,13 @@ function instantiateKernel(source: DirectKernelPreparation): KernelInstance {
     return start >= 0;
   };
   /**
-   * A host lookup, or `ENOSYS` where this Worker serves none: the kernel then
-   * leaves the call to the kernel Worker (`host_lookup` in
+   * What a host directory import answers, or `ENOSYS` where this Worker serves
+   * none: the kernel then leaves the call to the kernel Worker (`host_lookup` in
    * crates/kernel/src/wasm_api.rs).
    */
   const lookUp = <T>(refused: T, run: (imports: HostLookupImports) => T): T => {
     if (hostRoots === undefined || hostLookupImports === null) return refused;
-    return run(hostLookups ??= hostLookupImports({ read: readKernel, write: writeKernel }, hostRoots));
+    return run(hostLookups ??= hostLookupImports({ read: readKernel, write: writeKernel }, hostRoots, hostFiles));
   };
   const unsupported = (name: string): void => {
     const count = (unsupportedImports.get(name) ?? 0) + 1;
@@ -615,6 +620,12 @@ function instantiateKernel(source: DirectKernelPreparation): KernelInstance {
       lookUp(-ENOSYS, (host) => host.host_lstat_components(...call)),
     host_readlinkat: (...call: Parameters<HostLookupImports["host_readlinkat"]>) =>
       lookUp(-ENOSYS, (host) => host.host_readlinkat(...call)),
+    host_pread: (...call: Parameters<HostLookupImports["host_pread"]>) =>
+      lookUp(-ENOSYS, (host) => host.host_pread(...call)),
+    host_pwrite: (...call: Parameters<HostLookupImports["host_pwrite"]>) =>
+      lookUp(-ENOSYS, (host) => host.host_pwrite(...call)),
+    host_fstat: (...call: Parameters<HostLookupImports["host_fstat"]>) =>
+      lookUp(-ENOSYS, (host) => host.host_fstat(...call)),
     host_kernel_wake: () => unsupported("host_kernel_wake"),
     host_kernel_alarm: () => unsupported("host_kernel_alarm"),
     // [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] A thread asleep in
@@ -650,10 +661,11 @@ function instantiateKernel(source: DirectKernelPreparation): KernelInstance {
     kernelId,
     instance,
     slots: script?.slots ?? slotsExports.table as WebAssembly.Table,
-    bind(map, { clock, hostRoots: roots }, guest) {
+    bind(map, attached, guest) {
       unsupportedImports = map;
-      hostRoots = roots;
+      ({ hostRoots, hostFiles } = attached);
       mappings = guest;
+      const { clock } = attached;
       const { realtimeMinusMonotonicNs } = clock;
       realtimeNs = clock.realtime
         ? realtimeClockReader(clock.realtime)
@@ -748,8 +760,8 @@ function instantiateAndAttach(
   // for the kernel this traps, before any lock is taken.
   (bound.instance.exports.kernel_direct_reserve_stack as (small: number) => void)(SMALL_STACK);
   bindGuestBridge(bound.slots, memory, growGate, pid, processMemory, ptrWidth);
-  const { clock, hostRoots } = attachment;
-  bound.bind(unsupportedImports, { clock, hostRoots }, mappings);
+  const { clock, hostRoots, hostFiles } = attachment;
+  bound.bind(unsupportedImports, { clock, hostRoots, hostFiles }, mappings);
   const kernel = bound.instance.exports as Record<string, unknown>;
   const stackPointer = kernel.__stack_pointer as WebAssembly.Global;
   const initTls = kernel.__wasm_init_tls as (p: number) => void;

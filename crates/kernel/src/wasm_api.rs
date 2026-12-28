@@ -593,7 +593,7 @@ impl HostIO for WasmHostIO {
         let (offset_lo, offset_hi) = split_i64_words(offset);
         let result =
             unsafe { host_pread(handle, buf.as_mut_ptr(), capacity, offset_lo, offset_hi) };
-        checked_host_transfer_result(result, buf.len())
+        host_lookup(checked_host_transfer_result(result, buf.len()))
     }
 
     fn fetch_deferred(&mut self, uri: &[u8], buf: &mut [u8], offset: u64, size: u64) -> Result<usize, Errno> {
@@ -713,17 +713,14 @@ impl HostIO for WasmHostIO {
         let capacity = checked_host_buffer_len(buf.len())?;
         let (offset_lo, offset_hi) = split_i64_words(offset);
         let result = unsafe { host_pwrite(handle, buf.as_ptr(), capacity, offset_lo, offset_hi) };
-        checked_host_transfer_result(result, buf.len())
+        host_lookup(checked_host_transfer_result(result, buf.len()))
     }
 
     fn host_fstat(&mut self, handle: i64) -> Result<WasmStat, Errno> {
-        // An in-thread path call gets here through `/proc/self/exe` when the
-        // host launched the program from bytes it holds.
-        host_storage()?;
         let mut stat = host_stat_buffer();
         let stat_ptr = &mut stat as *mut WasmStat as *mut u8;
         let result = unsafe { host_fstat(handle, stat_ptr) };
-        i32_to_result(result)?;
+        host_lookup(i32_to_result(result))?;
         Ok(crate::file_metadata::complete_host_stat(stat))
     }
 
@@ -734,13 +731,19 @@ impl HostIO for WasmHostIO {
         flags: u32,
         mode: u32,
     ) -> Result<i64, Errno> {
-        // The handle outlives the call, and only the kernel Worker's host
-        // side can hold it.
+        // A program's thread opens files to read them. A directory's cursor
+        // is the kernel Worker's, and so is anything that changes a file by
+        // opening it.
         #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
-        direct::leave_to_kernel_worker()?;
+        {
+            use wasm_posix_shared::flags::{O_ACCMODE, O_CREAT, O_DIRECTORY, O_RDONLY, O_TRUNC};
+            if flags & (O_CREAT | O_DIRECTORY | O_TRUNC) != 0 || flags & O_ACCMODE != O_RDONLY {
+                direct::leave_to_kernel_worker()?;
+            }
+        }
         let result =
             unsafe { host_openat(dir, name.as_ptr(), name.len() as u32, flags, mode) };
-        checked_host_i64_result(result)
+        host_lookup(checked_host_i64_result(result))
     }
 
     fn host_open_step(&mut self, dir: i64, name: &[u8]) -> Result<i64, Errno> {
@@ -2302,10 +2305,12 @@ fn host_storage() -> Result<(), Errno> {
     Ok(())
 }
 
-/// The result of a lookup in a host directory. An in-thread call asks its own
-/// Worker's host side, which answers `ENOSYS` where only the kernel Worker's
-/// can look names up; the call then runs there. A lookup changes nothing, so
-/// nothing is undone.
+/// The result of a lookup in a host directory, or of using a file in one. An
+/// in-thread call asks its own Worker's host side, which answers `ENOSYS`,
+/// before it does anything, where only the kernel Worker's can do this. The
+/// call then runs there. It has changed nothing by then: a transfer is the
+/// first change its call makes, and one that is refused is refused at once,
+/// since what decides it changes only under the kernel lock.
 fn host_lookup<T>(result: Result<T, Errno>) -> Result<T, Errno> {
     #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
     if matches!(result, Err(Errno::ENOSYS)) {

@@ -29,7 +29,11 @@ use core::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use crate::kernel_sync::{Futex, KernelLock, TimedFutex, WakeWord, WasmFutex, DEFAULT_SPINS};
 use crate::socket::StreamPipes;
 use runtime_core::direct_sleep::{DirectSleep, SleepStep};
+use runtime_core::memory::{descriptor_fence_for, DescriptorFence};
 use runtime_core::sleepq::{self, WaitChannel};
+use wasm_posix_shared::direct_entry::{
+    HOST_FILES_END, HOST_FILES_OF_PROGRAMS, HOST_FILES_OF_WORKER,
+};
 use wasm_posix_shared::{channel, socket::{IP_MULTICAST_IF, IPPROTO_IP}, Syscall};
 
 #[link(wasm_import_module = "env")]
@@ -949,6 +953,12 @@ enum FdKind {
     /// kernel Worker fills it (`reruns_on_channel`). A write may need storage
     /// after it has changed the file, so writes take the channel.
     RootfsFile,
+    /// A regular file in a host directory, by a handle this Worker's host
+    /// side knows (`direct_entry::HOST_FILES_OF_PROGRAMS`). `closable` says
+    /// whether it can close the file too.
+    HostFile {
+        closable: bool,
+    },
     /// A kernel pipe (also FIFOs); carries the pipe index.
     Pipe(u32),
     /// A connected stream socket whose two directions are kernel pipes: an
@@ -989,6 +999,9 @@ fn ofd_kind(proc: &Process, ofd: &crate::ofd::OpenFileDesc) -> FdKind {
         // the kernel Worker's host imports.
         FileType::Regular if crate::tmpfs::is_kernel_data_file_handle(ofd.host_handle) => FdKind::KernelFile,
         FileType::Regular if crate::rootfs::is_rootfs_file_handle(ofd.host_handle) => FdKind::RootfsFile,
+        FileType::Regular if (HOST_FILES_OF_PROGRAMS..HOST_FILES_END).contains(&ofd.host_handle) => {
+            FdKind::HostFile { closable: ofd.host_handle < HOST_FILES_OF_WORKER }
+        }
         FileType::Socket => stream_kind(proc, ofd),
         FileType::EventFd => FdKind::EventFd((-(ofd.host_handle + 1)) as u32),
         _ => FdKind::Other,
@@ -1120,6 +1133,9 @@ fn transfer_eligible(
             (here && !(direction == Transfer::Receive && carries_rights(recv))).then_some(guest_io)
         }
         FdKind::RootfsFile => (nr == SYS_READ && reads_here(ofd)).then_some(guest_io),
+        FdKind::HostFile { .. } => (matches!(nr, SYS_READ | SYS_READV)
+            || (matches!(nr, SYS_WRITE | SYS_WRITEV) && !appends(ofd)))
+        .then_some(guest_io),
         FdKind::Listener(_) => accepts(nr).then_some(false),
         FdKind::Other => None,
     }
@@ -1295,16 +1311,17 @@ fn register_readiness(t: &DirectThread, proc: &Process, nr: u32, args: &[i64; 6]
             FdKind::EventFd(idx) => register(WaitChannel::EventFd(idx)),
             FdKind::Listener(token) => register(WaitChannel::Accept(token)),
             // Always ready, or never for the events asked for.
-            FdKind::KernelFile | FdKind::RootfsFile | FdKind::Other => {}
+            FdKind::KernelFile | FdKind::RootfsFile | FdKind::HostFile { .. } | FdKind::Other => {}
         }
         true
     });
 }
 
 /// Whether the last close of a descriptor of `kind` needs no host import,
-/// now or later. True for a tmpfs file in kernel memory, a kernel pipe, an
-/// eventfd, a connected stream socket with no descriptors in flight in either
-/// direction, and a rootfs file whose changes are all in kernel memory.
+/// now or later, but one this Worker serves. True for a tmpfs file in kernel
+/// memory, a kernel pipe, an eventfd, a connected stream socket with no
+/// descriptors in flight in either direction, a rootfs file whose changes are
+/// all in kernel memory, and a file in a host directory that a program opened.
 /// On a KIFS root the last close of a file that has been unlinked by then
 /// reclaims its blocks.
 fn closes_here(kind: FdKind) -> bool {
@@ -1314,6 +1331,7 @@ fn closes_here(kind: FdKind) -> bool {
         // when the peer is already gone.
         FdKind::Stream(StreamPipes { recv, send }) => !carries_rights(recv) && !carries_rights(send),
         FdKind::RootfsFile => !crate::rootfs::is_kifs_root(),
+        FdKind::HostFile { closable } => closable,
         FdKind::Listener(_) | FdKind::Other => false,
     }
 }
@@ -1324,6 +1342,7 @@ fn fstats_here(kind: FdKind) -> bool {
     match kind {
         FdKind::KernelFile => true,
         FdKind::RootfsFile => true,
+        FdKind::HostFile { .. } => true,
         FdKind::Pipe(_)
         | FdKind::Stream(_)
         | FdKind::EventFd(_)
@@ -1335,6 +1354,12 @@ fn fstats_here(kind: FdKind) -> bool {
 /// Whether reads of the rootfs file `ofd` run here.
 fn reads_here(ofd: &crate::ofd::OpenFileDesc) -> bool {
     crate::rootfs::reads_through_page_cache(ofd.host_handle)
+}
+
+/// Whether writes through `ofd` append. Only the kernel Worker's host side has
+/// the descriptor that does so in one step with other programs on the host.
+fn appends(ofd: &crate::ofd::OpenFileDesc) -> bool {
+    ofd.status_flags() & wasm_posix_shared::flags::O_APPEND != 0
 }
 
 /// Whether `ofd` is a tmpfs or rootfs directory, whose position is kernel
@@ -1523,13 +1548,13 @@ fn eligible(t: &DirectThread, nr: u32, args: &[i64; 6], retry_token: i64) -> Opt
     // syscall boundary: `MAP_SHARED` mappings, except those of the caller's own
     // group, and SysV attachments. When all of an ordinary process's mappings
     // are anonymous this Worker does that itself (`sync_shared_memory`); the
-    // kernel Worker does the rest. A file of the kernel's own that another
-    // process maps needs the descriptor fence, which reads other processes'
-    // memory.
+    // kernel Worker does the rest. A call that uses a file another process may
+    // map needs the descriptor fence, which reads other processes' memory.
     let mirrors = unsafe { crate::memory::global_shared_mapping_table() };
     if (proc.memory.needs_shared_mapping_step(group) && (grouped || !proc.memory.shared_mappings_are_anonymous()))
         || mirrors.sysv_mapping_count_for(pid) != 0
         || mirrors.has_kernel_file_backings()
+        || (mirrors.has_file_backings() && descriptor_fence_for(nr, args) != DescriptorFence::None)
     {
         return None;
     }
@@ -1563,6 +1588,9 @@ fn eligible(t: &DirectThread, nr: u32, args: &[i64; 6], retry_token: i64) -> Opt
         SYS_PREAD | SYS_PWRITE => match fd_kind(proc, args[0] as i32) {
             FdKind::KernelFile => Some(true),
             FdKind::RootfsFile => (nr == SYS_PREAD && fd_ofd(proc, args[0] as i32).is_some_and(reads_here)).then_some(true),
+            FdKind::HostFile { .. } => {
+                (nr == SYS_PREAD || fd_ofd(proc, args[0] as i32).is_some_and(|ofd| !appends(ofd))).then_some(true)
+            }
             _ => None,
         },
         SYS_FCNTL if fcntl_lock_command(args[1] as u32) => lock_eligible(table, proc, args[0] as i32, grouped, || {
