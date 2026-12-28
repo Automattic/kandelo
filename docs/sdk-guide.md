@@ -737,6 +737,8 @@ about 5 KB, compressed, to a program that can load libraries.
   the program with `-Wl,-u,<symbol>`.
 
 `packages/registry/libc-shared` builds it from the same sources as `libc.a`.
+Its `compile-objects.sh` lists the source files that only a program can have,
+and the symbols that `libc.so` may need from one.
 
 ##### libc++.so
 

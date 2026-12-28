@@ -40,6 +40,7 @@ CHECK_NAMES = {
     "host": "Type-check the JavaScript host",
     "host-boundary": "Check that each thing the kernel needs from its host has a reason",
     "image-size": "Check what the file list of an image costs",
+    "libc-shared": "Check what libc.so needs from a program",
     "package-inputs": "Validate package TOML",
     "proxy-unit": "Run CORS proxy unit tests",
     "rust": "Check or test affected Rust crates",
@@ -77,6 +78,23 @@ TEST_CLASSES_PATHS = {
     "scripts/check-vitest-evidence-classes.sh",
     "scripts/ci-pr-check.sh",
     "scripts/ci-vitest-evidence-classes.tsv",
+}
+# What decides which symbols libc.so needs: libc's sources, the scripts that
+# compile them, and the SDK's compiler driver and plugin with their toolchain.
+# Without this check, a libc change that libc.so cannot take shows first in a
+# full package build, where it stops every image.
+LIBC_SHARED_PREFIXES = (
+    "libc/", "packages/registry/libc-shared/", "crates/kandelo-cc/", "sdk/src/", ".github/actions/setup-nix/",
+)
+LIBC_SHARED_PATHS = {
+    "flake.lock", "flake.nix", "rust-toolchain.toml",
+    "scripts/build-musl.sh", "scripts/calltypes-plugin.sh", "scripts/install-overlay-headers.sh",
+    # The names of the functions that libc calls the kernel with are written
+    # into generated headers.
+    "crates/program-abi/src/program_extensions.rs", "tools/xtask/src/program_extensions.rs",
+    "host/scripts/ensure-bindings.mjs", "scripts/prepare-xtask.sh",
+    "scripts/ci-pr-check.sh", "scripts/dev-shell.sh", "scripts/dev-shell-run.sh",
+    ".github/workflows/targeted-pr-checks.yml",
 }
 # What writes an image: the disk format, the file tree that is written, and the
 # image builder. No package is needed, so a change to the format shows here and
@@ -162,6 +180,8 @@ def select(paths):
             selected.add(("sdk", ""))
         if path.startswith(SDK_SANDBOX_PREFIXES) or path in SDK_SANDBOX_PATHS:
             selected.update({("sdk-sandbox-linux", ""), ("sdk-sandbox-macos", "")})
+        if path.startswith(LIBC_SHARED_PREFIXES) or path in LIBC_SHARED_PATHS:
+            selected.add(("libc-shared", ""))
         if path in TEST_CLASSES_PATHS or path.endswith((".test.ts", ".test.mjs")):
             selected.add(("test-classes", ""))
         if path.startswith("apps/spacefast-cors-proxy/"):
