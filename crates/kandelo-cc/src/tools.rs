@@ -13,7 +13,7 @@ fn run_with_env(program: &str, args: &[String], env: &[(String, String)]) -> i32
         .envs(env.iter().cloned())
         .status()
     {
-        Ok(status) => status.code().unwrap_or(1),
+        Ok(status) => crate::exec::exit_code(program, status),
         Err(_) => 127,
     }
 }

@@ -1,0 +1,1 @@
+**A compiler killed for want of memory is named.** When the system killed clang or the linker, `cc` failed without a message. It now says which tool was killed, by which signal, and that memory may have run out if the signal is `SIGKILL`.
