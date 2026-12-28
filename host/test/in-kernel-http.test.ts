@@ -4,7 +4,7 @@
  * Boots NodeKernelHost with `tiny-http-server.wasm` (a single-shot HTTP/1.1
  * server in C) and uses `host.fetchInKernel(port, request)` to send a
  * request and verify the response. Bypasses real TCP — exercises the
- * `kernel_inject_connection` path directly through the host API.
+ * `kernel_host_request_*` path through the host API.
  *
  * See docs/plans/2026-04-30-external-kernel-http-request-interface.md.
  */
@@ -23,15 +23,6 @@ function loadWasm(path: string): ArrayBuffer {
   return buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength);
 }
 
-/** Wait until the in-kernel server has bound + listened on `port`. The
- *  kernel-worker only registers a listener target after the user program
- *  reaches its `listen()` syscall, so `pickListenerTarget` is the readiness
- *  signal. Bridging via `fetchInKernel` retries the underlying lookup,
- *  so we just retry the whole call below. */
-async function waitMs(ms: number) {
-  return new Promise((r) => setTimeout(r, ms));
-}
-
 describe.skipIf(!tinyServerPath)("external HTTP request interface", () => {
   it("sends a request to an in-kernel server and parses the response", async () => {
     const host = new NodeKernelHost({ maxWorkers: 4 });
@@ -45,29 +36,12 @@ describe.skipIf(!tinyServerPath)("external HTTP request interface", () => {
     const exitPromise = host.spawn(programBytes, ["tiny-http-server", String(PORT)]);
 
     try {
-      // Poll fetchInKernel until the listener is ready (server hasn't
-      // reached listen() yet on first try).
-      let response: Awaited<ReturnType<typeof host.fetchInKernel>> | null = null;
-      let lastError: unknown = null;
-      for (let i = 0; i < 50; i++) {
-        try {
-          response = await host.fetchInKernel(
-            PORT,
-            {
-              method: "GET",
-              url: "/hello",
-              headers: { Host: "kernel.local" },
-              body: null,
-            } satisfies HttpRequest,
-            { timeoutMs: 5000 },
-          );
-          break;
-        } catch (e) {
-          lastError = e;
-          await waitMs(100);
-        }
-      }
-      if (!response) throw new Error(`fetchInKernel never succeeded: ${lastError}`);
+      await host.whenListening(PORT);
+      const response = await host.fetchInKernel(
+        PORT,
+        { method: "GET", url: "/hello", headers: { Host: "kernel.local" }, body: null } satisfies HttpRequest,
+        { timeoutMs: 5000 },
+      );
 
       expect(response.status).toBe(200);
       expect(response.headers["X-Tiny-Server"]).toBe("1");
@@ -102,7 +76,7 @@ describe.skipIf(!tinyServerPath)("external HTTP request interface", () => {
       ]);
       for (const [destination, hostname, path] of [[server, "host", "/remote-peer"], [client, undefined, "/local-listener"]] as const) {
         const exit = destination.spawn(loadWasm(tinyServerPath!), ["tiny-http-server", "8086"]);
-        await expect.poll(() => destination.pickListenerTarget(8086), { timeout: 10_000 }).not.toBeNull();
+        await destination.whenListening(8086);
         const response = await client.fetchInKernel(8086, { method: "GET", url: path, headers: { Host: "host" }, body: null }, { hostname, timeoutMs: 10_000 });
         expect(response.status).toBe(200);
         expect(JSON.parse(new TextDecoder().decode(response.body)).path).toBe(path);

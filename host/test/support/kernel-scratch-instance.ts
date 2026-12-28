@@ -266,24 +266,12 @@ function signatures(
       parameters: [i32, pointer, i32],
       result: i32,
     },
-    kernel_pipe_close_read: {
-      parameters: [i32, i32],
-      result: i32,
-    },
     kernel_pipe_close_write: {
       parameters: [i32, i32],
       result: i32,
     },
     kernel_pipe_is_read_open: {
       parameters: [i32, i32],
-      result: i32,
-    },
-    kernel_pipe_is_write_open: {
-      parameters: [i32, i32],
-      result: i32,
-    },
-    kernel_pipe_read: {
-      parameters: [i32, i32, pointer, i32],
       result: i32,
     },
     kernel_pipe_write: {
@@ -448,10 +436,6 @@ function signatures(
     kernel_process_detached: {
       parameters: [i32],
     },
-    kernel_inject_connection: {
-      parameters: [i32, i32, i32, i32, i32, i32, i32, i32],
-      result: i32,
-    },
     kernel_host_request_start: {
       parameters: [i32, i32, i32, i64],
       result: i32,
@@ -470,10 +454,6 @@ function signatures(
     },
     kernel_take_device_notices: {
       parameters: [pointer, i32],
-      result: i32,
-    },
-    kernel_pick_tcp_listener_target: {
-      parameters: [i32, i32, pointer, i32],
       result: i32,
     },
     kernel_thread_create: {

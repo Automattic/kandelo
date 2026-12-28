@@ -176,6 +176,8 @@ import {
   SessionLinks, type RemoteSessionSnapshot, type SessionAnswer, type SessionChange,
 } from "./networking/session-links";
 import { SocketStreams } from "./networking/socket-streams";
+import { EmbedderConnections } from "./networking/host-tcp-service";
+import type { SegmentPort } from "./networking/remote-segment-port";
 import { WaitAsyncDeliveryBound } from "./wait-async-delivery-bound";
 import { workerEventLoopTurns } from "./worker-event-loop-turns";
 import {
@@ -347,19 +349,6 @@ function kernelEntryEffectFailure(
     value: cause,
   });
   return error;
-}
-
-function concatChunksLocal(chunks: Uint8Array[]): Uint8Array {
-  if (chunks.length === 0) return new Uint8Array(0);
-  if (chunks.length === 1) return chunks[0]!;
-  const total = chunks.reduce((s, c) => s + c.length, 0);
-  const out = new Uint8Array(total);
-  let off = 0;
-  for (const c of chunks) {
-    out.set(c, off);
-    off += c.length;
-  }
-  return out;
 }
 
 /** @internal Exact process-generation guard for async worker-entry continuations. */
@@ -1172,11 +1161,6 @@ export interface CentralizedKernelCallbacks {
   onExitGroup?: (pid: number) => void;
 }
 
-interface TcpListenerTarget {
-  pid: number;
-  fd: number;
-}
-
 interface UdpBindingCleanupPlan {
   readonly udpBindings: Set<string>;
   readonly endpointKeysToUnbind: readonly string[];
@@ -1879,6 +1863,10 @@ export class CentralizedKernelWorker {
   readonly #listeningPorts = new Map<number, import("net").Server | undefined>();
   /** Connections that reached a port of the computer, for a server here. */
   readonly #acceptedStreams = new SocketStreams((handle) => this.#networkChanged(handle));
+  /** Connections of the embedder to servers here. */
+  readonly #embedderConnections = new EmbedderConnections((handle) => this.#networkChanged(handle));
+  /** Who waits for a program to listen on a port. */
+  readonly #awaitedPorts = new Map<number, (() => void)[]>();
   /** Connections of which the kernel has yet to hear that they changed. */
   readonly #changedConnections = new Set<number>();
   /**
@@ -2003,7 +1991,7 @@ export class CentralizedKernelWorker {
       },
       onLinkSend: (link, kind, frame) => this.sessionLinks.send(link, kind, frame),
       onLinkClose: (link, reason) => this.sessionLinks.close(link, reason),
-      acceptedStreams: this.#acceptedStreams,
+      acceptedStreams: (handle) => [this.#acceptedStreams, this.#embedderConnections].find((streams) => streams.has(handle)),
       onNetPort: (port, listening, open, pid) => this.#setListeningPort(port, listening, open, pid),
       onUdpSourceAddress: (destination: [number, number, number, number]): number => {
         const selected = this.io.network?.udpSourceAddress?.(new Uint8Array(destination));
@@ -14204,74 +14192,10 @@ export class CentralizedKernelWorker {
     const known = this.#listeningPorts.has(port);
     if (!listening) this.#listeningPorts.delete(port);
     else this.#listeningPorts.set(port, server);
-    if (listening && !known) this.networkListenObserver?.(pid, port);
-  }
-
-  /** Select the Rust-authoritative listener target for host-side injection. */
-  pickListenerTarget(port: number): { pid: number; fd: number } | null {
-    if (!Number.isSafeInteger(port) || port < 0 || port > 0xffff) {
-      throw new RangeError(`invalid listener port ${String(port)}`);
-    }
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError("listener target selection");
-    }
-    let result: TcpListenerTarget | null | undefined;
-    const deferred = this.#runKernelEntryNowOrReject(
-      `listener target selection port=${port}`,
-      (entry) => {
-        result = this.#pickListenerTargetWithinKernelEntry(port, entry);
-      },
-    );
-    if (deferred || result === undefined) {
-      throw new KernelReentrantEntryError("listener target selection");
-    }
-    return result === null ? null : { pid: result.pid, fd: result.fd };
-  }
-
-  #pickListenerTargetWithinKernelEntry(
-    port: number,
-    entry: KernelWorkerEntryContext,
-    excludePid = 0,
-  ): TcpListenerTarget | null {
-    const scratch = this.#requireMainScratchRegion();
-    return scratch.withLease((lease) => {
-      const result = this.#invokeEntryScratchExport(
-        entry,
-        lease,
-        "kernel_pick_tcp_listener_target",
-        [port, excludePid, lease.exportPointer(0, 8), 8],
-      );
-      if (result < 0) {
-        throw new KernelScratchError(
-          `kernel listener target selection failed: ${result}`,
-          -result,
-        );
-      }
-      if (result === 0) return null;
-      if (result !== 1) {
-        throw new KernelScratchError(
-          `kernel returned invalid listener target count ${result}`,
-          EIO,
-        );
-      }
-
-      const bytes = lease.copyOut(0, 8);
-      const view = new DataView(
-        bytes.buffer,
-        bytes.byteOffset,
-        bytes.byteLength,
-      );
-      const pid = view.getUint32(0, true);
-      const fd = view.getInt32(4, true);
-      if (pid === 0 || fd < 0) {
-        throw new KernelScratchError(
-          `kernel returned invalid listener target pid=${pid} fd=${fd}`,
-          EIO,
-        );
-      }
-      return { pid, fd };
-    });
+    if (!listening || known) return;
+    this.networkListenObserver?.(pid, port);
+    for (const resolve of this.#awaitedPorts.get(port) ?? []) resolve();
+    this.#awaitedPorts.delete(port);
   }
 
   // ---------------------------------------------------------------------------
@@ -14459,45 +14383,6 @@ export class CentralizedKernelWorker {
     else request.resolve(end);
   }
 
-  /**
-   * Write `data` through the TCP scratch buffer, looping until either the
-   * pipe stops accepting or we've written everything. Returns total bytes
-   * written.
-   */
-  private readPipeChunk(
-    pid: number,
-    pipeIdx: number,
-    entry: KernelWorkerEntryContext,
-  ): Uint8Array | null {
-    const scratch = this.#requireTcpScratchRegion();
-    return scratch.withLease((lease) => {
-      const n = this.#invokeEntryScratchExport(
-        entry,
-        lease,
-        "kernel_pipe_read",
-        [
-          pid,
-          pipeIdx,
-          lease.exportPointer(0, scratch.capacity),
-          scratch.capacity,
-        ],
-      );
-      if (n < 0) {
-        throw new Error(
-          `kernel lost host-owned pipe read reference ${pipeIdx}: ${n}`,
-        );
-      }
-      if (n === 0) return null;
-      if (!Number.isSafeInteger(n) || n > scratch.capacity) {
-        throw new KernelScratchError(
-          "kernel pipe read exceeded TCP scratch capacity",
-          EIO,
-        );
-      }
-      return lease.copyOut(0, n);
-    });
-  }
-
   private writePipeChunked(
     pid: number,
     pipeIdx: number,
@@ -14537,172 +14422,6 @@ export class CentralizedKernelWorker {
     return written;
   }
 
-  /** Drain all currently available bytes from one raw kernel pipe. */
-  readPipeAvailable(pid: number, pipeIdx: number): Uint8Array | null {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError("host pipe read");
-    }
-    let result: Uint8Array | null | undefined;
-    const deferred = this.#runKernelEntryNowOrReject(
-      "host pipe read",
-      (entry) => {
-        const chunks: Uint8Array[] = [];
-        for (;;) {
-          const chunk = this.readPipeChunk(pid, pipeIdx, entry);
-          if (!chunk) break;
-          chunks.push(chunk);
-        }
-        result = chunks.length > 0 ? concatChunksLocal(chunks) : null;
-      },
-    );
-    if (deferred || result === undefined) {
-      throw new KernelReentrantEntryError("host pipe read");
-    }
-    return result;
-  }
-
-  /** Write through one raw kernel pipe using the capacity-checked TCP scratch. */
-  writePipeData(pid: number, pipeIdx: number, data: Uint8Array): number {
-    const exactData = plainUint8Array(data, "host pipe input");
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError("host pipe write");
-    }
-    let result: number | undefined;
-    const deferred = this.#runKernelEntryNowOrReject(
-      "host pipe write",
-      (entry) => {
-        result = this.writePipeChunked(pid, pipeIdx, exactData, entry);
-      },
-    );
-    if (deferred || result === undefined) {
-      throw new KernelReentrantEntryError("host pipe write");
-    }
-    return result;
-  }
-
-  closePipeRead(pid: number, pipeIdx: number): number {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError("host pipe read close");
-    }
-    let result: number | undefined;
-    const deferred = this.#runKernelEntryNowOrReject(
-      "host pipe read close",
-      (entry) => {
-        result = (
-          entry.instance.exports.kernel_pipe_close_read as
-            (pid: number, pipeIdx: number) => number
-        )(pid, pipeIdx);
-      },
-    );
-    if (deferred || result === undefined) {
-      throw new KernelReentrantEntryError("host pipe read close");
-    }
-    return result;
-  }
-
-  closePipeWrite(pid: number, pipeIdx: number): number {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError("host pipe write close");
-    }
-    let result: number | undefined;
-    const deferred = this.#runKernelEntryNowOrReject(
-      "host pipe write close",
-      (entry) => {
-        result = (
-          entry.instance.exports.kernel_pipe_close_write as
-            (pid: number, pipeIdx: number) => number
-        )(pid, pipeIdx);
-      },
-    );
-    if (deferred || result === undefined) {
-      throw new KernelReentrantEntryError("host pipe write close");
-    }
-    return result;
-  }
-
-  isPipeWriteOpen(pid: number, pipeIdx: number): boolean {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError("host pipe writer query");
-    }
-    let result: boolean | undefined;
-    const deferred = this.#runKernelEntryNowOrReject(
-      "host pipe writer query",
-      (entry) => {
-        const rawResult = (
-          entry.instance.exports.kernel_pipe_is_write_open as
-            (pid: number, pipeIdx: number) => number
-        )(pid, pipeIdx);
-        if (rawResult !== 0 && rawResult !== 1) {
-          throw new Error(
-            `kernel returned invalid pipe writer state ${rawResult}`,
-          );
-        }
-        result = rawResult === 1;
-      },
-    );
-    if (deferred || result === undefined) {
-      throw new KernelReentrantEntryError("host pipe writer query");
-    }
-    return result;
-  }
-
-  injectConnection(
-    pid: number,
-    fd: number,
-    peerAddr: readonly [number, number, number, number],
-    peerPort: number,
-  ): number {
-    if (!Number.isSafeInteger(peerPort) || peerPort < 0 || peerPort > 0xffff) {
-      throw new RangeError(`invalid peer port ${String(peerPort)}`);
-    }
-    const addressLength = peerAddr.length;
-    const address: [number, number, number, number] = [
-      peerAddr[0],
-      peerAddr[1],
-      peerAddr[2],
-      peerAddr[3],
-    ];
-    if (addressLength !== 4) {
-      throw new RangeError("peer address must contain exactly four octets");
-    }
-    for (const octet of address) {
-      if (!Number.isSafeInteger(octet) || octet < 0 || octet > 0xff) {
-        throw new RangeError(`invalid peer address octet ${String(octet)}`);
-      }
-    }
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError("host connection injection");
-    }
-    let result: number | undefined;
-    const deferred = this.#runKernelEntryNowOrReject(
-      `host connection injection pid=${pid} fd=${fd}`,
-      (entry) => {
-        const inject = entry.instance.exports.kernel_inject_connection as
-          (pid: number, fd: number, a: number, b: number, c: number,
-            d: number, peerPort: number) => number;
-        result = inject(
-          pid,
-          fd,
-          address[0]!,
-          address[1]!,
-          address[2]!,
-          address[3]!,
-          peerPort,
-        );
-      },
-    );
-    if (deferred || result === undefined) {
-      throw new KernelReentrantEntryError("host connection injection");
-    }
-    return result;
-  }
-
   #closePipeWriteWithinKernelEntry(
     pipeIdx: number,
     entry: KernelWorkerEntryContext,
@@ -14734,6 +14453,38 @@ export class CentralizedKernelWorker {
     return result === 1;
   }
 
+  /** Connect the embedder, over `stream`, to the server on `port`. */
+  connectToGuest(port: number, stream: SegmentPort): Promise<void> {
+    return new Promise((resolve, reject) => {
+      this.#runOrDeferKernelEntry(`embedder connection port=${port}`, (entry) => {
+        const handle = this.#acceptWithinKernelEntry(port, 0x7f000001, 0, entry);
+        if (handle < 0) {
+          stream.close();
+          reject(Object.assign(new Error(`No program listens on port ${port}`), { errno: -handle }));
+        } else {
+          this.#embedderConnections.add(handle, stream);
+          this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+          resolve();
+        }
+        return undefined;
+      });
+    });
+  }
+
+  /** Resolves once a program listens on `port`. */
+  whenListening(port: number): Promise<void> {
+    if (this.#listeningPorts.has(port)) return Promise.resolve();
+    return new Promise((resolve) => {
+      this.#awaitedPorts.set(port, [...this.#awaitedPorts.get(port) ?? [], resolve]);
+    });
+  }
+
+  #acceptWithinKernelEntry(port: number, peer: number, peerPort: number, entry: KernelWorkerEntryContext): number {
+    const accept = entry.instance.exports.kernel_net_accept as
+      (port: number, local: number, peer: number, peerPort: number) => number;
+    return accept(port, 0, peer, peerPort);
+  }
+
   /** A client reached a port of the computer that a server here listens on. */
   #acceptConnection(port: number, socket: import("net").Socket): void {
     // It may fail before the kernel can hear of it.
@@ -14741,10 +14492,8 @@ export class CentralizedKernelWorker {
     const from = (socket.remoteAddress ?? "").replace("::ffff:", "").split(".").map(Number);
     const address = from.length === 4 ? from : [127, 0, 0, 1];
     this.#runOrDeferKernelEntry(`TCP accept port=${port}`, (entry) => {
-      const accept = entry.instance.exports.kernel_net_accept as
-        (port: number, local: number, peer: number, peerPort: number) => number;
       const peer = address.reduce((value, part) => value * 256 + part, 0);
-      const handle = accept(port, 0, peer, socket.remotePort ?? 0);
+      const handle = this.#acceptWithinKernelEntry(port, peer, socket.remotePort ?? 0, entry);
       if (handle < 0) {
         socket.destroy();
       } else {

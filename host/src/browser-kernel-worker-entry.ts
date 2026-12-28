@@ -6,6 +6,7 @@ import { BrowserPcmMirror } from "./audio/browser-pcm-mirror";
 import { BrowserFramebufferMirrors } from "./framebuffer/browser-mirror";
 import { markPcmFatalError, pcmControlWords, snapshotPcmTransport } from "./audio/pcm-transport";
 import { ServiceNetwork } from "./networking/service-network";
+import { SharedPorts } from "./networking/host-tcp-service";
 import { handleRemoteNetworkMessage } from "./networking/session-links";
 import { formatErrorSummary, formatHostErrorDiagnostic } from "./host-diagnostic";
 /**
@@ -1015,71 +1016,6 @@ async function handleExportRootfsImageToFile(
   }
 }
 
-// ── Pipe operations ──
-
-function handlePipeRead(msg: Extract<MainToKernelMessage, { type: "pipe_read" }>) {
-  try {
-    respond(
-      msg.requestId,
-      kernelWorker.readPipeAvailable(msg.pid, msg.pipeIdx),
-    );
-  } catch (error) {
-    respondError(msg.requestId, formatError(error));
-  }
-}
-
-function handlePipeWrite(msg: Extract<MainToKernelMessage, { type: "pipe_write" }>) {
-  try {
-    const written = kernelWorker.writePipeData(
-      msg.pid,
-      msg.pipeIdx,
-      msg.data,
-    );
-    respond(msg.requestId, written);
-  } catch (error) {
-    respondError(msg.requestId, formatError(error));
-  }
-}
-
-function handlePipeCloseRead(
-  msg: Extract<MainToKernelMessage, { type: "pipe_close_read" }>,
-) {
-  kernelWorker.closePipeRead(msg.pid, msg.pipeIdx);
-}
-
-function handlePipeCloseWrite(
-  msg: Extract<MainToKernelMessage, { type: "pipe_close_write" }>,
-) {
-  kernelWorker.closePipeWrite(msg.pid, msg.pipeIdx);
-}
-
-function handlePipeIsWriteOpen(msg: Extract<MainToKernelMessage, { type: "pipe_is_write_open" }>) {
-  try {
-    respond(
-      msg.requestId,
-      kernelWorker.isPipeWriteOpen(msg.pid, msg.pipeIdx),
-    );
-  } catch (error) {
-    respondError(msg.requestId, formatError(error));
-  }
-}
-
-function handleInjectConnection(
-  msg: Extract<MainToKernelMessage, { type: "inject_connection" }>,
-) {
-  try {
-    const pipeIdx = kernelWorker.injectConnection(
-      msg.pid,
-      msg.fd,
-      msg.peerAddr,
-      msg.peerPort,
-    );
-    respond(msg.requestId, pipeIdx);
-  } catch (error) {
-    respondError(msg.requestId, formatError(error));
-  }
-}
-
 function handleIsStdinConsumed(msg: Extract<MainToKernelMessage, { type: "is_stdin_consumed" }>) {
   respond(msg.requestId, kernelWorker.isStdinConsumed(msg.pid));
 }
@@ -1092,16 +1028,6 @@ function handleSignalProcess(
       msg.requestId,
       kernelWorker.signalProcess(msg.pid, msg.signum),
     );
-  } catch (error) {
-    respondError(msg.requestId, formatError(error));
-  }
-}
-
-function handlePickListenerTarget(
-  msg: Extract<MainToKernelMessage, { type: "pick_listener_target" }>,
-) {
-  try {
-    respond(msg.requestId, kernelWorker.pickListenerTarget(msg.port));
   } catch (error) {
     respondError(msg.requestId, formatError(error));
   }
@@ -1357,12 +1283,14 @@ const sw = globalThis as unknown as {
   postMessage(msg: unknown, transfer?: Transferable[]): void;
 };
 
+const sharedPorts = new SharedPorts(post);
+
 sw.onmessage = (e: MessageEvent) => {
   const msg = e.data as MainToKernelMessage;
   if (handleRemoteNetworkMessage(
-    () => kernelWorker.sessionLinks,
+    () => kernelWorker,
     ({ address, port, servicePort }) => services!.add(address, port, servicePort),
-    msg, initReady, respond, respondError,
+    sharedPorts, msg, initReady, respond, respondError,
   )) return;
   switch (msg.type) {
     case "init":
@@ -1427,15 +1355,8 @@ sw.onmessage = (e: MessageEvent) => {
     case "set_stdin_data": kernelWorker.setStdinData(msg.pid, msg.data); break;
     case "pty_write": handlePtyWrite(msg); break;
     case "pty_resize": handlePtyResize(msg); break;
-    case "inject_connection": handleInjectConnection(msg); break;
-    case "pipe_read": handlePipeRead(msg); break;
-    case "pipe_write": handlePipeWrite(msg); break;
-    case "pipe_close_read": handlePipeCloseRead(msg); break;
-    case "pipe_close_write": handlePipeCloseWrite(msg); break;
-    case "pipe_is_write_open": handlePipeIsWriteOpen(msg); break;
     case "is_stdin_consumed": handleIsStdinConsumed(msg); break;
     case "signal_process": handleSignalProcess(msg); break;
-    case "pick_listener_target": handlePickListenerTarget(msg); break;
     case "http_request": handleHttpRequestMessage(msg); break;
     case "destroy": void handleDestroy(msg); break;
     case "get_fork_count": {

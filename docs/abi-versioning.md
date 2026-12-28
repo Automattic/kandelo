@@ -5320,3 +5320,13 @@ began or ended. The host keeps no record of processes or descriptors.
 `kernel_fd_is_open` and `kernel_find_listener_fd_by_accept_wake` are gone.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 145
+
+The embedder reaches a server in the machine through `kernel_net_accept`, like a
+client that reaches a port of the computer. `kernel_inject_connection`,
+`kernel_pick_tcp_listener_target`, `kernel_pipe_read`, `kernel_pipe_close_read`
+and `kernel_pipe_is_write_open` are gone. The remaining `kernel_pipe_` exports
+feed a program's standard input.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

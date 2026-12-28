@@ -7,6 +7,7 @@ import { HostTcpServiceEndpoint, type HostTcpConnection } from "../src/networkin
 import { ServiceNetwork } from "../src/networking/service-network";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { SessionRoom } from "./support/session-room";
+import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
 const SERVICE = new Uint8Array([192, 0, 2, 1]);
 const PEER = { pid: 123, uid: 1000, gid: 1001 };
@@ -227,6 +228,34 @@ describe("a guest program reaching a host TCP service (Node host)", () => {
       service.close();
       await service.closed;
     } finally { await host.destroy(); }
+  }, 60_000);
+
+  it("connects the embedder to a server in the machine", async () => {
+    const server = compileSdkFixture(new URL("./fixtures/host-tcp-echo.c", import.meta.url));
+    const host = new NodeKernelHost({ rootfsImage: await image(), maxPages: 4096 });
+    try {
+      await host.init();
+      await expect(host.connectToGuest(7100)).rejects.toThrow("No program listens on port 7100");
+      const listening = host.whenListening(7100);
+      const exit = host.spawn(new Uint8Array(readFileSync(server.programPath)).buffer, ["host-tcp-echo", "7100"]);
+      await listening;
+      const data = new Uint8Array(1_000_000).map((_, at) => (at * 7) & 255);
+      for (let turn = 0; turn < 2; turn++) {
+        const connection = await host.connectToGuest(7100);
+        const writer = connection.writable.getWriter();
+        const answer = readAll(connection.readable);
+        await writer.write(data);
+        // The server sees the end, answers what is left and closes.
+        await writer.close();
+        expect(await answer).toEqual(data);
+      }
+      const connection = await host.connectToGuest(7100);
+      connection.abort();
+      expect(await exit).toBe(0);
+    } finally {
+      await host.destroy();
+      server.cleanup();
+    }
   }, 60_000);
 
   it("reports the effective credentials of a program run by sudo", async () => {

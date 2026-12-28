@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { expect, test } from "../playwright-test";
+import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
 import { buildProgramsFixture, requireBuiltFixtures } from "./support/program-fixtures";
 import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 
@@ -70,4 +71,51 @@ test("browser guests reach a registered host TCP service and get ECONNREFUSED wi
   expect(result.peers).toEqual([{ pid: result.connected.pid, uid: 1000, gid: 1001 }]);
   expect(result.connected.stdout).toContain("local 192.0.2.2");
   expect(result.connected.stdout).toMatch(/sent 300000 received 300000 sum \d+ upper-cased/);
+});
+
+test("the page connects to a server in the machine", async ({ page, baseURL }) => {
+  const server = compileSdkFixture(new URL("../../../host/test/fixtures/host-tcp-echo.c", import.meta.url));
+  try {
+    const fs = KandeloImageFs.create();
+    fs.mkdir("/bin", 0o755);
+    fs.writeFile("/bin/echo-server", readFileSync(server.programPath), 0o755);
+    const image = await fs.saveImage();
+    await page.route("**/__echo_image", (route) => route.fulfill({ body: Buffer.from(image) }));
+    await page.goto(new URL("/trap-signal-test.html", baseURL).href);
+    const modulePath = fileURLToPath(new URL("../../../host/src/browser-kernel-host.ts", import.meta.url));
+
+    const result = await page.evaluate(async (url) => {
+      const { BrowserKernel }: typeof import("../../../host/src/browser-kernel-host") =
+        await import(/* @vite-ignore */ url);
+      const host = new BrowserKernel();
+      try {
+        await host.initFromImage({ vfsImage: new Uint8Array(await (await fetch("/__echo_image")).arrayBuffer()) });
+        const refused = await host.connectToGuest(7100).then(() => "connected", (error: Error) => error.message);
+        const listening = host.whenListening(7100);
+        const program = await host.spawnFromVfs("/bin/echo-server", ["echo-server", "7100"]);
+        await listening;
+
+        const data = new Uint8Array(1_000_000).map((_, at) => (at * 7) & 255);
+        const connection = await host.connectToGuest(7100);
+        const answer = new Response(connection.readable).arrayBuffer();
+        const writer = connection.writable.getWriter();
+        await writer.write(data);
+        // The server sees the end, answers what is left and closes.
+        await writer.close();
+        const answered = new Uint8Array(await answer);
+        const same = answered.length === data.length && answered.every((byte, at) => byte === data[at]);
+
+        // The server exits with 0 only if it sees the reset.
+        (await host.connectToGuest(7100)).abort();
+        return { refused, same, exit: await program.exit };
+      } finally {
+        await host.destroy();
+      }
+    }, new URL(`/@fs${modulePath}`, baseURL).href);
+
+    expect(result.refused).toContain("No program listens on port 7100");
+    expect(result).toMatchObject({ same: true, exit: 0 });
+  } finally {
+    server.cleanup();
+  }
 });

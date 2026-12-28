@@ -6,8 +6,9 @@
  * carried to the other machines and back, over one MessagePort each.
  */
 import { ERRNO } from "../generated/abi";
-import type { HostTcpServiceAddMessage } from "../kernel-protocol-shared";
-import { MAX_TCP_DATA_BYTES, SegmentPortBridge, TCP_HEADER_BYTES, type FrameKind, type RemoteSegmentInit, type RemoteSegmentPeer } from "./remote-segment-port";
+import type { SharedPortMessage, SharedPorts } from "./host-tcp-service";
+import type { GuestTcpConnectMessage, HostTcpServiceAddMessage, WhenListeningMessage } from "../kernel-protocol-shared";
+import { MAX_TCP_DATA_BYTES, SegmentPortBridge, TCP_HEADER_BYTES, type FrameKind, type RemoteSegmentInit, type RemoteSegmentPeer, type SegmentPort } from "./remote-segment-port";
 
 /** What this machine's session is doing, as the UI may show it. */
 export interface RemoteSessionSnapshot {
@@ -181,25 +182,38 @@ export type RemoteNetworkMessage =
   | { type: "remote_network_host"; requestId: number }
   | { type: "remote_network_join"; requestId: number; peer: RemoteSegmentPeer }
   | { type: "remote_network_leave"; requestId: number }
-  | HostTcpServiceAddMessage;
+  | HostTcpServiceAddMessage | GuestTcpConnectMessage | WhenListeningMessage;
 
 const REMOTE_NETWORK_MESSAGES = new Set([
   "remote_network_attach", "remote_network_snapshot", "remote_network_host",
   "remote_network_join", "remote_network_leave", "host_tcp_service_add",
+  "guest_tcp_connect", "when_listening",
 ]);
+
+/** What the requests need of the kernel Worker. */
+interface NetworkedKernel {
+  readonly sessionLinks: SessionLinks;
+  connectToGuest(port: number, stream: SegmentPort): Promise<void>;
+  whenListening(port: number): Promise<void>;
+}
 
 /**
  * Answer one network request in either kernel worker. Returns false when
  * `message` is none, so the entry keeps dispatching.
  */
 export function handleRemoteNetworkMessage(
-  session: () => SessionLinks,
+  kernel: () => NetworkedKernel,
   addService: (message: HostTcpServiceAddMessage) => number,
+  ports: SharedPorts,
   message: { type: string },
   ready: boolean,
   respond: (requestId: number, result: unknown) => void,
   respondError: (requestId: number, error: string) => void,
-): message is RemoteNetworkMessage {
+): message is RemoteNetworkMessage | SharedPortMessage {
+  if (message.type === "shared_port") {
+    ports.take(message as SharedPortMessage);
+    return true;
+  }
   if (!REMOTE_NETWORK_MESSAGES.has(message.type)) return false;
   const request = message as RemoteNetworkMessage;
   const reject = (error: unknown) => respondError(request.requestId, error instanceof Error ? error.message : String(error));
@@ -212,12 +226,14 @@ export function handleRemoteNetworkMessage(
   }
   const answer = async () => {
     switch (request.type) {
-      case "remote_network_attach": return session().attach(request.peer);
-      case "remote_network_snapshot": return session().snapshot();
-      case "remote_network_host": return session().host();
-      case "remote_network_leave": await session().leave(); return null;
-      case "remote_network_join": return session().join(request.peer);
+      case "remote_network_attach": return kernel().sessionLinks.attach(request.peer);
+      case "remote_network_snapshot": return kernel().sessionLinks.snapshot();
+      case "remote_network_host": return kernel().sessionLinks.host();
+      case "remote_network_leave": await kernel().sessionLinks.leave(); return null;
+      case "remote_network_join": return kernel().sessionLinks.join(request.peer);
       case "host_tcp_service_add": return addService(request);
+      case "guest_tcp_connect": await kernel().connectToGuest(request.port, ports.open(request.stream)); return null;
+      case "when_listening": await kernel().whenListening(request.port); return null;
     }
   };
   void answer().then((result) => respond(request.requestId, result), reject);

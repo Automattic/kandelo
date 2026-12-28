@@ -3538,7 +3538,8 @@ pub mod abi {
     ///     whether they are ready.
     /// 144: the listening sockets are the only record of the ports that are
     ///     open on the computer (`host_net_port`).
-    pub const HOST_ADAPTER_VERSION: u32 = 144;
+    /// 145: the embedder's connections to servers here are like all others.
+    pub const HOST_ADAPTER_VERSION: u32 = 145;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;
@@ -3783,7 +3784,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_pcm_reconcile"),
         HostAdapterKernelExport::required("kernel_pcm_transport_len"),
         HostAdapterKernelExport::required("kernel_pcm_transport_ptr"),
-        HostAdapterKernelExport::required("kernel_pick_tcp_listener_target"),
         HostAdapterKernelExport::required("kernel_process_attach_exe_handle"),
         HostAdapterKernelExport::required("kernel_process_attach_exe_path"),
         HostAdapterKernelExport::required("kernel_process_detached"),

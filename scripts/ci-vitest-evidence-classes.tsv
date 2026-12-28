@@ -382,7 +382,6 @@ host/test/node-host-mounts.test.ts	prepared-product
 host/test/node-kernel-fatal.test.ts	prepared-product
 host/test/node-kernel-host-diagnostic.test.ts	prepared-product
 host/test/node-kernel-init-refused-image.test.ts	prepared-product
-host/test/node-kernel-pipe-proxy.test.ts	prepared-product
 host/test/node-lazy-archive-runtime.test.ts	prepared-product
 host/test/node-lazy-asset-resolver.test.ts	prepared-product
 host/test/node-native-error-construction.test.ts	prepared-product
