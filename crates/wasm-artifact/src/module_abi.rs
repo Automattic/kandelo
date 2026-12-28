@@ -17,6 +17,12 @@
 //!   is 0. Returns the length of the facts (`host_facts::judge`). A file that
 //!   is no program is a failure in them.
 //! - `wr_facts()`: where they are.
+//! - `wr_library(length, loader)`: read a shared library of `length` bytes for
+//!   a program that brings the library loader of version `loader`. Returns the
+//!   length of its facts (`library::Library::facts`), or of
+//!   `{"error":"why it is no library"}`.
+//! - `wr_record()` and `wr_record_length()`: the record that libc reads of it.
+//!   The length is a negative errno for a library that libc cannot map.
 #![cfg_attr(target_arch = "wasm32", no_std)]
 #![cfg_attr(target_arch = "wasm32", no_main)]
 
@@ -33,8 +39,9 @@ mod module {
         alloc::{GlobalAlloc, Layout},
         cell::UnsafeCell,
     };
-    use wasm_artifact::{FactsError, condense::{Source, condense}, host_facts};
-    use wasm_posix_shared::wasm_reader as abi;
+    use alloc::vec::Vec;
+    use wasm_artifact::{FactsError, condense::{Source, condense}, host_facts, library};
+    use wasm_posix_shared::{Errno, wasm_reader as abi};
 
     // The name must equal `abi::IMPORT_READ`; the kernel build checks it.
     #[link(wasm_import_module = "env")]
@@ -74,6 +81,7 @@ mod module {
 
     static CONTRACT: State<[u8; 32]> = State(UnsafeCell::new([0; 32]));
     static FACTS: State<String> = State(UnsafeCell::new(String::new()));
+    static RECORD: State<Result<Vec<u8>, library::Refusal>> = State(UnsafeCell::new(Ok(Vec::new())));
 
     struct Allocator(UnsafeCell<dlmalloc::Dlmalloc>);
     unsafe impl Sync for Allocator {}
@@ -113,6 +121,31 @@ mod module {
             .map(|module| host_facts::judge(&module, contract))
             .unwrap_or_else(host_facts::refused);
         FACTS.get().len()
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn wr_library(length: usize, loader: u32) -> usize {
+        // Free what is left of the library before.
+        (*FACTS.get(), *RECORD.get()) = (String::new(), Ok(Vec::new()));
+        (*FACTS.get(), *RECORD.get()) = match library::read(&Host { length }, loader as u8) {
+            Ok(library) => (library.facts, library.record),
+            Err(error) => (host_facts::error(&error), Err(library::Refusal::Invalid)),
+        };
+        FACTS.get().len()
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn wr_record() -> usize {
+        RECORD.get().as_ref().map_or(0, |record| record.as_ptr() as usize)
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn wr_record_length() -> i32 {
+        match RECORD.get() {
+            Ok(record) => record.len() as i32,
+            Err(library::Refusal::Invalid) => -(Errno::EINVAL as i32),
+            Err(library::Refusal::NotExecutable) => -(Errno::ENOEXEC as i32),
+        }
     }
 
     #[unsafe(no_mangle)]

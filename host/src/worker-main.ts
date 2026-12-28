@@ -1,4 +1,4 @@
-import { encodeLibraryMetadata, guestBindingImports } from "./guest-library-metadata";
+import { askForLibrary, decodeLibraryFacts, registerLibraryReflection, type LibraryFacts } from "./library-facts";
 import { processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
 import { privateProgramBytes, type ProgramBytes } from "./program-bytes";
 import { ProcessImportFailures } from "./process-import-failure";
@@ -9,7 +9,7 @@ import {
 import { ForkCore, type ForkCoreModule } from "./fork-core";
 import { syscallSubmitFunction, syscallSubmitImports } from "./syscall-submit";
 import { type LoaderVersion, RESUME_MAP_IMPORTS } from "./program-extensions";
-import { bindProgramFacts, decodeProgramFacts, type ProgramFacts } from "./program-facts";
+import { bindProgramFacts, decodeProgramFacts, type LibraryRead, type ProgramFacts } from "./program-facts";
 /**
  * Kernel worker entry points.
  *
@@ -38,7 +38,7 @@ import {
   type GroupedSideModuleBinding,
   dylinkActivationOwnerRole,
   dylinkRefusesMapping,
-  parseDylinkSection,
+  rememberLibraryFacts,
   forkResumesOnDemand,
   readForkInstrumentCapabilityClaim,
   requireCppExceptionTag,
@@ -63,9 +63,7 @@ import {
   type DylinkForkArchiveSnapshot,
 } from "./dylink-fork-archive";
 import {
-  detectPtrWidth,
   extractAbiVersion,
-  readWasmFunctionArity,
   readWasmImportDescriptors,
   WASM_PAGE_SIZE,
   WPK_FORK_CORE_FRAME_IMPORT_NAMES,
@@ -285,7 +283,6 @@ import { synchronizeReceivedSharedWasmMemory } from "./shared-wasm-memory-growth
 import { noteProcessMemoryInstance } from "./wasm-instance-retention";
 import { instantiateOnProcessMemory, instantiateOnProcessMemoryAsync } from "./instance-memory-size";
 import {
-  registerWasmModuleReflection,
   wasmModuleImports,
 } from "./wasm-module-reflection";
 export interface MessagePort {
@@ -1642,9 +1639,24 @@ function installedGroupedSideModule(
 
 /** How this Worker gives the kernel worker a library it compiled. */
 let shareLibrary: ((path: string, image?: LibraryImage) => void) | undefined;
+type LibraryReader = (bytes: Uint8Array, loader: LoaderVersion) => LibraryRead;
+/** Have the kernel worker read a library that nobody has read. */
+let readLibrary: LibraryReader = () => {
+  throw new Error("this Worker has no kernel worker to read a library");
+};
+/** Who reads the libraries that this Worker maps. */
+export function setLibraryReader(reader: LibraryReader): void {
+  readLibrary = reader;
+}
+/** For an ABI-56 program, which brings no loader of its own, the rules of the
+ * later versions hold. */
+const libraryOf = (bytes: Uint8Array, loader: LoaderVersion | null | undefined): LibraryFacts =>
+  decodeLibraryFacts(readLibrary(bytes, loader ?? 2).facts);
 
 function connectLibraries(port: MessagePort, images: readonly LibraryImage[] | undefined): void {
   installLibraryImages(images);
+  setLibraryReader((bytes, loader) =>
+    askForLibrary((message) => port.postMessage(message satisfies WorkerToHostMessage), bytes, loader));
   shareLibrary = (path, image) => {
     port.postMessage((image
       ? { type: "library_compiled", path, image }
@@ -2506,7 +2518,9 @@ export function buildDlopenImports(
       try { return guestModulePath(key) ?? key; } catch { return key; }
     });
   };
-  let inspected: { source: number; bytes: Uint8Array<ArrayBuffer>; module: WebAssembly.Module } | undefined;
+  let inspected: {
+    source: number; bytes: Uint8Array<ArrayBuffer>; module: WebAssembly.Module; read: LibraryRead; facts: LibraryFacts;
+  } | undefined;
   let preparedGuestModule: { name: string; module: WebAssembly.Module } | undefined;
   function mapGuestModule(
     version: LoaderVersion,
@@ -2567,7 +2581,10 @@ export function buildDlopenImports(
         const source = guestRange(readField(0), readField(1), "guest module bytes");
         const output = guestRange(readField(2), readField(3), "guest module metadata");
         const bytes = readProcessBytes(memory, source.offset, source.length);
-        const metadata = parseDylinkSection(bytes);
+        // The copy and not the memory, which another thread can change: other
+        // programs may get these facts with the module compiled here.
+        const read = readLibrary(bytes, loaderVersion);
+        const facts = decodeLibraryFacts(read.facts);
         // A module that exports thread-local symbols loads: the host gives
         // each thread its own block (DynamicLinker's per-thread TLS), so its
         // own thread_local accesses are per thread. dlsym of such a symbol
@@ -2580,23 +2597,16 @@ export function buildDlopenImports(
         // dylink export-info TLS flag was read correctly (0x100, not 0x01),
         // and refusing would reject every C++ module with an exported
         // thread_local that loaded before.
-        if (!metadata || metadata.neededDynlibs.length > LOADER_MAX_IMPORTS) return -22;
-        if (detectPtrWidth(bytes.buffer) !== ptrWidth) return -ERRNO.ENOEXEC;
+        if (facts.ptrWidth !== ptrWidth) return -ERRNO.ENOEXEC;
+        const encoded = read.record;
+        if (typeof encoded === "number") return encoded;
         // libc may name the file next, and then other Workers run this module.
         const compiled = compileGuestModule(
           bytes as Uint8Array<ArrayBuffer>, "a side module", version === 3 && shareLibrary !== undefined);
-        const [symtab, duplicate] = WebAssembly.Module.customSections(compiled, "kandelo.dynsym.v1");
-        if (!symtab) return -ERRNO.ENOEXEC;
-        if (duplicate) return -ERRNO.EINVAL;
-        // Decode the same ordered descriptors used during attachment, even
-        // on engines that cannot reflect all supported Wasm reference types.
-        const imports = readWasmImportDescriptors(bytes.buffer);
-        const encoded = encodeLibraryMetadata(metadata, imports, new Uint8Array(symtab), loaderVersion);
-        if (!encoded) return -22;
         // Too little room: answer how much libc must offer.
         if (encoded.length > output.length) return encoded.length;
         writeProcessBytes(memory, output.offset, encoded);
-        inspected = { source: source.offset, bytes, module: compiled };
+        inspected = { source: source.offset, bytes, module: compiled, read, facts };
         return encoded.length;
       }
       if (action === LOADER3_NAME_VERSION && version === 3) {
@@ -2606,7 +2616,7 @@ export function buildDlopenImports(
           new TextDecoder().decode(readProcessBytes(memory, path.offset, path.length)),
           // A group compiled the translation, not the bytes inspected.
           memory instanceof WebAssembly.Memory
-            ? createLibraryImage(readField(0), inspected.module, inspected.bytes) : undefined,
+            ? createLibraryImage(readField(0), inspected.module, inspected.bytes, inspected.read) : undefined,
         );
         return 0;
       }
@@ -2656,6 +2666,7 @@ export function buildDlopenImports(
         // retains the original bytes through MAP, including across a fork.
         const bytes = reuse ? prepared.bytes :
           readProcessBytes(memory, source.offset, source.length);
+        if (reuse) rememberLibraryFacts(bytes, prepared.facts);
         linker.guestTableHighWater(readField(3));
         claimLoaderOwnership();
         guestRefusal = undefined;
@@ -2800,10 +2811,10 @@ export function buildDlopenImports(
           return name;
         });
       },
-      guestModuleBindings: (moduleName, imports, replaying, weakImports) => {
+      readLibrary: (bytes) => libraryOf(bytes, loaderVersion),
+      guestModuleBindings: (moduleName, names, replaying, weakImports) => {
         const record = guestRecord(moduleName);
         if (!record) return undefined;
-        const names = guestBindingImports(imports, loaderVersion);
         if (names.length > LOADER_MAX_IMPORTS || names.length !== record.getUint32(2 * ptrWidth, true))
           throw new Error("guest mapping import count differs from its binding vector");
         const range = guestRange(readGuestWord(record, 0), names.length * 3 * ptrWidth, "guest binding vector");
@@ -4622,7 +4633,7 @@ export async function centralizedWorkerMain(
           // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES]
           // JavaScriptCore cannot reflect a module with an anyref table.
           if (image) registerLibraryImageReflection(image);
-          else registerWasmModuleReflection(activationModule, library.moduleBytes);
+          else registerLibraryReflection(activationModule, libraryOf(library.moduleBytes, facts.loader));
           modules.set(library.activationId, activationModule);
         }
         const declarations = [...modules]
@@ -5785,16 +5796,9 @@ export function patchWasmForThread(bytes: ArrayBuffer): ArrayBuffer {
   const ctorCodeEntry =
     ctorFuncIndex >= 0 ? ctorFuncIndex - numFuncImports : -1;
   if (ctorFuncIndex >= 0) {
-    const arity = readWasmFunctionArity(bytes, ctorFuncIndex);
-    if (ctorCodeEntry < 0 || arity === null) {
+    if (ctorCodeEntry < 0) {
       throw new Error(
         `__wasm_call_ctors function ${ctorFuncIndex} has no defined function body`,
-      );
-    }
-    if (arity.parameters !== 0 || arity.results !== 0) {
-      throw new Error(
-        `__wasm_call_ctors function ${ctorFuncIndex} must have type () -> (), `
-          + `found ${arity.parameters} parameter(s) and ${arity.results} result(s)`,
       );
     }
   }

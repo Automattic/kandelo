@@ -14,9 +14,9 @@ import { tryResolveBinary } from "../src/binary-resolver";
 import {
   FORK_CAP_DYLINK_MAIN,
   FORK_CAP_SIDE_ENTRY,
-  parseDylinkSection,
   readForkInstrumentCapabilities,
 } from "../src/dylink";
+import { readLibrary } from "./support/wasm-reader";
 import {
   makeHostScratchTempRoot,
   runCentralizedProgram,
@@ -439,8 +439,7 @@ describe.skipIf(!hasPrerequisites)("fork from a dlopened side module", () => {
       }
     `, "libneeded-consumer", [providerPath]);
     const consumerBytes = new Uint8Array(readFileSync(consumerPath));
-    const metadata = parseDylinkSection(consumerBytes);
-    expect(metadata?.neededDynlibs.some(
+    expect(readLibrary(consumerBytes).metadata.neededDynlibs.some(
       (dependency) => dependency.endsWith("libneeded-provider.so"),
     )).toBe(true);
 

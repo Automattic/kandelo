@@ -34,7 +34,7 @@ wasm-posix-program-abi = { path = "../program-abi" }
 # `no_std + alloc` configuration, which is what lets one walker serve the
 # wasm32 kernel, the native host, and the build tooling.
 #
-# WHY a spec parser rather than a hand-rolled one: this crate replaces a
+# WHY a spec parser rather than a hand-rolled one: this crate replaced a
 # hand-rolled TypeScript reader whose LEB128 accumulator was 32-bit (so a
 # section length at or above 2^31 read back negative) and whose byte reads were
 # unbounded past the end of the buffer. Artifact validation has to be correct

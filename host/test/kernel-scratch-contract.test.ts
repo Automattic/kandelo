@@ -1366,16 +1366,16 @@ const auditAllowances: AuditAllowance[] = [
     why: "Generated resume code for the main program's own saved call sites. It imports only entities that program exports (its memory, globals, tables, tags and function catalog) and the first new slot of the program's site table. On JavaScriptCore it also imports this thread's channel address and the process memory for its retirement checks. Imports from any other module are refused before instantiation, so it receives exactly the program's own memory, never kernel memory.",
   },
   {
-    key: "host/src/program-facts.ts::ProgramReader.#start::wasm-memory-authority::new WebAssembly.Memory({ initial: WASM_READER_INITIAL_PAGES, maximum: WASM_READER_MAX_PAGES })",
+    key: "host/src/program-facts.ts::WasmReader.#start::wasm-memory-authority::new WebAssembly.Memory({ initial: WASM_READER_INITIAL_PAGES, maximum: WASM_READER_MAX_PAGES })",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
     why: "The Wasm reader's own memory: unshared, private to the one reader object that creates it and bounded by WASM_READER_MAX_PAGES. Only the reader instance below imports it. No kernel or program memory is involved.",
   },
   {
-    key: "host/src/program-facts.ts::ProgramReader.#start::wasm-instance-authority::new WebAssembly.Instance(this.module, { env: { memory, wr_read: (offset: number, length: number, destination: number): number => { const from = offset >>> 0; const part = this.#program!.subarray(from, from + (length >>> 0)); if (part.byteLength !== length >>> 0) return -1; new Uint8Array(memory.buffer).set(part, destination >>> 0); return 0; }, }, })",
+    key: "host/src/program-facts.ts::WasmReader.#start::wasm-instance-authority::new WebAssembly.Instance(this.module, { env: { memory, wr_read: (offset: number, length: number, destination: number): number => { const from = offset >>> 0; const part = this.#file!.subarray(from, from + (length >>> 0)); if (part.byteLength !== length >>> 0) return -1; new Uint8Array(memory.buffer).set(part, destination >>> 0); return 0; }, }, })",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
-    why: "The reader of Wasm files (crates/wasm-artifact, embedded in the kernel) imports only its private memory above and a copy of requested ranges of a program file's immutable bytes. It never sees kernel or program memory.",
+    why: "The reader of Wasm files (crates/wasm-artifact, embedded in the kernel) imports only its private memory above and a copy of requested ranges of a program's or library's immutable bytes. It never sees kernel or program memory.",
   },
   {
     key: "host/src/retirement-checks.ts::RetirementChecksRewriter.#start::wasm-memory-authority::new WebAssembly.Memory({ initial: RETIREMENT_CHECKS_INITIAL_PAGES, maximum: maximumPages, })",

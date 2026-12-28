@@ -12,7 +12,7 @@ export function plainProgramFacts(module: WebAssembly.Module, more: Partial<Prog
     .map(({ module, name, kind }) => [module, name, KINDS.indexOf(kind)] as const);
   const text = new TextEncoder().encode(JSON.stringify({
     ptrWidth: 4, abi: null, failures: [], abiMarkerMissing: false, contractMissing: false, grouped: false,
-    canFork: false, loader: null, resumesContinuationsAlone: false, suspendsContinuations: false,
+    canFork: false, loader: null, resumesContinuationsAlone: false, suspendsContinuations: false, linked: [],
     imports, signatures: [[[], []]], functions: imports.filter(([, , kind]) => kind === 0).map(() => 0),
     ...more,
   }));

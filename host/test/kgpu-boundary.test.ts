@@ -31,7 +31,6 @@ import { buildDlopenImports } from '../src/worker-main';
 import { GroupProcessAddressSpace } from '../src/process-address-space';
 import { processDataView } from '../src/process-memory-views';
 import { KGPU2_IMPORT, KGPU2_MODULE } from '../src/generated/program-extensions';
-import { describeProgramExtensionFailures } from '../src/program-extensions';
 
 const root = resolve(import.meta.dirname, '../..');
 // One-extent submissions that exactly fill the outbox: the next one cannot fit.
@@ -174,16 +173,4 @@ it('issues request 605 only for an op and size from the generated table', () => 
     args: [BigInt(page - 64), BigInt(KGPU2_OP_ARG_SIZES[3]!), 3n],
     flags: CH_REQUEST_FLAG_DEFER_SIGNAL_DELIVERY,
   }]);
-});
-
-// Rust GPU slice 8: kandelo.kgpu.v1 was retired, so a program importing it
-// is refused at admission like any unknown required version, by name,
-// before it can issue the retired request 604.
-it('v1_importer_refused_at_admission', () => {
-  const v1 = { module: 'kandelo.kgpu.v1', name: '__kandelo_kgpu_v1', kind: 'function' };
-  const signature = { params: [0x7f, 0x7f, 0x7f], results: [0x7f] };
-  expect(describeProgramExtensionFailures([v1], [{ ...v1, signature }], [4]))
-    .toEqual(['unsupported required program extension kandelo.kgpu.v1.__kandelo_kgpu_v1']);
-  const v2 = { module: KGPU2_MODULE, name: KGPU2_IMPORT, kind: 'function' };
-  expect(describeProgramExtensionFailures([v2], [{ ...v2, signature }], [4])).toEqual([]);
 });

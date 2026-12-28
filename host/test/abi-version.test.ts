@@ -1,7 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolveBinary } from "../src/binary-resolver";
-import { detectPtrWidth, readImportedMemoryLimits } from "../src/constants";
+import { readImportedMemoryLimits } from "../src/constants";
+import { detectPtrWidth } from "./support/pointer-width";
 import { CentralizedKernelWorker } from "../src/kernel-worker";
 import { NodePlatformIO } from "../src/vfs/host-directories";
 import {

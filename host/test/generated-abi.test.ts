@@ -1,6 +1,5 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { WPK_FORK_EXPORTS } from "../src/constants";
 import { SIDE_MODULE_FORK_EXPORTS } from "../src/dylink";
 import {
   ABI_CUSTOM_SECTION,
@@ -450,7 +449,6 @@ describe("generated host ABI bindings", () => {
       ),
     );
     const generatedExportNames = WPK_FORK_REQUIRED_EXPORTS.map(({ name }) => name);
-    expect(WPK_FORK_EXPORTS).toEqual(generatedExportNames);
     expect(SIDE_MODULE_FORK_EXPORTS).toEqual(generatedExportNames);
   });
 

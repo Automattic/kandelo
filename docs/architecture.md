@@ -2537,7 +2537,12 @@ parses a program. Doing that in each of them left about 50 MB of garbage for a
 collect nothing in a blocked Worker. A program that an embedder passes as bytes is
 refused by these failures before a Worker exists.
 
-The TypeScript reader in `host/src/constants.ts` still reads shared libraries.
+The same module reads shared libraries (`crates/wasm-artifact/src/library.rs`,
+`host/src/library-facts.ts`): what the dynamic linker needs, and the record that
+libc reads before it maps one. A program's Worker does not run it. It asks the
+kernel worker for a library that nobody has read yet, and waits. A browser page can
+hold only about 120 Wasm memories, so a Worker cannot have one for this, and the
+kernel's memory never shrinks, so what a large library needs would stay there.
 
 **Copies.** Engines refuse to compile from shared memory, so each compilation
 of a shared program image reads a private copy. The cache detaches that copy,
@@ -4932,10 +4937,7 @@ artifacts. `loadImage(image)` on a new one reads an image back for derivation.
 Publication checks run beside the writer (`crates/runtime-core/src/image_policy.rs`):
 an image must keep the runtime headroom its product profile declares, record
 the growth ceiling the profile declares, and every Wasm program it carries
-must declare the kernel ABI. (The dynamic linker still checks the fork-artifact
-contract of libraries with the copy in `host/src/constants.ts`;
-`host/test/artifact-policy-parity.test.ts` keeps it in agreement with
-`crates/wasm-artifact/src/fork_contract.rs`.)
+must declare the kernel ABI.
 
 `cargo xtask vfs-image` keeps the disk that it builds on in a work file beside
 the output. Files go there through the same code as on a saved computer, so neither the

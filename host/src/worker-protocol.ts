@@ -3,6 +3,7 @@ import type { ProcessMetadataEntry } from "./process-metadata-entry";
 import type { StatLeaseBinding } from "./stat-lease";
 import type { SyscallSubmitModules } from "./syscall-submit";
 import type { LibraryImage } from "./library-image";
+import type { LoaderVersion } from "./program-extensions";
 import type { ForkResumeModuleEntry } from "./fork-on-demand-resume";
 import type { ForkResumeConnectMessage } from "./fork-resume-service";
 import type { RealtimeClockBinding } from "./vfs/time";
@@ -285,6 +286,7 @@ export type WorkerToHostMessage =
   | ForkResumeModuleMessage
   | LibraryCompiledMessage
   | LibraryRequestedMessage
+  | LibraryReadMessage
   | ForkResumeConnectMessage;
 
 export interface WorkerReadyMessage {
@@ -368,6 +370,17 @@ export interface ForkResumeModuleMessage {
 export interface LibraryRequestedMessage {
   type: "library_requested";
   path: string;
+}
+
+/** A library that this Worker maps and nobody has read. The Worker waits for the
+ * answer (`answerLibraryRead`). */
+export interface LibraryReadMessage {
+  type: "library_read";
+  bytes: SharedArrayBuffer;
+  /** The version of the library loader that the program brings. */
+  loader: LoaderVersion;
+  /** Three words, the first of which is set last and notified; then the data. */
+  answer: SharedArrayBuffer;
 }
 
 /** A library this Worker compiled, for the kernel worker to share. */

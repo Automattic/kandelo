@@ -65,7 +65,7 @@ import {
   WPK_FORK_STATIC_ROOT_CATALOG_VERSION,
   WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX,
 } from "../src/generated/abi";
-import { extractAbiVersion, readWasmExportDescriptors, readWasmImportDescriptors } from "../src/constants";
+import { extractAbiVersion, readWasmImportDescriptors } from "../src/constants";
 import { artifactPolicyFailures, hasCompleteForkInstrumentation, inspectArtifact } from "./support/artifact-policy";
 import {
   FORK_UNWIND_TAG_IMPORT_MODULE,
@@ -906,7 +906,7 @@ describe("wasm artifact policy helpers", () => {
       .not.toContain("contains asyncify_");
   });
 
-  it("reads import and export names without compiling the module", () => {
+  it("reads import names without compiling the module", () => {
     const wasm = buildWasm({
       funcImports: [
         { module: "kernel", name: "kernel_fork", typeIdx: 0 },
@@ -924,7 +924,6 @@ describe("wasm artifact policy helpers", () => {
       { module: "kernel", name: "kernel_fork", kind: "function" },
       { module: "kernel", name: "kernel_clone", kind: "function" },
     ]);
-    expect(readWasmExportDescriptors(wasm)).toContainEqual({ name: "wpk_fork_state", kind: "function" });
   });
 
   it("flags fork-capable wasm without the complete instrumentation exports", () => {

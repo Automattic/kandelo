@@ -50,11 +50,10 @@ could start.
 ## Workaround and its cost
 
 `host/src/wasm-module-reflection.ts` keeps a `WeakMap` from each
-`WebAssembly.Module` Kandelo compiles to import and export descriptors
-parsed from the exact bytes it compiled (`readWasmImportDescriptors` and
-`readWasmExportDescriptors` in `host/src/constants.ts`). `wasmModuleImports`
-and `wasmModuleExports` answer from that map and fall back to the native API
-only for a module without registered bytes. Introduced in 8bc2046b88
+`WebAssembly.Module` Kandelo compiles to import and export descriptors that
+the kernel's reader of Wasm files (`crates/wasm-artifact`) took from the exact
+bytes it compiled. `wasmModuleImports` and `wasmModuleExports` answer from that
+map and fall back to the native API only for a module that is not in it. Introduced in 8bc2046b88
 ("Host: Reflect ABI 43 modules from admitted bytes"); the kernel worker's
 compile cache now registers its modules too.
 
@@ -73,11 +72,9 @@ Tagged sites:
   with this TypeError, which is how the 2026-12-17 user report arose.
 - `host/src/fork-module-state.ts`: reads fork imports through the registry.
 
-Cost: one extra parse of the import and export sections per compiled
-module, a copy of the bytes when they arrive as a `Uint8Array` view, and a
-small frozen descriptor array per live module. A module an embedder
-compiles without registering its bytes still uses the native API, so on an
-affected engine reflecting it throws as before.
+Cost: a small descriptor array per live module. The reader is run in any case.
+A module an embedder compiles without registering descriptors still uses the
+native API, so on an affected engine reflecting it throws as before.
 
 ## Evidence
 
@@ -116,8 +113,9 @@ were not run.
 
 Earlier, in Kandelo: 8bc2046b88 recorded that WebKit compiled fork
 artifacts while `WebAssembly.Module.imports()` failed on them. Its
-Playwright test (`apps/browser-demos/test/wasm-module-reflection.spec.ts`)
-captures the native error but asserts only the registered reflection. A
+Playwright test (`apps/browser-demos/test/wasm-module-reflection.spec.ts`, since
+removed: every browser test of `fork` needs the workaround)
+captured the native error but asserted only the registered reflection. A
 first probe on the system `jsc` showed the same throw for a fork-instrumented
 `bash.wasm`, and none for a module whose only import is a tag.
 
@@ -175,7 +173,7 @@ status to `fixed-upstream`.
 
 Then the registry in `host/src/wasm-module-reflection.ts` has no recorded
 reason to exist: `wasmModuleImports` and `wasmModuleExports` can call the
-native API directly, and the `registerWasmModuleReflection` calls at the
+native API directly, and the `registerDecodedWasmModuleReflection` calls at the
 tagged sites can go. The registry also gives every engine the same
 descriptor order from the same parser; keeping it for that reason is the
 maintainer's decision, and if kept, its comments must give that reason and

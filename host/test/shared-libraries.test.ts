@@ -10,12 +10,12 @@ import { copyFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { tryResolveBinary } from "../src/binary-resolver";
-import { describeLibrary } from "../src/dylink";
 import { createLibraryImage, libraryFacts, releaseLibraryFacts } from "../src/library-image";
 import { sharedMemoryProgramPath } from "../src/shared-memory-program";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
 import { memoryGroupOfPages, TEST_MEMORY_GROUPS } from "./support/memory-group";
 import { SharedLibraryMachine } from "./support/shared-library-machine";
+import { readLibrary, readLibraryFile } from "./support/wasm-reader";
 
 const root = join(__dirname, "../..");
 const kernel = tryResolveBinary("kernel.wasm") !== null;
@@ -45,8 +45,8 @@ describe.each([["wasm32", "sysroot"], ["wasm64", "sysroot64"]])("%s programs lin
   // First, because it starts no machine.
   it.skipIf(!ready)("describe themselves to a Worker completely and without repeats", () => {
     const bytes = new Uint8Array(readFileSync(join(out, "libtop.so.1")));
-    const { facts: described } = describeLibrary(bytes);
-    const image = createLibraryImage(1, new WebAssembly.Module(bytes), bytes);
+    const described = readLibrary(bytes);
+    const image = createLibraryImage(1, new WebAssembly.Module(bytes), bytes, readLibraryFile(bytes));
     const facts = libraryFacts(image);
     expect(described.functionImports.length).toBeGreaterThan(1);
     expect(facts).toEqual(described);

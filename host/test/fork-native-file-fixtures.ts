@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { describeWasmForkArtifactContractFailures } from "../src/constants";
+import { forkContractFailures } from "./support/artifact-policy";
 
 function compileFixture(
   tool: string,
@@ -45,9 +45,8 @@ export function runNativeFileFixtures(toolPath: string) {
             "--entry", role === "side" ? "env.fork" : "kernel.kernel_fork",
             "--resume", "replay", "--post-optimize", optimization,
           ]);
-          const buffer = Uint8Array.from(bytes).buffer;
           assert.deepEqual(
-            describeWasmForkArtifactContractFailures(buffer),
+            forkContractFailures(bytes),
             [],
             `memory64=${wide}, role=${role}, optimization=${optimization}`,
           );

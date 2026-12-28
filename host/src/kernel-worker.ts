@@ -1,7 +1,7 @@
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { copyProcessMetadataEntry, processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
 import type { ProgramBytes } from "./program-bytes";
-import { decodeProgramFacts, ProgramReader } from "./program-facts";
+import { decodeProgramFacts, WasmReader } from "./program-facts";
 import { compileSyscallSubmitModules, type SyscallSubmitModules } from "./syscall-submit";
 import { isWasiProgram } from "./wasi";
 import { ForkResumeModuleCache, type ForkResumeModuleEntry } from "./fork-on-demand-resume";
@@ -309,7 +309,6 @@ import {
 import {
   ABI_CONTRACT_SECTION,
   DEFAULT_KERNEL_MAX_PAGES,
-  detectPtrWidth,
   readWasmCustomSectionPayload,
 } from "./constants";
 import {
@@ -1405,7 +1404,7 @@ export class CentralizedKernelWorker {
   #forkResumeModule: WebAssembly.Module | null = null;
   #netGatewayBytes: Uint8Array<ArrayBuffer> | null = null;
   /** The kernel's reader of Wasm files (crates/wasm-artifact). */
-  #programReader: ProgramReader | null = null;
+  #wasmReader: WasmReader | null = null;
   #unstampedProgramReported = false;
   /** [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Set on a host whose
    * engine needs retirement checks (retirement-checks.ts). */
@@ -1558,8 +1557,8 @@ export class CentralizedKernelWorker {
     // that loads the library has read the same file.
     read: (path) => this.#readWholeFile(path),
     admitTranslation: (digest) => retryKernelEntryResult(() => this.admitLibraryTranslation(digest)),
-  }, async (library) => await this.#retirementChecks?.service
-    .rewrite(library, { wide: detectPtrWidth(library) === 8 }));
+  }, (library, loader) => this.wasmReader().library(library, loader), async (library, ptrWidth) =>
+    await this.#retirementChecks?.service.rewrite(library, { wide: ptrWidth === 8 }));
   /** Capacity travels with the allocator-owned pointer. */
   #scratchRegion: KernelScratchRegion | null = null;
   #pcmTransportDescriptor: PcmTransportDescriptor | null = null;
@@ -3678,7 +3677,7 @@ export class CentralizedKernelWorker {
         // The reader of Wasm files, which judges a program as `exec` does. The
         // kernel cannot know its own stamp: it is put on the finished file.
         const contract = this.kernelAbiContractDigest;
-        this.#programReader = new ProgramReader(new WebAssembly.Module(
+        this.#wasmReader = new WasmReader(new WebAssembly.Module(
           readKernelEmbeddedModuleBytes(instance, this.#kernelMemory!, "wasmReader"),
         ), contract);
         if (contract !== null) {
@@ -10628,7 +10627,7 @@ export class CentralizedKernelWorker {
       request,
       limits,
       compileModule: (bytes, contentId) => this.wasmModules.programModule(bytes, contentId),
-      prepareLibraries: (module, bytes, grouped) => this.sharedLibraries.prepare(module, bytes, grouped),
+      prepareLibraries: (module, grouped) => this.sharedLibraries.prepare(module, grouped),
       shareProgramImage: (bytes) => this.wasmModules.sharedProgramImage(bytes),
       sharedImageOf: (contentId, byteLength) => this.wasmModules.sharedImageOf(contentId, byteLength),
     }, target, grouped);
@@ -13213,10 +13212,15 @@ export class CentralizedKernelWorker {
     return this.kernelAbiContractDigest;
   }
 
+  /** The kernel's reader of Wasm files (crates/wasm-artifact). */
+  wasmReader(): WasmReader {
+    if (this.#wasmReader === null) throw new Error("the kernel is not initialized");
+    return this.#wasmReader;
+  }
+
   /** Read a program that this host compiles. */
   #readProgram(program: ProgramBytes): SharedArrayBuffer {
-    if (this.#programReader === null) throw new Error("the kernel is not initialized");
-    const facts = this.#programReader.read(program);
+    const facts = this.wasmReader().program(program);
     if (!this.#unstampedProgramReported && decodeProgramFacts(facts).contractMissing) {
       this.#unstampedProgramReported = true;
       console.warn(

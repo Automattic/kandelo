@@ -2414,19 +2414,23 @@ pub mod retirement {
 /// `src/module_abi.rs`), which the kernel embeds and the JavaScript hosts
 /// instantiate on a private memory. Its functions take and return i32.
 pub mod wasm_reader {
-    pub const VERSION: u32 = 1;
+    pub const VERSION: u32 = 2;
     pub const IMPORT_MODULE: &str = "env";
     pub const IMPORT_MEMORY: &str = "memory";
     pub const IMPORT_READ: &str = "wr_read";
     pub const INITIAL_PAGES: u64 = 32;
-    /// It holds a program's names and types, but neither code nor data.
-    pub const MAX_PAGES: u64 = 1024;
+    /// It holds a file's names and types, but neither code nor data. Reading a
+    /// library with 1 MB of names takes 10 MB; LLVM's has the most names.
+    pub const MAX_PAGES: u64 = 4096;
     /// Every export with its parameter and result counts.
-    pub const EXPORTS: [(&str, usize, usize); 4] = [
+    pub const EXPORTS: [(&str, usize, usize); 7] = [
         ("wr_version", 0, 1),
         ("wr_contract", 0, 1),
         ("wr_program", 2, 1),
         ("wr_facts", 0, 1),
+        ("wr_library", 2, 1),
+        ("wr_record", 0, 1),
+        ("wr_record_length", 0, 1),
     ];
 }
 
@@ -3667,7 +3671,8 @@ pub mod abi {
     /// 160: the kernel carries the reader of Wasm files (`crate::wasm_reader`,
     ///     `kernel_wasm_reader_module32_ptr` and `_len`), and compares a
     ///     program's ABI contract with its own (`kernel_set_program_contract`).
-    pub const HOST_ADAPTER_VERSION: u32 = 160;
+    /// 161: that reader answers about shared libraries, too (`wr_library`).
+    pub const HOST_ADAPTER_VERSION: u32 = 161;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;

@@ -4,9 +4,7 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { captureWasmStackText, createStackCaptureImport, parseWasmStack } from "../src/wasm-stack-capture";
-import { describeProgramExtensionFailures } from "../src/program-extensions";
 import { artifactPolicyFailures } from "./support/artifact-policy";
-import { readWasmFunctionImports, readWasmImportDescriptors } from "../src/constants";
 import * as wire from "../src/generated/program-extensions";
 import { sha256 } from "@noble/hashes/sha2.js";
 const repo = resolve(import.meta.dirname, "../..");
@@ -71,24 +69,6 @@ describe("versioned stack capture", () => {
   it("recognizes observed engine formats without inventing missing PCs", () => {
     const frames = parseWasmStack("at inner (wasm://wasm/a:wasm-function[1]:0x32)\nouter@file:wasm-function[2]:0x37\nthird@wasm-function[3]", 8).frames;
     expect(frames.map(frame => [frame.index, frame.pc])).toEqual([[1,50],[2,55],[3,undefined]]);
-  });
-  it("requires supported versions and exact pointer-sensitive signatures", () => {
-    const imports = readWasmImportDescriptors(bytes), functions = readWasmFunctionImports(bytes);
-    expect(describeProgramExtensionFailures(imports, functions, [4])).toEqual([]);
-    expect(artifactPolicyFailures(bytes)).toEqual([]);
-    expect(describeProgramExtensionFailures(imports, functions, [4], new Set())).not.toEqual([]);
-    expect(describeProgramExtensionFailures(imports, functions, [8])).not.toEqual([]);
-    expect(describeProgramExtensionFailures(imports.map(entry => entry.module === wire.STACK_MODULE ? { ...entry, module: "kandelo.stack.v3" } : entry), functions, [4])).not.toEqual([]);
-    // v2 is a separate version with its own import name.
-    const v2 = (module: string, name: string) => [
-      imports.map(entry => entry.module === wire.STACK_MODULE ? { ...entry, module, name } : entry),
-      functions.map(entry => entry.module === wire.STACK_MODULE ? { ...entry, module, name } : entry),
-    ] as const;
-    expect(describeProgramExtensionFailures(...v2(wire.STACK2_MODULE, wire.STACK2_IMPORT), [4])).toEqual([]);
-    expect(describeProgramExtensionFailures(...v2(wire.STACK2_MODULE, wire.STACK2_IMPORT), [4], new Set([wire.STACK_MODULE]))).not.toEqual([]);
-    expect(describeProgramExtensionFailures(...v2(wire.STACK2_MODULE, wire.STACK_IMPORT), [4])).not.toEqual([]);
-    expect(describeProgramExtensionFailures(...v2(wire.STACK_MODULE, wire.STACK2_IMPORT), [4])).not.toEqual([]);
-    expect(describeProgramExtensionFailures([], [], [4], new Set())).toEqual([]);
   });
   it("resolves source locations from the actual prepared module", () => {
     const llvm = process.env.LLVM_BIN;

@@ -147,18 +147,4 @@ describe("patchWasmForThread", () => {
       /unreachable/,
     );
   });
-
-  it("rejects constructor evidence that does not point to a () -> () function", () => {
-    const original = moduleBytes({
-      types: [VOID, I32_RESULT],
-      functionTypes: [0, 1],
-      bodies: [[], [0x41, 0x01]],
-      exports: [{ name: "__wasm_call_ctors", index: 1 }],
-      start: 0,
-    });
-
-    expect(() => patchWasmForThread(original)).toThrow(
-      /must have type \(\) -> \(\).*1 result/,
-    );
-  });
 });

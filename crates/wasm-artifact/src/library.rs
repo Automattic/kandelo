@@ -1,0 +1,291 @@
+//! What the dynamic linker has to know of a shared library.
+//!
+//! A JavaScript host links a library as it links a program, so it gets the
+//! same facts of it (`host_facts`), and more: where the library goes in memory
+//! and in the function table, what it needs of others, and what may run while
+//! it is instantiated. libc reads a record of its own before it maps the
+//! library ([`Library::record`]).
+
+use alloc::collections::BTreeSet;
+use alloc::string::String;
+use alloc::vec::Vec;
+use core::fmt::Write;
+
+use wasm_posix_program_abi::program_extensions::{loader_v1, loader_v2, memory_group_growth_v1, memory_group_v3};
+use wasmparser::{BinaryReader, DataKind, Dylink0Subsection, Export, ExportSectionReader, ExternalKind, KnownCustom, Parser, Payload, SymbolFlags};
+
+use crate::condense::{Condensed, EXPORT, START, Source, condense_library, put_var_u32};
+use crate::facts::{ArtifactFacts, DescriptorKind, FactsError, read_artifact_facts};
+use crate::host_facts::{self, list, text};
+use crate::program_extensions;
+
+const SYMBOL_INDEX: &str = "kandelo.dynsym.v1";
+/// The names of the libraries that an executable was linked against, each
+/// followed by a zero (sdk/lld).
+pub(crate) const LINKED_LIBRARIES: &str = "kandelo.dynlink";
+/// wasm-ld's start function of a module with passive data.
+const INIT_MEMORY: &str = "__wasm_init_memory";
+const ADDED_START: &str = "__kandelo_deferred_start";
+
+/// Custom sections that only this module reads, of a library.
+pub(crate) const SECTIONS: [&str; 2] = ["dylink.0", SYMBOL_INDEX];
+
+/// Why libc cannot map a file, as `dlopen`'s errno.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// It is no shared library, or needs or imports too much.
+    Invalid,
+    /// It is no library for this program, or has no symbol index.
+    NotExecutable,
+}
+
+#[derive(Debug, Default)]
+struct Dylink<'a> {
+    memory_size: u32,
+    memory_align: u32,
+    table_size: u32,
+    table_align: u32,
+    needed: Vec<&'a str>,
+    thread_locals: Vec<&'a str>,
+    weak: BTreeSet<&'a str>,
+}
+
+/// The answers about one library.
+#[derive(Debug)]
+pub struct Library {
+    /// `{"program":{…},"memorySize":0,"memoryAlign":0,"tableSize":0,
+    /// "tableAlign":0,"needed":[…],"tlsExports":[…],"weakImports":[…],
+    /// "bindings":[[index into imports,kind],…],"exports":[[name,kind,own],…],
+    /// "extensionFailures":[…],"forkFailures":[…],"activeSegment":null,
+    /// "start":null}`.
+    ///
+    /// `program` is what [`host_facts`] says of a program, without a verdict.
+    /// `own` is 1 for a function that the library defines, not one that it
+    /// passes on. `start` is `{"function":0,"export":name or null,
+    /// "initializesMemory":bool,"deferred":name,"edits":[[from,to,[bytes]],…]}`:
+    /// the edits give the library without its start section, and its start
+    /// function the export `deferred`.
+    pub facts: String,
+    /// What libc's loader (`libc/glue/dlopen.c`) reads before it maps the
+    /// library: its counts, dependencies, the rows that the program or other
+    /// libraries bind, and the symbol index.
+    pub record: Result<Vec<u8>, Refusal>,
+}
+
+/// Read the library `source` for a program that brings the library loader of
+/// version `loader`.
+pub fn read(source: &(impl Source + ?Sized), loader: u8) -> Result<Library, FactsError> {
+    let copy = condense_library(source)?;
+    let module = &copy.module[..];
+    let facts = read_artifact_facts(module)?;
+    let mut dylink = None;
+    let mut indexes = Vec::new();
+    let mut start = None;
+    let exports: Vec<Export<'_>> = if copy.exports.is_empty() {
+        Vec::new()
+    } else {
+        ExportSectionReader::new(BinaryReader::new(&copy.exports, 0))
+            .and_then(|section| section.into_iter().collect()).map_err(malformed)?
+    };
+    let mut active_segment = None;
+    for payload in Parser::new(0).parse_all(module) {
+        match payload.map_err(malformed)? {
+            Payload::CustomSection(section) if section.name() == SYMBOL_INDEX => indexes.push(section.data()),
+            Payload::CustomSection(section) => {
+                if let (None, KnownCustom::Dylink0(reader)) = (&dylink, section.as_known()) {
+                    dylink = Some(read_dylink(reader)?);
+                }
+            }
+            Payload::StartSection { func, .. } => start = Some(func),
+            Payload::DataSection(section) => {
+                for (index, segment) in section.into_iter().enumerate() {
+                    if !matches!(segment.map_err(malformed)?.kind, DataKind::Passive) {
+                        active_segment.get_or_insert(index);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let Some(dylink) = dylink else {
+        return Err(FactsError("not a shared library (no dylink.0 section)".into()));
+    };
+    let bindings = bindings(&facts, &dylink, loader);
+    let too_many = |count: usize| count > loader_v1::MAX_IMPORTS as usize;
+    let record = match indexes[..] {
+        _ if too_many(dylink.needed.len()) || too_many(bindings.len()) => Err(Refusal::Invalid),
+        [] => Err(Refusal::NotExecutable),
+        [index] => Ok(record(&facts, &dylink, &bindings, index, loader)),
+        _ => Err(Refusal::Invalid),
+    };
+
+    let mut out = String::from("{\"program\":");
+    let grouped = crate::read_custom_section(module, memory_group_v3::SECTION).is_some();
+    out.push_str(&host_facts::library(&facts, crate::read_abi_version(module), grouped));
+    let _ = write!(out, ",\"memorySize\":{},\"memoryAlign\":{},\"tableSize\":{},\"tableAlign\":{},\"needed\":",
+        dylink.memory_size, dylink.memory_align, dylink.table_size, dylink.table_align);
+    list(&mut out, &dylink.needed, |out, name| text(out, name));
+    out.push_str(",\"tlsExports\":");
+    list(&mut out, &dylink.thread_locals, |out, name| text(out, name));
+    out.push_str(",\"weakImports\":");
+    list(&mut out, &dylink.weak.iter().collect::<Vec<_>>(), |out, name| text(out, name));
+    out.push_str(",\"bindings\":");
+    list(&mut out, &bindings, |out, (import, kind)| { let _ = write!(out, "[{import},{kind}]"); });
+    let imported = facts.function_import_entries.len() as u32;
+    out.push_str(",\"exports\":");
+    list(&mut out, &exports, |out, export| {
+        out.push('[');
+        text(out, export.name);
+        let own = export.kind == ExternalKind::Func && export.index >= imported;
+        let _ = write!(out, ",{},{}]", DescriptorKind::from_external(export.kind).code(), u8::from(own));
+    });
+    // What the host has not is another question: it knows what it has.
+    let every: Vec<&str> = program_extensions::IMPLEMENTED.iter().copied()
+        .chain([memory_group_v3::MODULE, memory_group_growth_v1::MODULE]).collect();
+    out.push_str(",\"extensionFailures\":");
+    list(&mut out, &program_extensions::describe_failures(&facts, &every), |out, failure| text(out, failure));
+    let fork_failures = if host_facts::has_fork_runtime(&facts) {
+        crate::fork_contract::describe_facts_fork_contract_failures(&facts)
+    } else {
+        Vec::new()
+    };
+    out.push_str(",\"forkFailures\":");
+    list(&mut out, &fork_failures, |out, failure| text(out, failure));
+    match active_segment {
+        Some(index) => { let _ = write!(out, ",\"activeSegment\":{index},\"start\":"); }
+        None => out.push_str(",\"activeSegment\":null,\"start\":"),
+    }
+    match start {
+        Some(function) => describe_start(&mut out, function, &exports, &copy)?,
+        None => out.push_str("null"),
+    }
+    out.push('}');
+    Ok(Library { facts: out, record })
+}
+
+/// The libraries that an executable was linked against.
+pub fn linked(module: &[u8]) -> Vec<&str> {
+    let names = crate::read_custom_section(module, LINKED_LIBRARIES).unwrap_or_default();
+    names.split(|byte| *byte == 0).filter(|name| !name.is_empty())
+        .filter_map(|name| core::str::from_utf8(name).ok()).collect()
+}
+
+/// See [`Library::facts`].
+fn describe_start(
+    out: &mut String, function: u32, exports: &[Export<'_>], copy: &Condensed,
+) -> Result<(), FactsError> {
+    let section = |id| copy.sections.iter().find(|section| section.id == id);
+    let start = section(START).ok_or_else(|| FactsError("no start section".into()))?;
+    let is_start = |export: &&Export<'_>| export.kind == ExternalKind::Func && export.index == function;
+    let export = exports.iter().find(is_start).map(|export| export.name);
+    let _ = write!(out, "{{\"function\":{function},\"export\":");
+    match export {
+        Some(name) => text(out, name),
+        None => out.push_str("null"),
+    }
+    let initializes = exports.iter().filter(is_start).any(|export| export.name == INIT_MEMORY);
+    let _ = write!(out, ",\"initializesMemory\":{initializes},\"deferred\":");
+    let mut added = String::from(ADDED_START);
+    while exports.iter().any(|export| export.name == added) {
+        added.push('_');
+    }
+    text(out, export.unwrap_or(&added));
+    // What stands in place of a part of the file: from, to, and the bytes.
+    let mut edits: Vec<(usize, usize, Vec<u8>)> = Vec::new();
+    if export.is_none() {
+        let mut entry = Vec::new();
+        put_var_u32(added.len() as u32, &mut entry);
+        entry.extend(added.as_bytes());
+        entry.push(0);
+        put_var_u32(function, &mut entry);
+        let mut count = Vec::new();
+        put_var_u32(exports.len() as u32 + 1, &mut count);
+        let mut head = alloc::vec![EXPORT];
+        // An export section stands right before a start section, so a library
+        // without one gets it there.
+        let (from, first, end) = match section(EXPORT) {
+            Some(old) => (old.start, old.contents + old.count_bytes, old.end),
+            None => (start.start, start.start, start.start),
+        };
+        put_var_u32((count.len() + (end - first) + entry.len()) as u32, &mut head);
+        head.extend(count);
+        edits.push((from, first, head));
+        edits.push((end, end, entry));
+    }
+    edits.push((start.start, start.end, Vec::new()));
+    out.push_str(",\"edits\":");
+    list(out, &edits, |out, (from, to, bytes)| {
+        let _ = write!(out, "[{from},{to},");
+        list(out, bytes, |out, byte| { let _ = write!(out, "{byte}"); });
+        out.push(']');
+    });
+    out.push('}');
+    Ok(())
+}
+
+fn malformed(error: wasmparser::BinaryReaderError) -> FactsError {
+    FactsError(alloc::format!("malformed shared library: {error}"))
+}
+
+fn read_dylink<'a>(reader: wasmparser::Dylink0SectionReader<'a>) -> Result<Dylink<'a>, FactsError> {
+    let mut dylink = Dylink::default();
+    for subsection in reader {
+        match subsection.map_err(malformed)? {
+            Dylink0Subsection::MemInfo(info) => {
+                (dylink.memory_size, dylink.memory_align) = (info.memory_size, info.memory_alignment);
+                (dylink.table_size, dylink.table_align) = (info.table_size, info.table_alignment);
+            }
+            Dylink0Subsection::Needed(names) => dylink.needed.extend(names),
+            Dylink0Subsection::ExportInfo(exports) => dylink.thread_locals.extend(
+                exports.iter().filter(|export| export.flags.contains(SymbolFlags::TLS)).map(|export| export.name)),
+            Dylink0Subsection::ImportInfo(imports) => dylink.weak.extend(
+                imports.iter().filter(|import| {
+                    // The binding is a number, of which weak is 1.
+                    import.flags & (SymbolFlags::BINDING_WEAK | SymbolFlags::BINDING_LOCAL) == SymbolFlags::BINDING_WEAK
+                }).map(|import| import.field)),
+            _ => {}
+        }
+    }
+    Ok(dylink)
+}
+
+/// The imports that libc finds for the library, by their place among all
+/// imports, and how each is bound (`loader_v1::program_binding`).
+fn bindings(facts: &ArtifactFacts, dylink: &Dylink<'_>, loader: u8) -> Vec<(usize, u32)> {
+    let rule = if loader == 1 { loader_v1::program_binding } else { loader_v2::program_binding };
+    facts.import_descriptors.iter().enumerate().filter_map(|(index, import)| {
+        let kind = rule(&import.module, &import.name,
+            import.kind == DescriptorKind::Function, import.kind == DescriptorKind::Global)?;
+        let weak = if dylink.weak.contains(import.name.as_str()) { loader_v1::BIND_WEAK } else { 0 };
+        Some((index, kind | weak))
+    }).collect()
+}
+
+fn record(
+    facts: &ArtifactFacts, dylink: &Dylink<'_>, bindings: &[(usize, u32)], index: &[u8], loader: u8,
+) -> Vec<u8> {
+    let word = |out: &mut Vec<u8>, value: usize| out.extend((value as u32).to_le_bytes());
+    let name = |out: &mut Vec<u8>, name: &str| {
+        word(out, name.len() + 1);
+        out.extend(name.as_bytes());
+        out.push(0);
+    };
+    let mut out = Vec::new();
+    word(&mut out, bindings.len());
+    word(&mut out, index.len());
+    word(&mut out, dylink.needed.len());
+    for needed in &dylink.needed {
+        name(&mut out, needed);
+    }
+    for (import, kind) in bindings {
+        let import = &facts.import_descriptors[*import];
+        word(&mut out, *kind as usize);
+        // Since version 2 a row says which module it is from.
+        if loader != 1 {
+            name(&mut out, &import.module);
+        }
+        name(&mut out, &import.name);
+    }
+    out.extend(index);
+    out
+}

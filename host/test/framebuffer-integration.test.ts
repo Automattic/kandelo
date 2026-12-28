@@ -23,7 +23,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { CAPTURED_STDIO, CentralizedKernelWorker } from "../src/kernel-worker";
 import { NodePlatformIO } from "../src/vfs/host-directories";
 import { NodeWorkerAdapter } from "../src/worker-adapter";
-import { detectPtrWidth } from "../src/constants";
+import { detectPtrWidth } from "./support/pointer-width";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { sharedProgramFacts } from "../src/program-facts";
 import type {

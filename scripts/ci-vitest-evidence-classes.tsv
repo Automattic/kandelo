@@ -6,7 +6,6 @@ host/test/abi-version.test.ts	prepared-product
 host/test/accept-signal-guest.test.ts	prepared-product
 host/test/advisory-lock-kernel.test.ts	prepared-product
 host/test/advisory-lock-retry.test.ts	source-only
-host/test/artifact-policy-parity.test.ts	prepared-product
 host/test/at-empty-path.test.ts	prepared-product
 host/test/audio-integration.test.ts	prepared-product
 host/test/audio-mix.test.ts	prepared-product
@@ -167,12 +166,10 @@ host/test/fork-replay-events.test.ts	source-only
 host/test/fork-replay-gate.test.ts	source-only
 host/test/fork-resume-catalog.test.ts	source-only
 host/test/fork-resume-code.test.ts	source-only
-host/test/fork-resume-extension.test.ts	source-only
 host/test/fork-resume-service.test.ts	prepared-product
 host/test/fork-save-buffer-overrun.test.ts	source-only
 host/test/fork-side-module-contract.test.ts	source-only
 host/test/fork-static-root-catalog.test.ts	source-only
-host/test/fork-tables-extension.test.ts	source-only
 host/test/fork-unwind-transport.test.ts	source-only
 host/test/fork-without-multi-memory.test.ts	prepared-product
 host/test/framebuffer-browser-controls.test.ts	source-only
@@ -645,7 +642,6 @@ host/test/wait-lifecycle-guest.test.ts	prepared-product
 host/test/wasi.test.ts	prepared-product
 host/test/wasm-binary-parse.test.ts	prepared-product
 host/test/wasm-debug-breakpoints.test.ts	source-only
-host/test/wasm-function-imports.test.ts	source-only
 host/test/wasm-guest-pointer.test.ts	source-only
 host/test/wasm-indirect-call-trap.test.ts	prepared-product
 host/test/wasm-instance-retention.test.ts	source-only

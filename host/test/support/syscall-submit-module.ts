@@ -1,8 +1,8 @@
 /**
  * The kernel's compiled `kandelo.syscall-submit` modules, fork resume
- * generator, retirement checks rewriter and network gateway, for tests that start a process Worker (or
- * `centralizedWorkerMain`) themselves instead of through a kernel worker
- * entry.
+ * generator, retirement checks rewriter, network gateway and reader of Wasm
+ * files, for tests that start a process Worker (or `centralizedWorkerMain`)
+ * themselves instead of through a kernel worker entry.
  *
  * WHY a booted kernel: the modules ship only inside kernel.wasm
  * (crates/kernel/build/program_module.rs, build/private_module.rs) and the
@@ -13,6 +13,7 @@ import { readFileSync } from "node:fs";
 import { tryResolveBinary } from "../../src/binary-resolver";
 import { CentralizedKernelWorker } from "../../src/kernel-worker";
 import { NodePlatformIO } from "../../src/vfs/host-directories";
+import type { WasmReader } from "../../src/program-facts";
 import type { SyscallSubmitModules } from "../../src/syscall-submit";
 
 let kernel: Promise<CentralizedKernelWorker> | undefined;
@@ -58,4 +59,9 @@ export async function kernelForkResumeModule(): Promise<WebAssembly.Module> {
 /** The kernel's compiled network gateway (crates/kandelo-net). */
 export async function kernelNetGatewayModule(): Promise<WebAssembly.Module> {
   return (await bootedKernel()).netGatewayModule();
+}
+
+/** The kernel's reader of Wasm files (crates/wasm-artifact). */
+export async function kernelWasmReader(): Promise<WasmReader> {
+  return (await bootedKernel()).wasmReader();
 }

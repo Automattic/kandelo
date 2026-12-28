@@ -101,7 +101,7 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
     // No program in the fixture loads a library.
     sharedLibraries: new SharedLibraries({
       version: async () => 0, read: async () => null, admitTranslation: async () => undefined,
-    }),
+    }, () => { throw new Error("no library is read here"); }),
     isProcessExecutionActive: (pid) => note(`active? ${pid}`, answers.lives),
     isExecHandoffActive: () => answers.handoff,
     registerProcess: (pid) => note(`register ${pid}`, undefined),

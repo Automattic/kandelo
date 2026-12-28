@@ -13,7 +13,8 @@ import { resolveBinary } from "../src/binary-resolver";
 import { retryKernelEntryResult } from "../src/kernel-entry-retry";
 import { NodePlatformIO } from "../src/vfs/host-directories";
 import { NodeWorkerAdapter } from "../src/worker-adapter";
-import { detectPtrWidth, WASM_PAGE_SIZE } from "../src/constants";
+import { WASM_PAGE_SIZE } from "../src/constants";
+import { detectPtrWidth } from "./support/pointer-width";
 import {
   type ForkAddressSpaceCopy,
 } from "../src/process-memory";

@@ -75,7 +75,7 @@ async function actualCloneRetirementControl(
     // No program in the fixture loads a library.
     sharedLibraries: new SharedLibraries({
       version: async () => 0, read: async () => null, admitTranslation: async () => undefined,
-    }),
+    }, () => { throw new Error("no library is read here"); }),
     isExecHandoffActive: () => replaced,
     isProcessExecutionActive: () => { exec("clone attachment"); return execDuring !== "clone"; },
     attachThreadChannel,

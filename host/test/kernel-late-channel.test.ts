@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { resolveBinary } from "../src/binary-resolver";
-import { detectPtrWidth, readImportedMemoryLimits } from "../src/constants";
+import { readImportedMemoryLimits } from "../src/constants";
+import { detectPtrWidth } from "./support/pointer-width";
 import {
   ABI_SYSCALLS,
   CH_ARGS,

@@ -18,6 +18,7 @@ import {
 import { SharedLibraries } from "../src/shared-libraries";
 import { makeHostScratchTempRoot } from "./centralized-test-helper";
 import { SharedLibraryMachine } from "./support/shared-library-machine";
+import { readLibraryFile } from "./support/wasm-reader";
 
 const root = join(__dirname, "../..");
 const ready = existsSync(join(root, "sysroot/lib/libc.a")) && tryResolveBinary("kernel.wasm") !== null;
@@ -75,21 +76,20 @@ describe.skipIf(!ready)("libraries opened by several programs", () => {
     const program = wasm(
       section(1, [1, 0x60, 0, 0]),
       section(2, [1, ...text(LOADER3_MODULE), ...text(LOADER3_IMPORT), 0, 0]),
-      section(0, [...text("kandelo.dynlink"), ...new TextEncoder().encode("libcounter.so\0")]),
     );
     const buffers: ArrayBuffer[] = [];
     const libraries = new SharedLibraries({
       version: async (path) => path === "/usr/lib/libcounter.so" ? 7 : 0,
       read: async () => library.slice(),
       admitTranslation: async () => undefined,
-    }, async (copy) => {
+    }, readLibraryFile, async (copy) => {
       const checked = copy.slice(0);
       buffers.push(copy, checked);
       return checked;
     });
     const module = new WebAssembly.Module(program);
-    bindProgramFacts(module, plainProgramFacts(module, { loader: 3 }));
-    await libraries.prepare(module, program.buffer);
+    bindProgramFacts(module, plainProgramFacts(module, { loader: 3, linked: ["libcounter.so"] }));
+    await libraries.prepare(module);
     expect(libraries.stats()).toEqual({ compiles: 1, live: 1 });
     expect(buffers.map((buffer) => buffer.detached)).toEqual([true, true]);
   });
@@ -119,7 +119,7 @@ describe("a report of a compiled library", () => {
     version: async () => versions.shift()!,
     read: async () => content,
     admitTranslation: async () => undefined,
-  });
+  }, readLibraryFile);
 
   it("is accepted when the file has that content", async () => {
     const known = libraries([7, 7]);

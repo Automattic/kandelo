@@ -8,9 +8,11 @@ import type { LibraryImage } from "../src/library-image";
 import { programWorkerEvents, type ProgramWorkerEventsHost } from "../src/program-worker-events";
 import { SharedLibraries } from "../src/shared-libraries";
 
+const unread = () => { throw new Error("no library is read here"); };
+
 it("a library that a Worker compiled is there for its process's later threads", () => {
   const files = { version: async () => 0, read: async () => null, admitTranslation: async () => undefined };
-  const sharedLibraries = new SharedLibraries(files);
+  const sharedLibraries = new SharedLibraries(files, unread);
   const [worker, replaced] = [new EventEmitter(), new EventEmitter()];
   const received = { version: 1 } as LibraryImage;
   const compiled = { version: 2 } as LibraryImage;
@@ -30,7 +32,7 @@ it("a library that a Worker compiled is there for its process's later threads", 
 
 it("a library that the host compiled for a memory group is there for its program's later threads", async () => {
   const sharedLibraries = new SharedLibraries({
-    version: async () => 0, read: async () => null, admitTranslation: async () => undefined });
+    version: async () => 0, read: async () => null, admitTranslation: async () => undefined }, unread);
   const compiled = { version: 2 } as LibraryImage;
   sharedLibraries.requested = async () => compiled;
   const worker = new EventEmitter();

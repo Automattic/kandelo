@@ -2,7 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { resolveBinary } from "../src/binary-resolver";
-import { readWasmFunctionImports, readWasmImportDescriptors } from "../src/constants";
+import { readWasmImportDescriptors } from "../src/constants";
 import { CentralizedKernelWorker } from "../src/kernel-worker";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { programFacts, sharedProgramFacts } from "../src/program-facts";
@@ -41,15 +41,18 @@ describe("what a kernel worker reads of a program", () => {
     expect(sharedProgramFacts(module)).toBe(shared);
   });
 
-  it("has the imports of built programs with their exact types", async () => {
+  it("has the imports of built programs, and a type for each function", async () => {
     const examples = resolve(import.meta.dirname, "../../examples");
     const programs = readdirSync(examples).filter((name) => name.endsWith(".wasm")).slice(0, 40);
     expect(programs.length).toBeGreaterThan(0);
     for (const name of programs) {
       const bytes = Uint8Array.from(readFileSync(resolve(examples, name))).buffer;
       const facts = programFacts(await cache.programModule(bytes.slice(0)));
-      expect(facts.imports, name).toEqual(readWasmImportDescriptors(bytes));
-      expect(facts.functionImports, name).toEqual(readWasmFunctionImports(bytes));
+      const imports = readWasmImportDescriptors(bytes);
+      expect(facts.imports, name).toEqual(imports);
+      expect(facts.functionImports.map(({ module, name }) => ({ module, name, kind: "function" })), name)
+        .toEqual(imports.filter(({ kind }) => kind === "function"));
+      expect(facts.functionImports.every(({ signature }) => signature !== undefined), name).toBe(true);
     }
   }, 120_000);
 
