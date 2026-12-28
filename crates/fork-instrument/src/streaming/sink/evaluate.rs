@@ -1061,11 +1061,13 @@ impl<E: Environment> Walk<'_, '_, E> {
                                     e.0.saturating_add(e.1 as i64) <= key
                                         || key.saturating_add(width as i64) <= e.0
                                 });
-                                if full && !matches!(args[1], Value::StackAddress(_)) {
-                                    ensure!(
-                                        state.memory.len() < self.limits.frame_slots,
-                                        "sink interpretation exceeds frame-slot budget"
-                                    );
+                                // A load from a slot that is not recorded is
+                                // Unknown, so a frame with more slots than the
+                                // limit only loses precision.
+                                if full
+                                    && !matches!(args[1], Value::StackAddress(_))
+                                    && state.memory.len() < self.limits.frame_slots
+                                {
                                     state.memory.push((key, width, args[1]));
                                     state.memory.sort_by_key(|s| (s.0, s.1));
                                 }

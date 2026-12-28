@@ -186,25 +186,28 @@ fn native_sink_budgets_reject_before_publishing_partial_results() {
 }
 
 #[test]
-fn native_sink_frame_slot_budget_is_explicit_and_tracking_can_be_disabled() {
+fn native_sink_forgets_frame_slots_beyond_the_limit_and_tracking_can_be_disabled() {
     let input = wat::parse_str(
         r#"(module (memory 1) (global $sp (mut i32) (i32.const 100))
       (func (result i32) global.get $sp i32.const 9 i32.store
-        global.get $sp i32.const 10 i32.store offset=4 global.get $sp i32.load))"#,
+        global.get $sp i32.const 10 i32.store offset=4 global.get $sp i32.load)
+      (func (result i32) global.get $sp i32.const 9 i32.store
+        global.get $sp i32.const 10 i32.store offset=4 global.get $sp i32.load offset=4))"#,
     )
     .unwrap();
     let scan = scan(&input).unwrap();
-    let body = scan.body_provider(Default::default()).load(0).unwrap();
+    let mut provider = scan.body_provider(Default::default());
+    let body = provider.load(0).unwrap();
     let limits = Limits {
         frame_slots: 1,
         ..Default::default()
     };
-    assert!(
-        evaluate(&scan, &body, &mut Env, Default::default(), limits)
-            .unwrap_err()
-            .to_string()
-            .contains("frame-slot budget")
-    );
+    let first = evaluate(&scan, &body, &mut Env, Default::default(), limits).unwrap();
+    assert_eq!(first.returned, Some(Value::Constant(9)));
+    let second = provider.load(1).unwrap();
+    let forgotten = evaluate(&scan, &second, &mut Env, Default::default(), limits).unwrap();
+    assert_eq!(forgotten.returned, Some(Value::Unknown));
+    assert!(!forgotten.unsupported);
     let disabled = evaluate(
         &scan,
         &body,
