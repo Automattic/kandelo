@@ -1,3 +1,4 @@
+import { Worker } from "node:worker_threads";
 import { describe, expect, it } from "vitest";
 import {
   classifiedFailureCauseOrFallback,
@@ -11,10 +12,49 @@ import {
   SIGILL,
   SIGKILL,
   SIGSEGV,
+  unknownFailureNote,
 } from "../src/trap-signals";
 import { WASM_INDIRECT_CALL_TRAPS } from "../src/generated/abi";
+import { crashSource, engineCrashes } from "./support/engine-crashes";
 
 describe("Wasm trap signal classification", () => {
+  // The browser half is apps/browser-demos/test/wasm-trap-signal.spec.ts.
+  it("knows every crash of this engine", async () => {
+    const worker = new Worker(`${crashSource}
+      const { parentPort, workerData } = require("node:worker_threads");
+      parentPort.postMessage(workerData.map(crash));
+    `, { eval: true, workerData: engineCrashes.map(({ module }) => module) });
+    const messages = await new Promise<string[]>((resolve, reject) => {
+      worker.once("message", resolve);
+      worker.once("error", reject);
+    });
+    await worker.terminate();
+    expect(messages.map((message, at) => ({
+      name: engineCrashes[at]!.name, message, signal: classifyWasmCrashSignal(message)?.signum ?? null,
+    }))).toEqual(engineCrashes.map(({ name, signal }) => ({ name, message: expect.any(String), signal })));
+  });
+
+  it("notes a failure it does not know, and only that", () => {
+    expect(unknownFailureNote("RuntimeError: unreachable")).toBe("");
+    expect(unknownFailureNote("RuntimeError: a new way to say it")).toContain("trap-signals.ts lacks it");
+  });
+
+  it("knows the words of engines that no test runs", () => {
+    for (const [message, signum] of [
+      // Firefox 162 and WebKit 27.2, 2026-12-27.
+      ["index out of bounds", SIGSEGV],
+      ["unaligned memory access", SIGSEGV],
+      ["Unaligned memory access (evaluating 'f()')", SIGSEGV],
+      ["invalid conversion to integer", SIGFPE],
+      ["Out of bounds Trunc operation (evaluating 'f()')", SIGFPE],
+      // V8.
+      ["divide result unrepresentable", SIGFPE],
+      ["float unrepresentable in integer range", SIGFPE],
+    ] as const) {
+      expect(classifyWasmCrashSignal(message)?.signum, message).toBe(signum);
+    }
+  });
+
   it("maps memory and stack traps to SIGSEGV", () => {
     expect(classifyWasmCrashSignal("RuntimeError: memory access out of bounds")).toMatchObject({
       category: "memory",

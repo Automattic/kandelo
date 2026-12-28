@@ -75,6 +75,7 @@ host/test/core-image-identity.test.ts	prepared-product
 host/test/cors-proxy-session.test.ts	source-only
 host/test/cpp-throw-test.test.ts	prepared-product
 host/test/cpu-time.test.ts	prepared-product
+host/test/crash-each-way.test.ts	prepared-product
 host/test/cxx-runtime-guest.test.ts	prepared-product
 host/test/cxx-terminate.test.ts	prepared-product
 host/test/datagram-wakeup.test.ts	source-only
@@ -623,7 +624,6 @@ host/test/thread-name-guest.test.ts	prepared-product
 host/test/thread-slots.test.ts	source-only
 host/test/thread-vararg-alignment.test.ts	prepared-product
 host/test/thread-wasm-patch.test.ts	source-only
-host/test/thread-worker-disposition.test.ts	source-only
 host/test/time-provider.test.ts	source-only
 host/test/timerfd-signalfd-scratch.test.ts	prepared-product
 host/test/timerfd-wake-latency.test.ts	prepared-product

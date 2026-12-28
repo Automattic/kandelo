@@ -330,24 +330,45 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
     // Its Worker leaves without the message that proves it stopped.
     backing.simulateError(Error("the engine lost it"));
     await r.admitted.termination;
-    // Node knows that the thread has ended.
-    expect(r.failed.mock.calls).toEqual(host === "node" ? [] : [[41, r.info, "workerLost", expect.any(Number)]]);
+    const lost = [41, r.info, "workerLost", 139, undefined, "signal"];
+    // Node knows that the thread has ended. A browser does not, so there the
+    // memory of the thread stays taken, which alone would end the program.
+    expect(r.failed.mock.calls).toEqual(host === "node" ? [lost] : [lost, [41, r.info, "workerLost", 139]]);
     expect(r.slots.size).toBe(host === "node" ? 0 : 1);
   });
 
-  it(`${host} actual clone reports a thread that fails (${ptrWidth})`, async () => {
+  it.each([
+    // No engine words a crash like this. The program must end all the same.
+    ["the host broke", "workerLost", 139, "Kandelo does not know this failure"],
+    ["RuntimeError: divide by zero", "arithmeticTrap", 136, "divide by zero"],
+  ])(`${host} actual clone ends a program whose thread fails (${ptrWidth}): %s`, async (text, cause, status, note) => {
     const r = await actualCloneRetirementControl(host, ptrWidth, "started");
     await r.launched;
     const backing = r.createWorker.mock.results[0].value;
     backing.simulateMessage({ type: "thread_ready", pid: 41, tid: 73 });
     await r.pending;
-    backing.simulateMessage({ type: "error", pid: 41, tid: 73, message: "the host broke" });
+    backing.simulateMessage({ type: "error", pid: 41, tid: 73, message: text });
     expect(r.diagnostics).toEqual([expect.objectContaining({
-      pid: 41, status: undefined, source: "thread worker failure", message: expect.stringContaining("the host broke"),
+      pid: 41, status, source: "thread worker failure", message: expect.stringContaining(note),
     })]);
-    // Whoever joins the thread goes on. Its Worker may still prove it stopped.
     expect(r.finalizeThreadExit).toHaveBeenCalledExactlyOnceWith(41, 73, CHANNEL);
-    expect(r.admitted.termination).toBeUndefined();
+    expect(r.failed).toHaveBeenCalledExactlyOnceWith(41, r.info, cause, status, undefined, "signal");
+    // Its Worker may still prove that it stopped.
+    backing.simulateMessage({ type: "memory_quiescent", pid: 41, tid: 73 });
+    await r.admitted.termination;
+    expect(r.slots.size).toBe(0);
+    await r.retire();
+  });
+
+  it(`${host} actual clone fails when its Worker does before the thread runs (${ptrWidth})`, async () => {
+    const r = await actualCloneRetirementControl(host, ptrWidth, "started");
+    await r.launched;
+    const backing = r.createWorker.mock.results[0].value;
+    backing.simulateMessage({ type: "error", pid: 41, tid: 73, message: "no table export\n    at worker" });
+    await expect(r.pending).rejects.toThrow(/^no table export$/);
+    // The program goes on without the thread it did not get.
+    expect(r.failed).not.toHaveBeenCalled();
+    expect(r.diagnostics).toEqual([expect.objectContaining({ pid: 41, status: undefined })]);
     backing.simulateMessage({ type: "memory_quiescent", pid: 41, tid: 73 });
     await r.admitted.termination;
     expect(r.slots.size).toBe(0);

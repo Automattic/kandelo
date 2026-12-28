@@ -23,6 +23,7 @@ import {
   classifiedTrapExitStatus,
   hostProcessFailureExitStatus,
   observeWasmIndirectCallTrap,
+  unknownFailureNote,
   type HostProcessFailureCause,
   type WasmIndirectCallTrap,
 } from "./trap-signals";
@@ -123,7 +124,7 @@ export function programWorkerEvents<Info extends RunningImage>(host: ProgramWork
       }
       const cause = classifiedFailureCauseOrFallback(error);
       fail(pid, worker, cause, hostProcessFailureExitStatus(cause), "worker error",
-        `[process-worker] pid=${pid}: ${error?.message ?? String(error)}`, observeWasmIndirectCallTrap(error));
+        `[process-worker] pid=${pid}: ${error?.message ?? String(error)}${unknownFailureNote(error)}`, observeWasmIndirectCallTrap(error));
     });
 
     // A Worker that ends normally posts `exit` first. In a browser nothing
@@ -155,7 +156,7 @@ export function programWorkerEvents<Info extends RunningImage>(host: ProgramWork
         // An error that is no known trap keeps -1: the program may never
         // have started. The kernel still records a signal death.
         fail(pid, worker, classifiedFailureCauseOrFallback(reason), classifiedTrapExitStatus(reason) ?? -1,
-          "worker-main error message", `[process-worker] ${message.message ?? "unknown error"}`,
+          "worker-main error message", `[process-worker] ${message.message ?? "unknown error"}${unknownFailureNote(reason)}`,
           message.wasmIndirectCallTrap);
       } else if (message.type === "exit" && message.pid === pid) {
         // Normally the kernel recorded this exit before. One that it does not

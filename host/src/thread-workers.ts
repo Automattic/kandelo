@@ -27,8 +27,13 @@ import { addressSpaceOf } from "./process-lifecycle";
 import type { ProcessGenerationObservations } from "./process-generation-observation";
 import type { ProgramDriver, ProgramImage, ProgramThreadWorker } from "./program-driver";
 import type { LibraryImage } from "./library-image";
-import { threadWorkerFailureDisposition } from "./thread-worker-disposition";
-import { hostProcessFailureExitStatus, observeWasmIndirectCallTrap, type WasmIndirectCallTrap } from "./trap-signals";
+import {
+  classifiedFailureCauseOrFallback,
+  hostProcessFailureExitStatus,
+  observeWasmIndirectCallTrap,
+  unknownFailureNote,
+  type WasmIndirectCallTrap,
+} from "./trap-signals";
 import type { WorkerHandle } from "./worker-adapter";
 import { patchWasmForThread } from "./worker-main";
 import type {
@@ -254,7 +259,7 @@ export class ThreadWorkers<Image extends ThreadedImage> {
       }
       return launched.termination;
     };
-    this.#listen(pid, image, launched, isCurrentImage, end);
+    this.#listen(pid, image, launched, isCurrentImage, end, place === undefined);
 
     try {
       const state = await retryKernelEntryResult(() => kernel.workerMayStart(pid, space));
@@ -283,6 +288,8 @@ export class ThreadWorkers<Image extends ThreadedImage> {
     thread: ThreadWorker,
     isCurrentImage: () => boolean,
     end: () => Promise<void>,
+    /** Whether the clone waits for the thread to be ready. */
+    cloneWaits: boolean,
   ): void {
     const host = this.#host;
     const kernel = host.kernel();
@@ -299,13 +306,20 @@ export class ThreadWorkers<Image extends ThreadedImage> {
         void end();
         return;
       }
-      const disposition = threadWorkerFailureDisposition(reason, importFailureTrap);
-      const fatal = disposition.kind === "guest-fatal-trap" ? disposition : undefined;
+      const failure = importFailureTrap ?? reason;
+      const note = unknownFailureNote(failure);
+      // A Worker that could not get as far as the thread's function, for a
+      // reason that is no trap: no guest code ran, so the clone can still
+      // fail. Any other loss of a thread is one the program cannot see, and
+      // its other threads would wait for it forever, so the program ends.
+      const neverRan = note !== "" && cloneWaits && !thread.readiness.settled;
+      const cause = classifiedFailureCauseOrFallback(failure);
+      const status = hostProcessFailureExitStatus(cause);
       host.reportDiagnostic({
         pid,
-        status: fatal?.exitStatus,
+        status: neverRan ? undefined : status,
         source: "thread worker failure",
-        message: `[kernel-worker] pid=${pid} tid=${tid}: ${reason}`,
+        message: `[kernel-worker] pid=${pid} tid=${tid}: ${reason}${neverRan ? "" : note}`,
       });
       // Before any kernel entry for this thread: a Worker that died holding
       // the kernel lock would make that entry wait forever.
@@ -315,8 +329,9 @@ export class ThreadWorkers<Image extends ThreadedImage> {
       }
       // Without this a pthread_join of the thread would wait forever.
       kernel.finalizeThreadExit(pid, tid, thread.channelOffset);
+      if (neverRan) thread.readiness.fail(new Error(reason.split("\n", 1)[0]));
       if (!awaitQuiescence) void end();
-      if (fatal) void host.programs.failed(pid, image, fatal.cause, fatal.exitStatus, trap, "signal");
+      if (!neverRan) void host.programs.failed(pid, image, cause, status, trap, "signal");
     };
 
     kernel.sharedLibraries.listen(worker, (library) => {
