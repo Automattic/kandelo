@@ -11,10 +11,9 @@ import {
 import { ABI_SYSCALLS } from "../src/generated/abi";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
-const wasmApiSource = readFileSync(
-  join(repoRoot, "crates/kernel/src/wasm_api.rs"),
-  "utf8",
-);
+const wasmApiSource = ["wasm_api.rs", "wasm_api/mapping_calls.rs"]
+  .map((file) => readFileSync(join(repoRoot, "crates/kernel/src", file), "utf8"))
+  .join("\n");
 const kernelWorkerSource = readFileSync(
   join(repoRoot, "host/src/kernel-worker.ts"),
   "utf8",
