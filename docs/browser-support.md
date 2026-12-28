@@ -4794,8 +4794,11 @@ The kernel decides about the first and the last, for Node and browsers alike.
   256 MiB. The pressure
   below doesn't grow with a process's size, so V8 kept about 16 ended
   processes: 20 runs of `ruby` in turn took a Kandelo machine from 1.7 to
-  6.6 GB, and it now stays at 2 GB. A run takes about 9 ms there. Browsers
-  have no such function, and Kandelo does not use Bun's.
+  6.6 GB, and it now stays at 2 GB. It also runs the collector 35 seconds
+  after a process ends, because compiled code counts in no process's memory:
+  a few short runs of `rustc` left over 1 GB in an idle machine. A run takes
+  about 9 ms there. Browsers have no such function, and Kandelo does not use
+  Bun's.
 - **Collection pressure.** After a retirement, the kernel worker allocates
   one 4 MiB `ArrayBuffer`, coalesced across bursts, which leads V8 and
   SpiderMonkey to collect sooner. Without it the same Node workload was

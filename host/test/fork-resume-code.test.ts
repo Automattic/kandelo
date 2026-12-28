@@ -25,7 +25,7 @@ const EMPTY_MODULE = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
 
 function program(key: string): ForkResumeProgram {
   const module = new WebAssembly.Module(new Uint8Array(EMPTY_MODULE));
-  return { key, module, bytes: new Uint8Array(EMPTY_MODULE), instance: new WebAssembly.Instance(module) };
+  return { key, bytes: new Uint8Array(EMPTY_MODULE), instance: new WebAssembly.Instance(module) };
 }
 
 const MAIN = program("main");

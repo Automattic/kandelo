@@ -87,7 +87,6 @@ export type ForkResumeClientMessage =
   | {
       readonly type: "program";
       readonly key: string;
-      readonly module: WebAssembly.Module;
       readonly bytes: Uint8Array;
     }
   | {
@@ -208,7 +207,6 @@ export class ForkResumeServiceClient {
     channel.port.postMessage({
       type: "program",
       key: program.key,
-      module: program.module,
       bytes: program.bytes,
     } satisfies ForkResumeClientMessage);
     channel.sent.add(program.key);
