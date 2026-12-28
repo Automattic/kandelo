@@ -4,7 +4,7 @@ import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { resolveBinary } from "../src/binary-resolver";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import type { VfsChangeEvent } from "../src/vfs/types";
-import { assertVfsWatchPrefix, vfsPathIsWithin } from "../src/vfs/vfs";
+import { assertVfsWatchPrefix } from "../src/vfs/vfs";
 
 const guestErrors = new WeakMap<NodeKernelHost, string[]>();
 
@@ -185,7 +185,7 @@ describe("native filesystem change events", () => {
   }, 60_000);
 });
 
-describe("vfsPathIsWithin", () => {
+describe("the name of a watched directory", () => {
   it("refuses ambiguous watch names before sending them to a worker", () => {
     const host = new NodeKernelHost();
     for (const prefix of ["relative", "/etc/../mcp", "/etc//mcp", "/etc/mcp/", "/a\0b"]) {
@@ -193,11 +193,5 @@ describe("vfsPathIsWithin", () => {
       expect(() => host.subscribeVfsChanges(prefix, () => {})).toThrow("canonical absolute");
     }
     expect(() => assertVfsWatchPrefix("/")).not.toThrow();
-  });
-  it("matches a prefix itself and its descendants, including root", () => {
-    expect(vfsPathIsWithin("/etc/mcp", "/etc/mcp")).toBe(true);
-    expect(vfsPathIsWithin("/etc/mcp", "/etc/mcp/a.json")).toBe(true);
-    expect(vfsPathIsWithin("/etc/mcp", "/etc/mcp-old/a.json")).toBe(false);
-    expect(vfsPathIsWithin("/", "/etc/mcp/a.json")).toBe(true);
   });
 });

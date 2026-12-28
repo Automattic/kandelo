@@ -2537,12 +2537,10 @@ const auditAllowances: AuditAllowance[] = [
     why: "This exact generated-name export takes no arguments and returns only the kernel ABI version scalar.",
   },
   {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#runNativeFsObservedOperation::kernel-export-direct-use::pending()",
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.endMachineRequest::kernel-export-direct-use::(this.#kernelInstanceForEntry(entry).exports.kernel_machine_request_end as (id: number) => void)(id)",
     disposition: "kernel-control",
-    count: 1,
-    why: "This exact zero-argument export returns only 0/1 notification readiness. The helper receives the live lexical entry, validates the result, consumes no hints, and passes no kernel-memory pointer.",
+    why: "This export takes only the number of a request, returns nothing, and runs in a live kernel entry.",
   },
-
   {
     key: "host/src/kernel.ts::WasmPosixKernel.#buildImportObject::kernel-memory-return::memory",
     disposition: "kernel-control",

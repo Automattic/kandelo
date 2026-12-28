@@ -15,7 +15,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { WASM_PAGE_SIZE } from "../src/constants";
 import { MACHINE_REQUEST } from "../src/machine-request";
-import { describeFile, readMachineRequest } from "./support/machine-requests";
+import { describeChanges, describeFile, readMachineRequest } from "./support/machine-requests";
 import type { HttpResponse } from "../src/networking";
 import { PERSISTENT_KERNEL_REALM_DESTROY_TIMEOUT_MS } from "../src/kernel-realm-destroy";
 
@@ -876,7 +876,7 @@ describe("BrowserKernel", () => {
     const readPromise = kernel.readFileFromVfs("/sqlite/testrunner.db");
     await new Promise((r) => setTimeout(r, 0));
     const { requestId, record } = w.lastMessage("machine_request");
-    expect(readMachineRequest({ record })).toEqual({
+    expect(readMachineRequest({ record })).toMatchObject({
       kind: MACHINE_REQUEST.readFile, name: "/sqlite/testrunner.db", values: [0, 64 * 1024 * 1024, 1, 0] });
     // The answer comes in pieces, and not all of them at once.
     const answer = (pieces: Uint8Array[], end?: number) =>
@@ -931,22 +931,25 @@ describe("BrowserKernel", () => {
     const seen: unknown[] = [];
     const off = kernel.subscribeVfsChanges("/home/maker/mcp", (event) => seen.push(event));
     const offOther = kernel.subscribeVfsChanges("/home/maker/mcp", () => {});
-    expect(w.sent.filter(({ data }) => (data as any).type === "watch_vfs_changes").map(({ data }) => data)).toEqual([
-      { type: "watch_vfs_changes", prefix: "/home/maker/mcp", enabled: true },
-    ]);
+    const watches = w.sent.filter(({ data }) => (data as any).type === "machine_request");
+    expect(watches).toHaveLength(1);
+    const { requestId, record } = watches[0]!.data as any;
+    expect(readMachineRequest({ record })).toMatchObject({ kind: MACHINE_REQUEST.watch, name: "/home/maker/mcp" });
 
-    const inside = { kind: "modify", path: "/home/maker/mcp/foo.json", t: 1 };
-    const outside = { kind: "delete", path: "/home/maker/foo.json", t: 2 };
-    w.simulateMessage({ type: "vfs_change", event: inside });
-    w.simulateMessage({ type: "vfs_change", event: outside });
-    expect(seen).toEqual([inside]);
+    const changes = [
+      { kind: "modify" as const, path: "/home/maker/mcp/foo.json" },
+      { kind: "delete" as const, path: "/home/maker/mcp/old.json" },
+    ];
+    const answer = { type: "machine_answer", requestId, pieces: [describeChanges(changes)] };
+    w.simulateMessage(answer);
+    expect(seen).toEqual(changes.map((change) => ({ ...change, t: expect.any(Number) })));
 
     off();
-    expect(w.lastMessage("watch_vfs_changes").enabled).toBe(true);
+    expect(w.sent.some(({ data }) => (data as any).type === "machine_request_end")).toBe(false);
     offOther();
-    expect(w.lastMessage("watch_vfs_changes")).toEqual({ type: "watch_vfs_changes", prefix: "/home/maker/mcp", enabled: false });
-    w.simulateMessage({ type: "vfs_change", event: inside });
-    expect(seen).toEqual([inside]);
+    expect(w.lastMessage("machine_request_end")).toEqual({ type: "machine_request_end", requestId });
+    w.simulateMessage(answer);
+    expect(seen).toHaveLength(2);
   });
 
   it("signalProcess round-trips through the browser kernel worker", async () => {
@@ -988,18 +991,11 @@ describe("BrowserKernel", () => {
     const original = new Uint8Array([9, 8, 7]);
     const writePromise = kernel.writeFileToVfs("/php-src/generated.php", original, 0o640);
     await new Promise((r) => setTimeout(r, 0));
-    const write = w.lastMessage("write_vfs_file");
-    expect(write).toMatchObject({
-      path: "/php-src/generated.php",
-      mode: 0o640,
+    const write = w.lastMessage("machine_request");
+    expect(readMachineRequest(write)).toEqual({
+      kind: MACHINE_REQUEST.writeFile, name: "/php-src/generated.php", values: [0o640, 3, 0, 1], body: original,
     });
-    expect(write.data).toEqual(original);
-    expect(write.data).not.toBe(original);
-    w.simulateMessage({
-      type: "response",
-      requestId: write.requestId,
-      result: true,
-    });
+    w.simulateMessage({ type: "machine_answer", requestId: write.requestId, pieces: [], end: 0 });
     await writePromise;
 
     const snapshotPromise = kernel.readFileSnapshotFromVfs("/php-src/generated.php");
@@ -1014,13 +1010,9 @@ describe("BrowserKernel", () => {
 
     const unlinkPromise = kernel.unlinkFileFromVfs("/php-src/generated.php");
     await new Promise((r) => setTimeout(r, 0));
-    const unlink = w.lastMessage("unlink_vfs_file");
-    expect(unlink.path).toBe("/php-src/generated.php");
-    w.simulateMessage({
-      type: "response",
-      requestId: unlink.requestId,
-      result: true,
-    });
+    const unlink = w.lastMessage("machine_request");
+    expect(readMachineRequest(unlink)).toMatchObject({ kind: MACHINE_REQUEST.removeFile, name: "/php-src/generated.php" });
+    w.simulateMessage({ type: "machine_answer", requestId: unlink.requestId, pieces: [], end: 0 });
     expect(await unlinkPromise).toBe(true);
   });
 
@@ -1348,7 +1340,7 @@ describe("BrowserKernel", () => {
     }
     expect(worker.terminated).toBe(true);
     const sent = worker.sent.length;
-    await expect(kernel.readFileFromVfs("/after-destroy")).rejects.toThrow("VFS read requires an initialized kernel");
+    await expect(kernel.readFileFromVfs("/after-destroy")).rejects.toThrow("rootfs read requires an initialized kernel");
     await expect(kernel.fetchInKernel(80, { method: "GET", url: "/after-destroy", headers: {}, body: null }))
       .rejects.toThrow("kernel host is not accepting requests");
     expect(worker.sent).toHaveLength(sent);

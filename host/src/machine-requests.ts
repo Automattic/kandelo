@@ -2,7 +2,6 @@
  * The kernel Worker's side of `MachineHost`: it serves the requests that both
  * hosts answer the same way. What differs between the hosts is `Platform`.
  */
-import { FILE_MODES } from "./generated/abi";
 import { formatErrorSummary } from "./host-diagnostic";
 import type { SharedToOwner, SharedToWorker } from "./kernel-protocol-shared";
 import type { CentralizedKernelWorker } from "./kernel-worker";
@@ -14,7 +13,7 @@ import type { ProgramRuntime } from "./program-runtime";
 
 /** The requests served here. How a machine ends is each host's own. */
 export type ServedRequest = Exclude<SharedToWorker, { type: "destroy" }>;
-type Question = Extract<ServedRequest, { requestId: number }>;
+type Question = Exclude<Extract<ServedRequest, { requestId: number }>, { type: "machine_request_end" }>;
 type Notice = Exclude<ServedRequest, Question>;
 
 /** For each type of `Message`, what to do with it. */
@@ -46,18 +45,6 @@ export function machineRequests<Program extends LaunchedImage>(
   const { kernel, ready, runtime, post } = platform;
   const { terminals, jobs, snapshotGate } = runtime;
   const ports = new SharedPorts((message, transfer) => post(message, transfer));
-  const watched = new Map<string, () => void>();
-
-  /** Change the machine's files, but not while they are copied. */
-  function change<Result>(what: string, act: () => Result): Result {
-    if (!kernel().servesRoot) throw new Error("VFS is not initialized");
-    const done = snapshotGate.beginMutation(what);
-    try {
-      return act();
-    } finally {
-      done();
-    }
-  }
 
   const notices: Table<Notice, void> = {
     shared_port: (message) => ports.take(message),
@@ -74,14 +61,7 @@ export function machineRequests<Program extends LaunchedImage>(
     input_report: ({ records }) => kernel().reportInput(records),
     kms_attach_stats: ({ crtcId, stats }) => kernel().attachKmsStats(crtcId, stats),
     set_syscall_trace: ({ enabled }) => enabled ? kernel().enableSyscallTrace() : kernel().disableSyscallTrace(),
-    watch_vfs_changes({ prefix, enabled }) {
-      if (!enabled) {
-        watched.get(prefix)?.();
-        watched.delete(prefix);
-      } else if (!watched.has(prefix)) {
-        watched.set(prefix, kernel().subscribeVfsChanges(prefix, (event) => post({ type: "vfs_change", event })));
-      }
-    },
+    machine_request_end: ({ requestId }) => kernel().endMachineRequest(requestId),
     exchange_range({ source, offset, requested, bytes, errno }) {
       if (!ready()) return;
       if (bytes !== undefined) kernel().exchangeFulfillRange(source, offset, requested, bytes);
@@ -102,18 +82,6 @@ export function machineRequests<Program extends LaunchedImage>(
       return true;
     },
 
-    write_vfs_file: ({ path, data, mode }) => change("write a rootfs file", () => {
-      // Written through the kernel, so running programs see it.
-      kernel().rootfsWriteFile(path, data, mode & FILE_MODES.S_MODE_BITS);
-      kernel().syncRootfsPersistence();
-      return true;
-    }),
-    prepare_vfs_directory: ({ path, mode, uid, gid }) => change("prepare a rootfs directory", () => {
-      kernel().rootfsPrepareDirectory(path, mode, uid, gid);
-      kernel().syncRootfsPersistence();
-      return true;
-    }),
-    unlink_vfs_file: ({ path }) => change("unlink a rootfs file", () => kernel().rootfsUnlinkFile(path)),
     export_rootfs_image() {
       if (!kernel().hasRootfs()) throw new Error("rootfs export requires a VFS-backed kernel");
       return snapshotGate.runSnapshot(async () => {
@@ -166,7 +134,7 @@ export function machineRequests<Program extends LaunchedImage>(
     }
     if (type === "machine_request") {
       const { requestId, record } = message as Extract<Question, { type: "machine_request" }>;
-      kernel().machineRequest(record, (pieces, end) =>
+      kernel().machineRequest(requestId, record, (pieces, end) =>
         post({ type: "machine_answer", requestId, pieces, end }, buffersToTransfer(pieces)));
       return true;
     }

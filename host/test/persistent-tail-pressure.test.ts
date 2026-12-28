@@ -72,7 +72,7 @@ it("uid 1000 copies three random files, each larger than a journal", async () =>
   }
 }, 180_000);
 
-// A host write (`write_vfs_file`, as an Activity installs its assets) is one
+// A host write (`writeFileToVfs`, as an Activity installs its assets) is one
 // kernel entry, so nothing else can empty the journal during it.
 it("a host write of many journals keeps every byte", async () => {
   const directory = mkdtempSync(join(tmpdir(), "kandelo-tail-pressure-host-"));

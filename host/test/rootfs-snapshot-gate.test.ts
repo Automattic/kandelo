@@ -13,7 +13,7 @@ function deferred<T>() {
 describe("RootfsSnapshotGate", () => {
   it("waits for an earlier mutation and excludes every later mutation", async () => {
     const gate = new RootfsSnapshotGate();
-    const releaseMutation = gate.beginMutation("finish an earlier write");
+    const releaseMutation = gate.beginMutation("finish an earlier spawn");
     const snapshotEntered = vi.fn();
 
     const snapshot = gate.runSnapshot(async () => {
@@ -34,7 +34,7 @@ describe("RootfsSnapshotGate", () => {
     await expect(snapshot).resolves.toEqual(new Uint8Array([1, 2, 3]));
     expect(snapshotEntered).toHaveBeenCalledOnce();
 
-    const releaseAfterSnapshot = gate.beginMutation("write after export");
+    const releaseAfterSnapshot = gate.beginMutation("spawn after export");
     expect(() => releaseAfterSnapshot()).not.toThrow();
   });
 
@@ -43,8 +43,8 @@ describe("RootfsSnapshotGate", () => {
     const save = deferred<Uint8Array>();
     const snapshot = gate.runSnapshot(() => save.promise);
 
-    expect(() => gate.beginMutation("unlink a rootfs file")).toThrow(
-      "rootfs export is in progress; cannot unlink a rootfs file",
+    expect(() => gate.beginMutation("spawn a process")).toThrow(
+      "rootfs export is in progress; cannot spawn a process",
     );
     save.resolve(new Uint8Array([9]));
     await expect(snapshot).resolves.toEqual(new Uint8Array([9]));
@@ -58,7 +58,7 @@ describe("RootfsSnapshotGate", () => {
       }),
     ).rejects.toThrow("saveImage failed");
 
-    const release = gate.beginMutation("retry a write");
+    const release = gate.beginMutation("retry a spawn");
     release();
     await expect(
       gate.runSnapshot(async () => "retry succeeded"),
@@ -67,10 +67,10 @@ describe("RootfsSnapshotGate", () => {
 
   it("detects a duplicate mutation release", () => {
     const gate = new RootfsSnapshotGate();
-    const release = gate.beginMutation("one write");
+    const release = gate.beginMutation("one spawn");
     release();
     expect(() => release()).toThrow(
-      "rootfs snapshot mutation released twice: one write",
+      "rootfs snapshot mutation released twice: one spawn",
     );
   });
 });

@@ -5,6 +5,7 @@
  * two passes both on unread.
  */
 import { ERRNO, MACHINE_REQUEST_WIRE as WIRE, STRUCT_SIZE_WASM_STAT } from "./generated/abi";
+import type { VfsChangeEvent } from "./vfs/types";
 import type { VfsDirEntrySnapshot, VfsPathStat } from "./vfs/vfs";
 
 /** To the kernel Worker: `record` is for the kernel. */
@@ -12,6 +13,12 @@ export interface MachineRequestMessage {
   type: "machine_request";
   requestId: number;
   record: Uint8Array;
+}
+
+/** To the kernel Worker: the answer to `requestId` is not wanted any more. */
+export interface MachineRequestEndMessage {
+  type: "machine_request_end";
+  requestId: number;
 }
 
 /** From the kernel Worker: the next pieces of an answer. */
@@ -40,16 +47,19 @@ export class MachineRequestError extends Error {
 
 export const MACHINE_REQUEST = WIRE.kinds;
 
+/** `body` is what a request to write has behind the name. */
 export function encodeMachineRequest(
-  kind: number, name: string, values: readonly number[] = [],
+  kind: number, name: string, values: readonly number[] = [], body?: Uint8Array,
 ): Uint8Array<ArrayBuffer> {
   const encoded = new TextEncoder().encode(name);
-  const record = new Uint8Array(WIRE.headerBytes + encoded.byteLength);
+  const start = WIRE.headerBytes + encoded.byteLength;
+  const record = new Uint8Array(start + (body?.byteLength ?? 0));
   const view = new DataView(record.buffer);
   view.setUint32(WIRE.kind, kind, true);
   view.setUint32(WIRE.nameLength, encoded.byteLength, true);
   values.forEach((value, index) => view.setBigUint64(WIRE.values + 8 * index, BigInt(value), true));
   record.set(encoded, WIRE.headerBytes);
+  if (body !== undefined) record.set(body, start);
   return record;
 }
 
@@ -86,6 +96,8 @@ export class AnswerReader {
     this.#at += length;
     return this.#at - length;
   }
+
+  byte(): number { return this.#bytes[this.#take(1)]!; }
 
   text(): string {
     const length = this.#view.getUint32(this.#take(4), true);
@@ -130,6 +142,16 @@ export function readListing(pieces: readonly Uint8Array[]): VfsDirEntrySnapshot[
     entries.push({ name, ...description, ...(target === "" ? {} : { target }) });
   }
   return entries;
+}
+
+/** The changes in a part of an answer that goes on. */
+export function readChanges(pieces: readonly Uint8Array[]): VfsChangeEvent[] {
+  const reader = new AnswerReader(join(pieces));
+  const changes: VfsChangeEvent[] = [];
+  while (!reader.done) {
+    changes.push({ kind: reader.byte() === WIRE.removed ? "delete" : "modify", path: reader.text(), t: Date.now() });
+  }
+  return changes;
 }
 
 export function readFileAnswer(pieces: readonly Uint8Array[]): VfsPathStat & { data: Uint8Array<ArrayBuffer> } {

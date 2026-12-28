@@ -109,23 +109,22 @@ pub fn push_exchange_pending() {
     }
 }
 
-/// Whether this direct call must ring the kernel Worker for a report to the
-/// host that is no wake record: exchange notifications, or file changes that
-/// something watches. The Worker otherwise looks for them only when it is
-/// entered for another reason, which may never happen.
+/// Whether this direct call must ring the kernel Worker for exchange
+/// notifications, which are no wake record. The Worker otherwise looks for them
+/// only when it is entered for another reason, which may never happen.
 ///
-/// Exchange notifications are announced once, because a host without exchange
-/// activity leaves them pending.
+/// They are announced once, because a host without exchange activity leaves
+/// them pending.
 #[cfg(all(feature = "direct-entry", not(test)))]
 #[inline]
 pub fn take_unannounced_reports() -> bool {
-    // Every direct call asks, so the usual answer costs two loads.
+    // Every direct call asks, so the usual answer costs one load.
     let exchange = WAKEUP_BUFFER.exchange_unannounced.get();
     if unsafe { *exchange } {
         unsafe { *exchange = false };
         return true;
     }
-    crate::fs_changes::has_pending()
+    false
 }
 
 pub fn take_exchange_pending() -> bool {

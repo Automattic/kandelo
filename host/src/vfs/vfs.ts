@@ -1,9 +1,3 @@
-export function vfsPathIsWithin(prefix: string, path: string): boolean {
-  if (path === prefix) return true;
-  const dir = prefix.endsWith("/") ? prefix : `${prefix}/`;
-  return path.startsWith(dir);
-}
-
 export const MAX_VFS_WATCH_PREFIXES = 16;
 
 /** Validate a watch name without resolving or taking ownership of guest paths. */

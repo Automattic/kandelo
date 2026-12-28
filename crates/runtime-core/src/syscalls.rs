@@ -2693,19 +2693,15 @@ pub fn inspect_namespace_read_file(
     }
     if crate::rootfs::claims_path(path) {
         let mut fetch_failed = false;
-        let result = crate::rootfs::read_file_at(path, offset, out, |request, buffer| match request {
-            crate::rootfs::ByteReq::Deferred { uri, offset, size } => {
-                let fetched = host.fetch_deferred(&uri, buffer, offset, size);
-                fetch_failed |= matches!(fetched, Err(error) if error != Errno::EAGAIN);
-                fetched
-            }
+        let mut bytes = rootfs_bytes(host);
+        let result = crate::rootfs::read_file_at(path, offset, out, |request, buffer| {
+            use crate::rootfs::ByteReq::{Deferred, DiscardDeferred};
             // What came was not what the image recorded.
-            crate::rootfs::ByteReq::DiscardDeferred { uri } => {
-                fetch_failed = true;
-                host.discard_deferred(&uri);
-                Ok(0)
-            }
-            crate::rootfs::ByteReq::Image { offset } => host.image_read(buffer, offset),
+            let discards = matches!(request, DiscardDeferred { .. });
+            let fetches = matches!(request, Deferred { .. });
+            let result = bytes(request, buffer);
+            fetch_failed |= discards || fetches && matches!(result, Err(error) if error != Errno::EAGAIN);
+            result
         });
         return result.map_err(|error| if fetch_failed && error != Errno::EAGAIN { Errno::ENODATA } else { error });
     }
@@ -2729,6 +2725,19 @@ pub fn inspect_namespace_renew_download(proc: &Process, host: &mut dyn HostIO, p
         crate::rootfs::renew_download_at(&path)?;
     }
     Ok(())
+}
+
+/// Where the root filesystem gets the bytes that it does not have itself.
+fn rootfs_bytes(host: &mut dyn HostIO) -> impl FnMut(crate::rootfs::ByteReq, &mut [u8]) -> Result<usize, Errno> {
+    use crate::rootfs::ByteReq;
+    |request, buffer| match request {
+        ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, buffer, offset, size),
+        ByteReq::DiscardDeferred { uri } => {
+            host.discard_deferred(&uri);
+            Ok(0)
+        }
+        ByteReq::Image { offset } => host.image_read(buffer, offset),
+    }
 }
 
 /// The version of a file's content ([`shareable_file_version`]), or zero when
@@ -9857,6 +9866,85 @@ fn rename_rootfs_entry(host: &mut dyn HostIO, old: &[u8], new: &[u8]) -> Result<
     })
 }
 
+/// The name of a file that whoever owns the machine may change: one that the
+/// kernel keeps itself, not one of the host or of a device.
+fn kernel_file_path(
+    proc: &Process,
+    host: &mut dyn HostIO,
+    path: &[u8],
+    options: PathResolveOptions,
+) -> Result<ResolvedNamespacePath, Errno> {
+    let resolved = resolve_namespace_path_from(proc, host, path, b"/", options)?;
+    if crate::tmpfs::claims_path(&resolved.path) || crate::rootfs::claims_path(&resolved.path) {
+        Ok(resolved)
+    } else {
+        Err(Errno::EROFS)
+    }
+}
+
+/// Write all of `bytes` at `offset` of a regular file, following links.
+/// `replace` makes it a new or an empty file with that mode first.
+pub fn write_kernel_file(
+    proc: &Process,
+    host: &mut dyn HostIO,
+    path: &[u8],
+    offset: i64,
+    bytes: &[u8],
+    replace: Option<u32>,
+) -> Result<(), Errno> {
+    let options = PathResolveOptions { follow_final_symlink: true, ..PathResolveOptions::CREATE_ENTRY };
+    let ResolvedNamespacePath { path, stat, .. } = kernel_file_path(proc, host, path, options)?;
+    match stat.map(|stat| stat.st_mode & S_IFMT) {
+        None | Some(S_IFREG) => {}
+        Some(S_IFDIR) => return Err(Errno::EISDIR),
+        Some(_) => return Err(Errno::EINVAL),
+    }
+    tmpfs_stamp_now(host)?;
+    let mode = replace.unwrap_or(0o600);
+    let written = if crate::tmpfs::claims_path(&path) {
+        crate::tmpfs::write_file_at(&path, offset, bytes, mode, replace.is_some())?
+    } else {
+        crate::rootfs::write_file_at(&path, offset, bytes, mode, replace.is_some(), rootfs_bytes(host))?
+    };
+    if written == bytes.len() { Ok(()) } else { Err(Errno::EIO) }
+}
+
+/// Remove a file, as [`sys_unlink`] does.
+pub fn remove_kernel_file(proc: &Process, host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
+    let resolved = kernel_file_path(proc, host, path, PathResolveOptions::NOFOLLOW)?;
+    sys_unlink(proc, host, &resolved.path)
+}
+
+/// Give a directory of the root filesystem an owner and a mode
+/// ([`crate::rootfs::prepare_directory`]).
+pub fn prepare_kernel_directory(
+    host: &mut dyn HostIO,
+    path: &[u8],
+    mode: u32,
+    uid: u32,
+    gid: u32,
+) -> Result<(), Errno> {
+    check_canonical(path)?;
+    // The image declares what is in the scratch filesystems.
+    if crate::tmpfs::claims_path(path) || !crate::rootfs::claims_path(path) {
+        return Err(Errno::EROFS);
+    }
+    tmpfs_stamp_now(host)?;
+    crate::rootfs::prepare_directory(path, mode, uid, gid)
+}
+
+fn check_canonical(path: &[u8]) -> Result<(), Errno> {
+    if path.is_empty() {
+        return Err(Errno::ENOENT);
+    }
+    let noncanonical = path != b"/" && path[1..].split(|byte| *byte == b'/')
+        .any(|component| component.is_empty() || component == b"." || component == b"..");
+    if path[0] != b'/' || path.contains(&0) || noncanonical {
+        return Err(Errno::EINVAL);
+    }
+    Ok(())
+}
+
 /// Rename canonical absolute paths in the kernel-owned namespace for a trusted
 /// host maintenance operation. No guest process identity is borrowed here.
 /// Keep named pipes, Unix sockets and exchange publication on their existing
@@ -9866,16 +9954,8 @@ pub fn rename_kernel_file(
     oldpath: &[u8],
     newpath: &[u8],
 ) -> Result<(), Errno> {
-    for path in [oldpath, newpath] {
-        if path.is_empty() {
-            return Err(Errno::ENOENT);
-        }
-        let noncanonical = path != b"/" && path[1..].split(|byte| *byte == b'/')
-            .any(|component| component.is_empty() || component == b"." || component == b"..");
-        if path[0] != b'/' || path.contains(&0) || noncanonical {
-            return Err(Errno::EINVAL);
-        }
-    }
+    check_canonical(oldpath)?;
+    check_canonical(newpath)?;
     let old_tmpfs = crate::tmpfs::claims_path(oldpath);
     let new_tmpfs = crate::tmpfs::claims_path(newpath);
     if old_tmpfs || new_tmpfs {
@@ -9931,7 +10011,7 @@ fn unlink_rootfs_entry(host: &mut dyn HostIO, resolved: &[u8]) -> Result<(), Err
     crate::rootfs::unlink(resolved)
 }
 
-pub fn sys_unlink(proc: &mut Process, host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
+pub fn sys_unlink(proc: &Process, host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
     let resolution = resolve_namespace_path(proc, host, path, PathResolveOptions::NOFOLLOW)?;
     let resolved = resolution.path.as_slice();
     // In-kernel tmpfs owns the scratch mounts. A tmpfs fifo lives in the

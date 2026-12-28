@@ -39,8 +39,6 @@ import { GroupMemoryTransport, GroupMemoryStorageRefusal, type GroupReplicaLaunc
   type PreparedGroupReplica, type GroupCompletionEffect } from "./group-memory-transport";
 import { decodeReservedPlace, GroupPlace, type OpenGroupPlace, type PlacedProgram } from "./group-place";
 import { hostFilePositionToSafeNumber } from "./file-offset";
-import { assertVfsWatchPrefix, MAX_VFS_WATCH_PREFIXES } from "./vfs/vfs";
-import type { VfsChangeEvent } from "./vfs/types";
 /**
  * CentralizedKernelWorker — Manages a single kernel Wasm instance that
  * services syscalls from multiple process workers via channel IPC.
@@ -82,7 +80,7 @@ import {
   type StagedRootfsImageStorage, type StagedRootfsImageProgress, type TemporaryImageStorage,
 } from "./vfs/staged-rootfs-image";
 import {
-  encodeMachineRequest, MACHINE_REQUEST, MachineRequestError, readFileAnswer, type MachineAnswerListener,
+  encodeMachineRequest, isAbsent, MACHINE_REQUEST, MachineRequestError, readFileAnswer, type MachineAnswerListener,
 } from "./machine-request";
 
 import { LongTimeouts } from "./long-timeout";
@@ -384,7 +382,6 @@ const EINVAL = 22;
 const EOVERFLOW = 75;
 const ENOMEM = 12;
 const ENAMETOOLONG = 36;
-const ENOENT = 2;
 const ENOSYS = 38;
 const ENOTSUP = 95;
 const EINTR_ERRNO = 4;
@@ -3417,237 +3414,41 @@ export class CentralizedKernelWorker {
     return { length, imageSha256 };
   }
 
-  /**
-   * Write `data` to the rootfs file at `path` through the in-kernel overlay,
-   * creating or replacing it so the write is visible to live guests.
-   * "Replace whole file" semantics: the first crossing truncates and sets
-   * `mode`; the remainder are positioned continuations. Runs in one kernel entry.
-   * Throws `KernelScratchError` (POSIX errno) on failure, or
-   * `KernelReentrantEntryError` if a kernel entry is already active.
-   */
-  rootfsWriteFile(path: string, data: Uint8Array, mode: number): void {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    const encodedPath = new TextEncoder().encode(path);
-    const pathLen = encodedPath.byteLength;
-    if (pathLen > POSIX_PATH_MAX_BYTES) {
-      throw new KernelScratchError("rootfs write path too long", ENAMETOOLONG);
-    }
-    // A routine errno must NOT throw inside the ingress (that is a fatal kernel
-    // fault); capture it and raise it after the entry returns.
-    let failErrno = 0;
-    this.#runImmediateKernelEntry(
-      "kernel rootfs write file",
-      (entry) => {
-        if (
-          typeof entry.instance.exports.kernel_rootfs_write_file !== "function"
-        ) {
-          failErrno = ENOSYS;
-          return undefined;
-        }
-        const region = this.#requireMainScratchRegion();
-        const chunkCap = region.capacity - pathLen;
-        if (chunkCap <= 0) {
-          failErrno = ENAMETOOLONG;
-          return undefined;
-        }
-        let dataOffset = 0;
-        let first = true;
-        // A single crossing even for empty data: the truncating first write
-        // creates/empties the file.
-        for (;;) {
-          const chunkLen = Math.min(chunkCap, data.byteLength - dataOffset);
-          const errno: number = region.withLease((lease) => {
-            lease.copyFrom(encodedPath, 0, 0, pathLen);
-            if (chunkLen > 0) {
-              // dest = after the path in scratch; source = into `data` at the
-              // current file offset.
-              lease.copyFrom(data, pathLen, dataOffset, chunkLen);
-            }
-            const pathPtr = lease.exportPointer(0, pathLen);
-            const bufPtr = lease.exportPointer(pathLen, chunkLen);
-            const result = this.#invokeEntryScratchExport(
-              entry,
-              lease,
-              "kernel_rootfs_write_file",
-              [
-                pathPtr,
-                pathLen,
-                dataOffset >>> 0,
-                Math.floor(dataOffset / 0x1_0000_0000),
-                bufPtr,
-                chunkLen,
-                mode & 0o7777,
-                first ? 1 : 0,
-              ],
-            );
-            if (!Number.isSafeInteger(result)) return EIO;
-            if (result < 0) return -result;
-            if (result !== chunkLen) return EIO; // short write
-            return 0;
-          });
-          if (errno !== 0) {
-            failErrno = errno;
-            break;
-          }
-          dataOffset += chunkLen;
-          first = false;
-          if (dataOffset >= data.byteLength) break;
-        }
-        return undefined;
-      },
-    );
-    if (failErrno !== 0) {
-      throw new KernelScratchError(`rootfs write failed: ${path} (errno ${failErrno})`, failErrno);
-    }
-  }
-
-  /**
-   * Remove the non-directory rootfs entry at `path` through the kernel, for a
-   * host that staged it there (the browser's `unlinkFileFromVfs`). Returns
-   * false when nothing was at `path`; any other failure throws
-   * `KernelScratchError` with its POSIX errno.
-   */
-  rootfsUnlinkFile(path: string): boolean {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    const encodedPath = new TextEncoder().encode(path);
-    const pathLen = encodedPath.byteLength;
-    if (pathLen > POSIX_PATH_MAX_BYTES) {
-      throw new KernelScratchError("rootfs unlink path too long", ENAMETOOLONG);
-    }
-    let failErrno = 0;
-    let removed = false;
-    this.#runImmediateKernelEntry("kernel rootfs unlink file", (entry) => {
-      if (
-        typeof entry.instance.exports.kernel_rootfs_unlink_file !== "function"
-      ) {
-        failErrno = ENOSYS;
-        return undefined;
-      }
-      const region = this.#requireMainScratchRegion();
-      if (pathLen > region.capacity) {
-        failErrno = ENAMETOOLONG;
-        return undefined;
-      }
-      const result = region.withLease((lease) => {
-        lease.copyFrom(encodedPath, 0, 0, pathLen);
-        const pathPtr = lease.exportPointer(0, pathLen);
-        return this.#invokeEntryScratchExport(
-          entry,
-          lease,
-          "kernel_rootfs_unlink_file",
-          [pathPtr, pathLen],
-        );
-      });
-      if (!Number.isSafeInteger(result)) {
-        failErrno = EIO;
-      } else if (result === -ENOENT) {
-        removed = false;
-      } else if (result < 0) {
-        failErrno = -result;
-      } else {
-        removed = true;
-      }
-      return undefined;
-    });
-    if (failErrno !== 0) {
-      throw new KernelScratchError("rootfs unlink failed", failErrno);
-    }
-    return removed;
-  }
-
-  /**
-   * Give the rootfs directory at `path` an owner and a mode, making it and the
-   * directories above it if they are missing. Throws `KernelScratchError` with
-   * the POSIX errno.
-   */
-  rootfsPrepareDirectory(path: string, mode: number, uid: number, gid: number): void {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    const encodedPath = new TextEncoder().encode(path);
-    if (encodedPath.byteLength > POSIX_PATH_MAX_BYTES) {
-      throw new KernelScratchError("rootfs directory path too long", ENAMETOOLONG);
-    }
-    let status = -EIO;
-    this.#runImmediateKernelEntry("kernel rootfs prepare directory", (entry) => {
-      if (typeof entry.instance.exports.kernel_rootfs_prepare_directory !== "function") {
-        status = -ENOSYS;
-        return undefined;
-      }
-      const result = this.#requireMainScratchRegion().withLease((lease) => {
-        lease.copyFrom(encodedPath, 0, 0, encodedPath.byteLength);
-        return this.#invokeEntryScratchExport(entry, lease, "kernel_rootfs_prepare_directory",
-          [lease.exportPointer(0, encodedPath.byteLength), encodedPath.byteLength, mode & 0o7777, uid, gid]);
-      });
-      if (Number.isSafeInteger(result)) status = result;
-      return undefined;
-    });
-    if (status !== 0) {
-      throw new KernelScratchError(`rootfs directory failed: ${path} (errno ${-status})`, -status);
-    }
-  }
-
-  /**
-   * Atomically move a staged file into place in the kernel-owned namespace.
-   * Both paths are canonical absolute paths. The old destination's open
-   * readers retain their inode; no live file is truncated for publication.
-   */
-  rootfsRenameFile(oldPath: string, newPath: string): void {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    const encoder = new TextEncoder();
-    const oldBytes = encoder.encode(oldPath);
-    const newBytes = encoder.encode(newPath);
-    const oldLen = oldBytes.byteLength;
-    const newLen = newBytes.byteLength;
-    if (oldLen > POSIX_PATH_MAX_BYTES || newLen > POSIX_PATH_MAX_BYTES) {
-      throw new KernelScratchError("rootfs rename path too long", ENAMETOOLONG);
-    }
-    let failErrno = 0;
-    this.#runImmediateKernelEntry("kernel rootfs rename file", (entry) => {
-      if (typeof entry.instance.exports.kernel_rootfs_rename_file !== "function") {
-        failErrno = ENOSYS;
-        return undefined;
-      }
-      const region = this.#requireMainScratchRegion();
-      if (oldLen + newLen > region.capacity) {
-        failErrno = ENAMETOOLONG;
-        return undefined;
-      }
-      const result = region.withLease((lease) => {
-        lease.copyFrom(oldBytes, 0, 0, oldLen);
-        lease.copyFrom(newBytes, oldLen, 0, newLen);
-        const oldPtr = lease.exportPointer(0, oldLen);
-        const newPtr = lease.exportPointer(oldLen, newLen);
-        return this.#invokeEntryScratchExport(
-          entry,
-          lease,
-          "kernel_rootfs_rename_file",
-          [oldPtr, oldLen, newPtr, newLen],
-        );
-      });
-      if (!Number.isSafeInteger(result) || result > 0) {
-        failErrno = EIO;
-      } else if (result < 0) {
-        failErrno = -result;
-      }
-      return undefined;
-    });
-    if (failErrno !== 0) {
-      throw new KernelScratchError("rootfs rename failed", failErrno);
-    }
-  }
-
-  /** Whoever waits for more of an answer, by the kernel's number for the request. */
+  /** Whoever waits for more of an answer, by the number of the request. */
   readonly #machineAnswers = new Map<number, MachineAnswerListener>();
-  #lastMachineRequest = 0;
+  #ownMachineRequests = 0;
 
   /**
    * Pass a request of the machine's owner to the kernel, which alone reads it
    * (machine-request.ts), and the pieces of its answer to `listener`.
    */
-  machineRequest(record: Uint8Array, listener: MachineAnswerListener): void {
-    const id = this.#lastMachineRequest = (this.#lastMachineRequest + 1) >>> 0;
+  machineRequest(id: number, record: Uint8Array, listener: MachineAnswerListener): void {
     this.#runOrDeferKernelEntry("machine request", (entry) => {
       this.#takeMachineAnswerWithinKernelEntry(id, listener, entry, record);
       return undefined;
+    });
+  }
+
+  /** Nobody wants more of the answer to request `id`. */
+  endMachineRequest(id: number): void {
+    this.#runOrDeferKernelEntry("end a machine request", (entry) => {
+      this.#machineAnswers.delete(id);
+      (this.#kernelInstanceForEntry(entry).exports.kernel_machine_request_end as (id: number) => void)(id);
+      return undefined;
+    });
+  }
+
+  /** Ask for this Worker what the machine's owner could ask. */
+  askMachine(kind: number, name: string, values?: readonly number[], body?: Uint8Array): Promise<Uint8Array[]> {
+    // The owner counts from 1 and does not come this far.
+    const id = 0x8000_0000 + (this.#ownMachineRequests++ & 0x7fff_ffff);
+    const all: Uint8Array[] = [];
+    return new Promise((resolve, reject) => {
+      this.machineRequest(id, encodeMachineRequest(kind, name, values, body), (pieces, end) => {
+        all.push(...pieces);
+        if (end === 0) resolve(all);
+        else if (end !== undefined) reject(new MachineRequestError(`machine request failed: ${name} (errno ${end})`, end));
+      });
     });
   }
 
@@ -3659,16 +3460,14 @@ export class CentralizedKernelWorker {
     let end: number | undefined;
     const region = this.#requireMainScratchRegion();
     const { capacity } = region;
-    if (record !== undefined && record.byteLength > capacity) {
-      entry.deferObserverEffect(() => { listener([], ERRNO.E2BIG); });
-      return;
-    }
     region.withLease((lease) => {
       let result: number | undefined;
-      if (record !== undefined) {
-        lease.copyFrom(record, 0, 0, record.byteLength);
+      // The kernel returns 0 as long as it needs more of the record.
+      for (let at = 0; record !== undefined && at < record.byteLength && !result; at += capacity) {
+        const length = Math.min(capacity, record.byteLength - at);
+        lease.copyFrom(record, 0, at, length);
         result = this.#invokeEntryScratchExport(entry, lease, "kernel_machine_request",
-          [id, record.byteLength, lease.exportPointer(0, capacity), capacity]);
+          [id, length, lease.exportPointer(0, capacity), capacity]);
       }
       for (;;) {
         result ??= this.#invokeEntryScratchExport(entry, lease, "kernel_machine_answer",
@@ -3688,21 +3487,18 @@ export class CentralizedKernelWorker {
     });
     if (end === undefined) this.#machineAnswers.set(id, listener);
     else this.#machineAnswers.delete(id);
-    entry.deferObserverEffect(() => { listener(pieces, end); });
+    if (pieces.length > 0 || end !== undefined) entry.deferObserverEffect(() => { listener(pieces, end); });
   }
 
   /** Read a file of the machine for this Worker, or null if there is none. */
-  #readWholeFile(path: string): Promise<Uint8Array<ArrayBuffer> | null> {
-    const record = encodeMachineRequest(MACHINE_REQUEST.readFile, path, [0, MAX_REPORTABLE_TRANSFER_BYTES, 1]);
-    const all: Uint8Array[] = [];
-    return new Promise((resolve, reject) => {
-      this.machineRequest(record, (pieces, end) => {
-        all.push(...pieces);
-        if (end === 0) resolve(readFileAnswer(all).data);
-        else if (end === ERRNO.ENOENT || end === ERRNO.ENOTDIR || end === ERRNO.EISDIR) resolve(null);
-        else if (end !== undefined) reject(new MachineRequestError(`rootfs read failed: ${path} (errno ${end})`, end));
-      });
-    });
+  async #readWholeFile(path: string): Promise<Uint8Array<ArrayBuffer> | null> {
+    try {
+      return readFileAnswer(await this.askMachine(
+        MACHINE_REQUEST.readFile, path, [0, MAX_REPORTABLE_TRANSFER_BYTES, 1])).data;
+    } catch (error) {
+      if (isAbsent(error) || (error instanceof MachineRequestError && error.errno === ERRNO.EISDIR)) return null;
+      throw error;
+    }
   }
 
   /** The kernel's version of a file everyone may read, or 0 when it has none. */
@@ -3740,86 +3536,6 @@ export class CentralizedKernelWorker {
       return undefined;
     });
     return admitted;
-  }
-
-  #vfsChangeListeners = new Map<string, Set<(event: VfsChangeEvent) => void>>();
-  #nativeFsDrainPending = false;
-
-  subscribeVfsChanges(prefix: string, listener: (event: VfsChangeEvent) => void): () => void {
-    assertVfsWatchPrefix(prefix);
-    let listeners = this.#vfsChangeListeners.get(prefix);
-    if (!listeners) {
-      if (this.#vfsChangeListeners.size >= MAX_VFS_WATCH_PREFIXES) throw new Error("Filesystem watch capacity reached (16 prefixes)");
-      this.#watchNativeFsChanges(prefix, true);
-      listeners = new Set();
-      this.#vfsChangeListeners.set(prefix, listeners);
-    }
-    listeners.add(listener);
-    return () => {
-      const current = this.#vfsChangeListeners.get(prefix);
-      if (!current?.delete(listener) || current.size) return;
-      this.#watchNativeFsChanges(prefix, false);
-      this.#vfsChangeListeners.delete(prefix);
-    };
-  }
-
-  #watchNativeFsChanges(prefix: string, enabled: boolean): void {
-    const bytes = new TextEncoder().encode(prefix);
-    if (!bytes.length || bytes.length > POSIX_PATH_MAX_BYTES) throw new TypeError("Invalid filesystem watch prefix");
-    const watchEnabled = enabled ? 1 : 0;
-    let errno = 0;
-    this.#runImmediateKernelEntry("watch native filesystem", entry => {
-      this.#requireMainScratchRegion().withLease(lease => {
-        lease.copyFrom(bytes, 0, 0, bytes.length);
-        const pointer = lease.exportPointer(0, bytes.length);
-        const result = this.#invokeEntryScratchExport(entry, lease, "kernel_watch_fs_changes", [pointer, bytes.length, watchEnabled]);
-        if (result < 0) errno = -result;
-      });
-      return undefined;
-    });
-    if (errno) throw new KernelScratchError("Filesystem watch failed", errno);
-  }
-
-  #drainNativeFsChanges(entry: KernelWorkerEntryContext): void {
-    const region = this.#requireMainScratchRegion();
-    const events: VfsChangeEvent[] = [];
-    region.withLease(lease => {
-      for (;;) {
-        const capacity = region.capacity;
-        const pointer = lease.exportPointer(0, capacity);
-        const count = this.#invokeEntryScratchExport(entry, lease, "kernel_drain_fs_changes", [pointer, capacity]);
-        if (!Number.isSafeInteger(count) || count < 0 || count > capacity) {
-          throw new Error(`Invalid native filesystem notification result: ${count}`);
-        }
-        if (!count) break;
-        // Copy while the lease is live. Observers only receive detached data
-        // after the entry revokes all authority over kernel memory.
-        const bytes = lease.copyOut(0, count);
-        const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-        for (let offset = 0; offset < count;) {
-          if (count - offset < 5) throw new Error("Truncated filesystem notification");
-          const kind = bytes[offset];
-          const length = view.getUint32(offset + 1, true);
-          offset += 5;
-          if ((kind !== 1 && kind !== 2) || length > count - offset) throw new Error("Invalid filesystem notification");
-          const path = new TextDecoder().decode(bytes.subarray(offset, offset + length));
-          events.push({ kind: kind === 1 ? "modify" : "delete", path, t: Date.now() });
-          offset += length;
-        }
-      }
-    });
-    if (!events.length) return;
-    entry.deferObserverEffect(() => {
-      for (const event of events) {
-        for (const [prefix, listeners] of this.#vfsChangeListeners) {
-          if (event.path !== prefix && !event.path.startsWith(prefix === "/" ? "/" : `${prefix}/`)) continue;
-          for (const listener of listeners) {
-            try { listener({ ...event }); } catch (error) { console.error("Filesystem change listener failed", error); }
-          }
-        }
-      }
-      return undefined;
-    });
   }
 
   rootfsLazyResourceLimits(budget = this.#rootfsTransportMetadata): StorageMetadataMap<string, number> {
@@ -8243,14 +7959,7 @@ export class CentralizedKernelWorker {
   ): boolean {
     return this.#kernelEntryGate.runOrDeferVoidIngress(
       label,
-      (scope, effects) => {
-        if (this.#vfsChangeListeners.size && !this.#nativeFsDrainPending) {
-          return this.#runKernelEntryOperation(scope, effects, (entry) =>
-            this.#runNativeFsObservedOperation(entry, operation),
-          );
-        }
-        return this.#runKernelEntryOperation(scope, effects, operation);
-      },
+      (scope, effects) => this.#runKernelEntryOperation(scope, effects, operation),
       dedupeKey,
     );
   }
@@ -8267,14 +7976,7 @@ export class CentralizedKernelWorker {
   ): boolean {
     return this.#kernelEntryGate.runOrDeferVoidIngress(
       label,
-      (scope, effects) => {
-        if (this.#vfsChangeListeners.size && !this.#nativeFsDrainPending) {
-          return this.#runKernelEntryOperation(scope, effects, (entry) =>
-            this.#runNativeFsObservedOperation(entry, operation),
-          );
-        }
-        return this.#runKernelEntryOperation(scope, effects, operation);
-      },
+      (scope, effects) => this.#runKernelEntryOperation(scope, effects, operation),
       undefined,
       "reject",
     );
@@ -8295,57 +7997,8 @@ export class CentralizedKernelWorker {
   ): void {
     this.#kernelEntryGate.runImmediateVoidIngress(
       label,
-      (scope, effects) => {
-        if (this.#vfsChangeListeners.size && !this.#nativeFsDrainPending) {
-          return this.#runKernelEntryOperation(scope, effects, (entry) =>
-            this.#runNativeFsObservedOperation(entry, operation),
-          );
-        }
-        return this.#runKernelEntryOperation(scope, effects, operation);
-      },
+      (scope, effects) => this.#runKernelEntryOperation(scope, effects, operation),
     );
-  }
-
-  /** Read readiness through an explicit live entry, never context construction. */
-  #runNativeFsObservedOperation(
-    entry: KernelWorkerEntryContext,
-    operation: (entry: KernelWorkerEntryContext) => undefined,
-  ): undefined {
-    let scheduleFsDrain = false;
-    // Register before the operation: a lifecycle transaction must remain the
-    // final detached effect. Inactive watches use the original operation
-    // directly, without this callback or its captured scheduling state.
-    entry.deferProtocolEffect(() => {
-      if (!scheduleFsDrain) return undefined;
-      // A lifecycle transaction starts in a microtask and may immediately read
-      // the filesystem. Open the drain's own entry on the next worker turn.
-      setImmediate(() => {
-        this.#runOrDeferKernelEntry("drain native filesystem changes", (entry) => {
-          entry.deferProtocolEffect(() => {
-            this.#nativeFsDrainPending = false;
-            return undefined;
-          });
-          this.#drainNativeFsChanges(entry);
-          return undefined;
-        });
-      });
-      return undefined;
-    });
-    operation(entry);
-    // Check after the operation so its final write is delivered even if no
-    // later syscall runs. This scalar read neither copies hints nor consumes
-    // them; observers still run after the separate drain's lease is revoked.
-    const pending = this.#kernelInstanceForEntry(entry).exports
-      .kernel_fs_changes_pending as () => number;
-    const ready = pending();
-    if (ready !== 0 && ready !== 1) {
-      throw new Error(`Invalid filesystem notification readiness: ${ready}`);
-    }
-    if (ready === 1) {
-      scheduleFsDrain = true;
-      this.#nativeFsDrainPending = true;
-    }
-    return undefined;
   }
 
   /**
@@ -11181,14 +10834,7 @@ export class CentralizedKernelWorker {
   ): void {
     this.#kernelEntryGate.runOrDeferVoidIngress(
       `${label} tid=${tid}`,
-      (scope, effects) => {
-        if (this.#vfsChangeListeners.size && !this.#nativeFsDrainPending) {
-          return this.#runKernelEntryOperation(scope, effects, (entry) =>
-            this.#runNativeFsObservedOperation(entry, operation),
-          );
-        }
-        return this.#runKernelEntryOperation(scope, effects, operation);
-      },
+      (scope, effects) => this.#runKernelEntryOperation(scope, effects, operation),
       state,
     );
   }

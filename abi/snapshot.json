@@ -2620,7 +2620,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 158,
+      "required_host_adapter_version": 159,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2699,7 +2699,6 @@
       "kernel_owned_mapping_finish",
       "kernel_rootfs_format_version",
       "kernel_rootfs_inspect_file_version",
-      "kernel_rootfs_rename_file",
       "kernel_rootfs_stat_lease",
       "kernel_rootfs_supports_stat_lease",
       "kernel_set_cpu_count",
@@ -2954,7 +2953,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 158,
+    "version": 159,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4539,11 +4538,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_drain_fs_changes",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_drain_wait_completions",
       "signature": "(i32,i32,i32) -> (i32)"
     },
@@ -4880,11 +4874,6 @@
     {
       "kind": "func",
       "name": "kernel_fork_resume_module32_ptr",
-      "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_fs_changes_pending",
       "signature": "() -> (i32)"
     },
     {
@@ -5234,6 +5223,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_machine_request_end",
+      "signature": "(i32) -> ()"
+    },
+    {
+      "kind": "func",
       "name": "kernel_mark_process_failed",
       "signature": "(i32,i32,i32) -> (i32)"
     },
@@ -5549,16 +5543,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_rootfs_prepare_directory",
-      "signature": "(i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_rename_file",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_rootfs_set_foreign_mount_roots",
       "signature": "(i32,i32) -> (i32)"
     },
@@ -5591,16 +5575,6 @@
       "kind": "func",
       "name": "kernel_rootfs_sync_persistence",
       "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_unlink_file",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_write_file",
-      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5896,11 +5870,6 @@
       "kind": "func",
       "name": "kernel_wasi_module32_ptr",
       "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_watch_fs_changes",
-      "signature": "(i32,i32,i32) -> (i32)"
     },
     {
       "kind": "memory",
@@ -6564,6 +6533,7 @@
     "TID_OFFSET": 12
   },
   "machine_request_wire": {
+    "changed": 1,
     "description": {
       "st_gid": 28,
       "st_mode": 16,
@@ -6575,11 +6545,16 @@
     "kinds": {
       "describeFile": 1,
       "listDirectory": 2,
+      "prepareDirectory": 6,
       "readFile": 3,
-      "retryDownloads": 4
+      "removeFile": 7,
+      "retryDownloads": 4,
+      "watch": 8,
+      "writeFile": 5
     },
     "last": 1073741824,
     "nameLength": 4,
+    "removed": 2,
     "valueCount": 4,
     "values": 8
   },

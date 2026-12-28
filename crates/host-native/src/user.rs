@@ -21,6 +21,8 @@ pub enum Action {
     Click(f32, f32),
     /// Print a file of the machine.
     Print(String),
+    /// Write a text to a file of the machine.
+    Write(String, String),
 }
 
 impl Action {
@@ -37,6 +39,10 @@ impl Action {
                 Ok(Self::Click(x.parse()?, y.parse()?))
             }
             "--print" => Ok(Self::Print(value.to_owned())),
+            "--write" => {
+                let (path, text) = value.split_once('=').context("expected --write FILE=TEXT")?;
+                Ok(Self::Write(path.to_owned(), text.to_owned()))
+            }
             _ => anyhow::bail!("no action {option}"),
         }
     }
@@ -48,8 +54,8 @@ pub struct User {
     pub actions: VecDeque<Action>,
     /// The offer of clipboard text the guest has not answered yet.
     offer: Option<i32>,
-    /// The kernel is asked for a file. This many bytes describe it, and are
-    /// not printed.
+    /// The kernel is asked for something. This many bytes of its answer are not
+    /// printed.
     printing: Option<usize>,
 }
 
@@ -103,21 +109,35 @@ impl User {
                 report(kernel, &events)?;
             }
             Some(Action::Print(path)) => {
-                use machine_request_wire::*;
-                let mut record = vec![0; HEADER_BYTES];
-                record[KIND_OFFSET..][..4].copy_from_slice(&KIND_READ_FILE.to_le_bytes());
-                record[NAME_LENGTH_OFFSET..][..4].copy_from_slice(&(path.len() as u32).to_le_bytes());
-                record[VALUES_OFFSET + 8..][..8].copy_from_slice(&u64::from(u32::MAX).to_le_bytes());
-                record.extend_from_slice(path.as_bytes());
-                ensure!(record.len() <= MIN_CHANNEL_SIZE, "--print path is too long");
-                write(kernel.memory, kernel.scratch.into(), &record)?;
-                let request = (REQUEST, record.len() as u32, kernel.scratch, MIN_CHANNEL_SIZE as u32);
-                let count = call(kernel.store, kernel.instance, "kernel_machine_request", request)?;
-                self.printing = Some(size_of::<WasmStat>());
-                self.print(kernel, count)?;
+                let values = [0, u32::MAX.into(), 0, 0];
+                self.request(kernel, machine_request_wire::KIND_READ_FILE, path, values, "", size_of::<WasmStat>())?;
+            }
+            Some(Action::Write(path, text)) => {
+                let values = [0o644, text.len() as u64, 0, 0];
+                self.request(kernel, machine_request_wire::KIND_WRITE_FILE, path, values, text, 0)?;
             }
         }
         Ok(())
+    }
+
+    /// Ask for something about the file `path`, and print the answer but its
+    /// first `skip` bytes.
+    fn request(
+        &mut self, kernel: Kernel, kind: u32, path: &str, values: [u64; 4], body: &str, skip: usize,
+    ) -> Result<()> {
+        let words = [kind, path.len() as u32].into_iter().flat_map(u32::to_le_bytes);
+        let mut record: Vec<u8> = words.chain(values.into_iter().flat_map(u64::to_le_bytes)).collect();
+        record.extend_from_slice(path.as_bytes());
+        record.extend_from_slice(body.as_bytes());
+        let mut result = 0;
+        for piece in record.chunks(MIN_CHANNEL_SIZE) {
+            check("ask the machine", result)?;
+            write(kernel.memory, kernel.scratch.into(), piece)?;
+            let request = (REQUEST, piece.len() as u32, kernel.scratch, MIN_CHANNEL_SIZE as u32);
+            result = call(kernel.store, kernel.instance, "kernel_machine_request", request)?;
+        }
+        self.printing = Some(skip);
+        self.print(kernel, result)
     }
 
     /// Print what there is of the file, of which `count` is what the kernel

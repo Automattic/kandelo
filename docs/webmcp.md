@@ -118,9 +118,8 @@ definition to register it again, or remove it to restore the shipped tool.
 Notifications come from Rust-owned rootfs and scratch storage on both Node
 and browser. A writable file description closing, a rename, or an unlink
 queues a hint to read current state again. Host staging writes also notify
-watchers. Read-only closes do not. The worker copies each event out of kernel
-scratch and delivers it after the kernel call ends; observers never receive
-live kernel memory or run while Rust is changing filesystem state.
+watchers. Read-only closes do not. The page gets a copy of each event, so
+observers never run while Rust is changing filesystem state.
 
 An open descriptor can survive a rename. If its stored opening path no
 longer names the same file when it closes, the kernel asks all watched
@@ -129,8 +128,8 @@ directory receive its final contents. A file with no remaining names does
 not trigger another refresh when its last writable descriptor closes.
 
 The kernel allows 16 watched absolute directory prefixes and retains at most
-256 distinct pending paths. A burst beyond that limit queues a refresh for
-every watched directory. These hints are not a complete history of edits.
+256 distinct pending paths for each. A burst beyond that limit becomes a
+refresh of that directory. These hints are not a complete history of edits.
 Changes through memory mappings and external edits to Node host mounts do
 not produce these notifications. A watched directory is identified by its
 canonical guest path; changes through another hard-link name are not reported

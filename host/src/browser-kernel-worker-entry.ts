@@ -6,6 +6,7 @@ import { BrowserPcmMirror } from "./audio/browser-pcm-mirror";
 import { BrowserFramebufferMirrors } from "./framebuffer/browser-mirror";
 import { markPcmFatalError, pcmControlWords, snapshotPcmTransport } from "./audio/pcm-transport";
 import { ServiceNetwork } from "./networking/service-network";
+import { isAbsent, MACHINE_REQUEST, MachineRequestError } from "./machine-request";
 import { machineRequests, type ServedRequest } from "./machine-requests";
 import { formatErrorSummary, formatHostErrorDiagnostic } from "./host-diagnostic";
 /**
@@ -48,7 +49,6 @@ import { opfsDiskDirectory, OpfsOverlayStorageFile, overlayStorageReader } from 
 import { NoValidOverlayGenerationError, OlderComputerError, UnconfirmedDiskError, UnfinishedDiskError } from "./vfs/saved-computer";
 import { WebGateway } from "./networking/web-gateway";
 import { BROWSER_MITM_CA_BUNDLE_PATH, withBrowserMitmCaEnv } from "./networking/browser-mitm-ca-env";
-import { KernelScratchError } from "./kernel-scratch";
 import { ERRNO } from "./generated/abi";
 import {
   createProcessMemoryRetirementPressureHook,
@@ -502,26 +502,25 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   // A failure is reported, not swallowed: every outbound HTTPS connection this
   // session is terminated by the MITM, so a guest that does not trust the CA
   // would otherwise fail later with a confusing certificate error.
-  const installBrowserCa = () => {
+  const installBrowserCa = async () => {
     if (!kernelWorker?.servesRoot) return;
     try {
       if (msg.experimentalResizablePersistenceName !== undefined) {
-        kernelWorker.rootfsUnlinkFile(BROWSER_MITM_CA_BUNDLE_PATH);
+        await kernelWorker.askMachine(MACHINE_REQUEST.removeFile, BROWSER_MITM_CA_BUNDLE_PATH)
+          .catch((error: unknown) => { if (!isAbsent(error)) throw error; });
       }
-      kernelWorker.rootfsWriteFile(
-        BROWSER_MITM_CA_BUNDLE_PATH,
-        new TextEncoder().encode(caCertPem),
-        0o644,
-      );
+      const bundle = new TextEncoder().encode(caCertPem);
+      await kernelWorker.askMachine(
+        MACHINE_REQUEST.writeFile, BROWSER_MITM_CA_BUNDLE_PATH, [0o644, bundle.byteLength], bundle);
     } catch (error) {
-      if (error instanceof KernelScratchError && (error.errno === ERRNO.ENOENT || error.errno === ERRNO.ENOTDIR)) return;
+      if (isAbsent(error)) return;
       console.error(
         `[kernel-worker] Failed to install the MITM CA certificate at ${BROWSER_MITM_CA_BUNDLE_PATH};`
         + " guest TLS clients will reject every HTTPS connection this session:",
         error,
       );
       if (msg.experimentalResizablePersistenceName !== undefined) {
-        if (!(error instanceof KernelScratchError)
+        if (!(error instanceof MachineRequestError)
           || (error.errno !== ERRNO.ENOMEM && error.errno !== ERRNO.ENOSPC)) throw error;
         try { kernelWorker.syncRootfsPersistence(); }
         catch { throw error; }
@@ -530,7 +529,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
       }
     }
   };
-  if (msg.experimentalResizablePersistenceName === undefined) installBrowserCa();
+  if (msg.experimentalResizablePersistenceName === undefined) await installBrowserCa();
 
   // Forward bounded pixels, never an entire process address space.
   kernelWorker.framebuffers.onChange((pid, ev) => {
@@ -620,7 +619,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
     opfsImageReader = null;
   }
 
-  if (msg.experimentalResizablePersistenceName !== undefined) installBrowserCa();
+  if (msg.experimentalResizablePersistenceName !== undefined) await installBrowserCa();
 
   await kernelWorker.sessionLinks.start(msg.remoteNetwork);
 

@@ -25,9 +25,8 @@ import type {
   ExchangeNotificationsMessage, ExchangeRangeMessage, ExchangeRangeRequestMessage, ExchangeRequestMessage,
 } from "./exchange-host";
 import type { HostDiagnosticMessage } from "./host-diagnostic";
-import type { MachineAnswerMessage, MachineRequestMessage } from "./machine-request";
+import type { MachineAnswerMessage, MachineRequestEndMessage, MachineRequestMessage } from "./machine-request";
 import type { SharedPortMessage } from "./networking/host-tcp-service";
-import type { VfsChangeEvent } from "./vfs/types";
 
 export type { HttpRequest, HttpResponse };
 
@@ -263,26 +262,6 @@ export interface HttpRequestMessage {
   maxResponseBytes?: number;
 }
 
-/** Create or replace one regular file through the worker-owned VFS. */
-export interface WriteVfsFileMessage {
-  type: "write_vfs_file";
-  requestId: number;
-  /** Normalized absolute guest path whose parent already exists. */
-  path: string;
-  data: Uint8Array;
-  mode: number;
-}
-
-/** Give a directory an owner and a mode, making it if it is missing. */
-export interface PrepareVfsDirectoryMessage {
-  type: "prepare_vfs_directory";
-  requestId: number;
-  path: string;
-  mode: number;
-  uid: number;
-  gid: number;
-}
-
 /**
  * Posted whenever the kernel forks, execs, or spawns. The main thread
  * uses this to refresh Inspector-style views without polling. `kind ===
@@ -427,16 +406,6 @@ export interface ClipboardGuestWaitMessage {
   timeoutMs?: number;
 }
 
-export interface WatchVfsChangesMessage {
-  type: "watch_vfs_changes"; prefix: string; enabled: boolean;
-}
-
-/** A path under a watched prefix changed in the worker-owned VFS. */
-export interface VfsChangeMessage {
-  type: "vfs_change";
-  event: VfsChangeEvent;
-}
-
 /** Which teardown step `performDestroy` is in. */
 export type DestroyPhase = "draining" | "terminating";
 
@@ -459,16 +428,11 @@ export interface DestroyProgressMessage {
   event: DestroyProgressEvent;
 }
 
-export interface UnlinkVfsFileMessage {
-  type: "unlink_vfs_file";
-  requestId: number;
-  path: string;
-}
-
 /** What a page or an embedder can ask of a machine on either host. */
 export type SharedToWorker =
   | ExchangeRequestMessage
   | MachineRequestMessage
+  | MachineRequestEndMessage
   | ExchangeRangeMessage
   | AttachRemotePeerMessage
   | RemoteNetworkSnapshotMessage
@@ -482,9 +446,6 @@ export type SharedToWorker =
   | NetGatewayModuleMessage
   | OwnedJobMessage
   | TerminateProcessMessage
-  | PrepareVfsDirectoryMessage
-  | WriteVfsFileMessage
-  | UnlinkVfsFileMessage
   | ExportRootfsImageMessage
   | ClipboardOfferMessage
   | ClipboardGuestWaitMessage
@@ -507,7 +468,6 @@ export type SharedToWorker =
   | ReadProcMapsRequestMessage
   | SetSyscallTraceMessage
   | DrainSyscallTraceMessage
-  | WatchVfsChangesMessage
   | HttpRequestMessage
   | KmsAttachStatsMessage
   | KmsSetDisplaySizeMessage;
@@ -525,5 +485,4 @@ export type SharedToOwner =
   | GpuDeviceStateMessage
   | LazyDownloadMessage
   | DiskStorageMessage
-  | DestroyProgressMessage
-  | VfsChangeMessage;
+  | DestroyProgressMessage;

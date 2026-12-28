@@ -20,7 +20,8 @@ import type { GpuDeviceState, KgpuHostStatus } from "./kgpu/kgpu-host";
 import type { LinuxService } from "./linux/broker";
 import type { LinuxOptions } from "./linux/engine";
 import {
-  encodeMachineRequest, isAbsent, MACHINE_REQUEST, MachineRequestError, readDescription, readFileAnswer, readListing,
+  buffersToTransfer, encodeMachineRequest, isAbsent, MACHINE_REQUEST, MachineRequestError, readChanges, readDescription,
+  readFileAnswer, readListing,
 } from "./machine-request";
 import type { MemoryGroupMachineOptions } from "./memory-group-launch";
 import { validateMemoryGroupUsageList, type MemoryGroupUsage } from "./memory-group-usage";
@@ -40,7 +41,7 @@ import type { LazyDownloadEvent } from "./vfs/lazy-download-event";
 import { validateStorageMemoryUsage, type StorageMemoryUsage } from "./vfs/storage-memory-budget";
 import type { VfsChangeEvent } from "./vfs/types";
 import {
-  assertVfsWatchPrefix, MAX_VFS_WATCH_PREFIXES, vfsPathIsWithin, type VfsDirEntrySnapshot, type VfsPathStat,
+  assertVfsWatchPrefix, MAX_VFS_WATCH_PREFIXES, type VfsDirEntrySnapshot, type VfsPathStat,
 } from "./vfs/vfs";
 import type { WasmModuleCacheStats } from "./wasm-module-cache";
 
@@ -168,7 +169,8 @@ export abstract class MachineHost<Own extends { type: string }> {
   readonly #exitResolvers = new Map<number, { resolve: (status: number) => void; reject: (error: Error) => void }>();
   readonly #unclaimedExits = new Map<number, { status: number; sequence: number }>();
   readonly #lazyDownloadListeners = new Set<(event: LazyDownloadEvent) => void>();
-  readonly #vfsChangeListeners = new Map<string, Set<(event: VfsChangeEvent) => void>>();
+  /** By their requests, whose answers go on until nobody listens. */
+  readonly #vfsWatches = new Map<number, { prefix: string; listeners: Set<(event: VfsChangeEvent) => void> }>();
   readonly #syscallListeners = new Set<(event: SyscallTraceEvent) => void>();
   #syscallPollTimer: ReturnType<typeof setInterval> | null = null;
   readonly #destroyProgress = createDestroyProgressFanout();
@@ -250,6 +252,14 @@ export abstract class MachineHost<Own extends { type: string }> {
       }
       case "machine_answer": {
         const { requestId, pieces, end } = shared;
+        const watch = this.#vfsWatches.get(requestId);
+        if (watch !== undefined) {
+          for (const change of readChanges(pieces)) tell(watch.listeners, change);
+          if (end === undefined) return true;
+          this.#vfsWatches.delete(requestId);
+          console.error(`[${this.hostName}] watching ${watch.prefix} failed (errno ${end})`);
+          return true;
+        }
         const pending = this.pendingRequests.get(requestId);
         const all = this.#pieces.get(requestId) ?? [];
         all.push(...pieces);
@@ -297,11 +307,6 @@ export abstract class MachineHost<Own extends { type: string }> {
         return true;
       case "destroy_progress":
         this.#destroyProgress.emit(shared.event);
-        return true;
-      case "vfs_change":
-        for (const [prefix, listeners] of this.#vfsChangeListeners) {
-          if (vfsPathIsWithin(prefix, shared.event.path)) tell(listeners, shared.event);
-        }
         return true;
       default: {
         shared satisfies never;
@@ -380,7 +385,7 @@ export abstract class MachineHost<Own extends { type: string }> {
   protected forgetListeners(): void {
     this.#lazyDownloadListeners.clear();
     this.#destroyProgress.clear();
-    this.#vfsChangeListeners.clear();
+    this.#vfsWatches.clear();
   }
 
   /** Say what went wrong while the machine ended, if anything did. */
@@ -411,11 +416,14 @@ export abstract class MachineHost<Own extends { type: string }> {
 
   // ── Files ──
 
-  /** Ask the kernel about the file `path`. `what` names the request if it fails. */
-  async #askAbout(what: string, kind: number, path: string, values?: readonly number[]): Promise<Uint8Array[]> {
-    if (!this.initialized) throw new Error("VFS read requires an initialized kernel");
+  /** Ask the kernel about the file `path`, or to change it. `what` names the request if it fails. */
+  async #askAbout(
+    what: string, kind: number, path: string, values?: readonly number[], body?: Uint8Array,
+  ): Promise<Uint8Array[]> {
+    if (!this.initialized) throw new Error(`${what} requires an initialized kernel`);
+    const record = encodeMachineRequest(kind, path, values, body);
     try {
-      return await this.ask({ type: "machine_request", record: encodeMachineRequest(kind, path, values) });
+      return await this.ask({ type: "machine_request", record }, buffersToTransfer([record]));
     } catch (error) {
       if (!(error instanceof MachineRequestError)) throw error;
       const more = error.errno === ERRNO.EFBIG && kind === MACHINE_REQUEST.readFile
@@ -493,14 +501,13 @@ export abstract class MachineHost<Own extends { type: string }> {
 
   /**
    * Create or replace a regular file of the machine. Its directory must exist.
-   * The kernel Worker writes it, so running programs see the change; do not
-   * write a file that one of them may be using.
+   * The kernel writes it, so running programs see the change; do not write a
+   * file that one of them may be using. A saved computer has it on its disk
+   * when this resolves.
    */
   async writeFileToVfs(path: string, data: Uint8Array, mode = 0o644): Promise<void> {
-    if (!this.initialized) throw new Error("VFS write requires an initialized kernel");
-    // Buffer.slice() can retain a view of a pooled, non-transferable buffer.
-    const owned = new Uint8Array(data);
-    await this.ask({ type: "write_vfs_file", path, data: owned, mode: mode & FILE_MODES.S_MODE_BITS }, [owned.buffer]);
+    const values = [mode & FILE_MODES.S_MODE_BITS, data.byteLength, 0, 1];
+    await this.#askAbout("rootfs write", MACHINE_REQUEST.writeFile, path, values, data);
   }
 
   /**
@@ -508,35 +515,41 @@ export abstract class MachineHost<Own extends { type: string }> {
    * directories above it if they are missing. Those above belong to root.
    */
   async prepareVfsDirectory(path: string, mode: number, uid = 0, gid = 0): Promise<void> {
-    if (!this.initialized) throw new Error("VFS directory requires an initialized kernel");
-    await this.ask({ type: "prepare_vfs_directory", path, mode: mode & FILE_MODES.S_MODE_BITS, uid, gid });
+    const values = [mode & FILE_MODES.S_MODE_BITS, uid, gid, 1];
+    await this.#askAbout("rootfs directory", MACHINE_REQUEST.prepareDirectory, path, values);
   }
 
   /** Remove a file of the machine. Returns false if there was none. */
   async unlinkFileFromVfs(path: string): Promise<boolean> {
-    if (!this.initialized) throw new Error("VFS unlink requires an initialized kernel");
-    return await this.ask({ type: "unlink_vfs_file", path }) === true;
+    try {
+      await this.#askAbout("rootfs unlink", MACHINE_REQUEST.removeFile, path);
+      return true;
+    } catch (error) {
+      if (error instanceof MachineRequestError && error.errno === ERRNO.ENOENT) return false;
+      throw error;
+    }
   }
 
   /**
-   * Hear of changes of paths under `prefix` in the machine. The kernel Worker
-   * sends them only while somebody listens.
+   * Hear of changes of paths under `prefix` in the machine. The kernel keeps
+   * them only while somebody listens.
    */
   subscribeVfsChanges(prefix: string, cb: (event: VfsChangeEvent) => void): () => void {
     assertVfsWatchPrefix(prefix);
-    let listeners = this.#vfsChangeListeners.get(prefix);
-    if (!listeners) {
-      if (this.#vfsChangeListeners.size >= MAX_VFS_WATCH_PREFIXES) throw new Error("Filesystem watch capacity reached (16 prefixes)");
-      listeners = new Set();
-      this.#vfsChangeListeners.set(prefix, listeners);
-      this.sendToWorker({ type: "watch_vfs_changes", prefix, enabled: true });
+    let [requestId, watch] = [...this.#vfsWatches].find(([, { prefix: known }]) => known === prefix) ?? [];
+    if (requestId === undefined || watch === undefined) {
+      if (this.#vfsWatches.size >= MAX_VFS_WATCH_PREFIXES) throw new Error("Filesystem watch capacity reached (16 prefixes)");
+      requestId = this.nextRequestId++;
+      watch = { prefix, listeners: new Set() };
+      this.#vfsWatches.set(requestId, watch);
+      this.sendToWorker({ type: "machine_request", requestId, record: encodeMachineRequest(MACHINE_REQUEST.watch, prefix) });
     }
+    const { listeners } = watch;
+    const id = requestId;
     listeners.add(cb);
     return () => {
-      const current = this.#vfsChangeListeners.get(prefix);
-      if (!current?.delete(cb) || current.size > 0) return;
-      this.#vfsChangeListeners.delete(prefix);
-      this.sendToWorker({ type: "watch_vfs_changes", prefix, enabled: false });
+      if (!listeners.delete(cb) || listeners.size > 0 || !this.#vfsWatches.delete(id)) return;
+      this.sendToWorker({ type: "machine_request_end", requestId: id });
     };
   }
 

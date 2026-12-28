@@ -3,9 +3,14 @@
 //!
 //! A request is one record ([`wasm_posix_shared::machine_request_wire`]). The
 //! host passes it on unread and takes the answer in pieces, so the kernel never
-//! holds a whole file for it. A request that has to wait, for a file that is
-//! fetched first, stays here, and a [`KIND_MACHINE_REQUEST`] notice tells the
-//! host to go on. The number of a request is its owner's.
+//! holds a whole file for it. What is to be written comes in pieces too. A
+//! request that has to wait, for a file that is fetched first or for a change,
+//! stays here, and a [`KIND_MACHINE_REQUEST`] notice tells the host to go on.
+//! The number of a request is its owner's.
+//!
+//! The filesystem is copied to an image within one call of the host. The copy
+//! has all or nothing of what a request changes if the host hands over all of
+//! the request without doing something else in between.
 //!
 //! The owner may do with files what root may. Still, a page can be wrong or
 //! taken over, so nothing in a record is trusted.
@@ -19,7 +24,7 @@ use wasm_posix_shared::{Errno, WasmStat};
 
 use crate::IoBuffer;
 use crate::process::{HostIO, Process};
-use crate::syscalls;
+use crate::{fs_changes, rootfs, syscalls};
 
 /// Requests that wait at one time.
 const MAX_REQUESTS: usize = 1024;
@@ -34,10 +39,16 @@ enum Kind {
     ListDirectory,
     ReadFile { from: i64, most: u64, whole: bool, renew: bool },
     RetryDownloads,
+    WriteFile { mode: u32, length: u64, lasting: bool },
+    PrepareDirectory { mode: u32, uid: u32, gid: u32, lasting: bool },
+    RemoveFile,
+    Watch,
 }
 
 /// How far the answer is.
 enum Progress {
+    /// The bytes to write up to `at` are in the file.
+    Taking { at: u64 },
     NotBegun,
     /// The next bytes are at `at` in the file. The answer ends after `left`,
     /// or fails if it was to be the `whole` file.
@@ -72,8 +83,33 @@ fn value(record: &[u8], index: usize) -> u64 {
     u64::from_le_bytes(record[at..at + 8].try_into().unwrap())
 }
 
+fn flag(value: u64) -> Result<bool, Errno> {
+    if value <= 1 { Ok(value == 1) } else { Err(Errno::EINVAL) }
+}
+
+fn number(value: u64) -> Result<u32, Errno> {
+    u32::try_from(value).map_err(|_| Errno::EINVAL)
+}
+
+fn mode(value: u64) -> Result<u32, Errno> {
+    number(value).and_then(|mode| if mode <= 0o7777 { Ok(mode) } else { Err(Errno::EINVAL) })
+}
+
+/// Without files of its own the machine has the host's, which are not for a
+/// page.
+fn check_own_files() -> Result<(), Errno> {
+    if rootfs::is_enabled() { Ok(()) } else { Err(Errno::ENOENT) }
+}
+
+/// Have the changes on a saved computer's disk.
+fn keep(lasting: bool) -> Result<(), Errno> {
+    if lasting { rootfs::sync_persistence() } else { Ok(()) }
+}
+
 impl Request {
-    fn read(record: &[u8]) -> Result<Self, Errno> {
+    /// Read the first piece of a request. Returns with it the bytes after the
+    /// name.
+    fn read(record: &[u8]) -> Result<(Self, &[u8]), Errno> {
         if record.len() < wire::HEADER_BYTES {
             return Err(Errno::EINVAL);
         }
@@ -88,30 +124,71 @@ impl Request {
                 whole: values[2] == 1,
                 renew: values[3] == 0,
             },
-            wire::KIND_RETRY_DOWNLOADS if unused(0) && record.len() == wire::HEADER_BYTES => Kind::RetryDownloads,
+            wire::KIND_RETRY_DOWNLOADS if unused(0) => Kind::RetryDownloads,
+            wire::KIND_WRITE_FILE if values[2] == 0 && values[1] <= i64::MAX as u64 => {
+                Kind::WriteFile { mode: mode(values[0])?, length: values[1], lasting: flag(values[3])? }
+            }
+            wire::KIND_PREPARE_DIRECTORY => Kind::PrepareDirectory {
+                mode: mode(values[0])?,
+                uid: number(values[1])?,
+                gid: number(values[2])?,
+                lasting: flag(values[3])?,
+            },
+            wire::KIND_REMOVE_FILE if unused(0) => Kind::RemoveFile,
+            wire::KIND_WATCH if unused(0) => Kind::Watch,
             _ => return Err(Errno::EINVAL),
         };
-        let name = &record[wire::HEADER_BYTES..];
-        if name.len() != word(record, wire::NAME_LENGTH_OFFSET) as usize || name.contains(&0) {
+        let length = word(record, wire::NAME_LENGTH_OFFSET) as usize;
+        let (name, rest) = record[wire::HEADER_BYTES..].split_at_checked(length).ok_or(Errno::EINVAL)?;
+        let writes = matches!(kind, Kind::WriteFile { .. });
+        let named = kind != Kind::RetryDownloads;
+        if name.contains(&0) || (!writes && !rest.is_empty()) || (!named && !name.is_empty()) {
             return Err(Errno::EINVAL);
         }
         if name.len() > MAX_NAME {
             return Err(Errno::ENAMETOOLONG);
         }
-        Ok(Self { kind, name: IoBuffer::copy_from(name)?, progress: Progress::NotBegun, waits: false })
+        let progress = if writes { Progress::Taking { at: 0 } } else { Progress::NotBegun };
+        Ok((Self { kind, name: IoBuffer::copy_from(name)?, progress, waits: false }, rest))
+    }
+
+    /// Write the next `bytes` to the file. Returns whether they are the last.
+    fn take(&mut self, proc: &Process, host: &mut dyn HostIO, bytes: &[u8]) -> Result<bool, Errno> {
+        let (Kind::WriteFile { mode, length, lasting }, Progress::Taking { at }) = (self.kind, &mut self.progress)
+        else {
+            return Err(Errno::EEXIST);
+        };
+        check_own_files()?;
+        let end = *at + bytes.len() as u64;
+        if end > length {
+            return Err(Errno::EINVAL);
+        }
+        syscalls::write_kernel_file(proc, host, &self.name, *at as i64, bytes, (*at == 0).then_some(mode))?;
+        *at = end;
+        if end < length {
+            return Ok(false);
+        }
+        keep(lasting)?;
+        self.progress = Progress::Ready { bytes: IoBuffer::new(), given: 0 };
+        Ok(true)
     }
 
     /// Fill `out` with the next bytes of the answer. Returns how many, and
     /// whether the answer ends with them.
-    fn answer(&mut self, proc: &Process, host: &mut dyn HostIO, out: &mut [u8]) -> Result<(usize, bool), Errno> {
-        // Without files of its own the machine has the host's, which are not
-        // for a page.
-        if !crate::rootfs::is_enabled() {
-            return Err(Errno::ENOENT);
+    fn answer(
+        &mut self,
+        id: u32,
+        proc: &Process,
+        host: &mut dyn HostIO,
+        out: &mut [u8],
+    ) -> Result<(usize, bool), Errno> {
+        // A machine without an image has scratch files, which can change.
+        if self.kind != Kind::Watch {
+            check_own_files()?;
         }
         let mut filled = 0;
         while filled < out.len() {
-            match self.next(proc, host, &mut out[filled..]) {
+            match self.next(id, proc, host, &mut out[filled..]) {
                 Ok(0) => return Ok((filled, true)),
                 Ok(count) => filled += count,
                 // It comes up again when the host asks for more.
@@ -123,7 +200,7 @@ impl Request {
     }
 
     /// Some of the next bytes of the answer, or 0 after its end.
-    fn next(&mut self, proc: &Process, host: &mut dyn HostIO, out: &mut [u8]) -> Result<usize, Errno> {
+    fn next(&mut self, id: u32, proc: &Process, host: &mut dyn HostIO, out: &mut [u8]) -> Result<usize, Errno> {
         if let Progress::NotBegun = self.progress {
             self.progress = match self.kind {
                 Kind::DescribeFile => {
@@ -134,7 +211,7 @@ impl Request {
                 Kind::ListDirectory => Progress::Ready { bytes: self.list(proc, host)?, given: 0 },
                 Kind::RetryDownloads => {
                     crate::resolved::renew_all();
-                    Progress::Ready { bytes: IoBuffer::new(), given: 0 }
+                    return Ok(0);
                 }
                 Kind::ReadFile { from, most, whole, renew } => {
                     let stat = self.describe(proc, host)?;
@@ -157,10 +234,24 @@ impl Request {
                     self.progress = Progress::File { at: from, left, whole };
                     return Ok(DESCRIPTION);
                 }
+                Kind::PrepareDirectory { mode, uid, gid, lasting } => {
+                    syscalls::prepare_kernel_directory(host, &self.name, mode, uid, gid)
+                        .and_then(|()| keep(lasting))
+                        .map_err(cannot_wait)?;
+                    return Ok(0);
+                }
+                Kind::RemoveFile => {
+                    syscalls::remove_kernel_file(proc, host, &self.name).map_err(cannot_wait)?;
+                    return Ok(0);
+                }
+                Kind::Watch => return fs_changes::take(id, out),
+                Kind::WriteFile { .. } => unreachable!("it takes bytes first"),
             };
         }
         match &mut self.progress {
             Progress::NotBegun => unreachable!("begun above"),
+            // The host asks for the answer, but the file is not complete.
+            Progress::Taking { .. } => Err(Errno::EINVAL),
             Progress::File { left: 0, whole, .. } => if *whole { Err(Errno::EFBIG) } else { Ok(0) },
             Progress::File { at, left, .. } => {
                 let room = usize::try_from(*left).unwrap_or(usize::MAX).min(out.len());
@@ -198,17 +289,42 @@ impl MachineRequests {
         Self { requests: BTreeMap::new() }
     }
 
-    /// Take on the request that `record` describes. Its answer is the next
-    /// thing the host asks for.
-    pub fn begin(&mut self, id: u32, record: &[u8]) -> Result<(), Errno> {
-        if self.requests.contains_key(&id) {
-            return Err(Errno::EEXIST);
+    /// Take on the request that `piece` describes, or go on with one that is
+    /// not complete. Returns whether it is now: then its answer is the next
+    /// thing the host asks for. The first piece has at least the name.
+    pub fn take(
+        &mut self,
+        id: u32,
+        proc: &Process,
+        host: &mut dyn HostIO,
+        piece: &[u8],
+    ) -> Result<bool, Errno> {
+        if let Some(request) = self.requests.get_mut(&id) {
+            let result = request.take(proc, host, piece);
+            // A second request with this number does not end the first.
+            if result.is_err() && matches!(request.progress, Progress::Taking { .. }) {
+                self.end(id);
+            }
+            return result.map_err(cannot_wait);
         }
         if self.requests.len() >= MAX_REQUESTS {
             return Err(Errno::ENOBUFS);
         }
-        self.requests.insert(id, Request::read(record)?);
-        Ok(())
+        let (mut request, bytes) = Request::read(piece)?;
+        let complete = match request.kind {
+            Kind::WriteFile { .. } => request.take(proc, host, bytes).map_err(cannot_wait)?,
+            Kind::Watch => fs_changes::watch(id, &request.name).map(|()| true)?,
+            _ => true,
+        };
+        self.requests.insert(id, request);
+        Ok(complete)
+    }
+
+    /// The host wants no more of this answer.
+    pub fn end(&mut self, id: u32) {
+        if let Some(Request { kind: Kind::Watch, .. }) = self.requests.remove(&id) {
+            fs_changes::end(id);
+        }
     }
 
     /// Put the next bytes of the answer to request `id` in `out`. Returns how
@@ -225,10 +341,10 @@ impl MachineRequests {
             return Err(Errno::EINVAL);
         }
         let request = self.requests.get_mut(&id).ok_or(Errno::ESRCH)?;
-        let result = request.answer(proc, host, out);
+        let result = request.answer(id, proc, host, out);
         request.waits = result == Err(Errno::EAGAIN);
         if !request.waits && !matches!(result, Ok((_, false))) {
-            self.requests.remove(&id);
+            self.end(id);
         }
         result
     }
@@ -236,11 +352,16 @@ impl MachineRequests {
     /// A fetched file is there, or will not come.
     pub fn content_settled(&mut self) {
         for (id, request) in &mut self.requests {
-            if core::mem::take(&mut request.waits) {
+            if request.kind != Kind::Watch && core::mem::take(&mut request.waits) {
                 crate::device_notice::push_once(KIND_MACHINE_REQUEST, *id);
             }
         }
     }
+}
+
+/// `EAGAIN` would promise a notice.
+fn cannot_wait(error: Errno) -> Errno {
+    if error == Errno::EAGAIN { Errno::EIO } else { error }
 }
 
 /// Add `bytes` behind their length, a `u32`.
@@ -305,12 +426,13 @@ mod tests {
         requests: MachineRequests,
         table: ProcessTable,
         host: MockHostIO,
-        before: bool,
+        before: [bool; 2],
     }
 
     impl Drop for Machine {
         fn drop(&mut self) {
-            crate::rootfs::set_enabled(self.before);
+            crate::rootfs::set_enabled(self.before[0]);
+            crate::tmpfs::set_enabled(self.before[1]);
             crate::rootfs::reset();
         }
     }
@@ -318,7 +440,7 @@ mod tests {
     impl Machine {
         /// `/file` says `hello world`, which the host has to fetch.
         fn new() -> Self {
-            let before = crate::rootfs::set_enabled(true);
+            let before = [crate::rootfs::set_enabled(true), crate::tmpfs::set_enabled(true)];
             crate::rootfs::reset();
             crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
             crate::rootfs::insert_base_file(b"/file", 7, 11, 0o640, 12, 34, 2).unwrap();
@@ -341,8 +463,13 @@ mod tests {
             Ok((out, last))
         }
 
+        /// Hand over a request or a part of one. Returns whether it is complete.
+        fn begin(&mut self, id: u32, piece: &[u8]) -> Result<bool, Errno> {
+            self.requests.take(id, self.table.get(SYNTHETIC_INIT_PID).unwrap(), &mut self.host, piece)
+        }
+
         fn ask(&mut self, record: &[u8], room: usize) -> Result<Vec<u8>, Errno> {
-            self.requests.begin(1, record)?;
+            self.begin(1, record)?;
             let mut answer = Vec::new();
             loop {
                 let (piece, last) = self.piece(1, room)?;
@@ -360,10 +487,14 @@ mod tests {
         }
     }
 
+    fn write_record(name: &[u8], mode: u64, bytes: &[u8]) -> Vec<u8> {
+        [record(wire::KIND_WRITE_FILE, name, [mode, bytes.len() as u64, 0, 1]), bytes.to_vec()].concat()
+    }
+
     #[test]
     fn a_small_answer_is_one_piece() {
         let mut machine = Machine::new();
-        machine.requests.begin(1, &record(wire::KIND_READ_FILE, b"/file", [0, 11, 1, 0])).unwrap();
+        machine.begin(1, &record(wire::KIND_READ_FILE, b"/file", [0, 11, 1, 0])).unwrap();
         let (piece, last) = machine.piece(1, 4096).unwrap();
         assert_eq!((&piece[DESCRIPTION..], last), (&b"hello world"[..], true));
         assert_eq!(machine.piece(1, 4096), Err(Errno::ESRCH));
@@ -422,7 +553,7 @@ mod tests {
     fn a_request_waits_for_a_file_that_is_fetched_first() {
         let mut machine = Machine::new();
         machine.host.blobs_pending = true;
-        machine.requests.begin(5, &record(wire::KIND_READ_FILE, b"/file", [0, 99, 1, 0])).unwrap();
+        machine.begin(5, &record(wire::KIND_READ_FILE, b"/file", [0, 99, 1, 0])).unwrap();
         let (piece, last) = machine.piece(5, 4096).unwrap();
         assert_eq!((piece.len(), last), (DESCRIPTION, false));
         assert_eq!(machine.piece(5, 4096), Err(Errno::EAGAIN));
@@ -441,6 +572,129 @@ mod tests {
     }
 
     #[test]
+    fn a_file_is_written_in_pieces_of_any_size() {
+        let mut machine = Machine::new();
+        let whole = |file: &str| [0, file.len() as u64, 1];
+        for size in [1, 4, 7, 100] {
+            let text = alloc::format!("written {size} at a time");
+            let request = write_record(b"/link", 0o4755, text.as_bytes());
+            let first = wire::HEADER_BYTES + b"/link".len();
+            assert_eq!(machine.begin(1, &request[..first]), Ok(false));
+            let pieces = request[first..].chunks(size);
+            let count = pieces.len();
+            for (index, piece) in pieces.enumerate() {
+                assert_eq!(machine.begin(1, piece), Ok(index + 1 == count));
+            }
+            assert_eq!(machine.piece(1, 4096), Ok((Vec::new(), true)));
+            assert_eq!(machine.read(b"/file", whole(&text)).unwrap(), text.as_bytes(), "through the link");
+        }
+        let described = machine.ask(&record(wire::KIND_DESCRIBE_FILE, b"/file", [0; 4]), 4096).unwrap();
+        assert_eq!(field(&described, core::mem::offset_of!(WasmStat, st_mode)), S_IFREG | 0o4755);
+        assert_eq!(field(&described, core::mem::offset_of!(WasmStat, st_uid)), 12, "it is the same file");
+
+        for (name, text) in [(b"/new".as_slice(), ""), (b"/tmp/new", "scratch"), (b"/new", "again")] {
+            assert_eq!(machine.ask(&write_record(name, 0o600, text.as_bytes()), 4096), Ok(Vec::new()));
+            assert_eq!(machine.read(name, whole(text)).unwrap(), text.as_bytes());
+        }
+        crate::rootfs::insert_base_symlink(b"/scratch", b"tmp", 0o777, 0, 0, 4).unwrap();
+        machine.ask(&write_record(b"/scratch/new", 0o600, b"through"), 4096).unwrap();
+        assert_eq!(machine.read(b"/tmp/new", whole("through")).unwrap(), b"through", "from one filesystem to another");
+        for (name, error) in [
+            (b"/".as_slice(), Errno::EISDIR),
+            (b"/absent/new", Errno::ENOENT),
+            (b"/file/new", Errno::ENOTDIR),
+            (b"/dev/null", Errno::EROFS),
+        ] {
+            assert_eq!(machine.ask(&write_record(name, 0o600, b"x"), 4096), Err(error));
+        }
+        crate::rootfs::set_enabled(false);
+        assert_eq!(machine.ask(&write_record(b"/file", 0o600, b"x"), 4096), Err(Errno::ENOENT));
+        assert!(machine.requests.requests.is_empty());
+    }
+
+    #[test]
+    fn a_body_that_is_not_as_long_as_its_record_says_is_refused() {
+        let mut machine = Machine::new();
+        let request = write_record(b"/new", 0o600, b"12345");
+        let start = request.len() - 5;
+        assert_eq!(machine.ask(&[&request[..], b"6"].concat(), 4096), Err(Errno::EINVAL));
+        assert_eq!(machine.begin(1, &request[..start + 2]), Ok(false));
+        assert_eq!(machine.begin(1, b"3456"), Err(Errno::EINVAL));
+        assert_eq!(machine.ask(&request[..start + 2], 4096), Err(Errno::EINVAL), "the host asks too early");
+        for length in [6, i64::MAX as u64, 1 << 63, u64::MAX] {
+            let damaged = [record(wire::KIND_WRITE_FILE, b"/new", [0o600, length, 0, 0]), b"12345".to_vec()].concat();
+            assert_eq!(machine.ask(&damaged, 4096), Err(Errno::EINVAL));
+        }
+        // A second request with the number of one that waits does not end it.
+        machine.begin(1, &record(wire::KIND_DESCRIBE_FILE, b"/file", [0; 4])).unwrap();
+        assert_eq!(machine.begin(1, &request), Err(Errno::EEXIST));
+        assert_eq!(machine.piece(1, 4096).unwrap().0.len(), DESCRIPTION);
+        assert!(machine.requests.requests.is_empty());
+    }
+
+    #[test]
+    fn directories_are_prepared_and_files_removed() {
+        let mut machine = Machine::new();
+        let prepare = |name: &[u8]| record(wire::KIND_PREPARE_DIRECTORY, name, [0o1770, 5, 6, 1]);
+        assert_eq!(machine.ask(&prepare(b"/a/b/c"), 4096), Ok(Vec::new()));
+        assert_eq!(machine.ask(&prepare(b"/a/b/c"), 4096), Ok(Vec::new()), "again");
+        let mode = core::mem::offset_of!(WasmStat, st_mode);
+        for (name, expected, uid) in [(b"/a/b".as_slice(), 0o755, 0), (b"/a/b/c", 0o1770, 5)] {
+            let described = machine.ask(&record(wire::KIND_DESCRIBE_FILE, name, [0; 4]), 4096).unwrap();
+            assert_eq!(field(&described, mode), S_IFDIR | expected);
+            assert_eq!(field(&described, core::mem::offset_of!(WasmStat, st_uid)), uid);
+        }
+        for (name, error) in [
+            (b"/file".as_slice(), Errno::ENOTDIR),
+            (b"/tmp/a", Errno::EROFS),
+            (b"/dev/a", Errno::EROFS),
+            (b"a", Errno::EINVAL),
+            (b"/a/../b", Errno::EINVAL),
+            (b"", Errno::ENOENT),
+        ] {
+            assert_eq!(machine.ask(&prepare(name), 4096), Err(error));
+        }
+
+        let remove = |name: &[u8]| record(wire::KIND_REMOVE_FILE, name, [0; 4]);
+        machine.ask(&write_record(b"/tmp/new", 0o600, b"x"), 4096).unwrap();
+        for name in [b"/link".as_slice(), b"/file", b"/tmp/new"] {
+            assert_eq!(machine.ask(&remove(name), 4096), Ok(Vec::new()));
+            assert_eq!(machine.ask(&remove(name), 4096), Err(Errno::ENOENT));
+        }
+        assert_eq!(machine.ask(&remove(b"/a"), 4096), Err(Errno::EISDIR));
+        assert_eq!(machine.ask(&remove(b"/dev/null"), 4096), Err(Errno::EROFS));
+        assert!(machine.requests.requests.is_empty());
+    }
+
+    #[test]
+    fn a_watch_goes_on_until_the_host_ends_it() {
+        let mut machine = Machine::new();
+        let watch = |name: &[u8]| record(wire::KIND_WATCH, name, [0; 4]);
+        assert_eq!(machine.begin(7, &watch(b"/")), Ok(true));
+        assert_eq!(machine.piece(7, 4096), Err(Errno::EAGAIN));
+        crate::device_notice::take(usize::MAX);
+        machine.requests.content_settled();
+        assert!(crate::device_notice::take(usize::MAX).is_empty(), "no file has changed");
+        machine.ask(&write_record(b"/new", 0o600, b"x"), 4096).unwrap();
+        machine.ask(&record(wire::KIND_REMOVE_FILE, b"/file", [0; 4]), 4096).unwrap();
+        let notices = crate::device_notice::take(usize::MAX);
+        assert_eq!(notices.iter().map(|notice| (notice.kind, notice.id)).collect::<Vec<_>>(), [(KIND_MACHINE_REQUEST, 7)]);
+        let expected = [&[wire::CHANGED, 4, 0, 0, 0][..], b"/new", &[wire::REMOVED, 5, 0, 0, 0], b"/file"].concat();
+        assert_eq!(machine.piece(7, 4096), Ok((expected, false)));
+        assert_eq!(machine.piece(7, 4096), Err(Errno::EAGAIN));
+        machine.requests.end(7);
+        machine.requests.end(7);
+        assert_eq!(machine.piece(7, 4096), Err(Errno::ESRCH));
+
+        assert_eq!(machine.begin(7, &watch(b"/a/")), Err(Errno::EINVAL));
+        crate::rootfs::set_enabled(false);
+        machine.begin(7, &watch(b"/tmp")).unwrap();
+        assert_eq!(machine.piece(7, 4096), Err(Errno::EAGAIN), "a machine without an image has scratch files");
+        machine.requests.end(7);
+        assert!(machine.requests.requests.is_empty());
+    }
+
+    #[test]
     fn a_damaged_record_is_refused() {
         let mut machine = Machine::new();
         let good = record(wire::KIND_READ_FILE, b"/file", [0, 11, 1, 0]);
@@ -448,7 +702,7 @@ mod tests {
             assert_eq!(machine.ask(&good[..length], 4096), Err(Errno::EINVAL), "cut to {length}");
         }
         assert_eq!(machine.ask(&[&good[..], b"x"].concat(), 4096), Err(Errno::EINVAL));
-        for kind in [0, wire::KIND_RETRY_DOWNLOADS, 5, 256, u32::MAX] {
+        for kind in [0, wire::KIND_RETRY_DOWNLOADS, 9, 256, u32::MAX] {
             assert_eq!(machine.ask(&record(kind, b"/file", [0; 4]), 4096), Err(Errno::EINVAL));
         }
         for values in [[1 << 63, 1, 0, 0], [0, 1, 2, 0], [0, 1, u64::MAX, 0], [0, 1, 0, 2]] {
@@ -458,14 +712,38 @@ mod tests {
         assert_eq!(machine.ask(&record(wire::KIND_DESCRIBE_FILE, b"/fi\0le", [0; 4]), 4096), Err(Errno::EINVAL));
         let long = alloc::vec![b'a'; MAX_NAME + 1];
         assert_eq!(machine.ask(&record(wire::KIND_DESCRIBE_FILE, &long, [0; 4]), 4096), Err(Errno::ENAMETOOLONG));
+        for (kind, values) in [
+            (wire::KIND_WRITE_FILE, [0o10000, 0, 0, 0]),
+            (wire::KIND_WRITE_FILE, [1 << 32, 0, 0, 0]),
+            (wire::KIND_WRITE_FILE, [0, 0, 1, 0]),
+            (wire::KIND_WRITE_FILE, [0, 0, 0, 2]),
+            (wire::KIND_PREPARE_DIRECTORY, [0o10000, 0, 0, 0]),
+            (wire::KIND_PREPARE_DIRECTORY, [0, 1 << 32, 0, 0]),
+            (wire::KIND_PREPARE_DIRECTORY, [0, 0, u64::MAX, 0]),
+            (wire::KIND_PREPARE_DIRECTORY, [0, 0, 0, 2]),
+            (wire::KIND_REMOVE_FILE, [0, 0, 0, 1]),
+            (wire::KIND_WATCH, [1, 0, 0, 0]),
+        ] {
+            assert_eq!(machine.ask(&record(kind, b"/file", values), 4096), Err(Errno::EINVAL), "{kind} {values:?}");
+        }
         // Any byte of a good record may be anything: that ends in an answer or
         // an error, and leaves nothing behind.
-        for at in 0..good.len() {
-            for byte in [0, 1, 0x7f, 0x80, 0xff] {
-                let mut damaged = good.clone();
-                damaged[at] = byte;
-                let _ = machine.ask(&damaged, 4096);
-                assert!(machine.requests.requests.is_empty(), "byte {at} as {byte}");
+        for good in [
+            good,
+            write_record(b"/file", 0o600, b"bytes"),
+            record(wire::KIND_PREPARE_DIRECTORY, b"/made", [0o700, 1, 2, 1]),
+            record(wire::KIND_REMOVE_FILE, b"/link", [0; 4]),
+            record(wire::KIND_WATCH, b"/file", [0; 4]),
+        ] {
+            for at in 0..good.len() {
+                for byte in 0..=u8::MAX {
+                    let mut damaged = good.clone();
+                    damaged[at] = byte;
+                    if machine.ask(&damaged, 4096) == Err(Errno::EAGAIN) {
+                        machine.requests.end(1);
+                    }
+                    assert!(machine.requests.requests.is_empty(), "byte {at} as {byte}");
+                }
             }
         }
     }
@@ -475,12 +753,12 @@ mod tests {
         let mut machine = Machine::new();
         let request = record(wire::KIND_DESCRIBE_FILE, b"/file", [0; 4]);
         for id in 0..MAX_REQUESTS as u32 {
-            machine.requests.begin(id, &request).unwrap();
+            machine.begin(id, &request).unwrap();
         }
-        assert_eq!(machine.requests.begin(0, &request), Err(Errno::EEXIST));
-        assert_eq!(machine.requests.begin(u32::MAX, &request), Err(Errno::ENOBUFS));
+        assert_eq!(machine.begin(0, &request), Err(Errno::EEXIST));
+        assert_eq!(machine.begin(u32::MAX, &request), Err(Errno::ENOBUFS));
         assert_eq!(machine.piece(0, DESCRIPTION - 1), Err(Errno::EINVAL), "without room it could not go on");
         assert_eq!(machine.piece(0, DESCRIPTION + 1).unwrap().0.len(), DESCRIPTION);
-        machine.requests.begin(0, &request).unwrap();
+        machine.begin(0, &request).unwrap();
     }
 }
