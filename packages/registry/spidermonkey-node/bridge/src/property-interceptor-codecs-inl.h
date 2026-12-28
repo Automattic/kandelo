@@ -187,8 +187,35 @@ bool SetTemplateInterceptedProperty(JSContext* cx,JS::HandleObject holder,
   JS::RootedValue returned(cx);
   if(!InvokeTemplateInterceptor(cx,holder,receiver,id,NativeInterceptorOperation::Set,
       value,nullptr,&returned,handled))return false;
-  if(!*handled)return true;
-  return returned.isTrue()?result.succeed():result.fail(JSMSG_READ_ONLY);
+  if(*handled)return returned.isTrue()?result.succeed():result.fail(JSMSG_READ_ONLY);
+  // After the setter declines, V8 continues OrdinarySet. When the walk finds
+  // the property nowhere on the holder's real storage or its prototypes, it
+  // reaches the receiver step (Object::SetSuperProperty), reads the receiver's
+  // descriptor through the descriptor interceptor and refuses an accessor or
+  // a non-writable data property as a redefinition ("Cannot redefine
+  // property"). SpiderMonkey's own receiver step refuses the same cases with
+  // JSMSG_READ_ONLY, so decide that step here; Node's contextify setter
+  // declines exactly for read-only properties. A strict assignment to a bare
+  // read-only name never gets here: like V8, the engine checks the binding's
+  // attributes first and reports an assignment to a read-only property.
+  // Ordinary prototype lookups run once more when the engine continues, which
+  // only a proxy prototype could observe.
+  if(!receiver.isObject()||&receiver.toObject()!=holder)return true;
+  JS::Rooted<js::NativeObject*> native(cx,&holder->as<js::NativeObject>());
+  JS::Rooted<mozilla::Maybe<JS::PropertyDescriptor>> own(cx);
+  if(!js::NativeGetOwnPropertyDescriptor(cx,native,id,&own,
+      js::NativePropertyInterception::Bypass))return false;
+  if(own.isSome())return true;
+  JS::RootedObject proto(cx);bool inherited=false;
+  if(!JS_GetPrototype(cx,holder,&proto))return false;
+  if(proto&&!JS_HasPropertyById(cx,proto,id,&inherited))return false;
+  if(inherited)return true;
+  JS::Rooted<mozilla::Maybe<JS::PropertyDescriptor>> current(cx);bool reported=false;
+  if(!GetOwnTemplateInterceptedDescriptor(cx,holder,id,&current,&reported))return false;
+  if(!reported||current.isNothing())return true;
+  const auto& existing=current.get().ref();
+  if(!existing.isAccessorDescriptor()&&existing.writable())return true;
+  *handled=true;return result.fail(JSMSG_CANT_REDEFINE_PROP);
 }
 // ValidateAndApplyPropertyDescriptor's checks against an existing property
 // (ECMA-262 10.1.6.3, steps 3-6), without applying anything.

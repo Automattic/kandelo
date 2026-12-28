@@ -214,7 +214,7 @@
      if (id.isEmbeddingPrivateName()) {
        return DefineNonexistentProperty(cx, obj, id, v, result);
      }
-@@ -3028,6 +3033,27 @@
+@@ -3028,6 +3033,38 @@
  bool js::NativeSetProperty(JSContext* cx, Handle<NativeObject*> obj,
                             HandleId id, HandleValue v, HandleValue receiver,
                             ObjectOpResult& result) {
@@ -234,6 +234,17 @@
 +        if (!found) {
 +          ReportIsNotDefined(cx, id);
 +          return false;
++        }
++        // The interceptors' descriptor is the binding's truth. A read-only
++        // binding fails here as an assignment to a read-only property, before
++        // the embedding's setter runs or its receiver step can refuse the
++        // store some other way.
++        Rooted<mozilla::Maybe<PropertyDescriptor>> desc(cx);
++        if (!NativeGetOwnPropertyDescriptor(cx, obj, id, &desc)) {
++          return false;
++        }
++        if (desc.isSome() && desc->hasWritable() && !desc->writable()) {
++          return result.fail(JSMSG_READ_ONLY);
 +        }
 +        return NativeSetProperty<Qualified>(cx, obj, id, v, receiver, result);
 +      }

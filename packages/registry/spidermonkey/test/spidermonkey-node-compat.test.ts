@@ -1764,6 +1764,41 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     ]);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // Node's contextify setter declines for a read-only sandbox property. V8
+  // (14, in Node 26) then continues OrdinarySet: a prototype setter behaves
+  // ordinarily, and the receiver step refuses the sandbox's non-writable
+  // property as a redefinition. A strict assignment to the bare name checks
+  // the binding's attributes first and fails as a read-only assignment.
+  it("refuses assignments to read-only sandbox properties as V8 does", async () => {
+    const result = await runNode(
+      [
+        "'use strict'",
+        "const vm = require('node:vm')",
+        "const sandbox = {}",
+        "vm.createContext(sandbox)",
+        "Object.defineProperty(sandbox, 'ro', { value: 1, writable: false, enumerable: true, configurable: true })",
+        "Object.defineProperty(sandbox, 'acc', { get() { return 2 }, enumerable: true, configurable: true })",
+        "const global = vm.runInContext('this', sandbox)",
+        "const assign = (f) => { try { f(); return 'ok' } catch (e) { return e.name + ': ' + e.message } }",
+        "console.log(JSON.stringify([",
+        "  assign(() => { global.ro = 5 }), assign(() => { global.acc = 5 }),",
+        "  vm.runInContext('ro = 6; ro', sandbox),",
+        "  vm.runInContext(\"'use strict'; try { ro = 7; 'no throw' } catch (e) { e.message }\", sandbox),",
+        "  assign(() => { global.fresh = 1 }), sandbox.fresh, global.ro, global.acc,",
+        "  vm.runInContext(\"Object.defineProperty(this, 'x', { value: 42 }); (() => { 'use strict'; try { x = 0; return 'no throw' } catch (e) { return e.message } })()\", sandbox),",
+        "  vm.runInContext(\"Object.defineProperty(Object.getPrototypeOf(this), 'q', { set(v) { this.hit = v }, configurable: true }); q = 5; hit\", sandbox),",
+        "]))",
+      ].join("\n"),
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual([
+      "TypeError: Cannot redefine property: ro", "ok", 1,
+      "Cannot assign to read only property 'ro' of object '[object Object]'", "ok", 1, 1, 2,
+      "Cannot assign to read only property 'x' of object '[object Object]'", 5,
+    ]);
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("shares guest memory with a Node worker and waits for termination", async () => {
     const result = await runNode(
       `
