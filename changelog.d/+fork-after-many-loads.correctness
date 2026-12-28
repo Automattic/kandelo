@@ -1,0 +1,1 @@
+**A program can fork after its threads loaded and unloaded shared libraries many times.** Once the libraries' functions were past slot 1,024 of the process's function table, the child of the next `fork()` stopped with "table index is out of bounds" and `fork()` seemed to have failed.

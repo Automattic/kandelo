@@ -1,10 +1,13 @@
 /* Forks while a library with fork handlers is loaded, then again after
- * unloading it. With an argument, forks while another thread loads and
- * unloads that library, whose constructor registers its handlers. */
+ * unloading it. With the argument "race", forks while another thread loads and
+ * unloads that library, whose constructor registers its handlers. With "far",
+ * forks after another thread did so often enough that the library's functions
+ * are past slot 1024 of the process's function table. */
 #include <dlfcn.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -32,8 +35,24 @@ static void *reload(void *unused)
     return 0;
 }
 
+static void *reload_far(void *unused)
+{
+    for (int i = 0; i < 600; ++i) dlclose(load());
+    return 0;
+}
+
 int main(int argc, char **argv)
 {
+    if (argc > 1 && !strcmp(argv[1], "far")) {
+        pthread_t thread;
+        setenv("FORKING_QUIET", "1", 1);
+        if (pthread_create(&thread, 0, reload_far, 0)) return 1;
+        pthread_join(thread, 0);
+        dlclose(load());
+        fork_once();
+        puts("done");
+        return 0;
+    }
     if (argc > 1) {
         pthread_t thread;
         setenv("FORKING_QUIET", "1", 1);

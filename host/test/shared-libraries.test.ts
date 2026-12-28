@@ -329,6 +329,11 @@ describe.each([["wasm32", "sysroot"], ["wasm64", "sysroot64"]])("%s programs lin
     expect(await machine.run("/bin/program-forking", ["program-forking", "race"])).toEqual({ exitCode: 0, stderr: "", stdout: "done\n" });
   });
 
+  it.skipIf(!ready)("lets a program fork after it loaded libraries often", { timeout: 60_000 }, async () => {
+    await boot({ "/bin/program-forking": join(out, "program-forking.wasm"), "/usr/lib/libforking.so.1": join(out, "libforking.so.1") });
+    expect(await machine.run("/bin/program-forking", ["program-forking", "far"])).toEqual({ exitCode: 0, stderr: "", stdout: "done\n" });
+  });
+
   it.skipIf(!ready).each([
     ["a missing library", { "/usr/lib/libtop.so.1": undefined }, "library not found in the library search path: libtop.so.1"],
     ["a missing dependency of a library", { "/usr/lib/libbase.so.1": undefined },
