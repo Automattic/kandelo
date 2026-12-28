@@ -4,8 +4,9 @@ import { fileURLToPath } from "node:url";
 import { buildSync } from "esbuild";
 import { createCentralizedKernelWorkerTestDouble } from "../src/kernel-worker";
 import { installKernelWorkerTestScratch } from "./kernel-worker-test-scratch";
+import { mockChannels } from "./support/mock-channels";
 import {
-  CH_STATUS, CH_SYSCALL, CH_RETURN, CH_ERRNO, ABI_SYSCALLS,
+  CH_STATUS, CH_SYSCALL, ABI_SYSCALLS,
   CHANNEL_STATUS_PENDING as PENDING, CHANNEL_STATUS_COMPLETE as COMPLETE,
 } from "../src/generated/abi";
 
@@ -48,13 +49,8 @@ for (const pointerWidth of [4, 8] as const) {
       const kernelMemory = new WebAssembly.Memory({ initial: 2, maximum: 2 });
       new DataView(memory.buffer).setUint32(CH_SYSCALL, ABI_SYSCALLS.Getpid, true);
       installKernelWorkerTestScratch(host, kernelMemory, 128, pointerWidth, { kernelExports: {
-        kernel_handle_channel: (pointer: number | bigint) => {
-          const view = new DataView(kernelMemory.buffer, Number(pointer));
-          view.setBigInt64(CH_RETURN, BigInt(pid), true); view.setUint32(CH_ERRNO, 0, true);
-          dispatch.resolve(); return 0;
-        },
-        kernel_set_current_tid: () => 0, kernel_dequeue_signal: () => 0,
-        kernel_drain_wakeup_events: () => 0, kernel_get_process_exit_signal: () => -1,
+        ...mockChannels(() => memory, () => { dispatch.resolve(); return [pid, 0]; }).exports,
+        kernel_drain_wakeup_events: () => 0,
       } });
       const waits: Array<{ expected: number; done: Promise<string> }> = [];
       vi.spyOn(Atomics, "waitAsync").mockImplementation(((view: Int32Array, at: number, expected: number, timeout?: number) => {
@@ -73,9 +69,8 @@ for (const pointerWidth of [4, 8] as const) {
         // Ordinary completion on the same stack precedes the resolved wait's
         // reaction. Its legitimate relisten must coalesce with that owner.
         Atomics.store(words, index, PENDING); expect(nativeNotify(words, index, 1)).toBe(1);
-        host.publishPreparedChannelCompletion(channel, {
-          kind: "raw", outputWrites: [], retVal: 0, errVal: 0, materialized: true, relistenRequested: true,
-        });
+        Atomics.store(words, index, COMPLETE); nativeNotify(words, index);
+        host.relistenChannel(channel);
         expect(scheduled).toHaveLength(1);
         await Promise.race([Promise.all([waits[0].done, scheduled[0].promise]), deadline]);
         expect(waits).toHaveLength(2);

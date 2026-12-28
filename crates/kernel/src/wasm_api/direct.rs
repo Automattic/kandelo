@@ -131,8 +131,9 @@ pub(super) static BKL: KernelLock = KernelLock::new();
 /// Worker: queued wake events or wait completions it must settle.
 static DOORBELL: AtomicU32 = AtomicU32::new(0);
 
-/// Whether the kernel Worker holds parked channel requests that wake records
-/// may settle. It publishes this, with the kernel lock held, at the end of
+/// Whether the kernel Worker works on requests that wake records may settle: a
+/// `clone`, or a call of a memory group. Calls that wait in the kernel count
+/// without this. It publishes this, with the kernel lock held, at the end of
 /// each of its kernel entries; a direct entry reads it under the same lock.
 static HOST_INTEREST: AtomicU32 = AtomicU32::new(1);
 
@@ -685,7 +686,7 @@ pub extern "C" fn kernel_direct_poison_if_holder(owner: u32) -> u32 {
     held as u32
 }
 
-/// The kernel Worker reports whether it holds parked channel requests.
+/// The kernel Worker reports whether it works on such requests.
 /// Called with the kernel lock held, as the last step of its kernel entries.
 /// Returns 1 if the entry changed something that a call in the kernel waits
 /// for, or left a notice for the host: the Worker then drains the wake events

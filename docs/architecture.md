@@ -193,6 +193,9 @@ kernel_thread_launch_failed(pid, tid) → 0 | -errno
 kernel_give_back_thread_slot(pid, slot, surely) → 0 | -errno
 kernel_alloc_scratch(size) → kernel_owned_pointer | 0
 
+kernel_channel_request(room, length, pid, tid, channel, generation) → what is left for the host | -errno
+kernel_channel_answer(pid, tid, channel, value, errno) → what is left for the host | -errno
+kernel_channel_retire(pid, tid, channel, reason)
 kernel_serve_call(scratch_ptr, capacity, pid, tid, options) → 0 | caught_signum | 256 + ending_signum | -errno (a whole request, as the program made it)
 kernel_process_metadata_begin(pid) → transaction_token | -errno
 kernel_process_metadata_stage(pid, transaction_token, kind, buf, len) → 0 | -errno
@@ -276,19 +279,23 @@ pending state. The quota is not a device read limit, and 1 MiB has no special
 read semantics. The existing seeded image-build source still supplies build
 kernels; aligned windows preserve its block consumption.
 
-The host passes every call on as the program made it, with the six argument
-words in the fixed header, and the kernel serves it in one entry
-(`kernel_serve_call`): it binds the task, notes the call in the trace, runs it,
-prepares a caught signal, and settles what the call changed for others. The
-options say what the host can do with the answer (`serve_call` in
-`crates/shared/src/lib.rs`).
+The host tells the kernel that a channel holds a request
+(`kernel_channel_request`), and the kernel does the rest in one entry
+(`crates/kernel/src/wasm_api/channel_request.rs`): it reads the request from the
+channel, binds the task, notes the call in the trace, runs it, writes the
+results, the answer and a caught signal into the channel, settles what the call
+changed for others, and wakes the thread. The return value says what is left for
+the host (`channel_request` in `crates/shared/src/lib.rs`), such as starting a
+thread. When a call has to wait, the kernel answers it later in the same way.
 Rust reads the arguments from the program, once
-(`runtime_core::guest_request`), and writes the results there. It keeps the
+(`runtime_core::guest_request`). It keeps the
 whole call when it has to wait ([Blocking Syscalls and Retry](#blocking-syscalls-and-retry)).
-The host copies nothing and keeps nothing of the request. It takes part itself
-only in calls that run programs and threads and in calls about mappings. Large
+The host copies nothing and keeps nothing of the request. Large
 buffers are not copied as a whole; a refused admission is `ENOMEM`, and no
 memory ceiling is raised.
+
+Two kinds of host still serve a request themselves with `kernel_serve_call`: the
+JavaScript hosts for programs of memory groups, and the Wasmtime host.
 
 `host_proc_read_bytes` / `host_proc_write_bytes` take a 64-bit guest address,
 so a wasm64 process's pointer above 4 GiB reaches the kernel intact. They are
@@ -480,17 +487,11 @@ An expired token is rejected before any export call. Prompt deletion matters
 because weak tables otherwise leave dead lease graphs for a later garbage
 collection pass; fewer allocations alone do not guarantee a shorter pause.
 The lifecycle cleanup changes no syscall wire or kernel ABI.
-Async syscall preparation detaches caller data into host-owned arrays; the
-final stage, Rust call, and output snapshot happen in one lease without an
-`await`. Retry, timeout, stopped-process, and signal completion state carries
-only those detached writes; `completeChannel` never rereads reusable scratch
-after the lease has ended.
 
 The generated channel `request_flags` word records whether the call entered
 through libc's cancellation-point path and whether that point may currently be
-woken. The host captures and clears those bits when it takes the request, and
-keeps them until the call ends; it never infers them later from a replacement
-channel.
+woken. The kernel reads and clears those bits when it takes the request, and
+keeps them until the call ends.
 
 The Rust channel dispatcher carries the same ownership boundary numerically as
 `ChannelScratchRegion { start, capacity }`. The host passes the complete
@@ -1199,15 +1200,16 @@ Process Worker                          Kernel Worker (host)
 3. Atomics.notify(status)
 4. Atomics.wait(status, SYSCALL_READY)
    ─── blocks ───                      5. Atomics.waitAsync detects change
-                                        6. Read channel: syscall + args;
-                                           capture and clear request_flags
-                                        7. Call kernel_serve_call(offset,
-                                           capacity, pid, tid, options)
+                                        6. Call kernel_channel_request(room,
+                                           length, pid, tid, channel, generation)
+                                        7. Kernel reads the request from the
+                                           channel, and clears request_flags
                                         8. Kernel reads args from process memory
                                         9. Kernel executes syscall logic
                                        10. Kernel writes return_value + errno
-                                       11. Atomics.store(status, RESULT_READY)
-                                       12. Atomics.notify(status)
+                                       11. Kernel has the host store the status
+                                           (RESULT_READY) and
+                                       12. wake all who wait for it
 13. Atomics.wait returns
 14. Read return_value + errno
 15. Return to caller
@@ -1278,8 +1280,7 @@ argument (`ioctl` by request, `fcntl` locks, `prctl` names, `epoll_wait`'s
 event array, `select`/`pselect6`) are marshalled by small hand-written cases
 in the same file.
 
-The host tells `kernel_serve_call` that a flagged request is a record
-(`serve_call::RECORD`). The kernel decodes the record with the
+The request's flags say that it is a record. The kernel decodes the record with the
 bounds-checked decoder in
 `crates/runtime-core/src/channel_record_decode.rs`. It lays each span back
 into the scratch layout the existing validators accept, dispatches, and copies

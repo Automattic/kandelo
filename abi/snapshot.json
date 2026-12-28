@@ -4,6 +4,7 @@
       "program_legacy_requests"
     ],
     "kernel_host": [
+      "channel_request_wire",
       "computer_start_wire",
       "device_notice_wire",
       "dri_cleanup_status",
@@ -144,6 +145,23 @@
       "name": "defer_signal_delivery"
     }
   ],
+  "channel_request_wire": {
+    "left": {
+      "answered": 1,
+      "clone": 4,
+      "events": 32,
+      "programs": 16,
+      "stat": 128,
+      "thread_ended": 8,
+      "timer": 64,
+      "waits": 2
+    },
+    "retire": {
+      "host_stops": 2,
+      "image_replaced": 1,
+      "process_ended": 0
+    }
+  },
   "channel_scalar_contract": {
     "default_argument_kind": "i32",
     "default_result_kind": "i32",
@@ -1408,6 +1426,8 @@
       "hasContract": 512,
       "hasImageDigest": 1,
       "imageBuild": 8,
+      "logCalls32": 1024,
+      "logCalls64": 2048,
       "nosuid": 2,
       "provisionAtConstruction": 32,
       "savedComputer": 4
@@ -2641,7 +2661,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 180,
+      "required_host_adapter_version": 181,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2830,6 +2850,9 @@
       "__abi_version",
       "kernel_alloc_scratch",
       "kernel_background_step",
+      "kernel_channel_answer",
+      "kernel_channel_request",
+      "kernel_channel_retire",
       "kernel_commit_process_exit",
       "kernel_create_process",
       "kernel_create_process_with_stdio",
@@ -2944,7 +2967,7 @@
       "offset": 65608,
       "rewriter_version": 1
     },
-    "version": 180,
+    "version": 181,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4331,6 +4354,21 @@
       "kind": "func",
       "name": "kernel_background_step",
       "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_channel_answer",
+      "signature": "(i32,i32,i64,i64,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_channel_request",
+      "signature": "(i32,i32,i32,i32,i64,i64) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_channel_retire",
+      "signature": "(i32,i32,i64,i64,i32) -> ()"
     },
     {
       "kind": "func",
@@ -5741,6 +5779,12 @@
       "module": "env",
       "name": "host_close",
       "signature": "(i64) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "module": "env",
+      "name": "host_debug_log",
+      "signature": "(i32,i32) -> ()"
     },
     {
       "kind": "func",

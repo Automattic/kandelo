@@ -64,7 +64,7 @@ host_kernel_alarm = { signature = "(i32) -> ()", why = "Asks for one `kernel_bac
 [[group]]
 name = "Memory of a program"
 needs = "A program's memory is an object of the engine that the kernel cannot address."
-without = "Every host that runs programs must have these. Three only save time: `host_publish_wait_completion` may answer ENOSYS, `host_proc_quiescent_epoch` -1, and the kernel takes the longer way."
+without = "Every host that runs programs must have these. Three only save time: `host_publish_wait_completion` may answer ENOSYS if the host does not use `kernel_channel_request`, `host_proc_quiescent_epoch` -1, and the kernel takes the longer way."
 
 [group.imports]
 host_proc_read_bytes = { signature = "(i32,i64,i32,i32) -> (i32)", why = "Copies from a program to the kernel." }
@@ -113,6 +113,7 @@ needs = "The bytes are the platform's: a file of the computer in a mounted direc
 without = "Fails with EBADF for a handle that it did not give out."
 
 [group.imports]
+host_debug_log = { signature = "(i32,i32) -> ()", why = "Shows the log of system calls to who runs the host. Nothing asks for it unless the start record turned the log on." }
 host_read = { signature = "(i64,i32,i32) -> (i32)", why = "Reads the host's input." }
 host_write = { signature = "(i64,i32,i32) -> (i32)", why = "Writes the host's standard output or error." }
 host_pread = { signature = "(i64,i32,i32,i32,i32) -> (i32)", why = "Reads a file at a position." }

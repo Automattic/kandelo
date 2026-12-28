@@ -192,9 +192,7 @@ describe("kernel authority boundary", () => {
     const authority = harness.testAuthority;
     const expectedNames = [
       "armDirectDoorbellForTest",
-      "completeDetachedCopybackForTest",
       "configureScratchBoundaryHooksForTest",
-      "dequeueSignalForDeliveryForTest",
       "dispatchRegisteredMainChannelForAdvisoryLockTest",
       "dispatchScratchBoundarySyscallForTest",
       "dispatchSpawnForTest",

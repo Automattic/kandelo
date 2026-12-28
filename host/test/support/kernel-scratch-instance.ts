@@ -1,8 +1,12 @@
 import {
   CH_ARGS, CH_ARG_SIZE, CH_ERRNO, CH_SIG_BASE, KERNEL_SCRATCH_SIGNAL_DELIVERY_BYTES, KERNEL_WAIT_PARKED_ERRNO, PROGRAM_START, SERVE_CALL,
 } from "../../src/generated/abi";
+import { modeledChannels } from "./mock-channels";
 
 type WasmValueType = "i32" | "i64";
+
+/** A mocked kernel serves requests with what else it models (`modeledChannels`). */
+const CHANNEL_EXPORTS = ["kernel_channel_request", "kernel_channel_answer", "kernel_channel_retire"];
 
 interface WasmFunctionSignature {
   readonly parameters: readonly WasmValueType[];
@@ -63,6 +67,9 @@ function signatures(
       result: i32,
     },
     kernel_settle_wakeup_events: { parameters: [i32], result: i32 },
+    kernel_channel_request: { parameters: [pointer, i32, i32, i32, i64, i64], result: i32 },
+    kernel_channel_answer: { parameters: [i32, i32, i64, i64, i32], result: i32 },
+    kernel_channel_retire: { parameters: [i32, i32, i64, i64, i32] },
     kernel_exec_target_layout: {
       parameters: [i32, i32, i32, i32, pointer, i32],
       result: i32,
@@ -475,8 +482,10 @@ export function createKernelScratchTestInstance(
       "kernel_alloc_scratch",
       ...includedExports,
       ...(includedExports.includes("kernel_handle_channel") ? ["kernel_serve_call"] : []),
+      ...CHANNEL_EXPORTS,
     ]);
   const excluded = new Set(excludedExports);
+  const channels = modeledChannels(memory, resolveExports as () => Record<string, ((...args: any[]) => any) | undefined>);
   const entries = Object.entries(signatures(pointerWidth)).filter(
     ([name]) =>
       (selected?.has(name) ?? true)
@@ -546,7 +555,7 @@ export function createKernelScratchTestInstance(
         return allocator(Number(args[0]));
       }
       const modelled = resolveExports();
-      const implementation = modelled[name];
+      const implementation = modelled[name] ?? (channels.exports as Record<string, unknown>)[name];
       // A fixture that models the parts of serving a call models the whole.
       if (name === "kernel_serve_call" && implementation === undefined) {
         const [pointer, capacity, pid, tid, options] = args;

@@ -92,6 +92,38 @@ struct Held {
     generation: u64,
 }
 
+/// A request that a thread made through its channel and that has no answer yet.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Request {
+    /// Where its channel is in its process's memory.
+    pub channel: u64,
+    /// `shared::channel::REQUEST_FLAG_*`, as the program set them.
+    pub flags: u32,
+    pub state: RequestState,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RequestState {
+    /// Its process was stopped when it came, so nobody has looked at it.
+    New,
+    /// The call waits.
+    Waits,
+    /// The call is over, but its process was stopped before the thread heard.
+    Answered(Answer),
+}
+
+/// What a thread is told of its call.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Answer {
+    pub value: i64,
+    pub errno: u32,
+    /// Whether a caught signal comes with it already.
+    pub signal: bool,
+    /// The call is not made again after the handler of a signal that comes
+    /// with it later.
+    pub no_restart: bool,
+}
+
 /// Process `pid` was stopped or went on, as `si_code` and `si_status` of its
 /// parent's SIGCHLD say.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -337,6 +369,8 @@ pub struct Parks {
     next_psync_order: u64,
     psync_conditions: usize,
     finished_epoll: Vec<(u32, u32, u64, bool)>,
+    /// The requests that wait for an answer, by the threads that made them.
+    requests: BTreeMap<(u32, u32), Request>,
     /// The last wait of each thread that `pthread_cancel` may end, by its
     /// generation.
     cancel_points: BTreeMap<(u32, u32), u64>,
@@ -401,6 +435,7 @@ impl Parks {
             next_psync_order: 0,
             psync_conditions: 0,
             finished_epoll: Vec::new(),
+            requests: BTreeMap::new(),
             cancel_points: BTreeMap::new(),
             cancels: Vec::new(),
             next_turn: false,
@@ -1350,6 +1385,21 @@ impl Parks {
         any
     }
 
+    /// Thread `tid` of `pid` gets no answer to its request for now.
+    pub fn keep_request(&mut self, pid: u32, tid: u32, request: Request) {
+        self.requests.insert((pid, tid), request);
+    }
+
+    /// The request of a thread that still waits for its answer.
+    pub fn request(&self, pid: u32, tid: u32) -> Option<Request> {
+        self.requests.get(&(pid, tid)).copied()
+    }
+
+    /// The same, and nobody waits for the answer any more: it comes now.
+    pub fn take_request(&mut self, pid: u32, tid: u32) -> Option<Request> {
+        self.requests.remove(&(pid, tid))
+    }
+
     /// `pthread_cancel` of a thread may end this park, which just began.
     /// Returns whether one came before, so that the park has to end now.
     pub fn note_cancel_point(&mut self, pid: u32, tid: u32, generation: u64) -> bool {
@@ -1373,6 +1423,7 @@ impl Parks {
 
     /// The thread is gone: drop its park without a completion.
     pub fn retire_task(&mut self, pid: u32, tid: u32) {
+        self.requests.remove(&(pid, tid));
         self.cancel_points.remove(&(pid, tid));
         self.cancels.retain(|&task| task != (pid, tid));
         for wakeup in self.queue.cancel_task(pid, tid) {
@@ -1385,6 +1436,7 @@ impl Parks {
     /// The process image is gone (exit, exec, removal): drop every park
     /// without a completion, so no decision can reach a successor image.
     pub fn retire_process(&mut self, pid: u32) {
+        self.requests.retain(|&(p, _), _| p != pid);
         self.cancel_points.retain(|&(p, _), _| p != pid);
         self.cancels.retain(|&(p, _)| p != pid);
         for wakeup in self.queue.retire_process(pid) {
@@ -1780,6 +1832,21 @@ pub fn cancel_task(pid: u32, tid: u32) -> bool {
     with(|p| p.cancel_task(pid, tid))
 }
 
+/// See [`Parks::keep_request`].
+pub fn keep_request(pid: u32, tid: u32, request: Request) {
+    with(|p| p.keep_request(pid, tid, request));
+}
+
+/// See [`Parks::request`].
+pub fn request(pid: u32, tid: u32) -> Option<Request> {
+    with(|p| p.request(pid, tid))
+}
+
+/// See [`Parks::take_request`].
+pub fn take_request(pid: u32, tid: u32) -> Option<Request> {
+    with(|p| p.take_request(pid, tid))
+}
+
 /// See [`Parks::note_cancel_point`].
 pub fn note_cancel_point(pid: u32, tid: u32, generation: u64) -> bool {
     with(|p| p.note_cancel_point(pid, tid, generation))
@@ -2065,6 +2132,22 @@ mod tests {
         assert!(!parks.note_cancel_point(1, 3, 90));
         parks.retire_process(1);
         assert!(!parks.note_cancel_point(1, 4, 91));
+    }
+
+    #[test]
+    fn a_request_without_an_answer_ends_with_its_thread_or_program() {
+        let mut parks = Parks::new();
+        let request = Request { channel: 0x1000, flags: 0, state: RequestState::Waits };
+        for tid in [1, 2, 3] {
+            parks.keep_request(1, tid, request);
+        }
+        parks.keep_request(9, 9, request);
+        assert_eq!(parks.take_request(1, 1), Some(request));
+        assert_eq!(parks.take_request(1, 1), None, "it was answered");
+        parks.retire_task(1, 2);
+        assert_eq!((parks.request(1, 2), parks.request(1, 3)), (None, Some(request)));
+        parks.retire_process(1);
+        assert_eq!((parks.request(1, 3), parks.request(9, 9)), (None, Some(request)));
     }
 
     #[test]

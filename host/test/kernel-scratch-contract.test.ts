@@ -112,7 +112,7 @@ const kernelSpawnSource = readFileSync(
   new URL("../../crates/runtime-core/src/spawn.rs", import.meta.url),
   "utf8",
 );
-const kernelWasmApiSource = ["wasm_api.rs", "wasm_api/group_place.rs", "wasm_api/guest_call.rs", "wasm_api/machine_request.rs", "wasm_api/program_launch.rs"].map((path) =>
+const kernelWasmApiSource = ["wasm_api.rs", "wasm_api/channel_request.rs", "wasm_api/group_place.rs", "wasm_api/guest_call.rs", "wasm_api/machine_request.rs", "wasm_api/program_launch.rs"].map((path) =>
   readFileSync(new URL(`../../crates/kernel/src/${path}`, import.meta.url), "utf8")).join("\n");
 const legacySyscallImportsSource = readFileSync(
   new URL("../../libc/glue/syscall_imports.h", import.meta.url),
@@ -751,20 +751,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#drainAndProcessWakeupEventsWithinKernelEntry::kernel-export-direct-use::settleFn(completing)",
   ),
-  // The coalesced PTY notification consumes a boolean within the existing
-  // kernel entry; it accepts no pointer and borrows no kernel memory.
-  // kernel_signal_dequeue_has_work is (i32,i32)->i32: a pid and tid in, a boolean
-  // out, within the existing kernel entry. It accepts no pointer and borrows no
-  // kernel memory; the dequeue it guards still goes through KernelScratchLease.
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#dequeueSignalForDelivery::kernel-export-direct-use::hasWork(channel.pid, tid)",
-  ),
-  // kernel_signal_suppress_restart is (i32,i32)->i32: a pid and tid in, a
-  // status out, within the dequeue's kernel entry. It marks the newest handler
-  // frame and accepts no pointer or borrowed kernel memory.
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#suppressSignalRestart::kernel-export-direct-use::suppress(channel.pid, this.guestTidForChannel(channel))",
-  ),
   // The routed peer reset reports only owned pipe IDs, a token and a drain flag.
   reviewedScalarKernelExportCall(
     "apps/browser-demos/test/fixtures/reusable-kernel-export-stack-worker.ts::runProbe::kernel-export-direct-use::exports.kernel_create_process()",
@@ -795,6 +781,17 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#answerReplacedImageRequestWithinKernelEntry::kernel-export-direct-use::decide(channel.pid, generation)",
     1,
+  ),
+  // Which thread asks, where its channel is in its own memory, and numbers.
+  // The kernel reads and writes there with `host_proc_read_bytes` and its peers.
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#afterRequestWithinKernelEntry::kernel-export-direct-use::(exports.kernel_wait_next_timeout_ns as () => bigint)()",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#answerWithinKernelEntry::kernel-export-direct-use::answer( channel.pid, this.guestTidForChannel(channel), BigInt(channel.channelOffset), BigInt(value), errno)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#retireChannelWithinKernelEntry::kernel-export-direct-use::retire(channel.pid, tid, BigInt(channel.channelOffset), generation, reason)",
   ),
   // Scalar in, scalar out: installs a host stdin pipe for pid and returns
   // the pipe index or a negative errno. No kernel memory crosses the call.
@@ -863,9 +860,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#setupPtyWithinKernelEntry::kernel-export-direct-use::kernelPtyCreate(pid)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#holdIfStopped::kernel-export-direct-use::hold(channel.pid, this.guestTidForChannel(channel))",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#processExitStatusWithinKernelEntry::kernel-export-direct-use::read(pid)",

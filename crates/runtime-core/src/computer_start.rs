@@ -17,7 +17,7 @@ use wasm_posix_shared::platform_limits::MAX_KERNEL_IO_BUDGET_BYTES;
 
 use crate::process::HostIO;
 use crate::process_table::ProcessTable;
-use crate::{audio, exchange, exec_target, image_build_determinism, memory_group, rootfs, syscalls, tmpfs};
+use crate::{audio, exchange, exec_target, image_build_determinism, memory_group, rootfs, syscall_trace, syscalls, tmpfs};
 
 const WASM_PAGE: u64 = 65536;
 /// What is kept in memory of the files' names and attributes.
@@ -108,6 +108,8 @@ pub fn start(
     if record.value(wire::PROCESSORS) != 0 {
         syscalls::set_online_cpus(record.value(wire::PROCESSORS).min(u32::MAX.into()) as u32);
     }
+    let width = |flag, bytes| if record.has(flag) { bytes } else { 0 };
+    syscall_trace::log_calls(width(wire::LOG_CALLS_32, 4) | width(wire::LOG_CALLS_64, 8));
     let metadata = set_budgets(&record)?;
 
     // Files without a time of their own get this one.
@@ -285,6 +287,20 @@ mod tests {
             let record = record(&[(wire::FLAGS, flags), (wire::IMAGE_LENGTH, host.image.len() as u64)]);
             let ((), found) = begin_on(&mut host, &record, || (rootfs::is_enabled(), rootfs::is_nosuid())).unwrap();
             assert_eq!(found, (true, ignored));
+        }
+    }
+
+    #[test]
+    fn the_calls_of_either_kind_of_program_can_be_logged() {
+        for (flags, logged) in [
+            (0, [false, false]),
+            (wire::LOG_CALLS_32, [true, false]),
+            (wire::LOG_CALLS_64, [false, true]),
+            (wire::LOG_CALLS_32 | wire::LOG_CALLS_64, [true, true]),
+            (0, [false, false]),
+        ] {
+            assert_eq!(begin(&record(&[(wire::FLAGS, flags)])), Ok(()));
+            assert_eq!([4, 8].map(syscall_trace::logs_calls_of), logged);
         }
     }
 

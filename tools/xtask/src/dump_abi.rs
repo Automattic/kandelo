@@ -4270,6 +4270,7 @@ fixedSize: {}, maxCallerSize: {} }},\n",
         shared::extension_requests::KLOG_V1
     ));
     out.push_str(&format!("export const SERVE_CALL = {} as const;\n", serve_call_wire()));
+    out.push_str(&format!("export const CHANNEL_REQUEST = {} as const;\n", channel_request_wire()));
     out.push_str("export const KIFS_STAT_CERTIFICATE = {\n");
     for (name, value) in shared::stat_cache_wire::FIELDS {
         out.push_str(&format!("  {name}: {value},\n"));
@@ -5179,6 +5180,7 @@ fn declared_snapshot_sections() -> Sections {
     // program digest (see `shared::extension_requests`).
     s.add(KernelHost, "extension_requests", extension_requests());
     s.add(KernelHost, "serve_call_wire", serve_call_wire());
+    s.add(KernelHost, "channel_request_wire", channel_request_wire());
     s.add(KernelHost, "kifs_stat_certificate_wire", json!(
         shared::stat_cache_wire::FIELDS.iter().copied().collect::<BTreeMap<_, _>>()
     ));
@@ -5462,6 +5464,16 @@ fn wakeup_event_types() -> [WakeupEventType; 8] {
     ]
 }
 
+/// `kernel_channel_request`: what is left for the host, and why a thread is to
+/// leave its program.
+fn channel_request_wire() -> Value {
+    use shared::abi::channel_request::*;
+    json!({
+        "left": FIELDS.iter().copied().collect::<BTreeMap<_, _>>(),
+        "retire": { "process_ended": PROCESS_ENDED, "image_replaced": IMAGE_REPLACED, "host_stops": HOST_STOPS },
+    })
+}
+
 /// `kernel_serve_call`: its options and its answers.
 fn serve_call_wire() -> Value {
     use shared::abi::serve_call::*;
@@ -5612,6 +5624,8 @@ fn computer_start_wire() -> Value {
             "gpuRuns": wire::GPU_RUNS,
             "gpuRenders": wire::GPU_RENDERS,
             "hasContract": wire::HAS_CONTRACT,
+            "logCalls32": wire::LOG_CALLS_32,
+            "logCalls64": wire::LOG_CALLS_64,
         },
     })
 }
