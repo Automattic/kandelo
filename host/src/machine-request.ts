@@ -1,0 +1,144 @@
+/**
+ * Requests of whoever owns a machine: the page that shows it, or the program
+ * that embeds it. Rust reads them and writes the answers
+ * (`wasm_posix_shared::machine_request_wire`). The kernel Worker between the
+ * two passes both on unread.
+ */
+import { ERRNO, MACHINE_REQUEST_WIRE as WIRE, STRUCT_SIZE_WASM_STAT } from "./generated/abi";
+import type { VfsDirEntrySnapshot, VfsPathStat } from "./vfs/vfs";
+
+/** To the kernel Worker: `record` is for the kernel. */
+export interface MachineRequestMessage {
+  type: "machine_request";
+  requestId: number;
+  record: Uint8Array;
+}
+
+/** From the kernel Worker: the next pieces of an answer. */
+export interface MachineAnswerMessage {
+  type: "machine_answer";
+  requestId: number;
+  pieces: Uint8Array<ArrayBuffer>[];
+  /** With the last ones: 0, or the errno with which the request failed. */
+  end?: number;
+}
+
+/** Gets the pieces of an answer. `end` comes with the last, as in `MachineAnswerMessage`. */
+export type MachineAnswerListener = (pieces: Uint8Array<ArrayBuffer>[], end?: number) => void;
+
+/** The buffers worth handing over. To copy a small one takes less time. */
+export function buffersToTransfer(pieces: readonly Uint8Array<ArrayBuffer>[]): ArrayBuffer[] {
+  return pieces.filter((piece) => piece.byteLength > 16_384).map((piece) => piece.buffer);
+}
+
+export class MachineRequestError extends Error {
+  constructor(message: string, readonly errno: number) {
+    super(message);
+    this.name = "MachineRequestError";
+  }
+}
+
+export const MACHINE_REQUEST = WIRE.kinds;
+
+export function encodeMachineRequest(
+  kind: number, name: string, values: readonly number[] = [],
+): Uint8Array<ArrayBuffer> {
+  const encoded = new TextEncoder().encode(name);
+  const record = new Uint8Array(WIRE.headerBytes + encoded.byteLength);
+  const view = new DataView(record.buffer);
+  view.setUint32(WIRE.kind, kind, true);
+  view.setUint32(WIRE.nameLength, encoded.byteLength, true);
+  values.forEach((value, index) => view.setBigUint64(WIRE.values + 8 * index, BigInt(value), true));
+  record.set(encoded, WIRE.headerBytes);
+  return record;
+}
+
+/** The bytes of an answer from `start` on. */
+function join(pieces: readonly Uint8Array[], start = 0): Uint8Array<ArrayBuffer> {
+  const length = pieces.reduce((sum, piece) => sum + piece.byteLength, 0) - start;
+  if (length < 0) throw new MachineRequestError("The kernel's answer is too short", ERRNO.EIO);
+  const bytes = new Uint8Array(length);
+  let at = -start;
+  for (const piece of pieces) {
+    if (at + piece.byteLength > 0) bytes.set(at < 0 ? piece.subarray(-at) : piece, Math.max(0, at));
+    at += piece.byteLength;
+  }
+  return bytes;
+}
+
+export class AnswerReader {
+  #at = 0;
+  readonly #bytes: Uint8Array;
+  readonly #view: DataView;
+
+  constructor(bytes: Uint8Array) {
+    this.#bytes = bytes;
+    this.#view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  }
+
+  get done(): boolean { return this.#at === this.#bytes.byteLength; }
+
+  /** Go on past the next `length` bytes, and say where they are. */
+  #take(length: number): number {
+    if (length > this.#bytes.byteLength - this.#at) {
+      throw new MachineRequestError("The kernel's answer is too short", ERRNO.EIO);
+    }
+    this.#at += length;
+    return this.#at - length;
+  }
+
+  text(): string {
+    const length = this.#view.getUint32(this.#take(4), true);
+    const start = this.#take(length);
+    return new TextDecoder().decode(this.#bytes.subarray(start, start + length));
+  }
+
+  number(): number {
+    return this.#safe(this.#view.getBigUint64(this.#take(8), true));
+  }
+
+  #safe(value: bigint): number {
+    if (value > BigInt(Number.MAX_SAFE_INTEGER)) {
+      throw new MachineRequestError("A size in the kernel's answer is too large", ERRNO.EOVERFLOW);
+    }
+    return Number(value);
+  }
+
+  description(): VfsPathStat {
+    const at = this.#take(STRUCT_SIZE_WASM_STAT);
+    const { st_mode, st_uid, st_gid, st_size } = WIRE.description;
+    return {
+      mode: this.#view.getUint32(at + st_mode, true),
+      uid: this.#view.getUint32(at + st_uid, true),
+      gid: this.#view.getUint32(at + st_gid, true),
+      size: this.#safe(this.#view.getBigUint64(at + st_size, true)),
+    };
+  }
+}
+
+export function readDescription(pieces: readonly Uint8Array[]): VfsPathStat {
+  return new AnswerReader(join(pieces)).description();
+}
+
+export function readListing(pieces: readonly Uint8Array[]): VfsDirEntrySnapshot[] {
+  const reader = new AnswerReader(join(pieces));
+  const entries: VfsDirEntrySnapshot[] = [];
+  while (!reader.done) {
+    const name = reader.text();
+    const description = reader.description();
+    const target = reader.text();
+    entries.push({ name, ...description, ...(target === "" ? {} : { target }) });
+  }
+  return entries;
+}
+
+export function readFileAnswer(pieces: readonly Uint8Array[]): VfsPathStat & { data: Uint8Array<ArrayBuffer> } {
+  // The first piece has all of the description.
+  const description = new AnswerReader(pieces[0] ?? new Uint8Array(0)).description();
+  return { ...description, data: join(pieces, STRUCT_SIZE_WASM_STAT) };
+}
+
+/** Whether the request failed because no such file is there. */
+export function isAbsent(error: unknown): error is MachineRequestError {
+  return error instanceof MachineRequestError && (error.errno === ERRNO.ENOENT || error.errno === ERRNO.ENOTDIR);
+}

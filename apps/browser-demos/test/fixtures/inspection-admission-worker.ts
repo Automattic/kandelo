@@ -5,11 +5,12 @@ import { StorageCloseLedger } from "../../../../host/src/storage-close-ledger";
 import { opfsDiskDirectory } from "../../../../host/src/vfs/overlay-storage";
 import { BrowserTimeProvider } from "../../../../host/src/vfs/time";
 import { exerciseInspectionAdmission } from "../../../../host/test/fixtures/inspection-admission";
+import { readMachineFile } from "../../../../host/test/support/machine-requests";
 
 installBrowserSetImmediatePolyfill();
 
 self.onmessage = async event => {
-  const { source, kernelWasm, name, variant, phase } = event.data;
+  const { source, kernelWasm, name, phase } = event.data;
   let image: FileSystemSyncAccessHandle | undefined;
   const storage = new StorageCloseLedger();
   const failures: string[] = [];
@@ -27,9 +28,9 @@ self.onmessage = async event => {
     await worker.openSavedComputer(opfsDiskDirectory(name, storage),
       { requireExisting: phase === "recover", report: () => {} });
     if (phase === "recover") {
-      result = { marker: new TextDecoder().decode(worker.rootfsReadFile("/after-inspection-refusal")) };
+      result = { marker: new TextDecoder().decode((await readMachineFile(worker, "/after-inspection-refusal")).data) };
     } else {
-      result = await exerciseInspectionAdmission(worker, variant);
+      result = await exerciseInspectionAdmission(worker);
     }
     worker.syncRootfsPersistence();
   } catch (error) { failures.push(String(error)); }

@@ -79,7 +79,7 @@ test(`OPFS whole-file read admission preserves ranges, symlinks, exec and recove
     expect(result.failures).toHaveLength(2);
     for (const failure of result.failures) {
       expect(failure).toContain("rootfs read failed:");
-      expect(failure).toContain("errno 12");
+      expect(failure).toContain("errno 27");
       expect(failure).toContain("1024-byte memory allowance");
     }
     expect(result.code).toBe(0);

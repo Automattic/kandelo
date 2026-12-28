@@ -21,7 +21,7 @@ import {
 import type { RemoteSegmentInit, RemoteSegmentPeer } from "./networking/remote-segment-port";
 import type { RemoteSessionSnapshot } from "./networking/session-links";
 import { assertVfsWatchPrefix, MAX_VFS_WATCH_PREFIXES, vfsPathIsWithin } from "./vfs/vfs";
-import { assertVfsFileRange } from "./vfs/file-range";
+import { MachineHost } from "./machine-host";
 import { validateStorageMemoryUsage, type StorageMemoryUsage } from "./vfs/storage-memory-budget";
 import type { VfsChangeEvent } from "./vfs/types";
 import type { SavedDiskSource } from "./vfs/saved-computer";
@@ -52,7 +52,6 @@ import type {
   MainToKernelMessage,
   KernelToMainMessage,
   ReadyMessage,
-  VfsFileSnapshot,
   DestroyProgressEvent,
   ProcessLimits,
 } from "./browser-kernel-protocol";
@@ -87,7 +86,6 @@ import {
   type BrowserPersistenceComputerLease,
 } from "./browser-persistence-computer-lease";
 import { acquireBrowserPersistenceJournalLease, type BrowserPersistenceJournalLease } from "./browser-persistence-journal-lease";
-import type { VfsDirEntrySnapshot, VfsPathStat } from "./vfs/vfs";
 import { FILE_MODES } from "./generated/abi";
 import { maybeDecompressImage } from "./vfs/vfs-image-transport";
 import { isImageIntegrity, type ImageIntegrity } from "./vfs/image-integrity";
@@ -479,7 +477,7 @@ function decodeVfsImage(image: Uint8Array): Uint8Array {
   return whole;
 }
 
-export class BrowserKernel {
+export class BrowserKernel extends MachineHost<MainToKernelMessage> {
   private kernelWorkerHandle!: Worker;
   /**
    * The Worker supervisor, the kernel Worker's sibling: it owns every
@@ -490,18 +488,15 @@ export class BrowserKernel {
    */
   private supervisorHandle: Worker | null = null;
   private supervisorPort: MessagePort | null = null;
-  private workerStarted = false;
   /** Monotonic within this host instance; distinct from per-realm image IDs. */
   private processGenerationRealm = 0;
   private ownedJobLifetime = createOwnedJobLifetime(true);
-  private shuttingDown = false;
   private workerStarting = false;
   private rejectedPersistentInitializationWorker: Worker | null = null;
   private persistentJournalQuiescenceUnproven = false;
   private persistenceShutdownFailure: string | null = null;
   private releasePersistentJournalLease: BrowserPersistenceJournalLease | null = null;
   private releasePersistentComputerLease: (() => Promise<void>) | null = null;
-  private initialized = false;
   private linuxService?: Promise<LinuxService>;
   private rootfsFormatVersion: number | undefined;
   private rootfsJournalEnabled = false;
@@ -517,11 +512,8 @@ export class BrowserKernel {
     resolve: (status: number) => void;
     reject: (error: Error) => void;
   }>();
-  private kernelFatalError: Error | null = null;
   private unclaimedExitStatuses = new Map<number, { status: number; sequence: number }>();
   private exitSequence = 0;
-  private pendingRequests = new Map<number, { resolve: (val: any) => void; reject: (err: Error) => void }>();
-  private nextRequestId = 1;
   /** The connections to servers in the machine. */
   private readonly guestConnections = new SharedPorts((message, transfer) => {
     if (this.kernelFatalError === null) this.kernelWorkerHandle.postMessage(message, transfer);
@@ -535,7 +527,7 @@ export class BrowserKernel {
       const requestId = this.nextRequestId++;
       return this.request(requestId, { type: "exchange_request", requestId, request });
     },
-    sendRange: (message, transfer) => this.sendToKernel(message, transfer),
+    sendRange: (message, transfer) => this.sendToWorker(message, transfer),
   });
   private ptyOutputCallbacks = new Map<number, (data: Uint8Array) => void>();
   /**
@@ -575,6 +567,7 @@ export class BrowserKernel {
   private audioActivityListeners = new Set<(active: boolean) => void>();
 
   constructor(options: BrowserKernelOptions = {}) {
+    super();
     if (options.displayPort !== undefined && typeof MessagePort === "function"
         && !(options.displayPort instanceof MessagePort)) {
       throw new Error("displayPort must be a MessagePort");
@@ -1035,6 +1028,7 @@ export class BrowserKernel {
 
         // Slice so the caller's ArrayBuffer isn't detached (allows restart)
         const transferBuf = opts.kernelWasmBytes.slice(0);
+        this.maxVfsFileReadBytes = selectVfsFileReadBytes(this.options.maxVfsFileReadBytes, this.memoryProfile.kernelMaxPages);
         const initMsg: MainToKernelMessage = {
           type: "init",
           observeProcessGenerations: typeof this.options.onProcessGenerationEvent === "function",
@@ -1065,7 +1059,6 @@ export class BrowserKernel {
             ...this.processLimits(),
             kernelMaxPages: this.memoryProfile.kernelMaxPages,
             rootfsMetadataBytes: selectRootfsMetadataBytes(this.options.rootfsMetadataBytes, this.memoryProfile.kernelMaxPages),
-            maxVfsFileReadBytes: selectVfsFileReadBytes(this.options.maxVfsFileReadBytes, this.memoryProfile.kernelMaxPages),
             exchangeByteLimit: exchangeByteLimit(this.memoryProfile.kernelMaxPages),
             exchangeActivation: this.options.exchange?.activation ?? "on-demand",
             memoryProfileId: this.memoryProfile.id,
@@ -1457,13 +1450,13 @@ export class BrowserKernel {
     }
     this.syscallListeners.add(cb);
     if (this.syscallListeners.size === 1) {
-      this.sendToKernel({ type: "set_syscall_trace", enabled: true });
+      this.sendToWorker({ type: "set_syscall_trace", enabled: true });
       this.startSyscallPoll();
     }
     return () => {
       if (!this.syscallListeners.delete(cb) || this.syscallListeners.size > 0) return;
       this.stopSyscallPoll();
-      this.sendToKernel({ type: "set_syscall_trace", enabled: false });
+      this.sendToWorker({ type: "set_syscall_trace", enabled: false });
     };
   }
 
@@ -1504,14 +1497,14 @@ export class BrowserKernel {
       if (this.vfsChangeListeners.size >= MAX_VFS_WATCH_PREFIXES) throw new Error("Filesystem watch capacity reached (16 prefixes)");
       listeners = new Set();
       this.vfsChangeListeners.set(prefix, listeners);
-      this.sendToKernel({ type: "watch_vfs_changes", prefix, enabled: true });
+      this.sendToWorker({ type: "watch_vfs_changes", prefix, enabled: true });
     }
     listeners.add(cb);
     return () => {
       const current = this.vfsChangeListeners.get(prefix);
       if (!current?.delete(cb) || current.size > 0) return;
       this.vfsChangeListeners.delete(prefix);
-      this.sendToKernel({ type: "watch_vfs_changes", prefix, enabled: false });
+      this.sendToWorker({ type: "watch_vfs_changes", prefix, enabled: false });
     };
   }
 
@@ -1581,12 +1574,12 @@ export class BrowserKernel {
 
   /** Append data to a process's stdin buffer. */
   appendStdinData(pid: number, data: Uint8Array): void {
-    this.sendToKernel({ type: "append_stdin_data", pid, data });
+    this.sendToWorker({ type: "append_stdin_data", pid, data });
   }
 
   /** Set a process's stdin data (complete buffer with implicit EOF). */
   setStdinData(pid: number, data: Uint8Array): void {
-    this.sendToKernel({ type: "set_stdin_data", pid, data });
+    this.sendToWorker({ type: "set_stdin_data", pid, data });
   }
 
   /** Check if a process's stdin buffer has been fully consumed. */
@@ -1618,7 +1611,7 @@ export class BrowserKernel {
   /** Pass events at the host's keyboard and pointer to the kernel
    *  (`input/host-input.ts`). */
   reportInput(records: Uint8Array): void {
-    this.sendToKernel({ type: "input_report", records });
+    this.sendToWorker({ type: "input_report", records });
   }
 
   private attachedInputSource: InputSource | null = null;
@@ -1659,7 +1652,7 @@ export class BrowserKernel {
    * that render through WebGL rather than the 2D blit path.
    */
   kmsAttachStats(crtcId: number, stats: SharedArrayBuffer): void {
-    this.sendToKernel({ type: "kms_attach_stats", crtcId, stats });
+    this.sendToWorker({ type: "kms_attach_stats", crtcId, stats });
   }
 
   /** Inspect audio cursors without lending the kernel's shared memory. */
@@ -1706,7 +1699,7 @@ export class BrowserKernel {
     const driver = new BrowserPcmDriver({
       workletUrl: this.options.audioWorkletUrl ?? defaultPcmWorkletUrl,
       onFatalError: () => {
-        if (this.workerStarted) this.sendToKernel({ type: "pcm_output_failed" });
+        if (this.workerStarted) this.sendToWorker({ type: "pcm_output_failed" });
       },
     });
     driver.setMuted(this.audioMuted);
@@ -1760,12 +1753,12 @@ export class BrowserKernel {
 
   /** Write data to the PTY master for a process. */
   ptyWrite(pid: number, data: Uint8Array): void {
-    this.sendToKernel({ type: "pty_write", pid, data });
+    this.sendToWorker({ type: "pty_write", pid, data });
   }
 
   /** Resize the PTY for a process. */
   ptyResize(pid: number, rows: number, cols: number): void {
-    this.sendToKernel({ type: "pty_resize", pid, rows, cols });
+    this.sendToWorker({ type: "pty_resize", pid, rows, cols });
   }
 
   /** Register a callback for PTY output data from a process. Drains any
@@ -1833,83 +1826,6 @@ export class BrowserKernel {
     return this.ownedJobLifetime.token;
   }
 
-
-  /**
-   * Read a file out of the kernel-owned VFS from the main thread. Returns the
-   * bytes, or `null` if the path does not exist / is not readable. This is the
-   * readback path for collecting artifacts a process wrote; the main thread
-   * never receives the live VFS SharedArrayBuffer.
-   */
-  async readFileFromVfs(path: string): Promise<Uint8Array | null> {
-    const requestId = this.nextRequestId++;
-    const result = await this.request(requestId, {
-      type: "read_vfs_file",
-      requestId,
-      path,
-    });
-    return (result as Uint8Array | null) ?? null;
-  }
-
-  async readFileRangeFromVfs(path: string, offset: number, length: number): Promise<Uint8Array | null> {
-    assertVfsFileRange(offset, length);
-    const requestId = this.nextRequestId++;
-    const result = await this.request(requestId, {
-      type: "read_vfs_file_range",
-      requestId,
-      path,
-      offset,
-      length,
-    });
-    if (result === null) return null;
-    if (!(result instanceof Uint8Array) || result.byteLength > length) {
-      throw new Error("kernel worker returned invalid VFS file range");
-    }
-    return result;
-  }
-
-  /**
-   * List a directory in the kernel-owned VFS. Returns `null` when the path
-   * does not exist. Entries are described without following a final symlink.
-   */
-  async readDirFromVfs(path: string): Promise<VfsDirEntrySnapshot[] | null> {
-    const requestId = this.nextRequestId++;
-    const result = await this.request(requestId, {
-      type: "read_vfs_dir",
-      requestId,
-      path,
-    });
-    return (result as VfsDirEntrySnapshot[] | null) ?? null;
-  }
-
-  /**
-   * Describe a path in the kernel-owned VFS, following symlinks. Returns
-   * `null` when the path does not exist.
-   */
-  async statVfsPath(path: string): Promise<VfsPathStat | null> {
-    const requestId = this.nextRequestId++;
-    const result = await this.request(requestId, {
-      type: "stat_vfs_path",
-      requestId,
-      path,
-    });
-    return (result as VfsPathStat | null) ?? null;
-  }
-
-  /**
-   * Read a file and its permission bits from the worker-owned VFS. This is
-   * useful for callers that temporarily replace a path between process spawns
-   * and must restore the exact prior state afterward.
-   */
-  async readFileSnapshotFromVfs(path: string): Promise<VfsFileSnapshot | null> {
-    const requestId = this.nextRequestId++;
-    const result = await this.request(requestId, {
-      type: "read_vfs_file",
-      requestId,
-      path,
-      includeMode: true,
-    });
-    return (result as VfsFileSnapshot | null) ?? null;
-  }
 
   /**
    * Create or replace a regular file in the worker-owned VFS. The mutation is
@@ -2330,7 +2246,7 @@ export class BrowserKernel {
     this.kernelWorkerHandle.postMessage({ type: "pid_map_dump" } as unknown as MainToKernelMessage, []);
   }
 
-  private sendToKernel(msg: MainToKernelMessage, transfer?: Transferable[]): void {
+  protected sendToWorker(msg: MainToKernelMessage, transfer?: Transferable[]): void {
     if (this.kernelFatalError !== null) throw this.kernelFatalError;
     this.kernelWorkerHandle.postMessage(msg, transfer ?? []);
   }
@@ -2347,21 +2263,6 @@ export class BrowserKernel {
         return;
       }
       this.exitResolvers.set(pid, { resolve, reject });
-    });
-  }
-
-  private request(requestId: number, msg: MainToKernelMessage, transfer?: Transferable[]): Promise<any> {
-    return new Promise((resolve, reject) => {
-      if (this.kernelFatalError !== null) {
-        reject(this.kernelFatalError);
-        return;
-      }
-      if (!this.workerStarted || (this.shuttingDown && msg.type !== "destroy")) {
-        reject(new Error("kernel host is not accepting requests"));
-        return;
-      }
-      this.pendingRequests.set(requestId, { resolve, reject });
-      this.sendToKernel(msg, transfer);
     });
   }
 
@@ -2445,18 +2346,12 @@ export class BrowserKernel {
         this.ownedJobLifetime.close();
         break;
       }
-      case "response": {
-        const pending = this.pendingRequests.get(msg.requestId);
-        if (pending) {
-          this.pendingRequests.delete(msg.requestId);
-          if (msg.error) {
-            pending.reject(new Error(msg.error));
-          } else {
-            pending.resolve(msg.result);
-          }
-        }
+      case "response":
+        this.takeResponse(msg);
         break;
-      }
+      case "machine_answer":
+        this.takeAnswer(msg);
+        break;
       case "process_generation_event": {
         if (observationRealm <= 0) break;
         deliverProcessGenerationEvent({ ...msg.event, realmId: observationRealm }, this.options.onProcessGenerationEvent);
@@ -2626,7 +2521,7 @@ export class BrowserKernel {
         // generation, then acknowledge that browser-main ownership is gone.
         // See docs/measurements/2026-07-28-process-memory-retirement-rss.md.
         this.releaseProcessFramebuffer(msg.pid, msg.generation);
-        this.sendToKernel({
+        this.sendToWorker({
           type: "fb_release_generation_ack",
           requestId: msg.requestId,
         });

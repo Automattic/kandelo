@@ -2018,6 +2018,7 @@ pub extern "C" fn kernel_background_step() -> i32 {
 fn note_settled_content(events: i32) {
     if events & (crate::resolved::STEP_SETTLED | crate::resolved::STEP_QUIET) != 0 {
         crate::wait_park::note_readiness();
+        crate::machine_request::with(|requests| requests.content_settled());
     }
 }
 
@@ -2615,64 +2616,6 @@ pub extern "C" fn kernel_set_image_build_determinism(
     }
 }
 
-/// Read up to `buf_len` bytes at `offset` from the rootfs file named by the path
-/// bytes `path_ptr..path_len`, into kernel memory `buf_ptr..buf_len`. Host-facing
-/// because the kernel owns `/`: the host reads current `/` bytes through the
-/// overlay (copy-on-written bytes directly; an unmodified base file's bytes
-/// from the image via `host_image_read`, or a deferred file's from the
-/// kernel's resolved-resource store). `offset` is split into lo/hi
-/// words (host convention: no i64 crosses the boundary). Returns bytes read (>=0,
-/// 0 at EOF) or a negative errno. See `rootfs::read_file_at`.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_read_file(
-    path_ptr: *const u8,
-    path_len: u32,
-    offset_lo: u32,
-    offset_hi: i32,
-    buf_ptr: usize,
-    buf_len: usize,
-) -> i32 {
-    // A host read observes stores already made through a mapping; see
-    // `fence_channel_storage`. The path is not resolved here, so every
-    // mapped file is fenced (free when nothing is mapped).
-    if let Err(error) = fence_all_mapped_files() {
-        return -(error as i32);
-    }
-    if buf_len > i32::MAX as usize {
-        return -(Errno::EOVERFLOW as i32);
-    }
-    if buf_len != 0 && (buf_ptr == 0 || buf_ptr.checked_add(buf_len).is_none()) {
-        return -(Errno::EFAULT as i32);
-    }
-    let path = unsafe { core::slice::from_raw_parts(path_ptr, path_len as usize) };
-    let buf: &mut [u8] = if buf_len == 0 {
-        &mut []
-    } else {
-        unsafe { core::slice::from_raw_parts_mut(buf_ptr as *mut u8, buf_len) }
-    };
-    let offset = ((offset_hi as i64) << 32) | i64::from(offset_lo);
-    // The kernel owns the scratch mounts as well as `/`: a host read of a
-    // scratch path is answered by tmpfs, not by whatever the image carries
-    // under the same name.
-    if crate::tmpfs::claims_path(path) {
-        return match crate::tmpfs::read_file_at(path, offset, buf) {
-            Ok(read) => read as i32,
-            Err(error) => -(error as i32),
-        };
-    }
-    let mut host = WasmHostIO;
-    match crate::rootfs::read_file_at(path, offset, buf, |req, b| match req {
-        crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, b, offset, size),
-        crate::rootfs::ByteReq::DiscardDeferred { uri } => {
-            host.discard_deferred(&uri);
-            Ok(0)
-        }
-        crate::rootfs::ByteReq::Image { offset } => host.image_read(b, offset),
-    }) {
-        Ok(read) => read as i32,
-        Err(error) => -(error as i32),
-    }
-}
 
 /// Write `buf_len` bytes at `offset` from kernel memory `buf_ptr..buf_len` to the
 /// rootfs file named by `path_ptr..path_len`, creating it if absent. When
@@ -2712,7 +2655,7 @@ pub extern "C" fn kernel_rootfs_write_file(
         unsafe { core::slice::from_raw_parts(buf_ptr as *const u8, buf_len) }
     };
     let offset = ((offset_hi as i64) << 32) | i64::from(offset_lo);
-    // Scratch paths are tmpfs's; see `kernel_rootfs_read_file`.
+    // Scratch paths are tmpfs's.
     if crate::tmpfs::claims_path(path) {
         return match crate::tmpfs::write_file_at(path, offset, buf, mode, truncate != 0) {
             Ok(written) => written as i32,
@@ -2776,7 +2719,7 @@ pub extern "C" fn kernel_rootfs_rename_file(
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_rootfs_unlink_file(path_ptr: *const u8, path_len: u32) -> i32 {
     let path = unsafe { core::slice::from_raw_parts(path_ptr, path_len as usize) };
-    // Scratch paths are tmpfs's; see `kernel_rootfs_read_file`.
+    // Scratch paths are tmpfs's.
     let removed = if crate::tmpfs::claims_path(path) {
         crate::tmpfs::unlink(path)
     } else {
@@ -2808,77 +2751,14 @@ pub extern "C" fn kernel_rootfs_prepare_directory(
     }
 }
 
-/// Return the mode bits (type + permissions, `st_mode & 0xffff`) of the rootfs
-/// entry named by `path_ptr..path_len`, or a negative errno. Host-facing so the
-/// `read_vfs_file` includeMode variant reports the authoritative overlay mode
-/// rather than a stale base-image mode. No symlink follow
-/// (the includeMode consumers stage plain regular files).
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_stat_mode(path_ptr: *const u8, path_len: u32) -> i32 {
-    let path = unsafe { core::slice::from_raw_parts(path_ptr, path_len as usize) };
-    // Scratch paths are tmpfs's; see `kernel_rootfs_read_file`.
-    let stat = if crate::tmpfs::claims_path(path) {
-        crate::tmpfs::lstat(path)
-    } else {
-        crate::rootfs::lstat(path)
-    };
-    match stat {
-        Ok(stat) => (stat.st_mode & 0xffff) as i32,
-        Err(error) => -(error as i32),
-    }
-}
-
-// Each worker reads a snapshot synchronously inside one kernel entry. The
-// caches own only copied metadata, never inode/guest references. Locks cover
-// cache replacement/copy alone; namespace walks and host callbacks run outside.
-static INSPECTION_DIRECTORY: spin::Mutex<crate::IoBuffer<u8>> = spin::Mutex::new(crate::IoBuffer::new());
+// The host reads the snapshot in one kernel entry. It holds only copied
+// metadata, and its lock covers only that.
 static INSPECTION_URLS: spin::Mutex<crate::IoBuffer<u8>> = spin::Mutex::new(crate::IoBuffer::new());
 
 fn inspection_init() -> Result<&'static Process, Errno> {
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     table.ensure_init()?;
     table.get(crate::process_table::SYNTHETIC_INIT_PID).ok_or(Errno::ESRCH)
-}
-
-fn append_inspection_blob(out: &mut crate::IoBuffer<u8>, bytes: &[u8]) -> Result<(), Errno> {
-    let len = u32::try_from(bytes.len()).map_err(|_| Errno::EOVERFLOW)?;
-    out.try_reserve(bytes.len().checked_add(4).ok_or(Errno::ENOMEM)?)?;
-    out.extend_from_slice(&len.to_le_bytes());
-    out.extend_from_slice(bytes);
-    Ok(())
-}
-
-// repr(C) includes padding. Never read it as bytes: initialize the wire record
-// and copy each declared field using the authoritative Rust layout instead.
-fn append_inspection_stat(out: &mut crate::IoBuffer<u8>, stat: &WasmStat) -> Result<(), Errno> {
-    let start = out.len();
-    out.try_reserve(size_of::<WasmStat>())?;
-    out.extend_from_slice(&[0u8; size_of::<WasmStat>()]);
-    macro_rules! field {
-        ($field:ident) => {{
-            let at = start + core::mem::offset_of!(WasmStat, $field);
-            let bytes = stat.$field.to_le_bytes();
-            out[at..at + bytes.len()].copy_from_slice(&bytes);
-        }};
-    }
-    field!(st_dev);
-    field!(st_ino);
-    field!(st_mode);
-    field!(st_nlink);
-    field!(st_uid);
-    field!(st_gid);
-    field!(st_size);
-    field!(st_atime_sec);
-    field!(st_atime_nsec);
-    field!(st_mtime_sec);
-    field!(st_mtime_nsec);
-    field!(st_ctime_sec);
-    field!(st_ctime_nsec);
-    field!(_pad);
-    field!(st_rdev);
-    field!(st_blksize);
-    field!(st_blocks);
-    Ok(())
 }
 
 fn read_inspection_chunk(cache: &spin::Mutex<crate::IoBuffer<u8>>, offset: u32, out: &mut [u8]) -> i32 {
@@ -2893,72 +2773,12 @@ fn read_inspection_chunk(cache: &spin::Mutex<crate::IoBuffer<u8>>, offset: u32, 
     count as i32
 }
 
-/// Host inspection is privileged like image export and staging. The real,
-/// immutable init record supplies root credentials to the normal namespace
-/// walker; no guest process is created or changed. Output uses WasmStat.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_inspect_stat(
-    path_ptr: *const u8,
-    path_len: u32,
-    out_ptr: *mut WasmStat,
-    out_len: u32,
-) -> i32 {
-    if path_ptr.is_null() || out_ptr.is_null() {
-        return -(Errno::EFAULT as i32);
-    }
-    if out_len < size_of::<WasmStat>() as u32 {
-        return -(Errno::EINVAL as i32);
-    }
-    let path = unsafe { slice::from_raw_parts(path_ptr, path_len as usize) };
-    match inspection_init().and_then(|process| syscalls::inspect_namespace_stat(process, &mut WasmHostIO, path, true)) {
-        Ok(stat) => {
-            unsafe {
-                out_ptr.write_unaligned(stat);
-            }
-            0
-        }
-        Err(error) => -(error as i32),
-    }
-}
-
-/// Read a regular file for worker inspection, following namespace symlinks
-/// across rootfs, tmpfs and foreign mounts. Data never escapes kernel scratch.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_inspect_read_file(
-    path_ptr: *const u8,
-    path_len: u32,
-    offset_lo: u32,
-    offset_hi: i32,
-    buf_ptr: *mut u8,
-    buf_len: u32,
-) -> i32 {
-    // A host read observes stores already made through a mapping; see
-    // `fence_channel_storage`. The path is not resolved here, so every
-    // mapped file is fenced (free when nothing is mapped).
-    if let Err(error) = fence_all_mapped_files() {
-        return -(error as i32);
-    }
-    if path_ptr.is_null() || buf_ptr.is_null() {
-        return -(Errno::EFAULT as i32);
-    }
-    if buf_len > i32::MAX as u32 {
-        return -(Errno::EOVERFLOW as i32);
-    }
-    let path = unsafe { slice::from_raw_parts(path_ptr, path_len as usize) };
-    let buf = unsafe { slice::from_raw_parts_mut(buf_ptr, buf_len as usize) };
-    let offset = ((offset_hi as i64) << 32) | i64::from(offset_lo);
-    match inspection_init().and_then(|process| syscalls::inspect_namespace_read_file(process, &mut WasmHostIO, path, offset, buf)) {
-        Ok(read) => read as i32,
-        Err(error) => -(error as i32),
-    }
-}
-
 /// The version of a regular file's content, or zero when it has none a host may
 /// share (`syscalls::inspect_namespace_file_version`).
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_rootfs_inspect_file_version(path_ptr: *const u8, path_len: u32) -> i32 {
-    // As in `kernel_rootfs_inspect_read_file`: a store through a mapping
-    // changes the content.
+    // As in `kernel_machine_answer`: a store through a mapping changes the
+    // content.
     if let Err(error) = fence_all_mapped_files() {
         return -(error as i32);
     }
@@ -2998,43 +2818,6 @@ pub extern "C" fn kernel_library_variant_admit(digest_ptr: *mut u8, digest_len: 
     }
 }
 
-/// Stream one live directory snapshot. Each record is a length-prefixed name,
-/// WasmStat, and a length-prefixed symlink target (empty for other entries).
-/// Offset zero replaces the snapshot; reading EOF releases the cache.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_inspect_directory(
-    path_ptr: *const u8,
-    path_len: u32,
-    offset: u32,
-    out_ptr: *mut u8,
-    out_len: u32,
-) -> i32 {
-    if path_ptr.is_null() || out_ptr.is_null() || out_len == 0 || out_len > i32::MAX as u32 {
-        return -(Errno::EINVAL as i32);
-    }
-    if offset == 0 {
-        *INSPECTION_DIRECTORY.lock() = crate::IoBuffer::new();
-        let path = unsafe { slice::from_raw_parts(path_ptr, path_len as usize) };
-        let snapshot = (|| -> Result<crate::IoBuffer<u8>, Errno> {
-            let mut bytes = crate::IoBuffer::new();
-            for (name, stat, target) in
-                syscalls::inspect_namespace_directory(inspection_init()?, &mut WasmHostIO, path)?
-            {
-                append_inspection_blob(&mut bytes, &name)?;
-                append_inspection_stat(&mut bytes, &stat)?;
-                append_inspection_blob(&mut bytes, target.as_deref().unwrap_or(b""))?;
-            }
-            Ok(bytes)
-        })();
-        match snapshot {
-            Ok(bytes) => *INSPECTION_DIRECTORY.lock() = bytes,
-            Err(error) => return -(error as i32),
-        }
-    }
-    let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
-    read_inspection_chunk(&INSPECTION_DIRECTORY, offset, out)
-}
-
 /// Enumerate the whole validated image's lazy transport cohort on first use.
 /// Paths are served by Node's asynchronous resolver, outside the syscall worker.
 #[unsafe(no_mangle)]
@@ -3054,7 +2837,7 @@ pub extern "C" fn kernel_rootfs_lazy_resource_limits(
             Err(error) => return -(error as i32),
         };
         for (url, size) in resources {
-            if let Err(error) = append_inspection_blob(&mut bytes, &url) {
+            if let Err(error) = crate::machine_request::append_blob(&mut bytes, &url) {
                 return -(error as i32);
             }
             if let Err(error) = bytes.try_reserve(size_of::<u64>()) { return -(error as i32); }
@@ -16396,5 +16179,6 @@ pub mod fork_core;
 mod group_place;
 mod mapping_calls;
 mod guest_call;
+mod machine_request;
 mod program_launch;
 mod shared_memory;

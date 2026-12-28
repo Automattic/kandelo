@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 
+import { readMachineRequest } from "./support/machine-requests";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -64,8 +65,8 @@ describe("kernel host destroy containment boundary", () => {
       let heldRead: unknown;
       let allHeld!: () => void;
       const repliesHeld = new Promise<void>(resolve => { allHeld = resolve; });
-      worker.postMessage = ((message: { type?: string; path?: string; requestId?: number; request?: { url?: string } }, ...parameters: unknown[]) => {
-        if ((message.type === "read_vfs_file" && message.path === "/pending") ||
+      worker.postMessage = ((message: { type?: string; record?: Uint8Array; requestId?: number; request?: { url?: string } }, ...parameters: unknown[]) => {
+        if ((message.type === "machine_request" && readMachineRequest({ record: message.record! }).name === "/pending") ||
           (message.type === "http_request" && message.request?.url === "/pending")) {
           if (typeof message.requestId !== "number" || blocked.size === 2) throw new Error("Invalid shutdown transport fixture request");
           blocked.add(message.requestId);
@@ -73,10 +74,10 @@ describe("kernel host destroy containment boundary", () => {
         return Reflect.apply(post, worker, [message, ...parameters]);
       }) as typeof worker.postMessage;
       worker.emit = ((event: string | symbol, ...parameters: unknown[]) => {
-        const message = parameters[0] as { type?: string; requestId?: number; result?: unknown } | undefined;
-        if (event === "message" && message?.type === "response" && blocked.has(message.requestId!)) {
+        const message = parameters[0] as { type?: string; requestId?: number; pieces?: Uint8Array[] } | undefined;
+        if (event === "message" && (message?.type === "response" || message?.type === "machine_answer") && blocked.has(message.requestId!)) {
           held.add(message.requestId!);
-          if (message.result instanceof Uint8Array) heldRead = message.result;
+          if (message.pieces !== undefined) heldRead = message.pieces.at(-1)!.slice(-3);
           if (held.size === 2) allHeld();
           return true;
         }

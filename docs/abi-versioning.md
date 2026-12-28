@@ -5337,3 +5337,16 @@ Programs keep ABI 56. Rebuild the kernel and host together.
 thread's own Worker, and every host had long answered no.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 150
+
+A page's or embedder's requests to read files are records that the kernel reads
+(`machine_request_wire`). `kernel_machine_request` takes one on and gives the
+beginning of its answer, and `kernel_machine_answer` the rest. A request that waits for a
+file raises a `KIND_MACHINE_REQUEST` notice when it can go on.
+
+`kernel_rootfs_read_file`, `kernel_rootfs_stat_mode`,
+`kernel_rootfs_inspect_stat`, `kernel_rootfs_inspect_read_file` and
+`kernel_rootfs_inspect_directory` are gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

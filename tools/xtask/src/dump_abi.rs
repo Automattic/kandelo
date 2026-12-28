@@ -3132,6 +3132,7 @@ pub(crate) fn render_ts_module() -> String {
     ));
     out.push_str(&render_ts_device_notice_wire());
     out.push_str(&format!("export const HOST_REQUEST_WIRE = {} as const;\n\n", host_request_wire()));
+    out.push_str(&format!("export const MACHINE_REQUEST_WIRE = {} as const;\n\n", machine_request_wire()));
     out.push_str(&format!("export const KGPU_HOST_CONTRACT = {} as const;\n\n", kgpu_host_contract()));
     out.push_str(&format!("export const HOST_INPUT_WIRE = {} as const;\n\n", host_input_wire()));
     out.push_str(&render_ts_wait_completion_wire());
@@ -4968,6 +4969,7 @@ fn declared_snapshot_sections() -> Sections {
     s.add(KernelHost, "wakeup_event_wire", wakeup_event_wire());
     s.add(KernelHost, "device_notice_wire", device_notice_wire());
     s.add(KernelHost, "host_request_wire", host_request_wire());
+    s.add(KernelHost, "machine_request_wire", machine_request_wire());
     s.add(KernelHost, "kgpu_host_contract", kgpu_host_contract());
     s.add(KernelHost, "host_input_wire", host_input_wire());
     s.add(KernelHost, "wait_completion_wire", wait_completion_wire());
@@ -5782,6 +5784,7 @@ fn device_notice_wire() -> Value {
             "gpuState": wire::KIND_GPU_STATE,
             "hostRequest": wire::KIND_HOST_REQUEST,
             "session": wire::KIND_SESSION,
+            "machineRequest": wire::KIND_MACHINE_REQUEST,
         },
         "gpuWorker": { "stop": wire::GPU_WORKER_STOP, "start": wire::GPU_WORKER_START },
         "gpuState": {
@@ -5799,6 +5802,29 @@ fn host_request_wire() -> Value {
         "status": wire::STATUS_OFFSET,
         "fieldsLength": wire::FIELDS_LENGTH_OFFSET,
         "fields": wire::FIELDS_OFFSET,
+    })
+}
+
+fn machine_request_wire() -> Value {
+    use shared::machine_request_wire as wire;
+    json!({
+        "kind": wire::KIND_OFFSET,
+        "nameLength": wire::NAME_LENGTH_OFFSET,
+        "values": wire::VALUES_OFFSET,
+        "valueCount": wire::VALUE_COUNT,
+        "headerBytes": wire::HEADER_BYTES,
+        "last": wire::LAST,
+        "description": {
+            "st_mode": core::mem::offset_of!(shared::WasmStat, st_mode),
+            "st_uid": core::mem::offset_of!(shared::WasmStat, st_uid),
+            "st_gid": core::mem::offset_of!(shared::WasmStat, st_gid),
+            "st_size": core::mem::offset_of!(shared::WasmStat, st_size),
+        },
+        "kinds": {
+            "describeFile": wire::KIND_DESCRIBE_FILE,
+            "listDirectory": wire::KIND_LIST_DIRECTORY,
+            "readFile": wire::KIND_READ_FILE,
+        },
     })
 }
 

@@ -21,7 +21,7 @@ import {
 import type { RemoteSegmentInit, RemoteSegmentPeer } from "./networking/remote-segment-port";
 import type { RemoteSessionSnapshot } from "./networking/session-links";
 import { assertVfsWatchPrefix, MAX_VFS_WATCH_PREFIXES, vfsPathIsWithin } from "./vfs/vfs";
-import { assertVfsFileRange } from "./vfs/file-range";
+import { MachineHost } from "./machine-host";
 import { validateStorageMemoryUsage, type StorageMemoryUsage } from "./vfs/storage-memory-budget";
 import type { VfsChangeEvent } from "./vfs/types";
 /**
@@ -84,7 +84,6 @@ import {
   DEFAULT_MAX_WORKERS,
   WASM_PAGE_SIZE,
 } from "./constants";
-import type { VfsDirEntrySnapshot, VfsPathStat } from "./vfs/vfs";
 import { projectGuestTree } from "./vfs/guest-tree-projection";
 import { awaitGracefulKernelRealmDestroyOutcome, PERSISTENT_KERNEL_REALM_DESTROY_TIMEOUT_MS } from "./kernel-realm-destroy";
 import { FILE_MODES } from "./generated/abi";
@@ -396,7 +395,7 @@ export interface SpawnOptions {
   onStarted?: (pid: number) => void | Promise<void>;
 }
 
-export class NodeKernelHost {
+export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
   private worker!: NodeThreadWorker;
   /**
    * The Worker supervisor, the kernel Worker's sibling: it owns every
@@ -405,26 +404,20 @@ export class NodeKernelHost {
    * It lives exactly as long as the kernel Worker.
    */
   private supervisor: NodeThreadWorker | null = null;
-  private workerStarted = false;
   /** Monotonic within this host instance; distinct from per-realm image IDs. */
   private processGenerationRealm = 0;
   private ownedJobLifetime = createOwnedJobLifetime(true);
-  private shuttingDown = false;
   private persistenceShutdownFailure: string | null = null;
-  private initialized = false;
   private linuxService?: Promise<LinuxService>;
   private sdkToolDelegation?: Promise<SdkToolDelegationService>;
-  private pendingRequests = new Map<number, { resolve: (val: any) => void; reject: (err: Error) => void }>();
   private exitResolvers = new Map<number, {
     resolve: (status: number) => void;
     reject: (error: Error) => void;
   }>();
-  private kernelFatalError: Error | null = null;
   private kernelWorkerExitExpected = false;
   private workerTermination: Promise<number> | null = null;
   private unclaimedExitStatuses = new Map<number, { status: number; sequence: number }>();
   private exitSequence = 0;
-  private _nextRequestId = 1;
   /** The connections to servers in the machine. */
   private readonly guestConnections = new SharedPorts((message, transfer) => {
     if (this.kernelFatalError === null) this.worker.postMessage(message, transfer);
@@ -435,7 +428,7 @@ export class NodeKernelHost {
    */
   readonly exchange: ExchangeController = new ExchangeController({
     request: (request) => {
-      const requestId = this._nextRequestId++;
+      const requestId = this.nextRequestId++;
       return this.request(requestId, { type: "exchange_request", requestId, request });
     },
     // ArrayBuffers are transferable under both the DOM and worker_threads types.
@@ -449,6 +442,7 @@ export class NodeKernelHost {
   private vfsChangeListeners = new Map<string, Set<(event: VfsChangeEvent) => void>>();
 
   constructor(options?: NodeKernelHostOptions) {
+    super();
     this.options = options ?? {};
   }
 
@@ -670,6 +664,7 @@ export class NodeKernelHost {
         const maxProcessMemoryBytes =
           this.options.maxProcessMemoryBytes
           ?? maxWorkers * maxPages * WASM_PAGE_SIZE;
+        this.maxVfsFileReadBytes = selectVfsFileReadBytes(this.options.maxVfsFileReadBytes, this.options.kernelMaxPages);
         const initMsg: MainToKernelMessage = {
           type: "init",
           observeProcessGenerations: typeof this.options.onProcessGenerationEvent === "function",
@@ -686,7 +681,6 @@ export class NodeKernelHost {
             maxWorkers,
             maxPages,
             rootfsMetadataBytes: selectRootfsMetadataBytes(this.options.rootfsMetadataBytes, this.options.kernelMaxPages),
-            maxVfsFileReadBytes: selectVfsFileReadBytes(this.options.maxVfsFileReadBytes, this.options.kernelMaxPages),
             ...(this.options.kernelMaxPages === undefined ? {} : {
               kernelMaxPages: selectKernelMaxPages(this.options.kernelMaxPages),
             }),
@@ -800,7 +794,7 @@ export class NodeKernelHost {
     argv: string[],
     options?: SpawnOptions,
   ): Promise<{ pid: number; exit: Promise<number> }> {
-    const requestId = this._nextRequestId++;
+    const requestId = this.nextRequestId++;
     const spawnStartedBeforeExitSequence = this.exitSequence;
     const stdin =
       options?.stdin ??
@@ -898,7 +892,7 @@ export class NodeKernelHost {
     physicalMm?: { width: number; height: number },
     grid?: KmsDisplayGrid,
   ): Promise<KmsDisplayReportResult | undefined> {
-    const requestId = this._nextRequestId++;
+    const requestId = this.nextRequestId++;
     return this.request(requestId, {
       type: "kms_set_display_size", crtcId, width, height, physicalMm, grid, requestId,
     });
@@ -944,7 +938,7 @@ export class NodeKernelHost {
     request: HttpRequest,
     options?: { timeoutMs?: number; maxResponseBytes?: number; hostname?: string },
   ): Promise<HttpResponse> {
-    const requestId = this._nextRequestId++;
+    const requestId = this.nextRequestId++;
     return this.request(requestId, {
       type: "http_request",
       requestId,
@@ -966,7 +960,7 @@ export class NodeKernelHost {
    * should compare against an explicit before-value.
    */
   async getForkCount(pid: number): Promise<bigint> {
-    const requestId = this._nextRequestId++;
+    const requestId = this.nextRequestId++;
     const result = await this.request(requestId, {
       type: "get_fork_count",
       requestId,
@@ -980,7 +974,7 @@ export class NodeKernelHost {
    * This is kernel allocator telemetry, not guest process memory.
    */
   async getKernelMemoryPages(): Promise<number> {
-    const requestId = this._nextRequestId++;
+    const requestId = this.nextRequestId++;
     const result = await this.request(requestId, {
       type: "get_kernel_memory_pages",
       requestId,
@@ -998,14 +992,14 @@ export class NodeKernelHost {
   /** One copied record per live memory group, in the kernel's id order, or
    * an empty list. A read creates nothing. */
   async getMemoryGroupUsage(): Promise<readonly MemoryGroupUsage[]> {
-    const requestId = this._nextRequestId++;
+    const requestId = this.nextRequestId++;
     return validateMemoryGroupUsageList(await this.request(requestId, {
       type: "get_memory_group_usage", requestId,
     }));
   }
 
   async getStorageMetadataMemoryUsage(): Promise<StorageMemoryUsage> {
-    const requestId = this._nextRequestId++;
+    const requestId = this.nextRequestId++;
     return validateStorageMemoryUsage(await this.request(requestId, {
       type: "get_storage_metadata_memory_usage", requestId,
     }));
@@ -1017,7 +1011,7 @@ export class NodeKernelHost {
    * Diagnostics only. Mirrors `BrowserKernel.getWasmModuleCacheStats`.
    */
   async getWasmModuleCacheStats(): Promise<WasmModuleCacheStats> {
-    const requestId = this._nextRequestId++;
+    const requestId = this.nextRequestId++;
     return await this.request(requestId, {
       type: "get_wasm_module_cache_stats",
       requestId,
@@ -1032,7 +1026,7 @@ export class NodeKernelHost {
    * Mirrors `BrowserKernel.restartGpu`.
    */
   async restartGpu(): Promise<void> {
-    const requestId = this._nextRequestId++;
+    const requestId = this.nextRequestId++;
     await this.request(requestId, { type: "restart_gpu", requestId });
   }
 
@@ -1043,7 +1037,7 @@ export class NodeKernelHost {
    * `BrowserKernel.getGpuStatus`.
    */
   async getGpuStatus(): Promise<KgpuHostStatus | null> {
-    const requestId = this._nextRequestId++;
+    const requestId = this.nextRequestId++;
     return await this.request(requestId, { type: "get_gpu_status", requestId }) as KgpuHostStatus | null;
   }
 
@@ -1054,7 +1048,7 @@ export class NodeKernelHost {
    * only. Mirrors `BrowserKernel.getDirectSyscallCounts`.
    */
   async getDirectSyscallCounts(): Promise<DirectSyscallCount[] | null> {
-    const requestId = this._nextRequestId++;
+    const requestId = this.nextRequestId++;
     return await this.request(requestId, { type: "get_direct_syscall_counts", requestId }) as DirectSyscallCount[] | null;
   }
 
@@ -1065,7 +1059,7 @@ export class NodeKernelHost {
    * cleanup apply.
    */
   async signalProcess(pid: number, signum: number): Promise<boolean> {
-    const requestId = this._nextRequestId++;
+    const requestId = this.nextRequestId++;
     return await this.request(requestId, {
       type: "signal_process",
       requestId,
@@ -1079,7 +1073,7 @@ export class NodeKernelHost {
    * by Kandelo's Inspector → Procs tab. Mirrors `BrowserKernel.enumProcs`.
    */
   async enumProcs(): Promise<ProcessSnapshot[]> {
-    const requestId = this._nextRequestId++;
+    const requestId = this.nextRequestId++;
     const result = await this.request(requestId, {
       type: "enum_procs",
       requestId,
@@ -1093,7 +1087,7 @@ export class NodeKernelHost {
    * `null` if the pid is gone.
    */
   async readProcMaps(pid: number): Promise<string | null> {
-    const requestId = this._nextRequestId++;
+    const requestId = this.nextRequestId++;
     const result = await this.request(requestId, {
       type: "read_proc_maps",
       requestId,
@@ -1141,7 +1135,7 @@ export class NodeKernelHost {
 
   private async drainAndFanSyscalls(): Promise<void> {
     if (this.syscallListeners.size === 0) return;
-    const requestId = this._nextRequestId++;
+    const requestId = this.nextRequestId++;
     let events: SyscallTraceEvent[] = [];
     try {
       const result = await this.request(requestId, {
@@ -1161,7 +1155,7 @@ export class NodeKernelHost {
 
   /** Terminate a specific process */
   async terminateProcess(pid: number, status = -1): Promise<void> {
-    const requestId = this._nextRequestId++;
+    const requestId = this.nextRequestId++;
     await this.request(requestId, {
       type: "terminate_process",
       requestId,
@@ -1222,28 +1216,6 @@ export class NodeKernelHost {
   }
 
   /**
-   * Read a regular file from the existing worker-owned VFS. This is the Node
-   * peer of BrowserKernel.readFileFromVfs(); it never falls back to an ambient
-   * host path and may materialize a deferred VFS entry.
-   */
-  async readFileFromVfs(path: string): Promise<Uint8Array | null> {
-    if (!this.initialized) {
-      throw new Error("VFS read requires an initialized kernel");
-    }
-    const requestId = this._nextRequestId++;
-    const result = await this.request(requestId, {
-      type: "read_vfs_file",
-      requestId,
-      path,
-    });
-    if (result === null) return null;
-    if (!(result instanceof Uint8Array)) {
-      throw new Error("kernel worker returned invalid VFS file bytes");
-    }
-    return result;
-  }
-
-  /**
    * Create each missing `seedFromImage` mount's host directory from the
    * image, read through a machine of its own that boots the same image with
    * no mounts and is gone before this machine starts.
@@ -1283,62 +1255,10 @@ export class NodeKernelHost {
     }
   }
 
-  async readFileRangeFromVfs(path: string, offset: number, length: number): Promise<Uint8Array | null> {
-    assertVfsFileRange(offset, length);
-    if (!this.initialized) throw new Error("VFS read requires an initialized kernel");
-    const requestId = this._nextRequestId++;
-    const result = await this.request(requestId, {
-      type: "read_vfs_file_range",
-      requestId,
-      path,
-      offset,
-      length,
-    });
-    if (result === null) return null;
-    if (!(result instanceof Uint8Array) || result.byteLength > length) {
-      throw new Error("kernel worker returned invalid VFS file range");
-    }
-    return result;
-  }
-
-  /**
-   * List a directory in the worker-owned VFS. The Node peer of
-   * BrowserKernel.readDirFromVfs(); `null` means the path does not exist.
-   */
-  async readDirFromVfs(path: string): Promise<VfsDirEntrySnapshot[] | null> {
-    if (!this.initialized) {
-      throw new Error("VFS directory listing requires an initialized kernel");
-    }
-    const requestId = this._nextRequestId++;
-    const result = await this.request(requestId, {
-      type: "read_vfs_dir",
-      requestId,
-      path,
-    });
-    return (result as VfsDirEntrySnapshot[] | null) ?? null;
-  }
-
   /** Configured memory of active and starting Linux instances, in bytes. */
   async getLinuxMemoryUsage(): Promise<{ instances: number; configuredBytes: number } | null> {
     const service = await this.linuxService;
     return service?.memoryUsage() ?? null;
-  }
-
-  /**
-   * Describe a path in the worker-owned VFS, following symlinks. The Node
-   * peer of BrowserKernel.statVfsPath(); `null` means the path does not exist.
-   */
-  async statVfsPath(path: string): Promise<VfsPathStat | null> {
-    if (!this.initialized) {
-      throw new Error("VFS stat requires an initialized kernel");
-    }
-    const requestId = this._nextRequestId++;
-    const result = await this.request(requestId, {
-      type: "stat_vfs_path",
-      requestId,
-      path,
-    });
-    return (result as VfsPathStat | null) ?? null;
   }
 
   /** Read bounded output and observed termination of a worker-owned command family. */
@@ -1348,7 +1268,7 @@ export class NodeKernelHost {
     limit?: number,
     cancel = false,
   ): Promise<OwnedJobRead> {
-    const requestId = this._nextRequestId++;
+    const requestId = this.nextRequestId++;
     return await this.request(requestId, {
       type: cancel ? "cancel_owned_job" : "read_owned_job",
       requestId,
@@ -1364,7 +1284,7 @@ export class NodeKernelHost {
 
   /** Forget a finished job's record and free its slot. Rejects while the family is live. */
   async releaseOwnedJob(jobId: string): Promise<void> {
-    const requestId = this._nextRequestId++;
+    const requestId = this.nextRequestId++;
     await this.request(requestId, {
       type: "release_owned_job",
       requestId,
@@ -1385,7 +1305,7 @@ export class NodeKernelHost {
     if (!this.initialized) {
       throw new Error("VFS write requires an initialized kernel");
     }
-    const requestId = this._nextRequestId++;
+    const requestId = this.nextRequestId++;
     // Buffer.slice() can retain a view of a pooled, non-transferable buffer.
     const owned = new Uint8Array(data);
     await this.request(
@@ -1407,7 +1327,7 @@ export class NodeKernelHost {
    */
   async prepareVfsDirectory(path: string, mode: number, uid = 0, gid = 0): Promise<void> {
     if (!this.initialized) throw new Error("VFS directory requires an initialized kernel");
-    const requestId = this._nextRequestId++;
+    const requestId = this.nextRequestId++;
     await this.request(requestId, {
       type: "prepare_vfs_directory", requestId, path, mode: mode & FILE_MODES.S_MODE_BITS, uid, gid,
     });
@@ -1427,7 +1347,7 @@ export class NodeKernelHost {
   ): Promise<ClipboardOfferResult> {
     const bytes = encodeClipboardText(text);
     if (bytes === null) return { ok: false, reason: "too-large" };
-    const requestId = this._nextRequestId++;
+    const requestId = this.nextRequestId++;
     const result = await this.request(
       requestId,
       {
@@ -1449,7 +1369,7 @@ export class NodeKernelHost {
   async waitForGuestClipboardText(
     options: { timeoutMs?: number } = {},
   ): Promise<GuestClipboardResult> {
-    const requestId = this._nextRequestId++;
+    const requestId = this.nextRequestId++;
     const result = await this.request(requestId, {
       type: "clipboard_guest_wait",
       requestId,
@@ -1467,7 +1387,7 @@ export class NodeKernelHost {
     if (!this.initialized) {
       throw new Error("rootfs export requires an initialized kernel");
     }
-    const requestId = this._nextRequestId++;
+    const requestId = this.nextRequestId++;
     const result = await this.request(requestId, {
       type: "export_rootfs_image",
       requestId,
@@ -1496,7 +1416,7 @@ export class NodeKernelHost {
     if (!this.initialized) {
       throw new Error("rootfs export requires an initialized kernel");
     }
-    const requestId = this._nextRequestId++;
+    const requestId = this.nextRequestId++;
     return await this.request(requestId, {
       type: "export_rootfs_image_to_file",
       requestId,
@@ -1507,7 +1427,7 @@ export class NodeKernelHost {
 
   /** Transfer a connected peer's byte bridge to the forwarding kernel worker. */
   async attachRemotePeer(peer: RemoteSegmentPeer): Promise<number> {
-    const requestId = this._nextRequestId++;
+    const requestId = this.nextRequestId++;
     try {
       return await this.request(requestId, { type: "remote_network_attach", requestId, peer }, [peer.port as import("node:worker_threads").MessagePort]);
     } catch (error) {
@@ -1518,21 +1438,21 @@ export class NodeKernelHost {
 
   /** Inspect the worker-owned session: state, membership and endpoints. */
   remoteNetworkSnapshot(): Promise<RemoteSessionSnapshot> {
-    const requestId = this._nextRequestId++;
+    const requestId = this.nextRequestId++;
     return this.request(requestId, { type: "remote_network_snapshot", requestId });
   }
 
   /** Start a network session hosted by this running machine; resolves with
    *  its session address. */
   hostRemoteNetwork(): Promise<string> {
-    const requestId = this._nextRequestId++;
+    const requestId = this.nextRequestId++;
     return this.request(requestId, { type: "remote_network_host", requestId });
   }
 
   /** Join a session over a connected peer's byte bridge to its host;
    *  resolves with the address the host assigned. */
   async joinRemoteNetwork(peer: RemoteSegmentPeer): Promise<string> {
-    const requestId = this._nextRequestId++;
+    const requestId = this.nextRequestId++;
     try {
       return await this.request(requestId, { type: "remote_network_join", requestId, peer }, [peer.port as import("node:worker_threads").MessagePort]);
     } catch (error) {
@@ -1546,7 +1466,7 @@ export class NodeKernelHost {
    * 127.0.0.1 would. Rejects if no program listens there.
    */
   async connectToGuest(port: number): Promise<GuestTcpConnection> {
-    const requestId = this._nextRequestId++;
+    const requestId = this.nextRequestId++;
     const connection = embedderConnection(this.guestConnections.open(requestId));
     try {
       await this.request(requestId, { type: "guest_tcp_connect", requestId, port, stream: requestId });
@@ -1559,7 +1479,7 @@ export class NodeKernelHost {
 
   /** Resolves once a program in this machine listens on TCP port `port`. */
   async whenListening(port: number): Promise<void> {
-    const requestId = this._nextRequestId++;
+    const requestId = this.nextRequestId++;
     await this.request(requestId, { type: "when_listening", requestId, port });
   }
 
@@ -1592,7 +1512,7 @@ export class NodeKernelHost {
   ): Promise<void> {
     const addr = parseHostTcpServiceAddress(address);
     if (!validHostTcpServicePort(port)) throw new Error(`invalid host TCP service port: ${port}`);
-    const requestId = this._nextRequestId++;
+    const requestId = this.nextRequestId++;
     try {
       await this.request(requestId, {
         type: "host_tcp_service_add", requestId, address: Array.from(addr), port, servicePort,
@@ -1604,13 +1524,13 @@ export class NodeKernelHost {
   }
 
   private netGatewayModule(): Promise<WebAssembly.Module> {
-    const requestId = this._nextRequestId++;
+    const requestId = this.nextRequestId++;
     return this.request(requestId, { type: "net_gateway_module", requestId });
   }
 
   /** Leave the session. Its address disappears and its streams reset. */
   async leaveRemoteNetwork(): Promise<void> {
-    const requestId = this._nextRequestId++;
+    const requestId = this.nextRequestId++;
     await this.request(requestId, { type: "remote_network_leave", requestId });
   }
 
@@ -1636,7 +1556,7 @@ export class NodeKernelHost {
     let gracefulDetachFailure: string | undefined;
     this.kernelWorkerExitExpected = true;
     if (this.initialized && this.kernelFatalError === null) {
-      const requestId = this._nextRequestId++;
+      const requestId = this.nextRequestId++;
       const outcome = await awaitGracefulKernelRealmDestroyOutcome(
         () => this.request(requestId, { type: "destroy", requestId }),
         this.options.experimentalResizablePersistencePath !== undefined
@@ -1694,31 +1614,12 @@ export class NodeKernelHost {
 
   // ── Private ──
 
-  private sendToWorker(
+  protected sendToWorker(
     msg: MainToKernelMessage,
     transfer?: readonly Transferable[],
   ): void {
     if (this.kernelFatalError !== null) throw this.kernelFatalError;
     this.worker.postMessage(msg, transfer);
-  }
-
-  private request(
-    requestId: number,
-    msg: MainToKernelMessage,
-    transfer?: readonly Transferable[],
-  ): Promise<any> {
-    return new Promise((resolve, reject) => {
-      if (this.kernelFatalError !== null) {
-        reject(this.kernelFatalError);
-        return;
-      }
-      if (!this.workerStarted || (this.shuttingDown && msg.type !== "destroy")) {
-        reject(new Error("kernel host is not accepting requests"));
-        return;
-      }
-      this.pendingRequests.set(requestId, { resolve, reject });
-      this.sendToWorker(msg, transfer);
-    });
   }
 
   private failKernelHost(error: Error): void {
@@ -1782,18 +1683,12 @@ export class NodeKernelHost {
         void this.terminateWorker().catch(() => {});
         break;
       }
-      case "response": {
-        const pending = this.pendingRequests.get(msg.requestId);
-        if (pending) {
-          this.pendingRequests.delete(msg.requestId);
-          if (msg.error) {
-            pending.reject(new Error(msg.error));
-          } else {
-            pending.resolve(msg.result);
-          }
-        }
+      case "response":
+        this.takeResponse(msg);
         break;
-      }
+      case "machine_answer":
+        this.takeAnswer(msg);
+        break;
       case "process_generation_event": {
         if (observationRealm <= 0) break;
         deliverProcessGenerationEvent({ ...msg.event, realmId: observationRealm }, this.options.onProcessGenerationEvent);

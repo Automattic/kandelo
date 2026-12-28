@@ -2915,8 +2915,8 @@ and so also before the `pread` that fills a `MAP_PRIVATE` copy. `fsync`,
 `fdatasync` and `truncate` fence inside their exports because the host calls
 those exports directly too. Operations that name the file by path rather
 than descriptor (`truncate`, an `O_TRUNC` open, an exec or spawn target, and
-the host's `kernel_rootfs_read_file`, `kernel_rootfs_inspect_read_file`,
-`kernel_rootfs_write_file` and filesystem exports) fence every mapped file
+the host's `kernel_machine_answer`, `kernel_rootfs_write_file` and filesystem
+exports) fence every mapped file
 instead of resolving the path before dispatch; nothing is done when no
 file is mapped. A publication the file refuses fails the descriptor
 operation with its error. Without
@@ -4463,12 +4463,12 @@ it. That can be a public blob of GitHub's container registry (`ghcr.io`), such
 as a Homebrew bottle. Either way the kernel checks the bytes against the image
 as it does a download.
 
-The host stages and reads kernel-owned files only through kernel exports
-(`kernel_rootfs_read_file`, `kernel_rootfs_write_file`,
-`kernel_rootfs_prepare_directory`, `kernel_rootfs_stat_mode`,
-`kernel_rootfs_unlink_file`, `kernel_rootfs_rename_file`). Writes, unlink and the browser's TLS root
-certificate use these methods. Worker inspection uses
-the namespace methods below, including foreign mounts and cross-mount links.
+The host changes kernel-owned files only through kernel exports
+(`kernel_rootfs_write_file`, `kernel_rootfs_prepare_directory`,
+`kernel_rootfs_unlink_file`, `kernel_rootfs_rename_file`). Writes, unlink and
+the browser's TLS root certificate use these methods. It reads files with the
+[requests below](#requests-of-the-machines-owner), including those of foreign
+mounts and across links between mounts.
 
 `CentralizedKernelWorker.rootfsRenameFile` publishes a staged entry with the
 existing tmpfs/rootfs rename operation, preserving open readers on the old
@@ -4578,18 +4578,37 @@ write and update it as names are committed. The shared index budget is
 directly. The last watch releases its index. See
 [guest VFS events](posix-status.md) for the record format.
 
+### Requests of the machine's owner
+
+Whoever owns a machine, a page or the program that embeds it, sends its
+requests to the kernel as records. The page writes one (`machine-request.ts`),
+the kernel Worker passes it on unread, and Rust reads it
+(`runtime_core::machine_request`; the layout is
+`wasm_posix_shared::machine_request_wire`). All kinds have the same header: the
+kind, the length of a name, and four numbers. The name follows.
+
+`kernel_machine_request` takes a request on and puts the beginning of its
+answer in the record's place. `kernel_machine_answer` gives the rest, piece by
+piece, so the kernel never holds a whole file for one. A request that has to wait, for a file that
+is fetched first, stays in the kernel: the answer is `EAGAIN`, and a
+`KIND_MACHINE_REQUEST` notice says when to ask again. No host has a retry loop
+of its own. The bytes go to the page as they are, and the page reads them.
+
+The owner may do with files what root may. Still, a page can be wrong or taken
+over, so Rust checks each field of a record and refuses what it does not know.
+
+Reading files is the first group of requests in this form. The others still are
+messages of their own (`kernel-protocol-shared.ts`) with an export each.
+
 ### Inspection of the live filesystem
 
-Both host workers answer `read_vfs_file`, `read_vfs_dir` and
-`stat_vfs_path` through Rust. The native inspection methods use the same
-namespace walker as guest syscalls, including symlink resolution across
+A page or an embedder reads files, lists directories and describes paths with
+[requests](#requests-of-the-machines-owner). The kernel serves them with the
+namespace walker of guest syscalls, including symlink resolution across
 rootfs, tmpfs and foreign mounts. They use the reserved init record's
 root credentials for privileged host inspection; init stays immutable
 and acquires no descriptors. A directory snapshot includes each entry's
-current mode, size, uid/gid and symlink target. Copied snapshots stream
-through allocator-owned scratch within one kernel entry and are freed
-at EOF. The main thread receives plain metadata and transferable bytes.
-Returned entry/name/target owners and encoded directory/URI snapshot caches
+current mode, size, uid/gid and symlink target. Returned entry/name/target owners and encoded directory/URI snapshot caches
 spend the ordinary I/O allowance. Encoders prepare capacity before appending
 fields; only a complete snapshot is published, and EOF releases its backing
 credit. Ordinary allowance exhaustion is reported, not shown as an empty
@@ -4609,8 +4628,7 @@ terminal masters currently stay retained until machine destruction;
 process exit closes the guest slave descriptors but not that host master.
 `/proc/self`, `/proc/thread-self` and `/dev/fd` refer to the reserved init
 inspection record, whose descriptor table stays empty. `/dev/shm` remains
-served by tmpfs. This connects directory metadata; it does not add a host
-API for reading generated procfs file contents.
+served by tmpfs.
 The existing `/dev/mqueue` directory provider returns an empty listing.
 
 Node resolves the shell's `kandelo-lazy:programs/...` references and named ZIP

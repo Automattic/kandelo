@@ -77,6 +77,8 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_host_program_layout",
   "kernel_host_request_read",
   "kernel_host_request_write",
+  "kernel_machine_answer",
+  "kernel_machine_request",
   "kernel_link_closed",
   "kernel_link_frame",
   "kernel_inject_datagram",
@@ -107,16 +109,11 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_recv",
   "kernel_resolve_data",
   "kernel_rootfs_prepare_directory",
-  "kernel_rootfs_read_file",
   "kernel_rootfs_rename_file",
   "kernel_rootfs_set_foreign_mount_roots",
   "kernel_rootfs_storage_digest",
-  "kernel_rootfs_stat_mode",
   "kernel_watch_fs_changes",
   "kernel_drain_fs_changes",
-  "kernel_rootfs_inspect_stat",
-  "kernel_rootfs_inspect_read_file",
-  "kernel_rootfs_inspect_directory",
   "kernel_rootfs_inspect_file_version",
   "kernel_library_variant_admit",
   "kernel_rootfs_lazy_resource_limits",
@@ -183,7 +180,6 @@ const REQUIRED_POINTER_3 = Object.freeze([3] as const);
 const REQUIRED_POINTER_5 = Object.freeze([5] as const);
 const REQUIRED_POINTER_3_5 = Object.freeze([3, 5] as const);
 const REQUIRED_POINTER_0_2 = Object.freeze([0, 2] as const);
-const REQUIRED_POINTER_0_3 = Object.freeze([0, 3] as const);
 const REQUIRED_POINTER_0_4 = Object.freeze([0, 4] as const);
 const REQUIRED_POINTER_4 = Object.freeze([4] as const);
 const REQUIRED_POINTER_7 = Object.freeze([7] as const);
@@ -212,8 +208,10 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_link_closed":
     case "kernel_host_request_read":
     case "kernel_host_request_write":
+    case "kernel_machine_answer":
       return REQUIRED_POINTER_1;
     case "kernel_link_frame":
+    case "kernel_machine_request":
       return REQUIRED_POINTER_2;
     case "kernel_session_snapshot":
       return REQUIRED_POINTER_0;
@@ -246,7 +244,6 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_rootfs_set_foreign_mount_roots":
     case "kernel_watch_fs_changes":
     case "kernel_drain_fs_changes":
-    case "kernel_rootfs_stat_mode":
     case "kernel_rootfs_inspect_file_version":
     case "kernel_library_variant_admit":
     case "kernel_rootfs_prepare_directory":
@@ -283,11 +280,8 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_exchange_read_output":
       // the ID at arg 0, the data buffer at arg 4.
       return REQUIRED_POINTER_0_4;
-    case "kernel_rootfs_inspect_stat":
     case "kernel_rootfs_rename_file":
       return REQUIRED_POINTER_0_2;
-    case "kernel_rootfs_inspect_directory":
-      return REQUIRED_POINTER_0_3;
     case "kernel_rootfs_lazy_resource_limits":
       return REQUIRED_POINTER_1;
     case "kernel_fork_launch":
@@ -325,8 +319,6 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_exec_request_read":
     case "kernel_exec_target_layout":
       return REQUIRED_POINTER_4;
-    case "kernel_rootfs_read_file":
-    case "kernel_rootfs_inspect_read_file":
     case "kernel_rootfs_write_file":
       // path bytes at arg 0, data buffer at arg 4.
       return REQUIRED_POINTER_0_4;
@@ -424,18 +416,13 @@ function isKernelScratchExportName(
     case "kernel_recv":
     case "kernel_disk_name":
     case "kernel_resolve_data":
-    case "kernel_rootfs_read_file":
     case "kernel_rootfs_rename_file":
     case "kernel_rootfs_set_foreign_mount_roots":
     case "kernel_rootfs_storage_digest":
     case "kernel_watch_fs_changes":
     case "kernel_drain_fs_changes":
-    case "kernel_rootfs_stat_mode":
     case "kernel_rootfs_inspect_file_version":
     case "kernel_library_variant_admit":
-    case "kernel_rootfs_inspect_stat":
-    case "kernel_rootfs_inspect_read_file":
-    case "kernel_rootfs_inspect_directory":
     case "kernel_rootfs_lazy_resource_limits":
     case "kernel_rootfs_prepare_directory":
     case "kernel_rootfs_unlink_file":
@@ -454,6 +441,8 @@ function isKernelScratchExportName(
     case "kernel_session_snapshot":
     case "kernel_host_request_read":
     case "kernel_host_request_write":
+    case "kernel_machine_answer":
+    case "kernel_machine_request":
     case "kernel_input_report":
     case "kernel_tcgetattr":
     case "kernel_tcsetattr":
@@ -1114,7 +1103,7 @@ export interface KernelScratchLease {
     destinationOffset?: number,
     length?: number,
   ): void;
-  copyOut(sourceOffset: number, length: number): Uint8Array;
+  copyOut(sourceOffset: number, length: number): Uint8Array<ArrayBuffer>;
   fill(value: number, offset: number, length: number): void;
 }
 
@@ -1811,7 +1800,7 @@ class ActiveKernelScratchLease implements KernelScratchLease {
     destination.set(detached, checkedDestinationOffset);
   }
 
-  copyOut(sourceOffset: number, length: number): Uint8Array {
+  copyOut(sourceOffset: number, length: number): Uint8Array<ArrayBuffer> {
     const source = this.#readableRange(sourceOffset, length);
     const kernelSource = new Uint8Array(
       this.#currentMemoryBuffer(),

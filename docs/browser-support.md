@@ -226,10 +226,10 @@ Native Safari has not been checked for this reproduction.
   not establish release acceptance of the new source candidate.
 - **The kernel owns the filesystem** (`kernel.boot()`): the page hands `BrowserKernel` a pre-built VFS image, the main thread zstd-decodes it and transfers the bytes to the kernel worker, and the kernel parses it and serves `/` itself (`docs/architecture.md`, "Filesystem"); the scratch mounts and `/dev/shm` are an in-kernel tmpfs. The worker then exec()s `argv[0]` as the first user process. The main thread holds no filesystem and is not in the FS hot path. Service-supervised demos run dinit under the first kernel-allocated user PID (100); PID 1 remains the kernel's synthetic init reservation. Single-program demos exec the language interpreter directly.
   Browser harnesses that must stage a transient file between process spawns use
-  `BrowserKernel`'s worker RPC methods (`readFileSnapshotFromVfs`,
-  `writeFileToVfs`, `prepareVfsDirectory`, and `unlinkFileFromVfs`). The owning
-  worker performs those through kernel exports (`kernel_rootfs_read_file`,
-  `kernel_rootfs_write_file`, `kernel_rootfs_prepare_directory`,
+  `BrowserKernel`'s worker RPC methods (`writeFileToVfs`,
+  `prepareVfsDirectory`, and `unlinkFileFromVfs`, with
+  `readFileSnapshotFromVfs` to restore a file later). The owning
+  worker performs those through kernel exports (`kernel_rootfs_write_file`, `kernel_rootfs_prepare_directory`,
   `kernel_rootfs_unlink_file`), so live guests see the change and the main
   thread never touches filesystem state. On both hosts, `writeFileToVfs` also
   asks Rust to sync rootfs persistence after the final positioned chunk and
@@ -249,15 +249,14 @@ Native Safari has not been checked for this reproduction.
   `null` from the worker and surfaces as `ENOENT`, not as empty bytes or an
   empty listing. The process list comes from `enumProcs`; directory and
   metadata inspection also expose live `/proc` and `/dev` entries.
-  Files, directory snapshots and path metadata come from native inspection
-  exports, using the same component-wise namespace walker as guest syscalls.
+  Files, directory snapshots and path metadata are
+  [requests that the kernel reads and answers](architecture.md#requests-of-the-machines-owner),
+  using the same component-wise namespace walker as guest syscalls.
   This follows links across rootfs, tmpfs and Node foreign mounts. Directory
   entries retain their own symlink type/target and current uid/gid; `stat`
   follows the final link. Inspection uses root credentials from the immutable
   reserved init record without creating a process or borrowing guest file
-  descriptors. Directory metadata larger than a scratch lease is streamed
-  inside one serialized kernel entry. This inspection API does not read
-  generated procfs file contents; normal guest reads still do.
+  descriptors.
   `subscribeVfsChanges(prefix, cb)` reports native rootfs and scratch-storage
   changes on both hosts. It is disabled until a prefix is watched. Events
   invalidate current state after the kernel call ends, and a bounded queue

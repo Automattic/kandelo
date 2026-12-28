@@ -4,6 +4,7 @@ import { CentralizedKernelWorker } from "../../src/kernel-worker";
 import { NodePlatformIO } from "../../src/vfs/host-directories";
 import { configureRootfsOverlayFromImage } from "../../src/process-lifecycle";
 import type { StagedRootfsImageStorage } from "../../src/vfs/staged-rootfs-image";
+import { readMachineFile } from "../support/machine-requests";
 
 const { image, kernelWasm, destination } = workerData as { image: Uint8Array; kernelWasm: ArrayBuffer; destination: string };
 try {
@@ -31,7 +32,7 @@ try {
   finally { closeSync(descriptor); }
   const afterFailure = worker.rootfsIoMemory().used;
   worker.rootfsWriteFile("/after-export-error", new TextEncoder().encode("usable"), 0o644);
-  const visible = new TextDecoder().decode(worker.rootfsReadFile("/after-export-error"));
+  const visible = new TextDecoder().decode((await readMachineFile(worker, "/after-export-error")).data);
   const beforeSuccess = worker.rootfsIoMemory().used;
   const { length } = await worker.exportRootfsImageBytes(() => { throw new Error("needs no file"); });
   const afterSuccess = worker.rootfsIoMemory().used;

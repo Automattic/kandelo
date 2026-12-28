@@ -37,18 +37,11 @@ const FORBIDDEN_WORKER_MEMBERS = new Set([
 // the worker as a `CentralizedKernelWorker` parameter it uses only through
 // public ingress: `configureRootfsOverlayFromImage` calls
 // `configureRootfsOverlay`, `prepareProcessPty` sets up and subscribes
-// to a PTY through its public operations, `readRootfsFileWithRetry` calls
-// `rootfsReadFile`, and `readNamespaceFileWithRetry` calls
-// `rootfsInspectFile`; the ranged reader calls `rootfsInspectFileRange` through
-// the same entry-gated retry path; and `prepareProcessPty` calls `setupPty`,
-// `ptySetWinsize` and `onPtyOutput`. The declaration check keeps these helpers
-// where both entries share them.
+// to a PTY through its public operations `setupPty`, `ptySetWinsize` and
+// `onPtyOutput`. The declaration check keeps these helpers where both entries
+// share them.
 const REVIEWED_KERNEL_WORKER_HELPERS = new Set([
   "configureRootfsOverlayFromImage",
-  "prepareProcessPty",
-  "readRootfsFileWithRetry",
-  "readNamespaceFileWithRetry",
-  "readNamespaceFileRangeWithRetry",
   "prepareProcessPty",
 ]);
 

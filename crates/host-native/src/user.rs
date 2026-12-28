@@ -1,9 +1,11 @@
 //! The user of this host, who acts whenever the guest waits.
 
 use std::collections::VecDeque;
+use std::io::Write;
 
 use anyhow::{Context, Result, ensure};
-use wasm_posix_shared::{Errno, channel::MIN_CHANNEL_SIZE, device_notice_wire, host_input_wire};
+use wasm_posix_shared::machine_request_wire::LAST;
+use wasm_posix_shared::{Errno, WasmStat, channel::MIN_CHANNEL_SIZE, device_notice_wire, host_input_wire, machine_request_wire};
 use wasmtime::{Instance, SharedMemory, Store};
 
 use crate::machine::call;
@@ -17,6 +19,8 @@ pub enum Action {
     Key(String),
     /// Press and release the left button at a point of a 640 x 400 screen.
     Click(f32, f32),
+    /// Print a file of the machine.
+    Print(String),
 }
 
 impl Action {
@@ -32,6 +36,7 @@ impl Action {
                 let (x, y) = value.split_once(',').context("expected --click X,Y")?;
                 Ok(Self::Click(x.parse()?, y.parse()?))
             }
+            "--print" => Ok(Self::Print(value.to_owned())),
             _ => anyhow::bail!("no action {option}"),
         }
     }
@@ -43,7 +48,13 @@ pub struct User {
     pub actions: VecDeque<Action>,
     /// The offer of clipboard text the guest has not answered yet.
     offer: Option<i32>,
+    /// The kernel is asked for a file. This many bytes describe it, and are
+    /// not printed.
+    printing: Option<usize>,
 }
+
+/// The only request of this kind at a time.
+const REQUEST: u32 = 1;
 
 /// The kernel, with memory for one request to it.
 pub struct Kernel<'a> {
@@ -55,11 +66,11 @@ pub struct Kernel<'a> {
 
 impl User {
     pub fn is_done(&self) -> bool {
-        self.actions.is_empty() && self.offer.is_none()
+        self.actions.is_empty() && self.offer.is_none() && self.printing.is_none()
     }
 
     pub fn act(&mut self, kernel: Kernel) -> Result<()> {
-        if self.offer.is_some() {
+        if self.offer.is_some() || self.printing.is_some() {
             return Ok(());
         }
         let action = self.actions.front().cloned();
@@ -91,6 +102,37 @@ impl User {
                     .map(|flags| Record::of_numbers(KIND_POINTER, flags, [*x, *y, 640.0, 400.0]));
                 report(kernel, &events)?;
             }
+            Some(Action::Print(path)) => {
+                use machine_request_wire::*;
+                let mut record = vec![0; HEADER_BYTES];
+                record[KIND_OFFSET..][..4].copy_from_slice(&KIND_READ_FILE.to_le_bytes());
+                record[NAME_LENGTH_OFFSET..][..4].copy_from_slice(&(path.len() as u32).to_le_bytes());
+                record[VALUES_OFFSET + 8..][..8].copy_from_slice(&u64::from(u32::MAX).to_le_bytes());
+                record.extend_from_slice(path.as_bytes());
+                ensure!(record.len() <= MIN_CHANNEL_SIZE, "--print path is too long");
+                write(kernel.memory, kernel.scratch.into(), &record)?;
+                let request = (REQUEST, record.len() as u32, kernel.scratch, MIN_CHANNEL_SIZE as u32);
+                let count = call(kernel.store, kernel.instance, "kernel_machine_request", request)?;
+                self.printing = Some(size_of::<WasmStat>());
+                self.print(kernel, count)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Print what there is of the file, of which `count` is what the kernel
+    /// returned last. A notice says when there is more.
+    fn print(&mut self, kernel: Kernel, mut count: i32) -> Result<()> {
+        let Kernel { store, instance, memory, scratch } = kernel;
+        while let Some(skip) = self.printing && count != -(Errno::EAGAIN as i32) {
+            let given = check("print a file", count)?;
+            let bytes = read(memory, scratch.into(), (given & !LAST) as usize)?;
+            std::io::stdout().write_all(&bytes[skip..])?;
+            // Only the first piece describes the file.
+            self.printing = (given & LAST == 0).then_some(0);
+            if self.printing.is_some() {
+                count = call(store, instance, "kernel_machine_answer", (REQUEST, scratch, MIN_CHANNEL_SIZE as u32))?;
+            }
         }
         Ok(())
     }
@@ -106,6 +148,11 @@ impl User {
             if [device_notice_wire::KIND_AUDIO_STATE, device_notice_wire::KIND_SESSION]
                 .contains(&field(device_notice_wire::KIND_OFFSET))
             {
+                continue;
+            }
+            if field(device_notice_wire::KIND_OFFSET) == device_notice_wire::KIND_MACHINE_REQUEST {
+                let count = call(store, instance, "kernel_machine_answer", (REQUEST, scratch, MIN_CHANNEL_SIZE as u32))?;
+                self.print(Kernel { store: &mut *store, instance, memory, scratch }, count)?;
                 continue;
             }
             ensure!(

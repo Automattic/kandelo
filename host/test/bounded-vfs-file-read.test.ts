@@ -57,11 +57,11 @@ it("bounds whole-file reads without truncating links, short reads or executable 
     expect(await first.readFileFromVfs("/absent")).toBeNull();
     expect(await first.readFileFromVfs("/bin")).toBeNull();
     await expect(first.readFileFromVfs("/blocked")).rejects.toThrow(
-      /rootfs read failed: \/blocked \(errno 12\): .*1024-byte memory allowance/,
+      /rootfs read failed: \/blocked \(errno 27\): .*1024-byte memory allowance/,
     );
     expect(await first.readFileRangeFromVfs("/blocked", 0, fixture.large.length)).toEqual(fixture.large);
     await expect(first.readFileFromVfs("/bin/probe")).rejects.toThrow(
-      /rootfs read failed: \/bin\/probe \(errno 12\): .*1024-byte memory allowance/,
+      /rootfs read failed: \/bin\/probe \(errno 27\): .*1024-byte memory allowance/,
     );
     const process = await first.spawnFromVfs("/bin/probe", ["persistence-overwrite"]);
     expect(await process.exit).toBe(0);

@@ -419,12 +419,11 @@ describe("kernel-owned file publication rename", () => {
 });
 
 describe("filesystem inspection admission", () => {
-  function inspectionHarness(width: 4 | 8, variant: "directory" | "resources") {
+  function inspectionHarness(width: 4 | 8) {
     const harness = makeScratchHarness(width);
     const budget = harness.worker.rootfsTransportMetadataBudget();
     const baseline = budget.used;
-    const multiplier = variant === "directory" ? 4 : 2;
-    const held = budget.reserve(budget.limit - baseline - 16 * multiplier - 8);
+    const held = budget.reserve(budget.limit - baseline - 16 * 2 - 8);
     const offsets: number[] = [];
     let retained = false;
     let builds = 0;
@@ -454,12 +453,9 @@ describe("filesystem inspection admission", () => {
       new Uint8Array(harness.kernelMemory.buffer, Number(pointer), 16).fill(0);
       return 16;
     };
-    harness.kernelExports.kernel_rootfs_inspect_directory = (_path: number | bigint, _length: number,
-      offset: number, pointer: number | bigint, capacity: number) => produce(offset, pointer, capacity);
     harness.kernelExports.kernel_rootfs_lazy_resource_limits = produce;
     return { harness, budget, baseline, held, offsets, get retained() { return retained; }, get builds() { return builds; },
       read: () => {
-        if (variant === "directory") return harness.worker.rootfsReadDirectory("/state");
         const resources = harness.worker.rootfsLazyResourceLimits();
         try { return [...resources]; } finally { resources.dispose(); }
       },
@@ -469,71 +465,69 @@ describe("filesystem inspection admission", () => {
   }
 
   for (const width of [4, 8] as const) {
-    for (const variant of ["directory", "resources"] as const) {
-      it(`reclaims a refused ${variant} snapshot and retries without a fatal latch at width ${width}`, () => {
-        const fixture = inspectionHarness(width, variant);
-        const before = fixture.budget.used;
+    it(`reclaims a refused resource snapshot and retries without a fatal latch at width ${width}`, () => {
+      const fixture = inspectionHarness(width);
+      const before = fixture.budget.used;
+      try {
+        expect(fixture.read).toThrow(expect.objectContaining({ code: "ENOMEM", errno: ENOMEM }));
+        expect(fixture.offsets).toEqual([0, 16, 0xffff_ffff]);
+        expect(fixture.retained).toBe(false);
+        expect(fixture.builds).toBe(1);
+        expect(fixture.budget.used).toBe(before);
+      } finally { fixture.held.release(); }
+      expect(fixture.budget.used).toBe(fixture.baseline);
+      fixture.retry();
+      expect(fixture.read()).toEqual([]);
+      expect(fixture.builds).toBe(2);
+      expect(fixture.budget.used).toBe(fixture.baseline);
+      expectScratchTailUntouched(fixture.harness);
+    });
+
+    for (const outcome of ["errno", "data", "trap"] as const) {
+      it(`keeps failed resource cleanup ${outcome} fatal at width ${width}`, () => {
+        const fixture = inspectionHarness(width);
+        fixture.failCleanup(outcome);
         try {
-          expect(fixture.read).toThrow(expect.objectContaining({ code: "ENOMEM", errno: ENOMEM }));
+          expect(fixture.read).toThrow();
           expect(fixture.offsets).toEqual([0, 16, 0xffff_ffff]);
-          expect(fixture.retained).toBe(false);
-          expect(fixture.builds).toBe(1);
-          expect(fixture.budget.used).toBe(before);
+          expect(fixture.retained).toBe(true);
         } finally { fixture.held.release(); }
         expect(fixture.budget.used).toBe(fixture.baseline);
         fixture.retry();
-        expect(fixture.read()).toEqual([]);
-        expect(fixture.builds).toBe(2);
-        expect(fixture.budget.used).toBe(fixture.baseline);
-        expectScratchTailUntouched(fixture.harness);
-      });
-
-      for (const outcome of ["errno", "data", "trap"] as const) {
-        it(`keeps failed ${variant} cleanup ${outcome} fatal at width ${width}`, () => {
-          const fixture = inspectionHarness(width, variant);
-          fixture.failCleanup(outcome);
-          try {
-            expect(fixture.read).toThrow();
-            expect(fixture.offsets).toEqual([0, 16, 0xffff_ffff]);
-            expect(fixture.retained).toBe(true);
-          } finally { fixture.held.release(); }
-          expect(fixture.budget.used).toBe(fixture.baseline);
-          fixture.retry();
-          expect(fixture.read).toThrow();
-          expect(fixture.offsets).toEqual([0, 16, 0xffff_ffff]);
-        });
-      }
-
-      it(`does not reinterpret an unexpected ${variant} admission exception at width ${width}`, () => {
-        const fixture = inspectionHarness(width, variant);
-        const reserve = fixture.budget.reserve.bind(fixture.budget);
-        const spy = vi.spyOn(fixture.budget, "reserve").mockImplementationOnce(bytes => {
-          const reservation = reserve(bytes);
-          return { get size() { return reservation.size; }, release: () => reservation.release(),
-            resize: () => { throw new Error("unexpected reservation failure"); } };
-        });
-        try {
-          expect(fixture.read).toThrow();
-          expect(fixture.offsets).toEqual([0]);
-        } finally { spy.mockRestore(); fixture.held.release(); }
-        expect(fixture.budget.used).toBe(fixture.baseline);
-        fixture.retry();
         expect(fixture.read).toThrow();
-        expect(fixture.offsets).toEqual([0]);
-      });
-
-      it(`does not reenter a trapped ${variant} inspection at width ${width}`, () => {
-        const fixture = inspectionHarness(width, variant);
-        fixture.trapRead();
-        try {
-          expect(fixture.read).toThrow();
-          expect(fixture.offsets).toEqual([0]);
-        } finally { fixture.held.release(); }
-        fixture.retry();
-        expect(fixture.read).toThrow();
-        expect(fixture.offsets).toEqual([0]);
+        expect(fixture.offsets).toEqual([0, 16, 0xffff_ffff]);
       });
     }
+
+    it(`does not reinterpret an unexpected resource admission exception at width ${width}`, () => {
+      const fixture = inspectionHarness(width);
+      const reserve = fixture.budget.reserve.bind(fixture.budget);
+      const spy = vi.spyOn(fixture.budget, "reserve").mockImplementationOnce(bytes => {
+        const reservation = reserve(bytes);
+        return { get size() { return reservation.size; }, release: () => reservation.release(),
+          resize: () => { throw new Error("unexpected reservation failure"); } };
+      });
+      try {
+        expect(fixture.read).toThrow();
+        expect(fixture.offsets).toEqual([0]);
+      } finally { spy.mockRestore(); fixture.held.release(); }
+      expect(fixture.budget.used).toBe(fixture.baseline);
+      fixture.retry();
+      expect(fixture.read).toThrow();
+      expect(fixture.offsets).toEqual([0]);
+    });
+
+    it(`does not reenter a trapped resource inspection at width ${width}`, () => {
+      const fixture = inspectionHarness(width);
+      fixture.trapRead();
+      try {
+        expect(fixture.read).toThrow();
+        expect(fixture.offsets).toEqual([0]);
+      } finally { fixture.held.release(); }
+      fixture.retry();
+      expect(fixture.read).toThrow();
+      expect(fixture.offsets).toEqual([0]);
+    });
   }
 });
 

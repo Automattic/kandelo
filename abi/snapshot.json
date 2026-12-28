@@ -18,6 +18,7 @@
       "kernel_imports",
       "kgpu_host_contract",
       "kifs_stat_certificate_wire",
+      "machine_request_wire",
       "memory_group_contract",
       "pcm_transport_abi",
       "process_layout_contract",
@@ -1411,6 +1412,7 @@
       "gpuState": 5,
       "gpuWorker": 4,
       "hostRequest": 6,
+      "machineRequest": 8,
       "session": 7
     },
     "offsets": {
@@ -2618,7 +2620,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 146,
+      "required_host_adapter_version": 150,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2951,7 +2953,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 146,
+    "version": 150,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5226,6 +5228,16 @@
     },
     {
       "kind": "func",
+      "name": "kernel_machine_answer",
+      "signature": "(i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_machine_request",
+      "signature": "(i32,i32,i32,i32) -> (i32)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_mark_process_failed",
       "signature": "(i32,i32,i32) -> (i32)"
     },
@@ -5511,23 +5523,8 @@
     },
     {
       "kind": "func",
-      "name": "kernel_rootfs_inspect_directory",
-      "signature": "(i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_rootfs_inspect_file_version",
       "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_inspect_read_file",
-      "signature": "(i32,i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_inspect_stat",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -5561,11 +5558,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_rootfs_read_file",
-      "signature": "(i32,i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_rootfs_rename_file",
       "signature": "(i32,i32,i32,i32) -> (i32)"
     },
@@ -5588,11 +5580,6 @@
       "kind": "func",
       "name": "kernel_rootfs_stat_lease",
       "signature": "(i32,i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_rootfs_stat_mode",
-      "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -6563,6 +6550,25 @@
     "STAT_OFFSET": 160,
     "SYSCALL_OFFSET": 52,
     "TID_OFFSET": 12
+  },
+  "machine_request_wire": {
+    "description": {
+      "st_gid": 28,
+      "st_mode": 16,
+      "st_size": 32,
+      "st_uid": 24
+    },
+    "headerBytes": 40,
+    "kind": 0,
+    "kinds": {
+      "describeFile": 1,
+      "listDirectory": 2,
+      "readFile": 3
+    },
+    "last": 1073741824,
+    "nameLength": 4,
+    "valueCount": 4,
+    "values": 8
   },
   "marshalled_structs": {
     "AudioBufInfo": {

@@ -69,6 +69,7 @@ import { createProcessMemoryRetirementPressureHook } from "./process-memory";
 import { v8Collector } from "./v8-collector";
 import type { ProcessMemories } from "./process-memories";
 import type { MachineUsage, PlatformIO } from "./types";
+import { buffersToTransfer } from "./machine-request";
 import type {
   MainToKernelMessage,
   KernelToMainMessage,
@@ -80,10 +81,6 @@ import { closeKernelRealmStorageAsync, kernelRealmDestroyResult } from "./kernel
 import { StorageCloseLedger } from "./storage-close-ledger";
 import {
   configureRootfsOverlayFromImage,
-  isMissingPathError,
-  isRootfsMissingFileError,
-  readNamespaceFileWithRetry,
-  readNamespaceFileRangeWithRetry,
 } from "./process-lifecycle";
 import { ProgramRuntime } from "./program-runtime";
 
@@ -128,7 +125,6 @@ const processMemoryRetirementPressureHook =
     reclamationMeasurementPressure,
     v8Collector(),
   );
-let vfsExecIO: PlatformIO | null = null;
 /** The transport this boot resolves the `/` image's deferred addresses
  *  through: a closed-asset bundle, a closed-asset source, or the dev fallback
  *  in `mountHostDirectories`. Handed to the kernel's rootfs in `handleInit`
@@ -307,7 +303,6 @@ function cleanupSessionDir(): Promise<void> {
       }
     }
     sessionDir = null;
-    vfsExecIO = null;
     rootfsLazyFetcher = undefined;
     rootfsLazyPrepare = undefined;
   });
@@ -388,7 +383,6 @@ async function handleInit(msg: InitMessage) {
   const io: PlatformIO = hasRootfsImage
     ? await mountHostDirectories(msg)
     : new NodePlatformIO();
-  vfsExecIO = hasRootfsImage ? io : null;
   if (hasRootfsImage) {
     rootfsLazyFetcher = msg.rootfsLazyAssets !== undefined
       ? createClosedLazyAssetFetcher(msg.rootfsLazyAssets)
@@ -415,7 +409,6 @@ async function handleInit(msg: InitMessage) {
       useSharedMemory: msg.config.useSharedMemory ?? true,
       kernelMaxPages: msg.config.kernelMaxPages,
       rootfsMetadataBytes: msg.config.rootfsMetadataBytes,
-      maxVfsFileReadBytes: msg.config.maxVfsFileReadBytes,
       maxProcessPages: msg.config.maxPages,
       defaultThreadSlots: msg.config.defaultThreadSlots,
       enableSyscallLog: !!process.env.KERNEL_SYSCALL_LOG,
@@ -902,104 +895,6 @@ async function handleExportRootfsImageToFile(
   }
 }
 
-async function handleReadVfsFile(
-  msg: Extract<MainToKernelMessage, { type: "read_vfs_file" }>,
-) {
-  if (!kernelWorker?.servesRoot) {
-    respond(msg.requestId, null);
-    return;
-  }
-  let releaseMutation: (() => void) | undefined;
-  try {
-    // A read can materialize a deferred file, so it participates in the same
-    // exclusion contract as process launches and rootfs snapshots.
-    releaseMutation = rootfsSnapshotGate.beginMutation(
-      "read or materialize a rootfs file",
-    );
-    // The kernel owns `/`, including guest copy-on-writes; a missing path or a
-    // non-regular file answers null, as before.
-    const data = await readNamespaceFileWithRetry(kernelWorker, msg.path);
-    if (data === null) {
-      respond(msg.requestId, null);
-      return;
-    }
-    respondTransferredBytes(msg.requestId, data);
-  } catch (error) {
-    if (isRootfsMissingFileError(error)) respond(msg.requestId, null);
-    else {
-      respondError(
-        msg.requestId,
-        error instanceof Error ? error.message : String(error),
-      );
-    }
-  } finally {
-    releaseMutation?.();
-  }
-}
-
-async function handleReadVfsFileRange(
-  msg: Extract<MainToKernelMessage, { type: "read_vfs_file_range" }>,
-) {
-  if (!kernelWorker?.servesRoot) {
-    respond(msg.requestId, null);
-    return;
-  }
-  let releaseMutation: (() => void) | undefined;
-  try {
-    releaseMutation = rootfsSnapshotGate.beginMutation("read or materialize a rootfs file range");
-    const data = await readNamespaceFileRangeWithRetry(kernelWorker, msg.path, msg.offset, msg.length);
-    if (data === null) respond(msg.requestId, null);
-    else respondTransferredBytes(msg.requestId, data);
-  } catch (error) {
-    if (isRootfsMissingFileError(error)) respond(msg.requestId, null);
-    else respondError(msg.requestId, error instanceof Error ? error.message : String(error));
-  } finally {
-    releaseMutation?.();
-  }
-}
-
-// Directory listing and stat are answered here for the same reason file reads
-// are: the worker owns the VFS, so the main thread asks instead of reaching in.
-async function handleReadVfsDir(
-  msg: Extract<MainToKernelMessage, { type: "read_vfs_dir" }>,
-) {
-  const vfs = vfsExecIO;
-  if (!vfs) { respond(msg.requestId, null); return; }
-  let releaseMutation: (() => void) | undefined;
-  try {
-    // Listing can materialize a deferred tree, so it is serialized with
-    // snapshots exactly as a file read is.
-    releaseMutation = rootfsSnapshotGate.beginMutation(
-      "list or materialize a rootfs directory",
-    );
-    respond(msg.requestId, await retryKernelEntryResult(() => kernelWorker.rootfsReadDirectory(msg.path)));
-  } catch (error) {
-    if (isMissingPathError(error)) respond(msg.requestId, null);
-    else respondError(msg.requestId, error instanceof Error ? error.message : String(error));
-  } finally {
-    releaseMutation?.();
-  }
-}
-
-async function handleStatVfsPath(
-  msg: Extract<MainToKernelMessage, { type: "stat_vfs_path" }>,
-) {
-  const vfs = vfsExecIO;
-  if (!vfs) { respond(msg.requestId, null); return; }
-  let releaseMutation: (() => void) | undefined;
-  try {
-    releaseMutation = rootfsSnapshotGate.beginMutation(
-      "stat or materialize a rootfs path",
-    );
-    respond(msg.requestId, await retryKernelEntryResult(() => kernelWorker.rootfsStat(msg.path)));
-  } catch (error) {
-    if (isMissingPathError(error)) respond(msg.requestId, null);
-    else respondError(msg.requestId, error instanceof Error ? error.message : String(error));
-  } finally {
-    releaseMutation?.();
-  }
-}
-
 function handlePrepareVfsDirectory(msg: Extract<MainToKernelMessage, { type: "prepare_vfs_directory" }>) {
   if (!kernelWorker?.servesRoot) { respondError(msg.requestId, "VFS is not initialized"); return; }
   let releaseMutation: (() => void) | undefined;
@@ -1094,6 +989,12 @@ port.on("message", (msg: MainToKernelMessage) => {
         });
       });
       break;
+    case "machine_request":
+      kernelWorker.machineRequest(msg.record, (pieces, end) => port.postMessage(
+        { type: "machine_answer", requestId: msg.requestId, pieces, end } satisfies KernelToMainMessage,
+        buffersToTransfer(pieces),
+      ));
+      break;
     case "spawn":
       void runtime.spawn(msg, msg.env ?? []);
       break;
@@ -1135,18 +1036,6 @@ port.on("message", (msg: MainToKernelMessage) => {
       break;
     case "clipboard_guest_wait":
       void handleClipboardGuestWait(msg);
-      break;
-    case "read_vfs_file":
-      void handleReadVfsFile(msg);
-      break;
-    case "read_vfs_file_range":
-      void handleReadVfsFileRange(msg);
-      break;
-    case "read_vfs_dir":
-      void handleReadVfsDir(msg);
-      break;
-    case "stat_vfs_path":
-      void handleStatVfsPath(msg);
       break;
     case "prepare_vfs_directory":
       handlePrepareVfsDirectory(msg);
