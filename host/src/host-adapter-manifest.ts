@@ -121,6 +121,12 @@ const KERNEL_EMBEDDED_MODULES = {
     length: "kernel_syscall_submit_module64_len",
     label: "memory64 syscall submit module",
   },
+  /** crates/wasi: the functions that WASI programs import. */
+  wasi: {
+    pointer: "kernel_wasi_module32_ptr",
+    length: "kernel_wasi_module32_len",
+    label: "WASI module",
+  },
   /** crates/fork-resume: the resume generator for on-demand fork programs. */
   forkResume: {
     pointer: "kernel_fork_resume_module32_ptr",
@@ -144,8 +150,8 @@ const KERNEL_EMBEDDED_MODULES = {
 
 /**
  * Copy a Wasm module the kernel embeds out of kernel memory: a syscall
- * submit module, for memory32 or memory64 programs, the fork resume
- * generator, the retirement checks rewriter or the network gateway.
+ * submit module, for memory32 or memory64 programs, the WASI module, the fork
+ * resume generator, the retirement checks rewriter or the network gateway.
  *
  * WHY here: this is the same read as the manifest above (two scalar exports
  * naming a range of kernel data), so it shares the ownership check, the

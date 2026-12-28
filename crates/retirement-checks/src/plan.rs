@@ -57,7 +57,7 @@ const MAX_LOCALS: u32 = 50_000;
 const MAX_BODY: usize = 7_654_321;
 
 /// The largest memories an import can declare: 4 GiB, and for memory64 the
-/// JavaScript API's limit (crates/kernel/build/syscall_submit.rs).
+/// JavaScript API's limit (crates/kernel/build/program_module.rs).
 const MAX_PAGES32: u64 = 65536;
 const MAX_PAGES64: u64 = 262144;
 

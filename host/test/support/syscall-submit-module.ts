@@ -5,7 +5,7 @@
  * entry.
  *
  * WHY a booted kernel: the modules ship only inside kernel.wasm
- * (crates/kernel/build/syscall_submit.rs, build/private_module.rs) and the
+ * (crates/kernel/build/program_module.rs, build/private_module.rs) and the
  * kernel worker is their one reader, so tests take them from the same place
  * every host does.
  */

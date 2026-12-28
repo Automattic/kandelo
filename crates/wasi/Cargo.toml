@@ -1,0 +1,22 @@
+[package]
+name = "kandelo-wasi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+description = "Makes the calls of WASI Preview 1 programs with Kandelo's system calls"
+
+# What the numbers of the two interfaces mean to each other.
+[lib]
+path = "src/lib.rs"
+
+# The functions themselves, a Wasm module beside each WASI program. The kernel
+# builds and embeds it (crates/kernel/build/program_module.rs).
+[[bin]]
+name = "kandelo-wasi"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+wasm-posix-shared = { path = "../shared" }

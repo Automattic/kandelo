@@ -3,6 +3,7 @@ import { copyProcessMetadataEntry, processMetadataBytes, type ProcessMetadataEnt
 import type { ProgramBytes } from "./program-bytes";
 import { GROUPED_WORKER_EXTENSIONS } from "./program-extensions";
 import { compileSyscallSubmitModules, type SyscallSubmitModules } from "./syscall-submit";
+import { isWasiProgram } from "./wasi";
 import { ForkResumeModuleCache, type ForkResumeModuleEntry } from "./fork-on-demand-resume";
 import {
   FORK_RESUME_RESPONSE_BYTES,
@@ -1460,6 +1461,8 @@ export class CentralizedKernelWorker {
   #kernelPointerWidth: 4 | 8 = 4;
   /** The kernel's syscall submit modules, compiled at initialization. */
   #syscallSubmitModules: SyscallSubmitModules | null = null;
+  /** Compiled when the first WASI program starts. */
+  #wasiModule: WebAssembly.Module | Uint8Array<ArrayBuffer> | null = null;
   #forkResumeModule: WebAssembly.Module | null = null;
   #netGatewayBytes: Uint8Array<ArrayBuffer> | null = null;
   /** [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Set on a host whose
@@ -3996,6 +3999,7 @@ export class CentralizedKernelWorker {
           readKernelEmbeddedModuleBytes(instance, this.#kernelMemory!, "syscallSubmit32"),
           readKernelEmbeddedModuleBytes(instance, this.#kernelMemory!, "syscallSubmit64"),
         );
+        this.#wasiModule = readKernelEmbeddedModuleBytes(instance, this.#kernelMemory!, "wasi");
         // It also carries the generator that resumes on-demand fork programs
         // (crates/fork-resume), which the generator Worker instantiates.
         this.#forkResumeModule = new WebAssembly.Module(
@@ -12630,6 +12634,18 @@ export class CentralizedKernelWorker {
       throw new Error("syscall submit modules requested before kernel initialization");
     }
     return this.#syscallSubmitModules;
+  }
+
+  /** The kernel's WASI module (host/src/wasi.ts), if `program` needs it. */
+  wasiModule(program: WebAssembly.Module): WebAssembly.Module | undefined {
+    if (!isWasiProgram(program)) return undefined;
+    if (this.#wasiModule === null) {
+      throw new Error("WASI module requested before kernel initialization");
+    }
+    if (this.#wasiModule instanceof Uint8Array) {
+      this.#wasiModule = new WebAssembly.Module(this.#wasiModule);
+    }
+    return this.#wasiModule;
   }
 
   /**

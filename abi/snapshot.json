@@ -2620,7 +2620,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 150,
+      "required_host_adapter_version": 155,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2943,7 +2943,9 @@
       "kernel_thread_launch_failed",
       "kernel_trace_syscall",
       "kernel_validate_task",
-      "kernel_wait_next_timeout_ns"
+      "kernel_wait_next_timeout_ns",
+      "kernel_wasi_module32_len",
+      "kernel_wasi_module32_ptr"
     ],
     "required_worker_features": 7,
     "retirement_word": {
@@ -2953,7 +2955,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 150,
+    "version": 155,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5890,6 +5892,16 @@
       "kind": "func",
       "name": "kernel_wait_next_timeout_ns",
       "signature": "() -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_wasi_module32_len",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_wasi_module32_ptr",
+      "signature": "() -> (i32)"
     },
     {
       "kind": "func",

@@ -3933,6 +3933,18 @@ pub(crate) fn render_ts_module() -> String {
         out.push('\n');
     }
 
+    out.push_str("/** The WASI module (wasm_posix_shared::wasi). */\n");
+    for (name, value) in [
+        ("PROGRAM_MODULE", shared::wasi::PROGRAM_MODULE),
+        ("HOST_MODULE", shared::wasi::HOST_MODULE),
+        ("HOST_CHANNEL", shared::wasi::HOST_CHANNEL),
+        ("HOST_SUBMIT", shared::wasi::HOST_SUBMIT),
+        ("EXPORT_START", shared::wasi::EXPORT_START),
+    ] {
+        out.push_str(&format!("export const WASI_{name} = {value:?} as const;\n"));
+    }
+    out.push('\n');
+
     out.push_str("/** The network gateway module (wasm_posix_shared::net_gateway). */\n");
     for (name, value) in [
         ("INITIAL_PAGES", shared::net_gateway::INITIAL_PAGES),

@@ -29,6 +29,7 @@ members = [
     "crates/artifact-resolver",
     "crates/process-runtime",
     "crates/syscall-submit",
+    "crates/wasi",
     "sdk/kandelo/continuation",
     "tools/xtask",
 ]

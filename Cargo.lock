@@ -1436,6 +1436,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kandelo-wasi"
+version = "0.1.0"
+dependencies = [
+ "wasm-posix-shared",
+]
+
+[[package]]
 name = "kgpu-stream"
 version = "0.1.0"
 

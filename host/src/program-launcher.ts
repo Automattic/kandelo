@@ -324,6 +324,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     const init = {
       type: "centralized_init",
       syscallSubmit: kernel.syscallSubmitModules(),
+      wasi: kernel.wasiModule(programModule),
       forkResumeStatus: kernel.forkResumeStatus(),
       retirementChecks: kernel.retirementChecksModule(),
       forkResumeModules: kernel.forkResumeModules(programModule),

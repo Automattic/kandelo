@@ -1889,6 +1889,23 @@ pub extern "C" fn kernel_syscall_submit_module64_len() -> u32 {
     SYSCALL_SUBMIT_MODULE64.len() as u32
 }
 
+/// The functions of `wasi_snapshot_preview1` (`crates/wasi`), built and checked
+/// by this crate's build script. A host instantiates it beside each program
+/// that imports them (`wasm_posix_shared::wasi`).
+static WASI_MODULE32: &[u8] = include_bytes!(env!("KANDELO_WASI32_WASM"));
+
+/// Offset in kernel Wasm memory of the embedded WASI module.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_wasi_module32_ptr() -> usize {
+    WASI_MODULE32.as_ptr() as usize
+}
+
+/// Size in bytes of the embedded WASI module.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_wasi_module32_len() -> u32 {
+    WASI_MODULE32.len() as u32
+}
+
 /// The wasm32 fork resume generator (`crates/fork-resume`), built and checked
 /// by this crate's build script. A JavaScript host compiles it once and
 /// instantiates it in each process Worker that resumes an on-demand fork

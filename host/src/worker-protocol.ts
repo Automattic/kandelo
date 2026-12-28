@@ -64,6 +64,8 @@ export interface CentralizedWorkerInitMessage {
    * width. Grouped address spaces submit in JavaScript and leave them unused.
    */
   syscallSubmit: SyscallSubmitModules;
+  /** The kernel's WASI module (host/src/wasi.ts), if the program needs it. */
+  wasi?: WebAssembly.Module;
   /**
    * The kernel worker's status buffer for its fork resume generator Worker
    * (`ForkResumeServiceHost.status`). A Worker running an on-demand fork

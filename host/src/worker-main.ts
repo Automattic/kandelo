@@ -7,7 +7,7 @@ import {
   attachDirectKernel, type DirectKernel, type GuestMappings, type ThreadKernel,
 } from "./direct/direct-kernel-instance";
 import { ForkCore, type ForkCoreModule } from "./fork-core";
-import { syscallSubmitImports } from "./syscall-submit";
+import { syscallSubmitFunction, syscallSubmitImports } from "./syscall-submit";
 import {
   GROUPED_WORKER_EXTENSIONS,
   programLoaderVersion,
@@ -290,13 +290,7 @@ import {
   checkedWasmGuestPointerOffset,
   type WasmGuestPointer,
 } from "./wasm-guest-pointer";
-// WASI detection helpers are tiny and live in their own file so we can
-// import them eagerly without dragging in the 1300-line WasiShim class.
-// The shim itself is dynamically imported below, only when a worker
-// actually needs to host a wasi_snapshot_preview1 module — which our
-// native channel-syscall binaries (mariadbd, dinit, dash, coreutils,
-// everything compiled by wasm32-posix) never trigger.
-import { isWasiModule, wasiModuleDefinesMemory } from "./wasi-detect";
+import { assertWasiProgramCanRun, wasiProgram, type WasiProgram } from "./wasi";
 import { importFailureTrap, observeWasmIndirectCallTrap } from "./trap-signals";
 import { synchronizeReceivedSharedWasmMemory } from "./shared-wasm-memory-growth";
 import { noteProcessMemoryInstance } from "./wasm-instance-retention";
@@ -416,7 +410,7 @@ function isTornDownChannelTrap(
 /**
  * [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP]
  * Whether the kernel's module for this program has no retirement checks
- * because it does not import its channel's address, as a WASI module does
+ * because it does not import its channel's address, as a WASI program does
  * not. This Worker then compiles it again with the address in its checks.
  */
 function needsOwnRetirementChecks(module: WebAssembly.Module, bytes: ProgramBytes): boolean {
@@ -4098,102 +4092,7 @@ export async function centralizedWorkerMain(
     registerWasmModuleReflection(module, programBytes);
     grouped?.validate(module, programBytes, pid, pid);
     if (grouped && ptrWidth !== 4) throw new Error("Grouped execution requires memory32");
-    // --- WASI module detection and handling ---
-    if (isWasiModule(module)) {
-      if (grouped) throw new Error("Grouped WASI execution is unsupported");
-      if (wasiModuleDefinesMemory(module)) {
-        throw new Error(
-          "WASI module defines its own memory. Only modules that import memory " +
-            "(compiled with --import-memory) are supported.",
-        );
-      }
-
-      // Lazy-import the heavy shim only when we actually have a WASI
-      // module to host. Native channel-syscall workers (the common
-      // case) skip this import entirely.
-      const { WasiShim, WasiExit } = await import("./wasi-shim");
-
-      const wasiShim = new WasiShim(
-        physicalMemory,
-        channelOffset,
-        initData.argv || [],
-        initData.env || [],
-      );
-      const wasiImports = importFailures.wrapModule(
-        wasiShim.getImports(),
-        (name) => name === "proc_exit",
-      );
-      // Only proc_exit can raise WasiExit. Failures preparing its syscall
-      // still belong to the adapter.
-      const procExit = wasiImports.proc_exit;
-      wasiImports.proc_exit = (code: number) => {
-        try {
-          procExit(code);
-        } catch (error) {
-          if (error instanceof WasiExit) throw error;
-          return importFailures.trap(error);
-        }
-      };
-
-      // Build import object: provide wasi_snapshot_preview1 namespace + env.memory
-      const importObject: WebAssembly.Imports = {
-        wasi_snapshot_preview1: wasiImports as Record<
-          string,
-          WebAssembly.ExportValue
-        >,
-        env: { memory: physicalMemory },
-      };
-
-      // Stub any additional env imports the module needs
-      const moduleImports = wasmModuleImports(module);
-      for (const imp of moduleImports) {
-        if (imp.module === "env" && imp.name !== "memory") {
-          if (!(importObject.env as Record<string, unknown>)[imp.name]) {
-            (importObject.env as Record<string, unknown>)[imp.name] =
-              imp.kind === "function"
-                ? (..._args: unknown[]) => {
-                    return importFailures.trap(new Error(
-                      `Unimplemented WASI env import: ${imp.name}`,
-                    ));
-                  }
-                : undefined;
-          }
-        }
-      }
-
-      if (!beginProcessWorkerExecution(startupPermit)) return;
-      const instance = await WebAssembly.instantiate(module, importObject);
-      // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
-      noteProcessMemoryInstance(instance);
-
-      // Initialize preopened directories
-      wasiShim.init();
-
-      // Signal ready
-      port.postMessage({ type: "ready", pid } satisfies WorkerToHostMessage);
-
-      // Run _start
-      let exitCode = 0;
-      try {
-        const start = instance.exports._start as (() => void) | undefined;
-        if (start) start();
-      } catch (e) {
-        if (e instanceof WasiExit) {
-          exitCode = e.code;
-        } else {
-          throw e;
-        }
-      }
-
-      port.postMessage({
-        type: "exit",
-        pid,
-        status: exitCode,
-      } satisfies WorkerToHostMessage);
-      return;
-    }
-
-    // --- SDK module path (existing) ---
+    if (initData.wasi) assertWasiProgramCanRun(module, grouped !== undefined);
     const processLongjmpTag = createLongjmpTag(ptrWidth);
     const processCppExceptionTag = createCppExceptionTag(ptrWidth);
     const processForkUnwindTag = createForkUnwindTag();
@@ -4219,13 +4118,14 @@ export async function centralizedWorkerMain(
     // The program's `kandelo.syscall-submit.v1`/`.v2` import: the kernel's submit
     // module on this memory, trying the direct kernel first when there is
     // one (host/src/syscall-submit.ts).
-    const submitImports = syscallSubmitImports(module, {
+    const submitOptions = {
       modules: initData.syscallSubmit,
       memory,
       ptrWidth,
       direct: directKernel?.syscall,
       grouped,
-    });
+    };
+    const submitImports = syscallSubmitImports(module, submitOptions);
 
     // Check if the module has complete wpk_fork_* instrumentation exports,
     // and reject stale legacy fork artifacts before they can run.
@@ -5370,6 +5270,15 @@ export async function centralizedWorkerMain(
           reportResumeModule(port, pid),
         ),
       });
+      let wasi: WasiProgram | undefined;
+      if (initData.wasi) {
+        wasi = wasiProgram(initData.wasi, {
+          memory: physicalMemory,
+          channelOffset,
+          submit: syscallSubmitFunction(submitOptions),
+          kernel: importFailures.wrapModule(kernelImports),
+        });
+      }
       const importObject = buildImportObject(
         importFailures,
         module,
@@ -5391,7 +5300,7 @@ export async function centralizedWorkerMain(
           } satisfies WorkerToHostMessage);
         },
         undefined,
-        { ...dlopenSupport.extensionImports, ...continuationResume?.imports, ...submitImports },
+        { ...dlopenSupport.extensionImports, ...continuationResume?.imports, ...submitImports, ...wasi?.imports },
       );
       if (!beginProcessWorkerExecution(startupPermit)) return;
       const instance = await WebAssembly.instantiate(module, grouped ? grouped.imports(importObject, channelOffset, importFailures) : importObject);
@@ -5399,7 +5308,9 @@ export async function centralizedWorkerMain(
       processInstance = instance;
       continuationResume?.bind(instance);
       grouped?.bind(instance, initData.isForkChild ? 0 : 1);
-      warnMissingProgramAbiMarker(pid, artifactPolicy.abiMarkerMissing);
+      // Kandelo's libc, with its ABI marker, is not in a WASI program.
+      if (wasi) wasi.start();
+      else warnMissingProgramAbiMarker(pid, artifactPolicy.abiMarkerMissing);
 
       port.postMessage({ type: "ready", pid } satisfies WorkerToHostMessage);
 

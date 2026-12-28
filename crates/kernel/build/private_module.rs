@@ -13,7 +13,7 @@
 //! gateway calls the imports this tree's hosts give it, so each must match
 //! them. Every host that has a kernel then has the right
 //! module with no separate artifact to resolve, stage or package, as for the
-//! syscall submit module (build/syscall_submit.rs).
+//! syscall submit module (build/program_module.rs).
 //!
 //! Unlike the submit module these run on a private memory of their own, so
 //! they may keep statics and data there, and the linker's start function may

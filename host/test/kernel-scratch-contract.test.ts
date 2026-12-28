@@ -527,13 +527,6 @@ const ownershipSeeds: OwnershipSeed[] = [
     why: "The browser receives fixed-size display pixels, independent of guest Wasm memory.",
   },
   {
-    declaration: "host/src/wasi-shim.ts::WasiShim.memory",
-    target: "value",
-    owner: "process-memory",
-    form: "memory",
-    why: "The WASI shim operates on its guest process memory.",
-  },
-  {
     declaration: "host/src/dylink.ts::LoadSharedLibraryOptions.memory",
     target: "value",
     owner: "process-memory",
@@ -2468,6 +2461,12 @@ const auditAllowances: AuditAllowance[] = [
     why: "This thread worker executes a user module against the activation-owned wrapped view of that process's imports.",
   },
   {
+    key: "host/src/wasi.ts::wasiProgram::wasm-instance-authority::new WebAssembly.Instance(module, { env: { memory }, [WASI_HOST_MODULE]: { [WASI_HOST_CHANNEL]: new WebAssembly.Global({ value: \"i32\", mutable: false }, channelOffset), [WASI_HOST_SUBMIT]: submit, }, kernel, })",
+    disposition: "non-kernel",
+    authorityOwner: "process-memory",
+    why: "The kernel's WASI module runs beside a WASI program, on that program's memory.",
+  },
+  {
     key: "host/src/worker-main.ts::centralizedWorkerMain::wasm-instance-authority::WebAssembly.instantiate( module, mainImportedStatePreparation.imports as unknown as WebAssembly.Imports, )",
     disposition: "non-kernel",
     authorityOwner: "process-memory",
@@ -2478,12 +2477,6 @@ const auditAllowances: AuditAllowance[] = [
     disposition: "non-kernel",
     authorityOwner: "process-memory",
     why: "The SDK process path receives ordinary process imports or the admitted group's guarded imports, never kernel memory.",
-  },
-  {
-    key: "host/src/worker-main.ts::centralizedWorkerMain::wasm-instance-authority::WebAssembly.instantiate(module, importObject)",
-    disposition: "non-kernel",
-    authorityOwner: "process-memory",
-    why: "The separate WASI process path uses caller-owned native memory and explicitly refuses grouped execution.",
   },
   {
     key: "host/src/kernel-scratch.ts::OwnedKernelScratchRegion.constructor::kernel-memory-store::this.#memory = memory",

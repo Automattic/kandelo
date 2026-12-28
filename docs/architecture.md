@@ -419,8 +419,8 @@ recorded fault takes precedence over clean exit and exec retirement.
 Host imports that implement an errno or loader-result contract still return
 those results. Fork exception replay and owner-RPC exception completions
 deliver catchable exceptions. Invalid replay lookups and RPC argument,
-transport, or protocol failures trap. WASI's `WasiExit` remains exit control
-flow. Rust owns the kernel's process and signal decisions. The adapter
+transport, or protocol failures trap. Rust owns the kernel's process and
+signal decisions. The adapter
 identifies and delivers failures at the JavaScript/Wasm boundary, where the
 engine and mailbox distinguish a platform failure from an intended exception.
 
@@ -1239,6 +1239,17 @@ programs and one for memory64 programs. The host compiles the memory64 one
 only on an engine with memory64; an engine without it, such as Bun's
 JavaScriptCore, runs only memory32 programs. Programs linked before the
 extension run steps 2-4 in their own glue.
+
+A WASI Preview 1 program imports its calls from `wasi_snapshot_preview1`
+instead of having libc. The kernel also carries the module that makes them
+(`crates/wasi`). A host instantiates it on the memory of such a program, gives
+the program its exports, and gives the module the same submit function and
+startup imports as any program gets. It turns each WASI call into ordinary
+system calls, so the kernel knows nothing of WASI, and files, signals, waits
+and exit work as for other programs. Like the submit module it has no memory
+of its own: it uses the channel's data area, and keeps the descriptor of `/`,
+where a WASI program's paths start, in a Wasm global. A WASI program must
+import a shared memory as `env.memory`, and cannot run in a memory group.
 
 Step 4 is a bounded wait on JavaScriptCore, a workaround for a suspected
 engine behavior (not a confirmed WebKit defect). When it times out with the

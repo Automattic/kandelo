@@ -149,7 +149,8 @@ export function syscallSubmitImports(
   return imports;
 }
 
-function syscallSubmitFunction(options: SyscallSubmitOptions): WebAssembly.ImportValue {
+/** The function that delivers a request for this Worker's thread. */
+export function syscallSubmitFunction(options: SyscallSubmitOptions): WebAssembly.ImportValue {
   const { memory, ptrWidth } = options;
   if (memory instanceof GroupProcessAddressSpace) {
     if (options.grouped === undefined) {

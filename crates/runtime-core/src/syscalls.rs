@@ -18547,6 +18547,11 @@ pub(crate) fn sys_ioctl_local(
         }
         let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
         let avail: i32 = match ofd.file_type {
+            FileType::Regular | FileType::MemFd => {
+                let offset = ofd.offset();
+                let left = sys_fstat(proc, host, fd)?.st_size.saturating_sub(offset as u64);
+                i32::try_from(left).unwrap_or(i32::MAX)
+            }
             FileType::Pipe => {
                 if ofd.host_handle < 0 {
                     let pipe_idx = (-(ofd.host_handle + 1)) as usize;
@@ -40787,10 +40792,25 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn test_ioctl_fionread_regular() {
+    fn fionread_on_a_file_says_what_is_left_of_it() {
+        let mut proc = Process::new(1);
+        let mut host = MockHostIO::new();
+        let fd = sys_memfd_create(&mut proc, b"left", 0).unwrap();
+        let left = |proc: &mut Process, host: &mut MockHostIO, offset| {
+            sys_lseek(proc, host, fd, offset, SEEK_SET).unwrap();
+            let mut buf = [0u8; 4];
+            sys_ioctl(proc, host, fd, 0x541B, &mut buf).unwrap();
+            i32::from_le_bytes(buf)
+        };
+        sys_ftruncate(&mut proc, &mut host, fd, 42).unwrap();
+        assert_eq!([0, 40, 50].map(|offset| left(&mut proc, &mut host, offset)), [42, 2, 0]);
+        sys_close(&mut proc, &mut host, fd).unwrap();
+    }
+
+    #[test]
+    fn test_ioctl_fionread_char_device() {
         let mut proc = terminal_process(1);
         let mut host = MockHostIO::new();
-        // FIONREAD on a CharDevice returns 0
         let mut buf = [0u8; 4];
         sys_ioctl(&mut proc, &mut host, 0, 0x541B, &mut buf).unwrap();
         let avail = i32::from_le_bytes(buf);

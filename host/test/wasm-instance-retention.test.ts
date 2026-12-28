@@ -88,8 +88,7 @@ const NEEDS_NO_DRAIN: Record<string, string> = {
 // instantiateOnProcessMemory (host/src/instance-memory-size.ts) or is listed
 // here with why no other thread can grow that memory meanwhile.
 const NO_OTHER_THREAD_GROWS: Record<string, string> = {
-  "host/src/worker-main.ts:WebAssembly.instantiate(module, importObject)":
-    "a WASI program's first thread, on its new memory",
+  "host/src/wasi.ts:": "the module beside a WASI program, whose one thread waits for it",
   "host/src/worker-main.ts:WebAssembly.instantiate(module, grouped ? ":
     "the first thread of a program that cannot fork, on its new memory (only a forking program has vfork children)",
   "host/src/memory-group-notification.ts:":
