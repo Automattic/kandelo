@@ -5,6 +5,7 @@ use crate::frames::{Chain, node_size};
 use crate::list::List;
 use crate::order::{Entry, Order};
 use crate::records::{Kind, Records};
+use crate::references::{self, Make, Object, Reference, Source};
 use crate::sequence::Sequence;
 use crate::tables::Tables;
 use crate::{ALIGNMENT, Error, Program, Width, ensure, fault, round_up, u32_at};
@@ -91,6 +92,7 @@ pub struct Forks {
     pub(crate) modules: List<Registered, MODULES>,
     pub(crate) records: Records,
     pub(crate) order: Order,
+    pub(crate) references: references::References,
     /// The next frame to be replayed, once it was looked at.
     next: Option<Entry>,
     pending: Option<Pending>,
@@ -100,7 +102,7 @@ pub struct Forks {
 }
 
 // A host's memory for one thread's forks (`docs/fork-instrumentation.md`).
-const _: () = assert!(size_of::<Forks>() <= 24 * 1024);
+const _: () = assert!(size_of::<Forks>() <= 24 * 1024 + 512);
 
 impl Forks {
     /// For the thread whose system call channel is at `channel`.
@@ -117,6 +119,7 @@ impl Forks {
             modules: List::new(empty),
             records: Records::new(width),
             order: Order::new(),
+            references: references::References::new(width),
             next: None,
             pending: None,
             exhausted: None,
@@ -193,13 +196,13 @@ impl Forks {
         ensure(registered.unwinding, "a frame was saved outside a fork", id.into(), bytes)?;
         let (node, room) = (node_size(width, bytes)?, registered.room(width)?);
         ensure(room == 0 || node <= room, "a frame is larger than its module's largest", id.into(), bytes)?;
-        let mapped = order.prepare(program, records).and_then(|()| {
-            if registered.chain.fits(node, room) {
-                Ok(())
-            } else {
-                registered.chain.grow(program, width, node, room)
-            }
-        });
+        let mapped = match self.references.exhausted() {
+            Some(errno) => Err(Error::Errno(errno)),
+            None => order.prepare(program, records).and_then(|()| match registered.chain.fits(node, room) {
+                true => Ok(()),
+                false => registered.chain.grow(program, width, node, room),
+            }),
+        };
         let mut last = 0;
         if let Err(error) = mapped {
             let Error::Errno(errno) = error else { return Err(error) };
@@ -248,6 +251,134 @@ impl Forks {
     /// The first chunk of the records of the fork that is under way, or 0.
     pub const fn records(&self) -> u64 {
         self.records.root()
+    }
+
+    // References to functions, exceptions and objects (`references.rs`). A
+    // program saves them within its frames, globals and tables.
+
+    /// The number of a reference that is made from this. An object or an
+    /// exception is then defined, and may already be referred to.
+    pub fn add_reference(
+        &mut self, program: &mut impl Program, source: Source, module: u32, detail: u32,
+    ) -> Result<u32, Error> {
+        self.references.add(program, source, module, detail)
+    }
+
+    pub fn reference(&mut self, program: &impl Program, id: u32) -> Result<Reference, Error> {
+        self.references.get(program, id)
+    }
+
+    /// Start a list of references, and return its number until it is complete.
+    pub fn begin_list(&mut self, program: &mut impl Program, length: u32) -> Result<u32, Error> {
+        self.references.begin_list(program, length)
+    }
+
+    pub fn append_to_list(&mut self, program: &mut impl Program, list: u32, id: u32) -> Result<(), Error> {
+        self.references.append(program, list, id)
+    }
+
+    /// The number of a list that is complete.
+    pub fn finish_list(&mut self, program: &mut impl Program, list: u32) -> Result<u32, Error> {
+        self.references.finish_list(program, list)
+    }
+
+    pub fn in_list(&mut self, program: &impl Program, list: u32, index: u32) -> Result<u32, Error> {
+        self.references.in_list(program, list, index)
+    }
+
+    /// Whether the host brought the layouts of a module's objects.
+    pub fn has_layouts(&self, program: &impl Program, module: u32) -> Result<bool, Error> {
+        self.references.has_layouts(program, module)
+    }
+
+    /// Where the host writes them.
+    pub fn add_layouts(&mut self, program: &mut impl Program, module: u32, bytes: u32) -> Result<u64, Error> {
+        self.references.add_layouts(program, module, bytes)
+    }
+
+    pub fn define_object(&mut self, program: &mut impl Program, id: u32, object: &Object) -> Result<(), Error> {
+        self.references.define_object(program, id, object)
+    }
+
+    /// How many bytes of values an object has.
+    pub fn value_bytes(&mut self, program: &impl Program, id: u32, module: u32, layout: u32) -> Result<u32, Error> {
+        self.references.value_bytes(program, id, module, layout)
+    }
+
+    /// Copy the values of an object to an address with room for as many bytes.
+    /// Returns the list of its references. `kind` is its type and its layout.
+    pub fn load_object(
+        &mut self, program: &mut impl Program, id: u32, module: u32, kind: (u32, u32), array: bool, values: (u64, u32),
+    ) -> Result<u32, Error> {
+        self.references.load_object(program, id, module, kind, array, values)
+    }
+
+    /// `kind` is a module, a tag and a layout, `values` an address and a size,
+    /// and `ids` an address and a number of references.
+    pub fn define_exception(
+        &mut self, program: &mut impl Program, id: u32, kind: (u32, u32, u32), values: (u64, u32), ids: (u64, u32),
+    ) -> Result<(), Error> {
+        self.references.define_exception(program, id, kind, values, ids)
+    }
+
+    pub fn load_exception(
+        &mut self, program: &mut impl Program, id: u32, kind: (u32, u32, u32), values: (u64, u32), ids: (u64, u32),
+    ) -> Result<(), Error> {
+        self.references.load_exception(program, id, kind, values, ids)
+    }
+
+    /// The place of an exception among all that were saved, from 1.
+    pub fn exception_index(&mut self, program: &impl Program, id: u32) -> Result<u32, Error> {
+        self.references.exception_index(program, id)
+    }
+
+    /// Memory for a moment. The last that was taken is given back first.
+    pub fn take_scratch(&mut self, program: &mut impl Program, bytes: u64) -> Result<u64, Error> {
+        self.references.take_scratch(program, bytes)
+    }
+
+    pub fn give_back_scratch(&mut self, program: &mut impl Program, at: u64, bytes: u64) -> Result<(), Error> {
+        self.references.give_back_scratch(program, at, bytes)
+    }
+
+    /// How much of that a `vfork` child needs of its own.
+    pub fn scratch_bytes(&self) -> Result<u64, Error> {
+        self.require(Phase::Saved)?;
+        Ok(self.references.most_scratch())
+    }
+
+    /// Read the references among the records at `records` before the operation
+    /// that restores the rest: a module may need one for its imports. `own` is
+    /// the address and size of a `vfork` child's memory for the program's code.
+    pub fn open_references(
+        &mut self, program: &mut impl Program, records: u64, own: Option<(u64, u64)>,
+    ) -> Result<(), Error> {
+        self.between_forks()?;
+        self.read_references(program, records, own)
+    }
+
+    /// `own` is `None` for a child that has a copy of the memory: it alone uses
+    /// all of it.
+    pub(crate) fn read_references(
+        &mut self, program: &mut impl Program, records: u64, own: Option<(u64, u64)>,
+    ) -> Result<(), Error> {
+        let mut cursor = crate::RecordCursor::new(self.width, records);
+        let (mut room, mut found) = ((0, 0), None);
+        while let Some(record) = cursor.next(program)? {
+            match record.kind {
+                Kind::ReferencesPart => room = (record.at, references::ROOM_SCRATCH.min(record.bytes.into())),
+                Kind::References => found = Some((record.at, record.bytes)),
+                _ => {}
+            }
+        }
+        let found = found.ok_or(fault("a fork did not save this record", Kind::References as u64, records))?;
+        self.references.open(program, found, own.is_none(), own.unwrap_or(room))
+    }
+
+    /// What the host does next to make the reference `root`, or all of them if
+    /// it is 0. It has done what came before.
+    pub fn make_reference(&mut self, program: &mut impl Program, root: u32) -> Result<Option<Make>, Error> {
+        self.references.next(program, root)
     }
 
     /// The module stored into pages of one of its tables.

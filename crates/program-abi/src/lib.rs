@@ -522,6 +522,11 @@ pub mod abi {
     pub const WPK_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_HEADER_SIZE: u16 = 24;
     pub const WPK_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_CAPACITY: u32 = 4080;
     pub const WPK_FORK_MODULE_STATE_REPLAY_EVENT_SEGMENT_KNOWN_FLAGS: u16 = 0;
+    // Only the kernel reads and writes the references of a fork, in a layout of
+    // its own (`crates/process-runtime/src/references.rs`), which uses the
+    // owner and the magic. The rest describes what hosts wrote before. No
+    // program knows it, but each program's contract digest covers it, so it
+    // can only go with the next program ABI.
     pub const WPK_FORK_REFERENCE_TRANSACTION_OWNER: u32 = 1;
     pub const WPK_FORK_REFERENCE_TRANSACTION_MAGIC: [u8; 4] = *b"KFRV";
     pub const WPK_FORK_REFERENCE_TRANSACTION_VERSION: u16 = 2;

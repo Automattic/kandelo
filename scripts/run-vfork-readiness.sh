@@ -34,7 +34,7 @@ bash scripts/build-programs.sh
 
 host_tests=(
   test/vfork-lifetime.test.ts
-  test/vfork-workspace.test.ts
+  test/fork-references.test.ts
   test/vfork-production-mechanism.test.ts
   test/vfork-mechanism-trace.test.ts
   test/fork-mechanism-trace.test.ts

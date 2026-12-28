@@ -4,7 +4,6 @@
 
 import type { ForkActivationRegistration, ForkActivationRegistry } from "./fork-activation-registry";
 import type { ForkCore, ForkCoreFrame, ForkCoreModule, ForkCoreSteps } from "./fork-core";
-import type { DecodedSegmentedForkReferenceTransaction } from "./fork-reference-segments";
 import { type ForkReplayEvent, type ForkResumeSource, ForkResumeTable } from "./fork-replay-events";
 import {
   ForkCoreOperation,
@@ -273,17 +272,13 @@ export class ForkProcessContinuationCoordinator {
    */
   attachChild(options: {
     readonly stack: number;
-    readonly records: number;
     readonly own?: { readonly address: number; readonly bytes: number };
-    readonly decoded?: DecodedSegmentedForkReferenceTransaction;
-    readonly adopt?: () => void;
   }): void {
     this.requirePhase("idle", "begin a child");
     if (this.prepared.size !== 0) {
       throw new Error(`${this.label}: child has ${this.prepared.size} incomplete activation(s)`);
     }
-    const { stack, own, records, decoded, adopt } = options;
-    this.steps = this.registry.steps({ records, decoded, adopt });
+    const { stack, own } = options;
     this.run(ForkCoreOperation.ResumeChild, "child-replay", stack, own?.address, own?.bytes);
   }
 
@@ -330,10 +325,10 @@ export class ForkProcessContinuationCoordinator {
     return this.core.nextFrame();
   }
 
-  /** What a `vfork` child needs of its own: for the globals, and for references while they are restored. */
+  /** What a `vfork` child needs of its own: for the globals, and for the code that makes references. */
   borrowedReplayWorkspaceRequirements(): { readonly prefixBytes: number; readonly scratchBytes: number } {
     this.requirePhase("sealed-parent", "measure what a vfork child needs");
-    return { prefixBytes: this.core.prefixBytes(), scratchBytes: this.registry.borrowedReplayScratchCapacity() };
+    return { prefixBytes: this.core.prefixBytes(), scratchBytes: this.core.scratchBytes() };
   }
 
   abort(): void {

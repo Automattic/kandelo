@@ -142,11 +142,8 @@ export class ForkAnyrefTransitTable {
     }
     const requiredLength = recipeId + 2;
     if (this.table.length >= requiredLength) return;
-    const delta = requiredLength - this.table.length;
-    const previous = this.table.grow(delta, null);
-    if (previous + delta !== requiredLength) {
-      throw new Error("Wasm-GC transit table grew to an unexpected length");
-    }
+    // By at least its length, because a program can save many objects one by one.
+    this.table.grow(Math.max(requiredLength - this.table.length, this.table.length), null);
   }
 
   get(slot: number): unknown {

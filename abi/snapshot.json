@@ -2603,7 +2603,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 167,
+      "required_host_adapter_version": 168,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2937,7 +2937,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 167,
+    "version": 168,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4712,13 +4712,33 @@
     },
     {
       "kind": "func",
+      "name": "kernel_fork_core_add_layouts",
+      "signature": "(i32,i32) -> (i64)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_fork_core_add_module",
       "signature": "(i32,i32,i64) -> (i64)"
     },
     {
       "kind": "func",
+      "name": "kernel_fork_core_add_reference",
+      "signature": "(i32,i32,i32) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_fork_core_append_to_list",
+      "signature": "(i32,i32) -> (i64)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_fork_core_begin",
       "signature": "(i32,i64,i64,i64) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_fork_core_begin_list",
+      "signature": "(i32) -> (i64)"
     },
     {
       "kind": "func",
@@ -4742,6 +4762,21 @@
     },
     {
       "kind": "func",
+      "name": "kernel_fork_core_define_exception",
+      "signature": "(i32,i32,i32,i32,i64,i32,i64,i32) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_fork_core_define_object",
+      "signature": "(i32,i32,i32,i32,i32,i64,i32,i32,i32,i64,i64,i32) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_fork_core_exception_index",
+      "signature": "(i32) -> (i64)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_fork_core_exhausted",
       "signature": "() -> (i64)"
     },
@@ -4749,6 +4784,41 @@
       "kind": "func",
       "name": "kernel_fork_core_find_record",
       "signature": "(i32,i32,i32,i32) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_fork_core_finish_list",
+      "signature": "(i32) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_fork_core_give_back_scratch",
+      "signature": "(i64,i64) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_fork_core_has_layouts",
+      "signature": "(i32) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_fork_core_in_list",
+      "signature": "(i32,i32) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_fork_core_load_exception",
+      "signature": "(i32,i32,i32,i32,i64,i32,i64,i32) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_fork_core_load_object",
+      "signature": "(i32,i32,i32,i32,i32,i64,i32) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_fork_core_make_reference",
+      "signature": "(i32) -> (i64)"
     },
     {
       "kind": "func",
@@ -4772,6 +4842,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_fork_core_open_references",
+      "signature": "(i64,i32,i64,i64) -> (i64)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_fork_core_prefix_bytes",
       "signature": "() -> (i64)"
     },
@@ -4784,6 +4859,11 @@
       "kind": "func",
       "name": "kernel_fork_core_records",
       "signature": "() -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_fork_core_reference",
+      "signature": "(i32) -> (i64)"
     },
     {
       "kind": "func",
@@ -4817,6 +4897,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_fork_core_scratch_bytes",
+      "signature": "() -> (i64)"
+    },
+    {
+      "kind": "func",
       "name": "kernel_fork_core_set_saves_table",
       "signature": "(i32,i32,i32) -> (i64)"
     },
@@ -4834,6 +4919,16 @@
       "kind": "func",
       "name": "kernel_fork_core_take_records",
       "signature": "() -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_fork_core_take_scratch",
+      "signature": "(i64) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_fork_core_value_bytes",
+      "signature": "(i32,i32,i32) -> (i64)"
     },
     {
       "kind": "func",

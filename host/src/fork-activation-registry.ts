@@ -43,28 +43,13 @@ import type {
   DylinkForkTablePatch,
   DylinkForkTablePatchRun,
 } from "./dylink-fork-archive";
-import {
-  FORK_GC_LAYOUT_REQUIRES_PROVENANCE,
-  ForkGcProvenanceRegistry,
-  forkGcCodecProviderFromInstance,
-  type ForkGcCodecProvider,
-} from "./fork-gc-codec";
-import {
-  ForkReferenceTransaction,
-  type ForkGcDefinitionProvenance,
-  type ForkReferenceScratchAllocate,
-  type ForkReferenceScratchDeallocate,
-} from "./fork-reference-transaction";
-import type {
-  DecodedSegmentedForkReferenceTransaction,
-} from "./fork-reference-segments";
+import { type ForkObjectCodec, forkObjectCodecFromInstance, ForkReferences } from "./fork-references";
 import {
   clearForkStaticRootTable,
   FORK_STATIC_ROOT_CATALOG_EXPORT,
   FORK_STATIC_ROOT_HARVEST_EXPORT,
   ForkStaticRootCatalog,
 } from "./fork-static-root-catalog";
-import type { ProcessMemorySource } from "./process-memory-views";
 
 export const FORK_MODULE_BOOTSTRAP_EXPORT = "wpk_fork_module_bootstrap";
 export const FORK_MODULE_STATE_SAVE_EXPORT = "wpk_fork_module_state_save";
@@ -115,24 +100,11 @@ export interface ForkActivationExceptionProvider {
   /** Route a host/JSTag ingress token into the process recipe graph. */
   encodeIngress(token: number): number;
   /** Decode/cache a recipe without returning an `exnref` through JavaScript. */
-  materialize?(recipeId: number): void;
+  materialize(recipeId: number): void;
   /** Release transient roots after the outermost replay frame is restored. */
   clear(): void;
   /** Release the same roots when capture or replay aborts. */
   abort(): void;
-}
-
-export interface ForkActivationTypedReferenceProvider {
-  readonly activationId?: number;
-  readonly descriptor?: ForkGcCodecProvider["descriptor"];
-  probe?(slot: number): bigint;
-  encodeSlot?(slot: number): number;
-  allocate?(recipeId: number): void;
-  fill?(recipeId: number): void;
-  /** Release transient GC/reference codec roots after successful replay. */
-  clear?(): void;
-  /** Release the same roots when capture or replay aborts. */
-  abort?(): void;
 }
 
 export interface ForkActivationRegistration {
@@ -153,36 +125,7 @@ export interface ForkActivationRegistration {
   /** Parent-only initialization: active segments followed by the original start. */
   readonly bootstrap: () => void;
   readonly exceptionProvider?: ForkActivationExceptionProvider;
-  readonly typedReferenceProvider?: ForkActivationTypedReferenceProvider;
-}
-
-/**
- * Replay-only scalar callbacks needed while a fresh child is still
- * instantiating its activation graph.
- *
- * Capture callbacks deliberately remain registry-owned. Before `attachChild`
- * there is no capture transaction, so invoking one is a phase error rather
- * than an invitation to mutate the copied recipe graph.
- */
-export interface ForkActivationReferenceReplayImports {
-  decodeFuncref(recipeId: number): CallableFunction | null;
-  decodeExternref(recipeId: number): unknown;
-  getReferenceVector(ordinal: number, index: number): number;
-  routeGc(recipeId: number, expectedActivation: number): number;
-  gcPayloadLength(
-    recipeId: number,
-    expectedActivation: number,
-    expectedLayoutId: number,
-  ): number;
-  loadGc(
-    recipeId: number,
-    moduleActivation: number,
-    typeOrdinal: number,
-    layoutId: number,
-    kind: number,
-    scalarDestination: number | bigint,
-    scalarByteLength: number,
-  ): number;
+  readonly objects?: ForkObjectCodec;
 }
 
 function assertActivationId(value: number): void {
@@ -245,18 +188,12 @@ function requireExportTable(
  */
 export function forkActivationRegistrationFromInstance(options: {
   activationId: number;
-  module?: WebAssembly.Module;
+  module: WebAssembly.Module;
   instance: WebAssembly.Instance;
   templateId: Uint8Array;
   exceptionProvider?: ForkActivationExceptionProvider;
-  typedReferenceProvider?: ForkActivationTypedReferenceProvider;
 }): ForkActivationRegistration {
-  const {
-    activationId,
-    instance,
-    exceptionProvider,
-    typedReferenceProvider,
-  } = options;
+  const { activationId, instance, exceptionProvider } = options;
   assertActivationId(activationId);
   const bootstrap = requireExportFunction(instance, FORK_MODULE_BOOTSTRAP_EXPORT);
   // The core asks for these by name, first when the program forks.
@@ -280,11 +217,7 @@ export function forkActivationRegistrationFromInstance(options: {
     staticRootHarvest: () => { harvestStaticRoots(); },
     bootstrap: () => { bootstrap(); },
     exceptionProvider,
-    typedReferenceProvider: typedReferenceProvider ?? (
-      options.module
-        ? forkGcCodecProviderFromInstance(activationId, options.module, instance)
-        : undefined
-    ),
+    objects: forkObjectCodecFromInstance(options.module, instance),
   };
 }
 
@@ -299,13 +232,14 @@ export function forkActivationRegistrationFromInstance(options: {
 export function buildForkActivationStateImports(
   activationId: number,
   registry: ForkActivationRegistry,
-  referenceReplay: () => ForkActivationReferenceReplayImports =
-    () => registry.currentReferences(),
   tableReplication?: ForkActivationTableReplication,
 ): Record<string, WebAssembly.ImportValue> {
   assertActivationId(activationId);
-  const references = () => registry.currentReferences();
+  const { references } = registry;
   const core = () => registry.forkCore(activationId);
+  const requireOwn = (owner: number): void => {
+    if (owner >>> 0 !== activationId) throw new Error(`activation ${activationId} cannot save an object of activation ${owner}`);
+  };
   return {
     [FORK_ANYREF_TRANSIT_IMPORT]: registry.gcTransitTable(),
     [WPK_FORK_MODULE_STATE_IMPORT_RECORD_RESERVE]: (
@@ -386,143 +320,64 @@ export function buildForkActivationStateImports(
     [FORK_MODULE_TABLE_MUTATION_ABORT_IMPORT]: (): void => {
       tableReplication?.abort();
     },
-    [WPK_FORK_REFERENCE_IMPORT_ENCODE_FUNCREF]: (
-      value: unknown,
-    ): number => references().encodeFuncref(value),
-    [WPK_FORK_REFERENCE_IMPORT_DECODE_FUNCREF]: (
-      recipeId: number,
-    ): CallableFunction | null => referenceReplay().decodeFuncref(recipeId >>> 0),
-    [WPK_FORK_REFERENCE_IMPORT_ENCODE_EXTERNREF]: (
-      value: unknown,
-    ): number => references().encodeExternref(value),
-    [WPK_FORK_REFERENCE_IMPORT_DECODE_EXTERNREF]: (
-      recipeId: number,
-    ): unknown => referenceReplay().decodeExternref(recipeId >>> 0),
-    [WPK_FORK_REFERENCE_IMPORT_VECTOR_BEGIN]: (
-      expectedLength: number,
-    ): number => references().beginReferenceVector(expectedLength >>> 0),
-    [WPK_FORK_REFERENCE_IMPORT_VECTOR_APPEND]: (
-      handle: number,
-      recipeId: number,
-    ): void => references().appendReferenceVector(handle >>> 0, recipeId >>> 0),
-    [WPK_FORK_REFERENCE_IMPORT_VECTOR_FINISH]: (
-      handle: number,
-    ): number => references().finishReferenceVector(handle >>> 0),
-    [WPK_FORK_REFERENCE_IMPORT_VECTOR_GET]: (
-      ordinal: number,
-      index: number,
-    ): number => referenceReplay().getReferenceVector(
-      ordinal >>> 0,
-      index >>> 0,
-    ),
-    [WPK_FORK_REFERENCE_IMPORT_GC_LOOKUP]: (
-      slot: number,
-    ): number => registry.lookupGcSlot(activationId, slot),
-    [WPK_FORK_REFERENCE_IMPORT_GC_CLAIM]: (
-      slot: number,
-    ): number => registry.claimGcSlot(slot),
-    [WPK_FORK_REFERENCE_IMPORT_GC_I31]: (
-      value: number,
-    ): number => registry.encodeI31(value),
+    // Numbers of references and lists are unsigned; Wasm passes them signed.
+    [WPK_FORK_REFERENCE_IMPORT_ENCODE_FUNCREF]: (value: unknown): number => references.encodeFuncref(value),
+    [WPK_FORK_REFERENCE_IMPORT_DECODE_FUNCREF]: (id: number) => references.decodeFuncref(id >>> 0),
+    [WPK_FORK_REFERENCE_IMPORT_ENCODE_EXTERNREF]: (value: unknown): number => references.encodeExternref(value),
+    [WPK_FORK_REFERENCE_IMPORT_DECODE_EXTERNREF]: (id: number): unknown => references.decodeExternref(id >>> 0),
+    [WPK_FORK_REFERENCE_IMPORT_VECTOR_BEGIN]: (length: number): number => references.beginList(length),
+    [WPK_FORK_REFERENCE_IMPORT_VECTOR_APPEND]: (list: number, id: number): void => references.appendToList(list, id),
+    [WPK_FORK_REFERENCE_IMPORT_VECTOR_FINISH]: (list: number): number => references.finishList(list),
+    [WPK_FORK_REFERENCE_IMPORT_VECTOR_GET]: (list: number, index: number): number => references.inList(list, index),
+    [WPK_FORK_REFERENCE_IMPORT_GC_LOOKUP]: (slot: number): number => references.lookUpSlot(activationId, slot),
+    [WPK_FORK_REFERENCE_IMPORT_GC_CLAIM]: (slot: number): number => references.claimSlot(slot),
+    [WPK_FORK_REFERENCE_IMPORT_GC_I31]: (value: number): number => references.encodeNumber(value),
     [WPK_FORK_REFERENCE_IMPORT_GC_DEFINE]: (
-      recipeId: number,
-      recordActivationId: number,
-      typeOrdinal: number,
-      layoutId: number,
+      id: number,
+      owner: number,
+      type: number,
+      layout: number,
       kind: number,
-      scalarPointer: number | bigint,
-      scalarByteLength: number,
-      referenceVectorOrdinal: number,
-    ): void => registry.defineGc(
-      activationId,
-      recipeId >>> 0,
-      recordActivationId >>> 0,
-      typeOrdinal,
-      layoutId,
-      kind,
-      scalarPointer,
-      scalarByteLength,
-      referenceVectorOrdinal >>> 0,
-    ),
-    [WPK_FORK_REFERENCE_IMPORT_GC_ROUTE]: (
-      recipeId: number,
-      expectedActivation: number,
-    ): number => referenceReplay().routeGc(
-      recipeId >>> 0,
-      expectedActivation >>> 0,
-    ),
-    [WPK_FORK_REFERENCE_IMPORT_GC_PAYLOAD_LEN]: (
-      recipeId: number,
-      expectedActivation: number,
-      expectedLayoutId: number,
-    ): number => referenceReplay().gcPayloadLength(
-      recipeId >>> 0,
-      expectedActivation >>> 0,
-      expectedLayoutId,
-    ),
+      values: number | bigint,
+      bytes: number,
+      list: number,
+    ): void => {
+      requireOwn(owner);
+      references.defineObject(activationId, id >>> 0, type, layout, kind, values, bytes, list);
+    },
+    [WPK_FORK_REFERENCE_IMPORT_GC_ROUTE]: (id: number, owner: number): number => references.layoutOf(id >>> 0, owner),
+    [WPK_FORK_REFERENCE_IMPORT_GC_PAYLOAD_LEN]: (id: number, owner: number, layout: number): number =>
+      references.valueBytes(id, owner, layout),
     [WPK_FORK_REFERENCE_IMPORT_GC_LOAD]: (
-      recipeId: number,
-      moduleActivation: number,
-      typeOrdinal: number,
-      layoutId: number,
+      id: number,
+      owner: number,
+      type: number,
+      layout: number,
       kind: number,
-      scalarDestination: number | bigint,
-      scalarByteLength: number,
-    ): number => referenceReplay().loadGc(
-      recipeId >>> 0,
-      moduleActivation >>> 0,
-      typeOrdinal,
-      layoutId,
-      kind,
-      scalarDestination,
-      scalarByteLength,
-    ),
-    [WPK_FORK_REFERENCE_IMPORT_GC_BROKER_ENCODE]: (
-      slot: number,
-    ): number => registry.encodeGcFromSlot(activationId, slot),
-    [WPK_FORK_REFERENCE_IMPORT_GC_CAPTURE_LAYOUT]: (
-      slot: number,
-      recordActivationId: number,
-      baseLayoutId: number,
-    ): number => {
-      if (recordActivationId !== activationId) {
-        throw new Error(
-          `activation ${activationId} cannot select GC layout for `
-          + `activation ${recordActivationId}`,
-        );
-      }
-      return registry.captureGcLayout(
-        activationId,
-        slot,
-        baseLayoutId,
-      );
+      values: number | bigint,
+      bytes: number,
+    ): number => references.loadObject(id, owner, type, layout, kind, values, bytes),
+    [WPK_FORK_REFERENCE_IMPORT_GC_BROKER_ENCODE]: (slot: number): number =>
+      references.encodeForeignSlot(activationId, slot),
+    [WPK_FORK_REFERENCE_IMPORT_GC_CAPTURE_LAYOUT]: (slot: number, owner: number, baseLayout: number): number => {
+      requireOwn(owner);
+      return references.layoutOfSlot(activationId, slot, baseLayout);
     },
     [WPK_FORK_REFERENCE_IMPORT_GC_PROVENANCE_BEGIN]: (
       slot: number,
-      recordActivationId: number,
-      baseLayoutId: number,
-      specializedLayoutId: number,
-      scalarLo: bigint,
-      scalarHi: bigint,
-      referenceCount: number,
-    ): number => registry.beginGcProvenance(
-      activationId,
-      slot,
-      recordActivationId,
-      baseLayoutId,
-      specializedLayoutId,
-      scalarLo,
-      scalarHi,
-      referenceCount,
-    ),
-    [WPK_FORK_REFERENCE_IMPORT_GC_PROVENANCE_REF]: (
-      token: number,
-      index: number,
-      slot: number,
-    ): void => registry.appendGcProvenanceReference(token, index, slot),
-    [WPK_FORK_REFERENCE_IMPORT_GC_PROVENANCE_END]: (
-      token: number,
-    ): void => registry.endGcProvenance(token),
+      owner: number,
+      _baseLayout: number,
+      layout: number,
+      low: bigint,
+      high: bigint,
+      count: number,
+    ): number => {
+      requireOwn(owner);
+      return references.beginProvenance(activationId, slot, layout, low, high, count);
+    },
+    [WPK_FORK_REFERENCE_IMPORT_GC_PROVENANCE_REF]: (token: number, index: number, slot: number): void =>
+      references.addProvenanceReference(token, index, slot),
+    [WPK_FORK_REFERENCE_IMPORT_GC_PROVENANCE_END]: (token: number): void => references.endProvenance(token),
   };
 }
 
@@ -547,18 +402,21 @@ export class ForkActivationRegistry {
   // Registration and removal require an idle registry, so capture, replay and
   // table patches all resolve against the same activation-owned snapshot.
   private readonly functions = new ForkFunctionCatalog();
-  private references: ForkReferenceTransaction | null = null;
   private readonly staticRoots = new ForkStaticRootCatalog();
   private readonly gcTransit = new ForkAnyrefTransitTable();
-  private readonly gcProvenance = new ForkGcProvenanceRegistry();
+  readonly references: ForkReferences;
+  /** The program saves its references or makes them again. */
+  private busy = false;
 
   constructor(
-    private readonly memory: ProcessMemorySource,
     private readonly label: string,
     private readonly core: ForkCore,
-    private readonly allocateScratch?: ForkReferenceScratchAllocate,
-    private readonly deallocateScratch?: ForkReferenceScratchDeallocate,
   ) {
+    this.references = new ForkReferences(
+      core, this.functions, this.staticRoots, this.gcTransit,
+      (activationId) => this.referenceModule(this.getActivation(activationId)),
+      () => this.activations().map((activation) => this.referenceModule(activation)),
+    );
     core.sharedTables = () => {
       const tables = new Set([...this.activationTables.values()].flatMap((catalog) => catalog.map(({ table }) => table)));
       return [...tables].map((table) => this.tableCoordinates.get(table)!).filter((names) => names.length > 1);
@@ -640,7 +498,6 @@ export class ForkActivationRegistry {
     // example, a caught exception awaiting an ingress callback). Abort is the
     // stronger teardown operation and is therefore correct for dlclose/exec.
     registration.exceptionProvider?.abort();
-    registration.typedReferenceProvider?.abort?.();
     const catalog = this.activationTables.get(activationId) ?? [];
     this.activationTables.delete(activationId);
     this.core.removeModule(activationId);
@@ -893,14 +750,10 @@ export class ForkActivationRegistry {
     this.markTableMutation(table, patch.start, changedLength);
   }
 
-  currentReferences(): ForkReferenceTransaction {
-    if (!this.references) {
-      throw new Error(`${this.label}: no fork reference transaction is active`);
-    }
-    return this.references;
+  private referenceModule({ activationId, objects, exceptionProvider: exceptions }: ForkActivationRegistration) {
+    return { activationId, objects, exceptions };
   }
 
-  /** Host-owned typed scratch table imported by every activation codec. */
   /** `kandelo.fork-tables.v1` accessors for the same transit slots. */
   gcTransitAccessors(): Readonly<Record<string, WebAssembly.ImportValue>> {
     return this.gcTransit.accessors;
@@ -911,283 +764,11 @@ export class ForkActivationRegistry {
   }
 
   /**
-   * Reserve/read the same transit slots used by the normal replay owner while
-   * imported references are reconstructed before every activation exists.
-   */
-  prepareEarlyGcTransit(maxRecipeId: number): void {
-    if (
-      !Number.isInteger(maxRecipeId)
-      || maxRecipeId < 0
-      || maxRecipeId > 0x7fff_fffe
-    ) {
-      throw new RangeError(`invalid early GC recipe maximum ${maxRecipeId}`);
-    }
-    this.gcTransit.clear();
-    if (maxRecipeId > 0) this.gcTransit.ensureRecipeSlot(maxRecipeId);
-  }
-
-  readEarlyGcTransit(recipeId: number): unknown {
-    if (
-      !Number.isInteger(recipeId)
-      || recipeId <= 0
-      || recipeId > 0x7fff_fffe
-    ) {
-      throw new RangeError(`invalid early GC recipe id ${recipeId}`);
-    }
-    return this.gcTransit.get(recipeId + 1);
-  }
-
-  publishEarlyGcTransit(recipeId: number, value: unknown): void {
-    if (
-      !Number.isInteger(recipeId)
-      || recipeId <= 0
-      || recipeId > 0x7fff_fffe
-    ) {
-      throw new RangeError(`invalid early GC recipe id ${recipeId}`);
-    }
-    this.gcTransit.ensureRecipeSlot(recipeId);
-    this.gcTransit.set(recipeId + 1, value);
-  }
-
-  abortEarlyGcTransit(): void {
-    this.gcTransit.clear();
-  }
-
-  decodeStaticRoot(activationId: number, ordinal: number): unknown {
-    return this.staticRoots.decode({
-      moduleActivation: activationId,
-      ordinal,
-    });
-  }
-
-  lookupGcSlot(requestingActivation: number, slot: number): number {
-    const provenance = this.gcProvenance.find(this.gcTransit.get(slot));
-    if (provenance && provenance.activationId !== requestingActivation) {
-      // Canonically equivalent recursive types can test true in more than one
-      // instance. Constructor/segment provenance decides the reconstruction
-      // owner before the requesting codec claims graph identity.
-      return this.requireTypedProvider(provenance.activationId).encodeSlot(slot);
-    }
-    return this.currentReferences().lookupGcSlot(this.gcTransit.table, slot);
-  }
-
-  claimGcSlot(slot: number): number {
-    const recipeId = this.currentReferences().claimGcSlot(
-      this.gcTransit.table,
-      slot,
-    );
-    this.gcTransit.ensureRecipeSlot(recipeId);
-    return recipeId;
-  }
-
-  encodeI31(value: number): number {
-    const recipeId = this.currentReferences().encodeI31(value);
-    this.gcTransit.ensureRecipeSlot(recipeId);
-    return recipeId;
-  }
-
-  captureGcLayout(
-    activationId: number,
-    slot: number,
-    baseLayoutId: number,
-  ): number {
-    const provider = this.requireTypedProvider(activationId);
-    const base = provider.descriptor.require(baseLayoutId);
-    const object = this.gcTransit.get(slot);
-    const provenance = this.gcProvenance.lookup(
-      object,
-      activationId,
-      provider.descriptor,
-      baseLayoutId,
-    );
-    if (provenance) return provenance.layoutId;
-    if ((base.flags & FORK_GC_LAYOUT_REQUIRES_PROVENANCE) !== 0) {
-      throw new Error(
-        `${this.label}: GC layout ${activationId}:${baseLayoutId} `
-        + "requires constructor provenance",
-      );
-    }
-    return base.id;
-  }
-
-  defineGc(
-    activationId: number,
-    recipeId: number,
-    recordActivationId: number,
-    typeOrdinal: number,
-    layoutId: number,
-    kind: number,
-    scalarPointer: number | bigint,
-    scalarByteLength: number,
-    referenceVectorOrdinal: number,
-  ): void {
-    if (recordActivationId !== activationId) {
-      throw new Error(
-        `activation ${activationId} cannot define GC state for `
-        + `activation ${recordActivationId}`,
-      );
-    }
-    const provider = this.requireTypedProvider(activationId);
-    const layout = provider.descriptor.require(layoutId);
-    const source = this.currentReferences().capturedGcValue(recipeId);
-    const record = this.gcProvenance.lookup(
-      source,
-      activationId,
-      provider.descriptor,
-      layout.baseLayoutId,
-    );
-    let provenance: ForkGcDefinitionProvenance | null = null;
-    if (record) {
-      const recipeIds = record.references.map((reference) =>
-        reference === null ? 0 : this.encodeGcObject(reference)
-      );
-      provenance = { record, recipeIds };
-    }
-    this.currentReferences().defineGc(
-      recipeId,
-      recordActivationId,
-      typeOrdinal,
-      layoutId,
-      kind,
-      scalarPointer,
-      scalarByteLength,
-      referenceVectorOrdinal,
-      provider.descriptor,
-      provenance,
-    );
-  }
-
-  routeGc(recipeId: number, expectedActivation: number): number {
-    return this.currentReferences().routeGc(recipeId, expectedActivation);
-  }
-
-  gcPayloadLength(
-    recipeId: number,
-    expectedActivation: number,
-    expectedLayoutId: number,
-  ): number {
-    return this.currentReferences().gcPayloadLength(
-      recipeId,
-      expectedActivation,
-      expectedLayoutId,
-    );
-  }
-
-  loadGc(
-    recipeId: number,
-    moduleActivation: number,
-    typeOrdinal: number,
-    layoutId: number,
-    kind: number,
-    scalarDestination: number | bigint,
-    scalarByteLength: number,
-  ): number {
-    return this.currentReferences().loadGc(
-      recipeId,
-      moduleActivation,
-      typeOrdinal,
-      layoutId,
-      kind,
-      scalarDestination,
-      scalarByteLength,
-    );
-  }
-
-  encodeGcFromSlot(sourceActivation: number, slot: number): number {
-    const provenance = this.gcProvenance.find(this.gcTransit.get(slot));
-    if (
-      provenance
-      && provenance.activationId !== sourceActivation
-    ) {
-      return this.requireTypedProvider(provenance.activationId).encodeSlot(slot);
-    }
-    const candidates = this.activations().filter(
-      ({ activationId, typedReferenceProvider }) =>
-        activationId !== sourceActivation && typedReferenceProvider !== undefined,
-    );
-    for (const activation of candidates) {
-      const provider = this.requireTypedProvider(activation.activationId);
-      const packed = provider.probe(slot);
-      if (packed === 0n) continue;
-      const baseLayoutId = Number(packed & 0xffff_ffffn);
-      const typeOrdinal = Number(packed >> 32n);
-      const base = provider.descriptor.require(baseLayoutId);
-      if (
-        base.baseLayoutId !== base.id
-        || base.typeOrdinal !== typeOrdinal
-      ) {
-        throw new Error(
-          `${this.label}: activation ${activation.activationId} returned `
-          + "an invalid GC probe coordinate",
-        );
-      }
-      return provider.encodeSlot(slot);
-    }
-    // No module codec recognized the internal value, so it is a value of the
-    // host that went through `any.convert_extern`, or a function.
-    const recipeId = this.currentReferences().encodeExternref(
-      this.gcTransit.get(slot),
-    );
-    this.gcTransit.ensureRecipeSlot(recipeId);
-    return recipeId;
-  }
-
-  beginGcProvenance(
-    expectedActivationId: number,
-    slot: number,
-    activationId: number,
-    baseLayoutId: number,
-    specializedLayoutId: number,
-    scalarLo: bigint,
-    scalarHi: bigint,
-    referenceCount: number,
-  ): number {
-    return this.gcProvenance.begin(
-      this.gcTransit.table,
-      this.requireTypedProvider(expectedActivationId).descriptor,
-      expectedActivationId,
-      slot,
-      activationId,
-      baseLayoutId,
-      specializedLayoutId,
-      scalarLo,
-      scalarHi,
-      referenceCount,
-    );
-  }
-
-  appendGcProvenanceReference(
-    token: number,
-    index: number,
-    slot: number,
-  ): void {
-    this.gcProvenance.appendReference(
-      this.gcTransit.table,
-      token,
-      index,
-      slot,
-    );
-  }
-
-  endGcProvenance(token: number): void {
-    this.gcProvenance.end(token);
-  }
-
-  /**
    * What the core's operations need of this Worker's instances. A saved
-   * reference keeps its identity across tables, frames and modules, because
-   * all of them share one transaction from `begin` or `restore` to `finish`.
+   * reference keeps its number across tables, frames and modules, because one
+   * list has all of them until the operation is over.
    */
-  steps(options: {
-    readonly addRecords?: () => void;
-    /** Where the records are that `restore` reads. */
-    readonly records?: number;
-    readonly decoded?: DecodedSegmentedForkReferenceTransaction;
-    /** Take over references made before every module existed. */
-    readonly adopt?: () => void;
-    /** Nothing here reads back what was saved. */
-    readonly forOthers?: boolean;
-  }): ForkCoreSteps {
+  steps(options: { readonly addRecords?: () => void; /** Nothing here reads what was saved. */ readonly forOthers?: boolean }): ForkCoreSteps {
     return {
       call: (activationId, name, argument) => {
         const { exports } = this.getActivation(activationId).instance;
@@ -1200,7 +781,7 @@ export class ForkActivationRegistry {
         return Number((exports.wpk_fork_state as () => number)());
       },
       identity: (activationId) => this.getActivation(activationId).templateId,
-      references: (step) => this.moveReferences(step, options),
+      references: (step) => this.moveReferences(step, options.forOthers === true),
       addRecords: options.addRecords,
     };
   }
@@ -1213,125 +794,39 @@ export class ForkActivationRegistry {
 
   restoreTableState(records: number): void {
     this.requireIdle("restore peer table state");
-    this.core.restoreTables(records, this.steps({ records }));
+    this.references.begin();
+    this.core.restoreTables(records, this.steps({}));
   }
 
-  private moveReferences(
-    step: (typeof ForkCoreReferences)[number],
-    { records, decoded, adopt, forOthers }: Parameters<ForkActivationRegistry["steps"]>[0],
-  ): void {
+  private moveReferences(step: (typeof ForkCoreReferences)[number], forOthers: boolean): void {
+    this.busy = step === "begin" || step === "make";
     switch (step) {
       case "begin":
-      case "restore": {
-        // A prior trap must never make a stale object appear as a recipe hit.
-        this.gcProvenance.abortPending();
-        this.gcTransit.clear();
-        const references = new ForkReferenceTransaction(
-          this.functions,
-          this.memory,
-          this.allocateScratch,
-          this.deallocateScratch,
-          `${this.label}: references`,
-          this.staticRoots,
-          this.typedReplayOwner(),
-        );
-        if (step === "begin") references.beginCapture();
-        else references.attachChild(decoded ?? this.core.records(records!));
-        this.references = references;
-        if (step === "restore") {
-          adopt?.();
-          // WHY before the modules restore: their helpers decode recipe ids
-          // through the transit table, and the constructors of arrays still
-          // need the passive segments that a restore drops at its end.
-          references.materializeAllTyped();
-        }
+        this.references.begin();
         return;
-      }
-      case "save":
-        this.currentReferences().sealInto(this.core);
-        return;
-      case "resume":
-        this.currentReferences().beginParentReplay();
+      case "make":
+        // WHY before the modules restore: their helpers decode references
+        // through the transit table, and the constructors of arrays still
+        // need the passive segments that a restore drops at its end.
+        this.references.make();
         return;
       case "finish":
-        if (forOthers) this.abort();
-        else this.finishReferences();
-        return;
       case "abort":
-        this.abort();
+        this.references.end(step === "abort" || forOthers);
         return;
     }
-  }
-
-  borrowedReplayScratchCapacity(): number {
-    return this.currentReferences().borrowedReplayScratchCapacity();
-  }
-
-  private finishReferences(): void {
-    let failure: unknown;
-    try {
-      this.references?.finishReplay();
-    } catch (error) {
-      failure = error;
-    }
-    for (const activation of this.activations()) {
-      for (const provider of [
-        activation.exceptionProvider,
-        activation.typedReferenceProvider,
-      ]) {
-        try {
-          provider?.clear?.();
-        } catch (error) {
-          failure ??= error;
-        }
-      }
-    }
-    try {
-      this.gcTransit.clear();
-    } catch (error) {
-      failure ??= error;
-    }
-    this.references = null;
-    if (failure !== undefined) throw failure;
-  }
-
-  abort(): void {
-    let failure: unknown;
-    try {
-      this.references?.abort();
-    } catch (error) {
-      failure = error;
-    }
-    for (const activation of this.activations()) {
-      for (const provider of [
-        activation.exceptionProvider,
-        activation.typedReferenceProvider,
-      ]) {
-        try {
-          provider?.abort?.();
-        } catch (error) {
-          failure ??= error;
-        }
-      }
-    }
-    try {
-      this.gcTransit.clear();
-    } catch (error) {
-      failure ??= error;
-    }
-    this.references = null;
-    if (failure !== undefined) throw failure;
   }
 
   clear(): void {
-    this.abort();
+    this.busy = false;
+    this.references.end(true);
     this.registrations.clear();
     this.bootstrapped.clear();
     this.activationTables.clear();
     this.functions.clear();
     this.tableCoordinates = new WeakMap();
     this.staticRoots.clear();
-    this.gcProvenance.clear();
+    this.references.clear();
   }
 
   private requireActivationTable(
@@ -1357,85 +852,7 @@ export class ForkActivationRegistry {
     return entry.table;
   }
 
-  private requireTypedProvider(
-    activationId: number,
-  ): ForkGcCodecProvider & ForkActivationTypedReferenceProvider {
-    const provider = this.getActivation(activationId).typedReferenceProvider;
-    if (
-      !provider
-      || provider.activationId !== activationId
-      || !provider.descriptor
-      || typeof provider.probe !== "function"
-      || typeof provider.encodeSlot !== "function"
-      || typeof provider.allocate !== "function"
-      || typeof provider.fill !== "function"
-    ) {
-      throw new Error(
-        `${this.label}: module activation ${activationId} has no GC codec`,
-      );
-    }
-    return provider as ForkGcCodecProvider & ForkActivationTypedReferenceProvider;
-  }
-
-  private encodeGcObject(value: object): number {
-    this.gcTransit.set(0, value);
-    try {
-      return this.encodeGcFromSlot(-1, 0);
-    } finally {
-      this.gcTransit.clearSlot(0);
-    }
-  }
-
-  private typedReplayOwner() {
-    return {
-      prepareTransit: (maxRecipeId: number): void => {
-        if (maxRecipeId > 0) this.gcTransit.ensureRecipeSlot(maxRecipeId);
-      },
-      publishTransit: (recipeId: number, value: unknown): void => {
-        this.gcTransit.ensureRecipeSlot(recipeId);
-        this.gcTransit.set(recipeId + 1, value);
-      },
-      provider: (activationId: number): ForkGcCodecProvider =>
-        this.requireTypedProvider(activationId),
-      providers: (): readonly ForkGcCodecProvider[] =>
-        this.activations().flatMap(({ activationId, typedReferenceProvider }) => {
-          if (
-            !typedReferenceProvider?.descriptor
-            || typeof typedReferenceProvider.probe !== "function"
-            || typeof typedReferenceProvider.encodeSlot !== "function"
-            || typeof typedReferenceProvider.allocate !== "function"
-            || typeof typedReferenceProvider.fill !== "function"
-          ) {
-            return [];
-          }
-          return [this.requireTypedProvider(activationId)];
-        }),
-      validateExceptionOwner: (activationId: number): void => {
-        const provider = this.getActivation(activationId).exceptionProvider;
-        if (!provider?.materialize) {
-          throw new Error(
-            `${this.label}: activation ${activationId} cannot materialize `
-            + "exception recipes",
-          );
-        }
-      },
-      materializeException: (
-        recipeId: number,
-        activationId: number,
-      ): void => {
-        const provider = this.getActivation(activationId).exceptionProvider;
-        if (!provider?.materialize) {
-          throw new Error(
-            `${this.label}: no exception materializer for activation `
-            + `${activationId}`,
-          );
-        }
-        provider.materialize(recipeId);
-      },
-    };
-  }
-
   private requireIdle(operation: string): void {
-    if (this.references !== null) throw new Error(`${this.label}: cannot ${operation} during a fork`);
+    if (this.busy) throw new Error(`${this.label}: cannot ${operation} during a fork`);
   }
 }

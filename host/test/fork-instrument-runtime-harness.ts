@@ -2,6 +2,7 @@ import { FORK_SAVE_BUFFER_SIZE } from "../src/process-memory";
 import { ForkCoreMachine, type TestMappings } from "./support/fork-core-fixture";
 import {
   buildForkActivationStateImports,
+  type ForkActivationExceptionProvider,
   ForkActivationRegistry,
   forkActivationRegistrationFromInstance,
 } from "../src/fork-activation-registry";
@@ -11,11 +12,9 @@ import {
   buildForkExceptionImports,
   ForkExceptionBroker,
   forkExceptionProviderFromInstance,
-  type ForkExceptionProvider,
 } from "../src/fork-exception-provider";
 import {
   computeForkModuleTemplateIdSync,
-  readForkModuleStateRoot,
 } from "../src/fork-module-state";
 import { ForkProcessContinuationCoordinator } from "../src/fork-process-continuation";
 import { forkResumeSourceFromInstance } from "../src/fork-resume-catalog";
@@ -89,7 +88,7 @@ export class SingleActivationForkRuntime {
 
   private readonly unwindTag = createForkUnwindTag();
   private instance: WebAssembly.Instance | null = null;
-  private exceptionProvider: ForkExceptionProvider | null = null;
+  private exceptionProvider: ForkActivationExceptionProvider | null = null;
   private readonly core: ForkCore;
   private readonly mappings: Mappings;
 
@@ -99,11 +98,7 @@ export class SingleActivationForkRuntime {
     const { memory, label } = options;
     this.mappings = new Mappings(memory, options.refuses ?? (() => false));
     this.core = (machine ??= new ForkCoreMachine()).thread(memory, label, { channel: CHANNEL, mappings: this.mappings });
-    this.registry = new ForkActivationRegistry(
-      memory,
-      `${label}: activation registry`,
-      this.core,
-    );
+    this.registry = new ForkActivationRegistry(`${label}: activation registry`, this.core);
     this.coordinator = new ForkProcessContinuationCoordinator(
       this.core,
       this.registry,
@@ -122,8 +117,8 @@ export class SingleActivationForkRuntime {
       ...buildForkActivationStateImports(0, this.registry),
       ...buildForkExceptionImports({
         activationId: 0,
-        ptrWidth: 4,
         registry: this.registry,
+        core: this.core,
         broker: exceptionBroker,
         provider: () => {
           if (!this.exceptionProvider) {
@@ -143,7 +138,7 @@ export class SingleActivationForkRuntime {
       throw new Error(`${this.options.label}: activation is already registered`);
     }
     this.instance = instance;
-    this.exceptionProvider = forkExceptionProviderFromInstance(0, instance);
+    this.exceptionProvider = forkExceptionProviderFromInstance(instance);
     this.coordinator.registerActivation(
       forkActivationRegistrationFromInstance({
         activationId: 0,
@@ -180,8 +175,7 @@ export class SingleActivationForkRuntime {
   /** Go on in a child of `parent`, whose memory and mappings are a copy of its parent's. */
   attachChild(parent: SingleActivationForkRuntime): void {
     for (const [address, bytes] of parent.mappings.mapped) this.mappings.mapped.set(address, bytes);
-    const stack = this.savedStack();
-    this.coordinator.attachChild({ stack, records: readForkModuleStateRoot(this.options.memory, stack, 4) });
+    this.coordinator.attachChild({ stack: this.savedStack() });
   }
 
   isForkUnwind(value: unknown): boolean {

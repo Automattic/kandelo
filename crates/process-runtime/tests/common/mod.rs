@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use process_runtime::{
-    Error, Export, Forks, Kind, Module, Operation, OutOfBounds, Program, References, Step, Width,
+    Error, Export, Forks, Kind, Make, Module, Operation, OutOfBounds, Program, Reference, References, Source, Step, Width,
 };
 use wasm_posix_shared::Errno;
 
@@ -96,6 +96,11 @@ pub struct Host {
     pub calls: Vec<(u32, Export)>,
     /// Make this call leave the module's state as it was.
     pub broken: Option<Export>,
+    /// What it did to make references again.
+    pub made: Vec<Make>,
+    /// Save this reference with every table, and what was read back.
+    pub references_in_tables: Option<(Source, u32, u32)>,
+    pub found: Vec<Reference>,
 }
 
 pub fn module(id: u32) -> Module {
@@ -114,7 +119,7 @@ impl Host {
     pub fn new(width: Width) -> Self {
         Self {
             memory: Memory::new(), width, instances: BTreeMap::new(), references: Vec::new(),
-            calls: Vec::new(), broken: None,
+            calls: Vec::new(), broken: None, made: Vec::new(), references_in_tables: None, found: Vec::new(),
         }
     }
 
@@ -152,7 +157,14 @@ impl Host {
                 self.memory.read(at, &mut found)?;
                 return Ok((found == identity(module)).into());
             }
-            Step::References(phase) => self.references.push(phase),
+            Step::References(phase) => {
+                self.references.push(phase);
+                while phase == References::Make
+                    && let Some(make) = forks.make_reference(&mut self.memory, 0)?
+                {
+                    self.made.push(make);
+                }
+            }
             Step::AddRecords => {
                 let at = forks.reserve_record(&mut self.memory, Kind::ImportedGlobals, 0, 2, 5)?;
                 self.memory.store(at, b"hello");
@@ -181,6 +193,10 @@ impl Host {
                 }
                 let at = forks.reserve_record(&mut self.memory, Kind::Table, id, 1, 56)?;
                 self.memory.store(at + 4, &forks.changed_pages(id, 1).to_le_bytes());
+                if let Some((source, module, detail)) = self.references_in_tables {
+                    let id = forks.add_reference(&mut self.memory, source, module, detail)?;
+                    self.memory.store(at + 8, &id.to_le_bytes());
+                }
                 forks.commit_record(&mut self.memory, at)?;
                 for ordinal in 0..forks.changed_pages(id, 1) {
                     let page = forks.changed_page(id, 1, ordinal)?;
@@ -205,6 +221,10 @@ impl Host {
                 let at = forks.find_record(&self.memory, Kind::Table, id, 1, 0)?;
                 let mut count = [0; 4];
                 self.memory.read(at + 4, &mut count)?;
+                if self.references_in_tables.is_some() {
+                    let id = self.memory.word(at + 8);
+                    self.found.push(forks.reference(&self.memory, id)?);
+                }
                 for ordinal in 0..u32::from_le_bytes(count) {
                     let at = forks.find_record(&self.memory, Kind::TablePage, id, 1, ordinal)?;
                     let (mut page, mut value) = ([0; 8], [0; 4]);

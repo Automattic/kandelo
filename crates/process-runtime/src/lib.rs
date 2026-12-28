@@ -2,10 +2,11 @@
 //!
 //! An instrumented program saves its own stack: each function on it asks for
 //! room, stores its locals there and returns to its caller. The program's
-//! modules also save their globals and changed tables as records. This crate
-//! hands out that room, remembers in which order the frames of several modules
-//! were saved, and says what the host has to do next, in the parent and in the
-//! child.
+//! modules also save their globals and changed tables as records, and how each
+//! reference to a function, an exception or an object is made again. This
+//! crate hands out that room, remembers in which order the frames of several
+//! modules were saved, and says what the host has to do next, in the parent and
+//! in the child.
 //!
 //! It knows nothing of its host. [`Program`] is all it asks for: the bytes of
 //! the program's memory, and mappings in it. What only an engine can do, such
@@ -41,11 +42,13 @@ mod frames;
 mod list;
 mod order;
 mod records;
+mod references;
 mod sequence;
 mod tables;
 
 pub use forks::{Forks, Frame, MODULES, Module, Phase};
 pub use records::{Kind, Record, RecordCursor, release_records};
+pub use references::{Make, Object, Reference, Source};
 pub use sequence::{Export, Operation, References, Step};
 pub use tables::{RANGES, TABLES};
 
@@ -183,6 +186,18 @@ pub(crate) fn end(at: u64, bytes: u64) -> Result<u64, Error> {
 
 pub(crate) fn round_up(value: u64, to: u64) -> Result<u64, Error> {
     value.checked_next_multiple_of(to).ok_or(fault("a size is out of range", value, to))
+}
+
+/// Copy bytes of the program.
+pub(crate) fn copy(program: &mut impl Program, from: u64, to: u64, bytes: u64) -> Result<(), Error> {
+    let (mut buffer, mut done) = ([0; 128], 0);
+    while done < bytes {
+        let part = &mut buffer[..(bytes - done).min(128) as usize];
+        program.read(end(from, done)?, part)?;
+        program.write(end(to, done)?, part)?;
+        done += part.len() as u64;
+    }
+    Ok(())
 }
 
 /// Map a chunk with room for `bytes`. Returns its address and size.

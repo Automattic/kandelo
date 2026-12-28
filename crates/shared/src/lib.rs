@@ -416,6 +416,12 @@ pub mod fork_core {
     pub const STEP_CHECK_IDENTITY: u32 = 3;
     pub const STEP_REFERENCES: u32 = 4;
     pub const STEP_ADD_RECORDS: u32 = 5;
+
+    // Steps to make a saved reference.
+    pub const MAKE_PUBLISH: u32 = 1;
+    pub const MAKE_ALLOCATE: u32 = 2;
+    pub const MAKE_FILL: u32 = 3;
+    pub const MAKE_EXCEPTION: u32 = 4;
 }
 
 /// The in-thread kernel's entry, `kernel_direct_syscall`: which syscalls the
@@ -3723,7 +3729,10 @@ pub mod abi {
     ///     trace and the counts of system calls are records too.
     /// 167: so are standard input for a program, and what is typed on its
     ///     terminal. The kernel says when there is room for more.
-    pub const HOST_ADAPTER_VERSION: u32 = 167;
+    /// 168: the references of a fork are Rust too. The host adds, defines and
+    ///     loads them (`kernel_fork_core_add_reference` and those after it) and
+    ///     does the steps that make them again.
+    pub const HOST_ADAPTER_VERSION: u32 = 168;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;

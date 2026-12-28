@@ -1316,8 +1316,10 @@ ordinal. The instrumenter no longer creates
 
 Live reference locals, parameters, call operands/results, `call_ref` callees,
 mutable reference globals, typed table entries, and complete exceptions use
-one process-owned KFRV (Kandelo Fork Reference Vectors) recipe transaction
-inside the KFMS (Kandelo Fork Module State) arena copied through linear memory.
+one process-owned KFRV (Kandelo Fork Reference Vectors) list, named by the KFMS
+(Kandelo Fork Module State) arena and copied through linear memory. Only the
+kernel reads and writes the list, so its layout is not part of the program ABI
+([how references are saved](fork-instrumentation.md#how-references-are-saved)).
 Function/static-root catalogs reconstruct fresh instance-local identities;
 typed GC recipes preserve concrete layout, cycles, aliases, and externalized
 views. Materialization also re-registers weak constructor provenance for the
@@ -5535,5 +5537,16 @@ of the record.
 
 `kernel_pipe_write`, `kernel_pipe_close_write`, `kernel_pipe_is_read_open`,
 `kernel_pty_master_write` and `kernel_pty_set_winsize` are gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 168
+
+The references that a program holds when it forks (functions, exceptions,
+objects) are kept by Rust, in the program's memory. The host adds, defines and
+loads them with 19 new functions of the fork core, from
+`kernel_fork_core_open_references` and `kernel_fork_core_add_reference` to
+`kernel_fork_core_make_reference`. In the child, Rust gives the host one step at
+a time to make them again. The host no longer encodes them.
 
 Programs keep ABI 56. Rebuild the kernel and host together.

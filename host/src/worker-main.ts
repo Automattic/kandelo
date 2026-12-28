@@ -28,7 +28,6 @@ import {
   type CentralizedThreadInitMessage,
   type WorkerToHostMessage,
 } from "./worker-protocol";
-import { BorrowedVforkWorkspace } from "./vfork-workspace";
 import {
   createCppExceptionTag,
   createLongjmpTag,
@@ -147,30 +146,15 @@ import {
   buildForkActivationStateImports,
   ForkActivationRegistry,
   forkActivationRegistrationFromInstance,
+  type ForkActivationExceptionProvider,
   type ForkActivationTableReplication,
-  type ForkActivationReferenceReplayImports,
-  type ForkActivationRegistration,
 } from "./fork-activation-registry";
 import {
   buildForkExceptionImports,
   ForkExceptionBroker,
   forkExceptionProviderFromInstance,
   isForkExceptionReraiseImport,
-  readForkExceptionCodecDescriptor,
-  type ForkExceptionReferenceReplayImports,
-  type ForkExceptionProvider,
 } from "./fork-exception-provider";
-import { ForkEarlyChildReferenceProvider } from "./fork-early-reference-provider";
-import {
-  decodeSegmentedForkReferenceTransaction,
-  type DecodedSegmentedForkReferenceTransaction,
-} from "./fork-reference-segments";
-import { FORK_REFERENCE_TRANSACTION_OWNER_ID } from "./fork-reference-transaction";
-import {
-  forkGcCodecProviderFromInstance,
-  readForkGcCodecDescriptor,
-  type ForkGcCodecProvider,
-} from "./fork-gc-codec";
 import { continuationLibraryImports } from "./continuation-library";
 import {
   ForkProcessContinuationCoordinator,
@@ -1112,6 +1096,7 @@ interface ProcessDylinkActivationOwnerOptions {
   readonly forkUnwindTag: WebAssembly.Tag | undefined;
   readonly coordinator: ForkProcessContinuationCoordinator;
   readonly registry: ForkActivationRegistry;
+  readonly core: ForkCore;
   readonly exceptionBroker: ForkExceptionBroker;
   readonly importedStateCapture?: ForkImportedGlobalCapture;
   readonly tableReplication?: ForkActivationTableReplication;
@@ -1122,13 +1107,6 @@ interface ProcessDylinkActivationOwnerOptions {
    * cycle without permitting a side activation to instantiate unplanned.
    */
   readonly importedStatePlanner?: () => ForkImportedGlobalPlanner | null;
-  readonly referenceReplay?: () => ProcessReferenceReplayImports;
-  readonly registerChildReferenceActivation?: (
-    activationId: number,
-    module: WebAssembly.Module,
-    registration: ForkActivationRegistration,
-    typedReferenceProvider: ForkGcCodecProvider,
-  ) => void;
   readonly isForkChild: boolean;
   /** See `DylinkForkActivationOwner.processForks`. */
   readonly processForks: boolean;
@@ -1157,11 +1135,6 @@ interface ProcessDylinkOnDemandResume {
   /** Drop the resume code that crosses program `key`, which was closed. */
   forget(key: string): void;
 }
-
-interface ProcessReferenceReplayImports
-  extends
-    ForkActivationReferenceReplayImports,
-    ForkExceptionReferenceReplayImports {}
 
 /**
  * A side module's fork frame storage, refusing a frame no fork is saving.
@@ -1273,7 +1246,7 @@ function createProcessDylinkActivationOwner(
       let prepared = false;
       let registered = false;
       let released = false;
-      let exceptionProvider: ForkExceptionProvider | null = null;
+      let exceptionProvider: ForkActivationExceptionProvider | null = null;
       let importedStatePreparation: PreparedForkParentActivation | null = null;
       let importedStateRegistered = false;
       let importsWrapped = false;
@@ -1305,13 +1278,12 @@ function createProcessDylinkActivationOwner(
           ...buildForkActivationStateImports(
             activationId,
             options.registry,
-            options.referenceReplay,
             options.tableReplication,
           ),
           ...buildForkExceptionImports({
             activationId,
-            ptrWidth: options.ptrWidth,
             registry: options.registry,
+            core: options.core,
             broker: options.exceptionBroker,
             provider: () => {
               if (!exceptionProvider) {
@@ -1321,7 +1293,6 @@ function createProcessDylinkActivationOwner(
               }
               return exceptionProvider;
             },
-            referenceReplay: options.referenceReplay,
             onFailure: options.importFailures.trap,
           }),
         }, isForkExceptionReraiseImport),
@@ -1416,23 +1387,13 @@ function createProcessDylinkActivationOwner(
             importedStatePreparation = null;
             importedStateRegistered = true;
           }
-          exceptionProvider = forkExceptionProviderFromInstance(
-            activationId,
-            instance,
-            options.importFailures.trap,
-          );
-          const typedReferenceProvider = forkGcCodecProviderFromInstance(
-            activationId,
-            request.module,
-            instance,
-          );
+          exceptionProvider = forkExceptionProviderFromInstance(instance, options.importFailures.trap);
           const registration = forkActivationRegistrationFromInstance({
             activationId,
             module: request.module,
             instance,
             templateId,
             exceptionProvider,
-            typedReferenceProvider,
           });
           options.coordinator.registerActivation(
             registration,
@@ -1453,12 +1414,6 @@ function createProcessDylinkActivationOwner(
           prepared = false;
           if (childPlanner) {
             childPlanner.registerInstance(activationId, instance);
-            options.registerChildReferenceActivation?.(
-              activationId,
-              request.module,
-              registration,
-              typedReferenceProvider,
-            );
           }
           if (replaying && !restoreSnapshot) {
             const threadBootstrap =
@@ -4165,23 +4120,13 @@ export async function centralizedWorkerMain(
           "owner control address",
         )
       : channelOffset - FORK_BUF_SIZE;
-    const borrowedWorkspace = borrowedForkChild
-      ? new BorrowedVforkWorkspace(
-          physicalMemory,
-          {
-            scratchAddress: requiredBorrowedNumber(
-              initData.forkScratchAddr,
-              "scratch address",
-            ),
-            scratchBytes: requiredBorrowedNumber(
-              initData.forkScratchBytes,
-              "scratch bytes",
-              true,
-            ),
-          },
-          `pid=${pid}: borrowed vfork workspace`,
-        )
-      : null;
+    /** A vfork child's own memory for the code that makes its references. */
+    const borrowedScratch = borrowedForkChild
+      ? {
+          address: requiredBorrowedNumber(initData.forkScratchAddr, "scratch address"),
+          bytes: requiredBorrowedNumber(initData.forkScratchBytes, "scratch bytes", true),
+        }
+      : undefined;
     /** A vfork child's own memory for the modules' globals. The rest of the saved stack is its parent's. */
     const borrowedPrefix = borrowedForkChild
       ? {
@@ -4221,55 +4166,18 @@ export async function centralizedWorkerMain(
           fork: () => kernelImports.kernel_fork(Number(forkMode)),
         });
 
-      // WHY: the borrowed workspace's one scratch page is sized for replaying
-      // the parent's capture. After that replay a vfork child that forks
-      // captures its own references, so its scratch comes from its own
-      // mappings like any process's.
-      let borrowedReplayAttached = false;
       const forkCore = new ForkCore(
         memory, ptrWidth, channelOffset, () => requireThreadKernel(directKernel), `pid=${pid}`,
       );
-      const activationRegistry = new ForkActivationRegistry(
-        memory,
-        `pid=${pid}: fork activations`,
-        forkCore,
-        (size) => borrowedWorkspace && !borrowedReplayAttached
-          ? borrowedWorkspace.allocateScratch(size)
-          : continuationMmap(
-              memory,
-              channelOffset,
-              size,
-              `pid=${pid}: reference scratch`,
-              grouped?.wait32,
-            ),
-        (addr, size) => {
-          if (borrowedWorkspace?.ownsScratch(addr)) {
-            borrowedWorkspace.deallocateScratch(addr, size);
-            return;
-          }
-          continuationMunmap(
-            memory,
-            channelOffset,
-            addr,
-            size,
-            `pid=${pid}: reference scratch`,
-            grouped?.wait32,
-          );
-        },
-      );
+      const activationRegistry = new ForkActivationRegistry(`pid=${pid}: fork activations`, forkCore);
       // Every process instance, including a freshly reconstructed child, owns
       // the provenance manifest for any fork it may issue later.
       const importedStateCapture = new ForkImportedGlobalCapture(
         `pid=${pid}: imported activation state`,
       );
       let importedStatePlanner: ForkImportedGlobalPlanner | null = null;
-      let earlyChildReferences: ForkEarlyChildReferenceProvider | null = null;
-      let decodedChildReferences: DecodedSegmentedForkReferenceTransaction | null =
-        null;
       let childDylinkState: DylinkForkState | null = null;
       let childDylinkReplayed = false;
-      const referenceReplay = (): ProcessReferenceReplayImports =>
-        earlyChildReferences ?? activationRegistry.currentReferences();
       const processContinuation = new ForkProcessContinuationCoordinator(
         forkCore,
         activationRegistry,
@@ -4307,70 +4215,8 @@ export async function centralizedWorkerMain(
       const exceptionBroker = new ForkExceptionBroker(
         activationRegistry,
         `pid=${pid}: exception broker`,
-        () => earlyChildReferences ?? activationRegistry.currentReferences(),
       );
-      let mainExceptionProvider: ForkExceptionProvider | null = null;
-      const registerChildReferenceActivation = (
-        activationId: number,
-        activationModule: WebAssembly.Module,
-        registration: ForkActivationRegistration,
-        typedReferenceProvider: ForkGcCodecProvider,
-      ): void => {
-        const early = earlyChildReferences;
-        if (!early) {
-          throw new Error(
-            `pid=${pid}: child activation ${activationId} registered ` +
-              "outside early reference reconstruction",
-          );
-        }
-        if (
-          registration.activationId !== activationId ||
-          typedReferenceProvider.activationId !== activationId
-        ) {
-          throw new Error(
-            `pid=${pid}: child activation ${activationId} provider coordinate mismatch`,
-          );
-        }
-        // Parse against this exact compiled module before publishing any
-        // provider. ForkEarlyChildReferenceProvider compares the resulting
-        // descriptor to the pre-instantiation declaration.
-        readForkGcCodecDescriptor(activationModule);
-        // WHY: these catalogs contain fresh-instance identities. Register the
-        // activation only after the full registry has harvested static roots,
-        // but before a later module's immutable import getter can request one.
-        early.registerActivation({
-          activationId,
-          functions: {
-            decode(ordinal) {
-              if (
-                !Number.isInteger(ordinal) ||
-                ordinal < 0 ||
-                ordinal >= registration.functionCatalog.length
-              ) {
-                throw new RangeError(
-                  `pid=${pid}: function recipe ${activationId}:` +
-                    `${String(ordinal)} is out of bounds`,
-                );
-              }
-              const value = registration.functionCatalog.get(ordinal);
-              if (typeof value !== "function") {
-                throw new TypeError(
-                  `pid=${pid}: function recipe ${activationId}:${ordinal} ` +
-                    "did not resolve to a function",
-                );
-              }
-              return value as CallableFunction;
-            },
-          },
-          staticRoots: {
-            decode: (ordinal) =>
-              activationRegistry.decodeStaticRoot(activationId, ordinal),
-          },
-          typed: typedReferenceProvider,
-          exceptions: registration.exceptionProvider,
-        });
-      };
-
+      let mainExceptionProvider: ForkActivationExceptionProvider | null = null;
       const readProcessLaunchRoot = (): number => {
         if (borrowedForkChild) return forkBufAddr;
         const view = processDataView(memory);
@@ -4558,15 +4404,12 @@ export async function centralizedWorkerMain(
             coordinator: processContinuation,
             importFailures,
             registry: activationRegistry,
+            core: forkCore,
             exceptionBroker,
             importedStateCapture,
             tableReplication: tableReplicationImports,
             importedStatePlanner: initData.isForkChild
               ? () => importedStatePlanner
-              : undefined,
-            referenceReplay,
-            registerChildReferenceActivation: initData.isForkChild
-              ? registerChildReferenceActivation
               : undefined,
             isForkChild: Boolean(initData.isForkChild),
             invokeProcessFork: () => {
@@ -4657,11 +4500,9 @@ export async function centralizedWorkerMain(
           dlopenSupport.resetForkChildLock();
         }
         childDylinkState = dlopenSupport.readForkState();
+        // A module's imports may need some of them before every module exists.
+        forkCore.openReferences(childRecords, borrowedScratch);
         const records = forkCore.records(childRecords);
-        decodedChildReferences = decodeSegmentedForkReferenceTransaction(
-          records,
-          FORK_REFERENCE_TRANSACTION_OWNER_ID,
-        );
         const modules = new Map<number, WebAssembly.Module>([[0, module]]);
         for (const library of childDylinkState.libraries) {
           if (library.activationId === undefined) continue;
@@ -4681,56 +4522,10 @@ export async function centralizedWorkerMain(
           else registerLibraryReflection(activationModule, libraryOf(library.moduleBytes, facts.loader));
           modules.set(library.activationId, activationModule);
         }
-        const declarations = [...modules]
-          .sort(([left], [right]) => left - right)
-          .map(([activationId, activationModule]) => ({
-            activationId,
-            gcDescriptor: readForkGcCodecDescriptor(activationModule),
-            exceptionDescriptor:
-              readForkExceptionCodecDescriptor(activationModule),
-          }));
-        earlyChildReferences = new ForkEarlyChildReferenceProvider({
-          records,
-          transaction: decodedChildReferences,
-          declarations,
-          transit: {
-            prepare: (maxRecipeId) =>
-              activationRegistry.prepareEarlyGcTransit(maxRecipeId),
-            publish: (recipeId, value) =>
-              activationRegistry.publishEarlyGcTransit(recipeId, value),
-            read: (recipeId) => activationRegistry.readEarlyGcTransit(recipeId),
-            abort: () => activationRegistry.abortEarlyGcTransit(),
-          },
-          memory,
-          allocateScratch: (size) => borrowedWorkspace
-            ? borrowedWorkspace.allocateScratch(size)
-            : continuationMmap(
-                memory,
-                channelOffset,
-                size,
-                `pid=${pid}: early reference scratch`,
-                grouped?.wait32,
-              ),
-          deallocateScratch: (addr, size) => {
-            if (borrowedWorkspace) {
-              borrowedWorkspace.deallocateScratch(addr, size);
-              return;
-            }
-            continuationMunmap(
-              memory,
-              channelOffset,
-              addr,
-              size,
-              `pid=${pid}: early reference scratch`,
-              grouped?.wait32,
-            );
-          },
-          label: `pid=${pid}: early child references`,
-        });
         importedStatePlanner = new ForkImportedGlobalPlanner(
           records,
           modules,
-          earlyChildReferences,
+          activationRegistry.references,
           `pid=${pid}: child imported activation state`,
         );
         const archivedOrder = [
@@ -4767,13 +4562,12 @@ export async function centralizedWorkerMain(
         ...buildForkActivationStateImports(
           0,
           activationRegistry,
-          referenceReplay,
           tableReplicationImports,
         ),
         ...buildForkExceptionImports({
           activationId: 0,
-          ptrWidth,
           registry: activationRegistry,
+          core: forkCore,
           broker: exceptionBroker,
           onFailure: importFailures.trap,
           provider: () => {
@@ -4784,7 +4578,6 @@ export async function centralizedWorkerMain(
             }
             return mainExceptionProvider;
           },
-          referenceReplay,
         }),
       };
       const importObject = buildImportObject(
@@ -4868,34 +4661,19 @@ export async function centralizedWorkerMain(
         noteProcessMemoryInstance(instance);
       } catch (error) {
         mainImportedStatePreparation?.abort();
-        if (earlyChildReferences) {
-          try {
-            earlyChildReferences.abort();
-          } catch {
-            // Preserve the instantiation failure. No replay can proceed, and
-            // the outer process teardown still clears registered providers.
-          }
-          earlyChildReferences = null;
-        }
         importedStatePlanner?.clear();
         throw error;
       }
       processInstance = instance;
       grouped?.bind(instance, initData.isForkChild ? 0 : 1);
       mainImportedStatePreparation?.complete(instance);
-      mainExceptionProvider = forkExceptionProviderFromInstance(0, instance, importFailures.trap);
-      const mainTypedReferenceProvider = forkGcCodecProviderFromInstance(
-        0,
-        module,
-        instance,
-      );
+      mainExceptionProvider = forkExceptionProviderFromInstance(instance, importFailures.trap);
       const mainRegistration = forkActivationRegistrationFromInstance({
         activationId: 0,
         module,
         instance,
         templateId: mainTemplateId,
         exceptionProvider: mainExceptionProvider,
-        typedReferenceProvider: mainTypedReferenceProvider,
       });
       processContinuation.registerActivation(
         mainRegistration,
@@ -4903,14 +4681,6 @@ export async function centralizedWorkerMain(
         resumesOnDemand ? undefined : forkResumeSourceFromInstance(module, instance),
       );
       importedStatePlanner?.registerInstance(0, instance);
-      if (initData.isForkChild) {
-        registerChildReferenceActivation(
-          0,
-          module,
-          mainRegistration,
-          mainTypedReferenceProvider,
-        );
-      }
       if (!initData.isForkChild) {
         try {
           // Registration harvests static roots before bootstrap consumes the
@@ -4957,28 +4727,15 @@ export async function centralizedWorkerMain(
             }`,
           );
         }
-        if (!importedStatePlanner || !earlyChildReferences) {
+        if (!importedStatePlanner) {
           throw new Error(
             `pid=${pid}: fork child lost its pre-instantiation reference plan`,
           );
         }
-        const early = earlyChildReferences;
         processContinuation.attachChild({
           stack: inheritedLaunchRoot,
-          records: childRecords,
           own: borrowedPrefix,
-          decoded: decodedChildReferences ?? undefined,
-          adopt: () => {
-            early.adoptInto(activationRegistry.currentReferences());
-            earlyChildReferences = null;
-          },
         });
-        if (borrowedWorkspace) {
-          activationRegistry.currentReferences().releaseIdleScratch();
-          borrowedWorkspace.assertAttachComplete();
-          borrowedReplayAttached = true;
-        }
-        decodedChildReferences = null;
         importedStatePlanner.clear();
         importedStatePlanner = null;
         forkResult = 0;
@@ -6111,28 +5868,7 @@ export async function centralizedThreadWorkerMain(
       memory, ptrWidth, channelOffset, () => requireThreadKernel(threadDirectKernel), `pid=${pid} tid=${tid}`,
     );
     const threadActivationRegistry = hasForkInstrumentation
-      ? new ForkActivationRegistry(
-          memory,
-          `pid=${pid} tid=${tid}: fork activations`,
-          threadForkCore,
-          (size) =>
-            continuationMmap(
-              memory,
-              channelOffset,
-              size,
-              `pid=${pid} tid=${tid}: reference scratch`,
-              grouped?.wait32,
-            ),
-          (addr, size) =>
-            continuationMunmap(
-              memory,
-              channelOffset,
-              addr,
-              size,
-              `pid=${pid} tid=${tid}: reference scratch`,
-              grouped?.wait32,
-            ),
-        )
+      ? new ForkActivationRegistry(`pid=${pid} tid=${tid}: fork activations`, threadForkCore)
       : null;
     const threadImportedStateCapture = threadActivationRegistry
       ? new ForkImportedGlobalCapture(
@@ -6152,7 +5888,7 @@ export async function centralizedThreadWorkerMain(
           `pid=${pid} tid=${tid}: exception broker`,
         )
       : null;
-    let threadExceptionProvider: ForkExceptionProvider | null = null;
+    let threadExceptionProvider: ForkActivationExceptionProvider | null = null;
     threadProcessContinuation?.prepareActivation(0);
     const processArchiveHeadOffset =
       ptrWidth === 8 ? DLOPEN_HEAD_OFFSET_WASM64 : DLOPEN_HEAD_OFFSET_WASM32;
@@ -6391,6 +6127,7 @@ export async function centralizedThreadWorkerMain(
             coordinator: threadProcessContinuation,
             importFailures,
             registry: threadActivationRegistry,
+            core: threadForkCore,
             exceptionBroker: threadExceptionBroker,
             importedStateCapture: threadImportedStateCapture ?? undefined,
             tableReplication: threadTableReplicationImports,
@@ -6482,13 +6219,12 @@ export async function centralizedThreadWorkerMain(
             ...buildForkActivationStateImports(
               0,
               threadActivationRegistry,
-              undefined,
               threadTableReplicationImports,
             ),
             ...buildForkExceptionImports({
               activationId: 0,
-              ptrWidth,
               registry: threadActivationRegistry,
+              core: threadForkCore,
               broker: threadExceptionBroker,
               onFailure: importFailures.trap,
               provider: () => {
@@ -6596,7 +6332,7 @@ export async function centralizedThreadWorkerMain(
           `pid=${pid} tid=${tid}: fork module is missing thread bootstrap`,
         );
       }
-      threadExceptionProvider = forkExceptionProviderFromInstance(0, instance, importFailures.trap);
+      threadExceptionProvider = forkExceptionProviderFromInstance(instance, importFailures.trap);
       threadProcessContinuation.registerActivation(
         forkActivationRegistrationFromInstance({
           activationId: 0,

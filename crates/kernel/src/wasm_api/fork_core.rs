@@ -16,7 +16,8 @@ use super::direct::{Bkl, DirectThread, current_thread, on_shared_stack, on_stack
 use super::*;
 use wasm_posix_shared::fork_core as abi;
 use process_runtime::{
-    Error, Fault, Forks, Frame, Kind, Module, Operation, OutOfBounds, Program, RecordCursor, Step, Width, release_records,
+    Error, Fault, Forks, Frame, Kind, Make, Module, Object, Operation, OutOfBounds, Program, RecordCursor, Source, Step,
+    Width, release_records,
 };
 
 #[link(wasm_import_module = "env")]
@@ -32,10 +33,12 @@ unsafe extern "C" {
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Report {
-    /// The next step (`abi::STEP_*`), or the kind of the listed record.
+    /// The next step (`abi::STEP_*`, `abi::MAKE_*`), or the kind of the listed
+    /// record.
     kind: u32,
     module: u32,
-    /// What to do with references, or the record's owner.
+    /// What to do with references, the number of the one to make, or the
+    /// record's owner.
     detail: u32,
     /// The name of the export to call, or why the program cannot go on: UTF-8
     /// in kernel memory.
@@ -56,7 +59,7 @@ impl Report {
 }
 
 const BLOCK_BYTES: usize = 32 * 1024;
-const STATE_BYTES: usize = 24 * 1024;
+const STATE_BYTES: usize = 24 * 1024 + 512;
 
 /// All that the kernel keeps for the forks of one thread.
 ///
@@ -384,4 +387,151 @@ pub extern "C" fn kernel_fork_core_set_saves_table(module: u32, owner: u32, save
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_fork_core_share_table(module: u32, owner: u32, source: u32, source_owner: u32) -> i64 {
     with(|forks, _, _, _| forks.share_table((module, owner), (source, source_owner)).map(|()| 0))
+}
+
+// References (`process_runtime::Forks`). `values` is an address in the program
+// and a size.
+
+/// `source` is a `process_runtime::Source`.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_fork_core_add_reference(source: u32, module: u32, detail: u32) -> i64 {
+    with(|forks, memory, _, _| {
+        let source = Source::new(source).ok_or(Error::Errno(Errno::EINVAL))?;
+        Ok(forks.add_reference(memory, source, module, detail)?.into())
+    })
+}
+
+/// The source of a reference in bits 60 to 62, its module in bits 32 to 59,
+/// and its detail below.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_fork_core_reference(id: u32) -> i64 {
+    with(|forks, memory, _, _| {
+        let found = forks.reference(memory, id)?;
+        Ok(u64::from(found.source as u32) << 60 | u64::from(found.module) << 32 | u64::from(found.detail))
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_fork_core_begin_list(length: u32) -> i64 {
+    with(|forks, memory, _, _| Ok(forks.begin_list(memory, length)?.into()))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_fork_core_append_to_list(list: u32, id: u32) -> i64 {
+    with(|forks, memory, _, _| forks.append_to_list(memory, list, id).map(|()| 0))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_fork_core_finish_list(list: u32) -> i64 {
+    with(|forks, memory, _, _| Ok(forks.finish_list(memory, list)?.into()))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_fork_core_in_list(list: u32, index: u32) -> i64 {
+    with(|forks, memory, _, _| Ok(forks.in_list(memory, list, index)?.into()))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_fork_core_has_layouts(module: u32) -> i64 {
+    with(|forks, memory, _, _| Ok(forks.has_layouts(memory, module)?.into()))
+}
+
+/// Where the host writes the layouts of a module's objects.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_fork_core_add_layouts(module: u32, bytes: u32) -> i64 {
+    with(|forks, memory, _, _| forks.add_layouts(memory, module, bytes))
+}
+
+/// `made_layout` is 0 for an object that can be made from its contents.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_fork_core_define_object(
+    id: u32, module: u32, ty: u32, layout: u32, array: u32, values: u64, bytes: u32, references: u32,
+    made_layout: u32, made_low: u64, made_high: u64, made_references: u32,
+) -> i64 {
+    with(|forks, memory, _, _| {
+        let made = (made_layout != 0).then_some((made_layout, [made_low, made_high], made_references));
+        let object = Object { module, ty, layout, array: array != 0, values: (values, bytes), references, made };
+        forks.define_object(memory, id, &object).map(|()| 0)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_fork_core_value_bytes(id: u32, module: u32, layout: u32) -> i64 {
+    with(|forks, memory, _, _| Ok(forks.value_bytes(memory, id, module, layout)?.into()))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_fork_core_load_object(
+    id: u32, module: u32, ty: u32, layout: u32, array: u32, values: u64, bytes: u32,
+) -> i64 {
+    with(|forks, memory, _, _| {
+        Ok(forks.load_object(memory, id, module, (ty, layout), array != 0, (values, bytes))?.into())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_fork_core_define_exception(
+    id: u32, module: u32, tag: u32, layout: u32, values: u64, bytes: u32, ids: u64, count: u32,
+) -> i64 {
+    with(|forks, memory, _, _| {
+        forks.define_exception(memory, id, (module, tag, layout), (values, bytes), (ids, count)).map(|()| 0)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_fork_core_load_exception(
+    id: u32, module: u32, tag: u32, layout: u32, values: u64, bytes: u32, ids: u64, count: u32,
+) -> i64 {
+    with(|forks, memory, _, _| {
+        forks.load_exception(memory, id, (module, tag, layout), (values, bytes), (ids, count)).map(|()| 0)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_fork_core_exception_index(id: u32) -> i64 {
+    with(|forks, memory, _, _| Ok(forks.exception_index(memory, id)?.into()))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_fork_core_take_scratch(bytes: u64) -> i64 {
+    with(|forks, memory, _, _| forks.take_scratch(memory, bytes))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_fork_core_give_back_scratch(at: u64, bytes: u64) -> i64 {
+    with(|forks, memory, _, _| forks.give_back_scratch(memory, at, bytes).map(|()| 0))
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_fork_core_scratch_bytes() -> i64 {
+    with(|forks, _, _, _| forks.scratch_bytes())
+}
+
+/// A child reads the references among the records at `records` before its
+/// modules exist. For a `vfork` child `borrowed` is 1, and it has scratch
+/// memory at `own`.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_fork_core_open_references(records: u64, borrowed: u32, own: u64, own_bytes: u64) -> i64 {
+    with(|forks, memory, _, _| {
+        forks.open_references(memory, records, (borrowed != 0).then_some((own, own_bytes))).map(|()| 0)
+    })
+}
+
+/// Put in the report what the host does next to make the reference `root`, or
+/// all of them for 0, and return 1; or return 0 if there is nothing left.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_fork_core_make_reference(root: u32) -> i64 {
+    with(|forks, memory, report, _| {
+        let Some(make) = forks.make_reference(memory, root)? else { return Ok(0) };
+        (report.kind, report.module, report.detail) = match make {
+            Make::Publish { module, ordinal, id } => {
+                report.at = ordinal.into();
+                (abi::MAKE_PUBLISH, module, id)
+            }
+            Make::Allocate { module, id } => (abi::MAKE_ALLOCATE, module, id),
+            Make::Fill { module, id } => (abi::MAKE_FILL, module, id),
+            Make::Exception { module, id } => (abi::MAKE_EXCEPTION, module, id),
+        };
+        Ok(1)
+    })
 }

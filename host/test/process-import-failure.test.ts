@@ -29,5 +29,5 @@ it("reports a platform failure even with an exit retirement marker", async () =>
 
 it("keeps a deliberate replay catchable and traps a missing recipe", () => {
   expect(runExceptionReplayGuest(1)).toEqual({ caught: true });
-  expect(runExceptionReplayGuest(2)).toEqual({ trapped: true, diagnostic: "unknown exception recipe 2" });
+  expect(runExceptionReplayGuest(2)).toEqual({ trapped: true, diagnostic: "test broker: fork reference 2 is not an exception" });
 });

@@ -206,8 +206,18 @@ fn size_of(contents: u64) -> Result<u64, Error> {
     Ok(size)
 }
 
-/// Unmap the records that begin at `root`.
+/// Unmap the records that begin at `root`, and the references they name.
 pub fn release_records(program: &mut impl Program, width: Width, root: u64) -> Result<(), Error> {
+    let mut cursor = RecordCursor::new(width, root);
+    while let Some(record) = cursor.next(program)? {
+        if record.kind == Kind::References {
+            crate::references::release(program, width, (record.at, record.bytes))?;
+        }
+    }
+    release_chunks(program, width, root)
+}
+
+fn release_chunks(program: &mut impl Program, width: Width, root: u64) -> Result<(), Error> {
     let mut chunk = Some(Chunk::read(program, width, root, root)?);
     while let Some(here) = chunk {
         chunk = here.next(program, width, root)?;
@@ -453,7 +463,7 @@ impl Records {
         let spare = self.release_spare(program);
         let old = core::mem::replace(self, Self::new(self.width));
         if old.root != 0 && old.owned {
-            release_records(program, old.width, old.root)?;
+            release_chunks(program, old.width, old.root)?;
         }
         spare
     }

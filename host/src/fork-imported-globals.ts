@@ -62,27 +62,9 @@ interface TableCoordinate {
   readonly imported: boolean;
 }
 
-/**
- * Early child-side view of the process reference transaction.
- *
- * This interface is intentionally smaller than the replay transaction. The
- * loader needs only raw immutable import values and their owning activation;
- * ordinary global/table/frame restore still uses the full transaction after
- * every activation is registered.
- */
+/** What a child uses to make a reference that its parent's module imported. */
 export interface ForkImportedReferenceProvider {
-  ownerActivation(recipeId: number, typeCode: number): number | null;
-  /**
-   * Complete activation closure needed to materialize a typed recipe.
-   *
-   * A GC aggregate may be owned by one activation while its constructor or
-   * fields depend on codecs/catalogs from several earlier activations. The
-   * direct owner alone is therefore insufficient for child instantiation
-   * ordering. Scalar/funcref-only providers may omit this and retain the
-   * direct-owner behavior.
-   */
-  activationDependencies?(recipeId: number, typeCode: number): number[];
-  materialize(recipeId: number, typeCode: number): unknown;
+  materialize(id: number, typeCode: number): unknown;
 }
 
 export interface PreparedForkParentActivation {
@@ -835,30 +817,8 @@ export class ForkImportedGlobalPlanner {
         case ForkImportedGlobalBindingKind.ActivationGlobal:
           dependency = binding.sourceActivation;
           break;
-        case ForkImportedGlobalBindingKind.RawReference: {
-          const closure = this.references.activationDependencies?.(
-            binding.recipeId,
-            binding.typeCode,
-          );
-          if (closure) {
-            for (const activationDependency of closure) {
-              if (activationDependency === activationId) continue;
-              if (!this.activations.has(activationDependency)) {
-                throw new Error(
-                  `${this.label}: activation ${activationId} depends on missing `
-                  + `provider activation ${activationDependency}`,
-                );
-              }
-              dependencies.add(activationDependency);
-            }
-            break;
-          }
-          dependency = this.references.ownerActivation(
-            binding.recipeId,
-            binding.typeCode,
-          );
-          break;
-        }
+        // Making a reference fails by itself if a module that it needs is not there.
+        case ForkImportedGlobalBindingKind.RawReference:
         case ForkImportedGlobalBindingKind.BaseImport:
         case ForkImportedGlobalBindingKind.RawNumber:
         case ForkImportedGlobalBindingKind.RawBigInt:
