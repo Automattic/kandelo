@@ -37,7 +37,7 @@ const FORBIDDEN_WORKER_MEMBERS = new Set([
 // the worker as a `CentralizedKernelWorker` parameter it uses only through
 // public ingress: `configureRootfsOverlayFromImage` calls
 // `configureRootfsOverlay`, `prepareProcessPty` sets up and subscribes
-// to a PTY through its public operations `setupPty`, `ptySetWinsize` and
+// to a PTY through its public operations `setupPty`, `askMachine` and
 // `onPtyOutput`. The declaration check keeps these helpers where both entries
 // share them.
 const REVIEWED_KERNEL_WORKER_HELPERS = new Set([

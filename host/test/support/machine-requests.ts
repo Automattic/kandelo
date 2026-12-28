@@ -54,6 +54,12 @@ export async function forkCount(worker: CentralizedKernelWorker, pid: number): P
   return BigInt(new AnswerReader(joinPieces(await worker.askMachine(MACHINE_REQUEST.forkCount, "", [pid]))).number());
 }
 
+/** Give a program standard input, and with `last` its end. Resolves once the
+ * program's pipe has taken all of it. */
+export async function giveInput(worker: CentralizedKernelWorker, pid: number, data: Uint8Array, last = false) {
+  await worker.askMachine(MACHINE_REQUEST.giveInput, "", [pid, data.byteLength, last ? 1 : 0], data);
+}
+
 /** Resolves false if there is no such process. */
 export function signalProcess(worker: CentralizedKernelWorker, pid: number, signum: number): Promise<boolean> {
   return worker.askMachine(MACHINE_REQUEST.signal, "", [pid, signum]).then(() => true, (error: unknown) => {

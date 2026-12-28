@@ -2140,24 +2140,16 @@ pub extern "C" fn kernel_create_process_with_stdio(
     }
 }
 
-/// Make fd 0 of `pid` the read end of a new kernel pipe for host-supplied
-/// stdin and return the pipe index, or a negative errno (`-ESRCH` for an
-/// unknown pid).
-///
-/// The host holds the pipe's write end: it writes stdin bytes with
-/// `kernel_pipe_write` as the pipe has space and releases the write end with
-/// `kernel_pipe_close_write`, after which readers see end-of-file. fd 0 is an
-/// ordinary open file description, so it is shared across fork, dup, and
-/// exec with one read position (see
-/// `runtime_core::process_table::ProcessTable::install_host_stdin_pipe`).
+/// Make descriptor 0 of `pid` the read end of a new pipe, which the owner of
+/// the machine fills (`machine_request_wire::KIND_GIVE_INPUT`). It is an
+/// ordinary open file description, so it is shared across fork, dup and exec
+/// with one read position. Returns 0 or a negative errno.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_install_host_stdin_pipe(pid: u32) -> i32 {
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let mut host = WasmHostIO;
-    match table.install_host_stdin_pipe(pid, &mut host) {
-        Ok(pipe_idx) => pipe_idx as i32,
-        Err(e) => -(e as i32),
-    }
+    unit_to_i32(table.install_host_stdin_pipe(pid, &mut WasmHostIO).map(|pipe| {
+        crate::host_input::with(|input| input.attach(table, pid, pipe));
+    }))
 }
 
 /// Enable (nonzero) or disable (zero) in-kernel tmpfs authority over the scratch
@@ -3162,7 +3154,9 @@ fn publish_process_exit(pid: u32) {
 /// Returns 0 on success, -ESRCH if pid not found.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_remove_process(pid: u32) -> i32 {
-    remove_process_and_cleanup(pid)
+    let removed = remove_process_and_cleanup(pid);
+    give_up_input(pid);
+    removed
 }
 
 /// Reap a wait-consumed process from the process table.
@@ -14431,74 +14425,6 @@ pub extern "C" fn kernel_inject_datagram(
     )
 }
 
-/// Write data from kernel memory into a pipe buffer.
-/// Returns number of bytes written, or negative errno.
-///
-/// `pid` is ignored for ABI compatibility; `pipe_idx` addresses the global
-/// pipe table.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_pipe_write(
-    _pid: u32,
-    pipe_idx: u32,
-    buf_ptr: *const u8,
-    buf_len: u32,
-) -> i32 {
-    let buf = unsafe { slice::from_raw_parts(buf_ptr, buf_len as usize) };
-    let pipe_table = unsafe { crate::pipe::global_pipe_table() };
-    let pipe = match pipe_table.get_mut(pipe_idx as usize) {
-        Some(p) => p,
-        None => return -(Errno::EBADF as i32),
-    };
-    match pipe.try_write(buf) {
-        Ok(written) => written as i32,
-        Err(error) => -(error as i32),
-    }
-}
-
-/// Close the write end of a pipe buffer (signals EOF to the reader).
-/// Returns 0 on success, negative errno on error.
-///
-/// `pid` is ignored for ABI compatibility; `pipe_idx` addresses the global
-/// pipe table.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_pipe_close_write(_pid: u32, pipe_idx: u32) -> i32 {
-    {
-        let pipe_table = unsafe { crate::pipe::global_pipe_table() };
-        let pipe = match pipe_table.get_mut(pipe_idx as usize) {
-            Some(p) => p,
-            None => return -(Errno::EBADF as i32),
-        };
-        pipe.close_write_end();
-        // free_if_closed also collects ancillary queues whose only remaining
-        // readers are themselves in flight.
-        pipe_table.free_if_closed(pipe_idx as usize);
-    }
-    // WHY: collection can recursively drop SCM_RIGHTS even though closing a
-    // write end does not directly consume a message. Re-enter resource tables
-    // only after the pipe-table borrow above has ended.
-    finish_machine_scm_rights_cleanup_if_pending();
-    0
-}
-
-/// Check if a pipe accepts writes through a real reader or TCP discard sink.
-/// Returns 1 if open, 0 if closed, negative errno on error.
-///
-/// `pid` is ignored for ABI compatibility; `pipe_idx` addresses the global
-/// pipe table.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_pipe_is_read_open(_pid: u32, pipe_idx: u32) -> i32 {
-    let pipe_table = unsafe { crate::pipe::global_pipe_table() };
-    let pipe = match pipe_table.get(pipe_idx as usize) {
-        Some(p) => p,
-        None => return -(Errno::EBADF as i32),
-    };
-    if pipe.is_read_end_open() {
-        1
-    } else {
-        0
-    }
-}
-
 /// The `index`-th fd watched by a live epoll registration of `pid` (across
 /// all its epoll instances), or -1 past the end. A parked epoll_wait
 /// registers targeted wakeups on these fds; the host reads them from the
@@ -14732,6 +14658,7 @@ pub extern "C" fn kernel_pty_create(pid: u32) -> i32 {
         // Set controlling terminal
         pty.terminal.session_id = pid as i32;
         pty.terminal.foreground_pgid = pid as i32;
+        pty.started_with = pid;
     }
 
     // Create a PtySlave OFD. host_handle stores pty_idx for the kernel's
@@ -14798,22 +14725,6 @@ pub extern "C" fn kernel_pty_create(pid: u32) -> i32 {
     pty_idx as i32
 }
 
-/// Write data from the host (master side) to a PTY's input, processing
-/// it through the line discipline. Returns bytes consumed.
-///
-/// If ISIG is enabled and a signal character is received (Ctrl-C, Ctrl-\,
-/// Ctrl-Z), the corresponding signal is raised on the foreground process group.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_pty_master_write(pty_idx: u32, buf_ptr: *const u8, buf_len: u32) -> i32 {
-    let data = unsafe { core::slice::from_raw_parts(buf_ptr, buf_len as usize) };
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    // The host is responsible for calling scheduleWakeBlockedRetries().
-    match table.write_pty_input(pty_idx as usize, data) {
-        Ok(()) => buf_len as i32,
-        Err(error) => -(error as i32),
-    }
-}
-
 /// Read data from the PTY output buffer (master side reads slave's output).
 /// Returns bytes read, or 0 if the output buffer is empty.
 #[unsafe(no_mangle)]
@@ -14825,23 +14736,6 @@ pub extern "C" fn kernel_pty_master_read(pty_idx: u32, buf_ptr: *mut u8, buf_len
 
     let buf = unsafe { core::slice::from_raw_parts_mut(buf_ptr, buf_len as usize) };
     pty.master_read(buf) as i32
-}
-
-/// Set the window size of a PTY and send SIGWINCH to the foreground process group.
-/// Returns 0 on success, negative errno on failure.
-///
-/// SIGWINCH is only raised when the new dimensions differ from the stored
-/// dimensions. POSIX SIGWINCH semantics are "on actual size change", and
-/// raising it on no-op calls would mid-render-interrupt TUIs that subscribe
-/// to it (ink/blessed re-render on 'resize'), corrupting cursor accounting.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_pty_set_winsize(pty_idx: u32, rows: u32, cols: u32) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    match table.set_pty_winsize(pty_idx as usize, rows as u16, cols as u16, &mut WasmHostIO) {
-        Ok(()) => 0,
-        Err(error) => -(error as i32),
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -14986,6 +14880,13 @@ pub extern "C" fn kernel_syscall_history(pid: u32, out_ptr: *mut u8, out_len: u3
 pub extern "C" fn kernel_process_detached(pid: u32) {
     shared_memory::give_up(pid);
     crate::syscall_trace::forget_process(pid);
+    give_up_input(pid);
+}
+
+/// Process `pid` reads its standard input no more. Its children may.
+fn give_up_input(pid: u32) {
+    crate::host_input::with(|input| input.process_ended(pid));
+    finish_machine_scm_rights_cleanup_if_pending();
 }
 
 /// Re-decide parked waits and queue the records their outcomes produce.

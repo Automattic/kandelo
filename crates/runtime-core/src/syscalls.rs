@@ -36040,7 +36040,7 @@ pub(crate) mod tests {
             assert!(pipes.get(pipe_idx).unwrap().has_ancillary());
             assert!(!crate::pipe::has_deferred_in_flight_releases());
 
-            // This mirrors kernel_pipe_close_write. Its free_if_closed sweep,
+            // This mirrors the end of a program's input. Its free_if_closed sweep,
             // not close_write_end itself, discovers the unreachable cycle.
             pipes.get_mut(pipe_idx).unwrap().close_write_end();
             pipes.free_if_closed(pipe_idx);

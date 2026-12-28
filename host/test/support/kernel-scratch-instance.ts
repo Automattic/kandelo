@@ -238,24 +238,16 @@ function signatures(
       parameters: [i32],
       result: i64,
     },
+    kernel_machine_request: {
+      parameters: [i32, i32, pointer, i32],
+      result: i32,
+    },
     kernel_kms_last_frame_us: {
       parameters: [i32],
       result: i64,
     },
     kernel_pipe2: {
       parameters: [i32, pointer, i32],
-      result: i32,
-    },
-    kernel_pipe_close_write: {
-      parameters: [i32, i32],
-      result: i32,
-    },
-    kernel_pipe_is_read_open: {
-      parameters: [i32, i32],
-      result: i32,
-    },
-    kernel_pipe_write: {
-      parameters: [i32, i32, pointer, i32],
       result: i32,
     },
     kernel_pcm_claim_transport: {
@@ -321,10 +313,6 @@ function signatures(
       result: i32,
     },
     kernel_pty_master_read: {
-      parameters: [i32, pointer, i32],
-      result: i32,
-    },
-    kernel_pty_master_write: {
       parameters: [i32, pointer, i32],
       result: i32,
     },

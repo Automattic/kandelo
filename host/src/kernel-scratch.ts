@@ -94,7 +94,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_memory_group_storage_snapshot",
   "kernel_memory_group_task_receipt",
   "kernel_pipe2",
-  "kernel_pipe_write",
   "kernel_poll",
   "kernel_process_attach_exe_handle",
   "kernel_memory_group_launch_create",
@@ -102,7 +101,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_process_attach_exe_path",
   "kernel_process_metadata_stage",
   "kernel_pty_master_read",
-  "kernel_pty_master_write",
   "kernel_recv",
   "kernel_resolve_data",
   "kernel_rootfs_set_foreign_mount_roots",
@@ -272,7 +270,6 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_launch_first":
     case "kernel_process_attach_exe_path":
     case "kernel_pty_master_read":
-    case "kernel_pty_master_write":
     case "kernel_recv":
     case "kernel_send":
     case "kernel_set_cwd":
@@ -282,7 +279,6 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_exec_request_resolve_image":
     case "kernel_exec_target_content_identity":
     case "kernel_ioctl":
-    case "kernel_pipe_write":
     case "kernel_process_attach_exe_handle":
     case "kernel_tcsetattr":
       return REQUIRED_POINTER_2;
@@ -376,7 +372,6 @@ function isKernelScratchExportName(
     case "kernel_kgpu_drain":
     case "kernel_kgpu_readback":
     case "kernel_pipe2":
-    case "kernel_pipe_write":
     case "kernel_poll":
     case "kernel_process_attach_exe_handle":
     case "kernel_memory_group_launch_create":
@@ -384,7 +379,6 @@ function isKernelScratchExportName(
     case "kernel_process_attach_exe_path":
     case "kernel_process_metadata_stage":
     case "kernel_pty_master_read":
-    case "kernel_pty_master_write":
     case "kernel_recv":
     case "kernel_disk_name":
     case "kernel_resolve_data":

@@ -126,12 +126,6 @@ export interface DiskStorageMessage {
   left: DiskStorage;
 }
 
-export interface AppendStdinDataMessage {
-  type: "append_stdin_data";
-  pid: number;
-  data: Uint8Array;
-}
-
 export interface DestroyMessage {
   type: "destroy";
   requestId: number;
@@ -146,25 +140,6 @@ export interface DestroyMessage {
 export interface ExportRootfsImageMessage {
   type: "export_rootfs_image";
   requestId: number;
-}
-
-export interface PtyResizeMessage {
-  type: "pty_resize";
-  pid: number;
-  rows: number;
-  cols: number;
-}
-
-export interface PtyWriteMessage {
-  type: "pty_write";
-  pid: number;
-  data: Uint8Array;
-}
-
-export interface SetStdinDataMessage {
-  type: "set_stdin_data";
-  pid: number;
-  data: Uint8Array;
 }
 
 export interface TerminateProcessMessage {
@@ -378,10 +353,6 @@ export type SharedToWorker =
   | ExportRootfsImageMessage
   | ClipboardOfferMessage
   | ClipboardGuestWaitMessage
-  | AppendStdinDataMessage
-  | SetStdinDataMessage
-  | PtyWriteMessage
-  | PtyResizeMessage
   | DestroyMessage
   | GetMemoryGroupUsageRequestMessage
   | GetStorageMetadataMemoryUsageRequestMessage

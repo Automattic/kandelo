@@ -1550,17 +1550,6 @@ export class CentralizedKernelWorker {
     number,
     { count: number; totalTimeMs: number }
   > | null = PROFILING ? new Map() : null;
-  /**
-   * Host-supplied stdin. fd 0 of a spawned (non-PTY) process is the read end
-   * of a kernel pipe whose write end the host owns, so a forked child shares
-   * the parent's stdin and read offset as POSIX requires. The pipe is bounded;
-   * `pending` holds bytes it has not accepted yet, fed as readers drain it.
-   * Keyed by pipe, because the pipe outlives the process that created it.
-   */
-  #hostStdinPipes = new Map<
-    number,
-    { pending: Uint8Array[]; closeWhenDrained: boolean }
-  >();
   /** The host's requests to servers in the machine, by the kernel's number. */
   readonly #httpRequests = new Map<number, {
     port: number;
@@ -1573,10 +1562,6 @@ export class CentralizedKernelWorker {
     received: Uint8Array[];
     receivedBytes: number;
   }>();
-  /** pid → its host stdin pipe; only routes setStdinData/appendStdinData. */
-  #hostStdinPipeByPid = new Map<number, number>();
-  /** Pids whose host stdin was fully delivered and its write end closed. */
-  #hostStdinDelivered = new Set<number>();
   /** The ports on which programs listen, and the server of each that is open
    * on the computer. The kernel says which (`onNetPort`). */
   readonly #listeningPorts = new Map<number, { server?: import("net").Server; address?: string }>();
@@ -3186,8 +3171,9 @@ export class CentralizedKernelWorker {
     return { length, imageSha256 };
   }
 
-  /** Whoever waits for more of an answer, by the number of the request. */
-  readonly #machineAnswers = new Map<number, MachineAnswerListener>();
+  /** The requests that go on, by their numbers: whoever waits for more of the
+   * answer, and what the kernel has not yet taken of the record. */
+  readonly #machineAnswers = new Map<number, { listener: MachineAnswerListener; unsent?: Uint8Array }>();
   #ownMachineRequests = 0;
 
   /**
@@ -3196,7 +3182,8 @@ export class CentralizedKernelWorker {
    */
   machineRequest(id: number, record: Uint8Array, listener: MachineAnswerListener): void {
     this.#runOrDeferKernelEntry("machine request", (entry) => {
-      this.#takeMachineAnswerWithinKernelEntry(id, listener, entry, record);
+      this.#machineAnswers.set(id, { listener, unsent: record });
+      this.#goOnWithMachineRequestWithinKernelEntry(id, entry, true);
       return undefined;
     });
   }
@@ -3224,42 +3211,47 @@ export class CentralizedKernelWorker {
     });
   }
 
-  /** Take what there is of an answer. A notice says when there is more. */
-  #takeMachineAnswerWithinKernelEntry(
-    id: number, listener: MachineAnswerListener, entry: KernelWorkerEntryContext, record?: Uint8Array,
-  ): void {
+  /**
+   * Hand the kernel what is left of a request, and take what there is of its
+   * answer. A notice says when it goes on: then the kernel is asked first
+   * (`send` is false), and returns 0 if it can take more of the record.
+   */
+  #goOnWithMachineRequestWithinKernelEntry(id: number, entry: KernelWorkerEntryContext, send = false): void {
+    const request = this.#machineAnswers.get(id);
+    if (request === undefined) return;
     const pieces: Uint8Array<ArrayBuffer>[] = [];
     let end: number | undefined;
     const region = this.#requireMainScratchRegion();
     const { capacity } = region;
     region.withLease((lease) => {
-      let result: number | undefined;
-      // The kernel returns 0 as long as it needs more of the record.
-      for (let at = 0; record !== undefined && at < record.byteLength && !result; at += capacity) {
-        const length = Math.min(capacity, record.byteLength - at);
-        lease.copyFrom(record, 0, at, length);
-        result = this.#invokeEntryScratchExport(entry, lease, "kernel_machine_request",
-          [id, length, lease.exportPointer(0, capacity), capacity]);
-      }
       for (;;) {
-        result ??= this.#invokeEntryScratchExport(entry, lease, "kernel_machine_answer",
-          [id, lease.exportPointer(0, capacity), capacity]);
+        const piece = send ? request.unsent?.subarray(0, capacity) : undefined;
+        let result: number;
+        if (piece === undefined) {
+          result = this.#invokeEntryScratchExport(entry, lease, "kernel_machine_answer",
+            [id, lease.exportPointer(0, capacity), capacity]);
+        } else {
+          lease.copyFrom(piece, 0, 0, piece.byteLength);
+          result = this.#invokeEntryScratchExport(entry, lease, "kernel_machine_request",
+            [id, piece.byteLength, lease.exportPointer(0, capacity), capacity]);
+          const { unsent } = request;
+          request.unsent = unsent!.byteLength > capacity ? unsent!.subarray(capacity) : undefined;
+        }
         if (result < 0) {
           if (result !== -EAGAIN) end = -result;
           return;
         }
+        send = true;
         const count = result & ~MACHINE_REQUEST_WIRE.last;
         if (count > 0) pieces.push(lease.copyOut(0, count));
         if (count !== result) {
           end = 0;
           return;
         }
-        result = undefined;
       }
     });
-    if (end === undefined) this.#machineAnswers.set(id, listener);
-    else this.#machineAnswers.delete(id);
-    if (pieces.length > 0 || end !== undefined) entry.deferObserverEffect(() => { listener(pieces, end); });
+    if (end !== undefined) this.#machineAnswers.delete(id);
+    if (pieces.length > 0 || end !== undefined) entry.deferObserverEffect(() => { request.listener(pieces, end); });
   }
 
   /** Read a file of the machine for this Worker, or null if there is none. */
@@ -3389,17 +3381,7 @@ export class CentralizedKernelWorker {
     this.#kernelMemory = runtimeAccess.memory();
     // In-thread kernels: direct syscalls ring this Worker only while it
     // holds requests their wake records could settle.
-    // Interest covers parked channel requests and host stdin pipes the
-    // pump still has bytes (or a pending close) for: the pump resumes only
-    // on a pipe-writable record, so a direct read that drains such a pipe
-    // must not have that record discarded.
-    runtimeAccess.setDirectHostInterest(() => {
-      if (this.activeChannelRequests.size > 0) return true;
-      for (const state of this.#hostStdinPipes.values()) {
-        if (state.pending.length > 0 || state.closeWhenDrained) return true;
-      }
-      return false;
-    }, () => this.#requestKernelWaitSettle());
+    runtimeAccess.setDirectHostInterest(() => this.activeChannelRequests.size > 0, () => this.#requestKernelWaitSettle());
     if (this.#kernelInstance === null || this.#kernelMemory === null) {
       throw new Error("kernel initialization did not publish its runtime");
     }
@@ -4824,44 +4806,22 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Give `pid` host-supplied stdin: replace its fd 0 with the read end of a
-   * kernel pipe whose write end the host owns. Call once, at spawn, before
-   * the program runs, for processes whose stdin is not a PTY.
+   * Give `pid` a pipe as its standard input, which the requests of the
+   * computer's owner fill (`MACHINE_REQUEST.giveInput`). Call once, at spawn,
+   * before the program runs, for processes whose stdin is not a PTY.
    */
   installHostStdinPipe(pid: number): void {
-    this.#runOrDeferKernelEntry(
-      `host stdin pipe install pid=${pid}`,
-      (entry) => {
-        const install = this.#kernelInstanceForEntry(entry).exports
-          .kernel_install_host_stdin_pipe as (pid: number) => number;
-        const pipeIdx = install(pid);
-        if (!Number.isSafeInteger(pipeIdx) || pipeIdx < 0) {
-          // WHY not throw: a throw inside a kernel entry is fatal to the whole
-          // kernel. A failed install (no such pid, pipe table exhausted) is a
-          // per-process outcome: the process keeps host handle 0 as stdin,
-          // which reads as end-of-file.
-          console.warn(
-            `[kernel-worker] could not give pid ${pid} host stdin ` +
-              `(kernel_install_host_stdin_pipe returned ${pipeIdx}); ` +
-              "its stdin reads as end-of-file",
-          );
-          return undefined;
-        }
-        this.#hostStdinPipes.set(pipeIdx, { pending: [], closeWhenDrained: false });
-        this.#hostStdinPipeByPid.set(pid, pipeIdx);
-        this.#hostStdinDelivered.delete(pid);
-        return undefined;
-      },
-    );
-  }
-
-  /**
-   * Provide the whole of a process's stdin: the bytes are written into its
-   * stdin pipe and the write end is closed, so readers see end-of-file once
-   * they have read them.
-   */
-  setStdinData(pid: number, data: Uint8Array): void {
-    this.#queueHostStdin(pid, data, true, "finite stdin data");
+    this.#runOrDeferKernelEntry(`host stdin pipe install pid=${pid}`, (entry) => {
+      const install = this.#kernelInstanceForEntry(entry).exports.kernel_install_host_stdin_pipe as (pid: number) => number;
+      const result = install(pid);
+      // WHY not throw: a throw inside a kernel entry is fatal to the whole
+      // kernel. A failed install (no such pid, pipe table exhausted) concerns
+      // one process, which keeps host handle 0 as stdin: end-of-file.
+      if (result !== 0) {
+        console.warn(`[kernel-worker] could not give pid ${pid} host stdin (errno ${-result}); it reads as end-of-file`);
+      }
+      return undefined;
+    });
   }
 
   /**
@@ -4895,168 +4855,6 @@ export class CentralizedKernelWorker {
     observer: (pid: number, port: number) => void,
   ): void {
     this.networkListenObserver = observer;
-  }
-
-  /**
-   * Append bytes to a process's stdin without closing it. Used for
-   * interactive input that arrives incrementally; blocked readers wake as
-   * soon as the bytes reach the pipe.
-   */
-  appendStdinData(pid: number, data: Uint8Array): void {
-    this.#queueHostStdin(pid, data, false, "incremental stdin data");
-  }
-
-  /**
-   * Whether the host has delivered every byte of `pid`'s stdin into its pipe
-   * and closed the write end. Bytes may still sit in the pipe for a reader;
-   * the host no longer owns them, and once the write end is closed the pipe
-   * index can be reclaimed, so the host does not query it afterwards.
-   */
-  isStdinConsumed(pid: number): boolean {
-    return this.#hostStdinDelivered.has(pid);
-  }
-
-  #queueHostStdin(
-    pid: number,
-    data: Uint8Array,
-    close: boolean,
-    label: string,
-  ): void {
-    const owned = new Uint8Array(plainUint8Array(data, label));
-    this.#runOrDeferKernelEntry(
-      `${label} pid=${pid}`,
-      (entry) => {
-        const pipeIdx = this.#hostStdinPipeForPid(pid, entry);
-        const state = pipeIdx === undefined
-          ? undefined
-          : this.#hostStdinPipes.get(pipeIdx);
-        if (pipeIdx === undefined || state === undefined) {
-          // Nothing can read these bytes: the process uses a PTY, closed or
-          // replaced fd 0 until no reader remained, its stdin was already
-          // closed with setStdinData, or it (and every ancestor) exited. Like
-          // a write to a pipe with no reader, the bytes are discarded. This is
-          // an ordinary outcome of host input racing a process's lifetime
-          // (a keypress arriving just after exit), never a kernel fault: a
-          // throw here would latch the kernel entry gate as fatal.
-          this.#warnHostStdinDropped(pid, owned.byteLength);
-          return undefined;
-        }
-        if (owned.byteLength > 0) state.pending.push(owned);
-        if (close) state.closeWhenDrained = true;
-        this.#pumpHostStdin(pipeIdx, entry);
-        return undefined;
-      },
-    );
-  }
-
-  /**
-   * The host stdin pipe that input addressed to `pid` should go to: the pid's
-   * own, or else the nearest ancestor's. A forked child that inherited fd 0
-   * reads its parent's pipe (framebuffer demos address keyboard input to
-   * whichever descendant owns the display), so the first resolution through
-   * an ancestor is cached for later input. A pid whose own pipe was closed
-   * resolves to nothing rather than to an ancestor's stream. Kernel task IDs
-   * are never reused, so a cached route cannot reach an unrelated process.
-   */
-  #hostStdinPipeForPid(
-    pid: number,
-    entry: KernelWorkerEntryContext,
-  ): number | undefined {
-    const own = this.#hostStdinPipeByPid.get(pid);
-    if (own !== undefined) return own;
-    if (this.#hostStdinDelivered.has(pid)) return undefined;
-    let ancestor = this.getParentPid(pid, entry);
-    for (let depth = 0; ancestor !== undefined && depth < 64; depth++) {
-      if (this.#hostStdinDelivered.has(ancestor)) return undefined;
-      const inherited = this.#hostStdinPipeByPid.get(ancestor);
-      if (inherited !== undefined) {
-        this.#hostStdinPipeByPid.set(pid, inherited);
-        return inherited;
-      }
-      ancestor = this.getParentPid(ancestor, entry);
-    }
-    return undefined;
-  }
-
-  /** Report discarded host stdin once per pid, not once per keypress. */
-  #hostStdinDropWarned = new Set<number>();
-  #warnHostStdinDropped(pid: number, byteLength: number): void {
-    if (this.#hostStdinDropWarned.has(pid)) return;
-    this.#hostStdinDropWarned.add(pid);
-    console.warn(
-      `[kernel-worker] discarding ${byteLength} byte(s) of host stdin for pid ` +
-        `${pid}: no open host stdin reaches it (later discards for this pid ` +
-        "are not reported)",
-    );
-  }
-
-  /**
-   * Move queued stdin bytes into the pipe until it is full, close the write
-   * end once everything is delivered (setStdinData), and wake readers. Runs
-   * again whenever the kernel reports the pipe writable.
-   */
-  #pumpHostStdin(pipeIdx: number, entry: KernelWorkerEntryContext): void {
-    const state = this.#hostStdinPipes.get(pipeIdx);
-    if (!state) return;
-    if (!this.#pipeReadOpenWithinKernelEntry(pipeIdx, entry)) {
-      // Every reader closed fd 0 or exited: nothing can read these bytes.
-      this.#closeHostStdinPipe(pipeIdx, entry);
-      return;
-    }
-    let wrote = false;
-    while (state.pending.length > 0) {
-      const chunk = state.pending[0]!;
-      const n = this.writePipeChunked(0, pipeIdx, chunk, entry);
-      if (n > 0) wrote = true;
-      if (n >= chunk.byteLength) {
-        state.pending.shift();
-      } else {
-        state.pending[0] = chunk.subarray(n);
-        break;
-      }
-    }
-    let closed = false;
-    if (state.pending.length === 0 && state.closeWhenDrained) {
-      this.#closeHostStdinPipe(pipeIdx, entry);
-      closed = true;
-    }
-    if (wrote || closed) {
-      entry.deferProtocolEffect(() => {
-        return undefined;
-      });
-    }
-  }
-
-  #closeHostStdinPipe(pipeIdx: number, entry: KernelWorkerEntryContext): void {
-    this.#hostStdinPipes.delete(pipeIdx);
-    for (const [pid, idx] of this.#hostStdinPipeByPid) {
-      if (idx !== pipeIdx) continue;
-      this.#hostStdinPipeByPid.delete(pid);
-      this.#hostStdinDelivered.add(pid);
-    }
-    this.#closePipeWriteWithinKernelEntry(pipeIdx, entry);
-  }
-
-  /**
-   * The process that owned a host stdin pipe exited. Children that inherited
-   * fd 0 may still read it, so keep feeding the pipe while it has readers;
-   * release it now only if none remain.
-   */
-  #releaseHostStdinForExitedProcess(
-    pid: number,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    const pipeIdx = this.#hostStdinPipeByPid.get(pid);
-    if (pipeIdx === undefined) return;
-    // Keep the pid's route while the pipe lives: a child that inherited fd 0
-    // may still read it, and input addressed to the exited pid (or resolved
-    // through it by a descendant) still belongs to that stream.
-    if (
-      this.#hostStdinPipes.has(pipeIdx)
-      && !this.#pipeReadOpenWithinKernelEntry(pipeIdx, entry)
-    ) {
-      this.#closeHostStdinPipe(pipeIdx, entry);
-    }
   }
 
   // ── PTY management ──
@@ -5103,73 +4901,6 @@ export class CentralizedKernelWorker {
       this.activePtyIndices.add(ptyIdx);
     }
     return ptyIdx;
-  }
-
-  /**
-   * Write data to a PTY master (host → line discipline → slave).
-   * Wakes any process blocked on reading the slave side.
-   */
-  ptyMasterWrite(ptyIdx: number, data: Uint8Array): void {
-    const exactData = plainUint8Array(data, "PTY input");
-    const input = this.#kernelEntryGate.mayDeferVoidIngress
-      ? new Uint8Array(exactData)
-      : exactData;
-    this.#runOrDeferKernelEntry(
-      "PTY input chunks",
-      (entry) => {
-        this.#writePtyMasterChunks(ptyIdx, input, entry);
-        // WHY: ISIG queues signals in Rust just like kill/timer ingress.
-        // A kernel-parked sleep has no host retry to wake below; consume the
-        // kernel's completion event now, rather than waiting for its deadline.
-        // The scratch lease used for input has already been released.
-        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-        return undefined;
-      },
-    );
-    // WHY: the output observer and readiness wake run only after the scoped
-    // read is complete. A fresh FIFO entry keeps them ordered after all input
-    // chunks without leaving any scoped authority live during the callback.
-    this.#queuePtyOutputDrain(ptyIdx, true);
-  }
-
-  #writePtyMasterChunks(
-    ptyIdx: number,
-    exactData: Uint8Array,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    const kernelPtyMasterWrite = entry.instance.exports.kernel_pty_master_write as
-      ((ptyIdx: number, bufPtr: KernelPointer, bufLen: number) => number) | undefined;
-    if (!kernelPtyMasterWrite) return;
-    const scratch = this.#requireMainScratchRegion();
-    scratch.withLease((lease) => {
-      let offset = 0;
-      while (offset < exactData.byteLength) {
-        const chunkLength = Math.min(
-          exactData.byteLength - offset,
-          scratch.capacity,
-        );
-        lease.copyFrom(exactData, 0, offset, chunkLength);
-        const written = this.#invokeEntryScratchExport(
-          entry,
-          lease,
-          "kernel_pty_master_write",
-          [
-            ptyIdx,
-            lease.exportPointer(0, chunkLength),
-            chunkLength,
-          ],
-        );
-        if (!Number.isSafeInteger(written) || written > chunkLength) {
-          throw new KernelScratchError(
-            "kernel PTY write exceeded its staged input",
-            EIO,
-          );
-        }
-        if (written <= 0) break;
-        offset += written;
-        if (written < chunkLength) break;
-      }
-    });
   }
 
   /**
@@ -5230,37 +4961,6 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Resize a PTY and send SIGWINCH to the foreground process group.
-   */
-  ptySetWinsize(ptyIdx: number, rows: number, cols: number): void {
-    this.#runOrDeferKernelEntry(
-      "PTY resize",
-      (entry) => {
-        this.#ptySetWinsizeWithinKernelEntry(
-          ptyIdx,
-          rows,
-          cols,
-          entry,
-        );
-        return undefined;
-      },
-    );
-  }
-
-  #ptySetWinsizeWithinKernelEntry(
-    ptyIdx: number,
-    rows: number,
-    cols: number,
-    kernelEntry: KernelWorkerEntryContext,
-  ): void {
-    const kernelPtySetWinsize = kernelEntry.instance.exports
-      .kernel_pty_set_winsize as
-      ((ptyIdx: number, rows: number, cols: number) => number) | undefined;
-    if (!kernelPtySetWinsize) return;
-    kernelPtySetWinsize(ptyIdx, rows, cols);
-  }
-
-  /**
    * Register a callback for PTY output data.
    */
   onPtyOutput(ptyIdx: number, callback: (data: Uint8Array) => void): void {
@@ -5268,7 +4968,7 @@ export class CentralizedKernelWorker {
     this.#queuePtyOutputDrain(ptyIdx);
   }
 
-  #queuePtyOutputDrain(ptyIdx: number, wakeSlaveReader = false): void {
+  #queuePtyOutputDrain(ptyIdx: number): void {
     this.#runOrDeferKernelEntry(
       "PTY output drain",
       (entry) => {
@@ -5535,7 +5235,6 @@ export class CentralizedKernelWorker {
     this.#removeFromKernelProcessTableWithinKernelEntry(pid, entry);
 
     this.processes.delete(pid);
-    this.#releaseHostStdinForExitedProcess(pid, entry);
 
     // Clean up PTY state
     const ptyIdx = this.ptyIndexByPid.get(pid);
@@ -5615,7 +5314,6 @@ export class CentralizedKernelWorker {
     const detached = this.#kernelInstanceForEntry(entry).exports.kernel_process_detached as (pid: number) => void;
     detached(pid);
     this.processes.delete(pid);
-    this.#releaseHostStdinForExitedProcess(pid, entry);
     // Clean up network listeners/endpoints for this process.
     this.#cleanupProcessNetworkWithinKernelEntry(pid, entry);
     return true;
@@ -9423,13 +9121,6 @@ export class CentralizedKernelWorker {
         this.#resumeGroupedChannels(wakeIdx, entry);
         this.#wakeParentForSigchld(this.getParentPid(wakeIdx, entry), entry);
       }
-
-      if (wakeType & WAKEUP_EVENT_TYPES.writable) {
-        // A reader drained (or closed) a host stdin pipe: feed it more.
-        if (this.#hostStdinPipes.has(wakeIdx)) {
-          this.#pumpHostStdin(wakeIdx, entry);
-        }
-      }
     }
 
     if (needDeviceNotices) this.#drainDeviceNoticesWithinKernelEntry(entry);
@@ -11348,8 +11039,7 @@ export class CentralizedKernelWorker {
         } else if (kind === kinds.machineRequest) {
           entry.deferProtocolEffect(() => {
             this.#runOrDeferKernelEntry("machine request progress", (next) => {
-              const listener = this.#machineAnswers.get(id);
-              if (listener !== undefined) this.#takeMachineAnswerWithinKernelEntry(id, listener, next);
+              this.#goOnWithMachineRequestWithinKernelEntry(id, next);
               return undefined;
             });
             return undefined;
@@ -11832,6 +11522,8 @@ export class CentralizedKernelWorker {
     setImmediate(() => {
       this.#kernelWaitSettleScheduled = false;
       this.#runOrDeferKernelEntry("kernel wait settle", (entry) => {
+        // A terminal echoes what is typed.
+        this.drainAllPtyOutputs(entry);
         this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
         return undefined;
       });
@@ -12567,76 +12259,6 @@ export class CentralizedKernelWorker {
     this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
     if (end instanceof Error) request.reject(end);
     else request.resolve(end);
-  }
-
-  private writePipeChunked(
-    pid: number,
-    pipeIdx: number,
-    data: Uint8Array,
-    entry: KernelWorkerEntryContext,
-  ): number {
-    const exactData = plainUint8Array(data, "kernel pipe input");
-    const scratch = this.#requireTcpScratchRegion();
-    let written = 0;
-    while (written < exactData.byteLength) {
-      const chunk = Math.min(
-        exactData.byteLength - written,
-        scratch.capacity,
-      );
-      const n = scratch.withLease((lease) => {
-        lease.copyFrom(exactData, 0, written, chunk);
-        return this.#invokeEntryScratchExport(
-          entry,
-          lease,
-          "kernel_pipe_write",
-          [
-            pid,
-            pipeIdx,
-            lease.exportPointer(0, chunk),
-            chunk,
-          ],
-        );
-      });
-      if (!Number.isSafeInteger(n) || n < 0 || n > chunk) {
-        throw new Error(
-          `kernel returned invalid host-owned pipe write result ${String(n)}`,
-        );
-      }
-      if (n === 0) break;
-      written += n;
-    }
-    return written;
-  }
-
-  #closePipeWriteWithinKernelEntry(
-    pipeIdx: number,
-    entry: KernelWorkerEntryContext,
-  ): void {
-    const result = (
-      entry.instance.exports.kernel_pipe_close_write as
-        (pid: number, pipeIdx: number) => number
-    )(0, pipeIdx);
-    if (result < 0) {
-      throw new Error(
-        `kernel lost pipe write reference ${pipeIdx}: ${result}`,
-      );
-    }
-  }
-
-  #pipeReadOpenWithinKernelEntry(
-    pipeIdx: number,
-    entry: KernelWorkerEntryContext,
-  ): boolean {
-    const result = (
-      entry.instance.exports.kernel_pipe_is_read_open as
-        (pid: number, pipeIdx: number) => number
-    )(0, pipeIdx);
-    if (result !== 0 && result !== 1) {
-      throw new Error(
-        `kernel returned invalid read-open state for ${pipeIdx}: ${result}`,
-      );
-    }
-    return result === 1;
   }
 
   /** Connect the embedder, over `stream`, to the server on `port`. */

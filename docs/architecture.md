@@ -4594,8 +4594,8 @@ go to the page as they are, and the page reads them. `kernel_machine_request_end
 ends a request whose answer nobody wants any more.
 
 The bytes to write follow the name. A record that is longer than the host's
-buffer goes to the kernel in several calls of `kernel_machine_request` with
-nothing in between. A copy of the filesystem for an image is one kernel call,
+buffer goes to the kernel in several calls of `kernel_machine_request`, each
+after the one before was taken. For a file there is nothing in between. A copy of the filesystem for an image is one kernel call,
 so it has all or nothing of such a write. The page decides whether a saved
 computer must have a change on its disk before the answer.
 
@@ -4604,7 +4604,8 @@ over, so Rust checks each field of a record and refuses what it does not know.
 
 These requests are in this form: to read, change and watch files, to list the
 processes, look at one and send it a signal, and for the trace and the counts of
-system calls. The other requests still are messages of their own (`kernel-protocol-shared.ts`) with an export each.
+system calls, to give a program standard input, to type into its terminal and
+to resize that. The other requests still are messages of their own (`kernel-protocol-shared.ts`) with an export each.
 
 `NodeKernelHost` and `BrowserKernel` have a common base, `MachineHost`
 (`machine-host.ts`). A request that both hosts serve belongs there. The two
@@ -4613,6 +4614,22 @@ handle what one platform alone has, such as framebuffers and audio in a browser
 or native ports on Node.js. The kernel Worker's side is alike: `machineRequests`
 (`machine-requests.ts`) has a table of the requests that both hosts serve, and
 each Worker entry handles only its own.
+
+### Input from the machine's owner
+
+Descriptor 0 of a program that the owner starts without a terminal is a pipe,
+whose write end the kernel keeps (`runtime_core::host_input`). A request with
+input names a process; the input goes to that process's pipe, or to that of the
+nearest parent that has one, because a child inherits descriptor 0. A pipe has
+a bound, so a request with more than fits waits until a program has read: the
+kernel then keeps at most one piece of the record, and the host the rest.
+Requests for one pipe are served in the order in which they came. The last one
+can say that the input ends there. If nobody reads the pipe any more, the answer
+is `EPIPE`.
+
+What is typed goes to the terminal with which the process was started, and all
+of it is taken at once. The answer is `ESRCH` if the process has ended or has no
+such terminal.
 
 ### Inspection of the live filesystem
 

@@ -688,21 +688,45 @@ export abstract class MachineHost<Own extends { type: string }> {
 
   /** Give a process more to read from its standard input, which stays open. */
   appendStdinData(pid: number, data: Uint8Array): void {
-    this.sendToWorker({ type: "append_stdin_data", pid, data });
+    this.#giveInput(pid, data, false);
   }
 
   /** Give a process all of its standard input: it ends after these bytes. */
   setStdinData(pid: number, data: Uint8Array): void {
-    this.sendToWorker({ type: "set_stdin_data", pid, data });
+    this.#giveInput(pid, data, true);
+  }
+
+  #giveInput(pid: number, data: Uint8Array, last: boolean): void {
+    this.#tellKernel("standard input", MACHINE_REQUEST.giveInput, [pid, data.byteLength, last ? 1 : 0], data);
   }
 
   /** Type into the terminal of a process. */
   ptyWrite(pid: number, data: Uint8Array): void {
-    this.sendToWorker({ type: "pty_write", pid, data });
+    this.#tellKernel("terminal input", MACHINE_REQUEST.type, [pid, data.byteLength], data);
   }
 
   ptyResize(pid: number, rows: number, cols: number): void {
-    this.sendToWorker({ type: "pty_resize", pid, rows, cols });
+    this.#tellKernel("terminal size", MACHINE_REQUEST.resizeTerminal, [pid, rows, cols]);
+  }
+
+  /** Processes for which input was thrown away, and the page was told so. */
+  readonly #inputDropped = new Set<number>();
+
+  /** Send a request about the process whose number is the first of `values`,
+   * and go on. It may end meanwhile: a key can come just after that. */
+  #tellKernel(what: string, kind: number, values: readonly number[], body?: Uint8Array): void {
+    if (this.kernelFatalError !== null) throw this.kernelFatalError;
+    this.#askKernel(what, kind, "", values, body).catch((error: unknown) => {
+      if (isGone(error)) return;
+      const pid = values[0]!;
+      if (error instanceof MachineRequestError && error.errno === ERRNO.EPIPE) {
+        if (this.#inputDropped.has(pid)) return;
+        this.#inputDropped.add(pid);
+        console.warn(`[${this.hostName}] nobody reads the standard input of process ${pid}; later input for it is not reported`);
+      } else if (!this.shuttingDown && this.kernelFatalError === null) {
+        console.warn(`[${this.hostName}] ${what} for process ${pid} failed:`, error);
+      }
+    });
   }
 
   /** Pass events at the host's keyboard and pointer to the kernel

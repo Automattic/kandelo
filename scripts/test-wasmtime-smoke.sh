@@ -152,6 +152,14 @@ if [ "$status" -ne 143 ]; then
     exit 1
 fi
 echo "Wasmtime guest ended by a signal of its host"
+"$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm" --input '100,what the host gave' -- \
+    stdin-guest > "$work/stdout"
+if [ "$(cat "$work/stdout")" != 'what the host gave' ]; then
+    echo "Wasmtime guest did not read its standard input to the end" >&2
+    cat "$work/stdout" >&2
+    exit 1
+fi
+echo "Wasmtime guest read what its host gave it, and the end"
 "$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm" -- sound-guest
 echo "Wasmtime guest played sound in real time"
 "$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm" -- flip-guest

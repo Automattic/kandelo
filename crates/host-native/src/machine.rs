@@ -30,7 +30,7 @@ use wasmtime::{
 use crate::links::{self, Links, News, Session};
 use crate::programs::Programs;
 use crate::tasks::{Event, Held, Launch, Parked, Start, Tasks};
-use crate::user::{Kernel, User};
+use crate::user::{Action, Kernel, User};
 use crate::{
     deferred, disk, forks, GUEST_THREAD_STACK, GUEST_WASM_STACK, Guest, GuestExit, KernelHost, LIMIT, PROGRAM_HANDLE,
     Startup, answer, check, i64_at, link_kernel, read, u32_at, u64_at,
@@ -231,6 +231,9 @@ impl Machine {
         let forks = forks::Program::read(&bytes)?;
         self.store.data_mut().program = bytes;
         let pid = self.checked("kernel_create_process", ())? as u32;
+        if self.user.actions.iter().any(|action| matches!(action, Action::Input(..))) {
+            self.checked("kernel_install_host_stdin_pipe", pid)?;
+        }
         // The kernel reads the program and says what memory it needs.
         let name = b"program";
         write(&self.memory, self.scratch.into(), name)?;

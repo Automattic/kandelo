@@ -675,13 +675,12 @@ kernelWorker.registerProcess(pid, memory, channelOffsets, options?)
 kernelWorker.setCwd(pid, path)
 
 // Give a spawned (non-PTY) process host-supplied stdin: fd 0 becomes the
-// read end of a kernel pipe whose write end the host owns
+// read end of a pipe whose write end the kernel keeps for the owner's requests
 kernelWorker.installHostStdinPipe(pid)
 
-// Write into that pipe: setStdinData closes it after the bytes, so readers
-// see EOF; appendStdinData leaves it open for more
-kernelWorker.setStdinData(pid, data: Uint8Array)
-kernelWorker.appendStdinData(pid, data: Uint8Array)
+// Write into that pipe. With 1 as the last number it ends after the bytes, so
+// readers see EOF; with 0 it stays open for more. Resolves when all is written.
+await kernelWorker.askMachine(MACHINE_REQUEST.giveInput, "", [pid, data.byteLength, 0], data)
 
 // Unregister (after exit)
 kernelWorker.unregisterProcess(pid)

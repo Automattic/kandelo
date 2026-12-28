@@ -1133,14 +1133,6 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
     return this.rootfsJournalEnabled;
   }
 
-  /** Check if a process's stdin buffer has been fully consumed. */
-  async isStdinConsumed(pid: number): Promise<boolean> {
-    return this.ask({
-      type: "is_stdin_consumed",
-      pid,
-    }) as Promise<boolean>;
-  }
-
   /** Inspect audio cursors without lending the kernel's shared memory. */
   async getAudioTransportSnapshot(): Promise<PcmTransportSnapshot> {
     return this.ask({ type: "audio_snapshot" });

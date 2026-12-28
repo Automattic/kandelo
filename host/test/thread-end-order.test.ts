@@ -5,6 +5,7 @@ import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
 import type { CentralizedKernelWorker } from "../src/kernel-worker";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
+import { giveInput } from "./support/machine-requests";
 
 let program: ReturnType<typeof compileSdkFixture>;
 beforeAll(() => {
@@ -30,7 +31,7 @@ it("goes on when an exec replaces the program while a thread's Worker starts", a
       if (answer === "running" && !answers.length) {
         // The second thread's Worker waits here until the first thread's exec
         // has replaced the program.
-        if (!asked) kernel.appendStdinData(pid, byte);
+        if (!asked) void giveInput(kernel, pid, byte);
         asked = true;
         throw new KernelReentrantEntryError("held for the exec");
       }
@@ -57,7 +58,7 @@ it("goes on when a thread's Worker fails after its program was reaped", async ()
         // What `ThreadWorkers` does for a Worker that fails.
         kernel.finalizeThreadExit(ended!.pid, ended!.tid, ended!.channel);
         reported = true;
-        kernel.appendStdinData(own!.pid, byte);
+        void giveInput(kernel, own!.pid, byte);
       });
     };
   });

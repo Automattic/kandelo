@@ -10,6 +10,7 @@ import {
 } from "../src/kernel-entry-gate";
 import {
   ABI_SYSCALLS,
+  MACHINE_REQUEST_WIRE,
   CHANNEL_STATUS_COMPLETE,
   CHANNEL_STATUS_PENDING,
   CHANNEL_REQUEST_FLAG_CANCELLATION_POINT,
@@ -437,74 +438,36 @@ describe("kernel-owned large transfer reservation protocol", () => {
     ["wasm32", 4],
     ["wasm64", 8],
   ] as const)(
-    "%s drains all deferred PTY chunks before followers without lending callback authority",
+    "%s hands over all pieces of a deferred request before followers without lending listener authority",
     async (_name, pointerWidth) => {
-      // PTY input also drains kernel wakeup events through this same region
-      // (256 records), so that buffer is the smallest faithful capacity.
+      // Entries also drain kernel wakeup events through this region (256
+      // records), so that buffer is the smallest faithful capacity.
       const capacity = 256 * WAKEUP_EVENT_RECORD_BYTES;
       const harness = makeTransferHarness(pointerWidth, capacity);
       const order: string[] = [];
-      const writtenBytes: number[][] = [];
-      let readCount = 0;
+      const pieces: number[][] = [];
       harness.kernelExports.kernel_input_report = vi.fn(() => {
         order.push("mouse");
         return 0;
       });
-      harness.worker.ptyOutputCallbacks.set(7, () => {
-        order.push("callback");
-        harness.worker.reportInput(new Uint8Array(24));
+      harness.kernelExports.kernel_machine_request = vi.fn((_id: number, length: number, pointer: number | bigint) => {
+        order.push(`piece:${length}`);
+        pieces.push(Array.from(harness.kernelBytes.slice(Number(pointer), Number(pointer) + length)));
+        return pieces.length === 1 ? 0 : MACHINE_REQUEST_WIRE.last;
       });
-      harness.kernelExports.kernel_pty_master_write = vi.fn((
-        _pty: number,
-        pointer: number | bigint,
-        length: number,
-      ) => {
-        order.push(`write:${length}`);
-        writtenBytes.push(Array.from(
-          harness.kernelBytes.slice(
-            Number(pointer),
-            Number(pointer) + length,
-          ),
-        ));
-        return length;
-      });
-      harness.kernelExports.kernel_pty_master_read = vi.fn((
-        _pty: number,
-        pointer: number | bigint,
-        _length: number,
-      ) => {
-        order.push("read");
-        if (readCount++ !== 0) return 0;
-        harness.kernelBytes[Number(pointer)] = 0x7a;
-        return 1;
-      });
-      const input = Uint8Array.from({ length: capacity + 1 }, (_, index) => index + 1);
+      const request = Uint8Array.from({ length: capacity + 1 }, (_, index) => index + 1);
 
       harness.gate.invokeKernelExport("outer", () => {
-        harness.worker.ptyMasterWrite(7, input);
-        harness.gate.runOrDeferVoidIngress(
-          "follower",
-          () => {
-            order.push("follower");
-          },
-        );
-        input.fill(0xff);
+        harness.worker.machineRequest(7, request, () => {
+          order.push("listener");
+          harness.worker.reportInput(new Uint8Array(24));
+        });
+        harness.gate.runOrDeferVoidIngress("follower", () => { order.push("follower"); });
       });
       await Promise.resolve();
 
-      expect(writtenBytes).toEqual([
-        Array.from({ length: capacity }, (_, index) => (index + 1) & 0xff),
-        [(capacity + 1) & 0xff],
-      ]);
-      expect(order).toEqual([
-        `write:${capacity}`,
-        "write:1",
-        "read",
-        "callback",
-        "follower",
-        "mouse",
-        "read",
-      ]);
+      expect(pieces).toEqual([Array.from(request.subarray(0, capacity)), [(capacity + 1) & 0xff]]);
+      expect(order).toEqual([`piece:${capacity}`, "piece:1", "listener", "follower", "mouse"]);
     },
   );
 
@@ -512,7 +475,7 @@ describe("kernel-owned large transfer reservation protocol", () => {
     ["wasm32", 4],
     ["wasm64", 8],
   ] as const)(
-    "%s delivers PTY, UDP, and mouse events in order, each under the kernel lock, without queueing them",
+    "%s delivers requests, UDP, and mouse events in order, each under the kernel lock, without queueing them",
     async (_name, pointerWidth) => {
       // The kernel Worker waits for a kernel lock a process Worker holds
       // instead of queueing the event, so each runs at once under the lock.
@@ -524,24 +487,24 @@ describe("kernel-owned large transfer reservation protocol", () => {
         exit: () => { held--; },
       });
       const order: string[] = [];
-      const ptyBytes: number[][] = [];
+      const requestBytes: number[][] = [];
       const udpBytes: number[][] = [];
       harness.kernelExports.kernel_input_report = vi.fn(() => {
         order.push("mouse");
         heldDuring.push(held);
         return 0;
       });
-      harness.kernelExports.kernel_pty_master_write = vi.fn((
-        _pty: number,
-        pointer: number | bigint,
+      harness.kernelExports.kernel_machine_request = vi.fn((
+        _id: number,
         length: number,
+        pointer: number | bigint,
       ) => {
-        order.push("pty");
+        order.push("request");
         heldDuring.push(held);
-        ptyBytes.push(Array.from(
+        requestBytes.push(Array.from(
           harness.kernelBytes.slice(Number(pointer), Number(pointer) + length),
         ));
-        return length;
+        return MACHINE_REQUEST_WIRE.last;
       });
       harness.kernelExports.kernel_inject_datagram = vi.fn((
         ...args: Array<number | bigint>
@@ -553,10 +516,10 @@ describe("kernel-owned large transfer reservation protocol", () => {
         udpBytes.push(Array.from(harness.kernelBytes.slice(pointer, pointer + length)));
         return 0;
       });
-      const ptyInput = new Uint8Array([1, 2, 3]);
+      const request = new Uint8Array([1, 2, 3]);
       const udpInput = new Uint8Array([4, 5, 6]);
 
-      harness.worker.ptyMasterWrite(7, ptyInput);
+      harness.worker.machineRequest(7, request.slice(), () => {});
       expect(harness.worker.injectUdpDatagram(harness.channel.pid, {
         srcAddr: new Uint8Array([10, 0, 0, 1]),
         srcPort: 1000,
@@ -565,13 +528,13 @@ describe("kernel-owned large transfer reservation protocol", () => {
         data: udpInput,
       })).toBe(0);
       harness.worker.reportInput(new Uint8Array(24));
-      ptyInput.fill(9);
+      request.fill(9);
       udpInput.fill(9);
-      expect(order).toEqual(["pty", "udp", "mouse"]);
+      expect(order).toEqual(["request", "udp", "mouse"]);
       // Held (recursively: the ingress and its export each take it).
       expect(heldDuring.map((depth) => depth > 0)).toEqual([true, true, true]);
       expect(held).toBe(0);
-      expect(ptyBytes).toEqual([[1, 2, 3]]);
+      expect(requestBytes).toEqual([[1, 2, 3]]);
       expect(udpBytes).toEqual([[4, 5, 6]]);
     },
   );
@@ -580,29 +543,29 @@ describe("kernel-owned large transfer reservation protocol", () => {
     ["wasm32", 4],
     ["wasm64", 8],
   ] as const)(
-    "%s preserves FIFO order and owned bytes for PTY, UDP, and mouse events",
+    "%s preserves FIFO order and owned bytes for requests, UDP, and mouse events",
     async (_name, pointerWidth) => {
       const harness = makeTransferHarness(pointerWidth);
       const order: string[] = [];
-      const ptyBytes: number[][] = [];
+      const requestBytes: number[][] = [];
       const udpBytes: number[][] = [];
       harness.kernelExports.kernel_input_report = vi.fn(() => {
         order.push("mouse");
         return 0;
       });
-      harness.kernelExports.kernel_pty_master_write = vi.fn((
-        _pty: number,
-        pointer: number | bigint,
+      harness.kernelExports.kernel_machine_request = vi.fn((
+        _id: number,
         length: number,
+        pointer: number | bigint,
       ) => {
-        order.push("pty");
-        ptyBytes.push(Array.from(
+        order.push("request");
+        requestBytes.push(Array.from(
           harness.kernelBytes.slice(
             Number(pointer),
             Number(pointer) + length,
           ),
         ));
-        return length;
+        return MACHINE_REQUEST_WIRE.last;
       });
       harness.kernelExports.kernel_inject_datagram = vi.fn((
         ...args: Array<number | bigint>
@@ -615,11 +578,11 @@ describe("kernel-owned large transfer reservation protocol", () => {
         ));
         return 0;
       });
-      const ptyInput = new Uint8Array([1, 2, 3]);
+      const request = new Uint8Array([1, 2, 3]);
       const udpInput = new Uint8Array([4, 5, 6]);
 
       harness.gate.invokeKernelExport("kernel_handle_channel", () => {
-        harness.worker.ptyMasterWrite(7, ptyInput);
+        harness.worker.machineRequest(7, request.slice(), () => {});
         expect(harness.worker.injectUdpDatagram(harness.channel.pid, {
           srcAddr: new Uint8Array([10, 0, 0, 1]),
           srcPort: 1000,
@@ -628,14 +591,14 @@ describe("kernel-owned large transfer reservation protocol", () => {
           data: udpInput,
         })).toBe(0);
         harness.worker.reportInput(new Uint8Array(24));
-        ptyInput.fill(9);
+        request.fill(9);
         udpInput.fill(9);
         expect(order).toEqual([]);
       });
 
       await Promise.resolve();
-      expect(order).toEqual(["pty", "udp", "mouse"]);
-      expect(ptyBytes).toEqual([[1, 2, 3]]);
+      expect(order).toEqual(["request", "udp", "mouse"]);
+      expect(requestBytes).toEqual([[1, 2, 3]]);
       expect(udpBytes).toEqual([[4, 5, 6]]);
     },
   );
