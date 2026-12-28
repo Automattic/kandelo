@@ -2117,17 +2117,25 @@ Kandelo `rm *` fails in a directory with 5,000 files, and ICU's build fails
 because it gives `sh -c` a 112 KB command.
 
 The limits are `PROCESS_METADATA_ENTRY_MAX_BYTES` and
-`PROCESS_STARTUP_MAX_{ARGV,ENVP}_COUNT` in `crates/shared/src/lib.rs`. Each
-program's startup code (`libc/musl-overlay/crt/crt1.c`) has them compiled in: a
-table with one length for every possible string, and a trap when a string or
-the count is over the limit. The kernel can't give an existing program more,
-so lifting them needs programs built again, and fits the next ABI version.
+`PROCESS_STARTUP_MAX_{ARGV,ENVP}_COUNT` in `crates/shared/src/lib.rs`. Programs
+linked before 2026-12-27 also have them in their startup code
+(`libc/musl-overlay/crt/crt1.c`): a table with one length for every possible
+string, and a trap when a string or the count is over the limit. Startup code
+now accepts anything up to `ARG_MAX`, but the kernel can't tell which programs
+have it. ABI 57 needs every program linked again, so lift the limits then:
 
-- Size the length table in `crt1.c` by the counts the kernel reports.
-- Keep `ARG_MAX` as the only limit in `runtime-core` (`exec_request.rs`,
-  `spawn.rs`, `process.rs`), `posix_spawn.c`, `setenv()`, `putenv()` and the
-  host's `kernel-worker.ts` and `worker-main.ts`.
-- Check the buffers sized by one string (`channel_scratch.rs`).
+- Raise the string limit to `ARG_MAX_BYTES`, and the counts to
+  `ARG_MAX_BYTES / 5`: each string takes at least a 4-byte pointer and a NUL.
+- Pass arguments between the kernel and both hosts in pieces of at most 64 KiB,
+  as `kernel_exec_request_read` already does for a program's name
+  (`entry()` and `piece()` in `exec_request.rs`), and in
+  `kernel_process_metadata_stage`. The host's scratch memory in the kernel holds
+  one 64 KiB transfer.
+- Do the same for `getenv()`, `setenv()` and `unsetenv()`
+  (`channel_scratch.rs`).
+- Change the tests that expect the separate limits, in `exec_request/tests.rs`,
+  `exec_request/resolve/tests.rs`, `spawn.rs` and
+  `host/test/startup-metadata-capacity.test.ts`.
 
 ### Generate Node.js diagnostic reports
 

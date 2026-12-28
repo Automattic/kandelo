@@ -25,8 +25,10 @@ void *test_mmap(void *, size_t, int, int, int, off_t);
 
 #include "../../../libc/musl-overlay/crt/crt1.c"
 
-static const char *test_argv[] = { "program", "argument" };
-static const char *test_env[] = { "FIRST=value", "SECOND=value" };
+static const char *const small_argv[] = { "program", "argument" };
+static const char *const small_env[] = { "FIRST=value", "SECOND=value" };
+static const char *const *test_argv;
+static const char *const *test_env;
 static unsigned test_argc;
 static unsigned test_envc;
 static int fail_allocation;
@@ -151,6 +153,50 @@ static int run_expect_success(void)
 	return 0;
 }
 
+/* More strings than 4,096, many of them empty, and one longer than 64 KiB: only
+ * their total size is limited. */
+static int run_expect_only_total_limited(void)
+{
+	enum { COUNT = 5000, LONG = 200000 };
+	static char long_string[LONG + 1];
+	static const char *many_argv[COUNT];
+	static const char *many_env[COUNT];
+	memset(long_string, 'x', LONG);
+	for (unsigned i = 0; i < COUNT; i++) {
+		many_argv[i] = i % 2 ? "" : "argument";
+		many_env[i] = i % 2 ? "NAME=value" : "";
+	}
+	many_argv[COUNT / 2] = long_string;
+	many_env[COUNT - 1] = "";
+	test_argv = many_argv;
+	test_env = many_env;
+	test_argc = COUNT;
+	test_envc = COUNT;
+	fail_allocation = 0;
+	mismatch_copy = 0;
+	published = 0;
+	last_mapping = 0;
+	if (setjmp(failure_jump)) return 7;
+	test_start();
+	free(last_mapping);
+	if (!published) return 8;
+
+	/* One pointer over ARG_MAX. */
+	static char most[KANDELO_POSIX_ARG_MAX_BYTES + 1];
+	memset(most, 'x', KANDELO_POSIX_ARG_MAX_BYTES - 3 * sizeof(char *));
+	const char *const one[] = { most };
+	test_argv = one;
+	test_argc = 1;
+	test_envc = 0;
+	published = 0;
+	last_mapping = 0;
+	if (!setjmp(failure_jump)) {
+		test_start();
+		return 9;
+	}
+	return published || last_mapping ? 10 : 0;
+}
+
 static int run_expect_allocation_failure(void)
 {
 	test_argc = 1;
@@ -183,9 +229,12 @@ static int run_expect_retry_mismatch(void)
 
 int main(void)
 {
+	test_argv = small_argv;
+	test_env = small_env;
 	int result = run_expect_success();
 	if (!result) result = run_expect_allocation_failure();
 	if (!result) result = run_expect_retry_mismatch();
+	if (!result) result = run_expect_only_total_limited();
 	if (result) {
 		fprintf(stderr, "startup-crt-contract failure %d\n", result);
 		return result;
