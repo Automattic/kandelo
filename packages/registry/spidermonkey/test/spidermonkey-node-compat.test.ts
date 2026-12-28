@@ -1173,6 +1173,48 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     expect(result.stdout.trim()).toBe("true true");
   }, DEFAULT_TEST_TIMEOUT);
 
+  // --expose-gc's gc() takes V8's options bag, which Node's tests and
+  // test/common/gc.js pass, e.g. test-http-server-keepalive-req-gc.js:
+  // https://github.com/nodejs/node/blob/v26.13.0/test/parallel/test-http-server-keepalive-req-gc.js
+  // Host Node 24.21 prints "true true true boom true true micro,gc true".
+  it("accepts V8's gc() options, including asynchronous collection", async () => {
+    const result = await runCentralizedProgram({
+      programPath: nodeWasm!,
+      programModule: nodeModule,
+      argv: [
+        "node",
+        "--expose-gc",
+        "-e",
+        [
+          "const fs = require('fs'), os = require('os'), path = require('path');",
+          "const out = [];",
+          "out.push(gc({ type: 'minor' }) === undefined, gc(true) === undefined, gc({}) === undefined);",
+          "try { gc({ get type() { throw new Error('boom'); } }); out.push('no throw'); } catch (e) { out.push(e.message); }",
+          "const file = path.join(os.tmpdir(), `gc-${process.pid}.heapsnapshot`);",
+          "gc({ type: 'major-snapshot', filename: file });",
+          "out.push(fs.readFileSync(file, 'latin1').startsWith('{\"snapshot\":'));",
+          "fs.unlinkSync(file);",
+          "const order = [];",
+          "const ref = new WeakRef({});",
+          "const p = gc({ type: 'major', execution: 'async' });",
+          "out.push(p instanceof Promise);",
+          "p.then(() => order.push('gc'));",
+          "Promise.resolve().then(() => order.push('micro'));",
+          "setImmediate(async () => {",
+          "  await gc({ execution: 'async', flavor: 'last-resort' });",
+          "  out.push(order.join(','), ref.deref() === undefined);",
+          "  console.log(out.join(' '));",
+          "});",
+        ].join("\n"),
+      ],
+      timeout: DEFAULT_TIMEOUT,
+    });
+
+    expect(result.stderr).toBe("");
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.trim()).toBe("true true true boom true true micro,gc true");
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("prints ES module main error messages before SpiderMonkey stacks", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "sm-node-esm-error-"));
     const pkgDir = join(tempDir, "pkg");

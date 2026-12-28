@@ -77,7 +77,7 @@ bool ApplyEngineOption(std::string_view input){
         "  --[no-]js-immutable-arraybuffer\n"
         "  --[no-]freeze-flags-after-init\n"
         "  --[no-]abort-on-uncaught-exception\n"
-        "  --[no-]expose-gc (synchronous full gc() only)\n"
+        "  --[no-]expose-gc\n"
         "  --no-concurrent-array-buffer-sweeping\n"
         "  --external-memory-max-reasonable-size=<GiB> (0 disables the check)\n"
         "  --stack-trace-limit=<frames> (initial Error.stackTraceLimit)\n"

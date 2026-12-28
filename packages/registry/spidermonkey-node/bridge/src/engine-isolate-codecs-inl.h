@@ -485,6 +485,7 @@ void Isolate::Deinitialize(){
         else JS::ShutdownAsyncTasks(data.cx);
         DrainNativeInterruptsForCleanup();
         RetireNativeMemoryMeasurements(*data.state);
+        RetireNativeAsyncCollections(*data.state);
         if(data.cppHeap&&data.state->cppHeap)data.cppHeap->Terminate();
         data.cppHeap.reset();
         if(data.microtasks)data.microtasks->RetireNativeMicrotasks();

@@ -101,6 +101,22 @@ struct NativeMemoryServices {
   static void CollectForTesting(Isolate* isolate){
     Collect(isolate,kGCCallbackFlagForced,JS::GCOptions::Normal,JS::GCReason::API);
   }
+  // V8's last-resort testing collection reports only that it collects all
+  // available garbage. Shrinking also releases empty chunks, as V8 does.
+  static void CollectAllAvailableForTesting(Isolate* isolate){
+    Collect(isolate,kGCCallbackFlagCollectAllAvailableGarbage,JS::GCOptions::Shrink,JS::GCReason::API);
+  }
+  // A forced nursery collection is SpiderMonkey's young-generation scavenge.
+  // It runs whether or not the nursery wants one, like V8's minor test GC.
+  static void CollectNurseryForTesting(Isolate* isolate){
+    auto& data=Data(isolate);CHECK(data.state&&!JS::RuntimeHeapIsBusy());
+    PreserveNativeFailure failure(data.cx);NativeCallbackEntry callback(*data.state);
+    Isolate::DisallowJavascriptExecutionScope noJavascript(isolate,Isolate::DisallowJavascriptExecutionScope::CRASH_ON_FAILURE);
+    const auto prior=data.explicitGcFlags;
+    auto restore=mozilla::MakeScopeExit([&]{data.explicitGcFlags=prior;});
+    data.explicitGcFlags=kGCCallbackFlagForced;
+    data.cx->runtime()->gc.minorGC(JS::GCReason::API);
+  }
   static void Initialize(Isolate* isolate){
     auto& data=Data(isolate);CHECK(!data.memoryServicesInstalled);
     data.initialCellHeapLimit=JS_GetGCParameter(data.cx,JSGC_MAX_BYTES);
