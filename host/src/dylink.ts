@@ -473,7 +473,8 @@ export interface LoadedSharedLibrary {
   memoryBase: number;
   /** Base index in the indirect function table */
   tableBase: number;
-  /** Exported symbols (functions and data addresses) */
+  /** Exported symbols (functions and data addresses). Empty for a library
+   * libc mapped: libc has its own index of the symbols. */
   exports: Record<string, WebAssembly.ExportValue>;
   /** Metadata from dylink.0 */
   metadata: DylinkMetadata;
@@ -1279,6 +1280,55 @@ function forkActivationUnavailableMessage(
       ?? "ABI 43 side modules require a process activation owner");
 }
 
+/*
+ * Functions that live as long as a library. WHY they are created here and not
+ * in `instantiateSharedLibrarySteps`: a closure keeps the variables of the
+ * function it is created in. For LLVM's libraries, that function's import and
+ * export lists are hundreds of megabytes in every thread of a program.
+ */
+
+/** Release a prepared activation the first time it is called. */
+function releaseOnce(activation: PreparedDylinkForkActivation): () => void {
+  let released = false;
+  return () => {
+    if (released) return;
+    // WHY: registration may have partially succeeded before throwing. The
+    // owner's teardown is the only authority that can release the activation
+    // ID, resume catalog, typed roots, and continuation binding atomically.
+    released = true;
+    activation.unregister();
+  };
+}
+
+/** A library whose imports are bound before its instance exists. */
+interface SelfInstance {
+  readonly name: string;
+  readonly onImportFailure: LoadSharedLibraryOptions["onImportFailure"];
+  instance?: WebAssembly.Instance;
+}
+
+/**
+ * A function a library imports and exports itself. An interposable definition
+ * may satisfy an import on its own instance, but the engine requires a
+ * callable during instantiation, before exports exist.
+ */
+function selfFunction(self: SelfInstance, exportName: string) {
+  return (...args: unknown[]): unknown => {
+    const fn = self.instance?.exports[exportName];
+    if (typeof fn !== "function") {
+      const error = new Error(`${self.name}: self import env.${exportName} is unavailable`);
+      if (self.onImportFailure) return self.onImportFailure(error);
+      throw error;
+    }
+    return fn(...args);
+  };
+}
+
+/** Call whatever function the table slot holds at the time. */
+function tableSlotFunction(table: WebAssembly.Table, index: number) {
+  return (...args: unknown[]): unknown => getTableEntry(table, index)!(...args);
+}
+
 /** Core shared library instantiation, shared by async and sync entry points. */
 function* instantiateSharedLibrarySteps(
   name: string,
@@ -1602,15 +1652,7 @@ function* instantiateSharedLibrarySteps(
   let preparedActivation: PreparedDylinkForkActivation | undefined;
   let preparedActivationId: number | undefined;
   let provisionalLibrary: LoadedSharedLibrary | undefined;
-  let forkActivationReleased = false;
-  const unregisterForkActivation = (): void => {
-    if (!preparedActivation || forkActivationReleased) return;
-    // WHY: registration may have partially succeeded before throwing. The
-    // owner's teardown is the only authority that can release the activation
-    // ID, resume catalog, typed roots, and continuation binding atomically.
-    forkActivationReleased = true;
-    preparedActivation.unregister();
-  };
+  let unregisterForkActivation: (() => void) | undefined;
   const allocate = (size: number, align: number): number => {
     if (!options.allocateMemory) {
       throw new Error(`${name}: no side-module memory allocator configured`);
@@ -1636,6 +1678,7 @@ function* instantiateSharedLibrarySteps(
         replayActivationId,
         guestActivationId: replay ? undefined : options.guestModuleGeneration?.(name),
       });
+      unregisterForkActivation = releaseOnce(preparedActivation);
       if (
         !preparedActivation
         || typeof preparedActivation !== "object"
@@ -1990,20 +2033,8 @@ function* instantiateSharedLibrarySteps(
       return entry;
     };
 
-    let instance: WebAssembly.Instance | null = null;
-    // An interposable definition may satisfy an import on its own instance.
-    // The engine requires a callable during instantiation, before exports
-    // exist. Bind a fresh closure on every replay for each validated
-    // guest-selected definition.
-    const selfFunction = (exportName: string) => (...args: unknown[]) => {
-      const fn = instance?.exports[exportName];
-      if (typeof fn !== "function") {
-        const error = new Error(`${name}: self import env.${exportName} is unavailable`);
-        if (options.onImportFailure) return options.onImportFailure(error);
-        throw error;
-      }
-      return fn(...args);
-    };
+    let instance: WebAssembly.Instance;
+    const self: SelfInstance = { name, onImportFailure: options.onImportFailure };
     const guestLocalFunctions = new Map<string, Map<string, Function>>();
     for (const [importModule, bindings] of guestBindings?.localFunctions ?? []) {
       const local = new Map<string, Function>();
@@ -2015,9 +2046,8 @@ function* instantiateSharedLibrarySteps(
         // A table-bound module offers the definition in its canonical slot,
         // not as a Wasm export.
         local.set(importName, definedFunctionExports.has(binding.exportName)
-          ? selfFunction(binding.exportName)
-          : (...args: unknown[]) =>
-              getTableEntry(options.table, tableBase + binding.address)!(...args));
+          ? selfFunction(self, binding.exportName)
+          : tableSlotFunction(options.table, tableBase + binding.address));
       }
     }
     const guestFunction = (importModule: string, importName: string): Function | undefined =>
@@ -2129,7 +2159,7 @@ function* instantiateSharedLibrarySteps(
                   value = resolved.value;
                   if (isDirect(value)) return value;
                 } else if (selfFunctionImports.has(prop)) {
-                  value = selfFunction(prop);
+                  value = selfFunction(self, prop);
                 }
               }
           }
@@ -2252,6 +2282,7 @@ function* instantiateSharedLibrarySteps(
     instance = options.withModuleInstantiation
       ? options.withModuleInstantiation(instantiate)
       : instantiate();
+    self.instance = instance;
     if (groupedBinding) bindGroupedSideModule(name, instance, groupedBinding, replay !== undefined);
     noteProcessMemoryInstance(instance);
     preparedActivation?.register(instance);
@@ -2287,9 +2318,7 @@ function* instantiateSharedLibrarySteps(
       activationId: preparedActivationId,
       ownedTableRanges: [],
       gotImports: [],
-      unregisterForkActivation: preparedActivation
-        ? unregisterForkActivation
-        : undefined,
+      unregisterForkActivation,
       loadState: "initializing",
       globalVisibility,
       providerDependencies,
@@ -2492,7 +2521,10 @@ function* instantiateSharedLibrarySteps(
 
     // Relocate exports: data address globals need memoryBase added
     const relocatedExports: Record<string, WebAssembly.ExportValue> = {};
-    for (const [exportName, exportValue] of Object.entries(instance.exports)) {
+    // WHY none for a library libc mapped: libc finds its symbols in the
+    // library's own index. LLVM's libraries export 420,000 functions and
+    // addresses, and each thread that starts would list them again.
+    for (const [exportName, exportValue] of guestBindings ? [] : Object.entries(instance.exports)) {
       if (exportName === hiddenExport) continue;
       if (exportValue instanceof WebAssembly.Global) {
         try {
@@ -2708,7 +2740,7 @@ function* instantiateSharedLibrarySteps(
     }
     let activationReleaseError: unknown;
     try {
-      unregisterForkActivation();
+      unregisterForkActivation?.();
     } catch (releaseError) {
       activationReleaseError = releaseError;
     }

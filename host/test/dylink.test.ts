@@ -28,6 +28,8 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
+import v8 from "node:v8";
+import { runInNewContext } from "node:vm";
 import { fileURLToPath } from "node:url";
 import { LINKED_FRAME_FORMAT_SECTION } from "../src/fork-continuation";
 import { ABI_VERSION, WPK_FORK_CAP_ON_DEMAND_RESUME } from "../src/generated/abi";
@@ -753,7 +755,7 @@ describe.skipIf(!hasCompiler())("shared library loading", () => {
         ...options,
         guestModuleBindings: () => ({ functions, localFunctions: new Map(), globals: new Map(), providers: new Set() }),
       } : options);
-      return { result: (library.exports.ask as () => number)(), routed };
+      return { result: (library.instance.exports.ask as () => number)(), routed };
     };
 
     it.each([
@@ -770,6 +772,55 @@ describe.skipIf(!hasCompiler())("shared library loading", () => {
       expect(result).toBe(100);
       expect(routed).toContain("answer");
     });
+  });
+
+  it("keeps nothing it only linked a library with", async () => {
+    // LLVM's libraries import and export hundreds of thousands of names. Each
+    // thread of a program links its own instances and keeps what the loader
+    // keeps.
+    v8.setFlagsFromString("--expose-gc");
+    const collect = runInNewContext("gc") as () => void;
+    const bytes = buildDylinkWat(`(module
+      (import "env" "weak" (func $weak (result i32)))
+      (import "env" "own" (func $own (result i32)))
+      (import "env" "__indirect_function_table" (table 1 funcref))
+      (import "env" "__table_base" (global $table_base i32))
+      (func $defined (export "own") (result i32) i32.const 7)
+      (elem (global.get $table_base) func $defined)
+      (func (export "ask") (result i32) (call $own))
+      (func (export "ask_weak") (result i32) (call $weak)))`, "linked-once", undefined, 1);
+    const options: LoadSharedLibraryOptions = {
+      memory: new WebAssembly.Memory({ initial: 4, maximum: 100, shared: true }),
+      table: new WebAssembly.Table({ initial: 1, element: "anyfunc" }),
+      stackPointer: new WebAssembly.Global({ value: "i32", mutable: true }, 65536),
+      heapPointer: { value: 65536 * 2 },
+      globalSymbols: new Map(),
+      got: new Map(),
+      loadedLibraries: new Map(),
+      readLibrary,
+    };
+    let bindings: WeakRef<object> | undefined;
+    const library = loadSharedLibrarySync("libonce.so", bytes, {
+      ...options,
+      guestModuleBindings: () => {
+        const made = {
+          functions: new Map([["env", new Map<string, Function>([["weak", () => 5]])]]),
+          localFunctions: new Map([["env", new Map([["own", { address: 0, exportName: "own" }]])]]),
+          globals: new Map(),
+          providers: new Set<string>(),
+        };
+        bindings = new WeakRef(made);
+        return made;
+      },
+    });
+    // A WeakRef holds its target until the job that made it ends.
+    await new Promise((resolve) => setTimeout(resolve));
+    collect();
+    expect(bindings!.deref()).toBeUndefined();
+    const { ask, ask_weak } = library.instance.exports as Record<string, () => number>;
+    expect([ask!(), ask_weak!()]).toEqual([7, 5]);
+    // libc has its own index of the library's symbols.
+    expect(library.exports).toEqual({});
   });
 
   it("resolves cross-library symbols through globalSymbols", async () => {

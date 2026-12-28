@@ -34,11 +34,11 @@ import {
   FORK_ANYREF_TRANSIT_IMPORT,
   ForkAnyrefTransitTable,
 } from "./fork-anyref-transit";
-import { tableCatalog, type CatalogedTable } from "./fork-imported-globals";
 import {
   FORK_FUNCTION_CATALOG_EXPORT,
   ForkFunctionCatalog,
 } from "./fork-function-catalog";
+import { tableCatalog, type CatalogedTable } from "./fork-imported-globals";
 import type {
   DylinkForkTablePatch,
   DylinkForkTablePatchRun,
