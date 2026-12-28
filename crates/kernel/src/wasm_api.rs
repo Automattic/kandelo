@@ -3756,11 +3756,31 @@ fn dequeue_signal_record(table: &mut crate::process_table::ProcessTable, pid: u3
             let encoded = crate::process_wire::encode_signal_delivery_record(record);
             unsafe { slice::from_raw_parts_mut(out_ptr, signal_wire::SIGNAL_DELIVERY_BYTES as usize) }
                 .copy_from_slice(&encoded);
+            // The handler has this completion, and decides what follows it.
+            crate::freeze::with(|freeze| freeze.forget_restart(pid, tid));
             record.signum as i32
         }
-        Ok(None) => 0,
+        Ok(None) => match crate::freeze::with(|freeze| freeze.take_request(pid, tid)) {
+            0 => 0,
+            request => {
+                // With no signal, the handler word holds the request
+                // (kandelo.checkpoint.v1, docs/program-extensions.md).
+                let out = unsafe { slice::from_raw_parts_mut(out_ptr, signal_wire::SIGNAL_DELIVERY_BYTES as usize) };
+                out.fill(0);
+                let at = signal_wire::SIGNAL_HANDLER_OFFSET;
+                out[at..at + 4].copy_from_slice(&request.to_le_bytes());
+                wasm_posix_shared::abi::serve_call::REQUEST
+            }
+        },
         Err(error) => -(error as i32),
     }
+}
+
+/// Whether a completion may carry a checkpoint request (`crate::freeze`), so
+/// that its signal dequeue has to run with no signal waiting.
+pub(crate) fn checkpoint_requested() -> bool {
+    let _gkl = GklGuard::acquire();
+    crate::freeze::with(|freeze| freeze.has_requests())
 }
 
 /// The operation `tid` was blocked in suppresses SA_RESTART for the caught
@@ -3790,6 +3810,9 @@ pub extern "C" fn kernel_signal_suppress_restart(pid: u32, tid: u32) -> i32 {
 /// lease and scoped export call cost far more than the Rust check.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_signal_dequeue_has_work(pid: u32, tid: u32) -> u32 {
+    if checkpoint_requested() {
+        return 1;
+    }
     signal_dequeue_has_work(pid, tid, true)
 }
 
@@ -13944,7 +13967,8 @@ fn settle_retry_waits(mut now: Option<i64>) {
 /// - A stopped process, a dead or unknown task, or an unregistered channel
 ///   address takes the queued path.
 fn publish_directly(pid: u32, tid: u32, value: i32) -> u32 {
-    if value < 0 {
+    // A checkpoint request travels in the signal record of the queued path.
+    if value < 0 || crate::freeze::with(|freeze| freeze.has_requests()) {
         return 0;
     }
     let table = unsafe { &*PROCESS_TABLE.0.get() };
@@ -14057,6 +14081,64 @@ pub extern "C" fn kernel_hold_if_stopped(pid: u32, tid: u32) -> i64 {
     }
     note_thread_at(pid, tid, |_| crate::cpu_time::At::Waiting);
     crate::wait_park::with(|parks| parks.hold(pid, tid)) as i64
+}
+
+/// Arm a machine freeze (`runtime_core::freeze`): from now on each completion
+/// asks its thread to unwind, the in-thread kernel sends every call to the
+/// kernel Worker, and every wait whose request reads the request ends.
+/// Returns 0, or `-EBUSY` when one is armed.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_freeze_arm() -> i32 {
+    let _gkl = GklGuard::acquire();
+    if let Err(error) = crate::freeze::with(|freeze| freeze.arm()) {
+        return -(error as i32);
+    }
+    interrupt_for_freeze();
+    #[cfg(feature = "direct-entry")]
+    crate::sleepq::wake_all();
+    0
+}
+
+/// End the waits a freeze may end, and mark each task whose call libc has to
+/// submit again.
+fn interrupt_for_freeze() {
+    for (pid, tid) in crate::wait_park::with(|parks| parks.interrupt_for_freeze()) {
+        crate::freeze::with(|freeze| freeze.interrupted(pid, tid));
+    }
+}
+
+/// End the freeze: every parked thread gets the answer to its park request.
+/// Returns 0, or `-EINVAL` when none is armed.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_freeze_disarm() -> i32 {
+    let _gkl = GklGuard::acquire();
+    if let Err(error) = crate::freeze::with(|freeze| freeze.disarm()) {
+        return -(error as i32);
+    }
+    crate::wait_park::with(|parks| parks.thaw());
+    0
+}
+
+/// The `index`th task that has not parked: its pid in the high 32 bits and
+/// its tid in the low 32; -1 past the last one.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_freeze_pending(index: u32) -> i64 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    match crate::freeze::with(|freeze| freeze.pending(table)).get(index as usize) {
+        Some(&(pid, tid, _)) => (pid as i64) << 32 | tid as i64,
+        None => -1,
+    }
+}
+
+/// Why the `index`th such task has not parked (`freeze::Pending`).
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_freeze_pending_reason(index: u32) -> u32 {
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    crate::freeze::with(|freeze| freeze.pending(table))
+        .get(index as usize)
+        .map_or(0, |&(_, _, reason)| reason as u32)
 }
 
 /// Let the held threads of every process go on that was continued. What signals

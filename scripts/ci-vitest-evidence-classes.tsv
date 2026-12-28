@@ -52,6 +52,7 @@ host/test/channel-listener-reclamation.test.ts	source-only
 host/test/channel-listener-scheduling.test.ts	source-only
 host/test/channel-request-validation.test.ts	prepared-product
 host/test/channel-scalar-contract.test.ts	source-only
+host/test/checkpoint-park.test.ts	source-only
 host/test/child-process-guest.test.ts	prepared-product
 host/test/chown-sentinel.test.ts	prepared-product
 host/test/clang-in-guest.test.ts	prepared-product
@@ -340,6 +341,7 @@ host/test/login.test.ts	prepared-product
 host/test/long-timeout.test.ts	source-only
 host/test/love-audio.test.ts	prepared-product
 host/test/lseek-invalid-guest.test.ts	prepared-product
+host/test/machine-freeze.test.ts	prepared-product
 host/test/machine-requests.test.ts	source-only
 host/test/main-envp.test.ts	prepared-product
 host/test/main-worker-absence.test.ts	prepared-product

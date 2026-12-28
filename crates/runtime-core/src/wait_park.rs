@@ -62,7 +62,7 @@
 
 extern crate alloc;
 
-use alloc::collections::{BTreeMap, VecDeque};
+use alloc::collections::{BTreeMap, BTreeSet, VecDeque};
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 
@@ -90,6 +90,8 @@ struct Held {
     pid: u32,
     tid: u32,
     generation: u64,
+    /// Held by a machine freeze until the thaw, not by a stop.
+    frozen: bool,
 }
 
 /// Process `pid` was stopped or went on, as `si_code` and `si_status` of its
@@ -359,7 +361,12 @@ pub struct Parks {
     /// A direct park with a deadline was added since the last check: the
     /// host must re-arm its park timer (`kernel_wait_next_timeout_ns`).
     direct_deadlines_changed: bool,
+    /// The generations of the parks a freeze may end ([`Self::accept_freeze`]).
+    freezable: BTreeSet<u64>,
 }
+
+/// A freeze ended the park. Kept out of the completion's wire flags.
+const FROZEN: u32 = 1 << 31;
 
 /// A park claimed by a direct sleeper; see [`Parks::claim_direct`].
 #[derive(Clone, Copy, Debug)]
@@ -409,6 +416,7 @@ impl Parks {
             settle_owed: false,
             direct: BTreeMap::new(),
             direct_deadlines_changed: false,
+            freezable: BTreeSet::new(),
         }
     }
 
@@ -505,30 +513,89 @@ impl Parks {
     /// A process cannot be stopped anywhere else: a thread that computes
     /// comes here with its next call.
     pub fn hold(&mut self, pid: u32, tid: u32) -> u64 {
-        if let Some(held) = self.held.iter().find(|held| held.pid == pid && held.tid == tid) {
+        self.hold_as(pid, tid, false)
+    }
+
+    /// Keep thread `tid` of `pid`, whose stack is stored, from going on until
+    /// [`Parks::thaw`]. Returns the generation of its wait.
+    pub fn hold_frozen(&mut self, pid: u32, tid: u32) -> u64 {
+        self.hold_as(pid, tid, true)
+    }
+
+    fn hold_as(&mut self, pid: u32, tid: u32, frozen: bool) -> u64 {
+        if let Some(held) = self.held.iter().find(|held| held.pid == pid && held.tid == tid && held.frozen == frozen) {
             return held.generation;
         }
         let channel = self.queue.open_channel();
         self.queue.release_channel(channel);
-        self.held.push(Held { pid, tid, generation: channel.0 });
+        self.held.push(Held { pid, tid, generation: channel.0, frozen });
         channel.0
     }
 
-    /// The threads that are held, with their processes.
+    /// The threads that a stop holds, with their processes.
     pub fn held(&self) -> Vec<(u32, u32)> {
-        self.held.iter().map(|held| (held.pid, held.tid)).collect()
+        self.held.iter().filter(|held| !held.frozen).map(|held| (held.pid, held.tid)).collect()
     }
 
-    /// Let every thread of `pid` go on that is held.
+    /// Let every thread of `pid` go on that a stop holds.
     pub fn let_go(&mut self, pid: u32) {
         let completions = &mut self.completions;
-        self.held.retain(|&Held { pid: of, tid, generation }| {
-            if of == pid {
+        self.held.retain(|&Held { pid: of, tid, generation, frozen }| {
+            let goes = of == pid && !frozen;
+            if goes {
                 let flags = wire::FLAG_CONTINUED;
                 completions.push_back(Completion { generation, pid, tid, value: 0, flags, remainder: None });
             }
-            of != pid
+            !goes
         });
+    }
+
+    /// The freeze is over: answer the park request of every thread it holds.
+    pub fn thaw(&mut self) {
+        let completions = &mut self.completions;
+        self.held.retain(|&Held { pid, tid, generation, frozen }| {
+            if frozen {
+                completions.push_back(Completion { generation, pid, tid, value: 0, flags: 0, remainder: None });
+            }
+            !frozen
+        });
+        self.undrained |= !self.completions.is_empty();
+    }
+
+    /// The request of park `generation` reads a checkpoint request from its
+    /// completion, so a freeze may end the park.
+    pub fn accept_freeze(&mut self, generation: u64) {
+        self.freezable.insert(generation);
+    }
+
+    /// End every park a freeze may end with `EINTR`, as a signal would, and
+    /// return the tasks whose calls libc has to submit again.
+    ///
+    /// A call that already moved data reports that and is complete. The
+    /// caller of `posix_spawn` and a process-shared lock wait have no
+    /// restart, and stay parked.
+    pub fn interrupt_for_freeze(&mut self) -> Vec<(u32, u32)> {
+        let ids: Vec<WaiterId> = self
+            .queue
+            .iter()
+            .filter(|sleeper| self.freezable.contains(&sleeper.channel.0))
+            .filter(|sleeper| !matches!(self.resume.get(&sleeper.id), Some(Resume::Launch(_) | Resume::PSync(_))))
+            .map(|sleeper| sleeper.id)
+            .collect();
+        let mut restart = Vec::new();
+        for id in ids {
+            let Some(wakeup) = self.queue.remove_with_reason(id, WakeReason::Interrupted) else { continue };
+            let value = match self.resume.get(&wakeup.id) {
+                Some(Resume::Retry(op)) => op.interrupted_value(),
+                Some(Resume::Call(call)) => call.interrupted_value(),
+                _ => -(Errno::EINTR as i32),
+            };
+            if value == -(Errno::EINTR as i32) {
+                restart.push((wakeup.pid, wakeup.tid));
+            }
+            self.finish_with(wakeup, value, FROZEN, None);
+        }
+        restart
     }
 
     /// Park `(pid, tid)` until one of `sources` fires or `deadline` passes.
@@ -593,12 +660,13 @@ impl Parks {
             Some(Resume::Epoll(request)) => {
                 // Cancellation has no handler to restore the temporary mask.
                 // An ordinary signal interruption leaves it for delivery.
-                let restore = value != -(Errno::EINTR as i32) || flags & wire::FLAG_CANCELLED != 0;
+                let restore = value != -(Errno::EINTR as i32) || flags & (wire::FLAG_CANCELLED | FROZEN) != 0;
                 self.finished_epoll.push((wakeup.pid, wakeup.tid, request.token, restore));
             }
             _ => {}
         }
         self.queue.release_channel(wakeup.channel);
+        self.freezable.remove(&wakeup.channel.0);
         if let Some(park) = self.direct.get_mut(&wakeup.channel.0) {
             park.result = Some((value, flags));
             park.retry_token = retry_token;
@@ -612,7 +680,7 @@ impl Parks {
             pid: wakeup.pid,
             tid: wakeup.tid,
             value,
-            flags,
+            flags: flags & !FROZEN,
             remainder,
         });
     }
@@ -631,6 +699,7 @@ impl Parks {
     fn forget(&mut self, wakeup: Wakeup) {
         let resume = self.remove_resume(wakeup.id);
         self.queue.release_channel(wakeup.channel);
+        self.freezable.remove(&wakeup.channel.0);
         if let Some(Resume::PSync(PsyncResume { state: PsyncWaitState::Write { key }, .. })) = resume {
             // A reader held back by writer preference can proceed when the
             // last queued writer retires, even if another reader still holds it.
@@ -1752,6 +1821,7 @@ pub fn note_signal_retargeted(pid: u32) {
 
 pub fn retire_process(pid: u32) {
     with(|p| p.retire_process(pid));
+    crate::freeze::with(|freeze| freeze.forget_process(pid));
     // A thread of the image asleep in a direct pipe read has no park, so
     // `retire_direct` above does not reach it, and no channel request for
     // the host to answer. Wake every direct sleeper of the image: each finds
@@ -1769,6 +1839,7 @@ pub fn retire_process(pid: u32) {
 
 pub fn retire_task(pid: u32, tid: u32) {
     with(|p| p.retire_task(pid, tid));
+    crate::freeze::with(|freeze| freeze.forget_restart(pid, tid));
     // As for `retire_process`: a direct sleeper of the task must wake to
     // leave its dropped park.
     #[cfg(feature = "direct-entry")]
@@ -2065,6 +2136,36 @@ mod tests {
         assert!(!parks.note_cancel_point(1, 3, 90));
         parks.retire_process(1);
         assert!(!parks.note_cancel_point(1, 4, 91));
+    }
+
+    #[test]
+    fn a_freeze_ends_only_the_parks_whose_request_reads_its_request() {
+        let mut parks = Parks::new();
+        let reads = futex(&mut parks, 1, 3, 0x10, None);
+        futex(&mut parks, 1, 4, 0x10, None);
+        parks.accept_freeze(reads);
+        assert_eq!(parks.interrupt_for_freeze(), [(1, 3)]);
+        let done = parks.take_completions();
+        assert_eq!((done.len(), done[0].tid, done[0].value, done[0].flags), (1, 3, -(Errno::EINTR as i32), 0));
+        assert_eq!(parks.interrupt_for_freeze(), [], "a park is ended once");
+        assert_eq!(parks.len(), 1);
+    }
+
+    #[test]
+    fn a_thaw_answers_the_threads_a_freeze_holds_and_no_others() {
+        let mut parks = Parks::new();
+        let stopped = parks.hold(1, 1);
+        let frozen = parks.hold_frozen(1, 2);
+        assert_eq!(parks.hold_frozen(1, 2), frozen, "it waits once");
+        assert_eq!(parks.held(), [(1, 1)]);
+        parks.let_go(1);
+        let done = parks.take_completions();
+        assert_eq!((done.len(), done[0].generation), (1, stopped));
+        parks.thaw();
+        let done = parks.take_completions();
+        assert_eq!((done.len(), done[0].generation, done[0].tid, done[0].flags), (1, frozen, 2, 0));
+        parks.thaw();
+        assert_eq!(parks.take_completions(), []);
     }
 
     #[test]

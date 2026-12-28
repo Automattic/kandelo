@@ -3864,7 +3864,12 @@ pub mod abi {
     ///     agent itself (`kernel_exchange_activate` and 15 others are gone).
     /// 177: the reader of Wasm files also names the frames of a captured stack
     ///     (`wr_stack`).
-    pub const HOST_ADAPTER_VERSION: u32 = 177;
+    /// 178: machine freeze (`kernel_freeze_arm`, `_disarm`, `_pending` and
+    ///     `_pending_reason`). `kernel_serve_call` takes
+    ///     `serve_call::CHECKPOINT` and serves the park request of
+    ///     `kandelo.checkpoint.v1`, and a signal dequeue answers
+    ///     `serve_call::REQUEST` for a record that holds a checkpoint request.
+    pub const HOST_ADAPTER_VERSION: u32 = 178;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;
@@ -3977,6 +3982,7 @@ pub mod abi {
     /// `kernel_serve_call` serves one request of a program: the whole of what
     /// the kernel does for it, in one entry. It answers 0, the number of a
     /// caught signal whose delivery record it left at `channel::SIG_BASE`,
+    /// `REQUEST` if that record holds a checkpoint request and no signal,
     /// `ENDED` plus the signal that ended the process, or a negative errno if
     /// there is no such task.
     pub mod serve_call {
@@ -3994,7 +4000,13 @@ pub mod abi {
         /// both `channel::REQUEST_FLAG_CANCELLATION_POINT` and
         /// `REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED`.
         pub const CANCEL_WAKES: u32 = 8;
+        /// The request carries `checkpoint_v1::REQUEST_FLAG`: a machine freeze
+        /// may end its wait, and libc then submits it again.
+        pub const CHECKPOINT: u32 = 16;
         pub const SETTLED: u32 = 1 << 31;
+        /// Above every signal number and below `ENDED`. `kernel_dequeue_signal`
+        /// answers it too.
+        pub const REQUEST: i32 = 128;
         pub const ENDED: i32 = 256;
         /// For a call that waits (`PARKED_ERRNO`), this argument word holds what
         /// `kernel_wait_next_timeout_ns` answers, or -2 if the wait is over.
@@ -4036,6 +4048,10 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_fork_launch"),
         HostAdapterKernelExport::required("kernel_fork_resume_module32_len"),
         HostAdapterKernelExport::required("kernel_fork_resume_module32_ptr"),
+        HostAdapterKernelExport::required("kernel_freeze_arm"),
+        HostAdapterKernelExport::required("kernel_freeze_disarm"),
+        HostAdapterKernelExport::required("kernel_freeze_pending"),
+        HostAdapterKernelExport::required("kernel_freeze_pending_reason"),
         HostAdapterKernelExport::required("kernel_get_parent_pid"),
         HostAdapterKernelExport::required("kernel_get_process_exec_generation"),
         HostAdapterKernelExport::required("kernel_get_process_exit_signal"),

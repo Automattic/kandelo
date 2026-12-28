@@ -305,7 +305,9 @@ impl ProcessTable {
             admission,
             binding.channel + C::REQUEST_FLAGS_OFFSET as u32,
         )?;
-        let invalid = flags & !C::REQUEST_FLAGS_KNOWN_MASK != 0
+        let known = C::REQUEST_FLAGS_KNOWN_MASK
+            | wasm_posix_shared::program_extensions::checkpoint_v1::REQUEST_FLAG;
+        let invalid = flags & !known != 0
             || flags & C::REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED != 0
                 && flags & C::REQUEST_FLAG_CANCELLATION_POINT == 0
             || flags & C::REQUEST_FLAG_OPAQUE_RECORD != 0

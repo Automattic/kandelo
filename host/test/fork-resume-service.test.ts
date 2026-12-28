@@ -132,12 +132,10 @@ describe("fork resume generator Worker", () => {
     const service = new ForkResumeServiceHost(
       createNodeForkResumeServiceWorker, () => generator, () => reader, () => retirementChecks,
     );
-    // `main` and the two libc functions under it. The checks go in `main`'s
-    // loop: code with no loop or unknown call gets none.
-    const stack = () => ({
-      programs: [looping],
-      sites: [2, 1, 0].map((ordinal) => ({ program: 0, ordinal, call: 0 })),
-    });
+    // `main`, the ninth function of the program that a fork or a machine
+    // freeze can save. The checks go in its loop: code with no loop or
+    // unknown call gets none.
+    const stack = () => ({ programs: [looping], sites: [{ program: 0, ordinal: 8, call: 0 }] });
     const imported = (bytes: Uint8Array<ArrayBuffer>) =>
       WebAssembly.Module.imports(new WebAssembly.Module(bytes)).map((entry) => entry.module);
     const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
@@ -229,7 +227,7 @@ describe("fork resume generator memory", () => {
     const programs = new ForkResumeGenerator(generator);
     const generate = (...keys: string[]) => {
       for (const key of keys) programs.add({ key, bytes: large });
-      programs.generate(keys, keys.map((_, index) => ({ program: index, ordinal: 0, call: 0 })), "test");
+      programs.generate(keys, keys.map((_, index) => ({ program: index, ordinal: 1, call: 0 })), "test");
     };
     generate("one");
     generate("two");

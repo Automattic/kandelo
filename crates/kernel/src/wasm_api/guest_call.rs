@@ -17,6 +17,7 @@ use crate::wait_queue::{WaitKind, WaiterId, WakeSource};
 pub extern "C" fn kernel_serve_call(scratch_ptr: usize, capacity: u32, pid: u32, tid: u32, options: u32) -> i32 {
     use wasm_posix_shared::abi::serve_call::*;
     use wasm_posix_shared::channel::*;
+    use wasm_posix_shared::program_extensions::checkpoint_v1;
     use wasm_posix_shared::wait_completion_wire::PARKED_ERRNO;
     use wasm_posix_shared::wakeup_event_wire::SETTLED_NOT_SHARED as NOT_SHARED;
     if scratch_ptr == 0 || capacity as usize != MIN_CHANNEL_SIZE {
@@ -43,7 +44,11 @@ pub extern "C" fn kernel_serve_call(scratch_ptr: usize, capacity: u32, pid: u32,
         handle_owned_channel_allocation(scratch_ptr, capacity as usize, pid, ChannelTransport::Record);
         drop(capture);
     } else {
-        let outcome = group_calls::serve(pid, tid, nr, &raw).unwrap_or_else(|| serve(pid, nr, &raw));
+        let outcome = if nr == checkpoint_v1::PARK_SYSCALL {
+            park_frozen(pid, tid)
+        } else {
+            group_calls::serve(pid, tid, nr, &raw).unwrap_or_else(|| serve(pid, nr, &raw))
+        };
         header()[RETURN_OFFSET..RETURN_OFFSET + 8].copy_from_slice(&outcome.channel_result.to_le_bytes());
         header()[ERRNO_OFFSET..ERRNO_OFFSET + 4].copy_from_slice(&outcome.channel_errno.to_le_bytes());
     }
@@ -58,12 +63,19 @@ pub extern "C" fn kernel_serve_call(scratch_ptr: usize, capacity: u32, pid: u32,
             cancel_point(pid, tid, generation);
         }
         note_thread_at(pid, tid, |_| At::Waiting);
+        if options & CHECKPOINT != 0 {
+            let generation = u64::from_le_bytes(header()[RETURN_OFFSET..RETURN_OFFSET + 8].try_into().unwrap());
+            crate::wait_park::with(|parks| parks.accept_freeze(generation));
+            if crate::freeze::with(|freeze| freeze.is_armed()) {
+                interrupt_for_freeze();
+            }
+        }
         let at = ARGS_OFFSET + NEXT_TIMEOUT_ARGUMENT * ARG_SIZE;
         header()[at..at + ARG_SIZE].copy_from_slice(&next_timeout_after_park().to_le_bytes());
         return 0;
     }
     let mut caught = 0;
-    if signals && signal_dequeue_has_work(pid, tid, true) != 0 {
+    if signals && (checkpoint_requested() || signal_dequeue_has_work(pid, tid, true) != 0) {
         let record = (scratch_ptr + SIG_BASE) as *mut u8;
         caught = kernel_dequeue_signal(pid, tid, record, wasm_posix_shared::kernel_scratch_wire::SIGNAL_DELIVERY_BYTES);
         if let Some(ended) = ended() {
@@ -98,6 +110,21 @@ fn cancel_point(pid: u32, tid: u32, generation: u64) {
             // The thread is alive: it just made this call.
             let _ = syscalls::cancel_host_owned_wait_for_live_tid(proc, tid);
         }
+    }
+}
+
+/// The Worker of `tid` stored the thread's stack: hold its request until the
+/// thaw. With no freeze armed, because it ended while the thread unwound, the
+/// thread runs on.
+fn park_frozen(pid: u32, tid: u32) -> ChannelDispatchOutcome {
+    if !crate::freeze::with(|freeze| freeze.parked(pid, tid)) {
+        return ChannelDispatchOutcome::narrow(0);
+    }
+    let parked = wasm_posix_shared::wait_completion_wire::PARKED_ERRNO;
+    ChannelDispatchOutcome {
+        channel_result: crate::wait_park::with(|parks| parks.hold_frozen(pid, tid)) as i64,
+        channel_errno: parked,
+        export_result: -(parked as i32),
     }
 }
 

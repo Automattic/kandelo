@@ -63,6 +63,7 @@ pub mod fifo;
 mod filesystem_tree;
 pub mod fork;
 pub mod fork_start;
+pub mod freeze;
 pub mod framebuffer;
 pub mod file_metadata;
 pub mod fs_changes;

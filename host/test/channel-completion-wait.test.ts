@@ -277,6 +277,7 @@ it("routes generated channel waits through explicit seams and retains independen
   expect(explicitCallers.sort()).toEqual([
     "continuationMmap", "continuationMunmap", "sendForkSyscall", "kernel_exit", "kernel_clone", "kernel_fork",
     "invokeChannelSyscall", "allocateMemory", "deallocateMemory", "sendThreadExit",
+    "parkCheckpointedThread",
   ].sort());
   expect(translatedLockWords.sort()).toEqual([
     "loaderOwner.wait", "loaderOwner.wait", "loaderOwner.wait", "archiveLock.wait", "archiveLock.wait",

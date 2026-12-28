@@ -3160,9 +3160,9 @@ keeps every source function, global and type index and adds no tail call,
 so the plan carries over to the rewritten module; its bytes go to a private
 spool file.
 
-libc takes a checkpoint only when the answer is 1; otherwise the request
-stays pending, and the freeze sweeps parked syscalls again every 50 ms until
-every thread unwound or the freeze timed out. A thread that idles on an
+libc takes a checkpoint only when the answer is 1; otherwise it declines
+the request, and a wait that the freeze ended goes on without the flag that
+lets a freeze end it. A thread that idles on an
 uncovered stack therefore makes the freeze time out: the truthful failure. A
 thread or process on its way out runs uncovered to its end; the freeze stops
 waiting for it and reads the machine without it, and the kernel keeps the

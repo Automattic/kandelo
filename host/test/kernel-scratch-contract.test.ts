@@ -698,6 +698,31 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     why: "Host49 kernel_resolve_end takes a Rust-issued request id and an i32 outcome (0 or a negated errno) and how long the source asked to wait; Rust decides what the outcome means for the resource. It returns 0 or an errno; no pointer or scratch authority crosses the call.",
   },
   {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.freeze::kernel-export-direct-use::arm()",
+    disposition: "kernel-control", count: 1,
+    why: "Host147 kernel_freeze_arm takes no arguments and returns 0 or an errno. Rust owns the freeze state; no pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#thawWithinKernelEntry::kernel-export-direct-use::disarm()",
+    disposition: "kernel-control", count: 1,
+    why: "Host147 kernel_freeze_disarm takes no arguments and returns 0 or an errno. Rust answers the held park requests itself; no pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#abandonFreeze::kernel-export-direct-use::pending(index)",
+    disposition: "kernel-control", count: 1,
+    why: "Host147 kernel_freeze_pending takes an index and returns a pid and a tid packed in one i64, or -1 past the last task. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#abandonFreeze::kernel-export-direct-use::reason(index)",
+    disposition: "kernel-control", count: 1,
+    why: "Host147 kernel_freeze_pending_reason takes an index and returns an i32 reason code that the host maps to text. No pointer or scratch authority crosses the call.",
+  },
+  {
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#settleCompleteFreeze::kernel-export-direct-use::pending(0)",
+    disposition: "kernel-control", count: 1,
+    why: "Host147 kernel_freeze_pending with index 0 tells the host whether any task still has to park. It returns one i64; no pointer or scratch authority crosses the call.",
+  },
+  {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#scheduleBackgroundStep::kernel-export-direct-use::step()",
     disposition: "kernel-control", count: 1,
     why: "Host49 kernel_background_step takes no arguments and runs one bounded step of Rust-owned background work, returning i32 flags. No pointer or scratch authority crosses the call.",

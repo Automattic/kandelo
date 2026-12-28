@@ -97,6 +97,8 @@ export function machineRequests<Program extends LaunchedImage>(
       ({ ...kernel().wasmModules.stats(), libraries: kernel().sharedLibraries.stats() }),
     get_gpu_status: () => kernel().kgpuStatus(),
     restart_gpu: () => kernel().restartKgpu(),
+    freeze: ({ timeoutMs }) => kernel().freeze(timeoutMs),
+    thaw: () => kernel().thaw(),
   };
 
   return (message) => {

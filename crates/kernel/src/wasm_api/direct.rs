@@ -35,7 +35,7 @@ use runtime_core::syscall_counts::{self, COUNTED_SYSCALLS};
 use wasm_posix_shared::direct_entry::{
     HOST_FILES_END, HOST_FILES_OF_PROGRAMS, HOST_FILES_OF_WORKER,
 };
-use wasm_posix_shared::{channel, socket::{IP_MULTICAST_IF, IPPROTO_IP}, Syscall};
+use wasm_posix_shared::{channel, program_extensions::checkpoint_v1, socket::{IP_MULTICAST_IF, IPPROTO_IP}, Syscall};
 
 #[link(wasm_import_module = "env")]
 unsafe extern "C" {
@@ -1536,7 +1536,9 @@ fn read_flock(pid: u32, pointer_width: u8, raw: i64) -> Option<wasm_posix_shared
 /// transfer pinned; 0 before). Returns the transport the dispatch uses
 /// (`GUEST_IO` for a transfer with one buffer).
 fn eligible(t: &DirectThread, nr: u32, args: &[i64; 6], retry_token: i64) -> Option<bool> {
-    if t.torn_down.load(Ordering::Relaxed) != 0 {
+    // A freeze ends a wait only where the kernel Worker keeps it, so every
+    // call takes the channel while one is armed.
+    if t.torn_down.load(Ordering::Relaxed) != 0 || crate::freeze::with(|freeze| freeze.is_armed()) {
         return None;
     }
     let (pid, tid, image, grouped) = (t.pid.get(), t.tid.get(), t.image.get(), t.grouped);
@@ -2100,7 +2102,8 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
     // Signal-deferring host completions never reach this entry.
     const ACCEPTED: u32 = channel::REQUEST_FLAG_OPAQUE_RECORD
         | channel::REQUEST_FLAG_CANCELLATION_POINT
-        | channel::REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED;
+        | channel::REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED
+        | checkpoint_v1::REQUEST_FLAG;
     if !direct_syscall(nr) || flags & !ACCEPTED != 0 {
         return fallback();
     }
@@ -2190,6 +2193,7 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
         args,
         transport,
         cancel_wake,
+        checkpoint: flags & checkpoint_v1::REQUEST_FLAG != 0,
         guest_io: false,
         first: true,
         woke: false,
@@ -2301,6 +2305,8 @@ struct LockedStep<'a> {
     args: [i64; 6],
     transport: ChannelTransport,
     cancel_wake: bool,
+    /// The request reads a checkpoint request from its completion.
+    checkpoint: bool,
     guest_io: bool,
     first: bool,
     woke: bool,
@@ -2654,6 +2660,12 @@ fn sleep_step(s: &mut LockedStep, now: Option<i64>) {
             if s.cancel_wake && t.cancel_requested.swap(0, Ordering::Relaxed) != 0 {
                 return finish(s, -1, Errno::EINTR as u32);
             }
+            // The channel would start the sleep again at its full length, as
+            // libc does for the request that this completion carries.
+            if s.checkpoint && crate::freeze::with(|freeze| freeze.is_armed()) {
+                crate::freeze::with(|freeze| freeze.interrupted(pid, tid));
+                return finish(s, -1, Errno::EINTR as u32);
+            }
             s.timeout = Some(timeout_ns);
             sleep_on_channel(s, WaitChannel::Sleep);
         }
@@ -2864,7 +2876,7 @@ fn finish(s: &mut LockedStep, ret: i64, errno: u32) {
     // export does.
     let sig = t.sig.0.get() as usize;
     unsafe { core::ptr::write_bytes(sig as *mut u8, 0, channel::SIG_DELIVERY_SIZE) };
-    if signal_pending(t) {
+    if signal_pending(t) || super::checkpoint_requested() {
         if t.grouped {
             // Its channel is idle (`eligible`), so this call holds the
             // caught signal's custody, as an ordinary task's call does.

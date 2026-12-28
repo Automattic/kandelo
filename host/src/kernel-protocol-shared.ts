@@ -69,6 +69,21 @@ export interface GetGpuStatusRequestMessage {
   requestId: number;
 }
 
+/** Freeze the machine (`freeze`): every guest thread stores its call stack
+ * in its own memory and parks. Answered once every thread has parked, or
+ * with an error after `timeoutMs`. */
+export interface FreezeRequestMessage {
+  type: "freeze";
+  requestId: number;
+  timeoutMs: number;
+}
+
+/** End the freeze (`thaw`): every parked thread runs on. */
+export interface ThawRequestMessage {
+  type: "thaw";
+  requestId: number;
+}
+
 /** Register a stats SAB for a CRTC (`CentralizedKernelWorker.attachKmsStats`
  *  gives the slot layout). */
 export interface KmsAttachStatsMessage {
@@ -308,6 +323,8 @@ export type SharedToWorker =
   | GetWasmModuleCacheStatsRequestMessage
   | RestartGpuRequestMessage
   | GetGpuStatusRequestMessage
+  | FreezeRequestMessage
+  | ThawRequestMessage
   | HttpRequestMessage
   | KmsAttachStatsMessage;
 

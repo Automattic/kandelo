@@ -2596,7 +2596,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 177,
+      "required_host_adapter_version": 178,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2813,6 +2813,10 @@
       "kernel_fork_launch",
       "kernel_fork_resume_module32_len",
       "kernel_fork_resume_module32_ptr",
+      "kernel_freeze_arm",
+      "kernel_freeze_disarm",
+      "kernel_freeze_pending",
+      "kernel_freeze_pending_reason",
       "kernel_get_parent_pid",
       "kernel_get_process_exec_generation",
       "kernel_get_process_exit_signal",
@@ -2906,7 +2910,7 @@
       "offset": 65608,
       "rewriter_version": 1
     },
-    "version": 177,
+    "version": 178,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4813,6 +4817,26 @@
       "kind": "func",
       "name": "kernel_fork_resume_module32_ptr",
       "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_freeze_arm",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_freeze_disarm",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_freeze_pending",
+      "signature": "(i32) -> (i64)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_freeze_pending_reason",
+      "signature": "(i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -10835,6 +10859,7 @@
   },
   "serve_call_wire": {
     "cancel_wakes": 8,
+    "checkpoint": 16,
     "ended": 256,
     "next_timeout_argument": 0,
     "record": 1,

@@ -4,7 +4,7 @@ import { privateProgramBytes, releaseBytes, type ProgramBytes } from "./program-
 import { ProcessImportFailures } from "./process-import-failure";
 import { beginProcessWorkerExecution, isProcessWorkerStartupCanceled } from "./worker-quiescence";
 import {
-  attachDirectKernel, type DirectKernel, type GuestMappings, type ThreadKernel,
+  attachDirectKernel, DirectAttachRefused, type DirectKernel, type GuestMappings, type ThreadKernel,
 } from "./direct/direct-kernel-instance";
 import { ForkCore, type ForkCoreModule } from "./fork-core";
 import { syscallSubmitFunction, syscallSubmitImports } from "./syscall-submit";
@@ -172,6 +172,11 @@ import {
   FORK_RESUME_FRAME_RESERVE,
   FORK_RESUME_IN_PLACE,
   FORK_RESUME_IN_PLACE_TABLE,
+  CHECKPOINT_COVER_EXPORT,
+  CHECKPOINT_COVERED,
+  CHECKPOINT_MODULE,
+  CHECKPOINT_PARK_SYSCALL,
+  CHECKPOINT_UNWIND,
   CONTINUATION_LIBRARY_MODULE,
   CONTINUATION_RESUME2_MODULE, CONTINUATION_RESUME2_SITES,
   CONTINUATION_RESUME3_MODULE, CONTINUATION_RESUME3_SITES,
@@ -381,6 +386,8 @@ function resumeInPlace(options: {
   readonly ptrWidth: 4 | 8;
   readonly completeCapturedFork: () => void;
   readonly fork: () => unknown;
+  readonly checkpoint: CheckpointCapture;
+  readonly forkUnwindTag: WebAssembly.Tag;
 }): void {
   const { label, code, coordinator, program } = options;
   if (!code || !program) {
@@ -395,6 +402,9 @@ function resumeInPlace(options: {
   }
   if (coordinator.captureStorageExhausted()) {
     coordinator.beginCaptureAbort();
+  } else if (options.checkpoint.capturing()) {
+    // A checkpoint stores every frame, so the callers of a sink unwind too.
+    throw new WebAssembly.Exception(options.forkUnwindTag, []);
   } else {
     options.completeCapturedFork();
   }
@@ -406,6 +416,160 @@ function resumeInPlace(options: {
     frames: options.programs.frames(coordinator.takeOnDemandFrames(), label),
     leaf: options.fork,
   }));
+}
+
+/**
+ * Mark the bottom frame of a fresh entry as unwindable by a checkpoint.
+ *
+ * wasm-fork-instrument passes coverage from each covered caller to its
+ * covered callee through this exported token. The host is the caller of
+ * `_start` and of a thread's start function, so it writes the first token.
+ * A resumed frame restores its coverage with its other locals and gets none.
+ */
+function coverCheckpointEntry(instance: WebAssembly.Instance): void {
+  const token = instance.exports[CHECKPOINT_COVER_EXPORT];
+  if (token instanceof WebAssembly.Global) token.value = 1;
+}
+
+/**
+ * Park a thread whose stack is stored in its own memory until the machine
+ * freeze ends (`park_frozen` in crates/kernel/src/wasm_api/guest_call.rs).
+ * The kernel answers at once when no freeze is armed.
+ *
+ * @internal Exported so the request is tested without a kernel Worker.
+ */
+export function parkCheckpointedThread(
+  memory: ProcessMemorySource,
+  channelOffset: number,
+  label: string,
+): void {
+  const channel = new WorkerChannelIPC(memory, channelOffset);
+  const view = channel.view();
+  view.setInt32(channelOffset + CH_SYSCALL, CHECKPOINT_PARK_SYSCALL, true);
+  for (let i = 0; i < 6; i++) {
+    view.setBigInt64(channelOffset + CH_ARGS + i * CH_ARG_SIZE, 0n, true);
+  }
+  markDeferredSignalDelivery(view, channelOffset);
+  channel.publishAndWait();
+
+  const result = Number(channel.view().getBigInt64(channelOffset + CH_RETURN, true));
+  const err = channel.view().getUint32(channelOffset + CH_ERRNO, true);
+  clearDeferredSignalDelivery(channel.view(), channelOffset);
+  channel.resetStatus();
+  if (err || result < 0) {
+    throw new Error(`${label}: checkpoint park failed errno=${err || -result}`);
+  }
+}
+
+/**
+ * One thread's side of a machine checkpoint (`kandelo.checkpoint.v1`): its
+ * Worker stores the thread's stack with the capture of a fork, parks the
+ * thread instead of forking, and resumes the stack in place after the thaw.
+ */
+interface CheckpointCapture {
+  /** Whether the capture that is open or sealed is a checkpoint's, not a fork's. */
+  capturing(): boolean;
+  /** The unwind import, and the leaf of the resume that follows the thaw. */
+  unwind(): void;
+  /** The unwind reached the stack root: seal the capture and wait for the thaw. */
+  park(): void;
+}
+
+/**
+ * `coordinator` is undefined for a Worker that cannot store a stack: one
+ * without on-demand fork instrumentation, a vfork child on its parent's
+ * memory, or a process in a memory group. libc asks `covered` first, so
+ * `unwind` is then never reached.
+ *
+ * `acquire` takes the fork archive reader that `release` gives back. It
+ * must not wait for the archive writer: a peer parked in the same freeze
+ * holds a reader until the thaw.
+ */
+function checkpointCapture(options: {
+  readonly label: string;
+  readonly coordinator: () => ForkProcessContinuationCoordinator | undefined;
+  readonly memory: ProcessMemorySource;
+  readonly channelOffset: number;
+  readonly acquire: () => void;
+  readonly release: () => void;
+  readonly addRecords: () => void;
+}): CheckpointCapture {
+  let capturing = false;
+  const coordinator = (): ForkProcessContinuationCoordinator => {
+    const coordinator = options.coordinator();
+    if (!coordinator) {
+      throw new Error(
+        `${options.label}: checkpoint unwind reached, but this thread cannot store its stack. ` +
+          "Rebuild the program with scripts/run-wasm-fork-instrument.sh.",
+      );
+    }
+    return coordinator;
+  };
+  return {
+    capturing: () => capturing,
+    unwind: (): void => {
+      const continuation = coordinator();
+      const phase = continuation.phaseName();
+      if (capturing && (phase === "parent-replay" || phase === "abort-replay")) {
+        capturing = false;
+        try {
+          continuation.finishReplay();
+        } finally {
+          options.release();
+        }
+        return;
+      }
+      // libc takes a checkpoint request after a syscall completion, where
+      // the continuation is idle. Any other phase means a fork is mid-flight
+      // on this stack.
+      if (phase !== "idle") {
+        throw new Error(`${options.label}: checkpoint import reached while process continuation is ${phase}`);
+      }
+      options.acquire();
+      try {
+        continuation.beginCapture(options.addRecords);
+      } catch (error) {
+        options.release();
+        // The thread runs on, and the kernel asks again while the freeze lasts.
+        if (error instanceof ContinuationAllocationError) return;
+        // Its process ended since the request, and its next call ends the thread.
+        if (error instanceof DirectAttachRefused) return;
+        throw error;
+      }
+      capturing = true;
+    },
+    park: (): void => {
+      const continuation = coordinator();
+      continuation.sealCapture();
+      parkCheckpointedThread(options.memory, options.channelOffset, options.label);
+      continuation.beginParentReplay();
+    },
+  };
+}
+
+/** A Worker whose thread cannot store its stack. */
+function noCheckpointCapture(memory: ProcessMemorySource, channelOffset: number, label: string): CheckpointCapture {
+  return checkpointCapture({
+    label, memory, channelOffset,
+    coordinator: () => undefined,
+    acquire: () => {},
+    release: () => {},
+    addRecords: () => {},
+  });
+}
+
+/** The `kandelo.checkpoint.v1` namespace of one Worker. */
+function checkpointImports(
+  importFailures: ProcessImportFailures,
+  capture: CheckpointCapture,
+  covered: boolean,
+): WebAssembly.Imports {
+  return {
+    [CHECKPOINT_MODULE]: importFailures.wrapModule({
+      [CHECKPOINT_COVERED]: (): number => Number(covered),
+      [CHECKPOINT_UNWIND]: capture.unwind,
+    }),
+  };
 }
 
 /**
@@ -3657,6 +3821,12 @@ const RTLD_GLOBAL = 0x100;
 interface ProcessTableReplicationOwner extends ForkActivationTableReplication {
   /** Bring this Worker to the latest complete process generation. */
   reconcileNow(): number;
+  /**
+   * Bring this Worker to the latest generation while the caller holds a
+   * reader, which excludes every writer. A checkpoint needs this: its peers
+   * park holding readers, so the writer `reconcileNow` takes is never free.
+   */
+  reconcileUnderLock(): number;
   /** Check the archive fence while the caller already excludes writers. */
   isCurrentUnderLock(): boolean;
   /** Release any mutation writer depths unwound by a Wasm trap. */
@@ -3865,6 +4035,7 @@ function createProcessTableReplicationOwner(options: {
       options.dlopen.releaseArchiveWriter();
     },
     reconcileNow,
+    reconcileUnderLock: reconcileLocked,
     isCurrentUnderLock: () =>
       replica.generation() === options.dlopen.archive.generation(),
     abortActiveMutations,
@@ -4060,7 +4231,9 @@ export async function centralizedWorkerMain(
           memory,
           ptrWidth,
           completeCapturedFork,
-          fork: () => kernelImports.kernel_fork(Number(forkMode)),
+          fork: resumeLeaf,
+          checkpoint,
+          forkUnwindTag: processForkUnwindTag,
         });
 
       const forkCore = new ForkCore(
@@ -4187,6 +4360,27 @@ export async function centralizedWorkerMain(
           releaseProcessForkArchiveReader();
         }
       };
+
+      const checkpointCovered = resumesOnDemand && !borrowedForkChild && !grouped;
+      const checkpoint = checkpointCapture({
+        label: `pid=${pid}`,
+        coordinator: () => checkpointCovered ? processContinuation : undefined,
+        memory,
+        channelOffset,
+        acquire: (): void => {
+          if (!processDlopenSupport || !processTableReplication) {
+            throw new Error(`pid=${pid}: fork archive owner is not initialized`);
+          }
+          processDlopenSupport.acquireArchiveReader();
+          processForkArchiveReaderHeld = true;
+          processTableReplication.reconcileUnderLock();
+        },
+        release: releaseProcessForkArchiveReader,
+        addRecords: () => importedStateCapture?.appendTo(forkCore),
+      });
+      /** What the innermost resumed frame calls: the import its capture began at. */
+      const resumeLeaf = (): unknown =>
+        checkpoint.capturing() ? checkpoint.unwind() : kernelImports.kernel_fork(Number(forkMode));
 
       // Seal the captured continuation, issue SYS_FORK or SYS_VFORK, and begin
       // parent (or errno abort) replay. The `_start` loop calls it when the
@@ -4516,6 +4710,7 @@ export async function centralizedWorkerMain(
             })),
           ),
           ...submitImports,
+          ...checkpointImports(importFailures, checkpoint, checkpointCovered),
         },
       );
       const routedImportObject = routeImportObject(
@@ -4727,7 +4922,10 @@ export async function centralizedWorkerMain(
           ? () => {
               throw new Error("Fork-from-thread child entered lexical thread path");
             }
-          : start;
+          : () => {
+              coverCheckpointEntry(instance);
+              start();
+            };
         // The parent resumes here after each of its forks, so the
         // compiled modules are kept for this program's life in the
         // Worker. It starts with the modules the kernel worker collected
@@ -4754,7 +4952,7 @@ export async function centralizedWorkerMain(
             programs: resumePrograms,
             memory,
             ptrWidth,
-            fork: () => kernelImports.kernel_fork(Number(forkMode)),
+            fork: resumeLeaf,
           });
           if (sinkSignature !== undefined) {
             // A child rooted at a sink resumes from the sink's frame, whose
@@ -4795,7 +4993,8 @@ export async function centralizedWorkerMain(
           );
         }
         if (phase === "capture") {
-          completeCapturedFork();
+          if (checkpoint.capturing()) checkpoint.park();
+          else completeCapturedFork();
           continue;
         }
         if (phase !== "idle") {
@@ -4894,7 +5093,13 @@ export async function centralizedWorkerMain(
           } satisfies WorkerToHostMessage);
         },
         undefined,
-        { ...dlopenSupport.extensionImports, ...continuationResume?.imports, ...submitImports, ...wasi?.imports },
+        {
+          ...dlopenSupport.extensionImports,
+          ...continuationResume?.imports,
+          ...submitImports,
+          ...wasi?.imports,
+          ...checkpointImports(importFailures, noCheckpointCapture(memory, channelOffset, `pid=${pid}`), false),
+        },
       );
       if (!beginProcessWorkerExecution(startupPermit)) return;
       const instance = await WebAssembly.instantiate(module, grouped ? grouped.imports(importObject, channelOffset, importFailures) : importObject);
@@ -5819,6 +6024,21 @@ export async function centralizedThreadWorkerMain(
     const threadForkUnwindTag = createForkUnwindTag();
     // See the process worker's resumePrograms.
     const threadResumePrograms = new ForkResumePrograms();
+    const threadCheckpointCovered = threadResumesOnDemand && !grouped;
+    const threadCheckpoint = checkpointCapture({
+      label: `pid=${pid} tid=${tid}`,
+      coordinator: () => threadCheckpointCovered ? threadProcessContinuation ?? undefined : undefined,
+      memory,
+      channelOffset,
+      acquire: (): void => {
+        acquirePthreadForkLock();
+        threadTableReplication?.reconcileUnderLock();
+      },
+      release: releasePthreadForkLock,
+      addRecords: () => threadImportedStateCapture?.appendTo(threadForkCore),
+    });
+    const threadResumeLeaf = (): unknown =>
+      threadCheckpoint.capturing() ? threadCheckpoint.unwind() : kernelImports.kernel_fork(Number(forkMode));
     const threadResumeInPlace = (program: () => WebAssembly.Instance | undefined) =>
       () => resumeInPlace({
         label: `pid=${pid} tid=${tid}: in-place fork resume`,
@@ -5829,7 +6049,9 @@ export async function centralizedThreadWorkerMain(
         memory,
         ptrWidth,
         completeCapturedFork: completeThreadCapturedFork,
-        fork: () => kernelImports.kernel_fork(Number(forkMode)),
+        fork: threadResumeLeaf,
+        checkpoint: threadCheckpoint,
+        forkUnwindTag: threadForkUnwindTag,
       });
     const replicaActivationOwner =
       libraryRole &&
@@ -6010,6 +6232,7 @@ export async function centralizedThreadWorkerMain(
         ),
         ...threadContinuationResume?.imports,
         ...threadSubmitImports,
+        ...checkpointImports(importFailures, threadCheckpoint, threadCheckpointCovered),
       },
     );
     const routedThreadImportObject = hasForkInstrumentation
@@ -6091,7 +6314,17 @@ export async function centralizedThreadWorkerMain(
           "the pthread instance has no shared table/stack binding",
       );
     }
-    threadTableReplication?.reconcileNow();
+    // A thread can start while its peers are parked in a freeze holding
+    // archive readers, and reconcileNow needs the writer, so it adopts the
+    // latest generation under a reader of its own.
+    if (threadTableReplication) {
+      acquirePthreadForkLock();
+      try {
+        threadTableReplication.reconcileUnderLock();
+      } finally {
+        releasePthreadForkLock();
+      }
+    }
 
     // The host reserves the executable TLS range before starting this worker.
     const wasmInitTls = instance.exports.__wasm_init_tls as
@@ -6190,7 +6423,7 @@ export async function centralizedThreadWorkerMain(
         programs: threadResumePrograms,
         memory,
         ptrWidth,
-        fork: () => kernelImports.kernel_fork(Number(forkMode)),
+        fork: threadResumeLeaf,
       }) as number | bigint;
     };
     if (!beginProcessWorkerExecution(startupPermit)) {
@@ -6205,10 +6438,9 @@ export async function centralizedThreadWorkerMain(
       for (;;) {
         let transportedForkUnwind = false;
         try {
-          const raw =
-            threadProcessContinuation.phaseName() === "idle"
-              ? threadFn(...threadArgs)
-              : resumeThreadEntry();
+          const fresh = threadProcessContinuation.phaseName() === "idle";
+          if (fresh) coverCheckpointEntry(instance);
+          const raw = fresh ? threadFn(...threadArgs) : resumeThreadEntry();
           result = Number(raw);
         } catch (e) {
           if (isForkUnwindException(e, threadForkUnwindTag)) {
@@ -6226,7 +6458,8 @@ export async function centralizedThreadWorkerMain(
           );
         }
         if (phase === "capture") {
-          completeThreadCapturedFork();
+          if (threadCheckpoint.capturing()) threadCheckpoint.park();
+          else completeThreadCapturedFork();
           continue;
         }
         if (phase !== "idle") {

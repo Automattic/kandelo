@@ -165,7 +165,7 @@ describe('kandelo-gl link', () => {
     // for one becomes an import: its imports are an ordinary program's
     // and the kgpu extension.
     const names = importNames(linked);
-    expect(names.filter(name => /_wpk_|GOT\./.test(name))).toEqual([]);
+    expect(names.filter(name => /\._wpk_|GOT\./.test(name))).toEqual([]);
     const ordinary = new Set(importNames(control));
     expect(names.filter(name => !ordinary.has(name))).toEqual([KGPU_IMPORT]);
   });

@@ -1450,6 +1450,70 @@ and the host ends the process with an error naming it. A program built with
 `--resume replay` exports only the kind, which tells `dlopen` that the
 program has continuations and must not load an uninstrumented module.
 
+## Machine checkpoint version 1
+
+Module `kandelo.checkpoint.v1` lets a machine freeze store each thread's
+call stack in that thread's own memory. The fork instrumentation unwinds
+the stack and Kandelo resumes it on demand; this interface names where the
+unwind starts and whether it can. [Architecture](architecture.md#machine-freeze)
+describes the freeze.
+
+| Import | Signature | Meaning |
+|---|---|---|
+| `__kandelo_checkpoint_unwind_v1` | `() -> ()` | Unwind the calling thread's stack for a freeze |
+| `__kandelo_checkpoint_covered_v1` | `() -> i32` | 1 when every frame on the calling thread's stack can be unwound, else 0 |
+
+A program says that it reads checkpoint requests by setting channel request
+flag `REQUEST_FLAG` (bit 4) on a request. A request arrives in the signal
+record of a completion. When the record holds no caught signal (its signal
+number is 0), its handler word holds the request bits:
+
+| Bit | Value | Meaning |
+|---|---|---|
+| `REQUEST_UNWIND` | 1 | A freeze is armed. Call the unwind import if the covered import answers 1. |
+| `REQUEST_RESTART` | 2 | The kernel ended this call with `EINTR` so that its thread reaches a completion. No signal was caught. Submit the same request again. |
+
+A completion that delivers a caught signal carries no request; the kernel
+asks again on a later completion while the freeze lasts. A wait whose
+request has no flag is never ended early, so a program built before this
+extension runs unchanged, and a freeze reports its threads as not parked.
+
+libc clears the request, then calls the unwind import. The capture code
+unwinds the calling thread's stack into its own memory instead of
+returning. The process Worker then submits channel request
+`PARK_SYSCALL` (416) on the thread's channel, from outside the program,
+and the kernel answers it when the freeze ends. The resumed stack returns
+from the unwind import, and libc submits the call again when the request
+had `REQUEST_RESTART` and the call completed with `EINTR`. A restarted
+`ppoll` carries the time it has left; every other timed wait starts its
+timeout again. When the covered import answers 0, libc submits such a call
+again without `REQUEST_FLAG`.
+
+The instrumenter rewrites only the frames a thread idles on, so a program
+asks the covered import before it relies on an unwind. An instrumented
+module exports a mutable `i32` global named `__kandelo_checkpoint_cover_v1`.
+The host writes 1 into it before it enters `_start` or a thread start
+function. The instrumenter replaces each call to the covered import with
+the calling frame's own coverage. The host's own answer is 1 in a Worker
+whose program resumes on demand and has its memory to itself, and 0
+otherwise: for a program without fork instrumentation or built with
+`--resume replay`, a vfork child before `exec`, and a process in a memory
+group.
+
+A module imports only the functions it calls, and the exported global is
+optional: admission requires no export. Admission refuses an unknown name,
+a wrong import kind or a mismatched signature, and a host without the
+interface refuses the module before instantiation. Neither import is in
+`libc/glue/kandelo-link-imports.txt` (`linkAllowance: false` in
+`abi/program-extensions.json`): a C declaration names the module with
+`import_module` and `import_name` attributes. Neither the base snapshot
+nor the program digest changes.
+
+The SDK's syscall glue imports both functions and sets the flag on every
+request it completes in its post-syscall hook. The Go runtime
+(`sdk/go/patches`) does not follow this extension, so a freeze reports a Go
+program's threads as not parked.
+
 ## Shared-memory execution and private growth
 
 A grouped executable requires the shared memory import

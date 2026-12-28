@@ -1506,6 +1506,71 @@ kernel lock. A call
 it cannot run there uses the channel above unchanged. See
 [In-thread kernel](in-thread-kernel.md).
 
+### Machine freeze
+
+A machine freeze brings every guest thread to a point where its call stack
+is stored in its own process memory and its Worker is parked. The kernel
+memory and the process memories then hold the whole state of the guest's
+execution. `freeze(timeoutMs)` and `thaw()` on `NodeKernelHost` and
+`BrowserKernel` start and end one.
+
+The kernel owns the freeze (`crates/runtime-core/src/freeze.rs`): whether
+one is armed, which waits it ends, which tasks have parked, and what each
+syscall completion tells its thread. The hosts carry the embedder's call
+and its time limit.
+
+1. `kernel_freeze_arm` arms the freeze. The kernel ends every wait whose
+   request carries the
+   [`kandelo.checkpoint.v1`](program-extensions.md#machine-checkpoint-version-1)
+   flag with `EINTR`, as a caught signal would, and marks its task. The
+   in-thread kernel then refuses every call, so each syscall takes the
+   channel, and its sleepers wake and submit their calls there.
+2. Each completion that delivers no caught signal takes a request from the
+   kernel, which writes it into the completion's signal record. The request
+   of a marked task also carries the restart bit.
+3. libc reads the request after the syscall and calls the unwind import.
+   The fork instrumentation stores the stack, as it does for `fork`, and
+   the process Worker submits the park request on the thread's channel.
+4. The kernel holds the park request. When it lists no live task that has
+   not parked, `freeze` resolves.
+5. While the freeze is armed, a new wait whose request carries the flag
+   ends at once, as in step 1.
+6. `thaw` disarms the kernel, which answers every held park request. Each
+   Worker generates the code that resumes its stack
+   ([on-demand resume](fork-instrumentation.md#on-demand-resume)), runs it,
+   and returns into libc, which submits the call again when the request
+   carried the restart bit.
+
+A thread whose stack holds a frame the instrumenter did not rewrite
+declines the request. libc then submits an ended call again without the
+flag, so the kernel does not end that wait a second time.
+
+A freeze that does not complete within its timeout thaws and rejects,
+naming each thread that did not park and what the kernel knows about it.
+These threads never park:
+
+- a thread that makes no syscall, or that declines the request at every
+  completion it reaches, as every thread of a program instrumented with
+  `--resume replay` does;
+- a thread of a stopped process, which the kernel holds until `SIGCONT`;
+- a thread of a process in a memory group;
+- a vfork child that has not called `exec`, because it runs on its
+  parent's memory;
+- a thread that waits for the answer to `posix_spawn` or for a
+  process-shared lock, until that wait ends by itself;
+- a thread of a program whose syscalls do not carry the flag: one built
+  before the extension, or a Go program.
+
+While the machine is frozen the kernel still serves the host: timers,
+network and terminal input change kernel state, and their effect on a
+thread waits for the thaw. A timed wait that a freeze ends starts its
+timeout again when libc submits it, except `ppoll`, which carries the time
+it has left. A thread whose Worker cannot allocate the storage for its
+stack runs on, and the kernel ends its next wait again until the freeze
+times out.
+
+The native host (`crates/host-native`) does not arm a freeze.
+
 ## Multi-Process Model
 
 ### Task identity allocation

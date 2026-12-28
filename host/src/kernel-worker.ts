@@ -38,6 +38,7 @@ import { validateMemoryGroupLedgerUsage, type MemoryGroupLedgerUsage } from './m
 import { GroupMemoryTransport, GroupMemoryStorageRefusal, type GroupReplicaLaunch,
   type PreparedGroupReplica, type GroupCompletionEffect } from "./group-memory-transport";
 import { decodeReservedPlace, GroupPlace, type OpenGroupPlace, type PlacedProgram } from "./group-place";
+import { CHECKPOINT_REQUEST_FLAG } from "./generated/program-extensions";
 import { hostFilePositionToSafeNumber } from "./file-offset";
 /**
  * CentralizedKernelWorker — Manages a single kernel Wasm instance that
@@ -450,6 +451,11 @@ const SYS_SPAWN = HOST_INTERCEPTED_SYSCALLS.SYS_SPAWN;
 const SYS_CLONE = ABI_SYSCALLS.Clone;
 const SYS_EXIT = ABI_SYSCALLS.Exit;
 const SYS_EXIT_GROUP = ABI_SYSCALLS.ExitGroup;
+/** `runtime_core::freeze::Pending`, by its value. */
+const FREEZE_PENDING_REASONS = [
+  "running", "its process is stopped", "its process shares a memory group",
+  "its process borrows its vfork parent's memory",
+] as const;
 /** With its own number, a thread is told that its wait is over. */
 const SYS_THREAD_CANCEL = ABI_SYSCALLS.ThreadCancel;
 
@@ -4120,6 +4126,100 @@ export class CentralizedKernelWorker {
     return this.#kgpuHost?.restart() ?? Promise.resolve();
   }
 
+  /**
+   * Freeze the machine: every guest thread stores its call stack in its own
+   * memory and parks. Resolves once every live thread has parked; the machine
+   * then stays frozen until `thaw`. Rejects, and thaws, when a thread has not
+   * parked within `timeoutMs`; the error names each such thread and what the
+   * kernel knows about it.
+   *
+   * The kernel owns the freeze (crates/runtime-core/src/freeze.rs). This
+   * Worker keeps the embedder's call and its time limit.
+   */
+  freeze(timeoutMs: number): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      this.#runOrDeferKernelEntry("machine freeze arm", (entry) => {
+        const arm = this.#kernelInstanceForEntry(entry).exports.kernel_freeze_arm as () => number;
+        if (arm() < 0) {
+          reject(new Error("a machine freeze is already in progress"));
+          return undefined;
+        }
+        this.#freeze = {
+          settle: (failure) => failure === undefined ? resolve() : reject(failure),
+          timeout: this.#registerTimeout(() => this.#abandonFreeze(), timeoutMs),
+        };
+        // The kernel ended the waits that take a request. Publish them.
+        this.#settleKernelWaitsWithinKernelEntry(entry);
+        this.#settleCompleteFreeze(entry);
+        return undefined;
+      });
+    });
+  }
+
+  /**
+   * End the freeze: every parked thread restores its stack and runs on.
+   * A `freeze` call that has not settled rejects.
+   */
+  thaw(): Promise<void> {
+    return new Promise<void>((resolve, reject) => {
+      this.#runOrDeferKernelEntry("machine thaw", (entry) => {
+        if (this.#thawWithinKernelEntry(entry, "the machine was thawed before every thread had parked")) resolve();
+        else reject(new Error("the machine is not frozen"));
+        return undefined;
+      });
+    });
+  }
+
+  /**
+   * Disarm the kernel and publish the answer to each park request. Returns
+   * whether a freeze was armed. `unsettled` rejects a `freeze` call that has
+   * not settled.
+   */
+  #thawWithinKernelEntry(entry: KernelWorkerEntryContext, unsettled: string): boolean {
+    const disarm = this.#kernelInstanceForEntry(entry).exports.kernel_freeze_disarm as () => number;
+    if (disarm() < 0) return false;
+    const freeze = this.#freeze;
+    this.#freeze = null;
+    if (freeze) {
+      this.#cancelRegisteredTimeout(freeze.timeout);
+      freeze.settle(new Error(unsettled));
+    }
+    this.#settleKernelWaitsWithinKernelEntry(entry);
+    return true;
+  }
+
+  /** The freeze did not complete in time: thaw, and report who held it. */
+  #abandonFreeze(): void {
+    this.#runOrDeferKernelEntry("machine freeze timeout", (entry) => {
+      if (this.#freeze === null) return undefined;
+      const exports = this.#kernelInstanceForEntry(entry).exports;
+      const pending = exports.kernel_freeze_pending as (index: number) => bigint;
+      const reason = exports.kernel_freeze_pending_reason as (index: number) => number;
+      const tasks: string[] = [];
+      for (let index = 0; ; index += 1) {
+        const task = pending(index);
+        if (task < 0n) break;
+        tasks.push(`pid=${task >> 32n} tid=${task & 0xffff_ffffn} (${FREEZE_PENDING_REASONS[reason(index)]})`);
+      }
+      this.#thawWithinKernelEntry(
+        entry, `machine freeze timed out; threads that did not park: ${tasks.join(", ")}`,
+      );
+      return undefined;
+    });
+  }
+
+  /** Settle the `freeze` call once the kernel reports no thread left to park. */
+  #settleCompleteFreeze(entry: KernelWorkerEntryContext): void {
+    const freeze = this.#freeze;
+    if (freeze === null) return;
+    const pending = this.#kernelInstanceForEntry(entry).exports.kernel_freeze_pending as
+      (index: number) => bigint;
+    if (pending(0) >= 0n) return;
+    this.#freeze = null;
+    this.#cancelRegisteredTimeout(freeze.timeout);
+    freeze.settle();
+  }
+
   /** Copied counters of the GPU worker host, or null without one. */
   kgpuStatus(): KgpuHostStatus | null {
     if (!this.#kgpuHost) return null;
@@ -6802,7 +6902,7 @@ export class CentralizedKernelWorker {
     // (interception, memory growth, blocking retry); answer it like any other
     // contradictory flag set instead of stopping the shared kernel.
     if (!groupRequest && (
-      (requestFlags & ~CHANNEL_REQUEST_FLAGS_KNOWN_MASK) !== 0
+      (requestFlags & ~(CHANNEL_REQUEST_FLAGS_KNOWN_MASK | CHECKPOINT_REQUEST_FLAG)) !== 0
       || (cancellationWakeAllowed && !cancellationPoint)
       || (
         (requestFlags & CHANNEL_REQUEST_FLAG_OPAQUE_RECORD) !== 0
@@ -7817,6 +7917,12 @@ export class CentralizedKernelWorker {
    * which it does before each answer. Spares a kernel call or two for every
    * system call of a machine without stopped processes. */
   #someoneStopped = false;
+
+  /** The `freeze` call that has not settled: the kernel still waits for threads. */
+  #freeze: {
+    readonly settle: (failure?: Error) => void;
+    readonly timeout: ReturnType<typeof setTimeout>;
+  } | null = null;
 
   /** What `kernel_serve_call` said of what the call changed for others, until
    * the host acts on it or changes something itself. */
@@ -8891,6 +8997,8 @@ export class CentralizedKernelWorker {
       completion.errVal = EIO;
     }
     this.#someoneStopped = (settled & WAKEUP_SETTLED_STOPPED) !== 0;
+    // The last thread a freeze waited for may have ended.
+    this.#settleCompleteFreeze(entry);
     const queued = settled & ~(WAKEUP_SETTLED_STOPPED | WAKEUP_SETTLED_NOT_SHARED);
 
     const MAX_EVENTS = 256;
@@ -9035,7 +9143,8 @@ export class CentralizedKernelWorker {
         rawArgs.forEach((word, index) => header.setBigInt64(CH_ARGS + index * CH_ARG_SIZE, word, true));
         if (record) lease.copyFrom(record, CH_DATA, 0, record.byteLength);
         const options = (record ? SERVE_CALL.record : 0) | (signals ? SERVE_CALL.signals : 0) | (grouped ? 0 : SERVE_CALL.settle)
-          | ((requestFlags & CANCEL_WAKES) === CANCEL_WAKES ? SERVE_CALL.cancel_wakes : 0);
+          | ((requestFlags & CANCEL_WAKES) === CANCEL_WAKES ? SERVE_CALL.cancel_wakes : 0)
+          | (signals && (requestFlags & CHECKPOINT_REQUEST_FLAG) !== 0 ? SERVE_CALL.checkpoint : 0);
         served = this.#invokeEntryScratchExport(entry, lease, "kernel_serve_call",
           [lease.exportPointer(0, CH_TOTAL_SIZE), CH_TOTAL_SIZE, channel.pid, tid, options]) as number;
         if (served < 0 || served >= SERVE_CALL.ended) return;
@@ -9111,6 +9220,7 @@ export class CentralizedKernelWorker {
     // deadline timer.
     if (nextTimeout === -2n) this.#settleKernelWaitsWithinKernelEntry(entry);
     else this.#armKernelWaitTimer(nextTimeout);
+    this.#settleCompleteFreeze(entry);
   }
 
   /**

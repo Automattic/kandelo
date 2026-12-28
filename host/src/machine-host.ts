@@ -978,4 +978,22 @@ export abstract class MachineHost<Own extends { type: string }> {
   getGpuStatus(): Promise<KgpuHostStatus | null> {
     return this.ask({ type: "get_gpu_status" });
   }
+
+  /**
+   * Freeze the machine: every guest thread stores its call stack in its own
+   * memory and parks, so the machine's memories hold its whole state.
+   * Resolves once every thread has parked; the machine stays frozen until
+   * `thaw`. Rejects, and thaws, when a thread has not parked within
+   * `timeoutMs`: a thread that makes no syscall, a stopped process, a
+   * process in a memory group, a vfork child that has not called exec, or
+   * a program built without checkpoint support.
+   */
+  async freeze(timeoutMs: number): Promise<void> {
+    await this.ask({ type: "freeze", timeoutMs });
+  }
+
+  /** End the freeze: every parked thread runs on. */
+  async thaw(): Promise<void> {
+    await this.ask({ type: "thaw" });
+  }
 }
