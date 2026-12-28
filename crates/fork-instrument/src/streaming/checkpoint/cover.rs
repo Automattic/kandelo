@@ -31,6 +31,9 @@ use wasmparser::Operator;
 struct Cover<'c> {
     scan: &'c Scan<'c>,
     covered: &'c BTreeSet<u32>,
+    moves: Option<&'c mut Vec<[u64; 2]>>,
+    body: Vec<[u64; 2]>,
+    budget: usize,
     entries: BTreeSet<u32>,
     import: Option<u32>,
     token: u32,
@@ -43,7 +46,41 @@ impl Reencode for Cover<'_> {
     type Error = std::convert::Infallible;
 }
 
+impl Cover<'_> {
+    /// Note where the source instruction at `source` lands in the body, when
+    /// it starts a run that moved by another distance than the one before.
+    fn moved(&mut self, source: usize, body: usize) {
+        if self.moves.is_none() {
+            return;
+        }
+        let (source, body) = (source as u64, body as u64);
+        if self
+            .body
+            .last()
+            .is_some_and(|run| run[1].wrapping_sub(run[0]) == body.wrapping_sub(source))
+        {
+            return;
+        }
+        self.body.push([source, body]);
+    }
+}
+
 impl FunctionTransform for Cover<'_> {
+    fn place_function(&mut self, code_relative_body_start: u64) -> Result<()> {
+        let Some(moves) = self.moves.as_deref_mut() else {
+            return Ok(());
+        };
+        ensure!(
+            (moves.len() + self.body.len()).saturating_mul(16) <= self.budget,
+            "checkpoint coverage source moves exceed metadata budget"
+        );
+        moves.extend(
+            self.body
+                .drain(..)
+                .map(|[source, body]| [source, code_relative_body_start + body]),
+        );
+        Ok(())
+    }
     fn declarations(&self) -> Option<&FrozenDeclarations> {
         Some(&self.declarations)
     }
@@ -115,6 +152,7 @@ impl FunctionTransform for Cover<'_> {
                 function,
                 offset: reader.original_position(),
             };
+            self.moved(point.offset, output.byte_len());
             let op = reader.read()?;
             match op {
                 Operator::Call { function_index } if Some(function_index) == self.import => {
@@ -151,6 +189,7 @@ impl FunctionTransform for Cover<'_> {
                 "encoded function exceeds streaming output budget"
             );
         }
+        self.moved(reader.original_position(), output.byte_len());
         Ok(output)
     }
 }
@@ -158,13 +197,17 @@ impl FunctionTransform for Cover<'_> {
 /// Write `scan` with the token, the per-frame `cover` locals, the call-site
 /// writes and the covered import's answers. Source function,
 /// global and type indices are unchanged; the token and one slot test per
-/// table follow them.
+/// table follow them. `moves` receives where source code went, for
+/// `LineTable::moved`: each entry starts a run of instructions that moved
+/// together, as its offset in `scan`'s module and its offset in the output's
+/// Code section contents.
 pub fn cover<W: Write>(
     scan: &Scan<'_>,
     covered: &BTreeSet<u32>,
     output: &mut W,
     limits: EmitLimits,
     budget: usize,
+    moves: Option<&mut Vec<[u64; 2]>>,
 ) -> Result<EmitReport> {
     let import =
         scan.functions
@@ -237,6 +280,9 @@ pub fn cover<W: Write>(
         &mut Cover {
             scan,
             covered,
+            moves,
+            body: Vec::new(),
+            budget,
             entries,
             import,
             token,

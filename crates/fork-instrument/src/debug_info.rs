@@ -220,6 +220,26 @@ impl LineTable {
             .flatten()
     }
 
+    /// The table for a module a rewrite produced from the one this table
+    /// was read from. Each of `moves` starts a run of source instructions
+    /// that moved together: its offset in the source module, and its offset
+    /// in the rewritten module's Code section contents, which start at
+    /// `code`. `moves` is in source order.
+    pub(crate) fn moved(mut self, moves: &[[u64; 2]], code: u64) -> Self {
+        let place = |offset: u64| {
+            let run = moves.partition_point(|run| run[0] <= offset);
+            match run.checked_sub(1) {
+                Some(run) => code + moves[run][1] + (offset - moves[run][0]),
+                None => offset,
+            }
+        };
+        for span in &mut self.spans {
+            span.start = place(span.start);
+            span.end = place(span.end);
+        }
+        self
+    }
+
     pub(crate) fn copied_map(
         &self,
         original: &[u8],

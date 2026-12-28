@@ -4,9 +4,9 @@ use std::process::Command;
 
 const INPUT_WAT: &str = r#"
 (module
-  (import "kandelo.checkpoint.v1" "__kandelo_checkpoint_unwind_v1" (func $checkpoint (result i32)))
+  (import "kandelo.checkpoint.v1" "__kandelo_checkpoint_unwind_v1" (func $checkpoint))
   (memory 1)
-  (func $syscaller (export "_start") (result i32)
+  (func $syscaller (export "_start")
     call $checkpoint))
 "#;
 

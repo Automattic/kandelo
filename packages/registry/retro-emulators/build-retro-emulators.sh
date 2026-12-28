@@ -159,7 +159,8 @@ link_binary() {
     # as a segmentation fault. Fail the build instead.
     local unresolved
     unresolved="$(wasm32posix-nm "$out" 2>/dev/null \
-        | awk '$1=="U"{print $2}' | grep -v '^kernel_' | grep -v '__channel_base' || true)"
+        | awk '$1=="U"{print $2}' | grep -v '^kernel_' | grep -v '^__kandelo_' \
+        | grep -v '__channel_base' || true)"
     if [ -n "$unresolved" ]; then
         echo "ERROR: unresolved non-kernel wasm imports in $(basename "$out"):" >&2
         echo "$unresolved" >&2

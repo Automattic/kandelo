@@ -1877,6 +1877,7 @@ that doesn't respect them cannot be cached safely.
 | Variable                             | Meaning                                                                                                                                                                                                                                                                                                                                          |
 | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `WASM_POSIX_DEP_OUT_DIR`             | Caller-owned, single-writer temp dir the script must install into. The current user owns it and each destination directory traversed within it; none is group/other-writable. Layout matches `outputs.libs` / `outputs.headers` / `outputs.pkgconfig` / `outputs.files` relative paths.                                                          |
+| `KANDELO_CC_DEFER_FORK_INSTRUMENTATION` | Always `1`: the SDK link leaves every program as wasm-ld wrote it, and `install_local_binary` instruments it with the recipe's fork settings (see [Where instrumentation runs](sdk-guide.md#where-instrumentation-runs)). |
 | `WASM_POSIX_DEP_NAME`                | `name` from package.toml.                                                                                                                                                                                                                                                                                                                        |
 | `WASM_POSIX_DEP_VERSION`             | `version` from package.toml.                                                                                                                                                                                                                                                                                                                     |
 | `WASM_POSIX_DEP_REVISION`            | Effective package revision after `build.toml` is overlaid.                                                                                                                                                                                                                                                                                       |
@@ -2337,10 +2338,10 @@ The contract:
   `HOME=/build/.home`, `TMPDIR=/build/.tmp`, `LC_ALL=C`, `TZ=UTC0`,
   `SOURCE_DATE_EPOCH`, `KANDELO_CC_DEFER_FORK_INSTRUMENTATION=1`, and any
   `--env` additions. `--env` cannot replace those. The last keeps every
-  fork-capable program the build links as wasm-ld wrote it, as the cross SDK
-  does, so `install_local_binary` instruments it with the recipe's fork
-  settings. A program the build links and runs during the build therefore
-  cannot fork (see [Where instrumentation runs](sdk-guide.md#where-instrumentation-runs)).
+  program the build links as wasm-ld wrote it, as a package build on the
+  build machine does, so `install_local_binary` instruments it with the
+  recipe's fork settings. A program the build links and runs during the
+  build therefore cannot fork (see [Where instrumentation runs](sdk-guide.md#where-instrumentation-runs)).
 - Files the guest creates reach the host as mode `0600`; the guest's `chmod`
   is not persisted to the host. Set output modes on the host while installing.
   A program the build links can still be run in the same command, because the

@@ -47,6 +47,15 @@ const VFORK_WAT: &str = r#"
   (func $second (export "second") (call $launch (i32.const 9))))
 "#;
 
+const CHECKPOINT_WAT: &str = r#"
+(module
+  (import "kandelo.checkpoint.v1" "__kandelo_checkpoint_unwind_v1" (func $unwind))
+  (import "kandelo.checkpoint.v1" "__kandelo_checkpoint_covered_v1" (func $covered (result i32)))
+  (memory 1)
+  (func $syscall (if (call $covered) (then (call $unwind))))
+  (func (export "_start") (call $syscall)))
+"#;
+
 #[test]
 fn pre_optimization_strips_facts_and_keeps_the_sink_analysis() {
     let dir = TempDir::new("pre-optimized");
@@ -132,12 +141,14 @@ fn requiring_facts_checks_the_actual_plan_before_publication() {
     }
 }
 
-/// The SDK driver prepares a fork-capable program it links for a Kandelo
-/// guest with `pipeline::prepare_executable`
+/// The SDK driver prepares a program that imports a seed, when it links it
+/// for a Kandelo guest, with `pipeline::prepare_executable`
 /// (crates/kandelo-cc/tests/fork_link.rs). That must be what
-/// `wasm-fork-instrument <in> -o <out>` writes with its default options.
+/// `wasm-fork-instrument --checkpoint-entry <entry> <in> -o <out>` writes
+/// with its other options at their defaults, the command
+/// scripts/run-wasm-fork-instrument.sh runs.
 #[test]
-fn the_library_pipeline_writes_what_the_cli_writes_by_default() {
+fn the_library_pipeline_writes_what_the_cli_writes_with_the_checkpoint_seed() {
     use fork_instrument::facts;
     use wasm_encoder::{CustomSection, Encode};
 
@@ -155,6 +166,7 @@ fn the_library_pipeline_writes_what_the_cli_writes_by_default() {
     let inputs = [
         ("fork", wat::parse_str(FORK_WAT).unwrap()),
         ("facts", with_facts),
+        ("checkpoint", wat::parse_str(CHECKPOINT_WAT).unwrap()),
         ("plain", wat::parse_str(PLAIN_WAT).unwrap()),
     ];
     for (name, bytes) in inputs {
@@ -162,6 +174,8 @@ fn the_library_pipeline_writes_what_the_cli_writes_by_default() {
         let output = dir.join(&format!("{name}.out.wasm"));
         fs::write(&input, &bytes).unwrap();
         let result = Command::new(env!("CARGO_BIN_EXE_wasm-fork-instrument"))
+            .arg("--checkpoint-entry")
+            .arg(fork_instrument::pipeline::checkpoint_entry())
             .arg(&input)
             .arg("-o")
             .arg(&output)
@@ -172,10 +186,44 @@ fn the_library_pipeline_writes_what_the_cli_writes_by_default() {
         let library = fork_instrument::pipeline::prepare_executable(&bytes).unwrap();
         assert_eq!(fs::read(&output).unwrap(), library, "{name}");
         if name == "plain" {
-            assert_eq!(library, bytes, "a program that cannot fork is unchanged");
+            assert_eq!(library, bytes, "a program that imports no seed is unchanged");
         } else {
             assert!(has_custom_section(&library, "kandelo.wpk_fork.capabilities"), "{name}");
         }
+    }
+}
+
+/// The SDK link finishes a program whose only seed is the checkpoint entry,
+/// and build scripts run this tool on every program they link. A finished
+/// fork-capable program is still refused.
+#[test]
+fn a_finished_program_is_unchanged_only_when_the_checkpoint_is_its_one_seed() {
+    let dir = TempDir::new("finished");
+    for (name, wat, unchanged) in [("checkpoint", CHECKPOINT_WAT, true), ("fork", FORK_WAT, false)] {
+        let finished =
+            fork_instrument::pipeline::prepare_executable(&wat::parse_str(wat).unwrap()).unwrap();
+        let input = dir.join(&format!("{name}.wasm"));
+        let output = dir.join(&format!("{name}.out.wasm"));
+        fs::write(&input, &finished).unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_wasm-fork-instrument"))
+            .arg("--checkpoint-entry")
+            .arg(fork_instrument::pipeline::checkpoint_entry())
+            .arg(&input)
+            .arg("-o")
+            .arg(&output)
+            .args(["--keep-names", "--debug-map-if-present"])
+            .output()
+            .unwrap();
+        let again = fork_instrument::pipeline::prepare_executable(&finished);
+        if unchanged {
+            assert!(result.status.success(), "{name}: {result:?}");
+            assert_eq!(fs::read(&output).unwrap(), finished, "{name}");
+            assert_eq!(again.unwrap(), finished, "{name}");
+            continue;
+        }
+        assert!(!result.status.success(), "{name}: {result:?}");
+        assert!(!output.exists(), "{name}");
+        assert!(again.is_err(), "{name}");
     }
 }
 

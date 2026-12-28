@@ -26,7 +26,8 @@
 //! runs inside the syscall that delivered the signal, not on a thread's idle
 //! path. Functions that end only in process or thread exit are removed,
 //! because a checkpoint does not capture a thread on its way out. Then, from
-//! each root (`_start`, musl's thread entries `start` and `start_c11`, and
+//! each root (`_start`, `main`, musl's thread entries `start` and
+//! `start_c11` with the frames they reach the start routine through, and
 //! every `pthread_create` start routine the facts name):
 //!
 //! - the entry segment follows calls outside wait loops, to depth
@@ -96,15 +97,31 @@ const PARK_FUNCTIONS: &[&str] = &[
 /// Condition waits, park functions below a thread root only.
 const THREAD_PARK_FUNCTIONS: &[&str] = &["__pthread_cond_timedwait"];
 
-/// musl's start code calls `main` through the pointer `_start` passes to
-/// `__libc_start_main`, an indirect call with every `(i32, i32) -> i32` table
-/// function as a target. The CRT contract names the one it calls.
-const CRT_STARTS: &[&str] = &["__libc_start_main", "libc_start_main_stage2"];
+/// The frames of musl's start code between `_start` and `main`
+/// (`libc/musl-overlay/src/env/__libc_start_main.c`). They call `main`
+/// directly, or through the pointer a foreign start routine passes, an
+/// indirect call with every `(i32, i32) -> i32` table function as a target.
+/// The CRT contract names the one it calls.
+const CRT_STARTS: &[&str] = &[
+    "__libc_start_main",
+    "libc_start_main_stage2",
+    "__kandelo_main_entry",
+    "__kandelo_run_main",
+];
 const CRT_MAINS: &[&str] = &["main", "__main_argc_argv", "__original_main", "__main_void"];
 
 /// musl's thread entries, the functions the host calls for a new thread.
 /// Without facts their names are all that finds them, as for the CRT starts.
 const THREAD_ENTRIES: &[&str] = &["start", "start_c11"];
+/// The frames between a thread entry and the thread's start routine
+/// (`scripts/build-musl.sh`, `libc/glue/cxxrt_entry.cpp`). The facts name
+/// the last of them as the hub that dispatches the start routine.
+const THREAD_STARTS: &[&str] = &[
+    "__kandelo_pthread_entry",
+    "__kandelo_thrd_entry",
+    "__kandelo_run_pthread",
+    "__kandelo_run_thrd",
+];
 
 /// musl's thread exit runs the cleanup handlers in a loop, and a handler can
 /// park, so the analysis takes the loop for a wait. A thread in it is on its
@@ -946,15 +963,15 @@ pub fn select(
         for function in store.registered("signal")? {
             handlers.extend(program.names.lookup(&function));
         }
-        // The host enters a new thread at musl's hub, not at its start routine.
         thread_roots.extend(store.hubs_of("thread")?);
-    } else {
-        thread_roots.extend(
-            THREAD_ENTRIES
-                .iter()
-                .filter_map(|name| program.names.lookup(name)),
-        );
     }
+    // The host enters a new thread at musl's entry, not at its start routine.
+    thread_roots.extend(
+        THREAD_ENTRIES
+            .iter()
+            .chain(THREAD_STARTS)
+            .filter_map(|name| program.names.lookup(name)),
+    );
     thread_roots.sort_unstable();
     thread_roots.dedup();
     let graph = program.graph(facts, &handlers, &thread_roots.iter().copied().collect())?;
@@ -987,8 +1004,11 @@ pub fn select(
     entries.extend(thread_roots.iter().copied());
     let pruned = exit_only(&program, &graph, &park, &entries);
 
+    // `main` is a root beside `_start`, so the entry segment's depth counts
+    // the program's own calls, not the start code's.
     let roots: Vec<u32> = exported(Some("_start"))
         .into_iter()
+        .chain(CRT_MAINS.iter().filter_map(|name| program.names.lookup(name)))
         .chain(thread_roots.iter().copied())
         .collect();
     let mut selected = select_paths(&graph, &pruned, &park, &roots);

@@ -2545,7 +2545,10 @@ the location of the `__stack_pointer` assignment it guards. A module that
 will be instrumented first loses any checks the SDK link step inserted
 (`stack_check::unguard`), before pre-optimization and instrumentation. Both
 the link-time check and its removal move DWARF code addresses with the
-code, so the map built from that DWARF names the right lines.
+code, so the map built from that DWARF names the right lines. The
+checkpoint coverage rewrite runs before instrumentation and moves code too:
+it reports where each run of source instructions went, and the line table
+moves with them (`LineTable::moved`).
 Compile the linked input with debug information:
 
 ```sh
@@ -3014,7 +3017,19 @@ import. There are two seeds. `--entry` names the fork boundary and defaults to
 `kernel.kernel_fork`. `--checkpoint-entry` names a second boundary and adds to
 the first rather than replacing it: discovery walks a seed's callers only, so
 naming the checkpoint import through `--entry` would drop `kernel_fork` from
-the closure. A program that never forks has no other seed. The fork capability claim describes the `--entry` seed only. The
+the closure. A program that never forks has no other seed.
+`scripts/run-wasm-fork-instrument.sh` and an SDK link that instruments
+([Where instrumentation runs](sdk-guide.md#where-instrumentation-runs)) pass
+`--checkpoint-entry kandelo.checkpoint.v1.__kandelo_checkpoint_unwind_v1`
+when they write an output; the tool's own default is no checkpoint seed.
+The fork capability claim describes the `--entry` seed only.
+
+The SDK link finishes a program whose only seed is the checkpoint entry, and
+build scripts run the tool on every program they link. The tool therefore
+returns such a finished program unchanged (`pipeline::is_prepared`), with
+whatever options the run names. A finished program that imports the
+`--entry` seed or maps modules is still refused: its recipe may have asked
+for settings only its raw link output can honor. The
 discovery algorithm in `crates/fork-instrument/src/streaming/graph.rs`:
 
 1. Seed set `S` = { each named seed import present in the module }.

@@ -201,10 +201,21 @@ fn main() -> Result<()> {
         return Ok(());
     }
 
+    if let Some(output) = &cli.output {
+        if pipeline::is_prepared(input, &cli.entry, cli.checkpoint_entry.as_deref())? {
+            return snapshot.publish(output, permissions);
+        }
+    }
+
     // Remove the SDK link step's shadow-stack checks first (see
     // `pipeline::unguard`); the pipeline adds them back once, last.
-    let unguarded =
-        pipeline::unguard(input, &cli.entry, &input_name, cli.max_output_bytes)?;
+    let unguarded = pipeline::unguard(
+        input,
+        &cli.entry,
+        cli.checkpoint_entry.as_deref(),
+        &input_name,
+        cli.max_output_bytes,
+    )?;
     let source = unguarded.as_ref().unwrap_or(&snapshot);
     let input = source.bytes();
     let wasm_opt = pipeline::default_wasm_opt();

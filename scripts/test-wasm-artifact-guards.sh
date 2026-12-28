@@ -1364,4 +1364,75 @@ cp "$work/build-only.wasm" "$work/build-only-again.wasm"
 wasm_drop_build_only_sections "$work/build-only-again.wasm"
 cmp "$work/build-only.wasm" "$work/build-only-again.wasm"
 
+cat >"$work/checkpoint-only.wat" <<'WAT'
+(module
+  (import "kandelo.checkpoint.v1" "__kandelo_checkpoint_unwind_v1" (func))
+  (func (export "_start")))
+WAT
+wat2wasm "$work/checkpoint-only.wat" -o "$work/checkpoint-only.wasm"
+if wasm_imports_kernel_fork "$work/checkpoint-only.wasm"; then
+    echo "ERROR: a checkpoint-only program was read as importing kernel_fork" >&2
+    exit 1
+fi
+if ! wasm_imports_checkpoint_entry "$work/checkpoint-only.wasm"; then
+    echo "ERROR: the checkpoint entry import was not detected" >&2
+    exit 1
+fi
+if wasm_imports_checkpoint_entry "$work/no-abi.wasm"; then
+    echo "ERROR: the checkpoint entry import was invented" >&2
+    exit 1
+fi
+
+cat >"$work/covered-only.wat" <<'WAT'
+(module
+  (import "kandelo.checkpoint.v1" "__kandelo_checkpoint_covered_v1" (func (result i32)))
+  (import "env" "__kandelo_checkpoint_unwind_v1" (func))
+  (func (export "_start")))
+WAT
+wat2wasm "$work/covered-only.wat" -o "$work/covered-only.wasm"
+if wasm_imports_checkpoint_entry "$work/covered-only.wasm"; then
+    echo "ERROR: an import outside kandelo.checkpoint.v1 was read as the checkpoint entry" >&2
+    exit 1
+fi
+
+if ! PATH="$work/no-objdump-bin:$PATH" \
+    wasm_imports_checkpoint_entry "$work/checkpoint-only.wasm"; then
+    echo "ERROR: a failed wasm-objdump decode reported the checkpoint entry absent" >&2
+    exit 1
+fi
+if PATH="$work/no-objdump-bin:$PATH" \
+    wasm_imports_checkpoint_entry "$work/no-abi.wasm"; then
+    echo "ERROR: a failed wasm-objdump decode invented a checkpoint entry import" >&2
+    exit 1
+fi
+
+argument_echo_tool="$work/argument-echo-instrument"
+cat > "$argument_echo_tool" <<'TOOL'
+#!/usr/bin/env bash
+printf '%s\n' "$*"
+TOOL
+chmod +x "$argument_echo_tool"
+expect_instrument_arguments() {
+    local expected="$1"
+    shift
+    local actual
+    actual="$(WASM_POSIX_FORK_INSTRUMENT="$argument_echo_tool" \
+        bash "$REPO_ROOT/scripts/run-wasm-fork-instrument.sh" "$@")"
+    if [ "$actual" != "$expected" ]; then
+        echo "ERROR: run-wasm-fork-instrument.sh $* ran the tool with '$actual', expected '$expected'" >&2
+        exit 1
+    fi
+}
+checkpoint_entry=kandelo.checkpoint.v1.__kandelo_checkpoint_unwind_v1
+expect_instrument_arguments \
+    "--checkpoint-entry $checkpoint_entry in.wasm -o out.wasm" \
+    in.wasm -o out.wasm
+expect_instrument_arguments \
+    "--checkpoint-entry $checkpoint_entry in.wasm --output=out.wasm" \
+    in.wasm --output=out.wasm
+expect_instrument_arguments "--report in.wasm" --report in.wasm
+expect_instrument_arguments \
+    "--checkpoint-entry env.own in.wasm -o out.wasm" \
+    --checkpoint-entry env.own in.wasm -o out.wasm
+
 echo "test-wasm-artifact-guards.sh: ok"

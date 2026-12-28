@@ -26,6 +26,7 @@ use crate::wasm::{
 };
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use wasm_posix_program_abi::program_extensions::checkpoint_v1;
 
 const STABLE_SDK_SOURCE_ROOT: &str = "/usr/src/kandelo-sdk";
 
@@ -1651,8 +1652,11 @@ fn with_trace_flag(args: &[String]) -> Vec<String> {
     traced
 }
 
-/// The import whose presence makes a module fork-capable (wasm-fork-instrument's default entry).
-pub const FORK_ENTRY_IMPORT: (&str, &str) = ("kernel", "kernel_fork");
+/// The imports that seed wasm-fork-instrument: the fork entry and the checkpoint entry.
+const INSTRUMENTATION_SEED_IMPORTS: [(&str, &str); 2] = [
+    ("kernel", "kernel_fork"),
+    (checkpoint_v1::MODULE, checkpoint_v1::UNWIND),
+];
 
 const KEEP_TARGET_FEATURES: &str = "--keep-section=target_features";
 
@@ -1774,21 +1778,28 @@ fn comparable_linker(jobs: &[Vec<String>], linker: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Does the linked module import the fork entry? Such a link skips clang's
-/// scheduled post-link wasm-opt and keeps its facts.
+/// Does the linked module import an instrumentation seed? Such a link skips
+/// clang's scheduled post-link wasm-opt and keeps its facts and names.
 ///
-/// WHY: a fork-capable module is instrumented next, by this link for a
-/// Kandelo guest (`LinkTarget::Guest`) or by the package installer, and the
-/// instrumenter analyses it with the per-function facts in its
-/// `kandelo.calltypes` section. Binaryen's inlining would move call sites
-/// between functions and make those facts describe the wrong functions, so
-/// the module must reach the instrumenter as wasm-ld wrote it. No wasm-opt
-/// runs after instrumenting, because the output's fork resume map names
-/// exact code offsets. Any other module needs no facts: it loses the section
-/// and gets the optimization clang scheduled, with one Binaryen pass skipped
+/// WHY: a module that imports the fork or the checkpoint entry is
+/// instrumented next, by this link (`LinkTarget`) or by the package
+/// installer, and the instrumenter analyses it with the
+/// per-function facts in its `kandelo.calltypes` section and selects
+/// checkpoint frames by function name. Binaryen's inlining would move call
+/// sites between functions and make those facts describe the wrong
+/// functions, and without `-g` it drops the name section, so the module must
+/// reach the instrumenter as wasm-ld wrote it. No wasm-opt runs after
+/// instrumenting, because the output's fork resume map names exact code
+/// offsets. Any other module needs no facts: it loses the section and gets
+/// the optimization clang scheduled, with one Binaryen pass skipped
 /// (`SKIP_CONSTRAINT_ANALYSIS`).
-pub fn is_fork_capable(module: &[u8]) -> Result<bool> {
-    imports_function(module, FORK_ENTRY_IMPORT.0, FORK_ENTRY_IMPORT.1)
+pub fn imports_instrumentation_seed(module: &[u8]) -> Result<bool> {
+    for (import_module, field) in INSTRUMENTATION_SEED_IMPORTS {
+        if imports_function(module, import_module, field)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// The export prefix of the guest-local continuation provider's link
@@ -1796,8 +1807,8 @@ pub fn is_fork_capable(module: &[u8]) -> Result<bool> {
 pub const LOCAL_CONTINUATION_PREFIX: &str = "__kandelo_local_continuation_";
 
 /// Does the linked module carry guest-local continuations? Such a link is
-/// instrumented next too, so it skips the post-link wasm-opt like a
-/// fork-capable one.
+/// instrumented next too, so it skips the post-link wasm-opt like one that
+/// imports an instrumentation seed.
 ///
 /// WHY: the provider's link placeholders trap until fork-instrument replaces
 /// them. Binaryen would inline the dispatch placeholder into
@@ -1811,15 +1822,16 @@ fn is_linker_job(job: &[String]) -> bool {
     executable_name(job.first().map_or("", String::as_str)) == "wasm-ld"
 }
 
-/// Environment variable that keeps a guest link's fork-capable executable
-/// as wasm-ld wrote it, for the package installer to instrument: `1` defers,
-/// unset or empty does not. See `LinkTarget`.
+/// Environment variable that keeps a seeded executable a link would
+/// instrument as wasm-ld wrote it, for the package installer to instrument:
+/// `1` defers, unset or empty does not. See `LinkTarget`.
 pub const DEFER_FORK_INSTRUMENTATION_ENV: &str = "KANDELO_CC_DEFER_FORK_INSTRUMENTATION";
 
 const DEFER_FORK_INSTRUMENTATION_VALUES: &str =
     "KANDELO_CC_DEFER_FORK_INSTRUMENTATION must be 1 or unset";
 
-/// Who prepares a linked program for fork: the link itself, or a later step.
+/// Who prepares a linked program for fork and for a machine checkpoint: the
+/// link itself, or a later step.
 ///
 /// The kernel refuses to run a program that imports `kernel.kernel_fork`
 /// until the fork instrumenter has rewritten it (docs/fork-instrumentation.md).
@@ -1830,15 +1842,23 @@ const DEFER_FORK_INSTRUMENTATION_VALUES: &str =
 /// builds and runs there must be runnable as linked, so the link prepares it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LinkTarget {
-    /// The build machine's SDK in a cross build: fork preparation is left to
-    /// the package installer.
-    Cross,
+    /// The build machine's SDK in a cross build: preparing a program that
+    /// forks, maps modules or carries guest-local continuations is left to
+    /// the package installer. An executable whose only seed is the
+    /// checkpoint entry (`fork_instrument::pipeline::checkpoint_only`) is
+    /// every other program, and no later step is promised for it, so the
+    /// link instruments it as a guest link does, unless
+    /// `defer_checkpoint_executables`
+    /// (`KANDELO_CC_DEFER_FORK_INSTRUMENTATION=1`) leaves it to the package
+    /// installer, as a package build does.
+    Cross { defer_checkpoint_executables: bool },
     /// A link for a Kandelo guest: the guest's own driver, or the build
     /// machine's driver serving a delegated guest call (`crate::delegate`),
     /// which must write the same bytes. Shared modules and plugin hosts are
-    /// prepared as before (`prepare_dynamic_link`). A fork-capable executable
-    /// is instrumented as `wasm-fork-instrument <in> -o <out>` would
-    /// instrument it, unless `defer_fork_executables`
+    /// prepared as before (`prepare_dynamic_link`). An executable that
+    /// imports an instrumentation seed (`imports_instrumentation_seed`) is
+    /// instrumented as `scripts/run-wasm-fork-instrument.sh <in> -o <out>`
+    /// would instrument it, unless `defer_fork_executables`
     /// (`KANDELO_CC_DEFER_FORK_INSTRUMENTATION=1`) leaves it to the package
     /// installer, as a package build inside Kandelo does.
     Guest { defer_fork_executables: bool },
@@ -1849,34 +1869,36 @@ impl LinkTarget {
     /// for the guest; the build machine's does when the delegation
     /// supervisor started it (`toolchain::builds_for_guest`).
     pub fn from_environment() -> Result<LinkTarget> {
-        if !crate::toolchain::builds_for_guest() {
-            return Ok(LinkTarget::Cross);
-        }
-        match std::env::var(DEFER_FORK_INSTRUMENTATION_ENV) {
-            Err(std::env::VarError::NotPresent) => guest_link_target(None),
-            Ok(value) => guest_link_target(Some(&value)),
+        let defer = match std::env::var(DEFER_FORK_INSTRUMENTATION_ENV) {
+            Err(std::env::VarError::NotPresent) => defers_instrumentation(None),
+            Ok(value) => defers_instrumentation(Some(&value)),
             Err(std::env::VarError::NotUnicode(_)) => Err(DEFER_FORK_INSTRUMENTATION_VALUES.into()),
+        }?;
+        if crate::toolchain::builds_for_guest() {
+            return Ok(LinkTarget::Guest {
+                defer_fork_executables: defer,
+            });
         }
+        Ok(LinkTarget::Cross {
+            defer_checkpoint_executables: defer,
+        })
     }
 }
 
-/// The guest link target for a `KANDELO_CC_DEFER_FORK_INSTRUMENTATION`
-/// value: `1` defers, unset or empty does not, and anything else is an
-/// error rather than a guess.
-pub fn guest_link_target(defer: Option<&str>) -> Result<LinkTarget> {
-    let defer_fork_executables = match defer {
-        None | Some("") => false,
-        Some("1") => true,
-        Some(_) => return Err(DEFER_FORK_INSTRUMENTATION_VALUES.into()),
-    };
-    Ok(LinkTarget::Guest {
-        defer_fork_executables,
-    })
+/// What a `KANDELO_CC_DEFER_FORK_INSTRUMENTATION` value asks for: `1`
+/// defers, unset or empty does not, and anything else is an error rather
+/// than a guess.
+pub fn defers_instrumentation(value: Option<&str>) -> Result<bool> {
+    match value {
+        None | Some("") => Ok(false),
+        Some("1") => Ok(true),
+        Some(_) => Err(DEFER_FORK_INSTRUMENTATION_VALUES.into()),
+    }
 }
 
 /// Run the compiler driver. Compile-only invocations pass straight through.
 /// A link is run with clang's post-link wasm-opt (if clang schedules one)
-/// held back, then finished per `is_fork_capable` and `target`. An
+/// held back, then finished per `imports_instrumentation_seed` and `target`. An
 /// executable link passes its SDK's program ABI-contract digest as
 /// `abi_contract`, which the finished program carries (`stamp_abi_contract`).
 pub fn run_compiler_driver(
@@ -2067,27 +2089,31 @@ fn run_compiler_link(
             return Ok(0);
         }
         let continuations = has_local_continuations(module)?;
-        if is_fork_capable(module)? || continuations {
+        let seeded = imports_instrumentation_seed(module)?;
+        if seeded || continuations {
             if let Some(hashed) = with_code_hash_section(module)? {
                 write_output(&output, &hashed)?;
             }
             stamp_abi_contract(&output, abi_contract)?;
             // The executables the package installer would instrument
             // (scripts/install-local-binary.sh, "applying
-            // wasm-fork-instrument"): fork-capable or using guest-local
+            // wasm-fork-instrument"): importing a seed or using guest-local
             // continuations, linked, not a side module. Executables that map
             // modules were prepared above. A link's output is wasm-ld's, so
             // it is never instrumented already; the instrumenter refuses one
             // that is.
-            let fork_executable = (facts.imports_kernel_fork || continuations)
+            let seeded_executable = (seeded || continuations)
                 && !facts.is_relocatable
                 && !facts.is_relocatable_object;
-            if fork_executable
-                && target
-                    == (LinkTarget::Guest {
-                        defer_fork_executables: false,
-                    })
-            {
+            let instruments = match target {
+                LinkTarget::Guest {
+                    defer_fork_executables,
+                } => !defer_fork_executables,
+                LinkTarget::Cross {
+                    defer_checkpoint_executables,
+                } => !defer_checkpoint_executables && checkpoint_only(module)?,
+            };
+            if seeded_executable && instruments {
                 prepare_fork_executable(&output).map_err(|error| {
                     let _ = std::fs::remove_file(&output);
                     error
@@ -2110,7 +2136,7 @@ fn run_compiler_link(
             return Ok(exit_code);
         }
     }
-    // Fork-capable and continuation modules return above, instrumented or
+    // Seeded and continuation modules return above, instrumented or
     // still unoptimized: fork-instrument inserts this same check last. Doing it here would shift indices the instrumenter
     // records.
     apply_stack_guard(&output)?;
@@ -2129,7 +2155,7 @@ fn is_plain_module_host(module: &[u8]) -> Result<bool> {
             .function_import_entries
             .iter()
             .any(|entry| is_process_loader_import(&entry.module, &entry.name))
-        && !is_fork_capable(module)?
+        && !imports_instrumentation_seed(module)?
         && !has_local_continuations(module)?)
 }
 
@@ -2154,8 +2180,8 @@ fn spill_executable_roots(
 }
 
 /// Prepare plugins and their hosts at link time when linking for a Kandelo
-/// guest (`LinkTarget::Guest`). The cross SDK leaves fork preparation to the
-/// package installer as usual.
+/// guest (`LinkTarget::Guest`). The cross SDK leaves their preparation to
+/// the package installer as usual.
 fn prepare_dynamic_link(
     module: &[u8],
     facts: &wasm_artifact::ArtifactFacts,
@@ -2255,9 +2281,19 @@ fn apply_stack_guard(output: &str) -> Result<()> {
     Ok(())
 }
 
-/// Instrument the executable at `output`, which can fork or uses guest-local
-/// continuations, in place, as `wasm-fork-instrument <output> -o <output>`
-/// does with its default options
+/// Is the checkpoint entry the only reason to instrument this linked module
+/// (`LinkTarget::Cross`)?
+fn checkpoint_only(module: &[u8]) -> Result<bool> {
+    use fork_instrument::pipeline;
+    let entry = fork_instrument::Options::default().entry_import;
+    Ok(!has_local_continuations(module)?
+        && pipeline::checkpoint_only(module, &entry, Some(&pipeline::checkpoint_entry()))
+            .map_err(|error| format!("cannot read the linked program's imports: {error:#}"))?)
+}
+
+/// Instrument the executable at `output`, which imports a seed or uses
+/// guest-local continuations, in place, as
+/// `scripts/run-wasm-fork-instrument.sh <output> -o <output>` does
 /// (`fork_instrument::pipeline::prepare_executable`).
 fn prepare_fork_executable(output: &str) -> Result<()> {
     let module =

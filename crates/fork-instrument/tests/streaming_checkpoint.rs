@@ -90,7 +90,8 @@ fn covered_module(wat: &str) -> (Module, GlobalId) {
     let scan = scan(&bytes).expect("scan");
     let covered = select(&scan, None);
     let mut output = Vec::new();
-    checkpoint::cover(&scan, &covered, &mut output, Default::default(), BUDGET).expect("cover");
+    checkpoint::cover(&scan, &covered, &mut output, Default::default(), BUDGET, None)
+        .expect("cover");
     wasmparser::Validator::new_with_features(wasmparser::WasmFeatures::all())
         .validate_all(&output)
         .expect("covered module validates");
@@ -266,6 +267,65 @@ fn finds_the_thread_entry_by_name_without_facts() {
     assert_eq!(
         covered_names(THREADS, None),
         ["_start", "poll", "start", "syscall", "take", "worker"]
+    );
+}
+
+const START_FRAMES: &str = r#"
+(module
+  (type $routine (func (param i32) (result i32)))
+  (import "kandelo.checkpoint.v1" "__kandelo_checkpoint_unwind_v1" (func $kernel_checkpoint))
+  (import "kandelo.checkpoint.v1" "__kandelo_checkpoint_covered_v1" (func $kernel_checkpoint_covered (result i32)))
+  (memory 1)
+  (table 2 funcref)
+  (elem (i32.const 0) $start $worker)
+  (func $take (if (call $kernel_checkpoint_covered) (then (call $kernel_checkpoint))))
+  (func $syscall (call $take))
+  (func $poll (call $syscall))
+  (func $exit (loop $spin (br $spin)))
+  (func $__pthread_exit (loop $spin (br $spin)))
+  (func $worker (type $routine) (loop $events (call $poll) (br $events)) (i32.const 0))
+  (func $__kandelo_run_pthread (param i32 i32)
+    (drop (call_indirect (type $routine) (local.get 1) (local.get 0)))
+    (call $__pthread_exit)
+    (unreachable))
+  (func $__kandelo_pthread_entry (param i32 i32)
+    (call $__kandelo_run_pthread (local.get 0) (local.get 1))
+    (unreachable))
+  (func $start (type $routine)
+    (call $__kandelo_pthread_entry (i32.const 1) (local.get 0))
+    (unreachable))
+  (func $pthread_create (param i32) (result i32) (i32.const 0))
+  (func $main (result i32)
+    (drop (call $pthread_create (i32.const 1)))
+    (loop $events (call $poll) (br $events))
+    (i32.const 0))
+  (func $__kandelo_run_main (drop (call $main)) (call $exit) (unreachable))
+  (func $__kandelo_main_entry (call $__kandelo_run_main) (unreachable))
+  (func $__libc_start_main (call $__kandelo_main_entry) (unreachable))
+  (func $_start (export "_start") (call $__libc_start_main) (unreachable)))
+"#;
+
+#[test]
+fn covers_the_start_frames_between_the_host_entry_and_the_program() {
+    // musl's start code reaches `main` and a start routine through frames
+    // that end only in exit. An uncovered one would hand the program's first
+    // frame a token of 0, and no thread of the program would ever unwind.
+    assert_eq!(
+        covered_names(START_FRAMES, None),
+        [
+            "__kandelo_main_entry",
+            "__kandelo_pthread_entry",
+            "__kandelo_run_main",
+            "__kandelo_run_pthread",
+            "__libc_start_main",
+            "_start",
+            "main",
+            "poll",
+            "start",
+            "syscall",
+            "take",
+            "worker"
+        ]
     );
 }
 

@@ -209,10 +209,12 @@ CFLAGS=(
     -I"$SYSROOT/include/drm"
 )
 
-# Fork support comes from wasm-fork-instrument. The tool auto-discovers
-# fork-path functions via call-graph analysis from `kernel.kernel_fork`;
-# no onlylist is needed.
-# See docs/fork-instrumentation.md.
+# Fork support comes from wasm-fork-instrument. The tool auto-discovers the
+# functions it must instrument via call-graph analysis from the seed imports;
+# no onlylist is needed. The wrapper also seeds
+# `kandelo.checkpoint.v1.__kandelo_checkpoint_unwind_v1`, because a program
+# that never forks still reaches its unwind through it. See
+# docs/fork-instrumentation.md.
 FORK_INSTRUMENT="$REPO_ROOT/scripts/run-wasm-fork-instrument.sh"
 
 build_program() {
@@ -263,8 +265,10 @@ build_program() {
         -o "$raw_wasm"
 
     # Apply fork instrumentation if the program can participate in fork. The
-    # tool returns standalone executables without a fork or dynamic-loader
-    # boundary byte-for-byte unchanged, so it is safe to run unconditionally.
+    # SDK link already finished a program whose only seed is the checkpoint
+    # entry, and the tool returns it byte-for-byte unchanged, as it does a
+    # standalone executable without a seed import or dynamic-loader boundary,
+    # so it is safe to run unconditionally.
     # Side modules and loader-capable mains still receive process-image state
     # helpers even when they have no local fork import.
     "$FORK_INSTRUMENT" "$raw_wasm" -o "$next_wasm"
@@ -308,11 +312,13 @@ build_cpp_program() {
         -o "$raw_wasm"
 
     # Preserve a raw no-fork control for issue #918 independently of the
-    # normally instrumented fork-bearing program.
+    # fork-bearing program instrumented below. The deferred link leaves it
+    # as wasm-ld wrote it, so the control shows the compiler's behavior
+    # without the instrumenter.
     if [ "$name" = "sjlj_noexcept_boundary" ]; then
         mkdir -p "$TEST_FIXTURE_DIR/wasm32"
         # shellcheck disable=SC2046
-        "${WASM32_CXX[@]}" \
+        KANDELO_CC_DEFER_FORK_INSTRUMENTATION=1 "${WASM32_CXX[@]}" \
             -O2 \
             -DKANDELO_SJLJ_NO_FORK_ANCHOR \
             $(libcxx_flags "$LIBCXX_PREFIX_32") \
@@ -1530,17 +1536,16 @@ if [ -f "$SYSROOT64/lib/libc.a" ]; then
         record_built_program_output "$output_path"
     done <<< "$memory64_example_sources"
 
-    # Fork continuation instrumentation is currently a wasm32 artifact
-    # contract. Still cover the compiler's architecture-independent SjLj /
-    # noexcept ordering on wasm64 with a raw fixture that omits the dormant
-    # fork anchor. Keep it in the test-only tree for symmetry with wasm32.
+    # Cover the compiler's architecture-independent SjLj / noexcept ordering
+    # on wasm64 with a raw fixture that omits the dormant fork anchor and
+    # defers its link. Keep it in the test-only tree for symmetry with wasm32.
     sjlj_noexcept_src="$REPO_ROOT/programs/sjlj_noexcept_boundary.cpp"
     if [ -f "$sjlj_noexcept_src" ]; then
         LIBCXX_PREFIX_64="$(resolve_libcxx_prefix wasm64)"
         mkdir -p "$TEST_FIXTURE_DIR/wasm64"
         echo "  Compiling sjlj_noexcept_boundary (raw wasm64 test fixture)..."
         # shellcheck disable=SC2046
-        "$WASM64_CXX" \
+        KANDELO_CC_DEFER_FORK_INSTRUMENTATION=1 "$WASM64_CXX" \
             -O2 \
             -DKANDELO_SJLJ_NO_FORK_ANCHOR \
             $(libcxx_flags "$LIBCXX_PREFIX_64") \
@@ -1552,7 +1557,7 @@ if [ -f "$SYSROOT64/lib/libc.a" ]; then
 
     # The signal-handler exception trampoline in libc/glue has a separate
     # memory64 encoding. Leave out the fork mode, which needs the wasm32
-    # instrumented program, so this raw fixture is not a fork artifact.
+    # instrumented program, so the SDK link finishes this fixture.
     signal_exception_src="$REPO_ROOT/programs/signal_handler_exception.cpp"
     if [ -f "$signal_exception_src" ]; then
         LIBCXX_PREFIX_64="$(resolve_libcxx_prefix wasm64)"

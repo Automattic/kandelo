@@ -9,11 +9,16 @@ use anyhow::{Context, Result, ensure};
 
 /// Whether [`analyze`] would instrument `input`, decided from its imports,
 /// exports and `dylink.0` alone, before anything rewrites its code.
-pub fn participates(input: &[u8], entry_import: &str) -> Result<bool> {
+pub fn participates(
+    input: &[u8],
+    entry_import: &str,
+    checkpoint_import: Option<&str>,
+) -> Result<bool> {
     if entry_import == "env.fork" {
         return Ok(true);
     }
     let entry = entry_import.split_once('.');
+    let checkpoint = checkpoint_import.and_then(|name| name.rsplit_once('.'));
     for payload in wasmparser::Parser::new(0).parse_all(input) {
         match payload.context("reading module imports")? {
             wasmparser::Payload::CustomSection(section) if section.name() == "dylink.0" => {
@@ -29,6 +34,7 @@ pub fn participates(input: &[u8], entry_import: &str) -> Result<bool> {
                         continue;
                     }
                     if entry == Some((import.module, import.name))
+                        || checkpoint == Some((import.module, import.name))
                         || crate::call_graph::is_dynamic_linker_function_import(
                             import.module,
                             import.name,
