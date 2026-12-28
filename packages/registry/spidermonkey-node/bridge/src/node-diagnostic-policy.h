@@ -38,6 +38,9 @@ inline constexpr Format kInvalidStringLength{
 inline constexpr Format kGetterOnly{
     "Cannot set property {0} of {1} which has only a getter", 2,
     ErrorKind::Type};
+// {1} is the object the delete targeted, formatted as for kGetterOnly.
+inline constexpr Format kCantDelete{
+    "Cannot delete property '{0}' of {1}", 2, ErrorKind::Type};
 inline constexpr Format kInvalidArrayBufferLength{
     "Invalid array buffer length", 0, ErrorKind::Range};
 inline constexpr Format kInvalidArrayBufferMaxLength{

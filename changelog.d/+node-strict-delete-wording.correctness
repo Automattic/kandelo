@@ -1,0 +1,1 @@
+**A refused strict `delete` in Node.js reads as it does in Node.** Deleting a non-configurable property in strict code, such as `delete process.exitCode`, now throws "Cannot delete property 'exitCode' of #<process>", the text Node's own code and tests check, instead of SpiderMonkey's "property "exitCode" is non-configurable and can't be deleted".

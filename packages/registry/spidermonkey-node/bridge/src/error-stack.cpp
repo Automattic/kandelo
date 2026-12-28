@@ -8,6 +8,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#include <initializer_list>
+#include <new>
+#include <string>
 
 #include "jsapi.h"
 #include "jsfriendapi.h"
@@ -735,12 +738,19 @@ JSObject* CaptureSourceFiles(JSContext* cx) {
   }
   return files;
 }
-bool ThrowNodeStackOverflow(JSContext* cx, JS::Handle<js::ErrorObject*> error,
-                            JS::HandleObject stack, const JSErrorReport& original) {
-  // The engine is still constructing the exception. Returning with a pending
-  // replacement lets it apply OverRecursed status before any JS catch observes
-  // the error. Preserve its diagnostic identity and the captured stack.
-  static constexpr char message[] = "Maximum call stack size exceeded";
+// Set while ThrowReplacementError creates its error, so the hook does not
+// reword that error again.
+thread_local bool creatingReplacement = false;
+
+// Replaces an error the engine is still constructing with one that says
+// |message|, keeping its location, error number and captured stack. The
+// engine's own report carries the new text too, so every reader sees it:
+// the message property, the stack and v8::Message::Get. Returning with the
+// replacement pending lets the engine finish its report (for example,
+// OverRecursed status) before any JS catch observes the error.
+bool ThrowReplacementError(JSContext* cx, JS::Handle<js::ErrorObject*> error,
+                           JS::HandleObject stack, const JSErrorReport& original,
+                           JSExnType type, const char* message) {
   JSErrorReport report;
   report.initBorrowedMessage(message);
   report.filename = original.filename;
@@ -749,14 +759,14 @@ bool ThrowNodeStackOverflow(JSContext* cx, JS::Handle<js::ErrorObject*> error,
   report.column = original.column;
   report.errorNumber = original.errorNumber;
   report.errorMessageName = original.errorMessageName;
-  report.exnType = JSEXN_RANGEERR;
+  report.exnType = type;
   report.isMuted = original.isMuted;
   if (original.linebuf()) {
     report.initBorrowedLinebuf(original.linebuf(), original.linebufLength(),
                                original.tokenOffset());
   }
 
-  JS::RootedString text(cx, JS_NewStringCopyZ(cx, message));
+  JS::RootedString text(cx, JS_NewStringCopyUTF8Z(cx, JS::ConstUTF8CharsZ(message, strlen(message))));
   if (!text) return false;
   JS::RootedString file(cx, error->fileName(cx));
   auto owned = js::CopyErrorReport(cx, &report);
@@ -765,13 +775,83 @@ bool ThrowNodeStackOverflow(JSContext* cx, JS::Handle<js::ErrorObject*> error,
     owned->notes = original.notes->copy(cx);
     if (!owned->notes) return false;
   }
+  creatingReplacement = true;
+  auto reset = mozilla::MakeScopeExit([] { creatingReplacement = false; });
   JS::Rooted<js::ErrorObject*> replacement(cx, js::ErrorObject::create(
-      cx, JSEXN_RANGEERR, stack, file, error->sourceId(), error->lineNumber(),
+      cx, type, stack, file, error->sourceId(), error->lineNumber(),
       error->columnNumber(), std::move(owned), text, JS::NothingHandleValue));
   if (!replacement) return false;
   JS::RootedValue value(cx, JS::ObjectValue(*replacement));
   JS::SetPendingExceptionStack(cx, JS::ExceptionStack(cx, value, stack));
   return false;
+}
+
+// Substitutes the numbered fields of a Node diagnostic: {0} is the first
+// argument.
+std::string FormatDiagnostic(const diagnostics::Format& format,
+                             std::initializer_list<const std::string*> arguments) {
+  std::string out;
+  for (const char* c = format.message; *c; ++c) {
+    if (c[0] == '{' && c[1] >= '0' && c[1] <= '9' && c[2] == '}') {
+      const size_t index = size_t(c[1] - '0');
+      MOZ_RELEASE_ASSERT(index < arguments.size());
+      out += *arguments.begin()[index];
+      c += 2;
+      continue;
+    }
+    out += *c;
+  }
+  return out;
+}
+
+bool IsClassConstructor(JSContext* cx, JSObject* callee, JSProtoKey key) {
+  JS::RootedObject constructor(cx);
+  return JS_GetClassObject(cx, key, &constructor) && constructor == callee;
+}
+
+// V8's wording for an error the engine words differently, when it depends on
+// what the error is about, which only the engine knows (spidermonkey-core
+// patch 0052 records it while it reports the error). Node code and tests
+// observe these messages. Leaves |out| empty when V8 words the error as the
+// engine does or nothing was recorded.
+bool NodeOriginMessage(JSContext* cx, const js::ErrorObject& error,
+                       const JSErrorReport& report, std::string& out) {
+  JS::RootedObject callee(cx), holder(cx);
+  const char* parameter = nullptr;
+  JS::RootedId id(cx);
+  if (!JS::GetReportingErrorOrigin(cx, &callee, &parameter, &holder, &id)) return true;
+  try {
+    // "Cannot set property origin of [object URL] which has only a getter"
+    // names the accessor's holder, here URL.prototype.
+    // "Cannot delete property 'exitCode' of #<process>" names the object
+    // that refused the delete.
+    if (holder && (report.errorNumber == JSMSG_GETTER_ONLY ||
+                   report.errorNumber == JSMSG_CANT_DELETE)) {
+      std::string key, owner;
+      if (!v8::NodePropertyKeyDiagnostic(cx, id, key) ||
+          !v8::NodeObjectDiagnostic(cx, holder, owner)) {
+        return false;
+      }
+      out = FormatDiagnostic(report.errorNumber == JSMSG_GETTER_ONLY
+                                 ? diagnostics::kGetterOnly
+                                 : diagnostics::kCantDelete,
+                             {&key, &owner});
+      return true;
+    }
+    // V8 words every rejected ArrayBuffer and SharedArrayBuffer length the
+    // same way, by parameter.
+    if (callee && parameter && error.type() == JSEXN_RANGEERR &&
+        (IsClassConstructor(cx, callee, JSProto_ArrayBuffer) ||
+         IsClassConstructor(cx, callee, JSProto_SharedArrayBuffer))) {
+      out = std::strcmp(parameter, "maxByteLength") == 0
+                ? diagnostics::kInvalidArrayBufferMaxLength.message
+                : diagnostics::kInvalidArrayBufferLength.message;
+    }
+  } catch (const std::bad_alloc&) {
+    JS_ReportOutOfMemory(cx);
+    return false;
+  }
+  return !JS_IsExceptionPending(cx);
 }
 
 // SpiderMonkey reports a strict assignment to an undeclared name as
@@ -809,12 +889,19 @@ bool NormalizeUndefinedBindingMessage(JSContext* cx, JS::HandleObject target,
 bool CreatedHook(JSContext* cx, JS::HandleObject target, JS::HandleObject stack, bool* handled) {
   JS::RootedObject state(cx, State(cx));
   if (!state) return !JS_IsExceptionPending(cx);
-  if (cx->generatingError && !JS_IsExceptionPending(cx) && target->is<js::ErrorObject>()) {
+  if (cx->generatingError && !creatingReplacement && !JS_IsExceptionPending(cx) &&
+      target->is<js::ErrorObject>()) {
     JS::Rooted<js::ErrorObject*> error(cx, &target->as<js::ErrorObject>());
     const auto* report = error->getErrorReport();
     if (error->type() == JSEXN_INTERNALERR && report &&
         report->errorNumber == JSMSG_OVER_RECURSED) {
-      return ThrowNodeStackOverflow(cx, error, stack, *report);
+      return ThrowReplacementError(cx, error, stack, *report, JSEXN_RANGEERR,
+                                   "Maximum call stack size exceeded");
+    }
+    std::string message;
+    if (report && !NodeOriginMessage(cx, *error, *report, message)) return false;
+    if (!message.empty()) {
+      return ThrowReplacementError(cx, error, stack, *report, error->type(), message.c_str());
     }
   }
   *handled = true;
