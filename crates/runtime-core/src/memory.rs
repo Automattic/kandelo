@@ -1977,6 +1977,20 @@ mod tests {
     }
 
     #[test]
+    fn a_fixed_mapping_past_the_last_address_is_refused_and_changes_nothing() {
+        let mut mm = MemoryManager::new();
+        mm.set_max_addr(usize::MAX & !0xFFFF);
+        let last = mm.max_addr - 0x10000;
+        let flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED;
+        assert_eq!(mm.mmap_anonymous(last, 0x10000, PROT_READ, flags), last);
+        // The end of the first is one page too far, that of the second no address.
+        for (at, len) in [(last, 0x20000), (last, 0x40000), (usize::MAX & !0xFFFF, 0x20000)] {
+            assert!(matches!(mm.try_mmap_anonymous(at, len, PROT_READ, flags), Err(MmapRefusal::Invalid)));
+        }
+        assert!(mm.mappings().iter().map(|mapping| (mapping.addr, mapping.len)).eq([(last, 0x10000)]));
+    }
+
+    #[test]
     fn test_brk_respects_data_limit() {
         let mut mm = MemoryManager::new();
         let initial = mm.get_brk();

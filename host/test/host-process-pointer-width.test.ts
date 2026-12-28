@@ -1,11 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   ABI_SYSCALLS,
-  CHANNEL_STATUS_PENDING,
-  CH_ARGS,
-  CH_ARG_SIZE,
-  CH_STATUS,
-  CH_SYSCALL,
   CHANNEL_SCALAR_SLOT_CONTRACTS,
   POSIX_NGROUPS_MAX,
   SYSCALL_ARGS,
@@ -16,9 +11,6 @@ import {
 import { installKernelWorkerTestScratch } from "./kernel-worker-test-scratch";
 
 const PID = 73;
-const MAP_PRIVATE = 0x02;
-const MAP_FIXED = 0x10;
-const MAP_ANONYMOUS = 0x20;
 
 function sharedMemory(): WebAssembly.Memory {
   return new WebAssembly.Memory({ initial: 2, maximum: 2, shared: true });
@@ -77,30 +69,7 @@ function workerHarness(
   };
 }
 
-function writeSyscall(
-  processChannel: {
-    readonly memory: WebAssembly.Memory;
-    readonly channelOffset: number;
-  },
-  syscallNr: number,
-  args: readonly bigint[],
-): void {
-  const view = new DataView(
-    processChannel.memory.buffer,
-    processChannel.channelOffset,
-  );
-  view.setUint32(CH_STATUS, CHANNEL_STATUS_PENDING, true);
-  view.setUint32(CH_SYSCALL, syscallNr, true);
-  for (let index = 0; index < 6; index++) {
-    view.setBigInt64(
-      CH_ARGS + index * CH_ARG_SIZE,
-      args[index] ?? 0n,
-      true,
-    );
-  }
-}
-
-describe("handwritten host process-pointer width checks", () => {
+describe("host process-pointer width", () => {
   it("uses process-size group counts and complete vector descriptors", () => {
     for (const syscall of [ABI_SYSCALLS.Getgroups, ABI_SYSCALLS.Setgroups]) {
       expect(CHANNEL_SCALAR_SLOT_CONTRACTS[syscall]?.[0]).toBe("process-size");
@@ -115,69 +84,6 @@ describe("handwritten host process-pointer width checks", () => {
       multiplier: 4,
       maxValue: POSIX_NGROUPS_MAX,
     });
-  });
-
-  it.each([
-    {
-      name: "wasm32 upper pointer bits",
-      pointerWidth: 4 as const,
-      address: 0x1_0000_4000n,
-      errno: 14,
-    },
-    {
-      name: "wasm64 address above Number.MAX_SAFE_INTEGER",
-      pointerWidth: 8 as const,
-      address: BigInt(Number.MAX_SAFE_INTEGER) + 1n,
-      errno: 14,
-    },
-  ])("rejects $name before synchronization or dispatch", ({
-    pointerWidth,
-    address,
-    errno,
-  }) => {
-    const h = workerHarness(pointerWidth);
-    writeSyscall(h.processChannel, ABI_SYSCALLS.Mmap, [
-      address,
-      4096n,
-      3n,
-      BigInt(MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS),
-      -1n,
-      0n,
-    ]);
-
-    h.worker.testAuthority.dispatchScratchBoundarySyscallForTest(
-      h.processChannel,
-    );
-
-    expect(h.kernelHandle).not.toHaveBeenCalled();
-    expect(h.completeChannelRaw).toHaveBeenCalledWith(
-      h.processChannel,
-      -1,
-      errno,
-    );
-  });
-
-  it("rejects pointer-plus-length overflow before synchronization or dispatch", () => {
-    const h = workerHarness(8);
-    writeSyscall(h.processChannel, ABI_SYSCALLS.Mmap, [
-      BigInt(Number.MAX_SAFE_INTEGER - 1024),
-      2048n,
-      3n,
-      BigInt(MAP_PRIVATE | MAP_FIXED | MAP_ANONYMOUS),
-      -1n,
-      0n,
-    ]);
-
-    h.worker.testAuthority.dispatchScratchBoundarySyscallForTest(
-      h.processChannel,
-    );
-
-    expect(h.kernelHandle).not.toHaveBeenCalled();
-    expect(h.completeChannelRaw).toHaveBeenCalledWith(
-      h.processChannel,
-      -1,
-      22,
-    );
   });
 
   it("accepts only lossless mmap-style returned addresses for the caller", () => {
