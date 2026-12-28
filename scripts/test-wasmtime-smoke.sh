@@ -74,16 +74,21 @@ if [ "$(cat "$work/stdout")" != MAPPING_MEMORY_PASS ]; then
     exit 1
 fi
 echo "Wasmtime guest mapped, moved, grew and reused memory"
+waits_in() {
+    "$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/blocked.wasm" -- blocked-calls "${@:2}" \
+        > "$work/stdout" || true
+    if [ "$(tail -n 1 "$work/stdout")" != PASS ]; then
+        echo "Wasmtime guest did not go on after a call that had to wait" >&2
+        cat "$work/stdout" >&2
+        exit 1
+    fi
+}
 # All but networks and caught signals, which this host does not have.
-"$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/blocked.wasm" -- blocked-calls \
-    transfer-unix transfer-sendto transfer-readv transfer-writev transfer-stream transfer-eventfd \
-    transfer-timerfd transfer-signalfd transfer-terminal transfer-timeout transfer-cancel transfer-stopped \
-    copy queue-received queue-sent queue-timeout sysv semaphore > "$work/stdout" || true
-if [ "$(tail -n 1 "$work/stdout")" != PASS ]; then
-    echo "Wasmtime guest did not go on after a call that had to wait" >&2
-    cat "$work/stdout" >&2
-    exit 1
-fi
+waits_in "$1" transfer-unix transfer-sendto transfer-readv transfer-writev transfer-stream transfer-eventfd \
+    transfer-timerfd transfer-signalfd transfer-terminal transfer-timeout transfer-cancel transfer-stopped
+waits_in "$1" copy queue-received queue-sent queue-timeout sysv semaphore
+waits_in "$1" poll-pipe poll-hangup poll-room poll-eventfd poll-timerfd poll-terminal poll-shutdown poll-timeout \
+    poll-cancel ppoll-ready select pselect-ready
 echo "Wasmtime guest waited in calls on pipes, sockets, events, timers, a terminal, queues and semaphores"
 "$runner" image "$work/spawn.kandelo-disk" "$work/spawn.wasm"
 "$runner" exec "$1" "$work/spawn.kandelo-disk" "$work/spawn.wasm" -- spawn > "$work/stdout"

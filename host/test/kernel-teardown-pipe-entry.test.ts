@@ -32,7 +32,6 @@ import {
 } from "./support/kernel-scratch-instance";
 
 const PID = 41;
-const PIPE_INDEX = 17;
 const SCRATCH_OFFSET = 4096;
 
 interface TestChannel {
@@ -171,20 +170,6 @@ function makeHarness(): EntryHarness {
   };
 }
 
-function mutableState(harness: EntryHarness) {
-  return harness.worker as unknown as {
-    pendingPollRetries: Map<
-      TestChannel,
-      {
-        timer: null;
-        channel: TestChannel;
-        pipeIndices: number[];
-        acceptIndices: number[];
-      }
-    >;
-  };
-}
-
 describe("teardown and pipe notifications at the kernel entry gate", () => {
   it("includes an already-exited parked worker in terminal retirement without dispatching Rust", async () => {
     const harness = makeHarness();
@@ -308,48 +293,5 @@ describe("teardown and pipe notifications at the kernel entry gate", () => {
     state.processes.clear();
     state.activeChannels = [];
     Atomics.notify(harness.channel.i32View, CH_STATUS / 4);
-  });
-
-  it("serializes interleaved readable and sequential writable retries", async () => {
-    const harness = makeHarness();
-    const state = mutableState(harness);
-    state.pendingPollRetries.set(harness.channel, {
-      timer: null,
-      channel: harness.channel,
-      pipeIndices: [PIPE_INDEX],
-      acceptIndices: [],
-    });
-
-    harness.implementations.kernel_is_fd_nonblock = () => {
-      harness.worker.notifyPipeReadable(PIPE_INDEX);
-      expect(state.pendingPollRetries.has(harness.channel)).toBe(true);
-      expect(harness.handleChannel).not.toHaveBeenCalled();
-      return 0;
-    };
-    const outer = harness.gatedInstance.exports.kernel_is_fd_nonblock as
-      (pid: number, fd: number) => number;
-
-    expect(outer(0, 0)).toBe(0);
-    expect(harness.handleChannel).not.toHaveBeenCalled();
-    await Promise.resolve();
-
-    expect(state.pendingPollRetries.has(harness.channel)).toBe(false);
-    expect(harness.handleChannel).toHaveBeenCalledOnce();
-
-    harness.handleChannel.mockClear();
-    harness.completeChannel.mockClear();
-    state.pendingPollRetries.set(harness.channel, {
-      timer: null,
-      channel: harness.channel,
-      pipeIndices: [PIPE_INDEX],
-      acceptIndices: [],
-    });
-    harness.worker.notifyPipeWritable(PIPE_INDEX);
-    expect(state.pendingPollRetries.has(harness.channel)).toBe(false);
-    expect(harness.handleChannel).not.toHaveBeenCalled();
-    await Promise.resolve();
-
-    expect(harness.handleChannel).toHaveBeenCalledOnce();
-    expect(harness.completeChannel).toHaveBeenCalledOnce();
   });
 });

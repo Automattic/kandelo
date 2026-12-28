@@ -42,8 +42,6 @@ struct WakeupBuffer {
     events: UnsafeCell<Vec<WakeupEvent>>,
     next_accept_idx: UnsafeCell<u32>,
     #[cfg(not(test))]
-    pty_readiness_changed: UnsafeCell<bool>,
-    #[cfg(not(test))]
     exchange_pending: UnsafeCell<bool>,
     #[cfg(not(test))]
     maybe_stopped: UnsafeCell<bool>,
@@ -58,8 +56,6 @@ static WAKEUP_BUFFER: WakeupBuffer = WakeupBuffer {
     #[cfg(not(test))]
     events: UnsafeCell::new(Vec::new()),
     next_accept_idx: UnsafeCell::new(1),
-    #[cfg(not(test))]
-    pty_readiness_changed: UnsafeCell::new(false),
     #[cfg(not(test))]
     exchange_pending: UnsafeCell::new(false),
     #[cfg(not(test))]
@@ -85,19 +81,11 @@ pub fn push_pty_readiness() {
     crate::wait_park::note_readiness();
     #[cfg(test)]
     TEST_PTY_READINESS_CHANGED.with(|changed| changed.set(true));
-    #[cfg(not(test))]
-    unsafe {
-        *WAKEUP_BUFFER.pty_readiness_changed.get() = true;
-    }
 }
 
+#[cfg(test)]
 pub fn take_pty_readiness_changed() -> bool {
-    #[cfg(test)]
-    return TEST_PTY_READINESS_CHANGED.with(|changed| changed.replace(false));
-    #[cfg(not(test))]
-    unsafe {
-        core::mem::replace(&mut *WAKEUP_BUFFER.pty_readiness_changed.get(), false)
-    }
+    TEST_PTY_READINESS_CHANGED.with(|changed| changed.replace(false))
 }
 
 #[cfg(test)]

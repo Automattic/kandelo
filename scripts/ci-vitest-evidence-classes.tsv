@@ -487,8 +487,6 @@ host/test/quickshell-shell-smoke.test.ts	prepared-product
 host/test/quickshell-smoke.test.ts	prepared-product
 host/test/random-read.test.ts	prepared-product
 host/test/readdir-atomicity.test.ts	source-only
-host/test/readiness-deadline.test.ts	source-only
-host/test/readiness-wakeup.test.ts	source-only
 host/test/realpath.test.ts	prepared-product
 host/test/remote-segment-guest.test.ts	prepared-product
 host/test/remote-segment.test.ts	source-only
@@ -549,7 +547,6 @@ host/test/secure-exec-overlay.test.ts	prepared-product
 host/test/secure-exec.test.ts	prepared-product
 host/test/seed-mount-from-image.test.ts	prepared-product
 host/test/select-signal-guest.test.ts	prepared-product
-host/test/select-signal-outcome.test.ts	source-only
 host/test/sendmsg-iovec-gather.test.ts	prepared-product
 host/test/session-seed.test.ts	source-only
 host/test/setpgid-group.test.ts	prepared-product

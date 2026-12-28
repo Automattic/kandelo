@@ -358,6 +358,10 @@ pub const GUEST_CALLS: &[u32] = &[
     extra_syscalls::SYS_MSGSND,
     extra_syscalls::SYS_MSGRCV,
     extra_syscalls::SYS_SEMOP,
+    Syscall::Poll as u32,
+    extra_syscalls::SYS_PPOLL,
+    Syscall::Select as u32,
+    extra_syscalls::SYS_PSELECT6,
     extra_syscalls::SYS_GETRANDOM,
 ];
 

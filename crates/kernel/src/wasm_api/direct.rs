@@ -2825,9 +2825,11 @@ fn finish(s: &mut LockedStep, ret: i64, errno: u32) {
     if completions {
         bump_doorbell(s);
     }
-    if crate::wakeup::pending() != 0 || crate::process_table::has_pending_exits() {
-        let host_waits = HOST_INTEREST.load(Ordering::Relaxed) != 0
-            || crate::wait_park::with(|parks| parks.awaits_settle());
+    // What a parked call waits for can change without a record, as when a
+    // descriptor is added to an epoll that somebody polls.
+    let calls_wait = crate::wait_park::with(|parks| parks.awaits_settle());
+    if calls_wait || crate::wakeup::pending() != 0 || crate::process_table::has_pending_exits() {
+        let host_waits = calls_wait || HOST_INTEREST.load(Ordering::Relaxed) != 0;
         if !host_waits {
             crate::wakeup::discard_unconsumed_wait_events();
         }

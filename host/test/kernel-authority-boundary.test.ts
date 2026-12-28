@@ -194,7 +194,6 @@ describe("kernel authority boundary", () => {
     const expectedNames = [
       "armDirectDoorbellForTest",
       "completeDetachedCopybackForTest",
-      "completeImmediatePollTimeoutForCopybackTest",
       "configureScratchBoundaryHooksForTest",
       "dequeueSignalForDeliveryForTest",
       "dispatchRegisteredMainChannelForAdvisoryLockTest",

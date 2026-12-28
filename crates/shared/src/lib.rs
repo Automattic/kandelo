@@ -3505,7 +3505,9 @@ pub mod abi {
     ///     (`kernel_handle_guest_call`).
     /// 130: connections, copies between descriptors, message queues and
     ///     semaphores wait in the kernel, too (`host_abi::GUEST_CALLS`).
-    pub const HOST_ADAPTER_VERSION: u32 = 130;
+    /// 131: `poll` and `select` wait in the kernel, too, and the host keeps no
+    ///     timeout (`kernel_wait_deadline_*` are gone).
+    pub const HOST_ADAPTER_VERSION: u32 = 131;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;

@@ -45,14 +45,14 @@ fn serve(pid: u32, nr: u32, raw: &[i64; 6]) -> ChannelDispatchOutcome {
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     let tid = table.current_tid();
     let Some(proc) = table.get(pid) else { return refuse(Errno::ESRCH) };
-    let call = match Call::read(&mut WasmHostIO, pid, proc.pointer_width, nr, raw) {
+    let mut call = match Call::read(&mut WasmHostIO, pid, proc.pointer_width, nr, raw) {
         Ok(call) => call,
         Err(error) => {
             table.clear_current_tid_binding();
             return refuse(error);
         }
     };
-    let outcome = run(pid, &call, 0);
+    let outcome = run(pid, &mut call, 0, false);
     if !result_needs_target(nr, outcome.channel_errno) {
         return ChannelDispatchOutcome { channel_errno: answer(outcome.channel_errno), ..outcome };
     }
@@ -70,11 +70,12 @@ fn serve(pid: u32, nr: u32, raw: &[i64; 6]) -> ChannelDispatchOutcome {
     }
 }
 
-/// Run `call` for the task that is bound, on what `token` pins.
-fn run(pid: u32, call: &Call, token: i64) -> ChannelDispatchOutcome {
+/// Run `call` for the task that is bound, on what `token` pins, for the `last`
+/// time if its time is up.
+fn run(pid: u32, call: &mut Call, token: i64, last: bool) -> ChannelDispatchOutcome {
     // SAFETY: nothing is in an empty region.
     let nothing = || ChannelScratchRegion::new(8, 0).expect("an empty region");
-    match &call.arguments {
+    match &mut call.arguments {
         Arguments::Buffer(args) => dispatch_request::<true>(pid, call.nr, args, nothing(), token),
         Arguments::Structures(args) => dispatch_request::<false>(pid, call.nr, args, nothing(), token),
         Arguments::Copied(request) => {
@@ -89,7 +90,26 @@ fn run(pid: u32, call: &Call, token: i64) -> ChannelDispatchOutcome {
                 Err(error) => refuse(error),
             }
         }
+        Arguments::Readiness(request) => {
+            let region = match request.region() {
+                Ok(region) => region,
+                Err(error) => return refuse(error),
+            };
+            let outcome = dispatch_request::<false>(pid, call.nr, request.attempt(call.nr, last), region, token);
+            if outcome.channel_errno != 0 {
+                return outcome;
+            }
+            match request.write_results(&mut WasmHostIO, pid) {
+                Ok(()) => outcome,
+                Err(error) => refuse(error),
+            }
+        }
     }
+}
+
+/// Whether `call` is one that tells what is ready.
+fn asks_what_is_ready(call: &Call) -> bool {
+    matches!(call.arguments, Arguments::Readiness(_))
 }
 
 /// The pin that the attempt of `tid` which just ended made, or 0.
@@ -126,14 +146,20 @@ fn park(pid: u32, tid: u32, call: Call) -> Result<Option<u64>, Errno> {
         };
         let now = if probe || left.is_some() { crate::wait_park::now_ns(&mut WasmHostIO)? } else { 0 };
         let deadline = left.map(|left| now.saturating_add(left));
-        let operation = crate::blocked_retry::BlockingRetryOperation::from_syscall(call.nr)?;
-        let restartable = timeout_ns.is_none();
-        let call = BlockedCall { call, token, probe, timed_out, restartable, missed: false };
+        let readiness = asks_what_is_ready(&call);
+        let kind = if readiness {
+            WaitKind::Poll
+        } else {
+            WaitKind::Transfer { operation: crate::blocked_retry::BlockingRetryOperation::from_syscall(call.nr)? }
+        };
+        // `crate::syscall_restart` decides for a call that asks what is ready.
+        let restartable = readiness || timeout_ns.is_none();
+        let call = BlockedCall { call, token, probe, timed_out, over: false, restartable, missed: false };
         crate::wait_park::with(|parks| {
             if probe {
                 parks.probe_calls_from(now);
             }
-            parks.park(pid, tid, WaitKind::Transfer { operation }, sources, deadline, Resume::Call(call))
+            parks.park(pid, tid, kind, sources, deadline, Resume::Call(call))
         })
         .map(Some)
     })();
@@ -141,6 +167,22 @@ fn park(pid: u32, tid: u32, call: Call) -> Result<Option<u64>, Errno> {
         release_pin(pid, tid, token);
     }
     parked
+}
+
+/// What `call`, which goes on waiting, has to wait for now, if that can have
+/// changed: an epoll that it asks about may watch more than before.
+fn wait_again(pid: u32, blocked: &mut BlockedCall) -> Option<Vec<WakeSource>> {
+    if !asks_what_is_ready(&blocked.call) {
+        return None;
+    }
+    let table = unsafe { &*PROCESS_TABLE.0.get() };
+    let wait = wait_of(table.get(pid)?, &blocked.call)?;
+    if wait.probe && !blocked.probe {
+        let now = crate::wait_park::now_ns(&mut WasmHostIO).ok()?;
+        crate::wait_park::with(|parks| parks.probe_calls_from(now));
+    }
+    blocked.probe = wait.probe;
+    Some(wait.sources)
 }
 
 /// Run every waiting call again for which `dirty` or the time `now` says so.
@@ -154,13 +196,25 @@ pub(super) fn settle_calls(dirty: &[WakeSource], now: Option<i64>) -> bool {
             crate::wait_park::with(|parks| parks.keep_call(id, blocked));
             continue;
         }
-        let outcome = run(pid, &blocked.call, blocked.token);
-        if result_needs_target(blocked.call.nr, outcome.channel_errno) {
+        let outcome = run(pid, &mut blocked.call, blocked.token, blocked.over);
+        let blocks = result_needs_target(blocked.call.nr, outcome.channel_errno);
+        if blocks && !blocked.over {
             blocked.token = pin_of(pid, tid);
-            crate::wait_park::with(|parks| parks.keep_call(id, blocked));
+            let sources = wait_again(pid, &mut blocked);
+            crate::wait_park::with(|parks| {
+                parks.keep_call(id, blocked);
+                if let Some(sources) = sources {
+                    parks.watch(id, sources);
+                }
+            });
             continue;
         }
+        if let (true, Arguments::Readiness(request)) = (blocked.over, &blocked.call.arguments) {
+            // An image-build kernel's task spent the time it waited.
+            crate::image_build_determinism::credit_task_wait(pid, tid, request.timeout_ns.unwrap_or(0));
+        }
         let value = match outcome.channel_errno {
+            _ if blocks => blocked.timed_out,
             0 => outcome.channel_result as i32,
             errno => -(answer(errno) as i32),
         };

@@ -89,7 +89,14 @@
   waiting `semop` calls (GETNCNT, GETZCNT) and sends no `mq_notify` signal for a
   message that a waiting receiver takes. Deleted the host's socket timeouts, its
   handling of pending connections and its `mq_notify` step.
-- Steps 2b, 5 for `poll` and `select`, and 6: not started.
+- **Step 5d (`poll`, `ppoll`, `select`, `pselect6`): landed.** They wait as the
+  other calls on descriptors do, with their request read once
+  (`runtime_core::readiness_request`). Deleted the host's poll and select
+  retries with their 10 and 50 ms timers, the deadline-only queue in the kernel
+  that held their timeouts (`wait_queue::global`, eight exports), and
+  `wait_shadow`, which nothing used. Connections to the outside still make a
+  call look every 10 ms, until they are kernel pipes.
+- Steps 2b and 6: not started.
 
 Two operational facts learned in step 1 that the next step should plan for:
 

@@ -891,8 +891,9 @@ describe("bounded entropy continuations", () => {
     expect(h.worker.pendingCancels.has(h.channel)).toBe(false);
   });
 });
-function invokeWidenedPoll(h: TransferHarness): void {
-  writeSyscall(h.channel, ABI_SYSCALLS.Poll, [1024n, BigInt(Math.ceil(LARGE_LENGTH / 8)), 0n]);
+function invokeWidenedChannel(h: TransferHarness): void {
+  // A value of the largest size does not fit the ordinary channel.
+  writeSyscall(h.channel, ABI_SYSCALLS.Fsetxattr, [7n, 1024n, 2048n, 65536n, 0n]);
   h.worker.handleSyscall(h.channel);
 }
 
@@ -900,7 +901,7 @@ describe("remaining widened-channel reservation failures", () => {
   it.each([4, 8] as const)("propagates admission failure without querying a token at width %i", width => {
     const h = makeTransferHarness(width);
     h.kernelExports.kernel_transfer_scratch_begin = vi.fn(() => -BigInt(ENOMEM));
-    invokeWidenedPoll(h);
+    invokeWidenedChannel(h);
     expect(h.pointer).not.toHaveBeenCalled();
     expect(h.capacity).not.toHaveBeenCalled();
     expect(h.channelExecute).not.toHaveBeenCalled();
@@ -914,7 +915,7 @@ describe("remaining widened-channel reservation failures", () => {
       if (kind === "null") h.kernelExports.kernel_transfer_scratch_pointer = () => kernelPointer(width, 0);
       if (kind === "short") h.kernelExports.kernel_transfer_scratch_capacity = () => kernelPointer(width, CH_TOTAL_SIZE - 1);
       if (kind === "outside-memory") h.kernelExports.kernel_transfer_scratch_pointer = () => kernelPointer(width, h.kernelBytes.length - 8);
-      invokeWidenedPoll(h);
+      invokeWidenedChannel(h);
       expect(h.channelExecute, kind).not.toHaveBeenCalled();
       expect(h.cancel, kind).toHaveBeenCalledExactlyOnceWith(101n);
       expect(readChannelCompletion(h.channel), kind).toEqual({ status: CHANNEL_STATUS_COMPLETE, retVal: -1, errno: EIO });
@@ -926,7 +927,7 @@ describe("remaining widened-channel reservation failures", () => {
     const trap = new Error("widened channel execute trap");
     h.kernelExports.kernel_transfer_channel_execute = vi.fn(() => { throw trap; });
     vi.spyOn(console, "error").mockImplementation(() => {});
-    expect(() => invokeWidenedPoll(h)).toThrow();
+    expect(() => invokeWidenedChannel(h)).toThrow();
     await Promise.resolve();
     expect(h.cancel).not.toHaveBeenCalled();
     expect(h.onKernelFatal).toHaveBeenCalledOnce();
@@ -945,7 +946,7 @@ describe("remaining widened-channel reservation failures", () => {
     h.kernelExports.kernel_transfer_channel_execute = execute;
     h.kernelExports.kernel_transfer_scratch_cancel = vi.fn(() => -EINVAL);
     vi.spyOn(console, "error").mockImplementation(() => {});
-    expect(() => invokeWidenedPoll(h)).toThrow(/could not be settled/);
+    expect(() => invokeWidenedChannel(h)).toThrow(/could not be settled/);
     await Promise.resolve();
     expect(execute).toHaveBeenCalledOnce();
     expect(h.onKernelFatal).toHaveBeenCalledOnce();

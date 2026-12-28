@@ -19,11 +19,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/epoll.h>
 #include <sys/eventfd.h>
 #include <sys/ioctl.h>
 #include <sys/ipc.h>
 #include <sys/msg.h>
 #include <sys/sem.h>
+#include <sys/select.h>
 #include <sys/sendfile.h>
 #include <sys/signalfd.h>
 #include <sys/socket.h>
@@ -935,6 +937,281 @@ static void semaphores_removed(void) {
     CHECK(call.result == -1 && call.error == EIDRM);
 }
 
+static struct pollfd watched[2];
+static int watched_count;
+
+static ssize_t call_poll_fds(struct call *call) { return poll(watched, watched_count, call->fd); }
+
+static ssize_t call_select(struct call *call) {
+    struct timeval limit = { 0, call->fd * 1000 };
+    fd_set reads, writes;
+    FD_ZERO(&reads);
+    FD_ZERO(&writes);
+    FD_SET(watched[0].fd, watched[0].events == POLLIN ? &reads : &writes);
+    ssize_t count = select(watched[0].fd + 1, &reads, &writes, NULL, call->fd < 0 ? NULL : &limit);
+    call->from_length = FD_ISSET(watched[0].fd, &reads) + 2 * FD_ISSET(watched[0].fd, &writes);
+    return count;
+}
+
+static void watch(struct call *call, int fd, short events) {
+    static int quiet[2] = { -1, -1 };
+    if (quiet[0] < 0) CHECK(pipe(quiet) == 0);
+    /* It is not alone, and not the first. */
+    watched[0] = (struct pollfd){ quiet[0], POLLIN, 0 };
+    watched[1] = (struct pollfd){ fd, events, 0 };
+    watched_count = 2;
+    start(call, -1, call_poll_fds);
+}
+
+static void saw(struct call *call, short events) {
+    finish(call);
+    CHECK(call->result == 1 && watched[0].revents == 0 && watched[1].revents == events);
+}
+
+static void poll_pipe(void) {
+    int ends[2];
+    struct call call;
+    CHECK(pipe(ends) == 0);
+    watch(&call, ends[0], POLLIN);
+    CHECK(write(ends[1], "x", 1) == 1);
+    saw(&call, POLLIN);
+    close(ends[0]);
+    close(ends[1]);
+}
+
+static void poll_hangup(void) {
+    int ends[2];
+    struct call call;
+    CHECK(pipe(ends) == 0);
+    watch(&call, ends[0], POLLIN);
+    close(ends[1]);
+    saw(&call, POLLHUP);
+    close(ends[0]);
+}
+
+static void poll_room(void) {
+    int ends[2];
+    struct call call;
+    CHECK(pipe(ends) == 0);
+    size_t total = fill(ends[1]);
+    watch(&call, ends[1], POLLOUT);
+    drain(ends[0], total);
+    saw(&call, POLLOUT);
+    close(ends[0]);
+    close(ends[1]);
+}
+
+static void poll_listener(void) {
+    struct sockaddr_in address;
+    struct call call;
+    int server = listener(&address), client = socket(AF_INET, SOCK_STREAM, 0);
+    watch(&call, server, POLLIN);
+    CHECK(connect(client, (struct sockaddr *)&address, sizeof address) == 0);
+    saw(&call, POLLIN);
+    close(client);
+    close(server);
+}
+
+static void poll_datagram(void) {
+    struct sockaddr_in here, there;
+    struct call call;
+    int receiver = udp_socket(&here), sender = udp_socket(&there);
+    watch(&call, receiver, POLLIN);
+    CHECK(sendto(sender, "x", 1, 0, (struct sockaddr *)&here, sizeof here) == 1);
+    saw(&call, POLLIN);
+    close(receiver);
+    close(sender);
+}
+
+static void poll_event(void) {
+    struct call call;
+    int fd = eventfd(0, 0);
+    watch(&call, fd, POLLIN);
+    CHECK(eventfd_write(fd, 1) == 0);
+    saw(&call, POLLIN);
+    close(fd);
+}
+
+static void poll_timer(void) {
+    struct itimerspec at = { .it_value = { 0, 90000000 } };
+    struct call call;
+    int fd = timerfd_create(CLOCK_MONOTONIC, 0);
+    CHECK(fd >= 0 && timerfd_settime(fd, 0, &at, NULL) == 0);
+    watch(&call, fd, POLLIN);
+    saw(&call, POLLIN);
+    close(fd);
+}
+
+static void poll_terminal(void) {
+    struct call call;
+    int master = posix_openpt(O_RDWR | O_NOCTTY);
+    CHECK(master >= 0 && grantpt(master) == 0 && unlockpt(master) == 0);
+    int slave = open(ptsname(master), O_RDWR | O_NOCTTY);
+    CHECK(slave >= 0);
+    watch(&call, slave, POLLIN);
+    CHECK(write(master, "x\n", 2) == 2);
+    saw(&call, POLLIN);
+    close(slave);
+    close(master);
+}
+
+/* An epoll that watches another. */
+static void poll_epoll(void) {
+    struct epoll_event event = { .events = EPOLLIN };
+    struct call call;
+    int ends[2], inner = epoll_create1(0), outer = epoll_create1(0);
+    CHECK(inner >= 0 && outer >= 0 && pipe(ends) == 0);
+    CHECK(epoll_ctl(inner, EPOLL_CTL_ADD, ends[0], &event) == 0);
+    CHECK(epoll_ctl(outer, EPOLL_CTL_ADD, inner, &event) == 0);
+    watch(&call, outer, POLLIN);
+    CHECK(write(ends[1], "x", 1) == 1);
+    saw(&call, POLLIN);
+    close(outer);
+    close(inner);
+    close(ends[0]);
+    close(ends[1]);
+}
+
+/* What it watches is added to the epoll while the poll waits. */
+static void poll_epoll_added(void) {
+    struct epoll_event event = { .events = EPOLLIN };
+    struct call call;
+    int ready = eventfd(1, 0), epoll = epoll_create1(0);
+    watch(&call, epoll, POLLIN);
+    CHECK(epoll_ctl(epoll, EPOLL_CTL_ADD, ready, &event) == 0);
+    saw(&call, POLLIN);
+    close(epoll);
+    close(ready);
+
+    /* It may have to wait on, for what was added. */
+    struct itimerspec at = { .it_value = { 0, 50000000 } };
+    int timer = timerfd_create(CLOCK_MONOTONIC, 0);
+    CHECK((epoll = epoll_create1(0)) >= 0);
+    watch(&call, epoll, POLLIN);
+    CHECK(epoll_ctl(epoll, EPOLL_CTL_ADD, timer, &event) == 0);
+    usleep(20000);
+    CHECK(timerfd_settime(timer, 0, &at, NULL) == 0);
+    saw(&call, POLLIN);
+    close(epoll);
+    close(timer);
+}
+
+static void poll_shutdown(void) {
+    int pair[2];
+    struct call call;
+    CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, pair) == 0);
+    watch(&call, pair[0], POLLRDHUP);
+    CHECK(shutdown(pair[1], SHUT_WR) == 0);
+    saw(&call, POLLRDHUP);
+    close(pair[0]);
+    close(pair[1]);
+}
+
+static void poll_time(void) {
+    int ends[2];
+    struct call call;
+    CHECK(pipe(ends) == 0);
+    watched[0] = (struct pollfd){ ends[0], POLLIN, 99 };
+    watched_count = 1;
+    start(&call, 90, call_poll_fds);
+    finish(&call);
+    CHECK(call.result == 0 && call.took >= 85 && watched[0].revents == 0);
+    close(ends[0]);
+    close(ends[1]);
+}
+
+static ssize_t call_ppoll(struct call *call) {
+    struct timespec limit = { 5, 0 };
+    sigset_t open, before, after;
+    sigemptyset(&open);
+    sigemptyset(&before);
+    sigaddset(&before, SIGUSR2);
+    if (pthread_sigmask(SIG_BLOCK, &before, NULL)) return -2;
+    ssize_t count = ppoll(watched, watched_count, &limit, &open);
+    int error = errno;
+    pthread_sigmask(SIG_BLOCK, NULL, &after);
+    call->from_length = sigismember(&after, SIGUSR2);
+    errno = error;
+    return count;
+}
+
+static ssize_t call_pselect(struct call *call) {
+    struct timespec limit = { 5, 0 };
+    sigset_t open, before, after;
+    fd_set reads;
+    FD_ZERO(&reads);
+    FD_SET(watched[0].fd, &reads);
+    sigemptyset(&open);
+    sigemptyset(&before);
+    sigaddset(&before, SIGUSR2);
+    if (pthread_sigmask(SIG_BLOCK, &before, NULL)) return -2;
+    ssize_t count = pselect(watched[0].fd + 1, &reads, NULL, NULL, &limit, &open);
+    int error = errno;
+    pthread_sigmask(SIG_BLOCK, NULL, &after);
+    call->from_length = sigismember(&after, SIGUSR2);
+    errno = error;
+    return count;
+}
+
+/* The mask counts only while the call waits, whichever way it ends. */
+static void masked(ssize_t (*make)(struct call *), int by_signal) {
+    struct sigaction action = { .sa_handler = on_notice };
+    int ends[2];
+    struct call call;
+    notified = 0;
+    CHECK(pipe(ends) == 0 && sigaction(SIGUSR2, &action, NULL) == 0);
+    watched[0] = (struct pollfd){ ends[0], POLLIN, 0 };
+    watched_count = 1;
+    start(&call, -1, make);
+    if (by_signal) CHECK(pthread_kill(call.thread, SIGUSR2) == 0);
+    else CHECK(write(ends[1], "x", 1) == 1);
+    finish(&call);
+    if (by_signal) CHECK(call.result == -1 && call.error == EINTR && notified == 1);
+    else CHECK(call.result == 1 && notified == 0);
+    CHECK(call.from_length == 1);
+    close(ends[0]);
+    close(ends[1]);
+}
+static void ppoll_signal(void) { masked(call_ppoll, 1); }
+static void ppoll_ready(void) { masked(call_ppoll, 0); }
+static void pselect_signal(void) { masked(call_pselect, 1); }
+static void pselect_ready(void) { masked(call_pselect, 0); }
+
+static void select_ready(void) {
+    int ends[2];
+    struct call call;
+    CHECK(pipe(ends) == 0);
+    watched[0] = (struct pollfd){ ends[0], POLLIN, 0 };
+    start(&call, -1, call_select);
+    CHECK(write(ends[1], "x", 1) == 1);
+    finish(&call);
+    CHECK(call.result == 1 && call.from_length == 1);
+    close(ends[0]);
+    close(ends[1]);
+}
+
+static void select_time(void) {
+    int ends[2];
+    struct call call;
+    CHECK(pipe(ends) == 0);
+    watched[0] = (struct pollfd){ ends[0], POLLIN, 0 };
+    start(&call, 90, call_select);
+    finish(&call);
+    CHECK(call.result == 0 && call.took >= 85 && call.from_length == 0);
+    struct timespec wrong = { 0, 1000000000 };
+    CHECK(pselect(0, NULL, NULL, NULL, &wrong, NULL) == -1 && errno == EINVAL);
+    close(ends[0]);
+    close(ends[1]);
+}
+
+static void poll_cancel(void) {
+    struct call call;
+    void *result;
+    watch(&call, -1, 0);
+    CHECK(pthread_cancel(call.thread) == 0);
+    CHECK(pthread_join(call.thread, &result) == 0 && result == PTHREAD_CANCELED);
+}
+
 static const struct { const char *name; void (*run)(void); } cases[] = {
     { "transfer-udp-read", udp_read },
     { "transfer-udp-recv", udp_recv },
@@ -980,6 +1257,25 @@ static const struct { const char *name; void (*run)(void); } cases[] = {
     { "semaphore-set", semaphores_set },
     { "semaphore-refused", semaphore_refused },
     { "semaphore-removed", semaphores_removed },
+    { "poll-pipe", poll_pipe },
+    { "poll-hangup", poll_hangup },
+    { "poll-room", poll_room },
+    { "poll-listener", poll_listener },
+    { "poll-datagram", poll_datagram },
+    { "poll-eventfd", poll_event },
+    { "poll-timerfd", poll_timer },
+    { "poll-terminal", poll_terminal },
+    { "poll-epoll", poll_epoll },
+    { "poll-added", poll_epoll_added },
+    { "poll-shutdown", poll_shutdown },
+    { "poll-timeout", poll_time },
+    { "poll-cancel", poll_cancel },
+    { "ppoll-signal", ppoll_signal },
+    { "ppoll-ready", ppoll_ready },
+    { "select-ready", select_ready },
+    { "select-timeout", select_time },
+    { "pselect-signal", pselect_signal },
+    { "pselect-ready", pselect_ready },
 };
 
 static int selected(const char *name, int argc, char **argv) {
@@ -992,7 +1288,10 @@ int main(int argc, char **argv) {
     for (size_t i = 0; i < sizeof cases / sizeof *cases; i++) {
         if (!selected(cases[i].name, argc, argv)) continue;
         current = cases[i].name;
+        long long began = now_ms();
         cases[i].run();
+        /* Something else came to its help. */
+        CHECK(now_ms() - began < 8000);
         printf("ok %s\n", current);
         fflush(stdout);
     }

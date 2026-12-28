@@ -119,6 +119,7 @@ pub mod program_preparation;
 pub mod procfs;
 pub mod pshared;
 pub mod psync;
+pub mod readiness_request;
 pub mod pty;
 pub mod resolved;
 pub mod rootfs;
@@ -146,7 +147,6 @@ pub mod wait_retry;
 pub mod wait_signal;
 pub mod syscall_restart;
 pub mod syscall_trace;
-pub mod wait_shadow;
 pub mod wakeup;
 #[cfg(feature = "direct-entry")]
 pub mod kernel_sync;
