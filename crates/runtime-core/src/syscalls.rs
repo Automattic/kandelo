@@ -251,7 +251,7 @@ impl VirtualDevice {
     /// Whether the host provides what is behind this device: a display, sound,
     /// input, the clipboard or the console. The kernel Worker is the only one
     /// that talks to the host about these, so it runs every open of one
-    /// (`HostIO::begin_host_open`). The rest are kernel state alone,
+    /// (`HostIO::hand_to_kernel_worker`). The rest are kernel state alone,
     /// and opening one is the same in any kernel instance.
     fn belongs_to_host(self) -> bool {
         match self {
@@ -2933,6 +2933,26 @@ fn inspect_directory_entry(
     Ok(Some((crate::IoBuffer::copy_from(name)?, stat, target)))
 }
 
+/// Begin to change the names or attributes of `paths`, which the call has
+/// resolved. Nothing has changed yet.
+///
+/// A program's thread makes the change itself only if all of them are entries
+/// of host directories: that takes the host's file system, which its Worker
+/// reaches, and what the kernel keeps about them in its memory. A change on
+/// the root file system may need its storage once it has begun, and one on a
+/// scratch mount may concern an exchange with the host. A named pipe or socket
+/// also has a kernel object, whose waiters the kernel Worker serves.
+fn begin_entry_change(host: &mut dyn HostIO, paths: &[&[u8]]) -> Result<(), Errno> {
+    let in_host_directory = |path: &&[u8]| {
+        !crate::tmpfs::claims_path(path)
+            && !crate::rootfs::claims_path(path)
+            && ensure_host_mutable_namespace_path(path).is_ok()
+            && unsafe { crate::fifo::global_fifo_table() }.lookup(path).is_none()
+            && !unsafe { crate::unix_socket::global_unix_socket_registry() }.contains(path)
+    };
+    if paths.iter().all(in_host_directory) { Ok(()) } else { host.hand_to_kernel_worker() }
+}
+
 fn ensure_host_mutable_namespace_path(path: &[u8]) -> Result<(), Errno> {
     if is_procfs_namespace_path(path)
         || crate::sysfs::is_namespace_path(path)
@@ -3845,7 +3865,7 @@ pub fn sys_open(
     // Virtual device nodes — handle in-kernel, no host call
     if let Some(dev) = match_virtual_device(&resolved) {
         if dev.belongs_to_host() {
-            host.begin_host_open()?;
+            host.hand_to_kernel_worker()?;
         }
         let status_flags = oflags & !CREATION_FLAGS;
         if dev == VirtualDevice::Dsp {
@@ -3991,6 +4011,11 @@ pub fn sys_open(
     // reads or deferred fetches, via the read path). Permission checks are host-free
     // (fs_stat is rootfs-aware and rootfs owns every parent of a `/` path).
     if crate::rootfs::claims_path(&resolved) {
+        // Creating or truncating a file on a KIFS volume can need its storage
+        // after the change began.
+        if oflags & (O_CREAT | O_TRUNC) != 0 && crate::rootfs::is_kifs_root() {
+            host.hand_to_kernel_worker()?;
+        }
         let creating = oflags & O_CREAT != 0 && searched_for_missing_name;
         check_resolved_open(proc, host, &resolved, resolved_stat, searched_ancestors, oflags)?;
         if oflags & O_CREAT != 0 {
@@ -8528,7 +8553,7 @@ fn open_linked_file(
     let executable = crate::executable_backing::is_executable_handle(handle);
     let host_holds = handle >= 0;
     if host_holds || executable {
-        host.begin_host_open()?;
+        host.hand_to_kernel_worker()?;
     }
     let stat = exe_backing_fstat(host, handle)?;
     refuse_directory_open(oflags)?;
@@ -8608,7 +8633,7 @@ fn open_linked_directory(
         (ofd.host_handle, ofd.metadata_handle(), directory_description_path(ofd)?, ofd.file_id)
     };
     if handle >= 0 {
-        host.begin_host_open()?;
+        host.hand_to_kernel_worker()?;
     }
     if oflags & O_PATH == 0 && oflags & O_ACCMODE != O_RDONLY {
         return Err(Errno::EISDIR);
@@ -9549,6 +9574,7 @@ pub fn sys_mkdir(
         return Err(Errno::EEXIST);
     }
     let resolved = entry.path;
+    begin_entry_change(host, &[&resolved])?;
     // In-kernel tmpfs owns the scratch mounts; create the directory in Rust and
     // assign ownership from the caller's credentials directly.
     if crate::tmpfs::claims_path(&resolved) {
@@ -9630,6 +9656,7 @@ pub fn sys_rmdir(proc: &mut Process, host: &mut dyn HostIO, path: &[u8]) -> Resu
     let resolution = resolve_namespace_path(proc, host, path, PathResolveOptions::NOFOLLOW)?;
     check_rmdir_final_component(path)?;
     let resolved = resolution.path.as_slice();
+    begin_entry_change(host, &[resolved])?;
     if crate::tmpfs::claims_path(resolved) {
         check_may_delete(proc, host, resolved)?;
         return tmpfs_rmdir(resolved);
@@ -10024,6 +10051,7 @@ pub fn sys_unlink(proc: &Process, host: &mut dyn HostIO, path: &[u8]) -> Result<
     // fifo/pipe table (not the tmpfs inode store), so drop it there first. A
     // bound AF_UNIX socket node also has a path-keyed registry entry; drop it
     // (waking any parked datagram senders) before removing the tmpfs node.
+    begin_entry_change(host, &[resolved])?;
     if crate::tmpfs::claims_path(resolved) {
         check_may_delete(proc, host, resolved)?;
         if let Some(result) = unlink_fifo_marker(host, resolved) {
@@ -10088,6 +10116,7 @@ pub fn sys_rename(
     };
     let new = resolve_namespace_path(proc, host, newpath, new_options)?.path;
     let old = old_entry.path;
+    begin_entry_change(host, &[&old, &new])?;
     // Route by in-kernel tmpfs authority: both endpoints on tmpfs → in-kernel
     // rename; a tmpfs/host mix is a cross-filesystem rename → EXDEV.
     let old_tmpfs = crate::tmpfs::claims_path(&old);
@@ -10142,6 +10171,7 @@ pub fn sys_link(
 ) -> Result<(), Errno> {
     let old = resolve_namespace_path(proc, host, oldpath, PathResolveOptions::NOFOLLOW)?.path;
     let new = resolve_namespace_path(proc, host, newpath, PathResolveOptions::CREATE_ENTRY)?.path;
+    begin_entry_change(host, &[&old, &new])?;
     // Route by tmpfs authority: both endpoints on tmpfs → in-kernel hard link;
     // a tmpfs/host mix (or cross-scratch-mount) → EXDEV.
     let old_tmpfs = crate::tmpfs::claims_path(&old);
@@ -10182,6 +10212,7 @@ pub fn sys_symlink(
 ) -> Result<(), Errno> {
     // Note: symlink target is stored as-is (not resolved), but linkpath is resolved
     let link = resolve_namespace_path(proc, host, linkpath, PathResolveOptions::CREATE_ENTRY)?.path;
+    begin_entry_change(host, &[&link])?;
     if crate::tmpfs::claims_path(&link) {
         check_parent_writable(proc, host, &link)?;
         tmpfs_stamp_now(host)?;
@@ -10253,6 +10284,7 @@ pub fn sys_chmod(
     mode: u32,
 ) -> Result<(), Errno> {
     let resolved = resolve_namespace_path(proc, host, path, PathResolveOptions::FOLLOW)?.path;
+    begin_entry_change(host, &[&resolved])?;
     if chmod_pty_path(proc, host, &resolved, mode)?.is_some() {
         return Ok(());
     }
@@ -10350,6 +10382,7 @@ pub fn sys_chown(
     gid: u32,
 ) -> Result<(), Errno> {
     let resolved = resolve_namespace_path(proc, host, path, PathResolveOptions::FOLLOW)?.path;
+    begin_entry_change(host, &[&resolved])?;
     if chown_pty_path(proc, host, &resolved, uid, gid)?.is_some() {
         return Ok(());
     }
@@ -10376,6 +10409,7 @@ pub fn sys_lchown(
     gid: u32,
 ) -> Result<(), Errno> {
     let resolved = resolve_namespace_path(proc, host, path, PathResolveOptions::NOFOLLOW)?;
+    begin_entry_change(host, &[&resolved.path])?;
     if chown_pty_path(proc, host, &resolved.path, uid, gid)?.is_some() {
         return Ok(());
     }
@@ -12033,6 +12067,7 @@ pub fn sys_utimensat(
             && (crate::rootfs::is_rootfs_file_handle(handle)
                 || crate::tmpfs::is_tmpfs_file_handle(handle))
         {
+            host.hand_to_kernel_worker()?;
             let stat = sys_fstat(proc, host, dirfd)?;
             if !check_utimens_permissions(proc, &stat, times)? {
                 return Ok(());
@@ -12052,6 +12087,7 @@ pub fn sys_utimensat(
             );
         }
         if let Some(pipe_idx) = named_fifo_pipe_idx(proc, dirfd)? {
+            host.hand_to_kernel_worker()?;
             let st = sys_fstat(proc, host, dirfd)?;
             if !check_utimens_permissions(proc, &st, times)? {
                 return Ok(());
@@ -12119,6 +12155,7 @@ pub fn sys_utimensat(
         let options = if nofollow { PathResolveOptions::NOFOLLOW } else { PathResolveOptions::FOLLOW };
         resolve_at_path(proc, host, dirfd, path, options)?.path
     };
+    begin_entry_change(host, &[&resolved])?;
     ensure_host_mutable_namespace_path(&resolved)?;
 
     check_search_path(proc, host, &resolved)?;
@@ -18066,7 +18103,7 @@ pub fn sys_openat(
     // Virtual device nodes — handle in-kernel, no host call
     if let Some(dev) = match_virtual_device(&resolved) {
         if dev.belongs_to_host() {
-            host.begin_host_open()?;
+            host.hand_to_kernel_worker()?;
         }
         let status_flags = oflags & !CREATION_FLAGS;
         if dev == VirtualDevice::Dsp {
@@ -18216,6 +18253,11 @@ pub fn sys_openat(
     // reads or deferred fetches, via the read path). Permission checks are host-free
     // (fs_stat is rootfs-aware and rootfs owns every parent of a `/` path).
     if crate::rootfs::claims_path(&resolved) {
+        // Creating or truncating a file on a KIFS volume can need its storage
+        // after the change began.
+        if oflags & (O_CREAT | O_TRUNC) != 0 && crate::rootfs::is_kifs_root() {
+            host.hand_to_kernel_worker()?;
+        }
         let creating = oflags & O_CREAT != 0 && searched_for_missing_name;
         check_resolved_open(proc, host, &resolved, resolved_stat, searched_ancestors, oflags)?;
         if oflags & O_CREAT != 0 {
@@ -18356,6 +18398,7 @@ pub fn sys_unlinkat(
 
     let resolution = resolve_at_path(proc, host, dirfd, path, PathResolveOptions::NOFOLLOW)?;
     let resolved = resolution.path.as_slice();
+    begin_entry_change(host, &[resolved])?;
 
     // `unlinkat` is `unlink` and `rmdir` under one name, differing only in how
     // the target is named, so each branch must reach exactly the filesystems
@@ -18443,6 +18486,7 @@ pub fn sys_mkdirat(
         return Err(Errno::EEXIST);
     }
     let resolved = entry.path;
+    begin_entry_change(host, &[&resolved])?;
     if crate::tmpfs::claims_path(&resolved) {
         let effective_mode = mode & !proc.umask;
         check_parent_writable(proc, host, &resolved)?;
@@ -18492,6 +18536,7 @@ pub fn sys_renameat(
     };
     let new_resolved = resolve_at_path(proc, host, newdirfd, newpath, new_options)?.path;
     let old_resolved = old_entry.path;
+    begin_entry_change(host, &[&old_resolved, &new_resolved])?;
     // See sys_rename: both endpoints on tmpfs → in-kernel rename; a mix → EXDEV.
     let old_tmpfs = crate::tmpfs::claims_path(&old_resolved);
     let new_tmpfs = crate::tmpfs::claims_path(&new_resolved);
@@ -22585,6 +22630,7 @@ pub fn sys_fchmodat(
         return Err(Errno::EOPNOTSUPP);
     }
     let resolved = resolved.path;
+    begin_entry_change(host, &[&resolved])?;
     if chmod_pty_path(proc, host, &resolved, mode)?.is_some() {
         return Ok(());
     }
@@ -22625,6 +22671,7 @@ pub fn sys_fchownat(
         PathResolveOptions::FOLLOW
     };
     let resolved = resolve_at_path(proc, host, dirfd, path, options)?;
+    begin_entry_change(host, &[&resolved.path])?;
     if chown_pty_path(proc, host, &resolved.path, uid, gid)?.is_some() {
         return Ok(());
     }
@@ -22672,6 +22719,7 @@ pub fn sys_linkat(
         PathResolveOptions::CREATE_ENTRY,
     )?
     .path;
+    begin_entry_change(host, &[&old_resolved, &new_resolved])?;
     // See sys_link: both endpoints on tmpfs → in-kernel hard link; a mix → EXDEV.
     let old_tmpfs = crate::tmpfs::claims_path(&old_resolved);
     let new_tmpfs = crate::tmpfs::claims_path(&new_resolved);
@@ -22722,6 +22770,7 @@ pub fn sys_symlinkat(
         PathResolveOptions::CREATE_ENTRY,
     )?
     .path;
+    begin_entry_change(host, &[&resolved_link])?;
     if crate::tmpfs::claims_path(&resolved_link) {
         check_parent_writable(proc, host, &resolved_link)?;
         tmpfs_stamp_now(host)?;
@@ -26610,7 +26659,7 @@ pub(crate) mod tests {
         fn unbind_framebuffer(&mut self, _pid: i32) {}
         fn fb_write(&mut self, _pid: i32, _offset: usize, _bytes: &[u8]) {}
 
-        fn begin_host_open(&mut self) -> Result<(), Errno> {
+        fn hand_to_kernel_worker(&mut self) -> Result<(), Errno> {
             if self.refuse_host_opens { Err(Errno::ENOSYS) } else { Ok(()) }
         }
         fn kms_drop_master(&mut self, _pid: i32, _file_id: u64, _lease_id: u64) -> i32 {

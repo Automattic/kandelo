@@ -4,8 +4,8 @@
  *
  * WHY apart from `HostDirectories`: a process Worker's in-thread kernel looks
  * up host names itself (direct/host-lookup-imports.ts), with a table of its
- * own that starts from the same mounts. Everything that changes a host
- * directory stays with the kernel Worker.
+ * own that starts from the same mounts. `HostChanges` adds what changes a
+ * host directory.
  */
 
 import * as fs from "node:fs";
@@ -189,13 +189,6 @@ export class HostLookups<Open extends { kind: "file" } = never> {
       identity = this.remember(path, stat);
     }
     return this.issue({ kind: "directory", mount: parent.mount, path, identity });
-  }
-
-  /** Open one entry of a directory as a file. The kernel appends itself. */
-  protected openFile(directory: number, name: string, flags: number): { path: string; fd: number } {
-    const path = this.child(directory, name);
-    const native = translateOpenFlags((flags & ~OPEN_FLAGS.O_APPEND) | OPEN_FLAGS.O_NOFOLLOW);
-    return { path, fd: fs.openSync(path, native, NATIVE_FILE_MODE) };
   }
 
   close(handle: number): number {

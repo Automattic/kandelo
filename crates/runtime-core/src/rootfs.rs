@@ -1421,7 +1421,6 @@ fn path_under_foreign(path: &[u8]) -> bool {
 }
 
 /// Whether a KIFS volume is mounted at `/`.
-#[cfg(feature = "direct-entry")]
 pub fn is_kifs_root() -> bool {
     ROOTFS.with(|state| state.kifs.is_some())
 }

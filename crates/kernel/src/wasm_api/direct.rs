@@ -869,6 +869,28 @@ const SYS_GETSOCKNAME: u32 = Syscall::Getsockname as u32;
 const SYS_GETPEERNAME: u32 = Syscall::Getpeername as u32;
 const SYS_SHUTDOWN: u32 = Syscall::Shutdown as u32;
 const SYS_PSELECT6: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_PSELECT6;
+const SYS_MKDIR: u32 = Syscall::Mkdir as u32;
+const SYS_MKDIRAT: u32 = Syscall::Mkdirat as u32;
+const SYS_RMDIR: u32 = Syscall::Rmdir as u32;
+const SYS_UNLINK: u32 = Syscall::Unlink as u32;
+const SYS_UNLINKAT: u32 = Syscall::Unlinkat as u32;
+const SYS_RENAME: u32 = Syscall::Rename as u32;
+const SYS_RENAMEAT: u32 = Syscall::Renameat as u32;
+const SYS_LINK: u32 = Syscall::Link as u32;
+const SYS_LINKAT: u32 = Syscall::Linkat as u32;
+const SYS_SYMLINK: u32 = Syscall::Symlink as u32;
+const SYS_SYMLINKAT: u32 = Syscall::Symlinkat as u32;
+const SYS_CHMOD: u32 = Syscall::Chmod as u32;
+const SYS_FCHMOD: u32 = Syscall::Fchmod as u32;
+const SYS_FCHMODAT: u32 = Syscall::Fchmodat as u32;
+const SYS_CHOWN: u32 = Syscall::Chown as u32;
+const SYS_FCHOWN: u32 = Syscall::Fchown as u32;
+const SYS_FCHOWNAT: u32 = Syscall::Fchownat as u32;
+const SYS_UTIMENSAT: u32 = Syscall::Utimensat as u32;
+const SYS_FTRUNCATE: u32 = Syscall::Ftruncate as u32;
+const SYS_RENAMEAT2: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_RENAMEAT2;
+const SYS_FCHMODAT2: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_FCHMODAT2;
+const SYS_LCHOWN: u32 = wasm_posix_shared::abi::extended_syscalls::SYS_LCHOWN;
 
 const CLOCK_REALTIME: i64 = wasm_posix_shared::clock::CLOCK_REALTIME as i64;
 const CLOCK_MONOTONIC: i64 = wasm_posix_shared::clock::CLOCK_MONOTONIC as i64;
@@ -1407,13 +1429,31 @@ fn open_flags(nr: u32, args: &[i64; 6]) -> u32 {
     args[if nr == SYS_OPEN { 1 } else { 2 }] as u32
 }
 
+/// Whether `nr` changes the names or attributes of entries that it finds by
+/// path. Only entries of host directories are changed here
+/// (`syscalls::begin_entry_change`).
+fn changes_entries(nr: u32) -> bool {
+    matches!(
+        nr,
+        SYS_MKDIR | SYS_MKDIRAT | SYS_RMDIR | SYS_UNLINK | SYS_UNLINKAT | SYS_RENAME | SYS_RENAMEAT | SYS_RENAMEAT2
+            | SYS_LINK | SYS_LINKAT | SYS_SYMLINK | SYS_SYMLINKAT | SYS_CHMOD | SYS_FCHMODAT | SYS_FCHMODAT2
+            | SYS_CHOWN | SYS_LCHOWN | SYS_FCHOWNAT | SYS_UTIMENSAT
+    )
+}
+
 /// Whether a call that failed because it reached an import only the kernel
 /// Worker serves (`refuse_worker_only_import`) left nothing behind, so the
 /// channel can run it. An open rolls its descriptor back, but one that may
 /// have created its file does not undo that.
 fn reruns_on_channel(nr: u32, args: &[i64; 6]) -> bool {
     match nr {
-        SYS_OPEN | SYS_OPENAT => open_flags(nr, args) & wasm_posix_shared::flags::O_CREAT == 0,
+        // On a KIFS root it creates only where that takes no storage.
+        SYS_OPEN | SYS_OPENAT => {
+            open_flags(nr, args) & wasm_posix_shared::flags::O_CREAT == 0 || crate::rootfs::is_kifs_root()
+        }
+        // The path is looked up before anything changes, and the change itself
+        // takes no storage.
+        _ if changes_entries(nr) => true,
         // A lock reads the file's size (`SEEK_END`) before it changes the
         // lock table, and a directory's position moves only once its entries
         // are read. The working directory changes only once the new one was
@@ -1569,14 +1609,6 @@ fn eligible(t: &DirectThread, nr: u32, args: &[i64; 6], retry_token: i64) -> Opt
         return memory_eligible(pid, proc, grouped, nr, args).then_some(false);
     }
     match nr {
-        // Creating or truncating a file on a KIFS volume can need its storage
-        // after the change began.
-        SYS_OPEN | SYS_OPENAT
-            if crate::rootfs::is_kifs_root()
-                && open_flags(nr, args) & (wasm_posix_shared::flags::O_CREAT | wasm_posix_shared::flags::O_TRUNC) != 0 =>
-        {
-            None
-        }
         SYS_CLOCK_GETTIME => matches!(args[0], CLOCK_REALTIME | CLOCK_MONOTONIC).then_some(false),
         SYS_CLOSE => close_here(proc, args[0] as i32).then_some(false),
         // The new descriptor's old description is closed. With a bad old
@@ -1660,6 +1692,9 @@ fn eligible(t: &DirectThread, nr: u32, args: &[i64; 6], retry_token: i64) -> Opt
         SYS_LSEEK | SYS_LLSEEK => fd_ofd(proc, args[0] as i32)
             .is_some_and(|ofd| fstats_here(ofd_kind(proc, ofd)) || kernel_directory(ofd))
             .then_some(false),
+        SYS_FTRUNCATE | SYS_FCHMOD | SYS_FCHOWN => {
+            matches!(fd_kind(proc, args[0] as i32), FdKind::HostFile { .. }).then_some(false)
+        }
         // Its entries are in kernel memory or behind the page cache.
         SYS_GETDENTS64 => fd_ofd(proc, args[0] as i32).is_some_and(kernel_directory).then_some(false),
         // With no signal pending for the thread, blocked or not, no mask can
@@ -2119,7 +2154,7 @@ pub extern "C" fn kernel_direct_syscall(chan: u64) -> i32 {
             | SYS_SENDMSG | SYS_RECVMSG | SYS_EPOLL_PWAIT | SYS_EPOLL_CREATE | SYS_EPOLL_CREATE1 | SYS_SHUTDOWN
             | SYS_DUP | SYS_DUP2 | SYS_DUP3 | SYS_SET_TID_ADDRESS | SYS_GETTID | SYS_GETPGID | SYS_GETPGRP
             | SYS_GETSID | SYS_GETUID | SYS_GETEUID | SYS_GETGID | SYS_GETEGID | SYS_UMASK
-            | SYS_MMAP | SYS_MUNMAP | SYS_MPROTECT | SYS_BRK | SYS_FCHDIR
+            | SYS_MMAP | SYS_MUNMAP | SYS_MPROTECT | SYS_BRK | SYS_FCHDIR | SYS_FTRUNCATE | SYS_FCHMOD | SYS_FCHOWN
     ) {
         // A pointer-bearing syscall libc did not marshal as a record.
         return fallback();

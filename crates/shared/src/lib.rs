@@ -447,7 +447,7 @@ pub mod direct_entry {
 
     /// The syscall numbers the direct entry may run, before any per-call
     /// check.
-    pub const SYSCALLS: [u32; 79] = [
+    pub const SYSCALLS: [u32; 101] = [
         Syscall::Getpid as u32,
         Syscall::Getppid as u32,
         // Returns at once on either path; see docs/in-thread-kernel.md.
@@ -541,6 +541,30 @@ pub mod direct_entry {
         Syscall::Readlinkat as u32,
         // The C library's `realpath` is one call.
         Syscall::Realpath as u32,
+        // Names and attributes of entries of host directories, and of files
+        // open there.
+        Syscall::Mkdir as u32,
+        Syscall::Mkdirat as u32,
+        Syscall::Rmdir as u32,
+        Syscall::Unlink as u32,
+        Syscall::Unlinkat as u32,
+        Syscall::Rename as u32,
+        Syscall::Renameat as u32,
+        crate::abi::extended_syscalls::SYS_RENAMEAT2,
+        Syscall::Link as u32,
+        Syscall::Linkat as u32,
+        Syscall::Symlink as u32,
+        Syscall::Symlinkat as u32,
+        Syscall::Chmod as u32,
+        Syscall::Fchmod as u32,
+        Syscall::Fchmodat as u32,
+        crate::abi::extended_syscalls::SYS_FCHMODAT2,
+        Syscall::Chown as u32,
+        Syscall::Fchown as u32,
+        crate::abi::extended_syscalls::SYS_LCHOWN,
+        Syscall::Fchownat as u32,
+        Syscall::Utimensat as u32,
+        Syscall::Ftruncate as u32,
         // Within the memory the process already has.
         Syscall::Mmap as u32,
         Syscall::Munmap as u32,
@@ -3690,7 +3714,9 @@ pub mod abi {
     /// 162: an in-thread kernel opens, reads, writes and closes files in host
     ///     directories through its own Worker's imports, by handles that every
     ///     Worker knows (`direct_entry::HOST_FILES_OF_PROGRAMS`).
-    pub const HOST_ADAPTER_VERSION: u32 = 162;
+    /// 163: and creates, truncates, renames, links and removes them, and
+    ///     changes their attributes.
+    pub const HOST_ADAPTER_VERSION: u32 = 163;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;

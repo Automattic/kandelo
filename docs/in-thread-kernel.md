@@ -104,7 +104,9 @@ with and always use the channel.
 |---|---|
 | `getpid`, `getppid`, `gettid`, `getpgid`, `getpgrp`, `getsid`, `getuid`, `geteuid`, `getgid`, `getegid`, `umask`, `uname`, `prctl`, `set_tid_address`, `dup`, `fchdir`, `pipe`, `pipe2`, `sched_yield` | always |
 | `clock_gettime` | `CLOCK_REALTIME` or `CLOCK_MONOTONIC`; CPU clocks are host-accounted |
-| `open`, `openat`, `stat`, `lstat`, `fstatat`, `statx`, `getcwd`, `chdir`, `readlink`, `readlinkat`, `realpath`, `access`, `faccessat`, `faccessat2` | always, but an open that must wait (a FIFO with no peer yet) goes to the kernel Worker, which parks it. So does an open of a device the host provides ([Devices](#devices)), of a file in a host directory other than to read it ([Host directories](#host-directories)), and of `/proc/self/fd/N` or `/proc/self/exe` where the host holds the file. On a KIFS root, an open that may create or truncate its file uses the channel |
+| `open`, `openat`, `stat`, `lstat`, `fstatat`, `statx`, `getcwd`, `chdir`, `readlink`, `readlinkat`, `realpath`, `access`, `faccessat`, `faccessat2` | always, but an open that must wait (a FIFO with no peer yet) goes to the kernel Worker, which parks it. So does an open of a device the host provides ([Devices](#devices)), of a file in a host directory to append to it ([Host directories](#host-directories)), and of `/proc/self/fd/N` or `/proc/self/exe` where the host holds the file. So does an open that may create or truncate a file of a KIFS root |
+| `mkdir`, `rmdir`, `unlink`, `rename`, `link`, `symlink`, `chmod`, `chown`, `lchown`, their `at` forms, and `utimensat` | the path, or both, name entries of host directories, and no named pipe or bound socket. The kernel Worker changes everything else |
+| `ftruncate`, `fchmod`, `fchown` | the descriptor is a file in a host directory |
 | `read`, `write`, `readv`, `writev` | the descriptor is a tmpfs file whose bytes are in kernel memory (not a host-backed exchange file or group storage), a kernel pipe, an eventfd, or a connected stream socket (next row), or a file in a host directory unless a write appends ([Host directories](#host-directories)); `read` also for a rootfs file (below), but not `readv`, which could fill one buffer before it meets a page that is not cached |
 | `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg` | the descriptor is a connected stream socket (`AF_UNIX` or TCP), the call has no address, and it neither passes descriptors nor could receive one ([Passing descriptors](#passing-descriptors)). Datagram sockets use the channel: a datagram's arrival pushes no wake record that names its reader. A TCP connection with a peer outside the machine has kernel pipes too, so receiving on it runs here. Sending uses the channel, because the kernel Worker then takes the bytes and hands them to the host in one entry |
 | `pread`, `pwrite` | the descriptor is such a tmpfs file, or a file in a host directory unless a write appends; `pread` also for a rootfs file |
@@ -262,20 +264,26 @@ with `host/src/direct/host-lookup-imports.ts`. The kernel resolves the path
 as it does everywhere, and lays what guests set on the file over the host's
 answer.
 
-The Worker also opens files there to read them, and reads, writes, `fstat`s
-and closes open ones. It can because file descriptors in Node belong to the
+The Worker also creates, renames, links and removes entries there and sets
+their modes and times, with the same code as the kernel Worker's host side
+(`host/src/vfs/host-changes.ts`). What guests set stays in kernel memory. The
+kernel first resolves the path or paths, then decides whether the call goes on
+in the thread, before it changes anything (`begin_entry_change` in
+`crates/runtime-core/src/syscalls.rs`).
+
+And the Worker opens files there, and reads, writes, `fstat`s, truncates and
+closes open ones. It can because file descriptors in Node belong to the
 process: any Worker may use one that another opened. Which descriptor a
 kernel handle means is in a table in shared memory
 (`host/src/vfs/host-file-table.ts`), which every Worker of the machine and
 the kernel Worker add to and read.
 
-- An open that may create or truncate its file, or that writes, is left to the
-  kernel Worker, once the path is known to name the file:
-  `HostIO::host_openat` ends the in-thread call before anything changed.
-- A write that appends uses the channel. The kernel Worker's host side has a
-  second descriptor for it, with which the native system appends in one step.
+- An open to append is left to the kernel Worker, and a write that appends
+  uses the channel. The kernel Worker's host side has a second descriptor for
+  it, with which the native system appends in one step.
 - While any of these files is mapped with `MAP_SHARED`, every call that reads,
   writes or truncates a file goes to the kernel Worker, which brings the
+  mapping's changes to the file first.
   mapping's changes to the file first.
 - Any program Worker may close a file that a program Worker opened. Node
   normally closes a Worker's descriptors when it ends and warns when it
@@ -287,7 +295,7 @@ the kernel Worker add to and read.
 - When the machine ends, the main thread closes what is left in the table.
 
 A Worker that cannot do one of these answers `ENOSYS` before it does
-anything, and the kernel leaves the call to the kernel Worker (`host_lookup`
+anything, and the kernel leaves the call to the kernel Worker (`in_host_directory`
 in `crates/kernel/src/wasm_api.rs`). The Node host gives a Worker the mounts
 and the table it may use (`HostFiles.lookupRoots` and `openFiles`); browsers
 mount no host directory.
@@ -297,7 +305,10 @@ mount took 22 µs, and 74 µs on the channel; of a name that is not there,
 12 and 52 µs. Names outside the mount took 1.2 µs, and 30 µs while any mount
 sent every path to the channel. Opening and closing a file took 27 µs, and
 about 196 µs on the channel; `fstat` 2.5 and 46 µs; and 4 KiB of `pread` 2.5
-and 61 µs, of `pwrite` 4.4 and 64 µs.
+and 61 µs, of `pwrite` 4.4 and 64 µs. Creating a file and closing it took
+139 µs, and 631 µs on the channel; `rename` 164 and 395 µs; `unlink` 79 and
+195 µs; `chmod` 61 and 239 µs; `utimensat` 52 and 261 µs; and `mkdir` 72 and
+281 µs.
 
 ### Devices
 
@@ -1159,6 +1170,10 @@ twice. That cannot happen to `nanosleep`, which stays in the process Worker.
 - `host/test/direct-host-files.test.ts`: the same for a program that opens,
   reads, writes, maps and closes files in a host directory, alone, with a
   child and with a thread; and no descriptor outlives the machine.
+- `host/test/direct-host-changes.test.ts`: the same for one that creates,
+  renames, links and removes entries and changes their modes, owners and
+  times, also named pipes, sockets and what it may not change; and the native
+  directory ends up the same.
 
 The `cargo-workspace` CI suite runs the first three and builds both
 `direct-entry` kernel variants; the PR check type-checks `runtime-core` with

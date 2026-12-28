@@ -593,7 +593,7 @@ impl HostIO for WasmHostIO {
         let (offset_lo, offset_hi) = split_i64_words(offset);
         let result =
             unsafe { host_pread(handle, buf.as_mut_ptr(), capacity, offset_lo, offset_hi) };
-        host_lookup(checked_host_transfer_result(result, buf.len()))
+        in_host_directory(checked_host_transfer_result(result, buf.len()))
     }
 
     fn fetch_deferred(&mut self, uri: &[u8], buf: &mut [u8], offset: u64, size: u64) -> Result<usize, Errno> {
@@ -713,14 +713,14 @@ impl HostIO for WasmHostIO {
         let capacity = checked_host_buffer_len(buf.len())?;
         let (offset_lo, offset_hi) = split_i64_words(offset);
         let result = unsafe { host_pwrite(handle, buf.as_ptr(), capacity, offset_lo, offset_hi) };
-        host_lookup(checked_host_transfer_result(result, buf.len()))
+        in_host_directory(checked_host_transfer_result(result, buf.len()))
     }
 
     fn host_fstat(&mut self, handle: i64) -> Result<WasmStat, Errno> {
         let mut stat = host_stat_buffer();
         let stat_ptr = &mut stat as *mut WasmStat as *mut u8;
         let result = unsafe { host_fstat(handle, stat_ptr) };
-        host_lookup(i32_to_result(result))?;
+        in_host_directory(i32_to_result(result))?;
         Ok(crate::file_metadata::complete_host_stat(stat))
     }
 
@@ -731,25 +731,21 @@ impl HostIO for WasmHostIO {
         flags: u32,
         mode: u32,
     ) -> Result<i64, Errno> {
-        // A program's thread opens files to read them. A directory's cursor
-        // is the kernel Worker's, and so is anything that changes a file by
-        // opening it.
+        // A directory's cursor is the kernel Worker's, and so is the second
+        // descriptor of a file that is opened to append.
         #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
-        {
-            use wasm_posix_shared::flags::{O_ACCMODE, O_CREAT, O_DIRECTORY, O_RDONLY, O_TRUNC};
-            if flags & (O_CREAT | O_DIRECTORY | O_TRUNC) != 0 || flags & O_ACCMODE != O_RDONLY {
-                direct::leave_to_kernel_worker()?;
-            }
+        if flags & (wasm_posix_shared::flags::O_DIRECTORY | wasm_posix_shared::flags::O_APPEND) != 0 {
+            direct::leave_to_kernel_worker()?;
         }
         let result =
             unsafe { host_openat(dir, name.as_ptr(), name.len() as u32, flags, mode) };
-        host_lookup(checked_host_i64_result(result))
+        in_host_directory(checked_host_i64_result(result))
     }
 
     fn host_open_step(&mut self, dir: i64, name: &[u8]) -> Result<i64, Errno> {
         let flags = crate::hostdir::WALK_FLAGS;
         let result = unsafe { host_openat(dir, name.as_ptr(), name.len() as u32, flags, 0) };
-        host_lookup(checked_host_i64_result(result))
+        in_host_directory(checked_host_i64_result(result))
     }
 
     fn host_fstatat(&mut self, dir: i64, name: &[u8], flags: u32) -> Result<WasmStat, Errno> {
@@ -758,7 +754,7 @@ impl HostIO for WasmHostIO {
         let result = unsafe {
             host_fstatat(dir, name.as_ptr(), name.len() as u32, flags, stat_ptr)
         };
-        host_lookup(i32_to_result(result))?;
+        in_host_directory(i32_to_result(result))?;
         Ok(crate::file_metadata::complete_host_stat(stat))
     }
 
@@ -784,7 +780,7 @@ impl HostIO for WasmHostIO {
                 outcome.as_mut_ptr(),
             )
         };
-        let count = host_lookup(checked_host_transfer_result(result, stats.len()))?;
+        let count = in_host_directory(checked_host_transfer_result(result, stats.len()))?;
         for stat in &mut stats[..count] {
             *stat = crate::file_metadata::complete_host_stat(*stat);
         }
@@ -802,12 +798,12 @@ impl HostIO for WasmHostIO {
 
     fn host_mkdirat(&mut self, dir: i64, name: &[u8], mode: u32) -> Result<(), Errno> {
         let result = unsafe { host_mkdirat(dir, name.as_ptr(), name.len() as u32, mode) };
-        i32_to_result(result)
+        in_host_directory(i32_to_result(result))
     }
 
     fn host_unlinkat(&mut self, dir: i64, name: &[u8], flags: u32) -> Result<(), Errno> {
         let result = unsafe { host_unlinkat(dir, name.as_ptr(), name.len() as u32, flags) };
-        i32_to_result(result)
+        in_host_directory(i32_to_result(result))
     }
 
     fn host_renameat(
@@ -827,7 +823,7 @@ impl HostIO for WasmHostIO {
                 new_name.len() as u32,
             )
         };
-        i32_to_result(result)
+        in_host_directory(i32_to_result(result))
     }
 
     fn host_linkat(
@@ -849,7 +845,7 @@ impl HostIO for WasmHostIO {
                 flags,
             )
         };
-        i32_to_result(result)
+        in_host_directory(i32_to_result(result))
     }
 
     fn host_symlinkat(&mut self, target: &[u8], dir: i64, name: &[u8]) -> Result<(), Errno> {
@@ -862,7 +858,7 @@ impl HostIO for WasmHostIO {
                 name.len() as u32,
             )
         };
-        i32_to_result(result)
+        in_host_directory(i32_to_result(result))
     }
 
     fn host_readlinkat(
@@ -881,12 +877,12 @@ impl HostIO for WasmHostIO {
                 capacity,
             )
         };
-        checked_host_transfer_result(result, buf.len())
+        in_host_directory(checked_host_transfer_result(result, buf.len()))
     }
 
     fn host_fchmodat(&mut self, dir: i64, name: &[u8], mode: u32) -> Result<bool, Errno> {
         let result = unsafe { host_fchmodat(dir, name.as_ptr(), name.len() as u32, mode) };
-        status_change_result(result)
+        in_host_directory(status_change_result(result))
     }
 
 
@@ -913,7 +909,7 @@ impl HostIO for WasmHostIO {
                 flags,
             )
         };
-        i32_to_result(result)
+        in_host_directory(i32_to_result(result))
     }
 
 
@@ -1003,7 +999,7 @@ impl HostIO for WasmHostIO {
 
     fn host_ftruncate(&mut self, handle: i64, length: i64) -> Result<(), Errno> {
         let result = unsafe { host_ftruncate(handle, length) };
-        i32_to_result(result)
+        in_host_directory(i32_to_result(result))
     }
 
     fn host_fsync(&mut self, handle: i64) -> Result<(), Errno> {
@@ -1013,7 +1009,7 @@ impl HostIO for WasmHostIO {
 
     fn host_fchmod(&mut self, handle: i64, mode: u32) -> Result<bool, Errno> {
         let result = unsafe { host_fchmod(handle, mode) };
-        status_change_result(result)
+        in_host_directory(status_change_result(result))
     }
 
     fn host_getrandom(&mut self, buf: &mut [u8]) -> Result<usize, Errno> {
@@ -1272,7 +1268,7 @@ impl HostIO for WasmHostIO {
         unsafe { host_fb_write(pid, offset, bytes.as_ptr(), bytes.len()) }
     }
 
-    fn begin_host_open(&mut self) -> Result<(), Errno> {
+    fn hand_to_kernel_worker(&mut self) -> Result<(), Errno> {
         direct::leave_to_kernel_worker()
     }
 
@@ -2305,13 +2301,12 @@ fn host_storage() -> Result<(), Errno> {
     Ok(())
 }
 
-/// The result of a lookup in a host directory, or of using a file in one. An
-/// in-thread call asks its own Worker's host side, which answers `ENOSYS`,
-/// before it does anything, where only the kernel Worker's can do this. The
-/// call then runs there. It has changed nothing by then: a transfer is the
-/// first change its call makes, and one that is refused is refused at once,
-/// since what decides it changes only under the kernel lock.
-fn host_lookup<T>(result: Result<T, Errno>) -> Result<T, Errno> {
+/// The result of an operation in a host directory. An in-thread call asks its
+/// own Worker's host side, which answers `ENOSYS`, before it does anything,
+/// where only the kernel Worker's can do this. The call then runs there. It
+/// has changed nothing by then: what decides a refusal changes only under the
+/// kernel lock, so the first change a call makes is refused or none is.
+fn in_host_directory<T>(result: Result<T, Errno>) -> Result<T, Errno> {
     #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
     if matches!(result, Err(Errno::ENOSYS)) {
         direct::leave_to_kernel_worker()?;

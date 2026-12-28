@@ -5468,3 +5468,15 @@ the kernel Worker, so a host that serves none of this works as before. See
 [Host directories](in-thread-kernel.md#host-directories).
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 163
+
+An in-thread kernel also creates and truncates files in host directories
+through its own Worker's `host_openat` and `host_ftruncate`, and changes names
+and attributes there through `host_mkdirat`, `host_unlinkat`, `host_renameat`,
+`host_linkat`, `host_symlinkat`, `host_fchmodat`, `host_fchmod` and
+`host_utimensat`. `host_openat` there now gets the flags and mode of a new
+file, which a host for adapter 162 ignores. As before, an import that answers
+`ENOSYS`, before it did anything, leaves the call to the kernel Worker.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

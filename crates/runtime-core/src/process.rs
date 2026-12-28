@@ -462,12 +462,14 @@ pub trait HostIO {
     /// copy into. Geometry/format come from a prior `bind_framebuffer`
     /// call with `addr=0, len=0` (the sentinel "write-based binding").
     fn fb_write(&mut self, pid: i32, offset: usize, bytes: &[u8]);
-    /// Begin an open that needs the host: of a device it provides (a display,
-    /// sound, input, the clipboard or the console), or of a file it holds
-    /// open. Only the kernel Worker talks to the host about these. A kernel
-    /// instance in a program's Worker answers with an error, before the open
-    /// has changed anything, and hands the call over.
-    fn begin_host_open(&mut self) -> Result<(), Errno> { Ok(()) }
+    /// The rest of this call is the kernel Worker's, and nothing has changed
+    /// yet. A kernel instance in a program's Worker answers with an error and
+    /// hands the call over.
+    ///
+    /// Such are an open of a device the host provides (a display, sound,
+    /// input, the clipboard or the console) or of a file it holds, and a
+    /// change of names or attributes outside host directories.
+    fn hand_to_kernel_worker(&mut self) -> Result<(), Errno> { Ok(()) }
     #[allow(unused_variables)]
     fn kms_set_master(&mut self, pid: i32, file_id: u64, lease_id: u64) {}
 
