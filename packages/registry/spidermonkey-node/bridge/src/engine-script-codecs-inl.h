@@ -669,7 +669,15 @@ Maybe<bool> Module::InstantiateModule(Local<Context> context,ResolveModuleCallba
 MaybeLocal<Value> Module::Evaluate(Local<Context> context){
   auto& frame=Current(context->isolate);NativeEntry entry(frame,context);if(entry.Terminated())return {};Context::Scope home(context);
   JS::RootedObject module(frame.cx,ModuleObjectFor(*this));JS::RootedValue result(frame.cx);
-  if(!JS::ModuleEvaluate(frame.cx,module,&result))return {};return frame.OwnValue(result);
+  if(!JS::ModuleEvaluate(frame.cx,module,&result))return {};
+  // SpiderMonkey's ModuleEvaluate turns an uncatchable stop (a vm timeout or
+  // TerminateExecution) into a rejection of the top-level capability with
+  // undefined and returns the promise. V8 returns an empty result while
+  // execution is terminating, and Node relies on that: ModuleWrap::Evaluate
+  // only builds its outer-context promise for a non-empty result, which it
+  // cannot do while terminating. Report the stop as V8 does.
+  if(entry.Terminated())return {};
+  return frame.OwnValue(result);
 }
 Local<Value> Module::GetModuleNamespace(){
   CHECK(GetStatus()>=kInstantiated);auto& frame=*Frame::current;JS::RootedObject module(frame.cx,ModuleObjectFor(*this));

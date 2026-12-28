@@ -1,0 +1,1 @@
+**A `vm` module timeout now rejects as in Node.** When `SourceTextModule.evaluate({ timeout })` ran past its timeout in a context with `microtaskMode: 'afterEvaluate'`, `node` stopped with a native engine invariant failure. It now rejects with `ERR_SCRIPT_EXECUTION_TIMEOUT`, as Node does.
