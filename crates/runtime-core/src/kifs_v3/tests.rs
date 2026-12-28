@@ -178,6 +178,51 @@ fn checkpoint_batch_falls_back_to_one_block() {
     assert_eq!(storage.reads, 1);
 }
 
+/// The leaves of `volume` and its other pages, by number.
+fn page_numbers(volume: &mut KifsVolume<Storage>) -> (Vec<u64>, Vec<u64>) {
+    let (mut leaves, mut index) = (vec![], vec![]);
+    let mut next = vec![(volume.live.root, volume.live.level)];
+    while let Some((page, level)) = next.pop() {
+        if level == 0 {
+            leaves.push(page.number);
+            continue;
+        }
+        index.push(page.number);
+        let mut bytes = [0; PAGE_BYTES];
+        volume.storage.read_exact_at(offset(page.number).unwrap(), &mut bytes).unwrap();
+        let entries = Page::open(&bytes, level).unwrap();
+        for slot in 0..entries.count {
+            next.push((PageRef::decode(entries.record(slot).unwrap().1, page.number).unwrap(), level - 1));
+        }
+    }
+    (leaves, index)
+}
+
+/// Leaves compress better without index pages between them. A builder that has
+/// too many to remember writes some index pages earlier.
+#[test]
+fn a_built_volume_has_its_index_pages_together() {
+    for (names, together) in [(3, true), (4_000, true), (60_000, false)] {
+        let mut builder = KifsVolumeBuilder::new(Storage::default(), DEFAULT_VOLUME_BLOCKS, ID).unwrap();
+        for i in 0..names {
+            builder.push_metadata(name(format!("entry-{i:08}").as_bytes()), &[7; 8]).unwrap();
+        }
+        let mut volume = builder.finish(2).unwrap();
+        volume.verify().unwrap();
+        for i in [0, names / 2, names - 1] {
+            let mut value = [0; 8];
+            assert_eq!(volume.lookup(name(format!("entry-{i:08}").as_bytes()), &mut value), Ok(Some(8)));
+        }
+        let (leaves, index) = page_numbers(&mut volume);
+        assert_eq!(index.is_empty(), names == 3);
+        let last_leaf = leaves.iter().max().unwrap();
+        assert_eq!(index.iter().all(|page| page > last_leaf), together, "{names} names");
+        // Some are together in any case.
+        let after = index.iter().filter(|page| index.contains(&(*page - 1))).count();
+        assert!(after >= index.len() / 2, "{after} of {} index pages", index.len());
+    }
+}
+
 #[test]
 fn a_large_volume_opens_without_loading_its_namespace() {
     let mut builder =
