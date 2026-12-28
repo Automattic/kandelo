@@ -1,6 +1,7 @@
 import { vi } from "vitest";
 
 import { CH_ARG_SIZE, CH_ARGS, CH_DATA, CH_TOTAL_SIZE, ERRNO } from "../src/generated/abi";
+import { playGuestsOf } from "./support/mock-channels";
 import {
   createKernelEntryGatedInstance,
   KernelEntryGate,
@@ -158,6 +159,7 @@ export function installKernelWorkerTestScratch(
     "test kernel syscall scratch",
     gatedInstance,
   );
+  playGuestsOf(worker);
   authority.initializeKernelForTest({
     instance: gatedInstance,
     gate,

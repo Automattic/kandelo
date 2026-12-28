@@ -52,3 +52,35 @@ export function reportEnds(exports: Record<string, unknown>, memory: WebAssembly
   }
   return { end };
 }
+
+/**
+ * Makes the exports of a mocked kernel report the answers that `give` writes
+ * into channels, as the kernel does when a wait is over.
+ */
+export function reportAnswers(
+  exports: Record<string, unknown>, memory: WebAssembly.Memory, give: (pid: number, tid: number, value: number) => void,
+) {
+  const answered: { pid: number; tid: number }[] = [];
+  exports.kernel_drain_wakeup_events = (out: number | bigint) => {
+    if (answered.length === 0) return 0;
+    const view = new DataView(memory.buffer, Number(out));
+    view.setUint32(WAKEUP_EVENT_FIELDS.idx.offset, 0, true);
+    view.setUint8(WAKEUP_EVENT_FIELDS.wakeType.offset, WAKEUP_EVENT_TYPES.waitComplete);
+    return 1;
+  };
+  exports.kernel_drain_wait_completions = (out: number | bigint) => {
+    const next = answered.shift();
+    if (next === undefined) return 0;
+    const view = new DataView(memory.buffer, Number(out)), F = WAIT_COMPLETION_FIELDS;
+    view.setBigUint64(F.generation.offset, 1n, true);
+    view.setUint32(F.pid.offset, next.pid, true);
+    view.setUint32(F.tid.offset, next.tid, true);
+    view.setInt32(F.value.offset, 0, true);
+    view.setUint32(F.flags.offset, 0, true);
+    return 1;
+  };
+  return (pid: number, tid: number, value: number): void => {
+    give(pid, tid, value);
+    answered.push({ pid, tid });
+  };
+}

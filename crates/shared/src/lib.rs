@@ -876,7 +876,11 @@ pub mod computer_start_wire {
     pub const GPU_RUNS: u64 = 1 << 7;
     pub const GPU_RENDERS: u64 = 1 << 8;
     pub const HAS_CONTRACT: u64 = 1 << 9;
-    pub const ALL_FLAGS: u64 = (1 << 10) - 1;
+    /// Print every call of 32-bit programs, and of 64-bit ones, with its answer
+    /// (`host_debug_log`).
+    pub const LOG_CALLS_32: u64 = 1 << 10;
+    pub const LOG_CALLS_64: u64 = 1 << 11;
+    pub const ALL_FLAGS: u64 = (1 << 12) - 1;
 }
 
 /// A request of whoever owns the machine: a page, or the program that embeds it
@@ -3948,7 +3952,9 @@ pub mod abi {
     ///     (`kernel_program_take_memory`).
     /// 180: the kernel keeps the list of the libraries that a process has loaded
     ///     (`crate::libraries`, `extension_requests::LIBRARIES`).
-    pub const HOST_ADAPTER_VERSION: u32 = 180;
+    /// 181: the kernel takes a program's request from its channel and answers it
+    ///     there (`kernel_channel_request`), and logs calls itself.
+    pub const HOST_ADAPTER_VERSION: u32 = 181;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;
@@ -4085,6 +4091,38 @@ pub mod abi {
         pub const NEXT_TIMEOUT_ARGUMENT: usize = 0;
     }
 
+    /// What is left to do for the host after a request (`kernel_channel_request`)
+    /// or an answer (`kernel_channel_answer`).
+    pub mod channel_request {
+        /// The program has its answer, and the thread goes on.
+        pub const ANSWERED: u32 = 1;
+        /// The answer comes later, from the kernel, and a record of
+        /// `kernel_drain_wait_completions` says so. Until then the channel's
+        /// status stays `Pending`, and nobody needs to listen to it.
+        pub const WAITS: u32 = 2;
+        /// The host starts the thread that this `clone` asks for, and answers.
+        pub const CLONE: u32 = 4;
+        /// This was the thread's last request. Its channel is gone.
+        pub const THREAD_ENDED: u32 = 8;
+        /// A program is to be launched: ask what to do (`kernel_program_report`).
+        pub const PROGRAMS: u32 = 16;
+        /// Something happened to others: `kernel_drain_wakeup_events`.
+        pub const EVENTS: u32 = 32;
+        /// A wait has a new deadline: `kernel_wait_next_timeout_ns`.
+        pub const TIMER: u32 = 64;
+        /// `stat` found a file. Ask for its certificate (`kernel_rootfs_stat_lease`).
+        pub const STAT: u32 = 128;
+        pub const FIELDS: &[(&str, u32)] = &[
+            ("answered", ANSWERED), ("waits", WAITS), ("clone", CLONE), ("thread_ended", THREAD_ENDED),
+            ("programs", PROGRAMS), ("events", EVENTS), ("timer", TIMER), ("stat", STAT),
+        ];
+        /// Why a thread is to leave its program (`kernel_channel_retire`).
+        pub const PROCESS_ENDED: u32 = 0;
+        pub const IMAGE_REPLACED: u32 = 1;
+        /// The host stops the computer, or a program that hangs.
+        pub const HOST_STOPS: u32 = 2;
+    }
+
     /// Sorted single source for generated host checks and artifact admission.
     /// Keep scheduled records after promotion so the reviewed deadline remains
     /// visible. Optional interfaces without a deadline never auto-promote.
@@ -4092,6 +4130,9 @@ pub mod abi {
         HostAdapterKernelExport::required("__abi_version"),
         HostAdapterKernelExport::required("kernel_alloc_scratch"),
         HostAdapterKernelExport::required("kernel_background_step"),
+        HostAdapterKernelExport::required("kernel_channel_answer"),
+        HostAdapterKernelExport::required("kernel_channel_request"),
+        HostAdapterKernelExport::required("kernel_channel_retire"),
         HostAdapterKernelExport::required("kernel_commit_process_exit"),
         HostAdapterKernelExport::required("kernel_create_process"),
         HostAdapterKernelExport::required("kernel_create_process_with_stdio"),

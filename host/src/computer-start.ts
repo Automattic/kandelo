@@ -40,6 +40,8 @@ export function encodeComputerStart(start: ComputerStart): Uint8Array<ArrayBuffe
     [gpu?.runs === true, FLAG.gpuRuns],
     [gpu?.renders === true, FLAG.gpuRenders],
     [contract !== null, FLAG.hasContract],
+    [config.enableSyscallLog === true || config.syscallLogPtrWidth === 4, FLAG.logCalls32],
+    [config.enableSyscallLog === true || config.syscallLogPtrWidth === 8, FLAG.logCalls64],
   ];
   set(FIELD.flags, flags.reduce((all, [on, flag]) => on ? all | flag : all, 0));
   set(FIELD.processors, Math.max(1, Math.floor(config.cpuCount ?? 1)));

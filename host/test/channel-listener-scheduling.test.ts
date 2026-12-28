@@ -4,15 +4,16 @@ import {
 } from "../src/kernel-worker";
 import {
   ABI_SYSCALLS,
+  CHANNEL_REQUEST,
   CHANNEL_STATUS_COMPLETE,
   CHANNEL_STATUS_IDLE,
   CHANNEL_STATUS_PENDING,
-  CH_ERRNO,
-  CH_RETURN,
   CH_STATUS,
   CH_SYSCALL,
 } from "../src/generated/abi";
 import { installKernelWorkerTestScratch } from "./kernel-worker-test-scratch";
+import { mockChannels } from "./support/mock-channels";
+import { reportAnswers } from "./support/ended-processes";
 
 describe("browser channel-listener scheduling", () => {
   afterEach(() => {
@@ -143,6 +144,56 @@ describe("browser channel-listener scheduling", () => {
     expect(waitAsync).toHaveBeenCalledTimes(2);
   });
 
+  // A program marks its request and only then wakes the host, so the wake can
+  // come when the request is already served. No request may be lost to that.
+  it.each(["before the answer", "after the answer"])("finds the next request if a wake for the last one comes late, %s", async (late) => {
+    const tasks = controlTaskQueues(), listeners: Array<(value: "ok") => void> = [];
+    tasks.queueMicrotask.mockRestore();
+    const turn = () => new Promise<void>((resolve) => { process.nextTick(resolve); });
+    vi.spyOn(Atomics, "waitAsync").mockImplementation((() => ({
+      async: true, value: new Promise<"ok">((resolve) => { listeners.push(resolve); }),
+    })) as any);
+    const wake = async () => {
+      for (const listener of listeners.splice(0)) listener("ok");
+      await turn();
+    };
+    const { handleChannel, worker, channel, answer } = createScheduler(CHANNEL_STATUS_PENDING, () => CHANNEL_REQUEST.left.waits);
+    const mark = (status: number) => { Atomics.store(channel.i32View, CH_STATUS / Int32Array.BYTES_PER_ELEMENT, status); };
+
+    worker.listenOnChannel(channel);
+    tasks.runNextImmediate();
+    expect(handleChannel).toHaveBeenCalledOnce();
+    const whileItWaits = listeners.length;
+    if (late === "before the answer") await wake();
+    answer(channel.pid, channel.pid, 0);
+    worker.drainAndProcessWakeupEvents();
+    await turn();
+    if (late === "after the answer") await wake();
+    tasks.runAllImmediates();
+    await turn();
+
+    mark(CHANNEL_STATUS_IDLE);
+    mark(CHANNEL_STATUS_PENDING);
+    await wake();
+    tasks.runAllImmediates();
+    await turn();
+    expect(handleChannel).toHaveBeenCalledTimes(2);
+    expect(whileItWaits, "nobody listens while the call waits").toBe(0);
+  });
+
+  it("listens again if a dispatch finds that its request has an answer", () => {
+    const tasks = controlTaskQueues();
+    const waitAsync = vi.spyOn(Atomics, "waitAsync").mockReturnValue({ async: true, value: new Promise<"ok">(() => {}) } as any);
+    const { handleChannel, worker, channel } = createScheduler(CHANNEL_STATUS_PENDING);
+
+    worker.listenOnChannel(channel);
+    Atomics.store(channel.i32View, CH_STATUS / Int32Array.BYTES_PER_ELEMENT, CHANNEL_STATUS_COMPLETE);
+    tasks.runAllImmediates();
+
+    expect(handleChannel).not.toHaveBeenCalled();
+    expect(waitAsync).toHaveBeenCalledOnce();
+  });
+
   it("drops an already-pending dispatch when exec replaces its channel", () => {
     const tasks = controlTaskQueues();
     const { handleChannel, worker, channel } =
@@ -177,9 +228,12 @@ describe("browser channel-listener scheduling", () => {
   });
 });
 
-function createScheduler(status = CHANNEL_STATUS_IDLE): {
+function createScheduler(
+  status = CHANNEL_STATUS_IDLE, serve: Parameters<typeof mockChannels>[1] = ({ pid }) => [pid, 0],
+): {
   worker: any;
   channel: any;
+  answer: ReturnType<typeof reportAnswers>;
   handleChannel: ReturnType<typeof vi.fn>;
 } {
   const pid = 7;
@@ -192,14 +246,12 @@ function createScheduler(status = CHANNEL_STATUS_IDLE): {
     true,
   );
   const kernelMemory = new WebAssembly.Memory({ initial: 2, maximum: 2 });
-  const handleChannel = vi.fn((scratchPtr: number) => {
-    const view = new DataView(kernelMemory.buffer, scratchPtr);
-    view.setBigInt64(CH_RETURN, BigInt(pid), true);
-    view.setUint32(CH_ERRNO, 0, true);
-    return 0;
-  });
+  const channels = mockChannels(() => memory, serve), { exports } = channels;
+  const handleChannel = vi.spyOn(exports, "kernel_channel_request");
+  const kernelExports: Record<string, any> = { ...exports, kernel_wait_next_timeout_ns: vi.fn(() => -1n) };
+  const answer = reportAnswers(kernelExports, kernelMemory, channels.answer);
   const worker = Object.assign(createCentralizedKernelWorkerTestDouble(), {
-    processes: new Map([[pid, { pid, memory, source: memory, channels: [channel] }]]),
+    processes: new Map([[pid, { pid, execGeneration: 0n, memory, source: memory, channels: [channel] }]]),
     activeChannels: [channel],
     relistenBatchSize: 1,
     relistenCount: 0,
@@ -210,16 +262,10 @@ function createScheduler(status = CHANNEL_STATUS_IDLE): {
     128,
     4,
     {
-      kernelExports: {
-        kernel_dequeue_signal: vi.fn(() => 0),
-        kernel_drain_wakeup_events: vi.fn(() => 0),
-        kernel_get_process_exit_signal: vi.fn(() => -1),
-        kernel_handle_channel: handleChannel,
-        kernel_set_current_tid: vi.fn(() => 0),
-      },
+      kernelExports,
     },
   );
-  return { handleChannel, worker, channel };
+  return { handleChannel, worker, channel, answer };
 }
 
 function createMemory(): WebAssembly.Memory {
@@ -240,6 +286,7 @@ function controlTaskQueues(): {
   setImmediate: ReturnType<typeof vi.spyOn>;
   queueMicrotask: ReturnType<typeof vi.spyOn>;
   runNextImmediate(): void;
+  runAllImmediates(): void;
 } {
   const immediateCallbacks: Array<() => void> = [];
   const setImmediate = vi.spyOn(globalThis, "setImmediate").mockImplementation(
@@ -261,6 +308,9 @@ function controlTaskQueues(): {
       const callback = immediateCallbacks.shift();
       expect(callback, "expected a queued setImmediate callback").toBeDefined();
       callback!();
+    },
+    runAllImmediates(): void {
+      while (immediateCallbacks.length !== 0) immediateCallbacks.shift()!();
     },
   };
 }

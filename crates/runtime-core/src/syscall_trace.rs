@@ -25,11 +25,25 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use core::cell::UnsafeCell;
 use core::fmt::Write;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 use wasm_posix_shared::abi::{extended_syscalls, host_intercepted};
 use wasm_posix_shared::{Errno, Syscall};
 
 use crate::process::HostIO;
+
+/// The pointer widths (4, 8) of programs whose calls the host prints.
+static LOGGED: AtomicU32 = AtomicU32::new(0);
+
+/// Have the calls of programs with these pointer widths printed: `4 | 8` for all.
+pub fn log_calls(widths: u32) {
+    LOGGED.store(widths, Ordering::Relaxed);
+}
+
+/// Whether the calls of a program with this pointer width are printed.
+pub fn logs_calls_of(pointer_width: u8) -> bool {
+    LOGGED.load(Ordering::Relaxed) & u32::from(pointer_width) != 0
+}
 
 /// Calls kept per process for failure reports.
 pub const HISTORY_LEN: usize = 30;
@@ -232,6 +246,12 @@ pub fn history(host: &mut dyn HostIO, pid: u32) -> String {
         out.push_str(&describe(host, pid, call.tid, call.nr, &call.args));
     }
     out
+}
+
+/// The last call of thread `tid` of `pid`, as in [`history`].
+pub fn last_call(host: &mut dyn HostIO, pid: u32, tid: u32) -> String {
+    with(|trace| trace.history_calls(pid)).iter().rev().find(|call| call.tid == tid)
+        .map_or_else(String::new, |call| describe(host, pid, tid, call.nr, &call.args))
 }
 
 pub fn forget_process(pid: u32) {

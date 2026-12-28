@@ -103,7 +103,7 @@ fn cancel_point(pid: u32, tid: u32, generation: u64) {
 
 /// The call whose signal was just caught did something, and must not be made
 /// again for `SA_RESTART`. `record` is the delivery record.
-fn keep_answer(pid: u32, tid: u32, record: *mut u8) {
+pub(super) fn keep_answer(pid: u32, tid: u32, record: *mut u8) {
     use wasm_posix_shared::channel::{SIG_BASE, SIG_FLAGS};
     let _ = kernel_signal_suppress_restart(pid, tid);
     // SAFETY: a whole record is there.
@@ -124,7 +124,7 @@ fn refuse(error: Errno) -> ChannelDispatchOutcome {
 
 /// The error a program gets for `errno`: a caller that does not want to wait
 /// gets `EAGAIN`.
-fn answer(errno: u32) -> u32 {
+pub(super) fn answer(errno: u32) -> u32 {
     if errno == wasm_posix_shared::wait_completion_wire::FINAL_EAGAIN_ERRNO { Errno::EAGAIN as u32 } else { errno }
 }
 

@@ -14,13 +14,12 @@ import {
   WasmPosixKernel,
 } from "../src/kernel";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
+import { playGuestsOf } from "./support/mock-channels";
 import {
   ABI_SYSCALLS,
-  HOST_INTERCEPTED_SYSCALLS,
   MACHINE_REQUEST_WIRE,
   CH_ARGS,
   CH_ARG_SIZE,
-  CH_DATA_SIZE,
   CH_ERRNO,
   CH_RETURN,
   CH_SYSCALL,
@@ -205,6 +204,7 @@ function makeScratchHarness(
   worker =
     createCentralizedKernelWorkerTestDouble() as CentralizedKernelWorker &
       Record<string, any>;
+  playGuestsOf(worker);
   worker.testAuthority.initializeKernelForTest({
     instance: scratchTestInstance,
     gate,
@@ -248,7 +248,7 @@ function makeScratchHarness(
         pid,
         memory: processMemory,
         source: processMemory,
-        channels: [channel],
+        execGeneration: 0n, channels: [channel],
         ptrWidth,
       },
     ],
@@ -289,68 +289,19 @@ function prepareGenericSyscallHarness(
         pid: harness.channel.pid,
         memory: harness.channel.memory,
         source: harness.channel.source,
-        channels: [harness.channel],
+        execGeneration: 0n, channels: [harness.channel],
         ptrWidth,
       },
     ],
   ]);
 }
 
-function dispatchScratchBoundarySyscall(harness: ScratchHarness): void {
-  harness.worker.testAuthority.dispatchScratchBoundarySyscallForTest(
-    harness.channel,
-  );
-}
-
-function writeChannelSyscall(
-  harness: ScratchHarness,
-  syscall: number,
-  args: bigint[],
-): void {
-  const request = new DataView(
-    harness.channel.memory.buffer,
-    harness.channel.channelOffset,
-    CH_TOTAL_SIZE,
-  );
-  request.setUint32(CH_SYSCALL, syscall, true);
-  for (let index = 0; index < 6; index++) {
-    request.setBigInt64(CH_ARGS + index * CH_ARG_SIZE, args[index] ?? 0n, true);
-  }
-}
-
-function dispatchScratchBoundarySyscallWithArgs(
-  harness: ScratchHarness,
-  syscall: number,
-  args: readonly number[] | readonly bigint[],
-): void {
-  writeChannelSyscall(
-    harness,
-    syscall,
-    args.map((value) => BigInt(value)),
-  );
-  dispatchScratchBoundarySyscall(harness);
-}
-
-it("tells the kernel's trace of a call that the host takes part in, and forgets it with the exact registration", () => {
+it("has the kernel forget a program with the exact registration", () => {
   const harness = makeScratchHarness();
   prepareGenericSyscallHarness(harness, 4);
   const { worker, channel } = harness;
-  const traced = vi.fn();
   const forgotten = vi.fn();
-  harness.kernelExports.kernel_trace_syscall = traced;
   harness.kernelExports.kernel_process_detached = forgotten;
-  // The kernel notes a call that it serves itself. It gets the words as the
-  // program passed them.
-  harness.kernelExports.kernel_launch_spawn = vi.fn(() => -22n);
-  dispatchScratchBoundarySyscallWithArgs(harness, HOST_INTERCEPTED_SYSCALLS.SYS_SPAWN, [-65536, 1, 0x1_0000_0002]);
-
-  expect(traced).toHaveBeenCalledTimes(1);
-  const [pid, , nr, a0lo, a0hi, a1lo, a1hi, a2lo, a2hi] = traced.mock.calls[0];
-  expect([pid, nr]).toEqual([channel.pid, HOST_INTERCEPTED_SYSCALLS.SYS_SPAWN]);
-  expect([a0lo | 0, a0hi | 0]).toEqual([-65536, -1]);
-  expect([a1lo, a1hi]).toEqual([1, 0]);
-  expect([a2lo, a2hi]).toEqual([2, 1]);
-
   expect(worker.deactivateProcess(channel.pid, sharedMemory(2))).toBe(false);
   expect(forgotten).not.toHaveBeenCalled();
   expect(worker.deactivateProcess(channel.pid, channel.memory)).toBe(true);
@@ -656,71 +607,6 @@ describe("kernel scratch transfer capacity regressions", () => {
     });
   });
 
-  it.each([
-    ["wasm32", 4, "read", ABI_SYSCALLS.Read],
-    ["wasm32", 4, "write", ABI_SYSCALLS.Write],
-    ["wasm64", 8, "read", ABI_SYSCALLS.Read],
-    ["wasm64", 8, "write", ABI_SYSCALLS.Write],
-  ] as const)(
-    "rejects a null positive-count %s %s buffer before kernel dispatch",
-    (_pointerKind, pointerWidth, _name, syscallNr) => {
-      const harness = makeScratchHarness(pointerWidth);
-      prepareGenericSyscallHarness(harness, pointerWidth);
-      writeChannelSyscall(harness, syscallNr, [7n, 0n, 1n]);
-
-      dispatchScratchBoundarySyscall(harness);
-
-      expect(harness.handleChannel).not.toHaveBeenCalled();
-      expect(harness.completeChannel).toHaveBeenCalledWith(
-        harness.channel,
-        syscallNr,
-        [7, 0, 1, 0, 0, 0],
-        undefined,
-        -1,
-        EFAULT,
-      );
-      expectScratchTailUntouched(harness);
-    },
-  );
-
-  it("rejects an out-of-range source through the kernel guest-write range check", () => {
-    const harness = makeScratchHarness();
-    const source = harness.processBytes.byteLength - 8;
-
-    dispatchScratchBoundarySyscallWithArgs(harness, ABI_SYSCALLS.Write, [
-      7n,
-      BigInt(source),
-      BigInt(CH_DATA_SIZE + 1),
-      0n,
-      0n,
-      0n,
-    ]);
-
-    expect(harness.handleChannel).not.toHaveBeenCalled();
-    expect(harness.handleGuestIo).toHaveBeenCalledOnce();
-    expect(harness.completeChannel.mock.calls[0]?.slice(4, 6)).toEqual([-1, EFAULT]);
-    expectScratchTailUntouched(harness);
-  });
-
-  it("rejects an out-of-range destination through the kernel guest-read range check", () => {
-    const harness = makeScratchHarness();
-    const destination = harness.processBytes.byteLength - 8;
-
-    dispatchScratchBoundarySyscallWithArgs(harness, ABI_SYSCALLS.Read, [
-      7n,
-      BigInt(destination),
-      BigInt(CH_DATA_SIZE + 1),
-      0n,
-      0n,
-      0n,
-    ]);
-
-    expect(harness.handleChannel).not.toHaveBeenCalled();
-    expect(harness.handleGuestIo).toHaveBeenCalledOnce();
-    expect(harness.completeChannel.mock.calls[0]?.slice(4, 6)).toEqual([-1, EFAULT]);
-    expectScratchTailUntouched(harness);
-  });
-
   // The SysV msgsnd/msgrcv/msgctl/shmctl/semctl scratch-boundary cases that
   // stood here died with their subject. They proved the HOST's translation of
   // caller-native structures into the fixed kernel scratch wire: the
@@ -731,97 +617,4 @@ describe("kernel scratch transfer capacity regressions", () => {
   // itself. The equivalent proofs now live in Rust beside the layouts:
   // `crates/runtime-core/src/ipc_wire.rs` and
   // `crates/runtime-core/src/guest_ptr.rs`.
-
-  it("delegates a reportable-size refusal without staging a payload", () => {
-    const harness = makeScratchHarness();
-    prepareGenericSyscallHarness(harness, 4);
-    const request = new DataView(
-      harness.channel.memory.buffer,
-      harness.channel.channelOffset,
-      CH_TOTAL_SIZE,
-    );
-    request.setUint32(CH_SYSCALL, ABI_SYSCALLS.Read, true);
-    request.setBigInt64(CH_ARGS, 7n, true);
-    request.setBigInt64(CH_ARGS + CH_ARG_SIZE, 1024n, true);
-    request.setBigInt64(CH_ARGS + 2 * CH_ARG_SIZE, -1n, true);
-
-    expect(() => dispatchScratchBoundarySyscall(harness)).not.toThrow();
-
-    expect(harness.handleChannel).not.toHaveBeenCalled();
-    expect(harness.handleGuestIo).toHaveBeenCalledOnce();
-    expect(harness.completeChannel.mock.calls[0]?.slice(4, 6)).toEqual([-1, EINVAL]);
-    expectScratchTailUntouched(harness);
-  });
-
-  it.each([4, 8] as const)(
-    "rejects invalid positive-length wasm%s scalar socket data ranges before dispatch",
-    (pointerWidth) => {
-      const length = 16;
-      for (const testCase of [
-        ["send", ABI_SYSCALLS.Send],
-        ["recv", ABI_SYSCALLS.Recv],
-        ["sendto", ABI_SYSCALLS.Sendto],
-        ["recvfrom", ABI_SYSCALLS.Recvfrom],
-      ] as const) {
-        for (const pointerKind of [
-          "null",
-          "one-byte-short",
-          "negative",
-          "unsafe-high",
-        ] as const) {
-          const harness = makeScratchHarness(pointerWidth);
-          prepareGenericSyscallHarness(harness, pointerWidth);
-          const rawPointer = pointerKind === "null"
-            ? 0n
-            : pointerKind === "one-byte-short"
-              ? BigInt(harness.processBytes.byteLength - length + 1)
-              : pointerKind === "negative"
-                ? -1n
-                : 1n << 60n;
-          writeChannelSyscall(harness, testCase[1], [
-            7n,
-            rawPointer,
-            BigInt(length),
-            0n,
-            0n,
-            0n,
-          ]);
-
-          dispatchScratchBoundarySyscall(harness);
-
-          expect(harness.handleChannel, testCase[0]).not.toHaveBeenCalled();
-          const completedErrnos = [
-            ...harness.completeChannel.mock.calls.map((call) => call[5]),
-            ...harness.completeChannelRaw.mock.calls.map((call) => call[2]),
-          ];
-          expect(completedErrnos, testCase[0]).toEqual([EFAULT]);
-          expectScratchTailUntouched(harness);
-        }
-      }
-    },
-  );
-
-  it("rejects a one-byte-short ioctl caller range before scratch mutation", () => {
-    const harness = makeScratchHarness(4);
-    prepareGenericSyscallHarness(harness, 4);
-    const invalidPointer = harness.processBytes.byteLength - 3;
-    writeChannelSyscall(harness, ABI_SYSCALLS.Ioctl, [
-      7n,
-      0x541bn,
-      BigInt(invalidPointer),
-    ]);
-
-    dispatchScratchBoundarySyscall(harness);
-
-    expect(harness.handleChannel).not.toHaveBeenCalled();
-    expect(harness.completeChannel).toHaveBeenCalledWith(
-      harness.channel,
-      ABI_SYSCALLS.Ioctl,
-      [7, 0x541b, invalidPointer, 0, 0, 0],
-      undefined,
-      -1,
-      EFAULT,
-    );
-    expectScratchTailUntouched(harness);
-  });
 });

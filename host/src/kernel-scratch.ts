@@ -59,6 +59,7 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_getsockopt",
   "kernel_handle_channel",
   "kernel_serve_call",
+  "kernel_channel_request",
   "kernel_rootfs_stat_lease",
   "kernel_host_program_layout",
   "kernel_host_request_read",
@@ -209,6 +210,7 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_take_device_notices":
     case "kernel_handle_channel":
     case "kernel_serve_call":
+    case "kernel_channel_request":
     case "kernel_rootfs_stat_lease":
     case "kernel_poll":
     case "kernel_rootfs_set_foreign_mount_roots":
@@ -325,6 +327,7 @@ function isKernelScratchExportName(
     case "kernel_getsockopt":
     case "kernel_handle_channel":
     case "kernel_serve_call":
+    case "kernel_channel_request":
     case "kernel_rootfs_stat_lease":
     case "kernel_inject_datagram":
     case "kernel_ioctl":

@@ -24,10 +24,10 @@ import {
   CH_STATUS,
   CH_SYSCALL,
   CH_TOTAL_SIZE,
-  PROCESS_STATE_EXITED,
   WAKEUP_EVENT_RECORD_BYTES,
 } from "../src/generated/abi";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
+import { playGuestsOf } from "./support/mock-channels";
 const ENOMEM = 12;
 const LARGE_LENGTH = CH_DATA_SIZE + 1;
 
@@ -211,7 +211,7 @@ function makeTransferHarness(
       pid: channel.pid,
       memory: channel.memory,
       source: channel.source,
-      channels: [channel],
+      execGeneration: 0n, channels: [channel],
       ptrWidth: pointerWidth,
     }]]),
     relistenBatchSize: 64,
@@ -222,6 +222,7 @@ function makeTransferHarness(
     pendingSelectRetries: new Map(),
     ptyOutputCallbacks: new Map(),
   });
+  playGuestsOf(worker);
   worker.testAuthority.initializeKernelForTest({
     instance: scratchInstance,
     gate,
@@ -305,7 +306,7 @@ function addChannel(
     pid: channel.pid,
     memory: channel.memory,
     source: channel.source,
-    channels: [channel],
+    execGeneration: 0n, channels: [channel],
     ptrWidth: pointerWidth,
   });
   harness.worker.activeChannels.push(channel);
@@ -364,7 +365,7 @@ describe("kernel-owned large transfer reservation protocol", () => {
     ["wasm64 immediate", 8, false],
     ["wasm64 deferred", 8, true],
   ] as const)(
-    "%s snapshots PTY output before channel publication and queues callback reentry behind it",
+    "%s snapshots PTY output with the call that made it, and queues callback reentry behind it",
     async (_name, pointerWidth, deferChannel) => {
       const harness = makeTransferHarness(pointerWidth);
       const order: string[] = [];
@@ -384,10 +385,6 @@ describe("kernel-owned large transfer reservation protocol", () => {
       harness.worker.ptyOutputCallbacks.set(7, (data: Uint8Array) => {
         order.push("callback");
         expect(Array.from(data)).toEqual([0x5a]);
-        expect(new DataView(harness.channel.memory.buffer).getUint32(
-          CH_STATUS,
-          true,
-        )).toBe(CHANNEL_STATUS_PENDING);
         harness.worker.endMachineRequest(9);
       });
       writeSyscall(harness.channel, ABI_SYSCALLS.Getpid, []);
@@ -591,10 +588,6 @@ describe("kernel-owned large transfer reservation protocol", () => {
     },
   );
 
-
-
-
-
   // The sendmsg/recvmsg cases that stood here died with their subject. They
   // proved the HOST's staging of a caller-native `msghdr` into the fixed
   // kernel wire: token reuse across reserved sendmsg channels, zero-length
@@ -604,46 +597,9 @@ describe("kernel-owned large transfer reservation protocol", () => {
   // so none of that crosses a channel. The equivalent proofs live in
   // `crates/runtime-core/src/msghdr.rs`, which tests both caller widths and
   // poisons the wasm64 padding explicitly.
-
-
-
-
-
 });
 
 describe("kernel transfer fatal latch", () => {
-  it("keeps every channel inert when Rust returns a mismatched committed exit status", async () => {
-    const harness = makeTransferHarness(4);
-    harness.kernelExports.kernel_commit_process_exit = vi.fn(() => 6);
-    harness.kernelExports.kernel_get_process_state = vi.fn(
-      () => PROCESS_STATE_EXITED,
-    );
-
-    writeSyscall(
-      harness.channel,
-      ABI_SYSCALLS.ExitGroup,
-      [7n],
-    );
-    const error = vi.spyOn(console, "error").mockImplementation(() => {});
-
-    expect(() => harness.worker.handleSyscall(harness.channel)).toThrow(
-      "kernel committed exit status 6 for process 41; expected 7",
-    );
-    await Promise.resolve();
-    expect(harness.onKernelFatal).toHaveBeenCalledOnce();
-    expect(harness.onKernelFatal.mock.calls[0]?.[0]).toMatchObject({
-      name: "KernelExitCommitProtocolError",
-    });
-    expect(harness.worker.isKernelInitialized()).toBe(false);
-    expect(harness.channel.handling).toBe(true);
-    expect(readChannelCompletion(harness.channel).status)
-      .toBe(CHANNEL_STATUS_PENDING);
-    expect(error).toHaveBeenCalledWith(
-      "[handleSyscall] KERNEL-FATAL "
-        + "kernel committed exit status 6 for process 41; expected 7",
-    );
-  });
-
   it.each([
     ["wasm32", 4],
     ["wasm64", 8],
@@ -681,7 +637,7 @@ describe("kernel transfer fatal latch", () => {
       );
 
       expect(() => harness.worker.handleSyscall(harness.channel))
-        .toThrow(/kernel export kernel_serve_call failed/);
+        .toThrow(/kernel export kernel_channel_request failed/);
       await Promise.resolve();
 
       expect(execute).toHaveBeenCalledOnce();
@@ -689,7 +645,7 @@ describe("kernel transfer fatal latch", () => {
       expect(harness.worker.isKernelInitialized()).toBe(false);
       expect(harness.onKernelFatal).toHaveBeenCalledOnce();
       const failure = harness.onKernelFatal.mock.calls[0]?.[0] as Error & { cause?: unknown };
-      expect(failure.message).toContain("kernel export kernel_serve_call failed");
+      expect(failure.message).toContain("kernel export kernel_channel_request failed");
       expect(failure.cause).toBe(transferTrap);
       expect(harness.channel.handling).toBe(true);
       expect(deferredChannel.handling).toBe(true);
@@ -709,7 +665,6 @@ describe("kernel transfer fatal latch", () => {
       consoleError.mockRestore();
     },
   );
-
 });
 
 function setGuestResult(h: TransferHarness, result: bigint, errno = 0): void {

@@ -70,7 +70,7 @@ describe("exec from an explicit image source", () => {
   it.each([HOST_INTERCEPTED_SYSCALLS.SYS_EXECVE, HOST_INTERCEPTED_SYSCALLS.SYS_EXECVEAT])("refuses an unowned virtual exec transport before launching syscall %i", syscall => {
     const { fixture, source, ptes, memory } = groupedExecInput();
     const channel = { ...createChannel(7, memory, 6 * 65536), source }, launch = vi.fn();
-    const worker = createWorker({ processes: new Map([[7, { channels: [channel], memory, source }]]),
+    const worker = createWorker({ processes: new Map([[7, { execGeneration: 0n, channels: [channel], memory, source }]]),
       kernelInstance: { exports: { kernel_launch_exec: launch } } });
     const path = 65536 - 2;
     try {
@@ -350,7 +350,7 @@ describe("exec host-state transition", () => {
       const otherChannel = createChannel(8, otherMemory, 0);
       const worker = createWorker({
         processes: new Map([
-          [7, { channels: [mainChannel, threadChannel], memory, source: memory }],
+          [7, { execGeneration: 0n, channels: [mainChannel, threadChannel], memory, source: memory }],
           [8, { channels: [otherChannel], memory: otherMemory, source: otherMemory }],
         ]),
         activeChannels: [mainChannel, threadChannel, otherChannel],
@@ -364,7 +364,6 @@ describe("exec host-state transition", () => {
         mainChannel,
         11,
       );
-      for (const channel of [mainChannel, otherChannel]) (channel as { heldResult?: unknown }).heldResult = {};
 
       worker.prepareProcessForExec(7);
 
@@ -377,8 +376,6 @@ describe("exec host-state transition", () => {
       );
       expect(worker.processes.has(8)).toBe(true);
       expect(worker.activeChannels).toEqual([otherChannel]);
-      expect((mainChannel as { heldResult?: unknown }).heldResult).toBeUndefined();
-      expect((otherChannel as { heldResult?: unknown }).heldResult).toBeDefined();
       expect(worker.channelTids.has("7:256")).toBe(false);
       expect(worker.channelTids.get("8:0")).toBe(8);
     } finally {
@@ -392,7 +389,7 @@ describe("exec host-state transition", () => {
     const newMemory = new WebAssembly.Memory({ initial: 1 });
     const oldChannel = createChannel(7, oldMemory, 0);
     const worker = createWorker({
-      processes: new Map([[7, { channels: [oldChannel], memory: oldMemory, source: oldMemory }]]),
+      processes: new Map([[7, { execGeneration: 0n, channels: [oldChannel], memory: oldMemory, source: oldMemory }]]),
       activeChannels: [oldChannel],
     });
     const pendingAttachment = await issueThreadAttachment(
@@ -403,7 +400,7 @@ describe("exec host-state transition", () => {
       2,
     );
     const channels = [createChannel(7, newMemory, 0)];
-    worker.processes.set(7, { channels: [...channels], memory: newMemory, source: newMemory });
+    worker.processes.set(7, { execGeneration: 0n, channels: [...channels], memory: newMemory, source: newMemory });
 
     expect(() => worker.attachThreadChannel(pendingAttachment, 512)).toThrow("changed memory generation");
     expect(worker.isProcessExecutionActive(7)).toBe(true);
@@ -471,7 +468,7 @@ describe("exec host-state transition", () => {
     const newChannel = createChannel(7, newMemory, 0);
     const kernelHandleChannel = vi.fn(() => 0);
     const worker = createWorker({
-      processes: new Map([[7, { channels: [oldChannel], memory: oldMemory, source: oldMemory }]]),
+      processes: new Map([[7, { execGeneration: 0n, channels: [oldChannel], memory: oldMemory, source: oldMemory }]]),
       activeChannels: [oldChannel],
       relistenBatchSize: 64,
       kernelInstance: {
@@ -487,7 +484,7 @@ describe("exec host-state transition", () => {
     } as any);
     try {
       worker.listenOnChannel(oldChannel);
-      worker.processes.set(7, { channels: [newChannel], memory: newMemory, source: newMemory });
+      worker.processes.set(7, { execGeneration: 0n, channels: [newChannel], memory: newMemory, source: newMemory });
       worker.activeChannels = [newChannel];
       wake("ok");
       await waited;
@@ -552,7 +549,7 @@ describe("exec host-state transition", () => {
       const channel = createChannel(7, memory, 0);
       const launch = vi.fn(() => -7n), onLaunch = vi.fn();
       const worker = createWorker({
-        processes: new Map([[7, { channels: [channel], memory, source: memory }]]),
+        processes: new Map([[7, { execGeneration: 0n, channels: [channel], memory, source: memory }]]),
         callbacks: { onLaunch },
         kernelInstance: { exports: { kernel_launch_exec: launch } },
       });
