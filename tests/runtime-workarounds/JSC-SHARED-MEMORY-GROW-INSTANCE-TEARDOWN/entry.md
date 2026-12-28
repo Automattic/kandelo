@@ -313,6 +313,12 @@ library: a closure kept for the library's module had been made in a scope that
 also held the program's exports (`registerLibraryImageReflection` in
 `host/src/library-image.ts`). `fork` failed with `ENOMEM` after about thirty
 such processes on webkit-2405. The same test covers a program with a library.
+`apps/browser-demos/test/ended-workers.spec.ts` covers the other kinds of
+programs that keep instances in their own way: it waits until no Worker holds
+the Web Lock that each one shares while it exists (`holdWorkerExistsLock`).
+Do not take instances that outlive several full collections for such a leak:
+in two runs of about 2,000 drains each, 16 and 20 had instances that outlived
+four. The 20, which were followed to their end, all ended within a second.
 
 No JavaScript-observable signal is ordered after a terminated Worker's VM
 destructor (WebCore source at 8ee68a3a15d3: Web Locks, OPFS handles and
@@ -382,7 +388,8 @@ A released Safari (and the WebKit builds Kandelo supports) that runs
 `repro.html` and `repro-faithful.html` without crashing. Then remove
 `host/src/wasm-instance-retention.ts` and its call sites, the
 `drainBeforeEnding` branches in `host/src/worker-entry-browser.ts` and
-`terminateAfterFence` in `host/src/worker-supervisor.ts`.
+`terminateAfterFence` in `host/src/worker-supervisor.ts`, and
+`holdWorkerExistsLock` with its spec.
 
 Also let memory groups grow on WebKit as they do elsewhere: drop
 `MEMORY_GROUP_PLATFORM_PROVISION_AT_CONSTRUCTION` from

@@ -11,7 +11,7 @@ import { runWithProcessWorkerQuiescence } from "./worker-quiescence";
 import { isJavaScriptCoreUserAgent } from "./runtime-memory-profile";
 import { drainRetainedInstances, retainWasmInstancesUntilWorkerEnds } from "./wasm-instance-retention";
 import { prepareDirectKernel, preparedKernelMemory, releaseDirectKernel } from "./direct/direct-kernel-instance";
-import { holdWorkerLifeLock } from "./worker-life-lock";
+import { holdWorkerExistsLock, holdWorkerLifeLock } from "./worker-life-lock";
 import {
   isBrowserSupervisorInit, isKernelPortMessage, type KernelToSupervisorMessage, type LifeLockHeldMessage,
 } from "./worker-supervisor-protocol";
@@ -124,6 +124,9 @@ sw.onmessage = (e: MessageEvent) => {
     return;
   }
   const data = initData as { type: string };
+  // Before the life lock, which the program waits for: locks are granted in
+  // the order they are asked for, so this one is held while a program runs.
+  if (drainBeforeEnding) holdWorkerExistsLock();
 
   const port = {
     postMessage: (msg: unknown, transfer?: unknown[]) =>
