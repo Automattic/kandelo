@@ -2657,7 +2657,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 131,
+      "required_host_adapter_version": 132,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2937,7 +2937,6 @@
       "kernel_pick_signal_target_tid",
       "kernel_pick_tcp_listener_target",
       "kernel_pipe_has_readers",
-      "kernel_posix_timer_fire",
       "kernel_process_attach_exe_handle",
       "kernel_process_attach_exe_path",
       "kernel_process_detached",
@@ -2970,7 +2969,6 @@
       "kernel_syscall_trace_drain",
       "kernel_syscall_trace_set",
       "kernel_take_device_notices",
-      "kernel_take_process_timer_cleanup",
       "kernel_tcp_connection_id",
       "kernel_tcp_connection_owner_reset",
       "kernel_thread_create",
@@ -2995,7 +2993,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 131,
+    "version": 132,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5435,11 +5433,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_posix_timer_fire",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_process_attach_exe_handle",
       "signature": "(i32,i64,i32,i32) -> (i32)"
     },
@@ -5887,11 +5880,6 @@
       "kind": "func",
       "name": "kernel_take_device_notices",
       "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_take_process_timer_cleanup",
-      "signature": "(i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -6549,18 +6537,6 @@
       "module": "env",
       "name": "host_resolved_store_write",
       "signature": "(i32,i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_set_alarm",
-      "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_set_posix_timer",
-      "signature": "(i32,i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",

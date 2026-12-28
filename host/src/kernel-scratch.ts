@@ -133,7 +133,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_syscall_history",
   "kernel_syscall_trace_drain",
   "kernel_take_device_notices",
-  "kernel_take_process_timer_cleanup",
   "kernel_tcgetattr",
   "kernel_tcsetattr",
   "kernel_thread_create",
@@ -303,7 +302,6 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_recv":
     case "kernel_send":
     case "kernel_set_cwd":
-    case "kernel_take_process_timer_cleanup":
     case "kernel_tcgetattr":
       return REQUIRED_POINTER_1;
     case "kernel_dequeue_signal":
@@ -359,7 +357,6 @@ function kernelScratchPointerAlignment(
     || (name === "kernel_pick_tcp_listener_target" && pointerIndex === 2)
     || (name === "kernel_poll" && pointerIndex === 0)
     || (name === "kernel_socketpair" && pointerIndex === 3)
-    || (name === "kernel_take_process_timer_cleanup" && pointerIndex === 1)
   ) {
     return 4;
   }
@@ -456,7 +453,6 @@ function isKernelScratchExportName(
     case "kernel_setsockopt":
     case "kernel_socketpair":
     case "kernel_thread_create":
-    case "kernel_take_process_timer_cleanup":
     case "kernel_syscall_history":
     case "kernel_syscall_trace_drain":
     case "kernel_take_device_notices":

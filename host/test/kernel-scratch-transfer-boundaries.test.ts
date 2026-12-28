@@ -14,7 +14,6 @@ import {
   WasmPosixKernel,
 } from "../src/kernel";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
-import { emptyProcessTimerCleanup } from "./kernel-worker-test-scratch";
 import {
   ABI_SYSCALLS,
   CH_ARGS,
@@ -260,7 +259,6 @@ function makeScratchHarness(
     kernel_dequeue_signal: () => 0,
     // PTY input drains kernel wakeup events; these fixtures queue none.
     kernel_drain_wakeup_events: () => 0,
-    kernel_take_process_timer_cleanup: emptyProcessTimerCleanup(kernelMemory),
     kernel_get_socket_timeout_ms: () => -1n,
     kernel_is_fd_nonblock: () => 0,
     kernel_get_process_exit_signal: () => 0,

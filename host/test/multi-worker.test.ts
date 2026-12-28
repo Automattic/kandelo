@@ -15,7 +15,6 @@ import {
   createCentralizedKernelWorkerTestDouble,
   CAPTURED_STDIO,
   CentralizedKernelWorker,
-  shouldDeliverPosixTimerSignal,
 
 } from "../src/kernel-worker";
 import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
@@ -50,7 +49,6 @@ import {
   HOST_PROCESS_FAILURES,
 } from "../src/generated/abi";
 import {
-  emptyProcessTimerCleanup,
   initialProcessExecGeneration,
   installKernelWorkerTestScratch,
   registeredMemory,
@@ -157,7 +155,6 @@ function createGatedLifecycleHarness(options: {
     kernel_trace_syscall: () => undefined,
     kernel_set_max_addr: vi.fn(() => 0),
     kernel_set_main_channel_addr: vi.fn(() => 0),
-    kernel_take_process_timer_cleanup: emptyProcessTimerCleanup(kernelMemory),
     ...threadExports(
       kernelMemory,
       (pid) => registeredMemory(worker, pid),
@@ -342,11 +339,6 @@ async function issueDirectKernelOpen(
 }
 
 describe("CentralizedKernelWorker Process Management", () => {
-  it("does not deliver SIGEV_NONE as a signal-zero wakeup", () => {
-    expect(shouldDeliverPosixTimerSignal(0)).toBe(false);
-    expect(shouldDeliverPosixTimerSignal(14)).toBe(true);
-    expect(shouldDeliverPosixTimerSignal(65)).toBe(false);
-  });
 
   it.each([
     ["fork", HOST_INTERCEPTED_SYSCALLS.SYS_FORK, 0, [0, 0]],

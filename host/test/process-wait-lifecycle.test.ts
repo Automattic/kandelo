@@ -98,38 +98,6 @@ describe("Rust-owned process wait lifecycle", () => {
   });
 
   it.each([
-    ["the bounded Rust handoff returns ERANGE", -34],
-    ["Rust has reaped the zombie", -3],
-  ] as const)("retires exact host timer handles when %s", (_reason, result) => {
-    const pid = 42;
-    const memory = createSharedMemory();
-    const channel = createChannel(pid, memory);
-    const takeTimerCleanup = vi.fn(() => result);
-    const worker = createWorkerHarness({
-      kernel_take_process_timer_cleanup: takeTimerCleanup,
-    });
-    worker.activeChannels = [channel];
-    worker.processes = new Map([[pid, { channels: [channel], memory, source: memory }]]);
-    const alarm = setTimeout(() => {}, 60_000);
-    const posixTimeout = setTimeout(() => {}, 60_000);
-    worker.alarmTimers = new Map([[pid, alarm]]);
-    worker.posixTimers = new Map([
-      [`${pid}:7`, { timeout: posixTimeout, signo: 10 }],
-    ]);
-
-    try {
-      expect(worker.deactivateProcess(pid)).toBe(true);
-
-      expect(takeTimerCleanup).toHaveBeenCalledOnce();
-      expect(worker.alarmTimers.has(pid)).toBe(false);
-      expect(worker.posixTimers.has(`${pid}:7`)).toBe(false);
-    } finally {
-      clearTimeout(alarm);
-      clearTimeout(posixTimeout);
-    }
-  });
-
-  it.each([
     ["wasm32", 4],
     ["wasm64", 8],
   ] as const)(
@@ -1133,74 +1101,6 @@ describe("Rust-owned process wait lifecycle", () => {
     ["wasm32", 4],
     ["wasm64", 8],
   ] as const)(
-    "%s captures Rust-owned timer cleanup before parent notification",
-    (_name, kernelPtrWidth) => {
-      const pid = 42;
-      const kernelMemory = createSharedMemory();
-      const calls: string[] = [];
-      const takeTimerCleanup = vi.fn((
-        _pid: number,
-        outPtr: number | bigint,
-        outCapacity: number,
-      ) => {
-        calls.push("take-timers");
-        const view = new DataView(kernelMemory.buffer);
-        view.setUint32(Number(outPtr), 1, true);
-        view.setUint32(Number(outPtr) + 4, 2, true);
-        view.setUint32(Number(outPtr) + 8, 4, true);
-        view.setUint32(Number(outPtr) + 12, 9, true);
-        return outCapacity >= 16 ? 2 : -22;
-      });
-      const worker = createWorkerHarness({
-        kernel_mark_process_failed: vi.fn(() => 0),
-        kernel_take_process_timer_cleanup: takeTimerCleanup,
-      }, kernelPtrWidth, kernelMemory);
-      const alarm = setTimeout(() => {}, 60_000);
-      const firstTimeout = setTimeout(() => {}, 60_000);
-      const secondTimeout = setTimeout(() => {}, 60_000);
-      const secondInterval = setInterval(() => {}, 60_000);
-      const otherTimeout = setTimeout(() => {}, 60_000);
-      worker.alarmTimers = new Map([[pid, alarm]]);
-      worker.posixTimers = new Map([
-        [`${pid}:4`, { timeout: firstTimeout, signo: 10 }],
-        [`${pid}:9`, {
-          timeout: secondTimeout,
-          interval: secondInterval,
-          signo: 12,
-        }],
-        ["99:4", { timeout: otherTimeout, signo: 10 }],
-      ]);
-      configureBoundaryHooks(worker, {
-        sendSignalToProcess: vi.fn(() => calls.push("notify-parent")),
-      });
-
-      try {
-        worker.notifyHostProcessCrashed(pid, "workerLost");
-
-        expect(calls).toEqual(["take-timers", "notify-parent"]);
-        expect(takeTimerCleanup).toHaveBeenCalledWith(
-          pid,
-          kernelPtrWidth === 8 ? 128n : 128,
-          CH_TOTAL_SIZE,
-        );
-        expect(worker.alarmTimers.has(pid)).toBe(false);
-        expect(worker.posixTimers.has(`${pid}:4`)).toBe(false);
-        expect(worker.posixTimers.has(`${pid}:9`)).toBe(false);
-        expect(worker.posixTimers.has("99:4")).toBe(true);
-      } finally {
-        clearTimeout(alarm);
-        clearTimeout(firstTimeout);
-        clearTimeout(secondTimeout);
-        clearInterval(secondInterval);
-        clearTimeout(otherTimeout);
-      }
-    },
-  );
-
-  it.each([
-    ["wasm32", 4],
-    ["wasm64", 8],
-  ] as const)(
     "%s TCP listener target selection uses Rust-owned process policy",
     (_name, kernelPtrWidth) => {
       const kernelMemory = createSharedMemory();
@@ -1253,17 +1153,6 @@ function createWorkerHarness(
     kernel_pick_signal_target_tid: vi.fn(() => 0),
     kernel_set_current_tid: vi.fn(() => 0),
     kernel_wait_next_timeout_ns: vi.fn(() => -1n),
-    kernel_take_process_timer_cleanup: vi.fn((
-      _pid: number,
-      outPtr: number | bigint,
-      outCapacity: number,
-    ) => {
-      if (outCapacity < 12) return -22;
-      const view = new DataView(kernelMemory.buffer);
-      view.setUint32(Number(outPtr), 0, true);
-      view.setUint32(Number(outPtr) + 4, 0, true);
-      return 0;
-    }),
     ...exports,
   };
   const { end } = reportEnds(implementations, kernelMemory);

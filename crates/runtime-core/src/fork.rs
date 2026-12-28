@@ -1853,8 +1853,7 @@ fn deserialize_fork_state_into(buf: &[u8], child: &mut Process) -> Result<(), Er
     child.umask = umask;
     child.nice = nice;
     child.rlimits = rlimits;
-    child.alarm_deadline_ns = 0;
-    child.alarm_interval_ns = 0;
+    child.real_timer = Default::default();
     child.thread_name =
         [0u8; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize];
     child.fork_child = true;
@@ -2329,8 +2328,7 @@ pub fn deserialize_exec_state(buf: &[u8], pid: u32) -> Result<Process, Errno> {
     process.umask = umask;
     process.nice = nice;
     process.rlimits = rlimits;
-    process.alarm_deadline_ns = 0;
-    process.alarm_interval_ns = 0;
+    process.real_timer = Default::default();
     process.thread_name =
         [0u8; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize];
     process.fork_child = false;

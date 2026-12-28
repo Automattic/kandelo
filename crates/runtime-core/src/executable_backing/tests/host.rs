@@ -102,18 +102,6 @@ impl HostIO for PairHost {
     fn host_fchmod(&mut self, _handle: i64, _mode: u32) -> Result<bool, Errno> {
         panic!("chmod")
     }
-    fn host_set_alarm(&mut self, _seconds: u32) -> Result<(), Errno> {
-        panic!("alarm")
-    }
-    fn host_set_posix_timer(
-        &mut self,
-        _timer: i32,
-        _signal: i32,
-        _value: i64,
-        _interval: i64,
-    ) -> Result<(), Errno> {
-        panic!("timer")
-    }
     fn host_getrandom(&mut self, _bytes: &mut [u8]) -> Result<usize, Errno> {
         panic!("random")
     }

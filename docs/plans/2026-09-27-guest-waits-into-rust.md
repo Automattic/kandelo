@@ -96,7 +96,11 @@
   that held their timeouts (`wait_queue::global`, eight exports), and
   `wait_shadow`, which nothing used. Connections to the outside still make a
   call look every 10 ms, until they are kernel pipes.
-- Steps 2b and 6: not started.
+- **Step 2b (`alarm`, `setitimer`, `timer_create`): landed.** The kernel keeps
+  the deadlines (`runtime_core::process_timers`) and the host sleeps until the
+  earliest with its one timer. Deleted the host's timers, their imports and the
+  comparison of both lists at a program's end.
+- Step 6: not started.
 
 Two operational facts learned in step 1 that the next step should plan for:
 

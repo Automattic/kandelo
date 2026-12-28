@@ -312,19 +312,6 @@ pub trait HostIO {
     fn host_fsync(&mut self, handle: i64) -> Result<(), Errno>;
     /// [`host_fchmodat`](Self::host_fchmodat) for an open handle.
     fn host_fchmod(&mut self, handle: i64, mode: u32) -> Result<bool, Errno>;
-    fn host_set_alarm(&mut self, seconds: u32) -> Result<(), Errno>;
-    /// Arm/disarm a POSIX timer on the host.
-    /// `timer_id` is the per-process timer slot index.
-    /// `signo` is the signal to deliver on expiry.
-    /// `value_ms` is the initial delay in milliseconds (0 = disarm).
-    /// `interval_ms` is the repeat interval in milliseconds (0 = one-shot).
-    fn host_set_posix_timer(
-        &mut self,
-        timer_id: i32,
-        signo: i32,
-        value_ms: i64,
-        interval_ms: i64,
-    ) -> Result<(), Errno>;
     fn host_getrandom(&mut self, buf: &mut [u8]) -> Result<usize, Errno>;
     /// Set timestamps on an entry named by one component of a directory handle.
     /// `AT_SYMLINK_NOFOLLOW` in `flags` stamps a symlink itself rather than its
@@ -690,14 +677,6 @@ pub struct ShmMapping {
     pub size: usize,
 }
 
-/// Exact Rust-owned timer identities whose platform handles must be retired.
-#[derive(Debug, PartialEq, Eq)]
-#[cfg_attr(test, derive(Clone))]
-pub struct HostTimerCleanup {
-    pub cancel_alarm: bool,
-    pub posix_timer_ids: crate::IoBuffer<u32>,
-}
-
 const MAX_SYSV_SHM_MAPPINGS_PER_PROCESS: usize = 4096;
 
 /// Read-only identity of a thread owned by [`crate::process_table::ProcessTable`].
@@ -937,13 +916,7 @@ pub struct PosixTimerState {
     pub sigev_notify: u32,
     /// Target thread for `SIGEV_THREAD_ID`; zero for process-wide modes.
     pub sigev_tid: u32,
-    /// Interval for repeating timers (0 = one-shot).
-    pub interval_sec: i64,
-    pub interval_nsec: i64,
-    /// Next expiration value (relative, for host-side setTimeout).
-    /// 0/0 = disarmed.
-    pub value_sec: i64,
-    pub value_nsec: i64,
+    pub schedule: crate::process_timers::Schedule,
     /// True while this timer owns a queued notification not yet accepted.
     pub notification_pending: bool,
     /// Expirations accumulated while the current notification is pending.
@@ -956,8 +929,8 @@ pub struct PosixTimerState {
 /// the host timer. SIGEV_NONE uses zero internally; SIGEV_SIGNAL must name a
 /// real signal so it cannot silently become a no-notification timer.
 const SIGEV_SIGNAL: u32 = 0;
-const SIGEV_NONE: u32 = 1;
-const SIGEV_THREAD_ID: u32 = 4;
+pub(crate) const SIGEV_NONE: u32 = 1;
+pub(crate) const SIGEV_THREAD_ID: u32 = 4;
 
 pub fn normalize_posix_timer_signo(
     sigev_notify: u32,
@@ -1174,8 +1147,8 @@ pub struct Process {
     /// Scheduling priority nice value (-20 to 19, default 0).
     pub nice: i32,
     pub rlimits: [[u64; 2]; 16], // [soft, hard] pairs for each resource
-    pub alarm_deadline_ns: u64,
-    pub alarm_interval_ns: u64,
+    /// `alarm` and `ITIMER_REAL`.
+    pub real_timer: crate::process_timers::Schedule,
     /// The leader task's name, which `/proc/<pid>/comm` and
     /// `/proc/<pid>/stat` report: what the leader set with `PR_SET_NAME`, or
     /// the exec'd file's basename. Every other thread's name is its own
@@ -1607,8 +1580,7 @@ impl Process {
             umask: 0o022,
             nice: 0,
             rlimits,
-            alarm_deadline_ns: 0,
-            alarm_interval_ns: 0,
+            real_timer: Default::default(),
             thread_name: [0u8; wasm_posix_shared::kernel_scratch_wire::PRCTL_NAME_BYTES as usize],
             fork_child: false,
             vfork_child: false,
@@ -2144,57 +2116,6 @@ impl Process {
         Ok(slot)
     }
 
-    /// Drain the complete process-owned host timer identity list when it fits.
-    ///
-    /// Timer handles themselves are host primitives, but Rust owns whether an
-    /// alarm or POSIX timer remains attached to this process. Build the exact
-    /// batch before mutating either side so allocation or ID conversion failure
-    /// cannot leave a partially drained cleanup transaction.
-    ///
-    /// A reaped group leader's limbo record is not the process: its timers
-    /// ended with the reaped process, so it reports ESRCH like an absent pid.
-    pub fn take_host_timer_cleanup(
-        &mut self,
-        max_posix_timer_ids: usize,
-    ) -> Result<HostTimerCleanup, Errno> {
-        if self.state == ProcessState::Limbo {
-            return Err(Errno::ESRCH);
-        }
-        let timer_count = self
-            .posix_timers
-            .iter()
-            .filter(|slot| slot.is_some())
-            .count();
-        if timer_count > max_posix_timer_ids {
-            return Err(Errno::ERANGE);
-        }
-        let mut posix_timer_ids = crate::IoBuffer::try_with_capacity(timer_count)?;
-        if timer_count != 0 {
-            for (timer_id, slot) in self.posix_timers.iter().enumerate() {
-                if slot.is_none() {
-                    continue;
-                }
-                posix_timer_ids.push(u32::try_from(timer_id).map_err(|_| Errno::EOVERFLOW)?);
-                if posix_timer_ids.len() == timer_count {
-                    break;
-                }
-            }
-        }
-
-        let cancel_alarm = self.alarm_deadline_ns != 0 || self.alarm_interval_ns != 0;
-        self.alarm_deadline_ns = 0;
-        self.alarm_interval_ns = 0;
-        for timer_id in &posix_timer_ids {
-            self.remove_posix_timer_notification(*timer_id);
-            self.posix_timers[*timer_id as usize] = None;
-        }
-
-        Ok(HostTimerCleanup {
-            cancel_alarm,
-            posix_timer_ids,
-        })
-    }
-
     /// True if `tid` names the process's main thread. The main thread's TID
     /// equals the process PID (Linux convention) and is not tracked in
     /// [`Process::threads`]; its blocked mask lives in [`Process::signals`]
@@ -2566,28 +2487,6 @@ impl Process {
         timer.overrun_last = timer.overrun_current;
         timer.overrun_current = 0;
         Some(timer.overrun_last)
-    }
-
-    /// Preserve the interval-fire contract used by hosts predating the
-    /// kernel-owned POSIX timer notification path. Returns true when the host
-    /// must suppress a duplicate process-wide signal.
-    pub fn note_legacy_posix_timer_interval_fire(&mut self, timer_id: u32) -> bool {
-        let signum = match self.posix_timers.get(timer_id as usize) {
-            Some(Some(timer)) => timer.sigev_signo,
-            _ => return false,
-        };
-        if signum == 0 || signum >= wasm_posix_shared::signal::NSIG {
-            return false;
-        }
-
-        let pending = (self.signals.pending & crate::signal::sig_bit(signum)) != 0;
-        let timer = self.posix_timers[timer_id as usize].as_mut().unwrap();
-        if pending {
-            timer.overrun_last = timer.overrun_last.saturating_add(1);
-        } else {
-            timer.overrun_last = 0;
-        }
-        pending
     }
 
     /// Discard every shared and directed pending instance of a signal.
@@ -3177,18 +3076,6 @@ pub mod test_host {
         fn host_fchmod(&mut self, _h: i64, _m: u32) -> Result<bool, Errno> {
             Ok(true)
         }
-        fn host_set_alarm(&mut self, _s: u32) -> Result<(), Errno> {
-            Ok(())
-        }
-        fn host_set_posix_timer(
-            &mut self,
-            _t: i32,
-            _s: i32,
-            _v: i64,
-            _i: i64,
-        ) -> Result<(), Errno> {
-            Ok(())
-        }
         fn host_getrandom(&mut self, b: &mut [u8]) -> Result<usize, Errno> {
             for x in b.iter_mut() {
                 *x = 0;
@@ -3394,12 +3281,6 @@ pub mod test_host {
         }
         fn host_fchmod(&mut self, h: i64, m: u32) -> Result<bool, Errno> {
             NoopHost.host_fchmod(h, m)
-        }
-        fn host_set_alarm(&mut self, s: u32) -> Result<(), Errno> {
-            NoopHost.host_set_alarm(s)
-        }
-        fn host_set_posix_timer(&mut self, t: i32, s: i32, v: i64, i: i64) -> Result<(), Errno> {
-            NoopHost.host_set_posix_timer(t, s, v, i)
         }
         fn host_getrandom(&mut self, b: &mut [u8]) -> Result<usize, Errno> {
             self.entropy_calls += 1;
@@ -3921,10 +3802,7 @@ mod tests {
             sigev_value_bits: 7,
             sigev_notify: 0,
             sigev_tid: 0,
-            interval_sec: 0,
-            interval_nsec: 1,
-            value_sec: 0,
-            value_nsec: 1,
+            schedule: Default::default(),
             notification_pending: true,
             overrun_current: 3,
             overrun_last: 1,
@@ -3959,34 +3837,6 @@ mod tests {
     }
 
     #[test]
-    fn legacy_interval_fire_preserves_host_signal_contract() {
-        let mut proc = Process::new(1);
-        proc.posix_timers.try_push(Some(PosixTimerState {
-            clock_id: 1,
-            sigev_signo: 10,
-            sigev_value_bits: 7,
-            sigev_notify: 0,
-            sigev_tid: 0,
-            interval_sec: 0,
-            interval_nsec: 1,
-            value_sec: 0,
-            value_nsec: 1,
-            notification_pending: false,
-            overrun_current: 0,
-            overrun_last: 4,
-        })).unwrap();
-
-        assert!(!proc.note_legacy_posix_timer_interval_fire(0));
-        assert_eq!(proc.posix_timers[0].as_ref().unwrap().overrun_last, 0);
-
-        proc.signals.raise(10);
-        assert!(proc.note_legacy_posix_timer_interval_fire(0));
-        assert_eq!(proc.posix_timers[0].as_ref().unwrap().overrun_last, 1);
-        assert!(proc.note_legacy_posix_timer_interval_fire(0));
-        assert_eq!(proc.posix_timers[0].as_ref().unwrap().overrun_last, 2);
-    }
-
-    #[test]
     fn deleting_timer_notification_prevents_slot_reuse_aba() {
         let mut proc = Process::new(1);
         proc.add_thread(ThreadInfo::new(2, 0, 0, 0));
@@ -3996,10 +3846,7 @@ mod tests {
             sigev_value_bits: 7,
             sigev_notify: 4,
             sigev_tid: 2,
-            interval_sec: 0,
-            interval_nsec: 1,
-            value_sec: 0,
-            value_nsec: 1,
+            schedule: Default::default(),
             notification_pending: true,
             overrun_current: 2,
             overrun_last: 0,
@@ -4016,10 +3863,7 @@ mod tests {
             sigev_value_bits: 8,
             sigev_notify: 0,
             sigev_tid: 0,
-            interval_sec: 0,
-            interval_nsec: 1,
-            value_sec: 0,
-            value_nsec: 1,
+            schedule: Default::default(),
             notification_pending: false,
             overrun_current: 0,
             overrun_last: 0,
@@ -4120,13 +3964,12 @@ mod tests {
     }
 
     #[test]
-    fn posix_timer_admission_preserves_slots_alarm_and_cleanup_on_refusal() {
+    fn posix_timer_admission_preserves_slots_on_refusal() {
         let baseline = crate::io_buffer::IO_MEMORY.usage().0;
         let mut proc = Process::new(1);
         let timer = PosixTimerState {
             clock_id: 1, sigev_signo: 14, sigev_value_bits: 42, sigev_notify: 0,
-            sigev_tid: 0, interval_sec: 0, interval_nsec: 0, value_sec: 0,
-            value_nsec: 0, notification_pending: false, overrun_current: 0, overrun_last: 0,
+            sigev_tid: 0, schedule: Default::default(), notification_pending: false, overrun_current: 0, overrun_last: 0,
         };
         {
             let _limit = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
@@ -4134,72 +3977,13 @@ mod tests {
             assert!(proc.posix_timers.is_empty());
         }
         assert_eq!(proc.alloc_posix_timer(timer.clone()).unwrap(), 0);
-        proc.alarm_deadline_ns = 10;
-        proc.alarm_interval_ns = 5;
         {
             let _limit = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
-            assert_eq!(proc.take_host_timer_cleanup(1), Err(Errno::ENOMEM));
-            assert_eq!(proc.alarm_deadline_ns, 10);
-            assert_eq!(proc.alarm_interval_ns, 5);
-            assert_eq!(proc.posix_timers[0].as_ref().unwrap().sigev_value_bits, 42);
             proc.posix_timers[0] = None;
             assert_eq!(proc.alloc_posix_timer(timer).unwrap(), 0);
         }
-        let held = crate::io_buffer::IO_MEMORY.usage().0;
-        let cleanup = proc.take_host_timer_cleanup(1).unwrap();
-        assert!(cleanup.cancel_alarm);
-        assert_eq!(cleanup.posix_timer_ids, [0]);
-        assert!(proc.posix_timers[0].is_none());
-        assert!(crate::io_buffer::IO_MEMORY.usage().0 > held);
-        drop(cleanup);
-        assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, held);
         drop(proc);
         assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
-    }
-
-    #[test]
-    fn host_timer_cleanup_is_bounded_and_transactional() {
-        let timer = |signo| PosixTimerState {
-            clock_id: 1,
-            sigev_signo: signo,
-            sigev_value_bits: 0,
-            sigev_notify: 0,
-            sigev_tid: 0,
-            interval_sec: 0,
-            interval_nsec: 0,
-            value_sec: 1,
-            value_nsec: 0,
-            notification_pending: false,
-            overrun_current: 0,
-            overrun_last: 0,
-        };
-        let mut proc = Process::new(1);
-        proc.alarm_deadline_ns = 10;
-        proc.alarm_interval_ns = 5;
-        proc.posix_timers.try_push(Some(timer(14))).unwrap();
-        proc.posix_timers.try_push(None).unwrap();
-        proc.posix_timers.try_push(Some(timer(15))).unwrap();
-
-        assert_eq!(proc.take_host_timer_cleanup(1), Err(Errno::ERANGE));
-        assert_eq!(proc.alarm_deadline_ns, 10);
-        assert_eq!(proc.alarm_interval_ns, 5);
-        assert!(proc.posix_timers[0].is_some());
-        assert!(proc.posix_timers[2].is_some());
-
-        let cleanup = proc.take_host_timer_cleanup(2).unwrap();
-        assert!(cleanup.cancel_alarm);
-        assert_eq!(cleanup.posix_timer_ids, alloc::vec![0, 2]);
-        assert_eq!(proc.alarm_deadline_ns, 0);
-        assert_eq!(proc.alarm_interval_ns, 0);
-        assert!(proc.posix_timers.iter().all(Option::is_none));
-
-        assert_eq!(
-            proc.take_host_timer_cleanup(1).unwrap(),
-            HostTimerCleanup {
-                cancel_alarm: false,
-                posix_timer_ids: crate::IoBuffer::new(),
-            }
-        );
     }
 
     #[test]

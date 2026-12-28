@@ -3507,7 +3507,9 @@ pub mod abi {
     ///     semaphores wait in the kernel, too (`host_abi::GUEST_CALLS`).
     /// 131: `poll` and `select` wait in the kernel, too, and the host keeps no
     ///     timeout (`kernel_wait_deadline_*` are gone).
-    pub const HOST_ADAPTER_VERSION: u32 = 131;
+    /// 132: the kernel keeps the timers of processes (`host_set_alarm` and
+    ///     `host_set_posix_timer` are gone).
+    pub const HOST_ADAPTER_VERSION: u32 = 132;
     /// A bounded entropy batch yielded without completing its guest syscall.
     /// Negative errno values occupy -1..=-4095; this is transport-only status.
     pub const ENTROPY_READ_PENDING: i32 = i32::MIN;
@@ -3734,7 +3736,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_pick_signal_target_tid"),
         HostAdapterKernelExport::required("kernel_pick_tcp_listener_target"),
         HostAdapterKernelExport::required("kernel_pipe_has_readers"),
-        HostAdapterKernelExport::required("kernel_posix_timer_fire"),
         HostAdapterKernelExport::required("kernel_process_attach_exe_handle"),
         HostAdapterKernelExport::required("kernel_process_attach_exe_path"),
         HostAdapterKernelExport::required("kernel_process_detached"),
@@ -3777,7 +3778,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_syscall_trace_drain"),
         HostAdapterKernelExport::required("kernel_syscall_trace_set"),
         HostAdapterKernelExport::required("kernel_take_device_notices"),
-        HostAdapterKernelExport::required("kernel_take_process_timer_cleanup"),
         HostAdapterKernelExport::required("kernel_tcp_connection_id"),
         HostAdapterKernelExport::required("kernel_tcp_connection_owner_reset"),
         HostAdapterKernelExport::required("kernel_thread_create"),

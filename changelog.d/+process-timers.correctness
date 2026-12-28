@@ -1,0 +1,1 @@
+**`setitimer` repeats, and is exact below a second.** An `ITIMER_REAL` timer used to ring once, after a whole number of seconds. `timer_gettime` and the old value of `timer_settime` now report the time left, and an invalid time is refused with `EINVAL`.

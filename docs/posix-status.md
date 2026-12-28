@@ -235,9 +235,9 @@ same final-OFD lifetime rules.
 | `sigsuspend()` | Full | Atomically replaces the signal mask and blocks until a deliverable signal arrives. The catcher observes the replacement mask; exact post-handler cancellation restores the pre-wait mask once before returning EINTR. The kernel parks the caller (`runtime_core::wait_signal`) and ends the wait itself when a signal the replacement mask lets through targets the thread, on every host; `SA_RESTART` never restarts it, and it is a cancellation point. |
 | `pause()` | Full | Suspends until a signal is delivered. Delegates to sigsuspend with the current mask (the same kernel park), then uses the same exact post-handler cleanup before returning EINTR. |
 | `raise()` | Full | Equivalent to kill(getpid(), sig). |
-| `alarm()` | Full | Sets SIGALRM timer via host setTimeout. Returns previous remaining seconds. alarm(0) cancels. Not inherited by fork; preserved across exec. |
-| `setitimer()` | Full | ITIMER_REAL: sets alarm deadline + interval via host_set_alarm. ITIMER_VIRTUAL/ITIMER_PROF: no-op (no CPU time tracking). Fixes musl's alarm() which internally calls setitimer. |
-| `getitimer()` | Full | ITIMER_REAL: returns stored interval + remaining time from deadline. ITIMER_VIRTUAL/ITIMER_PROF: returns zero. |
+| `alarm()` | Full | The kernel sends SIGALRM when the time has passed (`crates/runtime-core/src/process_timers.rs`). Returns previous remaining seconds. alarm(0) cancels. Not inherited by fork; preserved across exec. |
+| `setitimer()` | Full | ITIMER_REAL: the timer `alarm()` sets, exact to the microsecond the caller names and as prompt as the host's timer, and repeating at its interval. A time that is not one is EINVAL. ITIMER_VIRTUAL/ITIMER_PROF: no-op (no CPU time tracking). Fixes musl's alarm() which internally calls setitimer. |
+| `getitimer()` | Full | ITIMER_REAL: returns the interval and the time left. ITIMER_VIRTUAL/ITIMER_PROF: returns zero. |
 | `sigtimedwait()` | Full | Checks the calling thread's directed and process-shared pending signals, dequeues the lowest match, and returns signal-specific `siginfo_t` metadata, including timer ID and overrun for `SI_TIMER`. The kernel parks the caller (`runtime_core::wait_signal`): when a signal in the set becomes pending for the thread it takes it and writes `siginfo_t` before any delivery, a caught signal outside the set makes the kernel answer `EINTR` (never restarted by `SA_RESTART`; musl's `sigtimedwait()` wrapper re-issues the call after the handler runs, as it does on Linux, so only the raw syscall observes it), and the timeout, held on `CLOCK_MONOTONIC`, returns `EAGAIN`. Of several threads waiting for one process-directed signal, exactly one takes it. |
 | `sigqueue()` / `rt_sigqueueinfo()` | Full | Sends signal with si_value. RT signals (32-63) are queued with FIFO ordering; standard signals (1-31) coalesced. si_code set to SI_QUEUE (-1). |
 | `rt_sigreturn()` | Stub | Returns 0. Signal trampoline handled by host. |
@@ -422,9 +422,9 @@ proves and reserves only the 128-byte prefix the kernel can write.
 | `inotify_add_watch()` / `inotify_rm_watch()` | Stub | Returns ENOSYS. The whole family fails so watchers (Qt's QFileSystemWatcher, glib's GFileMonitor, tail -f) take their polling fallbacks instead of trusting an fd that never delivers events. |
 | `fanotify_init()` / `fanotify_mark()` | Stub | Returns ENOSYS. |
 | `timer_create()` | Partial | Supports `CLOCK_REALTIME`, `CLOCK_MONOTONIC`, and monotonic-equivalent `CLOCK_BOOTTIME` with `SIGEV_SIGNAL`, `SIGEV_NONE`, Linux `SIGEV_THREAD_ID`, and POSIX `SIGEV_THREAD` through musl's exact-thread helper. Expirations preserve `SI_TIMER`, timer ID, overrun metadata, and the complete caller-native `union sigval` on Node and browser hosts. The generated 64-byte `sigevent` layout and explicit process pointer width preserve a wasm64 `sival_ptr`; wasm32 delivery uses its target-native 32-bit union width. |
-| `timer_settime()` / `timer_gettime()` | Partial | Absolute (`TIMER_ABSTIME`) and relative timers and automatic interval rearming use host timers with millisecond granularity. `timer_gettime()` and `timer_settime()`'s old-value result currently report the last configured value rather than decreasing remaining time. |
+| `timer_settime()` / `timer_gettime()` | Full | Absolute (`TIMER_ABSTIME`) and relative timers, with automatic repeating. The kernel keeps the deadlines in nanoseconds and enters at the earliest through the host's one timer, which is exact to about a millisecond. An absolute `CLOCK_REALTIME` timer follows changes of that clock. `timer_gettime()` and `timer_settime()`'s old value report the time left. Repeats that pass before the kernel is entered count as overruns. |
 | `timer_getoverrun()` | Full | Tracks overruns per timer while its notification remains pending and reports the count associated with the most recently accepted notification. |
-| `timer_delete()` | Full | Cancels the host timer, removes its queued notification before slot reuse, and removes it from the per-process table. |
+| `timer_delete()` | Full | Stops the timer, removes its queued notification before slot reuse, and removes it from the per-process table. |
 
 ## IPC (System V & POSIX Message Queues)
 
@@ -1170,8 +1170,8 @@ These PHP needs are well-handled by the current kernel:
   stack addresses belong to no object. `dli_fbase` is the address of a
   library's data, and null for the program.
 - POSIX timers: `SIGEV_SIGNAL`, `SIGEV_NONE`, and `SIGEV_THREAD` timer creation,
-  timer_settime, timer_gettime, overrun reporting, and deletion. Timer timing
-  remains host-scheduled at millisecond granularity. Direct wasm64
+  timer_settime, timer_gettime, overrun reporting, and deletion. The kernel
+  keeps when each expires; a host's timer is exact to about a millisecond. Direct wasm64
   notifications preserve the complete native `union sigval`.
 - System info: uname, sysconf, umask, getrlimit/setrlimit
 

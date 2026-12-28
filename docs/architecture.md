@@ -187,9 +187,8 @@ kernel_thread_exit(pid, tid, ran) → 0 | -errno
 kernel_commit_process_exit(status) → committed_low_8_bits
 kernel_dequeue_signal(pid, tid, out_ptr, out_capacity) → 0 | signum | -errno
 kernel_drain_wait_completions(out_ptr, out_len, max_records) → record_count | -errno
-kernel_wait_next_timeout_ns() → relative_ns | -1   (earliest park, timerfd or device deadline)
+kernel_wait_next_timeout_ns() → relative_ns | -1   (earliest park, timerfd, process timer or device deadline)
 kernel_pick_tcp_listener_target(port, exclude_pid, out_ptr, out_capacity) → 1 | 0 | -errno
-kernel_take_process_timer_cleanup(pid, out_ptr, out_capacity) → posix_count | -errno
 kernel_exec_target_layout(owner_pid, target, maximum_pages, threads, out_ptr, out_len) → 0 | -errno
 kernel_host_program_layout(pid, maximum_pages, threads, out_ptr, out_len) → 0 | -errno
 kernel_thread_create(pid, caller_tid, channel, out_ptr, out_len) → 0 | -errno
@@ -2407,12 +2406,9 @@ Reaping on init's behalf uses the same Rust removal and host-cleanup path as a
 `waitpid()` reap, including the resource-free `Limbo` record kept for a
 group leader that still has group members. That `Limbo` record is not a
 process, so `kernel_get_parent_pid` reports `ESRCH` for it, as
-`kernel_get_process_state`, both process-exit queries and
-`kernel_take_process_timer_cleanup` do. Otherwise a host could mistake a
-reaped leader for a live process and miss its exit notification while
-another group member remains alive. The leader's timers ended with the
-reaped process; the host retires its own timer handles for that pid when
-the take reports `ESRCH`. Only the first publication of an exit has effects.
+`kernel_get_process_state` and both process-exit queries do. Otherwise a host
+could mistake a reaped leader for a live process and miss its exit
+notification while another group member remains alive. Only the first publication of an exit has effects.
 Removing a process
 record for any other reason (for example forced teardown) also reparents
 that process's remaining children to init.
@@ -10657,7 +10653,7 @@ internal retry is still blocked, the host publishes `EINTR` without discarding
 the prepared `CH_SIG` record. Libc runs the handler, and its `rt_sigreturn`
 asks the kernel whether `SA_RESTART` resubmits that syscall.
 
-Features: RT signal queuing with `si_value`, cross-process `kill`/`killpg`, `sigaltstack` with shadow stack swap, `sigsuspend`, `sigtimedwait`, `setitimer`/`alarm` via host timers.
+Features: RT signal queuing with `si_value`, cross-process `kill`/`killpg`, `sigaltstack` with shadow stack swap, `sigsuspend`, `sigtimedwait`, `setitimer`/`alarm`.
 
 The exception is a channel request whose completion is owned by
 process-worker JavaScript. Its ABI 43 request flag tells the kernel not to
@@ -10672,14 +10668,16 @@ Exact-thread delivery never degrades into process-wide delivery. `tkill` and
 process; TID 0 and unknown or exited TIDs return `ESRCH`. Cross-process
 exact-thread delivery is not yet supported.
 
-POSIX timer scheduling is split at an explicit ownership boundary. The shared
-Node/browser host owns wall-clock `setTimeout`/`setInterval` scheduling, while
-the kernel owns the timer object, notification-pending state, exact
-`SIGEV_THREAD_ID` target, `SI_TIMER` metadata, overrun accounting, and queued
-signal lifetime. At each expiration the host calls the ABI-required
-`kernel_posix_timer_fire` export and wakes only the thread selected by the
-kernel (or the eligible process-wide waiters for `SIGEV_SIGNAL`). The host does
-not synthesize timer signals or fall back to a process-wide notification.
+The kernel owns every process timer: `alarm`, `setitimer(ITIMER_REAL)` and
+`timer_create` (`crates/runtime-core/src/process_timers.rs`). It keeps their
+deadlines in order, and the host sleeps until the earliest of these and its
+other deadlines (`kernel_wait_next_timeout_ns`) with its one timer. When a
+timer is due the kernel sends its signal, to the exact `SIGEV_THREAD_ID` target
+or to the process, with its `SI_TIMER` metadata, and sets the next expiration
+from the last one, so that a repeating timer does not drift. Expirations that
+passed before the kernel was entered, or before the program accepted the last
+signal, are overruns. A timer ends with its process; `alarm` and
+`ITIMER_REAL` survive `exec` and the others do not.
 
 Musl implements POSIX `SIGEV_THREAD` with a detached helper pthread and an
 exact-thread kernel notification. The helper retains the callback and native
