@@ -7,15 +7,14 @@ This project uses a split license model, similar to Linux kernel + musl libc:
     licensed under the GNU General Public License, version 2 or later
     (GPL-2.0-or-later). See COPYING for the full text.
 
-  - The runtime library components that are linked into user programs
-    (libc/musl-overlay/, libc/glue/ and sdk/kandelo/continuation/) are
-    licensed under the MIT License. See COPYING.runtime for the full text.
+  - Kandelo code that becomes part of user programs is licensed under the
+    MIT License: the C library and its glue, and the libraries listed below.
+    See COPYING.runtime for the full text. New code of this kind is MIT too.
 
 This means you can compile and run your own programs — including proprietary
 ones — on this platform without the GPL applying to your code. The runtime
-library code that gets linked into your program (the syscall glue, libc
-overlay and continuation library) is MIT-licensed, and the kernel communicates
-with your program via IPC, not linking.
+library code that gets linked into your program is MIT-licensed, and the
+kernel communicates with your program via IPC, not linking.
 
 If you modify the platform itself (kernel, host, SDK), those modifications
 are covered by the GPL.
@@ -25,10 +24,11 @@ Component Licenses
 ------------------
 
 GPL-2.0-or-later:
-  crates/          Rust kernel and shared types
+  crates/          Rust kernel and shared types, except the directories
+                   listed below
   host/            TypeScript host runtime
   sdk/             Cross-compilation toolchain wrappers, except the
-                   directory listed below
+                   directories listed below
   scripts/         Build and test scripts
   examples/        Example programs and browser demos
 
@@ -38,6 +38,32 @@ MIT:
   sdk/kandelo/continuation/
                         Continuations (fibers), linked with
                         -lkandelo-continuation
+  crates/kandelo-gl/    EGL and OpenGL ES driver (libEGL, libGLESv2), with
+  crates/kandelo-glsl/  its shader compiler and its command stream
+  crates/kgpu-stream/
+  crates/kandelo-ffi-adapter/
+                        Function adapters for libffi, with the fork
+  crates/fork-instrument-capi/
+                        instrumentation they run on the modules they make
+  crates/fork-instrument/
+  crates/fork-resume/
+  crates/stack-check/
+  crates/wasm-artifact/
+  crates/program-abi/
+  crates/syscall-submit/
+                        System call submission for language runtimes
+  crates/shared/        Interface constants and types that these and the
+                        kernel share
+  packages/registry/node-libffi/
+                        libffi's Kandelo backend
+
+The license of the project they change:
+  sdk/rust/, sdk/go/, sdk/d/, sdk/zig/, sdk/swift/
+                        Patches to each language's compiler, standard library
+                        and runtime, and the files they add
+                        (sdk/rust/std-overlay/, sdk/go/generated/). Programs
+                        contain these runtimes under the language's own
+                        license. The build scripts and tests are GPL.
 
 The MIT grant covers the code we wrote in those directories. The first two
 also hold upstream headers and code adapted from upstream projects, which

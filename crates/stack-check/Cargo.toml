@@ -2,7 +2,8 @@
 name = "stack-check"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+# Part of programs, so not under the platform's GPL; see /LICENSE.
+license = "MIT"
 description = "Inserts a shadow-stack lower-and-upper bound check before each __stack_pointer assignment"
 publish = false
 

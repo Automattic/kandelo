@@ -2,6 +2,8 @@
 name = "wasm-posix-shared"
 version.workspace = true
 edition.workspace = true
+# Part of programs, so not under the platform's GPL; see /LICENSE.
+license = "MIT"
 
 [lib]
 crate-type = ["rlib"]

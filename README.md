@@ -175,9 +175,9 @@ changes. See [API stability](docs-site/reference/api-stability.md).
 
 - **GPL-2.0-or-later** for the platform: kernel, host runtime, SDK, build
   scripts, and examples.
-- **MIT** for the code linked into user programs (the runtime glue, the musl
-  overlay and the continuation library), apart from a few copied upstream
-  headers that keep their own permissive licenses.
+- **MIT** for Kandelo code that becomes part of user programs, such as the C
+  library's glue, the continuation library and the OpenGL ES driver. A few
+  copied upstream headers keep their own permissive licenses.
 
 Ported packages keep their upstream licenses. See [LICENSE](LICENSE) for the
 full licensing model, including running your own proprietary programs, and

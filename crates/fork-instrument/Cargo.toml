@@ -2,7 +2,8 @@
 name = "fork-instrument"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
+# Part of programs, so not under the platform's GPL; see /LICENSE.
+license = "MIT"
 description = "Instruments wasm binaries with save/restore machinery for POSIX fork()"
 publish = false
 
