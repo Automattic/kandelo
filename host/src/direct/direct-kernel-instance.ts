@@ -209,6 +209,7 @@ export interface DirectKernel {
 const ENOSYS = 38;
 const EFAULT = 14;
 const EIO = 5;
+const ENOMEM = 12;
 /** Largest getrandom fill per call, as in the kernel Worker; Rust loops for the rest. */
 const GETRANDOM_MAX_BYTES = 65_536;
 
@@ -273,6 +274,16 @@ function procSlots(): WebAssembly.Module {
 const BOOT_LOCK_OFFSET = 0;
 const BOOT_TLS_OFFSET = 16;
 const BOOT_STACK_TOP_OFFSET = 16 + 256 + 32 * 1024;
+/**
+ * What the kernel wants unmapped in this process. `ThreadKernel.call` does it
+ * once the kernel's call returned.
+ *
+ * WHY not at once: a child gives back its saved stack while it stands on it,
+ * often in the last frames that the engine's stack holds. The system call from
+ * inside the kernel would then need the most stack of all of fork, and a child
+ * would fail where its parent did not.
+ */
+const toUnmap: [address: number, bytes: number][] = [];
 const env = (name: string): string | undefined => (isNode ? process.env[name] : undefined);
 
 /**
@@ -368,8 +379,11 @@ export function attachDirectKernel(
       attach();
       const exports = kernel!;
       return {
-        call: (name, ...values) =>
-          (exports[`kernel_fork_core_${name}`] as (...values: (number | bigint)[]) => number | bigint)(...values),
+        call: (name, ...values) => {
+          const result = (exports[`kernel_fork_core_${name}`] as (...values: (number | bigint)[]) => number | bigint)(...values);
+          for (let next = toUnmap.pop(); next; next = toUnmap.pop()) mappings.unmap(...next);
+          return result;
+        },
         read: (address, bytes) => copyKernelBytes(attachment.memory, address, bytes),
       };
     },
@@ -458,15 +472,6 @@ function instantiateKernel(source: DirectKernelPreparation): KernelInstance {
   let realtimeNs: (() => bigint) | null = null; // set when the kernel binds
   let timeOrigin = 0;
   let mappings: GuestMappings | null = null;
-  // WHY it never throws: that would unwind the kernel's frames and leave its
-  // stack pointer where it was.
-  const errnoOf = (act: (mappings: GuestMappings) => number): number => {
-    try {
-      return mappings === null ? -ENOSYS : act(mappings);
-    } catch (error) {
-      return -((error as { errno?: number }).errno || EIO);
-    }
-  };
   const unsupported = (name: string): void => {
     const count = (unsupportedImports.get(name) ?? 0) + 1;
     unsupportedImports.set(name, count);
@@ -530,9 +535,20 @@ function instantiateKernel(source: DirectKernelPreparation): KernelInstance {
       new Uint8Array(memory.buffer, start, count).set(bytes);
       return count;
     },
-    host_proc_map: (bytes: bigint): bigint => BigInt(errnoOf((guest) => guest.map(Number(bytes)))),
-    host_proc_unmap: (address: bigint, bytes: bigint): number =>
-      errnoOf((guest) => (guest.unmap(Number(address), Number(bytes)), 0)),
+    // WHY it never throws: that would unwind the kernel's frames and leave its
+    // stack pointer where it was. An error without a number is that of a full
+    // stack: there is no memory for this fork.
+    host_proc_map: (bytes: bigint): bigint => {
+      try {
+        return BigInt(mappings === null ? -ENOSYS : mappings.map(Number(bytes)));
+      } catch (error) {
+        return BigInt(-((error as { errno?: number }).errno || ENOMEM));
+      }
+    },
+    host_proc_unmap: (address: bigint, bytes: bigint): number => {
+      toUnmap.push([Number(address), Number(bytes)]);
+      return 0;
+    },
     host_kernel_wake: () => unsupported("host_kernel_wake"),
     host_kernel_alarm: () => unsupported("host_kernel_alarm"),
     // [RUNTIME-WORKAROUND: JSC-BLOCKED-WAIT-GC-STARVATION] A thread asleep in
