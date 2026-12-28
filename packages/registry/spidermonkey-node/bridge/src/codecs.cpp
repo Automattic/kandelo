@@ -127,6 +127,9 @@ constexpr JSErrorFormatString NodeDiagnosticFormat(
     case node_diagnostics::ErrorKind::Range:
       exceptionType = JSEXN_RANGEERR;
       break;
+    case node_diagnostics::ErrorKind::Reference:
+      exceptionType = JSEXN_REFERENCEERR;
+      break;
   }
   return {name, format.message, format.argumentCount, exceptionType};
 }

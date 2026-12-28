@@ -6,7 +6,7 @@
 
 namespace kandelo::node::diagnostics {
 
-enum class ErrorKind { Syntax, Type, Range };
+enum class ErrorKind { Syntax, Type, Range, Reference };
 
 struct Format {
   const char* message;
@@ -50,6 +50,11 @@ inline constexpr Format kInvalidArrayBufferLength{
     "Invalid array buffer length", 0, ErrorKind::Range};
 inline constexpr Format kInvalidArrayBufferMaxLength{
     "Invalid array buffer max length", 0, ErrorKind::Range};
+
+// V8 reports a synthetic module export that the module did not declare as
+// a ReferenceError (SyntheticModule::SetExport), and Node passes it on.
+inline constexpr Format kSyntheticExportUndefined{
+    "Export '{0}' is not defined in module", 1, ErrorKind::Reference};
 
 inline bool IsInvalidRepeatCount(double count) {
   return count < 0 || !std::isfinite(count);

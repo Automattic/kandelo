@@ -813,6 +813,38 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     ]);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // V8 refuses a synthetic module export that the module did not declare
+  // with a ReferenceError, and Node's setExport passes it to the caller.
+  // Node's upstream test checks the error name:
+  // https://github.com/nodejs/node/blob/v26.13.0/test/parallel/test-vm-module-synthetic.js
+  // The expected messages are those Node reports for the same program.
+  it("refuses an undeclared synthetic module export as V8 does", async () => {
+    const result = await runNode(
+      [
+        "const vm = require('node:vm')",
+        "const report = (label, run) => { try { run(); console.log(JSON.stringify([label, 'ok'])) } catch (e) { console.log(JSON.stringify([label, e.name, e.message])) } }",
+        ";(async () => {",
+        "  const m = new vm.SyntheticModule(['x'], function () { report('evaluate', () => this.setExport('y', 1)) })",
+        "  await m.link(() => {})",
+        "  report('linked', () => m.setExport('y', 1))",
+        "  report('declared', () => m.setExport('x', 1))",
+        "  await m.evaluate()",
+        "  console.log(JSON.stringify(['value', m.namespace.x]))",
+        "})()",
+      ].join("\n"),
+      DEFAULT_TIMEOUT,
+      ["--experimental-vm-modules", "--no-warnings"],
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.trim().split("\n").map((line) => JSON.parse(line))).toEqual([
+      ["linked", "ReferenceError", "Export 'y' is not defined in module"],
+      ["declared", "ok"],
+      ["evaluate", "ReferenceError", "Export 'y' is not defined in module"],
+      ["value", 1],
+    ]);
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("loads CommonJS files with relative require, JSON, and package main resolution", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "sm-node-cjs-"));
     writeFileSync(join(tempDir, "data.json"), JSON.stringify({ value: 41 }));
