@@ -1254,6 +1254,27 @@ fn a_mapping_call_answers_at_once_if_it_can() {
 }
 
 #[test]
+fn the_host_hears_of_a_call_that_can_go_on() {
+    let mut f = clone_fixture();
+    let (first, second) = (f.parent.pid, make_thread(&mut f).0.tid);
+    let ask = |f: &mut Fixture<Host>| {
+        ask_for_thread(f, THREAD_FLAGS, PARENT_WORD);
+        f.process.table.create_group_thread(first, first, &mut Launches::new(Ok(())), &mut f.host).unwrap()
+    };
+    assert!(matches!(ask(&mut f), Ok(GroupThread::Waits(_))));
+    assert!(matches!(call(&mut f, second, Syscall::Mmap, MAP_PRIVATE_MEMORY), Ok(GroupCall::Waits(_))));
+    wait_for_news(&mut f, &mut Launches::new(Ok(())));
+    f.process.table.tell_next_group_call();
+    assert!(!f.process.table.group_call_is_sooner());
+    // The mapping waited for the thread, which the host comes for in an entry
+    // that looks at no other call.
+    assert!(matches!(ask(&mut f), Ok(GroupThread::Made(_))));
+    assert!(f.process.table.group_call_is_sooner());
+    f.process.table.tell_next_group_call();
+    assert!(!f.process.table.group_call_is_sooner(), "the host was told");
+}
+
+#[test]
 fn a_mapping_call_of_a_program_that_ends_is_undone() {
     let mut f = clone_fixture();
     let (tid, before) = (f.parent.tid, in_use(&mut f).1);

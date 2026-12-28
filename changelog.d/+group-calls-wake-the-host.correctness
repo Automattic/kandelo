@@ -1,0 +1,1 @@
+**A program with threads in a memory group no longer stops forever, rarely and on a busy computer.** All its threads stood still for an `mmap`, `munmap`, `fork` or new thread, and nothing let that call go on.

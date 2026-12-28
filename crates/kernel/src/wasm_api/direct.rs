@@ -694,7 +694,8 @@ pub extern "C" fn kernel_direct_poison_if_holder(owner: u32) -> u32 {
 pub extern "C" fn kernel_direct_set_host_interest(interest: u32) -> u32 {
     HOST_INTEREST.store(interest, Ordering::Relaxed);
     let settles = crate::wait_park::with(|parks| parks.awaits_settle());
-    (settles || !crate::device_notice::is_empty()).into()
+    let group_calls = unsafe { &mut *PROCESS_TABLE.0.get() }.group_call_is_sooner();
+    (settles || group_calls || !crate::device_notice::is_empty()).into()
 }
 
 /// Address of the doorbell word the kernel Worker waits on.
