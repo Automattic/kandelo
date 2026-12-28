@@ -15,7 +15,7 @@ use core::fmt::Write;
 use crate::facts::{ArtifactFacts, BinaryValueType, DescriptorKind, FactsError};
 use crate::library::Linked;
 use crate::policy::ArtifactPolicyReport;
-use crate::program_extensions;
+use crate::{loading, program_extensions};
 
 /// Judge `module` as the kernel does before it runs a file, against the
 /// kernel's ABI `contract` if that is given, and say what a host has to know.
@@ -74,9 +74,15 @@ pub fn error(error: &FactsError) -> String {
 
 /// `{"ptrWidth":4,"abi":56,"failures":[…],"abiMarkerMissing":false,
 /// "contractMissing":false,"grouped":false,"canFork":true,"loader":3,
+/// "resumesOnDemand":false,"boundaries":[[place,case],…],"libraryRole":0,
+/// "refusesLibraries":false,"libraryContract":{"all":text or null,
+/// "names":[name,…],"because":text} or null,
 /// "resumesContinuationsAlone":false,"suspendsContinuations":false,
 /// "linked":[name,…],"runPath":[directories],"imports":[[module,name,kind],…],
 /// "signatures":[[params,results],…],"functions":[index into signatures,…]}`.
+///
+/// What it asks of libraries is in [`crate::loading`], and so are the
+/// boundaries.
 ///
 /// `functions` has one entry for each imported function, in order. A type is
 /// its code, or `[code, heap type, shared]` if it needs more than one byte.
@@ -102,6 +108,37 @@ fn program(
     match program_extensions::loader_version(facts) {
         Some(version) => { let _ = write!(out, "{version}"); }
         None => out.push_str("null"),
+    }
+    let _ = write!(out, ",\"resumesOnDemand\":{},\"boundaries\":", loading::resumes_on_demand(facts));
+    // The policy refuses a program whose sections cannot be read.
+    list(&mut out, &loading::boundaries(facts).unwrap_or_default(), |out, (place, case)| {
+        let _ = write!(out, "[{place},{case}]");
+    });
+    let instrumented = has_fork_runtime(facts);
+    let _ = write!(
+        out, ",\"libraryRole\":{},\"refusesLibraries\":{},\"libraryContract\":",
+        loading::role(facts, instrumented) as u8, loading::refuses_libraries(facts, instrumented),
+    );
+    let contract = loading::contract(facts);
+    let (all, names) = match &contract {
+        Ok(None) => (None, None),
+        Ok(Some(contract)) => (contract.refuses_all.then_some(loading::ANY), Some(&contract.names[..])),
+        Err(failure) => (Some(&failure[..]), Some(&[][..])),
+    };
+    match names {
+        None => out.push_str("null"),
+        Some(names) => {
+            out.push_str("{\"all\":");
+            match all {
+                Some(reason) => text(&mut out, reason),
+                None => out.push_str("null"),
+            }
+            out.push_str(",\"names\":");
+            list(&mut out, names, |out, name| text(out, name));
+            out.push_str(",\"because\":");
+            text(&mut out, loading::NAMED);
+            out.push('}');
+        }
     }
     let _ = write!(
         out, ",\"resumesContinuationsAlone\":{},\"suspendsContinuations\":{},\"linked\":",

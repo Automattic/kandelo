@@ -9,7 +9,9 @@ import {
 import { ForkCore, type ForkCoreModule } from "./fork-core";
 import { syscallSubmitFunction, syscallSubmitImports } from "./syscall-submit";
 import { type LoaderVersion, RESUME_MAP_IMPORTS } from "./program-extensions";
-import { bindProgramFacts, decodeProgramFacts, type LibraryRead, type ProgramFacts } from "./program-facts";
+import {
+  bindProgramFacts, decodeProgramFacts, type LibraryContract, type LibraryRead, type LibraryRole, type ProgramFacts,
+} from "./program-facts";
 /**
  * Kernel worker entry points.
  *
@@ -17,10 +19,6 @@ import { bindProgramFacts, decodeProgramFacts, type LibraryRead, type ProgramFac
  * All syscalls go through a shared-memory channel to the
  * CentralizedKernelWorker on the main thread.
  */
-import {
-  readForkSideModuleContract,
-  type ForkSideModuleContract,
-} from "./fork-side-module-contract";
 import {
   EXEC_RETIRE_SIGNAL_CODE,
   EXIT_RETIRE_SIGNAL_CODE,
@@ -35,11 +33,7 @@ import {
   getTableEntry,
   tableLength,
   type GroupedSideModuleBinding,
-  dylinkActivationOwnerRole,
-  dylinkRefusesMapping,
   rememberLibraryFacts,
-  forkResumesOnDemand,
-  readForkInstrumentCapabilityClaim,
   requireCppExceptionTag,
   requireLongjmpTag,
   SIDE_STACK_GUARD_IMPORTS,
@@ -63,7 +57,6 @@ import {
   type DylinkForkArchiveSnapshot,
 } from "./dylink-fork-archive";
 import {
-  extractAbiVersion,
   readWasmImportDescriptors,
   WASM_PAGE_SIZE,
   WPK_FORK_CORE_FRAME_IMPORT_NAMES,
@@ -106,7 +99,6 @@ import {
   WPK_FORK_EXPORT_MODULE_TABLE_BASELINE,
   WPK_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP,
   WPK_FORK_BOUNDARY_IMPORT,
-  WPK_FORK_BOUNDARIES_SECTION,
   WPK_FORK_RESUME_SINK_EXPORT,
   type ProcessForkMode,
   PROCESS_MEMORY_DLOPEN_GENERATION_OFFSET_WASM32,
@@ -609,7 +601,9 @@ function prepareOnDemandModule(
 }
 
 /** What the fork core needs to know of a module, whose frames generated code resumes or its own. */
-function forkCoreModule(module: WebAssembly.Module, ptrWidth: 4 | 8, label: string): ForkCoreModule {
+function forkCoreModule(
+  module: WebAssembly.Module, resumesOnDemand: boolean, ptrWidth: 4 | 8, label: string,
+): ForkCoreModule {
   const format = readLinkedFrameFormat(module);
   const state = readForkModuleStateDescriptor(module);
   if (format.ptrWidth !== ptrWidth || state.ptrWidth !== ptrWidth) {
@@ -618,7 +612,7 @@ function forkCoreModule(module: WebAssembly.Module, ptrWidth: 4 | 8, label: stri
   }
   return {
     prefix: format.fixedPrefixSize,
-    largestFrame: forkResumesOnDemand(module) ? () => forkResumeLargestPayload(module, label) : undefined,
+    largestFrame: resumesOnDemand ? () => forkResumeLargestPayload(module, label) : undefined,
   };
 }
 
@@ -1108,8 +1102,8 @@ interface ProcessDylinkActivationOwnerOptions {
    */
   readonly importedStatePlanner?: () => ForkImportedGlobalPlanner | null;
   readonly isForkChild: boolean;
-  /** See `DylinkForkActivationOwner.processForks`. */
-  readonly processForks: boolean;
+  /** See `DylinkForkActivationOwner.role`. */
+  readonly role: LibraryRole;
   /** See `DylinkForkActivationOwner.suspendsContinuations`. */
   readonly suspendsContinuations: boolean;
   readonly invokeProcessFork: () => number;
@@ -1218,7 +1212,7 @@ function createProcessDylinkActivationOwner(
   };
 
   return {
-    processForks: options.processForks,
+    role: options.role,
     suspendsContinuations: options.suspendsContinuations,
     programExtensionImports: { ...options.coordinator.forkTablesImports(), ...RESUME_MAP_IMPORTS },
     activationExtensions: [FORK_RESUME_MODULE, CONTINUATION_LIBRARY_MODULE],
@@ -1250,9 +1244,11 @@ function createProcessDylinkActivationOwner(
       let importedStatePreparation: PreparedForkParentActivation | null = null;
       let importedStateRegistered = false;
       let importsWrapped = false;
-      const forkModule = forkCoreModule(request.module, options.ptrWidth, `${options.label}: ${request.name}`);
+      const { resumesOnDemand } = request;
+      const forkModule = forkCoreModule(
+        request.module, resumesOnDemand, options.ptrWidth, `${options.label}: ${request.name}`,
+      );
       const templateId = computeForkModuleTemplateIdSync(request.moduleBytes);
-      const resumesOnDemand = forkResumesOnDemand(request.module);
       let resumeInstance: WebAssembly.Instance | undefined;
       try {
         options.coordinator.prepareActivation(activationId);
@@ -1665,13 +1661,13 @@ export function buildDlopenImports(
   canFork = false,
   workerIdentity = 1,
   memoryOwnership: "copied" | "borrowed" = "copied",
-  forkSideModuleContract?: ForkSideModuleContract,
+  libraryContract?: LibraryContract | null,
   stackProgramBytes?: ProgramBytes | (() => ProgramBytes),
   statLeaseBinding?: StatLeaseBinding,
   groupedWait32?: GroupedWorkerWait32,
   groupedSideModule?: GroupedSideModuleBinding,
   importFailures?: ProcessImportFailures,
-  /** `dylinkRefusesMapping` for the main program: refuse every mapping. */
+  /** `ProgramFacts.refusesLibraries`: refuse every mapping. */
   refusesMapping = false,
   realtimeClock?: RealtimeClockBinding,
   /** The process-owned loader the program imports
@@ -2930,7 +2926,7 @@ export function buildDlopenImports(
       ptrWidth,
       forkActivationOwner,
       forkActivationOwnerUnavailableReason,
-      forkSideModuleContract,
+      libraryContract,
       onTableMutation: (table, firstIndex, length) => {
         onTableMutation?.(table, firstIndex, length);
         tableMutationPending = true;
@@ -4058,14 +4054,7 @@ export async function centralizedWorkerMain(
     };
     const submitImports = syscallSubmitImports(module, submitOptions);
 
-    const hasForkInstrumentation = facts.canFork;
-    const forkCapabilityClaim = readForkInstrumentCapabilityClaim(module);
-    const resumesOnDemand = forkResumesOnDemand(module);
-    const dylinkOwnerRole = dylinkActivationOwnerRole(
-      module,
-      forkCapabilityClaim,
-      hasForkInstrumentation,
-    );
+    const { canFork: hasForkInstrumentation, resumesOnDemand, libraryRole } = facts;
     // Fork state — captured by kernel_fork closure
     let forkResult = 0;
     let completeCapturedFork: () => void = () => {
@@ -4142,7 +4131,7 @@ export async function centralizedWorkerMain(
     }
 
     if (hasForkInstrumentation) {
-      const mainForkModule = forkCoreModule(module, ptrWidth, `pid=${pid}`);
+      const mainForkModule = forkCoreModule(module, resumesOnDemand, ptrWidth, `pid=${pid}`);
       const mainTemplateId = initData.programTemplateId
         ?? await computeForkModuleTemplateId(privateProgramBytes(programBytes));
       let processInstance: WebAssembly.Instance | null = null;
@@ -4392,9 +4381,9 @@ export async function centralizedWorkerMain(
         return 0; // ignored during unwind
       };
 
-      const dylinkForkActivationOwner = dylinkOwnerRole
+      const dylinkForkActivationOwner = libraryRole
         ? createProcessDylinkActivationOwner({
-            processForks: dylinkOwnerRole === "forking",
+            role: libraryRole,
             suspendsContinuations: facts.suspendsContinuations,
             memory,
             groupedWait32: grouped?.wait32,
@@ -4447,7 +4436,7 @@ export async function centralizedWorkerMain(
         processLongjmpTag,
         processCppExceptionTag,
         dylinkForkActivationOwner,
-        dylinkOwnerRole
+        libraryRole
           ? undefined
           : `pid=${pid}: main artifact lacks the dylink fork role capability`,
         processForkUnwindTag,
@@ -4457,7 +4446,7 @@ export async function centralizedWorkerMain(
         true,
         pid,
         forkMemoryOwnership,
-        readForkSideModuleContract(module),
+        facts.libraryContract,
         programBytes,
         initData.statLeaseBinding,
         grouped?.wait32,
@@ -4768,12 +4757,11 @@ export async function centralizedWorkerMain(
         // replays the saved frames back to fork().
         let lexicalEntry: () => void;
         let replayEntry: () => void;
-        const forkBoundaries = readForkBoundaries(module, pid);
         const replayRoot = initData.isForkChild
           ? processContinuation.peekReplayRoot()
           : null;
         const sinkSignature = replayRoot && replayRoot.activationId === 0
-          ? forkBoundaries.get(replayRoot.functionOrdinal)
+          ? facts.boundaries.find(([ordinal]) => ordinal === replayRoot.functionOrdinal)?.[1]
           : undefined;
         if (sinkSignature !== undefined && !resumesOnDemand) {
           // The continuation is rooted at a fork boundary: the frames above
@@ -4977,13 +4965,13 @@ export async function centralizedWorkerMain(
         undefined,
         pid,
         undefined,
-        readForkSideModuleContract(module),
+        facts.libraryContract,
         programBytes,
         initData.statLeaseBinding,
         grouped?.wait32,
         installedGroupedSideModule(grouped),
         importFailures,
-        dylinkRefusesMapping(module, false),
+        facts.refusesLibraries,
         initData.realtimeClock,
         facts.loader ?? undefined,
       );
@@ -5160,44 +5148,6 @@ export async function centralizedWorkerMain(
 // defect: there is no standalone reduction (docs/browser-support.md,
 // "WebKit page-process crash while creating TextDecoders").
 const EXPORT_NAME_DECODER = new TextDecoder();
-
-/**
- * Boundary functions of a fork-instrumented module (`kandelo.wpk_fork.boundaries`):
- * function ordinal -> index of its `wpk_fork_resume_sink` signature case
- * (0xffffffff in an on-demand program, which has no sink entry).
- *
- * A boundary is a sink (docs/plans/2026-10-02-fork-sinks.md): the child can
- * never return through it, so the parent's unwind stops there and the frames
- * above it were never captured. A child whose outermost replay frame belongs
- * to a boundary must start at `wpk_fork_resume_sink`, not at `_start` or a
- * pthread entry.
- */
-function readForkBoundaries(module: WebAssembly.Module, pid: number): Map<number, number> {
-  const sections = WebAssembly.Module.customSections(module, WPK_FORK_BOUNDARIES_SECTION);
-  const boundaries = new Map<number, number>();
-  if (sections.length === 0) return boundaries;
-  if (sections.length !== 1) {
-    throw new Error(`pid=${pid}: expected one ${WPK_FORK_BOUNDARIES_SECTION} section`);
-  }
-  const view = new DataView(sections[0]!);
-  // "KFSB", u16 version 1, u16 reserved 0, u32 count, count x (u32 ordinal, u32 signature)
-  if (
-    view.byteLength < 12 ||
-    view.getUint32(0, false) !== 0x4b46_5342 ||
-    view.getUint16(4, true) !== 1 ||
-    view.getUint16(6, true) !== 0
-  ) {
-    throw new Error(`pid=${pid}: malformed ${WPK_FORK_BOUNDARIES_SECTION} header`);
-  }
-  const count = view.getUint32(8, true);
-  if (view.byteLength !== 12 + count * 8) {
-    throw new Error(`pid=${pid}: malformed ${WPK_FORK_BOUNDARIES_SECTION} length`);
-  }
-  for (let i = 0; i < count; i++) {
-    boundaries.set(view.getUint32(12 + i * 8, true), view.getUint32(16 + i * 8, true));
-  }
-  return boundaries;
-}
 
 /**
  * Send SYS_FORK through the channel and wait for the result.
@@ -5570,15 +5520,16 @@ export function patchWasmForThread(bytes: ArrayBuffer): ArrayBuffer {
 
       if (best) addCtorCandidate(best.target, "shared linker wrappers");
 
-      // A validated ABI marker is itself a linker wrapper in small legacy
-      // modules. Its leading direct call is authoritative even when there is
-      // no second helper export with which to intersect it.
+      // An ABI marker that calls a function and then gives a constant is
+      // itself a linker wrapper in small legacy modules. Its leading direct
+      // call is authoritative even when there is no second helper export with
+      // which to intersect it.
       const abiMarkerIndex = exportFuncIndicesByName.get("__abi_version");
-      if (abiMarkerIndex !== undefined && extractAbiVersion(bytes) !== null) {
+      if (abiMarkerIndex !== undefined) {
         const bounds = getInstructionStartAndEnd(sec, abiMarkerIndex);
         if (bounds && src[bounds.start] === 0x10) {
-          const [target] = readLEB128(src, bounds.start + 1);
-          addCtorCandidate(target, "__abi_version linker wrapper");
+          const [target, targetBytes] = readLEB128(src, bounds.start + 1);
+          if (src[bounds.start + 1 + targetBytes] === 0x41) addCtorCandidate(target, "__abi_version linker wrapper");
         }
       }
       break;
@@ -5852,15 +5803,9 @@ export async function centralizedThreadWorkerMain(
 
     grouped?.validate(module, facts, pid, tid);
     if (grouped && ptrWidth !== 4) throw new Error("Grouped threads require memory32");
-    const hasForkInstrumentation = facts.canFork;
-    const threadResumesOnDemand = hasForkInstrumentation && forkResumesOnDemand(module);
-    const threadForkCapabilityClaim = readForkInstrumentCapabilityClaim(module);
-    const dylinkOwnerRole = dylinkActivationOwnerRole(
-      module,
-      threadForkCapabilityClaim,
-      hasForkInstrumentation,
-    );
-    const threadForkModule = hasForkInstrumentation ? forkCoreModule(module, ptrWidth, `pid=${pid} tid=${tid}`) : null;
+    const { canFork: hasForkInstrumentation, libraryRole } = facts;
+    const threadResumesOnDemand = hasForkInstrumentation && facts.resumesOnDemand;
+    const threadForkModule = hasForkInstrumentation ? forkCoreModule(module, threadResumesOnDemand, ptrWidth, `pid=${pid} tid=${tid}`) : null;
     const threadTemplateId = hasForkInstrumentation
       ? initData.programTemplateId ?? await computeForkModuleTemplateId(privateProgramBytes(initData.programBytes))
       : null;
@@ -6112,12 +6057,12 @@ export async function centralizedThreadWorkerMain(
         fork: () => kernelImports.kernel_fork(Number(forkMode)),
       });
     const replicaActivationOwner =
-      dylinkOwnerRole &&
+      libraryRole &&
       threadProcessContinuation &&
       threadActivationRegistry &&
       threadExceptionBroker
         ? createProcessDylinkActivationOwner({
-            processForks: dylinkOwnerRole === "forking",
+            role: libraryRole,
             suspendsContinuations: facts.suspendsContinuations,
             memory,
             groupedWait32: grouped?.wait32,
@@ -6166,7 +6111,7 @@ export async function centralizedThreadWorkerMain(
       threadLongjmpTag,
       threadCppExceptionTag,
       replicaActivationOwner,
-      dylinkOwnerRole
+      libraryRole
         ? undefined
         : `pid=${pid} tid=${tid}: main artifact lacks the dylink fork role capability`,
       threadForkUnwindTag,
@@ -6176,13 +6121,13 @@ export async function centralizedThreadWorkerMain(
       hasForkInstrumentation,
       tid,
       undefined,
-      readForkSideModuleContract(module),
+      facts.libraryContract,
       () => programBytes ?? patchWasmForThread(privateProgramBytes(initData.programBytes)),
       undefined,
       grouped?.wait32,
       installedGroupedSideModule(grouped),
       importFailures,
-      dylinkRefusesMapping(module, hasForkInstrumentation),
+      facts.refusesLibraries,
       initData.realtimeClock,
       facts.loader ?? undefined,
     );

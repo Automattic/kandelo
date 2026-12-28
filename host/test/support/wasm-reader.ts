@@ -1,9 +1,13 @@
 import type { LoaderVersion } from "../../src/program-extensions";
 import { decodeLibraryFacts, type LibraryFacts } from "../../src/library-facts";
-import { bindProgramFacts, type LibraryRead } from "../../src/program-facts";
+import { bindProgramFacts, decodeProgramFacts, type LibraryRead, type ProgramFacts } from "../../src/program-facts";
 import { kernelWasmReader } from "./syscall-submit-module";
 
 const reader = await kernelWasmReader();
+
+/** What the kernel's reader says of a program. */
+export const readProgramFacts = (bytes: Uint8Array): ProgramFacts =>
+  decodeProgramFacts(reader.program(Uint8Array.from(bytes).buffer));
 
 /** What the kernel's reader says of a library, for tests that load one without
  * a kernel Worker. */

@@ -2524,6 +2524,13 @@ kernel worker for a library that nobody has read yet, and waits. A browser page 
 hold only about 120 Wasm memories, so a Worker cannot have one for this, and the
 kernel's memory never shrinks, so what a large library needs would stay there.
 
+It also decides which libraries a program may load
+(`crates/wasm-artifact/src/loading.rs`). Programs share a library that was read
+once, so the two are read apart: a program says which rules hold for what it loads,
+and a library what it answers under each. The dynamic linker looks the answer up.
+What it still judges itself is what only the process knows: which program extensions
+its host has, and whether another thread or a fork left state to continue from.
+
 **Copies.** Engines refuse to compile from shared memory, so each compilation
 of a shared program image reads a private copy. The cache detaches that copy,
 and the copy the thread patch reads, as soon as the compilation ends. Exec does

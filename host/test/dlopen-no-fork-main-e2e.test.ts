@@ -3,7 +3,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { tryResolveBinary } from "../src/binary-resolver";
-import { FORK_CAP_DYLINK_MAIN, readForkInstrumentCapabilities } from "../src/dylink";
+import { LIBRARY_ROLES } from "../src/program-facts";
+import { readProgramFacts } from "./support/wasm-reader";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import {
   buildNoForkDlopenFixture,
@@ -42,14 +43,15 @@ describe.skipIf(!hasPrerequisites)("dlopen from a main program without fork", ()
       [fixture.threadsPath, fixture.sinkReports.threads, true],
       [fixture.declaredPath, fixture.sinkReports.declared, false],
     ] as const) {
-      const module = new WebAssembly.Module(new Uint8Array(readFileSync(path)) as unknown as BufferSource);
+      const bytes = new Uint8Array(readFileSync(path));
+      const module = new WebAssembly.Module(bytes as unknown as BufferSource);
       const imports = WebAssembly.Module.imports(module).map((imp) => `${imp.module}.${imp.name}`);
       expect(imports, path).not.toContain("kernel.kernel_fork");
       expect(imports, path).toContain("kandelo.loader.v3.__kandelo_map_module_v3");
       expect(imports.includes("kernel.kernel_clone"), path).toBe(threaded);
       expect(report.split("\n")[0], path).toBe("source\tno-fork-entry");
       expect(report, path).not.toMatch(/^A\t/m);
-      expect(readForkInstrumentCapabilities(module) & FORK_CAP_DYLINK_MAIN, path).toBe(0);
+      expect(readProgramFacts(bytes).libraryRole, path).toBe(LIBRARY_ROLES.nonForking);
     }
   });
 
@@ -166,7 +168,7 @@ describe.skipIf(!hasPrerequisites)("dlopen from a main program without fork", ()
 
   // Without the barriers a Worker would call an empty table slot, so the
   // hosts refuse every mapping in an uninstrumented program that can start
-  // threads (dylinkRefusesMapping in host/src/dylink.ts), and dlerror() says why.
+  // threads (`refuses_libraries` in crates/wasm-artifact), and dlerror() says why.
   it("refuses to map modules into an uninstrumented threaded program", async () => {
     const result = await runCentralizedProgram({
       programPath: fixture.threadsRawPath,

@@ -1,5 +1,5 @@
 /**
- * Unit tests for `extractAbiVersion` and the other program readers in
+ * Unit tests for the policy of programs and for the import reader in
  * `host/src/constants.ts`.
  *
  * Tests construct minimal wasm binaries inline so they don't depend
@@ -65,7 +65,7 @@ import {
   WPK_FORK_STATIC_ROOT_CATALOG_VERSION,
   WPK_FORK_TABLE_CATALOG_EXPORT_PREFIX,
 } from "../src/generated/abi";
-import { extractAbiVersion, readWasmImportDescriptors } from "../src/constants";
+import { readWasmImportDescriptors } from "../src/constants";
 import { artifactPolicyFailures, hasCompleteForkInstrumentation, inspectArtifact } from "./support/artifact-policy";
 import {
   FORK_UNWIND_TAG_IMPORT_MODULE,
@@ -758,7 +758,7 @@ function completeForkWasm(options: {
 
 
 // ---------------------------------------------------------------------------
-// extractAbiVersion
+// the ABI marker
 // ---------------------------------------------------------------------------
 
 function abiVersionBody(value: number): FuncBody {
@@ -773,18 +773,13 @@ function abiVersionBody(value: number): FuncBody {
   };
 }
 
-describe("extractAbiVersion", () => {
-  it("returns null for an empty binary", () => {
-    expect(extractAbiVersion(new ArrayBuffer(0))).toBeNull();
-  });
-
-  it("returns null when no __abi_version export is present", () => {
+describe("the ABI marker", () => {
+  it("is missing without an __abi_version export", () => {
     const wasm = buildWasm({
       funcTypes: [0],
       funcBodies: [abiVersionBody(7)],
       exports: [{ name: "_start", kind: 0, index: 0 }],
     });
-    expect(extractAbiVersion(wasm)).toBeNull();
     expect(inspectArtifact(wasm, { expectedAbi: 7 })).toMatchObject({
       failures: [],
       abiMarkerMissing: true,
@@ -798,7 +793,7 @@ describe("extractAbiVersion", () => {
       funcBodies: [abiVersionBody(7)],
       exports: [{ name: "__abi_version", kind: 0, index: 0 }],
     });
-    expect(extractAbiVersion(wasm)).toBe(7);
+    expect(artifactPolicyFailures(wasm, { expectedAbi: 7 })).toEqual([]);
     expect(inspectArtifact(wasm, { expectedAbi: 7 })).toMatchObject({
       failures: [],
       abiMarkerMissing: false,
@@ -815,7 +810,7 @@ describe("extractAbiVersion", () => {
       funcBodies: [abiVersionBody(6)],
       exports: [{ name: "__abi_version", kind: 0, index: 0 }],
     });
-    expect(extractAbiVersion(wasm)).toBe(6);
+    expect(artifactPolicyFailures(wasm, { expectedAbi: 6 })).toEqual([]);
   });
 
   it("ignores instrumentation constants before the ABI return value", () => {
@@ -835,12 +830,12 @@ describe("extractAbiVersion", () => {
       }],
       exports: [{ name: "__abi_version", kind: 0, index: 0 }],
     });
-    expect(extractAbiVersion(wasm)).toBe(12);
+    expect(artifactPolicyFailures(wasm, { expectedAbi: 12 })).toEqual([]);
   });
 
   it("follows an instrumented command-export wrapper to the real ABI marker", () => {
     const wasm = buildWasm({
-      funcTypes: [0],
+      funcTypes: [0, 0],
       funcBodies: [
         {
           locals: [0x00],
@@ -863,7 +858,7 @@ describe("extractAbiVersion", () => {
       ],
       exports: [{ name: "__abi_version", kind: 0, index: 0 }],
     });
-    expect(extractAbiVersion(wasm)).toBe(12);
+    expect(artifactPolicyFailures(wasm, { expectedAbi: 12 })).toEqual([]);
   });
 
   it("counts function imports correctly when computing the body index", () => {
@@ -874,7 +869,7 @@ describe("extractAbiVersion", () => {
       funcBodies: [abiVersionBody(7)],
       exports: [{ name: "__abi_version", kind: 0, index: 1 }],
     });
-    expect(extractAbiVersion(wasm)).toBe(7);
+    expect(artifactPolicyFailures(wasm, { expectedAbi: 7 })).toEqual([]);
   });
 });
 

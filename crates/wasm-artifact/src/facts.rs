@@ -520,6 +520,10 @@ pub struct ArtifactFacts {
     pub imported_tables_descriptors: Vec<Vec<u8>>,
     pub static_root_descriptors: Vec<Vec<u8>>,
     pub unwind_transport_descriptors: Vec<Vec<u8>>,
+    /// See [`crate::loading::boundaries`].
+    pub boundary_descriptors: Vec<Vec<u8>>,
+    /// See [`crate::loading::contract`].
+    pub library_contracts: Vec<Vec<u8>>,
     /// Every custom section name, in order, including duplicates.
     pub custom_section_names: Vec<String>,
     /// A retained native `start` section. Instrumentation must move
@@ -902,6 +906,10 @@ pub fn read_artifact_facts(bytes: &[u8]) -> Result<ArtifactFacts, FactsError> {
                     n if n == abi::WPK_FORK_UNWIND_TRANSPORT_SECTION => {
                         facts.unwind_transport_descriptors.push(data())
                     }
+                    n if n == abi::WPK_FORK_BOUNDARIES_SECTION => {
+                        facts.boundary_descriptors.push(data())
+                    }
+                    crate::loading::CONTRACT_SECTION => facts.library_contracts.push(data()),
                     _ => {}
                 }
             }

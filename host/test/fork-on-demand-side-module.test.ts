@@ -16,7 +16,7 @@ import { describe, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { ensureDirRecursive } from "../../images/vfs/scripts/vfs-image-helpers";
 import { resolveBinary } from "../src/binary-resolver";
-import { forkResumesOnDemand } from "../src/dylink";
+import { readLibrary, readProgramFacts } from "./support/wasm-reader";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { sharedMemoryProgramPath } from "../src/shared-memory-program";
 import { makeHostScratchTempRoot, runCentralizedProgram } from "./centralized-test-helper";
@@ -100,10 +100,8 @@ describe.each(modes)("$mode side-module fork resume", ({ mode, args }) => {
   it.each(FORK_SIDE_CASES)("$name", async ({ library, main, contains }) => {
     const fixture = buildForkSideFixture(library, main, args, args, scratch);
     try {
-      for (const path of [fixture.libraryPath, fixture.programPath]) {
-        const module = new WebAssembly.Module(readFileSync(path));
-        expect(forkResumesOnDemand(module), path).toBe(mode === "on-demand");
-      }
+      expect(readLibrary(readFileSync(fixture.libraryPath)).resumesOnDemand).toBe(mode === "on-demand");
+      expect(readProgramFacts(readFileSync(fixture.programPath)).resumesOnDemand).toBe(mode === "on-demand");
       const result = await run(fixture);
       expect(result.exitCode, `stdout:\n${result.stdout}\nstderr:\n${result.stderr}`).toBe(0);
       for (const fragment of contains) expect(result.stdout).toContain(fragment);
@@ -130,8 +128,8 @@ describe("mixed side-module fork resume", () => {
     const { library, main } = FORK_SIDE_CASES[0]!;
     const fixture = buildForkSideFixture(library, main, FORK_ON_DEMAND_ARGS, ["--resume", "replay"], scratch);
     try {
-      expect(forkResumesOnDemand(new WebAssembly.Module(readFileSync(fixture.libraryPath)))).toBe(false);
-      expect(forkResumesOnDemand(new WebAssembly.Module(readFileSync(fixture.programPath)))).toBe(true);
+      expect(readLibrary(readFileSync(fixture.libraryPath)).resumesOnDemand).toBe(false);
+      expect(readProgramFacts(readFileSync(fixture.programPath)).resumesOnDemand).toBe(true);
       const result = await run(fixture);
       const output = `stdout:\n${result.stdout}\nstderr:\n${result.stderr}\n${JSON.stringify(result.hostDiagnostics)}`;
       expect(result.exitCode, output).not.toBe(0);

@@ -11,12 +11,9 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { NodePlatformIO } from "../src/vfs/host-directories";
 import { tryResolveBinary } from "../src/binary-resolver";
-import {
-  FORK_CAP_DYLINK_MAIN,
-  FORK_CAP_SIDE_ENTRY,
-  readForkInstrumentCapabilities,
-} from "../src/dylink";
-import { readLibrary } from "./support/wasm-reader";
+import { libraryRefusal } from "../src/library-facts";
+import { LIBRARY_ROLES } from "../src/program-facts";
+import { readLibrary, readProgramFacts } from "./support/wasm-reader";
 import {
   makeHostScratchTempRoot,
   runCentralizedProgram,
@@ -209,18 +206,10 @@ describe.skipIf(!hasPrerequisites)("fork from a dlopened side module", () => {
 
     // Ensure the compiler actually produced a side module with fork state;
     // a stale/inert fixture must never turn this into a false-positive run.
-    const libraryModule = new WebAssembly.Module(
-      new Uint8Array(readFileSync(libraryPath)) as unknown as BufferSource,
-    );
-    expect(WebAssembly.Module.exports(libraryModule).map((entry) => entry.name))
-      .toContain("wpk_fork_state");
-    expect(readForkInstrumentCapabilities(libraryModule) & FORK_CAP_SIDE_ENTRY)
-      .toBe(FORK_CAP_SIDE_ENTRY);
-    const programModule = new WebAssembly.Module(
-      new Uint8Array(readFileSync(programPath)) as unknown as BufferSource,
-    );
-    expect(readForkInstrumentCapabilities(programModule) & FORK_CAP_DYLINK_MAIN)
-      .toBe(FORK_CAP_DYLINK_MAIN);
+    const forking = readLibrary(new Uint8Array(readFileSync(libraryPath)));
+    expect(forking.instrumented).toBe(true);
+    expect(libraryRefusal(forking, LIBRARY_ROLES.forking, false)).toBeNull();
+    expect(readProgramFacts(new Uint8Array(readFileSync(programPath))).libraryRole).toBe(LIBRARY_ROLES.forking);
 
     const pluginPath = "/lib/libforkinside.so";
     const result = await runCentralizedProgram({

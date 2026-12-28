@@ -22,6 +22,19 @@ import type { ProgramBytes } from "./program-bytes";
 import type { LoaderVersion } from "./program-extensions";
 import { registerDecodedWasmModuleReflection } from "./wasm-module-reflection";
 
+/** `Role` in `crates/wasm-artifact/src/loading.rs`. */
+export const LIBRARY_ROLES = { none: 0, nonForking: 1, forking: 2, noForkStandIn: 3 } as const;
+export type LibraryRole = typeof LIBRARY_ROLES[keyof typeof LIBRARY_ROLES];
+
+/** Which libraries the program refuses for their imports, and why. */
+export interface LibraryContract {
+  /** Why it refuses every one. */
+  readonly all: string | null;
+  /** The functions that no library may import. */
+  readonly names: readonly string[];
+  readonly because: string;
+}
+
 /** `crates/wasm-artifact/src/host_facts.rs` has what each of these means. */
 export interface ProgramFacts {
   readonly ptrWidth: 4 | 8;
@@ -34,6 +47,15 @@ export interface ProgramFacts {
   readonly grouped: boolean;
   readonly canFork: boolean;
   readonly loader: LoaderVersion | null;
+  /** Generated code resumes the frames that a fork saved. */
+  readonly resumesOnDemand: boolean;
+  /** The functions that a fork child never returns through, and how it starts
+   * in one. */
+  readonly boundaries: readonly (readonly [functionOrdinal: number, sinkSignature: number])[];
+  /** What the program does with the fork instrumentation of a library. */
+  readonly libraryRole: LibraryRole;
+  readonly refusesLibraries: boolean;
+  readonly libraryContract: LibraryContract | null;
   readonly resumesContinuationsAlone: boolean;
   readonly suspendsContinuations: boolean;
   /** The libraries that an executable was linked against. */

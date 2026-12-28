@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use serde_json::{Value, json};
+use wasm_artifact::loading::refusals;
 use wasm_artifact::library::{Refusal, read};
 
 fn library(dylink: &[u8], rest: &str) -> Vec<u8> {
@@ -158,12 +159,10 @@ fn built_libraries_answer_the_same() {
         let name = path.display();
         let library: Value = serde_json::from_str(&library.facts).unwrap();
         let whole = wasm_artifact::read_artifact_facts(&bytes).unwrap();
-        let contract = wasm_artifact::fork_contract::describe_facts_fork_contract_failures(&whole);
-        let forks = library["program"]["canFork"] == true;
-        assert_eq!(library["forkFailures"], if forks { json!(contract) } else { json!([]) }, "{name}");
+        assert_eq!(library["refusals"], json!(refusals(&whole, wasm_artifact::read_abi_version(&bytes))), "{name}");
         let program: Value = serde_json::from_str(&wasm_artifact::host_facts::judge(&bytes, None)).unwrap();
-        for key in ["ptrWidth", "abi", "grouped", "canFork", "loader", "suspendsContinuations", "imports",
-            "signatures", "functions"] {
+        for key in ["ptrWidth", "abi", "grouped", "canFork", "loader", "suspendsContinuations", "resumesOnDemand",
+            "imports", "signatures", "functions"] {
             assert_eq!(library["program"][key], program[key], "{name}: {key}");
         }
         assert_eq!(library["exports"].as_array().unwrap().len(), whole.export_descriptors.len(), "{name}");
