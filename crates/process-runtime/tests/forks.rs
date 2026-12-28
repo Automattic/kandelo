@@ -216,6 +216,53 @@ fn a_stack_may_be_deeper_than_a_chunk_of_memory_or_of_the_order() {
     }
 }
 
+#[test]
+fn a_frame_and_a_record_may_be_larger_than_a_chunk_of_memory() {
+    const FRAME: u64 = 90_000;
+    const RECORD: u64 = 70_000;
+    let pattern = |bytes: u64| (0..bytes).map(|at| (at * 31 + 5) as u8).collect::<Vec<_>>();
+    for width in WIDTHS {
+        let modules = [replaying(0)];
+        let mut host = Host::new(width);
+        let mut forks = host.thread(&modules);
+        forks.begin(Operation::Save).unwrap();
+        let mut answer = 0;
+        loop {
+            match forks.step(&mut host.memory, answer).unwrap() {
+                Step::Done => break,
+                Step::AddRecords => {
+                    let at = forks.reserve_record(&mut host.memory, Kind::ImportedGlobals, 0, 2, RECORD).unwrap();
+                    host.memory.store(at, &pattern(RECORD));
+                    forks.commit_record(&mut host.memory, at).unwrap();
+                    answer = 0;
+                }
+                step => answer = host.perform(&mut forks, step).unwrap(),
+            }
+        }
+        host.save(&mut forks, 0, 1, 24);
+        let frame = forks.reserve_frame(&mut host.memory, 0, FRAME).unwrap() & !1;
+        host.memory.store(frame, &pattern(FRAME));
+        forks.commit_frame(&mut host.memory, 0, frame).unwrap();
+
+        host.run(&mut forks, Operation::Seal).unwrap();
+
+        let mut child = Host { memory: host.memory.clone(), ..Host::new(width) };
+        let mut its = child.thread(&modules);
+        child.run(&mut its, Operation::ResumeChild { stack: stack(&host), own: None }).unwrap();
+        for (host, forks) in [(&child, &mut its), (&host, &mut forks)] {
+            let record = forks.find_record(&host.memory, Kind::ImportedGlobals, 0, 2, 0).unwrap();
+            assert_eq!(host.memory.bytes[record as usize..][..RECORD as usize], pattern(RECORD));
+        }
+        let frame = its.replay_frame(&child.memory, 0, FRAME, true).unwrap();
+        assert_eq!(child.memory.bytes[frame as usize..][..FRAME as usize], pattern(FRAME));
+        assert_eq!(its.next_frame(&child.memory).unwrap(), Some((0, 1)));
+        its.replay_frame(&child.memory, 0, 24, true).unwrap();
+        child.run(&mut its, Operation::Finish).unwrap();
+        host.run(&mut forks, Operation::Cancel).unwrap();
+        assert!(child.memory.mapped.is_empty() && host.memory.mapped.is_empty());
+    }
+}
+
 /// Wherever memory runs out, a fork fails without a trace, and what was saved
 /// can be resumed.
 #[test]
