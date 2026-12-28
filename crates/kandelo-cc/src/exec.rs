@@ -1,7 +1,7 @@
 //! Running the compiler and its tools.
 
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 
 pub struct RunResult {
     pub stdout: String,
@@ -9,6 +9,46 @@ pub struct RunResult {
     /// 0 on success; nonzero when the program failed, could not start, or
     /// was killed by a signal.
     pub exit_code: i32,
+}
+
+/// What to say when `cmd` was killed by a signal, or None when it ended itself.
+///
+/// WHY: a killed compiler prints nothing, so a build log showed only that a
+/// compile failed. Most often the system stops a large one for want of memory.
+fn killed(cmd: &str, status: ExitStatus) -> Option<String> {
+    #[cfg(unix)]
+    if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
+        const SIGKILL: i32 = 9;
+        let name = Path::new(cmd)
+            .file_name()
+            .map_or(cmd.into(), |name| name.to_string_lossy());
+        let memory = if signal == SIGKILL {
+            "; the system may have run out of memory"
+        } else {
+            ""
+        };
+        return Some(format!("{name}: killed by signal {signal}{memory}\n"));
+    }
+    None
+}
+
+/// The exit status of a program that has this process's standard error, after
+/// saying so there if it was killed.
+pub fn exit_code(cmd: &str, status: ExitStatus) -> i32 {
+    if let Some(message) = killed(cmd, status) {
+        eprint!("{message}");
+    }
+    status.code().unwrap_or(1)
+}
+
+fn captured(cmd: &str, output: std::process::Output) -> RunResult {
+    let mut stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+    stderr.extend(killed(cmd, output.status));
+    RunResult {
+        stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+        stderr,
+        exit_code: output.status.code().unwrap_or(1),
+    }
 }
 
 /// Run `cmd`, capturing its output.
@@ -32,11 +72,7 @@ pub fn run_without_env(
         command.current_dir(cwd);
     }
     match command.output() {
-        Ok(output) => RunResult {
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-            exit_code: output.status.code().unwrap_or(1),
-        },
+        Ok(output) => captured(cmd, output),
         Err(_) => RunResult {
             stdout: String::new(),
             stderr: String::new(),
@@ -47,7 +83,10 @@ pub fn run_without_env(
 
 /// A program started by `start`, running while the caller does other work.
 /// Dropping it unfinished stops the program: its output is no longer wanted.
-pub struct Started(Option<std::process::Child>);
+pub struct Started {
+    cmd: String,
+    child: Option<std::process::Child>,
+}
 
 /// Start `cmd` with its output captured, like `run`, without waiting for it.
 ///
@@ -55,26 +94,23 @@ pub struct Started(Option<std::process::Child>);
 /// one that fills its output pipe waits until it is finished, so a large
 /// output costs time, not correctness.
 pub fn start(cmd: &str, args: &[String]) -> Started {
-    Started(
-        Command::new(cmd)
+    Started {
+        cmd: cmd.into(),
+        child: Command::new(cmd)
             .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .ok(),
-    )
+    }
 }
 
 impl Started {
     /// Wait for the program; what `run` would have returned.
     pub fn finish(mut self) -> RunResult {
-        match self.0.take().map(std::process::Child::wait_with_output) {
-            Some(Ok(output)) => RunResult {
-                stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-                exit_code: output.status.code().unwrap_or(1),
-            },
+        match self.child.take().map(std::process::Child::wait_with_output) {
+            Some(Ok(output)) => captured(&self.cmd, output),
             _ => RunResult {
                 stdout: String::new(),
                 stderr: String::new(),
@@ -86,7 +122,7 @@ impl Started {
 
 impl Drop for Started {
     fn drop(&mut self) {
-        if let Some(mut child) = self.0.take() {
+        if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
         }
@@ -120,7 +156,7 @@ pub fn run_passthrough_capturing_stderr(cmd: &str, args: &[String]) -> (i32, Str
         }
     }
     let code = match child.wait() {
-        Ok(status) => status.code().unwrap_or(1),
+        Ok(status) => exit_code(cmd, status),
         Err(_) => 1,
     };
     (code, String::from_utf8_lossy(&captured).into_owned())
@@ -130,7 +166,7 @@ pub fn run_passthrough_capturing_stderr(cmd: &str, args: &[String]) -> (i32, Str
 /// when it could not start.
 pub fn run_passthrough(cmd: &str, args: &[String]) -> i32 {
     match Command::new(cmd).args(args).status() {
-        Ok(status) => status.code().unwrap_or(1),
+        Ok(status) => exit_code(cmd, status),
         Err(_) => 127,
     }
 }
@@ -138,6 +174,27 @@ pub fn run_passthrough(cmd: &str, args: &[String]) -> i32 {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn says_that_a_program_was_killed() {
+        let kill = |signal: &str| {
+            [
+                "-c".to_string(),
+                format!("echo before >&2; kill -{signal} $$"),
+            ]
+        };
+        let result = run("/bin/sh", &kill("KILL"), None);
+        assert_eq!(result.exit_code, 1);
+        assert_eq!(
+            result.stderr,
+            "before\nsh: killed by signal 9; the system may have run out of memory\n"
+        );
+        let result = start("/bin/sh", &kill("TERM")).finish();
+        assert_eq!(
+            (result.exit_code, &*result.stderr),
+            (1, "before\nsh: killed by signal 15\n")
+        );
+    }
     use std::time::{Duration, Instant};
 
     fn sh(script: &str) -> Started {
