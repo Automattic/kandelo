@@ -6,9 +6,11 @@ import { join } from "node:path";
 import { ownedBrowserStorageRoot, removeBrowserStorageRoot, removeNewWritableStreams,
   removeTreeBestEffort, runTemporaryDirectory, webkitBrowsersRunning, webkitTemporaryDirectory,
   writableStreamFiles } from "./playwright-storage";
+import { setup as prepareSharedMemoryTool } from "../../host/test/shared-memory-tool-setup";
 
 export default function setup() {
   execFileSync("python3", [fileURLToPath(new URL("../../scripts/build-program-baseline.py", import.meta.url))], { stdio: "inherit" });
+  prepareSharedMemoryTool();
   return prepareBrowserStorage();
 }
 
