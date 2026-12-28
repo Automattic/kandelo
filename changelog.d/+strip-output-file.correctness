@@ -1,0 +1,1 @@
+**`wasm32posix-strip -o FILE` writes FILE.** The command removes nothing, because the linker decides what a WebAssembly module keeps, but it also ignored `-o` and still reported success, so a build that strips into a new file found nothing there. It now copies the module, and fails when it can't.
