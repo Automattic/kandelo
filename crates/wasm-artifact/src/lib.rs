@@ -3,50 +3,41 @@
 //!
 //! # Why this crate exists
 //!
-//! The question *may this artifact run under this kernel?* has more than one
-//! reader in this repository:
+//! *May this artifact run under this kernel?* is asked by the kernel before
+//! `exec` (`crates/runtime-core/src/exec_target.rs`), by the image builder
+//! (`crates/runtime-core/src/image_policy.rs`), by the package tools
+//! (`crates/artifact-resolver`, `cargo xtask artifact-policy`), and by a
+//! JavaScript host for a program that it has as bytes. Several readers of one
+//! format drift: an artifact can then pass the gate that ran and fail the one
+//! that did not. So this crate is `no_std + alloc`, and answers all of them.
+//! JavaScript reaches it as a Wasm module that the kernel carries
+//! (`module_abi.rs`, [`host_facts`]).
 //!
-//! 1. `host/src/constants.ts`, a hand-rolled WebAssembly binary reader plus the
-//!    complete fork-artifact contract, running in JavaScript on every `exec`;
-//! 2. `tools/xtask/src/build_deps.rs`, a native partial re-implementation used
-//!    at build and publish time;
-//! 3. `crates/fork-instrument/src/contract_inventory.rs`, a wasmparser-based
-//!    counter used by the instrumenter's own guards.
-//!
-//! Several readers of one format drift: the TypeScript validates descriptor
-//! bytes the other two never look at, while the native pair checks memory
-//! pointer-width agreement the TypeScript reaches only through a different
-//! path. An artifact can therefore pass the gate that ran and fail the one
-//! that did not.
-//!
-//! This crate is `no_std + alloc`, so one judgement can run inside the wasm32
-//! kernel and in native tooling alike. Its consumers in this tree are the
-//! kernel's exec admission (`crates/runtime-core/src/exec_target.rs`), the
-//! image-build policy (`crates/runtime-core/src/image_policy.rs`, reached by
-//! the kernel and by `crates/kandelo-image-module`) and `cargo xtask
-//! artifact-policy`; the three readers above still keep their own code.
+//! Two readers are left beside it: `host/src/constants.ts` judges shared
+//! libraries for the dynamic linker, and
+//! `crates/fork-instrument/src/contract_inventory.rs` counts for the
+//! instrumenter's own guards.
 //!
 //! # The fork-artifact contract
 //!
 //! [`fork_contract`] judges the `wpk_fork` descriptor formats and their
-//! cross-module invariants. It is a port of the validator in
-//! `host/src/constants.ts`, which stays the authority the hosts use until
-//! they switch to this crate (campaign F3 of the Rust port). Until then
-//! `host/test/artifact-policy-parity.test.ts` requires both to report the same
-//! failures. [`ArtifactPolicy::fork_contract`] opts a policy into the check;
-//! the existing kernel callers leave it off.
+//! cross-module invariants. `host/test/artifact-policy-parity.test.ts` keeps
+//! the dynamic linker's copy in agreement with it.
 
 #![cfg_attr(any(target_arch = "wasm32", target_arch = "wasm64"), no_std)]
 
 extern crate alloc;
 
 mod abi_contract;
+pub mod condense;
 pub use abi_contract::stamp as stamp_abi_contract;
 
 pub mod facts;
 pub mod fork_contract;
 #[cfg(feature = "grouped-memory")]
 pub mod grouped_memory;
+pub mod host_facts;
+pub mod host_imports;
 pub mod launch_facts;
 pub mod original_program;
 pub mod policy;

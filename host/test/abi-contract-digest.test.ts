@@ -1,15 +1,13 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect } from "vitest";
 import {
   ABI_CONTRACT_SECTION,
-  describeWasmArtifactPolicyFailures,
   readWasmCustomSectionPayload,
 } from "../src/constants";
 
 // ---------------------------------------------------------------------------
 // Minimal wasm builder: a module exporting `__abi_version` returning `abi`,
 // with an optional `kandelo.abi.contract` 32-byte custom section. Self-
-// contained so the ABI-contract-digest gate is tested independently of any
-// built binary.
+// contained so the reader is tested independently of any built binary.
 // ---------------------------------------------------------------------------
 
 function uleb128(n: number): number[] {
@@ -88,56 +86,5 @@ describe("readWasmCustomSectionPayload", () => {
   it("returns null when the section is absent", () => {
     const wasm = buildAbiModule({ abi: 44 });
     expect(readWasmCustomSectionPayload(wasm, ABI_CONTRACT_SECTION)).toBeNull();
-  });
-});
-
-describe("describeWasmArtifactPolicyFailures ABI-contract-digest gate", () => {
-  beforeEach(() => {
-    vi.restoreAllMocks();
-  });
-
-  it("REJECTS a mismatched contract digest EVEN WHEN the ABI numbers match", () => {
-    const kernelDigest = digestOf(0x11);
-    const guestDigest = digestOf(0x22); // different snapshot, SAME abi number
-    const wasm = buildAbiModule({ abi: 44, contractDigest: guestDigest });
-    const failures = describeWasmArtifactPolicyFailures(wasm, {
-      expectedAbi: 44,
-      expectedAbiContractDigest: kernelDigest,
-    });
-    expect(failures.some((f) => f.includes("ABI contract digest mismatch"))).toBe(true);
-    // The ABI number itself matched, so the number check contributes nothing.
-    expect(failures.some((f) => f.startsWith("ABI 44, expected"))).toBe(false);
-  });
-
-  it("ACCEPTS a matching contract digest", () => {
-    const digest = digestOf(0x33);
-    const wasm = buildAbiModule({ abi: 44, contractDigest: digest });
-    const failures = describeWasmArtifactPolicyFailures(wasm, {
-      expectedAbi: 44,
-      expectedAbiContractDigest: digest,
-    });
-    expect(failures).toEqual([]);
-  });
-
-  it("WARNS (does not fail) for an UNSTAMPED legacy guest", () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const wasm = buildAbiModule({ abi: 44 }); // no contract section
-    const failures = describeWasmArtifactPolicyFailures(wasm, {
-      expectedAbi: 44,
-      expectedAbiContractDigest: digestOf(0x44),
-    });
-    expect(failures.some((f) => f.includes("ABI contract digest"))).toBe(false);
-    expect(failures).toEqual([]);
-    // The warning is emitted at most once per worker process; if this is the
-    // first unstamped guest observed in this process it fires here.
-    if (warn.mock.calls.length > 0) {
-      expect(String(warn.mock.calls[0]?.[0])).toContain("kandelo.abi.contract");
-    }
-  });
-
-  it("does not gate on the digest when no expected digest is supplied", () => {
-    const wasm = buildAbiModule({ abi: 44, contractDigest: digestOf(0x99) });
-    const failures = describeWasmArtifactPolicyFailures(wasm, { expectedAbi: 44 });
-    expect(failures).toEqual([]);
   });
 });

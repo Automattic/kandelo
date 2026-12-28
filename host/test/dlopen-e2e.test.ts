@@ -100,6 +100,39 @@ describe.skipIf(!hasSysroot || !hasKernel || !hasCompiler())("dlopen end-to-end"
     expect(result.stderr).toBe("");
   });
 
+  it("loads a library whose env imports only its program provides", { timeout: 30_000 }, async () => {
+    // A program that imports what no host provides is refused before it
+    // starts. That rule must not ask the same of what the program loads.
+    const soPath = buildSharedLib(
+      "int from_program(int); int call_program(int value) { return from_program(value) + 1; }", "libasks");
+    expect(WebAssembly.Module.imports(new WebAssembly.Module(new Uint8Array(readFileSync(soPath)))))
+      .toContainEqual({ module: "env", name: "from_program", kind: "function" });
+    const wasmPath = buildMainProgram(
+      `
+      #include <dlfcn.h>
+      #include <stdio.h>
+      __attribute__((used, visibility("default"))) int from_program(int value) { return value * 2; }
+      int main(int argc, char **argv) {
+        void *lib = dlopen(argv[1], RTLD_NOW);
+        if (!lib) { puts(dlerror()); return 1; }
+        int (*call)(int) = (int (*)(int))dlsym(lib, "call_program");
+        if (!call) return 2;
+        printf("answer=%d\\n", call(20));
+        return 0;
+      }
+      `,
+      "test-dlopen-asks-program", ["-Wl,--export-dynamic"]);
+    const result = await runCentralizedProgram({
+      programPath: wasmPath,
+      argv: ["test-dlopen-asks-program", "/libasks.so"],
+      execPrograms: new Map([["/libasks.so", soPath]]),
+      timeout: 10_000,
+      useDefaultRootfs: false,
+    });
+    expect(result.stdout, result.stderr).toBe("answer=41\n");
+    expect(result.exitCode).toBe(0);
+  });
+
   it("loads a shared library and calls its functions via dlopen/dlsym", { timeout: 30_000 }, async () => {
     // Build the shared library
     const soPath = buildSharedLib(

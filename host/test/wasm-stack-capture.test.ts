@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { captureWasmStackText, createStackCaptureImport, parseWasmStack } from "../src/wasm-stack-capture";
 import { describeProgramExtensionFailures } from "../src/program-extensions";
-import { describeWasmArtifactPolicyFailures, readWasmFunctionImports, readWasmImportDescriptors } from "../src/constants";
+import { artifactPolicyFailures } from "./support/artifact-policy";
+import { readWasmFunctionImports, readWasmImportDescriptors } from "../src/constants";
 import * as wire from "../src/generated/program-extensions";
 import { sha256 } from "@noble/hashes/sha2.js";
 const repo = resolve(import.meta.dirname, "../..");
@@ -74,7 +75,7 @@ describe("versioned stack capture", () => {
   it("requires supported versions and exact pointer-sensitive signatures", () => {
     const imports = readWasmImportDescriptors(bytes), functions = readWasmFunctionImports(bytes);
     expect(describeProgramExtensionFailures(imports, functions, [4])).toEqual([]);
-    expect(describeWasmArtifactPolicyFailures(bytes)).toEqual([]);
+    expect(artifactPolicyFailures(bytes)).toEqual([]);
     expect(describeProgramExtensionFailures(imports, functions, [4], new Set())).not.toEqual([]);
     expect(describeProgramExtensionFailures(imports, functions, [8])).not.toEqual([]);
     expect(describeProgramExtensionFailures(imports.map(entry => entry.module === wire.STACK_MODULE ? { ...entry, module: "kandelo.stack.v3" } : entry), functions, [4])).not.toEqual([]);
@@ -266,7 +267,7 @@ describe("stack capture version 2", () => {
       (func $outer (export "run") (param i32) (result i32) local.get 0 call $inner))`);
     execFileSync("wat2wasm", ["--debug-names", source, "-o", output]);
     const bytes = Uint8Array.from(readFileSync(output)).buffer;
-    expect(describeWasmArtifactPolicyFailures(bytes)).toEqual([]);
+    expect(artifactPolicyFailures(bytes)).toEqual([]);
     const memory = new WebAssembly.Memory({ initial: 1 });
     const capture = createStackCaptureImport(memory, 4, bytes, () => true, captureWasmStackText, 2);
     const { instance } = await WebAssembly.instantiate(bytes, { env: { memory }, [wire.STACK2_MODULE]: { [wire.STACK2_IMPORT]: capture } });

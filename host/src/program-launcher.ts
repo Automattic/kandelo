@@ -35,6 +35,7 @@ import type { ProcessLayout, ProcessMemoryLimits } from "./process-layout";
 import { addressSpaceOf, type createProcessLifecycle, type ProcessGenerationOwnership } from "./process-lifecycle";
 import { processMetadataText, type ProcessMetadataEntry } from "./process-metadata-entry";
 import type { ProgramDriver } from "./program-driver";
+import { programFacts, sharedProgramFacts } from "./program-facts";
 import type { ProgramRecord } from "./program-records";
 import type { ThreadWorkers } from "./thread-workers";
 import { hostProcessFailureExitStatus } from "./trap-signals";
@@ -340,9 +341,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
       channelOffset,
       secureExec,
       ptrWidth,
-      kernelAbiVersion: kernel.getKernelAbiVersion(),
-      kernelAbiContractDigest: kernel.getKernelAbiContractDigest() ?? undefined,
-      programArtifactPolicy: kernel.programArtifactPolicy(programModule, programBytes, place !== undefined),
+      programFacts: sharedProgramFacts(programModule),
       ...(start.init.isForkChild || place ? {} : { statLeaseBinding: kernel.createStatLeaseBinding(pid, memory, ptrWidth, programModule) }),
       ...start.init,
     } as CentralizedWorkerInitMessage;
@@ -497,8 +496,8 @@ export class ProgramLauncher<Image extends LaunchedImage> {
   async #readyBytes(
     pid: number, { bytes, module }: { bytes: SharedArrayBuffer; module: WebAssembly.Module }, { argv, env, limits }: FirstProgram,
   ): Promise<FirstLaunch> {
-    const host = this.#host, kernel = this.#kernel;
-    const group = await byteLaunchMemoryGroup(kernel, pid, host.grouped()?.accepts(module) ?? false) ?? 0;
+    const kernel = this.#kernel;
+    const group = await byteLaunchMemoryGroup(kernel, pid, programFacts(module).grouped) ?? 0;
     await this.#attach(pid, bytes, argv);
     const fresh = group === 0
       ? await this.#makeMemory(pid, "spawn", await this.#layout(pid, limits), argv)
@@ -515,13 +514,19 @@ export class ProgramLauncher<Image extends LaunchedImage> {
   async #compile(program: ArrayBuffer): Promise<{ bytes: SharedArrayBuffer; module: WebAssembly.Module }> {
     if (!isWasmModuleBytes(program)) throw new ProgramRefusedError("ENOEXEC: program is not a WebAssembly module");
     const { wasmModules } = this.#kernel;
+    let module;
     try {
-      const module = await wasmModules.programModule(program);
-      return { bytes: wasmModules.sharedProgramImage(program), module };
+      module = await wasmModules.programModule(program);
     } catch (error) {
       if (!(error instanceof WebAssembly.CompileError)) throw error;
       throw new ProgramRefusedError(`ENOEXEC: program failed WebAssembly compilation: ${error.message}`);
     }
+    // The kernel judges a file by the same rules. It never sees these bytes.
+    const { failures } = programFacts(module);
+    if (failures.length > 0) {
+      throw new ProgramRefusedError(`ENOEXEC: refusing unsafe program artifact before execution: ${failures.join("; ")}`);
+    }
+    return { bytes: wasmModules.sharedProgramImage(program), module };
   }
 
   /**

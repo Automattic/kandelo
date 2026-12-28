@@ -10,8 +10,18 @@ publish = false
 name = "wasm_artifact"
 crate-type = ["rlib"]
 
+# The reader as a Wasm module for the JavaScript hosts. The kernel builds and
+# embeds it (crates/kernel/build/private_module.rs).
+[[bin]]
+name = "wasm-artifact-module"
+path = "src/module_abi.rs"
+required-features = ["standalone"]
+test = false
+bench = false
+
 [features]
 grouped-memory = ["dep:serde", "dep:serde_json"]
+standalone = ["grouped-memory", "dep:dlmalloc", "dep:wasm-posix-shared"]
 
 [dependencies]
 serde = { version = "1", default-features = false, features = ["alloc", "derive"], optional = true }
@@ -32,6 +42,11 @@ wasm-posix-program-abi = { path = "../program-abi" }
 # to exist today, and a maintained spec parser is how that stays true as the
 # GC, exception-handling and memory64 proposals move.
 wasmparser = { version = "0.247", default-features = false }
+
+wasm-posix-shared = { path = "../shared", optional = true }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+dlmalloc = { version = "0.2.14", default-features = false, optional = true }
 
 [dev-dependencies]
 # Test modules are written as WAT so the input to a walker test is readable as

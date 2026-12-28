@@ -9,27 +9,9 @@ import type { ProcessImportFailures } from './process-import-failure';
 import { trapProcessWorker } from './process-trap';
 import { WorkerChannelIPC, type GroupedWorkerWait32 } from './worker-channel-ipc';
 import type { ProgramBytes } from './program-bytes';
-import { wasmModuleImports } from './wasm-module-reflection';
+import type { ProgramFacts } from './program-facts';
 
 function fail(message: string): never { throw new MemoryGroupProtocolFault(message); }
-
-/** Refuse implicit guest execution before thread patching can remove evidence. */
-export function assertDeferredGroupedStart(programBytes: ProgramBytes): void {
-    // Engines do not reflect the start section. Walk validated section lengths
-    // so forged/stale metadata cannot run a start before replica binding.
-    const bytes = new Uint8Array(programBytes);
-    let offset = 8;
-    while (offset < bytes.length) {
-      const id = bytes[offset++]!; let length = 0, shift = 0, byte: number;
-      do {
-        if (offset >= bytes.length || shift > 28) return fail('Malformed grouped Wasm section');
-        byte = bytes[offset++]!; length += (byte & 127) * 2 ** shift; shift += 7;
-      } while (byte & 128);
-      if (length > bytes.length - offset) return fail('Malformed grouped Wasm section extent');
-      if (id === 8) return fail('Grouped program must defer its start until replica binding');
-      offset += length;
-    }
- }
 
 /** Worker-local execution binding reconstructed only from the launch owner's
  * authenticated parent transport. This object neither admits tasks nor
@@ -115,35 +97,12 @@ export class GroupedWorkerRuntime {
     return Atomics.load(new Int32Array(this.backing.buffer,
       this.descriptor.replica + G.MEMORY_GROUP_REPLICA_RUN, 1), 0) === 0;
   }
-  validate(module: WebAssembly.Module, programBytes: ProgramBytes, pid: number, tid: number): void {
+  /** The kernel has judged the program and its layout before the launch. */
+  validate(module: WebAssembly.Module, facts: ProgramFacts, pid: number, tid: number): void {
     if (this.bound || this.validatedModule || !this.backing) return fail('Grouped Worker module cannot be rebound');
-    const d = this.descriptor;
-    if (d.receipt.pid !== pid || d.receipt.tid !== tid) return fail('Grouped Worker task identity disagrees with its receipt');
-    const sections = WebAssembly.Module.customSections(module, G.MEMORY_GROUP_SECTION);
-    if (sections.length !== 1 || sections[0]!.byteLength > 4096) return fail('Missing or oversized grouped artifact declaration');
-    let metadata: Record<string, unknown>;
-    try { metadata = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(sections[0]!)); }
-    catch { return fail('Invalid grouped artifact declaration'); }
-    if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)
-        || metadata.version !== G.MEMORY_GROUP_VERSION || metadata.layout !== G.MEMORY_GROUP_LAYOUT
-        || metadata.threadAttach !== 2 || metadata.cooperativeStop !== 3 || metadata.executionBarrier !== 1
-        || metadata.orderedWaitQueue !== 2 || metadata.kernelGrowth !== G.MEMORY_GROUP_GROWTH_VERSION || metadata.accessProfile !== 'outlined'
-        || !Number.isSafeInteger(metadata.initialPages) || (metadata.initialPages as number) < 0
-        || (metadata.initialPages as number) > this.source.byteLength / G.MEMORY_GROUP_PAGE_BYTES
-        || !Number.isSafeInteger(metadata.maximumPages) || (metadata.maximumPages as number) > 65536
-        || (metadata.maximumPages as number) < d.maximumVirtualPages
-        || typeof metadata.sourceSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(metadata.sourceSha256)
-        || typeof metadata.helpersSha256 !== 'string' || !/^[a-f0-9]{64}$/.test(metadata.helpersSha256)) {
-      return fail('Incompatible grouped artifact layout or virtual limits');
-    }
-    const memories = wasmModuleImports(module).filter(entry => entry.kind === 'memory');
-    if (memories.length !== 1 || memories[0]!.module !== G.MEMORY_GROUP_MODULE
-        || memories[0]!.name !== G.MEMORY_GROUP_IMPORT) return fail('Grouped program must import only its versioned physical memory');
-    const growth = wasmModuleImports(module).filter(entry => entry.module === G.MEMORY_GROUP_GROWTH_MODULE);
-    if (growth.length !== 1 || growth[0]!.name !== G.MEMORY_GROUP_GROWTH_IMPORT || growth[0]!.kind !== 'function') {
-      return fail('Grouped program must request kernel-owned private growth');
-    }
-    assertDeferredGroupedStart(programBytes);
+    const { receipt } = this.descriptor;
+    if (receipt.pid !== pid || receipt.tid !== tid) return fail('Grouped Worker task identity disagrees with its receipt');
+    if (!facts.grouped) return fail('The program was not built for a memory group');
     this.validatedModule = module;
   }
   imports(

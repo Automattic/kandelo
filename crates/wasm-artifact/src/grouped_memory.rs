@@ -12,8 +12,7 @@ use wasm_posix_program_abi::program_extensions::{
 use wasmparser::{Parser, Payload, TypeRef};
 
 const LIMIT: usize = 4096;
-/// Every implemented extension plus the two grouped-memory modules, as the
-/// host's `GROUPED_WORKER_EXTENSIONS` composes them. A grouped executable is
+/// Every implemented extension plus the two grouped-memory modules. A grouped executable is
 /// fork-instrumented like any program, so it may require
 /// `kandelo.fork-tables.v1`.
 fn supported_extensions() -> Vec<&'static str> {

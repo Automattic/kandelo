@@ -8,11 +8,10 @@
 //! dynamic linker and the package publisher must therefore check the module's
 //! memory, descriptors and function types together, before the artifact runs.
 //!
-//! This is a port of the validator in `host/src/constants.ts`. Until the hosts
-//! switch to this crate (campaign F3 in the Rust port plan), both run, and
-//! `host/test/artifact-policy-parity.test.ts` requires them to report the same
-//! failures, in the same order and with the same text, for every artifact the
-//! TypeScript tests build.
+//! The dynamic linker still judges libraries with a copy of this in
+//! `host/src/constants.ts`. `host/test/artifact-policy-parity.test.ts` requires
+//! both to report the same failures, in the same order and with the same text,
+//! for every artifact the TypeScript tests build.
 //!
 //! "ABI 43" in the messages names the contract format: the epoch that
 //! introduced activation-state-safe fork artifacts. It is not the running

@@ -3,23 +3,23 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import {
-  describeWasmArtifactPolicyFailures,
-  describeWasmForkArtifactContractFailures,
-} from "../host/src/constants";
+import { join, resolve } from "node:path";
+import { prepareRuntimeMetadataXtask } from "./package-runtime-file";
 import createGcStore from "../crates/fork-instrument/tests/fixtures/gc_recipe_host.mjs";
 import createTableJournal from "../crates/fork-instrument/tests/fixtures/table_record_host.cjs";
 
 const bytes = readFileSync(process.argv[2]);
 const module = new WebAssembly.Module(bytes);
 const contractOnly = process.argv[3] === "--contract-only";
-assert.deepEqual(
-  contractOnly
-    ? describeWasmArtifactPolicyFailures(Uint8Array.from(bytes).buffer)
-    : describeWasmForkArtifactContractFailures(Uint8Array.from(bytes).buffer),
-  [],
-);
+const repoRoot = join(import.meta.dirname, "..");
+const [verdict] = JSON.parse(execFileSync(
+  prepareRuntimeMetadataXtask(repoRoot), ["artifact-policy", "--requests", "-"],
+  {
+    cwd: repoRoot, encoding: "utf8",
+    input: JSON.stringify([{ path: resolve(process.argv[2]!), mode: contractOnly ? "inspect" : "contract" }]),
+  },
+));
+assert.deepEqual(verdict.failures, []);
 // Package programs need the full kernel and VFS to execute. This mode checks
 // compilation and the production artifact contract without invoking a guest.
 if (contractOnly) {

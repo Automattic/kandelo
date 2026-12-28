@@ -26,7 +26,7 @@ import { LOADER3_LIBRARY_PATH } from "./generated/program-extensions";
 import { createLibraryImage, libraryFacts, type LibraryImage } from "./library-image";
 import { releaseBytes, type ProgramBytes } from "./program-bytes";
 import { sharedMemoryProgramPath } from "./shared-memory-program";
-import { programLoaderVersion } from "./program-extensions";
+import { programFacts } from "./program-facts";
 import { WasmModuleCache } from "./wasm-module-cache";
 import type { WorkerToHostMessage } from "./worker-protocol";
 
@@ -102,7 +102,7 @@ export class SharedLibraries {
 
   /** Have the libraries `program` was linked against, and theirs, compiled. */
   async prepare(program: WebAssembly.Module, bytes: ProgramBytes, grouped = false): Promise<void> {
-    if (programLoaderVersion(program) !== 3) return;
+    if (programFacts(program).loader !== 3) return;
     let needed = this.#needed.get(program);
     if (!needed) this.#needed.set(program, needed = decodeDynamicLibraries(new Uint8Array(bytes)));
     const queue = needed.map((name) => ({ name, beside: "" }));
@@ -202,7 +202,7 @@ export class SharedLibraries {
    * it will load is not known yet, so it gets all of them.
    */
   forProgram(program: WebAssembly.Module, grouped = false): readonly LibraryImage[] {
-    if (programLoaderVersion(program) !== 3) return [];
+    if (programFacts(program).loader !== 3) return [];
     return (grouped ? this.#grouped : this.#ordinary).all();
   }
 

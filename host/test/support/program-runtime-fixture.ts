@@ -1,5 +1,5 @@
 import { vi } from "vitest";
-import { ABI_VERSION, PROCESS_FORK_MODE_FORK, PROCESS_FORK_MODE_VFORK, PROGRAM_CONTROL } from "../../src/generated/abi";
+import { PROCESS_FORK_MODE_FORK, PROCESS_FORK_MODE_VFORK, PROGRAM_CONTROL } from "../../src/generated/abi";
 import type { CentralizedKernelWorker } from "../../src/kernel-worker";
 import type { PreparedProgram } from "../../src/exec-target";
 import type { ProcessLayout } from "../../src/process-layout";
@@ -12,6 +12,7 @@ import { MockWorkerHandle, type WorkerHandle } from "../../src/worker-adapter";
 import type { CentralizedWorkerInitMessage } from "../../src/worker-protocol";
 import { grantedMemories } from "./granted-memories";
 import { decidingKernel } from "./program-driver-fixture";
+import { bindPlainProgramFacts } from "./program-facts";
 import { kernelSyscallSubmitModules } from "./syscall-submit-module";
 
 const PAGE = 65536;
@@ -20,7 +21,7 @@ const ESRCH = 3;
 const CHANNEL = 2 * PAGE;
 const programBytes = new Uint8Array(new SharedArrayBuffer(8));
 programBytes.set([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]);
-const programModule = new WebAssembly.Module(programBytes.slice());
+const programModule = bindPlainProgramFacts(new WebAssembly.Module(programBytes.slice()));
 const syscallSubmit = await kernelSyscallSubmitModules();
 
 /** Whether the kernel lets a prepared Worker run. */
@@ -116,14 +117,11 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
         ? { slot: { address: 0, prefixBytes: 32, scratchBytes: 0 } } : {}),
     }),
     processSecureExec: () => false,
-    getKernelAbiVersion: () => ABI_VERSION,
-    getKernelAbiContractDigest: () => null,
     syscallSubmitModules: () => syscallSubmit,
     wasiModule: () => undefined,
     forkResumeStatus: () => new SharedArrayBuffer(4),
     forkResumeModules: () => undefined,
     retirementChecksModule: () => undefined,
-    programArtifactPolicy: () => undefined,
     failIfDirectWorkerHeldLock: () => false,
     getWorkerRealtimeClock: () => undefined,
     createStatLeaseBinding: () => undefined,

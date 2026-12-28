@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { readWasmFunctionImports, readWasmImportDescriptors } from "../src/constants";
 import { readForkInstrumentCapabilityClaim } from "../src/dylink";
-import { describeProgramExtensionFailures, resumesContinuationsAlone } from "../src/program-extensions";
+import { describeProgramExtensionFailures } from "../src/program-extensions";
 import {
   WPK_FORK_CAP_ACTIVATION_STATE_SAFE,
   WPK_FORK_CAP_ON_DEMAND_RESUME,
@@ -175,17 +175,6 @@ describe("continuation resume beside other resume interfaces", () => {
     expect(failures([...v1!, ...v2!]).join("\n")).toContain("mixes");
     expect(failures([...v1!, ...v3!]).join("\n")).toContain("mixes");
     expect(failures([...v2!, ...v3!]).join("\n")).toContain("mixes");
-  });
-
-  it("generates code for a program that cannot fork through any version", () => {
-    const alone = (functions: FunctionImport[]) =>
-      resumesContinuationsAlone(new WebAssembly.Module(encode(functions)));
-    expect(alone(v1!)).toBe(true);
-    expect(alone(v2!)).toBe(true);
-    expect(alone(v3!)).toBe(true);
-    expect(alone([...frameStorage(), ...v2!])).toBe(false);
-    expect(alone([...frameStorage(), ...v3!])).toBe(false);
-    expect(alone(frameStorage())).toBe(false);
   });
 });
 

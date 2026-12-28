@@ -1013,18 +1013,6 @@ fn system_call(
     })
 }
 
-/// The contents of the program's custom section `name`, if it has one.
-fn custom_section<'a>(program: &'a [u8], name: &str) -> Result<Option<&'a [u8]>> {
-    for payload in wasmparser::Parser::new(0).parse_all(program) {
-        if let wasmparser::Payload::CustomSection(section) = payload?
-            && section.name() == name
-        {
-            return Ok(Some(section.data()));
-        }
-    }
-    Ok(None)
-}
-
 fn link_process_objects(
     engine: &Engine,
     module: &Module,

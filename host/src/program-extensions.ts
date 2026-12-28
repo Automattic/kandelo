@@ -1,5 +1,4 @@
 /** Import namespaces are required interfaces, not optional metadata to ignore. */
-import { wasmModuleExports, wasmModuleImports } from "./wasm-module-reflection";
 import {
   CLOCK_IMPORT,
   CLOCK_MODULE,
@@ -50,7 +49,6 @@ import {
   CONTINUATION_RESUME3_MODULE,
   CONTINUATION_LIBRARY_FUNCTIONS,
   CONTINUATION_LIBRARY_GLOBALS,
-  CONTINUATION_LIBRARY_KIND,
   CONTINUATION_LIBRARY_MODULE,
   RESUME_MAP_DECLARATION,
   RESUME_MAP_FUNCTIONS,
@@ -179,16 +177,6 @@ function matchesTypedSignature(
     && same(actual.results, actual.resultTypes, expected.results);
 }
 
-/** Artifact policy for the explicitly selected shared-memory backend. */
-export const GROUPED_WORKER_EXTENSIONS: ReadonlySet<string> = new Set([
-  ...implemented, MEMORY_GROUP_MODULE, MEMORY_GROUP_GROWTH_MODULE,
-]);
-
-/** Whether an import names an extension function, from any module. */
-export function isProgramExtensionImportName(name: string): boolean {
-  return EXTENSION_IMPORT_NAMES.has(name);
-}
-
 /**
  * Whether a side module's function imports from `module` bind through
  * loader v2 rows: not `env`, not a `GOT.` relocation module and not a
@@ -204,52 +192,10 @@ export function isProvidedImportModule(module: string): boolean {
 /** A version of the process-owned loader interface (`kandelo.loader.v<N>`). */
 export type LoaderVersion = 1 | 2 | 3;
 
-/**
- * The process-owned loader version a program imports, or undefined when it
- * imports none. Admission refuses a program that imports two.
- */
-export function programLoaderVersion(module: WebAssembly.Module): LoaderVersion | undefined {
-  for (const entry of wasmModuleImports(module)) {
-    if (entry.kind !== "function") continue;
-    if (entry.module === LOADER3_MODULE && entry.name === LOADER3_IMPORT) return 3;
-    if (entry.module === LOADER2_MODULE && entry.name === LOADER2_IMPORT) return 2;
-    if (entry.module === LOADER_MODULE && entry.name === LOADER_IMPORT) return 1;
-  }
-  return undefined;
-}
-
 /** The versions that resume one saved function at a time. */
 const CONTINUATION_RESUME_BY_FUNCTION = [
   CONTINUATION_RESUME2_MODULE, CONTINUATION_RESUME3_MODULE,
 ] as const;
-
-/**
- * Whether the host generates the code that resumes the module's guest-local
- * continuations, and the module has no part in a fork
- * (`kandelo.continuation-resume.v1`, or a later version without
- * `kandelo.fork-resume.v1`).
- */
-export function resumesContinuationsAlone(module: WebAssembly.Module): boolean {
-  const modules = new Set(wasmModuleImports(module).map((entry) => entry.module));
-  return modules.has(CONTINUATION_RESUME_MODULE)
-    || (CONTINUATION_RESUME_BY_FUNCTION.some((version) => modules.has(version))
-      && !modules.has(FORK_RESUME_MODULE));
-}
-
-/**
- * Whether a program that loads side modules suspends guest-local continuations
- * (the SDK's fibers), with or without a fork path.
- *
- * A program built with `--resume replay` says so only by the capture kind it
- * exports, and one built before `kandelo.continuation-library.v1` not at all.
- */
-export function suspendsContinuations(module: WebAssembly.Module): boolean {
-  return wasmModuleImports(module).some((entry) =>
-    entry.module === CONTINUATION_RESUME_MODULE
-    || CONTINUATION_RESUME_BY_FUNCTION.some((version) => entry.module === version)
-    || (entry.module === FORK_RESUME_MODULE && entry.name === FORK_RESUME_CONTINUATION_SITES))
-    || wasmModuleExports(module).some((entry) => entry.name === CONTINUATION_LIBRARY_KIND);
-}
 
 export function describeProgramExtensionFailures(
   imports: readonly Import[],

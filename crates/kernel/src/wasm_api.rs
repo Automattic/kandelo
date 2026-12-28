@@ -1971,6 +1971,39 @@ pub extern "C" fn kernel_net_gateway_module32_len() -> u32 {
     NET_GATEWAY_MODULE32.len() as u32
 }
 
+/// The wasm32 reader of Wasm files (`crates/wasm-artifact`), built and checked
+/// by this crate's build script. A JavaScript host learns from it what it has
+/// to know of a program before it links it (`wasm_posix_shared::wasm_reader`).
+static WASM_READER_MODULE32: &[u8] = include_bytes!(env!("KANDELO_WASM_READER32_WASM"));
+
+/// Offset in kernel Wasm memory of the embedded reader of Wasm files.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_wasm_reader_module32_ptr() -> usize {
+    WASM_READER_MODULE32.as_ptr() as usize
+}
+
+/// Size in bytes of the embedded reader of Wasm files.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_wasm_reader_module32_len() -> u32 {
+    WASM_READER_MODULE32.len() as u32
+}
+
+/// Set the ABI contract that this kernel was built with, before the first
+/// program. A program built with another one is refused. The parts are its 32
+/// bytes in order, 8 in each, the first one lowest.
+///
+/// WHY the host tells it: the contract is stamped on the finished kernel file,
+/// so no code in it can know its own.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_set_program_contract(first: u64, second: u64, third: u64, fourth: u64) {
+    let _gkl = GklGuard::acquire();
+    let mut contract = [0; 32];
+    for (bytes, part) in contract.chunks_exact_mut(8).zip([first, second, third, fourth]) {
+        bytes.copy_from_slice(&part.to_le_bytes());
+    }
+    runtime_core::exec_target::set_program_contract(contract);
+}
+
 /// Allocate a scratch buffer from the kernel's own heap allocator.
 /// Returns the offset in kernel Wasm memory. The caller must ensure
 /// the buffer is not freed (it lives for the lifetime of the kernel).

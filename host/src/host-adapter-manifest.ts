@@ -146,12 +146,19 @@ const KERNEL_EMBEDDED_MODULES = {
     length: "kernel_net_gateway_module32_len",
     label: "network gateway module",
   },
+  /** crates/wasm-artifact: reads and judges Wasm files. */
+  wasmReader: {
+    pointer: "kernel_wasm_reader_module32_ptr",
+    length: "kernel_wasm_reader_module32_len",
+    label: "Wasm reader module",
+  },
 } as const;
 
 /**
  * Copy a Wasm module the kernel embeds out of kernel memory: a syscall
  * submit module, for memory32 or memory64 programs, the WASI module, the fork
- * resume generator, the retirement checks rewriter or the network gateway.
+ * resume generator, the retirement checks rewriter, the network gateway or the
+ * reader of Wasm files.
  *
  * WHY here: this is the same read as the manifest above (two scalar exports
  * naming a range of kernel data), so it shares the ownership check, the

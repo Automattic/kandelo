@@ -2024,13 +2024,14 @@ separate, unfinished work.
    where Linux allows several). The kernel then judges the program's exact bytes
    against the ABI-epoch artifact policy (a WebAssembly module, no legacy
    Asyncify, the expected ABI marker, the fork-instrumentation contract); a
-   refusal is `ENOEXEC`. For a program built for another ABI, the kernel also
-   says so, with the program's name, in the kernel log and on the terminal of
-   the process that asked. It writes to the terminal because `ENOEXEC` is all
-   the caller learns, and a shell makes "Exec format error" of it or runs the
-   file as a script. For a program that the host starts itself the launch ends
-   with `EPROTO`, and the browser page then offers an export of the computer's
-   files in place of its terminal. A request that finds no program keeps no file.
+   refusal is `ENOEXEC`. For a program built for another ABI, or that needs an
+   `env` import that no host provides, the kernel also says so, with the
+   program's name, in the kernel log and on the terminal of the process that
+   asked. It writes to the terminal because `ENOEXEC` is all the caller learns,
+   and a shell makes "Exec format error" of it or runs the file as a script. For
+   such a program that the host starts itself the launch ends with `EPROTO`, and
+   the browser page then offers an export of the computer's files in place of its
+   terminal. A request that finds no program keeps no file.
 4. The host takes the request's final arguments and, with
    `kernel_exec_target_size` and `kernel_exec_target_read`, a copy of the exact
    bytes the kernel holds. It skips the copy when a running or recent program
@@ -2514,31 +2515,29 @@ the bytes unchanged, the thread module is the program module itself.
 
 **The same bytes are judged once.** Exec and spawn read the current target on
 each launch, and the kernel's prepared target decides exec permission and
-set-ID policy each time. The two checks of the program's bytes, the kernel's
-ABI and artifact policy and the host's fork-artifact policy, run on every
-launch unless the kernel can prove the bytes already passed. The kernel's check
-relies on the file version alone: it keeps the versions that passed
-(`PASSED` in `exec_target.rs`), a version is never reused, and any change to
-the file retires it. The host's check relies on the identity above and on the
-stored result for the module it compiled from those bytes. Neither keeps a
-refusal, and neither applies one answer to both an ordinary launch and a
-memory-group launch. A file without a kernel identity, such as one in a host
-directory that has just changed, is checked on every launch. The process Worker still refuses a program
-whose stored result failed. A compile failure is reported to every caller
-waiting on it and is never cached.
+set-ID policy each time. The kernel's ABI and artifact policy runs on every
+launch unless the kernel can prove the bytes already passed. It relies on the
+file version alone: it keeps the versions that passed (`PASSED` in
+`exec_target.rs`), a version is never reused, and any change to the file
+retires it. It keeps no refusal, and does not apply one answer to both an
+ordinary launch and a memory-group launch. A file without a kernel identity,
+such as one in a host directory that has just changed, is checked on every
+launch. A compile failure is reported to every caller waiting on it and is
+never cached.
 
-Within one artifact-policy check, the import declarations, export names,
-and custom-section names are read once for the checks that use them. The
-program-extension and fork-contract checks share one successful decode of
-the detailed fork artifact facts. The same Worker can use the decoded
-function signatures when routing the admitted main module's imports, and each
-thread Worker of the program receives them with its launch. Reading them again
-would leave about 50 MB of garbage for a 36 MB program, which a thread keeps:
-it soon blocks in a system call, and engines collect nothing in a blocked
-Worker. The main Worker also carries the ABI-marker absence from admission to the legacy warning
-after instantiation. ABI mismatches are rejected before instantiation.
-The Worker uses these facts for that invocation's owned bytes.
-See [the fork-child measurements](measurements/2026-11-26-wasm-admission-facts.md).
+One reader judges programs: `crates/wasm-artifact`. The kernel links it for the
+files that it launches, and carries it as a Wasm module for the host
+(`host/src/program-facts.ts`). The kernel worker runs that module once for each
+program it compiles, while the engine compiles. The answer is a few kilobytes of
+JSON (`crates/wasm-artifact/src/host_facts.rs`): the failures by the kernel's own
+rules, the imports with their exact types, and what the program needs of its
+host. It goes to every Worker of the program in shared memory, so no Worker
+parses a program. Doing that in each of them left about 50 MB of garbage for a
+36 MB program, which a thread keeps: it soon blocks in a system call, and engines
+collect nothing in a blocked Worker. A program that an embedder passes as bytes is
+refused by these failures before a Worker exists.
+
+The TypeScript reader in `host/src/constants.ts` still reads shared libraries.
 
 **Copies.** Engines refuse to compile from shared memory, so each compilation
 of a shared program image reads a private copy. The cache detaches that copy,
@@ -4929,15 +4928,14 @@ A builder creates a tree (`KandeloImageFs.create()`), writes files,
 directories, symlinks and ownership into it, registers lazy files and lazy
 archives with their URIs and digests, and calls `saveImage()`, which returns
 a KIFS v3 volume the image builder wraps in one zstd frame for `.kandelo-disk`
-artifacts. `KandeloImageFs.load(image)` reads an image back for derivation.
+artifacts. `loadImage(image)` on a new one reads an image back for derivation.
 Publication checks run beside the writer (`crates/runtime-core/src/image_policy.rs`):
 an image must keep the runtime headroom its product profile declares, record
 the growth ceiling the profile declares, and every Wasm program it carries
-must declare the kernel ABI. (The fork-artifact contract for fork-instrumented
-programs is still checked by the TypeScript artifact reader in
-`host/src/constants.ts`. Its Rust port, `crates/wasm-artifact/src/fork_contract.rs`,
-is not yet used by the hosts or the image policy;
-`host/test/artifact-policy-parity.test.ts` keeps the two in agreement.)
+must declare the kernel ABI. (The dynamic linker still checks the fork-artifact
+contract of libraries with the copy in `host/src/constants.ts`;
+`host/test/artifact-policy-parity.test.ts` keeps it in agreement with
+`crates/wasm-artifact/src/fork_contract.rs`.)
 
 `cargo xtask vfs-image` keeps the disk that it builds on in a work file beside
 the output. Files go there through the same code as on a saved computer, so neither the

@@ -9,6 +9,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { tryResolveBinary } from "../src/binary-resolver";
+import { bindProgramFacts } from "../src/program-facts";
+import { plainProgramFacts } from "./support/program-facts";
 import { LOADER3_IMPORT, LOADER3_MODULE } from "../src/generated/program-extensions";
 import {
   installLibraryImages, libraryImageByTemplateId, libraryImageByVersion, type LibraryImage,
@@ -85,7 +87,9 @@ describe.skipIf(!ready)("libraries opened by several programs", () => {
       buffers.push(copy, checked);
       return checked;
     });
-    await libraries.prepare(new WebAssembly.Module(program), program.buffer);
+    const module = new WebAssembly.Module(program);
+    bindProgramFacts(module, plainProgramFacts(module, { loader: 3 }));
+    await libraries.prepare(module, program.buffer);
     expect(libraries.stats()).toEqual({ compiles: 1, live: 1 });
     expect(buffers.map((buffer) => buffer.detached)).toEqual([true, true]);
   });

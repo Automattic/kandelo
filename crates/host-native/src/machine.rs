@@ -128,6 +128,13 @@ impl Machine {
         let scratch: u32 =
             call(&mut store, &kernel, "kernel_alloc_scratch", MIN_CHANNEL_SIZE as u32)?;
         ensure!(scratch != 0, "failed to allocate kernel channel scratch");
+        let kernel_file = std::fs::read(kernel_path)?;
+        if let Some(contract) = wasm_artifact::read_custom_section(&kernel_file, wasm_artifact::ABI_CONTRACT_SECTION) {
+            ensure!(contract.len() == 32, "the kernel's ABI contract is malformed");
+            let part = |at: usize| u64::from_le_bytes(contract[at..at + 8].try_into().unwrap());
+            let () = call(&mut store, &kernel, "kernel_set_program_contract", (part(0), part(8), part(16), part(24)))?;
+        }
+        drop(kernel_file);
         let mut roots = Vec::new();
         for (path, directory) in &startup.mounts {
             let handle = store.data_mut().directories.mount(directory)?;

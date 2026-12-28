@@ -7,7 +7,6 @@
  * holds no group of its own.
  */
 import { ERRNO } from './generated/abi';
-import * as G from './generated/program-extensions';
 import { retryKernelEntryResult as retry } from './kernel-entry-retry';
 import type { CentralizedKernelWorker } from './kernel-worker';
 import { memoryGroupUsageInBytes, type MemoryGroupUsage } from './memory-group-usage';
@@ -17,10 +16,6 @@ export class GroupedSessionRuntime {
 
   constructor(kernel: () => CentralizedKernelWorker) {
     this.#kernel = kernel;
-  }
-
-  accepts(module: WebAssembly.Module): boolean {
-    return WebAssembly.Module.customSections(module, G.MEMORY_GROUP_SECTION).length > 0;
   }
 
   /** One copied record per live group, in the kernel's id order, with its

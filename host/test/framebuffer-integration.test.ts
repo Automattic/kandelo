@@ -25,6 +25,7 @@ import { NodePlatformIO } from "../src/vfs/host-directories";
 import { NodeWorkerAdapter } from "../src/worker-adapter";
 import { detectPtrWidth } from "../src/constants";
 import { tryResolveBinary } from "../src/binary-resolver";
+import { sharedProgramFacts } from "../src/program-facts";
 import type {
   CentralizedWorkerInitMessage,
   WorkerToHostMessage,
@@ -148,6 +149,7 @@ describe.skipIf(!existsSync(fbtestBinary))("framebuffer integration", () => {
       forkResumeStatus: kernel.forkResumeStatus(),
       pid,
       programBytes: kernel.wasmModules.sharedProgramImage(programBytes),
+      programFacts: sharedProgramFacts(await kernel.wasmModules.programModule(programBytes)),
       memory,
       channelOffset,
       secureExec: kernel.processSecureExec(pid),

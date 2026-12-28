@@ -1,17 +1,19 @@
 //! Build a wasm32 module that runs on a private memory of its own, check it,
-//! and hand its path to the kernel, which embeds it. The kernel carries three:
+//! and hand its path to the kernel, which embeds it. The kernel carries four:
 //! the fork resume generator (`crates/fork-resume`, binary
 //! `fork-resume-module`; `kernel_fork_resume_module32_*`), the retirement
 //! checks rewriter (`crates/retirement-checks`, binary
-//! `retirement-checks-module`; `kernel_retirement_checks_module32_*`) and the
+//! `retirement-checks-module`; `kernel_retirement_checks_module32_*`), the
 //! network gateway (`crates/kandelo-net`, binary `kandelo-net-module`;
-//! `kernel_net_gateway_module32_*`).
+//! `kernel_net_gateway_module32_*`) and the reader of Wasm files
+//! (`crates/wasm-artifact`, binary `wasm-artifact-module`;
+//! `kernel_wasm_reader_module32_*`).
 //!
 //! WHY THE KERNEL CARRIES THEM: the generator reads the resume maps that this
 //! tree's fork instrumenter writes and emits modules that this tree's hosts
-//! link, the rewriter's checks read the word this tree's hosts write, and the
-//! gateway calls the imports this tree's hosts give it, so each must match
-//! them. Every host that has a kernel then has the right
+//! link, the rewriter's checks read the word this tree's hosts write, the
+//! gateway calls the imports this tree's hosts give it, and the reader judges
+//! programs as this kernel does, so each must match them. Every host that has a kernel then has the right
 //! module with no separate artifact to resolve, stage or package, as for the
 //! syscall submit module (build/program_module.rs).
 //!
@@ -23,7 +25,7 @@
 //! exports.
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use wasm_posix_shared::{abi, net_gateway as gateway, retirement::module as rewriter};
+use wasm_posix_shared::{abi, net_gateway as gateway, retirement::module as rewriter, wasm_reader as reader};
 use wasmparser::{CompositeInnerType, ExternalKind, FuncType, Parser, Payload, TypeRef, ValType};
 
 /// A module to build, and its declared interface. All functions take and
@@ -80,6 +82,17 @@ pub const NET_GATEWAY: Module = Module {
     pages: (gateway::INITIAL_PAGES, gateway::MAX_PAGES),
     functions: &gateway::IMPORTS,
     exports: &gateway::EXPORTS,
+};
+
+pub const WASM_READER: Module = Module {
+    package: "wasm-artifact",
+    inputs: &["crates/program-abi/src", "crates/shared/src"],
+    optimize: "s",
+    import_module: reader::IMPORT_MODULE,
+    memory: reader::IMPORT_MEMORY,
+    pages: (reader::INITIAL_PAGES, reader::MAX_PAGES),
+    functions: &[(reader::IMPORT_READ, 3)],
+    exports: &reader::EXPORTS,
 };
 
 pub fn build(workspace: &Path, out_dir: &Path, module: &Module) -> PathBuf {

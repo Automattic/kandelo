@@ -1,7 +1,7 @@
 import { bytesToHex } from "@noble/hashes/utils.js";
 import { copyProcessMetadataEntry, processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
 import type { ProgramBytes } from "./program-bytes";
-import { GROUPED_WORKER_EXTENSIONS } from "./program-extensions";
+import { decodeProgramFacts, ProgramReader } from "./program-facts";
 import { compileSyscallSubmitModules, type SyscallSubmitModules } from "./syscall-submit";
 import { isWasiProgram } from "./wasi";
 import { ForkResumeModuleCache, type ForkResumeModuleEntry } from "./fork-on-demand-resume";
@@ -310,9 +310,7 @@ import {
   ABI_CONTRACT_SECTION,
   DEFAULT_KERNEL_MAX_PAGES,
   detectPtrWidth,
-  inspectWasmArtifactPolicy,
   readWasmCustomSectionPayload,
-  type WasmArtifactPolicyInspection,
 } from "./constants";
 import {
   growMemoryToCover,
@@ -1406,6 +1404,9 @@ export class CentralizedKernelWorker {
   #wasiModule: WebAssembly.Module | Uint8Array<ArrayBuffer> | null = null;
   #forkResumeModule: WebAssembly.Module | null = null;
   #netGatewayBytes: Uint8Array<ArrayBuffer> | null = null;
+  /** The kernel's reader of Wasm files (crates/wasm-artifact). */
+  #programReader: ProgramReader | null = null;
+  #unstampedProgramReported = false;
   /** [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] Set on a host whose
    * engine needs retirement checks (retirement-checks.ts). */
   #retirementChecks: {
@@ -1518,8 +1519,7 @@ export class CentralizedKernelWorker {
   /**
    * ABI-contract digest read from the kernel wasm's own
    * `kandelo.abi.contract` custom section at startup, or null if the kernel
-   * build predates the stamp. Threaded to worker processes so a guest's stamp
-   * can be compared against the running kernel's at exec.
+   * build predates the stamp.
    */
   private kernelAbiContractDigest: Uint8Array | null = null;
   private processes = new Map<number, ProcessRegistration>();
@@ -1549,6 +1549,7 @@ export class CentralizedKernelWorker {
    */
   readonly wasmModules = new WasmModuleCache({
     rewrite: async (image) => await this.#retirementChecks?.service.rewrite(image),
+    read: (program) => this.#readProgram(program),
   });
   /** Compiled shared libraries, one per file version. */
   readonly sharedLibraries = new SharedLibraries({
@@ -3596,17 +3597,15 @@ export class CentralizedKernelWorker {
     }
     // Read the kernel's own ABI-contract stamp before init compiles the bytes.
     // The same local-build engine that stamps every guest stamps the kernel,
-    // so this is the authoritative digest each guest's stamp is compared
-    // against at exec (threaded via CentralizedWorkerInitMessage). Null when
-    // the kernel build predates the stamp — the exec check then only warns.
+    // so this is what the kernel compares each guest's stamp with. Null when
+    // the kernel build predates the stamp: guests then go uncompared.
     const kernelWasmBuffer = ArrayBuffer.isView(kernelWasmBytes)
       ? kernelWasmBytes.buffer.slice(
           kernelWasmBytes.byteOffset,
           kernelWasmBytes.byteOffset + kernelWasmBytes.byteLength,
         )
       : kernelWasmBytes;
-    // WHY a copy: every launch posts the digest to its Worker, and posting a
-    // view copies the whole buffer behind it, here the kernel's file.
+    // WHY a copy: a view would keep the kernel's whole file.
     this.kernelAbiContractDigest = readWasmCustomSectionPayload(
       kernelWasmBuffer,
       ABI_CONTRACT_SECTION,
@@ -3676,6 +3675,17 @@ export class CentralizedKernelWorker {
           readKernelEmbeddedModuleBytes(instance, this.#kernelMemory!, "forkResume"),
         );
         this.#netGatewayBytes = readKernelEmbeddedModuleBytes(instance, this.#kernelMemory!, "netGateway");
+        // The reader of Wasm files, which judges a program as `exec` does. The
+        // kernel cannot know its own stamp: it is put on the finished file.
+        const contract = this.kernelAbiContractDigest;
+        this.#programReader = new ProgramReader(new WebAssembly.Module(
+          readKernelEmbeddedModuleBytes(instance, this.#kernelMemory!, "wasmReader"),
+        ), contract);
+        if (contract !== null) {
+          const parts = new DataView(contract.buffer, contract.byteOffset, 32);
+          const setContract = instance.exports.kernel_set_program_contract as (...parts: bigint[]) => void;
+          setContract(...[0, 8, 16, 24].map((at) => parts.getBigUint64(at, true)));
+        }
         // And the rewriter that adds retirement checks to the programs a
         // JavaScriptCore host loads (crates/retirement-checks). Its Worker
         // starts now, so the first launch does not wait for that too.
@@ -13196,44 +13206,27 @@ export class CentralizedKernelWorker {
   /**
    * ABI-contract digest the running kernel was built against, read from its
    * own `kandelo.abi.contract` custom section at startup, or null if the
-   * kernel build predates the stamp. Worker processes compare each guest's
-   * stamp against this to refuse a stale guest even when the ABI version
-   * numbers coincide.
+   * kernel build predates the stamp. The kernel refuses a program with
+   * another stamp even when the ABI version numbers coincide.
    */
   getKernelAbiContractDigest(): Uint8Array | null {
     return this.kernelAbiContractDigest;
   }
 
-  readonly #programArtifactPolicies = new WeakMap<WebAssembly.Module, WasmArtifactPolicyInspection>();
-
-  /**
-   * The policy check a process Worker makes of its program before running
-   * it, against this kernel's ABI version and contract digest, made once
-   * per compiled module.
-   *
-   * WHY: every fork child and exec replacement starts in a fresh Worker,
-   * which parsed the whole module to check it again: about 4 ms of each
-   * Worker's startup, mostly compiling the parser in a cold isolate. A
-   * launch sends the module compiled from exactly these bytes, so the
-   * result of checking them belongs to the module. The Worker still
-   * refuses a program the check failed. A program in a memory group may use
-   * extensions that others may not; its module is never an ordinary one.
-   */
-  programArtifactPolicy(
-    module: WebAssembly.Module,
-    bytes: ProgramBytes,
-    grouped: boolean,
-  ): WasmArtifactPolicyInspection {
-    let inspection = this.#programArtifactPolicies.get(module);
-    if (inspection === undefined) {
-      inspection = inspectWasmArtifactPolicy(bytes, {
-        expectedAbi: this.kernelAbiVersion,
-        expectedAbiContractDigest: this.kernelAbiContractDigest ?? undefined,
-        supportedProgramExtensions: grouped ? GROUPED_WORKER_EXTENSIONS : undefined,
-      });
-      this.#programArtifactPolicies.set(module, inspection);
+  /** Read a program that this host compiles. */
+  #readProgram(program: ProgramBytes): SharedArrayBuffer {
+    if (this.#programReader === null) throw new Error("the kernel is not initialized");
+    const facts = this.#programReader.read(program);
+    if (!this.#unstampedProgramReported && decodeProgramFacts(facts).contractMissing) {
+      this.#unstampedProgramReported = true;
+      console.warn(
+        "[kernel-worker] user program lacks a kandelo.abi.contract stamp — " +
+          "legacy binary predates the ABI-contract-digest rollout. Rebuild " +
+          "it through the local-build engine to pick up the check. " +
+          "See docs/abi-versioning.md.",
+      );
     }
-    return inspection;
+    return facts;
   }
 
   /**

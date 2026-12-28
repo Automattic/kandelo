@@ -74,8 +74,7 @@
       "binary": "programs/wasm64/hello64.wasm",
       "resolver_path": "programs/wasm64/hello64.wasm",
       "consumers": [
-        "host/test/wasm64.test.ts",
-        "host/test/worker-entry.test.ts"
+        "host/test/wasm64.test.ts"
       ]
     }
   ],

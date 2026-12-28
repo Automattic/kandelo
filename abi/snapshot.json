@@ -2620,7 +2620,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 159,
+      "required_host_adapter_version": 160,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2927,6 +2927,7 @@
       "kernel_set_current_tid",
       "kernel_set_cwd",
       "kernel_set_main_channel_addr",
+      "kernel_set_program_contract",
       "kernel_signal_suppress_restart",
       "kernel_syscall_history",
       "kernel_syscall_submit_module32_len",
@@ -2943,7 +2944,9 @@
       "kernel_validate_task",
       "kernel_wait_next_timeout_ns",
       "kernel_wasi_module32_len",
-      "kernel_wasi_module32_ptr"
+      "kernel_wasi_module32_ptr",
+      "kernel_wasm_reader_module32_len",
+      "kernel_wasm_reader_module32_ptr"
     ],
     "required_worker_features": 7,
     "retirement_word": {
@@ -2953,7 +2956,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 159,
+    "version": 160,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5668,6 +5671,11 @@
     },
     {
       "kind": "func",
+      "name": "kernel_set_program_contract",
+      "signature": "(i64,i64,i64,i64) -> ()"
+    },
+    {
+      "kind": "func",
       "name": "kernel_set_rootfs_enabled",
       "signature": "(i32) -> (i32)"
     },
@@ -5869,6 +5877,16 @@
     {
       "kind": "func",
       "name": "kernel_wasi_module32_ptr",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_wasm_reader_module32_len",
+      "signature": "() -> (i32)"
+    },
+    {
+      "kind": "func",
+      "name": "kernel_wasm_reader_module32_ptr",
       "signature": "() -> (i32)"
     },
     {

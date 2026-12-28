@@ -8,14 +8,8 @@ import {
 } from "./direct/direct-kernel-instance";
 import { ForkCore, type ForkCoreModule } from "./fork-core";
 import { syscallSubmitFunction, syscallSubmitImports } from "./syscall-submit";
-import {
-  GROUPED_WORKER_EXTENSIONS,
-  programLoaderVersion,
-  type LoaderVersion,
-  RESUME_MAP_IMPORTS,
-  resumesContinuationsAlone,
-  suspendsContinuations,
-} from './program-extensions';
+import { type LoaderVersion, RESUME_MAP_IMPORTS } from "./program-extensions";
+import { bindProgramFacts, decodeProgramFacts, type ProgramFacts } from "./program-facts";
 /**
  * Kernel worker entry points.
  *
@@ -69,10 +63,8 @@ import {
   type DylinkForkArchiveSnapshot,
 } from "./dylink-fork-archive";
 import {
-  inspectWasmArtifactPolicy,
   detectPtrWidth,
   extractAbiVersion,
-  readWasmFunctionImports,
   readWasmFunctionArity,
   readWasmImportDescriptors,
   WASM_PAGE_SIZE,
@@ -115,8 +107,6 @@ import {
   PROCESS_STARTUP_MAX_ENVP_COUNT,
   WPK_FORK_EXPORT_MODULE_TABLE_BASELINE,
   WPK_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP,
-  WPK_FORK_REQUIRED_EXPORTS,
-  WPK_FORK_CAP_ACTIVATION_STATE_SAFE,
   WPK_FORK_BOUNDARY_IMPORT,
   WPK_FORK_BOUNDARIES_SECTION,
   WPK_FORK_RESUME_SINK_EXPORT,
@@ -131,7 +121,6 @@ import {
   PROCESS_MEMORY_DLOPEN_OWNER_OFFSET_WASM64,
   WPK_FORK_FRAME_IMPORT_RESERVE,
 } from "./generated/abi";
-import { assertDeclaredEnvImports } from "./env-imports";
 import {
   FORK_SAVE_BUFFER_SIZE,
   FORK_SAVE_CONTROL_PREFIX_SIZE,
@@ -274,7 +263,7 @@ import {
   FORK_TABLES_MODULE,
   FORK_RESUME_MODULE,
 } from "./generated/program-extensions";
-import { GroupedWorkerRuntime, assertDeferredGroupedStart } from "./grouped-worker-runtime";
+import { GroupedWorkerRuntime } from "./grouped-worker-runtime";
 import { sharedMemoryProgramPath } from "./shared-memory-program";
 import { WorkerChannelIPC, type GroupedWorkerWait32 } from "./worker-channel-ipc";
 import { ProcessAtomicI32, ProcessAtomicU64 } from "./process-atomic-word";
@@ -297,7 +286,6 @@ import { noteProcessMemoryInstance } from "./wasm-instance-retention";
 import { instantiateOnProcessMemory, instantiateOnProcessMemoryAsync } from "./instance-memory-size";
 import {
   registerWasmModuleReflection,
-  wasmModuleExports,
   wasmModuleImports,
 } from "./wasm-module-reflection";
 export interface MessagePort {
@@ -413,12 +401,8 @@ function isTornDownChannelTrap(
  * because it does not import its channel's address, as a WASI program does
  * not. This Worker then compiles it again with the address in its checks.
  */
-function needsOwnRetirementChecks(module: WebAssembly.Module, bytes: ProgramBytes): boolean {
-  if (!addsRetirementChecks()) return false;
-  // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] Answer from the
-  // program's bytes, which JavaScriptCore may be unable to reflect.
-  registerWasmModuleReflection(module, bytes);
-  return !wasmModuleImports(module).some((entry) =>
+function needsOwnRetirementChecks({ imports }: ProgramFacts): boolean {
+  return addsRetirementChecks() && !imports.some((entry) =>
     entry.module === "env" && entry.name === "__channel_base" && entry.kind === "global");
 }
 
@@ -592,6 +576,7 @@ interface ContinuationResume {
  */
 async function continuationResumeAlone(options: {
   readonly label: string;
+  readonly facts: ProgramFacts;
   readonly module: WebAssembly.Module;
   /** The original program, not a thread variant, whose code offsets move. */
   readonly programBytes: ProgramBytes;
@@ -601,7 +586,7 @@ async function continuationResumeAlone(options: {
   readonly code: ForkResumeCode;
 }): Promise<ContinuationResume | undefined> {
   const { label, module, programBytes, memory, ptrWidth, code } = options;
-  if (!resumesContinuationsAlone(module)) return undefined;
+  if (!options.facts.resumesContinuationsAlone) return undefined;
   const key = forkResumeProgramKey(
     options.templateId ?? await computeForkModuleTemplateId(privateProgramBytes(programBytes)),
   );
@@ -1699,7 +1684,7 @@ export function buildDlopenImports(
   refusesMapping = false,
   realtimeClock?: RealtimeClockBinding,
   /** The process-owned loader the program imports
-   * (`programLoaderVersion`). Without it, the first mapping request fixes
+   * (`ProgramFacts.loader`). Without it, the first mapping request fixes
    * the version. */
   programLoaderVersion?: LoaderVersion,
 ): DlopenSupport {
@@ -3493,10 +3478,6 @@ function buildImportObject(
   programExtensionImports?: WebAssembly.Imports,
 ): WebAssembly.Imports {
   assertSupportedKernelFunctionImports(module, kernelImports);
-  // Refuse, before instantiation, a program that imports from env anything
-  // the host does not provide (src/env-imports.ts). Library functions come
-  // from libc, libc++abi, or libc++; the host never fakes them.
-  assertDeclaredEnvImports(module);
 
   const envImports: Record<string, WebAssembly.ExportValue> = { memory };
   /** Convert wasm64 BigInt pointer to number (safe since addresses < 4GB) */
@@ -3753,7 +3734,6 @@ const DLOPEN_LOCK_WRITER = -1;
 const DLOPEN_LOCK_MAX_READERS = 0x7fff_ffff;
 const DLOPEN_OWNER_IDLE = 0;
 const RTLD_GLOBAL = 0x100;
-const WPK_FORK_EXPORTS = WPK_FORK_REQUIRED_EXPORTS.map(({ name }) => name);
 
 interface ProcessTableReplicationOwner extends ForkActivationTableReplication {
   /** Bring this Worker to the latest complete process generation. */
@@ -3981,53 +3961,6 @@ export function __testCreateProcessTableReplicationOwner(
   );
 }
 
-function hasCompleteForkInstrumentation(
-  module: WebAssembly.Module,
-  pid: number,
-): boolean {
-  const moduleExports = wasmModuleExports(module);
-  const exportNames = new Set(moduleExports.map((e) => e.name));
-  const legacyAsyncifyExports = [...exportNames].filter((name) =>
-    name.startsWith("asyncify_"),
-  );
-  if (legacyAsyncifyExports.length > 0) {
-    throw new Error(
-      `pid=${pid}: user program exports legacy Asyncify instrumentation ` +
-        `(${legacyAsyncifyExports.join(", ")}). This host requires ` +
-        "wasm-fork-instrument artifacts exporting wpk_fork_*; rebuild the package for the current ABI.",
-    );
-  }
-
-  const presentWpkExports = WPK_FORK_EXPORTS.filter((name) =>
-    exportNames.has(name),
-  );
-  if (
-    presentWpkExports.length > 0 &&
-    presentWpkExports.length !== WPK_FORK_EXPORTS.length
-  ) {
-    const missing = WPK_FORK_EXPORTS.filter((name) => !exportNames.has(name));
-    throw new Error(
-      `pid=${pid}: incomplete wasm-fork-instrument exports; missing ${missing.join(", ")}. ` +
-        "Rebuild the package for the current ABI.",
-    );
-  }
-
-  const complete = presentWpkExports.length === WPK_FORK_EXPORTS.length;
-  if (complete) {
-    const claim = readForkInstrumentCapabilityClaim(module);
-    if (
-      !claim.present ||
-      (claim.flags & WPK_FORK_CAP_ACTIVATION_STATE_SAFE) === 0
-    ) {
-      throw new Error(
-        `pid=${pid}: wasm-fork-instrument artifact lacks the required ` +
-          "activation-state-safe capability; rebuild it for ABI 43.",
-      );
-    }
-  }
-  return complete;
-}
-
 /** Report a legacy marker omission after the inspected artifact instantiated. */
 function warnMissingProgramAbiMarker(pid: number, abiMarkerMissing: boolean): void {
   if (!abiMarkerMissing || abiMissingWarned) return;
@@ -4068,29 +4001,16 @@ export async function centralizedWorkerMain(
     // A vfork child runs in its parent's memory, which the parent's other
     // threads may grow.
     synchronizeReceivedSharedWasmMemory(physicalMemory, ptrWidth);
-    const artifactPolicy = initData.programArtifactPolicy
-      ?? inspectWasmArtifactPolicy(programBytes, {
-        expectedAbi: initData.kernelAbiVersion,
-        expectedAbiContractDigest: initData.kernelAbiContractDigest,
-        supportedProgramExtensions: grouped ? GROUPED_WORKER_EXTENSIONS : undefined,
-      });
-    if (artifactPolicy.failures.length > 0) {
-      throw new Error(
-        `pid=${pid}: refusing unsafe program artifact before execution: ` +
-          artifactPolicy.failures.join("; "),
-      );
-    }
+    const facts = decodeProgramFacts(initData.programFacts);
     useRetirementChecks(grouped ? undefined : initData.retirementChecks, channelOffset, ptrWidth, physicalMemory);
     const prepared = grouped ? grouped.takePreparedProgram(programBytes) : initData.programModule;
-    const module = prepared && !needsOwnRetirementChecks(prepared, programBytes)
+    const module = prepared && !needsOwnRetirementChecks(facts)
       ? prepared
       : addsRetirementChecks()
         ? compileGuestModule(new Uint8Array(privateProgramBytes(programBytes)), `pid=${pid}`)
         : await WebAssembly.compile(privateProgramBytes(programBytes));
-    // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] JavaScriptCore
-    // cannot reflect a fork artifact's imports; answer from its bytes.
-    registerWasmModuleReflection(module, programBytes);
-    grouped?.validate(module, programBytes, pid, pid);
+    bindProgramFacts(module, initData.programFacts);
+    grouped?.validate(module, facts, pid, pid);
     if (grouped && ptrWidth !== 4) throw new Error("Grouped execution requires memory32");
     if (initData.wasi) assertWasiProgramCanRun(module, grouped !== undefined);
     const processLongjmpTag = createLongjmpTag(ptrWidth);
@@ -4127,9 +4047,7 @@ export async function centralizedWorkerMain(
     };
     const submitImports = syscallSubmitImports(module, submitOptions);
 
-    // Check if the module has complete wpk_fork_* instrumentation exports,
-    // and reject stale legacy fork artifacts before they can run.
-    const hasForkInstrumentation = hasCompleteForkInstrumentation(module, pid);
+    const hasForkInstrumentation = facts.canFork;
     const forkCapabilityClaim = readForkInstrumentCapabilityClaim(module);
     const resumesOnDemand = forkResumesOnDemand(module);
     const dylinkOwnerRole = dylinkActivationOwnerRole(
@@ -4575,7 +4493,7 @@ export async function centralizedWorkerMain(
       const dylinkForkActivationOwner = dylinkOwnerRole
         ? createProcessDylinkActivationOwner({
             processForks: dylinkOwnerRole === "forking",
-            suspendsContinuations: suspendsContinuations(module),
+            suspendsContinuations: facts.suspendsContinuations,
             memory,
             groupedWait32: grouped?.wait32,
             ptrWidth,
@@ -4648,7 +4566,7 @@ export async function centralizedWorkerMain(
         importFailures,
         false,
         initData.realtimeClock,
-        programLoaderVersion(module),
+        facts.loader ?? undefined,
       );
       processDlopenSupport = dlopenSupport;
       processTableReplication = createProcessTableReplicationOwner({
@@ -4855,7 +4773,7 @@ export async function centralizedWorkerMain(
         },
       );
       const routedImportObject = routeImportObject(
-        artifactPolicy.functionImports ?? readWasmFunctionImports(programBytes),
+        facts.functionImports,
         importObject,
       );
       const guardedMainImports = grouped ? grouped.imports(routedImportObject, channelOffset, importFailures) : routedImportObject;
@@ -4950,7 +4868,7 @@ export async function centralizedWorkerMain(
           throw error;
         }
       }
-      warnMissingProgramAbiMarker(pid, artifactPolicy.abiMarkerMissing);
+      warnMissingProgramAbiMarker(pid, facts.abiMarkerMissing);
 
       if (initData.isForkChild) {
         // Every side activation must exist before the process transaction is
@@ -5255,10 +5173,11 @@ export async function centralizedWorkerMain(
         importFailures,
         dylinkRefusesMapping(module, false),
         initData.realtimeClock,
-        programLoaderVersion(module),
+        facts.loader ?? undefined,
       );
       const continuationResume = await continuationResumeAlone({
         label: `pid=${pid}: continuation resume`,
+        facts,
         module,
         programBytes,
         templateId: initData.programTemplateId,
@@ -5310,7 +5229,7 @@ export async function centralizedWorkerMain(
       grouped?.bind(instance, initData.isForkChild ? 0 : 1);
       // Kandelo's libc, with its ABI marker, is not in a WASI program.
       if (wasi) wasi.start();
-      else warnMissingProgramAbiMarker(pid, artifactPolicy.abiMarkerMissing);
+      else warnMissingProgramAbiMarker(pid, facts.abiMarkerMissing);
 
       port.postMessage({ type: "ready", pid } satisfies WorkerToHostMessage);
 
@@ -6112,28 +6031,24 @@ export async function centralizedThreadWorkerMain(
   };
 
   try {
-    if (grouped) assertDeferredGroupedStart(initData.programBytes);
+    const facts = decodeProgramFacts(initData.programFacts);
     useRetirementChecks(grouped ? undefined : initData.retirementChecks, channelOffset, ptrWidth, initData.memory);
     // Strip the start section AND neuter the constructor function body to prevent
     // constructors from re-running. Thread instances share memory with the main
     // thread; re-running constructors would clobber global state.
     // A prepared module was compiled from bytes the kernel patched the same way.
     const prepared = grouped ? grouped.takePreparedProgram(initData.programBytes) : initData.programModule;
-    const usesPrepared = prepared !== undefined && !needsOwnRetirementChecks(prepared, initData.programBytes);
+    const usesPrepared = prepared !== undefined && !needsOwnRetirementChecks(facts);
     const programBytes = usesPrepared ? null : patchWasmForThread(privateProgramBytes(initData.programBytes));
     const module = usesPrepared
       ? prepared
       : compileGuestModule(new Uint8Array(programBytes!), `pid=${pid} tid=${tid}`);
-    // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] JavaScriptCore
-    // cannot reflect a fork artifact's imports; answer from its bytes.
-    registerWasmModuleReflection(
-      module,
-      programBytes ?? initData.programBytes,
-    );
+    // The thread's module has the imports of the program.
+    bindProgramFacts(module, initData.programFacts);
 
-    grouped?.validate(module, programBytes ?? initData.programBytes, pid, tid);
+    grouped?.validate(module, facts, pid, tid);
     if (grouped && ptrWidth !== 4) throw new Error("Grouped threads require memory32");
-    const hasForkInstrumentation = hasCompleteForkInstrumentation(module, pid);
+    const hasForkInstrumentation = facts.canFork;
     const threadResumesOnDemand = hasForkInstrumentation && forkResumesOnDemand(module);
     const threadForkCapabilityClaim = readForkInstrumentCapabilityClaim(module);
     const dylinkOwnerRole = dylinkActivationOwnerRole(
@@ -6420,7 +6335,7 @@ export async function centralizedThreadWorkerMain(
       threadExceptionBroker
         ? createProcessDylinkActivationOwner({
             processForks: dylinkOwnerRole === "forking",
-            suspendsContinuations: suspendsContinuations(module),
+            suspendsContinuations: facts.suspendsContinuations,
             memory,
             groupedWait32: grouped?.wait32,
             ptrWidth,
@@ -6485,7 +6400,7 @@ export async function centralizedThreadWorkerMain(
       importFailures,
       dylinkRefusesMapping(module, hasForkInstrumentation),
       initData.realtimeClock,
-      programLoaderVersion(module),
+      facts.loader ?? undefined,
     );
     threadDlopenForExit = threadDlopenSupport;
     if (threadActivationRegistry) {
@@ -6544,6 +6459,7 @@ export async function centralizedThreadWorkerMain(
       ? undefined
       : await continuationResumeAlone({
           label: `pid=${pid} tid=${tid}: continuation resume`,
+          facts,
           module,
           programBytes: initData.programBytes,
           templateId: initData.programTemplateId,
@@ -6595,7 +6511,7 @@ export async function centralizedThreadWorkerMain(
     );
     const routedThreadImportObject = hasForkInstrumentation
       ? routeImportObject(
-          initData.programFunctionImports ?? readWasmFunctionImports(initData.programBytes),
+          facts.functionImports,
           importObject,
         )
       : importObject;

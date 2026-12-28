@@ -18,12 +18,13 @@ use sha2::{Digest, Sha256};
 use wasm_posix_shared::abi::{self, extended_syscalls::SYS_EXIT_GROUP, host_intercepted::{SYS_FORK, SYS_VFORK}};
 use wasm_posix_shared::program_extensions::fork_resume_v1;
 use wasm_posix_shared::{Errno, Syscall, fork_contract, mmap};
+use wasm_artifact::read_custom_section;
 use wasmtime::{
     AsContext, AsContextMut, Caller, Extern, Func, FuncType, Global, GlobalType, Instance, Linker, Module,
     Mutability, Ref, Store, ThrownException, Val, ValType,
 };
 
-use crate::{GuestHost, PAGE_BYTES, custom_section, read, system_call, u32_at, write};
+use crate::{GuestHost, PAGE_BYTES, read, system_call, u32_at, write};
 
 /// The program itself. This host loads no libraries.
 const PROGRAM: u32 = 0;
@@ -38,10 +39,10 @@ pub struct Program {
 impl Program {
     /// `None` for a program that cannot fork.
     pub fn read(bytes: &[u8]) -> Result<Option<Arc<Self>>> {
-        let Some(format) = custom_section(bytes, abi::WPK_FORK_LINKED_FRAME_FORMAT_SECTION)? else {
+        let Some(format) = read_custom_section(bytes, abi::WPK_FORK_LINKED_FRAME_FORMAT_SECTION) else {
             return Ok(None);
         };
-        let header = custom_section(bytes, abi::WPK_FORK_RESUME_HEADER_SECTION)?
+        let header = read_custom_section(bytes, abi::WPK_FORK_RESUME_HEADER_SECTION)
             .context("the program resumes its forks by replay, which this host cannot do")?;
         ensure!(format.len() == 24 && format[8] == 4, "unknown format of saved frames");
         Ok(Some(Arc::new(Self {

@@ -1,4 +1,3 @@
-import { describeProgramExtensionFailures, isProgramExtensionImportName } from "./program-extensions";
 import { decodeProgramText, type ProgramBytes } from "./program-bytes";
 import {
   CONTINUATION_LIBRARY_GLOBALS,
@@ -8,10 +7,8 @@ import {
   FORK_TABLES_MODULE,
   FORK_TABLES_RESUME_PEEK,
   FORK_TABLES_RESUME_TABLE_EXPORT,
-  RESERVED_MODULE_PREFIX,
 } from "./generated/program-extensions";
 import {
-  ABI_VERSION,
   PROCESS_MEMORY_DEFAULT_MAX_PAGES,
   PROCESS_MEMORY_PAGES_PER_THREAD_SLOT,
   PROCESS_MEMORY_WASM_PAGE_SIZE,
@@ -2268,10 +2265,10 @@ function describeForkArtifactContractFailures(
  * the artifact. This is shared by program admission and the dynamic linker so
  * a side module cannot defer a malformed reconstruction recipe until replay.
  *
- * `crates/wasm-artifact/src/fork_contract.rs` ports this contract and
- * `inspectWasmArtifactPolicy` to Rust. Change both together:
+ * `crates/wasm-artifact/src/fork_contract.rs` has this contract in Rust, which
+ * judges every program. Change both together:
  * `host/test/artifact-policy-parity.test.ts` fails when they disagree. This
- * copy goes when the hosts call the Rust policy.
+ * copy goes when the dynamic linker asks the Rust reader about libraries.
  */
 export function describeWasmForkArtifactContractFailures(
   programBytes: ProgramBytes,
@@ -2437,13 +2434,6 @@ export function readWasmImportDescriptors(
   return imports;
 }
 
-/** Return import names in `module.field` form. */
-export function readWasmImportNames(programBytes: ProgramBytes): string[] {
-  return readWasmImportDescriptors(programBytes).map(
-    ({ module, name }) => `${module}.${name}`,
-  );
-}
-
 /** Decode every export name and kind in declaration order. */
 export function readWasmExportDescriptors(
   programBytes: ProgramBytes,
@@ -2481,33 +2471,6 @@ export function readWasmExportDescriptors(
   return exports;
 }
 
-/** Return all export names from a wasm module. */
-export function readWasmExportNames(programBytes: ProgramBytes): string[] {
-  return readWasmExportDescriptors(programBytes).map(({ name }) => name);
-}
-
-/** Return all custom-section names from a wasm module. */
-export function readWasmCustomSectionNames(programBytes: ProgramBytes): string[] {
-  const src = new Uint8Array(programBytes);
-  if (!hasWasmMagic(src)) return [];
-
-  const names: string[] = [];
-  let offset = 8;
-  while (offset < src.length) {
-    const sectionId = src[offset];
-    const [sectionSize, sizeBytes] = readULEB128(src, offset + 1);
-    const contentOffset = offset + 1 + sizeBytes;
-
-    if (sectionId === 0) {
-      const [name] = readName(src, contentOffset);
-      names.push(name);
-    }
-
-    offset = contentOffset + sectionSize;
-  }
-  return names;
-}
-
 /**
  * Custom-section name carrying the 32-byte ABI-contract digest
  * (`ABI_VERSION` plus the program surface of abi/snapshot.json) a wasm
@@ -2516,8 +2479,8 @@ export function readWasmCustomSectionNames(programBytes: ProgramBytes): string[]
  * (`crates/kandelo-cc`), on the build machine and inside Kandelo, and by the
  * local-build engine (`tools/xtask/src/build_stamp.rs`,
  * `ABI_CONTRACT_SECTION`) onto every program — kernel, userspace, and every
- * guest. The host reads the kernel's own stamp at init and compares each
- * guest's stamp against it at exec, so a structural ABI change can't let a
+ * guest. The host reads the kernel's own stamp at init and tells the kernel,
+ * which compares each guest's stamp with it at exec, so a structural ABI change can't let a
  * stale guest run against a mismatched kernel even when the ABI version
  * numbers coincide.
  */
@@ -2526,7 +2489,6 @@ export const ABI_CONTRACT_SECTION = "kandelo.abi.contract";
 /**
  * Return the payload bytes (after the section name) of the first custom
  * section named `name`, or `null` if the module carries no such section.
- * Mirrors {@link readWasmCustomSectionNames}' walker but exposes the payload.
  */
 export function readWasmCustomSectionPayload(
   programBytes: ProgramBytes,
@@ -2552,250 +2514,6 @@ export function readWasmCustomSectionPayload(
     offset = sectionEnd;
   }
   return null;
-}
-
-/** Constant-shape 32-byte compare of two ABI-contract digests. */
-function abiContractDigestsEqual(a: Uint8Array, b: Uint8Array): boolean {
-  if (a.length !== b.length) return false;
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false;
-  }
-  return true;
-}
-
-/**
- * Asyncify-instrumented means exporting the transform's entry points. A byte
- * scan would also match a mere mention, and the kernel itself carries the
- * word in the artifact checker it links.
- */
-export function wasmContainsLegacyAsyncify(programBytes: ProgramBytes): boolean {
-  try {
-    return readWasmExportNames(programBytes).some((name) => name.startsWith("asyncify_"));
-  } catch {
-    return false;
-  }
-}
-
-export function wasmImportsKernelFork(programBytes: ProgramBytes): boolean {
-  return readWasmImportNames(programBytes).includes("kernel.kernel_fork");
-}
-
-export function wasmHasCompleteForkInstrumentation(programBytes: ProgramBytes): boolean {
-  try {
-    const facts = readWasmForkArtifactFacts(programBytes);
-    const hasForkSurface = WPK_FORK_REQUIRED_EXPORTS.some(({ name }) =>
-      facts.functionExports.has(name)
-    ) || facts.linkedFrameDescriptors.length > 0
-      || facts.exceptionCodecDescriptors.length > 0
-      || facts.importedGlobalsDescriptors.length > 0
-      || facts.importedTablesDescriptors.length > 0;
-    return hasForkSurface && describeForkArtifactContractFailures(facts).length === 0;
-  } catch {
-    return false;
-  }
-}
-
-export function wasmIsRelocatableObject(programBytes: ProgramBytes): boolean {
-  return hasRelocatableObjectSections(readWasmCustomSectionNames(programBytes));
-}
-
-function hasRelocatableObjectSections(customSections: readonly string[]): boolean {
-  return customSections.includes("linking") ||
-    customSections.some((name) => name.startsWith("reloc."));
-}
-
-/**
- * Warn once per worker process when a guest lacks the ABI-contract stamp,
- * not once per program load (mirrors `abiMissingWarned` in worker-main.ts).
- */
-let abiContractMissingWarned = false;
-
-interface WasmArtifactPolicyOptions {
-  expectedAbi?: number | null;
-  expectedAbiContractDigest?: Uint8Array | null;
-  requiredExports?: readonly string[];
-  forbiddenExports?: readonly string[];
-  requireForkInstrumentation?: boolean;
-  forbidForkInstrumentation?: boolean;
-  /** Only the admitted group Worker path supplies this set. Ordinary
-   * launch keeps rejecting every unsupported required namespace. */
-  supportedProgramExtensions?: ReadonlySet<string>;
-}
-
-export function describeWasmArtifactPolicyFailures(
-  programBytes: ProgramBytes,
-  options?: WasmArtifactPolicyOptions,
-): string[] {
-  return inspectWasmArtifactPolicy(programBytes, options).failures;
-}
-
-/** Return facts from the policy check so the Worker can use them for the
- * same bytes it inspected during admission. */
-/** What `inspectWasmArtifactPolicy` found; plain data a Worker message can carry. */
-export interface WasmArtifactPolicyInspection {
-  failures: string[];
-  functionImports?: readonly WasmFunctionImportType[];
-  abiMarkerMissing: boolean;
-}
-
-export function inspectWasmArtifactPolicy(
-  programBytes: ProgramBytes,
-  options: WasmArtifactPolicyOptions = {},
-): WasmArtifactPolicyInspection {
-  const failures: string[] = [];
-  let declaredAbi: number | null = null;
-  const exportNames = readWasmExportNames(programBytes);
-  if (exportNames.some((name) => name.startsWith("asyncify_"))) {
-    failures.push("contains asyncify_");
-  }
-
-  if (options.expectedAbi !== undefined && options.expectedAbi !== null) {
-    declaredAbi = extractAbiVersion(programBytes);
-    if (declaredAbi !== null && declaredAbi !== options.expectedAbi) {
-      failures.push(`ABI ${declaredAbi}, expected ${options.expectedAbi}`);
-    }
-  }
-
-  // ABI-contract digest gate (Stage 3): the ABI version NUMBER can coincide
-  // across a structural ABI change that regenerated abi/snapshot.json. The
-  // 32-byte contract digest binds ABI_VERSION plus the snapshot's program
-  // surface, so a guest built against a different program surface is caught
-  // even when the numbers match. Warn-then-enforce during rollout: an UNSTAMPED (legacy) guest warns
-  // once and passes; a STAMPED-but-mismatched guest fails hard.
-  if (
-    options.expectedAbiContractDigest !== undefined &&
-    options.expectedAbiContractDigest !== null
-  ) {
-    const guestDigest = readWasmCustomSectionPayload(programBytes, ABI_CONTRACT_SECTION);
-    if (guestDigest === null) {
-      if (!abiContractMissingWarned) {
-        abiContractMissingWarned = true;
-        console.warn(
-          "[worker] user program lacks a kandelo.abi.contract stamp — " +
-            "legacy binary predates the ABI-contract-digest rollout. Rebuild " +
-            "it through the local-build engine to pick up the check. " +
-            "See docs/abi-versioning.md.",
-        );
-      }
-    } else if (!abiContractDigestsEqual(guestDigest, options.expectedAbiContractDigest)) {
-      failures.push(
-        "ABI contract digest mismatch — guest built against a different ABI " +
-          "snapshot than the running kernel; rebuild the guest",
-      );
-    }
-  }
-
-  const exports = new Set(exportNames);
-  if (options.requiredExports) {
-    const missing = options.requiredExports.filter((name) => !exports.has(name));
-    if (missing.length > 0) {
-      failures.push(`missing required exports: ${missing.join(", ")}`);
-    }
-  }
-  if (options.forbiddenExports) {
-    const forbidden = options.forbiddenExports.filter((name) => exports.has(name));
-    if (forbidden.length > 0) {
-      failures.push(`forbidden exports present: ${forbidden.join(", ")}`);
-    }
-  }
-
-  const presentWpkExports = WPK_FORK_EXPORTS.filter((name) => exports.has(name));
-  const imports = readWasmImportDescriptors(programBytes);
-  const importNames = imports.map(({ module, name }) => `${module}.${name}`);
-  let forkFacts: WasmForkArtifactFacts | undefined;
-  if (importNames.some(name => name.startsWith(RESERVED_MODULE_PREFIX) || isProgramExtensionImportName(name.slice(name.lastIndexOf(".") + 1)))) {
-    try {
-      forkFacts = readWasmForkArtifactFacts(programBytes);
-      failures.push(...describeProgramExtensionFailures(
-        imports, forkFacts.functionImportEntries, forkFacts.memoryPointerWidths,
-        options.supportedProgramExtensions,
-      ));
-    } catch (error) {
-      failures.push(`cannot validate required program extensions: ${error instanceof Error ? error.message : String(error)}`);
-    }
-  }
-  const customSections = readWasmCustomSectionNames(programBytes);
-  const presentWpkImports = WPK_FORK_REQUIRED_IMPORTS.filter(({ module, name }) =>
-    importNames.includes(`${module}.${name}`)
-  );
-  const descriptorCount = customSections.filter((name) =>
-    name === WPK_FORK_LINKED_FRAME_FORMAT_SECTION
-  ).length;
-  const capabilityCount = customSections.filter((name) =>
-    name === WPK_FORK_CAPABILITIES_SECTION
-  ).length;
-  const moduleStateDescriptorCount = customSections.filter((name) =>
-    name === WPK_FORK_MODULE_STATE_FORMAT_SECTION
-  ).length;
-  const exceptionCodecDescriptorCount = customSections.filter((name) =>
-    name === WPK_FORK_EXCEPTION_CODEC_SECTION
-  ).length;
-  const importedGlobalsDescriptorCount = customSections.filter((name) =>
-    name === WPK_FORK_IMPORTED_GLOBALS_SECTION
-  ).length;
-  const importedTablesDescriptorCount = customSections.filter((name) =>
-    name === WPK_FORK_IMPORTED_TABLES_SECTION
-  ).length;
-  const unwindTransportCount = customSections.filter((name) =>
-    name === FORK_UNWIND_TRANSPORT_SECTION
-  ).length;
-  const hasUnwindTagImport = importNames.includes(
-    `${FORK_UNWIND_TAG_IMPORT_MODULE}.${FORK_UNWIND_TAG_IMPORT_NAME}`,
-  );
-  const hasForkArtifactSurface =
-    presentWpkExports.length > 0 || presentWpkImports.length > 0 ||
-    descriptorCount > 0 || capabilityCount > 0 ||
-    moduleStateDescriptorCount > 0 || exceptionCodecDescriptorCount > 0 ||
-    importedGlobalsDescriptorCount > 0 || importedTablesDescriptorCount > 0 ||
-    unwindTransportCount > 0 ||
-    hasUnwindTagImport;
-  const abiMarkerMissing = options.expectedAbi != null && declaredAbi === null;
-  if (hasForkArtifactSurface && abiMarkerMissing) {
-    // WHY: the safety bit names an ABI-epoch contract. Without the program's
-    // ABI marker, copied capability metadata could make an ABI 42 transform
-    // look safe to an ABI 43 host.
-    failures.push(
-      `ABI ${options.expectedAbi} fork artifact is missing __abi_version; ` +
-        "the activation-state capability epoch cannot be verified",
-    );
-  }
-  if (options.forbidForkInstrumentation && hasForkArtifactSurface) {
-    // The current epoch's metadata, named from the generated constant so the
-    // message cannot go stale when ABI_VERSION moves.
-    failures.push(
-      `contains ABI ${ABI_VERSION} wasm-fork-instrument metadata, imports, or exports`,
-    );
-  }
-
-  const requireForkInstrumentation =
-    options.requireForkInstrumentation ?? !hasRelocatableObjectSections(customSections);
-  if (
-    requireForkInstrumentation &&
-    (hasForkArtifactSurface || importNames.includes("kernel.kernel_fork"))
-  ) {
-    const failureCount = failures.length;
-    try {
-      forkFacts ??= readWasmForkArtifactFacts(programBytes);
-      failures.push(
-        ...describeForkArtifactContractFailures(forkFacts),
-      );
-    } catch (error) {
-      failures.push(
-        `cannot validate ABI 43 fork-artifact contract: ${
-          error instanceof Error ? error.message : String(error)
-        }`,
-      );
-    }
-    if (failures.length > failureCount) {
-      failures.push(
-        "Fork instrumentation is versioned but not stable across Kandelo releases. " +
-          "Rebuild user-built forking programs with the current Kandelo SDK, " +
-          "or install a compatible package update. Automatic re-instrumentation is unavailable.",
-      );
-    }
-  }
-
-  return { failures, functionImports: forkFacts?.functionImportEntries, abiMarkerMissing };
 }
 
 /**

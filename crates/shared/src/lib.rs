@@ -2410,6 +2410,26 @@ pub mod retirement {
     );
 }
 
+/// The reader of Wasm files as a Wasm module (`crates/wasm-artifact`,
+/// `src/module_abi.rs`), which the kernel embeds and the JavaScript hosts
+/// instantiate on a private memory. Its functions take and return i32.
+pub mod wasm_reader {
+    pub const VERSION: u32 = 1;
+    pub const IMPORT_MODULE: &str = "env";
+    pub const IMPORT_MEMORY: &str = "memory";
+    pub const IMPORT_READ: &str = "wr_read";
+    pub const INITIAL_PAGES: u64 = 32;
+    /// It holds a program's names and types, but neither code nor data.
+    pub const MAX_PAGES: u64 = 1024;
+    /// Every export with its parameter and result counts.
+    pub const EXPORTS: [(&str, usize, usize); 4] = [
+        ("wr_version", 0, 1),
+        ("wr_contract", 0, 1),
+        ("wr_program", 2, 1),
+        ("wr_facts", 0, 1),
+    ];
+}
+
 /// The network gateway as a Wasm module (`crates/kandelo-net`,
 /// `src/module.rs`), which the kernel embeds and a browser machine's kernel
 /// Worker instantiates on a private memory. Its functions take and return i32.
@@ -3644,7 +3664,10 @@ pub mod abi {
     ///     (`KIND_RETRY_DOWNLOADS`), and can read without that.
     /// 159: requests to change files and to hear of changes are records too,
     ///     and the host can end a request (`kernel_machine_request_end`).
-    pub const HOST_ADAPTER_VERSION: u32 = 159;
+    /// 160: the kernel carries the reader of Wasm files (`crate::wasm_reader`,
+    ///     `kernel_wasm_reader_module32_ptr` and `_len`), and compares a
+    ///     program's ABI contract with its own (`kernel_set_program_contract`).
+    pub const HOST_ADAPTER_VERSION: u32 = 160;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;
@@ -3923,6 +3946,7 @@ pub mod abi {
         HostAdapterKernelExport::optional("kernel_set_machine_usage"),
         HostAdapterKernelExport::required("kernel_set_main_channel_addr"),
         HostAdapterKernelExport::optional("kernel_set_max_addr"),
+        HostAdapterKernelExport::required("kernel_set_program_contract"),
         HostAdapterKernelExport::optional("kernel_settle_wakeup_events"),
         HostAdapterKernelExport::optional("kernel_signal_dequeue_has_work"),
         HostAdapterKernelExport::required("kernel_signal_suppress_restart"),
@@ -3942,6 +3966,8 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_wait_next_timeout_ns"),
         HostAdapterKernelExport::required("kernel_wasi_module32_len"),
         HostAdapterKernelExport::required("kernel_wasi_module32_ptr"),
+        HostAdapterKernelExport::required("kernel_wasm_reader_module32_len"),
+        HostAdapterKernelExport::required("kernel_wasm_reader_module32_ptr"),
     ];
 
     const fn host_adapter_export_count(

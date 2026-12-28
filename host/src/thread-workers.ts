@@ -27,6 +27,7 @@ import { addressSpaceOf } from "./process-lifecycle";
 import type { ProcessGenerationObservations } from "./process-generation-observation";
 import type { ProgramDriver, ProgramImage, ProgramThreadWorker } from "./program-driver";
 import type { LibraryImage } from "./library-image";
+import { sharedProgramFacts } from "./program-facts";
 import {
   classifiedFailureCauseOrFallback,
   hostProcessFailureExitStatus,
@@ -189,7 +190,7 @@ export class ThreadWorkers<Image extends ThreadedImage> {
       programBytes: image.programBytes,
       programTemplateId: kernel.wasmModules.programTemplateId(image.programBytes),
       programModule: threadModule,
-      programFunctionImports: kernel.programArtifactPolicy(image.programModule, image.programBytes, place !== undefined).functionImports,
+      programFacts: sharedProgramFacts(image.programModule),
       // The Worker finds the memory with what it hears of its place.
       ...(place ? { grouped: place } : { memory }),
       processChannelOffset: image.channelOffset,
@@ -202,8 +203,6 @@ export class ThreadWorkers<Image extends ThreadedImage> {
       ctidPtr,
       tls: slot.tls,
       ptrWidth: image.ptrWidth,
-      kernelAbiVersion: kernel.getKernelAbiVersion(),
-      kernelAbiContractDigest: kernel.getKernelAbiContractDigest() ?? undefined,
     } as CentralizedThreadInitMessage;
     const worker = new DeferredWorkerHandle(() => host.createWorker(init));
     const launched: ThreadWorker = {
