@@ -128,10 +128,13 @@ bool Isolate::MeasureMemory(std::unique_ptr<MeasureMemoryDelegate> delegate,Meas
     auto queue=state->memoryMeasurements;CHECK(!queue->closed);
     NativeMemoryMeasurements::Request request;request.delegate=std::move(delegate);
     // Root the current native context list before delegate calls can allocate.
+    // A vm context with global interceptors has its own global class; it is
+    // a native context like any other.
     JS::RootedObjectVector globals(frame.cx);
     for(js::RealmsIter realm(frame.cx->runtime());!realm.done();realm.next()){
       auto* global=JS::GetRealmGlobalOrNull(realm);
-      if(global&&JS::GetClass(global)==&nativeNodeGlobalClass&&!globals.append(global))return false;
+      if(!global||(JS::GetClass(global)!=&nativeNodeGlobalClass&&!IsNativeInterceptedGlobal(global)))continue;
+      if(!globals.append(global))return false;
     }
     for(size_t i=0;i<globals.length();++i){
       JS::RootedObject global(frame.cx,globals[i]);auto context=frame.OwnContext(global);
