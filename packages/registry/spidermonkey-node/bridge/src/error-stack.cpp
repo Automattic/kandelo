@@ -1121,6 +1121,124 @@ bool NormalizeObjectModelMessage(JSContext* cx, JS::HandleObject target,
   }
   return true;
 }
+// Length of the SpiderMonkey source form of a property key (ValueToSource,
+// as ReportIsNullOrUndefinedForPropertyAccess formats keys) at the start of
+// text: a quoted string, an index, or a symbol. Zero when there is none.
+size_t KeySourceLength(std::u16string_view text) {
+  auto quoted = [&](size_t at) -> size_t {
+    if (at >= text.size() || text[at] != u'"') return 0;
+    for (size_t i = at + 1; i < text.size(); ++i) {
+      if (text[i] == u'\\') { ++i; continue; }
+      if (text[i] == u'"') return i + 1;
+    }
+    return 0;
+  };
+  if (text.empty()) return 0;
+  if (text[0] == u'"') return quoted(0);
+  if (text[0] >= u'0' && text[0] <= u'9') {
+    size_t i = 0;
+    while (i < text.size() && text[i] >= u'0' && text[i] <= u'9') ++i;
+    return i;
+  }
+  for (std::u16string_view open : {std::u16string_view(u"Symbol.for("), std::u16string_view(u"Symbol(")}) {
+    if (text.substr(0, open.size()) != open) continue;
+    const size_t at = open.size();
+    if (at < text.size() && text[at] == u')') return at + 1;
+    const size_t end = quoted(at);
+    return end && end < text.size() && text[end] == u')' ? end + 1 : 0;
+  }
+  constexpr std::u16string_view kWellKnown = u"Symbol.";
+  if (text.substr(0, kWellKnown.size()) != kWellKnown) return 0;
+  size_t i = kWellKnown.size();
+  while (i < text.size() && ((text[i] >= u'a' && text[i] <= u'z') || (text[i] >= u'A' && text[i] <= u'Z'))) ++i;
+  return i > kWellKnown.size() ? i : 0;
+}
+
+bool StartsWithAscii(std::u16string_view text, std::string_view ascii) {
+  if (text.size() < ascii.size()) return false;
+  for (size_t i = 0; i < ascii.size(); ++i) if (text[i] != char16_t(ascii[i])) return false;
+  return true;
+}
+
+// SpiderMonkey reports a property access on undefined or null as "can't
+// access property <key> of <value>" (JSMSG_PROPERTY_FAIL) or "can't access
+// property <key>, <expression> is <value>" (JSMSG_PROPERTY_FAIL_EXPR), the
+// same text for reads and writes. V8, whose text Node's code and tests
+// observe, names the operation: "Cannot read properties of undefined
+// (reading 'x')" or "Cannot set properties of null (setting 'x')". The report
+// does not say which operation failed, so read it from the bytecode being
+// executed, as the undeclared-binding rewrite does; any other operation, a
+// native caller among them, keeps the engine's text. V8 words a read of
+// Symbol.iterator as an iteration error, so that read keeps it as well.
+bool NormalizeNullishPropertyMessage(JSContext* cx, JS::HandleObject target,
+                                     JS::HandleObject captureMap) {
+  if (!target->is<js::ErrorObject>()) return true;
+  auto& error = target->as<js::ErrorObject>();
+  if (error.type() != JSEXN_TYPEERR) return true;
+  const auto* report = error.getErrorReport();
+  if (!report || (report->errorNumber != JSMSG_PROPERTY_FAIL &&
+                  report->errorNumber != JSMSG_PROPERTY_FAIL_EXPR)) return true;
+  JS::RootedValue key(cx, JS::ObjectValue(*target));
+  JS::RootedValue existing(cx);
+  if (!JS::GetWeakMapEntry(cx, captureMap, key, &existing)) return false;
+  if (!existing.isUndefined()) return true;
+
+  jsbytecode* pc = nullptr;
+  JSScript* script = cx->currentScript(&pc, JSContext::AllowCrossRealm::Allow);
+  if (!script || !pc) return true;
+  const char* templ = nullptr;
+  switch (JSOp(*pc)) {
+    case JSOp::GetProp: case JSOp::GetElem: case JSOp::GetPropSuper: case JSOp::GetElemSuper:
+      templ = diagnostics::kNullishPropertyRead;
+      break;
+    case JSOp::SetProp: case JSOp::StrictSetProp: case JSOp::SetElem: case JSOp::StrictSetElem:
+    case JSOp::SetPropSuper: case JSOp::StrictSetPropSuper: case JSOp::SetElemSuper:
+    case JSOp::StrictSetElemSuper:
+      templ = diagnostics::kNullishPropertyWrite;
+      break;
+    default:
+      return true;
+  }
+
+  JS::RootedString message(cx, error.getMessage());
+  if (!message) return true;
+  JSLinearString* linear = JS_EnsureLinearString(cx, message);
+  if (!linear) return false;
+  std::u16string text(JS::GetLinearStringLength(linear), u'\0');
+  JS::CopyLinearStringChars(text.data(), linear, text.size());
+  // Both formats begin "can't access property {0}"; parse the key's source
+  // form from there, since a key or an expression may contain the separators.
+  const std::string_view format(js::GetErrorMessage(nullptr, report->errorNumber)->format);
+  const std::string_view prefix = format.substr(0, format.find("{0}"));
+  std::u16string_view rest(text);
+  if (!StartsWithAscii(rest, prefix)) return true;
+  rest.remove_prefix(prefix.size());
+  const size_t keyLength = KeySourceLength(rest);
+  if (!keyLength) return true;
+  const std::u16string_view source = rest.substr(0, keyLength);
+  rest.remove_prefix(keyLength);
+  std::string_view value;
+  for (std::string_view kind : {std::string_view("undefined"), std::string_view("null")}) {
+    const std::string tail = std::string(report->errorNumber == JSMSG_PROPERTY_FAIL ? " of " : " is ") + std::string(kind);
+    if (rest.size() < tail.size() || !StartsWithAscii(rest.substr(rest.size() - tail.size()), tail)) continue;
+    if (report->errorNumber == JSMSG_PROPERTY_FAIL ? rest.size() == tail.size() : StartsWithAscii(rest, ", ")) value = kind;
+  }
+  if (value.empty()) return true;
+  if (templ == diagnostics::kNullishPropertyRead && source == u"Symbol.iterator") return true;
+  std::u16string name;
+  if (!PropertyKeyFromSource(source, &name)) return true;
+
+  std::u16string rewritten;
+  for (std::string_view t(templ); !t.empty();) {
+    if (t.substr(0, 3) == "{0}") { rewritten.append(name); t.remove_prefix(3); continue; }
+    if (t.substr(0, 3) == "{1}") { for (char c : value) rewritten.push_back(char16_t(c)); t.remove_prefix(3); continue; }
+    rewritten.push_back(char16_t(t.front()));
+    t.remove_prefix(1);
+  }
+  JS::RootedString replacement(cx, JS_NewUCStringCopyN(cx, rewritten.data(), rewritten.size()));
+  if (!replacement) return false;
+  return JS_DefineProperty(cx, target, "message", replacement, 0);
+}
 bool CreatedHook(JSContext* cx, JS::HandleObject target, JS::HandleObject stack, bool* handled) {
   JS::RootedObject state(cx, State(cx));
   if (!state) return !JS_IsExceptionPending(cx);
@@ -1146,6 +1264,7 @@ bool CreatedHook(JSContext* cx, JS::HandleObject target, JS::HandleObject stack,
   JS::RootedObject map(cx, &JS::GetReservedSlot(state, Cache).toObject());
   if (!NormalizeUndefinedBindingMessage(cx, target, map)) return false;
   if (!NormalizeObjectModelMessage(cx, target, map)) return false;
+  if (!NormalizeNullishPropertyMessage(cx, target, map)) return false;
   int32_t limit;
   if (!Limit(cx, state, &limit)) return false;
   JS::RootedObject capture(cx, JS_NewObject(cx, &kCapture));

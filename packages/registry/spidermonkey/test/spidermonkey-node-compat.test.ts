@@ -1986,6 +1986,63 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     ]);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // V8 names the failed operation when a property of undefined or null is
+  // read or written; SpiderMonkey's report does not, so the bridge reads it
+  // from the executing bytecode. Expected texts come from a V8 run.
+  it("reports property access on undefined or null in V8's words", async () => {
+    const result = await runNode(
+      [
+        "'use strict'",
+        "const msg = (f) => { try { f(); return 'no throw' } catch (e) { return e.name + ': ' + e.message } }",
+        "let u, n = null",
+        "const s = Symbol('s')",
+        "class B { m() { return super.x } }",
+        "console.log(JSON.stringify([",
+        "  msg(() => u.a),",
+        "  msg(() => n.a),",
+        "  msg(() => u['a b']),",
+        "  msg(() => u[0]),",
+        "  msg(() => u[s]),",
+        "  msg(() => { u.a = 1 }),",
+        "  msg(() => { n[0] = 1 }),",
+        "  msg(() => { u[s] = 1 }),",
+        "  msg(() => u.a()),",
+        "  msg(() => { u.a += 1 }),",
+        "  msg(() => { u.a++ }),",
+        "  msg(() => { u.a ??= 1 }),",
+        "  msg(() => (void 0).a),",
+        "  msg(() => null.a),",
+        "  msg(() => ({}).x.y),",
+        "  msg(() => { ({}).x.y = 2 }),",
+        "  msg(() => u['we\"ird\\n']),",
+        "  msg(() => { for (let i = 0; i < 2000; i++) { (i < 1999 ? {a: 1} : u).a } }),",
+        "]))",
+      ].join("\n"),
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual([
+      "TypeError: Cannot read properties of undefined (reading 'a')",
+      "TypeError: Cannot read properties of null (reading 'a')",
+      "TypeError: Cannot read properties of undefined (reading 'a b')",
+      "TypeError: Cannot read properties of undefined (reading '0')",
+      "TypeError: Cannot read properties of undefined (reading 'Symbol(s)')",
+      "TypeError: Cannot set properties of undefined (setting 'a')",
+      "TypeError: Cannot set properties of null (setting '0')",
+      "TypeError: Cannot set properties of undefined (setting 'Symbol(s)')",
+      "TypeError: Cannot read properties of undefined (reading 'a')",
+      "TypeError: Cannot read properties of undefined (reading 'a')",
+      "TypeError: Cannot read properties of undefined (reading 'a')",
+      "TypeError: Cannot read properties of undefined (reading 'a')",
+      "TypeError: Cannot read properties of undefined (reading 'a')",
+      "TypeError: Cannot read properties of null (reading 'a')",
+      "TypeError: Cannot read properties of undefined (reading 'y')",
+      "TypeError: Cannot set properties of undefined (setting 'y')",
+      "TypeError: Cannot read properties of undefined (reading 'we\"ird\n')",
+      "TypeError: Cannot read properties of undefined (reading 'a')",
+    ]);
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("shares guest memory with a Node worker and waits for termination", async () => {
     const result = await runNode(
       `
