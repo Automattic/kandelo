@@ -22,6 +22,10 @@ case "$check" in
         npm --prefix host ci --no-audit --no-fund
         npm --prefix host run typecheck
         ;;
+    host-boundary)
+        python3 scripts/test-check-host-boundary.py
+        python3 scripts/check-host-boundary.py
+        ;;
     test-classes)
         # Listing files needs Vitest and its config's imports, but no built
         # artifact: the check stops before any test or global setup runs.

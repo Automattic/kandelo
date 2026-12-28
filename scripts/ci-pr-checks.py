@@ -38,6 +38,7 @@ CHECK_NAMES = {
     "changelog": "Verify changelog rendering and publication",
     "docs": "Build the documentation site",
     "host": "Type-check the JavaScript host",
+    "host-boundary": "Check that each thing the kernel needs from its host has a reason",
     "package-inputs": "Validate package TOML",
     "proxy-unit": "Run CORS proxy unit tests",
     "rust": "Check or test affected Rust crates",
@@ -75,6 +76,12 @@ TEST_CLASSES_PATHS = {
     "scripts/check-vitest-evidence-classes.sh",
     "scripts/ci-pr-check.sh",
     "scripts/ci-vitest-evidence-classes.tsv",
+}
+# What the host boundary check reads, the check itself, and how it runs.
+HOST_BOUNDARY_PATHS = {
+    "abi/host-boundary.toml", "abi/snapshot.json", "host/src/kernel-worker.ts",
+    "scripts/check-host-boundary.py", "scripts/test-check-host-boundary.py",
+    "scripts/ci-pr-check.sh",
 }
 MAX_PATH_EXAMPLES = 5
 
@@ -132,6 +139,8 @@ def select(paths):
         # The host's TypeScript constants are generated from these.
         if path.startswith(("host/", "web-libs/kandelo-session/", "crates/program-abi/", "crates/shared/")):
             selected.add(("host", ""))
+        if path in HOST_BOUNDARY_PATHS:
+            selected.add(("host-boundary", ""))
         if path.startswith(("apps/browser-demos/", "web-libs/")):
             selected.add(("browser-unit", ""))
         if path in {

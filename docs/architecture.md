@@ -249,7 +249,7 @@ kernel uses them only for host directories mounted beneath its own `/`
 (`crates/runtime-core/src/hostdir.rs`). Each `*at` call names one component;
 `host_lstat_components` names a run of them that the kernel's own walk is
 about to look up, and follows no symlink. The listing above is abridged;
-`crates/shared/src/lib.rs` and `abi/snapshot.json` hold the full import set.
+`abi/host-boundary.toml` holds the full import set, with what each is for.
 
 The shared Node/browser `host_getrandom` adapter allocates an independent
 buffer of at most 65,536 bytes, the

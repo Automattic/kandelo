@@ -98,6 +98,7 @@ if [ "$MODE" = "update" ]; then
     echo "abi/snapshot.json regenerated."
     echo "If the ABI contract actually changed, bump ABI_VERSION in"
     echo "crates/program-abi/src/lib.rs in the same commit."
+    python3 scripts/check-host-boundary.py
     exit 0
 fi
 
@@ -125,6 +126,7 @@ if [ "$drift" -eq 1 ]; then
 fi
 
 run_xtask check-program-baseline
+python3 scripts/check-host-boundary.py
 
 # Detect whether ABI_VERSION or the committed ABI snapshot changed in this
 # branch. A no-bump snapshot diff is acceptable only if it is narrowly
