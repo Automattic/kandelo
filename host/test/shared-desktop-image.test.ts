@@ -57,15 +57,10 @@ it('shared-desktop-node-startup: runs ordinary and grouped commands from the can
     expect(await child.exit, stderr).toBe(0);
     expect(stdout).toBe('shared-desktop-node-startup PASS\n');
     expect({ stderr, diagnostics }).toEqual({ stderr: '', diagnostics: [] });
-    if (backend === 'ordinary') {
-      // Ordinary exit promises publish the guest status before asynchronous
-      // Worker retirement and host-owned reaping. Observe that completion.
-      await expect.poll(() => host.readFileFromVfs(`/proc/${child.pid}/stat`),
-        { timeout: 10_000 }).toBeNull();
-    } else {
-      // Grouped exit publication already includes the exact retirement fence.
-      expect(await host.readFileFromVfs(`/proc/${child.pid}/stat`)).toBeNull();
-    }
+    // The exit status is there before the Worker has ended and the host has
+    // reaped the process.
+    await expect.poll(() => host.readFileFromVfs(`/proc/${child.pid}/stat`),
+      { timeout: 10_000 }).toBeNull();
     }
     // The grouped command's group ended with its last member: once every
     // image, replica and shared object is retired the kernel drops the
