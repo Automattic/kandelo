@@ -4607,7 +4607,9 @@ messages of their own (`kernel-protocol-shared.ts`) with an export each.
 (`machine-host.ts`). A request that both hosts serve belongs there. The two
 classes themselves only start and end the kernel Worker, start programs, and
 handle what one platform alone has, such as framebuffers and audio in a browser
-or native ports on Node.js.
+or native ports on Node.js. The kernel Worker's side is alike: `machineRequests`
+(`machine-requests.ts`) has a table of the requests that both hosts serve, and
+each Worker entry handles only its own.
 
 ### Inspection of the live filesystem
 

@@ -3,8 +3,7 @@ import { releaseBytes } from "./program-bytes";
 import { type StagedRootfsImageStorage } from "./vfs/staged-rootfs-image";
 import { getHeapStatistics } from "node:v8";
 import { ServiceNetwork } from "./networking/service-network";
-import { SharedPorts } from "./networking/host-tcp-service";
-import { handleRemoteNetworkMessage } from "./networking/session-links";
+import { machineRequests, type ServedRequest } from "./machine-requests";
 /**
  * Node.js kernel worker entry point — general-purpose, message-based.
  *
@@ -64,13 +63,10 @@ import { NodeLazyAssetResolver } from "./node-lazy-asset-resolver";
 import { SupervisedWorkerAdapter } from "./supervised-worker-adapter";
 import { nodeKgpuConfig } from "./kgpu-node";
 import { createNodeForkResumeServiceWorker } from "./fork-resume-service-node";
-import { FILE_MODES } from "./generated/abi";
 import { createProcessMemoryRetirementPressureHook } from "./process-memory";
 import { v8Collector } from "./v8-collector";
 import type { ProcessMemories } from "./process-memories";
 import type { MachineUsage, PlatformIO } from "./types";
-import { buffersToTransfer } from "./machine-request";
-import type { HttpRequestMessage } from "./kernel-protocol-shared";
 import type {
   MainToKernelMessage,
   KernelToMainMessage,
@@ -132,10 +128,6 @@ const processMemoryRetirementPressureHook =
 let rootfsLazyFetcher: LazyFetch | undefined;
 let rootfsLazyPrepare: LazyPrepare | undefined;
 let resolvedStore: ResolvedStore | undefined;
-/** Canonical mount points of the host filesystems mounted beneath the
- *  kernel-owned `/` (session-seed trees, extra host mounts). Handed to the
- *  kernel's rootfs so it does not claim their paths. */
-const vfsChangeSubscriptions = new Map<string, () => void>();
 let initReady = false;
 let kernelFatalReported = false;
 /** Per-boot scratch directory; cleaned up on `destroy`. Only set when the
@@ -161,15 +153,15 @@ const runtime = new ProgramRuntime({
   fatal: (error) => terminatePoisonedKernelWorker(error),
 });
 const {
-  programs, terminals: ptyByPid, creators: processMemoryCreators,
+  programs, creators: processMemoryCreators,
   snapshotGate: rootfsSnapshotGate, jobs: ownedJobs,
 } = runtime;
 const { reportHostDiagnostic, respond, respondError } = runtime.lifecycle;
 
-function post(msg: KernelToMainMessage) {
+function post(msg: KernelToMainMessage, transfer?: ArrayBuffer[]) {
   if ((msg.type === "stdout" || msg.type === "stderr") && ownedJobs.output(msg.pid, msg.type, msg.data)) return;
   if (msg.type === "exit") ownedJobs.exited(msg.pid, msg.status);
-  port.postMessage(msg);
+  port.postMessage(msg, transfer ?? []);
 }
 
 function terminatePoisonedKernelWorker(error: Error): void {
@@ -217,17 +209,6 @@ function reportWorkerProtocolError(message: string): void {
     message: `[node-kernel-worker] ${message}`,
   });
 }
-
-function respondTransferredBytes(requestId: number, result: Uint8Array) {
-  port.postMessage(
-    { type: "response", requestId, result } satisfies KernelToMainMessage,
-    [result.buffer as ArrayBuffer],
-  );
-}
-
-
-
-
 
 // --- Init ---
 
@@ -706,121 +687,7 @@ async function handleDestroy(msg: { requestId: number }) {
 
 // --- PTY ---
 
-function handlePtyWrite(pid: number, data: Uint8Array) {
-  const ptyIdx = ptyByPid.get(pid);
-  if (ptyIdx === undefined) return;
-  kernelWorker.ptyMasterWrite(ptyIdx, data);
-}
-
-function handlePtyResize(pid: number, rows: number, cols: number) {
-  const ptyIdx = ptyByPid.get(pid);
-  if (ptyIdx === undefined) return;
-  kernelWorker.ptySetWinsize(ptyIdx, rows, cols);
-}
-
 // --- External HTTP request bridge ---
-
-async function handleHttpRequest(msg: HttpRequestMessage) {
-  try {
-    const response = await kernelWorker.sendHttpRequest(msg.port, msg.request, {
-      timeoutMs: msg.timeoutMs,
-      maxResponseBytes: msg.maxResponseBytes,
-      hostname: msg.hostname,
-    });
-    respond(msg.requestId, response);
-  } catch (e) {
-    respondError(msg.requestId, String(e));
-  }
-}
-
-async function handleClipboardGuestWait(
-  msg: Extract<MainToKernelMessage, { type: "clipboard_guest_wait" }>,
-) {
-  if (!initReady) {
-    respondError(msg.requestId, "clipboard copy-out requires an initialized kernel");
-    return;
-  }
-  try {
-    respond(
-      msg.requestId,
-      await kernelWorker.waitForGuestClipboardText({ timeoutMs: msg.timeoutMs }),
-    );
-  } catch (error) {
-    respondError(msg.requestId, error instanceof Error ? error.message : String(error));
-  }
-}
-
-async function handleExchangeRequest(
-  msg: Extract<MainToKernelMessage, { type: "exchange_request" }>,
-) {
-  if (!initReady) {
-    respondError(msg.requestId, "exchange requires an initialized kernel");
-    return;
-  }
-  try {
-    respond(msg.requestId, await kernelWorker.exchangeRequest(msg.request));
-  } catch (error) {
-    respondError(msg.requestId, error instanceof Error ? error.message : String(error));
-  }
-}
-
-function handleExchangeRange(msg: Extract<MainToKernelMessage, { type: "exchange_range" }>) {
-  if (!initReady) return;
-  if (msg.bytes !== undefined) {
-    kernelWorker.exchangeFulfillRange(msg.source, msg.offset, msg.requested, msg.bytes);
-  } else {
-    kernelWorker.exchangeFailRange(msg.source, msg.errno);
-  }
-}
-
-async function handleClipboardOffer(
-  msg: Extract<MainToKernelMessage, { type: "clipboard_offer" }>,
-) {
-  if (!initReady) {
-    respondError(msg.requestId, "clipboard offer requires an initialized kernel");
-    return;
-  }
-  try {
-    respond(
-      msg.requestId,
-      await kernelWorker.offerClipboardText(msg.text, { timeoutMs: msg.timeoutMs }),
-    );
-  } catch (error) {
-    respondError(msg.requestId, error instanceof Error ? error.message : String(error));
-  }
-}
-
-async function handleExportRootfsImage(
-  msg: Extract<MainToKernelMessage, { type: "export_rootfs_image" }>,
-) {
-  if (!kernelWorker?.hasRootfs()) {
-    respondError(msg.requestId, "rootfs export requires a VFS-backed kernel");
-    return;
-  }
-  if (!initReady) {
-    respondError(msg.requestId, "rootfs export requires an initialized kernel");
-    return;
-  }
-  try {
-    const image = await rootfsSnapshotGate.runSnapshot(async () => {
-      if (!runtime.idle) {
-        throw new Error(
-          "rootfs export requires a quiescent kernel with no live or tearing-down processes",
-        );
-      }
-      return kernelWorker.exportRootfsImageBytes(() => {
-        if (sessionDir === null) throw new Error("Rootfs snapshot requires a session directory");
-        return openNodeDeferredByteStorage(sessionDir);
-      });
-    });
-    respondTransferredBytes(msg.requestId, image);
-  } catch (error) {
-    respondError(
-      msg.requestId,
-      error instanceof Error ? error.message : String(error),
-    );
-  }
-}
 
 async function handleExportRootfsImageToFile(
   msg: Extract<MainToKernelMessage, { type: "export_rootfs_image_to_file" }>,
@@ -884,9 +751,7 @@ async function handleExportRootfsImageToFile(
   });
   try {
     const result = msg.portable ? await save() : await rootfsSnapshotGate.runSnapshot(async () => {
-      if (!runtime.idle) {
-        throw new Error("rootfs export requires a quiescent kernel with no live or tearing-down processes");
-      }
+      runtime.assertIdle();
       return save();
     });
     respond(msg.requestId, result);
@@ -895,87 +760,21 @@ async function handleExportRootfsImageToFile(
   }
 }
 
-function handlePrepareVfsDirectory(msg: Extract<MainToKernelMessage, { type: "prepare_vfs_directory" }>) {
-  if (!kernelWorker?.servesRoot) { respondError(msg.requestId, "VFS is not initialized"); return; }
-  let releaseMutation: (() => void) | undefined;
-  try {
-    releaseMutation = rootfsSnapshotGate.beginMutation("prepare a rootfs directory");
-    kernelWorker.rootfsPrepareDirectory(msg.path, msg.mode, msg.uid, msg.gid);
-    kernelWorker.syncRootfsPersistence();
-    respond(msg.requestId, true);
-  } catch (error) {
-    respondError(msg.requestId, error instanceof Error ? error.message : String(error));
-  } finally {
-    releaseMutation?.();
-  }
-}
-
-async function handleWriteVfsFile(
-  msg: Extract<MainToKernelMessage, { type: "write_vfs_file" }>,
-) {
-  if (!kernelWorker?.servesRoot) {
-    respondError(msg.requestId, "VFS is not initialized");
-    return;
-  }
-  let releaseMutation: (() => void) | undefined;
-  try {
-    releaseMutation = rootfsSnapshotGate.beginMutation(
-      "write a rootfs file",
-    );
-    // Written through the kernel so live guests see it. The kernel creates or
-    // replaces the file and applies the requested mode either way.
-    kernelWorker.rootfsWriteFile(
-      msg.path,
-      msg.data,
-      msg.mode & FILE_MODES.S_MODE_BITS,
-    );
-    kernelWorker.syncRootfsPersistence();
-    respond(msg.requestId, true);
-  } catch (error) {
-    respondError(
-      msg.requestId,
-      error instanceof Error ? error.message : String(error),
-    );
-  } finally {
-    releaseMutation?.();
-  }
-}
-
-function handleUnlinkVfsFile(msg: Extract<MainToKernelMessage, { type: "unlink_vfs_file" }>) {
-  if (!kernelWorker?.servesRoot) { respondError(msg.requestId, "VFS is not initialized"); return; }
-  let releaseMutation: (() => void) | undefined;
-  try {
-    releaseMutation = rootfsSnapshotGate.beginMutation("unlink a rootfs file");
-    respond(msg.requestId, kernelWorker.rootfsUnlinkFile(msg.path));
-  } catch (error) {
-    respondError(msg.requestId, error instanceof Error ? error.message : String(error));
-  } finally {
-    releaseMutation?.();
-  }
-}
-
 // --- Message dispatch ---
 
-function handleWatchVfsChanges(msg: Extract<MainToKernelMessage, { type: "watch_vfs_changes" }>) {
-  if (msg.enabled) {
-    if (!vfsChangeSubscriptions.has(msg.prefix)) {
-      const off = kernelWorker.subscribeVfsChanges(msg.prefix, event => post({ type: "vfs_change", event }));
-      vfsChangeSubscriptions.set(msg.prefix, off);
-    }
-  } else {
-    vfsChangeSubscriptions.get(msg.prefix)?.();
-    vfsChangeSubscriptions.delete(msg.prefix);
-  }
-}
-
-const sharedPorts = new SharedPorts((message, transfer) => port.postMessage(message, transfer));
+const serve = machineRequests({
+  kernel: () => kernelWorker,
+  services: () => services!,
+  ready: () => initReady,
+  runtime,
+  post,
+  openTemporary: () => {
+    if (sessionDir === null) throw new Error("Rootfs snapshot requires a session directory");
+    return openNodeDeferredByteStorage(sessionDir);
+  },
+});
 
 port.on("message", (msg: MainToKernelMessage) => {
-  if (handleRemoteNetworkMessage(
-    () => kernelWorker,
-    ({ address, port, servicePort }) => services!.add(address, port, servicePort),
-    sharedPorts, msg, initReady, respond, respondError,
-  )) return;
   switch (msg.type) {
     case "init":
       void processMemoryCreators.run("kernel initialization", async () => {
@@ -1002,237 +801,18 @@ port.on("message", (msg: MainToKernelMessage) => {
         });
       });
       break;
-    case "machine_request":
-      kernelWorker.machineRequest(msg.record, (pieces, end) => port.postMessage(
-        { type: "machine_answer", requestId: msg.requestId, pieces, end } satisfies KernelToMainMessage,
-        buffersToTransfer(pieces),
-      ));
-      break;
     case "spawn":
       void runtime.spawn(msg, msg.env ?? []);
-      break;
-    case "net_gateway_module":
-      respond(msg.requestId, kernelWorker.netGatewayModule());
-      break;
-    case "append_stdin_data":
-      kernelWorker.appendStdinData(msg.pid, msg.data);
-      break;
-    case "set_stdin_data":
-      kernelWorker.setStdinData(msg.pid, msg.data);
-      break;
-    case "pty_write":
-      handlePtyWrite(msg.pid, msg.data);
-      break;
-    case "pty_resize":
-      handlePtyResize(msg.pid, msg.rows, msg.cols);
-      break;
-    case "terminate_process":
-      void runtime.terminate(msg);
       break;
     case "destroy":
       void handleDestroy(msg);
       break;
-    case "export_rootfs_image":
-      void handleExportRootfsImage(msg);
-      break;
     case "export_rootfs_image_to_file":
       void handleExportRootfsImageToFile(msg);
       break;
-    case "clipboard_offer":
-      void handleClipboardOffer(msg);
-      break;
-    case "exchange_request":
-      void handleExchangeRequest(msg);
-      break;
-    case "exchange_range":
-      handleExchangeRange(msg);
-      break;
-    case "clipboard_guest_wait":
-      void handleClipboardGuestWait(msg);
-      break;
-    case "prepare_vfs_directory":
-      handlePrepareVfsDirectory(msg);
-      break;
-    case "write_vfs_file":
-      void handleWriteVfsFile(msg);
-      break;
-    case "unlink_vfs_file":
-      handleUnlinkVfsFile(msg);
-      break;
-    case "read_owned_job":
-    case "cancel_owned_job":
-      try {
-        if (msg.type === "cancel_owned_job") ownedJobs.cancel(msg.jobId);
-        respond(msg.requestId, ownedJobs.read(msg.jobId, msg.offset, msg.limit));
-      } catch (error) {
-        respondError(
-          msg.requestId,
-          error instanceof Error ? error.message : String(error),
-        );
+    default:
+      if (!serve(msg satisfies ServedRequest)) {
+        reportWorkerProtocolError(`unknown main-thread message type: ${String((msg as { type?: unknown }).type)}`);
       }
-      break;
-    case "release_owned_job":
-      try {
-        ownedJobs.release(msg.jobId);
-        respond(msg.requestId, true);
-      } catch (error) {
-        respondError(
-          msg.requestId,
-          error instanceof Error ? error.message : String(error),
-        );
-      }
-      break;
-    case "signal_process": {
-      try {
-        respond(msg.requestId, kernelWorker.signalProcess(msg.pid, msg.signum));
-      } catch (err) {
-        respondError(msg.requestId, (err as Error)?.message ?? String(err));
-      }
-      break;
-    }
-    case "get_fork_count": {
-      // Round-trip access to the kernel's per-process fork counter for
-      // tests asserting SYS_SPAWN didn't fall back to fork. Result is a
-      // u64 BigInt (kernel returns u64::MAX as a "pid not found" sentinel).
-      try {
-        const count = kernelWorker.getForkCount(msg.pid);
-        post({ type: "response", requestId: msg.requestId, result: count });
-      } catch (err) {
-        post({
-          type: "response",
-          requestId: msg.requestId,
-          result: undefined,
-          error: (err as Error)?.message ?? String(err),
-        });
-      }
-      break;
-    }
-    case "get_kernel_memory_pages": {
-      try {
-        post({
-          type: "response",
-          requestId: msg.requestId,
-          result: kernelWorker.getKernelMemoryPages(),
-        });
-      } catch (err) {
-        post({
-          type: "response",
-          requestId: msg.requestId,
-          result: undefined,
-          error: (err as Error)?.message ?? String(err),
-        });
-      }
-      break;
-    }
-    case "get_memory_group_usage": {
-      void runtime.memoryGroupUsage().then(
-        usage => post({ type: "response", requestId: msg.requestId, result: usage }),
-        error => post({ type: "response", requestId: msg.requestId, result: undefined,
-          error: error instanceof Error ? error.message : String(error) }),
-      );
-      break;
-    }
-    case "get_storage_metadata_memory_usage": {
-      try {
-        post({ type: "response", requestId: msg.requestId,
-          result: kernelWorker.rootfsTransportMetadataBudget().snapshot() });
-      } catch (err) {
-        post({ type: "response", requestId: msg.requestId,
-          result: undefined,
-          error: (err as Error)?.message ?? String(err) });
-      }
-      break;
-    }
-    case "get_wasm_module_cache_stats":
-      post({
-        type: "response",
-        requestId: msg.requestId,
-        result: { ...kernelWorker.wasmModules.stats(), libraries: kernelWorker.sharedLibraries.stats() },
-      });
-      break;
-    case "get_gpu_status":
-      post({ type: "response", requestId: msg.requestId, result: kernelWorker.kgpuStatus() });
-      break;
-    case "get_direct_syscall_counts":
-      post({ type: "response", requestId: msg.requestId, result: kernelWorker.directSyscallCounts() ?? null });
-      break;
-    case "restart_gpu":
-      void kernelWorker.restartKgpu().then(
-        () => post({ type: "response", requestId: msg.requestId, result: undefined }),
-        (err: unknown) => post({ type: "response", requestId: msg.requestId, result: undefined,
-          error: (err as Error)?.message ?? String(err) }),
-      );
-      break;
-    case "enum_procs": {
-      // Snapshot the kernel's process table for the Inspector → Procs tab.
-      // Mirrors the Browser-side handler in browser-kernel-worker-entry.ts.
-      try {
-        post({ type: "response", requestId: msg.requestId, result: kernelWorker.enumProcs() });
-      } catch (err) {
-        post({
-          type: "response",
-          requestId: msg.requestId,
-          result: undefined,
-          error: (err as Error)?.message ?? String(err),
-        });
-      }
-      break;
-    }
-    case "read_proc_maps": {
-      try {
-        post({ type: "response", requestId: msg.requestId, result: kernelWorker.readProcMaps(msg.pid) });
-      } catch (err) {
-        post({
-          type: "response",
-          requestId: msg.requestId,
-          result: undefined,
-          error: (err as Error)?.message ?? String(err),
-        });
-      }
-      break;
-    }
-    case "set_syscall_trace": {
-      if (msg.enabled) kernelWorker.enableSyscallTrace();
-      else kernelWorker.disableSyscallTrace();
-      break;
-    }
-    case "watch_vfs_changes": handleWatchVfsChanges(msg); break;
-    case "drain_syscall_trace": {
-      try {
-        post({ type: "response", requestId: msg.requestId, result: kernelWorker.drainSyscallTrace() });
-      } catch (err) {
-        post({
-          type: "response",
-          requestId: msg.requestId,
-          result: undefined,
-          error: (err as Error)?.message ?? String(err),
-        });
-      }
-      break;
-    }
-    case "http_request":
-      handleHttpRequest(msg);
-      break;
-    case "kms_attach_stats":
-      kernelWorker.attachKmsStats(msg.crtcId, msg.stats);
-      break;
-    case "kms_set_display_size":
-      kernelWorker.setKmsDisplaySize(msg.crtcId, msg.width, msg.height, msg.physicalMm, msg.grid).then(
-        result => post({ type: "response", requestId: msg.requestId, result }),
-        error => post({ type: "response", requestId: msg.requestId, result: undefined,
-          error: error instanceof Error ? error.message : String(error) }),
-      );
-      break;
-    case "input_report":
-      kernelWorker.reportInput(msg.records);
-      break;
-    default: {
-      const exhaustive: never = msg;
-      void exhaustive;
-      reportWorkerProtocolError(
-        `unknown main-thread message type: ${String((msg as { type?: unknown }).type)}`,
-      );
-      break;
-    }
   }
 });

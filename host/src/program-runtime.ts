@@ -275,6 +275,13 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
     return this.images.size === 0 && this.programs.endingCount === 0 && this.#endingWorkers.size === 0;
   }
 
+  /** An image is a copy of files that nothing changes meanwhile. */
+  assertIdle(): void {
+    if (!this.idle) {
+      throw new Error("rootfs export requires a quiescent kernel with no live or tearing-down processes");
+    }
+  }
+
   /** What the memory groups of the machine use. */
   memoryGroupUsage(): ReturnType<GroupedSessionRuntime["usage"]> {
     return this.#platform.hasMemoryGroups() ? this.#groups.usage() : Promise.resolve([]);
