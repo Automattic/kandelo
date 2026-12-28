@@ -334,7 +334,9 @@ export class ThreadWorkers<Image extends ThreadedImage> {
     };
 
     kernel.sharedLibraries.listen(worker, (library) => {
-      if (isCurrent() && !image.libraries.includes(library)) image.libraries = [...image.libraries, library];
+      if (!isCurrent()) return undefined;
+      if (!image.libraries.includes(library)) image.libraries = [...image.libraries, library];
+      return image.programModule;
     });
     worker.on("message", (raw: unknown) => {
       const message = raw as WorkerToHostMessage;

@@ -17,6 +17,7 @@ it("a library that a Worker compiled is there for its process's later threads", 
   const received = { version: 1 } as LibraryImage;
   const compiled = { version: 2 } as LibraryImage;
   const image = { worker, libraries: [received] as readonly LibraryImage[] };
+  const told = new SharedArrayBuffer(4);
   const events = programWorkerEvents({
     kernel: () => ({ sharedLibraries }),
     current: () => image,
@@ -25,9 +26,11 @@ it("a library that a Worker compiled is there for its process's later threads", 
   } as unknown as ProgramWorkerEventsHost<never>);
   for (const source of [worker, replaced]) events.listen(source as never, 7);
   // The Worker of the program an exec replaced has nothing to add.
-  replaced.emit("message", { type: "library_compiled", path: "/a.so", image: { version: 3 } });
-  worker.emit("message", { type: "library_compiled", path: "/b.so", image: compiled });
+  replaced.emit("message", { type: "library_compiled", path: "/a.so", image: { version: 3 }, received: new SharedArrayBuffer(4) });
+  worker.emit("message", { type: "library_compiled", path: "/b.so", image: compiled, received: told });
   expect(image.libraries).toEqual([received, compiled]);
+  // The Worker waits for this before its program can fork or start a thread.
+  expect(new Int32Array(told)[0]).toBe(1);
 });
 
 it("a library that the host compiled for a memory group is there for its program's later threads", async () => {

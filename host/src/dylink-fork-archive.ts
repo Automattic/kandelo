@@ -7,7 +7,7 @@ import type {
   DylinkInitializationStage,
 } from "./dylink";
 import { computeForkModuleTemplateIdSync } from "./fork-module-state";
-import { libraryImageByTemplateId, libraryImageOf } from "./library-image";
+import { isImageOfEveryThread, libraryImageByTemplateId, libraryImageOf } from "./library-image";
 
 const ARCHIVE_MAGIC = 0x414c_464b; // "KFLA" in little-endian memory.
 const ARCHIVE_VERSION = 4;
@@ -341,10 +341,10 @@ function decodeProviderDependencies(
   return dependencies;
 }
 
-/** The bytes a record stores: none for a shared library image, which every
- * Worker of the process already holds and finds by the record's template ID. */
+/** The bytes a record stores: none for a shared library image that every
+ * Worker of the process holds and finds by the record's template ID. */
 function storedModuleBytes(bytes: Readonly<Uint8Array>): Readonly<Uint8Array> {
-  return libraryImageOf(bytes) ? new Uint8Array(0) : bytes;
+  return isImageOfEveryThread(bytes) ? new Uint8Array(0) : bytes;
 }
 
 /** A record's module bytes. An image this Worker holds for them is preferred,

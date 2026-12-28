@@ -7,6 +7,8 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { bindProgramFacts } from "../src/program-facts";
@@ -46,6 +48,15 @@ describe.skipIf(!ready)("libraries opened by several programs", () => {
     await shared();
     for (let run = 0; run < 3; run++) expect(await machine.run("/bin/opener")).toEqual(PASSED);
     expect(await machine.libraries()).toEqual({ compiles: 2, live: 2 });
+    expect(machine.diagnostics).toEqual([]);
+  });
+
+  it("gives them to a thread that started before the program opened them", { timeout: 60_000 }, async () => {
+    machine = await SharedLibraryMachine.boot(files);
+    for (let run = 0; run < 2; run++) {
+      expect(await machine.run("/bin/opener", ["opener", "early"])).toEqual(PASSED);
+      await shared();
+    }
     expect(machine.diagnostics).toEqual([]);
   });
 
@@ -120,6 +131,29 @@ describe("a report of a compiled library", () => {
     read: async () => content,
     admitTranslation: async () => undefined,
   }, readLibraryFile);
+
+  it("keeps a library too large for the retention window as long as its program", async () => {
+    setFlagsFromString("--expose-gc");
+    const collect = runInNewContext("gc") as () => void;
+    const content = new Uint8Array(129 * 1024 * 1024);
+    const templateId = new Uint8Array(createHash("sha256").update(content).digest());
+    const known = libraries([7, 7], content);
+    const programs = [new WebAssembly.Module(bytes)];
+    const report = () => known.report(
+      "/usr/lib/lib.so", { ...image(), bytes: new SharedArrayBuffer(content.byteLength), templateId }, programs[0]);
+    await report();
+    const settle = async () => {
+      for (let round = 0; round < 5; round++) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+        collect();
+      }
+    };
+    await settle();
+    expect(known.stats().live).toBe(1);
+    programs.pop();
+    await settle();
+    expect(known.stats().live).toBe(0);
+  });
 
   it("is accepted when the file has that content", async () => {
     const known = libraries([7, 7]);
