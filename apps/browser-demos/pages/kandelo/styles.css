@@ -3992,6 +3992,7 @@
 .kexport-location code { flex: 1; overflow-wrap: anywhere; }
 .kexport-folders { display: grid; gap: 4px; max-height: 180px; overflow: auto; margin-top: 8px; }
 .kexport-folders button { text-align: left; overflow-wrap: anywhere; padding: 8px; }
+.kexport-missing { max-height: 180px; overflow: auto; }
 .kexport-path { overflow-wrap: anywhere; font-family: monospace; }
 .kexport-actions { display: flex; justify-content: flex-end; margin-top: 20px; }
 .kexport-actions button { padding: 8px 16px; }

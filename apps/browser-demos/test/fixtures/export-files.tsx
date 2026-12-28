@@ -17,6 +17,7 @@ const data: Record<string, Uint8Array> = {
 const directory = (name: string) => ({ name, mode: 0o40755, uid: 1000, gid: 1000, size: 0 });
 const calls: string[] = [];
 let failure = false;
+let unfetched = "";
 let pause: (() => void) | null = null;
 let paused = false;
 const kernel = {
@@ -36,6 +37,8 @@ const kernel = {
     calls.push(`${path}:${offset}:${length}`);
     if (paused) await new Promise<void>(resolve => { pause = resolve; });
     if (failure) throw new Error(`Cannot read ${path}`);
+    // ENODATA, as the kernel answers when a file did not come.
+    if (path === unfetched) throw Object.assign(new Error(`rootfs read failed: ${path}`), { errno: 61 });
     return data[path]?.slice(offset, offset + length) ?? null;
   },
 } as unknown as KernelLike;
@@ -67,6 +70,7 @@ createRoot(document.getElementById("root")!).render(<KernelHostProvider host={ho
 Object.assign(window, { __exportTest: {
   calls,
   fail: () => { failure = true; },
+  loseFile: (path: string) => { unfetched = path; },
   pause: () => { paused = true; },
   resume: () => { paused = false; pause?.(); pause = null; },
   replace: () => host.attachKernel(kernel),

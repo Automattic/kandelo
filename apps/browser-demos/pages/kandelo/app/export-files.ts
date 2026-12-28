@@ -1,5 +1,5 @@
 import { Zip, ZipDeflate, ZipPassThrough } from "fflate";
-import type { KernelVfsDirEntry, KernelVfsReader } from "../../../../../web-libs/kandelo-session/src/kernel-host";
+import { FileNotFetchedError, type KernelVfsDirEntry, type KernelVfsReader } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 
 const CHUNK_SIZE = 256 * 1024;
 const ZIP_LIMIT = 0xffffffff;
@@ -15,7 +15,13 @@ export function exportChildPath(parent: string, name: string): string {
   return `${parent === "/" ? "" : parent}/${name}`;
 }
 
-export interface ExportProgress { path: string; files: number; bytes: number; skipped: number; unchanged: number }
+export interface ExportProgress {
+  path: string; files: number; bytes: number; skipped: number; unchanged: number;
+  /** Files that came with the computer's image and could not be downloaded. */
+  missing: string[];
+  /** The file in the ZIP that lists them. */
+  missingList?: string;
+}
 export interface ExportSink {
   write(chunk: Uint8Array<ArrayBuffer>): Promise<void>;
   close(): Promise<void>;
@@ -28,7 +34,8 @@ export async function exportFilesZip(
   onProgress: (progress: ExportProgress) => void,
   reference?: KernelVfsReader,
 ): Promise<ExportProgress> {
-  const progress: ExportProgress = { path: root, files: 0, bytes: 0, skipped: 0, unchanged: 0 };
+  const progress: ExportProgress = { path: root, files: 0, bytes: 0, skipped: 0, unchanged: 0, missing: [] };
+  const topNames = new Set<string>();
   let entries = 0;
   let outputBytes = 0;
   let pending: Uint8Array<ArrayBuffer>[] = [];
@@ -74,14 +81,22 @@ export async function exportFilesZip(
   };
   const sameMetadata = (current: KernelVfsDirEntry, original?: KernelVfsDirEntry): boolean => original !== undefined
     && current.mode === original.mode && current.uid === original.uid && current.gid === original.gid;
+  const orNotFetched = <T>(operation: Promise<T>): Promise<T | FileNotFetchedError> => operation.catch((error: unknown) => {
+    if (error instanceof FileNotFetchedError) return error;
+    throw error;
+  });
   const sameContents = async (path: string, size: number): Promise<boolean> => {
     for (let offset = 0; offset < size || offset === 0; offset += CHUNK_SIZE) {
       check();
       const length = Math.max(1, Math.min(CHUNK_SIZE, size - offset));
       const [current, original] = await read(Promise.all([
-        reader.readRange(path, offset, length), reference!.readRange(path, offset, length),
+        orNotFetched(reader.readRange(path, offset, length)), orNotFetched(reference!.readRange(path, offset, length)),
       ]));
       check();
+      // Nobody has changed a file that is still to be fetched. One that is
+      // here, but has nothing to be compared with, belongs in the export.
+      if (current instanceof FileNotFetchedError) return true;
+      if (original instanceof FileNotFetchedError) return false;
       const expected = Math.min(length, size - offset);
       if (!current || !original || current.length !== expected || original.length !== expected) throw new Error(`Cannot compare file: ${path}. It may have changed during export.`);
       progress.bytes += current.length;
@@ -103,6 +118,7 @@ export async function exportFilesZip(
     for (const child of children) {
       check();
       if (child.name === "." || child.name === "..") continue;
+      if (relative === "") topNames.add(child.name);
       const fullPath = exportChildPath(path, child.name);
       progress.path = fullPath;
       const kind = child.mode & 0xf000;
@@ -139,21 +155,31 @@ export async function exportFilesZip(
           onProgress({ ...progress });
           continue;
         }
-        const entry = add(name, child, false);
-        for (let offset = 0; offset < child.size;) {
+        let entry: ReturnType<typeof add> | undefined;
+        let offset = 0;
+        // Read an empty file too: listing a file does not prove it is readable.
+        do {
           check();
-          const length = Math.min(CHUNK_SIZE, child.size - offset);
-          const bytes = await read(reader.readRange(fullPath, offset, length));
+          const bytes = await read(orNotFetched(reader.readRange(fullPath, offset, Math.max(1, Math.min(CHUNK_SIZE, child.size - offset)))));
           check();
-          if (!bytes || bytes.length !== length) throw new Error(`Cannot finish reading ${fullPath}. It may have changed during export.`);
+          if (bytes instanceof FileNotFetchedError) {
+            // It cannot be taken back out of the ZIP.
+            if (entry) throw bytes;
+            break;
+          }
+          if (!bytes || bytes.length !== Math.min(CHUNK_SIZE, child.size - offset)) throw new Error(`Cannot finish reading ${fullPath}. It may have changed during export.`);
+          entry ??= add(name, child, false);
           offset += bytes.length;
           progress.bytes += bytes.length;
-          entry.push(bytes, false);
+          if (bytes.length > 0) entry.push(bytes, false);
           await flush();
           onProgress({ ...progress });
+        } while (offset < child.size);
+        if (!entry) {
+          progress.missing.push(fullPath);
+          onProgress({ ...progress });
+          continue;
         }
-        // Observe empty files too: listing a file does not prove it is readable.
-        if (child.size === 0 && await read(reader.readRange(fullPath, 0, 1)) === null) throw new Error(`Cannot read file: ${fullPath}`);
         check();
         entry.push(new Uint8Array(0), true);
         await flush();
@@ -181,6 +207,17 @@ export async function exportFilesZip(
     }
     await walk(root, "", 0, hasReferenceFolder);
     check();
+    if (progress.missing.length > 0) {
+      // Whoever opens the ZIP later has not seen this page.
+      let list = "MISSING-FILES.txt";
+      for (let number = 2; topNames.has(list); number++) list = `MISSING-FILES-${number}.txt`;
+      const text = "These files came with the computer and could not be downloaded, so they are not in this ZIP.\n"
+        + "No file whose contents were added or changed is missing.\n\n"
+        + progress.missing.map(path => `${/[\0-\x1f\x7f]/u.test(path) ? JSON.stringify(path) : path}\n`).join("");
+      add(list, { name: list, mode: 0o100644, uid: 0, gid: 0, size: 0 }, false).push(new TextEncoder().encode(text), true);
+      await flush();
+      progress.missingList = list;
+    }
     zip.end();
     await flush();
     check();

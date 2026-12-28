@@ -1,4 +1,4 @@
-import type { KernelLike, ReferenceVfsReader } from "../../../../../web-libs/kandelo-session/src/kernel-host";
+import { readFileRange, type KernelLike, type ReferenceVfsReader } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 
 /** Own a temporary, unstarted reference machine through its normal host API. */
 export async function openReferenceFiles<Kernel extends Pick<KernelLike, "readDirFromVfs" | "readFileRangeFromVfs"> & { destroy(): Promise<void>; hasUnconfirmedKernelQuiescence?(): boolean }>(
@@ -51,7 +51,7 @@ export async function openReferenceFiles<Kernel extends Pick<KernelLike, "readDi
       readRange: async (path, offset, length) => {
         check();
         if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 1 || length > 262144) throw new Error("Invalid reference read range");
-        const result = await kernel.readFileRangeFromVfs!(path, offset, length);
+        const result = await readFileRange(kernel, path, offset, length);
         check();
         if (result && result.length > length) throw new Error("Reference read exceeded its requested size");
         return result;

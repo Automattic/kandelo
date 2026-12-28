@@ -823,6 +823,8 @@ pub mod machine_request_wire {
     /// Read the regular file `name`: from the offset in value 0, up to as many
     /// bytes as value 1 says. The answer describes the file, and its bytes
     /// follow. If value 2 is 1, a file that has more bytes than that is EFBIG.
+    /// ENODATA means that the file's bytes are not in the image, but had to be
+    /// fetched, and did not come. It is still as the image had it.
     pub const KIND_READ_FILE: u32 = 3;
 }
 

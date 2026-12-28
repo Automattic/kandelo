@@ -18,7 +18,11 @@ including while a read is pending. Only copied bytes reach the UI, without
 guest `WebAssembly.Memory` objects or shared VFS buffers.
 ZIP generation writes sequentially with backpressure to a browser save
 picker, or buffers up to 256 MB for a normal download. Cancellation aborts
-the writer; read failures fail the archive. The live traversal does not freeze
+the writer; read failures fail the archive. One kind does not: a file whose
+bytes are not in the image and cannot be fetched. The kernel answers a read of
+it with `ENODATA` (`machine_request_wire`), which it never does for a file whose
+contents were written or changed. The export leaves such a file out, counts it
+in its message, and names it in `MISSING-FILES.txt` in the ZIP. The live traversal does not freeze
 the guest or produce a bootable image. See the [user guide](../docs-site/guide/moving-files.md#download-files-as-a-zip)
 for exclusions, metadata, and ZIP limits. Node uses the same captured reader;
 the download controls are browser-only.

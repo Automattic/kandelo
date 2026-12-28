@@ -1,4 +1,5 @@
 import type { GpuDeviceState } from "./gpu-device-state";
+import { ERRNO } from "../../../host/src/generated/abi";
 import { hostKeyPress, hostPointerLost, hostPointerRecord } from "../../../host/src/input/host-input.js";
 import type { KmsPointerGeometry } from "./kms-pointer";
 import { attachKgpuDisplaySink } from "../../../host/src/kgpu/display-sink";
@@ -60,9 +61,31 @@ export interface KernelVfsDirEntry extends KernelVfsPathStat {
   target?: string;
 }
 
+/**
+ * The bytes of a file are not in the computer's image, but had to be fetched,
+ * and did not come. The kernel says so, and only of a file whose contents
+ * nobody has changed.
+ */
+export class FileNotFetchedError extends Error {}
+
+/** `kernel.readFileRangeFromVfs`, which may reject with `FileNotFetchedError`. */
+export async function readFileRange(
+  kernel: Pick<KernelLike, "readFileRangeFromVfs">, path: string, offset: number, length: number,
+): Promise<Uint8Array | null> {
+  try {
+    return await kernel.readFileRangeFromVfs!(path, offset, length);
+  } catch (error) {
+    if (error instanceof Error && "errno" in error && error.errno === ERRNO.ENODATA) {
+      throw new FileNotFetchedError(`${path} could not be downloaded.`, { cause: error });
+    }
+    throw error;
+  }
+}
+
 /** Bounded reads pinned to one attached computer; replacement invalidates them. */
 export interface KernelVfsReader {
   readDir(path: string): Promise<KernelVfsDirEntry[] | null>;
+  /** Rejects with `FileNotFetchedError` if the file was to be fetched and did not come. */
   readRange(path: string, offset: number, length: number): Promise<Uint8Array | null>;
 }
 
@@ -3062,7 +3085,7 @@ export class LiveKernelHost implements KernelHost {
       readRange: async (path, offset, length) => {
         check();
         if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isSafeInteger(length) || length < 1 || length > 262144) throw new Error("Invalid export read range.");
-        const bytes = await kernel.readFileRangeFromVfs!(path, offset, length);
+        const bytes = await readFileRange(kernel, path, offset, length);
         check();
         if (bytes && bytes.byteLength > length) throw new Error("Export read exceeded its requested size.");
         return bytes;
