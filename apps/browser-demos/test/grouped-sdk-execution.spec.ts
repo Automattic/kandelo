@@ -26,15 +26,16 @@ test.afterAll(() => {
 });
 
 /** Run `program` `times` times on one machine. After each run, what is left of
- * its memory group. */
-async function run(page: Page, program: GroupedProgram, times: number, holds = false) {
+ * its memory group. Or, if `endsAtOnce`, whether the machine then ended by
+ * itself. */
+async function run(page: Page, program: GroupedProgram, times: number, { holds = false, endsAtOnce = false } = {}) {
   const image = `${program.name}.vfs`;
   writeFileSync(join(directory, image), await files.image(program, holds ? [HOLDER] : []));
   await installBrowserMemoryBoundaryProbe(page);
   await page.goto(`/@fs${directory}/index.html`);
-  return page.evaluate(async ({ root, directory, image, name, times, holds }) => {
+  return page.evaluate(async ({ root, directory, image, name, times, holds, endsAtOnce }) => {
     const { BrowserKernel } = await import(`/@fs${root}/host/src/browser-kernel-host.ts`);
-    const { GROUPED_PROGRAMS, GroupedConsole, groupOf, groupsAfter } = await import(`/@fs${root}/host/test/support/grouped-programs.ts`);
+    const { endsByItself, GROUPED_PROGRAMS, GroupedConsole, groupOf, groupsAfter } = await import(`/@fs${root}/host/test/support/grouped-programs.ts`);
     const program = GROUPED_PROGRAMS.find((program: GroupedProgram) => program.name === name);
     const load = async (name: string) => (await fetch(`/@fs${directory}/${name}`)).arrayBuffer();
     const output = new GroupedConsole(), diagnostics: unknown[] = [];
@@ -54,6 +55,7 @@ async function run(page: Page, program: GroupedProgram, times: number, holds = f
       const runs: unknown[] = [];
       for (let at = 0; at < times; at++) {
         const run = await output.run(host, program, `/bin/${program.name}`, memoryGroup);
+        if (endsAtOnce) return { before, runs: [run], diagnostics, byItself: await endsByItself(host) };
         const left = await groupsAfter(host, (groups: typeof before) => alone(groups)
           && groups[0]?.backing?.allocatedBytes === before[0]?.backing?.allocatedBytes);
         runs.push({ ...run, left });
@@ -66,7 +68,7 @@ async function run(page: Page, program: GroupedProgram, times: number, holds = f
     } finally {
       await host.destroy();
     }
-  }, { root, directory, image, name: program.name, times, holds });
+  }, { root, directory, image, name: program.name, times, holds, endsAtOnce });
 }
 
 for (const program of GROUPED_PROGRAMS) {
@@ -79,11 +81,11 @@ for (const program of GROUPED_PROGRAMS) {
   });
 }
 
-for (const name of ["pthread", "native-wait-exit", "anonymous-shared", "exec-with-threads"]) {
+for (const name of ["pthread", "exit-busy-thread", "native-wait-exit", "anonymous-shared", "exec-with-threads"]) {
   test(`runs ${name} again and again in the same pages`, async ({ page }) => {
     test.setTimeout(GROUPED_SDK_FIXTURE_TIMEOUT_MS + 240_000);
     const program = groupedProgram(name);
-    const { before: [before], runs, diagnostics } = await run(page, program, 12, true) as {
+    const { before: [before], runs, diagnostics } = await run(page, program, 12, { holds: true }) as {
       before: any[]; runs: Record<string, any>[]; diagnostics: unknown[] };
     for (const run of runs) {
       expect(run, JSON.stringify(diagnostics)).toMatchObject({ status: program.status ?? 0, stderr: "" });
@@ -93,3 +95,10 @@ for (const name of ["pthread", "native-wait-exit", "anonymous-shared", "exec-wit
     expect(new Set(runs.slice(-6).map((run) => run.left[0].backing.physicalExtentBytes)).size).toBe(1);
   });
 }
+
+test("ends a thread that computes as soon as its program exits", async ({ page }) => {
+  test.setTimeout(GROUPED_SDK_FIXTURE_TIMEOUT_MS + 90_000);
+  const { runs, diagnostics, byItself } = await run(page, groupedProgram("exit-busy-thread"), 1, { endsAtOnce: true });
+  expect(runs).toMatchObject([{ status: 0, stderr: "" }]);
+  expect({ diagnostics, byItself }).toEqual({ diagnostics: [], byItself: true });
+});

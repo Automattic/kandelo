@@ -19,6 +19,7 @@ const publicLaunchCases = [
   ['sigchld-wnohang', true], ['sigchld-wnohang', false],
   ['admission', true], ['admission', false],
   ['exit-threads', true], ['exit-threads', false],
+  ['exit-busy-thread', true], ['exit-busy-thread', false],
 ] as const;
 it.each([
   ...publicLaunchCases.flatMap(([name, compatible]) =>
