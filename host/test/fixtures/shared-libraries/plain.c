@@ -9,6 +9,7 @@ extern int plain_counter_alias __attribute__((alias("plain_counter")));
 int *plain_where = &plain_counter;
 const char *plain_names[3] = {"zero", "one", "two"};
 int plain_events;
+int plain_early;
 
 __attribute__((constructor)) static void start(void) { plain_events = plain_counter; }
 

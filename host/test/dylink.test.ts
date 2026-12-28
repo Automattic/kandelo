@@ -545,7 +545,7 @@ describe.skipIf(!hasCompiler())("dylink.0 parser", () => {
     );
     const { metadata } = readLibrary(wasmBytes);
     expect(metadata.memorySize).toBe(0); // No static data
-    expect(metadata.tableSize).toBe(1);  // Canonical slot for the exported add
+    expect(metadata.tableSize).toBe(2);  // The exported add, and the constructors that libc runs
     expect(metadata.neededDynlibs).toEqual([]);
   });
 

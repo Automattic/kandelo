@@ -1,0 +1,1 @@
+**A shared library's constructor can use any function or variable the program shares with it.** Constructors now run after the program and all its libraries are connected, as on other systems. Before, a program could stop at its start with "Illegal instruction": GLib's `gdbus`, `glib-compile-schemas` and `glib-compile-resources` did. Libraries have to be linked again to get this.

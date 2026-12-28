@@ -2344,7 +2344,7 @@
  
      StringRef name = sym->getName();
      LLVM_DEBUG(dbgs() << "Export: " << name << "\n");
-@@ -1071,6 +1193,413 @@ OutputSegment *Writer::createOutputSegment(StringRef name) {
+@@ -1071,6 +1193,415 @@ OutputSegment *Writer::createOutputSegment(StringRef name) {
    return s;
  }
  
@@ -2447,8 +2447,10 @@
 +    kandeloSymbols.push_back({"main", cMainWithArgs});
 +    byteSize += 16 + sizeof("main");
 +  }
-+  // libc runs a library's constructors itself, after it bound every library.
-+  if (ctx.arg.shared && ctx.arg.kandeloTableBoundDynsym) {
++  // libc runs a library's constructors itself, after it bound every library
++  // and the program. A host that ran them while it loads the library would do
++  // so before the program's own stubs for library functions work.
++  if (ctx.arg.shared) {
 +    kandeloSymbols.push_back({"__wasm_call_ctors", ctx.sym.callCtors});
 +    byteSize += 16 + sizeof("__wasm_call_ctors");
 +  }
@@ -2758,7 +2760,7 @@
  void Writer::createOutputSegments() {
    for (ObjFile *file : ctx.objectFiles) {
      for (InputChunk *segment : file->segments) {
-@@ -1092,6 +1621,23 @@ void Writer::createOutputSegments() {
+@@ -1092,6 +1623,23 @@ void Writer::createOutputSegments() {
      }
    }
  
@@ -2782,7 +2784,7 @@
    // Sort segments by type, placing .bss last. Note that one requirement of
    // this sort is that all eventually-active segments must come first in
    // case `combineActiveOutputSegments` is used. When combined the relative
-@@ -1551,16 +2097,43 @@ void Writer::createApplyDataRelocationsFunction() {
+@@ -1551,16 +2099,43 @@ void Writer::createApplyDataRelocationsFunction() {
    LLVM_DEBUG(dbgs() << "createApplyDataRelocationsFunction\n");
    // First write the body's contents to a string.
    std::string bodyContent;
@@ -2831,7 +2833,7 @@
        LLVM_DEBUG(dbgs() << "skipping empty __wasm_apply_data_relocs\n");
        return;
      }
-@@ -1569,14 +2142,35 @@ void Writer::createApplyDataRelocationsFunction() {
+@@ -1569,14 +2144,35 @@ void Writer::createApplyDataRelocationsFunction() {
  
    // __wasm_apply_data_relocs
    // Function that applies relocations to data segment post-instantiation.
@@ -2869,7 +2871,7 @@
  }
  
  void Writer::createApplyTLSRelocationsFunction() {
-@@ -1588,7 +2182,7 @@ void Writer::createApplyTLSRelocationsFunction() {
+@@ -1588,7 +2184,7 @@ void Writer::createApplyTLSRelocationsFunction() {
      for (const OutputSegment *seg : segments)
        if (seg->isTLS())
          for (const InputChunk *inSeg : seg->inputSegments)
@@ -2878,7 +2880,7 @@
  
      writeU8(os, WASM_OPCODE_END, "END");
    }
-@@ -1642,14 +2236,32 @@ void Writer::createCallCtorsFunction() {
+@@ -1642,14 +2238,32 @@ void Writer::createCallCtorsFunction() {
      raw_string_ostream os(bodyContent);
      writeUleb128(os, 0, "num locals");
  
@@ -2911,7 +2913,7 @@
  
      writeU8(os, WASM_OPCODE_END, "END");
    }
-@@ -1811,6 +2423,14 @@ void Writer::run() {
+@@ -1811,6 +2425,14 @@ void Writer::run() {
    log("-- layoutMemory");
    layoutMemory();
  
@@ -2926,7 +2928,7 @@
    if (!ctx.arg.relocatable) {
      // Create linker synthesized __start_SECNAME/__stop_SECNAME symbols
      // This has to be done after memory layout is performed.
-@@ -1857,8 +2477,15 @@ void Writer::run() {
+@@ -1857,8 +2479,15 @@ void Writer::run() {
    calculateImports();
    log("-- scanRelocations");
    scanRelocations();
@@ -2942,7 +2944,7 @@
    log("-- createSyntheticInitFunctions");
    createSyntheticInitFunctions();
    log("-- assignIndexes");
-@@ -1866,6 +2493,9 @@ void Writer::run() {
+@@ -1866,6 +2495,9 @@ void Writer::run() {
    log("-- calculateInitFunctions");
    calculateInitFunctions();
  
