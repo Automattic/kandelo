@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { unzipSync } from "fflate";
-import { FileNotFetchedError, readFileRange, type KernelLike, type KernelVfsReader } from "../../../../../web-libs/kandelo-session/src/kernel-host";
+import { FileNotFetchedError, fileRangeReader, type KernelLike, type KernelVfsReader } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import { BUFFERED_ZIP_LIMIT, createExportSink, exportFilesZip, type ExportSink } from "./export-files";
 import { openReferenceFiles } from "../kernel-host/reference-files";
 
@@ -189,6 +189,18 @@ test("a file that stops in the middle, or cannot be read for another reason, fai
 
 test("only the kernel's word that a file did not come counts as that", async () => {
   const kernel = (errno: number) => ({ readFileRangeFromVfs: async () => { throw Object.assign(new Error("failed"), { errno }); } }) as unknown as KernelLike;
-  await assert.rejects(readFileRange(kernel(61), "/a", 0, 1), FileNotFetchedError);
-  await assert.rejects(readFileRange(kernel(5), "/a", 0, 1), (error: Error) => !(error instanceof FileNotFetchedError));
+  await assert.rejects(fileRangeReader(kernel(61))("/a", 0, 1), FileNotFetchedError);
+  await assert.rejects(fileRangeReader(kernel(5))("/a", 0, 1), (error: Error) => !(error instanceof FileNotFetchedError));
+});
+
+test("an export has failed downloads tried again once, before its first read", async () => {
+  const calls: unknown[] = [];
+  const kernel = {
+    retryDownloads: async () => { calls.push("retry"); },
+    readFileRangeFromVfs: async (path: string, _offset: number, _length: number, options: unknown) => { calls.push([path, options]); return null; },
+  } as unknown as KernelLike;
+  const read = fileRangeReader(kernel);
+  await read("/a", 0, 1);
+  await read("/b", 0, 1);
+  assert.deepEqual(calls, ["retry", ["/a", { retryDownload: false }], ["/b", { retryDownload: false }]]);
 });

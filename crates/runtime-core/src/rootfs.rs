@@ -3694,6 +3694,44 @@ where
     Ok(())
 }
 
+/// The address that `plan`'s bytes come from, if they are not in the image.
+fn download_of(plan: &VerifiedFileRead) -> Option<Vec<u8>> {
+    match &plan.source {
+        VerifiedSource::Deferred(uri) => Some(uri.clone()),
+        VerifiedSource::Archive(id, _) => ROOTFS.with(|state| {
+            match state.archive_read_plan(*id).ok()?.source {
+                VerifiedSource::Deferred(uri) => Some(uri),
+                _ => None,
+            }
+        }),
+        VerifiedSource::Image(_) => None,
+    }
+}
+
+/// Somebody opened the file of `handle` anew. If its download failed before,
+/// the next read tries again; reads of files opened earlier share that.
+pub fn renew_download(handle: i64) {
+    if !crate::resolved::any_failed() {
+        return;
+    }
+    if let Some(uri) = file_handle_to_inode(handle).ok()
+        .and_then(|index| verified_file_read(index).ok().flatten())
+        .and_then(|plan| download_of(&plan))
+    {
+        crate::resolved::renew(&uri);
+    }
+}
+
+/// [`renew_download`] for whoever reads the file `path` without an open file.
+pub fn renew_download_at(path: &[u8]) -> Result<(), Errno> {
+    if crate::resolved::any_failed() {
+        let handle = open(path, O_RDONLY, 0, 0, 0)?;
+        renew_download(handle);
+        release_handle(handle);
+    }
+    Ok(())
+}
+
 fn invalidate_verified_read<F>(plan: &VerifiedFileRead, byte_source: &mut F)
 where
     F: FnMut(ByteReq, &mut [u8]) -> Result<usize, Errno>,
@@ -3711,17 +3749,7 @@ where
             state.archive_directories.retain(|(cached, _)| *cached != id);
         });
     }
-    let uri = match &plan.source {
-        VerifiedSource::Deferred(uri) => Some(uri.clone()),
-        VerifiedSource::Archive(id, _) => ROOTFS.with(|state| {
-            match state.archive_read_plan(*id).ok()?.source {
-                VerifiedSource::Deferred(uri) => Some(uri),
-                _ => None,
-            }
-        }),
-        _ => None,
-    };
-    if let Some(uri) = uri {
+    if let Some(uri) = download_of(plan) {
         ROOTFS.with(|state| state.invalidate_verified_uri(&uri));
         let _ = byte_source(ByteReq::DiscardDeferred { uri }, &mut []);
     }
@@ -6273,7 +6301,7 @@ pub(crate) mod tests {
                 // As the kernel does: refused bytes are forgotten, and the
                 // next fetch is a new resolution.
                 ByteReq::DiscardDeferred { uri } => {
-                    let _ = crate::resolved::forget(&uri);
+                    let _ = crate::resolved::forget(&uri, 0);
                     Ok(0)
                 }
                 ByteReq::Image { .. } => Err(Errno::ENOSYS),
@@ -8269,7 +8297,7 @@ pub(crate) mod tests {
                 bytes[..count].fill(if changed.get() { 93 } else { 92 });
                 Ok(count)
             }
-            ByteReq::DiscardDeferred { uri } => { let _ = crate::resolved::forget(&uri); discards.set(discards.get() + 1); Ok(0) }
+            ByteReq::DiscardDeferred { uri } => { let _ = crate::resolved::forget(&uri, 0); discards.set(discards.get() + 1); Ok(0) }
             _ => Err(Errno::EIO),
         };
         let handle = open(b"/verified", O_RDONLY, 0, 0, 0).unwrap();
@@ -8293,7 +8321,7 @@ pub(crate) mod tests {
         // A new transfer of different bytes does not match the declaration:
         // refused, and discarded.
         ROOTFS.with(|state| state.invalidate_verified_uri(&uri));
-        let _ = crate::resolved::forget(&uri);
+        let _ = crate::resolved::forget(&uri, 0);
         changed.set(true);
         let mut byte = [0xaa];
         assert_eq!(read(handle, 0, &mut byte, &mut source), Err(Errno::EIO));
@@ -8495,7 +8523,7 @@ pub(crate) mod tests {
                 Ok(count)
             }
             ByteReq::Deferred { .. } => Err(Errno::EAGAIN),
-            ByteReq::DiscardDeferred { uri } => { let _ = crate::resolved::forget(&uri); ready.set(false); discards.set(discards.get() + 1); Ok(0) }
+            ByteReq::DiscardDeferred { uri } => { let _ = crate::resolved::forget(&uri, 0); ready.set(false); discards.set(discards.get() + 1); Ok(0) }
             _ => Err(Errno::EIO),
         };
         crate::resolved::record_for_test(&archive_uri(7), TINY_ZIP);
@@ -8506,7 +8534,7 @@ pub(crate) mod tests {
         // Discarding the archive's bytes drops its decoders, directory,
         // cached chunks and arrival record with them.
         ROOTFS.with(|state| state.invalidate_verified_uri(&archive_uri(7)));
-        let _ = crate::resolved::forget(&archive_uri(7));
+        let _ = crate::resolved::forget(&archive_uri(7), 0);
         ROOTFS.with(|state| {
             assert!(state.archive_readers.is_empty());
             assert!(state.archive_directories.is_empty());

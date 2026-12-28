@@ -2721,6 +2721,16 @@ pub fn inspect_namespace_read_file(
     }
 }
 
+/// Let the next [`inspect_namespace_read_file`] of `path` ask again for a
+/// download that failed, as a program does that opens the file.
+pub fn inspect_namespace_renew_download(proc: &Process, host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
+    let path = resolve_namespace_path_from(proc, host, path, b"/", PathResolveOptions::FOLLOW)?.path;
+    if crate::rootfs::claims_path(&path) && !crate::tmpfs::claims_path(&path) {
+        crate::rootfs::renew_download_at(&path)?;
+    }
+    Ok(())
+}
+
 /// The version of a file's content ([`shareable_file_version`]), or zero when
 /// it has none to give.
 pub fn inspect_namespace_file_version(
@@ -3280,12 +3290,16 @@ fn open_prepared_exec_target_exe(
     })
 }
 
+/// Open the file that a program is to run from. `renew` has a download that
+/// failed before tried again; whoever opens the file once more for the same
+/// start, because its bytes were not there yet, must not.
 pub fn open_prepared_exec_target(
     proc: &mut Process,
     host: &mut dyn HostIO,
     dirfd: i32,
     path: &[u8],
     flags: u32,
+    renew: bool,
 ) -> Result<PreparedExecOpen, Errno> {
     if path.is_empty() {
         return Err(Errno::ENOENT);
@@ -3342,13 +3356,13 @@ pub fn open_prepared_exec_target(
         // ...): a program copied or compiled there is executed from the tmpfs
         // inode. There is no host file behind the path, so the host-mount
         // branch below could only answer ENOSYS.
-        return open_prepared_exec_target_kernel_fs(proc, &resolved, flags, KernelExecFs::Tmpfs);
+        return open_prepared_exec_target_kernel_fs(proc, &resolved, flags, KernelExecFs::Tmpfs, renew);
     }
     if crate::rootfs::claims_path(&resolved) {
         // The overlay owns `/`: prepare the target from it (bytes served by the
         // blob provider / overlay copy-on-writes) instead of a host file. This
         // also loads guest-written `/` executables, which the host mount lacks.
-        return open_prepared_exec_target_kernel_fs(proc, &resolved, flags, KernelExecFs::Rootfs);
+        return open_prepared_exec_target_kernel_fs(proc, &resolved, flags, KernelExecFs::Rootfs, renew);
     }
 
     let open_flags = O_RDONLY | if flags & AT_SYMLINK_NOFOLLOW != 0 { O_NOFOLLOW } else { 0 };
@@ -3386,11 +3400,12 @@ enum KernelExecFs {
 /// `/usr/bin/login`, `su`, `passwd`) elevates through exec exactly as it does
 /// on a host `/` mount, producing the same AT_SECURE / euid transition; a
 /// `nosuid` mount drops the bits, matching POSIX.
-fn open_prepared_exec_target_kernel_fs(proc: &mut Process, resolved: &[u8], flags: u32, fs: KernelExecFs) -> Result<PreparedExecOpen, Errno> {
+fn open_prepared_exec_target_kernel_fs(proc: &mut Process, resolved: &[u8], flags: u32, fs: KernelExecFs, renew: bool) -> Result<PreparedExecOpen, Errno> {
     let open_flags = O_RDONLY | if flags & AT_SYMLINK_NOFOLLOW != 0 { O_NOFOLLOW } else { 0 };
     prepare_exec_description(proc, resolved, |proc| {
         let opened = match fs {
-            KernelExecFs::Rootfs => crate::rootfs::open(resolved, open_flags, 0, proc.effective_uid(), proc.effective_gid()),
+            KernelExecFs::Rootfs => crate::rootfs::open(resolved, open_flags, 0, proc.effective_uid(), proc.effective_gid())
+                .inspect(|&handle| if renew { crate::rootfs::renew_download(handle) }),
             KernelExecFs::Tmpfs => crate::tmpfs::open(resolved, open_flags, 0, proc.effective_uid(), proc.effective_gid()),
         };
         let handle = match opened { Ok(handle) => handle, Err(Errno::EISDIR) => return Err(Errno::EACCES), Err(error) => return Err(error) };
@@ -4059,7 +4074,8 @@ fn open_exchange_node(
 fn open_kernel_file(proc: &mut Process, resolved: Vec<u8>, oflags: u32, effective_mode: u32, fs: KernelExecFs) -> Result<i32, Errno> {
     proc.open_descriptor(FileType::Regular, oflags & !CREATION_FLAGS, &resolved, oflags_to_fd_flags(oflags), |proc, description| {
         let handle = match fs {
-            KernelExecFs::Rootfs => crate::rootfs::open(&resolved, oflags, effective_mode, proc.effective_uid(), proc.effective_gid())?,
+            KernelExecFs::Rootfs => crate::rootfs::open(&resolved, oflags, effective_mode, proc.effective_uid(), proc.effective_gid())
+                .inspect(|&handle| crate::rootfs::renew_download(handle))?,
             KernelExecFs::Tmpfs => crate::tmpfs::open(&resolved, oflags, effective_mode, proc.effective_uid(), proc.effective_gid())?,
         };
         let stat = match fs {
@@ -47004,7 +47020,7 @@ impl HostIO for NetMock {
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         for path in [&b"/dev/null"[..], b"/dev/zero", b"/dev/tty", b"/dev", b"/dev/pts"] {
-            let err = match open_prepared_exec_target(&mut proc, &mut host, -100, path, 0) {
+            let err = match open_prepared_exec_target(&mut proc, &mut host, -100, path, 0, true) {
                 Ok(_) => panic!("{:?} must not be executable", core::str::from_utf8(path)),
                 Err(e) => e,
             };
@@ -62394,7 +62410,7 @@ impl HostIO for RelSymlinkMock {
         probe_file(&mut host, b"/bin/script", 0o755, b"#!/bin/prog -x\n");
         for path in [&b"/bin/prog"[..], b"/bin/script"] {
             assert_eq!(
-                crate::exec_target::probe_spawn_target(&mut proc, &mut locks, &mut host, path),
+                crate::exec_target::probe_spawn_target(&mut proc, &mut locks, &mut host, path, &mut 0),
                 Ok(())
             );
         }
@@ -62415,7 +62431,7 @@ impl HostIO for RelSymlinkMock {
         probe_file(&mut host, b"/bin/inner", 0o755, b"#!/bin/prog\n");
         probe_file(&mut host, b"/bin/nested", 0o755, b"#!/bin/inner\n");
         let mut probe = |path: &[u8]| {
-            crate::exec_target::probe_spawn_target(&mut proc, &mut locks, &mut host, path)
+            crate::exec_target::probe_spawn_target(&mut proc, &mut locks, &mut host, path, &mut 0)
         };
         assert_eq!(probe(b"/bin/missing"), Err(Errno::ENOENT));
         assert_eq!(probe(b"/bin/text"), Err(Errno::ENOEXEC));

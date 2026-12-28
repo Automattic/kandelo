@@ -20,6 +20,8 @@ enum Asked {
         request: crate::spawn::ParsedBlob,
         /// Where the caller wants the pid, or 0.
         pid_out: u64,
+        /// See `probe_spawn_target`.
+        opened: u8,
     },
     /// By `execve` or `execveat`, for the caller's own process.
     Exec { request: u32 },
@@ -61,14 +63,20 @@ impl Launches {
 
     /// Make the child of a `posix_spawn`, with its attributes and file actions
     /// applied exactly once.
-    fn spawn(&self, order: &Order, path: &[u8], request: &crate::spawn::ParsedBlob) -> Result<(u32, u32), Errno> {
+    fn spawn(
+        &self,
+        order: &Order,
+        path: &[u8],
+        request: &crate::spawn::ParsedBlob,
+        opened: &mut u8,
+    ) -> Result<(u32, u32), Errno> {
         let table = unsafe { &mut *PROCESS_TABLE.0.get() };
         let mut host = WasmHostIO;
         let (caller, locks) = table.process_and_advisory_locks(order.caller_pid).ok_or(Errno::ESRCH)?;
         if !caller.is_live_explicit_tid(order.caller_tid) {
             return Err(Errno::ESRCH);
         }
-        crate::exec_target::probe_spawn_target(caller, locks, &mut host, path)?;
+        crate::exec_target::probe_spawn_target(caller, locks, &mut host, path, opened)?;
         let argv: Vec<&[u8]> = request.argv.iter().map(|entry| entry.as_slice()).collect();
         let envp: Vec<&[u8]> = request.envp.iter().map(|entry| entry.as_slice()).collect();
         let (pid, tid) = (order.caller_pid, order.caller_tid);
@@ -139,8 +147,8 @@ impl LaunchKernel for Launches {
         // A program is read from its file as mappings last published it; see
         // `fence_channel_storage`.
         fence_all_mapped_files()?;
-        match self.asked().get(&order.id) {
-            Some(Asked::Spawn { path, request, .. }) => self.spawn(order, path, request),
+        match self.asked().get_mut(&order.id) {
+            Some(Asked::Spawn { path, request, opened, .. }) => self.spawn(order, path, request, opened),
             Some(Asked::Exec { request } | Asked::First { request }) => Ok((order.caller_pid, *request)),
             Some(Asked::Agent { pid, request }) => Ok((*pid, *request)),
             Some(Asked::Fork { .. }) | None => Err(Errno::ESRCH),
@@ -311,7 +319,7 @@ pub extern "C" fn kernel_launch_spawn(
         let (path, request) = crate::spawn::read_request(
             &mut WasmHostIO, pid, caller.pointer_width, path, length(path_len), blob, length(blob_len),
         )?;
-        begin(Place::Child, pid, caller_tid, Asked::Spawn { path, request, pid_out })
+        begin(Place::Child, pid, caller_tid, Asked::Spawn { path, request, pid_out, opened: 0 })
     })();
     if begun.is_ok() {
         note_thread_at(pid, caller_tid, |_| crate::cpu_time::At::Waiting);

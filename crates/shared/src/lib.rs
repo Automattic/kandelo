@@ -824,8 +824,14 @@ pub mod machine_request_wire {
     /// bytes as value 1 says. The answer describes the file, and its bytes
     /// follow. If value 2 is 1, a file that has more bytes than that is EFBIG.
     /// ENODATA means that the file's bytes are not in the image, but had to be
-    /// fetched, and did not come. It is still as the image had it.
+    /// fetched, and did not come. It is still as the image had it. The kernel
+    /// asks again for what did not come before, unless value 3 is 1.
     pub const KIND_READ_FILE: u32 = 3;
+    /// Everything that could not be fetched may be asked for again. It has no
+    /// name, and its answer is empty. Whoever reads many files begins with this
+    /// and reads with value 3, so that a package that is gone costs one wait
+    /// and not one for each of its files.
+    pub const KIND_RETRY_DOWNLOADS: u32 = 4;
 }
 
 /// HTTP requests from the host to a server in the machine
@@ -3615,7 +3621,9 @@ pub mod abi {
     ///     (`host_group_memory_wait`, `kernel_group_memory_woken`).
     /// 157: so do `fork` and `clone` there (`FLAG_LAUNCH`, `CREATE_WAITS`).
     ///     `kernel_group_operation` is gone.
-    pub const HOST_ADAPTER_VERSION: u32 = 157;
+    /// 158: the owner of a computer can have failed downloads tried again
+    ///     (`KIND_RETRY_DOWNLOADS`), and can read without that.
+    pub const HOST_ADAPTER_VERSION: u32 = 158;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;

@@ -32,6 +32,12 @@
 //! could wait for. For what only time brings (the next try, a source gone
 //! silent) it asks for a step at a given time ([`ResolutionPorts::alarm`]).
 //!
+//! A failure answers everybody who waited, and then stays: reads through the
+//! same open file do not ask again. Whoever opens the file anew does
+//! ([`renew`]), whatever the failure was, because a connection comes back and a
+//! site is repaired. A program that opens it in a loop is held up by
+//! [`RETRY_MS`] each time.
+//!
 //! Each URI owns one extent of its declared size, reserved when its first
 //! byte arrives and reused by a retried or refused resolution. Extents never
 //! move, so resolutions may arrive interleaved and no call copies bytes
@@ -41,6 +47,7 @@ pub mod check;
 
 use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
 use spin::Mutex;
 use wasm_posix_shared::Errno;
 
@@ -60,7 +67,11 @@ pub const STEP_QUIET: i32 = 4;
 
 /// Tries of one resolution, while its failures may pass.
 const MAX_TRIES: u32 = 3;
-/// The pause before the second try; it doubles for each further one.
+/// Resolutions that failed one after another, each although a further try
+/// could have worked, until a new one gets a single try: the network is gone.
+const LOST_IN_A_ROW: u32 = 3;
+/// The pause before the second try; it doubles for each further one. Also the
+/// least time between a failure and the next resolution of the same resource.
 const RETRY_MS: u64 = 250;
 /// The longest pause, also when the source asks for a longer one.
 const MAX_RETRY_MS: u64 = 5_000;
@@ -93,11 +104,12 @@ pub trait ResolutionPorts {
 }
 
 enum State {
-    /// Known, with no bytes: never resolved, or its bytes were refused.
+    /// Known, with no bytes: never resolved, or to be resolved again.
     Idle,
     Resolving { request: u32 },
     /// Every byte is stored; readable once [`check`] accepts them.
     Complete,
+    /// Until somebody asks anew ([`renew`]).
     Failed(Errno),
 }
 
@@ -113,6 +125,8 @@ struct Resource {
     /// The current resolution was asked to bypass host caches.
     reloading: bool,
     state: State,
+    /// When the last resolution failed.
+    failed_at: Option<u64>,
     /// The check of the stored bytes.
     check: Check,
 }
@@ -127,6 +141,7 @@ impl Resource {
             reload: false,
             reloading: false,
             state: State::Idle,
+            failed_at: None,
             check,
         }
     }
@@ -140,6 +155,21 @@ impl Resource {
     fn rewrite(&mut self) {
         self.stored = 0;
         self.check.reset();
+    }
+
+    fn fail(&mut self, error: Errno, now: u64) {
+        self.state = State::Failed(error);
+        self.failed_at = Some(now);
+        ANY_FAILED.store(true, Ordering::Relaxed);
+    }
+
+    /// Have the next read resolve it again, if it failed. What a host cache
+    /// says of it is part of the failure.
+    fn renew(&mut self) {
+        if matches!(self.state, State::Failed(_)) {
+            self.state = State::Idle;
+            self.reload = true;
+        }
     }
 
     /// A finished check of the complete bytes.
@@ -172,7 +202,13 @@ struct Resolver {
     /// By the request of the last try.
     transfers: BTreeMap<u32, Transfer>,
     checker: Checker,
+    /// See [`LOST_IN_A_ROW`].
+    lost: u32,
 }
+
+/// Whether any resource may have failed, so that opening a file need not look
+/// for its resource.
+static ANY_FAILED: AtomicBool = AtomicBool::new(false);
 
 static RESOLVER: Mutex<Resolver> = Mutex::new(Resolver {
     next_request: 1,
@@ -180,24 +216,40 @@ static RESOLVER: Mutex<Resolver> = Mutex::new(Resolver {
     resources: BTreeMap::new(),
     transfers: BTreeMap::new(),
     checker: Checker::new(),
+    lost: 0,
 });
 
 impl Resolver {
     fn start(&mut self, ports: &mut impl ResolutionPorts, uri: &[u8]) -> Result<(), Errno> {
-        let silent_at = ports.now_ms().saturating_add(SILENCE_MS);
+        let now = ports.now_ms();
         let resource = self.resources.get_mut(uri).ok_or(Errno::EIO)?;
         resource.reloading = core::mem::take(&mut resource.reload);
-        self.attempt(ports, Transfer { uri: owned(uri)?, tries: 0, silent_at, retry_at: None })?;
+        let not_before = resource.failed_at.map_or(0, |at| at.saturating_add(RETRY_MS));
+        let mut transfer = Transfer { uri: owned(uri)?, tries: 0, silent_at: now.saturating_add(SILENCE_MS), retry_at: None };
+        if not_before > now {
+            transfer.retry_at = Some(not_before);
+            let request = self.take_request();
+            self.resources.get_mut(uri).ok_or(Errno::EIO)?.state = State::Resolving { request };
+            self.transfers.insert(request, transfer);
+        } else {
+            self.attempt(ports, transfer)?;
+        }
         self.set_alarm(ports);
         Ok(())
     }
 
-    fn attempt(&mut self, ports: &mut impl ResolutionPorts, mut transfer: Transfer) -> Result<(), Errno> {
-        // Requests are positive `i32`s, so a host can pass one through any
-        // JavaScript integer path. Each try has its own, so that nothing a
-        // host still says about an earlier one is taken for this one.
+    /// Requests are positive `i32`s, so a host can pass one through any
+    /// JavaScript integer path.
+    fn take_request(&mut self) -> u32 {
         let request = self.next_request;
         self.next_request = if request >= i32::MAX as u32 { 1 } else { request + 1 };
+        request
+    }
+
+    fn attempt(&mut self, ports: &mut impl ResolutionPorts, mut transfer: Transfer) -> Result<(), Errno> {
+        // Each try has its own, so that nothing a host still says about an
+        // earlier one is taken for this one.
+        let request = self.take_request();
         let resource = self.resources.get_mut(&transfer.uri).ok_or(Errno::EIO)?;
         resource.rewrite();
         resource.state = State::Resolving { request };
@@ -210,7 +262,7 @@ impl Resolver {
                 Ok(())
             }
             Err(error) => {
-                resource.state = State::Failed(error);
+                resource.fail(error, ports.now_ms());
                 Err(error)
             }
         }
@@ -231,6 +283,7 @@ impl Resolver {
                 if transfer.retry_at.is_none() {
                     ports.cancel(request);
                 }
+                self.lost = self.lost.saturating_add(1);
                 fail(ports, self, &transfer.uri, Errno::ETIMEDOUT);
             } else {
                 let uri = transfer.uri.clone();
@@ -368,18 +421,47 @@ pub fn reloaded(uri: &[u8]) -> bool {
     RESOLVER.lock().resources.get(uri).is_none_or(|resource| resource.reloading)
 }
 
+/// Somebody asks for `uri` anew, by opening a file that needs it: if its last
+/// resolution failed, the next read starts another.
+pub fn renew(uri: &[u8]) {
+    if any_failed() && let Some(resource) = RESOLVER.lock().resources.get_mut(uri) {
+        resource.renew();
+    }
+}
+
+/// [`renew`] for every resource.
+pub fn renew_all() {
+    if ANY_FAILED.swap(false, Ordering::Relaxed) {
+        RESOLVER.lock().resources.values_mut().for_each(Resource::renew);
+    }
+}
+
+/// Whether [`renew`] may have something to do.
+pub fn any_failed() -> bool {
+    ANY_FAILED.load(Ordering::Relaxed)
+}
+
 /// `uri`'s bytes were refused: forget them, keep the extent for reuse, and
-/// resolve again (bypassing host caches) on the next read. Returns the
-/// resolution it stopped, if one was in flight.
-pub fn forget(uri: &[u8]) -> Option<u32> {
+/// resolve again (bypassing host caches) on the next read. Bytes that came
+/// past the caches are the source's own answer, though, so refusing those is a
+/// failure like any other. Returns the resolution it stopped, if one was in
+/// flight.
+pub fn forget(uri: &[u8], now: u64) -> Option<u32> {
     let mut resolver = RESOLVER.lock();
     let resource = resolver.resources.get_mut(uri)?;
+    if matches!(resource.state, State::Failed(_)) {
+        return None;
+    }
     let cancelled = match resource.state {
         State::Resolving { request } => Some(request),
         _ => None,
     };
-    resource.state = State::Idle;
-    resource.reload = true;
+    if resource.reloading {
+        resource.fail(Errno::EIO, now);
+    } else {
+        resource.state = State::Idle;
+        resource.reload = true;
+    }
     resource.rewrite();
     if let Some(request) = cancelled {
         resolver.transfers.remove(&request);
@@ -390,7 +472,8 @@ pub fn forget(uri: &[u8]) -> Option<u32> {
 /// [`forget`], and tell the host: stop any resolution in flight and report
 /// the refusal to the operator.
 pub fn discard(ports: &mut impl ResolutionPorts, uri: &[u8]) {
-    if let Some(request) = forget(uri) {
+    let now = ports.now_ms();
+    if let Some(request) = forget(uri, now) {
         ports.cancel(request);
         if RESOLVER.lock().quiet() {
             ports.wake(STEP_QUIET);
@@ -443,7 +526,7 @@ fn fail(ports: &mut impl ResolutionPorts, resolver: &mut Resolver, uri: &[u8], e
             resource.state = State::Idle;
             resource.reload = true;
         } else {
-            resource.state = State::Failed(error);
+            resource.fail(error, ports.now_ms());
             ports.failed(uri, Some(error));
         }
         resource.rewrite();
@@ -473,19 +556,22 @@ pub fn end(
         .ok_or(Errno::ENOENT)?;
     if status < 0 {
         let error = Errno::from_u32(status.unsigned_abs()).unwrap_or(Errno::EIO);
-        if may_pass(error) && transfer.tries < MAX_TRIES {
+        let tries = if resolver.lost < LOST_IN_A_ROW { MAX_TRIES } else { 1 };
+        if may_pass(error) && transfer.tries < tries {
             let pause = retry_after_ms.map_or(RETRY_MS << (transfer.tries - 1), u64::from);
             transfer.retry_at = Some(ports.now_ms().saturating_add(pause.min(MAX_RETRY_MS)));
             resolver.set_alarm(ports);
             return Ok(());
         }
         let uri = resolver.transfers.remove(&request).ok_or(Errno::ENOENT)?.uri;
+        resolver.lost = if may_pass(error) { resolver.lost.saturating_add(1) } else { 0 };
         // To a reader `EAGAIN` means that the bytes are still coming.
         let error = if matches!(error, Errno::EAGAIN | Errno::ECONNRESET) { Errno::EIO } else { error };
         fail(ports, resolver, &uri, error);
         return Ok(());
     }
     let uri = resolver.transfers.remove(&request).ok_or(Errno::ENOENT)?.uri;
+    resolver.lost = 0;
     resolver.resources.get_mut(&uri).ok_or(Errno::EIO)?.state = State::Complete;
     observe(ports, resolver, &uri).inspect_err(|&error| fail(ports, resolver, &uri, error))
 }
@@ -522,6 +608,7 @@ pub(crate) fn reset() {
     resolver.transfers.clear();
     resolver.end = 0;
     resolver.checker = Checker::new();
+    resolver.lost = 0;
 }
 
 /// Record `bytes` as `uri`'s checked resolution without a store, for tests
@@ -870,6 +957,107 @@ mod tests {
             drain(&mut host);
             assert_eq!(read(&mut host, &name, 2, 0, &mut [0; 2]), Ok(2));
         }
+    }
+
+    /// Read `name`, and fail the try that this starts with `error`.
+    fn lose(host: &mut FakeHost, name: &[u8], error: Errno) {
+        assert_eq!(read(host, name, 2, 0, &mut [0]), Err(Errno::EAGAIN));
+        let request = host.resolves.last().unwrap().0;
+        end(host, request, -(error as i32)).unwrap();
+    }
+
+    #[test]
+    fn a_failure_stays_until_somebody_asks_anew_and_then_for_a_moment() {
+        let _serial = TEST_LOCK.lock();
+        reset();
+        let mut host = FakeHost::default();
+        let (name, other) = (uri("lost"), uri("other"));
+        lose(&mut host, &name, Errno::EIO);
+        lose(&mut host, &other, Errno::EIO);
+        for _ in 0..3 {
+            assert_eq!(read(&mut host, &name, 2, 0, &mut [0]), Err(Errno::EIO));
+        }
+        assert_eq!(host.resolves.len(), 2, "readers do not ask again");
+        // Whoever opens it in a loop waits out the pause each time.
+        for again in 1..=3 {
+            let before = host.resolves.len();
+            renew(&name);
+            renew(&name);
+            assert_eq!(read(&mut host, &name, 2, 0, &mut [0]), Err(Errno::EAGAIN));
+            assert_eq!(host.resolves.len(), before, "not at once");
+            assert_eq!(ring(&mut host), RETRY_MS);
+            let (request, asked, _, reload) = host.resolves.last().unwrap().clone();
+            assert!(asked == name && reload, "past the caches, which may hold the failure");
+            if again < 3 { end(&mut host, request, -(Errno::EIO as i32)).unwrap(); }
+            assert_eq!(read(&mut host, &other, 2, 0, &mut [0]), Err(Errno::EIO), "that was for one resource");
+        }
+        let request = host.resolves.last().unwrap().0;
+        data(&mut host, request, b"ok").unwrap();
+        end(&mut host, request, 0).unwrap();
+        drain(&mut host);
+        assert_eq!(read(&mut host, &name, 2, 0, &mut [0; 2]), Ok(2));
+        renew(&name);
+        assert_eq!(read(&mut host, &name, 2, 0, &mut [0; 2]), Ok(2), "what is there stays");
+
+        host.now += RETRY_MS;
+        renew_all();
+        assert_eq!(read(&mut host, &other, 2, 0, &mut [0]), Err(Errno::EAGAIN));
+        assert_eq!(host.resolves.last().unwrap().1, other, "at once, after the pause");
+    }
+
+    #[test]
+    fn bytes_refused_twice_fail_like_any_download() {
+        let _serial = TEST_LOCK.lock();
+        reset();
+        let mut host = FakeHost::default();
+        let name = uri("wrong");
+        for reload in [false, true] {
+            assert_eq!(read(&mut host, &name, 2, 0, &mut [0]), Err(Errno::EAGAIN));
+            let request = host.resolves.last().unwrap().clone();
+            assert_eq!(request.3, reload);
+            data(&mut host, request.0, b"no").unwrap();
+            end(&mut host, request.0, 0).unwrap();
+            drain(&mut host);
+            discard(&mut host, &name);
+        }
+        assert_eq!(read(&mut host, &name, 2, 0, &mut [0]), Err(Errno::EIO));
+        discard(&mut host, &name);
+        assert_eq!(read(&mut host, &name, 2, 0, &mut [0]), Err(Errno::EIO), "refusing a failure changes nothing");
+        assert_eq!(host.resolves.len(), 2);
+        host.now += RETRY_MS;
+        renew(&name);
+        assert_eq!(read(&mut host, &name, 2, 0, &mut [0]), Err(Errno::EAGAIN));
+        assert_eq!(host.resolves.len(), 3);
+    }
+
+    #[test]
+    fn without_a_network_the_later_resources_get_one_try() {
+        let _serial = TEST_LOCK.lock();
+        reset();
+        let mut host = FakeHost::default();
+        let broken = -(Errno::ECONNRESET as i32);
+        let tries = |host: &mut FakeHost, name: &str, end_with: i32| {
+            let before = host.resolves.len();
+            assert_eq!(read(host, &uri(name), 2, 0, &mut [0]), Err(Errno::EAGAIN));
+            loop {
+                let request = host.resolves.last().unwrap().0;
+                if end_with == 0 { data(host, request, b"ok").unwrap(); }
+                end(host, request, end_with).unwrap();
+                if read(host, &uri(name), 2, 0, &mut [0]) != Err(Errno::EAGAIN) || end_with == 0 { break; }
+                ring(host);
+            }
+            host.resolves.len() - before
+        };
+        for name in ["one", "two", "three"] {
+            assert_eq!(tries(&mut host, name, broken), 3);
+        }
+        assert_eq!(tries(&mut host, "four", broken), 1);
+        assert_eq!(tries(&mut host, "five", broken), 1);
+        // Any answer shows that the network is back.
+        assert_eq!(tries(&mut host, "six", -(Errno::EIO as i32)), 1);
+        assert_eq!(tries(&mut host, "seven", broken), 3);
+        assert_eq!(tries(&mut host, "eight", 0), 1);
+        assert_eq!(tries(&mut host, "nine", broken), 3);
     }
 
     #[test]

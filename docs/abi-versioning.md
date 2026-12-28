@@ -5407,3 +5407,11 @@ A host that ends a program has nothing to wait for before
 `kernel_group_place_release`, which ends what the program had asked for.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 158
+
+`kernel_machine_request` has a new kind, `KIND_RETRY_DOWNLOADS`: the kernel may ask
+again for every download that failed. A read of a file asks again by itself, unless
+its value 3 is 1. A program does the same by opening the file or starting it.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

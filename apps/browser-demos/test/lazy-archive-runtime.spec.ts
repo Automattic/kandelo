@@ -16,6 +16,7 @@ import { parseZipCentralDirectory } from "../../../images/vfs/lib/zip";
 interface LazyAcceptanceResult {
   readText: string;
   firstReadError?: string;
+  firstStartError?: string;
   exitCode?: number;
   stdout: string;
   stderr: string;
@@ -32,6 +33,7 @@ declare global {
       env?: string[];
       corsProxyExternalLazyUrls?: boolean;
       retryReadAfterFailure?: boolean;
+      retryStartAfterFailure?: boolean;
       timeoutMs: number;
     }) => Promise<LazyAcceptanceResult>;
   }
@@ -86,9 +88,14 @@ async function prepareNativeAcceptance(page: Page, baseURL: string): Promise<voi
           bytes = await kernel.readFileFromVfs(request.readPath);
         }
         let exitCode: number | undefined;
+        let firstStartError: string | undefined;
         if (request.executable) {
-          const { exit } = await kernel.spawnFromVfs(request.executable,
-            request.argv ?? [request.executable], { env: request.env });
+          const start = () => kernel.spawnFromVfs(request.executable, request.argv ?? [request.executable], { env: request.env });
+          const { exit } = await start().catch((error: unknown) => {
+            if (!request.retryStartAfterFailure) throw error;
+            firstStartError = String(error);
+            return start();
+          });
           let timer: ReturnType<typeof setTimeout> | undefined;
           try {
             exitCode = await Promise.race([exit, new Promise<never>((_, reject) => {
@@ -96,7 +103,7 @@ async function prepareNativeAcceptance(page: Page, baseURL: string): Promise<voi
             })]);
           } finally { clearTimeout(timer); }
         }
-        return { readText: new TextDecoder().decode(bytes ?? new Uint8Array()), firstReadError, exitCode, stdout, stderr };
+        return { readText: new TextDecoder().decode(bytes ?? new Uint8Array()), firstReadError, firstStartError, exitCode, stdout, stderr };
       } finally { await kernel.destroy(); }
     };
     window.__lazyArchiveVfsTestReady = true;
@@ -403,6 +410,35 @@ test("Browser reports digest failure without mutation and retries cleanly", asyn
   expect(result.firstReadError).toContain("rootfs read failed");
   expect(result.readText).toBe("verified-after-retry");
   expect(fetches).toBe(3);
+});
+
+test("a program whose download failed starts once the network is back", async ({ page, baseURL }) => {
+  test.setTimeout(120_000);
+  const url = (name: string) => sameOriginFixtureUrl(baseURL!, name);
+  const program = zipSync({
+    "bin/environment-lifecycle": unixZipEntry(new Uint8Array(readFileSync(environmentProgram)), 0o100755),
+  });
+  const image = await lazyImage([
+    { url: url("program.zip"), archive: program },
+    { url: url("data.zip"), archive: zipSync({ "etc/data": new TextEncoder().encode("data") }) },
+  ]);
+  await routeBytes(page, url("program.vfs"), image, "application/octet-stream");
+  await routeBytes(page, url("data.zip"), zipSync({ "etc/data": new TextEncoder().encode("data") }), "application/zip");
+  let fetches = 0;
+  await page.route(url("program.zip"), async (route) => {
+    // The kernel tries a broken connection three times for one start.
+    if (++fetches <= 3) await route.abort("connectionreset");
+    else await route.fulfill({ status: 200, body: Buffer.from(program), headers: { "content-length": String(program.byteLength) } });
+  });
+  await prepareNativeAcceptance(page, baseURL!);
+  const result = await page.evaluate((vfsUrl) => window.__runLazyVfsAcceptance({
+    vfsUrl, readPath: "/etc/data", executable: "/bin/environment-lifecycle", argv: ["/bin/environment-lifecycle"],
+    env: ["INITIAL=parent", "REMOVE=before-fork"], retryStartAfterFailure: true, timeoutMs: 60_000,
+  }), url("program.vfs"));
+  expect(result.firstStartError).toContain("errno 5");
+  expect(result.exitCode, result.stderr).toBe(0);
+  expect(result.stdout).toContain("EXEC_ENV_PASS");
+  expect(fetches).toBe(4);
 });
 
 // These tests drive `/pages/lazy-archive-vfs-test/`, which this tree does not

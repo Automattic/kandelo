@@ -421,10 +421,10 @@ export abstract class MachineHost<Own extends { type: string }> {
     }
   }
 
-  async #readFile(path: string, offset: number, length: number, whole: boolean) {
+  async #readFile(path: string, offset: number, length: number, whole: boolean, retryDownload = true) {
     try {
       return readFileAnswer(await this.#askAbout(
-        "rootfs read", MACHINE_REQUEST.readFile, path, [offset, length, whole ? 1 : 0]));
+        "rootfs read", MACHINE_REQUEST.readFile, path, [offset, length, whole ? 1 : 0, retryDownload ? 0 : 1]));
     } catch (error) {
       if (isAbsent(error) || (error instanceof MachineRequestError && error.errno === ERRNO.EISDIR)) return null;
       throw error;
@@ -445,10 +445,24 @@ export abstract class MachineHost<Own extends { type: string }> {
     return file && { data: file.data, mode: file.mode & FILE_MODES.S_MODE_BITS };
   }
 
-  /** Read up to `length` bytes of a regular file from `offset` on. */
-  async readFileRangeFromVfs(path: string, offset: number, length: number): Promise<Uint8Array | null> {
+  /**
+   * Read up to `length` bytes of a regular file from `offset` on. A download
+   * that failed before is tried again, unless `retryDownload` is false.
+   */
+  async readFileRangeFromVfs(
+    path: string, offset: number, length: number, { retryDownload }: { retryDownload?: boolean } = {},
+  ): Promise<Uint8Array | null> {
     assertVfsFileRange(offset, length);
-    return (await this.#readFile(path, offset, length, false))?.data ?? null;
+    return (await this.#readFile(path, offset, length, false, retryDownload))?.data ?? null;
+  }
+
+  /**
+   * Have every download that failed tried again when a file next needs it. Then
+   * read many files without `retryDownload`: a package that is gone costs one
+   * wait, and not one for each of its files.
+   */
+  async retryDownloads(): Promise<void> {
+    await this.#askAbout("retrying downloads", MACHINE_REQUEST.retryDownloads, "");
   }
 
   /**

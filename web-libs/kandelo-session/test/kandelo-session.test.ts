@@ -544,13 +544,13 @@ describe("LiveKernelHost: worker-owned VFS", () => {
 describe("LiveKernelHost: raw VFS surface", () => {
   it("pins bounded export reads to one attachment, including pending reads and same-object reattachment", async () => {
     let finish!: (value: Uint8Array) => void;
-    const range = vi.fn(async (_path: string, _offset: number, _length: number): Promise<Uint8Array> => new Uint8Array([7]));
+    const range = vi.fn(async (_path: string, _offset: number, _length: number, _options?: object): Promise<Uint8Array> => new Uint8Array([7]));
     const kernel = { readDirFromVfs: vi.fn(async () => []), readFileRangeFromVfs: range } as unknown as KernelLike;
     const host = new LiveKernelHost({ kernel });
     const reader = host.captureVfsReader();
     expect(await reader.readDir("/")).toEqual([]);
     expect(await reader.readRange("/file", 2, 1)).toEqual(new Uint8Array([7]));
-    expect(range).toHaveBeenCalledWith("/file", 2, 1);
+    expect(range).toHaveBeenCalledWith("/file", 2, 1, { retryDownload: false });
     for (const [offset, length] of [[-1, 1], [0.5, 1], [0, 0], [0, 262145]]) await expect(reader.readRange("/file", offset, length)).rejects.toThrow("Invalid export read range");
     range.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
     const pending = reader.readRange("/file", 0, 1);
