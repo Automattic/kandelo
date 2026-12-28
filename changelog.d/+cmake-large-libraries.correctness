@@ -1,0 +1,1 @@
+**CMake can install very large libraries.** `cmake --install` failed with `std::bad_alloc` on LLVM's 279 MB `libMLIR`: to change a library's run path, CMake read the whole file into memory and copied it twice. It now copies the file in pieces, in 12 MB of memory rather than 1.5 GB.
