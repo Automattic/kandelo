@@ -119,6 +119,7 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
     getKernelAbiVersion: () => ABI_VERSION,
     getKernelAbiContractDigest: () => null,
     syscallSubmitModules: () => syscallSubmit,
+    wasiModule: () => undefined,
     forkResumeStatus: () => new SharedArrayBuffer(4),
     forkResumeModules: () => undefined,
     retirementChecksModule: () => undefined,
