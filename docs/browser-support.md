@@ -283,6 +283,23 @@ Native Safari has not been checked for this reproduction.
   ([JavaScriptCore reflection workaround](../tests/runtime-workarounds/JSC-MODULE-REFLECTION-GC-TABLES/entry.md)).
   Modules created by an external embedder without registered bytes retain the
   native reflection fallback.
+- **WebAssembly features**: what the kernel, the programs and the modules that
+  the hosts instantiate need, and since when Safari has it (versions from
+  [webassembly.org](https://webassembly.org/features/), multi-memory from
+  [caniuse](https://caniuse.com/wf-wasm-multi-memory); this is not a list of
+  tested versions):
+
+  | Feature | Needed by | Safari | Without it |
+  |---|---|---|---|
+  | Threads, bulk memory, reference types | everything | 15 | nothing runs |
+  | SIMD | programs built with it | 16.4 | these programs do not start |
+  | Typed function references, GC types | most programs that can fork | 18.2 | they do not start |
+  | Tail calls | code generated for on-demand fork | 18.2 | such a program cannot fork |
+  | Exceptions with `exnref` | every program that can fork | 18.4 | it does not start |
+  | 64-bit memory | wasm64 programs | 27.3 | they do not start; others run |
+  | Multi-memory | the in-thread kernel's bridge to a program, the kernel's comparison of shared mappings | 27.3 | system calls go to the kernel Worker, fork copies in JavaScript ([in-thread kernel](in-thread-kernel.md)), and the kernel compares a copy |
+  | Multi-memory | code that resumes an on-demand fork from a stack with functions of a library | 27.3 | such a fork fails |
+
 - **Signal-wait engine matrix**: the real BrowserKernel worker path runs the
   wasm32 ppoll/pselect interruption matrix and wait4 unknown-option rejection
   on Chromium, Firefox, and WebKit. Chromium and Firefox also run its wasm64

@@ -698,6 +698,11 @@ attaches:
    between kernel memory and the group's memory. It checks and translates
    every guest range with the SDK access module (`group_access.rs` compiled
    to Wasm), and refuses once the kernel has stopped the replica.
+   These modules import two memories, which Safari can run since 27.3. In an
+   engine that refuses them, `host/src/direct/script-bridge.ts` makes the same
+   copies in JavaScript for fork and the loader, whose state is in the
+   kernel's memory, and the process sends its system calls to the kernel
+   Worker.
 3. Take the kernel's boot area, run `kernel_direct_self_attach` on the boot
    stack, then move the instance to the new descriptor's stack and TLS.
 4. Store the kernel's `kernel_direct_syscall` export in the trampoline's slot.
@@ -1023,6 +1028,8 @@ twice. That cannot happen to `nanosleep`, which stays in the process Worker.
   same name: programs and threads that run out of stack while they make system
   calls, each of which must die alone, and forks from the deepest stack that has
   room, whose children must be able to go on.
+- `host/test/fork-without-multi-memory.test.ts`: forks with the JavaScript
+  bridge, and a check that no other module needs two memories.
 - `host/test/grouped-direct-bridge.test.ts`: the grouped bridge against
   `GroupProcessAddressSpace`, which must allow and refuse the same accesses,
   and the grouped submit module's order of checkpoints, in-thread call and

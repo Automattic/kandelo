@@ -22,6 +22,7 @@ import { realtimeClockReader } from "../vfs/time";
 import { noteKernelMemoryInstance } from "../wasm-instance-retention";
 import { createHeapSafepointImport } from "../heap-safepoint";
 import { isJavaScriptCoreRuntime, isJavaScriptCoreUserAgent } from "../user-agent";
+import { hasMultiMemory, scriptGuestBridge, scriptProcSlots, type ProcSlots } from "./script-bridge";
 
 // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] On
 // JavaScriptCore builds without WebKit 2bde8cfd8ecd, an instance records its
@@ -291,9 +292,9 @@ function exitWhileHoldingLock(kernel: Record<string, unknown>, memory: WebAssemb
 
 /**
  * This Worker's own instance of the kernel. Its system call entry is for the
- * submit module; a wasm64 process, and one whose machine keeps system calls
- * in the kernel Worker, gets none, but forks with the kernel's help all the
- * same. A grouped Worker passes its `DirectGroupMemory` instead of a Memory.
+ * submit module; a wasm64 process, one whose machine keeps system calls in
+ * the kernel Worker, and one in an engine without multi-memory get none, but
+ * fork with the kernel's help all the same. A grouped Worker passes its `DirectGroupMemory` instead of a Memory.
  *
  * Nothing is attached until something needs it: `kernel()`, or the Worker's
  * Nth eligible syscall (KANDELO_DIRECT_ATTACH_AFTER on Node, default 1). A
@@ -356,7 +357,7 @@ export function attachDirectKernel(
     return syscall(chan);
   };
   let entry: DirectKernel["syscall"];
-  if (attachment.syscalls && ptrWidth === 4) {
+  if (attachment.syscalls && ptrWidth === 4 && hasMultiMemory()) {
     const exports = new WebAssembly.Instance(trampoline(), { h: { first } }).exports as Record<string, unknown>;
     table = exports.table as WebAssembly.Table;
     entry = exports.call as (chan: bigint) => number;
@@ -385,7 +386,7 @@ interface KernelInstance {
   /** The kernel module instantiated on the shared kernel memory. */
   instance: WebAssembly.Instance;
   /** procslots.wat's table: filled with the process's bridge32 exports at attach. */
-  slots: WebAssembly.Table;
+  slots: ProcSlots;
   /** At attach: where this instance counts what it cannot serve, the attachment's clock and the process's mappings. */
   bind(unsupportedImports: Map<string, number>, clock: DirectKernelAttachment["clock"], mappings: GuestMappings): void;
 }
@@ -401,7 +402,7 @@ export function preparedKernelMemory(): WebAssembly.Memory | undefined {
 }
 
 /** The table through which the attached kernel instance calls its bridge. */
-let attachedSlots: WebAssembly.Table | null = null;
+let attachedSlots: ProcSlots | null = null;
 
 /**
  * [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN] Let go of
@@ -439,8 +440,11 @@ export function prepareDirectKernel(next: DirectKernelPreparation): void {
   try {
     synchronizeReceivedKernelMemory(next.memory);
     prepared = instantiateKernel(preparation);
-    bridge32();
-    trampoline();
+    // Without multi-memory there is nothing more to prepare.
+    if (hasMultiMemory()) {
+      bridge32();
+      trampoline();
+    }
   } catch {
     preparation = null;
   }
@@ -449,6 +453,7 @@ export function prepareDirectKernel(next: DirectKernelPreparation): void {
 function instantiateKernel(source: DirectKernelPreparation): KernelInstance {
   const { kernelId, module, memory, imports, growGate } = source;
   const slotsExports = new WebAssembly.Instance(procSlots()).exports as Record<string, WebAssembly.ExportValue>;
+  const script = hasMultiMemory() ? undefined : scriptProcSlots();
   let unsupportedImports = new Map<string, number>();
   let realtimeNs: (() => bigint) | null = null; // set when the kernel binds
   let timeOrigin = 0;
@@ -483,6 +488,7 @@ function instantiateKernel(source: DirectKernelPreparation): KernelInstance {
     host_proc_read_bytes: slotsExports.host_proc_read_bytes,
     host_proc_write_bytes: slotsExports.host_proc_write_bytes,
     host_proc_validate_range: slotsExports.host_proc_validate_range,
+    ...script?.functions,
     // A process Worker is never provably quiescent while it runs syscalls
     // itself, so shared-mapping proofs fall back to the conservative path.
     host_proc_quiescent_epoch: () => -1n,
@@ -561,7 +567,7 @@ function instantiateKernel(source: DirectKernelPreparation): KernelInstance {
   return {
     kernelId,
     instance,
-    slots: slotsExports.table as WebAssembly.Table,
+    slots: script?.slots ?? slotsExports.table as WebAssembly.Table,
     bind(map, clock, guest) {
       unsupportedImports = map;
       mappings = guest;
@@ -584,7 +590,8 @@ function takePrepared(kernelId: number): KernelInstance | null {
 /**
  * The kernel instance's host_proc_* functions for process `pid`: bridge32.wat
  * or bridge64.wat over its own Memory, or groupbridge32.wat over a group's
- * memory and this image's page table. @internal Exported for tests.
+ * memory and this image's page table. An engine without multi-memory gets the
+ * same in JavaScript. @internal Exported for tests.
  */
 export function instantiateGuestBridge(
   memory: WebAssembly.Memory,
@@ -592,7 +599,8 @@ export function instantiateGuestBridge(
   pid: number,
   guest: DirectGuestMemory,
   ptrWidth: 4 | 8 = 4,
-): Record<string, WebAssembly.ExportValue> {
+): ReturnType<typeof scriptGuestBridge> {
+  if (!hasMultiMemory()) return scriptGuestBridge(memory, pid, guest);
   const immutable = (value: "i32" | "i64", initial: number | bigint): WebAssembly.Global =>
     new WebAssembly.Global({ value, mutable: false }, initial);
   const instance = instantiateOnKernelMemory(memory, growGate, () =>
@@ -618,13 +626,13 @@ export function instantiateGuestBridge(
   // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
   // It imports the kernel memory and the process's or its group's memory.
   noteKernelMemoryInstance(instance, memory);
-  return instance.exports as Record<string, WebAssembly.ExportValue>;
+  return instance.exports as ReturnType<typeof scriptGuestBridge>;
 }
 
 /** Let the kernel instance that `slots` belongs to reach process `pid`, until
  * `releaseDirectKernel`. @internal Exported for tests. */
 export function bindGuestBridge(
-  slots: WebAssembly.Table,
+  slots: ProcSlots,
   memory: WebAssembly.Memory,
   growGate: number,
   pid: number,
