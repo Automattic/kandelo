@@ -2673,7 +2673,8 @@ delegation, when any of these is true:
   write must go to a writable mount, and a host symlink that leads outside
   its mount is refused.
 - The command uses something only the guest can resolve or that changes how
-  the toolchain itself runs: `-fplugin=`, `-B`, `-Xclang`, `--sysroot`,
+  the toolchain itself runs: `-fplugin=`, `-B`, `--sysroot`, `-Xclang`
+  (except for precompiled headers, as CMake makes and uses them),
   `-resource-dir`, `-fuse-ld=`, `-save-temps`, a prefix map whose old
   prefix is relative or off the mounts, an option with a path the driver
   does not know how to translate, an option that writes a

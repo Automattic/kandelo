@@ -37,4 +37,5 @@ commit      = "UNPUBLISHED"
 # Revision 13 ships libunwind-module.a, which C++ shared libraries link.
 # Revision 14 keeps the C library in /usr/include and /usr/lib.
 # Revision 15 adds /usr/bin/cpp.
-revision    = 15
+# Revision 16 delegates compiles that use precompiled headers.
+revision    = 16
