@@ -32,6 +32,18 @@ class SelectionTests(unittest.TestCase):
             self.assertEqual(checks(path)[0].get("rust"), ["xtask"], path)
         self.assertNotIn("rust", checks("libc/musl-overlay/include/stdlib.h")[0])
 
+    def test_writing_an_image_selects_the_size_check(self):
+        for path in (
+            "crates/runtime-core/src/kifs_v3.rs",
+            "crates/runtime-core/src/kifs_v3/namespace.rs",
+            "crates/runtime-core/src/filesystem_tree.rs",
+            "crates/runtime-core/src/rootfs/image_build.rs",
+            "tools/xtask/src/vfs_image_build/image_file.rs",
+        ):
+            self.assertTrue((Path(selector["ROOT"]) / path).is_file(), path)
+            self.assertIn("image-size", checks(path)[0], path)
+        self.assertNotIn("image-size", checks("crates/runtime-core/src/signal.rs")[0])
+
     def test_package_input_and_unknown_path(self):
         selected, unmatched = checks("scripts/package-build-roots.sh", "unknown.txt")
         self.assertEqual(selected, {"package-inputs": []})

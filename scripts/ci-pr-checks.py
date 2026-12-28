@@ -39,6 +39,7 @@ CHECK_NAMES = {
     "docs": "Build the documentation site",
     "host": "Type-check the JavaScript host",
     "host-boundary": "Check that each thing the kernel needs from its host has a reason",
+    "image-size": "Check what the file list of an image costs",
     "package-inputs": "Validate package TOML",
     "proxy-unit": "Run CORS proxy unit tests",
     "rust": "Check or test affected Rust crates",
@@ -77,6 +78,14 @@ TEST_CLASSES_PATHS = {
     "scripts/ci-pr-check.sh",
     "scripts/ci-vitest-evidence-classes.tsv",
 }
+# What writes an image: the disk format, the file tree that is written, and the
+# image builder. No package is needed, so a change to the format shows here and
+# not first in a full build of the shell image.
+IMAGE_SIZE_PREFIXES = (
+    "crates/runtime-core/src/filesystem_tree", "crates/runtime-core/src/kifs_v3",
+    "crates/runtime-core/src/rootfs", "crates/runtime-core/src/sdef",
+    "tools/xtask/src/vfs_image_build",
+)
 # What the host boundary check reads, the check itself, and how it runs.
 HOST_BOUNDARY_PATHS = {
     "abi/host-boundary.toml", "abi/snapshot.json", "host/src/kernel-worker.ts",
@@ -139,6 +148,8 @@ def select(paths):
         # The host's TypeScript constants are generated from these.
         if path.startswith(("host/", "web-libs/kandelo-session/", "crates/program-abi/", "crates/shared/")):
             selected.add(("host", ""))
+        if path.startswith(IMAGE_SIZE_PREFIXES) or path == "scripts/ci-pr-check.sh":
+            selected.add(("image-size", ""))
         if path in HOST_BOUNDARY_PATHS:
             selected.add(("host-boundary", ""))
         if path.startswith(("apps/browser-demos/", "web-libs/")):
