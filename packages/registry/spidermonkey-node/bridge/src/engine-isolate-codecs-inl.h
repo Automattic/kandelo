@@ -319,6 +319,12 @@ void Isolate::Initialize(Isolate* isolate,const CreateParams& params){
       if(const uint64_t mib=bridge::MaxOldSpaceMiB())
         oldBytes=size_t(std::min<uint64_t>(mib,uint64_t(UINT32_MAX)>>20)<<20);
       auto youngBytes=params.constraints.max_young_generation_size_in_bytes();
+      // --max-semi-space-size wins as well. V8's young generation is two
+      // semispaces plus a new large-object space of the same size
+      // (Heap::YoungGenerationSizeFromSemiSpaceSize); the nursery cap below
+      // stands for that young generation, as it does for the constraints.
+      if(const uint64_t mib=bridge::MaxSemiSpaceMiB())
+        youngBytes=size_t(std::min<uint64_t>(mib,(uint64_t(UINT32_MAX)>>20)/3)<<20)*3;
       if(oldBytes)CHECK(data.cx->runtime()->gc.setParameter(data.cx,JSGC_MAX_BYTES,uint32_t(oldBytes)));
       if(youngBytes){
         // A requested ceiling need not enlarge the engine's nursery. Lower

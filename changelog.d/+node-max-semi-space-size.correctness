@@ -1,0 +1,1 @@
+**`--max-semi-space-size` works in Node.js.** Node.js used to stop with `bad option` when given V8's young-generation size, on the command line or in `NODE_OPTIONS`. The value now limits the engine's young generation, and zero keeps the default, as in V8.

@@ -1052,6 +1052,44 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     expect(fromEnv.stdout.trim()).toBe("256");
   }, DEFAULT_TEST_TIMEOUT);
 
+  it("accepts --max-semi-space-size and aborts at the heap limit", async () => {
+    // V8's young-generation size is a Node option too (test/abort/
+    // test-abort-fatal-error.js passes it). Reaching the heap limit then
+    // aborts, as in V8; host Node 24.21 prints "FATAL ERROR: Reached heap
+    // limit Allocation failed - JavaScript heap out of memory" and aborts.
+    const exhausted = await withCiProgress(
+      "applies --max-semi-space-size",
+      runCentralizedProgram({
+        programPath: nodeWasm!,
+        programModule: nodeModule,
+        argv: [
+          "node",
+          "--max-old-space-size=16",
+          "--max-semi-space-size=4",
+          "-e",
+          "a = []; for (;;) a.push({});",
+        ],
+        timeout: DEFAULT_TIMEOUT,
+      }),
+    );
+    expect(exhausted.stderr).toContain("Allocation failed - JavaScript heap out of memory");
+    expect(exhausted.exitCode).toBe(134);
+
+    // Zero keeps the default, as in V8 (test/parallel/test-cli-node-options.js).
+    const defaulted = await withCiProgress(
+      "applies --max-semi-space-size=0",
+      runCentralizedProgram({
+        programPath: nodeWasm!,
+        programModule: nodeModule,
+        argv: ["node", "--max-semi-space-size=0", "-p", "1"],
+        timeout: DEFAULT_TIMEOUT,
+      }),
+    );
+    expect(defaulted.stderr).toBe("");
+    expect(defaulted.exitCode).toBe(0);
+    expect(defaulted.stdout.trim()).toBe("1");
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("prints ES module main error messages before SpiderMonkey stacks", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "sm-node-esm-error-"));
     const pkgDir = join(tempDir, "pkg");
