@@ -596,13 +596,6 @@ describe("Rust-owned process wait lifecycle", () => {
       kernel_drain_wakeup_events: drainWakeups,
     }, 4, kernelMemory);
     worker.processes = new Map([[42, { channels: [channel], memory: processMemory, source: processMemory }]]);
-    const synchronizeSharedMemoryForBoundary = vi.fn(() => {
-      sequence.push("sync");
-    });
-    configureBoundaryHooks(worker, {
-      synchronizeSharedMemoryForBoundary,
-    });
-
     dispatchLifecycleSyscall(
       worker,
       channel,
@@ -613,41 +606,7 @@ describe("Rust-owned process wait lifecycle", () => {
     expect(readStatus(channel)).toBe(CHANNEL_STATUS_COMPLETE);
     expect(new Uint8Array(processMemory.buffer, outputPtr, 4))
       .toEqual(Uint8Array.of(9, 8, 7, 6));
-    expect(synchronizeSharedMemoryForBoundary).toHaveBeenCalledTimes(2);
-    expect(sequence).toEqual(["sync", "sync", "drain"]);
-  });
-
-  it("synchronizes raw completion before lifecycle wake observers", () => {
-    const kernelMemory = createSharedMemory();
-    const memory = createSharedMemory();
-    const channel = createChannel(42, memory);
-    markPending(channel);
-    const sequence: string[] = [];
-    const worker = createWorkerHarness({
-      kernel_handle_channel: successfulKernelHandle(kernelMemory),
-      kernel_drain_wakeup_events: vi.fn(() => {
-        sequence.push("drain");
-        return 0;
-      }),
-    }, 4, kernelMemory);
-    worker.processes = new Map([[42, { channels: [channel], memory, source: memory }]]);
-    worker.pendingCancels = new Set();
-    const synchronizeSharedMemoryForBoundary = vi.fn(() => {
-      sequence.push("sync");
-    });
-    configureBoundaryHooks(worker, {
-      synchronizeSharedMemoryForBoundary,
-    });
-
-    dispatchLifecycleSyscall(
-      worker,
-      channel,
-      ABI_SYSCALLS.ThreadCancel,
-      [99],
-    );
-
-    expect(sequence).toEqual(["sync", "sync", "drain"]);
-    expect(readStatus(channel)).toBe(CHANNEL_STATUS_COMPLETE);
+    expect(sequence).toEqual(["drain"]);
   });
 
   it("replaces a held result with terminal retirement on signal death", () => {
@@ -967,7 +926,6 @@ describe("Rust-owned process wait lifecycle", () => {
     const worker = createWorkerHarness({
       kernel_mark_process_failed: markProcessSignaled,
     });
-    worker.sharedMappings = new Map([[42, new Map()]]);
     const sendSignalToProcess = vi.fn(() => calls.push("signal"));
     configureBoundaryHooks(worker, { sendSignalToProcess });
 
@@ -977,7 +935,6 @@ describe("Rust-owned process wait lifecycle", () => {
     // Route only: the kernel generated SIGCHLD when it recorded the death.
     expect(sendSignalToProcess).toHaveBeenCalledWith(7, SIGCHLD, false);
     expect(calls).toEqual(["mark", "signal"]);
-    expect(worker.sharedMappings.has(42)).toBe(false);
   });
 
   it("does not publish a host crash when the kernel transition export is missing", () => {
@@ -987,7 +944,6 @@ describe("Rust-owned process wait lifecycle", () => {
       createSharedMemory(),
       ["kernel_mark_process_failed"],
     );
-    worker.sharedMappings = new Map([[42, new Map()]]);
 
     let thrown: unknown;
     try {
@@ -1002,7 +958,6 @@ describe("Rust-owned process wait lifecycle", () => {
       }),
     );
 
-    expect(worker.sharedMappings.has(42)).toBe(true);
   });
 
   it("does not publish a host crash rejected by the kernel", () => {
@@ -1012,7 +967,6 @@ describe("Rust-owned process wait lifecycle", () => {
     });
     const memory = createSharedMemory();
     worker.processes = new Map([[42, { channels: [createChannel(42, memory)], memory, source: memory }]]);
-    worker.sharedMappings = new Map([[42, new Map()]]);
 
     let thrown: unknown;
     try {
@@ -1028,25 +982,9 @@ describe("Rust-owned process wait lifecycle", () => {
     );
 
     expect(markProcessSignaled).toHaveBeenCalledWith(42, HOST_PROCESS_FAILURES.workerLost.cause, 0);
-    expect(worker.sharedMappings.has(42)).toBe(true);
   });
 
-  it("marks a host crash reaped and releases shared state before parent notification", () => {
-    const worker = createWorkerHarness({
-      kernel_mark_process_failed: vi.fn(() => 0),
-    });
-    worker.sharedMappings = new Map([[42, new Map()]]);
-    const sendSignalToProcess = vi.fn(() => {
-      expect(worker.sharedMappings.has(42)).toBe(false);
-    });
-    configureBoundaryHooks(worker, { sendSignalToProcess });
-
-    worker.notifyHostProcessCrashed(42, "workerLost");
-
-    expect(sendSignalToProcess).toHaveBeenCalledWith(7, SIGCHLD, false);
-  });
-
-  it("does not commit clean exit when the post-release check reports signal death", () => {
+  it("does not commit clean exit for a process that a signal ended", () => {
     const commitProcessExit = vi.fn();
     const onExit = vi.fn();
     const worker = createWorkerHarness({
@@ -1153,7 +1091,6 @@ describe("Rust-owned process wait lifecycle", () => {
       kernel_mark_process_failed: vi.fn(() => 0),
       kernel_drain_wakeup_events: drainWakeups,
     });
-    worker.sharedMappings = new Map();
     const sendSignalToProcess = vi.fn(() => calls.push("route"));
     configureBoundaryHooks(worker, { sendSignalToProcess });
 
@@ -1222,7 +1159,6 @@ describe("Rust-owned process wait lifecycle", () => {
         kernel_mark_process_failed: vi.fn(() => 0),
         kernel_take_process_timer_cleanup: takeTimerCleanup,
       }, kernelPtrWidth, kernelMemory);
-      worker.sharedMappings = new Map();
       const alarm = setTimeout(() => {}, 60_000);
       const firstTimeout = setTimeout(() => {}, 60_000);
       const secondTimeout = setTimeout(() => {}, 60_000);

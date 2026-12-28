@@ -952,6 +952,7 @@ pub fn ftruncate(host: &mut dyn HostIO, handle: i64, length: i64) -> Result<(), 
     host.host_ftruncate(handle, length)?;
     if u64::try_from(length) != Ok(before.st_size) {
         metadata::content_changed(before.st_dev, before.st_ino);
+        crate::kernel_file_mapping::host_file_truncated(before.st_dev, before.st_ino, length as u64);
     }
     Ok(())
 }
@@ -960,7 +961,14 @@ pub fn ftruncate(host: &mut dyn HostIO, handle: i64, length: i64) -> Result<(), 
 pub fn wrote(file: Option<crate::lock::FileId>, count: usize) {
     if let (Some(crate::lock::FileId::Host { dev, ino }), 1..) = (file, count) {
         metadata::content_changed(dev, ino);
+        crate::kernel_file_mapping::host_file_changed(dev, ino);
     }
+}
+
+/// What a guest stored to its mapping of the host file `(dev, ino)` reached
+/// the file. The mapping knows its own stores, so its generation stays.
+pub(crate) fn mapping_wrote(dev: u64, ino: u64) {
+    metadata::content_changed(dev, ino);
 }
 
 /// Give a mounted directory the mode and owner its mount asks for.

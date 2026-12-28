@@ -2317,7 +2317,7 @@ mod tests {
 //      differ into the process, and advance `snapshot`/`seen_version`
 //      together.
 //
-// For files the kernel owns, step 1 runs when a mapping can be observed --
+// For files, step 1 runs when a mapping can be observed --
 // a peer's syscall completion, descriptor I/O on the file, a new mapper, and
 // the forced points -- not at every boundary of its own process, and is
 // skipped when the host proves the process has not run since its last pull
@@ -2330,15 +2330,8 @@ mod tests {
 // immediate. A store in one pid becomes visible to a peer at the next
 // synchronization point, not at the instant of the store. That is an
 // architectural limit of one-linear-memory-per-process — a peer's shared buffer
-// cannot be addressed and `futex` cannot target it — and moving ownership of
-// this table into Rust does not address it. See `docs/future-improvements.md`.
-//
-// Reentrancy: the host's TypeScript implementation of the host-owned halves
-// re-verifies, after every host call, that the backing it staged bytes for is
-// still the same object registered under the same key, because a host
-// callback can re-enter the worker and mutate its tables mid-operation. Rust's
-// `&mut` borrows make that class of interleaving unrepresentable here, so
-// those checks are absent by construction rather than by omission.
+// cannot be addressed and `futex` cannot target it. See
+// `docs/future-improvements.md`.
 
 /// Page granularity of the file-backing cache.
 pub const FILE_PAGE_SIZE: usize = 4096;
@@ -2346,6 +2339,12 @@ pub const FILE_PAGE_SIZE: usize = 4096;
 /// Dirty pages a write-through publication persists together once the I/O
 /// budget is half used.
 const PUBLICATION_WRITEBACK_PAGES: usize = 64;
+
+/// The most separate writes to a host file for the stores in one page.
+const MOST_HOST_WRITES: usize = 8;
+
+/// How much of a file at a time goes into a mapping that keeps no snapshot.
+const IMPORT_PIECE: usize = 0x40000;
 
 fn io_memory_half_used() -> bool {
     let (used, limit) = crate::io_buffer::IO_MEMORY.usage();
@@ -2368,8 +2367,7 @@ const S_IFREG: u32 = 0o100000;
 /// a backing reads and writes through. `host_handle == None` marks an object
 /// with no stable handle at all, which cannot anchor a backing.
 ///
-/// The field keeps its name from the host-file half of this protocol, but in
-/// the kernel it also carries a *kernel mapping handle*
+/// The handle can also be a *kernel mapping handle*
 /// (`crate::kernel_file_mapping`): the stable name of a file the kernel owns
 /// itself (rootfs, tmpfs, memfd), which the kernel reads and writes directly.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2488,12 +2486,11 @@ pub trait SharedMappingIo {
     /// A counter that changes whenever the object's bytes or size change by
     /// any path, or `None` when the environment cannot observe every writer.
     ///
-    /// The kernel can answer this for a file it owns, because every write,
-    /// truncation and `O_TRUNC` open of such a file runs in the kernel. A
-    /// backing that has a generation reconciles with descriptor I/O by
-    /// comparing it at each publication point, instead of needing a hook in
-    /// every file syscall. A host file has writers outside the kernel, so it
-    /// answers `None`.
+    /// Every write, truncation and `O_TRUNC` open that a guest makes runs in
+    /// the kernel. A backing that has a generation reconciles with descriptor
+    /// I/O by comparing it at each publication point, instead of needing a
+    /// hook in every file syscall. The generation of a file of a host
+    /// directory does not count what programs of the host write.
     fn content_generation(&mut self, _handle: i64) -> Option<u64> {
         None
     }
@@ -2504,8 +2501,14 @@ pub trait SharedMappingIo {
     /// references it. POSIX: `mmap` adds a reference to the file that a later
     /// `close` of the descriptor does not remove, and an unlinked file stays
     /// readable through its mappings.
-    fn retain_handle(&mut self, handle: i64) -> Result<(), Errno>;
+    fn retain_file(&mut self, stat: &SharedMappingStat) -> Result<(), Errno>;
     fn release_handle(&mut self, handle: i64);
+
+    /// Whether the file is in a host directory, where each read and write is
+    /// a call to the host. Mapped stores then reach the file when something
+    /// asks for it (`msync`, `munmap`, exit, descriptor I/O) and not at every
+    /// publication.
+    fn is_host_file(&self, _handle: i64) -> bool { false }
 
     /// Read from a SysV shared-memory segment the kernel owns.
     fn shm_read(&mut self, seg_id: i32, offset: u64, dst: &mut [u8]) -> Result<(), Errno>;
@@ -2606,9 +2609,9 @@ pub trait SysvAttachmentOps {
 /// Which authoritative store a mapping publishes to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackingKind {
-    /// Host-owned byte store for an anonymous `MAP_SHARED` region.
+    /// Byte store for an anonymous `MAP_SHARED` region.
     Anonymous,
-    /// Page-cached regular file behind a stable host handle.
+    /// Page-cached regular file behind a stable handle.
     File,
 }
 
@@ -2639,6 +2642,8 @@ pub struct FileBacking {
     /// with no generation. A different live value means descriptor I/O
     /// changed the file, so cached pages and mapped snapshots are stale.
     source_generation: Option<u64>,
+    /// [`SharedMappingIo::is_host_file`].
+    host_file: bool,
 }
 
 #[derive(Debug)]
@@ -2659,17 +2664,42 @@ impl DirtyFilePage {
     }
 
     fn set(&mut self, start: usize, end: usize, dirty: bool) {
-        for offset in start..end {
-            let bit = 1u64 << (offset % 64);
-            if dirty { self.bytes[offset / 64] |= bit; }
-            else { self.bytes[offset / 64] &= !bit; }
+        let mut at = start;
+        while at < end {
+            let next = end.min((at / 64 + 1) * 64);
+            let mask = (u64::MAX >> (64 - (next - at))) << (at % 64);
+            if dirty { self.bytes[at / 64] |= mask; }
+            else { self.bytes[at / 64] &= !mask; }
+            at = next;
         }
+    }
+
+    /// The first byte in `[from, end)` that is dirty, or is not, or `end`.
+    fn next(&self, from: usize, end: usize, dirty: bool) -> usize {
+        let mut at = from;
+        while at < end {
+            let word = if dirty { self.bytes[at / 64] } else { !self.bytes[at / 64] };
+            let rest = word >> (at % 64);
+            if rest != 0 { return end.min(at + rest.trailing_zeros() as usize); }
+            at = (at / 64 + 1) * 64;
+        }
+        end
+    }
+
+    /// The runs of dirty bytes in `[from, end)`.
+    fn runs(&self, from: usize, end: usize) -> impl Iterator<Item = (usize, usize)> + '_ {
+        let mut at = from;
+        core::iter::from_fn(move || {
+            let start = self.next(at, end, true);
+            at = self.next(start, end, false);
+            (start < end).then_some((start, at))
+        })
     }
 
     fn is_empty(&self) -> bool { self.bytes.iter().all(|word| *word == 0) }
 }
 
-/// Host-owned byte store for an anonymous `MAP_SHARED` region.
+/// Byte store for an anonymous `MAP_SHARED` region.
 #[derive(Debug)]
 pub struct AnonymousBacking {
     pub key: String,
@@ -2812,6 +2842,8 @@ pub struct SharedMapping {
     pub backing_key: Option<String>,
     /// The bytes this process last observed. Diffing against it is what lets
     /// two mappings publish disjoint writes without clobbering each other.
+    /// `None` for a file mapping that was never writable: it has nothing to
+    /// publish, and takes the file's bytes as they are.
     pub snapshot: Option<IoBuffer<u8>>,
     pub seen_version: u64,
     /// A writeback of this mapping's file failed since this mapping last
@@ -2851,7 +2883,7 @@ impl SharedMapping {
         writable: bool,
         write_allowed: bool,
         key: String,
-        snapshot: IoBuffer<u8>,
+        snapshot: impl Into<Option<IoBuffer<u8>>>,
         seen_version: u64,
     ) -> Self {
         Self {
@@ -2862,7 +2894,7 @@ impl SharedMapping {
             write_allowed,
             backing_kind: Some(BackingKind::File),
             backing_key: Some(key),
-            snapshot: Some(snapshot),
+            snapshot: snapshot.into(),
             seen_version,
             writeback_error: false,
             clean: None,
@@ -2933,8 +2965,9 @@ struct MappingPublication {
 
 struct FileMappingPreparation {
     pid: u32,
-    addr: Option<u64>,
-    handle: i64,
+    /// The start of a mapping that keeps no snapshot, read ahead so that a
+    /// file which cannot be read makes `mmap` fail.
+    first: Option<IoBuffer<u8>>,
     mapping: MappingPublication,
 }
 
@@ -3008,14 +3041,24 @@ impl SysvUnmap {
 /// A shorter `snapshot` makes every trailing byte a difference, which is the
 /// conservative direction (publish more, never less).
 fn next_changed_run(source: &[u8], snapshot: &[u8], cursor: &mut usize) -> Option<(usize, usize)> {
+    let word = |bytes: &[u8], at: usize| {
+        bytes.get(at..at + 8).map(|bytes| u64::from_ne_bytes(bytes.try_into().expect("eight bytes")))
+    };
+    let difference = |at| Some(word(source, at)? ^ word(snapshot, at)?);
     while *cursor < source.len() && snapshot.get(*cursor) == Some(&source[*cursor]) {
         *cursor += 1;
+        while difference(*cursor) == Some(0) { *cursor += 8; }
     }
     if *cursor == source.len() { return None; }
     let start = *cursor;
-    *cursor += 1;
+    // Whether all eight bytes differ: no byte of the difference is zero.
+    let all_differ = |difference: u64| {
+        const ONES: u64 = u64::from_ne_bytes([1; 8]);
+        difference.wrapping_sub(ONES) & !difference & (ONES << 7) == 0
+    };
     while *cursor < source.len() && snapshot.get(*cursor) != Some(&source[*cursor]) {
         *cursor += 1;
+        while difference(*cursor).is_some_and(all_differ) { *cursor += 8; }
     }
     Some((start, *cursor))
 }
@@ -3118,20 +3161,15 @@ impl FileBacking {
             ref_count: 0,
             version: 0,
             source_generation: None,
+            host_file: false,
         }
     }
 
-    /// Whether the object reports a content generation: a file the kernel
-    /// owns, every writer of which runs in the kernel.
-    ///
-    /// Such a backing writes through. A publication is persisted into the file
-    /// in the same step (see [`SharedMappingTable::sync_file_from_process`]),
-    /// so a descriptor `read` observes what the mappings published, and the
-    /// cache holds no page between operations ([`Self::settle`]): the file is
-    /// already in kernel memory, so keeping a second copy would only double
-    /// the kernel's footprint for a mapped file.
+    /// Whether a publication is persisted into the file in the same step (see
+    /// [`SharedMappingTable::sync_file_from_process`]), as it is for a file
+    /// that is in kernel memory.
     pub fn writes_through(&self) -> bool {
-        self.source_generation.is_some()
+        self.source_generation.is_some() && !self.host_file
     }
 
     /// Adopt the object's generation when the backing is first created.
@@ -3175,10 +3213,10 @@ impl FileBacking {
         }
     }
 
-    /// Drop the clean pages of a write-through backing once an operation is
-    /// done with them. See [`Self::writes_through`].
+    /// Drop the clean pages once an operation is done with them. The file has
+    /// them, and a second copy would only take kernel memory.
     pub fn settle(&mut self) {
-        if self.writes_through() {
+        if self.source_generation.is_some() {
             self.invalidate_clean_pages();
         }
     }
@@ -3223,38 +3261,28 @@ impl FileBacking {
         Ok(())
     }
 
-    /// Read one whole page. Bytes past EOF stay zero; bytes the stat declared
-    /// readable must actually be read, because a short read means the file
-    /// raced this snapshot and zero-filling would manufacture data.
-    fn read_page(&self, page: u64, io: &mut dyn SharedMappingIo) -> Result<IoBuffer<u8>, Errno> {
-        let mut bytes = IoBuffer::try_filled(FILE_PAGE_SIZE, 0)?;
-        self.read_page_into(page, &mut bytes, io)?;
-        Ok(bytes)
-    }
-
-    fn read_page_into(&self, page: u64, bytes: &mut [u8], io: &mut dyn SharedMappingIo) -> Result<(), Errno> {
+    /// Read from the file itself. Bytes past EOF are zero; bytes the stat
+    /// declared readable must actually be read, because a short read means the
+    /// file raced this snapshot and zero-filling would manufacture data.
+    fn read_file(&self, offset: u64, bytes: &mut [u8], io: &mut dyn SharedMappingIo) -> Result<(), Errno> {
         if !self.size_valid {
             return Err(Errno::EIO);
         }
-        let page_offset = page.saturating_mul(FILE_PAGE_SIZE as u64);
-        let readable = self
-            .size
-            .saturating_sub(page_offset)
-            .min(FILE_PAGE_SIZE as u64) as usize;
-        bytes.fill(0);
+        let readable = self.size.saturating_sub(offset).min(bytes.len() as u64) as usize;
         let mut total = 0usize;
         while total < readable {
-            let read = io.pread(
-                self.handle,
-                page_offset + total as u64,
-                &mut bytes[total..readable],
-            )?;
+            let read = io.pread(self.handle, offset + total as u64, &mut bytes[total..readable])?;
             if read == 0 || read > readable - total {
                 return Err(Errno::EIO);
             }
             total += read;
         }
+        bytes[readable..].fill(0);
         Ok(())
+    }
+
+    fn read_page_into(&self, page: u64, bytes: &mut [u8], io: &mut dyn SharedMappingIo) -> Result<(), Errno> {
+        self.read_file(page.saturating_mul(FILE_PAGE_SIZE as u64), bytes, io)
     }
 
     /// Ensure one page is resident, revalidating a doubtful size first.
@@ -3279,12 +3307,17 @@ impl FileBacking {
         if !self.size_valid {
             self.revalidate(io)?;
         }
-        match self.load_uncached_page(page, io) {
+        self.admit_page(|backing| backing.load_uncached_page(page, io))
+    }
+
+    /// Make room for a page with the clean ones, if there is none.
+    fn admit_page(&mut self, mut add: impl FnMut(&mut Self) -> Result<(), Errno>) -> Result<(), Errno> {
+        match add(self) {
             Err(Errno::ENOMEM) => {
                 let resident = self.pages.len();
                 self.invalidate_clean_pages();
                 if self.pages.len() == resident { return Err(Errno::ENOMEM); }
-                self.load_uncached_page(page, io)
+                add(self)
             }
             result => result,
         }
@@ -3298,43 +3331,15 @@ impl FileBacking {
         Ok(())
     }
 
-    pub fn ensure_range_loaded(
-        &mut self,
-        offset: u64,
-        len: usize,
-        io: &mut dyn SharedMappingIo,
-    ) -> Result<(), Errno> {
-        if len == 0 {
-            return Ok(());
-        }
-        let first = offset / FILE_PAGE_SIZE as u64;
-        let last = (offset + len as u64 - 1) / FILE_PAGE_SIZE as u64;
-        for page in first..=last {
-            self.ensure_page_loaded(page, io)?;
-        }
-        Ok(())
-    }
-
-    /// Assemble `len` bytes of the authoritative cache starting at `offset`.
+    /// `len` bytes of the file with the mapped stores it does not have yet.
     pub fn read_range(
         &mut self,
         offset: u64,
         len: usize,
         io: &mut dyn SharedMappingIo,
     ) -> Result<IoBuffer<u8>, Errno> {
-        offset.checked_add(len as u64).ok_or(Errno::EINVAL)?;
         let mut out = IoBuffer::try_filled(len, 0)?;
-        let mut copied = 0usize;
-        while copied < len {
-            let absolute = offset + copied as u64;
-            let page = absolute / FILE_PAGE_SIZE as u64;
-            let page_offset = (absolute % FILE_PAGE_SIZE as u64) as usize;
-            let count = (FILE_PAGE_SIZE - page_offset).min(len - copied);
-            self.ensure_page_loaded(page, io)?;
-            let src = &self.pages[&page][page_offset..page_offset + count];
-            out[copied..copied + count].copy_from_slice(src);
-            copied += count;
-        }
+        self.fill_from(offset, &mut out, io)?;
         Ok(out)
     }
 
@@ -3344,32 +3349,59 @@ impl FileBacking {
     fn read_range_staged(
         &mut self, offset: u64, len: usize, io: &mut dyn SharedMappingIo,
     ) -> Result<crate::io_buffer::StagedIoBuffer<u8>, Errno> {
-        offset.checked_add(len as u64).ok_or(Errno::EINVAL)?;
         let mut out = crate::io_buffer::StagedIoBuffer::try_filled(len, 0)?;
-        let mut copied = 0usize;
-        while copied < len {
-            let absolute = offset + copied as u64;
-            let page = absolute / FILE_PAGE_SIZE as u64;
-            let page_offset = (absolute % FILE_PAGE_SIZE as u64) as usize;
-            let count = (FILE_PAGE_SIZE - page_offset).min(len - copied);
-            self.ensure_page_loaded(page, io)?;
-            let src = &self.pages[&page][page_offset..page_offset + count];
-            out[copied..copied + count].copy_from_slice(src);
-            copied += count;
-        }
+        self.fill_from(offset, &mut out, io)?;
         Ok(out)
     }
 
-    /// Copy bytes into the cache at `offset`, marking touched pages dirty.
-    ///
-    /// (The TypeScript original also had an `else` branch clearing the dirty
-    /// bit for pages that were not already dirty — always a no-op, since it
-    /// removed a page known to be absent from the set. It is not reproduced.)
+    /// What is in no page of the cache goes from the file into place at once.
+    fn fill_from(&mut self, offset: u64, out: &mut [u8], io: &mut dyn SharedMappingIo) -> Result<(), Errno> {
+        const PAGE: u64 = FILE_PAGE_SIZE as u64;
+        let end = offset.checked_add(out.len() as u64).ok_or(Errno::EINVAL)?;
+        if !self.size_valid {
+            self.revalidate(io)?;
+        }
+        let mut at = offset;
+        while at < end {
+            let page = at / PAGE;
+            let cached = self.pages.contains_key(&page);
+            let stop = if cached {
+                (page + 1) * PAGE
+            } else {
+                self.pages.next_after(&page).map_or(end, |(next, _)| next * PAGE)
+            }.min(end);
+            let target = &mut out[(at - offset) as usize..(stop - offset) as usize];
+            if cached {
+                self.ensure_page_loaded(page, io)?;
+                let start = (at % PAGE) as usize;
+                target.copy_from_slice(&self.pages[&page][start..start + target.len()]);
+            } else {
+                self.read_file(at, target, io)?;
+            }
+            at = stop;
+        }
+        Ok(())
+    }
+
+    /// Write `len` bytes from `offset` on into a process.
+    fn copy_to_process(
+        &mut self, pid: u32, addr: u64, offset: u64, len: usize, io: &mut dyn SharedMappingIo,
+    ) -> Result<(), Errno> {
+        let mut piece = crate::io_buffer::StagedIoBuffer::try_filled(len.min(IMPORT_PIECE), 0)?;
+        for done in (0..len).step_by(IMPORT_PIECE) {
+            let piece = &mut piece[..(len - done).min(IMPORT_PIECE)];
+            self.fill_from(offset + done as u64, piece, io)?;
+            io.write_process(pid, addr + done as u64, piece)?;
+        }
+        Ok(())
+    }
+
+    /// Put bytes into the cache at `offset`, and mark them dirty. Nobody reads
+    /// the bytes around them from the file until something needs those.
     pub fn write_range(
         &mut self,
         offset: u64,
         bytes: &[u8],
-        mark_dirty: bool,
         io: &mut dyn SharedMappingIo,
     ) -> Result<(), Errno> {
         let mut copied = 0usize;
@@ -3378,14 +3410,25 @@ impl FileBacking {
             let page = absolute / FILE_PAGE_SIZE as u64;
             let page_offset = (absolute % FILE_PAGE_SIZE as u64) as usize;
             let count = (FILE_PAGE_SIZE - page_offset).min(bytes.len() - copied);
-            self.ensure_page_loaded(page, io)?;
-            if mark_dirty && !self.dirty_pages.contains_key(&page) {
-                self.dirty_pages.try_insert_io(page, DirtyFilePage::new())?;
+            let alone = !self.pages.contains_key(&page);
+            if alone {
+                if !self.size_valid {
+                    self.revalidate(io)?;
+                }
+                self.admit_page(|backing| {
+                    let blank = IoBuffer::try_filled(FILE_PAGE_SIZE, 0)?;
+                    backing.pages.try_insert_io(page, blank).map(drop)
+                })?;
             }
-            if let Some(dirty) = self.dirty_pages.get_mut(&page) {
-                dirty.set(page_offset, page_offset + count, mark_dirty);
-                if dirty.is_empty() { self.dirty_pages.remove(&page); }
+            if !self.dirty_pages.contains_key(&page) {
+                let mut dirty = DirtyFilePage::new();
+                dirty.stale = alone;
+                if let Err(error) = self.dirty_pages.try_insert_io(page, dirty) {
+                    if alone { self.pages.remove(&page); }
+                    return Err(error);
+                }
             }
+            self.dirty_pages.get_mut(&page).expect("just inserted").set(page_offset, page_offset + count, true);
             let dst = self.pages.get_mut(&page).expect("page just loaded");
             dst[page_offset..page_offset + count].copy_from_slice(&bytes[copied..copied + count]);
             copied += count;
@@ -3411,7 +3454,7 @@ impl FileBacking {
                 let absolute = backing_offset + cursor as u64;
                 let page_offset = (absolute % FILE_PAGE_SIZE as u64) as usize;
                 let next = end.min(cursor + FILE_PAGE_SIZE - page_offset);
-                self.write_range(absolute, &source[cursor..next], true, io)?;
+                self.write_range(absolute, &source[cursor..next], io)?;
                 if let Some(observed) = snapshot.get_mut(cursor..next) {
                     observed.copy_from_slice(&source[cursor..next]);
                 }
@@ -3437,6 +3480,10 @@ impl FileBacking {
         }
         // A descriptor write may have moved the size this flush clamps to.
         self.reconcile_source(io);
+        // So may a program outside Kandelo, which nothing here is told of.
+        if self.host_file {
+            let _ = self.revalidate(io);
+        }
         if !self.size_valid {
             return Err(Errno::EIO);
         }
@@ -3454,7 +3501,7 @@ impl FileBacking {
         let requested_end = offset.saturating_add(len);
         let end = requested_end.min(self.size);
         let mut failure = None;
-        let mut next_page = self.dirty_pages.keys().next().copied();
+        let mut next_page = self.dirty_pages.first_key().copied();
         while let Some(page) = next_page {
             next_page = self.dirty_pages.next_after(&page).map(|(key, _)| *key);
             let page_start = page.saturating_mul(FILE_PAGE_SIZE as u64);
@@ -3474,18 +3521,25 @@ impl FileBacking {
             if write_end <= write_start {
                 continue;
             }
-            if let Err(error) = self.ensure_page_loaded(page, io) {
-                failure.get_or_insert(error);
-                continue;
-            }
             let lo = (write_start - page_start) as usize;
             let hi = (write_end - page_start) as usize;
+            // One host call for all of them costs less than one for each run.
+            let together = self.host_file
+                && self.dirty_pages.get(&page).is_some_and(|dirty| dirty.runs(lo, hi).nth(MOST_HOST_WRITES).is_some());
+            if together {
+                if let Err(error) = self.ensure_page_loaded(page, io) {
+                    failure.get_or_insert(error);
+                    continue;
+                }
+            }
             let mut cursor = lo;
-            while cursor < hi {
-                let dirty = self.dirty_pages.get(&page).expect("dirty page present");
-                if !dirty.contains(cursor) { cursor += 1; continue; }
-                let start = cursor;
-                while cursor < hi && dirty.contains(cursor) { cursor += 1; }
+            loop {
+                let start = {
+                    let mut runs = self.dirty_pages.get(&page).expect("dirty page present").runs(cursor, hi);
+                    let Some((start, end)) = runs.next() else { break };
+                    cursor = if together { runs.last().map_or(end, |(_, end)| end) } else { end };
+                    start
+                };
                 let mut source = [0u8; FILE_PAGE_SIZE];
                 source[..cursor - start].copy_from_slice(&self.pages[&page][start..cursor]);
                 let mut written = start;
@@ -3508,7 +3562,9 @@ impl FileBacking {
             let dirty = self.dirty_pages.get_mut(&page).expect("dirty page present");
             dirty.set((valid_page_end - page_start) as usize, FILE_PAGE_SIZE, false);
             if dirty.is_empty() {
+                let stale = dirty.stale;
                 self.dirty_pages.remove(&page);
+                if stale { self.pages.remove(&page); }
             }
         }
         failure.map_or(Ok(()), Err)
@@ -3519,63 +3575,10 @@ impl FileBacking {
         self.flush_range(0, u64::MAX, io)
     }
 
-    /// Drop *clean* cached pages overlapping a range so the next read re-reads
-    /// the file. Dirty pages are preserved: discarding them would silently lose
-    /// acknowledged `MAP_SHARED` stores.
-    pub fn invalidate_range(&mut self, offset: u64, len: u64) {
-        if len == 0 {
-            return;
-        }
-        let first = offset / FILE_PAGE_SIZE as u64;
-        let last = (offset.saturating_add(len) - 1) / FILE_PAGE_SIZE as u64;
-        let dirty_pages = &self.dirty_pages;
-        self.pages.retain(|page, _| *page < first || *page > last || dirty_pages.contains_key(page));
-    }
-
     /// Drop every clean cached page.
     pub fn invalidate_clean_pages(&mut self) {
         let dirty_pages = &self.dirty_pages;
         self.pages.retain(|page, _| dirty_pages.contains_key(page));
-    }
-
-    // -- external-write reconciliation -----------------------------------
-    //
-    // A write that reaches the file through the descriptor rather than
-    // through a mapping — `write`, `pwrite`, `ftruncate`, `sendfile`,
-    // `copy_file_range` — leaves this cache holding bytes the file no longer
-    // has. These reconcile it. Every one of them advances `version`, because
-    // a mapped snapshot is stale from this point even when no page was
-    // resident: it is the version bump, not the page eviction, that makes
-    // peers re-import.
-
-    fn invalidate_range_stale(&mut self, first: u64, last: u64) {
-        self.dirty_pages.retain(|page, dirty| {
-            if *page >= first && *page <= last { dirty.stale = true; }
-            true
-        });
-        let dirty_pages = &self.dirty_pages;
-        self.pages.retain(|page, _| *page < first || *page > last || dirty_pages.contains_key(page));
-        self.version += 1;
-    }
-
-    fn stage_refreshed_pages(
-        &self,
-        first: u64,
-        last: u64,
-        io: &mut dyn SharedMappingIo,
-    ) -> Result<PreparedMap<u64, IoBuffer<u8>>, Errno> {
-        let mut replacements = PreparedMap::new();
-        for (page, _) in self.pages.iter().filter(|(page, _)| **page >= first && **page <= last) {
-            replacements.try_insert_io(*page, self.read_page(*page, io)?)?;
-        }
-        Ok(replacements)
-    }
-
-    fn publish_refreshed_pages(&mut self, replacements: PreparedMap<u64, IoBuffer<u8>>) {
-        for (page, bytes) in replacements.into_pairs() {
-            *self.pages.get_mut(&page).expect("staged resident page remains present") = bytes;
-            self.dirty_pages.remove(&page);
-        }
     }
 
     /// Drop every clean page and mark every mapped snapshot stale.
@@ -3593,67 +3596,6 @@ impl FileBacking {
         });
         self.pages.retain(|page, _| self.dirty_pages.contains_key(page));
         self.version += 1;
-    }
-
-    /// Re-read every resident page from the file.
-    ///
-    /// `exact_size` is the length a syscall set authoritatively (`ftruncate`,
-    /// `truncate`, an `O_TRUNC` open); without one the size is re-derived from
-    /// the handle. A failure to re-read leaves no half-updated page behind:
-    /// the whole resident set is invalidated instead, so the next read goes to
-    /// the file.
-    pub fn reload(&mut self, exact_size: Option<u64>, io: &mut dyn SharedMappingIo) -> bool {
-        if let Some(size) = exact_size {
-            self.size = size;
-            self.size_valid = true;
-        } else if self.revalidate(io).is_err() {
-            self.invalidate_all_stale();
-            return false;
-        }
-        if self.pages.is_empty() {
-            self.version += 1;
-            return true;
-        }
-        let replacements = match self.stage_refreshed_pages(0, u64::MAX, io) {
-            Ok(replacements) => replacements,
-            Err(_) => {
-                self.invalidate_all_stale();
-                return false;
-            }
-        };
-        self.publish_refreshed_pages(replacements);
-        self.version += 1;
-        true
-    }
-
-    /// Re-read only the resident pages overlapping `[offset, offset + len)`.
-    ///
-    /// Used where the syscall named the range it wrote, so pages outside it
-    /// are still good and need not be dropped.
-    pub fn reload_range(
-        &mut self,
-        offset: u64,
-        len: u64,
-        io: &mut dyn SharedMappingIo,
-    ) -> bool {
-        if len == 0 {
-            return true;
-        }
-        let first = offset / FILE_PAGE_SIZE as u64;
-        let last = offset.saturating_add(len - 1) / FILE_PAGE_SIZE as u64;
-        let replacements = match self.stage_refreshed_pages(first, last, io) {
-            Ok(replacements) => replacements,
-            Err(_) => {
-                self.invalidate_range_stale(first, last);
-                return false;
-            }
-        };
-        let refreshed = !replacements.is_empty();
-        self.publish_refreshed_pages(replacements);
-        if refreshed {
-            self.version += 1;
-        }
-        true
     }
 }
 
@@ -3728,40 +3670,14 @@ impl Default for KernelProcessWriteLog {
     }
 }
 
-/// `force` values of `kernel_shared_mapping_sync_process`, the host's call
-/// at a syscall boundary of a process holding a kernel-owned mapping. Kept
-/// beside the host's copies (`KERNEL_SHARED_MAPPING_SYNC_*` in
-/// `host/src/kernel-worker.ts`).
-pub mod sync_force {
-    /// The completion of a syscall: pull the mappings that share a backing
-    /// with the process, then refresh its stale mappings
-    /// ([`super::SharedMappingTable::sync_file_at_completion`]).
-    pub const COMPLETION: i32 = 0;
-    /// A forced publication: fork, the exec preflight, teardown. The
-    /// process's own mappings are published and persisted.
-    pub const FORCED: i32 = 1;
-    /// Retired: a completion the host attested unchanged since its entry.
-    /// Completions no longer need the claim; treated as [`COMPLETION`].
-    pub const LEGACY_UNCHANGED: i32 = 2;
-    /// The entry of a syscall: no kernel-file work (the descriptor fence
-    /// covers file content; completions cover peers). SysV attachments
-    /// still synchronize. A kernel from before this value reads it as
-    /// [`FORCED`], which is correct and only slower.
-    pub const ENTRY: i32 = 3;
-}
-
 /// What a syscall must fence before the kernel touches file content: the
 /// descriptor-fence half of [`SharedMappingTable::fence_handle`].
 ///
 /// This is the one list of syscalls that read or write the *content* of a
-/// file through a descriptor or a pathname. A kernel-owned file can be mapped
-/// `MAP_SHARED` by processes whose stores the kernel has not yet published
-/// (each process owns a separate linear memory), so before any of these
-/// reaches the file, every mapping of it is pulled. Keep it in step with the
-/// host's `syscallTouchesFdStorageBeforeKernel` and its `sendfile`,
-/// `splice` and `copy_file_range` cases (`host/src/kernel-worker.ts`), which
-/// do the same for host-mounted files; `host/test/descriptor-fence-contract`
-/// checks the two lists name the same syscalls.
+/// file through a descriptor or a pathname. A file can be mapped `MAP_SHARED`
+/// by processes whose stores the kernel has not yet published (each process
+/// owns a separate linear memory), so before any of these reaches the file,
+/// every mapping of it is pulled.
 ///
 /// Not fenced, deliberately: `stat`/`fstat` (a store never changes the size,
 /// and POSIX lets the timestamps lag), `close`, locks and `lseek` (no
@@ -3791,7 +3707,6 @@ pub fn descriptor_fence_for(nr: u32, args: &[i64; 6]) -> DescriptorFence {
         SYS_SENDFILE, SYS_SPLICE,
     };
     use wasm_posix_shared::mmap::{MAP_ANONYMOUS, MAP_SHARED};
-    // Named as the host names them, so the parity check can compare lists.
     const SYS_READ: u32 = S::Read as u32;
     const SYS_WRITE: u32 = S::Write as u32;
     const SYS_PREAD: u32 = S::Pread as u32;
@@ -3805,6 +3720,7 @@ pub fn descriptor_fence_for(nr: u32, args: &[i64; 6]) -> DescriptorFence {
     const SYS_OPEN: u32 = S::Open as u32;
     const SYS_OPENAT: u32 = S::Openat as u32;
     const SYS_MMAP: u32 = S::Mmap as u32;
+    const SYS_FCNTL: u32 = S::Fcntl as u32;
     let fd = |index: usize| Some(args[index] as i32);
     match nr {
         SYS_READ | SYS_WRITE | SYS_PREAD | SYS_PWRITE | SYS_READV | SYS_WRITEV
@@ -3814,6 +3730,10 @@ pub fn descriptor_fence_for(nr: u32, args: &[i64; 6]) -> DescriptorFence {
         SYS_SENDFILE => DescriptorFence::Fds([fd(0), fd(1)]),
         // splice / copy_file_range (fd_in, off_in, fd_out, off_out, ...).
         SYS_SPLICE | SYS_COPY_FILE_RANGE => DescriptorFence::Fds([fd(0), fd(2)]),
+        // A version names the bytes that a reader would get now.
+        SYS_FCNTL if args[1] as u32 == wasm_posix_shared::fcntl_cmd::F_KANDELO_FILE_VERSION => {
+            DescriptorFence::Fds([fd(0), None])
+        }
         SYS_FSYNC | SYS_FDATASYNC | SYS_TRUNCATE => DescriptorFence::InExport,
         // A private mapping is filled from its file. One that is shared pulls
         // the others when it joins them.
@@ -3898,48 +3818,45 @@ impl SharedMappingFailures {
     }
 }
 
-/// Every process's kernel-owned shared mappings, the authoritative backings
-/// behind them, and the coherence protocol that keeps the two in step.
+/// Every process's shared mappings, the authoritative backings behind them,
+/// and the coherence protocol that keeps the two in step.
 ///
-/// # What lives here, and what does not
-///
-/// `MAP_SHARED` coherence has four halves, split by who owns the bytes:
-///
-/// | object | bytes owned by | coherence lives in |
+/// | object | bytes | kept in |
 /// |---|---|---|
-/// | SysV segment | the kernel (`crate::ipc::IpcTable`) | this table (`sysv`) |
-/// | regular file the kernel owns: rootfs, tmpfs (including `/dev/shm`), memfd | the kernel | this table (`mappings`, `file_backings`) |
-/// | regular file on a host-mounted directory | the host | `host/src/kernel-worker.ts` |
-/// | anonymous `MAP_SHARED` region | the kernel | this table (`mappings`, `anon_backings`) |
+/// | SysV segment | the kernel's (`crate::ipc::IpcTable`) | `sysv` |
+/// | file the kernel owns: rootfs, tmpfs (including `/dev/shm`), memfd | the kernel's | `mappings`, `file_backings` |
+/// | file of a host directory | the host's, behind a handle | `mappings`, `file_backings` |
+/// | anonymous `MAP_SHARED` region | the kernel's | `mappings`, `anon_backings` |
 ///
-/// The host drives the kernel halves through `kernel_shared_mapping_*` entry
-/// points in `crates/kernel/src/wasm_api.rs`, at the same points it drives its
-/// own: after `mmap`, at `msync`, `munmap`, `mremap` and `mprotect`, at every
-/// syscall boundary of a process that holds such a mapping, across `fork`, and
-/// at `exec` and teardown. The host keeps only mappings of files on
-/// host-mounted directories, in TypeScript.
+/// The calls that make and change mappings drive it
+/// (`crates/kernel/src/wasm_api/mapping_calls.rs`), and so do the start and the
+/// answer of every channel call of a process that shares something, `fork`,
+/// `exec` and the end of a process (`shared_memory.rs` there).
 ///
-/// An anonymous region's bytes and snapshots are charged to the I/O budget
-/// like a file mapping's, so `mmap` of one that does not fit fails with
-/// `ENOMEM`. A call that runs in the process's own Worker
+/// An anonymous region's bytes, and the snapshot of each mapping that can be
+/// written to, are charged to the I/O budget, so `mmap` of one that does not
+/// fit fails with `ENOMEM`. A call that runs in the process's own Worker
 /// (`docs/in-thread-kernel.md`) reconciles the process's anonymous regions
 /// itself: that touches only its own memory and this table.
 ///
-/// # How a kernel-owned file stays coherent with descriptor I/O
+/// # How a file stays coherent with descriptor I/O
 ///
 /// POSIX makes a mapping of a file and ordinary I/O on it two views of one
-/// object. A host-file backing needs a per-syscall policy for that (the host's
-/// `handleSharedMappingsAfterFileSyscall`). A kernel-owned file does not: every
-/// writer of it runs in the kernel, so its storage layer advances a content
-/// generation on every write, truncation and `O_TRUNC` open
-/// ([`SharedMappingIo::content_generation`]), and each backing compares it at
-/// every publication point ([`FileBacking::reconcile_source`]). Such a backing
-/// also writes through: a publication is persisted into the file in the same
-/// step, so a descriptor `read` sees it, and the cache keeps no page between
-/// operations ([`FileBacking::writes_through`]).
+/// object. Every guest that writes to a file does so in the kernel, which
+/// counts it ([`SharedMappingIo::content_generation`]), and each backing
+/// compares the count at every publication point
+/// ([`FileBacking::reconcile_source`]). The other way around, a descriptor
+/// operation first publishes and persists what the mappings hold
+/// ([`SharedMappingTable::fence_handle`]).
+///
+/// A backing of a file that the kernel owns also writes through: a publication
+/// is persisted into the file in the same step
+/// ([`FileBacking::writes_through`]). That of a host file keeps dirty pages
+/// until something asks for them, since each write is a call to the host. No
+/// backing keeps a clean page between operations.
 ///
 /// The file itself is kept alive by the backing, not by a guest descriptor
-/// ([`SharedMappingIo::retain_handle`]): POSIX keeps a mapping valid after the
+/// ([`SharedMappingIo::retain_file`]): POSIX keeps a mapping valid after the
 /// descriptor that created it is closed and after the file is unlinked, and a
 /// guest-visible descriptor could be closed or repointed under the mapping.
 ///
@@ -3948,10 +3865,7 @@ impl SharedMappingFailures {
 /// This is on the syscall path. Structural facts bound where its cost is
 /// paid:
 ///
-/// 1. The host enters the kernel for a boundary sync only for a process that
-///    holds a kernel-owned shared mapping, and caches that per-pid predicate
-///    instead of asking (see `kernelSharedMappingPids` in
-///    `host/src/kernel-worker.ts`).
+/// 1. A process that shares nothing costs two lookups that find nothing.
 /// 2. File mappings are pulled lazily: a process's own copy is not compared
 ///    at its own boundaries, only when something can observe it -- the
 ///    completion of another mapper's syscall, a descriptor operation on the
@@ -4029,8 +3943,20 @@ impl SharedMappingTable {
         !self.file_backings.is_empty()
     }
 
+    /// Whether a file of the kernel's own is mapped, whose descriptor I/O can
+    /// run in a process's own Worker. That of host files never does. Handles of
+    /// the kernel's own files are negative, so they come first.
+    pub fn has_kernel_file_backings(&self) -> bool {
+        self.fence_handles.first_key().is_some_and(|&handle| !crate::kernel_file_mapping::is_host_file(handle))
+    }
+
     pub fn mapping(&self, pid: u32, addr: u64) -> Option<&SharedMapping> {
         self.mappings.get(&pid)?.get(&addr)
+    }
+
+    /// Whether a process has a `MAP_SHARED` mapping. Every call asks this.
+    pub fn maps(&self, pid: u32) -> bool {
+        self.mappings.get(&pid).is_some_and(|mappings| !mappings.is_empty())
     }
 
     pub fn mappings_for(&self, pid: u32) -> impl Iterator<Item = (&u64, &SharedMapping)> {
@@ -4168,6 +4094,15 @@ impl SharedMappingTable {
         force: bool,
         io: &mut dyn SharedMappingIo,
     ) -> Result<(), Errno> {
+        let Some(own) = self.mappings.get(&pid) else { return Ok(()) };
+        let file = |mapping: &SharedMapping| mapping.backing_kind != Some(BackingKind::Anonymous);
+        let mut next = own.first_key().copied();
+        while let Some(address) = next.filter(|address| own.get(address).is_some_and(file)) {
+            next = own.next_after(&address).map(|(address, _)| *address);
+        }
+        if next.is_none() {
+            return Ok(());
+        }
         let Some(mem_len) = self.process_memory_len(pid, io) else {
             return Ok(());
         };
@@ -4179,14 +4114,10 @@ impl SharedMappingTable {
         let Some(pid_map) = mappings.get_mut(&pid) else {
             return Ok(());
         };
-        let mut cursor = None;
-        while let Some(map_addr) = match cursor {
-            None => pid_map.keys().next().copied(),
-            Some(address) => pid_map.next_after(&address).map(|(address, _)| *address),
-        } {
-            cursor = Some(map_addr);
+        while let Some(map_addr) = next {
+            next = pid_map.next_after(&map_addr).map(|(address, _)| *address);
             let mapping = pid_map.get_mut(&map_addr).expect("mapping cursor missing");
-            if mapping.backing_kind != Some(BackingKind::Anonymous) {
+            if file(mapping) {
                 continue;
             }
             let Some(key) = mapping.backing_key.as_deref() else {
@@ -4277,7 +4208,7 @@ impl SharedMappingTable {
     /// zero and releases the file while a live peer still has it mapped, and —
     /// more quietly — two real peers both sit in the sole-observer deferral
     /// and never see each other's writes.
-    /// [`SharedMappingTable::track_kernel_file_mapping`] is the path that does
+    /// [`SharedMappingTable::prepare_file_mapping`] is the path that does
     /// this correctly and is what production calls; a second direct caller
     /// must take the reference too.
     pub fn get_or_create_file_backing(
@@ -4297,12 +4228,14 @@ impl SharedMappingTable {
                     return Err(Errno::EIO);
                 }
                 let fence = self.fence_handles.prepare_io(source_handle, copy_mapping_key(key)?)?;
-                io.retain_handle(source_handle)?;
+                io.retain_file(stat)?;
+                existing.reconcile_source(io);
                 let old_handle = existing.handle;
                 existing.handle = source_handle;
                 existing.writable = true;
                 existing.size = stat.size;
                 existing.size_valid = true;
+                existing.observe_source_generation(io);
                 io.release_handle(old_handle);
                 self.fence_handles.remove(&old_handle);
                 self.fence_handles.publish_io(fence);
@@ -4317,19 +4250,19 @@ impl SharedMappingTable {
             key.len().checked_mul(2).ok_or(Errno::ENOMEM)?)?;
         let mut backing =
             FileBacking::new(copy_mapping_key(key)?, source_handle, source_writable, stat.size);
-        backing.observe_source_generation(io);
+        backing.host_file = io.is_host_file(source_handle);
         let fence = self.fence_handles.prepare_io(source_handle, copy_mapping_key(key)?)?;
-        let prepared = slot.finish(copy_mapping_key(key)?, backing)?;
-        io.retain_handle(source_handle)?;
+        let mut prepared = slot.finish(copy_mapping_key(key)?, backing)?;
+        io.retain_file(stat)?;
+        prepared.value_mut().observe_source_generation(io);
         self.file_backings.publish_io(prepared);
         self.fence_handles.publish_io(fence);
         Ok(self.file_backings.get_mut(key).expect("just inserted"))
     }
 
-    /// Track a new `MAP_SHARED` mapping of the file behind `handle`, a stable
-    /// handle the environment can read and write on its own (in the kernel, a
-    /// kernel mapping handle: `crate::kernel_file_mapping`), and populate the
-    /// process's `[map_addr, map_addr + len)` from the latest shared state.
+    /// Make ready to map the file behind `handle`, a stable handle the
+    /// environment can read and write on its own
+    /// (`crate::kernel_file_mapping`), before the address space changes.
     ///
     /// Every existing observer of the file publishes first, so the newcomer
     /// starts from bytes no peer is still holding back. The observers are
@@ -4337,90 +4270,11 @@ impl SharedMappingTable {
     /// into processes that may be running guest code. `writable` is the
     /// mapping's `PROT_WRITE`; `write_allowed` is whether the descriptor that
     /// created it was `O_RDWR`, which decides a later `mprotect` upgrade after
-    /// the descriptor is gone. The backing itself is always writable: the
-    /// handle reaches the file directly, and every mapping enforces its own
-    /// access, so a read-only description mapping a file first must not stop a
-    /// later read-write one from publishing.
+    /// the descriptor is gone. A handle of a kernel-owned file reaches the
+    /// file directly, so its backing is always writable. That of a host file
+    /// can write only if its descriptor could.
     #[allow(clippy::too_many_arguments)]
-    pub fn track_kernel_file_mapping(
-        &mut self,
-        pid: u32,
-        map_addr: u64,
-        fd: i32,
-        key: &str,
-        handle: i64,
-        file_offset: u64,
-        len: usize,
-        writable: bool,
-        write_allowed: bool,
-        io: &mut dyn SharedMappingIo,
-    ) -> Result<(), Errno> {
-        let matches = self.pending_file_mapping.as_ref().is_some_and(|pending| {
-            let mapping = pending.mapping.mapping.value();
-            pending.pid == pid && pending.handle == handle && mapping.fd == fd && mapping.file_offset == file_offset
-                && mapping.len == len && mapping.writable == writable && mapping.write_allowed == write_allowed
-                && mapping.backing_key.as_deref() == Some(key)
-        });
-        if self.pending_file_mapping.is_some() && !matches { return Err(Errno::EINVAL); }
-        if self.pending_file_mapping.is_none() {
-            self.prepare_kernel_file_mapping(pid, fd, key, handle, file_offset, len, writable, write_allowed, io)?;
-        }
-        self.bind_kernel_file_mapping(pid, map_addr)?;
-        self.commit_kernel_file_mapping(pid, map_addr, io)
-    }
-
-    pub fn bind_kernel_file_mapping(&mut self, pid: u32, addr: u64) -> Result<(), Errno> {
-        if let Some(pending) = self.pending_file_mapping.as_mut() {
-            if pending.pid != pid || pending.addr.is_some_and(|bound| bound != addr) { return Err(Errno::EINVAL); }
-            pending.addr = Some(addr);
-        }
-        Ok(())
-    }
-
-    pub fn prepared_kernel_file_mapping(&self, pid: u32, addr: u64) -> Option<(&SharedMapping, i64)> {
-        self.pending_file_mapping.as_ref().filter(|pending| pending.pid == pid && pending.addr == Some(addr))
-            .map(|pending| (pending.mapping.mapping.value(), pending.handle))
-    }
-
-    pub fn commit_kernel_file_mapping(&mut self, pid: u32, map_addr: u64, io: &mut dyn SharedMappingIo) -> Result<(), Errno> {
-        let (mapping, _) = self.prepared_kernel_file_mapping(pid, map_addr).ok_or(Errno::EINVAL)?;
-        if mapping.backing_key.is_none() { return Err(Errno::EIO); }
-        if self.mapping(pid, map_addr).is_some() {
-            self.cancel_kernel_file_mapping(io);
-            return Err(Errno::EEXIST);
-        }
-        let written = io.write_process(pid, map_addr, mapping.snapshot.as_deref().unwrap_or(&[]));
-        if let Err(error) = written {
-            self.cancel_kernel_file_mapping(io);
-            return Err(error);
-        }
-        let mut pending = self.pending_file_mapping.take().expect("file mapping preparation missing");
-        pending.mapping.mapping.replace_key(map_addr);
-        self.publish_mapping(pid, pending.mapping);
-        Ok(())
-    }
-
-    pub fn cancel_kernel_file_mapping(&mut self, io: &mut dyn SharedMappingIo) {
-        if let Some(pending) = self.pending_file_mapping.take() {
-            if let Some(key) = pending.mapping.mapping.value().backing_key.as_deref() {
-                self.release_file_backing_reference(key, io);
-            }
-        }
-    }
-
-    pub fn cancel_kernel_file_mapping_in_range(&mut self, pid: u32, addr: u64, len: u64, io: &mut dyn SharedMappingIo) {
-        let end = addr.saturating_add(len);
-        if self.pending_file_mapping.as_ref().is_some_and(|pending| {
-            pending.pid == pid && pending.addr.is_some_and(|start| {
-                addr <= start && start.saturating_add(pending.mapping.mapping.value().len as u64) <= end
-            })
-        }) {
-            self.cancel_kernel_file_mapping(io);
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub fn prepare_kernel_file_mapping(
+    pub fn prepare_file_mapping(
         &mut self,
         pid: u32,
         fd: i32,
@@ -4432,7 +4286,7 @@ impl SharedMappingTable {
         write_allowed: bool,
         io: &mut dyn SharedMappingIo,
     ) -> Result<(), Errno> {
-        self.cancel_kernel_file_mapping(io);
+        self.cancel_file_mapping(io);
         if len == 0 || (writable && !write_allowed) {
             return Err(Errno::EINVAL);
         }
@@ -4442,23 +4296,25 @@ impl SharedMappingTable {
         if !stat.is_regular_file() {
             return Err(Errno::ENOTSUP);
         }
-        self.get_or_create_file_backing(key, &stat, true, io)?;
+        let source_writable = write_allowed || !io.is_host_file(handle);
+        self.get_or_create_file_backing(key, &stat, source_writable, io)?;
         let populated = self
             .pull_backing(key, None, io)
             .and_then(|_| {
                 let backing = self.file_backings.get_mut(key).ok_or(Errno::EIO)?;
                 let version = backing.version;
-                let bytes = backing.read_range(file_offset, len, io);
+                let bytes = backing.read_range(file_offset, if writable { len } else { len.min(IMPORT_PIECE) }, io);
                 backing.settle();
                 Ok((bytes?, version))
             });
-        let (initial, version) = match populated {
+        let (bytes, version) = match populated {
             Ok(populated) => populated,
             Err(err) => {
                 self.discard_unreferenced_file_backing(key, io);
                 return Err(err);
             }
         };
+        let (snapshot, first) = if writable { (Some(bytes), None) } else { (None, Some(bytes)) };
         let prepared = match mapping_slot.finish(0, SharedMapping::file(
                 fd,
                 file_offset,
@@ -4466,7 +4322,7 @@ impl SharedMappingTable {
                 writable,
                 write_allowed,
                 mapping_key,
-                initial,
+                snapshot,
                 version,
             )).and_then(|mapping| self.prepare_mapping_entry(pid, mapping)) {
             Ok(prepared) => prepared,
@@ -4476,8 +4332,41 @@ impl SharedMappingTable {
             }
         };
         if let Some(backing) = self.file_backings.get_mut(key) { backing.ref_count += 1; }
-        self.pending_file_mapping = Some(FileMappingPreparation { pid, addr: None, handle, mapping: prepared });
+        self.pending_file_mapping = Some(FileMappingPreparation { pid, first, mapping: prepared });
         Ok(())
+    }
+
+    /// Track the prepared mapping, which is at `map_addr` now, and fill it.
+    pub fn commit_file_mapping(&mut self, pid: u32, map_addr: u64, io: &mut dyn SharedMappingIo) -> Result<(), Errno> {
+        if self.pending_file_mapping.as_ref().is_none_or(|pending| pending.pid != pid) { return Err(Errno::EINVAL); }
+        let filled = if self.mapping(pid, map_addr).is_some() { Err(Errno::EEXIST) } else { self.fill_prepared(map_addr, io) };
+        if let Err(error) = filled {
+            self.cancel_file_mapping(io);
+            return Err(error);
+        }
+        let mut pending = self.pending_file_mapping.take().expect("file mapping preparation missing");
+        pending.mapping.mapping.replace_key(map_addr);
+        self.publish_mapping(pid, pending.mapping);
+        Ok(())
+    }
+
+    fn fill_prepared(&mut self, addr: u64, io: &mut dyn SharedMappingIo) -> Result<(), Errno> {
+        let Self { pending_file_mapping: Some(pending), file_backings, .. } = self else { return Err(Errno::EINVAL) };
+        let mapping = pending.mapping.mapping.value();
+        let Some(bytes) = mapping.snapshot.as_deref().or(pending.first.as_deref()) else { return Err(Errno::EIO) };
+        io.write_process(pending.pid, addr, bytes)?;
+        if bytes.len() == mapping.len { return Ok(()); }
+        let backing = mapping.backing_key.as_deref().and_then(|key| file_backings.get_mut(key)).ok_or(Errno::EIO)?;
+        let done = bytes.len();
+        backing.copy_to_process(pending.pid, addr + done as u64, mapping.file_offset + done as u64, mapping.len - done, io)
+    }
+
+    pub fn cancel_file_mapping(&mut self, io: &mut dyn SharedMappingIo) {
+        if let Some(pending) = self.pending_file_mapping.take() {
+            if let Some(key) = pending.mapping.mapping.value().backing_key.as_deref() {
+                self.release_file_backing_reference(key, io);
+            }
+        }
     }
 
     /// Drop a backing nothing references. A zero-reference backing can remain
@@ -4568,7 +4457,7 @@ impl SharedMappingTable {
             if addrs.binary_search(map_addr).is_err() { return Ok(()); }
             let Some(backing) = mapping.backing_key.as_deref()
                 .and_then(|key| file_backings.get_mut(key)) else { return Ok(()); };
-            if mapping.seen_version == backing.version { return Ok(()); }
+            if mapping.seen_version == backing.version || mapping.snapshot.is_none() { return Ok(()); }
             let latest = match backing.read_range_staged(mapping.file_offset, mapping.len, io) {
                 Ok(latest) => latest,
                 Err(error) => {
@@ -4594,10 +4483,8 @@ impl SharedMappingTable {
         // Preserve changed-run publication: unrelated sibling stores outside
         // the peer's changed runs must survive the refresh.
         for refresh in refreshes {
-            let runs = match refresh.replacement.original() {
-                Some(snapshot) => refresh_runs(refresh.replacement.latest(), snapshot),
-                None => alloc::vec![(0, refresh.replacement.latest().len())],
-            };
+            let snapshot = refresh.replacement.original().expect("selected for its snapshot");
+            let runs = refresh_runs(refresh.replacement.latest(), snapshot);
             for (start, end) in runs {
                 io.write_process(pid, refresh.addr + start as u64,
                     &refresh.replacement.latest()[start..end])?;
@@ -4607,6 +4494,15 @@ impl SharedMappingTable {
             refresh.replacement.commit();
             *refresh.seen_version = refresh.version;
             *refresh.clean = observed;
+        }
+        for addr in addrs {
+            let Some(mapping) = pid_mappings.get_mut(addr).filter(|mapping| mapping.snapshot.is_none()) else { continue };
+            let Some(backing) = mapping.backing_key.as_deref().and_then(|key| file_backings.get_mut(key)) else { continue };
+            if mapping.seen_version == backing.version { continue; }
+            backing.copy_to_process(pid, *addr, mapping.file_offset, mapping.len, io)
+                .inspect_err(|&error| failures.record("refresh_import", pid, *addr, mapping.len,
+                    mapping.file_offset, backing.handle, 0, mapping.len, error))?;
+            mapping.seen_version = backing.version;
         }
         Ok(())
     }
@@ -4644,6 +4540,9 @@ impl SharedMappingTable {
         pid: u32,
         io: &mut dyn SharedMappingIo,
     ) -> Result<(), Errno> {
+        if self.nobody_changed_files_of(pid, io) {
+            return Ok(());
+        }
         let Some(mem_len) = self.process_memory_len(pid, io) else {
             return Ok(());
         };
@@ -4676,7 +4575,6 @@ impl SharedMappingTable {
             .flat_map(|m| m.iter())
             .filter(|(addr, mapping)| {
                 mapping.backing_kind == Some(BackingKind::File)
-                    && mapping.snapshot.is_some()
                     && addr.saturating_add(mapping.len as u64) <= mem_len
                     && mapping
                         .backing_key
@@ -4716,6 +4614,20 @@ impl SharedMappingTable {
         result
     }
 
+    /// Whether each file that `pid` has mapped is mapped only there, and is as
+    /// it last saw it. This is the usual case, so it takes no memory.
+    fn nobody_changed_files_of(&mut self, pid: u32, io: &mut dyn SharedMappingIo) -> bool {
+        let Self { mappings, file_backings, .. } = self;
+        let Some(mappings) = mappings.get(&pid) else { return true };
+        mappings.values().filter(|mapping| mapping.backing_kind == Some(BackingKind::File)).all(|mapping| {
+            let backing = mapping.backing_key.as_deref().and_then(|key| file_backings.get_mut(key));
+            backing.is_none_or(|backing| {
+                backing.reconcile_source(io);
+                backing.ref_count <= 1 && backing.version == mapping.seen_version
+            })
+        })
+    }
+
     fn sync_file_inner(&mut self, pid: u32, force: bool, io: &mut dyn SharedMappingIo) -> Result<(), Errno> {
         self.sync_file_from_process_matching(pid, force, &|_| true, io)
     }
@@ -4750,9 +4662,6 @@ impl SharedMappingTable {
                 let Some(key) = mapping.backing_key.as_deref() else {
                     continue;
                 };
-                if mapping.snapshot.is_none() {
-                    continue;
-                }
                 let Some(backing) = self.file_backings.get(key) else {
                     continue;
                 };
@@ -4792,7 +4701,7 @@ impl SharedMappingTable {
         matches_handle: &dyn Fn(i64) -> bool,
         io: &mut dyn SharedMappingIo,
     ) -> Result<(), Errno> {
-        let mut next = self.mappings.keys().next().copied();
+        let mut next = self.mappings.first_key().copied();
         while let Some(pid) = next {
             next = self.mappings.next_after(&pid).map(|(pid, _)| *pid);
             self.sync_file_from_process_matching(pid, true, matches_handle, io)?;
@@ -4814,76 +4723,6 @@ impl SharedMappingTable {
             } else { true }
         });
         Ok(())
-    }
-
-    // -- keyed reconciliation, for the file-syscall policy ----------------
-    //
-    // The host reaches these through an fd or a pathname and keeps a cache to
-    // map either onto a backing. The kernel owns the descriptor table and the
-    // file identity behind it, so it resolves the key itself and these take
-    // the key directly. That is what lets `sharedMmapFdCache`, its four
-    // invalidation hooks, and the path-keyed lookups go away rather than be
-    // ported.
-
-    /// Publish every observer of a backing, persist it, and drop it if that
-    /// left it unreferenced. Mirrors the host's `flushSharedBackingForFd`
-    /// once the descriptor has been resolved to a key.
-    pub fn flush_backing(&mut self, key: &str, io: &mut dyn SharedMappingIo) -> Result<bool, Errno> {
-        let (published, error) = self.pull_backing_outcome(key, None, io)?;
-        if let Some(error) = error { return Err(error); }
-        if let Some(backing) = self.file_backings.get_mut(key) { backing.flush_all(io)?; }
-        self.discard_unreferenced_file_backing(key, io);
-        Ok(published)
-    }
-
-    /// Reconcile a backing with a file that was written through a descriptor.
-    /// A backing that is not tracked is not an error: nothing maps the file.
-    pub fn reload_backing(
-        &mut self,
-        key: &str,
-        exact_size: Option<u64>,
-        io: &mut dyn SharedMappingIo,
-    ) -> bool {
-        let Some(backing) = self.file_backings.get_mut(key) else {
-            return true;
-        };
-        backing.reload(exact_size, io)
-    }
-
-    /// Apply the bytes a positioned write just put in the file, without
-    /// re-reading it. Mirrors `updateSharedMmapBackingFromProcessBuffer`.
-    ///
-    /// The written bytes are authoritative and are *not* marked dirty: the
-    /// file already has them, so marking them dirty would write them back a
-    /// second time and could overwrite a peer's later store.
-    pub fn apply_written_bytes(
-        &mut self,
-        key: &str,
-        offset: u64,
-        bytes: &[u8],
-        io: &mut dyn SharedMappingIo,
-    ) {
-        if bytes.is_empty() || !self.file_backings.contains_key(key) {
-            return;
-        }
-        {
-            let backing = self.file_backings.get_mut(key).expect("checked above");
-            if backing.revalidate(io).is_err() {
-                backing.invalidate_all_stale();
-                return;
-            }
-        }
-        let backing = self.file_backings.get_mut(key).expect("checked above");
-        if backing.write_range(offset, bytes, false, io).is_err() {
-            // The cache could not take the bytes; fall back to treating the
-            // range as unknown rather than leaving it holding pre-write bytes.
-            let len = bytes.len() as u64;
-            let first = offset / FILE_PAGE_SIZE as u64;
-            let last = offset.saturating_add(len - 1) / FILE_PAGE_SIZE as u64;
-            backing.invalidate_range_stale(first, last);
-            return;
-        }
-        backing.version += 1;
     }
 
     // -- publish-only pulls and the descriptor fence ----------------------
@@ -4997,7 +4836,7 @@ impl SharedMappingTable {
                     mapping.len, epoch));
             }
             let merged = match backing.merge_changed_runs(src, snap, mapping.file_offset + offset as u64, io) {
-                Err(Errno::ENOMEM) if backing.writes_through() && backing.dirty_page_count() != 0 => {
+                Err(Errno::ENOMEM) if backing.dirty_page_count() != 0 => {
                     // WHY: accepted dirty pages otherwise accumulate until the
                     // entire mapping fits in cache. Only under real pressure,
                     // persist that owned prefix and release its clean cache.
@@ -5040,8 +4879,7 @@ impl SharedMappingTable {
                     // except when a full journal refused it and memory is
                     // nearly gone: then stop here with EAGAIN, so the
                     // checkpoint the caller waits for still has room to run.
-                    if backing.writes_through()
-                        && backing.dirty_page_count() >= PUBLICATION_WRITEBACK_PAGES
+                    if backing.dirty_page_count() >= PUBLICATION_WRITEBACK_PAGES
                         && io_memory_half_used()
                     {
                         let flushed = backing.flush_all(io);
@@ -5163,23 +5001,16 @@ impl SharedMappingTable {
     /// POSIX makes a `MAP_SHARED` mapping and descriptor I/O two views of one
     /// object, so a `read` must observe a store already made through a
     /// mapping, and a `write`, truncation or `O_TRUNC` open must land after
-    /// it rather than be overwritten by it at a later publication. This is
-    /// the kernel's equivalent of the host's `flushSharedBackingForFd`.
+    /// it rather than be overwritten by it at a later publication.
     ///
     /// `Err(EIO)` means a publication or a dirty page could not reach the
-    /// file; the descriptor operation fails with it, as the host's does. A
+    /// file; the descriptor operation fails with it. A
     /// handle no backing holds is not mapped and costs one map lookup.
     pub fn fence_handle(&mut self, handle: i64, io: &mut dyn SharedMappingIo) -> Result<(), Errno> {
         let Some(key) = self.fence_handles.get(&handle).map(|key| copy_mapping_key(key)).transpose()? else {
             return Ok(());
         };
         self.fence_key(&key, io)
-    }
-
-    /// Whether a backing holds `handle`, i.e. whether [`Self::fence_handle`]
-    /// has any work to do for it.
-    pub fn is_fenced_handle(&self, handle: i64) -> bool {
-        self.fence_handles.contains_key(&handle)
     }
 
     /// [`Self::fence_handle`] for every mapped file, for an operation that
@@ -5204,7 +5035,16 @@ impl SharedMappingTable {
         let flushed = if backing.dirty_page_count() == 0 { Ok(()) } else { backing.flush_all(io) };
         backing.settle();
         if let Some(error) = publication_error { return Err(error); }
-        flushed?;
+        if let Err(error) = flushed {
+            if error != Errno::EAGAIN {
+                let (pid, addr) = self.mappings.iter().find_map(|(pid, mappings)| {
+                    let (addr, _) = mappings.iter().find(|(_, mapping)| mapping.backing_key.as_deref() == Some(key))?;
+                    Some((*pid, *addr))
+                }).unwrap_or((0, 0));
+                self.report_writeback_loss(pid, addr, key, "write failed", io);
+            }
+            return Err(error);
+        }
         if persisted { Ok(()) } else { Err(Errno::EIO) }
     }
 
@@ -5246,7 +5086,7 @@ impl SharedMappingTable {
         let end = addr.saturating_add(len);
         let mut pending = false;
         if let Some(pid_map) = self.mappings.get_mut(&pid) {
-            let mut next = pid_map.keys().next().copied();
+            let mut next = pid_map.first_key().copied();
             while let Some(map_addr) = next {
                 next = pid_map.next_after(&map_addr).map(|(addr, _)| *addr);
                 let mapping = pid_map.get_mut(&map_addr).expect("mapping key just observed");
@@ -5425,7 +5265,7 @@ impl SharedMappingTable {
         let Some(pid_map) = self.sysv.get(&pid) else {
             return true;
         };
-        let mut next = pid_map.keys().next().copied();
+        let mut next = pid_map.first_key().copied();
         let mut success = true;
         while let Some(map_addr) = next {
             let entries = self.sysv.get(&pid).expect("attachment process missing");
@@ -5449,10 +5289,10 @@ impl SharedMappingTable {
     /// Publish every current attachment of a segment before a new observer
     /// joins it, so the newcomer starts from the latest shared state.
     pub fn sync_sysv_segment_from_attached(&mut self, seg_id: i32, io: &mut dyn SharedMappingIo) {
-        let mut next_pid = self.sysv.keys().next().copied();
+        let mut next_pid = self.sysv.first_key().copied();
         while let Some(pid) = next_pid {
             next_pid = self.sysv.next_after(&pid).map(|(pid, _)| *pid);
-            let mut next_addr = self.sysv.get(&pid).and_then(|entries| entries.keys().next().copied());
+            let mut next_addr = self.sysv.get(&pid).and_then(|entries| entries.first_key().copied());
             while let Some(addr) = next_addr {
                 let entries = self.sysv.get(&pid).expect("attachment process missing");
                 next_addr = entries.next_after(&addr).map(|(addr, _)| *addr);
@@ -5636,7 +5476,7 @@ impl SharedMappingTable {
             mapping.attachment != old || (new <= addr && addr + mapping.size as u64 <= end)
         });
         if !grew_new_base || !all_fragments_moved { return false; }
-        let mut next = entries.keys().next().copied();
+        let mut next = entries.first_key().copied();
         while let Some(addr) = next {
             next = entries.next_after(&addr).map(|(&next, _)| next);
             let mapping = entries.get_mut(&addr).expect("live SysV fragment");
@@ -5740,7 +5580,7 @@ impl SharedMappingTable {
             entries.remove(&start).expect("prepared SysV fragment disappeared");
         }
         while !edit.survivors.is_empty() {
-            let start = *edit.survivors.keys().next().expect("prepared survivors not empty");
+            let start = *edit.survivors.first_key().expect("prepared survivors not empty");
             let fragment = edit.survivors.remove_entry(&start).expect("prepared survivor disappeared");
             entries.publish_io(fragment);
         }
@@ -5800,24 +5640,6 @@ impl SharedMappingTable {
         if let Some(removed) = self.sysv.remove(&pid) {
             for mapping in removed.values() { self.reclaim_sysv_version(mapping.seg_id); }
         }
-    }
-
-    // -- boundary synchronization ----------------------------------------
-
-    /// Run the full publish/refresh protocol for one process at a syscall
-    /// boundary. Cheap when the process owns no shared state.
-    pub fn synchronize_for_boundary(
-        &mut self,
-        pid: u32,
-        io: &mut dyn SharedMappingIo,
-    ) -> Result<(), Errno> {
-        if self.is_empty() {
-            return Ok(());
-        }
-        self.sync_anonymous_from_process(pid, false, io)?;
-        self.sync_file_from_process(pid, false, io)?;
-        self.sync_sysv_from_process(pid, false, io);
-        Ok(())
     }
 
     // -- explicit publication points (msync / munmap / MAP_FIXED) ---------
@@ -5929,7 +5751,7 @@ impl SharedMappingTable {
             return Ok(());
         };
         let unmap_end = addr.saturating_add(len);
-        let mut next = pid_map.keys().next().copied();
+        let mut next = pid_map.first_key().copied();
 
         while let Some(map_addr) = next {
             next = self.mappings.get(&pid).and_then(|m| m.next_after(&map_addr)).map(|(addr, _)| *addr);
@@ -6056,14 +5878,16 @@ impl SharedMappingTable {
             version: mapping.seen_version, anonymous_growth: None,
         };
         let file_offset = mapping.file_offset;
-        if let Some(key) = mapping.backing_key.as_deref().filter(|_| mapping.snapshot.is_some()) {
+        if let Some(key) = mapping.backing_key.as_deref() {
             match mapping.backing_kind {
                 Some(BackingKind::File) => {
                     let backing = self.file_backings.get_mut(key).ok_or(Errno::EIO)?;
                     backing.reconcile_source(io);
-                    let latest = backing.read_range(file_offset, new_len, io);
-                    backing.settle();
-                    plan.snapshot = Some(latest?);
+                    if mapping.snapshot.is_some() {
+                        let latest = backing.read_range(file_offset, new_len, io);
+                        backing.settle();
+                        plan.snapshot = Some(latest?);
+                    }
                     plan.version = backing.version;
                 }
                 Some(BackingKind::Anonymous) => {
@@ -6114,7 +5938,14 @@ impl SharedMappingTable {
             }
             if let Some(snapshot) = plan.snapshot.as_mut() { snapshot.copy_from_slice(&growth[base..base + new_len]); }
         }
-        if let Some(snapshot) = plan.snapshot.as_ref() { io.write_process(pid, new_addr, snapshot)?; }
+        match (&plan.snapshot, mapping.backing_key.as_deref()) {
+            (Some(snapshot), _) => io.write_process(pid, new_addr, snapshot)?,
+            (None, Some(key)) => {
+                let backing = self.file_backings.get_mut(key).ok_or(Errno::EIO)?;
+                backing.copy_to_process(pid, new_addr, mapping.file_offset, new_len, io)?;
+            }
+            (None, None) => {}
+        }
         if let Some(growth) = plan.anonymous_growth {
             let key = mapping.backing_key.as_deref().ok_or(Errno::EIO)?;
             let backing = self.anon_backings.get_mut(key).ok_or(Errno::EIO)?;
@@ -6138,42 +5969,40 @@ impl SharedMappingTable {
     /// success. A read-only file mapping may be upgraded only when the original
     /// description was a writable regular-file description; mmap preflight
     /// retains that `O_RDWR` handle even for an initially read-only mapping, so
-    /// this never has to recover capability by reopening a pathname.
+    /// this never has to recover capability by reopening a pathname. From here
+    /// on the mapping needs a snapshot to find its stores with.
     pub fn prepare_file_mappings_for_write(
-        &self,
+        &mut self,
         pid: u32,
         addr: u64,
         len: u64,
+        io: &mut dyn SharedMappingIo,
     ) -> Result<(), Errno> {
         if len == 0 {
             return Ok(());
         }
-        let Some(pid_map) = self.mappings.get(&pid) else {
+        let Self { mappings, file_backings, .. } = self;
+        let Some(pid_map) = mappings.get_mut(&pid) else {
             return Ok(());
         };
         let protect_end = addr.saturating_add(len);
-        for (map_addr, mapping) in pid_map.iter() {
-            if mapping.backing_kind != Some(BackingKind::File) {
-                continue;
-            }
+        pid_map.try_for_each_mut_entry(|map_addr, mapping| {
             let map_end = map_addr.saturating_add(mapping.len as u64);
-            if map_end <= addr || *map_addr >= protect_end {
-                continue;
+            if mapping.backing_kind != Some(BackingKind::File) || map_end <= addr || *map_addr >= protect_end {
+                return Ok(());
             }
             if !mapping.write_allowed {
                 return Err(Errno::EACCES);
             }
-            let Some(key) = mapping.backing_key.as_deref() else {
-                return Err(Errno::EIO);
-            };
-            let Some(backing) = self.file_backings.get(key) else {
-                return Err(Errno::EIO);
-            };
-            if !backing.writable {
+            let backing = mapping.backing_key.as_deref().and_then(|key| file_backings.get(key));
+            if !backing.is_some_and(|backing| backing.writable) {
                 return Err(Errno::EIO);
             }
-        }
-        Ok(())
+            if mapping.snapshot.is_none() {
+                mapping.snapshot = Some(io.read_process_owned(pid, *map_addr, mapping.len)?);
+            }
+            Ok(())
+        })
     }
 
     /// Keep writeback eligibility aligned with a successful `mprotect` range.
@@ -6213,7 +6042,7 @@ impl SharedMappingTable {
         io: &mut dyn SharedMappingIo,
     ) {
         if self.pending_file_mapping.as_ref().is_some_and(|pending| pending.pid == pid) {
-            self.cancel_kernel_file_mapping(io);
+            self.cancel_file_mapping(io);
         }
         if self.pending_cleanup.as_ref().is_some_and(|pending| pending.pid == pid) { self.cancel_cleanup_mappings(); }
         if self.pending_remap.as_ref().is_some_and(|pending| pending.pid == pid) { self.cancel_remap_mapping(); }
@@ -6311,7 +6140,8 @@ impl SharedMappingTable {
                     };
                     backing.reconcile_source(io);
                     let version = backing.version;
-                    let latest = backing.read_range(mapping.file_offset, mapping.len, io)
+                    let latest = mapping.snapshot.is_some().then(|| backing.read_range(mapping.file_offset, mapping.len, io))
+                        .transpose()
                         .inspect_err(|&error| failures.record("fork_stage_read", child_pid,
                             *map_addr, mapping.len, mapping.file_offset, backing.handle,
                             0, mapping.len, error));
@@ -6326,10 +6156,10 @@ impl SharedMappingTable {
                     if base.saturating_add(mapping.len) > backing.bytes.len() {
                         return Err(Errno::EINVAL);
                     }
-                    (IoBuffer::copy_from(&backing.bytes[base..base + mapping.len])
+                    (Some(IoBuffer::copy_from(&backing.bytes[base..base + mapping.len])
                         .inspect_err(|&error| failures.record("fork_anon_stage", child_pid,
                             *map_addr, mapping.len, mapping.file_offset, -1,
-                            0, mapping.len, error))?, backing.version)
+                            0, mapping.len, error))?), backing.version)
                 }
             };
             let mut inherited = mapping.try_copy_range(0, 0).inspect_err(|&error| {
@@ -6339,7 +6169,7 @@ impl SharedMappingTable {
                     mapping.file_offset, handle, 0, core::mem::size_of::<SharedMapping>(), error);
             })?;
             inherited.len = mapping.len;
-            inherited.snapshot = Some(latest);
+            inherited.snapshot = latest;
             inherited.seen_version = version;
             inherited.clean = None;
             staged.try_insert_io(*map_addr, inherited).inspect_err(|&error| {
@@ -6388,7 +6218,7 @@ impl SharedMappingTable {
         let mut originals = crate::io_buffer::StagedIoBuffer::try_with_capacity(original_count).inspect_err(|&error|
             failures.record("fork_rollback_metadata", child_pid, 0, 0, 0, -1, 0,
                 original_count.saturating_mul(core::mem::size_of::<(u64, crate::io_buffer::StagedIoBuffer<u8>)>()), error))?;
-        for (map_addr, mapping) in &staged {
+        for (map_addr, mapping) in staged.iter().filter(|(_, mapping)| mapping.snapshot.is_some()) {
             let mut bytes = crate::io_buffer::StagedIoBuffer::try_filled(mapping.len, 0).inspect_err(|&error| {
                 let handle = mapping.backing_key.as_deref().and_then(|key| self.file_backings.get(key))
                     .map_or(-1, |backing| backing.handle);
@@ -6427,7 +6257,14 @@ impl SharedMappingTable {
         // --- commit ------------------------------------------------------
         let mut failure: Option<Errno> = None;
         for (map_addr, mapping) in staged.as_ref().into_iter().flat_map(|entry| entry.value().iter()) {
-            if let Err(err) = io.write_process(child_pid, *map_addr, mapping.snapshot.as_deref().unwrap_or(&[])) {
+            let written = match (&mapping.snapshot, mapping.backing_key.as_deref()) {
+                (Some(snapshot), _) => io.write_process(child_pid, *map_addr, snapshot),
+                (None, Some(key)) => self.file_backings.get_mut(key).ok_or(Errno::EINVAL).and_then(|backing| {
+                    backing.copy_to_process(child_pid, *map_addr, mapping.file_offset, mapping.len, io)
+                }),
+                (None, None) => Ok(()),
+            };
+            if let Err(err) = written {
                 let handle = mapping.backing_key.as_deref().and_then(|key| self.file_backings.get(key))
                     .map_or(-1, |backing| backing.handle);
                 failures.record("fork_commit_write", child_pid, *map_addr, mapping.len,
@@ -6551,6 +6388,9 @@ mod shared_mapping_tests {
         /// Handle -> content generation, for files modelled as kernel-owned:
         /// every write to them, through the mapping layer or not, is visible.
         generations: BTreeMap<i64, u64>,
+        /// Which of those are in a host directory.
+        host_files: BTreeSet<i64>,
+        pwrites: usize,
         shm: BTreeMap<i32, Vec<u8>>,
         losses: Vec<(u32, u64, String)>,
         fail_pwrite: bool,
@@ -6575,6 +6415,24 @@ mod shared_mapping_tests {
         kernel_log: KernelProcessWriteLog,
     }
 
+    impl SharedMappingTable {
+        #[allow(clippy::too_many_arguments)]
+        fn track_file_mapping(
+            &mut self, pid: u32, map_addr: u64, fd: i32, key: &str, handle: i64, file_offset: u64, len: usize,
+            writable: bool, write_allowed: bool, io: &mut dyn SharedMappingIo,
+        ) -> Result<(), Errno> {
+            self.prepare_file_mapping(pid, fd, key, handle, file_offset, len, writable, write_allowed, io)?;
+            self.commit_file_mapping(pid, map_addr, io)
+        }
+
+        fn synchronize_for_boundary(&mut self, pid: u32, io: &mut dyn SharedMappingIo) -> Result<(), Errno> {
+            self.sync_anonymous_from_process(pid, false, io)?;
+            self.sync_file_from_process(pid, false, io)?;
+            self.sync_sysv_from_process(pid, false, io);
+            Ok(())
+        }
+    }
+
     impl MockIo {
         fn new() -> Self {
             Self {
@@ -6584,6 +6442,8 @@ mod shared_mapping_tests {
                 retained: BTreeMap::new(),
                 refuse_retain: BTreeSet::new(),
                 generations: BTreeMap::new(),
+                host_files: BTreeSet::new(),
+                pwrites: 0,
                 shm: BTreeMap::new(),
                 losses: Vec::new(),
                 fail_pwrite: false,
@@ -6648,6 +6508,13 @@ mod shared_mapping_tests {
             self = self.with_file(handle, dev, ino, bytes);
             self.generations.insert(handle, 1);
             self
+        }
+
+        /// A file of a host directory, whose generation counts what guests
+        /// write to it through descriptors.
+        fn with_host_file(mut self, handle: i64, dev: u64, ino: u64, bytes: Vec<u8>) -> Self {
+            self.host_files.insert(handle);
+            self.with_kernel_file(handle, dev, ino, bytes)
         }
 
         /// A write that reaches a kernel-owned file through a descriptor,
@@ -6762,6 +6629,7 @@ mod shared_mapping_tests {
         }
 
         fn pwrite(&mut self, handle: i64, offset: u64, src: &[u8]) -> Result<usize, Errno> {
+            self.pwrites += 1;
             if let Some(error) = self.pwrite_error {
                 return Err(error);
             }
@@ -6782,14 +6650,20 @@ mod shared_mapping_tests {
             if let Some(budget) = &mut self.write_budget {
                 *budget -= count;
             }
-            if let Some(generation) = self.generations.get_mut(&handle) {
-                *generation += 1;
+            if !self.host_files.contains(&handle) {
+                if let Some(generation) = self.generations.get_mut(&handle) {
+                    *generation += 1;
+                }
             }
             Ok(count)
         }
 
         fn content_generation(&mut self, handle: i64) -> Option<u64> {
             self.generations.get(&handle).copied()
+        }
+
+        fn is_host_file(&self, handle: i64) -> bool {
+            self.host_files.contains(&handle)
         }
 
         fn fstat_handle(&mut self, handle: i64) -> Result<SharedMappingStat, Errno> {
@@ -6803,7 +6677,8 @@ mod shared_mapping_tests {
             self.idents.get(&handle).map(|(_, _, k)| k.clone())
         }
 
-        fn retain_handle(&mut self, handle: i64) -> Result<(), Errno> {
+        fn retain_file(&mut self, stat: &SharedMappingStat) -> Result<(), Errno> {
+            let handle = stat.host_handle.unwrap();
             if self.refuse_retain.contains(&handle) {
                 return Err(Errno::EBADF);
             }
@@ -7082,10 +6957,9 @@ mod shared_mapping_tests {
             table.insert_mapping(1, addr, SharedMapping::file(
                 3 + index as i32, 0, 8, true, true, key.clone(), initial, 0));
         }
-        for (key, bytes) in keys.iter().zip([b"AAAA....", b"....BBBB"]) {
-            let backing = table.file_backing_mut(key).unwrap();
-            backing.write_range(0, bytes, false, io).unwrap();
-            backing.version += 1;
+        for (key, (handle, bytes)) in keys.iter().zip([(10, b"AAAA...."), (11, b"....BBBB")]) {
+            io.files.insert(handle, bytes.to_vec());
+            table.file_backing_mut(key).unwrap().version += 1;
         }
         (table, keys)
     }
@@ -7137,31 +7011,6 @@ mod shared_mapping_tests {
         }
         assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, usage);
         assert_eq!(crate::io_buffer::IO_MEMORY.temporary_usage(), temporary);
-    }
-
-    #[test]
-    fn later_refresh_promotion_refusal_preserves_all_guest_bytes_and_snapshots() {
-        let mut io = refresh_replacement_io();
-        let (mut table, _) = refresh_replacement_pair(&mut io);
-        // The pre-existing no-baseline refresh path needs an entire new live
-        // snapshot. It must not spend an earlier guard's rollback capacity.
-        table.mappings.get_mut(&1).unwrap().get_mut(&16).unwrap().snapshot = None;
-        let held = crate::io_buffer::IO_MEMORY.usage().0;
-        let temporary = crate::io_buffer::IO_MEMORY.temporary_usage();
-        let epoch = io.epochs[&1];
-        {
-            let _limit = crate::io_buffer::test_budget(held);
-            assert_eq!(table.refresh_mappings(1, &[0, 16], &mut io), Err(Errno::ENOMEM));
-            assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, held);
-            assert_eq!(crate::io_buffer::IO_MEMORY.temporary_usage(), temporary);
-        }
-        assert_eq!(io.epochs[&1], epoch);
-        assert_eq!(io.peek(1, 0, 8).as_slice(), b"........");
-        assert_eq!(io.peek(1, 16, 8).as_slice(), b"........");
-        assert_eq!(table.mapping(1, 0).unwrap().snapshot.as_deref(), Some(&b"........"[..]));
-        assert!(table.mapping(1, 16).unwrap().snapshot.is_none());
-        assert_eq!(table.mapping(1, 0).unwrap().seen_version, 0);
-        assert_eq!(table.mapping(1, 16).unwrap().seen_version, 0);
     }
 
     #[test]
@@ -7237,7 +7086,7 @@ mod shared_mapping_tests {
             // This page and its dirty-byte owner are admitted before pressure,
             // so failure cannot be attributed to new cache/dirty metadata.
             let backing = table.file_backing_mut(&key).unwrap();
-            backing.write_range(4, b"Q", true, &mut io).unwrap();
+            backing.write_range(4, b"Q", &mut io).unwrap();
             backing.version += 1;
         }
         io.poke(1, 0, b"AA......");
@@ -7277,7 +7126,7 @@ mod shared_mapping_tests {
         // Measure actual one-page+dirty ownership; do not encode native/Wasm
         // layout sizes or increase any production/native budget.
         let backing = table.file_backing_mut(&key).unwrap();
-        backing.write_range(0, b".", true, &mut io).unwrap();
+        backing.write_range(0, b".", &mut io).unwrap();
         let one_page = crate::io_buffer::IO_MEMORY.usage().0 - held;
         backing.flush_all(&mut io).unwrap();backing.settle();
         assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, held);
@@ -7592,8 +7441,8 @@ mod shared_mapping_tests {
         assert!(page[5..].iter().all(|b| *b == 0));
 
         // Dirty a byte inside the file and a byte past EOF.
-        backing.write_range(4, b"O", true, &mut io).unwrap();
-        backing.write_range(4096, b"Z", true, &mut io).unwrap();
+        backing.write_range(4, b"O", &mut io).unwrap();
+        backing.write_range(4096, b"Z", &mut io).unwrap();
         backing.flush_all(&mut io).unwrap();
 
         assert_eq!(io.files[&10], b"hellO".to_vec());
@@ -7604,7 +7453,7 @@ mod shared_mapping_tests {
         let mut io = MockIo::new().with_file(10, 1, 2, b"hello".to_vec());
         let key = io.key_of(10);
         let mut backing = FileBacking::new(key, 10, true, 5);
-        backing.write_range(8192, b"Z", true, &mut io).unwrap();
+        backing.write_range(8192, b"Z", &mut io).unwrap();
         assert_eq!(backing.dirty_page_count(), 1);
         backing.flush_all(&mut io).unwrap();
         assert_eq!(backing.dirty_page_count(), 0);
@@ -7617,11 +7466,11 @@ mod shared_mapping_tests {
         let mut io = MockIo::new().with_file(10, 1, 2, vec![b'x'; 8192]);
         let key = io.key_of(10);
         let mut backing = FileBacking::new(key, 10, true, 8192);
-        backing.read_range(0, 8192, &mut io).unwrap();
-        backing.write_range(0, b"D", true, &mut io).unwrap();
+        backing.ensure_page_loaded(1, &mut io).unwrap();
+        backing.write_range(0, b"D", &mut io).unwrap();
         assert_eq!(backing.cached_page_count(), 2);
 
-        backing.invalidate_range(0, 8192);
+        backing.invalidate_clean_pages();
         assert_eq!(backing.cached_page_count(), 1);
         assert_eq!(backing.dirty_page_count(), 1);
     }
@@ -7659,7 +7508,7 @@ mod shared_mapping_tests {
         table
             .file_backing_mut(&key)
             .unwrap()
-            .write_range(0, b"H", true, &mut io)
+            .write_range(0, b"H", &mut io)
             .unwrap();
         io.fail_pwrite = true;
         table.release_file_backing_reference(&key, &mut io);
@@ -7934,6 +7783,120 @@ mod shared_mapping_tests {
         assert_eq!(backing.cached_page_count(), 0, "a write-through backing caches nothing at rest");
     }
 
+    // -- files of host directories ------------------------------------------
+
+    #[test]
+    fn a_host_file_gets_mapped_stores_when_something_asks_for_them() {
+        let mut io = MockIo::new().with_process(1, 8192).with_process(2, 8192)
+            .with_host_file(10, 1, 2, vec![b'.'; 8192]);
+        let key = io.key_of(10);
+        let mut table = SharedMappingTable::new();
+        for pid in [1, 2] {
+            table.track_file_mapping(pid, 0, 3, &key, 10, 0, 8192, true, true, &mut io).unwrap();
+        }
+        for (addr, byte) in [(0, b"A"), (9, b"B"), (4000, b"C"), (4096, b"D")] { io.poke(1, addr, byte); }
+        table.sync_file_at_completion(2, &mut io).unwrap();
+        assert_eq!((io.peek(2, 9, 1), io.peek(2, 4096, 1)), (b"B".to_vec(), b"D".to_vec()), "the peer has them");
+        assert_eq!((io.pwrites, io.files[&10][0]), (0, b'.'), "the file does not");
+
+        io.files.get_mut(&10).unwrap()[100] = b'o'; // A program of the host.
+        table.flush_mappings(1, 0, 4096, &mut io).unwrap();
+        assert_eq!((io.pwrites, io.files[&10][100]), (3, b'o'), "a few stores do not touch what is between them");
+        assert_eq!((io.files[&10][4000], io.files[&10][4096]), (b'C', b'.'), "msync names the range");
+        for at in 0..100 { io.poke(1, at * 4, b"m"); }
+        table.flush_mappings(1, 0, 4096, &mut io).unwrap();
+        assert_eq!((io.pwrites, io.files[&10][396], io.files[&10][397]), (4, b'm', b'.'), "many are one call");
+
+        io.poke(2, 5000, b"E");
+        table.fence_handle(10, &mut io).unwrap();
+        assert_eq!((io.files[&10][4096], io.files[&10][5000]), (b'D', b'E'), "descriptor I/O finds them all");
+        io.descriptor_write(10, 0, b"F");
+        table.sync_file_at_completion(1, &mut io).unwrap();
+        assert_eq!(io.peek(1, 0, 1), b"F");
+        assert_eq!(table.file_backing(&key).unwrap().cached_page_count(), 0);
+    }
+
+    #[test]
+    fn a_host_file_that_refuses_mapped_stores_is_reported_for_each_attempt() {
+        let mut io = MockIo::new().with_process(1, 64).with_host_file(10, 1, 2, vec![b'.'; 8]);
+        let key = io.key_of(10);
+        let mut table = SharedMappingTable::new();
+        table.track_file_mapping(1, 0, 3, &key, 10, 0, 8, true, true, &mut io).unwrap();
+        io.poke(1, 0, b"A");
+        io.pwrite_error = Some(Errno::ENOSPC);
+        assert_eq!(table.fence_handle(10, &mut io), Err(Errno::ENOSPC));
+        assert_eq!(io.losses.len(), 1);
+        assert_eq!(table.flush_mappings(1, 0, 8, &mut io), Err(Errno::ENOSPC));
+        io.pwrite_error = None;
+        assert_eq!(table.flush_mappings(1, 0, 8, &mut io), Ok(()), "heard of it already");
+        assert_eq!(io.files[&10], b"A.......");
+    }
+
+    /// A program of the host makes the file longer or shorter meanwhile.
+    #[test]
+    fn mapped_stores_go_by_the_size_the_host_file_has_now() {
+        let mut io = MockIo::new().with_process(1, 64).with_host_file(10, 1, 2, vec![b'.'; 8]);
+        let key = io.key_of(10);
+        let mut table = SharedMappingTable::new();
+        table.track_file_mapping(1, 0, 3, &key, 10, 0, 64, true, true, &mut io).unwrap();
+        io.files.get_mut(&10).unwrap().resize(20, b'o');
+        io.poke(1, 15, b"A");
+        table.flush_mappings(1, 0, 64, &mut io).unwrap();
+        assert_eq!(io.files[&10], b"........oooooooAoooo");
+        io.files.get_mut(&10).unwrap().truncate(4);
+        io.poke(1, 2, b"BCDE");
+        table.flush_mappings(1, 0, 64, &mut io).unwrap();
+        assert_eq!(io.files[&10], b"..BC");
+    }
+
+    #[test]
+    fn a_host_file_mapped_for_reading_first_can_be_mapped_for_writing() {
+        let mut io = MockIo::new().with_process(1, 64)
+            .with_host_file(10, 1, 2, b"hello".to_vec())
+            .with_host_file(11, 1, 2, b"hello".to_vec());
+        let key = io.key_of(10);
+        let mut table = SharedMappingTable::new();
+        table.track_file_mapping(1, 0, 3, &key, 10, 0, 5, false, false, &mut io).unwrap();
+        assert_eq!(table.prepare_file_mappings_for_write(1, 0, 5, &mut io), Err(Errno::EACCES));
+        table.track_file_mapping(1, 16, 4, &key, 11, 0, 5, true, true, &mut io).unwrap();
+        assert_eq!((io.retained_count(10), io.retained_count(11)), (0, 1));
+        io.poke(1, 16, b"J");
+        table.flush_mappings(1, 16, 5, &mut io).unwrap();
+        assert_eq!(io.files[&11], b"Jello");
+        assert_eq!(io.peek(1, 0, 5), b"Jello");
+    }
+
+    /// Only a mapping that can be written to needs a copy to compare with.
+    #[test]
+    fn a_read_only_mapping_takes_no_kernel_memory_for_its_bytes() {
+        const LEN: usize = 2 * IMPORT_PIECE + 100;
+        let mut io = MockIo::new().with_process(1, 2 * LEN).with_process(2, 2 * LEN)
+            .with_host_file(10, 1, 2, (0..LEN).map(|at| (at % 251) as u8).collect());
+        let key = io.key_of(10);
+        let mut table = SharedMappingTable::new();
+        let baseline = crate::io_buffer::IO_MEMORY.usage().0;
+        table.track_file_mapping(1, 0, 3, &key, 10, 0, LEN, false, true, &mut io).unwrap();
+        table.inherit_process_mappings(1, 2, &mut io).unwrap();
+        assert!(crate::io_buffer::IO_MEMORY.usage().0 - baseline < IMPORT_PIECE);
+        for pid in [1, 2] { assert!(io.peek(pid, 0, LEN) == io.files[&10]); }
+
+        io.descriptor_write(10, LEN - 1, b"x");
+        table.sync_file_at_completion(2, &mut io).unwrap();
+        assert!(io.peek(2, 0, LEN) == io.files[&10]);
+
+        table.prepare_remap_mapping(2, 0, LEN + 10, &mut io).unwrap();
+        table.remap_mapping(2, 0, 4096, LEN + 10, &mut io).unwrap();
+        assert_eq!(io.peek(2, 4096 + LEN as u64 - 1, 3), b"x\0\0");
+
+        // `mprotect` gives it one.
+        table.sync_file_at_completion(1, &mut io).unwrap();
+        table.prepare_file_mappings_for_write(1, 0, 1, &mut io).unwrap();
+        table.update_mapping_protection(1, 0, 1, true);
+        io.poke(1, 7, b"w");
+        table.sync_file_at_completion(2, &mut io).unwrap();
+        assert_eq!(io.peek(2, 4096 + 7, 1), b"w");
+    }
+
     // -- lazy completions: who is compared, and when ----------------------
 
     /// Two processes mapping one kernel-owned file, as a compositor and a
@@ -8038,7 +8001,7 @@ mod shared_mapping_tests {
         let mut table = SharedMappingTable::new();
         for addr in [64u64, 128] {
             table
-                .track_kernel_file_mapping(1, addr, 3, &key, 10, 0, 8, true, true, &mut io)
+                .track_file_mapping(1, addr, 3, &key, 10, 0, 8, true, true, &mut io)
                 .unwrap();
         }
         io.poke(1, 64, b"AA");
@@ -8111,8 +8074,8 @@ mod shared_mapping_tests {
             fn handle_identity(&mut self, handle: i64, dev: u64, ino: u64) -> Option<String> {
                 self.0.handle_identity(handle, dev, ino)
             }
-            fn retain_handle(&mut self, handle: i64) -> Result<(), Errno> {
-                self.0.retain_handle(handle)
+            fn retain_file(&mut self, stat: &SharedMappingStat) -> Result<(), Errno> {
+                self.0.retain_file(stat)
             }
             fn release_handle(&mut self, handle: i64) {
                 self.0.release_handle(handle)
@@ -8188,7 +8151,8 @@ mod shared_mapping_tests {
     /// defined winner on any system), process 1 holds a second, read-only
     /// alias of its mapping, and process 4 never maps the file and reads it
     /// only through the descriptor. With the `shared-mapping-proof-verify`
-    /// feature every skipped comparison is also checked.
+    /// feature every skipped comparison is also checked. Every other round has
+    /// a file of a host directory.
     #[test]
     fn randomized_lazy_coherence_matches_a_single_memory_reference() {
         const LEN: usize = 24;
@@ -8196,9 +8160,10 @@ mod shared_mapping_tests {
         const READER: u32 = 4;
         const ALIAS: u64 = 64;
         let owner = |byte: usize| 1 + (byte as u32 % MAPPERS);
-        for seed in 1..=200u64 {
+        for seed in 1..=400u64 {
             let mut rng = ModelRng(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1);
             let mut io = MockIo::new().with_kernel_file(10, 1, 2, vec![0; LEN]);
+            if seed % 2 == 0 { io.host_files.insert(10); }
             for pid in 1..=READER {
                 io = io.with_process(pid, 128);
             }
@@ -8206,7 +8171,7 @@ mod shared_mapping_tests {
             let mut table = SharedMappingTable::new();
             for (pid, addr) in [(1u32, 0u64), (1, ALIAS), (2, 0), (3, 0)] {
                 table
-                    .track_kernel_file_mapping(pid, addr, 3, &key, 10, 0, LEN, true, true, &mut io)
+                    .track_file_mapping(pid, addr, 3, &key, 10, 0, LEN, true, true, &mut io)
                     .unwrap();
             }
             // history[byte] = (writer's clock, value) of every store, in order.
@@ -8612,15 +8577,15 @@ mod shared_mapping_tests {
         let baseline = crate::io_buffer::IO_MEMORY.usage().0;
         {
             let _limit = crate::io_buffer::test_budget(baseline);
-            assert_eq!(backing.write_range(0, b"A", true, &mut io), Err(Errno::ENOMEM));
+            assert_eq!(backing.write_range(0, b"A", &mut io), Err(Errno::ENOMEM));
             assert_eq!(backing.read_range(0, 8, &mut io), Err(Errno::ENOMEM));
             assert_eq!(&backing.pages[&0][..8], b"........");
             assert_eq!(backing.dirty_page_count(), 0);
         }
         crate::prepared_map::fail_after_allocations(0);
-        assert_eq!(backing.write_range(0, b"A", true, &mut io), Err(Errno::ENOMEM));
+        assert_eq!(backing.write_range(0, b"A", &mut io), Err(Errno::ENOMEM));
         assert_eq!(backing.read_range(0, 8, &mut io).unwrap(), b"........");
-        backing.write_range(0, b"A", true, &mut io).unwrap();
+        backing.write_range(0, b"A", &mut io).unwrap();
         assert!(crate::io_buffer::IO_MEMORY.usage().0 > baseline);
         {
             let _limit = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
@@ -8639,7 +8604,7 @@ mod shared_mapping_tests {
         let mut backing = FileBacking::new(key, 10, true, (2 * FILE_PAGE_SIZE) as u64);
         backing.observe_source_generation(&mut io);
         let mut snapshot = vec![b'.'; 2 * FILE_PAGE_SIZE];
-        backing.ensure_range_loaded(0, 2 * FILE_PAGE_SIZE, &mut io).unwrap();
+        for page in 0..2 { backing.ensure_page_loaded(page, &mut io).unwrap(); }
         let mut source = snapshot.clone();
         source[0] = b'A';
         source[FILE_PAGE_SIZE] = b'B';
@@ -8693,7 +8658,7 @@ mod shared_mapping_tests {
             assert_eq!(backing.cached_page_count(), 1);
             assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, retained);
         }
-        backing.write_range(FILE_PAGE_SIZE as u64, b"DIRTY", true, &mut io).unwrap();
+        backing.write_range(FILE_PAGE_SIZE as u64, b"DIRTY", &mut io).unwrap();
         {
             let _limit = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
             assert_eq!(backing.ensure_page_loaded(2, &mut io), Err(Errno::ENOMEM));
@@ -8708,34 +8673,12 @@ mod shared_mapping_tests {
     }
 
     #[test]
-    fn reload_refusal_retains_dirty_bytes_and_invalidates_clean_pages_without_staging() {
-        let mut io = MockIo::new().with_file(10, 1, 2, vec![b'.'; 2 * FILE_PAGE_SIZE]);
-        let mut backing = FileBacking::new(io.key_of(10), 10, true, (2 * FILE_PAGE_SIZE) as u64);
-        backing.write_range(0, b"DIRTY", true, &mut io).unwrap();
-        backing.ensure_page_loaded(1, &mut io).unwrap();
-        {
-            let _limit = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
-            crate::prepared_map::fail_after_allocations(0);
-            assert!(!backing.reload_range(0, 1u64 << 32, &mut io));
-            crate::prepared_map::fail_after_allocations(usize::MAX);
-            assert_eq!(backing.cached_page_count(), 1);
-            assert_eq!(&backing.pages[&0][..5], b"DIRTY");
-            assert_eq!(backing.dirty_page_count(), 1);
-        }
-        backing.flush_all(&mut io).unwrap();
-        assert_eq!(&io.files[&10][..5], b"DIRTY");
-        io.files.get_mut(&10).unwrap()[0] = b'N';
-        assert!(backing.reload_range(0, 1u64 << 32, &mut io));
-        assert_eq!(&backing.pages[&0][..5], b"NIRTY");
-    }
-
-    #[test]
     fn later_process_read_failure_preserves_page_publication_progress_for_retry() {
         let mut io = MockIo::new().with_process(1, 2 * FILE_PAGE_SIZE)
             .with_kernel_file(10, 1, 2, vec![b'.'; 2 * FILE_PAGE_SIZE]);
         let key = io.key_of(10);
         let mut table = SharedMappingTable::new();
-        table.track_kernel_file_mapping(1, 0, 3, &key, 10, 0,
+        table.track_file_mapping(1, 0, 3, &key, 10, 0,
             2 * FILE_PAGE_SIZE, true, true, &mut io).unwrap();
         io.poke(1, 0, b"A");
         io.poke(1, FILE_PAGE_SIZE as u64, b"B");
@@ -8757,7 +8700,7 @@ mod shared_mapping_tests {
     fn retained_mapping_snapshot_refuses_even_when_all_pages_are_already_cached() {
         let mut io = MockIo::new().with_file(10, 1, 2, vec![b'.'; 8192]);
         let mut backing = FileBacking::new(io.key_of(10), 10, true, 8192);
-        backing.ensure_range_loaded(0, 8192, &mut io).unwrap();
+        for page in 0..2 { backing.ensure_page_loaded(page, &mut io).unwrap(); }
         let retained = crate::io_buffer::IO_MEMORY.usage().0;
         {
             let _limit = crate::io_buffer::test_budget(retained);
@@ -8782,14 +8725,14 @@ mod shared_mapping_tests {
         let retained = crate::io_buffer::IO_MEMORY.usage().0;
         {
             let _limit = crate::io_buffer::test_budget(retained);
-            assert_eq!(table.prepare_kernel_file_mapping(1, 3, &key, 10, 0, 8, true, true, &mut io), Err(Errno::ENOMEM));
+            assert_eq!(table.prepare_file_mapping(1, 3, &key, 10, 0, 8, true, true, &mut io), Err(Errno::ENOMEM));
         }
         assert_eq!(io.peek(1, 0, 8), before);
         assert!(table.mapping(1, 0).is_none());
         assert!(table.file_backing(&key).is_none());
         assert_eq!(io.retained.get(&10).copied().unwrap_or(0), 0);
         assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, retained);
-        table.track_kernel_file_mapping(1, 0, 3, &key, 10, 0, 8, true, true, &mut io).unwrap();
+        table.track_file_mapping(1, 0, 3, &key, 10, 0, 8, true, true, &mut io).unwrap();
         assert_eq!(io.peek(1, 0, 8), b"filedata");
         assert_eq!(table.file_backing(&key).unwrap().ref_count, 1);
     }
@@ -8801,18 +8744,18 @@ mod shared_mapping_tests {
         let mut table = SharedMappingTable::new();
         let key = io.key_of(10);
         let baseline = crate::io_buffer::IO_MEMORY.usage().0;
-        table.prepare_kernel_file_mapping(1, 3, &key, 10, 0, 8, true, true, &mut io).unwrap();
+        table.prepare_file_mapping(1, 3, &key, 10, 0, 8, true, true, &mut io).unwrap();
         assert_eq!(table.file_backing(&key).unwrap().ref_count, 1);
         {
             let _limit = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
             crate::prepared_map::fail_after_allocations(0);
-            table.track_kernel_file_mapping(1, 0, 3, &key, 10, 0, 8, true, true, &mut io).unwrap();
+            table.commit_file_mapping(1, 0, &mut io).unwrap();
             crate::prepared_map::fail_after_allocations(usize::MAX);
         }
         table.release_all_for_process(1, false, &mut io);
         assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
-        table.prepare_kernel_file_mapping(1, 3, &key, 10, 0, 8, true, true, &mut io).unwrap();
-        table.cancel_kernel_file_mapping(&mut io);
+        table.prepare_file_mapping(1, 3, &key, 10, 0, 8, true, true, &mut io).unwrap();
+        table.cancel_file_mapping(&mut io);
         assert_eq!(io.retained[&10], 0);
         assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
     }
@@ -8823,7 +8766,7 @@ mod shared_mapping_tests {
             .with_kernel_file(10, 1, 2, b"01234567".to_vec());
         let mut table = SharedMappingTable::new();
         let key = io.key_of(10);
-        table.track_kernel_file_mapping(1, 0, 3, &key, 10, 0, 8, true, true, &mut io).unwrap();
+        table.track_file_mapping(1, 0, 3, &key, 10, 0, 8, true, true, &mut io).unwrap();
         {
             let _limit = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
             assert_eq!(table.prepare_cleanup_mappings(1, 3, 2), Err(Errno::ENOMEM));
@@ -8849,7 +8792,7 @@ mod shared_mapping_tests {
             .with_kernel_file(10, 1, 2, b"0123456789ABCDEF".to_vec());
         let mut table = SharedMappingTable::new();
         let key = io.key_of(10);
-        table.track_kernel_file_mapping(1, 0, 3, &key, 10, 0, 8, true, true, &mut io).unwrap();
+        table.track_file_mapping(1, 0, 3, &key, 10, 0, 8, true, true, &mut io).unwrap();
         {
             let _limit = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
             assert_eq!(table.prepare_remap_mapping(1, 0, 16, &mut io), Err(Errno::ENOMEM));
@@ -8880,7 +8823,7 @@ mod shared_mapping_tests {
         for index in 0..ranges {
             let addr = (16 * index) as u64;
             match kind {
-                0 => table.track_kernel_file_mapping(1, addr, 3 + index as i32,
+                0 => table.track_file_mapping(1, addr, 3 + index as i32,
                     &key, 10, 0, 8, true, true, &mut io).unwrap(),
                 1 => {
                     io.poke(1, addr, b"PARENTAL");
@@ -9049,12 +8992,12 @@ mod shared_mapping_tests {
 
     #[test]
     fn inheritance_admits_snapshots_rollback_bytes_and_nodes_before_child_publication() {
-        for cut in 0..3 {
+        for cut in 0..2 {
             let mut io = MockIo::new().with_process(1, 4096).with_process(2, 4096)
                 .with_kernel_file(10, 1, 2, b"filedata".to_vec());
             let mut table = SharedMappingTable::new();
             let key = io.key_of(10);
-            table.track_kernel_file_mapping(1, 0, 3, &key, 10, 0, 8, true, true, &mut io).unwrap();
+            table.track_file_mapping(1, 0, 3, &key, 10, 0, 8, true, true, &mut io).unwrap();
             io.poke(2, 0, b"original");
             let retained = crate::io_buffer::IO_MEMORY.usage().0;
             crate::prepared_map::fail_after_allocations(cut);
@@ -9080,7 +9023,7 @@ mod shared_mapping_tests {
             .with_kernel_file(10, 1, 2, b"filedata".to_vec());
         let mut table = SharedMappingTable::new();
         let key = io.key_of(10);
-        table.track_kernel_file_mapping(1, 0, 3, &key, 10, 0, 8, true, true, &mut io).unwrap();
+        table.track_file_mapping(1, 0, 3, &key, 10, 0, 8, true, true, &mut io).unwrap();
         io.poke(1, 0, b"X");
         {
             let _limit = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
@@ -9098,7 +9041,7 @@ mod shared_mapping_tests {
             .with_kernel_file(10, 1, 2, b"filedata".to_vec());
         let mut table = SharedMappingTable::new();
         let key = io.key_of(10);
-        table.track_kernel_file_mapping(1, 0, 3, &key, 10, 0, 8, true, true, &mut io).unwrap();
+        table.track_file_mapping(1, 0, 3, &key, 10, 0, 8, true, true, &mut io).unwrap();
         {
             let _limit = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
             table.release_all_for_process(1, true, &mut io);
@@ -9113,7 +9056,7 @@ mod shared_mapping_tests {
             .with_kernel_file(10, 1, 2, b"filedata".to_vec());
         let mut table = SharedMappingTable::new();
         let key = io.key_of(10);
-        table.track_kernel_file_mapping(1, 0, 3, &key, 10, 0, 8, true, true, &mut io).unwrap();
+        table.track_file_mapping(1, 0, 3, &key, 10, 0, 8, true, true, &mut io).unwrap();
         io.poke(1, 0, b"X");
         io.fail_write_process_at = Some(0);
         table.release_all_for_process(1, true, &mut io);
@@ -9170,34 +9113,27 @@ mod shared_mapping_tests {
     }
 
     #[test]
-    fn prepared_file_mapping_is_bound_to_its_process_address_and_source_handle() {
+    fn a_prepared_file_mapping_is_its_process_s_and_can_be_dropped_without_memory() {
         let mut io = MockIo::new().with_process(1, 4096).with_process(2, 4096)
             .with_kernel_file(10, 1, 2, b"filedata".to_vec());
         let mut table = SharedMappingTable::new();
         let key = io.key_of(10);
         let baseline = crate::io_buffer::IO_MEMORY.usage().0;
-        table.prepare_kernel_file_mapping(1, 3, &key, 10, 0, 8, true, true, &mut io).unwrap();
-        assert_eq!(table.commit_kernel_file_mapping(1, 32, &mut io), Err(Errno::EINVAL));
-        assert_eq!(table.bind_kernel_file_mapping(2, 32), Err(Errno::EINVAL));
-        table.bind_kernel_file_mapping(1, 32).unwrap();
-        assert_eq!(table.bind_kernel_file_mapping(1, 64), Err(Errno::EINVAL));
-        assert_eq!(table.commit_kernel_file_mapping(2, 32, &mut io), Err(Errno::EINVAL));
-        assert_eq!(table.track_kernel_file_mapping(1, 32, 3, &key, 11, 0, 8, true, true, &mut io), Err(Errno::EINVAL));
+        assert_eq!(table.commit_file_mapping(1, 32, &mut io), Err(Errno::EINVAL));
+        table.prepare_file_mapping(1, 3, &key, 10, 0, 8, true, true, &mut io).unwrap();
+        assert_eq!(table.commit_file_mapping(2, 32, &mut io), Err(Errno::EINVAL));
         assert_eq!(io.peek(1, 32, 8), [0; 8]);
         assert_eq!(io.retained[&10], 1);
-        table.cancel_kernel_file_mapping_in_range(2, 32, 8, &mut io);
-        table.cancel_kernel_file_mapping_in_range(1, 32, 7, &mut io);
-        assert!(table.prepared_kernel_file_mapping(1, 32).is_some());
         {
             let _limit = crate::io_buffer::test_budget(crate::io_buffer::IO_MEMORY.usage().0);
             crate::prepared_map::fail_after_allocations(0);
-            table.cancel_kernel_file_mapping_in_range(1, 0, 4096, &mut io);
+            table.cancel_file_mapping(&mut io);
             crate::prepared_map::fail_after_allocations(usize::MAX);
         }
         assert_eq!(io.retained[&10], 0);
         assert!(table.pending_file_mapping.is_none());
         assert_eq!(crate::io_buffer::IO_MEMORY.usage().0, baseline);
-        table.track_kernel_file_mapping(1, 32, 3, &key, 10, 0, 8, true, true, &mut io).unwrap();
+        table.track_file_mapping(1, 32, 3, &key, 10, 0, 8, true, true, &mut io).unwrap();
         assert_eq!(io.peek(1, 32, 8), b"filedata");
     }
 
@@ -9228,8 +9164,8 @@ mod shared_mapping_tests {
         let key = io.key_of(10);
         let mut backing = FileBacking::new(key, 10, true, 8);
         backing.observe_source_generation(&mut io);
-        backing.write_range(0, b"A", true, &mut io).unwrap();
-        backing.write_range(6, b"Z", true, &mut io).unwrap();
+        backing.write_range(0, b"A", &mut io).unwrap();
+        backing.write_range(6, b"Z", &mut io).unwrap();
         io.files.get_mut(&10).unwrap().truncate(2);
         *io.generations.get_mut(&10).unwrap() += 1;
         backing.reconcile_source(&mut io);
@@ -9288,7 +9224,7 @@ mod shared_mapping_tests {
                 let mut io = MockIo::new().with_kernel_file(handle, 95, 9123, b"........".to_vec());
                 let key = io.key_of(handle);
                 let mut backing = FileBacking::new(key.clone(), handle, true, 8);
-                backing.write_range(6, b"Z", true, &mut io).unwrap();
+                backing.write_range(6, b"Z", &mut io).unwrap();
                 unsafe { global_shared_mapping_table() }.file_backings.insert(key.clone(), backing);
                 if open_truncate {
                     let extra = if scratch { crate::tmpfs::open(path, O_TRUNC | O_RDWR, 0o600, 0, 0).unwrap() }
@@ -9376,7 +9312,7 @@ mod shared_mapping_tests {
         let mut table = SharedMappingTable::new();
         let stat = io.stat_of(10);
         let backing = table.get_or_create_file_backing(&key, &stat, true, &mut io).unwrap();
-        backing.write_range(0, b"DD", true, &mut io).unwrap();
+        backing.write_range(0, b"DD", &mut io).unwrap();
         io.descriptor_write(10, page, b"ee");
 
         let backing = table.file_backing_mut(&key).unwrap();
@@ -9480,7 +9416,7 @@ mod shared_mapping_tests {
         let key = io.key_of(10);
         let mut table = SharedMappingTable::new();
         table
-            .track_kernel_file_mapping(1, 0, 3, &key, 10, 0, 8, true, true, io)
+            .track_file_mapping(1, 0, 3, &key, 10, 0, 8, true, true, io)
             .unwrap();
         table
     }
@@ -9494,7 +9430,6 @@ mod shared_mapping_tests {
         io.poke(1, 0, b"AAAA");
         table.sync_file_from_process(1, false, &mut io).unwrap();
         assert_eq!(io.files[&10], b"........".to_vec(), "a sole observer defers");
-        assert!(table.is_fenced_handle(10));
         table.fence_handle(10, &mut io).unwrap();
         assert_eq!(io.files[&10], b"AAAA....".to_vec(), "the fence published it");
         assert_eq!(table.file_backing(&io.key_of(10)).unwrap().cached_page_count(), 0);
@@ -9536,11 +9471,23 @@ mod shared_mapping_tests {
     }
 
     #[test]
+    fn only_files_of_the_kernel_keep_calls_out_of_a_programs_own_worker() {
+        let mut io = kernel_file_io();
+        let mut table = SharedMappingTable::new();
+        assert!(!table.has_kernel_file_backings());
+        for (handle, kernel) in [(12, false), (7, false), (-9, true), (15, true)] {
+            io.files.insert(handle, vec![0; 8]);
+            let stat = SharedMappingStat { dev: 0, ino: 0, size: 8, mode: 0o100600, host_handle: Some(handle) };
+            table.get_or_create_file_backing(&format!("file {handle}"), &stat, true, &mut io).unwrap();
+            assert_eq!(table.has_kernel_file_backings(), kernel, "{handle}");
+        }
+    }
+
+    #[test]
     fn a_handle_nothing_maps_needs_no_fence() {
         let mut io = kernel_file_io();
         let mut table = sole_kernel_mapping(&mut io);
         let reads = io.reads_of(1);
-        assert!(!table.is_fenced_handle(99));
         table.fence_handle(99, &mut io).unwrap();
         assert_eq!(io.reads_of(1), reads);
     }
@@ -9567,7 +9514,7 @@ mod shared_mapping_tests {
         let mut table = sole_kernel_mapping(&mut io);
         let other = io.key_of(11);
         table
-            .track_kernel_file_mapping(2, 0, 4, &other, 11, 0, 8, true, true, &mut io)
+            .track_file_mapping(2, 0, 4, &other, 11, 0, 8, true, true, &mut io)
             .unwrap();
         io.poke(1, 0, b"A");
         io.poke(2, 0, b"B");
@@ -9617,6 +9564,9 @@ mod shared_mapping_tests {
         assert_eq!(descriptor_fence_for(S::Open as u32, &args(0, rdwr, 0)), DescriptorFence::None);
         assert_eq!(descriptor_fence_for(S::Openat as u32, &args(-100, 0, trunc)), DescriptorFence::AllMappedFiles);
         assert_eq!(descriptor_fence_for(S::Openat as u32, &args(-100, 0, rdwr)), DescriptorFence::None);
+        let version = wasm_posix_shared::fcntl_cmd::F_KANDELO_FILE_VERSION;
+        assert_eq!(descriptor_fence_for(S::Fcntl as u32, &args(3, version as i64, 0)), one(3));
+        assert_eq!(descriptor_fence_for(S::Fcntl as u32, &args(3, 1, 0)), DescriptorFence::None);
         for nr in [S::Fstat as u32, S::Close as u32, S::Seek as u32] {
             assert_eq!(descriptor_fence_for(nr, &args(3, 0, 0)), DescriptorFence::None);
         }
@@ -9640,7 +9590,7 @@ mod shared_mapping_tests {
         // touched, right after the join reads its memory.
         io.store_after_read = Some((2, 7, b"Z".to_vec()));
         table
-            .track_kernel_file_mapping(3, 0, 3, &key, 10, 0, 8, true, true, &mut io)
+            .track_file_mapping(3, 0, 3, &key, 10, 0, 8, true, true, &mut io)
             .unwrap();
         assert_eq!(io.peek(2, 0, 8), b".......Z".to_vec(), "process 2's store survives");
         assert_eq!(io.peek(3, 0, 8), b"AAAA....".to_vec(), "the newcomer starts current");
@@ -9864,7 +9814,7 @@ mod shared_mapping_tests {
         let key = io.key_of(10);
         let mut table = file_table_with_two_observers(&mut io, &key);
 
-        assert_eq!(table.prepare_file_mappings_for_write(1, 0, 8), Ok(()));
+        assert_eq!(table.prepare_file_mappings_for_write(1, 0, 8, &mut io), Ok(()));
         table
             .mappings
             .get_mut(&1)
@@ -9873,7 +9823,7 @@ mod shared_mapping_tests {
             .unwrap()
             .write_allowed = false;
         assert_eq!(
-            table.prepare_file_mappings_for_write(1, 0, 8),
+            table.prepare_file_mappings_for_write(1, 0, 8, &mut io),
             Err(Errno::EACCES)
         );
     }
@@ -10689,203 +10639,6 @@ mod shared_mapping_tests {
         assert!(table.sysv_mapping(1, 8).is_none());
         assert!(table.mapping(1, 0).is_none());
         assert!(table.file_backing(&key).is_some());
-    }
-
-    #[test]
-    fn a_boundary_sync_is_a_no_op_for_a_process_with_no_shared_state() {
-        let mut io = MockIo::new().with_process(1, 64);
-        let mut table = SharedMappingTable::new();
-        assert!(table.is_empty());
-        table.synchronize_for_boundary(1, &mut io).unwrap();
-    }
-
-    // -- reconciling a file written through its descriptor -----------------
-
-    fn single_file_backing(io: &mut MockIo, key: &str) -> SharedMappingTable {
-        let mut table = SharedMappingTable::new();
-        let stat = io.stat_of(10);
-        let backing = table.get_or_create_file_backing(key, &stat, true, io).unwrap();
-        backing.ref_count += 1;
-        table
-    }
-
-    #[test]
-    fn a_reload_re_reads_resident_pages_after_a_write_through_the_descriptor() {
-        let mut io = MockIo::new().with_file(10, 1, 2, b"BEFORE..".to_vec());
-        let key = io.key_of(10);
-        let mut table = single_file_backing(&mut io, &key);
-
-        let seen = table
-            .file_backing_mut(&key)
-            .unwrap()
-            .read_range(0, 8, &mut io)
-            .unwrap();
-        assert_eq!(seen, b"BEFORE..".to_vec());
-        let before = table.file_backing(&key).unwrap().version;
-
-        // Something writes the file through its descriptor.
-        io.files.insert(10, b"AFTER...".to_vec());
-        assert!(table.reload_backing(&key, None, &mut io));
-
-        let seen = table
-            .file_backing_mut(&key)
-            .unwrap()
-            .read_range(0, 8, &mut io)
-            .unwrap();
-        assert_eq!(seen, b"AFTER...".to_vec(), "the cache followed the file");
-        assert!(
-            table.file_backing(&key).unwrap().version > before,
-            "mapped snapshots are stale and must re-import"
-        );
-    }
-
-    #[test]
-    fn a_reload_with_an_exact_size_trusts_the_length_the_syscall_set() {
-        let mut io = MockIo::new().with_file(10, 1, 2, b"ABCDEFGH".to_vec());
-        let key = io.key_of(10);
-        let mut table = single_file_backing(&mut io, &key);
-        table
-            .file_backing_mut(&key)
-            .unwrap()
-            .read_range(0, 8, &mut io)
-            .unwrap();
-
-        // ftruncate(fd, 4): the tail is gone and must now read as zero.
-        io.files.insert(10, b"ABCD".to_vec());
-        assert!(table.reload_backing(&key, Some(4), &mut io));
-
-        let seen = table
-            .file_backing_mut(&key)
-            .unwrap()
-            .read_range(0, 8, &mut io)
-            .unwrap();
-        assert_eq!(seen, b"ABCD\0\0\0\0".to_vec(), "past EOF reads as zero");
-        assert_eq!(table.file_backing(&key).unwrap().size, 4);
-    }
-
-    #[test]
-    fn a_reload_marks_snapshots_stale_even_with_no_page_resident() {
-        let mut io = MockIo::new().with_file(10, 1, 2, b"ABCDEFGH".to_vec());
-        let key = io.key_of(10);
-        let mut table = single_file_backing(&mut io, &key);
-        assert_eq!(table.file_backing(&key).unwrap().cached_page_count(), 0);
-        let before = table.file_backing(&key).unwrap().version;
-
-        assert!(table.reload_backing(&key, None, &mut io));
-        assert!(
-            table.file_backing(&key).unwrap().version > before,
-            "it is the version bump, not the eviction, that forces a re-import"
-        );
-    }
-
-    #[test]
-    fn applying_a_positioned_write_does_not_mark_the_page_for_writeback() {
-        let mut io = MockIo::new().with_file(10, 1, 2, b"........".to_vec());
-        let key = io.key_of(10);
-        let mut table = single_file_backing(&mut io, &key);
-        table
-            .file_backing_mut(&key)
-            .unwrap()
-            .read_range(0, 8, &mut io)
-            .unwrap();
-
-        // pwrite(fd, "WXYZ", 4, 2) has already reached the file.
-        io.files.insert(10, b"..WXYZ..".to_vec());
-        table.apply_written_bytes(&key, 2, b"WXYZ", &mut io);
-
-        let seen = table
-            .file_backing_mut(&key)
-            .unwrap()
-            .read_range(0, 8, &mut io)
-            .unwrap();
-        assert_eq!(seen, b"..WXYZ..".to_vec(), "the cache took the written bytes");
-        assert_eq!(
-            table.file_backing(&key).unwrap().dirty_page_count(),
-            0,
-            "the file already has them; a second writeback could clobber a peer"
-        );
-    }
-
-    #[test]
-    fn a_reload_that_cannot_read_the_file_drops_the_stale_pages() {
-        let mut io = MockIo::new().with_file(10, 1, 2, b"ABCDEFGH".to_vec());
-        let key = io.key_of(10);
-        let mut table = single_file_backing(&mut io, &key);
-        table
-            .file_backing_mut(&key)
-            .unwrap()
-            .read_range(0, 8, &mut io)
-            .unwrap();
-        assert_eq!(table.file_backing(&key).unwrap().cached_page_count(), 1);
-
-        io.files.remove(&10);
-        assert!(
-            !table.reload_backing(&key, None, &mut io),
-            "a failed reload is reported, not swallowed"
-        );
-        assert_eq!(
-            table.file_backing(&key).unwrap().cached_page_count(),
-            0,
-            "no page keeps bytes the file may no longer have"
-        );
-    }
-
-    #[test]
-    fn flushing_an_unreferenced_backing_persists_it_and_then_drops_it() {
-        let mut io = MockIo::new().with_file(10, 1, 2, b"........".to_vec());
-        let key = io.key_of(10);
-        let mut table = SharedMappingTable::new();
-        let stat = io.stat_of(10);
-        {
-            let backing = table
-                .get_or_create_file_backing(&key, &stat, true, &mut io)
-                .unwrap();
-            assert_eq!(backing.ref_count, 0, "no mapping ever took a reference");
-        }
-        table
-            .file_backing_mut(&key)
-            .unwrap()
-            .write_range(0, b"DIRTY", true, &mut io)
-            .unwrap();
-
-        assert!(table.flush_backing(&key, &mut io).unwrap());
-        assert_eq!(io.files[&10], b"DIRTY...".to_vec(), "dirty bytes reached the file");
-        assert!(table.file_backing(&key).is_none(), "and the backing was dropped");
-    }
-
-    #[test]
-    fn a_ranged_reload_leaves_pages_outside_the_written_range_alone() {
-        let big = alloc::vec![b'A'; FILE_PAGE_SIZE * 2];
-        let mut io = MockIo::new().with_file(10, 1, 2, big);
-        let key = io.key_of(10);
-        let mut table = single_file_backing(&mut io, &key);
-        table
-            .file_backing_mut(&key)
-            .unwrap()
-            .ensure_range_loaded(0, FILE_PAGE_SIZE * 2, &mut io)
-            .unwrap();
-        assert_eq!(table.file_backing(&key).unwrap().cached_page_count(), 2);
-
-        // A write lands entirely in page 1.
-        let mut updated = alloc::vec![b'A'; FILE_PAGE_SIZE * 2];
-        updated[FILE_PAGE_SIZE] = b'Z';
-        io.files.insert(10, updated);
-        assert!(table
-            .file_backing_mut(&key)
-            .unwrap()
-            .reload_range(FILE_PAGE_SIZE as u64, 1, &mut io));
-
-        let page1 = table
-            .file_backing_mut(&key)
-            .unwrap()
-            .read_range(FILE_PAGE_SIZE as u64, 1, &mut io)
-            .unwrap();
-        assert_eq!(page1, alloc::vec![b'Z'], "the named page was re-read");
-        assert_eq!(
-            table.file_backing(&key).unwrap().cached_page_count(),
-            2,
-            "page 0 stayed resident rather than being swept out"
-        );
     }
 
     // -- whole-lifecycle drives over a NON-EMPTY mixed table ---------------

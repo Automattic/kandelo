@@ -92,7 +92,6 @@ function createConnectHarness(
     completeChannel,
     completeChannelRaw: vi.fn(),
     relistenChannel: vi.fn(),
-    synchronizeSharedMemoryForBoundary: vi.fn(),
   });
   const [channel] =
     worker.testAuthority.replaceProcessRegistrationForLifecycleTest({

@@ -36,7 +36,6 @@ function workerHarness(
   const completeChannelRaw = vi.fn();
   const completeChannel = vi.fn();
   const relistenChannel = vi.fn();
-  const synchronizeSharedMemoryForBoundary = vi.fn();
   const kernelHandle = vi.fn();
   const kernelExports: Record<string, unknown> = {
     kernel_dequeue_signal: () => 0,
@@ -58,7 +57,6 @@ function workerHarness(
     completeChannel,
     completeChannelRaw,
     relistenChannel,
-    synchronizeSharedMemoryForBoundary,
   });
   const [processChannel] =
     worker.testAuthority.replaceProcessRegistrationForLifecycleTest({
@@ -75,7 +73,6 @@ function workerHarness(
     memory,
     processChannel,
     relistenChannel,
-    synchronizeSharedMemoryForBoundary,
     worker,
   };
 }
@@ -152,7 +149,6 @@ describe("handwritten host process-pointer width checks", () => {
       h.processChannel,
     );
 
-    expect(h.synchronizeSharedMemoryForBoundary).not.toHaveBeenCalled();
     expect(h.kernelHandle).not.toHaveBeenCalled();
     expect(h.completeChannelRaw).toHaveBeenCalledWith(
       h.processChannel,
@@ -176,7 +172,6 @@ describe("handwritten host process-pointer width checks", () => {
       h.processChannel,
     );
 
-    expect(h.synchronizeSharedMemoryForBoundary).not.toHaveBeenCalled();
     expect(h.kernelHandle).not.toHaveBeenCalled();
     expect(h.completeChannelRaw).toHaveBeenCalledWith(
       h.processChannel,

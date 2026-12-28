@@ -78,7 +78,7 @@ function harness(width: 4 | 8, cleanupResult: {
     const fatal = vi.fn(), worker: any = createCentralizedKernelWorkerTestDouble({ callbacks: { onKernelFatal: fatal } });
     installKernelWorkerTestScratch(worker, kernelMemory, 4096, width, { kernelExports: exports, kernelExportNames: Object.keys(exports) });
     const relisten = vi.fn();
-    worker.testAuthority.configureScratchBoundaryHooksForTest({ relistenChannel: relisten, synchronizeSharedMemoryForBoundary: vi.fn() });
+    worker.testAuthority.configureScratchBoundaryHooksForTest({ relistenChannel: relisten });
     const channel = worker.testAuthority.replaceProcessRegistrationForLifecycleTest({ pid, memory, channelOffsets: includeExecCaller ? [offset, 3 * 65536] : [offset], pointerWidth: width })[0];
     const view = new DataView(memory.buffer, offset);
     // Publication's canonical relisten hook counts actual logical completions;

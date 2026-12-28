@@ -2168,11 +2168,10 @@ separate, unfinished work.
    transition. The host reports the errno of any failure here. The kernel then
    gives up the retained target and its request, and the caller gets the errno
    in the old image.
-5. Last before the commit, the host publishes and flushes writable tracked
-   mappings. A failed flush leaves the old mapping trackers and SysV
-   attachments in place. Tracked shared mappings retain a lifetime-stable host
-   handle independent of the guest fd, so closing that fd does not prevent
-   writeback.
+5. Last before the commit, the kernel publishes what the process stored to
+   shared mappings, and writes it to their files. If that fails, the old image
+   keeps its mappings and SysV attachments. A mapping keeps its file open by
+   itself, so closing the guest's descriptor does not prevent the writes.
 6. The kernel commits the program unless the caller or its process ended
    meanwhile, or another thread's exec came first. It consumes the target,
    revalidates the final retained target's exact handle, byte length, bytes,
@@ -2919,10 +2918,10 @@ Different processes have different WebAssembly memories, so a pointer store in
 one process cannot immediately mutate another process's linear memory. Kandelo
 coordinates anonymous `MAP_SHARED`, SysV SHM attachments, and regular-file
 `MAP_SHARED` mappings at guest-to-kernel syscall boundaries. For each mapping,
-the owner of the bytes compares process memory with the snapshot that process
+the kernel compares process memory with the snapshot that process
 last observed, merges only changed byte runs into one authoritative backing,
 and then imports peer updates into every stale alias in the calling process.
-For files the kernel owns, the comparison happens when the mapping can be
+For files, the comparison happens when the mapping can be
 observed rather than at every boundary of its own process; see below.
 Fork force-publishes the parent before the child inherits the same backing;
 `exec`, exit, crash, `munmap`, `mremap`, and `MAP_FIXED` update backing
@@ -2937,22 +2936,36 @@ before the transaction releases its temporary custody. These two owners must
 stay distinct: a child that fits its retained allowance must not be refused
 solely because rollback bytes compete for the same live credit.
 
-Who keeps a mapping coherent follows who owns its bytes. The host keeps
-files on host-mounted directories
-(`host/src/kernel-worker.ts`). The kernel keeps anonymous regions, SysV
-segments and every file it owns — the rootfs, the tmpfs scratch mounts
-including `/dev/shm`, and memfds — in `SharedMappingTable` (`crates/runtime-core/src/memory.rs`),
-which the host drives through `kernel_shared_mapping_*` entry points at the
-same points it publishes its own mappings: after `mmap`, at `msync`,
-`munmap`, `mremap` and `mprotect`, at the syscall boundaries of a process
-that holds such a mapping, across `fork`, and at `exec` and teardown. The
-bytes of an anonymous region and each process's snapshot of it count against
-the kernel's I/O budget, so `mmap` of a region that does not fit fails with
-`ENOMEM`. A
-kernel-owned file needs neither a retained host handle nor a per-syscall
-cache policy: the kernel pins the inode for its mappings, observes
-descriptor writes through a content generation its filesystem advances on
-every write and truncation, and writes each publication through to the file.
+The kernel keeps all of it in `SharedMappingTable`
+(`crates/runtime-core/src/memory.rs`): anonymous regions, SysV segments, the
+files it owns (the rootfs, the tmpfs scratch mounts including `/dev/shm`, and
+memfds) and files in a directory of the host. Hosts have no part in it beyond
+copying bytes and reading and writing files at a position. `mmap`, `munmap`,
+`mremap`, `mprotect` and `msync` do their part within the call
+(`crates/kernel/src/wasm_api/mapping_calls.rs`). So do `fork`, `exec` and the
+end of a process, and the kernel publishes at the start of every channel call
+of a process that shares something. When the host has written the output of a
+call, it names the process to `kernel_settle_wakeup_events`, which exchanges
+what the process shares before it wakes anybody
+(`crates/kernel/src/wasm_api/shared_memory.rs`). A fork child gets its parent's
+mappings through `kernel_shared_mapping_inherit`, once its memory is there.
+
+The bytes of an anonymous region, and the snapshot of each mapping that can be
+written to, count against the kernel's I/O budget, so `mmap` of one that does
+not fit fails with `ENOMEM`. A file mapped for reading only has no snapshot
+until `mprotect` lets the process write to it, so its size is not limited that
+way.
+
+A file needs no cache policy for each system call: the kernel keeps the file
+for its mappings, and a content generation advances on every write and
+truncation that a guest makes through a descriptor. For its own files the
+kernel pins the inode and writes each publication through to the file. For a
+file in a host directory it counts a reference to the host handle, identifies
+the file by device and inode, and keeps dirty pages until something asks for
+them (`msync`, `munmap`, exec, exit, or descriptor I/O on the file), because
+each read and write is a call to the host. Programs outside Kandelo can also use
+such a file; see
+[Host files that outside programs use too](#host-files-that-outside-programs-use-too).
 Pending file-mapping writeback tracks dirty bytes within each cached page,
 not just a dirty-page flag. Successful short-write prefixes retire immediately;
 retry writes only the remaining dirty runs, preserving later descriptor writes
@@ -3038,7 +3051,7 @@ pending bytes without allocating teardown or page-selection cohorts.
 
 The other direction, mapped stores reaching descriptor I/O, needs a fence.
 A process's stores sit in its own linear memory until something publishes
-them, so before any syscall reads or writes a kernel-owned file's content
+them, so before any syscall reads or writes a mapped file's content
 the kernel *pulls* every writable mapping of that file: it compares each
 process's bytes with its snapshot and merges the changed runs into the
 file, without writing any process's memory. The pull is publish-only on
@@ -3057,10 +3070,8 @@ than descriptor (`truncate`, an `O_TRUNC` open, an exec or spawn target, and
 the host's `kernel_rootfs_read_file`, `kernel_rootfs_inspect_read_file`,
 `kernel_rootfs_write_file` and filesystem exports) fence every mapped file
 instead of resolving the path before dispatch; nothing is done when no
-kernel-owned file is mapped. `host/test/descriptor-fence-contract.test.ts`
-keeps the classifier's list in step with the host's own list for
-host-mounted files. A publication the file refuses fails the descriptor
-operation with `EIO`, as the host's `flushSharedBackingForFd` does. Without
+file is mapped. A publication the file refuses fails the descriptor
+operation with its error. Without
 the fence a sole writer's store was invisible to `read()` until `msync`,
 `munmap`, `exec` or exit, and a later `pwrite` or `ftruncate` could be
 overwritten by that store when it was finally published.
@@ -3095,15 +3106,13 @@ comparison is skipped. Host writes into guest memory are covered: a
 completion's output bytes, and anything a host-handled syscall stores
 directly into guest buffers, land before the completion is materialized,
 which changes the epoch even while a stopped process's completion stays
-parked; refreshes of host-owned shared mappings and DRI buffer bindings
-write only those mappings' own address ranges, and an address range
-belongs to one mapping at a time (`MAP_FIXED` replaces by unmapping first).
+parked.
 A kernel built with the `shared-mapping-proof-verify` cargo feature
 compares anyway, traps on a contradicted proof, and counts confirmed
 proofs in the diagnostic export `kernel_shared_mapping_proofs_verified`.
 
-When a kernel-owned file refuses a mapping's bytes (for example a full
-tmpfs), the loss is real data the program believed it stored, so it is
+When a file refuses a mapping's bytes (for example on a full
+tmpfs or host disk), the loss is real data the program believed it stored, so it is
 never quiet. The dirty pages stay on the backing for a later attempt, the
 loss is recorded in `/proc/kandelo/writeback_losses`, and it is reported to
 the program the way Linux reports a writeback error (errseq): once to every
@@ -3117,35 +3126,20 @@ without its memory length, can only come from Kandelo's own bookkeeping,
 never from a file or a program, so they are fatal kernel faults
 (`writeback_loss::shared_mapping_fault`): continuing would free a file under
 a live mapping, leak it, or silently skip a process's `MAP_SHARED`
-coherence. Mappings of host-mounted files are kept by the host
-(`host/src/kernel-worker.ts`) and report a failed writeback the same way, on
-Node and in the browser: the host marks every mapping of the file (its next
-`msync` answers `EIO` once) and calls `kernel_report_host_mapping_writeback_error`,
-which records the loss and marks the file's open descriptions, identified by
-`host_fstat` device and inode as for locks
-(`writeback_loss::note_host_file_writeback_error`). A descriptor whose own
-syscall already fails with `EIO` because of that writeback is not told twice.
+coherence. The descriptions of a file in a host directory are found by its
+device and inode, as for locks. A descriptor whose own syscall already fails
+because of that writeback is not told twice.
 
-A failed kernel-owned synchronization is not successful boundary completion.
-Entry failure prevents syscall dispatch and follows the existing recoverable
-`EIO` completion path. If synchronization fails after completion output bytes
-were applied, those effects remain visible and the channel reports `EIO`;
-there is no rollback or syscall replay. Raw error completion makes one contained
-synchronization retry, whose ordinary failure is caught before publication.
+A failed synchronization is not successful boundary completion. At the start
+of a call it prevents the dispatch, and the call fails with `EIO`. If it
+fails after completion output bytes were applied, those effects remain visible
+and the channel reports `EIO`; there is no rollback or syscall replay.
 
-Host-file mappings add a stable identity and retain the
-original fd's host handle for the mapping lifetime. Identity is derived and
-revalidated through that live handle, never by reopening its remembered path.
-It is the device and inode the host reports, so hard links and one directory
-mounted at two paths alias correctly.
-Dirty mapped data is published before
-direct file reads or writes and before a private mapping takes its snapshot;
-successful direct writes, truncation, allocation, splice, and copy operations
-invalidate or refresh mapped cache pages. `msync`, replacement, unmap, exec,
-and process teardown persist dirty pages through the stable handle, including
-after the original guest fd is closed or its pathname is unlinked or renamed.
+A file in a host directory needs a stable identity. It is the device and inode
+the host reports for the live handle, never derived by reopening a remembered
+path, so hard links and one directory mounted at two paths alias correctly.
 
-Kernel-owned file mappings are *pulled lazily*. A compositor maps each
+File mappings are *pulled lazily*. A compositor maps each
 client's `wl_shm` pool `PROT_READ|PROT_WRITE`, and comparing every
 writable mapping at both boundaries of every syscall cost labwc and sway
 with one 4 MiB SFWBar pool about 3,000 whole-pool comparisons a second
@@ -3181,32 +3175,65 @@ compositor nothing, and a client's pool is compared at most once for each
 time the client ran guest code. A kernel built with the
 `shared-mapping-proof-verify` feature keeps comparing and traps if any
 proof is contradicted; it is the evidence that every epoch event is
-accounted for, run over the mapping tests and a desktop session. The host
-passes `force = 3` (`ENTRY`) to `kernel_shared_mapping_sync_process` at an
-entry, which does SysV work only, and `0` (`COMPLETION`) at a completion;
-the retired `2` is read as a completion. Host-owned mappings (anonymous
-`MAP_SHARED`, host-mounted files) and SysV attachments keep comparing at
-both boundaries.
+accounted for, run over the mapping tests and a desktop session. Anonymous
+regions and SysV attachments keep comparing at both boundaries.
 
 This is syscall-boundary coherence, not shared physical memory. A process that
 only performs direct loads/stores does not import peer changes until one of its
-syscalls completes; for kernel-owned files its own stores reach a peer at the
-peer's next completion without a syscall of its own, and for host-owned
-mappings and SysV attachments only at its next syscall. Raw futex waits and
+syscalls completes; for files its own stores reach a peer at the
+peer's next completion without a syscall of its own, and for anonymous regions
+and SysV attachments only at its next syscall. Raw futex waits and
 wakes use process-local keys, including inside shared-memory groups. Lock-free
 C11 atomics on memory shared across processes require coherent shared pages
 inside a shared-memory group. In-kernel memfd shared mappings converge the same
 way, backed by the memfd's kernel pages. File mappings on any backend that
 cannot provide stable identity return `ENOTSUP`; `MAP_PRIVATE` is unaffected.
 File bytes past the current EOF are zero-filled or discarded on refresh/writeback rather than
-raising Linux's `SIGBUS`, and writes made outside Kandelo's file syscall paths
-are not detected. Large wasm32 snapshot comparisons use safe eight-byte chunks and an exact
-byte tail; native and smaller comparisons retain slice equality. Host changed-run
-merging can skip equal aligned words, but still publishes only individually
-changed bytes. These comparisons do not add dirty-store tracking or omit any
+raising Linux's `SIGBUS`. Large wasm32 snapshot comparisons use safe eight-byte chunks and an exact
+byte tail; native and smaller comparisons retain slice equality. These comparisons do not add dirty-store tracking or omit any
 publication boundary, alias or final writer. The boundary scans are on the
 syscall hot path; no application performance claim is made without before/after
 Node and browser benchmarks.
+
+#### Host files that outside programs use too
+
+**A shared mapping does not notice when a program outside Kandelo changes the
+file.** This concerns files in a mounted host directory (`extraMounts` on
+Node.js, `--mount` of the Wasmtime runner; browsers have none). "Outside" is any
+program that does not run in this machine: an editor or a build tool on the
+host, and also another Kandelo machine that mounts the same directory.
+
+After an outside program has changed such a file:
+
+| What the guest does | What it gets |
+|---|---|
+| reads an existing `MAP_SHARED` mapping | the old bytes, also after `msync()` |
+| `read()`, `pread()`, `fstat()` | the file as it is now |
+| maps the file again | the file as it is now; older mappings keep the old bytes |
+| writes the file with `write()`, or changes its size | all its mappings are read again, with the outside changes |
+| stores through a mapping | only the bytes it stored are written. If both sides changed the same byte, the last write stays |
+| stores past an end that the outside program moved | the size at the moment of writing counts: what lies behind the end is dropped, and the file does not grow |
+
+In the other direction, an outside program sees what a guest stored through a
+mapping only once Kandelo writes it: at `msync()`, `munmap()`, exec, exit, or
+descriptor I/O on the file by any guest program. Stopping a program or shutting
+down the machine writes it too. If the host process itself is killed or
+crashes, stores that were not written yet are lost.
+
+A guest that must see outside changes should use `read()`, or unmap the file
+and map it again. File locks do not help, because locks of a machine are not
+visible outside it. So do not let guest and outside programs use the same
+SQLite database, or another file that both map and lock, at the same time.
+
+On most systems all mappings of a file are the same memory, and a change shows
+at once. Here each process has its own memory, so Kandelo must copy, and it
+would first have to learn of the change. It could ask the host for the file's
+time and size at every system call, but that costs a host call each time, and
+file times are too coarse to tell two quick changes apart.
+
+`a_host_file_gets_mapped_stores_when_something_asks_for_them` and
+`mapped_stores_go_by_the_size_the_host_file_has_now` in
+`crates/runtime-core/src/memory.rs` test the outside changes that are handled.
 
 Libc routes process-shared semaphores, mutexes, conditions, rwlocks,
 barriers and spin locks through `kandelo.psync.v1` in both memory models.
@@ -3223,7 +3250,7 @@ fallback is keyed to the address space, including a vfork loan. Grouped
 addresses are resolved through the member's mapping metadata. Each
 acquire and release crosses the ordinary memory boundary. The releaser's
 stores are visible when the acquirer returns, including when completion
-pulls bytes lazily from a releaser's kernel-owned file mapping.
+pulls bytes lazily from a releaser's file mapping.
 
 The table admits entries fallibly up to a fixed limit. State ends on
 explicit destruction or at the end of its backing object's lifetime.
@@ -4830,7 +4857,9 @@ with a symlink or a special file is refused, and guest changes are never
 written back. Before it loads the image, the host gives the kernel each mount
 point and a handle for its directory (`kernel_rootfs_set_foreign_mount_roots`).
 The kernel refuses a mount point that is not a canonical absolute path, is
-given twice, or that a scratch mount would hide.
+given twice, or that a scratch mount would hide. Programs of the host may use
+a directory of `extraMounts` at the same time, with
+[one limit for mapped files](#host-files-that-outside-programs-use-too).
 When a foreign mount supplies a child of a rootfs directory, guest
 directory reads and host namespace inspection expose its name even if the
 image has no entry at that mount point.

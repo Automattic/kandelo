@@ -643,10 +643,6 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     launch.fresh = group === 0
       ? await this.#makeMemory(pid, operation, program.layout, program.argv)
       : await this.#makePlace(pid, target, group, first?.limits);
-    if (first || parentPid !== undefined) return;
-    // Last, because the other threads of the old image run on.
-    const published = await retryKernelEntryResult(() => kernel.prepareAddressSpaceForExec(pid));
-    if (published < 0) throw new PreparedExecTargetError("the old image cannot give up its memory", -published);
   }
 
   /** The kernel committed the program, and its parent knows of it. What goes
@@ -750,18 +746,17 @@ export class ProgramLauncher<Image extends LaunchedImage> {
    * message of theirs can arrive before this runs, so it must not yield before
    * they are marked.
    */
-  #retireOldImage(pid: number, old: Image): { secureExec: boolean; mainLeaves: boolean; detached: boolean } {
+  #retireOldImage(pid: number, old: Image): { secureExec: boolean; mainLeaves: boolean } {
     const host = this.#host, kernel = this.#kernel;
     host.timers.clear(pid, old);
     // An error of the discarded image must not end its replacement.
     this.#ignoreWorkersOf(pid, old);
     const space = addressSpaceOf(old);
-    const { secureExec, retiredChannelOffsets, addressSpaceResult } =
-      kernel.takeCommittedExecTransition(pid, space);
+    const { secureExec, retiredChannelOffsets } = kernel.takeCommittedExecTransition(pid, space);
     if (!kernel.prepareProcessForExec(pid, space)) throw new Error(`Exec pid ${pid} changed generation during commit`);
     // Its group tells every Worker of a program that runs in one.
     const mainLeaves = old.space !== undefined || retiredChannelOffsets.has(old.channelOffset);
-    return { secureExec, mainLeaves, detached: addressSpaceResult >= 0 };
+    return { secureExec, mainLeaves };
   }
 
   #ignoreWorkersOf(pid: number, image: Image): void {
@@ -792,8 +787,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     let prepared: Prepared<Image> | undefined;
     let published = false, released = false;
     try {
-      const { secureExec, mainLeaves, detached } = this.#retireOldImage(pid, old);
-      if (!detached) throw new Error("failed to detach the discarded address space");
+      const { secureExec, mainLeaves } = this.#retireOldImage(pid, old);
       await host.programs.replaced(pid, old, mainLeaves);
       const { ended, place } = await this.#register(pid, fresh!, { preserveProcessState: true });
       if (ended !== undefined) {
@@ -885,7 +879,10 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     const { ended, place } = await this.#register(pid, fresh, options);
     if (ended !== undefined) return undefined;
     // The kernel copied what a group's program maps, with its pages.
-    if (!place) await retryKernelEntryResult(() => kernel.inheritProcessSharedMappings(parentPid!, pid));
+    if (!place) {
+      const inherited = await retryKernelEntryResult(() => kernel.inheritProcessSharedMappings(parentPid!, pid));
+      if (inherited < 0) throw new PreparedExecTargetError("the child cannot share what its parent does", -inherited);
+    }
     const secureExec = await retryKernelEntryResult(() => kernel.processSecureExec(pid));
     return await retryKernelEntryResult(() => kernel.isProcessExecutionActive(pid)) ? { place, secureExec } : undefined;
   }

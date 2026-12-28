@@ -260,9 +260,7 @@ function createRetryHarness(
   );
   const relistenChannel = vi.fn();
   worker.testAuthority.configureScratchBoundaryHooksForTest({
-    handleSharedMappingsAfterFileSyscall: vi.fn(),
     relistenChannel,
-    synchronizeSharedMemoryForBoundary: vi.fn(),
   });
   const channels =
     worker.testAuthority.replaceProcessRegistrationForLifecycleTest({

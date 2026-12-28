@@ -359,11 +359,11 @@ mod wasm_api_source_guards {
         // an explicit ownership review.
         let reviewed_process_address_contexts = [
             (
-                "47 => kernel_munmap(process_address!(0), process_size!(1)), // SYS_MUNMAP",
+                "47 => mapping_calls::munmap(process_address!(0), process_size!(1)), // SYS_MUNMAP",
                 1,
             ),
             (
-                "49 => kernel_mprotect(process_address!(0), process_size!(1), a3 as u32), // SYS_MPROTECT",
+                "49 => mapping_calls::mprotect(process_address!(0), process_size!(1), a3 as u32), // SYS_MPROTECT",
                 1,
             ),
             (
@@ -400,9 +400,7 @@ mod wasm_api_source_guards {
                 1,
             ),
             (
-                r#"278 => {
-            let address = process_address!(0);
-            let length = process_size!(1);"#,
+                "278 => mapping_calls::msync(process_address!(0), process_size!(1), a3 as u32), // SYS_MSYNC",
                 1,
             ),
         ];

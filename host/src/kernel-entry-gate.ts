@@ -108,31 +108,6 @@ export function invokeKernelEntryScopedOperation<T>(
   return invokeInVoidIngressScope(scope, operation);
 }
 
-/**
- * Run one synchronous host capability call while an exact void-ingress scope
- * remains the serialization owner.
- *
- * This is narrower than an export permit: it cannot enter Wasm, register
- * effects, nest another host operation, or outlive the lexical scope. Public
- * void ingress reached by the host callback remains queued behind the current
- * record, and result-bearing ingress fails synchronously. Callers must stage
- * backend results in host-owned values and commit only after this returns.
- */
-export function invokeKernelEntrySerializedHostOperation<T>(
-  scope: KernelVoidIngressScope,
-  operation: () => T,
-): T {
-  if (voidIngressScopeGate(scope) === undefined) {
-    throw new Error("unknown kernel void-ingress scope");
-  }
-  if (typeof operation !== "function") {
-    throw new Error(
-      "serialized kernel host operation must be callable",
-    );
-  }
-  return invokeVoidIngressHostOperation(scope, operation);
-}
-
 function normalizeCaughtFailure(message: string, cause: unknown): Error {
   return new Error(message, { cause });
 }
@@ -591,8 +566,7 @@ export class KernelEntryGate {
    * propagate without poisoning the kernel because no Wasm mutation was
    * active, and the marker is always released before queued work can drain.
    *
-   * @internal Shared-mapping host-only cleanup uses this when no lexical
-   * KernelVoidIngressScope exists.
+   * @internal
    */
   runSerializedHostOperation<T>(
     label: string,

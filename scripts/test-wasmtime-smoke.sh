@@ -14,7 +14,7 @@ if [ "$#" -ne 1 ]; then
 fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/kandelo-wasmtime-smoke.XXXXXX")"
-trap 'rm -rf -- "$work/shared" "$work/saved" "$work/older"; rm -- "$work/probe-outside" "$work/guest.wasm" "$work/threads.wasm" "$work/mappings.wasm" "$work/spawn.wasm" "$work/fork.wasm" "$work/rootfs.kandelo-disk" "$work/spawn.kandelo-disk" "$work/stdout" "$work/stderr" 2>/dev/null || true; rmdir -- "$work"' EXIT
+trap 'rm -rf -- "$work/shared" "$work/saved" "$work/older"; rm -- "$work/probe-outside" "$work/guest.wasm" "$work/threads.wasm" "$work/mappings.wasm" "$work/spawn.wasm" "$work/fork.wasm" "$work/shared-files.wasm" "$work/rootfs.kandelo-disk" "$work/spawn.kandelo-disk" "$work/stdout" "$work/stderr" 2>/dev/null || true; rmdir -- "$work"' EXIT
 kernel="$1"
 host_target="$(rustc -vV | sed -n 's/^host: //p')"
 # Puts the DRM headers in the sysroot, which a rebuilt libc does not have.
@@ -25,6 +25,8 @@ wasm32posix-cc -O2 host/test/fixtures/mapping-memory.c -o "$work/mappings.wasm"
 wasm32posix-cc -O2 crates/host-native/spawn.c -o "$work/spawn.wasm"
 wasm32posix-cc -O2 crates/host-native/fork.c -o "$work/fork.wasm"
 scripts/run-wasm-fork-instrument.sh "$work/fork.wasm" -o "$work/fork.wasm"
+wasm32posix-cc -O2 host/test/fixtures/shared-files.c -o "$work/shared-files.wasm"
+scripts/run-wasm-fork-instrument.sh "$work/shared-files.wasm" -o "$work/shared-files.wasm"
 cargo build --locked -p host-native --target "$host_target"
 runner="${CARGO_TARGET_DIR:-target}/$host_target/debug/host-native"
 "$runner" image "$work/rootfs.kandelo-disk"
@@ -154,6 +156,23 @@ if [ "$status" -ne 0 ] || [ "$(cat "$work/shared/from-host")" != $'host\nguest' 
     exit 1
 fi
 echo "Wasmtime guest read and wrote a directory of this machine"
+rm "$work/spawn.kandelo-disk"
+"$runner" image "$work/spawn.kandelo-disk" "$work/shared-files.wasm"
+mkdir "$work/shared/mapped"
+for directory in /shared/mapped /tmp; do
+    "$runner" exec "$1" "$work/spawn.kandelo-disk" "$work/shared-files.wasm" \
+        --mount "/shared=$work/shared" -- shared-files "$directory" /program > "$work/stdout" || true
+    if [ "$(cat "$work/stdout")" != SHARED_FILES_PASS ]; then
+        echo "Wasmtime guest found something wrong with the files it shares in $directory" >&2
+        cat "$work/stdout" >&2
+        exit 1
+    fi
+done
+if [ "$(cat "$work/shared/mapped/"{kept,exited,execed})" != pPcCmaindonedone ]; then
+    echo "Wasmtime guest did not write what it shared to this machine's files" >&2
+    exit 1
+fi
+echo "Wasmtime guest shared files with its children, also those of this machine"
 mkdir "$work/saved"
 expected='kandelo'
 for round in one two three four; do

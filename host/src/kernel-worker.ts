@@ -84,11 +84,9 @@ import type { VfsDirEntrySnapshot, VfsPathStat } from "./vfs/vfs";
 import { assertVfsFileRange } from "./vfs/file-range";
 import { FileReadBuffer, FileReadBufferError } from "./vfs/file-read-buffer";
 
-
 import { LongTimeouts, MAX_ENGINE_TIMER_DELAY_MS } from "./long-timeout";
 import {
   getWasmPosixKernelRuntimeAccess,
-  negErrno,
   storageErrno,
   WasmPosixKernel,
   type KernelPointer,
@@ -100,7 +98,6 @@ import { resolveIoctlContract } from "./ioctl-contract";
 import {
   createKernelEntryScopedInstance,
   hasValidatedKernelEntryExport,
-  invokeKernelEntrySerializedHostOperation,
   isKernelExportFailure,
   KernelEntryGate,
   KernelReentrantEntryError,
@@ -223,12 +220,10 @@ import {
   CHANNEL_REQUEST_FLAG_CANCELLATION_POINT,
   CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED,
   CHANNEL_REQUEST_FLAGS_KNOWN_MASK,
-  FCNTL_COMMANDS,
   FILE_MODES,
   CHANNEL_REQUEST_FLAG_OPAQUE_RECORD,
   HOST_INTERCEPTED_SYSCALLS,
   HOST_RAW_SYSCALLS,
-  OPEN_FLAGS,
   POLL_EVENTS,
   KERNEL_SCRATCH_MQUEUE_NOTIFICATION_BYTES,
   KERNEL_SCRATCH_SOCKADDR_STORAGE_BYTES,
@@ -305,6 +300,7 @@ import {
   WAKEUP_EVENT_RECORD_BYTES,
   WAKEUP_EVENT_RESERVED_INDICES,
   WAKEUP_EVENT_TYPES,
+  WAKEUP_SETTLED_NOT_SHARED,
   WAKEUP_SETTLED_STOPPED,
   KERNEL_FINAL_EAGAIN_ERRNO,
   KERNEL_WAIT_PARKED_ERRNO,
@@ -357,7 +353,6 @@ import {
 } from "./audio/pcm-transport";
 
 import type { KernelConfig, NetworkAddress, PlatformIO, TcpConnectionPeer, UdpDatagram } from "./types";
-import { hostFileKey } from "./types";
 import type { RealtimeClockBinding } from "./vfs/time";
 
 const KERNEL_ENTRY_I32_BYTES = 4;
@@ -421,8 +416,6 @@ const ESRCH = 3;
 const EAGAIN = 11;
 const EPIPE = 32;
 const ECONNRESET = 104;
-const EACCES = 13;
-const EBADF = 9;
 const EADDRNOTAVAIL = 99;
 const ENETUNREACH = 101;
 const EFAULT = 14;
@@ -436,23 +429,6 @@ const ENAMETOOLONG = 36;
 const ENOENT = 2;
 const ENOSYS = 38;
 const ENOTSUP = 95;
-/** A kernel built without the shared-mapping entry points cannot serve this
- *  host: the kernel half of MAP_SHARED has no host fallback. */
-const MISSING_SHARED_MAPPING_EXPORT =
-  "Kernel lacks the shared-mapping exports";
-/**
- * `kernel_shared_mapping_sync_process` `force` values, kept beside the
- * kernel's copies (`sync_force` in crates/runtime-core/src/memory.rs).
- * COMPLETION pulls every other mapper of the process's kernel-owned files
- * and refreshes the process before it resumes; ENTRY does no kernel-file
- * work (the kernel's descriptor fence covers file content) but still
- * synchronizes SysV attachments; FORCED publishes and persists the
- * process's own mappings (fork, exec preflight, teardown). An older kernel
- * reads ENTRY as a forced sync: correct, only slower.
- */
-const KERNEL_SHARED_MAPPING_SYNC_COMPLETION = 0;
-const KERNEL_SHARED_MAPPING_SYNC_FORCED = 1;
-const KERNEL_SHARED_MAPPING_SYNC_ENTRY = 3;
 const EHOSTUNREACH = 113;
 const EALREADY = 114;
 const EINPROGRESS = 115;
@@ -866,7 +842,6 @@ function validateSocketAddressInputSize(size: number): void {
   }
 }
 
-
 /**
  * Maximum combined exec argv + environment representation: UTF-8 strings,
  * their terminating NUL bytes, and one source-width pointer per entry plus
@@ -885,7 +860,6 @@ const SYS_PSELECT6 = ABI_SYSCALLS.Pselect6;
 const SYS_SELECT = ABI_SYSCALLS.Select;
 const SYS_SCHED_GETAFFINITY = ABI_SYSCALLS.SchedGetaffinity;
 const SYS_PRCTL = ABI_SYSCALLS.Prctl;
-
 
 /** Syscall numbers for signals */
 const SYS_KILL = ABI_SYSCALLS.Kill;
@@ -937,7 +911,6 @@ const SYS_BRK = ABI_SYSCALLS.Brk;
 const SYS_MREMAP = ABI_SYSCALLS.Mremap;
 const SYS_MADVISE = ABI_SYSCALLS.Madvise;
 const SYS_MSYNC = ABI_SYSCALLS.Msync;
-const MS_SYNC = 4;
 const SYS_MLOCK = ABI_SYSCALLS.Mlock;
 const SYS_MLOCK2 = ABI_SYSCALLS.Mlock2;
 const SYS_MUNLOCK = ABI_SYSCALLS.Munlock;
@@ -945,17 +918,9 @@ const SYS_WRITE = ABI_SYSCALLS.Write;
 const SYS_READ = ABI_SYSCALLS.Read;
 const SYS_PREAD = ABI_SYSCALLS.Pread;
 const SYS_PWRITE = ABI_SYSCALLS.Pwrite;
-const SYS_FSYNC = ABI_SYSCALLS.Fsync;
-const SYS_FDATASYNC = ABI_SYSCALLS.Fdatasync;
-const SYS_FTRUNCATE = ABI_SYSCALLS.Ftruncate;
-const SYS_TRUNCATE = ABI_SYSCALLS.Truncate;
-const SYS_FALLOCATE = ABI_SYSCALLS.Fallocate;
 const SYS_SENDFILE = ABI_SYSCALLS.Sendfile;
 const SYS_COPY_FILE_RANGE = ABI_SYSCALLS.CopyFileRange;
 const SYS_SPLICE = ABI_SYSCALLS.Splice;
-const SYS_DUP = ABI_SYSCALLS.Dup;
-const SYS_DUP2 = ABI_SYSCALLS.Dup2;
-const SYS_DUP3 = ABI_SYSCALLS.Dup3;
 const SYS_SEND = ABI_SYSCALLS.Send;
 const SYS_RECV = ABI_SYSCALLS.Recv;
 const SYS_SENDTO = ABI_SYSCALLS.Sendto;
@@ -969,17 +934,7 @@ const SYS_CONNECT = ABI_SYSCALLS.Connect;
 const MSG_DONTWAIT = 0x0040;
 
 /** mmap flags */
-const MAP_SHARED = 0x01;
-const PROT_WRITE = 0x02;
-const MAP_FIXED = 0x10;
-const MAP_ANONYMOUS = 0x20;
-const MREMAP_MAYMOVE = 0x01;
 const MREMAP_FIXED = 0x02;
-const O_WRONLY = OPEN_FLAGS.O_WRONLY;
-const O_RDWR = OPEN_FLAGS.O_RDWR;
-const O_ACCMODE = OPEN_FLAGS.O_ACCMODE;
-const O_TRUNC = OPEN_FLAGS.O_TRUNC;
-const FILE_PAGE_SIZE = 4096;
 const AT_FDCWD = AT_FLAGS.AT_FDCWD;
 
 /** clone flags whose corresponding channel slots are process pointers. */
@@ -996,11 +951,6 @@ const FUTEX_WAIT_BITSET = 9;
 const FUTEX_PRIVATE_FLAG = 128;
 const FUTEX_CLOCK_REALTIME = 256;
 
-const F_DUPFD = FCNTL_COMMANDS.F_DUPFD;
-const F_GETFL = FCNTL_COMMANDS.F_GETFL;
-const F_DUPFD_CLOFORK = FCNTL_COMMANDS.F_DUPFD_CLOFORK;
-const F_DUPFD_CLOEXEC = FCNTL_COMMANDS.F_DUPFD_CLOEXEC;
-
 function alignWasmPageLength(len: number): number {
   return Math.ceil(len / WASM_PAGE_SIZE) * WASM_PAGE_SIZE;
 }
@@ -1016,8 +966,6 @@ const SYS_PWRITEV2 = ABI_SYSCALLS.Pwritev2;
 const SYS_FCNTL = ABI_SYSCALLS.Fcntl;
 
 const SYS_SEMOP = ABI_SYSCALLS.Semop;
-const SYS_SHMAT = ABI_SYSCALLS.Shmat;
-const SYS_SHMDT = ABI_SYSCALLS.Shmdt;
 const IPC_NOWAIT = 0x800;
 const SPLICE_F_NONBLOCK = 0x02;
 const RWF_NOWAIT = 0x08;
@@ -1028,8 +976,6 @@ const SYS_MQ_TIMEDRECEIVE = ABI_SYSCALLS.MqTimedreceive;
 
 const SYS_OPEN = ABI_SYSCALLS.Open;
 const SYS_OPENAT = ABI_SYSCALLS.Openat;
-const SYS_CLOSE = ABI_SYSCALLS.Close;
-
 
 const F_GETLK = 5;
 const F_SETLK = 6;
@@ -1043,7 +989,6 @@ const F_OFD_SETLKW = 38;
 
 /** The kernel's synthetic init (`process_table::SYNTHETIC_INIT_PID`). */
 const SYNTHETIC_INIT_PID = 1;
-
 
 /** Profiling: enabled via WASM_POSIX_PROFILE env var. Zero-cost when disabled. */
 const PROFILING = typeof process !== 'undefined' && !!process.env?.WASM_POSIX_PROFILE;
@@ -1751,122 +1696,6 @@ interface ProcessRegistration {
   endingInThreadSleep?: boolean;
 }
 
-/**
- * Host metadata for a MAP_SHARED mapping of a file on a host-mounted
- * directory. The kernel keeps every other shared mapping: anonymous regions,
- * SysV segments and files it owns (`SharedMappingTable` in
- * `crates/runtime-core/src/memory.rs`).
- */
-interface SharedMmapMapping {
-  fd: number;
-  fileOffset: number;
-  len: number;
-  writable: boolean;
-  /** Whether the original fd permits a later PROT_WRITE upgrade. */
-  writeAllowed?: boolean;
-  backingKind?: "file";
-  backingKey?: string;
-  snapshot?: Uint8Array;
-  seenVersion?: number;
-  /** A writeback of this mapping's file failed since this mapping last
-   * reported one; its next msync fails with EIO (Linux errseq). */
-  writebackError?: boolean;
-}
-
-/** Who a failed host-file writeback is reported for (see
- * `flushSharedMmapBackingRange`). */
-interface SharedMmapWritebackReport {
-  pid?: number;
-  mapAddr?: number;
-  /** Descriptor whose current syscall already fails with EIO for it. */
-  toldFd?: number;
-}
-
-interface SharedMmapFdStat {
-  dev: bigint;
-  ino: bigint;
-  size: number;
-  mode: number;
-  /** Concrete host handle used by fstat, or null for kernel-owned files. */
-  hostHandle: number | null;
-}
-
-interface SharedMmapBacking {
-  key: string;
-  handle: number;
-  /** The file's `fstat` device and inode, as the kernel identifies the
-   * file's open descriptions (to report a writeback error to them). */
-  dev?: bigint;
-  ino?: bigint;
-  writable: boolean;
-  /** Authoritative size from the stable handle's fstat. */
-  size: number;
-  sizeValid: boolean;
-  pages: Map<number, Uint8Array>;
-  dirtyPages: Set<number>;
-  refCount: number;
-  version: number;
-}
-
-type SharedMmapHostResult<T> =
-  { kind: "ok"; value: T } | { kind: "error"; errno: number };
-
-type FileSharedMmapResult =
-  | { kind: "mapped" }
-  | { kind: "unsupported" }
-  | { kind: "error"; errno: number };
-
-interface PreparedFileSharedMmap {
-  fd: number;
-  fileOffset: number;
-  len: number;
-  writable: boolean;
-  writeAllowed: boolean;
-  backing: SharedMmapBacking;
-}
-
-/**
- * A MAP_SHARED of a regular file the kernel owns (in-kernel rootfs, tmpfs or
- * memfd) has no host handle, so it cannot use the host-owned byte-store
- * backing. The kernel keeps it coherent instead (`SharedMappingTable` in
- * `crates/runtime-core/src/memory.rs`), reading and writing the file directly
- * and holding it alive for the mapping's lifetime.
- */
-interface KernelFileSharedMmap {
-  fd: number;
-  fileOffset: number;
-  len: number;
-  /** The mapping's PROT_WRITE. */
-  writable: boolean;
-}
-
-type FileSharedMmapPreparationResult =
-  | { kind: "prepared"; context: PreparedFileSharedMmap }
-  | { kind: "kernel-file"; context: KernelFileSharedMmap }
-  | { kind: "unsupported" }
-  | { kind: "error"; errno: number };
-
-interface PreparedInheritedSharedMapping {
-  readonly mapAddr: number;
-  readonly source: SharedMmapMapping;
-  readonly inherited: SharedMmapMapping;
-  readonly backing: SharedMmapBacking;
-  readonly backingVersion: number;
-  readonly latest: Uint8Array;
-}
-
-
-interface PreparedSharedMappingInheritance {
-  readonly parentPid: number;
-  readonly childPid: number;
-  readonly child: ProcessRegistration;
-  readonly childMemory: WebAssembly.Memory;
-  readonly parentSharedMap: Map<number, SharedMmapMapping> | undefined;
-  readonly parentSharedEntries:
-    readonly (readonly [number, SharedMmapMapping])[];
-  readonly sharedMappings: readonly PreparedInheritedSharedMapping[];
-}
-
 interface RegisterProcessOptions {
   argv?: ProcessMetadataEntry[];
   env?: ProcessMetadataEntry[];
@@ -2173,8 +2002,6 @@ export interface CentralizedKernelCallbacks {
    */
   onKernelFatal?: (error: Error) => void;
 
-
-
   /** The kernel began to launch a program, for `posix_spawn` or by itself.
    * It answers the host's next program report with what there is to do. */
   onLaunch?: () => void;
@@ -2280,29 +2107,6 @@ interface ProcessHostTimerCleanupPlan {
  * avoids installing mutable method shadows on the authority-bearing worker.
  */
 interface ScratchBoundaryTestHooks {
-  readonly fdSupportsMmapWriteback?: (
-    pid: number,
-    fd: number,
-  ) => boolean;
-  readonly getFdStatForSharedMapping?: (
-    channel: Pick<ChannelInfo, "pid" | "memory" | "channelOffset">,
-    fd: number,
-  ) => SharedMmapHostResult<SharedMmapFdStat>;
-  readonly getPathStatForSharedMapping?: (
-    channel: Pick<ChannelInfo, "pid" | "memory" | "channelOffset">,
-    path: Uint8Array,
-  ) => SharedMmapHostResult<SharedMmapFdStat>;
-  readonly getFdAccessModeForSharedMapping?: (
-    channel: Pick<ChannelInfo, "pid" | "memory" | "channelOffset">,
-    fd: number,
-  ) => SharedMmapHostResult<number>;
-  readonly pwriteFromProcessMemory?: (
-    pid: number,
-    fd: number,
-    processAddr: number,
-    len: number,
-    fileOffset: number,
-  ) => boolean;
   readonly getPtrWidth?: (pid: number) => 4 | 8;
   readonly guestTidForChannel?: (channel: ChannelInfo) => number;
   readonly afterProcessMemorySnapshot?: (channel: ChannelInfo) => void;
@@ -2316,18 +2120,6 @@ interface ScratchBoundaryTestHooks {
     timeoutMs: number,
   ) => number;
   readonly isRegisteredChannel?: (channel: ChannelInfo) => boolean;
-  readonly handleSharedMappingsAfterFileSyscall?: (
-    channel: ChannelInfo,
-    syscallNr: number,
-    origArgs: number[],
-    retVal: number,
-    errVal: number,
-    positionedOffset?: bigint,
-    truncateLength?: bigint,
-  ) => void;
-  readonly synchronizeSharedMemoryForBoundary?: (
-    process: Pick<ChannelInfo, "pid" | "memory">,
-  ) => void;
   readonly completeChannel?: (
     channel: ChannelInfo,
     syscallNr: number,
@@ -2522,13 +2314,6 @@ interface KernelWorkerEntryContext {
    */
   readonly deferObserverEffect:
     (operation: () => undefined) => undefined;
-  /**
-   * Run one synchronous backend operation while this exact scope remains the
-   * serialization owner. The operation receives no Wasm authority; callers
-   * must stage host-owned results and commit only after it returns.
-   */
-  readonly invokeSerializedHostOperation:
-    <T>(operation: () => T) => T;
 }
 
 const centralizedKernelWorkerTestCapability = {};
@@ -2611,24 +2396,6 @@ export class CentralizedKernelWorker {
       });
     }
     return wait;
-  }
-
-  /**
-   * A mapping publication (munmap, mremap, MAP_FIXED, msync) whose writeback
-   * met a full persistent journal: the kernel kept the pages dirty and asked
-   * for a checkpoint. Wait for it and run the whole call again, as ordinary
-   * calls do for the same EAGAIN. False when the kernel asked for nothing.
-   */
-  #retryPublicationAfterCompaction(
-    channel: ChannelInfo, syscallNr: number, origArgs: number[], status: number, entry: KernelWorkerEntryContext,
-  ): boolean {
-    if (status !== -EAGAIN || !this.#takeRootfsCompactionRequest(entry)) return false;
-    if (!this.interruptPendingCancellationBeforeRegistration(
-      channel, syscallNr, this.#cancellationPointIdentity(channel), entry,
-    )) {
-      this.#waitForRootfsCompaction(channel, syscallNr, origArgs, entry);
-    }
-    return true;
   }
 
   /** The compaction an exec target waits for, when its mapped-file fence or
@@ -2892,7 +2659,6 @@ export class CentralizedKernelWorker {
     readonly secureExec: boolean;
     readonly space: ProcessMemorySource;
     readonly retiredChannelOffsets: Set<number>;
-    readonly addressSpaceResult: number;
   }>();
   /**
    * The one compiler for program and thread modules on this host. Spawn and
@@ -3244,52 +3010,6 @@ export class CentralizedKernelWorker {
       schedulePump: () => void;
     }>
   >();
-  /** Per-process MAP_SHARED mappings of host-mounted files: pid → Map<addr, info>. */
-  private sharedMappings = new Map<number, Map<number, SharedMmapMapping>>();
-  /** Stable host handles and page caches for file/POSIX MAP_SHARED objects. */
-  private sharedMmapBackings = new Map<string, SharedMmapBacking>();
-  /** Prevent nested signal cleanup from releasing the same address space twice. */
-  private sharedMemoryReleasePids = new Set<number>();
-  /**
-   * Child generations currently materializing host-backed inheritance bytes.
-   *
-   * WHY: file reads run with entry authority revoked and may call arbitrary
-   * host code. A same-child reentry must observe no partial owner/refcount
-   * publication and must not start a competing transaction from stale bytes.
-   */
-  private sharedMappingInheritancePids = new Set<number>();
-  /** Process fd → resolved backing identity, including negative lookups. */
-  private sharedMmapFdCache = new Map<string, { backingKey: string | null }>();
-  /**
-   * Pids holding kernel-owned shared mappings: SysV attachments, and
-   * `MAP_SHARED` mappings of files the kernel owns (rootfs, tmpfs including
-   * `/dev/shm`, memfd).
-   *
-   * Those mappings are Rust-owned: `SharedMappingTable` in
-   * `crates/runtime-core/src/memory.rs` holds every snapshot and version, and
-   * the kernel reads its own segment and file bytes.
-   *
-   * WHY THIS SET EXISTS. `synchronizeSharedMemoryForBoundary` runs on every
-   * syscall boundary and has to answer "does this process hold kernel-owned
-   * shared mappings" without paying for the answer. Asking the kernel once
-   * per boundary would put a new call on the syscall hot path for every
-   * process, including the ones that never map such a file. So the host
-   * caches the answer per pid and refreshes it from the kernel at every site
-   * that can change it: mmap, munmap (and every other unmap), shmat, shmdt,
-   * fork inheritance, exec, teardown.
-   *
-   * It is a cached predicate refreshed from the authority, never a second
-   * authority. Nothing here adds or removes a pid independently, so it cannot
-   * drift from the kernel's table.
-   *
-   * Starting empty is not an assumption about the kernel: a kernel instance
-   * boots with an empty mapping table, and this worker is constructed with it.
-   *
-   * Declared `private` rather than `#private` so tests can seed and observe
-   * the predicate without a kernel that actually holds mappings.
-   */
-  private kernelSharedMappingPids = new Set<number>();
-
   /**
    * Per process memory, its mutation epoch: changed (from
    * `#memoryRunEpochCounter`) at every event that can release guest code
@@ -3678,21 +3398,6 @@ export class CentralizedKernelWorker {
         // observation seam without exposing a generic property-name mutation
         // primitive or replacing any method on the sealed worker.
         this.#scratchBoundaryTestHooks = Object.freeze({
-          fdSupportsMmapWriteback:
-            options.fdSupportsMmapWriteback
-              ?? previous?.fdSupportsMmapWriteback,
-          getFdStatForSharedMapping:
-            options.getFdStatForSharedMapping
-              ?? previous?.getFdStatForSharedMapping,
-          getPathStatForSharedMapping:
-            options.getPathStatForSharedMapping
-              ?? previous?.getPathStatForSharedMapping,
-          getFdAccessModeForSharedMapping:
-            options.getFdAccessModeForSharedMapping
-              ?? previous?.getFdAccessModeForSharedMapping,
-          pwriteFromProcessMemory:
-            options.pwriteFromProcessMemory
-              ?? previous?.pwriteFromProcessMemory,
           getPtrWidth:
             options.getPtrWidth ?? previous?.getPtrWidth,
           guestTidForChannel:
@@ -3706,12 +3411,6 @@ export class CentralizedKernelWorker {
             options.getReadinessDeadline ?? previous?.getReadinessDeadline,
           isRegisteredChannel:
             options.isRegisteredChannel ?? previous?.isRegisteredChannel,
-          handleSharedMappingsAfterFileSyscall:
-            options.handleSharedMappingsAfterFileSyscall
-              ?? previous?.handleSharedMappingsAfterFileSyscall,
-          synchronizeSharedMemoryForBoundary:
-            options.synchronizeSharedMemoryForBoundary
-              ?? previous?.synchronizeSharedMemoryForBoundary,
           completeChannel:
             options.completeChannel ?? previous?.completeChannel,
           completeChannelRaw:
@@ -7163,22 +6862,12 @@ export class CentralizedKernelWorker {
         packet.getBigUint64(72, true), ptrWidth, "owned mapping length",
       );
       const args = [address, length, packet.getUint32(88, true), packet.getUint32(92, true)];
-      // WHY: Rust has reserved the exact interval but has not replaced old
-      // mappings, so a writeback failure can still roll back.
-      let errno = 0;
-      if ((args[3]! & MAP_FIXED) !== 0) {
-        const flushStatus = this.flushSharedMappings(
-          channel, [address, alignWasmPageLength(length)], entry,
-        );
-        if (flushStatus < 0) errno = -flushStatus;
-      }
-      if (this.#hasEnded(channel.pid)) return result;
       const finish = this.#kernelInstanceForEntry(entry).exports
         .kernel_owned_mapping_finish as
         ((pid: number, tid: number, token: number, transaction: bigint, errno: number) => number)
         | undefined;
       if (!finish || finish(
-        channel.pid, this.guestTidForChannel(channel), token, transaction, errno,
+        channel.pid, this.guestTidForChannel(channel), token, transaction, 0,
       ) !== 0) throw new Error("kernel rejected exact mapping construction finish");
 
       // Recover the canonical sealed receipt instead of manufacturing success
@@ -7226,11 +6915,8 @@ export class CentralizedKernelWorker {
         || sealed.getUint32(92, true) !== args[3]
       ) throw new Error("mapping finish returned a different transaction");
       if (sealed.getInt32(48, true) < 0) return recovered;
-      if (errno !== 0 || sealed.getInt32(48, true) !== 0) {
+      if (sealed.getInt32(48, true) !== 0) {
         throw new Error("mapping finish contradicted its admission result");
-      }
-      if ((args[3]! & MAP_FIXED) !== 0) {
-        this.cleanupSharedMappings(channel.pid, address, alignWasmPageLength(length), entry);
       }
       if (channel.source instanceof GroupProcessAddressSpace) {
         fillProcessBytes(channel.source, address, alignWasmPageLength(length), 0);
@@ -7244,7 +6930,6 @@ export class CentralizedKernelWorker {
       this.#failBlockingRetryProtocol("owned mapping construction failed", error);
     }
   }
-
 
   #rejectScratchTransfer(
     channel: ChannelInfo,
@@ -9274,9 +8959,6 @@ export class CentralizedKernelWorker {
     this.#retireProcessHostTimersWithinKernelEntry(pid, entry, true);
     this.retireAsyncChannelsForProcess(pid, entry);
 
-    // Shared backing publication and SysV detach require the process memory and
-    // kernel Process to remain available, so do this before either is removed.
-    this.releaseAllSharedMemoryForProcess(pid, true, entry);
     this.releaseProcessViews(pid, registration.source);
 
     // Remove channels from active list
@@ -9571,14 +9253,14 @@ export class CentralizedKernelWorker {
     this.#releaseDirectDescriptorsWithinKernelEntry(this.#directOwnersOf(pid, registration.source), entry);
     this.#retireProcessHostTimersWithinKernelEntry(pid, entry, true);
     this.retireAsyncChannelsForProcess(pid, entry);
-    this.releaseAllSharedMemoryForProcess(pid, true, entry);
     this.releaseProcessViews(pid, registration.source);
     this.activeChannels = this.activeChannels.filter((ch) => ch.pid !== pid);
     this.clearProcessThreadTransportState(pid);
+    // Failure reports read its history until now, and what it shares is
+    // written back from its memory.
+    const detached = this.#kernelInstanceForEntry(entry).exports.kernel_process_detached as (pid: number) => void;
+    detached(pid);
     this.processes.delete(pid);
-    // Failure reports read the history until this exact registration goes.
-    const forget = this.#kernelInstanceForEntry(entry).exports.kernel_syscall_history_forget as (pid: number) => void;
-    forget(pid);
     this.#releaseHostStdinForExitedProcess(pid, entry);
     // Clean up pending poll retries
     this.cleanupPendingPollRetries(pid);
@@ -9983,7 +9665,6 @@ export class CentralizedKernelWorker {
   ): {
     readonly secureExec: boolean;
     readonly retiredChannelOffsets: ReadonlySet<number>;
-    readonly addressSpaceResult: number;
   } {
     const transition = this.committedExecTransitions.get(pid);
     if (transition === undefined) {
@@ -9996,7 +9677,6 @@ export class CentralizedKernelWorker {
     return {
       secureExec: transition.secureExec,
       retiredChannelOffsets: new Set(transition.retiredChannelOffsets),
-      addressSpaceResult: transition.addressSpaceResult,
     };
   }
 
@@ -10281,149 +9961,6 @@ export class CentralizedKernelWorker {
     for (const server of plan.listenerServersToClose) {
       server.close();
     }
-  }
-
-  /** Whether a file mapping has a real writable regular-file backing. */
-  private fdSupportsMmapWriteback(
-    pid: number,
-    fd: number,
-    entry?: KernelWorkerEntryContext,
-  ): boolean {
-    const testHook =
-      this.#scratchBoundaryTestHooks?.fdSupportsMmapWriteback;
-    if (testHook) return testHook(pid, fd);
-    const supports = this.#kernelInstanceForEntry(entry).exports
-      .kernel_fd_supports_mmap_writeback as
-      ((pid: number, fd: number) => number) | undefined;
-    // Older ABI-16 kernels predate capability classification. Preserve their
-    // existing msync behavior; exec itself is feature-gated on newer metadata
-    // exports, so it cannot hit the old device-preflush failure.
-    return supports ? supports(pid, fd) === 1 : true;
-  }
-
-  /**
-   * Flush mappings owned by the address space that exec is about to discard.
-   * Tracking and SysV attachments remain intact until the kernel commit
-   * succeeds, so a failed exec can continue using the old address space.
-   */
-  prepareAddressSpaceForExec(pid: number): number {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError("exec address-space preflight");
-    }
-    let result: number | undefined;
-    const deferred = this.#runKernelEntryNowOrReject(
-      `exec address-space preflight pid=${pid}`,
-      (entry) => {
-        result = this.#prepareAddressSpaceForExecWithinKernelEntry(pid, entry);
-        return undefined;
-      },
-    );
-    if (deferred || result === undefined) {
-      throw new KernelReentrantEntryError("exec address-space preflight");
-    }
-    return result;
-  }
-
-  #prepareAddressSpaceForExecWithinKernelEntry(
-    pid: number,
-    entry: KernelWorkerEntryContext,
-  ): number {
-    const registration = this.processes.get(pid);
-    const channel = registration?.channels[0];
-    if (!channel) {
-      const hasShared = (this.sharedMappings.get(pid)?.size ?? 0) > 0;
-      const hasKernelShared = this.#processOwnsKernelSharedMappings(pid);
-      return hasShared || hasKernelShared ? -EIO : 0;
-    }
-
-    try {
-      this.syncFileSharedMappingsFromProcess(
-        channel,
-        { force: true },
-        entry,
-      );
-      const shared = this.sharedMappings.get(pid);
-      if (shared) {
-        for (const [addr, mapping] of shared) {
-          if (!mapping.writable) continue;
-          if (mapping.backingKind === "file" && mapping.backingKey) {
-            const backing = this.sharedMmapBackings.get(mapping.backingKey);
-            if (backing && !this.flushSharedMmapBackingRange(
-              backing,
-              mapping.fileOffset,
-              mapping.len,
-              entry,
-              { pid, mapAddr: addr },
-            )) return -EIO;
-            continue;
-          }
-          if (mapping.backingKey) continue;
-          if (!this.pwriteFromProcessMemory(
-            channel,
-            mapping.fd,
-            addr,
-            mapping.len,
-            mapping.fileOffset,
-            entry,
-          )) return -EIO;
-        }
-      }
-      if (!this.#processOwnsKernelSharedMappings(pid)) return 0;
-      return this.#syncKernelSharedMappingsForProcess(pid, true, entry)
-        ? 0
-        : -EIO;
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      return -EIO;
-    }
-  }
-
-  /** Forget host byte mirrors after Rust commits the exec address-space drop. */
-  finalizeAddressSpaceForExec(pid: number): number {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError("exec address-space finalization");
-    }
-    let result: number | undefined;
-    const deferred = this.#runKernelEntryNowOrReject(
-      `exec address-space finalization pid=${pid}`,
-      (entry) => {
-        result = this.#finalizeAddressSpaceForExecWithinKernelEntry(pid, entry);
-        return undefined;
-      },
-    );
-    if (deferred || result === undefined) {
-      throw new KernelReentrantEntryError("exec address-space finalization");
-    }
-    return result;
-  }
-
-  #finalizeAddressSpaceForExecWithinKernelEntry(
-    pid: number,
-    entry: KernelWorkerEntryContext,
-  ): number {
-    const shared = this.sharedMappings.get(pid);
-    if (shared) {
-      for (const mapping of shared.values()) {
-        this.releaseSharedMapping(mapping, entry);
-      }
-      this.sharedMappings.delete(pid);
-    }
-    this.invalidateSharedMmapFdCacheForPid(pid);
-
-    // kernelExecCommit is the irreversible Rust commit. It has already drained
-    // the authoritative attachment records and decremented nattch; repeating
-    // detach here would release a different same-segment attachment. The
-    // preflight above already published every kernel-file mapping.
-    if (this.#processOwnsKernelSharedMappings(pid)) {
-      this.#releaseKernelSharedMappingsForProcess(
-        pid,
-        { publish: false, detach: false },
-        entry,
-      );
-    }
-    return 0;
   }
 
   /**
@@ -11157,10 +10694,6 @@ export class CentralizedKernelWorker {
     this.#longTimeouts.cancel(timer as ReturnType<typeof setTimeout>);
   }
 
-
-
-
-
   #scheduleImmediateListenerRoot(
     label: string,
     operation: () => void,
@@ -11668,14 +11201,10 @@ export class CentralizedKernelWorker {
     if (channel.source instanceof GroupProcessAddressSpace) {
       const binding = this.#groupChannelBinding(channel), protocol = MEMORY_GROUP_PROTOCOL.completion;
       if (binding.token === undefined) {
-        // Dispatching before host staging is only safe when this Worker
-        // has no shared-mapping work to perform at syscall entry.
-        const command = this.sharedMappings.size === 0 && !this.#processOwnsKernelSharedMappings(channel.pid)
-          ? protocol.commands.captureExecute : protocol.commands.captureDispatch;
         const previousHandlePid = this.currentHandlePid;
         this.currentHandlePid = channel.pid;
         try {
-          groupRequest = binding.store.completion(binding.receipt, command, entry);
+          groupRequest = binding.store.completion(binding.receipt, protocol.commands.captureExecute, entry);
         } finally {
           this.currentHandlePid = previousHandlePid;
         }
@@ -12433,30 +11962,7 @@ export class CentralizedKernelWorker {
         effects.deferProtocolTransactionStart,
       deferFinalProtocolTransactionStart,
       deferObserverEffect: effects.deferObserverEffect,
-      invokeSerializedHostOperation: <T>(operation: () => T): T =>
-        invokeKernelEntrySerializedHostOperation(scope, operation),
     });
-  }
-
-  /**
-   * Execute one synchronous backend operation under a real entry
-   * lease, or only while the gate is completely idle for host-only teardown.
-   *
-   * WHY: PlatformIO implementations can synchronously call back into public
-   * worker roots. The exact scope keeps void ingress queued and result-bearing
-   * ingress rejected until the caller validates its staged result and commits.
-   */
-  #invokeSerializedHostOperation<T>(
-    entry: KernelWorkerEntryContext | undefined,
-    operation: () => T,
-  ): T {
-    if (entry !== undefined) {
-      return entry.invokeSerializedHostOperation(operation);
-    }
-    return this.#kernelEntryGate.runSerializedHostOperation(
-      "serialized host operation",
-      operation,
-    );
   }
 
   #invokeEntryScratchExport(
@@ -12692,58 +12198,6 @@ export class CentralizedKernelWorker {
           || syscallNr === SYS_MREMAP || syscallNr === SYS_BRK)) {
       this.#beginGroupMapping(channel, syscallNr, adjustedArgs, entry);
       return;
-    }
-
-    // Separate Wasm memories cannot observe MAP_SHARED/SysV writes directly.
-    // Host-owned mappings and SysV attachments merge changed bytes and import
-    // peer updates at every guest→kernel transition. Kernel-owned files need
-    // nothing at the entry (see `KERNEL_SHARED_MAPPING_SYNC_ENTRY`).
-    this.synchronizeSharedMemoryForBoundary(channel, "entry", entry);
-    const mayFlushSharedBacking = (this.sharedMmapBackings?.size ?? 0) > 0;
-    const flushedSharedBacking = !mayFlushSharedBacking
-      || this.flushSharedMappingsBeforeFileSyscall(
-        channel,
-        syscallNr,
-        origArgs,
-        entry,
-      );
-    if (mayFlushSharedBacking && this.#hasEnded(channel.pid)) return;
-    if (!flushedSharedBacking) {
-      this.completeChannel(
-        channel,
-        syscallNr,
-        origArgs,
-        undefined,
-        -1,
-        EIO,
-        [],
-        entry,
-      );
-      return;
-    }
-    if (
-      syscallNr === SYS_MPROTECT
-      && (origArgs[2] & PROT_WRITE) !== 0
-    ) {
-      const protectionError = this.prepareFileSharedMappingsForWrite(
-        channel.pid,
-        origArgs[0],
-        alignWasmPageLength(origArgs[1]),
-        entry,
-      );
-      if (protectionError !== 0) {
-        this.completeChannel(
-          channel,
-          syscallNr,
-          origArgs,
-          undefined,
-          -1,
-          protectionError,
-          [],
-          entry,
-        );
-        return;
-      }
     }
 
     // --- Phase 2 opaque record fast-path (Option A) ---
@@ -13731,148 +13185,7 @@ export class CentralizedKernelWorker {
       channel.readinessFinalCheck = false;
     }
 
-    let fileSharedMmapPreparation: FileSharedMmapPreparationResult | null = null;
-    if (
-      syscallNr === SYS_MMAP
-      && origArgs[1] > 0
-      && (origArgs[3] & MAP_SHARED) !== 0
-      && (origArgs[3] & MAP_ANONYMOUS) === 0
-      && origArgs[4] >= 0
-    ) {
-      const preparation = this.prepareSharedMmapFromFile(
-        channel,
-        origArgs,
-        rawArgs[5] ?? 0n,
-        entry,
-      );
-      if (this.#hasEnded(channel.pid)) return;
-      if (preparation.kind === "error") {
-        // Regular-file host setup is part of mmap. Fail before invoking the
-        // kernel so MAP_FIXED cannot destroy an existing interval first.
-        this.completeChannel(
-          channel,
-          syscallNr,
-          origArgs,
-          undefined,
-          -1,
-          preparation.errno,
-          [],
-          entry,
-        );
-        return;
-      }
-      fileSharedMmapPreparation = preparation;
-    }
-
     try {
-      if (syscallNr === SYS_MUNMAP && origArgs[1] > 0 && origArgs[0] % 65536 === 0) {
-        const flushStatus = this.flushSharedMappings(channel,
-          [origArgs[0], alignWasmPageLength(origArgs[1])], entry);
-        if (this.#hasEnded(channel.pid)) return;
-        if (this.#retryPublicationAfterCompaction(channel, syscallNr, origArgs, flushStatus, entry)) return;
-        if (flushStatus < 0) {
-          this.completeChannel(channel, syscallNr, origArgs, undefined,
-            -1, -flushStatus, [], entry);
-          return;
-        }
-      }
-      if (syscallNr === SYS_MREMAP) {
-        const preflightError = this.preflightFileSharedMremap(
-          channel.pid,
-          origArgs,
-          entry,
-        );
-        if (preflightError !== 0) {
-          this.completeChannel(
-            channel,
-            syscallNr,
-            origArgs,
-            undefined,
-            -1,
-            preflightError,
-            [],
-            entry,
-          );
-          return;
-        }
-        const remapFlags = origArgs[3]!;
-        const fixedDestination = origArgs[4]!;
-        if (
-          (remapFlags & MREMAP_FIXED) !== 0
-          && (remapFlags & MREMAP_MAYMOVE) !== 0
-          && fixedDestination % WASM_PAGE_SIZE === 0
-        ) {
-          // MREMAP_FIXED replaces its destination as MAP_FIXED does: publish
-          // any shared mapping there while its bytes are intact.
-          const destination = [fixedDestination, alignWasmPageLength(origArgs[2]!)];
-          const flushStatus = this.flushSharedMappings(channel, destination, entry);
-          if (this.#hasEnded(channel.pid)) return;
-          if (this.#retryPublicationAfterCompaction(channel, syscallNr, origArgs, flushStatus, entry)) return;
-          if (flushStatus < 0) {
-            this.completeChannel(channel, syscallNr, origArgs, undefined,
-              -1, -flushStatus, [], entry);
-            return;
-          }
-        }
-      }
-
-      try {
-        if (syscallNr === SYS_MMAP && (origArgs[3] & MAP_FIXED) !== 0) {
-          // Flush the replaced mapping while its kernel interval and process
-          // bytes are both still intact.
-          const flushedReplacement = this.flushSharedMappings(
-            channel,
-            [
-              origArgs[0],
-              alignWasmPageLength(origArgs[1]),
-            ],
-            entry,
-          );
-          if (this.#hasEnded(channel.pid)) {
-            if (fileSharedMmapPreparation?.kind === "prepared") {
-              this.releasePreparedSharedMmap(
-                fileSharedMmapPreparation.context,
-                entry,
-              );
-              fileSharedMmapPreparation = null;
-            }
-            return;
-          }
-          if (flushedReplacement < 0) {
-            if (fileSharedMmapPreparation?.kind === "prepared") {
-              this.releasePreparedSharedMmap(
-                fileSharedMmapPreparation.context,
-                entry,
-              );
-              fileSharedMmapPreparation = null;
-            }
-            if (this.#retryPublicationAfterCompaction(channel, syscallNr, origArgs, flushedReplacement, entry)) return;
-            this.completeChannel(
-              channel,
-              syscallNr,
-              origArgs,
-              undefined,
-              -1,
-              -flushedReplacement,
-              [],
-              entry,
-            );
-            return;
-          }
-        }
-
-      } catch (err) {
-        this.#rethrowKernelEntryFatal(err);
-        if (fileSharedMmapPreparation?.kind === "prepared") {
-          this.releasePreparedSharedMmap(
-            fileSharedMmapPreparation.context,
-            entry,
-          );
-          fileSharedMmapPreparation = null;
-        }
-        throw err;
-      }
-
       // The fixed channel remains the cheap path. Only a complete aligned
       // footprint beyond it reserves the Rust-owned token channel.
       let plannedChannelCapacity: number;
@@ -13991,13 +13304,6 @@ export class CentralizedKernelWorker {
           };
       } catch (err) {
         this.#rethrowKernelEntryFatal(err);
-        if (fileSharedMmapPreparation?.kind === "prepared") {
-          this.releasePreparedSharedMmap(
-            fileSharedMmapPreparation.context,
-            entry,
-          );
-          fileSharedMmapPreparation = null;
-        }
         if (
           this.#kernelFatalError !== null
           ||
@@ -14058,13 +13364,6 @@ export class CentralizedKernelWorker {
       // Stop signal death before any host postprocessing can re-enter the kernel
       // or mutate state for an execution that must never resume.
       if (this.#getProcessExitSignal(channel.pid, entry) > 0) {
-        if (fileSharedMmapPreparation?.kind === "prepared") {
-          this.releasePreparedSharedMmap(
-            fileSharedMmapPreparation.context,
-            entry,
-          );
-          fileSharedMmapPreparation = null;
-        }
         this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
         return;
       }
@@ -14105,198 +13404,6 @@ export class CentralizedKernelWorker {
         else this.#armKernelWaitTimer(followup);
         return;
       }
-      if (
-        syscallNr === SYS_MMAP &&
-        fileSharedMmapPreparation?.kind === "prepared" &&
-        retVal <= 0
-      ) {
-        this.releasePreparedSharedMmap(
-          fileSharedMmapPreparation.context,
-          entry,
-        );
-        fileSharedMmapPreparation = null;
-      }
-
-      // MAP_FIXED's old interval was published and flushed before the kernel
-      // call. After success, detach its trackers before registering the new map.
-      if (
-        syscallNr === SYS_MMAP &&
-        retVal > 0 &&
-        (origArgs[3] & MAP_FIXED) !== 0
-      ) {
-        const replacementArgs = [
-          retVal,
-          alignWasmPageLength(origArgs[1]),
-        ];
-        this.cleanupSharedMappings(
-          channel.pid,
-          replacementArgs[0]!,
-          replacementArgs[1]!,
-          entry,
-        );
-      }
-      // MREMAP_FIXED's destination was published before the kernel call;
-      // detach its trackers before the source's move to that address.
-      if (
-        syscallNr === SYS_MREMAP
-        && retVal > 0
-        && (origArgs[3] & MREMAP_FIXED) !== 0
-      ) {
-        this.cleanupSharedMappings(
-          channel.pid,
-          retVal,
-          alignWasmPageLength(origArgs[2]),
-          entry,
-        );
-      }
-      if (syscallNr === SYS_MREMAP && retVal > 0) {
-        this.flushSharedMappings(
-          channel,
-          [
-            origArgs[0],
-            alignWasmPageLength(origArgs[1]),
-          ],
-          entry,
-        );
-        if (this.#hasEnded(channel.pid)) return;
-      }
-
-      // --- mmap: keep shared intervals equal to what they map ---
-      if (syscallNr === SYS_MMAP && retVal > 0) {
-        const mmapFd = origArgs[4];
-        const mmapFlags = origArgs[3] >>> 0;
-        const anonymousShared =
-          (mmapFlags & MAP_SHARED) !== 0 && (mmapFlags & MAP_ANONYMOUS) !== 0;
-        if (anonymousShared || (mmapFd >= 0 && (mmapFlags & MAP_SHARED) !== 0)) {
-          const sharedResult = anonymousShared
-            ? this.registerAnonymousSharedMmap(channel, retVal, origArgs, entry)
-            : fileSharedMmapPreparation?.kind === "prepared"
-              ? this.registerPreparedSharedMmap(
-                  channel,
-                  retVal,
-                  fileSharedMmapPreparation.context,
-                  entry,
-                )
-              : fileSharedMmapPreparation?.kind === "kernel-file"
-                ? this.registerKernelFileSharedMmap(
-                    channel,
-                    retVal,
-                    fileSharedMmapPreparation.context,
-                    entry,
-                  )
-                : fileSharedMmapPreparation?.kind === "unsupported"
-                  ? fileSharedMmapPreparation
-                  : this.mapSharedMmapFromFile(
-                    channel,
-                    retVal,
-                    origArgs,
-                    rawArgs[5] ?? 0n,
-                    entry,
-                  );
-          fileSharedMmapPreparation = null;
-          if (this.#hasEnded(channel.pid)) return;
-          if (sharedResult.kind === "error") {
-            // The kernel has already reserved the interval. Undo that
-            // allocation and report the backing's failure truthfully;
-            // silently leaving an untracked MAP_SHARED mapping would lose
-            // writes and violate fd-close/fork coherence.
-            try {
-              this.runSyntheticMemorySyscall(
-                channel,
-                SYS_MUNMAP,
-                [
-                  retVal,
-                  alignWasmPageLength(origArgs[1]),
-                ],
-                entry,
-              );
-              if (this.#hasEnded(channel.pid)) return;
-            } catch (error) {
-              this.#rethrowKernelEntryFatal(error);
-              // Preserve the original mmap failure even if rollback itself
-              // cannot be completed. The guest must not observe success.
-            }
-            retVal = -1;
-            publicationRetVal = -1;
-            errVal = sharedResult.errno;
-          }
-        }
-      }
-
-      // --- msync: flush MAP_SHARED regions back to file ---
-      if (syscallNr === SYS_MSYNC && retVal === 0) {
-        const flushStatus = this.flushSharedMappings(channel, origArgs, entry, true);
-        if (this.#retryPublicationAfterCompaction(channel, syscallNr, origArgs, flushStatus, entry)) return;
-        if (flushStatus < 0) {
-          retVal = -1;
-          publicationRetVal = -1;
-          errVal = -flushStatus;
-        } else if ((origArgs[2] & MS_SYNC) !== 0 && this.hasRootfs()) {
-          const sync = this.#kernelInstanceForEntry(entry).exports
-            .kernel_rootfs_sync_persistence as (() => number) | undefined;
-          if (typeof sync !== "function") throw new Error("kernel lacks rootfs persistence sync export");
-          const status = sync();
-          if (status < 0) {
-            retVal = -1;
-            publicationRetVal = -1;
-            errVal = -status;
-          }
-        }
-        if (this.#hasEnded(channel.pid)) return;
-      }
-
-      // --- munmap: flush + clean up shared mapping tracking ---
-      if (syscallNr === SYS_MUNMAP && retVal === 0) {
-        const unmapArgs = [
-          origArgs[0],
-          alignWasmPageLength(origArgs[1]),
-        ];
-        this.cleanupSharedMappings(
-          channel.pid,
-          unmapArgs[0]!,
-          unmapArgs[1]!,
-          entry,
-        );
-      }
-
-      if ((syscallNr === SYS_SHMAT && retVal > 0) || (syscallNr === SYS_SHMDT && retVal === 0)) {
-        this.#refreshKernelSharedMappingPid(channel.pid, entry);
-      }
-      if (syscallNr === SYS_MREMAP && retVal > 0) {
-        this.remapSharedMapping(
-          channel.pid,
-          origArgs[0],
-          retVal,
-          origArgs[2],
-          entry,
-        );
-      }
-      if (syscallNr === SYS_MPROTECT && retVal === 0) {
-        this.updateSharedMappingProtection(
-          channel.pid,
-          origArgs[0],
-          alignWasmPageLength(origArgs[1]),
-          (origArgs[2] & PROT_WRITE) !== 0,
-          entry,
-        );
-      }
-
-      if ((this.sharedMmapBackings?.size ?? 0) > 0) {
-        this.handleSharedMappingsAfterFileSyscall(
-          channel,
-          syscallNr,
-          origArgs,
-          retVal,
-          errVal,
-          syscallNr === SYS_PWRITE ? rawArgs[3] : undefined,
-          syscallNr === SYS_FTRUNCATE || syscallNr === SYS_TRUNCATE
-            ? rawArgs[1]
-            : undefined,
-          entry,
-        );
-        if (this.#hasEnded(channel.pid)) return;
-      }
-
       // --- POSIX mqueue notification ---
       // After mq_timedsend, the kernel may have a pending notification (signal
       // to deliver when a message arrives on a previously empty queue).
@@ -14493,13 +13600,6 @@ export class CentralizedKernelWorker {
       );
     } catch (err) {
       this.#rethrowKernelEntryFatal(err);
-      if (fileSharedMmapPreparation?.kind === "prepared") {
-        this.releasePreparedSharedMmap(
-          fileSharedMmapPreparation.context,
-          entry,
-        );
-        fileSharedMmapPreparation = null;
-      }
       throw err;
     }
   }
@@ -14965,9 +14065,9 @@ export class CentralizedKernelWorker {
     // whether CH_STATUS may be published.
     const ended = this.#hasEnded(channel.pid);
     if (entry) {
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry, channel, prepared);
     } else {
-      this.drainAndProcessWakeupEvents();
+      this.drainAndProcessWakeupEvents(channel, prepared);
     }
     // Its process ended just now, which answered the channel.
     if (!ended && this.#hasEnded(channel.pid)) return;
@@ -14981,8 +14081,6 @@ export class CentralizedKernelWorker {
       if (statLeaseRequest && publisher && prepared.errVal === 0
           && !this.#terminalProcessTeardown
           && this.isRegisteredChannel(channel)
-          // These processes need the ordinary shared-mapping boundary.
-          && this.sharedMappings.size === 0 && !this.#processOwnsKernelSharedMappings(channel.pid)
           && publisher.canOffer(statLeaseRequest.token)) {
         const { token, tid } = statLeaseRequest;
         this.#requireMainScratchRegion().withLease(lease => {
@@ -15136,18 +14234,6 @@ export class CentralizedKernelWorker {
     // parked, so the epoch changes now, not only when the completion is
     // published (`CleanStamp` in crates/runtime-core/src/memory.rs).
     this.#noteGuestMayRun(channel.source);
-
-    try {
-      this.synchronizeSharedMemoryForBoundary(channel, "completion", entry);
-    } catch (err) {
-      this.#rethrowKernelEntryFatal(err);
-      console.error(
-        `[completeChannel] shared-memory synchronization failed for pid=${channel.pid}:`,
-        err,
-      );
-      prepared.retVal = -EIO;
-      prepared.errVal = EIO;
-    }
     prepared.materialized = true;
   }
 
@@ -16123,9 +15209,9 @@ export class CentralizedKernelWorker {
     this.materializePreparedChannelCompletion(channel, prepared, entry);
     const ended = this.#hasEnded(channel.pid);
     if (entry) {
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry, channel, prepared);
     } else {
-      this.drainAndProcessWakeupEvents();
+      this.drainAndProcessWakeupEvents(channel, prepared);
     }
     // Its process ended just now, which answered the channel.
     if (!ended && this.#hasEnded(channel.pid)) return;
@@ -16541,19 +15627,25 @@ export class CentralizedKernelWorker {
    * (Advisory-lock changes re-execute kernel-parked lock requests inside the
    * kernel; the host only collects the resulting completions.)
    */
-  private drainAndProcessWakeupEvents(): void {
+  private drainAndProcessWakeupEvents(channel?: ChannelInfo, completion?: PreparedChannelCompletion): void {
     this.#runOrDeferKernelEntry(
       "kernel wake-event drain",
       (entry) => {
-        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
+        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry, channel, completion);
         return undefined;
       },
-      this,
+      // Two drains can become one, but not two completions.
+      completion ?? this,
     );
   }
 
+  /** `completion` is what the thread of `channel` gets next. Before the kernel
+   * settles anything it exchanges what that process shares with others. */
+
   #drainAndProcessWakeupEventsWithinKernelEntry(
     entry: KernelWorkerEntryContext,
+    channel?: ChannelInfo,
+    completion?: PreparedChannelCompletion,
   ): void {
     // The kernel retains this coalesced flag until it is consumed. With no
     // parked waiters, leave it there rather than adding a scoped export call
@@ -16588,10 +15680,16 @@ export class CentralizedKernelWorker {
     // Rust settles parked waits and reports whether any record is queued.
     // Lease scratch for the drain only when it is, which is rare: most
     // syscalls change no wait and queue nothing.
-    const settleFn = exports.kernel_settle_wakeup_events as (() => number) | undefined;
-    const settled = settleFn ? settleFn() : WAKEUP_SETTLED_STOPPED | 1;
+    const settleFn = exports.kernel_settle_wakeup_events as ((completing: number) => number) | undefined;
+    // A thread of an image that exec replaced has no part in it any more.
+    const completing = channel && this.processes.get(channel.pid)?.source === channel.source ? channel.pid : 0;
+    const settled = settleFn ? settleFn(completing) : WAKEUP_SETTLED_STOPPED | 1;
+    if (completion && (settled & WAKEUP_SETTLED_NOT_SHARED) !== 0) {
+      completion.retVal = -EIO;
+      completion.errVal = EIO;
+    }
     this.#someoneStopped = (settled & WAKEUP_SETTLED_STOPPED) !== 0;
-    const queued = settled & ~WAKEUP_SETTLED_STOPPED;
+    const queued = settled & ~(WAKEUP_SETTLED_STOPPED | WAKEUP_SETTLED_NOT_SHARED);
 
     const MAX_EVENTS = 256;
     const bufSize = MAX_EVENTS * WAKEUP_EVENT_RECORD_BYTES;
@@ -17838,34 +16936,6 @@ export class CentralizedKernelWorker {
         this.#takeRootfsCompactionRequest(entry),
       );
       return;
-    }
-
-    if (
-      (this.sharedMmapBackings?.size ?? 0) > 0
-      && (
-        snapshot.syscallNr === SYS_READ
-        || snapshot.syscallNr === SYS_WRITE
-        || snapshot.syscallNr === SYS_PREAD
-        || snapshot.syscallNr === SYS_PWRITE
-        || snapshot.syscallNr === SYS_SENDFILE
-        || snapshot.syscallNr === SYS_COPY_FILE_RANGE
-        || snapshot.syscallNr === SYS_SPLICE
-      )
-    ) {
-      const rawOffset = snapshot.syscallNr === SYS_PWRITE
-        ? BigInt(snapshot.dispatch.adjustedArgs[3] ?? 0)
-        : undefined;
-      this.handleSharedMappingsAfterFileSyscall(
-        channel,
-        snapshot.syscallNr,
-        snapshot.origArgs,
-        result.retVal,
-        result.errVal,
-        rawOffset,
-        undefined,
-        entry,
-      );
-      if (this.#hasEnded(channel.pid)) return;
     }
 
     this.completeChannel(
@@ -19460,13 +18530,6 @@ export class CentralizedKernelWorker {
         replaySnapshot !== undefined, deliveredSignal, undefined, persistenceBackpressure);
       return;
     }
-    if ((this.sharedMmapBackings?.size ?? 0) > 0) {
-      this.handleSharedMappingsAfterFileSyscall(channel, syscallNr, origArgs,
-        result.retVal, result.errVal,
-        syscallNr === SYS_PWRITE ? BigInt(request.adjustedArgs[3] ?? 0) : undefined,
-        undefined, entry);
-      if (this.#hasEnded(channel.pid)) return;
-    }
     this.completeChannel(channel, syscallNr, origArgs, undefined,
       result.retVal, result.errVal, [], entry);
   }
@@ -20005,9 +19068,6 @@ export class CentralizedKernelWorker {
       this.#beginGroupMapping(channel, SYS_FORK, [], entry);
       return;
     }
-    // The child must see what the caller wrote to a shared file. The kernel
-    // publishes what is its own.
-    this.syncFileSharedMappingsFromProcess(channel, { force: true }, entry);
     const launch = this.#kernelInstanceForEntry(entry).exports.kernel_launch_fork as (
       ...args: [number, number, number, bigint, bigint]
     ) => bigint;
@@ -20542,24 +19602,6 @@ export class CentralizedKernelWorker {
       return;
     }
 
-    // Publish and detach while the process still owns its descriptors and
-    // before waking a parent waiter. Duplicate exit syscalls are harmless.
-    // Kernel-owned file mappings are published lazily: the process's last
-    // stores may still be only in its own memory, which goes away with it.
-    // Exit is a publication point, so publish them while the kernel can
-    // still read that memory (`sync_file_at_completion` in
-    // crates/runtime-core/src/memory.rs). Host-owned mappings and SysV
-    // attachments were published at this syscall's entry. As in teardown, a
-    // writeback the file refuses is recorded by the kernel and does not stop
-    // the exit.
-    if (this.#processOwnsKernelSharedMappings(channel.pid)) {
-      try {
-        this.#syncKernelSharedMappingsForProcess(channel.pid, true, entry);
-      } catch (error) {
-        this.#rethrowKernelEntryFatal(error);
-      }
-    }
-    this.releaseAllSharedMemoryForProcess(channel.pid, false, entry);
     if (this.#finishSignalTermination(channel, entry)) return;
 
     // The guest-facing kernel_exit export must trap to implement `_Noreturn`.
@@ -20625,11 +19667,9 @@ export class CentralizedKernelWorker {
   ): void {
     const registration = this.processes.get(pid);
     if (registration?.ended !== undefined) return;
-    // First, because writing back what it shared enters the kernel again.
     if (registration) registration.ended = status;
     this.#forgetBlockingRetrySnapshotsAfterKernelLifecycle(pid);
     this.#retireProcessHostTimersWithinKernelEntry(pid, entry, true);
-    this.releaseAllSharedMemoryForProcess(pid, true, entry);
     const running = registration !== undefined && registration.channels.length > 0;
     this.#wakeParentForSigchld(parentPid, entry);
     if (running) this.#retireExitedProcessChannels(registration, entry);
@@ -21242,396 +20282,6 @@ export class CentralizedKernelWorker {
     return before;
   }
 
-  /** Have the kernel keep a new anonymous `MAP_SHARED` region coherent. */
-  private registerAnonymousSharedMmap(
-    channel: ChannelInfo,
-    mapAddr: number,
-    origArgs: number[],
-    entry?: KernelWorkerEntryContext,
-  ): FileSharedMmapResult {
-    const result = this.#ksmAnonymousTrack(
-      channel.pid,
-      BigInt(mapAddr),
-      BigInt(origArgs[1]!),
-      (origArgs[2]! & PROT_WRITE) !== 0 ? 1 : 0,
-      BigInt(channel.memory.buffer.byteLength),
-      entry,
-    );
-    this.#refreshKernelSharedMappingPid(channel.pid, entry);
-    const errno = -this.#kernelSharedMappingResult("track", result);
-    return errno === 0 ? { kind: "mapped" } : { kind: "error", errno };
-  }
-
-  /**
-   * Whether a process holds kernel-owned shared mappings: anonymous regions,
-   * SysV attachments, or `MAP_SHARED` mappings of files the kernel owns (rootfs, tmpfs including
-   * `/dev/shm`, memfd).
-   *
-   * Every host path into the kernel's `SharedMappingTable` is gated on this,
-   * not just the syscall boundary. When it is false the table holds nothing
-   * for the process, so the call would be a proven no-op, and a process that
-   * never maps such a file or attaches a segment pays nothing for the
-   * subsystem at any boundary, fork, exec or teardown.
-   *
-   * The predicate can only be false when the kernel genuinely holds nothing
-   * for the pid, because it is re-read from the kernel at every site that can
-   * change it.
-   */
-  #processOwnsKernelSharedMappings(pid: number): boolean {
-    return this.kernelSharedMappingPids.has(pid);
-  }
-
-  // The kernel's shared-mapping entry points, one method per export, each
-  // resolving its export by literal name with its exact signature.
-  //
-  // WHY NOT ONE GENERIC `require(name)` HELPER. A helper indexing
-  // `exports[name]` with a computed string and casting the result cannot be
-  // checked: it erases which export is being called and what its arguments
-  // mean, so a `KernelPointer` parameter could be handed a plain `number` and
-  // silently truncate for a wasm64 process. `host/test/kernel-scratch-contract`
-  // enforces that as `kernel-pointer-export-bypass`, and it is right to. Nor do
-  // these return the resolved functions: an export resolved for one kernel
-  // entry must not escape it (`context-return` in the entry-context audit).
-  // Process addresses and lengths of kernel-file mappings travel as `bigint`
-  // (`u64`), because a wasm64 process can map above 4 GiB.
-  //
-  // A missing export is a kernel/host ABI mismatch, not a runtime condition:
-  // this half of `MAP_SHARED` has no host-side implementation to fall back
-  // to, so failing loudly is the only truthful outcome.
-  /** Call `kernel_shared_mapping_process_count`. */
-  #ksmProcessCount(
-    pid: number,
-    entry?: KernelWorkerEntryContext,
-  ): number {
-    const processCount = this.#kernelInstanceForEntry(entry).exports
-      .kernel_shared_mapping_process_count as
-      | ((pid: number) => number)
-      | undefined;
-    if (!processCount) throw new Error(MISSING_SHARED_MAPPING_EXPORT);
-    return processCount(pid);
-  }
-
-  /** Call `kernel_shared_mapping_sync_process`. */
-  #ksmSyncProcess(
-    pid: number,
-    force: number,
-    entry?: KernelWorkerEntryContext,
-  ): number {
-    const syncProcess = this.#kernelInstanceForEntry(entry).exports
-      .kernel_shared_mapping_sync_process as
-      | ((pid: number, force: number) => number)
-      | undefined;
-    if (!syncProcess) throw new Error(MISSING_SHARED_MAPPING_EXPORT);
-    return syncProcess(pid, force);
-  }
-
-  /** Call `kernel_shared_mapping_release_process`. */
-  #ksmReleaseProcess(
-    pid: number,
-    publish: number,
-    detach: number,
-    entry?: KernelWorkerEntryContext,
-  ): number {
-    const releaseProcess = this.#kernelInstanceForEntry(entry).exports
-      .kernel_shared_mapping_release_process as
-      | ((pid: number, publish: number, detach: number) => number)
-      | undefined;
-    if (!releaseProcess) throw new Error(MISSING_SHARED_MAPPING_EXPORT);
-    return releaseProcess(pid, publish, detach);
-  }
-
-  /** Call `kernel_shared_mapping_inherit`. */
-  #ksmInherit(
-    parentPid: number,
-    childPid: number,
-    childMemoryLen: bigint,
-    entry?: KernelWorkerEntryContext,
-  ): number {
-    const inherit = this.#kernelInstanceForEntry(entry).exports
-      .kernel_shared_mapping_inherit as
-      | ((parentPid: number, childPid: number, childMemoryLen: bigint) => number)
-      | undefined;
-    if (!inherit) throw new Error(MISSING_SHARED_MAPPING_EXPORT);
-    return inherit(parentPid, childPid, childMemoryLen);
-  }
-
-  /** Call `kernel_shared_mapping_file_track`. */
-  #ksmFileTrack(
-    pid: number,
-    addr: bigint,
-    fd: number,
-    len: bigint,
-    fileOffset: bigint,
-    writable: number,
-    memoryLen: bigint,
-    entry?: KernelWorkerEntryContext,
-  ): number {
-    const fileTrack = this.#kernelInstanceForEntry(entry).exports
-      .kernel_shared_mapping_file_track as
-      | ((pid: number, addr: bigint, fd: number, len: bigint, fileOffset: bigint, writable: number, memoryLen: bigint) => number)
-      | undefined;
-    if (!fileTrack) throw new Error(MISSING_SHARED_MAPPING_EXPORT);
-    return fileTrack(pid, addr, fd, len, fileOffset, writable, memoryLen);
-  }
-
-  /** Call `kernel_shared_mapping_anonymous_track`. */
-  #ksmAnonymousTrack(
-    pid: number,
-    addr: bigint,
-    len: bigint,
-    writable: number,
-    memoryLen: bigint,
-    entry?: KernelWorkerEntryContext,
-  ): number {
-    const anonymousTrack = this.#kernelInstanceForEntry(entry).exports
-      .kernel_shared_mapping_anonymous_track as
-      | ((pid: number, addr: bigint, len: bigint, writable: number, memoryLen: bigint) => number)
-      | undefined;
-    if (!anonymousTrack) throw new Error(MISSING_SHARED_MAPPING_EXPORT);
-    return anonymousTrack(pid, addr, len, writable, memoryLen);
-  }
-
-  /** Call `kernel_shared_mapping_flush`. */
-  #ksmFlush(
-    pid: number,
-    addr: bigint,
-    len: bigint,
-    entry?: KernelWorkerEntryContext,
-  ): number {
-    const flush = this.#kernelInstanceForEntry(entry).exports
-      .kernel_shared_mapping_flush as
-      | ((pid: number, addr: bigint, len: bigint) => number)
-      | undefined;
-    if (!flush) throw new Error(MISSING_SHARED_MAPPING_EXPORT);
-    return flush(pid, addr, len);
-  }
-
-  /** Call `kernel_shared_mapping_unmap`. */
-  #ksmUnmap(
-    pid: number,
-    addr: bigint,
-    len: bigint,
-    entry?: KernelWorkerEntryContext,
-  ): number {
-    const unmap = this.#kernelInstanceForEntry(entry).exports
-      .kernel_shared_mapping_unmap as
-      | ((pid: number, addr: bigint, len: bigint) => number)
-      | undefined;
-    if (!unmap) throw new Error(MISSING_SHARED_MAPPING_EXPORT);
-    return unmap(pid, addr, len);
-  }
-
-  /** Call `kernel_shared_mapping_remap`. */
-  #ksmRemap(
-    pid: number,
-    oldAddr: bigint,
-    newAddr: bigint,
-    newLen: bigint,
-    entry?: KernelWorkerEntryContext,
-  ): number {
-    const remap = this.#kernelInstanceForEntry(entry).exports
-      .kernel_shared_mapping_remap as
-      | ((pid: number, oldAddr: bigint, newAddr: bigint, newLen: bigint) => number)
-      | undefined;
-    if (!remap) throw new Error(MISSING_SHARED_MAPPING_EXPORT);
-    return remap(pid, oldAddr, newAddr, newLen);
-  }
-
-  /** Call `kernel_shared_mapping_prepare_write`. */
-  #ksmPrepareWrite(
-    pid: number,
-    addr: bigint,
-    len: bigint,
-    entry?: KernelWorkerEntryContext,
-  ): number {
-    const prepareWrite = this.#kernelInstanceForEntry(entry).exports
-      .kernel_shared_mapping_prepare_write as
-      | ((pid: number, addr: bigint, len: bigint) => number)
-      | undefined;
-    if (!prepareWrite) throw new Error(MISSING_SHARED_MAPPING_EXPORT);
-    return prepareWrite(pid, addr, len);
-  }
-
-  /** Call `kernel_shared_mapping_protect`. */
-  #ksmProtect(
-    pid: number,
-    addr: bigint,
-    len: bigint,
-    writable: number,
-    entry?: KernelWorkerEntryContext,
-  ): number {
-    const protect = this.#kernelInstanceForEntry(entry).exports
-      .kernel_shared_mapping_protect as
-      | ((pid: number, addr: bigint, len: bigint, writable: number) => number)
-      | undefined;
-    if (!protect) throw new Error(MISSING_SHARED_MAPPING_EXPORT);
-    return protect(pid, addr, len, writable);
-  }
-
-  /**
-   * Re-read from the kernel whether one process holds kernel-owned shared
-   * mappings. Every site that can change it calls this; see
-   * `kernelSharedMappingPids`.
-   */
-  #refreshKernelSharedMappingPid(
-    pid: number,
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    const count = this.#ksmProcessCount(pid, entry);
-    if (!Number.isSafeInteger(count) || count < 0) {
-      throw new Error(
-        `Invalid shared-mapping count from the kernel for pid=${pid}: ${count}`,
-      );
-    }
-    if (count > 0) this.kernelSharedMappingPids.add(pid);
-    else this.kernelSharedMappingPids.delete(pid);
-  }
-
-  /** Validate a 0-or-negative-errno result from a shared-mapping export. */
-  #kernelSharedMappingResult(op: string, result: number): number {
-    if (!Number.isSafeInteger(result) || result > 0) {
-      throw new Error(
-        `Invalid shared-mapping ${op} result from the kernel: ${result}`,
-      );
-    }
-    return result;
-  }
-
-  /**
-   * Reconcile one process's kernel-owned shared mappings against the segments
-   * and files behind them.
-   *
-   * `force` bypasses the kernel's sole-observer skip, for the publication
-   * points that must become current with no live peer: fork, the exec
-   * address-space preflight, and teardown.
-   */
-  #syncKernelSharedMappingsForProcess(
-    pid: number,
-    force: boolean,
-    entry?: KernelWorkerEntryContext,
-  ): boolean {
-    const result = this.#ksmSyncProcess(
-      pid,
-      force
-        ? KERNEL_SHARED_MAPPING_SYNC_FORCED
-        : KERNEL_SHARED_MAPPING_SYNC_COMPLETION,
-      entry,
-    );
-    return this.#kernelSharedMappingResult("sync", result) === 0;
-  }
-
-  /**
-   * Drop every kernel-owned shared mapping a process holds.
-   *
-   * `detach` also releases the kernel's own SysV attachment records, which is
-   * what ordinary teardown wants. exec passes false because its commit
-   * already drained them, and repeating the detach would release a different
-   * same-segment attachment.
-   */
-  #releaseKernelSharedMappingsForProcess(
-    pid: number,
-    options: { publish: boolean; detach: boolean },
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    const result = this.#ksmReleaseProcess(
-      pid,
-      options.publish ? 1 : 0,
-      options.detach ? 1 : 0,
-      entry,
-    );
-    this.#refreshKernelSharedMappingPid(pid, entry);
-    if (this.#kernelSharedMappingResult("release", result) < 0) {
-      throw new Error(
-        `Cannot release kernel shared mappings for pid=${pid}: errno ${-result}`,
-      );
-    }
-  }
-
-  /**
-   * Start keeping a `MAP_SHARED` mapping of a kernel-owned regular file
-   * coherent, after the kernel's `mmap` returned `mapAddr` and the process's
-   * memory was grown to cover it. The kernel populates the range from the
-   * file's latest shared state.
-   */
-  private registerKernelFileSharedMmap(
-    channel: ChannelInfo,
-    mapAddr: number,
-    context: KernelFileSharedMmap,
-    entry?: KernelWorkerEntryContext,
-  ): FileSharedMmapResult {
-    const result = this.#ksmFileTrack(
-      channel.pid,
-      BigInt(mapAddr),
-      context.fd,
-      BigInt(context.len),
-      BigInt(context.fileOffset),
-      context.writable ? 1 : 0,
-      BigInt(channel.memory.buffer.byteLength),
-      entry,
-    );
-    this.#refreshKernelSharedMappingPid(channel.pid, entry);
-    const errno = -this.#kernelSharedMappingResult("track", result);
-    if (errno === 0) return { kind: "mapped" };
-    // ENOTSUP: a kernel-owned regular file the table cannot keep (a procfs
-    // snapshot, a synthetic regular file). The kernel filled the mapping once,
-    // like a private one; see the `mmap()` row of docs/posix-status.md.
-    if (errno === ENOTSUP) return { kind: "unsupported" };
-    return { kind: "error", errno };
-  }
-
-  /**
-   * Synchronize one process's shared mappings at a syscall boundary.
-   *
-   * Mappings of host-mounted files publish and import at both boundaries.
-   * For the kernel's own (anonymous regions, SysV attachments and files it
-   * owns) the kernel is told which boundary this is: anonymous regions and
-   * attachments synchronize at both; at a completion it also pulls every
-   * other mapper of the process's files and refreshes the process before it
-   * resumes; at an entry it does no kernel-file work.
-   */
-  private synchronizeSharedMemoryForBoundary(
-    process: Pick<ChannelInfo, "pid" | "memory">,
-    boundary: "entry" | "completion",
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    const testHook =
-      this.#scratchBoundaryTestHooks?.synchronizeSharedMemoryForBoundary;
-    if (testHook) {
-      testHook(process);
-      return;
-    }
-    const registration = this.processes?.get(process.pid);
-    if (registration && registration.memory !== process.memory) return;
-    if (this.processes && !registration) return;
-    const ownsKernelSharedMappings =
-      this.#processOwnsKernelSharedMappings(process.pid);
-    if (
-      (this.sharedMappings?.size ?? 0) === 0
-      && !ownsKernelSharedMappings
-    ) return;
-    this.syncFileSharedMappingsFromProcess(process, {}, entry);
-    // Cross into the kernel only for a process that holds kernel-owned shared
-    // mappings. The kernel returns immediately for one that holds none, but
-    // the call itself would otherwise be paid at every boundary of every
-    // process.
-    if (!ownsKernelSharedMappings) return;
-    const result = this.#ksmSyncProcess(
-      process.pid,
-      boundary === "entry"
-        ? KERNEL_SHARED_MAPPING_SYNC_ENTRY
-        : KERNEL_SHARED_MAPPING_SYNC_COMPLETION,
-      entry,
-    );
-    const status = this.#kernelSharedMappingResult("sync", result);
-    if (status !== 0) {
-      // Completion reports generic EIO to the guest; retain the original
-      // signed kernel cause and boundary here so that conversion cannot hide it.
-      throw new Error(
-        `Cannot synchronize kernel shared mappings for pid=${process.pid}: boundary=${boundary}, status=${status}`,
-      );
-    }
-  }
-
   /**
    * Change a process memory's mutation epoch: guest code may run on it, or
    * the host wrote it. Called for every published completion, materialized
@@ -21677,2431 +20327,21 @@ export class CentralizedKernelWorker {
     return BigInt(this.#memoryRunEpochs.get(registration.source) ?? 0);
   }
 
-  private mapSharedMmapFromFile(
-    channel: ChannelInfo,
-    mapAddr: number,
-    origArgs: number[],
-    rawPageOffset: bigint,
-    entry?: KernelWorkerEntryContext,
-  ): FileSharedMmapResult {
-    if (origArgs[1] === 0) return { kind: "mapped" };
-    const preparation = this.prepareSharedMmapFromFile(
-      channel,
-      origArgs,
-      rawPageOffset,
-      entry,
-    );
-    if (preparation.kind === "kernel-file") {
-      return this.registerKernelFileSharedMmap(
-        channel,
-        mapAddr,
-        preparation.context,
-        entry,
-      );
-    }
-    if (preparation.kind !== "prepared") return preparation;
-    return this.registerPreparedSharedMmap(
-      channel,
-      mapAddr,
-      preparation.context,
-      entry,
-    );
-  }
-
   /**
-   * Resolve, retain, verify, and initially load a regular-file backing before
-   * the kernel mutates the address space. In particular, MAP_FIXED must not
-   * destroy its old interval and only then discover that host setup failed.
+   * Give a forked child, whose memory is registered and whose Worker has not
+   * begun, its parent's shared mappings. Returns 0 or a negated errno.
    */
-  private prepareSharedMmapFromFile(
-    channel: ChannelInfo,
-    origArgs: number[],
-    rawPageOffset: bigint,
-    entry?: KernelWorkerEntryContext,
-  ): FileSharedMmapPreparationResult {
-    const fd = origArgs[4];
-    const len = origArgs[1];
-    const fileOffsetBig = rawPageOffset * BigInt(FILE_PAGE_SIZE);
-    if (
-      rawPageOffset < 0n
-      || fileOffsetBig > BigInt(Number.MAX_SAFE_INTEGER)
-    ) return { kind: "error", errno: EINVAL };
-    const fileOffset = Number(fileOffsetBig);
-    const writable = (origArgs[2] & PROT_WRITE) !== 0;
-
-    const statResult = this.getFdStatForSharedMapping(channel, fd, entry);
-    if (statResult.kind === "error") return statResult;
-    const stat = statResult.value;
-    if ((stat.mode & FILE_MODES.S_IFMT) !== FILE_MODES.S_IFREG) {
-      return { kind: "unsupported" };
-    }
-    if (stat.hostHandle === null) {
-      // A regular file the kernel owns (the in-kernel rootfs and tmpfs,
-      // including /dev/shm, and memfd) has no host handle to anchor the
-      // host-owned byte store, and needs none: the kernel holds the bytes, so
-      // it keeps every MAP_SHARED mapping of the file coherent itself
-      // (`registerKernelFileSharedMmap`), read-only mappings included, because
-      // a read-only shared mapping must still see other writers.
-      //
-      // POSIX: any file mapping needs a readable descriptor, and a writable
-      // shared one needs O_RDWR. Both are refused here, before the kernel
-      // reserves the interval; the kernel checks them again when it tracks
-      // the mapping, because it is the authority for the descriptor.
-      const kernelAccess = this.getFdAccessModeForSharedMapping(
-        channel,
-        fd,
-        entry,
-      );
-      if (kernelAccess.kind === "error") return kernelAccess;
-      if (kernelAccess.value === O_WRONLY) {
-        return { kind: "error", errno: EACCES };
-      }
-      if (writable && kernelAccess.value !== O_RDWR) {
-        return { kind: "error", errno: EACCES };
-      }
-      return {
-        kind: "kernel-file",
-        context: { fd, fileOffset, len, writable },
-      };
-    }
-    const accessResult = this.getFdAccessModeForSharedMapping(
-      channel,
-      fd,
-      entry,
-    );
-    if (accessResult.kind === "error") return accessResult;
-    const accessMode = accessResult.value;
-    // POSIX file mappings require a readable descriptor. A shared writable
-    // mapping additionally requires O_RDWR; the kernel's capability export
-    // confirms that writes reach persistent host storage rather than a device
-    // or an in-kernel synthetic object.
-    if (accessMode === O_WRONLY) return { kind: "error", errno: EACCES };
-    const writeAllowed = accessMode === O_RDWR
-      && this.fdSupportsMmapWriteback(channel.pid, fd, entry);
-    if (writable && !writeAllowed) return { kind: "error", errno: EACCES };
-
-    const keyResult = this.resolveSharedMmapBackingKey(
-      stat.hostHandle,
-      entry,
-    );
-    if (keyResult.kind === "error") return keyResult;
-    const key = keyResult.value;
-    // Preserve the fd's lifetime capability, not merely the initial
-    // protection. An O_RDWR fd mapped PROT_READ may be upgraded after the fd
-    // and pathname disappear; its stable handle must already support writes.
-    const backingResult = this.getOrCreateSharedMmapBacking(
-      key,
-      stat,
-      writeAllowed,
-      entry,
-    );
-    if (backingResult.kind === "error") return backingResult;
-    const backing = backingResult.value;
-
-    try {
-      // A sole existing observer normally defers publication to avoid scanning
-      // its mapping on every syscall. Before another mapping joins, publish
-      // every existing observer so the new mapping starts from the latest
-      // shared state rather than the last persisted/cache snapshot.
-      this.publishSharedMmapBackingObservers(backing, entry);
-      this.ensureSharedMmapBackingRangeLoaded(
-        backing,
-        fileOffset,
-        len,
-        entry,
-      );
-    } catch (err) {
-      this.#rethrowKernelEntryFatal(err);
-      this.discardUnreferencedSharedMmapBacking(backing);
-      return { kind: "error", errno: this.sharedMmapErrno(err) };
-    }
-
-    // Reserve the backing across the kernel call. MAP_FIXED cleanup may drop
-    // the last old mapping of this same file before the new tracker installs.
-    backing.refCount++;
-
-    return {
-      kind: "prepared",
-      context: {
-        fd,
-        fileOffset,
-        len,
-        writable,
-        writeAllowed,
-        backing,
-      },
-    };
-  }
-
-  /** Install metadata after a successful kernel mmap using preflight state. */
-  private registerPreparedSharedMmap(
-    channel: ChannelInfo,
-    mapAddr: number,
-    context: PreparedFileSharedMmap,
-    entry?: KernelWorkerEntryContext,
-  ): FileSharedMmapResult {
-    const { fd, fileOffset, len, writable, writeAllowed, backing } = context;
-    try {
-      const processMem = new Uint8Array(channel.memory.buffer);
-      if (mapAddr + len > processMem.length) {
-        this.releasePreparedSharedMmap(context, entry);
-        return { kind: "error", errno: EIO };
-      }
-      // Re-read the authoritative cache here rather than storing preflight
-      // bytes: MAP_FIXED first flushes the replaced interval, which may refer
-      // to this same backing and advance it after preparation.
-      const initial = this.readSharedMmapBackingRange(
-        backing,
-        fileOffset,
-        len,
-        entry,
-      );
-      processMem.set(initial, mapAddr);
-      let pidMap = this.sharedMappings.get(channel.pid);
-      if (!pidMap) {
-        pidMap = new Map();
-        this.sharedMappings.set(channel.pid, pidMap);
-      }
-      // The preflight reservation becomes this mapping's reference.
-      this.sharedMmapFdCache.set(
-        this.sharedMmapFdCacheKey(channel.pid, fd),
-        { backingKey: backing.key },
-      );
-      pidMap.set(mapAddr, {
-        fd,
-        fileOffset,
-        len,
-        writable,
-        writeAllowed,
-        backingKind: "file",
-        backingKey: backing.key,
-        snapshot: initial,
-        seenVersion: backing.version,
-      });
-      return { kind: "mapped" };
-    } catch (err) {
-      this.#rethrowKernelEntryFatal(err);
-      this.releasePreparedSharedMmap(context, entry);
-      return { kind: "error", errno: this.sharedMmapErrno(err) };
-    }
-  }
-
-  /** Identify the file from the live handle, never its path. */
-  private resolveSharedMmapBackingKey(
-    handle: number,
-    entry?: KernelWorkerEntryContext,
-  ): SharedMmapHostResult<string> {
-    try {
-      const key = this.#invokeSerializedHostOperation(
-        entry,
-        () => hostFileKey(this.io.fstat!(handle)),
-      );
-      return key
-        ? { kind: "ok", value: key }
-        : { kind: "error", errno: ENOTSUP };
-    } catch (err) {
-      return { kind: "error", errno: this.sharedMmapErrno(err) };
-    }
-  }
-
-  private getFdStatForSharedMapping(
-    channel: Pick<ChannelInfo, "pid" | "memory" | "channelOffset">,
-    fd: number,
-    entry?: KernelWorkerEntryContext,
-  ): SharedMmapHostResult<SharedMmapFdStat> {
-    const testHook =
-      this.#scratchBoundaryTestHooks?.getFdStatForSharedMapping;
-    if (testHook) return testHook(channel, fd);
-    return this.statForSharedMapping(channel, fd, entry);
-  }
-
-  /** `fstat` of a descriptor, or `fstatat` of a NUL-terminated guest path, for the caller. */
-  private statForSharedMapping(
-    channel: Pick<ChannelInfo, "pid" | "memory" | "channelOffset">,
-    target: number | { dirfd: number; path: Uint8Array },
-    entry?: KernelWorkerEntryContext,
-  ): SharedMmapHostResult<SharedMmapFdStat> {
-    const previousPid = this.currentHandlePid;
-    let captured: {
-      result: number;
-      errno: number;
-      dev: bigint;
-      ino: bigint;
-      mode: number;
-      size64: bigint;
-      hostHandle: number | null;
-    };
-    try {
-      this.#bindKernelTidForChannel(channel as ChannelInfo, entry);
-      this.currentHandlePid = channel.pid;
-      captured = this.#requireMainScratchRegion().withLease((lease) => {
-        const kernelView = lease.dataView(0, CH_TOTAL_SIZE);
-        for (let i = 0; i < CH_ARGS_COUNT; i++) {
-          kernelView.setBigInt64(CH_ARGS + i * CH_ARG_SIZE, 0n, true);
-        }
-        let statArgument = 1;
-        let statOffset = CH_DATA;
-        if (typeof target === "number") {
-          kernelView.setUint32(CH_SYSCALL, ABI_SYSCALLS.Fstat, true);
-          kernelView.setBigInt64(CH_ARGS, BigInt(target), true);
-        } else {
-          kernelView.setUint32(CH_SYSCALL, ABI_SYSCALLS.Fstatat, true);
-          kernelView.setBigInt64(CH_ARGS, BigInt(target.dirfd), true);
-          // The kernel expects a call's arguments one after another, each at a
-          // multiple of eight bytes.
-          const length = target.path.byteLength;
-          lease.copyFrom(target.path, CH_DATA);
-          lease.writeAddress(CH_ARGS + CH_ARG_SIZE, CH_DATA, length, "u64-le");
-          statArgument = 2;
-          statOffset += Math.ceil(length / 8) * 8;
-        }
-        lease.writeAddress(
-          CH_ARGS + statArgument * CH_ARG_SIZE,
-          statOffset,
-          STRUCT_SIZE_WASM_STAT,
-          "u64-le",
-        );
-        const captureToken = this.#kernel.beginFstatHandleCapture();
-        let hostHandle: number | null = null;
-        try {
-          this.#invokeEntryScratchExport(
-            entry,
-            lease,
-            "kernel_handle_channel",
-            [
-              lease.exportPointer(0, CH_TOTAL_SIZE),
-              CH_TOTAL_SIZE,
-              channel.pid,
-              0n,
-            ],
-          );
-        } finally {
-          hostHandle = this.#kernel.finishFstatHandleCapture(captureToken);
-        }
-        const resultView = lease.dataView(0, CH_TOTAL_SIZE);
-        const statView = lease.dataView(statOffset, STRUCT_SIZE_WASM_STAT);
-        return {
-          result: Number(resultView.getBigInt64(CH_RETURN, true)),
-          errno: resultView.getUint32(CH_ERRNO, true),
-          dev: statView.getBigUint64(0, true),
-          ino: statView.getBigUint64(8, true),
-          mode: statView.getUint32(16, true),
-          size64: statView.getBigUint64(32, true),
-          hostHandle,
-        };
-      });
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      return { kind: "error", errno: EIO };
-    } finally {
-      this.currentHandlePid = previousPid;
-    }
-    if (this.#finishSignalTermination(channel as ChannelInfo, entry)) {
-      return { kind: "error", errno: EINTR_ERRNO };
-    }
-    const { result, errno, dev, ino, mode, size64, hostHandle } = captured;
-    if (result !== 0 || errno !== 0) {
-      return {
-        kind: "error",
-        errno: errno || (result < -1 ? -result : EIO),
-      };
-    }
-
-    return {
-      kind: "ok",
-      value: {
-        dev,
-        ino,
-        size: size64 > BigInt(Number.MAX_SAFE_INTEGER)
-          ? Number.MAX_SAFE_INTEGER
-          : Number(size64),
-        mode,
-        hostHandle,
-      },
-    };
-  }
-
-  private getFdAccessModeForSharedMapping(
-    channel: Pick<ChannelInfo, "pid" | "memory" | "channelOffset">,
-    fd: number,
-    entry?: KernelWorkerEntryContext,
-  ): SharedMmapHostResult<number> {
-    const testHook =
-      this.#scratchBoundaryTestHooks?.getFdAccessModeForSharedMapping;
-    if (testHook) return testHook(channel, fd);
-    const previousPid = this.currentHandlePid;
-    let captured: { result: number; errno: number };
-    try {
-      this.#bindKernelTidForChannel(channel as ChannelInfo, entry);
-      this.currentHandlePid = channel.pid;
-      captured = this.#requireMainScratchRegion().withLease((lease) => {
-        const kernelView = lease.dataView(0, CH_TOTAL_SIZE);
-        kernelView.setUint32(CH_SYSCALL, SYS_FCNTL, true);
-        kernelView.setBigInt64(CH_ARGS, BigInt(fd), true);
-        kernelView.setBigInt64(
-          CH_ARGS + CH_ARG_SIZE,
-          BigInt(F_GETFL),
-          true,
-        );
-        for (let i = 2; i < CH_ARGS_COUNT; i++) {
-          kernelView.setBigInt64(CH_ARGS + i * CH_ARG_SIZE, 0n, true);
-        }
-        this.#invokeEntryScratchExport(
-          entry,
-          lease,
-          "kernel_handle_channel",
-          [
-            lease.exportPointer(0, CH_TOTAL_SIZE),
-            CH_TOTAL_SIZE,
-            channel.pid,
-            0n,
-          ],
-        );
-        const resultView = lease.dataView(0, CH_TOTAL_SIZE);
-        return {
-          result: Number(resultView.getBigInt64(CH_RETURN, true)),
-          errno: resultView.getUint32(CH_ERRNO, true),
-        };
-      });
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      return { kind: "error", errno: EIO };
-    } finally {
-      this.currentHandlePid = previousPid;
-    }
-    if (this.#finishSignalTermination(channel as ChannelInfo, entry)) {
-      return { kind: "error", errno: EINTR_ERRNO };
-    }
-    const { result, errno } = captured;
-    if (result < 0 || errno !== 0) {
-      return {
-        kind: "error",
-        errno: errno || (result < -1 ? -result : EIO),
-      };
-    }
-    return { kind: "ok", value: result & O_ACCMODE };
-  }
-
-  private getOrCreateSharedMmapBacking(
-    key: string,
-    source: SharedMmapFdStat,
-    sourceWritable: boolean,
-    entry?: KernelWorkerEntryContext,
-  ): SharedMmapHostResult<SharedMmapBacking> {
-    const sourceHandle = source.hostHandle;
-    if (sourceHandle === null) return { kind: "error", errno: ENOTSUP };
-    const existing = this.sharedMmapBackings.get(key);
-    if (existing) {
-      if (sourceWritable && !existing.writable) {
-        // An open description's access mode cannot change. A writable source
-        // must therefore be a distinct O_RDWR handle for the same file.
-        if (sourceHandle === existing.handle) {
-          return { kind: "error", errno: EIO };
-        }
-        try {
-          this.#kernel.retainHostFileHandle(sourceHandle);
-        } catch (err) {
-          this.#rethrowKernelEntryFatal(err);
-          return { kind: "error", errno: this.sharedMmapErrno(err) };
-        }
-        const oldHandle = existing.handle;
-        existing.handle = sourceHandle;
-        existing.writable = true;
-        existing.size = source.size;
-        existing.sizeValid = true;
-        this.#kernel.releaseHostFileHandle(oldHandle);
-      } else {
-        const errno = this.revalidateSharedMmapBacking(existing, entry);
-        if (errno !== 0) return { kind: "error", errno };
-      }
-      return { kind: "ok", value: existing };
-    }
-
-    try {
-      this.#kernel.retainHostFileHandle(sourceHandle);
-    } catch (err) {
-      this.#rethrowKernelEntryFatal(err);
-      return { kind: "error", errno: this.sharedMmapErrno(err) };
-    }
-    const backing: SharedMmapBacking = {
-      key,
-      handle: sourceHandle,
-      dev: source.dev,
-      ino: source.ino,
-      writable: sourceWritable,
-      size: source.size,
-      sizeValid: true,
-      pages: new Map(),
-      dirtyPages: new Set(),
-      refCount: 0,
-      version: 0,
-    };
-    this.sharedMmapBackings.set(key, backing);
-    this.invalidateSharedMmapFdCache();
-    return { kind: "ok", value: backing };
-  }
-
-  private revalidateSharedMmapBacking(
-    backing: SharedMmapBacking,
-    entry?: KernelWorkerEntryContext,
-  ): number {
-    const expectedHandle = backing.handle;
-    const expectedKey = backing.key;
-    try {
-      const snapshot = this.#invokeSerializedHostOperation(entry, () => {
-        const stat = this.io.fstat!(expectedHandle);
-        return {
-          mode: stat.mode,
-          size: stat.size,
-          key: hostFileKey(stat),
-        };
-      });
-      if (
-        backing.handle !== expectedHandle
-        || backing.key !== expectedKey
-        || this.sharedMmapBackings.get(expectedKey) !== backing
-      ) {
-        backing.sizeValid = false;
-        return EIO;
-      }
-      if (
-        !Number.isSafeInteger(snapshot.size)
-        || snapshot.size < 0
-        || !Number.isSafeInteger(snapshot.mode)
-      ) {
-        backing.sizeValid = false;
-        return EIO;
-      }
-      if ((snapshot.mode & FILE_MODES.S_IFMT) !== FILE_MODES.S_IFREG) {
-        backing.sizeValid = false;
-        return EIO;
-      }
-      if (!snapshot.key || snapshot.key !== expectedKey) {
-        backing.sizeValid = false;
-        return snapshot.key ? EIO : ENOTSUP;
-      }
-      backing.size = snapshot.size;
-      backing.sizeValid = true;
-      return 0;
-    } catch (err) {
-      backing.sizeValid = false;
-      return this.sharedMmapErrno(err);
-    }
-  }
-
-  private sharedMmapErrno(err: unknown): number {
-    const mapped = negErrno(err);
-    return mapped < 0 ? -mapped : mapped || EIO;
-  }
-
-  private discardUnreferencedSharedMmapBacking(backing: SharedMmapBacking): void {
-    if (backing.refCount !== 0 || this.sharedMmapBackings.get(backing.key) !== backing) return;
-    // A zero-reference backing can remain after a failed final writeback.
-    // Preserve its dirty pages and stable handle for a later same-object map
-    // rather than silently discarding acknowledged MAP_SHARED stores.
-    if (backing.dirtyPages.size > 0) return;
-    this.#kernel.releaseHostFileHandle(backing.handle);
-    this.sharedMmapBackings.delete(backing.key);
-    this.invalidateSharedMmapFdCache();
-  }
-
-  private ensureSharedMmapBackingRangeLoaded(
-    backing: SharedMmapBacking,
-    offset: number,
-    len: number,
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    if (len <= 0) return;
-    const firstPage = Math.floor(offset / FILE_PAGE_SIZE);
-    const lastPage = Math.floor((offset + len - 1) / FILE_PAGE_SIZE);
-    for (let page = firstPage; page <= lastPage; page++) {
-      this.ensureSharedMmapBackingPageLoaded(backing, page, entry);
-    }
-  }
-
-  private ensureSharedMmapBackingPageLoaded(
-    backing: SharedMmapBacking,
-    page: number,
-    entry?: KernelWorkerEntryContext,
-  ): Uint8Array {
-    const existing = backing.pages.get(page);
-    if (existing) return existing;
-    if (!backing.sizeValid) {
-      const errno = this.revalidateSharedMmapBacking(backing, entry);
-      if (errno !== 0) {
-        const err = new Error("Cannot determine MAP_SHARED backing size") as
-          Error & { code: number };
-        err.code = errno;
-        throw err;
-      }
-    }
-    const loaded = this.readSharedMmapBackingPage(backing, page, entry);
-    backing.pages.set(page, loaded);
-    return loaded;
-  }
-
-  private readSharedMmapBackingPage(
-    backing: SharedMmapBacking,
-    page: number,
-    entry?: KernelWorkerEntryContext,
-  ): Uint8Array {
-    if (!backing.sizeValid) throw new Error("Unknown MAP_SHARED backing size");
-    const expectedHandle = backing.handle;
-    const expectedKey = backing.key;
-    const expectedSize = backing.size;
-    const pageOffset = page * FILE_PAGE_SIZE;
-    const readable = Math.max(
-      0,
-      Math.min(FILE_PAGE_SIZE, expectedSize - pageOffset),
-    );
-    const staged = this.#invokeSerializedHostOperation(entry, () => {
-      const bytes = new Uint8Array(FILE_PAGE_SIZE);
-      let total = 0;
-      while (total < readable) {
-        const remaining = readable - total;
-        const read = this.io.read!(
-          expectedHandle,
-          bytes.subarray(total),
-          pageOffset + total,
-          remaining,
-        );
-        if (
-          !Number.isSafeInteger(read)
-          || read <= 0
-          || read > remaining
-        ) {
-          // fstat declared these bytes readable. A premature EOF means the
-          // file raced with this snapshot (or the backend violated count
-          // semantics), so zero-filling would manufacture data.
-          throw new Error(`Invalid MAP_SHARED backing read length: ${read}`);
-        }
-        total += read;
-      }
-      // The backend receives views into `bytes`; publish a copy so a retained
-      // backend view cannot mutate the committed cache after return.
-      return new Uint8Array(bytes);
-    });
-    if (
-      backing.handle !== expectedHandle
-      || backing.key !== expectedKey
-      || backing.size !== expectedSize
-      || !backing.sizeValid
-      || this.sharedMmapBackings.get(expectedKey) !== backing
-    ) {
-      throw new Error("MAP_SHARED backing changed during staged read");
-    }
-    return staged;
-  }
-
-  private readSharedMmapBackingRange(
-    backing: SharedMmapBacking,
-    offset: number,
-    len: number,
-    entry?: KernelWorkerEntryContext,
-  ): Uint8Array {
-    const result = new Uint8Array(len);
-    let copied = 0;
-    while (copied < len) {
-      const absolute = offset + copied;
-      const page = Math.floor(absolute / FILE_PAGE_SIZE);
-      const pageOffset = absolute % FILE_PAGE_SIZE;
-      const count = Math.min(FILE_PAGE_SIZE - pageOffset, len - copied);
-      result.set(
-        this.ensureSharedMmapBackingPageLoaded(backing, page, entry)
-          .subarray(pageOffset, pageOffset + count),
-        copied,
-      );
-      copied += count;
-    }
-    return result;
-  }
-
-  private copyRangeToSharedMmapBacking(
-    backing: SharedMmapBacking,
-    offset: number,
-    bytes: Uint8Array,
-    markDirty: boolean,
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    let copied = 0;
-    while (copied < bytes.length) {
-      const absolute = offset + copied;
-      const page = Math.floor(absolute / FILE_PAGE_SIZE);
-      const pageOffset = absolute % FILE_PAGE_SIZE;
-      const count = Math.min(FILE_PAGE_SIZE - pageOffset, bytes.length - copied);
-      const wasDirty = backing.dirtyPages.has(page);
-      this.ensureSharedMmapBackingPageLoaded(backing, page, entry).set(
-        bytes.subarray(copied, copied + count),
-        pageOffset,
-      );
-      if (markDirty) backing.dirtyPages.add(page);
-      else if (!wasDirty) backing.dirtyPages.delete(page);
-      copied += count;
-    }
-  }
-
-  private syncFileSharedMappingsFromProcess(
-    process: Pick<ChannelInfo, "pid" | "memory">,
-    options: { force?: boolean } = {},
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    const mappings = this.sharedMappings?.get(process.pid);
-    if (!mappings) return;
-    const processMem = new Uint8Array(process.memory.buffer);
-    const candidates: Array<{
-      mapAddr: number;
-      mapping: SharedMmapMapping;
-      backing: SharedMmapBacking;
-      snapshot: Uint8Array;
-    }> = [];
-
-    for (const [mapAddr, mapping] of mappings) {
-      if (mapping.backingKind !== "file" || !mapping.backingKey || !mapping.snapshot) continue;
-      const backing = this.sharedMmapBackings.get(mapping.backingKey);
-      if (!backing || mapAddr + mapping.len > processMem.length) continue;
-      const wasStale = (mapping.seenVersion ?? 0) !== backing.version;
-      if (!options.force && backing.refCount <= 1 && !wasStale) continue;
-      candidates.push({ mapAddr, mapping, backing, snapshot: mapping.snapshot });
-    }
-
-    // Publish every alias before refreshing any alias. A one-pass
-    // publish-and-refresh loop can leave an earlier alias stale when a later
-    // alias advances the same backing during this boundary.
-    for (const { mapAddr, mapping, backing, snapshot } of candidates) {
-      let changed = false;
-      if (mapping.writable) {
-        for (let offset = 0; offset < mapping.len; offset += FILE_PAGE_SIZE) {
-          const len = Math.min(FILE_PAGE_SIZE, mapping.len - offset);
-          if (!this.rangeDiffersFromSnapshot(
-            processMem,
-            mapAddr + offset,
-            snapshot,
-            offset,
-            len,
-          )) continue;
-          if (this.mergeChangedFileMappingRuns(
-            backing,
-            processMem,
-            mapAddr + offset,
-            snapshot,
-            offset,
-            mapping.fileOffset + offset,
-            len,
-            entry,
-          )) changed = true;
-        }
-      }
-      if (changed) backing.version++;
-    }
-
-    // Read every final snapshot before mutating process memory. If one backing
-    // becomes unreadable, this boundary fails without partially refreshing a
-    // subset of the process's aliases.
-    const refreshes = candidates
-      .filter(({ mapping, backing }) =>
-        (mapping.seenVersion ?? 0) !== backing.version)
-      .map(({ mapAddr, mapping, backing }) => ({
-        mapAddr,
-        mapping,
-        backing,
-        latest: this.readSharedMmapBackingRange(
-          backing,
-          mapping.fileOffset,
-          mapping.len,
-          entry,
-        ),
-      }));
-    for (const { mapAddr, mapping, backing, latest } of refreshes) {
-      processMem.set(latest, mapAddr);
-      mapping.snapshot = latest;
-      mapping.seenVersion = backing.version;
-    }
-  }
-
-  /** Force all current mappings to publish before a new observer or fd read. */
-  private publishSharedMmapBackingObservers(
-    backing: SharedMmapBacking,
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    if (backing.refCount <= 0) return;
-    const observerPids = new Set<number>();
-    for (const [pid, mappings] of this.sharedMappings) {
-      for (const mapping of mappings.values()) {
-        if (mapping.backingKind === "file" && mapping.backingKey === backing.key) {
-          observerPids.add(pid);
-          break;
-        }
-      }
-    }
-    for (const pid of observerPids) {
-      const registration = this.processes.get(pid);
-      if (!registration) {
-        throw new Error(`Missing process memory for MAP_SHARED observer ${pid}`);
-      }
-      this.syncFileSharedMappingsFromProcess(
-        registration,
-        { force: true },
-        entry,
-      );
-    }
-  }
-
-  private mergeChangedFileMappingRuns(
-    backing: SharedMmapBacking,
-    source: Uint8Array,
-    sourceOffset: number,
-    snapshot: Uint8Array,
-    snapshotOffset: number,
-    backingOffset: number,
-    len: number,
-    entry?: KernelWorkerEntryContext,
-  ): boolean {
-    let changed = false;
-    let i = 0;
-    while (i < len) {
-      while (i < len && source[sourceOffset + i] === snapshot[snapshotOffset + i]) i++;
-      if (i >= len) break;
-      const start = i;
-      do { i++; } while (
-        i < len && source[sourceOffset + i] !== snapshot[snapshotOffset + i]
-      );
-      this.copyRangeToSharedMmapBacking(
-        backing,
-        backingOffset + start,
-        source.subarray(sourceOffset + start, sourceOffset + i),
-        true,
-        entry,
-      );
-      changed = true;
-    }
-    return changed;
-  }
-
-  /**
-   * Write dirty pages overlapping `[offset, offset + len)` back to the file.
-   * A failure keeps the pages dirty for a later attempt and is reported as
-   * Linux reports a writeback error (see `reportHostWritebackError`);
-   * `report` names the process/mapping it happened for and the descriptor
-   * whose current syscall already fails with EIO because of it.
-   */
-  private flushSharedMmapBackingRange(
-    backing: SharedMmapBacking,
-    offset: number,
-    len: number,
-    entry?: KernelWorkerEntryContext,
-    report: SharedMmapWritebackReport = {},
-  ): boolean {
-    const flushed = this.writeSharedMmapBackingRange(backing, offset, len, entry);
-    if (!flushed) this.reportHostWritebackError(backing, report, entry);
-    return flushed;
-  }
-
-  /**
-   * A write of a host-mounted file's mapped bytes failed: the data never
-   * reached the file. Report it once to every current mapping of the file
-   * (its next msync) and, through the kernel, once to every open description
-   * of the file (its next fsync, fdatasync or close) and to
-   * /proc/kandelo/writeback_losses -- exactly as for a kernel-owned file.
-   * Same code on Node and in the browser.
-   */
-  private reportHostWritebackError(
-    backing: SharedMmapBacking,
-    report: SharedMmapWritebackReport,
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    for (const mappings of this.sharedMappings?.values() ?? []) {
-      for (const mapping of mappings.values()) {
-        if (mapping.backingKind === "file" && mapping.backingKey === backing.key) {
-          mapping.writebackError = true;
-        }
-      }
-    }
-    const reportError = this.#kernelInstanceForEntry(entry).exports
-      .kernel_report_host_mapping_writeback_error as
-      | ((pid: number, mapAddr: bigint, dev: bigint, ino: bigint, toldFd: number) => number)
-      | undefined;
-    if (!reportError) throw new Error(MISSING_SHARED_MAPPING_EXPORT);
-    reportError(report.pid ?? 0, BigInt(report.mapAddr ?? 0), backing.dev ?? 0n,
-      backing.ino ?? 0n, report.toldFd ?? -1);
-  }
-
-  /** Consume the writeback errors pending on `pid`'s host file mappings
-   * overlapping `[addr, addr + len)`. True means msync must answer EIO. */
-  private takeHostMappingWritebackError(pid: number, addr: number, len: number): boolean {
-    let pending = false;
-    for (const [mapAddr, mapping] of this.sharedMappings?.get(pid) ?? []) {
-      if (mapAddr < addr + len && addr < mapAddr + mapping.len && mapping.writebackError) {
-        mapping.writebackError = false;
-        pending = true;
-      }
-    }
-    return pending;
-  }
-
-  private writeSharedMmapBackingRange(
-    backing: SharedMmapBacking,
-    offset: number,
-    len: number,
-    entry?: KernelWorkerEntryContext,
-  ): boolean {
-    if (len <= 0 || backing.dirtyPages.size === 0) return true;
-    if (!backing.sizeValid) return false;
-    const requestedEnd = offset + len;
-    const end = Math.min(requestedEnd, backing.size);
-    let success = true;
-    for (const page of Array.from(backing.dirtyPages).sort((a, b) => a - b)) {
-      const pageStart = page * FILE_PAGE_SIZE;
-      const pageEnd = pageStart + FILE_PAGE_SIZE;
-      if (pageStart >= backing.size) {
-        // Writes beyond EOF are not permitted to grow a mapped file. Drop the
-        // unrepresentable dirty bytes when this flush covers their page.
-        if (pageStart < requestedEnd && pageEnd > offset) {
-          backing.dirtyPages.delete(page);
-        }
-        continue;
-      }
-      if (pageStart >= end || pageEnd <= offset) continue;
-      const writeStart = Math.max(offset, pageStart);
-      const validPageEnd = Math.min(pageEnd, backing.size);
-      const writeEnd = Math.min(end, validPageEnd);
-      const source = this.ensureSharedMmapBackingPageLoaded(
-        backing,
-        page,
-        entry,
-      ).subarray(
-        writeStart - pageStart,
-        writeEnd - pageStart,
-      );
-      if (!this.writeAllToSharedMmapBacking(
-        backing,
-        source,
-        writeStart,
-        entry,
-      )) {
-        success = false;
-        continue;
-      }
-      if (writeStart === pageStart && writeEnd === validPageEnd) {
-        backing.dirtyPages.delete(page);
-      }
-    }
-    return success;
-  }
-
-  private writeAllToSharedMmapBacking(
-    backing: SharedMmapBacking,
-    source: Uint8Array,
-    offset: number,
-    entry?: KernelWorkerEntryContext,
-  ): boolean {
-    const expectedHandle = backing.handle;
-    const expectedKey = backing.key;
-    const ownedSource = new Uint8Array(source);
-    try {
-      const success = this.#invokeSerializedHostOperation(entry, () => {
-        let written = 0;
-        while (written < ownedSource.length) {
-          const remaining = ownedSource.length - written;
-          const count = this.io.write!(
-            expectedHandle,
-            ownedSource.subarray(written),
-            offset + written,
-            remaining,
-          );
-          if (
-            !Number.isSafeInteger(count)
-            || count <= 0
-            || count > remaining
-          ) return false;
-          written += count;
-        }
-        return true;
-      });
-      return success
-        && backing.handle === expectedHandle
-        && backing.key === expectedKey
-        && this.sharedMmapBackings.get(expectedKey) === backing;
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      return false;
-    }
-  }
-
-  private flushSharedMappingsBeforeFileSyscall(
-    channel: ChannelInfo,
-    syscallNr: number,
-    origArgs: number[],
-    entry?: KernelWorkerEntryContext,
-  ): boolean {
-    if ((this.sharedMmapBackings?.size ?? 0) === 0) return true;
-    try {
-      if (syscallNr === SYS_TRUNCATE) {
-        return this.flushSharedBackingForPath(channel, AT_FDCWD, origArgs[0], entry);
-      }
-      if (syscallNr === SYS_OPEN || syscallNr === SYS_OPENAT) {
-        const flags = syscallNr === SYS_OPEN ? origArgs[1] : origArgs[2];
-        if ((flags & O_TRUNC) !== 0) {
-          return this.flushSharedBackingForPath(
-            channel,
-            syscallNr === SYS_OPENAT ? origArgs[0] : AT_FDCWD,
-            syscallNr === SYS_OPEN ? origArgs[0] : origArgs[1],
-            entry,
-          );
-        }
-      }
-      if (
-        syscallNr === SYS_MMAP
-        && (origArgs[3] & MAP_SHARED) === 0
-        && (origArgs[3] & MAP_ANONYMOUS) === 0
-        && origArgs[4] >= 0
-      ) {
-        // MAP_PRIVATE is populated through the guest fd's pread path after the
-        // kernel reserves memory. Publish and persist any dirty shared view of
-        // that file first so the private snapshot does not start stale.
-        this.syncFileSharedMappingsFromProcess(
-          channel,
-          { force: true },
-          entry,
-        );
-        return this.flushSharedBackingForFd(channel, origArgs[4], entry);
-      }
-      if (syscallNr === SYS_SENDFILE) {
-        this.syncFileSharedMappingsFromProcess(
-          channel,
-          { force: true },
-          entry,
-        );
-        return this.flushSharedBackingForFd(channel, origArgs[0], entry)
-          && this.flushSharedBackingForFd(channel, origArgs[1], entry);
-      }
-      if (syscallNr === SYS_COPY_FILE_RANGE || syscallNr === SYS_SPLICE) {
-        this.syncFileSharedMappingsFromProcess(
-          channel,
-          { force: true },
-          entry,
-        );
-        return this.flushSharedBackingForFd(channel, origArgs[0], entry)
-          && this.flushSharedBackingForFd(channel, origArgs[2], entry);
-      }
-      if (!this.syscallTouchesFdStorageBeforeKernel(syscallNr)) return true;
-      this.syncFileSharedMappingsFromProcess(
-        channel,
-        { force: true },
-        entry,
-      );
-      return this.flushSharedBackingForFd(channel, origArgs[0], entry);
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      return false;
-    }
-  }
-
-  private syscallTouchesFdStorageBeforeKernel(syscallNr: number): boolean {
-    return syscallNr === SYS_READ
-      || syscallNr === SYS_PREAD
-      || syscallNr === SYS_READV
-      || syscallNr === SYS_PREADV
-      || syscallNr === SYS_PREADV2
-      || syscallNr === SYS_WRITE
-      || syscallNr === SYS_PWRITE
-      || syscallNr === SYS_WRITEV
-      || syscallNr === SYS_PWRITEV
-      || syscallNr === SYS_PWRITEV2
-      || syscallNr === SYS_FSYNC
-      || syscallNr === SYS_FDATASYNC
-      || syscallNr === SYS_FTRUNCATE
-      || syscallNr === SYS_FALLOCATE;
-  }
-
-  private flushSharedBackingForFd(
-    channel: ChannelInfo,
-    fd: number,
-    entry?: KernelWorkerEntryContext,
-  ): boolean {
-    if (fd < 0) return true;
-    const backing = this.findSharedMmapBackingForFd(channel, fd, entry);
-    if (!backing) return true;
-    this.publishSharedMmapBackingObservers(backing, entry);
-    // The syscall on `fd` fails with EIO if this flush fails, which tells
-    // that description; every other one is told on its next fsync/close.
-    const flushed = this.flushSharedMmapBackingRange(
-      backing,
-      0,
-      Number.MAX_SAFE_INTEGER,
-      entry,
-      { pid: channel.pid, toldFd: fd },
-    );
-    if (flushed && backing.refCount === 0) {
-      this.discardUnreferencedSharedMmapBacking(backing);
-    }
-    return flushed;
-  }
-
-  /** The mapped file a guest path names, as the kernel resolves it for the caller. */
-  private findSharedMmapBackingForPath(
-    channel: ChannelInfo,
-    dirfd: number,
-    pathPtr: number,
-    entry?: KernelWorkerEntryContext,
-  ): SharedMmapBacking | null {
-    if (this.sharedMmapBackings.size === 0) return null;
-    const memory = new Uint8Array(channel.memory.buffer);
-    const length = memory.subarray(pathPtr, pathPtr + POSIX_PATH_MAX_BYTES).indexOf(0);
-    // The kernel reports the error of a bad path. If it cannot name a mapped
-    // file, there is nothing to flush.
-    if (pathPtr <= 0 || length <= 0) return null;
-    const path = memory.slice(pathPtr, pathPtr + length + 1);
-    const testHook = this.#scratchBoundaryTestHooks?.getPathStatForSharedMapping;
-    const stat = testHook
-      ? testHook(channel, path)
-      : this.statForSharedMapping(channel, { dirfd, path }, entry);
-    if (stat.kind === "error" || (stat.value.mode & FILE_MODES.S_IFMT) !== FILE_MODES.S_IFREG) return null;
-    const { dev, ino } = stat.value;
-    for (const backing of this.sharedMmapBackings.values()) {
-      if (backing.dev === dev && backing.ino === ino) return backing;
-    }
-    return null;
-  }
-
-  private flushSharedBackingForPath(
-    channel: ChannelInfo,
-    dirfd: number,
-    pathPtr: number,
-    entry?: KernelWorkerEntryContext,
-  ): boolean {
-    const backing = this.findSharedMmapBackingForPath(channel, dirfd, pathPtr, entry);
-    if (!backing) return true;
-    this.publishSharedMmapBackingObservers(backing, entry);
-    const flushed = this.flushSharedMmapBackingRange(
-      backing,
-      0,
-      Number.MAX_SAFE_INTEGER,
-      entry,
-      { pid: channel.pid },
-    );
-    if (flushed && backing.refCount === 0) {
-      this.discardUnreferencedSharedMmapBacking(backing);
-    }
-    return flushed;
-  }
-
-  private handleSharedMappingsAfterFileSyscall(
-    channel: ChannelInfo,
-    syscallNr: number,
-    origArgs: number[],
-    retVal: number,
-    errVal: number,
-    positionedOffset?: bigint,
-    truncateLength?: bigint,
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    const testHook =
-      this.#scratchBoundaryTestHooks?.handleSharedMappingsAfterFileSyscall;
-    if (testHook) {
-      testHook(
-        channel,
-        syscallNr,
-        origArgs,
-        retVal,
-        errVal,
-        positionedOffset,
-        truncateLength,
-      );
-      return;
-    }
-    if ((this.sharedMmapBackings?.size ?? 0) === 0) return;
-    if (errVal !== 0) return;
-    if ((syscallNr === SYS_OPEN || syscallNr === SYS_OPENAT) && retVal >= 0) {
-      this.invalidateSharedMmapFdCache(channel.pid, retVal);
-      const flags = syscallNr === SYS_OPEN ? origArgs[1] : origArgs[2];
-      if ((flags & O_TRUNC) !== 0) {
-        this.reloadSharedMmapBackingForFd(channel, retVal, 0, entry);
-      }
-      return;
-    }
-    if (syscallNr === SYS_CLOSE && retVal === 0) {
-      this.invalidateSharedMmapFdCache(channel.pid, origArgs[0]);
-      return;
-    }
-    if (syscallNr === SYS_DUP && retVal >= 0) {
-      this.invalidateSharedMmapFdCache(channel.pid, retVal);
-      return;
-    }
-    if ((syscallNr === SYS_DUP2 || syscallNr === SYS_DUP3) && retVal >= 0) {
-      this.invalidateSharedMmapFdCache(channel.pid, origArgs[1]);
-      return;
-    }
-    if (syscallNr === SYS_FCNTL && retVal >= 0) {
-      const cmd = origArgs[1] >>> 0;
-      if (cmd === F_DUPFD || cmd === F_DUPFD_CLOEXEC || cmd === F_DUPFD_CLOFORK) {
-        this.invalidateSharedMmapFdCache(channel.pid, retVal);
-        return;
-      }
-    }
-    if (syscallNr === SYS_PWRITE && retVal > 0) {
-      const exactOffset = positionedOffset ?? BigInt(origArgs[3]);
-      if (
-        exactOffset < BigInt(Number.MIN_SAFE_INTEGER)
-        || exactOffset > BigInt(Number.MAX_SAFE_INTEGER)
-      ) {
-        // The shared-mapping cache is indexed with JavaScript numbers. A
-        // successful pwrite beyond that domain must refresh mapped ranges
-        // from the authoritative file rather than aliasing a rounded offset.
-        this.reloadSharedMmapBackingForFd(
-          channel,
-          origArgs[0],
-          undefined,
-          entry,
-        );
-        return;
-      }
-      this.updateSharedMmapBackingFromProcessBuffer(
-        channel,
-        origArgs[0],
-        origArgs[1],
-        retVal,
-        Number(exactOffset),
-        entry,
-      );
-      return;
-    }
-    if (syscallNr === SYS_WRITE && retVal > 0) {
-      this.reloadSharedMmapBackingForFd(
-        channel,
-        origArgs[0],
-        undefined,
-        entry,
-      );
-      return;
-    }
-    if (
-      (
-        syscallNr === SYS_WRITEV
-        || syscallNr === SYS_PWRITEV
-        || syscallNr === SYS_PWRITEV2
-      )
-      && retVal > 0
-    ) {
-      this.reloadSharedMmapBackingForFd(
-        channel,
-        origArgs[0],
-        undefined,
-        entry,
-      );
-      return;
-    }
-    if (syscallNr === SYS_SENDFILE && retVal > 0) {
-      this.reloadSharedMmapBackingForFd(
-        channel,
-        origArgs[0],
-        undefined,
-        entry,
-      );
-      return;
-    }
-    if (
-      (syscallNr === SYS_COPY_FILE_RANGE || syscallNr === SYS_SPLICE)
-      && retVal > 0
-    ) {
-      this.reloadSharedMmapBackingForFd(
-        channel,
-        origArgs[2],
-        undefined,
-        entry,
-      );
-      return;
-    }
-    if (syscallNr === SYS_FTRUNCATE && retVal === 0) {
-      const exactLength = truncateLength ?? BigInt(origArgs[1]);
-      this.reloadSharedMmapBackingForFd(
-        channel,
-        origArgs[0],
-        exactLength >= 0n
-          && exactLength <= BigInt(Number.MAX_SAFE_INTEGER)
-          ? Number(exactLength)
-          : undefined,
-        entry,
-      );
-      return;
-    }
-    if (syscallNr === SYS_FALLOCATE && retVal === 0) {
-      // Fallocate offsets are exact i64 channel scalars. This cache does not
-      // model sparse ranges, so refresh authoritative state instead of ever
-      // deriving a rounded JavaScript-number interval from those values.
-      this.reloadSharedMmapBackingForFd(
-        channel,
-        origArgs[0],
-        undefined,
-        entry,
-      );
-      return;
-    }
-    if (syscallNr === SYS_TRUNCATE && retVal === 0) {
-      const exactLength = truncateLength ?? BigInt(origArgs[1]);
-      const backing = this.findSharedMmapBackingForPath(channel, AT_FDCWD, origArgs[0], entry);
-      if (backing) {
-        this.reloadSharedMmapBacking(
-          backing,
-          exactLength >= 0n
-            && exactLength <= BigInt(Number.MAX_SAFE_INTEGER)
-            ? Number(exactLength)
-            : undefined,
-          entry,
-        );
-      }
-    }
-  }
-
-  private updateSharedMmapBackingFromProcessBuffer(
-    channel: ChannelInfo,
-    fd: number,
-    ptr: number,
-    len: number,
-    offset: number,
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    if (len <= 0) return;
-    const backing = this.findSharedMmapBackingForFd(channel, fd, entry);
-    if (!backing) return;
-    if (
-      !Number.isSafeInteger(offset)
-      || offset < 0
-      || !Number.isSafeInteger(offset + len)
-    ) {
-      backing.sizeValid = false;
-      this.invalidateSharedMmapBackingPages(backing);
-      return;
-    }
-    if (this.revalidateSharedMmapBacking(backing, entry) !== 0) {
-      this.invalidateSharedMmapBackingPages(backing);
-      return;
-    }
-    const processMem = new Uint8Array(channel.memory.buffer);
-    if (ptr + len > processMem.length) {
-      this.reloadSharedMmapBackingRange(backing, offset, len, entry);
-      return;
-    }
-    try {
-      this.copyRangeToSharedMmapBacking(
-        backing,
-        offset,
-        processMem.subarray(ptr, ptr + len),
-        false,
-        entry,
-      );
-      backing.version++;
-    } catch {
-      this.invalidateSharedMmapBackingRange(backing, offset, len);
-    }
-  }
-
-  private reloadSharedMmapBackingForFd(
-    channel: ChannelInfo,
-    fd: number,
-    exactSize?: number,
-    entry?: KernelWorkerEntryContext,
-  ): boolean {
-    const backing = this.findSharedMmapBackingForFd(channel, fd, entry);
-    if (!backing) return true;
-    return this.reloadSharedMmapBacking(backing, exactSize, entry);
-  }
-
-  private reloadSharedMmapBacking(
-    backing: SharedMmapBacking,
-    exactSize?: number,
-    entry?: KernelWorkerEntryContext,
-  ): boolean {
-    if (exactSize !== undefined && Number.isSafeInteger(exactSize) && exactSize >= 0) {
-      backing.size = exactSize;
-      backing.sizeValid = true;
-    } else if (this.revalidateSharedMmapBacking(backing, entry) !== 0) {
-      this.invalidateSharedMmapBackingPages(backing);
-      return false;
-    }
-    if (backing.pages.size === 0) {
-      backing.version++;
-      return true;
-    }
-    const loadedPages = Array.from(backing.pages.keys());
-    const replacements = new Map<number, Uint8Array>();
-    try {
-      for (const page of loadedPages) {
-        replacements.set(
-          page,
-          this.readSharedMmapBackingPage(backing, page, entry),
-        );
-      }
-    } catch {
-      this.invalidateSharedMmapBackingPages(backing, loadedPages);
-      return false;
-    }
-    for (const [page, bytes] of replacements) {
-      backing.pages.set(page, bytes);
-      backing.dirtyPages.delete(page);
-    }
-    backing.version++;
-    return true;
-  }
-
-  private reloadSharedMmapBackingRange(
-    backing: SharedMmapBacking,
-    offset: number,
-    len: number,
-    entry?: KernelWorkerEntryContext,
-  ): boolean {
-    if (len <= 0) return true;
-    const firstPage = Math.floor(offset / FILE_PAGE_SIZE);
-    const lastPage = Math.floor((offset + len - 1) / FILE_PAGE_SIZE);
-    const replacements = new Map<number, Uint8Array>();
-    try {
-      for (let page = firstPage; page <= lastPage; page++) {
-        if (!backing.pages.has(page)) continue;
-        replacements.set(
-          page,
-          this.readSharedMmapBackingPage(backing, page, entry),
-        );
-      }
-    } catch {
-      this.invalidateSharedMmapBackingPages(
-        backing,
-        Array.from({ length: lastPage - firstPage + 1 }, (_, index) => firstPage + index),
-      );
-      return false;
-    }
-    for (const [page, bytes] of replacements) {
-      backing.pages.set(page, bytes);
-      backing.dirtyPages.delete(page);
-    }
-    if (replacements.size > 0) backing.version++;
-    return true;
-  }
-
-  private invalidateSharedMmapBackingRange(
-    backing: SharedMmapBacking,
-    offset: number,
-    len: number,
-  ): void {
-    if (len <= 0) return;
-    const firstPage = Math.floor(offset / FILE_PAGE_SIZE);
-    const lastPage = Math.floor((offset + len - 1) / FILE_PAGE_SIZE);
-    this.invalidateSharedMmapBackingPages(
-      backing,
-      Array.from({ length: lastPage - firstPage + 1 }, (_, index) => firstPage + index),
-    );
-  }
-
-  private invalidateSharedMmapBackingPages(
-    backing: SharedMmapBacking,
-    pages: Iterable<number> = Array.from(backing.pages.keys()),
-  ): void {
-    for (const page of pages) {
-      // Direct-storage syscalls preflush dirty mappings. Preserve any dirty
-      // page if a focused caller bypassed that contract; clean stale pages are
-      // removed so completion-boundary refresh must reread them.
-      if (!backing.dirtyPages.has(page)) backing.pages.delete(page);
-    }
-    // Even when no page was loaded, mapped snapshots must be treated as stale.
-    backing.version++;
-  }
-
-  private findSharedMmapBackingForFd(
-    channel: ChannelInfo,
-    fd: number,
-    entry?: KernelWorkerEntryContext,
-  ): SharedMmapBacking | null {
-    if (this.sharedMmapBackings.size === 0 || fd < 0) return null;
-    const cacheKey = this.sharedMmapFdCacheKey(channel.pid, fd);
-    const cached = this.sharedMmapFdCache.get(cacheKey);
-    if (cached !== undefined) {
-      return cached.backingKey
-        ? this.sharedMmapBackings.get(cached.backingKey) ?? null
-        : null;
-    }
-
-    const statResult = this.getFdStatForSharedMapping(channel, fd, entry);
-    if (statResult.kind === "error") {
-      if (statResult.errno === EBADF) {
-        this.sharedMmapFdCache.set(cacheKey, { backingKey: null });
-      }
-      return null;
-    }
-    if (
-      (statResult.value.mode & FILE_MODES.S_IFMT) !== FILE_MODES.S_IFREG
-    ) {
-      this.sharedMmapFdCache.set(cacheKey, { backingKey: null });
-      return null;
-    }
-    const hostHandle = statResult.value.hostHandle;
-    const keyResult = hostHandle === null
-      ? { kind: "error" as const, errno: ENOTSUP }
-      : this.resolveSharedMmapBackingKey(
-        hostHandle,
-        entry,
-      );
-    if (keyResult.kind === "error") {
-      if (keyResult.errno === EBADF || keyResult.errno === ENOTSUP) {
-        this.sharedMmapFdCache.set(cacheKey, { backingKey: null });
-      }
-      return null;
-    }
-    const backing = this.sharedMmapBackings.get(keyResult.value);
-    if (backing) {
-      this.sharedMmapFdCache.set(cacheKey, { backingKey: backing.key });
-      return backing;
-    }
-    this.sharedMmapFdCache.set(cacheKey, { backingKey: null });
-    return null;
-  }
-
-  private sharedMmapFdCacheKey(pid: number, fd: number): string {
-    return `${pid}:${fd}`;
-  }
-
-  private invalidateSharedMmapFdCache(pid?: number, fd?: number): void {
-    if (pid === undefined || fd === undefined) {
-      this.sharedMmapFdCache.clear();
-      return;
-    }
-    this.sharedMmapFdCache.delete(this.sharedMmapFdCacheKey(pid, fd));
-  }
-
-  private invalidateSharedMmapFdCacheForPid(pid: number): void {
-    if (!this.sharedMmapFdCache) return;
-    const prefix = `${pid}:`;
-    for (const key of this.sharedMmapFdCache.keys()) {
-      if (key.startsWith(prefix)) this.sharedMmapFdCache.delete(key);
-    }
-  }
-
-  private releaseFileSharedMapping(
-    mapping: SharedMmapMapping,
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    if (mapping.backingKind !== "file" || !mapping.backingKey) return;
-    const backing = this.sharedMmapBackings.get(mapping.backingKey);
-    if (!backing) return;
-    this.releaseSharedMmapBackingReference(backing, entry);
-  }
-
-  private releasePreparedSharedMmap(
-    context: PreparedFileSharedMmap,
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    this.releaseSharedMmapBackingReference(context.backing, entry);
-  }
-
-  private releaseSharedMmapBackingReference(
-    backing: SharedMmapBacking,
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    backing.refCount = Math.max(0, backing.refCount - 1);
-    if (backing.refCount > 0) return;
-    if (!this.flushSharedMmapBackingRange(
-      backing,
-      0,
-      Number.MAX_SAFE_INTEGER,
-      entry,
-    )) {
-      // Keep the stable handle and dirty cache available for a later mapping
-      // of the same object. Closing here would irreversibly lose dirty bytes.
-      return;
-    }
-    this.#kernel.releaseHostFileHandle(backing.handle);
-    this.sharedMmapBackings.delete(backing.key);
-    this.invalidateSharedMmapFdCache();
-  }
-
-  private rangeDiffersFromSnapshot(
-    source: Uint8Array,
-    sourceOffset: number,
-    snapshot: Uint8Array,
-    snapshotOffset: number,
-    len: number,
-  ): boolean {
-    const sourceByteOffset = source.byteOffset + sourceOffset;
-    const snapshotByteOffset = snapshot.byteOffset + snapshotOffset;
-    if (((sourceByteOffset | snapshotByteOffset | len) & 3) === 0) {
-      const sourceWords = new Uint32Array(source.buffer, sourceByteOffset, len / 4);
-      const snapshotWords = new Uint32Array(snapshot.buffer, snapshotByteOffset, len / 4);
-      for (let i = 0; i < sourceWords.length; i++) {
-        if (sourceWords[i] !== snapshotWords[i]) return true;
-      }
-      return false;
-    }
-    for (let i = 0; i < len; i++) {
-      if (source[sourceOffset + i] !== snapshot[snapshotOffset + i]) return true;
-    }
-    return false;
-  }
-
-  private releaseSharedMapping(
-    mapping: SharedMmapMapping,
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    if (mapping.backingKind === "file") {
-      this.releaseFileSharedMapping(mapping, entry);
-    }
-  }
-
-  /**
-   * Inherit host-side shared-memory metadata after the child process memory has
-   * been registered, but before its Worker starts executing.
-   */
-  inheritProcessSharedMappings(parentPid: number, childPid: number): void {
+  inheritProcessSharedMappings(parentPid: number, childPid: number): number {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      // The caller starts the child Worker immediately after this returns.
-      // Queuing would expose a child that falsely appears fully inherited.
-      throw new KernelReentrantEntryError(
-        `shared mapping inheritance child pid=${childPid}`,
-      );
-    }
-    if (this.sharedMappingInheritancePids.has(childPid)) {
-      throw new KernelReentrantEntryError(
-        `shared mapping inheritance child pid=${childPid}`,
-        "shared mapping inheritance host preparation",
-      );
-    }
-    this.sharedMappingInheritancePids.add(childPid);
-    try {
-      let completed = false;
-      let inheritanceError: Error | null = null;
-      let preparationFailed = false;
-      let preparationFailure: unknown;
-      const deferred = this.#runKernelEntryNowOrReject(
-        `shared mapping inheritance child pid=${childPid}`,
-        (entry) => {
-          try {
-            // WHY: the file read remains inside this exact entry's serialized
-            // host-operation lease. A backend callback cannot enter Wasm;
-            // void ingress waits until the staged bytes are validated and
-            // committed, and no live entry authority reaches the backend.
-            const prepared = this.#prepareSharedMappingInheritance(
-              parentPid,
-              childPid,
-              entry,
-            );
-            inheritanceError =
-              this.#inheritPreparedSharedMappingsWithinKernelEntry(
-                prepared,
-                entry,
-              );
-            completed = inheritanceError === null;
-          } catch (error) {
-            this.#rethrowKernelEntryFatal(error);
-            // A rejected host read occurs before Rust mutation. Preserve only
-            // that ordinary host failure; a branded export unwind is fatal.
-            preparationFailed = true;
-            preparationFailure = error;
-          }
-          return undefined;
-        },
-      );
-      if (preparationFailed) throw preparationFailure;
-      if (inheritanceError !== null) throw inheritanceError;
-      if (deferred || !completed) {
-        throw new KernelReentrantEntryError(
-          `shared mapping inheritance child pid=${childPid}`,
-        );
-      }
-    } finally {
-      this.sharedMappingInheritancePids.delete(childPid);
-    }
-  }
-
-  /**
-   * Read every host-owned backing without retaining or publishing child state.
-   */
-  #prepareSharedMappingInheritance(
-    parentPid: number,
-    childPid: number,
-    entry: KernelWorkerEntryContext,
-  ): PreparedSharedMappingInheritance {
-    if (parentPid === childPid) {
-      throw new Error("A process cannot inherit shared mappings from itself");
-    }
-    const child = this.processes.get(childPid);
-    if (!child) throw new Error(`Process ${childPid} is not registered`);
-    // WHY: registration identity alone is not enough. A host callback can
-    // replace the mutable memory field in-place without replacing the object.
-    // Capture the allocation whose bounds were checked and never redirect the
-    // prepared transaction to a later memory object.
-    const childMemory = child.memory;
-    if (this.sharedMappings.has(childPid)) {
-      throw new Error(
-        `Process ${childPid} already owns inherited shared mappings`,
-      );
-    }
-
-    const parentSharedMap = this.sharedMappings.get(parentPid);
-    const parentSharedEntries = parentSharedMap
-      ? Array.from(parentSharedMap.entries())
-      : [];
-    const childBytes = childMemory.buffer.byteLength;
-    const sharedMappings: PreparedInheritedSharedMapping[] = [];
-    for (const [mapAddr, mapping] of parentSharedEntries) {
-      if (!mapping.backingKey) continue;
-      if (
-        !Number.isSafeInteger(mapAddr)
-        || mapAddr < 0
-        || !Number.isSafeInteger(mapping.fileOffset)
-        || mapping.fileOffset < 0
-        || !Number.isSafeInteger(mapping.len)
-        || mapping.len < 0
-        || !Number.isSafeInteger(mapping.fileOffset + mapping.len)
-        || !Number.isSafeInteger(mapAddr + mapping.len)
-        || mapAddr + mapping.len > childBytes
-      ) {
-        throw new Error(
-          `Cannot inherit shared mapping at 0x${mapAddr.toString(16)}`,
-        );
-      }
-
-      const backing = this.sharedMmapBackings.get(mapping.backingKey);
-      if (!backing) {
-        throw new Error(
-          `Cannot inherit shared mapping at 0x${mapAddr.toString(16)}`,
-        );
-      }
-
-      const latest = this.readSharedMmapBackingRange(
-        backing,
-        mapping.fileOffset,
-        mapping.len,
-        entry,
-      );
-      sharedMappings.push({
-        mapAddr,
-        source: mapping,
-        inherited: { ...mapping },
-        backing,
-        backingVersion: backing.version,
-        latest,
-      });
-    }
-
-    return {
-      parentPid,
-      childPid,
-      child,
-      childMemory,
-      parentSharedMap,
-      parentSharedEntries,
-      sharedMappings,
-    };
-  }
-
-  /**
-   * Revalidate every identity after host callbacks and before Rust mutation.
-   */
-  #validatePreparedSharedMappingInheritance(
-    prepared: PreparedSharedMappingInheritance,
-  ): Error | null {
-    if (
-      this.processes.get(prepared.childPid) !== prepared.child
-      || prepared.child.memory !== prepared.childMemory
-      || this.sharedMappings.has(prepared.childPid)
-    ) {
-      return new Error(
-        `Process ${prepared.childPid} changed during shared mapping inheritance`,
-      );
-    }
-    if (
-      this.sharedMappings.get(prepared.parentPid)
-        !== prepared.parentSharedMap
-      || (prepared.parentSharedMap?.size ?? 0)
-        !== prepared.parentSharedEntries.length
-    ) {
-      return new Error(
-        `Process ${prepared.parentPid} changed during shared mapping inheritance`,
-      );
-    }
-    for (const [mapAddr, source] of prepared.parentSharedEntries) {
-      if (prepared.parentSharedMap?.get(mapAddr) !== source) {
-        return new Error(
-          `Process ${prepared.parentPid} changed shared mapping 0x${mapAddr.toString(16)}`,
-        );
-      }
-    }
-    for (const mapping of prepared.sharedMappings) {
-      const currentBacking = this.sharedMmapBackings.get(mapping.inherited.backingKey!);
-      if (
-        currentBacking !== mapping.backing
-        || mapping.backing.version !== mapping.backingVersion
-        || mapping.source.fd !== mapping.inherited.fd
-        || mapping.source.fileOffset !== mapping.inherited.fileOffset
-        || mapping.source.len !== mapping.inherited.len
-        || mapping.source.writable !== mapping.inherited.writable
-        || mapping.source.writeAllowed !== mapping.inherited.writeAllowed
-        || mapping.source.backingKind !== mapping.inherited.backingKind
-        || mapping.source.backingKey !== mapping.inherited.backingKey
-      ) {
-        return new Error(
-          `Shared backing changed during inheritance at 0x${mapping.mapAddr.toString(16)}`,
-        );
-      }
-    }
-    const childBytes = prepared.childMemory.buffer.byteLength;
-    for (const mapping of prepared.sharedMappings) {
-      if (mapping.mapAddr + mapping.inherited.len > childBytes) {
-        return new Error(
-          `Child memory changed during shared mapping inheritance`,
-        );
-      }
-    }
-    // Kernel-owned shared mappings (anonymous regions, SysV attachments and
-    // kernel-file MAP_SHARED) are not revalidated here: the kernel owns them, resolves the
-    // parent's set at call time rather than from a host snapshot, and bounds
-    // every address against the child memory length it is handed. There is no
-    // host-held state of theirs for a callback to invalidate between prepare
-    // and commit.
-    return null;
-  }
-
-  /**
-   * Flush MAP_SHARED regions that overlap the msync range back to the file.
-   * Reads from process memory and writes to the file via pwrite.
-   */
-  private flushSharedMappings(
-    channel: ChannelInfo,
-    origArgs: number[],
-    entry?: KernelWorkerEntryContext,
-    /** msync: also answer EIO once for a host-file writeback that failed
-     * since these mappings last reported one (Linux errseq). */
-    reportPendingWritebackErrors = false,
-  ): number {
-    try {
-      this.syncFileSharedMappingsFromProcess(channel, { force: true }, entry);
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      return -EIO;
-    }
-
-    const syncAddr = origArgs[0];
-    const syncLen = origArgs[1];
-    if (
-      !Number.isSafeInteger(syncAddr)
-      || syncAddr < 0
-      || !Number.isSafeInteger(syncLen)
-      || syncLen < 0
-      || !Number.isSafeInteger(syncAddr + syncLen)
-    ) return -EINVAL;
-    let failure = 0;
-    // The kernel publishes its own mappings, anonymous regions included, and
-    // persists those of files, at the same point as the host's.
-    if (this.#processOwnsKernelSharedMappings(channel.pid)) {
-      const result = this.#ksmFlush(
-        channel.pid,
-        BigInt(syncAddr),
-        BigInt(syncLen),
-        entry,
-      );
-      failure = this.#kernelSharedMappingResult("flush", result);
-    }
-    const pidMap = this.sharedMappings.get(channel.pid);
-    if (!pidMap || pidMap.size === 0) return failure;
-
-    const syncEnd = syncAddr + syncLen;
-
-    for (const [mapAddr, mapping] of pidMap) {
-      const mapEnd = mapAddr + mapping.len;
-      // Check overlap
-      if (mapAddr >= syncEnd || mapEnd <= syncAddr) continue;
-
-      // Compute overlap region
-      const flushStart = Math.max(syncAddr, mapAddr);
-      const flushEnd = Math.min(syncEnd, mapEnd);
-      const flushLen = flushEnd - flushStart;
-      if (flushLen <= 0) continue;
-
-      // File offset for the flush region
-      const fileOffsetBase = mapping.fileOffset + (flushStart - mapAddr);
-
-      if (mapping.backingKind === "file" && mapping.backingKey) {
-        const backing = this.sharedMmapBackings.get(mapping.backingKey);
-        if (!backing || !this.flushSharedMmapBackingRange(
-          backing,
-          fileOffsetBase,
-          flushLen,
-          entry,
-          { pid: channel.pid, mapAddr },
-        )) failure ||= -EIO;
-        continue;
-      }
-      if (!mapping.writable) continue;
-      if (mapping.backingKey) continue;
-
-      // Compatibility for pre-page-cache tracking in focused exec harnesses.
-      if (!this.pwriteFromProcessMemory(
-        channel,
-        mapping.fd,
-        flushStart,
-        flushLen,
-        fileOffsetBase,
-        entry,
-      )) failure ||= -EIO;
-    }
-    if (reportPendingWritebackErrors
-      && this.takeHostMappingWritebackError(channel.pid, syncAddr, syncLen)) failure ||= -EIO;
-    return failure;
-  }
-
-  /**
-   * Write data from process memory to a file via kernel pwrite syscalls.
-   */
-  private pwriteFromProcessMemory(
-    channel: ChannelInfo,
-    fd: number,
-    processAddr: number,
-    len: number,
-    fileOffset: number,
-    entry?: KernelWorkerEntryContext,
-  ): boolean {
-    const testHook = this.#scratchBoundaryTestHooks?.pwriteFromProcessMemory;
-    if (testHook) return testHook(channel.pid, fd, processAddr, len, fileOffset);
-    const scratch = this.#requireMainScratchRegion();
-
-    try {
-      this.checkedProcessRange(
-        channel,
-        processAddr,
-        len,
-        "shared mmap writeback source",
-      );
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      return false;
-    }
-    const previousPid = this.currentHandlePid;
-    try {
-      let written = 0;
-      while (written < len) {
-        const chunkSize = Math.min(CH_DATA_SIZE, len - written);
-        const processMem = new Uint8Array(channel.memory.buffer);
-        const curOffset = fileOffset + written;
-        const bytesWritten = scratch.withLease((lease) => {
-          const kernelView = lease.dataView(0, CH_TOTAL_SIZE);
-          lease.copyFrom(
-            processMem,
-            CH_DATA,
-            processAddr + written,
-            chunkSize,
-          );
-          kernelView.setUint32(CH_SYSCALL, SYS_PWRITE, true);
-          kernelView.setBigInt64(CH_ARGS, BigInt(fd), true);
-          lease.writeAddress(
-            CH_ARGS + CH_ARG_SIZE,
-            CH_DATA,
-            chunkSize,
-            "u64-le",
-          );
-          kernelView.setBigInt64(
-            CH_ARGS + 2 * CH_ARG_SIZE,
-            BigInt(chunkSize),
-            true,
-          );
-          kernelView.setBigInt64(
-            CH_ARGS + 3 * CH_ARG_SIZE,
-            BigInt(curOffset),
-            true,
-          );
-          kernelView.setBigInt64(CH_ARGS + 4 * CH_ARG_SIZE, 0n, true);
-          kernelView.setBigInt64(CH_ARGS + 5 * CH_ARG_SIZE, 0n, true);
-
-          this.#bindKernelTidForChannel(channel, entry);
-          this.currentHandlePid = channel.pid;
-          this.#invokeEntryScratchExport(
-            entry,
-            lease,
-            "kernel_handle_channel",
-            [
-              lease.exportPointer(0, CH_TOTAL_SIZE),
-              CH_TOTAL_SIZE,
-              channel.pid,
-              0n,
-            ],
-          );
-          // A synchronous kernel import may grow its Memory and detach every
-          // host view created before the call. Reacquire through the lease so
-          // both current-memory bounds and allocation capacity are rechecked.
-          return Number(
-            lease.dataView(0, CH_TOTAL_SIZE).getBigInt64(CH_RETURN, true),
-          );
-        });
-        if (this.#finishSignalTermination(channel, entry)) return false;
-        if (bytesWritten <= 0 || bytesWritten > chunkSize) return false;
-
-        written += bytesWritten;
-        if (bytesWritten < chunkSize) return false;
-      }
-      return written === len;
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      return false;
-    } finally {
-      this.currentHandlePid = previousPid;
-    }
-  }
-
-  /**
-   * Remove shared mapping entries that overlap the munmap range.
-   */
-  private cleanupSharedMappings(
-    pid: number,
-    addr: number,
-    len: number,
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    if (this.#processOwnsKernelSharedMappings(pid)) {
-      this.#kernelSharedMappingResult(
-        "unmap",
-        this.#ksmUnmap(
-          pid,
-          BigInt(addr),
-          BigInt(len),
-          entry,
-        ),
-      );
-      this.#refreshKernelSharedMappingPid(pid, entry);
-    }
-    const pidMap = this.sharedMappings.get(pid);
-    if (!pidMap) return;
-
-    const unmapEnd = addr + len;
-    for (const [mapAddr, mapping] of Array.from(pidMap.entries())) {
-      const mapEnd = mapAddr + mapping.len;
-      const overlapStart = Math.max(addr, mapAddr);
-      const overlapEnd = Math.min(unmapEnd, mapEnd);
-      if (overlapStart >= overlapEnd) continue;
-
-      if (overlapStart <= mapAddr && overlapEnd >= mapEnd) {
-        this.releaseSharedMapping(mapping, entry);
-        pidMap.delete(mapAddr);
-        continue;
-      }
-
-      if (overlapStart <= mapAddr) {
-        const trim = overlapEnd - mapAddr;
-        pidMap.delete(mapAddr);
-        mapping.fileOffset += trim;
-        mapping.len = mapEnd - overlapEnd;
-        if (mapping.snapshot) mapping.snapshot = mapping.snapshot.slice(trim);
-        if (mapping.len > 0) pidMap.set(overlapEnd, mapping);
-        else this.releaseSharedMapping(mapping, entry);
-        continue;
-      }
-
-      if (overlapEnd >= mapEnd) {
-        mapping.len = overlapStart - mapAddr;
-        if (mapping.snapshot) mapping.snapshot = mapping.snapshot.slice(0, mapping.len);
-        continue;
-      }
-
-      const leftLen = overlapStart - mapAddr;
-      const rightSkip = overlapEnd - mapAddr;
-      const rightMapping: SharedMmapMapping = {
-        ...mapping,
-        fileOffset: mapping.fileOffset + rightSkip,
-        len: mapEnd - overlapEnd,
-        ...(mapping.snapshot ? { snapshot: mapping.snapshot.slice(rightSkip) } : {}),
-      };
-      mapping.len = leftLen;
-      if (mapping.snapshot) mapping.snapshot = mapping.snapshot.slice(0, leftLen);
-      if (mapping.backingKey) {
-        const backing = this.sharedMmapBackings.get(mapping.backingKey);
-        if (backing) backing.refCount++;
-      }
-      pidMap.set(overlapEnd, rightMapping);
-    }
-
-    if (pidMap.size === 0) {
-      this.sharedMappings.delete(pid);
-    }
-  }
-
-  private preflightFileSharedMremap(
-    pid: number,
-    origArgs: number[],
-    entry?: KernelWorkerEntryContext,
-  ): number {
-    const oldAddr = origArgs[0];
-    const newLen = origArgs[2];
-    const mapping = this.sharedMappings.get(pid)?.get(oldAddr);
-    if (
-      !mapping
-      || mapping.backingKind !== "file"
-      || newLen <= mapping.len
-    ) return 0;
-    if (!mapping.backingKey) return EIO;
-    const backing = this.sharedMmapBackings.get(mapping.backingKey);
-    if (!backing) return EIO;
-    try {
-      this.ensureSharedMmapBackingRangeLoaded(
-        backing,
-        mapping.fileOffset + mapping.len,
-        newLen - mapping.len,
-        entry,
-      );
-      return 0;
-    } catch {
-      // The kernel has not moved or resized anything yet; the old mapping and
-      // tracker remain authoritative and can continue after the failed call.
-      return EIO;
-    }
-  }
-
-  private remapSharedMapping(
-    pid: number,
-    oldAddr: number,
-    newAddr: number,
-    newLen: number,
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    if (this.#processOwnsKernelSharedMappings(pid)) {
-      this.#kernelSharedMappingResult(
-        "remap",
-        this.#ksmRemap(
-          pid,
-          BigInt(oldAddr),
-          BigInt(newAddr),
-          BigInt(newLen),
-          entry,
-        ),
-      );
-    }
-    const pidMap = this.sharedMappings.get(pid);
-    const mapping = pidMap?.get(oldAddr);
-    if (!pidMap || !mapping) return;
-
-    pidMap.delete(oldAddr);
-    if (mapping.backingKey && mapping.snapshot) {
-      const registration = this.processes.get(pid);
-      const fileBacking = this.sharedMmapBackings.get(mapping.backingKey);
-      if (fileBacking && registration) {
-        this.ensureSharedMmapBackingRangeLoaded(
-          fileBacking,
-          mapping.fileOffset,
-          newLen,
-          entry,
-        );
-        const latest = this.readSharedMmapBackingRange(
-          fileBacking,
-          mapping.fileOffset,
-          newLen,
-          entry,
-        );
-        new Uint8Array(registration.memory.buffer).set(latest, newAddr);
-        mapping.snapshot = latest;
-        mapping.seenVersion = fileBacking.version;
-      } else {
-        mapping.snapshot = mapping.snapshot.slice(0, newLen);
-      }
-    }
-    mapping.len = newLen;
-    pidMap.set(newAddr, mapping);
-  }
-
-  /**
-   * Validate a PROT_WRITE upgrade before the kernel's no-op mprotect reports
-   * success. Read-only file mappings may be upgraded only when the original
-   * guest fd was a writable regular-file description. Mmap preflight retains
-   * that O_RDWR handle even for an initially read-only mapping, so this path
-   * never has to recover capability by reopening a pathname.
-   */
-  private prepareFileSharedMappingsForWrite(
-    pid: number,
-    addr: number,
-    len: number,
-    entry?: KernelWorkerEntryContext,
-  ): number {
-    if (this.#processOwnsKernelSharedMappings(pid) && len !== 0) {
-      const result = this.#kernelSharedMappingResult(
-        "prepare-write",
-        this.#ksmPrepareWrite(
-          pid,
-          BigInt(addr),
-          BigInt(len),
-          entry,
-        ),
-      );
-      if (result < 0) return -result;
-    }
-    const pidMap = this.sharedMappings.get(pid);
-    if (!pidMap || len === 0) return 0;
-    const protectEnd = addr + len;
-
-    for (const [mapAddr, mapping] of pidMap) {
-      if (mapping.backingKind !== "file") continue;
-      const mapEnd = mapAddr + mapping.len;
-      if (mapEnd <= addr || mapAddr >= protectEnd) continue;
-      if (mapping.writeAllowed !== true) return EACCES;
-      if (!mapping.backingKey) return EIO;
-      const backing = this.sharedMmapBackings.get(mapping.backingKey);
-      if (!backing) return EIO;
-      if (!backing.writable) return EIO;
-    }
-    return 0;
-  }
-
-  /** Keep writeback eligibility aligned with successful mprotect ranges. */
-  private updateSharedMappingProtection(
-    pid: number,
-    addr: number,
-    len: number,
-    writable: boolean,
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    if (this.#processOwnsKernelSharedMappings(pid) && writable && len !== 0) {
-      this.#kernelSharedMappingResult(
-        "protect",
-        this.#ksmProtect(
-          pid,
-          BigInt(addr),
-          BigInt(len),
-          1,
-          entry,
-        ),
-      );
-    }
-    const pidMap = this.sharedMappings.get(pid);
-    // Writeback eligibility is monotonic: bytes dirtied while writable still
-    // need flushing after a later read-only downgrade. Track this at mapping
-    // granularity so mremap can continue moving one coherent interval.
-    if (!pidMap || len === 0 || !writable) return;
-    const protectEnd = addr + len;
-
-    for (const [mapAddr, mapping] of pidMap) {
-      const mapEnd = mapAddr + mapping.len;
-      if (mapEnd <= addr || mapAddr >= protectEnd) continue;
-      mapping.writable = true;
-    }
-  }
-
-  /**
-   * Give a forked child its parent's shared mappings under one exact entry.
-   *
-   * SysV inheritance is a single kernel transaction: the attachment records
-   * (`nattch` and `Process::shm_mappings`) and the byte mirror commit or roll
-   * back together, inside the authority that owns both. The host used to
-   * interleave `shmat`, `record_mapping` and a segment read per attachment and
-   * unwind them itself; it no longer holds the attachment list to drive that.
-   *
-   * Expected errno-style failures are rolled back before the scope releases;
-   * a thrown export traps the generation and is handled by the gate's fatal
-   * boundary because Rust may already be partially mutated.
-   */
-  #inheritPreparedSharedMappingsWithinKernelEntry(
-    prepared: PreparedSharedMappingInheritance,
-    entry: KernelWorkerEntryContext,
-  ): Error | null {
-    const validationError =
-      this.#validatePreparedSharedMappingInheritance(prepared);
-    if (validationError !== null) return validationError;
-
-    // Nothing to inherit when the parent holds no kernel-owned shared
-    // mappings; the kernel's table has nothing for it, so the transaction
-    // would be a proven no-op.
-    const parentOwnsKernelShared =
-      this.#processOwnsKernelSharedMappings(prepared.parentPid);
-    const inheritResult = parentOwnsKernelShared
-      ? this.#ksmInherit(
-        prepared.parentPid,
-        prepared.childPid,
-        BigInt(prepared.childMemory.buffer.byteLength),
-        entry,
-      )
-      : 0;
-    if (parentOwnsKernelShared) {
-      this.#refreshKernelSharedMappingPid(prepared.childPid, entry);
-    }
-    if (!Number.isSafeInteger(inheritResult) || inheritResult > 0) {
-      // A positive or imprecise response violates the 0/-errno contract, so
-      // attachment and mapping state is no longer provable.
-      throw new Error(
-        `Invalid shared-mapping inheritance result from the kernel: ${inheritResult}`,
-      );
-    }
-    if (inheritResult < 0) {
-      return new Error(
-        `Kernel shared-mapping inheritance failed for pid=${prepared.childPid}`
-        + `: errno ${-inheritResult}`,
-      );
-    }
-
-    const postExportValidation =
-      this.#validatePreparedSharedMappingInheritance(prepared);
-    if (postExportValidation !== null) {
-      if (this.#processOwnsKernelSharedMappings(prepared.childPid)) {
-        this.#releaseKernelSharedMappingsForProcess(
-          prepared.childPid,
-          { publish: false, detach: true },
-          entry,
-        );
-      }
-      return postExportValidation;
-    }
-
-    entry.deferProtocolEffect(() => {
-      // WHY: child bytes, mapping ownership, and backing references become
-      // visible together only after every Rust attachment succeeded and the
-      // exact entry token was revoked.
-      this.#publishSharedMappingInheritance(prepared);
+    let result = 0;
+    this.#runImmediateKernelEntry(`shared mapping inheritance child pid=${childPid}`, (entry) => {
+      const inherit = this.#kernelInstanceForEntry(entry).exports.kernel_shared_mapping_inherit as (
+        parentPid: number, childPid: number,
+      ) => number;
+      result = inherit(parentPid, childPid);
       return undefined;
     });
-    return null;
-  }
-
-  /**
-   * Publish the prepared child state without invoking host or kernel callbacks.
-   */
-  #publishSharedMappingInheritance(
-    prepared: PreparedSharedMappingInheritance,
-  ): void {
-    const validationError =
-      this.#validatePreparedSharedMappingInheritance(prepared);
-    if (validationError !== null) throw validationError;
-
-    const childMem = new Uint8Array(prepared.childMemory.buffer);
-    const originals: Array<{
-      readonly mapAddr: number;
-      readonly bytes: Uint8Array;
-    }> = [];
-    for (const mapping of prepared.sharedMappings) {
-      originals.push({
-        mapAddr: mapping.mapAddr,
-        bytes: childMem.slice(
-          mapping.mapAddr,
-          mapping.mapAddr + mapping.inherited.len,
-        ),
-      });
-    }
-    const childSharedMap = new Map<number, SharedMmapMapping>();
-    for (const mapping of prepared.sharedMappings) {
-      childSharedMap.set(mapping.mapAddr, {
-        ...mapping.inherited,
-        snapshot: mapping.latest,
-        seenVersion: mapping.backingVersion,
-      });
-    }
-    const retainedBackings: SharedMmapBacking[] = [];
-    let sharedPublished = false;
-    try {
-      for (const mapping of prepared.sharedMappings) {
-        childMem.set(mapping.latest, mapping.mapAddr);
-      }
-      for (const mapping of prepared.sharedMappings) {
-        mapping.backing.refCount++;
-        retainedBackings.push(mapping.backing);
-      }
-      const prePublicationValidation =
-        this.#validatePreparedSharedMappingInheritance(prepared);
-      if (prePublicationValidation !== null) {
-        throw prePublicationValidation;
-      }
-      if (childSharedMap.size > 0) {
-        this.sharedMappings.set(prepared.childPid, childSharedMap);
-        sharedPublished = true;
-      }
-    } catch (cause) {
-      // A trapped kernel generation cannot authorize rollback writes. Its
-      // fatal boundary owns containment; ordinary host failures still unwind.
-      this.#rethrowKernelEntryFatal(cause);
-      if (
-        sharedPublished
-        && this.sharedMappings.get(prepared.childPid) === childSharedMap
-      ) {
-        this.sharedMappings.delete(prepared.childPid);
-      }
-      for (let index = retainedBackings.length - 1; index >= 0; index--) {
-        retainedBackings[index]!.refCount--;
-      }
-      for (const original of originals) {
-        childMem.set(original.bytes, original.mapAddr);
-      }
-      throw cause;
-    }
-  }
-
-
-  private releaseAllSharedMemoryForProcess(
-    pid: number,
-    publish: boolean = true,
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    const releasing = this.sharedMemoryReleasePids ??= new Set<number>();
-    if (releasing.has(pid)) return;
-    releasing.add(pid);
-    try {
-      const registration = this.processes?.get(pid);
-      const channel = registration?.channels?.[0];
-      if (publish && registration) {
-        // Teardown must continue even if one backing is no longer readable or
-        // writable. File backings retain dirty pages on failed final writeback,
-        // and the kernel's cleanup must not be skipped because of it.
-        try {
-          this.syncFileSharedMappingsFromProcess(
-            registration,
-            { force: true },
-            entry,
-          );
-        } catch (error) {
-          this.#rethrowKernelEntryFatal(error);
-        }
-        try {
-          if (this.#processOwnsKernelSharedMappings(pid)) {
-            this.#syncKernelSharedMappingsForProcess(pid, true, entry);
-          }
-        } catch (error) {
-          this.#rethrowKernelEntryFatal(error);
-        }
-        if (channel) {
-          const mappings = this.sharedMappings.get(pid);
-          if (mappings) {
-            for (const [addr, mapping] of mappings) {
-              if (!mapping.writable) continue;
-              if (mapping.backingKind === "file" && mapping.backingKey) {
-                const backing = this.sharedMmapBackings.get(mapping.backingKey);
-                if (backing) this.flushSharedMmapBackingRange(
-                  backing,
-                  mapping.fileOffset,
-                  mapping.len,
-                  entry,
-                  { pid, mapAddr: addr },
-                );
-                continue;
-              }
-              if (mapping.backingKey) continue;
-              this.pwriteFromProcessMemory(
-                channel,
-                mapping.fd,
-                addr,
-                mapping.len,
-                mapping.fileOffset,
-                entry,
-              );
-            }
-          }
-        }
-      }
-
-      const mappings = this.sharedMappings?.get(pid);
-      if (mappings) {
-        for (const mapping of mappings.values()) {
-          this.releaseSharedMapping(mapping, entry);
-        }
-        this.sharedMappings?.delete(pid);
-      }
-      this.invalidateSharedMmapFdCacheForPid(pid);
-      if (this.#processOwnsKernelSharedMappings(pid)) {
-        this.#releaseKernelSharedMappingsForProcess(
-          pid,
-          { publish: false, detach: true },
-          entry,
-        );
-      }
-    } finally {
-      releasing.delete(pid);
-    }
+    return result;
   }
 
   /**
@@ -25780,10 +22020,7 @@ export class CentralizedKernelWorker {
     const retiredChannelOffsets = this.#wakeProcessWorkersForExecRetirementWithinKernelEntry(
       pid, space, entry,
     );
-    this.committedExecTransitions.set(pid, {
-      secureExec, space, retiredChannelOffsets,
-      addressSpaceResult: this.#finalizeAddressSpaceForExecWithinKernelEntry(pid, entry),
-    });
+    this.committedExecTransitions.set(pid, { secureExec, space, retiredChannelOffsets });
     if (registration.grouped) {
       entry.deferProtocolEffect(() => { void this.#stopGroupProgram(registration); return undefined; });
     }

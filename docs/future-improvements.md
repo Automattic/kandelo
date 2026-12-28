@@ -752,13 +752,13 @@ When `host_call_signal_handler` fails (invalid function table index, handler thr
 
 ### Make cross-process shared memory immediate and futex-addressable
 
-Anonymous `MAP_SHARED` inherits one host-owned backing across fork; SysV SHM,
-mappings of files the kernel owns, and stable-identity host-file mappings
+Anonymous `MAP_SHARED` inherits one backing across fork; SysV SHM and mappings
+of files with a stable identity
 share backings across separately attached or mapped processes. Because each
 PID still owns a different WebAssembly `Memory`, coherence happens only at
-syscall boundaries: the host (for the objects whose bytes it owns) or the
-kernel (`SharedMappingTable`) merges bytes changed relative to a process's
-snapshot and then imports peer changes, the kernel's half when a peer's
+syscall boundaries: the kernel (`SharedMappingTable`) merges bytes changed
+relative to a process's
+snapshot and then imports peer changes, for files when a peer's
 syscall completes. A direct store does not immediately change another
 PID's memory, and futex WAIT/WAKE cannot target the peer's separate
 `SharedArrayBuffer`.
@@ -777,50 +777,38 @@ application benchmarks on both hosts.
 
 ### Close the remaining regular-file `MAP_SHARED` gaps
 
-Two kinds of regular file are mapped differently, by whoever owns their
-bytes, and each has gaps.
-
-**Files on a host-mounted directory** (Node `extraMounts`, session seeds, a
-host-backed scratch mount; OPFS where a host mounts it) go through the host
-page cache, which deliberately rejects objects it cannot identify or keep
-alive safely. Node and supported OPFS browsers provide exact live-handle
-identity; OPFS uses session-scoped inode tokens and preserves an open object
-across rename and unlink. Initial mappings retain the descriptor's live
-handle rather than reopening its remembered pathname, and separate mappings
-of one file converge at syscall boundaries.
-
-**Files the kernel owns** (everything under `/` and the scratch mounts,
-including `/tmp` and `/dev/shm`, and memfds) are kept coherent by the
-kernel's shared-mapping table (`SharedMappingTable` in
-`crates/runtime-core/src/memory.rs`), which pins the file for its mappings
-and sees descriptor writes through a per-file content generation. It
+The kernel keeps mappings of regular files coherent (`SharedMappingTable` in
+`crates/runtime-core/src/memory.rs`). It keeps the file for its mappings and
+sees descriptor writes through a per-file content generation. It
 publishes every mapping of a file before a descriptor syscall touches the
-file's bytes (`descriptor_fence_for`), as the host does for its kind, and
+file's bytes (`descriptor_fence_for`), and
 pulls mappings lazily, when a peer's syscall completes, skipping processes
-the host proves have not run since their last pull. What remains is cost
+the host proves have not run since their last pull. A file in a host directory
+needs an identity from the host, which Node and Wasmtime give. What remains is cost
 rather than a semantic gap, in order of expected value:
 
-- the host still enters the kernel at every syscall *entry* of a process
-  holding a kernel-owned mapping, only to synchronize SysV attachments; a
-  process with file mappings alone could skip that call;
 - the quiescence query is one host import per pulled process; a completion
   that pulls many processes could ask once for all of them;
 - kernel-direct wait completions (`publish_transfer_directly`) are refused
   for any process with a shared mapping and could run the completion pull
   in the kernel instead;
-- SysV attachments, host-owned anonymous and host-file mappings, and DRI
+- a file mapping that can be written to keeps a second copy of its bytes in the
+  kernel, which limits its size;
+- SysV attachments, anonymous regions, and DRI
   CPU-buffer import synchronization still compare at every boundary, and
   could adopt the same pull-and-prove protocol;
 - a comparison still reads the whole mapping. Only a store barrier in the
   SDK (a program-ABI change with a per-store cost) could make it
   proportional to the bytes actually written.
 
-Both kinds share the observable VM gaps: stores beyond the current file
+There are observable VM gaps too: stores beyond the current file
 size are zero-filled or discarded instead of raising Linux `SIGBUS`, and
-writers outside Kandelo's direct file syscall paths do not invalidate
-cached pages.
+existing mappings do not notice
+[changes that programs outside Kandelo make](architecture.md#host-files-that-outside-programs-use-too).
+A host that watches the files it has mapped (`fs.watch`, inotify, kqueue) could
+report them without a check at each call.
 
-**Files:** `host/src/kernel-worker.ts`, `host/src/vfs/vfs.ts`, `crates/runtime-core/src/memory.rs`,
+**Files:** `crates/runtime-core/src/memory.rs`,
 `crates/runtime-core/src/kernel_file_mapping.rs`
 
 ### Decide how a program should ask for key presses and releases

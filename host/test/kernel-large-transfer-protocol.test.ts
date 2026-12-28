@@ -218,7 +218,7 @@ function makeTransferHarness(
     // (crates/runtime-core/src/syscall_trace.rs); these fixtures keep none.
     kernel_trace_syscall: () => undefined,
     kernel_syscall_history: () => 0,
-    kernel_syscall_history_forget: () => undefined,
+    kernel_process_detached: () => undefined,
     kernel_transfer_scratch_begin: begin,
     kernel_transfer_scratch_pointer: pointer,
     kernel_transfer_scratch_capacity: capacity,
@@ -244,7 +244,6 @@ function makeTransferHarness(
       channels: [channel],
       ptrWidth: pointerWidth,
     }]]),
-    sharedMmapBackings: new Map(),
     relistenBatchSize: 64,
     relistenCount: 0,
     // Avoid installing a waitAsync listener in these synchronous protocol

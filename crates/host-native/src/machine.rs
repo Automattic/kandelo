@@ -11,7 +11,6 @@ use std::sync::mpsc::RecvTimeoutError;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
-use runtime_core::memory::sync_force;
 use wasm_posix_shared::abi::{
     HOST_ADAPTER_MANIFEST_MAGIC, HOST_ADAPTER_MANIFEST_SIZE, HOST_ADAPTER_VERSION,
     HostAdapterManifest, extended_syscalls::SYS_CLONE, host_intercepted::{SYS_EXECVE, SYS_EXECVEAT, SYS_FORK, SYS_SPAWN, SYS_VFORK},
@@ -20,6 +19,7 @@ use wasm_posix_shared::program_control::{Record, effect, fact};
 use wasm_posix_shared::{
     ABI_VERSION, Errno, Syscall, channel::*, flags, fork_contract, fork_launch_contract, pcm, process_layout_contract, process_memory,
     process_metadata_contract as metadata, thread_slot_contract, wait_completion_wire as wait,
+    wakeup_event_wire,
 };
 use wasmtime::{
     Config, Engine, ExternType, Instance, MemoryType, Module, OptLevel, SharedMemory, Store, Trap, WasmParams,
@@ -320,8 +320,7 @@ impl Machine {
         write(&guest.memory, channel, &[0; MIN_CHANNEL_SIZE])?;
         // It has what its parent shares.
         self.store.data_mut().guests.insert(pid, guest.memory.clone());
-        let length = guest.memory.data_size() as u64;
-        self.checked("kernel_shared_mapping_inherit", (parent, pid, length))?;
+        self.checked("kernel_shared_mapping_inherit", (parent, pid))?;
         let program = Program { memory, guest, over: false, next: None };
         Ok(Ok(Prepared { program, channel, start: Start::Forked(child) }))
     }
@@ -405,8 +404,6 @@ impl Machine {
                         let old = self.programs.get_mut(&pid).context("no program to replace")?;
                         old.over = true;
                         old.next = Some(Box::new(prepared));
-                        // The commit detached what it shared.
-                        self.checked("kernel_shared_mapping_release_process", (pid, 0, 0))?;
                         self.tasks.tear_down(pid)?;
                     }
                     continue;
@@ -503,7 +500,7 @@ impl Machine {
                 return Ok(GuestExit { status, parked: self.parked });
             }
             let left = deadline.saturating_duration_since(Instant::now());
-            ensure!(!left.is_zero(), "guest did not finish in time");
+            ensure!(!left.is_zero(), "guest did not finish in time; {}", self.tasks.describe());
             let due: i64 = self.call("kernel_wait_next_timeout_ns", ())?;
             let timeout =
                 u64::try_from(due).map_or(left, |due| left.min(Duration::from_nanos(due)));
@@ -568,8 +565,15 @@ impl Machine {
 
     /// Let the thread go on with what others wrote to shared memory meanwhile.
     fn let_go_after_wait(&mut self, pid: u32, tid: u32) -> Result<()> {
-        self.checked("kernel_shared_mapping_sync_process", (pid, sync_force::COMPLETION))?;
+        ensure!(self.exchange_shared_memory(pid)?, "process {pid} lost what it shares");
         self.let_go(pid, tid)
+    }
+
+    /// A call of process `pid` is answered, but for what it shares with others.
+    /// Returns whether that worked too.
+    fn exchange_shared_memory(&mut self, pid: u32) -> Result<bool> {
+        let settled: u32 = self.call("kernel_settle_wakeup_events", pid)?;
+        Ok(settled & wakeup_event_wire::SETTLED_NOT_SHARED == 0)
     }
 
     fn cpu(&mut self, pid: u32, tid: u32) -> &mut TaskCpu {
@@ -671,8 +675,6 @@ impl Machine {
             stage_raw_request(guest, self.scratch, number, &mut request)?;
             argument = stage_ioctl(guest, self.scratch, number, &mut request)?;
         }
-        // What processes share is copied between their memories around each call.
-        self.checked("kernel_shared_mapping_sync_process", (pid, sync_force::ENTRY))?;
         write(&self.memory, self.scratch.into(), &request)?;
         let length = MIN_CHANNEL_SIZE as u32;
         let _: i32 = if is_record {
@@ -682,8 +684,8 @@ impl Machine {
             self.call(name, (self.scratch, length, pid, token))?
         };
         let result = read(&self.memory, self.scratch.into(), MIN_CHANNEL_SIZE)?;
-        let value = i64_at(&result, RETURN_OFFSET);
-        let errno = u32_at(&result, ERRNO_OFFSET);
+        let mut value = i64_at(&result, RETURN_OFFSET);
+        let mut errno = u32_at(&result, ERRNO_OFFSET);
         let data = is_record.then(|| result[DATA_OFFSET..].to_vec());
         if let Some((address, size)) = argument {
             write(guest, address, &result[DATA_OFFSET..][..size])?;
@@ -710,7 +712,11 @@ impl Machine {
         if token > 0 {
             self.checked("kernel_blocking_retry_release", (pid, tid, token))?;
         }
-        self.checked("kernel_shared_mapping_sync_process", (pid, sync_force::COMPLETION))?;
+        // One that ended has given it up, and can be reaped by this.
+        let runs = self.call::<_, i32>("kernel_get_process_exit_status", pid)? < 0;
+        if runs && !self.exchange_shared_memory(pid)? {
+            (value, errno) = (-1, Errno::EIO as u32);
+        }
         write_answer(guest, channel, value, errno, data.as_deref())?;
         Ok(true)
     }

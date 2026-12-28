@@ -322,7 +322,7 @@ function makeScratchHarness(
     // (crates/runtime-core/src/syscall_trace.rs); these fixtures keep none.
     kernel_trace_syscall: () => undefined,
     kernel_syscall_history: () => 0,
-    kernel_syscall_history_forget: () => undefined,
+    kernel_process_detached: () => undefined,
     kernel_thread_has_deliverable: () => 0,
     kernel_transfer_scratch_begin: (minimumCapacity: number | bigint) => {
       transferCapacity = Number(minimumCapacity);
@@ -376,8 +376,6 @@ function makeScratchHarness(
     },
     getReadinessDeadline: () => 0,
     isRegisteredChannel: () => true,
-    handleSharedMappingsAfterFileSyscall: () => {},
-    synchronizeSharedMemoryForBoundary: () => {},
     completeChannel: (...args: any[]) => {
       // The suite observes the syscall completion contract, not the private
       // lexical entry token threaded through the production implementation.
@@ -460,7 +458,6 @@ function prepareGenericSyscallHarness(
       },
     ],
   ]);
-  harness.worker.sharedMmapBackings = new Map();
 }
 
 function dispatchScratchBoundarySyscall(harness: ScratchHarness): void {
@@ -505,7 +502,7 @@ it("passes each syscall to the kernel's trace and forgets it with the exact regi
   const traced = vi.fn();
   const forgotten = vi.fn();
   harness.kernelExports.kernel_trace_syscall = traced;
-  harness.kernelExports.kernel_syscall_history_forget = forgotten;
+  harness.kernelExports.kernel_process_detached = forgotten;
   // AT_FDCWD (-100) checks the sign of the high half; a wasm32 `long` is
   // 32 bits, so the program's third argument arrives as 2.
   dispatchScratchBoundarySyscallWithArgs(harness, ABI_SYSCALLS.Fcntl, [-100, 1, 0x1_0000_0002]);
@@ -980,94 +977,6 @@ describe("kernel scratch transfer capacity regressions", () => {
       /kernel mqueue notification drain returned invalid result -22/,
     );
     expect(sendSignalToProcess).not.toHaveBeenCalled();
-  });
-
-  it("releases fstat capture and preserves a fatal export failure", () => {
-    const harness = makeScratchHarness();
-    const kernelMemory = harness.kernelMemory;
-    const fstat = vi.fn(() => ({
-      dev: 11n,
-      ino: 22n,
-      mode: 0o100644,
-      nlink: 1,
-      uid: 2,
-      gid: 3,
-      size: 4096,
-      atimeMs: 1000,
-      mtimeMs: 2000,
-      ctimeMs: 3000,
-    }));
-    const kernel = createWasmPosixKernelTestHarness({
-      io: { fstat } as never,
-      memory: kernelMemory,
-      pointerWidth: 4,
-    }) as WasmPosixKernel & Record<string, any>;
-    harness.worker.testAuthority.replaceKernelForScratchBoundaryTest(kernel);
-
-    let hostHandle = 501;
-    harness.handleChannel.mockImplementation((offset: number | bigint) => {
-      const channelView = new DataView(
-        kernelMemory.buffer,
-        Number(offset),
-        CH_TOTAL_SIZE,
-      );
-      expect(channelView.getUint32(CH_SYSCALL, true)).toBe(ABI_SYSCALLS.Fstat);
-      const statPointer = channelView.getBigUint64(CH_ARGS + CH_ARG_SIZE, true);
-      expect(
-        kernel.testAuthority.hostFstat(
-          BigInt(hostHandle),
-          kernel.toKernelPtr(statPointer),
-        ),
-      ).toBe(0);
-      channelView.setBigInt64(CH_RETURN, 0n, true);
-      channelView.setUint32(CH_ERRNO, 0, true);
-      return 0;
-    });
-
-    const capture = () =>
-      harness.worker.getFdStatForSharedMapping(harness.channel, 7);
-
-    expect(capture()).toEqual({
-      kind: "ok",
-      value: {
-        dev: 11n,
-        ino: 22n,
-        mode: 0o100644,
-        size: 4096,
-        hostHandle: 501,
-      },
-    });
-    expect(harness.worker.currentHandlePid).toBe(0);
-
-    const cause = new Error("synthetic handleChannel failure");
-    harness.handleChannel.mockImplementationOnce(() => {
-      throw cause;
-    });
-    let exportFailure: unknown;
-    try {
-      capture();
-    } catch (error) {
-      exportFailure = error;
-    }
-    expect(exportFailure).toMatchObject({
-      message: "kernel export kernel_handle_channel failed",
-    });
-    expect((exportFailure as { cause?: unknown }).cause).toBe(cause);
-    expect(harness.worker.currentHandlePid).toBe(0);
-
-    // A thrown kernel export poisons this generation. Capture cleanup restores
-    // host state, but the exact fatal value must escape this catch and every
-    // later entry instead of being downgraded to a recoverable EIO.
-    hostHandle = 502;
-    let repeatedFailure: unknown;
-    try {
-      capture();
-    } catch (error) {
-      repeatedFailure = error;
-    }
-    expect(repeatedFailure).toBe(exportFailure);
-    expect(fstat).toHaveBeenNthCalledWith(1, 501);
-    expect(fstat).toHaveBeenCalledTimes(1);
   });
 
   it("chunks PTY input at the exact scratch capacity and capacity + 1", () => {

@@ -555,13 +555,6 @@ const ownershipSeeds: OwnershipSeed[] = [
     form: "view",
     why: "This view is host-owned framebuffer storage, not kernel memory.",
   },
-  {
-    declaration: "host/src/kernel-worker.ts::SharedMmapMapping.snapshot",
-    target: "value",
-    owner: "shared-memory",
-    form: "view",
-    why: "This host snapshot is separate from allocator-owned scratch.",
-  },
 ];
 
 const reviewedScalarKernelExportCall = (
@@ -743,7 +736,7 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     why: "This exact export takes no arguments and consumes only a boolean maintenance request within the current entry. Its i32 result contains no pointer, borrowed range or allocator authority.",
   },
   {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#finishOwnedResourceMapping::kernel-export-direct-use::finish( channel.pid, this.guestTidForChannel(channel), token, transaction, errno, )",
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#finishOwnedResourceMapping::kernel-export-direct-use::finish( channel.pid, this.guestTidForChannel(channel), token, transaction, 0, )",
     disposition: "kernel-control",
     count: 1,
     why: "This exact optional export takes PID, TID, opaque resource token, u64 transaction and errno, then returns i32 status. These five scalars finish the already-reserved mapping; none is a kernel-memory pointer, borrowed byte range or scratch allocator authority. Actual normal kernel export signature is (i32,i32,i32,i64,i32)->i32.",
@@ -761,10 +754,10 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     why: "kernel_trace_syscall is (i32 x15)->() inside the syscall's own entry: PID, TID, syscall number and the six program-visible argument words as unsigned halves. Pointer arguments are guest addresses the kernel reads through proc_read_bytes, never kernel memory; no borrowed range or scratch authority crosses it.",
   },
   {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#deactivateProcessWithinKernelEntry::kernel-export-direct-use::forget(pid)",
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#deactivateProcessWithinKernelEntry::kernel-export-direct-use::detached(pid)",
     disposition: "kernel-control",
     count: 1,
-    why: "kernel_syscall_history_forget is (i32)->() inside the deactivating entry: it drops Rust's syscall history for one PID after the registration goes. No kernel pointer, borrowed range or scratch authority crosses it.",
+    why: "kernel_process_detached is (i32)->() inside the deactivating entry: before the registration goes, Rust gives up what one PID shares and drops its syscall history. No kernel pointer, borrowed range or scratch authority crosses it.",
   },
   {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.setKmsDisplaySize::kernel-export-direct-use::report(crtc_id, w, h, maxW, maxH, mmW, mmH, flags)",
@@ -814,11 +807,12 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     'host/src/kernel-worker.ts::CentralizedKernelWorker.#initExchange::kernel-export-direct-use::configureActivation(this.#exchangeActivation === "on-demand" ? 1 : 0)',
   ),
-  // kernel_settle_wakeup_events is ()->i32: it settles parked waits and returns
-  // the count of queued wake records, and whether a process is stopped, within the existing kernel entry. It
-  // accepts no pointer and borrows no kernel memory.
+  // kernel_settle_wakeup_events is (i32)->i32: it takes the PID whose call was
+  // answered, settles parked waits and returns the count of queued wake
+  // records and two flags, within the existing kernel entry. It accepts no
+  // pointer and borrows no kernel memory.
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#drainAndProcessWakeupEventsWithinKernelEntry::kernel-export-direct-use::settleFn()",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#drainAndProcessWakeupEventsWithinKernelEntry::kernel-export-direct-use::settleFn(completing)",
   ),
   // The coalesced PTY notification consumes a boolean within the existing
   // kernel entry; it accepts no pointer and borrows no kernel memory.
@@ -892,46 +886,9 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#generateHostSignalWithinKernelEntry::kernel-export-direct-use::generateHostSignal(targetPid, signum)",
   ),
-  // The kernel's shared-mapping table (SysV attachments and kernel-file
-  // MAP_SHARED): one `#ksm*` method per entry point, so each export is
-  // resolved by its literal name and called in exactly one reviewed place.
-  // Every argument is a scalar the caller already holds -- a pid, a segment
-  // id, a descriptor, a byte length, a flag, a process address or length as
-  // `bigint`, or a `KernelPointer` produced by `toKernelPtr` from an address
-  // the kernel itself returned. None of them lends a host-owned buffer, so
-  // none needs a scratch lease.
+  // Two pids in, an errno out.
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#ksmAnonymousTrack::kernel-export-direct-use::anonymousTrack(pid, addr, len, writable, memoryLen)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#ksmFileTrack::kernel-export-direct-use::fileTrack(pid, addr, fd, len, fileOffset, writable, memoryLen)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#ksmFlush::kernel-export-direct-use::flush(pid, addr, len)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#ksmInherit::kernel-export-direct-use::inherit(parentPid, childPid, childMemoryLen)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#ksmPrepareWrite::kernel-export-direct-use::prepareWrite(pid, addr, len)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#ksmProcessCount::kernel-export-direct-use::processCount(pid)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#ksmProtect::kernel-export-direct-use::protect(pid, addr, len, writable)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#ksmReleaseProcess::kernel-export-direct-use::releaseProcess(pid, publish, detach)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#ksmRemap::kernel-export-direct-use::remap(pid, oldAddr, newAddr, newLen)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#ksmSyncProcess::kernel-export-direct-use::syncProcess(pid, force)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#ksmUnmap::kernel-export-direct-use::unmap(pid, addr, len)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.inheritProcessSharedMappings::kernel-export-direct-use::inherit(parentPid, childPid)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#injectIncomingVirtualTcpConnection::kernel-export-direct-use::( this.#kernelInstanceForEntry(entry).exports.kernel_inject_connection as ( pid: number, listenerFd: number, a: number, b: number, c: number, d: number, port: number, local: number, ) => number )( target.pid, target.fd, remoteAddr[0], remoteAddr[1], remoteAddr[2], remoteAddr[3], remotePort, ((localAddr[0] << 24) | (localAddr[1] << 16) | (localAddr[2] << 8) | localAddr[3]) >>> 0, )",
@@ -961,9 +918,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.rootfsIoMemory::kernel-export-direct-use::limit()",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#handleSyscallInner::kernel-export-direct-use::sync()",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.syncRootfsPersistence::kernel-export-direct-use::sync()",
@@ -1141,14 +1095,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   // the selected native notification.
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.stopMemoryGroup::kernel-export-direct-use::stop(group)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.fdSupportsMmapWriteback::kernel-export-direct-use::supports(pid, fd)",
-  ),
-  // Host file-mapping writeback error: pid, the guest's own mapping
-  // address, the file's dev/ino and an fd number. No kernel memory.
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.reportHostWritebackError::kernel-export-direct-use::reportError(report.pid ?? 0, BigInt(report.mapAddr ?? 0), backing.dev ?? 0n, backing.ino ?? 0n, report.toldFd ?? -1)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.getForkCount::kernel-export-direct-use::fn(pid)",
@@ -3025,11 +2971,11 @@ describe("kernel scratch static contract", () => {
     expect(kernelExportSignatureFromSnapshot(
       abiSnapshotSource,
       "kernel_settle_wakeup_events",
-    )).toBe("() -> (i32)");
+    )).toBe("(i32) -> (i32)");
     expect(rustKernelExportParameters(
       kernelWasmApiSource,
       "kernel_settle_wakeup_events",
-    )).toEqual([]);
+    )).toEqual([{ name: "completing", type: "u32" }]);
   });
 
   it("keeps the reviewed machine usage report scalar-only", () => {

@@ -55,7 +55,9 @@ use wasmtime::{
 const PAGE_BYTES: usize = process_memory::WASM_PAGE_SIZE as usize;
 /// The kernel opens the program this runner starts as this file.
 const PROGRAM_HANDLE: i64 = 1000;
-const LIMIT: Duration = Duration::from_secs(10);
+/// When a guest counts as hanging. An unoptimized runner compiles programs
+/// within this, and a busy machine makes that many times slower.
+const LIMIT: Duration = Duration::from_secs(60);
 const GUEST_WASM_STACK: usize = 32 << 20;
 const GUEST_THREAD_STACK: usize = GUEST_WASM_STACK + (4 << 20);
 const USAGE: &str = "usage: host-native image <rootfs.kandelo-disk> [<program.wasm>] | run <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> | exec <kernel.wasm> <rootfs.kandelo-disk> <guest.wasm> [--memory-pages N] [--env KEY=VALUE]... [--mount <guest path>=<directory>]... [--image-sha256 <digest>] [--deferred-files <directory> [--break-first-try]] [--saved-computer <directory> [--compact]] [--paste TEXT]... [--key CODE]... [--click X,Y]... -- <argv0> [args...]";
@@ -570,6 +572,22 @@ fn link_kernel(
             if copied.is_ok() { 0 } else { -(Errno::EFAULT as i32) }
         },
     )?;
+    linker.func_wrap(
+        "env",
+        "host_proc_compare_bytes",
+        |caller: Caller<'_, KernelHost>, pid: u32, addr: u64, ptr: u32, len: u32| -> i32 {
+            let host = caller.data();
+            let Some(guest) = host.guests.get(&pid) else {
+                return -(Errno::ESRCH as i32);
+            };
+            match (read(guest, addr, len as usize), read(&host.memory, ptr.into(), len as usize)) {
+                (Ok(theirs), Ok(ours)) => i32::from(theirs != ours),
+                _ => -(Errno::EFAULT as i32),
+            }
+        },
+    )?;
+    // This host does not prove that no thread of a process runs.
+    linker.func_wrap("env", "host_proc_quiescent_epoch", |_pid: u32| -> i64 { -1 })?;
     for (name, read_guest) in [
         ("host_proc_read_bytes", true),
         ("host_proc_write_bytes", false),

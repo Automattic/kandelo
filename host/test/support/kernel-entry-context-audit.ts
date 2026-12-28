@@ -201,8 +201,6 @@ const DETACHED_EFFECT_METHODS = new Map<string, DetachedEffectKind>([
   ["deferProtocolEffect", "protocol"],
   ["deferProtocolTransactionStart", "transaction-start"],
 ]);
-const SERIALIZED_HOST_OPERATION_METHOD =
-  "#invokeSerializedHostOperation";
 const PROTOCOL_EFFECT_ROOT_METHODS = new Set([
   ...ROOT_INGRESS_METHODS.keys(),
   "failKernelInstance",
@@ -1618,60 +1616,6 @@ export function auditKernelEntryContext(
           }
           for (let index = 1; index < node.arguments.length; index++) {
             visit(node.arguments[index]!, phase);
-          }
-          return;
-        }
-
-        if (methodName === SERIALIZED_HOST_OPERATION_METHOD) {
-          const callbackExpression = node.arguments[1];
-          const callback = resolveLocalCallable(callbackExpression);
-          if (!callback) {
-            report(
-              "nonlexical-entry-operation",
-              owner,
-              callbackExpression ?? node,
-              `${SERIALIZED_HOST_OPERATION_METHOD} requires an inline or `
-                + "directly declared synchronous callback",
-            );
-          } else {
-            if (
-              containsAuthoritySymbol(
-                callback.body,
-                scopedAuthoritySymbols,
-              )
-            ) {
-              report(
-                "context-detached-capture",
-                owner,
-                callback,
-                "serialized host operation captures kernel entry authority",
-              );
-            }
-            if (callableLaunchesPromise(callback)) {
-              report(
-                "scoped-method-async",
-                owner,
-                callback,
-                "serialized host operation must finish synchronously",
-              );
-            }
-            visitCallable(callback, "serialized-host");
-          }
-          if (
-            ownsEntryContext
-            && !exactSymbolIdentifier(node.arguments[0], contextSymbol)
-          ) {
-            report(
-              "missing-explicit-entry",
-              owner,
-              node,
-              `${SERIALIZED_HOST_OPERATION_METHOD} must receive the exact `
-                + "lexical entry argument",
-            );
-          }
-          visit(node.expression, phase);
-          for (let index = 0; index < node.arguments.length; index++) {
-            if (index !== 1) visit(node.arguments[index]!, phase);
           }
           return;
         }

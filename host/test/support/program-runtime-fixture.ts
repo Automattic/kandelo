@@ -104,10 +104,9 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
     isProcessExecutionActive: (pid) => note(`active? ${pid}`, answers.lives),
     isExecHandoffActive: () => answers.handoff,
     registerProcess: (pid) => note(`register ${pid}`, undefined),
-    inheritProcessSharedMappings: (_parent, child) => note(`inherit ${child}`, undefined),
-    prepareAddressSpaceForExec: (pid) => note(`publish ${pid}`, 0),
+    inheritProcessSharedMappings: (_parent, child) => note(`inherit ${child}`, 0),
     takeCommittedExecTransition: (pid) => note(`transition ${pid}`, {
-      secureExec: false, retiredChannelOffsets: new Set([CHANNEL]), addressSpaceResult: 0,
+      secureExec: false, retiredChannelOffsets: new Set([CHANNEL]),
     }),
     prepareProcessForExec: (pid) => note(`retire ${pid}`, true),
     processExitStatus: () => answers.ended,
