@@ -9,7 +9,7 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import "@xterm/xterm/css/xterm.css";
 
-import { useMachineProgress, useKernelHost, useStatus } from "../kernel-host/react";
+import { useMachineProgress, useKernelHost, useProgramsOfOtherVersion, useStatus } from "../kernel-host/react";
 import type { PtyHandle } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import type { TerminalLinkContext } from "../../../../../web-libs/kandelo-session/src/terminal-links";
 import { registerTerminalLinks } from "../../../lib/terminal-links";
@@ -121,6 +121,7 @@ const ShellTerminalHost: React.FC<{
 }> = ({ terminal, active, autoFocus, onFocusTerminalChange, onPreviewError }) => {
   const host = useKernelHost();
   const status = useStatus();
+  const programsOfOtherVersion = useProgramsOfOtherVersion();
   const containerRef = React.useRef<HTMLDivElement>(null);
   const terminalRef = React.useRef<Terminal | null>(null);
   const ptyRef = React.useRef<PtyHandle | null>(null);
@@ -387,7 +388,7 @@ const ShellTerminalHost: React.FC<{
       ) : (
         <PreBoot status={status} />
       )}
-      {attachError && (
+      {attachError && !programsOfOtherVersion && (
         <div style={{ color: "var(--k-err-ink)", padding: "8px 12px", fontFamily: "var(--k-font-mono)", fontSize: 11 }}>
           attachPty failed: {attachError}
         </div>

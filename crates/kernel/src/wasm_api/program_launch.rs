@@ -437,7 +437,8 @@ pub extern "C" fn kernel_fork_launch(program: u64, out_ptr: *mut u8, out_len: u3
 /// Launch the first program of process `pid`, which the host made. It gets the
 /// arguments and environment the process has. Returns its exec request, or a
 /// negated errno if no launch began. The host then makes a program report; the
-/// launch ends with `START` or `DROP`.
+/// launch ends with `START` or `DROP`. `DROP` with `EPROTO` means that the
+/// program was built for another program ABI.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_launch_first(pid: u32, path_ptr: usize, path_len: usize) -> i32 {
     let begun: Result<u32, Errno> = (|| {
@@ -445,7 +446,7 @@ pub extern "C" fn kernel_launch_first(pid: u32, path_ptr: usize, path_len: usize
         let table = unsafe { &mut *PROCESS_TABLE.0.get() };
         let proc = table.get_mut(pid).ok_or(Errno::ESRCH)?;
         let owner = crate::exec_request::process_owner(proc, pid);
-        let request = crate::exec_request::ExecRequest::first_program(proc, owner, path)?;
+        let request = crate::exec_request::ExecRequest::first_program(proc, owner, path)?.for_host();
         Ok(proc.exec_requests.insert(request))
     })();
     let request = match begun {

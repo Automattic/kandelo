@@ -7,7 +7,7 @@
  */
 import type { WorkerHandle } from "./worker-adapter";
 import { DeferredWorkerHandle } from "./deferred-worker-handle";
-import { spawnFailureMessage } from "./exec-target";
+import { PreparedExecTargetError, spawnFailureMessage } from "./exec-target";
 import { retireForkReplayWorker } from "./fork-replay-gate";
 import { GroupedSessionRuntime } from "./grouped-session-runtime";
 import type { HostDiagnostic } from "./host-diagnostic";
@@ -362,7 +362,8 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
       lifecycle.respond(request.requestId, pid);
     } catch (error) {
       if (created !== undefined && !this.images.has(created)) jobs.abandon(created);
-      lifecycle.respondError(request.requestId, spawnFailureMessage(error, request.programPath));
+      lifecycle.respondError(request.requestId, spawnFailureMessage(error, request.programPath),
+        error instanceof PreparedExecTargetError ? error.errno : undefined);
     } finally {
       endMutation?.();
     }

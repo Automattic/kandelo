@@ -166,6 +166,8 @@ export interface ResponseMessage {
   requestId: number;
   result: unknown;
   error?: string;
+  /** With `error`, if the kernel gave one. */
+  errno?: number;
 }
 
 export interface StdoutMessage {

@@ -67,7 +67,7 @@ export interface ProcessLifecycleInfo extends ProcessGenerationOwnership {
 /** The narrow slice of a host's outbound message union this module posts. */
 export type ProcessLifecycleOutboundMessage =
   | HostDiagnosticMessage
-  | { type: "response"; requestId: number; result: unknown; error?: string };
+  | { type: "response"; requestId: number; result: unknown; error?: string; errno?: number };
 
 /**
  * Everything this module needs from its host. Every genuine platform
@@ -137,8 +137,8 @@ export function createProcessLifecycle<Info extends ProcessLifecycleInfo>(
     host.post({ type: "response", requestId, result });
   }
 
-  function respondError(requestId: number, error: string): void {
-    host.post({ type: "response", requestId, result: null, error });
+  function respondError(requestId: number, error: string, errno?: number): void {
+    host.post({ type: "response", requestId, result: null, error, errno });
   }
 
   function handleVmInterruptTimer(

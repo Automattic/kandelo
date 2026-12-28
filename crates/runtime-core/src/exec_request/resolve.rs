@@ -28,6 +28,7 @@ impl ProcessTable {
             let admission = self.find_exec_target(host, pid, token).and_then(|target| {
                 Ok((target, self.admit_exec_target(pid, target, expected_abi)?))
             });
+            let mut errno = Errno::ENOEXEC;
             let refusal = match admission {
                 Err(Errno::EAGAIN) => return Err(Errno::EAGAIN),
                 Err(error) => {
@@ -39,6 +40,11 @@ impl ProcessTable {
                     match self.other_version(pid, token, target, expected_abi) {
                         Some(refusal) => {
                             self.tell_person(host, pid, &refusal);
+                            // As for an image that was built for another version:
+                            // the host can then say more than that a start failed.
+                            if self.get_mut(pid).ok_or(Errno::ESRCH)?.exec_requests.get_mut(token)?.for_host {
+                                errno = Errno::EPROTO;
+                            }
                             refusal
                         }
                         None => reasons.join("; "),
@@ -61,7 +67,7 @@ impl ProcessTable {
             let _ = self.release_exec_request_files(host, pid, token);
             let proc = self.get_mut(pid).ok_or(Errno::ESRCH)?;
             proc.exec_requests.get_mut(token)?.refusal = refusal;
-            return Err(Errno::ENOEXEC);
+            return Err(errno);
         }
     }
 

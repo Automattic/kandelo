@@ -122,6 +122,15 @@ fn a_person_is_told_of_a_program_built_for_another_version() {
     });
     assert_eq!(logged, format!("pid {}: {refusal}", machine.pid));
 
+    // The host learns that it is this case, and not another refusal.
+    for (path, errno) in [("/bin/old\x1b[2J", Errno::EPROTO), ("/bin/text", Errno::ENOEXEC)] {
+        let proc = machine.table.get_mut(machine.pid).unwrap();
+        let owner = crate::exec_request::process_owner(proc, machine.pid);
+        let request = crate::exec_request::ExecRequest::first_program(proc, owner, path.as_bytes()).unwrap().for_host();
+        let token = proc.exec_requests.insert(request);
+        assert_eq!(machine.resolve(token), Err(errno));
+    }
+
     let terminal = crate::pty::alloc_pty(0, 0).unwrap();
     let pty = crate::pty::get_pty(terminal).unwrap();
     (pty.master_refs, pty.slave_refs) = (1, 1);
