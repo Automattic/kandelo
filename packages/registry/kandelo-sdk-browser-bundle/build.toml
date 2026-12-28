@@ -32,4 +32,5 @@ commit      = "UNPUBLISHED"
 # Revision 15 ships libkandelo-continuation.a and its header, for fibers.
 # Revision 16 lets the host decide how much memory a program may use.
 # Revision 17 links files with names the driver does not know.
-revision    = 17
+# Revision 18 accepts -Werror in commands that link nothing.
+revision    = 18

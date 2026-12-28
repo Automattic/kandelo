@@ -1,0 +1,1 @@
+**`cc -Werror -fsyntax-only` works again.** The SDK's compiler names its linker while it finds out whether a command links, and clang warned that a command that links nothing doesn't use it. With `-Werror`, that warning ended `-fsyntax-only`, `-M`, `-MM` and `--analyze`.
