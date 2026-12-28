@@ -1401,8 +1401,8 @@ fn push_oss_mixer_names(out: &mut String) {
     const WRITE: u32 = 0xc004_4d00;
 
     out.push_str(
-        "/* Declared for source compatibility: Kandelo's sound device has no mixer,\n\
-         \x20* so ioctl() refuses these requests with ENOTTY. */\n",
+        "/* Declared for source compatibility: Kandelo mixes the sound of programs,\n\
+         \x20* but has no volume controls, so ioctl() refuses these with ENOTTY. */\n",
     );
     out.push_str(&format!("#define SOUND_MIXER_NRDEVICES {}\n", CONTROLS.len()));
     for (number, (name, _, _)) in CONTROLS.iter().enumerate() {

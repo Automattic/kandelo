@@ -595,7 +595,8 @@ while the numeric encodings below are specifically Kandelo's wasm32 ABI.
 
 The header also declares the OSS mixer's names (`SOUND_MIXER_*`,
 `SOUND_MASK_*`, `MIXER_READ`, `MIXER_WRITE`) with the values other OSS systems
-use. Kandelo has no mixer device, so every mixer request fails with `ENOTTY`.
+use. Kandelo mixes the sound of all programs, but has no volume controls, so
+every mixer request fails with `ENOTTY`.
 
 | Command | wasm32 value | Support and observable behavior |
 |---|---:|---|

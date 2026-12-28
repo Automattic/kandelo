@@ -1401,7 +1401,7 @@ desktop), and every window of the shell is a wlr-layer-shell surface.
 - **The on-screen display.** A short-lived pill above the bottom edge
   (`Osd.qml`) names what just changed — the theme, on a switch. SwayOSD's
   volume, brightness and caps-lock triggers have no source on this
-  machine: the kernel exposes no mixer or backlight, and the compositor
+  machine: the kernel exposes no volume control or backlight, and the compositor
   reports no lock-key state.
 - **The lock screen.** `Alt+X` locks the session (`LockScreen.qml`)
   through ext-session-lock: the compositor blanks the output, renders only
