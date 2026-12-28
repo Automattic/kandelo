@@ -467,7 +467,9 @@ JSString* FormatSite(JSContext* cx, JS::HandleObject frame, JS::HandleObject sit
   bool named = (name && name->length()) || names.type || names.constructing;
   if ((awaited && !text.append("async ")) ||
       (named && (!AppendCallName(cx, text, name, names) || !text.append(" ("))) ||
-      !text.append(file) ||
+      // V8's AppendFileLocation names code from no file, such as a function
+      // compiled without a filename, <anonymous>.
+      !(file->length() ? text.append(file) : text.append("<anonymous>")) ||
       // V8 leaves out a zero line, and a zero column after it.
       (line && (!text.append(':') || !js::NumberValueToStringBuilder(JS::Int32Value(line), text) ||
                 (column && (!text.append(':') ||

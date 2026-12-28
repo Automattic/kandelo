@@ -1956,6 +1956,36 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     expect(result.stdout.trim()).toBe("done");
   }, DEFAULT_TEST_TIMEOUT);
 
+  // V8 names a frame in code compiled without a filename <anonymous>, as
+  // test-vm-basic.js checks for vm.compileFunction:
+  // https://github.com/nodejs/node/blob/v26.13.0/deps/v8/src/objects/call-site-info.cc
+  // https://github.com/nodejs/node/blob/v26.13.0/test/parallel/test-vm-basic.js
+  // Host Node 24.22 prints the expected stacks.
+  it("names frames of code without a filename <anonymous> as V8 does", async () => {
+    const result = await runNode(
+      [
+        "const vm = require('vm');",
+        "Error.stackTraceLimit = 1;",
+        "const out = [];",
+        "for (const make of [",
+        "  () => vm.compileFunction('throw new Error(\"e\")')(),",
+        "  () => vm.compileFunction('throw new Error(\"e\")', [], { lineOffset: 3 })(),",
+        "  () => vm.compileFunction('throw new Error(\"e\")', [], { columnOffset: 3 })(),",
+        "  () => new vm.Script('throw new Error(\"e\")').runInThisContext(),",
+        "]) { try { make(); } catch (e) { out.push(e.stack.split('\\n').pop()); } }",
+        "console.log(JSON.stringify(out));",
+      ].join("\n"),
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout.trim())).toEqual([
+      "    at <anonymous>:1:7",
+      "    at <anonymous>:4:7",
+      "    at <anonymous>:1:10",
+      "    at evalmachine.<anonymous>:1:7",
+    ]);
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("shares guest memory with a Node worker and waits for termination", async () => {
     const result = await runNode(
       `
