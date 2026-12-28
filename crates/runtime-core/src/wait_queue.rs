@@ -604,9 +604,7 @@ impl WaitQueue {
 
     /// Cancel every sleeper belonging to one task.
     ///
-    /// This is the whole of what `handleThreadCancel` needs from the
-    /// scheduler: one call instead of a pre-enqueue race guard plus a walk of
-    /// every container.
+    /// This is the whole of what a cancel needs from the scheduler.
     pub fn cancel_task(&mut self, pid: u32, tid: u32) -> Vec<Wakeup> {
         let ids: Vec<WaiterId> = self
             .sleepers

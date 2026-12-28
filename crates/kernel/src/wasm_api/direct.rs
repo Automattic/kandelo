@@ -266,9 +266,9 @@ pub struct DirectThread {
     /// owning thread writes it, under the kernel lock.
     pub(super) fork_core: Cell<*mut fork_core::ForkCore>,
     wake: WakeWord,
-    /// Set by the host when pthread_cancel targets this thread; a sleeping
-    /// cancellation point with wake authority returns EINTR, as the host
-    /// does for a parked channel request.
+    /// Set when pthread_cancel targets this thread; a sleeping cancellation
+    /// point with wake authority returns EINTR, as a parked channel request
+    /// does.
     cancel_requested: AtomicU32,
     /// Set by the host when it ends the thread's process: every call goes to
     /// the channel from then on, where the host answers it by ending the
@@ -722,16 +722,14 @@ pub extern "C" fn kernel_direct_bkl_addr() -> usize {
     BKL.state_word() as *const AtomicU32 as usize
 }
 
-/// Another thread cancelled `pid`/`tid` (pthread_cancel; the host forwards
-/// every cross-thread SYS_THREAD_CANCEL here). A thread asleep in a direct
-/// syscall has no channel request for the host to wake, so mark its
-/// descriptor and wake it: a sleeping cancellation point with wake authority
+/// Another thread cancelled `pid`/`tid` (pthread_cancel). A thread asleep in a
+/// direct syscall waits on its own wake word, so mark its descriptor and wake
+/// it: a sleeping cancellation point with wake authority
 /// returns EINTR, as a parked channel request does, and libc's
 /// `__syscall_cp` then acts on the cancel. A mark left on a thread that is
 /// not asleep wakes its next such sleep at once, which the pending cancel
 /// also requires.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_direct_cancel_task(pid: u32, tid: u32) {
+pub(super) fn cancel_task(pid: u32, tid: u32) {
     let _bkl = Bkl::acquire();
     for &desc in unsafe { &*REGISTRY.0.get() }.iter() {
         let thread = unsafe { &*(desc as *const DirectThread) };

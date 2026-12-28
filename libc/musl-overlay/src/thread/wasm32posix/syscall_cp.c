@@ -51,10 +51,10 @@ void __testcancel(void)
  *   - MASKED returns -ECANCELED and switches to DISABLE so a condition wait
  *     can remove its waiter and reacquire its mutex before exiting.
  *
- * A host pending-cancel marker covers cross-thread cancellation that raced a
- * blocking registration. This preflight is still required for self-pending
- * MASKED cancellation, where pthread_cancel intentionally makes no host
- * syscall and therefore cannot install such a marker. */
+ * The kernel remembers a cancel by another thread (wait_park::request_cancel),
+ * which covers one that raced a blocking call. This preflight is still required
+ * for self-pending MASKED cancellation, where pthread_cancel intentionally
+ * makes no syscall, so the kernel does not know of it. */
 hidden long __syscall_cp_cancel_preflight(void)
 {
 	pthread_t self = __pthread_self();

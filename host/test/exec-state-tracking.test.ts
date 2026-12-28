@@ -354,7 +354,6 @@ describe("exec host-state transition", () => {
           [8, { channels: [otherChannel], memory: otherMemory, source: otherMemory }],
         ]),
         activeChannels: [mainChannel, threadChannel, otherChannel],
-        pendingCancels: new Set([threadChannel, otherChannel]),
         channelTids: new Map([
           ["7:256", 11],
           ["8:0", 8],
@@ -378,8 +377,6 @@ describe("exec host-state transition", () => {
       );
       expect(worker.processes.has(8)).toBe(true);
       expect(worker.activeChannels).toEqual([otherChannel]);
-      expect(worker.pendingCancels.has(threadChannel)).toBe(false);
-      expect(worker.pendingCancels.has(otherChannel)).toBe(true);
       expect((mainChannel as { heldResult?: unknown }).heldResult).toBeUndefined();
       expect((otherChannel as { heldResult?: unknown }).heldResult).toBeDefined();
       expect(worker.channelTids.has("7:256")).toBe(false);

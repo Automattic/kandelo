@@ -5608,3 +5608,13 @@ itself. It was staged like a system call's, and a buffer for the whole ring did
 not fit there.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 174
+
+The kernel serves `SYS_THREAD_CANCEL` like any other call. A host passes
+`serve_call::CANCEL_WAKES` to `kernel_serve_call` for a request that has both
+cancellation flags. The kernel ends the wait of such a call when another thread
+cancels its thread, and remembers a cancel that comes while no such wait is
+there. `kernel_direct_cancel_task` is gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

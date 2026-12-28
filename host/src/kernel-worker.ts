@@ -460,8 +460,7 @@ const SYS_SPAWN = HOST_INTERCEPTED_SYSCALLS.SYS_SPAWN;
 const SYS_CLONE = ABI_SYSCALLS.Clone;
 const SYS_EXIT = ABI_SYSCALLS.Exit;
 const SYS_EXIT_GROUP = ABI_SYSCALLS.ExitGroup;
-/** SYS_THREAD_CANCEL: host-side wake-up for deferred pthread cancellation.
- * See libc/musl-overlay/src/thread/wasm32posix/pthread_cancel.c for the design. */
+/** With its own number, a thread is told that its wait is over. */
 const SYS_THREAD_CANCEL = ABI_SYSCALLS.ThreadCancel;
 
 /** SIGCHLD */
@@ -495,10 +494,13 @@ function enableKernelTmpfs(instance: WebAssembly.Instance): void {
   }
 }
 
+/** What libc says of a request whose wait `pthread_cancel` may end. */
+const CANCEL_WAKES = CHANNEL_REQUEST_FLAG_CANCELLATION_POINT | CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED;
+
 /** Calls that this host takes part in: it runs programs and threads. It passes
  * all others on as the program made them. */
 const HOST_CALLS: ReadonlySet<number> = new Set([
-  SYS_FORK, SYS_VFORK, SYS_SPAWN, SYS_EXECVE, SYS_EXECVEAT, SYS_CLONE, SYS_EXIT, SYS_EXIT_GROUP, SYS_THREAD_CANCEL,
+  SYS_FORK, SYS_VFORK, SYS_SPAWN, SYS_EXECVE, SYS_EXECVEAT, SYS_CLONE, SYS_EXIT, SYS_EXIT_GROUP,
 ]);
 
 /** Scratch area layout in kernel Memory for kernel_handle_channel.
@@ -560,21 +562,8 @@ interface ChannelInfo {
   replacedImageGeneration?: bigint;
 }
 
-/**
- * Host-owned identity captured once from one PENDING mailbox request.
- *
- * The syscall number cannot encode whether libc entered through
- * `__syscall_cp`: public and internal callers can issue the same number. This
- * detached identity therefore travels with every host-owned park until
- * completion. Cancellation-wake authority is independent: a cancellation
- * point entered under PTHREAD_CANCEL_DISABLE must remain blocked normally.
- */
-interface FrozenCancellationPointIdentity {
-  readonly cancellationPoint: boolean;
-  readonly cancellationWakeAllowed: boolean;
-}
-
-interface FrozenChannelRequest extends FrozenCancellationPointIdentity {
+/** One PENDING request, as it was captured. */
+interface FrozenChannelRequest {
   readonly executed?: { value: bigint; errno: number };
   readonly requestFlags: number;
   readonly syscallNr: number;
@@ -584,15 +573,6 @@ function decodePieces(pieces: readonly Uint8Array[]): string {
   const decoder = new TextDecoder();
   return pieces.map((piece) => decoder.decode(piece, { stream: true })).join("") + decoder.decode();
 }
-function isWakeableCancellationPoint<
-  T extends FrozenCancellationPointIdentity,
->(
-  identity: T | undefined,
-): identity is T {
-  return identity?.cancellationPoint === true
-    && identity.cancellationWakeAllowed === true;
-}
-
 /** Info about a registered process. */
 interface ProcessRegistration {
   pid: number;
@@ -1486,13 +1466,6 @@ export class CentralizedKernelWorker {
    * deadline (`kernel_wait_next_timeout_ns`), and when it is due. */
   #kernelWaitTimer: ReturnType<typeof setTimeout> | undefined;
   #kernelWaitDueAt = 0;
-  /** Exact channel generations with a cancellation request pending. Set by
-   * SYS_THREAD_CANCEL as the pre-enqueue race guard for every host-owned
-   * cancellation-point registration. Already-tracked sleep/signal/readiness/
-   * advisory/pipe/futex/wait blockers are interrupted immediately; a plain
-   * syscall or otherwise untracked target leaves this armed until the thread's
-   * next marked cancellation point (the guest pthread bit remains authoritative). */
-  private pendingCancels = new Set<ChannelInfo>();
   /** The host's requests to servers in the machine, by the kernel's number. */
   readonly #httpRequests = new Map<number, {
     port: number;
@@ -5693,9 +5666,6 @@ export class CentralizedKernelWorker {
     // before closing CLOEXEC descriptors. The host must now forget only the
     // corresponding detached request plans; calling release again would
     // confuse an exact lifecycle handoff with an idempotent numeric lookup.
-    for (const channel of this.pendingCancels) {
-      if (channel.pid === pid) this.pendingCancels.delete(channel);
-    }
     for (const channel of this.activeChannelRequests.keys()) {
       if (channel.pid === pid) this.activeChannelRequests.delete(channel);
     }
@@ -5989,8 +5959,6 @@ export class CentralizedKernelWorker {
 
   private retireChannelHostWaits(channel: ChannelInfo, entry?: KernelWorkerEntryContext): void {
     this.activeChannelRequests?.delete(channel);
-    this.pendingCancels?.delete(channel);
-
   }
 
   /** Gather even partially detached channel objects before process teardown. */
@@ -6003,9 +5971,6 @@ export class CentralizedKernelWorker {
       channels.add(channel);
     }
     for (const channel of this.activeChannels ?? []) {
-      if (channel.pid === pid) channels.add(channel);
-    }
-    for (const channel of this.pendingCancels ?? []) {
       if (channel.pid === pid) channels.add(channel);
     }
     for (const channel of channels) {
@@ -6810,16 +6775,8 @@ export class CentralizedKernelWorker {
     const requestFlags = groupRequest?.requestFlags ?? processView.getUint32(CH_REQUEST_FLAGS, true);
     if (!groupRequest) processView.setUint32(CH_REQUEST_FLAGS, 0, true);
 
-    const cancellationPoint =
-      (
-        requestFlags
-        & CHANNEL_REQUEST_FLAG_CANCELLATION_POINT
-      ) !== 0;
-    const cancellationWakeAllowed =
-      (
-        requestFlags
-        & CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED
-      ) !== 0;
+    const cancellationPoint = (requestFlags & CHANNEL_REQUEST_FLAG_CANCELLATION_POINT) !== 0;
+    const cancellationWakeAllowed = (requestFlags & CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED) !== 0;
     // WHY EINVAL here, for one request: the header is written by the guest,
     // so a bad combination is a malformed request from that one process, not
     // a host/kernel invariant failure. A host-raw syscall carrying the
@@ -6840,27 +6797,12 @@ export class CentralizedKernelWorker {
     const request = Object.freeze({
       syscallNr,
       requestFlags,
-      cancellationPoint,
-      cancellationWakeAllowed,
       executed: groupRequest && (groupRequest.flags & MEMORY_GROUP_PROTOCOL.completion.flags.executed) !== 0
         ? { value: groupRequest.value, errno: groupRequest.errno }
         : undefined,
     });
     this.activeChannelRequests.set(channel, request);
     return request;
-  }
-
-  /** Fail closed when a test-only path has no production request identity. */
-  #cancellationPointIdentity(
-    channel: ChannelInfo,
-  ): FrozenCancellationPointIdentity {
-    return {
-      cancellationPoint:
-        this.activeChannelRequests.get(channel)?.cancellationPoint === true,
-      cancellationWakeAllowed:
-        this.activeChannelRequests.get(channel)?.cancellationWakeAllowed
-        === true,
-    };
   }
 
   #finishChannelRequest(channel: ChannelInfo): void {
@@ -7554,15 +7496,6 @@ export class CentralizedKernelWorker {
       if (logging) console.error(logEntry);
       this.handleExit(channel, syscallNr, origArgs, entry);
       return;
-    }
-
-    // --- pthread_cancel wake-up: handled entirely on host side because
-    // the state we must perturb (pipe reader registration, sleep and
-    // poll/select retry timers) still lives in TS. Kernel-owned parks are
-    // ended by the kernel cleanup this handler invokes. ---
-    if (syscallNr === SYS_THREAD_CANCEL) {
-      if (logging) console.error(logEntry);
-      this.handleThreadCancel(channel, origArgs, entry);
     }
   }
 
@@ -8854,9 +8787,6 @@ export class CentralizedKernelWorker {
         });
         continue;
       }
-      if ((flags & WAIT_COMPLETION_FLAGS.cancelled) !== 0) {
-        this.pendingCancels.delete(channel);
-      }
       this.#dequeueSignalForDelivery(
         channel,
         entry,
@@ -9046,132 +8976,6 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * SYS_THREAD_CANCEL — wake a thread that is blocked in a cancellation-point
-   * syscall so its glue (__syscall_cp) can observe the pending cancel flag
-   * and run pthread_exit(PTHREAD_CANCELED).
-   *
-   * The guest pthread_cancel() overlay has already atomically set
-   * target->cancel = 1 in shared memory before calling this syscall — see
-   * libc/musl-overlay/src/thread/wasm32posix/pthread_cancel.c for the full flow.
-   *
-   * This handler's sole job is to force the target out of its Atomics.wait32
-   * on CH_STATUS (if blocked). Strategy depends on what the target is
-   * waiting on:
-   *
-   *   - a kernel-owned park (futex): the kernel's exact-task cleanup ends
-   *     it with -EINTR; the host publishes that completion.
-   *   - nanosleep/clock_nanosleep and rt_sigtimedwait: cancel the exact timer,
-   *     discard any retained deadline/output state, and complete with -EINTR.
-   *   - poll/select/advisory-lock waits scheduled with a retry timer: clear
-   *     the timer and complete with -EINTR.
-   *   - wait-family child waits: remove the exact waiter and complete with
-   *     -EINTR.
-   *   - otherwise (not blocked, or already completed): no-op. The target
-   *     will observe self->cancel on its next cancel-point entry.
-   *
-   * The self-target form is also libc's exact post-handler cleanup for a
-   * non-restarted ppoll/pselect and for sigsuspend/pause. It retires only the
-   * caller's Rust-owned wait state, then checks signals made deliverable by
-   * final mask restoration.
-   *
-   * The caller's own syscall always succeeds with 0.
-   */
-  private handleThreadCancel(
-    channel: ChannelInfo,
-    origArgs: number[],
-    entry: KernelWorkerEntryContext,
-  ): void {
-    const targetTid = origArgs[0];
-    const callerTid = this.guestTidForChannel(channel);
-    const registration = this.processes.get(channel.pid);
-
-    // pthread_cancel(self) is resolved entirely in libc and never emits this
-    // syscall. Reserve the self-target form for libc's post-handler decision:
-    // a non-restarted ppoll/pselect or a completed sigsuspend/pause uses it to
-    // consume the exact Rust-owned saved mask only after preserving the
-    // replacement mask through handler return. This is an ordinary existing
-    // cleanup operation, not a second signal-mask owner or a new channel
-    // protocol field.
-    if (targetTid === callerTid) {
-      if (!this.#cancelLiveTaskKernelWait(channel, entry)) {
-        this.#failBlockingRetryProtocol(
-          "self wait cancellation could not restore exact task state",
-        );
-      }
-      this.#dequeueSignalForDelivery(channel, entry);
-      if (this.#finishSignalTermination(channel, entry)) return;
-      this.completeChannelRawAndRelisten(channel, 0, 0, entry);
-      return;
-    }
-
-    // Always complete the caller's syscall first so pthread_cancel returns.
-    this.completeChannelRawAndRelisten(channel, 0, 0, entry);
-
-    if (!registration) return;
-
-    // Resolve target channel: only the exact main channel may use pid as its
-    // task identity. Every pthread channel must retain its kernel-allocated
-    // TID mapping; silently treating an unmapped channel as the leader would
-    // let host transport metadata redirect cancellation to another task.
-    let target: ChannelInfo | undefined;
-    for (const ch of registration.channels) {
-      const effectiveTid = this.guestTidForChannel(ch);
-      if (effectiveTid === targetTid) {
-        target = ch;
-        break;
-      }
-    }
-    if (!target) return;
-
-    // Arm the host-side pre-enqueue guard used by wait, sleep, a kernel park,
-    // and FIFO open.
-    // The guest pthread_t cancel bit remains authoritative for untracked
-    // operations and is checked by __syscall_cp before/after their next
-    // cancellation point.
-    this.pendingCancels.add(target);
-    // A thread asleep in a direct syscall (in-thread kernel) has no channel
-    // request here; the kernel marks and wakes its descriptor.
-    (this.#kernelInstanceForEntry(entry).exports.kernel_direct_cancel_task as
-      ((pid: number, tid: number) => void) | undefined)?.(channel.pid, targetTid);
-    const activeTargetRequest = this.activeChannelRequests.get(target);
-    if (isWakeableCancellationPoint(activeTargetRequest)) {
-      // Only a request that came through __syscall_cp may validate and retire
-      // the exact task before cancellation publication. A plain syscall using
-      // the same number must remain parked and keep its state unchanged.
-      if (
-        !this.#cancelLiveTaskKernelWait(
-          target,
-          entry,
-        )
-      ) {
-        this.#failBlockingRetryProtocol(
-          `cancellation cleanup failed for syscall ${activeTargetRequest.syscallNr}`,
-        );
-      }
-    }
-
-    // If the target has already parked in a tracked blocking wait, wake
-    // it so its natural completion path runs and the guest sees the
-    // cancel in __syscall_cp_check. Doing the wake via the same mechanism
-    // the wait uses (cancelling the
-    // retry timer, etc.) avoids racing against the handler's own
-    // completion path — we never write the channel directly here.
-
-    // 1) A kernel-owned park (futex, sleep): the exact-task cleanup above
-    //    already ended it with EINTR inside the kernel. Collect that decision.
-    if (target.kernelWaitGeneration !== undefined) {
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-      return;
-    }
-
-    // 7) No tracked blocking state — the target either hasn't reached the
-    //    blocking entry yet, or its handler is synchronous and will pick
-    //    up pendingCancels the next time it enters a blocking operation.
-    //    Do NOT write the channel here: the in-flight handleSyscall owns
-    //    it and would race with our completeChannelRaw.
-  }
-
-  /**
    * Fail closed when the host can no longer prove one retry target's identity.
    */
   #failBlockingRetryProtocol(
@@ -9226,7 +9030,8 @@ export class CentralizedKernelWorker {
         header.setUint32(CH_STATUS, 0, true);
         rawArgs.forEach((word, index) => header.setBigInt64(CH_ARGS + index * CH_ARG_SIZE, word, true));
         if (record) lease.copyFrom(record, CH_DATA, 0, record.byteLength);
-        const options = (record ? SERVE_CALL.record : 0) | (signals ? SERVE_CALL.signals : 0) | (grouped ? 0 : SERVE_CALL.settle);
+        const options = (record ? SERVE_CALL.record : 0) | (signals ? SERVE_CALL.signals : 0) | (grouped ? 0 : SERVE_CALL.settle)
+          | ((requestFlags & CANCEL_WAKES) === CANCEL_WAKES ? SERVE_CALL.cancel_wakes : 0);
         served = this.#invokeEntryScratchExport(entry, lease, "kernel_serve_call",
           [lease.exportPointer(0, CH_TOTAL_SIZE), CH_TOTAL_SIZE, channel.pid, tid, options]) as number;
         if (served < 0 || served >= SERVE_CALL.ended) return;
@@ -9284,10 +9089,9 @@ export class CentralizedKernelWorker {
 
   /**
    * The kernel keeps this request and decides its result. Record only the
-   * generation that a completion must match. A pthread_cancel that arrived
-   * before is applied by the kernel's exact-task cleanup, which ends the wait
-   * with EINTR; the settle below publishes that, or a signal that was already
-   * pending for this thread.
+   * generation that a completion must match. The settle below publishes the
+   * end of a wait that is over already, because a signal or a pthread_cancel
+   * was pending for this thread.
    */
   #parkInKernel(
     channel: ChannelInfo,
@@ -9299,17 +9103,6 @@ export class CentralizedKernelWorker {
   ): void {
     channel.kernelWaitGeneration = generation;
     this.#observeSyscallBlocked(channel, syscallNr, target, 'kernel', entry);
-    const identity = this.#cancellationPointIdentity(channel);
-    if (
-      identity.cancellationPoint
-      && identity.cancellationWakeAllowed
-      && this.pendingCancels.has(channel)
-      && !this.#cancelLiveTaskKernelWait(channel, entry)
-    ) {
-      this.#failBlockingRetryProtocol(
-        "cancellation of a kernel-parked wait failed",
-      );
-    }
     // Collect only if a wait may be over already (-2). Otherwise just keep the
     // deadline timer.
     if (nextTimeout === -2n) this.#settleKernelWaitsWithinKernelEntry(entry);

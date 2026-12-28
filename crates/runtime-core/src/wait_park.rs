@@ -337,6 +337,12 @@ pub struct Parks {
     next_psync_order: u64,
     psync_conditions: usize,
     finished_epoll: Vec<(u32, u32, u64, bool)>,
+    /// The last wait of each thread that `pthread_cancel` may end, by its
+    /// generation.
+    cancel_points: BTreeMap<(u32, u32), u64>,
+    /// Threads that were cancelled while no such wait was there. The next one
+    /// ends at once.
+    cancels: Vec<(u32, u32)>,
     /// Some call goes on without waiting for anything.
     next_turn: bool,
     /// Some call missed a change because its process was stopped.
@@ -395,6 +401,8 @@ impl Parks {
             next_psync_order: 0,
             psync_conditions: 0,
             finished_epoll: Vec::new(),
+            cancel_points: BTreeMap::new(),
+            cancels: Vec::new(),
             next_turn: false,
             calls_missed: false,
             undrained: false,
@@ -1333,8 +1341,31 @@ impl Parks {
         any
     }
 
+    /// `pthread_cancel` of a thread may end this park, which just began.
+    /// Returns whether one came before, so that the park has to end now.
+    pub fn note_cancel_point(&mut self, pid: u32, tid: u32, generation: u64) -> bool {
+        self.cancel_points.insert((pid, tid), generation);
+        let before = self.cancels.len();
+        self.cancels.retain(|&task| task != (pid, tid));
+        self.cancels.len() != before
+    }
+
+    /// Another thread cancels this one. Returns whether it waits where that
+    /// may end the wait; if not, it is remembered for its next such wait.
+    pub fn request_cancel(&mut self, pid: u32, tid: u32) -> bool {
+        let waits = self.cancel_points.get(&(pid, tid)).is_some_and(|&generation| {
+            self.queue.iter().any(|park| park.channel.0 == generation)
+        });
+        if !waits && !self.cancels.contains(&(pid, tid)) {
+            self.cancels.push((pid, tid));
+        }
+        waits
+    }
+
     /// The thread is gone: drop its park without a completion.
     pub fn retire_task(&mut self, pid: u32, tid: u32) {
+        self.cancel_points.remove(&(pid, tid));
+        self.cancels.retain(|&task| task != (pid, tid));
         for wakeup in self.queue.cancel_task(pid, tid) {
             self.forget(wakeup);
         }
@@ -1345,6 +1376,8 @@ impl Parks {
     /// The process image is gone (exit, exec, removal): drop every park
     /// without a completion, so no decision can reach a successor image.
     pub fn retire_process(&mut self, pid: u32) {
+        self.cancel_points.retain(|&(p, _), _| p != pid);
+        self.cancels.retain(|&(p, _)| p != pid);
         for wakeup in self.queue.retire_process(pid) {
             self.forget(wakeup);
         }
@@ -1738,6 +1771,16 @@ pub fn cancel_task(pid: u32, tid: u32) -> bool {
     with(|p| p.cancel_task(pid, tid))
 }
 
+/// See [`Parks::note_cancel_point`].
+pub fn note_cancel_point(pid: u32, tid: u32, generation: u64) -> bool {
+    with(|p| p.note_cancel_point(pid, tid, generation))
+}
+
+/// See [`Parks::request_cancel`].
+pub fn request_cancel(pid: u32, tid: u32) -> bool {
+    with(|p| p.request_cancel(pid, tid))
+}
+
 /// Settle pending signals. A newly recorded stop needs another child-wait pass.
 pub fn settle_signals(table: &mut ProcessTable) -> bool {
     let stops = with(|p| p.sweep_signals(table));
@@ -1983,6 +2026,39 @@ mod tests {
     }
 
     #[test]
+    fn a_cancel_ends_a_wait_only_where_the_thread_allows_it() {
+        let mut parks = Parks::new();
+        // The thread waits in a plain call, so the cancel stays for later.
+        futex(&mut parks, 1, 3, 0x10, None);
+        assert!(!parks.request_cancel(1, 3));
+        assert!(!parks.request_cancel(1, 3));
+        parks.futex_wake(1, 0x10, usize::MAX, ANY);
+        // Its next cancellation point ends for it, and only that one.
+        let first = futex(&mut parks, 1, 3, 0x10, None);
+        assert!(parks.note_cancel_point(1, 3, first));
+        assert!(parks.cancel_task(1, 3));
+        let second = futex(&mut parks, 1, 3, 0x10, None);
+        assert!(!parks.note_cancel_point(1, 3, second));
+        assert!(!parks.request_cancel(1, 4), "another thread");
+        assert!(parks.request_cancel(1, 3));
+    }
+
+    #[test]
+    fn a_cancel_does_not_outlive_its_thread_or_the_wait_it_could_end() {
+        let mut parks = Parks::new();
+        let over = futex(&mut parks, 1, 3, 0x10, None);
+        parks.note_cancel_point(1, 3, over);
+        parks.futex_wake(1, 0x10, usize::MAX, ANY);
+        futex(&mut parks, 1, 3, 0x10, None);
+        assert!(!parks.request_cancel(1, 3), "that wait is over, and this one is a plain call");
+        assert!(!parks.request_cancel(1, 4));
+        parks.retire_task(1, 3);
+        assert!(!parks.note_cancel_point(1, 3, 90));
+        parks.retire_process(1);
+        assert!(!parks.note_cancel_point(1, 4, 91));
+    }
+
+    #[test]
     fn retiring_a_process_drops_its_parks_and_decisions_silently() {
         let mut parks = Parks::new();
         futex(&mut parks, 1, 1, 0x10, None);
@@ -2093,9 +2169,8 @@ mod tests {
         assert_eq!(completions[0].value, -(Errno::EINTR as i32));
     }
 
-    /// A pthread_cancel that was pending when the thread parked: the host
-    /// cancels the fresh park before asking for the follow-up, so the
-    /// follow-up must report the decision.
+    /// A pthread_cancel that was pending when the thread parked: the fresh
+    /// park is cancelled before the follow-up, which must report the decision.
     #[test]
     fn a_park_cancelled_before_its_followup_is_decided_at_park() {
         let (table, pid) = table_with_process();

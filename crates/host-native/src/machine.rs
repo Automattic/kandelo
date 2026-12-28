@@ -760,9 +760,13 @@ impl Machine {
     fn ordinary_call(
         &mut self, pid: u32, tid: u32, guest: &SharedMemory, channel: u64, request: &[u8],
     ) -> Result<bool> {
-        let is_record = u32_at(request, REQUEST_FLAGS_OFFSET) & REQUEST_FLAG_OPAQUE_RECORD != 0;
+        let flags = u32_at(request, REQUEST_FLAGS_OFFSET);
+        let is_record = flags & REQUEST_FLAG_OPAQUE_RECORD != 0;
+        const CANCEL: u32 = REQUEST_FLAG_CANCELLATION_POINT | REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED;
         write(&self.memory, self.scratch.into(), request)?;
-        let options = serve_call::SETTLE | if is_record { serve_call::RECORD } else { 0 };
+        let options = serve_call::SETTLE
+            | if is_record { serve_call::RECORD } else { 0 }
+            | if flags & CANCEL == CANCEL { serve_call::CANCEL_WAKES } else { 0 };
         let served: i32 = self.call("kernel_serve_call", (self.scratch, MIN_CHANNEL_SIZE as u32, pid, tid, options))?;
         ensure!(served >= 0, "serve guest syscall {}: {served}", u32_at(request, SYSCALL_OFFSET));
         let result = read(&self.memory, self.scratch.into(), MIN_CHANNEL_SIZE)?;

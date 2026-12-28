@@ -919,10 +919,9 @@ died inside kernel code: the kernel Worker poisons the lock and fails the
 kernel instance with a message naming the process (and thread).
 
 A pthread cancelled by another thread may be asleep in a direct syscall,
-with no channel request for the host to wake. The host forwards every
-cross-thread cancel to the kernel (`kernel_direct_cancel_task`), which marks
-the thread's descriptor and wakes it; a sleeping cancellation point returns
-`EINTR` and libc acts on the cancel.
+with no channel request to answer. The kernel marks the thread's descriptor
+and wakes it; a sleeping cancellation point returns `EINTR` and libc acts on
+the cancel.
 
 ### Stopping a Worker
 

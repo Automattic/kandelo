@@ -2584,7 +2584,7 @@ pub mod channel {
     /// The cancellation-point request may be interrupted for pthread_cancel.
     ///
     /// A target in PTHREAD_CANCEL_DISABLE still publishes cancellation-point
-    /// identity, but omits this bit so the host records cancellation without
+    /// identity, but omits this bit so the kernel records cancellation without
     /// disturbing the already-blocked operation or resetting its deadline.
     pub const REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED: u32 = 1 << 1;
     /// The request completion is consumed by process-worker JavaScript, not
@@ -3765,7 +3765,9 @@ pub mod abi {
     /// 172: the kernel asks the host for the machine's memory and load
     ///     (`host_machine_usage`). `kernel_set_machine_usage` is gone.
     /// 173: the kernel writes `klogctl()`'s buffer itself.
-    pub const HOST_ADAPTER_VERSION: u32 = 173;
+    /// 174: the kernel serves `pthread_cancel` (`serve_call::CANCEL_WAKES`).
+    ///     `kernel_direct_cancel_task` is gone.
+    pub const HOST_ADAPTER_VERSION: u32 = 174;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;
@@ -3891,6 +3893,10 @@ pub mod abi {
         /// `SETTLED`. A call after which the program cannot see what others
         /// share with it fails with `EIO`.
         pub const SETTLE: u32 = 4;
+        /// `pthread_cancel` may end the wait of this call: the request had
+        /// both `channel::REQUEST_FLAG_CANCELLATION_POINT` and
+        /// `REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED`.
+        pub const CANCEL_WAKES: u32 = 8;
         pub const SETTLED: u32 = 1 << 31;
         pub const ENDED: i32 = 256;
         /// For a call that waits (`PARKED_ERRNO`), this argument word holds what

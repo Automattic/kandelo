@@ -53,6 +53,10 @@ pub extern "C" fn kernel_serve_call(scratch_ptr: usize, capacity: u32, pid: u32,
     }
     let errno = u32::from_le_bytes(header()[ERRNO_OFFSET..ERRNO_OFFSET + 4].try_into().unwrap());
     if errno == PARKED_ERRNO {
+        if options & CANCEL_WAKES != 0 {
+            let generation = u64::from_le_bytes(header()[RETURN_OFFSET..RETURN_OFFSET + 8].try_into().unwrap());
+            cancel_point(pid, tid, generation);
+        }
         note_thread_at(pid, tid, |_| At::Waiting);
         let at = ARGS_OFFSET + NEXT_TIMEOUT_ARGUMENT * ARG_SIZE;
         header()[at..at + ARG_SIZE].copy_from_slice(&next_timeout_after_park().to_le_bytes());
@@ -83,6 +87,18 @@ pub extern "C" fn kernel_serve_call(scratch_ptr: usize, capacity: u32, pid: u32,
     }
     note_thread_at(pid, tid, At::Program);
     caught
+}
+
+/// Thread `tid` waits where `pthread_cancel` may end it. One that came before
+/// ends the wait at once.
+fn cancel_point(pid: u32, tid: u32, generation: u64) {
+    if crate::wait_park::note_cancel_point(pid, tid, generation) {
+        let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+        if let Some(proc) = table.get_mut(pid) {
+            // The thread is alive: it just made this call.
+            let _ = syscalls::cancel_host_owned_wait_for_live_tid(proc, tid);
+        }
+    }
 }
 
 /// The call whose signal was just caught did something, and must not be made

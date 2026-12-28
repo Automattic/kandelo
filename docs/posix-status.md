@@ -1208,7 +1208,7 @@ These require features fundamentally unavailable in the Wasm architecture:
   deferred `pthread_cancel` both work. Cancellation is delivered at
   cancellation points: the `wasm32posix` overlay's
   `__syscall_cp_cancel_preflight` / `__syscall_cp_check` pair replaces stock
-  musl's `__syscall_cp_asm` + `SIGCANCEL` trampoline, and the host-intercepted
+  musl's `__syscall_cp_asm` + `SIGCANCEL` trampoline, and the kernel's
   `SYS_THREAD_CANCEL` wakes a target already blocked in a cancellation point.
   What Wasm cannot provide is preemption — a `PTHREAD_CANCEL_ASYNCHRONOUS`
   target that never reaches a cancellation point cannot be interrupted
