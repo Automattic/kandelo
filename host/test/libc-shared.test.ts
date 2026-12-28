@@ -82,8 +82,9 @@ describe("a library that needs libc functions the program lacks", () => {
       expect(await machine.run(`/usr/bin/${program}`, ["host", "/usr/lib/library-forks.so"]), program).toEqual({
         exitCode: 0, stdout: output("forked\n"), stderr: "symbol not found: no_such_function\n",
       });
+    // Elsewhere the library loads too, and its vfork() fails.
     expect(await machine.run("/usr/bin/host", ["host", "/usr/lib/library-forks.so"])).toMatchObject({
-      exitCode: 1, stdout: "", stderr: expect.stringContaining("unresolved side module binding"),
+      exitCode: 1, stderr: "wrong result\n",
     });
   });
 

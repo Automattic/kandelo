@@ -21,18 +21,13 @@ const SIGILL_STATUS = 132;
 const hasPrerequisites =
   existsSync(join(repoRoot, "sysroot", "lib", "libc.a"))
   && tryResolveBinary("kernel.wasm") !== null;
-// dlerror() carries the host's reason for the refusal (libc's set_refusal
-// reads it back through KANDELO_LOADER_REASON); host/test/dylink.test.ts
-// checks the same reason in the loader directly.
-const refused = (library: string): string =>
-  `refused: ${library}: this program cannot fork, so it cannot load a library that imports env.fork`;
 
 // WHY: a program that can dlopen keeps the fork entry only when linked with
 // -ldl. Without it, wasm-fork-instrument makes no function resumable and
 // emits only the table barriers that reconcile each pthread Worker's table
 // (docs/fork-instrumentation.md, "Fork sinks and compiler facts"). The hosts
-// must then load instrumented and plain side modules, refuse any that import
-// env.fork, and let every thread call into a module another thread mapped.
+// must then load instrumented and plain side modules, whose fork() fails with
+// ENOSYS, and let every thread call into a module another thread mapped.
 // Browser twin: apps/browser-demos/test/dlopen-no-fork-main.spec.ts.
 describe.skipIf(!hasPrerequisites)("dlopen from a main program without fork", () => {
   let fixture: NoForkDlopenFixture;
@@ -64,7 +59,7 @@ describe.skipIf(!hasPrerequisites)("dlopen from a main program without fork", ()
   it.each([
     ["without -ldl", () => fixture.programPath],
     ["declaring its plugins never fork", () => fixture.declaredPath],
-  ])("loads plain and instrumented side modules and refuses ones that fork (%s)", async (_, path) => {
+  ])("loads plain and instrumented side modules, in which fork() fails (%s)", async (_, path) => {
     const result = await runCentralizedProgram({
       programPath: path(),
       argv: [
@@ -83,8 +78,8 @@ describe.skipIf(!hasPrerequisites)("dlopen from a main program without fork", ()
     expect(lines).toHaveLength(4);
     expect(lines[0]).toBe(`${NO_FORK_DLOPEN_PLAIN} value 42`);
     expect(lines[1]).toBe(`${NO_FORK_DLOPEN_INSTRUMENTED} value 42`);
-    expect(lines[2]).toContain(`${NO_FORK_DLOPEN_FORKS} ${refused(NO_FORK_DLOPEN_FORKS)}`);
-    expect(lines[3]).toContain(`${NO_FORK_DLOPEN_FORKS_RAW} ${refused(NO_FORK_DLOPEN_FORKS_RAW)}`);
+    expect(lines[2]).toBe(`${NO_FORK_DLOPEN_FORKS} value -1 (Function not implemented)`);
+    expect(lines[3]).toBe(`${NO_FORK_DLOPEN_FORKS_RAW} value -1 (Function not implemented)`);
   }, 60_000);
 
   for (const [mode, library, expected] of [
@@ -92,7 +87,7 @@ describe.skipIf(!hasPrerequisites)("dlopen from a main program without fork", ()
     ["early", NO_FORK_DLOPEN_INSTRUMENTED, "early value 42"],
     ["peer", NO_FORK_DLOPEN_INSTRUMENTED, "peer value 42"],
     ["late", NO_FORK_DLOPEN_PLAIN, "late value 42"],
-    ["late", NO_FORK_DLOPEN_FORKS, `late ${refused(NO_FORK_DLOPEN_FORKS)}`],
+    ["late", NO_FORK_DLOPEN_FORKS, "late value -1"],
   ] as const) {
     it(`threads call a side module across Workers (${mode}, ${library})`, async () => {
       const result = await runCentralizedProgram({

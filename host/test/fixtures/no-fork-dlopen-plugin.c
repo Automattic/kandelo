@@ -1,5 +1,5 @@
 /* A side module for no-fork-dlopen-main.c. Built with -DPLUGIN_FORKS it
- * imports fork, so a main program without the fork entry must refuse it. */
+ * imports fork, which fails in a main program without the fork entry. */
 #include "abi_constants.h"
 
 #ifdef PLUGIN_FORKS

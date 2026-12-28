@@ -17,6 +17,7 @@ import {
 import {
   FORK_RESUME_MODULE,
   FORK_TABLES_MODULE,
+  LOADER_FORK_STAND_IN,
   LOADER_PROGRAM_EXPORTS,
   RESERVED_MODULE_PREFIX,
   MEMORY_GROUP_GROWTH_IMPORT,
@@ -602,7 +603,8 @@ export interface DylinkForkActivationOwner {
   /**
    * False for a main program without the fork entry (see
    * `dylinkActivationOwnerRole`): side modules may be fork-instrumented,
-   * but none may import `env.fork`.
+   * and `env.fork` is the program's `LOADER_FORK_STAND_IN`, which fails
+   * with `ENOSYS`. A program linked before it existed refuses the module.
    */
   readonly processForks: boolean;
   /**
@@ -1395,7 +1397,11 @@ function* instantiateSharedLibrarySteps(
     functionImportsByName.set(key, entries);
   }
   const functionImportReads = new Map<string, number>();
-  const importsFork = moduleImports.some((imp) =>
+  // In a program without fork, the library's fork is a function of libc that
+  // fails with ENOSYS. The coordinator has no part in it.
+  const processLacksFork = options.forkActivationOwner?.processForks === false;
+  const forkStandIn = processLacksFork ? options.globalSymbols.get(LOADER_FORK_STAND_IN) : undefined;
+  const importsFork = forkStandIn === undefined && moduleImports.some((imp) =>
     imp.module === "env" && imp.name === "fork" && imp.kind === "function"
   );
   // Only the linked-frame core is all-or-nothing: wasm-opt may remove the
@@ -1460,7 +1466,7 @@ function* instantiateSharedLibrarySteps(
       `${name}: incomplete wasm-fork-instrument exports; missing ${missing.join(", ")}`,
     );
   }
-  if (importsFork && options.forkActivationOwner?.processForks === false) {
+  if (importsFork && processLacksFork) {
     throw new Error(
       `${name}: this program cannot fork, so it cannot load a library that `
         + "imports env.fork; link the program with -ldl to support such libraries",
@@ -2082,7 +2088,9 @@ function* instantiateSharedLibrarySteps(
               }
               break;
             default:
-              if (SIDE_STACK_GUARD_IMPORTS.has(prop)) {
+              if (prop === "fork" && forkStandIn !== undefined) {
+                value = forkStandIn;
+              } else if (SIDE_STACK_GUARD_IMPORTS.has(prop)) {
                 const exported = options.stackGuardExports?.[prop];
                 if (typeof exported === "function" || exported instanceof WebAssembly.Global) {
                   value = exported;
@@ -2131,6 +2139,7 @@ function* instantiateSharedLibrarySteps(
           if (["memory", "__indirect_function_table", "__memory_base",
                "__table_base", "__stack_pointer", "__c_longjmp",
                "__cpp_exception", "__funcref_call_table"].includes(prop)) return true;
+          if (prop === "fork" && forkStandIn !== undefined) return true;
           if (SIDE_STACK_GUARD_IMPORTS.has(prop)) {
             return Object.hasOwn(options.stackGuardExports ?? {}, prop);
           }

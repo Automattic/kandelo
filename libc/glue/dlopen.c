@@ -11,6 +11,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <wordexp.h>
 
 #include "kandelo-loader-wire.h"
 #include "loader-internal.h"
@@ -537,6 +538,52 @@ static int find_for_libc(const char *name, uintptr_t *address, uint32_t *kind,
     return 1;
 }
 
+/* A program that never forks is linked without fork(), and libc.so leaves the
+ * functions that fork to the program. Elsewhere a library that contains a call
+ * of one loads into any program, and most programs never make that call. So
+ * load it here too, and let the call fail as fork() does on a system without
+ * it. A program linked with -ldl has the real functions.
+ *
+ * The host binds a library's direct calls of fork(), which fork
+ * instrumentation has a part in, and takes this one from the program's export
+ * (loader_v1::FORK_STAND_IN). The loader binds the rest. */
+__attribute__((export_name("__kandelo_fork_unavailable"))) int __kandelo_fork_unavailable(void)
+{
+    errno = ENOSYS;
+    return -1;
+}
+static int no_forkpty(int *terminal, char *name, const void *termios, const void *size)
+{
+    return __kandelo_fork_unavailable();
+}
+static int no_daemon(int keep_directory, int keep_streams) { return __kandelo_fork_unavailable(); }
+static int no_wordexp(const char *words, void *result, int flags)
+{
+    __kandelo_fork_unavailable();
+    return WRDE_NOSPACE;
+}
+
+static int find_fork_stand_in(const char *name, uintptr_t *address, uint32_t *kind,
+                              const char **definition)
+{
+    static const struct { const char *name; void (*function)(void); } functions[] = {
+        {"fork", (void (*)(void))__kandelo_fork_unavailable},
+        {"vfork", (void (*)(void))__kandelo_fork_unavailable},
+        {"_Fork", (void (*)(void))__kandelo_fork_unavailable},
+        {"forkpty", (void (*)(void))no_forkpty},
+        {"daemon", (void (*)(void))no_daemon},
+        {"wordexp", (void (*)(void))no_wordexp},
+    };
+    for (size_t i = 0; i < sizeof(functions) / sizeof(functions[0]); ++i) {
+        if (strcmp(functions[i].name, name)) continue;
+        *address = (uintptr_t)functions[i].function;
+        *kind = 1;
+        *definition = functions[i].name;
+        return 1;
+    }
+    return 0;
+}
+
 /* Each Inspect row is the binding kind, the import module and the name.
  * `env` and GOT rows search the executable, then RTLD_GLOBAL modules, then
  * the module's own scope. A row from another module searches the same
@@ -587,6 +634,7 @@ static int bind_imports(struct guest_module *module, const unsigned char *metada
             found = find_in_libc(name, &address, &kind, &definition, &provider);
             if (found < 0 && !weak) return 0;
             if (found < 0) found = 0;
+            if (found == 0) found = find_fork_stand_in(name, &address, &kind, &definition);
         }
         if (found == 0 && weak) continue;
         if (found != 1 || kind != (binding_kind == KANDELO_LOADER_BIND_DATA ? 2u : 1u) ||

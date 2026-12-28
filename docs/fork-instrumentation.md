@@ -3098,7 +3098,9 @@ Which analysis runs:
 
 A main program that can dlopen but has no fork entry needs no analysis
 under the default `traced-entries`: no function in it can fork, and the
-hosts refuse a side module that imports `env.fork` into it. So no
+hosts bind a side module's `env.fork` to the program's
+`__kandelo_fork_unavailable`, which only fails with `ENOSYS`. (They refuse
+the module in a program linked before that export existed.) So no
 main-program frame can be on a fork path, and the instrumenter makes no
 function resumable. It still emits module state, which owns the
 activations of fork-instrumented side modules, and in a program that

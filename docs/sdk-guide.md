@@ -724,9 +724,10 @@ about 5 KB, compressed, to a program that can load libraries.
   with `-pthread`, `-ldl` or a library that calls `dlopen()`. Otherwise
   `dlopen()` fails with an error that names `pthread_create`.
 - A library that forks needs a program that calls `fork()`, or that is linked
-  with `-ldl`. This also holds for `vfork()`, `_Fork()`, `forkpty()`,
-  `daemon()` and `wordexp()`: the linker keeps them all in a program that has
-  `fork()` and can load libraries.
+  with `-ldl`. In others it loads, but its `fork()` fails with `ENOSYS`. This
+  also holds for `vfork()`, `_Fork()`, `forkpty()`, `daemon()` and `wordexp()`:
+  the linker keeps them all in a program that has `fork()` and can load
+  libraries. `posix_spawn()`, `popen()` and `system()` work in every program.
 - Asynchronous I/O (`aio_read()`), timers (`timer_create()`) and `mq_notify()`
   need a program that contains them, because they start threads inside libc.
 - libc.so works with programs built with the same version of libc's internal
@@ -804,8 +805,8 @@ program that calls `dlopen`. `--kandelo-thread-slots=0` cancels that for
 without a flag, because on other systems only that library needs `-ldl`.
 
 Without `fork` no function is made resumable, and the program loads
-instrumented and uninstrumented plugins alike. It refuses a plugin that
-imports `fork`: link the executable with `-ldl` if its plugins may fork.
+instrumented and uninstrumented plugins alike. In a plugin, `fork()` fails
+with `ENOSYS`: link the executable with `-ldl` if its plugins must fork.
 Package installs instrument such an executable automatically. If you build
 one outside the package system, run the instrumenter on it: the hosts
 refuse every `dlopen` in an uninstrumented program that can start threads,

@@ -43,6 +43,7 @@ import {
   FORK_RESUME_MODULE,
   FORK_TABLES_MODULE,
   FORK_TABLES_RESUME_PEEK,
+  LOADER_FORK_STAND_IN,
 } from "../src/generated/program-extensions";
 import {
   createForkUnwindTag,
@@ -1510,7 +1511,7 @@ describe("side-module fork contract", () => {
     expect((loaded.exports.side_value as () => number)()).toBe(17);
   });
 
-  it("refuses a side module that imports env.fork in a process without fork", () => {
+  it("takes env.fork from the program's stand-in in a process without fork", () => {
     const wasmBytes = buildInstrumentedDylinkWat(`
       (module
         (import "env" "memory" (memory 1 100 shared))
@@ -1521,10 +1522,15 @@ describe("side-module fork contract", () => {
     const options = createSideForkLoadOptions();
     options.forkActivationOwner = { ...testOwner.owner, processForks: false };
 
+    // A program linked before libc had the stand-in.
     expect(() => loadSharedLibrarySync("libfork-no-fork.so", wasmBytes, options))
       .toThrow(/this program cannot fork, so it cannot load a library that imports env\.fork/);
     expect(testOwner.prepares).toEqual([]);
     expect(options.loadedLibraries.size).toBe(0);
+
+    options.globalSymbols.set(LOADER_FORK_STAND_IN, () => -1);
+    const loaded = loadSharedLibrarySync("libfork-no-fork.so", wasmBytes, options);
+    expect((loaded.exports.side_fork as () => number)()).toBe(-1);
   });
 
   it("validates ABI 43 reconstruction metadata before side-module instantiation", () => {
