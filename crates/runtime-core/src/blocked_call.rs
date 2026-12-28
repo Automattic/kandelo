@@ -13,10 +13,16 @@ use wasm_posix_shared::rwf_flags::RWF_NOWAIT;
 use wasm_posix_shared::socket::MSG_DONTWAIT;
 use wasm_posix_shared::{Errno, Syscall};
 
+use crate::IoBuffer;
+use crate::ipc::SemOp;
 use crate::guest_request::{GuestRequest, scalar_arguments};
 use crate::ofd::FileType;
 use crate::process::{HostIO, Process};
+use crate::socket::SocketState;
 use crate::wait_queue::WakeSource;
+
+/// Do not wait for a pipe (`splice`).
+const SPLICE_F_NONBLOCK: u32 = 2;
 
 /// Which way a call moves data.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -73,7 +79,7 @@ impl Call {
         let named = match syscall {
             Some(Syscall::Sendto) => raw[5] as u32 != 0,
             Some(Syscall::Recvfrom) => raw[4] != 0,
-            _ => false,
+            _ => transfer(nr).is_none() && nr != ext::SYS_GETRANDOM,
         };
         let structures = matches!(
             syscall,
@@ -109,8 +115,56 @@ impl Call {
                 args[3] as u32 & MSG_DONTWAIT != 0
             }
             Some(Syscall::Sendmsg | Syscall::Recvmsg) => args[2] as u32 & MSG_DONTWAIT != 0,
-            _ => matches!(self.nr, ext::SYS_PREADV2 | ext::SYS_PWRITEV2) && args[5] as u32 & RWF_NOWAIT != 0,
+            Some(_) => false,
+            None => match self.nr {
+                ext::SYS_PREADV2 | ext::SYS_PWRITEV2 => args[5] as u32 & RWF_NOWAIT != 0,
+                ext::SYS_SPLICE => args[5] as u32 & SPLICE_F_NONBLOCK != 0,
+                _ => false,
+            },
         }
+    }
+
+    /// The descriptors this call waits for, and what it does with each.
+    fn descriptors(&self) -> [Option<(i32, Direction)>; 2] {
+        let args = self.args();
+        let one = |direction| [Some((args[0] as i32, direction)), None];
+        let from_to = |from: usize, to: usize| {
+            [Some((args[to] as i32, Direction::Send)), Some((args[from] as i32, Direction::Receive))]
+        };
+        match (Syscall::from_u32(self.nr), self.nr) {
+            (Some(Syscall::Accept), _) | (_, ext::SYS_ACCEPT4) => one(Direction::Receive),
+            (Some(Syscall::Connect), _) => one(Direction::Send),
+            (_, ext::SYS_SENDFILE) => from_to(1, 0),
+            (_, ext::SYS_COPY_FILE_RANGE | ext::SYS_SPLICE) => from_to(0, 2),
+            _ => transfer(self.nr).map_or([None, None], one),
+        }
+    }
+
+    /// The time on the real-time clock, in seconds and nanoseconds, until
+    /// which this call waits.
+    fn until(&self) -> Option<(i64, i64)> {
+        let Arguments::Copied(request) = &self.arguments else { return None };
+        if !matches!(self.nr, ext::SYS_MQ_TIMEDSEND | ext::SYS_MQ_TIMEDRECEIVE) {
+            return None;
+        }
+        let time = request.argument(4)?;
+        let word = |at: usize| Some(i64::from_le_bytes(time.get(at..at + 8)?.try_into().ok()?));
+        Some((word(0)?, word(8)?))
+    }
+
+    /// What this `semop` does.
+    pub fn semaphore_operations(&self) -> Result<IoBuffer<SemOp>, Errno> {
+        let Arguments::Copied(request) = &self.arguments else { return Err(Errno::EINVAL) };
+        if self.nr != ext::SYS_SEMOP {
+            return Err(Errno::EINVAL);
+        }
+        let bytes = request.argument(1).unwrap_or(&[]);
+        let mut operations = IoBuffer::try_with_capacity(bytes.len() / 6)?;
+        for operation in bytes.chunks_exact(6) {
+            let word = |at: usize| u16::from_le_bytes([operation[at], operation[at + 1]]);
+            operations.push(SemOp { num: word(0), op: word(2) as i16, flg: word(4) });
+        }
+        Ok(operations)
     }
 }
 
@@ -128,7 +182,7 @@ fn buffer_arguments(nr: u32, raw: &[i64; 6], pointer_width: u8) -> Result<[i64; 
 }
 
 /// What a call that would block waits for.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Wait {
     pub sources: Vec<WakeSource>,
     /// Something it waits for changes without telling the kernel, which has
@@ -136,46 +190,87 @@ pub struct Wait {
     pub probe: bool,
     /// The socket's timeout for this direction.
     pub timeout_ns: Option<u64>,
+    /// The end the caller gave, on the real-time clock.
+    pub until: Option<(i64, i64)>,
+    /// The answer once the time is up.
+    pub timed_out: Errno,
 }
 
-/// How `call` waits now that it would block, or `None` if it must not and
-/// `EAGAIN` is its answer.
+impl Default for Wait {
+    fn default() -> Self {
+        Self { sources: Vec::new(), probe: false, timeout_ns: None, until: None, timed_out: Errno::EAGAIN }
+    }
+}
+
+/// How `call` waits now that it would block, or `None` if it must not and its
+/// error is its answer.
 pub fn wait_of(proc: &Process, call: &Call) -> Option<Wait> {
-    let direction = transfer(call.nr)?;
-    let ofd = proc.ofd_table.get(proc.fd_table.get(call.args()[0] as i32).ok()?.ofd_ref.0)?;
-    let nonblocking = match ofd.file_type {
-        FileType::PcmPlayback => crate::audio::is_nonblock(ofd.host_handle).unwrap_or(false),
-        _ => ofd.status_flags() & O_NONBLOCK != 0,
+    let object = call.args()[0] as i32;
+    // The handlers of these say themselves when a caller does not want to wait
+    // (`crate::wait_park::note_eagain_final`).
+    let queue = match call.nr {
+        ext::SYS_MQ_TIMEDSEND | ext::SYS_MQ_TIMEDRECEIVE => {
+            unsafe { crate::mqueue::global_mqueue_table() }.wake_source(object as u32)?
+        }
+        ext::SYS_MSGSND | ext::SYS_MSGRCV => unsafe { crate::ipc::global_ipc_table() }.msg_wake_source(object)?,
+        ext::SYS_SEMOP => unsafe { crate::ipc::global_ipc_table() }.sem_wake_source(object)?,
+        _ => return wait_for_descriptors(proc, call),
     };
-    if call.must_not_wait() || nonblocking {
+    let until = call.until();
+    let timed_out = if until.is_some() { Errno::ETIMEDOUT } else { Errno::EAGAIN };
+    Some(Wait { sources: alloc::vec![queue], until, timed_out, ..Wait::default() })
+}
+
+fn wait_for_descriptors(proc: &Process, call: &Call) -> Option<Wait> {
+    if call.must_not_wait() {
         return None;
     }
-    let mut wait = Wait { sources: Vec::new(), probe: false, timeout_ns: None };
-    wait.sources.push(match ofd.file_type {
-        FileType::Pipe if ofd.host_handle < 0 => WakeSource::Pipe((-(ofd.host_handle + 1)) as u32),
-        FileType::Pipe => {
-            wait.probe = true;
-            WakeSource::Readiness
+    let mut wait = Wait::default();
+    for (fd, direction) in call.descriptors().into_iter().flatten() {
+        let ofd = proc.ofd_table.get(proc.fd_table.get(fd).ok()?.ofd_ref.0)?;
+        let nonblocking = match ofd.file_type {
+            FileType::PcmPlayback => crate::audio::is_nonblock(ofd.host_handle).unwrap_or(false),
+            _ => ofd.status_flags() & O_NONBLOCK != 0,
+        };
+        if nonblocking {
+            return None;
         }
-        FileType::EventFd => WakeSource::EventFd((-(ofd.host_handle + 1)) as u32),
-        FileType::PcmPlayback => {
-            crate::audio::wake_token_for_handle(ofd.host_handle).map_or(WakeSource::Readiness, WakeSource::Pipe)
-        }
-        FileType::Socket => {
-            let sock = proc.sockets.get((-(ofd.host_handle + 1)) as usize)?;
-            let (pipe, timeout_us) = match direction {
-                Direction::Receive => (sock.recv_buf_idx, sock.recv_timeout_us),
-                Direction::Send => (sock.send_buf_idx, sock.send_timeout_us),
-            };
-            wait.timeout_ns = (timeout_us > 0).then(|| (timeout_us as u64).saturating_mul(1000));
-            wait.probe = pipe.is_none() && sock.host_net_handle.is_some();
-            // A datagram's arrival is told to who has shown an interest.
-            sock.poll_identity.set(Some(ofd.ofd_id));
-            pipe.map_or(WakeSource::Readiness, |pipe| WakeSource::Pipe(pipe as u32))
-        }
-        _ => WakeSource::Readiness,
-    });
-    Some(wait)
+        wait.sources.push(match ofd.file_type {
+            FileType::Pipe if ofd.host_handle < 0 => WakeSource::Pipe((-(ofd.host_handle + 1)) as u32),
+            FileType::Pipe => {
+                wait.probe = true;
+                WakeSource::Readiness
+            }
+            FileType::EventFd => WakeSource::EventFd((-(ofd.host_handle + 1)) as u32),
+            FileType::PcmPlayback => {
+                crate::audio::wake_token_for_handle(ofd.host_handle).map_or(WakeSource::Readiness, WakeSource::Pipe)
+            }
+            FileType::Socket => {
+                let sock = proc.sockets.get((-(ofd.host_handle + 1)) as usize)?;
+                let (pipe, timeout_us) = match direction {
+                    Direction::Receive => (sock.recv_buf_idx, sock.recv_timeout_us),
+                    Direction::Send => (sock.send_buf_idx, sock.send_timeout_us),
+                };
+                if timeout_us > 0 {
+                    wait.timeout_ns.get_or_insert((timeout_us as u64).saturating_mul(1000));
+                }
+                if Syscall::from_u32(call.nr) == Some(Syscall::Connect) {
+                    // The connection goes on without the call.
+                    wait.timed_out = Errno::EINPROGRESS;
+                }
+                wait.probe |= pipe.is_none() && sock.host_net_handle.is_some();
+                // A datagram's arrival is told to who has shown an interest.
+                sock.poll_identity.set(Some(ofd.ofd_id));
+                match (sock.state, sock.accept_wake_idx, pipe) {
+                    (SocketState::Listening, Some(listener), _) => WakeSource::Accept(listener),
+                    (.., Some(pipe)) => WakeSource::Pipe(pipe as u32),
+                    _ => WakeSource::Readiness,
+                }
+            }
+            _ => WakeSource::Readiness,
+        });
+    }
+    (!wait.sources.is_empty()).then_some(wait)
 }
 
 /// A call that waits.
@@ -185,6 +280,8 @@ pub struct BlockedCall {
     /// The pin on what it acts on, or 0.
     pub token: i64,
     pub probe: bool,
+    /// The answer once its time is up.
+    pub timed_out: Errno,
     /// Whether `SA_RESTART` may make the call again after a caught signal. A
     /// call with a socket timeout would wait its whole timeout once more.
     pub restartable: bool,
@@ -203,7 +300,7 @@ mod tests {
 
     fn blocked(token: i64) -> BlockedCall {
         let call = Call { nr: Syscall::Read as u32, arguments: Arguments::Buffer([3, 0x1000, 16, 0, 0, 0]) };
-        BlockedCall { call, token, probe: false, restartable: true, missed: false }
+        BlockedCall { call, token, probe: false, timed_out: Errno::EAGAIN, restartable: true, missed: false }
     }
 
     fn wait(parks: &mut Parks, pid: u32, source: WakeSource, deadline: Option<i64>, call: BlockedCall) -> u64 {
@@ -266,6 +363,48 @@ mod tests {
         // As SNDCTL_DSP_NONBLOCK does, which leaves the descriptor's flags.
         crate::audio::set_nonblock(handle, true).unwrap();
         assert_eq!(wait_of(&proc, &write), None);
+    }
+
+    #[test]
+    fn a_copy_waits_for_both_ends() {
+        let mut proc = Process::new(1);
+        let mut host = crate::process::test_host::GuestMemoryHost::new(0, 0x1000);
+        let (from, _) = crate::syscalls::sys_pipe(&mut proc).unwrap();
+        let (_, to) = crate::syscalls::sys_pipe(&mut proc).unwrap();
+        let pipe = |proc: &Process, fd: i32| {
+            let ofd = proc.ofd_table.get(proc.fd_table.get(fd).unwrap().ofd_ref.0).unwrap();
+            WakeSource::Pipe((-(ofd.host_handle + 1)) as u32)
+        };
+        let both = [pipe(&proc, to), pipe(&proc, from)];
+        let mut wait = |proc: &Process, nr: u32, raw: [i64; 6]| {
+            wait_of(proc, &Call::read(&mut host, 1, 4, nr, &raw).unwrap())
+        };
+        let (from_word, to_word) = (i64::from(from), i64::from(to));
+        for (nr, raw) in [
+            (ext::SYS_SENDFILE, [to_word, from_word, 0, 8, 0, 0]),
+            (ext::SYS_SPLICE, [from_word, 0, to_word, 0, 8, 0]),
+            (ext::SYS_COPY_FILE_RANGE, [from_word, 0, to_word, 0, 8, 0]),
+        ] {
+            assert_eq!(wait(&proc, nr, raw).unwrap().sources, both, "{nr}");
+        }
+        let splice = [from_word, 0, to_word, 0, 8, i64::from(SPLICE_F_NONBLOCK)];
+        assert_eq!(wait(&proc, ext::SYS_SPLICE, splice), None);
+        proc.ofd_table.set_status_flags(proc.fd_table.get(from).unwrap().ofd_ref.0, O_NONBLOCK);
+        assert_eq!(wait(&proc, ext::SYS_SENDFILE, [to_word, from_word, 0, 8, 0, 0]), None);
+    }
+
+    #[test]
+    fn a_connection_that_takes_too_long_goes_on_without_the_call() {
+        use wasm_posix_shared::socket::{AF_INET, SOCK_STREAM};
+        let mut proc = Process::new(1);
+        let mut host = crate::process::test_host::GuestMemoryHost::new(0, 0x1000);
+        let socket = crate::syscalls::sys_socket(&mut proc, &mut host, AF_INET, SOCK_STREAM, 0).unwrap();
+        let connect = Call::read(&mut host, 1, 4, Syscall::Connect as u32, &[i64::from(socket), 0x100, 16, 0, 0, 0]);
+        let index = -(proc.ofd_table.get(proc.fd_table.get(socket).unwrap().ofd_ref.0).unwrap().host_handle + 1);
+        proc.sockets.get_mut(index as usize).unwrap().host_net_handle = Some(3);
+        let wait = wait_of(&proc, &connect.unwrap()).unwrap();
+        assert!(wait.probe, "nobody says when the connection is there");
+        assert_eq!(wait.timed_out, Errno::EINPROGRESS);
     }
 
     #[test]

@@ -1,0 +1,1 @@
+**`semctl` tells how many calls wait for a semaphore.** `GETNCNT` and `GETZCNT` always said zero. `mq_notify` also behaves as POSIX asks when a receiver is already waiting: the message goes to the receiver, and no signal is sent.

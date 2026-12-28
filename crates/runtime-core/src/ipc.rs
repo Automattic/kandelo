@@ -7,6 +7,8 @@ extern crate alloc;
 
 use crate::{IoBuffer, IoDeque, PreparedMap};
 use crate::prepared_map::MapMemory;
+use crate::wait_park::note_source_ready;
+use crate::wait_queue::WakeSource;
 
 #[cfg(test)]
 use alloc::vec;
@@ -144,10 +146,6 @@ pub struct MsgRcvResult {
 struct SemValue {
     val: u16,
     pid: u32,
-    // ncnt/zcnt are not truly tracked (would require in-kernel blocking), but
-    // we store them for IPC_STAT.
-    ncnt: u32,
-    zcnt: u32,
 }
 
 /// SysV semaphore set.
@@ -167,6 +165,17 @@ struct SemSet {
     otime: i64,
     ctime: i64,
     seq: i32,
+}
+
+impl SemSet {
+    /// The first of `sops`, which name semaphores of this set, that cannot be
+    /// done now.
+    fn waits_for(&self, sops: &[SemOp]) -> Option<SemOp> {
+        sops.iter().copied().find(|op| {
+            let value = self.values[op.num as usize].val as i32;
+            if op.op == 0 { value != 0 } else { value + (op.op as i32) < 0 }
+        })
+    }
 }
 
 /// Info struct returned by semctl IPC_STAT.
@@ -334,6 +343,16 @@ impl IpcTable {
             next_generation: 1,
             next_pin_id: Some(IpcPinId(1)),
         }
+    }
+
+    /// What tells that message queue `qid` changed.
+    pub fn msg_wake_source(&self, qid: i32) -> Option<WakeSource> {
+        self.msg_queues.get(&(qid as u32 as u64)).map(|queue| WakeSource::SysvQueue(queue.generation))
+    }
+
+    /// What tells that semaphore set `semid` changed.
+    pub fn sem_wake_source(&self, semid: i32) -> Option<WakeSource> {
+        self.sem_sets.get(&(semid as u32 as u64)).map(|set| WakeSource::SemaphoreSet(set.generation))
     }
 
     fn public_id_in_use(&self, id: i32) -> bool {
@@ -678,9 +697,8 @@ impl IpcTable {
             .ok_or(Errno::EAGAIN)?;
         if next_cbytes > q.qbytes {
             if (flags & IPC_NOWAIT) != 0 {
-                return Err(Errno::EAGAIN);
+                crate::wait_park::note_eagain_final();
             }
-            // Return EAGAIN for host retry.
             return Err(Errno::EAGAIN);
         }
 
@@ -703,6 +721,7 @@ impl IpcTable {
             data: message_data,
         });
         q.cbytes = next_cbytes;
+        note_source_ready(WakeSource::SysvQueue(q.generation));
         q.lspid = pid as i32;
         q.stime = crate::current_time_secs();
 
@@ -864,6 +883,7 @@ impl IpcTable {
         // release its original length or a full queue can remain spuriously
         // full after a successful truncated receive.
         q.cbytes = q.cbytes.saturating_sub(removed_len as u32);
+        note_source_ready(WakeSource::SysvQueue(q.generation));
         q.lrpid = pid as i32;
         q.rtime = crate::current_time_secs();
 
@@ -909,6 +929,7 @@ impl IpcTable {
                 ipc_check_owner(uid, q.uid, q.cuid)?;
                 let mut queue = self.msg_queues.remove_entry(&(qid as u32 as u64)).ok_or(Errno::EINVAL)?;
                 queue.value_mut().removed = true;
+                note_source_ready(WakeSource::SysvQueue(queue.value().generation));
                 if queue.value().active_pins != 0 {
                     // Public visibility ends before any waiter is woken. The
                     // generation-keyed tombstone exists only to make those
@@ -947,6 +968,7 @@ impl IpcTable {
         q.gid = new_gid;
         q.mode = new_mode & IPC_PERM_MASK;
         q.qbytes = new_qbytes;
+        note_source_ready(WakeSource::SysvQueue(q.generation));
         q.ctime = crate::current_time_secs();
         Ok(())
     }
@@ -995,8 +1017,6 @@ impl IpcTable {
         values.resize(nsems as usize, SemValue {
                 val: 0,
                 pid: 0,
-                ncnt: 0,
-                zcnt: 0,
         });
 
         let prepared = self.sem_sets.prepare_io(
@@ -1131,28 +1151,14 @@ impl IpcTable {
         }
         ipc_check_perm(uid, gid, s.uid, s.gid, s.mode, perm)?;
 
-        // First pass: validate all operations can proceed
-        for op in sops {
-            if op.num as u32 >= s.nsems {
-                return Err(Errno::EFBIG);
+        if sops.iter().any(|op| op.num as u32 >= s.nsems) {
+            return Err(Errno::EFBIG);
+        }
+        if let Some(op) = s.waits_for(sops) {
+            if (op.flg as u32 & IPC_NOWAIT) != 0 {
+                crate::wait_park::note_eagain_final();
             }
-            let cur = s.values[op.num as usize].val as i32;
-            if op.op < 0 {
-                if cur + (op.op as i32) < 0 {
-                    if (op.flg as u32 & IPC_NOWAIT) != 0 {
-                        return Err(Errno::EAGAIN);
-                    }
-                    return Err(Errno::EAGAIN);
-                }
-            } else if op.op == 0 {
-                if cur != 0 {
-                    if (op.flg as u32 & IPC_NOWAIT) != 0 {
-                        return Err(Errno::EAGAIN);
-                    }
-                    return Err(Errno::EAGAIN);
-                }
-            }
-            // op > 0: always OK
+            return Err(Errno::EAGAIN);
         }
 
         // Second pass: apply atomically
@@ -1162,6 +1168,9 @@ impl IpcTable {
                 sem.val = ((sem.val as i32) + (op.op as i32)) as u16;
             }
             sem.pid = pid;
+        }
+        if sops.iter().any(|op| op.op != 0) {
+            note_source_ready(WakeSource::SemaphoreSet(s.generation));
         }
         s.otime = crate::current_time_secs();
 
@@ -1201,6 +1210,7 @@ impl IpcTable {
                 ipc_check_owner(uid, s.uid, s.cuid)?;
                 let mut set = self.sem_sets.remove_entry(&(semid as u32 as u64)).ok_or(Errno::EINVAL)?;
                 set.value_mut().removed = true;
+                note_source_ready(WakeSource::SemaphoreSet(set.value().generation));
                 if set.value().active_pins != 0 {
                     set.replace_key(set.value().generation);
                     self.removed_sem_sets.publish_io(set);
@@ -1231,6 +1241,7 @@ impl IpcTable {
                     return Err(Errno::ERANGE);
                 }
                 s.values[semnum as usize].val = arg as u16;
+                note_source_ready(WakeSource::SemaphoreSet(s.generation));
                 s.ctime = crate::current_time_secs();
                 Ok(SemCtlResult::Ok)
             }
@@ -1254,21 +1265,16 @@ impl IpcTable {
                 }
                 Ok(SemCtlResult::Value(s.values[semnum as usize].pid as i32))
             }
-            GETNCNT => {
+            GETNCNT | GETZCNT => {
                 let s = self.sem_sets.get(&(semid as u32 as u64)).ok_or(Errno::EINVAL)?;
                 ipc_check_perm(uid, gid, s.uid, s.gid, s.mode, IPC_R)?;
                 if semnum < 0 || semnum as u32 >= s.nsems {
                     return Err(Errno::EINVAL);
                 }
-                Ok(SemCtlResult::Value(s.values[semnum as usize].ncnt as i32))
-            }
-            GETZCNT => {
-                let s = self.sem_sets.get(&(semid as u32 as u64)).ok_or(Errno::EINVAL)?;
-                ipc_check_perm(uid, gid, s.uid, s.gid, s.mode, IPC_R)?;
-                if semnum < 0 || semnum as u32 >= s.nsems {
-                    return Err(Errno::EINVAL);
-                }
-                Ok(SemCtlResult::Value(s.values[semnum as usize].zcnt as i32))
+                let waiting = crate::wait_park::semaphore_operations(WakeSource::SemaphoreSet(s.generation), |sops| {
+                    s.waits_for(sops).is_some_and(|op| op.num as i32 == semnum && (op.op == 0) == (cmd == GETZCNT))
+                });
+                Ok(SemCtlResult::Value(waiting as i32))
             }
             _ => Err(Errno::EINVAL),
         }
@@ -1312,6 +1318,7 @@ impl IpcTable {
         for (i, &v) in values.iter().enumerate() {
             s.values[i].val = v;
         }
+        note_source_ready(WakeSource::SemaphoreSet(s.generation));
         s.ctime = crate::current_time_secs();
         Ok(())
     }
@@ -1623,6 +1630,38 @@ pub unsafe fn global_ipc_table() -> &'static mut IpcTable {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn semctl_counts_the_calls_that_wait_for_a_semaphore() {
+        use crate::blocked_call::{BlockedCall, Call};
+        use crate::wait_park::Resume;
+        use crate::wait_queue::WaitKind;
+        let mut host = crate::process::test_host::GuestMemoryHost::new(0, 0x1000);
+        let mut table = IpcTable::new();
+        let set = table.semget(0, 2, IPC_CREAT | 0o600, 1, 0, 0).unwrap();
+        table.semctl(set, 1, SETVAL, 1, 1, 0, 0).unwrap();
+        let source = table.sem_wake_source(set).unwrap();
+        // Take one of semaphore 0, and wait until semaphore 1 is zero.
+        for (tid, operation) in [(2u32, [0u8, 0, 255, 255, 0, 0]), (3, [1, 0, 0, 0, 0, 0])] {
+            use crate::process::HostIO;
+            assert!(host.proc_write_bytes(1, 0x100, &operation) >= 0);
+            let raw = [i64::from(set), 0x100, 1, 0, 0, 0];
+            let call = Call::read(&mut host, 1, 4, wasm_posix_shared::abi::extended_syscalls::SYS_SEMOP, &raw).unwrap();
+            let call = BlockedCall {
+                call, token: 0, probe: false, timed_out: Errno::EAGAIN, restartable: true, missed: false,
+            };
+            crate::wait_park::with(|parks| {
+                parks.park(1, tid, WaitKind::Poll, vec![source], None, Resume::Call(call)).unwrap()
+            });
+        }
+        let mut count = |semaphore, command| match table.semctl(set, semaphore, command, 1, 0, 0, 0).unwrap() {
+            SemCtlResult::Value(count) => count,
+            _ => unreachable!(),
+        };
+        assert_eq!([count(0, GETNCNT), count(0, GETZCNT), count(1, GETNCNT), count(1, GETZCNT)], [1, 0, 0, 1]);
+        crate::wait_park::with(|parks| parks.retire_process(1));
+        assert_eq!(count(0, GETNCNT), 0);
+    }
 
     #[test]
     fn creation_admission_preserves_public_and_generation_counters() {

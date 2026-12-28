@@ -347,6 +347,17 @@ pub const GUEST_CALLS: &[u32] = &[
     Syscall::Recvfrom as u32,
     Syscall::Sendmsg as u32,
     Syscall::Recvmsg as u32,
+    Syscall::Accept as u32,
+    extra_syscalls::SYS_ACCEPT4,
+    Syscall::Connect as u32,
+    extra_syscalls::SYS_SENDFILE,
+    extra_syscalls::SYS_COPY_FILE_RANGE,
+    extra_syscalls::SYS_SPLICE,
+    extra_syscalls::SYS_MQ_TIMEDSEND,
+    extra_syscalls::SYS_MQ_TIMEDRECEIVE,
+    extra_syscalls::SYS_MSGSND,
+    extra_syscalls::SYS_MSGRCV,
+    extra_syscalls::SYS_SEMOP,
     extra_syscalls::SYS_GETRANDOM,
 ];
 

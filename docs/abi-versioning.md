@@ -5121,3 +5121,17 @@ A host must implement `host_publish_wait_completion`, and may decline each
 publication with a negated errno.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 130
+
+`GUEST_CALLS` now also lists `accept`, `accept4`, `connect`, `sendfile`,
+`copy_file_range`, `splice`, `mq_timedsend`, `mq_timedreceive`, `msgsnd`,
+`msgrcv` and `semop`, so these wait in the kernel, too.
+
+Gone, because only the host's own waits needed them:
+`kernel_is_fd_nonblock`, `kernel_get_socket_timeout_ms` and
+`kernel_mq_drain_notification` with `MQUEUE_NOTIFICATION_BYTES`. A signal of
+`mq_notify` reaches a poll that the host holds through the untargeted wake
+record.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

@@ -207,7 +207,6 @@ describe("kernel authority boundary", () => {
       "drainWakeupEventsForTest",
       "initializeKernelForTest",
       "inspectThreadTransportStateForLifecycleTest",
-      "probeMqueueNotificationCapacityForTest",
       "processQuiescentEpochForTest",
       "replaceKernelForScratchBoundaryTest",
       "replaceProcessRegistrationForLifecycleTest",

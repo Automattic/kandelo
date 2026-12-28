@@ -211,7 +211,6 @@ kernel_process_metadata_stage(pid, transaction_token, kind, buf, len) → 0 | -e
 kernel_process_metadata_commit(pid, transaction_token) → 0 | -errno
 kernel_process_metadata_cancel(pid, transaction_token) → 0 | -errno
 kernel_set_max_addr(pid, addr) → 0
-kernel_is_fd_nonblock(pid, fd) → 1 | 0 | -1
 kernel_epoll_wake_indices(pid, epfd, kind, out_ptr, out_capacity) → count | -errno
 kernel_epoll_wait_retry_state(pid, tid, token, deadline_handle) → 1 still blocked | 0 replay | -errno (optional)
 kernel_set_wait_queue_enabled(enabled) → previous | -errno
@@ -296,10 +295,11 @@ read semantics. The existing seeded image-build source still supplies build
 kernels; aligned windows preserve its block consumption.
 
 Every call that transfers data (`read` to `recvmsg`, the positioned and vector
-forms, and `getrandom`) uses `kernel_handle_guest_call`, with the arguments in
-the fixed header as the program passed them. Rust reads them, gathers write
-bytes once into an admitted `IoBuffer`, and keeps the whole call when it has to
-wait ([Blocking Syscalls and Retry](#blocking-syscalls-and-retry)). The host
+forms, and `getrandom`), `accept`, `connect`, the copies between descriptors and
+the message queue and semaphore calls use `kernel_handle_guest_call`
+(`host_abi::GUEST_CALLS`), with the arguments in the fixed header as the program
+passed them. Rust reads them, gathers write bytes once into an admitted
+`IoBuffer`, and keeps the whole call when it has to wait ([Blocking Syscalls and Retry](#blocking-syscalls-and-retry)). The host
 copies nothing and keeps nothing of the request. The entropy continuation token
 returns with the call's result, with no preliminary host probe. Host
 continuation lookups run only for an already-active request.
@@ -1389,8 +1389,8 @@ every other `RWF_*` bit is refused with `EOPNOTSUPP`).
 
 ### Blocking Syscalls and Retry
 
-Some syscalls (read from an empty pipe, accept on a socket, or poll with a
-timeout) cannot complete immediately. The process worker remains blocked in
+Some syscalls (read from an empty pipe, or poll with a timeout) cannot complete
+immediately. The process worker remains blocked in
 `Atomics.wait` while the host parks and wakes its pending channel through
 `Atomics.waitAsync`.
 
@@ -1465,17 +1465,20 @@ deadlines, while catcher time is still charged to the interrupted call. The
 internal timestamp request defers caught-signal publication so a signal
 already pending at ppoll entry still interrupts ppoll itself.
 
-**A call that transfers data waits in the kernel.** When it would block, the
-kernel keeps it (`runtime_core::blocked_call`): its arguments, copies of what
+**A call on descriptors, message queues or semaphores waits in the kernel.**
+When it would block, the kernel keeps it (`runtime_core::blocked_call`): its arguments, copies of what
 they name as they were when the call started, and a pin on the open file
 description, so neither a peer thread nor a reused descriptor number changes
 it. It runs again when something it waits for changes: its pipe, its eventfd,
+its listener, its message queue or semaphore set (also when that is removed),
 or, for everything else that can become ready (datagrams, terminals, timers,
 signals, devices, files that are still being fetched), any such change. No
 timer looks again, with one exception: a connection to a network outside the
-machine tells the kernel nothing, so a call on one looks every 10 ms. A socket
-timeout is the wait's deadline. The calls of a stopped process are run when it
-goes on. The host learns the answer from
+machine tells the kernel nothing, so a call on one looks every 10 ms. A copy
+waits for both of its ends. A socket timeout is the wait's deadline, and so is
+the time given to `mq_timedreceive`; a `connect` that runs out of time leaves
+the connection to go on (`EINPROGRESS`). The calls of a stopped process are run
+when it goes on. The host learns the answer from
 `kernel_drain_wait_completions`; `kernel_direct_set_host_interest`, the last
 act of each of its kernel entries, says whether to drain soon.
 

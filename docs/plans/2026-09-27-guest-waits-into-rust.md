@@ -82,7 +82,14 @@
   itself are read once by `runtime_core::guest_request`. Deleted the host's
   pipe reader and writer maps and its retries of these calls. Epoll parks, too
   (`wait_epoll`).
-- Steps 2b, the rest of 5b, and 6: not started.
+- **Step 5c (accept, connect, copies, queues): landed.** `accept`, `connect`,
+  `sendfile`, `copy_file_range`, `splice`, the POSIX and System V message queues
+  and `semop` wait as transfers do. Queues and semaphore sets are wake sources
+  of their own, where only a 10 ms timer looked before. The kernel now counts
+  waiting `semop` calls (GETNCNT, GETZCNT) and sends no `mq_notify` signal for a
+  message that a waiting receiver takes. Deleted the host's socket timeouts, its
+  handling of pending connections and its `mq_notify` step.
+- Steps 2b, 5 for `poll` and `select`, and 6: not started.
 
 Two operational facts learned in step 1 that the next step should plan for:
 

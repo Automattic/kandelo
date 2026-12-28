@@ -1,0 +1,1 @@
+**Programs that wait for a message or a semaphore go on at once.** A blocked `mq_receive`, `msgrcv`, `semop` or `splice` used to look for its turn only every 10 ms or so. It is now woken by the change that lets it go on.
