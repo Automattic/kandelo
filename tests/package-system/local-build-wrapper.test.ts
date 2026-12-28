@@ -114,7 +114,8 @@ printf 'call\\n' >> "$NIX_RECORD"
 while [ "$#" -gt 0 ]; do
   if [ "$1" = "--command" ]; then
     shift
-    if [ "$FAKE_NIX_CHATTER" = "1" ] && [ "$1" = "true" ]; then
+    # scripts/dev-shell.sh first runs \`true\`, through its own wrapper.
+    if [ "$FAKE_NIX_CHATTER" = "1" ] && [ "\${!#}" = "true" ]; then
       printf 'fixture nix preparation warning\n'
     fi
     if [ "$FAKE_NIX_CHATTER" = "1" ] && [ "\${KANDELO_DEV_SHELL_QUIET:-}" != "1" ]; then

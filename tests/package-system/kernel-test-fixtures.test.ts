@@ -42,8 +42,6 @@ const expectedFixtureIds = [
   "exec-child:wasm32",
   "fork-exec:wasm32",
   "hello64:wasm64",
-  "ifhwaddr:wasm32",
-  "ifhwaddr:wasm64",
   "mmap_shared_test:wasm32",
 ].sort();
 
@@ -193,6 +191,10 @@ describe("kernel test fixture ownership", () => {
         expect(output.disposition).toBe("retired");
         expect(output.reason).toMatch(/retired/);
         expect(fileExists("examples/hello.c"), "separate SDK hello example exists").toBe(true);
+      } else if (output.name === "ifhwaddr") {
+        expect(output.disposition).toBe("retired");
+        expect(output.reason).toMatch(/retired/);
+        expect(fileExists("programs/ifhwaddr.c"), "the test's own source exists").toBe(true);
       } else {
         throw new Error(`unexpected legacy disposition for ${output.name}: ${output.disposition}`);
       }

@@ -878,7 +878,7 @@ mod tests {
         let image_path = image(
             dir.path(),
             "/usr d 0755\n/usr/bin d 0755\n\
-             /usr/bin/bash f 0755 lazy_url=kandelo-lazy:programs/bash.wasm lazy_size=1234\n",
+             /usr/bin/bash f 0755 lazy_url=kandelo-lazy:programs/bash/bash.wasm lazy_size=1234\n",
             &[],
             wasm_posix_shared::ABI_VERSION,
         );

@@ -117,9 +117,9 @@ describe("espeak-ng package contract", () => {
 
     // The voice archive uses a fixed Zstandard level, member order,
     // timestamp and mode so rebuilding the same inputs yields the same ZIP.
-    expect(build).toContain("compression=zipfile.ZIP_ZSTANDARD, compresslevel=9");
+    expect(build).toContain("compression=zipfile.ZIP_ZSTANDARD, compresslevel=19");
     expect(build).toContain("info.compress_type = zipfile.ZIP_ZSTANDARD");
-    expect(build).toContain("info.compress_level = 9");
+    expect(build).toContain("info.compress_level = 19");
     expect(build).toContain("strict_timestamps=True");
     expect(build).toContain("info.external_attr = (stat.S_IFREG | 0o644) << 16");
     expect(build).toContain("timestamp = (1980, 1, 1, 0, 0, 0)");
