@@ -1,0 +1,1 @@
+**Kandelo has a `cpp` command.** The C preprocessor has a command of its own on macOS, Linux and the BSDs, and X.Org's configure scripts stop without one. Kandelo's is clang's preprocessor, as on FreeBSD. The compiler SDK and the build images install it. See the [SDK guide](https://github.com/Automattic/kandelo/blob/main/docs/sdk-guide.md).

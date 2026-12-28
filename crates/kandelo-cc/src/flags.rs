@@ -1064,6 +1064,9 @@ pub fn filter_args(args: &[String], arch: WasmArch) -> FilterResult {
 pub struct ParsedArgs {
     pub compile_only: bool,
     pub preprocess_only: bool,
+    /// Clang's `cpp` mode, which preprocesses like `-E` but reads a file of
+    /// any name as C, and standard input when no file is named.
+    pub cpp_mode: bool,
     pub assembly_only: bool,
     pub shared: bool,
     /// `-r`: the link writes an object for a later link, not a program.
@@ -1206,6 +1209,9 @@ pub fn parse_args(args: &[String]) -> Result<ParsedArgs> {
             result.fictions.push(value.to_string());
         } else if arg == "-E" {
             result.preprocess_only = true;
+        } else if arg == "--driver-mode=cpp" {
+            result.preprocess_only = true;
+            result.cpp_mode = true;
         } else if arg == "-S" {
             result.assembly_only = true;
         } else if arg == "-o" {

@@ -2175,6 +2175,7 @@ under every SDK tool name (`wasm32posix-cc`, `wasm32posix-c++`,
 `wasm32posix-ar`, ..., `wasm32posix-configure`) and as `cc`, `c89`, `c99`,
 `c++`, `clang` and `clang++`. Build tools that look for the platform compiler
 as `clang` or `clang++` get the same driver as `cc` or `c++`, respectively.
+`cpp` is the C preprocessor, clang's own as on FreeBSD.
 The separate `gcc-aliases` package links `gcc` and `g++` to `clang` and
 `clang++`, as on macOS, for Makefiles that run GCC by name.
 The `ld` command runs `wasm-ld` (see [GNU build tools](#gnu-build-tools)).
@@ -2608,7 +2609,8 @@ SDK. Every delegable tool in `/usr/bin` may run natively:
 paths it lists. The native driver checks the list when the machine boots,
 and the machine refuses to boot if another program is on it. Shells, `uname`, interpreters, `git`,
 build drivers and every other program always run in the guest, and so do
-`wasm32posix-configure`, `wasm32posix-pkg-config` and `wasm32posix-strip`.
+`cpp`, `wasm32posix-configure`, `wasm32posix-pkg-config` and
+`wasm32posix-strip`.
 The build image's `/usr/bin/ar`, `ranlib` and `nm` are LLVM's own programs,
 not the SDK driver, so they also run in the guest; a build can use
 `AR=wasm32posix-ar RANLIB=wasm32posix-ranlib NM=wasm32posix-nm` instead.
