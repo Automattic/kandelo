@@ -358,6 +358,35 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     expect(result.stdout.trim()).toBe(`v${nodeVersion}`);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // Diagnostic reports are not available here, so report triggers are
+  // refused at startup. Node validates --report-on-process-timeout against
+  // --process-timeout first, and a misused flag gets Node's own error:
+  // https://github.com/nodejs/node/blob/v26.13.0/test/parallel/test-process-timeout-options.js#L42-L48
+  it("validates --report-on-process-timeout before refusing the report", async () => {
+    const deferred = "Node.js diagnostic report triggers are deferred in this runtime";
+    const run = (...options: string[]) =>
+      runCentralizedProgram({
+        programPath: nodeWasm!,
+        programModule: nodeModule,
+        argv: ["node", ...options, "-e", ""],
+      });
+
+    const misused = await run("--report-on-process-timeout");
+    expect(misused.exitCode).toBe(9);
+    expect(misused.stderr.trim()).toMatch(
+      /: --report-on-process-timeout must be used with --process-timeout$/,
+    );
+    expect(misused.stderr).not.toContain(deferred);
+
+    const valid = await run("--process-timeout=1s", "--report-on-process-timeout");
+    expect(valid.exitCode).toBe(9);
+    expect(valid.stderr.trim()).toMatch(new RegExp(`: ${deferred}$`));
+
+    const fatal = await run("--report-on-fatalerror");
+    expect(fatal.exitCode).toBe(9);
+    expect(fatal.stderr.trim()).toMatch(new RegExp(`: ${deferred}$`));
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("carries the complete fork instrumentation required by package policy", () => {
     const exportNames = new Set(
       WebAssembly.Module.exports(nodeModule!).map((entry) => entry.name),
