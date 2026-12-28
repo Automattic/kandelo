@@ -23,6 +23,10 @@ use crate::thread_slots::ThreadSlots;
 
 const PAGE: u64 = WASM_PAGE_SIZE as u64;
 
+/// The most pages any program gets: one less than 4 GiB, so that the address
+/// where its memory ends fits in 32 bits.
+const MOST_PAGES: u32 = 65_535;
+
 /// What the machine allows a process.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
@@ -83,7 +87,7 @@ impl ProcessLayout {
     }
 
     fn for_facts(facts: LaunchFacts, limits: Limits) -> Result<Self, Errno> {
-        let maximum = facts.maximum_pages.unwrap_or(u64::MAX).min(u64::from(limits.maximum_pages));
+        let maximum = facts.maximum_pages.unwrap_or(u64::MAX).min(u64::from(limits.maximum_pages.min(MOST_PAGES)));
         let minimum = facts.minimum_pages.max(u64::from(DEFAULT_INITIAL_PAGES));
         let heap_base = facts.heap_base.unwrap_or(u64::from(FALLBACK_BRK_BASE));
         let control = ControlArea::place(minimum, heap_base)?;
@@ -116,7 +120,7 @@ impl ProcessLayout {
     pub(crate) fn install(&self, proc: &mut Process) {
         let heap = self.heap as usize;
         proc.memory.set_brk_base(heap);
-        proc.memory.set_max_addr(self.maximum_pages as usize * PAGE as usize);
+        proc.memory.set_address_space_end(self.maximum_pages as usize * PAGE as usize);
         proc.memory.set_mmap_base(heap);
         // `for_facts` has made them once.
         proc.thread_slots = self.thread_slots().unwrap_or_default();
@@ -185,6 +189,24 @@ mod tests {
         assert_eq!(threads(Some(-2)), Err(Errno::ENOEXEC));
         let odd = LaunchFacts { tls: Some((8, 3)), ..FACTS };
         assert_eq!(ProcessLayout::for_facts(odd, LIMITS), Err(Errno::ENOEXEC));
+    }
+
+    #[test]
+    fn a_program_that_declares_more_than_the_default_gets_it() {
+        let gib = |pages: u32| pages as usize * PAGE as usize;
+        for (declared, allowed, end) in [
+            (Some(65_536), 65_536, gib(65_535)),
+            (Some(40_000), 65_535, gib(40_000)),
+            (Some(40_000), 16_384, gib(16_384)),
+            (Some(16_384), 65_535, gib(16_384)),
+        ] {
+            let facts = LaunchFacts { maximum_pages: declared, ..FACTS };
+            let layout = ProcessLayout::for_facts(facts, Limits { maximum_pages: allowed, ..LIMITS }).unwrap();
+            let mut proc = Process::new(77);
+            layout.install(&mut proc);
+            let memory = proc.memory.layout_metadata();
+            assert_eq!((memory.max_addr, memory.brk_limit), (end, end));
+        }
     }
 
     #[test]

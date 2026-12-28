@@ -1135,7 +1135,7 @@ package's build tree.
 -Wl,--export=_start               # Export the host-invoked process entry
 -Wl,--import-memory                # Memory provided by host
 -Wl,--shared-memory                # Enable SharedArrayBuffer
--Wl,--max-memory=1073741824        # 1GB max memory
+-Wl,--max-memory=1073741824        # 1 GiB max memory, unless you ask for more (see below)
 -Wl,-z,stack-size=8388608          # 8 MiB main-thread shadow stack (see below)
 -Wl,--table-base=3                 # First function-table index (see below)
 -Wl,--global-base=1114112          # Data segment start
@@ -1386,12 +1386,25 @@ not stack requests. Caller response-file contents are never rewritten.
 The SDK accepts LLVM's UTF-8, UTF-16LE-BOM, and UTF-16BE-BOM response
 encodings, inside Kandelo as on the build machine.
 Invalid spellings stay visible to LLVM so it can reject them; a valid stack
-larger than the SDK's fixed 1 GiB executable-memory maximum fails in the driver
+larger than 1 GiB, the SDK's default executable memory, fails in the driver
 instead of being silently replaced by the floor. An explicit request below
 8 MiB is honoured verbatim rather than silently raised, with a warning on
 stderr naming the hazard; programs such as SpiderMonkey that explicitly need
 16 MiB retain that larger reservation the same way. The floor and scanner
 live in `crates/kandelo-cc/src/flags.rs`, shared by both SDK builds.
+
+### Programs that need more than 1 GiB
+
+A program may use 1 GiB of memory by default. To let one use more, link it
+with a larger limit, up to 4294901760 bytes (one page under 4 GiB):
+
+```
+cc -Wl,--max-memory=4294901760 -o big big.c
+```
+
+The program gets the smaller of this limit and what the host allows. Node
+allows just under 4 GiB (`maxPages`); browsers allow 1 GiB, or 256 MiB where
+address space is short. `getrlimit(RLIMIT_AS)` reports the limit that applies.
 
 ### Files linked automatically
 

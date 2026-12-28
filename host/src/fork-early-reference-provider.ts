@@ -1,3 +1,4 @@
+import { checkedWasmGuestPointerOffset } from "./wasm-guest-pointer";
 import { processMemoryByteLength, fillProcessBytes, writeProcessBytes, checkProcessWriteRange, type ProcessMemorySource } from "./process-memory-views";
 import {
   WPK_FORK_MODULE_STATE_GLOBAL_TYPE_ANYREF,
@@ -1393,14 +1394,11 @@ export class ForkEarlyChildReferenceProvider
     context: string,
   ): { readonly offset: number; readonly length: number } {
     assertU32(byteLength, `${context} byte length`);
-    const offset = typeof pointer === "bigint" ? Number(pointer) : pointer;
-    if (
-      !Number.isSafeInteger(offset)
-      || offset < 0
-      || (typeof pointer === "bigint" && BigInt(offset) !== pointer)
-    ) {
-      throw new RangeError(`${this.label}: ${context} has an invalid guest pointer`);
-    }
+    const offset = checkedWasmGuestPointerOffset(
+      pointer,
+      typeof pointer === "bigint" ? 8 : 4,
+      `${this.label}: ${context}`,
+    );
     const memoryLength = processMemoryByteLength(this.memory);
     if (offset > memoryLength || byteLength > memoryLength - offset) {
       throw new RangeError(`${this.label}: ${context} exceeds WebAssembly memory`);

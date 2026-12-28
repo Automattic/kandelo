@@ -251,6 +251,8 @@ pub const DEFAULT_MAIN_THREAD_STACK_SIZE: u64 = 8 * 1024 * 1024;
 /// threads, as it does on Linux with the `PT_GNU_STACK` size
 /// `-z stack-size=` writes (libc/musl-overlay/src/env/__libc_start_main.c).
 pub const STACK_SIZE_REQUESTED_SYMBOL: &str = "__kandelo_stack_size_requested";
+/// The most memory a program may use when its link does not say, with
+/// `--max-memory=`. Also the largest main-thread stack.
 pub const MAX_EXECUTABLE_MEMORY_SIZE: u64 = 1024 * 1024 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -658,7 +660,6 @@ pub fn link_flags(
     ]
     .map(String::from)
     .to_vec();
-    flags.push(format!("-Wl,--max-memory={MAX_EXECUTABLE_MEMORY_SIZE}"));
     // An executable may leave undefined only what the host supplies:
     // The generated union of base imports and explicit extension symbols.
     // Module/name/signature admission below rejects a symbol placed in the

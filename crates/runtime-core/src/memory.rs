@@ -295,7 +295,8 @@ impl MemoryManager {
     /// net for non-standard binaries that lack `__heap_base`.
     const INITIAL_BRK: usize = 0x01000000;
 
-    /// Default address space limit (1GB, matching --max-memory).
+    /// The address space limit until [`Self::set_address_space_end`] (1GB,
+    /// matching the SDK's default --max-memory).
     const DEFAULT_MAX_ADDR: usize = 0x40000000;
 
     pub fn new() -> Self {
@@ -1212,6 +1213,13 @@ impl MemoryManager {
             },
         );
         addr
+    }
+
+    /// Set where a new and empty address space ends. This may be above the
+    /// default: a program can declare a larger memory.
+    pub fn set_address_space_end(&mut self, addr: usize) {
+        self.max_addr = addr;
+        self.brk_limit = addr;
     }
 
     /// Lower the upper bound for mmap allocation.

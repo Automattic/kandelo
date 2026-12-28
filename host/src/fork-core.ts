@@ -132,6 +132,11 @@ export class ForkCore {
     return this.ptrWidth === 8 ? value : Number(value);
   }
 
+  /** WebAssembly passes a 32-bit address from 2 GiB up as a negative number. */
+  #address(value: GuestNumber): bigint {
+    return BigInt.asUintN(this.ptrWidth * 8, BigInt(value));
+  }
+
   /** Tell the kernel of the modules that came since the last fork. */
   #tellModules(): void {
     for (const [id, { prefix, largestFrame }] of this.#modules) {
@@ -164,7 +169,7 @@ export class ForkCore {
   }
 
   commitFrame(id: number, payload: GuestNumber): void {
-    this.#call("commit_frame", id, BigInt(payload));
+    this.#call("commit_frame", id, this.#address(payload));
   }
 
   /** The saved stack, from the outermost frame. */
@@ -218,7 +223,7 @@ export class ForkCore {
   }
 
   commitRecord(payload: GuestNumber): void {
-    this.#call("commit_record", BigInt(payload));
+    this.#call("commit_record", this.#address(payload));
   }
 
   findRecord(kind: number, activationId: number, ownerId: number, ordinal: number): GuestNumber {

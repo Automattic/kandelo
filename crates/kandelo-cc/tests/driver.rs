@@ -452,6 +452,19 @@ fn a_static_compile_and_link_keeps_dynamic_for_clang_to_reject() {
 }
 
 #[test]
+fn a_program_can_ask_for_more_memory_than_the_default() {
+    let maximums = |args: &[&str]| -> Vec<String> {
+        build(args).into_iter().filter(|arg| arg.contains("--max-memory=")).collect()
+    };
+    assert_eq!(maximums(&["foo.c", "-o", "foo.wasm"]), ["-Wl,--max-memory=1073741824"]);
+    // wasm-ld takes the last.
+    assert_eq!(
+        maximums(&["foo.c", "-Wl,--max-memory=4294901760", "-o", "foo.wasm"]),
+        ["-Wl,--max-memory=1073741824", "-Wl,--max-memory=4294901760"]
+    );
+}
+
+#[test]
 fn uses_the_8_mib_stack_floor_for_default_and_smaller_requests() {
     // The prepared size is what links; the caller's smaller -z request is
     // forwarded but followed by the prepared value.

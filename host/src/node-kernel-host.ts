@@ -51,7 +51,7 @@ import {
   type ClosedLazyAssetSource,
 } from "./vfs/closed-lazy-assets";
 import {
-  DEFAULT_MAX_PAGES,
+  NODE_MAX_PAGES,
   DEFAULT_MAX_WORKERS,
   WASM_PAGE_SIZE,
 } from "./constants";
@@ -91,8 +91,10 @@ export interface NodeKernelHostOptions extends MachineHostOptions {
   /** Keep `/` on a disk of its own, in files whose names begin with this absolute path. */
   experimentalResizablePersistencePath?: string;
   requireExistingRootfsPersistence?: boolean;
-  /** Maximum wasm memory pages per process (default: 16384 = 1GB). Initial
-   *  memory is smaller and grows on demand up to this cap. */
+  /** The most wasm memory pages a process may have (default: 65535, just
+   *  under 4 GiB). A process gets what its program declares, 1 GiB by the
+   *  SDK's default, up to this cap. Memory starts smaller and grows on
+   *  demand. */
   maxPages?: number;
   /** Size of the data buffer for syscall data transfer (default: 65536).
    *  Increase for programs that do large pwrite() calls (e.g. InnoDB). */
@@ -517,7 +519,7 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
         this.worker.once("exit", exitHandler);
 
         const maxWorkers = this.options.maxWorkers ?? DEFAULT_MAX_WORKERS;
-        const maxPages = this.options.maxPages ?? DEFAULT_MAX_PAGES;
+        const maxPages = this.options.maxPages ?? NODE_MAX_PAGES;
         const maxProcessMemoryBytes =
           this.options.maxProcessMemoryBytes
           ?? maxWorkers * maxPages * WASM_PAGE_SIZE;
