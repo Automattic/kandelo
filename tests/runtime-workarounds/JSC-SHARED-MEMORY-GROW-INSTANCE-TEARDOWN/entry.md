@@ -307,6 +307,13 @@ not show it.
 `apps/browser-demos/test/bundled-process-churn.spec.ts` runs a production
 build.
 
+A drain also never ends if something in the Worker still reaches an instance.
+From 2026-12-25 to 2026-12-28 that was so for every program with a shared
+library: a closure kept for the library's module had been made in a scope that
+also held the program's exports (`registerLibraryImageReflection` in
+`host/src/library-image.ts`). `fork` failed with `ENOMEM` after about thirty
+such processes on webkit-2405. The same test covers a program with a library.
+
 No JavaScript-observable signal is ordered after a terminated Worker's VM
 destructor (WebCore source at 8ee68a3a15d3: Web Locks, OPFS handles and
 BroadcastChannel are released in `prepareForDestruction`, before

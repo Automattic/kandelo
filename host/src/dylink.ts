@@ -58,10 +58,10 @@ import {
   requireForkUnwindTag,
 } from "./fork-unwind-transport";
 import {
-  libraryFacts, libraryImageOf, ownedModuleBytes, releaseLibraryFacts, type LibraryFacts,
+  libraryFacts, libraryImageOf, ownedModuleBytes, registerLibraryImageReflection, releaseLibraryFacts,
+  type LibraryFacts,
 } from "./library-image";
 import {
-  registerDecodedWasmModuleReflection,
   registerWasmModuleReflection,
   wasmModuleExports,
   wasmModuleImports,
@@ -1775,7 +1775,7 @@ function* instantiateSharedLibrarySteps(
     compileGuestModule(wasmBytes as Uint8Array<ArrayBuffer>, name);
   // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] JavaScriptCore
   // cannot reflect a module with an anyref table; answer from its bytes.
-  if (image) registerDecodedWasmModuleReflection(sourceModule, () => libraryFacts(image));
+  if (image) registerLibraryImageReflection(image);
   else registerWasmModuleReflection(sourceModule, wasmBytes);
   const borrowsMemory = replay?.memoryOwnership === "borrowed";
   if (borrowsMemory) {

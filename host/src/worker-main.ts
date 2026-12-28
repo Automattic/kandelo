@@ -58,9 +58,9 @@ import {
 import {
   createLibraryImage,
   installLibraryImages,
-  libraryFacts,
   libraryImageByVersion,
   libraryImageOf,
+  registerLibraryImageReflection,
   type LibraryImage,
 } from "./library-image";
 import {
@@ -302,7 +302,6 @@ import { synchronizeReceivedSharedWasmMemory } from "./shared-wasm-memory-growth
 import { noteProcessMemoryInstance } from "./wasm-instance-retention";
 import { instantiateOnProcessMemory, instantiateOnProcessMemoryAsync } from "./instance-memory-size";
 import {
-  registerDecodedWasmModuleReflection,
   registerWasmModuleReflection,
   wasmModuleExports,
   wasmModuleImports,
@@ -4804,7 +4803,7 @@ export async function centralizedWorkerMain(
           );
           // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES]
           // JavaScriptCore cannot reflect a module with an anyref table.
-          if (image) registerDecodedWasmModuleReflection(activationModule, () => libraryFacts(image));
+          if (image) registerLibraryImageReflection(image);
           else registerWasmModuleReflection(activationModule, library.moduleBytes);
           modules.set(library.activationId, activationModule);
         }
