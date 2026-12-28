@@ -23,6 +23,7 @@ patch -d "$SOURCE_DIR" -p1 -F0 < "$SCRIPT_DIR/patches/0008-kandelo-resource-usag
 patch -d "$SOURCE_DIR" -p1 -F0 < "$SCRIPT_DIR/patches/0009-kandelo-posix-timestamps.patch"
 patch -d "$SOURCE_DIR" -p1 -F0 < "$SCRIPT_DIR/patches/0010-kandelo-wide-stat-results.patch"
 patch -d "$SOURCE_DIR" -p1 -F0 < "$SCRIPT_DIR/patches/0011-kandelo-process-title.patch"
+patch -d "$SOURCE_DIR" -p1 -F0 < "$SCRIPT_DIR/patches/0012-kandelo-getentropy-random.patch"
 cp "$SCRIPT_DIR/src/kandelo-fs-events.c" "$SOURCE_DIR/src/unix/kandelo-fs-events.c"
 cp "$SCRIPT_DIR/src/kandelo-proctitle.c" "$SOURCE_DIR/src/unix/kandelo-proctitle.c"
 cp "$SCRIPT_DIR/src/kandelo-memory.c" "$SOURCE_DIR/src/unix/kandelo-memory.c"

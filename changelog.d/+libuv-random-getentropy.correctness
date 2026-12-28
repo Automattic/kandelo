@@ -1,0 +1,1 @@
+**`uv_random()` no longer needs a file descriptor.** libuv now reads POSIX `getentropy()`, as it does on macOS and OpenBSD, instead of opening `/dev/urandom`. A Node process that had used all of its descriptors used to abort when it started another worker, because V8 could not be seeded.

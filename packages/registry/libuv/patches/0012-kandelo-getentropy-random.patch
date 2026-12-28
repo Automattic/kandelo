@@ -1,0 +1,53 @@
+# Kandelo patch rationale (O12)
+#
+# uv_random() picks its entropy source by operating-system name and falls
+# back to reading /dev/urandom on systems it does not know. Kandelo is not
+# one of the names it tests, so every uv_random() call opened a file. When
+# a process has used up its descriptors, Node's V8 entropy callback then
+# fails and Node aborts, where macOS, the BSDs and Linux keep working
+# because they use getentropy() or getrandom(). Kandelo's libc provides
+# POSIX.1-2024 getentropy(), so call it directly. The bridge cannot change
+# how libuv gathers entropy.
+#
+# Judgment: Supported. Exit when upstream libuv selects getentropy() by
+# feature rather than by operating-system name.
+#
+--- a/src/random.c
++++ b/src/random.c
+@@ -28,10 +28,35 @@
+ #  include "unix/internal.h"
+ #endif
+ 
++#if defined(UV_PLATFORM_KANDELO)
++#include <errno.h>
++#include <unistd.h>
++
++/* Kandelo's libc always provides POSIX getentropy(), so call it directly
++ * rather than probe for it with dlsym(). It needs no file descriptor. */
++static int uv__random_kandelo(void* buf, size_t buflen) {
++  size_t pos;
++  size_t stride;
++
++  /* getentropy() returns an error for requests > 256 bytes. */
++  for (pos = 0; pos < buflen; pos += stride) {
++    stride = buflen - pos;
++    if (stride > 256)
++      stride = 256;
++    if (getentropy((char*) buf + pos, stride))
++      return UV__ERR(errno);
++  }
++
++  return 0;
++}
++#endif
++
+ static int uv__random(void* buf, size_t buflen) {
+   int rc;
+ 
+-#if defined(__PASE__)
++#if defined(UV_PLATFORM_KANDELO)
++  rc = uv__random_kandelo(buf, buflen);
++#elif defined(__PASE__)
+   rc = uv__random_readpath("/dev/urandom", buf, buflen);
+ #elif defined(_AIX) || defined(__QNX__)
+   rc = uv__random_readpath("/dev/random", buf, buflen);
