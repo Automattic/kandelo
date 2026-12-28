@@ -3122,16 +3122,16 @@ its disk: the page renames the file, and the kernel checks it, installs it and
 mounts it. The page then reads the machine from the mounted disk. It does not
 use the composer, and it changes no file of the image.
 
-1. **Build time**: A TypeScript build script creates a `KandeloImageFs`
-   (`images/vfs/lib/kandelo-image-fs.ts`), writes files/dirs/symlinks into
-   it, and calls `saveImage()` (the `vfs-image-helpers.ts` wrapper) to
-   produce a zstd-compressed `.kandelo-disk` file. `KandeloImageFs` is a thin
-   wrapper over `crates/kandelo-image-module`, a Wasm module with no imports
-   (`local-binaries/kandelo_image_module32.wasm`, built by `./run.sh setup`)
-   that runs the same Rust writer the kernel uses for export. The exported
-   body is sized to the tree; the growth ceiling the machine may use at
-   runtime is recorded as a number (`setImageCapacity`), so capacity never
-   ships as download bytes.
+1. **Build time**: `cargo xtask vfs-image build` reads the product's manifest
+   (`images/vfs/manifests/products/`) and produces a zstd-compressed
+   `.kandelo-disk` file with the same Rust writer the kernel uses for export.
+   The page and the tests compose images with `KandeloImageFs`
+   (`images/vfs/lib/kandelo-image-fs.ts`), a thin wrapper over that writer as a
+   Wasm module with no imports (`crates/kandelo-image-module`,
+   `local-binaries/kandelo_image_module32.wasm`, built by `./run.sh setup`).
+   The exported body is sized to the tree; the growth ceiling the machine may
+   use at runtime is recorded as a number, so capacity never ships as download
+   bytes.
 2. **Runtime**: The page fetches the `.kandelo-disk` file and passes it to
    `BrowserKernel.boot()` / `initFromImage()` (or the ownership-taking
    `bootFromOwnedImage()` / `initFromOwnedImage()`). The main thread
@@ -3254,19 +3254,9 @@ override cannot select a smaller profile. Host-tree copies fail the build on any
 Intentional omissions are declared through the copy helper's `exclude` option,
 and every unexcluded symlink must be preserved explicitly or the build fails.
 
-`saveImage()` also walks every resident Wasm file and rejects stale ABI or
-fork-instrumentation state. A package that intentionally disables fork
-instrumentation may narrow that check only with an exact canonical VFS path in
-`wasmArtifactPolicies`; the builder's declaration must agree with the selected
-generated package projection. Missing, deferred, non-Wasm, duplicate, or
-noncanonical policy paths fail the build, and all other Wasm paths retain the
-normal whole-image validation. `skipWasmArtifactCheck` is not an alternative
-for a product-specific executable policy. A direct dependency may authorize
-such a policy only from its exact immutable xtask program-cache generation,
-including the selected cache key and declared source-artifact path. Generic VFS
-artifact lookup continues to support relocated build inputs and local source
-overrides, but those paths do not carry enough identity to authorize a Wasm
-validation exception without a separate content-bound receipt.
+The build of a product image also walks every resident Wasm file and rejects
+stale ABI or fork-instrumentation state (`check_wasm_artifacts` in
+`crates/runtime-core/src/image_policy.rs`). No product image has an exception.
 
 ### Selecting a machine: `?vfs=` and `&profile=`
 
@@ -4088,8 +4078,8 @@ lazy formats do not gain compatibility shims.
 
 ### Adding a new VFS image
 
-1. Create `images/vfs/scripts/build-<name>-vfs-image.ts` — import helpers from `vfs-image-helpers.ts`
-2. Create `images/vfs/scripts/build-<name>-vfs-image.sh` — shell wrapper that runs the TypeScript script
+1. Create `images/vfs/manifests/products/<name>.kandelo-manifest` — what the image contains
+2. Create `images/vfs/scripts/build-<name>-vfs-image.sh` — runs `cargo xtask vfs-image build` with it
 3. If the image is consumed by Kandelo, add a tracked
    `packages/registry/<image>/<name>-demo.json`, list it in
    `TRACKED_DEMO_CONFIG_SOURCES`, and install it from the image's manifest
@@ -4100,12 +4090,11 @@ lazy formats do not gain compatibility shims.
    the image writer module (`KandeloImageFs`) before booting it
 5. Add a build target in `run.sh`
 
-The shared helpers in `vfs-image-helpers.ts` provide:
+Tests that compose an image share these helpers from `vfs-image-helpers.ts`:
 - `writeVfsFile(fs, path, content)` / `writeVfsBinary(fs, path, data)` — write files
 - `ensureDirRecursive(fs, path)` — create directory trees
 - `symlink(fs, target, path)` — create symlinks
 - `walkAndWrite(fs, hostDir, mountPrefix, opts?)` — recursively walk a host directory into the VFS
-- `saveImage(fs, outFile)` — export through the Rust writer, check headroom, capacity and Wasm artifacts, compress, and write the image to disk
 
 ## Vite Configuration
 

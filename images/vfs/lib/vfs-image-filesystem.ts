@@ -165,9 +165,7 @@ export interface VfsImageFilesystem {
    *
    * The Rust image writer owns the KIFS allocator, so it answers with a
    * verdict and the numbers behind it rather than leaving the arithmetic, and
-   * therefore the decision, to TypeScript. Declared optional; the caller
-   * (`images/vfs/scripts/vfs-image-helpers.ts`) fails loudly when an
-   * implementation does not offer it.
+   * therefore the decision, to TypeScript. Optional.
    */
   checkHeadroom?(minimumFreeBytes: number, minimumFreeInodes: number): {
     met: boolean;

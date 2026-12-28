@@ -631,7 +631,6 @@ host/test/vfs-changes.test.ts	prepared-product
 host/test/vfs-image-helpers.test.ts	prepared-product
 host/test/vfs-image-lazy-references.test.ts	prepared-product
 host/test/vfs-image-transport.test.ts	prepared-product
-host/test/vfs-image-wasm-policy.test.ts	prepared-product
 host/test/vfs-prepared-listing.test.ts	prepared-product
 host/test/vfs/image-helpers.test.ts	source-only
 host/test/vim-input-repaint.test.ts	prepared-product
@@ -800,7 +799,6 @@ tests/package-system/sdl-dsp-packages.test.ts	source-only
 tests/package-system/shell-lazy-url-resolution.test.ts	prepared-product
 tests/package-system/source-only-vite-assets.test.ts	prepared-product
 tests/package-system/source-rootfs-shell-bridge.test.ts	prepared-product
-tests/package-system/validate-wasm-artifacts.test.ts	prepared-product
 tests/package-system/vite-binary-resolution.test.ts	prepared-product
 tests/package-system/vitest-evidence-classes.test.ts	source-only
 tests/package-system/wasm-artifact-guards.test.ts	prepared-product

@@ -3,10 +3,9 @@
 //!
 //! # Why these live here
 //!
-//! Three assertions guard a published image, and all three are driven from
-//! `images/vfs/scripts/vfs-image-helpers.ts` as the image is serialized: runtime
-//! headroom, the encoded growth ceiling, and an ABI check on every Wasm
-//! artifact the image carries. They are not format work, but losing them is
+//! Three assertions guard a published image: runtime headroom, the encoded
+//! growth ceiling, and an ABI check on every Wasm artifact the image carries.
+//! They are not format work, but losing them is
 //! worse than losing format work -- images are validated by being run, so a
 //! product image published without its size guarantee fails somewhere
 //! unrelated, days later.
@@ -17,13 +16,6 @@
 //! refactor does. Headroom and capacity had exactly ONE detector each. That is
 //! the argument for keeping them next to the writer: a new image path should
 //! not be able to skip them by forgetting a line.
-//!
-//! # Why the values are `u64`
-//!
-//! The TypeScript checks open by validating that each limit "must be a
-//! non-negative safe integer", because a JavaScript number can be -3, 1.5, or
-//! 2^60. Here the type says it. Those validations have no Rust counterpart on
-//! purpose -- they are not missing, they are unrepresentable.
 
 use alloc::format;
 use alloc::string::String;
