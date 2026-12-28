@@ -802,8 +802,15 @@ class Signature:public Data {
  public:using Data::Data;bool IsValue()const override{return false;}bool IsPrivate()const override{return false;}
   static Local<Signature> New(Isolate*,Local<FunctionTemplate>);
 };
-class Set:public Object {public:using Object::Object;static Local<Set> New(Isolate*);MaybeLocal<Set> Add(Local<Context>,Local<Value>);};
-class Map:public Object {public:using Object::Object;static Local<Map> New(Isolate*);MaybeLocal<Map> Set(Local<Context>,Local<Value>,Local<Value>);};
+// Map and Set declare V8's whole collection interface. Their Get, Has and
+// Delete hide Object's property operations, as V8's do, so a caller such as
+// node_webstorage.cc reads the collection's entries, not its properties.
+class Set:public Object {public:using Object::Object;static Local<Set> New(Isolate*);
+  size_t Size()const;void Clear();MaybeLocal<Set> Add(Local<Context>,Local<Value>);
+  Maybe<bool> Has(Local<Context>,Local<Value>);Maybe<bool> Delete(Local<Context>,Local<Value>);Local<Array> AsArray()const;};
+class Map:public Object {public:using Object::Object;static Local<Map> New(Isolate*);
+  size_t Size()const;void Clear();MaybeLocal<Value> Get(Local<Context>,Local<Value>);MaybeLocal<Map> Set(Local<Context>,Local<Value>,Local<Value>);
+  Maybe<bool> Has(Local<Context>,Local<Value>);Maybe<bool> Delete(Local<Context>,Local<Value>);Local<Array> AsArray()const;};
 class Boolean:public Primitive {public:using Primitive::Primitive;static Local<Boolean> New(Isolate*,bool);bool Value()const;};
 class String : public Name {
  public:

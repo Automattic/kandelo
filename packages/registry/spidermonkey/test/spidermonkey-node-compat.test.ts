@@ -1291,6 +1291,27 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     ]);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // Node's Storage keeps Symbol-keyed values in a v8::Map and reads them with
+  // Map::Get and Map::Delete, which must see the entries, not properties:
+  // https://github.com/nodejs/node/blob/v26.13.0/test/fixtures/wpt/webstorage/symbol-props.window.js
+  // Host Node 24.21 with --experimental-webstorage prints the same line;
+  // Node's query interceptor still reports a deleted Symbol key as present.
+  it("keeps Symbol-keyed Storage values in a native Map", async () => {
+    const result = await runNode(
+      [
+        "const s = sessionStorage, k = Symbol('k');",
+        "s[k] = 'test';",
+        "const read = s[k], has = k in s;",
+        "delete s[k];",
+        "console.log(read, has, s[k], k in s, s.length);",
+      ].join("\n"),
+    );
+
+    expect(result.stderr).toBe("");
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.trim()).toBe("test true undefined true 0");
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("prints ES module main error messages before SpiderMonkey stacks", async () => {
     const tempDir = mkdtempSync(join(tmpdir(), "sm-node-esm-error-"));
     const pkgDir = join(tempDir, "pkg");

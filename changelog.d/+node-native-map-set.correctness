@@ -1,0 +1,1 @@
+**Node's Storage keeps values stored under Symbol keys.** `sessionStorage[symbol] = value` and `localStorage[symbol] = value` now read back, because the bridge implements V8's whole `Map` and `Set` native interface. `Map::Get` and `Map::Delete` used to fall through to ordinary property access, so Node's Storage always read `undefined`.
