@@ -193,6 +193,8 @@ bool InitializeNativeExtras(Frame& frame,Local<Context> context){
     auto name=String::NewFromUtf8(context->isolate,method.name).ToLocalChecked();function->SetName(name);
     if(!binding->CreateDataProperty(context,name,function).FromMaybe(false))return false;
   }
+  JS::RootedObject global(frame.cx,JS::CurrentGlobalOrNull(frame.cx));CHECK(global);
+  if(!InstallNativeConsole(frame.cx,global,object))return false;
   JS::SetReservedSlot(storage,5,JS::ObjectValue(*object));
   if(bridge::ExposedGcEnabled()){
     Local<Function> collect;

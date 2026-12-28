@@ -653,6 +653,52 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     ]);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // V8 gives every context its own console object, so script in a vm
+  // context can call console methods. Without an inspector they report
+  // nothing. Node's upstream test logs from a vm context:
+  // https://github.com/nodejs/node/blob/v26.13.0/test/sequential/test-vm-break-on-sigint.js
+  // The expected shape and errors are those V8 reports for the same program.
+  it("gives a vm context V8's console object", async () => {
+    const result = await runNode(
+      [
+        "const vm = require('node:vm')",
+        "console.log(JSON.stringify(vm.runInNewContext(`(() => {",
+        "  const err = (f) => { try { f(); return 'no throw' } catch (e) { return e.name + ': ' + e.message } }",
+        "  const global = Object.getOwnPropertyDescriptor(globalThis, 'console')",
+        "  const tag = Object.getOwnPropertyDescriptor(console, Symbol.toStringTag)",
+        "  const task = console.createTask('task')",
+        "  return [",
+        "    [global.writable, global.enumerable, global.configurable],",
+        "    Reflect.ownKeys(console).map(String).join(),",
+        "    [tag.value, tag.writable, tag.enumerable, tag.configurable],",
+        "    Reflect.ownKeys(Object.getPrototypeOf(console)).length,",
+        "    [console.log(1), console.assert(false), String(console.log), 'prototype' in console.log, console.context.length],",
+        "    Reflect.ownKeys(console.context('n')).join(),",
+        "    [task.run === console.createTask('other').run, task.run(function () { return arguments.length })],",
+        "    [err(() => console.createTask('')), err(() => task.run(1)), err(() => task.run.call({}, () => 1)), err(() => new console.log())],",
+        "  ]",
+        "})()`)))",
+      ].join("\n"),
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual([
+      [true, false, true],
+      "debug,error,info,log,warn,dir,dirxml,table,trace,group,groupCollapsed,groupEnd,clear,count,countReset,assert,profile,profileEnd,time,timeLog,timeEnd,timeStamp,context,createTask,Symbol(Symbol.toStringTag)",
+      ["console", false, false, true],
+      0,
+      [null, null, "function log() { [native code] }", false, 1],
+      "dir,dirXml,table,groupEnd,clear,count,countReset,profile,profileEnd,debug,error,info,log,warn,trace,group,groupCollapsed,assert,time,timeLog,timeEnd,timeStamp",
+      [true, 0],
+      [
+        "Error: First argument must be a non-empty string.",
+        "Error: First argument must be a function.",
+        "Error: 'run' called with illegal receiver.",
+        "TypeError: console.log is not a constructor",
+      ],
+    ]);
+  }, DEFAULT_TEST_TIMEOUT);
+
   // V8 accepts any signed 32-bit line and column offset and reports positions
   // in 32-bit arithmetic. Node's upstream test compiles at both limits:
   // https://github.com/nodejs/node/blob/v26.13.0/test/es-module/test-vm-compile-function-lineoffset.js
