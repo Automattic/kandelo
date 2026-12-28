@@ -1147,6 +1147,8 @@ These PHP needs are well-handled by the current kernel:
   arbitrary side modules.
   `RTLD_NOLOAD` and `RTLD_NODELETE` work as on macOS, Linux and the BSDs, and
   a library linked with `-Wl,-z,nodelete` is never unloaded.
+  Unloading a library runs the handlers it registered with `atexit()`, as on
+  glibc, macOS and the BSDs.
   A `dlopen` name without a slash is searched for as musl's loader does:
   a library already loaded for that name, `LD_LIBRARY_PATH` (ignored in a set-user-ID or set-group-ID process),
   the run paths of the library that needs it, of the one that needed that

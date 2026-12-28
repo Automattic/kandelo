@@ -1,0 +1,1 @@
+**A library's `atexit()` handlers run when the library is unloaded.** They ran at exit, when an unloaded library's code was gone, and the program stopped with an illegal instruction. Now `dlclose()` runs them, as on glibc, macOS and the BSDs. Programs need relinking to get this.

@@ -100,6 +100,10 @@ program "$OUT/program-all" $STATIC_CC -O2 "$SRC/program-needed.c" -L"$OUT/link" 
 $STATIC_CC -O2 -fPIC -shared "$SRC/data.c" -Wl,-soname,libdata.so.1 -o "$OUT/link/libdata.so"
 instrument --entry env.fork "$OUT/link/libdata.so" -o "$OUT/libdata.so.1"
 program "$OUT/program-data" $STATIC_CC -O2 "$SRC/program-data.c" -L"$OUT/link" -lone -ldata
+# A library with an atexit() handler, and a program that unloads it.
+$STATIC_CC -O2 -fPIC -shared "$SRC/leaving.c" -Wl,-soname,libleaving.so.1 -o "$OUT/link/libleaving.so"
+instrument --entry env.fork "$OUT/link/libleaving.so" -o "$OUT/libleaving.so.1"
+program "$OUT/program-leaving" $STATIC_CC -O2 "$SRC/program-leaving.c" -ldl
 # A program that opens the libraries by name instead of linking them.
 program "$OUT/program-c" $STATIC_CC -O2 -ldl "$SRC/program-c.c" -Wl,--export-dynamic \
     $(printf -- "-Wl,-u,%s " puts fflush strcat strstr dlclose __cxa_atexit)
