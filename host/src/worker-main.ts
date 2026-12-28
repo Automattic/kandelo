@@ -1,6 +1,6 @@
 import { encodeLibraryMetadata, guestBindingImports } from "./guest-library-metadata";
 import { processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
-import { decodeProgramText, privateProgramBytes, type ProgramBytes } from "./program-bytes";
+import { privateProgramBytes, type ProgramBytes } from "./program-bytes";
 import { ProcessImportFailures } from "./process-import-failure";
 import { beginProcessWorkerExecution, isProcessWorkerStartupCanceled } from "./worker-quiescence";
 import {
@@ -5052,16 +5052,7 @@ export async function centralizedWorkerMain(
       }
       warnMissingProgramAbiMarker(pid, artifactPolicy.abiMarkerMissing);
 
-      if (!initData.isForkChild) {
-        setupChannelBase(
-          instance,
-          module,
-          memory,
-          channelOffset,
-          programBytes,
-          ptrWidth,
-        );
-      } else {
+      if (initData.isForkChild) {
         // Every side activation must exist before the process transaction is
         // attached: module/reference recipes name activation coordinates, not
         // whichever instance happens to load first in the child.
@@ -5121,17 +5112,6 @@ export async function centralizedWorkerMain(
         // thread had it; a vfork child borrows the parent's blocks and
         // owns none.
         if (!borrowedForkChild) dlopenSupport.adoptForkingThreadTls();
-
-        // Child attach restores __tls_base/__stack_pointer for every
-        // activation before any continuation frame can execute.
-        setupChannelBase(
-          instance,
-          module,
-          memory,
-          channelOffset,
-          programBytes,
-          ptrWidth,
-        );
       }
 
       // Signal ready
@@ -5421,15 +5401,6 @@ export async function centralizedWorkerMain(
       grouped?.bind(instance, initData.isForkChild ? 0 : 1);
       warnMissingProgramAbiMarker(pid, artifactPolicy.abiMarkerMissing);
 
-      setupChannelBase(
-        instance,
-        module,
-        memory,
-        channelOffset,
-        programBytes,
-        ptrWidth,
-      );
-
       port.postMessage({ type: "ready", pid } satisfies WorkerToHostMessage);
 
       let exitCode = 0;
@@ -5550,260 +5521,6 @@ export async function centralizedWorkerMain(
 const EXPORT_NAME_DECODER = new TextDecoder();
 
 /**
- * Set up __channel_base in TLS so __do_syscall knows the channel offset.
- */
-/**
- * Detect __channel_base's TLS offset by inspecting the Wasm binary.
- *
- * The __get_channel_base_addr function has a simple body:
- *   i32.const <offset>
- *   global.get <__tls_base>
- *   i32.add
- *   return
- *
- * We find this function by looking at the export wrapper's call target.
- * Returns the i32.const value, or -1 if detection fails.
- */
-function detectChannelBaseTlsOffset(programBytes: ProgramBytes): number {
-  const src = new Uint8Array(programBytes);
-  if (src.length < 8) return -1;
-
-  function readLEB128(buf: Uint8Array, off: number): [number, number] {
-    let result = 0,
-      shift = 0,
-      pos = off;
-    for (;;) {
-      const byte = buf[pos++];
-      result |= (byte & 0x7f) << shift;
-      if ((byte & 0x80) === 0) break;
-      shift += 7;
-    }
-    return [result, pos - off];
-  }
-
-  // Parse sections to find Export and Code sections
-  interface Section {
-    id: number;
-    contentOffset: number;
-    contentSize: number;
-  }
-  const sections: Section[] = [];
-  let numFuncImports = 0;
-  let offset = 8;
-
-  while (offset < src.length) {
-    const sectionId = src[offset];
-    const [sectionSize, sizeBytes] = readLEB128(src, offset + 1);
-    sections.push({
-      id: sectionId,
-      contentOffset: offset + 1 + sizeBytes,
-      contentSize: sectionSize,
-    });
-    offset += 1 + sizeBytes + sectionSize;
-  }
-
-  // Count function imports (section 2)
-  for (const sec of sections) {
-    if (sec.id === 2) {
-      let pos = sec.contentOffset;
-      const [importCount, countBytes] = readLEB128(src, pos);
-      pos += countBytes;
-      for (let i = 0; i < importCount; i++) {
-        const [modLen, modLenBytes] = readLEB128(src, pos);
-        pos += modLenBytes + modLen;
-        const [fieldLen, fieldLenBytes] = readLEB128(src, pos);
-        pos += fieldLenBytes + fieldLen;
-        const kind = src[pos++];
-        if (kind === 0) {
-          numFuncImports++;
-          const [, n] = readLEB128(src, pos);
-          pos += n;
-        } else if (kind === 1) {
-          pos++;
-          const f = src[pos++];
-          const [, n] = readLEB128(src, pos);
-          pos += n;
-          if (f & 1) {
-            const [, n2] = readLEB128(src, pos);
-            pos += n2;
-          }
-        } else if (kind === 2) {
-          const f = src[pos++];
-          const [, n] = readLEB128(src, pos);
-          pos += n;
-          if (f & 1) {
-            const [, n2] = readLEB128(src, pos);
-            pos += n2;
-          }
-        } else if (kind === 3) {
-          pos += 2;
-        }
-      }
-      break;
-    }
-  }
-
-  // Find __get_channel_base_addr export
-  let channelBaseExportFuncIdx = -1;
-  for (const sec of sections) {
-    if (sec.id === 7) {
-      let pos = sec.contentOffset;
-      const [exportCount, countBytes] = readLEB128(src, pos);
-      pos += countBytes;
-      for (let i = 0; i < exportCount; i++) {
-        const [nameLen, nameLenBytes] = readLEB128(src, pos);
-        pos += nameLenBytes;
-        const name = decodeProgramText(EXPORT_NAME_DECODER, src.subarray(pos, pos + nameLen));
-        pos += nameLen;
-        const kind = src[pos++];
-        const [idx, idxBytes] = readLEB128(src, pos);
-        pos += idxBytes;
-        if (kind === 0 && name === "__get_channel_base_addr") {
-          channelBaseExportFuncIdx = idx;
-          break;
-        }
-      }
-      break;
-    }
-  }
-
-  if (channelBaseExportFuncIdx < 0) return -1;
-
-  // The export may be either:
-  // 1. A direct export (no ctors): i32.const <offset>; global.get; i32.add; ...
-  // 2. A wrapper: call __wasm_call_ctors; call <actual>; end
-  const exportCodeEntry = channelBaseExportFuncIdx - numFuncImports;
-  if (exportCodeEntry < 0) return -1;
-
-  for (const sec of sections) {
-    if (sec.id !== 10) continue;
-    let pos = sec.contentOffset;
-    const [, funcCountBytes] = readLEB128(src, pos);
-    pos += funcCountBytes;
-
-    // Skip to the exported function's body
-    for (let i = 0; i < exportCodeEntry; i++) {
-      const [bodySize, bodySizeBytes] = readLEB128(src, pos);
-      pos += bodySizeBytes + bodySize;
-    }
-    const [, bodySizeBytes] = readLEB128(src, pos);
-    pos += bodySizeBytes;
-    // Skip locals
-    const [localCount, lcBytes] = readLEB128(src, pos);
-    pos += lcBytes;
-    for (let i = 0; i < localCount; i++) {
-      const [, n] = readLEB128(src, pos);
-      pos += n;
-      pos++;
-    }
-
-    // i32.const = 0x41, i64.const = 0x42 (wasm64 uses i64 for addresses)
-    const I32_CONST = 0x41;
-    const I64_CONST = 0x42;
-
-    // Pattern 1: direct export — starts with i32.const/i64.const <offset>
-    if (src[pos] === I32_CONST || src[pos] === I64_CONST) {
-      pos++;
-      const [tlsOffset] = readLEB128(src, pos);
-      return tlsOffset;
-    }
-
-    // Pattern 3: instrumented/optimized — global.get <tls_base>; i32/i64.const <offset>; i32/i64.add
-    if (src[pos] === 0x23) {
-      let p3 = pos + 1;
-      const [, globalIdxBytes] = readLEB128(src, p3);
-      p3 += globalIdxBytes;
-      if (src[p3] === I32_CONST || src[p3] === I64_CONST) {
-        p3++;
-        const [tlsOffset] = readLEB128(src, p3);
-        return tlsOffset;
-      }
-    }
-
-    // Pattern 2: wrapper — call <ctors>; call <actual>; end
-    if (src[pos] !== 0x10) return -1;
-    pos++;
-    const [, ctorIdxBytes] = readLEB128(src, pos);
-    pos += ctorIdxBytes;
-    if (src[pos] !== 0x10) return -1;
-    pos++;
-    const [actualFuncIdx] = readLEB128(src, pos);
-
-    const actualCodeEntry = actualFuncIdx - numFuncImports;
-    if (actualCodeEntry < 0) return -1;
-
-    let pos2 = sec.contentOffset;
-    const [, fcb2] = readLEB128(src, pos2);
-    pos2 += fcb2;
-    for (let i = 0; i < actualCodeEntry; i++) {
-      const [bs, bsb] = readLEB128(src, pos2);
-      pos2 += bsb + bs;
-    }
-    const [, bsb2] = readLEB128(src, pos2);
-    pos2 += bsb2;
-    const [lc2, lcb2] = readLEB128(src, pos2);
-    pos2 += lcb2;
-    for (let i = 0; i < lc2; i++) {
-      const [, n] = readLEB128(src, pos2);
-      pos2 += n;
-      pos2++;
-    }
-
-    if (src[pos2] !== I32_CONST && src[pos2] !== I64_CONST) return -1;
-    pos2++;
-    const [tlsOffset] = readLEB128(src, pos2);
-    return tlsOffset;
-  }
-
-  return -1;
-}
-
-function setupChannelBase(
-  instance: WebAssembly.Instance,
-  module: WebAssembly.Module,
-  memory: ProcessMemorySource,
-  channelOffset: number,
-  programBytes?: ProgramBytes,
-  ptrWidth: 4 | 8 = 4,
-): void {
-  // If the module imports env.__channel_base as a global, the channel offset was
-  // already set at instantiation via WebAssembly.Global in buildImportObject.
-  const moduleImports = wasmModuleImports(module);
-  if (
-    moduleImports.some(
-      (i) =>
-        i.module === "env" &&
-        i.name === "__channel_base" &&
-        i.kind === "global",
-    )
-  ) {
-    return;
-  }
-
-  // Legacy TLS-based approach: write channelOffset into the TLS slot.
-  const tlsBase = instance.exports.__tls_base as WebAssembly.Global | undefined;
-  const view = processDataView(memory);
-  const tlsAddr = tlsBase ? Number(tlsBase.value) : 0;
-
-  if (tlsAddr > 0) {
-    let detectedOffset = -1;
-    if (programBytes) {
-      detectedOffset = detectChannelBaseTlsOffset(programBytes);
-    }
-    const addr = tlsAddr + (detectedOffset >= 0 ? detectedOffset : 0);
-    if (ptrWidth === 8) {
-      view.setBigUint64(addr, BigInt(channelOffset), true);
-    } else {
-      view.setUint32(addr, channelOffset, true);
-    }
-  }
-}
-
-/**
- * Send SYS_FORK through the channel and wait for the result.
- * Returns child pid on success, or -errno on failure.
- */
-/**
  * Boundary functions of a fork-instrumented module (`kandelo.wpk_fork.boundaries`):
  * function ordinal -> index of its `wpk_fork_resume_sink` signature case
  * (0xffffffff in an on-demand program, which has no sink entry).
@@ -5841,6 +5558,10 @@ function readForkBoundaries(module: WebAssembly.Module, pid: number): Map<number
   return boundaries;
 }
 
+/**
+ * Send SYS_FORK through the channel and wait for the result.
+ * Returns child pid on success, or -errno on failure.
+ */
 function sendForkSyscall(
   memory: ProcessMemorySource,
   channelOffset: number,
@@ -7080,18 +6801,6 @@ export async function centralizedThreadWorkerMain(
     if (wasmThreadInit && tlsPtr > 0) {
       wasmThreadInit(ptrWidth === 8 ? BigInt(tlsPtr) : tlsPtr);
     }
-
-    // Set __channel_base without calling the exported helper. lld can prefix
-    // exported functions with __wasm_call_ctors, and thread workers must not
-    // re-run constructors in shared process memory.
-    setupChannelBase(
-      instance,
-      module,
-      memory,
-      channelOffset,
-      initData.programBytes,
-      ptrWidth,
-    );
 
     // Call the thread function via indirect function table
     const table = threadTable;
