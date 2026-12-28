@@ -1630,6 +1630,59 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     ]);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // V8 names the operation that refused a new property on a non-extensible
+  // object, and words the BigInt size limit as its own condition; the bridge
+  // reads the operation from the executing bytecode. Expected texts come
+  // from a V8 run.
+  it("reports non-extensible objects and BigInt limits in V8's words", async () => {
+    const result = await runNode(
+      [
+        "'use strict'",
+        "const msg = (f) => { try { f(); return 'no throw' } catch (e) { return e.name + ': ' + e.message } }",
+        "const s = Symbol('s')",
+        "const o = Object.preventExtensions({})",
+        "const sealed = Object.seal({ x: 1 })",
+        "const frozen = Object.freeze({ x: 1 })",
+        "class Base { constructor(target) { return target } }",
+        "class Named extends Base { w = 1 }",
+        "class Computed extends Base { [s] = 1 }",
+        "class Sup { m() { super.w = 1 } }",
+        "console.log(JSON.stringify([",
+        "  msg(() => { o.w = 1 }),",
+        "  msg(() => { o[0] = 1 }),",
+        "  msg(() => { o[s] = 1 }),",
+        "  msg(() => { o['a b'] = 1 }),",
+        "  msg(() => { sealed.w = 1 }),",
+        "  msg(() => { frozen.w = 1 }),",
+        "  msg(() => new Named(o)),",
+        "  msg(() => new Computed(o)),",
+        "  msg(() => Sup.prototype.m.call(o)),",
+        "  msg(() => { for (let i = 0; i < 2000; i++) { (i < 1999 ? {} : o).w = 1 } }),",
+        "  msg(() => 1n << (2n ** 40n)),",
+        "  msg(() => 2n ** (2n ** 40n)),",
+        "  msg(() => { throw new RangeError('BigInt is too large to allocate') }),",
+        "]))",
+      ].join("\n"),
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual([
+      "TypeError: Cannot add property w, object is not extensible",
+      "TypeError: Cannot add property 0, object is not extensible",
+      "TypeError: Cannot add property Symbol(s), object is not extensible",
+      "TypeError: Cannot add property a b, object is not extensible",
+      "TypeError: Cannot add property w, object is not extensible",
+      "TypeError: Cannot add property w, object is not extensible",
+      "TypeError: Cannot define property w, object is not extensible",
+      "TypeError: Cannot define property Symbol(s), object is not extensible",
+      "TypeError: Cannot add property w, object is not extensible",
+      "TypeError: Cannot add property w, object is not extensible",
+      "RangeError: Maximum BigInt size exceeded",
+      "RangeError: Maximum BigInt size exceeded",
+      "RangeError: BigInt is too large to allocate",
+    ]);
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("shares guest memory with a Node worker and waits for termination", async () => {
     const result = await runNode(
       `
