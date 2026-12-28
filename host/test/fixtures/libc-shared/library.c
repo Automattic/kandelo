@@ -32,6 +32,11 @@ static int check_forks(void)
 #endif
 #ifdef THREADS
 #include <pthread.h>
+#include <sched.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <sys/mman.h>
+#include <unistd.h>
 static pthread_key_t key;
 static long destroyed;
 static void destroy(void *value) { destroyed = (long)value; }
@@ -39,6 +44,29 @@ static void *thread(void *argument)
 {
     pthread_setspecific(key, (void *)7);
     return (void *)strlen(argument);
+}
+
+/* A detached thread gives back its own stack when it ends. Until then nothing
+ * else can be mapped there. */
+static _Atomic uintptr_t detached_stack;
+static void *detached(void *argument)
+{
+    char here;
+    atomic_store(&detached_stack, (uintptr_t)&here);
+    return argument;
+}
+static int check_detached(void)
+{
+    pthread_t created;
+    if (pthread_create(&created, 0, detached, 0) || pthread_detach(created)) return 1;
+    uintptr_t stack, page = sysconf(_SC_PAGESIZE);
+    while (!(stack = atomic_load(&detached_stack))) sched_yield();
+    void *wanted = (void *)(stack & -page), *got;
+    while ((got = mmap(wanted, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0)) != wanted) {
+        if (got == MAP_FAILED || munmap(got, page)) return 2;
+        sched_yield();
+    }
+    return munmap(got, page);
 }
 #endif
 
@@ -122,6 +150,7 @@ int run(void)
     if (pthread_key_create(&key, destroy) || pthread_create(&created, 0, thread, "five!") ||
         pthread_join(created, &result)) return 4;
     printf("thread %ld %ld\n", (long)result, destroyed);
+    if (check_detached()) return 7;
 #endif
     atexit(at_exit);
     setenv("SET_BY_LIBRARY", "yes", 1);

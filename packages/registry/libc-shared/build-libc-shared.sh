@@ -23,7 +23,8 @@ exit/exit ldso/__dlsym ldso/wasm32posix/dladdr ldso/dlclose ldso/dlerror ldso/dl
 ldso/dlsym ldso/tlsdesc linux/clone linux/klogctl process/_Fork process/vfork process/wasm32posix/fork
 process/wasm32posix/post_fork_child signal/wasm32posix/stack_bounds
 signal/wasm32posix/stack_overflow thread/wasm32posix/__set_thread_area
-thread/wasm32posix/__wasm_thread_init thread/wasm32posix/clone thread/wasm32posix/kandelo_psync
+thread/wasm32posix/__unmapself thread/wasm32posix/__wasm_thread_init thread/wasm32posix/clone
+thread/wasm32posix/kandelo_psync
 legacy/daemon misc/forkpty misc/wordexp
 '
 # The linker keeps the functions that start and end threads in a program linked
