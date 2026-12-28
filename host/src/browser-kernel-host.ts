@@ -875,47 +875,54 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
         // Slice so the caller's ArrayBuffer isn't detached (allows restart)
         const transferBuf = opts.kernelWasmBytes.slice(0);
         this.maxVfsFileReadBytes = selectVfsFileReadBytes(this.options.maxVfsFileReadBytes, this.memoryProfile.kernelMaxPages);
+        const { options, memoryProfile } = this;
+        const { maxWorkers, maxMemoryPages, maxProcessMemoryBytes } = this.processLimits();
+        const savedComputer = opts.experimentalResizablePersistenceName;
+        if (opts.requireExistingRootfsPersistence && savedComputer === undefined) {
+          throw new Error("requireExistingRootfsPersistence requires a name");
+        }
         const initMsg: MainToKernelMessage = {
           type: "init",
-          observeProcessGenerations: typeof this.options.onProcessGenerationEvent === "function",
-          remoteNetwork: this.options.remoteNetwork,
+          observeProcessGenerations: typeof options.onProcessGenerationEvent === "function",
+          remoteNetwork: options.remoteNetwork,
           kernelWasmBytes: transferBuf,
-          vfsImage: opts.vfsImage,
-          opfsImage: opts.opfsImage,
-          opfsImageIntegrity: opts.opfsImageIntegrity,
-          savedDisk: opts.savedDisk,
-          lazyUrlBase: opts.lazyUrlBase,
-          lazyUrlMap: opts.lazyUrlMap === undefined
-            ? undefined
-            : { ...opts.lazyUrlMap },
-          lazyAssetDirectory: opts.lazyAssetDirectory,
-          closedLazyAssets,
-          rootfsNosuid: opts.rootfsNosuid,
-          experimentalResizablePersistenceName: opts.experimentalResizablePersistenceName,
-          requireExistingRootfsPersistence: opts.requireExistingRootfsPersistence,
           supervisorPort: this.supervisorPort!,
+          rootfsNosuid: opts.rootfsNosuid,
+          lazyFiles: {
+            urlBase: opts.lazyUrlBase,
+            urlMap: opts.lazyUrlMap && { ...opts.lazyUrlMap },
+            assetDirectory: opts.lazyAssetDirectory,
+            closedAssets: closedLazyAssets,
+          },
+          savedComputer: savedComputer === undefined ? undefined
+            : { name: savedComputer, mustExist: opts.requireExistingRootfsPersistence, disk: opts.savedDisk },
           config: {
             memoryGroups: {
-              totalBytes: this.options.memoryGroups?.totalBytes ?? this.memoryProfile.memoryGroupTotalBytes,
-              maximumGroups: this.options.memoryGroups?.maximumGroups ?? this.memoryProfile.memoryGroupMaximumGroups,
+              totalBytes: options.memoryGroups?.totalBytes ?? memoryProfile.memoryGroupTotalBytes,
+              maximumGroups: options.memoryGroups?.maximumGroups ?? memoryProfile.memoryGroupMaximumGroups,
             },
-            gpuExecutorUrl: this.options.gpuExecutorUrl,
-            ...(this.options.gpuTestHooks === undefined ? {} : { gpuTestHooks: { ...this.options.gpuTestHooks } }),
-            ...(this.options.displayPort === undefined ? {} : { displayPort: this.options.displayPort }),
-            ...this.processLimits(),
-            kernelMaxPages: this.memoryProfile.kernelMaxPages,
-            rootfsMetadataBytes: this.options.rootfsMetadataBytes,
-            exchangeByteLimit: exchangeByteLimit(this.memoryProfile.kernelMaxPages),
-            exchangeActivation: this.options.exchange?.activation ?? "on-demand",
-            memoryProfileId: this.memoryProfile.id,
-            forkCopy: this.options.forkCopy,
-            ...(this.options.directSyscalls === undefined ? {} : { directSyscalls: this.options.directSyscalls }),
-            defaultThreadSlots: this.options.defaultThreadSlots,
-            env: this.options.env,
-            enableSyscallLog: this.options.enableSyscallLog,
-            syscallLogPtrWidth: this.options.syscallLogPtrWidth,
-            dnsAliases: this.options.dnsAliases,
-            corsProxy: this.options.corsProxy,
+            maxWorkers, maxMemoryPages, maxProcessMemoryBytes,
+            kernelMaxPages: memoryProfile.kernelMaxPages,
+            rootfsMetadataBytes: options.rootfsMetadataBytes,
+            exchange: {
+              byteLimit: exchangeByteLimit(memoryProfile.kernelMaxPages), activation: options.exchange?.activation,
+            },
+            forkCopy: options.forkCopy,
+            directSyscalls: options.directSyscalls,
+            defaultThreadSlots: options.defaultThreadSlots,
+          },
+          platform: {
+            image: opts.savedDisk !== undefined ? null
+              : opts.opfsImage !== undefined ? { file: opts.opfsImage, integrity: opts.opfsImageIntegrity }
+              : { bytes: opts.vfsImage },
+            gpuExecutorUrl: options.gpuExecutorUrl,
+            gpuTestHooks: options.gpuTestHooks && { ...options.gpuTestHooks },
+            displayPort: options.displayPort,
+            env: options.env,
+            enableSyscallLog: options.enableSyscallLog,
+            syscallLogPtrWidth: options.syscallLogPtrWidth,
+            dnsAliases: options.dnsAliases,
+            corsProxy: options.corsProxy,
           },
         };
         const transfer: Transferable[] = [transferBuf, this.supervisorPort!];
