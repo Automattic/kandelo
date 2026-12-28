@@ -859,6 +859,9 @@ describe("fork imported-global provider planning", () => {
       "typed reference dependency closure",
     );
     expect(planner.instantiationOrder()).toEqual([1, 2, 3]);
+    // An order that puts both providers first is kept, and another is mended.
+    expect(planner.instantiationOrder([2, 1, 3])).toEqual([2, 1, 3]);
+    expect(planner.instantiationOrder([3, 2, 1])).toEqual([2, 1, 3]);
     for (const activationId of planner.instantiationOrder()) {
       const module = activationId === 3 ? consumerModule : emptyModule;
       const instance = new WebAssembly.Instance(

@@ -96,6 +96,10 @@ instrument --entry env.fork "$OUT/link/libsilent.so" -o "$OUT/libsilent.so.1"
 program "$OUT/program-needed" $STATIC_CC -O2 "$SRC/program-needed.c" -L"$OUT/link" -lsilent -lthree -lone -ldl
 program "$OUT/program-all" $STATIC_CC -O2 "$SRC/program-needed.c" -L"$OUT/link" \
     -Wl,--no-as-needed -lsilent -lthree -lone -ldl
+# A library of data, loaded after one with code.
+$STATIC_CC -O2 -fPIC -shared "$SRC/data.c" -Wl,-soname,libdata.so.1 -o "$OUT/link/libdata.so"
+instrument --entry env.fork "$OUT/link/libdata.so" -o "$OUT/libdata.so.1"
+program "$OUT/program-data" $STATIC_CC -O2 "$SRC/program-data.c" -L"$OUT/link" -lone -ldata
 # A program that opens the libraries by name instead of linking them.
 program "$OUT/program-c" $STATIC_CC -O2 -ldl "$SRC/program-c.c" -Wl,--export-dynamic \
     $(printf -- "-Wl,-u,%s " puts fflush strcat strstr dlclose __cxa_atexit)
