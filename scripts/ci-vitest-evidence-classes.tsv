@@ -14,6 +14,7 @@ host/test/bash-fork-resume.test.ts	prepared-product
 host/test/bash-read-timeout.test.ts	prepared-product
 host/test/benchmark-image-read.test.ts	source-only
 host/test/binary-resolver.test.ts	prepared-product
+host/test/bindings.test.ts	source-only
 host/test/blocked-calls.test.ts	prepared-product
 host/test/blocked-connect.test.ts	prepared-product
 host/test/blocked-syscall-signal-death.test.ts	prepared-product
@@ -233,7 +234,6 @@ host/test/harper-smoke.test.ts	prepared-product
 host/test/heap-safepoint.test.ts	prepared-product
 host/test/honest-stub-returns.test.ts	prepared-product
 host/test/host-adapter-manifest.test.ts	source-only
-host/test/host-bindings.test.ts	source-only
 host/test/host-diagnostic-routing.test.ts	source-only
 host/test/host-directories.test.ts	source-only
 host/test/host-file-guest.test.ts	prepared-product

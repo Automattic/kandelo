@@ -75,6 +75,10 @@ for tool in "$CC" "$AR" "$RANLIB"; do
     fi
 done
 
+# The headers that hold ABI constants are generated from Rust. The input hash
+# below reads them, and so does the compiler.
+node "$REPO_ROOT/host/scripts/ensure-bindings.mjs"
+
 # The KandeloCallTypes compiler plugin: every libc object carries the
 # `kandelo.calltypes` facts fork instrumentation reads, like any object the
 # SDK compiles (docs/sdk-guide.md "Compiler facts for fork instrumentation").

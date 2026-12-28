@@ -3,10 +3,10 @@ import { copyFileSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { ensureHostBindings } from "./scripts/ensure-bindings.mjs";
+import { ensureBindings } from "./scripts/ensure-bindings.mjs";
 import { hostBuildFingerprintBanner } from "./src/compiled-worker-entry";
 
-ensureHostBindings();
+ensureBindings();
 
 const hostRoot = dirname(fileURLToPath(import.meta.url));
 

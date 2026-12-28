@@ -101,7 +101,7 @@ mod perf_program;
 mod pkg_manifest;
 mod program_env_imports;
 mod program_extensions;
-mod host_bindings;
+mod bindings;
 mod group_memory_scan;
 mod wasm_indirect_call_report;
 mod package_imports;
@@ -157,13 +157,13 @@ fn main() -> ExitCode {
         "dump-abi" => dump_abi::run(rest),
         "check-program-env-imports" => program_env_imports::run(rest),
         "program-extensions" => program_extensions::run(rest),
-        "host-bindings" => host_bindings::run(rest),
+        "bindings" => bindings::run(rest),
         "wasm-indirect-call-report" => wasm_indirect_call_report::run(&rest),
         "group-memory-scan" => group_memory_scan::run(&rest),
         "check-package-imports" => package_imports::run(rest),
         "bundle-program" => bundle_program::run(rest),
-        // Some packages take the generated host constants as inputs.
-        "build-deps" => host_bindings::generate(&repo_root()).and_then(|()| build_deps::run(rest)),
+        // Packages take the generated headers and host constants as inputs.
+        "build-deps" => bindings::generate(&repo_root()).and_then(|()| build_deps::run(rest)),
         "audit-fork-optimization" => audit_fork_optimization::run(&rest),
         "perf-program" => perf_program::run(&rest),
         "workspace-closure-sha" => cargo_closure::run_workspace_closure_sha(rest),

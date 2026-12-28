@@ -3,16 +3,16 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import {
-  ensureHostBindings,
-  HOST_BINDING_SOURCES,
-  HOST_BINDINGS,
-  hostBindingsAreCurrent,
+  BINDING_SOURCES,
+  bindingsAreCurrent,
+  ensureBindings,
 } from "../scripts/ensure-bindings.mjs";
 
+const OUTPUTS = ["host/src/generated/abi.ts", "libc/glue/abi_constants.h"];
 const repoRoot = resolve(import.meta.dirname, "../..");
 const read = (path: string) => readFileSync(join(repoRoot, path), "utf8");
 
-describe("generated host constants", () => {
+describe("generated headers and host constants", () => {
   const roots: string[] = [];
   const givenXtask = process.env.WASM_POSIX_XTASK_BIN;
   afterEach(() => {
@@ -23,21 +23,21 @@ describe("generated host constants", () => {
 
   /** A small checkout whose xtask copies one source into each output. */
   function checkout(): string {
-    const root = mkdtempSync(join(tmpdir(), "host-bindings-"));
+    const root = mkdtempSync(join(tmpdir(), "bindings-"));
     roots.push(root);
-    for (const source of HOST_BINDING_SOURCES) {
+    for (const source of BINDING_SOURCES) {
       const file = join(root, source.endsWith(".rs") ? source : `${source}/lib.rs`);
       mkdirSync(dirname(file), { recursive: true });
       writeFileSync(file, "one");
     }
-    mkdirSync(join(root, "host/src/generated"), { recursive: true });
+    for (const output of OUTPUTS) mkdirSync(dirname(join(root, output)), { recursive: true });
     mkdirSync(join(root, "scripts"));
     cpSync(join(repoRoot, "scripts/prepare-xtask.sh"), join(root, "scripts/prepare-xtask.sh"));
     writeFileSync(join(root, "xtask"), `#!/bin/bash
 set -e
-[ "$1" = host-bindings ]
+[ "$1" = bindings ]
 echo run >> runs
-for output in ${HOST_BINDINGS.join(" ")}; do cp crates/shared/src/lib.rs "$output"; done
+for output in ${OUTPUTS.join(" ")}; do cp crates/shared/src/lib.rs "$output"; echo "$output"; done
 `, { mode: 0o755 });
     process.env.WASM_POSIX_XTASK_BIN = "xtask";
     return root;
@@ -46,19 +46,19 @@ for output in ${HOST_BINDINGS.join(" ")}; do cp crates/shared/src/lib.rs "$outpu
   it("generates missing, edited and outdated files, and nothing else", () => {
     const root = checkout();
     const runs = () => readFileSync(join(root, "runs"), "utf8").trim().split("\n").length;
-    const outputs = () => HOST_BINDINGS.map(path => readFileSync(join(root, path), "utf8"));
+    const outputs = () => OUTPUTS.map(path => readFileSync(join(root, path), "utf8"));
 
-    ensureHostBindings(root);
+    ensureBindings(root);
     expect(outputs()).toEqual(["one", "one"]);
-    ensureHostBindings(root);
+    ensureBindings(root);
     expect(runs()).toBe(1);
 
     writeFileSync(join(root, "crates/shared/src/lib.rs"), "two");
-    ensureHostBindings(root);
+    ensureBindings(root);
     expect(outputs()).toEqual(["two", "two"]);
 
-    writeFileSync(join(root, HOST_BINDINGS[0]!), "edited");
-    ensureHostBindings(root);
+    writeFileSync(join(root, OUTPUTS[0]!), "edited");
+    ensureBindings(root);
     expect(outputs()).toEqual(["two", "two"]);
     expect(runs()).toBe(3);
   });
@@ -66,8 +66,8 @@ for output in ${HOST_BINDINGS.join(" ")}; do cp crates/shared/src/lib.rs "$outpu
   it("reports a generator that fails", () => {
     const root = checkout();
     writeFileSync(join(root, "xtask"), "#!/bin/bash\nexit 7\n", { mode: 0o755 });
-    expect(() => ensureHostBindings(root)).toThrow(/exited with 7.*Rust toolchain/s);
-    expect(hostBindingsAreCurrent(root)).toBe(false);
+    expect(() => ensureBindings(root)).toThrow(/exited with 7.*Rust toolchain/s);
+    expect(bindingsAreCurrent(root)).toBe(false);
   });
 
   it("watches every crate the generator reads", () => {
@@ -82,10 +82,10 @@ for output in ${HOST_BINDINGS.join(" ")}; do cp crates/shared/src/lib.rs "$outpu
     const workspaceCrates = [...manifest.matchAll(/^([\w-]+) = \{ path = "\.\.\/\.\.\/crates\//gm)]
       .map(match => match[1]!.replaceAll("-", "_"));
     expect(workspaceCrates).toContain("wasm_posix_shared");
-    for (const file of ["dump_abi", "program_extensions", "host_bindings"]) {
+    for (const file of ["dump_abi", "program_extensions", "bindings"]) {
       const code = read(`tools/xtask/src/${file}.rs`).replace(/\/\/.*$/gm, "");
       for (const crate of workspaceCrates.filter(name => new RegExp(`\\b${name}(::|\\b as )`).test(code))) {
-        expect(HOST_BINDING_SOURCES, `${file}.rs uses ${crate}`).toContain(directories[crate]);
+        expect(BINDING_SOURCES, `${file}.rs uses ${crate}`).toContain(directories[crate]);
       }
     }
   });

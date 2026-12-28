@@ -93,125 +93,21 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
 
     let snapshot = build_snapshot(&kernel_wasm)?;
     let rendered = render_deterministic(&snapshot);
-    let header = render_c_header();
-    let platform_limits_header = render_platform_limits_header();
-    let process_layouts_header = render_process_layouts_header();
-    let channel_scalars_header = render_channel_scalars_header();
-    let marshal_header = render_marshal_header();
-    let thread_syscalls_header = render_thread_syscalls_header();
-    let spawn_header = render_spawn_contract_header();
-    let soundcard_header = render_soundcard_header();
-    let clipboard_header = render_clipboard_header();
-    let kgpu_stream_header = render_kgpu_stream_header();
     let go_channel = render_go_channel_constants();
     let host_imports = render_host_imports_file();
     let program_contract = render_program_contract_file(&snapshot)?;
 
     let out = out_path.unwrap_or_else(|| repo_root().join("abi/snapshot.json"));
-    let header_out = repo_root().join("libc/glue/abi_constants.h");
-    let platform_limits_header_out =
-        repo_root().join("libc/musl-overlay/include/bits/kandelo_limits.h");
-    let process_layouts_header_out =
-        repo_root().join("libc/musl-overlay/include/bits/kandelo_process_layouts.h");
-    let channel_scalars_header_out =
-        repo_root().join("libc/musl-overlay/include/bits/kandelo_channel_scalars.h");
-    let marshal_header_out =
-        repo_root().join("libc/musl-overlay/include/bits/kandelo_syscall_marshal.h");
-    let thread_syscalls_header_out =
-        repo_root().join("libc/musl-overlay/include/bits/kandelo_thread_syscalls.h");
-    let spawn_header_out =
-        repo_root().join("libc/musl-overlay/src/process/wasm32posix/spawn_contract.h");
-    let soundcard_header_out = repo_root().join("libc/musl-overlay/include/sys/soundcard.h");
-    let clipboard_header_out =
-        repo_root().join("libc/musl-overlay/include/kandelo/clipboard.h");
-    // Outside the sysroot on purpose; see render_kgpu_stream_header.
-    let kgpu_stream_header_out =
-        repo_root().join("crates/kgpu-stream/include/kandelo/kgpu_stream.h");
     let go_channel_out = repo_root().join(GO_CHANNEL_FILE);
     let host_imports_out = repo_root().join("libc/glue/kandelo-host-imports.txt");
     let program_contract_out = repo_root().join(PROGRAM_CONTRACT_FILE);
 
     if check {
         check_file(&out, &rendered, "ABI snapshot")?;
-        check_file(&header_out, &header, "libc/glue/abi_constants.h")?;
-        check_file(
-            &platform_limits_header_out,
-            &platform_limits_header,
-            "musl Kandelo limits header",
-        )?;
-        check_file(
-            &process_layouts_header_out,
-            &process_layouts_header,
-            "musl Kandelo process layouts header",
-        )?;
-        check_file(
-            &channel_scalars_header_out,
-            &channel_scalars_header,
-            "musl Kandelo channel scalars header",
-        )?;
-        check_file(
-            &marshal_header_out,
-            &marshal_header,
-            "musl Kandelo syscall marshal header",
-        )?;
-        check_file(
-            &thread_syscalls_header_out,
-            &thread_syscalls_header,
-            "musl Kandelo thread syscall header",
-        )?;
-        check_file(&spawn_header_out, &spawn_header, "musl spawn_contract.h")?;
-        check_file(
-            &soundcard_header_out,
-            &soundcard_header,
-            "libc/musl-overlay/include/sys/soundcard.h",
-        )?;
-        check_file(
-            &clipboard_header_out,
-            &clipboard_header,
-            "libc/musl-overlay/include/kandelo/clipboard.h",
-        )?;
-        check_file(
-            &kgpu_stream_header_out,
-            &kgpu_stream_header,
-            "crates/kgpu-stream/include/kandelo/kgpu_stream.h",
-        )?;
         check_file(&go_channel_out, &go_channel, GO_CHANNEL_FILE)?;
         check_file(&host_imports_out, &host_imports, "libc/glue/kandelo-host-imports.txt")?;
         check_file(&program_contract_out, &program_contract, PROGRAM_CONTRACT_FILE)?;
         println!("abi snapshot up-to-date: {}", out.display());
-        println!("abi header up-to-date:  {}", header_out.display());
-        println!(
-            "platform limits header up-to-date: {}",
-            platform_limits_header_out.display(),
-        );
-        println!(
-            "process layouts header up-to-date: {}",
-            process_layouts_header_out.display(),
-        );
-        println!(
-            "channel scalars header up-to-date: {}",
-            channel_scalars_header_out.display(),
-        );
-        println!(
-            "syscall marshal header up-to-date: {}",
-            marshal_header_out.display(),
-        );
-        println!(
-            "thread syscall header up-to-date: {}",
-            thread_syscalls_header_out.display(),
-        );
-        println!(
-            "spawn contract header up-to-date: {}",
-            spawn_header_out.display(),
-        );
-        println!(
-            "OSS header up-to-date:  {}",
-            soundcard_header_out.display()
-        );
-        println!(
-            "clipboard header up-to-date: {}",
-            clipboard_header_out.display()
-        );
         println!("Go channel constants up-to-date: {}", go_channel_out.display());
         println!(
             "program ABI-contract digest up-to-date: {}",
@@ -224,26 +120,6 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
 
     write_file(&out, &rendered)?;
     println!("wrote {}", out.display());
-    write_file(&header_out, &header)?;
-    println!("wrote {}", header_out.display());
-    write_file(&platform_limits_header_out, &platform_limits_header)?;
-    println!("wrote {}", platform_limits_header_out.display());
-    write_file(&process_layouts_header_out, &process_layouts_header)?;
-    println!("wrote {}", process_layouts_header_out.display());
-    write_file(&channel_scalars_header_out, &channel_scalars_header)?;
-    println!("wrote {}", channel_scalars_header_out.display());
-    write_file(&marshal_header_out, &marshal_header)?;
-    println!("wrote {}", marshal_header_out.display());
-    write_file(&thread_syscalls_header_out, &thread_syscalls_header)?;
-    println!("wrote {}", thread_syscalls_header_out.display());
-    write_file(&spawn_header_out, &spawn_header)?;
-    println!("wrote {}", spawn_header_out.display());
-    write_file(&soundcard_header_out, &soundcard_header)?;
-    println!("wrote {}", soundcard_header_out.display());
-    write_file(&clipboard_header_out, &clipboard_header)?;
-    println!("wrote {}", clipboard_header_out.display());
-    write_file(&kgpu_stream_header_out, &kgpu_stream_header)?;
-    println!("wrote {}", kgpu_stream_header_out.display());
     write_file(&go_channel_out, &go_channel)?;
     println!("wrote {}", go_channel_out.display());
     write_file(&host_imports_out, &host_imports)?;
@@ -251,17 +127,33 @@ pub fn run(args: Vec<String>) -> Result<(), String> {
     write_file(&program_contract_out, &program_contract)?;
     println!("wrote {}", program_contract_out.display());
     crate::program_extensions::run(Vec::new())?;
-    crate::host_bindings::run(Vec::new())?;
+    crate::bindings::generate(&repo_root())?;
     crate::group_memory_scan::run(&[])?;
     Ok(())
+}
+
+/// The C headers that hold ABI constants, build outputs (`bindings`).
+pub(crate) fn render_headers() -> Vec<(&'static str, String)> {
+    vec![
+        ("libc/glue/abi_constants.h", render_c_header()),
+        ("libc/musl-overlay/include/bits/kandelo_limits.h", render_platform_limits_header()),
+        ("libc/musl-overlay/include/bits/kandelo_process_layouts.h", render_process_layouts_header()),
+        ("libc/musl-overlay/include/bits/kandelo_channel_scalars.h", render_channel_scalars_header()),
+        ("libc/musl-overlay/include/bits/kandelo_syscall_marshal.h", render_marshal_header()),
+        ("libc/musl-overlay/include/bits/kandelo_thread_syscalls.h", render_thread_syscalls_header()),
+        ("libc/musl-overlay/src/process/wasm32posix/spawn_contract.h", render_spawn_contract_header()),
+        ("libc/musl-overlay/include/sys/soundcard.h", render_soundcard_header()),
+        ("libc/musl-overlay/include/kandelo/clipboard.h", render_clipboard_header()),
+        // Outside the sysroot on purpose; see render_kgpu_stream_header.
+        ("crates/kgpu-stream/include/kandelo/kgpu_stream.h", render_kgpu_stream_header()),
+    ]
 }
 
 fn render_thread_syscalls_header() -> String {
     use shared::abi::extended_syscalls as syscall_numbers;
 
     format!(
-        "/* GENERATED by `cargo xtask dump-abi`. Do not edit by hand. */\n\
-         /* Regenerated by scripts/check-abi-version.sh; drift is a CI failure. */\n\
+        "/* GENERATED by `cargo xtask bindings`. Do not edit by hand. */\n\
          #ifndef KANDELO_THREAD_SYSCALLS_H\n\
          #define KANDELO_THREAD_SYSCALLS_H\n\
          \n\
@@ -276,8 +168,7 @@ fn render_platform_limits_header() -> String {
     use shared::platform_limits;
 
     format!(
-        "/* GENERATED by `cargo xtask dump-abi`. Do not edit by hand. */\n\
-         /* Regenerated by scripts/check-abi-version.sh; drift is a CI failure. */\n\
+        "/* GENERATED by `cargo xtask bindings`. Do not edit by hand. */\n\
          #ifndef KANDELO_PLATFORM_LIMITS_H\n\
          #define KANDELO_PLATFORM_LIMITS_H\n\
          \n\
@@ -302,7 +193,7 @@ fn render_platform_limits_header() -> String {
 
 fn render_channel_scalars_header() -> String {
     let mut out = String::from(
-        "/* GENERATED by `cargo xtask dump-abi`. Do not edit by hand. */\n\
+        "/* GENERATED by `cargo xtask bindings`. Do not edit by hand. */\n\
          #ifndef KANDELO_CHANNEL_SCALARS_H\n\
          #define KANDELO_CHANNEL_SCALARS_H\n\n\
          #include <bits/syscall.h>\n\n\
@@ -455,8 +346,7 @@ fn render_marshal_header() -> String {
 
     let mut out = String::new();
     out.push_str(
-        "/* GENERATED by `cargo xtask dump-abi`. Do not edit by hand. */\n\
-         /* Regenerated by scripts/check-abi-version.sh; drift is a CI failure. */\n\
+        "/* GENERATED by `cargo xtask bindings`. Do not edit by hand. */\n\
          /*\n\
           * Guest self-marshalling descriptor table (Phase 2 opaque transport).\n\
           *\n\
@@ -719,8 +609,7 @@ fn render_process_layouts_header() -> String {
     };
 
     format!(
-        "/* GENERATED by `cargo xtask dump-abi`. Do not edit by hand. */\n\
-         /* Regenerated by scripts/check-abi-version.sh; drift is a CI failure. */\n\
+        "/* GENERATED by `cargo xtask bindings`. Do not edit by hand. */\n\
          #ifndef KANDELO_PROCESS_LAYOUTS_H\n\
          #define KANDELO_PROCESS_LAYOUTS_H\n\
          \n\
@@ -906,8 +795,7 @@ fn render_spawn_contract_header() -> String {
     use shared::spawn_contract;
 
     format!(
-        "/* GENERATED by `cargo xtask dump-abi`. Do not edit by hand. */\n\
-         /* Regenerated by scripts/check-abi-version.sh; drift is a CI failure. */\n\
+        "/* GENERATED by `cargo xtask bindings`. Do not edit by hand. */\n\
          #ifndef WASM_POSIX_SPAWN_CONTRACT_H\n\
          #define WASM_POSIX_SPAWN_CONTRACT_H\n\
          \n\
@@ -1052,8 +940,7 @@ fn classify_compat_files(
 /// that needs to agree with Rust on ABI-surface constants.
 fn render_c_header() -> String {
     let mut out = format!(
-        "/* GENERATED by `cargo xtask dump-abi`. Do not edit by hand. */\n\
-         /* Regenerated by scripts/check-abi-version.sh; drift is a CI failure. */\n\
+        "/* GENERATED by `cargo xtask bindings`. Do not edit by hand. */\n\
          #ifndef WASM_POSIX_ABI_CONSTANTS_H\n\
          #define WASM_POSIX_ABI_CONSTANTS_H\n\
          \n\
@@ -1360,7 +1247,7 @@ fn render_go_channel_constants() -> String {
 /// silently assign different request numbers.
 fn render_soundcard_header() -> String {
     let mut out = String::from(
-        "/* GENERATED by `cargo xtask dump-abi`. Do not edit by hand. */\n\
+        "/* GENERATED by `cargo xtask bindings`. Do not edit by hand. */\n\
          /* Kandelo-owned wasm32 OSS source ABI; independent of the host UAPI. */\n\
          #ifndef KANDELO_SYS_SOUNDCARD_H\n\
          #define KANDELO_SYS_SOUNDCARD_H\n\
@@ -1712,8 +1599,7 @@ pub(crate) fn render_ts_module() -> String {
     use shared::channel;
 
     let mut out = String::new();
-    out.push_str("/* GENERATED by `cargo xtask dump-abi`. Do not edit by hand. */\n");
-    out.push_str("/* Regenerated by scripts/check-abi-version.sh; drift is a CI failure. */\n\n");
+    out.push_str("/* GENERATED by `cargo xtask bindings`. Do not edit by hand. */\n\n");
 
     out.push_str(&format!(
         "export const ABI_VERSION = {} as const;\n",
@@ -6686,7 +6572,7 @@ fn render_clipboard_ts_bindings(out: &mut String) {
 fn render_clipboard_header() -> String {
     use shared::clipboard::*;
     let mut out = String::from(
-        "/* GENERATED by `cargo xtask dump-abi`. Do not edit by hand. */\n\
+        "/* GENERATED by `cargo xtask bindings`. Do not edit by hand. */\n\
          /* /dev/kandelo/clipboard: host clipboard text for a guest agent. */\n\
          /* Source of truth: crates/shared/src/lib.rs, module `clipboard`. */\n\
          #ifndef KANDELO_CLIPBOARD_H\n\
@@ -6748,7 +6634,7 @@ fn render_clipboard_header() -> String {
 fn render_kgpu_stream_header() -> String {
     use kgpu_stream::*;
     let mut out = String::from(
-        "/* GENERATED by `cargo xtask dump-abi`. Do not edit by hand. */\n\
+        "/* GENERATED by `cargo xtask bindings`. Do not edit by hand. */\n\
          /* kgpu command stream: records a guest GL driver submits to the GPU executor. */\n\
          /* Source of truth: crates/kgpu-stream/src/lib.rs. All fields little-endian. */\n\
          #ifndef KANDELO_KGPU_STREAM_H\n\
@@ -10949,21 +10835,6 @@ where
 
 #[cfg(test)]
 mod tests {
-
-    #[test]
-    fn kgpu_stream_header_is_current() {
-        // The committed header is what `dump-abi` derives from
-        // crates/kgpu-stream; `--check` needs a built kernel, so this
-        // catches a stale header without one.
-        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../crates/kgpu-stream/include/kandelo/kgpu_stream.h");
-        let committed = std::fs::read_to_string(&path).expect("the committed header");
-        assert!(
-            committed == super::render_kgpu_stream_header(),
-            "{} is stale: run cargo xtask dump-abi",
-            path.display()
-        );
-    }
 
     #[test]
     fn host_env_imports_generate_one_link_allowance() {

@@ -35406,7 +35406,7 @@ libs = ["lib/libF3b.a"]
             }
         }
         // Ignored build outputs that packages take as inputs.
-        crate::host_bindings::generate(&tmp).expect("generate the host constants");
+        crate::bindings::generate(&tmp).expect("generate the headers and host constants");
         tmp
     }
 

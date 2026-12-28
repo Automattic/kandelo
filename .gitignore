@@ -80,12 +80,32 @@ test-results/
 # tracked; browser demos and the VFS image builder consume the generated copy.
 /images/vfs/products/generated/
 
-# The host's TypeScript constants, written from the Rust definitions by
-# `xtask host-bindings`. The host's build, test and Vite configs run it when a
-# source changes (host/scripts/ensure-bindings.mjs), and so does every
-# `xtask local-build`. The reviewed ABI record is abi/snapshot.json.
+# The host's TypeScript constants and the C headers that hold ABI constants,
+# written from the Rust definitions by `xtask bindings`. The host's build, test
+# and Vite configs and the libc build run it when a source changes
+# (host/scripts/ensure-bindings.mjs), and so does every `xtask local-build`.
+# The reviewed ABI record is abi/snapshot.json.
+/crates/kgpu-stream/include/kandelo/kgpu_stream.h
+/crates/shared-memory-instrument/helpers/group-layout.h
 /host/src/generated/abi.ts
 /host/src/generated/program-extensions.ts
+/libc/glue/abi_constants.h
+/libc/glue/kandelo-loader-wire.h
+/libc/glue/kandelo-stat-cache.h
+/libc/glue/kandelo-syscall-submit.h
+/libc/musl-overlay/include/bits/kandelo_channel_asm.h
+/libc/musl-overlay/include/bits/kandelo_channel_scalars.h
+/libc/musl-overlay/include/bits/kandelo_limits.h
+/libc/musl-overlay/include/bits/kandelo_process_layouts.h
+/libc/musl-overlay/include/bits/kandelo_psync.h
+/libc/musl-overlay/include/bits/kandelo_stack_fault.h
+/libc/musl-overlay/include/bits/kandelo_syscall_marshal.h
+/libc/musl-overlay/include/bits/kandelo_thread_syscalls.h
+/libc/musl-overlay/include/kandelo/clipboard.h
+/libc/musl-overlay/include/kandelo/kgpu_v2.h
+/libc/musl-overlay/include/kandelo/memgroup.h
+/libc/musl-overlay/include/sys/soundcard.h
+/libc/musl-overlay/src/process/wasm32posix/spawn_contract.h
 /host/.bindings-stamp
 
 # The program package index is a projection of packages/registry/*/package.toml

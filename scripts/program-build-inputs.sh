@@ -25,10 +25,11 @@ program_build_input_hash() {
         esac
         inputs+=("$path")
     done < <(cd "$repo" && {
-        git ls-files -z -- programs examples benchmarks/programs crates/fork-instrument crates/kgpu-stream/include
+        git ls-files -z -- programs examples benchmarks/programs crates/fork-instrument
         git ls-files -z --others --exclude-standard -- programs examples benchmarks/programs
     })
     repo_input_hash "$repo" "${inputs[@]}" \
+        crates/kgpu-stream/include/kandelo/kgpu_stream.h \
         host/test/fixtures/fork-memory-clone.c \
         host/test/fixtures/host-tcp-service-client.c \
         host/test/fixtures/kms-cursor.c \

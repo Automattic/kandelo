@@ -171,7 +171,7 @@ mod discovery {
                 &dir,
                 "libc",
                 "glue",
-                "abi_constants.h",
+                "channel_syscall.c",
             ])) {
                 return Some(dir);
             }
@@ -188,7 +188,7 @@ mod discovery {
             return Ok(root);
         }
         let sdk = sdk_root()?;
-        if exists(&crate::node_path::join(&[&sdk, "glue", "abi_constants.h"])) {
+        if exists(&crate::node_path::join(&[&sdk, "glue", "channel_syscall.c"])) {
             return Ok(sdk);
         }
         Ok(resolve(&sdk, ".."))
