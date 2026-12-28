@@ -42,4 +42,5 @@ commit      = "UNPUBLISHED"
 # Revision 18 links libraries whose function names exceed 64 MiB.
 # Revision 19 ships libkandelo-continuation.a and its header, for fibers.
 # Revision 20 lets the host decide how much memory a program may use.
-revision    = 20
+# Revision 21 links files with names the driver does not know.
+revision    = 21

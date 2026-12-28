@@ -1373,8 +1373,11 @@ honoured, and overflowing it raises `SIGSEGV` rather than growing or
 corrupting `.bss`. The 8 MiB default is the capacity Linux programs usually
 assume, not the mechanism that detects overflow. When more than one `-z stack-size=`
 operand is present, the SDK resolves them the same way `wasm-ld` itself does:
-the last occurrence wins, not the largest. The driver first asks
-pinned Clang for a `-###` job trace without injecting executable glue.
+the last occurrence wins, not the largest.
+
+The driver treats a file whose name it doesn't know as a link input, as other
+Unix compilers do, and follows `-x`. For a command with any input that could
+end in a link, the driver first asks pinned Clang for a `-###` job trace without injecting executable glue.
 Compiler-only traces, including `-fsyntax-only`, dependency generation, and
 analyzer jobs hidden in response files, continue without link preparation.
 Confirmed executable links get a

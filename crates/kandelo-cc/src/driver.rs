@@ -302,10 +302,16 @@ fn is_wasm_opt_job(args: &[String]) -> bool {
     is_wasm_opt_name(executable_name(args.first().map_or("", String::as_str)))
 }
 
+/// A job that makes an object: clang compiles with `-cc1` and assembles with
+/// `-cc1as`.
+fn is_compile_job(args: &[String]) -> bool {
+    args.get(1).is_some_and(|a| a == "-cc1" || a == "-cc1as")
+}
+
 fn is_expected_non_linker_job(args: &[String]) -> bool {
     // Wrapped LLVM installations may schedule Binaryen after wasm-ld. It is a
     // post-link transform, not a second or replacement linker job.
-    args.get(1).is_some_and(|a| a == "-cc1") || is_wasm_opt_job(args)
+    is_compile_job(args) || is_wasm_opt_job(args)
 }
 
 fn clang_trace_commands(
@@ -409,10 +415,7 @@ pub fn linker_args_from_clang_trace(trace: &str, linker_path: &str) -> Result<Op
     match matches.first() {
         Some(linker) => Ok(Some(linker[1..].to_vec())),
         None => {
-            if !jobs
-                .iter()
-                .any(|args| args.get(1).is_some_and(|a| a == "-cc1"))
-            {
+            if !jobs.iter().any(|args| is_compile_job(args)) {
                 return Err("clang -### emitted no compiler or pinned linker jobs".into());
             }
             Ok(None)
@@ -664,13 +667,6 @@ fn executable_thread_slot_define(user_args: &[String], arch: WasmArch) -> Result
     let parsed = parse_args(&filter_args(user_args, arch).filtered)?;
     let slots = infer_thread_slots(&parsed, user_args);
     Ok((slots != THREAD_SLOT_USE_HOST_DEFAULT).then(|| thread_slot_declaration_define(slots)))
-}
-
-fn is_assembly_input(arg: &str) -> bool {
-    !arg.starts_with('-')
-        && [".s", ".S", ".sx", ".asm"]
-            .iter()
-            .any(|ext| arg.ends_with(ext))
 }
 
 /// Would wasm-ld find the archive `file` in the caller's `-L` directories or
@@ -939,8 +935,7 @@ fn build_clang_args_internal(
     // The call-type facts plugin, for invocations that can run a compile job.
     // A link of objects only has none, and clang would warn that the -Xclang
     // flags went unused.
-    let assembly_only_inputs =
-        !has_source_files && parsed.other_args.iter().any(|a| is_assembly_input(a));
+    let assembly_only_inputs = !has_source_files && parsed.assembly_inputs;
     if !parsed.preprocess_only
         && !assembly_only_inputs
         && (has_source_files || parsed.compile_only || parsed.assembly_only || no_link)
@@ -1720,6 +1715,7 @@ pub fn default_link_optimization(
     let has = |test: &dyn Fn(&str) -> bool| user_args.iter().any(|arg| test(arg));
     let links_program = needs_linking(parsed)
         && parsed.source_files.is_empty()
+        && !parsed.other_inputs
         && !parsed.shared
         && !has(&|arg| matches!(arg, "-r" | "-Wl,-r" | "-Wl,--relocatable" | "-x" | "-"));
     let names_level = has(&|arg| arg.starts_with("-O"));
