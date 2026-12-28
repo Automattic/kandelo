@@ -23,6 +23,9 @@ const host = {
   // kernel backs this fixture, so give it an exchange attached to none (no
   // consumer) rather than omitting the method.
   getExchange: () => exchange,
+  // Shell asks for this while rendering, too.
+  subscribeProgramsOfOtherVersion: () => () => {},
+  getProgramsOfOtherVersion: () => false,
   attachPty: async (path: string) => {
     attachments.push(path);
     let session = sessions.get(path);
