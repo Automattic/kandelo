@@ -14,9 +14,9 @@ type TestableNodeKernelHost = {
   initialized: boolean;
   worker: { terminate: ReturnType<typeof vi.fn>; postMessage: ReturnType<typeof vi.fn> };
   pendingRequests: Map<number, unknown>;
-  exitResolvers: Map<number, unknown>;
-  unclaimedExitStatuses: Map<number, unknown>;
-  lazyDownloadListeners: Set<unknown>;
+  takeExit(pid: number, status: number): void;
+  exitOf(pid: number, startedAfter: number): Promise<number>;
+  handleSharedMessage(message: unknown, realm: number): boolean;
   request: ReturnType<typeof vi.fn>;
 };
 
@@ -26,6 +26,7 @@ function testableHost(
   host: NodeKernelHost;
   testable: TestableNodeKernelHost;
   terminate: ReturnType<typeof vi.fn>;
+  expectNothingKept: () => Promise<void>;
 } {
   const host = new NodeKernelHost({
     onHostDiagnostic: (diagnostic) => onDiagnostic(diagnostic.message),
@@ -36,10 +37,21 @@ function testableHost(
   testable.initialized = true;
   testable.worker = { terminate, postMessage: vi.fn() };
   testable.pendingRequests.set(1, { resolve: vi.fn(), reject: vi.fn() });
-  testable.exitResolvers.set(2, {});
-  testable.unclaimedExitStatuses.set(3, {});
-  testable.lazyDownloadListeners.add(() => {});
-  return { host, testable, terminate };
+  // One process that somebody waits for, and one that ended before that.
+  const exited = vi.fn();
+  void testable.exitOf(2, 0).then(exited);
+  testable.takeExit(3, 0);
+  const heard = vi.fn();
+  host.subscribeLazyDownloads(heard);
+  const expectNothingKept = async () => {
+    expect(testable.pendingRequests.size).toBe(0);
+    testable.takeExit(2, 0);
+    testable.handleSharedMessage({ type: "lazy_download", event: {} }, 0);
+    expect(await Promise.race([testable.exitOf(3, 0), Promise.resolve("forgotten")])).toBe("forgotten");
+    expect(exited).not.toHaveBeenCalled();
+    expect(heard).not.toHaveBeenCalled();
+  };
+  return { host, testable, terminate, expectNothingKept };
 }
 
 describe("kernel host destroy containment boundary", () => {
@@ -158,7 +170,7 @@ describe("kernel host destroy containment boundary", () => {
 
   it("terminates the Node worker realm after incomplete graceful detach", async () => {
     const diagnostics: string[] = [];
-    const { host, testable, terminate } = testableHost((message) => {
+    const { host, testable, terminate, expectNothingKept } = testableHost((message) => {
       diagnostics.push(message);
     });
     testable.request = vi.fn(async () => ({
@@ -168,10 +180,7 @@ describe("kernel host destroy containment boundary", () => {
     await host.destroy();
 
     expect(terminate).toHaveBeenCalledOnce();
-    expect(testable.pendingRequests.size).toBe(0);
-    expect(testable.exitResolvers.size).toBe(0);
-    expect(testable.unclaimedExitStatuses.size).toBe(0);
-    expect(testable.lazyDownloadListeners.size).toBe(0);
+    await expectNothingKept();
     expect(diagnostics).toEqual([
       expect.stringContaining("incomplete graceful generation detach"),
     ]);
@@ -221,7 +230,7 @@ describe("kernel host destroy containment boundary", () => {
 
   it("clears Node aliases and reports a worker termination failure", async () => {
     const diagnostics: string[] = [];
-    const { host, testable, terminate } = testableHost((message) => {
+    const { host, testable, terminate, expectNothingKept } = testableHost((message) => {
       diagnostics.push(message);
     });
     terminate.mockRejectedValue(new Error("injected terminate failure"));
@@ -231,9 +240,7 @@ describe("kernel host destroy containment boundary", () => {
 
     await host.destroy();
 
-    expect(testable.pendingRequests.size).toBe(0);
-    expect(testable.exitResolvers.size).toBe(0);
-    expect(testable.unclaimedExitStatuses.size).toBe(0);
+    await expectNothingKept();
     expect(diagnostics).toEqual([
       expect.stringContaining(
         "kernel-worker realm termination failed: injected terminate failure",

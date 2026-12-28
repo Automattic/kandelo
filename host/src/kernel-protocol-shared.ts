@@ -14,16 +14,20 @@
  * `browser-kernel-host.ts` uses it for `releaseProcessFramebuffer` and
  * framebuffer generation comparison, and Node has no framebuffer. Merging
  * those would either invent a field for one host or drop one from the other.
- *
- * `HttpRequestMessage` is byte-identical apart from inline doc comments and is
- * left alone for now: choosing whose comments survive is a judgement call, not
- * a mechanical merge.
  */
 import type { HttpRequest, HttpResponse } from "./networking/in-kernel-http";
 import type { DiskStorage } from "./vfs/disk-files";
 import type { LazyDownloadEvent } from "./vfs/lazy-download-event";
 import type { GpuDeviceState } from "./kgpu/kgpu-host";
 import type { RemoteSegmentPeer, SegmentPort } from "./networking/remote-segment-port";
+
+import type {
+  ExchangeNotificationsMessage, ExchangeRangeMessage, ExchangeRangeRequestMessage, ExchangeRequestMessage,
+} from "./exchange-host";
+import type { HostDiagnosticMessage } from "./host-diagnostic";
+import type { MachineAnswerMessage, MachineRequestMessage } from "./machine-request";
+import type { SharedPortMessage } from "./networking/host-tcp-service";
+import type { VfsChangeEvent } from "./vfs/types";
 
 export type { HttpRequest, HttpResponse };
 
@@ -363,3 +367,161 @@ export interface ProcessGenerationEventMessage {
   type: "process_generation_event";
   event: import("./process-generation-observation").ProcessGenerationEventData;
 }
+
+/** Read, cancel or release one worker-owned command family. */
+export interface OwnedJobMessage {
+  type: "read_owned_job" | "cancel_owned_job" | "release_owned_job";
+  requestId: number;
+  jobId: string;
+  offset?: number;
+  limit?: number;
+}
+
+/** Report the display size (device pixels) of a CRTC's canvas element.
+ *  Consumed by the vblank pump's `webgl2-scanout` presenter, which sizes
+ *  the drawing buffer to match and GPU-scales the scanout texture into
+ *  it. Typically fed from a main-thread ResizeObserver. */
+export interface KmsSetDisplaySizeMessage {
+  type: "kms_set_display_size";
+  crtcId: number;
+  width: number;
+  height: number;
+  /** The display's physical size in millimetres, when the embedder knows
+   *  it; the kernel reports it on the DRM connector (mm_width/mm_height). */
+  physicalMm?: { width: number; height: number };
+  /** Present when the size is a reference grid rather than device pixels
+   *  (`CentralizedKernelWorker.setKmsDisplaySize`). */
+  grid?: { maximum?: { width: number; height: number } };
+  /** Answered with the kernel's `KmsDisplayReportResult` (or undefined). */
+  requestId: number;
+}
+
+/** Events at the host's keyboard and pointer, as `input/host-input.ts` encodes them. */
+export interface InputReportMessage {
+  type: "input_report";
+  records: Uint8Array;
+}
+
+/**
+ * Offer host clipboard text to the guest's clipboard agent through
+ * `/dev/kandelo/clipboard`. Answered with a `ClipboardOfferResult` once the
+ * agent installs it, or with the reason it could not.
+ */
+export interface ClipboardOfferMessage {
+  type: "clipboard_offer";
+  requestId: number;
+  /** UTF-8, line endings already normalized (`encodeClipboardText`). */
+  text: Uint8Array;
+  timeoutMs?: number;
+}
+
+/**
+ * Copy-out: answer with the next desktop selection the guest's clipboard
+ * agent reports (a `GuestClipboardResult`). Sent before the copy chord.
+ */
+export interface ClipboardGuestWaitMessage {
+  type: "clipboard_guest_wait";
+  requestId: number;
+  timeoutMs?: number;
+}
+
+export interface WatchVfsChangesMessage {
+  type: "watch_vfs_changes"; prefix: string; enabled: boolean;
+}
+
+/** A path under a watched prefix changed in the worker-owned VFS. */
+export interface VfsChangeMessage {
+  type: "vfs_change";
+  event: VfsChangeEvent;
+}
+
+/** Which teardown step `performDestroy` is in. */
+export type DestroyPhase = "draining" | "terminating";
+
+/**
+ * Cumulative teardown progress. Counts processes, not bytes.
+ *
+ * `total` is a lower bound while `totalProvisional` is true: the drain phase
+ * knows only the processes it woke, and the terminate phase adds stragglers it
+ * discovers afterwards. `completed` never resets between phases.
+ */
+export interface DestroyProgressEvent {
+  phase: DestroyPhase;
+  completed: number;
+  total: number;
+  totalProvisional: boolean;
+}
+
+export interface DestroyProgressMessage {
+  type: "destroy_progress";
+  event: DestroyProgressEvent;
+}
+
+export interface UnlinkVfsFileMessage {
+  type: "unlink_vfs_file";
+  requestId: number;
+  path: string;
+}
+
+/** What a page or an embedder can ask of a machine on either host. */
+export type SharedToWorker =
+  | ExchangeRequestMessage
+  | MachineRequestMessage
+  | ExchangeRangeMessage
+  | AttachRemotePeerMessage
+  | RemoteNetworkSnapshotMessage
+  | RemoteNetworkHostMessage
+  | RemoteNetworkJoinMessage
+  | RemoteNetworkLeaveMessage
+  | GuestTcpConnectMessage
+  | HostTcpServiceAddMessage
+  | WhenListeningMessage
+  | SharedPortMessage
+  | NetGatewayModuleMessage
+  | OwnedJobMessage
+  | TerminateProcessMessage
+  | PrepareVfsDirectoryMessage
+  | WriteVfsFileMessage
+  | UnlinkVfsFileMessage
+  | ExportRootfsImageMessage
+  | ClipboardOfferMessage
+  | ClipboardGuestWaitMessage
+  | AppendStdinDataMessage
+  | SetStdinDataMessage
+  | PtyWriteMessage
+  | PtyResizeMessage
+  | SignalProcessMessage
+  | DestroyMessage
+  | GetForkCountRequestMessage
+  | GetKernelMemoryPagesRequestMessage
+  | GetMemoryGroupUsageRequestMessage
+  | GetStorageMetadataMemoryUsageRequestMessage
+  | GetWasmModuleCacheStatsRequestMessage
+  | RestartGpuRequestMessage
+  | GetGpuStatusRequestMessage
+  | GetDirectSyscallCountsRequestMessage
+  | InputReportMessage
+  | EnumProcsRequestMessage
+  | ReadProcMapsRequestMessage
+  | SetSyscallTraceMessage
+  | DrainSyscallTraceMessage
+  | WatchVfsChangesMessage
+  | HttpRequestMessage
+  | KmsAttachStatsMessage
+  | KmsSetDisplaySizeMessage;
+
+/** What both hosts do the same with: `MachineHost.handleSharedMessage`. */
+export type SharedToOwner =
+  | SharedPortMessage
+  | ExchangeRangeRequestMessage
+  | ExchangeNotificationsMessage
+  | ResponseMessage
+  | MachineAnswerMessage
+  | ProcessGenerationEventMessage
+  | ProcEventMessage
+  | HostDiagnosticMessage
+  | GpuDeviceStateMessage
+  | LazyDownloadMessage
+  | DiskStorageMessage
+  | DestroyProgressMessage
+  | VfsChangeMessage;

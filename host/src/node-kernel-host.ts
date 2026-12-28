@@ -1,29 +1,10 @@
 import { formatErrorSummary } from "./host-diagnostic";
-import type { LinuxService } from "./linux/broker";
-import type { LinuxOptions } from "./linux/engine";
 import { startLinuxWorkerService } from "./linux/worker-service";
-import { validateMemoryGroupUsageList, type MemoryGroupUsage } from './memory-group-usage';
-import type { MemoryGroupLaunch, MemoryGroupMachineOptions } from './memory-group-launch';
-import { deliverProcessGenerationEvent, type ProcessGenerationEvent } from "./process-generation-observation";
+import type { MemoryGroupLaunch } from './memory-group-launch';
 export type { ProcessGenerationEvent } from "./process-generation-observation";
 import { DEFAULT_KERNEL_MAX_PAGES } from "./constants";
-import { ExchangeController, exchangeByteLimit } from "./exchange-controller";
-import {
-  HostTcpServiceEndpoint,
-  parseHostTcpServiceAddress,
-  validHostTcpServicePort,
-  type HostTcpConnection,
-  embedderConnection,
-  SharedPorts,
-  type GuestTcpConnection,
-  type HostTcpService,
-} from "./networking/host-tcp-service";
-import type { RemoteSegmentInit, RemoteSegmentPeer } from "./networking/remote-segment-port";
-import type { RemoteSessionSnapshot } from "./networking/session-links";
-import { assertVfsWatchPrefix, MAX_VFS_WATCH_PREFIXES, vfsPathIsWithin } from "./vfs/vfs";
-import { MachineHost } from "./machine-host";
-import { validateStorageMemoryUsage, type StorageMemoryUsage } from "./vfs/storage-memory-budget";
-import type { VfsChangeEvent } from "./vfs/types";
+import { exchangeByteLimit } from "./exchange-controller";
+import { MachineHost, type MachineHostOptions } from "./machine-host";
 /**
  * NodeKernelHost — Main-thread proxy that communicates with a dedicated
  * kernel worker_thread via messages. The kernel worker owns the Wasm
@@ -40,10 +21,6 @@ import type { VfsChangeEvent } from "./vfs/types";
  */
 import type { ImageBuildDeterminism, MachineUsage } from "./types";
 import { isImageIntegrity, type ImageIntegrity } from "./vfs/image-integrity";
-import type { WasmModuleCacheStats } from "./wasm-module-cache";
-import type { GpuDeviceState, KgpuHostStatus } from "./kgpu/kgpu-host";
-import type { DirectSyscallCount } from "./kernel-protocol-shared";
-import type { KmsDisplayGrid, KmsDisplayReportResult } from "./kernel";
 import { existsSync, readFileSync } from "node:fs";
 import { availableParallelism } from "node:os";
 import { join, dirname, isAbsolute } from "node:path";
@@ -63,17 +40,11 @@ import type {
   HostDiagnostic,
   MainToKernelMessage,
   KernelToMainMessage,
-  DestroyProgressEvent,
 } from "./node-kernel-protocol";
-import type { OwnedJobRead } from "./owned-jobs";
 import { createOwnedJobLifetime } from "./owned-job-lifetime";
-import type { ProcessSnapshot, SyscallTraceEvent } from "./kernel-worker";
 import type { HttpRequest, HttpResponse } from "./networking/in-kernel-http";
-import type { DiskStorage } from "./vfs/disk-files";
-import type { LazyDownloadEvent } from "./vfs/lazy-download-event";
 import { compiledWorkerEntryIsCurrent } from "./compiled-worker-entry";
 import { nodeCompiledWorkerExecArgv } from "./worker-adapter";
-import { createDestroyProgressFanout } from "./destroy-progress-fanout";
 import {
   copyClosedLazyAssets,
   type ClosedLazyAsset,
@@ -86,16 +57,8 @@ import {
 } from "./constants";
 import { projectGuestTree } from "./vfs/guest-tree-projection";
 import { awaitGracefulKernelRealmDestroyOutcome, PERSISTENT_KERNEL_REALM_DESTROY_TIMEOUT_MS } from "./kernel-realm-destroy";
-import { FILE_MODES } from "./generated/abi";
-import {
-  encodeClipboardText,
-  type ClipboardOfferResult,
-  type GuestClipboardResult,
-} from "./clipboard";
 import type { NodeSessionSeedTree } from "./vfs/session-seed";
-import type { InputSource } from "./input/input-source";
 import { DESKTOP_MEMORY_PROFILE, selectKernelMaxPages, selectRootfsMetadataBytes, selectVfsFileReadBytes } from "./runtime-memory-profile";
-import type { ForkAddressSpaceCopy } from "./process-memory";
 import {
   SdkToolDelegationService,
   type SdkToolDelegationOptions,
@@ -117,15 +80,7 @@ const DEFAULT_SSL_ENV = [
   "SSL_CERT_DIR=/etc/ssl/certs",
 ] as const;
 
-export interface NodeKernelHostOptions {
-  /**
-   * The machine's memory-group budget: how many bytes all groups together
-   * may reserve, and how many groups may exist. The kernel creates groups,
-   * sizes them and decides who is a member; the embedder only provisions
-   * this total, the way a virtual machine is given its RAM size. Defaults
-   * to the desktop memory profile's budget.
-   */
-  memoryGroups?: MemoryGroupMachineOptions;
+export interface NodeKernelHostOptions extends MachineHostOptions {
   /**
    * A module URL whose `createWebGL2Context()` returns `{ gl, canvas }`: the
    * WebGL 2 renderer of the kgpu GPU worker. Node has no WebGL 2 of its own,
@@ -133,56 +88,12 @@ export interface NodeKernelHostOptions {
    * answers ENODEV.
    */
   kgpuWebGL2Factory?: string;
-  /**
-   * Every machine is a kgpu display machine (the Rust GPU switch): KMS
-   * presents through the GPU worker's presenter. This port, if given,
-   * receives the presenter's frames (Task 8b) for an
-   * `attachKgpuDisplaySink`; without it each frame is acknowledged as soon
-   * as it is drawn.
-   */
-  displayPort?: MessagePort;
-  /** Worker-owned remote UDP segment; a joiner transfers its native peer port. */
-  remoteNetwork?: RemoteSegmentInit;
   /** Keep `/` on a disk of its own, in files whose names begin with this absolute path. */
   experimentalResizablePersistencePath?: string;
   requireExistingRootfsPersistence?: boolean;
-  /** Maximum concurrent workers (default: 4) */
-  maxWorkers?: number;
   /** Maximum wasm memory pages per process (default: 16384 = 1GB). Initial
    *  memory is smaller and grows on demand up to this cap. */
   maxPages?: number;
-  kernelMaxPages?: number;
-  rootfsMetadataBytes?: number;
-  maxVfsFileReadBytes?: number;
-  /**
-   * Allocation-admission budget sampled from simultaneously live process
-   * address spaces before each new allocation.
-   *
-   * A running guest can grow its own memory without a JavaScript callback, so
-   * aggregate growth may cross this value until the next allocation observes
-   * it. `maxPages` remains the hard per-process growth cap.
-   *
-   * Retired generations are never reused and pass through a separate short,
-   * admission-threshold window before new churn proceeds.
-   */
-  maxProcessMemoryBytes?: number;
-  /**
-   * How fork copies a parent's address space (default `"sparse"`).
-   * `"sparse"` skips pages that are all zero in the parent, so a large,
-   * mostly empty child commits much less memory; fork is somewhat slower.
-   * `"dense"` writes every byte: faster fork, more committed memory. Both
-   * give the child identical bytes. See `ForkAddressSpaceCopy`.
-   */
-  forkCopy?: ForkAddressSpaceCopy;
-  /**
-   * Run eligible syscalls in each process and pthread Worker's own kernel
-   * instance (docs/in-thread-kernel.md). Default true; false sends every
-   * syscall through the kernel Worker. `KANDELO_DIRECT_SYSCALLS=0` also
-   * turns it off.
-   */
-  directSyscalls?: boolean;
-  /** Host default pthread slots when a wasm binary declares -1 (default: 16). */
-  defaultThreadSlots?: number;
   /** Size of the data buffer for syscall data transfer (default: 65536).
    *  Increase for programs that do large pwrite() calls (e.g. InnoDB). */
   dataBufferSize?: number;
@@ -244,25 +155,8 @@ export interface NodeKernelHostOptions {
   onStdout?: (pid: number, data: Uint8Array) => void;
   /** Called when a process writes to stderr */
   onStderr?: (pid: number, data: Uint8Array) => void;
-  /** Called for host-runtime diagnostics that are not guest stderr. */
-  onHostDiagnostic?: (diagnostic: HostDiagnostic) => void;
-  /**
-   * The kgpu device's state after a reset (Rust GPU slice 6 ruling H9).
-   * Mirrors `BrowserKernelOptions.onGpuDeviceState`.
-   */
-  onGpuDeviceState?: (state: GpuDeviceState) => void;
-  /** Called as lazy VFS files or trees are fetched on demand. */
-  onLazyDownload?: (event: LazyDownloadEvent) => void;
   /** Called when a process writes PTY output */
   onPtyOutput?: (pid: number, data: Uint8Array) => void;
-  /** Called when a process is spawned, execs a new program, or exits.
-   *  Used by Inspector-style UIs to refresh their process table without
-   *  polling. Kernel-internal fork and posix_spawn events carry `ppid`;
-   *  the synthetic root spawn does not. */
-  onProcessEvent?: (event: { kind: "spawn" | "exec" | "exit"; pid: number; ppid?: number; exitStatus?: number }) => void;
-  /** Selected at normal init; install before boot/spawn. Scalar retirement
-   * observation only, not native Worker closure or GC. */
-  onProcessGenerationEvent?: (event: ProcessGenerationEvent) => void;
   /**
    * Opt in to mount-based VFS for this kernel boot.
    *
@@ -280,16 +174,6 @@ export interface NodeKernelHostOptions {
    *     to a VFS-only world yet.
    */
   rootfsImage?: "default" | ArrayBuffer | Uint8Array;
-  /**
-   * Kandelo exchange: whether the platform may start the image's agent
-   * (`/usr/libexec/kandelo/exchange-agent`) when a batch needs a consumer.
-   * `"on-demand"` (the default) or `"off"`, fixed for the machine's
-   * lifetime. Embedder code only: never derived from a boot descriptor,
-   * shared URL, or image file.
-   */
-  exchange?: { activation?: "on-demand" | "off" };
-  /** Enable the guest-local linux-run service. No Linux instance starts until use. */
-  linux?: boolean | LinuxOptions;
   /**
    * Run the listed guest SDK programs (compiler, linker, archiver, symbol
    * lister) as the build machine's native SDK tool when every path they use
@@ -396,6 +280,7 @@ export interface SpawnOptions {
 }
 
 export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
+  protected readonly hostName = "NodeKernelHost";
   private worker!: NodeThreadWorker;
   /**
    * The Worker supervisor, the kernel Worker's sibling: it owns every
@@ -406,40 +291,10 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
   private supervisor: NodeThreadWorker | null = null;
   /** Monotonic within this host instance; distinct from per-realm image IDs. */
   private processGenerationRealm = 0;
-  private ownedJobLifetime = createOwnedJobLifetime(true);
-  private persistenceShutdownFailure: string | null = null;
-  private linuxService?: Promise<LinuxService>;
   private sdkToolDelegation?: Promise<SdkToolDelegationService>;
-  private exitResolvers = new Map<number, {
-    resolve: (status: number) => void;
-    reject: (error: Error) => void;
-  }>();
   private kernelWorkerExitExpected = false;
   private workerTermination: Promise<number> | null = null;
-  private unclaimedExitStatuses = new Map<number, { status: number; sequence: number }>();
-  private exitSequence = 0;
-  /** The connections to servers in the machine. */
-  private readonly guestConnections = new SharedPorts((message, transfer) => {
-    if (this.kernelFatalError === null) this.worker.postMessage(message, transfer);
-  });
-  /**
-   * Kandelo exchange: offer files to the guest and receive what it
-   * publishes. The same interface on Node.js and in the browser.
-   */
-  readonly exchange: ExchangeController = new ExchangeController({
-    request: (request) => {
-      const requestId = this.nextRequestId++;
-      return this.request(requestId, { type: "exchange_request", requestId, request });
-    },
-    // ArrayBuffers are transferable under both the DOM and worker_threads types.
-    sendRange: (message, transfer) => this.sendToWorker(message, transfer as unknown as Parameters<NodeKernelHost["sendToWorker"]>[1]),
-  });
-  private options: NodeKernelHostOptions;
-  private lazyDownloadListeners = new Set<(event: LazyDownloadEvent) => void>();
-  private diskStorage: DiskStorage = "enough";
-  private diskStorageListeners = new Set<(left: DiskStorage) => void>();
-  private destroyProgress = createDestroyProgressFanout();
-  private vfsChangeListeners = new Map<string, Set<(event: VfsChangeEvent) => void>>();
+  protected options: NodeKernelHostOptions;
 
   constructor(options?: NodeKernelHostOptions) {
     super();
@@ -794,17 +649,15 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
     argv: string[],
     options?: SpawnOptions,
   ): Promise<{ pid: number; exit: Promise<number> }> {
-    const requestId = this.nextRequestId++;
     const spawnStartedBeforeExitSequence = this.exitSequence;
     const stdin =
       options?.stdin ??
       (!options?.pty && !options?.onStarted ? new Uint8Array() : undefined);
 
-    const pid = await this.request(requestId, {
+    const pid = await this.ask({
       type: "spawn",
       ownedJob: options?.ownedJob,
       ...(options?.memoryGroup === undefined ? {} : { memoryGroup: options.memoryGroup }),
-      requestId,
       ...program,
       // Avoid forwarding externally compiled WebAssembly.Module objects through
       // the main thread -> kernel worker -> process worker chain. Reusing that
@@ -825,28 +678,7 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
       maxAddr: options?.maxAddr,
     }) as number;
 
-    const unclaimedExitStatus = this.unclaimedExitStatuses.get(pid);
-    if (
-      unclaimedExitStatus !== undefined &&
-      unclaimedExitStatus.sequence > spawnStartedBeforeExitSequence
-    ) {
-      this.unclaimedExitStatuses.delete(pid);
-    } else if (unclaimedExitStatus !== undefined) {
-      // Defensively discard a stale unclaimed exit for this numeric identity.
-      // The current kernel never reuses task IDs, so a nonmatching sequence is
-      // host bookkeeping from an obsolete generation, not this spawn's exit.
-      this.unclaimedExitStatuses.delete(pid);
-    }
-    const exit = unclaimedExitStatus !== undefined &&
-      unclaimedExitStatus.sequence > spawnStartedBeforeExitSequence
-      ? Promise.resolve(unclaimedExitStatus.status)
-      : new Promise<number>((resolve, reject) => {
-          if (this.kernelFatalError !== null) {
-            reject(this.kernelFatalError);
-            return;
-          }
-          this.exitResolvers.set(pid, { resolve, reject });
-        });
+    const exit = this.exitOf(pid, spawnStartedBeforeExitSequence);
 
     this.options.onProcessEvent?.({ kind: "spawn", pid });
 
@@ -856,363 +688,6 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
     }
 
     return { pid, exit };
-  }
-
-  /** Append data to a process's stdin buffer (process sees more data, no EOF) */
-  appendStdinData(pid: number, data: Uint8Array): void {
-    this.sendToWorker({ type: "append_stdin_data", pid, data });
-  }
-
-  /** Set a process's stdin data (complete buffer with implicit EOF) */
-  setStdinData(pid: number, data: Uint8Array): void {
-    this.sendToWorker({ type: "set_stdin_data", pid, data });
-  }
-
-  /** Write data to the PTY master for a process */
-  ptyWrite(pid: number, data: Uint8Array): void {
-    this.sendToWorker({ type: "pty_write", pid, data });
-  }
-
-  /** Resize the PTY for a process */
-  ptyResize(pid: number, rows: number, cols: number): void {
-    this.sendToWorker({ type: "pty_resize", pid, rows, cols });
-  }
-
-  /**
-   * Report the display a CRTC is shown on. Mirrors
-   * `BrowserKernel.kmsSetDisplaySize`: the kernel derives the connector's
-   * PREFERRED mode (so mode-picking clients see it) and, when an
-   * OffscreenCanvas polyfill provides a real canvas, the `webgl2-scanout`
-   * presenter draws at the resolved display size.
-   */
-  kmsSetDisplaySize(
-    crtcId: number,
-    width: number,
-    height: number,
-    physicalMm?: { width: number; height: number },
-    grid?: KmsDisplayGrid,
-  ): Promise<KmsDisplayReportResult | undefined> {
-    const requestId = this.nextRequestId++;
-    return this.request(requestId, {
-      type: "kms_set_display_size", crtcId, width, height, physicalMm, grid, requestId,
-    });
-  }
-
-  /**
-   * Register a stats SAB for KMS CRTC `crtcId` without binding a
-   * scanout canvas. The worker still writes `commit_count` and
-   * `last_frame_us` into slots 5/6 each vblank tick.
-   */
-  kmsAttachStats(crtcId: number, stats: SharedArrayBuffer): void {
-    this.sendToWorker({ type: "kms_attach_stats", crtcId, stats });
-  }
-
-  /** Pass events at the host's keyboard and pointer to the kernel
-   *  (`input/host-input.ts`). */
-  reportInput(records: Uint8Array): void {
-    this.sendToWorker({ type: "input_report", records });
-  }
-
-  private attachedInputSource: InputSource | null = null;
-
-  /** Let `source` feed this machine, in place of the one before. */
-  attachInputSource(source: InputSource): void {
-    this.attachedInputSource?.stop();
-    this.attachedInputSource = source;
-    source.start((records) => this.reportInput(records));
-  }
-
-  /**
-   * Send an HTTP request to a server running inside the kernel and return
-   * the parsed response. Bypasses real TCP by using the kernel's injected
-   * connection path directly. Prototype API.
-   *
-   * With `options.hostname`, use this machine's Kandelo session TCP network
-   * instead. External physical-host destinations are not accepted by that path.
-   *
-   * The in-kernel server must already be listening on `port`. Each call
-   * opens a fresh injected connection.
-   */
-  async fetchInKernel(
-    port: number,
-    request: HttpRequest,
-    options?: { timeoutMs?: number; maxResponseBytes?: number; hostname?: string },
-  ): Promise<HttpResponse> {
-    const requestId = this.nextRequestId++;
-    return this.request(requestId, {
-      type: "http_request",
-      requestId,
-      port,
-      request,
-      timeoutMs: options?.timeoutMs,
-      maxResponseBytes: options?.maxResponseBytes,
-      hostname: options?.hostname,
-    }) as Promise<HttpResponse>;
-  }
-
-  /**
-   * Read the kernel's per-process fork counter. Used by the spawn
-   * regression tests to assert a SYS_SPAWN call didn't fall back to
-   * fork — `getForkCount(parent)` should return the same value before
-   * and after a `posix_spawn`.
-   *
-   * Returns `u64::MAX` (as `bigint`) if the pid does not exist; callers
-   * should compare against an explicit before-value.
-   */
-  async getForkCount(pid: number): Promise<bigint> {
-    const requestId = this.nextRequestId++;
-    const result = await this.request(requestId, {
-      type: "get_fork_count",
-      requestId,
-      pid,
-    });
-    return typeof result === "bigint" ? result : BigInt(result as number);
-  }
-
-  /**
-   * Return the kernel Wasm instance's current size in 64 KiB pages.
-   * This is kernel allocator telemetry, not guest process memory.
-   */
-  async getKernelMemoryPages(): Promise<number> {
-    const requestId = this.nextRequestId++;
-    const result = await this.request(requestId, {
-      type: "get_kernel_memory_pages",
-      requestId,
-    });
-    if (!Number.isSafeInteger(result) || result < 0) {
-      throw new Error(`kernel worker returned an invalid memory-page count: ${String(result)}`);
-    }
-    return result;
-  }
-
-  /** Read independent admission/backing counters for this machine's opted-in
-   * group. Null means no group has been created; this never reserves memory.
-   * Physical extent is capacity, not resident memory or per-process usage.
-   * Rejects with EAGAIN if the guest allocator is busy; callers may retry. */
-  /** One copied record per live memory group, in the kernel's id order, or
-   * an empty list. A read creates nothing. */
-  async getMemoryGroupUsage(): Promise<readonly MemoryGroupUsage[]> {
-    const requestId = this.nextRequestId++;
-    return validateMemoryGroupUsageList(await this.request(requestId, {
-      type: "get_memory_group_usage", requestId,
-    }));
-  }
-
-  async getStorageMetadataMemoryUsage(): Promise<StorageMemoryUsage> {
-    const requestId = this.nextRequestId++;
-    return validateStorageMemoryUsage(await this.request(requestId, {
-      type: "get_storage_metadata_memory_usage", requestId,
-    }));
-  }
-
-  /**
-   * Counters of the kernel worker's content-addressed compiled-module cache:
-   * compilations, reuse, digest cost, and what the retention window holds.
-   * Diagnostics only. Mirrors `BrowserKernel.getWasmModuleCacheStats`.
-   */
-  async getWasmModuleCacheStats(): Promise<WasmModuleCacheStats> {
-    const requestId = this.nextRequestId++;
-    return await this.request(requestId, {
-      type: "get_wasm_module_cache_stats",
-      requestId,
-    }) as WasmModuleCacheStats;
-  }
-
-  /**
-   * Start a new kgpu GPU worker after a device reset, and set the renderer
-   * again once it is ready. The kernel restarts the device by itself after
-   * a reset unless its restart limit (three resets in 60 s) was reached;
-   * this is the manual restart after that. Nothing without a renderer.
-   * Mirrors `BrowserKernel.restartGpu`.
-   */
-  async restartGpu(): Promise<void> {
-    const requestId = this.nextRequestId++;
-    await this.request(requestId, { type: "restart_gpu", requestId });
-  }
-
-  /**
-   * The kernel worker's kgpu GPU host counters: its state, how many GPU
-   * workers it started and how many device resets it made; `null` on a
-   * machine without one. Inspection only. Mirrors
-   * `BrowserKernel.getGpuStatus`.
-   */
-  async getGpuStatus(): Promise<KgpuHostStatus | null> {
-    const requestId = this.nextRequestId++;
-    return await this.request(requestId, { type: "get_gpu_status", requestId }) as KgpuHostStatus | null;
-  }
-
-  /**
-   * The in-thread kernel's per-syscall counters: for each syscall offered to
-   * it, calls served directly and calls sent back to the channel. `null`
-   * without a direct-entry kernel, or while the kernel is busy. Inspection
-   * only. Mirrors `BrowserKernel.getDirectSyscallCounts`.
-   */
-  async getDirectSyscallCounts(): Promise<DirectSyscallCount[] | null> {
-    const requestId = this.nextRequestId++;
-    return await this.request(requestId, { type: "get_direct_syscall_counts", requestId }) as DirectSyscallCount[] | null;
-  }
-
-  /**
-   * Deliver a POSIX signal to `pid`. Resolves false when the process is gone
-   * (ESRCH). Mirrors `BrowserKernel.signalProcess`: unlike `terminateProcess`
-   * this goes through the kernel's signal path, so disposition and exit
-   * cleanup apply.
-   */
-  async signalProcess(pid: number, signum: number): Promise<boolean> {
-    const requestId = this.nextRequestId++;
-    return await this.request(requestId, {
-      type: "signal_process",
-      requestId,
-      pid,
-      signum,
-    }) as boolean;
-  }
-
-  /**
-   * Snapshot the kernel's process table — one row per live process. Used
-   * by Kandelo's Inspector → Procs tab. Mirrors `BrowserKernel.enumProcs`.
-   */
-  async enumProcs(): Promise<ProcessSnapshot[]> {
-    const requestId = this.nextRequestId++;
-    const result = await this.request(requestId, {
-      type: "enum_procs",
-      requestId,
-    });
-    return (result as ProcessSnapshot[]) ?? [];
-  }
-
-  /**
-   * Read `/proc/[pid]/maps` for a foreign process. Returns the raw text
-   * (one line per mapping), `""` if the process has no mappings, or
-   * `null` if the pid is gone.
-   */
-  async readProcMaps(pid: number): Promise<string | null> {
-    const requestId = this.nextRequestId++;
-    const result = await this.request(requestId, {
-      type: "read_proc_maps",
-      requestId,
-      pid,
-    });
-    return (result as string | null) ?? null;
-  }
-
-  /**
-   * Subscribe to the kernel-worker's syscall trace. Returns an
-   * unsubscribe function. Mirrors `BrowserKernel.subscribeSyscalls`.
-   */
-  subscribeSyscalls(cb: (event: SyscallTraceEvent) => void): () => void {
-    if (this.kernelFatalError !== null) throw this.kernelFatalError;
-    if (!this.workerStarted || this.shuttingDown) {
-      throw new Error("kernel host is not accepting requests");
-    }
-    this.syscallListeners.add(cb);
-    if (this.syscallListeners.size === 1) {
-      this.sendToWorker({ type: "set_syscall_trace", enabled: true });
-      this.startSyscallPoll();
-    }
-    return () => {
-      if (!this.syscallListeners.delete(cb) || this.syscallListeners.size > 0) return;
-      this.stopSyscallPoll();
-      this.sendToWorker({ type: "set_syscall_trace", enabled: false });
-    };
-  }
-
-  private syscallListeners = new Set<(event: SyscallTraceEvent) => void>();
-  private syscallPollTimer: ReturnType<typeof setInterval> | null = null;
-
-  private startSyscallPoll(): void {
-    if (this.syscallPollTimer !== null) return;
-    this.syscallPollTimer = setInterval(() => {
-      void this.drainAndFanSyscalls();
-    }, 250);
-  }
-
-  private stopSyscallPoll(): void {
-    if (this.syscallPollTimer === null) return;
-    clearInterval(this.syscallPollTimer);
-    this.syscallPollTimer = null;
-  }
-
-  private async drainAndFanSyscalls(): Promise<void> {
-    if (this.syscallListeners.size === 0) return;
-    const requestId = this.nextRequestId++;
-    let events: SyscallTraceEvent[] = [];
-    try {
-      const result = await this.request(requestId, {
-        type: "drain_syscall_trace",
-        requestId,
-      });
-      events = (result as SyscallTraceEvent[]) ?? [];
-    } catch {
-      return;
-    }
-    for (const event of events) {
-      for (const cb of this.syscallListeners) {
-        try { cb(event); } catch { /* listener errors don't break the loop */ }
-      }
-    }
-  }
-
-  /** Terminate a specific process */
-  async terminateProcess(pid: number, status = -1): Promise<void> {
-    const requestId = this.nextRequestId++;
-    await this.request(requestId, {
-      type: "terminate_process",
-      requestId,
-      pid,
-      status,
-    });
-    const resolver = this.exitResolvers.get(pid);
-    this.exitResolvers.delete(pid);
-    resolver?.resolve(status);
-  }
-
-  /** Subscribe to worker-owned lazy VFS transport progress. */
-  subscribeLazyDownloads(cb: (event: LazyDownloadEvent) => void): () => void {
-    this.lazyDownloadListeners.add(cb);
-    return () => {
-      this.lazyDownloadListeners.delete(cb);
-    };
-  }
-
-  /** What is left of the room for this computer's disk, if it is a saved one. */
-  getDiskStorage(): DiskStorage {
-    return this.diskStorage;
-  }
-
-  onDiskStorageChange(listener: (left: DiskStorage) => void): () => void {
-    this.diskStorageListeners.add(listener);
-    return () => { this.diskStorageListeners.delete(listener); };
-  }
-
-  /** Subscribe to teardown progress while `destroy()` reaps processes. */
-  subscribeDestroyProgress(
-    cb: (event: DestroyProgressEvent) => void,
-  ): () => void {
-    return this.destroyProgress.subscribe(cb);
-  }
-
-  /**
-   * Subscribe to changes of paths under `prefix` in the worker-owned VFS. The
-   * worker forwards events only while a prefix is watched, so nothing crosses
-   * the worker boundary when nobody's listening.
-   */
-  subscribeVfsChanges(prefix: string, cb: (event: VfsChangeEvent) => void): () => void {
-    assertVfsWatchPrefix(prefix);
-    let listeners = this.vfsChangeListeners.get(prefix);
-    if (!listeners) {
-      if (this.vfsChangeListeners.size >= MAX_VFS_WATCH_PREFIXES) throw new Error("Filesystem watch capacity reached (16 prefixes)");
-      listeners = new Set();
-      this.vfsChangeListeners.set(prefix, listeners);
-      this.sendToWorker({ type: "watch_vfs_changes", prefix, enabled: true });
-    }
-    listeners.add(cb);
-    return () => {
-      const current = this.vfsChangeListeners.get(prefix);
-      if (!current?.delete(cb) || current.size > 0) return;
-      this.vfsChangeListeners.delete(prefix);
-      this.sendToWorker({ type: "watch_vfs_changes", prefix, enabled: false });
-    };
   }
 
   /**
@@ -1255,149 +730,6 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
     }
   }
 
-  /** Configured memory of active and starting Linux instances, in bytes. */
-  async getLinuxMemoryUsage(): Promise<{ instances: number; configuredBytes: number } | null> {
-    const service = await this.linuxService;
-    return service?.memoryUsage() ?? null;
-  }
-
-  /** Read bounded output and observed termination of a worker-owned command family. */
-  async readOwnedJob(
-    jobId: string,
-    offset?: number,
-    limit?: number,
-    cancel = false,
-  ): Promise<OwnedJobRead> {
-    const requestId = this.nextRequestId++;
-    return await this.request(requestId, {
-      type: cancel ? "cancel_owned_job" : "read_owned_job",
-      requestId,
-      jobId,
-      offset,
-      limit,
-    }) as OwnedJobRead;
-  }
-
-  getOwnedJobLifetime() {
-    return this.ownedJobLifetime.token;
-  }
-
-  /** Forget a finished job's record and free its slot. Rejects while the family is live. */
-  async releaseOwnedJob(jobId: string): Promise<void> {
-    const requestId = this.nextRequestId++;
-    await this.request(requestId, {
-      type: "release_owned_job",
-      requestId,
-      jobId,
-    });
-  }
-
-  /**
-   * Create or replace a regular file in the worker-owned VFS. The parent
-   * directory must already exist, matching the browser host's raw mutation
-   * capability.
-   */
-  async writeFileToVfs(
-    path: string,
-    data: Uint8Array,
-    mode = 0o644,
-  ): Promise<void> {
-    if (!this.initialized) {
-      throw new Error("VFS write requires an initialized kernel");
-    }
-    const requestId = this.nextRequestId++;
-    // Buffer.slice() can retain a view of a pooled, non-transferable buffer.
-    const owned = new Uint8Array(data);
-    await this.request(
-      requestId,
-      {
-        type: "write_vfs_file",
-        requestId,
-        path,
-        data: owned,
-        mode: mode & FILE_MODES.S_MODE_BITS,
-      },
-      [owned.buffer],
-    );
-  }
-
-  /**
-   * Give a directory in the worker-owned VFS an owner and a mode, making it and
-   * the directories above it if they are missing. Those above belong to root.
-   */
-  async prepareVfsDirectory(path: string, mode: number, uid = 0, gid = 0): Promise<void> {
-    if (!this.initialized) throw new Error("VFS directory requires an initialized kernel");
-    const requestId = this.nextRequestId++;
-    await this.request(requestId, {
-      type: "prepare_vfs_directory", requestId, path, mode: mode & FILE_MODES.S_MODE_BITS, uid, gid,
-    });
-  }
-
-  /**
-   * Offer `text` as the host clipboard to the guest's clipboard agent
-   * (`/dev/kandelo/clipboard`, read by kclipd on the Omarchy desktop).
-   * Resolves once the agent has installed it as the desktop's selection, or
-   * with the reason it could not — no agent running, over the 1 MiB cap,
-   * an agent error, or no answer within the timeout. CRLF line endings
-   * become LF; the text is never truncated.
-   */
-  async offerClipboardText(
-    text: string,
-    options: { timeoutMs?: number } = {},
-  ): Promise<ClipboardOfferResult> {
-    const bytes = encodeClipboardText(text);
-    if (bytes === null) return { ok: false, reason: "too-large" };
-    const requestId = this.nextRequestId++;
-    const result = await this.request(
-      requestId,
-      {
-        type: "clipboard_offer",
-        requestId,
-        text: bytes,
-        timeoutMs: options.timeoutMs,
-      },
-      [bytes.buffer as ArrayBuffer],
-    );
-    return result as ClipboardOfferResult;
-  }
-
-  /**
-   * Copy-out: resolve with the next selection the guest desktop reports
-   * (through its clipboard agent), or `timeout`. Call it before delivering
-   * the copy chord, so the guest's copy is the change it waits for.
-   */
-  async waitForGuestClipboardText(
-    options: { timeoutMs?: number } = {},
-  ): Promise<GuestClipboardResult> {
-    const requestId = this.nextRequestId++;
-    const result = await this.request(requestId, {
-      type: "clipboard_guest_wait",
-      requestId,
-      timeoutMs: options.timeoutMs,
-    });
-    return result as GuestClipboardResult;
-  }
-
-  /**
-   * Serialize the quiescent worker-owned root filesystem for a later boot.
-   * The root image is durable; boot-scoped scratch and device mounts are not.
-   * Callers must wait for every guest process to exit before invoking this.
-   */
-  async exportRootfsImage(): Promise<Uint8Array> {
-    if (!this.initialized) {
-      throw new Error("rootfs export requires an initialized kernel");
-    }
-    const requestId = this.nextRequestId++;
-    const result = await this.request(requestId, {
-      type: "export_rootfs_image",
-      requestId,
-    });
-    if (!(result instanceof Uint8Array)) {
-      throw new Error("kernel worker returned an invalid rootfs image");
-    }
-    return result;
-  }
-
   /** Write a quiescent snapshot to a new staging path without buffering its bytes in JS. */
   async exportRootfsImageToFile(path: string): Promise<ImageIntegrity> {
     const result = await this.#exportRootfsFile(path);
@@ -1416,149 +748,27 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
     if (!this.initialized) {
       throw new Error("rootfs export requires an initialized kernel");
     }
-    const requestId = this.nextRequestId++;
-    return await this.request(requestId, {
+    return await this.ask({
       type: "export_rootfs_image_to_file",
-      requestId,
       path,
       ...(portable ? { portable } : {}),
     });
   }
 
-  /** Transfer a connected peer's byte bridge to the forwarding kernel worker. */
-  async attachRemotePeer(peer: RemoteSegmentPeer): Promise<number> {
-    const requestId = this.nextRequestId++;
-    try {
-      return await this.request(requestId, { type: "remote_network_attach", requestId, peer }, [peer.port as import("node:worker_threads").MessagePort]);
-    } catch (error) {
-      this.pendingRequests.delete(requestId);
-      throw error;
-    }
-  }
-
-  /** Inspect the worker-owned session: state, membership and endpoints. */
-  remoteNetworkSnapshot(): Promise<RemoteSessionSnapshot> {
-    const requestId = this.nextRequestId++;
-    return this.request(requestId, { type: "remote_network_snapshot", requestId });
-  }
-
-  /** Start a network session hosted by this running machine; resolves with
-   *  its session address. */
-  hostRemoteNetwork(): Promise<string> {
-    const requestId = this.nextRequestId++;
-    return this.request(requestId, { type: "remote_network_host", requestId });
-  }
-
-  /** Join a session over a connected peer's byte bridge to its host;
-   *  resolves with the address the host assigned. */
-  async joinRemoteNetwork(peer: RemoteSegmentPeer): Promise<string> {
-    const requestId = this.nextRequestId++;
-    try {
-      return await this.request(requestId, { type: "remote_network_join", requestId, peer }, [peer.port as import("node:worker_threads").MessagePort]);
-    } catch (error) {
-      this.pendingRequests.delete(requestId);
-      throw error;
-    }
-  }
-
-  /**
-   * Connect to the server on `port` in this machine, as a client on
-   * 127.0.0.1 would. Rejects if no program listens there.
-   */
-  async connectToGuest(port: number): Promise<GuestTcpConnection> {
-    const requestId = this.nextRequestId++;
-    const connection = embedderConnection(this.guestConnections.open(requestId));
-    try {
-      await this.request(requestId, { type: "guest_tcp_connect", requestId, port, stream: requestId });
-    } catch (error) {
-      connection.abort();
-      throw error;
-    }
-    return connection;
-  }
-
-  /** Resolves once a program in this machine listens on TCP port `port`. */
-  async whenListening(port: number): Promise<void> {
-    const requestId = this.nextRequestId++;
-    await this.request(requestId, { type: "when_listening", requestId, port });
-  }
-
-  /**
-   * Answer this machine's guest TCP connects to `address`:`port` in this
-   * thread, like QEMU's `guestfwd` (networking/host-tcp-service.ts). Each
-   * connection reaches `onConnection` as Web streams. Only this machine's
-   * guests can reach the service, never a network session's members.
-   */
-  async serveHostTcp(
-    address: string,
-    port: number,
-    onConnection: (connection: HostTcpConnection) => void,
-  ): Promise<HostTcpService> {
-    const addr = parseHostTcpServiceAddress(address);
-    if (!validHostTcpServicePort(port)) throw new Error(`invalid host TCP service port: ${port}`);
-    const { port1, port2 } = new MessageChannel();
-    const service = new HostTcpServiceEndpoint(addr, port, port1, onConnection);
-    try {
-      await this.registerHostTcpService(address, port, port2);
-    } catch (error) {
-      service.close();
-      throw error;
-    }
-    return service;
-  }
-
-  private async registerHostTcpService(
-    address: string, port: number, servicePort: MessagePort,
-  ): Promise<void> {
-    const addr = parseHostTcpServiceAddress(address);
-    if (!validHostTcpServicePort(port)) throw new Error(`invalid host TCP service port: ${port}`);
-    const requestId = this.nextRequestId++;
-    try {
-      await this.request(requestId, {
-        type: "host_tcp_service_add", requestId, address: Array.from(addr), port, servicePort,
-      }, [servicePort as unknown as import("node:worker_threads").MessagePort]);
-    } catch (error) {
-      this.pendingRequests.delete(requestId);
-      throw error;
-    }
-  }
-
-  private netGatewayModule(): Promise<WebAssembly.Module> {
-    const requestId = this.nextRequestId++;
-    return this.request(requestId, { type: "net_gateway_module", requestId });
-  }
-
-  /** Leave the session. Its address disappears and its streams reset. */
-  async leaveRemoteNetwork(): Promise<void> {
-    const requestId = this.nextRequestId++;
-    await this.request(requestId, { type: "remote_network_leave", requestId });
-  }
-
-  getPersistenceShutdownFailure(): string | null {
-    return this.persistenceShutdownFailure;
-  }
-
   /** Destroy the kernel and release all resources */
   async destroy(): Promise<void> {
-    this.attachedInputSource?.stop();
-    this.attachedInputSource = null;
-    this.stopSyscallPoll();
-    this.syscallListeners.clear();
+    this.stopObserving();
     if (!this.workerStarted) return;
     this.shuttingDown = true;
-    await this.linuxService?.then((service) => service.close()).catch((error: unknown) => {
-      console.warn("Linux service shutdown failed", error);
-    });
-    this.linuxService = undefined;
+    await this.closeLinuxService();
     // Native tools still running for guests end with the machine.
     await this.sdkToolDelegation?.then((service) => service.close()).catch(() => {});
     this.sdkToolDelegation = undefined;
     let gracefulDetachFailure: string | undefined;
     this.kernelWorkerExitExpected = true;
     if (this.initialized && this.kernelFatalError === null) {
-      const requestId = this.nextRequestId++;
       const outcome = await awaitGracefulKernelRealmDestroyOutcome(
-        () => this.request(requestId, { type: "destroy", requestId }),
+        () => this.ask({ type: "destroy" }),
         this.options.experimentalResizablePersistencePath !== undefined
           ? PERSISTENT_KERNEL_REALM_DESTROY_TIMEOUT_MS : DESTROY_REQUEST_TIMEOUT_MS,
       );
@@ -1578,38 +788,9 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
       realmTerminationFailure =
         "kernel-worker realm termination failed: " + formatErrorSummary(error);
     }
-    this.exitResolvers.clear();
-    this.unclaimedExitStatuses.clear();
-    const destroyedError = new Error("kernel host destroyed");
-    for (const { reject } of this.pendingRequests.values()) reject(destroyedError);
-    this.pendingRequests.clear();
-    this.lazyDownloadListeners.clear();
-    this.destroyProgress.clear();
-    this.vfsChangeListeners.clear();
-    if (gracefulDetachFailure || realmTerminationFailure) {
-      const diagnostic: HostDiagnostic = {
-        pid: 0,
-        source: "kernel worker destroy",
-        message:
-          `[NodeKernelHost] ${
-            [gracefulDetachFailure, realmTerminationFailure]
-              .filter((failure): failure is string => Boolean(failure))
-              .join("; ")
-          }` +
-          (realmTerminationFailure
-            ? ""
-            : "; terminated the worker realm as the final release fallback"),
-      };
-      console.warn(diagnostic.message);
-      try {
-        this.options.onHostDiagnostic?.(diagnostic);
-      } catch (error) {
-        console.error(
-          "[NodeKernelHost] onHostDiagnostic callback failed:",
-          error,
-        );
-      }
-    }
+    this.forgetRequests(new Error("kernel host destroyed"));
+    this.forgetListeners();
+    this.reportDestroyFailure(gracefulDetachFailure, realmTerminationFailure, "terminated the worker realm as the final release fallback");
   }
 
   // ── Private ──
@@ -1620,19 +801,6 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
   ): void {
     if (this.kernelFatalError !== null) throw this.kernelFatalError;
     this.worker.postMessage(msg, transfer);
-  }
-
-  private failKernelHost(error: Error): void {
-    if (this.kernelFatalError !== null) return;
-    this.kernelFatalError = error;
-    this.stopSyscallPoll();
-    this.syscallListeners.clear();
-    void this.linuxService?.then((service) => service.close()).catch(() => {});
-    for (const { reject } of this.pendingRequests.values()) reject(error);
-    this.pendingRequests.clear();
-    for (const { reject } of this.exitResolvers.values()) reject(error);
-    this.exitResolvers.clear();
-    this.unclaimedExitStatuses.clear();
   }
 
   private terminateWorker(): Promise<number> {
@@ -1657,16 +825,8 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
     // and posts `{ "watch:import" | "watch:require": [...] }` for each module
     // it loads. Node's Worker already forwards them to the watch parent.
     if ("watch:import" in msg || "watch:require" in msg) return;
+    if (this.handleSharedMessage(msg, observationRealm)) return;
     switch (msg.type) {
-      case "shared_port":
-        this.guestConnections.take(msg);
-        break;
-      case "exchange_range_request":
-        this.exchange.handleRangeRequest(msg.source, msg.offset, msg.length);
-        break;
-      case "exchange_notifications":
-        this.exchange.handleNotifications(msg.notifications);
-        break;
       case "ready":
       case "init_error":
         // The temporary init listener resolves readiness. The permanent
@@ -1683,44 +843,8 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
         void this.terminateWorker().catch(() => {});
         break;
       }
-      case "response":
-        this.takeResponse(msg);
-        break;
-      case "machine_answer":
-        this.takeAnswer(msg);
-        break;
-      case "process_generation_event": {
-        if (observationRealm <= 0) break;
-        deliverProcessGenerationEvent({ ...msg.event, realmId: observationRealm }, this.options.onProcessGenerationEvent);
-        break;
-      }
       case "exit": {
-        const resolver = this.exitResolvers.get(msg.pid);
-        if (resolver) {
-          this.exitResolvers.delete(msg.pid);
-          resolver.resolve(msg.status);
-        } else {
-          this.unclaimedExitStatuses.set(msg.pid, {
-            status: msg.status,
-            sequence: ++this.exitSequence,
-          });
-          while (this.unclaimedExitStatuses.size > 256) {
-            const oldest = this.unclaimedExitStatuses.keys().next().value;
-            if (oldest === undefined) break;
-            this.unclaimedExitStatuses.delete(oldest);
-          }
-        }
-        this.options.onProcessEvent?.({ kind: "exit", pid: msg.pid, exitStatus: msg.status });
-        break;
-      }
-      case "proc_event": {
-        // Kernel-internal fork / exec / posix_spawn. The host doesn't
-        // see these via NodeKernelHost.spawn (forks happen inside the
-        // wasm kernel without going through the request/response loop).
-        const event = msg.kind === "spawn"
-          ? { kind: msg.kind, pid: msg.pid, ppid: msg.ppid }
-          : { kind: msg.kind, pid: msg.pid };
-        this.options.onProcessEvent?.(event);
+        this.takeExit(msg.pid, msg.status);
         break;
       }
       case "stdout":
@@ -1729,39 +853,8 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
       case "stderr":
         this.options.onStderr?.(msg.pid, msg.data);
         break;
-      case "gpu_device_state":
-        try {
-          this.options.onGpuDeviceState?.({ ...msg.state });
-        } catch (callbackError) {
-          console.error("[NodeKernelHost] onGpuDeviceState callback failed:", callbackError);
-        }
-        break;
-      case "host_diagnostic": {
-        this.options.onHostDiagnostic?.({
-          pid: msg.pid,
-          source: msg.source,
-          message: msg.message,
-          ...(msg.status === undefined ? {} : { status: msg.status }),
-        });
-        break;
-      }
       case "pty_output":
         this.options.onPtyOutput?.(msg.pid, msg.data);
-        break;
-      case "lazy_download":
-        this.emitLazyDownload(msg.event);
-        break;
-      case "disk_storage":
-        this.diskStorage = msg.left;
-        for (const listener of this.diskStorageListeners) {
-          try { listener(msg.left); } catch { /* One observer must not starve the others. */ }
-        }
-        break;
-      case "destroy_progress":
-        this.destroyProgress.emit(msg.event);
-        break;
-      case "vfs_change":
-        this.emitVfsChange(msg.event);
         break;
       default: {
         // Keep this dispatch coupled to KernelToMainMessage as the protocol
@@ -1773,34 +866,6 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
           `[NodeKernelHost] unknown kernel-worker message type: ${String((msg as { type?: unknown }).type)}`,
         );
         break;
-      }
-    }
-  }
-
-  private emitLazyDownload(event: LazyDownloadEvent): void {
-    try {
-      this.options.onLazyDownload?.(event);
-    } catch {
-      // Host callbacks must not break worker message delivery.
-    }
-    for (const listener of this.lazyDownloadListeners) {
-      try {
-        listener(event);
-      } catch {
-        // One observer must not starve the remaining listeners.
-      }
-    }
-  }
-
-  private emitVfsChange(event: VfsChangeEvent): void {
-    for (const [prefix, listeners] of this.vfsChangeListeners) {
-      if (!vfsPathIsWithin(prefix, event.path)) continue;
-      for (const listener of listeners) {
-        try {
-          listener(event);
-        } catch {
-          // One observer must not starve the remaining listeners.
-        }
       }
     }
   }

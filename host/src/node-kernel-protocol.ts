@@ -1,108 +1,15 @@
-import type { SharedPortMessage } from "./networking/host-tcp-service";
-import type { MemoryGroupLaunch, MemoryGroupMachineOptions } from './memory-group-launch';
-import type { ProcessGenerationEventMessage } from "./kernel-protocol-shared";
 import type {
-  ExchangeNotificationsMessage,
-  ExchangeRangeMessage,
-  ExchangeRangeRequestMessage,
-  ExchangeRequestMessage,
-} from "./exchange-host";
-import type { MachineAnswerMessage, MachineRequestMessage } from "./machine-request";
+  InitErrorMessage,
+  KernelFatalMessage,
+  PtyOutputMessage,
+  SharedToOwner,
+  SharedToWorker,
+  StderrMessage,
+  StdoutMessage,
+} from "./kernel-protocol-shared";
+import type { MemoryGroupLaunch, MemoryGroupMachineOptions } from './memory-group-launch';
 import type { RemoteSegmentInit } from "./networking/remote-segment-port";
 import type { ForkAddressSpaceCopy } from "./process-memory";
-import type { VfsChangeEvent } from "./vfs/types";
-// Shared verbatim with the peer host protocol. See kernel-protocol-shared.ts
-// for which types are NOT shared and why.
-export type {
-  SignalProcessMessage,
-  GetForkCountRequestMessage,
-  GetKernelMemoryPagesRequestMessage,
-  GetMemoryGroupUsageRequestMessage,
-  GetStorageMetadataMemoryUsageRequestMessage,
-  GetWasmModuleCacheStatsRequestMessage,
-  RestartGpuRequestMessage,
-  GetGpuStatusRequestMessage,
-  GetDirectSyscallCountsRequestMessage,
-  GpuDeviceStateMessage,
-  EnumProcsRequestMessage,
-  ReadProcMapsRequestMessage,
-  SetSyscallTraceMessage,
-  DrainSyscallTraceMessage,
-  KmsAttachStatsMessage,
-  InitErrorMessage,
-  KernelFatalMessage,
-  ResponseMessage,
-  StdoutMessage,
-  StderrMessage,
-  PtyOutputMessage,
-  LazyDownloadMessage,
-  DiskStorageMessage,
-  AppendStdinDataMessage,
-  DestroyMessage,
-  ExportRootfsImageMessage,
-  PtyResizeMessage,
-  PtyWriteMessage,
-  SetStdinDataMessage,
-  TerminateProcessMessage,
-  HttpRequestMessage,
-  PrepareVfsDirectoryMessage,
-  WriteVfsFileMessage,
-  ProcEventMessage,
-  AttachRemotePeerMessage,
-  RemoteNetworkSnapshotMessage,
-  RemoteNetworkHostMessage,
-  RemoteNetworkJoinMessage,
-  RemoteNetworkLeaveMessage,
-  GuestTcpConnectMessage,
-  HostTcpServiceAddMessage,
-  WhenListeningMessage,
-  NetGatewayModuleMessage,
-} from "./kernel-protocol-shared";
-import type {
-  SignalProcessMessage,
-  GetForkCountRequestMessage,
-  GetKernelMemoryPagesRequestMessage,
-  GetMemoryGroupUsageRequestMessage,
-  GetStorageMetadataMemoryUsageRequestMessage,
-  GetWasmModuleCacheStatsRequestMessage,
-  RestartGpuRequestMessage,
-  GetGpuStatusRequestMessage,
-  GetDirectSyscallCountsRequestMessage,
-  GpuDeviceStateMessage,
-  EnumProcsRequestMessage,
-  ReadProcMapsRequestMessage,
-  SetSyscallTraceMessage,
-  DrainSyscallTraceMessage,
-  KmsAttachStatsMessage,
-  InitErrorMessage,
-  KernelFatalMessage,
-  ResponseMessage,
-  StdoutMessage,
-  StderrMessage,
-  PtyOutputMessage,
-  LazyDownloadMessage,
-  DiskStorageMessage,
-  AppendStdinDataMessage,
-  DestroyMessage,
-  ExportRootfsImageMessage,
-  PtyResizeMessage,
-  PtyWriteMessage,
-  SetStdinDataMessage,
-  TerminateProcessMessage,
-  HttpRequestMessage,
-  PrepareVfsDirectoryMessage,
-  WriteVfsFileMessage,
-  ProcEventMessage,
-  AttachRemotePeerMessage,
-  RemoteNetworkSnapshotMessage,
-  RemoteNetworkHostMessage,
-  RemoteNetworkJoinMessage,
-  RemoteNetworkLeaveMessage,
-  GuestTcpConnectMessage,
-  HostTcpServiceAddMessage,
-  WhenListeningMessage,
-  NetGatewayModuleMessage,
-} from "./kernel-protocol-shared";
 
 /**
  * Message protocol for Node.js main thread ↔ kernel worker_thread communication.
@@ -117,13 +24,10 @@ import type {
  * straight into an in-kernel server's accept queue, bypassing real TCP.
  * See docs/plans/2026-04-30-external-kernel-http-request-interface.md.
  */
-import type { HttpRequest, HttpResponse } from "./networking/in-kernel-http";
-import type { HostDiagnosticMessage } from "./host-diagnostic";
 import type { ImageBuildDeterminism, MachineUsage } from "./types";
 import type { ClosedLazyAsset, ClosedLazyAssetSource } from "./vfs/closed-lazy-assets";
 import type { NodeSessionSeedTree } from "./vfs/session-seed";
 
-export type { HttpRequest, HttpResponse };
 export type { HostDiagnostic } from "./host-diagnostic";
 
 // ── Main Thread → Kernel Worker ──
@@ -223,15 +127,6 @@ export interface InitMessage {
   offlineEgressLink?: boolean;
 }
 
-/** Read, cancel or release one worker-owned command family. */
-export interface OwnedJobMessage {
-  type: "read_owned_job" | "cancel_owned_job" | "release_owned_job";
-  requestId: number;
-  jobId: string;
-  offset?: number;
-  limit?: number;
-}
-
 export interface SpawnMessage {
   /** A host-launched root's memory-group request, relayed to the kernel. */
   memoryGroup?: MemoryGroupLaunch;
@@ -263,54 +158,6 @@ export interface SpawnMessage {
   maxAddr?: number;
 }
 
-/** Report the display size (device pixels) of a CRTC's canvas element.
- *  Mirrors the Browser-side message. Feeds the virtual connector's
- *  PREFERRED mode and (with an OffscreenCanvas polyfill) the
- *  `webgl2-scanout` presenter's drawing-buffer size. */
-export interface KmsSetDisplaySizeMessage {
-  type: "kms_set_display_size";
-  crtcId: number;
-  width: number;
-  height: number;
-  /** The display's physical size in millimetres, when the embedder knows
-   *  it; the kernel reports it on the DRM connector (mm_width/mm_height). */
-  physicalMm?: { width: number; height: number };
-  /** Present when the size is a reference grid rather than device pixels
-   *  (`CentralizedKernelWorker.setKmsDisplaySize`). */
-  grid?: { maximum?: { width: number; height: number } };
-  /** Answered with the kernel's `KmsDisplayReportResult` (or undefined). */
-  requestId: number;
-}
-
-/** Events at the host's keyboard and pointer, as `input/host-input.ts` encodes them. */
-export interface InputReportMessage {
-  type: "input_report";
-  records: Uint8Array;
-}
-
-/**
- * Offer host clipboard text to the guest's clipboard agent through
- * `/dev/kandelo/clipboard`. Answered with a `ClipboardOfferResult` once the
- * agent installs it, or with the reason it could not.
- */
-export interface ClipboardOfferMessage {
-  type: "clipboard_offer";
-  requestId: number;
-  /** UTF-8, line endings already normalized (`encodeClipboardText`). */
-  text: Uint8Array;
-  timeoutMs?: number;
-}
-
-/**
- * Copy-out: answer with the next desktop selection the guest's clipboard
- * agent reports (a `GuestClipboardResult`). Sent before the copy chord.
- */
-export interface ClipboardGuestWaitMessage {
-  type: "clipboard_guest_wait";
-  requestId: number;
-  timeoutMs?: number;
-}
-
 export interface ExportRootfsImageToFileMessage {
   type: "export_rootfs_image_to_file";
   requestId: number;
@@ -319,52 +166,10 @@ export interface ExportRootfsImageToFileMessage {
 }
 
 export type MainToKernelMessage =
+  | SharedToWorker
   | InitMessage
-  | ExchangeRequestMessage
-  | MachineRequestMessage
-  | ExchangeRangeMessage
-  | AttachRemotePeerMessage
-  | RemoteNetworkSnapshotMessage
-  | RemoteNetworkHostMessage
-  | RemoteNetworkJoinMessage
-  | RemoteNetworkLeaveMessage
-  | GuestTcpConnectMessage
-  | HostTcpServiceAddMessage
-  | WhenListeningMessage
-  | SharedPortMessage
-  | NetGatewayModuleMessage
   | SpawnMessage
-  | AppendStdinDataMessage
-  | SetStdinDataMessage
-  | PtyWriteMessage
-  | PtyResizeMessage
-  | TerminateProcessMessage
-  | DestroyMessage
-  | ExportRootfsImageMessage
-  | ExportRootfsImageToFileMessage
-  | ClipboardOfferMessage
-  | ClipboardGuestWaitMessage
-  | PrepareVfsDirectoryMessage
-  | WriteVfsFileMessage
-  | OwnedJobMessage
-  | GetForkCountRequestMessage
-  | GetKernelMemoryPagesRequestMessage
-  | GetMemoryGroupUsageRequestMessage
-  | GetStorageMetadataMemoryUsageRequestMessage
-  | GetWasmModuleCacheStatsRequestMessage
-  | RestartGpuRequestMessage
-  | GetGpuStatusRequestMessage
-  | GetDirectSyscallCountsRequestMessage
-  | SignalProcessMessage
-  | EnumProcsRequestMessage
-  | ReadProcMapsRequestMessage
-  | SetSyscallTraceMessage
-  | DrainSyscallTraceMessage
-  | WatchVfsChangesMessage
-  | HttpRequestMessage
-  | KmsAttachStatsMessage
-  | KmsSetDisplaySizeMessage
-  | InputReportMessage;
+  | ExportRootfsImageToFileMessage;
 
 // ── Kernel Worker → Main Thread ──
 
@@ -378,52 +183,12 @@ export interface ExitMessage {
   status: number;
 }
 
-/** Which teardown step `performDestroy` is in. */
-export type DestroyPhase = "draining" | "terminating";
-
-/**
- * Cumulative teardown progress. Counts processes, not bytes.
- *
- * `total` is a lower bound while `totalProvisional` is true: the drain phase
- * knows only the processes it woke, and the terminate phase adds stragglers it
- * discovers afterwards. `completed` never resets between phases.
- */
-export interface DestroyProgressEvent {
-  phase: DestroyPhase;
-  completed: number;
-  total: number;
-  totalProvisional: boolean;
-}
-
-export interface DestroyProgressMessage {
-  type: "destroy_progress";
-  event: DestroyProgressEvent;
-}
-
 export type KernelToMainMessage =
-  | SharedPortMessage
-  | ProcessGenerationEventMessage
+  | SharedToOwner
   | ReadyMessage
-  | ExchangeRangeRequestMessage
-  | ExchangeNotificationsMessage
   | InitErrorMessage
   | KernelFatalMessage
-  | ResponseMessage
-  | MachineAnswerMessage
   | ExitMessage
   | StdoutMessage
   | StderrMessage
-  | HostDiagnosticMessage
-  | GpuDeviceStateMessage
-  | PtyOutputMessage
-  | ProcEventMessage
-  | LazyDownloadMessage
-  | DiskStorageMessage
-  | DestroyProgressMessage
-  | VfsChangeMessage;
-
-export interface WatchVfsChangesMessage {
-  type: "watch_vfs_changes"; prefix: string; enabled: boolean;
-}
-
-export interface VfsChangeMessage { type: "vfs_change"; event: VfsChangeEvent; }
+  | PtyOutputMessage;

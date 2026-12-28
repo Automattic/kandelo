@@ -4603,6 +4603,12 @@ over, so Rust checks each field of a record and refuses what it does not know.
 Reading files is the first group of requests in this form. The others still are
 messages of their own (`kernel-protocol-shared.ts`) with an export each.
 
+`NodeKernelHost` and `BrowserKernel` have a common base, `MachineHost`
+(`machine-host.ts`). A request that both hosts serve belongs there. The two
+classes themselves only start and end the kernel Worker, start programs, and
+handle what one platform alone has, such as framebuffers and audio in a browser
+or native ports on Node.js.
+
 ### Inspection of the live filesystem
 
 A page or an embedder reads files, lists directories and describes paths with

@@ -70,11 +70,11 @@ import { v8Collector } from "./v8-collector";
 import type { ProcessMemories } from "./process-memories";
 import type { MachineUsage, PlatformIO } from "./types";
 import { buffersToTransfer } from "./machine-request";
+import type { HttpRequestMessage } from "./kernel-protocol-shared";
 import type {
   MainToKernelMessage,
   KernelToMainMessage,
   InitMessage,
-  HttpRequestMessage,
 } from "./node-kernel-protocol";
 import { formatHostErrorDiagnostic } from "./host-diagnostic";
 import { closeKernelRealmStorageAsync, kernelRealmDestroyResult } from "./kernel-realm-destroy";
@@ -941,6 +941,19 @@ async function handleWriteVfsFile(
   }
 }
 
+function handleUnlinkVfsFile(msg: Extract<MainToKernelMessage, { type: "unlink_vfs_file" }>) {
+  if (!kernelWorker?.servesRoot) { respondError(msg.requestId, "VFS is not initialized"); return; }
+  let releaseMutation: (() => void) | undefined;
+  try {
+    releaseMutation = rootfsSnapshotGate.beginMutation("unlink a rootfs file");
+    respond(msg.requestId, kernelWorker.rootfsUnlinkFile(msg.path));
+  } catch (error) {
+    respondError(msg.requestId, error instanceof Error ? error.message : String(error));
+  } finally {
+    releaseMutation?.();
+  }
+}
+
 // --- Message dispatch ---
 
 function handleWatchVfsChanges(msg: Extract<MainToKernelMessage, { type: "watch_vfs_changes" }>) {
@@ -1042,6 +1055,9 @@ port.on("message", (msg: MainToKernelMessage) => {
       break;
     case "write_vfs_file":
       void handleWriteVfsFile(msg);
+      break;
+    case "unlink_vfs_file":
+      handleUnlinkVfsFile(msg);
       break;
     case "read_owned_job":
     case "cancel_owned_job":
