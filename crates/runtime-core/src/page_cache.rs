@@ -79,8 +79,13 @@ impl Drop for SuspendFill {
 /// places: an index, an inode table, a directory.
 const AHEAD_PAGES: usize = 8;
 
-/// The pages around the last reads of a pass that reads each block once, such
-/// as the walk that loads an image: blocks are mostly beside each other, and a
+/// What a read that follows no other one takes. The index of a large file lies
+/// scattered between the file's contents, and reading a whole page for each
+/// piece of it would read the contents too.
+const PIECE_BYTES: usize = 4096;
+
+/// What a pass that reads each block once read last, such as the walk that
+/// checks an image. Where its reads follow each other it reads ahead, because a
 /// host call costs a browser more than the bytes do. Nothing else stays in
 /// memory, because such a pass does not come back.
 pub struct ReadAhead {
@@ -102,21 +107,28 @@ impl ReadAhead {
         Self { length, pages: [EMPTY; AHEAD_PAGES] }
     }
 
-    /// Read what is at `offset`, up to the end of its page. Both this and
-    /// `fill` may return fewer bytes than asked for.
+    /// Read what is at `offset`. Both this and `fill` may return fewer bytes
+    /// than asked for.
     pub fn read(
         &mut self,
         offset: u64,
         target: &mut [u8],
         mut fill: impl FnMut(u64, &mut [u8]) -> Result<usize, Errno>,
     ) -> Result<usize, Errno> {
-        let within = (offset % PAGE_BYTES as u64) as usize;
-        let start = offset - within as u64;
-        let size = self.length.saturating_sub(start).min(PAGE_BYTES as u64) as usize;
-        if within >= size || target.len() >= size {
+        let known = self.pages.iter().position(|page| {
+            offset.checked_sub(page.start).is_some_and(|within| within < page.valid as u64)
+        });
+        let start = match known {
+            Some(known) => self.pages[known].start,
+            None => offset - offset % PIECE_BYTES as u64,
+        };
+        let within = (offset - start) as usize;
+        let follows = self.pages.iter().any(|page| page.start + page.valid as u64 == start);
+        let size = if follows { PAGE_BYTES } else { PIECE_BYTES };
+        let size = self.length.saturating_sub(start).min(size as u64) as usize;
+        if known.is_none() && (within >= size || target.len() >= size) {
             return fill(offset, target);
         }
-        let known = self.pages.iter().position(|page| page.start == start && page.valid > within);
         self.pages[..=known.unwrap_or(AHEAD_PAGES - 1)].rotate_right(1);
         let page = &mut self.pages[0];
         if known.is_none() {
@@ -480,8 +492,8 @@ mod tests {
             if let Ok(count) = result { assert_eq!(target[..count], bytes[offset..offset + count]); }
             (result, core::mem::take(&mut calls))
         };
-        assert_eq!(read(4096, 4096), (Ok(4096), 2));
-        assert_eq!(read(0, 100), (Ok(100), 0));
+        assert_eq!(read(0, 100), (Ok(100), 2));
+        assert_eq!(read(4096, 4096), (Ok(4096), 0));
         assert_eq!(read(PAGE_BYTES - 10, 20), (Ok(10), 0));
         // The page is good up to the bad place.
         assert_eq!(read(PAGE_BYTES, 4096), (Ok(4096), 2));
@@ -492,6 +504,24 @@ mod tests {
         // Earlier pages are still there.
         assert_eq!(read(200, 100), (Ok(100), 0));
         assert_eq!(read(PAGE_BYTES + 100, 100), (Ok(100), 0));
+    }
+
+    #[test]
+    fn read_ahead_takes_little_around_a_read_that_follows_no_other() {
+        let mut ahead = ReadAhead::new((4 * PAGE_BYTES) as u64);
+        let mut read = |offset: usize| {
+            let mut asked = Vec::new();
+            ahead.read(offset as u64, &mut [0; 1024], |at, output| {
+                asked.push((at as usize, output.len()));
+                Ok(output.len())
+            }).unwrap();
+            asked
+        };
+        let place = 2 * PAGE_BYTES + 3 * PIECE_BYTES;
+        assert_eq!(read(place + 2048), [(place, PIECE_BYTES)]);
+        assert_eq!(read(place + 3072), []);
+        assert_eq!(read(place + PIECE_BYTES), [(place + PIECE_BYTES, PAGE_BYTES)]);
+        assert_eq!(read(place - 1024), [(place - PIECE_BYTES, PIECE_BYTES)]);
     }
 
     #[test]

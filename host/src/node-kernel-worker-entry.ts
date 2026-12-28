@@ -553,7 +553,6 @@ async function handleInit(msg: InitMessage) {
       await kernelWorker.openSavedComputer(nodeDiskDirectory(path, storageCloseLedger), {
         requireExisting: msg.requireExistingRootfsPersistence,
         report: (message) => post({ type: "host_diagnostic", pid: 0, source: "Persistent rootfs", message }),
-        imageLoaded: () => findRepositoryFiles(false),
       });
       findRepositoryFiles(true);
     } catch (error) {

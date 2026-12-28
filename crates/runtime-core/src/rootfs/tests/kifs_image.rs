@@ -22,7 +22,21 @@ pub(super) fn stage(source: impl FnMut(ByteReq, &mut [u8]) -> Result<usize, Errn
 }
 
 pub(super) fn load(image: &[u8]) -> Result<usize, Errno> {
-    load_image_for_composition(image.len() as u64, image_host(image))
+    // A new saved computer has its image checked and not loaded, and a large
+    // image has its names counted in parts. The verdict is always the same.
+    let checked = check_image(image.len() as u64, image_host(image));
+    for files_at_once in [1, 2, 3] {
+        let source = HostImageSource {
+            byte_source: core::cell::RefCell::new(image_host(image)),
+            len: image.len() as u64,
+            pages: None,
+        };
+        let in_parts = super::super::image_check::check_in_parts(&source, files_at_once, |_| Ok(()));
+        assert_eq!(in_parts.map(|image| image.entries), checked, "{files_at_once} files at once");
+    }
+    let loaded = load_image_for_composition(image.len() as u64, image_host(image));
+    assert_eq!(loaded, checked);
+    loaded
 }
 
 /// Compare every record in the volume with the loaded tree.

@@ -15,8 +15,6 @@ export interface SavedComputerOptions {
   requireExisting?: boolean;
   disk?: SavedDiskSource;
   report: PersistenceBootReport;
-  /** The kernel has read the image. An error refuses the computer before anything is made for it. */
-  imageLoaded?: () => void;
 }
 
 export class NoValidOverlayGenerationError extends Error {

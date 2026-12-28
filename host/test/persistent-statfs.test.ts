@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, onTestFinished } from "vitest";
@@ -56,29 +56,28 @@ it("creates and recovers more small files than the old shell headroom on Node", 
   }
 }, 120_000);
 
-it.skipIf(!existsSync(kernel))("makes no disk when an image has too many addresses for the host, and permits a smaller image", async () => {
+it.skipIf(!existsSync(kernel))("makes a disk of an image with more addresses than the host has memory to list", async () => {
   const directory = mkdtempSync(join(tmpdir(), "kandelo-host-metadata-pressure-"));
   const journal = join(directory, "journal");
   const kernelWasm = new Uint8Array(readFileSync(kernel));
+  const rootfsImage = await hostTransportMetadataImage();
   let closed = true;
   try {
-    const oversized = new NodeKernelHost({ rootfsImage: await hostTransportMetadataImage(true),
-      kernelMaxPages: 4096, experimentalResizablePersistencePath: journal });
+    // A computer that is not saved lists them all.
+    const unsaved = new NodeKernelHost({ rootfsImage, kernelMaxPages: 4096 });
     closed = false;
     try {
-      await expect(oversized.init(kernelWasm.buffer)).rejects.toThrow("Host storage metadata memory budget exhausted");
-    } finally { await oversized.destroy(); closed = true; }
-    expect(readdirSync(directory)).toEqual(["journal.lock"]);
-    // The SQLite lock file persists. The retry below proves its
-    // exclusive transaction was released after the refusal.
-    const retry = new NodeKernelHost({ rootfsImage: await hostTransportMetadataImage(false),
-      kernelMaxPages: 4096, experimentalResizablePersistencePath: journal });
-    closed = false;
-    try {
-      await retry.init(kernelWasm.buffer);
-      expect((await retry.statVfsPath("/asset-0"))?.size).toBe(1);
-      expect(await retry.getKernelMemoryPages()).toBeLessThanOrEqual(4096);
-    } finally { await retry.destroy(); closed = true; }
+      await expect(unsaved.init(kernelWasm.buffer)).rejects.toThrow("Host storage metadata memory budget exhausted");
+    } finally { await unsaved.destroy(); closed = true; }
+    for (const start of ["first", "second"]) {
+      const saved = new NodeKernelHost({ rootfsImage, kernelMaxPages: 4096, experimentalResizablePersistencePath: journal });
+      closed = false;
+      try {
+        await saved.init(kernelWasm.buffer);
+        expect((await saved.statVfsPath("/asset-0"))?.size, `${start} start`).toBe(1);
+        expect(await saved.getKernelMemoryPages()).toBeLessThanOrEqual(4096);
+      } finally { await saved.destroy(); closed = true; }
+    }
   } finally {
     if (closed) rmSync(directory, { recursive: true, force: true });
     else console.error(`Retained host metadata fixture after unproven shutdown: ${directory}`);

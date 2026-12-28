@@ -5264,3 +5264,12 @@ and must not be opened on the computer. `kernel_host_request_start` starts with
 the address of the machine that the server is on, or 0 for this one.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 141
+
+A host answers `host_disk_load_image` by calling
+`kernel_disk_check_image(len_lo, len_hi)`, no longer `kernel_rootfs_load_image`.
+The kernel checks the image as strictly as before and does not load its tree:
+the new computer's disk is made of the image next, and has it.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

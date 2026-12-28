@@ -122,9 +122,9 @@ pub fn pump(store: &mut Store<KernelHost>, kernel: &Instance, scratch: u32) -> R
         let answer = match ask {
             Ask::LoadImage => {
                 let length = store.data().image.len() as u64;
-                let load = kernel
-                    .get_typed_func::<(u32, u32), i32>(&mut *store, "kernel_rootfs_load_image")?;
-                load.call(&mut *store, (length as u32, (length >> 32) as u32))?.min(0)
+                let check = kernel
+                    .get_typed_func::<(u32, u32), i32>(&mut *store, "kernel_disk_check_image")?;
+                check.call(&mut *store, (length as u32, (length >> 32) as u32))?.min(0)
             }
             Ask::List => {
                 let give = kernel

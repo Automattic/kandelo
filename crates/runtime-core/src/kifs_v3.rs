@@ -28,7 +28,7 @@ pub use crate::filesystem_tree::NamespaceKey as Key;
 mod namespace;
 #[cfg(test)]
 pub(crate) use namespace::NEXT_DIRENT_CALLS;
-pub(crate) use namespace::deferred;
+pub(crate) use namespace::{INODE_BYTES, deferred};
 pub use namespace::{
     DEFERRED_FILE, IMAGE_METADATA, InodeRecord, KifsNamespace, ROOT_INODE, SYMLINK_TARGET,
     Timestamp,
@@ -429,16 +429,40 @@ impl<S: PositionedStorage> KifsVolume<S> {
         })
     }
 
-    fn visit_export_range(
-        &mut self, after: &[u8], end: &[u8], mut visit: impl FnMut(Key<'_>, &[u8]) -> Result<(), Errno>,
+    /// The records between two keys, until `visit` returns false.
+    fn visit_range(
+        &mut self,
+        after: &[u8],
+        end: &[u8],
+        mut visit: impl FnMut(Key<'_>, &[u8]) -> Result<bool, Errno>,
     ) -> Result<(), Errno> {
         let root = self.live;
-        self.tree().visit(root.root, root.level, None, Bounds { after: Some(after), end: Some(end) },
-            &mut |_, _, key, value| {
-                visit(decode_key(key)?, value)?;
-                Ok(true)
-            })?;
+        self.scan()?.visit(root.root, root.level, None, Bounds { after: Some(after), end: Some(end) },
+            &mut |_, _, key, value| visit(decode_key(key)?, value))?;
         Ok(())
+    }
+
+    /// The inodes after the one numbered `after`, until `visit` returns false.
+    pub(crate) fn visit_inodes(
+        &mut self,
+        after: u64,
+        mut visit: impl FnMut(u64, &[u8]) -> Result<bool, Errno>,
+    ) -> Result<(), Errno> {
+        self.visit_range(&key_prefix(1, after), &[2], |key, value| match key {
+            Key::Inode(number) => visit(number, value),
+            _ => Err(Errno::EIO),
+        })
+    }
+
+    /// The inode that each name in the volume stands for.
+    pub(crate) fn visit_names(
+        &mut self,
+        mut visit: impl FnMut(u64) -> Result<(), Errno>,
+    ) -> Result<(), Errno> {
+        self.visit_range(&[2], &[3], |_, value| {
+            visit(u64::from_le_bytes(value.try_into().map_err(|_| Errno::EIO)?))?;
+            Ok(true)
+        })
     }
 
     /// Allocated blocks of a file in `range`, in order, until `output` is full.

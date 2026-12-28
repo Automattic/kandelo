@@ -3167,8 +3167,7 @@ export class CentralizedKernelWorker {
       files,
       loadImage: () => {
         try {
-          this.loadConfiguredRootfs();
-          options.imageLoaded?.();
+          this.#checkDiskImage();
         } catch (error) { failure = error as Error; throw error; }
       },
       note: report,
@@ -3262,10 +3261,12 @@ export class CentralizedKernelWorker {
     return Object.assign(error, cause === undefined ? {} : { cause }, errno === ERRNO.ENOSPC ? { code: "ENOSPC" } : {});
   }
 
-  loadConfiguredRootfs(): void {
+  /** Let the kernel check the image that a new computer's disk is made of. */
+  #checkDiskImage(): void {
     let failure: Error | undefined;
-    this.#runImmediateKernelEntry("mount selected boot filesystem", entry => {
-      failure = this.#maybeLoadKernelRootfs(this.#kernelInstanceForEntry(entry));
+    this.#runImmediateKernelEntry("check the disk image", entry => {
+      const instance = this.#kernelInstanceForEntry(entry);
+      failure = this.#readRootfsImage(instance, true);
     });
     if (failure !== undefined) throw failure;
   }
@@ -3374,28 +3375,52 @@ export class CentralizedKernelWorker {
   #maybeLoadKernelRootfs(instance: WebAssembly.Instance): Error | undefined {
     this.#statLeaseSupported = false;
     this.#rootfsFormatVersion = undefined;
-    const imageLength = this.#rootfsImageLength;
-    const imageRead = this.#rootfsImageRead;
-    const resolution = this.#rootfsResolution;
-    if (imageLength === 0 || resolution === null) return;
-    if (imageRead === null) throw new Error("rootfs image has no byte reader");
+    if (this.#rootfsImageLength === 0 || this.#rootfsResolution === null) return;
     const memory = this.#kernelMemory;
     if (memory === null) return;
 
     const enable = instance.exports.kernel_set_rootfs_enabled as
       | ((enabled: number) => number)
       | undefined;
+    if (typeof enable !== "function") {
+      throw new Error("kernel wasm is missing the rootfs overlay exports required to own `/`");
+    }
+    const refused = this.#configureRootfs(instance)
+      ?? this.#readRootfsImage(instance, false);
+    if (refused !== undefined) return refused;
+    // Publish the `/` mount's set-ID policy before enabling authority. A kernel
+    // that predates the export keeps its built-in default (set-ID honoring),
+    // visible as the real behavior it is rather than silently patched. Only a
+    // `nosuid` mount needs the call; the honoring default matches the kernel's.
+    const setNosuid = instance.exports.kernel_set_rootfs_nosuid as
+      | ((nosuid: number) => number)
+      | undefined;
+    if (typeof setNosuid === "function") {
+      setNosuid(this.#rootfsNosuid ? 1 : 0);
+    }
+    enable(1);
+    this.#adoptRootfs(instance);
+
+    // The positioned reader remains installed for image-backed files.
+  }
+
+  /** Give the kernel the image's bytes. It loads the image, or only checks it for a disk. */
+  #readRootfsImage(instance: WebAssembly.Instance, forDisk: boolean): Error | undefined {
+    const imageLength = this.#rootfsImageLength;
+    const imageRead = this.#rootfsImageRead;
+    if (imageRead === null) throw new Error("rootfs image has no byte reader");
     const loadImage = instance.exports.kernel_rootfs_load_image as
       | ((lenLo: number, lenHi: number) => number)
       | undefined;
-    if (typeof enable !== "function" || typeof loadImage !== "function") {
-      throw new Error("kernel wasm is missing the rootfs overlay exports required to own `/`");
+    const checkDiskImage = instance.exports.kernel_disk_check_image as
+      | ((lenLo: number, lenHi: number) => number)
+      | undefined;
+    if (typeof loadImage !== "function" || typeof checkDiskImage !== "function") {
+      throw new Error("kernel wasm is missing the exports that read the `/` image");
     }
-    const refused = this.#configureRootfs(instance);
-    if (refused !== undefined) return refused;
 
-    // The image byte window is installed FIRST, because
-    // `kernel_rootfs_load_image` calls straight back out through it.
+    // The image byte window is installed FIRST, because the kernel calls
+    // straight back out through it.
     this.#kernel.setRootfsImageProvider((offset, dest) => {
       const start = Number(offset);
       if (!Number.isSafeInteger(start) || start < 0) return -22; // EINVAL
@@ -3416,7 +3441,9 @@ export class CentralizedKernelWorker {
       if (intact < 0) return Object.assign(new Error(`rootfs image could not be verified (errno ${-intact})`), { errno: -intact });
       if (intact !== 1) return Object.assign(new Error("rootfs image is damaged; refusing to boot"), { errno: ERRNO.EIO });
     }
-    const loaded = loadImage(imageLenLo, imageLenHi);
+    const loaded = forDisk
+      ? checkDiskImage(imageLenLo, imageLenHi)
+      : loadImage(imageLenLo, imageLenHi);
     if (loaded < 0) {
       // An image that must be built again gets a hint: a bare errno is none.
       const hint = loaded === -ERRNO.ENOMEM
@@ -3426,20 +3453,6 @@ export class CentralizedKernelWorker {
         : "";
       return Object.assign(new Error(`kernel refused the \`/\` VFS image (errno ${-loaded})${hint}`), { errno: -loaded });
     }
-    // Publish the `/` mount's set-ID policy before enabling authority. A kernel
-    // that predates the export keeps its built-in default (set-ID honoring),
-    // visible as the real behavior it is rather than silently patched. Only a
-    // `nosuid` mount needs the call; the honoring default matches the kernel's.
-    const setNosuid = instance.exports.kernel_set_rootfs_nosuid as
-      | ((nosuid: number) => number)
-      | undefined;
-    if (typeof setNosuid === "function") {
-      setNosuid(this.#rootfsNosuid ? 1 : 0);
-    }
-    enable(1);
-    this.#adoptRootfs(instance);
-
-    // The positioned reader remains installed for image-backed files.
   }
 
   /** What the kernel needs before it mounts any `/`. */

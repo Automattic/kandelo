@@ -1,0 +1,6 @@
+**A saved computer starts from an image with any number of files.** Its first
+start kept a list of all files in the kernel's memory, about 500 bytes for each,
+and refused an image of more than about 130,000 files, or 33,000 with a kernel of
+128 MiB. The image is now checked without that list. A first start with 100,000
+files takes 5 MB of kernel memory instead of 61 MB, and one with a million files
+takes 9 MB.
