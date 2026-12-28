@@ -863,11 +863,14 @@ worker finds and compiles its translation itself.
 
 **libc runs constructors itself.** Advance takes a flag in its second word.
 With 1, it finishes the mapping without the module's constructors. A
-table-bound library lists them in its symbol index as `__wasm_call_ctors`,
-and libc calls that slot when the host is done with the module. A constructor
+library lists them in its symbol index as `__wasm_call_ctors`, and libc
+calls that slot when the host is done with the module. A constructor
 may therefore start threads and fork. For the libraries a program was linked
-against, libc calls the constructors after all libraries are bound. The host
-still runs the constructors of a library without that row, as in version 2.
+against, libc calls the constructors after all libraries and the program are
+bound, so a constructor can use a function or variable that the program
+defines for the library. The host still runs the constructors of a library
+without that row, as in version 2: until December 2026 only table-bound
+libraries had it.
 
 **Side module functions bind through table slots too.** The host binds a
 row that a side module provides to its Wasm export when there is one, and

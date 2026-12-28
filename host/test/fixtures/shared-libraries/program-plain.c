@@ -25,6 +25,7 @@ int main(void)
 {
     int (*volatile address)(int) = plain_double;
     printf("initial: %d %d %s\n", plain_events, plain_counter, *second);
+    printf("a library's constructor: %d\n", plain_early);
     plain_bump();
     plain_counter += 8;
     printf("shared: %d %d %d %d\n", plain_counter, *plain_where, plain_counter_alias, plain_bump());

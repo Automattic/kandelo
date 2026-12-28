@@ -8,4 +8,6 @@ int *plain_address(void);
 int plain_double(int);
 int (*plain_double_address(void))(int);
 extern int plain_events;
+/* What the second library's constructor got from plain_double. */
+extern int plain_early;
 int plain_jump(int);
