@@ -341,6 +341,7 @@ export type SharedToWorker =
   | GetGpuStatusRequestMessage
   | FreezeRequestMessage
   | ThawRequestMessage
+  | CheckpointRequestMessage
   | HttpRequestMessage
   | KmsAttachStatsMessage;
 

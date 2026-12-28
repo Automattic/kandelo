@@ -1,5 +1,4 @@
 import type {
-  CheckpointRequestMessage,
   InitErrorMessage,
   KernelFatalMessage,
   PtyOutputMessage,
@@ -174,7 +173,6 @@ export interface ExportRootfsImageToFileMessage {
 
 export type MainToKernelMessage =
   | SharedToWorker
-  | CheckpointRequestMessage
   | InitMessage
   | SpawnMessage
   | ExportRootfsImageToFileMessage;

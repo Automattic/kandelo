@@ -6,7 +6,6 @@ import { DEFAULT_KERNEL_MAX_PAGES } from "./constants";
 import { exchangeByteLimit } from "./exchange-controller";
 import { MachineHost, type MachineHostOptions } from "./machine-host";
 import type { RestoreInit } from "./kernel-protocol-shared";
-import type { MachineCheckpoint } from "./migration/checkpoint";
 import { HostFileTable } from "./vfs/host-file-table";
 /**
  * NodeKernelHost — Main-thread proxy that communicates with a dedicated
@@ -705,15 +704,6 @@ export class NodeKernelHost extends MachineHost<MainToKernelMessage> {
     }
 
     return { pid, exit };
-  }
-
-  /**
-   * Copy the state of the frozen machine: its kernel memory and the memory
-   * of each process and of each memory group. `restore` in the options of
-   * another host runs it again. Rejects when the machine is not frozen.
-   */
-  checkpoint(): Promise<MachineCheckpoint> {
-    return this.ask({ type: "checkpoint" });
   }
 
   /**

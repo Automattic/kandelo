@@ -455,7 +455,11 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
     kernelWorker.setExchangeByteLimit(msg.config.exchangeByteLimit);
   }
   await kernelWorker.init(msg.kernelWasmBytes,
-    msg.experimentalResizablePersistenceName !== undefined);
+    msg.experimentalResizablePersistenceName !== undefined, msg.restore?.checkpoint);
+  // The kernel forgets the host that froze the machine before this host
+  // reports anything of its own.
+  const everyThreadParked = msg.restore && kernelWorker.holdRestoredFreeze(msg.restore.timeoutMs);
+  void everyThreadParked?.catch(() => {});
   // The start message, which outlives this, would keep the compiled file.
   releaseBytes(msg.kernelWasmBytes);
   openProcessMemories(msg.config, msg.config.forkCopy);
@@ -472,7 +476,8 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
     // ceiling stays unchanged; allocated payload pages remain budgeted.
     const platformFlags = isJavaScriptCoreUserAgent(navigator.userAgent)
       ? MEMORY_GROUP_PLATFORM_PROVISION_AT_CONSTRUCTION : 0;
-    const configured = await retryKernelEntryResult(() =>
+    // A restored kernel holds the budget of the machine that was frozen.
+    const configured = msg.restore ? 0 : await retryKernelEntryResult(() =>
       kernelWorker.configureMemoryGroupMachine(totalBytes, maximumGroups, platformFlags));
     if (configured < 0) throw new Error(`Invalid memory-group machine budget: errno ${-configured}`);
     hasMemoryGroups = true;
@@ -613,6 +618,11 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   if (msg.experimentalResizablePersistenceName !== undefined) await installBrowserCa();
 
   await kernelWorker.sessionLinks.start(msg.remoteNetwork);
+
+  if (msg.restore) {
+    await runtime.restore(msg.restore.checkpoint);
+    await everyThreadParked;
+  }
 
   processMemoryCreators.assertOpen("kernel readiness");
   initReady = true;

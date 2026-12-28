@@ -1,6 +1,5 @@
 import { Session as InspectorSession } from "node:inspector";
 import { releaseBytes } from "./program-bytes";
-import type { MachineCheckpoint } from "./migration/checkpoint";
 import { type StagedRootfsImageStorage } from "./vfs/staged-rootfs-image";
 import { getHeapStatistics } from "node:v8";
 import { ServiceNetwork } from "./networking/service-network";
@@ -824,18 +823,6 @@ port.on("message", (msg: MainToKernelMessage) => {
       break;
     case "export_rootfs_image_to_file":
       void handleExportRootfsImageToFile(msg);
-      break;
-    case "checkpoint":
-      void kernelWorker.checkpointKernelMemory().then((kernelMemory) => {
-        const checkpoint: MachineCheckpoint = {
-          kernelMemory, hostInput: kernelWorker.checkpointHostInput(), processes: runtime.checkpoint(),
-          groupMemories: kernelWorker.checkpointGroupMemories(),
-        };
-        post({ type: "response", requestId: msg.requestId, result: checkpoint },
-          [kernelMemory, ...[...checkpoint.processes, ...checkpoint.groupMemories].flatMap(({ memory }) => memory ?? [])]
-            .map((bytes) => bytes.buffer as ArrayBuffer));
-      }).catch((err: unknown) => post({ type: "response", requestId: msg.requestId, result: undefined,
-        error: (err as Error)?.message ?? String(err) }));
       break;
     default:
       if (!serve(msg satisfies ServedRequest)) {

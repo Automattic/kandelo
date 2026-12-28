@@ -30,6 +30,7 @@ import {
 } from "./machine-request";
 import type { MemoryGroupMachineOptions } from "./memory-group-launch";
 import { validateMemoryGroupUsageList, type MemoryGroupUsage } from "./memory-group-usage";
+import type { MachineCheckpoint } from "./migration/checkpoint";
 import {
   embedderConnection, HostTcpServiceEndpoint, parseHostTcpServiceAddress, SharedPorts, validHostTcpServicePort,
   type GuestTcpConnection, type HostTcpConnection, type HostTcpService,
@@ -999,6 +1000,15 @@ export abstract class MachineHost<Own extends { type: string }> {
    */
   async freeze(timeoutMs: number): Promise<void> {
     await this.ask({ type: "freeze", timeoutMs });
+  }
+
+  /**
+   * Copy the state of the frozen machine: its kernel memory and the memory
+   * of each process and of each memory group. `restore` in the options of
+   * another host runs it again. Rejects when the machine is not frozen.
+   */
+  checkpoint(): Promise<MachineCheckpoint> {
+    return this.ask({ type: "checkpoint" });
   }
 
   /** End the freeze: every parked thread runs on. */

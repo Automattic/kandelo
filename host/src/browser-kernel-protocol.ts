@@ -2,6 +2,7 @@ import type {
   InitErrorMessage,
   KernelFatalMessage,
   PtyOutputMessage,
+  RestoreInit,
   SharedToOwner,
   SharedToWorker,
   StderrMessage,
@@ -48,6 +49,9 @@ export interface InitMessage {
   opfsImageIntegrity?: ImageIntegrity;
   /** A saved computer that needs no image: its own disk has everything. */
   savedDisk?: import("./vfs/saved-computer").SavedDiskSource;
+  /** Run the machine this checkpoint holds. `vfsImage` must be the image
+   * of the frozen machine. */
+  restore?: RestoreInit;
   experimentalResizablePersistenceName?: string;
   requireExistingRootfsPersistence?: boolean;
   /** Ignore set-user-ID and set-group-ID mode bits on `/`. */

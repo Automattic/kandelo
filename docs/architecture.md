@@ -1575,8 +1575,8 @@ The native host (`crates/host-native`) does not arm a freeze.
 ### Machine checkpoint and restore
 
 A frozen machine holds its whole state in its memories, so a host can copy
-them and another host can run the machine again. On the Node.js host,
-`checkpoint()` returns a `MachineCheckpoint`
+them and another host can run the machine again. `checkpoint()` on
+`NodeKernelHost` and `BrowserKernel` returns a `MachineCheckpoint`
 (`host/src/migration/checkpoint.ts`): the kernel memory, and for each
 process its memory, its program, the template ID of that program, the
 layout the kernel gave it, and what `clone` gave each of its other
@@ -1615,8 +1615,7 @@ image again. It installs the byte reader and the resolution of deferred
 files, and the kernel still checks an image that has a digest.
 
 A restore refuses a machine whose `/` is a persistent volume, and a thread
-of a process that loaded a side module. The browser host has neither call
-yet.
+of a process that loaded a side module.
 
 A file on a host mount is open through a handle of the frozen host, and
 the new host has no such handle. Each open file description holds the
