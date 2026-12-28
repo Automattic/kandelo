@@ -13,6 +13,7 @@ use anyhow::{Context, Result};
 use crate::{
     Options,
     artifact_io::MappedArtifact,
+    debug_info::Rewrite as _,
     native,
     original_artifact::{OriginalReference, attach_original_reference},
 };

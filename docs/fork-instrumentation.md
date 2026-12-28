@@ -2557,6 +2557,8 @@ inlined has one frame. A frame without an instruction offset cannot be
 resolved by this command. It never opens or fetches a source file.
 
 The optional `kandelo.debug.lines` custom section is appended after Code.
+`crates/wasm-debug-info` reads it for the instrumenter, for stack capture and for
+the Rust debugger; only the instrumenter writes it.
 Its format is the eight bytes `KDBG\x01\0\0\0`, the Code payload's absolute
 offset as a little-endian u64, the 32-byte SHA-256 of that payload, then a
 flat source-map v3 JSON document. A map that carries inlined call stacks

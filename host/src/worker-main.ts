@@ -163,7 +163,7 @@ import { routeFunctionImport, routeImportObject } from "./process-imports";
 import { trapProcessWorker } from "./process-trap";
 import { addsRetirementChecks, compileGuestModule, useRetirementChecks } from "./retirement-checks";
 import { createHeapSafepointImport } from "./heap-safepoint";
-import { createStackCaptureImport } from "./wasm-stack-capture";
+import { createStackCaptureImport, type NameStack } from "./wasm-stack-capture";
 import { makeStatLeaseImport, type StatLeaseBinding } from "./stat-lease";
 import { realtimeClockReader, type RealtimeClockBinding } from "./vfs/time";
 import {
@@ -424,6 +424,22 @@ function forkResumeServiceClient(
       [generator],
     );
   }, status);
+}
+
+/**
+ * Names the frames of the stacks that this Worker's program captures. It
+ * connects at the first capture. `program` gives the bytes that this Worker's
+ * instance was compiled from; a thread's have other offsets.
+ */
+function stackNamer(
+  port: MessagePort,
+  init: CentralizedWorkerInitMessage | CentralizedThreadInitMessage,
+  program: () => ProgramBytes,
+): NameStack {
+  const id = init.programTemplateId;
+  const key = `${init.type} ${id === undefined ? Math.random() : forkResumeProgramKey(id)}`;
+  const client = forkResumeServiceClient(port, init.pid, init.forkResumeStatus);
+  return (stack) => client.namedStack({ ...stack, key }, program);
 }
 
 /** Give a resume module this Worker compiled to the kernel worker's cache. */
@@ -1558,7 +1574,7 @@ export function buildDlopenImports(
   workerIdentity = 1,
   memoryOwnership: "copied" | "borrowed" = "copied",
   libraryContract?: LibraryContract | null,
-  stackProgramBytes?: ProgramBytes | (() => ProgramBytes),
+  nameStack?: NameStack,
   statLeaseBinding?: StatLeaseBinding,
   groupedWait32?: GroupedWorkerWait32,
   groupedSideModule?: GroupedSideModuleBinding,
@@ -1690,13 +1706,13 @@ export function buildDlopenImports(
     },
     // `kandelo.stack.v1` and `kandelo.stack.v2` write the same packet
     // layout; v2 adds a record for each inlined function.
-    ...(stackProgramBytes === undefined ? {} : {
+    ...(nameStack === undefined ? {} : {
       [STACK_MODULE]: {
-        [STACK_IMPORT]: createStackCaptureImport(memory, ptrWidth, stackProgramBytes,
+        [STACK_IMPORT]: createStackCaptureImport(memory, ptrWidth, nameStack,
           () => loadedLibraries.size === 0 && instantiatingModules === 0),
       },
       [STACK2_MODULE]: {
-        [STACK2_IMPORT]: createStackCaptureImport(memory, ptrWidth, stackProgramBytes,
+        [STACK2_IMPORT]: createStackCaptureImport(memory, ptrWidth, nameStack,
           () => loadedLibraries.size === 0 && instantiatingModules === 0, undefined, 2),
       },
     }),
@@ -4339,7 +4355,7 @@ export async function centralizedWorkerMain(
         pid,
         forkMemoryOwnership,
         facts.libraryContract,
-        programBytes,
+        stackNamer(port, initData, () => programBytes),
         initData.statLeaseBinding,
         grouped?.wait32,
         installedGroupedSideModule(grouped),
@@ -4826,7 +4842,7 @@ export async function centralizedWorkerMain(
         pid,
         undefined,
         facts.libraryContract,
-        programBytes,
+        stackNamer(port, initData, () => programBytes),
         initData.statLeaseBinding,
         grouped?.wait32,
         installedGroupedSideModule(grouped),
@@ -5881,7 +5897,8 @@ export async function centralizedThreadWorkerMain(
       tid,
       undefined,
       facts.libraryContract,
-      () => programBytes ?? patchWasmForThread(privateProgramBytes(initData.programBytes)),
+      stackNamer(port, initData,
+        () => programBytes ?? patchWasmForThread(privateProgramBytes(initData.programBytes))),
       undefined,
       grouped?.wait32,
       installedGroupedSideModule(grouped),

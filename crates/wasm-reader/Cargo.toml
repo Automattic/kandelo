@@ -22,7 +22,9 @@ bench = false
 standalone = ["dep:dlmalloc"]
 
 [dependencies]
+anyhow = { version = "1", default-features = false }
 wasm-artifact = { path = "../wasm-artifact", features = ["grouped-memory"] }
+wasm-debug-info = { path = "../wasm-debug-info" }
 wasm-posix-shared = { path = "../shared" }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]

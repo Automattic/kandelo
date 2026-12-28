@@ -21,5 +21,4 @@ wasm-opt three-levels.wast --inlining -o binaryen-134-three-levels.wasm -osm bin
 ```
 
 Used by `src/debug_info/scopes.rs` and `tests/source_map_scopes.rs` in this
-crate, and by `host/test/wasm-debug-breakpoints.test.ts` and
-`host/test/wasm-stack-capture.test.ts`.
+crate, and by the tests of `crates/wasm-debug-info`.

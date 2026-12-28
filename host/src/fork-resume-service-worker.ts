@@ -17,9 +17,12 @@ import {
   FORK_RESUME_STATUS_MODULE,
   FORK_RESUME_STATUS_NEED,
   forkResumeShapeKey,
+  type CapturedStack,
   type ForkResumeClientMessage,
   type ForkResumeServiceControl,
 } from "./fork-resume-service.ts";
+import type { ProgramBytes } from "./program-bytes.ts";
+import { startReader, type Reader } from "./wasm-reader.ts";
 import { RetirementChecksRewriter } from "./retirement-checks.ts";
 import { ForkResumeGenerator, type ForkResumeGeneratorSite } from "./fork-resume-generator.ts";
 
@@ -50,11 +53,20 @@ export class ForkResumeService {
   readonly #modules = new Map<string, Uint8Array<ArrayBuffer> | Error>();
   #moduleBytes = 0;
 
+  #readerModule: WebAssembly.Module | undefined;
+  /** Kept, as a memory that is dropped counts until it is collected. */
+  #reader: Reader | undefined;
+  /** What the reader reads now. */
+  #file: Uint8Array | undefined;
+  /** The program whose names and lines the reader has. */
+  #described: string | undefined;
+
   /** Handle a message from the kernel worker. */
   control(message: ForkResumeServiceControl): void {
     if (message.type === "init") {
       if (this.#generator !== undefined) throw new Error("fork resume generator Worker initialized twice");
       this.#generator = new ForkResumeGenerator(message.generator);
+      this.#readerModule = message.reader;
       this.#retirementChecks = message.retirementChecks
         && new RetirementChecksRewriter(message.retirementChecks);
     } else if (message.type === "connect") {
@@ -153,6 +165,33 @@ export class ForkResumeService {
     return module;
   }
 
+  /** The packet for a captured stack, or undefined if its program is needed. */
+  #namedStack(stack: CapturedStack, program: ProgramBytes | undefined): Uint8Array | undefined {
+    if (stack.known && this.#described !== stack.key && program === undefined) return undefined;
+    try {
+      const { exports, memory, copy } = this.#reader ??= startReader(this.#readerModule!, () => this.#file!);
+      if (stack.known && this.#described !== stack.key) {
+        this.#described = undefined;
+        this.#file = new Uint8Array(program!);
+        if (exports.wr_debug(this.#file.byteLength) !== 0) throw new Error("the program's debug information is malformed");
+        this.#described = stack.key;
+      }
+      const text = new TextEncoder().encode(stack.text);
+      const at = exports.wr_text(text.byteLength) >>> 0;
+      new Uint8Array(memory.buffer).set(text, at);
+      const length = exports.wr_stack(
+        text.byteLength, stack.known ? 1 : 0, stack.version, stack.capacity, stack.maximumFrames,
+      ) >>> 0;
+      return copy(exports.wr_record(), new Uint8Array(length));
+    } catch (error) {
+      // After a trap its memory is in no known state.
+      if (error instanceof WebAssembly.RuntimeError) this.#reader = this.#described = undefined;
+      throw error;
+    } finally {
+      this.#file = undefined;
+    }
+  }
+
   #serve(client: Client, message: ForkResumeClientMessage): void {
     if (message.type === "program") {
       this.#generator?.add({ key: message.key, bytes: message.bytes });
@@ -182,6 +221,15 @@ export class ForkResumeService {
       } else {
         client.large = { sequence: message.sequence, bytes: module };
         this.#finish(client, message.sequence, FORK_RESUME_STATUS_LARGE, module.byteLength);
+      }
+    } else if (message.type === "stack") {
+      try {
+        const packet = this.#namedStack(message.stack, message.program);
+        if (packet === undefined) this.#finish(client, message.sequence, FORK_RESUME_STATUS_NEED, 0);
+        else this.#answer(client, message.sequence, FORK_RESUME_STATUS_MODULE, packet);
+      } catch (error) {
+        this.#answer(client, message.sequence, FORK_RESUME_STATUS_ERROR,
+          new TextEncoder().encode(error instanceof Error ? error.message : String(error)));
       }
     } else if (message.type === "fetch") {
       const large = client.large;

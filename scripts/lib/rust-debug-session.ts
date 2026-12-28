@@ -1,6 +1,9 @@
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { createInterface as readLines } from "node:readline";
 import { createInterface } from "node:readline/promises";
-import { WasmDebugInfo, type SourceLocation } from "../../host/src/wasm-debug-info";
+import { resolve } from "node:path";
+import { prepareRuntimeMetadataXtask } from "../package-runtime-file";
 import type { WorkerDebugTarget, DebugEvent } from "./node-worker-debugger";
 
 export interface RustDebugCallbacks {
@@ -9,15 +12,42 @@ export interface RustDebugCallbacks {
   retired(target: WorkerDebugTarget): void;
 }
 
+interface SourceLocation { file: string; line: number; column: number }
+interface Found {
+  name: string | null;
+  location: SourceLocation | null;
+  /** The logical frames, innermost first; the last is the engine frame's own. */
+  frames: { name: string | null; location: SourceLocation; inlined: boolean }[];
+}
+
+/** Ask `cargo xtask debug-lines` about the program's debug map. */
+async function readDebugLines(program: string, breakpoint: string) {
+  const repository = resolve(import.meta.dirname, "../..");
+  const child = spawn(prepareRuntimeMetadataXtask(repository), ["debug-lines", program, breakpoint],
+    { stdio: ["pipe", "pipe", "inherit"] });
+  const lines = readLines({ input: child.stdout })[Symbol.asyncIterator]();
+  // It answers in order, so each question takes the next line.
+  const answer = async () => {
+    const line = await lines.next();
+    if (line.done) throw new Error("cannot read the program's debug information");
+    return JSON.parse(line.value);
+  };
+  child.stdin.on("error", () => {}); // The missing answer says it.
+  return {
+    locations: await answer() as (SourceLocation & { pc: number })[],
+    at(pc: number): Promise<Found | null> {
+      child.stdin.write(`${pc}\n`);
+      return answer();
+    },
+    close() { child.stdin.end(); },
+  };
+}
+
 /** Source-level commands shared by the Node and Chromium worker transports. */
-export function createRustDebugSession(bytes: Uint8Array, breakpoint: string,
+export async function createRustDebugSession(program: string, bytes: Uint8Array, breakpoint: string,
   commands: string[] | undefined, stop: () => void) {
-  const match = /^(.*):([1-9][0-9]*)$/.exec(breakpoint);
-  if (!match) throw new Error("breakpoint must be FILE:LINE (one-based)");
-  if (bytes.byteLength > 256 * 1024 ** 2) throw new Error("debug module exceeds 256 MiB");
-  const debug = new WasmDebugInfo(bytes.buffer);
-  const locations = debug.breakpoints(match[1], Number(match[2]));
-  if (!locations.length) throw new Error(`no mapped executable instruction for ${JSON.stringify(breakpoint)}; build with debug=2`);
+  const debug = await readDebugLines(program, breakpoint);
+  const { locations } = debug;
   const expected = createHash("sha256").update(bytes).digest("hex");
   const modules = new Set<string>();
   const identities = new Map<string, Promise<void>>();
@@ -27,10 +57,10 @@ export function createRustDebugSession(bytes: Uint8Array, breakpoint: string,
   // `depth` is how many logical frames the step started in. Inlined code
   // adds frames without an engine call, so deeper means inside a call to
   // step over.
-  let stepping: { target: string; source?: SourceLocation; depth: number; count: number } | undefined;
+  let stepping: { target: string; source?: SourceLocation | null; depth: number; count: number } | undefined;
   const terminal = commands ? undefined : createInterface({ input: process.stdin, output: process.stderr });
   const log = (text: string) => process.stderr.write(text + "\n");
-  const sourceText = (source?: SourceLocation) => source ? `${JSON.stringify(source.file)}:${source.line}:${source.column}` : "<unmapped instruction>";
+  const sourceText = (source?: SourceLocation | null) => source ? `${JSON.stringify(source.file)}:${source.line}:${source.column}` : "<unmapped instruction>";
   async function install(target: WorkerDebugTarget, url: string) {
     const key = `${target.id}:${url}`;
     if (installed.has(key)) return;
@@ -38,22 +68,22 @@ export function createRustDebugSession(bytes: Uint8Array, breakpoint: string,
     for (const location of locations) await target.send("Debugger.setBreakpointByUrl", { url, lineNumber: 0, columnNumber: location.pc });
   }
   /** The function and source of the innermost logical frame at `pc`. */
-  const innermost = (found: ReturnType<WasmDebugInfo["resolvePc"]>, fallback: string) => {
-    const frame = found?.frames?.[0];
+  const innermost = (found: Found | null, fallback: string) => {
+    const frame = found?.frames[0];
     return `${JSON.stringify(frame?.name ?? found?.name ?? fallback)} ${sourceText(frame?.location ?? found?.location)}`;
   };
-  async function prompt(target: WorkerDebugTarget, frames: any[], source?: SourceLocation, depth = 1): Promise<void> {
+  async function prompt(target: WorkerDebugTarget, frames: any[], source?: SourceLocation | null, depth = 1): Promise<void> {
     for (;;) {
       const command = commands ? commands.shift() ?? "continue" : (await terminal!.question("rust-debug> ")).trim();
       if (command === "where" || command === "bt") {
         for (const frame of frames) {
           const known = modules.has(`${target.id}:${frame.location.scriptId}`);
-          const found = known ? debug.resolvePc(frame.location.columnNumber) : undefined;
+          const found = known ? await debug.at(frame.location.columnNumber) : null;
           // Inlined functions first, each marked; then the engine frame.
           for (const logical of found?.frames ?? []) {
             if (logical.inlined) log(`  ${JSON.stringify(logical.name ?? "<inlined>")} ${sourceText(logical.location)} (inlined)`);
           }
-          const own = found?.frames?.at(-1)?.location ?? found?.location;
+          const own = found?.frames.at(-1)?.location ?? found?.location;
           log(`  ${JSON.stringify(found?.name ?? frame.functionName)} ${sourceText(own)}`);
         }
       } else if (command === "next" || command === "n") {
@@ -92,10 +122,10 @@ export function createRustDebugSession(bytes: Uint8Array, breakpoint: string,
         const frame = params.callFrames[0];
         await identities.get(`${target.id}:${frame.location.scriptId}`);
         const known = modules.has(`${target.id}:${frame.location.scriptId}`);
-        const found = known ? debug.resolvePc(frame.location.columnNumber) : undefined;
+        const found = known ? await debug.at(frame.location.columnNumber) : null;
         const hit = known && params.hitBreakpoints?.length > 0;
         if (hit) wasHit = true;
-        const depth = found?.frames?.length ?? 1;
+        const depth = found?.frames.length || 1;
         if (stepping?.target === target.id && !hit) {
           const a = stepping.source, b = found?.location;
           if (!b || depth > stepping.depth || (a?.file === b.file && a.line === b.line && a.column === b.column)) {
@@ -112,6 +142,6 @@ export function createRustDebugSession(bytes: Uint8Array, breakpoint: string,
   return {
     callbacks, expected, locations,
     get wasHit() { return wasHit; },
-    close() { terminal?.close(); },
+    close() { terminal?.close(); debug.close(); },
   };
 }

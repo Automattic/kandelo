@@ -13,14 +13,11 @@ import type {
   WasmFunctionSignature,
   WasmValueType,
 } from "./constants";
-import {
-  WASM_READER_INITIAL_PAGES,
-  WASM_READER_MAX_PAGES,
-  WASM_READER_VERSION,
-} from "./generated/abi";
+import { WASM_READER_INITIAL_PAGES } from "./generated/abi";
 import type { ProgramBytes } from "./program-bytes";
 import type { LoaderVersion } from "./program-extensions";
 import { registerDecodedWasmModuleReflection } from "./wasm-module-reflection";
+import { startReader, type Reader } from "./wasm-reader";
 
 /** `Role` in `crates/wasm-artifact/src/loading.rs`. */
 export const LIBRARY_ROLES = { none: 0, nonForking: 1, forking: 2, noForkStandIn: 3 } as const;
@@ -142,30 +139,13 @@ export interface LibraryRead {
   readonly record: Uint8Array | number;
 }
 
-interface ReaderExports {
-  wr_version(): number;
-  wr_contract(): number;
-  wr_program(length: number, stamped: number): number;
-  wr_facts(): number;
-  wr_library(length: number, loader: number): number;
-  wr_record(): number;
-  wr_record_length(): number;
-}
-
-interface Reader {
-  readonly memory: WebAssembly.Memory;
-  readonly exports: ReaderExports;
-  /** Fill `into` with the reader's bytes at `from`. */
-  copy<Into extends Uint8Array>(from: number, into: Into): Into;
-}
-
-/** The reader that the kernel carries, on a memory of its own. */
+/** Reads programs and libraries for the kernel's Worker. */
 export class WasmReader {
   #running: Reader | undefined;
   #file: Uint8Array | undefined;
 
   constructor(
-    private readonly module: WebAssembly.Module,
+    readonly module: WebAssembly.Module,
     /** The ABI contract that the kernel was built with, if it has one. */
     private readonly contract: Uint8Array | null,
   ) {}
@@ -206,30 +186,8 @@ export class WasmReader {
   }
 
   #start(): Reader {
-    const memory = new WebAssembly.Memory({ initial: WASM_READER_INITIAL_PAGES, maximum: WASM_READER_MAX_PAGES });
-    const instance = new WebAssembly.Instance(this.module, {
-      env: {
-        memory,
-        wr_read: (offset: number, length: number, destination: number): number => {
-          const from = offset >>> 0;
-          const part = this.#file!.subarray(from, from + (length >>> 0));
-          if (part.byteLength !== length >>> 0) return -1;
-          new Uint8Array(memory.buffer).set(part, destination >>> 0);
-          return 0;
-        },
-      },
-    });
-    const exports = instance.exports as unknown as ReaderExports;
-    if (exports.wr_version() !== WASM_READER_VERSION) {
-      throw new Error("the kernel's reader of Wasm files has another version; rebuild the kernel");
-    }
-    if (this.contract) new Uint8Array(memory.buffer, exports.wr_contract() >>> 0, 32).set(this.contract);
-    return {
-      memory, exports,
-      copy(from, into) {
-        into.set(new Uint8Array(memory.buffer, from >>> 0, into.length));
-        return into;
-      },
-    };
+    const reader = startReader(this.module, () => this.#file!);
+    if (this.contract) new Uint8Array(reader.memory.buffer, reader.exports.wr_contract() >>> 0, 32).set(this.contract);
+    return reader;
   }
 }

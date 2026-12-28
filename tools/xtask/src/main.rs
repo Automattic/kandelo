@@ -50,6 +50,8 @@
 //!                         consistent, `run` runs the self-judging reproductions, and
 //!                         `list` prints the weekly report.
 //!   test-failures         Import failures and anomalies from runner reports as JSON.
+//!   debug-lines           Say which source line each instruction of a program is
+//!                         from, for the Rust debugger.
 //!   deqp-glsl-corpus      Stage dEQP's GLES 2 and 3 shader corpora (data/gles{2,3}/shaders/
 //!                         *.test from the pinned graphics-cts source) into a
 //!                         directory for crates/kandelo-glsl/tests/deqp_corpus.rs.
@@ -81,6 +83,7 @@ mod cache_gc;
 #[cfg(unix)]
 mod cache_key_lock;
 mod cargo_closure;
+mod debug_lines;
 mod deqp_glsl_corpus;
 mod determinism_check;
 mod dump_abi;
@@ -170,6 +173,7 @@ fn main() -> ExitCode {
         "workspace-closure-sha" => cargo_closure::run_workspace_closure_sha(rest),
         "package-source" => package_source::run(rest),
         "artifact-policy" => artifact_policy::run(rest),
+        "debug-lines" => debug_lines::run(rest),
         "guest-build" => guest_build::run(rest),
         "resolve-artifacts" => resolve_artifacts::run(rest),
         "check-artifact-closures" => resolve_artifacts::run_check(rest),

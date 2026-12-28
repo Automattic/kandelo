@@ -2560,7 +2560,7 @@ pub mod retirement {
 /// `src/module_abi.rs`), which the kernel embeds and the JavaScript hosts
 /// instantiate on a private memory. Its functions take and return i32.
 pub mod wasm_reader {
-    pub const VERSION: u32 = 5;
+    pub const VERSION: u32 = 6;
     pub const IMPORT_MODULE: &str = "env";
     pub const IMPORT_MEMORY: &str = "memory";
     pub const IMPORT_READ: &str = "wr_read";
@@ -2569,7 +2569,7 @@ pub mod wasm_reader {
     /// library with 1 MB of names takes 10 MB; LLVM's has the most names.
     pub const MAX_PAGES: u64 = 4096;
     /// Every export with its parameter and result counts.
-    pub const EXPORTS: [(&str, usize, usize); 7] = [
+    pub const EXPORTS: [(&str, usize, usize); 10] = [
         ("wr_version", 0, 1),
         ("wr_contract", 0, 1),
         ("wr_program", 2, 1),
@@ -2577,6 +2577,9 @@ pub mod wasm_reader {
         ("wr_library", 2, 1),
         ("wr_record", 0, 1),
         ("wr_record_length", 0, 1),
+        ("wr_debug", 1, 1),
+        ("wr_text", 1, 1),
+        ("wr_stack", 5, 1),
     ];
 }
 
@@ -3859,7 +3862,9 @@ pub mod abi {
     ///     (`kernel_worker_left`).
     /// 176: requests of the exchange are records too, and the kernel starts its
     ///     agent itself (`kernel_exchange_activate` and 15 others are gone).
-    pub const HOST_ADAPTER_VERSION: u32 = 176;
+    /// 177: the reader of Wasm files also names the frames of a captured stack
+    ///     (`wr_stack`).
+    pub const HOST_ADAPTER_VERSION: u32 = 177;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;

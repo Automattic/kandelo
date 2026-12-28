@@ -6,9 +6,10 @@ import { expect, test } from '../playwright-test';
 import { KandeloImageFs } from '../../../images/vfs/lib/kandelo-image-fs';
 import { resolveBinary } from '../../../host/src/binary-resolver';
 import { buildRustBacktraceFixture } from '../../../host/test/fixtures/rust-backtrace-build';
+import { prepareRuntimeMetadataXtask } from '../../../scripts/package-runtime-file';
 
 const repo = resolve(import.meta.dirname, '../../..');
-let directory: string, program: string, image: string, kernel: string;
+let directory: string, program: string, image: string, kernel: string, xtask: string;
 test.describe('Chromium Rust debugger command', () => {
   test.skip(({ browserName }) => browserName !== 'chromium', 'This command uses Chromium CDP; Firefox/WebKit stepping is not implemented');
   test.beforeAll(async () => {
@@ -16,6 +17,8 @@ test.describe('Chromium Rust debugger command', () => {
     directory = mkdtempSync(join(process.env.KANDELO_AGENT_SCRATCH_DIR ?? tmpdir(),'rust-browser-debugger-'));
     kernel = resolveBinary('kernel.wasm');
     program = buildRustBacktraceFixture(directory);
+    // The command would build it otherwise, within its time limit.
+    xtask = prepareRuntimeMetadataXtask(repo);
     const fs = KandeloImageFs.create();
     fs.mkdir('/usr'); fs.mkdir('/usr/bin');
     fs.writeFile('/usr/bin/rust-backtrace',new Uint8Array(readFileSync(program)),0o755);
@@ -31,7 +34,7 @@ test.describe('Chromium Rust debugger command', () => {
         '--url',baseURL!,'--break','programs/rust/backtrace/src/main.rs:5',
         '--commands',mode === 'quit' ? 'quit' : 'next,where,continue',
         '--image',image,'--kernel',kernel,'--',mode === 'quit' ? 'capture' : mode],{
-        cwd:repo,env:{...process.env,RUST_BACKTRACE:'0'},encoding:'utf8',timeout:60_000,maxBuffer:8*1024**2,
+        cwd:repo,env:{...process.env,RUST_BACKTRACE:'0',WASM_POSIX_XTASK_BIN:xtask},encoding:'utf8',timeout:60_000,maxBuffer:8*1024**2,
       });
       expect(result.error,result.stderr).toBeUndefined();
       expect(result.signal).toBeNull();

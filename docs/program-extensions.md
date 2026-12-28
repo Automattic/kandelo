@@ -92,9 +92,15 @@ code-bound `kandelo.debug.lines` map. A code offset is not a linear-memory
 address or a function-table index. Missing offsets, names and source locations
 remain missing; consumers must not invent substitute addresses or paths.
 
-The worker builds that metadata from the program bytes on the first capture.
-Every worker that runs the program reads them from the kernel's one shared
-copy, so keeping them for the process's lifetime takes no extra memory.
+Only the engine can walk the stack, and it gives text. The worker hands that
+text to the computer's generator Worker (`host/src/fork-resume-service.ts`) and
+waits. The kernel's reader of Wasm files (`crates/wasm-reader`) runs there, on one
+memory for all programs: Chromium can hold only about 120 Wasm memories.
+`crates/wasm-debug-info` reads the text, names each frame and makes the packet
+(`src/stack.rs`).
+
+The reader takes that metadata from the program bytes on the first capture, and
+keeps it until another program captures a stack.
 
 The worker captures actual VM frames, excluding JavaScript frames. Native
 stack formats and depth limits differ across engines. If an engine supplies
