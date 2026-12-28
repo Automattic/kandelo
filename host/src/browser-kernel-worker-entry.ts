@@ -1,7 +1,7 @@
+import { PcmTransportMode } from "./audio/pcm-transport";
 import { processMetadataText } from "./process-metadata-entry";
 import { releaseBytes } from "./program-bytes";
 import { type StagedRootfsImageStorage, type StagedRootfsImageProgress } from "./vfs/staged-rootfs-image";
-import { MEMORY_GROUP_PLATFORM_PROVISION_AT_CONSTRUCTION } from './generated/abi';
 import { BrowserPcmMirror } from "./audio/browser-pcm-mirror";
 import { BrowserFramebufferMirrors } from "./framebuffer/browser-mirror";
 import { markPcmFatalError, pcmControlWords, snapshotPcmTransport } from "./audio/pcm-transport";
@@ -373,6 +373,17 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
       defaultThreadSlots: msg.config.defaultThreadSlots,
       kernelMaxPages: msg.config.kernelMaxPages,
       rootfsMetadataBytes: msg.config.rootfsMetadataBytes,
+      // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
+      // Group participants retire independently while peers keep allocating.
+      // On JSC a backing's whole extent must exist before any instance binds,
+      // so later allocation never grows shared storage during another VM's
+      // teardown. The ceiling stays unchanged; allocated payload pages remain
+      // budgeted.
+      memoryGroups: msg.config.memoryGroups === undefined ? undefined : {
+        ...msg.config.memoryGroups, provisionAtConstruction: isJavaScriptCoreUserAgent(navigator.userAgent),
+      },
+      exchange: { byteLimit: msg.config.exchangeByteLimit, activation: msg.config.exchangeActivation },
+      sound: PcmTransportMode.SharedClock,
       enableSyscallLog: msg.config.enableSyscallLog,
       syscallLogPtrWidth: msg.config.syscallLogPtrWidth,
       directSyscalls: msg.config.directSyscalls,
@@ -448,35 +459,12 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   kernelWorker.setExchangeRangeRequester((source, offset, length) => {
     post({ type: "exchange_range_request", source, offset, length });
   });
-  if (msg.config.exchangeActivation !== undefined) {
-    kernelWorker.setExchangeActivation(msg.config.exchangeActivation);
-  }
-  if (msg.config.exchangeByteLimit !== undefined) {
-    kernelWorker.setExchangeByteLimit(msg.config.exchangeByteLimit);
-  }
   await kernelWorker.init(msg.kernelWasmBytes,
     msg.experimentalResizablePersistenceName !== undefined);
   // The start message, which outlives this, would keep the compiled file.
   releaseBytes(msg.kernelWasmBytes);
   openProcessMemories(msg.config, msg.config.forkCopy);
-  // The embedder provisions one machine budget; the kernel creates every
-  // group and charges it against that total.
-  if (msg.config.memoryGroups !== undefined) {
-    const { totalBytes, maximumGroups } = msg.config.memoryGroups;
-    // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN]
-    // Group participants retire independently while peers keep allocating.
-    // On JSC a backing's whole extent must exist before any instance binds,
-    // so later allocation never grows shared storage during another VM's
-    // teardown. This adapter reports that as a platform fact, and the
-    // kernel provisions each backing's extent when it constructs it. The
-    // ceiling stays unchanged; allocated payload pages remain budgeted.
-    const platformFlags = isJavaScriptCoreUserAgent(navigator.userAgent)
-      ? MEMORY_GROUP_PLATFORM_PROVISION_AT_CONSTRUCTION : 0;
-    const configured = await retryKernelEntryResult(() =>
-      kernelWorker.configureMemoryGroupMachine(totalBytes, maximumGroups, platformFlags));
-    if (configured < 0) throw new Error(`Invalid memory-group machine budget: errno ${-configured}`);
-    hasMemoryGroups = true;
-  }
+  hasMemoryGroups = msg.config.memoryGroups !== undefined;
 
   // Programs' connections to the web end in this Worker, which answers them
   // with fetch(). The service worker sends cross-origin requests through the
@@ -618,7 +606,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
   initReady = true;
   kernelWorker.startRootfsWriteback();
 
-  const pcmTransport = kernelWorker.claimPcmTransport(true);
+  const pcmTransport = kernelWorker.pcmTransport();
   pcmMirror = new BrowserPcmMirror(pcmTransport);
   // The page is told once that this machine makes sound. A program that speaks
   // one sentence into a sink the user never enabled keeps the hint up after it
@@ -959,13 +947,13 @@ sw.onmessage = (e: MessageEvent) => {
     case "destroy": void handleDestroy(msg); break;
     case "audio_snapshot":
       try {
-        respond(msg.requestId, snapshotPcmTransport(kernelWorker.claimPcmTransport(true)));
+        respond(msg.requestId, snapshotPcmTransport(kernelWorker.pcmTransport()));
       } catch (error) {
         respondError(msg.requestId, formatError(error));
       }
       break;
     case "pcm_output_failed":
-      markPcmFatalError(pcmControlWords(kernelWorker.claimPcmTransport(true)));
+      markPcmFatalError(pcmControlWords(kernelWorker.pcmTransport()));
       break;
     case "fb_release_generation_ack":
       acknowledgeMainFramebufferRelease(msg.requestId);

@@ -167,7 +167,6 @@ function signatures(
     kernel_group_memory_woken: { parameters: [i64, i64], result: i32 },
     kernel_memory_group_protocol_version: { parameters: [], result: i32 },
     kernel_memory_group_capabilities: { parameters: [], result: i32 },
-    kernel_memory_group_configure_machine: { parameters: [i64, i32, i32], result: i32 },
     kernel_memory_group_launch_target: { parameters: [i32], result: i64 },
     kernel_memory_group_launch_create: { parameters: [i32, pointer, i32], result: i32 },
     kernel_memory_group_snapshot: {
@@ -247,10 +246,6 @@ function signatures(
     },
     kernel_pipe2: {
       parameters: [i32, pointer, i32],
-      result: i32,
-    },
-    kernel_pcm_claim_transport: {
-      parameters: [i32],
       result: i32,
     },
     kernel_pcm_reconcile: {

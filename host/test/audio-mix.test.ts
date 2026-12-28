@@ -61,7 +61,7 @@ async function runMix(specs: string[], timeoutMs = 60_000): Promise<MixRun> {
       onStarted: () => { startedAt = performance.now(); },
       onKernelReady: (ready) => {
         kernel = ready;
-        transport = ready.claimPcmTransport(false);
+        transport = ready.pcmTransport();
         recording = recordDevicePcm(transport);
       },
     });

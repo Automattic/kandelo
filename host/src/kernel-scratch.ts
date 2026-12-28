@@ -78,6 +78,7 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_group_place_open",
   "kernel_group_place_reserve",
   "kernel_program_report",
+  "kernel_start",
   "kernel_memory_group_storage_snapshot",
   "kernel_memory_group_task_receipt",
   "kernel_pipe2",
@@ -180,6 +181,8 @@ export function kernelScratchRequiredPointerArguments(
     case "kernel_host_request_read":
     case "kernel_host_request_write":
     case "kernel_machine_answer":
+    // Rust writes over the record only why the computer does not start.
+    case "kernel_start":
       return REQUIRED_POINTER_1;
     case "kernel_link_frame":
     case "kernel_machine_request":
@@ -357,6 +360,7 @@ function isKernelScratchExportName(
     case "kernel_host_request_write":
     case "kernel_machine_answer":
     case "kernel_machine_request":
+    case "kernel_start":
     case "kernel_tcgetattr":
     case "kernel_tcsetattr":
     case "kernel_truncate":

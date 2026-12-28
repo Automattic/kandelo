@@ -17,6 +17,7 @@ use wasm_posix_shared::abi::{
     HOST_ADAPTER_MANIFEST_MAGIC, HOST_ADAPTER_MANIFEST_SIZE, HOST_ADAPTER_VERSION,
     HostAdapterManifest, HostProcessFailure, WasmIndirectCallTrap, extended_syscalls::SYS_CLONE, serve_call, worker_left, host_intercepted::{SYS_EXECVE, SYS_EXECVEAT, SYS_FORK, SYS_SPAWN, SYS_VFORK},
 };
+use wasm_posix_shared::computer_start_wire as wire;
 use wasm_posix_shared::program_control::{Record, effect, fact};
 use wasm_posix_shared::{
     ABI_VERSION, Errno, channel::*, flags, fork_contract, fork_launch_contract, pcm, process_layout_contract, process_memory,
@@ -151,12 +152,6 @@ impl Machine {
         let scratch: u32 =
             call(&mut store, &kernel, "kernel_alloc_scratch", MIN_CHANNEL_SIZE as u32)?;
         ensure!(scratch != 0, "failed to allocate kernel channel scratch");
-        if let Some(contract) = wasm_artifact::read_custom_section(&kernel_file, wasm_artifact::ABI_CONTRACT_SECTION) {
-            ensure!(contract.len() == 32, "the kernel's ABI contract is malformed");
-            let part = |at: usize| u64::from_le_bytes(contract[at..at + 8].try_into().unwrap());
-            let () = call(&mut store, &kernel, "kernel_set_program_contract", (part(0), part(8), part(16), part(24)))?;
-        }
-        drop(kernel_file);
         let mut roots = Vec::new();
         for (path, directory) in &startup.mounts {
             let handle = store.data_mut().directories.mount(directory)?;
@@ -170,32 +165,16 @@ impl Machine {
             &mut store, &kernel, "kernel_rootfs_set_foreign_mount_roots", (scratch, roots.len() as u32),
         )?;
         check("mount directories", mounted)?;
-        let length = image.len() as u64;
-        let halves = (length as u32, (length >> 32) as u32);
-        if let Some([a, b, c, d, e, f, g, h]) = startup.image_sha256 {
-            let words = (halves.0, halves.1, a, b, c, d, e, f, g, h);
-            let intact = call(&mut store, &kernel, "kernel_rootfs_check_image", words)?;
-            ensure!(check("check image", intact)? == 1, "the image is damaged");
-        }
-        check("enable tmpfs", call(&mut store, &kernel, "kernel_set_tmpfs_enabled", 1)?)?;
+        start(&mut store, &kernel, &memory, scratch, &kernel_file, image.len() as u64, &startup)?;
+        drop(kernel_file);
         if startup.saved.is_some() {
             disk::open(&mut store, &kernel, scratch)?;
-        } else {
-            check("load image", call(&mut store, &kernel, "kernel_rootfs_load_image", halves)?)?;
-            check("enable rootfs", call(&mut store, &kernel, "kernel_set_rootfs_enabled", 1)?)?;
         }
         // The kernel's syscall submit module supplies the guest's
         // `kandelo.syscall-submit.v1` or `.v2` import (run_guest). Compiled for
         // the guest engine, which runs it on the guest's memory.
         let submit_module =
             carried_module(&mut store, &kernel, &memory, &engine, "kernel_syscall_submit_module32")?;
-        // A display that nothing draws, so the kernel itself keeps its time.
-        let _: () = call(&mut store, &kernel, "kernel_kgpu_attach", 0u32)?;
-        // This host has no speaker, so the kernel plays the sound to nowhere.
-        check(
-            "claim sound",
-            call(&mut store, &kernel, "kernel_pcm_claim_transport", pcm::PCM_TRANSPORT_SILENT)?,
-        )?;
         let control =
             Programs::new(&mut store, &kernel, memory.clone(), scratch, startup.memory_pages)?;
         Ok(Self {
@@ -910,6 +889,49 @@ fn carried_module(
     let at: u32 = call(store, kernel, &format!("{name}_ptr"), ())?;
     let length: u32 = call(store, kernel, &format!("{name}_len"), ())?;
     Ok(Module::new(engine, read(memory, at.into(), length as usize)?)?)
+}
+
+/// Tell the kernel all that this host knows of the computer, before the first
+/// program.
+fn start(
+    store: &mut Store<KernelHost>, kernel: &Instance, memory: &SharedMemory, scratch: u32,
+    kernel_file: &[u8], image_length: u64, startup: &Startup,
+) -> Result<()> {
+    let mut fields = [0; wire::FIELDS];
+    // A display that nothing draws, so the kernel itself keeps its time.
+    fields[wire::FLAGS] = wire::DISPLAY;
+    let most = memory.ty().maximum().context("the kernel's memory has no maximum")?;
+    fields[wire::KERNEL_PAGES] = most.min(wire::MAX_KERNEL_PAGES);
+    // This host has no speaker, so the kernel plays the sound to nowhere.
+    fields[wire::SOUND] = pcm::PCM_TRANSPORT_SILENT.into();
+    if let Some(contract) = wasm_artifact::read_custom_section(kernel_file, wasm_artifact::ABI_CONTRACT_SECTION) {
+        ensure!(contract.len() == 32, "the kernel's ABI contract is malformed");
+        fields[wire::FLAGS] |= wire::HAS_CONTRACT;
+        for (field, bytes) in fields[wire::PROGRAM_CONTRACT..].iter_mut().zip(contract.chunks_exact(8)) {
+            *field = u64::from_le_bytes(bytes.try_into().unwrap());
+        }
+    }
+    if startup.saved.is_some() {
+        fields[wire::FLAGS] |= wire::SAVED_COMPUTER;
+    } else {
+        fields[wire::IMAGE_LENGTH] = image_length;
+    }
+    if let Some(digest) = startup.image_sha256 {
+        fields[wire::FLAGS] |= wire::HAS_IMAGE_DIGEST;
+        for (field, words) in fields[wire::IMAGE_DIGEST..].iter_mut().zip(digest.chunks_exact(2)) {
+            *field = u64::from(words[1]) << 32 | u64::from(words[0]);
+        }
+    }
+    let record: Vec<u8> = fields.iter().flat_map(|field: &u64| field.to_le_bytes()).collect();
+    write(memory, scratch.into(), &record)?;
+    let place = (record.len() as u32, scratch, MIN_CHANNEL_SIZE as u32);
+    let started: i32 = call(store, kernel, "kernel_start", place)?;
+    if started == 0 {
+        return Ok(());
+    }
+    let length = u32_at(&read(memory, scratch.into(), 4)?, 0);
+    let reason = read(memory, u64::from(scratch) + 4, length as usize)?;
+    anyhow::bail!("the computer does not start: {}", String::from_utf8_lossy(&reason))
 }
 
 fn check_versions(

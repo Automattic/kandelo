@@ -39,7 +39,6 @@ import {
   WASM_PAGE_SIZE,
 } from "./constants";
 import {
-  MAX_KERNEL_IO_BUDGET_BYTES,
   MAX_REPORTABLE_TRANSFER_BYTES,
   WPK_FORK_RESUME_MODULE_MAX_PAGES,
 } from "./generated/abi";
@@ -119,23 +118,6 @@ export function selectKernelMaxPages(requested: number | undefined, ceiling = DE
     throw new RangeError(`kernelMaxPages must be a positive integer no greater than ${ceiling}`);
   }
   return requested;
-}
-
-export function selectRootfsMetadataBytes(requested: number | undefined, kernelMaxPages?: number): number {
-  const pages = selectKernelMaxPages(kernelMaxPages);
-  const ceiling = Math.min(64 * 1024 * 1024, Math.floor(pages * WASM_PAGE_SIZE / 8));
-  if (requested === undefined) return ceiling;
-  if (!Number.isSafeInteger(requested) || requested <= 0 || requested > ceiling) {
-    throw new RangeError(`rootfsMetadataBytes must be a positive integer no greater than ${ceiling}`);
-  }
-  return requested;
-}
-
-export function selectRootfsIoBytes(kernelMaxPages?: number): number {
-  // WHY: I/O admission owns retained mapping baselines and forked child state,
-  // as well as cache/scratch. Bound it by the existing kernel ceiling; this
-  // allowance neither allocates memory now nor enlarges a Wasm Memory maximum.
-  return Math.min(MAX_KERNEL_IO_BUDGET_BYTES, Math.floor(selectKernelMaxPages(kernelMaxPages) * WASM_PAGE_SIZE / 8));
 }
 
 export function selectRootfsHostMetadataBytes(kernelMaxPages?: number): number {

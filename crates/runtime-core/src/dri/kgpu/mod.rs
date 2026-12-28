@@ -1852,7 +1852,7 @@ fn with_shared<R>(f: impl FnOnce(&mut Shared) -> R) -> R {
 }
 
 /// Whether this is a kgpu display machine (ruling G1,
-/// `kernel_kgpu_attach`): GPU BOs are kgpu BOs; without one a GPU BO
+/// `kernel_start`): GPU BOs are kgpu BOs; without one a GPU BO
 /// is `ENODEV`.
 pub fn display_attached() -> bool {
     with_shared(|shared| shared.display)

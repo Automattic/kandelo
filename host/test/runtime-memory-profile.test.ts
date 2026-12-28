@@ -13,32 +13,10 @@ import {
   runtimeMemoryProfileById,
   runtimeMemoryProfileSignals,
   selectKernelMaxPages,
-  selectRootfsIoBytes,
-  selectRootfsMetadataBytes,
 } from "../src/runtime-memory-profile";
 import { DEFAULT_KERNEL_MAX_PAGES, DEFAULT_MAX_PAGES, WASM_PAGE_SIZE } from "../src/constants";
 
-describe("rootfs I/O budget", () => {
-  it("admits retained mapping/fork state independently of namespace state", () => {
-    expect(selectRootfsIoBytes(undefined)).toBe(128 * 1024 * 1024);
-    expect(selectRootfsIoBytes(1024)).toBe(8 * 1024 * 1024);
-    expect(() => selectRootfsIoBytes(DEFAULT_KERNEL_MAX_PAGES + 1)).toThrow(RangeError);
-  });
-
-  it.each([
-    [1, 8192],
-    [1024, 8 * 1024 * 1024],
-    [4096, 32 * 1024 * 1024],
-    [8192, 64 * 1024 * 1024],
-    [CONSTRAINED_MEMORY_PROFILE.kernelMaxPages, 96 * 1024 * 1024],
-    [DESKTOP_MEMORY_PROFILE.kernelMaxPages, 128 * 1024 * 1024],
-  ])("bounds %i kernel pages by one eighth and the I/O cap", (pages, expected) => {
-    const selected = selectRootfsIoBytes(pages);
-    expect(selected).toBe(expected);
-    expect(selected).toBeLessThanOrEqual(Math.floor(pages * WASM_PAGE_SIZE / 8));
-    expect(selected).toBeLessThanOrEqual(128 * 1024 * 1024);
-  });
-
+describe("the memory that is declared", () => {
   it("leaves kernel/process constructor reservation ceilings unchanged", () => {
     expect(DESKTOP_MEMORY_PROFILE.kernelMaxPages * WASM_PAGE_SIZE).toBe(1024 * 1024 * 1024);
     expect(CONSTRAINED_MEMORY_PROFILE.kernelMaxPages * WASM_PAGE_SIZE).toBe(768 * 1024 * 1024);
@@ -50,24 +28,6 @@ describe("rootfs I/O budget", () => {
 const SAFARI_MAC =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 " +
   "(KHTML, like Gecko) Version/26.0 Safari/605.1.15";
-
-describe("rootfs metadata admission budget", () => {
-  it("bounds retained metadata independently from logical disk capacity", () => {
-    expect(selectRootfsMetadataBytes(undefined)).toBe(64 * 1024 * 1024);
-    expect(selectRootfsMetadataBytes(undefined, 1024)).toBe(8 * 1024 * 1024);
-    expect(selectRootfsMetadataBytes(undefined, 1)).toBe(8192);
-    expect(selectRootfsMetadataBytes(65536, 1024)).toBe(65536);
-  });
-
-  it.each([0, -1, 1.5, NaN, Infinity, 8 * 1024 * 1024 + 1])("rejects an invalid or excessive budget %s", (bytes) => {
-    expect(() => selectRootfsMetadataBytes(bytes, 1024)).toThrow(RangeError);
-  });
-
-  it("cannot raise the kernel memory ceiling while selecting metadata headroom", () => {
-    expect(() => selectRootfsMetadataBytes(undefined, DEFAULT_KERNEL_MAX_PAGES + 1)).toThrow(RangeError);
-    expect(selectRootfsMetadataBytes(undefined, CONSTRAINED_MEMORY_PROFILE.kernelMaxPages)).toBe(64 * 1024 * 1024);
-  });
-});
 
 describe("kernel memory budget override", () => {
   it("preserves defaults and admits a smaller real kernel ceiling", () => {

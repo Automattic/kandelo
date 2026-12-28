@@ -2020,22 +2020,6 @@ pub extern "C" fn kernel_wasm_reader_module32_len() -> u32 {
     WASM_READER_MODULE32.len() as u32
 }
 
-/// Set the ABI contract that this kernel was built with, before the first
-/// program. A program built with another one is refused. The parts are its 32
-/// bytes in order, 8 in each, the first one lowest.
-///
-/// WHY the host tells it: the contract is stamped on the finished kernel file,
-/// so no code in it can know its own.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_set_program_contract(first: u64, second: u64, third: u64, fourth: u64) {
-    let _gkl = GklGuard::acquire();
-    let mut contract = [0; 32];
-    for (bytes, part) in contract.chunks_exact_mut(8).zip([first, second, third, fourth]) {
-        bytes.copy_from_slice(&part.to_le_bytes());
-    }
-    runtime_core::exec_target::set_program_contract(contract);
-}
-
 /// Allocate a scratch buffer from the kernel's own heap allocator.
 /// Returns the offset in kernel Wasm memory. The caller must ensure
 /// the buffer is not freed (it lives for the lifetime of the kernel).
@@ -2132,6 +2116,34 @@ pub extern "C" fn kernel_create_process() -> i32 {
     }
 }
 
+/// Start the computer with what the host knows
+/// (`shared::computer_start_wire`), before the first program and once. Returns
+/// 0. If the computer does not start, returns a negative errno and writes the
+/// reason in words over the record, up to `capacity` bytes: first how many there
+/// are, a `u32`, and then the text.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_start(record_len: u32, record_ptr: *mut u8, capacity: u32) -> i32 {
+    static STARTED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+    let _gkl = GklGuard::acquire();
+    if record_ptr.is_null() || record_len > capacity || capacity < 4 {
+        return -(Errno::EFAULT as i32);
+    }
+    // SAFETY: the host lent these bytes of a scratch allocation for this call.
+    let bytes = unsafe { slice::from_raw_parts_mut(record_ptr, capacity as usize) };
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let started = if STARTED.swap(true, core::sync::atomic::Ordering::Relaxed) {
+        Err(crate::computer_start::Refusal::second_start())
+    } else {
+        crate::computer_start::start(&bytes[..record_len as usize], table, &mut WasmHostIO, wake_for_memory_group_settle)
+    };
+    let Err(refusal) = started else { return 0 };
+    let text = refusal.reason.as_bytes();
+    let count = text.len().min(bytes.len() - 4);
+    bytes[..4].copy_from_slice(&(count as u32).to_le_bytes());
+    bytes[4..4 + count].copy_from_slice(&text[..count]);
+    -(refusal.errno as i32)
+}
+
 /// Create a new process with explicit stdio wiring.
 ///
 /// Stdio kind values are per-fd:
@@ -2178,34 +2190,9 @@ pub extern "C" fn kernel_install_host_stdin_pipe(pid: u32) -> i32 {
     }))
 }
 
-/// Enable (nonzero) or disable (zero) in-kernel tmpfs authority over the scratch
-/// mounts (`/tmp`, `/var/*`, `/root`, `/srv`, ...). The host calls this at boot
-/// once it hands scratch-mount ownership to the kernel and stops mounting its
-/// own scratch backends. Returns the previous state (0/1).
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_set_tmpfs_enabled(enabled: i32) -> i32 {
-    crate::tmpfs::set_enabled(enabled != 0) as i32
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_set_metadata_budget_bytes(limit: u32) -> i32 {
-    match crate::rootfs::set_metadata_budget_bytes(limit as usize) {
-        Ok(()) => 0,
-        Err(error) => -(error as i32),
-    }
-}
-
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_rootfs_metadata_used_bytes() -> u32 {
     crate::rootfs::metadata_budget_usage().0 as u32
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_set_io_budget_bytes(limit: u32) -> i32 {
-    match crate::rootfs::set_io_budget_bytes(limit as usize) {
-        Ok(()) => 0,
-        Err(error) => -(error as i32),
-    }
 }
 
 #[unsafe(no_mangle)]
@@ -2217,55 +2204,18 @@ pub extern "C" fn kernel_rootfs_io_used_bytes() -> u32 {
 pub extern "C" fn kernel_rootfs_io_limit_bytes() -> u32 {
     crate::rootfs::io_budget_usage().1 as u32
 }
-/// Load the in-kernel rootfs overlay's base tree by parsing the `/` VFS image
-/// itself, instead of consuming a tree the host walked and re-encoded.
-///
-/// `image_len` is the byte length of the whole image, a KIFS v3 volume; the
-/// kernel pulls the bytes it needs through
-/// `env.host_image_read` as it walks. It reads the tree and the deferred-file
-/// records but no file contents, so a large image is never made resident in
-/// kernel memory.
-///
-/// This is the only way a host loads the base tree (the RTFS manifest export,
-/// `kernel_rootfs_load_manifest`, was removed on 2026-10-02 with no host
-/// caller left). Returns the number of entries loaded
-/// (>=0) or a negative errno — in particular `-ENOSYS` when the host has not
-/// installed an image source, which is what keeps the path dormant. See
-/// `rootfs::load_image`.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_rootfs_load_image(image_len_lo: u32, image_len_hi: u32) -> i32 {
-    read_root_image(image_len_lo, image_len_hi, |length, source| crate::rootfs::load_image(length, source))
-}
-
 /// Check the image that `host_disk_load_image` asked for. The new computer's
-/// disk is made of it next, so its tree is not loaded. Otherwise like
-/// [`kernel_rootfs_load_image`].
+/// disk is made of it next, so its tree is not loaded. Returns how many files
+/// it has, or a negative errno.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_disk_check_image(image_len_lo: u32, image_len_hi: u32) -> i32 {
-    read_root_image(image_len_lo, image_len_hi, |length, source| crate::rootfs::check_image(length, source))
-}
-
-fn read_root_image(
-    image_len_lo: u32,
-    image_len_hi: u32,
-    read: impl FnOnce(
-        u64,
-        &mut dyn FnMut(crate::rootfs::ByteReq, &mut [u8]) -> Result<usize, Errno>,
-    ) -> Result<usize, Errno>,
-) -> i32 {
-    let image_len = (u64::from(image_len_hi) << 32) | u64::from(image_len_lo);
-    let mut host = WasmHostIO;
-    let mut ahead = crate::page_cache::ReadAhead::new(image_len);
-    match read(image_len, &mut |req, b| match req {
-        crate::rootfs::ByteReq::Deferred { uri, offset, size } => host.fetch_deferred(&uri, b, offset, size),
-        crate::rootfs::ByteReq::DiscardDeferred { uri } => {
-            host.discard_deferred(&uri);
-            Ok(0)
-        }
-        crate::rootfs::ByteReq::Image { offset } => ahead.read(offset, b, |at, bytes| host.image_read(bytes, at)),
-    }) {
+    let length = (u64::from(image_len_hi) << 32) | u64::from(image_len_lo);
+    let checked = crate::computer_start::read_image(length, &mut WasmHostIO, |length, source| {
+        crate::rootfs::check_image(length, source)
+    });
+    match checked {
         Ok(count) => {
-            crate::rootfs::record_root_image_loaded(&mut host, count);
+            crate::rootfs::record_root_image_loaded(&mut WasmHostIO, count);
             i32::try_from(count).unwrap_or(i32::MAX)
         }
         Err(error) => -(error as i32),
@@ -2546,43 +2496,6 @@ fn flush_rootfs_file_mappings(fd: i32) -> Result<(), Errno> {
     Ok(())
 }
 
-/// Enable (nonzero) or disable (zero) in-kernel rootfs authority over `/`. The
-/// host calls this at boot after the kernel has loaded the image
-/// (`kernel_rootfs_load_image`); from then on the host only serves image and
-/// deferred bytes. Returns the previous state (0/1).
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_set_rootfs_enabled(enabled: i32) -> i32 {
-    if enabled != 0 {
-        // The guest must be able to walk to every host directory.
-        crate::rootfs::ensure_foreign_mount_parents();
-    }
-    crate::rootfs::set_enabled(enabled != 0) as i32
-}
-
-/// Publish whether the overlay's `/` mount is `nosuid` (nonzero) or set-ID
-/// honoring (zero). The host calls this at boot, after loading the image and
-/// before enabling rootfs authority, with the resolved `/` mount-spec flag.
-/// Defaults set-ID honoring, so a setuid/setgid binary staged in the overlay
-/// (for example `/usr/bin/login`) elevates through exec exactly as on the host
-/// `/` mount; an explicitly `nosuid` mount drops the bits. Returns the previous
-/// state (0/1). See `rootfs::set_nosuid`.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_set_rootfs_nosuid(nosuid: i32) -> i32 {
-    crate::rootfs::set_nosuid(nosuid != 0) as i32
-}
-
-/// Set how many processors the machine reports through `sysconf` and
-/// `sched_getaffinity`: the processors the host can run guest workers on.
-/// The host calls this once at boot, before any guest runs, so programs
-/// that size their work by the processor count, such as `make -j$(nproc)`,
-/// see one number for their whole life. The count is clamped to between 1
-/// and the 32 processors the affinity mask can name. Returns the count
-/// stored. Without the call the machine has one processor.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_set_cpu_count(count: u32) -> u32 {
-    syscalls::set_online_cpus(count)
-}
-
 /// Mount the host's directories, before an image is loaded.
 ///
 /// `roots_ptr..roots_len` is a sequence of self-describing records, each an
@@ -2613,59 +2526,6 @@ pub extern "C" fn kernel_rootfs_set_foreign_mount_roots(
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_set_mount_root_attributes(handle: i64, mode: u32, uid: u32, gid: u32) -> i32 {
     match crate::hostdir::set_root_attributes(&mut WasmHostIO, handle, mode, uid, gid) {
-        Ok(()) => 0,
-        Err(error) => -(error as i32),
-    }
-}
-
-/// Publish the wall-clock time the rootfs overlay stamps onto metadata
-/// mutations and onto base entries that carry no time of their own. The host
-/// calls this once at boot before loading the image (so such entries are not
-/// epoch-stamped), and the syscall layer refreshes it before each mutating rootfs op.
-///
-/// `sec` is split into two 32-bit words (like the `host_pread` offset) so no
-/// 64-bit value crosses the JS boundary — the host convention never passes i64
-/// parameters to kernel exports.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_set_rootfs_now(sec_lo: u32, sec_hi: u32, nsec: u32) -> i32 {
-    // An image-build kernel's wall clock is the build's epoch, whatever the
-    // host's clock says (`image_build_determinism`).
-    if let Some(epoch) = crate::image_build_determinism::epoch_sec() {
-        // Deterministic image mode validates its epoch against i64::MAX.
-        crate::rootfs::set_now(epoch as i64, 0);
-        return 0;
-    }
-    let sec = (i64::from(sec_hi as i32) << 32) | i64::from(sec_lo);
-    crate::rootfs::set_now(sec, nsec);
-    0
-}
-
-/// Put this kernel in deterministic image-build mode: `CLOCK_REALTIME` reads
-/// count up from `epoch` and every entropy read draws from a stream seeded by
-/// the 64-bit `seed` (see `runtime_core::image_build_determinism` for the
-/// design and the security boundary). Both are split into 32-bit words, like
-/// `kernel_set_rootfs_now`, so no kernel memory is borrowed.
-///
-/// Only an image builder calls this, through the Node host's
-/// `imageBuildDeterminism` option; no syscall reaches it. It must be the
-/// first thing that happens to a kernel: it is refused with `EBUSY` once any
-/// user process exists or when the mode is already set, so a kernel that has
-/// run a guest on real entropy is never switched, and a seeded kernel is
-/// never switched back. `EINVAL` for an epoch beyond `i64::MAX` seconds.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_set_image_build_determinism(
-    seed_lo: u32,
-    seed_hi: u32,
-    epoch_lo: u32,
-    epoch_hi: u32,
-) -> i32 {
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    if table.has_allocated_user_tasks() {
-        return -(Errno::EBUSY as i32);
-    }
-    let seed = (((seed_hi as u64) << 32) | (seed_lo as u64)).to_le_bytes();
-    let epoch = ((epoch_hi as u64) << 32) | (epoch_lo as u64);
-    match crate::image_build_determinism::enable(&seed, epoch) {
         Ok(()) => 0,
         Err(error) => -(error as i32),
     }
@@ -3362,26 +3222,6 @@ pub extern "C" fn kernel_memory_group_storage_snapshot(group: u32, out_ptr: *mut
     groups.resolve_group(group).and_then(|group| groups.storage_snapshot(group, &mut WasmHostIO,
         unsafe { core::slice::from_raw_parts_mut(out_ptr, SNAPSHOT_BYTES) }))
         .map(|()| SNAPSHOT_BYTES as i32).unwrap_or_else(|error| -(error as i32))
-}
-
-/// Configure the machine's memory-group budget once, in bytes, with the
-/// adapter's platform facts (`memory_group::PLATFORM_*`). The embedder
-/// provisions this total the way a virtual machine is given its RAM size;
-/// every group the kernel creates is charged against it.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_memory_group_configure_machine(
-    total_bytes: u64,
-    maximum_groups: u32,
-    platform_flags: u32,
-) -> i32 {
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    runtime_core::memory_group::set_settle_waker(wake_for_memory_group_settle);
-    table
-        .memory_groups()
-        .configure_machine(total_bytes, maximum_groups, platform_flags)
-        .map(|()| 0)
-        .unwrap_or_else(|e| -(e as i32))
 }
 
 /// Where the next image of `pid` belongs: 0 for no group, otherwise the
@@ -9087,7 +8927,7 @@ fn sched_affinity_target_process(
 }
 
 /// Linux sched_getaffinity compatibility. Every task may run on each of the
-/// machine's processors (`kernel_set_cpu_count`).
+/// machine's processors (`kernel_start`).
 ///
 /// Linux validates the unsigned byte length against one kernel-word mask,
 /// requires kernel-word alignment, and returns the number of bytes copied by
@@ -13366,18 +13206,6 @@ fn settle_kgpu_waits() {
 // a request that waits, so the host drains wake events
 // (`kernel_drain_wakeup_events`) after either, in the same kernel entry.
 
-/// What the host can run for the GPU device (`kgpu_host::ATTACH_*`). It makes
-/// this a display machine: the kernel's CRTC gets vblanks, and GPU BOs exist.
-/// A host calls it once, before any process runs. Without an executor the
-/// device stays down, and the kernel keeps the display's time by itself.
-/// Without a renderer, context creation answers `ENODEV`.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_kgpu_attach(flags: u32) {
-    use wasm_posix_shared::kgpu_host::{ATTACH_RENDERS, ATTACH_RUNS};
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    table.kgpu_attach(flags & ATTACH_RUNS != 0, flags & ATTACH_RENDERS != 0);
-}
-
 /// Host monotonic time in ns, or 0 where the host has no such clock.
 fn kgpu_now_ns() -> u64 {
     crate::wait_park::now_ns(&mut WasmHostIO).ok().and_then(|ns| u64::try_from(ns).ok()).unwrap_or(0)
@@ -14788,16 +14616,6 @@ pub extern "C" fn kernel_pcm_transport_len() -> u32 {
     crate::audio::transport_len()
 }
 
-/// Say who plays the device stream: the host (`PCM_TRANSPORT_SHARED_CLOCK`) or
-/// nobody (`PCM_TRANSPORT_SILENT`).
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_pcm_claim_transport(mode: u32) -> i32 {
-    match crate::audio::claim_transport(mode) {
-        Ok(()) => 0,
-        Err(error) => -(error as i32),
-    }
-}
-
 /// Reconcile a host-written consumer cursor and publish writer wakeups.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_pcm_reconcile() -> i32 {
@@ -15128,25 +14946,6 @@ fn next_timeout_after_park() -> i64 {
 // Kandelo exchange — files into and out of the machine (crate::exchange)
 // ---------------------------------------------------------------------------
 
-fn errno_result(result: Result<i32, Errno>) -> i32 {
-    result.unwrap_or_else(|error| -(error as i32))
-}
-
-/// Start this boot's exchange state with a nonce from the host's random
-/// source, so exchange IDs from different boots never validate.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_exchange_init(nonce_lo: u32, nonce_hi: u32) -> i32 {
-    crate::exchange::batches::init((u64::from(nonce_hi) << 32) | u64::from(nonce_lo));
-    0
-}
-
-/// Set the bytes `work/` and `outbox/` may hold (the host's quota).
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_exchange_configure(limit_lo: u32, limit_hi: u32) -> i32 {
-    let limit = (u64::from(limit_hi) << 32) | u64::from(limit_lo);
-    errno_result(crate::tmpfs::set_byte_limit(crate::exchange::MOUNT_PATH, Some(limit)).map(|()| 0))
-}
-
 /// Create the agent's process record and ask for its program: a child of init,
 /// argv the agent path, stdin, stdout and stderr on `/dev/null`.
 fn create_exchange_agent(host: &mut WasmHostIO) -> Result<(u32, u32), Errno> {
@@ -15169,18 +14968,6 @@ fn create_exchange_agent(host: &mut WasmHostIO) -> Result<(u32, u32), Errno> {
         let _ = remove_process_and_cleanup(pid);
     }
     Ok((pid, opened?))
-}
-
-/// The embedder's `exchange.activation`: 0 off, 1 on demand.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_exchange_configure_activation(mode: i32) -> i32 {
-    use crate::exchange::activation::{configure, Mode};
-    match mode {
-        0 => configure(Mode::Off),
-        1 => configure(Mode::OnDemand),
-        _ => return -(Errno::EINVAL as i32),
-    }
-    0
 }
 
 /// Do what the exchange has due: decide about the agent, let requests go on that

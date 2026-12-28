@@ -2,7 +2,7 @@
  * What the kernel does with a production image, and what it refuses.
  *
  * The kernel mounts the image's own KIFS filesystem through a positioned byte
- * window (`kernel_rootfs_load_image`); the host builds no tree. The kernel's own
+ * window (`kernel_start`); the host builds no tree. The kernel's own
  * code walks an image, so its tree fidelity is covered by `runtime-core`'s own suite rather than by
  * a host-side comparison of that Rust against itself.
  *
@@ -23,6 +23,7 @@ import { describe, expect, it } from "vitest";
 
 import { tryResolveBinary } from "../src/binary-resolver";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
+import { encodeComputerStart } from "../src/computer-start";
 import { readImportedMemoryLimits } from "../src/constants";
 import { ERRNO } from "../src/generated/abi";
 
@@ -52,6 +53,18 @@ function kernelMemoryPages(bytes: Uint8Array): number {
   const limits = readImportedMemoryLimits(copy);
   if (limits === null) throw new Error("kernel Wasm imports no memory");
   return limits.minimum;
+}
+
+/** Start a computer that is not saved from an image of `length` bytes: 0, or a negative errno. */
+function start(memory: WebAssembly.Memory, exports: Record<string, CallableFunction>, length: number): number {
+  const record = encodeComputerStart({
+    config: {} as Parameters<typeof encodeComputerStart>[0]["config"],
+    contract: null, nosuid: false, savedComputer: false, image: { length, integrity: null },
+  });
+  // A page of its own, which the kernel's allocator does not know.
+  const address = memory.grow(1) * 65536;
+  new Uint8Array(memory.buffer).set(record, address);
+  return exports.kernel_start!(record.length, address, 65536) as number;
 }
 
 interface KernelUnderTest {
@@ -133,7 +146,7 @@ async function rebuiltImage(name: string): Promise<Uint8Array> {
   return new Uint8Array(await writer.saveImage());
 }
 
-describe("in-kernel rootfs base tree: image parse vs host-walked manifest", () => {
+describe("the kernel mounts the root image", () => {
   it("has the artifacts the parity oracle needs", () => {
     expect(
       existsSync(imageDir),
@@ -155,7 +168,7 @@ describe("in-kernel rootfs base tree: image parse vs host-walked manifest", () =
     const image = new Uint8Array(64 * 1024);
     image.set(new TextEncoder().encode("VFSI"));
     const kernel = await instantiateKernel(new Uint8Array(readFileSync(kernelPath!)), image);
-    expect(kernel.exports.kernel_rootfs_load_image(image.length, 0)).toBe(-ERRNO.EOPNOTSUPP);
+    expect(start(kernel.memory, kernel.exports, image.length)).toBe(-ERRNO.EOPNOTSUPP);
   });
 
   // Per-entry tree fidelity (mode, uid, gid, size, inode, symlink target,
@@ -167,12 +180,7 @@ describe("in-kernel rootfs base tree: image parse vs host-walked manifest", () =
     const image = await rebuiltImage("rootfs.kandelo-disk");
     const kernelBytes = new Uint8Array(readFileSync(kernelPath!));
     const kernel = await instantiateKernel(kernelBytes, image);
-    expect(
-      kernel.exports.kernel_rootfs_load_image(
-        image.length >>> 0,
-        Math.floor(image.length / 2 ** 32),
-      ) as number,
-    ).toBeGreaterThan(0);
+    expect(start(kernel.memory, kernel.exports, image.length)).toBe(0);
 
     const { calls, highestOffset } = kernel.imageReads();
     expect(calls, "the kernel must actually pull image bytes").toBeGreaterThan(0);
@@ -204,10 +212,7 @@ describe("in-kernel rootfs base tree: image parse vs host-walked manifest", () =
     }
     const instance = await WebAssembly.instantiate(module, { env } as WebAssembly.Imports);
     const exports = instance.exports as unknown as Record<string, CallableFunction>;
-    const result = exports.kernel_rootfs_load_image(
-      image.length >>> 0,
-      Math.floor(image.length / 2 ** 32),
-    ) as number;
+    const result = start(memory, exports, image.length);
     expect(result, "ENOSYS, not EINVAL: the image is fine, the host is unwired").toBe(
       -38,
     );

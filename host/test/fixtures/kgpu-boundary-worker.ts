@@ -8,7 +8,7 @@ import { giveInput } from "../support/machine-requests.ts";
 import { parentPort, workerData } from 'node:worker_threads';
 import { readFileSync } from 'node:fs';
 import { CentralizedKernelWorker } from '../../src/kernel-worker';
-import { fixtureMemoryGroup } from '../support/fixture-memory-group';
+import { fixtureGroupBudget, fixtureMemoryGroup } from '../support/fixture-memory-group';
 import { fixturePrograms } from '../support/fixture-programs';
 import { retryKernelEntryResult as retry } from '../../src/kernel-entry-retry';
 import { NodePlatformIO } from '../../src/vfs/host-directories';
@@ -22,7 +22,6 @@ import {
   KGPU_COMPLETION_RETIRED,
   KGPU_COMPLETION_SIZE,
   KGPU_EXTENT_SIZE,
-  KGPU_HOST_CONTRACT,
   KGPU_SUBMISSION_HEADER_SIZE,
 } from '../../src/generated/abi';
 
@@ -54,6 +53,10 @@ async function execute() {
   const diagnostics: string[] = [];
   const programs = fixturePrograms(() => kernel, { adapter: new NodeWorkerAdapter(), report: message => diagnostics.push(message) });
   const kernel: CentralizedKernelWorker = new CentralizedKernelWorker({ maxWorkers: 16, dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024,
+    memoryGroups: fixtureGroupBudget(2048 * 65536),
+    // R3: without a renderer, context creation is ENODEV. This fixture is the GPU
+    // worker itself, the first one the kernel orders.
+    gpu: { runs: true, renders: true },
     forkResumeServiceWorker: createNodeForkResumeServiceWorker }, new NodePlatformIO(), {
     ...programs.callbacks,
     onKernelFatal: e => { fatal = e.message; }, onHostDiagnostic: e => diagnostics.push(JSON.stringify(e)),
@@ -73,9 +76,6 @@ async function execute() {
   // The group the GPU serves.
   const { group } = await fixtureMemoryGroup(kernel,
     { name: 'display', memoryBytes: 2048 * 65536, maximumProcesses: 8, maximumTasks: 16, gpu: true });
-  // R3: without a renderer, context creation is ENODEV. This fixture is the GPU
-  // worker itself, the first one the kernel orders.
-  await retry(() => kernel.attachKgpu(KGPU_HOST_CONTRACT.attach.runs | KGPU_HOST_CONTRACT.attach.renders));
 
   const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
   const lines = (prefix: string) => stdout.split('\n').filter(line => line.startsWith(prefix + ' '));

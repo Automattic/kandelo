@@ -15,7 +15,6 @@ function harness(pointerWidth: 4 | 8 = 4) {
     kernel_get_process_state: () => PROCESS_STATE_RUNNING,
     kernel_memory_group_protocol_version: () => P.version,
     kernel_memory_group_capabilities: () => P.capability_admission | P.mapping.capability | P.place.capability,
-    kernel_memory_group_configure_machine: vi.fn(() => 0),
     kernel_memory_group_launch_create: vi.fn(() => 23),
     kernel_get_process_exec_generation: (pid: number, pointer: number | bigint, capacity: number) => {
       expect(pid).toBe(100); expect(capacity).toBe(8);
@@ -57,8 +56,6 @@ describe('kernel-Worker memory group metadata transport', () => {
   });
   it.each([4, 8] as const)('uses scoped metadata and exact unsigned receipts at kernel width %s', async width => {
     const { worker, implementations, memory } = harness(width);
-    expect(worker.configureMemoryGroupMachine(2048 * 65536, 2)).toBe(0);
-    expect(implementations.kernel_memory_group_configure_machine).toHaveBeenCalledWith(BigInt(2048 * 65536), 2, 0);
     // The kernel creates the group for the root that asks; this adapter
     // stages the attribute record and relays the answer.
     expect(await worker.launchCreateMemoryGroup(100, attributes)).toBe(23);
@@ -73,12 +70,10 @@ describe('kernel-Worker memory group metadata transport', () => {
   it('refuses busy result-bearing calls without retaining any later operation', () => {
     const { worker, instance, implementations } = harness();
     const snapshot = vi.spyOn(implementations, 'kernel_memory_group_snapshot');
-    const calls = [() => worker.configureMemoryGroupMachine(2048 * 65536, 2),
-      () => worker.inspectMemoryGroup(23), () => worker.inspectMemoryGroupUsage(23),];
+    const calls = [() => worker.inspectMemoryGroup(23), () => worker.inspectMemoryGroupUsage(23),];
     calls.push(() => worker.registerGroupProgram({} as any, 65536));
     implementations.kernel_kgpu_state = () => { for (const call of calls) expect(call).toThrow(KernelReentrantEntryError); return 0; };
     (instance.exports.kernel_kgpu_state as () => void)();
-    expect(implementations.kernel_memory_group_configure_machine).not.toHaveBeenCalled();
     expect(implementations.kernel_memory_group_launch_create).not.toHaveBeenCalled();
     expect(snapshot).not.toHaveBeenCalled();
   });
@@ -88,11 +83,9 @@ describe('kernel-Worker memory group metadata transport', () => {
       expect(await worker.launchCreateMemoryGroup(bad, attributes)).toBe(-22);
       // A byte count may exceed 32 bits; a quota may not.
       expect(await worker.launchCreateMemoryGroup(100, { ...attributes, maximumTasks: bad })).toBe(-22);
-      expect(worker.configureMemoryGroupMachine(65536, bad)).toBe(-22);
       expect(worker.inspectMemoryGroup(bad)).toBe(-22);
     }
     expect(implementations.kernel_memory_group_launch_create).not.toHaveBeenCalled();
-    expect(implementations.kernel_memory_group_configure_machine).not.toHaveBeenCalled();
   });
   it('leaves optional admission unavailable under an unknown protocol', async () => {
     const { worker, implementations } = harness(); implementations.kernel_memory_group_protocol_version = () => P.version + 1;

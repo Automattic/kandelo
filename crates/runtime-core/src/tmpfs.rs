@@ -788,7 +788,7 @@ pub(crate) fn mount_prefix(path: &[u8]) -> Option<&'static [u8]> {
 /// Master switch for in-kernel tmpfs authority over the scratch mounts.
 ///
 /// Defaults OFF so this machinery is dormant until a host claims it: the host
-/// enables tmpfs at boot (`kernel_set_tmpfs_enabled`) and drops its own
+/// enables tmpfs at boot (`kernel_start`) and drops its own
 /// scratch-mount backends in the same step. Tests enable it explicitly. `owns_path` stays a pure prefix predicate; the syscall dispatch
 /// gates on `claims_path`, which additionally requires this flag.
 static TMPFS_ENABLED: AtomicBool = AtomicBool::new(false);

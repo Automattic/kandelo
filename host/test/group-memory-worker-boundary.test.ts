@@ -1,3 +1,4 @@
+import { startKernel } from './support/computer-start';
 import { readFileSync } from 'node:fs';
 import { expect, it, vi } from 'vitest';
 import * as G from '../src/generated/program-extensions';
@@ -10,7 +11,7 @@ import { NodeTimeProvider } from '../src/vfs/time';
 import { retryKernelEntryResult } from '../src/kernel-entry-retry';
 import { GroupMemoryStorageRefusal } from '../src/group-memory-transport';
 import type { GroupPlace } from '../src/group-place';
-import { fixtureMemoryGroup } from './support/fixture-memory-group';
+import { fixtureGroupBudget, fixtureMemoryGroup } from './support/fixture-memory-group';
 import { groupedFixture } from './support/grouped-fixture';
 
 // The actual Rust kernel owns allocation and lifecycle here. The test-only
@@ -20,12 +21,13 @@ const program = groupedFixture(readFileSync(new URL('../../abi/program-fixtures/
 
 async function harness() {
   const io = new NodeTimeProvider();
-  const config = { maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true };
+  const config = { maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true, memoryGroups: fixtureGroupBudget(512 * 65536) };
   const kernel = new WasmPosixKernel(config, io);
   await kernel.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))));
   const access = getWasmPosixKernelRuntimeAccess(kernel), instance = access.instance()!;
   const scratch = allocateKernelScratchRegion(access.memory()!, instance.exports.kernel_alloc_scratch as (size: number) => number,
     CH_TOTAL_SIZE, 4, 'real kernel group host boundary', instance);
+  startKernel(scratch, config);
   const worker = createCentralizedKernelWorkerTestDouble({ config, io });
   worker.testAuthority.replaceKernelForScratchBoundaryTest(kernel);
   worker.testAuthority.initializeKernelForTest({ instance, gate: access.gate, mainScratch: scratch });

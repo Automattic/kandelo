@@ -85,7 +85,7 @@ async function runAudioProgram(
         // after exit. It proves which unmodified upstream backend path ran
         // without adding a production-only ioctl counter or weakening the ABI.
         void readyKernel.askMachine(MACHINE_REQUEST.traceSyscalls, "", [1]);
-        transport = readyKernel.claimPcmTransport(false);
+        transport = readyKernel.pcmTransport();
         const words = pcmControlWords(transport);
         initialProducer = readProducerPosition(words);
         initialConsumer = readConsumerPosition(words);

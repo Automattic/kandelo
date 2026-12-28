@@ -1,0 +1,61 @@
+/**
+ * What the host knows of a computer before its first program, as the one record
+ * that the kernel reads (`wasm_posix_shared::computer_start_wire`). The kernel
+ * checks it and says why a computer does not start.
+ */
+import { PcmTransportMode } from "./audio/pcm-transport";
+import { DEFAULT_KERNEL_MAX_PAGES } from "./constants";
+import { COMPUTER_START_WIRE as WIRE } from "./generated/abi";
+import type { KernelConfig } from "./types";
+import { sha256Words, type ImageIntegrity } from "./vfs/image-integrity";
+
+const { fields: FIELD, flags: FLAG } = WIRE;
+
+export interface ComputerStart {
+  readonly config: KernelConfig;
+  readonly contract: Uint8Array | null;
+  /** What the GPU worker can do (`KgpuHost.abilities`), if there is one. */
+  readonly gpu?: { readonly runs: boolean; readonly renders: boolean };
+  readonly image?: { readonly length: number; readonly integrity: ImageIntegrity | null };
+  readonly nosuid: boolean;
+  readonly savedComputer: boolean;
+}
+
+export function encodeComputerStart(start: ComputerStart): Uint8Array<ArrayBuffer> {
+  const { config, contract, gpu, image } = start;
+  const { exchange, imageBuildDeterminism: build, memoryGroups } = config;
+  const record = new Uint8Array(WIRE.bytes);
+  const view = new DataView(record.buffer);
+  const set = (field: number, ...values: (number | bigint)[]) => {
+    values.forEach((value, index) => view.setBigUint64(8 * (field + index), BigInt(value), true));
+  };
+  const flags: [boolean, number][] = [
+    [image !== undefined && image.integrity !== null, FLAG.hasImageDigest],
+    [start.nosuid, FLAG.nosuid],
+    [start.savedComputer, FLAG.savedComputer],
+    [build !== undefined, FLAG.imageBuild],
+    [exchange?.activation !== "off", FLAG.exchangeOnDemand],
+    [memoryGroups?.provisionAtConstruction === true, FLAG.provisionAtConstruction],
+    [gpu !== undefined, FLAG.display],
+    [gpu?.runs === true, FLAG.gpuRuns],
+    [gpu?.renders === true, FLAG.gpuRenders],
+    [contract !== null, FLAG.hasContract],
+  ];
+  set(FIELD.flags, flags.reduce((all, [on, flag]) => on ? all | flag : all, 0));
+  set(FIELD.processors, Math.max(1, Math.floor(config.cpuCount ?? 1)));
+  set(FIELD.kernelPages, config.kernelMaxPages ?? DEFAULT_KERNEL_MAX_PAGES);
+  set(FIELD.metadataBytes, config.rootfsMetadataBytes ?? 0);
+  if (image !== undefined) {
+    set(FIELD.imageLength, image.length);
+    // An image of another length has another digest, too.
+    const words = image.integrity === null ? [] : sha256Words(image.integrity.imageSha256);
+    words.forEach((word, index) => view.setUint32(8 * FIELD.imageDigest + 4 * index, word, true));
+  }
+  if (build !== undefined) set(FIELD.buildSeed, build.seed, build.epochSeconds);
+  globalThis.crypto.getRandomValues(record.subarray(8 * FIELD.exchangeNonce, 8 * FIELD.exchangeNonce + 8));
+  set(FIELD.exchangeBytes, exchange?.byteLimit ?? 0);
+  if (memoryGroups !== undefined) set(FIELD.groupBytes, memoryGroups.totalBytes, memoryGroups.maximumGroups);
+  set(FIELD.sound, config.sound ?? PcmTransportMode.Silent);
+  if (contract !== null) record.set(contract, 8 * FIELD.programContract);
+  return record;
+}

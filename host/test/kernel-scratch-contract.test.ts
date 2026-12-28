@@ -733,9 +733,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   },
   // What the host tells and asks the GPU device about its worker.
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.attachKgpu::kernel-export-direct-use::attach(flags)",
-  ),
-  reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#kgpuWorkerEvent::kernel-export-direct-use::tell(generation, KGPU_HOST_CONTRACT.workerEvent[event])",
   ),
   reviewedScalarKernelExportCall(
@@ -746,17 +743,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#drainDeviceNoticesWithinKernelEntry::kernel-export-direct-use::readBacking()",
-  ),
-  // Kandelo exchange control calls: scalars in, a scalar status out; every
-  // pointer-bearing exchange export goes through KernelScratchLease.
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#initExchange::kernel-export-direct-use::init(nonce[0]!, nonce[1]!)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#initExchange::kernel-export-direct-use::configure(limit >>> 0, Math.floor(limit / 0x1_0000_0000))",
-  ),
-  reviewedScalarKernelExportCall(
-    'host/src/kernel-worker.ts::CentralizedKernelWorker.#initExchange::kernel-export-direct-use::configureActivation(this.#exchangeActivation === "on-demand" ? 1 : 0)',
   ),
   // kernel_settle_wakeup_events is (i32)->i32: it takes the PID whose call was
   // answered, settles parked waits and returns the count of queued wake
@@ -818,12 +804,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   // the pipe index or a negative errno. No kernel memory crosses the call.
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.installHostStdinPipe::kernel-export-direct-use::install(pid)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#configureRootfs::kernel-export-direct-use::setMetadataBudget(metadataBudgetBytes)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#setKernelIoBudget::kernel-export-direct-use::setIoBudget(ioBudgetBytes)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#adoptRootfs::kernel-export-direct-use::supportsStatLease()",
@@ -901,10 +881,7 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#processExitStatusWithinKernelEntry::kernel-export-direct-use::read(pid)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.claimPcmTransport::kernel-export-direct-use::claimFn(hostPlays ? PcmTransportMode.SharedClock : PcmTransportMode.Silent)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.claimPcmTransport::kernel-export-direct-use::lenFn()",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.pcmTransport::kernel-export-direct-use::lenFn()",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.createProcess::kernel-export-direct-use::createProcess(stdinKind, stdoutKind, stderrKind)",
@@ -921,11 +898,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   // A wait on a group's memory is over: its resource and number, both i64.
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#onGroupMemoryWoken::kernel-export-direct-use::woken(resource, token)",
-  ),
-  // The machine budget: an i64 byte total, a group count and platform flag
-  // bits. Rust validates them and returns a status.
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.configureMemoryGroupMachine::kernel-export-direct-use::(configure as CallableFunction)(BigInt(totalBytes), maximumGroups, platformFlags)",
   ),
   // Rust's launch decisions for a scalar PID and retained target: the group
   // a launch runs in, or none. The host borrows nothing and decides nothing.
@@ -994,18 +966,15 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel.ts::WasmPosixKernel.#publishHostDirectoryRoots::kernel-export-direct-use::setAttributes?.(BigInt(handle), attributes.mode, attributes.uid, attributes.gid)",
   ),
-  // Reviewed: `kernel_rootfs_load_image` and `kernel_disk_check_image` take
-  // only the two halves of the image byte length. The kernel pulls the image bytes itself through the
+  // Reviewed: `kernel_disk_check_image` and `kernel_rootfs_check_image` take
+  // the two halves of the image byte length, and the second a digest's words. The kernel pulls the image bytes itself through the
   // `env.host_image_read` provider window installed immediately above the
   // call, so no host-staged kernel-memory borrow crosses this boundary.
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#readRootfsImage::kernel-export-direct-use::loadImage(imageLenLo, imageLenHi)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#checkImageForDisk::kernel-export-direct-use::checkDiskImage!(...length)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#readRootfsImage::kernel-export-direct-use::checkDiskImage(imageLenLo, imageLenHi)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#readRootfsImage::kernel-export-direct-use::checkImage(imageLenLo, imageLenHi, digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#checkImageForDisk::kernel-export-direct-use::checkImage!(...length, ...sha256Words(integrity.imageSha256))",
   ),
   // A saved computer's exports take flags, a digest's words, a request number
   // and its answer. File bytes cross only the `host_disk_*` imports.
@@ -1025,22 +994,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   // positioned-storage imports.
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#writeRootfsImage::kernel-export-direct-use::write(handle, portable ? 1 : 0)",
-  ),
-  // Reviewed: `kernel_set_image_build_determinism` takes the image-build
-  // seed and epoch as four 32-bit scalar words, once at boot before any
-  // process exists; it borrows no kernel memory.
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.init::kernel-export-direct-use::enableDeterminism(seedLo, seedHi, epochLo, epochHi)",
-  ),
-  // Boot passes the 32 bytes of the kernel's own ABI contract as four 64-bit
-  // scalars. The export borrows no kernel memory.
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.init::kernel-export-direct-use::setContract(...[0, 8, 16, 24].map((at) => parts.getBigUint64(at, true)))",
-  ),
-  // Boot publishes one host CPU count before any guest runs. This export
-  // receives a scalar count and borrows no kernel memory.
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.init::kernel-export-direct-use::setCpuCount(Math.max(1, Math.min(Math.floor(cpuCount), 0xffff_ffff)) >>> 0)",
   ),
 ];
 
@@ -1103,7 +1056,7 @@ const auditAllowances: AuditAllowance[] = [
     disposition: "kernel-control",
     why: "Keeps kernel_direct_poison_if_holder, an (i32)->i32 scalar export, for the reviewed call in the constructor's runtime access.",
   },
-  ...reviewed("kernel-control", "The audio transport is a range that the kernel lends for as long as the host has it (`claimPcmTransport`). Its words are read and written with Atomics, at the fixed places of PCM_CONTROL and in the data range the descriptor names.", [
+  ...reviewed("kernel-control", "The audio transport is a range that the kernel lends for as long as the host has it (`pcmTransport`). Its words are read and written with Atomics, at the fixed places of PCM_CONTROL and in the data range the descriptor names.", [
     "host/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.constructor::kernel-view-store::this.source = pcmControlWords(original)",
     "host/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.constructor::kernel-view-store::this.sourceRing = pcmDataBytes(original)",
     "host/src/audio/browser-pcm-mirror.ts::BrowserPcmMirror.constructor::kernel-view-store::this.target = pcmControlWords(this.transport)",
@@ -1148,11 +1101,11 @@ const auditAllowances: AuditAllowance[] = [
     "host/src/audio/pcm-transport.ts::storeU32::kernel-write::Atomics.store(words, index, value | 0)",
     ["host/src/audio/pcm-transport.ts::writeSeqlockedU64::kernel-view-escape::Atomics.add(words, seqIndex, 1)", 2],
     ["host/src/audio/pcm-transport.ts::writeSeqlockedU64::kernel-write::Atomics.add(words, seqIndex, 1)", 2],
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.claimPcmTransport::kernel-buffer-escape::Object.freeze({ buffer, controlOffset: range.pointer, controlBytes: PCM_CONTROL_BYTES, dataOffset: range.pointer + PCM_CONTROL_BYTES, dataBytes: range.length - PCM_CONTROL_BYTES, })",
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.claimPcmTransport::kernel-buffer-return::descriptor",
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.claimPcmTransport::kernel-buffer-return::this.#pcmTransportDescriptor",
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.claimPcmTransport::kernel-buffer-store::descriptor = candidate",
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.claimPcmTransport::kernel-buffer-store::this.#pcmTransportDescriptor = descriptor",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.pcmTransport::kernel-buffer-escape::Object.freeze({ buffer, controlOffset: range.pointer, controlBytes: PCM_CONTROL_BYTES, dataOffset: range.pointer + PCM_CONTROL_BYTES, dataBytes: range.length - PCM_CONTROL_BYTES, })",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.pcmTransport::kernel-buffer-return::descriptor",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.pcmTransport::kernel-buffer-return::this.#pcmTransportDescriptor",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.pcmTransport::kernel-buffer-store::descriptor = candidate",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.pcmTransport::kernel-buffer-store::this.#pcmTransportDescriptor = descriptor",
     "host/src/kernel-worker.ts::CentralizedKernelWorker.shutdownPcmTransport::kernel-view-escape::Atomics.add(words, PCM_CONTROL.wakeSeq, 1)",
     "host/src/kernel-worker.ts::CentralizedKernelWorker.shutdownPcmTransport::kernel-write::Atomics.add(words, PCM_CONTROL.wakeSeq, 1)",
     "host/src/kernel-worker.ts::CentralizedKernelWorker.startPcmWakeObserver::kernel-view-escape::Atomics.waitAsync(words, PCM_CONTROL.wakeSeq, observed)",
@@ -2447,9 +2400,9 @@ const auditAllowances: AuditAllowance[] = [
     why: "The dedicated worker retrieves the gated façade through the package-private authority; raw callable exports never leave kernel.ts.",
   },
   {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.claimPcmTransport::kernel-export-direct-use::ptrFn()",
+    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.pcmTransport::kernel-export-direct-use::ptrFn()",
     disposition: "kernel-control",
-    why: "This exact no-argument export returns the start of the versioned PCM transport; the claim path immediately applies lossless pointer conversion plus a complete current-memory range check before publishing the descriptor.",
+    why: "This exact no-argument export returns the start of the versioned PCM transport; `pcmTransport` immediately applies lossless pointer conversion plus a complete current-memory range check before publishing the descriptor.",
   },
   {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#createTestAuthority::scratch-address-contract::options.instance",
@@ -2692,27 +2645,6 @@ const auditAllowances: AuditAllowance[] = [
     disposition: "kernel-control",
     why: "The raw engine instance is immediately converted to the frozen gate-bound façade before the private instance slot is assigned or any worker can observe it.",
   },
-  // The rootfs and tmpfs boot path passes control scalars only.
-  {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#configureRootfs::kernel-export-direct-use::setNow(rootfsNowSecLo, rootfsNowSecHi, rootfsNowNsec)",
-    disposition: "kernel-control",
-    why: "kernel_set_rootfs_now receives only host clock control scalars (seconds high/low and nanoseconds); it borrows no kernel-memory pointer.",
-  },
-  {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::setNosuid(this.#rootfsNosuid ? 1 : 0)",
-    disposition: "kernel-control",
-    why: "kernel_set_rootfs_nosuid receives a single 0/1 set-ID policy control scalar; it borrows no kernel-memory pointer.",
-  },
-  {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#maybeLoadKernelRootfs::kernel-export-direct-use::enable(1)",
-    disposition: "kernel-control",
-    why: "kernel_set_rootfs_enabled receives a single enable control scalar to publish the rootfs as the `/` authority; it borrows no kernel-memory pointer.",
-  },
-  {
-    key: "host/src/kernel-worker.ts::enableKernelTmpfs::kernel-export-direct-use::fn(1)",
-    disposition: "kernel-control",
-    why: "kernel_set_tmpfs_enabled receives a single enable control scalar that makes the in-kernel tmpfs serve its scratch prefixes; it borrows no kernel-memory pointer.",
-  },
 ];
 
 describe("kernel scratch static contract", () => {
@@ -2763,17 +2695,6 @@ describe("kernel scratch static contract", () => {
       kernelWasmApiSource,
       "kernel_settle_wakeup_events",
     )).toEqual([{ name: "completing", type: "u32" }]);
-  });
-
-  it("keeps the reviewed boot CPU count scalar-only", () => {
-    expect(kernelExportSignatureFromSnapshot(
-      abiSnapshotSource,
-      "kernel_set_cpu_count",
-    )).toBe("(i32) -> (i32)");
-    expect(rustKernelExportParameters(
-      kernelWasmApiSource,
-      "kernel_set_cpu_count",
-    )).toEqual([{ name: "count", type: "u32" }]);
   });
 
   it("rejects a same-Wasm-signature pointer-pair reorder", () => {

@@ -195,11 +195,10 @@ export class KgpuHost {
     }
   }
 
-  /** What `kernel_kgpu_attach` tells the kernel this host can run. */
-  get attachFlags(): number {
-    const { runs, renders } = KGPU_HOST_CONTRACT.attach;
-    if (this.#options.executor === undefined) return 0;
-    return this.#options.renderer === "webgl2" ? runs | renders : runs;
+  /** What the kernel hears of this host's GPU worker at the start. */
+  get abilities(): { runs: boolean; renders: boolean } {
+    const runs = this.#options.executor !== undefined;
+    return { runs, renders: runs && this.#options.renderer === "webgl2" };
   }
 
   status(state: Exclude<KgpuHostStatus["state"], "closed">): KgpuHostStatus {

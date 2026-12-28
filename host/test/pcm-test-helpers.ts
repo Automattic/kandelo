@@ -13,6 +13,7 @@ import {
   writeConsumerPosition,
   writeSeqlockedU64,
   type PcmTransportDescriptor,
+  PcmTransportMode,
 } from "../src/audio/pcm-transport";
 import { createCentralizedKernelWorkerTestDouble } from "../src/kernel-worker";
 import {
@@ -90,10 +91,6 @@ export function createPcmKernelWorker(options: {
   transport?: PcmTransportTestOptions;
   observeConsumerWake?: boolean;
   beforeClaim?: (descriptor: PcmTransportDescriptor) => void;
-  claimTransport?: (
-    mode: number,
-    descriptor: PcmTransportDescriptor,
-  ) => number;
   reconcile?: (descriptor: PcmTransportDescriptor) => number;
 } = {}): {
   readonly worker: ReturnType<typeof createCentralizedKernelWorkerTestDouble>;
@@ -124,8 +121,6 @@ export function createPcmKernelWorker(options: {
     kernel_drain_wakeup_events: () => 0,
     kernel_pcm_transport_ptr: () => PCM_TEST_CONTROL_OFFSET,
     kernel_pcm_transport_len: () => totalBytes,
-    kernel_pcm_claim_transport: (mode: number) =>
-      options.claimTransport?.(mode, transport) ?? 0,
     kernel_pcm_reconcile: () => options.reconcile?.(transport) ?? 0,
   };
   const gate = new KernelEntryGate();
@@ -137,7 +132,6 @@ export function createPcmKernelWorker(options: {
     4,
     [
       "kernel_drain_wakeup_events",
-      "kernel_pcm_claim_transport",
       "kernel_pcm_reconcile",
       "kernel_pcm_transport_len",
       "kernel_pcm_transport_ptr",
@@ -152,16 +146,19 @@ export function createPcmKernelWorker(options: {
     "PCM worker test scratch",
     instance,
   );
-  const worker = createCentralizedKernelWorkerTestDouble();
+  const worker = createCentralizedKernelWorkerTestDouble({
+    config: {
+      maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true,
+      sound: options.observeConsumerWake ? PcmTransportMode.SharedClock : PcmTransportMode.Silent,
+    },
+  });
   worker.testAuthority.initializeKernelForTest({
     instance,
     gate,
     mainScratch: scratch,
     tcpScratch: scratch,
   });
-  const descriptor = worker.claimPcmTransport(
-    options.observeConsumerWake ?? false,
-  );
+  const descriptor = worker.pcmTransport();
   return { worker, descriptor, gate };
 }
 
