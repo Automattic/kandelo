@@ -312,7 +312,6 @@ import {
   detectPtrWidth,
   inspectWasmArtifactPolicy,
   readWasmCustomSectionPayload,
-  WASM_PAGE_SIZE,
   type WasmArtifactPolicyInspection,
 } from "./constants";
 import {
@@ -510,24 +509,8 @@ const SIGCHLD = 17;
  *  Part of the workaround; see docs/jsc-terminate-atomics-wait-workaround.md. */
 const SIGKILL = 9;
 
-/** Ioctl syscall number */
-const SYS_IOCTL = ABI_SYSCALLS.Ioctl;
-const DRM_IOCTL_WPK_OWNED_RESOURCE = 0xc14064e7;
-const OWNED_RESOURCE_BYTES = 320;
-const OWNED_RESOURCE_MMAP = 4;
-const OWNED_RESOURCE_MMAP_EXACT = 13;
-const OWNED_RESOURCE_UNMAP_EXACT = 14;
-
-/** Syscall numbers for memory management */
-const SYS_MMAP = ABI_SYSCALLS.Mmap;
-const SYS_MUNMAP = ABI_SYSCALLS.Munmap;
-const SYS_MPROTECT = ABI_SYSCALLS.Mprotect;
-const SYS_BRK = ABI_SYSCALLS.Brk;
-const SYS_MREMAP = ABI_SYSCALLS.Mremap;
 const SYS_READ = ABI_SYSCALLS.Read;
 
-/** mremap flag */
-const MREMAP_FIXED = 0x02;
 const AT_FDCWD = AT_FLAGS.AT_FDCWD;
 
 /** clone flags whose corresponding channel slots are process pointers. */
@@ -555,32 +538,15 @@ function enableKernelTmpfs(instance: WebAssembly.Instance): void {
   }
 }
 
-function bytesView(bytes: Uint8Array): DataView {
-  return new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-}
-
 /** Calls that this host takes part in: it runs programs and threads. It passes
  * all others on as the program made them. */
 const HOST_CALLS: ReadonlySet<number> = new Set([
   SYS_FORK, SYS_VFORK, SYS_SPAWN, SYS_EXECVE, SYS_EXECVEAT, SYS_CLONE, SYS_EXIT, SYS_EXIT_GROUP, SYS_THREAD_CANCEL,
 ]);
 
-/** Calls that change the memory of a whole group, for which the kernel needs
- * more than one turn (`#beginGroupMapping`). */
-const GROUP_MEMORY_CALLS: ReadonlySet<number> = new Set([
-  SYS_MMAP, SYS_MUNMAP, SYS_MPROTECT, SYS_MREMAP, SYS_BRK,
-]);
-
 /** Scratch area layout in kernel Memory for kernel_handle_channel.
  * Same as channel layout but used as the kernel-side buffer. */
 const SCRATCH_SIZE = CH_TOTAL_SIZE;
-
-/** What a group's thread asks of an owned resource: the only argument that this
- * host copies for the kernel, because the call takes more than one turn. */
-interface OwnedResourceArgument {
-  readonly address: number;
-  readonly bytes: Uint8Array;
-}
 
 /**
  * One captured syscall, surfaced by the opt-in trace ring buffer
@@ -1083,7 +1049,6 @@ interface PendingGroupMapping extends PendingGroupImageOperation {
   readonly args: readonly bigint[];
   cancel?: number;
   scheduled: boolean;
-  ownedMapping?: OwnedResourceArgument;
 }
 /** Callbacks for fork/exec/exit handling. */
 export interface CentralizedKernelCallbacks {
@@ -2032,6 +1997,7 @@ export class CentralizedKernelWorker {
       },
     });
     this.#kernel.setKernelWake((events) => this.#onKernelWake(events), (ms) => this.#onKernelAlarm(ms));
+    this.#kernel.setGroupMemoryWoken((resource, token) => this.#onGroupMemoryWoken(resource, token));
     // A display machine writes the panes' master slot (8) after each
     // vblank (#afterDisplayVblank). Its GPU worker's clock stops when no
     // flip is pending, so a master that exits is followed by no vblank:
@@ -2951,6 +2917,19 @@ export class CentralizedKernelWorker {
     }
     if ((events & KERNEL_WAKE_QUIET) !== 0) this.#deferredPending = false;
     if ((events & (KERNEL_WAKE_SETTLED | KERNEL_WAKE_QUIET)) !== 0) this.#settleDeferredWaiters();
+  }
+
+  /** A wait on a word in a group's memory is over (`host_group_memory_wait`). */
+  #onGroupMemoryWoken(resource: bigint, token: bigint): void {
+    if (this.#kernelFatalError !== null || !this.#kernelInstance) return;
+    this.#runOrDeferKernelEntry("group memory wait", (entry) => {
+      const woken = this.#kernelInstanceForEntry(entry).exports.kernel_group_memory_woken as
+        (resource: bigint, token: bigint) => number;
+      const status = woken(resource, token);
+      if (status !== 0) this.#memoryGroupProtocolError(`The kernel does not know group memory wait ${token}: errno ${-status}`);
+      this.#settleKernelWaitsWithinKernelEntry(entry, true);
+      return undefined;
+    });
   }
 
   /** `host_kernel_alarm`, under the same limits as {@link #onKernelWake}. */
@@ -4261,39 +4240,6 @@ export class CentralizedKernelWorker {
     stagedArgs[index] = physical;
   }
 
-  #checkProcessRangeEnd(
-    args: number[],
-    pointerIndex: number,
-    lengthIndex: number,
-    field: string,
-  ): void {
-    const end = args[pointerIndex] + args[lengthIndex];
-    if (
-      !Number.isSafeInteger(end)
-      || end < args[pointerIndex]
-    ) {
-      throw new KernelScratchError(`${field} overflows`, EINVAL);
-    }
-    const alignedLength =
-      Math.ceil(args[lengthIndex] / WASM_PAGE_SIZE) * WASM_PAGE_SIZE;
-    if (!Number.isSafeInteger(alignedLength)) {
-      throw new KernelScratchError(
-        `${field} page alignment overflows`,
-        EINVAL,
-      );
-    }
-    const alignedEnd = args[pointerIndex] + alignedLength;
-    if (
-      !Number.isSafeInteger(alignedEnd)
-      || alignedEnd < args[pointerIndex]
-    ) {
-      throw new KernelScratchError(
-        `${field} page-aligned end overflows`,
-        EINVAL,
-      );
-    }
-  }
-
   /**
    * Preserve i64 channel slots until a handwritten host path has decided
    * which arguments are process addresses.
@@ -4312,33 +4258,6 @@ export class CentralizedKernelWorker {
   ): void {
     const pointerWidth = this.getPtrWidth(channel.pid);
     switch (syscallNr) {
-      case SYS_MMAP:
-        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 0, "mmap address");
-        this.#checkProcessSizeArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "mmap length");
-        this.#checkProcessRangeEnd(args, 0, 1, "mmap range");
-        return;
-      case SYS_MUNMAP:
-      case SYS_MPROTECT:
-        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 0, `syscall ${syscallNr} address`);
-        this.#checkProcessSizeArgument(args, stagedArgs, rawArgs, pointerWidth, 1, `syscall ${syscallNr} length`);
-        this.#checkProcessRangeEnd(args, 0, 1, `syscall ${syscallNr} range`);
-        return;
-      case SYS_MREMAP: {
-        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 0, "mremap old address");
-        this.#checkProcessSizeArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "mremap old length");
-        this.#checkProcessSizeArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "mremap new length");
-        const flags = Number(BigInt.asUintN(32, rawArgs[3] ?? 0n));
-        args[3] = flags;
-        if ((flags & MREMAP_FIXED) !== 0) {
-          this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 4, "mremap fixed address");
-          this.#checkProcessRangeEnd(args, 4, 2, "mremap fixed range");
-        }
-        this.#checkProcessRangeEnd(args, 0, 1, "mremap old range");
-        return;
-      }
-      case SYS_BRK:
-        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 0, "brk address");
-        return;
       case SYS_SPAWN:
         this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 0, "spawn path pointer");
         this.#checkProcessSizeArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "spawn path length");
@@ -4517,31 +4436,6 @@ export class CentralizedKernelWorker {
         const retVal = Number(rawRetVal);
         return { retVal, publicationRetVal: retVal, errVal: 0 };
       }
-    }
-  }
-
-  /** The argument of an ioctl of a group's thread that maps or unmaps an owned
-   * resource: that changes the memory of the whole group. */
-  #ownedMappingArgument(
-    channel: ChannelInfo, syscallNr: number, rawArgs: readonly bigint[],
-  ): OwnedResourceArgument | undefined {
-    if (syscallNr !== SYS_IOCTL || Number(BigInt.asUintN(32, rawArgs[1]!)) !== DRM_IOCTL_WPK_OWNED_RESOURCE) return undefined;
-    try {
-      const memory = captureProcessRead(channel.source);
-      const { pointer } = checkedProcessMemoryViewRange(
-        memory, rawArgs[2]!, OWNED_RESOURCE_BYTES, this.getPtrWidth(channel.pid), "owned resource",
-      );
-      if (channel.source instanceof GroupProcessAddressSpace) {
-        channel.source.checkAccessRange(pointer, OWNED_RESOURCE_BYTES, "read");
-        checkProcessWriteRange(channel.source, pointer, OWNED_RESOURCE_BYTES);
-      }
-      const bytes = memory.readBytes(pointer, OWNED_RESOURCE_BYTES);
-      const action = bytesView(bytes).getUint32(4, true);
-      return action === OWNED_RESOURCE_MMAP || action === OWNED_RESOURCE_MMAP_EXACT || action === OWNED_RESOURCE_UNMAP_EXACT
-        ? { address: pointer, bytes }
-        : undefined;
-    } catch {
-      return undefined; // The kernel says what is wrong with it.
     }
   }
 
@@ -9006,10 +8900,7 @@ export class CentralizedKernelWorker {
     // addresses stay bigint in adjustedArgs; ProcessSize is first normalized
     // to the guest width, then projected to Number only after an exact safe-
     // integer proof because planner arithmetic consumes it.
-    const grouped = channel.source instanceof GroupProcessAddressSpace;
-    const ownedArgument = grouped ? this.#ownedMappingArgument(channel, syscallNr, rawArgs) : undefined;
-    const groupMapping = grouped && (GROUP_MEMORY_CALLS.has(syscallNr) || ownedArgument !== undefined);
-    const passedOn = !HOST_CALLS.has(syscallNr) && !groupMapping;
+    const passedOn = !HOST_CALLS.has(syscallNr);
     const adjustedArgs = normalizeChannelScalarArguments(syscallNr, rawArgs);
     const origArgs: number[] = adjustedArgs.map((value, index) =>
       typeof value === "number"
@@ -9059,11 +8950,6 @@ export class CentralizedKernelWorker {
     // the process's failure history. These it has to be told of.
     this.#traceChannelSyscallWithinKernelEntry(channel, syscallNr, channelDiagnosticArguments(origArgs, adjustedArgs), entry);
     const logEntry = logging ? this.#lastSyscallLineWithinKernelEntry(channel.pid, entry) : "";
-
-    if (groupMapping) {
-      this.#beginGroupMapping(channel, syscallNr, adjustedArgs, entry, ownedArgument);
-      return;
-    }
 
     // --- Intercept fork/exec/clone/exit before calling kernel ---
     // These syscalls need special async handling that can't go through
@@ -10504,7 +10390,8 @@ export class CentralizedKernelWorker {
       this.completeChannelRawAndRelisten(
         channel,
         value,
-        value < 0 ? -value : 0,
+        // Any other negative number is an address from 2 GiB on.
+        value < 0 && value > -4096 ? -value : 0,
         entry,
       );
     }
@@ -10998,13 +10885,6 @@ export class CentralizedKernelWorker {
     else this.#armKernelWaitTimer(nextTimeout);
   }
 
-  #readGroupMemoryBreak(pid: number, tid: number, entry: KernelWorkerEntryContext): number {
-    const getBreak = this.#kernelInstanceForEntry(entry).exports.kernel_group_memory_break;
-    if (typeof getBreak !== "function") this.#memoryGroupProtocolError("Kernel lacks grouped heap query");
-    const result = getBreak(pid, tid);
-    if (typeof result !== "bigint" || result < -4095n || result > 0xffffffffn) this.#memoryGroupProtocolError("Invalid grouped heap query result");
-    return Number(result);
-  }
   #completeGroupMemorySyscall(channel: ChannelInfo, result: number, errno: number, entry: KernelWorkerEntryContext): void {
     this.#dequeueSignalForDelivery(channel, entry);
     if (this.#finishSignalTermination(channel, entry)) return;
@@ -11012,7 +10892,7 @@ export class CentralizedKernelWorker {
   }
 
   #beginGroupMapping(channel: ChannelInfo, syscall: number, args: readonly ChannelScalarValue[],
-    entry: KernelWorkerEntryContext, ownedArgument?: OwnedResourceArgument): void {
+    entry: KernelWorkerEntryContext): void {
     const previous = this.pendingGroupMappings.get(channel);
     if (previous) { this.#advanceGroupMapping(previous, entry); return; }
     const registration = this.processes.get(channel.pid), request = this.activeChannelRequests.get(channel);
@@ -11023,25 +10903,14 @@ export class CentralizedKernelWorker {
         || (typeof generation === "bigint" && generation !== registration.execGeneration)) return;
     if (generation instanceof Error) this.#memoryGroupProtocolError("Cannot confirm grouped mapping caller generation", generation);
     this.#bindKernelTidForChannel(channel, entry);
-    const capabilities = this.#kernelInstanceForEntry(entry).exports.kernel_memory_group_capabilities as (() => number) | undefined;
-    if (!capabilities || (capabilities() & MEMORY_GROUP_PROTOCOL.mapping.capability) === 0) {
-      this.#completeGroupMemorySyscall(channel, -1, ERRNO.EOPNOTSUPP, entry); return;
-    }
     const tid = this.guestTidForChannel(channel);
     const receipt = this.#readMemoryGroupReceiptWithinKernelEntry(channel.pid, tid, registration.execGeneration, entry);
     if (typeof receipt === "number" || receipt.group !== grouped.receipt.group) this.#memoryGroupProtocolError("Grouped mapping task no longer belongs to its registered image");
     const copied = args.map(value => BigInt.asIntN(64, BigInt(value)));
-    // A query does not mutate either model or PTEs and needs no allocation or
-    // all-thread barrier. It observes the committed break under kernel entry.
-    if (syscall === SYS_BRK && copied[0] === 0n) {
-      const result = this.#readGroupMemoryBreak(channel.pid, tid, entry);
-      this.#completeGroupMemorySyscall(channel, result < 0 ? -1 : result, result < 0 ? -result : 0, entry); return;
-    }
     const { promise: finished, settle: finish } = settlement();
     // Host custody is allocated before asking Rust to retain a metadata plan.
     const pending: PendingGroupMapping = { channel, registration, request, receipt, syscall, args: Object.freeze(copied),
-      store: grouped.store, finished, finish, scheduled: false, done: false,
-      ownedMapping: ownedArgument };
+      store: grouped.store, finished, finish, scheduled: false, done: false };
     this.pendingGroupImageOperations.set(channel, pending);
     this.pendingGroupMappings.set(channel, pending); this.#advanceGroupMapping(pending, entry);
   }
@@ -11064,9 +10933,8 @@ export class CentralizedKernelWorker {
           this.#completeGroupDriverTransport(pending, undefined, entry); return;
         }
         reply = pending.store.operation(pending.receipt, protocol.commands.begin, 0n, 0, entry, {
-          kind: pending.syscall === SYS_FORK ? protocol.kinds.fork
-            : pending.syscall === SYS_CLONE ? protocol.kinds.clone : pending.ownedMapping ? protocol.kinds.ownedMapping : protocol.kinds.mapping,
-          syscall: pending.syscall, args: pending.args, payload: pending.ownedMapping?.bytes,
+          kind: pending.syscall === SYS_FORK ? protocol.kinds.fork : protocol.kinds.clone,
+          syscall: pending.syscall, args: pending.args,
         });
       } else {
         const cancellation = pending.cancel;
@@ -11135,12 +11003,7 @@ export class CentralizedKernelWorker {
       return;
     }
     if (!reply || !(reply.flags & MEMORY_GROUP_PROTOCOL.driver.flags.deliver) || !this.#groupOperationTransportCurrent(pending)) return;
-    if (reply.flags & MEMORY_GROUP_PROTOCOL.driver.flags.ownedPacket) {
-      this.#dequeueSignalForDelivery(pending.channel, entry);
-      if (this.#finishSignalTermination(pending.channel, entry)) return;
-      this.completeChannel(pending.channel, SYS_IOCTL, [], undefined, reply.value, reply.errno,
-        [{ ptr: pending.ownedMapping!.address, bytes: reply.payload }], entry);
-    } else if (pending.syscall === SYS_FORK && reply.errno === 0) {
+    if (pending.syscall === SYS_FORK && reply.errno === 0) {
       // The kernel made the child, and launches it as any other.
       this.#launchBeganWithinKernelEntry(pending.channel, SYS_FORK, [], BigInt(reply.value), entry);
     } else this.#completeGroupMemorySyscall(pending.channel, reply.value, reply.errno, entry);

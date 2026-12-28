@@ -3597,7 +3597,9 @@ pub mod abi {
     /// 150: requests to read files are records (`kernel_machine_request`).
     /// 155: the kernel carries the module that makes the calls of WASI programs
     ///     (`kernel_wasi_module32_ptr` and `_len`).
-    pub const HOST_ADAPTER_VERSION: u32 = 155;
+    /// 156: calls that change the memory of a group wait in the kernel
+    ///     (`host_group_memory_wait`, `kernel_group_memory_woken`).
+    pub const HOST_ADAPTER_VERSION: u32 = 156;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;
@@ -3790,7 +3792,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_get_process_state"),
         HostAdapterKernelExport::required("kernel_give_back_thread_slot"),
         HostAdapterKernelExport::optional("kernel_group_completion"),
-        HostAdapterKernelExport::optional("kernel_group_memory_break"),
+        HostAdapterKernelExport::optional("kernel_group_memory_woken"),
         HostAdapterKernelExport::optional("kernel_group_operation"),
         HostAdapterKernelExport::optional("kernel_group_place_open"),
         HostAdapterKernelExport::optional("kernel_group_place_release"),

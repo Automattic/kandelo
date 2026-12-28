@@ -164,6 +164,15 @@ pub trait HostIO {
     fn group_memory_atomic_notify(&mut self, _resource: u64, _address: u32, _count: u32) -> Result<u32, Errno> {
         Err(Errno::EOPNOTSUPP)
     }
+    /// Wait until somebody notifies the word at `address`, but at most `ms`,
+    /// and call `kernel_group_memory_woken(resource, token)` then, never before
+    /// this returns. `false` if the word is not `expected` any more: then there
+    /// is no wait and no call.
+    fn group_memory_wait(
+        &mut self, _resource: u64, _address: u32, _expected: u32, _ms: u32, _token: u64,
+    ) -> Result<bool, Errno> {
+        Err(Errno::EOPNOTSUPP)
+    }
     /// Read up to `buf.len()` bytes at `offset` from the raw bytes of the VFS
     /// image this kernel booted from. This is the seam that lets the kernel
     /// parse its own image (`rootfs::load_image`) rather than consume a tree the

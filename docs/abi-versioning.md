@@ -5365,3 +5365,25 @@ and gives the program its other exports. The JavaScript hosts did this
 translation themselves before; a host without one could not run such programs.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 156
+
+A program in a memory group changes its memory like any other: `mmap`, `munmap`,
+`mprotect`, `mremap`, `brk` and the `ioctl` that maps an owned resource are
+ordinary calls of `kernel_serve_call`, which wait in the kernel while the
+program's threads come to stand still. `kernel_group_operation` serves only
+`FORK` and `CLONE` now, and `kernel_group_memory_break` is gone.
+
+`host_group_memory_wait(resource, address, expected, ms, token)` is new. If the
+word at `address` holds `expected`, the host answers 1, waits until the word is
+notified, but at most `ms` milliseconds, and calls
+`kernel_group_memory_woken(resource, token)`, never before the import returns.
+Otherwise it answers 0. The host then collects finished waits as after its kernel
+timer. The kernel cannot learn it in another way: the program's own code writes
+the word, and has no access to the kernel's memory. A host without memory groups
+answers `-EOPNOTSUPP`.
+
+The value of a finished wait can be an address from 2 GiB on, which is a negative
+number that is no errno (below -4095).
+
+Programs keep ABI 56. Rebuild the kernel and host together.

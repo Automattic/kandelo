@@ -233,6 +233,13 @@ impl MemoryGroups {
         Ok(self.storage(group)?.resource())
     }
 
+    /// The group whose memory is `resource`.
+    pub(crate) fn group_of_resource(&self, resource: u64) -> Option<u32> {
+        core::iter::successors(self.next_group(0), |group| self.next_group(group.as_raw()))
+            .find(|&group| self.storage(group).is_ok_and(|storage| storage.resource() == resource))
+            .map(|group| group.as_raw())
+    }
+
     pub(crate) fn storage(&self, group: MemoryGroupId) -> Result<&Storage, Errno> {
         self.groups
             .get(&group.0)

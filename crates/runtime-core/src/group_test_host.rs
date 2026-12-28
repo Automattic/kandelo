@@ -14,6 +14,8 @@ pub(crate) struct Host {
     maximum: u32,
     /// The page tables of the programs that ran here, by pid.
     programs: Vec<(u32, u32)>,
+    /// The waits the kernel asked for: address and number.
+    pub(crate) waits: Vec<(u32, u64)>,
 }
 pub(crate) fn storage_host() -> Host {
     Host {
@@ -21,6 +23,7 @@ pub(crate) fn storage_host() -> Host {
         resource: 0,
         maximum: 0,
         programs: Vec::new(),
+        waits: Vec::new(),
     }
 }
 impl Host {
@@ -230,5 +233,14 @@ impl HostIO for Host {
     ) -> Result<u32, Errno> {
         assert_eq!(resource, self.resource);
         Ok(0)
+    }
+    fn group_memory_wait(
+        &mut self, resource: u64, address: u32, expected: u32, _ms: u32, token: u64,
+    ) -> Result<bool, Errno> {
+        let waits = self.group_memory_atomic_load(resource, address)? == expected;
+        if waits {
+            self.waits.push((address, token));
+        }
+        Ok(waits)
     }
 }

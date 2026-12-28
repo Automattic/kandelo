@@ -946,16 +946,9 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#memoryGroupAdmissionAvailable::kernel-export-direct-use::protocol()",
   ),
-  // Mapping capability and commit/cancel carry only scalar identities and
-  // both u32 halves of a validated opaque token. Preparation/validation records
-  // still borrow disjoint capacity-proved ranges through KernelScratchLease.
+  // A wait on a group's memory is over: its resource and number, both i64.
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#beginGroupMapping::kernel-export-direct-use::capabilities()",
-  ),
-  // An i64 result carries a memory32 committed break or negative errno; no
-  // borrowed pointer or metadata mutation is involved in a heap query.
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#readGroupMemoryBreak::kernel-export-direct-use::getBreak(pid, tid)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#onGroupMemoryWoken::kernel-export-direct-use::woken(resource, token)",
   ),
   // The machine budget: an i64 byte total, a group count and platform flag
   // bits. Rust validates them and returns a status.

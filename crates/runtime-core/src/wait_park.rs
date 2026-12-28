@@ -161,6 +161,9 @@ pub enum Resume {
     /// signal does: POSIX gives the call no EINTR, and the answer is what says
     /// whether there is a child.
     Launch(u64),
+    /// A call that changes the memory of its group
+    /// (`crate::group_operation`). No signal ends it: it is halfway through.
+    GroupCall,
 }
 
 impl Resume {
@@ -176,7 +179,8 @@ impl Resume {
             | Resume::Retry(_)
             | Resume::Call(_)
             | Resume::Kgpu(_)
-            | Resume::Launch(_) => 0,
+            | Resume::Launch(_)
+            | Resume::GroupCall => 0,
         }
     }
 
@@ -187,7 +191,7 @@ impl Resume {
             Resume::Sleep { .. } | Resume::Epoll(_) => 0,
             // Child waits and suspends carry no deadline.
             Resume::Call(call) => call.timed_out,
-            Resume::Child(_) | Resume::Suspend | Resume::Retry(_) | Resume::Launch(_) => {
+            Resume::Child(_) | Resume::Suspend | Resume::Retry(_) | Resume::Launch(_) | Resume::GroupCall => {
                 -(Errno::ETIMEDOUT as i32)
             }
             // POSIX: a sigtimedwait whose timeout passes fails with EAGAIN.
@@ -216,7 +220,7 @@ impl Resume {
             // The kgpu import returns its result directly and has no libc
             // restart path, so an interrupted wait is EINTR to the driver.
             Resume::Kgpu(_) => wire::FLAG_SUPPRESS_RESTART,
-            Resume::Launch(_) => wire::FLAG_SUPPRESS_RESTART,
+            Resume::Launch(_) | Resume::GroupCall => wire::FLAG_SUPPRESS_RESTART,
         }
     }
 
@@ -1116,7 +1120,15 @@ impl Parks {
 
     /// Answer the call that waits for program `id` to start.
     pub fn finish_launch(&mut self, id: u64, value: i32) {
-        let source = WakeSource::Launch(id);
+        self.answer(WakeSource::Launch(id), value);
+    }
+
+    /// Answer the call that waits for operation `token` of `group`.
+    pub fn finish_group_call(&mut self, group: u32, token: u64, value: i32) {
+        self.answer(WakeSource::GroupCall { group, token }, value);
+    }
+
+    fn answer(&mut self, source: WakeSource, value: i32) {
         let waiter = self.queue.iter().find(|sleeper| sleeper.sources.contains(&source)).map(|sleeper| sleeper.id);
         if let Some(wakeup) = waiter.and_then(|waiter| self.queue.remove_with_reason(waiter, WakeReason::Source(source))) {
             self.finish(wakeup, value, 0);
@@ -1218,7 +1230,7 @@ impl Parks {
             }
             match self.resume.get(&sleeper.id) {
                 Some(Resume::Retry(op)) if !op.signal_interrupts() => continue,
-                Some(Resume::Launch(_)) => continue,
+                Some(Resume::Launch(_) | Resume::GroupCall) => continue,
                 _ => {}
             }
             interrupt.push((sleeper.id, matches!(handler, SignalHandler::Handler(_))));
