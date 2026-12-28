@@ -1,0 +1,1 @@
+**Programs with shared libraries can be started again and again in WebKit browsers.** Each process and thread of a program that uses a shared library kept its memory after it ended. After a few dozen of them, starting another program failed with "Out of memory".

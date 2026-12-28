@@ -15,6 +15,7 @@ import type {
 import { describeLibrary, type DylinkMetadata } from "./dylink";
 import { encodeLibraryMetadata } from "./guest-library-metadata";
 import { computeForkModuleTemplateIdSync } from "./fork-module-state";
+import { registerDecodedWasmModuleReflection } from "./wasm-module-reflection";
 
 /** What the loader reads from a library's bytes. */
 export interface LibraryFacts {
@@ -135,6 +136,20 @@ export function libraryFacts(image: LibraryImage): LibraryFacts {
  */
 export function releaseLibraryFacts(image: LibraryImage): void {
   decodedFacts.delete(image.encodedFacts);
+}
+
+/**
+ * Answer what a library's module imports and exports from its decoded facts.
+ *
+ * WHY a function of its own: the closure lives as long as the image, which is
+ * as long as this Worker, and an engine keeps everything the scope it was made
+ * in shares with other closures. Made in the loader, it kept the program's
+ * exports. On WebKit a Worker ends only once its instances are collected
+ * (wasm-instance-retention.ts), so none that loaded a library ever ended, and
+ * `fork` failed with ENOMEM after about thirty of them.
+ */
+export function registerLibraryImageReflection(image: LibraryImage): void {
+  registerDecodedWasmModuleReflection(image.module, () => libraryFacts(image));
 }
 
 /** Describe a library this realm compiled so that others can map it. */

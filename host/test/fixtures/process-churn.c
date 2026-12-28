@@ -7,8 +7,9 @@
  *
  * Usage: process-churn ROUNDS. Prints "launched N" when every round
  * succeeded; otherwise names the round and call that failed and exits 1.
- * Used by apps/browser-demos/test/bundled-process-churn.spec.ts, which runs
- * it as /bin/churn.
+ * Used by apps/browser-demos/test/bundled-process-churn.spec.ts, which
+ * installs it in /bin under the name it runs it by. Built with
+ * CHURN_LIBRARY, it is linked to a shared library (churn-library.c).
  */
 #include <errno.h>
 #include <stdio.h>
@@ -17,9 +18,17 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#ifdef CHURN_LIBRARY
+int churn_library(void);
+#else
+static int churn_library(void) { return 0; }
+#endif
+
 int main(int argc, char **argv)
 {
-    if (argc != 2) return 2;
+    char program[64];
+    if (argc != 2 || churn_library() != 0) return 2;
+    snprintf(program, sizeof program, "/bin/%s", argv[0]);
     if (strcmp(argv[1], "exit") == 0) return 0;
 
     int rounds = atoi(argv[1]);
@@ -30,7 +39,7 @@ int main(int argc, char **argv)
             return 1;
         }
         if (child == 0) {
-            execl("/bin/churn", "churn", "exit", (char *)NULL);
+            execl(program, argv[0], "exit", (char *)NULL);
             _exit(errno);
         }
         int status;
