@@ -271,13 +271,15 @@ printf '%s\n' "$*" >> "$CARGO_CAPTURE"
 exit 0
 EOF
 
-# The cargo-workspace suite checks each direct-entry kernel's lock with this
-# script; record which kernel it was given.
+# The cargo-workspace suite checks each direct-entry kernel's lock and its
+# fork code with these scripts; record which kernel each was given.
 mkdir -p "$FIXTURE/tests/kernel-sync"
-cat > "$FIXTURE/tests/kernel-sync/direct-kernel-check.mjs" <<'EOF'
+for check in direct-kernel-check fork-core-check; do
+    cat > "$FIXTURE/tests/kernel-sync/$check.mjs" <<EOF
 import { appendFileSync } from "node:fs";
-appendFileSync(process.env.CARGO_CAPTURE, `direct-kernel-check ${process.argv.slice(2).join(" ")}\n`);
+appendFileSync(process.env.CARGO_CAPTURE, \`$check \${process.argv.slice(2).join(" ")}\\n\`);
 EOF
+done
 
 cat > "$FIXTURE/scripts/ci-check-browser-assets.sh" <<'EOF'
 #!/usr/bin/env bash
@@ -747,11 +749,13 @@ grep -Fxq \
     exit 1
 }
 direct_entry_kernel="$FIXTURE/target/direct-entry/wasm32-unknown-unknown/release/kandelo_kernel.wasm"
-[ "$(grep -Fxc "direct-kernel-check $direct_entry_kernel" "$CARGO_CAPTURE")" -eq 2 ] || {
-    echo "ci-run-test-suite.sh did not check both direct-entry kernels" >&2
-    cat "$CARGO_CAPTURE" >&2
-    exit 1
-}
+for check in direct-kernel-check fork-core-check; do
+    [ "$(grep -Fxc "$check $direct_entry_kernel" "$CARGO_CAPTURE")" -eq 2 ] || {
+        echo "ci-run-test-suite.sh did not run $check on both direct-entry kernels" >&2
+        cat "$CARGO_CAPTURE" >&2
+        exit 1
+    }
+done
 
 # A local qualification may already have an exact tool outside Cargo's
 # target directory. Keep it selected throughout the suite.
