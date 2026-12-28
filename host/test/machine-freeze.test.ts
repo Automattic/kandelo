@@ -14,17 +14,20 @@ import { TEST_MEMORY_GROUPS, memoryGroupOfPages } from "./support/memory-group";
 let ticker: ReturnType<typeof compileSdkFixture>;
 let blocked: ReturnType<typeof compileSdkFixture>;
 let timed: ReturnType<typeof compileSdkFixture>;
+let flipper: ReturnType<typeof compileSdkFixture>;
 
 beforeAll(() => {
   ticker = compileSdkFixture(new URL("./fixtures/machine-freeze-ticker.c", import.meta.url), ["-pthread"], { forkInstrument: true });
   blocked = compileSdkFixture(new URL("./fixtures/machine-freeze-blocked.c", import.meta.url), ["-pthread"], { forkInstrument: true });
   timed = compileSdkFixture(new URL("./fixtures/machine-freeze-timed.c", import.meta.url), [], { forkInstrument: true });
+  flipper = compileSdkFixture(new URL("../../programs/kgpu-kms-dumb.c", import.meta.url), [], { forkInstrument: true });
 }, 600_000);
 
 afterAll(() => {
   ticker?.cleanup();
   blocked?.cleanup();
   timed?.cleanup();
+  flipper?.cleanup();
 });
 
 interface Machine {
@@ -36,7 +39,9 @@ interface Machine {
   lines(count: number): Promise<void>;
 }
 
-async function start(programPath: string, argv: string[], directSyscalls: boolean, grouped: boolean): Promise<Machine> {
+async function start(
+  programPath: string, argv: string[], directSyscalls: boolean, grouped: boolean, gpu = false,
+): Promise<Machine> {
   let output = "";
   let rootfsImage: Uint8Array | undefined;
   if (grouped) {
@@ -61,7 +66,7 @@ async function start(programPath: string, argv: string[], directSyscalls: boolea
     [programPath, ...argv],
     {
       onStarted: started,
-      ...(grouped ? { memoryGroup: memoryGroupOfPages(2048, { maximumProcesses: 8, maximumTasks: 16 }) } : {}),
+      ...(grouped ? { memoryGroup: memoryGroupOfPages(2048, { maximumProcesses: 8, maximumTasks: 16, gpu }) } : {}),
     },
   );
   const count = (): number => output.split("\n").length - 1;
@@ -177,3 +182,23 @@ describe.each([
     }
   }, 120_000);
 });
+
+it("parks a program that flips pages on the GPU display, and it loses no flip", async () => {
+  const machine = await start(flipper.programPath, ["120"], true, true, true);
+  try {
+    await machine.lines(5);
+    for (let round = 0; round < 2; round++) {
+      await machine.host.freeze(20_000);
+      const frozen = machine.stdout();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(machine.stdout()).toBe(frozen);
+      await machine.host.thaw();
+      await machine.lines(5);
+    }
+    expect(await machine.exit, machine.stdout()).toBe(0);
+    expect(machine.stdout()).toContain("kms ok");
+    expect(machine.stdout().split("\n").filter((line) => line.startsWith("flip "))).toHaveLength(120);
+  } finally {
+    await machine.host.destroy();
+  }
+}, 120_000);
