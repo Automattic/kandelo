@@ -32,7 +32,8 @@ describe("in an engine without multi-memory", () => {
     // The switch reached the programs' Workers: with multi-memory these
     // programs make some of their system calls there.
     expect((result.directSyscallCounts ?? []).filter(({ direct }) => direct > 0)).toEqual([]);
-  }, 90_000);
+  // The first grouped program after a change of the SDK also builds its tool.
+  }, 300_000);
 
   it("a library that a program opened forks", async () => {
     const { library, main, contains } = FORK_SIDE_CASES[0]!;
