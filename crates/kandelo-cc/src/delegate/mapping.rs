@@ -82,6 +82,8 @@ pub struct Plan {
 
 pub struct PathMap {
     roots: Vec<Root>,
+    /// The guest directory of the sysroot's libraries, and the host's copy.
+    system_libraries: Option<(String, String)>,
 }
 
 fn is_under(path: &str, root: &str) -> bool {
@@ -126,7 +128,17 @@ impl PathMap {
         }
         // Longest guest root first, so a nested mount wins.
         out.sort_by(|a, b| b.guest.len().cmp(&a.guest.len()));
-        Ok(PathMap { roots: out })
+        Ok(PathMap { roots: out, system_libraries: None })
+    }
+
+    /// Let commands search `guest`, the sysroot's library directory, by name.
+    ///
+    /// WHY not a root: the copy at `host` lacks the other programs'
+    /// directories in there, so a path below `guest` needs a root of its own.
+    /// Looking up `-lfoo` in it is what the tool does by default anyway.
+    pub fn with_system_libraries(mut self, guest: &str, host: &str) -> PathMap {
+        self.system_libraries = Some((guest.into(), host.into()));
+        self
     }
 
     pub fn roots(&self) -> &[Root] {
@@ -218,6 +230,21 @@ impl<'a> Mapper<'a> {
 
     pub fn host_cwd(&self) -> &str {
         &self.host_cwd
+    }
+
+    /// A library search directory. libtool passes `-L/usr/lib` to every C++
+    /// link, as it copies the directories the compiler's `-v` prints.
+    fn library_dir(&self, path: &str) -> Result<String, String> {
+        match &self.map.system_libraries {
+            Some((guest, host))
+                if path.starts_with('/')
+                    && normalize(path).as_ref() == Some(guest)
+                    && self.map.root_for(guest).is_none() =>
+            {
+                Ok(host.clone())
+            }
+            _ => self.path(path, Access::Read),
+        }
     }
 
     /// The build machine's spelling of the guest path `path`, after checking
@@ -404,6 +431,8 @@ fn precompiled_header_option(mapper: &Mapper<'_>, args: &[String], next: &mut us
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Value {
     PathIn,
+    /// A directory to look up `-l` names in.
+    LibraryDir,
     PathOut,
     Text,
     /// Text that must not name a path (`-mllvm` options).
@@ -434,7 +463,7 @@ const VALUE_OPTIONS: &[(&str, Value)] = &[
     ("--wasm-posix-thread-slots", Value::Text),
     ("--kandelo-fiction", Value::Text),
     ("-I", Value::PathIn),
-    ("-L", Value::PathIn),
+    ("-L", Value::LibraryDir),
     ("-o", Value::PathOut),
     ("-D", Value::Text),
     ("-U", Value::Text),
@@ -448,7 +477,7 @@ const VALUE_OPTIONS: &[(&str, Value)] = &[
 /// it looks like a path (`-rpath` is recorded, not opened).
 const LINKER_PATH_OPTIONS: &[(&str, Value)] = &[
     ("-o", Value::PathOut),
-    ("-L", Value::PathIn),
+    ("-L", Value::LibraryDir),
     ("--version-script", Value::PathIn),
     ("--allow-undefined-file", Value::PathIn),
     ("-Map", Value::PathOut),
@@ -526,6 +555,7 @@ impl LinkerState {
 fn value(mapper: &Mapper<'_>, kind: Value, v: &str) -> Result<String, String> {
     match kind {
         Value::PathIn => mapper.path(v, Access::Read),
+        Value::LibraryDir => mapper.library_dir(v),
         Value::PathOut => {
             if v == "-" {
                 Ok(v.to_string())
@@ -927,6 +957,24 @@ mod tests {
 
     fn host(f: &Fixture, sub: &str) -> String {
         format!("{}/{sub}", std::fs::canonicalize(&f.dir).unwrap().display())
+    }
+
+    #[test]
+    fn a_link_may_search_the_system_libraries_but_not_other_paths_there() {
+        let mut f = fixture("system-libraries");
+        let link = |f: &Fixture, arg: &str| {
+            plan(Tool::Cc, &strings(&["src/a.c", arg, "-o", "a.wasm"]), "/build", &f.map).map(|p| p.args[1].clone())
+        };
+        assert!(link(&f, "-L/usr/lib").is_err());
+        f.map = std::mem::replace(&mut f.map, PathMap::new(vec![]).unwrap()).with_system_libraries("/usr/lib", "/host/lib");
+        for arg in ["-L/usr/lib", "-L/usr/lib/", "-L/usr/lib/../lib"] {
+            assert_eq!(link(&f, arg).unwrap(), "-L/host/lib");
+        }
+        assert_eq!(link(&f, "-Wl,-L,/usr/lib").unwrap(), "-Wl,-L,/host/lib");
+        for arg in ["-L/usr/lib/llvm/lib", "-L/usr", "-I/usr/lib", "/usr/lib/other.a"] {
+            assert!(link(&f, arg).is_err(), "{arg}");
+        }
+        assert_eq!(link(&f, "-Lusr/lib").unwrap(), "-Lusr/lib");
     }
 
     #[test]

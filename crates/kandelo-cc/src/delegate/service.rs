@@ -56,7 +56,7 @@ const GUEST_SDK_DIR: &str = "/usr/lib/kandelo/wasm32posix";
 /// The guest's wasm32 sysroot: the system's own `/usr`, whose `include` holds
 /// the C library's headers and whose `lib` holds its libraries beside other
 /// programs' directories (toolchain.rs).
-const GUEST_SYSROOT: &str = "/usr";
+pub(super) const GUEST_SYSROOT: &str = "/usr";
 const GUEST_CLANG_RESOURCE_PARENT: &str = "/usr/lib/llvm/lib/clang";
 /// The most the host reads at once (`MAX_VFS_FILE_RANGE_BYTES`).
 const READ_BYTES: u64 = 1024 * 1024;

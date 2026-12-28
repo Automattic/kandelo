@@ -2706,7 +2706,9 @@ delegation, when any of these is true:
 - The program is not listed, or the driver is a different protocol version.
 - A file the command names (inputs, outputs, `-I`, `-L`, `-MF`, `@file`
   response files and the files they name, the working directory) is not on
-  a host-backed mount (`extraMounts`), the SDK sysroot or the SDK glue. A
+  a host-backed mount (`extraMounts`), the SDK sysroot or the SDK glue. The
+  system's library directory, `-L/usr/lib`, is part of the sysroot; other
+  programs' directories inside it, such as `/usr/lib/llvm/lib`, are not. A
   write must go to a writable mount, and a host symlink that leads outside
   its mount is refused.
 - The command uses something only the guest can resolve or that changes how

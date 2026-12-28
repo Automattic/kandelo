@@ -1,0 +1,1 @@
+**C++ projects that use libtool link faster in builds inside Kandelo.** libtool adds `-L/usr/lib` to every C++ link, and the driver then ran the link in the guest instead of handing it to the build machine. It now hands over such links, too. [Running SDK tools natively](https://github.com/Automattic/kandelo/blob/main/docs/sdk-guide.md#running-sdk-tools-natively)
