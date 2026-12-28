@@ -1,0 +1,1 @@
+**Large C++ programs and libraries are smaller and start faster.** The linker's fork preparation exported every global variable of a program for the code that resumes it after `fork()`. Most of them only hold the address of an exported variable, and a C++ library has tens of thousands. It now exports the ones that code can use.

@@ -174,12 +174,19 @@ before synthetic dispatch locals exist, with explicit state/work/output
 budgets. The emitter visits
 every body, including bodies outside a fork closure, and spools code and
 data sections to private temporary files. Its default limits are 32 MiB per
-source/emitted function and 64 MiB per buffered metadata section; these are
-emitter buffer limits, not a process-memory guarantee. Compiler-fact text is
+source/emitted function and 1 GiB per buffered metadata section, such as the
+function names, which exceed 64 MiB in LLVM's libMLIR; these are emitter
+buffer limits, not a process-memory guarantee. Compiler-fact text is
 read as bounded lines across concatenated plain/compressed custom sections;
 compressed objects are not materialized in full. Defaults are 1 MiB per line,
 512 MiB decoded per object and 16 GiB decoded total. Definition-only binding
 does not validate call-site type facts.
+
+`fork_resume::validate::ModuleValidator` keeps a module's exports from
+wasmparser's validator, which refuses exports whose types add up to over a
+million: it counts them to bound the cost of comparing component types, which
+a module has none of, and LLVM's libMLIR exceeds it. The scanner checks the
+exports itself, and allows a million, as engines do.
 
 Helper function/type declarations can be frozen before emission; their bodies
 are generated and spooled one at a time. The source table barrier and segment
@@ -2251,8 +2258,11 @@ that tells `crates/fork-resume` how to generate the code that resumes saved
 frames, and a 12-byte `kandelo.wpk_fork.resume_header` with the largest
 frame payload, which a forking process reads without copying the map. It
 has no replay resume thunks and no `__wpk_fork_resume_catalog`, so the
-host takes no replay resume-table slots for it. It exports every global,
-table, memory and tag by index plus `__wpk_fork_resume_functions`, a table
+host takes no replay resume-table slots for it. It exports its globals,
+tables, memories and tags by index, except globals that only hold an address
+(a `GOT` slot or a constant) and that no activation body uses: a C++ library
+has tens of thousands of those. It also exports
+`__wpk_fork_resume_functions`, a table
 of the functions generated code can call: what the activation bodies call
 or reference and what the map names, listed in the map in index order. The
 instrumenter narrows the table to that list from the bodies it finally

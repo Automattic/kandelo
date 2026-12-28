@@ -4,7 +4,7 @@
 use super::*;
 use anyhow::{Context, Result, ensure};
 use std::{collections::BTreeSet, io::Write};
-use wasm_encoder::ExportKind;
+use wasm_encoder::{ExportKind, reencode::Reencode};
 
 mod abi_marker;
 mod catalogs;
@@ -264,15 +264,67 @@ impl<'a> NativePipeline<'a> {
     }
 }
 
-/// Export every global, table, memory and tag by index, and a table of every
-/// function, so code generated to resume this module's frames can import the
-/// same entities.
+/// The output indices of the source globals generated resume code never needs.
+///
+/// Generated code copies the bodies of activations, so it reads the globals
+/// they name. Of the others, leave out those that only hold an address: a
+/// `GOT` slot the loader fills, or a constant, which the linker makes for
+/// each exported variable. A C++ library has tens of thousands. Mutable
+/// globals stay, because the stack guard, which runs later, adds uses of some.
+fn unused_address_globals(
+    scan: &Scan<'_>,
+    components: &mut Components<'_>,
+) -> Result<BTreeSet<u32>> {
+    let mut slots = BTreeSet::new();
+    let mut imported = 0;
+    for payload in wasmparser::Parser::new(0).parse_all(scan.input()) {
+        match payload? {
+            wasmparser::Payload::ImportSection(section) => {
+                for import in section.into_imports() {
+                    let import = import?;
+                    if let wasmparser::TypeRef::Global(ty) = import.ty {
+                        if !ty.mutable || import.module.starts_with("GOT.") {
+                            slots.insert(imported);
+                        }
+                        imported += 1;
+                    }
+                }
+            }
+            wasmparser::Payload::CodeSectionStart { .. } => break,
+            _ => {}
+        }
+    }
+    let types = scan.types.as_ref();
+    slots.extend((imported..types.global_count()).filter(|&index| !types.global_at(index).mutable));
+    for (function, _) in components.activations.entries() {
+        let Some(body) = &scan.functions[function as usize].body else {
+            continue;
+        };
+        let reader = wasmparser::BinaryReader::new(&scan.input()[body.range.clone()], 0);
+        for operator in wasmparser::FunctionBody::new(reader).get_operators_reader()? {
+            if let wasmparser::Operator::GlobalGet { global_index }
+            | wasmparser::Operator::GlobalSet { global_index } = operator?
+            {
+                slots.remove(&global_index);
+            }
+        }
+    }
+    slots
+        .into_iter()
+        .map(|index| Ok(components.runtime.global_index(index)?))
+        .collect()
+}
+
+/// Export the globals, tables, memories and tags by index, and a table of
+/// every function, so code generated to resume this module's frames can import
+/// the same entities.
 fn export_resume_entities(
     scan: &Scan<'_>,
     components: &mut Components<'_>,
     budget: usize,
 ) -> Result<()> {
     use wasm_posix_program_abi::abi;
+    let unused = unused_address_globals(scan, components)?;
     let imports = components.runtime.imports_plan();
     let module = &components.module;
     let counts = [
@@ -301,6 +353,9 @@ fn export_resume_entities(
         ModuleDeclarationBuilder::from_frozen(scan, Some(imports), module.clone(), budget)?;
     for (prefix, kind, count) in counts {
         for index in 0..count {
+            if matches!(kind, ExportKind::Global) && unused.contains(&index) {
+                continue;
+            }
             builder.export(&format!("{prefix}{index}"), kind, index)?;
         }
     }

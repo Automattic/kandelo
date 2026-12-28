@@ -53,6 +53,7 @@ pub mod map;
 mod module;
 mod peel;
 mod program;
+pub mod validate;
 
 pub use landing::Landings;
 pub use module::{Generated, Site, cursor_import, generate, generate_sites, program_module};

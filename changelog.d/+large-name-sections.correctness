@@ -1,0 +1,1 @@
+**Libraries as large as LLVM's `libMLIR` link.** The linker's fork preparation refused a program or library with more than 64 MiB of function names, or with more than about 165,000 exported functions. Names may now take 1 GiB, as its other tables may, and there may be a million exports, as in the engines that run them.
