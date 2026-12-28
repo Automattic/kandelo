@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { expect } from "../playwright-test";
 import { resolveBinary } from "../../../host/src/binary-resolver";
 import { ABI_SYSCALLS } from "../../../host/src/generated/abi";
-import type { DirectSyscallCount } from "../../../host/src/kernel-protocol-shared";
+import type { DirectSyscallCount } from "../../../host/src/process-answers";
 import { DIRECT_FILE_READS_SOURCE, buildDirectFileReadsStorage } from "../../../host/test/fixtures/direct-file-reads";
 import { compileSdkFixture } from "../../../host/test/support/compile-sdk-fixture";
 import { opfsTest as test } from "./support/opfs-page";

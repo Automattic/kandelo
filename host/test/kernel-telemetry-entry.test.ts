@@ -16,8 +16,6 @@ import { HOST_INPUT_WIRE } from "../src/generated/abi";
 import { evdevRecords } from "../src/input/host-input";
 
 const TELEMETRY_EXPORT_NAMES = [
-  "kernel_get_fork_count",
-  "kernel_get_memory_pages",
   "kernel_input_report",
   "kernel_process_secure_exec",
   "kernel_kgpu_state",
@@ -47,8 +45,6 @@ function makeHarness(
 ): TelemetryHarness {
   const gate = options.gate ?? new KernelEntryGate();
   const implementations: Record<string, unknown> = {
-    kernel_get_fork_count: () => 11n,
-    kernel_get_memory_pages: () => 321,
     kernel_input_report: () => 0,
     kernel_process_secure_exec: () => 0,
     kernel_kgpu_state: () => 0,
@@ -99,22 +95,14 @@ describe("kernel telemetry entry authority", () => {
   ] as const)(
     "%s queries telemetry through one exact entry and validates results outside it",
     (_name, pointerWidth) => {
-      const getForkCount = vi.fn(() => 11n);
-      const getMemoryPages = vi.fn(() => 321);
       const getSecureExec = vi.fn(() => 1);
       const harness = makeHarness(pointerWidth, {
         implementations: {
-          kernel_get_fork_count: getForkCount,
-          kernel_get_memory_pages: getMemoryPages,
           kernel_process_secure_exec: getSecureExec,
         },
       });
 
-      expect(harness.worker.getForkCount(47)).toBe(11n);
-      expect(harness.worker.getKernelMemoryPages()).toBe(321);
       expect(harness.worker.processSecureExec(47)).toBe(true);
-      expect(getForkCount).toHaveBeenCalledExactlyOnceWith(47);
-      expect(getMemoryPages).toHaveBeenCalledOnce();
       expect(getSecureExec).toHaveBeenCalledExactlyOnceWith(47);
 
       for (const invalidMarker of [-3, 2]) {
@@ -131,27 +119,17 @@ describe("kernel telemetry entry authority", () => {
   );
 
   it("rejects result-bearing telemetry during a live export without queueing it", async () => {
-    const forkCount = vi.fn(() => 13n);
-    const memoryPages = vi.fn(() => 77);
     const secureExec = vi.fn(() => 1);
     const caught: unknown[] = [];
     let harness!: TelemetryHarness;
     harness = makeHarness(4, {
       implementations: {
-        kernel_get_fork_count: forkCount,
-        kernel_get_memory_pages: memoryPages,
         kernel_process_secure_exec: secureExec,
         kernel_kgpu_state: () => {
-          for (const query of [
-            () => harness.worker.getForkCount(51),
-            () => harness.worker.getKernelMemoryPages(),
-            () => harness.worker.processSecureExec(51),
-          ]) {
-            try {
-              query();
-            } catch (error) {
-              caught.push(error);
-            }
+          try {
+            harness.worker.processSecureExec(51);
+          } catch (error) {
+            caught.push(error);
           }
           return 0;
         },
@@ -163,36 +141,13 @@ describe("kernel telemetry entry authority", () => {
     )();
     await Promise.resolve();
 
-    expect(caught).toHaveLength(3);
+    expect(caught).toHaveLength(1);
     for (const error of caught) {
       expect(error).toBeInstanceOf(KernelReentrantEntryError);
     }
-    expect(forkCount).not.toHaveBeenCalled();
-    expect(memoryPages).not.toHaveBeenCalled();
     expect(secureExec).not.toHaveBeenCalled();
 
-    expect(harness.worker.getForkCount(51)).toBe(13n);
-    expect(harness.worker.getKernelMemoryPages()).toBe(77);
     expect(harness.worker.processSecureExec(51)).toBe(true);
-  });
-
-  it("materializes optional/missing-export outcomes after scope revocation", () => {
-    const vblank = vi.fn(() => 0);
-    const harness = makeHarness(4, {
-      exportNames: ["kernel_kgpu_state"],
-      implementations: { kernel_kgpu_state: vblank },
-    });
-
-    expect(harness.worker.getForkCount(9)).toBe(0n);
-    expect(() => {
-      harness.worker.getKernelMemoryPages();
-    }).toThrow("kernel_get_memory_pages export is unavailable");
-
-    // Missing optional/mismatched diagnostics must not poison the entry gate.
-    expect(
-      (harness.gatedInstance.exports.kernel_kgpu_state as () => number)(),
-    ).toBe(0);
-    expect(vblank).toHaveBeenCalledOnce();
   });
 
   it("reports a list of input events once", () => {

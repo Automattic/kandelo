@@ -17,6 +17,8 @@ import {
 import { NodePlatformIO } from "../src/vfs/host-directories";
 import { resolveBinary } from "../src/binary-resolver";
 import type { CentralizedKernelWorker } from "../src/kernel-worker";
+import { readSyscallTrace } from "../src/process-answers";
+import { MACHINE_REQUEST } from "../src/machine-request";
 import { ABI_SYSCALLS } from "../src/generated/abi";
 import {
   makeHostScratchTempRoot,
@@ -82,7 +84,7 @@ async function runAudioProgram(
         // This opt-in trace is scoped to the fixture process and is drained
         // after exit. It proves which unmodified upstream backend path ran
         // without adding a production-only ioctl counter or weakening the ABI.
-        readyKernel.enableSyscallTrace();
+        void readyKernel.askMachine(MACHINE_REQUEST.traceSyscalls, "", [1]);
         transport = readyKernel.claimPcmTransport(false);
         const words = pcmControlWords(transport);
         initialProducer = readProducerPosition(words);
@@ -109,10 +111,9 @@ async function runAudioProgram(
     const producerBytes = Number(readProducerPosition(words) - initialProducer);
     const consumerBytes = Number(readConsumerPosition(words) - initialConsumer);
     const discardedBytes = Number(readDiscardPosition(words) - initialDiscard);
-    const ioctlRequests = activeKernel
-      .drainSyscallTrace()
+    const ioctlRequests = readSyscallTrace(await activeKernel.askMachine(MACHINE_REQUEST.traceSyscalls, "", [1]))
       .filter((event) => event.nr === ABI_SYSCALLS.Ioctl)
-      .map((event) => event.args[1] >>> 0);
+      .map((event) => Number(event.args[1]) >>> 0);
     const consumed = (recording as ReturnType<typeof recordDevicePcm> | null)!.finish();
     return {
       exitCode: result.exitCode,

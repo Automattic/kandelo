@@ -179,12 +179,6 @@ import { workerEventLoopTurns } from "./worker-event-loop-turns";
 import {
   ABI_KERNEL_EXPORT,
   ABI_SYSCALL_NAMES,
-  SYSCALL_TRACE_ARGS_OFFSET,
-  SYSCALL_TRACE_HEADER_BYTES,
-  SYSCALL_TRACE_NR_OFFSET,
-  SYSCALL_TRACE_PID_OFFSET,
-  SYSCALL_TRACE_TEXT_LEN_OFFSET,
-  SYSCALL_TRACE_T_NS_OFFSET,
   ABI_SYSCALLS,
   IMAGE_REQUEST_EXEC_RETIRED,
   AT_FLAGS,
@@ -257,18 +251,6 @@ import {
   DISK_STORAGE_LOW,
   PROCESS_STARTUP_MAX_ARGV_COUNT,
   PROCESS_STARTUP_MAX_ENVP_COUNT,
-  PROCESS_SNAPSHOT_CMDLINE_LEN_OFFSET,
-  PROCESS_SNAPSHOT_COMM_LEN_OFFSET,
-  PROCESS_SNAPSHOT_COUNT_BYTES,
-  PROCESS_SNAPSHOT_COUNT_OFFSET,
-  PROCESS_SNAPSHOT_GID_OFFSET,
-  PROCESS_SNAPSHOT_HEADER_BYTES,
-  PROCESS_SNAPSHOT_PID_OFFSET,
-  PROCESS_SNAPSHOT_PPID_OFFSET,
-  PROCESS_SNAPSHOT_RECORDS_OFFSET,
-  PROCESS_SNAPSHOT_STATE_OFFSET,
-  PROCESS_SNAPSHOT_UID_OFFSET,
-  PROCESS_SNAPSHOT_VSIZE_OFFSET,
   type ProcessForkMode,
   SIGNAL_ACTION_RESTART,
   SYSCALL_ARGS,
@@ -536,191 +518,8 @@ const HOST_CALLS: ReadonlySet<number> = new Set([
  * Same as channel layout but used as the kernel-side buffer. */
 const SCRATCH_SIZE = CH_TOTAL_SIZE;
 
-/**
- * One captured syscall, surfaced by the opt-in trace ring buffer
- * (enableSyscallTrace + drainSyscallTrace). Used by Kandelo Inspector →
- * Syscalls and any tooling that wants a live `strace`-equivalent.
- */
-export interface SyscallTraceEvent {
-  /** The call's `CLOCK_MONOTONIC` time on the kernel's clock, in milliseconds. */
-  t: number;
-  pid: number;
-  /** Linux syscall number from `shared::Syscall`. */
-  nr: number;
-  /** Raw arg values as the wasm program saw them. 6 entries, undefined slots are 0. */
-  args: [
-    ChannelScalarValue,
-    ChannelScalarValue,
-    ChannelScalarValue,
-    ChannelScalarValue,
-    ChannelScalarValue,
-    ChannelScalarValue,
-  ];
-  /** Human-readable syscall entry, including decoded pointer arguments when available. */
-  decoded?: string;
-}
-
-/** Bytes leased per kernel syscall-trace drain and history read. */
-const SYSCALL_TRACE_DRAIN_BYTES = 32 * 1024;
+/** Bytes leased to read a program's last system calls. */
 const SYSCALL_HISTORY_BYTES = 16 * 1024;
-
-/** Decode `count` `syscall_trace_wire` records from a kernel trace drain. */
-function parseSyscallTraceRecords(bytes: Uint8Array, count: number): SyscallTraceEvent[] {
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const decoder = new TextDecoder();
-  const events: SyscallTraceEvent[] = [];
-  let at = 0;
-  for (let i = 0; i < count; i++) {
-    const textStart = at + SYSCALL_TRACE_HEADER_BYTES;
-    const end = textStart + (textStart <= bytes.byteLength
-      ? view.getUint32(at + SYSCALL_TRACE_TEXT_LEN_OFFSET, true)
-      : 0);
-    if (textStart > bytes.byteLength || end > bytes.byteLength) {
-      throw new Error(`kernel syscall trace record ${i} of ${count} overruns the drain buffer`);
-    }
-    const arg = (index: number): ChannelScalarValue => {
-      const value = view.getBigInt64(at + SYSCALL_TRACE_ARGS_OFFSET + index * 8, true);
-      return value >= BigInt(Number.MIN_SAFE_INTEGER) && value <= BigInt(Number.MAX_SAFE_INTEGER)
-        ? Number(value)
-        : value;
-    };
-    events.push({
-      t: Number(view.getBigUint64(at + SYSCALL_TRACE_T_NS_OFFSET, true)) / 1e6,
-      pid: view.getUint32(at + SYSCALL_TRACE_PID_OFFSET, true),
-      nr: view.getUint32(at + SYSCALL_TRACE_NR_OFFSET, true),
-      args: [arg(0), arg(1), arg(2), arg(3), arg(4), arg(5)],
-      decoded: decoder.decode(bytes.subarray(textStart, end)),
-    });
-    at = (end + 7) & ~7;
-  }
-  return events;
-}
-
-/**
- * A snapshot of one process from the kernel's table. Mirrors the binary
- * record kernel_enum_procs writes. The generated PROCESS_SNAPSHOT_* values
- * come from crates/shared/src/lib.rs::process_snapshot_wire.
- */
-export interface ProcessSnapshot {
-  pid: number;
-  ppid: number;
-  /** Effective user/group IDs for ps-style USER display. */
-  uid: number;
-  gid: number;
-  /** Sum of mmap-region sizes for this process, in bytes. */
-  vsizeBytes: number;
-  /** Current WebAssembly.Memory buffer size for this process, in bytes. */
-  memoryBytes?: number;
-  /** Process state code exposed through procfs-style snapshots. */
-  state: "R" | "Z" | "S" | "D" | "T" | "I";
-  /** Basename of argv[0], or "[kernel]" for an empty argv. */
-  comm: string;
-  /** Space-separated argv (we decode the kernel's null-separated bytes). */
-  cmdline: string;
-}
-
-function parseProcSnapshots(mem: Uint8Array): ProcessSnapshot[] {
-  const malformed = (reason: string): never => {
-    throw new KernelScratchError(
-      `malformed kernel process snapshot: ${reason}`,
-      EIO,
-    );
-  };
-  if (mem.byteLength < PROCESS_SNAPSHOT_RECORDS_OFFSET) {
-    malformed("missing count prefix");
-  }
-  const dv = new DataView(mem.buffer, mem.byteOffset, mem.byteLength);
-  const count = dv.getUint32(PROCESS_SNAPSHOT_COUNT_OFFSET, true);
-  if (
-    PROCESS_SNAPSHOT_COUNT_OFFSET + PROCESS_SNAPSHOT_COUNT_BYTES
-      !== PROCESS_SNAPSHOT_RECORDS_OFFSET
-    || count * PROCESS_SNAPSHOT_HEADER_BYTES
-      > mem.byteLength - PROCESS_SNAPSHOT_RECORDS_OFFSET
-  ) {
-    malformed("record count exceeds the returned byte range");
-  }
-  let off = PROCESS_SNAPSHOT_RECORDS_OFFSET;
-  const out: ProcessSnapshot[] = [];
-  const dec = new TextDecoder("utf-8", { fatal: false });
-  for (let i = 0; i < count; i++) {
-    if (PROCESS_SNAPSHOT_HEADER_BYTES > mem.byteLength - off) {
-      malformed(`record ${i} has a truncated header`);
-    }
-    const headerOffset = off;
-    const pid = dv.getUint32(
-      headerOffset + PROCESS_SNAPSHOT_PID_OFFSET,
-      true,
-    );
-    const ppid = dv.getUint32(
-      headerOffset + PROCESS_SNAPSHOT_PPID_OFFSET,
-      true,
-    );
-    const uid = dv.getUint32(
-      headerOffset + PROCESS_SNAPSHOT_UID_OFFSET,
-      true,
-    );
-    const gid = dv.getUint32(
-      headerOffset + PROCESS_SNAPSHOT_GID_OFFSET,
-      true,
-    );
-    const vsize = dv.getBigUint64(
-      headerOffset + PROCESS_SNAPSHOT_VSIZE_OFFSET,
-      true,
-    );
-    if (vsize > BigInt(Number.MAX_SAFE_INTEGER)) {
-      malformed(`record ${i} has an unrepresentable virtual size`);
-    }
-    const vsizeBytes = Number(vsize);
-    const stateCode = dv.getUint32(
-      headerOffset + PROCESS_SNAPSHOT_STATE_OFFSET,
-      true,
-    );
-    const state = ((): ProcessSnapshot["state"] => {
-      switch (stateCode) {
-        case 0x52:
-          return "R";
-        case 0x5a:
-          return "Z";
-        case 0x53:
-          return "S";
-        case 0x44:
-          return "D";
-        case 0x54:
-          return "T";
-        case 0x49:
-          return "I";
-        default:
-          return malformed(`record ${i} has an invalid process state`);
-      }
-    })();
-    const commLen = dv.getUint32(
-      headerOffset + PROCESS_SNAPSHOT_COMM_LEN_OFFSET,
-      true,
-    );
-    const cmdLen = dv.getUint32(
-      headerOffset + PROCESS_SNAPSHOT_CMDLINE_LEN_OFFSET,
-      true,
-    );
-    off += PROCESS_SNAPSHOT_HEADER_BYTES;
-    if (commLen > mem.byteLength - off) {
-      malformed(`record ${i} has a truncated command name`);
-    }
-    const comm = dec.decode(mem.subarray(off, off + commLen));
-    off += commLen;
-    if (cmdLen > mem.byteLength - off) {
-      malformed(`record ${i} has a truncated command line`);
-    }
-    const cmdRaw = mem.subarray(off, off + cmdLen);
-    off += cmdLen;
-    // /proc/<pid>/cmdline is null-separated; convert to space-separated.
-    const cmdline = dec.decode(cmdRaw).replace(/\0/g, " ").trimEnd();
-    out.push({ pid, ppid, uid, gid, vsizeBytes, state, comm, cmdline: cmdline || `[${comm}]` });
-  }
-  if (off !== mem.byteLength) {
-    malformed("trailing bytes follow the declared records");
-  }
-  return out;
-}
 
 /** Syscall number → name mapping for logging */
 export const SYSCALL_NAMES: Record<number, string> = ABI_SYSCALL_NAMES;
@@ -1121,11 +920,7 @@ interface ScratchBoundaryTestHooks {
     errVal: number,
   ) => void;
   readonly relistenChannel?: (channel: ChannelInfo) => void;
-  readonly sendSignalToProcess?: (
-    targetPid: number,
-    signum: number,
-    queueSignal?: boolean,
-  ) => void;
+  readonly signalSent?: (targetPid: number, signum: number) => void;
 }
 
 type DetachedCopybackTestOptions =
@@ -1175,11 +970,6 @@ interface CentralizedKernelWorkerTestAuthority {
   processQuiescentEpochForTest(pid: number): bigint;
   completeDetachedCopybackForTest(
     options: DetachedCopybackTestOptions,
-  ): void;
-  sendSignalForTest(
-    targetPid: number,
-    signum: number,
-    queueSignal?: boolean,
   ): void;
   dequeueSignalForDeliveryForTest(channel: ChannelInfo): number;
   drainWakeupEventsForTest(): void;
@@ -2064,8 +1854,7 @@ export class CentralizedKernelWorker {
             options.completeChannelRaw ?? previous?.completeChannelRaw,
           relistenChannel:
             options.relistenChannel ?? previous?.relistenChannel,
-          sendSignalToProcess:
-            options.sendSignalToProcess ?? previous?.sendSignalToProcess,
+          signalSent: options.signalSent ?? previous?.signalSent,
         });
       },
       completeDetachedCopybackForTest: (options): void => {
@@ -2232,13 +2021,6 @@ export class CentralizedKernelWorker {
             return undefined;
           },
         );
-      },
-      sendSignalForTest: (
-        targetPid,
-        signum,
-        queueSignal = true,
-      ): void => {
-        this.sendSignalToProcess(targetPid, signum, queueSignal);
       },
       dequeueSignalForDeliveryForTest: (channel): number => {
         if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
@@ -4094,7 +3876,7 @@ export class CentralizedKernelWorker {
         const pid = stop(group);
         if (pid <= 0) { result = this.#checkedMemoryGroupStatus(pid); return undefined; }
         if (!Number.isSafeInteger(pid) || pid <= 1 || pid > MAX_KERNEL_TASK_ID) this.#memoryGroupProtocolError('Invalid kernel-selected group member');
-        this.sendSignalToProcess(pid, SIGKILL, false, entry);
+        this.#signalSentWithinKernelEntry(pid, SIGKILL, entry);
       }
     });
     return result;
@@ -5649,82 +5431,6 @@ export class CentralizedKernelWorker {
     return direct(pid, uid, gid);
   }
 
-  /**
-   * Snapshot the kernel's process table. Returns one ProcessSnapshot per
-   * live process. Used by Inspector → Procs (Kandelo UI) and any host that
-   * wants a `ps`-equivalent without spawning a user-mode reader.
-   *
-   * Reads from the kernel's scratch buffer. If the buffer overflows on a
-   * very large process table, returns an empty array — host can wrap with
-   * a retry on a larger scratch alloc.
-   *
-   * Returns an empty array if the kernel hasn't initialized yet or doesn't
-   * expose the export (older kernels).
-   */
-  // ── Syscall trace (opt-in live ring in the kernel) ─────────────────────
-  //
-  // The kernel records and decodes every syscall, channel and direct
-  // (crates/runtime-core/src/syscall_trace.rs). enableSyscallTrace() turns
-  // its live ring on; the main thread polls drainSyscallTrace() every
-  // ~250 ms. The ring drops its oldest records past 4096, so a forgotten
-  // subscriber cannot grow kernel memory.
-
-  /** The trace state a subscriber asked for, applied at the next entry. */
-  #syscallTraceWanted = false;
-  #syscallTraceApplied = false;
-
-  enableSyscallTrace(): void {
-    this.#syscallTraceWanted = true;
-    this.#applySyscallTraceSwitch();
-  }
-
-  disableSyscallTrace(): void {
-    this.#syscallTraceWanted = false;
-    this.#applySyscallTraceSwitch();
-  }
-
-  #applySyscallTraceSwitch(): void {
-    if (!this.#initialized || this.#syscallTraceApplied === this.#syscallTraceWanted) return;
-    const wanted = this.#syscallTraceWanted;
-    this.#runOrDeferKernelEntry("syscall trace switch", (entry) => {
-      const set = this.#kernelInstanceForEntry(entry).exports.kernel_syscall_trace_set as (on: number) => void;
-      set(wanted ? 1 : 0);
-      this.#syscallTraceApplied = wanted;
-      return undefined;
-    });
-  }
-
-  /**
-   * The live trace records the kernel holds, oldest first; empty while the
-   * kernel is busy (they stay queued for the next poll).
-   */
-  drainSyscallTrace(): SyscallTraceEvent[] {
-    if (!this.#initialized) return [];
-    this.#applySyscallTraceSwitch();
-    if (!this.#syscallTraceApplied) return [];
-    const events: SyscallTraceEvent[] = [];
-    this.#runKernelEntryNowOrReject("syscall trace drain", (entry) => {
-      for (;;) {
-        const bytes = this.#requireMainScratchRegion().withLease((lease) => {
-          const count = this.#invokeEntryScratchExport(
-            entry,
-            lease,
-            "kernel_syscall_trace_drain",
-            [lease.exportPointer(0, SYSCALL_TRACE_DRAIN_BYTES), SYSCALL_TRACE_DRAIN_BYTES],
-          );
-          if (!Number.isSafeInteger(count) || count < 0) {
-            throw new KernelScratchError(`kernel syscall trace drain returned ${count}`, EIO);
-          }
-          return count === 0 ? null : { count, bytes: lease.copyOut(0, SYSCALL_TRACE_DRAIN_BYTES) };
-        });
-        if (bytes === null) break;
-        events.push(...parseSyscallTraceRecords(bytes.bytes, bytes.count));
-      }
-      return undefined;
-    });
-    return events;
-  }
-
   /** Pass one channel syscall to the kernel's syscall trace. */
   #traceChannelSyscallWithinKernelEntry(
     channel: ChannelInfo,
@@ -5771,125 +5477,6 @@ export class CentralizedKernelWorker {
   /** The decoded form of `pid`'s latest syscall, for the syscall log. */
   #lastSyscallLineWithinKernelEntry(pid: number, entry: KernelWorkerEntryContext): string {
     return this.#syscallHistoryWithinKernelEntry(pid, entry).split("\n").at(-1)?.trim() ?? "";
-  }
-
-  enumProcs(): ProcessSnapshot[] {
-    if (!this.#initialized) return [];
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError("process enumeration");
-    }
-    let completed = false;
-    let owned: Uint8Array | null = null;
-    const deferred = this.#runKernelEntryNowOrReject(
-      "process enumeration",
-      (entry) => {
-        owned = this.#enumProcsWithinKernelEntry(entry);
-        completed = true;
-        return undefined;
-      },
-    );
-    if (deferred || !completed) {
-      throw new KernelReentrantEntryError("process enumeration");
-    }
-    if (!owned) return [];
-    const snapshots = parseProcSnapshots(owned);
-    for (const snapshot of snapshots) {
-      const registration = this.processes.get(snapshot.pid);
-      if (registration) {
-        snapshot.memoryBytes = registration.memory.buffer.byteLength;
-      }
-    }
-    return snapshots;
-  }
-
-  #enumProcsWithinKernelEntry(
-    entry: KernelWorkerEntryContext,
-  ): Uint8Array | null {
-    const enumProcs = this.#kernelInstanceForEntry(entry).exports.kernel_enum_procs as
-      ((ptr: KernelPointer, len: number) => number) | undefined;
-    if (!enumProcs) return null;
-    const scratch = this.#requireMainScratchRegion();
-    return scratch.withLease((lease) => {
-      const request = Math.min(SCRATCH_SIZE, scratch.capacity);
-      const n = this.#invokeEntryScratchExport(
-        entry,
-        lease,
-        "kernel_enum_procs",
-        [
-          lease.exportPointer(0, request),
-          request,
-        ],
-      );
-      if (n <= 0) return null;
-      if (!Number.isSafeInteger(n) || n > request) {
-        throw new KernelScratchError(
-          "kernel process enumeration exceeded scratch capacity",
-          EIO,
-        );
-      }
-      return lease.copyOut(0, n);
-    });
-  }
-
-  /**
-   * Read `/proc/[pid]/maps` for a foreign process. Returns the raw Linux-
-   * style text (one line per mapped region) or `null` if the pid doesn't
-   * exist. Empty string if the process has no mappings.
-   */
-  readProcMaps(pid: number): string | null {
-    if (!this.#initialized) return null;
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError("process maps read");
-    }
-    let completed = false;
-    let owned: Uint8Array | null = null;
-    const deferred = this.#runKernelEntryNowOrReject(
-      `process maps read pid=${pid}`,
-      (entry) => {
-        owned = this.#readProcMapsWithinKernelEntry(pid, entry);
-        completed = true;
-        return undefined;
-      },
-    );
-    if (deferred || !completed) {
-      throw new KernelReentrantEntryError("process maps read");
-    }
-    if (owned === null) return null;
-    return new TextDecoder("utf-8", { fatal: false }).decode(owned);
-  }
-
-  #readProcMapsWithinKernelEntry(
-    pid: number,
-    entry: KernelWorkerEntryContext,
-  ): Uint8Array | null {
-    const readMaps = this.#kernelInstanceForEntry(entry).exports.kernel_read_proc_maps as
-      ((pid: number, ptr: KernelPointer, len: number) => number) | undefined;
-    if (!readMaps) return null;
-    const scratch = this.#requireMainScratchRegion();
-    return scratch.withLease((lease) => {
-      const request = Math.min(SCRATCH_SIZE, scratch.capacity);
-      const n = this.#invokeEntryScratchExport(
-        entry,
-        lease,
-        "kernel_read_proc_maps",
-        [
-          pid,
-          lease.exportPointer(0, request),
-          request,
-        ],
-      );
-      if (n < 0) return null; // -ESRCH or similar
-      if (n === 0) return new Uint8Array(0);
-      if (!Number.isSafeInteger(n) || n > request) {
-        throw new KernelScratchError(
-          "kernel process maps output exceeded scratch capacity",
-          EIO,
-        );
-      }
-      return lease.copyOut(0, n);
-    });
   }
 
   /**
@@ -5970,7 +5557,7 @@ export class CentralizedKernelWorker {
    * the worker-entry's crash path: when a worker dies via a wasm trap
    * (signature mismatch, OOM, etc.) the kernel never saw a SYS_EXIT, so
    * its ProcessTable still has the pid in state=Running. After this
-   * runs, kernel_enum_procs no longer reports it and a parent's
+   * runs, the list of processes has it no longer and a parent's
    * waitpid() returns ECHILD — accurate for "the process really is gone."
    *
    * Don't call this for normal exits — the kernel marks those Exited
@@ -10911,7 +10498,7 @@ export class CentralizedKernelWorker {
   #wakeParentForSigchld(parentPid: number | undefined, entry: KernelWorkerEntryContext): void {
     // Neither the host (0) nor synthetic init has a guest thread to interrupt.
     if (!parentPid || parentPid === SYNTHETIC_INIT_PID) return;
-    this.sendSignalToProcess(parentPid, SIGCHLD, false, entry);
+    this.#signalSentWithinKernelEntry(parentPid, SIGCHLD, entry);
   }
 
   /**
@@ -11060,136 +10647,12 @@ export class CentralizedKernelWorker {
     }
   }
 
-  /**
-   * Deliver one host-originated signal through the authoritative kernel
-   * ProcessTable. A temporarily detached host worker during exec does not make
-   * the process disappear, so the host registration map cannot answer this
-   * existence question truthfully.
-   */
-  signalProcess(pid: number, signum: number): boolean {
-    if (!this.#initialized) throw new Error("Kernel not initialized");
-    if (!Number.isSafeInteger(pid) || pid <= 0 || pid > MAX_KERNEL_TASK_ID) {
-      throw new RangeError(`Invalid kernel process ID ${pid}`);
-    }
-    if (!Number.isSafeInteger(signum) || signum < 0 || signum > 64) {
-      throw new RangeError(`Invalid POSIX signal number ${signum}`);
-    }
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError(
-        `host signal delivery pid=${pid}`,
-      );
-    }
-
-    let accepted: boolean | undefined;
-    const deferred = this.#runKernelEntryNowOrReject(
-      `host signal delivery pid=${pid}`,
-      (entry) => {
-        accepted = this.#generateHostSignalWithinKernelEntry(
-          pid,
-          signum,
-          entry,
-        );
-        if (accepted && signum !== 0) {
-          this.sendSignalToProcess(pid, signum, false, entry);
-        }
-        return undefined;
-      },
-    );
-    if (deferred || accepted === undefined) {
-      throw new KernelReentrantEntryError(
-        `host signal delivery pid=${pid}`,
-      );
-    }
-    return accepted;
-  }
-
-  /**
-   * Queue a signal on a target process through the host-owned kernel boundary.
-   * The signal is recorded in the kernel's ProcessTable and will be delivered
-   * via dequeueSignalForDelivery on the target's next guest checkpoint.
-   */
-  private sendSignalToProcess(
-    targetPid: number,
-    signum: number,
-    queueSignal = true,
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    const testHook = this.#scratchBoundaryTestHooks?.sendSignalToProcess;
-    if (testHook) {
-      testHook(targetPid, signum, queueSignal);
-      return;
-    }
-    if (!this.#kernelInstance || !this.#kernelMemory) return;
-    if (!entry) {
-      this.#runOrDeferKernelEntry(
-        `host signal pid=${targetPid}`,
-        (kernelEntry) => {
-          this.sendSignalToProcess(
-            targetPid,
-            signum,
-            queueSignal,
-            kernelEntry,
-          );
-          return undefined;
-        },
-      );
-      return;
-    }
-
-    // Do not gate on the host registration map: exec temporarily removes the
-    // old worker registration while the same kernel Process (and its alarm)
-    // remains alive. Queuing directly in the ProcessTable prevents a timer
-    // that expires in that handoff window from being lost.
-    if (
-      queueSignal
-      && !this.#generateHostSignalWithinKernelEntry(
-        targetPid,
-        signum,
-        entry,
-      )
-    ) return;
-
-    // This stops, continues or ends processes, and ends waits.
-    this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-  }
-
-  /**
-   * Generate a host-owned signal while exact kernel-entry authority is live.
-   * The boolean preserves ESRCH as an ordinary, truthful race outcome; every
-   * other nonzero result is a host/kernel protocol failure after callers have
-   * validated the PID and signal ranges.
-   */
-  #generateHostSignalWithinKernelEntry(
-    targetPid: number,
-    signum: number,
-    entry: KernelWorkerEntryContext,
-  ): boolean {
-    const generateHostSignal = this.#kernelInstanceForEntry(entry).exports
-      .kernel_generate_host_signal as
-        ((pid: number, signal: number) => number) | undefined;
-    if (typeof generateHostSignal !== "function") {
-      this.#failBlockingRetryProtocol(
-        "kernel host-signal generation export is unavailable",
-      );
-    }
-    let result: number;
-    try {
-      result = generateHostSignal(targetPid, signum);
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      this.#failBlockingRetryProtocol(
-        `kernel host-signal generation trapped for pid ${targetPid}`,
-        error,
-      );
-    }
-    if (result === -ESRCH) return false;
-    if (!Number.isSafeInteger(result) || result !== 0) {
-      this.#failBlockingRetryProtocol(
-        `kernel rejected host signal ${signum} for pid ${targetPid}: ${result}`,
-      );
-    }
-    return true;
+  /** The kernel sent `targetPid` a signal, which stops, continues or ends
+   * processes, and ends waits. */
+  #signalSentWithinKernelEntry(targetPid: number, signum: number, entry: KernelWorkerEntryContext): void {
+    const testHook = this.#scratchBoundaryTestHooks?.signalSent;
+    if (testHook) testHook(targetPid, signum);
+    else this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
   }
 
   /**
@@ -11413,46 +10876,6 @@ export class CentralizedKernelWorker {
     return port;
   }
 
-  /**
-   * Per-process fork counter (parent side, incremented inside
-   * `kernel_launch_fork`). Used by the spawn regression tests
-   * to assert that a SYS_SPAWN call did NOT fall back to the fork path.
-   *
-   * Returns `u64::MAX` (as `bigint`) if the pid does not exist; callers
-   * should compare against an explicit before-value rather than treating
-   * "no process" as "0 forks".
-  */
-  getForkCount(pid: number): bigint {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelInstance === null) return 0n;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      // A result cannot be truthfully queued behind the export whose
-      // in-progress mutation it is meant to observe.
-      throw new KernelReentrantEntryError(
-        `fork-count query pid=${pid}`,
-      );
-    }
-    let count = 0n;
-    let completed = false;
-    const deferred = this.#runKernelEntryNowOrReject(
-      `fork-count query pid=${pid}`,
-      (entry) => {
-        const fn = this.#kernelInstanceForEntry(entry).exports
-          .kernel_get_fork_count as
-          ((pid: number) => bigint) | undefined;
-        count = typeof fn === "function" ? fn(pid) : 0n;
-        completed = true;
-        return undefined;
-      },
-    );
-    if (deferred || !completed) {
-      throw new KernelReentrantEntryError(
-        `fork-count query pid=${pid}`,
-      );
-    }
-    return count;
-  }
-
   /** Kernel-owned sticky secure-execution state for one exact image. */
   // -------------------------------------------------------------------------
   // In-thread kernel (`direct-entry` kernels, the shipped default).
@@ -11477,30 +10900,6 @@ export class CentralizedKernelWorker {
         ((which: number) => number) | undefined;
       if (typeof stat === "function") {
         result = { maxStackBytes: stat(4) >>> 0, sharedStackBytes: stat(6) >>> 0, liveThreads: stat(5) >>> 0 };
-      }
-      return undefined;
-    });
-    return deferred ? undefined : result;
-  }
-
-  /**
-   * Per syscall number, how many calls the in-thread kernel served directly
-   * and how many it sent back to the channel (diagnostics; only syscalls
-   * with at least one call). Undefined without direct entries, or when the
-   * kernel is busy and the read had to be deferred.
-   */
-  directSyscallCounts(): { nr: number; direct: number; fallback: number }[] | undefined {
-    let result: { nr: number; direct: number; fallback: number }[] | undefined;
-    const deferred = this.#runKernelEntryNowOrReject("direct syscall counts", (entry) => {
-      const counts = this.#kernelInstanceForEntry(entry).exports.kernel_direct_syscall_counts as
-        ((nr: number) => bigint) | undefined;
-      if (typeof counts !== "function") return undefined;
-      result = [];
-      for (let nr = 0; nr < 512; nr++) {
-        const packed = counts(nr);
-        const direct = Number(packed & 0xffff_ffffn);
-        const fallback = Number(packed >> 32n);
-        if (direct !== 0 || fallback !== 0) result.push({ nr, direct, fallback });
       }
       return undefined;
     });
@@ -11891,49 +11290,6 @@ export class CentralizedKernelWorker {
       );
     }
     return raw === 1;
-  }
-
-  /**
-   * Current size of the kernel's own Wasm linear memory in 64 KiB pages.
-   *
-   * This deliberately reports kernel memory, not any guest process memory.
-   * Hosts use it for bounded-lifetime diagnostics such as proving that
-   * repeated pipe/fork teardown reuses allocator-owned chunks.
-  */
-  getKernelMemoryPages(): number {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelInstance === null) {
-      throw new Error("kernel_get_memory_pages export is unavailable");
-    }
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError("kernel memory-page query");
-    }
-    let pages = 0;
-    let exportMissing = false;
-    let completed = false;
-    const deferred = this.#runKernelEntryNowOrReject(
-      "kernel memory-page query",
-      (entry) => {
-        const fn = this.#kernelInstanceForEntry(entry).exports
-          .kernel_get_memory_pages as (() => number) | undefined;
-        if (typeof fn !== "function") {
-          exportMissing = true;
-        } else {
-          pages = fn() >>> 0;
-        }
-        completed = true;
-        return undefined;
-      },
-    );
-    if (deferred || !completed) {
-      throw new KernelReentrantEntryError("kernel memory-page query");
-    }
-    // Missing same-version exports are ordinary mismatch diagnostics. Raise
-    // them after scope revocation so the query does not poison the generation.
-    if (exportMissing) {
-      throw new Error("kernel_get_memory_pages export is unavailable");
-    }
-    return pages;
   }
 
   /** Events at the host's keyboard and pointer, as `input/host-input.ts` encodes them. */

@@ -67,7 +67,7 @@ describe("host-initiated signal delivery", () => {
       expect(await host.signalProcess(999_999, SIGTERM)).toBe(false);
       expect(await host.signalProcess(999_999, 0)).toBe(false);
       await expect(host.signalProcess(999_999, 65)).rejects.toThrow(
-        "Invalid POSIX signal number 65",
+        "signal failed (errno 22)",
       );
     } finally {
       await host.destroy();

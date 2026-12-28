@@ -26,6 +26,7 @@ import { NodeWorkerAdapter } from "../src/worker-adapter";
 import { detectPtrWidth } from "./support/pointer-width";
 import { tryResolveBinary } from "../src/binary-resolver";
 import { sharedProgramFacts } from "../src/program-facts";
+import { signalProcess } from "./support/machine-requests";
 import type {
   CentralizedWorkerInitMessage,
   WorkerToHostMessage,
@@ -226,7 +227,7 @@ describe.skipIf(!existsSync(fbtestBinary))("framebuffer integration", () => {
       // Exit, like Linux do_exit, discards the mapping before the process
       // becomes a zombie: the host binding must already be gone when the
       // exit is published, not only once the process is reaped.
-      expect(kernel.signalProcess(pid, 15 /* SIGTERM */)).toBe(true);
+      expect(await signalProcess(kernel, pid, 15 /* SIGTERM */)).toBe(true);
       await Promise.race([
         exitPromise,
         new Promise<never>((_, reject) =>

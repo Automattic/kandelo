@@ -986,40 +986,7 @@ sw.onmessage = (e: MessageEvent) => {
       // Browser tooling also sends a few messages outside the protocol, such
       // as the bridge port.
       const raw = e.data as any;
-      if (raw?.type === "sysprof_start") {
-        (globalThis as { __sysprof?: boolean }).__sysprof = true;
-        (globalThis as { __sysprofTable?: Map<string, unknown> }).__sysprofTable = new Map();
-        (globalThis as { __sysprofStartedAt?: number }).__sysprofStartedAt = performance.now();
-        post({ type: "stdout", pid: 0, data: new TextEncoder().encode("[sysprof] started\n") });
-      } else if (raw?.type === "pid_map_dump") {
-        const out = ["[pid-map] (pid → exec'd path)\n"];
-        for (const [pid, { argv }] of processes) out.push(`  pid=${pid} ${processMetadataText(argv[0] ?? "")}\n`);
-        post({ type: "stdout", pid: 0, data: new TextEncoder().encode(out.join("")) });
-      } else if (raw?.type === "sysprof_dump") {
-        const table = (globalThis as { __sysprofTable?: Map<string, { count: number; totalMs: number; maxMs: number }> }).__sysprofTable;
-        const gapTable = (globalThis as { __sysprofGap?: Map<number, { count: number; gapTotalMs: number; gapMaxMs: number }> }).__sysprofGap;
-        const startedAt = (globalThis as { __sysprofStartedAt?: number }).__sysprofStartedAt ?? 0;
-        const elapsed = performance.now() - startedAt;
-        const rows = table ? [...table.entries()].map(([k, v]) => ({ key: k, ...v })) : [];
-        rows.sort((a, b) => b.totalMs - a.totalMs);
-        let out = `[sysprof] ${elapsed.toFixed(0)}ms total, top syscalls by kernel-side time:\n`;
-        for (const r of rows.slice(0, 20)) {
-          const [pid, nr] = r.key.split(":");
-          out += `  pid=${pid} nr=${nr} count=${r.count} total=${r.totalMs.toFixed(0)}ms max=${r.maxMs.toFixed(1)}ms avg=${(r.totalMs / r.count).toFixed(2)}ms\n`;
-        }
-        // Wall-clock gaps tell us which pid's *user wasm code* is the
-        // actual bottleneck — kernel handling itself has been ~negligible.
-        if (gapTable) {
-          const gapRows = [...gapTable.entries()].map(([pid, v]) => ({ pid, ...v }));
-          gapRows.sort((a, b) => b.gapTotalMs - a.gapTotalMs);
-          out += `[sysprof] gap-between-syscalls per pid (= time spent in user wasm):\n`;
-          for (const r of gapRows.slice(0, 15)) {
-            out += `  pid=${r.pid} gaps=${r.count} total=${r.gapTotalMs.toFixed(0)}ms max=${r.gapMaxMs.toFixed(1)}ms avg=${(r.gapTotalMs / r.count).toFixed(2)}ms\n`;
-          }
-        }
-        post({ type: "stdout", pid: 0, data: new TextEncoder().encode(out) });
-        (globalThis as { __sysprof?: boolean }).__sysprof = false;
-      } else if (raw?.type === "set_bridge_port" && raw.bridgePort) {
+      if (raw?.type === "set_bridge_port" && raw.bridgePort) {
         bridgePort = raw.bridgePort;
         resetBridgePendingRequests();
         if (typeof raw.httpPort === "number") {

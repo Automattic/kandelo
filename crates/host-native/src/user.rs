@@ -23,6 +23,8 @@ pub enum Action {
     Print(String),
     /// Write a text to a file of the machine.
     Write(String, String),
+    /// Send a process a signal.
+    Signal(u32, u32),
 }
 
 impl Action {
@@ -42,6 +44,10 @@ impl Action {
             "--write" => {
                 let (path, text) = value.split_once('=').context("expected --write FILE=TEXT")?;
                 Ok(Self::Write(path.to_owned(), text.to_owned()))
+            }
+            "--signal" => {
+                let (pid, signum) = value.split_once(',').context("expected --signal PID,NUMBER")?;
+                Ok(Self::Signal(pid.parse()?, signum.parse()?))
             }
             _ => anyhow::bail!("no action {option}"),
         }
@@ -116,12 +122,16 @@ impl User {
                 let values = [0o644, text.len() as u64, 0, 0];
                 self.request(kernel, machine_request_wire::KIND_WRITE_FILE, path, values, text, 0)?;
             }
+            Some(Action::Signal(pid, signum)) => {
+                let values = [(*pid).into(), (*signum).into(), 0, 0];
+                self.request(kernel, machine_request_wire::KIND_SIGNAL, "", values, "", 0)?;
+            }
         }
         Ok(())
     }
 
-    /// Ask for something about the file `path`, and print the answer but its
-    /// first `skip` bytes.
+    /// Ask for something, about the file `path` if it is about one, and print
+    /// the answer but its first `skip` bytes.
     fn request(
         &mut self, kernel: Kernel, kind: u32, path: &str, values: [u64; 4], body: &str, skip: usize,
     ) -> Result<()> {

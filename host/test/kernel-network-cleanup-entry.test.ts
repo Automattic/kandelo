@@ -14,7 +14,7 @@ import { createKernelScratchTestInstance } from "./support/kernel-scratch-instan
 
 const KERNEL_EXPORT_NAMES = [
   "kernel_drain_wakeup_events",
-  "kernel_get_memory_pages",
+  "kernel_process_secure_exec",
   "kernel_inject_datagram",
   "kernel_remove_process",
 ] as const;
@@ -52,7 +52,7 @@ function makeHarness(
   });
   const implementations: Record<string, unknown> = {
     kernel_drain_wakeup_events: () => 0,
-    kernel_get_memory_pages: () => 256,
+    kernel_process_secure_exec: () => 1,
     kernel_inject_datagram: () => 0,
     kernel_remove_process: () => 0,
     ...options.implementations,
@@ -194,7 +194,7 @@ describe("network cleanup entry authority", () => {
       expect(harness.worker.unregisterProcess(41)).toBe(true);
       expect(removeProcess).toHaveBeenCalledExactlyOnceWith(41);
       expect(network.unbindUdp).toHaveBeenCalledExactlyOnceWith("41:7");
-      expect(harness.worker.getKernelMemoryPages()).toBe(256);
+      expect(harness.worker.processSecureExec(42)).toBe(true);
     },
   );
 });

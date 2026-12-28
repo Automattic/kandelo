@@ -108,7 +108,7 @@ export interface ReferenceFiles {
 
 /**
  * Snapshot record returned by `KernelLike.enumProcs`. Mirrors
- * `host/src/kernel-worker.ts: ProcessSnapshot`. Duplicated as a local
+ * `host/src/process-answers.ts: ProcessSnapshot`. Duplicated as a local
  * structural type so this file doesn't depend on host/'s wire types.
  */
 export interface KernelProcessSnapshot {
@@ -135,7 +135,7 @@ export interface FramebufferRegistryLike {
 
 /**
  * Raw syscall trace event surfaced by `KernelLike.subscribeSyscalls`.
- * Mirrors host/src/kernel-worker.ts: SyscallTraceEvent — duplicated
+ * Mirrors host/src/process-answers.ts: SyscallTraceEvent — duplicated
  * as a structural type so kandelo-session doesn't pull host's wire types.
  */
 export interface KernelSyscallEvent {

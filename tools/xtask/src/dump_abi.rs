@@ -3043,54 +3043,6 @@ pub(crate) fn render_ts_module() -> String {
         shared::SCHED_AFFINITY_MASK_SIZE
     ));
     out.push_str(&format!(
-        "export const PROCESS_SNAPSHOT_COUNT_OFFSET = {} as const;\n",
-        shared::process_snapshot_wire::COUNT_OFFSET
-    ));
-    out.push_str(&format!(
-        "export const PROCESS_SNAPSHOT_COUNT_BYTES = {} as const;\n",
-        shared::process_snapshot_wire::COUNT_BYTES
-    ));
-    out.push_str(&format!(
-        "export const PROCESS_SNAPSHOT_RECORDS_OFFSET = {} as const;\n",
-        shared::process_snapshot_wire::RECORDS_OFFSET
-    ));
-    out.push_str(&format!(
-        "export const PROCESS_SNAPSHOT_HEADER_BYTES = {} as const;\n",
-        shared::process_snapshot_wire::HEADER_BYTES
-    ));
-    out.push_str(&format!(
-        "export const PROCESS_SNAPSHOT_PID_OFFSET = {} as const;\n",
-        shared::process_snapshot_wire::PID_OFFSET
-    ));
-    out.push_str(&format!(
-        "export const PROCESS_SNAPSHOT_PPID_OFFSET = {} as const;\n",
-        shared::process_snapshot_wire::PPID_OFFSET
-    ));
-    out.push_str(&format!(
-        "export const PROCESS_SNAPSHOT_UID_OFFSET = {} as const;\n",
-        shared::process_snapshot_wire::UID_OFFSET
-    ));
-    out.push_str(&format!(
-        "export const PROCESS_SNAPSHOT_GID_OFFSET = {} as const;\n",
-        shared::process_snapshot_wire::GID_OFFSET
-    ));
-    out.push_str(&format!(
-        "export const PROCESS_SNAPSHOT_VSIZE_OFFSET = {} as const;\n",
-        shared::process_snapshot_wire::VSIZE_OFFSET
-    ));
-    out.push_str(&format!(
-        "export const PROCESS_SNAPSHOT_STATE_OFFSET = {} as const;\n",
-        shared::process_snapshot_wire::STATE_OFFSET
-    ));
-    out.push_str(&format!(
-        "export const PROCESS_SNAPSHOT_COMM_LEN_OFFSET = {} as const;\n",
-        shared::process_snapshot_wire::COMM_LEN_OFFSET
-    ));
-    out.push_str(&format!(
-        "export const PROCESS_SNAPSHOT_CMDLINE_LEN_OFFSET = {} as const;\n\n",
-        shared::process_snapshot_wire::CMDLINE_LEN_OFFSET
-    ));
-    out.push_str(&format!(
         "export const WAKEUP_EVENT_RECORD_BYTES = {} as const;\n",
         shared::wakeup_event_wire::RECORD_BYTES
     ));
@@ -4389,22 +4341,6 @@ pub(crate) fn render_ts_module() -> String {
     }
     out.push_str("} as const;\n\n");
 
-    {
-        use shared::syscall_trace_wire as trace;
-        out.push_str("/** Kernel syscall trace record layout (wasm_posix_shared::syscall_trace_wire). */\n");
-        for (name, value) in [
-            ("SYSCALL_TRACE_T_NS_OFFSET", trace::T_NS_OFFSET),
-            ("SYSCALL_TRACE_PID_OFFSET", trace::PID_OFFSET),
-            ("SYSCALL_TRACE_TID_OFFSET", trace::TID_OFFSET),
-            ("SYSCALL_TRACE_NR_OFFSET", trace::NR_OFFSET),
-            ("SYSCALL_TRACE_TEXT_LEN_OFFSET", trace::TEXT_LEN_OFFSET),
-            ("SYSCALL_TRACE_ARGS_OFFSET", trace::ARGS_OFFSET),
-            ("SYSCALL_TRACE_HEADER_BYTES", trace::HEADER_BYTES),
-        ] {
-            out.push_str(&format!("export const {name} = {value} as const;\n"));
-        }
-        out.push('\n');
-    }
     out.push_str("export const ABI_SYSCALL_NAMES: Record<number, string> = {\n");
     for (number, name) in all_syscall_log_names() {
         out.push_str(&format!("  {number}: {name:?},\n"));
@@ -4968,7 +4904,6 @@ fn declared_snapshot_sections() -> Sections {
     s.add(KernelHost, "thread_slot_contract", thread_slot_contract());
     s.add(KernelHost, "memory_group_contract", memory_group_contract());
     // The process table the kernel hands the host (ps, the inspector).
-    s.add(KernelHost, "process_snapshot_wire", process_snapshot_wire());
     s.add(KernelHost, "wakeup_event_wire", wakeup_event_wire());
     s.add(KernelHost, "device_notice_wire", device_notice_wire());
     s.add(KernelHost, "host_request_wire", host_request_wire());
@@ -5597,29 +5532,6 @@ fn process_metadata_contract() -> Value {
     })
 }
 
-fn process_snapshot_wire() -> Value {
-    use shared::process_snapshot_wire as wire;
-
-    json!({
-        "count_offset": wire::COUNT_OFFSET,
-        "count_size": wire::COUNT_BYTES,
-        "records_offset": wire::RECORDS_OFFSET,
-        "header": build_struct_layout(
-            wire::HEADER_BYTES,
-            vec![
-                ("pid", wire::PID_OFFSET),
-                ("ppid", wire::PPID_OFFSET),
-                ("uid", wire::UID_OFFSET),
-                ("gid", wire::GID_OFFSET),
-                ("vsize", wire::VSIZE_OFFSET),
-                ("state", wire::STATE_OFFSET),
-                ("comm_len", wire::COMM_LEN_OFFSET),
-                ("cmdline_len", wire::CMDLINE_LEN_OFFSET),
-            ],
-        ),
-    })
-}
-
 struct WakeupEventField {
     name: &'static str,
     offset: usize,
@@ -5833,6 +5745,13 @@ fn machine_request_wire() -> Value {
             "prepareDirectory": wire::KIND_PREPARE_DIRECTORY,
             "removeFile": wire::KIND_REMOVE_FILE,
             "watch": wire::KIND_WATCH,
+            "listProcesses": wire::KIND_LIST_PROCESSES,
+            "processMaps": wire::KIND_PROCESS_MAPS,
+            "forkCount": wire::KIND_FORK_COUNT,
+            "signal": wire::KIND_SIGNAL,
+            "kernelMemory": wire::KIND_KERNEL_MEMORY,
+            "syscallCounts": wire::KIND_SYSCALL_COUNTS,
+            "traceSyscalls": wire::KIND_TRACE_SYSCALLS,
         },
         "changed": wire::CHANGED,
         "removed": wire::REMOVED,
@@ -11011,13 +10930,6 @@ mod tests {
     fn generated_typescript_contains_pathconf_names_and_required_outputs() {
         let rendered = render_ts_module();
         assert!(rendered.contains("export const SCHED_AFFINITY_MASK_SIZE = 4 as const;"));
-        assert!(rendered.contains("export const PROCESS_SNAPSHOT_COUNT_BYTES = 4 as const;"));
-        assert!(rendered.contains("export const PROCESS_SNAPSHOT_RECORDS_OFFSET = 4 as const;"));
-        assert!(rendered.contains("export const PROCESS_SNAPSHOT_HEADER_BYTES = 36 as const;"));
-        assert!(rendered.contains("export const PROCESS_SNAPSHOT_VSIZE_OFFSET = 16 as const;"));
-        assert!(
-            rendered.contains("export const PROCESS_SNAPSHOT_CMDLINE_LEN_OFFSET = 32 as const;")
-        );
         assert!(rendered.contains("export const WAKEUP_EVENT_RECORD_BYTES = 5 as const;"));
         assert!(rendered.contains("  processContinued: 32,"));
         assert!(rendered.contains("  advisoryLock: 64,"));
@@ -11173,28 +11085,6 @@ mod tests {
         let trigger_values = &oss_source_abi()["trigger_values"];
         assert_eq!(trigger_values["PCM_ENABLE_INPUT"], json!(1));
         assert_eq!(trigger_values["PCM_ENABLE_OUTPUT"], json!(2));
-    }
-
-    #[test]
-    fn generated_process_snapshot_wire_is_packed_and_complete() {
-        let wire = process_snapshot_wire();
-        assert_eq!(wire["count_offset"], json!(0));
-        assert_eq!(wire["count_size"], json!(4));
-        assert_eq!(wire["records_offset"], json!(4));
-        assert_eq!(wire["header"]["size"], json!(36));
-        assert_eq!(
-            wire["header"]["fields"],
-            json!([
-                { "name": "pid", "offset": 0, "span": 4 },
-                { "name": "ppid", "offset": 4, "span": 4 },
-                { "name": "uid", "offset": 8, "span": 4 },
-                { "name": "gid", "offset": 12, "span": 4 },
-                { "name": "vsize", "offset": 16, "span": 8 },
-                { "name": "state", "offset": 24, "span": 4 },
-                { "name": "comm_len", "offset": 28, "span": 4 },
-                { "name": "cmdline_len", "offset": 32, "span": 4 },
-            ])
-        );
     }
 
     #[test]

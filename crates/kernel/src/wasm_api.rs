@@ -28,7 +28,7 @@ use wasm_posix_shared::{
     abi,
     abi::extended_syscalls as syscall_numbers,
     channel_scalar::{self, ChannelResultKind},
-    process_snapshot_wire, Errno, WasmDirent, WasmStat,
+    Errno, WasmDirent, WasmStat,
     WasmStatfs, WasmTimespec,
 };
 
@@ -41,9 +41,6 @@ use crate::ofd::FileType;
 use crate::process::{
     normalize_posix_timer_signo, HostComponentWalk, HostIO, Process, ProcessState, StdioConfig,
     StdioKind,
-};
-use crate::process_snapshot_wire::{
-    process_snapshot_record_bytes, write_process_snapshot_record, ProcessSnapshotHeader,
 };
 use crate::signal::{
     deliver_pending_signals_for_tid_with_locks, deliver_pending_signals_with_locks,
@@ -2098,24 +2095,6 @@ pub extern "C" fn kernel_get_stack_pointer() -> usize {
     &sentinel as *const u32 as usize
 }
 
-/// Return the current Wasm memory size in pages using the `memory.size` instruction.
-/// This is the true internal page count — may differ from what JS reports for shared memory.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_get_memory_pages() -> u32 {
-    #[cfg(target_arch = "wasm32")]
-    {
-        core::arch::wasm32::memory_size(0) as u32
-    }
-    #[cfg(target_arch = "wasm64")]
-    {
-        core::arch::wasm64::memory_size(0) as u32
-    }
-    #[cfg(not(any(target_arch = "wasm32", target_arch = "wasm64")))]
-    {
-        0
-    }
-}
-
 /// Create a new process in the process table with captured pipe stdio.
 /// Returns the kernel-allocated pid on success or a negative errno.
 #[unsafe(no_mangle)]
@@ -3195,20 +3174,6 @@ pub extern "C" fn kernel_reap_process(pid: u32) -> i32 {
     reap_process_and_cleanup(pid)
 }
 
-/// Returns the per-process fork counter (parent side, incremented on
-/// successful fork). Used by the non-forking spawn test suite as a
-/// regression guardrail. Returns `u64::MAX` as a sentinel if the pid
-/// does not exist (so callers can distinguish "no process" from
-/// "0 forks").
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_get_fork_count(pid: u32) -> u64 {
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    match table.get(pid) {
-        Some(proc) => proc.fork_count(),
-        None => u64::MAX,
-    }
-}
-
 /// Get the shell-style process exit status used by the host lifecycle scan.
 /// Returns a normal exit code, 128+signal for signal termination, -1 while
 /// alive, or -ESRCH when the process does not exist.
@@ -3684,229 +3649,6 @@ pub extern "C" fn kernel_reap_exited_child(parent_pid: u32, child_pid: u32) -> i
         return reap_for_init_and_cleanup(child_pid);
     }
     reap_process_and_cleanup(child_pid)
-}
-
-/// Generate one process-directed signal from a host-owned asynchronous event.
-///
-/// WHY: alarm expiry and child lifecycle notification occur after the guest
-/// syscall that armed or caused them has returned. Re-entering the target's
-/// syscall channel as a synthetic `kill()` would compete with an exact blocked
-/// retry owned by that task and can truthfully fail with EBUSY. This boundary
-/// names the target explicitly, creates no caller task authority, and retains
-/// the historical self-`kill()` SI_USER metadata until richer event-specific
-/// siginfo is represented by the ABI.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_generate_host_signal(pid: u32, signum: u32) -> i32 {
-    use wasm_posix_shared::signal::NSIG;
-
-    if signum >= NSIG && signum != 0 {
-        return -(Errno::EINVAL as i32);
-    }
-
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    let Some((proc, advisory_locks)) = table.process_and_advisory_locks(pid)
-    else {
-        return -(Errno::ESRCH as i32);
-    };
-    if !proc.is_live_explicit_tid(proc.pid) {
-        return -(Errno::ESRCH as i32);
-    }
-    if signum == 0 {
-        return 0;
-    }
-
-    let sender_uid = proc.real_uid();
-    proc.raise_signal_with_metadata(signum, 0, 0, pid, sender_uid);
-    if let Some(target_tid) = proc.pick_thread_for_shared_signal(signum) {
-        let mut host = WasmHostIO;
-        let _ = deliver_pending_signals_for_tid_with_locks(
-            proc,
-            advisory_locks,
-            &mut host,
-            target_tid,
-        );
-    }
-    0
-}
-
-/// Snapshot the process table for the host (Kandelo Inspector → Procs tab,
-/// and any host that wants a `ps`-equivalent view without spawning a user
-/// process). Walks every active pid and writes a compact, length-prefixed
-/// binary record per process into the host-supplied scratch buffer.
-///
-/// Zombie (Exited) processes are omitted by default — the kandelo Inspector
-/// wants a live-process view, including stopped processes, and the kernel
-/// keeps zombies around for waitpid() reap semantics. Procfs still surfaces
-/// them via /proc/[pid].
-///
-/// Wire format (all integers little-endian):
-///
-///   u32  count
-///   for each process:
-///     u32  pid
-///     u32  ppid
-///     u32  uid             -- effective uid for ps-style USER display
-///     u32  gid             -- effective gid
-///     u64  vsize_bytes    -- sum of mmap-region sizes
-///     u32  state          -- 'R' (running) or 'T' (stopped) as ASCII
-///     u32  comm_len
-///     u32  cmdline_len
-///     [comm_len bytes]    -- process_name(proc) — basename of argv[0]
-///     [cmdline_len bytes] -- null-separated argv (same shape as /proc/<pid>/cmdline)
-///
-/// Returns total bytes written on success or -ENOSPC if the buffer is too
-/// small (the host can retry with a larger scratch alloc).
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_enum_procs(out_ptr: *mut u8, out_len: u32) -> i32 {
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-
-    // First pass: compute total bytes we need to write so we can fail fast
-    // on a too-small buffer rather than partial-writing. Skip zombies on
-    // the count too so the size estimate matches what we actually emit.
-    let mut need: usize = process_snapshot_wire::RECORDS_OFFSET;
-    for proc in table.iter() {
-        if matches!(
-            proc.state,
-            crate::process::ProcessState::Exited | crate::process::ProcessState::Limbo
-        ) {
-            continue;
-        }
-        let cmdline_len = match crate::procfs::cmdline_len(proc) {
-            Ok(length) => length,
-            Err(error) => return -(error as i32),
-        };
-        let comm = process_name_bytes(proc);
-        let record_bytes = match process_snapshot_record_bytes(comm.len(), cmdline_len) {
-            Ok(bytes) => bytes,
-            Err(errno) => return -(errno as i32),
-        };
-        need = match need.checked_add(record_bytes) {
-            Some(size) => size,
-            None => return -(Errno::EOVERFLOW as i32),
-        };
-    }
-    if need > out_len as usize {
-        return -(Errno::ENOSPC as i32);
-    }
-    if need > i32::MAX as usize {
-        return -(Errno::EOVERFLOW as i32);
-    }
-    if out_ptr.is_null() {
-        return -(Errno::EFAULT as i32);
-    }
-
-    let buf = unsafe { core::slice::from_raw_parts_mut(out_ptr, need) };
-    let mut off = process_snapshot_wire::RECORDS_OFFSET;
-
-    // count placeholder — patched after we finish walking.
-    buf[process_snapshot_wire::COUNT_OFFSET
-        ..process_snapshot_wire::COUNT_OFFSET + process_snapshot_wire::COUNT_BYTES]
-        .copy_from_slice(&0_u32.to_le_bytes());
-    let mut written: u32 = 0;
-
-    for proc in table.iter() {
-        // Drop zombies and reaped limbo identities, but retain stopped
-        // processes in the live-process view.
-        if matches!(
-            proc.state,
-            crate::process::ProcessState::Exited | crate::process::ProcessState::Limbo
-        ) {
-            continue;
-        }
-        let cmdline = match crate::procfs::generate_cmdline(proc) {
-            Ok(cmdline) => cmdline,
-            Err(error) => return -(error as i32),
-        };
-        let comm = process_name_bytes(proc);
-        let state: u32 = match proc.state {
-            crate::process::ProcessState::Running => b'R' as u32,
-            crate::process::ProcessState::Stopped => b'T' as u32,
-            crate::process::ProcessState::Exited | crate::process::ProcessState::Limbo => {
-                unreachable!("non-live processes were filtered above")
-            }
-        };
-        let vsize: u64 = proc.memory.mappings().iter().map(|r| r.len as u64).sum();
-
-        let comm_len = match u32::try_from(comm.len()) {
-            Ok(length) => length,
-            Err(_) => return -(Errno::EOVERFLOW as i32),
-        };
-        let cmdline_len = match u32::try_from(cmdline.len()) {
-            Ok(length) => length,
-            Err(_) => return -(Errno::EOVERFLOW as i32),
-        };
-        if write_process_snapshot_record(
-            buf,
-            &mut off,
-            &ProcessSnapshotHeader {
-                pid: proc.pid,
-                ppid: proc.ppid,
-                uid: proc.effective_uid(),
-                gid: proc.effective_gid(),
-                vsize,
-                state,
-                comm_len,
-                cmdline_len,
-            },
-            comm,
-            &cmdline,
-        )
-        .is_err()
-        {
-            return -(Errno::EIO as i32);
-        }
-        written += 1;
-    }
-    // Patch the count.
-    let count_bytes = written.to_le_bytes();
-    buf[process_snapshot_wire::COUNT_OFFSET
-        ..process_snapshot_wire::COUNT_OFFSET + process_snapshot_wire::COUNT_BYTES]
-        .copy_from_slice(&count_bytes);
-    off as i32
-}
-
-/// Write the contents of `/proc/<pid>/maps` (Linux-style smaps-ish text)
-/// into the host buffer. Returns bytes written, or `-ENOSPC` if the buffer
-/// is too small, `-ESRCH` if the pid doesn't exist.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_read_proc_maps(pid: u32, out_ptr: *mut u8, out_len: u32) -> i32 {
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    let proc = match table.get(pid) {
-        Some(p) => p,
-        None => return -(Errno::ESRCH as i32),
-    };
-    let maps = match crate::procfs::generate_maps(proc) {
-        Ok(maps) => maps,
-        Err(error) => return -(error as i32),
-    };
-    if maps.len() > out_len as usize {
-        return -(Errno::ENOSPC as i32);
-    }
-    if maps.is_empty() { return 0; }
-    if out_ptr.is_null() { return -(Errno::EFAULT as i32); }
-    let buf = unsafe { core::slice::from_raw_parts_mut(out_ptr, maps.len()) };
-    buf.copy_from_slice(&maps);
-    maps.len() as i32
-}
-
-// Local helpers for kernel_enum_procs. Kept here (not in procfs.rs) because
-// they're tied to the host-callable wire format, not the user-visible procfs
-// text generators.
-
-/// Process name (basename of argv[0], or "[kernel]" for an empty argv).
-/// Mirrors `process_name(proc)` from procfs.rs but returns bytes directly so
-/// we don't bounce through `&str` formatting.
-fn process_name_bytes(proc: &crate::process::Process) -> &[u8] {
-    if let Some(arg0) = proc.argv.first() {
-        // Strip directory prefix to match `comm` semantics.
-        match arg0.iter().rposition(|&b| b == b'/') {
-            Some(index) => &arg0[index + 1..],
-            None => arg0,
-        }
-    } else {
-        b"[kernel]"
-    }
 }
 
 /// Dequeue one pending Handler signal for an exact live task.
@@ -15172,6 +14914,7 @@ pub extern "C" fn kernel_drain_wakeup_events(
 /// fails with `EIO` (`SETTLED_NOT_SHARED`).
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_settle_wakeup_events(completing: u32) -> u32 {
+    crate::wait_park::with(|parks| parks.begin_settle());
     let shared = completing == 0 || shared_memory::exchange_at_completion(completing).is_ok();
     settle_wakeup_sources();
     let mut settled = crate::wakeup::pending();
@@ -15223,20 +14966,6 @@ pub extern "C" fn kernel_trace_syscall(
         join(a5_lo, a5_hi),
     ];
     crate::syscall_trace::note(&mut WasmHostIO, pid, tid, nr, args);
-}
-
-/// Turn the live syscall trace on (1) or off (0); off drops what it held.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_syscall_trace_set(enabled: u32) {
-    crate::syscall_trace::set_enabled(enabled != 0);
-}
-
-/// Move whole live-trace records (`wasm_posix_shared::syscall_trace_wire`)
-/// into `out`, oldest first; returns how many. The rest stay queued.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_syscall_trace_drain(out_ptr: *mut u8, out_len: u32) -> u32 {
-    let out = unsafe { slice::from_raw_parts_mut(out_ptr, out_len as usize) };
-    crate::syscall_trace::drain(out).0
 }
 
 /// Copy `pid`'s recent syscalls, one indented line each, into `out` (as

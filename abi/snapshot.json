@@ -22,7 +22,6 @@
       "pcm_transport_abi",
       "process_layout_contract",
       "process_metadata_contract",
-      "process_snapshot_wire",
       "select_bitmap_channel",
       "serve_call_wire",
       "thread_slot_contract",
@@ -2604,7 +2603,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 165,
+      "required_host_adapter_version": 166,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2918,8 +2917,6 @@
       "kernel_syscall_submit_module32_ptr",
       "kernel_syscall_submit_module64_len",
       "kernel_syscall_submit_module64_ptr",
-      "kernel_syscall_trace_drain",
-      "kernel_syscall_trace_set",
       "kernel_take_device_notices",
       "kernel_thread_create",
       "kernel_thread_exit",
@@ -2940,7 +2937,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 165,
+    "version": 166,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4470,11 +4467,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_direct_syscall_counts",
-      "signature": "(i32) -> (i64)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_direct_teardown_task",
       "signature": "(i32,i32) -> (i32)"
     },
@@ -4542,11 +4534,6 @@
       "kind": "func",
       "name": "kernel_dup3",
       "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_enum_procs",
-      "signature": "(i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -4875,11 +4862,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_generate_host_signal",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_get_argc",
       "signature": "() -> (i32)"
     },
@@ -4895,11 +4877,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_get_fork_count",
-      "signature": "(i32) -> (i64)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_get_fork_exec_argc",
       "signature": "() -> (i32)"
     },
@@ -4912,11 +4889,6 @@
       "kind": "func",
       "name": "kernel_get_fork_exec_path",
       "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_get_memory_pages",
-      "signature": "() -> (i32)"
     },
     {
       "kind": "func",
@@ -5435,11 +5407,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_read_proc_maps",
-      "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_reap_exited_child",
       "signature": "(i32,i32) -> (i32)"
     },
@@ -5777,16 +5744,6 @@
       "kind": "func",
       "name": "kernel_syscall_submit_module64_ptr",
       "signature": "() -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_syscall_trace_drain",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_syscall_trace_set",
-      "signature": "(i32) -> ()"
     },
     {
       "kind": "func",
@@ -6546,11 +6503,18 @@
     "kind": 0,
     "kinds": {
       "describeFile": 1,
+      "forkCount": 11,
+      "kernelMemory": 13,
       "listDirectory": 2,
+      "listProcesses": 9,
       "prepareDirectory": 6,
+      "processMaps": 10,
       "readFile": 3,
       "removeFile": 7,
       "retryDownloads": 4,
+      "signal": 12,
+      "syscallCounts": 14,
+      "traceSyscalls": 15,
       "watch": 8,
       "writeFile": 5
     },
@@ -9186,56 +9150,6 @@
     "socket_message_flags": {
       "trunc": 32
     }
-  },
-  "process_snapshot_wire": {
-    "count_offset": 0,
-    "count_size": 4,
-    "header": {
-      "fields": [
-        {
-          "name": "pid",
-          "offset": 0,
-          "span": 4
-        },
-        {
-          "name": "ppid",
-          "offset": 4,
-          "span": 4
-        },
-        {
-          "name": "uid",
-          "offset": 8,
-          "span": 4
-        },
-        {
-          "name": "gid",
-          "offset": 12,
-          "span": 4
-        },
-        {
-          "name": "vsize",
-          "offset": 16,
-          "span": 8
-        },
-        {
-          "name": "state",
-          "offset": 24,
-          "span": 4
-        },
-        {
-          "name": "comm_len",
-          "offset": 28,
-          "span": 4
-        },
-        {
-          "name": "cmdline_len",
-          "offset": 32,
-          "span": 4
-        }
-      ],
-      "size": 36
-    },
-    "records_offset": 4
   },
   "program_artifact": {
     "fork_instrumentation": {

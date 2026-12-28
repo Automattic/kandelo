@@ -1,6 +1,6 @@
 import { MACHINE_REQUEST_WIRE as WIRE, STRUCT_SIZE_WASM_STAT } from "../../src/generated/abi";
 import type { CentralizedKernelWorker } from "../../src/kernel-worker";
-import { MACHINE_REQUEST, readFileAnswer, readListing } from "../../src/machine-request";
+import { AnswerReader, isGone, joinPieces, MACHINE_REQUEST, readFileAnswer, readListing } from "../../src/machine-request";
 
 /** What a request asks, for a test that stands in for the kernel. */
 export function readMachineRequest(message: { record: Uint8Array }) {
@@ -43,4 +43,21 @@ export async function listMachineDirectory(worker: CentralizedKernelWorker, path
 
 export async function writeMachineFile(worker: CentralizedKernelWorker, path: string, data: Uint8Array, mode = 0o644) {
   await worker.askMachine(MACHINE_REQUEST.writeFile, path, [mode, data.byteLength], data);
+}
+
+/** The size of the kernel's own memory in pages of 64 KiB. */
+export async function kernelMemoryPages(worker: CentralizedKernelWorker): Promise<number> {
+  return new AnswerReader(joinPieces(await worker.askMachine(MACHINE_REQUEST.kernelMemory, ""))).number() / 65_536;
+}
+
+export async function forkCount(worker: CentralizedKernelWorker, pid: number): Promise<bigint> {
+  return BigInt(new AnswerReader(joinPieces(await worker.askMachine(MACHINE_REQUEST.forkCount, "", [pid]))).number());
+}
+
+/** Resolves false if there is no such process. */
+export function signalProcess(worker: CentralizedKernelWorker, pid: number, signum: number): Promise<boolean> {
+  return worker.askMachine(MACHINE_REQUEST.signal, "", [pid, signum]).then(() => true, (error: unknown) => {
+    if (isGone(error)) return false;
+    throw error;
+  });
 }

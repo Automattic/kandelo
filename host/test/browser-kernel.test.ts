@@ -14,6 +14,7 @@
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { WASM_PAGE_SIZE } from "../src/constants";
+import { ERRNO } from "../src/generated/abi";
 import { MACHINE_REQUEST } from "../src/machine-request";
 import { describeChanges, describeFile, readMachineRequest } from "./support/machine-requests";
 import type { HttpResponse } from "../src/networking";
@@ -966,14 +967,18 @@ describe("BrowserKernel", () => {
 
     const signalPromise = kernel.signalProcess(41, 15);
     await new Promise((resolve) => setTimeout(resolve, 0));
-    const signal = worker.lastMessage("signal_process");
-    expect(signal).toMatchObject({ pid: 41, signum: 15 });
-    worker.simulateMessage({
-      type: "response",
-      requestId: signal.requestId,
-      result: true,
-    });
+    const signal = worker.lastMessage("machine_request");
+    expect(readMachineRequest(signal)).toMatchObject({ kind: MACHINE_REQUEST.signal, name: "", values: [41, 15, 0, 0] });
+    worker.simulateMessage({ type: "machine_answer", requestId: signal.requestId, pieces: [], end: 0 });
     await expect(signalPromise).resolves.toBe(true);
+
+    for (const [end, answer] of [[ERRNO.ESRCH, false], [ERRNO.EINVAL, "signal failed (errno 22)"]] as const) {
+      const refused = kernel.signalProcess(41, 15).catch((error: Error) => error.message);
+      worker.simulateMessage({
+        type: "machine_answer", requestId: worker.lastMessage("machine_request").requestId, pieces: [], end,
+      });
+      expect(await refused).toBe(answer);
+    }
   });
 
   it("mutates files through the VFS-owning worker with lossless snapshots", async () => {
@@ -1129,40 +1134,6 @@ describe("BrowserKernel", () => {
     await expect(second).rejects.toThrow(
       "rootfs export is already in progress",
     );
-  });
-
-  it("reads and validates kernel allocator page telemetry", async () => {
-    const BrowserKernel = await loadBrowserKernel();
-    const kernel = new BrowserKernel();
-    const initPromise = kernel.initFromImage({
-      kernelWasm: new ArrayBuffer(8),
-      vfsImage: new Uint8Array(0),
-    });
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    const worker = MockWorker.instances[0]!;
-    worker.simulateMessage({ type: "ready" });
-    await initPromise;
-
-    const pagesPromise = kernel.getKernelMemoryPages();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    const request = worker.lastMessage("get_kernel_memory_pages");
-    expect(request).toBeDefined();
-    worker.simulateMessage({
-      type: "response",
-      requestId: request.requestId,
-      result: 321,
-    });
-    await expect(pagesPromise).resolves.toBe(321);
-
-    const invalidPromise = kernel.getKernelMemoryPages();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    const invalidRequest = worker.lastMessage("get_kernel_memory_pages");
-    worker.simulateMessage({
-      type: "response",
-      requestId: invalidRequest.requestId,
-      result: "321",
-    });
-    await expect(invalidPromise).rejects.toThrow("invalid memory-page count");
   });
 
   describe("fetchInKernel", () => {

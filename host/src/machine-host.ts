@@ -13,14 +13,18 @@ import type { HostDiagnostic } from "./host-diagnostic";
 import type { InputSource } from "./input/input-source";
 import type { KmsDisplayGrid, KmsDisplayReportResult } from "./kernel";
 import type {
-  DestroyProgressEvent, DirectSyscallCount, HttpRequest, HttpResponse, SharedToOwner, SharedToWorker,
+  DestroyProgressEvent, HttpRequest, HttpResponse, SharedToOwner, SharedToWorker,
 } from "./kernel-protocol-shared";
-import type { ProcessSnapshot, SyscallTraceEvent } from "./kernel-worker";
 import type { GpuDeviceState, KgpuHostStatus } from "./kgpu/kgpu-host";
 import type { LinuxService } from "./linux/broker";
 import type { LinuxOptions } from "./linux/engine";
 import {
-  buffersToTransfer, encodeMachineRequest, isAbsent, MACHINE_REQUEST, MachineRequestError, readChanges, readDescription,
+  readProcesses, readSyscallCounts, readSyscallTrace,
+  type DirectSyscallCount, type ProcessSnapshot, type SyscallTraceEvent,
+} from "./process-answers";
+import {
+  AnswerReader, buffersToTransfer, encodeMachineRequest, isAbsent, isGone, joinPieces, MACHINE_REQUEST,
+  MachineRequestError, readChanges, readDescription,
   readFileAnswer, readListing,
 } from "./machine-request";
 import type { MemoryGroupMachineOptions } from "./memory-group-launch";
@@ -416,10 +420,12 @@ export abstract class MachineHost<Own extends { type: string }> {
 
   // ── Files ──
 
-  /** Ask the kernel about the file `path`, or to change it. `what` names the request if it fails. */
-  async #askAbout(
-    what: string, kind: number, path: string, values?: readonly number[], body?: Uint8Array,
+  /** Send the kernel a request, about the file `path` if it is about one.
+   * `what` names the request if it fails. */
+  async #askKernel(
+    what: string, kind: number, path = "", values?: readonly number[], body?: Uint8Array,
   ): Promise<Uint8Array[]> {
+    if (this.kernelFatalError !== null) throw this.kernelFatalError;
     if (!this.initialized) throw new Error(`${what} requires an initialized kernel`);
     const record = encodeMachineRequest(kind, path, values, body);
     try {
@@ -428,13 +434,13 @@ export abstract class MachineHost<Own extends { type: string }> {
       if (!(error instanceof MachineRequestError)) throw error;
       const more = error.errno === ERRNO.EFBIG && kind === MACHINE_REQUEST.readFile
         ? `: Whole-file read exceeds its ${values![1]}-byte memory allowance; use ranged reads` : "";
-      throw new MachineRequestError(`${what} failed: ${path} (errno ${error.errno})${more}`, error.errno);
+      throw new MachineRequestError(`${what} failed${path && `: ${path}`} (errno ${error.errno})${more}`, error.errno);
     }
   }
 
   async #readFile(path: string, offset: number, length: number, whole: boolean, retryDownload = true) {
     try {
-      return readFileAnswer(await this.#askAbout(
+      return readFileAnswer(await this.#askKernel(
         "rootfs read", MACHINE_REQUEST.readFile, path, [offset, length, whole ? 1 : 0, retryDownload ? 0 : 1]));
     } catch (error) {
       if (isAbsent(error) || (error instanceof MachineRequestError && error.errno === ERRNO.EISDIR)) return null;
@@ -473,7 +479,7 @@ export abstract class MachineHost<Own extends { type: string }> {
    * wait, and not one for each of its files.
    */
   async retryDownloads(): Promise<void> {
-    await this.#askAbout("retrying downloads", MACHINE_REQUEST.retryDownloads, "");
+    await this.#askKernel("retrying downloads", MACHINE_REQUEST.retryDownloads);
   }
 
   /**
@@ -482,7 +488,7 @@ export abstract class MachineHost<Own extends { type: string }> {
    */
   async readDirFromVfs(path: string): Promise<VfsDirEntrySnapshot[] | null> {
     try {
-      return readListing(await this.#askAbout("rootfs listing", MACHINE_REQUEST.listDirectory, path));
+      return readListing(await this.#askKernel("rootfs listing", MACHINE_REQUEST.listDirectory, path));
     } catch (error) {
       if (isAbsent(error)) return null;
       throw error;
@@ -492,7 +498,7 @@ export abstract class MachineHost<Own extends { type: string }> {
   /** Describe a file of the machine, following symlinks. `null` means that it does not exist. */
   async statVfsPath(path: string): Promise<VfsPathStat | null> {
     try {
-      return readDescription(await this.#askAbout("rootfs stat", MACHINE_REQUEST.describeFile, path));
+      return readDescription(await this.#askKernel("rootfs stat", MACHINE_REQUEST.describeFile, path));
     } catch (error) {
       if (isAbsent(error)) return null;
       throw error;
@@ -507,7 +513,7 @@ export abstract class MachineHost<Own extends { type: string }> {
    */
   async writeFileToVfs(path: string, data: Uint8Array, mode = 0o644): Promise<void> {
     const values = [mode & FILE_MODES.S_MODE_BITS, data.byteLength, 0, 1];
-    await this.#askAbout("rootfs write", MACHINE_REQUEST.writeFile, path, values, data);
+    await this.#askKernel("rootfs write", MACHINE_REQUEST.writeFile, path, values, data);
   }
 
   /**
@@ -516,13 +522,13 @@ export abstract class MachineHost<Own extends { type: string }> {
    */
   async prepareVfsDirectory(path: string, mode: number, uid = 0, gid = 0): Promise<void> {
     const values = [mode & FILE_MODES.S_MODE_BITS, uid, gid, 1];
-    await this.#askAbout("rootfs directory", MACHINE_REQUEST.prepareDirectory, path, values);
+    await this.#askKernel("rootfs directory", MACHINE_REQUEST.prepareDirectory, path, values);
   }
 
   /** Remove a file of the machine. Returns false if there was none. */
   async unlinkFileFromVfs(path: string): Promise<boolean> {
     try {
-      await this.#askAbout("rootfs unlink", MACHINE_REQUEST.removeFile, path);
+      await this.#askKernel("rootfs unlink", MACHINE_REQUEST.removeFile, path);
       return true;
     } catch (error) {
       if (error instanceof MachineRequestError && error.errno === ERRNO.ENOENT) return false;
@@ -594,13 +600,13 @@ export abstract class MachineHost<Own extends { type: string }> {
    * Send a POSIX signal to `pid`, as another process could. Resolves false if
    * there is no such process.
    */
-  signalProcess(pid: number, signum: number): Promise<boolean> {
-    return this.ask({ type: "signal_process", pid, signum });
+  async signalProcess(pid: number, signum: number): Promise<boolean> {
+    return await this.#askProcess("signal", MACHINE_REQUEST.signal, [pid, signum]) !== null;
   }
 
-  /** The machine's processes. */
+  /** The computer's processes. */
   async enumProcs(): Promise<ProcessSnapshot[]> {
-    return await this.ask({ type: "enum_procs" }) ?? [];
+    return readProcesses(await this.#askKernel("process list", MACHINE_REQUEST.listProcesses));
   }
 
   /**
@@ -608,7 +614,8 @@ export abstract class MachineHost<Own extends { type: string }> {
    * that there is no such process.
    */
   async readProcMaps(pid: number): Promise<string | null> {
-    return await this.ask({ type: "read_proc_maps", pid }) ?? null;
+    const pieces = await this.#askProcess("process maps", MACHINE_REQUEST.processMaps, [pid]);
+    return pieces && new TextDecoder().decode(joinPieces(pieces));
   }
 
   /**
@@ -616,7 +623,19 @@ export abstract class MachineHost<Own extends { type: string }> {
    * not. `u64::MAX` means that there is no such process.
    */
   async getForkCount(pid: number): Promise<bigint> {
-    return BigInt(await this.ask({ type: "get_fork_count", pid }));
+    const pieces = await this.#askProcess("fork count", MACHINE_REQUEST.forkCount, [pid]);
+    return pieces === null ? 0xffff_ffff_ffff_ffffn : BigInt(new AnswerReader(joinPieces(pieces)).number());
+  }
+
+  /** Ask about the process whose number is the first of `values`. `null` means
+   * that there is none. */
+  async #askProcess(what: string, kind: number, values: readonly number[]): Promise<Uint8Array[] | null> {
+    try {
+      return await this.#askKernel(what, kind, "", values);
+    } catch (error) {
+      if (isGone(error)) return null;
+      throw error;
+    }
   }
 
   /** Read bounded output and observed termination of a worker-owned command family. */
@@ -639,13 +658,13 @@ export abstract class MachineHost<Own extends { type: string }> {
     if (!this.workerStarted || this.shuttingDown) throw new Error("kernel host is not accepting requests");
     this.#syscallListeners.add(cb);
     if (this.#syscallListeners.size === 1) {
-      this.sendToWorker({ type: "set_syscall_trace", enabled: true });
-      this.#syscallPollTimer ??= setInterval(() => { void this.#drainSyscalls(); }, 250);
+      void this.#traceSyscalls(true);
+      this.#syscallPollTimer ??= setInterval(() => { void this.#traceSyscalls(true); }, 250);
     }
     return () => {
       if (!this.#syscallListeners.delete(cb) || this.#syscallListeners.size > 0) return;
       this.#stopSyscallPoll();
-      this.sendToWorker({ type: "set_syscall_trace", enabled: false });
+      void this.#traceSyscalls(false);
     };
   }
 
@@ -654,11 +673,11 @@ export abstract class MachineHost<Own extends { type: string }> {
     this.#syscallPollTimer = null;
   }
 
-  async #drainSyscalls(): Promise<void> {
-    if (this.#syscallListeners.size === 0) return;
+  /** Let the kernel record system calls or stop it, and take those that it has. */
+  async #traceSyscalls(on: boolean): Promise<void> {
     let events: SyscallTraceEvent[];
     try {
-      events = await this.ask({ type: "drain_syscall_trace" }) ?? [];
+      events = readSyscallTrace(await this.#askKernel("syscall trace", MACHINE_REQUEST.traceSyscalls, "", [on ? 1 : 0]));
     } catch {
       return;
     }
@@ -843,11 +862,8 @@ export abstract class MachineHost<Own extends { type: string }> {
 
   /** The size of the kernel's own memory in pages of 64 KiB, without any program's. */
   async getKernelMemoryPages(): Promise<number> {
-    const pages: number = await this.ask({ type: "get_kernel_memory_pages" });
-    if (!Number.isSafeInteger(pages) || pages < 0) {
-      throw new Error(`kernel worker returned an invalid memory-page count: ${String(pages)}`);
-    }
-    return pages;
+    const pieces = await this.#askKernel("kernel memory", MACHINE_REQUEST.kernelMemory);
+    return new AnswerReader(joinPieces(pieces)).number() / 65_536;
   }
 
   /**
@@ -875,10 +891,9 @@ export abstract class MachineHost<Own extends { type: string }> {
   }
 
   /** For each system call offered to the kernel in the programs' own Workers,
-   *  how many it served and how many it passed on. `null` without such a
-   *  kernel, or while it is busy. For diagnosis only. */
-  getDirectSyscallCounts(): Promise<DirectSyscallCount[] | null> {
-    return this.ask({ type: "get_direct_syscall_counts" });
+   *  how many it served and how many it passed on. For diagnosis only. */
+  async getDirectSyscallCounts(): Promise<DirectSyscallCount[]> {
+    return readSyscallCounts(await this.#askKernel("syscall counts", MACHINE_REQUEST.syscallCounts));
   }
 
   /**

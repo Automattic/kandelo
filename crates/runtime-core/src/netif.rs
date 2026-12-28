@@ -174,11 +174,8 @@ pub fn is_interface_broadcast(addr: [u8; 4], host: &mut dyn HostIO) -> bool {
 ///
 /// Lazily initialized through a bare `UnsafeCell`, matching the established
 /// pattern for other kernel-global singletons in this crate (e.g.
-/// `process_table::GLOBAL_PROCESS_TABLE`, and the read-only introspection
-/// exports `kernel_enum_procs`/`kernel_read_proc_maps` in `wasm_api.rs`,
-/// which read shared kernel-global state without taking the global kernel
-/// lock). Network-interface ioctls are not on any syscall hot path where
-/// finer-grained synchronization would matter.
+/// `process_table::GLOBAL_PROCESS_TABLE`). Network-interface ioctls are not on
+/// any syscall hot path where finer-grained synchronization would matter.
 struct MacCell(UnsafeCell<Option<[u8; 6]>>);
 // SAFETY: see the concurrency note above; this mirrors existing
 // kernel-global singletons in the same crate.

@@ -77,18 +77,6 @@ import {
   PROCESS_METADATA_KIND_ARGV,
   PROCESS_METADATA_KIND_ENVIRONMENT,
   POLL_EVENTS,
-  PROCESS_SNAPSHOT_CMDLINE_LEN_OFFSET,
-  PROCESS_SNAPSHOT_COMM_LEN_OFFSET,
-  PROCESS_SNAPSHOT_COUNT_BYTES,
-  PROCESS_SNAPSHOT_COUNT_OFFSET,
-  PROCESS_SNAPSHOT_GID_OFFSET,
-  PROCESS_SNAPSHOT_HEADER_BYTES,
-  PROCESS_SNAPSHOT_PID_OFFSET,
-  PROCESS_SNAPSHOT_PPID_OFFSET,
-  PROCESS_SNAPSHOT_RECORDS_OFFSET,
-  PROCESS_SNAPSHOT_STATE_OFFSET,
-  PROCESS_SNAPSHOT_UID_OFFSET,
-  PROCESS_SNAPSHOT_VSIZE_OFFSET,
   PROCESS_SIGINFO_CODE_OFFSET,
   PROCESS_SIGINFO_ERRNO_OFFSET,
   PROCESS_SIGINFO_SIGNO_OFFSET,
@@ -206,16 +194,6 @@ function structFieldOffset(structName: string, fieldName: string): number {
   );
   if (!field) {
     throw new Error(`missing ${structName} field ${fieldName}`);
-  }
-  return field.offset;
-}
-
-function processSnapshotFieldOffset(fieldName: string): number {
-  const field = snapshot.process_snapshot_wire.header.fields.find(
-    (candidate: { name: string }) => candidate.name === fieldName,
-  );
-  if (!field) {
-    throw new Error(`missing process snapshot field ${fieldName}`);
   }
   return field.offset;
 }
@@ -474,33 +452,6 @@ describe("generated host ABI bindings", () => {
     expect(CH_DATA).toBe(snapshot.channel_buffers.data_offset);
     expect(CH_DATA_SIZE).toBe(snapshot.channel_buffers.data_size);
     expect(CH_TOTAL_SIZE).toBe(snapshot.channel_buffers.min_channel_size);
-  });
-
-  it("match the packed process-snapshot wire contract", () => {
-    expect(PROCESS_SNAPSHOT_COUNT_OFFSET)
-      .toBe(snapshot.process_snapshot_wire.count_offset);
-    expect(PROCESS_SNAPSHOT_COUNT_BYTES)
-      .toBe(snapshot.process_snapshot_wire.count_size);
-    expect(PROCESS_SNAPSHOT_RECORDS_OFFSET)
-      .toBe(snapshot.process_snapshot_wire.records_offset);
-    expect(PROCESS_SNAPSHOT_HEADER_BYTES)
-      .toBe(snapshot.process_snapshot_wire.header.size);
-    expect(PROCESS_SNAPSHOT_PID_OFFSET)
-      .toBe(processSnapshotFieldOffset("pid"));
-    expect(PROCESS_SNAPSHOT_PPID_OFFSET)
-      .toBe(processSnapshotFieldOffset("ppid"));
-    expect(PROCESS_SNAPSHOT_UID_OFFSET)
-      .toBe(processSnapshotFieldOffset("uid"));
-    expect(PROCESS_SNAPSHOT_GID_OFFSET)
-      .toBe(processSnapshotFieldOffset("gid"));
-    expect(PROCESS_SNAPSHOT_VSIZE_OFFSET)
-      .toBe(processSnapshotFieldOffset("vsize"));
-    expect(PROCESS_SNAPSHOT_STATE_OFFSET)
-      .toBe(processSnapshotFieldOffset("state"));
-    expect(PROCESS_SNAPSHOT_COMM_LEN_OFFSET)
-      .toBe(processSnapshotFieldOffset("comm_len"));
-    expect(PROCESS_SNAPSHOT_CMDLINE_LEN_OFFSET)
-      .toBe(processSnapshotFieldOffset("cmdline_len"));
   });
 
   it("match the packed wakeup-event wire contract", () => {

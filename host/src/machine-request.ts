@@ -64,7 +64,7 @@ export function encodeMachineRequest(
 }
 
 /** The bytes of an answer from `start` on. */
-function join(pieces: readonly Uint8Array[], start = 0): Uint8Array<ArrayBuffer> {
+export function joinPieces(pieces: readonly Uint8Array[], start = 0): Uint8Array<ArrayBuffer> {
   const length = pieces.reduce((sum, piece) => sum + piece.byteLength, 0) - start;
   if (length < 0) throw new MachineRequestError("The kernel's answer is too short", ERRNO.EIO);
   const bytes = new Uint8Array(length);
@@ -100,9 +100,18 @@ export class AnswerReader {
   byte(): number { return this.#bytes[this.#take(1)]!; }
 
   text(): string {
-    const length = this.#view.getUint32(this.#take(4), true);
+    const length = this.word();
     const start = this.#take(length);
     return new TextDecoder().decode(this.#bytes.subarray(start, start + length));
+  }
+
+  /** A number of 32 bits. */
+  word(): number { return this.#view.getUint32(this.#take(4), true); }
+
+  /** A signed number of 64 bits, as a `bigint` only if it has to be. */
+  signed(): number | bigint {
+    const value = this.#view.getBigInt64(this.#take(8), true);
+    return Number.isSafeInteger(Number(value)) ? Number(value) : value;
   }
 
   number(): number {
@@ -129,11 +138,11 @@ export class AnswerReader {
 }
 
 export function readDescription(pieces: readonly Uint8Array[]): VfsPathStat {
-  return new AnswerReader(join(pieces)).description();
+  return new AnswerReader(joinPieces(pieces)).description();
 }
 
 export function readListing(pieces: readonly Uint8Array[]): VfsDirEntrySnapshot[] {
-  const reader = new AnswerReader(join(pieces));
+  const reader = new AnswerReader(joinPieces(pieces));
   const entries: VfsDirEntrySnapshot[] = [];
   while (!reader.done) {
     const name = reader.text();
@@ -146,7 +155,7 @@ export function readListing(pieces: readonly Uint8Array[]): VfsDirEntrySnapshot[
 
 /** The changes in a part of an answer that goes on. */
 export function readChanges(pieces: readonly Uint8Array[]): VfsChangeEvent[] {
-  const reader = new AnswerReader(join(pieces));
+  const reader = new AnswerReader(joinPieces(pieces));
   const changes: VfsChangeEvent[] = [];
   while (!reader.done) {
     changes.push({ kind: reader.byte() === WIRE.removed ? "delete" : "modify", path: reader.text(), t: Date.now() });
@@ -157,10 +166,15 @@ export function readChanges(pieces: readonly Uint8Array[]): VfsChangeEvent[] {
 export function readFileAnswer(pieces: readonly Uint8Array[]): VfsPathStat & { data: Uint8Array<ArrayBuffer> } {
   // The first piece has all of the description.
   const description = new AnswerReader(pieces[0] ?? new Uint8Array(0)).description();
-  return { ...description, data: join(pieces, STRUCT_SIZE_WASM_STAT) };
+  return { ...description, data: joinPieces(pieces, STRUCT_SIZE_WASM_STAT) };
 }
 
 /** Whether the request failed because no such file is there. */
 export function isAbsent(error: unknown): error is MachineRequestError {
   return error instanceof MachineRequestError && (error.errno === ERRNO.ENOENT || error.errno === ERRNO.ENOTDIR);
+}
+
+/** Whether the request failed because there is no such process. */
+export function isGone(error: unknown): error is MachineRequestError {
+  return error instanceof MachineRequestError && error.errno === ERRNO.ESRCH;
 }

@@ -5501,3 +5501,20 @@ from 2 GiB on with its sign extended, so a host that only copies the channel's
 words was wrong for those before.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 166
+
+Requests to list processes, read a process's maps and fork count, send a signal,
+and for the kernel's memory size and the trace and counts of system calls are
+records too (`machine_request_wire`). The process record also has the size of
+the program's WebAssembly memory, which the host used to add.
+
+At the end of a kernel entry, `kernel_direct_set_host_interest` also returns 1
+after a signal of the computer's owner, so the host settles soon.
+
+`kernel_enum_procs`, `kernel_read_proc_maps`, `kernel_get_fork_count`,
+`kernel_get_memory_pages`, `kernel_generate_host_signal`,
+`kernel_syscall_trace_set`, `kernel_syscall_trace_drain` and
+`kernel_direct_syscall_counts` are gone.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

@@ -60,7 +60,6 @@ export function machineRequests<Program extends LaunchedImage>(
     },
     input_report: ({ records }) => kernel().reportInput(records),
     kms_attach_stats: ({ crtcId, stats }) => kernel().attachKmsStats(crtcId, stats),
-    set_syscall_trace: ({ enabled }) => enabled ? kernel().enableSyscallTrace() : kernel().disableSyscallTrace(),
     machine_request_end: ({ requestId }) => kernel().endMachineRequest(requestId),
     exchange_range({ source, offset, requested, bytes, errno }) {
       if (!ready()) return;
@@ -71,7 +70,6 @@ export function machineRequests<Program extends LaunchedImage>(
 
   // What a function returns, or its promise resolves to, is the answer.
   const questions: Table<Exclude<Question, { type: "machine_request" | "terminate_process" }>, unknown> = {
-    signal_process: ({ pid, signum }) => kernel().signalProcess(pid, signum),
     read_owned_job: ({ jobId, offset, limit }) => jobs.read(jobId, offset, limit),
     cancel_owned_job({ jobId, offset, limit }) {
       jobs.cancel(jobId);
@@ -108,16 +106,10 @@ export function machineRequests<Program extends LaunchedImage>(
     remote_network_join: ({ peer }) => kernel().sessionLinks.join(peer),
     remote_network_leave: () => kernel().sessionLinks.leave(),
 
-    enum_procs: () => kernel().enumProcs(),
-    read_proc_maps: ({ pid }) => kernel().readProcMaps(pid),
-    drain_syscall_trace: () => kernel().drainSyscallTrace(),
-    get_fork_count: ({ pid }) => kernel().getForkCount(pid),
-    get_kernel_memory_pages: () => kernel().getKernelMemoryPages(),
     get_memory_group_usage: () => runtime.memoryGroupUsage(),
     get_storage_metadata_memory_usage: () => kernel().rootfsTransportMetadataBudget().snapshot(),
     get_wasm_module_cache_stats: () =>
       ({ ...kernel().wasmModules.stats(), libraries: kernel().sharedLibraries.stats() }),
-    get_direct_syscall_counts: () => kernel().directSyscallCounts() ?? null,
     get_gpu_status: () => kernel().kgpuStatus(),
     restart_gpu: () => kernel().restartKgpu(),
   };

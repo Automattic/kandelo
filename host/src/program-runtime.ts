@@ -15,6 +15,7 @@ import { formatHostErrorDiagnostic } from "./host-diagnostic";
 import { retryKernelEntryResult, retryKernelEntryResultForGeneration } from "./kernel-entry-retry";
 import type { CentralizedKernelWorker, CentralizedKernelCallbacks } from "./kernel-worker";
 import type { PtyOutputMessage } from "./kernel-protocol-shared";
+import { isGone, MACHINE_REQUEST } from "./machine-request";
 import type { MemoryGroupLaunch } from "./memory-group-launch";
 import { OwnedJobs } from "./owned-jobs";
 import { ProcessGenerationObservations, type ProcessGenerationEventData } from "./process-generation-observation";
@@ -214,7 +215,12 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
     });
     this.jobs = new OwnedJobs((pid) => {
       // A committed child can still be awaiting its Worker; let launch settle first.
-      if (images.has(pid)) kernel().signalProcess(pid, 9);
+      if (images.has(pid)) {
+        void kernel().askMachine(MACHINE_REQUEST.signal, "", [pid, 9]).catch((error: unknown) => {
+          // It has ended by itself.
+          if (!isGone(error)) platform.fatal(error instanceof Error ? error : new Error(String(error)));
+        });
+      }
     }, 256 * 1024, (family) => kernel().reapOwnedJobExitedProcesses(family), (error) => {
       platform.fatal(error instanceof Error ? error : new Error(String(error)));
     });

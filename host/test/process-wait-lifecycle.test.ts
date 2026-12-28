@@ -169,15 +169,15 @@ describe("Rust-owned process wait lifecycle", () => {
       4,
       kernelMemory,
     );
-    const sendSignalToProcess = vi.fn(() => {
+    const signalSent = vi.fn(() => {
       new Uint8Array(kernelMemory.buffer).fill(0xff);
     });
-    configureBoundaryHooks(worker, { sendSignalToProcess });
+    configureBoundaryHooks(worker, { signalSent });
 
     worker.drainAndProcessWakeupEvents();
 
-    expect(sendSignalToProcess).toHaveBeenCalledTimes(2);
-    expect(sendSignalToProcess).toHaveBeenCalledWith(7, SIGCHLD, false);
+    expect(signalSent).toHaveBeenCalledTimes(2);
+    expect(signalSent).toHaveBeenCalledWith(7, SIGCHLD);
   });
 
   it("drains overflow wake batches until a short batch includes lifecycle events", () => {
@@ -201,15 +201,15 @@ describe("Rust-owned process wait lifecycle", () => {
       4,
       kernelMemory,
     );
-    const sendSignalToProcess = vi.fn();
+    const signalSent = vi.fn();
     configureBoundaryHooks(worker, {
-      sendSignalToProcess,
+      signalSent,
     });
 
     worker.drainAndProcessWakeupEvents();
 
     expect(drain).toHaveBeenCalledTimes(2);
-    expect(sendSignalToProcess).toHaveBeenCalledOnce();
+    expect(signalSent).toHaveBeenCalledOnce();
   });
 
   it("retires cancel state with an exact thread channel", () => {
@@ -714,14 +714,14 @@ describe("Rust-owned process wait lifecycle", () => {
     const worker = createWorkerHarness({
       kernel_mark_process_failed: markProcessSignaled,
     });
-    const sendSignalToProcess = vi.fn(() => calls.push("signal"));
-    configureBoundaryHooks(worker, { sendSignalToProcess });
+    const signalSent = vi.fn(() => calls.push("signal"));
+    configureBoundaryHooks(worker, { signalSent });
 
     worker.notifyHostProcessCrashed(42, "workerLost");
 
     expect(markProcessSignaled).toHaveBeenCalledWith(42, HOST_PROCESS_FAILURES.workerLost.cause, 0);
     // Route only: the kernel generated SIGCHLD when it recorded the death.
-    expect(sendSignalToProcess).toHaveBeenCalledWith(7, SIGCHLD, false);
+    expect(signalSent).toHaveBeenCalledWith(7, SIGCHLD);
     expect(calls).toEqual(["mark", "signal"]);
   });
 
@@ -879,12 +879,12 @@ describe("Rust-owned process wait lifecycle", () => {
       kernel_mark_process_failed: vi.fn(() => 0),
       kernel_drain_wakeup_events: drainWakeups,
     });
-    const sendSignalToProcess = vi.fn(() => calls.push("route"));
-    configureBoundaryHooks(worker, { sendSignalToProcess });
+    const signalSent = vi.fn(() => calls.push("route"));
+    configureBoundaryHooks(worker, { signalSent });
 
     worker.notifyHostProcessCrashed(42, "workerLost");
 
-    expect(sendSignalToProcess).toHaveBeenCalledWith(7, SIGCHLD, false);
+    expect(signalSent).toHaveBeenCalledWith(7, SIGCHLD);
     expect(calls.lastIndexOf("drain")).toBeLessThan(calls.indexOf("route"));
   });
 
@@ -934,7 +934,6 @@ function createWorkerHarness(
     kernel_drain_wait_completions: vi.fn(() => 0),
     kernel_drain_wakeup_events: vi.fn(() => 0),
     kernel_get_parent_pid: vi.fn(() => 0),
-    kernel_generate_host_signal: vi.fn(() => 0),
     kernel_get_process_exit_signal: vi.fn(() => -1),
     kernel_get_process_state: vi.fn(() => PROCESS_STATE_RUNNING),
     kernel_mark_process_failed: vi.fn(() => 0),
