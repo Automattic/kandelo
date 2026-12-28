@@ -43,10 +43,10 @@ async function harness() {
 async function started() {
   const h = await harness(), worker = h.worker as any;
   // No Worker comes, so nothing may listen to its channel.
-  worker.usePolling = true;
+  worker.listenOnChannel = () => {};
   const place = await h.reserve(), { handle, launch, space } = place.open();
   h.worker.registerGroupProgram(handle, place.layout.channelOffset);
-  worker.stopPolling(); worker.usePolling = false;
+  delete worker.listenOnChannel;
   const registration = worker.processes.get(h.pid);
   return { ...h, place, handle, launch, space, registration, channel: registration.channels[0], receipt: launch.expectation.receipt,
     /** What a program control does with a program whose Workers are gone. */

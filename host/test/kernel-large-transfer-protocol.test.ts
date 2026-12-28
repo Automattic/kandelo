@@ -219,7 +219,7 @@ function makeTransferHarness(
     relistenCount: 0,
     // Avoid installing a waitAsync listener in these synchronous protocol
     // tests. Completion still publishes the genuine process mailbox.
-    usePolling: true,
+    listenOnChannel: () => {},
     pendingSelectRetries: new Map(),
     ptyOutputCallbacks: new Map(),
   });

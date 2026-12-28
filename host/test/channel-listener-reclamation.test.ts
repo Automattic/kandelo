@@ -97,7 +97,6 @@ function createHarness(channels: ChannelFixture[]): ListenerHarness {
     processes,
     activeChannels: [...channels],
     retiredChannelListeners: new Set<ChannelFixture>(),
-    usePolling: false,
     relistenBatchSize: 64,
     relistenCount: 0,
   }) as ListenerHarness;

@@ -125,7 +125,7 @@ function makeCloneHarness(
       memory, source: memory,
       ptrWidth: pointerWidth,
     }]]),
-    usePolling: true,
+    listenOnChannel: () => {},
   });
   const threads = threadExports(
     kernelMemory, (pid) => registeredMemory(worker, pid), () => kernelTid, notifyThreadExit,
@@ -223,7 +223,7 @@ function makeChannelOwnershipHarness() {
         channels: [mainChannel],
       }],
     ]),
-    usePolling: true,
+    listenOnChannel: () => {},
   });
   installKernelWorkerTestScratch(
     worker as unknown as Record<string, unknown>,

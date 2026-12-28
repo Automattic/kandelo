@@ -3724,7 +3724,8 @@ pub mod abi {
     ///     changes their attributes.
     /// 164: a port of the computer can be open to the computer itself only
     ///     (`host_net_port`).
-    pub const HOST_ADAPTER_VERSION: u32 = 164;
+    /// 165: the kernel alone checks addresses, lengths and scalar arguments.
+    pub const HOST_ADAPTER_VERSION: u32 = 165;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;

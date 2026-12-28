@@ -61,8 +61,15 @@ fn unsigned(raw: i64, pointer_width: u8) -> Option<u64> {
     (raw == i64::from(raw as i32) || raw as u64 == u64::from(raw as u32)).then_some(u64::from(raw as u32))
 }
 
-pub(crate) fn address(raw: i64, pointer_width: u8) -> Result<u64, Errno> {
+pub fn address(raw: i64, pointer_width: u8) -> Result<u64, Errno> {
     unsigned(raw, pointer_width).ok_or(Errno::EFAULT)
+}
+
+/// A length that a program passes. More than the kernel can address is more
+/// than any call takes.
+pub fn length(raw: i64, pointer_width: u8) -> Result<usize, Errno> {
+    let length = unsigned(raw, pointer_width).ok_or(Errno::EINVAL)?;
+    Ok(usize::try_from(length).unwrap_or(usize::MAX))
 }
 
 /// Read every number as `channel_scalar` says the call takes it.
@@ -445,6 +452,17 @@ mod tests {
     fn at(request: &GuestRequest, index: usize, length: usize) -> &[u8] {
         let offset = request.args()[index] as usize - request.region().unwrap().start();
         &request.bytes()[offset..offset + length]
+    }
+
+    #[test]
+    fn a_wasm32_program_passes_an_address_from_two_gib_on_with_or_without_a_sign() {
+        const HIGH: u64 = 0x8000_1000;
+        for raw in [HIGH as i64, HIGH as u32 as i32 as i64] {
+            assert_eq!((address(raw, 4), length(raw, 4)), (Ok(HIGH), Ok(HIGH as usize)));
+        }
+        let wide = 0x1_0000_4000;
+        assert_eq!((address(wide, 4), length(wide, 4)), (Err(Errno::EFAULT), Err(Errno::EINVAL)));
+        assert_eq!((address(wide, 8), address(-1, 8)), (Ok(wide as u64), Ok(u64::MAX)));
     }
 
     #[test]

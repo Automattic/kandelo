@@ -42,7 +42,7 @@ for (const pointerWidth of [4, 8] as const) {
       const host: any = Object.assign(createCentralizedKernelWorkerTestDouble(), {
         processes: new Map([[pid, { pid, execGeneration: 0n, memory, source: memory, channels: [channel], ptrWidth: pointerWidth }]]),
         activeChannels: [channel], retiredChannelListeners: new Set(),
-        usePolling: false, relistenBatchSize: batchSize, relistenCount: 0,
+        relistenBatchSize: batchSize, relistenCount: 0,
       });
       const dispatch = deferred<void>();
       const kernelMemory = new WebAssembly.Memory({ initial: 2, maximum: 2 });
@@ -128,7 +128,7 @@ function bareListenerHarness(onKernelFatal?: (error: Error) => void) {
   const host: any = Object.assign(createCentralizedKernelWorkerTestDouble({ callbacks: { onKernelFatal } }), {
     processes: new Map([[73, { pid: 73, execGeneration: 0n, memory, source: memory, channels: [channel] }]]),
     activeChannels: [channel], retiredChannelListeners: new Set(),
-    usePolling: false, relistenBatchSize: 1, relistenCount: 0,
+    relistenBatchSize: 1, relistenCount: 0,
   });
   return { host, channel, memory };
 }
