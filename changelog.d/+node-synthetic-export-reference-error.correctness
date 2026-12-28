@@ -1,0 +1,1 @@
+**`SyntheticModule.setExport` now throws a `ReferenceError` for an undeclared name, as in Node.** It threw a plain `Error` with different text. It now throws a `ReferenceError` with the message "Export 'name' is not defined in module".

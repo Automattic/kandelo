@@ -700,6 +700,21 @@ Maybe<bool> Module::SetSyntheticModuleExport(Isolate* isolate,Local<String> name
   JSAutoRealm home(frame.cx,module);JS::RootedValue nameValue(frame.cx,Input(name)),item(frame.cx,Input(value));
   if(!JS_WrapValue(frame.cx,&nameValue)||!JS_WrapValue(frame.cx,&item))return {};
   JS::RootedString key(frame.cx,nameValue.toString());
+  // The engine refuses an undeclared name with a plain Error. V8 throws a
+  // ReferenceError, which Node's SyntheticModule.setExport passes to its
+  // caller, so the bridge checks the declared names first.
+  JS::Rooted<JSAtom*> atom(frame.cx,js::AtomizeString(frame.cx,key));if(!atom)return {};
+  bool declared=false;
+  for(const auto& exported:module->as<js::ModuleObject>().syntheticExportNames())declared|=exported.get()==atom.get();
+  if(!declared){
+    JS::UniqueChars bytes=JS_EncodeStringToUTF8(frame.cx,key);if(!bytes)return {};
+    auto format=[](void*,unsigned)->const JSErrorFormatString*{
+      static constexpr auto error=NodeDiagnosticFormat(
+          "NodeSyntheticExportUndefined",node_diagnostics::kSyntheticExportUndefined);
+      return &error;
+    };
+    JS_ReportErrorNumberUTF8(frame.cx,format,nullptr,0,bytes.get());return {};
+  }
   if(!JS::SetSyntheticModuleExport(frame.cx,module,key,item))return {};return Just(true);
 }
 bool Module::IsGraphAsync()const{
