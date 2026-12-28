@@ -40,11 +40,11 @@ use wasm_posix_shared::{
         WPK_FORK_EXPORT_MODULE_BOOTSTRAP, WPK_FORK_MODULE_STATE_IMPORT_TABLE_GENERATION_ADDR,
         WPK_FORK_REFERENCE_IMPORT_GC_TRANSIT, WPK_FORK_RESUME_IMPORT_TABLE,
         WPK_FORK_UNWIND_TAG_IMPORT_MODULE, WPK_FORK_UNWIND_TAG_IMPORT_NAME,
-        extended_syscalls::SYS_CLONE,
+        extended_syscalls::{SYS_CLONE, SYS_EXIT_GROUP},
     },
     channel::*,
     clock, direct_entry,
-    mode, syscall_submit,
+    mode, syscall_submit, wasi,
 };
 use wasmtime::{
     AsContextMut, Caller, Engine, Extern, ExternType, FuncType, Global, GlobalType, Linker,
@@ -702,6 +702,8 @@ struct Guest {
     engine: Engine,
     module: Module,
     submit_module: Module,
+    /// The kernel's WASI module, if the program needs it.
+    wasi_module: Option<Module>,
     memory: SharedMemory,
     /// What it needs to fork, if it can.
     forks: Option<Arc<forks::Program>>,
@@ -752,7 +754,7 @@ fn startup_entry(
 }
 
 fn run_guest(guest: &Guest, channel: u64, start: Start) -> Result<()> {
-    let Guest { engine, module, submit_module, memory, forks } = guest;
+    let Guest { engine, module, submit_module, wasi_module, memory, forks } = guest;
     let mut child = None;
     let (startup, thread) = match start {
         Start::Main(startup) => (startup, None),
@@ -920,6 +922,17 @@ fn run_guest(guest: &Guest, channel: u64, start: Start) -> Result<()> {
         stat_cache_v1::IMPORT,
         |_path: i32, _output: i32, _request: i32| -> i32 { 0 },
     )?;
+    let mut start_wasi = None;
+    if let Some(wasi_module) = wasi_module {
+        let at = GlobalType::new(ValType::I32, Mutability::Const);
+        let at = Global::new(&mut store, at, Val::I32(channel.try_into()?))?;
+        linker.define(&mut store, wasi::HOST_MODULE, wasi::HOST_CHANNEL, at)?;
+        linker.define(&mut store, wasi::HOST_MODULE, wasi::HOST_SUBMIT, submit)?;
+        linker.define_unknown_imports_as_traps(wasi_module)?;
+        let functions = linker.instantiate(&mut store, wasi_module)?;
+        linker.instance(&mut store, wasi::PROGRAM_MODULE, functions)?;
+        start_wasi = Some(functions.get_typed_func::<(), ()>(&mut store, wasi::EXPORT_START)?);
+    }
     linker.define_unknown_imports_as_traps(module)?;
     let instance = linker.instantiate(&mut store, module)?;
     if let Some(forks) = &mut store.data_mut().forks {
@@ -966,9 +979,17 @@ fn run_guest(guest: &Guest, channel: u64, start: Start) -> Result<()> {
     if let Some(bootstrap) = instance.get_func(&mut store, WPK_FORK_EXPORT_MODULE_BOOTSTRAP) {
         bootstrap.typed::<(), ()>(&store)?.call(&mut store, ())?;
     }
+    if let Some(start_wasi) = &start_wasi {
+        start_wasi.call(&mut store, ())?;
+    }
     let start = instance.get_typed_func::<(), ()>(&mut store, "_start")?;
     let returned = start.call(&mut store, ()).map_err(Into::into);
-    forks::go_on(&mut store, returned)
+    forks::go_on(&mut store, returned)?;
+    // libc ends its programs itself, but a WASI program may return.
+    if start_wasi.is_some() {
+        system_call(&mut store, SYS_EXIT_GROUP, [0; ARGS_COUNT])?;
+    }
+    Ok(())
 }
 
 /// Make a system call from the host's side of a guest thread. Returns its

@@ -14,7 +14,7 @@ if [ "$#" -ne 1 ]; then
 fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/kandelo-wasmtime-smoke.XXXXXX")"
-trap 'rm -rf -- "$work/shared" "$work/saved" "$work/older"; rm -- "$work/server-output" "$work/session" "$work/probe-outside" "$work/guest.wasm" "$work/threads.wasm" "$work/mappings.wasm" "$work/blocked.wasm" "$work/spawn.wasm" "$work/fork.wasm" "$work/shared-files.wasm" "$work/rootfs.kandelo-disk" "$work/spawn.kandelo-disk" "$work/stdout" "$work/stderr" 2>/dev/null || true; rmdir -- "$work"' EXIT
+trap 'rm -rf -- "$work/shared" "$work/saved" "$work/older"; rm -- "$work/server-output" "$work/session" "$work/probe-outside" "$work/guest.wasm" "$work/threads.wasm" "$work/mappings.wasm" "$work/blocked.wasm" "$work/spawn.wasm" "$work/fork.wasm" "$work/shared-files.wasm" "$work/wasi-calls.wasm" "$work/wasi-parent.wasm" "$work/rootfs.kandelo-disk" "$work/spawn.kandelo-disk" "$work/stdout" "$work/stderr" 2>/dev/null || true; rmdir -- "$work"' EXIT
 kernel="$1"
 host_target="$(rustc -vV | sed -n 's/^host: //p')"
 # Puts the DRM headers in the sysroot, which a rebuilt libc does not have.
@@ -29,6 +29,8 @@ wasm32posix-cc -O2 crates/host-native/fork.c -o "$work/fork.wasm"
 scripts/run-wasm-fork-instrument.sh "$work/fork.wasm" -o "$work/fork.wasm"
 wasm32posix-cc -O2 host/test/fixtures/shared-files.c -o "$work/shared-files.wasm"
 scripts/run-wasm-fork-instrument.sh "$work/shared-files.wasm" -o "$work/shared-files.wasm"
+host/test/support/compile-wasi-fixture.sh host/test/fixtures/wasi-calls.c "$work/wasi-calls.wasm"
+wasm32posix-cc -O2 host/test/fixtures/wasi-parent.c -o "$work/wasi-parent.wasm"
 cargo build --locked -p host-native --target "$host_target"
 runner="${CARGO_TARGET_DIR:-target}/$host_target/debug/host-native"
 "$runner" image "$work/rootfs.kandelo-disk"
@@ -74,6 +76,22 @@ if [ "$(cat "$work/stdout")" != MAPPING_MEMORY_PASS ]; then
     exit 1
 fi
 echo "Wasmtime guest mapped, moved, grew and reused memory"
+"$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/wasi-calls.wasm" -- wasi-calls > "$work/stdout" || true
+if [ "$(cat "$work/stdout")" != PASS ]; then
+    echo "Wasmtime WASI guest found something wrong" >&2
+    cat "$work/stdout" >&2
+    exit 1
+fi
+"$runner" image "$work/spawn.kandelo-disk" "$work/wasi-calls.wasm"
+status=0
+"$runner" exec "$1" "$work/spawn.kandelo-disk" "$work/wasi-parent.wasm" -- wasi-parent /program > "$work/stdout" || status=$?
+rm "$work/spawn.kandelo-disk"
+if [ "$(cat "$work/stdout")" != PASS ] || [ "$status" -ne 23 ]; then
+    echo "Wasmtime WASI guest could not use what another program gave it (status $status)" >&2
+    cat "$work/stdout" >&2
+    exit 1
+fi
+echo "Wasmtime WASI guest made every call"
 waits_in() {
     "$runner" exec "$1" "$work/rootfs.kandelo-disk" "$work/blocked.wasm" -- blocked-calls "${@:2}" \
         > "$work/stdout" || true

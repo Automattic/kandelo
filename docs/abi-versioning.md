@@ -5354,3 +5354,14 @@ file raises a `KIND_MACHINE_REQUEST` notice when it can go on.
 `kernel_rootfs_inspect_directory` are gone.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 155
+
+The kernel carries the module that makes the calls of WASI Preview 1 programs
+(`crates/wasi`), at `kernel_wasi_module32_ptr` and `_len`. A host instantiates
+it on the memory of a program that imports `wasi_snapshot_preview1`, with the
+imports that `wasm_posix_shared::wasi` names, calls its `kandelo_wasi_start`,
+and gives the program its other exports. The JavaScript hosts did this
+translation themselves before; a host without one could not run such programs.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

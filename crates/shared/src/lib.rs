@@ -639,6 +639,27 @@ pub mod syscall_submit {
     pub const FIRST_BOUND_NS: i64 = 100_000_000;
 }
 
+/// The WASI module (`crates/wasi`), which the kernel carries for hosts. A host
+/// instantiates it on the memory of a program that imports [`wasi::PROGRAM_MODULE`],
+/// calls [`wasi::EXPORT_START`], and gives the program its other exports.
+///
+/// Besides the names below and the program's memory it imports what every
+/// program gets: `kernel_exit`, `kernel_get_argc`, `kernel_argv_read`,
+/// `kernel_environ_count` and `kernel_environ_get` from `kernel`.
+pub mod wasi {
+    /// What a WASI program imports its functions from.
+    pub const PROGRAM_MODULE: &str = "wasi_snapshot_preview1";
+    pub const HOST_MODULE: &str = "kandelo_wasi_host";
+    /// An immutable `i32` global: where the program's syscall channel is.
+    pub const HOST_CHANNEL: &str = "channel";
+    /// The submit module's export for the program ([`syscall_submit::EXPORTS`]).
+    ///
+    /// [`syscall_submit::EXPORTS`]: super::syscall_submit::EXPORTS
+    pub const HOST_SUBMIT: &str = "submit";
+    /// `()`: opens the directory that the program's paths start at.
+    pub const EXPORT_START: &str = "kandelo_wasi_start";
+}
+
 /// Packed host/kernel wire layout for one process-table snapshot record.
 ///
 /// This record is not a native Rust or C structure: the `u64` field is
@@ -3574,7 +3595,9 @@ pub mod abi {
     ///     open on the computer (`host_net_port`).
     /// 145: the embedder's connections to servers here are like all others.
     /// 150: requests to read files are records (`kernel_machine_request`).
-    pub const HOST_ADAPTER_VERSION: u32 = 150;
+    /// 155: the kernel carries the module that makes the calls of WASI programs
+    ///     (`kernel_wasi_module32_ptr` and `_len`).
+    pub const HOST_ADAPTER_VERSION: u32 = 155;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;
@@ -3872,6 +3895,8 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_trace_syscall"),
         HostAdapterKernelExport::required("kernel_validate_task"),
         HostAdapterKernelExport::required("kernel_wait_next_timeout_ns"),
+        HostAdapterKernelExport::required("kernel_wasi_module32_len"),
+        HostAdapterKernelExport::required("kernel_wasi_module32_ptr"),
     ];
 
     const fn host_adapter_export_count(

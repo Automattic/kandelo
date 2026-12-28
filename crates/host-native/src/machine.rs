@@ -20,7 +20,7 @@ use wasm_posix_shared::program_control::{Record, effect, fact};
 use wasm_posix_shared::{
     ABI_VERSION, Errno, channel::*, flags, fork_contract, fork_launch_contract, pcm, process_layout_contract, process_memory,
     process_metadata_contract as metadata, thread_slot_contract, wait_completion_wire as wait,
-    wakeup_event_wire,
+    wakeup_event_wire, wasi,
 };
 use wasmtime::{
     Config, Engine, ExternType, Instance, MemoryType, Module, OptLevel, SharedMemory, Store, Trap, WasmParams,
@@ -72,6 +72,8 @@ pub struct Machine {
     scratch: u32,
     engine: Engine,
     submit_module: Module,
+    /// Compiled when the first WASI program starts.
+    wasi_module: Option<Module>,
     control: Programs,
     tasks: Tasks,
     /// By process.
@@ -156,9 +158,8 @@ impl Machine {
         // The kernel's syscall submit module supplies the guest's
         // `kandelo.syscall-submit.v1` or `.v2` import (run_guest). Compiled for
         // the guest engine, which runs it on the guest's memory.
-        let submit: u32 = call(&mut store, &kernel, "kernel_syscall_submit_module32_ptr", ())?;
-        let length: u32 = call(&mut store, &kernel, "kernel_syscall_submit_module32_len", ())?;
-        let submit_module = Module::new(&engine, read(&memory, submit.into(), length as usize)?)?;
+        let submit_module =
+            carried_module(&mut store, &kernel, &memory, &engine, "kernel_syscall_submit_module32")?;
         // A display that nothing draws, so the kernel itself keeps its time.
         let _: () = call(&mut store, &kernel, "kernel_kgpu_attach", 0u32)?;
         // This host has no speaker, so the kernel plays the sound to nowhere.
@@ -175,6 +176,7 @@ impl Machine {
             scratch,
             engine,
             submit_module,
+            wasi_module: None,
             control,
             tasks: Tasks::new(),
             programs: BTreeMap::new(),
@@ -252,6 +254,7 @@ impl Machine {
             return Ok(Err(Errno::ENOEXEC));
         }
         let kind = MemoryType::shared(field(1).try_into()?, field(2).try_into()?);
+        let wasi_module = self.wasi_module(&module)?;
         Ok(self.make_memory(kind)?.map(|(number, memory)| Prepared {
             program: Program {
                 memory: Memory::Own(number),
@@ -259,6 +262,7 @@ impl Machine {
                     engine: self.engine.clone(),
                     module,
                     submit_module: self.submit_module.clone(),
+                    wasi_module,
                     memory,
                     forks,
                 },
@@ -268,6 +272,21 @@ impl Machine {
             channel: field(3),
             start,
         }))
+    }
+
+    /// The kernel's WASI module, if `program` needs it.
+    fn wasi_module(&mut self, program: &Module) -> Result<Option<Module>> {
+        if !program.imports().any(|import| import.module() == wasi::PROGRAM_MODULE) {
+            return Ok(None);
+        }
+        // The kernel cannot reach a memory that the program brings.
+        wasm_memory(program)?;
+        if self.wasi_module.is_none() {
+            let Self { store, kernel, memory, engine, .. } = self;
+            self.wasi_module =
+                Some(carried_module(store, kernel, memory, engine, "kernel_wasi_module32")?);
+        }
+        Ok(self.wasi_module.clone())
     }
 
     fn make_memory(&mut self, kind: MemoryType) -> Result<Result<(u64, SharedMemory), Errno>> {
@@ -807,6 +826,16 @@ pub fn call<P: WasmParams, R: WasmResults>(
 ) -> Result<R> {
     let export = kernel.get_typed_func::<P, R>(&mut *store, name)?;
     Ok(export.call(store, arguments)?)
+}
+
+/// Compile a module that the kernel carries. Its exports `<name>_ptr` and
+/// `<name>_len` say where it is.
+fn carried_module(
+    store: &mut Store<KernelHost>, kernel: &Instance, memory: &SharedMemory, engine: &Engine, name: &str,
+) -> Result<Module> {
+    let at: u32 = call(store, kernel, &format!("{name}_ptr"), ())?;
+    let length: u32 = call(store, kernel, &format!("{name}_len"), ())?;
+    Ok(Module::new(engine, read(memory, at.into(), length as usize)?)?)
 }
 
 fn check_versions(

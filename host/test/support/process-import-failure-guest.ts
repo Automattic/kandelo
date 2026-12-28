@@ -6,12 +6,10 @@ import {
   ForkExceptionBroker,
 } from "../../src/fork-exception-provider";
 import { routeImportObject } from "../../src/process-imports";
-import { ABI_SYSCALLS, CH_ARGS, CH_RETURN, CH_SIG_SIGNUM, CH_SIG_SI_CODE, CH_SYSCALL } from "../../src/generated/abi";
+import { CH_RETURN, CH_SIG_SIGNUM, CH_SIG_SI_CODE, CH_SYSCALL } from "../../src/generated/abi";
 import { ProcessImportFailures } from "../../src/process-import-failure";
 import { centralizedWorkerMain } from "../../src/worker-main";
 import { EXIT_RETIRE_SIGNAL_CODE, type WorkerToHostMessage } from "../../src/worker-protocol";
-
-const WASI = "wasi_snapshot_preview1";
 
 // WHY an empty module: these hand-built guests import no
 // kandelo.syscall-submit version, so the Worker never instantiates the submit
@@ -33,27 +31,22 @@ function guestBytes(
   module: string,
   name: string,
   args: readonly number[],
-  options: { wasi?: boolean; result?: boolean; returnsCatchResult?: boolean; exit?: boolean } = {},
+  options: { returnsCatchResult?: boolean } = {},
 ): ArrayBuffer {
   // Inputs and section lengths all fit under the single-byte LEB limits.
   const i32 = 0x7f;
+  const result = !options.returnsCatchResult;
   const types = [2, 0x60, args.length, ...args.map(() => i32),
-    ...(options.result ? [1, i32] : [0]),
+    ...(result ? [1, i32] : [0]),
     0x60, 0, ...(options.returnsCatchResult ? [1, i32] : [0])];
-  const imports = [options.wasi ? 2 : 1, ...nameBytes(module), ...nameBytes(name), 0, 0];
-  if (options.wasi) {
-    imports.push(...nameBytes(WASI), ...nameBytes("proc_exit"), 0, 0);
-  }
+  const imports = [1, ...nameBytes(module), ...nameBytes(name), 0, 0];
   const exports = [1, ...nameBytes(options.returnsCatchResult ? "run" : "_start"),
-    0, options.wasi ? 2 : 1];
+    0, 1];
   const call = [...args.flatMap(arg => [0x41, arg & 0x7f]), 0x10, 0];
   // (block $caught (try_table (catch_all $caught) ... (call $import))
   //   (return [0])) [1]. A returned 1 proves the guest caught the throw.
-  const body = options.exit
-    ? [0, ...call, 0x00, 0x0b]
-    : [0, 0x02, 0x40, 0x1f, 0x40, 1, 2, 0, ...call, ...(options.result ? [0x1a] : []),
-       0x0b, ...(options.returnsCatchResult ? [0x41, 0] : []), 0x0f, 0x0b,
-       ...(options.returnsCatchResult ? [0x41, 1] : []), 0x0b];
+  const body = [0, 0x02, 0x40, 0x1f, 0x40, 1, 2, 0, ...call, ...(result ? [0x1a] : []),
+    0x0b, ...(result ? [] : [0x41, 0]), 0x0f, 0x0b, ...(result ? [] : [0x41, 1]), 0x0b];
   return new Uint8Array([
     0, 97, 115, 109, 1, 0, 0, 0,
     1, types.length, ...types, 2, imports.length, ...imports,
@@ -61,15 +54,8 @@ function guestBytes(
   ]).buffer;
 }
 
-export type WorkerGuest = "loader-range" | "wasi-stub" | "wasi-range" | "wasi-exit";
-
-export async function runWorkerImportGuest(mode: WorkerGuest, exitMarker = false) {
-  const source = {
-    "loader-range": () => guestBytes("env", "__wasm_dlopen_prepare", [-1, 1, 0, 0, 0], { result: true }),
-    "wasi-stub": () => guestBytes("env", "missing_wasi_service", [0], { wasi: true }),
-    "wasi-range": () => guestBytes(WASI, "fd_read", [0, 0, 0, 0], { result: true }),
-    "wasi-exit": () => guestBytes(WASI, "proc_exit", [23], { exit: true }),
-  }[mode]();
+export async function runWorkerImportGuest(exitMarker = false) {
+  const source = guestBytes("env", "__wasm_dlopen_prepare", [-1, 1, 0, 0, 0]);
   const programBytes = new SharedArrayBuffer(source.byteLength);
   new Uint8Array(programBytes).set(new Uint8Array(source));
   const pid = 71;
@@ -77,15 +63,13 @@ export async function runWorkerImportGuest(mode: WorkerGuest, exitMarker = false
   const channelOffset = 2 * 65_536;
   const view = new DataView(memory.buffer);
   const messages: WorkerToHostMessage[] = [];
-  const syscalls: { number: number; arg0: number }[] = [];
+  const syscalls: number[] = [];
   const wait = Atomics.wait;
   // This fixture owns a synchronous channel peer. The real worker still
   // performs import construction, Wasm execution and terminal reporting.
   Atomics.wait = () => {
-    const number = view.getUint32(channelOffset + CH_SYSCALL, true);
-    syscalls.push({ number, arg0: Number(view.getBigInt64(channelOffset + CH_ARGS, true)) });
-    const result = number === ABI_SYSCALLS.Readv ? 9007199254740993n : 0n;
-    view.setBigInt64(channelOffset + CH_RETURN, result, true);
+    syscalls.push(view.getUint32(channelOffset + CH_SYSCALL, true));
+    view.setBigInt64(channelOffset + CH_RETURN, 0n, true);
     return "not-equal";
   };
   try {
