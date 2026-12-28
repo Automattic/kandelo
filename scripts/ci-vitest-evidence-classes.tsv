@@ -409,6 +409,7 @@ host/test/pathconf.test.ts	prepared-product
 host/test/pcm-audio-worklet.test.ts	source-only
 host/test/pcm-transport.test.ts	source-only
 host/test/pcm-wake-observer.test.ts	source-only
+host/test/perl-system-functions.test.ts	prepared-product
 host/test/persistent-boot-io.test.ts	prepared-product
 host/test/persistent-statfs.test.ts	prepared-product
 host/test/persistent-tail-pressure.test.ts	prepared-product

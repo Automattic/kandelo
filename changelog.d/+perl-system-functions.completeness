@@ -1,0 +1,1 @@
+**Perl has the functions for accounts, file owners, priorities and System V IPC.** Kandelo's Perl was built without them, from a time when Kandelo couldn't do these things, so `getlogin`, `getpwent`, `chown`, setting `$>`, `getpriority`, `shmget` and others failed. LLVM's `scan-build` stopped with "The getlogin function is unimplemented".
