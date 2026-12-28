@@ -5825,3 +5825,21 @@ fit in `ARG_MAX` with the pointers of the caller but not with those of the new
 program.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 189
+
+`kernel_channel_request` serves programs of memory groups, too.
+`kernel_group_completion` with its request and reply frames is gone, and so is
+`kernel_image_request`. The kernel goes on by itself with an answer that has to
+wait: it waits for room in the group's notification queue with
+`host_group_memory_wait`, as it does for the group's memory calls, and looks
+again when `kernel_group_memory_woken` or its timer says so. A host does not
+listen to such a channel while its request waits. A record of
+`kernel_drain_wait_completions` says that the thread has its answer.
+
+A host tells the kernel of each channel before its thread runs
+(`kernel_channel_attach`), and when it closes the channel
+(`kernel_channel_retire` with `CHANNEL_CLOSED`). `kernel_channel_retire` returns
+whether the thread was told to leave.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

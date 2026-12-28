@@ -7,7 +7,6 @@ import {
   type CentralizedKernelCallbacks,
   createCentralizedKernelWorkerTestDouble,
 } from "../src/kernel-worker";
-import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
 import { OwnedJobs } from "../src/owned-jobs";
 import { WASM_PAGE_SIZE } from "../src/constants";
 import { writeForkContinuationAnchor } from "../src/fork-continuation";
@@ -34,104 +33,7 @@ const WASM32_CONTINUATION_HEADER_SIZE =
     .chunkHeaderSize;
 const TEST_FORK_CONTINUATION =
   2 * WASM_PAGE_SIZE + WASM32_CONTINUATION_HEADER_SIZE;
-const UNTRACKED_THREAD_CHANNEL_OFFSET = 2 * WASM_PAGE_SIZE;
-
 describe("kernel task-ID authority", () => {
-  it("does not substitute the process leader for a pthread missing its TID mapping", () => {
-    const parentPid = 77;
-    const launchFork = vi.fn();
-    const launchSpawn = vi.fn();
-    const forkHarness = createTaskAuthorityHarness({
-      pid: parentPid,
-      kernelExports: { kernel_launch_fork: launchFork },
-    });
-    const expected =
-      `No kernel-validated TID for non-main channel ${UNTRACKED_THREAD_CHANNEL_OFFSET} ` +
-      `of process ${parentPid}`;
-
-    expectEntryCause(
-      () =>
-        forkHarness.worker.testAuthority
-          .dispatchUntrackedForkForTaskAuthorityTest(
-            parentPid,
-            forkHarness.channel,
-            UNTRACKED_THREAD_CHANNEL_OFFSET,
-            [0],
-          ),
-      expected,
-    );
-    expect(launchFork).not.toHaveBeenCalled();
-
-    const spawnHarness = createTaskAuthorityHarness({
-      pid: parentPid,
-      kernelExports: { kernel_launch_spawn: launchSpawn },
-    });
-    const spawnThread = untrackedThreadChannel(
-      parentPid,
-      spawnHarness.processMemory,
-    );
-    expectEntryCause(
-      () =>
-        spawnHarness.worker.testAuthority
-          .dispatchSpawnForTest(
-            spawnThread,
-            [0, 0, 0, 0, 0, 0],
-          ),
-      expected,
-    );
-    expect(launchSpawn).not.toHaveBeenCalled();
-  });
-
-  it("does not let an untracked pthread replace the leader's program image", () => {
-    const pid = 77;
-    const pathPtr = 16;
-    const launch = vi.fn();
-    const execHarness = createTaskAuthorityHarness({
-      pid,
-      kernelExports: { kernel_launch_exec: launch },
-    });
-    new Uint8Array(execHarness.processMemory.buffer).set(
-      new TextEncoder().encode("/bin/program\0"),
-      pathPtr,
-    );
-    const expected =
-      `No kernel-validated TID for non-main channel ${UNTRACKED_THREAD_CHANNEL_OFFSET} ` +
-      `of process ${pid}`;
-
-    expectEntryCause(
-      () =>
-        execHarness.worker.testAuthority
-          .dispatchUntrackedExecForTaskAuthorityTest(
-            pid,
-            execHarness.channel,
-            UNTRACKED_THREAD_CHANNEL_OFFSET,
-            [pathPtr, 0, 0],
-          ),
-      expected,
-    );
-
-    const execveatHarness = createTaskAuthorityHarness({
-      pid,
-      kernelExports: { kernel_launch_exec: launch },
-    });
-    new Uint8Array(execveatHarness.processMemory.buffer).set(
-      new TextEncoder().encode("/bin/program\0"),
-      pathPtr,
-    );
-    expectEntryCause(
-      () =>
-        execveatHarness.worker.testAuthority
-          .dispatchUntrackedExecveatForTaskAuthorityTest(
-            pid,
-            execveatHarness.channel,
-            UNTRACKED_THREAD_CHANNEL_OFFSET,
-            [-100, pathPtr, 0, 0, 0],
-          ),
-      expected,
-    );
-    expect(launch).not.toHaveBeenCalled();
-  });
-
   it("returns the kernel-assigned PID for top-level process creation", () => {
     const createProcess = vi.fn(() => 912);
     const harness = createTaskAuthorityHarness({
@@ -178,102 +80,6 @@ describe("kernel task-ID authority", () => {
     expect(removeProcess).toHaveBeenCalledWith(913);
     expect(drainWakeups).not.toHaveBeenCalled();
   });
-
-  it.each(untrackedTaskAuthorityOperations)(
-    "does not enqueue reentrant $name test dispatch",
-    async ({ args, invoke }) => {
-      const callerRead = vi.fn();
-      let nestedError: unknown;
-      let invokeNested = (): void => {
-        throw new Error("nested test dispatch was not installed");
-      };
-      const createProcess = vi.fn(() => {
-        try {
-          invokeNested();
-        } catch (error) {
-          nestedError = error;
-        }
-        return 912;
-      });
-      const harness = createTaskAuthorityHarness({
-        kernelExports: {
-          kernel_create_process: createProcess,
-        },
-      });
-      const hostileRegistrationWitness = new Proxy(
-        harness.channel,
-        {
-          get(target, property, receiver) {
-            callerRead(`channel:${String(property)}`);
-            return Reflect.get(target, property, receiver);
-          },
-        },
-      );
-      const hostileArgs = new Proxy([...args], {
-        get(target, property, receiver) {
-          callerRead(`args:${String(property)}`);
-          return Reflect.get(target, property, receiver);
-        },
-      });
-      invokeNested = () =>
-        invoke(
-          harness.worker,
-          77,
-          hostileRegistrationWitness,
-          UNTRACKED_THREAD_CHANNEL_OFFSET,
-          hostileArgs,
-        );
-
-      expect(harness.worker.createProcess()).toBe(912);
-      expect(nestedError).toBeInstanceOf(KernelReentrantEntryError);
-      expect(callerRead).not.toHaveBeenCalled();
-      await drainTaskAuthorityGate();
-      expect(callerRead).not.toHaveBeenCalled();
-      expect(createProcess).toHaveBeenCalledOnce();
-    },
-  );
-
-  it.each(untrackedTaskAuthorityOperations)(
-    "rejects a cross-generation channel for $name test dispatch",
-    async ({ args, invoke }) => {
-      const launch = vi.fn();
-      const createProcess = vi.fn(() => 912);
-      const harness = createTaskAuthorityHarness({
-        kernelExports: {
-          kernel_launch_exec: launch,
-          kernel_launch_fork: launch,
-          kernel_create_process: createProcess,
-        },
-      });
-      const staleRegistrationWitness = harness.channel;
-      const replacementMemory = new WebAssembly.Memory({
-        initial: 4,
-        maximum: 4,
-        shared: true,
-      });
-      harness.worker.testAuthority
-        .replaceProcessRegistrationForLifecycleTest({
-          pid: 77,
-          memory: replacementMemory,
-          channelOffsets: [WASM_PAGE_SIZE],
-        });
-
-      expect(() =>
-        invoke(
-          harness.worker,
-          77,
-          staleRegistrationWitness,
-          UNTRACKED_THREAD_CHANNEL_OFFSET,
-          [...args],
-        )
-      ).toThrow(/current process Memory generation/);
-      expect(launch).not.toHaveBeenCalled();
-      expect(harness.completeChannel).not.toHaveBeenCalled();
-      await drainTaskAuthorityGate();
-      expect(harness.worker.createProcess()).toBe(912);
-      expect(createProcess).toHaveBeenCalledOnce();
-    },
-  );
 
   it("routes Node and browser top-level spawns through Rust creation", () => {
     const nodeEntry = readFileSync(
@@ -323,73 +129,6 @@ type TaskAuthorityChannel = ReturnType<
   ]
 >[number];
 
-interface UntrackedTaskAuthorityOperation {
-  readonly name: string;
-  readonly args: readonly number[];
-  readonly invoke: (
-    worker: TaskAuthorityWorker,
-    pid: number,
-    registrationWitness: TaskAuthorityChannel,
-    channelOffset: number,
-    args: number[],
-  ) => void;
-}
-
-const untrackedTaskAuthorityOperations:
-  readonly UntrackedTaskAuthorityOperation[] = [
-    {
-      name: "fork",
-      args: [0],
-      invoke: (
-        worker,
-        pid,
-        registrationWitness,
-        channelOffset,
-        args,
-      ) =>
-        worker.testAuthority.dispatchUntrackedForkForTaskAuthorityTest(
-          pid,
-          registrationWitness,
-          channelOffset,
-          args,
-        ),
-    },
-    {
-      name: "exec",
-      args: [16, 0, 0],
-      invoke: (
-        worker,
-        pid,
-        registrationWitness,
-        channelOffset,
-        args,
-      ) =>
-        worker.testAuthority.dispatchUntrackedExecForTaskAuthorityTest(
-          pid,
-          registrationWitness,
-          channelOffset,
-          args,
-        ),
-    },
-    {
-      name: "execveat",
-      args: [-100, 16, 0, 0, 0],
-      invoke: (
-        worker,
-        pid,
-        registrationWitness,
-        channelOffset,
-        args,
-      ) =>
-        worker.testAuthority.dispatchUntrackedExecveatForTaskAuthorityTest(
-          pid,
-          registrationWitness,
-          channelOffset,
-          args,
-        ),
-    },
-  ];
-
 interface TaskAuthorityHarnessOptions {
   readonly pid?: number;
   readonly callbacks?: CentralizedKernelCallbacks;
@@ -403,7 +142,6 @@ interface TaskAuthorityHarness {
   readonly kernelMemory: WebAssembly.Memory;
   readonly processMemory: WebAssembly.Memory;
   readonly channel: TaskAuthorityChannel;
-  readonly completeChannel: ReturnType<typeof vi.fn>;
   readonly scratchPointer: number;
 }
 
@@ -455,31 +193,12 @@ function createTaskAuthorityHarness(
   if (channel === undefined) {
     throw new Error("task-authority harness did not register a channel");
   }
-  const completeChannel = vi.fn();
-  worker.testAuthority.configureScratchBoundaryHooksForTest({
-    completeChannel,
-  });
   return {
     worker,
     kernelMemory,
     processMemory,
     channel,
-    completeChannel,
     scratchPointer,
-  };
-}
-
-function untrackedThreadChannel(
-  pid: number,
-  memory: WebAssembly.Memory,
-): TaskAuthorityChannel {
-  const channelOffset = UNTRACKED_THREAD_CHANNEL_OFFSET;
-  return {
-    source: memory,
-    pid,
-    memory,
-    channelOffset,
-    i32View: new Int32Array(memory.buffer, channelOffset),
   };
 }
 
@@ -521,10 +240,4 @@ function expectEntryCause(
   const cause = (thrown as { cause?: unknown }).cause;
   expect(cause).toBeInstanceOf(Error);
   expect((cause as Error).message).toContain(expectedMessage);
-}
-
-async function drainTaskAuthorityGate(): Promise<void> {
-  for (let turn = 0; turn < 24; turn++) {
-    await Promise.resolve();
-  }
 }

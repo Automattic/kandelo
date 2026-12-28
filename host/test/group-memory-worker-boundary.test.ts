@@ -22,13 +22,17 @@ const program = groupedFixture(readFileSync(new URL('../../abi/program-fixtures/
 async function harness() {
   const io = new NodeTimeProvider();
   const config = { maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true, memoryGroups: fixtureGroupBudget(512 * 65536) };
-  const kernel = new WasmPosixKernel(config, io);
+  // The kernel reads and answers a program's requests in its memory.
+  let worker!: ReturnType<typeof createCentralizedKernelWorkerTestDouble>;
+  const kernel = new WasmPosixKernel(config, io, {
+    getProcessAddressSpace: (pid: number) => (worker as any).processes.get(pid)?.source,
+  });
   await kernel.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))));
   const access = getWasmPosixKernelRuntimeAccess(kernel), instance = access.instance()!;
   const scratch = allocateKernelScratchRegion(access.memory()!, instance.exports.kernel_alloc_scratch as (size: number) => number,
     CH_TOTAL_SIZE, 4, 'real kernel group host boundary', instance);
   startKernel(scratch, config);
-  const worker = createCentralizedKernelWorkerTestDouble({ config, io });
+  worker = createCentralizedKernelWorkerTestDouble({ config, io });
   worker.testAuthority.replaceKernelForScratchBoundaryTest(kernel);
   worker.testAuthority.initializeKernelForTest({ instance, gate: access.gate, mainScratch: scratch });
   // The kernel creates the group, and the process joins it before its image.

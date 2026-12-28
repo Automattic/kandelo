@@ -100,6 +100,9 @@ pub struct Request {
     /// `shared::channel::REQUEST_FLAG_*`, as the program set them.
     pub flags: u32,
     pub state: RequestState,
+    /// The thread and the call in the books of its memory group, if the
+    /// program is in one (`crate::group_completion`).
+    pub group: Option<(wasm_posix_shared::memory_group::ReceiptRecord, u64)>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -518,9 +521,18 @@ impl Parks {
         self.queue.is_empty()
     }
 
-    pub(crate) fn owns_task(&self, pid: u32, tid: u32) -> bool {
+    pub fn owns_task(&self, pid: u32, tid: u32) -> bool {
         self.queue.iter().any(|sleeper| sleeper.pid == pid && sleeper.tid == tid)
             || self.completions.iter().any(|completion| completion.pid == pid && completion.tid == tid)
+    }
+
+    /// Whether thread `tid` of `pid` waits for something that is under way for
+    /// it, so that a signal does not end the wait but comes with the answer.
+    pub(crate) fn outlasts_signals(&self, pid: u32, tid: u32) -> bool {
+        self.queue.iter().any(|sleeper| {
+            sleeper.pid == pid && sleeper.tid == tid
+                && matches!(self.resume.get(&sleeper.id), Some(Resume::Launch(_) | Resume::GroupCall))
+        })
     }
 
     /// Whether a process ended that its parent was not told of yet. That can
@@ -552,6 +564,15 @@ impl Parks {
     /// The threads that are held, with their processes.
     pub fn held(&self) -> Vec<(u32, u32)> {
         self.held.iter().map(|held| (held.pid, held.tid)).collect()
+    }
+
+    /// Thread `tid` of `pid` has its answer, and the host does not know yet. It
+    /// has to look for the thread's next request.
+    pub fn tell_answered(&mut self, pid: u32, tid: u32) {
+        self.undrained = true;
+        self.completions.push_back(Completion {
+            generation: 0, pid, tid, value: 0, flags: wire::FLAG_CONTINUED, remainder: None,
+        });
     }
 
     /// Let every thread of `pid` go on that is held.
@@ -2137,7 +2158,7 @@ mod tests {
     #[test]
     fn a_request_without_an_answer_ends_with_its_thread_or_program() {
         let mut parks = Parks::new();
-        let request = Request { channel: 0x1000, flags: 0, state: RequestState::Waits };
+        let request = Request { channel: 0x1000, flags: 0, state: RequestState::Waits, group: None };
         for tid in [1, 2, 3] {
             parks.keep_request(1, tid, request);
         }

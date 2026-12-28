@@ -166,7 +166,7 @@ describe("browser channel-listener scheduling", () => {
     const whileItWaits = listeners.length;
     if (late === "before the answer") await wake();
     answer(channel.pid, channel.pid, 0);
-    worker.drainAndProcessWakeupEvents();
+    worker.testAuthority.drainWakeupEventsForTest();
     await turn();
     if (late === "after the answer") await wake();
     tasks.runAllImmediates();

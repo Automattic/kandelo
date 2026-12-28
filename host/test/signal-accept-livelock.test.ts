@@ -52,7 +52,6 @@ interface SignalHarness {
   readonly implementations: Record<string, unknown>;
   /** Have the kernel report that a process ended. */
   readonly end: (pid: number, status: number) => void;
-  readonly completeChannel: ReturnType<typeof vi.fn>;
   readonly onExit: ReturnType<typeof vi.fn>;
   readonly onKernelFatal: ReturnType<typeof vi.fn>;
   readonly kernelMemory: WebAssembly.Memory;
@@ -91,7 +90,6 @@ function createWorkerHarness(
   options: { readonly excludedExports?: readonly string[] } = {},
 ): SignalHarness {
   const kernelMemory = new WebAssembly.Memory({ initial: 2, maximum: 2 });
-  const completeChannel = vi.fn();
   const onExit = vi.fn();
   const onKernelFatal = vi.fn();
   const implementations: Record<string, unknown> = {};
@@ -143,13 +141,11 @@ function createWorkerHarness(
     tcpScratch: scratch,
   });
   worker.testAuthority.configureScratchBoundaryHooksForTest({
-    completeChannel,
   });
   return {
     worker,
     implementations,
     end,
-    completeChannel,
     onExit,
     onKernelFatal,
     kernelMemory,

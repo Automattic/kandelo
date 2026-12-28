@@ -2056,10 +2056,9 @@ itself.
    a syscall at commit is completed at once with `EINTR` and the private exec
    retirement marker, so its Worker unwinds without `SYS_EXIT`. A thread
    running guest code at commit ends at its next syscall. The host keeps
-   watching that thread's channel, hands any request on it to
-   `kernel_image_request`, and Rust decides what it means: a request from an
-   image exec replaced gets the same marker and never runs against the new
-   image. The same Rust answer covers the threads blocked at commit, including
+   watching that thread's channel and tells the kernel of any request on it
+   (`kernel_channel_retire`). A request from an image that exec replaced gets
+   the same marker and never runs against the new image. The same Rust answer covers the threads blocked at commit, including
    one waiting in a host import such as `kernel_clone`: the import unwinds its
    Worker on the marker instead of returning to guest code. A thread
    that makes no further syscall, such as one in a long compute loop, is
@@ -10696,8 +10695,7 @@ goes on, the kernel first applies the signals that came meanwhile to all of its
 held threads, as one of them can end the process or stop it again. Then it ends
 their waits with `FLAG_CONTINUED`, and the host serves the request or gives the
 answer. A Worker that starts for a stopped process waits at its first system
-call. Members of memory groups are held by the completion protocol of
-`ProcessTable` instead. SIGCONT changes state immediately even when blocked,
+call. SIGCONT changes state immediately even when blocked,
 ignored, or caught; SIGKILL can terminate a stopped process. Current Wasm
 workers do not provide arbitrary-instruction preemption, so CPU-bound code that
 never reaches a syscall cannot be suspended immediately; that boundary is

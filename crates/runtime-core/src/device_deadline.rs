@@ -1,5 +1,6 @@
 //! Deadlines of the kernel's devices, and of calls that change the memory of a
-//! group (`crate::group_operation`), which share the host's one kernel timer
+//! group (`crate::group_operation`) or wait for room to answer in it
+//! (`crate::group_completion`), which share the host's one kernel timer
 //! with parked calls, timerfds and process timers (`kernel_wait_next_timeout_ns`).
 
 use crate::process::HostIO;

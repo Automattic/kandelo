@@ -55,7 +55,7 @@ describe("Rust-owned process wait lifecycle", () => {
 
     for (let time = 0; time < 2; time++) {
       endedBy(worker)(pid, 143);
-      worker.drainAndProcessWakeupEvents();
+      worker.testAuthority.drainWakeupEventsForTest();
     }
 
     expect(onExit).toHaveBeenCalledExactlyOnceWith(pid, 143);
@@ -83,7 +83,7 @@ describe("Rust-owned process wait lifecycle", () => {
     });
     configureBoundaryHooks(worker, { signalSent });
 
-    worker.drainAndProcessWakeupEvents();
+    worker.testAuthority.drainWakeupEventsForTest();
 
     expect(signalSent).toHaveBeenCalledTimes(2);
     expect(signalSent).toHaveBeenCalledWith(7, SIGCHLD);
@@ -115,7 +115,7 @@ describe("Rust-owned process wait lifecycle", () => {
       signalSent,
     });
 
-    worker.drainAndProcessWakeupEvents();
+    worker.testAuthority.drainWakeupEventsForTest();
 
     expect(drain).toHaveBeenCalledTimes(2);
     expect(signalSent).toHaveBeenCalledOnce();
@@ -163,7 +163,7 @@ describe("Rust-owned process wait lifecycle", () => {
     );
 
     endedBy(worker)(42, 137);
-    worker.drainAndProcessWakeupEvents();
+    worker.testAuthority.drainWakeupEventsForTest();
 
     expect(readCompletion(channel)).toEqual({
       retVal: -1,

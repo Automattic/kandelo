@@ -61,8 +61,6 @@ interface ScratchHarness {
   transferOffset: number;
   handleChannel: ReturnType<typeof vi.fn>;
   handleGuestIo: ReturnType<typeof vi.fn>;
-  completeChannel: ReturnType<typeof vi.fn>;
-  completeChannelRaw: ReturnType<typeof vi.fn>;
 }
 
 function sharedMemory(pages: number): WebAssembly.Memory {
@@ -148,8 +146,6 @@ function makeScratchHarness(
     ),
     handling: true,
   };
-  const completeChannelRaw = vi.fn();
-  const completeChannel = vi.fn();
   const handleChannel = vi.fn(
     (
       pointer: number | bigint = scratchOffset,
@@ -212,32 +208,9 @@ function makeScratchHarness(
     tcpScratch: scratchRegion,
   });
   worker.testAuthority.configureScratchBoundaryHooksForTest({
-    getPtrWidth: () => ptrWidth,
     guestTidForChannel: () => pid,
     getReadinessDeadline: () => 0,
     isRegisteredChannel: () => true,
-    completeChannel: (...args: any[]) => {
-      // The suite observes the syscall completion contract, not the private
-      // lexical entry token threaded through the production implementation.
-      const semanticArgs = args.slice(0, 7);
-      if (
-        args.length >= 9 &&
-        Array.isArray(args[6]) &&
-        args[6].length === 0 &&
-        (args[4] === -1 || args[3] === undefined)
-      ) {
-        // Error-only completion sites now spell the empty detached-output
-        // slot solely to reach the trailing entry token. Preserve the former
-        // six-argument observable completion shape.
-        semanticArgs.length = 6;
-      }
-      completeChannel(...semanticArgs);
-    },
-    completeChannelRaw: (...args: any[]) => {
-      // Likewise, relisten policy and entry authority are internal to the
-      // worker and must not become assertion inputs.
-      completeChannelRaw(...args.slice(0, 3));
-    },
     relistenChannel: vi.fn(),
   });
   worker.currentHandlePid = 0;
@@ -271,8 +244,6 @@ function makeScratchHarness(
     transferOffset,
     handleChannel,
     handleGuestIo,
-    completeChannel,
-    completeChannelRaw,
   };
 }
 

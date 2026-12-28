@@ -444,17 +444,15 @@ fn grouped_completion_natural_exit_permit_comes_from_actual_task_removal() {
 }
 #[test]
 fn a_host_may_finish_with_the_channel_of_a_thread_that_gave_back_its_place() {
-    use wasm_posix_shared::group_completion::{command, effect, Request};
     let (mut f, child, _) = completion_running_child();
     f.process.table.exit_thread_with_io(child.pid, child.tid, true, &mut f.host).unwrap();
     f.process.table.release_group_thread(child, &mut f.host).unwrap();
-    for command in [command::TERMINAL, command::DETACH] {
-        let request = |receipt| Request { receipt, command, channel: 0, token: 0, observation: 0, value: 0, errno: 0, argument: 0 };
-        assert_eq!(f.process.table.group_completion_control(request(child), &mut f.host).unwrap().effect, effect::ACKNOWLEDGED);
-        // A receipt that fits no thread is still refused.
-        let wrong = ReceiptRecord { serial: f.parent.serial + 1000, ..f.parent };
-        assert!(matches!(f.process.table.group_completion_control(request(wrong), &mut f.host), Err(Errno::ESRCH)));
-    }
+    assert_eq!(f.process.table.retire_group_request(child, &mut f.host), Ok(false));
+    assert_eq!(f.process.table.detach_group_channel(child, &mut f.host), Ok(()));
+    // A receipt that fits no thread is still refused.
+    let wrong = ReceiptRecord { serial: f.parent.serial + 1000, ..f.parent };
+    assert_eq!(f.process.table.retire_group_request(wrong, &mut f.host), Err(Errno::ESRCH));
+    assert_eq!(f.process.table.detach_group_channel(wrong, &mut f.host), Err(Errno::ESRCH));
 }
 #[test]
 fn grouped_completion_early_exit_claim_cannot_publish_a_detached_live_task() {
@@ -659,12 +657,9 @@ fn grouped_completion_prepares_all_signals_and_selects_transport_interruption_in
     process.signals.set_action(12, crate::signal::SignalAction { handler: crate::signal::SignalHandler::Handler(38), flags: 0, mask: 0 }).unwrap();
     assert!(process.raise_for_thread(child.tid, 10));
     assert!(process.raise_for_thread(child.tid, 12));
-    let interrupt = f.process.table.group_completion_control(wasm_posix_shared::group_completion::Request {
-        receipt: f.parent, command: wasm_posix_shared::group_completion::command::POLL,
-        channel: 0, token: call.token, observation: 0, value: 0, errno: 0, argument: 0,
-    }, &mut f.host).unwrap();
-    assert_eq!(interrupt.effect, wasm_posix_shared::group_completion::effect::INTERRUPT);
-    assert_eq!((interrupt.receipt, interrupt.token, interrupt.channel), (child, child_call.token, channel));
+    let F::InterruptTransport { receipt, token, channel: at } =
+        f.process.table.poll_group_channel_completion(f.parent, call.token, &mut f.host).unwrap() else { panic!("no interrupt") };
+    assert_eq!((receipt, token, at), (child, child_call.token, channel));
     let parent_channel = f.process.table.group_task_channel(f.parent).unwrap();
     assert_eq!(clone_word(&mut f, parent_channel, None), wasm_posix_shared::ChannelStatus::Pending as u32);
     assert_eq!(clone_word(&mut f, channel + wasm_posix_shared::channel::SIG_SIGNUM as u32, None), 10);
@@ -1240,6 +1235,23 @@ fn a_mapping_call_waits_in_the_kernel_until_the_threads_stand_still() {
 }
 
 #[test]
+fn a_signal_that_came_before_the_wait_does_not_end_a_group_call_either() {
+    let (mut f, _child, _) = completion_running_child();
+    let ReceiptRecord { pid, tid, .. } = f.parent;
+    completion_capture(&mut f, Syscall::Mmap as u32, 0);
+    f.process.table.get_mut(pid).unwrap().signals.set_action(10, crate::signal::SignalAction {
+        handler: crate::signal::SignalHandler::Handler(0xabcd), flags: 0, mask: 0,
+    }).unwrap();
+    assert!(f.process.table.get_mut(pid).unwrap().raise_for_thread(tid, 10));
+    // Another thread's answer can pick the signal while the call is served.
+    assert_eq!(f.process.table.prepare_group_completion_signal(f.parent, false, &mut f.host), Ok(10));
+    let waits = call(&mut f, tid, Syscall::Mmap, [0, PAGE, 3, 0x22, -1, 0]);
+    assert!(matches!(waits, Ok(GroupCall::Waits(_))), "{waits:?}");
+    assert_eq!(f.process.table.group_request_waits(f.parent, &mut f.host), Ok(crate::group_completion::Left::Waits { stopped: false }));
+    assert!(crate::wait_park::with(|parks| parks.outlasts_signals(pid, tid)));
+}
+
+#[test]
 fn a_mapping_call_answers_at_once_if_it_can() {
     let mut f = clone_fixture();
     let tid = f.parent.tid;
@@ -1272,6 +1284,90 @@ fn the_host_hears_of_a_call_that_can_go_on() {
     assert!(f.process.table.group_call_is_sooner());
     f.process.table.tell_next_group_call();
     assert!(!f.process.table.group_call_is_sooner(), "the host was told");
+}
+
+/// A handler for signal 10 that has the call made again, and the signal itself.
+fn restarting_signal(f: &mut Fixture<Host>) {
+    let ReceiptRecord { pid, tid, .. } = f.parent;
+    let process = f.process.table.get_mut(pid).unwrap();
+    process.signals.set_action(10, crate::signal::SignalAction {
+        handler: crate::signal::SignalHandler::Handler(0xabcd), flags: wasm_posix_shared::signal::SA_RESTART, mask: 0,
+    }).unwrap();
+    assert!(process.raise_for_thread(tid, 10));
+}
+
+fn told_to_restart(f: &mut Fixture<Host>) -> bool {
+    use wasm_posix_shared::channel::{SIG_FLAGS, SIG_SIGNUM};
+    let channel = f.process.table.group_task_channel(f.parent).unwrap();
+    assert_eq!(clone_word(f, channel + SIG_SIGNUM as u32, None), 10);
+    clone_word(f, channel + SIG_FLAGS as u32, None) & wasm_posix_shared::signal::SA_RESTART != 0
+}
+
+#[test]
+fn a_signal_that_came_with_an_answer_does_not_end_the_next_wait() {
+    use crate::group_completion::Left;
+    let mut f = clone_fixture();
+    let ReceiptRecord { pid, tid, .. } = f.parent;
+    let request = completion_capture(&mut f, Syscall::Write as u32, 0);
+    restarting_signal(&mut f);
+    // The call is still being served when the signal is chosen for the thread.
+    assert_eq!(f.process.table.prepare_group_completion_signal(f.parent, false, &mut f.host), Ok(10));
+    f.process.table.complete_group_channel_request(f.parent, request.token, 51, 0).unwrap();
+    f.process.table.keep_group_answer(f.parent, &mut f.host).unwrap();
+    assert_eq!(f.process.table.go_on_with_group_request(f.parent, &mut f.host), Ok(Left::Over));
+    assert!(!told_to_restart(&mut f));
+
+    completion_capture(&mut f, Syscall::Pause as u32, 0);
+    crate::wait_park::with(|parks| parks.park(
+        pid, tid, crate::wait_queue::WaitKind::Call, alloc::vec![], None, crate::wait_park::Resume::Suspend,
+    )).unwrap();
+    assert_eq!(f.process.table.group_request_waits(f.parent, &mut f.host), Ok(Left::Waits { stopped: false }));
+    assert!(crate::wait_park::with(|parks| parks.take_completions()).is_empty(), "nothing ended it");
+    crate::wait_park::with(|parks| parks.retire_task(pid, tid));
+}
+
+#[test]
+fn an_answer_is_kept_for_a_signal_that_comes_while_it_waits() {
+    use crate::group_completion::Left;
+    use wasm_posix_shared::program_extensions::memory_group_v3::WAIT_HEADER;
+    let mut f = clone_fixture();
+    let request = completion_capture(&mut f, Syscall::Write as u32, 0);
+    f.process.table.complete_group_channel_request(f.parent, request.token, 51, 0).unwrap();
+    f.process.table.keep_group_answer(f.parent, &mut f.host).unwrap();
+    f.host.group_memory_atomic_store(f.resource, WAIT_HEADER, 1).unwrap();
+    assert_eq!(f.process.table.go_on_with_group_request(f.parent, &mut f.host), Ok(Left::Waits { stopped: false }));
+    restarting_signal(&mut f);
+    f.host.group_memory_atomic_store(f.resource, WAIT_HEADER, 0).unwrap();
+    let [(_, token)] = f.host.waits[..] else { panic!("{:?}", f.host.waits) };
+    f.process.table.group_memory_woken(f.resource, token).unwrap();
+    f.process.table.settle_group_requests(0, &mut f.host).unwrap();
+    assert!(!told_to_restart(&mut f), "the bytes would be written twice");
+}
+
+#[test]
+fn an_answer_that_waits_for_room_goes_out_by_itself() {
+    use crate::group_completion::Left;
+    use wasm_posix_shared::program_extensions::memory_group_v3::WAIT_HEADER;
+    let mut f = clone_fixture();
+    let request = completion_capture(&mut f, Syscall::Read as u32, 0);
+    f.process.table.complete_group_channel_request(f.parent, request.token, 51, 0).unwrap();
+    f.host.group_memory_atomic_store(f.resource, WAIT_HEADER, 1).unwrap();
+    let waits = Ok(Left::Waits { stopped: false });
+    assert_eq!(f.process.table.go_on_with_group_request(f.parent, &mut f.host), waits);
+    assert_eq!(f.process.table.go_on_with_group_request(f.parent, &mut f.host), waits, "one wait is enough");
+    let [(_, token)] = f.host.waits[..] else { panic!("{:?}", f.host.waits) };
+    assert_eq!(f.process.table.next_group_call(), None, "the word brings the kernel back");
+    f.process.table.tell_next_group_call();
+
+    f.host.group_memory_atomic_store(f.resource, WAIT_HEADER, 0).unwrap();
+    f.process.table.group_memory_woken(f.resource, token).unwrap();
+    // Any kernel entry can get here. The host has to come back for it.
+    assert!(f.process.table.group_call_is_sooner());
+    f.process.table.settle_group_requests(0, &mut f.host).unwrap();
+    let channel = f.process.table.group_task_channel(f.parent).unwrap();
+    assert_eq!(clone_word(&mut f, channel, None), wasm_posix_shared::ChannelStatus::Complete as u32);
+    assert_eq!(clone_word(&mut f, channel + wasm_posix_shared::channel::RETURN_OFFSET as u32, None), 51);
+    assert_eq!((completion_count(&mut f), f.process.table.next_group_call()), (0, None));
 }
 
 #[test]

@@ -708,12 +708,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     why: "kernel_launch_exec_target_bind_image takes three i32 control identities: owner PID, retained source target and retained implementation target. Rust reads the group from its own launch decision for that owner, and validates the same live owner, source digest and implementation admission before binding descriptors. No kernel pointer, byte range or scratch reservation crosses this exact synchronous lexical kernel entry; the return is an i32 status.",
   },
   {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#traceChannelSyscallWithinKernelEntry::kernel-export-direct-use::trace( channel.pid, this.guestTidForChannel(channel), syscallNr, lo(args[0]), hi(args[0]), lo(args[1]), hi(args[1]), lo(args[2]), hi(args[2]), lo(args[3]), hi(args[3]), lo(args[4]), hi(args[4]), lo(args[5]), hi(args[5]), )",
-    disposition: "kernel-control",
-    count: 1,
-    why: "kernel_trace_syscall is (i32 x15)->() inside the syscall's own entry: PID, TID, syscall number and the six program-visible argument words as unsigned halves. Pointer arguments are guest addresses the kernel reads through proc_read_bytes, never kernel memory; no borrowed range or scratch authority crosses it.",
-  },
-  {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#deactivateProcessWithinKernelEntry::kernel-export-direct-use::detached(pid)",
     disposition: "kernel-control",
     count: 1,
@@ -769,18 +763,7 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "apps/browser-demos/test/fixtures/reusable-kernel-export-stack-worker.ts::runProbe::kernel-export-direct-use::exports.kernel_set_current_tid(pid, pid)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#bindKernelTid::kernel-export-direct-use::setTid(pid, tid)",
-  ),
-  reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#getProcessExitSignal::kernel-export-direct-use::getExitSignal(pid)",
-  ),
-  // kernel_image_request is (i32,i64)->i32: a PID and an image generation
-  // in, Rust's classification of a request from that image out, within the
-  // existing kernel entry. No pointer or scratch authority crosses it; the
-  // host then publishes only the retirement marker on the channel.
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#answerReplacedImageRequestWithinKernelEntry::kernel-export-direct-use::decide(channel.pid, generation)",
-    1,
   ),
   // Which thread asks, where its channel is in its own memory, and numbers.
   // The kernel reads and writes there with `host_proc_read_bytes` and its peers.
@@ -792,6 +775,9 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#retireChannelWithinKernelEntry::kernel-export-direct-use::retire(channel.pid, tid, BigInt(channel.channelOffset), generation, reason)",
+  ),
+  reviewedScalarKernelExportCall(
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#attachGroupChannelWithinKernelEntry::kernel-export-direct-use::attach(channel.pid, tid, BigInt(channel.channelOffset))",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#adoptRootfs::kernel-export-direct-use::supportsStatLease()",
@@ -883,26 +869,9 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.stopMemoryGroup::kernel-export-direct-use::stop(group)",
   ),
-  // The spawn request's path and blob are caller-address-space values the
-  // kernel reads from the caller's memory itself; nothing is staged.
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#handleSpawn::kernel-export-direct-use::launch( channel.pid, this.guestTidForChannel(channel), path, pathLength, blob, blobLength, pidOut, )",
-  ),
   // An exec request's path and lists are such addresses too.
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#handleExec::kernel-export-direct-use::launch( channel.pid, this.guestTidForChannel(channel), Number(BigInt.asIntN(32, dirfd)), path, argv, envp, Number(BigInt.asIntN(32, flags)), )",
-  ),
-  reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.getParentPid::kernel-export-direct-use::getParentPid(pid)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.handleExit::kernel-export-direct-use::commitProcessExit(exitStatus)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.handleExit::kernel-export-direct-use::getProcessState(channel.pid)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.handleFork::kernel-export-direct-use::launch( channel.pid, this.guestTidForChannel(channel), mode, BigInt(origArgs[0]), BigInt(origArgs[1]), )",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.execTargetCancel::kernel-export-direct-use::cancel(ownerPid, target)",
@@ -2598,20 +2567,6 @@ describe("kernel scratch static contract", () => {
         assertKernelScratchPointerRoleContract(kernelWasmApiSource, exportName),
       ).not.toThrow();
     }
-  });
-
-  it("keeps the reviewed image request classification scalar-only", () => {
-    expect(kernelExportSignatureFromSnapshot(
-      abiSnapshotSource,
-      "kernel_image_request",
-    )).toBe("(i32,i64) -> (i32)");
-    expect(rustKernelExportParameters(
-      kernelWasmApiSource,
-      "kernel_image_request",
-    )).toEqual([
-      { name: "pid", type: "u32" },
-      { name: "generation", type: "u64" },
-    ]);
   });
 
   it("keeps the reviewed wake settlement scalar-only", () => {
