@@ -1456,6 +1456,27 @@ fn a_c_program_that_links_a_cxx_shared_library_gets_the_cxx_runtime() {
     }
 }
 
+/// Clang does so on macOS and the BSDs, whose C++ library is libc++ too.
+#[test]
+fn linking_libstdcxx_links_libcxx() {
+    for link in [&["main.o", "-lstdc++", "-o", "app"][..], &["main.o", "-l", "stdc++", "-o", "app"][..]] {
+        let args = build(link);
+        assert!(position(&args, "-lc++") < position(&args, "-lc++abi"), "{args:?}");
+        assert!(has(&args, "/tmp/glue/cxxrt_entry.cpp"), "{args:?}");
+        assert!(!joined_contains(&args, "stdc++"), "{args:?}");
+    }
+    let args = build(&["main.o", "-nostdlib", "-lstdc++", "-o", "app"]);
+    assert!(has(&args, "-lstdc++") && !has(&args, "-lc++"), "{args:?}");
+}
+
+/// `clang++ -Werror -stdlib=libc++ -c` must not fail for an unused option.
+#[test]
+fn cxx_commands_accept_the_name_of_the_only_cxx_library() {
+    for command in [&["-stdlib=libc++", "-c", "a.cpp"][..], &["-stdlib=libc++", "a.o", "-o", "app"][..]] {
+        assert!(!has(&build_cxx(command), "-stdlib=libc++"), "{command:?}");
+    }
+}
+
 #[test]
 fn cxx_library_is_not_added_to_c_links_side_modules_or_opted_out_links() {
     assert!(!has(&build(&["main.c", "-o", "app.wasm"]), "-lc++"));

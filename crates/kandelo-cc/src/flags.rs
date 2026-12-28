@@ -875,6 +875,9 @@ fn is_equivalent_wasm_target(value: &str, arch: WasmArch) -> bool {
 /// state. ncurses names libc in the same argument as its soname.
 const PROGRAM_LIBRARIES: &[&str] = &["-lc", "-lc++", "-lc++abi", "-lstdc++"];
 
+/// Options that keep a compiler from adding the C++ library to a link.
+pub const NO_CXX_LIBRARY: &[&str] = &["-nostdlib", "-nodefaultlibs", "-nostdlib++"];
+
 /// What is left of one `-Wl,` argument of a program link, or of a library that
 /// programs link against. A library's name and a run path mean what they mean
 /// on other systems.
@@ -1015,6 +1018,16 @@ pub fn filter_args(args: &[String], arch: WasmArch) -> FilterResult {
         }
         if library && PROGRAM_LIBRARIES.contains(&arg.as_str()) {
             i += 1;
+            continue;
+        }
+        // Clang links libc++ for -lstdc++ on systems whose C++ library that is,
+        // such as macOS and the BSDs, unless the caller asks for no standard
+        // libraries. PHP and others name -lstdc++ on every system.
+        let names_libstdcxx =
+            if arg == "-l" { args.get(i + 1).is_some_and(|name| name == "stdc++") } else { arg == "-lstdc++" };
+        if names_libstdcxx && !args.iter().any(|a| NO_CXX_LIBRARY.contains(&a.as_str())) {
+            filtered.extend(["-lc++", "-lc++abi"].map(String::from));
+            i += if arg == "-l" { 2 } else { 1 };
             continue;
         }
         if IGNORED_EXACT.contains(&arg.as_str())
