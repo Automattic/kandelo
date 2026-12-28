@@ -11,7 +11,7 @@ import { controls, serveControl } from "./worker-control";
 export function serveLinuxWorker(init: LinuxWorkerInit, engine: LinuxEngine): void {
   serveControl(controls(init.controlPort), async () => {
     const port = init.networkPort;
-    const egress = port ? new LinuxHttpEgress(init.network) : undefined;
+    const egress = port && init.network ? new LinuxHttpEgress(init.network.gateway, init.network) : undefined;
     const listener = port && egress && new HostTcpServiceEndpoint(
       parseHostTcpServiceAddress(LINUX_SERVICE_ADDRESS), LINUX_HTTP_SERVICE_PORT, port,
       connection => egress.accept(connection),

@@ -5215,3 +5215,14 @@ kernel uses for its own deadlines and clocks. It costs a host much less than
 `host_clock_gettime`, which writes its answer to kernel memory.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 137
+
+The kernel carries a third module for its hosts, the network gateway
+(`crates/kandelo-net`), at `kernel_net_gateway_module32_ptr` and `_len`. It
+speaks HTTP with a guest program and asks its host to make the web requests. A
+browser machine's kernel Worker instantiates it on a private memory; its
+interface is `wasm_posix_shared::net_gateway`. Hosts that open real connections
+do not need it.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

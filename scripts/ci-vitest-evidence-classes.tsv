@@ -21,7 +21,6 @@ host/test/blocked-syscall-signal-death.test.ts	prepared-product
 host/test/bounded-vfs-file-read.test.ts	prepared-product
 host/test/browser-computer-storage.test.ts	source-only
 host/test/browser-cors-proxy-service-worker-parity.test.ts	source-only
-host/test/browser-cors-proxy.test.ts	source-only
 host/test/browser-current-image-module.test.ts	source-only
 host/test/browser-demo-cors-proxy.test.ts	source-only
 host/test/browser-engine-detection.test.ts	source-only
@@ -112,7 +111,7 @@ host/test/dri-mapping-fork.test.ts	prepared-product
 host/test/dri-modeset.test.ts	prepared-product
 host/test/dylink-fork-archive.test.ts	source-only
 host/test/dylink.test.ts	source-only
-host/test/egress-link.test.ts	source-only
+host/test/egress-link.test.ts	prepared-product
 host/test/enosys-report.test.ts	prepared-product
 host/test/environment-lifecycle.test.ts	prepared-product
 host/test/epoll-pwait-sigmask.test.ts	prepared-product
@@ -335,7 +334,7 @@ host/test/libkwl-smoke.test.ts	prepared-product
 host/test/libudev-input-id-smoke.test.ts	prepared-product
 host/test/libwayland-smoke.test.ts	prepared-product
 host/test/libxkbcommon-smoke.test.ts	prepared-product
-host/test/linux-run-http-egress.test.ts	source-only
+host/test/linux-run-http-egress.test.ts	prepared-product
 host/test/linux-run-integration.test.ts	prepared-product
 host/test/linux-run.test.ts	source-only
 host/test/loaded-libraries.test.ts	prepared-product
@@ -623,7 +622,7 @@ host/test/time-provider.test.ts	source-only
 host/test/timerfd-signalfd-scratch.test.ts	prepared-product
 host/test/timerfd-wake-latency.test.ts	prepared-product
 host/test/tls-network-backend-real-client.test.ts	prepared-product
-host/test/tls-network-backend.test.ts	source-only
+host/test/tls-network-backend.test.ts	prepared-product
 host/test/transfer-kernel-wait.test.ts	prepared-product
 host/test/trap-signals.test.ts	source-only
 host/test/udp-between-processes.test.ts	prepared-product

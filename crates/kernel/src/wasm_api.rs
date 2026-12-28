@@ -1922,6 +1922,24 @@ pub extern "C" fn kernel_retirement_checks_module32_len() -> u32 {
     RETIREMENT_CHECKS_MODULE32.len() as u32
 }
 
+/// The wasm32 network gateway (`crates/kandelo-net`), built and checked by
+/// this crate's build script. A host that reaches the web only through
+/// `fetch` instantiates it to answer guest connections
+/// (`wasm_posix_shared::net_gateway`).
+static NET_GATEWAY_MODULE32: &[u8] = include_bytes!(env!("KANDELO_NET_GATEWAY32_WASM"));
+
+/// Offset in kernel Wasm memory of the embedded network gateway.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_net_gateway_module32_ptr() -> usize {
+    NET_GATEWAY_MODULE32.as_ptr() as usize
+}
+
+/// Size in bytes of the embedded network gateway.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_net_gateway_module32_len() -> u32 {
+    NET_GATEWAY_MODULE32.len() as u32
+}
+
 /// Allocate a scratch buffer from the kernel's own heap allocator.
 /// Returns the offset in kernel Wasm memory. The caller must ensure
 /// the buffer is not freed (it lives for the lifetime of the kernel).

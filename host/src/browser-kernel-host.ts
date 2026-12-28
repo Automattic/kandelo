@@ -53,10 +53,7 @@ import type {
   ProcessLimits,
 } from "./browser-kernel-protocol";
 import type { HttpRequest, HttpResponse } from "./networking/in-kernel-http";
-import {
-  type BrowserCorsProxyConfig,
-  validateBrowserCorsProxyConfig,
-} from "./networking/browser-cors-proxy";
+import type { BrowserCorsProxyConfig } from "./networking/web-gateway";
 import type { InputSource } from "./input/input-source";
 
 export type { HttpRequest, HttpResponse };
@@ -594,7 +591,6 @@ export class BrowserKernel {
     );
     this.maxPages = clampedPages.pages;
     this.clampedProcessMaxPagesFrom = clampedPages.clampedFrom;
-    const corsProxy = validateBrowserCorsProxyConfig(options.corsProxy);
     this.options = {
       maxWorkers: DEFAULT_MAX_WORKERS,
       env: [
@@ -608,7 +604,7 @@ export class BrowserKernel {
         "SSL_CERT_DIR=/etc/ssl/certs",
       ],
       ...options,
-      corsProxy,
+      corsProxy: structuredClone(options.corsProxy),
     };
 
     // The kernel worker owns the machine's filesystem, POSIX shared memory
@@ -1105,6 +1101,7 @@ export class BrowserKernel {
           },
           terminate: () => worker.terminate(),
         }, linux === true ? {} : linux, (address, port, socket) => this.registerHostTcpService(address, port, socket), {
+          gateway: await this.netGatewayModule(),
           corsProxy: this.options.corsProxy,
           dnsAliases: this.options.dnsAliases,
         });
@@ -2196,6 +2193,11 @@ export class BrowserKernel {
       this.pendingRequests.delete(requestId);
       throw error;
     }
+  }
+
+  private netGatewayModule(): Promise<WebAssembly.Module> {
+    const requestId = this.nextRequestId++;
+    return this.request(requestId, { type: "net_gateway_module", requestId });
   }
 
   /** Leave the session. Its address disappears and its streams reset. */

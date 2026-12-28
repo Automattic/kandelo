@@ -5151,11 +5151,13 @@ Node embedders that publish real host services retain their existing bridge.
 
 Browsers cannot create external raw TCP or UDP sockets. Local loopback and `LocalVirtualNetwork` sockets work because they are virtual sockets behind the POSIX layer. External browser networking is HTTP-oriented:
 
-1. **TlsNetworkBackend**: Collects a guest's HTTP requests and answers them with browser `fetch()`. On port 443 it first terminates the guest's TLS connection with a generated, in-VFS CA. Service-worker-controlled apps may proxy cross-origin fetches transparently. Other embedders set `BrowserKernelOptions.corsProxyUrl`; the option crosses the main-thread/worker protocol and routes backend fetches through the application's CORS proxy.
+1. **Network gateway** (`crates/kandelo-net`): The far end of a guest's internet connections. It speaks HTTP/1.x with the program, decides which web requests to make, and writes the answers back as they arrive. The rules for what a request may carry through a CORS proxy are there too. It is a Wasm module that the kernel carries, on a private memory of its own; `WebGateway` (`host/src/networking/web-gateway.ts`) instantiates it in the kernel Worker, calls `fetch()` when it asks, and hands it the pieces of each response. `TlsNetworkBackend` puts it behind the guest's sockets: on port 443 it first terminates the guest's TLS connection with a generated, in-VFS CA.
 
-   The browser adapters accept HTTP request heads with either CRLF or
-   consistent LF line endings. HTTP/1.0 requests receive an HTTP/1.0
-   response with a known body length.
+   Embedders set a proxy with `BrowserKernelOptions.corsProxy`. Service-worker-controlled apps may also proxy cross-origin fetches transparently.
+
+   The gateway answers one request of a connection at a time and keeps the bytes of the next ones. It accepts request heads with either CRLF or consistent LF line endings, and bodies with a length or in chunks. HTTP/1.1 answers go to the program in chunks as they arrive; at 128 KiB of unread bytes the gateway stops reading from the web until the program has read half of them. HTTP/1.0 answers are collected first and have a known length. An answer that has no body by its status or method (HEAD, 204, 304) carries no length, because `fetch()` may have undone a compression that the original length describes.
+
+   A request that fails is answered with 502 and the reason on port 443. Without TLS, reading the socket fails with `EIO`.
 
    The shared TLS 1.2 implementation and its upstream NOTICE live in
    `host/src/networking/tls/`, inside the host runtime's source/declaration

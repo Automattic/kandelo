@@ -5,7 +5,7 @@
 //   memory. Link arguments in .cargo/config.toml cannot depend on a crate
 //   feature.
 // - a Wasm kernel embeds the syscall submit modules, the fork resume
-//   generator and the retirement checks rewriter, each built with its own
+//   generator, the retirement checks rewriter and the network gateway, each built with its own
 //   link flags (build/syscall_submit.rs, build/private_module.rs).
 #[path = "build/private_module.rs"]
 mod private_module;
@@ -36,6 +36,7 @@ fn main() {
         for (module, variable) in [
             (private_module::FORK_RESUME, "KANDELO_FORK_RESUME32_WASM"),
             (private_module::RETIREMENT_CHECKS, "KANDELO_RETIREMENT_CHECKS32_WASM"),
+            (private_module::NET_GATEWAY, "KANDELO_NET_GATEWAY32_WASM"),
         ] {
             let module = private_module::build(&workspace, &out_dir, &module);
             println!("cargo:rustc-env={variable}={}", module.display());

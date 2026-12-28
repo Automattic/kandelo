@@ -23,6 +23,7 @@ import { createServer, type Server } from "node:http";
 import { execSync, spawn } from "node:child_process";
 import { runCentralizedProgram } from "../../../../host/test/centralized-test-helper";
 import { TlsNetworkBackend } from "../../../../host/src/networking/tls-network-backend";
+import { kernelNetGatewayModule } from "../../../../host/test/support/syscall-submit-module";
 import { tryResolveBinary } from "../../../../host/src/binary-resolver";
 import { NodeKernelHost } from "../../../../host/src/node-kernel-host";
 import { HostDirectories } from "../../../../host/src/vfs/host-directories";
@@ -232,9 +233,11 @@ describe.skipIf(!hasGit || !hasGitRemoteHttp)("Git HTTP clone", () => {
     { timeout: 60_000 },
     async () => {
       const io = createOwnedGuestIo(guestRoot);
-      io.network = new TlsNetworkBackend({
+      const network = new TlsNetworkBackend({
         dnsAliases: { [hostAlias]: `http://127.0.0.1:${httpPort}` },
       });
+      await network.init(await kernelNetGatewayModule());
+      io.network = network;
 
       const cloneDir = `/clone-${Date.now()}`;
       const cloneHostDir = join(guestRoot, cloneDir.slice(1));
@@ -428,7 +431,7 @@ describe.skipIf(!hasGit || !hasGitRemoteHttp || !gitHttpBackend)(
       { timeout: 90_000 },
       async () => {
         const backend = new TlsNetworkBackend();
-        await backend.init();
+        await backend.init(await kernelNetGatewayModule());
 
         // Route the MITM's outbound fetch() for the alias host to the local
         // smart-HTTP server; everything else falls through to real fetch.

@@ -1,14 +1,17 @@
 //! Build a wasm32 module that runs on a private memory of its own, check it,
-//! and hand its path to the kernel, which embeds it. The kernel carries two:
+//! and hand its path to the kernel, which embeds it. The kernel carries three:
 //! the fork resume generator (`crates/fork-resume`, binary
-//! `fork-resume-module`; `kernel_fork_resume_module32_*`) and the retirement
+//! `fork-resume-module`; `kernel_fork_resume_module32_*`), the retirement
 //! checks rewriter (`crates/retirement-checks`, binary
-//! `retirement-checks-module`; `kernel_retirement_checks_module32_*`).
+//! `retirement-checks-module`; `kernel_retirement_checks_module32_*`) and the
+//! network gateway (`crates/kandelo-net`, binary `kandelo-net-module`;
+//! `kernel_net_gateway_module32_*`).
 //!
 //! WHY THE KERNEL CARRIES THEM: the generator reads the resume maps that this
 //! tree's fork instrumenter writes and emits modules that this tree's hosts
-//! link, and the rewriter's checks read the word this tree's hosts write, so
-//! each must match them. Every host that has a kernel then has the right
+//! link, the rewriter's checks read the word this tree's hosts write, and the
+//! gateway calls the imports this tree's hosts give it, so each must match
+//! them. Every host that has a kernel then has the right
 //! module with no separate artifact to resolve, stage or package, as for the
 //! syscall submit module (build/syscall_submit.rs).
 //!
@@ -20,7 +23,7 @@
 //! exports.
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use wasm_posix_shared::{abi, retirement::module as rewriter};
+use wasm_posix_shared::{abi, net_gateway as gateway, retirement::module as rewriter};
 use wasmparser::{CompositeInnerType, ExternalKind, FuncType, Parser, Payload, TypeRef, ValType};
 
 /// A module to build, and its declared interface. All functions take and
@@ -66,6 +69,17 @@ pub const RETIREMENT_CHECKS: Module = Module {
     pages: (rewriter::INITIAL_PAGES, rewriter::MAX_PAGES),
     functions: &[(rewriter::IMPORT_READ, 3), (rewriter::IMPORT_WRITE, 2)],
     exports: &rewriter::EXPORTS,
+};
+
+pub const NET_GATEWAY: Module = Module {
+    package: "kandelo-net",
+    inputs: &["crates/program-abi/src", "crates/shared/src"],
+    optimize: "s",
+    import_module: gateway::IMPORT_MODULE,
+    memory: gateway::IMPORT_MEMORY,
+    pages: (gateway::INITIAL_PAGES, gateway::MAX_PAGES),
+    functions: &gateway::IMPORTS,
+    exports: &gateway::EXPORTS,
 };
 
 pub fn build(workspace: &Path, out_dir: &Path, module: &Module) -> PathBuf {

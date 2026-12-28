@@ -521,27 +521,9 @@ describe("BrowserKernel", () => {
       allowedRequestHeaderNames: ["Accept", "content-type", "Accept"],
       allowAnonymousGetHeaderOmission: true,
     });
-    expect(Object.isFrozen(init.config.corsProxy)).toBe(true);
-    expect(
-      Object.isFrozen(init.config.corsProxy.allowedRequestHeaderNames),
-    ).toBe(true);
 
     w.simulateMessage({ type: "ready" });
     await initPromise;
-  });
-
-  it("rejects a malformed CORS proxy configuration before starting a worker", async () => {
-    const BrowserKernel = await loadBrowserKernel();
-
-    expect(() => new BrowserKernel({
-      corsProxy: {
-        url: "file:///tmp/not-a-proxy",
-        allowedRequestHeaderNames: ["accept"],
-        allowAnonymousGetHeaderOmission: true,
-      },
-    })).toThrow("browser CORS proxy URL must be an HTTP(S) URL");
-
-    expect(MockWorker.instances).toHaveLength(0);
   });
 
   it("boot() spawns a worker, sends init, and resolves on `ready`", async () => {

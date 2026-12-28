@@ -1,4 +1,5 @@
-import { BrowserCorsProxy } from "../../../../../host/src/networking/browser-cors-proxy";
+import { fetchWithProxySession } from "../../../../../host/src/networking/cors-proxy-session";
+import { corsProxyFetchUrl } from "../../../../../host/src/networking/cors-proxy-url";
 import { resolveBrowserCorsProxyConfig } from "../../../lib/browser-cors-proxy";
 import { bucket } from "../../../lib/usage-stats";
 import { countUsage } from "./usage-events";
@@ -57,17 +58,17 @@ export function activityRequiresHost(manifest: PackageSessions, type: SessionOff
 
 /** Reuse the host's configured transport when a release download needs CORS. */
 export async function fetchActivityDependency(source: { url: string; size: number; sha256: string }, signal: AbortSignal) {
-  const proxy = new BrowserCorsProxy(resolveBrowserCorsProxyConfig({
+  const proxy = resolveBrowserCorsProxyConfig({
     configuredUrl: import.meta.env.VITE_CORS_PROXY_URL,
     development: import.meta.env.DEV,
     baseUrl: import.meta.env.BASE_URL,
     pageUrl: window.location.href,
-  }));
+  });
   const transport: typeof fetch = async (url, init) => {
     try { return await fetch(url, init); }
     catch (error) {
       if (signal.aborted) throw error;
-      return proxy.fetch({ method: "GET", headers: [], targetUrl: String(url) }, (target, options) => fetch(target, { ...options, signal, credentials: "omit", referrerPolicy: "no-referrer" }));
+      return fetchWithProxySession(corsProxyFetchUrl(proxy.url, String(url)), { method: "GET" }, (target, options) => fetch(target, { ...options, signal, credentials: "omit", referrerPolicy: "no-referrer" }));
     }
   };
   return fetchDependency(source, signal, transport);

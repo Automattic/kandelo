@@ -1,9 +1,6 @@
-import {
-  type BrowserCorsProxyConfig,
-  validateBrowserCorsProxyConfig,
-} from "../../../host/src/networking/browser-cors-proxy";
+import type { BrowserCorsProxyConfig } from "../../../host/src/networking/web-gateway";
 
-const defaultConfig = validateBrowserCorsProxyConfig({
+export const DEFAULT_BROWSER_CORS_PROXY_CONFIG: BrowserCorsProxyConfig = Object.freeze({
   url: "https://wordpress-playground-cors-proxy.net/?",
   // WHY range: forwarding it is what makes a byte-range read possible at
   // all. It is relayed opaquely; nothing here parses it. A relay that still
@@ -12,21 +9,21 @@ const defaultConfig = validateBrowserCorsProxyConfig({
   // WHY NOT if-range: the Playground proxy's preflight does not allow it, and
   // If-Range is never CORS-safelisted, so listing it here would make every
   // request that carries it fail preflight. Unlisted, it is never sent;
-  // BrowserCorsProxy.fetch() and the service worker apply its semantics to
-  // the answer instead (RFC 9110 section 13.1.5).
-  allowedRequestHeaderNames: [
+  // the network gateway and the service worker apply its semantics to the
+  // answer instead (RFC 9110 section 13.1.5).
+  allowedRequestHeaderNames: Object.freeze([
     "accept",
     "content-type",
     "git-protocol",
     "range",
     "wp_blog",
     "wp_install",
-  ],
+  ]),
   allowAnonymousGetHeaderOmission: true,
   // WORKAROUND: WP Cloud, which hosts the Playground CORS proxy, strips the
   // Range header before the request reaches the proxy's PHP, so ranges are
   // also sent as X-Cors-Proxy-Range (see
-  // BrowserCorsProxyConfig.rangeRequestHeaderAlias). Remove this line, and
+  // `Config::range_alias` in crates/kandelo-net/src/proxy.rs). Remove this line, and
   // the workaround it enables, as soon as WP Cloud relays Range headers to
   // PHP.
   // TECHNICAL DEBT: the alias is not a CORS-safelisted header, so ranged
@@ -35,11 +32,6 @@ const defaultConfig = validateBrowserCorsProxyConfig({
   // docs/future-improvements.md.
   rangeRequestHeaderAlias: "x-cors-proxy-range",
 });
-if (defaultConfig === undefined) {
-  throw new Error("default browser CORS proxy configuration is missing");
-}
-
-export const DEFAULT_BROWSER_CORS_PROXY_CONFIG = defaultConfig;
 
 interface BrowserCorsProxyEnvironment {
   configuredUrl?: string;
@@ -71,8 +63,5 @@ export function resolveBrowserCorsProxyConfig(
     url = new URL(`${baseUrl}__kandelo_cors_proxy?url=`, environment.pageUrl)
       .href;
   }
-  return validateBrowserCorsProxyConfig({
-    ...DEFAULT_BROWSER_CORS_PROXY_CONFIG,
-    url,
-  })!;
+  return Object.freeze({ ...DEFAULT_BROWSER_CORS_PROXY_CONFIG, url });
 }

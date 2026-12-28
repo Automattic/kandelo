@@ -1,0 +1,1 @@
+**In the browser, `curl -I` no longer reports a length of 0.** Answers without a body claimed `Content-Length: 0`, whatever the real size was. They now leave the length out, because the browser does not know it. Programs that send several plain HTTP requests at once get every answer, in order.

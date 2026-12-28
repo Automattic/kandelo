@@ -2,11 +2,14 @@
 
 import type { LinuxService } from "./broker";
 import type { LinuxOptions } from "./engine";
-import type { TlsNetworkBackendOptions } from "../networking/tls-network-backend";
+import type { WebGatewayOptions } from "../networking/web-gateway";
 import { LINUX_HTTP_SERVICE_PORT, LINUX_SERVICE_ADDRESS, LINUX_SERVICE_PORT } from "./protocol";
 import { controls, ownControl } from "./worker-control";
 
-type LinuxWorkerNetwork = Pick<TlsNetworkBackendOptions, "corsProxy" | "dnsAliases">;
+interface LinuxWorkerNetwork extends Pick<WebGatewayOptions, "corsProxy" | "dnsAliases"> {
+  /** crates/kandelo-net, compiled. */
+  gateway: WebAssembly.Module;
+}
 
 export interface LinuxWorkerInit {
   options: LinuxOptions;

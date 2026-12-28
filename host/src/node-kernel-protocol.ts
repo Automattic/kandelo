@@ -59,6 +59,7 @@ export type {
   RemoteNetworkJoinMessage,
   RemoteNetworkLeaveMessage,
   HostTcpServiceAddMessage,
+  NetGatewayModuleMessage,
 } from "./kernel-protocol-shared";
 import type {
   SignalProcessMessage,
@@ -108,6 +109,7 @@ import type {
   RemoteNetworkJoinMessage,
   RemoteNetworkLeaveMessage,
   HostTcpServiceAddMessage,
+  NetGatewayModuleMessage,
 } from "./kernel-protocol-shared";
 
 /**
@@ -356,6 +358,7 @@ export type MainToKernelMessage =
   | RemoteNetworkJoinMessage
   | RemoteNetworkLeaveMessage
   | HostTcpServiceAddMessage
+  | NetGatewayModuleMessage
   | SpawnMessage
   | AppendStdinDataMessage
   | SetStdinDataMessage

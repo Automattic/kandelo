@@ -1,6 +1,7 @@
 import { expect, it, vi } from "vitest";
 import type { FileAgent } from "../src/linux/file-agent";
 import { LinuxHttpEgress } from "../src/linux/http-egress";
+import { kernelNetGatewayModule } from "./support/syscall-submit-module";
 import type { HostTcpConnection } from "../src/networking/host-tcp-service";
 
 function connection(peer: HostTcpConnection["peer"]) {
@@ -28,7 +29,7 @@ function connection(peer: HostTcpConnection["peer"]) {
 }
 
 it("matches the one-use HTTP grant to the Kandelo agent's kernel identity", async () => {
-  const egress = new LinuxHttpEgress();
+  const egress = new LinuxHttpEgress(await kernelNetGatewayModule());
   const agentPeer = { pid: 123, uid: 1000, gid: 1000 };
   const held = Promise.withResolvers<Uint8Array>();
   const agent = { request: () => held.promise } as unknown as FileAgent;

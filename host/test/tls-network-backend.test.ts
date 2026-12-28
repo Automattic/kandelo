@@ -1,7 +1,8 @@
 import { afterEach, describe, it, expect, vi } from "vitest";
 import { EagainError } from "../src/networking/eagain-error";
-import { TlsNetworkBackend, type TlsMitmConnection } from "../src/networking/tls-network-backend";
-import { NET_READINESS } from "../src/generated/abi";
+import { TlsNetworkBackend, type TlsMitmConnection, type TlsNetworkBackendOptions } from "../src/networking/tls-network-backend";
+import { ERRNO, NET_READINESS } from "../src/generated/abi";
+import { kernelNetGatewayModule } from "./support/syscall-submit-module";
 
 // These tests observe the guest's header occurrences as the backends project
 // them: each append, in order and case, which no merged Headers object can
@@ -12,6 +13,12 @@ vi.mock("../src/networking/cors-proxy-session", () => ({
   fetchWithProxySession: (url: string, init: RequestInit, send: (url: string, init: RequestInit) => Promise<Response>) =>
     send(url, init),
 }));
+
+async function open(options?: TlsNetworkBackendOptions): Promise<TlsNetworkBackend> {
+  const backend = new TlsNetworkBackend(options);
+  await backend.init(await kernelNetGatewayModule());
+  return backend;
+}
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -193,7 +200,7 @@ async function waitForReadable(
 it("waits for the full LF-delimited request body", async () => {
   const fetchMock = vi.fn().mockResolvedValue(new Response("legacy request"));
   vi.stubGlobal("fetch", fetchMock);
-  const backend = new TlsNetworkBackend();
+  const backend = await open();
   backend.connect(1, backend.getaddrinfo("example.test"), 80);
   try {
     backend.send(
@@ -216,17 +223,17 @@ it("waits for the full LF-delimited request body", async () => {
   }
 });
 
-it("rejects mixed request-head line endings before dispatching a Fetch request", () => {
+it("rejects mixed request-head line endings before dispatching a Fetch request", async () => {
   const fetchMock = vi.fn();
   vi.stubGlobal("fetch", fetchMock);
-  const backend = new TlsNetworkBackend();
+  const backend = await open();
   backend.connect(1, backend.getaddrinfo("example.test"), 80);
   try {
     expect(() => backend.send(
       1,
       encoder.encode("GET /legacy HTTP/1.0\nHost: example.test\r\n\n"),
       0,
-    )).toThrow("Invalid HTTP request line ending");
+    )).toThrow(expect.objectContaining({ errno: ERRNO.EPROTO }));
     expect(fetchMock).not.toHaveBeenCalled();
   } finally {
     backend.close(1);
@@ -239,8 +246,8 @@ describe("TlsNetworkBackend on a cleartext port", () => {
   });
 
   describe("getaddrinfo", () => {
-    it("returns a 4-byte address for DNS names that can be deferred to fetch", () => {
-      const backend = new TlsNetworkBackend();
+    it("returns a 4-byte address for DNS names that can be deferred to fetch", async () => {
+      const backend = await open();
       const addr = backend.getaddrinfo("example.com");
       expect(addr.length).toBe(4);
       // 198.18.0.0/15: never routed on the internet, and clear of a
@@ -249,15 +256,15 @@ describe("TlsNetworkBackend on a cleartext port", () => {
       expect(addr[1] & 0xfe).toBe(18);
     });
 
-    it("never gives two names the same address", () => {
-      const backend = new TlsNetworkBackend();
+    it("never gives two names the same address", async () => {
+      const backend = await open();
       const seen = new Set<string>();
       for (let i = 0; i < 2000; i++) seen.add(Array.from(backend.getaddrinfo(`host-${i}.example`)).join("."));
       expect(seen.size).toBe(2000);
     });
 
-    it("returns deterministic results for same hostname", () => {
-      const backend = new TlsNetworkBackend();
+    it("returns deterministic results for same hostname", async () => {
+      const backend = await open();
       const addr1 = backend.getaddrinfo("example.com");
       const addr2 = backend.getaddrinfo("example.com");
       expect(addr1).toEqual(addr2);
@@ -265,8 +272,8 @@ describe("TlsNetworkBackend on a cleartext port", () => {
   });
 
   describe("connect", () => {
-    it("succeeds for port 80", () => {
-      const backend = new TlsNetworkBackend();
+    it("succeeds for port 80", async () => {
+      const backend = await open();
       expect(() => {
         backend.connect(1, new Uint8Array([93, 184, 216, 34]), 80);
       }).not.toThrow();
@@ -274,8 +281,27 @@ describe("TlsNetworkBackend on a cleartext port", () => {
   });
 
   describe("close", () => {
-    it("cleans up connection state", () => {
-      const backend = new TlsNetworkBackend();
+    it("still makes the request of a program that closes at once, unless it resets", async () => {
+      const made: string[] = [];
+      const signals: AbortSignal[] = [];
+      vi.stubGlobal("fetch", (url: string, init: RequestInit) => {
+        made.push(`${init.method} ${url} ${decoder.decode(init.body as Uint8Array)}`);
+        signals.push(init.signal!);
+        return new Promise(() => {});
+      });
+      const backend = await open();
+      for (const reset of [false, true]) {
+        backend.connect(1, new Uint8Array([93, 184, 216, 34]), 80);
+        backend.send(1, encoder.encode("POST /log HTTP/1.1\r\nHost: h\r\nContent-Length: 2\r\n\r\nhi"), 0);
+        backend.close(1, reset);
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      expect(made).toEqual(["POST http://h/log hi"]);
+      expect(signals[0]!.aborted).toBe(false);
+    });
+
+    it("cleans up connection state", async () => {
+      const backend = await open();
       backend.connect(1, new Uint8Array([93, 184, 216, 34]), 80);
       backend.close(1);
       expect(() => backend.recv(1, 100, 0)).toThrow();
@@ -283,16 +309,16 @@ describe("TlsNetworkBackend on a cleartext port", () => {
   });
 
   describe("recv without send", () => {
-    it("throws EAGAIN when no fetch has completed", () => {
-      const backend = new TlsNetworkBackend();
+    it("throws EAGAIN when no fetch has completed", async () => {
+      const backend = await open();
       backend.connect(1, new Uint8Array([93, 184, 216, 34]), 80);
       expect(() => backend.recv(1, 100, 0)).toThrow(EagainError);
     });
   });
 
   describe("readiness", () => {
-    it("reports facts only — a fresh connection accepts a write and has nothing to read", () => {
-      const backend = new TlsNetworkBackend();
+    it("reports facts only — a fresh connection accepts a write and has nothing to read", async () => {
+      const backend = await open();
       backend.connect(1, new Uint8Array([93, 184, 216, 34]), 80);
       // No `events` argument exists to echo back: this backend can no longer
       // claim readiness the caller merely asked about. It reports that the
@@ -307,7 +333,7 @@ describe("TlsNetworkBackend on a cleartext port", () => {
       // used to report POLLHUP here, alongside an unconditional POLLOUT —
       // a pair POSIX calls mutually exclusive.
       vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("hi")));
-      const backend = new TlsNetworkBackend();
+      const backend = await open();
       const addr = backend.getaddrinfo("example.com");
       backend.connect(1, addr, 80);
       backend.send(
@@ -329,7 +355,7 @@ describe("TlsNetworkBackend on a cleartext port", () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response("ok"));
     installRecordingHeaders();
     vi.stubGlobal("fetch", fetchMock);
-    const backend = new TlsNetworkBackend();
+    const backend = await open();
     const addr = backend.getaddrinfo("example.com");
     backend.connect(1, addr, 80);
 
@@ -353,37 +379,37 @@ describe("TlsNetworkBackend on a cleartext port", () => {
 
 describe("TlsNetworkBackend HTTP proxy path", () => {
   describe("getaddrinfo", () => {
-    it("returns numeric IPv4 literals without synthesizing a DNS address", () => {
-      const backend = new TlsNetworkBackend();
+    it("returns numeric IPv4 literals without synthesizing a DNS address", async () => {
+      const backend = await open();
       expect(Array.from(backend.getaddrinfo("2130706433"))).toEqual([127, 0, 0, 1]);
       expect(Array.from(backend.getaddrinfo("127.1"))).toEqual([127, 0, 0, 1]);
       expect(Array.from(backend.getaddrinfo("127.1.1"))).toEqual([127, 1, 0, 1]);
       expect(Array.from(backend.getaddrinfo("127.0.0.1"))).toEqual([127, 0, 0, 1]);
     });
 
-    it("rejects malformed numeric IPv4 literals", () => {
-      const backend = new TlsNetworkBackend();
+    it("rejects malformed numeric IPv4 literals", async () => {
+      const backend = await open();
       expect(() => backend.getaddrinfo("4294967296")).toThrow("ENOENT");
       expect(() => backend.getaddrinfo("1..2")).toThrow("ENOENT");
       expect(() => backend.getaddrinfo("9999.9999.9999.9999")).toThrow("ENOENT");
       expect(() => backend.getaddrinfo("1.2.3.256")).toThrow("ENOENT");
     });
 
-    it("rejects syntactically invalid DNS names", () => {
-      const backend = new TlsNetworkBackend();
+    it("rejects syntactically invalid DNS names", async () => {
+      const backend = await open();
       expect(backend.getaddrinfo("example.com.")).toHaveLength(4);
       expect(() => backend.getaddrinfo(".toto.toto.toto")).toThrow("ENOENT");
       expect(() => backend.getaddrinfo(`www.${"x".repeat(100)}.com`)).toThrow("ENOENT");
     });
 
-    it("rejects special-use invalid but permits potentially resolvable unqualified names", () => {
-      const backend = new TlsNetworkBackend();
+    it("rejects special-use invalid but permits potentially resolvable unqualified names", async () => {
+      const backend = await open();
       expect(backend.getaddrinfo("dummy-host-name").length).toBe(4);
       expect(() => backend.getaddrinfo("totes.invalid")).toThrow("ENOENT");
     });
 
-    it("allows explicitly aliased unqualified names", () => {
-      const backend = new TlsNetworkBackend({
+    it("allows explicitly aliased unqualified names", async () => {
+      const backend = await open({
         dnsAliases: { registry: "https://registry.npmjs.org" },
       });
       expect(backend.getaddrinfo("registry").length).toBe(4);
@@ -400,7 +426,7 @@ describe("TlsNetworkBackend HTTP proxy path", () => {
       .mockReturnValueOnce(secondResponse);
     vi.stubGlobal("fetch", fetchMock);
 
-    const backend = new TlsNetworkBackend();
+    const backend = await open();
     const addr = backend.getaddrinfo("example.com");
     backend.connect(1, addr, 80);
 
@@ -427,7 +453,7 @@ describe("TlsNetworkBackend HTTP proxy path", () => {
       },
     })));
 
-    const backend = new TlsNetworkBackend();
+    const backend = await open();
     const addr = backend.getaddrinfo("example.com");
     backend.connect(1, addr, 80);
 
@@ -449,7 +475,7 @@ describe("TlsNetworkBackend HTTP proxy path", () => {
       headers: { "content-type": "application/zip" },
     })));
 
-    const backend = new TlsNetworkBackend();
+    const backend = await open();
     backend.connect(1, backend.getaddrinfo("example.com"), 80);
     sendGet(backend, 1, "/big.zip");
 
@@ -474,7 +500,7 @@ describe("TlsNetworkBackend HTTP proxy path", () => {
     vi.stubGlobal("fetch", vi.fn().mockImplementation(() =>
       Promise.resolve(new Response("legacy", { headers: { "content-type": "text/plain" } }))));
 
-    const backend = new TlsNetworkBackend();
+    const backend = await open();
     backend.connect(1, backend.getaddrinfo("example.com"), 80);
     backend.send(1, encoder.encode("GET /old HTTP/1.0\r\nHost: example.com\r\n\r\n"), 0);
     const response = await recvResponse(backend, 1);
@@ -487,7 +513,7 @@ describe("TlsNetworkBackend HTTP proxy path", () => {
     const body = controlledBody();
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(body.stream)));
 
-    const backend = new TlsNetworkBackend();
+    const backend = await open();
     backend.connect(1, backend.getaddrinfo("example.com"), 80);
     sendGet(backend, 1, "/flaky");
     body.push("partial");
@@ -509,7 +535,7 @@ describe("TlsNetworkBackend HTTP proxy path", () => {
           throw err;
         }
       }
-    }).rejects.toThrow("network reset");
+    }).rejects.toMatchObject({ errno: ERRNO.EIO });
     expect(seen).not.toContain(CHUNKED_END);
   });
 
@@ -519,7 +545,7 @@ describe("TlsNetworkBackend HTTP proxy path", () => {
     );
     vi.stubGlobal("fetch", fetchMock);
     const proxyPrefix = "https://kandelo.test/proxy?url=";
-    const backend = new TlsNetworkBackend({
+    const backend = await open({
       corsProxy: {
         url: proxyPrefix,
         allowedRequestHeaderNames: [],
@@ -547,7 +573,7 @@ describe("TlsNetworkBackend HTTP proxy path", () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response("direct"));
     installRecordingHeaders();
     vi.stubGlobal("fetch", fetchMock);
-    const backend = new TlsNetworkBackend();
+    const backend = await open();
     backend.connect(1, backend.getaddrinfo("example.com"), 80);
 
     backend.send(1, encoder.encode(
@@ -566,7 +592,7 @@ describe("TlsNetworkBackend HTTP proxy path", () => {
 
   it("honors MSG_PEEK without consuming HTTP response bytes", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response("peek-body")));
-    const backend = new TlsNetworkBackend();
+    const backend = await open();
     const addr = backend.getaddrinfo("example.com");
     backend.connect(1, addr, 80);
 
@@ -593,7 +619,7 @@ describe("TlsNetworkBackend HTTP proxy path", () => {
     const onCorsProxyDiagnostic = vi.fn();
     installRecordingHeaders();
     vi.stubGlobal("fetch", fetchMock);
-    const backend = new TlsNetworkBackend({
+    const backend = await open({
       corsProxy: {
         url: "https://proxy.example/?",
         allowedRequestHeaderNames: ["X-Allowed"],
@@ -630,7 +656,7 @@ describe("TlsNetworkBackend HTTP proxy path", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(packument, {
       headers: { "content-type": "application/json" },
     })));
-    const backend = new TlsNetworkBackend({
+    const backend = await open({
       dnsAliases: { registry: "https://registry.npmjs.org" },
     });
     backend.connect(1, backend.getaddrinfo("registry"), 80);
@@ -642,7 +668,7 @@ describe("TlsNetworkBackend HTTP proxy path", () => {
   it("routes an explicit alias without relying on an npm sentinel hostname", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response("alias"));
     vi.stubGlobal("fetch", fetchMock);
-    const backend = new TlsNetworkBackend({
+    const backend = await open({
       dnsAliases: { registry: "https://registry.npmjs.org" },
     });
     backend.connect(1, backend.getaddrinfo("registry"), 80);
@@ -655,7 +681,7 @@ describe("TlsNetworkBackend HTTP proxy path", () => {
   it("does not give an unconfigured proxy.local host an implicit registry alias", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response("generic"));
     vi.stubGlobal("fetch", fetchMock);
-    const backend = new TlsNetworkBackend({ dnsAliases: {} });
+    const backend = await open({ dnsAliases: {} });
     backend.connect(1, backend.getaddrinfo("proxy.local"), 80);
     sendGet(backend, 1, "/generic", "proxy.local");
     await recvWhenReady(backend, 1);
@@ -666,7 +692,9 @@ describe("TlsNetworkBackend HTTP proxy path", () => {
   it("reports proxy rejection to plain HTTP guests without attempting Fetch", async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response("must not run"));
     vi.stubGlobal("fetch", fetchMock);
-    const backend = new TlsNetworkBackend({
+    const onCorsProxyDiagnostic = vi.fn();
+    const backend = await open({
+      onCorsProxyDiagnostic,
       corsProxy: {
         url: "https://proxy.example/?",
         allowedRequestHeaderNames: [],
@@ -678,7 +706,8 @@ describe("TlsNetworkBackend HTTP proxy path", () => {
       "POST /reject HTTP/1.1\r\nHost: example.com\r\nX-Blocked: value\r\nContent-Length: 0\r\n\r\n",
     ), 0);
 
-    await expect(recvWhenReady(backend, 1)).rejects.toThrow("cannot relay POST request");
+    await expect(recvWhenReady(backend, 1)).rejects.toMatchObject({ errno: ERRNO.EIO });
+    expect(onCorsProxyDiagnostic).toHaveBeenCalledWith(expect.stringContaining("cannot relay POST request"));
     expect(fetchMock).not.toHaveBeenCalled();
   });
 });
@@ -694,10 +723,9 @@ describe("TlsNetworkBackend TLS MITM path", () => {
     );
 
     let tls!: LoopbackMitmTls;
-    const backend = new TlsNetworkBackend({
+    const backend = await open({
       createTlsConnection: () => (tls = new LoopbackMitmTls()),
     });
-    await backend.init();
 
     const addr = backend.getaddrinfo("example.com");
     backend.connect(1, addr, 443);
@@ -722,10 +750,9 @@ describe("TlsNetworkBackend TLS MITM path", () => {
     const body = controlledBody();
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(body.stream)));
     let tls!: LoopbackMitmTls;
-    const backend = new TlsNetworkBackend({
+    const backend = await open({
       createTlsConnection: () => (tls = new LoopbackMitmTls()),
     });
-    await backend.init();
     backend.connect(1, backend.getaddrinfo("example.com"), 443);
     await tls.serverEnd.upstream.writable
       .getWriter()
@@ -750,9 +777,8 @@ describe("TlsNetworkBackend TLS MITM path", () => {
       const tls = new LoopbackMitmTls();
       const downstream = new TransformStream<Uint8Array, Uint8Array>();
       tls.clientEnd.downstream = downstream;
-      const backend = new TlsNetworkBackend({ createTlsConnection: () => tls });
-      await backend.init();
-      backend.connect(1, backend.getaddrinfo("example.com"), 443);
+      const backend = await open({ createTlsConnection: () => tls });
+        backend.connect(1, backend.getaddrinfo("example.com"), 443);
       const writer = downstream.writable.getWriter();
       const recordBytes = 16 * 1024;
       const recordCount = 40;
@@ -807,10 +833,9 @@ describe("TlsNetworkBackend TLS MITM path", () => {
     const body = controlledBody();
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(body.stream)));
     let tls!: LoopbackMitmTls;
-    const backend = new TlsNetworkBackend({
+    const backend = await open({
       createTlsConnection: () => (tls = new LoopbackMitmTls()),
     });
-    await backend.init();
     backend.connect(1, backend.getaddrinfo("example.com"), 443);
     await tls.serverEnd.upstream.writable
       .getWriter()
@@ -838,7 +863,7 @@ describe("TlsNetworkBackend TLS MITM path", () => {
     vi.stubGlobal("fetch", fetchMock);
     const proxyPrefix = "https://kandelo.test/proxy?";
     let tls!: LoopbackMitmTls;
-    const backend = new TlsNetworkBackend({
+    const backend = await open({
       corsProxy: {
         url: proxyPrefix,
         allowedRequestHeaderNames: [],
@@ -846,7 +871,6 @@ describe("TlsNetworkBackend TLS MITM path", () => {
       },
       createTlsConnection: () => (tls = new LoopbackMitmTls()),
     });
-    await backend.init();
 
     const addr = backend.getaddrinfo("example.com");
     backend.connect(2, addr, 443);
@@ -866,10 +890,9 @@ describe("TlsNetworkBackend TLS MITM path", () => {
     installRecordingHeaders();
     vi.stubGlobal("fetch", fetchMock);
     let tls!: LoopbackMitmTls;
-    const backend = new TlsNetworkBackend({
+    const backend = await open({
       createTlsConnection: () => (tls = new LoopbackMitmTls()),
     });
-    await backend.init();
 
     backend.connect(3, backend.getaddrinfo("example.com"), 443);
     await tls.serverEnd.upstream.writable.getWriter().write(encoder.encode(
@@ -891,7 +914,7 @@ describe("TlsNetworkBackend TLS MITM path", () => {
     installRecordingHeaders();
     vi.stubGlobal("fetch", fetchMock);
     let tls!: LoopbackMitmTls;
-    const backend = new TlsNetworkBackend({
+    const backend = await open({
       corsProxy: {
         url: "https://proxy.example/?",
         allowedRequestHeaderNames: ["X-Allowed"],
@@ -899,7 +922,6 @@ describe("TlsNetworkBackend TLS MITM path", () => {
       },
       createTlsConnection: () => (tls = new LoopbackMitmTls()),
     });
-    await backend.init();
 
     backend.connect(3, backend.getaddrinfo("example.com"), 443);
     await tls.serverEnd.upstream.writable.getWriter().write(encoder.encode(
