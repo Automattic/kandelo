@@ -751,6 +751,13 @@ pub fn preflight_close(handle: i64) -> Result<(), Errno> {
     drain(handle, false)
 }
 
+/// A stream may have room now, or has failed. Its own waiters listen to its
+/// token. An epoll that watches it does not know that token.
+fn note_changed(owner: usize) {
+    crate::wakeup::push(wake_token(owner), crate::wakeup::WAKE_WRITABLE);
+    crate::wait_park::note_readiness();
+}
+
 /// Account audio-clock progress: update every stream's played position,
 /// wake the descriptors whose state changed, and advance the mix.
 pub fn reconcile() -> i32 {
@@ -776,7 +783,7 @@ fn reconcile_and(mix: bool) -> i32 {
         for (i, v) in mixer.voices() {
             if changed & (1 << i) != 0 || (advanced && v.state == VoiceState::Draining) {
                 if let Some(owner) = v.owner {
-                    crate::wakeup::push(wake_token(owner), crate::wakeup::WAKE_WRITABLE);
+                    note_changed(owner);
                 }
             }
         }
@@ -785,7 +792,7 @@ fn reconcile_and(mix: bool) -> i32 {
             // blocked writers and drains observe EIO.
             for (_, v) in mixer.voices() {
                 if let Some(owner) = v.owner {
-                    crate::wakeup::push(wake_token(owner), crate::wakeup::WAKE_WRITABLE);
+                    note_changed(owner);
                 }
             }
             publish_discard(producer());
@@ -1682,6 +1689,43 @@ mod tests {
         let fresh = open_stream().unwrap();
         assert!(with_mixer(|m| m.voices().all(|(_, v)| v.owner.is_some())));
         rollback_open(fresh);
+    }
+
+    #[test]
+    fn whoever_waits_for_room_hears_of_a_moved_clock_and_of_a_reset() {
+        use crate::wait_park::{self, Parks};
+        use crate::wait_queue::{WaitKind, WakeSource};
+        let (_guard, handle) = fresh();
+        let token = WakeSource::Pipe(wake_token_for_handle(handle).unwrap());
+        wait_park::with(|parks| {
+            *parks = Parks::new();
+            let sources = vec![token, WakeSource::Readiness];
+            parks.park(2, 2, WaitKind::Poll, sources, None, wait_park::Resume::Suspend).unwrap();
+        });
+        // An epoll does not know the stream's token.
+        let told = || {
+            let dirty = wait_park::with(|parks| parks.take_dirty_sources());
+            (dirty.contains(&token), dirty.contains(&WakeSource::Readiness))
+        };
+        write(handle, &[1; 4096], false).unwrap();
+        told();
+        clock_update(32);
+        assert_eq!(told(), (true, true));
+        assert_eq!(told(), (false, false));
+        reset_stream(handle).unwrap();
+        assert_eq!(told(), (true, true));
+
+        // A reset frees room even if the clock does not move for it, because
+        // another stream plays.
+        let other = open_stream().unwrap();
+        write(other, &[1; 4096], false).unwrap();
+        write(handle, &[1; 4096], false).unwrap();
+        told();
+        reset_stream(handle).unwrap();
+        assert_eq!(told(), (true, true));
+        wait_park::with(|parks| *parks = Parks::new());
+        release(other);
+        release(handle);
     }
 
     #[test]

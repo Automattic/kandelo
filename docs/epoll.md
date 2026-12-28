@@ -27,11 +27,14 @@ clarifies exclusive callback selection and the four-edge nesting limit.
 | obsolete `epoll_ctl_old` / `epoll_wait_old` | not exposed by either SDK target | absent | absent |
 
 The kernel owns the epoll park and its monotonic deadline. An indexed
-notification that reaches a sleeping instance triggers a readiness check. The
-kernel also requests a bounded fallback probe through its normal wait timer
-for providers that require sampling. A timerfd expiry is accounted before the
-kernel rechecks ready events. An empty set can sleep and observe a concurrent
-registration.
+notification that reaches a sleeping instance triggers a readiness check. An
+instance that watches something without an indexed notification of its own is
+also checked when anything of that sort changes
+(`WakeSource::Readiness`): a timer, a signal, a datagram queue, a device. A
+timerfd expiry is accounted before the kernel rechecks ready events. An empty
+set can sleep and observe a concurrent registration. No timer looks again, so
+an idle machine stays idle while a program waits on an epoll. A descriptor
+whose changes nobody reports is therefore a fault of whoever owns it.
 
 ## Behavior matrix
 
@@ -135,7 +138,8 @@ does not manufacture object-specific notifications where a producer lacks them.
 
 The kernel rechecks parked epoll calls when an indexed notification reaches
 an instance with a waiter, including nested, sibling-only, and empty-set
-waits. The `kernel_epoll_wake_indices` export remains available for
+waits, and decides anew what the call waits for each time it goes on waiting
+(`epoll::wake_sources`). The `kernel_epoll_wake_indices` export remains available for
 introspection. Host adapters also deliver deadlines through the existing
 kernel wait timer.
 
@@ -175,15 +179,15 @@ host realms.
 
 | Provider | Candidate source and remaining observation |
 |---|---|
-| Pipes and pipe-backed streams | Read/write/close/shutdown mutations notify directional kernel pipe sources; current backing state is rechecked. Host-delegated pipes retain sampling and strict probes decline unsupported authority. |
+| Pipes and pipe-backed streams | Read/write/close/shutdown mutations notify directional kernel pipe sources; current backing state is rechecked. The standard output streams a host captures are always ready, so nothing has to report them. |
 | Listeners | Accept-queue mutations notify the shared accept token; connection/source changes also refresh description subscriptions. |
 | Datagrams | Arrival/association/shutdown notify description state; receiver dequeue and final close notify capacity subscribers. Process-local queues and cross-process capacity identity remain existing gaps; these sockets retain sampling. |
-| Host transports | Per-direction notification generations are sampled only for registered host transports; missing history is EOPNOTSUPP for edge/exclusive. |
+| Connections outside the machine | Each is a pair of kernel pipes, which notify as others do. The host says when a connection has changed, and the kernel then moves its data and settles a pending connect (`net_stream`). |
 | PTYs | Translated input, output and hangup notify the correct master/slave source. Existing coalesced PTY wakes also remain. |
 | Eventfd | Successful writes notify readable subscribers; successful reads notify writable subscribers. Counter state remains shared. |
 | Timerfd | Kernel deadline expiry notifies backing subscribers; timer clock/error sampling and exact absolute host-wait deadlines remain. |
 | Signalfd | Waiting-task queue generations/readiness are sampled; the descriptor alone does not define the signal recipient. |
-| Devices | Input, mouse, clipboard, kernel log, exchange, DRM/fence mutations use existing description/device notifications. Asynchronous device and PCM observations retain the sampler boundary. |
+| Devices | Input, mouse, clipboard, kernel log, exchange, DRM/fence mutations use existing description/device notifications. A PCM stream reports each time its clock moves, and when it is reset or fails. Every one of these reports also reaches the instances that wait without an indexed notification. |
 
 These paths share the same dedicated kernel-worker implementation on Node and
 browser. No retry interval was shortened and no new relay or backend was added.

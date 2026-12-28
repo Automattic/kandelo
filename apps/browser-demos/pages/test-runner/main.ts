@@ -478,7 +478,7 @@ async function init() {
       const exitCode = await Promise.race([
         kernel.spawn(wasmBytes, argv ?? ["test"], spawnOpts),
         new Promise<number>((_, reject) =>
-          setTimeout(() => reject(new Error("TIMEOUT")), timeoutMs),
+          setTimeout(() => reject(new Error(`TIMEOUT, last output: ${combined.slice(-400)}`)), timeoutMs),
         ),
       ]);
 

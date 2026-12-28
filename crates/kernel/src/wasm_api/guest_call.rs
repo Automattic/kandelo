@@ -5,8 +5,8 @@ use super::*;
 use crate::blocked_retry::result_needs_target;
 use crate::cpu_time::At;
 use crate::blocked_call::{Arguments, BlockedCall, Call, Wait, wait_of};
-use crate::wait_park::Resume;
-use crate::wait_queue::{WaitKind, WakeSource};
+use crate::wait_park::{Due, Resume};
+use crate::wait_queue::{WaitKind, WaiterId, WakeSource};
 
 /// Serve one request of thread `tid` of `pid`. The channel at `scratch_ptr`
 /// holds what the program wrote in its own: the number, the six argument words
@@ -217,13 +217,13 @@ fn park(pid: u32, tid: u32, call: Call) -> Result<Option<u64>, Errno> {
         let table = unsafe { &*PROCESS_TABLE.0.get() };
         // Gone if a signal ended the process in the attempt.
         let Some(proc) = table.get(pid).filter(|proc| proc.is_live_explicit_tid(tid)) else { return Ok(None) };
-        let Some(Wait { sources, probe, timeout_ns, until, timed_out }) = wait_of(proc, tid, &call) else { return Ok(None) };
+        let Some(Wait { sources, timeout_ns, until, timed_out }) = wait_of(proc, tid, &call) else { return Ok(None) };
         let left = match until {
             Some(until) => Some(until_realtime(until)?),
             None => timeout_ns.map(|ns| i64::try_from(ns).unwrap_or(i64::MAX)),
         };
         let ends = crate::wait_park::take_wait_until();
-        let now = if probe || left.is_some() { crate::wait_park::now_ns(&mut WasmHostIO)? } else { 0 };
+        let now = if left.is_some() { crate::wait_park::now_ns(&mut WasmHostIO)? } else { 0 };
         let deadline = left.map(|left| now.saturating_add(left)).or(ends);
         let delivered = delivered_to(pid, tid);
         let readiness = asks_what_is_ready(&call);
@@ -235,11 +235,8 @@ fn park(pid: u32, tid: u32, call: Call) -> Result<Option<u64>, Errno> {
         };
         // `crate::syscall_restart` decides for a call that asks what is ready.
         let restartable = readiness || timeout_ns.is_none();
-        let call = BlockedCall { call, token, probe, timed_out, over: false, restartable, missed: false, delivered };
+        let call = BlockedCall { call, token, timed_out, over: false, restartable, missed: false, delivered };
         crate::wait_park::with(|parks| {
-            if probe {
-                parks.probe_calls_from(now);
-            }
             if delivered > 0 {
                 parks.go_on_next_turn();
             }
@@ -253,28 +250,50 @@ fn park(pid: u32, tid: u32, call: Call) -> Result<Option<u64>, Errno> {
     parked
 }
 
-/// What `call`, which goes on waiting, has to wait for now, if that can have
-/// changed: an epoll that it asks about may watch more than before.
-fn wait_again(pid: u32, tid: u32, blocked: &mut BlockedCall) -> Option<Vec<WakeSource>> {
-    if !asks_what_is_ready(&blocked.call) {
-        return None;
+/// Look again whether the epoll that `tid` waits on has something to report.
+fn retry_epoll(id: WaiterId, pid: u32, tid: u32, request: crate::wait_epoll::Request) {
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    if table.bind_current_tid(pid, tid).is_err() {
+        return;
     }
-    let table = unsafe { &*PROCESS_TABLE.0.get() };
-    let wait = wait_of(table.get(pid)?, tid, &blocked.call)?;
-    if wait.probe && !blocked.probe {
-        let now = crate::wait_park::now_ns(&mut WasmHostIO).ok()?;
-        crate::wait_park::with(|parks| parks.probe_calls_from(now));
-    }
-    blocked.probe = wait.probe;
-    Some(wait.sources)
+    let mut goes_on = None;
+    let result = match table.current_process_peers_and_locks() {
+        Some((proc, mut peers, _)) => {
+            let result = request.retry(proc, &mut peers, &mut WasmHostIO, tid);
+            if result == Err(Errno::EAGAIN) {
+                goes_on = crate::wait_epoll::waits_for(proc, tid);
+            }
+            result
+        }
+        None => Err(Errno::EAGAIN),
+    };
+    table.clear_current_tid_binding();
+    let value = match result {
+        Err(Errno::EAGAIN) => {
+            if let Some((_, sources)) = goes_on {
+                crate::wait_park::with(|parks| parks.watch(id, sources));
+            }
+            return;
+        }
+        Ok(value) => value,
+        Err(error) => -(error as i32),
+    };
+    crate::wait_park::with(|parks| parks.finish_epoll_waiter(id, value));
 }
 
-/// Run every waiting call again for which `dirty` or the time `now` says so.
+/// Look at every wait again for which `dirty` or the time `now` says so.
 /// Returns whether there was one.
-pub(super) fn settle_calls(dirty: &[WakeSource], now: Option<i64>) -> bool {
-    let calls = crate::wait_park::with(|parks| parks.take_calls(dirty, now, &is_stopped));
-    let any = !calls.is_empty();
-    for (id, pid, tid, mut blocked) in calls {
+pub(super) fn settle_waits(dirty: &[WakeSource], now: Option<i64>) -> bool {
+    let waits = crate::wait_park::with(|parks| parks.take_due(dirty, now, &is_stopped));
+    let any = !waits.is_empty();
+    for (id, pid, tid, due) in waits {
+        let mut blocked = match due {
+            Due::Call(blocked) => blocked,
+            Due::Epoll(request) => {
+                retry_epoll(id, pid, tid, request);
+                continue;
+            }
+        };
         if kernel_set_current_tid(pid, tid) < 0 {
             // The signal sweep retires the wait of a task that is gone.
             crate::wait_park::with(|parks| parks.keep_call(id, blocked));
@@ -285,11 +304,14 @@ pub(super) fn settle_calls(dirty: &[WakeSource], now: Option<i64>) -> bool {
         if blocks && !blocked.over {
             blocked.token = pin_of(pid, tid);
             blocked.delivered = delivered_to(pid, tid);
-            let sources = wait_again(pid, tid, &mut blocked);
+            // What an epoll among its descriptors watches may have changed.
+            let table = unsafe { &*PROCESS_TABLE.0.get() };
+            let wait = table.get(pid).filter(|_| asks_what_is_ready(&blocked.call))
+                .and_then(|proc| wait_of(proc, tid, &blocked.call));
             crate::wait_park::with(|parks| {
                 parks.keep_call(id, blocked);
-                if let Some(sources) = sources {
-                    parks.watch(id, sources);
+                if let Some(wait) = wait {
+                    parks.watch(id, wait.sources);
                 }
             });
             continue;

@@ -8,9 +8,12 @@ use crate::syscalls::{self, GuestTask, ParkOutcome};
 use crate::wait_park::{self, Resume};
 use crate::wait_queue::{MonotonicNs, WaitKind, WakeSource};
 
-/// Some backends can report readiness only when queried. Keep their polling
-/// cadence within the kernel's existing deadline timer.
-pub const PROBE_INTERVAL_NS: MonotonicNs = 10_000_000;
+/// The token of the epoll wait of `tid`, and what the wait waits for now.
+pub fn waits_for(proc: &Process, tid: u32) -> Option<(u64, alloc::vec::Vec<WakeSource>)> {
+    let (_, lease) = proc.epoll_waits.iter().find(|(owner, _)| *owner == tid)?;
+    let sources = crate::epoll::wake_sources(lease.index);
+    Some((lease.token, sources.into_iter().flatten().collect()))
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Request {
@@ -20,6 +23,8 @@ pub struct Request {
     pub started: MonotonicNs,
     pub token: u64,
     pub timeout_ns: Option<u64>,
+    /// What it waits for changed while its process was stopped.
+    pub missed: bool,
 }
 
 impl Request {
@@ -48,6 +53,7 @@ impl Request {
             started: 0,
             token: 0,
             timeout_ns: (timeout_ms > 0).then(|| timeout_ms as u64 * 1_000_000),
+            missed: false,
         })
     }
 
@@ -105,12 +111,8 @@ impl Request {
             Err(Errno::EAGAIN) => {
                 let result = (|| {
                     request.started = wait_park::now_ns(host)?;
-                    request.token = proc
-                        .epoll_waits
-                        .iter()
-                        .find(|(tid, _)| *tid == task.tid)
-                        .map(|(_, lease)| lease.token)
-                        .ok_or(Errno::EIO)?;
+                    let (token, sources) = waits_for(proc, task.tid).ok_or(Errno::EIO)?;
+                    request.token = token;
                     let deadline = request
                         .timeout_ns
                         .map(|ns| request.started.saturating_add(ns as i64));
@@ -119,7 +121,7 @@ impl Request {
                             task.pid,
                             task.tid,
                             WaitKind::EpollWait,
-                            alloc::vec![WakeSource::Epoll],
+                            sources,
                             deadline,
                             Resume::Epoll(request),
                         )
@@ -202,36 +204,38 @@ impl Request {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wait_park::Parks;
+    use crate::wait_park::{Due, Parks};
+
+    const READY: WakeSource = WakeSource::EpollReady(3);
 
     fn park(parks: &mut Parks, timeout_ns: Option<u64>, token: u64) -> u64 {
-        let request = Request {
-            fd: 4,
-            events: 1_024,
-            capacity: 1,
-            started: 0,
-            token,
-            timeout_ns,
-        };
+        let request =
+            Request { fd: 4, events: 1_024, capacity: 1, started: 0, token, timeout_ns, missed: false };
         parks
             .park(
                 2,
                 2,
                 WaitKind::EpollWait,
-                alloc::vec![WakeSource::Epoll],
+                alloc::vec![READY, WakeSource::Readiness],
                 timeout_ns.map(|ns| ns as i64),
                 Resume::Epoll(request),
             )
             .unwrap()
     }
 
+    fn due(parks: &mut Parks, now: Option<i64>, stopped: bool) -> alloc::vec::Vec<crate::wait_queue::WaiterId> {
+        let dirty = parks.take_dirty_sources();
+        let taken = parks.take_due(&dirty, now, &|_| stopped);
+        taken.into_iter().map(|(id, _, _, due)| { assert!(matches!(due, Due::Epoll(_))); id }).collect()
+    }
+
     #[test]
-    fn epoll_uses_the_first_of_its_probe_and_deadline() {
+    fn an_epoll_wait_looks_when_told_and_when_its_time_is_up() {
         let mut parks = Parks::new();
         let generation = park(&mut parks, Some(8), 61);
         assert_eq!(parks.next_timeout_ns(0), Some(8));
-        assert!(parks.take_epoll_waiters(7).is_empty());
-        assert_eq!(parks.take_epoll_waiters(8).len(), 1);
+        assert!(due(&mut parks, Some(7), false).is_empty());
+        assert_eq!(due(&mut parks, Some(8), false).len(), 1);
         assert_eq!(parks.expire(8), [(2, 2, 8)]);
         let complete = parks.take_completions();
         assert_eq!(complete.len(), 1);
@@ -241,21 +245,71 @@ mod tests {
     }
 
     #[test]
-    fn epoll_notification_and_retirement_preserve_park_identity() {
+    fn an_epoll_wait_never_looks_for_itself() {
+        let mut parks = Parks::new();
+        park(&mut parks, None, 41);
+        assert_eq!(parks.next_timeout_ns(0), None, "an idle machine sleeps");
+        assert_eq!(due(&mut parks, Some(1_000_000_000), false), []);
+        parks.note_source_ready(WakeSource::Readiness);
+        let id = due(&mut parks, None, false)[0];
+        // Everything that it watches now reports to it directly.
+        assert!(parks.watch(id, alloc::vec![READY]));
+        parks.note_source_ready(WakeSource::Readiness);
+        assert_eq!(due(&mut parks, None, false), []);
+        parks.note_source_ready(READY);
+        assert_eq!(due(&mut parks, None, false), [id]);
+    }
+
+    #[test]
+    fn a_stopped_process_looks_once_it_goes_on() {
+        let mut parks = Parks::new();
+        park(&mut parks, None, 41);
+        parks.note_source_ready(READY);
+        assert!(due(&mut parks, None, true).is_empty());
+        assert_eq!(due(&mut parks, None, false).len(), 1);
+        assert!(due(&mut parks, None, false).is_empty());
+    }
+
+    #[test]
+    fn whatever_a_device_reports_reaches_every_epoll() {
+        use crate::epoll::Source;
+        use crate::ofd::FileType;
+        wait_park::with(|parks| {
+            *parks = Parks::new();
+            park(parks, None, 41);
+        });
+        let told = || wait_park::with(|parks| parks.take_dirty_sources().contains(&WakeSource::Readiness));
+        let elsewhere = i64::MIN + 9;
+        for source in [
+            Source::Description(crate::lock::OfdId(u64::MAX - 9)),
+            Source::Backing(FileType::TimerFd, elsewhere),
+            Source::Device(elsewhere),
+            Source::Pty(u32::MAX - 9, true),
+            Source::DatagramCapacity(u64::MAX - 9),
+        ] {
+            crate::epoll::notify(source, 1);
+            assert!(told(), "{source:?}");
+        }
+        crate::epoll::notify(Source::Pipe(u32::MAX - 9, crate::wakeup::WAKE_READABLE), 1);
+        assert!(!told(), "an epoll that watches a pipe is told of that pipe");
+        wait_park::with(|parks| *parks = Parks::new());
+    }
+
+    #[test]
+    fn an_answer_never_reaches_a_later_wait() {
         let mut parks = Parks::new();
         let old = park(&mut parks, None, 41);
-        assert_eq!(parks.next_timeout_ns(0), Some(PROBE_INTERVAL_NS));
-        parks.note_epoll_ready();
-        let first = parks.take_epoll_waiters(1);
+        parks.note_source_ready(READY);
+        let first = due(&mut parks, None, false);
         assert_eq!(first.len(), 1);
         parks.retire_process(2);
         let current = park(&mut parks, None, 42);
         assert_ne!(old, current);
-        parks.finish_epoll_waiter(first[0].0, 1);
+        parks.finish_epoll_waiter(first[0], 1);
         assert!(parks.take_completions().is_empty());
-        parks.note_epoll_ready();
-        let second = parks.take_epoll_waiters(2);
-        parks.finish_epoll_waiter(second[0].0, 1);
+        parks.note_source_ready(READY);
+        let second = due(&mut parks, None, false);
+        parks.finish_epoll_waiter(second[0], 1);
         assert_eq!(parks.take_completions()[0].generation, current);
     }
 }
