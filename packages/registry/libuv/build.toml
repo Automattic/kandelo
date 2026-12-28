@@ -13,6 +13,7 @@ inputs = [
   "packages/registry/libuv/patches/0008-kandelo-resource-usage-errors.patch",
   "packages/registry/libuv/patches/0009-kandelo-posix-timestamps.patch",
   "packages/registry/libuv/patches/0010-kandelo-wide-stat-results.patch",
+  "packages/registry/libuv/patches/0011-kandelo-process-title.patch",
   "packages/registry/libuv/src/kandelo-fs-events.c",
   "packages/registry/libuv/src/kandelo-proctitle.c",
   "packages/registry/libuv/src/kandelo-memory.c",

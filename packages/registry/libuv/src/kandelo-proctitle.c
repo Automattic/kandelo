@@ -1,24 +1,19 @@
 /* SPDX-License-Identifier: MIT
- * Kandelo has no libuv process-title integration yet. Preserve that boundary
- * as an error; upstream no-proctitle.c instead reports a successful no-op.
+ * Kandelo's half of upstream src/unix/proctitle.c. Upstream keeps the title
+ * in the argument storage uv_setup_args copies, and asks each platform to
+ * publish it. Kandelo publishes it as the calling thread's name with
+ * prctl(PR_SET_NAME), which the kernel shows as /proc/<pid>/comm and which
+ * keeps its first 15 bytes, as upstream's linux.c does. /proc/<pid>/cmdline
+ * still shows the arguments the process was started with: the kernel keeps
+ * them, and does not read the program's argument memory again.
+ *
+ * WHY C: this is a libuv platform source compiled into upstream libuv.
  */
 #include "uv.h"
 #include "internal.h"
 
-char** uv_setup_args(int argc, char** argv) {
-  return argv;
-}
+#include <sys/prctl.h>
 
-void uv__process_title_cleanup(void) {
-  /* This backend does not allocate argument/title storage. */
-}
-
-int uv_set_process_title(const char* title) {
-  return UV_ENOSYS;
-}
-
-int uv_get_process_title(char* buffer, size_t size) {
-  if (buffer == NULL || size == 0)
-    return UV_EINVAL;
-  return UV_ENOSYS;
+void uv__set_process_title(const char* title) {
+  prctl(PR_SET_NAME, title);
 }

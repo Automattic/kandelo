@@ -67,8 +67,14 @@ libuv backend returns `UV_ENOTSUP`. A stopped watcher releases its device,
 target descriptor and poll registration. The package control checks for
 the device independently and exercises the corresponding contract.
 
-Process-title get/set return `UV_ENOSYS`. Kandelo has no title/argument
-storage for these operations.
+Process titles use upstream `src/unix/proctitle.c` (patch 0011):
+`uv_setup_args` copies the arguments, and `uv_set_process_title` writes the
+title into that storage, so it can be no longer than the original arguments.
+`src/kandelo-proctitle.c` publishes each title with `prctl(PR_SET_NAME)`, as
+upstream's Linux backend does, so `/proc/<pid>/comm` shows its first 15
+bytes. `/proc/<pid>/cmdline` keeps the arguments the process started with:
+the kernel does not read the program's argument memory again, so `ps -o args`
+does not show the new title.
 
 Revision 5 also selects the complete unchanged upstream `procfs-exepath.c`.
 `uv_exepath` reads the guest kernel's actual `/proc/self/exe`, including its

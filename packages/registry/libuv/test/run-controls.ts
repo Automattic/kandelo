@@ -18,7 +18,7 @@ const expectedCases = [
   "repeating-timer-stop", "unreferenced-timer-liveness", "busy-close-and-nowait",
   "prepare-check-phases", "thread-to-loop-async-wakeup",
   "threadpool-work-and-main-callback", "pipe-readiness-and-poll-close",
-  "real-file-async-write-read-and-errors", "process-title-explicit-unsupported",
+  "real-file-async-write-read-and-errors", "process-title-storage-and-process-name",
   "physical-memory-unknown-and-rss-follows-proc-status",
   "memory-constraints-follow-real-guest-resource-limits",
   "filesystem-watch-provider-contract",
