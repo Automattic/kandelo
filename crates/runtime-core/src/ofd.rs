@@ -314,6 +314,27 @@ pub fn host_handle_ref_count(h: i64) -> u32 {
     get_host_handle_refs().get(&h).copied().unwrap_or(0)
 }
 
+/// A restore opened host files again (`syscalls::restore_host_files`): move
+/// the cross-process count of each old handle to its new handle. Every old
+/// handle leaves the table before a new one enters, because the new host
+/// can issue a number the old host had issued.
+pub fn host_handle_refs_reopened(reopened: &[(i64, i64)]) -> Result<(), Errno> {
+    let refs = get_host_handle_refs();
+    let mut moved = Vec::new();
+    for &(old, new) in reopened {
+        let Some(&count) = refs.get(&old) else { continue };
+        let reservation = PreparedEntry::<i64, u32>::reserve_in(&crate::io_buffer::IO_MEMORY, 0)?;
+        moved.push((old, PreparedEntry::new_reserved_in(&crate::io_buffer::IO_MEMORY, new, count, reservation)?));
+    }
+    for (old, _) in &moved {
+        drop(refs.remove_entry(old));
+    }
+    for (_, entry) in moved {
+        refs.insert_prepared(entry);
+    }
+    Ok(())
+}
+
 /// The set of flags that F_SETFL is allowed to modify (POSIX semantics).
 const SETFL_MODIFIABLE: u32 = O_APPEND | O_NONBLOCK;
 

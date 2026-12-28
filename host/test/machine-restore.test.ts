@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -14,6 +14,7 @@ let timed: ReturnType<typeof compileSdkFixture>;
 let ticker: ReturnType<typeof compileSdkFixture>;
 let clock: ReturnType<typeof compileSdkFixture>;
 let timer: ReturnType<typeof compileSdkFixture>;
+let file: ReturnType<typeof compileSdkFixture>;
 let readerImage: Uint8Array;
 const READER = "/bin/reader";
 const READER_FILES = 2000;
@@ -37,6 +38,7 @@ beforeAll(async () => {
   timed = compileSdkFixture(new URL("./fixtures/machine-freeze-timed.c", import.meta.url), [], { forkInstrument: true });
   clock = compileSdkFixture(new URL("./fixtures/machine-restore-clock.c", import.meta.url), [], { forkInstrument: true });
   timer = compileSdkFixture(new URL("./fixtures/machine-restore-timer.c", import.meta.url), [], { forkInstrument: true });
+  file = compileSdkFixture(new URL("./fixtures/machine-restore-file.c", import.meta.url), [], { forkInstrument: true });
 }, 600_000);
 
 afterAll(() => {
@@ -44,6 +46,7 @@ afterAll(() => {
   ticker?.cleanup();
   clock?.cleanup();
   timer?.cleanup();
+  file?.cleanup();
 });
 
 /** Each thread's counts, in the order printed. */
@@ -148,6 +151,53 @@ describe.each([
       expect(printed).toBeLessThan(below);
     } finally {
       await target.destroy();
+    }
+  }, 60_000);
+
+  it("opens again the host directory and files a program held, each file at the offset it had reached", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "machine-restore-"));
+    const extraMounts = [{ mountPoint: "/mnt", hostPath: directory }];
+    writeFileSync(join(directory, "foo"), "quxbaz");
+    let first = "";
+    const source = new NodeKernelHost({
+      maxWorkers: 8, directSyscalls, rootfsImage: readerImage, extraMounts,
+      onStdout: (_pid, data) => { first += new TextDecoder().decode(data); },
+    });
+    await source.init();
+    let checkpoint;
+    let pid!: number;
+    try {
+      const bytes = readFileSync(file.programPath);
+      void source.spawn(
+        bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), [file.programPath, "/mnt"],
+        { onStarted: (started) => { pid = started; } },
+      ).catch(() => {});
+      while (!first.includes("\n")) await new Promise((resolve) => setTimeout(resolve, 5));
+      await source.freeze(20_000);
+      checkpoint = await source.checkpoint();
+    } finally {
+      await source.destroy();
+    }
+    expect(first).toBe("opened\n");
+
+    let second = "";
+    let exited!: (status: number) => void;
+    const exit = new Promise<number>((resolve) => { exited = resolve; });
+    const target = new NodeKernelHost({
+      maxWorkers: 8, directSyscalls, rootfsImage: readerImage, extraMounts,
+      restore: { checkpoint, timeoutMs: 20_000 },
+      onStdout: (_pid, data) => { second += new TextDecoder().decode(data); },
+      onProcessEvent: (event) => { if (event.kind === "exit" && event.pid === pid) exited(event.exitStatus!); },
+    });
+    try {
+      await target.init();
+      await target.thaw();
+      expect(await exit).toBe(0);
+      expect(second).toBe("baz\n");
+      expect(readFileSync(join(directory, "bar"), "utf8")).toBe("quxbaz");
+    } finally {
+      await target.destroy();
+      rmSync(directory, { recursive: true });
     }
   }, 60_000);
 

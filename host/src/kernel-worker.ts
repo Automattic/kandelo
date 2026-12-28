@@ -4198,8 +4198,13 @@ export class CentralizedKernelWorker {
     return new Promise<void>((resolve, reject) => {
       this.#runOrDeferKernelEntry("machine restore", (entry) => {
         const restored = this.#kernelInstanceForEntry(entry).exports.kernel_freeze_restored as () => number;
-        if (restored() < 0) {
+        const status = restored();
+        if (status === -ERRNO.EINVAL) {
           reject(new Error("the kernel memory was not copied from a frozen machine"));
+          return undefined;
+        }
+        if (status < 0) {
+          reject(new Error(`the kernel did not continue the clock or open the host files again (errno ${-status})`));
           return undefined;
         }
         this.#freeze = {

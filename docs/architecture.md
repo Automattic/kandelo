@@ -1615,9 +1615,20 @@ files, and the kernel still checks an image that has a digest.
 `checkpoint()` refuses a machine it cannot restore yet: one with a process
 in a memory group. A restore refuses a machine whose `/` is a persistent
 volume, and a thread of a process that loaded a side module. The browser
-host has neither call yet. A restored kernel keeps the host handles of the
-frozen machine: a restore on another computer is not supported until the
-host reopens those handles.
+host has neither call yet.
+
+A file on a host mount is open through a handle of the frozen host, and
+the new host has no such handle. Each open file description holds the
+path and the status flags of its open, and the kernel holds its offset.
+`kernel_freeze_restored` opens each path again through the mounts of the
+new host; descriptions that shared a handle share the new one. The new host
+must mount the same files at the same paths. The open is by path, so a
+file that was renamed or unlinked while open is not found, and the restore
+fails with the error of that open. A restore also fails with `ENOTSUP`
+when a process has a directory stream of a host mount in progress. Not
+opened again: a file mapping of a host file, a pipe the host owns, the
+bytes of a program the host supplied, and a descriptor in transit between
+two processes.
 
 The monotonic clock of each host has its own origin, and the kernel holds
 its deadlines on the clock of the frozen host. The kernel records the

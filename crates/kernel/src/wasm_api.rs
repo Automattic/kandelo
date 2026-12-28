@@ -14154,12 +14154,13 @@ fn new_host_monotonic_ns() -> Result<i64, Errno> {
 }
 
 /// This kernel memory was copied from a frozen machine into a new host:
-/// wait for every live task to park again (`Freeze::restored`), and continue
-/// the monotonic clock from the reading the last task parked at. What the
+/// wait for every live task to park again (`Freeze::restored`), continue
+/// the monotonic clock from the reading the last task parked at, and open
+/// the machine's host files again (`syscalls::restore_host_files`). What the
 /// memory holds of the host that froze it is dropped: the programs and
 /// memories that host reported, and the descriptors of its Workers. Returns
 /// 0, `-EINVAL` when the copy was not taken while a freeze was armed, or the
-/// negative errno of the clock read.
+/// negative errno of the clock read or of an open.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_freeze_restored() -> i32 {
     let _gkl = GklGuard::acquire();
@@ -14178,7 +14179,10 @@ pub extern "C" fn kernel_freeze_restored() -> i32 {
     *table.program_control() = crate::program_control::ProgramControl::new();
     #[cfg(all(feature = "direct-entry", target_arch = "wasm32"))]
     direct::release_all();
-    0
+    match syscalls::restore_host_files(table, &mut WasmHostIO) {
+        Ok(()) => 0,
+        Err(error) => -(error as i32),
+    }
 }
 
 /// The `index`th task that has not parked: its pid in the high 32 bits and
