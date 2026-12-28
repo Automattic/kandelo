@@ -438,18 +438,24 @@ bool Value::IsUint32() const {
   double n=value.toNumber();return std::isfinite(n) && !(n==0 && std::signbit(n)) &&
       n>=0 && n<=UINT32_MAX && std::trunc(n)==n;
 }
+// V8 converts a Number without entering its context, so Node-API passes an
+// empty context for numbers (js_native_api_v8.cc, nodejs/node#14379). These
+// conversions answer a Number before they read the context, as V8 does.
 Maybe<uint32_t> Value::Uint32Value(Local<Context> context) {
+  if (cell().value.isNumber()) return Just(JS::ToUint32(cell().value.toNumber()));
   auto& f=Current(context->isolate);NativeEntry nativeEntry(f,context);if(nativeEntry.Terminated())return {};Context::Scope home(context);uint32_t value;
   JS::RootedValue input(f.cx,cell().value);
   if (!JS_WrapValue(f.cx,&input)||!JS::ToUint32(f.cx,input,&value)) return {};return Just(value);
 }
 Maybe<int32_t> Value::Int32Value(Local<Context> context) {
+  if (cell().value.isNumber()) return Just(JS::ToInt32(cell().value.toNumber()));
   auto& f=Current(context->isolate);NativeEntry nativeEntry(f,context);if(nativeEntry.Terminated())return {};Context::Scope home(context);int32_t value;
   JS::RootedValue input(f.cx,cell().value);
   if (!JS_WrapValue(f.cx,&input)||!JS::ToInt32(f.cx,input,&value)) return {};
   return Just(value);
 }
 Maybe<double> Value::NumberValue(Local<Context> context) {
+  if (cell().value.isNumber()) return Just(cell().value.toNumber());
   auto& f=Current(context->isolate);NativeEntry nativeEntry(f,context);if(nativeEntry.Terminated())return {};Context::Scope home(context);double value;
   JS::RootedValue input(f.cx,cell().value);
   if(!JS_WrapValue(f.cx,&input)||!JS::ToNumber(f.cx,input,&value))return {};

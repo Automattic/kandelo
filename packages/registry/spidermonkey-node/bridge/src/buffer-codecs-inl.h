@@ -149,6 +149,8 @@ static int64_t IntegerNumber(double number) {
   return int64_t(number);
 }
 Maybe<int64_t> Value::IntegerValue(Local<Context> context) {
+  // A Number needs no context; see Value::Uint32Value.
+  if (cell().value.isNumber()) return Just(IntegerNumber(cell().value.toNumber()));
   auto& frame=Current(context->isolate);NativeEntry nativeEntry(frame,context);if(nativeEntry.Terminated())return {};Context::Scope home(context);double number;
   JS::RootedValue input(frame.cx,cell().value);
   if(!JS_WrapValue(frame.cx,&input)||!JS::ToNumber(frame.cx,input,&number))return {};
