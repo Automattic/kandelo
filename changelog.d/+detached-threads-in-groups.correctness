@@ -1,0 +1,1 @@
+**Programs in a [memory group](https://github.com/Automattic/kandelo/blob/main/docs/shared-memory-groups.md) can use detached threads.** Such a program died with `SIGILL` as soon as one of its detached threads ended, because the thread still used its stack after giving it back. In all other programs, that could overwrite memory which another thread had just been given.
