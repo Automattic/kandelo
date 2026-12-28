@@ -8,13 +8,14 @@
 # them from the error-created hook.
 # js/src/jsapi.cpp records the accessor's holder when ObjectOpResult reports
 # JSMSG_GETTER_ONLY, and the target object when it reports
-# JSMSG_CANT_DELETE for a native object. js/src/vm/ArrayBufferObject.{h,cpp}
+# JSMSG_CANT_DELETE or JSMSG_READ_ONLY for a native object. js/src/vm/ArrayBufferObject.{h,cpp}
 # and SharedArrayObject.cpp record the constructor and "length" or
 # "maxByteLength" when the constructors reject a length.
 #
 # Reason: Node code and tests observe V8's messages for these errors, such
 # as "Cannot set property origin of [object URL] which has only a getter",
-# "Cannot delete property 'exitCode' of #<process>" and "Invalid array
+# "Cannot delete property 'exitCode' of #<process>", "Cannot assign to
+# read only property '0' of object '[object Array]'" and "Invalid array
 # buffer length". The getter-only text names the holder, here
 # URL.prototype, not the assignment target, and ObjectOpResult keeps only
 # the error code, so the bridge cannot find the holder or the target
@@ -22,7 +23,7 @@
 # buffer-length errors share error numbers with unrelated failures, so the
 # number alone does not say which argument was rejected. Node tests
 # parallel/test-whatwg-url-custom-properties,
-# parallel/test-process-exit-code-validation and
+# parallel/test-process-exit-code-validation, parallel/test-navigator and
 # sequential/test-buffer-creation-regression assert this text.
 #
 # Justification: this replaces two patches that let the bridge report these
@@ -85,7 +86,7 @@
  bool JS::ObjectOpResult::reportError(JSContext* cx, HandleObject obj,
                                       HandleId id) {
    static_assert(unsigned(OkCode) == unsigned(JSMSG_NOT_AN_ERROR),
-@@ -169,6 +188,16 @@ bool JS::ObjectOpResult::reportError(JSContext* cx, HandleObject obj,
+@@ -169,6 +188,19 @@ bool JS::ObjectOpResult::reportError(JSContext* cx, HandleObject obj,
      return ReportValueError(cx, code_, JSDVG_IGNORE_STACK, val, nullptr);
    }
  
@@ -94,8 +95,11 @@
 +    if (NativeObject* holder = GetterOnlyHolder(cx, obj, id)) {
 +      origin.emplace(cx, nullptr, nullptr, holder, id);
 +    }
-+  } else if (code_ == JSMSG_CANT_DELETE && obj->is<NativeObject>()) {
-+    // A refused [[Delete]] is about the target's own property.
++  } else if ((code_ == JSMSG_CANT_DELETE || code_ == JSMSG_READ_ONLY) &&
++             obj->is<NativeObject>()) {
++    // A refused [[Delete]] names its target. A refused [[Set]] of a
++    // read-only property names the receiver, as V8 does, even when the
++    // read-only property is inherited.
 +    origin.emplace(cx, nullptr, nullptr, obj, id);
 +  }
 +

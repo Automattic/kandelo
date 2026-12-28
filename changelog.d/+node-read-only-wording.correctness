@@ -1,0 +1,1 @@
+**Assigning to a read-only property in Node.js reads as it does in Node.** A strict-mode write to a frozen or non-writable property, such as `Object.freeze([1])[0] = 2`, now throws "Cannot assign to read only property '0' of object '[object Array]'", the text Node's own code and tests check, instead of SpiderMonkey's "0 is read-only".

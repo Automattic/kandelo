@@ -838,6 +838,19 @@ bool NodeOriginMessage(JSContext* cx, const js::ErrorObject& error,
                              {&key, &owner});
       return true;
     }
+    // "Cannot assign to read only property '0' of object '[object Array]'"
+    // names the receiver of the refused strict-mode assignment.
+    if (holder && report.errorNumber == JSMSG_READ_ONLY) {
+      std::string key, owner;
+      std::string type = JS::IsCallable(holder) ? "function" : "object";
+      if (!v8::NodePropertyKeyDiagnostic(cx, id, key) ||
+          !v8::NodeObjectDiagnostic(cx, holder, owner)) {
+        return false;
+      }
+      out = FormatDiagnostic(diagnostics::kStrictReadOnlyProperty,
+                             {&key, &type, &owner});
+      return true;
+    }
     // V8 words every rejected ArrayBuffer and SharedArrayBuffer length the
     // same way, by parameter.
     if (callee && parameter && error.type() == JSEXN_RANGEERR &&
