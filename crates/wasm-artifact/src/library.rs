@@ -14,7 +14,7 @@ use core::fmt::Write;
 use wasm_posix_program_abi::program_extensions::{loader_v1, loader_v2, memory_group_growth_v1, memory_group_v3};
 use wasmparser::{BinaryReader, DataKind, Dylink0Subsection, Export, ExportSectionReader, ExternalKind, KnownCustom, Parser, Payload, SymbolFlags};
 
-use crate::condense::{Condensed, EXPORT, START, Source, condense_library, put_var_u32};
+use crate::condense::{Condensed, Cursor, EXPORT, START, Source, condense_library, put_var_u32};
 use crate::facts::{ArtifactFacts, DescriptorKind, FactsError, read_artifact_facts};
 use crate::host_facts::{self, list, text};
 use crate::program_extensions;
@@ -22,10 +22,10 @@ use crate::program_extensions;
 const SYMBOL_INDEX: &str = "kandelo.dynsym.v1";
 /// The names of the libraries that an executable was linked against, each
 /// followed by a zero (sdk/lld).
-pub(crate) const LINKED_LIBRARIES: &str = "kandelo.dynlink";
+const LINKED_LIBRARIES: &str = "kandelo.dynlink";
 /// What the data segment about those libraries begins with, which libc reads
 /// (docs/program-extensions.md, "Programs linked against libraries").
-pub(crate) const PROGRAM_LIBRARIES_MAGIC: &[u8] = b"KDL1";
+const PROGRAM_LIBRARIES_MAGIC: &[u8] = b"KDL1";
 /// Where that segment has the offset of the run path.
 const RUN_PATH_FIELD: usize = 16;
 /// wasm-ld's start function of a module with passive data.
@@ -51,7 +51,6 @@ struct Dylink<'a> {
     table_size: u32,
     table_align: u32,
     needed: Vec<&'a str>,
-    run_path: Vec<&'a str>,
     thread_locals: Vec<&'a str>,
     weak: BTreeSet<&'a str>,
 }
@@ -60,7 +59,7 @@ struct Dylink<'a> {
 #[derive(Debug)]
 pub struct Library {
     /// `{"program":{…},"memorySize":0,"memoryAlign":0,"tableSize":0,
-    /// "tableAlign":0,"needed":[…],"runPath":[…],"tlsExports":[…],"weakImports":[…],
+    /// "tableAlign":0,"needed":[…],"tlsExports":[…],"weakImports":[…],
     /// "bindings":[[index into imports,kind],…],"exports":[[name,kind,own],…],
     /// "extensionFailures":[…],"refusals":[text or null,…],"activeSegment":null,
     /// "start":null}`.
@@ -132,8 +131,6 @@ pub fn read(source: &(impl Source + ?Sized), loader: u8) -> Result<Library, Fact
     let _ = write!(out, ",\"memorySize\":{},\"memoryAlign\":{},\"tableSize\":{},\"tableAlign\":{},\"needed\":",
         dylink.memory_size, dylink.memory_align, dylink.table_size, dylink.table_align);
     list(&mut out, &dylink.needed, |out, name| text(out, name));
-    out.push_str(",\"runPath\":");
-    list(&mut out, &dylink.run_path, |out, directories| text(out, directories));
     out.push_str(",\"tlsExports\":");
     list(&mut out, &dylink.thread_locals, |out, name| text(out, name));
     out.push_str(",\"weakImports\":");
@@ -171,22 +168,21 @@ pub fn read(source: &(impl Source + ?Sized), loader: u8) -> Result<Library, Fact
 }
 
 /// What an executable was linked against.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub struct Linked<'a> {
-    pub libraries: Vec<&'a str>,
+    pub libraries: Vec<&'a [u8]>,
     /// Its run path (`-Wl,-rpath`): directories joined with `:`.
-    pub run_path: Option<&'a str>,
+    pub run_path: &'a [u8],
 }
 
 pub fn linked(module: &[u8]) -> Linked<'_> {
     let names = crate::read_custom_section(module, LINKED_LIBRARIES).unwrap_or_default();
-    let libraries: Vec<&str> = names.split(|byte| *byte == 0).filter(|name| !name.is_empty())
-        .filter_map(|name| core::str::from_utf8(name).ok()).collect();
+    let libraries: Vec<&[u8]> = names.split(|byte| *byte == 0).filter(|name| !name.is_empty()).collect();
     let run_path = if libraries.is_empty() { None } else { run_path(module) };
-    Linked { libraries, run_path }
+    Linked { libraries, run_path: run_path.unwrap_or_default() }
 }
 
-fn run_path(module: &[u8]) -> Option<&str> {
+fn run_path(module: &[u8]) -> Option<&[u8]> {
     let segment = Parser::new(0).parse_all(module).flatten().find_map(|payload| match payload {
         Payload::DataSection(section) => section.into_iter().flatten().map(|segment| segment.data)
             .find(|data| data.starts_with(PROGRAM_LIBRARIES_MAGIC)),
@@ -194,8 +190,56 @@ fn run_path(module: &[u8]) -> Option<&str> {
     })?;
     let field = segment.get(RUN_PATH_FIELD..RUN_PATH_FIELD + 4)?;
     let offset = u32::from_le_bytes(field.try_into().ok()?) as usize;
-    let text = segment.get(offset..).filter(|_| offset != 0)?;
-    core::str::from_utf8(text.split(|byte| *byte == 0).next()?).ok()
+    segment.get(offset..).filter(|_| offset != 0)?.split(|byte| *byte == 0).next()
+}
+
+/// What a library needs before a program can load it.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Needs {
+    pub libraries: Vec<Vec<u8>>,
+    /// Its run paths, each directories joined with `:`.
+    pub run_paths: Vec<Vec<u8>>,
+}
+
+/// Read that from a library, without the rest of the file: the facts of LLVM's
+/// library take a second to read.
+pub fn needs(source: &(impl Source + ?Sized)) -> Result<Needs, FactsError> {
+    const NEEDED: u8 = 2;
+    const RUNTIME_PATH: u8 = 5;
+    /// More than any library has, and little enough for the kernel to read.
+    const MOST_BYTES: u32 = 64 * 1024;
+    let no_library = || FactsError("not a shared library (no dylink.0 section)".into());
+    let mut cursor = Cursor::after_header(source);
+    if cursor.byte()? != 0 {
+        return Err(no_library());
+    }
+    let length = cursor.var_u32()?;
+    let end = cursor.at().saturating_add(length as usize);
+    let name = cursor.var_u32()?;
+    if name != SECTIONS[0].len() as u32 || cursor.take(name)? != SECTIONS[0].as_bytes() {
+        return Err(no_library());
+    }
+    let mut needs = Needs::default();
+    while cursor.at() < end {
+        let list = match cursor.byte()? {
+            NEEDED => &mut needs.libraries,
+            RUNTIME_PATH => &mut needs.run_paths,
+            _ => {
+                let length = cursor.var_u32()?;
+                cursor.skip(length)?;
+                continue;
+            }
+        };
+        let length = cursor.var_u32()?;
+        if length > MOST_BYTES {
+            return Err(FactsError("a shared library needs too much".into()));
+        }
+        let mut names = BinaryReader::new(cursor.take(length)?, 0);
+        for _ in 0..names.read_var_u32().map_err(malformed)? {
+            list.push(names.read_string().map_err(malformed)?.into());
+        }
+    }
+    Ok(needs)
 }
 
 /// See [`Library::facts`].
@@ -264,7 +308,6 @@ fn read_dylink<'a>(reader: wasmparser::Dylink0SectionReader<'a>) -> Result<Dylin
                 (dylink.table_size, dylink.table_align) = (info.table_size, info.table_alignment);
             }
             Dylink0Subsection::Needed(names) => dylink.needed.extend(names),
-            Dylink0Subsection::RuntimePath(directories) => dylink.run_path.extend(directories),
             Dylink0Subsection::ExportInfo(exports) => dylink.thread_locals.extend(
                 exports.iter().filter(|export| export.flags.contains(SymbolFlags::TLS)).map(|export| export.name)),
             Dylink0Subsection::ImportInfo(imports) => dylink.weak.extend(

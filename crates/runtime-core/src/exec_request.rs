@@ -175,6 +175,15 @@ impl ExecRequest {
         Ok(())
     }
 
+    /// The retained file, once it is found.
+    pub(crate) fn target(&self) -> Option<u32> {
+        self.target
+    }
+
+    pub(crate) fn environment(&self) -> &ProcessStrings {
+        &self.envp
+    }
+
     /// Entry `index` of what `kind` names (`process_metadata_contract`), or
     /// `None` past the last one. A path, name or reason comes in pieces that fit
     /// one transfer, because a name has no limit: the directory it may start with

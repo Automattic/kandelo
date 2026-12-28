@@ -13,7 +13,6 @@ use alloc::vec::Vec;
 use core::fmt::Write;
 
 use crate::facts::{ArtifactFacts, BinaryValueType, DescriptorKind, FactsError};
-use crate::library::Linked;
 use crate::policy::ArtifactPolicyReport;
 use crate::{loading, program_extensions};
 
@@ -48,20 +47,20 @@ pub fn judge(module: &[u8], contract: Option<&[u8]>) -> String {
     report.failures.extend(crate::host_imports::needs(&facts).map(|needs| alloc::format!("the program {needs}")));
     let contract_missing = contract.is_some()
         && crate::read_custom_section(module, crate::ABI_CONTRACT_SECTION).is_none();
-    program(&facts, &report, contract_missing, grouped, &crate::library::linked(module))
+    program(&facts, &report, contract_missing, grouped)
 }
 
 /// The answer for a file that cannot be read as a module.
 pub fn refused(error: FactsError) -> String {
     let report = ArtifactPolicyReport { failures: alloc::vec![error.0], ..ArtifactPolicyReport::default() };
-    program(&ArtifactFacts::default(), &report, false, false, &Linked::default())
+    program(&ArtifactFacts::default(), &report, false, false)
 }
 
 /// The same facts about a shared library, which is judged when a program maps
 /// it.
 pub(crate) fn library(facts: &ArtifactFacts, abi: Option<i32>, grouped: bool) -> String {
     let report = ArtifactPolicyReport { declared_abi: abi, ..ArtifactPolicyReport::default() };
-    program(facts, &report, false, grouped, &Linked::default())
+    program(facts, &report, false, grouped)
 }
 
 /// `{"error":"…"}`.
@@ -78,7 +77,7 @@ pub fn error(error: &FactsError) -> String {
 /// "refusesLibraries":false,"libraryContract":{"all":text or null,
 /// "names":[name,…],"because":text} or null,
 /// "resumesContinuationsAlone":false,"suspendsContinuations":false,
-/// "linked":[name,…],"runPath":[directories],"imports":[[module,name,kind],…],
+/// "imports":[[module,name,kind],…],
 /// "signatures":[[params,results],…],"functions":[index into signatures,…]}`.
 ///
 /// What it asks of libraries is in [`crate::loading`], and so are the
@@ -87,11 +86,9 @@ pub fn error(error: &FactsError) -> String {
 /// `functions` has one entry for each imported function, in order. A type is
 /// its code, or `[code, heap type, shared]` if it needs more than one byte.
 /// `kind` is the code of the binary format, and `loader` the version of the
-/// library loader that the program brings, or null. `linked` names the
-/// libraries that an executable was linked against, and `runPath` has its run
-/// path, if it has one.
+/// library loader that the program brings, or null.
 fn program(
-    facts: &ArtifactFacts, report: &ArtifactPolicyReport, contract_missing: bool, grouped: bool, linked: &Linked<'_>,
+    facts: &ArtifactFacts, report: &ArtifactPolicyReport, contract_missing: bool, grouped: bool,
 ) -> String {
     let mut out = String::new();
     let _ = write!(out, "{{\"ptrWidth\":{},\"abi\":", facts.pointer_width());
@@ -141,13 +138,9 @@ fn program(
         }
     }
     let _ = write!(
-        out, ",\"resumesContinuationsAlone\":{},\"suspendsContinuations\":{},\"linked\":",
+        out, ",\"resumesContinuationsAlone\":{},\"suspendsContinuations\":{},\"imports\":",
         program_extensions::resumes_continuations_alone(facts), program_extensions::suspends_continuations(facts),
     );
-    list(&mut out, &linked.libraries, |out, name| text(out, name));
-    out.push_str(",\"runPath\":");
-    list(&mut out, linked.run_path.as_slice(), |out, directories| text(out, directories));
-    out.push_str(",\"imports\":");
     list(&mut out, &facts.import_descriptors, |out, import| {
         out.push('[');
         text(out, &import.module);

@@ -553,8 +553,8 @@ pub mod loader_v3 {
     pub const CONSTRUCTORS: &str = "__wasm_call_ctors";
 
     /// Where libc looks for a library by name after `LD_LIBRARY_PATH` and
-    /// the program's run path. The host compiles a program's libraries early
-    /// by the same list.
+    /// the program's run path. The kernel finds the libraries to compile
+    /// before a program starts by the same list.
     pub const LIBRARY_PATH: &str = "/lib:/usr/local/lib:/usr/lib";
 
     /// The constants version 3 adds to [`super::loader_v2::WIRE`].

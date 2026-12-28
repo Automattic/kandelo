@@ -2711,6 +2711,38 @@ pub extern "C" fn kernel_rootfs_inspect_file_version(path_ptr: *const u8, path_l
     }
 }
 
+/// Write to `out` the libraries that `target` of the exec request `request` was
+/// linked against, and theirs (`linked_libraries::encode`), and return how many
+/// bytes that takes. `target` has been read whole.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_exec_linked_libraries(
+    pid: u32,
+    request: u32,
+    target: u32,
+    out_ptr: *mut u8,
+    out_len: u32,
+) -> i32 {
+    // As in `kernel_rootfs_inspect_file_version`.
+    if let Err(error) = fence_all_mapped_files() {
+        return -(error as i32);
+    }
+    if out_ptr.is_null() || out_len > i32::MAX as u32 {
+        return -(Errno::EFAULT as i32);
+    }
+    let found = inspection_init().and_then(|init| {
+        let proc = unsafe { &*PROCESS_TABLE.0.get() }.get(pid).ok_or(Errno::ESRCH)?;
+        runtime_core::linked_libraries::of_exec_request(proc, init, &mut WasmHostIO, request, target)
+    });
+    match found {
+        Ok(found) => {
+            let answer = runtime_core::linked_libraries::encode(&found, out_len as usize);
+            unsafe { slice::from_raw_parts_mut(out_ptr, answer.len()) }.copy_from_slice(&answer);
+            answer.len() as i32
+        }
+        Err(error) => -(error as i32),
+    }
+}
+
 /// Admit the installed translation of the library whose bytes hash to the 32
 /// bytes at `digest_ptr`, and replace them with the SHA-256 of the admitted
 /// bytes (`side_module_variant::admit_installed_variant`).

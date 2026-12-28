@@ -99,8 +99,8 @@ describe.skipIf(!ready)("libraries opened by several programs", () => {
       return checked;
     });
     const module = new WebAssembly.Module(program);
-    bindProgramFacts(module, plainProgramFacts(module, { loader: 3, linked: ["libcounter.so"] }));
-    await libraries.prepare(module);
+    bindProgramFacts(module, plainProgramFacts(module, { loader: 3 }));
+    await libraries.prepare(module, false, async () => [{ path: "/usr/lib/libcounter.so", version: 7 }]);
     expect(libraries.stats()).toEqual({ compiles: 1, live: 1 });
     expect(buffers.map((buffer) => buffer.detached)).toEqual([true, true]);
   });

@@ -86,6 +86,7 @@ pub mod klogctl;
 pub mod kmsg;
 pub mod kmsg_device;
 pub mod side_module_variant;
+pub mod linked_libraries;
 pub mod lock;
 pub mod host_input;
 pub mod machine_report;

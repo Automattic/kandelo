@@ -5578,3 +5578,15 @@ numbers are not used again.
 `kernel_clipboard_guest_read` are gone.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 171
+
+`kernel_exec_linked_libraries` lists the shared libraries that a prepared exec
+target was linked against, and theirs: the path and the kernel's file version of
+each. The kernel looks where the program's C library will. The host only
+compiles the files, where it searched for them itself before.
+
+The program reader (`wr_*`, version 5) no longer reports a program's libraries
+and run path.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

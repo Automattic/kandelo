@@ -23,9 +23,7 @@
  * large ones its processes reported. Nothing else holds an image beyond the
  * module cache's bounded retention window.
  */
-import { LOADER3_LIBRARY_PATH } from "./generated/program-extensions";
-import { createLibraryImage, libraryFacts, type LibraryImage } from "./library-image";
-import { processMetadataText, type ProcessMetadataEntry } from "./process-metadata-entry";
+import { createLibraryImage, type LibraryImage } from "./library-image";
 import { releaseBytes } from "./program-bytes";
 import { sharedMemoryProgramPath } from "./shared-memory-program";
 import { answerLibraryRead, decodeLibraryFacts } from "./library-facts";
@@ -52,27 +50,13 @@ export interface LibraryFiles {
   admitTranslation(digest: Uint8Array): Promise<Uint8Array | undefined>;
 }
 
-export interface Launch {
+/** A library that a program will load when it starts. */
+export interface LinkedLibrary {
   readonly path: string;
-  readonly envp: readonly ProcessMetadataEntry[];
+  /** The kernel's version of the file, or 0 when it has none yet: its content
+   * arrives on first use. The kernel then does not know what it needs. */
+  readonly version: number;
 }
-
-/** A library whose dependencies are looked for. */
-interface Needer {
-  readonly directory: string;
-  /** Its run path, then that of the library that needs it, and so on. */
-  readonly runPath: readonly string[];
-}
-
-const directoryOf = (path: string): string => path.slice(0, path.lastIndexOf("/"));
-
-/** Both separators libc accepts. */
-const directories = (list: string): string[] => list.split(/[:\n]/);
-
-/** The directories of the run path in `file`. */
-const runPathOf = (file: string, runPath: readonly string[]): string[] =>
-  runPath.flatMap(directories).map((directory) =>
-    directory.replace(/\$ORIGIN|\$\{ORIGIN\}/g, () => directoryOf(file)));
 
 /** Images by file version, and the compilations in progress. */
 class Images {
@@ -108,8 +92,7 @@ const RETENTION = { maxBytes: 128 * 1024 * 1024, idleMs: 30_000 };
  * A reported library this large stays compiled as long as the module of the
  * program that reported it, whatever `RETENTION` allows.
  *
- * WHY: `prepare` does not know what a program opens with dlopen, or a program
- * whose name is a symbolic link to where its run path starts. LLVM's
+ * WHY: `prepare` does not know what a program opens with dlopen. LLVM's
  * libraries of 120 and 222 MB do not fit in the window, so a build compiled
  * them again for most files.
  */
@@ -139,57 +122,33 @@ export class SharedLibraries {
     private readonly rewrite?: (library: ArrayBuffer, ptrWidth: 4 | 8) => Promise<ArrayBuffer | undefined>,
   ) {}
 
-  /**
-   * Have the libraries `program` was linked against, and theirs, compiled.
-   * `launch` is the file it runs from and its environment.
-   *
-   * This searches as libc/glue/dlopen.c does, except that `$ORIGIN` is the
-   * directory of the name the program was started by, which can be a symbolic
-   * link, and that relative directories are skipped. A library this misses or
-   * gets wrong costs only time: the process still finds its own.
-   *
-   * WHY run paths and `LD_LIBRARY_PATH`: rustc and clang find their compiler
-   * libraries of over 200 MB that way. A build starts many of them at once,
-   * and each read and compiled the library itself, which took 1.4 GB for
-   * every rustc.
-   */
+  /** Have the libraries that `program` was linked against, and theirs,
+   * compiled. `find` asks the kernel which they are. */
   async prepare(
-    program: WebAssembly.Module, grouped = false, launch: Launch = { path: "", envp: [] },
+    program: WebAssembly.Module, grouped: boolean, find: () => Promise<readonly LinkedLibrary[]>,
   ): Promise<void> {
-    const { loader, linked, runPath } = programFacts(program);
-    if (loader !== 3) return;
-    const environment = launch.envp.map(processMetadataText).find((entry) => entry.startsWith("LD_LIBRARY_PATH="));
-    const first = directories(environment?.slice("LD_LIBRARY_PATH=".length) ?? "");
-    const last = [...runPathOf(launch.path, runPath), ...LOADER3_LIBRARY_PATH.split(":")];
-    const queue: { name: string; by?: Needer }[] = linked.map((name) => ({ name }));
-    const seen = new Set<string>();
+    if (programFacts(program).loader !== 3) return;
     const images: LibraryImage[] = [];
     this.#prepared.set(program, images);
-    for (const { name, by } of queue) {
-      if (seen.has(name)) continue;
-      seen.add(name);
-      const paths = name.includes("/") ? [name] : [
-        ...(by ? [by.directory] : []), ...first, ...(by?.runPath ?? []), ...last,
-      ].filter((directory) => directory.startsWith("/")).map((directory) => `${directory}/${name}`);
-      for (const path of new Set(paths)) {
-        const image = await this.#compiled(path, grouped);
+    const asked = new Set<string>();
+    for (let again = true; again;) {
+      again = false;
+      for (const { path, version } of await find()) {
+        if (asked.has(path)) continue;
+        asked.add(path);
+        const image = await this.#compiled(path, grouped, version);
         if (!image) continue;
         images.push(image);
-        const { neededDynlibs, runPath } = libraryFacts(image).metadata;
-        const needer = {
-          directory: directoryOf(path),
-          runPath: [...runPathOf(path, runPath), ...(by?.runPath ?? [])],
-        };
-        queue.push(...neededDynlibs.map((dependency) => ({ name: dependency, by: needer })));
-        break;
+        // Its content is there now, so the kernel can say what it needs.
+        if (version === 0) again = true;
       }
     }
   }
 
   /** The image of the library at `path`, compiled if necessary. */
-  async #compiled(path: string, grouped: boolean): Promise<LibraryImage | undefined> {
+  async #compiled(path: string, grouped: boolean, known?: number): Promise<LibraryImage | undefined> {
     const images = grouped ? this.#grouped : this.#ordinary;
-    const version = await this.files.version(path);
+    const version = known ?? await this.files.version(path);
     const live = images.get(version);
     if (live) return live;
     const pending = images.pending.get(version);
@@ -200,8 +159,8 @@ export class SharedLibraries {
       // A file whose content arrives on first use has a version only now.
       const read = await this.files.version(path);
       if (!read || (version && read !== version)) throw new Error("the library has no stable content");
-      const known = images.get(read);
-      if (known) return known;
+      const present = images.get(read);
+      if (present) return present;
       const code = grouped ? await this.#translation(bytes) : bytes;
       const described = this.reader(code, 3);
       this.#compiles += 1;

@@ -78,7 +78,6 @@ fn render() -> Rendered {
         ("LOADER2_IMPORT", loader2::IMPORT),
         ("LOADER3_MODULE", loader3::MODULE),
         ("LOADER3_IMPORT", loader3::IMPORT),
-        ("LOADER3_LIBRARY_PATH", loader3::LIBRARY_PATH),
         ("STAT_CACHE_MODULE", stat_cache::MODULE),
         ("STAT_CACHE_IMPORT", stat_cache::IMPORT),
         ("PSYNC_MODULE", psync::MODULE),

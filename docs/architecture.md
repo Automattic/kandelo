@@ -2628,11 +2628,11 @@ compile one thread module between them.
 
 **Libraries programs load.** The kernel worker compiles the libraries a
 program was linked against before it starts the program, so programs that
-start together wait for one compilation. It looks where the program's own C
-library will: `LD_LIBRARY_PATH`, run paths, then the default directories. The
-program still searches for itself, so a wrong guess costs only time. A library
-opened with `dlopen` is compiled by
-the first process that opens it. That process reports the module, and the
+start together wait for one compilation. The kernel finds them
+(`crates/runtime-core/src/linked_libraries.rs`). It looks where the program's
+own C library will: `LD_LIBRARY_PATH`, run paths, then the default directories.
+The program still searches for itself, so a wrong guess costs only time. A
+library opened with `dlopen` is compiled by the first process that opens it. That process reports the module, and the
 kernel worker gives it to every program launched later that can load
 libraries (`host/src/shared-libraries.ts`). A library is named by the
 kernel's version of its file, so a replaced library is compiled again and

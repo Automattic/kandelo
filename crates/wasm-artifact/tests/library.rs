@@ -59,7 +59,6 @@ fn a_library_says_where_it_goes_and_what_it_needs() {
     assert_eq!((&facts["memorySize"], &facts["memoryAlign"]), (&json!(144), &json!(4)));
     assert_eq!((&facts["tableSize"], &facts["tableAlign"]), (&json!(2), &json!(1)));
     assert_eq!(facts["needed"], json!(["liba.so", "libb.so"]));
-    assert_eq!(facts["runPath"], json!(["$ORIGIN:/opt"]));
     assert_eq!(facts["tlsExports"], json!(["tls"]));
     assert_eq!(facts["weakImports"], json!(["maybe"]));
     // By import: a direct weak one, data, and a provided module's.
@@ -216,4 +215,41 @@ fn memory_to_read_built_libraries() {
                 path.file_name().unwrap().to_string_lossy());
         }
     }
+}
+
+#[test]
+fn the_start_of_a_library_says_what_it_needs() {
+    let module = library(&dylink(), INDEX);
+    let needs = wasm_artifact::library::needs(&module[..]).unwrap();
+    assert_eq!(needs.libraries, [&b"liba.so"[..], b"libb.so"]);
+    assert_eq!(needs.run_paths, [b"$ORIGIN:/opt"]);
+    // The rest of the file is not read, and may be cut off here.
+    let section = library(&dylink(), "").len();
+    assert_eq!(wasm_artifact::library::needs(&module[..section]).unwrap(), needs);
+    for no_library in [&b"#!/bin/sh"[..], &wat::parse_str("(module (memory 1))").unwrap(), &module[..section - 1]] {
+        assert!(wasm_artifact::library::needs(no_library).is_err());
+    }
+}
+
+#[test]
+fn a_program_says_what_it_was_linked_against() {
+    // The header (docs/program-extensions.md), then the text.
+    let program = |run_path: u32, names: &str| {
+        let words = [u32::from_le_bytes(*b"KDL1"), 40, 1, 0, run_path, 0];
+        let segment: String = words.iter().flat_map(|word| word.to_le_bytes()).map(|byte| format!("\\{byte:02x}")).collect();
+        wat::parse_str(format!(
+            r#"(module (memory 1) (@custom "kandelo.dynlink" "{names}") (data "other")
+                (data (i32.const 64) "{segment}$ORIGIN/lib:/opt\00"))"#)).unwrap()
+    };
+    let linked = |run_path, names| {
+        let module = program(run_path, names);
+        let linked = wasm_artifact::library::linked(&module);
+        let text = |bytes: &[u8]| String::from_utf8(bytes.into()).unwrap();
+        (linked.libraries.iter().map(|name| text(name)).collect::<Vec<_>>().join(" "), text(linked.run_path))
+    };
+    let expected = |libraries: &str, run_path: &str| (libraries.to_string(), run_path.to_string());
+    assert_eq!(linked(24, "liba.so\\00libb.so\\00"), expected("liba.so libb.so", "$ORIGIN/lib:/opt"));
+    assert_eq!(linked(0, "liba.so\\00"), expected("liba.so", ""));
+    assert_eq!(linked(4000, "liba.so\\00"), expected("liba.so", ""));
+    assert_eq!(linked(24, ""), expected("", ""));
 }

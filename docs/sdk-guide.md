@@ -508,13 +508,21 @@ them. The C++ runtime is ready before any of them. libc looks for a library in
 `/usr/local/lib` and `/usr/lib`. It first looks for a library's own
 dependencies beside that library, and searches that library's run path, then
 the run path of the one that needed it and so on, before the program's. In a
-run path, `$ORIGIN` means the directory that holds the program or library, as
-on Linux and the BSDs (not for set-ID programs). If a library or symbol is
-missing, the program prints the reason and exits with status 127:
+run path, `$ORIGIN` means the directory that holds the program or library (not
+for set-ID programs). If a library or symbol is missing, the program prints the
+reason and exits with status 127:
 
 ```
 main: error while loading shared libraries: symbol not found: greet
 ```
+
+**Why `$ORIGIN`:** POSIX has neither run paths nor `$ORIGIN`. The System V ABI
+defines both for ELF files. Linux, the BSDs and illumos support them, and macOS
+has the same thing under the name `@loader_path`. Kandelo's programs are not ELF
+files, but projects such as LLVM and Rust write `$ORIGIN` into programs whose
+libraries lie beside them, so that the whole directory can be moved, and CMake
+has settings for it. Without it each such project would need a patch to find its
+libraries on Kandelo.
 
 **Differences from other systems:**
 
