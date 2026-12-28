@@ -1046,10 +1046,11 @@ for its name in the source. The SDK passes the plugin to every link as
 
 #### Changes to the code
 
-The plugin makes two deliberate changes to the code that ships, because it
+The plugin makes three deliberate changes to the code that ships, because it
 is in every compile: the SDK workarounds
-[`unprototyped-call`](sdk-workarounds.md#unprototyped-call) and
-[`envp-main`](sdk-workarounds.md#envp-main).
+[`unprototyped-call`](sdk-workarounds.md#unprototyped-call),
+[`envp-main`](sdk-workarounds.md#envp-main) and
+[`common-symbols`](sdk-workarounds.md#common-symbols).
 
 The facts carry no build paths when the compile maps them away with
 `-ffile-prefix-map` or `-fmacro-prefix-map`: file names are remapped the

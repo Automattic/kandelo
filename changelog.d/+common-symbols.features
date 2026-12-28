@@ -1,0 +1,1 @@
+**C files that each define the same variable without a value build for Kandelo.** With `-fcommon` or `__attribute__((common))`, such definitions share one variable, as on macOS, Linux and the BSDs. The compiler used to stop with "common symbols are not yet implemented for Wasm", which kept Redis's modules and older C projects from building.

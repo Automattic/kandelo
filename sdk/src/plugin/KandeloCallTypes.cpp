@@ -4,12 +4,13 @@
 //
 // It gives wasm-fork-instrument source-level facts about calls without
 // changing the code that ships (docs/plans/2026-10-02-fork-sinks.md), with
-// two exceptions, made here because the plugin is in every compile:
+// three exceptions, made here because the plugin is in every compile:
 //
 // 0. Pipeline start: a three-parameter main(argc, argv, envp) gets the
 //    __main_argc_argv entry that crt1 calls (MainEnvpPass). After step 1, a
 //    call through a function pointer without a prototype passes only the
-//    arguments the function takes (UnprototypedCallPass).
+//    arguments the function takes (UnprototypedCallPass). Common symbols
+//    become weak ones (CommonSymbolPass).
 // 1. Pipeline start (before any optimization): clang has emitted CFI type
 //    tests (-Xclang -fsanitize=cfi-icall plus -fwhole-program-vtables). For
 //    every indirect call guarded by a test, attach the test's type id to the
@@ -309,6 +310,26 @@ std::string loadOrigin(Value *C) {
   if (!f.empty()) return "field\t" + f;
   return "other\t";
 }
+
+// [SDK-WORKAROUND: common-symbols] (docs/sdk-workarounds.md)
+// With -fcommon or __attribute__((common)), several files may define the same
+// variable without a value, and the linker merges the definitions. ELF and
+// Mach-O have common symbols for this. WebAssembly's object format doesn't, and
+// clang's backend stops with "common symbols are not yet implemented for Wasm".
+// A weak definition merges the same way: a definition with a value replaces
+// it, and one of several without a value is kept. WHY not exactly the same:
+// the linker keeps the first weak definition, not the largest.
+struct CommonSymbolPass : PassInfoMixin<CommonSymbolPass> {
+  PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
+    bool changed = false;
+    for (GlobalVariable &GV : M.globals())
+      if (GV.hasCommonLinkage()) {
+        GV.setLinkage(GlobalValue::WeakAnyLinkage);
+        changed = true;
+      }
+    return changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
+  }
+};
 
 // [SDK-WORKAROUND: envp-main] (docs/sdk-workarounds.md)
 // A C program may define main with a third parameter, the environment, as
@@ -1304,6 +1325,7 @@ extern "C" void kandeloAddLinkFactsPass(legacy::PassManager &PM) { PM.add(new Li
 void kandeloRegisterCallTypesPasses(PassBuilder &PB) {
   PB.registerPipelineStartEPCallback(
       [](ModulePassManager &MPM, OptimizationLevel) {
+        MPM.addPass(CommonSymbolPass());
         MPM.addPass(MainEnvpPass());
         MPM.addPass(TagPass());
         MPM.addPass(UnprototypedCallPass()); // reads TagPass's type ids
