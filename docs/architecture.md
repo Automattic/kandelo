@@ -1606,11 +1606,15 @@ option of a new host takes the checkpoint.
    Worker resumes its stack to the checkpoint import.
 
 A restore that does not complete within its timeout rejects and names each
-thread that did not park.
+thread that did not park. The restoring host must supply the `/` image of
+the frozen machine: the copied kernel memory holds the tree of that image
+and reads file bytes from it by offset, so the restore does not load the
+image again. It installs the byte reader and the resolution of deferred
+files, and the kernel still checks an image that has a digest.
 
 `checkpoint()` refuses a machine it cannot restore yet: one with a process
-in a memory group. A restore refuses a machine whose `/` comes from an
-image, and a thread of a process that loaded a side module. The browser
+in a memory group. A restore refuses a machine whose `/` is a persistent
+volume, and a thread of a process that loaded a side module. The browser
 host has neither call yet. A restored kernel keeps the host handles and
 the monotonic clock readings of the frozen machine: a restore on another
 computer is not supported until the host reopens those handles and

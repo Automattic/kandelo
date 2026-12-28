@@ -1,5 +1,9 @@
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
+import { ensureDirRecursive, writeVfsBinary } from "../../images/vfs/lib/image-helpers";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
 
@@ -8,8 +12,24 @@ import { compileSdkFixture } from "./support/compile-sdk-fixture";
 // Node host and shipped kernel.
 let timed: ReturnType<typeof compileSdkFixture>;
 let ticker: ReturnType<typeof compileSdkFixture>;
+let readerImage: Uint8Array;
+const READER = "/bin/reader";
+const READER_FILES = 2000;
 
-beforeAll(() => {
+beforeAll(async () => {
+  const reader = compileSdkFixture(new URL("./fixtures/machine-restore-reader.c", import.meta.url), [], { forkInstrument: true });
+  try {
+    const fs = KandeloImageFs.create();
+    ensureDirRecursive(fs, "/bin");
+    writeVfsBinary(fs, READER, new Uint8Array(readFileSync(reader.programPath)), 0o755);
+    ensureDirRecursive(fs, "/foo");
+    for (let index = 0; index < READER_FILES; index++) {
+      writeVfsBinary(fs, `/foo/${index}`, new TextEncoder().encode(`bar ${index}`), 0o644);
+    }
+    readerImage = await fs.saveImage();
+  } finally {
+    reader.cleanup();
+  }
   ticker = compileSdkFixture(new URL("./fixtures/machine-freeze-ticker.c", import.meta.url), ["-pthread"], { forkInstrument: true });
   timed = compileSdkFixture(new URL("./fixtures/machine-freeze-timed.c", import.meta.url), [], { forkInstrument: true });
 }, 600_000);
@@ -76,6 +96,42 @@ describe.each([
     }
   }, 120_000);
 
+  it("reads files of the root image that the new host supplies", async () => {
+    let first = "";
+    const source = new NodeKernelHost({
+      maxWorkers: 8, directSyscalls, rootfsImage: readerImage,
+      onStdout: (_pid, data) => { first += new TextDecoder().decode(data); },
+    });
+    await source.init();
+    let checkpoint;
+    try {
+      void source.spawnFromVfs(READER, [READER]).then(({ exit }) => exit).catch(() => {});
+      while (first.split("\n").length < 20) await new Promise((resolve) => setTimeout(resolve, 5));
+      await source.freeze(20_000);
+      checkpoint = await source.checkpoint();
+    } finally {
+      await source.destroy();
+    }
+
+    let second = "";
+    const target = new NodeKernelHost({
+      maxWorkers: 8, directSyscalls, rootfsImage: readerImage,
+      restore: { checkpoint, timeoutMs: 20_000 },
+      onStdout: (_pid, data) => { second += new TextDecoder().decode(data); },
+    });
+    await target.init();
+    try {
+      await target.thaw();
+      while (second.split("\n").length < 20) await new Promise((resolve) => setTimeout(resolve, 5));
+      await target.freeze(20_000);
+    } finally {
+      await target.destroy();
+    }
+    const seen = (first + second).trimEnd().split("\n");
+    expect(second.split("\n").length).toBeGreaterThan(5);
+    expect(seen).toEqual(seen.map((_, index) => `bar ${index}`));
+  }, 120_000);
+
   it("runs a frozen program again in a new host, from the call the freeze ended", async () => {
     let first = "";
     const source = new NodeKernelHost({
@@ -131,5 +187,20 @@ it("refuses a kernel memory that is not a whole number of pages", async () => {
     await expect(target.init()).rejects.toThrow("cannot restore a 1-byte kernel memory");
   } finally {
     await target.destroy();
+  }
+}, 120_000);
+
+it("refuses a machine whose root is a persistent volume", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "machine-restore-"));
+  const target = new NodeKernelHost({
+    maxWorkers: 8, directSyscalls: false, rootfsImage: readerImage,
+    experimentalResizablePersistencePath: join(directory, "foo"),
+    restore: { checkpoint: { kernelMemory: new Uint8Array(1), processes: [] }, timeoutMs: 20_000 },
+  });
+  try {
+    await expect(target.init()).rejects.toThrow("restoring a machine whose / is a persistent volume is not supported");
+  } finally {
+    await target.destroy();
+    rmSync(directory, { recursive: true, force: true });
   }
 }, 120_000);

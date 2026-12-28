@@ -1040,7 +1040,7 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#readRootfsImage::kernel-export-direct-use::checkDiskImage(imageLenLo, imageLenHi)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#readRootfsImage::kernel-export-direct-use::checkImage(imageLenLo, imageLenHi, digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#checkRootfsImage::kernel-export-direct-use::checkImage(imageLenLo, imageLenHi, digest0, digest1, digest2, digest3, digest4, digest5, digest6, digest7)",
   ),
   // A saved computer's exports take flags, a digest's words, a request number
   // and its answer. File bytes cross only the `host_disk_*` imports.

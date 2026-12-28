@@ -2842,13 +2842,26 @@ export class CentralizedKernelWorker {
    * There is no host-walked fallback. The host no longer builds a tree, so a
    * failure here has no second opinion to fall back to and must not silently
    * become a `/`-less boot: it throws, and the boot fails at the real cause.
+   *
+   * With `restored`, the kernel memory is a copy from a frozen machine and
+   * holds the loaded tree, its clock, its budgets and its set-ID policy. A
+   * second load would replace that tree, so the host installs only its own
+   * half: the byte reader and the resolution of deferred files. An image
+   * with a digest is still checked.
    */
-  #maybeLoadKernelRootfs(instance: WebAssembly.Instance): Error | undefined {
+  #maybeLoadKernelRootfs(instance: WebAssembly.Instance, restored: boolean): Error | undefined {
     this.#statLeaseSupported = false;
     this.#rootfsFormatVersion = undefined;
     if (this.#rootfsImageLength === 0 || this.#rootfsResolution === null) return;
     const memory = this.#kernelMemory;
     if (memory === null) return;
+    if (restored) {
+      const damaged = this.#checkRootfsImage(instance);
+      if (damaged !== undefined) return damaged;
+      this.#kernel.setRootfsResolution(this.#rootfsResolution.resolution, this.#rootfsResolution.store);
+      this.#adoptRootfs(instance);
+      return;
+    }
 
     const enable = instance.exports.kernel_set_rootfs_enabled as
       | ((enabled: number) => number)
@@ -2875,21 +2888,12 @@ export class CentralizedKernelWorker {
     // The positioned reader remains installed for image-backed files.
   }
 
-  /** Give the kernel the image's bytes. It loads the image, or only checks it for a disk. */
-  #readRootfsImage(instance: WebAssembly.Instance, forDisk: boolean): Error | undefined {
+  /** Give the kernel the reader of the image's bytes, and have it check an
+   * image that has a digest. */
+  #checkRootfsImage(instance: WebAssembly.Instance): Error | undefined {
     const imageLength = this.#rootfsImageLength;
     const imageRead = this.#rootfsImageRead;
     if (imageRead === null) throw new Error("rootfs image has no byte reader");
-    const loadImage = instance.exports.kernel_rootfs_load_image as
-      | ((lenLo: number, lenHi: number) => number)
-      | undefined;
-    const checkDiskImage = instance.exports.kernel_disk_check_image as
-      | ((lenLo: number, lenHi: number) => number)
-      | undefined;
-    if (typeof loadImage !== "function" || typeof checkDiskImage !== "function") {
-      throw new Error("kernel wasm is missing the exports that read the `/` image");
-    }
-
     // The image byte window is installed FIRST, because the kernel calls
     // straight back out through it.
     this.#kernel.setRootfsImageProvider((offset, dest) => {
@@ -2912,6 +2916,24 @@ export class CentralizedKernelWorker {
       if (intact < 0) return Object.assign(new Error(`rootfs image could not be verified (errno ${-intact})`), { errno: -intact });
       if (intact !== 1) return Object.assign(new Error("rootfs image is damaged; refusing to boot"), { errno: ERRNO.EIO });
     }
+  }
+
+  /** Give the kernel the image's bytes. It loads the image, or only checks it for a disk. */
+  #readRootfsImage(instance: WebAssembly.Instance, forDisk: boolean): Error | undefined {
+    const imageLength = this.#rootfsImageLength;
+    const loadImage = instance.exports.kernel_rootfs_load_image as
+      | ((lenLo: number, lenHi: number) => number)
+      | undefined;
+    const checkDiskImage = instance.exports.kernel_disk_check_image as
+      | ((lenLo: number, lenHi: number) => number)
+      | undefined;
+    if (typeof loadImage !== "function" || typeof checkDiskImage !== "function") {
+      throw new Error("kernel wasm is missing the exports that read the `/` image");
+    }
+    const damaged = this.#checkRootfsImage(instance);
+    if (damaged !== undefined) return damaged;
+    const imageLenLo = imageLength >>> 0;
+    const imageLenHi = Math.floor(imageLength / 0x1_0000_0000);
     const loaded = forDisk
       ? checkDiskImage(imageLenLo, imageLenHi)
       : loadImage(imageLenLo, imageLenHi);
@@ -3276,8 +3298,8 @@ export class CentralizedKernelWorker {
       kernelWasmBuffer,
       ABI_CONTRACT_SECTION,
     )?.slice() ?? null;
-    if (frozenKernelMemory !== undefined && this.#rootfsImageLength !== 0) {
-      throw new Error("restoring a machine whose / comes from an image is not supported");
+    if (frozenKernelMemory !== undefined && deferRootfsMount) {
+      throw new Error("restoring a machine whose / is a persistent volume is not supported");
     }
     await this.#kernel.init(kernelWasmBytes, frozenKernelMemory);
     // WHY: these capabilities belong only to the worker that owns the gate.
@@ -3387,7 +3409,9 @@ export class CentralizedKernelWorker {
         // Hand scratch-mount ownership to the in-kernel tmpfs, and the `/`
         // tree to the in-kernel rootfs, before any guest filesystem op runs.
         enableKernelTmpfs(instance);
-        if (!deferRootfsMount) rootfsLoadFailure = this.#maybeLoadKernelRootfs(instance);
+        if (!deferRootfsMount) {
+          rootfsLoadFailure = this.#maybeLoadKernelRootfs(instance, frozenKernelMemory !== undefined);
+        }
         if (rootfsLoadFailure !== undefined) return undefined;
         // A restored kernel holds its exchange state, the issuer of its
         // identifiers included.

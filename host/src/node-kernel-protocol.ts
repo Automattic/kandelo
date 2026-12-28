@@ -90,7 +90,8 @@ export interface InitMessage {
    * With neither source, the worker falls back to `NodePlatformIO`.
    */
   rootfsImage?: ArrayBuffer;
-  /** Run the machine this checkpoint holds; no rootfs image may be given. */
+  /** Run the machine this checkpoint holds. `rootfsImage` must be the image
+   * of the frozen machine. */
   restore?: RestoreInit;
   rootfsImageFile?: string;
   rootfsImageIntegrity?: import("./vfs/image-integrity").ImageIntegrity;
