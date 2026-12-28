@@ -10,7 +10,7 @@ const clientWorkerPath = resolve(
   "fixtures/opfs-overlay-storage-client-worker.ts",
 );
 
-test("overlay storage reopens flushed OPFS bytes and truncates", async ({
+test("overlay storage reopens flushed OPFS bytes, truncates and tells whether there is room", async ({
   playwright,
   browserName,
   baseURL,
@@ -80,6 +80,8 @@ test("overlay storage reopens flushed OPFS bytes and truncates", async ({
           return await runPhase<{
             type: "result";
             size: number;
+            room: boolean[];
+            sizeAfterwards: number;
             truncatedSize: number;
             header: number[];
             tail: number[];
@@ -90,6 +92,8 @@ test("overlay storage reopens flushed OPFS bytes and truncates", async ({
       expect(result).toEqual({
         type: "result",
         size: 8195,
+        room: [true, false],
+        sizeAfterwards: 8195,
         truncatedSize: 4,
         header: [1, 2, 3, 4],
         tail: [5, 6, 7],

@@ -643,6 +643,7 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
       {
         requireExisting: msg.requireExistingRootfsPersistence, disk: msg.savedDisk,
         report: (message) => post({ type: "host_diagnostic", pid: 0, source: "Persistent rootfs", message }),
+        onStorage: (left) => post({ type: "disk_storage", left }),
       },
     );
     // The disk has everything now, so the image's owner may remove it.

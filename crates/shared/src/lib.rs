@@ -303,6 +303,11 @@ pub mod disk_contract {
     pub const DONE_FAILED: u32 = 7;
     pub const DONE_STOPPED: u32 = 8;
 
+    /// What is left of the room for disks, for `host_disk_storage`.
+    pub const STORAGE_ENOUGH: u32 = 0;
+    pub const STORAGE_LOW: u32 = 1;
+    pub const STORAGE_FULL: u32 = 2;
+
     pub const NAMES: &[(&str, u32)] = &[
         ("OPEN_INSTALL", OPEN_INSTALL),
         ("OPEN_WITHOUT_IMAGE", OPEN_WITHOUT_IMAGE),
@@ -318,6 +323,9 @@ pub mod disk_contract {
         ("DONE_INSTALL_FAILED", DONE_INSTALL_FAILED),
         ("DONE_FAILED", DONE_FAILED),
         ("DONE_STOPPED", DONE_STOPPED),
+        ("STORAGE_ENOUGH", STORAGE_ENOUGH),
+        ("STORAGE_LOW", STORAGE_LOW),
+        ("STORAGE_FULL", STORAGE_FULL),
     ];
 }
 
@@ -3586,7 +3594,9 @@ pub mod abi {
     ///     `kernel_link_*`).
     /// 141: the kernel checks the image of a new saved computer without loading
     ///     it (`kernel_disk_check_image`).
-    pub const HOST_ADAPTER_VERSION: u32 = 141;
+    /// 142: the kernel asks whether a saved computer's disk has room to grow and
+    ///     says when it gets short (`host_disk_room`, `host_disk_storage`).
+    pub const HOST_ADAPTER_VERSION: u32 = 142;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;

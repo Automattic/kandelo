@@ -3,7 +3,7 @@
 //! that call fails, or the power goes there.
 use runtime_core::positioned_storage::PositionedStorage;
 use runtime_core::rootfs;
-use runtime_core::saved_computer::{Mounted, Options, Refusal, SavedComputer};
+use runtime_core::saved_computer::{Mounted, Options, Refusal, SavedComputer, Storage};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -452,6 +452,125 @@ fn a_stopped_computer_finishes_what_it_began_and_begins_nothing() {
     assert!(!computer.stop());
     assert_eq!(computer.compact(), Err(Errno::ESHUTDOWN));
     assert_eq!(contents(), b"original");
+}
+
+const MIB: usize = 1 << 20;
+
+/// Write the disk's changes back and let the computer look after its disk.
+/// Returns whether it compacted.
+fn maintain(store: &Store, computer: &mut SavedComputer<Store>) -> bool {
+    rootfs::write_back_volume().unwrap();
+    computer.maintain();
+    while store.answer_next(|request, told| match told {
+        Told::Name(name) => computer.name(request, name).unwrap(),
+        Told::Answer(answer) => computer.reply(request, answer).unwrap(),
+    }) {}
+    let done = store.state().done.pop();
+    done.inspect(|(_, result)| assert_eq!(*result, MOUNTED)).is_some()
+}
+
+/// Write `size` bytes to `/fill`, and with `old`, that many before them which
+/// the disk then has no use for.
+fn fill(size: usize, old: usize) {
+    let source = |_, _: &mut [u8]| Err(Errno::EIO);
+    for (length, byte) in [(old, 1), (size, 2)] {
+        let _ = rootfs::unlink(b"/fill");
+        for offset in (0..length).step_by(MIB) {
+            rootfs::write_file_at(b"/fill", offset as i64, &vec![byte; MIB], 0o644, false, source).unwrap();
+        }
+    }
+    rootfs::sync_persistence().unwrap();
+}
+
+#[test]
+fn a_disk_asks_for_room_when_it_starts_and_when_it_has_grown() {
+    let _alone = alone();
+    let (store, mut computer) = installed(&image(), true);
+    assert!(!maintain(&store, &mut computer));
+    assert_eq!(store.state().asked_room.len(), 1);
+    fill(4 * MIB, 0);
+    assert!(!maintain(&store, &mut computer));
+    assert_eq!(store.state().asked_room.len(), 1);
+    fill(24 * MIB, 0);
+    assert!(!maintain(&store, &mut computer));
+    assert_eq!(store.state().asked_room.len(), 2);
+    assert!(store.state().told.is_empty(), "there is enough");
+}
+
+#[test]
+fn a_disk_with_little_room_is_compacted_earlier() {
+    let _alone = alone();
+    for (room, compacts) in [(None, false), (Some(120 * MIB as u64), true)] {
+        let (store, mut computer) = installed(&image(), true);
+        fill(8 * MIB, 20 * MIB);
+        store.state().room = room;
+        assert_eq!(maintain(&store, &mut computer), compacts);
+        assert!(store.state().told.is_empty());
+        let left = rootfs::disk_size().unwrap();
+        assert_eq!(left.file < left.live + MIB as u64, compacts, "{left:?}");
+        drop(computer);
+        rootfs::reset();
+    }
+}
+
+#[test]
+fn a_person_hears_that_storage_runs_out_and_that_there_is_room_again() {
+    let _alone = alone();
+    let (store, mut computer) = installed(&image(), true);
+    fill(8 * MIB, 20 * MIB);
+    // A copy of the disk does not fit any more, so there is none.
+    store.state().room = Some(50 * MIB as u64);
+    for _ in 0..3 {
+        assert!(!maintain(&store, &mut computer));
+        assert_eq!(store.state().told, [Storage::Low]);
+    }
+    assert_eq!(store.state().asked_room.len(), 2, "it does not ask all the time");
+    // Somebody deleted another computer.
+    store.state().room = None;
+    store.state().now += 30_000;
+    assert!(!maintain(&store, &mut computer));
+    assert_eq!(store.state().told, [Storage::Low, Storage::Enough]);
+}
+
+#[test]
+fn a_person_hears_that_storage_refused_a_write() {
+    let _alone = alone();
+    let (store, mut computer) = installed(&image(), true);
+    assert!(!maintain(&store, &mut computer));
+    let source = |_, _: &mut [u8]| Err(Errno::EIO);
+    rootfs::write_file_at(b"/more", 0, b"more", 0o644, false, source).unwrap();
+    store.state().full = true;
+    store.state().room = Some(0);
+    assert_eq!(rootfs::sync_persistence(), Err(Errno::ENOSPC));
+    computer.maintain();
+    while store.answer_next(|request, told| if let Told::Answer(answer) = told {
+        computer.reply(request, answer).unwrap()
+    }) {}
+    assert_eq!(store.state().told, [Storage::Full]);
+    // It stays full, though nothing is refused while nothing is written.
+    store.state().full = false;
+    store.state().now += 30_000;
+    assert!(!maintain(&store, &mut computer));
+    assert_eq!(store.state().told, [Storage::Full]);
+    store.state().room = None;
+    store.state().now += 30_000;
+    assert!(!maintain(&store, &mut computer));
+    assert_eq!(store.state().told, [Storage::Full, Storage::Enough]);
+}
+
+#[test]
+fn a_request_to_compact_joins_a_look_at_the_disk() {
+    let _alone = alone();
+    let (store, mut computer) = installed(&image(), true);
+    computer.maintain();
+    assert_eq!(computer.compact(), Ok(()));
+    assert_eq!(store.run(&mut computer), MOUNTED);
+    assert_eq!(store.file_names().iter().filter(|name| name.starts_with("g1.")).count(), 3);
+    // And a computer that stops waits for the look to end.
+    let (store, mut computer) = { drop(computer); rootfs::reset(); installed(&image(), true) };
+    computer.maintain();
+    assert!(computer.stop());
+    assert_eq!(store.run(&mut computer), Err(Refusal::Stopped));
 }
 
 #[test]

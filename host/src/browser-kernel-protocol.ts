@@ -37,6 +37,7 @@ export type {
   StderrMessage,
   PtyOutputMessage,
   LazyDownloadMessage,
+  DiskStorageMessage,
   AppendStdinDataMessage,
   DestroyMessage,
   ExportRootfsImageMessage,
@@ -87,6 +88,7 @@ import type {
   StderrMessage,
   PtyOutputMessage,
   LazyDownloadMessage,
+  DiskStorageMessage,
   AppendStdinDataMessage,
   DestroyMessage,
   ExportRootfsImageMessage,
@@ -611,6 +613,7 @@ export type KernelToMainMessage =
   | ProcEventMessage
   | HttpBridgePendingMessage
   | LazyDownloadMessage
+  | DiskStorageMessage
   | DestroyProgressMessage
   | RootfsImageExportProgressMessage
   | VfsChangeMessage;

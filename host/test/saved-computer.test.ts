@@ -19,7 +19,7 @@ import {
 import { CAPTURED_STDIO, createCentralizedKernelWorkerTestDouble } from "../src/kernel-worker";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { configureRootfsOverlayFromImage } from "../src/process-lifecycle";
-import type { DiskDirectory } from "../src/vfs/disk-files";
+import type { DiskDirectory, DiskStorage } from "../src/vfs/disk-files";
 import { NodePlatformIO } from "../src/vfs/host-directories";
 import { nodeDiskDirectory } from "../src/vfs/node-overlay-storage";
 import { NoValidOverlayGenerationError, OlderComputerError } from "../src/vfs/saved-computer";
@@ -368,7 +368,7 @@ describe("a program's writes on a disk that fails", () => {
   }
 
   /** A kernel with the disk open and one process, whose system calls the test makes. */
-  async function machine(image: Uint8Array, disk: DiskDirectory) {
+  async function machine(image: Uint8Array, disk: DiskDirectory, onStorage?: (left: DiskStorage) => void) {
     const worker = createCentralizedKernelWorkerTestDouble({
       config: { maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true }, io: new NodePlatformIO(),
     });
@@ -382,7 +382,7 @@ describe("a program's writes on a disk that fails", () => {
       nosuid: false,
     });
     await worker.init(kernel.slice(0));
-    await worker.openSavedComputer(disk, { report: () => {} });
+    await worker.openSavedComputer(disk, { report: () => {}, onStorage });
     const pid = worker.createProcess(CAPTURED_STDIO);
     const layout = layOutProgram(worker, pid);
     const memory = new WebAssembly.Memory({ initial: layout.initialPages, maximum: layout.maximumPages, shared: true });
@@ -459,6 +459,31 @@ describe("a program's writes on a disk that fails", () => {
       const renewed = { rename: [null, "abcdefgh"], link: ["abcdefgh", "abcdefgh"], unlink: [null, null], truncate: ["abc", null] }[operation];
       expect([old, renewed]).toContainEqual([found, target]);
     });
+
+  it("report that storage is short, and that a write was refused", async () => {
+    const disk = faultingDirectory(path);
+    const heard: DiskStorage[] = [];
+    let hear = () => {};
+    disk.hasRoom = () => false;
+    const { worker, bytes, call } = await machine(makeImage(), disk, left => { heard.push(left); hear(); });
+    const next = () => new Promise<void>(resolve => { hear = resolve; });
+    const low = next();
+    worker.startRootfsWriteback();
+    try {
+      await low;
+      expect(heard).toEqual(["low"]);
+      disk.fault = "write";
+      bytes().set(encoder.encode("/state\0"), 1024);
+      const full = next();
+      const file = call(ABI_SYSCALLS.Open, 1024, 2);
+      expect(call(ABI_SYSCALLS.Pwrite, file.value, 1024, 6, 0).errno).toBe(0);
+      expect(call(ABI_SYSCALLS.Fsync, file.value)).toEqual({ value: -1, errno: ERRNO.ENOSPC });
+      await full;
+      expect(heard).toEqual(["low", "full"]);
+    } finally {
+      worker.stopRootfsWriteback();
+    }
+  });
 
   it("say what the host's storage said when the disk cannot be read", async () => {
     const image = makeImage();

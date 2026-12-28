@@ -5273,3 +5273,14 @@ The kernel checks the image as strictly as before and does not load its tree:
 the new computer's disk is made of the image next, and has it.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 142
+
+`kernel_disk_maintain` also asks whether a saved computer's disk has room to
+grow. The kernel calls `host_disk_room(request, handle, bytes)`, and the host
+answers with `kernel_disk_reply`: 0 when that open file could become `bytes`
+longer, or `-ENOSPC`. The file must be as long as before when the answer comes.
+`host_disk_storage(left)` says that the answer to "is there enough?" changed;
+`shared::disk_contract::STORAGE_*` has its values.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

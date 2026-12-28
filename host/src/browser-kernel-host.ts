@@ -34,6 +34,7 @@ import { createOwnedJobLifetime } from "./owned-job-lifetime";
  * clients (MySQL, Redis) via async pipe operations.
  */
 
+import type { DiskStorage } from "./vfs/disk-files";
 import type { LazyDownloadEvent } from "./vfs/lazy-download-event";
 import type { WasmModuleCacheStats } from "./wasm-module-cache";
 import type { GpuDeviceState, KgpuHostStatus } from "./kgpu/kgpu-host";
@@ -554,6 +555,8 @@ export class BrowserKernel {
   private pendingPtyOutputChunks = 0;
   private pendingPtyOutputFailure: Error | undefined;
   private lazyDownloadListeners = new Set<(event: LazyDownloadEvent) => void>();
+  private diskStorage: DiskStorage = "enough";
+  private diskStorageListeners = new Set<(left: DiskStorage) => void>();
   private destroyProgress = createDestroyProgressFanout();
   private rootfsExportProgress = new Map<number, (progress: StagedRootfsImageProgress) => void>();
   private vfsChangeListeners = new Map<string, Set<(event: VfsChangeEvent) => void>>();
@@ -1463,6 +1466,16 @@ export class BrowserKernel {
     return () => {
       this.lazyDownloadListeners.delete(cb);
     };
+  }
+
+  /** What is left of the room for this computer's disk, if it is a saved one. */
+  getDiskStorage(): DiskStorage {
+    return this.diskStorage;
+  }
+
+  onDiskStorageChange(listener: (left: DiskStorage) => void): () => void {
+    this.diskStorageListeners.add(listener);
+    return () => { this.diskStorageListeners.delete(listener); };
   }
 
   /** Subscribe to teardown progress while `destroy()` reaps processes. */
@@ -2669,6 +2682,12 @@ export class BrowserKernel {
         break;
       case "lazy_download":
         this.emitLazyDownload(msg.event);
+        break;
+      case "disk_storage":
+        this.diskStorage = msg.left;
+        for (const listener of this.diskStorageListeners) {
+          try { listener(msg.left); } catch { /* One observer must not starve the others. */ }
+        }
         break;
       case "destroy_progress":
         this.destroyProgress.emit(msg.event);

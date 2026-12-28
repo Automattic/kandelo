@@ -214,9 +214,15 @@ impl<S: PositionedStorage> KifsNamespace<S> {
     /// is due when it would give back at least as much as it writes, so that
     /// copies never cost more than the writes that made them due.
     pub(crate) fn needs_compaction(&self) -> Result<bool, Errno> {
-        let live = self.volume.usage().allocated_blocks() * super::BLOCK_BYTES as u64;
-        let committed_bytes = super::offset(self.volume.live.end)?;
-        Ok(committed_bytes > (32 * 1024 * 1024).max(live.saturating_mul(2)))
+        let size = self.size()?;
+        Ok(size.file > (32 * 1024 * 1024).max(size.live.saturating_mul(2)))
+    }
+
+    pub(crate) fn size(&self) -> Result<crate::rootfs::DiskSize, Errno> {
+        Ok(crate::rootfs::DiskSize {
+            file: super::offset(self.volume.live.end)?,
+            live: self.volume.usage().allocated_blocks() * super::BLOCK_BYTES as u64,
+        })
     }
 
     pub(crate) fn prepare_handoff(&mut self, target: S, identity: [u8; 32]) -> Result<(), Errno> {

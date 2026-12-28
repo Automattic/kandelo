@@ -527,6 +527,8 @@ export interface DiskHost {
   files: DiskFiles;
   loadImage(): void;
   note(text: string): void;
+  /** `left` is a `DISK_STORAGE_*`. */
+  storage(left: number): void;
   done(operation: number, how: number, detail: number): void;
 }
 
@@ -1514,6 +1516,9 @@ export class WasmPosixKernel {
           const { files, loadImage } = this.#requireDisk();
           files.ask(request, () => { loadImage(); return 0; });
         },
+        host_disk_room: (request: number, handle: number, bytes: bigint): void => {
+          this.#requireDisk().files.room(request, handle, bytes);
+        },
         host_disk_len: (handle: number): bigint => {
           try { return BigInt(this.openFiles.get(handle).len()); }
           catch (error) { return BigInt(this.#diskErrno("read", error)); }
@@ -1552,6 +1557,10 @@ export class WasmPosixKernel {
           const text = this.#readComponentFromMemory(textPtr, textLen);
           try { this.#requireDisk().note(text); }
           catch (error) { console.error("A disk message could not be delivered", text, error); }
+        },
+        host_disk_storage: (left: number): void => {
+          try { this.#requireDisk().storage(left); }
+          catch (error) { console.error("A report about storage could not be delivered", error); }
         },
         host_disk_done: (operation: number, how: number, detail: number): void => {
           this.#requireDisk().done(operation, how, detail);

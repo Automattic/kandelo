@@ -36,6 +36,7 @@ import type {
   GalleryItem,
   MachineAudioState,
 } from "../../../../../web-libs/kandelo-session/src/kernel-host";
+import { DiskStorageNotice } from "./DiskStorageNotice";
 import { LazyDownloadToasts } from "./LazyDownloadToasts";
 import { useWebMcp } from "../webmcp/use-webmcp";
 import type { DisplayHandle } from "../panes/Display";
@@ -678,7 +679,10 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
           </>
         )}
 
-        <LazyDownloadToasts downloads={lazyDownloads} />
+        <div className="ktoast-column">
+          <DiskStorageNotice onOpenLibrary={() => setDockPane("library")} />
+          <LazyDownloadToasts downloads={lazyDownloads} />
+        </div>
         <ExchangeToasts />
         {exchangePicker.input}
         {surface.status === "running" && audioActive && audioState !== "running" && (

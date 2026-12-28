@@ -66,6 +66,7 @@ import type { OwnedJobRead } from "./owned-jobs";
 import { createOwnedJobLifetime } from "./owned-job-lifetime";
 import type { ProcessSnapshot, SyscallTraceEvent } from "./kernel-worker";
 import type { HttpRequest, HttpResponse } from "./networking/in-kernel-http";
+import type { DiskStorage } from "./vfs/disk-files";
 import type { LazyDownloadEvent } from "./vfs/lazy-download-event";
 import { compiledWorkerEntryIsCurrent } from "./compiled-worker-entry";
 import { nodeCompiledWorkerExecArgv } from "./worker-adapter";
@@ -435,6 +436,8 @@ export class NodeKernelHost {
   });
   private options: NodeKernelHostOptions;
   private lazyDownloadListeners = new Set<(event: LazyDownloadEvent) => void>();
+  private diskStorage: DiskStorage = "enough";
+  private diskStorageListeners = new Set<(left: DiskStorage) => void>();
   private destroyProgress = createDestroyProgressFanout();
   private vfsChangeListeners = new Map<string, Set<(event: VfsChangeEvent) => void>>();
 
@@ -1246,6 +1249,16 @@ export class NodeKernelHost {
     };
   }
 
+  /** What is left of the room for this computer's disk, if it is a saved one. */
+  getDiskStorage(): DiskStorage {
+    return this.diskStorage;
+  }
+
+  onDiskStorageChange(listener: (left: DiskStorage) => void): () => void {
+    this.diskStorageListeners.add(listener);
+    return () => { this.diskStorageListeners.delete(listener); };
+  }
+
   /** Subscribe to teardown progress while `destroy()` reaps processes. */
   subscribeDestroyProgress(
     cb: (event: DestroyProgressEvent) => void,
@@ -1885,6 +1898,12 @@ export class NodeKernelHost {
         break;
       case "lazy_download":
         this.emitLazyDownload(msg.event);
+        break;
+      case "disk_storage":
+        this.diskStorage = msg.left;
+        for (const listener of this.diskStorageListeners) {
+          try { listener(msg.left); } catch { /* One observer must not starve the others. */ }
+        }
         break;
       case "destroy_progress":
         this.destroyProgress.emit(msg.event);

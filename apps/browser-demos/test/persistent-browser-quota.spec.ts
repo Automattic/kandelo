@@ -99,6 +99,10 @@ test(`browser-enforced OPFS quota preserves durable data and allows a source-fre
         catch (error) { failure = String(error); }
         if (failure === undefined) throw new Error("Browser quota failed to refuse a write beyond its available space");
         const live = await readState(limited);
+        const storageLeft = await new Promise(resolve => {
+          if (limited.getDiskStorage() === "full") resolve("full");
+          else limited.onDiskStorageChange(left => { if (left === "full") resolve(left); });
+        });
         const shutdownFailure = await close();
         await setQuota(false);
         await blockSource();
@@ -117,7 +121,8 @@ test(`browser-enforced OPFS quota preserves durable data and allows a source-fre
           && retryBytes === parameters.pressureBytes && retryContentsIntact
           && recoveryShutdownFailure === null && retryShutdownFailure === null;
         return { failure, live, restored, originalAfterRetry, retryBytes, retryContentsIntact, shutdownFailure,
-          recoveryShutdownFailure, retryShutdownFailure, memoryPages, nativeFailures, storageDiagnostics };
+          recoveryShutdownFailure, retryShutdownFailure, memoryPages, nativeFailures, storageDiagnostics, storageLeft,
+          storageLeftAfterRetry: reopened.getDiskStorage() };
       } finally {
         await setQuota(false);
         await close();
@@ -140,6 +145,8 @@ test(`browser-enforced OPFS quota preserves durable data and allows a source-fre
     expect(result.nativeFailures.length).toBeGreaterThan(0);
     expect(result.nativeFailures.every(failure => failure.exception === "QuotaExceededError" && /\.volume(?:-redo)?$/.test(failure.name))).toBe(true);
     expect(result.storageDiagnostics.some(message => message.includes("Host storage refused"))).toBe(true);
+    expect(result.storageLeft).toBe("full");
+    expect(result.storageLeftAfterRetry).toBe("enough");
     expect(result.live).toBe("durable before browser quota");
     expect(result.restored).toBe(result.live);
     expect(result.originalAfterRetry).toBe(result.live);

@@ -67,6 +67,10 @@ export function nodeDiskDirectory(path: string, ledger?: StorageCloseLedger): Di
     async remove(name) {
       fs.rmSync(join(directory, file(name)), { force: true });
     },
+    hasRoom(_file, bytes) {
+      const { bavail, bsize } = fs.statfsSync(directory);
+      return bavail * bsize >= bytes;
+    },
     flushNames: process.platform === "linux" || process.platform === "darwin"
       ? () => nodeStorage(directory).flushDirectory() : undefined,
   };

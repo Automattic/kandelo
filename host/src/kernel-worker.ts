@@ -253,6 +253,8 @@ import {
   DISK_OPEN_NOSUID,
   DISK_OPEN_REQUIRE_EXISTING,
   DISK_OPEN_WITHOUT_IMAGE,
+  DISK_STORAGE_FULL,
+  DISK_STORAGE_LOW,
   PROCESS_STARTUP_MAX_ARGV_COUNT,
   PROCESS_STARTUP_MAX_ENVP_COUNT,
   PROCESS_SNAPSHOT_CMDLINE_LEN_OFFSET,
@@ -3171,6 +3173,9 @@ export class CentralizedKernelWorker {
         } catch (error) { failure = error as Error; throw error; }
       },
       note: report,
+      storage: (left) => options.onStorage?.(
+        left === DISK_STORAGE_FULL ? "full" : left === DISK_STORAGE_LOW ? "low" : "enough",
+      ),
       done: (operation, how, detail) => this.#onDiskDone(operation, how, detail),
     });
     const digest = disk?.installImageSha256;

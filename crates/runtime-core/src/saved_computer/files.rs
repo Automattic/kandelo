@@ -5,6 +5,7 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::future::{Future, poll_fn};
 use core::pin::Pin;
+use core::sync::atomic::{AtomicBool, Ordering};
 use core::task::{Context, Poll, Waker};
 use spin::Mutex;
 use wasm_posix_shared::Errno;
@@ -50,6 +51,11 @@ pub trait DiskHost: FileHost {
     fn random(&self, bytes: &mut [u8]) -> Result<(), Errno>;
     /// Write back what programs stored through shared mappings.
     fn fence_mappings(&self) -> Result<(), Errno>;
+    /// Whether an open file could become `bytes` longer. Answered with 0, or
+    /// with `ENOSPC`. The file is as long as before then.
+    fn room(&self, request: u32, handle: u32, bytes: u64);
+    /// What is left of the room for disks changed.
+    fn storage(&self, left: super::Storage);
     /// An operation ended.
     fn done(&self, operation: super::Operation, result: Result<super::Mounted, Refusal>);
 }
@@ -134,11 +140,12 @@ impl Question {
 pub(super) struct Files<H> {
     pub(super) host: H,
     pub(super) question: Arc<Mutex<Question>>,
+    refused: Arc<AtomicBool>,
 }
 
 impl<H: FileHost> Files<H> {
     pub(super) fn new(host: H) -> Self {
-        Self { host, question: Arc::default() }
+        Self { host, question: Arc::default(), refused: Arc::default() }
     }
 
     async fn ask(&self, ask: impl FnOnce(&H, u32)) -> Result<u32, Errno> {
@@ -198,7 +205,30 @@ impl<H: FileHost> Files<H> {
     }
 
     fn file(&self, handle: u32) -> File<H> {
-        File(Arc::new(Open { host: self.host.clone(), handle }))
+        File(Arc::new(Open { host: self.host.clone(), handle, refused: self.refused.clone() }))
+    }
+
+    /// Whether `file` could become `bytes` longer.
+    pub(super) async fn has_room(&self, file: &File<H>, bytes: u64) -> Result<bool, Errno>
+    where
+        H: DiskHost,
+    {
+        let handle = file.0.handle;
+        match self.ask(|host, request| host.room(request, handle, bytes)).await {
+            Ok(_) => Ok(true),
+            Err(Errno::ENOSPC) => Ok(false),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Whether storage refused a write for want of room.
+    pub(super) fn has_refused(&self) -> bool {
+        self.refused.load(Ordering::Relaxed)
+    }
+
+    /// [`Self::has_refused`], and forget it.
+    pub(super) fn take_refused(&self) -> bool {
+        self.refused.swap(false, Ordering::Relaxed)
     }
 
     pub(super) fn cleanup_failed(&self, what: &str, error: Errno) {
@@ -209,6 +239,17 @@ impl<H: FileHost> Files<H> {
 struct Open<H: FileHost> {
     host: H,
     handle: u32,
+    /// Shared by all files: storage had no room for a write.
+    refused: Arc<AtomicBool>,
+}
+
+impl<H: FileHost> Open<H> {
+    fn watched(&self, result: Result<(), Errno>) -> Result<(), Errno> {
+        if result == Err(Errno::ENOSPC) {
+            self.refused.store(true, Ordering::Relaxed);
+        }
+        result
+    }
 }
 
 impl<H: FileHost> Drop for Open<H> {
@@ -269,14 +310,14 @@ impl<H: FileHost> PositionedStorage for File<H> {
     }
 
     fn write_all_at(&mut self, offset: u64, bytes: &[u8]) -> Result<(), Errno> {
-        self.0.host.write(self.0.handle, offset, bytes)
+        self.0.watched(self.0.host.write(self.0.handle, offset, bytes))
     }
 
     fn flush(&mut self) -> Result<(), Errno> {
-        self.0.host.flush(self.0.handle)
+        self.0.watched(self.0.host.flush(self.0.handle))
     }
 
     fn truncate(&mut self, length: u64) -> Result<(), Errno> {
-        self.0.host.truncate(self.0.handle, length)
+        self.0.watched(self.0.host.truncate(self.0.handle, length))
     }
 }

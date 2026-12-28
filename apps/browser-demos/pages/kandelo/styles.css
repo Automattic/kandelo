@@ -1422,6 +1422,13 @@
   opacity: 0.62;
 }
 
+/* Toasts of different kinds, one below the other. */
+.ktoast-column > .kdownload-toasts {
+  position: static;
+  width: auto;
+}
+
+.ktoast-column,
 .kdownload-toasts {
   position: fixed;
   top: 14px;
@@ -1527,6 +1534,12 @@
 
 .kpcm-audio-status .kpcm-audio-enable {
   pointer-events: auto;
+}
+
+.kdisk-storage-detail {
+  margin-top: 6px;
+  color: var(--k-text-muted);
+  font-size: 12px;
 }
 
 .kpcm-audio-error {

@@ -10,7 +10,7 @@ import * as React from "react";
 import type {
   KernelHost, MachineStatus, DmesgLine, Snapshot, WebPreviewState, DemoPresentation,
   SurfaceAvailability, GalleryItem, GalleryTab, LazyDownloadEvent, LazyDownloadSummary,
-  MachineProgress,
+  MachineProgress, DiskStorage,
 } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import { visibleLazyDownloadSummaries } from "../../../../../web-libs/kandelo-session/src/lazy-download";
 import type {
@@ -167,6 +167,14 @@ export function useLazyDownloadSummaries(): LazyDownloadSummary[] {
   }, [host]);
 
   return items;
+}
+
+export function useDiskStorage(): DiskStorage {
+  const host = useKernelHost();
+  return React.useSyncExternalStore(
+    React.useCallback((changed) => host.subscribeDiskStorage(changed), [host]),
+    () => host.getDiskStorage(),
+  );
 }
 
 /**
