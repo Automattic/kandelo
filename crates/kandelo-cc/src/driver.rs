@@ -1541,9 +1541,12 @@ pub fn prepare_executable_linker(
         return Ok(None);
     }
 
-    let classification_args = build_clang_args_internal(
+    let mut classification_args = build_clang_args_internal(
         user_args, toolchain, arch, language, None, false, true, None,
     )?;
+    // These arguments name the SDK's linker, which clang warns about when the
+    // command turns out to link nothing (-fsyntax-only); -Werror would end it.
+    classification_args.push("-Wno-unused-command-line-argument".into());
     // WHY concurrent: a link runs these probes before it can start, and
     // each is a whole clang or wasm-ld process (tens of milliseconds, most
     // of it process startup). Only the classification decides whether the

@@ -216,8 +216,12 @@ describe('integration: compile C program', () => {
           expect(traced.stderr).not.toContain(`-fuse-ld=${join(llvmDir(), 'wasm-ld')}`);
           expect(traced.stderr).not.toContain('channel_syscall');
 
-          const result = sdk(CC, userArgs);
-          expect(result.exitCode, result.stderr).toBe(0);
+          // -Werror covers the caller's own warnings, not one about the
+          // linker the SDK names before it knows that nothing is linked.
+          for (const extra of [[], ['-Werror']]) {
+            const result = sdk(CC, [...extra, ...userArgs]);
+            expect(result.exitCode, result.stderr).toBe(0);
+          }
         }
       }
       expect(existsSync(sourceTreeAnalyzerOutput)).toBe(false);

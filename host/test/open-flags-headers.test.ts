@@ -12,9 +12,7 @@ import { describe, expect, it } from "vitest";
 
 const sdkBin = join(dirname(fileURLToPath(import.meta.url)), "../../sdk/bin");
 const check = (arch: string, source: string) => execFileSync(
-  join(sdkBin, `${arch}posix-cc`),
-  // The SDK names its linker even to a command that links nothing.
-  ["-D_GNU_SOURCE", "-Wall", "-Werror", "-Wno-unused-command-line-argument", "-fsyntax-only", "-x", "c", "-"],
+  join(sdkBin, `${arch}posix-cc`), ["-D_GNU_SOURCE", "-Wall", "-Werror", "-fsyntax-only", "-x", "c", "-"],
   { input: source, stdio: "pipe" },
 );
 
