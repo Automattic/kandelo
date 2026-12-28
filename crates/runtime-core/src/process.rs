@@ -299,14 +299,11 @@ pub trait HostIO {
         name_buf: &mut [u8],
     ) -> Result<Option<(u64, u32, usize)>, Errno>;
     fn host_clock_gettime(&mut self, clock_id: u32) -> Result<(i64, i64), Errno>;
-    /// The live thread `tid` of process `pid`'s CPU time so far, as
-    /// (user, system) nanoseconds. The host measures it: user time runs from
-    /// a syscall's completion to the thread's next syscall, system time is
-    /// the time the kernel spends serving that thread's syscalls, and time
-    /// parked in a blocking syscall counts as neither. Defaults to
-    /// unsupported so mock hosts compile unchanged.
-    fn task_cpu_time(&mut self, _pid: u32, _tid: u32) -> Result<(u64, u64), Errno> {
-        Err(Errno::ENOSYS)
+    /// `CLOCK_MONOTONIC` in nanoseconds: what the kernel reads for itself, some
+    /// of it for every call.
+    fn host_monotonic_ns(&mut self) -> Result<i64, Errno> {
+        let (sec, nsec) = self.host_clock_gettime(wasm_posix_shared::clock::CLOCK_MONOTONIC)?;
+        sec.checked_mul(1_000_000_000).and_then(|ns| ns.checked_add(nsec)).ok_or(Errno::EOVERFLOW)
     }
     fn host_ftruncate(&mut self, handle: i64, length: i64) -> Result<(), Errno>;
     fn host_fsync(&mut self, handle: i64) -> Result<(), Errno>;

@@ -271,9 +271,10 @@ unsafe extern "C" {
     fn host_fpathconf(handle: i64, name: i32, value_ptr: *mut i64) -> i32;
     fn host_readdir(dir_handle: i64, dirent_ptr: *mut u8, name_ptr: *mut u8, name_len: u32) -> i32;
     fn host_clock_gettime(clock_id: u32, sec_ptr: *mut i64, nsec_ptr: *mut i64) -> i32;
-    /// Writes live task (pid, tid)'s (user, system) CPU nanoseconds
-    /// (`HostIO::task_cpu_time`). ESRCH when the host has no channel for it.
-    fn host_task_cpu_time(pid: u32, tid: u32, user_ns_ptr: *mut u64, system_ns_ptr: *mut u64) -> i32;
+    /// `CLOCK_MONOTONIC` in nanoseconds, or a negative number if the host has
+    /// no such clock. It takes no pointers, which would cost a JavaScript host
+    /// far more than reading the clock.
+    fn host_monotonic_ns() -> f64;
     fn host_ftruncate(handle: i64, length: i64) -> i32;
     fn host_fsync(handle: i64) -> i32;
     fn host_fchmod(handle: i64, mode: u32) -> i32;
@@ -974,16 +975,10 @@ impl HostIO for WasmHostIO {
         Ok((sec, nsec))
     }
 
-    fn task_cpu_time(&mut self, pid: u32, tid: u32) -> Result<(u64, u64), Errno> {
-        let mut user_ns: u64 = 0;
-        let mut system_ns: u64 = 0;
-        let result = unsafe {
-            host_task_cpu_time(pid, tid, &mut user_ns as *mut u64, &mut system_ns as *mut u64)
-        };
-        i32_to_result(result)?;
-        Ok((user_ns, system_ns))
+    fn host_monotonic_ns(&mut self) -> Result<i64, Errno> {
+        let now = unsafe { host_monotonic_ns() };
+        if now >= 0.0 { Ok(now as i64) } else { Err(Errno::EIO) }
     }
-
 
     fn host_ftruncate(&mut self, handle: i64, length: i64) -> Result<(), Errno> {
         let result = unsafe { host_ftruncate(handle, length) };
@@ -9857,8 +9852,7 @@ pub fn kernel_clock_gettime(clock_id: u32, ts_ptr: *mut u8) -> i32 {
         Some(syscalls::CpuClock::Process(pid)) if pid != proc.pid => {
             let table = unsafe { &*PROCESS_TABLE.0.get() };
             match table.get(pid) {
-                Some(other) => crate::cpu_time::process_cpu(other, &mut host)
-                    .map(syscalls::cpu_timespec),
+                Some(other) => Ok(syscalls::cpu_timespec(crate::cpu_time::process_cpu(other, &mut host))),
                 None => Err(Errno::EINVAL),
             }
         }
@@ -14564,6 +14558,16 @@ fn settle_signal_waits() {
     }
 }
 
+/// Thread `tid` of `pid` is somewhere else now, for its CPU time
+/// (`runtime_core::cpu_time`). Call with the kernel lock held and no reference
+/// into the process table.
+fn note_thread_at(pid: u32, tid: u32, at: impl FnOnce(u64) -> crate::cpu_time::At) {
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    if let Some(proc) = table.get_mut(pid) {
+        crate::cpu_time::thread_moved(proc, &mut WasmHostIO, tid, at);
+    }
+}
+
 /// Whether `pid` is stopped, so that none of its threads may go on. Threads of
 /// a memory group are held by their own completion protocol.
 fn is_stopped(pid: u32) -> bool {
@@ -14582,6 +14586,7 @@ pub extern "C" fn kernel_hold_if_stopped(pid: u32, tid: u32) -> i64 {
     if !live || !is_stopped(pid) {
         return 0;
     }
+    note_thread_at(pid, tid, |_| crate::cpu_time::At::Waiting);
     crate::wait_park::with(|parks| parks.hold(pid, tid)) as i64
 }
 
@@ -15774,6 +15779,9 @@ pub extern "C" fn kernel_drain_wait_completions(
         let pid = word(wire::PID_OFFSET);
         if word(wire::FLAGS_OFFSET) & wire::FLAG_ENDED != 0 {
             publish_process_exit(pid);
+        } else {
+            // It goes on with the answer.
+            note_thread_at(pid, word(wire::TID_OFFSET), crate::cpu_time::At::Program);
         }
     }
     drained

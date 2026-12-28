@@ -313,6 +313,9 @@ pub extern "C" fn kernel_launch_spawn(
         )?;
         begin(Place::Child, pid, caller_tid, Asked::Spawn { path, request, pid_out })
     })();
+    if begun.is_ok() {
+        note_thread_at(pid, caller_tid, |_| crate::cpu_time::At::Waiting);
+    }
     wait_or_errno(begun)
 }
 
@@ -344,6 +347,9 @@ pub extern "C" fn kernel_launch_exec(
         let request = proc.exec_requests.insert(request);
         begin(Place::Caller, pid, caller_tid, Asked::Exec { request })
     })();
+    if begun.is_ok() {
+        note_thread_at(pid, caller_tid, |_| crate::cpu_time::At::Waiting);
+    }
     wait_or_errno(begun)
 }
 
@@ -375,6 +381,9 @@ pub extern "C" fn kernel_launch_fork(
         }
         begin(place, pid, caller_tid, Asked::Fork { mode, room, launch: None })
     })();
+    if begun.is_ok() {
+        note_thread_at(pid, caller_tid, |_| crate::cpu_time::At::Waiting);
+    }
     wait_or_errno(begun)
 }
 

@@ -2615,7 +2615,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 135,
+      "required_host_adapter_version": 136,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2936,7 +2936,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 135,
+    "version": 136,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -6186,6 +6186,12 @@
     {
       "kind": "func",
       "module": "env",
+      "name": "host_monotonic_ns",
+      "signature": "() -> (f64)"
+    },
+    {
+      "kind": "func",
+      "module": "env",
       "name": "host_net_close",
       "signature": "(i32,i32) -> (i32)"
     },
@@ -6404,12 +6410,6 @@
       "module": "env",
       "name": "host_symlinkat",
       "signature": "(i32,i32,i64,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "module": "env",
-      "name": "host_task_cpu_time",
-      "signature": "(i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",

@@ -435,12 +435,6 @@ const WASM_DIRENT_SIZE = STRUCT_SIZE_WASM_DIRENT;
 
 /** A KMS display size in pixels: the size a presenter draws at, or the
  *  connector's preferred mode as the kernel derived it. */
-/**
- * A live task's CPU time in nanoseconds (`host_task_cpu_time`), or undefined
- * when the host has no channel for that task.
- */
-export type TaskCpuTimeSource = (pid: number, tid: number) => { userNs: bigint; systemNs: bigint } | undefined;
-
 export interface KmsDisplaySize {
   width: number;
   height: number;
@@ -590,7 +584,6 @@ export class WasmPosixKernel {
   #resolvedStore: ResolvedStore | undefined = undefined;
   #kernelWake: ((events: number) => void) | undefined = undefined;
   #kernelAlarm: ((milliseconds: number) => void) | undefined = undefined;
-  #taskCpuTime: TaskCpuTimeSource | undefined = undefined;
   #rootfsExportLazyResolver: ((uri: string) => URL) | undefined;
   /**
    * Kandelo exchange input bytes, by source id. Fills `dest` from `offset`
@@ -768,14 +761,6 @@ export class WasmPosixKernel {
   ): void {
     this.#kernelWake = wake;
     this.#kernelAlarm = alarm;
-  }
-
-  /**
-   * Where `host_task_cpu_time` reads a live task's CPU time. The source
-   * returns undefined for a task it has no channel for (ESRCH).
-   */
-  setTaskCpuTime(source: TaskCpuTimeSource | undefined): void {
-    this.#taskCpuTime = source;
   }
 
   setRootfsExportLazyResolver(resolve: (uri: string) => URL): void {
@@ -1790,29 +1775,12 @@ export class WasmPosixKernel {
             return -14; // EFAULT
           }
         },
-        host_task_cpu_time: (pid: number, tid: number, userPtr: KernelPointer, systemPtr: KernelPointer): number => {
-          let user: RustLentKernelDestination;
-          let system: RustLentKernelDestination;
+        host_monotonic_ns: (): number => {
           try {
-            user = this.#rustLentKernelDestination(userPtr, 8, "host_task_cpu_time user destination");
-            system = this.#rustLentKernelDestination(systemPtr, 8, "host_task_cpu_time system destination");
+            const { sec, nsec } = this.io.clockGettime(1);
+            return sec * 1e9 + nsec;
           } catch {
-            return -14; // EFAULT
-          }
-          try {
-            const source = this.#taskCpuTime;
-            if (!source) return -38; // ENOSYS
-            const time = source(pid >>> 0, tid >>> 0);
-            if (!time) return -3; // ESRCH
-            const userBytes = new Uint8Array(8);
-            const systemBytes = new Uint8Array(8);
-            dataViewSetBigUint64(new DataView(userBytes.buffer), 0, time.userNs, true);
-            dataViewSetBigUint64(new DataView(systemBytes.buffer), 0, time.systemNs, true);
-            this.#writeKernelBytes(user, userBytes);
-            this.#writeKernelBytes(system, systemBytes);
-            return 0;
-          } catch (error) {
-            return negErrno(error);
+            return -1;
           }
         },
         host_ftruncate: (handle: bigint, length: bigint): number => {

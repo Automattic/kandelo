@@ -48,10 +48,17 @@ static void *watchdog(void *a) { struct wd *w = a; usleep(w->ms * 1000); if (wri
 static atomic_int waiter_ready;
 static void *reaper(void *a) { (void)a; atomic_store(&waiter_ready, 1); int st; while (waitpid(-1, &st, 0) < 0 && errno == EINTR) {} return NULL; }
 
-static void spawn_exiting_child(void) {
+/* A child that exits soon after a byte arrives in the pipe it returns. The
+ * parent sends it right before it waits: fork itself can take longer than the
+ * child needs, and SIGCHLD would come before the wait it is to interrupt. */
+static int spawn_exiting_child(void) {
+    int go[2]; char byte;
+    if (pipe(go)) fail("setup", "pipe");
     pid_t c = fork();
-    if (c == 0) { usleep(150000); _exit(0); }
+    if (c == 0) { if (read(go[0], &byte, 1) == 1) usleep(150000); _exit(0); }
     if (c < 0) fail("setup", "fork");
+    close(go[0]);
+    return go[1];
 }
 
 enum { POLL, SELECT, EPOLL, ACCEPT };
@@ -77,7 +84,9 @@ static void run_case(int kind, int nocldwait, const char *prefix) {
     struct wd w = {wfd, WATCHDOG_MS};
     if (kind != ACCEPT) pthread_create(&wt, NULL, watchdog, &w);
     if (!nocldwait) { atomic_store(&waiter_ready, 0); pthread_create(&rt, NULL, reaper, NULL); while (!atomic_load(&waiter_ready)) usleep(1000); usleep(20000); }
-    spawn_exiting_child();
+    int go = spawn_exiting_child();
+    if (write(go, "x", 1) != 1) fail(name, "go");
+    close(go);
     long long t0 = now_ms();
     int r = 0, err = 0;
     errno = 0;

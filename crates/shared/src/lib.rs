@@ -3514,7 +3514,9 @@ pub mod abi {
     /// 134: a long read of random bytes goes on in the kernel by itself
     ///     (`kernel_entropy_read_*` are gone).
     /// 135: one entry serves a program's request (`kernel_serve_call`).
-    pub const HOST_ADAPTER_VERSION: u32 = 135;
+    /// 136: the kernel keeps the CPU time of threads (`host_task_cpu_time` is
+    ///     gone) and reads its own clock without pointers (`host_monotonic_ns`).
+    pub const HOST_ADAPTER_VERSION: u32 = 136;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;

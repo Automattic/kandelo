@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::blocked_retry::result_needs_target;
+use crate::cpu_time::At;
 use crate::blocked_call::{Arguments, BlockedCall, Call, Wait, wait_of};
 use crate::wait_park::Resume;
 use crate::wait_queue::{WaitKind, WakeSource};
@@ -33,6 +34,7 @@ pub extern "C" fn kernel_serve_call(scratch_ptr: usize, capacity: u32, pid: u32,
         let at = ARGS_OFFSET + index * ARG_SIZE;
         i64::from_le_bytes(header()[at..at + ARG_SIZE].try_into().unwrap())
     });
+    note_thread_at(pid, tid, At::Kernel);
     crate::syscall_trace::note(&mut WasmHostIO, pid, tid, nr, raw);
     let signals = options & SIGNALS != 0;
     if options & RECORD != 0 {
@@ -51,6 +53,7 @@ pub extern "C" fn kernel_serve_call(scratch_ptr: usize, capacity: u32, pid: u32,
     }
     let errno = u32::from_le_bytes(header()[ERRNO_OFFSET..ERRNO_OFFSET + 4].try_into().unwrap());
     if errno == PARKED_ERRNO {
+        note_thread_at(pid, tid, |_| At::Waiting);
         let at = ARGS_OFFSET + NEXT_TIMEOUT_ARGUMENT * ARG_SIZE;
         header()[at..at + ARG_SIZE].copy_from_slice(&next_timeout_after_park().to_le_bytes());
         return 0;
@@ -78,6 +81,7 @@ pub extern "C" fn kernel_serve_call(scratch_ptr: usize, capacity: u32, pid: u32,
         }
         header()[STATUS_OFFSET..STATUS_OFFSET + 4].copy_from_slice(&settled.to_le_bytes());
     }
+    note_thread_at(pid, tid, At::Program);
     caught
 }
 
