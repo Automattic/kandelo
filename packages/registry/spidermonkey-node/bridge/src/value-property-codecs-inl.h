@@ -84,12 +84,15 @@ Maybe<bool> Object::DeletePrivate(Local<Context> context,Local<Private> key){
 namespace {
 // Lookup native storage while bypassing the embedding's interception vtable.
 // Standard engine lazy properties and exotic/proxy operations stay engine-owned.
-bool FindRealNamed(Frame& frame,JS::HandleObject target,JS::HandleId id,
+// SpiderMonkey gives a unique symbol a separate local copy in each zone, so the
+// key is wrapped into every realm the walk enters; on return it belongs to the
+// holder's zone, where callers read the property.
+bool FindRealNamed(Frame& frame,JS::HandleObject target,JS::MutableHandleId id,
     JS::MutableHandleObject holder,js::PropertyResult* property,bool* exotic){
   JS::RootedObject current(frame.cx,target),next(frame.cx);*exotic=false;holder.set(nullptr);
   while(current){
     JS::RootedObject raw(frame.cx,js::CheckedUnwrapDynamic(current,frame.cx,false));if(!raw)return false;
-    JSAutoRealm realm(frame.cx,raw);
+    JSAutoRealm realm(frame.cx,raw);if(!JS_WrapId(frame.cx,id))return false;
     if(!raw->is<js::NativeObject>()){holder.set(raw);*exotic=true;return true;}
     JS::Rooted<js::NativeObject*> native(frame.cx,&raw->as<js::NativeObject>());
     if(!js::NativeLookupOwnProperty<js::CanGC>(frame.cx,native,id,property))return false;
@@ -123,7 +126,7 @@ MaybeLocal<Value> Object::GetRealNamedProperty(Local<Context> context,Local<Name
   if(entry.Terminated()||JS_IsExceptionPending(frame.cx))return {};
   Context::Scope home(context);JS::RootedObject target(frame.cx,UnwrapObject(frame.cx,cell().value)),holder(frame.cx);
   if(!target)return {};JS::RootedValue name(frame.cx,Input(key)),value(frame.cx);JS::RootedId id(frame.cx);js::PropertyResult property;bool exotic;
-  if(!JS_ValueToId(frame.cx,name,&id)||!FindRealNamed(frame,target,id,&holder,&property,&exotic)||!holder)return {};
+  if(!JS_ValueToId(frame.cx,name,&id)||!FindRealNamed(frame,target,&id,&holder,&property,&exotic)||!holder)return {};
   {
     JSAutoRealm realm(frame.cx,holder);JS::RootedValue receiver(frame.cx,JS::ObjectValue(*target));if(!JS_WrapValue(frame.cx,&receiver))return {};
     if(exotic){
@@ -145,7 +148,7 @@ Maybe<PropertyAttribute> Object::GetRealNamedPropertyAttributes(Local<Context> c
   if(entry.Terminated()||JS_IsExceptionPending(frame.cx))return {};
   Context::Scope home(context);JS::RootedObject target(frame.cx,UnwrapObject(frame.cx,cell().value)),holder(frame.cx);
   if(!target)return {};JS::RootedValue name(frame.cx,Input(key));JS::RootedId id(frame.cx);js::PropertyResult property;bool exotic;
-  if(!JS_ValueToId(frame.cx,name,&id)||!FindRealNamed(frame,target,id,&holder,&property,&exotic)||!holder)return {};
+  if(!JS_ValueToId(frame.cx,name,&id)||!FindRealNamed(frame,target,&id,&holder,&property,&exotic)||!holder)return {};
   JSAutoRealm realm(frame.cx,holder);
   if(!exotic&&property.isNativeProperty()){
     auto info=property.propertyInfo();unsigned flags=0;

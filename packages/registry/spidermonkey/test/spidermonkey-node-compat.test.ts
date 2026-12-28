@@ -1583,6 +1583,43 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     ]);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // A vm context's global forwards symbol-keyed reads and writes to its
+  // sandbox, as for string keys; the expected values come from V8.
+  // https://github.com/nodejs/node/blob/v26.13.0/test/parallel/test-vm-symbols.js
+  // https://github.com/nodejs/node/blob/v26.13.0/test/parallel/test-vm-global-setter.js
+  it("forwards symbol keys between a vm global and its sandbox as V8 does", async () => {
+    const result = await runNode(
+      [
+        "const vm = require('node:vm')",
+        "const out = {}",
+        "const sd = Symbol('data'), sa = Symbol('accessor'), sp = Symbol('proto')",
+        "let sets = 0",
+        "const sandbox = { [sd]: 'data', str: 'str' }",
+        "Object.defineProperty(sandbox, sa, { get: () => 'acc', set: () => { sets++ }, configurable: true })",
+        "Object.setPrototypeOf(sandbox, { [sp]: 'proto', pstr: 'pstr' })",
+        "vm.createContext(sandbox)",
+        "const gp = vm.runInContext('this', sandbox)",
+        "out.outer = [gp.str, gp.pstr, gp[sd], gp[sa], gp[sp], Reflect.get(gp, sd), sd in gp, Reflect.has(gp, sd), Object.getOwnPropertySymbols(gp).length]",
+        "const inner = vm.runInContext('(s) => [this.str, this[s.sd], this[s.sa], this[s.sp], s.sd in this, Reflect.get(this, s.sd), Object.getOwnPropertySymbols(this).length, JSON.stringify(Object.getOwnPropertyDescriptor(this, s.sd))]', sandbox)",
+        "out.inner = inner({ sd, sa, sp })",
+        "gp[sa] = 1; out.afterAccessorSet = [gp[sa], sets, Object.getOwnPropertySymbols(vm.runInContext('this', sandbox)).map(String)]",
+        "const sn = Symbol('new'); gp[sn] = 5; out.newSym = gp[sn]",
+        "console.log(JSON.stringify(out))",
+      ].join("\n"),
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual({
+      outer: ["str", "pstr", "data", "acc", "proto", "data", true, true, 2],
+      inner: [
+        "str", "data", "acc", "proto", true, "data", 2,
+        JSON.stringify({ value: "data", writable: true, enumerable: true, configurable: true }),
+      ],
+      afterAccessorSet: ["acc", 1, ["Symbol(data)", "Symbol(accessor)"]],
+      newSym: 5,
+    });
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("shares guest memory with a Node worker and waits for termination", async () => {
     const result = await runNode(
       `
