@@ -699,6 +699,31 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     ]);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // V8 defines no InternalError global, and Node's tests compare a vm
+  // context's own names with V8's intrinsics:
+  // https://github.com/nodejs/node/blob/v26.13.0/test/parallel/test-vm-global-property-enumerator.js
+  // A stack overflow, which SpiderMonkey raises as an InternalError, still
+  // reaches script as V8's RangeError.
+  it("leaves SpiderMonkey's InternalError off every global", async () => {
+    const result = await runNode(
+      [
+        "const vm = require('node:vm')",
+        "const inner = vm.runInNewContext(\"[typeof InternalError, Object.getOwnPropertyNames(globalThis).includes('InternalError')]\")",
+        "const recurse = () => recurse()",
+        "let overflow; try { recurse() } catch (e) { overflow = [e.constructor === RangeError, e.message] }",
+        "console.log(JSON.stringify([typeof InternalError, 'InternalError' in globalThis, inner, overflow]))",
+      ].join("\n"),
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout)).toEqual([
+      "undefined",
+      false,
+      ["undefined", false],
+      [true, "Maximum call stack size exceeded"],
+    ]);
+  }, DEFAULT_TEST_TIMEOUT);
+
   // V8 accepts any signed 32-bit line and column offset and reports positions
   // in 32-bit arithmetic. Node's upstream test compiles at both limits:
   // https://github.com/nodejs/node/blob/v26.13.0/test/es-module/test-vm-compile-function-lineoffset.js
