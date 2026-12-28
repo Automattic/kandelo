@@ -28,6 +28,49 @@ pub fn llvm_passthrough(tool: &str, args: &[String]) -> Result<i32> {
     Ok(crate::exec::run_passthrough(&join(&llvm_dir, tool), args))
 }
 
+/// `strip`, which removes nothing from a Wasm module: the linker and wasm-opt
+/// decide what it keeps, and Kandelo needs custom sections that LLVM's strip
+/// would remove. A caller that names an output file still gets one.
+pub fn strip(args: &[String]) -> Result<i32> {
+    let mut output = None;
+    let mut inputs = Vec::new();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        let mut value = |option: &str| {
+            args.next()
+                .cloned()
+                .ok_or_else(|| format!("strip: {option} needs an argument"))
+        };
+        match arg.as_str() {
+            "-o" | "--output-file" => output = Some(value(arg)?),
+            // The other options whose argument is a word of its own.
+            "-F" | "-I" | "-O" | "-K" | "-N" | "-R" => {
+                value(arg)?;
+            }
+            "--" => inputs.extend(args.by_ref().cloned()),
+            _ if arg.starts_with("--output-file=") => {
+                output = Some(arg["--output-file=".len()..].to_string());
+            }
+            _ if arg.starts_with("-o") => output = Some(arg[2..].to_string()),
+            _ if arg.starts_with('-') && arg != "-" => {}
+            _ => inputs.push(arg.clone()),
+        }
+    }
+    let Some(output) = output else {
+        return Ok(0);
+    };
+    let [input] = inputs.as_slice() else {
+        return Err("strip: -o needs exactly one input file".into());
+    };
+    let same = |path: &str| std::fs::canonicalize(path).ok();
+    if same(input).is_some() && same(input) == same(&output) {
+        return Ok(0);
+    }
+    std::fs::copy(input, &output)
+        .map_err(|error| format!("strip: cannot copy {input} to {output}: {error}"))?;
+    Ok(0)
+}
+
 /// The environment `configure` runs under: the SDK's tools and the
 /// cross-compilation cache (`config.site`), unless the caller exported its own.
 pub fn configure_env(arch: WasmArch) -> Result<Vec<(String, String)>> {

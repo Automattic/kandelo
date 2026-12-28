@@ -51,8 +51,7 @@ fn run_tool(tool: &str, arch: WasmArch, args: &[String]) -> Option<Result<i32>> 
         "ar" => tools::llvm_passthrough("llvm-ar", args),
         "ranlib" => tools::llvm_passthrough("llvm-ranlib", args),
         "nm" => tools::llvm_passthrough("llvm-nm", args),
-        // Stripping is a no-op for Wasm targets: the linker and wasm-opt own it.
-        "strip" => Ok(0),
+        "strip" => tools::strip(args),
         "configure" => tools::configure(arch, args),
         "pkg-config" => tools::pkg_config(arch, args),
         _ => return None,
@@ -85,8 +84,8 @@ wasm64posix-TOOL, which targets wasm64.
   wasm32posix-ar, wasm32posix-ranlib, wasm32posix-nm
          run LLVM's llvm-ar, llvm-ranlib or llvm-nm with the arguments.
   wasm32posix-strip
-         do nothing and exit 0: for Wasm, the linker and wasm-opt decide
-         what a module keeps.
+         remove nothing: for Wasm, the linker and wasm-opt decide what a
+         module keeps. With -o FILE, copy the module to FILE.
   wasm32posix-configure
          run ./configure with --host=wasm32-unknown-kandelo-musl
          --prefix=/usr and the arguments, with CC, CXX, AR, RANLIB and NM

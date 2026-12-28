@@ -2,7 +2,7 @@
 //! sdk/test/pkg-config.test.ts).
 
 use kandelo_cc::arch::WasmArch;
-use kandelo_cc::tools::{configure_args, configure_env, pkg_config_env};
+use kandelo_cc::tools::{configure_args, configure_env, pkg_config_env, strip};
 
 fn value<'a>(env: &'a [(String, String)], name: &str) -> Option<&'a str> {
     env.iter()
@@ -13,6 +13,41 @@ fn value<'a>(env: &'a [(String, String)], name: &str) -> Option<&'a str> {
 
 fn strings(values: &[&str]) -> Vec<String> {
     values.iter().map(|v| v.to_string()).collect()
+}
+
+#[test]
+fn strip_writes_the_output_file_it_is_asked_for() {
+    let dir = std::env::temp_dir().join(format!("kandelo-cc-strip-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+    std::fs::write(path("in.wasm"), b"\0asm module").unwrap();
+    let run = |args: &[&str]| strip(&strings(args));
+    let (input, joined) = (path("in.wasm"), format!("--output-file={}", path("c")));
+    let attached = format!("-o{}", path("b"));
+
+    for (args, output) in [
+        (vec!["-o", &path("a"), &input], "a"),
+        (
+            vec!["-R", ".comment", &attached, "--strip-debug", &input],
+            "b",
+        ),
+        (vec![&joined, "--", &input], "c"),
+    ] {
+        assert_eq!(run(&args), Ok(0), "{args:?}");
+        assert_eq!(
+            std::fs::read(path(output)).unwrap(),
+            b"\0asm module",
+            "{args:?}"
+        );
+    }
+    // In place, and with the input as the output, the module stays as it is.
+    assert_eq!(run(&["-s", &input]), Ok(0));
+    assert_eq!(run(&["-o", &input, &input]), Ok(0));
+    assert_eq!(std::fs::read(&input).unwrap(), b"\0asm module");
+
+    assert!(run(&["-o", &path("d"), &path("missing")]).is_err());
+    assert!(run(&["-o", &path("d")]).is_err());
+    std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
@@ -96,7 +131,11 @@ fn configure_env_leaves_compile_and_link_flags_to_the_caller() {
         }
         let env = configure_env(WasmArch::Wasm32).unwrap();
         for name in ["CFLAGS", "CXXFLAGS", "LDFLAGS"] {
-            assert_eq!(value(&env, name), None, "{name} with caller value {caller:?}");
+            assert_eq!(
+                value(&env, name),
+                None,
+                "{name} with caller value {caller:?}"
+            );
         }
     }
     for name in ["CFLAGS", "CXXFLAGS", "LDFLAGS"] {
