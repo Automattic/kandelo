@@ -10,6 +10,7 @@ size, is not a workaround; the [SDK guide](sdk-guide.md) covers it.
 |---|---|---|
 | [`unprototyped-call`](#unprototyped-call) | Drops arguments a callback doesn't take, when the call has no prototype | Automatically, C |
 | [`envp-main`](#envp-main) | Runs a `main` that takes the environment as a third parameter | Automatically, C |
+| [`common-symbols`](#common-symbols) | Merges variables that several files define without a value | Automatically, C |
 | [`elf-link-flags`](#elf-link-flags) | Accepts linker flags that mean nothing on WebAssembly | Automatically, every link |
 | [`gnu-config`](#gnu-config) | Teaches a package's old `config.sub` and `config.guess` about Kandelo | Automatically in package builds |
 | [`psm-stack-switch`](#psm-stack-switch) | Makes the Rust `psm` crate's stack switching work | Automatically, Rust |
@@ -102,6 +103,26 @@ then reaches libc's adapter for `void main()`, and the program traps.
 
 **To avoid it:** define `__main_argc_argv` yourself, or give `main` two
 parameters and read `environ`.
+
+### `common-symbols`
+
+With `-fcommon`, or `__attribute__((common))` on a variable, several C files
+may define the same variable without a value, as in `int verbose;`, and share
+one. C projects written before compilers made `-fno-common` the default rely
+on it, and so does Redis's module header.
+
+**Elsewhere:** macOS, Linux and the BSDs merge the definitions through common
+symbols. A definition with a value wins; otherwise the largest is kept.
+
+**Without the workaround:** WebAssembly's object format has no common symbols,
+and clang stops with "common symbols are not yet implemented for Wasm".
+
+**What the SDK does:** it compiles them as weak definitions. A definition with a
+value still wins. Among the others the linker keeps the first, not the
+largest, so files that define one variable with different sizes don't work.
+
+**To avoid it:** define the variable in one file and declare it `extern` in the
+others.
 
 ### `elf-link-flags`
 
