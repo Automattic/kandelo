@@ -190,13 +190,48 @@ bool SetTemplateInterceptedProperty(JSContext* cx,JS::HandleObject holder,
   if(!*handled)return true;
   return returned.isTrue()?result.succeed():result.fail(JSMSG_READ_ONLY);
 }
+// ValidateAndApplyPropertyDescriptor's checks against an existing property
+// (ECMA-262 10.1.6.3, steps 3-6), without applying anything.
+bool CompatibleWithCurrentDescriptor(JSContext* cx,JS::Handle<JS::PropertyDescriptor> desc,
+    JS::Handle<JS::PropertyDescriptor> current,bool* compatible){
+  *compatible=true;
+  if(current.configurable())return true;
+  if(desc.hasConfigurable()&&desc.configurable()){*compatible=false;return true;}
+  if(desc.hasEnumerable()&&desc.enumerable()!=current.enumerable()){*compatible=false;return true;}
+  if(!desc.isGenericDescriptor()&&desc.isAccessorDescriptor()!=current.isAccessorDescriptor()){
+    *compatible=false;return true;
+  }
+  bool same=true;
+  if(current.isAccessorDescriptor()){
+    if(desc.hasGetter()&&desc.getter().get()!=current.getter().get())*compatible=false;
+    if(desc.hasSetter()&&desc.setter().get()!=current.setter().get())*compatible=false;
+    return true;
+  }
+  if(current.writable())return true;
+  if(desc.hasWritable()&&desc.writable()){*compatible=false;return true;}
+  if(desc.hasValue()){
+    if(!JS::SameValue(cx,desc.value(),current.value(),&same))return false;
+    *compatible=same;
+  }
+  return true;
+}
+// When the definer declines, V8's OrdinaryDefineOwnProperty still reads the
+// current property through the descriptor interceptor and validates the
+// request against it before defining on the holder. Node's contextify relies
+// on this: a vm global may not redefine a non-configurable sandbox property.
 bool DefineTemplateInterceptedProperty(JSContext* cx,JS::HandleObject holder,JS::HandleId id,
     JS::Handle<JS::PropertyDescriptor> descriptor,JS::ObjectOpResult& result,bool* handled){
   JS::RootedValue receiver(cx,JS::ObjectValue(*holder)),returned(cx);
   if(!InvokeTemplateInterceptor(cx,holder,receiver,id,NativeInterceptorOperation::Define,
       JS::UndefinedHandleValue,&descriptor.get(),&returned,handled))return false;
-  if(!*handled)return true;
-  return returned.isTrue()?result.succeed():result.fail(JSMSG_CANT_REDEFINE_PROP);
+  if(*handled)return returned.isTrue()?result.succeed():result.fail(JSMSG_CANT_REDEFINE_PROP);
+  JS::Rooted<mozilla::Maybe<JS::PropertyDescriptor>> current(cx);bool reported=false;
+  if(!GetOwnTemplateInterceptedDescriptor(cx,holder,id,&current,&reported))return false;
+  if(!reported||current.isNothing())return true;
+  JS::Rooted<JS::PropertyDescriptor> existing(cx,current.get().ref());bool compatible;
+  if(!CompatibleWithCurrentDescriptor(cx,descriptor,existing,&compatible))return false;
+  if(compatible)return true;
+  *handled=true;return result.fail(JSMSG_CANT_REDEFINE_PROP);
 }
 bool DeleteTemplateInterceptedProperty(JSContext* cx,JS::HandleObject holder,JS::HandleId id,
     JS::ObjectOpResult& result,bool* handled){
@@ -284,10 +319,17 @@ bool DeclareNativeTemplateGlobal(JSContext* cx,JS::HandleObject global,
     if((oldAttributes&(ReadOnly|DontEnum))||accessor){
       JS::RootedString propertyName(cx,id.toString());
       JS::UniqueChars name=JS_EncodeStringToUTF8(cx,propertyName);if(!name)return false;
-      if(isEval)JS_ReportErrorNumberUTF8(cx,js::GetErrorMessage,nullptr,
-          JSMSG_CANT_REDEFINE_PROP,name.get());
-      else JS_ReportErrorNumberUTF8(cx,js::GetErrorMessage,nullptr,
-          JSMSG_REDECLARED_VAR,"variable",name.get());
+      // V8's words, which Node code and tests observe.
+      static constexpr auto evalError=NodeDiagnosticFormat(
+          "JSMSG_CANT_REDEFINE_PROP",node_diagnostics::kEvalRedeclaration);
+      static constexpr auto scriptError=NodeDiagnosticFormat(
+          "JSMSG_REDECLARED_VAR",node_diagnostics::kScriptRedeclaration);
+      if(isEval)JS_ReportErrorNumberUTF8(cx,
+          [](void*,unsigned)->const JSErrorFormatString*{return &evalError;},
+          nullptr,JSMSG_CANT_REDEFINE_PROP,name.get());
+      else JS_ReportErrorNumberUTF8(cx,
+          [](void*,unsigned)->const JSErrorFormatString*{return &scriptError;},
+          nullptr,JSMSG_REDECLARED_VAR,name.get());
       return false;
     }
     attributes=JSPROP_PERMANENT|JSPROP_ENUMERATE;

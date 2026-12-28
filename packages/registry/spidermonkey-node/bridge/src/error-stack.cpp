@@ -11,6 +11,8 @@
 #include <initializer_list>
 #include <new>
 #include <string>
+#include <string>
+#include <string_view>
 
 #include "jsapi.h"
 #include "jsfriendapi.h"
@@ -899,6 +901,122 @@ bool NormalizeUndefinedBindingMessage(JSContext* cx, JS::HandleObject target,
   if (!message) return false;
   return JS_DefineProperty(cx, target, "message", message, 0);
 }
+int SourceHexDigit(char16_t c) {
+  if (c >= u'0' && c <= u'9') return c - u'0';
+  if (c >= u'a' && c <= u'f') return c - u'a' + 10;
+  if (c >= u'A' && c <= u'F') return c - u'A' + 10;
+  return -1;
+}
+
+// Inverse of js::QuoteString with a '"' quote (vm/Printer.cpp StringEscape):
+// printable ASCII passes through, js_EscapeMap characters use their letter,
+// and every other code unit is \xHH or \uHHHH.
+bool UnquoteSourceString(std::u16string_view quoted, std::u16string* out) {
+  if (quoted.size() < 2 || quoted.front() != u'"' || quoted.back() != u'"') return false;
+  const size_t end = quoted.size() - 1;
+  for (size_t i = 1; i < end; ++i) {
+    char16_t c = quoted[i];
+    if (c == u'"') return false;
+    if (c != u'\\') { out->push_back(c); continue; }
+    if (++i >= end) return false;
+    switch (quoted[i]) {
+      case u'b': out->push_back(u'\b'); break;
+      case u'f': out->push_back(u'\f'); break;
+      case u'n': out->push_back(u'\n'); break;
+      case u'r': out->push_back(u'\r'); break;
+      case u't': out->push_back(u'\t'); break;
+      case u'v': out->push_back(u'\v'); break;
+      case u'"': case u'\'': case u'\\': out->push_back(quoted[i]); break;
+      case u'x': case u'u': {
+        const size_t digits = quoted[i] == u'x' ? 2 : 4;
+        if (i + digits >= end) return false;
+        char16_t unit = 0;
+        for (size_t d = 1; d <= digits; ++d) {
+          int value = SourceHexDigit(quoted[i + d]);
+          if (value < 0) return false;
+          unit = char16_t(unit * 16 + value);
+        }
+        out->push_back(unit);
+        i += digits;
+        break;
+      }
+      default: return false;
+    }
+  }
+  return true;
+}
+
+// Recover a property key from its SpiderMonkey source form (ValueToSource,
+// as js::IdToPrintableUTF8 formats keys in messages) in the form V8 prints
+// keys: strings and indices bare, symbols as Symbol(<description>). Returns
+// false for a form it does not know, so the caller keeps the engine's text.
+bool PropertyKeyFromSource(std::u16string_view source, std::u16string* out) {
+  if (source.empty()) return false;
+  if (source.front() == u'"') return UnquoteSourceString(source, out);
+  bool index = true;
+  for (char16_t c : source) index &= c >= u'0' && c <= u'9';
+  if (index) { out->assign(source); return true; }
+  constexpr std::u16string_view kUnique = u"Symbol(", kRegistered = u"Symbol.for(";
+  std::u16string_view description;
+  if (source.substr(0, kRegistered.size()) == kRegistered) description = source.substr(kRegistered.size());
+  else if (source.substr(0, kUnique.size()) == kUnique) description = source.substr(kUnique.size());
+  else if (source.substr(0, 7) == u"Symbol.") {
+    // A well-known symbol's source form is its description.
+    out->assign(u"Symbol(").append(source).append(u")");
+    return true;
+  } else return false;
+  if (description.empty() || description.back() != u')') return false;
+  description.remove_suffix(1);
+  out->assign(u"Symbol(");
+  if (!description.empty() && !UnquoteSourceString(description, out)) return false;
+  out->push_back(u')');
+  return true;
+}
+
+// SpiderMonkey reports a refused redefinition of a non-configurable property
+// as "can't redefine non-configurable property <key source>"; V8, whose text
+// Node's code and tests observe, says "Cannot redefine property: <key>".
+// ObjectOpResult keeps only the error code, so the key is recovered from the
+// engine's own message, split around the {0} of its format string.
+bool NormalizeRedefineMessage(JSContext* cx, JS::HandleObject target,
+                              JS::HandleObject captureMap) {
+  if (!target->is<js::ErrorObject>()) return true;
+  auto& error = target->as<js::ErrorObject>();
+  if (error.type() != JSEXN_TYPEERR) return true;
+  const auto* report = error.getErrorReport();
+  if (!report || report->errorNumber != JSMSG_CANT_REDEFINE_PROP) return true;
+  JS::RootedValue key(cx, JS::ObjectValue(*target));
+  JS::RootedValue existing(cx);
+  if (!JS::GetWeakMapEntry(cx, captureMap, key, &existing)) return false;
+  if (!existing.isUndefined()) return true;
+
+  const JSErrorFormatString* format = js::GetErrorMessage(nullptr, JSMSG_CANT_REDEFINE_PROP);
+  std::string_view pattern(format->format);
+  const size_t field = pattern.find("{0}");
+  MOZ_RELEASE_ASSERT(field != std::string_view::npos);
+  const std::string_view prefix = pattern.substr(0, field), suffix = pattern.substr(field + 3);
+  JS::RootedString message(cx, error.getMessage());
+  if (!message) return true;
+  JSLinearString* linear = JS_EnsureLinearString(cx, message);
+  if (!linear) return false;
+  std::u16string text(JS::GetLinearStringLength(linear), u'\0');
+  JS::CopyLinearStringChars(text.data(), linear, text.size());
+  auto matches = [&](size_t at, std::string_view ascii) {
+    for (size_t i = 0; i < ascii.size(); ++i) if (text[at + i] != char16_t(ascii[i])) return false;
+    return true;
+  };
+  if (text.size() < prefix.size() + suffix.size() || !matches(0, prefix) ||
+      !matches(text.size() - suffix.size(), suffix)) return true;
+  std::u16string name;
+  const std::u16string_view source(text.data() + prefix.size(), text.size() - prefix.size() - suffix.size());
+  if (!PropertyKeyFromSource(source, &name)) return true;
+  std::u16string rewritten;
+  for (const char* c = diagnostics::kRedefineDisallowedPrefix; *c; ++c) rewritten.push_back(char16_t(*c));
+  rewritten.append(name);
+  JS::RootedString replacement(cx, JS_NewUCStringCopyN(cx, rewritten.data(), rewritten.size()));
+  if (!replacement) return false;
+  return JS_DefineProperty(cx, target, "message", replacement, 0);
+}
 bool CreatedHook(JSContext* cx, JS::HandleObject target, JS::HandleObject stack, bool* handled) {
   JS::RootedObject state(cx, State(cx));
   if (!state) return !JS_IsExceptionPending(cx);
@@ -923,6 +1041,7 @@ bool CreatedHook(JSContext* cx, JS::HandleObject target, JS::HandleObject stack,
   }
   JS::RootedObject map(cx, &JS::GetReservedSlot(state, Cache).toObject());
   if (!NormalizeUndefinedBindingMessage(cx, target, map)) return false;
+  if (!NormalizeRedefineMessage(cx, target, map)) return false;
   int32_t limit;
   if (!Limit(cx, state, &limit)) return false;
   JS::RootedObject capture(cx, JS_NewObject(cx, &kCapture));

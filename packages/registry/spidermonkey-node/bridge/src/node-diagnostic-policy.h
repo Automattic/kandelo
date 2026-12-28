@@ -27,6 +27,15 @@ inline constexpr Format kScriptImportMeta{
 // V8 reports a strict assignment to an undeclared name as "<name> is not
 // defined", the same text as a read (error-stack.cpp).
 inline constexpr char kUndefinedBindingSuffix[] = " is not defined";
+// V8's text for a refused redefinition of a non-configurable property is
+// "Cannot redefine property: <key>" (error-stack.cpp).
+inline constexpr char kRedefineDisallowedPrefix[] = "Cannot redefine property: ";
+// V8 refuses a global declaration that conflicts with a non-configurable
+// property with one text: a TypeError from eval, a SyntaxError from a script.
+inline constexpr Format kEvalRedeclaration{
+    "Identifier '{0}' has already been declared", 1, ErrorKind::Type};
+inline constexpr Format kScriptRedeclaration{
+    "Identifier '{0}' has already been declared", 1, ErrorKind::Syntax};
 inline constexpr Format kSymbolToString{
     "Cannot convert a Symbol value to a string", 0, ErrorKind::Type};
 inline constexpr Format kTypedArrayLength{
