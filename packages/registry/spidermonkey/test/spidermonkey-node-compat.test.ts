@@ -1932,6 +1932,30 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
     expect(result.stdout.trim()).toBe("true");
   }, DEFAULT_TEST_TIMEOUT);
 
+  // V8 collects all available garbage before failing an allocation at the
+  // heap cap. Each vm context is a small SpiderMonkey zone that never reaches
+  // its own collection trigger, so a capped heap fills with dead contexts.
+  // Node's pummel/test-vm-memleak.js creates 1000 of them in 32 MiB:
+  // https://github.com/nodejs/node/blob/v26.13.0/test/pummel/test-vm-memleak.js
+  // Host Node 24.22 prints "done".
+  it("collects garbage before failing at the heap cap as V8 does", async () => {
+    const result = await runCentralizedProgram({
+      programPath: nodeWasm!,
+      programModule: nodeModule,
+      argv: [
+        "node",
+        "--max-old-space-size=32",
+        "-e",
+        "const vm = require('vm'); for (let i = 0; i < 1000; i++) vm.createContext({}); console.log('done');",
+      ],
+      timeout: DEFAULT_TIMEOUT,
+    });
+
+    expect(result.stderr).toBe("");
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.trim()).toBe("done");
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("shares guest memory with a Node worker and waits for termination", async () => {
     const result = await runNode(
       `
