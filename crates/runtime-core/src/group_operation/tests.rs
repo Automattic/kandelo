@@ -443,6 +443,20 @@ fn grouped_completion_natural_exit_permit_comes_from_actual_task_removal() {
     assert!(matches!(f.process.table.poll_group_channel_completion(child, call.token, &mut f.host), Err(Errno::ESRCH)));
 }
 #[test]
+fn a_host_may_finish_with_the_channel_of_a_thread_that_gave_back_its_place() {
+    use wasm_posix_shared::group_completion::{command, effect, Request};
+    let (mut f, child, _) = completion_running_child();
+    f.process.table.exit_thread_with_io(child.pid, child.tid, true, &mut f.host).unwrap();
+    f.process.table.release_group_thread(child, &mut f.host).unwrap();
+    for command in [command::TERMINAL, command::DETACH] {
+        let request = |receipt| Request { receipt, command, channel: 0, token: 0, observation: 0, value: 0, errno: 0, argument: 0 };
+        assert_eq!(f.process.table.group_completion_control(request(child), &mut f.host).unwrap().effect, effect::ACKNOWLEDGED);
+        // A receipt that fits no thread is still refused.
+        let wrong = ReceiptRecord { serial: f.parent.serial + 1000, ..f.parent };
+        assert!(matches!(f.process.table.group_completion_control(request(wrong), &mut f.host), Err(Errno::ESRCH)));
+    }
+}
+#[test]
 fn grouped_completion_early_exit_claim_cannot_publish_a_detached_live_task() {
     use crate::group_completion::Effect as F;
     let mut f = clone_fixture();
