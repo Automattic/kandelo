@@ -302,7 +302,7 @@ export interface KmsDisplaySize {
 
 /** A display reported as a reference grid (CSS pixels over the image's
  *  scale) rather than device pixels, with the image's declared maximum
- *  mode. See `CentralizedKernelWorker.setKmsDisplaySize`. */
+ *  mode. See `MachineHost.kmsSetDisplaySize`. */
 export interface KmsDisplayGrid {
   maximum?: { width: number; height: number };
 }

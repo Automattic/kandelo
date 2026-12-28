@@ -262,54 +262,6 @@ export interface OwnedJobMessage {
   limit?: number;
 }
 
-/** Report the display size (device pixels) of a CRTC's canvas element.
- *  Consumed by the vblank pump's `webgl2-scanout` presenter, which sizes
- *  the drawing buffer to match and GPU-scales the scanout texture into
- *  it. Typically fed from a main-thread ResizeObserver. */
-export interface KmsSetDisplaySizeMessage {
-  type: "kms_set_display_size";
-  crtcId: number;
-  width: number;
-  height: number;
-  /** The display's physical size in millimetres, when the embedder knows
-   *  it; the kernel reports it on the DRM connector (mm_width/mm_height). */
-  physicalMm?: { width: number; height: number };
-  /** Present when the size is a reference grid rather than device pixels
-   *  (`CentralizedKernelWorker.setKmsDisplaySize`). */
-  grid?: { maximum?: { width: number; height: number } };
-  /** Answered with the kernel's `KmsDisplayReportResult` (or undefined). */
-  requestId: number;
-}
-
-/** Events at the host's keyboard and pointer, as `input/host-input.ts` encodes them. */
-export interface InputReportMessage {
-  type: "input_report";
-  records: Uint8Array;
-}
-
-/**
- * Offer host clipboard text to the guest's clipboard agent through
- * `/dev/kandelo/clipboard`. Answered with a `ClipboardOfferResult` once the
- * agent installs it, or with the reason it could not.
- */
-export interface ClipboardOfferMessage {
-  type: "clipboard_offer";
-  requestId: number;
-  /** UTF-8, line endings already normalized (`encodeClipboardText`). */
-  text: Uint8Array;
-  timeoutMs?: number;
-}
-
-/**
- * Copy-out: answer with the next desktop selection the guest's clipboard
- * agent reports (a `GuestClipboardResult`). Sent before the copy chord.
- */
-export interface ClipboardGuestWaitMessage {
-  type: "clipboard_guest_wait";
-  requestId: number;
-  timeoutMs?: number;
-}
-
 /** Which teardown step `performDestroy` is in. */
 export type DestroyPhase = "draining" | "terminating";
 
@@ -351,18 +303,14 @@ export type SharedToWorker =
   | OwnedJobMessage
   | TerminateProcessMessage
   | ExportRootfsImageMessage
-  | ClipboardOfferMessage
-  | ClipboardGuestWaitMessage
   | DestroyMessage
   | GetMemoryGroupUsageRequestMessage
   | GetStorageMetadataMemoryUsageRequestMessage
   | GetWasmModuleCacheStatsRequestMessage
   | RestartGpuRequestMessage
   | GetGpuStatusRequestMessage
-  | InputReportMessage
   | HttpRequestMessage
-  | KmsAttachStatsMessage
-  | KmsSetDisplaySizeMessage;
+  | KmsAttachStatsMessage;
 
 /** What both hosts do the same with: `MachineHost.handleSharedMessage`. */
 export type SharedToOwner =

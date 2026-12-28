@@ -14,7 +14,7 @@ use crate::{KernelHost, check, read, u32_at, write};
 /// What the user does while the guest runs.
 #[derive(Clone)]
 pub enum Action {
-    Paste(Vec<u8>),
+    Paste(String),
     /// Press and release a key, named by its position as `host_input_wire` has it.
     Key(String),
     /// Press and release the left button at a point of a 640 x 400 screen.
@@ -34,8 +34,8 @@ impl Action {
     pub fn parse(option: &str, value: &str) -> Result<Self> {
         match option {
             "--paste" => {
-                ensure!(value.len() <= MIN_CHANNEL_SIZE, "--paste text is too long");
-                Ok(Self::Paste(value.as_bytes().to_vec()))
+                ensure!(value.len() <= MIN_CHANNEL_SIZE / 2, "--paste text is too long");
+                Ok(Self::Paste(value.to_owned()))
             }
             "--key" => Ok(Self::Key(value.to_owned())),
             "--click" => {
@@ -60,15 +60,20 @@ impl Action {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Answer {
+    /// Print it but for so many bytes.
+    Print(usize),
+    /// See that the guest took the clipboard's text.
+    Pasted,
+}
+
 #[derive(Default)]
 pub struct User {
     /// In order.
     pub actions: VecDeque<Action>,
-    /// The offer of clipboard text the guest has not answered yet.
-    offer: Option<i32>,
-    /// The kernel is asked for something. This many bytes of its answer are not
-    /// printed.
-    printing: Option<usize>,
+    /// What becomes of the kernel's answer to a request, as long as it goes on.
+    asked: Option<Answer>,
 }
 
 /// The only request of this kind at a time.
@@ -84,71 +89,70 @@ pub struct Kernel<'a> {
 
 impl User {
     pub fn is_done(&self) -> bool {
-        self.actions.is_empty() && self.offer.is_none() && self.printing.is_none()
+        self.actions.is_empty() && self.asked.is_none()
     }
 
     pub fn act(&mut self, kernel: Kernel) -> Result<()> {
-        if self.offer.is_some() || self.printing.is_some() {
+        if self.asked.is_some() {
             return Ok(());
         }
-        let action = self.actions.front().cloned();
-        if !matches!(action, Some(Action::Paste(_))) {
-            self.actions.pop_front();
-        }
+        let action = self.actions.pop_front();
         match &action {
             None => {}
             Some(Action::Paste(text)) => {
-                let Kernel { store, instance, memory, scratch } = kernel;
-                write(memory, scratch.into(), text)?;
-                let staged = (scratch, text.len() as u32, 0u32);
-                check("stage clipboard text", call(store, instance, "kernel_clipboard_stage", staged)?)?;
-                let offer: i32 = call(store, instance, "kernel_clipboard_offer", 0u32)?;
-                // No agent holds the clipboard yet.
-                if offer != -(Errno::ENXIO as i32) {
-                    self.offer = Some(check("offer clipboard text", offer)?);
-                    self.actions.pop_front();
-                }
+                let values = [text.len() as u64, 0, 0, 0];
+                self.request(kernel, machine_request_wire::KIND_OFFER_TEXT, "", values, text.as_bytes(), Answer::Pasted)?;
             }
             Some(Action::Key(code)) => {
                 let events = [host_input_wire::KEY_DOWN, 0].map(|flags| host_input_wire::Record::key(flags, code, ""));
-                report(kernel, &events)?;
+                self.report(kernel, &events)?;
             }
             Some(Action::Click(x, y)) => {
                 use host_input_wire::*;
                 let press = POINTER_DOWN | POINTER_ANY_BUTTON | BUTTON_LEFT;
                 let events = [press, 0]
                     .map(|flags| Record::of_numbers(KIND_POINTER, flags, [*x, *y, 640.0, 400.0]));
-                report(kernel, &events)?;
+                self.report(kernel, &events)?;
             }
             Some(Action::Print(path)) => {
                 let values = [0, u32::MAX.into(), 0, 0];
-                self.request(kernel, machine_request_wire::KIND_READ_FILE, path, values, "", size_of::<WasmStat>())?;
+                self.request(kernel, machine_request_wire::KIND_READ_FILE, path, values, b"", Answer::Print(size_of::<WasmStat>()))?;
             }
             Some(Action::Write(path, text)) => {
                 let values = [0o644, text.len() as u64, 0, 0];
-                self.request(kernel, machine_request_wire::KIND_WRITE_FILE, path, values, text, 0)?;
+                self.request(kernel, machine_request_wire::KIND_WRITE_FILE, path, values, text.as_bytes(), Answer::Print(0))?;
             }
             Some(Action::Signal(pid, signum)) => {
                 let values = [(*pid).into(), (*signum).into(), 0, 0];
-                self.request(kernel, machine_request_wire::KIND_SIGNAL, "", values, "", 0)?;
+                self.request(kernel, machine_request_wire::KIND_SIGNAL, "", values, b"", Answer::Print(0))?;
             }
             Some(Action::Input(pid, text)) => {
                 let values = [(*pid).into(), text.len() as u64, 1, 0];
-                self.request(kernel, machine_request_wire::KIND_GIVE_INPUT, "", values, text, 0)?;
+                self.request(kernel, machine_request_wire::KIND_GIVE_INPUT, "", values, text.as_bytes(), Answer::Print(0))?;
             }
         }
         Ok(())
     }
 
-    /// Ask for something, about the file `path` if it is about one, and print
-    /// the answer but its first `skip` bytes.
+    /// Tell the kernel what the user did with the keyboard or the pointer.
+    fn report(&mut self, kernel: Kernel, events: &[host_input_wire::Record]) -> Result<()> {
+        let mut records = [0; 256];
+        let mut length = 0;
+        for event in events {
+            length += event.encode(&mut records[length..]).context("event is too long")?;
+        }
+        let values = [length as u64, 0, 0, 0];
+        self.request(kernel, machine_request_wire::KIND_REPORT_INPUT, "", values, &records[..length], Answer::Print(0))
+    }
+
+    /// Ask for something, about the file `path` if it is about one.
     fn request(
-        &mut self, kernel: Kernel, kind: u32, path: &str, values: [u64; 4], body: &str, skip: usize,
+        &mut self, kernel: Kernel, kind: u32, path: &str, values: [u64; 4], body: &[u8], answer: Answer,
     ) -> Result<()> {
         let words = [kind, path.len() as u32].into_iter().flat_map(u32::to_le_bytes);
         let mut record: Vec<u8> = words.chain(values.into_iter().flat_map(u64::to_le_bytes)).collect();
         record.extend_from_slice(path.as_bytes());
-        record.extend_from_slice(body.as_bytes());
+        record.extend_from_slice(body);
         let mut result = 0;
         for piece in record.chunks(MIN_CHANNEL_SIZE) {
             check("ask the machine", result)?;
@@ -156,21 +160,29 @@ impl User {
             let request = (REQUEST, piece.len() as u32, kernel.scratch, MIN_CHANNEL_SIZE as u32);
             result = call(kernel.store, kernel.instance, "kernel_machine_request", request)?;
         }
-        self.printing = Some(skip);
-        self.print(kernel, result)
+        if let Answer::Pasted = answer && result == -(Errno::ENXIO as i32) {
+            // No agent holds the clipboard yet.
+            self.actions.push_front(Action::Paste(String::from_utf8(body.to_vec())?));
+            return Ok(());
+        }
+        self.asked = Some(answer);
+        self.take_answer(kernel, result)
     }
 
-    /// Print what there is of the file, of which `count` is what the kernel
+    /// Take what there is of the answer, of which `count` is what the kernel
     /// returned last. A notice says when there is more.
-    fn print(&mut self, kernel: Kernel, mut count: i32) -> Result<()> {
+    fn take_answer(&mut self, kernel: Kernel, mut count: i32) -> Result<()> {
         let Kernel { store, instance, memory, scratch } = kernel;
-        while let Some(skip) = self.printing && count != -(Errno::EAGAIN as i32) {
-            let given = check("print a file", count)?;
+        while let Some(answer) = self.asked && count != -(Errno::EAGAIN as i32) {
+            let given = check("ask the machine", count)?;
             let bytes = read(memory, scratch.into(), (given & !LAST) as usize)?;
-            std::io::stdout().write_all(&bytes[skip..])?;
+            match answer {
+                Answer::Print(skip) => std::io::stdout().write_all(&bytes[skip..])?,
+                Answer::Pasted => ensure!(u32_at(&bytes, 4) == 0, "the guest did not take the pasted text"),
+            }
             // Only the first piece describes the file.
-            self.printing = (given & LAST == 0).then_some(0);
-            if self.printing.is_some() {
+            self.asked = (given & LAST == 0).then_some(Answer::Print(0));
+            if self.asked.is_some() {
                 count = call(store, instance, "kernel_machine_answer", (REQUEST, scratch, MIN_CHANNEL_SIZE as u32))?;
             }
         }
@@ -190,32 +202,13 @@ impl User {
             {
                 continue;
             }
-            if field(device_notice_wire::KIND_OFFSET) == device_notice_wire::KIND_MACHINE_REQUEST {
-                let count = call(store, instance, "kernel_machine_answer", (REQUEST, scratch, MIN_CHANNEL_SIZE as u32))?;
-                self.print(Kernel { store: &mut *store, instance, memory, scratch }, count)?;
-                continue;
-            }
             ensure!(
-                field(device_notice_wire::KIND_OFFSET) == device_notice_wire::KIND_CLIPBOARD_OFFER
-                    && self.offer == Some(field(device_notice_wire::ID_OFFSET) as i32),
+                field(device_notice_wire::KIND_OFFSET) == device_notice_wire::KIND_MACHINE_REQUEST,
                 "a notice nobody asked for"
             );
-            check("paste", field(device_notice_wire::STATUS_OFFSET) as i32)?;
-            self.offer = None;
+            let count = call(store, instance, "kernel_machine_answer", (REQUEST, scratch, MIN_CHANNEL_SIZE as u32))?;
+            self.take_answer(Kernel { store: &mut *store, instance, memory, scratch }, count)?;
         }
         Ok(())
     }
-}
-
-/// Tell the kernel what the user did with the keyboard or the pointer.
-fn report(kernel: Kernel, events: &[host_input_wire::Record]) -> Result<()> {
-    let Kernel { store, instance, memory, scratch } = kernel;
-    let mut records = [0; 256];
-    let mut length = 0;
-    for event in events {
-        length += event.encode(&mut records[length..]).context("event is too long")?;
-    }
-    write(memory, scratch.into(), &records[..length])?;
-    check("report input", call(store, instance, "kernel_input_report", (scratch, length as u32))?)?;
-    Ok(())
 }

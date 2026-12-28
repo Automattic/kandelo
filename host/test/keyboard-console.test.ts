@@ -1,6 +1,6 @@
 /**
  * What a key does to a program that draws on /dev/fb0 and reads its terminal:
- * reportInput() → kernel_input_report → the terminal, in the mode the program
+ * reportInput() → a request to the kernel → the terminal, in the mode the program
  * chose with KDSKBMODE, and /dev/input/event0.
  */
 import { readFileSync } from "node:fs";

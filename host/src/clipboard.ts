@@ -8,10 +8,12 @@
  * shorter paste.
  */
 import {
+  ERRNO,
   KANDELO_CLIPBOARD_ACK_NO_AGENT,
   KANDELO_CLIPBOARD_ACK_SUPERSEDED,
   KANDELO_CLIPBOARD_MAX_TEXT_BYTES,
 } from "./generated/abi.js";
+import { AnswerReader, joinPieces, MachineRequestError } from "./machine-request.js";
 
 /** Why an offer did not become the guest's clipboard. */
 export type ClipboardOfferFailure =
@@ -32,30 +34,35 @@ export type ClipboardOfferResult =
   | { ok: true; seq: number }
   | { ok: false; reason: ClipboardOfferFailure; errno?: number };
 
-const EINVAL = 22;
-const EMSGSIZE = 90;
-const ENXIO = 6;
-const ETIMEDOUT = 110;
-
-/** Classify a negative errno from `kernel_clipboard_stage`/`_offer`. */
-export function clipboardOfferFailure(negErrno: number): ClipboardOfferResult {
-  const errno = -negErrno;
-  if (errno === ENXIO) return { ok: false, reason: "no-agent" };
-  if (errno === EMSGSIZE) return { ok: false, reason: "too-large" };
-  if (errno === EINVAL) return { ok: false, reason: "invalid-text" };
-  return { ok: false, reason: "agent-error", errno };
+/** How an offer ended, from the kernel's answer to it. */
+export function readOfferAnswer(pieces: readonly Uint8Array[]): ClipboardOfferResult {
+  const reader = new AnswerReader(joinPieces(pieces));
+  const seq = reader.word();
+  const status = reader.word() | 0;
+  if (status === 0) return { ok: true, seq };
+  if (status === KANDELO_CLIPBOARD_ACK_SUPERSEDED) return { ok: false, reason: "superseded" };
+  if (status === KANDELO_CLIPBOARD_ACK_NO_AGENT) return { ok: false, reason: "no-agent" };
+  if (status === -ERRNO.ETIMEDOUT) return { ok: false, reason: "timeout" };
+  return { ok: false, reason: "agent-error", errno: -status };
 }
 
-/** Classify the non-zero status of a `clipboardOffer` device notice. */
-export function clipboardAckFailure(status: number): ClipboardOfferResult {
-  if (status === KANDELO_CLIPBOARD_ACK_SUPERSEDED) {
-    return { ok: false, reason: "superseded" };
+/** Why the kernel did not take an offer. */
+export function offerRefusal(error: unknown): ClipboardOfferResult {
+  if (error instanceof MachineRequestError) {
+    if (error.errno === ERRNO.ENXIO) return { ok: false, reason: "no-agent" };
+    if (error.errno === ERRNO.EMSGSIZE) return { ok: false, reason: "too-large" };
+    if (error.errno === ERRNO.EINVAL) return { ok: false, reason: "invalid-text" };
   }
-  if (status === KANDELO_CLIPBOARD_ACK_NO_AGENT) {
-    return { ok: false, reason: "no-agent" };
+  throw error;
+}
+
+/** Why no selection came. */
+export function selectionRefusal(error: unknown): GuestClipboardResult {
+  if (error instanceof MachineRequestError) {
+    if (error.errno === ERRNO.ETIMEDOUT) return { ok: false, reason: "timeout" };
+    if (error.errno === ERRNO.ENXIO) return { ok: false, reason: "no-agent" };
   }
-  if (status === -ETIMEDOUT) return { ok: false, reason: "timeout" };
-  return { ok: false, reason: "agent-error", errno: -status };
+  throw error;
 }
 
 /**
@@ -82,4 +89,4 @@ export function encodeClipboardText(text: string): Uint8Array | null {
  */
 export type GuestClipboardResult =
   | { ok: true; text: string }
-  | { ok: false; reason: "timeout" | "invalid-text" | "no-agent" };
+  | { ok: false; reason: "timeout" | "no-agent" };

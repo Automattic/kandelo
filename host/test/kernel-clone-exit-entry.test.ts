@@ -46,7 +46,7 @@ const KERNEL_EXPORT_NAMES = [
   "kernel_give_back_thread_slot",
   "kernel_handle_channel",
   "kernel_hold_if_stopped",
-  "kernel_input_report",
+  "kernel_machine_request_end",
   "kernel_set_current_tid",
   "kernel_syscall_history",
   "kernel_process_detached",
@@ -116,7 +116,7 @@ function makeHarness(
     kernel_get_process_exit_signal: () => -1,
     kernel_get_process_state: () => PROCESS_STATE_EXITED,
     kernel_handle_channel: () => 0,
-    kernel_input_report: () => 0,
+    kernel_machine_request_end: () => {},
     kernel_hold_if_stopped: () => 0n,
     kernel_set_current_tid: () => 0,
     // The kernel records each syscall for its trace and history
@@ -440,10 +440,7 @@ describe("clone and exit entry authority", () => {
     "%s publishes a complete exit before detached host callbacks",
     async (_name, pointerWidth) => {
       const order: string[] = [];
-      const mouse = vi.fn(() => {
-        order.push("queued input ingress");
-        return 0;
-      });
+      const later = vi.fn(() => { order.push("queued ingress"); });
       const secureExec = vi.fn(() => 1);
       let callbackReentryError: unknown;
       let orderAtCallback: string[] = [];
@@ -462,8 +459,8 @@ describe("clone and exit entry authority", () => {
         } catch (error) {
           callbackReentryError = error;
         }
-        harness.worker.reportInput(new Uint8Array(24));
-        expect(mouse).not.toHaveBeenCalled();
+        harness.worker.endMachineRequest(9);
+        expect(later).not.toHaveBeenCalled();
       });
       harness = makeHarness(
         pointerWidth,
@@ -486,7 +483,7 @@ describe("clone and exit entry authority", () => {
             order.push("Rust state proof");
             return PROCESS_STATE_EXITED;
           },
-          kernel_input_report: mouse,
+          kernel_machine_request_end: later,
         },
       );
       writeSyscall(harness.channel, ABI_SYSCALLS.Exit, [7n]);
@@ -507,29 +504,13 @@ describe("clone and exit entry authority", () => {
 
       await flushLifecycleContinuations();
 
-      expect(mouse).toHaveBeenCalledOnce();
-      expect(order.slice(-2)).toEqual(["queued input ingress", "Rust wake drain"]);
+      expect(later).toHaveBeenCalledOnce();
+      expect(order.at(-1)).toBe("queued ingress");
       expect(order.indexOf("host exit callback")).toBeLessThan(
-        order.indexOf("queued input ingress"),
+        order.indexOf("queued ingress"),
       );
     },
   );
-
-  it("drains Rust wakeups after the whole input report", () => {
-    const order: string[] = [];
-    const { worker } = makeHarness(4, {}, {
-      kernel_input_report: () => {
-        order.push("report");
-        return 0;
-      },
-      kernel_drain_wakeup_events: () => {
-        order.push("wake drain");
-        return 0;
-      },
-    });
-    worker.reportInput(new Uint8Array(48));
-    expect(order).toEqual(["report", "wake drain"]);
-  });
 
   it("keeps host exit state private when Rust cannot prove the committed status", async () => {
     const onExit = vi.fn();

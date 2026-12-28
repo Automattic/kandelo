@@ -10,7 +10,7 @@
 // worker's init message, so drained records wait in the ring, and may kill
 // the worker behind the GPU host's back, as a crash would.
 // Results are owned scalars and copied strings, never a guest Memory.
-import { giveInput } from "../support/machine-requests.ts";
+import { giveInput, reportDisplay } from "../support/machine-requests.ts";
 import { parentPort, workerData } from 'node:worker_threads';
 import { readFileSync } from 'node:fs';
 import { CentralizedKernelWorker } from '../../src/kernel-worker';
@@ -207,7 +207,7 @@ async function execute() {
     let stats: Int32Array | undefined;
     if (workerData.displaySize) {
       const [width, height] = workerData.displaySize as [number, number];
-      kernel.setKmsDisplaySize(1, width, height);
+      void reportDisplay(kernel, width, height);
       stats = new Int32Array(new SharedArrayBuffer(64));
       kernel.attachKmsStats(1, stats.buffer as SharedArrayBuffer);
     }

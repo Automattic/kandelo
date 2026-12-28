@@ -1,3 +1,4 @@
+import { reportInput } from "./support/machine-requests";
 import { describe, expect, it } from "vitest";
 import { HOST_INPUT_WIRE } from "../src/generated/abi";
 import { hostPointerRecord } from "../src/input/host-input";
@@ -28,7 +29,7 @@ describe.skipIf(program === null)("mouse integration", () => {
             stdout += decoder.decode(bytes);
             if (!reported && stdout.includes("ready\n")) {
               reported = true;
-              for (const event of events) kernel.reportInput(event);
+              for (const event of events) void reportInput(kernel, event);
             }
           },
           onStderr(bytes) { stderr += decoder.decode(bytes); },

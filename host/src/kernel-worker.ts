@@ -90,9 +90,6 @@ import {
   storageErrno,
   WasmPosixKernel,
   type KernelPointer,
-  type KmsDisplayGrid,
-  type KmsDisplayReportResult,
-  type KmsDisplaySize,
 } from "./kernel";
 import {
   createKernelEntryScopedInstance,
@@ -271,17 +268,10 @@ import {
   WAIT_COMPLETION_FLAGS,
   WAIT_COMPLETION_RECORD_BYTES,
   type SyscallArgDesc,
-  KANDELO_CLIPBOARD_MAX_TEXT_BYTES,
   RECORD_HEADER_BYTES,
   RECORD_INLINE_BUDGET,
   RECORD_LEN_OFFSET,
 } from "./generated/abi";
-import {
-  clipboardAckFailure,
-  clipboardOfferFailure,
-  type ClipboardOfferResult,
-  type GuestClipboardResult,
-} from "./clipboard";
 import {
   readKernelEmbeddedModuleBytes,
   validateKernelHostAdapterManifest,
@@ -1585,17 +1575,6 @@ export class CentralizedKernelWorker {
    *  (1 = the CRTC scans out a framebuffer, 0 = it shows nothing: never lit,
    *  or dark); slots 10-15 the presented mode and the rectangle it fills. */
   private kmsStatsViews = new Map<number, Int32Array>();
-  /** Embedder-reported display size (device pixels) per CRTC, fed by
-   *  `setKmsDisplaySize`. The webgl2-scanout presenter sizes the canvas
-   *  drawing buffer to this and lets the GPU scale the framebuffer
-   *  texture, instead of scaling an fb-sized bitmap in CSS. Absent →
-   *  the canvas tracks the framebuffer size. */
-  private kmsDisplaySizes = new Map<number, KmsDisplaySize>();
-  /** The connector's preferred mode per CRTC, as the kernel derived it
-   *  from the last display report (`kernel_kms_report_display`). Sizes a
-   *  drawing buffer that has no framebuffer yet, so it and the mode the
-   *  guest reads can never disagree by a pixel. */
-  private kmsModeSizes = new Map<number, KmsDisplaySize>();
   constructor(
     private config: KernelConfig,
     private io: PlatformIO,
@@ -4101,11 +4080,6 @@ export class CentralizedKernelWorker {
 
   /** A display machine's presenter draws at the display's size (Task 8b):
    * the same size the connector's mode follows, clamped as it is. */
-  #setKgpuDisplaySize(crtcId: number, width: number, height: number): void {
-    if (this.config.kgpu === undefined || crtcId !== 1 || !(width >= 1) || !(height >= 1)) return;
-    this.#kgpuHost?.setDisplaySize(Math.min(Math.round(width), 4096), Math.min(Math.round(height), 4096));
-  }
-
   /** The presenter's stats slots (0-4 and 7) for a frame the GPU worker
    * drew and `KgpuHost` relayed (Task 8b): frames presented, the time of
    * the last, its size, its draw time in µs, and presenter 4 (kgpu). The
@@ -10875,24 +10849,6 @@ export class CentralizedKernelWorker {
     return raw === 1;
   }
 
-  /** Events at the host's keyboard and pointer, as `input/host-input.ts` encodes them. */
-  reportInput(records: Uint8Array): void {
-    this.#runOrDeferKernelEntry("input report and wake", (entry) => {
-      this.#requireMainScratchRegion().withLease((lease) => {
-        lease.copyFrom(records, 0, 0, records.byteLength);
-        const result = this.#invokeEntryScratchExport(entry, lease, "kernel_input_report",
-          [lease.exportPointer(0, records.byteLength), records.byteLength]);
-        if (result !== 0) console.warn(`[kernel-worker] kernel_input_report returned ${result}`);
-      });
-      this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-    });
-  }
-
-  /** Offers by sequence number, and waits for a selection by ticket, that the
-   *  kernel has not ended yet. */
-  readonly #clipboardOffers = new Map<number, (result: ClipboardOfferResult) => void>();
-  readonly #clipboardWaits = new Map<number, (result: GuestClipboardResult) => void>();
-
   /** Hand each device notice the kernel queued to the request it ends. */
   #drainDeviceNoticesWithinKernelEntry(entry: KernelWorkerEntryContext): void {
     const { record_size: recordSize, offsets, kinds } = DEVICE_NOTICE_WIRE;
@@ -10910,17 +10866,7 @@ export class CentralizedKernelWorker {
         const kind = view.getUint32(at + offsets.kind, true);
         const id = view.getUint32(at + offsets.id, true);
         const status = view.getInt32(at + offsets.status, true);
-        if (kind === kinds.clipboardOffer) {
-          this.#clipboardOffers.get(id)?.(
-            status === 0 ? { ok: true, seq: id } : clipboardAckFailure(status),
-          );
-          this.#clipboardOffers.delete(id);
-        } else if (kind === kinds.clipboardGuestText) {
-          this.#clipboardWaits.get(id)?.(status === 0
-            ? this.#readGuestClipboardWithinKernelEntry(entry)
-            : { ok: false, reason: "timeout" });
-          this.#clipboardWaits.delete(id);
-        } else if (kind === kinds.hostRequest) {
+        if (kind === kinds.hostRequest) {
           entry.deferProtocolEffect(() => {
             this.#runOrDeferKernelEntry("HTTP request progress", (next) => {
               this.#continueHttpRequestWithinKernelEntry(id, next);
@@ -10939,6 +10885,9 @@ export class CentralizedKernelWorker {
         } else if (kind === kinds.session) {
           const session = this.#sessionSnapshotWithinKernelEntry(entry);
           entry.deferProtocolEffect(() => { this.sessionLinks.changed(session); return undefined; });
+        } else if (kind === kinds.displaySize) {
+          // The GPU worker draws the first CRTC.
+          if (id === 1) entry.deferObserverEffect(() => { this.#kgpuHost?.setDisplaySize(status >>> 16, status & 0xffff); });
         } else if (kind === kinds.audioState) {
           entry.deferObserverEffect(() => {
             this.#audioStateListener?.(status as PcmStreamState);
@@ -10957,56 +10906,6 @@ export class CentralizedKernelWorker {
       }
       if (bytes.byteLength < room) return;
     }
-  }
-
-  /**
-   * Offer host clipboard text to the guest's clipboard agent through
-   * `/dev/kandelo/clipboard`, and resolve with how the offer ended.
-   *
-   * The text is staged into the kernel in main-scratch-sized chunks and
-   * committed as one offer inside a single kernel entry. `text` is UTF-8;
-   * callers normalize line endings first (see `encodeClipboardText`).
-   */
-  offerClipboardText(
-    text: Uint8Array,
-    options: { timeoutMs?: number } = {},
-  ): Promise<ClipboardOfferResult> {
-    if (text.byteLength > KANDELO_CLIPBOARD_MAX_TEXT_BYTES) {
-      return Promise.resolve({ ok: false, reason: "too-large" });
-    }
-    // The entry may run later; never read the caller's buffer after return.
-    const bytes = text.slice();
-    return new Promise((resolve) => {
-      this.#runOrDeferKernelEntry("clipboard offer and wake", (entry) => {
-        const scratch = this.#requireMainScratchRegion();
-        let staged = 0;
-        scratch.withLease((lease) => {
-          let offset = 0;
-          // At least one call, so an empty text still restarts staging.
-          do {
-            const length = Math.min(bytes.byteLength - offset, scratch.capacity);
-            if (length > 0) lease.copyFrom(bytes, 0, offset, length);
-            staged = this.#invokeEntryScratchExport(
-              entry,
-              lease,
-              "kernel_clipboard_stage",
-              [lease.exportPointer(0, length), length, offset],
-            );
-            if (staged !== 0) return;
-            offset += length;
-          } while (offset < bytes.byteLength);
-        });
-        const seq = staged !== 0 ? staged : (entry.instance.exports
-          .kernel_clipboard_offer as (timeoutMs: number) => number)(options.timeoutMs ?? 0);
-        if (seq <= 0) {
-          resolve(clipboardOfferFailure(seq));
-          return undefined;
-        }
-        this.#clipboardOffers.set(seq, resolve);
-        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-        return undefined;
-      });
-    });
   }
 
   // ---- Kandelo exchange (see crates/runtime-core/src/exchange) ----------
@@ -11485,63 +11384,6 @@ export class CentralizedKernelWorker {
       (nowLo: number, nowHi: number) => number;
     const now = Date.now();
     if (activate(now >>> 0, Math.floor(now / 0x1_0000_0000)) > 0) this.#askAboutProgramsAfterKernelEntry(entry);
-  }
-
-  /**
-   * Copy-out: resolve with the next desktop selection the guest's clipboard
-   * agent reports, or `timeout`. Callers send this before delivering the copy
-   * chord, so the guest's copy is the change it waits for.
-   */
-  waitForGuestClipboardText(
-    options: { timeoutMs?: number } = {},
-  ): Promise<GuestClipboardResult> {
-    return new Promise((resolve, reject) => {
-      this.#runOrDeferKernelEntry("clipboard guest wait", (entry) => {
-        const ticket = (entry.instance.exports.kernel_clipboard_await_guest_text as
-          (timeoutMs: number) => number)(options.timeoutMs ?? 0);
-        if (ticket <= 0) {
-          reject(new Error(`kernel_clipboard_await_guest_text returned ${ticket}`));
-          return undefined;
-        }
-        this.#clipboardWaits.set(ticket, resolve);
-        this.#drainAndProcessWakeupEventsWithinKernelEntry(entry);
-        return undefined;
-      });
-    });
-  }
-
-  /** The reported selection, read in scratch-sized chunks inside one entry, so
-   *  the text cannot change between chunks. */
-  #readGuestClipboardWithinKernelEntry(entry: KernelWorkerEntryContext): GuestClipboardResult {
-    const chunks: Uint8Array[] = [];
-    let total = 0;
-    let dropped = false;
-    const scratch = this.#requireMainScratchRegion();
-    scratch.withLease((lease) => {
-      for (;;) {
-        const n = this.#invokeEntryScratchExport(
-          entry,
-          lease,
-          "kernel_clipboard_guest_read",
-          [lease.exportPointer(0, scratch.capacity), scratch.capacity, total],
-        );
-        // -ENOENT: the agent released the device after reporting, which
-        // drops the text. Reading it as "" would empty the host clipboard.
-        if (n < 0) { dropped = true; return; }
-        if (n === 0) return;
-        chunks.push(lease.copyOut(0, n));
-        total += n;
-      }
-    });
-    if (dropped) return { ok: false, reason: "no-agent" };
-    const bytes = new Uint8Array(total);
-    let at = 0;
-    for (const c of chunks) { bytes.set(c, at); at += c.byteLength; }
-    try {
-      return { ok: true, text: new TextDecoder("utf-8", { fatal: true }).decode(bytes) };
-    } catch {
-      return { ok: false, reason: "invalid-text" };
-    }
   }
 
   /**
@@ -12403,75 +12245,6 @@ export class CentralizedKernelWorker {
 
   get kms() {
     return this.#kernel.kms;
-  }
-
-  /** Report the display a CRTC is shown on. The kernel derives the
-   *  connector's preferred mode from it (`kernel_kms_report_display`,
-   *  `runtime_core::dri::modes::preferred_mode_size`); this resolves with
-   *  that mode and the size presenters draw at, once the kernel has it.
-   *
-   *  - Without `grid`, `width` x `height` is the display in device pixels
-   *    (a ResizeObserver's `devicePixelContentBoxSize`): presenters draw
-   *    at it, and `physicalMm`, when given, is its physical size, from
-   *    which a compositor derives its output scale.
-   *  - With `grid`, it is a reference grid (CSS pixels over the image's
-   *    scale) and `grid.maximum` the image's declared maximum mode, if
-   *    any. Presenters draw at the derived mode, and the connector
-   *    reports it at the CSS reference density; `physicalMm` is unused.
-   *
-   *  A zero or negative size (a hidden pane) changes nothing: the kernel
-   *  keeps the last mode, and this resolves with it. The pointer's fixed
-   *  device range remains independent of this size; SDL and libinput
-   *  cache it before the first frame and across modesets. */
-  setKmsDisplaySize(
-    crtc_id: number,
-    width: number,
-    height: number,
-    physicalMm?: { width: number; height: number },
-    grid?: KmsDisplayGrid,
-  ): Promise<KmsDisplayReportResult | undefined> {
-    const visible = width >= 1 && height >= 1;
-    // In 1/256 pixel, bounded to the u32 the export takes.
-    const subpixels = (value: number) => visible
-      ? Math.min(Math.round(value * 256), 0xffff_ffff) >>> 0 : 0;
-    const whole = (value: number | undefined) =>
-      Number.isFinite(value) && value! >= 1 ? Math.min(Math.round(value!), 0xffff_ffff) >>> 0 : 0;
-    return new Promise((resolve, reject) => {
-      this.#runOrDeferKernelEntry("KMS display report", (entry) => {
-        const report = this.#kernelInstanceForEntry(entry).exports.kernel_kms_report_display as
-          | ((crtc: number, w: number, h: number, maxW: number, maxH: number,
-              mmW: number, mmH: number, flags: number) => number)
-          | undefined;
-        if (typeof report !== "function") {
-          reject(new Error("kernel has no kernel_kms_report_display export"));
-          return undefined;
-        }
-        const w = subpixels(width), h = subpixels(height);
-        const maxW = whole(grid?.maximum?.width), maxH = whole(grid?.maximum?.height);
-        const mmW = grid ? 0 : whole(physicalMm?.width), mmH = grid ? 0 : whole(physicalMm?.height);
-        const flags = grid ? 1 : 0;
-        const packed = report(crtc_id, w, h, maxW, maxH, mmW, mmH, flags) >>> 0;
-        if (packed === 0) {
-          resolve(undefined);
-          return undefined;
-        }
-        const mode = { width: packed >>> 16, height: packed & 0xffff };
-        this.kmsModeSizes.set(crtc_id, mode);
-        if (visible) {
-          // Sanity cap: a bogus resize report must not allocate an absurd
-          // drawing buffer.
-          const display = grid ? mode : {
-            width: Math.min(Math.round(width), 4096),
-            height: Math.min(Math.round(height), 4096),
-          };
-          this.kmsDisplaySizes.set(crtc_id, display);
-          this.#setKgpuDisplaySize(crtc_id, display.width, display.height);
-        }
-        const display = this.kmsDisplaySizes.get(crtc_id);
-        resolve({ mode, ...(display ? { display: { ...display } } : {}) });
-        return undefined;
-      });
-    });
   }
 
   /** Attach a stats SAB for a CRTC. The GPU worker's presenter writes

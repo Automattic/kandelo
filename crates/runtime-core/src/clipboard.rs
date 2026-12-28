@@ -29,46 +29,54 @@
 //!   and any partly read record are dropped, so the text does not outlive
 //!   its reader.
 //!
-//! ## Telling the host
+//! ## Telling the owner of the computer
 //!
-//! An offer and a request for the desktop's next selection each end exactly
-//! once, with a [`crate::device_notice`]: when the agent answers, when it goes
-//! away, when a newer offer replaces the first, or when their deadline
-//! passes. The host asks once and never polls.
+//! An offer and a request for the desktop's next selection come with a request
+//! of the owner ([`crate::machine_request`]). Each ends exactly once: when the
+//! agent answers, when it goes away, when a newer offer replaces the first, or
+//! when its deadline passes. A notice then says that the request can go on,
+//! and [`outcome`] how it ended.
 //!
 //! The kernel copies the text once from the host and frees it when the
 //! agent has read it; it never logs it.
 
 extern crate alloc;
 
+use alloc::collections::BTreeMap;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicI32, Ordering};
 
 use wasm_posix_shared::clipboard::{
-    ACK_NO_AGENT, ACK_SIZE, ACK_SUPERSEDED, KIND_GUEST_TEXT, KIND_OFFER_TEXT, MAX_TEXT_BYTES,
+    ACK_NO_AGENT, ACK_SIZE, ACK_SUPERSEDED, DEFAULT_WAIT_MS, KIND_GUEST_TEXT, KIND_OFFER_TEXT, MAX_TEXT_BYTES,
     RECORD_HEADER_SIZE, RECORD_VERSION,
 };
-use wasm_posix_shared::device_notice_wire::{KIND_CLIPBOARD_GUEST_TEXT, KIND_CLIPBOARD_OFFER};
+use wasm_posix_shared::device_notice_wire::KIND_MACHINE_REQUEST;
 use wasm_posix_shared::Errno;
 
+use crate::process::HostIO;
 use crate::wait_queue::MonotonicNs;
 
 /// Owning pid of `/dev/kandelo/clipboard`, or `-1` if nobody holds it.
 pub static CLIPBOARD_OWNER: AtomicI32 = AtomicI32::new(-1);
 
-/// A question of the host's that has not been answered yet.
+/// What a request waits for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Wanted {
+    /// The agent's answer to the offer with this sequence number.
+    Answer(u32),
+    /// The desktop's next selection.
+    Selection,
+}
+
 struct Waiter {
-    /// `KIND_CLIPBOARD_OFFER` (`id` is the offer's sequence number) or
-    /// `KIND_CLIPBOARD_GUEST_TEXT` (`id` is a ticket).
-    kind: u32,
-    id: u32,
+    /// The number of the owner's request.
+    request: u32,
+    wanted: Wanted,
     deadline: MonotonicNs,
 }
 
 struct State {
-    /// Text the host is copying in, chunk by chunk, before it offers it.
-    staging: Vec<u8>,
     /// The newest offer, waiting to be read: (seq, text).
     pending: Option<(u32, Vec<u8>)>,
     /// The record being read: header + payload, and how much was read.
@@ -76,11 +84,12 @@ struct State {
     /// Sequence number of the newest offer, 0 before the first.
     latest_seq: u32,
     /// The desktop's latest selection as the agent reported it, for the
-    /// host to copy out.
+    /// owner to copy out.
     guest_text: Option<Vec<u8>>,
     waiters: Vec<Waiter>,
-    /// The newest ticket of a `KIND_CLIPBOARD_GUEST_TEXT` waiter.
-    latest_ticket: u32,
+    /// For requests that no longer wait and have not heard so: 0 or a negative
+    /// errno.
+    outcomes: BTreeMap<u32, i32>,
 }
 
 struct GlobalClipboard(UnsafeCell<State>);
@@ -89,13 +98,12 @@ struct GlobalClipboard(UnsafeCell<State>);
 unsafe impl Sync for GlobalClipboard {}
 
 static GLOBAL: GlobalClipboard = GlobalClipboard(UnsafeCell::new(State {
-    staging: Vec::new(),
     pending: None,
     reading: None,
     latest_seq: 0,
     guest_text: None,
     waiters: Vec::new(),
-    latest_ticket: 0,
+    outcomes: BTreeMap::new(),
 }));
 
 fn state() -> &'static mut State {
@@ -103,19 +111,40 @@ fn state() -> &'static mut State {
     unsafe { &mut *GLOBAL.0.get() }
 }
 
-/// Answer every waiter that `done` picks with `status`.
+/// End the wait of every request that `done` picks with `status`.
 fn settle(status: i32, done: impl Fn(&Waiter) -> bool) {
-    state().waiters.retain(|waiter| {
+    let State { waiters, outcomes, .. } = state();
+    waiters.retain(|waiter| {
         let settled = done(waiter);
         if settled {
-            crate::device_notice::push(waiter.kind, waiter.id, status);
+            outcomes.insert(waiter.request, status);
+            crate::device_notice::push_once(KIND_MACHINE_REQUEST, waiter.request);
         }
         !settled
     });
 }
 
-/// The next positive `i32` after `id`: the kernel hands these out through a
-/// result that also carries negative errnos.
+/// How the wait of `request` ended, or `None` if it goes on.
+pub fn outcome(request: u32) -> Option<i32> {
+    state().outcomes.remove(&request)
+}
+
+/// Nobody wants to know any more what becomes of `request`. An offer stays.
+pub fn forget(request: u32) {
+    let st = state();
+    st.waiters.retain(|waiter| waiter.request != request);
+    st.outcomes.remove(&request);
+}
+
+/// `timeout_ms` from now, or the default wait for 0.
+pub fn deadline(host: &mut dyn HostIO, timeout_ms: u32) -> Result<MonotonicNs, Errno> {
+    let timeout_ms = if timeout_ms == 0 { DEFAULT_WAIT_MS } else { timeout_ms };
+    let deadline = crate::wait_park::now_ns(host)?.saturating_add(i64::from(timeout_ms) * 1_000_000);
+    crate::wakeup::push_timer_deadline_changed();
+    Ok(deadline)
+}
+
+/// The next positive `i32` after `id`, which is what programs know.
 fn next_id(id: u32) -> u32 {
     if id >= i32::MAX as u32 { 1 } else { id + 1 }
 }
@@ -130,13 +159,10 @@ pub fn expire(now: MonotonicNs) {
     settle(-(Errno::ETIMEDOUT as i32), |waiter| waiter.deadline <= now);
 }
 
-/// Tell the host about the next selection the agent reports, or that none
-/// came before `deadline`. Returns the ticket the notice will carry.
-pub fn await_guest_text(deadline: MonotonicNs) -> u32 {
-    let st = state();
-    st.latest_ticket = next_id(st.latest_ticket);
-    st.waiters.push(Waiter { kind: KIND_CLIPBOARD_GUEST_TEXT, id: st.latest_ticket, deadline });
-    st.latest_ticket
+/// Let `request` wait for the next selection that the agent reports, until
+/// `deadline`.
+pub fn await_selection(request: u32, deadline: MonotonicNs) {
+    state().waiters.push(Waiter { request, wanted: Wanted::Selection, deadline });
 }
 
 /// Claim the device for `pid`. Re-opens by the owner are allowed.
@@ -161,45 +187,17 @@ pub fn release(pid: u32) {
         st.pending = None;
         st.reading = None;
         st.guest_text = None;
-        settle(ACK_NO_AGENT, |waiter| waiter.kind == KIND_CLIPBOARD_OFFER);
+        settle(ACK_NO_AGENT, |waiter| waiter.wanted != Wanted::Selection);
     }
 }
 
-/// Copy one chunk of host text into the staging buffer at `offset`. The
-/// host stages text in kernel-scratch-sized chunks because an offer can be
-/// far larger than one scratch lease; offset 0 starts over, so a transfer
-/// the host abandoned halfway can never leak into the next one. Chunks
-/// must arrive in order.
-pub fn stage(chunk: &[u8], offset: usize) -> Result<(), Errno> {
-    let st = state();
-    if offset == 0 {
-        st.staging.clear();
-    }
-    if offset != st.staging.len() {
-        st.staging.clear();
-        return Err(Errno::EINVAL);
-    }
-    if offset + chunk.len() > MAX_TEXT_BYTES as usize {
-        st.staging.clear();
-        return Err(Errno::EMSGSIZE);
-    }
-    st.staging.extend_from_slice(chunk);
-    Ok(())
-}
-
-/// Offer the staged text (see [`stage`]) and empty the staging buffer.
-pub fn offer_staged(deadline: MonotonicNs) -> Result<u32, Errno> {
-    let text = core::mem::take(&mut state().staging);
-    offer(&text, deadline)
-}
-
-/// Offer `text` as the new clipboard contents. Returns the offer's
-/// sequence number, which the notice of its outcome will carry: 0 once the
-/// agent installed the selection, or a negative errno -- its own,
-/// [`ACK_SUPERSEDED`], [`ACK_NO_AGENT`], or `-ETIMEDOUT` at `deadline`. Fails with `ENXIO` when no agent holds the device,
-/// `EMSGSIZE` over [`MAX_TEXT_BYTES`], and `EINVAL` for text that is not
-/// UTF-8.
-pub fn offer(text: &[u8], deadline: MonotonicNs) -> Result<u32, Errno> {
+/// Offer `text` as the new clipboard contents, for `request`. Returns the
+/// offer's sequence number. Its [`outcome`] is 0 once the agent installed the
+/// selection, or a negative errno: the agent's own, [`ACK_SUPERSEDED`],
+/// [`ACK_NO_AGENT`], or `-ETIMEDOUT` at `deadline`. Fails with `ENXIO` when no
+/// agent holds the device, `EMSGSIZE` over [`MAX_TEXT_BYTES`], and `EINVAL`
+/// for text that is not UTF-8.
+pub fn offer(text: &[u8], request: u32, deadline: MonotonicNs) -> Result<u32, Errno> {
     if CLIPBOARD_OWNER.load(Ordering::SeqCst) == -1 {
         return Err(Errno::ENXIO);
     }
@@ -209,12 +207,12 @@ pub fn offer(text: &[u8], deadline: MonotonicNs) -> Result<u32, Errno> {
     if core::str::from_utf8(text).is_err() {
         return Err(Errno::EINVAL);
     }
-    settle(ACK_SUPERSEDED, |waiter| waiter.kind == KIND_CLIPBOARD_OFFER);
+    settle(ACK_SUPERSEDED, |waiter| waiter.wanted != Wanted::Selection);
     let st = state();
     let seq = next_id(st.latest_seq);
     st.latest_seq = seq;
     st.pending = Some((seq, text.to_vec()));
-    st.waiters.push(Waiter { kind: KIND_CLIPBOARD_OFFER, id: seq, deadline });
+    st.waiters.push(Waiter { request, wanted: Wanted::Answer(seq), deadline });
     crate::epoll::notify(
         crate::epoll::Source::Device(crate::syscalls::VirtualDevice::Clipboard.host_handle()),
         0x41,
@@ -283,23 +281,14 @@ pub fn write_from_agent(buf: &[u8]) -> Result<usize, Errno> {
         return Err(Errno::EINVAL);
     }
     state().guest_text = Some(text.to_vec());
-    settle(0, |waiter| waiter.kind == KIND_CLIPBOARD_GUEST_TEXT);
+    settle(0, |waiter| waiter.wanted == Wanted::Selection);
     Ok(buf.len())
 }
 
-/// Copy the latest reported desktop selection, from byte `offset`, into
-/// `out`. Returns the bytes copied, or `None` when there is none.
-pub fn guest_read(out: &mut [u8], offset: usize) -> Option<usize> {
-    let text = state().guest_text.as_ref()?;
-    let start = offset.min(text.len());
-    let n = out.len().min(text.len() - start);
-    out[..n].copy_from_slice(&text[start..start + n]);
-    Some(n)
-}
-
-/// Bytes in the latest reported desktop selection, or `None`.
-pub fn guest_len() -> Option<usize> {
-    state().guest_text.as_ref().map(Vec::len)
+/// The desktop's latest selection, or `None` if the agent reported none or has
+/// closed the device since.
+pub fn selection() -> Option<&'static [u8]> {
+    state().guest_text.as_deref()
 }
 
 /// Take an acknowledgement `{u32 seq, i32 status}` from the agent. The
@@ -314,7 +303,7 @@ pub fn write_ack(buf: &[u8]) -> Result<usize, Errno> {
     if status > 0 {
         return Err(Errno::EINVAL);
     }
-    settle(status, |waiter| waiter.kind == KIND_CLIPBOARD_OFFER && waiter.id == seq);
+    settle(status, |waiter| waiter.wanted == Wanted::Answer(seq));
     Ok(buf.len())
 }
 
@@ -323,13 +312,12 @@ pub fn write_ack(buf: &[u8]) -> Result<usize, Errno> {
 pub fn reset_for_test() {
     CLIPBOARD_OWNER.store(-1, Ordering::SeqCst);
     let st = state();
-    st.staging.clear();
     st.pending = None;
     st.reading = None;
     st.latest_seq = 0;
     st.guest_text = None;
     st.waiters.clear();
-    st.latest_ticket = 0;
+    st.outcomes.clear();
     let _ = crate::device_notice::take(usize::MAX);
 }
 
@@ -345,16 +333,15 @@ mod tests {
 
     const SOON: MonotonicNs = 1_000;
 
-    /// The `(kind, id, status)` of every notice since the last call.
-    fn notices() -> Vec<(u32, u32, i32)> {
+    /// The requests that can go on since the last call, and how each ended.
+    fn ended() -> Vec<(u32, i32)> {
         crate::device_notice::take(usize::MAX)
             .into_iter()
-            .map(|notice| (notice.kind, notice.id, notice.status))
+            .map(|notice| {
+                assert_eq!((notice.kind, notice.status), (KIND_MACHINE_REQUEST, 0));
+                (notice.id, outcome(notice.id).expect("it has ended"))
+            })
             .collect()
-    }
-
-    fn offer_notice(seq: u32, status: i32) -> Vec<(u32, u32, i32)> {
-        alloc::vec![(KIND_CLIPBOARD_OFFER, seq, status)]
     }
 
     fn header(buf: &[u8]) -> [u32; 4] {
@@ -366,7 +353,7 @@ mod tests {
     fn offer_without_an_owner_is_enxio() {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset_for_test();
-        assert_eq!(offer(b"x", SOON), Err(Errno::ENXIO));
+        assert_eq!(offer(b"x", 1, SOON), Err(Errno::ENXIO));
     }
 
     #[test]
@@ -374,7 +361,7 @@ mod tests {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset_for_test();
         acquire_or_busy(7).unwrap();
-        let seq = offer("héllo".as_bytes(), SOON).unwrap();
+        let seq = offer("héllo".as_bytes(), 1, SOON).unwrap();
         assert!(has_data());
         let mut buf = [0u8; 64];
         let n = read_into(&mut buf).unwrap();
@@ -390,7 +377,7 @@ mod tests {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset_for_test();
         acquire_or_busy(7).unwrap();
-        offer(b"abcdefgh", SOON).unwrap();
+        offer(b"abcdefgh", 1, SOON).unwrap();
         let mut got = Vec::new();
         let mut chunk = [0u8; 5];
         while let Ok(n) = read_into(&mut chunk) {
@@ -405,14 +392,14 @@ mod tests {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset_for_test();
         acquire_or_busy(7).unwrap();
-        let first = offer(b"first", SOON).unwrap();
-        let replaced = offer(b"second", SOON).unwrap();
-        assert_eq!(notices(), offer_notice(first, ACK_SUPERSEDED));
+        offer(b"first", 1, SOON).unwrap();
+        offer(b"second", 2, SOON).unwrap();
+        assert_eq!(ended(), [(1, ACK_SUPERSEDED)]);
 
         // Start reading `second`, then a third offer arrives mid-record.
         let mut part = [0u8; 10];
         assert_eq!(read_into(&mut part).unwrap(), 10);
-        let third = offer(b"third", SOON).unwrap();
+        let third = offer(b"third", 3, SOON).unwrap();
         // The rest of `second` comes first, and stops at its end.
         let mut rest = [0u8; 64];
         let n = read_into(&mut rest).unwrap();
@@ -422,31 +409,7 @@ mod tests {
         let n = read_into(&mut rest).unwrap();
         assert_eq!(header(&rest)[2], third);
         assert_eq!(&rest[16..n], b"third");
-        assert_eq!(notices(), offer_notice(replaced, ACK_SUPERSEDED));
-    }
-
-    #[test]
-    fn staged_chunks_become_one_offer() {
-        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        reset_for_test();
-        acquire_or_busy(7).unwrap();
-        // A stale half-transfer is discarded by the next offset-0 chunk.
-        stage(b"stale", 0).unwrap();
-        stage(b"hello ", 0).unwrap();
-        stage(b"world", 6).unwrap();
-        assert_eq!(stage(b"gap", 99), Err(Errno::EINVAL));
-        stage(b"hello ", 0).unwrap();
-        stage(b"world", 6).unwrap();
-        let seq = offer_staged(SOON).unwrap();
-        let mut buf = [0u8; 64];
-        let n = read_into(&mut buf).unwrap();
-        assert_eq!(header(&buf)[2], seq);
-        assert_eq!(&buf[16..n], b"hello world");
-        // The staging buffer is empty again.
-        assert_eq!(stage(b"x", 1), Err(Errno::EINVAL));
-        let big = alloc::vec![b'a'; MAX_TEXT_BYTES as usize];
-        stage(&big, 0).unwrap();
-        assert_eq!(stage(b"a", MAX_TEXT_BYTES as usize), Err(Errno::EMSGSIZE));
+        assert_eq!(ended(), [(2, ACK_SUPERSEDED)]);
     }
 
     fn guest_record(text: &[u8]) -> Vec<u8> {
@@ -463,30 +426,25 @@ mod tests {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset_for_test();
         acquire_or_busy(7).unwrap();
-        assert_eq!(guest_len(), None);
-        let ticket = await_guest_text(SOON);
+        assert_eq!(selection(), None);
+        await_selection(9, SOON);
         let rec = guest_record("copied in foot ✓".as_bytes());
         assert_eq!(write_from_agent(&rec), Ok(rec.len()));
-        assert_eq!(notices(), [(KIND_CLIPBOARD_GUEST_TEXT, ticket, 0)]);
-        let mut out = [0u8; 64];
-        let n = guest_read(&mut out, 0).unwrap();
-        assert_eq!(&out[..n], "copied in foot ✓".as_bytes());
-        // Chunked reads from an offset.
-        let n = guest_read(&mut out[..4], 7).unwrap();
-        assert_eq!(&out[..n], b"in f");
+        assert_eq!(ended(), [(9, 0)]);
+        assert_eq!(selection(), Some("copied in foot ✓".as_bytes()));
         // A second report replaces the first; nobody waits for it.
         write_from_agent(&guest_record(b"second")).unwrap();
-        assert_eq!(notices(), []);
-        assert_eq!(guest_len(), Some(6));
+        assert_eq!(ended(), []);
+        assert_eq!(selection(), Some(&b"second"[..]));
         // Acknowledgements still go through the same write.
-        let seq = offer(b"x", SOON).unwrap();
+        let seq = offer(b"x", 1, SOON).unwrap();
         let mut ack = [0u8; 8];
         ack[..4].copy_from_slice(&seq.to_le_bytes());
         assert_eq!(write_from_agent(&ack), Ok(8));
-        assert_eq!(notices(), offer_notice(seq, 0));
+        assert_eq!(ended(), [(1, 0)]);
         // The agent going away drops the text it reported.
         release(7);
-        assert_eq!(guest_len(), None);
+        assert_eq!(selection(), None);
     }
 
     #[test]
@@ -494,7 +452,7 @@ mod tests {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset_for_test();
         acquire_or_busy(7).unwrap();
-        await_guest_text(SOON);
+        await_selection(9, SOON);
         let mut rec = guest_record(b"abc");
         assert_eq!(write_from_agent(&rec[..10]), Err(Errno::EINVAL));
         rec[12] = 9; // len no longer matches the payload
@@ -505,7 +463,7 @@ mod tests {
         assert_eq!(write_from_agent(&guest_record(&[0xff, 0xfe])), Err(Errno::EINVAL));
         let big = alloc::vec![b'a'; MAX_TEXT_BYTES as usize + 1];
         assert_eq!(write_from_agent(&guest_record(&big)), Err(Errno::EMSGSIZE));
-        assert_eq!(notices(), []);
+        assert_eq!(ended(), []);
     }
 
     #[test]
@@ -513,19 +471,19 @@ mod tests {
         let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
         reset_for_test();
         acquire_or_busy(7).unwrap();
-        let seq = offer(b"x", SOON).unwrap();
-        assert_eq!(notices(), []);
+        let seq = offer(b"x", 1, SOON).unwrap();
+        assert_eq!(ended(), []);
         let mut ack = [0u8; 8];
         ack[..4].copy_from_slice(&seq.to_le_bytes());
         ack[4..].copy_from_slice(&0i32.to_le_bytes());
         assert_eq!(write_ack(&ack), Ok(8));
-        assert_eq!(notices(), offer_notice(seq, 0));
+        assert_eq!(ended(), [(1, 0)]);
         // A failure status is reported as given.
-        let seq2 = offer(b"y", SOON).unwrap();
+        let seq2 = offer(b"y", 2, SOON).unwrap();
         ack[..4].copy_from_slice(&seq2.to_le_bytes());
         ack[4..].copy_from_slice(&(-(Errno::EIO as i32)).to_le_bytes());
         write_ack(&ack).unwrap();
-        assert_eq!(notices(), offer_notice(seq2, -(Errno::EIO as i32)));
+        assert_eq!(ended(), [(2, -(Errno::EIO as i32))]);
         // Malformed acknowledgements are refused.
         assert_eq!(write_ack(&ack[..7]), Err(Errno::EINVAL));
         ack[4..].copy_from_slice(&5i32.to_le_bytes());
@@ -536,7 +494,7 @@ mod tests {
             ack[..4].copy_from_slice(&seq.to_le_bytes());
             assert_eq!(write_ack(&ack), Ok(8));
         }
-        assert_eq!(notices(), []);
+        assert_eq!(ended(), []);
     }
 
     #[test]
@@ -545,13 +503,13 @@ mod tests {
         reset_for_test();
         acquire_or_busy(7).unwrap();
         assert_eq!(next_deadline(), None);
-        let ticket = await_guest_text(30);
-        let seq = offer(b"x", 20).unwrap();
+        await_selection(9, 30);
+        let seq = offer(b"x", 1, 20).unwrap();
         assert_eq!(next_deadline(), Some(20));
         expire(19);
-        assert_eq!(notices(), []);
+        assert_eq!(ended(), []);
         expire(20);
-        assert_eq!(notices(), offer_notice(seq, -(Errno::ETIMEDOUT as i32)));
+        assert_eq!(ended(), [(1, -(Errno::ETIMEDOUT as i32))]);
         assert_eq!(next_deadline(), Some(30));
         // The agent may still take the text; its late answer is ignored.
         assert!(has_data());
@@ -559,11 +517,23 @@ mod tests {
         ack[..4].copy_from_slice(&seq.to_le_bytes());
         assert_eq!(write_ack(&ack), Ok(8));
         expire(31);
-        assert_eq!(
-            notices(),
-            [(KIND_CLIPBOARD_GUEST_TEXT, ticket, -(Errno::ETIMEDOUT as i32))]
-        );
+        assert_eq!(ended(), [(9, -(Errno::ETIMEDOUT as i32))]);
         assert_eq!(next_deadline(), None);
+    }
+
+    #[test]
+    fn a_request_that_ended_hears_nothing() {
+        let _g = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_for_test();
+        acquire_or_busy(7).unwrap();
+        await_selection(9, SOON);
+        offer(b"x", 1, SOON).unwrap();
+        forget(9);
+        forget(1);
+        assert_eq!(next_deadline(), None);
+        write_from_agent(&guest_record(b"abc")).unwrap();
+        assert_eq!(ended(), []);
+        assert!(has_data(), "the offer stays");
     }
 
     #[test]
@@ -572,9 +542,9 @@ mod tests {
         reset_for_test();
         acquire_or_busy(7).unwrap();
         let big = alloc::vec![b'a'; MAX_TEXT_BYTES as usize + 1];
-        assert_eq!(offer(&big, SOON), Err(Errno::EMSGSIZE));
-        assert!(offer(&big[..MAX_TEXT_BYTES as usize], SOON).is_ok());
-        assert_eq!(offer(&[0xff, 0xfe], SOON), Err(Errno::EINVAL));
+        assert_eq!(offer(&big, 1, SOON), Err(Errno::EMSGSIZE));
+        assert!(offer(&big[..MAX_TEXT_BYTES as usize], 1, SOON).is_ok());
+        assert_eq!(offer(&[0xff, 0xfe], 1, SOON), Err(Errno::EINVAL));
     }
 
     #[test]
@@ -584,13 +554,13 @@ mod tests {
         acquire_or_busy(7).unwrap();
         acquire_or_busy(7).unwrap();
         assert_eq!(acquire_or_busy(8), Err(Errno::EBUSY));
-        let seq = offer(b"secret", SOON).unwrap();
+        offer(b"secret", 1, SOON).unwrap();
         release(8); // not the owner: no effect
         assert!(has_data());
         release(7);
         assert!(!has_data());
-        assert_eq!(notices(), offer_notice(seq, ACK_NO_AGENT));
-        assert_eq!(offer(b"x", SOON), Err(Errno::ENXIO));
+        assert_eq!(ended(), [(1, ACK_NO_AGENT)]);
+        assert_eq!(offer(b"x", 1, SOON), Err(Errno::ENXIO));
         acquire_or_busy(8).unwrap();
         let mut buf = [0u8; 32];
         assert_eq!(read_into(&mut buf), Err(Errno::EAGAIN));

@@ -15430,73 +15430,6 @@ pub extern "C" fn kernel_exchange_release_output(id_ptr: *const u8, id_len: u32)
     errno_result(exchange_id_at(id_ptr, id_len).and_then(|id| crate::exchange::outputs::release_output(&id)).map(|()| 0))
 }
 
-// ---------------------------------------------------------------------------
-// /dev/kandelo/clipboard — host clipboard text for the guest's agent
-// ---------------------------------------------------------------------------
-
-/// Copy `len` bytes of host clipboard text from kernel address `text_ptr` (a
-/// scratch lease the host filled) into the staging buffer at byte `offset`.
-/// An offer can be larger than one scratch lease, so the host stages it in
-/// chunks inside one kernel entry and then calls `kernel_clipboard_offer`.
-/// Offset 0 starts over. Returns 0, `-EINVAL` for an out-of-order chunk,
-/// or `-EMSGSIZE` past the cap.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_clipboard_stage(text_ptr: *const u8, len: u32, offset: u32) -> i32 {
-    if text_ptr.is_null() && len != 0 {
-        return -(Errno::EFAULT as i32);
-    }
-    let chunk = if len == 0 {
-        &[][..]
-    } else {
-        // SAFETY: the host passes a range inside a kernel scratch
-        // allocation it leased and filled for this call.
-        unsafe { slice::from_raw_parts(text_ptr, len as usize) }
-    };
-    match crate::clipboard::stage(chunk, offset as usize) {
-        Ok(()) => 0,
-        Err(e) => -(e as i32),
-    }
-}
-
-/// `timeout_ms` from now, or the default wait for 0.
-fn clipboard_deadline(timeout_ms: u32) -> Result<i64, Errno> {
-    let timeout_ms = match timeout_ms {
-        0 => wasm_posix_shared::clipboard::DEFAULT_WAIT_MS,
-        ms => ms,
-    };
-    let deadline = crate::wait_park::now_ns(&mut WasmHostIO)?
-        .saturating_add(i64::from(timeout_ms) * 1_000_000);
-    crate::wakeup::push_timer_deadline_changed();
-    Ok(deadline)
-}
-
-/// Offer the staged text as the new host clipboard contents. Returns the
-/// offer's sequence number (> 0), or a negative errno: `-ENXIO` when no
-/// agent holds the device, `-EMSGSIZE` over the cap, `-EINVAL` for text
-/// that is not UTF-8. A `KIND_CLIPBOARD_OFFER` device notice with that
-/// number tells how the offer ended, at the latest after `timeout_ms`
-/// (0: the default). The host drains wake records afterwards.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_clipboard_offer(timeout_ms: u32) -> i32 {
-    match clipboard_deadline(timeout_ms).and_then(crate::clipboard::offer_staged) {
-        Ok(seq) => seq as i32,
-        Err(e) => -(e as i32),
-    }
-}
-
-/// Ask for the next desktop selection the guest agent reports (copy-out).
-/// Returns a ticket (> 0) or a negative errno. A
-/// `KIND_CLIPBOARD_GUEST_TEXT` device notice with that ticket says when the
-/// text can be read, or `-ETIMEDOUT` after `timeout_ms` (0: the default).
-/// The host drains wake records afterwards.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_clipboard_await_guest_text(timeout_ms: u32) -> i32 {
-    match clipboard_deadline(timeout_ms) {
-        Ok(deadline) => crate::clipboard::await_guest_text(deadline) as i32,
-        Err(e) => -(e as i32),
-    }
-}
-
 /// Write the oldest device notices, as whole `device_notice_wire` records, to
 /// `out_ptr` and return how many. What does not fit stays queued.
 #[unsafe(no_mangle)]
@@ -15515,62 +15448,6 @@ pub extern "C" fn kernel_take_device_notices(out_ptr: *mut u8, out_len: u32) -> 
     notices.len() as i32
 }
 
-/// Copy up to `out_capacity` bytes of the latest reported desktop
-/// selection, from byte `offset`, to kernel address `out_ptr` (a scratch
-/// lease the host reads back). Returns the bytes copied — 0 at the end —
-/// or `-ENOENT` when there is no text: the agent has reported nothing, or
-/// it released the device, which drops what it reported.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_clipboard_guest_read(
-    out_ptr: *mut u8,
-    out_capacity: u32,
-    offset: u32,
-) -> i32 {
-    if out_ptr.is_null() && out_capacity != 0 {
-        return -(Errno::EFAULT as i32);
-    }
-    let out: &mut [u8] = if out_capacity == 0 {
-        &mut []
-    } else {
-        // SAFETY: the host passes a range inside a kernel scratch
-        // allocation it leased for this call.
-        unsafe { slice::from_raw_parts_mut(out_ptr, out_capacity as usize) }
-    };
-    match crate::clipboard::guest_read(out, offset as usize) {
-        Some(n) => n as i32,
-        None => -(Errno::ENOENT as i32),
-    }
-}
-
-/// Take what happened at the host's keyboard and pointer: `host_input_wire`
-/// records.
-/// Returns 0, or `-EINVAL` from the first malformed record on. The host drains
-/// wake records and wakes blocked readers afterwards.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_input_report(records_ptr: *const u8, len: u32) -> i32 {
-    if records_ptr.is_null() {
-        return -(Errno::EFAULT as i32);
-    }
-    // SAFETY: the host passes a range inside a kernel scratch allocation it
-    // leased and filled for this call.
-    let records = unsafe { slice::from_raw_parts(records_ptr, len as usize) };
-    let (tv_sec, tv_usec) = input_time();
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    match crate::input::report(table, records, tv_sec, tv_usec) {
-        Ok(()) => 0,
-        Err(error) => -(error as i32),
-    }
-}
-
-/// `CLOCK_MONOTONIC` as an input event carries it.
-fn input_time() -> (i64, i32) {
-    match WasmHostIO.host_clock_gettime(wasm_posix_shared::clock::CLOCK_MONOTONIC) {
-        Ok((sec, nsec)) => (sec, (nsec / 1000) as i32),
-        Err(_) => (0, 0),
-    }
-}
-
 /// Number of successful page-flip commits on the given crtc.
 ///
 /// Useful for the host-side stats UI ("how many frames has the
@@ -15579,45 +15456,6 @@ fn input_time() -> (i64, i32) {
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_kms_commit_count(crtc_id: u32) -> u64 {
     crate::dri::kms_commit_count(crtc_id)
-}
-
-/// Report the display a CRTC is shown on, and answer the preferred mode the
-/// connector now advertises, packed as `width << 16 | height`, or 0 for a
-/// CRTC this device does not have.
-///
-/// The host reports facts; the kernel decides the mode
-/// (`runtime_core::dri::modes::preferred_mode_size`):
-/// - `width_q8`, `height_q8`: the pane's size in 1/256 pixel. Device
-///   pixels for a native display; for a reference grid (`flags` bit 0),
-///   CSS pixels over the image's scale. 0 x 0 (a hidden pane) changes
-///   nothing and only answers the current mode.
-/// - `max_width`, `max_height`: the image's declared maximum mode, or 0.
-/// - `mm_width`, `mm_height`: the display's physical size in millimetres,
-///   or 0 when unknown. A reference grid has none: the connector reports
-///   its mode at the CSS reference density.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_kms_report_display(
-    crtc_id: u32,
-    width_q8: u32,
-    height_q8: u32,
-    max_width: u32,
-    max_height: u32,
-    mm_width: u32,
-    mm_height: u32,
-    flags: u32,
-) -> u32 {
-    let reference = flags & 1 != 0;
-    let report = crate::dri::modes::DisplayReport {
-        width: width_q8,
-        height: height_q8,
-        maximum: (max_width != 0 && max_height != 0).then_some((max_width, max_height)),
-        mm: if reference { (0, 0) } else { (mm_width, mm_height) },
-        reference,
-    };
-    match crate::dri::kms::report_display(crtc_id, report) {
-        Some((width, height)) => (width << 16) | height,
-        None => 0,
-    }
 }
 
 /// Whether `crtc_id` scans out a framebuffer now (lit, with a primary

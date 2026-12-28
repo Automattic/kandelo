@@ -179,7 +179,7 @@ export interface KgpuReadback {
 export const KGPU_FRAME = "frame" as const;
 export const KGPU_FRAME_ACK = "frame-ack" as const;
 /** `KgpuHost` -> GPU worker: the display's size in device pixels, from
- * `setKmsDisplaySize` (0 x 0 until one is reported: the mode's size). */
+ * `kmsSetDisplaySize` (0 x 0 until one is reported: the mode's size). */
 export const KGPU_DISPLAY_SIZE = "display-size" as const;
 
 export interface KgpuFrameMessage {

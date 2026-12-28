@@ -725,12 +725,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     why: "kernel_process_detached is (i32)->() inside the deactivating entry: before the registration goes, Rust gives up what one PID shares and drops its syscall history. No kernel pointer, borrowed range or scratch authority crosses it.",
   },
   {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.setKmsDisplaySize::kernel-export-direct-use::report(crtc_id, w, h, maxW, maxH, mmW, mmH, flags)",
-    disposition: "kernel-control",
-    count: 1,
-    why: "kernel_kms_report_display is (i32 x8)->(i32) inside a deferred entry: the host reports display facts as scalars and Rust answers the derived mode packed in one scalar. No kernel pointer, borrowed range or scratch authority crosses it.",
-  },
-  {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.devicePinnedFrames::kernel-export-direct-use::count()",
     disposition: "kernel-control",
     count: 1,

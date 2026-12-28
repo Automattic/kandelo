@@ -55864,7 +55864,7 @@ impl HostIO for RelSymlinkMock {
             Err(Errno::EBUSY)
         );
         let dup = sys_dup(&mut agent, fd).unwrap();
-        crate::clipboard::offer(b"private", i64::MAX).unwrap();
+        crate::clipboard::offer(b"private", 1, i64::MAX).unwrap();
         sys_close(&mut agent, &mut host, fd).unwrap();
         // A surviving descriptor keeps ownership and the unread text.
         assert_eq!(crate::clipboard::CLIPBOARD_OWNER.load(Ordering::SeqCst), 1);
@@ -55885,7 +55885,7 @@ impl HostIO for RelSymlinkMock {
         let mut other = Process::new(2);
         let mut host = MockHostIO::new();
         sys_open(&mut agent, &mut host, b"/dev/kandelo/clipboard", O_RDWR, 0).unwrap();
-        crate::clipboard::offer(b"private", i64::MAX).unwrap();
+        crate::clipboard::offer(b"private", 1, i64::MAX).unwrap();
 
         sys_exit(&mut agent, &mut host, 0);
 
@@ -55917,7 +55917,7 @@ impl HostIO for RelSymlinkMock {
         assert_eq!(sys_poll(&mut proc, &mut host, &mut pfd, 0), Ok(1));
         assert_eq!(pfd[0].revents, POLLOUT);
 
-        let seq = crate::clipboard::offer(b"hello", i64::MAX).unwrap();
+        let seq = crate::clipboard::offer(b"hello", 1, i64::MAX).unwrap();
         pfd[0].revents = 0;
         sys_poll(&mut proc, &mut host, &mut pfd, 0).unwrap();
         assert_eq!(pfd[0].revents, POLLIN | POLLOUT);
@@ -55932,11 +55932,12 @@ impl HostIO for RelSymlinkMock {
         ack[..4].copy_from_slice(&seq.to_le_bytes());
         assert_eq!(sys_write(&mut proc, &mut host, fd, &ack), Ok(8));
         let answered = crate::device_notice::DeviceNotice {
-            kind: wasm_posix_shared::device_notice_wire::KIND_CLIPBOARD_OFFER,
-            id: seq,
+            kind: wasm_posix_shared::device_notice_wire::KIND_MACHINE_REQUEST,
+            id: 1,
             status: 0,
         };
         assert_eq!(crate::device_notice::take(usize::MAX), [answered]);
+        assert_eq!(crate::clipboard::outcome(1), Some(0));
         assert_eq!(sys_write(&mut proc, &mut host, fd, &ack[..4]), Err(Errno::EINVAL));
         // The agent's report of the desktop selection is one write too.
         let mut rec = Vec::new();
@@ -55945,7 +55946,7 @@ impl HostIO for RelSymlinkMock {
         }
         rec.extend_from_slice(b"out");
         assert_eq!(sys_write(&mut proc, &mut host, fd, &rec), Ok(rec.len()));
-        assert_eq!(crate::clipboard::guest_len(), Some(3));
+        assert_eq!(crate::clipboard::selection(), Some(&b"out"[..]));
 
         sys_close(&mut proc, &mut host, nb).unwrap();
         sys_close(&mut proc, &mut host, fd).unwrap();

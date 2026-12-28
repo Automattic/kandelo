@@ -211,10 +211,6 @@ function signatures(
       parameters: [i32, i32, i32],
       result: i32,
     },
-    kernel_input_report: {
-      parameters: [pointer, i32],
-      result: i32,
-    },
     kernel_ioctl: {
       parameters: [i32, i32, pointer, i32, i32],
       result: i32,
@@ -237,6 +233,9 @@ function signatures(
     kernel_kms_commit_count: {
       parameters: [i32],
       result: i64,
+    },
+    kernel_machine_request_end: {
+      parameters: [i32],
     },
     kernel_machine_request: {
       parameters: [i32, i32, pointer, i32],

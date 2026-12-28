@@ -757,11 +757,6 @@ pub mod device_notice_wire {
     pub const STATUS_OFFSET: usize = 8;
     pub const RECORD_BYTES: usize = 12;
 
-    /// An offer of clipboard text ended (`kernel_clipboard_offer`).
-    pub const KIND_CLIPBOARD_OFFER: u32 = 1;
-    /// The desktop has a new selection to read, or none came in time
-    /// (`kernel_clipboard_await_guest_text`).
-    pub const KIND_CLIPBOARD_GUEST_TEXT: u32 = 2;
     /// The sound device's state changed to `status` (`pcm::PCM_STATE_*`). It
     /// leaves `PCM_STATE_CLOSED` when a program opens it. `id` is 0.
     pub const KIND_AUDIO_STATE: u32 = 3;
@@ -782,6 +777,9 @@ pub mod device_notice_wire {
     /// Request `id` (`kernel_machine_request`) can go on. The host asks for its
     /// answer again.
     pub const KIND_MACHINE_REQUEST: u32 = 8;
+    /// The host draws the display of CRTC `id` at another size now: `status` is
+    /// its width in the upper and its height in the lower 16 bits.
+    pub const KIND_DISPLAY_SIZE: u32 = 9;
 
     /// What an embedder shows of the GPU device.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -890,6 +888,32 @@ pub mod machine_request_wire {
     pub const KIND_TYPE: u32 = 17;
     /// Give that terminal the rows and columns in values 1 and 2.
     pub const KIND_RESIZE_TERMINAL: u32 = 18;
+    /// What happened at the owner's keyboard and pointer: records of
+    /// [`crate::host_input_wire`], as many bytes as value 0 says, up to
+    /// [`MAX_INPUT_REPORT`]. EINVAL from the first damaged one on.
+    pub const KIND_REPORT_INPUT: u32 = 19;
+    pub const MAX_INPUT_REPORT: u64 = 65536;
+    /// The display that a CRTC (the lower half of value 0) is shown on. Each of
+    /// the other values has a width in its lower half and a height in its upper
+    /// half: the size in 1/256 pixel, where 0 x 0 changes nothing; the largest
+    /// mode, or 0; and the size in millimetres, or 0. The size is in the
+    /// display's own pixels, or that of a reference grid if the upper half of
+    /// value 0 is 1. The answer has four `u32`: the width and height of the
+    /// mode that the kernel prefers now, and of what the host draws, or 0
+    /// before the first report. ENXIO if there is no such CRTC.
+    pub const KIND_REPORT_DISPLAY: u32 = 20;
+    /// Offer text for the guest's clipboard, as many bytes as value 0 says. The
+    /// answer comes when the desktop's agent has taken it, or after as many
+    /// milliseconds as value 1 says (0: [`crate::clipboard::DEFAULT_WAIT_MS`]):
+    /// the offer's number (`u32`), and 0 or a negative errno (`i32`), the
+    /// agent's own or one of [`crate::clipboard`]. ENXIO if there is no agent,
+    /// EMSGSIZE for more than [`crate::clipboard::MAX_TEXT_BYTES`], EINVAL if
+    /// it is not UTF-8.
+    pub const KIND_OFFER_TEXT: u32 = 21;
+    /// The next text that a guest's desktop has as its selection. ETIMEDOUT if
+    /// none comes within as many milliseconds as value 0 says (0: as above),
+    /// ENXIO if the agent went away with it.
+    pub const KIND_NEXT_SELECTION: u32 = 22;
 
     pub const CHANGED: u8 = 1;
     pub const REMOVED: u8 = 2;
@@ -3733,7 +3757,9 @@ pub mod abi {
     ///     loads them (`kernel_fork_core_add_reference` and those after it) and
     ///     does the steps that make them again.
     /// 169: the reader of Wasm files also says which libraries a program may load.
-    pub const HOST_ADAPTER_VERSION: u32 = 169;
+    /// 170: so are events at the owner's keyboard and pointer, the size of the
+    ///     display, and text for and from the clipboard.
+    pub const HOST_ADAPTER_VERSION: u32 = 170;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;
@@ -3873,10 +3899,6 @@ pub mod abi {
         HostAdapterKernelExport::required("__abi_version"),
         HostAdapterKernelExport::required("kernel_alloc_scratch"),
         HostAdapterKernelExport::required("kernel_background_step"),
-        HostAdapterKernelExport::required("kernel_clipboard_await_guest_text"),
-        HostAdapterKernelExport::required("kernel_clipboard_guest_read"),
-        HostAdapterKernelExport::required("kernel_clipboard_offer"),
-        HostAdapterKernelExport::required("kernel_clipboard_stage"),
         HostAdapterKernelExport::required("kernel_commit_process_exit"),
         HostAdapterKernelExport::required("kernel_create_process"),
         HostAdapterKernelExport::required("kernel_create_process_with_stdio"),
@@ -3941,7 +3963,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_host_request_start"),
         HostAdapterKernelExport::required("kernel_host_request_write"),
         HostAdapterKernelExport::required("kernel_image_request"),
-        HostAdapterKernelExport::required("kernel_input_report"),
         HostAdapterKernelExport::required("kernel_install_host_stdin_pipe"),
         HostAdapterKernelExport::required("kernel_kgpu_attach"),
         HostAdapterKernelExport::required("kernel_kgpu_backing"),
@@ -3951,7 +3972,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_kgpu_restart"),
         HostAdapterKernelExport::required("kernel_kgpu_state"),
         HostAdapterKernelExport::required("kernel_kgpu_worker_event"),
-        HostAdapterKernelExport::required("kernel_kms_report_display"),
         HostAdapterKernelExport::required("kernel_launch_exec"),
         HostAdapterKernelExport::required("kernel_launch_first"),
         HostAdapterKernelExport::required("kernel_launch_fork"),
@@ -5311,17 +5331,14 @@ pub mod oss {
 
 /// `/dev/kandelo/clipboard`: host clipboard text offered to a guest agent.
 ///
-/// The host stages UTF-8 text with `kernel_clipboard_stage` (in chunks, as
-/// an offer can exceed one kernel scratch lease) and offers it with
-/// `kernel_clipboard_offer`. The single process that holds the device open
-/// (the clipboard agent) reads each offer as one record — a
+/// The owner of the computer offers UTF-8 text
+/// ([`machine_request_wire::KIND_OFFER_TEXT`]). The single process that holds
+/// the device open (the clipboard agent) reads each offer as one record — a
 /// [`ClipboardRecordHeader`] followed by `len` payload bytes — and
 /// acknowledges it by writing a [`ClipboardAck`]. In the other direction
 /// the agent writes the desktop's selection as a `KIND_GUEST_TEXT` record,
-/// which the host asks for with `kernel_clipboard_await_guest_text` and
-/// reads with `kernel_clipboard_guest_read`. The host learns the outcome of
-/// both from a [`device_notice_wire`] record. The generated
-/// `<kandelo/clipboard.h>` mirrors these values for C agents.
+/// which the owner asks for ([`machine_request_wire::KIND_NEXT_SELECTION`]).
+/// The generated `<kandelo/clipboard.h>` mirrors these values for C agents.
 pub mod clipboard {
     /// Device path; `open()` of it is how an agent claims the device.
     pub const DEVICE_PATH: &str = "/dev/kandelo/clipboard";

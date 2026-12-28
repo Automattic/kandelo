@@ -2,7 +2,7 @@
 //! timing: the host fits whichever framebuffer the guest selects.
 //!
 //! The preferred mode is derived here from the display the host reports
-//! (`kernel_kms_report_display`): the host states the size of the pane it
+//! (`machine_request_wire::KIND_REPORT_DISPLAY`): the host states the size of the pane it
 //! shows the display in and the image's declared maximum, and Rust decides
 //! which mode the connector advertises (`preferred_mode_size`).
 
@@ -24,7 +24,8 @@ pub const REPORT_SUBPIXELS: u32 = 256;
 /// no physical size of its own, so the connector reports the mode at it.
 pub const REFERENCE_PIXELS_PER_INCH: u32 = 96;
 
-/// What the host last reported about the display (`kernel_kms_report_display`).
+/// What the owner of the computer last reported about the display
+/// (`machine_request_wire::KIND_REPORT_DISPLAY`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct DisplayReport {
     /// The pane's size in 1/256 pixel: device pixels for a native display,
@@ -39,6 +40,22 @@ pub struct DisplayReport {
     /// The size is a reference grid, which has no physical size of its
     /// own: the connector reports the mode at the reference density.
     pub reference: bool,
+}
+
+/// The most pixels on one side of what is drawn: an absurd report must not
+/// make the host allocate an absurd picture.
+const MAX_DRAWN: u32 = 4096;
+
+/// The size at which the host draws the display: its own pixels, or the mode
+/// for a reference grid.
+pub fn drawn_size(report: &DisplayReport) -> (u32, u32) {
+    if report.reference {
+        return preferred_mode_size(Some(report));
+    }
+    let pixels = |size: u32| {
+        round_div(size.into(), REPORT_SUBPIXELS.into()).clamp(1, MAX_DRAWN.into()) as u32
+    };
+    (pixels(report.width), pixels(report.height))
 }
 
 fn round_div(numerator: u64, denominator: u64) -> u64 {

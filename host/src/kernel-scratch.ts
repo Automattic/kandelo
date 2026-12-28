@@ -41,8 +41,6 @@ const HOST_MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER;
  */
 /** @internal Exported only for the Rust/host semantic-role drift contract. */
 export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
-  "kernel_clipboard_guest_read",
-  "kernel_clipboard_stage",
   "kernel_dequeue_signal",
   "kernel_disk_name",
   "kernel_drain_wait_completions",
@@ -71,7 +69,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_getsockopt",
   "kernel_handle_channel",
   "kernel_serve_call",
-  "kernel_input_report",
   "kernel_rootfs_stat_lease",
   "kernel_host_program_layout",
   "kernel_host_request_read",
@@ -212,14 +209,11 @@ export function kernelScratchRequiredPointerArguments(
       return REQUIRED_POINTER_1;
     case "kernel_memory_group_task_receipt":
       return REQUIRED_POINTER_2;
-    case "kernel_clipboard_guest_read":
-    case "kernel_clipboard_stage":
     case "kernel_drain_wait_completions":
     case "kernel_drain_wakeup_events":
     // Rust copies the decoded trace records into the lent bytes and keeps no
     // pointer.
     case "kernel_take_device_notices":
-    case "kernel_input_report":
     case "kernel_handle_channel":
     case "kernel_serve_call":
     case "kernel_rootfs_stat_lease":
@@ -335,8 +329,6 @@ function isKernelScratchExportName(
     case "kernel_memory_group_storage_action":
     case "kernel_memory_group_snapshot":
     case "kernel_memory_group_task_receipt":
-    case "kernel_clipboard_guest_read":
-    case "kernel_clipboard_stage":
     case "kernel_dequeue_signal":
     case "kernel_drain_wait_completions":
     case "kernel_drain_wakeup_events":
@@ -402,7 +394,6 @@ function isKernelScratchExportName(
     case "kernel_host_request_write":
     case "kernel_machine_answer":
     case "kernel_machine_request":
-    case "kernel_input_report":
     case "kernel_tcgetattr":
     case "kernel_tcsetattr":
     case "kernel_truncate":

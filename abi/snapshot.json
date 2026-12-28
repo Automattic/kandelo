@@ -1405,8 +1405,7 @@
     },
     "kinds": {
       "audioState": 3,
-      "clipboardGuestText": 2,
-      "clipboardOffer": 1,
+      "displaySize": 9,
       "gpuState": 5,
       "gpuWorker": 4,
       "hostRequest": 6,
@@ -2603,7 +2602,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 169,
+      "required_host_adapter_version": 170,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2794,10 +2793,6 @@
       "__abi_version",
       "kernel_alloc_scratch",
       "kernel_background_step",
-      "kernel_clipboard_await_guest_text",
-      "kernel_clipboard_guest_read",
-      "kernel_clipboard_offer",
-      "kernel_clipboard_stage",
       "kernel_commit_process_exit",
       "kernel_create_process",
       "kernel_create_process_with_stdio",
@@ -2855,7 +2850,6 @@
       "kernel_host_request_start",
       "kernel_host_request_write",
       "kernel_image_request",
-      "kernel_input_report",
       "kernel_install_host_stdin_pipe",
       "kernel_kgpu_attach",
       "kernel_kgpu_backing",
@@ -2865,7 +2859,6 @@
       "kernel_kgpu_restart",
       "kernel_kgpu_state",
       "kernel_kgpu_worker_event",
-      "kernel_kms_report_display",
       "kernel_launch_exec",
       "kernel_launch_first",
       "kernel_launch_fork",
@@ -2937,7 +2930,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 169,
+    "version": 170,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -4332,26 +4325,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_clipboard_await_guest_text",
-      "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_clipboard_guest_read",
-      "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_clipboard_offer",
-      "signature": "(i32) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_clipboard_stage",
-      "signature": "(i32,i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_commit_process_exit",
       "signature": "(i32) -> (i32)"
     },
@@ -5137,11 +5110,6 @@
     },
     {
       "kind": "func",
-      "name": "kernel_input_report",
-      "signature": "(i32,i32) -> (i32)"
-    },
-    {
-      "kind": "func",
       "name": "kernel_install_host_stdin_pipe",
       "signature": "(i32) -> (i32)"
     },
@@ -5214,11 +5182,6 @@
       "kind": "func",
       "name": "kernel_kms_last_frame_us",
       "signature": "(i32) -> (i64)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_kms_report_display",
-      "signature": "(i32,i32,i32,i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -6578,10 +6541,14 @@
       "kernelMemory": 13,
       "listDirectory": 2,
       "listProcesses": 9,
+      "nextSelection": 22,
+      "offerText": 21,
       "prepareDirectory": 6,
       "processMaps": 10,
       "readFile": 3,
       "removeFile": 7,
+      "reportDisplay": 20,
+      "reportInput": 19,
       "resizeTerminal": 18,
       "retryDownloads": 4,
       "signal": 12,

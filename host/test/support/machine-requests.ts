@@ -1,6 +1,6 @@
 import { MACHINE_REQUEST_WIRE as WIRE, STRUCT_SIZE_WASM_STAT } from "../../src/generated/abi";
 import type { CentralizedKernelWorker } from "../../src/kernel-worker";
-import { AnswerReader, isGone, joinPieces, MACHINE_REQUEST, readFileAnswer, readListing } from "../../src/machine-request";
+import { AnswerReader, halves, isGone, joinPieces, MACHINE_REQUEST, readFileAnswer, readListing } from "../../src/machine-request";
 
 /** What a request asks, for a test that stands in for the kernel. */
 export function readMachineRequest(message: { record: Uint8Array }) {
@@ -58,6 +58,15 @@ export async function forkCount(worker: CentralizedKernelWorker, pid: number): P
  * program's pipe has taken all of it. */
 export async function giveInput(worker: CentralizedKernelWorker, pid: number, data: Uint8Array, last = false) {
   await worker.askMachine(MACHINE_REQUEST.giveInput, "", [pid, data.byteLength, last ? 1 : 0], data);
+}
+
+export async function reportInput(worker: CentralizedKernelWorker, records: Uint8Array) {
+  await worker.askMachine(MACHINE_REQUEST.reportInput, "", [records.byteLength], records);
+}
+
+/** Report the first CRTC's display, in device pixels. */
+export async function reportDisplay(worker: CentralizedKernelWorker, width: number, height: number) {
+  await worker.askMachine(MACHINE_REQUEST.reportDisplay, "", [1, halves(width * 256, height * 256)]);
 }
 
 /** Resolves false if there is no such process. */

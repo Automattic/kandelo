@@ -1,9 +1,9 @@
 /**
  * /dev/kandelo/clipboard end to end on the Node host: NodeKernelHost's
- * offerClipboardText() → kernel_clipboard_stage/_offer → the guest's
+ * offerClipboardText() → a request to the kernel → the guest's
  * blocking read → the guest's acknowledgement → the offer's result; and
  * copy-out the other way: the guest's KIND_GUEST_TEXT write →
- * kernel_clipboard_guest_read → waitForGuestClipboardText().
+ * the kernel's answer → waitForGuestClipboardText().
  *
  * programs/clipboard-device.c holds the device and prints a *_WAIT marker
  * whenever it is parked waiting for the next offer. Runs for wasm32 and
