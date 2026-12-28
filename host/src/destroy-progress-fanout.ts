@@ -1,4 +1,4 @@
-import type { DestroyProgressEvent } from "./browser-kernel-protocol";
+import type { DestroyProgressEvent } from "./kernel-protocol-shared";
 
 export interface DestroyProgressFanout {
   subscribe(cb: (event: DestroyProgressEvent) => void): () => void;

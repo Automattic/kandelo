@@ -8,7 +8,7 @@ describe.each(["Node", "browser"] as const)("attachInputSource on the %s host", 
     const sent: unknown[] = [];
     const send = (message: unknown) => { sent.push(message); };
     const host = kind === "Node" ? new NodeKernelHost() : new BrowserKernel();
-    Object.assign(host, kind === "Node" ? { sendToWorker: send } : { sendToKernel: send });
+    Object.assign(host, { sendToWorker: send });
     let stopped = 0;
     let report!: (records: Uint8Array) => void;
     const source: InputSource = {

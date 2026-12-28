@@ -1,32 +1,208 @@
+/**
+ * What `NodeKernelHost` and `BrowserKernel` have in common: the requests to a
+ * machine's kernel Worker, and what comes from it. Each of the two starts and
+ * ends the Worker, and handles what only its platform has.
+ */
+import {
+  encodeClipboardText, type ClipboardOfferResult, type GuestClipboardResult,
+} from "./clipboard";
+import { createDestroyProgressFanout } from "./destroy-progress-fanout";
+import { ExchangeController } from "./exchange-controller";
+import { ERRNO, FILE_MODES } from "./generated/abi";
+import type { HostDiagnostic } from "./host-diagnostic";
+import type { InputSource } from "./input/input-source";
+import type { KmsDisplayGrid, KmsDisplayReportResult } from "./kernel";
+import type {
+  DestroyProgressEvent, DirectSyscallCount, HttpRequest, HttpResponse, SharedToOwner, SharedToWorker,
+} from "./kernel-protocol-shared";
+import type { ProcessSnapshot, SyscallTraceEvent } from "./kernel-worker";
+import type { GpuDeviceState, KgpuHostStatus } from "./kgpu/kgpu-host";
+import type { LinuxService } from "./linux/broker";
+import type { LinuxOptions } from "./linux/engine";
 import {
   encodeMachineRequest, isAbsent, MACHINE_REQUEST, MachineRequestError, readDescription, readFileAnswer, readListing,
-  type MachineAnswerMessage, type MachineRequestMessage,
 } from "./machine-request";
-import { ERRNO, FILE_MODES } from "./generated/abi";
+import type { MemoryGroupMachineOptions } from "./memory-group-launch";
+import { validateMemoryGroupUsageList, type MemoryGroupUsage } from "./memory-group-usage";
+import {
+  embedderConnection, HostTcpServiceEndpoint, parseHostTcpServiceAddress, SharedPorts, validHostTcpServicePort,
+  type GuestTcpConnection, type HostTcpConnection, type HostTcpService,
+} from "./networking/host-tcp-service";
+import type { RemoteSegmentInit, RemoteSegmentPeer } from "./networking/remote-segment-port";
+import type { RemoteSessionSnapshot } from "./networking/session-links";
+import { createOwnedJobLifetime } from "./owned-job-lifetime";
+import type { OwnedJobRead } from "./owned-jobs";
+import { deliverProcessGenerationEvent, type ProcessGenerationEvent } from "./process-generation-observation";
+import type { ForkAddressSpaceCopy } from "./process-memory";
+import type { DiskStorage } from "./vfs/disk-files";
 import { assertVfsFileRange } from "./vfs/file-range";
-import type { VfsDirEntrySnapshot, VfsPathStat } from "./vfs/vfs";
+import type { LazyDownloadEvent } from "./vfs/lazy-download-event";
+import { validateStorageMemoryUsage, type StorageMemoryUsage } from "./vfs/storage-memory-budget";
+import type { VfsChangeEvent } from "./vfs/types";
+import {
+  assertVfsWatchPrefix, MAX_VFS_WATCH_PREFIXES, vfsPathIsWithin, type VfsDirEntrySnapshot, type VfsPathStat,
+} from "./vfs/vfs";
+import type { WasmModuleCacheStats } from "./wasm-module-cache";
+
+/** The options that mean the same on both hosts. */
+export interface MachineHostOptions {
+  /**
+   * The machine's memory-group budget: how many bytes all groups together
+   * may reserve, and how many groups may exist. The kernel creates groups,
+   * sizes them and decides who is a member; the embedder only provisions
+   * this total, the way a virtual machine is given its RAM size. Defaults
+   * to the selected memory profile's budget.
+   */
+  memoryGroups?: MemoryGroupMachineOptions;
+  /**
+   * Every machine is a kgpu display machine: KMS presents through the GPU
+   * worker's presenter. Its frames go to this port, for the display sink at
+   * the other end (`attachKgpuDisplaySink`). Without a port, each frame is
+   * acknowledged as soon as it is drawn.
+   */
+  displayPort?: MessagePort;
+  /** Worker-owned remote UDP segment; a joiner transfers its native peer port. */
+  remoteNetwork?: RemoteSegmentInit;
+  /**
+   * Kandelo exchange: whether the platform may start the image's agent
+   * (`/usr/libexec/kandelo/exchange-agent`) when a batch needs a consumer.
+   * `"on-demand"` (the default) or `"off"`, fixed for the machine's
+   * lifetime. Embedder code only: never derived from a boot descriptor,
+   * shared URL, or image file.
+   */
+  exchange?: { activation?: "on-demand" | "off" };
+  /** Enable the guest-local linux-run service. No Linux instance starts until use. */
+  linux?: boolean | LinuxOptions;
+  /** Maximum concurrent workers (default: 4) */
+  maxWorkers?: number;
+  kernelMaxPages?: number;
+  rootfsMetadataBytes?: number;
+  maxVfsFileReadBytes?: number;
+  /**
+   * Allocation-admission budget sampled from simultaneously live process
+   * address spaces before each new allocation.
+   *
+   * A running guest can grow its own memory without a JavaScript callback, so
+   * aggregate growth may cross this value until the next allocation observes
+   * it. The page limit of one process remains the hard per-process growth cap.
+   *
+   * Retired generations are never reused and pass through a separate short,
+   * admission-threshold window before new churn proceeds.
+   */
+  maxProcessMemoryBytes?: number;
+  /**
+   * How fork copies a parent's address space (default `"sparse"`).
+   * `"sparse"` skips pages that are all zero in the parent, so a large,
+   * mostly empty child commits much less memory; fork is somewhat slower.
+   * `"dense"` writes every byte: faster fork, more committed memory. Both
+   * give the child identical bytes. See `ForkAddressSpaceCopy`.
+   */
+  forkCopy?: ForkAddressSpaceCopy;
+  /**
+   * Run eligible syscalls in each process and pthread Worker's own kernel
+   * instance (docs/in-thread-kernel.md). Default true; false sends every
+   * syscall through the kernel Worker. On Node.js,
+   * `KANDELO_DIRECT_SYSCALLS=0` also turns it off.
+   */
+  directSyscalls?: boolean;
+  /** Host default pthread slots when a wasm binary declares -1 (default: 16). */
+  defaultThreadSlots?: number;
+  /** Called for host-runtime diagnostics that are not guest stderr. */
+  onHostDiagnostic?: (diagnostic: HostDiagnostic) => void;
+  /**
+   * The kgpu device's state after a reset (Rust GPU slice 6 ruling H9):
+   * `restarting` with the delay the kernel chose, `down` when the kernel's
+   * restart limit keeps it down until `restartGpu()`, and `up` once a
+   * restarted GPU worker serves. The kernel decides; this only reports.
+   */
+  onGpuDeviceState?: (state: GpuDeviceState) => void;
+  /** Called as lazy VFS files or archives are fetched on demand. */
+  onLazyDownload?: (event: LazyDownloadEvent) => void;
+  /**
+   * Called when a process is spawned, execs a new program, or exits, so that
+   * a view of the processes need not poll. A process that another one started
+   * comes with its `ppid`; one that this host started does not.
+   */
+  onProcessEvent?: (event: { kind: "spawn" | "exec" | "exit"; pid: number; ppid?: number; exitStatus?: number }) => void;
+  /** Selected at normal init; install before boot/spawn. Scalar retirement
+   * observation only, not native Worker closure or GC. */
+  onProcessGenerationEvent?: (event: ProcessGenerationEvent) => void;
+}
 
 export interface VfsFileSnapshot {
   data: Uint8Array;
   mode: number;
 }
 
-/** What `NodeKernelHost` and `BrowserKernel` have in common. */
-export abstract class MachineHost<ToWorker extends { type: string }> {
+/** A message without the number that `ask` gives it. */
+type Unnumbered<Message> = Message extends { requestId: number } ? Omit<Message, "requestId"> : never;
+
+/** Tell each listener. One that fails must not keep the others from hearing. */
+function tell<Value>(listeners: Iterable<(value: Value) => void>, value: Value): void {
+  for (const listener of listeners) {
+    try { listener(value); } catch { /* Its own fault. */ }
+  }
+}
+
+/** `Own` are the messages that only this host sends. */
+export abstract class MachineHost<Own extends { type: string }> {
+  protected abstract options: MachineHostOptions;
+  /** For messages to a developer. A bundler may rename the class. */
+  protected abstract readonly hostName: string;
   protected initialized = false;
   protected workerStarted = false;
   protected shuttingDown = false;
   protected kernelFatalError: Error | null = null;
-  protected nextRequestId = 1;
-  protected readonly pendingRequests = new Map<number, { resolve: (val: any) => void; reject: (err: Error) => void }>();
+  protected persistenceShutdownFailure: string | null = null;
   /** How many bytes a read of a whole file may give. */
   protected maxVfsFileReadBytes = 0;
+  protected linuxService?: Promise<LinuxService>;
+  protected ownedJobLifetime = createOwnedJobLifetime(true);
+  /** Counts the processes that ended before anybody waited for them. */
+  protected exitSequence = 0;
+
+  protected nextRequestId = 1;
+  protected readonly pendingRequests = new Map<number, { resolve: (val: any) => void; reject: (err: Error) => void }>();
   /** The answers of which more is to come. */
   readonly #pieces = new Map<number, Uint8Array[]>();
+  readonly #exitResolvers = new Map<number, { resolve: (status: number) => void; reject: (error: Error) => void }>();
+  readonly #unclaimedExits = new Map<number, { status: number; sequence: number }>();
+  readonly #lazyDownloadListeners = new Set<(event: LazyDownloadEvent) => void>();
+  readonly #vfsChangeListeners = new Map<string, Set<(event: VfsChangeEvent) => void>>();
+  readonly #syscallListeners = new Set<(event: SyscallTraceEvent) => void>();
+  #syscallPollTimer: ReturnType<typeof setInterval> | null = null;
+  readonly #destroyProgress = createDestroyProgressFanout();
+  #diskStorage: DiskStorage = "enough";
+  readonly #diskStorageListeners = new Set<(left: DiskStorage) => void>();
+  #inputSource: InputSource | null = null;
+  /** The connections to servers in the machine. */
+  readonly #guestConnections = new SharedPorts((message, transfer) => {
+    if (this.kernelFatalError === null) this.sendToWorker(message, transfer);
+  });
 
-  protected abstract sendToWorker(message: ToWorker | MachineRequestMessage, transfer?: readonly unknown[]): void;
+  /**
+   * Kandelo exchange: offer files to the guest and receive what it
+   * publishes. The same interface on Node.js and in the browser.
+   */
+  readonly exchange: ExchangeController = new ExchangeController({
+    request: (request) => this.ask({ type: "exchange_request", request }),
+    sendRange: (message, transfer) => this.sendToWorker(message, transfer),
+  });
 
-  protected request(requestId: number, message: ToWorker | MachineRequestMessage, transfer?: readonly unknown[]): Promise<any> {
+  // ── To and from the kernel Worker ──
+
+  /** Throws the reason if the kernel has failed. */
+  protected abstract sendToWorker(message: SharedToWorker | Own, transfer?: readonly unknown[]): void;
+
+  /** Send a request that the kernel Worker answers, and wait for the answer. */
+  protected ask(
+    message: Unnumbered<SharedToWorker> | Unnumbered<Own>, transfer?: readonly unknown[],
+  ): Promise<any> {
+    const requestId = this.nextRequestId++;
+    return this.request(requestId, { ...message, requestId } as SharedToWorker | Own, transfer);
+  }
+
+  protected request(requestId: number, message: SharedToWorker | Own, transfer?: readonly unknown[]): Promise<any> {
     return new Promise((resolve, reject) => {
       if (this.kernelFatalError !== null) {
         reject(this.kernelFatalError);
@@ -37,41 +213,206 @@ export abstract class MachineHost<ToWorker extends { type: string }> {
         return;
       }
       this.pendingRequests.set(requestId, { resolve, reject });
-      this.sendToWorker(message, transfer);
+      try {
+        this.sendToWorker(message, transfer);
+      } catch (error) {
+        this.pendingRequests.delete(requestId);
+        reject(error);
+      }
     });
   }
 
-  protected takeResponse(message: { requestId: number; result: unknown; error?: string }): void {
-    const pending = this.pendingRequests.get(message.requestId);
-    if (pending === undefined) return;
-    this.pendingRequests.delete(message.requestId);
-    if (message.error) pending.reject(new Error(message.error));
-    else pending.resolve(message.result);
+  /** Do what a message asks if both hosts do the same with it. */
+  protected handleSharedMessage<Message extends { type: string }>(
+    message: Message | SharedToOwner, realm: number,
+  ): message is SharedToOwner {
+    const shared = message as SharedToOwner;
+    const { options } = this;
+    switch (shared.type) {
+      case "shared_port":
+        this.#guestConnections.take(shared);
+        return true;
+      case "exchange_range_request":
+        this.exchange.handleRangeRequest(shared.source, shared.offset, shared.length);
+        return true;
+      case "exchange_notifications":
+        this.exchange.handleNotifications(shared.notifications);
+        return true;
+      case "response": {
+        const pending = this.pendingRequests.get(shared.requestId);
+        this.pendingRequests.delete(shared.requestId);
+        if (shared.error) pending?.reject(new Error(shared.error));
+        else pending?.resolve(shared.result);
+        return true;
+      }
+      case "machine_answer": {
+        const { requestId, pieces, end } = shared;
+        const pending = this.pendingRequests.get(requestId);
+        const all = this.#pieces.get(requestId) ?? [];
+        all.push(...pieces);
+        if (end === undefined && pending !== undefined) {
+          this.#pieces.set(requestId, all);
+          return true;
+        }
+        this.#pieces.delete(requestId);
+        this.pendingRequests.delete(requestId);
+        if (end === 0) pending?.resolve(all);
+        else pending?.reject(new MachineRequestError(`errno ${end}`, end!));
+        return true;
+      }
+      case "process_generation_event":
+        if (realm > 0) {
+          deliverProcessGenerationEvent({ ...shared.event, realmId: realm }, options.onProcessGenerationEvent);
+        }
+        return true;
+      case "proc_event":
+        // A process of the machine started another or another program. What
+        // this host starts is reported by its own `spawn`, and every end by
+        // the "exit" message.
+        options.onProcessEvent?.(shared.kind === "spawn"
+          ? { kind: shared.kind, pid: shared.pid, ppid: shared.ppid }
+          : { kind: shared.kind, pid: shared.pid });
+        return true;
+      case "gpu_device_state":
+        try {
+          options.onGpuDeviceState?.({ ...shared.state });
+        } catch (error) {
+          console.error(`[${this.hostName}] onGpuDeviceState callback failed:`, error);
+        }
+        return true;
+      case "host_diagnostic": {
+        const { pid, source, message: text, status } = shared;
+        options.onHostDiagnostic?.({ pid, source, message: text, ...(status === undefined ? {} : { status }) });
+        return true;
+      }
+      case "lazy_download":
+        tell([options.onLazyDownload ?? (() => {}), ...this.#lazyDownloadListeners], shared.event);
+        return true;
+      case "disk_storage":
+        this.#diskStorage = shared.left;
+        tell(this.#diskStorageListeners, shared.left);
+        return true;
+      case "destroy_progress":
+        this.#destroyProgress.emit(shared.event);
+        return true;
+      case "vfs_change":
+        for (const [prefix, listeners] of this.#vfsChangeListeners) {
+          if (vfsPathIsWithin(prefix, shared.event.path)) tell(listeners, shared.event);
+        }
+        return true;
+      default: {
+        shared satisfies never;
+        return false;
+      }
+    }
   }
 
-  protected takeAnswer({ requestId, pieces, end }: MachineAnswerMessage): void {
-    const pending = this.pendingRequests.get(requestId);
-    const all = this.#pieces.get(requestId) ?? [];
-    all.push(...pieces);
-    if (end === undefined && pending !== undefined) {
-      this.#pieces.set(requestId, all);
-      return;
+  // ── The end of processes and of the machine ──
+
+  /** Process `pid` has ended. */
+  protected takeExit(pid: number, status: number): void {
+    const resolver = this.#exitResolvers.get(pid);
+    if (resolver) {
+      this.#exitResolvers.delete(pid);
+      resolver.resolve(status);
+    } else {
+      this.#unclaimedExits.set(pid, { status, sequence: ++this.exitSequence });
+      for (const oldest of this.#unclaimedExits.keys()) {
+        if (this.#unclaimedExits.size <= 256) break;
+        this.#unclaimedExits.delete(oldest);
+      }
     }
-    this.#pieces.delete(requestId);
-    this.pendingRequests.delete(requestId);
-    if (end === 0) pending?.resolve(all);
-    else pending?.reject(new MachineRequestError(`errno ${end}`, end!));
+    this.options.onProcessEvent?.({ kind: "exit", pid, exitStatus: status });
   }
+
+  /**
+   * How process `pid` ends, or has ended since `exitSequence` was
+   * `startedAfter`, before its start was known here.
+   */
+  protected exitOf(pid: number, startedAfter: number): Promise<number> {
+    const unclaimed = this.#unclaimedExits.get(pid);
+    this.#unclaimedExits.delete(pid);
+    if (unclaimed !== undefined && unclaimed.sequence > startedAfter) return Promise.resolve(unclaimed.status);
+    return new Promise((resolve, reject) => {
+      if (this.kernelFatalError !== null) reject(this.kernelFatalError);
+      else this.#exitResolvers.set(pid, { resolve, reject });
+    });
+  }
+
+  /** The kernel can no longer be asked anything. */
+  protected failKernelHost(error: Error): void {
+    if (this.kernelFatalError !== null) return;
+    this.kernelFatalError = error;
+    this.stopObserving();
+    void this.linuxService?.then((service) => service.close()).catch(() => {});
+    for (const { reject } of this.#exitResolvers.values()) reject(error);
+    this.forgetRequests(error);
+  }
+
+  /** First part of the end: stop what sends to the machine by itself. */
+  protected stopObserving(): void {
+    this.#inputSource?.stop();
+    this.#inputSource = null;
+    this.#stopSyscallPoll();
+    this.#syscallListeners.clear();
+  }
+
+  protected async closeLinuxService(): Promise<void> {
+    await this.linuxService?.then((service) => service.close()).catch((error: unknown) => {
+      console.warn("Linux service shutdown failed", error);
+    });
+    this.linuxService = undefined;
+  }
+
+  /** Reject what waits for the kernel Worker with `reason`. */
+  protected forgetRequests(reason: Error): void {
+    for (const { reject } of this.pendingRequests.values()) reject(reason);
+    this.pendingRequests.clear();
+    this.#pieces.clear();
+    this.#exitResolvers.clear();
+    this.#unclaimedExits.clear();
+  }
+
+  /** Last part of the end. */
+  protected forgetListeners(): void {
+    this.#lazyDownloadListeners.clear();
+    this.#destroyProgress.clear();
+    this.#vfsChangeListeners.clear();
+  }
+
+  /** Say what went wrong while the machine ended, if anything did. */
+  protected reportDestroyFailure(graceful: string | undefined, termination: string | undefined, fallback: string): void {
+    if (!graceful && !termination) return;
+    const reasons = [graceful, termination].filter(Boolean).join("; ");
+    const diagnostic: HostDiagnostic = {
+      pid: 0,
+      source: "kernel worker destroy",
+      message: `[${this.hostName}] ${reasons}${termination ? "" : `; ${fallback}`}`,
+    };
+    console.warn(diagnostic.message);
+    try {
+      this.options.onHostDiagnostic?.(diagnostic);
+    } catch (error) {
+      console.error(`[${this.hostName}] onHostDiagnostic callback failed:`, error);
+    }
+  }
+
+  getPersistenceShutdownFailure(): string | null {
+    return this.persistenceShutdownFailure;
+  }
+
+  /** Subscribe to teardown progress while `destroy()` reaps processes. */
+  subscribeDestroyProgress(cb: (event: DestroyProgressEvent) => void): () => void {
+    return this.#destroyProgress.subscribe(cb);
+  }
+
+  // ── Files ──
 
   /** Ask the kernel about the file `path`. `what` names the request if it fails. */
   async #askAbout(what: string, kind: number, path: string, values?: readonly number[]): Promise<Uint8Array[]> {
     if (!this.initialized) throw new Error("VFS read requires an initialized kernel");
-    const requestId = this.nextRequestId++;
-    const message: MachineRequestMessage = {
-      type: "machine_request", requestId, record: encodeMachineRequest(kind, path, values),
-    };
     try {
-      return await this.request(requestId, message);
+      return await this.ask({ type: "machine_request", record: encodeMachineRequest(kind, path, values) });
     } catch (error) {
       if (!(error instanceof MachineRequestError)) throw error;
       const more = error.errno === ERRNO.EFBIG && kind === MACHINE_REQUEST.readFile
@@ -131,5 +472,397 @@ export abstract class MachineHost<ToWorker extends { type: string }> {
       if (isAbsent(error)) return null;
       throw error;
     }
+  }
+
+  /**
+   * Create or replace a regular file of the machine. Its directory must exist.
+   * The kernel Worker writes it, so running programs see the change; do not
+   * write a file that one of them may be using.
+   */
+  async writeFileToVfs(path: string, data: Uint8Array, mode = 0o644): Promise<void> {
+    if (!this.initialized) throw new Error("VFS write requires an initialized kernel");
+    // Buffer.slice() can retain a view of a pooled, non-transferable buffer.
+    const owned = new Uint8Array(data);
+    await this.ask({ type: "write_vfs_file", path, data: owned, mode: mode & FILE_MODES.S_MODE_BITS }, [owned.buffer]);
+  }
+
+  /**
+   * Give a directory of the machine an owner and a mode, making it and the
+   * directories above it if they are missing. Those above belong to root.
+   */
+  async prepareVfsDirectory(path: string, mode: number, uid = 0, gid = 0): Promise<void> {
+    if (!this.initialized) throw new Error("VFS directory requires an initialized kernel");
+    await this.ask({ type: "prepare_vfs_directory", path, mode: mode & FILE_MODES.S_MODE_BITS, uid, gid });
+  }
+
+  /** Remove a file of the machine. Returns false if there was none. */
+  async unlinkFileFromVfs(path: string): Promise<boolean> {
+    if (!this.initialized) throw new Error("VFS unlink requires an initialized kernel");
+    return await this.ask({ type: "unlink_vfs_file", path }) === true;
+  }
+
+  /**
+   * Hear of changes of paths under `prefix` in the machine. The kernel Worker
+   * sends them only while somebody listens.
+   */
+  subscribeVfsChanges(prefix: string, cb: (event: VfsChangeEvent) => void): () => void {
+    assertVfsWatchPrefix(prefix);
+    let listeners = this.#vfsChangeListeners.get(prefix);
+    if (!listeners) {
+      if (this.#vfsChangeListeners.size >= MAX_VFS_WATCH_PREFIXES) throw new Error("Filesystem watch capacity reached (16 prefixes)");
+      listeners = new Set();
+      this.#vfsChangeListeners.set(prefix, listeners);
+      this.sendToWorker({ type: "watch_vfs_changes", prefix, enabled: true });
+    }
+    listeners.add(cb);
+    return () => {
+      const current = this.#vfsChangeListeners.get(prefix);
+      if (!current?.delete(cb) || current.size > 0) return;
+      this.#vfsChangeListeners.delete(prefix);
+      this.sendToWorker({ type: "watch_vfs_changes", prefix, enabled: false });
+    };
+  }
+
+  /** Hear how far files are that the machine fetches when they are first read. */
+  subscribeLazyDownloads(cb: (event: LazyDownloadEvent) => void): () => void {
+    this.#lazyDownloadListeners.add(cb);
+    return () => { this.#lazyDownloadListeners.delete(cb); };
+  }
+
+  /** What is left of the room for this computer's disk, if it is a saved one. */
+  getDiskStorage(): DiskStorage {
+    return this.#diskStorage;
+  }
+
+  onDiskStorageChange(listener: (left: DiskStorage) => void): () => void {
+    this.#diskStorageListeners.add(listener);
+    return () => { this.#diskStorageListeners.delete(listener); };
+  }
+
+  /**
+   * An image of the machine's root filesystem for a later start. Every guest
+   * process must have ended. Scratch and device mounts are not in it.
+   */
+  async exportRootfsImage(): Promise<Uint8Array> {
+    if (!this.initialized) throw new Error("rootfs export requires an initialized kernel");
+    const image: unknown = await this.ask({ type: "export_rootfs_image" });
+    if (!(image instanceof Uint8Array)) throw new Error("kernel worker returned an invalid rootfs image");
+    return image;
+  }
+
+  // ── Processes ──
+
+  /** End a process at once, without its signal handlers. */
+  async terminateProcess(pid: number, status = -1): Promise<void> {
+    await this.ask({ type: "terminate_process", pid, status });
+    const resolver = this.#exitResolvers.get(pid);
+    this.#exitResolvers.delete(pid);
+    resolver?.resolve(status);
+  }
+
+  /**
+   * Send a POSIX signal to `pid`, as another process could. Resolves false if
+   * there is no such process.
+   */
+  signalProcess(pid: number, signum: number): Promise<boolean> {
+    return this.ask({ type: "signal_process", pid, signum });
+  }
+
+  /** The machine's processes. */
+  async enumProcs(): Promise<ProcessSnapshot[]> {
+    return await this.ask({ type: "enum_procs" }) ?? [];
+  }
+
+  /**
+   * The text of `/proc/[pid]/maps`, one line for each mapping. `null` means
+   * that there is no such process.
+   */
+  async readProcMaps(pid: number): Promise<string | null> {
+    return await this.ask({ type: "read_proc_maps", pid }) ?? null;
+  }
+
+  /**
+   * How often a process forked, for tests that check that `posix_spawn` did
+   * not. `u64::MAX` means that there is no such process.
+   */
+  async getForkCount(pid: number): Promise<bigint> {
+    return BigInt(await this.ask({ type: "get_fork_count", pid }));
+  }
+
+  /** Read bounded output and observed termination of a worker-owned command family. */
+  readOwnedJob(jobId: string, offset?: number, limit?: number, cancel = false): Promise<OwnedJobRead> {
+    return this.ask({ type: cancel ? "cancel_owned_job" : "read_owned_job", jobId, offset, limit });
+  }
+
+  /** Forget a finished job's record and free its slot. Rejects while the family is live. */
+  async releaseOwnedJob(jobId: string): Promise<void> {
+    await this.ask({ type: "release_owned_job", jobId });
+  }
+
+  getOwnedJobLifetime() {
+    return this.ownedJobLifetime.token;
+  }
+
+  /** Hear of the machine's system calls. They are only traced while somebody listens. */
+  subscribeSyscalls(cb: (event: SyscallTraceEvent) => void): () => void {
+    if (this.kernelFatalError !== null) throw this.kernelFatalError;
+    if (!this.workerStarted || this.shuttingDown) throw new Error("kernel host is not accepting requests");
+    this.#syscallListeners.add(cb);
+    if (this.#syscallListeners.size === 1) {
+      this.sendToWorker({ type: "set_syscall_trace", enabled: true });
+      this.#syscallPollTimer ??= setInterval(() => { void this.#drainSyscalls(); }, 250);
+    }
+    return () => {
+      if (!this.#syscallListeners.delete(cb) || this.#syscallListeners.size > 0) return;
+      this.#stopSyscallPoll();
+      this.sendToWorker({ type: "set_syscall_trace", enabled: false });
+    };
+  }
+
+  #stopSyscallPoll(): void {
+    if (this.#syscallPollTimer !== null) clearInterval(this.#syscallPollTimer);
+    this.#syscallPollTimer = null;
+  }
+
+  async #drainSyscalls(): Promise<void> {
+    if (this.#syscallListeners.size === 0) return;
+    let events: SyscallTraceEvent[];
+    try {
+      events = await this.ask({ type: "drain_syscall_trace" }) ?? [];
+    } catch {
+      return;
+    }
+    for (const event of events) tell(this.#syscallListeners, event);
+  }
+
+  // ── Input, terminals and screens ──
+
+  /** Give a process more to read from its standard input, which stays open. */
+  appendStdinData(pid: number, data: Uint8Array): void {
+    this.sendToWorker({ type: "append_stdin_data", pid, data });
+  }
+
+  /** Give a process all of its standard input: it ends after these bytes. */
+  setStdinData(pid: number, data: Uint8Array): void {
+    this.sendToWorker({ type: "set_stdin_data", pid, data });
+  }
+
+  /** Type into the terminal of a process. */
+  ptyWrite(pid: number, data: Uint8Array): void {
+    this.sendToWorker({ type: "pty_write", pid, data });
+  }
+
+  ptyResize(pid: number, rows: number, cols: number): void {
+    this.sendToWorker({ type: "pty_resize", pid, rows, cols });
+  }
+
+  /** Pass events at the host's keyboard and pointer to the kernel
+   *  (`input/host-input.ts`). */
+  reportInput(records: Uint8Array): void {
+    this.sendToWorker({ type: "input_report", records });
+  }
+
+  /** Let `source` feed this machine, in place of the one before. */
+  attachInputSource(source: InputSource): void {
+    this.#inputSource?.stop();
+    this.#inputSource = source;
+    source.start((records) => this.reportInput(records));
+  }
+
+  /**
+   * Report the display that a CRTC is shown on: its size in device pixels, or
+   * a reference `grid`. The kernel derives the connector's preferred mode
+   * from it, and the presenter draws at that size.
+   */
+  kmsSetDisplaySize(
+    crtcId: number,
+    width: number,
+    height: number,
+    physicalMm?: { width: number; height: number },
+    grid?: KmsDisplayGrid,
+  ): Promise<KmsDisplayReportResult | undefined> {
+    return this.ask({ type: "kms_set_display_size", crtcId, width, height, physicalMm, grid });
+  }
+
+  /** Let the kernel Worker write `commit_count` and `last_frame_us` of a CRTC
+   *  into slots 5 and 6 of `stats` at each vblank. */
+  kmsAttachStats(crtcId: number, stats: SharedArrayBuffer): void {
+    this.sendToWorker({ type: "kms_attach_stats", crtcId, stats });
+  }
+
+  /**
+   * Offer `text` as the host clipboard to the guest's clipboard agent
+   * (`/dev/kandelo/clipboard`, read by kclipd on the Omarchy desktop).
+   * Resolves once the agent has installed it as the desktop's selection, or
+   * with the reason it could not — no agent running, over the 1 MiB cap,
+   * an agent error, or no answer within the timeout. CRLF line endings
+   * become LF; the text is never truncated.
+   */
+  async offerClipboardText(text: string, options: { timeoutMs?: number } = {}): Promise<ClipboardOfferResult> {
+    const bytes = encodeClipboardText(text);
+    if (bytes === null) return { ok: false, reason: "too-large" };
+    return this.ask({ type: "clipboard_offer", text: bytes, timeoutMs: options.timeoutMs }, [bytes.buffer]);
+  }
+
+  /**
+   * Copy-out: resolve with the next selection the guest desktop reports
+   * (through its clipboard agent), or `timeout`. Call it before delivering
+   * the copy chord, so the guest's copy is the change it waits for.
+   */
+  waitForGuestClipboardText(options: { timeoutMs?: number } = {}): Promise<GuestClipboardResult> {
+    return this.ask({ type: "clipboard_guest_wait", timeoutMs: options.timeoutMs });
+  }
+
+  // ── Network ──
+
+  /**
+   * Send an HTTP request to the server on `port` in this machine, or, with
+   * `options.hostname`, on another machine of its session, and resolve with
+   * the response. A page's or an embedder's own network is not reached.
+   */
+  fetchInKernel(
+    port: number,
+    request: HttpRequest,
+    options?: { timeoutMs?: number; maxResponseBytes?: number; hostname?: string },
+  ): Promise<HttpResponse> {
+    const { timeoutMs, maxResponseBytes, hostname } = options ?? {};
+    return this.ask({ type: "http_request", port, request, timeoutMs, maxResponseBytes, hostname });
+  }
+
+  /**
+   * Connect to the server on `port` in this machine, as a client on
+   * 127.0.0.1 would. Rejects if no program listens there.
+   */
+  async connectToGuest(port: number): Promise<GuestTcpConnection> {
+    const requestId = this.nextRequestId++;
+    const connection = embedderConnection(this.#guestConnections.open(requestId));
+    try {
+      await this.request(requestId, { type: "guest_tcp_connect", requestId, port, stream: requestId });
+    } catch (error) {
+      connection.abort();
+      throw error;
+    }
+    return connection;
+  }
+
+  /** Resolves once a program in this machine listens on TCP port `port`. */
+  async whenListening(port: number): Promise<void> {
+    await this.ask({ type: "when_listening", port });
+  }
+
+  /**
+   * Answer this machine's guest TCP connects to `address`:`port` in this
+   * thread, like QEMU's `guestfwd` (networking/host-tcp-service.ts). Each
+   * connection reaches `onConnection` as Web streams. Only this machine's
+   * guests can reach the service, never a network session's members.
+   */
+  async serveHostTcp(
+    address: string,
+    port: number,
+    onConnection: (connection: HostTcpConnection) => void,
+  ): Promise<HostTcpService> {
+    const { port1, port2 } = new MessageChannel();
+    const service = new HostTcpServiceEndpoint(parseHostTcpServiceAddress(address), port, port1, onConnection);
+    try {
+      await this.registerHostTcpService(address, port, port2);
+    } catch (error) {
+      service.close();
+      throw error;
+    }
+    return service;
+  }
+
+  protected async registerHostTcpService(address: string, port: number, servicePort: MessagePort): Promise<void> {
+    if (!validHostTcpServicePort(port)) throw new Error(`invalid host TCP service port: ${port}`);
+    const addr = Array.from(parseHostTcpServiceAddress(address));
+    await this.ask({ type: "host_tcp_service_add", address: addr, port, servicePort }, [servicePort]);
+  }
+
+  protected netGatewayModule(): Promise<WebAssembly.Module> {
+    return this.ask({ type: "net_gateway_module" });
+  }
+
+  /** Start a network session hosted by this running machine; resolves with
+   *  its session address. */
+  hostRemoteNetwork(): Promise<string> {
+    return this.ask({ type: "remote_network_host" });
+  }
+
+  /** Join a session over a connected peer's byte bridge to its host;
+   *  resolves with the address the host assigned. */
+  joinRemoteNetwork(peer: RemoteSegmentPeer): Promise<string> {
+    return this.ask({ type: "remote_network_join", peer }, [peer.port]);
+  }
+
+  /** Transfer a connected peer's byte bridge to the forwarding kernel worker. */
+  attachRemotePeer(peer: RemoteSegmentPeer): Promise<number> {
+    return this.ask({ type: "remote_network_attach", peer }, [peer.port]);
+  }
+
+  /** The session of this machine: its state, members and endpoints. */
+  remoteNetworkSnapshot(): Promise<RemoteSessionSnapshot> {
+    return this.ask({ type: "remote_network_snapshot" });
+  }
+
+  /** Leave the session. Its address disappears and its streams reset. */
+  async leaveRemoteNetwork(): Promise<void> {
+    await this.ask({ type: "remote_network_leave" });
+  }
+
+  // ── How the machine is doing ──
+
+  /** The size of the kernel's own memory in pages of 64 KiB, without any program's. */
+  async getKernelMemoryPages(): Promise<number> {
+    const pages: number = await this.ask({ type: "get_kernel_memory_pages" });
+    if (!Number.isSafeInteger(pages) || pages < 0) {
+      throw new Error(`kernel worker returned an invalid memory-page count: ${String(pages)}`);
+    }
+    return pages;
+  }
+
+  /**
+   * One record for each live memory group, in the kernel's order. Its extent
+   * is capacity, not the memory in use. Rejects with EAGAIN while the guest's
+   * allocator is busy; ask again.
+   */
+  async getMemoryGroupUsage(): Promise<readonly MemoryGroupUsage[]> {
+    return validateMemoryGroupUsageList(await this.ask({ type: "get_memory_group_usage" }));
+  }
+
+  async getStorageMetadataMemoryUsage(): Promise<StorageMemoryUsage> {
+    return validateStorageMemoryUsage(await this.ask({ type: "get_storage_metadata_memory_usage" }));
+  }
+
+  /** Configured memory of active and starting Linux instances, in bytes. */
+  async getLinuxMemoryUsage(): Promise<{ instances: number; configuredBytes: number } | null> {
+    return (await this.linuxService)?.memoryUsage() ?? null;
+  }
+
+  /** Counters of the kernel Worker's cache of compiled programs: how many it
+   *  compiled, used again and keeps. For diagnosis only. */
+  getWasmModuleCacheStats(): Promise<WasmModuleCacheStats> {
+    return this.ask({ type: "get_wasm_module_cache_stats" });
+  }
+
+  /** For each system call offered to the kernel in the programs' own Workers,
+   *  how many it served and how many it passed on. `null` without such a
+   *  kernel, or while it is busy. For diagnosis only. */
+  getDirectSyscallCounts(): Promise<DirectSyscallCount[] | null> {
+    return this.ask({ type: "get_direct_syscall_counts" });
+  }
+
+  /**
+   * Start a new GPU worker after a device reset, and set the renderer again
+   * once it is ready. The kernel does this by itself until its restart limit
+   * (three resets in 60 s); this is for after that. Nothing without a renderer.
+   */
+  async restartGpu(): Promise<void> {
+    await this.ask({ type: "restart_gpu" });
+  }
+
+  /** The GPU device's state, and how many workers and resets it had. `null`
+   *  on a machine without one. For diagnosis only. */
+  getGpuStatus(): Promise<KgpuHostStatus | null> {
+    return this.ask({ type: "get_gpu_status" });
   }
 }
