@@ -421,28 +421,6 @@ fn proc_fd_exec_honors_nofollow_and_live_execute_permissions() {
 }
 
 #[test]
-fn trusted_inspection_path_binds_and_commits_without_reparsing_metadata() {
-    let mut fixture = Fixture::new(false, false, true);
-    let read_limits = wasm_artifact::policy_surface::PolicyReadLimits {
-        metadata_bytes: limits().metadata_bytes,
-        work_items: limits().metadata_work_items,
-    };
-    let source = kandelo_program_policy::Inspection::read(&fixture.source, read_limits).unwrap();
-    let image = kandelo_program_policy::Inspection::read(&fixture.image, read_limits).unwrap();
-    let pid = fixture.proc.pid;
-    assert_eq!(preparation_plan_inspected(&fixture.proc, pid, fixture.token, &source, profile(), limits()), Ok(fixture.plan));
-    assert_eq!(preparation_plan_inspected(&fixture.proc, pid, fixture.token, &image, profile(), limits()), Err(Errno::ETXTBSY));
-    let reference = fixture.image_ref();
-    assert_eq!(bind_prepared_image_inspected(&mut fixture.proc, &mut fixture.locks, &mut NoopHost,
-        pid, fixture.token, reference, &fixture.plan, &fixture.receipt, &source), Err(Errno::ETXTBSY));
-    assert_eq!(fixture.proc.prepared_exec_targets.get(fixture.token).unwrap().observed_bytes().unwrap(), fixture.source);
-    bind_prepared_image_inspected(&mut fixture.proc, &mut fixture.locks, &mut NoopHost,
-        pid, fixture.token, reference, &fixture.plan, &fixture.receipt, &image).unwrap();
-    assert_eq!(observe(&mut fixture.proc, &mut NoopHost, fixture.token), fixture.image);
-    assert_eq!(fixture.commit(), Ok(()));
-}
-
-#[test]
 fn conversion_keeps_source_authority_and_guest_descriptions_when_lengths_differ() {
     for padded in [false, true] {
         let mut fixture = Fixture::new(false, false, padded);

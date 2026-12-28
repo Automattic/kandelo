@@ -882,7 +882,6 @@ const demoInputs = {
   benchmark: path.resolve(__dirname, "pages/benchmark/index.html"),
   "php-test": path.resolve(__dirname, "pages/php-test/index.html"),
   "program-compatibility-test": path.resolve(__dirname, "pages/program-compatibility-test/index.html"),
-  "program-policy-test": path.resolve(__dirname, "pages/program-policy-test/index.html"),
   // The perl, python, ruby, erlang, texlive, and redis demos are not bundled
   // into this static build while their slow builds live in package sources.
   // The demo app exposes only repository-defined gallery entries.
@@ -893,11 +892,11 @@ function sourceOnlyDemoInputs<T extends Record<string, string>>(
 ): T {
   if (configuredSourceOnlyRoot === null) return selected;
   const unsupported = Object.keys(selected).filter(
-    (name) => !(name in defaultDemoInputs) && name !== "program-compatibility-test" && name !== "program-policy-test",
+    (name) => !(name in defaultDemoInputs) && name !== "program-compatibility-test",
   );
   if (unsupported.length > 0) {
     throw new Error(
-      "SourceOnly browser builds admit only the root main, kandelo, program-compatibility-test, and program-policy-test inputs; " +
+      "SourceOnly browser builds admit only the root main, kandelo, and program-compatibility-test inputs; " +
         `these inputs still depend on ambient build outputs: ${unsupported.join(", ")}`,
     );
   }

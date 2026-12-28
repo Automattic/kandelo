@@ -1,6 +1,5 @@
 /**
- * Node's kgpu GPU worker: `worker_threads` running `kgpu/gpu-worker-node`,
- * as `program-policy-node.ts` runs its worker.
+ * Node's kgpu GPU worker: `worker_threads` running `kgpu/gpu-worker-node`.
  *
  * WHY a renderer only on request: Node has no WebGL 2, so a Node kernel has
  * no renderer -- guest context creation answers ENODEV -- unless the

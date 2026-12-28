@@ -21,8 +21,6 @@ export default defineConfig({
     "src/node-linux-worker-entry.ts",
     "src/node-lazy-asset-resolver-entry.ts",
     "src/worker-main.ts",
-    "src/program-policy-node-worker.ts",
-    "src/program-policy-browser-worker.ts",
     // The kernel's fork resume generator Worker (fork-resume-service.ts).
     "src/fork-resume-service-worker-node.ts",
     "src/fork-resume-service-worker-browser.ts",

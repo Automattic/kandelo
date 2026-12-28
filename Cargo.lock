@@ -1416,15 +1416,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kandelo-program-policy"
-version = "0.1.0"
-dependencies = [
- "dlmalloc",
- "sha2 0.10.9",
- "wasm-artifact",
-]
-
-[[package]]
 name = "kandelo-rustc"
 version = "0.1.0"
 dependencies = [
@@ -1883,7 +1874,6 @@ name = "runtime-core"
 version = "0.1.0"
 dependencies = [
  "kandelo-net",
- "kandelo-program-policy",
  "kgpu-stream",
  "miniz_oxide",
  "ruzstd",

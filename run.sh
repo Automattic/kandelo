@@ -2351,13 +2351,6 @@ cmd_test() {
                 if ! npx playwright test "${browser_args[@]}"; then
                     failed=1
                 fi
-                step "Running offline program policy against the bundled worker"
-                local policy_wasm_build="$REPO_ROOT/crates/program-policy/build-wasm.sh"
-                if ! bash "$policy_wasm_build" --verify-fresh && ! bash "$policy_wasm_build"; then
-                    failed=1
-                elif ! npx playwright test --config playwright-program-policy.config.ts; then
-                    failed=1
-                fi
                 cd "$REPO_ROOT"
                 ;;
             mariadb)

@@ -13,30 +13,11 @@ pub(crate) fn bind_prepared_image(
     plan: &PreparationPlan,
     receipt: &PreparationReceipt,
 ) -> Result<(), Errno> {
-    bind_with_inspection(proc, locks, host, owner_pid, token, image, plan, receipt, None)
-}
-
-pub(crate) fn bind_prepared_image_inspected(
-    proc: &mut Process, locks: &mut AdvisoryLockManager, host: &mut dyn HostIO,
-    owner_pid: u32, token: u32, image: OpenFileDescRef, plan: &PreparationPlan,
-    receipt: &PreparationReceipt, inspection: &kandelo_program_policy::Inspection,
-) -> Result<(), Errno> {
-    bind_with_inspection(proc, locks, host, owner_pid, token, image, plan, receipt, Some(inspection))
-}
-
-fn bind_with_inspection(
-    proc: &mut Process, locks: &mut AdvisoryLockManager, host: &mut dyn HostIO,
-    owner_pid: u32, token: u32, image: OpenFileDescRef, plan: &PreparationPlan,
-    receipt: &PreparationReceipt, inspection: Option<&kandelo_program_policy::Inspection>,
-) -> Result<(), Errno> {
     let target = proc.prepared_exec_targets.get(token)?;
     owner_matches_ledger_pid(target.owner(), owner_pid)?;
     plan.verify_source(target.observed_bytes()?)?;
     bind_verified_image(proc, locks, host, owner_pid, token, image, None, plan.output_limit(), false, |_, _, bytes, _| {
-        match inspection {
-            Some(inspection) => { plan.verify_cached_output_inspected(bytes, &receipt.encode(), inspection)?; }
-            None => { plan.verify_cached_output(bytes, &receipt.encode())?; }
-        }
+        plan.verify_cached_output(bytes, &receipt.encode())?;
         Ok(())
     })
 }

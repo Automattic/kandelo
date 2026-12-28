@@ -1,22 +1,10 @@
 use sha2::{Digest, Sha256};
-use kandelo_program_policy::{Inspection, InspectionError};
 use wasm_artifact::original_program::{OriginalProgramReference, original_reference};
 use wasm_posix_shared::{Errno, platform_limits};
 
 pub const PREPARATION_RECEIPT_VERSION: u32 = 1;
 pub const PREPARATION_RECEIPT_BYTES: usize = 216;
 const RECEIPT_MAGIC: &[u8; 8] = b"KDPRG1\0\0";
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum InitialPreparation { NotNeeded, Required }
-
-pub fn initial_preparation(source: &[u8], inspection: &Inspection, profile: PreparationProfile, limits: PreparationLimits) -> Result<InitialPreparation, Errno> {
-    limits.validate()?;
-    profile.digest()?;
-    if source.len() as u64 > limits.source_bytes { return Err(Errno::EFBIG); }
-    let surface = checked_inspection(source, inspection, &profile, limits, false)?;
-    Ok(if surface.imports_kernel_fork && !surface.has_fork_surface { InitialPreparation::Required } else { InitialPreparation::NotNeeded })
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PreparationProfile {
@@ -112,17 +100,6 @@ fn check_surface(surface: wasm_artifact::policy_surface::PolicySurface, contract
     Ok(surface)
 }
 
-fn checked_inspection(source: &[u8], inspection: &Inspection, profile: &PreparationProfile, limits: PreparationLimits, raw: bool) -> Result<wasm_artifact::policy_surface::PolicySurface, Errno> {
-    inspection.verify_source(source, wasm_artifact::policy_surface::PolicyReadLimits {
-        metadata_bytes: limits.metadata_bytes, work_items: limits.metadata_work_items,
-    }).map_err(|error| match error {
-        InspectionError::SourceChanged => Errno::ETXTBSY,
-        _ => Errno::EINVAL,
-    })?;
-    let contract = inspection.contract();
-    check_surface(inspection.surface(), contract.as_ref().map(|value| value.as_slice()), profile, raw)
-}
-
 impl PreparationPlan {
     pub fn from_source(source: &[u8], profile: PreparationProfile, limits: PreparationLimits) -> Result<Self, Errno> {
         limits.validate()?;
@@ -131,14 +108,6 @@ impl PreparationPlan {
         let surface = check_program(source, &profile, false, limits)?;
         let reference = original_reference(source).map_err(|_| Errno::ENOEXEC)?;
         Self::from_parts(content_identity(source), reference, surface, profile, profile_sha256, limits)
-    }
-
-    pub fn from_inspected_source(source: &[u8], inspection: &Inspection, profile: PreparationProfile, limits: PreparationLimits) -> Result<Self, Errno> {
-        limits.validate()?;
-        let profile_sha256 = profile.digest()?;
-        if source.len() as u64 > limits.source_bytes { return Err(Errno::EFBIG); }
-        let surface = checked_inspection(source, inspection, &profile, limits, false)?;
-        Self::from_parts(inspection.source(), inspection.original(), surface, profile, profile_sha256, limits)
     }
 
     fn from_parts(source_identity: OriginalProgramReference, reference: Option<OriginalProgramReference>, surface: wasm_artifact::policy_surface::PolicySurface,
@@ -192,30 +161,6 @@ impl PreparationPlan {
         if original_reference(output).map_err(|_| Errno::ENOEXEC)? != Some(self.original) { return Err(Errno::ENOEXEC); }
         Ok(PreparationReceipt { source: self.source, original: self.original, profile_sha256: self.profile_sha256,
             output: content_identity(output), key: self.key, pointer_width: self.pointer_width })
-    }
-
-    pub fn verify_original_inspected(&self, original: &[u8], inspection: &Inspection) -> Result<(), Errno> {
-        self.original_for_preparation()?;
-        if original.len() as u64 > self.limits.original_bytes { return Err(Errno::EFBIG); }
-        if content_identity(original) != self.original { return Err(Errno::EIO); }
-        if checked_inspection(original, inspection, &self.profile, self.limits, true)?.pointer_width != self.pointer_width
-            || inspection.original().is_some() { return Err(Errno::ENOEXEC); }
-        Ok(())
-    }
-
-    pub fn verify_output_inspected(&self, output: &[u8], inspection: &Inspection) -> Result<PreparationReceipt, Errno> {
-        if output.len() as u64 > self.limits.output_bytes { return Err(Errno::EFBIG); }
-        if checked_inspection(output, inspection, &self.profile, self.limits, false)?.pointer_width != self.pointer_width
-            || inspection.original() != Some(self.original) { return Err(Errno::ENOEXEC); }
-        Ok(PreparationReceipt { source: self.source, original: self.original, profile_sha256: self.profile_sha256,
-            output: inspection.source(), key: self.key, pointer_width: self.pointer_width })
-    }
-
-    pub fn verify_cached_output_inspected(&self, output: &[u8], receipt: &[u8], inspection: &Inspection) -> Result<PreparationReceipt, Errno> {
-        let recorded = self.checked_receipt(output, receipt)?;
-        let actual = self.verify_output_inspected(output, inspection)?;
-        if actual != recorded { return Err(Errno::EIO); }
-        Ok(actual)
     }
 
     pub fn verify_cached_output(&self, output: &[u8], receipt: &[u8]) -> Result<PreparationReceipt, Errno> {

@@ -711,31 +711,12 @@ pub fn preparation_plan(
     crate::program_preparation::PreparationPlan::from_source(source, profile, limits)
 }
 
-pub fn preparation_plan_inspected(
-    proc: &Process, owner_pid: u32, token: u32,
-    inspection: &kandelo_program_policy::Inspection,
-    profile: crate::program_preparation::PreparationProfile,
-    limits: crate::program_preparation::PreparationLimits,
-) -> Result<crate::program_preparation::PreparationPlan, Errno> {
-    let source = planning_source(proc, owner_pid, token)?;
-    crate::program_preparation::PreparationPlan::from_inspected_source(source, inspection, profile, limits)
-}
-
 fn planning_source(proc: &Process, owner_pid: u32, token: u32) -> Result<&[u8], Errno> {
     let target = proc.prepared_exec_targets.get(token)?;
     owner_matches_ledger_pid(target.owner(), owner_pid)?;
     let source = target.observed_bytes()?;
     if matches!(target.backing, PreparedExecBacking::Derived { .. }) { return Err(Errno::ENOTSUP); }
     Ok(source)
-}
-
-pub fn initial_preparation_inspected(
-    proc: &Process, owner_pid: u32, token: u32,
-    inspection: &kandelo_program_policy::Inspection,
-    profile: crate::program_preparation::PreparationProfile,
-    limits: crate::program_preparation::PreparationLimits,
-) -> Result<crate::program_preparation::InitialPreparation, Errno> {
-    crate::program_preparation::initial_preparation(planning_source(proc, owner_pid, token)?, inspection, profile, limits)
 }
 
 // IDs outlive mount resets and are never serialized into an image or reused

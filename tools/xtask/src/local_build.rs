@@ -3745,12 +3745,6 @@ pub(crate) const CORESIDENT_SIDE_MODULES: &[CoresidentSideModule] = &[Coresident
     closure_description: "crates/kandelo-image-module, crates/runtime-core and their \
                           workspace dependencies",
 }, CoresidentSideModule {
-    node_name: "kandelo-program-policy",
-    script: "crates/program-policy/build-wasm.sh",
-    closure_crates: &["kandelo-program-policy"],
-    artifacts: &[("kandelo_program_policy32.wasm", "wasm32", true)],
-    closure_description: "crates/program-policy and its workspace dependencies",
-}, CoresidentSideModule {
     // The kgpu executor the kernel-spawned GPU worker instantiates. Like the
     // image writer it is built once for wasm32: it runs in its own private
     // memory, never in a guest's address space.
@@ -9252,16 +9246,12 @@ materialization = "lazy"
     }
 
     #[test]
-    fn coresident_table_has_the_image_writer_policy_and_gpu_executor() {
-        assert_eq!(CORESIDENT_SIDE_MODULES.len(), 3);
+    fn coresident_table_has_the_image_writer_and_gpu_executor() {
+        assert_eq!(CORESIDENT_SIDE_MODULES.len(), 2);
         let executor = CORESIDENT_SIDE_MODULES.iter().find(|module| module.node_name == "kandelo-gpu-executor").unwrap();
         assert_eq!(executor.script, "crates/gpu-executor/build-wasm.sh");
         assert_eq!(executor.closure_crates, &["kandelo-gpu-executor", "kgpu-stream", "wasm-posix-shared"]);
         assert_eq!(executor.artifacts, &[("kandelo_gpu_executor32.wasm", "wasm32", true)]);
-        let policy = CORESIDENT_SIDE_MODULES.iter().find(|module| module.node_name == "kandelo-program-policy").unwrap();
-        assert_eq!(policy.script, "crates/program-policy/build-wasm.sh");
-        assert_eq!(policy.closure_crates, &["kandelo-program-policy"]);
-        assert_eq!(policy.artifacts, &[("kandelo_program_policy32.wasm", "wasm32", true)]);
         let module = image_module();
         assert_eq!(module.script, "crates/kandelo-image-module/build-wasm.sh");
         assert_eq!(module.closure_crates, &["kandelo-image-module", "runtime-core"]);
@@ -9455,14 +9445,14 @@ materialization = "lazy"
             coresident_side_module_projection_is_current_with(&output_root, repo, recorded),
             "bytes and manifest both current",
         );
-        let policy = CORESIDENT_SIDE_MODULES.iter().find(|module| module.node_name == "kandelo-program-policy").unwrap();
-        let policy_path = output_root.join(policy.artifacts[0].0);
-        fs::remove_file(&policy_path).unwrap();
+        let executor = CORESIDENT_SIDE_MODULES.iter().find(|module| module.node_name == "kandelo-gpu-executor").unwrap();
+        let executor_path = output_root.join(executor.artifacts[0].0);
+        fs::remove_file(&executor_path).unwrap();
         assert!(
             !coresident_side_module_projection_is_current_with(&output_root, repo, recorded),
-            "the required inspection module cannot be omitted",
+            "a required module cannot be omitted",
         );
-        fs::write(policy_path, &bytes).unwrap();
+        fs::write(executor_path, &bytes).unwrap();
         let rebuilt = |_module: &CoresidentSideModule| Ok(String::from("rebuilt"));
         assert!(
             !coresident_side_module_projection_is_current_with(&output_root, repo, rebuilt),

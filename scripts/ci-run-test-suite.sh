@@ -822,13 +822,6 @@ case "$suite" in
                     test/wasm-trap-signal.spec.ts \
                     test/worker-exit-trap.spec.ts \
                     --project=chromium --project=firefox --project=webkit
-            if ! bash "$REPO_ROOT/crates/program-policy/build-wasm.sh" --verify-fresh; then
-                bash "$REPO_ROOT/crates/program-policy/build-wasm.sh"
-            fi
-            run_timed 10m "Run offline program policy against the bundled worker" \
-                bash "$REPO_ROOT/scripts/record-test-report.sh" playwright \
-                    npx playwright test --config playwright-program-policy.config.ts \
-                    --project=chromium --project=firefox --project=webkit
         )
         ;;
     libc)
