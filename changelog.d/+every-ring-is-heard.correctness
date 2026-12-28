@@ -1,0 +1,1 @@
+**A program no longer waits for ever when it calls for the kernel at an unlucky moment.** Programs that run system calls in their own thread ring a bell when the kernel's thread has something to do. A ring that came just after that thread had finished its round was not heard. If the program then slept until the kernel acted, nothing woke it again.
