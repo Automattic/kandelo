@@ -1627,6 +1627,10 @@ keeps the difference in kernel memory; the kernel adds it to each later
 `CLOCK_MONOTONIC` and `CLOCK_BOOTTIME` reading. The clock of the machine
 continues from its last reading: it does not go back, the time between the
 two hosts is not counted, and a timed wait keeps the time it had left.
+The kernel keeps the timers of `alarm()`, `setitimer()` and
+`timer_settime()` on that clock, and the thaw arms the one host timer with
+the kernel's next deadline, so a timer armed before the freeze expires in
+the new host with the time it had left.
 
 A machine that is destroyed, or a process that is killed, while frozen
 ends each park request: the Worker of the thread stops and resumes nothing.

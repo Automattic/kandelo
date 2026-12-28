@@ -13,6 +13,7 @@ import { compileSdkFixture } from "./support/compile-sdk-fixture";
 let timed: ReturnType<typeof compileSdkFixture>;
 let ticker: ReturnType<typeof compileSdkFixture>;
 let clock: ReturnType<typeof compileSdkFixture>;
+let timer: ReturnType<typeof compileSdkFixture>;
 let readerImage: Uint8Array;
 const READER = "/bin/reader";
 const READER_FILES = 2000;
@@ -35,12 +36,14 @@ beforeAll(async () => {
   ticker = compileSdkFixture(new URL("./fixtures/machine-freeze-ticker.c", import.meta.url), ["-pthread"], { forkInstrument: true });
   timed = compileSdkFixture(new URL("./fixtures/machine-freeze-timed.c", import.meta.url), [], { forkInstrument: true });
   clock = compileSdkFixture(new URL("./fixtures/machine-restore-clock.c", import.meta.url), [], { forkInstrument: true });
+  timer = compileSdkFixture(new URL("./fixtures/machine-restore-timer.c", import.meta.url), [], { forkInstrument: true });
 }, 600_000);
 
 afterAll(() => {
   timed?.cleanup();
   ticker?.cleanup();
   clock?.cleanup();
+  timer?.cleanup();
 });
 
 /** Each thread's counts, in the order printed. */
@@ -99,6 +102,54 @@ describe.each([
       expect(seen, name).toEqual(seen.map((_, index) => index));
     }
   }, 120_000);
+
+  it.each([
+    ["the signal of an alarm armed before the freeze", "alarm", /^signal after (\d+)\n$/, 2000, 3500],
+    ["the signal of a POSIX timer armed before the freeze", "posix", /^signal after (\d+)\n$/, 2000, 3500],
+    ["no second signal for an alarm that expired before the freeze", "expired", /^signals (\d+)\n$/, 1, 2],
+  ])("delivers %s", async (_name, kind, output, least, below) => {
+    let first = "";
+    const source = new NodeKernelHost({
+      maxWorkers: 8, directSyscalls,
+      onStdout: (_pid, data) => { first += new TextDecoder().decode(data); },
+    });
+    await source.init();
+    let checkpoint;
+    let pid!: number;
+    try {
+      const bytes = readFileSync(timer.programPath);
+      void source.spawn(
+        bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), [timer.programPath, kind],
+        { onStarted: (started) => { pid = started; } },
+      ).catch(() => {});
+      while (!first.includes("\n")) await new Promise((resolve) => setTimeout(resolve, 5));
+      await source.freeze(20_000);
+      checkpoint = await source.checkpoint();
+    } finally {
+      await source.destroy();
+    }
+    expect(first).toBe("armed\n");
+
+    let second = "";
+    let exited!: (status: number) => void;
+    const exit = new Promise<number>((resolve) => { exited = resolve; });
+    const target = new NodeKernelHost({
+      maxWorkers: 8, directSyscalls,
+      restore: { checkpoint, timeoutMs: 20_000 },
+      onStdout: (_pid, data) => { second += new TextDecoder().decode(data); },
+      onProcessEvent: (event) => { if (event.kind === "exit" && event.pid === pid) exited(event.exitStatus!); },
+    });
+    await target.init();
+    try {
+      await target.thaw();
+      expect(await exit).toBe(0);
+      const printed = Number(output.exec(second)?.[1]);
+      expect(printed).toBeGreaterThanOrEqual(least);
+      expect(printed).toBeLessThan(below);
+    } finally {
+      await target.destroy();
+    }
+  }, 60_000);
 
   it("continues the monotonic clock from its last reading, and does not count the time between the hosts", async () => {
     const readings = (output: string) => output.split("\n").slice(0, -1).map(Number);
