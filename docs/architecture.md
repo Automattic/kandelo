@@ -1441,7 +1441,9 @@ wait.
 
 **Epoll parks in the kernel.** Rust pins the epoll description, keeps the
 monotonic deadline and optional mask, and writes events in the caller's memory.
-The host delivers its timer and publishes the completion. See the
+The host delivers its timer and publishes the completion. The wait looks again
+when its epoll has something to report, and, if that watches anything besides
+pipes, eventfds and stream sockets, when any other readiness changes. See the
 [epoll contract](epoll.md).
 
 **`poll` and `select` wait in the kernel, too.** The kernel reads the request
@@ -1471,9 +1473,8 @@ routes mutations to bounded, coalesced candidate queues, and nested callbacks
 follow only affected parent relationships. Indexed callbacks reaching a
 sleeping instance issue the existing coalesced broad wake, including concurrent
 registration into an empty set. Parking no longer clones/resolves the interest
-list for pipe/accept hints. Sampling-dependent providers retain the existing
-bounded yielding retry. Host network notification counters,
-signal queue generations, and the independent PCM consumer clock retain
+list for pipe/accept hints. Signal queue generations and
+the independent PCM consumer clock retain
 activity that happens between attempts. See the [epoll matrix](epoll.md) for
 interfaces, event bits, ownership details and explicit compatibility limits.
 
@@ -6774,15 +6775,10 @@ What it took, on each side of the protocol:
   glyph-cache layer foot draws with) and `tllist` 1.1.0, over `pixman` 0.42.2
   and `utf8proc` 2.9.0. Gates: `host/test/fontstack-smoke.test.ts` and the
   per-package `host/test/{pixman,utf8proc}-smoke.test.ts`.
-- **Kernel: signals interrupt host-converted epoll waits.** foot's SIGCHLD
+- **Kernel: signals interrupt epoll waits.** foot's SIGCHLD
   reaper parks in `epoll_pwait` with the signal unblocked only inside the
-  wait. The host runs epoll_pwait itself as poll retries
-  (`handleEpollPwait` in `host/src/kernel-worker.ts`), so it swaps the
-  thread's signal mask through the kernel exports
-  `kernel_swap_poll_sigmask` / `kernel_restore_poll_sigmask` for the whole
-  wait, and the wait ends with EINTR once a signal the mask allows is
-  deliverable. A kernel without those exports is refused, not run with the
-  mask silently ignored.
+  wait. The kernel keeps that mask for the whole wait, which ends with EINTR
+  once a signal the mask allows is deliverable.
 
 Gated end-to-end by `host/test/foot-smoke.test.ts` (foot as the session
 client of cage: connect, fontconfig+fcft startup, a mapped toplevel through

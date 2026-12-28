@@ -1,0 +1,1 @@
+**A program that waits with `epoll` no longer keeps the machine busy.** The kernel looked at every waiting `epoll_wait` 100 times a second, even if nothing had happened. It now looks only when something changed, so a server that waits for its next request costs nothing. [epoll](https://github.com/Automattic/kandelo/blob/main/docs/epoll.md)

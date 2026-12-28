@@ -1442,6 +1442,250 @@ static void random_interrupted(void) {
     free(bytes);
 }
 
+/* Every kind of descriptor alone in an epoll, and nothing else going on. `open`
+ * returns the descriptor to watch and may leave another one in `other`.
+ * `change` makes it ready; without it, that happens by itself. */
+struct kind { const char *name; int network; unsigned events; int (*open)(int *other); void (*change)(int fd, int other); };
+
+static int open_timer(int *other) {
+    struct itimerspec at = { .it_value = { 0, 90000000 } };
+    int fd = timerfd_create(CLOCK_MONOTONIC, 0);
+    (void)other;
+    CHECK(fd >= 0 && timerfd_settime(fd, 0, &at, NULL) == 0);
+    return fd;
+}
+static int open_idle_timer(int *other) { (void)other; return timerfd_create(CLOCK_MONOTONIC, 0); }
+static void set_timer(int fd, int other) {
+    struct itimerspec at = { .it_value = { 0, 20000000 } };
+    (void)other;
+    CHECK(timerfd_settime(fd, 0, &at, NULL) == 0);
+}
+static int open_signals(int *other) {
+    sigset_t set;
+    (void)other;
+    sigemptyset(&set);
+    sigaddset(&set, SIGUSR2);
+    /* Threads started from now on have it blocked, too. */
+    CHECK(pthread_sigmask(SIG_BLOCK, &set, NULL) == 0);
+    return signalfd(-1, &set, 0);
+}
+static void send_signal(int fd, int other) {
+    (void)fd, (void)other;
+    CHECK(kill(getpid(), SIGUSR2) == 0);
+}
+static int open_event(int *other) { (void)other; return eventfd(0, 0); }
+static void raise_event(int fd, int other) { (void)other; CHECK(eventfd_write(fd, 1) == 0); }
+static int open_pipe(int *other) {
+    int ends[2];
+    CHECK(pipe(ends) == 0);
+    *other = ends[1];
+    return ends[0];
+}
+static void write_other(int fd, int other) { (void)fd; CHECK(write(other, "x\n", 2) == 2); }
+static void close_other(int fd, int other) { (void)fd; CHECK(close(other) == 0); }
+static int open_slave(int *other) {
+    char name[64];
+    int master = posix_openpt(O_RDWR | O_NOCTTY);
+    CHECK(master >= 0 && grantpt(master) == 0 && unlockpt(master) == 0);
+    CHECK(ptsname_r(master, name, sizeof name) == 0);
+    *other = master;
+    return open(name, O_RDWR | O_NOCTTY);
+}
+static int open_master(int *other) { int master, slave = open_slave(&master); *other = slave; return master; }
+static int open_udp(int *other) {
+    struct sockaddr_in here, there;
+    int fd = udp_socket(&here);
+    *other = udp_socket(&there);
+    CHECK(connect(*other, (struct sockaddr *)&here, sizeof here) == 0);
+    return fd;
+}
+static int open_pair(int type, int *other) {
+    int pair[2];
+    CHECK(socketpair(AF_UNIX, type, 0, pair) == 0);
+    *other = pair[1];
+    return pair[0];
+}
+static int open_datagrams(int *other) { return open_pair(SOCK_DGRAM, other); }
+static int open_stream(int *other) { return open_pair(SOCK_STREAM, other); }
+static int open_full_datagrams(int *other) {
+    static char data[1024];
+    int fd = open_pair(SOCK_DGRAM, other);
+    while (send(fd, data, sizeof data, MSG_DONTWAIT) > 0) {}
+    CHECK(errno == EAGAIN);
+    return fd;
+}
+static void take_datagrams(int fd, int other) {
+    static char data[1024];
+    (void)fd;
+    while (recv(other, data, sizeof data, MSG_DONTWAIT) > 0) {}
+}
+static struct sockaddr_in listens_at;
+static int open_listener(int *other) { (void)other; return listener(&listens_at); }
+static void connect_to(int fd, int other) {
+    int client = socket(AF_INET, SOCK_STREAM, 0);
+    (void)fd, (void)other;
+    CHECK(connect(client, (struct sockaddr *)&listens_at, sizeof listens_at) == 0);
+    close(client);
+}
+static int open_connection(int *other) {
+    int server = listener(&listens_at), client = socket(AF_INET, SOCK_STREAM, 0);
+    CHECK(connect(client, (struct sockaddr *)&listens_at, sizeof listens_at) == 0);
+    CHECK((*other = accept(server, NULL, NULL)) >= 0);
+    close(server);
+    return client;
+}
+static int open_sound(int *other) {
+    static char silence[4096];
+    int fd = open("/dev/dsp", O_WRONLY);
+    (void)other;
+    CHECK(fd >= 0 && ioctl(fd, SNDCTL_DSP_NONBLOCK, 0) == 0);
+    while (write(fd, silence, sizeof silence) > 0) {}
+    CHECK(errno == EAGAIN);
+    return fd;
+}
+
+#define KIND(name, ...) { name, __VA_ARGS__ }
+static const struct kind kinds[] = {
+    KIND("timer", 0, EPOLLIN, open_timer, NULL),
+    KIND("timer set late", 0, EPOLLIN, open_idle_timer, set_timer),
+    KIND("signals", 0, EPOLLIN, open_signals, send_signal),
+    KIND("event", 0, EPOLLIN, open_event, raise_event),
+    KIND("pipe", 0, EPOLLIN, open_pipe, write_other),
+    KIND("terminal", 0, EPOLLIN, open_slave, write_other),
+    KIND("terminal master", 0, EPOLLIN, open_master, write_other),
+    KIND("terminal hangup", 0, EPOLLHUP, open_slave, close_other),
+    KIND("datagrams", 0, EPOLLIN, open_datagrams, write_other),
+    KIND("room for datagrams", 0, EPOLLOUT, open_full_datagrams, take_datagrams),
+    KIND("stream", 0, EPOLLIN, open_stream, write_other),
+    KIND("stream hangup", 0, EPOLLHUP, open_stream, close_other),
+    KIND("sound", 0, EPOLLOUT, open_sound, NULL),
+    KIND("UDP", 1, EPOLLIN, open_udp, write_other),
+    KIND("listener", 1, EPOLLIN, open_listener, connect_to),
+    KIND("connection", 1, EPOLLIN, open_connection, write_other),
+};
+
+static ssize_t call_epoll(struct call *call) {
+    struct epoll_event event = { 0 };
+    ssize_t count = epoll_wait(call->fd, &event, 1, -1);
+    call->from_length = event.events;
+    return count;
+}
+
+static void add(int epoll, int fd, unsigned events) {
+    struct epoll_event event = { .events = events };
+    CHECK(epoll_ctl(epoll, EPOLL_CTL_ADD, fd, &event) == 0);
+}
+
+/* `how`: by epoll_wait or by poll of the epoll. `where`: the descriptor is in
+ * the epoll, in an epoll inside it, or added while the call waits. */
+static void epoll_kinds(int network, int how, int where) {
+    static char what[80];
+    const char *name = current;
+    for (size_t i = 0; i < sizeof kinds / sizeof *kinds; i++) {
+        const struct kind *kind = &kinds[i];
+        if (kind->network != network) continue;
+        struct epoll_event event;
+        struct call call;
+        sigset_t before;
+        int other = -1, inner = -1, epoll = epoll_create1(0);
+        snprintf(what, sizeof what, "%s: %s", name, kind->name);
+        current = what;
+        CHECK(pthread_sigmask(SIG_SETMASK, NULL, &before) == 0);
+        int fd = kind->open(&other);
+        CHECK(epoll >= 0 && fd >= 0);
+        if (where == 1) {
+            CHECK((inner = epoll_create1(0)) >= 0);
+            add(inner, fd, kind->events);
+            add(epoll, inner, EPOLLIN);
+        } else if (where == 0) {
+            add(epoll, fd, kind->events);
+        }
+        if (how) watch(&call, epoll, POLLIN);
+        else start(&call, epoll, call_epoll);
+        if (where == 2) {
+            add(epoll, fd, kind->events);
+            /* The call looks at it, and has to wait on. */
+            usleep(10000);
+        }
+        if (kind->change) kind->change(fd, other);
+        if (how) {
+            saw(&call, POLLIN);
+        } else {
+            finish(&call);
+            CHECK(call.result == 1 && call.from_length & (inner < 0 ? kind->events : EPOLLIN));
+        }
+        CHECK(epoll_wait(inner < 0 ? epoll : inner, &event, 1, 0) == 1 && event.events & kind->events);
+        if (kind->open == open_signals) {
+            struct signalfd_siginfo info;
+            CHECK(read(fd, &info, sizeof info) == sizeof info);
+        }
+        CHECK(pthread_sigmask(SIG_SETMASK, &before, NULL) == 0);
+        close(epoll);
+        close(inner);
+        close(fd);
+        if (kind->change != close_other) close(other);
+    }
+    current = name;
+}
+static void epoll_waits(void) { epoll_kinds(0, 0, 0); }
+static void epoll_waits_nested(void) { epoll_kinds(0, 0, 1); }
+static void epoll_waits_added(void) { epoll_kinds(0, 0, 2); }
+static void epoll_polled(void) { epoll_kinds(0, 1, 0); }
+static void epoll_polled_nested(void) { epoll_kinds(0, 1, 1); }
+static void epoll_polled_added(void) { epoll_kinds(0, 1, 2); }
+
+static void network_epolls(void) {
+    for (int how = 0; how < 2; how++)
+        for (int where = 0; where < 3; where++) epoll_kinds(1, how, where);
+}
+
+/* What an epoll has to report while its waiter is stopped is not lost. */
+static void epoll_stopped(void) {
+    int ends[2], status;
+    CHECK(pipe(ends) == 0);
+    pid_t child = fork();
+    CHECK(child >= 0);
+    if (child == 0) {
+        struct epoll_event event;
+        int epoll = epoll_create1(0);
+        add(epoll, ends[0], EPOLLIN);
+        _exit(epoll_wait(epoll, &event, 1, -1) == 1 ? 0 : 1);
+    }
+    usleep(40000);
+    CHECK(kill(child, SIGSTOP) == 0);
+    CHECK(waitpid(child, &status, WUNTRACED) == child && WIFSTOPPED(status));
+    CHECK(write(ends[1], "x", 1) == 1);
+    usleep(20000);
+    CHECK(kill(child, SIGCONT) == 0);
+    CHECK(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    close(ends[0]);
+    close(ends[1]);
+}
+
+/* Sound that is thrown away makes room at once. Played, half of it would take
+ * four seconds. */
+static void sound_reset(void) {
+    static char silence[4096];
+    int fd = open("/dev/dsp", O_WRONLY), fragments = 2 << 16 | 15, format = AFMT_U8, channels = 1, rate = 8000;
+    CHECK(fd >= 0 && ioctl(fd, SNDCTL_DSP_SETFRAGMENT, &fragments) == 0);
+    CHECK(ioctl(fd, SNDCTL_DSP_SETFMT, &format) == 0 && ioctl(fd, SNDCTL_DSP_CHANNELS, &channels) == 0);
+    CHECK(ioctl(fd, SNDCTL_DSP_SPEED, &rate) == 0 && ioctl(fd, SNDCTL_DSP_NONBLOCK, 0) == 0);
+    for (int how = 0; how < 3; how++) {
+        struct call call;
+        int epoll = epoll_create1(0);
+        while (write(fd, silence, sizeof silence) > 0) {}
+        CHECK(errno == EAGAIN);
+        add(epoll, fd, EPOLLOUT);
+        if (how == 0) start(&call, epoll, call_epoll);
+        else watch(&call, how == 1 ? epoll : fd, how == 1 ? POLLIN : POLLOUT);
+        CHECK(ioctl(fd, SNDCTL_DSP_RESET, 0) == 0);
+        finish(&call);
+        CHECK(call.result == 1 && call.took < 2000);
+        close(epoll);
+    }
+    close(fd);
+}
+
 static const struct { const char *name; void (*run)(void); } cases[] = {
     { "transfer-udp-read", udp_read },
     { "transfer-udp-recv", udp_recv },
@@ -1497,6 +1741,14 @@ static const struct { const char *name; void (*run)(void); } cases[] = {
     { "poll-terminal", poll_terminal },
     { "poll-epoll", poll_epoll },
     { "poll-added", poll_epoll_added },
+    { "epoll-waits", epoll_waits },
+    { "epoll-nested", epoll_waits_nested },
+    { "epoll-added", epoll_waits_added },
+    { "epoll-polled", epoll_polled },
+    { "epoll-polled-nested", epoll_polled_nested },
+    { "epoll-polled-added", epoll_polled_added },
+    { "epoll-stopped", epoll_stopped },
+    { "network-epolls", network_epolls },
     { "poll-shutdown", poll_shutdown },
     { "poll-timeout", poll_time },
     { "poll-cancel", poll_cancel },
@@ -1517,6 +1769,7 @@ static const struct { const char *name; void (*run)(void); } cases[] = {
     { "timer-ends", timer_ends },
     { "timer-interrupts", timer_interrupts },
     { "sound-ends", sound_ends },
+    { "sound-reset", sound_reset },
     { "random-bytes", random_bytes },
     { "random-interrupted", random_interrupted },
 };
@@ -1534,7 +1787,7 @@ int main(int argc, char **argv) {
         long long began = now_ms();
         cases[i].run();
         /* Something else came to its help. */
-        CHECK(now_ms() - began < 8000);
+        CHECK(now_ms() - began < 12000);
         printf("ok %s\n", current);
         fflush(stdout);
     }

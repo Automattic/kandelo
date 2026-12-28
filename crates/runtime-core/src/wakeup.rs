@@ -262,7 +262,6 @@ pub fn push_epoll_ready(instance: usize) {
     crate::sleepq::wake_channel(crate::sleepq::WaitChannel::Epoll(instance as u32));
     #[cfg(not(feature = "direct-entry"))]
     let _ = instance;
-    crate::wait_park::with(|parks| parks.note_epoll_ready());
     append_coalesced(wakeup_event_wire::IDX_FENCE_READY, WAKE_READABLE);
 }
 

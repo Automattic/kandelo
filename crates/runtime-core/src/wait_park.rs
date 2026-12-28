@@ -102,6 +102,13 @@ pub struct StopNotice {
 }
 
 /// How the kernel answers a park, by the way it ends.
+/// A wait to look at again.
+#[derive(Debug)]
+pub enum Due {
+    Call(BlockedCall),
+    Epoll(crate::wait_epoll::Request),
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub enum Resume {
     /// `FUTEX_WAIT` / `FUTEX_WAIT_BITSET`.
@@ -325,12 +332,9 @@ pub struct Parks {
     released_retry_bindings: Vec<(u32, u32, i64)>,
     next_psync_order: u64,
     psync_conditions: usize,
-    epoll_count: usize,
-    epoll_dirty: bool,
-    epoll_probe_at: Option<MonotonicNs>,
     finished_epoll: Vec<(u32, u32, u64, bool)>,
-    /// When to run the calls again whose sources cannot say that they changed.
-    call_probe_at: Option<MonotonicNs>,
+    /// Some call goes on without waiting for anything.
+    next_turn: bool,
     /// Some call missed a change because its process was stopped.
     calls_missed: bool,
     /// A decision was made that no drain has seen.
@@ -384,11 +388,8 @@ impl Parks {
             released_retry_bindings: Vec::new(),
             next_psync_order: 0,
             psync_conditions: 0,
-            epoll_count: 0,
-            epoll_dirty: false,
-            epoll_probe_at: None,
             finished_epoll: Vec::new(),
-            call_probe_at: None,
+            next_turn: false,
             calls_missed: false,
             undrained: false,
             direct: BTreeMap::new(),
@@ -542,11 +543,6 @@ impl Parks {
                 return Err(error);
             }
         };
-        if let Resume::Epoll(request) = &resume {
-            self.epoll_count += 1;
-            let first_probe = request.started.saturating_add(crate::wait_epoll::PROBE_INTERVAL_NS);
-            self.epoll_probe_at = Some(self.epoll_probe_at.map_or(first_probe, |old| old.min(first_probe)));
-        }
         self.resume.insert(id, resume);
         // A signal may already be pending in this process, for this thread or
         // -- when this thread blocks it -- for another of its parked threads.
@@ -608,13 +604,6 @@ impl Parks {
 
     fn remove_resume(&mut self, id: WaiterId) -> Option<Resume> {
         let resume = self.resume.remove(&id);
-        if matches!(resume, Some(Resume::Epoll(_))) {
-            self.epoll_count -= 1;
-            if self.epoll_count == 0 {
-                self.epoll_dirty = false;
-                self.epoll_probe_at = None;
-            }
-        }
         if self.psync_conditions != 0 && matches!(
             resume,
             Some(Resume::PSync(PsyncResume { state: PsyncWaitState::Condition { .. }, .. }))
@@ -857,42 +846,21 @@ impl Parks {
             || self.completions.iter().any(|c| c.remainder.is_some())
     }
 
-    /// Whether any park has a deadline.
+    /// Whether any park has a deadline, or goes on at the next turn.
     pub fn has_deadline(&mut self) -> bool {
-        self.epoll_probe_at.is_some() || self.call_probe_at.is_some() || self.queue.next_deadline_ns().is_some()
+        self.next_turn || self.queue.next_deadline_ns().is_some()
     }
 
     /// Nanoseconds until the earliest park deadline, saturating at zero.
     pub fn next_timeout_ns(&mut self, now_ns: MonotonicNs) -> Option<MonotonicNs> {
-        self.queue.next_deadline_ns().into_iter().chain(self.epoll_probe_at).chain(self.call_probe_at)
-            .min().map(|deadline| deadline.saturating_sub(now_ns).max(0))
-    }
-
-    pub fn epoll_ready(&self) -> bool {
-        self.epoll_dirty
-    }
-
-    pub fn note_epoll_ready(&mut self) {
-        self.epoll_dirty = self.epoll_count != 0;
-    }
-
-    pub fn take_epoll_waiters(&mut self, now: MonotonicNs) -> Vec<(WaiterId, u32, u32, crate::wait_epoll::Request)> {
-        let Some(probe_at) = self.epoll_probe_at else { return Vec::new() };
-        if !core::mem::take(&mut self.epoll_dirty)
-            && probe_at > now
-            && self.queue.next_deadline_ns().is_none_or(|deadline| deadline > now)
-        {
-            return Vec::new();
+        if self.next_turn {
+            return Some(0);
         }
-        self.epoll_probe_at = Some(now.saturating_add(crate::wait_epoll::PROBE_INTERVAL_NS));
-        self.queue.iter().filter_map(|sleeper| match self.resume.get(&sleeper.id) {
-            Some(Resume::Epoll(request)) => Some((sleeper.id, sleeper.pid, sleeper.tid, *request)),
-            _ => None,
-        }).collect()
+        self.queue.next_deadline_ns().map(|deadline| deadline.saturating_sub(now_ns).max(0))
     }
 
     pub fn finish_epoll_waiter(&mut self, id: WaiterId, value: i32) {
-        if let Some(wakeup) = self.queue.remove_with_reason(id, WakeReason::Source(WakeSource::Epoll)) {
+        if let Some(wakeup) = self.queue.remove_with_reason(id, WakeReason::Source(WakeSource::Readiness)) {
             let flags = if value == -(Errno::EINTR as i32) { wire::FLAG_SUPPRESS_RESTART } else { 0 };
             self.finish(wakeup, value, flags);
         }
@@ -1003,74 +971,77 @@ impl Parks {
             .collect()
     }
 
-    /// Take out the calls to run again, oldest first: those that wait for one
-    /// of `dirty`, and at time `now`, if it was read, those that have to look
-    /// for themselves or whose time is up. Each must come back, through
-    /// [`Self::keep_call`] or [`Self::finish_call`].
+    /// Take the waits to look at again, oldest first: those that wait for one
+    /// of `dirty`, and at time `now`, if it was read, those that go on by
+    /// themselves or whose time is up. A call is taken out, and must come
+    /// back, through [`Self::keep_call`] or [`Self::finish_call`].
     ///
-    /// A call of a process that is `stopped` stays, and is taken once it goes
+    /// The wait of a process that is `stopped` stays, and is taken once it goes
     /// on: what it would read may be meant for another process by then.
     ///
     /// A call whose time is up is marked, and its deadline is gone: the caller
-    /// answers it if it still would block.
-    pub fn take_calls(
+    /// answers it if it still would block. [`Self::expire`] answers an epoll's.
+    pub fn take_due(
         &mut self,
         dirty: &[WakeSource],
         now: Option<MonotonicNs>,
         stopped: &dyn Fn(u32) -> bool,
-    ) -> Vec<(WaiterId, u32, u32, BlockedCall)> {
-        let probing = now.is_some_and(|now| self.call_probe_at.is_some_and(|at| at <= now));
+    ) -> Vec<(WaiterId, u32, u32, Due)> {
+        let next_turn = now.is_some() && core::mem::take(&mut self.next_turn);
         let timed = now.is_some_and(|now| self.queue.next_deadline_ns().is_some_and(|at| at <= now));
-        if dirty.is_empty() && !probing && !timed && !self.calls_missed {
+        if dirty.is_empty() && !next_turn && !timed && !self.calls_missed {
             return Vec::new();
         }
         self.calls_missed = false;
         let mut taken = Vec::new();
         let mut over = Vec::new();
-        let mut probe = false;
         for sleeper in self.queue.iter() {
-            let Some(Resume::Call(call)) = self.resume.get_mut(&sleeper.id) else { continue };
-            probe |= call.probe;
-            if now.is_some_and(|now| sleeper.deadline.is_some_and(|at| at <= now)) {
-                call.over = true;
-                over.push(sleeper.id);
-            }
-            let due = call.missed
-                || call.over
-                || probing && (call.probe || call.delivered > 0)
-                || sleeper.sources.iter().any(|source| dirty.contains(source));
-            if due && stopped(sleeper.pid) {
-                call.missed = true;
+            let timed = now.is_some_and(|now| sleeper.deadline.is_some_and(|at| at <= now));
+            let (again, missed) = match self.resume.get_mut(&sleeper.id) {
+                Some(Resume::Call(call)) => {
+                    if timed {
+                        call.over = true;
+                        over.push(sleeper.id);
+                    }
+                    (call.over || next_turn && call.delivered > 0, &mut call.missed)
+                }
+                Some(Resume::Epoll(request)) => (timed, &mut request.missed),
+                _ => continue,
+            };
+            let due = *missed || again || sleeper.sources.iter().any(|source| dirty.contains(source));
+            *missed = due && stopped(sleeper.pid);
+            if *missed {
                 self.calls_missed = true;
             } else if due {
-                call.missed = false;
                 taken.push((sleeper.id, sleeper.pid, sleeper.tid));
             }
         }
         over.into_iter().for_each(|id| self.queue.clear_deadline(id));
-        if probing {
-            self.call_probe_at = now
-                .filter(|_| probe)
-                .map(|now| now.saturating_add(crate::wait_epoll::PROBE_INTERVAL_NS));
-        }
         taken
             .into_iter()
-            .filter_map(|(id, pid, tid)| match self.resume.remove(&id) {
-                Some(Resume::Call(call)) => Some((id, pid, tid, call)),
-                _ => None,
+            .filter_map(|(id, pid, tid)| {
+                if let Some(Resume::Epoll(request)) = self.resume.get(&id) {
+                    return Some((id, pid, tid, Due::Epoll(*request)));
+                }
+                match self.resume.remove(&id) {
+                    Some(Resume::Call(call)) => Some((id, pid, tid, Due::Call(call))),
+                    _ => None,
+                }
             })
             .collect()
     }
 
-    /// Some call has to look for itself: run those again a while after `now`.
-    pub fn probe_calls_from(&mut self, now: MonotonicNs) {
-        self.call_probe_at.get_or_insert(now.saturating_add(crate::wait_epoll::PROBE_INTERVAL_NS));
+    /// The wait `id` goes on. What it asks about may have changed meanwhile, so
+    /// it waits for `sources` from now on. Returns whether it is still there.
+    pub fn watch(&mut self, id: WaiterId, sources: Vec<WakeSource>) -> bool {
+        self.queue.set_sources(id, sources);
+        self.queue.get(id).is_some()
     }
 
     /// Some call goes on without waiting for anything, once the host has had
     /// its turn.
     pub fn go_on_next_turn(&mut self) {
-        self.call_probe_at = Some(0);
+        self.next_turn = true;
     }
 
     /// `call` still waits for what it waited for from the start.
@@ -1078,15 +1049,10 @@ impl Parks {
         // It is gone if its process ended meanwhile.
         if self.queue.get(id).is_some() {
             if call.delivered > 0 {
-                self.call_probe_at = Some(0);
+                self.next_turn = true;
             }
             self.resume.insert(id, Resume::Call(call));
         }
-    }
-
-    /// The call `id` waits for `sources` from now on.
-    pub fn watch(&mut self, id: WaiterId, sources: Vec<WakeSource>) {
-        self.queue.set_sources(id, sources);
     }
 
     /// The calls that wait for `source`.
@@ -1179,7 +1145,6 @@ impl Parks {
     pub fn awaits_settle(&self) -> bool {
         self.undrained || !self.queue.is_empty()
             && (!self.dirty_sources.is_empty()
-                || self.epoll_dirty
                 || self.signals_dirty
                 || self.children_dirty)
     }

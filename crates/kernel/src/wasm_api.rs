@@ -14517,7 +14517,7 @@ fn publish_directly(pid: u32, tid: u32, value: i32) -> u32 {
 /// One re-execution pass; returns whether it ran anything.
 fn settle_retry_waits_once(now: Option<i64>) -> bool {
     let dirty = crate::wait_park::with(|parks| parks.take_dirty_sources());
-    let called = guest_call::settle_calls(&dirty, now);
+    let called = guest_call::settle_waits(&dirty, now);
     let waiters = crate::wait_park::with(|parks| parks.retry_waiters(&dirty));
     if waiters.is_empty() {
         return called;
@@ -15588,11 +15588,6 @@ fn settle_wakeup_sources() {
     settle_retry_waits(None);
     settle_kgpu_waits();
     settle_memory_groups();
-    if crate::wait_park::with(|parks| parks.epoll_ready()) {
-        if let Ok(now) = crate::wait_park::now_ns(&mut WasmHostIO) {
-            settle_epoll_waits(now);
-        }
-    }
     // A direct sleeper's park with a deadline (in-thread kernel) also needs
     // the host's park timer re-armed, which the completion settle does.
     let direct_deadlines = crate::wait_park::with(|parks| parks.take_direct_deadlines_changed());
@@ -15603,31 +15598,6 @@ fn settle_wakeup_sources() {
     // nothing is left.
     if crate::device_notice::is_empty() && !crate::outside_pipes::is_due() && !crate::listeners::is_due() {
         crate::wakeup::withdraw_device_notice();
-    }
-}
-
-/// Recheck retained epoll descriptions before expiring guest deadlines.
-fn settle_epoll_waits(now: i64) {
-    let waiters = crate::wait_park::with(|parks| parks.take_epoll_waiters(now));
-    let mut host = WasmHostIO;
-    for (id, pid, tid, request) in waiters {
-        let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-        if table.bind_current_tid(pid, tid).is_err() {
-            continue;
-        }
-        let result = match table.current_process_peers_and_locks() {
-            Some((proc, mut peers, _)) if proc.state != crate::process::ProcessState::Stopped => {
-                request.retry(proc, &mut peers, &mut host, tid)
-            }
-            _ => Err(Errno::EAGAIN),
-        };
-        table.clear_current_tid_binding();
-        let value = match result {
-            Ok(value) => value,
-            Err(Errno::EAGAIN) => continue,
-            Err(error) => -(error as i32),
-        };
-        crate::wait_park::with(|parks| parks.finish_epoll_waiter(id, value));
     }
 }
 
@@ -15676,8 +15646,7 @@ pub extern "C" fn kernel_drain_wait_completions(
     } else {
         None
     };
-    // Account timerfds before rechecking epoll. Their expiration also raises
-    // a wake record for poll/select/read, which still have host-owned waits.
+    // Account timerfds before looking at the waits again.
     if syscalls::timerfd_fire_due(&mut WasmHostIO) {
         crate::wakeup::push_timer_expired();
     }
@@ -15692,7 +15661,6 @@ pub extern "C" fn kernel_drain_wait_completions(
     settle_memory_groups();
     if let Some(now) = now {
         crate::device_deadline::expire(table, &mut WasmHostIO, now);
-        settle_epoll_waits(now);
         crate::wait_park::with(|parks| {
             for (pid, tid, ns) in parks.expire(now) {
                 crate::image_build_determinism::credit_task_wait(pid, tid, ns);

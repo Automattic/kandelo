@@ -564,8 +564,7 @@ impl EpollInterest {
 
 impl EpollInstance {
     /// Whether every registered description's readiness is kernel state whose
-    /// changes notify this instance, so a wait on it needs neither the host
-    /// nor a periodic probe.
+    /// changes notify this instance, so a wait on it needs nothing else.
     pub fn kernel_owned(&self) -> bool {
         self.host_interests == 0 && self.sampled.is_empty()
     }
@@ -686,6 +685,14 @@ impl Drop for WaitLease {
             table.release(self.index);
         });
     }
+}
+
+/// What a wait on the instance `index` waits for: its own changes, and, if it
+/// watches something whose changes do not notify it, any other change that a
+/// descriptor can be ready for.
+pub fn wake_sources(index: usize) -> [Option<WakeSource>; 2] {
+    let told = with_epolls(|table| table.get(index).is_none_or(EpollInstance::kernel_owned));
+    [Some(WakeSource::EpollReady(index as u32)), (!told).then_some(WakeSource::Readiness)]
 }
 
 pub fn finish_wait(proc: &mut crate::process::Process, tid: u32) {

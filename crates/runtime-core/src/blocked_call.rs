@@ -199,9 +199,6 @@ fn buffer_arguments(nr: u32, raw: &[i64; 6], pointer_width: u8) -> Result<[i64; 
 #[derive(Debug, PartialEq, Eq)]
 pub struct Wait {
     pub sources: Vec<WakeSource>,
-    /// Something it waits for changes without telling the kernel, which has
-    /// to look again from time to time.
-    pub probe: bool,
     /// The socket's timeout for this direction.
     pub timeout_ns: Option<u64>,
     /// The end the caller gave, on the real-time clock.
@@ -212,7 +209,7 @@ pub struct Wait {
 
 impl Default for Wait {
     fn default() -> Self {
-        Self { sources: Vec::new(), probe: false, timeout_ns: None, until: None, timed_out: -(Errno::EAGAIN as i32) }
+        Self { sources: Vec::new(), timeout_ns: None, until: None, timed_out: -(Errno::EAGAIN as i32) }
     }
 }
 
@@ -310,17 +307,12 @@ fn watch(proc: &Process, ofd: &OpenFileDesc, direction: Option<Direction>, wait:
     let mut sources = [None; 3];
     match ofd.file_type {
         FileType::Pipe if ofd.host_handle < 0 => sources[0] = Some(WakeSource::Pipe(index as u32)),
-        FileType::Pipe => wait.probe = true,
         FileType::EventFd => sources[0] = Some(WakeSource::EventFd(index as u32)),
         FileType::PcmPlayback => {
             sources[0] = crate::audio::wake_token_for_handle(ofd.host_handle).ok().map(WakeSource::Pipe);
         }
         FileType::Epoll => {
-            sources[0] = Some(WakeSource::EpollReady(index as u32));
-            // What the kernel cannot be told of, the epoll cannot either.
-            wait.probe |= crate::descriptor_backing::with_epolls(|table| {
-                table.get(index as usize).is_some_and(|epoll| !epoll.kernel_owned())
-            });
+            sources[..2].copy_from_slice(&crate::epoll::wake_sources(index as usize));
         }
         FileType::Socket => {
             let Some(sock) = proc.sockets.get(index as usize) else { return };
@@ -367,7 +359,6 @@ pub struct BlockedCall {
     pub call: Call,
     /// The pin on what it acts on, or 0.
     pub token: i64,
-    pub probe: bool,
     /// The answer once its time is up.
     pub timed_out: i32,
     /// Its time is up: it looks once more.
@@ -391,7 +382,7 @@ impl BlockedCall {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wait_park::{Parks, Resume};
+    use crate::wait_park::{Due, Parks, Resume};
     use crate::wait_queue::{WaitKind, WaiterId};
     use alloc::vec;
 
@@ -399,7 +390,7 @@ mod tests {
 
     fn blocked(token: i64) -> BlockedCall {
         let call = Call { nr: Syscall::Read as u32, arguments: Arguments::Buffer([3, 0x1000, 16, 0, 0, 0]) };
-        BlockedCall { call, token, probe: false, timed_out: -(Errno::EAGAIN as i32), over: false, restartable: true, missed: false, delivered: 0 }
+        BlockedCall { call, token, timed_out: -(Errno::EAGAIN as i32), over: false, restartable: true, missed: false, delivered: 0 }
     }
 
     fn wait(parks: &mut Parks, pid: u32, source: WakeSource, deadline: Option<i64>, call: BlockedCall) -> u64 {
@@ -408,7 +399,11 @@ mod tests {
 
     fn due(parks: &mut Parks, now: Option<i64>, stopped: bool) -> Vec<(WaiterId, u32, u32, BlockedCall)> {
         let dirty = parks.take_dirty_sources();
-        parks.take_calls(&dirty, now, &|_| stopped)
+        let calls = parks.take_due(&dirty, now, &|_| stopped).into_iter();
+        calls.map(|(id, pid, tid, due)| match due {
+            Due::Call(call) => (id, pid, tid, call),
+            Due::Epoll(_) => unreachable!("no epoll waits here"),
+        }).collect()
     }
 
     #[test]
@@ -457,14 +452,14 @@ mod tests {
         let recv = |flags: u32| (Syscall::Recvfrom as u32, [i64::from(socket), 0x100, 8, i64::from(flags), 0, 0]);
 
         let pipe = wait(&proc, read(reader).0, read(reader).1).unwrap();
-        assert!(matches!(pipe.sources[..], [WakeSource::Pipe(_)]) && !pipe.probe && pipe.timeout_ns.is_none());
+        assert!(matches!(pipe.sources[..], [WakeSource::Pipe(_)]) && pipe.timeout_ns.is_none());
         let vector = [i64::from(writer), 0, 0, 0, 0, i64::from(RWF_NOWAIT)];
         assert_eq!(wait(&proc, ext::SYS_PWRITEV, vector).unwrap(), pipe, "that is no argument of this call");
         assert_eq!(wait(&proc, ext::SYS_PWRITEV2, vector), None);
 
         assert_eq!(wait(&proc, recv(MSG_DONTWAIT).0, recv(MSG_DONTWAIT).1), None);
         let datagram = wait(&proc, recv(0).0, recv(0).1).unwrap();
-        assert_eq!((&datagram.sources[..], datagram.probe), (&[WakeSource::Readiness][..], false));
+        assert_eq!(&datagram.sources[..], [WakeSource::Readiness]);
         let index = -(proc.ofd_table.get(proc.fd_table.get(socket).unwrap().ofd_ref.0).unwrap().host_handle + 1);
         let mut options = proc.sockets.get_mut(index as usize).unwrap();
         options.recv_timeout_us = 5;
@@ -549,7 +544,7 @@ mod tests {
                 WakeSource::Readiness,
             ]
         ), "{:?}", wait.sources);
-        assert_eq!((wait.probe, wait.timeout_ns, wait.timed_out), (false, Some(25_000_000), 0));
+        assert_eq!((wait.timeout_ns, wait.timed_out), (Some(25_000_000), 0));
     }
 
     #[test]
@@ -567,7 +562,7 @@ mod tests {
             (socket.recv_buf_idx, socket.send_buf_idx) = (Some(pipes.incoming), Some(pipes.outgoing));
         }
         let wait = wait_of(&proc, 1, &connect.unwrap()).unwrap();
-        assert_eq!((&wait.sources[..], wait.probe), (&[WakeSource::Pipe(pipes.outgoing as u32)][..], false));
+        assert_eq!(&wait.sources[..], [WakeSource::Pipe(pipes.outgoing as u32)]);
         assert_eq!(wait.timed_out, -(Errno::EINPROGRESS as i32));
     }
 
@@ -604,23 +599,6 @@ mod tests {
         assert!(parks.expire(5 * MS).is_empty() && parks.take_completions().is_empty(), "its caller answers it");
         parks.finish_call(id, call, -(Errno::EAGAIN as i32), 0);
         assert_eq!(parks.take_released_retry_bindings(), vec![(4, 4, 1)]);
-    }
-
-    #[test]
-    fn only_a_call_whose_source_is_silent_looks_from_time_to_time() {
-        let mut parks = Parks::new();
-        wait(&mut parks, 4, WakeSource::Readiness, None, blocked(1));
-        assert_eq!(parks.next_timeout_ns(0), None);
-        wait(&mut parks, 5, WakeSource::Readiness, None, BlockedCall { probe: true, ..blocked(2) });
-        parks.probe_calls_from(0);
-        assert_eq!(parks.next_timeout_ns(0), Some(10 * MS));
-        let (id, pid, _, call) = due(&mut parks, Some(10 * MS), false).pop().unwrap();
-        assert_eq!(pid, 5);
-        parks.keep_call(id, call);
-        assert_eq!(parks.next_timeout_ns(10 * MS), Some(10 * MS));
-        parks.retire_process(5);
-        assert!(due(&mut parks, Some(20 * MS), false).is_empty());
-        assert_eq!(parks.next_timeout_ns(20 * MS), None, "nobody looks any more");
     }
 
     #[test]
