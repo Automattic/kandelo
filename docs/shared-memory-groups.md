@@ -221,7 +221,7 @@ A program in a memory group starts, ends and is replaced by `exec` like any othe
 1. **Reserve.** When the host prepares the program, the kernel reads the layout from its file and takes a place of that size. A group that is full refuses it, and the caller of `exec` or `posix_spawn` gets an errno while its old program is untouched.
 2. **Open.** Just before the host makes the Worker, the kernel lets the program use its place.
 3. **Stop.** When the program ends, the kernel tells all its threads to leave, also those that wait or loop.
-4. **Release.** Once the threads have stopped, the pages go back to the group. A thread has stopped when its Worker said so (its fence), or when the engine joined it. If that is not known after 5 seconds, the group never uses the pages again.
+4. **Release.** Once the threads have stopped, the pages go back to the group. The host first stops listening to the channel of each thread, because that keeps the channel's page in use. A thread has stopped when its Worker said so (its fence), or when the engine joined it. If that is not known after 5 seconds, the group never uses the pages again.
 
 `fork` gets the child's place in another way, because the child needs a copy of pages that its parent uses. The kernel makes the parent's threads stand still, makes the child, copies the pages and lets the threads go on (`crates/runtime-core/src/group_operation.rs`). From then on the child starts as any forked child does (`runtime_core::program_control`): its Worker rebuilds the parent's stack and waits there until the kernel commits the `fork`.
 

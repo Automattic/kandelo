@@ -62,7 +62,7 @@ async function actualCloneRetirementControl(
   const observations = new ProcessGenerationObservations(event => events.push(event));
   observations.enable(); observations.admit(pid, info);
   const createWorker = vi.fn((_init: unknown): any => factory?.() ?? new MockWorkerAdapter().createWorker({}));
-  const settleRetiredChannelListeners = vi.fn(async () => {});
+  const retireThreadChannel = vi.fn(async () => {});
   let observeLaunch!: () => void;
   const launched = new Promise<void>(resolve => { observeLaunch = resolve; });
   let admitted!: ThreadWorker;
@@ -103,13 +103,13 @@ async function actualCloneRetirementControl(
       setTimeout(observeLaunch);
       return disposition === "stale" ? disposition : disposition === "dead" ? 137 : "running";
     },
-    settleRetiredChannelListeners,
+    retireThreadChannel,
     finalizeThreadExit,
   } satisfies Pick<CentralizedKernelWorker,
     "wasmModules" | "sharedLibraries" | "isExecHandoffActive" | "isProcessExecutionActive" | "attachThreadChannel" | "giveBackThreadSlot" |
     "getKernelAbiVersion" | "getKernelAbiContractDigest" | "getWorkerRealtimeClock" | "syscallSubmitModules" | "forkResumeStatus" | "retirementChecksModule" |
     "directAttachment" | "failIfDirectWorkerHeldLock" | "releaseDirectThread" | "programArtifactPolicy" |
-    "workerMayStart" | "settleRetiredChannelListeners" | "finalizeThreadExit"
+    "workerMayStart" | "retireThreadChannel" | "finalizeThreadExit"
   >);
   const intentionallyTerminated = new WeakSet<object>();
   const diagnostics: HostDiagnostic[] = [];
@@ -153,7 +153,7 @@ async function actualCloneRetirementControl(
       get forkSaveOffset() { exec("clone attachment"); return 65536; },
     },
   } as ThreadChannelAttachment);
-  return { pending, launched, info, programModule, programBytes, functionImports, programArtifactPolicy, slots, threads, observations, events, createWorker, settleRetiredChannelListeners,
+  return { pending, launched, info, programModule, programBytes, functionImports, programArtifactPolicy, slots, threads, observations, events, createWorker, retireThreadChannel,
     attachThreadChannel, finalizeThreadExit, diagnostics, failed,
     get admitted() { return admitted; },
     /** End the process. It has no main Worker here; only its thread counts. */
@@ -184,7 +184,7 @@ for (const host of ["node", "browser"] as const) for (const ptrWidth of [4, 8] a
     expect(r.admitted.workerQuiescence.settled).toBe(false);
     expect(r.admitted.execRetirement.settled).toBe(false);
     expect(r.threads.all()).toEqual([]);
-    expect(r.settleRetiredChannelListeners).toHaveBeenCalledExactlyOnceWith(41, r.info.memory, CHANNEL);
+    expect(r.retireThreadChannel).toHaveBeenCalledExactlyOnceWith(41, r.info.memory, CHANNEL);
     expect(r.admitted.worker.start()).toBe(false);
     await r.retire();
     expect(r.events.at(-1)).toMatchObject({ threads: 1, acknowledgedThreads: 0, absentThreads: 1,

@@ -9576,8 +9576,10 @@ export class CentralizedKernelWorker {
    * being terminated. A thread running guest code finds it at its next call.
    * A thread that set the channel pending first is answered by the pending
    * path; one that overwrites `Teardown` with a request is served by this
-   * channel's listener, as any request after exit is. Grouped address spaces
-   * make no in-thread calls.
+   * channel's listener, as any request after exit is.
+   *
+   * A thread of a memory group waits in the same way, but the stop of its
+   * program (`#stopGroupProgram`) ends that wait.
    */
   #retireIdleChannelForTeardown(channel: ChannelInfo): void {
     if (channel.source instanceof GroupProcessAddressSpace) return;
@@ -11644,6 +11646,25 @@ export class CentralizedKernelWorker {
     }
   }
 
+  /**
+   * The Worker of the thread of `pid` whose channel is at `channelOffset` in
+   * `space` is gone. Resolves once nothing of the host refers to the channel.
+   *
+   * WHY before its place is given back: a program that ended keeps the channels
+   * of its threads until it is detached, and it is detached when its Workers
+   * are gone. In a memory group, listening to a channel keeps its page in use,
+   * so the kernel could not take the place back until then.
+   */
+  async retireThreadChannel(pid: number, space: ProcessMemorySource, channelOffset: number): Promise<void> {
+    if (this.#kernelFatalError !== null) return;
+    await retryKernelEntryResult(() => this.#runImmediateKernelEntry(`thread channel retirement pid=${pid}`, (entry) => {
+      // Exec retired the channels of the program it replaced.
+      if (this.processes.get(pid)?.source === space) this.#removeChannelWithinKernelEntry(pid, channelOffset, entry);
+      return undefined;
+    }));
+    await this.settleRetiredChannelListeners(pid, space, channelOffset);
+  }
+
   /** Nothing of the host runs in thread slot `slot` of `pid` any more. `surely`
    * is false when a Worker there was ended without a sign that it had stopped.
    * Resolves to whether the rest of the program can go on without the slot. A
@@ -11661,7 +11682,10 @@ export class CentralizedKernelWorker {
       return status;
     };
     let status = await this.#askMemoryGroups(() => giveBack(surely), GROUP_PLACE_PATIENCE_MS);
-    if (status === -EINTR_ERRNO) status = await this.#askMemoryGroups(() => giveBack(false));
+    if (status === -EINTR_ERRNO) {
+      console.warn(`[kernel-worker] pid=${pid}: something still uses the pages of thread slot ${slot}, so its memory group loses them`);
+      status = await this.#askMemoryGroups(() => giveBack(false));
+    }
     return status !== -ERRNO.EOWNERDEAD;
   }
 

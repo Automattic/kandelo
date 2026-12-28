@@ -5,7 +5,7 @@ import { NodeKernelHost } from "../src/node-kernel-host";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { GROUPED_SDK_FIXTURE_TIMEOUT_MS } from "./support/compile-sdk-fixture";
 import { groupedProgram, groupedProgramFiles, pathOf } from "./support/grouped-program-files";
-import { GroupedConsole, GROUPED_PROGRAMS, groupOf, groupsAfter, HOLDER, type GroupedProgram } from "./support/grouped-programs";
+import { endsByItself, GroupedConsole, GROUPED_PROGRAMS, groupOf, groupsAfter, HOLDER, type GroupedProgram } from "./support/grouped-programs";
 import { TEST_MEMORY_GROUPS } from "./support/memory-group";
 
 const files = groupedProgramFiles();
@@ -48,7 +48,7 @@ describe("programs of a memory group on Node", () => {
     });
   }, GROUPED_SDK_FIXTURE_TIMEOUT_MS + 90_000);
 
-  it.runIf(only === undefined).each(["pthread", "native-wait-exit", "anonymous-shared", "exec-with-threads"])(
+  it.runIf(only === undefined).each(["pthread", "exit-busy-thread", "native-wait-exit", "anonymous-shared", "exec-with-threads"])(
     "runs %s again and again in the same pages", async (name) => {
       const program = groupedProgram(name);
       await onMachine(program, [HOLDER], async (host, output, diagnostics) => {
@@ -73,6 +73,15 @@ describe("programs of a memory group on Node", () => {
         expect(await held.exit).toBe(0);
       });
     }, GROUPED_SDK_FIXTURE_TIMEOUT_MS + 240_000);
+
+  it.runIf(only === undefined)("ends a thread that computes as soon as its program exits", async () => {
+    const program = groupedProgram("exit-busy-thread");
+    await onMachine(program, [], async (host, output, diagnostics) => {
+      expect(await output.run(host, program, pathOf(program))).toMatchObject({ status: 0, stderr: "" });
+      expect(await endsByItself(host)).toBe(true);
+      expect(diagnostics).toEqual([]);
+    });
+  }, GROUPED_SDK_FIXTURE_TIMEOUT_MS + 90_000);
 });
 
 // What a program may do does not depend on where its memory is.

@@ -241,7 +241,7 @@ export class ThreadWorkers<Image extends ThreadedImage> {
         // memory is not taken for free when the program ends.
         console.warn(`[kernel-worker] pid=${pid} tid=${tid}: keeping the memory of a thread that did not prove it stopped`);
       } else {
-        await kernel.settleRetiredChannelListeners(pid, space, slot.channelOffset);
+        await kernel.retireThreadChannel(pid, space, slot.channelOffset);
       }
       if (await kernel.giveBackThreadSlot(pid, slot.id, stopped)) {
         if (stopped) this.#remove(pid, launched);

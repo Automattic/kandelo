@@ -3,6 +3,7 @@
  * programs, and how a test runs one on a machine. Node and browser tests share
  * them; the browser page imports this file, so it uses no Node module.
  */
+import type { DestroyProgressEvent } from "../../src/kernel-protocol-shared";
 import type { MemoryGroupLaunch } from "../../src/memory-group-launch";
 import type { MemoryGroupUsage } from "../../src/memory-group-usage";
 import { memoryGroupOfPages } from "./memory-group";
@@ -50,6 +51,7 @@ export const GROUPED_PROGRAMS: readonly GroupedProgram[] = [
   { name: "pthread", prints: ["grouped-sdk-pthread PASS tls-init-growth-wait32-wait64-join"] },
   { name: "pthread-fork", prints: ["grouped-sdk-pthread-fork PASS"] },
   { name: "pthread-churn", prints: ["grouped-sdk-pthread-churn PASS 256"] },
+  { name: "exit-busy-thread", prints: ["grouped-sdk-exit-busy-thread PASS"] },
   { name: "sigchld-wnohang", prints: ["grouped-sdk-sigchld-wnohang PASS"] },
   { name: "fork-refused", prints: ["grouped-sdk-fork-refused PASS"], fault: "KANDELO_TEST_FORK_WORKER_START_FAILURE" },
   // One child after another, each in the room that the last one had.
@@ -174,6 +176,19 @@ export async function reaped(machine: { readFileFromVfs(path: string): Promise<U
     if (Date.now() > deadline) return false;
     await new Promise((resolve) => setTimeout(resolve, 5));
   }
+}
+
+/** Destroys `machine`. Resolves to whether the Workers of its programs ended by
+ * themselves, before the host had to end them. */
+export async function endsByItself(machine: {
+  subscribeDestroyProgress(hear: (event: DestroyProgressEvent) => void): () => void;
+  destroy(): Promise<void>;
+}): Promise<boolean> {
+  let last: DestroyProgressEvent | undefined;
+  machine.subscribeDestroyProgress((event) => { last = event; });
+  await machine.destroy();
+  // A machine without programs reports nothing.
+  return last === undefined || (last.phase === "draining" && last.completed === last.total);
 }
 
 /** The groups that are left once `done` accepts them. A program's place goes
