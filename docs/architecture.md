@@ -3668,11 +3668,19 @@ including inherited and queued `SCM_RIGHTS` references. Last I/O-endpoint
 release discards the volatile data and frees the buffer/credit even if names
 or path-only references retain the inode. Logical pipe capacity remains
 64 KiB, and neither open buffers nor this memory quota count as filesystem
-blocks or OPFS storage. Anonymous pipes and TCP stream rings admit their
-backing before publication. Unix stream pairs start with empty rings and
-admit backing as writes need it, up to the same 64 KiB logical capacity in
-each direction. Growth preserves queued bytes and descriptor barriers, and
-read shutdown or final reader close releases the direction's backing.
+blocks or OPFS storage. Anonymous pipes admit their backing before
+publication. Stream socket rings, Unix and TCP, within the machine or to and
+from outside it, start empty and admit backing as writes need it, from
+4 KiB up to the direction's logical capacity. A connection to or from
+outside the machine keeps a fixed 64 KiB. Within the machine the capacity
+is the writer's `SO_SNDBUF` plus the reader's `SO_RCVBUF`, kept on the pipe
+because the two sockets may belong to different processes:
+128 KiB + 128 KiB by default for TCP, 32 KiB + 32 KiB (the old 64 KiB) for
+Unix streams. `setsockopt` on a connected socket resizes its pipes in
+place; a capacity below the queued bytes only stops writes until the reader
+drains, and more room wakes blocked writers. Growth preserves queued bytes
+and descriptor barriers, and read shutdown or final reader close releases
+the direction's backing. A refused growth fails that write with `ENOMEM`.
 Pipe arena capacity retains I/O credits while slots are free. Arena and
 ring growth admit old and new backing together. Contiguous pair allocation
 prepares both slots before publishing either pipe, and descriptor
@@ -5162,8 +5170,8 @@ the POSIX poll policy described above.
 AF_INET and AF_INET6 receive queues are currently bounded at 128 datagrams per
 socket. Once that fixed internal queue is full, a newly arriving UDP datagram
 is dropped and the already-queued datagrams retain their order. `SO_RCVBUF`
-requests are stored but do not size this queue; `getsockopt` continues to report
-the fixed default capacity. AF_UNIX datagrams use the same bounded storage but
+requests are validated and stored but do not size this queue; `getsockopt`
+continues to report the fixed default capacity for datagram sockets. AF_UNIX datagrams use the same bounded storage but
 are reliable: a full receive queue makes the send enter the host's blocking
 retry path, or returns `EAGAIN` immediately for an `O_NONBLOCK` or
 `MSG_DONTWAIT` send, without discarding queued messages. Queue-capacity,
