@@ -729,7 +729,8 @@
   color: var(--k-ok-ink);
 }
 
-.kdock-status-text[data-status="booting"] {
+.kdock-status-text[data-status="booting"],
+.kdock-status-text[data-status="files-only"] {
   color: var(--k-warn-ink);
 }
 

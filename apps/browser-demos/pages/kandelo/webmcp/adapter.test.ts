@@ -31,6 +31,7 @@ async function mounted() {
   let status: MachineStatus = "running";
   const host = {
     getStatus: () => status,
+    getProgramsOfOtherVersion: () => false,
     subscribeStatus: () => () => {},
     subscribeDmesg: () => () => {},
     dmesgHistory: () => [],
