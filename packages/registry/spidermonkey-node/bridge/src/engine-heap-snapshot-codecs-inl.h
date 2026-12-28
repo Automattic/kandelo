@@ -64,23 +64,29 @@ namespace unibrow=heap_unicode;
 #include "kandelo-node/engine-heap-allocation-codecs-inl.h"
 namespace v8 {
 namespace {
-std::shared_ptr<internal::HeapSnapshot> RetainNativeHeapSnapshot(const HeapSnapshot* input){
-  auto* snapshot=reinterpret_cast<const internal::HeapSnapshot*>(input);
-  auto owner=snapshot->owner.lock();CHECK(owner);owner->AssertLive();
-  auto found=std::find_if(owner->snapshots_.begin(),owner->snapshots_.end(),
-      [snapshot](const auto& candidate){return candidate.get()==snapshot;});
-  CHECK(found!=owner->snapshots_.end());return *found;
+std::shared_ptr<internal::HeapSnapshot> RetainNativeHeapSnapshot(const HeapSnapshot* input,bool release=false){
+  auto& registry=internal::NativeHeapSnapshotRegistry::Get();std::lock_guard lock(registry.mutex);
+  auto found=registry.live.find(reinterpret_cast<const internal::HeapSnapshot*>(input));
+  CHECK(found!=registry.live.end());auto snapshot=found->second;
+  if(release)registry.live.erase(found);
+  return snapshot;
 }
 }
 void HeapSnapshot::Delete(){
-  auto snapshot=RetainNativeHeapSnapshot(this);auto owner=snapshot->owner.lock();CHECK(owner);
-  auto& snapshots=owner->snapshots_;
-  snapshots.erase(std::find(snapshots.begin(),snapshots.end(),snapshot));
-  if(snapshots.empty()&&!owner->trackingHeapObjects&&!owner->takingSnapshot&&
-      (!owner->allocations||!owner->allocations->sampling)){
-    owner->identities.clear();owner->identityIndex.clear();owner->identityIndexDirty=false;
-    owner->nativeIdentities.clear();
+  auto snapshot=RetainNativeHeapSnapshot(this,true);
+  // Another thread, such as a worker's parent, only releases the data; the
+  // owner's identity bookkeeping is left to the owner's own thread.
+  if(snapshot->thread!=std::this_thread::get_id())return;
+  auto owner=snapshot->owner.lock();if(!owner||owner->closed)return;owner->AssertLive();
+  if(owner->trackingHeapObjects||owner->takingSnapshot||(owner->allocations&&owner->allocations->sampling))return;
+  auto& registry=internal::NativeHeapSnapshotRegistry::Get();
+  {
+    std::lock_guard lock(registry.mutex);
+    for(const auto& [key,other]:registry.live)
+      if(!other->owner.owner_before(snapshot->owner)&&!snapshot->owner.owner_before(other->owner))return;
   }
+  owner->identities.clear();owner->identityIndex.clear();owner->identityIndexDirty=false;
+  owner->nativeIdentities.clear();
 }
 void HeapSnapshot::Serialize(OutputStream* stream,SerializationFormat format)const{
   CHECK(stream&&stream->GetChunkSize()>0&&format==kJSON);
@@ -88,8 +94,8 @@ void HeapSnapshot::Serialize(OutputStream* stream,SerializationFormat format)con
   try{
     internal::HeapSnapshotJSONSerializer serializer(snapshot.get());serializer.Serialize(stream);
   }catch(const std::bad_alloc&){
-    auto owner=snapshot->owner.lock();CHECK(owner);
-    bridge::FatalOutOfMemory(owner->isolate,"Heap snapshot serialization",false);
+    // The serializing thread's engine, which need not be the snapshot's owner.
+    bridge::FatalOutOfMemory(Isolate::GetCurrent(),"Heap snapshot serialization",false);
   }
 }
 }
