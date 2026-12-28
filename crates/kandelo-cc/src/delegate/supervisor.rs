@@ -855,6 +855,21 @@ fn serve_guest(
     }
 }
 
+/// The native tool's arguments, and the response file that holds them when
+/// there are many; it is removed when dropped.
+///
+/// WHY: the plan's arguments no longer have the guest's response files, whose
+/// paths were translated. A large link can have more arguments than the build
+/// machine accepts for one program: rustc's compiler library has 44,000, in
+/// 3 MB, and Linux accepts 2 MB by default. Only the service's private
+/// directory is sure to be readable in the tool's sandbox.
+fn native_args(config: &Config, args: &[String]) -> Result<(Vec<String>, Option<crate::driver::TempDir>), String> {
+    match &config.tmpdir {
+        Some(tmpdir) => crate::driver::compiler_command_args_in(Path::new(tmpdir), args),
+        None => Ok((args.to_vec(), None)),
+    }
+}
+
 fn run(config: &Config, mut input: File, out: GuestOut, report: &mut File) -> Result<(), String> {
     let mut request = Request::default();
     let open = match read_frame(&mut input) {
@@ -967,11 +982,18 @@ fn run(config: &Config, mut input: File, out: GuestOut, report: &mut File) -> Re
         None if plan.reads_stdin => (None, Stdio::piped()),
         None => (None, Stdio::null()),
     };
+    let (args, _response_file) = match native_args(config, &plan.args) {
+        Ok(args) => args,
+        Err(error) => {
+            let _ = writeln!(stderr, "{}: cannot run the SDK driver: {error}", request.name);
+            return finish(report, &out, &request, Outcome::Status(127));
+        }
+    };
     let mut command = sandbox::command(&confinement, &program);
     apply_limits(&mut command, &request);
     start_session(&mut command, controlling_terminal);
     command
-        .args(&plan.args)
+        .args(&args)
         .current_dir(&plan.host_cwd)
         .env_clear()
         .envs(env)
@@ -1353,6 +1375,28 @@ mod tests {
         let config = Config { glue_cache: None, ..dirs.config(&[&operator_cache]) };
         let env = tool_environment(&config, &request, &plan, &map);
         assert!(!env.iter().any(|(key, _)| key == GLUE_CACHE_ENV), "{env:?}");
+    }
+
+    #[test]
+    fn a_long_command_reaches_the_tool_in_a_response_file() {
+        let dirs = ServiceDirs::new("long-command");
+        let config = dirs.config(&[]);
+        let short = vec!["-c".to_string(), "a file.c".into()];
+        let (args, file) = native_args(&config, &short).unwrap();
+        assert_eq!(args, short);
+        assert!(file.is_none());
+
+        // More than any system accepts for one program.
+        let long: Vec<String> =
+            (0..100_000).map(|n| format!("-Wl,--export=a \"quoted\" \\ name{n:040}")).collect();
+        let (args, file) = native_args(&config, &long).unwrap();
+        let [arg] = args.as_slice() else { panic!("{} arguments", args.len()) };
+        let path = arg.strip_prefix('@').unwrap();
+        assert!(path.starts_with(&dirs.path("tmp")), "{path}");
+        let contents = std::fs::read_to_string(path).unwrap();
+        assert_eq!(crate::flags::tokenize_gnu_response_file(&contents), long);
+        drop(file);
+        assert!(!Path::new(path).exists());
     }
 
     #[test]

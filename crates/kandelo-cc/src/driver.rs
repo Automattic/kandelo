@@ -1254,7 +1254,10 @@ pub struct TempDir(PathBuf);
 
 impl TempDir {
     pub fn new(prefix: &str) -> Result<TempDir> {
-        let base = std::env::temp_dir();
+        TempDir::new_in(&std::env::temp_dir(), prefix)
+    }
+
+    pub fn new_in(base: &Path, prefix: &str) -> Result<TempDir> {
         let seed = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
@@ -1296,10 +1299,18 @@ impl Drop for TempDir {
 /// Keep long normalized compiler invocations below host argv limits. LLVM's
 /// GNU response syntax quotes each argument, preserving ordering and escapes.
 fn compiler_command_args(args: &[String]) -> Result<(Vec<String>, Option<TempDir>)> {
+    compiler_command_args_in(&std::env::temp_dir(), args)
+}
+
+/// `compiler_command_args`, with the response file in a directory in `base`.
+pub fn compiler_command_args_in(
+    base: &Path,
+    args: &[String],
+) -> Result<(Vec<String>, Option<TempDir>)> {
     if args.iter().map(|arg| arg.len() + 1).sum::<usize>() < 16 * 1024 {
         return Ok((args.to_vec(), None));
     }
-    let directory = TempDir::new("kandelo-compiler-args-")?;
+    let directory = TempDir::new_in(base, "kandelo-compiler-args-")?;
     let path = directory.path().join("command.rsp");
     let contents = args
         .iter()
