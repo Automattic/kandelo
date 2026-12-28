@@ -1,0 +1,1 @@
+**Programs with very large functions can fork.** Preparing a program for `fork()` failed with "sink interpretation exceeds frame-slot budget" when a function kept more than 4,096 values in stack memory, as the second stage of the Zig compiler does. The tool now treats the values beyond that limit as unknown.

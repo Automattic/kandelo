@@ -327,7 +327,9 @@ Fixed regression fixtures check results and original call coordinates. Unsupport
 operators are explicit and cannot prove a boundary. Default limits are
 4,294,967,295 abstract state values, one trillion work units, 16,384 nested control
 regions, 4,096 frame slots and 1,048,576 memberships in distinct retained
-call-target sets per body. Equal sorted sets share storage across call sites;
+call-target sets per body. Slots beyond the frame limit are not tracked: a load
+from one is an unknown value, which is always safe. Exceeding another limit
+stops the transform. Equal sorted sets share storage across call sites;
 each site's union remains independent when later interpretation adds targets.
 Superseded sets are released when no site uses them.
 The metadata program reuses frozen table and reference membership groups
