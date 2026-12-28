@@ -18,8 +18,10 @@
 # - MarkLive.cpp, Config.h, Driver.cpp, Options.td: add
 #   --kandelo-threads-for-plugins, which the SDK driver passes for an
 #   executable linked with -pthread. With it or --kandelo-fork-for-plugins,
-#   and a live module mapper, keep libc's functions that start and end
-#   threads, which libc.so does not have.
+#   or when a library the program is linked against calls dlopen, and a live
+#   module mapper, keep libc's functions that start and end threads, which
+#   libc.so does not have. Without the last case, programs linked against
+#   sdl2-compat could not start: it opens SDL 3, which starts threads.
 # - SyntheticSections.cpp, Writer.cpp: give exported functions fixed table
 #   slots and write the dynamic symbol index libc reads in guest memory.
 # - Options.td, Config.h, Driver.cpp, Writer.cpp: add
@@ -568,7 +570,7 @@
    ctx.arg.shlibSigCheck = !args.hasArg(OPT_no_shlib_sigcheck);
    ctx.arg.stripAll = args.hasArg(OPT_strip_all);
    ctx.arg.stripDebug = args.hasArg(OPT_strip_debug);
-@@ -845,6 +1009,574 @@ static Symbol *handleUndefined(StringRef name, const char *option) {
+@@ -845,6 +1009,579 @@ static Symbol *handleUndefined(StringRef name, const char *option) {
    return sym;
  }
  
@@ -1116,6 +1118,11 @@
 +    bool complete = llvm::all_of(
 +        info.Needed, [&](StringRef name) { return linked.contains(name); });
 +    auto require = [&](StringRef name, bool weak) {
++      // What this library opens may start threads, as SDL 3 does, which
++      // sdl2-compat opens. The program was linked without -ldl or -pthread,
++      // because elsewhere only the library needs them.
++      if (name == "dlopen")
++        ctx.arg.kandeloThreadsForPlugins = true;
 +      if (indirectlyDefined.contains(name))
 +        if (Symbol *sym = symtab->find(name);
 +            !sym || !sym->isDefined() || sym->isShared())
@@ -1143,7 +1150,7 @@
  static void handleLibcall(StringRef name) {
    Symbol *sym = symtab->find(name);
    if (sym && sym->isLazy() && isa<BitcodeFile>(sym->getFile())) {
-@@ -1283,7 +2015,8 @@ static void splitSections() {
+@@ -1283,7 +2020,8 @@ static void splitSections() {
  
  static bool isKnownZFlag(StringRef s) {
    // For now, we only support a very limited set of -z flags
@@ -1153,20 +1160,19 @@
  }
  
  // Report a warning for an unknown -z option.
-@@ -1395,6 +2128,20 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
+@@ -1395,6 +2133,19 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
    for (auto *arg : args.filtered(OPT_undefined))
      handleUndefined(arg->getValue(), "<internal>");
  
-+  // MarkLive keeps these only in a program that can load modules.
-+  if (!ctx.arg.shared && ctx.arg.kandeloThreadsForPlugins)
-+    for (StringRef name : kandeloThreadFunctions)
-+      handleUndefined(name, "<plugins>");
-+
 +  std::vector<SharedFile *> dropped = dropUnneededLibraries();
 +  orderUnrecordedLibraries();
 +  linkKandeloLibraries(dropped);
 +  if (errorCount())
 +    return;
++  // MarkLive keeps these only in a program that can load modules.
++  if (!ctx.arg.shared && ctx.arg.kandeloThreadsForPlugins)
++    for (StringRef name : kandeloThreadFunctions)
++      handleUndefined(name, "<plugins>");
 +  if (!ctx.arg.shared && findKandeloModuleMap() && usesFork())
 +    for (StringRef name : kandeloForkFunctions)
 +      handleUndefined(name, "<plugins>");
@@ -1174,7 +1180,7 @@
    // Handle the `--export <sym>` options
    // This works like --undefined but also exports the symbol if its found
    for (auto &iter : ctx.arg.exportedSymbols)
-@@ -1503,6 +2250,8 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
+@@ -1503,6 +2254,8 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
      symtab->handleWeakUndefines();
    }
  
@@ -1183,7 +1189,7 @@
    if (entrySym)
      entrySym->setHidden(false);
  
-@@ -1519,6 +2268,16 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
+@@ -1519,6 +2272,16 @@ void LinkerDriver::linkerMain(ArrayRef<const char *> argsArr) {
    // Do size optimizations: garbage collection
    markLive();
  

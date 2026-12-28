@@ -13,6 +13,11 @@
 static void *nothing(void *argument) { return argument; }
 #endif
 
+#ifdef OPENER
+void *open_library(const char *path);
+#define dlopen(path, mode) open_library(path)
+#endif
+
 static int say(const char *text)
 {
     write(2, text, strlen(text));

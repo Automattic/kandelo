@@ -41,6 +41,9 @@ describe("a library that needs libc functions the program lacks", () => {
       "/usr/bin/host-threads": build("host-threads", "host.c", "-DTHREADS"),
       "/usr/bin/host-pthread": build("host-pthread", "host.c", "-pthread"),
       "/usr/bin/host-ldl": build("host-ldl", "host.c", "-ldl"),
+      // Linked against a library that opens others, and without -pthread or -ldl.
+      "/usr/lib/libopener.so": build("libopener.so", "opener.c", "-shared", "-fPIC"),
+      "/usr/bin/host-opener": build("host-opener", "host.c", "-DOPENER", `-L${directory}`, "-lopener"),
       "/usr/bin/host-forks": build("host-forks", "host.c", "-DFORKS"),
       "/usr/lib/library.so": build("library.so", "library.c", "-shared", "-fPIC"),
       "/usr/lib/library-forks.so": build("library-forks.so", "library.c", "-DFORKS", "-shared", "-fPIC"),
@@ -62,9 +65,9 @@ describe("a library that needs libc functions the program lacks", () => {
     });
   });
 
-  it("can start threads in a program linked with -pthread or -ldl", { timeout: 30_000 }, async () => {
+  it("can start threads in a program linked with -pthread, -ldl or a library that opens libraries", { timeout: 30_000 }, async () => {
     machine = await SharedLibraryMachine.boot({ ...files, [libcPath]: libc });
-    for (const program of ["host-pthread", "host-ldl"])
+    for (const program of ["host-pthread", "host-ldl", "host-opener"])
       expect(await machine.run(`/usr/bin/${program}`, ["host", "/usr/lib/library-threads.so"]), program).toEqual({
         exitCode: 0, stdout: output("thread 5 7\n"), stderr: "symbol not found: no_such_function\n",
       });

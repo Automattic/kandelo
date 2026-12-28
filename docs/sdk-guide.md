@@ -721,8 +721,8 @@ file with variables is wholly in the program or wholly in libc.so. This adds
 about 5 KB, compressed, to a program that can load libraries.
 
 - A library that starts threads needs a program that does, or that is linked
-  with `-pthread` or `-ldl`. Otherwise `dlopen()` fails with an error that
-  names `pthread_create`.
+  with `-pthread`, `-ldl` or a library that calls `dlopen()`. Otherwise
+  `dlopen()` fails with an error that names `pthread_create`.
 - A library that forks needs a program that calls `fork()`, or that is linked
   with `-ldl`. This also holds for `vfork()`, `_Fork()`, `forkpty()`,
   `daemon()` and `wordexp()`: the linker keeps them all in a program that has
@@ -800,7 +800,8 @@ gets no barriers and keeps its indirect calls at full speed.
 A program can start threads for its plugins although it starts none
 itself: linking with `-pthread` or `-ldl` keeps thread support in a
 program that calls `dlopen`. `--kandelo-thread-slots=0` cancels that for
-`-pthread`.
+`-pthread`. A program linked against a library that calls `dlopen` keeps it
+without a flag, because on other systems only that library needs `-ldl`.
 
 Without `fork` no function is made resumable, and the program loads
 instrumented and uninstrumented plugins alike. It refuses a plugin that
