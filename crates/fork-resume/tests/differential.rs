@@ -1145,6 +1145,47 @@ fn the_generator_reads_only_what_it_uses() -> Result<()> {
     Ok(())
 }
 
+/// The generator finds a program's own sections by the start of each
+/// section, wherever they are, and refuses a program that lacks one or has
+/// one twice.
+#[test]
+fn a_programs_own_sections_are_found_without_reading_the_rest() -> Result<()> {
+    let bytes = instrument(&wat::parse_str(LOOP_FIXTURE)?)?;
+    let (map, _) = layout(&bytes, abi::WPK_FORK_RESUME_MAP_SECTION)?;
+    let custom = |name: &str, contents: &[u8]| {
+        let mut module = wasm_encoder::Module::new();
+        module.section(&wasm_encoder::CustomSection {
+            name: name.into(),
+            data: contents.into(),
+        });
+        module.finish()[8..].to_vec()
+    };
+    // Sections with a long name and with long contents come before them.
+    let mut padded = bytes[..8].to_vec();
+    padded.extend(custom(&"n".repeat(1000), &[]));
+    padded.extend(custom("padding", &vec![0; 1 << 20]));
+    padded.extend(&bytes[8..]);
+    for program in [&bytes, &padded] {
+        let source = Recording {
+            bytes: program,
+            reads: Default::default(),
+        };
+        let sections = fork_resume::Sections::find(&source).map_err(Error::from_anyhow)?;
+        ensure!(sections.map_length() == map.len(), "the resume map has another length");
+        let read: usize = source.reads.take().iter().map(|read| read.len()).sum();
+        ensure!(read < 4096, "finding the sections read {read} bytes");
+    }
+    let refused = |bytes: &[u8]| match fork_resume::Sections::find(bytes) {
+        Ok(_) => String::new(),
+        Err(error) => format!("{error:#}"),
+    };
+    let twice = [&bytes[..], &custom(abi::WPK_FORK_RESUME_MAP_SECTION, map)].concat();
+    ensure!(refused(&twice).contains("duplicate"), "accepted two resume maps: {}", refused(&twice));
+    ensure!(refused(&bytes[..8]).contains("has no"), "accepted a program without a resume map");
+    ensure!(refused(&bytes[..bytes.len() - 1]).contains("past the end"), "accepted a cut program");
+    Ok(())
+}
+
 /// A resume map written for other code is refused rather than generating
 /// from the wrong bytes: here every body starts one `nop` later than the
 /// map says.

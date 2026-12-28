@@ -873,15 +873,18 @@ pub mod abi {
     /// whose generated modules import
     /// `WPK_FORK_RESUME_GENERATED_HOST_TAG_IMPORT`. Version 7 loads a program
     /// under a number the host chooses, and unloads it
-    /// (`WPK_FORK_RESUME_MODULE_EXPORT_UNLOAD`).
-    pub const WPK_FORK_RESUME_MODULE_VERSION: u32 = 7;
+    /// (`WPK_FORK_RESUME_MODULE_EXPORT_UNLOAD`). Version 8 finds the
+    /// program's custom sections itself; the host asks only for the resume
+    /// map's length (`WPK_FORK_RESUME_MODULE_EXPORT_MAP_LENGTH`), to size
+    /// the memory.
+    pub const WPK_FORK_RESUME_MODULE_VERSION: u32 = 8;
     pub const WPK_FORK_RESUME_MODULE_MEMORY_MODULE: &str = "env";
     pub const WPK_FORK_RESUME_MODULE_MEMORY_NAME: &str = "memory";
     pub const WPK_FORK_RESUME_MODULE_IMPORT_READ: &str = "fr_read";
     pub const WPK_FORK_RESUME_MODULE_INITIAL_PAGES: u64 = 32;
     pub const WPK_FORK_RESUME_MODULE_MAX_PAGES: u64 = 8192;
     pub const WPK_FORK_RESUME_MODULE_EXPORT_VERSION: &str = "fr_version";
-    pub const WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS: &str = "fr_sections";
+    pub const WPK_FORK_RESUME_MODULE_EXPORT_MAP_LENGTH: &str = "fr_map_length";
     pub const WPK_FORK_RESUME_MODULE_EXPORT_LOAD: &str = "fr_load";
     pub const WPK_FORK_RESUME_MODULE_EXPORT_UNLOAD: &str = "fr_unload";
     pub const WPK_FORK_RESUME_MODULE_EXPORT_STACK: &str = "fr_stack";
@@ -894,7 +897,7 @@ pub mod abi {
     /// Every export with its parameter and result counts; all are i32.
     pub const WPK_FORK_RESUME_MODULE_EXPORTS: [(&str, usize, usize); 11] = [
         (WPK_FORK_RESUME_MODULE_EXPORT_VERSION, 0, 1),
-        (WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS, 3, 1),
+        (WPK_FORK_RESUME_MODULE_EXPORT_MAP_LENGTH, 2, 1),
         (WPK_FORK_RESUME_MODULE_EXPORT_LOAD, 2, 1),
         (WPK_FORK_RESUME_MODULE_EXPORT_UNLOAD, 1, 0),
         (WPK_FORK_RESUME_MODULE_EXPORT_STACK, 1, 1),

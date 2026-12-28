@@ -24,8 +24,7 @@ export const FORK_RESUME_GENERATOR_BASE_BYTES = 64 * 1024 * 1024;
  * (`declaredMachineReservationBytes`).
  *
  * The generator keeps the encoded map, a small index of it and each
- * function's type, and indexing briefly holds a second copy of the map: 4
- * bytes per map byte. The rest covers generating, whose working set grows
+ * function's type: up to 4 bytes per map byte. The rest covers generating, whose working set grows
  * with the largest function body on the stack, measured at 100 to 190 bytes
  * per body byte (peaks of 8.8 MB for bash and 31.5 MB for an 11 MB CPython
  * build over every site), so 64 MiB covers bodies up to about 300 KB, the

@@ -158,7 +158,7 @@ describe("fork resume generator Worker", () => {
     try {
       const plain = { key: "plain", bytes: EMPTY_MODULE };
       expect(() => client(service).generate({ programs: [plain], sites: [{ program: 0, ordinal: 0, call: 0 }] }, "test"))
-        .toThrow(/resume_map sections, expected one/);
+        .toThrow(/rejected program plain: program has no .*resume_map section/);
     } finally {
       service.terminate();
     }
@@ -203,7 +203,7 @@ describe("fork resume generator memory", () => {
     let maximum = 0;
     for (let index = 0; index < 4000; index++) {
       const key = `program-${index}`;
-      programs.add({ ...program, key }, "test");
+      programs.add({ ...program, key });
       const bytes = programs.generate([key], [{ program: 0, ordinal: 0, call: 0 }], "test");
       first ??= bytes;
       if (!Buffer.from(bytes).equals(Buffer.from(first))) throw new Error(`program ${index} differs`);
@@ -225,7 +225,7 @@ describe("fork resume generator memory", () => {
     }
     const programs = new ForkResumeGenerator(generator);
     const generate = (...keys: string[]) => {
-      for (const key of keys) programs.add({ key, bytes: large }, "test");
+      for (const key of keys) programs.add({ key, bytes: large });
       programs.generate(keys, keys.map((_, index) => ({ program: index, ordinal: 0, call: 0 })), "test");
     };
     generate("one");
