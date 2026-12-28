@@ -12,7 +12,7 @@ on:
       - "towncrier.toml"
       - "cliff.toml"
       - "scripts/changelog*"
-      - "scripts/dev-shell.sh"
+      - "scripts/dev-shell*.sh"
       - "tests/changelog/**"
       - "flake.nix"
       - "flake.lock"

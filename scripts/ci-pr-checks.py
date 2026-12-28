@@ -28,6 +28,7 @@ CHANGELOG_TOOL_PATHS = {
     "scripts/changelog",
     "scripts/changelog-tool",
     "scripts/ci-pr-check.sh",
+    "scripts/dev-shell-run.sh",
     "scripts/dev-shell.sh",
     "towncrier.toml",
 }
@@ -59,7 +60,7 @@ CHECK_RUNNERS = {"sdk-sandbox-macos": "macos-15"}
 SDK_SANDBOX_PREFIXES = ("crates/kandelo-cc/", "sdk/src/plugin/", ".github/actions/setup-nix/")
 SDK_SANDBOX_PATHS = {
     "flake.lock", "flake.nix", "rust-toolchain.toml",
-    "scripts/ci-pr-check.sh", "scripts/dev-shell.sh",
+    "scripts/ci-pr-check.sh", "scripts/dev-shell.sh", "scripts/dev-shell-run.sh",
     ".github/workflows/targeted-pr-checks.yml",
 }
 # The Vitest evidence-class registry must list exactly the files Vitest
