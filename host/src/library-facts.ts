@@ -133,18 +133,11 @@ export function decodeLibraryFacts(text: Uint8Array): LibraryFacts {
   };
 }
 
-/**
- * Answer what a library's module imports and exports from its facts.
- *
- * WHY a function of its own: the closure lives as long as the module, and an
- * engine keeps everything the scope it was made in shares with other closures.
- * Made in the loader, it kept the program's exports. On WebKit a Worker ends
- * only once its instances are collected (wasm-instance-retention.ts), so none
- * that loaded a library ever ended, and `fork` failed with ENOMEM after about
- * thirty of them.
- */
+const asDecoded = (facts: LibraryFacts): LibraryFacts => facts;
+
+/** Answer what a library's module imports and exports from its facts. */
 export function registerLibraryReflection(module: WebAssembly.Module, facts: LibraryFacts): void {
-  registerDecodedWasmModuleReflection(module, () => facts);
+  registerDecodedWasmModuleReflection(module, facts, asDecoded);
 }
 
 /** Why a program with this role cannot load the library, by the reader's

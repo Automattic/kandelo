@@ -1,4 +1,4 @@
-import { askForLibrary, decodeLibraryFacts, registerLibraryReflection, type LibraryFacts } from "./library-facts";
+import { askForLibrary, decodeLibraryFacts, type LibraryFacts } from "./library-facts";
 import { processMetadataBytes, type ProcessMetadataEntry } from "./process-metadata-entry";
 import { privateProgramBytes, releaseBytes, type ProgramBytes } from "./program-bytes";
 import { ProcessImportFailures } from "./process-import-failure";
@@ -43,13 +43,7 @@ import {
   type LoadedSharedLibrary,
 } from "./dylink";
 import {
-  createLibraryImage,
-  installCompiledImage,
-  installLibraryImages,
-  libraryImageByVersion,
-  libraryImageOf,
-  registerLibraryImageReflection,
-  type LibraryImage,
+  createLibraryImage, installCompiledImage, installLibraryImages, libraryImageByVersion, libraryImageOf, type LibraryImage,
 } from "./library-image";
 import {
   DylinkForkArchive,
@@ -237,12 +231,7 @@ import { WorkerChannelIPC, type GroupedWorkerWait32 } from "./worker-channel-ipc
 import { ProcessAtomicI32, ProcessAtomicU64 } from "./process-atomic-word";
 import { captureProcessRead, processDataView, processMemoryByteLength, readProcessBytes, writeProcessBytes, checkProcessWriteRange,
   type ProcessMemorySource, type ProcessDataView } from "./process-memory-views";
-import {
-  ForkImportedGlobalCapture,
-  ForkImportedGlobalPlanner,
-  type ForkWasmImports,
-  type PreparedForkParentActivation,
-} from "./fork-imported-globals";
+import { ForkModuleImports, type ForkWasmImports, type PreparedForkImports } from "./fork-module-imports";
 import {
   checkedWasmGuestPointerOffset,
   type WasmGuestPointer,
@@ -1004,15 +993,10 @@ interface ProcessDylinkActivationOwnerOptions {
   readonly registry: ForkActivationRegistry;
   readonly core: ForkCore;
   readonly exceptionBroker: ForkExceptionBroker;
-  readonly importedStateCapture?: ForkImportedGlobalCapture;
+  readonly moduleImports: ForkModuleImports;
   readonly tableReplication?: ForkActivationTableReplication;
-  /**
-   * The child planner needs the copied dlopen archive, while the archive
-   * reader needs the activation owner installed first. Resolve it lazily at
-   * the actual side-module instantiation boundary to break that construction
-   * cycle without permitting a side activation to instantiate unplanned.
-   */
-  readonly importedStatePlanner?: () => ForkImportedGlobalPlanner | null;
+  /** Whether modules get their parent's globals and tables: a child that is starting. */
+  readonly restoresImports?: () => boolean;
   readonly isForkChild: boolean;
   /** See `DylinkForkActivationOwner.role`. */
   readonly role: LibraryRole;
@@ -1130,8 +1114,7 @@ function createProcessDylinkActivationOwner(
     activationExtensions: [FORK_RESUME_MODULE, CONTINUATION_LIBRARY_MODULE],
     prepare(request) {
       const replaying = request.replayActivationId !== undefined;
-      const childPlanner = options.isForkChild ? options.importedStatePlanner?.() ?? null : null;
-      const restoreSnapshot = childPlanner !== null;
+      const restoreSnapshot = options.restoresImports?.() ?? false;
       if (restoreSnapshot && !replaying) {
         throw new Error(
           `${request.name}: fresh-child replay is missing its activation id`,
@@ -1153,9 +1136,7 @@ function createProcessDylinkActivationOwner(
       let registered = false;
       let released = false;
       let exceptionProvider: ForkActivationExceptionProvider | null = null;
-      let importedStatePreparation: PreparedForkParentActivation | null = null;
-      let importedStateRegistered = false;
-      let importsWrapped = false;
+      let preparedImports: PreparedForkImports | null = null;
       const { resumesOnDemand } = request;
       const forkModule = forkCoreModule(
         request.module, resumesOnDemand, options.ptrWidth, `${options.label}: ${request.name}`,
@@ -1231,20 +1212,7 @@ function createProcessDylinkActivationOwner(
         // Only a fork child has a capture-time snapshot. Every other Worker
         // shares the live process and rebuilds GOT cells deterministically.
         replayImportState: restoreSnapshot ? "saved" : "resolved",
-        savedMutableGlobalImport(moduleName, importName) {
-          if (!childPlanner) return undefined;
-          if (!importsWrapped) {
-            throw new Error(
-              `${request.name}: activation ${activationId} requested saved `
-              + "import state before wrapping its final imports",
-            );
-          }
-          return childPlanner.savedMutableGlobalImport(
-            activationId,
-            moduleName,
-            importName,
-          );
-        },
+        savedMutableGlobalImport: (moduleName, importName) => options.moduleImports.savedValue(moduleName, importName),
         wrapImports: (imports) => {
           if (released || registered) {
             throw new Error(
@@ -1254,29 +1222,9 @@ function createProcessDylinkActivationOwner(
           }
           // The loader creates the instance again when the process's memory
           // grew meanwhile (instance-memory-size.ts). Only the last
-          // instantiation's reads count.
-          importedStatePreparation?.abort();
-          importedStatePreparation = null;
-          importsWrapped = true;
-          let resolvedImports = imports;
-          if (childPlanner) {
-            resolvedImports = childPlanner.importsForActivation(
-              activationId,
-              imports as unknown as ForkWasmImports,
-            ) as unknown as WebAssembly.Imports;
-          }
-          if (!options.importedStateCapture) return resolvedImports;
-          // WHY: a fresh child must become a parent-capable owner after replay.
-          // Plan the copied identities first, then observe the exact Global and
-          // Table objects WebAssembly binds so a later fork can publish fresh
-          // provenance instead of depending on its parent's records.
-          importedStatePreparation =
-            options.importedStateCapture.prepareActivation(
-              activationId,
-              request.module,
-              resolvedImports,
-            );
-          return importedStatePreparation.imports as unknown as WebAssembly.Imports;
+          // instantiation counts.
+          preparedImports = options.moduleImports.prepare(activationId, request.module, imports as unknown as ForkWasmImports);
+          return preparedImports.imports as unknown as WebAssembly.Imports;
         },
         register(instance) {
           if (released || registered || !prepared) {
@@ -1285,16 +1233,10 @@ function createProcessDylinkActivationOwner(
                 "cannot be registered in its current state",
             );
           }
-          if (options.importedStateCapture) {
-            if (!importedStatePreparation) {
-              throw new Error(
-                `${request.name}: activation ${activationId} did not wrap its final imports`,
-              );
-            }
-            importedStatePreparation.complete(instance);
-            importedStatePreparation = null;
-            importedStateRegistered = true;
+          if (!preparedImports) {
+            throw new Error(`${request.name}: activation ${activationId} did not wrap its final imports`);
           }
+          preparedImports.complete(instance);
           exceptionProvider = forkExceptionProviderFromInstance(instance, options.importFailures.trap);
           const registration = forkActivationRegistrationFromInstance({
             activationId,
@@ -1320,9 +1262,6 @@ function createProcessDylinkActivationOwner(
             resumeInstance = instance;
           }
           prepared = false;
-          if (childPlanner) {
-            childPlanner.registerInstance(activationId, instance);
-          }
           if (replaying && !restoreSnapshot) {
             const threadBootstrap =
               instance.exports[WPK_FORK_EXPORT_MODULE_THREAD_BOOTSTRAP];
@@ -1371,28 +1310,12 @@ function createProcessDylinkActivationOwner(
                 failure ??= error;
               }
             }
-            if (importedStateRegistered) {
-              try {
-                options.importedStateCapture!.unregisterActivation(
-                  activationId,
-                );
-              } catch (error) {
-                failure ??= error;
-              }
-            } else if (importedStatePreparation) {
-              try {
-                importedStatePreparation.abort();
-              } catch (error) {
-                failure ??= error;
-              }
-            }
+            options.moduleImports.remove(activationId);
           } finally {
             registered = false;
             prepared = false;
             exceptionProvider = null;
-            importedStatePreparation = null;
-            importedStateRegistered = false;
-            importsWrapped = false;
+            preparedImports = null;
           }
           if (failure !== undefined) throw failure;
         },
@@ -4067,12 +3990,9 @@ export async function centralizedWorkerMain(
         memory, ptrWidth, channelOffset, () => requireThreadKernel(directKernel), `pid=${pid}`,
       );
       const activationRegistry = new ForkActivationRegistry(`pid=${pid}: fork activations`, forkCore);
-      // Every process instance, including a freshly reconstructed child, owns
-      // the provenance manifest for any fork it may issue later.
-      const importedStateCapture = new ForkImportedGlobalCapture(
-        `pid=${pid}: imported activation state`,
-      );
-      let importedStatePlanner: ForkImportedGlobalPlanner | null = null;
+      const moduleImports = new ForkModuleImports(`pid=${pid}: imports`);
+      /** A child's modules get what its parent's had, until all of them exist. */
+      let restoresImports = Boolean(initData.isForkChild);
       let childDylinkState: DylinkForkState | null = null;
       let childDylinkReplayed = false;
       const processContinuation = new ForkProcessContinuationCoordinator(
@@ -4280,7 +4200,7 @@ export async function centralizedWorkerMain(
         // it is left.
         acquireCurrentProcessForkArchiveReader();
         try {
-          processContinuation.beginCapture(() => importedStateCapture?.appendTo(forkCore));
+          processContinuation.beginCapture(() => moduleImports.save(forkCore));
         } catch (error) {
           releaseProcessForkArchiveReader();
           if (error instanceof ContinuationAllocationError) return -error.errno;
@@ -4303,11 +4223,9 @@ export async function centralizedWorkerMain(
             registry: activationRegistry,
             core: forkCore,
             exceptionBroker,
-            importedStateCapture,
+            moduleImports,
             tableReplication: tableReplicationImports,
-            importedStatePlanner: initData.isForkChild
-              ? () => importedStatePlanner
-              : undefined,
+            restoresImports: () => restoresImports,
             isForkChild: Boolean(initData.isForkChild),
             invokeProcessFork: () => {
               const fork = processInstance?.exports.fork;
@@ -4399,51 +4317,7 @@ export async function centralizedWorkerMain(
         childDylinkState = dlopenSupport.readForkState();
         // A module's imports may need some of them before every module exists.
         forkCore.openReferences(childRecords, borrowedScratch);
-        const records = forkCore.records(childRecords);
-        const modules = new Map<number, WebAssembly.Module>([[0, module]]);
-        for (const library of childDylinkState.libraries) {
-          if (library.activationId === undefined) continue;
-          if (modules.has(library.activationId)) {
-            throw new Error(
-              `pid=${pid}: archived activation ${library.activationId} ` +
-                "is duplicated or aliases the main activation",
-            );
-          }
-          const image = libraryImageOf(library.moduleBytes);
-          const activationModule = image?.module ?? new WebAssembly.Module(
-            library.moduleBytes as unknown as BufferSource,
-          );
-          // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES]
-          // JavaScriptCore cannot reflect a module with an anyref table.
-          if (image) registerLibraryImageReflection(image);
-          else registerLibraryReflection(activationModule, libraryOf(library.moduleBytes, facts.loader));
-          modules.set(library.activationId, activationModule);
-        }
-        importedStatePlanner = new ForkImportedGlobalPlanner(
-          records,
-          modules,
-          activationRegistry.references,
-          `pid=${pid}: child imported activation state`,
-        );
-        const archivedOrder = [
-          0,
-          ...childDylinkState.libraries.flatMap(({ activationId }) =>
-            activationId === undefined ? [] : [activationId],
-          ),
-        ];
-        const plannedOrder = importedStatePlanner.instantiationOrder(archivedOrder);
-        if (
-          archivedOrder.length !== plannedOrder.length ||
-          archivedOrder.some(
-            (activationId, index) => activationId !== plannedOrder[index],
-          )
-        ) {
-          throw new Error(
-            `pid=${pid}: inherited activation import dependencies require order ` +
-              `${plannedOrder.join(",")}, but the replay archive provides ` +
-              archivedOrder.join(","),
-          );
-        }
+        moduleImports.openSaved(forkCore, childRecords, activationRegistry.references);
       }
       const forkEnvImports: Record<string, WebAssembly.ImportValue> = {
         ...processContinuation.continuationImports(0),
@@ -4523,47 +4397,22 @@ export async function centralizedWorkerMain(
         importObject,
       );
       const guardedMainImports = grouped ? grouped.imports(routedImportObject, channelOffset, importFailures) : routedImportObject;
-      // WHY: reconstruction supplies copied identities; capture wraps that
-      // resolved view so this child can safely become the parent of another
-      // fresh instance without retaining its parent's records.
       if (!beginProcessWorkerExecution(startupPermit)) {
         return;
       }
-      let mainImportedStatePreparation: PreparedForkParentActivation | undefined;
-      let instance: WebAssembly.Instance;
-      try {
-        // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE]
-        // A vfork child runs on its parent's memory, which the parent's
-        // other threads may grow meanwhile. Each prepared import object
-        // serves one instantiation, so a repeat prepares its own.
-        instance = await instantiateOnProcessMemoryAsync(physicalMemory, ptrWidth, () => {
-          mainImportedStatePreparation?.abort();
-          mainImportedStatePreparation = undefined;
-          const reconstructedMainImports = importedStatePlanner
-            ? importedStatePlanner.importsForActivation(
-                0,
-                guardedMainImports as unknown as ForkWasmImports,
-              )
-            : guardedMainImports;
-          mainImportedStatePreparation = importedStateCapture.prepareActivation(
-            0,
-            module,
-            reconstructedMainImports,
-          );
-          return WebAssembly.instantiate(
-            module,
-            mainImportedStatePreparation.imports as unknown as WebAssembly.Imports,
-          );
-        });
-        noteProcessMemoryInstance(instance);
-      } catch (error) {
-        mainImportedStatePreparation?.abort();
-        importedStatePlanner?.clear();
-        throw error;
-      }
+      let mainImports: PreparedForkImports | undefined;
+      // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE]
+      // A vfork child runs on its parent's memory, which the parent's
+      // other threads may grow meanwhile. Each prepared import object
+      // serves one instantiation, so a repeat prepares its own.
+      const instance = await instantiateOnProcessMemoryAsync(physicalMemory, ptrWidth, () => {
+        mainImports = moduleImports.prepare(0, module, guardedMainImports as unknown as ForkWasmImports);
+        return WebAssembly.instantiate(module, mainImports.imports as unknown as WebAssembly.Imports);
+      });
+      noteProcessMemoryInstance(instance);
       processInstance = instance;
       grouped?.bind(instance, initData.isForkChild ? 0 : 1);
-      mainImportedStatePreparation?.complete(instance);
+      mainImports!.complete(instance);
       mainExceptionProvider = forkExceptionProviderFromInstance(instance, importFailures.trap);
       const mainRegistration = forkActivationRegistrationFromInstance({
         activationId: 0,
@@ -4577,7 +4426,6 @@ export async function centralizedWorkerMain(
         mainForkModule,
         resumesOnDemand ? undefined : forkResumeSourceFromInstance(module, instance),
       );
-      importedStatePlanner?.registerInstance(0, instance);
       if (!initData.isForkChild) {
         try {
           // Registration harvests static roots before bootstrap consumes the
@@ -4624,17 +4472,12 @@ export async function centralizedWorkerMain(
             }`,
           );
         }
-        if (!importedStatePlanner) {
-          throw new Error(
-            `pid=${pid}: fork child lost its pre-instantiation reference plan`,
-          );
-        }
         processContinuation.attachChild({
           stack: inheritedLaunchRoot,
           own: borrowedPrefix,
         });
-        importedStatePlanner.clear();
-        importedStatePlanner = null;
+        restoresImports = false;
+        moduleImports.closeSaved();
         forkResult = 0;
         // The records restored each instance's __tls_base as the forking
         // thread had it; a vfork child borrows the parent's blocks and
@@ -5590,11 +5433,7 @@ export async function centralizedThreadWorkerMain(
     const threadActivationRegistry = hasForkInstrumentation
       ? new ForkActivationRegistry(`pid=${pid} tid=${tid}: fork activations`, threadForkCore)
       : null;
-    const threadImportedStateCapture = threadActivationRegistry
-      ? new ForkImportedGlobalCapture(
-          `pid=${pid} tid=${tid}: imported activation state`,
-        )
-      : null;
+    const threadModuleImports = new ForkModuleImports(`pid=${pid} tid=${tid}: imports`);
     threadProcessContinuation = threadActivationRegistry
       ? new ForkProcessContinuationCoordinator(
           threadForkCore,
@@ -5797,7 +5636,7 @@ export async function centralizedThreadWorkerMain(
         }
 
         try {
-          threadProcessContinuation.beginCapture(() => threadImportedStateCapture?.appendTo(threadForkCore));
+          threadProcessContinuation.beginCapture(() => threadModuleImports.save(threadForkCore));
         } catch (error) {
           releasePthreadForkLock();
           if (error instanceof ContinuationAllocationError) return -error.errno;
@@ -5849,7 +5688,7 @@ export async function centralizedThreadWorkerMain(
             registry: threadActivationRegistry,
             core: threadForkCore,
             exceptionBroker: threadExceptionBroker,
-            importedStateCapture: threadImportedStateCapture ?? undefined,
+            moduleImports: threadModuleImports,
             tableReplication: threadTableReplicationImports,
             isForkChild: false,
             invokeProcessFork: () => {
@@ -6019,27 +5858,23 @@ export async function centralizedThreadWorkerMain(
         )
       : importObject;
     const guardedThreadImports = grouped ? grouped.imports(routedThreadImportObject, channelOffset, importFailures) : routedThreadImportObject;
-    let threadMainImportedState: PreparedForkParentActivation | undefined;
+    let threadMainImports: PreparedForkImports | undefined;
     // [RUNTIME-WORKAROUND: JSC-SHARED-MEMORY-GROW-STALE-INSTANCE-SIZE]
     // The process's other threads run and may grow its memory while this one
     // starts. The thread module has no start section (patchWasmForThread), so
     // creating it again repeats no program code; each prepared import object
     // serves one instantiation.
     const instance = instantiateOnProcessMemory(physicalMemory, ptrWidth, () => {
-      threadMainImportedState?.abort();
-      threadMainImportedState = threadImportedStateCapture?.prepareActivation(
-        0,
-        module,
-        guardedThreadImports,
-      );
-      return new WebAssembly.Instance(module, (threadMainImportedState?.imports ??
-        guardedThreadImports) as WebAssembly.Imports);
+      threadMainImports = threadActivationRegistry
+        ? threadModuleImports.prepare(0, module, guardedThreadImports as unknown as ForkWasmImports)
+        : undefined;
+      return new WebAssembly.Instance(module, (threadMainImports?.imports ?? guardedThreadImports) as WebAssembly.Imports);
     });
     noteProcessMemoryInstance(instance);
     threadInstance = instance;
     threadContinuationResume?.bind(instance);
     grouped?.bind(instance, 2);
-    threadMainImportedState?.complete(instance);
+    threadMainImports?.complete(instance);
     if (
       hasForkInstrumentation &&
       threadProcessContinuation &&

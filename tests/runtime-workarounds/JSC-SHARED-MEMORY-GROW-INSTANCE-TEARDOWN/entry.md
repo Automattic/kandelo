@@ -308,11 +308,18 @@ not show it.
 build.
 
 A drain also never ends if something in the Worker still reaches an instance.
-From 2026-12-25 to 2026-12-28 that was so for every program with a shared
-library: a closure kept for the library's module had been made in a scope that
-also held the program's exports (`registerLibraryImageReflection` in
-`host/src/library-image.ts`). `fork` failed with `ENOMEM` after about thirty
-such processes on webkit-2405. The same test covers a program with a library.
+That has happened twice to every program with a shared library: a closure kept
+for the library's module had been made in a scope that also held the program's
+exports. `fork` failed with `ENOMEM` after about thirty such processes on
+webkit-2405. The first repair (2026-12-28) made the closure in a function of
+its own. Then a change, found before it was merged, left that function with a
+single caller, and the production bundle (terser) moved it back into the
+loader. The development server does not move functions, so only a production
+build showed the second case. Nothing makes a closure for the module now
+(`registerDecodedWasmModuleReflection` in `host/src/wasm-module-reflection.ts`).
+`bundled-process-churn.spec.ts` covers a program with a library too. Its short
+cases need three programs instead of a hundred: they wait until every Worker of
+the computer has ended, as `ended-workers.spec.ts` does.
 `apps/browser-demos/test/ended-workers.spec.ts` covers the other kinds of
 programs that keep instances in their own way: it waits until no Worker holds
 the Web Lock that each one shares while it exists (`holdWorkerExistsLock`).

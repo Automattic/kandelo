@@ -2041,62 +2041,6 @@ pub(crate) fn render_ts_module() -> String {
         ));
     }
     out.push_str(&format!(
-        "export const WPK_FORK_IMPORTED_GLOBAL_BINDINGS_MAGIC = {:?} as const;\n",
-        shared::abi::WPK_FORK_IMPORTED_GLOBAL_BINDINGS_MAGIC,
-    ));
-    for (name, value) in [
-        (
-            "OWNER",
-            shared::abi::WPK_FORK_IMPORTED_GLOBAL_BINDINGS_OWNER,
-        ),
-        (
-            "VERSION",
-            u32::from(shared::abi::WPK_FORK_IMPORTED_GLOBAL_BINDINGS_VERSION),
-        ),
-        (
-            "HEADER_SIZE",
-            u32::from(shared::abi::WPK_FORK_IMPORTED_GLOBAL_BINDINGS_HEADER_SIZE),
-        ),
-        (
-            "ENTRY_SIZE",
-            u32::from(shared::abi::WPK_FORK_IMPORTED_GLOBAL_BINDINGS_ENTRY_SIZE),
-        ),
-        (
-            "KNOWN_FLAGS",
-            u32::from(shared::abi::WPK_FORK_IMPORTED_GLOBAL_BINDINGS_KNOWN_FLAGS),
-        ),
-    ] {
-        out.push_str(&format!(
-            "export const WPK_FORK_IMPORTED_GLOBAL_BINDINGS_{name} = {value} as const;\n"
-        ));
-    }
-    for (name, value) in [
-        (
-            "RAW_NUMBER",
-            shared::abi::WPK_FORK_IMPORTED_GLOBAL_BINDING_RAW_NUMBER,
-        ),
-        (
-            "RAW_BIGINT",
-            shared::abi::WPK_FORK_IMPORTED_GLOBAL_BINDING_RAW_BIGINT,
-        ),
-        (
-            "RAW_REFERENCE",
-            shared::abi::WPK_FORK_IMPORTED_GLOBAL_BINDING_RAW_REFERENCE,
-        ),
-        (
-            "ACTIVATION_GLOBAL",
-            shared::abi::WPK_FORK_IMPORTED_GLOBAL_BINDING_ACTIVATION_GLOBAL,
-        ),
-        (
-            "BASE_IMPORT",
-            shared::abi::WPK_FORK_IMPORTED_GLOBAL_BINDING_BASE_IMPORT,
-        ),
-    ] {
-        out.push_str(&format!(
-            "export const WPK_FORK_IMPORTED_GLOBAL_BINDING_{name} = {value} as const;\n"
-        ));
-    }
-    out.push_str(&format!(
         "export const WPK_FORK_GLOBAL_CATALOG_EXPORT_PREFIX = {:?} as const;\n",
         shared::abi::WPK_FORK_GLOBAL_CATALOG_EXPORT_PREFIX,
     ));
@@ -2132,47 +2076,6 @@ pub(crate) fn render_ts_module() -> String {
     ] {
         out.push_str(&format!(
             "export const WPK_FORK_ACTIVATION_CONTINUATIONS_{name} = {value} as const;\n"
-        ));
-    }
-    out.push_str(&format!(
-        "export const WPK_FORK_IMPORTED_TABLE_BINDINGS_MAGIC = {:?} as const;\n",
-        shared::abi::WPK_FORK_IMPORTED_TABLE_BINDINGS_MAGIC,
-    ));
-    for (name, value) in [
-        ("OWNER", shared::abi::WPK_FORK_IMPORTED_TABLE_BINDINGS_OWNER),
-        (
-            "VERSION",
-            u32::from(shared::abi::WPK_FORK_IMPORTED_TABLE_BINDINGS_VERSION),
-        ),
-        (
-            "HEADER_SIZE",
-            u32::from(shared::abi::WPK_FORK_IMPORTED_TABLE_BINDINGS_HEADER_SIZE),
-        ),
-        (
-            "ENTRY_SIZE",
-            u32::from(shared::abi::WPK_FORK_IMPORTED_TABLE_BINDINGS_ENTRY_SIZE),
-        ),
-        (
-            "KNOWN_FLAGS",
-            u32::from(shared::abi::WPK_FORK_IMPORTED_TABLE_BINDINGS_KNOWN_FLAGS),
-        ),
-    ] {
-        out.push_str(&format!(
-            "export const WPK_FORK_IMPORTED_TABLE_BINDINGS_{name} = {value} as const;\n"
-        ));
-    }
-    for (name, value) in [
-        (
-            "ACTIVATION_TABLE",
-            shared::abi::WPK_FORK_IMPORTED_TABLE_BINDING_ACTIVATION_TABLE,
-        ),
-        (
-            "BASE_IMPORT",
-            shared::abi::WPK_FORK_IMPORTED_TABLE_BINDING_BASE_IMPORT,
-        ),
-    ] {
-        out.push_str(&format!(
-            "export const WPK_FORK_IMPORTED_TABLE_BINDING_{name} = {value} as const;\n"
         ));
     }
     out.push_str(&format!(

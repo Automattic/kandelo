@@ -117,7 +117,7 @@ export function bindProgramFacts(module: WebAssembly.Module, shared: SharedArray
   factsOfModule.set(module, shared);
   // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] JavaScriptCore
   // cannot list the imports of a program that can fork.
-  registerDecodedWasmModuleReflection(module, () => decodeProgramFacts(shared));
+  registerDecodedWasmModuleReflection(module, shared, decodeProgramFacts);
 }
 
 /** The facts of a program that this realm compiled or was given. */

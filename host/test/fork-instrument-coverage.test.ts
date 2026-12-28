@@ -5,11 +5,12 @@
  * The test IDs originated in:
  * docs/plans/2026-05-13-fork-instrument-megaPR-eliminate-guard-dispatch-and-modern-EH-plan.md
  *
- * Six categories, 52 test IDs:
+ * Six categories, 53 test IDs:
  *   D-* (10)  dispatch coverage — switch-dispatch and the runtime
  *             trampoline that replaces guard-dispatch.
- *   C-* (12)  catch-handler resume — B1/A2/A3/A4 patterns. (C-01..C-10
- *             from the matrix, C-11 post-catch fork and C-12 full memory.)
+ *   C-* (13)  catch-handler resume — B1/A2/A3/A4 patterns. (C-01..C-10
+ *             from the matrix, C-11 post-catch fork, C-12 full memory and
+ *             C-13 addresses above 2 GiB.)
  *   S-* (8)   side-effects-during-rewind — atomic ops, table.*,
  *             non-nullable funcref, throw-from-outside.
  *   K-* (7)   callback-registration and asynchronous fork roots.
@@ -271,6 +272,10 @@ describe("fork_instrument_coverage / C-* catch-handler resume", () => {
       // The program fills its memory; keep that small.
       maxPages: 384,
     });
+  });
+
+  it("C-13 fork in destructors with what it saves above 2 GiB", async () => {
+    await runFixture("programs/c_13_fork_in_catch_high_memory.wasm", { contains: ["PASS: C-13"] });
   });
 });
 

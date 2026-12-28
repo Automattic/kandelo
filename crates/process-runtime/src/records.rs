@@ -42,6 +42,8 @@ pub enum Kind {
     ElementSegments = abi::WPK_FORK_MODULE_STATE_RECORD_KIND_ELEMENT_SEGMENTS,
     DataSegments = abi::WPK_FORK_MODULE_STATE_RECORD_KIND_DATA_SEGMENTS,
     Order = abi::WPK_FORK_MODULE_STATE_RECORD_KIND_REPLAY_EVENTS,
+    /// Where an imported global of this module and owner comes from, if the host
+    /// cannot make it by itself. The contents are the host's own.
     ImportedGlobals = abi::WPK_FORK_MODULE_STATE_RECORD_KIND_IMPORTED_GLOBAL_BINDINGS,
     Stacks = abi::WPK_FORK_MODULE_STATE_RECORD_KIND_ACTIVATION_CONTINUATIONS,
     ImportedTables = abi::WPK_FORK_MODULE_STATE_RECORD_KIND_IMPORTED_TABLE_BINDINGS,

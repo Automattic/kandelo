@@ -19,12 +19,12 @@ import { KandeloImageFs } from "../../../images/vfs/lib/kandelo-image-fs";
 // Workers stay alive, fork fails with "Out of memory" after a few dozen
 // programs (host/src/keep-reachable.ts describes how that happened). A
 // program with a shared library is a case of its own: what its Worker keeps
-// of the library once kept the program too (`registerLibraryImageReflection`
-// in host/src/library-image.ts).
+// of the library kept the program too, twice (host/src/wasm-module-reflection.ts).
 //
 // WHY a production build and not the suite's development server: that failure
-// was made by the bundler, which removed an object the Workers needed. Code
-// served unbundled never showed it.
+// was made by the bundler, which removed an object the Workers needed. Later
+// it moved a function into its caller, whose scope then stayed. Code served
+// unbundled never showed either.
 const repository = resolve(import.meta.dirname, "../../..");
 const page = resolve(import.meta.dirname, "fixtures/bundled-kernel.html");
 
@@ -110,8 +110,11 @@ test.afterAll(async () => {
   await new Promise<void>((closed) => server ? server.close(() => closed()) : closed());
 });
 
+// The few rounds say within seconds what the many show in the end: whether each
+// Worker ends.
+for (const [rounds, often] of [[3, "a few times"], [ROUNDS, "again and again without limit"]] as const)
 for (const program of ["churn", "churn-library"]) for (const directSyscalls of [true, false]) {
-  test(`a bundled page starts ${program} again and again without limit, direct syscalls ${directSyscalls ? "on" : "off"}`, async ({ page }) => {
+  test(`a bundled page starts ${program} ${often}, direct syscalls ${directSyscalls ? "on" : "off"}`, async ({ page }) => {
     test.setTimeout(300_000);
     await page.goto(`http://127.0.0.1:${(server.address() as AddressInfo).port}/bundled-kernel.html`);
     const result = await page.evaluate(async ({ program, rounds, directSyscalls }) => {
@@ -122,7 +125,7 @@ for (const program of ["churn", "churn-library"]) for (const directSyscalls of [
         directSyscalls,
         argv: [program, String(rounds)],
       });
-    }, { program, rounds: ROUNDS, directSyscalls });
-    expect(result, JSON.stringify(result)).toEqual({ status: 0, stdout: `launched ${ROUNDS}\n`, stderr: "" });
+    }, { program, rounds, directSyscalls });
+    expect(result, JSON.stringify(result)).toEqual({ status: 0, workersEnded: true, stdout: `launched ${rounds}\n`, stderr: "" });
   });
 }
