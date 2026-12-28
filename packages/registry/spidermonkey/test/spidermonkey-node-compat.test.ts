@@ -665,14 +665,17 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
   // class constructor starts at its constructor member. Node's source-mapped
   // stack traces name frames through these methods:
   // https://github.com/nodejs/node/blob/v26.13.0/lib/internal/source_map/prepare_stack_trace.js#L105-L109
-  // The expected positions are those V8 reports for the same program; the
-  // cached script must report the same positions as the fresh one.
+  // The program also covers a quoted constructor member, comments between
+  // the member and its parameters, a class named `constructor` and a
+  // synthesized constructor, which V8 places at the class. The expected
+  // positions are those V8 reports for the same program; the cached script
+  // must report the same positions as the fresh one.
   it("reports enclosing function positions on CallSites as V8 does", async () => {
     const result = await runNode(
       [
         "const vm = require('node:vm')",
         "const filename = 'enclosing.js'",
-        "const source = ['function ordinary', '() { return capture() }', 'class Explicit {', '  /*\ud83d\ude00*/ constructor', '  () { this.frames = capture() }', '}', 'async function resumed', '() { return await leaf() }', 'async function leaf() { await 0; return capture() }', 'Promise.all([ordinary(), new Explicit().frames, resumed()])'].join('\\r\\n')",
+        "const source = ['function ordinary', '() { return capture() }', 'class Explicit {', '  /*\ud83d\ude00*/ constructor', '  () { this.frames = capture() }', '}', 'async function resumed', '() { return await leaf() }', 'async function leaf() { await 0; return capture() }', 'class Quoted { x = \"//\"; \\'constructor\\' /* ( */ () { this.frames = capture() } }', 'class Commented { static y = 1; constructor // ) note', '  /* */ () { this.frames = capture() } }', 'class constructor { method() { return capture() } }', 'class Derived extends Explicit {}', 'Promise.all([ordinary(), new Explicit().frames, resumed(), new Quoted().frames, new Commented().frames, new constructor().method(), new Derived().frames])'].join('\\r\\n')",
         "function capture() { const error = {}; Error.captureStackTrace(error, capture); return error.stack }",
         "Error.prepareStackTrace = (error, frames) => frames.filter((f) => f.getFileName() === filename).map((f) => [f.getFunctionName(), f.getEnclosingLineNumber(), f.getEnclosingColumnNumber(), f.isConstructor()])",
         "const options = { filename, lineOffset: 11, columnOffset: 4 }",
@@ -687,6 +690,10 @@ describe.skipIf(!nodeWasm)("SpiderMonkey Node compatibility runtime", () => {
       [["ordinary", 12, 5, false], [null, 12, 5, false]],
       [["Explicit", 15, 10, true], [null, 12, 5, false]],
       [["leaf", 20, 1, false], ["resumed", 18, 1, false]],
+      [["Quoted", 21, 26, true], [null, 12, 5, false]],
+      [["Commented", 22, 33, true], [null, 12, 5, false]],
+      [["method", 24, 21, false], [null, 12, 5, false]],
+      [["Explicit", 15, 10, true], ["Derived", 25, 1, true], [null, 12, 5, false]],
     ];
     expect(result.stdout.trim().split("\n").map((line) => JSON.parse(line))).toEqual([
       frames,
