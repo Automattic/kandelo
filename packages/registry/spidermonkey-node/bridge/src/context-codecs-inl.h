@@ -594,7 +594,17 @@ bool NativeExceptionServices::ReportNativeException(Isolate* isolate,JS::HandleV
   // Registrations can change during the original Node listener's callback.
   std::vector<std::pair<MessageCallback,int>> callbacks;
   try {callbacks=listeners;}catch(const std::bad_alloc&){FatalOutOfMemory(isolate,"Native error listener dispatch",false);}
-  for(const auto& [callback,levels]:callbacks){if(levels&message->ErrorLevel())callback(message,exception);}
+  for(const auto& [callback,levels]:callbacks){
+    if(!(levels&message->ErrorLevel()))continue;
+    // V8 runs each listener inside its own TryCatch (MessageHandler::
+    // ReportMessageNoExceptions), so a listener's failure never escapes and
+    // never stays pending while the listener keeps calling the API. Node's
+    // fatal report calls error enhancers that may throw (a throwing `stack`
+    // getter) and then still prints the error, the source line and the
+    // thrown-at frames. Termination still propagates through the scope.
+    TryCatch listenerFailure(isolate);
+    callback(message,exception);
+  }
   return !JS_IsExceptionPending(cx)&&!cx->isNativeExecutionTerminating();
 }
 }

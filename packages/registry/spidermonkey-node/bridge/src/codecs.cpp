@@ -602,8 +602,9 @@ static void CompleteNativeApiException(State& state,bool pendingAtEntry) {
   bridge::NativeExceptionServices::MaybeAbortOnUncaught(&state.isolate,pending.exception(),pending.stack());
   // V8 reports an uncaught API failure with a clean exception state, then
   // clears the internal exception on return. Original Node listeners own
-  // process._fatalException, output and exit policy. Preserve a new failure
-  // from reporting, or the original failure if no listener could handle it.
+  // process._fatalException, output and exit policy. Listener failures stay
+  // inside each listener's catch scope. Preserve a failure to build the
+  // message, or the original failure if no listener could handle it.
   JS::AutoSaveExceptionState saved(cx);
   const bool reported=bridge::NativeExceptionServices::ReportNativeException(&state.isolate,pending.exception(),pending.stack());
   if(!reported&&!JS_IsExceptionPending(cx)&&!cx->isNativeExecutionTerminating())saved.restore();
