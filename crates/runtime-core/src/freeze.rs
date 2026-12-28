@@ -39,11 +39,14 @@ pub struct Freeze {
     armed: bool,
     parked: BTreeSet<(u32, u32)>,
     restart: BTreeSet<(u32, u32)>,
+    /// The `CLOCK_MONOTONIC` reading, in nanoseconds, when the last task
+    /// parked. No task reads the clock after it.
+    parked_at_ns: Option<i64>,
 }
 
 impl Freeze {
     pub const fn new() -> Self {
-        Self { armed: false, parked: BTreeSet::new(), restart: BTreeSet::new() }
+        Self { armed: false, parked: BTreeSet::new(), restart: BTreeSet::new(), parked_at_ns: None }
     }
 
     pub fn is_armed(&self) -> bool {
@@ -72,19 +75,22 @@ impl Freeze {
         }
         self.armed = false;
         self.parked.clear();
+        self.parked_at_ns = None;
         Ok(())
     }
 
     /// The machine's memories were copied into a new host while the freeze
     /// was armed. No thread of this host has parked: each task parks again
     /// once its Worker is rebuilt, so `pending` lists the tasks the restore
-    /// still waits for.
-    pub fn restored(&mut self) -> Result<(), Errno> {
+    /// still waits for. Returns the `CLOCK_MONOTONIC` reading the last task
+    /// parked at in the frozen host: the clock of the new host has another
+    /// origin, and the machine's clock continues from this reading.
+    pub fn restored(&mut self) -> Result<Option<i64>, Errno> {
         if !self.armed {
             return Err(Errno::EINVAL);
         }
         self.parked.clear();
-        Ok(())
+        Ok(self.parked_at_ns)
     }
 
     /// The kernel ended the blocked call of this task with `EINTR`.
@@ -117,11 +123,13 @@ impl Freeze {
         request
     }
 
-    /// A task's stack is stored. Returns whether its thread has to wait for
-    /// the thaw: with no freeze armed it runs on.
-    pub fn parked(&mut self, pid: u32, tid: u32) -> bool {
+    /// A task's stack is stored, at `now_ns` on `CLOCK_MONOTONIC`. Returns
+    /// whether its thread has to wait for the thaw: with no freeze armed it
+    /// runs on.
+    pub fn parked(&mut self, pid: u32, tid: u32, now_ns: i64) -> bool {
         if self.armed {
             self.parked.insert((pid, tid));
+            self.parked_at_ns = Some(now_ns);
         }
         self.armed
     }
@@ -212,12 +220,16 @@ mod tests {
         assert!(!freeze.is_complete(&table), "no freeze is armed");
         freeze.arm().unwrap();
         assert!(!freeze.is_complete(&table));
-        assert!(freeze.parked(pid, pid));
+        assert_eq!(freeze.restored(), Ok(None), "no task parked, so no reading to continue from");
+        assert!(freeze.parked(pid, pid, 7));
         assert!(freeze.is_complete(&table));
-        assert_eq!(freeze.restored(), Ok(()));
+        assert_eq!(freeze.restored(), Ok(Some(7)), "the clock continues from the last park");
         assert!(!freeze.is_complete(&table));
         assert_eq!(freeze.pending(&table), [(pid, pid, Pending::Running)]);
         assert_eq!(freeze.arm(), Err(Errno::EBUSY), "a restored freeze stays armed");
+        freeze.disarm().unwrap();
+        freeze.arm().unwrap();
+        assert_eq!(freeze.restored(), Ok(None), "a new freeze keeps no reading of the last one");
     }
 
     #[test]
@@ -279,15 +291,15 @@ mod tests {
         let (mut table, pid) = table_with_process();
         table.get_mut(pid).unwrap().add_thread(ThreadInfo::new(99, 0, 0, 0));
         let mut freeze = Freeze::new();
-        assert!(!freeze.parked(pid, pid), "with no freeze armed the thread runs on");
+        assert!(!freeze.parked(pid, pid, 0), "with no freeze armed the thread runs on");
         freeze.arm().unwrap();
         assert_eq!(
             freeze.pending(&table),
             [(pid, pid, Pending::Running), (pid, 99, Pending::Running)],
         );
-        assert!(freeze.parked(pid, 99));
+        assert!(freeze.parked(pid, 99, 0));
         assert_eq!(freeze.pending(&table), [(pid, pid, Pending::Running)]);
-        assert!(freeze.parked(pid, pid));
+        assert!(freeze.parked(pid, pid, 0));
         assert!(freeze.pending(&table).is_empty());
         freeze.disarm().unwrap();
         freeze.arm().unwrap();

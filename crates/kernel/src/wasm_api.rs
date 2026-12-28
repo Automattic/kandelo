@@ -995,12 +995,22 @@ impl HostIO for WasmHostIO {
         let result =
             unsafe { host_clock_gettime(clock_id, &mut sec as *mut i64, &mut nsec as *mut i64) };
         i32_to_result(result)?;
-        Ok((sec, nsec))
+        let shift = MONOTONIC_SHIFT_NS.load(core::sync::atomic::Ordering::Relaxed);
+        if shift == 0 || !crate::image_build_determinism::is_monotonic_clock(clock_id) {
+            return Ok((sec, nsec));
+        }
+        let shifted = sec
+            .checked_mul(1_000_000_000)
+            .and_then(|ns| ns.checked_add(nsec))
+            .and_then(|ns| ns.checked_add(shift))
+            .ok_or(Errno::EOVERFLOW)?;
+        Ok((shifted.div_euclid(1_000_000_000), shifted.rem_euclid(1_000_000_000)))
     }
 
     fn host_monotonic_ns(&mut self) -> Result<i64, Errno> {
-        let now = unsafe { host_monotonic_ns() };
-        if now >= 0.0 { Ok(now as i64) } else { Err(Errno::EIO) }
+        new_host_monotonic_ns()?
+            .checked_add(MONOTONIC_SHIFT_NS.load(core::sync::atomic::Ordering::Relaxed))
+            .ok_or(Errno::EOVERFLOW)
     }
 
     fn host_machine_usage(&mut self) -> Result<Option<syscalls::MachineUsage>, Errno> {
@@ -14129,16 +14139,40 @@ pub extern "C" fn kernel_freeze_complete() -> u32 {
     crate::freeze::with(|freeze| freeze.is_complete(table)) as u32
 }
 
+/// What a restore adds to the host's `CLOCK_MONOTONIC` and `CLOCK_BOOTTIME`,
+/// in nanoseconds. The monotonic clock of each host has its own origin, and
+/// the kernel holds deadlines on the clock of the frozen host. It lives in
+/// kernel memory, so every in-thread kernel instance applies it and a later
+/// copy of the machine carries it.
+static MONOTONIC_SHIFT_NS: core::sync::atomic::AtomicI64 = core::sync::atomic::AtomicI64::new(0);
+
+/// `CLOCK_MONOTONIC` of this host, in nanoseconds, without the shift of a
+/// restore.
+fn new_host_monotonic_ns() -> Result<i64, Errno> {
+    let now = unsafe { host_monotonic_ns() };
+    if now >= 0.0 { Ok(now as i64) } else { Err(Errno::EIO) }
+}
+
 /// This kernel memory was copied from a frozen machine into a new host:
-/// wait for every live task to park again (`Freeze::restored`). What the
+/// wait for every live task to park again (`Freeze::restored`), and continue
+/// the monotonic clock from the reading the last task parked at. What the
 /// memory holds of the host that froze it is dropped: the programs and
 /// memories that host reported, and the descriptors of its Workers. Returns
-/// 0, or `-EINVAL` when the copy was not taken while a freeze was armed.
+/// 0, `-EINVAL` when the copy was not taken while a freeze was armed, or the
+/// negative errno of the clock read.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_freeze_restored() -> i32 {
     let _gkl = GklGuard::acquire();
-    if let Err(error) = crate::freeze::with(|freeze| freeze.restored()) {
-        return -(error as i32);
+    let parked_at_ns = match crate::freeze::with(|freeze| freeze.restored()) {
+        Ok(parked_at_ns) => parked_at_ns,
+        Err(error) => return -(error as i32),
+    };
+    if let Some(parked_at_ns) = parked_at_ns {
+        match new_host_monotonic_ns() {
+            Ok(now_ns) => MONOTONIC_SHIFT_NS
+                .store(parked_at_ns.wrapping_sub(now_ns), core::sync::atomic::Ordering::Relaxed),
+            Err(error) => return -(error as i32),
+        }
     }
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     *table.program_control() = crate::program_control::ProgramControl::new();

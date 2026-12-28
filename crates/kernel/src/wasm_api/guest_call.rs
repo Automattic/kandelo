@@ -115,9 +115,14 @@ fn cancel_point(pid: u32, tid: u32, generation: u64) {
 
 /// The Worker of `tid` stored the thread's stack: hold its request until the
 /// thaw. With no freeze armed, because it ended while the thread unwound, the
-/// thread runs on.
+/// thread runs on. The freeze keeps the clock reading of the park
+/// (`kernel_freeze_restored`).
 fn park_frozen(pid: u32, tid: u32) -> ChannelDispatchOutcome {
-    if !crate::freeze::with(|freeze| freeze.parked(pid, tid)) {
+    let now_ns = match WasmHostIO.host_monotonic_ns() {
+        Ok(now_ns) => now_ns,
+        Err(error) => return refuse(error),
+    };
+    if !crate::freeze::with(|freeze| freeze.parked(pid, tid, now_ns)) {
         return ChannelDispatchOutcome::narrow(0);
     }
     let parked = wasm_posix_shared::wait_completion_wire::PARKED_ERRNO;

@@ -1615,10 +1615,18 @@ files, and the kernel still checks an image that has a digest.
 `checkpoint()` refuses a machine it cannot restore yet: one with a process
 in a memory group. A restore refuses a machine whose `/` is a persistent
 volume, and a thread of a process that loaded a side module. The browser
-host has neither call yet. A restored kernel keeps the host handles and
-the monotonic clock readings of the frozen machine: a restore on another
-computer is not supported until the host reopens those handles and
-continues that clock.
+host has neither call yet. A restored kernel keeps the host handles of the
+frozen machine: a restore on another computer is not supported until the
+host reopens those handles.
+
+The monotonic clock of each host has its own origin, and the kernel holds
+its deadlines on the clock of the frozen host. The kernel records the
+`CLOCK_MONOTONIC` reading at each park, and no task reads the clock after
+the last one. `kernel_freeze_restored` reads the clock of the new host and
+keeps the difference in kernel memory; the kernel adds it to each later
+`CLOCK_MONOTONIC` and `CLOCK_BOOTTIME` reading. The clock of the machine
+continues from its last reading: it does not go back, the time between the
+two hosts is not counted, and a timed wait keeps the time it had left.
 
 A machine that is destroyed, or a process that is killed, while frozen
 ends each park request: the Worker of the thread stops and resumes nothing.

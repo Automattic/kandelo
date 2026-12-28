@@ -12,9 +12,11 @@ import { compileSdkFixture } from "./support/compile-sdk-fixture";
 // Node host and shipped kernel.
 let timed: ReturnType<typeof compileSdkFixture>;
 let ticker: ReturnType<typeof compileSdkFixture>;
+let clock: ReturnType<typeof compileSdkFixture>;
 let readerImage: Uint8Array;
 const READER = "/bin/reader";
 const READER_FILES = 2000;
+const BETWEEN_HOSTS_MS = 1000;
 
 beforeAll(async () => {
   const reader = compileSdkFixture(new URL("./fixtures/machine-restore-reader.c", import.meta.url), [], { forkInstrument: true });
@@ -32,11 +34,13 @@ beforeAll(async () => {
   }
   ticker = compileSdkFixture(new URL("./fixtures/machine-freeze-ticker.c", import.meta.url), ["-pthread"], { forkInstrument: true });
   timed = compileSdkFixture(new URL("./fixtures/machine-freeze-timed.c", import.meta.url), [], { forkInstrument: true });
+  clock = compileSdkFixture(new URL("./fixtures/machine-restore-clock.c", import.meta.url), [], { forkInstrument: true });
 }, 600_000);
 
 afterAll(() => {
   timed?.cleanup();
   ticker?.cleanup();
+  clock?.cleanup();
 });
 
 /** Each thread's counts, in the order printed. */
@@ -93,6 +97,59 @@ describe.each([
       expect(counts(second, name).length, name).toBeGreaterThan(5);
       const seen = [...counts(first, name), ...counts(second, name)];
       expect(seen, name).toEqual(seen.map((_, index) => index));
+    }
+  }, 120_000);
+
+  it("continues the monotonic clock from its last reading, and does not count the time between the hosts", async () => {
+    const readings = (output: string) => output.split("\n").slice(0, -1).map(Number);
+    let first = "";
+    const source = new NodeKernelHost({
+      maxWorkers: 8, directSyscalls,
+      onStdout: (_pid, data) => { first += new TextDecoder().decode(data); },
+    });
+    await source.init();
+    let checkpoint;
+    try {
+      const bytes = readFileSync(clock.programPath);
+      void source.spawn(
+        bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength), [clock.programPath],
+        { onStarted: () => {} },
+      ).catch(() => {});
+      while (readings(first).length < 20) await new Promise((resolve) => setTimeout(resolve, 5));
+      await source.freeze(20_000);
+      checkpoint = await source.checkpoint();
+    } finally {
+      await source.destroy();
+    }
+    // A copy of a copy carries the difference of the first restore.
+    for (let copy = 0; copy < 2; copy++) {
+      // The time under test: the machine must not count it.
+      await new Promise((resolve) => setTimeout(resolve, BETWEEN_HOSTS_MS));
+
+      let second = "";
+      const restoreStart = performance.now();
+      const target = new NodeKernelHost({
+        maxWorkers: 8, directSyscalls,
+        restore: { checkpoint, timeoutMs: 20_000 },
+        onStdout: (_pid, data) => { second += new TextDecoder().decode(data); },
+      });
+      await target.init();
+      let restoreToFirstReading: number;
+      try {
+        await target.thaw();
+        while (readings(second).length < 1) await new Promise((resolve) => setTimeout(resolve, 5));
+        restoreToFirstReading = performance.now() - restoreStart;
+        while (readings(second).length < 20) await new Promise((resolve) => setTimeout(resolve, 5));
+        await target.freeze(20_000);
+        checkpoint = await target.checkpoint();
+      } finally {
+        await target.destroy();
+      }
+      const seen = [...readings(first), ...readings(second)];
+      expect(seen).toEqual([...seen].sort((a, b) => a - b));
+      const acrossHosts = readings(second)[0]! - readings(first).at(-1)!;
+      expect(acrossHosts).toBeLessThan(restoreToFirstReading + BETWEEN_HOSTS_MS / 2);
+      first = second;
     }
   }, 120_000);
 
