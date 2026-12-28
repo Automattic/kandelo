@@ -15,8 +15,8 @@ async function run(): Promise<Record<string, unknown>> {
   const originalGetDirectoryHandle = rootPrototype.getDirectoryHandle;
   const originalGetFileHandle = directoryPrototype.getFileHandle;
   const originalCreateSyncAccessHandle = filePrototype.createSyncAccessHandle;
-  const journalName = `overlay-quota-${crypto.randomUUID()}`;
-  const filename = `${journalName}.g0.journal`;
+  const computerName = `overlay-quota-${crypto.randomUUID()}`;
+  const filename = `${computerName}.g0.volume`;
   let failDirectory = false;
   let failFile = false;
   let accessFailure: "quota" | "not-found" | null = null;
@@ -41,7 +41,7 @@ async function run(): Promise<Record<string, unknown>> {
 
   const open = async (create: boolean) => {
     try {
-      const storage = await OpfsOverlayStorageFile.openEntry(journalName, "g0.journal", create);
+      const storage = await OpfsOverlayStorageFile.openEntry(computerName, "g0.volume", create);
       storage?.close();
       return { resolved: true, missing: storage === null };
     } catch (error) {

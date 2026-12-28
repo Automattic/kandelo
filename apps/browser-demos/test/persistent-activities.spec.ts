@@ -122,7 +122,7 @@ for (const initialProfile of ["shell", "doom"]) test(`Doom menu saves survive qu
   await page.screenshot({ path: resolve(import.meta.dirname, `../../../.scratch/doom-save-recovered-${initialProfile}-${testInfo.project.name}.png`) });
 });
 
-test("Doom activity retains its WAD and starts with music after a persistent shell refresh", async ({ page }, testInfo) => {
+test("Doom activity reads the same WAD and starts with music after a persistent shell refresh", async ({ page }, testInfo) => {
   test.setTimeout(420000);
   page.setDefaultTimeout(30000);
   await page.goto(await machineUrl(page, "shell"));
@@ -134,16 +134,8 @@ test("Doom activity retains its WAD and starts with music after a persistent she
   const before = await runTerminalCommand(page, "sha256sum /usr/share/doom/doom1.wad; wc -c /usr/share/doom/doom1.wad");
   expect(before.exitCode).toBe(0);
   expect(before.output).toContain(sharewareHash);
-  // Count WAD requests from every page, worker and (in Chromium) service
-  // worker in the context. A listener needs no DevTools command, unlike
-  // starting a Playwright route mid-test: in Chromium that waits for each
-  // attached Worker to answer, which a guest process Worker blocked in
-  // Atomics.wait for a syscall never does. Routes also miss the service
-  // worker's own fetches outside Chromium.
-  let recoveryDownloads = 0;
-  page.context().on("request", request => {
-    if (request.url().includes("doom1.wad")) recoveryDownloads++;
-  });
+  // The disk keeps a deferred file's size and hash, not its content, so the WAD
+  // may be downloaded again after a restart. What the program reads must match.
   await page.reload();
   await expect(page.locator(".kdock-status-text")).toHaveAttribute("data-status", "running", { timeout: 180000 });
   expect(page.url()).toBe(computerUrl);
@@ -155,7 +147,6 @@ test("Doom activity retains its WAD and starts with music after a persistent she
   await expectDoom(page);
   await expect(page.locator('[data-audio-active="true"]')).toHaveCount(1, { timeout: 30000 });
   await expectRunningMachineAudio(page, 30000);
-  expect(recoveryDownloads).toBe(0);
   await page.screenshot({ path: resolve(import.meta.dirname, `../../../.scratch/persistent-doom-recovered-${testInfo.project.name}.png`) });
   await page.getByRole("button", { name: "Terminal", exact: true }).click();
   await expect(page.locator(".kshell-host:visible .xterm-rows")).not.toContainText("GENMIDI not found");
