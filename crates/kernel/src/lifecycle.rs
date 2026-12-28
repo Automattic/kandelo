@@ -33,7 +33,6 @@ pub(crate) enum Request {
         pid: u32,
         tid: u32,
         status: i32,
-        thread_worker: bool,
     },
     SignalExit {
         pid: u32,
@@ -140,19 +139,9 @@ pub(crate) fn run(
             table.commit_spawn_target(host, parent, child, target)?;
             Completion::Exec
         }
-        Request::Exit {
-            pid,
-            status,
-            thread_worker,
-            ..
-        } => {
+        Request::Exit { pid, status, .. } => {
             let (proc, locks) = table.process_and_advisory_locks(pid).ok_or(Errno::ESRCH)?;
-            if thread_worker {
-                proc.exit_status = status & 0xff;
-                proc.exit_signal = 0;
-            } else {
-                syscalls::sys_exit_with_locks(proc, locks, host, status);
-            }
+            syscalls::sys_exit_with_locks(proc, locks, host, status);
             Completion::Exit(proc.exit_status)
         }
         Request::SignalExit { pid, signum, detail } => {

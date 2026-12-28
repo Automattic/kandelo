@@ -41,12 +41,11 @@ SYS_BRK = "Moves the end of the heap."
 [[group]]
 name = "The kernel's own memory and threads"
 needs = "The engine makes the kernel's memory and runs its threads."
-without = "Cannot start the kernel without `memory`. Answers the others with -1 or 0."
+without = "Cannot start the kernel without `memory`. Answers `host_heap_safepoint` with -1."
 
 [group.imports]
 memory = { signature = "memory", why = "The shared memory that the kernel runs in." }
 host_heap_safepoint = { signature = "() -> (i64)", why = "Lets JavaScriptCore finish a garbage collection while a thread waits (JSC-BLOCKED-WAIT-GC-STARVATION). Other engines answer -1." }
-host_is_thread_worker = { signature = "() -> (i32)", why = "Not needed any more: every host answers 0. Remove it with the next change of the host adapter version." }
 
 [[group]]
 name = "Time and random numbers"

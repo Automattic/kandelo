@@ -635,7 +635,6 @@ export class WasmPosixKernel {
     number,
     { name: string; type: number; ino: number | bigint }
   >();
-  isThreadWorker = false;
   /**
    * Live `/dev/fb0` mappings the kernel has reported via
    * `host_bind_framebuffer`. Renderers (canvas in browser, no-op in
@@ -1972,9 +1971,6 @@ export class WasmPosixKernel {
           } catch {
             return -14; // EFAULT
           }
-        },
-        host_is_thread_worker: (): number => {
-          return this.isThreadWorker ? 1 : 0;
         },
         // /dev/fb0 hooks: the kernel notifies the host when a process
         // maps or unmaps the framebuffer. The registry is purely

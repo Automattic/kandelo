@@ -5330,3 +5330,10 @@ and `kernel_pipe_is_write_open` are gone. The remaining `kernel_pipe_` exports
 feed a program's standard input.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 146
+
+`host_is_thread_worker` is gone. The kernel asked it whether an exit came from a
+thread's own Worker, and every host had long answered no.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

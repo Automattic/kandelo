@@ -365,7 +365,6 @@ fn link_kernel(
     let mut linker = Linker::new(engine);
     let memory = store.data().memory.clone();
     linker.define(&mut *store, "env", "memory", memory)?;
-    linker.func_wrap("env", "host_is_thread_worker", || -> i32 { 0 })?;
     linker.func_wrap(
         "env",
         "host_read",
