@@ -1,0 +1,1 @@
+**The D compiler compiles with debug information.** `ldc2 -g` could stop with "inlinable function call in a function with debug info must have a !dbg location", because the check Kandelo adds to each loop had no source location. A program built without a name is now called `hello`, not `hello.wasm`, as on Linux, macOS and the BSDs.

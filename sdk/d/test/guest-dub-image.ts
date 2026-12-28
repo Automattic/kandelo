@@ -21,6 +21,10 @@ export const DUB_GUEST_ENV = ["PATH=/usr/bin:/bin", "HOME=/root", "TMPDIR=/tmp"]
 export const DUB_GUEST_STEPS: ReadonlyArray<{ argv: string[]; stdout?: RegExp }> = [
   { argv: ["/usr/bin/ldc2", "--version"], stdout: /Default target: wasm32-unknown-kandelo-musl/ },
   { argv: ["/usr/bin/ldc2", "-o-", "quad_precision.d"] },
+  { argv: ["/usr/bin/ldc2", "-c", "-g", "debug_info.d"] },
+  // Without -of, a program has no extension.
+  { argv: ["/usr/bin/ldc2", "-g", "program_name.d"] },
+  { argv: ["/work/program_name"] },
   {
     argv: ["/usr/bin/dub", "fetch", "taggedalgebraic@1.0.1", "--verbose"],
     stdout: /1 packages fetched, 0 already present, 0 failed/,
@@ -33,6 +37,7 @@ export const DUB_GUEST_STEPS: ReadonlyArray<{ argv: string[]; stdout?: RegExp }>
 export const DUB_GUEST_PROGRAMS = [
   "/work/kandelo-dub-check.wasm",
   "/work/kandelo-dub-check-test-application.wasm",
+  "/work/program_name",
 ];
 
 const bytes = (path: string | URL) => Uint8Array.from(readFileSync(path));
@@ -61,6 +66,8 @@ export async function buildDubGuestImage(options: {
     });
   }
   walkAndWrite(fs, fileURLToPath(new URL("dub-project", import.meta.url)), DUB_GUEST_CWD);
-  fs.writeFile(`${DUB_GUEST_CWD}/quad_precision.d`, bytes(new URL("quad_precision.d", import.meta.url)), 0o644);
+  for (const name of ["quad_precision.d", "debug_info.d", "program_name.d"]) {
+    fs.writeFile(`${DUB_GUEST_CWD}/${name}`, bytes(new URL(name, import.meta.url)), 0o644);
+  }
   return fs.saveImage();
 }

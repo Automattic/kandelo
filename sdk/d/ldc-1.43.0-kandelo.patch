@@ -14,6 +14,10 @@
 #   older name, CppRuntime_Clang). Without them, DRuntime compiles only its
 #   bare-Wasm code paths. `linux` is deliberately not defined: Kandelo is a
 #   POSIX system, not Linux.
+# - driver/linker.cpp: name a program `hello`, not `hello.wasm`, when no name
+#   is given, as LDC does on Linux, macOS and the BSDs. LDC's CMake build also
+#   reads the link command its bootstrap compiler prints, and took the
+#   extension for a library ("unable to find library -l.wasm").
 # - core/stdc/* and core/sys/posix/*: declare the C ABI of the SDK's wasm32
 #   musl sysroot. Where that ABI matches the layout upstream already uses for
 #   Linux, a neutral version identifier (for example GenericStatConstants or
@@ -94,7 +98,7 @@
  #include "llvm/IR/LegacyPassNameParser.h"
  #include "llvm/IR/LegacyPassManager.h"
  #include "llvm/IR/Module.h"
-@@ -343,6 +347,75 @@
+@@ -343,6 +347,81 @@
  }
 
  #ifndef IN_JITRT
@@ -159,6 +163,12 @@
 +          }
 +        }
 +        IRBuilder<> builder(terminator);
++        // LLVM rejects a call without a location in a function that has debug
++        // info. Line 0 marks code the compiler added.
++        if (!builder.getCurrentDebugLocation())
++          if (auto *scope = function.getSubprogram())
++            builder.SetCurrentDebugLocation(
++                DILocation::get(module.getContext(), 0, 0, scope));
 +        builder.CreateCall(poll, {}, bundles)->setDoesNotThrow();
 +      }
 +    }
@@ -170,7 +180,7 @@
  static void addWasmPointersSpillPass(ModulePassManager &mpm,
                                           OptimizationLevel level
  #if LLVM_VERSION_MAJOR >= 20
-@@ -350,6 +423,9 @@
+@@ -350,6 +429,9 @@
                                           ThinOrFullLTOPhase
  #endif
  ) {
@@ -1383,6 +1393,17 @@
      else version (Hurd)
      {
          return readLink("/proc/self/exe");
+--- a/driver/linker.cpp
++++ b/driver/linker.cpp
+@@ -103,7 +103,7 @@
+     extension = target.dll_ext.ptr;
+   } else if (triple.isOSWindows()) {
+     extension = "exe";
+-  } else if (triple.isWasm()) {
++  } else if (triple.isWasm() && triple.getOSName() != "kandelo") {
+     extension = triple.isOSEmscripten() ? "js" : "wasm";
+   }
+
 --- a/driver/main.cpp
 +++ b/driver/main.cpp
 @@ -808,6 +808,16 @@
