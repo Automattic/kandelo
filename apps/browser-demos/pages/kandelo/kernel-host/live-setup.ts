@@ -2315,7 +2315,7 @@ async function bootProfile(
       tick(`spawning ${initArgv[0]}...`);
       // The init binary lives in the kernel-owned VFS; spawn it by path rather
       // than shipping bytes the kernel already has.
-      const { exit: initExit } = await kernel.spawnFromVfs(
+      const init = await kernel.spawnFromVfs(
         initArgv[0],
         initArgv,
         {
@@ -2325,7 +2325,19 @@ async function bootProfile(
           gid: initLaunch.gid,
           stdin: new Uint8Array(),
         },
-      );
+      ).catch((error: unknown) => {
+        assertCurrent();
+        if (!host.noteFailedStart(error)) throw error;
+        tick(formatErrorSummary(error));
+        return null;
+      });
+      if (init === null) {
+        // Nothing else of it can start. It stays open without programs,
+        // because its files can only be exported from a running computer.
+        host.setStatus("running");
+        return { kernel };
+      }
+      const initExit = init.exit;
       // WHY: spawning crosses the worker boundary. A newer boot may own the
       // host by the time the acknowledgement returns, so do not attach exit
       // handlers to this superseded activation.

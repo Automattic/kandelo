@@ -241,7 +241,10 @@ export abstract class MachineHost<Own extends { type: string }> {
       case "response": {
         const pending = this.pendingRequests.get(shared.requestId);
         this.pendingRequests.delete(shared.requestId);
-        if (shared.error) pending?.reject(new Error(shared.error));
+        if (shared.error) {
+          const { errno } = shared;
+          pending?.reject(errno === undefined ? new Error(shared.error) : Object.assign(new Error(shared.error), { errno }));
+        }
         else pending?.resolve(shared.result);
         return true;
       }

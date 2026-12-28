@@ -72,6 +72,8 @@ on reboot. Browser storage is not a backup.
 Saved computers from this release will not work in the next release.
 [Export important files](./moving-files.md) before updating Kandelo. Transactional software
 upgrades are not implemented yet.
+If you did not, the computer still opens: the page says that its programs
+cannot run in this version, and offers to export its files.
 :::
 
 **Activities** starts installed programs on the running computer. Independent

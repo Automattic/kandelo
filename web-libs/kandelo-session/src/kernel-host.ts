@@ -1301,6 +1301,11 @@ export interface KernelHost {
   getDiskStorage(): DiskStorage;
   subscribeDiskStorage(cb: (left: DiskStorage) => void): () => void;
 
+  /** Whether the kernel refused the programs this computer starts with, because
+   *  they were built for another version of Kandelo. Its files can be read. */
+  getProgramsOfOtherVersion(): boolean;
+  subscribeProgramsOfOtherVersion(cb: (is: boolean) => void): () => void;
+
   // framebuffer — mirrors /dev/fb0 into a 2D canvas and returns a handle
   // that the embedder uses to forward keyboard and mouse input for the bound
   // process. PCM output is machine-level; startAudio remains as a deprecated
@@ -1694,6 +1699,8 @@ export class LiveKernelHost implements KernelHost {
   private audioStateListeners = new ListenerSet<MachineAudioState>();
   private audioActivityListeners = new ListenerSet<boolean>();
   private diskStorageListeners = new ListenerSet<DiskStorage>();
+  private programsOfOtherVersion = false;
+  private otherVersionListeners = new ListenerSet<boolean>();
 
   private _descriptor: BootDescriptor;
   private presentation: DemoPresentation;
@@ -1891,6 +1898,7 @@ export class LiveKernelHost implements KernelHost {
     this.audioActivityListeners.emit(this.getAudioActivity());
     this.offDiskStorage = kernel.onDiskStorageChange?.((left) => this.diskStorageListeners.emit(left)) ?? null;
     this.diskStorageListeners.emit(this.getDiskStorage());
+    this.setProgramsOfOtherVersion(false);
     this.refreshTerminalAvailability();
     this.refreshFramebufferAvailability();
     this.refreshKmsAvailability();
@@ -1926,6 +1934,7 @@ export class LiveKernelHost implements KernelHost {
     this.audioStateListeners.emit("unavailable");
     this.audioActivityListeners.emit(false);
     this.diskStorageListeners.emit("enough");
+    this.setProgramsOfOtherVersion(false);
     // The sizes describe the DETACHED kernel's panes. Left in place, the
     // next boot's whenKmsDisplaySized would resolve at once with the
     // previous session's size, before the new pane has pushed a real size
@@ -2734,6 +2743,10 @@ export class LiveKernelHost implements KernelHost {
         gid: program.gid,
         ptyCols: session.cols,
         ptyRows: session.rows,
+      }).catch((error: unknown) => {
+        // The program of an owned terminal is not one the computer starts with.
+        if (!ownedJob && this.kernel === kernel) this.noteFailedStart(error);
+        throw error;
       });
       pid = spawned.pid;
       exitPromise = spawned.exit;
@@ -3506,6 +3519,30 @@ export class LiveKernelHost implements KernelHost {
 
   subscribeDiskStorage(cb: (left: DiskStorage) => void): () => void {
     return this.diskStorageListeners.add(cb);
+  }
+
+  getProgramsOfOtherVersion(): boolean { return this.programsOfOtherVersion; }
+
+  subscribeProgramsOfOtherVersion(cb: (is: boolean) => void): () => void {
+    return this.otherVersionListeners.add(cb);
+  }
+
+  private setProgramsOfOtherVersion(is: boolean): void {
+    if (this.programsOfOtherVersion === is) return;
+    this.programsOfOtherVersion = is;
+    this.otherVersionListeners.emit(is);
+  }
+
+  /**
+   * A program that this computer starts with, its init or the program of its
+   * terminal, did not start with `error`. Returns whether that was because it
+   * was built for another version of Kandelo, which the kernel says with
+   * `EPROTO` (`kernel_launch_first`).
+   */
+  noteFailedStart(error: unknown): boolean {
+    const is = error instanceof Error && "errno" in error && error.errno === ERRNO.EPROTO;
+    if (is) this.setProgramsOfOtherVersion(true);
+    return is;
   }
 
   getAudioActivity(): boolean {

@@ -2028,7 +2028,9 @@ separate, unfinished work.
    says so, with the program's name, in the kernel log and on the terminal of
    the process that asked. It writes to the terminal because `ENOEXEC` is all
    the caller learns, and a shell makes "Exec format error" of it or runs the
-   file as a script. A request that finds no program keeps no file.
+   file as a script. For a program that the host starts itself the launch ends
+   with `EPROTO`, and the browser page then offers an export of the computer's
+   files in place of its terminal. A request that finds no program keeps no file.
 4. The host takes the request's final arguments and, with
    `kernel_exec_target_size` and `kernel_exec_target_read`, a copy of the exact
    bytes the kernel holds. It skips the copy when a running or recent program

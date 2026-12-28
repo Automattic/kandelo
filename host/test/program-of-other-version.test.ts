@@ -6,23 +6,10 @@
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
-import { ABI_VERSION } from "../src/generated/abi";
+import { ABI_VERSION, ERRNO } from "../src/generated/abi";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
-
-/** `(func (export "__abi_version") (result i32) i32.const <abi>)` */
-function programOfAbi(abi: number): Uint8Array {
-  const name = new TextEncoder().encode("__abi_version");
-  const text = name.length + 4;
-  return Uint8Array.from([
-    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
-    0x01, 0x05, 0x01, 0x60, 0x00, 0x01, 0x7f,
-    0x03, 0x02, 0x01, 0x00,
-    0x07, text, 0x01, name.length, ...name, 0x00, 0x00,
-    // The number takes two bytes of signed LEB128, so that 64 and more fit.
-    0x0a, 0x07, 0x01, 0x05, 0x00, 0x41, (abi & 0x7f) | 0x80, abi >> 7, 0x0b,
-  ]);
-}
+import { programOfAbi } from "./support/program-of-abi";
 
 const OTHER = ABI_VERSION - 1;
 const MESSAGE = `/bin/old was built for another version of Kandelo (program ABI ${OTHER}, this one has `
@@ -67,7 +54,9 @@ describe("a program built for another version", () => {
   it("is named in the error of a start from outside", async () => {
     const host = await machine(() => {});
     try {
-      await expect(host.spawnFromVfs("/bin/old", ["old"], { pty: true })).rejects.toThrow(MESSAGE);
+      await expect(host.spawnFromVfs("/bin/old", ["old"], { pty: true }))
+        // Not ENOEXEC, which any other program that cannot run gives.
+        .rejects.toMatchObject({ message: expect.stringContaining(MESSAGE), errno: ERRNO.EPROTO });
     } finally {
       await host.destroy();
     }

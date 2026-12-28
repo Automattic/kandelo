@@ -296,6 +296,23 @@
   padding-bottom: 0;
 }
 
+/* In place of the screen of a computer whose programs cannot run. */
+.kother-version {
+  position: fixed;
+  inset: 0 0 var(--kdock-height, 0px);
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  overflow: auto;
+  background: var(--k-bg);
+  text-align: center;
+}
+.kother-version h2 { margin: 0 0 8px; font-size: 20px; }
+.kother-version p { max-width: 52ch; margin: 0 0 16px; line-height: 1.5; }
+
 /* ── Exploratory dock ──────────────────────────────────────────────────── */
 
 .kdock-shell {

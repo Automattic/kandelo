@@ -177,6 +177,14 @@ export function useDiskStorage(): DiskStorage {
   );
 }
 
+export function useProgramsOfOtherVersion(): boolean {
+  const host = useKernelHost();
+  return React.useSyncExternalStore(
+    React.useCallback((changed) => host.subscribeProgramsOfOtherVersion(changed), [host]),
+    () => host.getProgramsOfOtherVersion(),
+  );
+}
+
 /**
  * Re-runs `host.snapshot()` whenever status changes. Returns null until the
  * first snapshot resolves.

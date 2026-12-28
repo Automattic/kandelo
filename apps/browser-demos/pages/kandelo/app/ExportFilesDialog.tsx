@@ -1,5 +1,5 @@
 import * as React from "react";
-import { useKernelHost, useStatus } from "../kernel-host/react";
+import { useKernelHost, useProgramsOfOtherVersion, useStatus } from "../kernel-host/react";
 import { useDialogDismiss } from "./use-dialog-dismiss";
 import { createExportSink, excludedExportPath, exportChildPath, exportFilesZip, supportsStreamingExport, type ExportProgress } from "./export-files";
 import type { ReferenceVfsReader } from "../../../../../web-libs/kandelo-session/src/kernel-host";
@@ -9,7 +9,11 @@ export function ExportFilesDialog({ onClose }: { onClose: () => void }) {
   const host = useKernelHost();
   const status = useStatus();
   const referenceFiles = host.referenceFiles;
-  const referenceAvailable = referenceFiles !== undefined && referenceFiles.unavailableReason === undefined;
+  // The kernel does not open the original image of a computer of another version either.
+  const unavailableReason = useProgramsOfOtherVersion()
+    ? "This computer was made with another version of Kandelo, so its files cannot be compared with the original ones. You can export all files."
+    : referenceFiles?.unavailableReason;
+  const referenceAvailable = referenceFiles !== undefined && unavailableReason === undefined;
   const [mode, setMode] = React.useState<"changes" | "all">(() => referenceAvailable ? "changes" : "all");
   const dialog = React.useRef<HTMLDialogElement>(null);
   const controller = React.useRef<AbortController | null>(null);
@@ -65,7 +69,7 @@ export function ExportFilesDialog({ onClose }: { onClose: () => void }) {
       const name = `${title.replace(/[^\p{L}\p{N}._-]+/gu, "-").slice(0, 100) || "kandelo-files"}${mode === "changes" ? "-changes" : ""}.zip`;
       sink = await createExportSink(name, operation.signal);
       if (mode === "changes") {
-        if (!referenceAvailable) throw new Error(referenceFiles?.unavailableReason ?? "A reference image is not available");
+        if (!referenceAvailable) throw new Error(unavailableReason ?? "A reference image is not available");
         reference = await referenceFiles.open(operation.signal);
       }
       const result = await exportFilesZip(reader, folder, sink, operation.signal, setProgress, reference);
@@ -96,7 +100,7 @@ export function ExportFilesDialog({ onClose }: { onClose: () => void }) {
       <label><input type="radio" name="export-mode" value="changes" checked={mode === "changes"} disabled={!referenceAvailable} onChange={() => { setMode("changes"); setMessage(""); setMissing(null); setError(""); }} /> Added and changed files</label>
       <label><input type="radio" name="export-mode" value="all" checked={mode === "all"} onChange={() => { setMode("all"); setMessage(""); setMissing(null); setError(""); }} /> All files</label>
     </fieldset>
-    {referenceAvailable ? <p>{mode === "changes" ? "Unchanged files are omitted; deleted files are not included. Apps’ generated files may appear. Comparison may download reference files." : "Includes unchanged files from the reference image too."}</p> : <p>{referenceFiles?.unavailableReason ?? "A reference image is not available for comparison. You can export all files."}</p>}
+    {referenceAvailable ? <p>{mode === "changes" ? "Unchanged files are omitted; deleted files are not included. Apps’ generated files may appear. Comparison may download reference files." : "Includes unchanged files from the reference image too."}</p> : <p>{unavailableReason ?? "A reference image is not available for comparison. You can export all files."}</p>}
     <fieldset disabled={busy || status !== "running"}>
       <legend>Folder to export</legend>
       <div className="kexport-location"><code aria-label="Selected folder">{folder}</code><button type="button" className="kshare-btn" disabled={folder === "/"} onClick={() => setFolder(folder.slice(0, folder.lastIndexOf("/")) || "/")}>Up one folder</button></div>

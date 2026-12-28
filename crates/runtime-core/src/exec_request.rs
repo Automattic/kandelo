@@ -76,6 +76,8 @@ pub struct ExecRequest {
     name: Vec<u8>,
     argv: ProcessStrings,
     envp: ProcessStrings,
+    /// Whether the host asked, and no program learns the errno.
+    for_host: bool,
     /// Whether this is now the request for a script's interpreter.
     interpreter: bool,
     /// The retained file, once it is found (`exec_target`).
@@ -123,6 +125,11 @@ impl ExecRequest {
         Self::new(proc, owner, AT_FDCWD, path.to_vec(), 0, argv, envp)
     }
 
+    /// The same, asked for by the host and not by a program.
+    pub fn for_host(self) -> Self {
+        Self { for_host: true, ..self }
+    }
+
     fn new(
         proc: &Process,
         owner: PreparedExecOwner,
@@ -136,7 +143,7 @@ impl ExecRequest {
         let refusal = alloc::string::String::new();
         Ok(Self {
             owner, dirfd, flags, path, name, argv, envp,
-            interpreter: false, target: None, image: None, refusal,
+            for_host: false, interpreter: false, target: None, image: None, refusal,
         })
     }
 

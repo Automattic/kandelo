@@ -37,6 +37,7 @@ import type {
   MachineAudioState,
 } from "../../../../../web-libs/kandelo-session/src/kernel-host";
 import { DiskStorageNotice } from "./DiskStorageNotice";
+import { OtherVersionNotice } from "./OtherVersionNotice";
 import { LazyDownloadToasts } from "./LazyDownloadToasts";
 import { useWebMcp } from "../webmcp/use-webmcp";
 import type { DisplayHandle } from "../panes/Display";
@@ -647,6 +648,8 @@ export const App: React.FC<{ invitationOpen?: boolean; invitationDismissed?: boo
               onAddTerminal={onAddTerminal}
             />
           )}
+          <OtherVersionNotice saved={library.current?.retention === "saved"}
+            onExportFiles={() => setExportFilesOpen(true)} onOpenLibrary={() => setDockPane("library")} />
         </main>
 
         {dockPane && meta && (
