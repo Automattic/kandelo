@@ -211,10 +211,14 @@ describe("grouped loader metadata", () => {
     view.setUint32(record + 16, 1, true);
     view.setUint32(record + 20, path.length, true);
     view.setUint32(record + 24, pathname, true);
-    // Too little room answers the size to offer, and writes nothing.
+    // Too little room answers the size to offer, and writes nothing. The host
+    // keeps the module for the second request.
+    const compile = vi.spyOn(WebAssembly, "Module");
     expect(call(LOADER_INSPECT, [ordinary, bytes.length, page + 4096, 27])).toBe(28);
     expect([...readProcessBytes(source, page + 4096, 28)]).toEqual(new Array(28).fill(0));
     expect(call(LOADER_INSPECT, [ordinary, bytes.length, page + 4096, 256])).toBe(28);
+    expect(compile).toHaveBeenCalledTimes(1);
+    compile.mockRestore();
     const token = call(LOADER_MAP, [ordinary, bytes.length, record, 0]);
     expect(token).toBeGreaterThan(0);
     expect(call(LOADER_ADVANCE, [token, 0, 0, 0])).toBe(0);
