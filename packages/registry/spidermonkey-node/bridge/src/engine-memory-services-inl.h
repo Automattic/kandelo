@@ -71,10 +71,19 @@ struct NativeMemoryServices {
   }
   static bool NearLimit(JSContext* cx,void* raw){
     auto* isolate=static_cast<Isolate*>(raw);auto& data=Data(isolate);CHECK(data.cx==cx);
-    if(data.nearHeapCallbacks.empty())return false;
     CHECK(data.state&&!JS::RuntimeHeapIsBusy());
     PreserveNativeFailure failure(cx);NativeCallbackEntry callback(*data.state);
     Isolate::DisallowJavascriptExecutionScope noJavascript(isolate,Isolate::DisallowJavascriptExecutionScope::CRASH_ON_FAILURE);
+    // V8 collects all available garbage before every heap-limit failure and
+    // consults near-heap-limit callbacks only if the heap is still full.
+    // SpiderMonkey's own last-ditch GC runs at most once a minute
+    // (JSGC_MIN_LAST_DITCH_GC_PERIOD), and its per-zone triggers never fire
+    // for many small vm-context zones, so a capped heap that fills twice
+    // within a minute would fail with collectable garbage. Native records
+    // are drained at the next native safe point; their storage is not cells.
+    JS::PrepareForFullGC(cx);JS::NonIncrementalGC(cx,JS::GCOptions::Shrink,JS::GCReason::LAST_DITCH);
+    if(JS_GetGCParameter(cx,JSGC_BYTES)<JS_GetGCParameter(cx,JSGC_MAX_BYTES))return true;
+    if(data.nearHeapCallbacks.empty())return false;
     const auto entry=data.nearHeapCallbacks.back();
     const size_t requested=entry.first(entry.second,JS_GetGCParameter(cx,JSGC_MAX_BYTES),data.initialCellHeapLimit);
     const size_t current=JS_GetGCParameter(cx,JSGC_MAX_BYTES);
