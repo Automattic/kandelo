@@ -699,8 +699,10 @@ describe('integration: compile C program', () => {
         const module = new WebAssembly.Module(readFileSync(output));
         const imports = WebAssembly.Module.imports(module);
         expect(imports.some(({ module }) => module === 'kandelo.loader.v3')).toBe(used);
-        expect(imports.some(({ name }) => name === 'kernel_clone')).toBe(threaded);
         const description = JSON.stringify({ used, threaded, flags });
+        // A program that opens plugins gets threads along with fork, for the
+        // libraries that need them.
+        expect(imports.some(({ name }) => name === 'kernel_clone'), description).toBe(threaded || needsFork);
         expect(imports.some(({ name }) => name === 'kernel_fork'), description).toBe(needsFork);
         expect(WebAssembly.Module.exports(module).some(({ name }) => name === 'fork'), description).toBe(needsFork);
       }
