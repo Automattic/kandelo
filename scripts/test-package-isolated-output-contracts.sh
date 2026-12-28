@@ -1114,13 +1114,15 @@ kandelo_sdk_libcxx="$kandelo_sdk_fixture/libcxx"
 kandelo_sdk_libdrm="$kandelo_sdk_fixture/libdrm"
 kandelo_sdk_driver="$kandelo_sdk_fixture/kandelo-cc"
 kandelo_sdk_binaryen="$kandelo_sdk_fixture/binaryen"
+kandelo_sdk_continuation="$kandelo_sdk_fixture/continuation"
 mkdir -p "$kandelo_sdk_recipe_dir" "$kandelo_sdk_repo/scripts" \
     "$kandelo_sdk_repo/sdk" "$kandelo_sdk_repo/libc/glue" \
     "$kandelo_sdk_repo/images/vfs/scripts" \
     "$kandelo_sdk_seed/lib" "$kandelo_sdk_seed/include" "$kandelo_sdk_work" \
     "$kandelo_sdk_out" "$kandelo_sdk_libcxx/lib" "$kandelo_sdk_libdrm/lib" \
     "$kandelo_sdk_libdrm/include/drm" \
-    "$kandelo_sdk_libcxx/include/c++/v1" "$kandelo_sdk_driver" "$kandelo_sdk_binaryen"
+    "$kandelo_sdk_libcxx/include/c++/v1" "$kandelo_sdk_driver" "$kandelo_sdk_binaryen" \
+    "$kandelo_sdk_continuation/lib" "$kandelo_sdk_continuation/include"
 cp "$REPO_ROOT/packages/registry/kandelo-sdk/build-kandelo-sdk.sh" \
     "$kandelo_sdk_recipe_dir/build-kandelo-sdk.sh"
 cp "$REPO_ROOT/scripts/package-build-roots.sh" \
@@ -1150,6 +1152,8 @@ cat >"$kandelo_sdk_repo/sdk/activate.sh" <<'SH'
 SH
 printf 'fake kandelo-cc\n' >"$kandelo_sdk_driver/kandelo-cc.wasm"
 printf 'fake wasm-opt\n' >"$kandelo_sdk_binaryen/wasm-opt.wasm"
+printf 'continuation library\n' >"$kandelo_sdk_continuation/lib/libkandelo-continuation.a"
+printf 'continuation header\n' >"$kandelo_sdk_continuation/include/kandelo-continuation.h"
 cat >"$kandelo_sdk_repo/images/vfs/scripts/build-kandelo-sdk-vfs-image.sh" <<'SH'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -1214,6 +1218,7 @@ env \
     WASM_POSIX_DEP_LIBDRM_DIR="$kandelo_sdk_libdrm" \
     WASM_POSIX_DEP_KANDELO_CC_DIR="$kandelo_sdk_driver" \
     WASM_POSIX_DEP_BINARYEN_DIR="$kandelo_sdk_binaryen" \
+    WASM_POSIX_DEP_KANDELO_CONTINUATION_DIR="$kandelo_sdk_continuation" \
     WASM_POSIX_SYSROOT="$kandelo_sdk_seed" \
     KANDELO_UNEXPECTED_LOCAL_MIRROR="$kandelo_sdk_fixture/local-mirror-called" \
     bash "$kandelo_sdk_recipe_dir/build-kandelo-sdk.sh" \
@@ -1240,6 +1245,9 @@ kandelo_sdk_private_sysroot="$(find "$kandelo_sdk_work" -mindepth 1 -maxdepth 1 
     fail "kandelo-sdk private sysroot omitted declared SDK sysroot content"
 cmp -s "$kandelo_sdk_private_sysroot/lib/libdrm.a" "$kandelo_sdk_libdrm/lib/libdrm.a" ||
     fail "kandelo-sdk did not stage the resolved libdrm archive"
+[ -f "$kandelo_sdk_private_sysroot/lib/libkandelo-continuation.a" ] &&
+    [ -f "$kandelo_sdk_private_sysroot/include/kandelo-continuation.h" ] ||
+    fail "kandelo-sdk did not stage the continuation library"
 [ ! -e "$kandelo_sdk_private_sysroot/lib/libgtk-3.a" ] &&
     [ ! -e "$kandelo_sdk_private_sysroot/include/gtk-3.0" ] &&
     [ ! -e "$kandelo_sdk_private_sysroot/.kandelo-musl.input-hash" ] &&
@@ -1272,6 +1280,7 @@ kandelo_sdk_rejects() {
         WASM_POSIX_DEP_LIBDRM_DIR="$kandelo_sdk_libdrm" \
         WASM_POSIX_DEP_KANDELO_CC_DIR="$kandelo_sdk_driver" \
         WASM_POSIX_DEP_BINARYEN_DIR="$kandelo_sdk_binaryen" \
+        WASM_POSIX_DEP_KANDELO_CONTINUATION_DIR="$kandelo_sdk_continuation" \
         WASM_POSIX_SYSROOT="$sysroot" \
         KANDELO_UNEXPECTED_LOCAL_MIRROR="$kandelo_sdk_fixture/local-mirror-called" \
         bash "$kandelo_sdk_recipe_dir/build-kandelo-sdk.sh" \

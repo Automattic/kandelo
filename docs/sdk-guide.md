@@ -1234,8 +1234,9 @@ returning `-1`/`ENOSYS` because callers such as Zend's ucontext fiber backend
 ignore those return values, and would go on to run on an uninitialized context.
 A program that needs to switch between stacks can use the SDK's
 [guest-local continuations](../sdk/kandelo/continuation/README.md) instead, as
-PHP's and Ruby's fibers do. A paused continuation can only resume on the thread
-that last ran it
+PHP's and Ruby's fibers do. In the SDK inside Kandelo, include
+`<kandelo-continuation.h>` and link `-lkandelo-continuation`; `cc` prepares the
+program. A paused continuation can only resume on the thread that last ran it
 ([known limitation](future-improvements.md#let-fibers-move-between-threads)).
 Do not link these libraries to make a link error go away unless the program is
 known not to depend on the API.

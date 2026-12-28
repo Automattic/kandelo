@@ -40,4 +40,5 @@ commit      = "UNPUBLISHED"
 # Revision 16 delegates compiles that use precompiled headers.
 # Revision 17 honours a program's own --max-memory.
 # Revision 18 links libraries whose function names exceed 64 MiB.
-revision    = 18
+# Revision 19 ships libkandelo-continuation.a and its header, for fibers.
+revision    = 19

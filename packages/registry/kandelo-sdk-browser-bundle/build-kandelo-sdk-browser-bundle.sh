@@ -20,6 +20,7 @@ LIBCXX_DIR="${WASM_POSIX_DEP_LIBCXX_DIR:-}"
 LIBDRM_DIR="${WASM_POSIX_DEP_LIBDRM_DIR:-}"
 KANDELO_CC_DIR="${WASM_POSIX_DEP_KANDELO_CC_DIR:-}"
 BINARYEN_DIR="${WASM_POSIX_DEP_BINARYEN_DIR:-}"
+CONTINUATION_DIR="${WASM_POSIX_DEP_KANDELO_CONTINUATION_DIR:-}"
 
 fail() {
     echo "build-kandelo-sdk-browser-bundle: $*" >&2
@@ -33,11 +34,12 @@ kandelo_package_prepare_build_roots "$SCRIPT_DIR" wasm32
 [ "${WASM_POSIX_DEP_TARGET_ARCH:-wasm32}" = wasm32 ] ||
     fail "only wasm32 supported (got ${WASM_POSIX_DEP_TARGET_ARCH:-})"
 for variable in WASM_POSIX_DEP_OUT_DIR WASM_POSIX_DEP_WORK_DIR WASM_POSIX_DEP_CLANG_DIR WASM_POSIX_DEP_LIBCXX_DIR \
-    WASM_POSIX_DEP_KANDELO_CC_DIR WASM_POSIX_DEP_BINARYEN_DIR WASM_POSIX_DEP_LIBDRM_DIR; do
+    WASM_POSIX_DEP_KANDELO_CC_DIR WASM_POSIX_DEP_BINARYEN_DIR WASM_POSIX_DEP_LIBDRM_DIR \
+    WASM_POSIX_DEP_KANDELO_CONTINUATION_DIR; do
     root="$(kandelo_package_require_existing_real_dir "$variable" "${!variable:-}")"
     [ "$root" = "${!variable}" ] || fail "$variable must use its canonical path"
 done
-for dependency_root in "$CLANG_DIR" "$LIBCXX_DIR" "$KANDELO_CC_DIR" "$BINARYEN_DIR" "$LIBDRM_DIR"; do
+for dependency_root in "$CLANG_DIR" "$LIBCXX_DIR" "$KANDELO_CC_DIR" "$BINARYEN_DIR" "$LIBDRM_DIR" "$CONTINUATION_DIR"; do
     kandelo_package_require_regular_input_tree dependency "$dependency_root"
     kandelo_package_require_disjoint_paths dependency "$dependency_root" work "$WORK_DIR"
     kandelo_package_require_disjoint_paths dependency "$dependency_root" output "$OUT_DIR"
@@ -49,7 +51,7 @@ source "$REPO_ROOT/sdk/activate.sh"
 
 archive="$WORK_DIR/kandelo-sdk.zip"
 bash "$REPO_ROOT/images/vfs/scripts/build-kandelo-sdk-zip.sh" \
-    "$CLANG_DIR" "$LIBCXX_DIR" "$KANDELO_CC_DIR" "$BINARYEN_DIR" "$archive" "$LIBDRM_DIR"
+    "$CLANG_DIR" "$LIBCXX_DIR" "$KANDELO_CC_DIR" "$BINARYEN_DIR" "$CONTINUATION_DIR" "$archive" "$LIBDRM_DIR"
 
 export WASM_POSIX_INSTALL_LOCAL_MIRROR=0
 export WASM_POSIX_INSTALL_FORK_INSTRUMENTATION=disabled

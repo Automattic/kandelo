@@ -7,7 +7,14 @@ must be prepared by `wasm-fork-instrument`, which lowers the provider's
 private `__kandelo_local_continuation_*` exports
 ([fork-instrumentation.md](../../../docs/fork-instrumentation.md)).
 
-The library is Rust (`src/lib.rs`), built as a `no_std` static library for
+The SDK inside Kandelo ships the library, and its `cc` instruments the
+program, so a build there needs no other step:
+
+```sh
+cc -O2 program.c -lkandelo-continuation -o program   # #include <kandelo-continuation.h>
+```
+
+On a build machine, build the library first. It is Rust (`src/lib.rs`), built as a `no_std` static library for
 the Kandelo target:
 
 ```sh
