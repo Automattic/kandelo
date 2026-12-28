@@ -57,9 +57,7 @@ export interface ForkResumeProgram {
    * program have one key but are distinct programs of a stack.
    */
   readonly key: string;
-  /** The compiled program, for its custom sections. */
-  readonly module: WebAssembly.Module;
-  /** The exact bytes compiled into `module`, which the generator reads. */
+  /** The program's exact bytes, which the generator reads. */
   readonly bytes: Uint8Array;
   readonly instance: WebAssembly.Instance;
 }

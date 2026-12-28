@@ -75,6 +75,18 @@ export function constructProcessMemory(request: ProcessMemoryAllocationRequest):
 export const COLLECTION_RETIRED_BYTES = 256 * 1024 * 1024;
 
 /**
+ * How long after a process ends such a host collects in any case, once for all
+ * that ended meanwhile. It is a little longer than the module cache keeps an
+ * unused module (`DEFAULT_WASM_MODULE_RETENTION`), so one run frees it.
+ *
+ * WHY: a process also leaves the compiled code of its program and libraries,
+ * which is in no count of its memory. Rust's compiler uses little memory to
+ * print its version and leaves 0.3 GB of code. V8 does not collect while a
+ * machine is idle, so that stayed until enough other processes had ended.
+ */
+export const COLLECTION_DELAY_MS = 35_000;
+
+/**
  * Build a coalesced collection-pressure hook for the persistent kernel realm.
  *
  * Engines decide how ordinary ArrayBuffer storage is committed and when
@@ -94,7 +106,8 @@ export const COLLECTION_RETIRED_BYTES = 256 * 1024 * 1024;
  * The buffer is the same size whatever a process used, so on V8 about 16
  * ended processes stay resident: gigabytes when each used 200 MiB. A host
  * that can run its collector passes `collect`, which runs each time
- * `COLLECTION_RETIRED_BYTES` have been retired.
+ * `COLLECTION_RETIRED_BYTES` have been retired, and `COLLECTION_DELAY_MS`
+ * after a process has ended.
  */
 export function createProcessMemoryRetirementPressureHook(
   pressureBytes = 4 * 1024 * 1024,
@@ -107,8 +120,24 @@ export function createProcessMemoryRetirementPressureHook(
   }
   let pending = false;
   let retiredBytes = 0;
+  let delayed = false;
+  let endedSince = false;
+  const collectLater = () => {
+    endedSince = delayed;
+    if (delayed || collect === undefined) return;
+    delayed = true;
+    const timer = setTimeout(() => {
+      delayed = false;
+      collect();
+      // A module that a later process used is still in the module cache.
+      if (endedSince) collectLater();
+    }, COLLECTION_DELAY_MS);
+    // This must never keep a Node kernel worker alive.
+    (timer as { unref?: () => void }).unref?.();
+  };
   return (endedBytes) => {
     if (pressureBytes === 0) return;
+    collectLater();
     retiredBytes += endedBytes;
     if (pending) return;
     pending = true;

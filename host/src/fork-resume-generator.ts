@@ -43,12 +43,15 @@ import {
 
 const WASM_PAGE = 65536;
 
-/** A program the generator can index: its compiled module, for its custom
- * sections, and the exact bytes compiled into it, which it reads. */
+/** A program the generator can index.
+ *
+ * WHY not its `WebAssembly.Module`, which could read the custom sections:
+ * whoever holds a module holds its compiled code. The generator keeps
+ * programs after their processes end, and the code of three versions of
+ * Rust's compiler was over 1 GB. */
 export interface ForkResumeGeneratorProgram {
   /** Names the program's bytes; two programs with one key have the same bytes. */
   readonly key: string;
-  readonly module: WebAssembly.Module;
   readonly bytes: Uint8Array;
 }
 
@@ -74,13 +77,51 @@ type GeneratorExports = {
   [WPK_FORK_RESUME_MODULE_EXPORT_ERROR_LENGTH]: () => number;
 };
 
-/** The one custom section `name` of `module`. */
-function customSection(module: WebAssembly.Module, name: string, label: string): Uint8Array {
-  const sections = WebAssembly.Module.customSections(module, name);
-  if (sections.length !== 1) {
-    throw new Error(`${label}: on-demand program has ${sections.length} ${name} sections, expected one`);
+/** The parts of a program the generator takes at once, as views of its bytes. */
+interface Sections {
+  /** Empty for a program that cannot fork; the generator then requires its
+   * map to name guest-local continuations. */
+  readonly capabilities: Uint8Array;
+  readonly header: Uint8Array;
+  readonly map: Uint8Array;
+}
+
+/** Find the generator's custom sections in a program's bytes, which compiled. */
+function programSections(bytes: Uint8Array, label: string): Sections {
+  let at = 8;
+  const length = (): number => {
+    let value = 0;
+    for (let shift = 0; ; shift += 7) {
+      const byte = bytes[at++]!;
+      value += (byte & 0x7f) * 2 ** shift;
+      if (byte < 0x80) return value;
+    }
+  };
+  const names = [WPK_FORK_CAPABILITIES_SECTION, WPK_FORK_RESUME_HEADER_SECTION, WPK_FORK_RESUME_MAP_SECTION];
+  const encoded = names.map((name) => new TextEncoder().encode(name));
+  const found: Uint8Array[][] = names.map(() => []);
+  while (at < bytes.byteLength) {
+    const id = bytes[at++];
+    const size = length();
+    const end = at + size;
+    if (id === 0) {
+      const nameLength = length();
+      const name = bytes.subarray(at, at + nameLength);
+      const index = encoded.findIndex((candidate) =>
+        candidate.byteLength === nameLength && candidate.every((byte, place) => byte === name[place]));
+      if (index >= 0) found[index]!.push(bytes.subarray(at + nameLength, end));
+    }
+    at = end;
   }
-  return new Uint8Array(sections[0]!);
+  const one = (index: number): Uint8Array => {
+    if (found[index]!.length !== 1) {
+      throw new Error(`${label}: on-demand program has ${found[index]!.length} ${names[index]} sections, expected one`);
+    }
+    return found[index]![0]!;
+  };
+  // A program without the generator's sections is reported by its map.
+  const map = one(2);
+  return { capabilities: found[0]!.length === 0 ? new Uint8Array() : one(0), header: one(1), map };
 }
 
 /** The generator module instance and the programs it has indexed. */
@@ -153,14 +194,9 @@ class GeneratorInstance {
     ));
   }
 
-  /** Index `program`, whose resume map is `map`. */
-  index(program: ForkResumeGeneratorProgram, map: Uint8Array, label: string): void {
-    // A program that cannot fork has no fork capabilities. The generator
-    // then requires its map to name guest-local continuations.
-    const capabilities = WebAssembly.Module.customSections(program.module, WPK_FORK_CAPABILITIES_SECTION).length === 0
-      ? new Uint8Array()
-      : customSection(program.module, WPK_FORK_CAPABILITIES_SECTION, label);
-    const header = customSection(program.module, WPK_FORK_RESUME_HEADER_SECTION, label);
+  /** Index `program`, whose custom sections are `sections`. */
+  index(program: ForkResumeGeneratorProgram, sections: Sections, label: string): void {
+    const { capabilities, header, map } = sections;
     const at = this.exports[WPK_FORK_RESUME_MODULE_EXPORT_SECTIONS](
       capabilities.byteLength,
       header.byteLength,
@@ -202,7 +238,7 @@ class GeneratorInstance {
 /** A program the generator holds, indexed or not yet. */
 interface Held {
   readonly program: ForkResumeGeneratorProgram;
-  readonly mapLength: number;
+  readonly sections: Sections;
 }
 
 /**
@@ -216,9 +252,9 @@ interface Held {
  * created, so when a stack reaches a program whose map would not fit, the
  * generator is replaced by one sized for it and the other programs it holds,
  * which indexes them again. When they would pass the cap together, or the
- * generator holds more than {@link ForkResumeGenerator.PROGRAMS} programs,
- * it drops the least recently used ones the stack does not cross, which
- * frees their indexes. It keeps a program's bytes only while it holds the
+ * generator holds more than {@link ForkResumeGenerator.PROGRAMS} programs or
+ * {@link ForkResumeGenerator.PROGRAM_BYTES} of them, it drops the least
+ * recently used ones the stack does not cross, which frees their indexes. It keeps a program's bytes only while it holds the
  * program; a dropped one is asked for again when a stack reaches it. A
  * generator that trapped is also replaced, and indexes what each later stack
  * needs.
@@ -226,6 +262,9 @@ interface Held {
 export class ForkResumeGenerator {
   /** At most this many programs held at once. */
   static readonly PROGRAMS = 16;
+  /** Beyond this many bytes of programs, it keeps only those of the last
+   * stack. Rust's and LLVM's libraries are 120 to 220 MB each. */
+  static readonly PROGRAM_BYTES = 256 * 1024 * 1024;
   readonly #module: WebAssembly.Module;
   #instance: GeneratorInstance | undefined;
   /** Least recently used first. */
@@ -247,14 +286,15 @@ export class ForkResumeGenerator {
    */
   add(program: ForkResumeGeneratorProgram, label: string): void {
     if (this.#held.has(program.key)) return;
-    const mapLength = customSection(program.module, WPK_FORK_RESUME_MAP_SECTION, label).byteLength;
+    const sections = programSections(program.bytes, label);
+    const mapLength = sections.map.byteLength;
     if (FORK_RESUME_GENERATOR_BASE_BYTES + 4 * mapLength > WPK_FORK_RESUME_MODULE_MAX_PAGES * WASM_PAGE) {
       throw new Error(
         `${label}: program ${program.key}'s ${mapLength}-byte resume map does not fit the `
         + `generator's ${WPK_FORK_RESUME_MODULE_MAX_PAGES}-page memory`,
       );
     }
-    this.#held.set(program.key, { program, mapLength });
+    this.#held.set(program.key, { program, sections });
     this.#trim(new Set([program.key]));
   }
 
@@ -293,13 +333,21 @@ export class ForkResumeGenerator {
       this.#held.delete(key);
       this.#held.set(key, held);
     }
+    // Only now is the whole stack known: `add` hears of one program at a time.
+    let bytes = [...this.#held.values()].reduce((total, { program }) => total + program.bytes.byteLength, 0);
+    for (const [key, { program }] of [...this.#held]) {
+      if (bytes <= ForkResumeGenerator.PROGRAM_BYTES) break;
+      if (keys.has(key)) continue;
+      this.#drop(key);
+      bytes -= program.bytes.byteLength;
+    }
     if (this.#instance?.trapped) this.#instance = undefined;
     const current = this.#instance;
     const missing = [...keys].filter((key) => current?.loaded.get(key) === undefined);
     if (current !== undefined && missing.length === 0) return current;
     const indexed = (key: string) => keys.has(key) || current?.loaded.has(key) === true;
     const mapBytes = () => [...this.#held]
-      .reduce((total, [key, held]) => total + (indexed(key) ? held.mapLength : 0), 0);
+      .reduce((total, [key, held]) => total + (indexed(key) ? held.sections.map.byteLength : 0), 0);
     // Drop the least recently used indexed programs the stack does not
     // cross until the rest fit under the cap.
     for (const key of [...this.#held.keys()]) {
@@ -313,14 +361,12 @@ export class ForkResumeGenerator {
       // Drop the old instance, its memory and its reservation first.
       this.#instance = undefined;
       instance = new GeneratorInstance(this.#module, maximum, label);
-      for (const { program } of kept) {
-        instance.index(program, customSection(program.module, WPK_FORK_RESUME_MAP_SECTION, label), label);
-      }
+      for (const { program, sections } of kept) instance.index(program, sections, label);
       this.#instance = instance;
     } else {
       for (const key of missing) {
-        const { program } = this.#held.get(key)!;
-        instance.index(program, customSection(program.module, WPK_FORK_RESUME_MAP_SECTION, label), label);
+        const { program, sections } = this.#held.get(key)!;
+        instance.index(program, sections, label);
       }
     }
     return instance;

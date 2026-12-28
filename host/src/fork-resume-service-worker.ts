@@ -161,7 +161,7 @@ export class ForkResumeService {
     if (message.type === "program") {
       try {
         this.#require().add(
-          { key: message.key, module: message.module, bytes: message.bytes },
+          { key: message.key, bytes: message.bytes },
           `fork resume generator`,
         );
         this.#refused.delete(message.key);

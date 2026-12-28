@@ -46,7 +46,7 @@ function onDemandProgram(key: string, source: string): ForkResumeClientProgram {
   const bytes = new Uint8Array(readFileSync(fixture.programPath));
   const module = new WebAssembly.Module(bytes);
   expect(forkResumesOnDemand(module)).toBe(true);
-  return { key, module, bytes };
+  return { key, bytes };
 }
 
 beforeAll(async () => {
@@ -156,8 +156,7 @@ describe("fork resume generator Worker", () => {
   it("reports a program it refuses", () => {
     const { service } = host();
     try {
-      const module = new WebAssembly.Module(EMPTY_MODULE);
-      const plain = { key: "plain", module, bytes: EMPTY_MODULE };
+      const plain = { key: "plain", bytes: EMPTY_MODULE };
       expect(() => client(service).generate({ programs: [plain], sites: [{ program: 0, ordinal: 0, call: 0 }] }, "test"))
         .toThrow(/resume_map sections, expected one/);
     } finally {
@@ -214,4 +213,25 @@ describe("fork resume generator memory", () => {
     expect(programs.maximumPages).toBe(maximum);
     expect(programs.size).toBe(ForkResumeGenerator.PROGRAMS);
   }, 60_000);
+
+  it("keeps few large programs, but always those of the last stack", () => {
+    // The program followed by a custom section as large as a compiler library.
+    const large = new Uint8Array(200 * 1024 * 1024);
+    large.set(program.bytes);
+    let at = program.bytes.byteLength;
+    large[at++] = 0;
+    for (let shift = 0, size = large.byteLength - at - 5; shift < 5; shift++, size = Math.floor(size / 128)) {
+      large[at++] = (size % 128) | (shift < 4 ? 0x80 : 0);
+    }
+    const programs = new ForkResumeGenerator(generator);
+    const generate = (...keys: string[]) => {
+      for (const key of keys) programs.add({ key, bytes: large }, "test");
+      programs.generate(keys, keys.map((_, index) => ({ program: index, ordinal: 0, call: 0 })), "test");
+    };
+    generate("one");
+    generate("two");
+    expect([programs.has("one"), programs.has("two")]).toEqual([false, true]);
+    generate("three", "four");
+    expect([programs.size, programs.has("three"), programs.has("four")]).toEqual([2, true, true]);
+  });
 });

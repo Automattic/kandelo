@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import {
-  COLLECTION_RETIRED_BYTES, copyArrayBufferInChunks, copyIntoZeroedArrayBuffer, copyProcessAddressSpace,
+  COLLECTION_DELAY_MS, COLLECTION_RETIRED_BYTES, copyArrayBufferInChunks, copyIntoZeroedArrayBuffer, copyProcessAddressSpace,
   createProcessMemoryRetirementPressureHook, growMemoryToCover,
 } from "../src/process-memory";
 import { WASM_PAGE_SIZE } from "../src/constants";
@@ -134,18 +134,40 @@ describe("running the engine's collector", () => {
       const collect = vi.fn();
       const ended = createProcessMemoryRetirementPressureHook(1, collect);
       ended(half);
-      vi.runAllTimers();
+      vi.advanceTimersByTime(0);
       expect(collect).not.toHaveBeenCalled();
       ended(half);
       ended(half);
       ended(half);
-      vi.runAllTimers();
+      vi.advanceTimersByTime(0);
       expect(collect).toHaveBeenCalledTimes(1);
       ended(half);
-      vi.runAllTimers();
+      vi.advanceTimersByTime(0);
       expect(collect).toHaveBeenCalledTimes(1);
 
+      vi.clearAllTimers();
       createProcessMemoryRetirementPressureHook(0, collect)(COLLECTION_RETIRED_BYTES);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("collects some time after processes end, however little memory they had", () => {
+    vi.useFakeTimers();
+    try {
+      const collect = vi.fn();
+      const ended = createProcessMemoryRetirementPressureHook(1, collect);
+      ended(1);
+      vi.advanceTimersByTime(COLLECTION_DELAY_MS - 1);
+      expect(collect).not.toHaveBeenCalled();
+      // This one's program is still in the module cache at the first run.
+      ended(1);
+      vi.advanceTimersByTime(1);
+      expect(collect).toHaveBeenCalledTimes(1);
+      vi.advanceTimersByTime(COLLECTION_DELAY_MS);
+      expect(collect).toHaveBeenCalledTimes(2);
+      // An idle machine does not collect again.
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       vi.useRealTimers();

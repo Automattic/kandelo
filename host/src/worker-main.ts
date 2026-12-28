@@ -575,7 +575,6 @@ interface ContinuationResume {
 async function continuationResumeAlone(options: {
   readonly label: string;
   readonly facts: ProgramFacts;
-  readonly module: WebAssembly.Module;
   /** The original program, not a thread variant, whose code offsets move. */
   readonly programBytes: ProgramBytes;
   readonly templateId: Uint8Array | undefined;
@@ -583,7 +582,7 @@ async function continuationResumeAlone(options: {
   readonly ptrWidth: 4 | 8;
   readonly code: ForkResumeCode;
 }): Promise<ContinuationResume | undefined> {
-  const { label, module, programBytes, memory, ptrWidth, code } = options;
+  const { label, programBytes, memory, ptrWidth, code } = options;
   if (!options.facts.resumesContinuationsAlone) return undefined;
   const key = forkResumeProgramKey(
     options.templateId ?? await computeForkModuleTemplateId(privateProgramBytes(programBytes)),
@@ -599,7 +598,7 @@ async function continuationResumeAlone(options: {
       [CONTINUATION_RESUME3_MODULE]: { [CONTINUATION_RESUME3_SITES]: resolve },
     },
     bind(instance) {
-      programs.add(0, { key, module, bytes: new Uint8Array(programBytes), instance }, label);
+      programs.add(0, { key, bytes: new Uint8Array(programBytes), instance }, label);
     },
   };
 }
@@ -1446,7 +1445,6 @@ function createProcessDylinkActivationOwner(
             // them in every Worker of the kernel.
             options.onDemand.programs.add(activationId, {
               key: forkResumeProgramKey(templateId),
-              module: request.module,
               bytes: request.moduleBytes,
               instance,
             }, `${options.label}: ${request.name}`);
@@ -5088,7 +5086,6 @@ export async function centralizedWorkerMain(
           // program bytes: the kernel's shared image, not a copy.
           resumePrograms.add(0, {
             key: forkResumeProgramKey(mainTemplateId),
-            module,
             bytes: new Uint8Array(programBytes),
             instance,
           }, `pid=${pid}`);
@@ -5236,7 +5233,6 @@ export async function centralizedWorkerMain(
       const continuationResume = await continuationResumeAlone({
         label: `pid=${pid}: continuation resume`,
         facts,
-        module,
         programBytes,
         templateId: initData.programTemplateId,
         memory,
@@ -6511,7 +6507,6 @@ export async function centralizedThreadWorkerMain(
       : await continuationResumeAlone({
           label: `pid=${pid} tid=${tid}: continuation resume`,
           facts,
-          module,
           programBytes: initData.programBytes,
           templateId: initData.programTemplateId,
           memory,
@@ -6722,7 +6717,6 @@ export async function centralizedThreadWorkerMain(
       // original, since the thread variant moves code offsets (D15).
       threadResumePrograms.add(0, {
         key: forkResumeProgramKey(threadTemplateId!),
-        module,
         bytes: new Uint8Array(initData.programBytes),
         instance,
       }, `pid=${pid} tid=${tid}`);
