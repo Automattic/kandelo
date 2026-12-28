@@ -3,23 +3,25 @@
 mod calls;
 mod clone;
 mod layout;
+mod step;
 #[cfg(test)]
 mod tests;
-pub use calls::GroupCall;
+pub use calls::{Forks, GroupCall, GroupThread};
 use calls::Look;
+pub(crate) use step::{Kind, Request};
+use step::{Effect, PAYLOAD_BYTES, Step};
 use crate::{
     fork_start::{ForkLaunch, ThreadRoot},
     thread_create::{ThreadLaunch, ThreadStart},
     group_memory_change::Description,
     group_place::Gone,
     io_buffer::IO_MEMORY,
-    memory_group::{physical::HostMemory, storage::ProgressTarget, GroupExecution, StorageReply},
+    memory_group::{physical::HostMemory, storage::ProgressTarget, GroupExecution},
     prepared_map::{MapMemory, PreparedMap, PreparedMapSlot},
     process::HostIO,
     process_table::ProcessTable,
 };
 use wasm_posix_shared::{
-    group_operation::{self as W, effect, flags, kind, Reply, Request},
     group_storage::mapping as M,
     memory_group::ReceiptRecord,
     Errno, Syscall,
@@ -71,12 +73,12 @@ struct Operation {
     epoch: Option<u32>,
     description: Option<Description>,
     old_break: Option<u64>,
-    packet: [u8; W::PAYLOAD_BYTES],
+    packet: [u8; PAYLOAD_BYTES],
     driver: u32,
     transaction: u64,
     failure: Option<Errno>,
     value: i64,
-    length: u32,
+    /// Whether its caller still waits for the answer.
     deliver: bool,
     owned_packet: bool,
     /// The main thread of the new process, or the new thread.
@@ -102,33 +104,10 @@ impl Operations {
 }
 
 impl ProcessTable {
-    pub fn begin_group_operation(
-        &mut self,
-        receipt: ReceiptRecord,
-        input: &[u8],
-        host: &mut dyn HostIO,
-    ) -> Result<Reply, Errno> {
-        let request = Request::decode(input)?;
-        match request.kind {
-            kind::CLONE
-                if request.syscall == wasm_posix_shared::abi::extended_syscalls::SYS_CLONE => {}
-            kind::FORK if request.syscall == wasm_posix_shared::abi::host_intercepted::SYS_FORK => {
-            }
-            _ => return Err(Errno::EINVAL),
-        }
-        let token = self.admit_group_operation(receipt, request, [0; W::PAYLOAD_BYTES], Look::Host)?;
-        match self.poll_group_operation(receipt, token, None, host) {
-            Ok(reply) => Ok(reply),
-            Err(error) => {
-                panic!("retained group operation failed for {receipt:?}/{token}: {error:?}")
-            }
-        }
-    }
-
     /// Take in an operation. It has its place among those of its program, and
     /// has done nothing yet.
     fn admit_group_operation(
-        &mut self, receipt: ReceiptRecord, mut request: Request, packet: [u8; W::PAYLOAD_BYTES], look: Look,
+        &mut self, receipt: ReceiptRecord, mut request: Request, packet: [u8; PAYLOAD_BYTES], look: Look,
     ) -> Result<u64, Errno> {
         if self.running_group_memory_caller(receipt.pid, receipt.tid)? != receipt {
             return Err(Errno::ESRCH);
@@ -157,7 +136,6 @@ impl ProcessTable {
             transaction: 0,
             failure: None,
             value: 0,
-            length: 0,
             deliver: true,
             owned_packet: false,
             child: None,
@@ -184,13 +162,12 @@ impl ProcessTable {
 
     /// A prepared map node retains its I/O reservation across driving. The
     /// storage queue entry stays live even while this continuation is borrowed.
-    pub fn poll_group_operation(
+    fn poll_group_operation(
         &mut self,
         receipt: ReceiptRecord,
         token: u64,
-        cancel: Option<u32>,
         host: &mut dyn HostIO,
-    ) -> Result<Reply, Errno> {
+    ) -> Result<Step, Errno> {
         let key = Key {
             group: receipt.group,
             token,
@@ -211,30 +188,17 @@ impl ProcessTable {
             .remove_entry(&key)
             .ok_or(Errno::ESRCH)?;
         let operation = entry.value_mut();
-        if let Some(reason) = cancel {
-            operation.deliver &= reason & W::TRANSPORT_GONE == 0;
-            // ForkResume has already handed over or removed the child. Late
-            // parent cancellation can suppress delivery, never undo it.
-            if !matches!(operation.phase, Phase::Done | Phase::ForkResume) {
-                operation.failure.get_or_insert(
-                    Errno::from_u32(reason & !W::TRANSPORT_GONE).unwrap_or(Errno::EIO),
-                );
-                operation.phase = Self::group_operation_cancellation_phase(operation);
-            }
-        }
         let result = self.advance_group_operation(operation, host);
         self.group_operations().entries.publish_io(entry);
         result
     }
 
-    /// Do what the operation asked its caller for with `KERNEL_FORK_*`. Each
-    /// happens in the same kernel entry, because none can be undone halfway:
-    /// making the child, handing it over to `launch`, which returns the number
-    /// of the wait that ends with it, and removing it.
-    pub fn drive_group_fork(
+    /// Do what the operation asks for with `Effect::Fork*`. Each
+    /// happens in the same kernel entry, because none can be undone halfway.
+    fn drive_group_fork(
         &mut self, receipt: ReceiptRecord, token: u64, host: &mut dyn HostIO,
-        launch: impl FnOnce(ForkLaunch) -> Result<u64, Errno>, remove: impl FnOnce(u32),
-    ) -> Result<Reply, Errno> {
+        forks: &mut dyn Forks,
+    ) -> Result<Step, Errno> {
         let key = Key { group: receipt.group, token };
         let operation = self.group_operations().entries.get(&key).ok_or(Errno::ESRCH)?;
         if operation.receipt != receipt {
@@ -266,26 +230,23 @@ impl ProcessTable {
                 }
             }
             Phase::ForkLaunch => {
-                let begun = launch(fork.ok_or(Errno::EIO)?);
+                let begun = forks.launch(receipt, token, fork.ok_or(Errno::EIO)?);
                 let operation = self.group_operations().entries.get_mut(&key).unwrap();
-                match begun.and_then(|wait| i64::try_from(wait).map_err(|_| Errno::EOVERFLOW)) {
-                    Ok(wait) => {
-                        operation.value = wait;
-                        operation.phase = Phase::ForkResume;
-                    }
+                match begun {
+                    Ok(()) => operation.phase = Phase::ForkResume,
                     Err(error) => failed(operation, error),
                 }
             }
             Phase::ForkRemove => {
-                remove(child.ok_or(Errno::EIO)?.pid);
+                forks.remove(child.ok_or(Errno::EIO)?.pid);
                 self.group_operations().entries.get_mut(&key).unwrap().phase = Phase::ForkResume;
             }
             _ => return Err(Errno::ESRCH),
         }
-        self.poll_group_operation(receipt, token, None, host)
+        self.poll_group_operation(receipt, token, host)
     }
 
-    pub fn acknowledge_group_operation(
+    fn acknowledge_group_operation(
         &mut self,
         receipt: ReceiptRecord,
         token: u64,
@@ -313,7 +274,7 @@ impl ProcessTable {
     }
 
     fn group_operation_cancellation_phase(operation: &Operation) -> Phase {
-        if operation.request.kind == kind::FORK {
+        if operation.request.kind == Kind::Fork {
             return Phase::ForkCancel;
         }
         // The program goes on before a thread that failed is taken back.
@@ -324,40 +285,37 @@ impl ProcessTable {
         }
     }
 
-    fn group_operation_reply(operation: &Operation, effect: u32) -> Reply {
-        let mut reply = Reply::new(operation.receipt, operation.token, effect);
-        if !operation.deliver {
-            reply.flags &= !flags::DELIVER;
+    /// Undo what the operation has done, because of `error`.
+    fn cancel_group_operation(operation: &mut Operation, error: Errno) {
+        // ForkResume has already handed over or removed the child.
+        if !matches!(operation.phase, Phase::Done | Phase::ForkResume) {
+            operation.failure.get_or_insert(error);
+            operation.phase = Self::group_operation_cancellation_phase(operation);
         }
-        if let (Phase::Done, None, Some((launch, descriptor))) = (operation.phase, operation.failure, &operation.thread) {
-            reply.flags |= flags::THREAD_LAUNCH;
-            StorageReply { descriptor: Some(*descriptor), value: 0, wait: None }
-                .encode(&mut reply.storage)
-                .expect("the kernel's own descriptor");
-            let record = reply.payload.first_chunk_mut().expect("a payload holds the record");
-            launch.encode(record);
-            reply.payload_bytes = record.len() as u32;
+    }
+
+    fn group_operation_step(operation: &Operation, effect: Effect) -> Step {
+        let mut step = Step::new(operation.receipt, operation.token, effect);
+        if operation.phase == Phase::Done && operation.failure.is_none() {
+            step.thread = operation.thread;
         }
-        reply.value = operation.value;
-        reply.length = operation.length;
+        step.value = operation.value;
         if let Some(error) = operation.failure {
-            reply.errno = error as u32;
+            step.errno = error as u32;
             if operation.request.syscall == Syscall::Brk as u32
                 && error == Errno::ENOMEM
                 && operation.old_break.is_some()
             {
-                reply.value = operation.old_break.unwrap() as i64;
-                reply.errno = 0;
+                step.value = operation.old_break.unwrap() as i64;
+                step.errno = 0;
             } else {
-                reply.value = -1;
+                step.value = -1;
             }
         }
-        if operation.owned_packet {
-            reply.flags |= flags::OWNED_PACKET;
-            reply.payload_bytes = W::PAYLOAD_BYTES as u32;
-            reply.payload = operation.packet;
+        if operation.owned_packet && operation.deliver {
+            step.packet = Some(operation.packet);
         }
-        reply
+        step
     }
 
     fn group_operation_wait(
@@ -365,7 +323,7 @@ impl ProcessTable {
         operation: &Operation,
         target: ProgressTarget,
         host: &mut dyn HostIO,
-    ) -> Result<Reply, Errno> {
+    ) -> Result<Step, Errno> {
         let (store, _) = self.memory_groups().storage_owner(operation.receipt)?;
         // Retry observers can outlive the requesting pthread. Pin under the
         // image's root custody, which cannot retire before these waits settle.
@@ -375,27 +333,15 @@ impl ProcessTable {
             host,
         };
         let wait = store.prepare_progress(&memory, admission, target)?;
-        let mut reply = Self::group_operation_reply(
-            operation,
-            if wait.is_some() {
-                effect::WAIT_NATIVE
-            } else {
-                effect::YIELD
-            },
-        );
-        reply.delay = 10;
+        let effect = if wait.is_some() { Effect::WaitWord } else { Effect::Yield };
+        let mut step = Self::group_operation_step(operation, effect);
+        step.delay = 10;
         if let Some(wait) = wait {
-            reply.wait_token = wait.token;
-            reply.wait_address = wait.address;
-            reply.wait_expected = wait.expected;
-            StorageReply::encode_progress(
-                admission.record(),
-                store.resource(),
-                wait,
-                &mut reply.storage,
-            )?;
+            step.wait_token = wait.token;
+            step.wait_address = wait.address;
+            step.wait_expected = wait.expected;
         }
-        Ok(reply)
+        Ok(step)
     }
 
     fn resume_group_operation(
@@ -424,7 +370,7 @@ impl ProcessTable {
         &mut self,
         operation: &mut Operation,
         host: &mut dyn HostIO,
-    ) -> Result<Reply, Errno> {
+    ) -> Result<Step, Errno> {
         let receipt = operation.receipt;
         let mut population_chunks = 0;
         for _ in 0..16 {
@@ -460,9 +406,9 @@ impl ProcessTable {
                 match self.running_group_memory_caller(receipt.pid, receipt.tid) {
                     Ok(current) if current == receipt => {}
                     Err(Errno::EAGAIN) => {
-                        let mut reply = Self::group_operation_reply(operation, effect::YIELD);
-                        reply.delay = 10;
-                        return Ok(reply);
+                        let mut step = Self::group_operation_step(operation, Effect::Yield);
+                        step.delay = 10;
+                        return Ok(step);
                     }
                     _ => {
                         operation.failure = Some(Errno::ESRCH);
@@ -477,25 +423,20 @@ impl ProcessTable {
                     if let Some(blocker) =
                         store.blocking_image_operation(admission, operation.token)?
                     {
-                        // The host knows only of operations that it drives.
-                        let hidden = operation.look == Look::Host
-                            && self.group_call(receipt.group, blocker).is_some_and(|other| other.look != Look::Host);
-                        let effect = if hidden { effect::YIELD } else { effect::WAIT_OPERATION };
-                        let mut reply = Self::group_operation_reply(operation, effect);
-                        reply.delay = 1;
-                        reply.wait_token = blocker;
-                        return Ok(reply);
+                        let mut step = Self::group_operation_step(operation, Effect::WaitOperation);
+                        step.wait_token = blocker;
+                        return Ok(step);
                     }
                     match self.group_operation_awaits_room(receipt, &operation.request, host) {
                         Ok(false) => {}
                         Ok(true) | Err(Errno::EAGAIN) => {
-                            let mut reply = Self::group_operation_reply(operation, effect::YIELD);
-                            reply.delay = 1;
-                            return Ok(reply);
+                            let mut step = Self::group_operation_step(operation, Effect::Yield);
+                            step.delay = 1;
+                            return Ok(step);
                         }
                         Err(error) => return Err(error),
                     }
-                    if operation.request.kind == kind::CLONE && operation.child.is_none() {
+                    if operation.request.kind == Kind::Clone && operation.child.is_none() {
                         match self.make_group_thread(receipt, host) {
                             Ok((start, child)) => (operation.start, operation.child) = (Some(start), Some(child)),
                             Err(error) => {
@@ -520,9 +461,9 @@ impl ProcessTable {
                             operation.phase = Phase::Barrier;
                         }
                         Err(Errno::EBUSY) | Err(Errno::EAGAIN) => {
-                            let mut reply = Self::group_operation_reply(operation, effect::YIELD);
-                            reply.delay = 1;
-                            return Ok(reply);
+                            let mut step = Self::group_operation_step(operation, Effect::Yield);
+                            step.delay = 1;
+                            return Ok(step);
                         }
                         Err(error) => {
                             operation.failure = Some(error);
@@ -556,7 +497,7 @@ impl ProcessTable {
                     Err(error) => return Err(error),
                 },
                 Phase::ForkMake => {
-                    return Ok(Self::group_operation_reply(operation, effect::KERNEL_FORK_MAKE));
+                    return Ok(Self::group_operation_step(operation, Effect::ForkMake));
                 }
                 Phase::ForkCopy => {
                     let child = operation.child.ok_or(Errno::EIO)?;
@@ -576,7 +517,7 @@ impl ProcessTable {
                     }
                 }
                 Phase::ForkLaunch => {
-                    return Ok(Self::group_operation_reply(operation, effect::KERNEL_FORK_LAUNCH));
+                    return Ok(Self::group_operation_step(operation, Effect::ForkLaunch));
                 }
                 Phase::ForkCancel => {
                     let Some(child) = operation.child else {
@@ -593,7 +534,7 @@ impl ProcessTable {
                     }
                 }
                 Phase::ForkRemove => {
-                    return Ok(Self::group_operation_reply(operation, effect::KERNEL_FORK_REMOVE));
+                    return Ok(Self::group_operation_step(operation, Effect::ForkRemove));
                 }
                 Phase::ForkResume => match self.resume_group_operation(operation, host) {
                     Ok(()) => operation.phase = Phase::Done,
@@ -659,7 +600,7 @@ impl ProcessTable {
                         Ok(_) | Err(Errno::EAGAIN) => {}
                         Err(error) => return Err(error),
                     }
-                    if operation.request.kind == kind::FORK {
+                    if operation.request.kind == Kind::Fork {
                         operation.value = i64::from(extent);
                         operation.phase = Phase::ForkMake;
                         continue;
@@ -669,7 +610,7 @@ impl ProcessTable {
                             Some(self.group_memory_break(receipt.pid, receipt.tid)?);
                     }
                     let prepared = match operation.request.kind {
-                        kind::CLONE => {
+                        Kind::Clone => {
                             match self.reuse_group_thread_control(
                                 receipt.pid,
                                 receipt.tid,
@@ -691,7 +632,7 @@ impl ProcessTable {
                                 Err(error) => Err(error),
                             }
                         }
-                        kind::OWNED_MAPPING => {
+                        Kind::OwnedMapping => {
                             let result = self.prepare_group_owned_mapping(
                                 receipt.pid,
                                 receipt.tid,
@@ -755,10 +696,10 @@ impl ProcessTable {
                     match result {
                         Err(Errno::EAGAIN) => {
                             if operation.phase == Phase::Populate {
-                                let mut reply =
-                                    Self::group_operation_reply(operation, effect::YIELD);
-                                reply.delay = 10;
-                                return Ok(reply);
+                                let mut step =
+                                    Self::group_operation_step(operation, Effect::Yield);
+                                step.delay = 10;
+                                return Ok(step);
                             }
                             return self.group_operation_wait(
                                 operation,
@@ -776,7 +717,7 @@ impl ProcessTable {
                         Ok(0) if operation.phase == Phase::Populate => {
                             population_chunks += 1;
                             if population_chunks >= 4 {
-                                return Ok(Self::group_operation_reply(operation, effect::YIELD));
+                                return Ok(Self::group_operation_step(operation, Effect::Yield));
                             }
                         }
                         Ok(1) if operation.phase == Phase::Populate => {
@@ -784,7 +725,7 @@ impl ProcessTable {
                         }
                         Ok(_) if operation.phase == Phase::Commit => {
                             operation.value = description.record().result as i64;
-                            if operation.request.kind == kind::OWNED_MAPPING {
+                            if operation.request.kind == Kind::OwnedMapping {
                                 self.recover_group_operation_packet(operation, host)?;
                             }
                             let (store, admission) = self.memory_groups().storage_owner(receipt)?;
@@ -809,7 +750,7 @@ impl ProcessTable {
                             }
                             self.resume_group_operation(operation, host)?;
                             operation.description = None;
-                            operation.phase = if operation.request.kind == kind::CLONE {
+                            operation.phase = if operation.request.kind == Kind::Clone {
                                 Phase::ThreadOpen
                             } else {
                                 Phase::Done
@@ -843,10 +784,10 @@ impl ProcessTable {
                     self.resume_group_operation(operation, host)?;
                     operation.phase = if operation.child.is_some() { Phase::ThreadUndo } else { Phase::Done };
                 }
-                Phase::Done => return Ok(Self::group_operation_reply(operation, effect::COMPLETE)),
+                Phase::Done => return Ok(Self::group_operation_step(operation, Effect::Complete)),
             }
         }
-        Ok(Self::group_operation_reply(operation, effect::YIELD))
+        Ok(Self::group_operation_step(operation, Effect::Yield))
     }
 
     fn recover_group_operation_packet(

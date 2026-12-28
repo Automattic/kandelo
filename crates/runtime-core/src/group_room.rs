@@ -15,7 +15,7 @@
 use crate::memory_group::{MemoryGroupAttributes, MemoryGroupId};
 use crate::process::{HostIO, ProcessState};
 use crate::process_table::ProcessTable;
-use wasm_posix_shared::group_operation::{Request, kind};
+use crate::group_operation::{Kind, Request};
 use wasm_posix_shared::memory_group::ReceiptRecord;
 use wasm_posix_shared::process_memory::{PAGES_PER_THREAD_SLOT, WASM_PAGE_SIZE};
 use wasm_posix_shared::{Errno, Syscall, memgroup};
@@ -99,16 +99,16 @@ impl ProcessTable {
         let is = |syscall: Syscall| request.syscall == syscall as u32;
         let memory = &self.get(caller.pid).ok_or(Errno::ESRCH)?.memory;
         let (processes, tasks, wanted) = match request.kind {
-            kind::FORK => {
+            Kind::Fork => {
                 let table = pages(u64::from(memory.group_virtual_maximum().ok_or(Errno::EOPNOTSUPP)?) * 4);
                 let copied = self.memory_groups_ref().storage(group)?.private_pages(caller)?;
                 // And what its thread has of its own.
                 (1, 1, copied + table + u64::from(PAGES_PER_THREAD_SLOT))
             }
-            kind::CLONE => (0, 1, u64::from(PAGES_PER_THREAD_SLOT) + 1),
-            kind::MAPPING if is(Syscall::Mmap) => (0, 0, pages(request.args[1])),
-            kind::MAPPING if is(Syscall::Mremap) => (0, 0, pages(request.args[2])),
-            kind::MAPPING if is(Syscall::Brk) => (0, 0, pages(request.args[0].saturating_sub(memory.get_brk() as u64))),
+            Kind::Clone => (0, 1, u64::from(PAGES_PER_THREAD_SLOT) + 1),
+            Kind::Mapping if is(Syscall::Mmap) => (0, 0, pages(request.args[1])),
+            Kind::Mapping if is(Syscall::Mremap) => (0, 0, pages(request.args[2])),
+            Kind::Mapping if is(Syscall::Brk) => (0, 0, pages(request.args[0].saturating_sub(memory.get_brk() as u64))),
             _ => return Ok(false),
         };
         let snapshot = self.memory_groups().snapshot(group)?;

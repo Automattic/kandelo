@@ -538,6 +538,12 @@ impl WaitQueue {
         sleeper.deadline = None;
     }
 
+    /// Let a sleeper wait for `source`, as one of `kind`, and nothing else.
+    pub(crate) fn set_source(&mut self, id: WaiterId, kind: WaitKind, source: WakeSource) {
+        let sleeper = self.sleepers.get_mut(&id).expect("a live wait");
+        (sleeper.kind, sleeper.sources) = (kind, alloc::vec![source]);
+    }
+
     /// Take one sleeper off the queue with an explicit reason, without
     /// touching the counters' source/deadline buckets.
     ///

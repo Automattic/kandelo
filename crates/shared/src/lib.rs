@@ -12,7 +12,6 @@ pub mod ioctl_contract;
 pub mod memory_group;
 pub mod memgroup;
 pub mod group_storage;
-pub mod group_operation;
 pub mod group_completion;
 pub mod group_place;
 pub mod program_control;
@@ -269,6 +268,16 @@ pub mod process_layout_contract {
 pub mod thread_slot_contract {
     pub const RECORD_BYTES: u32 = 40;
     pub const LAUNCH_RECORD_BYTES: u32 = 96;
+
+    /// What `kernel_thread_create` writes for a program in a memory group: the
+    /// launch record, and what the thread's Worker needs to find its memory
+    /// (`group_storage`).
+    pub const GROUP_LAUNCH_BYTES: u32 = LAUNCH_RECORD_BYTES + super::group_storage::REPLY_BYTES as u32;
+
+    /// What `kernel_thread_create` answers when the caller waits in the kernel.
+    /// It wrote the generation of the wait, a little-endian u64. The host makes
+    /// the request again once the wait ends with `FLAG_CONTINUED`.
+    pub const CREATE_WAITS: i32 = 1;
 }
 
 /// What a host needs to start a `fork` child (`runtime_core::fork_start`):
@@ -1123,6 +1132,9 @@ pub mod wait_completion_wire {
     /// host ends what it runs for it. This record comes before anything that
     /// the end lets others do, and the process may be reaped already.
     pub const FLAG_ENDED: u32 = 16;
+    /// The wait goes on: it is for a launch from now on. The host makes a
+    /// program report, as after `kernel_launch_fork`.
+    pub const FLAG_LAUNCH: u32 = 32;
 }
 
 /// Cross-layer layout values and defensive limits for the non-forking spawn
@@ -3599,7 +3611,9 @@ pub mod abi {
     ///     (`kernel_wasi_module32_ptr` and `_len`).
     /// 156: calls that change the memory of a group wait in the kernel
     ///     (`host_group_memory_wait`, `kernel_group_memory_woken`).
-    pub const HOST_ADAPTER_VERSION: u32 = 156;
+    /// 157: so do `fork` and `clone` there (`FLAG_LAUNCH`, `CREATE_WAITS`).
+    ///     `kernel_group_operation` is gone.
+    pub const HOST_ADAPTER_VERSION: u32 = 157;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;
@@ -3793,7 +3807,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_give_back_thread_slot"),
         HostAdapterKernelExport::optional("kernel_group_completion"),
         HostAdapterKernelExport::optional("kernel_group_memory_woken"),
-        HostAdapterKernelExport::optional("kernel_group_operation"),
         HostAdapterKernelExport::optional("kernel_group_place_open"),
         HostAdapterKernelExport::optional("kernel_group_place_release"),
         HostAdapterKernelExport::optional("kernel_group_place_reserve"),

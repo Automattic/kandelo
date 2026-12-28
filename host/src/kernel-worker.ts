@@ -36,7 +36,7 @@ import {
 } from "./trap-signals";
 import { validateMemoryGroupLedgerUsage, type MemoryGroupLedgerUsage } from './memory-group-usage';
 import { GroupMemoryTransport, GroupMemoryStorageRefusal, type GroupReplicaLaunch,
-  type PreparedGroupReplica, type GroupOperationEffect, type GroupCompletionEffect } from "./group-memory-transport";
+  type PreparedGroupReplica, type GroupCompletionEffect } from "./group-memory-transport";
 import { decodeReservedPlace, GroupPlace, type OpenGroupPlace, type PlacedProgram } from "./group-place";
 import { hostFilePositionToSafeNumber } from "./file-offset";
 import { assertVfsWatchPrefix, MAX_VFS_WATCH_PREFIXES } from "./vfs/vfs";
@@ -241,6 +241,8 @@ import {
   PROCESS_MEMORY_DEFAULT_MAX_PAGES,
   PROCESS_MEMORY_DEFAULT_THREAD_SLOTS,
   FORK_LAUNCH_RECORD_BYTES,
+  THREAD_SLOT_CREATE_WAITS,
+  THREAD_SLOT_GROUP_LAUNCH_BYTES,
   THREAD_SLOT_LAUNCH_RECORD_BYTES,
   DISK_DONE_INSTALL_FAILED,
   DISK_DONE_OLDER_FORMAT,
@@ -1027,29 +1029,6 @@ function createThreadChannelAttachment(
   return { attachment, pending };
 }
 
-/** A promise, and what settles it. */
-function settlement(): { readonly promise: Promise<void>; readonly settle: () => void } {
-  let settle!: () => void;
-  return { promise: new Promise<void>((resolve) => { settle = resolve; }), settle: () => settle() };
-}
-
-interface PendingGroupImageOperation {
-  readonly channel: ChannelInfo;
-  readonly registration: ProcessRegistration;
-  readonly request: FrozenChannelRequest;
-  readonly receipt: MemoryGroupTaskReceipt;
-  operation?: bigint;
-  readonly store: GroupMemoryTransport;
-  readonly finished: Promise<void>;
-  readonly finish: () => void;
-  done: boolean;
-}
-interface PendingGroupMapping extends PendingGroupImageOperation {
-  readonly syscall: number;
-  readonly args: readonly bigint[];
-  cancel?: number;
-  scheduled: boolean;
-}
 /** Callbacks for fork/exec/exit handling. */
 export interface CentralizedKernelCallbacks {
   /**
@@ -1547,10 +1526,6 @@ export class CentralizedKernelWorker {
    */
   private kernelAbiContractDigest: Uint8Array | null = null;
   private processes = new Map<number, ProcessRegistration>();
-  private pendingGroupMappings = new Map<ChannelInfo, PendingGroupMapping>();
-  private pendingGroupImageOperations = new Map<ChannelInfo, PendingGroupMapping>();
-  /** Detached cleanup remains owned even after its exact channel is removed. */
-  private retiringGroupMappings = new Set<PendingGroupMapping>();
   private activeChannels: ChannelInfo[] = [];
   /**
    * Exact channel generations detached from dispatch but whose engine-owned
@@ -4706,12 +4681,6 @@ export class CentralizedKernelWorker {
   ): Promise<void> {
     if (this.#kernelFatalError !== null) return;
     if (opened) {
-      // What its threads had asked for still ends, and then lets go of pages.
-      const { space } = opened;
-      const left = [...this.pendingGroupImageOperations.values(), ...this.retiringGroupMappings]
-        .filter((operation) => operation.registration.source === space && !operation.done)
-        .map(({ finished }) => finished);
-      await Promise.all(left);
       await retryKernelEntryResult(() => this.#runImmediateKernelEntry("memory group place detachment", () => {
         store.detachRetiringImage(opened.handle);
         return undefined;
@@ -7300,15 +7269,6 @@ export class CentralizedKernelWorker {
   }
 
   private retireChannelHostWaits(channel: ChannelInfo, entry?: KernelWorkerEntryContext): void {
-    const mapping = this.pendingGroupMappings?.get(channel);
-    if (mapping) {
-      mapping.cancel = (EIO | MEMORY_GROUP_PROTOCOL.driver.transport_gone) >>> 0;
-      this.retiringGroupMappings.add(mapping);
-      if (entry) this.#cancelGroupMapping(mapping, entry);
-      else this.#runOrDeferKernelEntry("retire exact grouped mapping", next => {
-        this.#cancelGroupMapping(mapping, next); return undefined;
-      }, mapping);
-    }
     this.activeChannelRequests?.delete(channel);
     this.pendingCancels?.delete(channel);
 
@@ -7324,9 +7284,6 @@ export class CentralizedKernelWorker {
       channels.add(channel);
     }
     for (const channel of this.activeChannels ?? []) {
-      if (channel.pid === pid) channels.add(channel);
-    }
-    for (const channel of this.pendingGroupMappings?.keys() ?? []) {
       if (channel.pid === pid) channels.add(channel);
     }
     for (const channel of this.pendingCancels ?? []) {
@@ -8126,11 +8083,6 @@ export class CentralizedKernelWorker {
     }
     const active = this.activeChannelRequests.get(channel);
     if (active) {
-      const grouped = this.pendingGroupImageOperations.get(channel);
-      if (grouped) {
-        this.#advanceGroupMapping(grouped, entry);
-        return null;
-      }
       return active;
     }
 
@@ -9575,11 +9527,6 @@ export class CentralizedKernelWorker {
     // CH_STATUS below, not off these maps — a worker parked on accept(),
     // epoll_pwait(), a socket read, or a futex may not appear in any of these
     // maps, but it is always sitting at CH_PENDING on its channel.
-    for (const pending of this.pendingGroupMappings.values()) {
-      pending.cancel = (EIO | MEMORY_GROUP_PROTOCOL.driver.transport_gone) >>> 0;
-      this.retiringGroupMappings.add(pending); this.#cancelGroupMapping(pending, entry);
-    }
-
     // Wake every channel (process main threads + pthreads) that is parked in
     // Atomics.wait — i.e. status CH_PENDING — completing its syscall with
     // -EINTR and queueing SIGKILL so the guest glue runs its cooperative exit.
@@ -10353,6 +10300,10 @@ export class CentralizedKernelWorker {
         this.#processEndedWithinKernelEntry(pid, tid, value, entry);
         continue;
       }
+      if ((flags & WAIT_COMPLETION_FLAGS.launch) !== 0) {
+        this.#askAboutProgramsAfterKernelEntry(entry);
+        continue;
+      }
       // Invariant 1 of wait_queue.rs: publish only into the exact park. A
       // channel that exec'd, exited or completed otherwise no longer carries
       // this generation, so a stale decision cannot reach a later request.
@@ -10885,148 +10836,6 @@ export class CentralizedKernelWorker {
     else this.#armKernelWaitTimer(nextTimeout);
   }
 
-  #completeGroupMemorySyscall(channel: ChannelInfo, result: number, errno: number, entry: KernelWorkerEntryContext): void {
-    this.#dequeueSignalForDelivery(channel, entry);
-    if (this.#finishSignalTermination(channel, entry)) return;
-    this.completeChannelRawAndRelisten(channel, result, errno, entry);
-  }
-
-  #beginGroupMapping(channel: ChannelInfo, syscall: number, args: readonly ChannelScalarValue[],
-    entry: KernelWorkerEntryContext): void {
-    const previous = this.pendingGroupMappings.get(channel);
-    if (previous) { this.#advanceGroupMapping(previous, entry); return; }
-    const registration = this.processes.get(channel.pid), request = this.activeChannelRequests.get(channel);
-    const grouped = registration?.grouped;
-    if (!registration || !request || !grouped || registration.source !== channel.source) this.#memoryGroupProtocolError("Grouped mapping has no exact registered image/request");
-    const generation = this.#processExecGenerationWithinKernelEntry(channel.pid, entry);
-    if ((generation instanceof KernelTaskBindingError && generation.errno === ESRCH)
-        || (typeof generation === "bigint" && generation !== registration.execGeneration)) return;
-    if (generation instanceof Error) this.#memoryGroupProtocolError("Cannot confirm grouped mapping caller generation", generation);
-    this.#bindKernelTidForChannel(channel, entry);
-    const tid = this.guestTidForChannel(channel);
-    const receipt = this.#readMemoryGroupReceiptWithinKernelEntry(channel.pid, tid, registration.execGeneration, entry);
-    if (typeof receipt === "number" || receipt.group !== grouped.receipt.group) this.#memoryGroupProtocolError("Grouped mapping task no longer belongs to its registered image");
-    const copied = args.map(value => BigInt.asIntN(64, BigInt(value)));
-    const { promise: finished, settle: finish } = settlement();
-    // Host custody is allocated before asking Rust to retain a metadata plan.
-    const pending: PendingGroupMapping = { channel, registration, request, receipt, syscall, args: Object.freeze(copied),
-      store: grouped.store, finished, finish, scheduled: false, done: false };
-    this.pendingGroupImageOperations.set(channel, pending);
-    this.pendingGroupMappings.set(channel, pending); this.#advanceGroupMapping(pending, entry);
-  }
-
-  #groupOperationTransportCurrent(pending: PendingGroupImageOperation): boolean {
-    const { channel, registration, request } = pending;
-    return this.processes.get(channel.pid) === registration && channel.source === registration.source
-      && channel.memory === registration.memory && this.isRegisteredChannel(channel)
-      && this.activeChannelRequests.get(channel) === request && this.loadChannelStatus(channel) === CH_PENDING;
-  }
-
-  #advanceGroupMapping(pending: PendingGroupMapping, entry: KernelWorkerEntryContext): void {
-    if (pending.done || pending.scheduled) return;
-    const protocol = MEMORY_GROUP_PROTOCOL.driver;
-    if (!this.#groupOperationTransportCurrent(pending)) pending.cancel = (ESRCH | protocol.transport_gone) >>> 0;
-    let reply: GroupOperationEffect | undefined;
-    try {
-      if (pending.operation === undefined) {
-        if (pending.cancel !== undefined) {
-          this.#completeGroupDriverTransport(pending, undefined, entry); return;
-        }
-        reply = pending.store.operation(pending.receipt, protocol.commands.begin, 0n, 0, entry, {
-          kind: pending.syscall === SYS_FORK ? protocol.kinds.fork : protocol.kinds.clone,
-          syscall: pending.syscall, args: pending.args,
-        });
-      } else {
-        const cancellation = pending.cancel;
-        reply = pending.store.operation(pending.receipt,
-          cancellation === undefined ? protocol.commands.poll : protocol.commands.cancel,
-          pending.operation, cancellation ?? 0, entry);
-        pending.cancel = undefined;
-      }
-    } catch (error) {
-      this.#rethrowKernelEntryFatal(error);
-      if (!(error instanceof GroupMemoryStorageRefusal) || pending.operation !== undefined) throw error;
-      // Refused admission retained no Rust driver or transaction.
-      this.#completeGroupDriverTransport(pending, { effect: protocol.effects.complete, flags: protocol.flags.deliver,
-        operation: 0n, value: -1, errno: error.errno,
-        length: 0, delay: 0, waitToken: 0n, payload: new Uint8Array(), storage: new Uint8Array(MEMORY_GROUP_PROTOCOL.storage.reply_bytes) }, entry);
-      return;
-    }
-    if (!reply) this.#memoryGroupProtocolError('Missing kernel operation effect');
-    this.#consumeGroupMappingEffect(pending, reply, entry);
-  }
-
-  #consumeGroupMappingEffect(pending: PendingGroupMapping, reply: GroupOperationEffect, entry: KernelWorkerEntryContext): void {
-    const protocol = MEMORY_GROUP_PROTOCOL.driver;
-    pending.operation = reply.operation;
-    if (reply.effect === protocol.effects.complete) {
-      pending.store.operation(pending.receipt, protocol.commands.ack, reply.operation, 0, entry);
-      this.#completeGroupDriverTransport(pending, reply, entry);
-      return;
-    }
-    pending.scheduled = true;
-    if (reply.effect === protocol.effects.yield) {
-      entry.deferProtocolEffect(() => { this.#queueGroupMappingTurn(pending, reply!.delay); return undefined; });
-      return;
-    }
-    if (reply.effect === protocol.effects.operation) {
-      const blocker = [...this.pendingGroupImageOperations.values()].find(other =>
-        other.receipt.group === pending.receipt.group && other.operation === reply!.waitToken && !other.done);
-      if (!blocker) this.#memoryGroupProtocolError('Kernel operation lost its platform wake subscription');
-      entry.deferProtocolEffect(() => {
-        blocker.finished.then(() => this.#queueGroupMappingTurn(pending)).catch(error => this.#failKernelInstance(error));
-        return undefined;
-      });
-      return;
-    }
-    if (!reply.progress) this.#memoryGroupProtocolError('Missing native progress observation');
-    const progress = reply.progress;
-    entry.deferProtocolEffect(() => {
-      progress().then(() => this.#queueGroupMappingTurn(pending)).catch(error => this.#failKernelInstance(error));
-      return undefined;
-    });
-  }
-
-  #completeGroupDriverTransport(pending: PendingGroupMapping, reply: GroupOperationEffect | undefined,
-    entry: KernelWorkerEntryContext): void {
-    pending.done = true;
-    if (this.pendingGroupMappings.get(pending.channel) === pending) this.pendingGroupMappings.delete(pending.channel);
-    if (this.pendingGroupImageOperations.get(pending.channel) === pending) this.pendingGroupImageOperations.delete(pending.channel);
-    this.retiringGroupMappings.delete(pending);
-    entry.deferProtocolEffect(() => { pending.finish(); return undefined; });
-    if (reply && reply.flags & MEMORY_GROUP_PROTOCOL.driver.flags.threadLaunch) {
-      // The kernel made the thread. If nobody waits for it any more, it is taken back.
-      const launch = decodeThreadLaunch(reply.payload.subarray(0, THREAD_SLOT_LAUNCH_RECORD_BYTES));
-      const { group, pid, generation } = pending.receipt;
-      this.#launchThreadWithinKernelEntry(pending.channel, pending.registration, pending.request, launch,
-        pending.store.workerLaunch(reply.storage, { group, pid, generation, tid: launch.tid }), pending.args.map(Number), entry);
-      return;
-    }
-    if (!reply || !(reply.flags & MEMORY_GROUP_PROTOCOL.driver.flags.deliver) || !this.#groupOperationTransportCurrent(pending)) return;
-    if (pending.syscall === SYS_FORK && reply.errno === 0) {
-      // The kernel made the child, and launches it as any other.
-      this.#launchBeganWithinKernelEntry(pending.channel, SYS_FORK, [], BigInt(reply.value), entry);
-    } else this.#completeGroupMemorySyscall(pending.channel, reply.value, reply.errno, entry);
-  }
-
-  #cancelGroupMapping(pending: PendingGroupMapping, entry: KernelWorkerEntryContext): void {
-    if (pending.done) return;
-    pending.cancel ??= EIO;
-    this.retiringGroupMappings.add(pending);
-    this.#advanceGroupMapping(pending, entry);
-  }
-
-  #queueGroupMappingTurn(pending: PendingGroupMapping, delay = 0): void {
-    if (pending.done || this.#kernelFatalError !== null || !this.#kernelInstance) return;
-    this.#registerTimeout(() => {
-      pending.scheduled = false;
-      if (!pending.done) this.#runOrDeferKernelEntry('kernel group operation effect', next => {
-        this.#advanceGroupMapping(pending, next);
-        return undefined;
-      }, pending);
-    }, delay);
-  }
-
   /**
    * Handle SYS_FORK and SYS_VFORK. The kernel does it, and ends the caller's
    * wait with the child's pid. What only a host can do comes as the effects of
@@ -11035,12 +10844,6 @@ export class CentralizedKernelWorker {
   private handleFork(
     channel: ChannelInfo, syscallNr: number, origArgs: number[], mode: ProcessForkMode, entry: KernelWorkerEntryContext,
   ): void {
-    if (channel.source instanceof GroupProcessAddressSpace && mode === PROCESS_FORK_MODE_FORK) {
-      // The pages of the group are copied while no thread of the caller runs.
-      channel.handling = true;
-      this.#beginGroupMapping(channel, SYS_FORK, [], entry);
-      return;
-    }
     const launch = this.#kernelInstanceForEntry(entry).exports.kernel_launch_fork as (
       ...args: [number, number, number, bigint, bigint]
     ) => bigint;
@@ -11212,14 +11015,14 @@ export class CentralizedKernelWorker {
       return;
     }
 
-    if (channel.source instanceof GroupProcessAddressSpace) {
-      // Making the slot takes several steps there.
-      this.#beginGroupMapping(channel, SYS_CLONE, origArgs, entry);
-      return;
-    }
     // The kernel reads the request from the channel, checks it, makes the
     // thread with its slot and writes its id to the caller's word.
     const launch = this.#createThreadWithinKernelEntry(channel, entry);
+    if (typeof launch === "bigint") {
+      // It asks again once the threads of its memory group stood still.
+      this.#parkInKernel(channel, SYS_CLONE, origArgs[0]!, Number(launch), entry);
+      return;
+    }
     if (typeof launch === "number") {
       const registration = this.processes.get(channel.pid);
       if (launch === EAGAIN && registration && !registration.reportedThreadLimit) {
@@ -11234,7 +11037,7 @@ export class CentralizedKernelWorker {
       return;
     }
     this.#launchThreadWithinKernelEntry(channel, this.processes.get(channel.pid),
-      this.activeChannelRequests.get(channel), launch, undefined, origArgs, entry);
+      this.activeChannelRequests.get(channel), launch, launch.place, origArgs, entry);
   }
 
   /** The kernel made the thread that `channel` asked for. Have its Worker
@@ -11851,13 +11654,20 @@ export class CentralizedKernelWorker {
   #createThreadWithinKernelEntry(
     channel: ChannelInfo,
     entry: KernelWorkerEntryContext,
-  ): KernelThreadLaunch | number {
+  ): KernelThreadLaunch & { readonly place?: GroupReplicaLaunch } | number | bigint {
+    const tid = this.guestTidForChannel(channel), group = this.processes.get(channel.pid)?.grouped;
+    const bytes = group ? THREAD_SLOT_GROUP_LAUNCH_BYTES : THREAD_SLOT_LAUNCH_RECORD_BYTES;
     return this.#requireMainScratchRegion().withLease((lease) => {
       const status = this.#invokeEntryScratchExport(entry, lease, "kernel_thread_create", [
-        channel.pid, this.guestTidForChannel(channel), BigInt(channel.channelOffset),
-        lease.exportPointer(0, THREAD_SLOT_LAUNCH_RECORD_BYTES), THREAD_SLOT_LAUNCH_RECORD_BYTES,
+        channel.pid, tid, BigInt(channel.channelOffset), lease.exportPointer(0, bytes), bytes,
       ]);
-      return status < 0 ? -status : decodeThreadLaunch(lease.copyOut(0, THREAD_SLOT_LAUNCH_RECORD_BYTES));
+      if (status < 0) return -status;
+      if (status === THREAD_SLOT_CREATE_WAITS) return lease.dataView(0, 8).getBigUint64(0, true);
+      const launch = decodeThreadLaunch(lease.copyOut(0, THREAD_SLOT_LAUNCH_RECORD_BYTES));
+      if (!group) return launch;
+      const place = lease.copyOut(THREAD_SLOT_LAUNCH_RECORD_BYTES, bytes - THREAD_SLOT_LAUNCH_RECORD_BYTES);
+      const { group: id, generation } = group.receipt;
+      return { ...launch, place: group.store.workerLaunch(place, { group: id, pid: channel.pid, generation, tid: launch.tid }) };
     });
   }
 

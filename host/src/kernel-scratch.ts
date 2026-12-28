@@ -89,7 +89,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_memory_group_snapshot",
   "kernel_memory_group_storage_action",
   "kernel_group_completion",
-  "kernel_group_operation",
   "kernel_group_place_open",
   "kernel_group_place_reserve",
   "kernel_program_report",
@@ -172,7 +171,6 @@ type KernelScratchExportSnapshot = Readonly<
 >;
 
 const REQUIRED_POINTER_0_5 = Object.freeze([0, 5] as const);
-const REQUIRED_POINTER_0_5_7 = Object.freeze([0, 5, 7] as const);
 const REQUIRED_POINTER_0 = Object.freeze([0] as const);
 const REQUIRED_POINTER_1 = Object.freeze([1] as const);
 const REQUIRED_POINTER_2 = Object.freeze([2] as const);
@@ -201,8 +199,6 @@ export function kernelScratchRequiredPointerArguments(
       return REQUIRED_POINTER_1;
     case "kernel_group_place_reserve":
       return REQUIRED_POINTER_5;
-    case "kernel_group_operation":
-      return REQUIRED_POINTER_0_5_7;
     case "kernel_memory_group_storage_snapshot":
       return REQUIRED_POINTER_1;
     case "kernel_link_closed":
@@ -360,7 +356,6 @@ function isKernelScratchExportName(
     case "kernel_program_report":
     case "kernel_group_place_open":
     case "kernel_group_place_reserve":
-    case "kernel_group_operation":
     case "kernel_memory_group_storage_snapshot":
     case "kernel_memory_group_storage_action":
     case "kernel_memory_group_snapshot":

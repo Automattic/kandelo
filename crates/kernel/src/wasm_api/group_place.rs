@@ -71,6 +71,7 @@ pub extern "C" fn kernel_group_place_stop(pid: u32, generation: u64) -> i32 {
 pub extern "C" fn kernel_group_place_release(pid: u32, generation: u64, surely: u32) -> i32 {
     let _gkl = GklGuard::acquire();
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    group_calls::end_those_of(pid, generation);
     let gone = if surely != 0 { Gone::Surely } else { Gone::Perhaps };
     table.release_group_place(pid, generation, gone, &mut WasmHostIO).map_or_else(|error| -(error as i32), i32::from)
 }

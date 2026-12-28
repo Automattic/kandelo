@@ -2620,7 +2620,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 156,
+      "required_host_adapter_version": 157,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2684,7 +2684,6 @@
       "kernel_exec_target_content_identity",
       "kernel_group_completion",
       "kernel_group_memory_woken",
-      "kernel_group_operation",
       "kernel_group_place_open",
       "kernel_group_place_release",
       "kernel_group_place_reserve",
@@ -2955,7 +2954,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 156,
+    "version": 157,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1
@@ -5017,11 +5016,6 @@
       "kind": "func",
       "name": "kernel_group_memory_woken",
       "signature": "(i64,i64) -> (i32)"
-    },
-    {
-      "kind": "func",
-      "name": "kernel_group_operation",
-      "signature": "(i32,i32,i32,i64,i32,i32,i32,i32,i32) -> (i32)"
     },
     {
       "kind": "func",
@@ -8729,59 +8723,6 @@
         "exec": 1262835794,
         "exit": 1262835796
       }
-    },
-    "driver": {
-      "commands": {
-        "ack": 4,
-        "begin": 1,
-        "cancel": 3,
-        "poll": 2
-      },
-      "effects": {
-        "complete": 1,
-        "native": 2,
-        "operation": 4,
-        "yield": 3
-      },
-      "flags": {
-        "deliver": 1,
-        "ownedPacket": 2,
-        "threadLaunch": 16
-      },
-      "kinds": {
-        "clone": 6,
-        "fork": 5,
-        "mapping": 1,
-        "ownedMapping": 3
-      },
-      "payload_bytes": 320,
-      "reply_bytes": 512,
-      "reply_fields": {
-        "delay": 28,
-        "effect": 0,
-        "errno": 24,
-        "flags": 4,
-        "length": 164,
-        "operation": 8,
-        "payload": 168,
-        "payloadBytes": 160,
-        "receipt": 48,
-        "storage": 80,
-        "value": 16,
-        "waitAddress": 40,
-        "waitExpected": 44,
-        "waitToken": 32
-      },
-      "request_bytes": 384,
-      "request_fields": {
-        "args": 8,
-        "kind": 0,
-        "payload": 64,
-        "reserved": 60,
-        "reservedTask": 56,
-        "syscall": 4
-      },
-      "transport_gone": 2147483648
     },
     "mapping": {
       "capability": 2,
@@ -14279,7 +14220,9 @@
     }
   ],
   "thread_slot_contract": {
+    "create_waits": 1,
     "fork_launch_record_bytes": 64,
+    "group_launch_bytes": 176,
     "launch_record_bytes": 96,
     "record_bytes": 40
   },

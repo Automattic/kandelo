@@ -1128,11 +1128,39 @@ impl Parks {
         self.answer(WakeSource::GroupCall { group, token }, value);
     }
 
+    /// Let the caller of operation `token` of `group` make its call again.
+    /// Returns whether somebody waits.
+    pub fn continue_group_call(&mut self, group: u32, token: u64) -> bool {
+        self.end_wait_for(WakeSource::GroupCall { group, token }, 0, wire::FLAG_CONTINUED)
+    }
+
+    /// The call that waits for operation `token` of `group` waits for program
+    /// `id` to start from now on. The host hears that it has something to do.
+    pub fn turn_into_launch(&mut self, group: u32, token: u64, id: u64) -> Result<(), Errno> {
+        let source = WakeSource::GroupCall { group, token };
+        let waiter = self.queue.iter().find(|sleeper| sleeper.sources.contains(&source)).ok_or(Errno::ESRCH)?;
+        let (waiter, generation, pid, tid) = (waiter.id, waiter.channel.0, waiter.pid, waiter.tid);
+        self.queue.set_source(waiter, WaitKind::Launch, WakeSource::Launch(id));
+        self.resume.insert(waiter, Resume::Launch(id));
+        self.undrained = true;
+        self.completions.push_back(Completion {
+            generation, pid, tid, value: 0, flags: wire::FLAG_LAUNCH, remainder: None,
+        });
+        Ok(())
+    }
+
     fn answer(&mut self, source: WakeSource, value: i32) {
+        self.end_wait_for(source, value, 0);
+    }
+
+    fn end_wait_for(&mut self, source: WakeSource, value: i32, flags: u32) -> bool {
         let waiter = self.queue.iter().find(|sleeper| sleeper.sources.contains(&source)).map(|sleeper| sleeper.id);
-        if let Some(wakeup) = waiter.and_then(|waiter| self.queue.remove_with_reason(waiter, WakeReason::Source(source))) {
-            self.finish(wakeup, value, 0);
+        let wakeup = waiter.and_then(|waiter| self.queue.remove_with_reason(waiter, WakeReason::Source(source)));
+        let waited = wakeup.is_some();
+        if let Some(wakeup) = wakeup {
+            self.finish(wakeup, value, flags);
         }
+        waited
     }
 
     /// Record that `source` fired, if anything is parked to care.
@@ -1306,7 +1334,7 @@ impl Parks {
         for wakeup in self.queue.retire_process(pid) {
             self.forget(wakeup);
         }
-        self.completions.retain(|c| c.pid != pid || c.flags & wire::FLAG_ENDED != 0);
+        self.completions.retain(|c| c.pid != pid || c.flags & (wire::FLAG_ENDED | wire::FLAG_LAUNCH) != 0);
         self.held.retain(|held| held.pid != pid);
         self.retire_direct(|park| park.pid == pid);
         self.released_retry_bindings.retain(|&(p, _, _)| p != pid);
@@ -1353,7 +1381,8 @@ impl Parks {
         let fit = (out.len() / wire::RECORD_BYTES).min(max as usize);
         let (mut count, mut kept) = (0, 0);
         while count < fit && kept < self.completions.len() {
-            if stopped(self.completions[kept].pid) {
+            // A launch goes on while its caller is stopped.
+            if self.completions[kept].flags & wire::FLAG_LAUNCH == 0 && stopped(self.completions[kept].pid) {
                 kept += 1;
                 continue;
             }
