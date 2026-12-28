@@ -69,8 +69,28 @@ use runtime_core::rootfs;
 use wasm_posix_shared::Errno;
 
 #[cfg(feature = "positioned-image")]
-mod volume_target;
-mod saved_image;
+mod host_files;
+mod memory_disk;
+
+use alloc::boxed::Box;
+use memory_disk::MemoryDisk;
+use runtime_core::positioned_storage::PositionedStorage;
+
+/// Where the next image is built: in memory, unless the host gave a file.
+fn work_disk() -> Box<dyn PositionedStorage + Send> {
+    #[cfg(feature = "positioned-image")]
+    if let Some(file) = host_files::take_work_file() {
+        return file;
+    }
+    Box::new(MemoryDisk::default())
+}
+
+/// A mounted image reads its own files. What is not in it is the host's to
+/// fetch, and this module has no way to ask, so a builder that reaches for such
+/// content hears about it and does not get zeros.
+fn no_source(_: rootfs::ByteReq, _: &mut [u8]) -> Result<usize, Errno> {
+    Err(Errno::EIO)
+}
 
 /// Hand the caller a buffer in this module's memory to write into.
 ///
@@ -199,10 +219,9 @@ pub unsafe extern "C" fn sm_free(ptr: usize, len: usize) {
 /// owns memory will eventually get it wrong, and the safe direction to be wrong
 /// in is "the host frees what it allocated".
 ///
-/// The bytes have to stay resident regardless of who owns them: a loaded image
-/// hands out `BaseSource::Image` nodes, each a promise that the kernel can come
-/// back for those bytes later. Freeing after the walk would make every base
-/// file in a derived build unreadable.
+/// The bytes have to stay resident regardless of who owns them: the disk of the
+/// new image begins with them, and has only what changes of its own. Freeing
+/// them after the load would make every base file in a derived build unreadable.
 enum ImageBacking {
     Adopted(usize, usize),
     #[cfg(feature = "positioned-image")]
@@ -218,6 +237,8 @@ static IMAGE: AdoptedImage = AdoptedImage(core::cell::UnsafeCell::new(None));
 
 /// Free the adopted image, if there is one. Idempotent.
 fn release_image() {
+    // The disk built on the image reads it.
+    rootfs::reset();
     // SAFETY: single-threaded module; no reference into the cell outlives this.
     let slot = unsafe { &mut *IMAGE.0.get() };
     if let Some(ImageBacking::Adopted(ptr, len)) = slot.take() {
@@ -244,16 +265,38 @@ unsafe extern "C" {
     fn host_image_read(offset: i64, ptr: *mut u8, len: u32) -> i32;
 }
 
-/// Serve the kernel's byte requests from the loaded image.
-///
-/// Only [`rootfs::ByteReq::Image`] can be answered: a blob store and an archive
-/// transport are host capabilities this module does not have and will not grow.
-/// `Base`/`Archive` therefore fail rather than returning zeros, so a builder
-/// that reaches for content this module cannot supply hears about it.
-fn image_source(req: rootfs::ByteReq, dst: &mut [u8]) -> Result<usize, Errno> {
-    let rootfs::ByteReq::Image { offset } = req else {
-        return Err(Errno::EIO);
-    };
+/// The adopted image as the disk that is built on it reads it.
+struct AdoptedBytes(usize, usize);
+
+impl PositionedStorage for AdoptedBytes {
+    fn len(&mut self) -> Result<u64, Errno> {
+        Ok(self.1 as u64)
+    }
+
+    fn read_exact_at(&mut self, offset: u64, bytes: &mut [u8]) -> Result<(), Errno> {
+        let start = usize::try_from(offset).map_err(|_| Errno::EIO)?;
+        // SAFETY: `release_image` frees the buffer, after the disk is dropped.
+        let image = unsafe { core::slice::from_raw_parts(self.0 as *const u8, self.1) };
+        let end = start.checked_add(bytes.len()).ok_or(Errno::EIO)?;
+        bytes.copy_from_slice(image.get(start..end).ok_or(Errno::EIO)?);
+        Ok(())
+    }
+
+    fn write_all_at(&mut self, _: u64, _: &[u8]) -> Result<(), Errno> {
+        Err(Errno::EROFS)
+    }
+
+    fn flush(&mut self) -> Result<(), Errno> {
+        Ok(())
+    }
+
+    fn truncate(&mut self, _: u64) -> Result<(), Errno> {
+        Err(Errno::EROFS)
+    }
+}
+
+/// Read the loaded image.
+fn read_image(offset: u64, dst: &mut [u8]) -> Result<usize, Errno> {
     let slot = unsafe { &*IMAGE.0.get() };
     match slot {
         Some(ImageBacking::Adopted(ptr, len)) => {
@@ -311,10 +354,8 @@ pub unsafe extern "C" fn sm_load_image(ptr: usize, len: usize) -> i32 {
     if ptr == 0 || len == 0 {
         return err(Errno::EINVAL);
     }
-    // The PREVIOUS image goes first. The composition loader resets the store, so
-    // holding both would keep a buffer nothing can reach any more resident for
-    // the length of the load -- the exact doubling this entry point exists to
-    // avoid.
+    // The PREVIOUS image goes first: holding both would double the memory for
+    // the length of the load, which this entry point exists to avoid.
     release_image();
     // A loaded image keeps its own times; the clock only stamps what the
     // builder writes on top of it.
@@ -322,7 +363,7 @@ pub unsafe extern "C" fn sm_load_image(ptr: usize, len: usize) -> i32 {
     // SAFETY: single-threaded module.
     unsafe { *IMAGE.0.get() = Some(ImageBacking::Adopted(ptr, len)) };
 
-    match rootfs::load_image_for_composition(len as u64, image_source) {
+    match rootfs::build_from_image(work_disk(), Box::new(AdoptedBytes(ptr, len))) {
         // The cohort seals are authenticated by the composition loader itself,
         // so this arm CANNOT fire: a load that returns `Ok` has already
         // verified them. A guard that cannot fail is not a spare one, it is a
@@ -394,7 +435,7 @@ pub extern "C" fn sm_load_image_positioned(len_lo: u32, len_hi: u32) -> i32 {
     release_image();
     use_reference_clock();
     unsafe { *IMAGE.0.get() = Some(ImageBacking::Positioned(len)) };
-    match rootfs::load_image_for_composition(len, image_source) {
+    match rootfs::build_from_image(work_disk(), Box::new(host_files::HostImage(len))) {
         Ok(entries) => i32::try_from(entries).unwrap_or(i32::MAX),
         Err(error) => {
             unsafe { *IMAGE.0.get() = None };
@@ -492,7 +533,6 @@ pub extern "C" fn sm_reset(root_mode: u32, uid: u32, gid: u32) -> i32 {
     // Before the reset, because the reset creates the root inode and stamps
     // it from this clock.
     use_reference_clock();
-    rootfs::reset();
     // The image the old tree was built on goes with it. Without this a reset
     // would free every inode and keep 249 MiB of bytes nothing references.
     release_image();
@@ -502,7 +542,7 @@ pub extern "C" fn sm_reset(root_mode: u32, uid: u32, gid: u32) -> i32 {
     // the state between the two calls was never a state anything wanted. Two
     // doors for one transition is the same redundancy that retired
     // `sm_stat_size`, and retiring this one paid for `sm_image_metadata`.
-    ok_or_errno(rootfs::insert_base_dir(b"/", root_mode, uid, gid, 1))
+    ok_or_errno(rootfs::build_image(work_disk(), root_mode, uid, gid))
 }
 
 /// # Safety
@@ -651,7 +691,7 @@ pub unsafe extern "C" fn sm_write_file_chunk(
     if content_len > 64 * 1024 { return err(Errno::EINVAL); }
     let path = unsafe { slice(path_ptr, path_len) };
     let content = unsafe { slice(content_ptr, content_len) };
-    match rootfs::write_file_at(path, offset, content, mode, truncate != 0, image_source) {
+    match rootfs::write_file_at(path, offset, content, mode, truncate != 0, no_source) {
         Ok(written) => written as i32,
         Err(error) => err(error),
     }
@@ -659,7 +699,7 @@ pub unsafe extern "C" fn sm_write_file_chunk(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn sm_export_image_cancel() {
-    saved_image::release();
+    memory_disk::release_saved();
     rootfs::reset_image_export();
 }
 
@@ -812,11 +852,9 @@ pub unsafe extern "C" fn sm_read_file(
         return err(Errno::EINVAL);
     }
     let out = unsafe { core::slice::from_raw_parts_mut(out_ptr as *mut u8, out_len) };
-    // A file that came from a LOADED image reads out of that image, which this
-    // module still holds. Blob- and archive-backed content stays unreachable:
-    // those are host transports this module does not have, and `image_source`
-    // fails loudly rather than returning zeros for them.
-    match rootfs::read_file_at(path, offset, out, image_source) {
+    // A file that came from a LOADED image is read from that image. Deferred
+    // content stays unreachable: see `no_source`.
+    match rootfs::read_file_at(path, offset, out, no_source) {
         Ok(n) => n as i32,
         Err(e) => err(e),
     }
@@ -1039,7 +1077,7 @@ fn seal_export_archives() -> Result<(), Errno> {
 /// one way an image leaves the module, so no builder can forget it.
 #[unsafe(no_mangle)]
 pub extern "C" fn sm_export_image() -> i64 {
-    let length = saved_image::write()
+    let length = memory_disk::save()
         .and_then(|length| i64::try_from(length).map_err(|_| Errno::EOVERFLOW));
     length.unwrap_or_else(|error| i64::from(err(error)))
 }
@@ -1055,7 +1093,7 @@ pub unsafe extern "C" fn sm_export_image_read(offset: i64, out_ptr: usize, out_l
         return err(Errno::EINVAL);
     };
     let out = unsafe { core::slice::from_raw_parts_mut(out_ptr as *mut u8, out_len) };
-    match saved_image::read(offset, out) {
+    match memory_disk::read_saved(offset, out) {
         Ok(count) => count as i32,
         Err(error) => err(error),
     }
@@ -1120,7 +1158,7 @@ pub unsafe extern "C" fn sm_image_read(offset: i64, out_ptr: usize, out_len: usi
         return err(Errno::EINVAL);
     }
     let out = unsafe { core::slice::from_raw_parts_mut(out_ptr as *mut u8, out_len) };
-    match image_source(rootfs::ByteReq::Image { offset: offset as u64 }, out) {
+    match read_image(offset as u64, out) {
         Ok(n) => i32::try_from(n).unwrap_or(i32::MAX),
         Err(e) => err(e),
     }
@@ -1457,11 +1495,11 @@ pub unsafe extern "C" fn sm_check_headroom(
         minimum_free_bytes,
         minimum_free_inodes,
     };
-    let outcome = match rootfs::check_export_headroom(&headroom, image_source) {
+    let outcome = match rootfs::check_export_headroom(&headroom, no_source) {
         Ok(outcome) => outcome,
         Err(e) => return err(e),
     };
-    let capacity = match rootfs::export_capacity_bytes(image_source) {
+    let capacity = match rootfs::export_capacity_bytes(no_source) {
         Ok(bytes) => bytes,
         Err(e) => return err(e),
     };
@@ -1718,37 +1756,29 @@ mod tests {
         assert_eq!(&back[..n], body, "the bytes written must be the bytes stored");
     }
 
-    /// A truncating whole-file write over a BASE file succeeds, and does not
-    /// consult the base bytes.
-    ///
-    /// This test was written to prove the opposite -- that the boundary failed
-    /// loudly -- and failed, which is how the module's documentation got
-    /// corrected. A full replace never needs the prior contents, so a base
-    /// file is overwritten exactly like an overlay one. The byte source that
-    /// returns EIO is never called, and the write succeeds.
+    /// A truncating whole-file write over a DEFERRED file succeeds, and does
+    /// not ask for its bytes: a full replace never needs the prior contents.
     #[test]
-    fn a_full_rewrite_of_a_base_file_needs_no_base_bytes() {
+    fn a_full_rewrite_of_a_deferred_file_needs_none_of_its_bytes() {
         assert_eq!(sm_reset(0o755, 0, 0), 0);
-        // A base file: metadata in the overlay, contents nominally in a host
-        // blob this module cannot read.
-        rootfs::insert_base_file(b"/base.bin", 42, 16, 0o644, 0, 0, 7).expect("insert base");
+        rootfs::insert_lazy_file(b"/base.bin", 0, b"", 16, 0o644, 0, 0, 0, b"test:blob/7", b"", b"").expect("lazy file");
 
         let rc = with_two(b"/base.bin", b"overwrite", |pp, pl, cp, cl| unsafe {
             sm_write_file(pp, pl, 0o600, cp, cl)
         });
         assert_eq!(
             rc, 0,
-            "a full replace needs no prior contents, so an unreadable base must not block it",
+            "a full replace needs no prior contents, so unreachable ones must not block it",
         );
 
         let st = rootfs::lstat(b"/base.bin").expect("still exists");
-        assert_eq!(st.st_size, 9, "the base file's declared size is replaced by the new bytes");
+        assert_eq!(st.st_size, 9, "the declared size is replaced by the new bytes");
         assert_eq!(st.st_mode & 0o7777, 0o600);
 
         let mut back = alloc::vec![0u8; 9];
         let n = rootfs::read_file_at(b"/base.bin", 0, &mut back, |_r, _d| Err(Errno::EIO))
             .expect("read back");
-        assert_eq!(&back[..n], b"overwrite", "and the content is the overlay's, not the base's");
+        assert_eq!(&back[..n], b"overwrite", "and the content is what was written");
     }
 
     /// An empty file is a file, not a failure. The builders write them.
@@ -1921,18 +1951,17 @@ mod tests {
         unsafe { sm_free(buf, 40) };
     }
 
-    /// Reading a BASE file is the case the write path could not reach: its
-    /// bytes live in a host blob this module has no access to, so the failure
-    /// is real rather than unreachable, and must be loud.
+    /// The bytes of a DEFERRED file are somewhere this module has no access
+    /// to, so reading one must fail loudly.
     #[test]
-    fn reading_a_base_file_fails_loudly_rather_than_returning_zeroes() {
+    fn reading_a_deferred_file_fails_loudly_rather_than_returning_zeroes() {
         assert_eq!(sm_reset(0o755, 0, 0), 0);
-        rootfs::insert_base_file(b"/base.bin", 42, 16, 0o644, 0, 0, 7).expect("insert base");
+        rootfs::insert_lazy_file(b"/base.bin", 0, b"", 16, 0o644, 0, 0, 0, b"test:blob/7", b"", b"").expect("lazy file");
         let buf = sm_alloc(16);
         let rc = with_path(b"/base.bin", |p, l| unsafe { sm_read_file(p, l, 0, buf, 16) });
         assert!(
             rc < 0,
-            "a base file's bytes are unreachable here; returning zeroes would be a silent lie, got {rc}",
+            "a deferred file's bytes are unreachable here; returning zeroes would be a silent lie, got {rc}",
         );
         unsafe { sm_free(buf, 16) };
     }
@@ -2167,15 +2196,6 @@ mod tests {
         assert_eq!(open_image(&cleared.as_slice()).metadata(), None);
     }
 
-    /// The bytes of a file the host walked are at no address an image could
-    /// name, so there is no image of this tree. An empty file would be a lie.
-    #[test]
-    fn a_file_only_the_host_can_find_cannot_be_exported() {
-        assert_eq!(sm_reset(0o755, 0, 0), 0);
-        rootfs::insert_base_file(b"/base.bin", 42, 4096, 0o644, 0, 0, 9).expect("insert base");
-        assert_eq!(sm_export_image(), -i64::from(Errno::ENOTSUP as i32));
-    }
-
     #[test]
     fn a_registered_lazy_file_exports_as_deferred_with_its_real_size() {
         assert_eq!(sm_reset(0o755, 0, 0), 0);
@@ -2355,47 +2375,6 @@ mod tests {
         unsafe { sm_load_image(ptr, image.len()) }
     }
 
-    /// The working tree as a KIFS v3 image.
-    fn stage_volume() -> alloc::vec::Vec<u8> {
-        struct Target(alloc::rc::Rc<core::cell::RefCell<alloc::vec::Vec<u8>>>);
-        impl runtime_core::positioned_storage::PositionedStorage for Target {
-            fn len(&mut self) -> Result<u64, Errno> {
-                Ok(self.0.borrow().len() as u64)
-            }
-            fn read_exact_at(&mut self, offset: u64, bytes: &mut [u8]) -> Result<(), Errno> {
-                let start = offset as usize;
-                bytes.copy_from_slice(&self.0.borrow()[start..start + bytes.len()]);
-                Ok(())
-            }
-            fn write_all_at(&mut self, offset: u64, bytes: &[u8]) -> Result<(), Errno> {
-                let mut image = self.0.borrow_mut();
-                let (start, end) = (offset as usize, offset as usize + bytes.len());
-                if end > image.len() {
-                    image.resize(end, 0);
-                }
-                image[start..end].copy_from_slice(bytes);
-                Ok(())
-            }
-            fn flush(&mut self) -> Result<(), Errno> {
-                Ok(())
-            }
-            fn truncate(&mut self, length: u64) -> Result<(), Errno> {
-                self.0.borrow_mut().resize(length as usize, 0);
-                Ok(())
-            }
-        }
-        let image = alloc::rc::Rc::new(core::cell::RefCell::new(alloc::vec::Vec::new()));
-        rootfs::stage_kifs_v3(
-            Target(image.clone()),
-            1024,
-            runtime_core::image_reader::IMAGE_IDENTITY,
-            |_, _| Err(Errno::ENOSYS),
-        )
-        .expect("stage");
-        let bytes = image.borrow().clone();
-        bytes
-    }
-
     #[test]
     fn a_v3_image_can_be_loaded_edited_and_saved() {
         let write = |path: &[u8], content: &[u8]| {
@@ -2406,7 +2385,8 @@ mod tests {
         assert_eq!(sm_reset(0o755, 0, 0), 0);
         assert_eq!(write(b"/kept", b"from the image"), 0);
         assert_eq!(write(b"/changed", b"before"), 0);
-        let volume = stage_volume();
+        rootfs::set_image_capacity(1024 * 4096).unwrap();
+        let volume = drain_export();
 
         assert_eq!(load_image_bytes(&volume), 3);
         assert_eq!(sm_loaded_image_capacity(), 1024 * 4096);
@@ -2653,12 +2633,7 @@ mod tests {
     }
 
     #[test]
-    fn the_byte_source_serves_the_image_and_only_the_image() {
-        // `image_source` is the module's whole answer to "where do bytes come
-        // from", and every caller reaches it through several layers. Tested
-        // directly, because the boundaries that matter -- what it refuses, and
-        // what it does at the end of the image -- are hard to steer a builder
-        // into and trivial to state here.
+    fn the_loaded_image_can_be_read_up_to_its_end() {
         assert_eq!(sm_reset(0o755, 0, 0), 0);
         assert_eq!(with_two(b"/f", b"hello", |pp, pl, cp, cl| unsafe {
             sm_write_file(pp, pl, 0o644, cp, cl)
@@ -2669,81 +2644,24 @@ mod tests {
         // Nothing loaded: a request cannot be served, and must not be answered
         // with silence that reads like an empty file.
         sm_reset(0o755, 0, 0);
-        let mut buf = [0u8; 16];
-        assert_eq!(
-            image_source(rootfs::ByteReq::Image { offset: 0 }, &mut buf),
-            Err(Errno::EIO),
-            "no image loaded is a failure, not zero bytes",
-        );
+        assert_eq!(read_image(0, &mut [0; 16]), Err(Errno::EIO));
 
         assert!(load_image_bytes(&image) > 0);
-
-        // The image, from the front.
         let mut head = [0u8; 8];
-        assert_eq!(image_source(rootfs::ByteReq::Image { offset: 0 }, &mut head), Ok(8));
+        assert_eq!(read_image(0, &mut head), Ok(8));
         assert_eq!(head, image[..8], "the bytes are the image's own");
-
         // At the end: a short count, not a full buffer of whatever follows.
         let mut tail = [0u8; 64];
         let want = 10;
-        let n = image_source(
-            rootfs::ByteReq::Image { offset: (len - want) as u64 },
-            &mut tail,
-        );
-        assert_eq!(n, Ok(want), "a read straddling the end is short, not full");
+        assert_eq!(read_image((len - want) as u64, &mut tail), Ok(want));
         assert_eq!(&tail[..want], &image[len - want..]);
-        // Past the end: nothing, and not an error -- a reader walking off the
-        // end has reached the end.
-        assert_eq!(
-            image_source(rootfs::ByteReq::Image { offset: len as u64 }, &mut tail),
-            Ok(0),
-        );
-
-        // And the requests this module cannot serve stay unserved. Deferred
-        // bytes are a HOST transport; answering one out of the image would hand
-        // back whatever bytes happen to sit at that offset, which is the most
-        // dangerous possible wrong answer because it looks like data.
-        //
-        // ONE case where there were two. A base file's blob and a lazy
-        // archive's bytes used to be separate variants because the kernel
-        // addressed them by a number from separate namespaces; under URI
-        // addressing they are the same request at different addresses, so the
-        // refusal has one shape to cover rather than two.
-        assert_eq!(
-            image_source(
-                rootfs::ByteReq::Deferred {
-                    uri: b"test:blob/1".to_vec(),
-                    offset: 0,
-                    size: 4096,
-                },
-                &mut buf,
-            ),
-            Err(Errno::EIO),
-        );
-    }
-
-    #[test]
-    fn a_blob_backed_file_is_not_read_out_of_the_loaded_image() {
-        // The same refusal, reached the way a builder would reach it. A base
-        // file whose bytes live in a host blob keeps its blob id after a load;
-        // if the byte source treated that id's offset as an image offset, the
-        // read would succeed and return unrelated bytes from the middle of the
-        // image.
-        assert_eq!(sm_reset(0o755, 0, 0), 0);
-        assert_eq!(with_two(b"/f", b"hello", |pp, pl, cp, cl| unsafe {
+        assert_eq!(read_image(len as u64, &mut tail), Ok(0));
+        // What the builder writes is not in the image that it loaded.
+        assert_eq!(with_two(b"/g", b"more", |pp, pl, cp, cl| unsafe {
             sm_write_file(pp, pl, 0o644, cp, cl)
         }), 0);
-        let image = drain_export();
-        sm_reset(0o755, 0, 0);
-        assert!(load_image_bytes(&image) > 0);
-
-        rootfs::insert_base_file(b"/blob.bin", 7, 4096, 0o644, 0, 0, 99).expect("base file");
-        let (pp, pl) = write_path(b"/blob.bin");
-        let buf = sm_alloc(64);
-        let rc = unsafe { sm_read_file(pp, pl, 0, buf, 64) };
-        assert_eq!(rc, -(Errno::EIO as i32), "a blob is a host transport, not an offset");
-        unsafe { sm_free(pp, pl) };
-        unsafe { sm_free(buf, 64) };
+        assert_eq!(read_image(0, &mut head), Ok(8));
+        assert_eq!(head, image[..8]);
     }
 
     #[test]
@@ -3321,7 +3239,8 @@ mod tests {
         assert!(required > 8);
         let pointer = sm_alloc(required as usize);
         unsafe { core::ptr::write_bytes(pointer as *mut u8, 0xCC, required as usize) };
-        rootfs::set_io_budget_bytes(2 * 1024 * 1024 + 16).unwrap();
+        let used = rootfs::io_budget_usage().0;
+        rootfs::set_io_budget_bytes(2 * 1024 * 1024 + used + 16).unwrap();
         assert_eq!(unsafe { sm_lazy_entries(0, 0) }, -(Errno::ENOMEM as i32));
         assert_eq!(unsafe { sm_lazy_entries(pointer, required as usize) }, -(Errno::ENOMEM as i32));
         let output = unsafe { core::slice::from_raw_parts(pointer as *const u8, required as usize) };
@@ -3698,8 +3617,8 @@ mod tests {
         // honest producer emits. Reaching past the door is the only way to
         // stand up the artifact a tampered image actually is, and what is
         // under test here is the LOAD.
-        let mut image = super::saved_image::SavedImage::new();
-        rootfs::export_volume(&mut image, None, image_source).expect("write the tampered image");
+        let mut image = MemoryDisk::default();
+        rootfs::export_volume(&mut image, None, no_source).expect("write the tampered image");
         let image = image.into_bytes();
 
         image

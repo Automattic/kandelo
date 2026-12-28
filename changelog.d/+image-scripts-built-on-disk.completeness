@@ -1,0 +1,4 @@
+**Image scripts can make images that do not fit in memory.** With the
+file-backed image module, `KandeloImageFs` builds in one file and writes the
+image to another (`exportImageTo`). In both modules an image may now have any
+number of files, and a file may be larger than 4 GiB.

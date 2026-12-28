@@ -1,5 +1,6 @@
 import { zstdCompressSync } from "node:zlib";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -9,6 +10,8 @@ import { ABI_VERSION, ERRNO, OPEN_FLAGS } from "../src/generated/abi";
 import type { ZipEntry } from "../../images/vfs/lib/zip";
 import { wideDirectoryImage } from "./fixtures/wide-directory-image";
 import { imageJsonOperationMemory } from "../src/vfs/image-manifest-memory";
+import { nodeStorage } from "../src/vfs/node-overlay-storage";
+import { OverlayStorageFile, overlayStorageReader } from "../src/vfs/overlay-storage";
 import { readImageFileBytes } from "../../benchmarks/read-image-file";
 
 const O_WRONLY_CREAT_TRUNC =
@@ -200,8 +203,12 @@ describe("KandeloImageFs", () => {
       const output = new Uint8Array(3).fill(31);
       expect(filesystem.read(descriptor, output, 2 ** 32, output.length)).toBe(0);
       expect([...output]).toEqual([31, 31, 31]);
-      expect(() => filesystem.write(descriptor, new Uint8Array([37]), 2 ** 32)).toThrow(expect.objectContaining({ errno: ERRNO.EFBIG }));
-      expect(filesystem.readFile("/resident")).toEqual(new Uint8Array([11, 17, 23]));
+      expect(filesystem.write(descriptor, new Uint8Array([37]), 2 ** 32)).toBe(1);
+      expect(filesystem.stat("/resident").size).toBe(2 ** 32 + 1);
+      expect(filesystem.read(descriptor, output, 0, output.length)).toBe(3);
+      expect([...output]).toEqual([11, 17, 23]);
+      expect(filesystem.read(descriptor, output, 2 ** 32, output.length)).toBe(1);
+      expect(output[0]).toBe(37);
     } finally {
       filesystem.close(descriptor);
     }
@@ -266,24 +273,47 @@ describe("KandeloImageFs", () => {
     expect(filesystem.exportImage().length).toBeGreaterThan(0);
   });
 
-  it("enforces owned metadata admission through real Wasm and releases removed names", () => {
+  it("keeps no list of its files in memory", () => {
     const filesystem = KandeloImageFs.create();
-    filesystem.mkdir("/existing", 0o755);
     const before = filesystem.metadataUsedBytes();
-    expect(before).toBeGreaterThan(0);
-    filesystem.setMetadataBudgetBytes(before);
-    expect(() => filesystem.mkdir("/denied", 0o755)).toThrow(expect.objectContaining({ errno: ERRNO.ENOMEM }));
+    for (let index = 0; index < 3000; index++) filesystem.symlink("target", `/a-link-with-a-long-name-${index}`);
     expect(filesystem.metadataUsedBytes()).toBe(before);
-    expect(filesystem.readDirNames("/")).toEqual(["existing"]);
-    expect(() => filesystem.setMetadataBudgetBytes(before - 1)).toThrow(expect.objectContaining({ errno: ERRNO.ENOMEM }));
-    filesystem.setMetadataBudgetBytes(65536);
-    filesystem.symlink("existing", "/link");
-    expect(filesystem.metadataUsedBytes()).toBeGreaterThan(before);
-    filesystem.unlink("/link");
-    expect(filesystem.metadataUsedBytes()).toBe(before);
-    filesystem.reset();
-    expect(filesystem.metadataUsedBytes()).toBeLessThan(before);
+    expect(filesystem.readDirNames("/")).toHaveLength(3000);
   });
+
+  it("builds an image in a file, from an image in a file", () => {
+    const module = new Uint8Array(readFileSync(join(import.meta.dirname,
+      "../../local-binaries/kandelo_image_module_positioned32.wasm")));
+    const directory = mkdtempSync(join(tmpdir(), "kandelo-image-files-"));
+    const file = (name: string) => OverlayStorageFile.open(nodeStorage(directory), name);
+    const contents = (index: number) => new Uint8Array(4 * 1024 * 1024).fill(index + 1);
+    try {
+      const [firstWork, base, secondWork, derived] = ["first-work", "base", "second-work", "derived"].map(file);
+      const source = KandeloImageFs.createPositioned(module, 0o755, firstWork);
+      // Neither of the two images fits in the memory that the module may take.
+      for (let index = 0; index < 16; index++) source.writeFile(`/large-${index}`, contents(index), 0o644);
+      const length = source.exportImageTo(base!);
+      expect(length).toBeGreaterThan(64 * 1024 * 1024);
+      expect(source.transientBuffer.byteLength).toBeLessThan(24 * 1024 * 1024);
+      source.reset();
+
+      const second = KandeloImageFs.createFromPositionedImage(module, length,
+        overlayStorageReader(base!), undefined, secondWork);
+      second.writeFile("/large-3", contents(40), 0o644);
+      second.writeFile("/added", new Uint8Array([9]), 0o644);
+      second.exportImageTo(derived!);
+      expect(second.transientBuffer.byteLength).toBeLessThan(24 * 1024 * 1024);
+      expect(secondWork!.len()).toBeLessThan(8 * 1024 * 1024);
+      second.reset();
+
+      const result = KandeloImageFs.createFromPositionedImage(module, derived!.len(), overlayStorageReader(derived!));
+      expect(Buffer.compare(result.readFile("/large-2"), contents(2))).toBe(0);
+      expect(Buffer.compare(result.readFile("/large-3"), contents(40))).toBe(0);
+      expect(result.readFile("/added")).toEqual(new Uint8Array([9]));
+      for (const storage of [firstWork, base, secondWork, derived]) storage!.close();
+    } finally { rmSync(directory, { recursive: true, force: true }); }
+  }, 60_000);
+
   it("streams a many-file namespace without staging sibling directory names and paths", () => {
     const fixture = wideDirectoryImage();
     let observedModuleBytes = 0;

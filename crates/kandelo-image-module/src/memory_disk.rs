@@ -1,58 +1,57 @@
-//! The image a builder is saving, held here until it has been read out. The
-//! module imports nothing, so it cannot hand the bytes to a file as it writes
-//! them, and a volume's superblocks are written after everything they cover.
+//! A file in this module's memory: the disk of an image that is small enough,
+//! and an image until it has been read out.
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 use runtime_core::positioned_storage::PositionedStorage;
 use wasm_posix_shared::Errno;
 
-/// Growing one buffer would copy the image and need room for both copies.
-const CHUNK_BYTES: usize = 1 << 20;
+/// Growing one buffer would copy the bytes and need room for both copies.
+const CHUNK_BYTES: usize = 64 * 1024;
 
-pub(super) struct SavedImage {
+#[derive(Default)]
+pub(super) struct MemoryDisk {
     chunks: Vec<Box<[u8]>>,
     length: u64,
 }
 
-struct SavedImageSlot(core::cell::UnsafeCell<Option<SavedImage>>);
+struct ImageSlot(core::cell::UnsafeCell<Option<MemoryDisk>>);
 
 // SAFETY: one builder drives this module on one thread, as for the allocator.
-unsafe impl Sync for SavedImageSlot {}
+unsafe impl Sync for ImageSlot {}
 
-static SAVED: SavedImageSlot = SavedImageSlot(core::cell::UnsafeCell::new(None));
+/// The image a builder is saving. The default module imports nothing, so it
+/// cannot hand the bytes to a file as it writes them, and a volume's
+/// superblocks are written after everything they cover.
+static SAVED: ImageSlot = ImageSlot(core::cell::UnsafeCell::new(None));
 
-fn slot() -> &'static mut Option<SavedImage> {
+fn saved() -> &'static mut Option<MemoryDisk> {
     // SAFETY: as above, and no caller in this file holds one across another.
     unsafe { &mut *SAVED.0.get() }
 }
 
-pub(super) fn release() {
-    *slot() = None;
+pub(super) fn release_saved() {
+    *saved() = None;
 }
 
 /// Write the tree as an image and return its length.
-pub(super) fn write() -> Result<u64, Errno> {
-    release();
+pub(super) fn save() -> Result<u64, Errno> {
+    release_saved();
     super::seal_export_archives()?;
-    let mut image = SavedImage::new();
-    runtime_core::rootfs::export_volume(&mut image, None, super::image_source)?;
+    let mut image = MemoryDisk::default();
+    runtime_core::rootfs::export_volume(&mut image, None, super::no_source)?;
     let length = image.length;
-    *slot() = Some(image);
+    *saved() = Some(image);
     Ok(length)
 }
 
-pub(super) fn read(offset: u64, output: &mut [u8]) -> Result<usize, Errno> {
-    let mut image = slot().as_mut().ok_or(Errno::EINVAL)?;
+pub(super) fn read_saved(offset: u64, output: &mut [u8]) -> Result<usize, Errno> {
+    let image = saved().as_mut().ok_or(Errno::EINVAL)?;
     let count = image.length.saturating_sub(offset).min(output.len() as u64) as usize;
     image.read_exact_at(offset, &mut output[..count])?;
     Ok(count)
 }
 
-impl SavedImage {
-    pub(super) fn new() -> Self {
-        Self { chunks: Vec::new(), length: 0 }
-    }
-
+impl MemoryDisk {
     #[cfg(test)]
     pub(super) fn into_bytes(self) -> Vec<u8> {
         let mut bytes = self.chunks.concat();
@@ -80,7 +79,7 @@ impl SavedImage {
     }
 }
 
-impl PositionedStorage for &mut SavedImage {
+impl PositionedStorage for MemoryDisk {
     fn len(&mut self) -> Result<u64, Errno> {
         Ok(self.length)
     }

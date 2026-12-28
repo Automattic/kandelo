@@ -132,7 +132,7 @@ if (imports.length !== expected.length || imports.some((item) => item.module !==
     imports.map((item) => item.name).sort().some((name, index) => name !== expected[index])) {
   throw new Error(`positioned image module has unexpected imports: ${JSON.stringify(imports)}`);
 }
-for (const name of ["sm_load_image_positioned", "sm_check_image_positioned", "sm_stage_kifs_v3"]) {
+for (const name of ["sm_load_image_positioned", "sm_check_image_positioned", "sm_export_image_to"]) {
   if (!WebAssembly.Module.exports(module).some((item) => item.name === name)) throw new Error(`positioned image module lacks ${name}`);
 }
 NODE

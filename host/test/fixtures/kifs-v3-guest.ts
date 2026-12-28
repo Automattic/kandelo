@@ -17,13 +17,11 @@ export const kifsGuestProgram = resolve(import.meta.dirname,
 export const kifsGuestSuccess = "KIFS v3 guest read passed";
 const fixtureName = "guest.kifs";
 
-/** The identity of a volume that is an image and not somebody's saved disk. */
-export const imageIdentity = new Uint8Array(32);
-
-export function buildKifsGuestFixture(directory: string, identity: Uint8Array = imageIdentity) {
+export function buildKifsGuestFixture(directory: string) {
   const moduleBytes = Uint8Array.from(readFileSync(resolveBinary("kandelo_image_module_positioned32.wasm")));
-  const filesystem = KandeloImageFs.createPositioned(moduleBytes);
-  const target = OverlayStorageFile.open(nodeStorage(directory), `${fixtureName}`);
+  const work = OverlayStorageFile.open(nodeStorage(directory), "work");
+  const target = OverlayStorageFile.open(nodeStorage(directory), fixtureName);
+  const filesystem = KandeloImageFs.createPositioned(moduleBytes, 0o755, work);
   const body = new TextEncoder().encode("deferred KIFS guest file\n");
   const archive = zipSync({ "member": body }, { mtime: new Date(2025, 0, 1) });
   const asset = (name: string, bytes: Uint8Array) => ({
@@ -44,10 +42,12 @@ export function buildKifsGuestFixture(directory: string, identity: Uint8Array = 
       integrity: { sha256: zip.sha256, bytes: zip.size } });
     filesystem.ensureDirRecursive(kifsGuestPath);
     filesystem.writeFile(kifsGuestPath, readFileSync(kifsGuestProgram), 0o755);
-    filesystem.stageKifsV3To(target, 256, identity);
+    filesystem.setImageCapacity(256 * 4096);
+    filesystem.exportImageTo(target);
   } finally {
     filesystem.reset();
     target.close();
+    work.close();
   }
   const path = join(directory, fixtureName);
   const image = readFileSync(path);

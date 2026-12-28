@@ -47,11 +47,15 @@ describe("positioned image target byte transport", () => {
     expect(imports.host_image_target_flush(token)).toBe(-ERRNO.EBADF);
   });
 
-  it("rejects stale tokens and target replacement and snapshots methods before native entry", () => {
+  it("rejects stale tokens, keeps files apart and snapshots methods before native entry", () => {
     const state = fixture();
     const token = state.registry.attach(state.target);
-    expect(() => state.registry.attach(state.target)).toThrow(/busy/);
-    expect(() => state.registry.detach(token + 1)).toThrow(/owner mismatch/);
+    const other = fixture();
+    const second = state.registry.attach(other.target);
+    expect(state.registry.imports.host_image_target_write(second, 0n, 0, 4)).toBe(4);
+    expect(state.bytes()).toHaveLength(0);
+    state.registry.detach(second);
+    expect(() => state.registry.detach(second)).toThrow(/owner mismatch/);
     state.target.len = () => 999;
     expect(state.registry.imports.host_image_target_size(token)).toBe(0n);
     state.registry.detach(token);
