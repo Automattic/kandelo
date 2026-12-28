@@ -242,7 +242,10 @@ struct ValueSerializer::PrivateData final:internal::WireAllocationDelegate {
       if(objects.get().count()>=UINT32_MAX)return CloneError("Too many objects to serialize");
       if(!objects.get().putNew(object,uint32_t(objects.get().count()))){JS_ReportOutOfMemory(cx);return false;}
       if(JS::IsCallable(object)||js::IsProxy(object))return CloneError("Object could not be cloned");
-      if((object->is<js::PlainObject>()||JS::GetClass(object)->cOps==&nativeWrapperOps||object->is<js::ErrorObject>())&&delegate){
+      // Intercepted templates use the same native fields as ordinary templates.
+      // Their own-property operations supply the keys and values to clone.
+      const bool ordinaryObject = object->is<js::PlainObject>() || HasNativeFieldStorage(object);
+      if ((ordinaryObject || object->is<js::ErrorObject>()) && delegate) {
         auto local=Current(isolate).Own<Object>(value);
         auto host=customHost?delegate->IsHostObject(isolate,local):Just(local->InternalFieldCount()!=0);
         if(host.IsNothing()||!Check())return false;if(host.FromJust())return Host(object);
@@ -260,7 +263,7 @@ struct ValueSerializer::PrivateData final:internal::WireAllocationDelegate {
         JS::RootedIdVector keys(cx);uint32_t count;
         if(!js::GetPropertyKeys(cx,object,JSITER_OWNONLY,&keys)||!Properties(object,keys,&count,dense))return false;
         wire.WriteTag(dense?Tag::kEndDenseJSArray:Tag::kEndSparseJSArray);wire.WriteUint32(count);wire.WriteUint32(length);
-      }else if(object->is<js::PlainObject>()||JS::GetClass(object)->cOps==&nativeWrapperOps){
+      } else if (ordinaryObject) {
         wire.WriteTag(Tag::kBeginJSObject);JS::RootedIdVector keys(cx);uint32_t count;
         if(!js::GetPropertyKeys(cx,object,JSITER_OWNONLY,&keys)||!Properties(object,keys,&count))return false;
         wire.WriteTag(Tag::kEndJSObject);wire.WriteUint32(count);

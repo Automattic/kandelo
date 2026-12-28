@@ -1,0 +1,1 @@
+**`structuredClone(process.env)` works in Node.js.** It used to throw `DataCloneError`; it now returns a plain copy of the environment, as in upstream Node.js.
