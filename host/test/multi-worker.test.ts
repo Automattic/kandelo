@@ -1,6 +1,7 @@
 // host/test/multi-worker.test.ts
 //
 // Tests CentralizedKernelWorker process management and fork flow.
+import { takesAnyMemory } from "./support/kernel-scratch-instance";
 import { layOutProgram, registerTestProcess } from "./support/test-process";
 import { describe, it, expect, vi } from "vitest";
 import {
@@ -153,7 +154,7 @@ function createGatedLifecycleHarness(options: {
     kernel_set_current_tid: vi.fn(() => 0),
     kernel_trace_syscall: () => undefined,
     kernel_set_max_addr: vi.fn(() => 0),
-    kernel_set_main_channel_addr: vi.fn(() => 0),
+    kernel_program_take_memory: takesAnyMemory(kernelMemory),
     ...threadExports(
       kernelMemory,
       (pid) => registeredMemory(worker, pid),
@@ -892,7 +893,7 @@ describe("CentralizedKernelWorker Process Management", () => {
           kernel_set_current_tid: vi.fn(() => 0),
           kernel_trace_syscall: () => undefined,
           kernel_set_max_addr: setMaxAddr,
-          kernel_set_main_channel_addr: vi.fn(() => 0),
+          kernel_program_take_memory: takesAnyMemory(kernelMemory),
           kernel_validate_task: vi.fn(() => 0),
         },
         kernelExportNames: [
@@ -906,7 +907,7 @@ describe("CentralizedKernelWorker Process Management", () => {
           "kernel_set_current_tid",
           "kernel_trace_syscall",
           "kernel_set_max_addr",
-          "kernel_set_main_channel_addr",
+          "kernel_program_take_memory",
           "kernel_validate_task",
         ],
       },
@@ -929,56 +930,6 @@ describe("CentralizedKernelWorker Process Management", () => {
 
     expect(readMailboxResult(memory, mainChannelOffset)).toEqual({ value: tid, errno: 0 });
     expect(setMaxAddr).not.toHaveBeenCalled();
-  });
-
-  it("rejects attaching host state to an unknown kernel process", () => {
-    const kw = createRegistrationTestWorker(
-      { kernel_get_process_state: vi.fn(() => -3) },
-      ["kernel_get_process_state"],
-    );
-    const memory = new WebAssembly.Memory({
-      initial: 16,
-      maximum: 16,
-      shared: true,
-    });
-
-    expect(() => kw.registerProcess(900, memory, [4 * WASM_PAGE_SIZE])).toThrow(
-      "Cannot register unknown kernel process 900",
-    );
-  });
-
-  it("rejects attaching host state to an exited kernel process", () => {
-    const kw = createRegistrationTestWorker(
-      { kernel_get_process_state: vi.fn(() => PROCESS_STATE_EXITED) },
-      ["kernel_get_process_state"],
-    );
-    const memory = new WebAssembly.Memory({
-      initial: 16,
-      maximum: 16,
-      shared: true,
-    });
-
-    expect(() => kw.registerProcess(900, memory, [4 * WASM_PAGE_SIZE])).toThrow(
-      "Cannot register inactive kernel process 900",
-    );
-  });
-
-  it("rejects attaching a host Worker to the kernel-reserved init PID", () => {
-    const getProcessState = vi.fn(() => PROCESS_STATE_RUNNING);
-    const kw = createRegistrationTestWorker(
-      { kernel_get_process_state: getProcessState },
-      ["kernel_get_process_state"],
-    );
-    const memory = new WebAssembly.Memory({
-      initial: 16,
-      maximum: 16,
-      shared: true,
-    });
-
-    expect(() => kw.registerProcess(1, memory, [4 * WASM_PAGE_SIZE])).toThrow(
-      "Cannot register the kernel-reserved init process",
-    );
-    expect(getProcessState).not.toHaveBeenCalled();
   });
 
   it("rejects a thread channel whose TID is not owned by the kernel process", async () => {

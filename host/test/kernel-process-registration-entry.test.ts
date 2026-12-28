@@ -16,19 +16,19 @@ import {
   PROCESS_METADATA_KIND_ARGV,
   PROCESS_METADATA_KIND_ENVIRONMENT,
   PROCESS_STATE_RUNNING,
+  PROGRAM_START,
 } from "../src/generated/abi";
-import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
+import { createKernelScratchTestInstance, writeProgramStart } from "./support/kernel-scratch-instance";
 
 const KERNEL_EXPORT_NAMES = [
   "kernel_create_process_with_stdio",
   "kernel_get_process_state",
-  "kernel_get_process_exec_generation",
   "kernel_process_metadata_begin",
   "kernel_process_metadata_cancel",
   "kernel_process_metadata_commit",
   "kernel_process_metadata_stage",
   "kernel_set_max_addr",
-  "kernel_set_main_channel_addr",
+  "kernel_program_take_memory",
   "kernel_kgpu_state",
 ] as const;
 
@@ -50,7 +50,6 @@ function processMemory(): WebAssembly.Memory {
 function makeHarness(
   implementations: Record<string, unknown>,
   pointerWidth: 4 | 8 = 4,
-  generationExport = true,
 ): ProcessEntryHarness {
   const kernelMemory = new WebAssembly.Memory({
     initial: 4,
@@ -63,7 +62,7 @@ function makeHarness(
     () => implementations,
     () => pointerWidth === 8 ? 4_096n : 4_096,
     4,
-    generationExport ? KERNEL_EXPORT_NAMES : KERNEL_EXPORT_NAMES.filter(name => name !== "kernel_get_process_exec_generation"),
+    KERNEL_EXPORT_NAMES,
   );
   const gatedInstance = createKernelEntryGatedInstance(rawInstance, gate);
   const mainScratch = allocateKernelScratchRegion(
@@ -130,7 +129,6 @@ describe("kernel process registration entry authority", () => {
     const cancel = vi.fn(() => 0);
     const commit = vi.fn(() => 0);
     const createProcess = vi.fn(() => 47);
-    const getProcessState = vi.fn(() => PROCESS_STATE_RUNNING);
     const pushed: Array<{
       readonly kind: number;
       readonly bytes: Uint8Array;
@@ -166,12 +164,10 @@ describe("kernel process registration entry authority", () => {
     });
     harness = makeHarness({
       kernel_create_process_with_stdio: createProcess,
-      kernel_get_process_state: getProcessState,
       kernel_process_metadata_begin: begin,
       kernel_process_metadata_cancel: cancel,
       kernel_process_metadata_commit: commit,
       kernel_process_metadata_stage: stage,
-      kernel_set_main_channel_addr: () => 0,
       kernel_kgpu_state: () => 0,
     }, pointerWidth);
 
@@ -184,7 +180,6 @@ describe("kernel process registration entry authority", () => {
     });
 
     expect(createProcess).toHaveBeenCalledWith(0, 0, 0);
-    expect(getProcessState).toHaveBeenCalledWith(pid);
     expect(begin).toHaveBeenCalledWith(pid);
     expect(commit).toHaveBeenCalledWith(pid, 41);
     expect(cancel).not.toHaveBeenCalled();
@@ -219,7 +214,6 @@ describe("kernel process registration entry authority", () => {
       kernel_process_metadata_cancel: exportCalls.metadataCancel,
       kernel_process_metadata_commit: exportCalls.metadataCommit,
       kernel_process_metadata_stage: exportCalls.metadataStage,
-      kernel_set_main_channel_addr: () => 0,
       kernel_kgpu_state: () => {
         const attempts: Array<() => unknown> = [
           () => harness.worker.createProcess(CAPTURED_STDIO),
@@ -338,7 +332,6 @@ describe("kernel process registration entry authority", () => {
         kernel_process_metadata_cancel: cancel,
         kernel_process_metadata_commit: commit,
         kernel_process_metadata_stage: stage,
-        kernel_set_main_channel_addr: () => 0,
         kernel_kgpu_state: () => 0,
       }, pointerWidth);
       const memory = processMemory();
@@ -400,131 +393,80 @@ describe("kernel process registration entry authority", () => {
     expect(cancel).not.toHaveBeenCalled();
     expect(harness.worker.getProcessMemory(64)).toBeUndefined();
   });
-  it.each([4, 8] as const)("captures full unsigned exec generations through actual wasm%s scratch before deferred publication", pointerWidth => {
-    const generation = 0xfedc_ba98_7654_3210n;
-    let harness!: ProcessEntryHarness;
-    const seen: unknown[] = [];
-    const writeGeneration = vi.fn((pid: number, pointer: number | bigint, capacity: number) => {
-      expect(capacity).toBe(8);
-      expect(harness.worker.getProcessMemory(pid)).toBeUndefined();
-      new DataView(harness.kernelMemory.buffer).setBigUint64(Number(pointer), generation, true);
-      return 8;
+  /** A harness whose kernel takes a program's memory as `answer` says. */
+  function takingMemory(answer: (pid: number) => Parameters<typeof writeProgramStart>[2] | number, pointerWidth: 4 | 8 = 4) {
+    const take = vi.fn((pid: number, _channel: bigint, _place: bigint, _parent: number, pointer: number | bigint, length: number): number => {
+      expect(length).toBe(PROGRAM_START.record_bytes);
+      const said = answer(pid);
+      return typeof said === "number" ? said : writeProgramStart(harness.kernelMemory, pointer, said);
     });
-    harness = makeHarness({
-      kernel_get_process_state: () => PROCESS_STATE_RUNNING,
-      kernel_get_process_exec_generation: writeGeneration,
-      kernel_set_main_channel_addr: () => { seen.push(harness.worker.getProcessMemory(71)); return 0; },
+    const harness = makeHarness({ kernel_program_take_memory: take }, pointerWidth);
+    const { worker } = harness;
+    return { worker, take, processes: (worker as unknown as { processes: Map<number, any> }).processes };
+  }
+
+  it.each([4, 8] as const)("keeps what the kernel (wasm%s) says of a program, once it has the memory", (pointerWidth) => {
+    const generation = 0xfedc_ba98_7654_3210n;
+    const seen: unknown[] = [];
+    const { worker, take, processes } = takingMemory((pid) => {
+      seen.push(worker.getProcessMemory(pid));
+      return { generation, secure: 1 };
     }, pointerWidth);
     const memory = processMemory();
-    harness.worker.registerProcess(71, memory, [65_536]);
-    const registration = (harness.worker as any).processes.get(71);
-    expect(registration.execGeneration).toBe(generation);
-    expect(harness.worker.getProcessMemory(71)).toBe(memory);
+    expect(worker.registerProcess(71, memory, [65_536])).toEqual({ secureExec: true });
     expect(seen).toEqual([undefined]);
-    expect(writeGeneration).toHaveBeenCalledTimes(1);
-    expect(Object.getOwnPropertyDescriptor(registration, "execGeneration"))
-      .toMatchObject({value: generation, writable: false, configurable: false});
+    expect(worker.getProcessMemory(71)).toBe(memory);
+    expect(take).toHaveBeenCalledExactlyOnceWith(71, 65_536n, 0n, 0, expect.anything(), PROGRAM_START.record_bytes);
+    const registration = processes.get(71);
+    expect(registration.execGeneration).toBe(generation);
     expect(Reflect.set(registration, "execGeneration", 0n)).toBe(false);
   });
 
-  it.each(["missing", -3, 0, 7, 9, "trap"] as const)("refuses generation getter failure %s before layout/publication", failure => {
-    const layout = vi.fn(() => 0);
-    const getter = vi.fn(() => { if (failure === "trap") throw new Error("generation trap"); return failure; });
-    const harness = makeHarness({kernel_get_process_state: () => PROCESS_STATE_RUNNING,
-      kernel_get_process_exec_generation: getter, kernel_set_main_channel_addr: layout}, 4, failure !== "missing");
-    expect(() => harness.worker.registerProcess(72, processMemory(), [65_536])).toThrow(/exec generation|exec_generation/);
-    expect(harness.worker.getProcessMemory(72)).toBeUndefined();
-    expect(layout).not.toHaveBeenCalled();
-    if (failure === "missing") expect(getter).not.toHaveBeenCalled();
+  it("says how a process ended that needs no memory any more", () => {
+    const { worker } = takingMemory(() => ({ ended: 137 }));
+    expect(worker.registerProcess(72, processMemory(), [65_536])).toEqual({ ended: 137 });
+    expect(worker.getProcessMemory(72)).toBeUndefined();
   });
 
-  it.each([false, true])("captures a child's actual generation, borrowed address space=%s", borrowedAddressSpace => {
-    let harness!: ProcessEntryHarness;
+  it("can try again after the kernel refused", () => {
+    let answer: {} | number = -3;
+    const { worker } = takingMemory(() => answer);
+    const memory = processMemory();
+    expect(() => worker.registerProcess(76, memory, [65_536])).toThrow("did not take the memory");
+    expect(worker.getProcessMemory(76)).toBeUndefined();
+    answer = {};
+    worker.registerProcess(76, memory, [65_536]);
+    expect(worker.getProcessMemory(76)).toBe(memory);
+  });
+
+  it.each([false, true])("tells the kernel whose child it is, borrowed address space=%s", (borrowedAddressSpace) => {
     const generations = new Map([[73, 14n], [74, 0x8000_0000_0000_0021n]]);
-    const getter = vi.fn((pid: number, pointer: number | bigint) => {
-      new DataView(harness.kernelMemory.buffer).setBigUint64(Number(pointer), generations.get(pid)!, true);
-      return 8;
-    });
-    harness = makeHarness({kernel_get_process_state: () => PROCESS_STATE_RUNNING,
-      kernel_get_process_exec_generation: getter,      kernel_set_main_channel_addr: () => 0});
+    const { worker, take, processes } = takingMemory((pid) => ({ generation: generations.get(pid)! }));
     const memory = processMemory();
-    harness.worker.registerProcess(73, memory, [65_536]);
+    worker.registerProcess(73, memory, [65_536]);
     const childMemory = borrowedAddressSpace ? memory : processMemory();
-    harness.worker.registerProcess(74, childMemory, [131_072], {borrowedAddressSpace});
-    const records = (harness.worker as any).processes;
-    expect(records.get(73).execGeneration).toBe(14n);
-    expect(records.get(74).execGeneration).toBe(0x8000_0000_0000_0021n);
-    expect(records.get(74).borrowedAddressSpace).toBe(borrowedAddressSpace);
-    expect(records.get(74).memory).toBe(childMemory);
-    expect(getter.mock.calls.map(([pid]) => pid)).toEqual([73,74]);
+    worker.registerProcess(74, childMemory, [131_072], { borrowedAddressSpace, parentPid: 73 });
+    expect(processes.get(73).execGeneration).toBe(14n);
+    expect(processes.get(74)).toMatchObject({ execGeneration: generations.get(74), borrowedAddressSpace, memory: childMemory });
+    expect(take.mock.calls.map(([pid, , , parent]) => [pid, parent])).toEqual([[73, 0], [74, 73]]);
   });
 
-  it("replaces exec registration atomically without advancing the retained old record", () => {
-    let generation = 17n;
-    let harness!: ProcessEntryHarness;
-    const getter = (pid: number, pointer: number | bigint) => {
-      new DataView(harness.kernelMemory.buffer).setBigUint64(Number(pointer), generation, true);
-      return 8;
-    };
+  it("replaces the program of an exec, and leaves the old record alone", () => {
+    let answer: { generation: bigint } | number = { generation: 17n };
     const during: unknown[] = [];
-    harness = makeHarness({kernel_get_process_state: () => PROCESS_STATE_RUNNING,
-      kernel_get_process_exec_generation: getter, kernel_set_main_channel_addr: () => {
-        during.push((harness.worker as any).processes.get(75)); return 0;
-      }});
-    harness.worker.registerProcess(75, processMemory(), [65_536]);
-    const original = (harness.worker as any).processes.get(75);
+    const { worker, processes } = takingMemory(() => { during.push(processes.get(75)); return answer; });
+    worker.registerProcess(75, processMemory(), [65_536]);
+    const original = processes.get(75);
     original.channels = [];
-    generation = 18n;
+    answer = -3;
     const replacement = processMemory();
-    harness.worker.registerProcess(75, replacement, [65_536], {preserveProcessState: true});
-    const next = (harness.worker as any).processes.get(75);
-    expect(during).toEqual([undefined, original]);
-    expect(next).not.toBe(original);
-    expect(next.execGeneration).toBe(18n);
-    expect(original.execGeneration).toBe(17n);
-    expect(next.memory).toBe(replacement);
-  });
-
-  it("keeps a controlled getter refusal retryable with no partially published registration", () => {
-    let result = -3;
-    let harness!: ProcessEntryHarness;
-    const layout = vi.fn(() => 0);
-    harness = makeHarness({kernel_get_process_state: () => PROCESS_STATE_RUNNING,
-      kernel_get_process_exec_generation: (_pid: number, pointer: number | bigint) => {
-        if (result !== 8) return result;
-        new DataView(harness.kernelMemory.buffer).setBigUint64(Number(pointer), 23n, true);
-        return 8;
-      }, kernel_set_main_channel_addr: layout});
-    const memory = processMemory();
-    expect(() => harness.worker.registerProcess(76, memory, [65_536])).toThrow("errno 3");
-    expect(layout).not.toHaveBeenCalled();
-    result = 8;
-    harness.worker.registerProcess(76, memory, [65_536]);
-    expect((harness.worker as any).processes.get(76).execGeneration).toBe(23n);
-    expect(layout).toHaveBeenCalledTimes(1);
-  });
-
-  it("preserves the old lifecycle registration on getter refusal and publishes a complete replacement only after success", () => {
-    let generation = 29n, result = 8;
-    let harness!: ProcessEntryHarness;
-    harness = makeHarness({kernel_get_process_state: () => PROCESS_STATE_RUNNING,
-      kernel_get_process_exec_generation: (_pid: number, pointer: number | bigint) => {
-        if (result !== 8) return result;
-        new DataView(harness.kernelMemory.buffer).setBigUint64(Number(pointer), generation, true);
-        return 8;
-      }, kernel_set_main_channel_addr: () => 0});
-    harness.worker.registerProcess(77, processMemory(), [65_536]);
-    const original = (harness.worker as any).processes.get(77);
-    const replace = () => (harness.worker as any).testAuthority.replaceProcessRegistrationForLifecycleTest({
-      pid: 77, memory: processMemory(), channelOffsets: [65_536]});
-    result = -3;
-    expect(replace).toThrow("errno 3");
-    expect((harness.worker as any).processes.get(77)).toBe(original);
-    generation = 30n; result = 8;
+    const replace = () => worker.registerProcess(75, replacement, [65_536], { preserveProcessState: true });
+    expect(replace).toThrow("did not take the memory");
+    expect(processes.get(75)).toBe(original);
+    answer = { generation: 18n };
     replace();
-    expect((harness.worker as any).processes.get(77)).not.toBe(original);
-    expect((harness.worker as any).processes.get(77).execGeneration).toBe(30n);
-    expect(original.execGeneration).toBe(29n);
+    expect(during).toEqual([undefined, original, original]);
+    expect(processes.get(75)).toMatchObject({ execGeneration: 18n, memory: replacement });
+    expect(original.execGeneration).toBe(17n);
   });
-
 });

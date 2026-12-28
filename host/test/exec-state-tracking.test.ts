@@ -645,12 +645,6 @@ function createWorker(overrides: Record<string, unknown>, prepare?: (exports: Re
   )) {
     exports.kernel_handle_channel = vi.fn(() => 0);
   }
-  if (!Object.prototype.hasOwnProperty.call(
-    suppliedExports,
-    "kernel_process_secure_exec",
-  )) {
-    exports.kernel_process_secure_exec = vi.fn(() => 0);
-  }
   for (const name of [
     "kernel_drain_wakeup_events",
     "kernel_get_parent_pid",
@@ -673,9 +667,6 @@ function createWorker(overrides: Record<string, unknown>, prepare?: (exports: Re
   const kernelMemory = overrides.kernelMemory instanceof WebAssembly.Memory
     ? overrides.kernelMemory
     : new WebAssembly.Memory({ initial: 4, maximum: 8 });
-  if (!("kernel_set_main_channel_addr" in exports)) {
-    exports.kernel_set_main_channel_addr = vi.fn(() => 0);
-  }
   const requestedPointerWidth = (
     overrides.kernel as { getKernelPtrWidth?: () => unknown } | undefined
   )?.getKernelPtrWidth?.();

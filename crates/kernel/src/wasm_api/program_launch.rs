@@ -440,6 +440,44 @@ pub extern "C" fn kernel_fork_launch(program: u64, out_ptr: *mut u8, out_len: u3
     0
 }
 
+/// Give process `pid` the memory of the program it runs next, before anything
+/// of that runs. The program's main thread has its channel at `channel`. The
+/// memory is `place` in the process's memory group (the serial number of its
+/// receipt), or its own if that is 0. A forked child, which `parent` is for (0
+/// for others), then shares with it what the parent shares.
+///
+/// Returns `RUNS` or `ENDED` of `program_start_contract` with a record in
+/// `out`, or a negated errno; then the process has no other memory than before.
+#[unsafe(no_mangle)]
+pub extern "C" fn kernel_program_take_memory(
+    pid: u32, channel: u64, place: u64, parent: u32, out_ptr: *mut u8, out_len: u32,
+) -> i32 {
+    use runtime_core::program_start::{Taken, take_memory};
+    use wasm_posix_shared::program_start_contract as contract;
+    if out_ptr.is_null() || out_len < contract::RECORD_BYTES {
+        return -(Errno::EFAULT as i32);
+    }
+    let _gkl = GklGuard::acquire();
+    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
+    let (answer, generation, secure, status) = match take_memory(table, pid, channel, place) {
+        Ok(Taken::Runs(image)) => (contract::RUNS, image.generation, u32::from(image.secure), 0),
+        Ok(Taken::Ended(status)) => (contract::ENDED, 0, 0, status),
+        Err(error) => return -(error as i32),
+    };
+    // A memory group has copied what the parent maps with its pages.
+    if answer == contract::RUNS && parent != 0 && place == 0 {
+        let shared = shared_memory::inherit(parent, pid);
+        if shared < 0 {
+            return shared;
+        }
+    }
+    let out = unsafe { core::slice::from_raw_parts_mut(out_ptr, contract::RECORD_BYTES as usize) };
+    out[..8].copy_from_slice(&generation.to_le_bytes());
+    out[8..12].copy_from_slice(&secure.to_le_bytes());
+    out[12..].copy_from_slice(&status.to_le_bytes());
+    answer
+}
+
 /// Launch the first program of process `pid`, which the host made. It gets the
 /// arguments and environment the process has. Returns its exec request, or a
 /// negated errno if no launch began. The host then makes a program report; the

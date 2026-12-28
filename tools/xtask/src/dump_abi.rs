@@ -3881,6 +3881,7 @@ pub(crate) fn render_ts_module() -> String {
         "export const FORK_LAUNCH_RECORD_BYTES = {} as const;\n",
         shared::fork_launch_contract::RECORD_BYTES
     ));
+    out.push_str(&format!("export const PROGRAM_START = {} as const;\n", program_start_contract()));
     out.push('\n');
 
     out.push_str(&format!(
@@ -4753,6 +4754,7 @@ fn declared_snapshot_sections() -> Sections {
         "record_bytes": shared::process_layout_contract::RECORD_BYTES,
     }));
     s.add(KernelHost, "thread_slot_contract", thread_slot_contract());
+    s.add(KernelHost, "program_start_contract", program_start_contract());
     s.add(KernelHost, "memory_group_contract", memory_group_contract());
     // The process table the kernel hands the host (ps, the inspector).
     s.add(KernelHost, "wakeup_event_wire", wakeup_event_wire());
@@ -5370,6 +5372,19 @@ fn thread_slot_contract() -> Value {
         "group_launch_bytes": contract::GROUP_LAUNCH_BYTES,
         "create_waits": contract::CREATE_WAITS,
         "fork_launch_record_bytes": shared::fork_launch_contract::RECORD_BYTES,
+    })
+}
+
+fn program_start_contract() -> Value {
+    use shared::program_start_contract as contract;
+
+    let fields: serde_json::Map<String, Value> =
+        contract::RECORD_FIELDS.iter().map(|&(name, at)| (name.to_string(), json!(at))).collect();
+    json!({
+        "record_bytes": contract::RECORD_BYTES,
+        "fields": fields,
+        "runs": contract::RUNS,
+        "ended": contract::ENDED,
     })
 }
 
@@ -11810,7 +11825,7 @@ mod tests {
             "export const WAKE_PROCESS_STOPPED = 16 as const;",
             "export const WAKE_PROCESS_CONTINUED = 32 as const;",
             "\"kernel_get_process_state\"",
-            "\"kernel_process_secure_exec\"",
+            "\"kernel_program_take_memory\"",
         ] {
             assert!(
                 rendered.contains(expected),

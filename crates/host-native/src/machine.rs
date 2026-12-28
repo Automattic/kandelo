@@ -21,6 +21,7 @@ use wasm_posix_shared::computer_start_wire as wire;
 use wasm_posix_shared::program_control::{Record, effect, fact};
 use wasm_posix_shared::{
     ABI_VERSION, Errno, channel::*, flags, fork_contract, fork_launch_contract, pcm, process_layout_contract, process_memory,
+    program_start_contract,
     process_metadata_contract as metadata, thread_slot_contract, wait_completion_wire as wait,
     wakeup_event_wire, wasi,
 };
@@ -354,7 +355,7 @@ impl Machine {
         write(&guest.memory, channel, &[0; MIN_CHANNEL_SIZE])?;
         // It has what its parent shares.
         self.store.data_mut().guests.insert(pid, guest.memory.clone());
-        self.checked("kernel_shared_mapping_inherit", (parent, pid))?;
+        self.take_memory(pid, channel, parent)?;
         let program = Program { memory, guest, over: false, next: None };
         Ok(Ok(Prepared { program, channel, start: Start::Forked(child) }))
     }
@@ -371,9 +372,19 @@ impl Machine {
         }
     }
 
+    /// Give process `pid` the memory of its program. A process that has ended
+    /// needs none, and the kernel drops the program next.
+    fn take_memory(&mut self, pid: u32, channel: u64, parent: u32) -> Result<()> {
+        const LENGTH: u32 = program_start_contract::RECORD_BYTES;
+        self.checked("kernel_program_take_memory", (pid, channel, 0u64, parent, self.scratch, LENGTH))?;
+        Ok(())
+    }
+
     /// Run a program that the kernel has committed as process `pid`.
     fn start(&mut self, pid: u32, Prepared { program, channel, start }: Prepared) -> Result<()> {
-        self.checked("kernel_set_main_channel_addr", (pid, channel))?;
+        if let Start::Main(_) = start {
+            self.take_memory(pid, channel, 0)?;
+        }
         self.main_channels.insert(pid, channel);
         let host = self.store.data_mut();
         host.guests.insert(pid, program.guest.memory.clone());

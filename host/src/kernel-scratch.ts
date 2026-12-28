@@ -88,6 +88,7 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_memory_group_launch_join",
   "kernel_process_attach_exe_path",
   "kernel_process_metadata_stage",
+  "kernel_program_take_memory",
   "kernel_pty_master_read",
   "kernel_recv",
   "kernel_resolve_data",
@@ -262,6 +263,7 @@ export function kernelScratchRequiredPointerArguments(
       return REQUIRED_POINTER_3;
     case "kernel_exec_request_read":
     case "kernel_exec_target_layout":
+    case "kernel_program_take_memory":
       return REQUIRED_POINTER_4;
     case "kernel_getsockopt":
       return REQUIRED_POINTER_3_5;
@@ -329,6 +331,7 @@ function isKernelScratchExportName(
     case "kernel_kgpu_complete":
     case "kernel_kgpu_drain":
     case "kernel_kgpu_readback":
+    case "kernel_program_take_memory":
     case "kernel_pipe2":
     case "kernel_poll":
     case "kernel_process_attach_exe_handle":

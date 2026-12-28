@@ -711,15 +711,13 @@ closed channel. Consumers must subscribe before launch, retain missing evidence
 as missing, and independently check normal diagnostics and cleanup.
 
 Each host process registration also captures Rust's full unsigned 64-bit exec
-generation through `kernel_get_process_exec_generation`, using exactly eight
-bytes of leased kernel scratch under the canonical entry. The host publishes
+generation, which `kernel_program_take_memory` answers. The host publishes
 the complete registration only after that entry ends. Its generation field is
 immutable; exec replaces the record, while fork and vfork read the child's own
 generation. Thread-channel attachment compares the current Rust generation
 against that record before changing channel or thread maps. A mismatch during
 the exec commit window refuses attachment and retains the existing allocated-
-task rollback. A missing getter or invalid result refuses registration without
-publishing partial state. This identity check does not itself grant authority
+task rollback. If the kernel does not take the memory, nothing is published. This identity check does not itself grant authority
 to retire an old image or acknowledge physical graphics cleanup.
 
 The login program disables password echo and flushes earlier input before
@@ -1538,8 +1536,9 @@ Callers never choose an ID or advance a watermark. The host helper
 `CentralizedKernelWorker.createProcess(...)` asks the Rust kernel to create a
 top-level process and returns the assigned PID. `registerProcess(pid, ...)`
 only attaches host memory, syscall channels, and worker metadata to an existing
-running or stopped kernel process; it rejects unknown, exited, and synthetic
-PID 1 records and cannot create or reserve one. Adding a syscall channel calls
+running or stopped kernel process. It rejects unknown and synthetic PID 1
+records, answers the exit status of a process that has ended, and cannot create
+or reserve one. Adding a syscall channel calls
 the read-only `kernel_validate_task(pid, tid)`, which accepts only that
 process's main task or one of its kernel-allocated threads before the host
 records the channel. For a cloned pthread, the callback receives a one-shot
@@ -2816,7 +2815,7 @@ of a process that shares something. When the host has written the output of a
 call, it names the process to `kernel_settle_wakeup_events`, which exchanges
 what the process shares before it wakes anybody
 (`crates/kernel/src/wasm_api/shared_memory.rs`). A fork child gets its parent's
-mappings through `kernel_shared_mapping_inherit`, once its memory is there.
+mappings with its memory (`kernel_program_take_memory`).
 
 The bytes of an anonymous region, and the snapshot of each mapping that can be
 written to, count against the kernel's I/O budget, so `mmap` of one that does

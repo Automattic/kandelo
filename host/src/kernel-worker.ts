@@ -28,7 +28,7 @@ import {
   decodeMemoryGroupReceipt, decodeMemoryGroupSnapshot, memoryGroupU32,
   MemoryGroupProtocolFault, type MemoryGroupSnapshot, type MemoryGroupTaskReceipt,
 } from "./memory-group-protocol";
-import { MEMORY_GROUP_PROTOCOL, PROGRAM_CONTROL } from "./generated/abi";
+import { MEMORY_GROUP_PROTOCOL, PROGRAM_CONTROL, PROGRAM_START } from "./generated/abi";
 import {
   hostProcessFailureCode,
   type HostProcessFailureCause,
@@ -202,8 +202,6 @@ import {
   HOST_RAW_SYSCALLS,
   KERNEL_SCRATCH_SIGNAL_DELIVERY_BYTES,
   PROCESS_STATE_EXITED,
-  PROCESS_STATE_RUNNING,
-  PROCESS_STATE_STOPPED,
   POSIX_ARG_MAX_BYTES,
   POSIX_PATH_MAX_BYTES,
   PROCESS_FORK_MODE_FORK,
@@ -594,7 +592,15 @@ interface RegisterProcessOptions {
   preserveProcessState?: boolean;
   /** The process is a vfork child borrowing another process's Memory. */
   borrowedAddressSpace?: boolean;
+  /** Whose shared mappings a forked child gets. */
+  parentPid?: number;
 }
+
+/** What the kernel says of a process that got the memory of its next program. */
+export type ProgramStart =
+  | { readonly secureExec: boolean }
+  /** The process ended first, with this status. */
+  | { readonly ended: number };
 
 type RegisterProcessStdioKind = "pipe" | "terminal";
 
@@ -1482,6 +1488,8 @@ export class CentralizedKernelWorker {
    * epoch is never reused, even by a memory that replaces another (exec).
    */
   #memoryRunEpochCounter = 0;
+  /** The memory that a process gets while the kernel takes it in. */
+  #memoryBeingGiven: { readonly pid: number; readonly source: ProcessMemorySource } | undefined;
 
   /** PTY index → pid mapping (for draining output after syscalls) */
   private ptyIndexByPid = new Map<number, number>();
@@ -1539,18 +1547,16 @@ export class CentralizedKernelWorker {
       // Process-lifecycle callbacks are handled by the kernel worker: the
       // kernel returns EAGAIN and JS performs the host-side action.
       getProcessMemory: (pid: number): WebAssembly.Memory | undefined => {
-        const registration = this.processes.get(pid);
         // Graphics consumers still interpret offsets natively. Do not lend
         // them a group's physical backing as though it were a guest image.
-        return registration?.source instanceof GroupProcessAddressSpace
-          ? undefined : registration?.memory;
+        const source = this.#memoryOf(pid);
+        return source instanceof GroupProcessAddressSpace ? undefined : source;
       },
-      getProcessAddressSpace: (pid: number): ProcessMemorySource | undefined =>
-        this.processes.get(pid)?.source,
+      getProcessAddressSpace: (pid: number): ProcessMemorySource | undefined => this.#memoryOf(pid),
       getProcessQuiescentEpoch: (pid: number): bigint =>
         this.#processQuiescentEpoch(pid),
       onProcessMemoryChanged: (pid: number): void => {
-        const source = this.processes.get(pid)?.source;
+        const source = this.#memoryOf(pid);
         if (source) this.#noteGuestMayRun(source);
       },
       growProcessMemory: (pid: number, end: number): number => this.#growProcessMemory(pid, end),
@@ -4030,16 +4036,17 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Attach process memory and thread channels to an existing kernel Process.
-   * Each channel is a region in the process's shared Memory.
+   * Process `pid` runs a program in `memory` from now on, whose main thread
+   * has its channel at the one offset in `channelOffsets`. Comes before
+   * anything of the program runs. Nothing changes if the process has ended.
    */
   registerProcess(
     pid: number,
     memory: WebAssembly.Memory,
     channelOffsets: number[],
     options?: RegisterProcessOptions,
-  ): void {
-    this.#registerProcess(pid, memory, channelOffsets, options);
+  ): ProgramStart {
+    return this.#registerProcess(pid, memory, channelOffsets, options);
   }
 
   /** The same for a program in a memory group. */
@@ -4047,7 +4054,7 @@ export class CentralizedKernelWorker {
     handle: PreparedGroupReplica,
     channelOffset: number,
     options?: RegisterProcessOptions,
-  ): void {
+  ): ProgramStart {
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
     if (this.#kernelEntryGate.shouldDeferVoidIngress) {
       throw new KernelReentrantEntryError("grouped process registration");
@@ -4058,31 +4065,29 @@ export class CentralizedKernelWorker {
       throw new Error("Grouped main replica has already installed its process image");
     }
     const image = store.processRegistration(handle);
-    this.#registerProcess(image.receipt.pid, image.memory, [channelOffset], options, { store, handle, ...image });
+    return this.#registerProcess(image.receipt.pid, image.memory, [channelOffset], options, { store, handle, ...image });
+  }
+
+  /** The memory that `pid` has for the kernel: that of its program, or of the
+   * one that it is being given. */
+  #memoryOf(pid: number): ProcessMemorySource | undefined {
+    return this.#memoryBeingGiven?.pid === pid ? this.#memoryBeingGiven.source : this.processes.get(pid)?.source;
   }
 
   #registerProcess(
     pid: number,
     memory: WebAssembly.Memory,
     channelOffsets: number[],
-    options?: RegisterProcessOptions,
+    options: RegisterProcessOptions = {},
     grouped?: ReturnType<GroupMemoryTransport["processRegistration"]> & {
       readonly store: GroupMemoryTransport;
       readonly handle: PreparedGroupReplica;
     },
-  ): void {
+  ): ProgramStart {
     if (!this.#initialized) throw new Error("Kernel not initialized");
-    if (!Number.isSafeInteger(pid) || pid <= 0 || pid > MAX_KERNEL_TASK_ID) {
-      throw new Error(`Cannot register invalid kernel process ID ${pid}`);
-    }
-    const stableChannelOffsets = [...channelOffsets];
-    if (stableChannelOffsets.length !== 1) {
-      throw new Error(
-        `Process ${pid} must register exactly one main syscall channel`,
-      );
-    }
-    if (pid === 1) {
-      throw new Error("Cannot register the kernel-reserved init process");
+    const [channelOffset] = channelOffsets;
+    if (channelOffset === undefined || channelOffsets.length !== 1) {
+      throw new Error(`Process ${pid} must register exactly one main syscall channel`);
     }
     if (memory === this.#kernelMemory) {
       // WHY: process memory and kernel scratch have different owners and
@@ -4090,35 +4095,22 @@ export class CentralizedKernelWorker {
       // accidentally turn a process-memory write into a kernel-memory write.
       throw new Error("Process Memory must not alias kernel Memory");
     }
+    const { ptrWidth = 4, borrowedAddressSpace = false, parentPid = 0 } = options;
     // WHY: exports can synchronously call host imports. Snapshot every
     // caller-owned value before the first export so a reentrant callback
-    // cannot replace argv/env or layout fields halfway through registration.
-    const argv = options?.argv === undefined
-      ? undefined
-      : options.argv.map(copyProcessMetadataEntry);
-    const env = options?.env === undefined
-      ? undefined
-      : options.env.map(copyProcessMetadataEntry);
+    // cannot replace argv/env halfway through registration.
+    const argv = options.argv?.map(copyProcessMetadataEntry);
+    const env = options.env?.map(copyProcessMetadataEntry);
     if ((argv === undefined) !== (env === undefined)) {
       // WHY: Rust publishes argv and environment as one pair. Preserving an
       // omitted old vector would make the host's ARG_MAX proof incomplete.
-      throw new Error(
-        "Process registration must replace argv and environment together",
-      );
+      throw new Error("Process registration must replace argv and environment together");
     }
-    const ptrWidth = options?.ptrWidth ?? 4;
-    const preserveProcessState = options?.preserveProcessState === true;
-    const existingRegistration = this.processes.get(pid);
-    const replacingExecImage = preserveProcessState && this.isExecHandoffActive(pid);
-    if (existingRegistration && !replacingExecImage) {
+    if (this.processes.has(pid) && !(options.preserveProcessState && this.isExecHandoffActive(pid))) {
       throw new Error(`Process ${pid} is already registered with the host`);
     }
-    if (argv !== undefined || env !== undefined) {
-      const metadataResult = this.validateExecMetadata(
-        argv ?? [],
-        env ?? [],
-        ptrWidth,
-      );
+    if (argv && env) {
+      const metadataResult = this.validateExecMetadata(argv, env, ptrWidth);
       if (metadataResult < 0) {
         throw new Error(`Process argv/environment exceeds exec metadata limits: errno ${-metadataResult}`);
       }
@@ -4126,176 +4118,98 @@ export class CentralizedKernelWorker {
 
     const source = grouped?.source ?? memory;
     if (grouped) {
-      if (ptrWidth !== 4 || options?.borrowedAddressSpace === true) {
+      if (ptrWidth !== 4 || borrowedAddressSpace) {
         throw new Error("Grouped registration requires wasm32 and an owned image");
       }
-      for (const offset of stableChannelOffsets) {
-        if (!Number.isSafeInteger(offset) || offset < 0 || offset % 4 !== 0) {
-          throw new Error("Grouped process channel is not an aligned virtual address");
-        }
-        checkProcessWriteRange(source, offset, CH_TOTAL_SIZE);
-        // A writable header alone does not prove the listener can read it.
-        readProcessBytes(source, offset, CH_TOTAL_SIZE);
-      }
+      checkProcessWriteRange(source, channelOffset, CH_TOTAL_SIZE);
+      // A writable header alone does not prove the listener can read it.
+      readProcessBytes(source, channelOffset, CH_TOTAL_SIZE);
     }
-    const channels: ChannelInfo[] = stableChannelOffsets.map((offset) => ({
+    const channel: ChannelInfo = {
       pid,
       memory,
       source,
-      channelOffset: offset,
-      i32View: grouped ? undefined : new Int32Array(memory.buffer, offset),
-    }));
-
-    const borrowedAddressSpace = options?.borrowedAddressSpace === true;
+      channelOffset,
+      i32View: grouped ? undefined : new Int32Array(memory.buffer, channelOffset),
+    };
     if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      // Registration is an acknowledged protocol transition: callers launch
-      // the Worker immediately after this method returns.
-      throw new KernelReentrantEntryError(
-        `kernel process registration pid=${pid}`,
-      );
-    }
-    let registrationPreconditionError: Error | null = null;
-    const deferred = this.#runKernelEntryNowOrReject(
-      `kernel process registration pid=${pid}`,
-      (entry) => {
-        const getProcessState = this.#kernelInstanceForEntry(entry).exports
-          .kernel_get_process_state as
-          ((pid: number) => number) | undefined;
-        const processState = getProcessState?.(pid);
-        if (processState === undefined || processState < 0) {
-          registrationPreconditionError = new Error(
-            `Cannot register unknown kernel process ${pid}`,
-          );
-          return undefined;
+    const operation = `kernel process registration pid=${pid}`;
+    // Registration is an acknowledged protocol transition: callers launch
+    // the Worker immediately after this method returns.
+    if (this.#kernelEntryGate.shouldDeferVoidIngress) throw new KernelReentrantEntryError(operation);
+    let start: ProgramStart | undefined;
+    let refused: Error | null = null;
+    this.#runImmediateKernelEntry(operation, (entry) => {
+      // WHY first: this can fail for want of memory, and then nothing else of
+      // the process has changed.
+      if (argv && env) refused = this.#replaceProcessMetadataWithinKernelEntry(pid, argv, env, entry);
+      if (refused !== null) return undefined;
+      const taken = this.#requireMainScratchRegion().withLease((lease) => {
+        const { record_bytes: bytes, fields, ended } = PROGRAM_START;
+        // The kernel writes to it in this call: what a forked child shares with
+        // its parent.
+        this.#memoryBeingGiven = { pid, source };
+        let answer;
+        try {
+          answer = this.#invokeEntryScratchExport(entry, lease, "kernel_program_take_memory", [
+            pid, BigInt(channelOffset), grouped?.receipt.serial ?? 0n, parentPid, lease.exportPointer(0, bytes), bytes,
+          ]);
+        } finally {
+          this.#memoryBeingGiven = undefined;
         }
-        if (
-          processState !== PROCESS_STATE_RUNNING
-          && processState !== PROCESS_STATE_STOPPED
-        ) {
-          registrationPreconditionError = new Error(
-            `Cannot register inactive kernel process ${pid}`,
-          );
-          return undefined;
-        }
-
-        const execGeneration = this.#processExecGenerationWithinKernelEntry(
-          pid, entry,
-        );
-        if (execGeneration instanceof Error) {
-          registrationPreconditionError = execGeneration;
-          return undefined;
-        }
-        if (this.#memoryGroupAdmissionAvailable(entry, grouped
-          ? MEMORY_GROUP_PROTOCOL.capability_admission | MEMORY_GROUP_PROTOCOL.place.capability : MEMORY_GROUP_PROTOCOL.capability_admission)) {
-          const receipt = this.#readMemoryGroupReceiptWithinKernelEntry(pid, pid, execGeneration, entry);
-          if (grouped) {
-            const expected = grouped.receipt;
-            if (typeof receipt === "number" || receipt.group !== expected.group
-                || receipt.pid !== expected.pid || receipt.tid !== expected.tid
-                || receipt.serial !== expected.serial || receipt.generation !== expected.generation
-                || execGeneration !== expected.generation) {
-              registrationPreconditionError = new Error("Grouped registration no longer names its exact kernel task image");
-              return undefined;
-            }
-            // Recheck custody after Rust exports; a stale launch may not
-            // regain host access through a retained replica handle.
-            try {
-              if (grouped.store.processRegistration(grouped.handle).source !== source) {
-                registrationPreconditionError = new Error("Grouped registration image source changed");
-              }
-            } catch (error) {
-              registrationPreconditionError = error instanceof Error ? error : new Error(String(error));
-            }
-            if (registrationPreconditionError) return undefined;
-          } else if (typeof receipt !== "number") {
-            registrationPreconditionError = new Error("Grouped process requires explicit virtual-memory registration");
-            return undefined;
-          } else if (receipt !== -ERRNO.ENOENT) {
-            registrationPreconditionError = new KernelTaskBindingError(pid, pid, -receipt,
-              "Cannot prove native process memory registration");
-            return undefined;
-          }
-        } else if (grouped) {
-          registrationPreconditionError = new Error("Kernel memory-group admission is unavailable");
-          return undefined;
-        }
-        const registration: ProcessRegistration = {
-          pid, memory, source, channels, execGeneration, borrowedAddressSpace,
-          ptrWidth,
-          grouped: grouped && Object.freeze({ store: grouped.store, handle: grouped.handle, receipt: grouped.receipt }),
-        };
-        this.#noteGuestMayRun(source);
-        Object.defineProperty(registration, "execGeneration", {
-          value: execGeneration,
-          writable: false, configurable: false, enumerable: true,
-        });
-
-        if (argv !== undefined && env !== undefined) {
-          registrationPreconditionError =
-            this.#replaceProcessMetadataWithinKernelEntry(
-              pid,
-              argv,
-              env,
-              entry,
-            );
-          if (registrationPreconditionError !== null) return undefined;
-        }
-
-        // WHY: metadata allocation errors are recoverable and return without
-        // publishing a host registration. Complete that transaction before
-        // mutating any layout field so a failed attempt leaves the whole
-        // kernel Process unchanged and can be retried safely.
-        // A parked blocking transfer re-executes on the caller's own buffer,
-        // which the kernel finds from the request in the caller's channel.
-        const setMainChannel = this.#kernelInstanceForEntry(entry).exports
-          .kernel_set_main_channel_addr as (pid: number, addr: bigint) => number;
-        if (!grouped && setMainChannel(pid, BigInt(stableChannelOffsets[0]!)) !== 0) {
-          throw new Error("kernel_set_main_channel_addr refused the registration");
-        }
-        if (grouped) for (const channel of channels) {
-          grouped.store.completion(grouped.receipt, MEMORY_GROUP_PROTOCOL.completion.commands.bind, entry,
-            { channel: channel.channelOffset });
-          this.#groupChannelBindings.set(channel, { store: grouped.store, receipt: grouped.receipt });
-        }
-        entry.deferProtocolEffect(() => {
-          // WHY: publish the replacement channel generation only after every
-          // Rust mutation has completed and the entry scope is revoked. Host
-          // callbacks and listeners can therefore observe either the old
-          // registration or the complete new one, never a partial mixture.
-          this.processes.set(pid, registration);
-          if (grouped) this.#registeredMemoryGroupReplicas.add(grouped.handle);
-          this.activeChannels.push(...channels);
-
-          for (const channel of channels) {
-            this.listenOnChannel(channel);
-          }
-          return undefined;
-        });
-        entry.deferObserverEffect(() => {
-          // WHY: target discovery is weak retirement telemetry, not part of
-          // process registration. Invoke the host only after the exact
-          // registration is committed and all kernel authority is revoked.
-          this.observeProcessMemoryTarget(memory, memory);
-          this.observeProcessMemoryTarget(memory, memory.buffer);
-          this.observeProcessMemoryTarget(memory, registration);
-          for (const channel of channels) {
-            this.observeProcessMemoryTarget(memory, channel);
-            if (channel.i32View) this.observeProcessMemoryTarget(memory, channel.i32View);
-          }
-          return undefined;
-        });
+        if (answer < 0) return answer;
+        const record = lease.dataView(0, bytes);
+        return answer === ended
+          ? { ended: record.getInt32(fields.status, true) }
+          : { generation: record.getBigUint64(fields.generation, true), secureExec: record.getUint32(fields.secure, true) === 1 };
+      });
+      if (typeof taken === "number") {
+        refused = new KernelTaskBindingError(pid, pid, -taken, "The kernel did not take the memory of a program");
         return undefined;
-      },
-    );
-    if (registrationPreconditionError !== null) {
-      throw registrationPreconditionError;
-    }
-    if (deferred) {
-      throw new KernelReentrantEntryError(
-        `kernel process registration pid=${pid}`,
-      );
-    }
+      }
+      if ("ended" in taken) {
+        start = taken;
+        return undefined;
+      }
+      const { generation: execGeneration, secureExec } = taken;
+      start = { secureExec };
+      const registration: ProcessRegistration = {
+        pid, memory, source, channels: [channel], execGeneration, borrowedAddressSpace, ptrWidth,
+        grouped: grouped && Object.freeze({ store: grouped.store, handle: grouped.handle, receipt: grouped.receipt }),
+      };
+      Object.defineProperty(registration, "execGeneration", {
+        value: execGeneration, writable: false, configurable: false, enumerable: true,
+      });
+      this.#noteGuestMayRun(source);
+      if (grouped) {
+        const { store, receipt, handle } = grouped;
+        store.completion(receipt, MEMORY_GROUP_PROTOCOL.completion.commands.bind, entry, { channel: channelOffset });
+        this.#groupChannelBindings.set(channel, { store, receipt });
+        this.#registeredMemoryGroupReplicas.add(handle);
+      }
+      entry.deferProtocolEffect(() => {
+        // WHY: publish the replacement channel generation only after every
+        // Rust mutation has completed and the entry scope is revoked. Host
+        // callbacks and listeners can therefore observe either the old
+        // registration or the complete new one, never a partial mixture.
+        this.processes.set(pid, registration);
+        this.activeChannels.push(channel);
+        this.listenOnChannel(channel);
+        return undefined;
+      });
+      entry.deferObserverEffect(() => {
+        // WHY: target discovery is weak retirement telemetry, not part of
+        // process registration. Invoke the host only after the exact
+        // registration is committed and all kernel authority is revoked.
+        for (const target of [memory, memory.buffer, registration, channel, channel.i32View]) {
+          if (target) this.observeProcessMemoryTarget(memory, target);
+        }
+        return undefined;
+      });
+      return undefined;
+    });
+    if (refused !== null) throw refused;
+    return start!;
   }
 
   /**
@@ -9892,23 +9806,6 @@ export class CentralizedKernelWorker {
   }
 
   /**
-   * Give a forked child, whose memory is registered and whose Worker has not
-   * begun, its parent's shared mappings. Returns 0 or a negated errno.
-   */
-  inheritProcessSharedMappings(parentPid: number, childPid: number): number {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    let result = 0;
-    this.#runImmediateKernelEntry(`shared mapping inheritance child pid=${childPid}`, (entry) => {
-      const inherit = this.#kernelInstanceForEntry(entry).exports.kernel_shared_mapping_inherit as (
-        parentPid: number, childPid: number,
-      ) => number;
-      result = inherit(parentPid, childPid);
-      return undefined;
-    });
-    return result;
-  }
-
-  /**
    * Set the mmap address space ceiling for a process.
    * Must be called before the process worker starts to prevent mmap
    * from allocating in the thread channel/TLS region.
@@ -10418,49 +10315,6 @@ export class CentralizedKernelWorker {
     listen(Atomics.load(words, index));
   }
 
-  processSecureExec(pid: number): boolean {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    if (this.#kernelInstance === null) {
-      throw new Error("kernel_process_secure_exec export is unavailable");
-    }
-    if (this.#kernelEntryGate.shouldDeferVoidIngress) {
-      throw new KernelReentrantEntryError(
-        `secure-exec query pid=${pid}`,
-      );
-    }
-    let marker: boolean | undefined;
-    const deferred = this.#runKernelEntryNowOrReject(
-      `secure-exec query pid=${pid}`,
-      (entry) => {
-        marker = this.#processSecureExecWithinKernelEntry(pid, entry);
-        return undefined;
-      },
-    );
-    if (deferred || marker === undefined) {
-      throw new KernelReentrantEntryError(
-        `secure-exec query pid=${pid}`,
-      );
-    }
-    return marker;
-  }
-
-  #processSecureExecWithinKernelEntry(
-    pid: number,
-    entry: KernelWorkerEntryContext,
-  ): boolean {
-    const query = this.#kernelInstanceForEntry(entry).exports
-      .kernel_process_secure_exec as ((pid: number) => number) | undefined;
-    if (typeof query !== "function") {
-      throw new Error("kernel_process_secure_exec export is unavailable");
-    }
-    const raw = query(pid);
-    if (raw !== 0 && raw !== 1) {
-      throw new Error(
-        `kernel_process_secure_exec rejected pid=${pid}: ${raw}`,
-      );
-    }
-    return raw === 1;
-  }
 
   /** Hand each device notice the kernel queued to the request it ends. */
   #drainDeviceNoticesWithinKernelEntry(entry: KernelWorkerEntryContext): void {

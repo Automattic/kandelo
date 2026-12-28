@@ -37,7 +37,6 @@ const KERNEL_EXPORT_NAMES = [
   "kernel_dequeue_signal",
   "kernel_drain_wait_completions",
   "kernel_drain_wakeup_events",
-  "kernel_process_secure_exec",
   "kernel_get_parent_pid",
   "kernel_get_process_exit_signal",
   "kernel_get_process_exec_generation",
@@ -111,7 +110,7 @@ function makeHarness(
     kernel_commit_process_exit: (status: number) => status & 0xff,
     kernel_dequeue_signal: () => 0,
     kernel_drain_wakeup_events: () => 0,
-    kernel_process_secure_exec: () => 1,
+    kernel_get_process_exit_status: () => 1,
     kernel_get_parent_pid: () => 0,
     kernel_get_process_exit_signal: () => -1,
     kernel_get_process_state: () => PROCESS_STATE_EXITED,
@@ -348,16 +347,16 @@ describe("clone and exit entry authority", () => {
       const order: string[] = [];
       let rollbackReentryError: unknown;
       let harness!: LifecycleHarness;
-      const secureExec = vi.fn(() => {
-        order.push("fresh callback query");
-        return 1;
+      const exitSignal = vi.fn((pid: number) => {
+        if (pid === 1) order.push("fresh callback query");
+        return -1;
       });
       const threadExit = vi.fn((pid: number, removedTid: number) => {
         order.push("Rust rollback");
         expect(pid).toBe(harness.channel.pid);
         expect(removedTid).toBe(tid);
         try {
-          harness.worker.processSecureExec(1);
+          harness.worker.isProcessExecutionActive(1);
         } catch (error) {
           rollbackReentryError = error;
         }
@@ -375,7 +374,7 @@ describe("clone and exit entry authority", () => {
         ).toBe(tid);
         // The callback runs after the allocating scope was revoked. A
         // synchronous query therefore receives a wholly fresh entry.
-        expect(harness.worker.processSecureExec(1)).toBe(true);
+        expect(harness.worker.isProcessExecutionActive(1)).toBe(true);
         return Promise.resolve();
       });
       vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -383,7 +382,7 @@ describe("clone and exit entry authority", () => {
         pointerWidth,
         { onClone },
         {
-          kernel_process_secure_exec: secureExec,
+          kernel_get_process_exit_signal: exitSignal,
           kernel_thread_exit: threadExit,
         },
       );
@@ -422,7 +421,6 @@ describe("clone and exit entry authority", () => {
       expect(rollbackReentryError).toBeInstanceOf(
         KernelReentrantEntryError,
       );
-      expect(secureExec).toHaveBeenCalledOnce();
       expect(threadExit).toHaveBeenCalledOnce();
       expect(processView.getInt32(parentTidPointer, true)).toBe(0);
       expect(channelResult(harness.channel)).toEqual({
@@ -441,7 +439,7 @@ describe("clone and exit entry authority", () => {
     async (_name, pointerWidth) => {
       const order: string[] = [];
       const later = vi.fn(() => { order.push("queued ingress"); });
-      const secureExec = vi.fn(() => 1);
+      const exitStatus = vi.fn(() => 1);
       let callbackReentryError: unknown;
       let orderAtCallback: string[] = [];
       let harness!: LifecycleHarness;
@@ -455,7 +453,7 @@ describe("clone and exit entry authority", () => {
           CHANNEL_STATUS_COMPLETE,
         );
         try {
-          harness.worker.processSecureExec(1);
+          harness.worker.processExitStatus(1);
         } catch (error) {
           callbackReentryError = error;
         }
@@ -474,7 +472,7 @@ describe("clone and exit entry authority", () => {
             order.push("Rust wake drain");
             return 0;
           },
-          kernel_process_secure_exec: secureExec,
+          kernel_get_process_exit_status: exitStatus,
           kernel_get_parent_pid: () => {
             order.push("Rust parent query");
             return 0;
@@ -500,7 +498,7 @@ describe("clone and exit entry authority", () => {
       expect(callbackReentryError).toBeInstanceOf(
         KernelReentrantEntryError,
       );
-      expect(secureExec).not.toHaveBeenCalled();
+      expect(exitStatus).not.toHaveBeenCalled();
 
       await flushLifecycleContinuations();
 
