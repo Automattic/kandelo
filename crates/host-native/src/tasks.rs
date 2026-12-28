@@ -28,8 +28,6 @@ pub enum Event {
 /// A request the kernel keeps until it can be finished.
 pub struct Parked {
     pub generation: u64,
-    /// The channel's data area, when the answer includes it.
-    pub data: Option<Vec<u8>>,
     /// Set if the thread waits only for its process to go on.
     pub held: Option<Held>,
 }

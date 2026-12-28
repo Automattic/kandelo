@@ -195,43 +195,13 @@ describe("kernel telemetry entry authority", () => {
     expect(vblank).toHaveBeenCalledOnce();
   });
 
-  it("reports a list of input events once and schedules one detached wake", () => {
-    const gate = new KernelEntryGate();
+  it("reports a list of input events once", () => {
     const report = vi.fn((_pointer: number, _length: number) => 0);
-    const schedulingPhaseErrors: unknown[] = [];
-    const scheduleImmediate = ((
-      _operation: (...args: unknown[]) => void,
-    ) => {
-      try {
-        gate.invokeKernelExport("scheduler phase probe", () => 0);
-      } catch (error) {
-        schedulingPhaseErrors.push(error);
-      }
-      return 1 as unknown as ReturnType<typeof setImmediate>;
-    }) as typeof setImmediate;
-    vi.stubGlobal("setImmediate", scheduleImmediate);
     const harness = makeHarness(4, {
-      gate,
       exportNames: ["kernel_input_report"],
-      implementations: {
-        kernel_input_report: report,
-      },
+      implementations: { kernel_input_report: report },
     });
-    const state = harness.worker as unknown as {
-      readonly pendingPollRetries: Map<unknown, unknown>;
-    };
-    state.pendingPollRetries.set({}, { channel: { pid: 1 }, timer: null, pipeIndices: [] });
-
     harness.worker.reportInput(evdevRecords([1, 2, 0, 3], [1, 0, 0, 0]));
     expect(report.mock.calls.map(([, length]) => length)).toEqual([2 * HOST_INPUT_WIRE.headerBytes]);
-
-    expect(schedulingPhaseErrors).toHaveLength(1);
-    expect(schedulingPhaseErrors[0]).toBeInstanceOf(
-      KernelReentrantEntryError,
-    );
-    expect(
-      (schedulingPhaseErrors[0] as KernelReentrantEntryError)
-        .activeExportName,
-    ).toBe("detached host phase");
   });
 });

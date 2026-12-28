@@ -37,9 +37,7 @@ const HOST_MAX_SAFE_INTEGER = Number.MAX_SAFE_INTEGER;
  * Rust vector before returning; both executable-target prepare exports copy
  * the path before returning. Executable admission, executable content
  * identity, and process metadata reads write only their record into the lease.
- * The transfer execute export names no raw pointer,
- * but its token authorizes Rust to borrow the allocation represented by this
- * exact lease. Adding a name requires the same lifetime review and a pointer-
+ * Adding a name requires the same lifetime review and a pointer-
  * position update below.
  */
 /** @internal Exported only for the Rust/host semantic-role drift contract. */
@@ -136,8 +134,6 @@ export const KERNEL_SCRATCH_EXPORT_NAMES = Object.freeze([
   "kernel_tcgetattr",
   "kernel_tcsetattr",
   "kernel_thread_create",
-  "kernel_transfer_channel_execute",
-  "kernel_transfer_io_execute",
   "kernel_truncate",
   "kernel_uname",
 ] as const);
@@ -334,8 +330,6 @@ export function kernelScratchRequiredPointerArguments(
       return REQUIRED_POINTER_3_5;
     case "kernel_inject_datagram":
       return REQUIRED_POINTER_11;
-    case "kernel_transfer_channel_execute":
-    case "kernel_transfer_io_execute":
     case "kernel_select":
       return [];
   }
@@ -459,8 +453,6 @@ function isKernelScratchExportName(
     case "kernel_input_report":
     case "kernel_tcgetattr":
     case "kernel_tcsetattr":
-    case "kernel_transfer_channel_execute":
-    case "kernel_transfer_io_execute":
     case "kernel_truncate":
     case "kernel_uname":
       return true;
@@ -1983,85 +1975,6 @@ class OwnedKernelScratchRegion implements KernelScratchRegion {
     return region;
   }
 
-  static reserve(
-    constructorKey: object,
-    memory: WebAssembly.Memory,
-    reserver: KernelScratchReserver,
-    minimumCapacityValue: number,
-    pointerWidth: WasmPointerWidth,
-    label: string,
-    kernelInstance?: WebAssembly.Instance,
-  ): OwnedKernelScratchRegion {
-    if (constructorKey !== ownedKernelScratchRegionConstructorKey) {
-      throw new KernelScratchError(
-        "kernel scratch reservation factory is not authorized",
-      );
-    }
-    if (pointerWidth !== 4 && pointerWidth !== 8) {
-      throw new KernelScratchError(
-        `${label} pointer width must be exactly 4 or 8`,
-      );
-    }
-    const kernelExports = kernelInstance === undefined
-      ? null
-      : snapshotKernelScratchExports(kernelInstance, memory, label);
-    const minimumCapacity = exactNonNegativeInteger(
-      minimumCapacityValue,
-      `${label} minimum capacity`,
-    );
-    if (minimumCapacity === 0) {
-      throw new KernelScratchError(
-        `${label} minimum capacity must be positive`,
-      );
-    }
-    if (
-      pointerWidth === 4
-      && minimumCapacity > WASM32_MAX_POINTER
-    ) {
-      // WHY: the reservation export consumes a wasm32 usize. Reject before
-      // invoking it so JavaScript-to-Wasm i32 coercion cannot silently replace
-      // an oversized requested capacity with its low 32 bits.
-      throw new KernelScratchError(
-        `${label} minimum capacity does not fit a wasm32 usize`,
-      );
-    }
-    const reservation = reserver(minimumCapacity);
-    const capacity = exactNonNegativeInteger(
-      reservation.capacity,
-      `${label} reserved capacity`,
-    );
-    if (capacity < minimumCapacity) {
-      throw new KernelScratchError(
-        `${label} reserved capacity ${capacity} is below ${minimumCapacity}`,
-      );
-    }
-    const pointer = checkedKernelExportPointer(
-      reservation.pointer,
-      pointerWidth,
-      `${label} reservation`,
-    );
-    if (pointer === 0) {
-      throw new KernelScratchError(`${label} reservation failed`);
-    }
-    checkedMemoryRange(memory, pointer, capacity, pointerWidth, label);
-    const region = new OwnedKernelScratchRegion(
-      ownedKernelScratchRegionConstructorKey,
-      memory,
-      pointer,
-      capacity,
-      pointerWidth,
-      label,
-      "single-use",
-      kernelExports,
-    );
-    ownedKernelScratchRegionOwnerships.set(region, Object.freeze({
-          memory,
-          pointerWidth,
-          instance: kernelInstance ?? null,
-        }));
-    return region;
-  }
-
   #assertActiveLease(token: object): void {
     if (this.#activeLeaseToken !== token) {
       throw new KernelScratchError(
@@ -2198,31 +2111,6 @@ export function allocateKernelScratchRegion(
     label,
     kernelInstance,
     allocatorInstance,
-  );
-}
-
-/**
- * Create a one-shot capacity-carrying region from a kernel-owned reservation.
- * The kernel may move the allocation only while `reserver` runs. The returned
- * region permits exactly one lease and should be revoked when the matching
- * reservation token is consumed or cancelled.
- */
-export function reserveKernelScratchRegion(
-  memory: WebAssembly.Memory,
-  reserver: KernelScratchReserver,
-  minimumCapacity: number,
-  pointerWidth: WasmPointerWidth,
-  label: string,
-  kernelInstance?: WebAssembly.Instance,
-): KernelScratchRegion {
-  return OwnedKernelScratchRegion.reserve(
-    ownedKernelScratchRegionConstructorKey,
-    memory,
-    reserver,
-    minimumCapacity,
-    pointerWidth,
-    label,
-    kernelInstance,
   );
 }
 

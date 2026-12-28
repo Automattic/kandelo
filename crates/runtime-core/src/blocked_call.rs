@@ -107,6 +107,10 @@ impl Call {
         Ok(Self { nr, arguments })
     }
 
+    pub fn opens(&self) -> bool {
+        matches!(Syscall::from_u32(self.nr), Some(Syscall::Open | Syscall::Openat))
+    }
+
     fn args(&self) -> &[i64; 6] {
         match &self.arguments {
             Arguments::Buffer(args) | Arguments::Structures(args) => args,
@@ -180,8 +184,10 @@ impl Call {
 fn buffer_arguments(nr: u32, raw: &[i64; 6], pointer_width: u8) -> Result<[i64; 6], Errno> {
     use wasm_posix_shared::platform_limits::MAX_REPORTABLE_TRANSFER_BYTES;
     let mut args = scalar_arguments(nr, raw, pointer_width)?;
+    // Only `getrandom` has no descriptor before its buffer.
+    let at = usize::from(nr != ext::SYS_GETRANDOM);
     // Not looked at if the buffer is empty.
-    args[1] = if args[2] == 0 { 0 } else { crate::guest_request::address(raw[1], pointer_width)? as i64 };
+    args[at] = if args[at + 1] == 0 { 0 } else { crate::guest_request::address(raw[at], pointer_width)? as i64 };
     if matches!(Syscall::from_u32(nr), Some(Syscall::Recv | Syscall::Recvfrom)) {
         // The size of a buffer is no request for so much.
         args[2] = (args[2] as u64).min(MAX_REPORTABLE_TRANSFER_BYTES as u64) as i64;
@@ -210,9 +216,33 @@ impl Default for Wait {
     }
 }
 
-/// How `call` waits now that it would block, or `None` if it must not and its
-/// error is its answer.
-pub fn wait_of(proc: &Process, call: &Call) -> Option<Wait> {
+/// How a call waits that does not say what it waits for, or `None` if it does
+/// not wait. A file that is being fetched counts among what the kernel hears of.
+fn wait_for_anything(proc: &Process, tid: u32, call: &Call) -> Option<Wait> {
+    let (source, probe) = match Syscall::from_u32(call.nr) {
+        Some(Syscall::Open | Syscall::Openat) => {
+            let owner = u64::from(proc.pid) << 32 | u64::from(tid);
+            // SAFETY: the kernel lock is held.
+            let fifo = unsafe { crate::pipe::global_pipe_table() }.find_fifo_open(owner);
+            (fifo.map_or(WakeSource::Readiness, |index| WakeSource::Pipe(index as u32)), false)
+        }
+        Some(Syscall::Truncate | Syscall::Ftruncate) => (WakeSource::Readiness, false),
+        // A mapping of a file, or a file that a mapping writes to.
+        Some(Syscall::Mmap | Syscall::Munmap | Syscall::Mprotect | Syscall::Mremap) => (WakeSource::Readiness, false),
+        None if call.nr == ext::SYS_MSYNC => (WakeSource::Readiness, false),
+        Some(Syscall::Close | Syscall::Ioctl | Syscall::Getaddrinfo) => (WakeSource::Readiness, true),
+        None if call.nr == ext::SYS_FALLOCATE => (WakeSource::Readiness, false),
+        // Making a group whose room belongs to one that is ending.
+        None if call.nr == wasm_posix_shared::extension_requests::MEMGROUP_V1 => (WakeSource::Readiness, false),
+        None if call.nr == wasm_posix_shared::extension_requests::KGPU_V2 => (WakeSource::Readiness, true),
+        _ => return None,
+    };
+    Some(Wait { sources: alloc::vec![source], probe, ..Wait::default() })
+}
+
+/// How `call` of thread `tid` waits now that it would block, or `None` if it
+/// must not and its error is its answer.
+pub fn wait_of(proc: &Process, tid: u32, call: &Call) -> Option<Wait> {
     if let Arguments::Readiness(request) = &call.arguments {
         let mut wait = Wait { timeout_ns: request.timeout_ns, timed_out: 0, ..Wait::default() };
         for fd in request.descriptors(call.nr) {
@@ -232,7 +262,7 @@ pub fn wait_of(proc: &Process, call: &Call) -> Option<Wait> {
         }
         ext::SYS_MSGSND | ext::SYS_MSGRCV => unsafe { crate::ipc::global_ipc_table() }.msg_wake_source(object)?,
         ext::SYS_SEMOP => unsafe { crate::ipc::global_ipc_table() }.sem_wake_source(object)?,
-        _ => return wait_for_descriptors(proc, call),
+        _ => return wait_for_descriptors(proc, call).or_else(|| wait_for_anything(proc, tid, call)),
     };
     let until = call.until();
     let timed_out = -(if until.is_some() { Errno::ETIMEDOUT } else { Errno::EAGAIN } as i32);
@@ -363,6 +393,19 @@ mod tests {
     }
 
     #[test]
+    fn a_buffer_is_where_its_call_has_it() {
+        let read = |nr, raw| match Call::read(&mut crate::process::test_host::GuestMemoryHost::new(0, 0), 1, 4, nr, &raw) {
+            Ok(Call { arguments: Arguments::Buffer(args), .. }) => args,
+            other => panic!("{other:?}"),
+        };
+        let high = 0xf000_0000_u32 as i32 as i64;
+        assert_eq!(read(ext::SYS_GETRANDOM, [high, 16, 0, 0, 0, 0])[..3], [0xf000_0000, 16, 0]);
+        assert_eq!(read(ext::SYS_GETRANDOM, [high, 0, 0, 0, 0, 0])[..3], [0, 0, 0]);
+        assert_eq!(read(Syscall::Read as u32, [3, high, 16, 0, 0, 0])[..3], [3, 0xf000_0000, 16]);
+        assert_eq!(read(Syscall::Read as u32, [3, high, 0, 0, 0, 0])[..3], [3, 0, 0]);
+    }
+
+    #[test]
     fn a_call_waits_unless_it_or_its_descriptor_says_not_to() {
         use wasm_posix_shared::socket::{AF_INET, SOCK_DGRAM};
         let mut proc = Process::new(1);
@@ -370,7 +413,7 @@ mod tests {
         let (reader, writer) = crate::syscalls::sys_pipe(&mut proc).unwrap();
         let socket = crate::syscalls::sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
         let mut wait = |proc: &Process, nr: u32, raw: [i64; 6]| {
-            wait_of(proc, &Call::read(&mut host, 1, 4, nr, &raw).unwrap())
+            wait_of(proc, 1, &Call::read(&mut host, 1, 4, nr, &raw).unwrap())
         };
         let read = |fd: i32| (Syscall::Read as u32, [i64::from(fd), 0x100, 8, 0, 0, 0]);
         let recv = |flags: u32| (Syscall::Recvfrom as u32, [i64::from(socket), 0x100, 8, i64::from(flags), 0, 0]);
@@ -408,11 +451,11 @@ mod tests {
             .open_descriptor(FileType::PcmPlayback, O_WRONLY, b"/dev/dsp", 0, |_, _| crate::audio::open_stream())
             .unwrap();
         let write = Call::read(&mut host, 1, 4, Syscall::Write as u32, &[i64::from(sound), 0x100, 8, 0, 0, 0]).unwrap();
-        assert!(wait_of(&proc, &write).is_some());
+        assert!(wait_of(&proc, 1, &write).is_some());
         let handle = proc.ofd_table.get(proc.fd_table.get(sound).unwrap().ofd_ref.0).unwrap().host_handle;
         // As SNDCTL_DSP_NONBLOCK does, which leaves the descriptor's flags.
         crate::audio::set_nonblock(handle, true).unwrap();
-        assert_eq!(wait_of(&proc, &write), None);
+        assert_eq!(wait_of(&proc, 1, &write), None);
     }
 
     #[test]
@@ -427,7 +470,7 @@ mod tests {
         };
         let both = [pipe(&proc, to), pipe(&proc, from)];
         let mut wait = |proc: &Process, nr: u32, raw: [i64; 6]| {
-            wait_of(proc, &Call::read(&mut host, 1, 4, nr, &raw).unwrap())
+            wait_of(proc, 1, &Call::read(&mut host, 1, 4, nr, &raw).unwrap())
         };
         let (from_word, to_word) = (i64::from(from), i64::from(to));
         for (nr, raw) in [
@@ -458,7 +501,7 @@ mod tests {
             .collect();
         assert!(host.proc_write_bytes(1, 0x100, &entries) >= 0);
         let raw = [0x100, 7, 25, 0, 0, 0];
-        let wait = wait_of(&proc, &Call::read(&mut host, 1, 4, Syscall::Poll as u32, &raw).unwrap()).unwrap();
+        let wait = wait_of(&proc, 1, &Call::read(&mut host, 1, 4, Syscall::Poll as u32, &raw).unwrap()).unwrap();
         assert!(matches!(
             wait.sources[..],
             [
@@ -482,7 +525,7 @@ mod tests {
         let connect = Call::read(&mut host, 1, 4, Syscall::Connect as u32, &[i64::from(socket), 0x100, 16, 0, 0, 0]);
         let index = -(proc.ofd_table.get(proc.fd_table.get(socket).unwrap().ofd_ref.0).unwrap().host_handle + 1);
         proc.sockets.get_mut(index as usize).unwrap().host_net_handle = Some(3);
-        let wait = wait_of(&proc, &connect.unwrap()).unwrap();
+        let wait = wait_of(&proc, 1, &connect.unwrap()).unwrap();
         assert!(wait.probe, "nobody says when the connection is there");
         assert_eq!(wait.timed_out, -(Errno::EINPROGRESS as i32));
     }

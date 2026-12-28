@@ -38,8 +38,6 @@ import {
   createKernelScratchTestInstance,
 } from "./support/kernel-scratch-instance";
 import { reportEnds } from "./support/ended-processes";
-
-const SIGCHLD = 17;
 const SIGTERM = 15;
 const ESRCH = 3;
 const SCRATCH_OFFSET = 4096;
@@ -113,8 +111,6 @@ function createWorkerHarness(
     return 0;
   };
   implementations.kernel_generate_host_signal = () => 0;
-  implementations.kernel_pick_signal_target_tid = (pid: number) => pid;
-  implementations.kernel_thread_has_deliverable = () => 1;
   implementations.kernel_get_process_exit_signal = () => -1;
   implementations.kernel_get_process_exit_status = () => -1;
   implementations.kernel_get_parent_pid = () => 0;
@@ -214,35 +210,6 @@ function registerProcess(
 }
 
 describe("signal delivery to a process blocked in accept()", () => {
-  it("does not livelock when retrySyscall re-parks the same poll key", () => {
-    const harness = createWorkerHarness();
-    const state = mutableState(harness);
-    const targetPid = 42;
-    const channel = createChannel(targetPid);
-    registerProcess(harness, targetPid, [channel]);
-
-    const makeEntry = () => ({
-      timer: null,
-      channel,
-      pipeIndices: [],
-      acceptIndices: [7],
-    });
-    state.pendingPollRetries.set(channel, makeEntry());
-
-    let retryCount = 0;
-    harness.worker.testAuthority.configureScratchBoundaryHooksForTest({
-      retrySyscall: () => {
-        retryCount++;
-        if (retryCount < 5000) {
-          state.pendingPollRetries.set(channel, makeEntry());
-        }
-      },
-    });
-
-    harness.worker.testAuthority.sendSignalForTest(targetPid, SIGCHLD);
-
-    expect(retryCount).toBe(1);
-  });
 
   it("passes a pthread's exact TID when dequeuing its signal", () => {
     const harness = createWorkerHarness();
@@ -355,12 +322,11 @@ describe("signal delivery to a process blocked in accept()", () => {
     );
   });
 
-  it("stops signal routing after a default-terminated process is reaped", () => {
+  it("reports a process that a signal ended, although it is reaped already", () => {
     const harness = createWorkerHarness();
     const pid = 52;
     const channel = createChannel(pid);
     registerProcess(harness, pid, [channel]);
-    const pickSignalTarget = vi.fn(() => -ESRCH);
     let exited = false;
     harness.implementations.kernel_generate_host_signal = () => {
       exited = true;
@@ -371,12 +337,10 @@ describe("signal delivery to a process blocked in accept()", () => {
       // A parent that waited has reaped it.
       return exited ? -ESRCH : -1;
     };
-    harness.implementations.kernel_pick_signal_target_tid = pickSignalTarget;
 
     harness.worker.testAuthority.sendSignalForTest(pid, SIGTERM);
 
     expect(harness.onExit).toHaveBeenCalledWith(pid, 128 + SIGTERM);
-    expect(pickSignalTarget).not.toHaveBeenCalled();
   });
 
   it("does not wake blocked channels when queuing the signal traps", async () => {
@@ -384,11 +348,9 @@ describe("signal delivery to a process blocked in accept()", () => {
     const pid = 53;
     const channel = createChannel(pid);
     registerProcess(harness, pid, [channel]);
-    const pickSignalTarget = vi.fn(() => pid);
     harness.implementations.kernel_generate_host_signal = () => {
       throw new Error("synthetic kernel trap");
     };
-    harness.implementations.kernel_pick_signal_target_tid = pickSignalTarget;
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       expect(() => {
@@ -397,7 +359,6 @@ describe("signal delivery to a process blocked in accept()", () => {
       await Promise.resolve();
 
       expect(harness.onExit).not.toHaveBeenCalled();
-      expect(pickSignalTarget).not.toHaveBeenCalled();
       expect(harness.onKernelFatal).toHaveBeenCalledOnce();
     } finally {
       error.mockRestore();
@@ -408,42 +369,33 @@ describe("signal delivery to a process blocked in accept()", () => {
     const harness = createWorkerHarness({
       excludedExports: ["kernel_generate_host_signal"],
     });
-    const pickSignalTarget = vi.fn(() => 53);
-    harness.implementations.kernel_pick_signal_target_tid = pickSignalTarget;
 
     expect(() => {
       harness.worker.testAuthority.sendSignalForTest(53, SIGTERM);
     }).toThrow(/kernel host-signal generation export is unavailable/);
     await Promise.resolve();
 
-    expect(pickSignalTarget).not.toHaveBeenCalled();
     expect(harness.onKernelFatal).toHaveBeenCalledOnce();
   });
 
   it("fails the kernel generation when host-signal generation is rejected", async () => {
     const harness = createWorkerHarness();
-    const pickSignalTarget = vi.fn(() => 54);
     harness.implementations.kernel_generate_host_signal = () => -16;
-    harness.implementations.kernel_pick_signal_target_tid = pickSignalTarget;
 
     expect(() => {
       harness.worker.testAuthority.sendSignalForTest(54, SIGTERM);
     }).toThrow(/kernel rejected host signal 15 for pid 54: -16/);
     await Promise.resolve();
 
-    expect(pickSignalTarget).not.toHaveBeenCalled();
     expect(harness.onKernelFatal).toHaveBeenCalledOnce();
   });
 
   it("treats ESRCH from host-signal generation as retired target proof", () => {
     const harness = createWorkerHarness();
-    const pickSignalTarget = vi.fn(() => 55);
     harness.implementations.kernel_generate_host_signal = () => -ESRCH;
-    harness.implementations.kernel_pick_signal_target_tid = pickSignalTarget;
 
     harness.worker.testAuthority.sendSignalForTest(55, SIGTERM);
 
-    expect(pickSignalTarget).not.toHaveBeenCalled();
     expect(harness.onKernelFatal).not.toHaveBeenCalled();
   });
 

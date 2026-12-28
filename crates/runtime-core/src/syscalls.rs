@@ -25015,7 +25015,7 @@ pub(crate) mod tests {
         buf: &mut [u8],
     ) -> Result<(), Errno> {
         if request==wasm_posix_shared::dri_owned::REQUEST {
-            return crate::owned_resource::ioctl(proc,&mut AdvisoryLockManager::new(),host,fd,buf);
+            return crate::owned_resource::request(proc, &mut AdvisoryLockManager::new(), host, fd, buf);
         }
         sys_ioctl_local(proc, host, fd, request, buf, &mut IoctlEffects::default())
     }
@@ -59697,6 +59697,12 @@ impl HostIO for RelSymlinkMock {
         sys_ioctl(proc, host, fd, wasm_posix_shared::dri::DRM_IOCTL_WAIT_VBLANK, &mut buf).map(|()| buf)
     }
 
+    /// Look whether a wait is over, as the kernel does with the call it keeps:
+    /// on the request as the last look left it.
+    fn look_at_vblank(proc: &mut Process, host: &mut MockHostIO, fd: i32, request: &mut [u8; 16]) -> Result<(), Errno> {
+        sys_ioctl(proc, host, fd, wasm_posix_shared::dri::DRM_IOCTL_WAIT_VBLANK, request)
+    }
+
     fn le_u32(bytes: &[u8], at: usize) -> u32 {
         u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
     }
@@ -59761,25 +59767,23 @@ impl HostIO for RelSymlinkMock {
         assert_eq!((le_u32(&reply, 0), le_u32(&reply, 4), le_u32(&reply, 8), le_u32(&reply, 12)),
             (DRM_VBLANK_ABSOLUTE, start as u32, 10, 500));
 
-        // Two vblanks ahead: the call blocks (EAGAIN parks it on the host's
-        // retry path) and each host retry of the unchanged request keeps the
-        // target resolved by the first attempt.
+        // Two vblanks ahead: the call waits, for the target that the first
+        // look resolved.
         let two = vblank_request(DRM_VBLANK_RELATIVE, 2, 0);
-        assert_eq!(wait_vblank(&mut proc, &mut host, fd, two).map(|_| ()), Err(Errno::EAGAIN));
-        assert_eq!(wait_vblank(&mut proc, &mut host, fd, two).map(|_| ()), Err(Errno::EAGAIN));
+        let mut waiting = two;
+        assert_eq!(look_at_vblank(&mut proc, &mut host, fd, &mut waiting), Err(Errno::EAGAIN));
+        assert_eq!(look_at_vblank(&mut proc, &mut host, fd, &mut waiting), Err(Errno::EAGAIN));
         kms_host_vblank(&mut proc, 10, 17_000);
         assert!(!vblank_wake_taken(), "the first vblank releases nobody");
-        assert_eq!(wait_vblank(&mut proc, &mut host, fd, two).map(|_| ()), Err(Errno::EAGAIN));
+        assert_eq!(look_at_vblank(&mut proc, &mut host, fd, &mut waiting), Err(Errno::EAGAIN));
         kms_host_vblank(&mut proc, 10, 34_000);
-        assert!(vblank_wake_taken(), "the target vblank asks the host to retry its waiters");
-        let reply = wait_vblank(&mut proc, &mut host, fd, two).unwrap();
-        assert_eq!((le_u32(&reply, 4), le_u32(&reply, 8), le_u32(&reply, 12)),
+        assert!(vblank_wake_taken(), "the target vblank wakes who waits for it");
+        look_at_vblank(&mut proc, &mut host, fd, &mut waiting).unwrap();
+        assert_eq!((le_u32(&waiting, 4), le_u32(&waiting, 8), le_u32(&waiting, 12)),
             ((start + 2) as u32, 10, 34_000));
 
-        // The completed wait left no record: the same request waits anew.
-        assert_eq!(wait_vblank(&mut proc, &mut host, fd, two).map(|_| ()), Err(Errno::EAGAIN));
         // While parked, the argument holds Linux's rewrite: RELATIVE cleared
-        // and the absolute target. The host publishes it if a handler signal
+        // and the absolute target. The program finds it if a handler signal
         // ends the wait (EINTR), so the caller's retry continues it.
         let mut parked = two;
         assert_eq!(sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_WAIT_VBLANK, &mut parked), Err(Errno::EAGAIN));
@@ -59816,22 +59820,21 @@ impl HostIO for RelSymlinkMock {
         let reply = wait_vblank(&mut proc, &mut host, fd, vblank_request(DRM_VBLANK_ABSOLUTE, (now - 1) as u32, 0)).unwrap();
         assert_eq!(le_u32(&reply, 4), now as u32);
         // NEXTONMISS turns the missed target into the next vblank.
-        let miss = vblank_request(DRM_VBLANK_ABSOLUTE | DRM_VBLANK_NEXTONMISS, (now - 1) as u32, 0);
-        assert_eq!(wait_vblank(&mut proc, &mut host, fd, miss).map(|_| ()), Err(Errno::EAGAIN));
+        let mut miss = vblank_request(DRM_VBLANK_ABSOLUTE | DRM_VBLANK_NEXTONMISS, (now - 1) as u32, 0);
+        assert_eq!(look_at_vblank(&mut proc, &mut host, fd, &mut miss), Err(Errno::EAGAIN));
         kms_host_vblank(&mut proc, 1, 16_667);
-        let reply = wait_vblank(&mut proc, &mut host, fd, miss).unwrap();
-        assert_eq!((le_u32(&reply, 0), le_u32(&reply, 4)), (DRM_VBLANK_ABSOLUTE, (now + 1) as u32));
+        look_at_vblank(&mut proc, &mut host, fd, &mut miss).unwrap();
+        assert_eq!((le_u32(&miss, 0), le_u32(&miss, 4)), (DRM_VBLANK_ABSOLUTE, (now + 1) as u32));
 
         // Linux gives up after 3 s with EBUSY, still reporting the count.
         host.monotonic_time = Some((100, 0));
-        let far = vblank_request(DRM_VBLANK_RELATIVE, 5, 0);
-        assert_eq!(wait_vblank(&mut proc, &mut host, fd, far).map(|_| ()), Err(Errno::EAGAIN));
+        let mut far = vblank_request(DRM_VBLANK_RELATIVE, 5, 0);
+        assert_eq!(look_at_vblank(&mut proc, &mut host, fd, &mut far), Err(Errno::EAGAIN));
         host.monotonic_time = Some((102, 999_000_000));
-        assert_eq!(wait_vblank(&mut proc, &mut host, fd, far).map(|_| ()), Err(Errno::EAGAIN));
+        assert_eq!(look_at_vblank(&mut proc, &mut host, fd, &mut far), Err(Errno::EAGAIN));
         host.monotonic_time = Some((103, 0));
-        let mut buf = far;
-        assert_eq!(sys_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_WAIT_VBLANK, &mut buf), Err(Errno::EBUSY));
-        assert_eq!(le_u32(&buf, 4), (now + 1) as u32);
+        assert_eq!(look_at_vblank(&mut proc, &mut host, fd, &mut far), Err(Errno::EBUSY));
+        assert_eq!(le_u32(&far, 4), (now + 1) as u32);
         kms::reset_for_test();
     }
 
@@ -60052,15 +60055,16 @@ impl HostIO for RelSymlinkMock {
         // (A blocked thread issues nothing else, so queue the event first.)
         wait_vblank(&mut proc, &mut host, fd, vblank_request(DRM_VBLANK_RELATIVE | DRM_VBLANK_EVENT, 10, 5)).unwrap();
         let wait = vblank_request(DRM_VBLANK_RELATIVE, 10, 0);
-        assert_eq!(wait_vblank(&mut proc, &mut host, fd, wait).map(|_| ()), Err(Errno::EAGAIN));
+        let mut waiting = wait;
+        assert_eq!(look_at_vblank(&mut proc, &mut host, fd, &mut waiting), Err(Errno::EAGAIN));
 
         // DPMS off is drm_crtc_vblank_off: the waiter wakes and succeeds with
         // the count at which the CRTC stopped, new waits and event-carrying
         // flips are refused, and the queued event is sent prematurely.
         kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_SETPROPERTY, WpkDrmModeConnectorSetProperty {
             value: DRM_MODE_DPMS_OFF, prop_id: kms::PROP_DPMS, connector_id: kms::CONNECTOR_ID }).unwrap();
-        let reply = wait_vblank(&mut proc, &mut host, fd, wait).unwrap();
-        assert_eq!(le_u32(&reply, 4), now as u32);
+        look_at_vblank(&mut proc, &mut host, fd, &mut waiting).unwrap();
+        assert_eq!(le_u32(&waiting, 4), now as u32);
         assert_eq!(wait_vblank(&mut proc, &mut host, fd, wait).map(|_| ()), Err(Errno::EINVAL));
         let next = kms_fb(&mut proc, &mut host, fd, 640, 480, DRM_FORMAT_ARGB8888);
         assert_eq!(page_flip(&mut proc, &mut host, fd, next, DRM_MODE_PAGE_FLIP_EVENT), Err(Errno::EINVAL));
@@ -60072,10 +60076,11 @@ impl HostIO for RelSymlinkMock {
         // vblank-off transition.
         kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_SETPROPERTY, WpkDrmModeConnectorSetProperty {
             value: DRM_MODE_DPMS_ON, prop_id: kms::PROP_DPMS, connector_id: kms::CONNECTOR_ID }).unwrap();
-        assert_eq!(wait_vblank(&mut proc, &mut host, fd, wait).map(|_| ()), Err(Errno::EAGAIN));
+        let mut waiting = wait;
+        assert_eq!(look_at_vblank(&mut proc, &mut host, fd, &mut waiting), Err(Errno::EAGAIN));
         kms_ioctl(&mut proc, &mut host, fd, DRM_IOCTL_MODE_SETCRTC,
             WpkDrmModeGetCrtc { crtc_id: kms::CRTC_ID, ..Default::default() }).unwrap();
-        assert!(wait_vblank(&mut proc, &mut host, fd, wait).is_ok());
+        assert!(look_at_vblank(&mut proc, &mut host, fd, &mut waiting).is_ok());
         assert_eq!(wait_vblank(&mut proc, &mut host, fd, wait).map(|_| ()), Err(Errno::EINVAL));
         kms::reset_for_test();
     }

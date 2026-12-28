@@ -154,9 +154,12 @@ it("a lazy file downloads through the channel and reads back exactly", async () 
   fillDirectFileReadsImage(image, readFileSync(probe.programPath));
   image.registerLazyFile(LAZY_FILE.path, LAZY_FILE.url, bytes.length, 0o644, createHash("sha256").update(bytes).digest("hex"));
   const rootfsImage = await image.saveImage();
-  for (const directSyscalls of [true, false]) {
-    const result = await run("image", "lazy", { rootfsImage, directSyscalls,
-      rootfsLazyAssets: [{ url: LAZY_FILE.url, bytes }] });
-    expect(result, JSON.stringify(result)).toMatchObject({ status: 0, stdout: "ok\n", stderr: "", diagnostics: [] });
+  for (const mode of ["lazy", "lazy-private", "lazy-shared"]) {
+    for (const directSyscalls of [true, false]) {
+      const result = await run("image", mode, { rootfsImage, directSyscalls,
+        rootfsLazyAssets: [{ url: LAZY_FILE.url, bytes }] });
+      expect(result, `${mode} ${JSON.stringify(result)}`)
+        .toMatchObject({ status: 0, stdout: "ok\n", stderr: "", diagnostics: [] });
+    }
   }
 }, 120_000);

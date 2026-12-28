@@ -749,7 +749,6 @@ function handlePipeWrite(
     return;
   }
   const written = kernelWorker.writePipeData(msg.pid, msg.pipeIdx, msg.data);
-  kernelWorker.notifyPipeReadable(msg.pipeIdx);
   respond(msg.requestId, written);
 }
 
@@ -1185,12 +1184,6 @@ port.on("message", (msg: MainToKernelMessage) => {
           ? kernelWorker.isPipeWriteOpen(msg.pid, msg.pipeIdx)
           : uninitializedKernelPipeResult("is-write-open"),
       );
-      break;
-    case "wake_blocked_readers":
-      if (initReady) kernelWorker.wakeBlockedReaders(msg.pipeIdx);
-      break;
-    case "wake_blocked_writers":
-      if (initReady) kernelWorker.wakeBlockedWriters(msg.pipeIdx);
       break;
     case "terminate_process":
       void runtime.terminate(msg);

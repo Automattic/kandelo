@@ -3,11 +3,9 @@ import {
   ABI_SYSCALLS,
   CH_ARGS,
   CH_ARG_SIZE,
-  CH_DATA,
   CH_ERRNO,
   CH_REQUEST_FLAGS,
   CH_RETURN,
-  CH_SIG_FLAGS,
   CH_SIG_SIGNUM,
   CH_SIG_SI_CODE,
   CH_STATUS,
@@ -18,28 +16,8 @@ import {
   CHANNEL_REQUEST_FLAG_CANCELLATION_POINT,
   CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED,
   CHANNEL_REQUEST_FLAGS_KNOWN_MASK,
-  PROCESS_SIGINFO_CODE_OFFSET,
-  PROCESS_SIGINFO_SIGNO_OFFSET,
-  PROCESS_SIGINFO_WASM32_PID_OFFSET,
-  PROCESS_SIGINFO_WASM32_SIZE,
-  PROCESS_SIGINFO_WASM32_UID_OFFSET,
-  PROCESS_SIGINFO_WASM32_VALUE_OFFSET,
-  PROCESS_SIGINFO_WASM64_PID_OFFSET,
-  PROCESS_SIGINFO_WASM64_SIZE,
-  PROCESS_SIGINFO_WASM64_UID_OFFSET,
-  PROCESS_SIGINFO_WASM64_VALUE_OFFSET,
   PROCESS_STATE_EXITED,
   PROCESS_STATE_RUNNING,
-  PROCESS_STATE_STOPPED,
-  STRUCT_SIZE_WASM_RUSAGE_WIRE,
-  WAIT_CLD_EXITED,
-  WAIT_CLD_STOPPED,
-  WAIT_EVENT_EXITED,
-  WAIT_EVENT_STOPPED,
-  WAIT_WEXITED,
-  WAIT_WNOHANG,
-  WAIT_WNOWAIT,
-  WAIT_WSTOPPED,
   WAKE_PROCESS_CONTINUED,
   WAKE_PROCESS_STOPPED,
   WAKEUP_EVENT_FIELDS,
@@ -71,7 +49,6 @@ const SIGCHLD = 17;
 const SIGCONT = 18;
 const SIGTERM = 15;
 const SIGUSR1 = 10;
-const SA_RESTART = 0x10000000;
 
 describe("Rust-owned process wait lifecycle", () => {
   it("tells of an end between two programs once, and also if a parent reaped the process", () => {
@@ -170,72 +147,6 @@ describe("Rust-owned process wait lifecycle", () => {
   );
 
 
-  it("consumes a pre-enqueue cancel only for the exact FIFO open retry", () => {
-    const memory = createSharedMemory();
-    const channel = createChannel(7, memory);
-    const blockingRetryToken = 91n;
-    const tokenForRetry = vi.fn(() => blockingRetryToken);
-    const releaseRetry = vi.fn(() => 0);
-    const kernelSyscalls: number[] = [];
-    const handleChannel = vi.fn((channelPtr: number | bigint) => {
-      const view = new DataView(memory.buffer, Number(channelPtr));
-      const syscallNr = view.getUint32(CH_SYSCALL, true);
-      kernelSyscalls.push(syscallNr);
-      const isOpen = syscallNr === ABI_SYSCALLS.Open;
-      view.setBigInt64(CH_RETURN, BigInt(isOpen ? -1 : 0), true);
-      view.setUint32(CH_ERRNO, isOpen ? 11 : 0, true);
-      return 0;
-    });
-    const worker = createWorkerHarness({
-      kernel_blocking_retry_release: releaseRetry,
-      kernel_blocking_retry_token: tokenForRetry,
-      kernel_handle_channel: handleChannel,
-    }, 4, memory);
-    registerMainChannel(worker, channel);
-    worker.pendingCancels = new Set([channel]);
-    const relistenChannel = observeRelisten(worker);
-    new TextEncoder().encodeInto(
-      "/fifo\0",
-      new Uint8Array(memory.buffer, 1024, 6),
-    );
-
-    expect(worker.pendingCancels.has(channel)).toBe(true);
-
-    dispatchLifecycleSyscall(
-      worker,
-      channel,
-      ABI_SYSCALLS.Open,
-      [1024, 0, 0],
-      true,
-    );
-
-    expect(worker.pendingCancels.has(channel)).toBe(false);
-    expect(kernelSyscalls).toEqual([
-      ABI_SYSCALLS.Open,
-      ABI_SYSCALLS.ThreadCancel,
-    ]);
-    expect(tokenForRetry).toHaveBeenCalledOnce();
-    expect(tokenForRetry).toHaveBeenCalledWith(
-      channel.pid,
-      channel.pid,
-      ABI_SYSCALLS.Open,
-    );
-    expect(releaseRetry).toHaveBeenCalledOnce();
-    expect(releaseRetry).toHaveBeenCalledWith(
-      channel.pid,
-      channel.pid,
-      blockingRetryToken,
-    );
-    expect(readCompletion(channel)).toEqual({
-      retVal: -4,
-      errVal: 4,
-      status: CHANNEL_STATUS_COMPLETE,
-    });
-    expect(relistenChannel).toHaveBeenCalledOnce();
-    expect(relistenChannel).toHaveBeenCalledWith(channel);
-  });
-
-
 
 
 
@@ -292,7 +203,6 @@ describe("Rust-owned process wait lifecycle", () => {
     );
     const sendSignalToProcess = vi.fn();
     configureBoundaryHooks(worker, {
-      scheduleWakeBlockedRetries: vi.fn(),
       sendSignalToProcess,
     });
 
@@ -309,7 +219,6 @@ describe("Rust-owned process wait lifecycle", () => {
     worker.processes = new Map([[7, { channels: [channel], memory, source: memory }]]);
     worker.activeChannels = [channel];
     worker.pendingCancels = new Set([channel]);
-    worker.pendingPollRetries = new Map();
     worker.pendingSelectRetries = new Map();
     worker.socketTimeoutTimers = new Map();
     worker.channelTids = new Map([["7:256", 99]]);
@@ -462,33 +371,6 @@ describe("Rust-owned process wait lifecycle", () => {
     };
   }
 
-  it("keeps the results of a stopped process to itself until it goes on", async () => {
-    let dispatched = 0;
-    const handleChannel = vi.fn((channelPtr: number | bigint) => {
-      dispatched += 1;
-      const view = new DataView(h.kernelMemory.buffer, Number(channelPtr));
-      new Uint8Array(h.kernelMemory.buffer, Number(channelPtr) + CH_DATA, 3).set([1, 2, 3]);
-      view.setBigInt64(CH_RETURN, 3n, true);
-      view.setUint32(CH_ERRNO, 0, true);
-      return 0;
-    });
-    const h = stoppedThreads({ kernel_handle_channel: handleChannel });
-    const relistenChannel = observeRelisten(h.worker);
-    markPending(h.first);
-    dispatchLifecycleSyscall(h.worker, h.first, ABI_SYSCALLS.Getdents64, [3, 2048, 3]);
-    await drainLifecycleGate();
-    // Its output is written, and others who share it see that. The thread
-    // does not know yet.
-    expect(new Uint8Array(h.first.memory.buffer, 2048, 3)).toEqual(Uint8Array.of(1, 2, 3));
-    expect(readStatus(h.first)).toBe(CHANNEL_STATUS_PENDING);
-    expect(h.held).toEqual([[7n, 42]]);
-
-    await h.goOn();
-    expect(readCompletion(h.first)).toEqual({ retVal: 3, errVal: 0, status: CHANNEL_STATUS_COMPLETE });
-    expect(dispatched).toBe(1);
-    expect(relistenChannel).toHaveBeenCalledWith(h.first);
-  });
-
   it("does not ask who is stopped while the kernel says that nobody is", async () => {
     const h = stoppedThreads({}, false);
     markPending(h.first);
@@ -496,20 +378,6 @@ describe("Rust-owned process wait lifecycle", () => {
     await drainLifecycleGate();
     expect(readCompletion(h.first)).toEqual({ retVal: 5, errVal: 0, status: CHANNEL_STATUS_COMPLETE });
     expect(h.asked).toBe(0);
-  });
-
-  it("serves the request of a stopped process when it goes on", async () => {
-    const h = stoppedThreads();
-    const served = vi.fn();
-    markPending(h.second);
-    new DataView(h.second.memory.buffer, 256).setUint32(CH_SYSCALL, ABI_SYSCALLS.SchedYield, true);
-    h.worker.handleSyscall(h.second);
-    expect(h.held).toEqual([[7n, 43]]);
-    configureBoundaryHooks(h.worker, { retrySyscall: served });
-    h.worker.blockingRetrySnapshots.set(h.second, { retryToken: 7n });
-    await h.goOn();
-    expect(served).toHaveBeenCalledExactlyOnceWith(h.second);
-    expect(readStatus(h.second)).toBe(CHANNEL_STATUS_PENDING);
   });
 
   it.each([0, SIGUSR1])("delivers one caught signal with a held result (%i was there before)", async (before) => {
@@ -527,50 +395,6 @@ describe("Rust-owned process wait lifecycle", () => {
     expect(view.getUint32(CH_SIG_SIGNUM, true)).toBe(before || SIGCONT);
     expect(dequeue).toHaveBeenCalledTimes(before ? 0 : 1);
     expect(readCompletion(h.first)).toEqual({ retVal: 5, errVal: 0, status: CHANNEL_STATUS_COMPLETE });
-  });
-
-  it("materializes detached descriptor output before wake scratch is reused", async () => {
-    const kernelMemory = createSharedMemory();
-    const processMemory = createSharedMemory();
-    const channel = createChannel(42, processMemory);
-    const outputPtr = 2048;
-    markPending(channel);
-    // WHY: completeChannel consumes bytes detached while the scratch lease is
-    // still active. It must never reconstruct output later from shared scratch,
-    // which a lifecycle wake may synchronously reuse.
-    const sequence: string[] = [];
-    const handleChannel = vi.fn((channelPtr: number | bigint) => {
-      const pointer = Number(channelPtr);
-      const view = new DataView(kernelMemory.buffer, pointer);
-      new Uint8Array(kernelMemory.buffer, pointer + CH_DATA, 4)
-        .set([9, 8, 7, 6]);
-      view.setBigInt64(CH_RETURN, 4n, true);
-      view.setUint32(CH_ERRNO, 0, true);
-      return 0;
-    });
-    const drainWakeups = vi.fn((outPtr: number) => {
-      sequence.push("drain");
-      expect(new Uint8Array(processMemory.buffer, outputPtr, 4))
-        .toEqual(Uint8Array.of(9, 8, 7, 6));
-      new Uint8Array(kernelMemory.buffer, outPtr, 4).fill(0xee);
-      return 0;
-    });
-    const worker = createWorkerHarness({
-      kernel_handle_channel: handleChannel,
-      kernel_drain_wakeup_events: drainWakeups,
-    }, 4, kernelMemory);
-    worker.processes = new Map([[42, { channels: [channel], memory: processMemory, source: processMemory }]]);
-    dispatchLifecycleSyscall(
-      worker,
-      channel,
-      ABI_SYSCALLS.Getdents64,
-      [0, outputPtr, 4],
-    );
-
-    expect(readStatus(channel)).toBe(CHANNEL_STATUS_COMPLETE);
-    expect(new Uint8Array(processMemory.buffer, outputPtr, 4))
-      .toEqual(Uint8Array.of(9, 8, 7, 6));
-    expect(sequence).toEqual(["drain"]);
   });
 
   it("replaces a held result with terminal retirement on signal death", () => {
@@ -1150,7 +974,6 @@ function createWorkerHarness(
     kernel_get_process_exit_signal: vi.fn(() => -1),
     kernel_get_process_state: vi.fn(() => PROCESS_STATE_RUNNING),
     kernel_mark_process_failed: vi.fn(() => 0),
-    kernel_pick_signal_target_tid: vi.fn(() => 0),
     kernel_set_current_tid: vi.fn(() => 0),
     kernel_wait_next_timeout_ns: vi.fn(() => -1n),
     ...exports,
@@ -1220,30 +1043,6 @@ function configureBoundaryHooks(
   worker.testAuthority.configureScratchBoundaryHooksForTest(hooks);
 }
 
-function observeMarshalledCompletions(worker: any): ReturnType<typeof vi.fn> {
-  const completion = vi.fn();
-  configureBoundaryHooks(worker, {
-    completeChannel: (
-      channel: unknown,
-      syscallNr: number,
-      origArgs: number[],
-      argDescs: unknown,
-      retVal: number,
-      errVal: number,
-    ) => {
-      completion(
-        channel,
-        syscallNr,
-        origArgs,
-        argDescs,
-        retVal,
-        errVal,
-      );
-    },
-  });
-  return completion;
-}
-
 function observeRelisten(worker: any): ReturnType<typeof vi.fn> {
   const relisten = vi.fn();
   configureBoundaryHooks(worker, { relistenChannel: relisten });
@@ -1281,10 +1080,6 @@ function dispatchLifecycleSyscall(
     );
   }
   worker.testAuthority.dispatchScratchBoundarySyscallForTest(channel);
-}
-
-function syscallArgs(...args: number[]): number[] {
-  return Array.from({ length: 6 }, (_, index) => args[index] ?? 0);
 }
 
 function readCompletion(channel: any): {

@@ -1230,6 +1230,8 @@ impl PipeBuffer {
 
     pub fn publish_fifo_open(&mut self, side: FifoOpenSide) {
         debug_assert!(self.is_fifo);
+        // Who waits for this side may go on.
+        crate::wakeup::push(self.pipe_idx, crate::wakeup::WAKE_READABLE | crate::wakeup::WAKE_WRITABLE);
         match side {
             FifoOpenSide::Reader => {
                 self.fifo_read_only_count = self.fifo_read_only_count.saturating_add(1);
@@ -1261,6 +1263,7 @@ impl PipeBuffer {
 
     pub fn publish_fifo_read_write_open(&mut self) {
         debug_assert!(self.is_fifo);
+        crate::wakeup::push(self.pipe_idx, crate::wakeup::WAKE_READABLE | crate::wakeup::WAKE_WRITABLE);
         self.fifo_writer_ever_opened = true;
         self.fifo_read_hangup = false;
         self.fifo_open_waiters.for_each_mut(|waiter| {

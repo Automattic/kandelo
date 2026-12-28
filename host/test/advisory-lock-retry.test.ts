@@ -129,8 +129,6 @@ function createWorker(
 ): TestWorker {
   const kernelMemory = suppliedMemory ?? createSharedMemory();
   const kernelExports: Record<string, unknown> = {
-    kernel_blocking_retry_release: () => 0,
-    kernel_blocking_retry_token: () => 1n,
     kernel_dequeue_signal: () => 0,
     kernel_drain_wakeup_events: () => 0,
     kernel_generate_host_signal: () => 0,
@@ -138,9 +136,7 @@ function createWorker(
     kernel_get_process_exit_signal: () => -1,
     kernel_get_process_exit_status: () => -1,
     kernel_get_process_state: () => PROCESS_STATE_RUNNING,
-    kernel_pick_signal_target_tid: () => 0,
     kernel_set_current_tid: () => 0,
-    kernel_thread_has_deliverable: () => 0,
     ...exports,
   };
   const worker = createCentralizedKernelWorkerTestDouble({

@@ -8,7 +8,6 @@ import {
   type KernelScratchDataView,
   type KernelScratchLease,
   KernelScratchError,
-  reserveKernelScratchRegion,
 } from "../src/kernel-scratch";
 import {
   createKernelEntryGatedInstance,
@@ -1386,46 +1385,6 @@ describe("KernelScratchRegion", () => {
     expect(output.getUint32(4, true)).toBe(0x90ab_cdef);
   });
 
-  it.each([4, 8] as const)(
-    "validates a reserved pointer plus capacity for wasm%d",
-    (pointerWidth) => {
-      const kernelMemory = memory();
-      const region = reserveKernelScratchRegion(
-        kernelMemory,
-        vi.fn(() => ({
-          pointer: pointerWidth === 8 ? 4096n : 4096,
-          capacity: pointerWidth === 8 ? 48n : 48,
-        })),
-        32,
-        pointerWidth,
-        "reserved scratch",
-      );
-
-      region.withLease((scratch) => {
-        scratch.copyFrom(new Uint8Array(48).fill(0x6b));
-      });
-      expect(new Uint8Array(kernelMemory.buffer, 4096, 48))
-        .toEqual(new Uint8Array(48).fill(0x6b));
-      expect(() => region.withLease((scratch) => {
-        scratch.copyFrom(new Uint8Array(1));
-      })).toThrow(/single-use/i);
-
-      const overflowRegion = reserveKernelScratchRegion(
-        kernelMemory,
-        () => ({
-          pointer: pointerWidth === 8 ? 8192n : 8192,
-          capacity: pointerWidth === 8 ? 48n : 48,
-        }),
-        32,
-        pointerWidth,
-        "reserved overflow scratch",
-      );
-      expect(() => overflowRegion.withLease((scratch) => {
-        scratch.copyFrom(new Uint8Array(49));
-      })).toThrow(KernelScratchError);
-    },
-  );
-
   it("normalizes the signed high bit of a wasm32 reservation result", () => {
     expect(checkedKernelExportPointer(
       -0x8000_0000,
@@ -1433,93 +1392,6 @@ describe("KernelScratchRegion", () => {
       "high wasm32 reservation",
     )).toBe(0x8000_0000);
   });
-
-  it("rejects a wasm32 minimum above u32 before invoking the reserver", () => {
-    const reserver = vi.fn(() => ({
-      pointer: 4096,
-      capacity: 32,
-    }));
-
-    expect(() => reserveKernelScratchRegion(
-      memory(),
-      reserver,
-      0x1_0000_0000,
-      4,
-      "oversized wasm32 reservation",
-    )).toThrow(/does not fit a wasm32 usize/);
-    expect(reserver).not.toHaveBeenCalled();
-  });
-
-  it("cannot reuse or revive a reservation-derived region", () => {
-    const kernelMemory = memory();
-    const region = reserveKernelScratchRegion(
-      kernelMemory,
-      () => ({ pointer: 4096, capacity: 32 }),
-      32,
-      4,
-      "one-shot reservation",
-    );
-
-    region.withLease((scratch) => {
-      scratch.copyFrom(new Uint8Array(32).fill(0x4d));
-    });
-    expect(() => region.withLease(() => undefined))
-      .toThrow(/single-use/i);
-    region.revoke();
-    expect(() => region.withLease(() => undefined))
-      .toThrow(/no longer valid/i);
-
-    const cancelled = reserveKernelScratchRegion(
-      kernelMemory,
-      () => ({ pointer: 8192, capacity: 32 }),
-      32,
-      4,
-      "cancelled reservation",
-    );
-    cancelled.revoke();
-    expect(() => cancelled.withLease(() => undefined))
-      .toThrow(/no longer valid/i);
-  });
-
-  it.each([
-    ["zero minimum", 0, { pointer: 4096, capacity: 32 }],
-    ["negative minimum", -1, { pointer: 4096, capacity: 32 }],
-    ["fractional minimum", 1.5, { pointer: 4096, capacity: 32 }],
-    ["failed pointer", 32, { pointer: 0, capacity: 32 }],
-    ["short capacity", 32, { pointer: 4096, capacity: 31 }],
-    ["negative capacity", 32, { pointer: 4096, capacity: -1 }],
-    ["fractional capacity", 32, { pointer: 4096, capacity: 32.5 }],
-    [
-      "unsafe capacity",
-      32,
-      { pointer: 4096, capacity: Number.MAX_SAFE_INTEGER + 1 },
-    ],
-    ["range beyond memory", 32, { pointer: 65_520, capacity: 32 }],
-  ])("rejects a %s reservation", (_name, minimum, reservation) => {
-    expect(() => reserveKernelScratchRegion(
-      memory(),
-      () => reservation,
-      minimum,
-      4,
-      "reserved scratch",
-    )).toThrow(KernelScratchError);
-  });
-});
-
-describe("checkedMemoryRange", () => {
-  it.each([4, 8] as const)(
-    "accepts the exact end of memory for wasm%d",
-    (pointerWidth) => {
-      const kernelMemory = memory();
-      expect(checkedMemoryRange(
-        kernelMemory,
-        65_504,
-        32,
-        pointerWidth,
-        "Rust-owned output",
-      )).toEqual({ pointer: 65_504, length: 32, end: 65_536 });
-    },
-  );
 
   it.each([
     ["null positive range", 0, 1],

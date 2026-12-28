@@ -732,12 +732,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     why: "Retires only the exact PID/TID and opaque entropy cursor token during channel teardown. It accesses no guest memory or kernel scratch and is safe after image retirement.",
   },
   {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#finishOwnedResourceMapping::kernel-export-direct-use::finish( channel.pid, this.guestTidForChannel(channel), token, transaction, 0, )",
-    disposition: "kernel-control",
-    count: 1,
-    why: "This exact optional export takes PID, TID, opaque resource token, u64 transaction and errno, then returns i32 status. These five scalars finish the already-reserved mapping; none is a kernel-memory pointer, borrowed byte range or scratch allocator authority. Actual normal kernel export signature is (i32,i32,i32,i64,i32)->i32.",
-  },
-  {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#applySyscallTraceSwitch::kernel-export-direct-use::set(wanted ? 1 : 0)",
     disposition: "kernel-control",
     count: 1,
@@ -877,9 +871,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#injectIncomingVirtualTcpConnection::kernel-export-direct-use::( this.#kernelInstanceForEntry(entry).exports.kernel_inject_connection as ( pid: number, listenerFd: number, a: number, b: number, c: number, d: number, port: number, local: number, ) => number )( target.pid, target.fd, remoteAddr[0], remoteAddr[1], remoteAddr[2], remoteAddr[3], remotePort, ((localAddr[0] << 24) | (localAddr[1] << 16) | (localAddr[2] << 8) | localAddr[3]) >>> 0, )",
   ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#kernelThreadHasDeliverable::kernel-export-direct-use::threadHasDeliverable(pid, tid)",
-  ),
   // Scalar in, scalar out: installs a host stdin pipe for pid and returns
   // the pipe index or a negative errno. No kernel memory crosses the call.
   reviewedScalarKernelExportCall(
@@ -919,9 +910,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#notifyThreadExitWithinKernelEntry::kernel-export-direct-use::threadExit(pid, tid, threadRan ? 1 : 0)",
   ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#pickKernelSignalTargetTid::kernel-export-direct-use::pickSignalTarget(pid, signum)",
-  ),
   // A pid and the guest-memory offset of its main channel in, a status out:
   // the address is guest memory the kernel reads later through
   // host_proc_read_bytes, never a kernel-memory pointer.
@@ -941,13 +929,7 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#prepareTcpListenerRegistration::kernel-export-direct-use::getAcceptWake?.(pid, fd)",
   ),
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#releaseBlockingRetrySnapshot::kernel-export-direct-use::release( channel.pid, this.guestTidForChannel(channel), snapshot.retryToken, )",
-  ),
-  reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#reconcilePcmTransport::kernel-export-direct-use::reconcile()",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#rememberBlockingRetrySnapshot::kernel-export-direct-use::tokenForRetry( channel.pid, this.guestTidForChannel(channel), snapshot.syscallNr, )",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#removeFromKernelProcessTableWithinKernelEntry::kernel-export-direct-use::removeProcess(pid)",
@@ -978,9 +960,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#resolveExecListenerFdWithinKernelEntry::kernel-export-direct-use::getAcceptWake(pid, oldFd)",
-  ),
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#retireBlockingRetryCaptureAfterExitedProcess::kernel-export-direct-use::getState(channel.pid)",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#setCredentialsWithinKernelEntry::kernel-export-direct-use::direct(pid, uid, gid)",
@@ -1393,7 +1372,6 @@ const auditAllowances: AuditAllowance[] = [
     "host/src/kernel-scratch.ts::checkedRangeEnd::kernel-memory-escape::Number.isSafeInteger(limit)",
     "host/src/kernel-scratch.ts::OwnedKernelScratchRegion.allocate::kernel-pointer-export-bypass::snapshotKernelScratchExports( kernelInstance, memory, label, allocator, allocatorInstance, )",
     "host/src/kernel-scratch.ts::OwnedKernelScratchRegion.constructor::kernel-pointer-export-bypass::this.#kernelExports = kernelExports",
-    "host/src/kernel-scratch.ts::OwnedKernelScratchRegion.reserve::kernel-pointer-export-bypass::snapshotKernelScratchExports(kernelInstance, memory, label)",
     "host/src/kernel-scratch.ts::OwnedKernelScratchRegion.withLease::kernel-buffer-return::return this.#memory.buffer;",
     "host/src/kernel-scratch.ts::snapshotKernelScratchExports::kernel-pointer-export-bypass::return Object.freeze(snapshot);",
     "host/src/kernel-scratch.ts::snapshotKernelScratchExports::kernel-pointer-export-bypass::snapshot[name] = Object.freeze({ call: binding.call as KernelScratchExportFunction, argumentCount: binding.argumentCount, instance, })",
@@ -2569,16 +2547,6 @@ const auditAllowances: AuditAllowance[] = [
     why: "This frozen allocation-ownership record stays reachable only through the module-private WeakMap and is compared against the exact gated generation before any test region is accepted.",
   },
   {
-    key: "host/src/kernel-scratch.ts::OwnedKernelScratchRegion.reserve::kernel-memory-escape::ownedKernelScratchRegionOwnerships.set(region, Object.freeze({ memory, pointerWidth, instance: kernelInstance ?? null, }))",
-    disposition: "scratch-core",
-    why: "A single-use reservation records its exact Rust-owned memory and gated generation in the same module-private ownership table before the region is returned.",
-  },
-  {
-    key: "host/src/kernel-scratch.ts::OwnedKernelScratchRegion.reserve::kernel-memory-escape::Object.freeze({ memory, pointerWidth, instance: kernelInstance ?? null, })",
-    disposition: "scratch-core",
-    why: "This frozen reservation-ownership record is private metadata, not a caller-visible Memory escape; revocation and validation remain bound to the matching token generation.",
-  },
-  {
     key: 'host/src/group-memory-transport.ts::GroupMemoryTransport.constructor::scratch-address-contract::scratch',
     disposition: 'scratch-core', count: 1,
     why: 'This exact constructor argument goes only to validateKernelScratchRegionOwnership before the validated projection enters the private bridge slot. The validator checks the allocator-owned WeakMap identity, actual Memory and matching gated kernel generation; it creates no lease or pointer from the structural input.',
@@ -2622,35 +2590,6 @@ const auditAllowances: AuditAllowance[] = [
     key: 'host/src/kernel-worker.ts::CentralizedKernelWorker.init::scratch-region-factory-call::allocateKernelScratchRegion( this.#kernelMemory!, allocScratch, 65536, this.#kernelPointerWidth, "kernel TCP scratch", this.#kernelInstance!, instance, )',
     disposition: "scratch-core",
     why: "The TCP region invokes allocation through the revocable init scope but binds its reviewed fixed capacity to the same generation's persistent private memory and gate owner before network callbacks can use it.",
-  },
-  {
-    key: 'host/src/kernel-worker.ts::CentralizedKernelWorker.#beginLargeTransferScratch::scratch-region-factory-call::reserveKernelScratchRegion( this.#kernelMemory!, () => ({ pointer: pointer(rawToken), capacity: capacity(rawToken), }), minimumCapacity, this.#kernelPointerWidth, "kernel reserved I/O transfer scratch", // The region factory binds allocator ownership to the persistent // gated façade. `entry` proves this reservation belongs to that exact // generation; scoped façades are deliberately non-transferable. this.#kernelInstance!, )',
-    disposition: "scratch-core",
-    why: "The large-I/O region binds a live Rust token's pointer and capacity to the persistent gated façade; the lexical entry proves that exact generation while the single lease is active.",
-  },
-  {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#beginLargeTransferScratch::scratch-reservation-call::begin(this.toKernelPtr(minimumCapacity))",
-    disposition: "scratch-core",
-    count: 1,
-    why: "This begins one exclusive Rust-owned I/O reservation only after the complete transfer footprint has been checked and losslessly converted to the kernel pointer width.",
-  },
-  {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#beginLargeTransferScratch::scratch-reservation-call::capacity(rawToken)",
-    disposition: "scratch-core",
-    count: 1,
-    why: "The capacity query is consumed only while the exact I/O token is live and the returned allocation capacity is rechecked against the requested complete footprint.",
-  },
-  {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#beginLargeTransferScratch::scratch-reservation-call::pointer(rawToken)",
-    disposition: "scratch-core",
-    count: 1,
-    why: "The pointer query feeds only the capacity-bearing single-use region factory while the matching Rust-owned I/O token remains live.",
-  },
-  {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#cancelLargeTransferScratch::scratch-reservation-call::cancel(token)",
-    disposition: "scratch-core",
-    count: 1,
-    why: "This settlement consumes exactly one unfinished I/O token after its lease is revoked, preventing later operations from reusing bytes under stale host authority.",
   },
   {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.init::kernel-pointer-export-bypass::abiVersionFn()",

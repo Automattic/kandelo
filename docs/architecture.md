@@ -173,9 +173,8 @@ kernel_hold_if_stopped(pid, tid) → wait_generation | 0
 kernel_launch_spawn(pid, caller_tid, path_addr, path_len, blob_addr, blob_len, pid_out_addr) → wait_generation | -errno
 kernel_program_report(facts_ptr, facts_len, out_ptr, out_len) → effect_bytes | -errno
 kernel_remove_process(pid) → 0
-kernel_handle_channel(channel_offset, channel_capacity, pid, retry_token) → result
-kernel_blocking_retry_token(pid, tid, syscall_nr) → opaque_token | -errno
-kernel_blocking_retry_release(pid, tid, opaque_token) → 0 | -errno
+kernel_handle_guest_call(channel_offset, channel_capacity, pid) → result
+kernel_handle_channel(channel_offset, channel_capacity, pid) → result
 kernel_launch_first(pid, path_ptr, path_len) → request_token | -errno
 kernel_launch_exec(pid, caller_tid, dirfd, path_addr, argv_addr, envp_addr, flags) → wait_generation | -errno
 kernel_exec_request_read(pid, request_token, kind, index, buf, capacity) → entry_bytes | -errno
@@ -195,12 +194,7 @@ kernel_thread_create(pid, caller_tid, channel, out_ptr, out_len) → 0 | -errno
 kernel_thread_launch_failed(pid, tid) → 0 | -errno
 kernel_give_back_thread_slot(pid, slot, surely) → 0 | -errno
 kernel_alloc_scratch(size) → kernel_owned_pointer | 0
-kernel_transfer_scratch_begin(minimum_capacity) → reservation_token | -errno
-kernel_transfer_scratch_pointer(reservation_token) → kernel_owned_pointer | 0
-kernel_transfer_scratch_capacity(reservation_token) → reservation_capacity | 0
-kernel_transfer_scratch_cancel(reservation_token) → 0 | -errno
-kernel_transfer_io_execute(pid, tid, reservation_token, len, syscall, fd, offset, retry_token) → bytes | -errno
-kernel_transfer_channel_execute(pid, tid, reservation_token, retry_token) → 0 | -errno
+
 kernel_handle_guest_call(scratch_ptr, capacity, pid) → result (arguments as the program passed them; a call that has to wait is parked)
 kernel_entropy_read_step(pid, tid, token, interrupted) → bytes | -errno | ENTROPY_READ_PENDING
 kernel_entropy_read_cancel(pid, tid, token) → 0
@@ -289,20 +283,15 @@ pending state. The quota is not a device read limit, and 1 MiB has no special
 read semantics. The existing seeded image-build source still supplies build
 kernels; aligned windows preserve its block consumption.
 
-Every call that transfers data (`read` to `recvmsg`, the positioned and vector
-forms, and `getrandom`), `accept`, `connect`, the copies between descriptors and
-the message queue and semaphore calls use `kernel_handle_guest_call`
-(`host_abi::GUEST_CALLS`), with the arguments in the fixed header as the program
-passed them. Rust reads them, gathers write bytes once into an admitted
-`IoBuffer`, and keeps the whole call when it has to wait ([Blocking Syscalls and Retry](#blocking-syscalls-and-retry)). The host
-copies nothing and keeps nothing of the request. The entropy continuation token
-returns with the call's result, with no preliminary host probe. Host
-continuation lookups run only for an already-active request.
-Existing widened-channel reservations for
-other syscalls are unchanged. Large scalar payload admission refusal is
-`ENOMEM`; no memory
-ceiling is raised. Freeing scratch permits heap reuse but cannot shrink Wasm
-linear memory.
+The host passes every call on as the program made it
+(`kernel_handle_guest_call`), with the six argument words in the fixed header.
+Rust reads the arguments from the program, once
+(`runtime_core::guest_request`), and writes the results there. It keeps the
+whole call when it has to wait ([Blocking Syscalls and Retry](#blocking-syscalls-and-retry)).
+The host copies nothing and keeps nothing of the request. It takes part itself
+only in calls that run programs and threads and in calls about mappings. Large
+buffers are not copied as a whole; a refused admission is `ENOMEM`, and no
+memory ceiling is raised.
 
 `host_proc_read_bytes` / `host_proc_write_bytes` take a 64-bit guest address,
 so a wasm64 process's pointer above 4 GiB reaches the kernel intact. They are
@@ -319,12 +308,12 @@ import would stall all of them.
 The host runtime instantiates the kernel and guest modules, manages engine
 resources, transports requests and results, and provides platform I/O. Rust
 owns guest state and portable runtime decisions. Existing TypeScript paths
-for syscall marshalling, blocking retry, and fork sequencing are migration
-work. Keep the kernel-host protocol usable by native Wasm engines.
+for shared mappings and network bridges are migration work. Keep the
+kernel-host protocol usable by native Wasm engines.
 
 The JavaScript host has two main classes:
 
-**`CentralizedKernelWorker`** (`kernel-worker.ts`): The primary runtime. Creates the kernel Wasm instance, manages process registration, listens for syscall channel activity via `Atomics.waitAsync`, and dispatches to the kernel's `kernel_handle_channel` export. **Must be instantiated in a dedicated worker thread**, not on the main thread.
+**`CentralizedKernelWorker`** (`kernel-worker.ts`): The primary runtime. Creates the kernel Wasm instance, manages process registration, listens for syscall channel activity via `Atomics.waitAsync`, and dispatches to the kernel's `kernel_handle_guest_call` export. **Must be instantiated in a dedicated worker thread**, not on the main thread.
 
 **`WasmPosixKernel`** (`kernel.ts`): Lower-level kernel wrapper that instantiates the Wasm module and provides the host import functions.
 
@@ -332,7 +321,7 @@ Key host components:
 
 | Component | File | Purpose |
 |-----------|------|---------|
-| CentralizedKernelWorker | `kernel-worker.ts` | Manages the kernel instance and process channels. Still handles some legacy syscall marshalling and blocking retries |
+| CentralizedKernelWorker | `kernel-worker.ts` | Manages the kernel instance and process channels |
 | HostDirectories | `vfs/host-directories.ts` | Native directories the kernel mounts, one entry of an open directory at a time. Node only |
 | NodePlatformIO | `vfs/host-directories.ts` | The Node host's whole file system as `/`, for a machine started without a root image: a `HostDirectories` with one mount |
 | Image transport | `vfs/vfs-image-transport.ts`, `vfs/deferred-fetch.ts` | zstd decode of the boot image; host fetch of deferred files the image names |
@@ -497,29 +486,11 @@ final stage, Rust call, and output snapshot happen in one lease without an
 only those detached writes; `completeChannel` never rereads reusable scratch
 after the lease has ended.
 
-A call that the host still retries must preserve more than the copied bytes. The
-host freezes an immutable request snapshot, while Rust pins any exact resource selected by the
-first attempt and exposes an opaque positive retry token. That token is bound
-to the process, task, and normalized operation; it is not an fd, queue id,
-pointer, or allocation address. Reentry reconstructs scratch only from the
-snapshot and activates the pinned target instead of rereading the live mailbox
-or resolving a numeric descriptor that may have been closed and reused.
-
-Normal completion, cancellation, and exact channel retirement consume a
-positive token before deleting the matching host snapshot. Exec, thread exit,
-process exit, and forced removal consume their Rust-owned bindings before the
-corresponding task or image state disappears. A zero token is an explicit
-host-only disposition, not a missing binding. This ordering prevents both
-leaked kernel references and a later operation observing scratch bytes or a
-descriptor identity from the wrong request.
-
 The generated channel `request_flags` word records whether the call entered
 through libc's cancellation-point path and whether that point may currently be
-woken. The host captures and clears those bits with the initial mailbox
-snapshot and carries them through the asynchronous wait. Cancellation or exact
-channel retirement settles that frozen request before the mailbox and its
-scratch allocation can be reused; neither path infers authority later from a
-replacement channel.
+woken. The host captures and clears those bits when it takes the request, and
+keeps them until the call ends; it never infers them later from a replacement
+channel.
 
 The Rust channel dispatcher carries the same ownership boundary numerically as
 `ChannelScratchRegion { start, capacity }`. The host passes the complete
@@ -532,42 +503,21 @@ extent is instead canonicalized to a non-null, allocator-owned empty range, so
 an arbitrary process-space address never crosses into the kernel merely
 because its byte count is zero.
 
-Before laying out any descriptor, the host captures every `Deref`-derived
-`u32` length, such as a `socklen_t`, from the validated caller range. The same
-captured value sizes the destination and stages the length record, independent
-of generated descriptor order. A non-null outer buffer with no length pointer
-fails before dispatch. Rust then validates descriptor order, eight-byte
-alignment, non-overlap, and every complete subrange against the same channel
-allocation. Bespoke vector, message, polling, System V IPC, message-queue, and
-other manual wire layouts have corresponding Rust validators rather than a
-raw channel-pointer escape.
+`runtime_core::guest_request` applies the descriptors to a call. It reads every
+`Deref`-derived `u32` length, such as a `socklen_t`, first and once, whatever the
+order of the descriptors; the same value sizes the copy and is what the call
+sees. Every copy starts on eight bytes, so a handler may read it as the
+structure it is. A buffer that the program made larger than a result can be is
+taken to be as large as the largest result.
 
-The generic aligned wire does not carry a second unpadded suballocation
-capacity for each descriptor. Rust therefore recomputes a dynamic range from
-the staged length and cannot independently distinguish a hypothetical
-post-staging length change that remains within the same eight-byte alignment
-bucket. The host's pre-captured value is the exact-capacity authority, and the
-stage, Rust call, and output snapshot occur in one non-reentrant synchronous
-lease, so repository runtime code has no interval in which to make that
-change. A stronger independent cross-check would require an additional ABI
-capacity field or a wire layout without alignment slack; the existing Rust
-proof should not be described as reconstructing information the wire does not
-encode.
+The arguments of `ioctl` and `prctl` depend on what they ask for, so the reader
+decides from the request: an ioctl's from its contract
+(`shared::ioctl_contract`), and a thread name for `PR_SET_NAME` and
+`PR_GET_NAME`. Every other `prctl` option keeps the low 32 bits of its number.
 
-`prctl` is kept out of generic pointer metadata because its second argument is
-option-sensitive. `PR_SET_NAME` and `PR_GET_NAME` stage one required, exact
-16-byte buffer; every other supported option preserves the low 32-bit scalar
-value and stages no scratch pointer. The two option numbers, name-buffer size,
-fixed Fcntl lock-record size, and fixed signal-mask size live in shared Rust
-ABI modules and are generated into the TypeScript host, so the bespoke
-validators cannot drift by repeating protocol literals.
-
-A C-string argument is accepted only when its pointer is inside the exact
-channel data allocation and a NUL terminator occurs before the allocation
-ends. This allocation bound is not a substitute for a syscall's semantic
-limit: pathname consumers still apply the generated `PATH_MAX`, while generic
-C-string consumers may validly use more than `PATH_MAX` when the complete
-string fits channel scratch.
+A string argument is read up to its NUL, and never past the 256-byte block that
+holds it, because the program's memory may end there. One that is too long gets
+the error its descriptor names, `ENAMETOOLONG` for a path.
 
 Vector-message syscalls cross a width boundary. Musl's native `iovec`,
 `msghdr`, and `cmsghdr` layouts differ between wasm32 and wasm64, so their
@@ -1252,7 +1202,7 @@ before it) traps as soon as it observes the value and never returns to the
 program.
 
 A blocked syscall is not a status value either: the kernel answers it with
-`EAGAIN` and the host parks the channel (see "Blocking Syscalls and Retry").
+`PARKED_ERRNO` and answers the call later (see "Blocking Syscalls and Retry").
 
 ### Syscall Flow
 
@@ -1268,9 +1218,8 @@ Process Worker                          Kernel Worker (host)
    ─── blocks ───                      5. Atomics.waitAsync detects change
                                         6. Read channel: syscall + args;
                                            capture and clear request_flags
-                                        7. Call kernel_handle_channel(offset,
-                                                                      capacity, pid,
-                                                                      retry_token=0)
+                                        7. Call kernel_handle_guest_call(offset,
+                                                                         capacity, pid)
                                            (kernel_handle_channel_record(offset,
                                            capacity, pid) for a request with
                                            REQUEST_FLAG_OPAQUE_RECORD)
@@ -1316,8 +1265,8 @@ loss and a reentrant host-to-Wasm callback.
 
 ### Opaque syscall records
 
-The host does not interpret a syscall's pointer arguments. For every
-non-blocking syscall, the guest's own libc glue (`libc/glue/channel_syscall.c`)
+Programs of ABI 56 pass some calls in another form. For most
+non-blocking syscalls, the guest's own libc glue (`libc/glue/channel_syscall.c`)
 marshals the call into one bounded, self-describing record at the start of the
 data buffer and sets `REQUEST_FLAG_OPAQUE_RECORD`. The record format is defined
 once, in `crates/shared/src/channel_record.rs` (record ABI v1): a fixed header
@@ -1339,27 +1288,19 @@ event array, `select`/`pselect6`) are marshalled by small hand-written cases
 in the same file.
 
 The host hands a flagged request to `kernel_handle_channel_record` instead of
-`kernel_handle_channel`. Both run `handle_owned_channel_allocation`; the entry
-point tells it which transport the guest chose, and only the record transport
-decodes a record, with the bounds-checked decoder in
+`kernel_handle_guest_call`. The kernel decodes the record with the
+bounds-checked decoder in
 `crates/runtime-core/src/channel_record_decode.rs`. It lays each span back
 into the scratch layout the existing validators accept, dispatches, and copies
 out/in-out spans back to the caller's addresses. Nothing falls back to
 guessing: a missing record, a record that does not decode, a record whose
 syscall number differs from the header's, and a record for a host-raw syscall
-each complete the request with `EINVAL` without dispatching anything. The raw
-transport never looks for a record. Its data buffer holds whatever the host
-staged (a `write` payload, a path) or whatever an earlier request left in the
-reused kernel scratch, and either can begin with the record magic; deciding
-from those bytes would let ordinary user data choose which syscall runs.
+each complete the request with `EINVAL` without dispatching anything. Only the
+flag selects this form, never the bytes in the data buffer: ordinary user data
+could begin with the record magic.
 
-Two classes of call stay on the raw-argument path, and
-`crates/shared/src/host_raw_syscalls.rs` is the authoritative list:
-syscalls the host itself intercepts (fork, exec, thread creation, and similar
-lifecycle calls) and syscalls that can block and are retried by the host
-(`read`, `poll`, `sigsuspend`, `pause`, `getaddrinfo` while a backend's
-asynchronous DNS lookup is pending, ...), whose retry snapshot is built from
-the raw arguments.
+`crates/shared/src/host_raw_syscalls.rs` lists the calls that never come as a
+record: those the host takes part in, and those that can block.
 
 Some arguments cannot be described by a static size rule at all: a
 `struct msghdr` that leads to an iovec table and a CMSG chain, the
@@ -1385,14 +1326,13 @@ every other `RWF_*` bit is refused with `EOPNOTSUPP`).
 ### Blocking Syscalls and Retry
 
 Some syscalls, such as a read from an empty pipe, cannot complete immediately. The process worker remains blocked in
-`Atomics.wait` while the host parks and wakes its pending channel through
-`Atomics.waitAsync`.
+`Atomics.wait` until its channel has the answer. The kernel keeps the call and
+decides when it is over.
 
 The retry boundary also owns caught-signal delivery. Once Rust dequeues a
 caught signal into `CH_SIG`, that channel is the signal record's sole owner
 until libc runs the handler and clears it. If the syscall would otherwise
-remain blocked, the host captures and releases its exact retry authority, then
-completes the channel with `EINTR` before it can park again. Public nonblocking
+remain blocked, it completes with `EINTR`. Public nonblocking
 `EAGAIN` outcomes remain `EAGAIN`. When the handler returns, its
 `rt_sigreturn` reports the interrupted call, and the kernel decides whether
 `SA_RESTART` applies (`crates/runtime-core/src/syscall_restart.rs`, see
@@ -1412,12 +1352,11 @@ and browser hosts.
 
 A syscall can also end its own process. When a write raises `SIGPIPE` or
 `SIGXFSZ`, Rust applies the signal's default action before the syscall
-returns. That includes a blocked pipe write retried after the last reader
+returns. That includes a blocked pipe write that runs again after the last reader
 closed. The process is then already an `Exited` zombie when the host reads
 the result. Every host path that runs such a syscall checks for that signal
-death first and finishes the termination before it enters the kernel again:
-the generic channel path and its retry replay, vectored and large transfers,
-and `sendmsg`. `kernel_dequeue_signal` is defined only for live tasks and
+death first and finishes the termination before it enters the kernel again.
+`kernel_dequeue_signal` is defined only for live tasks and
 rejects an exited one with `ESRCH`, and the host treats that rejection as a
 fatal protocol failure. A path that skips the check therefore turns one
 process's `SIGPIPE` into the death of the whole kernel instance. A pending
@@ -1459,51 +1398,34 @@ deadlines, while catcher time is still charged to the interrupted call. The
 internal timestamp request defers caught-signal publication so a signal
 already pending at ppoll entry still interrupts ppoll itself.
 
-**A call on descriptors, message queues or semaphores waits in the kernel.**
-When it would block, the kernel keeps it (`runtime_core::blocked_call`): its arguments, copies of what
-they name as they were when the call started, and a pin on the open file
-description, so neither a peer thread nor a reused descriptor number changes
-it. It runs again when something it waits for changes: its pipe, its eventfd,
-its listener, its message queue or semaphore set (also when that is removed),
-or, for everything else that can become ready (datagrams, terminals, timers,
-signals, devices, files that are still being fetched), any such change. No
-timer looks again, with one exception: a connection to a network outside the
-machine tells the kernel nothing, so a call on one looks every 10 ms. A copy
-waits for both of its ends. A socket timeout is the wait's deadline, and so is
-the time given to `mq_timedreceive`; a `connect` that runs out of time leaves
-the connection to go on (`EINPROGRESS`). The calls of a stopped process are run
-when it goes on. The host learns the answer from
-`kernel_drain_wait_completions`; `kernel_direct_set_host_interest`, the last
-act of each of its kernel entries, says whether to drain soon.
+**Every call waits in the kernel.** When one would block, the kernel keeps it
+(`runtime_core::blocked_call`): its arguments, copies of what they name as they
+were when the call started, and a pin on the open file description, so neither a
+peer thread nor a reused descriptor number changes it. It runs again when
+something it waits for changes: its pipe, its eventfd, its listener, its message
+queue or semaphore set (also when that is removed), its FIFO's other side for an
+`open`, or, for everything else that can become ready (datagrams, terminals,
+timers, signals, devices, files that are still being fetched), any such change.
+A few calls look again every 10 ms because nobody tells the kernel what they
+wait for: those on connections to a network outside the machine, `getaddrinfo`,
+and blocking ioctls and closes of devices. A copy waits for both of its ends. A
+socket timeout is the wait's deadline, and so is the time given to
+`mq_timedreceive`; a `connect` that runs out of time leaves the connection to go
+on (`EINPROGRESS`). The calls of a stopped process are run when it goes on. The
+host learns the answer from `kernel_drain_wait_completions`;
+`kernel_direct_set_host_interest`, the last act of each of its kernel entries,
+says whether to drain soon.
 
-For a call that the host retries, the initial call uses token zero. Before returning
-`EAGAIN`, Rust pins any exact target required by that operation. The host
-detaches the complete request, queries the authoritative token, and either
-completes a nonblocking call or parks the immutable snapshot. A later wake
-rebuilds scratch from that snapshot and calls the kernel with the same token;
-it does not reread caller memory or follow a reused fd. Terminal completion or
-cancellation consumes the token before the host drops its snapshot.
-
-This mechanism is critical: asynchronous scheduling never owns a live scratch
-view, while Rust retains the resource identity and lifetime needed by the next
-synchronous entry.
+Calls about mappings are no exception: the kernel copies between shared
+memories itself, and a mapping waits for a file that is being fetched like a
+`read` does.
 
 Rust serializes readiness and lifecycle changes through one packed wake-event
 stream. `crates/shared::wakeup_event_wire` owns its five-byte record layout and
 every reason bit; generated bindings give the shared Node/browser host the
 same offsets and values. The host owns a complete copied batch before acting
 on any event, because process stop/continue handling can synchronously reenter
-kernel operations that reuse scratch. The same generated ABI surface owns the
-`poll` and `epoll` event bits and `fd_set` sizing used by host-side readiness
-marshalling, so the host does not restate those values.
-
-For pipe-readable and pipe-writable records, the host first retries `poll()`
-and `ppoll()` channels whose captured kernel pipe index matches the event,
-with or without a temporary signal mask. The broad fallback, which runs on
-the next worker turn, covers wait classes without an exact pipe identity,
-including `select()` and `pselect6()`. Host-originated pipe bridge
-notifications use the same target-before-fallback order in the shared
-Node.js/browser runtime.
+kernel operations that reuse scratch.
 
 No readiness wake is delayed because the waiter swapped its signal mask.
 POSIX requires `pselect()` and `ppoll()` to install the mask and wait as one
@@ -1512,38 +1434,16 @@ the call is blocked interrupts it with `EINTR`. It does not require a signal
 generated after a descriptor became ready to win over that descriptor: the
 call may return the ready descriptor and restore the caller's mask, and the
 signal then stays pending until the caller unblocks it. The kernel keeps the
-temporary mask installed for as long as the wait is parked, and generating a
-signal retries parked waits immediately, so no signal can be lost between the
-swap and the wait. The host used to hold masked waits back for 50 ms after
-each readiness event so that a peer's "write, then kill" would be observed as
-`EINTR`; that ordering is unspecified, and the delay cost an interactive shell
-waiting in a masked `pselect6()` up to 50 ms per keystroke.
+temporary mask installed for as long as the call waits, so no signal can be
+lost between the swap and the wait.
 
-Finite `poll()`/`ppoll()` and `select()`/`pselect6()` waits retain one absolute
-deadline from their first attempt. Targeted readiness events, broad wakeups,
-and safety retries use the remaining duration instead of restarting the
-caller's timeout. Except for descriptor-free `select()` used only as a sleep,
-expiry performs one zero-time kernel pass. That pass makes the final readiness
-decision, clears readiness outputs, and restores any temporary `ppoll()` or
-`pselect6()` signal mask. The host rebuilds the pass from its immutable request
-snapshot; it does not overwrite the caller's original timeout or arguments.
+`select` uses only the word-rounded `nfds` extent of each bitmap of the program,
+which may be larger than the public `fd_set` of 1024 bits. A failed check
+publishes no bitmap changes.
 
-Both select syscalls copy only the word-rounded `nfds` extent of each guest
-bitmap. The public libc `fd_set` stays at 1024 bits. Host-adapter version 8
-admits wider, eight-byte-aligned kernel slots, using the existing token-owned
-channel reservation when the full layout exceeds the fixed mailbox. A wide
-retry retains only the supplied bitmap bytes under the host's shared retry
-bitmap budget. Closing a descriptor leaves subsequent checks against the
-current descriptor table. A failed check publishes no bitmap changes.
-
-`F_SETLKW` uses the same parking mechanism with a narrower wake contract. A
-conflict returns the internal retry result, and the host parks only that lock
-request. Unlock, conversion, close, exit, and other Rust-side changes that may
-unblock a waiter publish an advisory-lock event through the kernel wake stream;
-the host only reschedules parked `F_SETLKW` channels and never reads lock state.
-A short retry timer remains a scheduling safety net. `ENOLCK` is a completed
-guest-visible failure, not a retry result. Native runtimes can consume the same
-generic wake event without implementing advisory-lock storage.
+`fcntl(F_SETLKW)` and `flock` wait in the kernel for the lock to change
+(`runtime_core::wait_retry`). `ENOLCK` is a completed failure, not a reason to
+wait.
 
 **Epoll parks in the kernel.** Rust pins the epoll description, keeps the
 monotonic deadline and optional mask, and writes events in the caller's memory.
@@ -5093,7 +4993,6 @@ byte-array and default compressed-image Node paths still materialize their
 decoded images; external native writers can race a file-backed boot unless the
 caller keeps the source quiescent.
 
-
 ## Networking
 
 IPv4 multicast can also cross local virtual links and remote Kandelo network
@@ -6275,7 +6174,6 @@ BO has no CPU bytes, and an ordinary process maps no BO (`EOPNOTSUPP`). PRIME fs
 
 The connector's first mode is flagged PREFERRED so KMSDRM's mode-selection loop picks it up. The kernel derives it (`preferred_mode_size` in `crates/runtime-core/src/dri/modes.rs`) from the display the embedder reports through the `kernel_kms_report_display` export (`setKmsDisplaySize`, fed by the pane's ResizeObserver): device pixels, or a reference grid with the image's maximum. The mode follows the reported dimensions, even-aligned and scaled uniformly into [640, 3840] × [480, 2160] (or the image's maximum) so it keeps the pane's aspect; an aspect the range cannot hold is clamped per axis without scaling, and the maximum always wins. So a mode-picking client (wlcompositor, SDL2 KMSDRM) fills the pane with no letterbox; without a reported size (Node hosts, headless) it stays the historical 1920×1080@60. The preferred mode is sampled per GETCONNECTOR call and clients generally cache it at startup; resizing the pane afterwards changes presentation rather than switching the guest mode. The kernel also advertises 17 standard 60 Hz modes from 640×480 through 3840×2160, deduplicating the preferred size. Only the derived first mode is preferred. Both hosts expose this same catalog through the existing DRM ioctl. A count query reports the full list length; an undersized modes buffer is left untouched so libdrm can retry. The guest can switch modes using ordinary SDL or libdrm APIs, and the browser fits the selected scanout with letterboxing. The connector-id parameter is plumbed through but v1 advertises a single connector. `libc/glue/libgbm_stub.c` implements a 2-BO scanout ring (lock_front_buffer / release_buffer / has_free_buffers / destroy) on top of the dumb-buffer surface so KMSDRM's swap chain has somewhere to hand off frames. The SDK's `libEGL.a` / `libGLESv2.a` are the Rust driver, which submits GLES work to the kgpu GPU worker ([Kernel GPU execution](#kernel-gpu-execution-kgpu)).
 
-
 The EGL and GLES libraries are the Rust driver. Its dma-buf EGLImages,
 window surfaces on GBM and Wayland, fences and syncs are described under
 [Kernel GPU execution](#kernel-gpu-execution-kgpu): see
@@ -6409,7 +6307,7 @@ stats buffer layout, and ABI 50 are unchanged.
 
 `MODE_PAGE_FLIP` latches the new framebuffer as the CRTC's scanout immediately (on a kgpu display machine a `Scanout` display record, as `MODE_SETCRTC` queues, carrying the CRTC's viewport: the mode's active area at its panning offset, and the plane offset ADDFB2 gave; the presenter shows exactly that region of the BO); the flip completes at the next vblank (described below), which retires a `DRM_EVENT_FLIP_COMPLETE` into the fd's event ring only when the caller passed `DRM_MODE_PAGE_FLIP_EVENT`. Until that tick the CRTC is busy (`EBUSY`) whichever file queued the flip. Two consequences: libdrm's `drmModePageFlip → poll → drmHandleEvent` loop runs at refresh rate rather than ioctl rate, and any host-side consumer of the current scanout (the vblank pump's WebGL2 scanout presenter or the legacy 2D canvas blit used by CPU-rendered demos) always reads the most recently flipped buffer, never a double-buffered client's back buffer. The immediate latch is race-free because a well-behaved client fully paints a bo before flipping to it and only reuses the old bo after the flip-complete event.
 
-The same tick drives `DRM_IOCTL_WAIT_VBLANK`. The kernel keeps a 64-bit vblank counter for the one CRTC, stamped with each vblank's `CLOCK_MONOTONIC` time, and follows `drm_wait_vblank_ioctl`: `RELATIVE`, `ABSOLUTE` and `NEXTONMISS` resolve a target once; a blocking wait returns `EAGAIN` onto the host's ordinary blocking-retry path, and the kernel keeps the resolved target per waiting task so the host's retries of the unchanged request continue the same wait; `_DRM_VBLANK_EVENT` queues a `DRM_EVENT_VBLANK` for the target vblank within the file's 4 KiB event space. When a tick queues an event or reaches a parked waiter's target, the kernel raises a wake record on which the host retries its parked callers. The counter runs only while the CRTC is lit (a mode set and connector DPMS On); turning it off sends queued vblank events and ends parked waits successfully, as `drm_crtc_vblank_off` does. Like Linux, the parked attempt leaves the request rewritten to its absolute target (`RELATIVE` cleared). When a handler signal ends the wait, the host's `EINTR` completion publishes that in/out argument (as it publishes every failed ioctl's argument), so libdrm's `drmWaitVBlank` retry, or an `SA_RESTART` resubmission, waits for the same vblank; the kernel forgets the task's record, so a later identical request is a new wait.
+The same tick drives `DRM_IOCTL_WAIT_VBLANK`. The kernel keeps a 64-bit vblank counter for the one CRTC, stamped with each vblank's `CLOCK_MONOTONIC` time, and follows `drm_wait_vblank_ioctl`: `RELATIVE`, `ABSOLUTE` and `NEXTONMISS` resolve a target once; a blocking wait stays in the kernel, which keeps the resolved target per waiting task; `_DRM_VBLANK_EVENT` queues a `DRM_EVENT_VBLANK` for the target vblank within the file's 4 KiB event space. When a tick queues an event or reaches a parked waiter's target, the kernel runs the waiting calls again. The counter runs only while the CRTC is lit (a mode set and connector DPMS On); turning it off sends queued vblank events and ends parked waits successfully, as `drm_crtc_vblank_off` does. Like Linux, the parked attempt leaves the request rewritten to its absolute target (`RELATIVE` cleared). When a handler signal ends the wait, that in/out argument is what the program finds (as with every failed ioctl), so libdrm's `drmWaitVBlank` retry, or an `SA_RESTART` resubmission, waits for the same vblank; the kernel forgets the task's record, so a later identical request is a new wait.
 
 **When a vblank happens** (`crates/gpu-executor/src/clock.rs`; `host/src/dri/vblank-frames.ts` finds the frames). Every mode the connector advertises refreshes at 60 Hz, and the display's `VblankClock` gives the kernel about 60 vblanks a second while the kernel needs them: the GPU worker runs it while the device is up, and the kernel keeps the rate itself while the device is down ([KMS display records and vblanks](#kms-display-records-and-vblanks)). In Chromium and Firefox the worker's `requestAnimationFrame` is the display: each vblank lands on a display frame and reaches the kernel with the frame's age, so the kernel stamps flip events, `WAIT_VBLANK` replies, vblank events and out-fences with the frame's time (its `CLOCK_MONOTONIC` minus that age, never before the previous vblank). Frames are decimated to the mode's cumulative 60 Hz schedule: a 60 Hz display gives a vblank on every frame, a 120 Hz display on every other frame, and other faster rates a mix of frame spacings averaging 60 Hz (100–120 Hz panels give every other frame, 110 Hz 55 Hz, since no two vblanks come closer than 0.6 periods); a display a little faster than 60 Hz skips a frame now and then (60.05 Hz about one in 1200) so the counter keeps the mode's rate; a display or browser delivering fewer frames (a low-power 30 Hz throttle, a 50 Hz panel) gives one vblank per frame it shows, because a frame the browser cannot show is not a vblank. When no frame arrives for 2.5 periods (a hidden page: browsers stop or throttle animation frames there) and on Node, which has no display, a timer gives vblanks at the mode's rate, stamped when it fires, until frames resume. WHY frames: a free-running `setInterval(1000 / 60)` ran every 16 ms in Chromium at a phase unrelated to the display's, so about one display frame in 24 got two vblanks and under load composed frames were replaced before they were shown; Firefox ran the same timer at 58–59 Hz on the labwc desktop (about 52 Hz in an idle worker). WHY a hidden page keeps 60 Hz: the guest turned the CRTC on and only the guest turns it off (`ACTIVE`/DPMS, which stops the counter); a page nobody looks at is a monitor nobody watches, which on Linux keeps scanning out at its mode's refresh, and slowing or stopping vblanks there would make vblank counts disagree with the advertised mode or stall clients waiting for flips. The advertised mode stays 60 Hz on a 120 Hz display: the mode list does not follow the measured display rate, because the rate can change while a compositor holds a mode and Kandelo reports no connector hotplug to make it re-probe. Per engine (checked with Playwright's Chromium 153, Firefox 155 and WebKit 26.6, headless): Chromium and Firefox call a dedicated worker's animation frames on the display's frames, without any `OffscreenCanvas`, with the page's frame timestamps; WebKit's worker animation frames come from a 15 ms timer (`WorkerAnimationController`) stamped with the callback time, not from the display (the HTML standard leaves a worker's frame cadence to the browser), so on WebKit (`isJavaScriptCoreUserAgent`) the clock keeps the timer: following those frames ran the counter at 63 Hz undecimated and, decimated to 60 Hz, gave more doubled display frames than the timer on the labwc desktop in Playwright WebKit (39 and 60 per window against 21 and 42). Display-aligned vblanks on WebKit would need the page's own animation frames relayed to the worker, which this does not do. A worker that cannot animate (the HTML standard has `requestAnimationFrame` throw `NotSupportedError` there) keeps the clock on the timer. While frames flow the clock's watchdog timer is re-armed at each frame and never fires, so the worker wakes once per display frame (twice per vblank on a 120 Hz display) rather than once per 16 ms timer tick.
 
@@ -7793,7 +7691,7 @@ guest truthfully and the device recovers by itself (slice 5 ruling G6).
   down are all deadlines of the kernel, which join process timers in
   `kernel_wait_next_timeout_ns`.
   While a restart is scheduled, a context create waits for it (`EAGAIN`,
-  which the host retries; a signal ends it with `EINTR`), as context
+  on which the call waits; a signal ends it with `EINTR`), as context
   creation waits out a recoverable Linux GPU reset; once the new executor
   serves it is created there. Only a device that stays down, or never had a
   renderer, answers `ENODEV`. WHY: wlroots makes its new renderer as soon as
@@ -11013,7 +10911,6 @@ original operation and the gate callback's exact scope and effect
 registrar. Notification callbacks and their captured state are created
 only on the active-watch path.
 
-
 ### Native desktop measurement endpoint
 
 `benchmarks/desktop-latency/` contains an external macOS owned-window
@@ -11053,7 +10950,6 @@ Sparse capture may therefore be uncertain without being incorrect.
 `completePresentationCoverage` remains false: capture gaps do not identify
 guest missed frames. These helpers have no production rendering imports.
 
-
 The moving-pixel controller fits CSS viewport coordinates from temporary
 markers rather than assuming browser toolbar offsets. It learns templates
 from foreground/background captures separately for each pose, then validates
@@ -11066,7 +10962,6 @@ controller with synthetic geometry/timestamps; it cannot establish native
 desktop latency. The native path remains driven by WindowServer samples,
 with no worker-acknowledgement substitute for a visible response.
 
-
 The cursor template rectangle is bounded at128×128 raster pixels, with at
 most256 sparse points. This accommodates calibrated CSS patches at display
 scale, including a near-unit fit that rounds63 CSS pixels to65 raster
@@ -11078,7 +10973,6 @@ samples per cohort establish the method, not the final workload matrix,
 tail distributions or total instrumentation overhead. See the
 [native cursor measurement record](measurements/2026-11-04-native-desktop-cursor-method.md).
 
-
 The opt-in desktop cursor method uses the same controller for real Foot and
 ScummVM cursors through ordinary browser input, with original event timestamps
 and separate KMS cursor pixels. ScummVM template qualification requires its
@@ -11088,7 +10982,6 @@ acquisition budgets and durations are separate from the native observer's
 deadline and display timestamps. Native capture additionally requires the
 owned window to fit fully on one display. Positive physical validation, total
 instrumentation overhead and the full desktop workload matrix remain open.
-
 
 The R757 selected-display attempt is refused before input on all six
 three-engine DOM/worker cohorts despite an unlocked preflight: the current
@@ -11101,7 +10994,6 @@ unknowns and refused inputs, and distinguish visible content from native
 layer attribution. No diagnostic marker may substitute for a real
 application response. These method requirements change neither production
 rendering nor the desktop ship bar.
-
 
 The complete-response control uses an explicit selected-display ROI policy.
 It retains owned PID/window/foreground/geometry checks and overlay metadata,
@@ -11139,11 +11031,10 @@ Storage inheritance does not grant execution in the parent's GL renderer.
 
 Owned mappings use a staged constructor. The kernel reserves a mapping
 plan, for which it grows the memory, without retiring a fixed-address
-predecessor. While holding the same serialized kernel entry, the host
-publishes what a fixed mapping replaces, asks the optional
-`kernel_owned_mapping_finish` export to commit or roll back, and constructs
-new host mapping state before publishing success. Re-reading a completed
-receipt cannot zero or re-prime a mapping that guest code has since used.
+predecessor, and commits it before it answers the call. Only a mapping of a
+memory group takes more than one turn; the group's driver commits it or rolls
+it back. Re-reading a completed receipt cannot zero or re-prime a mapping that
+guest code has since used.
 Read-only polls retain their original timeout budget and exact task
 identity; cancellation retires that wait rather than an unrelated request.
 
@@ -11166,7 +11057,6 @@ The ownership connection now has selected normally built target controls for
 descriptor reuse, replacement mappings and inherited BO/image storage on Node
 and all three browser engines. Full raw-client callback enforcement, the complete application/image
 rebuild and stage, memory, conformance and latency gates remain required.
-
 
 Private mapping actions13/14 additionally bind cleanup to a nonzero,
 monotonic Rust-owned mapping identity. Splitting/shrinking a mapping keeps
@@ -11239,7 +11129,6 @@ with no live operation can be unlinked. These are cold ownership operations;
 warmed selectors and unused graphics features acquire no added scans or native
 queries. Node/browser execution, coherent application builds, conformance and
 native-feel measurements remain separate acceptance requirements.
-
 
 ### Thread Worker startup and early process exit
 

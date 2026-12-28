@@ -1053,8 +1053,6 @@ function handlePipeWrite(msg: Extract<MainToKernelMessage, { type: "pipe_write" 
       msg.pipeIdx,
       msg.data,
     );
-    // Wake readers and pollers only after the gated write has completed.
-    kernelWorker.notifyPipeReadable(msg.pipeIdx);
     respond(msg.requestId, written);
   } catch (error) {
     respondError(msg.requestId, formatError(error));
@@ -1098,18 +1096,6 @@ function handleInjectConnection(
   } catch (error) {
     respondError(msg.requestId, formatError(error));
   }
-}
-
-function handleWakeBlockedReaders(
-  msg: Extract<MainToKernelMessage, { type: "wake_blocked_readers" }>,
-) {
-  kernelWorker.wakeBlockedReaders(msg.pipeIdx);
-}
-
-function handleWakeBlockedWriters(
-  msg: Extract<MainToKernelMessage, { type: "wake_blocked_writers" }>,
-) {
-  kernelWorker.wakeBlockedWriters(msg.pipeIdx);
 }
 
 function handleIsStdinConsumed(msg: Extract<MainToKernelMessage, { type: "is_stdin_consumed" }>) {
@@ -1467,8 +1453,6 @@ sw.onmessage = (e: MessageEvent) => {
     case "pipe_close_read": handlePipeCloseRead(msg); break;
     case "pipe_close_write": handlePipeCloseWrite(msg); break;
     case "pipe_is_write_open": handlePipeIsWriteOpen(msg); break;
-    case "wake_blocked_readers": handleWakeBlockedReaders(msg); break;
-    case "wake_blocked_writers": handleWakeBlockedWriters(msg); break;
     case "is_stdin_consumed": handleIsStdinConsumed(msg); break;
     case "signal_process": handleSignalProcess(msg); break;
     case "pick_listener_target": handlePickListenerTarget(msg); break;

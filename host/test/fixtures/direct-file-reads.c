@@ -8,7 +8,8 @@
  *
  *   check   contents, offsets, end of file, metadata, signals, changed files,
  *           directories
- *   lazy    a file the image names but does not hold
+ *   lazy    a file the image names but does not hold; lazy-private and
+ *           lazy-shared map it instead of reading it
  *   churn   reads by one thread while another writes enough to make a saved
  *           computer compact its journal several times
  *   warm    WARM_CALLS reads of cached pages and directories, for the
@@ -24,6 +25,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
@@ -334,6 +336,20 @@ static void lazy(void)
     CHECK(close(fd) == 0);
 }
 
+/* The first use of the file is a mapping of it, which has to wait for it. */
+static void lazy_mapped(int flags)
+{
+    static const char line[] = "a file fetched on first use\n";
+    int fd = open("/data/lazy", O_RDONLY);
+    struct stat st;
+    CHECK(fd >= 0 && fstat(fd, &st) == 0);
+    unsigned char *at = mmap(NULL, st.st_size, PROT_READ, flags, fd, 0);
+    CHECK(at != MAP_FAILED);
+    for (off_t i = 0; i < st.st_size; i++)
+        CHECK(at[i] == (unsigned char)line[i % (off_t)(sizeof line - 1)]);
+    CHECK(munmap(at, st.st_size) == 0 && close(fd) == 0);
+}
+
 static volatile int writing = 1;
 
 static void *read_while_writing(void *unused)
@@ -449,6 +465,8 @@ int main(int argc, char **argv)
     const char *mode = argc > 1 ? argv[1] : "check";
     if (strcmp(mode, "warm") == 0) warm();
     else if (strcmp(mode, "lazy") == 0) lazy();
+    else if (strcmp(mode, "lazy-private") == 0) lazy_mapped(MAP_PRIVATE);
+    else if (strcmp(mode, "lazy-shared") == 0) lazy_mapped(MAP_SHARED);
     else if (strcmp(mode, "churn") == 0) churn();
     else if (strcmp(mode, "bench") == 0) bench();
     else check();

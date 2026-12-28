@@ -2,7 +2,6 @@ import { compileSdkFixture } from "./support/compile-sdk-fixture";
 import { privateProgramBytes, type ProgramBytes } from "../src/program-bytes";
 import { groupMemoryLayout } from './support/group-memory-layout';
 import { processDataView } from "../src/process-memory-views";
-import type { ProcessMetadataEntry } from "../src/process-metadata-entry";
 import { readFileSync } from "node:fs";
 import { afterAll, describe, expect, it, vi } from "vitest";
 import {
@@ -33,10 +32,8 @@ import {
   CH_SIG_SI_CODE,
   CH_SIG_SIGNUM,
   CH_STATUS,
-  CH_TOTAL_SIZE,
   CH_SYSCALL,
   HOST_INTERCEPTED_SYSCALLS,
-  ABI_VERSION,
   PROCESS_STARTUP_MAX_ARGV_COUNT,
   PROCESS_STARTUP_MAX_ENVP_COUNT,
   IMAGE_REQUEST_EXEC_RETIRED,
@@ -416,25 +413,6 @@ describe("exec host-state transition", () => {
     expect(worker.processes.get(7).channels).toEqual(channels);
   });
 
-  it("drops a stale retry before consulting replacement process state", () => {
-    const oldMemory = new WebAssembly.Memory({ initial: 1 });
-    const newMemory = new WebAssembly.Memory({ initial: 1 });
-    const oldChannel = createChannel(7, oldMemory, 0);
-    const newChannel = createChannel(7, newMemory, 0);
-    const getProcessExitSignal = vi.fn(() => 11);
-    const handleSyscall = vi.fn();
-    const worker = createWorker({
-      processes: new Map([[7, { channels: [newChannel], memory: newMemory, source: newMemory }]]),
-      getProcessExitSignal,
-      handleSyscall,
-    });
-
-    worker.retrySyscall(oldChannel);
-
-    expect(getProcessExitSignal).not.toHaveBeenCalled();
-    expect(handleSyscall).not.toHaveBeenCalled();
-  });
-
   it("rejects an exec call on a busy gate without queuing it for later", async () => {
     const calls: Record<string, ReturnType<typeof vi.fn>> = {
       kernel_exec_request_read: vi.fn(() => -22),
@@ -529,39 +507,6 @@ describe("exec host-state transition", () => {
       expect(kernelHandleChannel).not.toHaveBeenCalled();
     } finally {
       waitAsync.mockRestore();
-    }
-  });
-
-  it("keeps replacement retry state when an old-generation timer fires", () => {
-    vi.useFakeTimers();
-    try {
-      const oldMemory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
-      const newMemory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
-      const oldChannel = createChannel(7, oldMemory, 0);
-      const newChannel = createChannel(7, newMemory, 0);
-      const kernelHandleChannel = vi.fn(() => 0);
-      const worker = createWorker({
-        processes: new Map([[7, { channels: [oldChannel], memory: oldMemory, source: oldMemory }]]),
-        kernelInstance: {
-          exports: { kernel_handle_channel: kernelHandleChannel },
-        },
-        profileData: null,
-      });
-
-      worker.handleBlockingRetry(oldChannel, 999, [0, 0, 0, 0, 0, 0]);
-      vi.advanceTimersByTime(5);
-
-      worker.processes.set(7, { channels: [newChannel], memory: newMemory, source: newMemory });
-      worker.handleBlockingRetry(newChannel, 999, [0, 0, 0, 0, 0, 0]);
-      expect(worker.pendingPollRetries.has(oldChannel)).toBe(true);
-      expect(worker.pendingPollRetries.has(newChannel)).toBe(true);
-
-      vi.advanceTimersByTime(5);
-      expect(worker.pendingPollRetries.has(oldChannel)).toBe(false);
-      expect(worker.pendingPollRetries.has(newChannel)).toBe(true);
-      expect(kernelHandleChannel).not.toHaveBeenCalled();
-    } finally {
-      vi.useRealTimers();
     }
   });
 
@@ -817,12 +762,6 @@ function createWorker(overrides: Record<string, unknown>, prepare?: (exports: Re
   return worker;
 }
 
-function workerScratchPointer(worker: CentralizedKernelWorker): number {
-  const pointer = workerScratchPointers.get(worker);
-  if (pointer === undefined) throw new Error("test worker has no scratch pointer");
-  return pointer;
-}
-
 function expectGateFailureCause(
   operation: () => void,
   expectedMessage: string,
@@ -902,15 +841,6 @@ function writeChannelSyscall(
   }
 }
 
-function readChannelStatus(
-  channel: ReturnType<typeof createChannel>,
-): number {
-  return new DataView(
-    channel.memory.buffer,
-    channel.channelOffset,
-  ).getUint32(CH_STATUS, true);
-}
-
 function readChannelCompletion(
   channel: ReturnType<typeof createChannel>,
 ): { status: number; returnValue: number; errno: number } {
@@ -923,24 +853,6 @@ function readChannelCompletion(
     returnValue: Number(view.getBigInt64(CH_RETURN, true)),
     errno: view.getUint32(CH_ERRNO, true),
   };
-}
-
-async function flushMicrotasks(turns = 16): Promise<void> {
-  for (let index = 0; index < turns; index++) {
-    await Promise.resolve();
-  }
-}
-
-async function flushMicrotasksUntil(
-  condition: () => boolean,
-  failureMessage: string,
-  turns = 32,
-): Promise<void> {
-  for (let index = 0; index < turns; index++) {
-    if (condition()) return;
-    await new Promise<void>((resolve) => setTimeout(resolve, 0));
-  }
-  if (!condition()) throw new Error(failureMessage);
 }
 
 function createChannel(pid: number, memory: WebAssembly.Memory, channelOffset: number): any {

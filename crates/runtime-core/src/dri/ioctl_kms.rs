@@ -1528,11 +1528,11 @@ pub(crate) fn handle_drm_wait_vblank(
     if !crate::dri::vblank_passed(seq, target) {
         if now_ns < deadline_ns {
             kms.vblank_waits.push(crate::ofd::VblankWait {
-                pid, tid, request_type: req_type, request_sequence: req_sequence,
+                // As the request reads from here on, when the kernel runs it
+                // again or the program makes it again after a signal.
+                pid, tid, request_type: out_type, request_sequence: target as u32,
                 target, deadline_ns, off_generation,
             });
-            // The request words are rewritten as Linux rewrites them, but
-            // the host discards a parked call's staged output.
             buf[4..8].copy_from_slice(&(target as u32).to_le_bytes());
             return Err(Errno::EAGAIN);
         }

@@ -159,7 +159,6 @@ function makeHarness(
     activeChannels: [channel],
     channelTids: new Map([[`${channel.pid}:${channel.channelOffset}`, channel.pid]]),
     currentHandlePid: 0,
-    pendingPollRetries: new Map(),
     pendingSelectRetries: new Map(),
     processes: new Map([[channel.pid, {
       pid: channel.pid,

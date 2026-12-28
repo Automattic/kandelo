@@ -283,16 +283,6 @@ export interface TerminateProcessMessage {
   status: number;
 }
 
-export interface WakeBlockedReadersMessage {
-  type: "wake_blocked_readers";
-  pipeIdx: number;
-}
-
-export interface WakeBlockedWritersMessage {
-  type: "wake_blocked_writers";
-  pipeIdx: number;
-}
-
 /** Send an HTTP request to a server running in the kernel and wait for the
  *  response. Reply arrives as a `response` message whose `result` is an
  *  {@link HttpResponse}, or with `error` set if no listener was found. */

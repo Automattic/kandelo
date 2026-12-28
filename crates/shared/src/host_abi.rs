@@ -318,53 +318,6 @@ pub const EXTENSION_REQUEST_DESCRIPTORS: &[SyscallArgDescriptor] = &[
     ),
 ];
 
-/// These requests park explicitly in the kernel. Retry-shaped errors are
-/// results to publish, including a failed try operation or timed signal poll.
-pub const KERNEL_FINAL_RETRY_RESULTS: &[u32] = &[
-    extra_syscalls::SYS_FUTEX,
-    extra_syscalls::SYS_RT_SIGTIMEDWAIT,
-    extra_syscalls::SYS_FLOCK,
-    Syscall::Fcntl as u32,
-    crate::extension_requests::PSYNC_V1,
-];
-
-/// The calls that `kernel_handle_guest_call` serves. A host hands it the six
-/// argument words as the program wrote them, and copies nothing.
-pub const GUEST_CALLS: &[u32] = &[
-    Syscall::Read as u32,
-    Syscall::Write as u32,
-    Syscall::Pread as u32,
-    Syscall::Pwrite as u32,
-    Syscall::Readv as u32,
-    Syscall::Writev as u32,
-    extra_syscalls::SYS_PREADV,
-    extra_syscalls::SYS_PWRITEV,
-    extra_syscalls::SYS_PREADV2,
-    extra_syscalls::SYS_PWRITEV2,
-    Syscall::Send as u32,
-    Syscall::Recv as u32,
-    Syscall::Sendto as u32,
-    Syscall::Recvfrom as u32,
-    Syscall::Sendmsg as u32,
-    Syscall::Recvmsg as u32,
-    Syscall::Accept as u32,
-    extra_syscalls::SYS_ACCEPT4,
-    Syscall::Connect as u32,
-    extra_syscalls::SYS_SENDFILE,
-    extra_syscalls::SYS_COPY_FILE_RANGE,
-    extra_syscalls::SYS_SPLICE,
-    extra_syscalls::SYS_MQ_TIMEDSEND,
-    extra_syscalls::SYS_MQ_TIMEDRECEIVE,
-    extra_syscalls::SYS_MSGSND,
-    extra_syscalls::SYS_MSGRCV,
-    extra_syscalls::SYS_SEMOP,
-    Syscall::Poll as u32,
-    extra_syscalls::SYS_PPOLL,
-    Syscall::Select as u32,
-    extra_syscalls::SYS_PSELECT6,
-    extra_syscalls::SYS_GETRANDOM,
-];
-
 /// The descriptor entry for a channel request: a base syscall first, then an
 /// extension request. The two number spaces are disjoint (checked in tests).
 pub fn request_arg_descriptor(number: u32) -> Option<&'static SyscallArgDescriptor> {

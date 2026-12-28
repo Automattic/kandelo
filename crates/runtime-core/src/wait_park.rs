@@ -571,8 +571,9 @@ impl Parks {
             Some(Resume::Retry(op)) if op.pins_descriptor() => {
                 self.released_retry_bindings.push((wakeup.pid, wakeup.tid, op.token()));
             }
-            // (A call has no direct sleeper.)
-            Some(Resume::Call(call)) if call.token > 0 => {
+            // (A call has no direct sleeper.) An open holds a place at its
+            // FIFO instead of a pin.
+            Some(Resume::Call(call)) if call.token > 0 || call.call.opens() => {
                 self.released_retry_bindings.push((wakeup.pid, wakeup.tid, call.token));
             }
             Some(Resume::Epoll(request)) => {

@@ -15,7 +15,6 @@ use wasm_posix_shared::abi::{
     HOST_ADAPTER_MANIFEST_MAGIC, HOST_ADAPTER_MANIFEST_SIZE, HOST_ADAPTER_VERSION,
     HostAdapterManifest, extended_syscalls::SYS_CLONE, host_intercepted::{SYS_EXECVE, SYS_EXECVEAT, SYS_FORK, SYS_SPAWN, SYS_VFORK},
 };
-use wasm_posix_shared::host_abi::GUEST_CALLS;
 use wasm_posix_shared::program_control::{Record, effect, fact};
 use wasm_posix_shared::{
     ABI_VERSION, Errno, channel::*, flags, fork_contract, fork_launch_contract, pcm, process_layout_contract, process_memory,
@@ -32,7 +31,7 @@ use crate::tasks::{Event, Held, Launch, Parked, Start, Tasks};
 use crate::user::{Kernel, User};
 use crate::{
     deferred, disk, forks, GUEST_THREAD_STACK, GUEST_WASM_STACK, Guest, GuestExit, KernelHost, LIMIT, PROGRAM_HANDLE,
-    Startup, TaskCpu, answer, check, i64_at, link_kernel, read, stage_ioctl, stage_raw_request, u32_at, u64_at,
+    Startup, TaskCpu, answer, check, i64_at, link_kernel, read, u32_at, u64_at,
     wasm_memory, write, write_answer,
 };
 
@@ -80,9 +79,6 @@ pub struct Machine {
     /// By the number the kernel gave each.
     launches: BTreeMap<u64, Prepared>,
     parked: usize,
-    /// Threads whose call needs a deferred file, with the token that names
-    /// what the call works on.
-    waiting: Vec<(u32, i64)>,
     /// Launches of programs that are in a deferred file.
     awaited: Vec<Record>,
     saved: bool,
@@ -181,7 +177,6 @@ impl Machine {
             main_channels: BTreeMap::new(),
             launches: BTreeMap::new(),
             parked: 0,
-            waiting: Vec::new(),
             awaited: Vec::new(),
             saved: startup.saved.is_some(),
             compact: startup.compact,
@@ -474,9 +469,6 @@ impl Machine {
         let deadline = Instant::now() + LIMIT;
         loop {
             if deferred::run(&mut self.store, &self.kernel, self.scratch)? {
-                for (tid, token) in core::mem::take(&mut self.waiting) {
-                    self.serve_call(tid, token)?;
-                }
                 for fact in core::mem::take(&mut self.awaited) {
                     let effects = self.control.tell(&mut self.store, fact)?;
                     self.perform(effects)?;
@@ -511,7 +503,7 @@ impl Machine {
             let alarm = self.store.data().deferred.alarm();
             let timeout = alarm.map_or(timeout, |due| timeout.min(due));
             match self.tasks.events().recv_timeout(timeout) {
-                Ok(Event::Request(tid)) => self.serve_call(tid, 0)?,
+                Ok(Event::Request(tid)) => self.serve_call(tid)?,
                 Ok(Event::Ended(tid, result)) => self.thread_ended(tid, result)?,
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => bail!("every guest thread is gone"),
@@ -555,14 +547,14 @@ impl Machine {
             let request = self.tasks.unpark(tid, u64_at(&completion, wait::GENERATION_OFFSET))?;
             if flags & wait::FLAG_CONTINUED != 0 {
                 match request.held.context("a thread went on that was not held")? {
-                    Held::Request => self.serve_call(tid, 0)?,
+                    Held::Request => self.serve_call(tid)?,
                     Held::Answer => self.let_go_after_wait(pid, tid)?,
                 }
                 continue;
             }
             let returned = i32::from_le_bytes(completion[wait::VALUE_OFFSET..][..4].try_into()?);
             let (memory, channel) = self.tasks.channel(tid)?;
-            answer(&memory, channel, returned, request.data.as_deref())?;
+            answer(&memory, channel, returned)?;
             self.let_go_after_wait(pid, tid)?;
         }
     }
@@ -584,17 +576,17 @@ impl Machine {
         self.store.data_mut().task_cpu.entry((pid, tid)).or_default()
     }
 
-    fn park(&mut self, pid: u32, tid: u32, generation: u64, data: Option<Vec<u8>>) -> Result<()> {
+    fn park(&mut self, pid: u32, tid: u32, generation: u64) -> Result<()> {
         self.parked += 1;
         self.cpu(pid, tid).leave_kernel(Instant::now());
-        self.tasks.park(tid, Parked { generation, data, held: None })
+        self.tasks.park(tid, Parked { generation, held: None })
     }
 
     /// Whether the thread may not go on now, because its process is stopped.
     fn hold(&mut self, pid: u32, tid: u32, at: Held) -> Result<bool> {
         let generation = self.call::<_, i64>("kernel_hold_if_stopped", (pid, tid))? as u64;
         if generation != 0 {
-            self.tasks.park(tid, Parked { generation, data: None, held: Some(at) })?;
+            self.tasks.park(tid, Parked { generation, held: Some(at) })?;
         }
         Ok(generation != 0)
     }
@@ -608,8 +600,7 @@ impl Machine {
         self.tasks.answer(tid)
     }
 
-    /// `token` is from the last try of the same call, or 0.
-    fn serve_call(&mut self, tid: u32, token: i64) -> Result<()> {
+    fn serve_call(&mut self, tid: u32) -> Result<()> {
         let pid = self.tasks.process(tid)?;
         if self.programs[&pid].over {
             return Ok(());
@@ -628,7 +619,7 @@ impl Machine {
             .with_context(|| format!("dispatch guest syscall {number}"))?;
         if number == SYS_CLONE {
             let returned = self.clone_thread(pid, tid, channel)?;
-            answer(&guest, channel, returned, None)?;
+            answer(&guest, channel, returned)?;
         } else if [SYS_SPAWN, SYS_EXECVE, SYS_EXECVEAT, SYS_FORK, SYS_VFORK].contains(&number) {
             let argument = |index: usize| u64_at(&request, ARGS_OFFSET + index * ARG_SIZE);
             let wait: i64 = if number == SYS_SPAWN {
@@ -651,11 +642,11 @@ impl Machine {
                 )?
             };
             if wait >= 0 {
-                self.park(pid, tid, wait as u64, None)?;
+                self.park(pid, tid, wait as u64)?;
                 return self.launch();
             }
-            answer(&guest, channel, wait as i32, None)?;
-        } else if !self.ordinary_call(pid, tid, &guest, channel, number, request, token)? {
+            answer(&guest, channel, wait as i32)?;
+        } else if !self.ordinary_call(pid, tid, &guest, channel, &request)? {
             return Ok(());
         }
         self.cpu(pid, tid).leave_kernel(Instant::now());
@@ -667,60 +658,27 @@ impl Machine {
 
     /// Returns false if the kernel keeps the call until it can finish it.
     fn ordinary_call(
-        &mut self, pid: u32, tid: u32, guest: &SharedMemory, channel: u64, number: u32, mut request: Vec<u8>,
-        mut token: i64,
+        &mut self, pid: u32, tid: u32, guest: &SharedMemory, channel: u64, request: &[u8],
     ) -> Result<bool> {
-        let as_passed = GUEST_CALLS.contains(&number);
-        let is_record = u32_at(&request, REQUEST_FLAGS_OFFSET) & REQUEST_FLAG_OPAQUE_RECORD != 0;
-        let mut argument = None;
-        if !is_record && !as_passed {
-            stage_raw_request(guest, self.scratch, number, &mut request)?;
-            argument = stage_ioctl(guest, self.scratch, number, &mut request)?;
-        }
-        write(&self.memory, self.scratch.into(), &request)?;
-        let length = MIN_CHANNEL_SIZE as u32;
-        let _: i32 = if is_record {
-            self.call("kernel_handle_channel_record", (self.scratch, length, pid))?
-        } else if as_passed {
-            self.call("kernel_handle_guest_call", (self.scratch, length, pid))?
-        } else {
-            self.call("kernel_handle_channel", (self.scratch, length, pid, token))?
-        };
+        let is_record = u32_at(request, REQUEST_FLAGS_OFFSET) & REQUEST_FLAG_OPAQUE_RECORD != 0;
+        write(&self.memory, self.scratch.into(), request)?;
+        let call = if is_record { "kernel_handle_channel_record" } else { "kernel_handle_guest_call" };
+        let _: i32 = self.call(call, (self.scratch, MIN_CHANNEL_SIZE as u32, pid))?;
         let result = read(&self.memory, self.scratch.into(), MIN_CHANNEL_SIZE)?;
         let mut value = i64_at(&result, RETURN_OFFSET);
         let mut errno = u32_at(&result, ERRNO_OFFSET);
-        let data = is_record.then(|| result[DATA_OFFSET..].to_vec());
-        if let Some((address, size)) = argument {
-            write(guest, address, &result[DATA_OFFSET..][..size])?;
-        }
         if errno == wait::PARKED_ERRNO {
-            self.park(pid, tid, value as u64, data)?;
+            self.park(pid, tid, value as u64)?;
             let (user, kernel) = self.user();
             user.act(kernel)?;
             return Ok(false);
-        }
-        if errno == Errno::EAGAIN as u32 && !as_passed {
-            if token == 0 {
-                token = self.call("kernel_blocking_retry_token", (pid, tid, number))?;
-            }
-            if !is_record && self.store.data().deferred.busy {
-                ensure!(token >= 0, "syscall {number} cannot be tried again: {token}");
-                self.cpu(pid, tid).leave_kernel(Instant::now());
-                self.waiting.push((tid, token));
-                return Ok(false);
-            }
-        }
-        // This runner retries a call only for a deferred file. Otherwise its
-        // caller gets the answer, so the kernel can drop what it kept.
-        if token > 0 {
-            self.checked("kernel_blocking_retry_release", (pid, tid, token))?;
         }
         // One that ended has given it up, and can be reaped by this.
         let runs = self.call::<_, i32>("kernel_get_process_exit_status", pid)? < 0;
         if runs && !self.exchange_shared_memory(pid)? {
             (value, errno) = (-1, Errno::EIO as u32);
         }
-        write_answer(guest, channel, value, errno, data.as_deref())?;
+        write_answer(guest, channel, value, errno, is_record.then_some(&result[DATA_OFFSET..]))?;
         Ok(true)
     }
 
@@ -749,7 +707,6 @@ impl Machine {
     /// A thread has left the guest.
     fn thread_ended(&mut self, tid: u32, result: Result<()>) -> Result<()> {
         let pid = self.tasks.process(tid)?;
-        self.waiting.retain(|(waiting, _)| *waiting != tid);
         if self.programs[&pid].over {
             // It was made to trap where it waited.
             if let Err(error) = result

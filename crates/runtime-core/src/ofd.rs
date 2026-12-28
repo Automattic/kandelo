@@ -581,13 +581,12 @@ pub struct PendingVblankEvent {
 
 /// One thread's blocking `DRM_IOCTL_WAIT_VBLANK` across host EAGAIN retries.
 ///
-/// WHY: the host re-runs a parked ioctl from the caller's unchanged request
-/// bytes, so a `_DRM_VBLANK_RELATIVE` request would otherwise be re-based on
-/// every retry and never complete. Linux resolves the target once (and
-/// writes it back as an absolute request); the kernel keeps that resolved
-/// target here, keyed by the waiting task and the exact request words, and
-/// drops it when the call completes, a handler signal interrupts the task,
-/// or the task makes a different request.
+/// WHY: Linux resolves the target of a `_DRM_VBLANK_RELATIVE` request once and
+/// writes it back as an absolute request, which the kernel then looks at each
+/// time. This keeps the whole 64-bit target and when the wait gives up, keyed
+/// by the waiting task and the rewritten request, and is dropped when the call
+/// completes, a handler signal interrupts the task, or the task makes a
+/// different request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VblankWait {
     pub pid: u32,

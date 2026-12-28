@@ -33,7 +33,7 @@ use tasks::Start;
 use wasm_posix_shared::{platform_limits, process_memory};
 
 use wasm_posix_shared::{
-    Errno, ProcessMemoryAccess, Syscall, WasmStat,
+    Errno, ProcessMemoryAccess, WasmStat,
     abi::{
         self,
         WPK_FORK_EXCEPTION_IMPORT_ACTIVATION,
@@ -43,7 +43,7 @@ use wasm_posix_shared::{
         extended_syscalls::SYS_CLONE,
     },
     channel::*,
-    clock, direct_entry, ioctl_contract,
+    clock, direct_entry,
     mode, syscall_submit,
 };
 use wasmtime::{
@@ -711,11 +711,11 @@ fn run(kernel_path: &Path, image: &[u8], guest_path: &Path, startup: Startup) ->
 }
 
 /// Put a call's result, or its negated errno, in the guest's channel.
-fn answer(memory: &SharedMemory, channel: u64, returned: i32, data: Option<&[u8]>) -> Result<()> {
+fn answer(memory: &SharedMemory, channel: u64, returned: i32) -> Result<()> {
     if returned < 0 {
-        write_answer(memory, channel, -1, returned.unsigned_abs(), data)
+        write_answer(memory, channel, -1, returned.unsigned_abs(), None)
     } else {
-        write_answer(memory, channel, i64::from(returned), 0, data)
+        write_answer(memory, channel, i64::from(returned), 0, None)
     }
 }
 
@@ -743,61 +743,6 @@ fn u64_at(bytes: &[u8], offset: usize) -> u64 {
 
 fn i64_at(bytes: &[u8], offset: usize) -> i64 {
     i64::from_le_bytes(bytes[offset..][..8].try_into().unwrap())
-}
-
-fn stage_raw_request(
-    memory: &SharedMemory,
-    scratch: u32,
-    number: u32,
-    request: &mut [u8],
-) -> Result<()> {
-    if number == Syscall::Open as u32 || number == Syscall::Openat as u32 {
-        let argument = usize::from(number == Syscall::Openat as u32);
-        let slot = ARGS_OFFSET + argument * ARG_SIZE;
-        let addr = i64_at(request, slot) as u64;
-        let len = memory
-            .data()
-            .len()
-            .saturating_sub(addr as usize)
-            .min(DATA_SIZE);
-        let bytes = read(memory, addr, len)?;
-        let end = bytes
-            .iter()
-            .position(|&byte| byte == 0)
-            .context("unterminated guest path")?;
-        request[DATA_OFFSET..=DATA_OFFSET + end].copy_from_slice(&bytes[..=end]);
-        let ptr = i64::from(scratch) + DATA_OFFSET as i64;
-        request[slot..slot + ARG_SIZE].copy_from_slice(&ptr.to_le_bytes());
-    }
-    Ok(())
-}
-
-/// Lend the kernel the argument of an ioctl. Returns where the guest's copy is,
-/// for the answer.
-fn stage_ioctl(
-    memory: &SharedMemory,
-    scratch: u32,
-    number: u32,
-    request: &mut [u8],
-) -> Result<Option<(u64, usize)>> {
-    use ioctl_contract::{IoctlArgKind, request_contract};
-    if number != Syscall::Ioctl as u32 {
-        return Ok(None);
-    }
-    let slot = |index: usize| ARGS_OFFSET + index * ARG_SIZE;
-    let Some(contract) = request_contract(i64_at(request, slot(1)) as u32)
-        .filter(|contract| contract.arg_kind == IoctlArgKind::Pointer)
-    else {
-        return Ok(None);
-    };
-    let size = contract.wasm32_size.context("an ioctl without a wasm32 layout")?;
-    let address = i64_at(request, slot(2)) as u64;
-    let bytes = read(memory, address, size as usize)?;
-    request[DATA_OFFSET..][..bytes.len()].copy_from_slice(&bytes);
-    let lent = i64::from(scratch) + DATA_OFFSET as i64;
-    request[slot(2)..][..ARG_SIZE].copy_from_slice(&lent.to_le_bytes());
-    request[slot(3)..][..ARG_SIZE].copy_from_slice(&i64::from(size).to_le_bytes());
-    Ok(Some((address, bytes.len())))
 }
 
 /// Everything a thread of the guest needs to run its program.

@@ -1946,41 +1946,6 @@ pub extern "C" fn kernel_alloc_scratch(size: u32) -> usize {
     ptr as usize
 }
 
-/// Begin one exclusive initialized reservation for a large I/O payload.
-///
-/// Returns a positive opaque token on success or a negated errno on failure.
-/// The host must query pointer and capacity while the token is Reserved, then
-/// either execute it once or cancel it.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_transfer_scratch_begin(minimum_capacity: usize) -> i64 {
-    match crate::transfer::begin_transfer_scratch(minimum_capacity) {
-        Ok(token) => token,
-        Err(error) => -(error as i64),
-    }
-}
-
-/// Pointer owned by exactly the Reserved large-I/O token, or zero otherwise.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_transfer_scratch_pointer(token: i64) -> usize {
-    crate::transfer::transfer_scratch_pointer(token).unwrap_or(0)
-}
-
-/// Initialized writable capacity owned by exactly the Reserved large-I/O
-/// token, or zero otherwise.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_transfer_scratch_capacity(token: i64) -> usize {
-    crate::transfer::transfer_scratch_capacity(token).unwrap_or(0)
-}
-
-/// Drop the allocation owned by exactly the Reserved or Ready token.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_transfer_scratch_cancel(token: i64) -> i32 {
-    match crate::transfer::cancel_transfer_scratch(token) {
-        Ok(()) => 0,
-        Err(error) => -(error as i32),
-    }
-}
-
 /// The next resolved bytes of `request` (see `host_resolve_resource`), in
 /// order; none say that the host's local work is done. The kernel stores them; checking hashes stored bytes separately, in
 /// the kernel's own background steps. Returns 0, or a negated errno when the
@@ -4017,50 +3982,6 @@ pub extern "C" fn kernel_reap_exited_child(parent_pid: u32, child_pid: u32) -> i
     reap_process_and_cleanup(child_pid)
 }
 
-/// Find a thread of `pid` that currently has `signum` unblocked. Returns
-/// a positive TID (the process PID for the main thread, allocated TIDs for
-/// worker threads), 0 if no thread accepts it, or -ESRCH if the process
-/// does not exist. The host uses this to choose which thread's channel to
-/// wake when delivering a shared signal.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_pick_signal_target_tid(pid: u32, signum: u32) -> i32 {
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    match table.get(pid) {
-        Some(proc) => {
-            if signum == 0 || signum >= 65 {
-                return 0;
-            }
-            proc.pick_thread_for_shared_signal(signum)
-                .map(|t| t as i32)
-                .unwrap_or(0)
-        }
-        None => -(Errno::ESRCH as i32),
-    }
-}
-
-/// Returns 1 iff thread `tid` of process `pid` has at least one deliverable
-/// signal right now (i.e. pending-for-tid with the thread's own blocked
-/// mask applied). Returns 0 otherwise, -ESRCH if the process does not
-/// exist. The host uses this after queuing a signal to decide whether a
-/// specific thread's channel should be woken from a blocking syscall.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_thread_has_deliverable(pid: u32, tid: u32) -> i32 {
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    match table.get(pid) {
-        Some(proc) => {
-            if !proc.is_live_explicit_tid(tid) {
-                return -(Errno::ESRCH as i32);
-            }
-            if proc.deliverable_for(tid) != 0 {
-                1
-            } else {
-                0
-            }
-        }
-        None => -(Errno::ESRCH as i32),
-    }
-}
-
 /// Generate one process-directed signal from a host-owned asynchronous event.
 ///
 /// WHY: alarm expiry and child lifecycle notification occur after the guest
@@ -4988,7 +4909,6 @@ fn handle_owned_channel_allocation(
     offset: usize,
     allocation_capacity: usize,
     pid: u32,
-    retry_token: i64,
     transport: ChannelTransport,
 ) -> i32 {
     use wasm_posix_shared::channel::*;
@@ -5104,7 +5024,7 @@ fn handle_owned_channel_allocation(
     // kernel memory terms. The JS layer sets pointer args as absolute
     // kernel-memory addresses, so we pass them through unchanged.
 
-    let outcome = dispatch_request::<false>(pid, syscall_nr, &args, scratch_region, retry_token);
+    let outcome = dispatch_request::<false>(pid, syscall_nr, &args, scratch_region, 0);
 
     // Write result back to channel
     let out = unsafe {
@@ -5137,7 +5057,6 @@ pub extern "C" fn kernel_handle_channel(
     scratch_ptr: usize,
     capacity: u32,
     pid: u32,
-    retry_token: i64,
 ) -> i32 {
     use wasm_posix_shared::channel::MIN_CHANNEL_SIZE;
 
@@ -5149,7 +5068,6 @@ pub extern "C" fn kernel_handle_channel(
         scratch_ptr,
         capacity as usize,
         pid,
-        retry_token,
         ChannelTransport::Raw,
     )
 }
@@ -5209,7 +5127,6 @@ pub extern "C" fn kernel_handle_channel_record(
         scratch_ptr,
         capacity as usize,
         pid,
-        0,
         ChannelTransport::Record,
     )
 }
@@ -5250,7 +5167,8 @@ pub extern "C" fn kernel_handle_channel_record_complete(
     if exit > 0 {
         return RECORD_COMPLETION_EXIT + exit;
     }
-    if deliver == 0 {
+    let errno = unsafe { ((scratch_ptr + channel::ERRNO_OFFSET) as *const u32).read_unaligned() };
+    if deliver == 0 || u32::from_le(errno) == wasm_posix_shared::wait_completion_wire::PARKED_ERRNO {
         return 0;
     }
     kernel_dequeue_signal(
@@ -8149,8 +8067,7 @@ pub extern "C" fn kernel_set_current_tid(pid: u32, tid: u32) -> i32 {
 /// opaque stable-target token. Zero means this syscall has no Rust target
 /// class and uses only a host-owned immutable request snapshot. A mapped
 /// operation with no binding fails instead of silently becoming host-only.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_blocking_retry_token(pid: u32, tid: u32, syscall_nr: u32) -> i64 {
+fn kernel_blocking_retry_token(pid: u32, tid: u32, syscall_nr: u32) -> i64 {
     let _gkl = GklGuard::acquire();
     let table = unsafe { &*PROCESS_TABLE.0.get() };
     if let Err(error) = table.validate_task(pid, tid) {
@@ -8166,9 +8083,9 @@ pub extern "C" fn kernel_blocking_retry_token(pid: u32, tid: u32, syscall_nr: u3
     }
 }
 
-/// Optional for legacy hosts; required when using the additive e7 MMAP.
-/// The host still owns the original entry lease. Sealing success before
-/// growth/zero/initial prime would expose an unconstructed mapping to guests.
+/// Finish a mapping of an owned resource that a call reserved. No host needs
+/// this: the kernel finishes a mapping before it answers. The export stays
+/// because program ABI 56 names it (`mmap_constructor` in its snapshot).
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_owned_mapping_finish(
     pid: u32,
@@ -8186,8 +8103,7 @@ pub extern "C" fn kernel_owned_mapping_finish(
 }
 
 /// Consume one exact blocked-retry target and its kernel-owned references.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_blocking_retry_release(pid: u32, tid: u32, token: i64) -> i32 {
+fn kernel_blocking_retry_release(pid: u32, tid: u32, token: i64) -> i32 {
     if token <= 0 {
         return -(Errno::EINVAL as i32);
     }
@@ -8565,81 +8481,6 @@ fn channel_pwrite(fd: i32, buf: &[u8], offset: i64) -> i32 {
     result
 }
 
-fn execute_transfer_io_for_task(
-    pid: u32,
-    tid: u32,
-    original_syscall: u32,
-    fd: i32,
-    offset: i64,
-    bytes: &mut [u8],
-    retry_token: i64,
-) -> Result<usize, Errno> {
-    use crate::transfer::TransferIoOperation;
-
-    let _gkl = GklGuard::acquire();
-    let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-    table.bind_current_tid(pid, tid)?;
-    let activation = (|| {
-        crate::blocked_retry::BlockingRetryOperation::from_syscall(original_syscall)?;
-        let proc = table.current_process().ok_or(Errno::ESRCH)?;
-        proc.blocked_retries
-            .begin_host_dispatch(pid, tid, original_syscall, retry_token)
-    })();
-    if let Err(error) = activation {
-        table.clear_current_tid_binding();
-        return Err(error);
-    }
-
-    // WHY: bind_current_tid installs the same exact-task context consumed by
-    // ordinary channel dispatch. write_operation_budget, directed signals,
-    // and SCM_RIGHTS cleanup must see the actual issuing TID, not ambient
-    // state from the preceding mailbox.
-    // A large `write()` reaches the same `sys_write` as the channel-sized one,
-    // so a refused AF_UNIX datagram owes the same machine-wide retry here.
-    // Buffer size must not change which peers a socket can reach.
-    let result = (|| {
-        let (proc, advisory_locks) = table
-            .current_process_and_advisory_locks()
-            .ok_or(Errno::ESRCH)?;
-        let mut host = WasmHostIO;
-        let mut result = match crate::transfer::io_operation_for_syscall(original_syscall) {
-            Ok(TransferIoOperation::Read) => syscalls::sys_read(proc, &mut host, fd, bytes),
-            Ok(TransferIoOperation::Write) => syscalls::sys_write(proc, &mut host, fd, bytes),
-            Ok(TransferIoOperation::Pread) => {
-                syscalls::sys_pread(proc, &mut host, fd, bytes, offset)
-            }
-            Ok(TransferIoOperation::Pwrite) => {
-                syscalls::sys_pwrite(proc, &mut host, fd, bytes, offset)
-            }
-            Err(error) => Err(error),
-        };
-        if result == Err(Errno::EAGAIN) {
-            if let Err(error) = syscalls::ensure_blocking_retry_ofd_binding(
-                proc,
-                advisory_locks,
-                &mut host,
-                tid,
-                original_syscall,
-                fd,
-                None,
-            ) {
-                result = Err(error);
-            }
-        }
-        proc.blocked_retries.clear_active();
-        proc.blocked_retries.clear_dispatch();
-        syscalls::drain_deferred_scm_rights_releases(advisory_locks, &mut host);
-        let _ = deliver_pending_signals_for_tid_with_locks(proc, advisory_locks, &mut host, tid);
-        result
-    })();
-    // All ordinary success and errno paths consume this one-shot task
-    // authority. A host-import exception traps the Wasm call before cleanup;
-    // the host must terminate that failed kernel instance, just as it must not
-    // reuse the transfer's irrecoverable Executing token.
-    table.clear_current_tid_binding();
-    result
-}
-
 /// Execute a bounded batch. i32::MIN means pending, not a guest errno.
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_entropy_read_step(pid: u32, tid: u32, token: i64, interrupted: u32) -> i32 {
@@ -8666,76 +8507,6 @@ pub extern "C" fn kernel_entropy_read_cancel(pid: u32, tid: u32, token: i64) -> 
     let table = unsafe { &mut *PROCESS_TABLE.0.get() };
     if let Some(proc) = table.get_mut(pid) { let _ = proc.entropy_reads.take(tid, token); }
     0
-}
-
-/// Execute one large scalar or vector I/O operation against a Reserved token.
-///
-/// Vector syscall numbers deliberately map to exactly one scalar kernel
-/// operation because the host has already flattened their iovecs into the
-/// reservation. The return is a non-negative byte count or negated errno.
-///
-/// WHY: this token-only call is a narrowly trusted host-adapter boundary. It
-/// carries no raw pointer; the active transfer-region lease remains the sole
-/// authority for the Rust-owned allocation.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_transfer_io_execute(
-    pid: u32,
-    tid: u32,
-    token: i64,
-    length: usize,
-    original_syscall: u32,
-    fd: i32,
-    offset: i64,
-    retry_token: i64,
-) -> i32 {
-    match crate::transfer::execute_transfer_with(token, length, |bytes| {
-        execute_transfer_io_for_task(pid, tid, original_syscall, fd, offset, bytes, retry_token)
-    }) {
-        Ok(length) => length as i32,
-        Err(error) => -(error as i32),
-    }
-}
-
-/// Execute one complete widened channel in a token-owned Rust allocation.
-///
-/// The export accepts no pointer or host-supplied capacity. Reserved →
-/// Executing atomically yields the Vec's own initialized base and length, and
-/// the transfer mutex is released before task binding, syscall dispatch, or
-/// any host import. A return value of zero means only that the transport
-/// completed; the syscall's exact result and errno are authoritative in the
-/// channel header.
-#[unsafe(no_mangle)]
-pub extern "C" fn kernel_transfer_channel_execute(
-    pid: u32,
-    tid: u32,
-    token: i64,
-    retry_token: i64,
-) -> i32 {
-    use wasm_posix_shared::channel::MIN_CHANNEL_SIZE;
-
-    match crate::transfer::execute_channel_transfer_with(token, |bytes| {
-        if bytes.len() < MIN_CHANNEL_SIZE {
-            return Err(Errno::EINVAL);
-        }
-
-        let _gkl = GklGuard::acquire();
-        let table = unsafe { &mut *PROCESS_TABLE.0.get() };
-        table.bind_current_tid(pid, tid)?;
-
-        // handle_owned_channel_allocation consumes the exact binding and runs
-        // the same SCM_RIGHTS cleanup boundary as the ordinary channel.
-        let _syscall_mirror = handle_owned_channel_allocation(
-            bytes.as_mut_ptr() as usize,
-            bytes.len(),
-            pid,
-            retry_token,
-            ChannelTransport::Raw,
-        );
-        Ok(())
-    }) {
-        Ok(()) => 0,
-        Err(error) => -(error as i32),
-    }
 }
 
 /// Duplicate a file descriptor. Returns new fd (>= 0) or negative errno.
@@ -14741,6 +14512,10 @@ fn release_completed_retry_bindings() {
     for (pid, tid, token) in released {
         let table = unsafe { &mut *PROCESS_TABLE.0.get() };
         if let Some((proc, locks)) = table.process_and_advisory_locks(pid) {
+            if token == 0 {
+                syscalls::cancel_fifo_open_for_owner(proc, u64::from(pid) << 32 | u64::from(tid));
+                continue;
+            }
             // ENOENT: exec or thread exit already released it.
             let _ = syscalls::release_blocking_retry_binding(proc, locks, &mut host, tid, token);
         }
@@ -14794,8 +14569,8 @@ fn settle_retry_waits(mut now: Option<i64>) {
 ///   Any other cancel -- a plain syscall, or cancellation disabled -- stays
 ///   pending in the host for the thread's next cancellation point, and the
 ///   queued path does nothing with it at completion either: the host acts
-///   on a pending cancel only before a request parks
-///   (`interruptPendingCancellationBeforeRegistration`) and in that cleanup.
+///   on a pending cancel only when a request parks (`#parkInKernel`) and in
+///   that cleanup.
 ///   Publishing here therefore gives the same result and leaves the cancel
 ///   armed exactly as the queued path does.
 /// - The park is the authority. The completion being decided belongs to

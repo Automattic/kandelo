@@ -1501,7 +1501,7 @@ impl ProcessTable {
                 .current_process_and_advisory_locks()
                 .ok_or(Errno::ESRCH)?;
             if request==wasm_posix_shared::dri_owned::REQUEST {
-                crate::owned_resource::ioctl(proc,locks,host,fd,buf)
+                crate::owned_resource::request(proc, locks, host, fd, buf)
             } else {crate::syscalls::sys_ioctl_local(proc, host, fd, request, buf, &mut effects)}
         };
         if let Some(resize) = effects.terminal_resize {
@@ -1514,7 +1514,7 @@ impl ProcessTable {
         result
     }
 
-    /// Complete only an exact host-owned mapping constructor for a live task.
+    /// Complete only the exact mapping that a live task reserved.
     pub fn finish_owned_mapping(&mut self,host:&mut dyn crate::process::HostIO,pid:u32,tid:u32,
         token:u32,transaction:u64,errno:u32)->Result<(),Errno> {
         self.validate_task(pid,tid)?;
