@@ -4,12 +4,13 @@
 //! stopped (`program_control`). Until they have, the child's place in its group
 //! (`group_place`) is still taken: its pages, and its part of the quotas. On
 //! macOS, Linux and the BSDs that is all free by the time `wait` returns, and
-//! programs count on it. So whatever finds a group full asks here whether an
-//! ended program is about to leave it, and then tries again instead of failing.
+//! programs count on it. The same goes for a thread and `pthread_join`. So
+//! whatever finds a group full asks here whether an ended program or thread is
+//! about to leave it, and then tries again instead of failing.
 //!
 //! That ends: a host waits for a Worker only so long, and then says that it may
 //! still be there (`Gone::Perhaps`). Nobody waits for the place of such a
-//! program, because it never comes back.
+//! program, because it never comes back. A thread like that ends its program.
 
 use crate::memory_group::{MemoryGroupAttributes, MemoryGroupId};
 use crate::process::{HostIO, ProcessState};
@@ -20,9 +21,11 @@ use wasm_posix_shared::process_memory::{PAGES_PER_THREAD_SLOT, WASM_PAGE_SIZE};
 use wasm_posix_shared::{Errno, Syscall, memgroup};
 
 impl ProcessTable {
-    /// Whether a program that has ended is about to leave `group`.
+    /// Whether a program or a thread that has ended is about to leave `group`.
     pub(crate) fn room_is_coming(&self, group: MemoryGroupId) -> bool {
-        self.memory_groups_ref().returnable_images(group).any(|(pid, generation)| self.has_ended(pid, generation))
+        let groups = self.memory_groups_ref();
+        groups.has_stopping_task(group)
+            || groups.returnable_images(group).any(|(pid, generation)| self.has_ended(pid, generation))
     }
 
     /// Whether every program of `group` has ended and is about to leave it, so

@@ -798,6 +798,11 @@ impl MemoryGroups {
             }))
     }
 
+    /// Whether a thread of `group` has ended while its Worker has yet to stop.
+    pub(crate) fn has_stopping_task(&self, group: MemoryGroupId) -> bool {
+        self.tasks.values().any(|task| task.receipt.group == group && task.phase == Phase::Stopping)
+    }
+
     /// Whether a descriptor or a process that will exec keeps `group`.
     pub(crate) fn is_held(&self, group: MemoryGroupId) -> bool {
         hold::held(group.0)

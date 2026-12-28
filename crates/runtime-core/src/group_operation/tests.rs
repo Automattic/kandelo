@@ -883,6 +883,28 @@ fn in_use(f: &mut Fixture<Host>) -> (crate::memory_group::MemoryGroupSnapshot, u
 }
 
 #[test]
+fn an_operation_waits_for_what_a_thread_that_has_ended_still_has() {
+    let mut f = clone_fixture();
+    let (thread, slot) = make_thread(&mut f);
+    // As many threads as the group may have.
+    let snapshot = in_use(&mut f).0;
+    let more = snapshot.limits.maximum_tasks - snapshot.tasks;
+    for _ in 0..more {
+        make_thread(&mut f);
+    }
+    let request = W::Request::decode(&ask_for_thread(&mut f, THREAD_FLAGS, PARENT_WORD)).unwrap();
+    let waits = |f: &mut Fixture<_>| {
+        f.process.table.group_operation_awaits_room(f.parent, &request, &mut f.host).unwrap()
+    };
+    assert!(!waits(&mut f), "nobody is about to leave");
+    end_thread(&mut f, thread);
+    assert!(waits(&mut f), "its Worker has yet to stop");
+    give_back(&mut f, slot, Gone::Surely).unwrap();
+    assert!(!waits(&mut f));
+    make_thread(&mut f);
+}
+
+#[test]
 fn a_thread_starts_as_any_other_does() {
     use wasm_posix_shared::process_memory::{PAGES_PER_THREAD_SLOT, WASM_PAGE_SIZE as PAGE};
     let mut f = clone_fixture();
