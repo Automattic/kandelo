@@ -28,13 +28,12 @@ import {
   WPK_FORK_RESUME_MODULE_EXPORT_VERSION,
   WPK_FORK_RESUME_MODULE_IMPORT_READ,
   WPK_FORK_RESUME_MODULE_INITIAL_PAGES,
-  WPK_FORK_RESUME_MODULE_MAX_PAGES,
   WPK_FORK_RESUME_MODULE_MEMORY_MODULE,
   WPK_FORK_RESUME_MODULE_MEMORY_NAME,
   WPK_FORK_RESUME_MODULE_VERSION,
+  WPK_FORK_RESUME_MAP_MAX_BYTES,
 } from "./generated/abi.ts";
 import {
-  FORK_RESUME_GENERATOR_BASE_BYTES,
   forkResumeGeneratorMaxPages,
 } from "./fork-resume-budget.ts";
 
@@ -292,12 +291,6 @@ export class ForkResumeGenerator {
     for (const key of missing) {
       const held = this.#held.get(key)!;
       held.mapLength ??= current.mapLength(held.program, label);
-      if (FORK_RESUME_GENERATOR_BASE_BYTES + 4 * held.mapLength > WPK_FORK_RESUME_MODULE_MAX_PAGES * WASM_PAGE) {
-        throw new Error(
-          `${label}: program ${key}'s ${held.mapLength}-byte resume map does not fit the `
-          + `generator's ${WPK_FORK_RESUME_MODULE_MAX_PAGES}-page memory`,
-        );
-      }
     }
     const indexed = (key: string) => keys.has(key) || current.loaded.has(key);
     const mapBytes = () => [...this.#held]
@@ -305,7 +298,7 @@ export class ForkResumeGenerator {
     // Drop the least recently used indexed programs the stack does not
     // cross until the rest fit under the cap.
     for (const key of [...this.#held.keys()]) {
-      if (FORK_RESUME_GENERATOR_BASE_BYTES + 4 * mapBytes() <= WPK_FORK_RESUME_MODULE_MAX_PAGES * WASM_PAGE) break;
+      if (mapBytes() <= WPK_FORK_RESUME_MAP_MAX_BYTES) break;
       if (!keys.has(key) && indexed(key)) this.#drop(key);
     }
     const maximum = forkResumeGeneratorMaxPages(mapBytes());

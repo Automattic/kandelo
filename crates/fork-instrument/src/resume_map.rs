@@ -295,6 +295,18 @@ fn trailing_names(module: &[u8]) -> Result<Option<std::ops::Range<usize>>> {
     Ok(None)
 }
 
+/// Refuse a map that the code generator could not hold. The program would run
+/// until its first `fork` and fail there.
+fn check_size(length: usize) -> Result<()> {
+    let largest = abi::WPK_FORK_RESUME_MAP_MAX_BYTES;
+    ensure!(
+        length as u64 <= largest,
+        "the program is too large to resume after fork: its map of what fork can save has \
+         {length} bytes, and at most {largest} fit"
+    );
+    Ok(())
+}
+
 /// Narrow `artifact`'s functions table to what generated code can call and
 /// append the resume header and map. Returns the result and how its code
 /// moved, which module-offset metadata (the source map) must follow.
@@ -319,6 +331,7 @@ pub fn attach(
     };
     let filled = fork_resume::callable::fill_table(artifact.bytes(), &functions.callable)?;
     let data = map::encode(&functions, &activations)?;
+    check_size(data.len())?;
     let mut header = abi::WPK_FORK_RESUME_HEADER_MAGIC.to_vec();
     header.extend_from_slice(&abi::WPK_FORK_RESUME_HEADER_VERSION.to_le_bytes());
     header.extend_from_slice(&0u16.to_le_bytes());
@@ -393,4 +406,18 @@ fn check_landings(
         );
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_map_that_the_generator_cannot_hold_is_refused() {
+        let largest = abi::WPK_FORK_RESUME_MAP_MAX_BYTES as usize;
+        check_size(largest).unwrap();
+        let error = check_size(largest + 1).unwrap_err().to_string();
+        assert!(error.contains("too large to resume after fork"), "{error}");
+        assert!(error.contains("117440513 bytes") && error.contains("117440512 fit"), "{error}");
+    }
 }

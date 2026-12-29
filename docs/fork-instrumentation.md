@@ -2486,7 +2486,9 @@ their resume loudly, and the next connection starts a new one.
 The generator runs on a private memory whose declared maximum is 64 MiB
 plus 4 bytes per resume-map byte of the programs it has indexed (about
 65 MiB for bash, 67 MiB for CPython), up to 512 MiB, and holds at most 16
-programs; past either limit it drops the least recently used. A process
+programs; past either limit it drops the least recently used. A map over
+112 MiB (`WPK_FORK_RESUME_MAP_MAX_BYTES`) could never fit, so
+`wasm-fork-instrument` fails instead of making one. A process
 Worker keeps compiled resume modules by stack shape (the 16 most recently
 used) and asks the generator only at a resume whose shape it lacks.
 Workers report the modules they compile to the kernel worker, which seeds
