@@ -7,17 +7,17 @@ const hasRootfs = tryResolveRootfsArtifact() !== null;
 const SIGTERM = 15;
 
 it.skipIf(!hasRootfs)("runs standalone kill from the base image", async () => {
-  const host = new NodeKernelHost({ rootfsImage: "default" });
+  const host = new NodeKernelHost();
   try {
-    await host.init();
-    const sleeper = await host.spawnFromVfs("/bin/sleep", ["sleep", "30"]);
+    await host.start({ from: "default" });
+    const sleeper = await host.spawn("/bin/sleep", ["sleep", "30"]);
     const target = String(sleeper.pid);
-    const probe = await host.spawnFromVfs("/bin/kill", ["kill", "-0", target]);
+    const probe = await host.spawn("/bin/kill", ["kill", "-0", target]);
     await expect(probe.exit).resolves.toBe(0);
-    const signal = await host.spawnFromVfs("/bin/kill", ["kill", "-s", "TERM", target]);
+    const signal = await host.spawn("/bin/kill", ["kill", "-s", "TERM", target]);
     await expect(signal.exit).resolves.toBe(0);
     await expect(sleeper.exit).resolves.toBe(signalExitStatus(SIGTERM));
-    const exited = await host.spawnFromVfs("/bin/kill", ["kill", "-0", target]);
+    const exited = await host.spawn("/bin/kill", ["kill", "-0", target]);
     await expect(exited.exit).resolves.toBe(1);
   } finally {
     await host.destroy();

@@ -34,7 +34,7 @@ describe("resolveInitArgv", () => {
     const result = resolveInitArgv(requestedArgv, imageArgv);
 
     // The machine boots the image's own init — the caller's argv never
-    // reaches kernel.spawnFromVfs.
+    // reaches kernel.spawn.
     expect(result.argv).toEqual(imageArgv);
     expect(result.argv).not.toEqual(requestedArgv);
     // The drop is truthful, not silent: it names both the fact that pid 1

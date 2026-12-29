@@ -833,17 +833,17 @@ paired with an unrelated replacement, or a reintroduced bare channel pointer
 therefore requires an explicit review instead of passing a count-only
 allowlist.
 
-The former low-level `WasmPosixKernel.getMemory/getInstance` and
-`CentralizedKernelWorker.getKernel/getKernelInstance` accessors are no longer
-part of the supported host API. The public wrappers expose bounded queries
-such as kernel-memory page count, not mutable `WebAssembly.Memory`, a raw
-`WebAssembly.Instance`, or its export namespace. A module-private capability
-gives only the dedicated kernel worker the exact gate and memory it owns; it is
-not re-exported to embedders. This is an intentional host-API incompatibility:
-downstream consumers of the former raw accessors must migrate to an
-ownership-specific bounded operation. The compiler-backed audit retains the
-old method spellings as fail-closed regression seeds so reintroducing an
-unreviewed raw accessor becomes a contract failure.
+`WasmPosixKernel` and `CentralizedKernelWorker` are not part of the host
+package; embedders use `NodeKernelHost` or `BrowserKernel`. Neither class has a
+raw accessor (`getMemory`, `getInstance`, `getKernel`, `getKernelInstance`) any
+more. They give bounded queries such as kernel-memory page count, not mutable
+`WebAssembly.Memory`, a raw `WebAssembly.Instance`, or its export namespace. A
+module-private capability gives only the dedicated kernel worker the exact gate
+and memory it owns; it is not re-exported to embedders. This is an intentional
+host-API incompatibility: downstream consumers of the former raw accessors must
+migrate to an ownership-specific bounded operation. The compiler-backed audit
+retains the old method spellings as fail-closed regression seeds so
+reintroducing an unreviewed raw accessor becomes a contract failure.
 
 A program's arguments and environment come only from the request that started
 it (`exec_request.rs`). The kernel counts them twice against `ARG_MAX`: when it
@@ -1791,8 +1791,8 @@ The two-argument form retains its original
 validation require both the legacy import and the completed artifact's native
 start section to be absent. Valid source modules may contain a start section;
 instrumentation transfers it to `wpk_fork_module_bootstrap` before admission.
-The lower-level `DynamicLinker.dlopenSync()` driver remains available to
-standalone embedders, but it is not a process import.
+In the host, `DynamicLinker.dlopenSync()` does all stages in one call. It only
+serves the old `__wasm_dlopen` import.
 
 The kernel cannot replace the process-local half of this protocol. It can own
 path authorization, loader scheduling, and replay policy, but the kernel
@@ -2157,9 +2157,7 @@ completed top-level process after consuming its exit status.
 
 **Browser parity:**
 
-* `BrowserKernel.spawn(...)` accepts an `onStarted(pid)` option for
-  capturing the spawned pid before awaiting exit (same shape as
-  `NodeKernelHost.spawn`).
+* `spawn` gives the process ID before the program ends, on both hosts.
 * `apps/browser-demos/test/host-owned-process-reap.spec.ts` and
   `program-compatibility.spec.ts` run the same `spawn-smoke` program in
   browsers.
@@ -2320,7 +2318,7 @@ once, not the families it may run over a session: a host that runs thousands
 of commands releases each one when it is done reading it.
 
 Owned jobs are a host primitive, not a browser feature. `BrowserKernel` and
-`NodeKernelHost` both accept `spawnFromVfs(..., { ownedJob })` and both expose
+`NodeKernelHost` both accept `spawn(..., { ownedJob })` and both expose
 `readOwnedJob(id, offset, limit, cancel)` and `releaseOwnedJob(id)`. The WebMCP
 `kandelo_run_command` tool is one consumer; see `docs/webmcp.md`.
 
@@ -2402,7 +2400,7 @@ on both hosts:
 
 | Launch | Module source |
 |---|---|
-| Host `spawn`/`spawnFromVfs` (top-level) | `programModule(bytes)`; a `CompileError` answers the request with `ENOEXEC` |
+| The host's `spawn` (top-level) | `programModule(bytes)`; a `CompileError` answers the request with `ENOEXEC` |
 | `posix_spawn` final target | `programModule(bytes)` |
 | `execve`/`execveat` | `programModule(bytes)` |
 | `fork`/`vfork` | the parent's module; a fork never compiles |
@@ -3560,9 +3558,7 @@ Create and delete permission checks can reuse ancestor search from the current
 VFS resolution on either mount. If the certification capability or the
 certificate export is unavailable, stat uses the ordinary syscall.
 
-A saved computer is selected with
-`NodeKernelHost.experimentalResizablePersistencePath` or
-`BrowserKernel.experimentalResizablePersistenceName`. Its disk
+`start({ from, savedComputer: { name } })` starts a saved computer. Its disk
 [is made of the image](persistence-durability.md#starting-a-computer-from-an-image)
 the first time and opened after that. Browser sessions use an OPFS
 `FileSystemSyncAccessHandle` in the kernel worker; its exclusive handle
@@ -4410,13 +4406,11 @@ old acknowledgements cannot suppress the replacement's errors. This
 presentation consumes authoritative download state and never changes VFS
 admission or invents a successful desktop state.
 
-Relative URIs are resolved against the deployment at fetch time: the browser
-uses `BrowserKernel`'s `lazyUrlBase`, Node the peer
-`NodeKernelHost.rootfsLazyUrlBase`. The image itself is never rewritten.
+Relative URIs are resolved against the deployment at fetch time, which is
+`lazyFiles.urlBase` of `start`. The image itself is never rewritten.
 An embedder can supply the bytes of deferred files itself
-(`NodeKernelHost`'s `rootfsLazyAssets`, `BrowserKernel`'s `closedLazyAssets`).
-Then no address reaches the network. `NodeKernelHost`'s `rootfsLazyAssetSources`
-names another address for each file instead, fetched when a program first reads
+(`lazyFiles.closedAssets`). Then no address reaches the network. On Node.js,
+`lazyFiles.sources` names another address for each file instead, fetched when a program first reads
 it. That can be a public blob of GitHub's container registry (`ghcr.io`), such
 as a Homebrew bottle. Either way the kernel checks the bytes against the image
 as it does a download.
@@ -4557,8 +4551,9 @@ Worker entry gives it only what one platform alone has (`WorkerPlatform`).
 
 ### A program for the machine's owner
 
-`spawn` (the program's bytes) and `spawnFromVfs` (a file of the machine) are the
-same on both hosts. `MachineHost` writes down how the program is to run, for
+`spawn(program, argv)` runs a file of the machine or a program's bytes, the same
+way on both hosts. It resolves when the program has started, with the process ID
+and a promise of the exit status. `MachineHost` writes down how the program is to run, for
 the kernel (`owner-program.ts`), and sends that with the program to the kernel
 Worker, which does not read it. The kernel Worker compiles bytes that it was
 given, makes the request in its own name and starts the program's Worker when
@@ -4677,7 +4672,7 @@ The kernel decides it, for every host (`crates/runtime-core/src/resolved.rs`).
 `crates/runtime-core/src/tmpfs.rs` holds the kernel's scratch mounts, their
 modes and owners (`/tmp` and `/dev/shm` `1777`, `/run` `0755`), and all of them
 are `nosuid`. `/var/run` links to `/run`. Both hosts get this layout; the only
-thing a boot chooses about `/` is `rootfsNosuid`, which makes the kernel ignore
+thing a start chooses about `/` is `nosuid`, which makes the kernel ignore
 its set-ID bits. Product manifests may name only scratch mounts the kernel has
 (`xtask` refuses another).
 
@@ -4782,8 +4777,8 @@ images may omit the field.
 
 ### Node host
 
-`NodeKernelHost` accepts
-`rootfsImage: "default" | ArrayBuffer | Uint8Array | undefined`. With
+`NodeKernelHost.start({ from })` takes `"default"`, the bytes of an image, a
+`{ file }` or `"host"`. With
 `"default"` (the path used by the vitest suite), the host first resolves
 `programs/rootfs.kandelo-disk` through the binary resolver's selected architecture
 and provenance policy. Only a missing registered artifact permits fallback
@@ -4796,7 +4791,7 @@ the decompressed size before decoding) and the worker hands the decoded bytes
 to the kernel. The image supplies both `/etc/ssl/cert.pem` and
 `/etc/ssl/certs/ca-certificates.crt`; Node does not silently add them to
 caller-supplied images. Optional `sessionSeedTrees` require a rootfs image and
-absolute host source paths; each source must remain quiescent until `init()`
+absolute host source paths; each source must remain quiescent until `start()`
 resolves. Graceful destroy, initialization failure, and fatal worker paths
 attempt to remove the complete session tree; abrupt process termination
 cannot run that best-effort hook, so cleanup is not the ownership proof. New
@@ -4815,10 +4810,9 @@ The browser host has no way to set it.
 `execve`, `execveat` and `posix_spawn` take their executable bytes and
 metadata only from the exact target the kernel resolves through the caller's
 VFS state; the host has no program map to consult. Tests that name an exec
-fixture stage it into an explicit test rootfs before boot. Without a rootfs
-image, the worker falls back to raw
-`NodePlatformIO` (the host's `/` published as one host mount) — kept for
-legacy callers that have not migrated.
+fixture stage it into an explicit test rootfs before boot. With
+`from: "host"` there is no image: the worker uses `NodePlatformIO`, which
+publishes the host's `/` as one host mount.
 
 The CLI runner's `KANDELO_RUNNER_VFS=isolated` mode snapshots the canonical
 rootfs and binds every standalone lazy-file URL to its locally resolved
@@ -4839,7 +4833,7 @@ their separate result categories.
 
 ### Browser host
 
-`BrowserKernel.boot({ vfsImage, ... })` and `initFromImage` take a VFS image
+`BrowserKernel.start({ from })` takes a VFS image
 (per-demo `.kandelo-disk`, typically built on top of the canonical rootfs as a base
 layer). The main thread zstd-decodes it and transfers the bytes to the kernel
 worker, which hands them to the kernel; the main thread holds no filesystem.
@@ -4979,8 +4973,8 @@ from the canonical rootfs (`images/vfs/lib/rootfs-etc-overlay.ts`).
 | MariaDB | `mariadb-vfs.kandelo-disk` | `build-mariadb-vfs-image.sh` | `kernel.boot` → dinit → mariadb-bootstrap → mariadbd |
 | WordPress | `wordpress.kandelo-disk` | `build-wp-vfs-image.sh` | `kernel.boot` → dinit → php-fpm + nginx (SQLite WP) |
 | LAMP | `lamp.kandelo-disk` | `build-lamp-vfs-image.sh` | `kernel.boot` → dinit → mariadb + php-fpm + nginx |
-| MariaDB test | `mariadb-test.kandelo-disk` | `build-mariadb-test-vfs-image.sh` | `kernel.boot` → dinit → mariadb; mysqltest via `kernel.spawn` |
-| Shell | `shell.kandelo-disk` | resolver-owned `packages/registry/shell/build-shell.sh` from the reviewed package closure | `kernel.spawnFromVfs` → image-owned Bash |
+| MariaDB test | `mariadb-test.kandelo-disk` | `build-mariadb-test-vfs-image.sh` | dinit → mariadb; mysqltest via `kernel.spawn` |
+| Shell | `shell.kandelo-disk` | resolver-owned `packages/registry/shell/build-shell.sh` from the reviewed package closure | `kernel.spawn` → image-owned Bash |
 
 Build scripts are in `images/vfs/scripts/` and share common helpers
 (`vfs-image-helpers.ts` for write primitives,
@@ -4988,7 +4982,7 @@ Build scripts are in `images/vfs/scripts/` and share common helpers
 service files). The Node counterparts of the service demos consume these same
 images: they write transient runtime configuration into a private copy of the
 image, give it to `NodeKernelHost`, and start `/sbin/dinit` with
-`spawnFromVfs()`.
+`spawn()`.
 
 **Binary format.** A `.kandelo-disk` file is raw bytes or one zstd frame.
 Readers detect compression from the file header. The decoded image is a KIFS v3
@@ -5007,7 +5001,7 @@ the numbers of its base. A tree saved again without changes gives the same
 bytes. See
 [Starting a computer from an image](persistence-durability.md#starting-a-computer-from-an-image).
 
-Node can boot a decoded image file through `NodeKernelHost.rootfsImageFile`:
+Node can boot a decoded image file with `from: { file }`:
 the kernel worker owns a read-only, no-follow file descriptor instead of
 copying the image into an `ArrayBuffer`. The kernel caches what it reads
 (`page_cache.rs`). With an integrity descriptor (length and SHA-256 digest), it
@@ -10698,12 +10692,9 @@ Main Thread                              Kernel Worker
 └── PTY terminal (xterm.js)              └── Connection pump, blocking retries
 ```
 
-**`BrowserKernel`** (`host/src/browser-kernel-host.ts`): Main-thread proxy that communicates with the browser kernel worker via `postMessage`. This is host/runtime code, maintained beside the Node.js host (`host/src/node-kernel-host.ts`). Browser apps and demos consume it; they do not own it. The current API has two boot paths:
+**`BrowserKernel`** (`host/src/browser-kernel-host.ts`): Main-thread proxy that communicates with the browser kernel worker via `postMessage`. This is host/runtime code, maintained beside the Node.js host (`host/src/node-kernel-host.ts`). Browser apps and demos consume it; they do not own it. `start({ from, ... })` starts the computer: the main thread decodes the image and hands the bytes to the kernel, which serves `/` itself. The main thread keeps no filesystem state. `spawn(program, argv, options)` runs a program, which is a file of the computer or, for test runners and the like, the program's bytes. The Rust `ProcessTable` allocates the PID, and `spawn` returns it with a promise of the exit status.
 
-- `kernel.boot({ kernelWasm, vfsImage, argv, env, ... })` — preferred. The main thread zstd-decodes the image and transfers the bytes; the kernel parses it and serves `/` itself, and the worker exec()s `argv[0]` as the first user process. The main thread keeps no filesystem state, and all FS operations stay inside the kernel.
-- `kernel.spawn(programBytes, argv, opts)` — legacy. Posts the wasm bytes to the kernel worker; the Rust `ProcessTable` allocates the PID, then the worker attaches host state, starts the process worker, and returns the assigned PID. Kept for transient binary launches (REPLs, test runners, benchmarks) that the kernel can't currently load via fork+exec from a baked binary.
-
-The remaining methods (`connectToGuest`, stdin/PTY routing, framebuffer registry mirroring, HTTP bridge handoff) are pid-addressed and work the same in both boot paths.
+The remaining methods (`connectToGuest`, stdin/PTY routing, framebuffer registry mirroring) are pid-addressed.
 
 **Browser kernel worker** (`host/src/browser-kernel-worker-entry.ts`): Dedicated web worker that hosts `CentralizedKernelWorker`, following the standard architecture requirement. Process workers are sub-workers created by the kernel worker. Syscall notification remains event-driven through `Atomics.waitAsync`, not channel polling. The browser config uses batch size 1 so every relisten and already-`PENDING` dispatch is deferred through the MessageChannel-backed `setImmediate` queue; this keeps syscall handling and worker messages progressing together under multi-process bridge load. Node.js retains its native/default batching unchanged.
 
@@ -10714,7 +10705,7 @@ removing the HTTP bridge. Guarding only the final UI update would leave the
 outgoing activation issuing requests to a retired machine. The current
 activation retains its original readiness/request deadlines and error reporting.
 
-**dinit service supervisor** (`packages/registry/dinit/`): Service-supervised demos boot dinit v0.19.4 (cross-compiled to wasm32) as the first user process via `kernel.boot({ argv: ["/sbin/dinit", "--container", ...] })`. It receives the first kernel-allocated user PID (100); PID 1 remains the kernel's synthetic init reservation. The service tree is baked into `/etc/dinit.d/*` at image-build time via `addDinitInit()` in `dinit-image-helpers.ts`. Service types in use: `process` (long-running daemons), `scripted` (one-shot bootstraps that exit cleanly), and `internal` (dependency-only nodes used to express "boot the whole tree" or "pick this engine"). dinit reaps its directly supervised children. A service that daemonizes by double fork leaves its grandchild to synthetic init, which the kernel reaps (see "Orphan adoption"); dinit is not a subreaper here because it requests `PR_SET_CHILD_SUBREAPER` only under `__linux__`. dinit disables restarts by default and enforces inter-service `depends-on` ordering.
+**dinit service supervisor** (`packages/registry/dinit/`): Service-supervised demos boot dinit v0.19.4 (cross-compiled to wasm32) as the first user process via `kernel.spawn("/sbin/dinit", ["dinit", "--container", ...])`. It receives the first kernel-allocated user PID (100); PID 1 remains the kernel's synthetic init reservation. The service tree is baked into `/etc/dinit.d/*` at image-build time via `addDinitInit()` in `dinit-image-helpers.ts`. Service types in use: `process` (long-running daemons), `scripted` (one-shot bootstraps that exit cleanly), and `internal` (dependency-only nodes used to express "boot the whole tree" or "pick this engine"). dinit reaps its directly supervised children. A service that daemonizes by double fork leaves its grandchild to synthetic init, which the kernel reaps (see "Orphan adoption"); dinit is not a subreaper here because it requests `PR_SET_CHILD_SUBREAPER` only under `__linux__`. dinit disables restarts by default and enforces inter-service `depends-on` ordering.
 
 **Service Worker** (`apps/browser-demos/public/service-worker.js`): Dual-mode file that acts as both a page bootstrap script (registers itself, enables cross-origin isolation) and a service worker (adds COOP/COEP headers, handles HTTP bridge routing).
 

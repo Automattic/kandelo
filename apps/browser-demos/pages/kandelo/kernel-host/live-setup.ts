@@ -118,7 +118,7 @@ import { TRACKED_DEMO_CONFIG_BY_PRODUCT } from "./tracked-demo-configs";
 import galleryRosterSource from "../gallery-roster.json?raw";
 import {
   candidateEvidenceBootDescriptor,
-  candidateEvidenceKernelInitOptions,
+  candidateEvidenceStartOptions,
   candidateEvidenceLiveDemoId,
   createProtectedCandidatePagesVfsPlacement,
   installProtectedCandidatePagesActivation,
@@ -750,7 +750,7 @@ async function createLiveHostWithLease(
     const kernel = new BrowserKernel({ memoryProfile: memoryProfileOverride(), corsProxy: BROWSER_CORS_PROXY, maxWorkers: 1 });
     try {
       const kernelWasm = await fetch(kernelWasmUrl).then(failOn("kernel.wasm")).then(response => response.arrayBuffer());
-      await startFromDisk(kernel, { name, kernelWasm, persistenceComputerLease: lease ?? undefined });
+      await startFromDisk(kernel, { name, kernel: kernelWasm, lease: lease ?? undefined });
       return await read(kernel);
     } catch (error) {
       if (!isUnfinishedDiskError(error)) throw error;
@@ -1933,16 +1933,20 @@ async function bootProfile(
       ({ kernel, displayPort } = createKernel({ features: [], requests: {} }));
       try {
         if (installDisk) tick("making the computer's disk...");
-        await startFromDisk(kernel, {
-          name: diskName, image: installDisk ? loadedVfs.positionedSource : undefined,
-          persistenceComputerLease, kernelWasm: kernelBytes, lazyUrlBase, lazyAssetDirectory,
+        const starting = kernel;
+        let onDisk: Awaited<ReturnType<typeof readDiskMachine>>;
+        await startFromDisk(starting, {
+          name: diskName, image: installDisk ? loadedVfs.positionedSource : undefined, lease: persistenceComputerLease,
+          kernel: kernelBytes, lazyFiles: { urlBase: lazyUrlBase, assetDirectory: lazyAssetDirectory },
+          limits: async () => {
+            onDisk = await readDiskMachine(starting,
+              { profileId: profile.requestedProfileId, source: profile.requestedProfileSource }, !requireExistingFilesystem);
+            const { runtime } = imageMachine(onDisk.imageConfig, onDisk.profileId);
+            assertMachineServed(runtime, { gpuExecutorUrl });
+            return machineProcessLimits(runtime);
+          },
         });
-        const onDisk = await readDiskMachine(kernel,
-          { profileId: profile.requestedProfileId, source: profile.requestedProfileSource }, !requireExistingFilesystem);
-        source = { ...onDisk, bootInputFiles: [machineProfileFile(onDisk.profileId)] };
-        const { runtime } = imageMachine(onDisk.imageConfig, onDisk.profileId);
-        assertMachineServed(runtime, { gpuExecutorUrl });
-        await kernel.setProcessLimits(machineProcessLimits(runtime));
+        source = { ...onDisk!, bootInputFiles: [machineProfileFile(onDisk!.profileId)] };
         assertCurrent();
         reportVfsImageProgress({ loadedBytes: 0, status: "complete", operation: "mount" });
         host.setMachineProgress(null);
@@ -2021,24 +2025,11 @@ async function bootProfile(
     };
     if (diskName === undefined) ({ kernel, displayPort } = createKernel(machine.runtime));
     if (kernel === null) throw new Error("The machine has no kernel");
-    // Typed against the host's own init contract, so an option the host does
-    // not accept (the lazy-asset directory above) is a type error, never a field the
-    // host silently drops.
     if (diskName === undefined) {
-      const kernelInitOptions: Parameters<BrowserKernel["initFromImage"]>[0] =
-        profile.candidateEvidence === undefined
-        ? {
-          kernelWasm: kernelBytes,
-          vfsImage: composed!.imageBytes,
-          lazyUrlBase,
-          lazyAssetDirectory,
-        }
-        : candidateEvidenceKernelInitOptions(
-          profile.candidateEvidence,
-          kernelBytes,
-          composed!.imageBytes,
-        );
-      await kernel.initFromImage(kernelInitOptions);
+      const image = composed!.imageBytes;
+      await kernel.start(profile.candidateEvidence === undefined
+        ? { from: image, kernel: kernelBytes, lazyFiles: { urlBase: lazyUrlBase, assetDirectory: lazyAssetDirectory } }
+        : candidateEvidenceStartOptions(profile.candidateEvidence, kernelBytes, image));
     }
     // The machine runs the compiled kernel. The file is 6 MB, and handlers
     // that live as long as the page would keep it.
@@ -2272,7 +2263,7 @@ async function bootProfile(
       tick(`spawning ${initArgv[0]}...`);
       // The init binary lives in the kernel-owned VFS; spawn it by path rather
       // than shipping bytes the kernel already has.
-      const init = await kernel.spawnFromVfs(
+      const init = await kernel.spawn(
         initArgv[0],
         initArgv,
         {
@@ -2828,12 +2819,12 @@ async function spawnLazy(
       .then((r) => r.arrayBuffer());
     assertCurrent();
     tick(`spawning ${argv[0]}...`);
-    await kernel.spawn(bytes, argv, {
+    await (await kernel.spawn(bytes, argv, {
       env: FBTEST_ENV,
       cwd: DEMO_HOME,
       uid: DEMO_UID,
       gid: DEMO_GID,
-    });
+    })).exit;
     assertCurrent();
     tick(`${argv[0]} exited`);
   } catch (err) {

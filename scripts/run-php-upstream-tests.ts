@@ -1028,7 +1028,6 @@ class NodePhpRunner implements PhpRunner {
     const extensionMountRoot = this.ensureExtensionMountRoot();
     const host = new NodeKernelHost({
       maxWorkers: 4,
-      rootfsImage: "default",
       enableTcpNetwork: this.enableTcpNetwork,
       // Each runner has its own guest ports. Publishing them into one shared
       // native namespace makes parallel PHPTs contend for those ports.
@@ -1072,7 +1071,7 @@ class NodePhpRunner implements PhpRunner {
         }
       },
     });
-    await host.init();
+    await host.start({ from: "default" });
     if (process.env.PHP_TEST_SYSCALL_TRACE) {
       const filters = new Set(
         process.env.PHP_TEST_SYSCALL_TRACE.split(",")
@@ -1186,11 +1185,11 @@ class NodePhpRunner implements PhpRunner {
           stdin,
           uid: this.runUid,
           gid: this.runGid,
-          onStarted: (startedPid) => {
-            pid = startedPid;
-          },
         },
-      );
+      ).then(({ pid: startedPid, exit }) => {
+        pid = startedPid;
+        return exit;
+      });
       const timeoutPromise = new Promise<never>((_, reject) => {
         timeoutId = setTimeout(
           () => reject(new Error("TIMEOUT")),

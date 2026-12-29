@@ -53,18 +53,18 @@ describe.skipIf(!hasArtifacts)("dinit service switch", () => {
     "restarts a shared service's dependencies once when another dependent requires it during its stop",
     { timeout: 60_000 },
     async () => {
-      const host = new NodeKernelHost({ rootfsImage: await createSwitchImage() });
-      await host.init();
+      const host = new NodeKernelHost();
+      await host.start({ from: await createSwitchImage() });
       const dinitctl = programBytes(dinitctlBinary!);
       const control = (...args: string[]) =>
-        host.spawn(dinitctl, ["dinitctl", "-p", SOCKET, ...args], { cwd: "/", stdin: new Uint8Array() });
+        host.spawn(dinitctl, ["dinitctl", "-p", SOCKET, ...args], { cwd: "/", stdin: new Uint8Array() }).then(({ exit }) => exit);
       let dinitExit: Promise<number> | undefined;
       try {
         dinitExit = host.spawn(
           programBytes(dinitBinary!),
           ["/sbin/dinit", "--container", "-p", SOCKET, "site-a"],
           { cwd: "/", stdin: new Uint8Array() },
-        );
+        ).then(({ exit }) => exit);
         await expect.poll(() => control("is-started", "site-a"), { timeout: 20_000, interval: 200 }).toBe(0);
 
         // `stop` returns once site-a has stopped. The middle service is still

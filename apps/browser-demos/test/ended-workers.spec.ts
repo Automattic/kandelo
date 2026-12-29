@@ -99,7 +99,7 @@ async function boot(page: Page): Promise<void> {
     page.output = "";
     const append = (bytes: Uint8Array) => { page.output += new TextDecoder().decode(bytes); };
     page.machine = new BrowserKernel({ onStdout: append, onStderr: append });
-    await page.machine.initFromOwnedImage({ kernelWasm, vfsImage });
+    await page.machine.start({ from: vfsImage, kernel: kernelWasm, transferImage: true });
   }, { root, directory });
 }
 
@@ -118,7 +118,7 @@ for (const [kind, runs] of Object.entries(KINDS)) {
       const result = await page.evaluate(async ({ path, argv, grouped }) => {
         const page = window as unknown as MachineWindow;
         page.output = "";
-        const { exit } = await page.machine.spawnFromVfs(path, argv, grouped
+        const { exit } = await page.machine.spawn(path, argv, grouped
           ? { memoryGroup: { create: { name: "test", memoryBytes: 4096 * 65536 }, joinExisting: true } } : {});
         return { status: await exit, output: page.output };
       }, { path, argv, grouped });
@@ -134,7 +134,7 @@ test("the Workers of a program that the host ends while it sleeps end", async ({
   await boot(page);
   const held = await page.evaluate(async (lock) => {
     const page = window as unknown as MachineWindow;
-    const { pid } = await page.machine.spawnFromVfs("/bin/sleeper", ["sleeper", "threads"]);
+    const { pid } = await page.machine.spawn("/bin/sleeper", ["sleeper", "threads"]);
     while (!page.output.includes("asleep")) await new Promise((resolve) => setTimeout(resolve, 5));
     const held = ((await navigator.locks.query()).held ?? []).filter(({ name }) => name === lock).length;
     await page.machine.terminateProcess(pid);

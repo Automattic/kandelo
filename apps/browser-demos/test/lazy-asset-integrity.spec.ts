@@ -107,8 +107,10 @@ async function readFont(page: Page) {
     });
     const fixture = (window as any).__nativeLazy = { host, kernel, diagnostics,
       unmount: mountLazyDownloadToasts(host) };
-    await kernel.initFromImage({ kernelWasm: await (await fetch("/fixture-kernel.wasm")).arrayBuffer(),
-      vfsImage: new Uint8Array(await (await fetch("/fixture-image.vfs")).arrayBuffer()) });
+    await kernel.start({
+      from: new Uint8Array(await (await fetch("/fixture-image.vfs")).arrayBuffer()),
+      kernel: await (await fetch("/fixture-kernel.wasm")).arrayBuffer(),
+    });
     fixture.before = await kernel.statVfsPath("/font");
     try { fixture.read = Array.from(await kernel.readFileFromVfs("/font")); fixture.accepted = true; }
     catch (error) { fixture.failure = String(error); }

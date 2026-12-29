@@ -81,7 +81,7 @@ export const SESSION_MEMORY_GROUP: MemoryGroupLaunch = DISPLAY_GROUP;
 const sha256 = (bytes: Uint8Array) => createHash("sha256").update(bytes).digest("hex");
 
 /** `ordinary` at `path`, and its grouped image where exec and
- *  `spawnFromVfs(..., { memoryGroup: SESSION_MEMORY_GROUP })` find it.
+ *  `spawn(..., { memoryGroup: SESSION_MEMORY_GROUP })` find it.
  *
  *  WHY grouped: every machine is a kgpu display machine, which gives dumb
  *  buffers only to memory-group processes (`refuse_ordinary_dumb`). The
@@ -96,7 +96,7 @@ export function groupedProgram(path: string, ordinary: Uint8Array, grouped = gro
 }
 
 /** The compositor at /usr/bin/<compositor>, grouped from its package's
- *  `-shared.zip` output. Launch it with `spawnFromVfs` and
+ *  `-shared.zip` output. Launch it with `spawn` and
  *  `memoryGroup: SESSION_MEMORY_GROUP`. */
 export function compositorFiles(compositor: "cage" | "sway"): SessionFile[] {
   return packageProgram(`/usr/bin/${compositor}`, `programs/${compositor}/${compositor}`);

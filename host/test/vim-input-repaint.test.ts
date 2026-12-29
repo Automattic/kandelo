@@ -8,11 +8,10 @@ describe("Vim input availability", () => {
     let output = "";
     let pid: number | undefined;
     const host = new NodeKernelHost({
-      rootfsImage: "default",
       onPtyOutput: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
     });
     try {
-      await host.init();
+      await host.start({ from: "default" });
       const file = "/tmp/vim-input-repaint.txt";
       await host.writeFileToVfs(file, new TextEncoder().encode(
         "[maintenance]\n\tauto = false\n[gc]\n\tauto = 0\n[core]\n\tpager = cat\n" +
@@ -21,8 +20,7 @@ describe("Vim input availability", () => {
       const bytes = readFileSync(resolveBinary("programs/vim.wasm"));
       const exit = host.spawn(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
         ["vim", "-N", "-u", "NONE", "-i", "NONE", "-n", "-R", file],
-        { env: ["TERM=vt100", "HOME=/tmp"], pty: true,
-          onStarted: value => { pid = value; } });
+        { env: ["TERM=vt100", "HOME=/tmp"], pty: true }).then(({ pid: value, exit }) => { pid = value; return exit; });
       await expect.poll(() => output, { timeout: 20_000 }).toContain("defaultBranch");
       const send = (text: string) => host.ptyWrite(pid!, new TextEncoder().encode(text));
       send("6G$");

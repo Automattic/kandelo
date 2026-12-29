@@ -13,12 +13,11 @@ const methods: Record<string, (...args: any[]) => Promise<unknown>> = {
       maxWorkers: 4,
       // Node has no WebGL 2, so GL measurements use the tests' double.
       ...(gpu ? { kgpuWebGL2Factory: new URL("../../host/test/support/kgpu-webgl2-double.ts", import.meta.url).href } : {}),
-      rootfsImage: new Uint8Array(readFileSync(image)),
       onStdout: (_pid, data) => machine.write(data),
       onStderr: (_pid, data) => { errors += new TextDecoder().decode(data); },
       onHostDiagnostic: (diagnostic) => { errors += JSON.stringify(diagnostic); },
     });
-    await host.init();
+    await host.start({ from: new Uint8Array(readFileSync(image)) });
   },
   run: (argv: string[]) => machine.run(argv),
   hold: (path: string) => machine.hold(path),

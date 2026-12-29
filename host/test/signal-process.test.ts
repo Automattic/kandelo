@@ -30,17 +30,10 @@ describe("host-initiated signal delivery", () => {
         if (event.kind === "exit") exited.set(event.pid, event.exitStatus);
       },
     });
-    await host.init();
+    await host.start({ from: "host" });
     try {
-      // spawn() resolves with the *exit status*, so don't await it here:
-      // signal-wait never exits on its own. Take the pid from onStarted.
-      let pid = -1;
-      const started = new Promise<void>((resolve) => {
-        void host.spawn(programBytes("signal-wait.wasm"), ["signal-wait"], {
-          onStarted: (p) => { pid = p; resolve(); },
-        });
-      });
-      await started;
+      // signal-wait never exits on its own, so do not wait for its exit.
+      const { pid } = await host.spawn(programBytes("signal-wait.wasm"), ["signal-wait"], { stdin: "open" });
       expect(pid).toBeGreaterThan(0);
 
       // Give the guest time to reach pause().
@@ -62,7 +55,7 @@ describe("host-initiated signal delivery", () => {
 
   it("signalling an unknown pid reports ESRCH rather than pretending", async () => {
     const host = new NodeKernelHost();
-    await host.init();
+    await host.start({ from: "host" });
     try {
       expect(await host.signalProcess(999_999, SIGTERM)).toBe(false);
       expect(await host.signalProcess(999_999, 0)).toBe(false);

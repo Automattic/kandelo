@@ -110,7 +110,7 @@ async function runMysqlTestCommand(
 
   try {
     const exitCode = await Promise.race([
-      kernel.spawnFromVfs("/usr/bin/mysqltest", argv, {
+      kernel.spawn("/usr/bin/mysqltest", argv, {
         env: mariaDbTestEnvironment(MYSQL_PORT),
         cwd: MARIADB_TEST_ROOT,
         // The upstream client copies table files that the server later opens.
@@ -201,11 +201,8 @@ async function init() {
     },
   });
 
-  const { exit } = await kernel.boot({
-    kernelWasm: kernelBytes,
-    vfsImage,
-    lazyUrlBase: import.meta.env.BASE_URL,
-    argv: [...MARIADB_BOOT.argv],
+  await kernel.start({ from: vfsImage, kernel: kernelBytes });
+  const { exit } = await kernel.spawn(MARIADB_BOOT.argv[0]!, [...MARIADB_BOOT.argv], {
     env: Object.entries(MARIADB_BOOT.env).map(
       ([name, value]) => `${name}=${value}`,
     ),

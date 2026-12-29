@@ -80,7 +80,7 @@ async function runPtyFixture(programPath: string): Promise<{
     },
   });
 
-  await host.init();
+  await host.start({ from: "host" });
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
     const exitCode = await Promise.race([
@@ -93,7 +93,7 @@ async function runPtyFixture(programPath: string): Promise<{
           String(ptyByte),
         ],
         { pty: true },
-      ),
+      ).then(({ exit }) => exit),
       new Promise<never>((_resolve, reject) => {
         timeout = setTimeout(
           () => reject(new Error("Node PTY fixture timed out after 30 seconds")),

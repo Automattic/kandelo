@@ -18,7 +18,7 @@ import { tryResolveRootfsArtifact } from "./support/rootfs-artifact";
 import { NodeKernelHost } from "../src/node-kernel-host";
 import type { ImageBuildDeterminism } from "../src/types";
 
-// The image `rootfsImage: "default"` boots, found the way the host finds it.
+// The image `from: "default"` boots, found the way the host finds it.
 const haveRootfs = tryResolveRootfsArtifact() !== null;
 
 const PROBE = [
@@ -30,14 +30,13 @@ async function probe(determinism?: ImageBuildDeterminism): Promise<string[]> {
   let stdout = "";
   let stderr = "";
   const host = new NodeKernelHost({
-    rootfsImage: "default",
     imageBuildDeterminism: determinism,
     onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
     onStderr: (_pid, data) => { stderr += new TextDecoder().decode(data); },
   });
   try {
-    await host.init();
-    const { exit } = await host.spawnFromVfs("/bin/bash", ["bash", "-c", PROBE], {
+    await host.start({ from: "default" });
+    const { exit } = await host.spawn("/bin/bash", ["bash", "-c", PROBE], {
       env: ["PATH=/usr/bin:/bin"],
       cwd: "/",
     });
@@ -83,11 +82,10 @@ describe.skipIf(!haveRootfs)("deterministic image-build mode", () => {
 
   it("refuses an invalid seed instead of booting with real entropy", async () => {
     const host = new NodeKernelHost({
-      rootfsImage: "default",
       imageBuildDeterminism: { seed: -1, epochSeconds: 315_532_800 },
     });
     try {
-      await expect(host.init()).rejects.toThrow(/seed must be a non-negative safe integer/);
+      await expect(host.start({ from: "default" })).rejects.toThrow(/seed must be a non-negative safe integer/);
     } finally {
       await host.destroy().catch(() => {});
     }

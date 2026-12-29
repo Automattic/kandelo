@@ -61,13 +61,12 @@ export async function bootDinitServiceVfs(options: BootDinitServiceOptions): Pro
   const host = new NodeKernelHost({
     maxWorkers: options.maxWorkers ?? 12,
     maxPages: options.maxPages,
-    rootfsImage,
     // The demos are servers to open from this computer.
     publishTcpListeners: true,
     onStdout: (_pid, data) => process.stdout.write(data),
     onStderr: (_pid, data) => process.stderr.write(data),
   });
-  await host.init();
+  await host.start({ from: rootfsImage });
 
   const argv = ["/sbin/dinit", "--container", "-p", "/run/kandelo-services/dinitctl"];
   if (options.target) argv.push(options.target);
@@ -75,7 +74,7 @@ export async function bootDinitServiceVfs(options: BootDinitServiceOptions): Pro
   // WHY: dinit belongs to the imported image. Resolve it through the
   // worker-owned VFS so the Node demo exercises the same executable lookup
   // path as every service dinit starts, without a second host-side byte copy.
-  const { exit: exitPromise } = await host.spawnFromVfs("/sbin/dinit", argv, {
+  const { exit: exitPromise } = await host.spawn("/sbin/dinit", argv, {
     env: options.env ?? SERVICE_DEMO_ENV,
     cwd: options.cwd ?? "/",
   });

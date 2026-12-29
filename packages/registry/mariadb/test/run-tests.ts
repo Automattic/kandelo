@@ -58,7 +58,6 @@ async function runGuest(
   const { boot } = product;
   let stderr = "";
   const host = new NodeKernelHost({
-    rootfsImage: image,
     maxWorkers: 12,
     offlineEgressLink: true,
     onStderr: (_pid, data) => {
@@ -81,7 +80,7 @@ async function runGuest(
       argv.push(`--result-file=${guestResult}`);
       if (resultFiles.record) argv.push("--record");
     }
-    const { exit } = await host.spawnFromVfs("/usr/bin/mysqltest", argv, {
+    const { exit } = await host.spawn("/usr/bin/mysqltest", argv, {
       env: mariaDbTestEnvironment(port),
       cwd: testRoot,
       uid: MARIADB_UID,
@@ -101,8 +100,8 @@ async function runGuest(
   };
 
   try {
-    await host.init();
-    const dinit = await host.spawnFromVfs(boot.argv[0], boot.argv, {
+    await host.start({ from: image });
+    const dinit = await host.spawn(boot.argv[0], boot.argv, {
       env: Object.entries(boot.env).map(([name, value]) => `${name}=${value}`),
       cwd: boot.cwd,
       uid: boot.uid,

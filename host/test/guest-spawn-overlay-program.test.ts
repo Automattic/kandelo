@@ -69,7 +69,6 @@ describe.runIf(havePrereqs)(
         let stdout = "";
         let stderr = "";
         const host = new NodeKernelHost({
-          rootfsImage: image,
           onStdout: (_pid, bytes) => {
             stdout += new TextDecoder().decode(bytes);
           },
@@ -79,12 +78,10 @@ describe.runIf(havePrereqs)(
         });
 
         try {
-          await host.init(
-            asArrayBuffer(new Uint8Array(readFileSync(kernelPath!))),
-          );
+          await host.start({ from: image, kernel: asArrayBuffer(new Uint8Array(readFileSync(kernelPath!))) });
           // Host-initiated spawn of the spawner works today; the guest-initiated
           // posix_spawn it performs of /bin/hello is the path under test.
-          const { exit } = await host.spawnFromVfs(
+          const { exit } = await host.spawn(
             "/bin/spawn-smoke",
             ["spawn-smoke", "/bin/hello"],
           );

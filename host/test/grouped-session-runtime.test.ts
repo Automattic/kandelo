@@ -42,13 +42,16 @@ it.each([
     const rootfsImage = await image.saveImage(); image.reset();
     let stdout = '', stderr = '';
     const diagnostics: unknown[] = [];
-    host = new NodeKernelHost({ maxPages: 2048, kernelMaxPages: 1024, rootfsImage,
+    host = new NodeKernelHost({ maxPages: 2048, kernelMaxPages: 1024,
       memoryGroups: TEST_MEMORY_GROUPS,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
       onHostDiagnostic: event => diagnostics.push(event),
     });
-    await host.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer);
+    await host.start({
+      from: rootfsImage,
+      kernel: Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer,
+    });
     let rootPid: number | undefined;
     // A grouped build starts in a group of its own; an ordinary one in none.
     // The held child cohort of `admission` needs more than 128 MiB; give it
@@ -61,13 +64,13 @@ it.each([
     const argv = [`grouped-sdk-${name}`, name === 'executable-identity' ? '/bin/probe' : compatible ? 'grouped' : 'ordinary'];
     const status = mode === 'vfs'
       ? await (async () => {
-          const child = await host!.spawnFromVfs('/bin/probe', argv, { ...launchGroup, env: ['PATH=/bin'], stdin: new Uint8Array() });
+          const child = await host!.spawn('/bin/probe', argv, { ...launchGroup, env: ['PATH=/bin'], stdin: new Uint8Array() });
           rootPid = child.pid;
           return child.exit;
         })()
       : await host.spawn(Uint8Array.from(readFileSync(path)).buffer, argv, {
-          ...launchGroup, env: ['PATH=/bin'], stdin: new Uint8Array(), onStarted: pid => { rootPid = pid; },
-        });
+          ...launchGroup, env: ['PATH=/bin'], stdin: new Uint8Array(),
+        }).then(({ pid, exit }) => { rootPid = pid; return exit; });
     expect({ status, stderr, diagnostics }).toEqual({ status: 0, stderr: '', diagnostics: [] });
     expect(stdout).toContain(name === 'dri-mapping-fork'
       ? 'OK fixed PRIME replacement preserves alias storage across fork' : `grouped-sdk-${name} PASS`);
@@ -89,12 +92,12 @@ it('reclaims repeated grouped host roots while preserving their child waits', as
     const image = KandeloImageFs.create(); image.mkdir('/tmp', 0o1777);
     const rootfsImage = await image.saveImage(); image.reset();
     const diagnostics: unknown[] = []; let stderr = '';
-    host = new NodeKernelHost({ rootfsImage, maxPages: 2048, kernelMaxPages: 1024,
+    host = new NodeKernelHost({ maxPages: 2048, kernelMaxPages: 1024,
       memoryGroups: TEST_MEMORY_GROUPS,
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
       onHostDiagnostic: event => diagnostics.push(event),
     });
-    await host.init();
+    await host.start({ from: rootfsImage });
     // Each root creates its group, which ends with it; the next root's
     // launch creates another.
     const memoryGroup = memoryGroupOfPages(2048, { maximumProcesses: 8, maximumTasks: 16 });
@@ -102,8 +105,8 @@ it('reclaims repeated grouped host roots while preserving their child waits', as
     for (let cycle = 0; cycle < 24; cycle++) {
       let rootPid: number | undefined;
       expect(await host.spawn(Uint8Array.from(bytes).buffer, ['grouped-sdk-fork', 'grouped'], {
-        memoryGroup, stdin: new Uint8Array(), onStarted: pid => { rootPid = pid; },
-      })).toBe(0); // The C fixture verifies its child's exact wait status 23.
+        memoryGroup, stdin: new Uint8Array(),
+      }).then(({ pid, exit }) => { rootPid = pid; return exit; })).toBe(0); // The C fixture verifies its child's exact wait status 23.
       expect(rootPid).toBeDefined();
       expect(await reaped(host, rootPid!)).toBe(true);
       const report = await host.readFileFromVfs('/proc/kandelo/fs_memory');
@@ -131,22 +134,22 @@ it('rolls back repeated initial grouped image allocation refusals before a Worke
     const rootfsImage = await image.saveImage(); image.reset();
     let stdout = '', stderr = '';
     const diagnostics: unknown[] = [];
-    host = new NodeKernelHost({ rootfsImage, maxPages: 2048, kernelMaxPages: 1024,
+    host = new NodeKernelHost({ maxPages: 2048, kernelMaxPages: 1024,
       memoryGroups: TEST_MEMORY_GROUPS,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
       onHostDiagnostic: event => diagnostics.push(event),
     });
-    await host.init();
+    await host.start({ from: rootfsImage });
     for (let attempt = 0; attempt < 16; attempt++) {
       // A group too small for the image: its creation succeeds and the
       // image's allocation is refused.
-      await expect(host.spawnFromVfs('/bin/grouped', ['grouped', 'grouped'], {
+      await expect(host.spawn('/bin/grouped', ['grouped', 'grouped'], {
         memoryGroup: memoryGroupOfPages(2, { maximumProcesses: 1, maximumTasks: 1 }), stdin: new Uint8Array() }))
         .rejects.toThrow('the memory group has no place for the program (errno 12)');
       expect((await host.enumProcs()).filter(process => process.pid !== 1)).toEqual([]);
     }
-    const child = await host.spawnFromVfs('/bin/ordinary', ['ordinary', 'ordinary'], { stdin: new Uint8Array() });
+    const child = await host.spawn('/bin/ordinary', ['ordinary', 'ordinary'], { stdin: new Uint8Array() });
     expect(await child.exit).toBe(0);
     expect(stdout).toContain('grouped-sdk-fork PASS');
     expect({ stderr, diagnostics }).toEqual({ stderr: '', diagnostics: [] });
@@ -160,12 +163,15 @@ it('refuses dumb buffers to an ordinary process (direct-DRM-alias negative contr
   try {
     const fs = KandeloImageFs.create(); const image = await fs.saveImage(); fs.reset();
     let stderr = ''; const diagnostics: unknown[] = [];
-    host = new NodeKernelHost({rootfsImage: image, kernelMaxPages: 1024, maxPages: 2048,
+    host = new NodeKernelHost({ kernelMaxPages: 1024, maxPages: 2048,
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
       onHostDiagnostic: event => diagnostics.push(event)});
-    await host.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer);
-    expect(await host.spawn(Uint8Array.from(readFileSync(fixture.programPath)).buffer, ['dri-direct'],
-      {env: ['PATH=/bin'], stdin: new Uint8Array()})).toBe(1);
+    await host.start({
+      from: image,
+      kernel: Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer,
+    });
+    expect(await (await host.spawn(Uint8Array.from(readFileSync(fixture.programPath)).buffer, ['dri-direct'],
+      {env: ['PATH=/bin'], stdin: new Uint8Array()})).exit).toBe(1);
     // Only memory-group processes get dumb buffers, so the ordinary run
     // stops at MODE_CREATE_DUMB with EOPNOTSUPP instead of reaching the
     // alias check.
@@ -187,14 +193,14 @@ it('inspects independent group counters without allocation or double-counting sh
     image.writeFile('/bin/inspection', new Uint8Array(readFileSync(grouped)), 0o755);
     const rootfsImage = await image.saveImage(); image.reset();
     let stdout = '', stderr = ''; const diagnostics: unknown[] = [];
-    host = new NodeKernelHost({ rootfsImage, kernelMaxPages: 1024, maxPages: 2048,
+    host = new NodeKernelHost({ kernelMaxPages: 1024, maxPages: 2048,
       memoryGroups: TEST_MEMORY_GROUPS,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
       onHostDiagnostic: event => diagnostics.push(event) });
-    await host.init();
+    await host.start({ from: rootfsImage });
     for (let read = 0; read < 3; read++) expect(await host.getMemoryGroupUsage()).toEqual([]);
-    const child = await host.spawnFromVfs('/bin/inspection', ['inspection'], { memoryGroup: INSPECTION_GROUP, stdin: 'open' });
+    const child = await host.spawn('/bin/inspection', ['inspection'], { memoryGroup: INSPECTION_GROUP, stdin: 'open' });
     await expect.poll(() => stdout, { timeout: 30_000 }).toContain('inspection-ready');
     // Reading the counters must not change them: two readings in a row are equal.
     // But the program changes them, too. After printing "inspection-ready" it still
@@ -236,13 +242,13 @@ it.each([false, true])('destroys a live memory group through kernel-selected sto
     image.writeFile('/bin/inspection', new Uint8Array(readFileSync(grouped)), 0o755);
     const rootfsImage = await image.saveImage(); image.reset();
     let stdout = '', stderr = ''; const diagnostics: unknown[] = [];
-    host = new NodeKernelHost({ rootfsImage, kernelMaxPages: 1024, maxPages: 2048,
+    host = new NodeKernelHost({ kernelMaxPages: 1024, maxPages: 2048,
       memoryGroups: TEST_MEMORY_GROUPS,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
       onHostDiagnostic: event => diagnostics.push(event) });
-    await host.init();
-    const child = await host.spawnFromVfs('/bin/inspection', ['inspection'], { memoryGroup: INSPECTION_GROUP, stdin: 'open' });
+    await host.start({ from: rootfsImage });
+    const child = await host.spawn('/bin/inspection', ['inspection'], { memoryGroup: INSPECTION_GROUP, stdin: 'open' });
     await expect.poll(() => stdout, { timeout: 30_000 }).toContain('inspection-ready');
     expect((await host.getMemoryGroupUsage())[0]?.backing).toMatchObject({ images: 1, sharedObjects: 1, sharedBytes: 2 * 65536 });
     if (stopped) expect(await host.signalProcess(child.pid, 19)).toBe(true);

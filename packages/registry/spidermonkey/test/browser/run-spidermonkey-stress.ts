@@ -64,7 +64,7 @@ async function runOne(
   kernel: BrowserKernel,
   iteration: number,
 ): Promise<IterationResult> {
-  const { pid, exit } = await kernel.spawnFromVfs(
+  const { pid, exit } = await kernel.spawn(
     JS_PATH,
     ["js", "-e", stressSource(iteration)],
     {
@@ -119,10 +119,8 @@ async function main(): Promise<void> {
       onStderr: (data) => { stderr += decoder.decode(data); },
     });
 
-    const first = await kernel.boot({
-      kernelWasm: kernelBytes,
-      vfsImage,
-      argv: [JS_PATH, "-e", stressSource(0)],
+    await kernel.start({ from: vfsImage, kernel: kernelBytes });
+    const first = await kernel.spawn(JS_PATH, [JS_PATH, "-e", stressSource(0)], {
       cwd: "/root",
       uid: 0,
       gid: 0,

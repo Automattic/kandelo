@@ -156,10 +156,6 @@ async function boot(workspace: string, delegate: boolean, extra: Partial<NodeKer
   let stdout = "";
   let stderr = "";
   const host = new NodeKernelHost({
-    // No lazy-asset options: the host serves the image's deferred programs
-    // (the SDK, make, gawk, diff, ...) from this worktree's packages on first
-    // use, as it does for a developer's partial image.
-    rootfsImage: shell!,
     // Files a native tool creates take the mount's owner; the build user
     // owns the workspace, as it owns what it creates in the guest.
     extraMounts: [{ mountPoint: "/work", hostPath: workspace, uid: 1000, gid: 1000 }],
@@ -173,13 +169,13 @@ async function boot(workspace: string, delegate: boolean, extra: Partial<NodeKer
     }),
     ...extra,
   });
-  await host.init(arrayBuffer(kernel!));
+  await host.start({ from: shell!, kernel: arrayBuffer(kernel!) });
   return {
     host,
     async run(command, options = {}) {
       stdout = "";
       stderr = "";
-      const { exit } = await host.spawnFromVfs("/bin/bash", ["bash", "-c", command], {
+      const { exit } = await host.spawn("/bin/bash", ["bash", "-c", command], {
         env: ["PATH=/usr/bin:/bin", "HOME=/work", "USER=maker", "TMPDIR=/tmp", "LC_ALL=C", "SOURCE_DATE_EPOCH=1704067200"],
         cwd: options.cwd ?? "/work",
         uid: 1000,
@@ -578,7 +574,7 @@ wait $pid; echo "status=$?"
       const work = join(scratch, "destroyed");
       writeSources(join(work, "c"));
       const machine = await boot(work, true);
-      const { exit } = await machine.host.spawnFromVfs("/bin/bash", ["bash", "-c", `(sleep 600) | cc -x c -fsyntax-only -D${orphan} -`], {
+      const { exit } = await machine.host.spawn("/bin/bash", ["bash", "-c", `(sleep 600) | cc -x c -fsyntax-only -D${orphan} -`], {
         env: ["PATH=/usr/bin:/bin", "HOME=/work", "TMPDIR=/tmp"], cwd: "/work/c", uid: 1000, gid: 1000, stdin: new Uint8Array(),
       });
       void exit.catch(() => {});
@@ -622,7 +618,7 @@ wasm32posix-ar rc /usr/local/lib/libkdemo.a kdemo.o
         decisions.length = 0;
         if (side === "image") {
           // The image's /usr/local belongs to root.
-          const { exit } = await machine.host.spawnFromVfs("/bin/bash", ["bash", "-c", `${install}chmod -R a+rX /usr/local`], {
+          const { exit } = await machine.host.spawn("/bin/bash", ["bash", "-c", `${install}chmod -R a+rX /usr/local`], {
             env: ["PATH=/usr/bin:/bin", "HOME=/work", "TMPDIR=/tmp", "LC_ALL=C"], cwd: "/work/c", uid: 0, gid: 0,
             stdin: new Uint8Array(),
           });
@@ -665,7 +661,7 @@ wasm32posix-ar rc /usr/local/lib/libkdemo.a kdemo.o
       });
       try {
         decisions.length = 0;
-        const { exit } = await machine.host.spawnFromVfs("/bin/bash", ["bash", "-c", "cc -c bad.c -o bad.o; echo status=$?"], {
+        const { exit } = await machine.host.spawn("/bin/bash", ["bash", "-c", "cc -c bad.c -o bad.o; echo status=$?"], {
           env: ["PATH=/usr/bin:/bin", "HOME=/work", "TMPDIR=/tmp", "LC_ALL=C", "TERM=xterm-256color"],
           cwd: "/work/c", uid: 1000, gid: 1000, pty: true, ptyCols: 50, ptyRows: 20,
         });

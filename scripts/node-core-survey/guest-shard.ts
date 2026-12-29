@@ -1,10 +1,14 @@
 import type { NodeKernelHost, NodeKernelHostOptions } from "../../host/src/node-kernel-host";
 import type { ProcessGenerationEvent } from "../../host/src/process-generation-observation";
 
+/** Each host starts from the image in its own way. */
+export interface Startable {
+  start(image: Uint8Array, kernel: ArrayBuffer): Promise<void>;
+}
 type GuestHost = Pick<NodeKernelHost,
-  "init" | "destroy" | "spawnFromVfs" | "enumProcs" | "readFileFromVfs" |
+  "destroy" | "spawn" | "enumProcs" | "readFileFromVfs" |
   "writeFileToVfs" | "subscribeDestroyProgress" | "readOwnedJob" | "releaseOwnedJob"
->;
+> & Startable;
 type Retired = Extract<ProcessGenerationEvent, { kind: "retired" }>;
 
 const fixtureRoot = "/tmp/node-core-survey";
@@ -83,7 +87,6 @@ export async function runGuestShard(
   };
   const retirementWaiters = new Map<number, (event: Retired) => void>();
   const host = createHost({
-    rootfsImage: inputs.image,
     onProcessEvent: event => receipt.processes.push(event),
     onHostDiagnostic: diagnostic => receipt.diagnostics.push(diagnostic),
     onProcessGenerationEvent: event => {
@@ -114,7 +117,7 @@ export async function runGuestShard(
     const cutoff = Math.min(deadline, invokedAt + 120_000);
     try {
       return await before(cutoff, phase, async () => {
-        const child = await host.spawnFromVfs(argv[0]!, argv, {
+        const child = await host.spawn(argv[0]!, argv, {
           env: receipt.environment, uid: identity.uid, gid: identity.gid, cwd,
           stdin: new Uint8Array(), ownedJob: { id: phase, timeoutMs: Math.max(1, Math.floor(cutoff - invokedAt)) },
         });
@@ -164,7 +167,7 @@ export async function runGuestShard(
   try {
     const readyBy = started + 180_000;
     const kernel = new Uint8Array(inputs.kernel).buffer;
-    await before(readyBy, "boot", () => host.init(kernel));
+    await before(readyBy, "boot", () => host.start(new Uint8Array(inputs.image), kernel));
     const profileProbe = [
       "const fs = require('node:fs');",
       "const assert = require('node:assert/strict');",

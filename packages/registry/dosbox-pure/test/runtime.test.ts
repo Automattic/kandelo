@@ -24,15 +24,14 @@ describe("DOSBox Pure interpreter", () => {
     const stderr: string[] = [];
     const stdout: string[] = [];
     const host = new NodeKernelHost({
-      rootfsImage: directoryImage,
       onStderr: (_pid, bytes) => stderr.push(new TextDecoder().decode(bytes)),
       onStdout: (_pid, bytes) => stdout.push(new TextDecoder().decode(bytes)),
     });
-    await host.init(kernelBytes);
+    await host.start({ from: directoryImage, kernel: kernelBytes });
     try {
       for (let run = 0; run < 2; ++run) {
         const directory = run === 0 ? "/games" : "/games2";
-        const child = await host.spawnFromVfs("/usr/bin/dosbox-pure", ["dosbox-pure", `${directory}/dosbox.conf`],
+        const child = await host.spawn("/usr/bin/dosbox-pure", ["dosbox-pure", `${directory}/dosbox.conf`],
           { env, uid: 1000, gid: 1000 });
         await expect.poll(async () => Array.from(await host.readFileFromVfs(`${directory}/READY.TXT`) ?? []),
           { timeout: 30_000 }).toEqual([1]);
@@ -54,11 +53,11 @@ describe("DOSBox Pure interpreter", () => {
   }, 90_000);
 
   it("loads a ZIP and flushes DOS writes to a separate per-user save overlay", async () => {
-    const host = new NodeKernelHost({ rootfsImage: zipImage });
-    await host.init(kernelBytes);
+    const host = new NodeKernelHost();
+    await host.start({ from: zipImage, kernel: kernelBytes });
     try {
       const original = await host.readFileFromVfs("/games/game.zip");
-      const child = await host.spawnFromVfs("/usr/bin/dosbox-pure",
+      const child = await host.spawn("/usr/bin/dosbox-pure",
         ["dosbox-pure", "/games/game.zip", "--frames", "180"], { env, uid: 1000, gid: 1000 });
       expect(await child.exit).toBe(0);
       const save = await host.readFileFromVfs("/home/player/data/dosbox-pure/saves/game.pure.zip");

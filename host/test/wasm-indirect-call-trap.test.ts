@@ -11,27 +11,26 @@ beforeAll(async () => {
 it("records a terminal-only indirect call trap in guest dmesg", async () => {
   let log = "";
   const host = new NodeKernelHost({
-    rootfsImage: image,
     onStdout: (_pid, bytes) => { log += new TextDecoder().decode(bytes); },
   });
   try {
-    await host.init();
+    await host.start({ from: image });
     const probe = "/bin/indirect-call-trap-test";
-    const pipe = await host.spawnFromVfs(probe, [probe]);
+    const pipe = await host.spawn(probe, [probe]);
     expect(await pipe.exit).toBe(0);
-    const tty = await host.spawnFromVfs(probe, [probe], { pty: true });
+    const tty = await host.spawn(probe, [probe], { pty: true });
     expect(await tty.exit).toBe(signalExitStatus(SIGILL));
-    const unreachable = await host.spawnFromVfs(probe, [probe, "unreachable"]);
+    const unreachable = await host.spawn(probe, [probe, "unreachable"]);
     expect(await unreachable.exit).toBe(signalExitStatus(SIGILL));
 
-    const dmesg = await host.spawnFromVfs("/bin/dmesg", ["dmesg", "-r"]);
+    const dmesg = await host.spawn("/bin/dmesg", ["dmesg", "-r"]);
     expect(await dmesg.exit).toBe(0);
     expect(log).toMatch(RegExp(
       `process ${tty.pid} killed by signal 4 \\(SIGILL\\): Wasm indirect call trap \\((?:null table entry or )?signature mismatch\\)`,
     ));
     expect(log.split("Wasm indirect call trap")).toHaveLength(2);
     expect(log).toMatch(RegExp(`process ${unreachable.pid} killed by signal 4 \\(SIGILL\\)$`, "m"));
-    const dmesgOnTty = await host.spawnFromVfs("/bin/dmesg", ["dmesg"], {
+    const dmesgOnTty = await host.spawn("/bin/dmesg", ["dmesg"], {
       pty: true, env: ["TERM=xterm"],
     });
     expect(await dmesgOnTty.exit).toBe(0);

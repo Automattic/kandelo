@@ -224,23 +224,13 @@ export function candidateEvidenceBootDescriptor(
   };
 }
 
-export function candidateEvidenceKernelInitOptions(
+export function candidateEvidenceStartOptions(
   evidence: InjectedProtectedCandidateVfsV1,
-  kernelWasm: ArrayBuffer,
-  vfsImage: Uint8Array,
-  closedLazyAssets?: readonly ClosedLazyAsset[],
-): {
-  kernelWasm: ArrayBuffer;
-  vfsImage: Uint8Array;
-  lazyUrlBase: string;
-  closedLazyAssets?: readonly ClosedLazyAsset[];
-} {
-  return {
-    kernelWasm,
-    vfsImage,
-    lazyUrlBase: new URL("/", evidence.vfs.url).href,
-    ...(closedLazyAssets === undefined ? {} : { closedLazyAssets }),
-  };
+  kernel: ArrayBuffer,
+  image: Uint8Array,
+  closedAssets?: readonly ClosedLazyAsset[],
+) {
+  return { from: image, kernel, lazyFiles: { urlBase: new URL("/", evidence.vfs.url).href, closedAssets } };
 }
 
 export function resolveCandidateEvidenceBootExecutable(

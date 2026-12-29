@@ -52,14 +52,13 @@ async function runPartialShell(args: string[], stdin: Buffer): Promise<number> {
   }
   const host = new NodeKernelHost({
     maxWorkers: 8,
-    rootfsImage: image,
     linux: manifest.packages.includes("linux-run") ? {} : undefined,
     onStdout: (_pid, data) => process.stdout.write(data),
     onStderr: (_pid, data) => process.stderr.write(data),
   });
-  await host.init();
+  await host.start({ from: image });
   try {
-    const process = await host.spawnFromVfs("/bin/bash", ["bash", ...args], {
+    const process = await host.spawn("/bin/bash", ["bash", ...args], {
       uid: 1000,
       gid: 1000,
       env: ["HOME=/home/maker", "PATH=/usr/local/bin:/usr/bin:/bin", "TMPDIR=/tmp", "TERM=dumb"],
@@ -99,9 +98,9 @@ async function main() {
     onStderr: (_pid, data) => process.stderr.write(data),
   });
 
-  await host.init();
+  await host.start({ from: "host" });
 
-  const exitCode = await host.spawn(programBytes, dashArgv, {
+  const exitCode = await (await host.spawn(programBytes, dashArgv, {
     env: [
       "HOME=/tmp",
       "PATH=/usr/local/bin:/usr/bin:/bin",
@@ -110,7 +109,7 @@ async function main() {
     ],
     cwd: "/",
     stdin: stdinData.length > 0 ? new Uint8Array(stdinData) : undefined,
-  });
+  })).exit;
 
   await host.destroy().catch(() => {});
   process.exit(exitCode);

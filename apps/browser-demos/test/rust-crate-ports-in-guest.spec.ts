@@ -63,11 +63,11 @@ test("guest Cargo builds registry libc and psm as the SDK's ports", async ({ pag
       const host = new BrowserKernel({ maxWorkers: 8 });
       const name = `rust-crate-ports-${crypto.randomUUID()}`;
       try {
-        await host.initFromImage({
-          kernelWasm: await (await fetch(options.origin + "/kernel.wasm")).arrayBuffer(),
-          vfsImage: new Uint8Array(await (await fetch(options.origin + "/image.vfs")).arrayBuffer()),
-          lazyUrlMap: options.lazyUrlMap,
-          experimentalResizablePersistenceName: name, persistentComputerName: name,
+        await host.start({
+          from: new Uint8Array(await (await fetch(options.origin + "/image.vfs")).arrayBuffer()),
+          kernel: await (await fetch(options.origin + "/kernel.wasm")).arrayBuffer(),
+          lazyFiles: { urlMap: options.lazyUrlMap },
+          savedComputer: { name },
         });
         return await exerciseRustCratePorts(host, options.env);
       } finally { await host.destroy(); }

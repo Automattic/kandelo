@@ -47,7 +47,7 @@ test("mariadb test page consumes the canonical VFS executable", () => {
     "utf8",
   );
 
-  expect(source).toContain('spawnFromVfs("/usr/bin/mysqltest"');
+  expect(source).toContain('spawn("/usr/bin/mysqltest"');
   expect(source).not.toContain("mysqltest.wasm?url");
   expect(source).not.toContain("kernel.spawn(mysqlTestBytes");
 });

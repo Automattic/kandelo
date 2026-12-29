@@ -35,20 +35,16 @@ async function boot() {
     output += new TextDecoder().decode(bytes);
   };
   const host = new NodeKernelHost({
-    rootfsImage: await fs.saveImage(),
-    // The archive records its package-mirror path, which the lazy-asset
-    // directory resolves to
-    // `<directory>assets/programs/wasm32/freeciv-browser-bundle/freeciv.zip`.
-    rootfsLazyUrlBase: "https://freeciv.test/",
-    rootfsLazyAssetDirectory: "https://freeciv.test/",
-    rootfsLazyAssets: [{
-      url: "https://freeciv.test/assets/programs/wasm32/freeciv-browser-bundle/freeciv.zip",
-      bytes: archive.bytes,
-    }],
     onStdout: record,
     onStderr: record,
   });
-  await host.init();
+  await host.start({
+    from: await fs.saveImage(),
+    lazyFiles: { urlBase: "https://freeciv.test/", assetDirectory: "https://freeciv.test/", closedAssets: [{
+      url: "https://freeciv.test/assets/programs/wasm32/freeciv-browser-bundle/freeciv.zip",
+      bytes: archive.bytes,
+    }] },
+  });
   return { host, output: () => output };
 }
 
@@ -57,7 +53,7 @@ describe.skipIf(!bundle)("Freeciv package runtime", () => {
     const { host, output } = await boot();
     try {
       for (const name of ["client", "server"]) {
-        const { exit } = await host.spawnFromVfs(
+        const { exit } = await host.spawn(
           `/usr/libexec/freeciv/${name}.wasm`,
           [`freeciv-${name}`, "--version"],
           { env, uid: 1000, gid: 1000, cwd: "/home/maker" },
@@ -78,7 +74,7 @@ describe.skipIf(!bundle)("Freeciv package runtime", () => {
       const port = (reservation.address() as { port: number }).port;
       await new Promise<void>((resolve) => reservation.close(() => resolve()));
       const before = output().length;
-      const { exit } = await host.spawnFromVfs(
+      const { exit } = await host.spawn(
         "/usr/libexec/freeciv/server.wasm",
         ["freeciv-server", "--Announce", "none", "--bind", "127.0.0.1", "--port", String(port),
           "--exit-on-end", "--saves", "/home/maker", ...extra],

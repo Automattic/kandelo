@@ -173,7 +173,7 @@ describe.skip("mako — upstream notification daemon on wlcompositor + dbus", ()
       const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         // A scale-2 output, so the toast has a scale to discover. mako reads
@@ -181,7 +181,7 @@ describe.skip("mako — upstream notification daemon on wlcompositor + dbus", ()
         // the enter has to arrive before the first frame.
         const compExit = host.spawn(compositorBytes, ["wlcompositor"], {
           env: ["WLC_SCALE=2"],
-        });
+        }).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
 
         const dashExit = host.spawn(dashBytes, ["dash", "-c", script], {
@@ -191,7 +191,7 @@ describe.skip("mako — upstream notification daemon on wlcompositor + dbus", ()
             "XDG_RUNTIME_DIR=/tmp",
             `FONTCONFIG_FILE=${confPath}`,
           ],
-        });
+        }).then(({ exit }) => exit);
 
         // mako connected to the compositor and the bus, the Notify round
         // trip resolved with the first assigned id.

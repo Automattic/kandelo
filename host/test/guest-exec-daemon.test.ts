@@ -26,7 +26,7 @@ const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 const bytes = (value: string) => encoder.encode(value);
 
-type SpawnOptions = Parameters<GuestExecHost["spawnFromVfs"]>[2];
+type SpawnOptions = Parameters<GuestExecHost["spawn"]>[2];
 
 class FakeProcess {
   readonly stdin: Uint8Array[] = [];
@@ -77,7 +77,7 @@ class FakeMachine implements GuestExecHost {
 
   constructor(readonly daemon: GuestExecDaemon, readonly programs: Record<string, Program>) {}
 
-  async spawnFromVfs(path: string, argv: string[], options: SpawnOptions) {
+  async spawn(path: string, argv: string[], options: SpawnOptions) {
     const program = this.programs[path];
     if (program === undefined) throw new Error("ENOENT: no such file or directory");
     const pid = this.nextPid++;
@@ -85,7 +85,6 @@ class FakeMachine implements GuestExecHost {
     this.processes.set(pid, process);
     if (this.earlyOutput !== undefined) process.write("stdout", this.earlyOutput);
     await this.starts;
-    await options.onStarted?.(pid);
     setImmediate(() => void program(process));
     return { pid, exit: process.exit };
   }

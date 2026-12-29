@@ -19,12 +19,14 @@ describe.skipIf(!available)("Composer in the Node-host shell", () => {
     const [kernel, shell] = artifacts as Uint8Array[];
     let output = "";
     const host = new NodeKernelHost({
-      rootfsImage: shell!,
       onPtyOutput: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
     });
     try {
-      await host.init(kernel!.buffer.slice(kernel!.byteOffset, kernel!.byteOffset + kernel!.byteLength) as ArrayBuffer);
-      const { pid, exit } = await host.spawnFromVfs("/bin/bash", ["bash", "-lc", `composer --version >/dev/null && php -d extension=/usr/lib/composer/phar.so -r 'require "phar:///usr/share/composer/composer.phar/vendor/autoload.php"; $helper = new Symfony\\Component\\Console\\Helper\\QuestionHelper; $question = new Symfony\\Component\\Console\\Question\\ChoiceQuestion("Pick a fixture:", ["first", "second"]); $answer = $helper->ask(new Symfony\\Component\\Console\\Input\\ArgvInput, new Symfony\\Component\\Console\\Output\\ConsoleOutput, $question); echo "CHOICE=", $answer, PHP_EOL;'`], {
+      await host.start({
+        from: shell!,
+        kernel: kernel!.buffer.slice(kernel!.byteOffset, kernel!.byteOffset + kernel!.byteLength) as ArrayBuffer,
+      });
+      const { pid, exit } = await host.spawn("/bin/bash", ["bash", "-lc", `composer --version >/dev/null && php -d extension=/usr/lib/composer/phar.so -r 'require "phar:///usr/share/composer/composer.phar/vendor/autoload.php"; $helper = new Symfony\\Component\\Console\\Helper\\QuestionHelper; $question = new Symfony\\Component\\Console\\Question\\ChoiceQuestion("Pick a fixture:", ["first", "second"]); $answer = $helper->ask(new Symfony\\Component\\Console\\Input\\ArgvInput, new Symfony\\Component\\Console\\Output\\ConsoleOutput, $question); echo "CHOICE=", $answer, PHP_EOL;'`], {
         env: ["HOME=/home/maker", "USER=maker", "PATH=/usr/bin:/bin", "TERM=xterm", "NO_COLOR=1"],
         cwd: "/home/maker", uid: 1000, gid: 1000, pty: true,
       });
@@ -50,14 +52,13 @@ describe.skipIf(!available)("Composer in the Node-host shell", () => {
     const downloads: LazyDownloadEvent[] = [];
     let output = "";
     const host = new NodeKernelHost({
-      rootfsImage: shell!,
       onStdout: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
       onLazyDownload: (event) => { downloads.push(event); },
     });
     async function run(command: string) {
       output = "";
-      const { exit } = await host.spawnFromVfs("/bin/bash", ["bash", "-lc", command], {
+      const { exit } = await host.spawn("/bin/bash", ["bash", "-lc", command], {
         env: ["HOME=/home/maker", "USER=maker", "LOGNAME=maker", "PATH=/usr/bin:/bin"],
         cwd: "/home/maker", uid: 1000, gid: 1000, stdin: new Uint8Array(),
       });
@@ -67,7 +68,10 @@ describe.skipIf(!available)("Composer in the Node-host shell", () => {
     const composerDownloads = () => downloads.filter((event) =>
       event.url.endsWith("composer.zip") && event.status === "complete");
     try {
-      await host.init(kernel!.buffer.slice(kernel!.byteOffset, kernel!.byteOffset + kernel!.byteLength) as ArrayBuffer);
+      await host.start({
+        from: shell!,
+        kernel: kernel!.buffer.slice(kernel!.byteOffset, kernel!.byteOffset + kernel!.byteLength) as ArrayBuffer,
+      });
       await run("printf 'ready\\n'");
       expect(composerDownloads()).toHaveLength(0);
       expect(await run("composer --version --no-ansi")).toContain("Composer version 2.10.3");

@@ -60,19 +60,17 @@ for (const directSyscalls of mode === "warm" || mode === "churn" ? [true] : [tru
       });
       try {
         if (root === "image") {
-          await kernel.initFromImage({ kernelWasm, vfsImage: new Uint8Array(image) });
+          await kernel.start({ from: new Uint8Array(image), kernel: kernelWasm });
         } else {
           const vfsImageFile = await opfs.getFileHandle(name, { create: true });
           const writer = await vfsImageFile.createWritable();
           await writer.write(image);
           await writer.close();
-          await kernel.initFromOpfsImage({ kernelWasm, vfsImageFile,
-            ...(root === "journaled KIFS computer" ? {
-              experimentalResizablePersistenceName: name, persistentComputerName: name,
-            } : {}) });
+          await kernel.start({ from: { file: vfsImageFile }, kernel: kernelWasm,
+            savedComputer: root === "journaled KIFS computer" ? { name } : undefined });
           if (root === "journaled KIFS computer" && !kernel.getRootfsJournalEnabled()) throw new Error("the journal is absent");
         }
-        const child = await kernel.spawnFromVfs("/bin/probe", ["probe", mode], { uid: 0, gid: 0 });
+        const child = await kernel.spawn("/bin/probe", ["probe", mode], { uid: 0, gid: 0 });
         const status = await child.exit;
         const counts = await kernel.getDirectSyscallCounts();
         await kernel.destroy();

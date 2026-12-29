@@ -16,13 +16,13 @@ async function computer(image: string, initial: string, prepare?: (fs: KandeloIm
   const imageBytes = await fs.saveImage();
   let logs = "";
   const append = (_pid: number, bytes: Uint8Array) => { logs = (logs + new TextDecoder().decode(bytes)).slice(-262144); };
-  const host = new NodeKernelHost({ rootfsImage: imageBytes, maxWorkers: 24, onStdout: append, onStderr: append });
-  await host.init();
-  const init = await host.spawnFromVfs("/bin/sh", ["sh", "/sbin/kandelo-init", initial], { uid: 0, gid: 0, env: environment });
+  const host = new NodeKernelHost({ maxWorkers: 24, onStdout: append, onStderr: append });
+  await host.start({ from: imageBytes });
+  const init = await host.spawn("/bin/sh", ["sh", "/sbin/kandelo-init", initial], { uid: 0, gid: 0, env: environment });
   void init.exit.catch(() => {});
   const command = async (script: string, uid = 0, expected = 0) => {
     const id = `family-test-${randomUUID()}`;
-    const child = await host.spawnFromVfs("/bin/sh", ["sh", "-c", script], { uid, gid: uid, env: environment, ownedJob: { id, timeoutMs: 90000 } });
+    const child = await host.spawn("/bin/sh", ["sh", "-c", script], { uid, gid: uid, env: environment, ownedJob: { id, timeoutMs: 90000 } });
     const exitCode = await child.exit;
     let result = await host.readOwnedJob(id, 0, 65536);
     await expect.poll(async () => {

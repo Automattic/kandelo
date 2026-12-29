@@ -22,15 +22,15 @@ describe.skipIf(!available)("Rust compiler inside Kandelo", () => {
     const [kernel, compiler, std, sdk] = paths.map(path => readFileSync(path!));
     const { image, assets } = await createRustCompilerImage(compiler!, std!, sdk!);
     const work = mkdtempSync(join(tmpdir(), "kandelo-rustc-"));
-    const options = {
-      rootfsImage: image, rootfsLazyAssets: assets, maxWorkers: 8,
-      experimentalResizablePersistencePath: join(work, "journal"),
+    const start = {
+      from: image, kernel: Uint8Array.from(kernel!).buffer, lazyFiles: { closedAssets: assets },
+      savedComputer: { name: join(work, "journal"), mustExist: false },
     };
     let host: NodeKernelHost | undefined;
     let sequence = 0;
     async function run(path: string, argv: string[]) {
       const id = `rustc-acceptance-${++sequence}`;
-      const { exit } = await host!.spawnFromVfs(path, argv, {
+      const { exit } = await host!.spawn(path, argv, {
         uid: 1000, gid: 1000, cwd: "/home/maker", env: rustCompilerEnv,
         ownedJob: { id, timeoutMs: 300_000 },
       });
@@ -38,8 +38,8 @@ describe.skipIf(!available)("Rust compiler inside Kandelo", () => {
       return readRustCompilerJob(host!, id);
     }
     try {
-      host = new NodeKernelHost(options);
-      await host.init(Uint8Array.from(kernel!).buffer);
+      host = new NodeKernelHost({ maxWorkers: 8 });
+      await host.start(start);
       const version = await run("/usr/bin/rustc", ["rustc", "-Zunstable-options", "--sysroot", "/usr", "-vV"]);
       expect(version.exitCode, version.stderr).toBe(0);
       expect(version.stdout).toContain("rustc 1.102.0-nightly");
@@ -68,8 +68,9 @@ describe.skipIf(!available)("Rust compiler inside Kandelo", () => {
       expect(await host.readFileFromVfs("/home/maker/bad.rmeta")).toBeNull();
       await host.destroy();
       host = undefined;
-      host = new NodeKernelHost({ ...options, requireExistingRootfsPersistence: true });
-      await host.init(Uint8Array.from(kernel!).buffer);
+      host = new NodeKernelHost({ maxWorkers: 8 });
+      start.savedComputer.mustExist = true;
+      await host.start(start);
       expect(await run("/home/maker/hello.wasm", ["hello"]))
         .toMatchObject({ exitCode: 0, stdout: "Kandelo compiled Rust: sum=6\n" });
     } finally {

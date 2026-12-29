@@ -32,12 +32,20 @@ test("boots a portable VFS image exported from a saved OPFS computer", async ({ 
       try {
         await (await fetch(imageUrl)).body!.pipeTo(await file.createWritable());
         const kernelWasm = await (await fetch(kernelUrl)).arrayBuffer();
-        await source.initFromOpfsImage({ kernelWasm, vfsImageFile: file, closedLazyAssets,
-          persistentComputerName: name, experimentalResizablePersistenceName: name });
+        await source.start({
+          from: { file },
+          kernel: kernelWasm,
+          lazyFiles: { closedAssets: closedLazyAssets },
+          savedComputer: { name },
+        });
         await source.writeFileToVfs("/opt/captured", new Uint8Array([7]));
         await source.exportBootableImage(portable);
         await source.writeFileToVfs("/opt/captured", new Uint8Array([8]));
-        await restored.initFromOpfsImage({ kernelWasm, vfsImageFile: portable, closedLazyAssets });
+        await restored.start({
+          from: { file: portable },
+          kernel: kernelWasm,
+          lazyFiles: { closedAssets: closedLazyAssets },
+        });
         const marker = await restored.readFileFromVfs("/opt/captured");
         const member = await restored.readFileFromVfs("/opt/deferred/member");
         return { marker: Array.from(marker ?? []), member: new TextDecoder().decode(member ?? undefined) };
@@ -88,10 +96,12 @@ test("preserves guest file and directory identities across namespace changes and
           onStderr: (bytes: Uint8Array) => { output += decoder.decode(bytes); },
         });
         try {
-          await kernel.initFromOpfsImage({ kernelWasm, vfsImageFile: volume,
-            // The computer exports an image, which another computer starts from.
-            persistentComputerName: disk(volume), experimentalResizablePersistenceName: disk(volume),
-            closedLazyAssets: assets.map(asset => ({ ...asset, bytes: Uint8Array.from(asset.bytes) })) });
+          await kernel.start({
+            from: { file: volume },
+            kernel: kernelWasm,
+            lazyFiles: { closedAssets: assets.map(asset => ({ ...asset, bytes: Uint8Array.from(asset.bytes) })) },
+            savedComputer: { name: disk(volume) },
+          });
           if (args[0] === "snapshot") {
             const exported = await kernel.exportRootfsImageToFile(snapshot);
             const bytes = await kernel.exportRootfsImage();
@@ -99,7 +109,7 @@ test("preserves guest file and directory identities across namespace changes and
             if (bytes.byteLength !== exported.length || saved.byteLength !== bytes.byteLength ||
                 saved.some((byte, index) => byte !== bytes[index])) throw new Error("Snapshot contents differ");
           } else {
-            const status = await (await kernel.spawnFromVfs(program, [program, ...args], { uid: 0, gid: 0 })).exit;
+            const status = await (await kernel.spawn(program, [program, ...args], { uid: 0, gid: 0 })).exit;
             if (status !== 0) throw new Error(`Guest exited with ${status}: ${output}`);
           }
         } finally {
@@ -171,9 +181,11 @@ test("creates small files on a 1 GiB staged package shell and reopens it", async
           const host = new BrowserKernel({ memoryProfile: "constrained", onStdout: write, onStderr: write });
           try {
             const start = performance.now();
-            await host.initFromOpfsImage({ kernelWasm, vfsImageFile: volume,
-              persistentComputerName: round === "snapshot" ? `${name}-copy` : name,
-              experimentalResizablePersistenceName: round === "snapshot" ? `${name}-copy` : name });
+            await host.start({
+              from: { file: volume },
+              kernel: kernelWasm,
+              savedComputer: { name: round === "snapshot" ? `${name}-copy` : name },
+            });
             const bootMs = performance.now() - start;
             const bootPages = await host.getKernelMemoryPages();
             if (round === "restart") {
@@ -185,8 +197,8 @@ test("creates small files on a 1 GiB staged package shell and reopens it", async
             const running = performance.now();
             const last = `/home/capacity-test/entry-${String(count - 1).padStart(8, "0")}`;
             const status = initial
-              ? await host.spawn(program, ["kifs-capacity", "entries", "/home", String(count)], { uid: 0, gid: 0 })
-              : await (await host.spawnFromVfs("/bin/bash", ["bash", "--noprofile", "--norc", "-c",
+              ? await (await host.spawn(program, ["kifs-capacity", "entries", "/home", String(count)], { uid: 0, gid: 0 })).exit
+              : await (await host.spawn("/bin/bash", ["bash", "--noprofile", "--norc", "-c",
                 'test -s "$1" && test -s /home/capacity-test/entry-00000000 && echo restart-passed', "bash", last])).exit;
             if (status !== 0) throw new Error(`Guest exited ${status}: ${output}`);
             rounds.push({ round, output, bootMs, bootPages, workloadMs: performance.now() - running,

@@ -61,9 +61,9 @@ test("offers files and streams to the agent and receives outputs in the browser"
     });
     const text = (bytes: Uint8Array | null) => (bytes ? new TextDecoder().decode(bytes) : null);
     try {
-      await kernel.initFromImage({
-        kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
-        vfsImage: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
+      await kernel.start({
+        from: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
+        kernel: await (await fetch(kernelUrl)).arrayBuffer(),
       });
       const consumerBefore = await kernel.exchange.consumerState();
 
@@ -90,9 +90,9 @@ test("offers files and streams to the agent and receives outputs in the browser"
         outputs[output.name] = { kind: output.kind, text: await new Response(output.read()).text() };
       }, { signal: listening.signal });
       await kernel.writeFileToVfs("/tmp/report.txt", new TextEncoder().encode("a report"));
-      const stored = await kernel.spawnFromVfs("/usr/bin/kandelo-publish", ["kandelo-publish", "/tmp/report.txt"]);
+      const stored = await kernel.spawn("/usr/bin/kandelo-publish", ["kandelo-publish", "/tmp/report.txt"]);
       const storedExit = await stored.exit;
-      const streaming = await kernel.spawnFromVfs("/usr/bin/kandelo-publish",
+      const streaming = await kernel.spawn("/usr/bin/kandelo-publish",
         ["kandelo-publish", "--stream", "--name", "hello.txt", "--", "/usr/bin/hello"]);
       const streamExit = await streaming.exit;
       const deadline = Date.now() + 20_000;

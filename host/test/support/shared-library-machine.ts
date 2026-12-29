@@ -46,14 +46,13 @@ export class SharedLibraryMachine {
     let machine: SharedLibraryMachine;
     const host = new NodeKernelHost({
       maxWorkers: 4,
-      rootfsImage: saved,
       onStdout: (_pid, data) => machine.#append("stdout", data),
       onStderr: (_pid, data) => machine.#append("stderr", data),
       onHostDiagnostic: (diagnostic) => { machine.diagnostics.push(diagnostic); },
       ...options,
     });
     machine = new SharedLibraryMachine(host);
-    await host.init();
+    await host.start({ from: saved });
     return machine;
   }
 
@@ -67,7 +66,7 @@ export class SharedLibraryMachine {
   ): Promise<ProgramRun> {
     this.#latest = { stdout: "", stderr: "" };
     const output = this.#latest;
-    const { exit } = await this.host.spawnFromVfs(path, argv, { env, memoryGroup });
+    const { exit } = await this.host.spawn(path, argv, { env, memoryGroup });
     const exitCode = await exit;
     return { exitCode, ...output };
   }

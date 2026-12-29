@@ -34,10 +34,10 @@ async function readNativeImage(page: Page, baseURL: string, image: Uint8Array, p
       },
     });
     try {
-      await kernel.initFromImage({
-        kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
-        vfsImage: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
-        lazyUrlMap,
+      await kernel.start({
+        from: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
+        kernel: await (await fetch(kernelUrl)).arrayBuffer(),
+        lazyFiles: { urlMap: lazyUrlMap },
       });
       const before = await kernel.statVfsPath(path);
       const reads: Array<{ text?: string; error?: string }> = [];
@@ -47,7 +47,7 @@ async function readNativeImage(page: Page, baseURL: string, image: Uint8Array, p
       }
       let exitCode: number | undefined;
       if (executable) {
-        const { exit } = await kernel.spawnFromVfs(executable, [executable],
+        const { exit } = await kernel.spawn(executable, [executable],
           { env: ["INITIAL=parent", "REMOVE=before-fork"] });
         exitCode = await exit;
       }

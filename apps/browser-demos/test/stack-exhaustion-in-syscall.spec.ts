@@ -50,12 +50,12 @@ for (const [name, title, directSyscalls] of CASES) test(title, async ({ page, ba
       directSyscalls,
       onStdout: (data: Uint8Array) => { stdout += new TextDecoder().decode(data); },
     });
-    await kernel.initFromImage({
-      kernelWasm: await (await fetch("/__stack_kernel")).arrayBuffer(),
-      vfsImage: new Uint8Array(await (await fetch("/__stack_image")).arrayBuffer()),
+    await kernel.start({
+      from: new Uint8Array(await (await fetch("/__stack_image")).arrayBuffer()),
+      kernel: await (await fetch("/__stack_kernel")).arrayBuffer(),
     });
     try {
-      const child = await kernel.spawnFromVfs("/bin/probe", ["probe", ...args], { uid: 1000, gid: 1000 });
+      const child = await kernel.spawn("/bin/probe", ["probe", ...args], { uid: 1000, gid: 1000 });
       const status = await child.exit;
       return { stdout, status };
     } catch (error) {

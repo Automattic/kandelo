@@ -57,12 +57,12 @@ describe("syscall channel request validation", () => {
     let exitCode: number | string;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await host.init();
+      await host.start({ from: "host" });
       const exit = host.spawn(
         new Uint8Array(readFileSync(program)).buffer,
         ["channel_request_validation_test"],
         { stdin: new Uint8Array() },
-      );
+      ).then(({ exit }) => exit);
       exitCode = await Promise.race([
         exit.catch((error: unknown) => `rejected: ${String(error)}`),
         new Promise<string>((resolve) => {

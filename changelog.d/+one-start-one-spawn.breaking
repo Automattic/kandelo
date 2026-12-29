@@ -1,0 +1,28 @@
+**Node.js and browsers start a computer and run programs with the same two calls.** There were seven ways to start one and two to run a program, with different options and results. Now `start` says where the files come from, and `spawn` runs a file of the computer or a program's bytes. The old names are gone.
+
+| Until now | Write |
+|---|---|
+| `new NodeKernelHost({ rootfsImage })`, `init(kernel)` | `new NodeKernelHost()`, `start({ from: image, kernel })` |
+| `init()` without an image | `start({ from: "host" })` |
+| `rootfsImageFile`, `rootfsImageIntegrity` | `start({ from: { file, integrity } })` |
+| `boot({ vfsImage, argv, ... })` | `start({ from: image })`, then `spawn(argv[0], argv, ...)` |
+| `initFromImage({ vfsImage, kernelWasm })` | `start({ from: image, kernel })` |
+| `initFromOwnedImage(...)` | `start({ from: buffer, transferImage: true })` |
+| `initFromOpfsImage({ vfsImageFile, integrity })` | `start({ from: { file, integrity } })` |
+| `initFromSavedDisk({ diskName })` | `start({ from: "disk", savedComputer: { name } })` |
+| `initFromSavedDisk({ diskName, installImageSha256 })` | `start({ from: { downloadedDisk: sha256 }, savedComputer: { name } })` |
+| `experimentalResizablePersistencePath`, `experimentalResizablePersistenceName` | `savedComputer: { name }` |
+| `requireExistingRootfsPersistence` | `savedComputer: { name, mustExist: true }` |
+| `persistentComputerName`, `persistenceComputerLease` | `savedComputer: { name, lock }`; without `lock`, `name` is locked |
+| `rootfsLazyUrlBase`, `lazyUrlBase` | `lazyFiles: { urlBase }` |
+| `lazyUrlMap` | `lazyFiles: { urlMap }` |
+| `rootfsLazyAssetDirectory`, `lazyAssetDirectory` | `lazyFiles: { assetDirectory }` |
+| `rootfsLazyAssets`, `closedLazyAssets` | `lazyFiles: { closedAssets }` |
+| `rootfsLazyAssetSources` | `lazyFiles: { sources }` |
+| `rootfsMountSpec` | `nosuid: true` |
+| `setProcessLimits(limits)` | `start({ ..., limits: async () => limits })` |
+| `status = await spawn(bytes, argv)` | `{ pid, exit } = await spawn(bytes, argv)`, `status = await exit` |
+| `spawnFromVfs(path, argv)` | `spawn(path, argv)` |
+| `onStarted: (pid) => ...` | the `pid` that `spawn` gives |
+
+**A program that you start without input no longer waits for it.** It finds the end of its input at once. Pass `stdin: "open"` if you give the input later with `appendStdinData` or `setStdinData`; `onStarted` used to imply that. The options `programModule`, which had no effect, and `maxAddr` are gone: the kernel lays out a program's memory. [Porting guide](https://github.com/Automattic/kandelo/blob/main/docs/porting-guide.md#browserkernel-api)

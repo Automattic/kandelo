@@ -146,7 +146,7 @@ async function measureHttpFirstResponse(
   };
 
   try {
-    await host.init();
+    await host.start({ from: "host" });
 
     const t0 = performance.now();
     const opcacheArgs = phpOpcacheArgs(opcacheCacheDirectory);
@@ -156,7 +156,7 @@ async function measureHttpFirstResponse(
     ], {
       env: ["HOME=/tmp", "TMPDIR=/tmp"],
       cwd: stage.wpDir,
-    });
+    }).then(({ exit }) => exit);
     void exitPromise.then(
       (exitCode) => { serverOutcome = { exitCode }; },
       (error) => { serverOutcome = { error }; },

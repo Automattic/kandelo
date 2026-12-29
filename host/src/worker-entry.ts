@@ -20,10 +20,9 @@ export function receiveNodeWorkerInit(
   workerDataValue: unknown,
   prepare: (message: DirectPrepareMessage) => void = (message) => prepareDirectKernel(message.preparation),
 ): Promise<unknown> {
-  // WHY: `wasm-posix-host/worker-entry` is a public entry point. Existing
-  // embedders may start it directly with workerData, while Kandelo's built-in
-  // adapter deliberately keeps process memory out of Node's workerData startup
-  // path and sends one message instead.
+  // WHY: the host keeps process memory out of Node's workerData and sends one
+  // message instead. An adapter that is given this file by its address, as
+  // tests and benchmarks do, passes the initialization in workerData.
   if (isNodeWorkerInitByMessage(workerDataValue)) {
     // A spare may first receive its direct-kernel preparation.
     return new Promise<unknown>((resolve) => {
@@ -57,8 +56,7 @@ if (parentPort) {
     () => port.postMessage({ type: "kandelo_life_lock_held" } satisfies LifeLockHeldMessage));
   const run = async (): Promise<void> => {
     // WHY: default process init carries Shared WebAssembly.Memory through one
-    // ordinary message, so its listener is gone before guest execution. The
-    // public entry also accepts workerData from existing direct callers.
+    // ordinary message, so its listener is gone before guest execution.
     const received = await receiveNodeWorkerInit(port, workerData);
     // Started by the Worker supervisor: the kernel's messages come on this
     // Worker's own channel from the kernel Worker, not from the parent. The

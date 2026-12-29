@@ -89,11 +89,6 @@ describe.skipIf(!jqBinary || !bashBinary)("jq lazy shell execution", () => {
     let stdout = "";
     let stderr = "";
     const host = new NodeKernelHost({
-      rootfsImage: await fs.saveImage(),
-      rootfsLazyAssets: [{
-        url,
-        bytes,
-      }],
       onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
       onStderr: (_pid, data) => { stderr += new TextDecoder().decode(data); },
     });
@@ -101,9 +96,16 @@ describe.skipIf(!jqBinary || !bashBinary)("jq lazy shell execution", () => {
     host.subscribeLazyDownloads((event) => downloads.push(event));
     try {
       const kernelBytes = readFileSync(tryResolveBinary("kernel.wasm")!);
-      await host.init(new Uint8Array(kernelBytes).buffer);
+      await host.start({
+        from: await fs.saveImage(),
+        kernel: new Uint8Array(kernelBytes).buffer,
+        lazyFiles: { closedAssets: [{
+        url,
+        bytes,
+      }] },
+      });
       expect(downloads).toEqual([]);
-      const { exit } = await host.spawnFromVfs("/bin/bash", [
+      const { exit } = await host.spawn("/bin/bash", [
         "bash", "-c",
         `printf '%s\\n' '{"answer":42}' | jq -e '.answer' && /usr/bin/jq --version`,
       ], { env: ["PATH=/usr/bin:/bin"] });

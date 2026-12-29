@@ -64,7 +64,7 @@ test("guest Rust compiler type-checks, compiles, and runs a std program", async 
         console.info("[rustc acceptance] starting", path, argv.join(" "));
         let stdout = "", stderr = "";
         const id = `rustc-browser-${++sequence}`;
-        const { exit } = await host.spawnFromVfs(path, argv, {
+        const { exit } = await host.spawn(path, argv, {
           uid: 1000, gid: 1000, cwd: "/home/maker", env,
           ownedJob: { id, timeoutMs: 300_000 },
         });
@@ -97,13 +97,13 @@ test("guest Rust compiler type-checks, compiles, and runs a std program", async 
       // Toolchain files belong on disk: an ephemeral rootfs keeps recently read
       // archive members in kernel memory, up to a quarter of it.
       const bootOptions = {
-        kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
-        vfsImage: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()), lazyUrlMap,
-        experimentalResizablePersistenceName: name, persistentComputerName: name,
+        from: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
+        kernel: await (await fetch(kernelUrl)).arrayBuffer(),
+        lazyFiles: { urlMap: lazyUrlMap }, savedComputer: { name },
       };
       try {
         console.info("[rustc acceptance] booting persistent image");
-        await host.initFromImage(bootOptions);
+        await host.start(bootOptions);
         console.info("[rustc acceptance] image ready");
         await run("/usr/bin/rustc", ["rustc", "-Zunstable-options", "--sysroot", "/usr", "-vV"]);
         await run("/usr/bin/rustc", [...args, "--emit=metadata", "--crate-type=lib", "-o", "/home/maker/hello.rmeta"]);
@@ -114,7 +114,7 @@ test("guest Rust compiler type-checks, compiles, and runs a std program", async 
           "--emit=metadata", "-o", "/home/maker/bad.rmeta"], 134);
         await host.destroy();
         host = createHost();
-        await host.initFromImage({ ...bootOptions, requireExistingRootfsPersistence: true });
+        await host.start({ ...bootOptions, savedComputer: { name, mustExist: true } });
         await run("/home/maker/hello.wasm", ["hello"]);
         return results;
       } finally { await host.destroy(); }

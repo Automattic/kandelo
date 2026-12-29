@@ -38,7 +38,7 @@ export async function rejectRefusedImageAtBrowserWorkerInit(
   // untrusted image bytes.
   const kernel = new BrowserKernel();
   try {
-    await kernel.initFromImage({ vfsImage: image });
+    await kernel.start({ from: image });
     throw new Error("refused VFS image unexpectedly passed browser worker init");
   } catch (cause) {
     return {

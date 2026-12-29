@@ -220,15 +220,17 @@ const GROUP = memoryGroupOfPages(16384);
 
 async function run(backend: 'ordinary' | 'memory-group', second = GUEST_NO_VARIANT, ...rest: string[]) {
   let stdout = '', stderr = '';
-  const host = new NodeKernelHost({
-    rootfsImage: await image, maxPages: 16384,
+  const host = new NodeKernelHost({ maxPages: 16384,
     memoryGroups: TEST_MEMORY_GROUPS,
     onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
   });
   try {
-    await host.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer);
-    const { exit } = await host.spawnFromVfs(GUEST_MAIN, ['grouped-side-module', GUEST_LIB, second, ...rest],
+    await host.start({
+      from: await image,
+      kernel: Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer,
+    });
+    const { exit } = await host.spawn(GUEST_MAIN, ['grouped-side-module', GUEST_LIB, second, ...rest],
       backend === 'memory-group' ? { memoryGroup: GROUP } : {});
     const status = await exit;
     return { status, stdout, stderr };
@@ -348,8 +350,7 @@ describe.skipIf(kernelPath === null)('grouped side modules', () => {
   it('grouped_dlopen_without_variant_keeps_no_group_pages', async () => {
     // The program pauses at each marker; the test reads the group's
     // accounting there, then lets it continue with one stdin byte.
-    const host = new NodeKernelHost({
-      rootfsImage: await image, maxPages: 16384,
+    const host = new NodeKernelHost({ maxPages: 16384,
       memoryGroups: TEST_MEMORY_GROUPS,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); wake(); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
@@ -361,8 +362,11 @@ describe.skipIf(kernelPath === null)('grouped side modules', () => {
       wake();
     });
     try {
-      await host.init(Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer);
-      const { pid, exit } = await host.spawnFromVfs(GUEST_MAIN,
+      await host.start({
+        from: await image,
+        kernel: Uint8Array.from(readFileSync(resolveBinary('kernel.wasm'))).buffer,
+      });
+      const { pid, exit } = await host.spawn(GUEST_MAIN,
         ['grouped-side-module', GUEST_LIB, GUEST_NO_VARIANT, 'sample', GUEST_UNSTAMPED],
         { memoryGroup: GROUP, stdin: 'open' });
       const pages: number[] = [];

@@ -42,15 +42,14 @@ async function run(directSyscalls: boolean, nativePermissions: boolean, ...args:
   let output = "";
   const collect = (_pid: number, bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
   const host = new NodeKernelHost({
-    rootfsImage: image,
     directSyscalls,
     extraMounts: [{ mountPoint: "/mnt/work", hostPath, uid: 1000, gid: 1000, nativePermissions }],
     onStdout: collect,
     onStderr: collect,
   });
   try {
-    await host.init();
-    const { exit } = await host.spawnFromVfs("/bin/probe", ["probe", "/mnt/work", ...args], { uid: 0, gid: 0 });
+    await host.start({ from: image });
+    const { exit } = await host.spawn("/bin/probe", ["probe", "/mnt/work", ...args], { uid: 0, gid: 0 });
     const status = await exit;
     return { status, output, counts: await host.getDirectSyscallCounts(), tree: tree(hostPath) };
   } finally {

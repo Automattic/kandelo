@@ -69,9 +69,9 @@ test('copies live group accounting and unique shared storage through the public 
             onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
             onHostDiagnostic: (event: unknown) => diagnostics.push(event) });
         try {
-            await host.initFromOwnedImage({ kernelWasm: kernel, vfsImage: image });
+            await host.start({ from: image, kernel, transferImage: true });
             const initial = await host.getMemoryGroupUsage();
-            const child = await host.spawnFromVfs('/bin/inspection-grouped', ['inspection'],
+            const child = await host.spawn('/bin/inspection-grouped', ['inspection'],
                 { memoryGroup: { create: { memoryBytes: 2048 * 65536, maximumProcesses: 4, maximumTasks: 8 } }, stdin: 'open' });
             const deadline = performance.now() + 30000;
             while (!stdout.includes('inspection-ready')) {
@@ -145,7 +145,7 @@ test('admits live process and pthread cohorts without default count quotas', asy
         try {
             const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
                 .map(path => fetch(`/@fs${out}/${path}`).then(response => response.arrayBuffer())));
-            await host.initFromOwnedImage({ kernelWasm: kernel, vfsImage: image });
+            await host.start({ from: image, kernel, transferImage: true });
             if (trace) unsubscribeTrace = host.subscribeSyscalls(event => {
                 progress.trace.push(`${event.t.toFixed(3)} ${event.decoded ?? `[${event.pid}] syscall ${event.nr}`}`);
                 if (progress.trace.length > 1024) progress.trace.shift();
@@ -156,7 +156,7 @@ test('admits live process and pthread cohorts without default count quotas', asy
                 const path = `/bin/admission-${arm}`;
                 // The held child cohort exceeds 128 MiB: 512 MiB, as a
                 // desktop's group has.
-                const child = await host.spawnFromVfs(path, [path], { stdin: new Uint8Array(),
+                const child = await host.spawn(path, [path], { stdin: new Uint8Array(),
                     ...(arm === 'grouped' ? { memoryGroup: { create: { memoryBytes: 8192 * 65536 } } } : {}) });
                 progress.pid = child.pid; progress.phase = 'awaiting exit';
                 const timer = trace ? setTimeout(() => {
@@ -214,10 +214,10 @@ for (const enabled of [false, true])
             try {
                 const base = `/@fs${out}/`;
                 const [kernel, image] = await Promise.all([fetch(base + 'kernel.wasm').then(r => r.arrayBuffer()), fetch(base + 'rootfs.vfs').then(r => r.arrayBuffer())]);
-                await host.initFromOwnedImage({ kernelWasm: kernel, vfsImage: image });
+                await host.start({ from: image, kernel, transferImage: true });
                 for (let round = 0; round < 3; round++) {
                     try {
-                        await host.spawnFromVfs('/bin/denied', ['/bin/denied', 'grouped'], { stdin: new Uint8Array() });
+                        await host.spawn('/bin/denied', ['/bin/denied', 'grouped'], { stdin: new Uint8Array() });
                         throw Error('non-executable program ran');
                     }
                     catch (e) {
@@ -231,7 +231,7 @@ for (const enabled of [false, true])
                             const path = `/bin/${name}-${arm}`, args = name === 'executable-identity' ? [path, path] : [path, arm];
                             if (!enabled && arm === 'grouped') {
                                 try {
-                                    await host.spawnFromVfs(path, args, { stdin: new Uint8Array() });
+                                    await host.spawn(path, args, { stdin: new Uint8Array() });
                                     throw Error('grouped binary ran outside a memory group');
                                 }
                                 catch (e) {
@@ -241,7 +241,7 @@ for (const enabled of [false, true])
                                 }
                                 continue;
                             }
-                            const child = await host.spawnFromVfs(path, args, { stdin: new Uint8Array(), env: ['PATH=/bin'],
+                            const child = await host.spawn(path, args, { stdin: new Uint8Array(), env: ['PATH=/bin'],
                                 ...(arm === 'grouped' ? { memoryGroup: { create: { memoryBytes: 2048 * 65536, maximumProcesses: 8, maximumTasks: 16 } } } : {}) });
                             const code = await child.exit;
                             if (code !== 0)
@@ -286,12 +286,12 @@ test('rolls back initial grouped allocation refusals and preserves ordinary exec
             const base = `/@fs${out}/`;
             const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
                 .map(path => fetch(base + path).then(response => response.arrayBuffer())));
-            await host.initFromOwnedImage({ kernelWasm: kernel, vfsImage: image });
+            await host.start({ from: image, kernel, transferImage: true });
             for (let attempt = 0; attempt < 16; attempt++) {
                 try {
                     // A group too small for the image: its creation succeeds
                     // and the image's allocation is refused.
-                    await host.spawnFromVfs('/bin/fork-grouped', ['grouped', 'grouped'], { stdin: new Uint8Array(),
+                    await host.spawn('/bin/fork-grouped', ['grouped', 'grouped'], { stdin: new Uint8Array(),
                         memoryGroup: { create: { memoryBytes: 2 * 65536, maximumProcesses: 1, maximumTasks: 1 } } });
                     throw Error('grouped image unexpectedly fit');
                 } catch (error) {
@@ -301,7 +301,7 @@ test('rolls back initial grouped allocation refusals and preserves ordinary exec
                 const live = (await host.enumProcs()).filter((process: { pid: number }) => process.pid !== 1);
                 if (live.length) throw Error('failed grouped root retained: ' + JSON.stringify(live));
             }
-            const child = await host.spawnFromVfs('/bin/fork-ordinary', ['ordinary', 'ordinary'], { stdin: new Uint8Array() });
+            const child = await host.spawn('/bin/fork-ordinary', ['ordinary', 'ordinary'], { stdin: new Uint8Array() });
             const code = await child.exit;
             return { refused, code, stdout, stderr, diagnostics };
         } finally { await host.destroy(); }
@@ -333,7 +333,7 @@ test('runs public browser DRM fork and direct-alias controls through normal VFS 
             const base = `/@fs${out}/`;
             const [kernel, image] = await Promise.all(['kernel.wasm', 'rootfs.vfs']
                 .map(path => fetch(base + path).then(response => response.arrayBuffer())));
-            await host.initFromOwnedImage({kernelWasm: kernel, vfsImage: image});
+            await host.start({ from: image, kernel, transferImage: true });
             // Ordinary processes are refused at allocation. Direct aliases
             // and forked mappings exercise the supported memory-group path.
             for (const [probe, arm] of [
@@ -342,7 +342,7 @@ test('runs public browser DRM fork and direct-alias controls through normal VFS 
                 const path = `/bin/${probe}-${arm}`, beforeOut = stdout.length, beforeErr = stderr.length;
                 const argv = arm === 'ordinary' ? [path, '--require-dumb-refusal'] : [path];
                 // A dumb buffer belongs to a member of the group the GPU serves.
-                const child = await host.spawnFromVfs(path, argv, {stdin: new Uint8Array(), env: ['PATH=/bin'],
+                const child = await host.spawn(path, argv, {stdin: new Uint8Array(), env: ['PATH=/bin'],
                     ...(arm === 'grouped' ? {memoryGroup: {create: {memoryBytes: 2048 * 65536, maximumProcesses: 8, maximumTasks: 16, gpu: true}}} : {})});
                 const code = await child.exit;
                 const row = {probe, arm, code, stdout: stdout.slice(beforeOut), stderr: stderr.slice(beforeErr)};

@@ -13,11 +13,13 @@ const CONNECTED_NAMES_PATH = "/run/kandelo/hosts-connected";
 const kernelBytes = readFileSync(resolveBinary("kernel.wasm"));
 const kernel = () => Uint8Array.from(kernelBytes).buffer;
 
-async function machine(): Promise<NodeKernelHost> {
+async function machine() {
   const fs = KandeloImageFs.create();
   fs.mkdir("/etc", 0o755);
   fs.writeFile("/etc/hosts", new TextEncoder().encode("127.0.0.1 administrator.test\n"), 0o644);
-  return new NodeKernelHost({ maxWorkers: 1, rootfsImage: await fs.saveImage() });
+  const image = await fs.saveImage();
+  const host = new NodeKernelHost({ maxWorkers: 1 });
+  return { host, start: () => host.start({ from: image, kernel: kernel() }) };
 }
 
 async function contents(host: NodeKernelHost): Promise<string> {
@@ -28,9 +30,9 @@ async function contents(host: NodeKernelHost): Promise<string> {
 
 describe("connected names in the Node-host kernel VFS", () => {
   it("publishes before boot readiness and starts a new boot with empty membership", async () => {
-    const host = await machine();
+    const { host, start } = await machine();
     try {
-      await host.init(kernel());
+      await start();
       expect(await contents(host)).toBe("");
       const directory = await host.statVfsPath("/run/kandelo");
       expect(directory).toMatchObject({ uid: 0, gid: 0 });
@@ -43,7 +45,7 @@ describe("connected names in the Node-host kernel VFS", () => {
       expect(new TextDecoder().decode((await host.readFileFromVfs("/etc/hosts"))!))
         .toBe("127.0.0.1 administrator.test\n");
       await host.destroy();
-      await host.init(kernel());
+      await start();
       expect(await contents(host)).toBe("");
       expect((await host.readDirFromVfs("/run/kandelo"))!.map((entry) => entry.name))
         .not.toEqual(expect.arrayContaining([expect.stringMatching(/hosts-connected\.staged-/)]));
@@ -51,11 +53,11 @@ describe("connected names in the Node-host kernel VFS", () => {
   }, 60_000);
 
   it("publishes actual peer membership and explicit departure before control replies", async () => {
-    const host = await machine();
-    const peer = await machine();
+    const { host, start } = await machine();
+    const { host: peer, start: startPeer } = await machine();
     try {
-      await host.init(kernel());
-      await peer.init(kernel());
+      await start();
+      await startPeer();
       await host.hostRemoteNetwork();
       const { port1, port2 } = new MessageChannel();
       const joining = peer.joinRemoteNetwork({ port: port2, maxPayload: 65507, maxControlBytes: 65536 });
@@ -65,9 +67,9 @@ describe("connected names in the Node-host kernel VFS", () => {
       expect(await contents(host)).toBe(expected);
       expect(await contents(peer)).toBe(expected);
       // A member hears of everyone who joins or leaves.
-      const other = await machine();
+      const { host: other, start: startOther } = await machine();
       try {
-        await other.init(kernel());
+        await startOther();
         expect(await link(host, other)).toBe("10.89.0.3");
         const three = `${expected}10.89.0.3\tpeer-3\n`;
         await vi.waitFor(async () => expect(await contents(peer)).toBe(three));

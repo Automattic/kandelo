@@ -40,17 +40,19 @@ it("SDL2 playground reports the Node renderer boundary before editor startup", a
 
   let stdout = "", stderr = "";
   const diagnostics: string[] = [];
-  const host = new NodeKernelHost({
-    rootfsImage, maxPages: 16384, kernelMaxPages: 1024,
+  const host = new NodeKernelHost({ maxPages: 16384, kernelMaxPages: 1024,
     memoryGroups: TEST_MEMORY_GROUPS,
     onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     onHostDiagnostic: diagnostic => diagnostics.push(diagnostic.message),
   });
   try {
-    await host.init(Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer);
+    await host.start({
+      from: rootfsImage,
+      kernel: Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer,
+    });
     host.reportInput(evdevRangeRecord(1280, 720));
-    const { exit } = await host.spawnFromVfs("/usr/bin/sdl2", ["sdl2"], { memoryGroup: DISPLAY_GROUP });
+    const { exit } = await host.spawn("/usr/bin/sdl2", ["sdl2"], { memoryGroup: DISPLAY_GROUP });
     const code = await exit;
     expect(code, `${stdout}\n${stderr}`).toBe(1);
     expect(stdout).toContain("sdl2: SDL_Init OK");

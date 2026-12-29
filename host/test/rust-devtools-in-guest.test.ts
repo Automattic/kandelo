@@ -18,12 +18,15 @@ describe.skipIf(!available)("Rust developer tools inside Kandelo", () => {
     const [kernel, bundle] = paths.map(path => readFileSync(path!));
     const { image, assets } = await createRustCargoImage(bundle!, rustDevtoolFiles);
     const work = mkdtempSync(join(tmpdir(), "kandelo-rust-devtools-"));
-    const host = new NodeKernelHost({
-      rootfsImage: image, rootfsLazyAssets: assets, maxWorkers: 8,
-      experimentalResizablePersistencePath: join(work, "journal"),
+    const host = new NodeKernelHost({ maxWorkers: 8,
     });
     try {
-      await host.init(Uint8Array.from(kernel!).buffer);
+      await host.start({
+        from: image,
+        kernel: Uint8Array.from(kernel!).buffer,
+        lazyFiles: { closedAssets: assets },
+        savedComputer: { name: join(work, "journal") },
+      });
       const result = await exerciseRustDevtools(host, rustCompilerEnv);
       expect(result.results["doctests"]!.stdout).toContain("1 passed; 0 failed");
       expect(result.docsHtml).toContain("Adds two numbers");

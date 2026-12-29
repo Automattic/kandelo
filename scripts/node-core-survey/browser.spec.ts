@@ -92,11 +92,10 @@ test("Node core compatibility on the installed guest", async ({ page, browser, b
             onHostDiagnostic: options.onHostDiagnostic, onProcessGenerationEvent: options.onProcessGenerationEvent,
           });
           return {
-            init: (kernelWasm: ArrayBuffer) => host.initFromImage({
-              kernelWasm, vfsImage: image, lazyAssetDirectory: origin + "/",
-            }),
+            start: (from: Uint8Array, kernelWasm: ArrayBuffer) =>
+              host.start({ from, kernel: kernelWasm, lazyFiles: { assetDirectory: origin + "/" } }),
             destroy: host.destroy.bind(host),
-            spawnFromVfs: host.spawnFromVfs.bind(host),
+            spawn: host.spawn.bind(host),
             enumProcs: host.enumProcs.bind(host),
             readFileFromVfs: host.readFileFromVfs.bind(host),
             writeFileToVfs: host.writeFileToVfs.bind(host),

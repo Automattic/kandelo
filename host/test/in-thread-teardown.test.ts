@@ -32,15 +32,17 @@ it.each(["sleep", "threads"].flatMap((mode) => [true, false].map((direct) => [mo
     let stdout = "";
     const exits: (number | undefined)[] = [];
     const host = new NodeKernelHost({
-      rootfsImage: image,
       directSyscalls,
       onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
       onProcessEvent: (event) => { if (event.kind === "exit") exits.push(event.exitStatus); },
     });
     let took: number;
     try {
-      await host.init(Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer);
-      void (await host.spawnFromVfs("/bin/probe", ["probe", mode])).exit.catch(() => {});
+      await host.start({
+        from: image,
+        kernel: Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer,
+      });
+      void (await host.spawn("/bin/probe", ["probe", mode])).exit.catch(() => {});
       while (!stdout.includes("asleep")) await new Promise((done) => setTimeout(done, 5));
       await new Promise((done) => setTimeout(done, 100));
       if (directSyscalls) {

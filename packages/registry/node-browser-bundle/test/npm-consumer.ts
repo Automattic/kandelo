@@ -1,7 +1,7 @@
 // Shared execution assertions promoted from the qualified npm consumer runner.
 // No automatic retries. Invocation limits include descendant retirement.
 import type { NodeKernelHost } from '../../../../host/src/node-kernel-host';
-type Host = Pick<NodeKernelHost, 'init' | 'spawnFromVfs' | 'subscribeDestroyProgress' | 'destroy' | 'enumProcs' | 'readDirFromVfs' | 'readFileFromVfs'>;
+type Host = Pick<NodeKernelHost, 'start' | 'spawn' | 'subscribeDestroyProgress' | 'destroy' | 'enumProcs' | 'readDirFromVfs' | 'readFileFromVfs'>;
 type Options = ConstructorParameters<typeof NodeKernelHost>[0];
 export async function runNpmCases(image: Uint8Array, kernel: Uint8Array, inventory: any, createHost: (options: Options) => Host, checkpoint: (receipt: any) => void = () => { }, readinessStartedAt?: number) {
     const receipt: any = { startedAt: new Date().toISOString(), limitsMs: inventory.limitsMs,
@@ -82,7 +82,7 @@ export async function runNpmCases(image: Uint8Array, kernel: Uint8Array, invento
     const downloads = new Set<string>();
     try {
         const readinessStart = readinessStartedAt ?? performance.now();
-        host = createHost({ rootfsImage: image,
+        host = createHost({
             onStdout: (pid, bytes) => stream(pid, 'stdout', bytes), onStderr: (pid, bytes) => stream(pid, 'stderr', bytes),
             onPtyOutput: (pid, bytes) => stream(pid, 'stdout', bytes),
             onHostDiagnostic: event => { receipt.diagnostics.push(event); persist(); },
@@ -99,14 +99,14 @@ export async function runNpmCases(image: Uint8Array, kernel: Uint8Array, invento
             },
         });
         host.subscribeDestroyProgress(event => { receipt.destroyProgress.push(event); persist(); });
-        await bounded(host.init(kernel.buffer.slice(kernel.byteOffset, kernel.byteOffset + kernel.byteLength) as ArrayBuffer), Math.max(0, inventory.limitsMs.readiness - (performance.now() - readinessStart)), 'readiness');
+        await bounded(host.start({ from: image, kernel: kernel.buffer.slice(kernel.byteOffset, kernel.byteOffset + kernel.byteLength) as ArrayBuffer }), Math.max(0, inventory.limitsMs.readiness - (performance.now() - readinessStart)), 'readiness');
         // /tmp is a real scratch mount and hides image /tmp entries. Create fixtures
         // through an attributed ordinary guest invocation after that mount is live.
         await bounded((async () => {
             const files = inventory.fixtureFiles;
             const setupCode = 'const fs=require("node:fs"),path=require("node:path"),assert=require("node:assert/strict");assert.ok(fs.lstatSync("/usr/bin/spidermonkey-node").isFile());assert.ok(fs.lstatSync("/usr/bin/node").isSymbolicLink());assert.equal(fs.readlinkSync("/usr/bin/node"),"spidermonkey-node");assert.equal(fs.realpathSync("/usr/bin/node"),"/usr/bin/spidermonkey-node");for(const item of ' + JSON.stringify(files) + '){fs.mkdirSync(path.dirname(item.path),{recursive:true});fs.writeFileSync(item.path,item.utf8,{mode:item.mode});fs.chmodSync(item.path,item.mode);}';
             const argv = ['spidermonkey-node', '--eval', setupCode];
-            const child = await host!.spawnFromVfs('/usr/bin/spidermonkey-node', argv, { env: ['HOME=/root', 'PATH=/usr/bin:/bin', 'LANG=C.UTF-8', 'TZ=UTC'], cwd: '/', uid: 0, gid: 0, stdin: new Uint8Array() });
+            const child = await host!.spawn('/usr/bin/spidermonkey-node', argv, { env: ['HOME=/root', 'PATH=/usr/bin:/bin', 'LANG=C.UTF-8', 'TZ=UTC'], cwd: '/', uid: 0, gid: 0, stdin: new Uint8Array() });
             const status = await child.exit, retirement = await retired(child.pid);
             receipt.fixtureSetup = { argv, pid: child.pid, status, retirement, ...outputByPid.get(child.pid), countedAsCliVariant: false, downloads: [...downloads] };
             assert(status === 0 && retirement.leaseDisposition === 'quiescent' && retirement.mainFence === 'acknowledged' && retirement.acknowledgedThreads === retirement.threads, 'Fixture setup failed');
@@ -140,7 +140,7 @@ export async function runNpmCases(image: Uint8Array, kernel: Uint8Array, invento
                     current.uid = row.uid;
                     current.gid = row.gid;
                     current.cwd = row.cwd;
-                    const child = await host!.spawnFromVfs(row.guestPath ?? '/usr/bin/node', actualArgv, { env: Object.entries(env).map(([k, v]) => `${k}=${v}`), cwd: row.cwd,
+                    const child = await host!.spawn(row.guestPath ?? '/usr/bin/node', actualArgv, { env: Object.entries(env).map(([k, v]) => `${k}=${v}`), cwd: row.cwd,
                         uid: row.uid, gid: row.gid, stdin: row.pty ? undefined : new TextEncoder().encode(row.stdinUtf8),
                         pty: row.pty, ptyCols: row.ptyCols, ptyRows: row.ptyRows });
                     current.pid = child.pid;

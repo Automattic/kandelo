@@ -47,12 +47,12 @@ test(grouped
         onHostDiagnostic: (value: unknown) => state.diagnostics.push(value),
       });
       (globalThis as any).__gbmProbe = { kernel, state };
-      await kernel.initFromImage({
-        kernelWasm: await (await fetch("/__gbm_kernel")).arrayBuffer(),
-        vfsImage: new Uint8Array(await (await fetch("/__gbm_image")).arrayBuffer()),
+      await kernel.start({
+        from: new Uint8Array(await (await fetch("/__gbm_image")).arrayBuffer()),
+        kernel: await (await fetch("/__gbm_kernel")).arrayBuffer(),
       });
       const argv = grouped ? ["probe"] : ["probe", "--require-dumb-refusal"];
-      const child = await kernel.spawnFromVfs("/bin/probe", argv, {
+      const child = await kernel.spawn("/bin/probe", argv, {
         uid: 1000, gid: 1000, ...(grouped ? { memoryGroup: { create: { memoryBytes: 2048 * 65536, gpu: true } } } : {}),
       });
       const status = await child.exit;

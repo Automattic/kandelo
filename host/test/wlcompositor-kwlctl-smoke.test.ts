@@ -113,20 +113,20 @@ describe.skip("wlcompositor — kwlctl control + event IPC", () => {
       const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
 
       const runKwlctl = (args: string[]) =>
-        host.spawn(kwlctlBytes, ["kwlctl", ...args], {});
+        host.spawn(kwlctlBytes, ["kwlctl", ...args], {}).then(({ exit }) => exit);
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         const compExit = host.spawn(compositorBytes, ["wlcompositor"], {
           env: ["WLC_LAYOUT=dwindle"],
-        });
+        }).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
 
-        host.spawn(clientBytes, ["wlclient-test"], {});
-        host.spawn(clientBytes, ["wlclient-test"], {});
-        host.spawn(clientBytes, ["wlclient-test"], {});
+        host.spawn(clientBytes, ["wlclient-test"], {}).then(({ exit }) => exit);
+        host.spawn(clientBytes, ["wlclient-test"], {}).then(({ exit }) => exit);
+        host.spawn(clientBytes, ["wlclient-test"], {}).then(({ exit }) => exit);
         await waitFor(out, /TILE n=3 i=2 /, 20_000, dump);
 
         // --- kwlctl clients: JSON geometry equals the dwindle partition. ---
@@ -163,8 +163,8 @@ describe.skip("wlcompositor — kwlctl control + event IPC", () => {
 
         // --- Hyprland socket1: hyprctl -j shapes behind the j/ prefix. ---
         const hyprEnv = ["KWLCTL_SOCKET=/tmp/hypr/wlcompositor/.socket.sock"];
-        const awCode = await host.spawn(
-          kwlctlBytes, ["kwlctl", "j/activeworkspace"], { env: hyprEnv });
+        const awCode = await (await host.spawn(
+          kwlctlBytes, ["kwlctl", "j/activeworkspace"], { env: hyprEnv })).exit;
         expect(awCode, `j/activeworkspace exit.\n${dump()}`).toBe(0);
         const awMatch = out.value.match(/\n(\{"id":1,"name":"1"[^\n]*\})\n/);
         expect(awMatch, `no activeworkspace JSON.\n${dump()}`).not.toBeNull();
@@ -173,8 +173,8 @@ describe.skip("wlcompositor — kwlctl control + event IPC", () => {
         };
         expect(activeWs.monitor).toBe("virtual-0");
         expect(activeWs.windows).toBe(3);
-        const monCode = await host.spawn(
-          kwlctlBytes, ["kwlctl", "j/monitors"], { env: hyprEnv });
+        const monCode = await (await host.spawn(
+          kwlctlBytes, ["kwlctl", "j/monitors"], { env: hyprEnv })).exit;
         expect(monCode, `j/monitors exit.\n${dump()}`).toBe(0);
         const monMatch = out.value.match(/(\[\{"id":0,"name":"virtual-0"[^\n]*\])/);
         expect(monMatch, `no monitors JSON.\n${dump()}`).not.toBeNull();
@@ -187,7 +187,7 @@ describe.skip("wlcompositor — kwlctl control + event IPC", () => {
         // --- Hyprland socket2 streams events from the first byte on. ---
         host.spawn(kwlctlBytes, ["kwlctl", "--listen"], {
           env: ["KWLCTL_SOCKET=/tmp/hypr/wlcompositor/.socket2.sock"],
-        });
+        }).then(({ exit }) => exit);
         await waitFor(out, "HYPR_LISTENER", 10_000, dump);
 
         // --- --listen streams the workspace event fired by a dispatch. ---

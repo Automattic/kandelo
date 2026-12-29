@@ -112,24 +112,24 @@ describe.skip("wlcompositor — libkwl clients resize to the dictated tile", () 
       const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         const compExit = host.spawn(compositorBytes, ["wlcompositor"], {
           env: ["WLC_LAYOUT=dwindle"],
-        });
+        }).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
 
         // One window: the sole tile is the whole gapped work area. Under
         // server-side decoration (forced in dwindle) the content fills the
         // full surface, so the resize dims equal the tile exactly.
-        host.spawn(clockBytes, ["wlclock"], {});
+        host.spawn(clockBytes, ["wlclock"], {}).then(({ exit }) => exit);
         const [solo] = computeTiling({ x: 0, y: 0, w: CANVAS_W, h: CANVAS_H }, 1);
         await waitFor(out, `WLCLOCK_RESIZE w=${solo.w} h=${solo.h}`, 20_000, dump);
 
         // Second window: dwindle splits the work area along its longer (x)
         // axis, so BOTH windows are reconfigured to the same half-width tile.
-        host.spawn(clockBytes, ["wlclock"], {});
+        host.spawn(clockBytes, ["wlclock"], {}).then(({ exit }) => exit);
         const two = computeTiling({ x: 0, y: 0, w: CANVAS_W, h: CANVAS_H }, 2);
         expect(two[0].w, "expected an x-axis split").toBe(two[1].w);
 
@@ -169,25 +169,25 @@ describe.skip("wlcompositor — libkwl clients resize to the dictated tile", () 
       const dump = () => `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         const compExit = host.spawn(compositorBytes, ["wlcompositor"], {
           env: ["WLC_LAYOUT=dwindle"],
-        });
+        }).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
 
         // Sole window → the whole gapped work area. A fixed-size wlpaint would
         // never emit WLPAINT_RESIZE at all (it would sit at 640×420), so this
         // marker alone proves the client now honors the dictated tile size.
-        host.spawn(paintBytes, ["wlpaint"], {});
+        host.spawn(paintBytes, ["wlpaint"], {}).then(({ exit }) => exit);
         await waitFor(out, "WLPAINT_READY", 20_000, dump);
         const [solo] = computeTiling({ x: 0, y: 0, w: CANVAS_W, h: CANVAS_H }, 1);
         await waitFor(out, `WLPAINT_RESIZE w=${solo.w} h=${solo.h}`, 20_000, dump);
 
         // A second window splits the work area; both wlpaint tiles reconfigure
         // to the same half-width slot.
-        host.spawn(paintBytes, ["wlpaint"], {});
+        host.spawn(paintBytes, ["wlpaint"], {}).then(({ exit }) => exit);
         const two = computeTiling({ x: 0, y: 0, w: CANVAS_W, h: CANVAS_H }, 2);
         expect(two[0].w, "expected an x-axis split").toBe(two[1].w);
 

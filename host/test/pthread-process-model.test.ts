@@ -15,7 +15,6 @@ async function run(
   const diagnostics: string[] = [];
   const decoder = new TextDecoder();
   const host = new NodeKernelHost({
-    rootfsImage,
     maxPages: 2048,
     memoryGroups: TEST_MEMORY_GROUPS,
     onStdout: (_pid, bytes) => { if (!pty) stdout += decoder.decode(bytes); },
@@ -25,8 +24,11 @@ async function run(
   });
   let deadline: ReturnType<typeof setTimeout> | undefined;
   try {
-    await host.init(Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer);
-    const { exit } = await host.spawnFromVfs(PTHREAD_PROGRAM, [PTHREAD_PROGRAM, argument], {
+    await host.start({
+      from: rootfsImage,
+      kernel: Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer,
+    });
+    const { exit } = await host.spawn(PTHREAD_PROGRAM, [PTHREAD_PROGRAM, argument], {
       ...(backend === "memory-group" ? { memoryGroup: memoryGroupOfPages(2048) } : {}), pty,
     });
     const status = await Promise.race([

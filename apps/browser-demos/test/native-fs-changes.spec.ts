@@ -40,14 +40,14 @@ test("native filesystem notifications observe guest exec and observer writes", a
       waiters.set(path, { kind, deliver: () => { clearTimeout(timeout); waiters.delete(path); resolve(); } });
     });
     const run = async (script: string) => {
-      const child = await kernel.spawnFromVfs("/bin/bash", ["bash", "-c", `set -e; ${script}`], { env: ["PATH=/bin"] });
+      const child = await kernel.spawn("/bin/bash", ["bash", "-c", `set -e; ${script}`], { env: ["PATH=/bin"] });
       const code = await child.exit;
       if (code !== 0) throw new Error(`Guest exit ${code}: ${stderr}`);
     };
     try {
-      await kernel.initFromImage({
-        kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
-        vfsImage: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
+      await kernel.start({
+        from: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
+        kernel: await (await fetch(kernelUrl)).arrayBuffer(),
       });
       const offRoot = kernel.subscribeVfsChanges("/etc/mcp", observe);
       const offTmp = kernel.subscribeVfsChanges("/tmp", observe);
@@ -85,7 +85,7 @@ test("native filesystem notifications observe guest exec and observer writes", a
         let pid = 0;
         const exit = kernel.spawn(bash.buffer.slice(bash.byteOffset, bash.byteOffset + bash.byteLength), ["bash", "-c",
           `set -e; exec 3>${old}; printf first >&3; mv ${old} ${renamed}; ${replaceOldName ? `printf other > ${old};` : ""} read continue; printf second >&3; exec 3>&-`,
-        ], { env: ["PATH=/bin"], onStarted: (started: number) => { pid = started; } });
+        ], { env: ["PATH=/bin"], stdin: "open" }).then(({ pid: started, exit }) => { pid = started; return exit; });
         await seen(renamed, "modify");
         if (replaceOldName) await seen(old, "modify");
         const before = new TextDecoder().decode(await kernel.readFileFromVfs(renamed));
@@ -102,7 +102,7 @@ test("native filesystem notifications observe guest exec and observer writes", a
       let unlinkedPid = 0;
       const unlinkedExit = kernel.spawn(bash.buffer.slice(bash.byteOffset, bash.byteOffset + bash.byteLength), ["bash", "-c",
         "set -e; exec 3>/etc/mcp/unnamed.json; printf first >&3; rm /etc/mcp/unnamed.json; read continue; printf second >&3; exec 3>&-",
-      ], { env: ["PATH=/bin"], onStarted: (pid: number) => { unlinkedPid = pid; } });
+      ], { env: ["PATH=/bin"], stdin: "open" }).then(({ pid, exit }) => { unlinkedPid = pid; return exit; });
       await seen("/etc/mcp/unnamed.json", "delete");
       events.length = 0;
       kernel.appendStdinData(unlinkedPid, new TextEncoder().encode("continue\n"));

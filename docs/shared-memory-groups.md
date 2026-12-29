@@ -148,17 +148,17 @@ new group's construction fail with `ENOMEM` on WebKit even though the kernel
 has returned the old group's budget.
 
 **Launches the host starts.** A machine's first process has no guest parent
-to run the utility for it, so `spawn` and `spawnFromVfs` accept a relay of
+to run the utility for it, so `spawn` accepts a relay of
 the same operations, performed with the root's own credentials:
 
 ```ts
 // Create a group for this root.
-host.spawnFromVfs('/usr/bin/sway', ['sway'], { memoryGroup: { create: { memoryBytes: 512 << 20, gpu: true } } });
+host.spawn('/usr/bin/sway', ['sway'], { memoryGroup: { create: { memoryBytes: 512 << 20, gpu: true } } });
 // Join "desktop", creating it if it does not exist.
-host.spawnFromVfs('/usr/bin/foot', ['foot'],
+host.spawn('/usr/bin/foot', ['foot'],
   { memoryGroup: { create: { name: 'desktop', memoryBytes: 512 << 20 }, joinExisting: true } });
 // Join a group that must exist.
-host.spawnFromVfs('/usr/bin/foot', ['foot'], { memoryGroup: { name: 'desktop' } });
+host.spawn('/usr/bin/foot', ['foot'], { memoryGroup: { name: 'desktop' } });
 ```
 
 The relay carries no policy. Tests and launches from supplied bytes use it;
@@ -564,7 +564,7 @@ and a grouped build launched with no group is refused. The disposable kernel Wor
 pthread, compatible exec and retirement; the embedding receives copied
 output and status.
 
-Both embedding hosts also support initial grouped `spawnFromVfs` and compatible
+Both embedding hosts also support initial grouped `spawn` and compatible
 `posix_spawn` children of grouped parents. The kernel decides the backend of
 the exact retained target before initial commit, from the root's exec memory
 group or the parent's group. It takes the place before the commit, for the

@@ -36,13 +36,13 @@ test("browser guests reach a registered host TCP service and get ECONNREFUSED wi
       let pid: number | undefined;
       const exitCode = await host.spawn(new Uint8Array(program).buffer,
         ["host-tcp-service-client", "192.0.2.1", "7022", String(bytes)], {
-          uid: 1000, gid: 1001, onStarted: (started) => { pid = started; },
-        });
+          uid: 1000, gid: 1001, stdin: "open",
+        }).then(({ pid: started, exit }) => { pid = started; return exit; });
       return { exitCode, stdout, stderr, pid };
     };
 
     try {
-      await host.initFromImage({ vfsImage: new Uint8Array(image) });
+      await host.start({ from: new Uint8Array(image) });
       const refused = await run(0);
       let echo: Promise<void> | undefined;
       const peers: Array<{ pid: number; uid: number; gid: number }> = [];
@@ -89,10 +89,10 @@ test("the page connects to a server in the machine", async ({ page, baseURL }) =
         await import(/* @vite-ignore */ url);
       const host = new BrowserKernel();
       try {
-        await host.initFromImage({ vfsImage: new Uint8Array(await (await fetch("/__echo_image")).arrayBuffer()) });
+        await host.start({ from: new Uint8Array(await (await fetch("/__echo_image")).arrayBuffer()) });
         const refused = await host.connectToGuest(7100).then(() => "connected", (error: Error) => error.message);
         const listening = host.whenListening(7100);
-        const program = await host.spawnFromVfs("/bin/echo-server", ["echo-server", "7100"]);
+        const program = await host.spawn("/bin/echo-server", ["echo-server", "7100"]);
         await listening;
 
         const data = new Uint8Array(1_000_000).map((_, at) => (at * 7) & 255);

@@ -17,15 +17,14 @@ it("renames without replacing, in the root file system and in a host directory",
   image.writeFile("/bin/program", readFileSync(program.programPath), 0o755);
   let output = "";
   const host = new NodeKernelHost({
-    rootfsImage: await image.saveImage(),
     extraMounts: [{ mountPoint: "/mnt/work", hostPath }],
     onStdout: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
   });
   try {
-    await host.init();
+    await host.start({ from: await image.saveImage() });
     for (const directory of ["/work", "/mnt/work"]) {
       output = "";
-      const { exit } = await host.spawnFromVfs("/bin/program", ["program", directory], { uid: 0, gid: 0 });
+      const { exit } = await host.spawn("/bin/program", ["program", directory], { uid: 0, gid: 0 });
       expect(await exit).toBe(0);
       expect(output, directory).toBe(
         "a b 1: File exists\na b 2: Invalid argument\na c 1: ok\n" +

@@ -11,26 +11,33 @@ it("uid 1000 copies three random files, each larger than a journal", async () =>
   const directory = mkdtempSync(join(tmpdir(), "kandelo-tail-pressure-"));
   const output: string[] = [];
   const coreutils = new Uint8Array(readFileSync(join(artifacts, "programs/wasm32/coreutils/coreutils.wasm")));
+  const start = {
+    from: new Uint8Array(readFileSync(join(artifacts, "programs/wasm32/shell.kandelo-disk"))),
+    lazyFiles: {
+      urlBase: "https://kandelo.invalid/",
+      closedAssets: [{
+        url: "https://kandelo.invalid/binaries/programs/wasm32/coreutils/coreutils.wasm",
+        bytes: coreutils,
+      }],
+    },
+  };
   const options = {
-    rootfsImage: new Uint8Array(readFileSync(join(artifacts, "programs/wasm32/shell.kandelo-disk"))),
-    rootfsLazyUrlBase: "https://kandelo.invalid/",
-    rootfsLazyAssets: [{
-      url: "https://kandelo.invalid/binaries/programs/wasm32/coreutils/coreutils.wasm",
-      bytes: coreutils,
-    }],
-    experimentalResizablePersistencePath: join(directory, "journal"),
     onStdout: (_pid: number, bytes: Uint8Array) => output.push(new TextDecoder().decode(bytes)),
     onStderr: (_pid: number, bytes: Uint8Array) => output.push(new TextDecoder().decode(bytes)),
   };
   let closed = true;
   try {
     for (const reopen of [false, true]) {
-      const host = new NodeKernelHost({ ...options, requireExistingRootfsPersistence: reopen });
+      const host = new NodeKernelHost(options);
       closed = false;
       try {
-        await host.init(new Uint8Array(readFileSync(join(artifacts, "kernel.wasm"))).buffer);
+        await host.start({
+          ...start,
+          kernel: new Uint8Array(readFileSync(join(artifacts, "kernel.wasm"))).buffer,
+          savedComputer: { name: join(directory, "journal"), mustExist: reopen },
+        });
         const run = async (script: string, uid: number) => {
-          const { exit } = await host.spawnFromVfs("/bin/bash", ["bash", "-ec", script], {
+          const { exit } = await host.spawn("/bin/bash", ["bash", "-ec", script], {
             uid, gid: uid, env: ["PATH=/usr/bin:/bin", "HOME=/home/maker"],
           });
           expect(await exit, output.join("")).toBe(0);
@@ -79,24 +86,25 @@ it("a host write of many journals keeps every byte", async () => {
   const output: string[] = [];
   const coreutils = new Uint8Array(readFileSync(join(artifacts, "programs/wasm32/coreutils/coreutils.wasm")));
   const host = new NodeKernelHost({
-    rootfsImage: new Uint8Array(readFileSync(join(artifacts, "programs/wasm32/shell.kandelo-disk"))),
-    rootfsLazyUrlBase: "https://kandelo.invalid/",
-    rootfsLazyAssets: [{
-      url: "https://kandelo.invalid/binaries/programs/wasm32/coreutils/coreutils.wasm",
-      bytes: coreutils,
-    }],
-    experimentalResizablePersistencePath: join(directory, "journal"),
     onStdout: (_pid: number, bytes: Uint8Array) => output.push(new TextDecoder().decode(bytes)),
     onStderr: (_pid: number, bytes: Uint8Array) => output.push(new TextDecoder().decode(bytes)),
   });
   try {
-    await host.init(new Uint8Array(readFileSync(join(artifacts, "kernel.wasm"))).buffer);
+    await host.start({
+      from: new Uint8Array(readFileSync(join(artifacts, "programs/wasm32/shell.kandelo-disk"))),
+      kernel: new Uint8Array(readFileSync(join(artifacts, "kernel.wasm"))).buffer,
+      lazyFiles: { urlBase: "https://kandelo.invalid/", closedAssets: [{
+      url: "https://kandelo.invalid/binaries/programs/wasm32/coreutils/coreutils.wasm",
+      bytes: coreutils,
+    }] },
+      savedComputer: { name: join(directory, "journal") },
+    });
     const data = new Uint8Array(70 * 1024 * 1024);
     for (let at = 0; at < data.byteLength; at += 65536) {
       data.set(new Uint8Array(createHash("sha512").update(String(at)).digest()), at);
     }
     await host.writeFileToVfs("/tmp-host-write.bin", data);
-    const { exit } = await host.spawnFromVfs("/bin/bash", ["bash", "-ec",
+    const { exit } = await host.spawn("/bin/bash", ["bash", "-ec",
       "stat -c %s /tmp-host-write.bin; sha256sum /tmp-host-write.bin"], { env: ["PATH=/usr/bin:/bin"] });
     expect(await exit, output.join("")).toBe(0);
     expect(output.join("")).toContain(String(data.byteLength));

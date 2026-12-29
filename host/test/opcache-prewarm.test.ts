@@ -116,14 +116,14 @@ describe.skipIf(!OPCACHE_AVAILABLE)("opcache prewarmer", () => {
     // bytecode under its own SAPI identity.
     writeVfsFile(fs, filename, "<?php this is invalid php ;\n");
     const chunks: Buffer[] = [];
-    const host = new NodeKernelHost({ rootfsImage: await fs.saveImage(), maxWorkers: 8,
+    const host = new NodeKernelHost({ maxWorkers: 8,
       onStdout: (_pid, bytes) => chunks.push(Buffer.from(bytes)),
     });
     try {
-      await host.init(kernel.buffer);
+      await host.start({ from: await fs.saveImage(), kernel: kernel.buffer });
       const compile = await startOpcacheCompiler(host, phpFpm.buffer, PHP_RUNTIME_INI_ARGS, owner,
         async (_phase, args, stdin) => {
-          expect(await host.spawn(php.buffer, ["php", ...args], { stdin, env: ["HOME=/tmp"] })).toBe(0);
+          expect(await (await host.spawn(php.buffer, ["php", ...args], { stdin, env: ["HOME=/tmp"] })).exit).toBe(0);
           return Buffer.concat(chunks);
         });
       expect(await compile("read prewarmed entry", [filename])).toBe(1);
@@ -354,18 +354,17 @@ async function runPhpFromImage(
   const stdoutChunks: Uint8Array[] = [];
   const stderrChunks: Uint8Array[] = [];
   const host = new NodeKernelHost({
-    rootfsImage: imageBytes,
     onStdout: (_pid, data) => stdoutChunks.push(new Uint8Array(data)),
     onStderr: (_pid, data) => stderrChunks.push(new Uint8Array(data)),
   });
 
-  await host.init();
+  await host.start({ from: imageBytes });
   try {
-    const exitCode = await host.spawn(
+    const exitCode = await (await host.spawn(
       programBytes,
       ["php", ...PHP_RUNTIME_INI_ARGS, ...extraIniArgs, "-r", script],
       { env: ["HOME=/tmp", "TMPDIR=/tmp"], ...identity },
-    );
+    )).exit;
     return {
       exitCode,
       stdout: Buffer.concat(stdoutChunks).toString(),

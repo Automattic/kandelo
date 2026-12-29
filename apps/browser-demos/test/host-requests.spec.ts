@@ -25,11 +25,12 @@ test("a page's requests to a server in the machine arrive whole", async ({ page,
       const ready = new Promise<void>(resolve => { listening = resolve; });
       const kernel = new BrowserKernel({ maxMemoryPages: 2048, kernelMaxPages: 1024, onStdout: () => listening() });
       try {
-        await kernel.initFromOwnedImage({
-          kernelWasm: await (await fetch("/__requests_kernel")).arrayBuffer(),
-          vfsImage: await (await fetch("/__requests_image")).arrayBuffer(),
+        await kernel.start({
+          from: await (await fetch("/__requests_image")).arrayBuffer(),
+          kernel: await (await fetch("/__requests_kernel")).arrayBuffer(),
+          transferImage: true,
         });
-        const child = await kernel.spawnFromVfs("/bin/server", ["server", "8087"]);
+        const child = await kernel.spawn("/bin/server", ["server", "8087"]);
         await ready;
         const send = (path: string, body: Uint8Array | null = null) => kernel.fetchInKernel(8087,
           { method: body ? "POST" : "GET", url: path, headers: { Host: "h" }, body }, { timeoutMs: 60_000 });

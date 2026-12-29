@@ -57,13 +57,6 @@ describe.skip("labwc — real decorated floating sessions", () => {
     const dash = resolveBinary("programs/dash.wasm");
     let stdout = "", stderr = "";
     const host = new NodeKernelHost({
-      rootfsImage: await sessionRootfs("labwc", [
-        { path: "/usr/bin/wlclient-test", bytes: bytes(client!), mode: 0o755 },
-        { path: "/bin/sh", bytes: bytes(dash!), mode: 0o755 },
-        { path: "/etc/xdg/labwc/rc.xml", bytes: text(config), mode: 0o644 },
-        { path: "/usr/share/fonts/Inconsolata-Regular.ttf", bytes: bytes(new URL("../../third_party/Inconsolata-Regular.ttf", import.meta.url)), mode: 0o644 },
-        { path: "/etc/fonts/fonts.conf", bytes: text(fonts), mode: 0o644 },
-      ]),
       onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
       onStderr: (_pid, data) => { stderr += new TextDecoder().decode(data); },
     });
@@ -86,7 +79,15 @@ describe.skip("labwc — real decorated floating sessions", () => {
     };
     const drain: Array<{ phase: string; completed: number; total: number }> = [];
     try {
-      await host.init();
+      await host.start({
+        from: await sessionRootfs("labwc", [
+        { path: "/usr/bin/wlclient-test", bytes: bytes(client!), mode: 0o755 },
+        { path: "/bin/sh", bytes: bytes(dash!), mode: 0o755 },
+        { path: "/etc/xdg/labwc/rc.xml", bytes: text(config), mode: 0o644 },
+        { path: "/usr/share/fonts/Inconsolata-Regular.ttf", bytes: bytes(new URL("../../third_party/Inconsolata-Regular.ttf", import.meta.url)), mode: 0o644 },
+        { path: "/etc/fonts/fonts.conf", bytes: text(fonts), mode: 0o644 },
+      ]),
+      });
       host.reportInput(evdevRangeRecord(WIDTH, HEIGHT));
       host.kmsSetDisplaySize(1, WIDTH, HEIGHT);
       const stats = new Int32Array(new SharedArrayBuffer(64));
@@ -99,8 +100,8 @@ describe.skip("labwc — real decorated floating sessions", () => {
         let pid = 0;
         const exit = host.spawn(compositorBytes("labwc"), ["labwc", "-s", "wlclient-test"], {
           env: [...WLROOTS_ENV, "PATH=/usr/bin:/bin", "HOME=/root", "WLC_DECOR=1", "FONTCONFIG_FILE=/etc/fonts/fonts.conf"],
-          onStarted: value => { pid = value; },
-        });
+          stdin: "open",
+        }).then(({ pid: value, exit }) => { pid = value; return exit; });
         const output = () => stdout.slice(start);
         await expect.poll(output, { timeout: 60_000, message: dump() }).toContain("CLIENT_READY\n");
         expect(output()).toContain("CONFIGURED");

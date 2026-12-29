@@ -140,7 +140,7 @@ catch_workers_output = yes
   // Generate cache files in the same PHP-FPM executable that serves them.
   const exit = host.spawn(fpm, ["/usr/sbin/php-fpm", "-F", "-y", configPath, ...iniArgs,
     "-d", `opcache.blacklist_filename=${blacklistPath}`, "-d", "max_execution_time=0"],
-  { ...owner, cwd: "/tmp", env: ["HOME=/tmp", "TMPDIR=/tmp"] });
+  { ...owner, cwd: "/tmp", env: ["HOME=/tmp", "TMPDIR=/tmp"] }).then(({ exit }) => exit);
   return async (phase, files) => {
     const response = await Promise.race([
       runCli(phase, ["-n", "-r", client], compileRequest(encodeOpcachePaths(files))),

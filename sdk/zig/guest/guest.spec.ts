@@ -55,22 +55,21 @@ test("Node compiles and runs Zig inside Kandelo", async () => {
   const lazyBase = "https://kandelo.invalid/";
   const bundleBytes = bundle ? new Uint8Array(await readFile(bundle)) : undefined;
   const host = new NodeKernelHost({
-    rootfsImage: await readFile(image),
-    ...(bundleBytes && {
-      rootfsLazyAssetDirectory: lazyBase,
-      rootfsLazyAssets: [{
-        url: `${lazyBase}assets/programs/wasm32/zig.zip`,
-        bytes: bundleBytes,
-      }],
-    }),
     onStdout: (_pid, data) => { stdout += Buffer.from(data).toString(); },
     onStderr: (_pid, data) => { stderr += Buffer.from(data).toString(); },
     onHostDiagnostic: diagnostic => diagnostics.push(diagnostic),
   });
   try {
     const bytes = await readFile(kernel);
-    await host.init(new Uint8Array(bytes).buffer);
-    const { exit } = await host.spawnFromVfs(shell, argv, { cwd, env });
+    await host.start({
+      from: await readFile(image),
+      kernel: new Uint8Array(bytes).buffer,
+      lazyFiles: bundleBytes && {
+        assetDirectory: lazyBase,
+        closedAssets: [{ url: `${lazyBase}assets/programs/wasm32/zig.zip`, bytes: bundleBytes }],
+      },
+    });
+    const { exit } = await host.spawn(shell, argv, { cwd, env });
     await check({ exitCode: await exit, stdout, stderr, diagnostics });
   } finally {
     await host.destroy();
@@ -110,8 +109,12 @@ test("browser compiles and runs Zig inside Kandelo", async ({ page }) => {
     }
     try {
       const [kernelWasm, fileSystem] = await Promise.all([fetchFixture(kernelUrl), fetchFixture(imageUrl)]);
-      await host.initFromImage({ kernelWasm, vfsImage: new Uint8Array(fileSystem), lazyUrlMap });
-      const { exit } = await host.spawnFromVfs(argv[0], argv, { cwd, env });
+      await host.start({
+        from: new Uint8Array(fileSystem),
+        kernel: kernelWasm,
+        lazyFiles: { urlMap: lazyUrlMap },
+      });
+      const { exit } = await host.spawn(argv[0], argv, { cwd, env });
       return { exitCode: await exit, stdout, stderr, diagnostics };
     } finally {
       await host.destroy();

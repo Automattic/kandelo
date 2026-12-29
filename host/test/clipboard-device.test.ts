@@ -51,7 +51,7 @@ describe("/dev/kandelo/clipboard", () => {
       });
       const read = () => `${out}\n--- stderr ---\n${err}`;
       try {
-        await host.init();
+        await host.start({ from: "host" });
 
         // No agent yet: the offer fails, and says why.
         expect(await host.offerClipboardText("nobody home")).toEqual({
@@ -62,13 +62,13 @@ describe("/dev/kandelo/clipboard", () => {
         const bytes = loadBytes(program);
         let agentPid = -1;
         const exit = host.spawn(bytes, ["clipboard-device"], {
-          onStarted: (pid) => { agentPid = pid; },
-        });
+          stdin: "open",
+        }).then(({ pid, exit }) => { agentPid = pid; return exit; });
         await waitFor(read, "CLIPDEV_HELD", 20_000);
         expect(out).toContain("PASS node");
         expect(out).toContain("PASS empty");
         // A second process is refused while the first holds the device.
-        expect(await host.spawn(bytes, ["clipboard-device", "--expect-busy"], {}), read())
+        expect(await (await host.spawn(bytes, ["clipboard-device", "--expect-busy"], {})).exit, read())
           .toBe(0);
         expect(out).toContain("CLIPDEV_BUSY_OK");
         host.appendStdinData(agentPid, new Uint8Array([0x0a]));

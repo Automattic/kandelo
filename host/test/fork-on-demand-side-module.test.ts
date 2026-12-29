@@ -64,15 +64,17 @@ async function runGrouped(fixture: ForkSideFixture) {
   let stdout = "";
   let stderr = "";
   const host = new NodeKernelHost({
-    rootfsImage: image,
     maxPages: 16384,
     memoryGroups: TEST_MEMORY_GROUPS,
     onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
   });
   try {
-    await host.init(Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer);
-    const { exit } = await host.spawnFromVfs(GUEST_PROGRAM, ["fork-side", FORK_SIDE_LIBRARY_PATH], {
+    await host.start({
+      from: image,
+      kernel: Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer,
+    });
+    const { exit } = await host.spawn(GUEST_PROGRAM, ["fork-side", FORK_SIDE_LIBRARY_PATH], {
       memoryGroup: memoryGroupOfPages(16384),
     });
     return { status: await exit, stdout, stderr };

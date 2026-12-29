@@ -22,7 +22,6 @@ async function main(): Promise<number> {
     return value;
   });
   const host = new NodeKernelHost({
-    rootfsImage: "default",
     offlineEgressLink: true,
     extraMounts: [
       { mountPoint: guestWorkdir, hostPath: workdir, uid, gid },
@@ -33,8 +32,8 @@ async function main(): Promise<number> {
   });
   const abort = new AbortController();
   try {
-    await host.init();
-    const { exit } = await host.spawnFromVfs(guestProgram, [guestProgram, ...args], {
+    await host.start({ from: "default" });
+    const { exit } = await host.spawn(guestProgram, [guestProgram, ...args], {
       cwd: guestWorkdir,
       uid,
       gid,

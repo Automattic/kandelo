@@ -39,7 +39,7 @@ async function testableHost(
   const { request } = testable;
   testable.request = vi.fn(async () => 2);
   const exited = vi.fn();
-  void (await host.spawnFromVfs("/bin/waits", ["waits"])).exit.then(exited);
+  void (await host.spawn("/bin/waits", ["waits"])).exit.then(exited);
   testable.request = request;
   testable.pendingRequests.set(1, { resolve: vi.fn(), reject: vi.fn() });
   const heard = vi.fn();
@@ -62,13 +62,12 @@ describe("kernel host destroy containment boundary", () => {
     filesystem.writeFile("/pending", new Uint8Array([1, 2, 3]), 0o600);
     const image = await filesystem.saveImage();
     const wasm = new Uint8Array(readFileSync(resolveBinary("kernel.wasm")));
-    const options = { rootfsImage: image, kernelMaxPages: 1024,
-      experimentalResizablePersistencePath: join(directory, "journal") };
-    const host = new NodeKernelHost(options);
+    const savedComputer = { name: join(directory, "journal") };
+    const host = new NodeKernelHost({ kernelMaxPages: 1024 });
     let recovered: NodeKernelHost | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      await host.init(wasm.slice().buffer);
+      await host.start({ from: image, kernel: wasm.slice().buffer, savedComputer });
       await host.writeFileToVfs("/state", new TextEncoder().encode("before shutdown"), 0o600);
       const worker = (host as unknown as { worker: Worker }).worker;
       const emit = worker.emit;
@@ -116,8 +115,8 @@ describe("kernel host destroy containment boundary", () => {
         worker.emit = emit;
         worker.postMessage = post;
       }
-      recovered = new NodeKernelHost({ ...options, requireExistingRootfsPersistence: true });
-      await recovered.init(wasm.slice().buffer);
+      recovered = new NodeKernelHost({ kernelMaxPages: 1024 });
+      await recovered.start({ from: image, kernel: wasm.slice().buffer, savedComputer: { ...savedComputer, mustExist: true } });
       expect(new TextDecoder().decode((await recovered.readFileFromVfs("/state"))!)).toBe("before shutdown");
     } finally {
       clearTimeout(timer);

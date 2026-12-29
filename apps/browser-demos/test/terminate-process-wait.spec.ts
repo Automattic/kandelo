@@ -39,11 +39,11 @@ for (const directSyscalls of [true, false]) {
         },
       });
       try {
-        await kernel.initFromImage({
-          kernelWasm: await (await fetch("/__end_kernel")).arrayBuffer(),
-          vfsImage: new Uint8Array(await (await fetch("/__end_image")).arrayBuffer()),
+        await kernel.start({
+          from: new Uint8Array(await (await fetch("/__end_image")).arrayBuffer()),
+          kernel: await (await fetch("/__end_kernel")).arrayBuffer(),
         });
-        const parent = await kernel.spawnFromVfs("/bin/probe", ["probe", mode]);
+        const parent = await kernel.spawn("/bin/probe", ["probe", mode]);
         while (!/child \d+\n/.test(stdout)) await new Promise(done => setTimeout(done, 5));
         const child = Number(/child (\d+)/.exec(stdout)![1]);
         // Let the child get into its sleep or loop.

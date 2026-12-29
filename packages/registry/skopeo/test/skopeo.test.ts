@@ -34,17 +34,16 @@ describe("skopeo package", () => {
     let stdout = "";
     let stderr = "";
     const host = new NodeKernelHost({
-      rootfsImage: await createSkopeoImage(probe),
       onStdout: (_, bytes) => { stdout += decoder.decode(bytes); },
       onStderr: (_, bytes) => { stderr += decoder.decode(bytes); },
     });
     try {
-      await host.init();
+      await host.start({ from: await createSkopeoImage(probe) });
       const steps: StepResult[] = [];
       for (const argv of LOCAL_STEPS) {
         stdout = "";
         stderr = "";
-        const process = await host.spawnFromVfs(SKOPEO_PATH, argv, { env: SKOPEO_ENV });
+        const process = await host.spawn(SKOPEO_PATH, argv, { env: SKOPEO_ENV });
         steps.push({ argv, status: await process.exit, stdout, stderr });
       }
       const files: Record<string, Uint8Array | null> = {};

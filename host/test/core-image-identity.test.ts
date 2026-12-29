@@ -8,7 +8,6 @@ for (const name of ["web-stack-vfs", "wordpress-family-vfs"]) {
     let transcript = "";
     let notify = () => {};
     const host = new NodeKernelHost({
-      rootfsImage: readFileSync(resolveBinary(`programs/wasm32/${name}.kandelo-disk`)),
       onPtyOutput: (_pid, bytes) => { transcript += new TextDecoder().decode(bytes); notify(); },
     });
     const waitFor = (pattern: RegExp) => new Promise<void>((resolve, reject) => {
@@ -18,8 +17,11 @@ for (const name of ["web-stack-vfs", "wordpress-family-vfs"]) {
     });
     try {
       const bytes = readFileSync(resolveBinary("kernel.wasm"));
-      await host.init(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
-      const login = await host.spawnFromVfs("/bin/login", ["login", "-p", "-f", "maker"], {
+      await host.start({
+        from: readFileSync(resolveBinary(`programs/wasm32/${name}.kandelo-disk`)),
+        kernel: bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+      });
+      const login = await host.spawn("/bin/login", ["login", "-p", "-f", "maker"], {
         pty: true, env: ["TERM=xterm-256color"],
       });
       await waitFor(/maker@[^:\s]+:~\$ /);

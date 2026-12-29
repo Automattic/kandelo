@@ -1,25 +1,7 @@
 export type { MemoryGroupUsage, MemoryGroupAdmissionUsage, MemoryGroupBackingUsage } from './memory-group-usage';
 // Browser-compatible exports (zero Node.js dependencies)
-export { WasmPosixKernel } from "./kernel";
-export type { KernelCallbacks } from "./kernel";
-export { CentralizedKernelWorker } from "./kernel-worker";
-export type {
-  CentralizedKernelCallbacks,
-  ThreadLaunch,
-} from "./kernel-worker";
 export { SYSCALL_NAMES } from "./kernel-worker";
 export type { DirectSyscallCount, ProcessSnapshot, SyscallTraceEvent } from "./process-answers";
-export { BrowserWorkerAdapter } from "./worker-adapter-browser";
-export { patchWasmForThread } from "./worker-main";
-export type {
-  HostFileOffset,
-  KernelConfig,
-  PathconfValue,
-  PlatformIO,
-  StatResult,
-  StatfsResult,
-} from "./types";
-export type { WorkerAdapter, WorkerHandle } from "./worker-adapter";
 export type { HostDiagnostic } from "./host-diagnostic";
 export type { BrowserCorsProxyConfig } from "./networking/web-gateway";
 

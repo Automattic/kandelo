@@ -158,10 +158,10 @@ async function ensureKernel(uid?: number, gid?: number): Promise<BrowserKernel> 
       },
     });
     try {
-      await nextKernel.initFromImage({
-        kernelWasm: kernelBytes,
-        vfsImage,
-        lazyAssetDirectory: imageOwnedLazyAssetDirectory(),
+      await nextKernel.start({
+        from: vfsImage,
+        kernel: kernelBytes,
+        lazyFiles: { assetDirectory: imageOwnedLazyAssetDirectory() },
       });
     } catch (err) {
       await nextKernel.destroy().catch(() => {});
@@ -262,7 +262,7 @@ async function init() {
       scriptStaged = true;
       activeOutput = capture;
 
-      const spawned = await runtime.spawnFromVfs(
+      const spawned = await runtime.spawn(
         "/usr/bin/php",
         ["/usr/bin/php", ...request.argv],
         {

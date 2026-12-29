@@ -25,7 +25,7 @@ const SECURE_STDERR_SENTINEL = "secure-stderr-sentinel\n";
  * THE PROBE'S ROOT AS AN IMAGE, booted by a kernel in a worker.
  *
  * `/` is the kernel's, so the probe's root is an image the kernel boots, and
- * the nosuid DECLARATION travels with the boot (`rootfsNosuid`) rather than as
+ * the nosuid DECLARATION travels with the boot (`nosuid`) rather than as
  * a property of a host mount.
  */
 function probeRootfsImage(): Promise<Uint8Array> {

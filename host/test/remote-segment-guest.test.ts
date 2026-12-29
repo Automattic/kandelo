@@ -23,7 +23,7 @@ describe("ordinary guest UDP state in dedicated Node kernel workers", () => {
     const image = await minimalImage();
     const machine = () => {
       const key = `m${outputs.size}`; outputs.set(key, "");
-      return { key, host: new NodeKernelHost({ rootfsImage: image.slice(), maxPages: 4096,
+      return { key, host: new NodeKernelHost({ maxPages: 4096,
         onStdout: (_pid, bytes) => { outputs.set(key, outputs.get(key)! + new TextDecoder().decode(bytes)); },
         onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
       }) };
@@ -32,7 +32,7 @@ describe("ordinary guest UDP state in dedicated Node kernel workers", () => {
     const [hosting, announcer, other] = [machine(), machine(), machine()];
     const all = [hosting, announcer, other];
     try {
-      for (const each of all) await each.host.init();
+      for (const each of all) await each.host.start({ from: image });
       await hosting.host.hostRemoteNetwork();
       for (const joiner of [announcer, other]) {
         const { port1, port2 } = new MessageChannel();
@@ -43,12 +43,12 @@ describe("ordinary guest UDP state in dedicated Node kernel workers", () => {
       }
       // Every computer listens, the announcing one included: Linux loops a
       // broadcast back to its sender's own sockets.
-      const listening = all.map((each) => each.host.spawn(probe, ["udp-broadcast-observation", "listen", "2342", "2"]));
+      const listening = all.map((each) => each.host.spawn(probe, ["udp-broadcast-observation", "listen", "2342", "2"]).then(({ exit }) => exit));
       await vi.waitFor(async () => expect((await hosting.host.remoteNetworkSnapshot()).bindings.filter((binding) => binding.port === 2342)).toHaveLength(3));
       await vi.waitFor(async () => expect((await announcer.host.remoteNetworkSnapshot()).bindings.some((binding) => binding.address === "10.89.0.2" && binding.port === 2342)).toBe(true));
       // Both broadcast addresses: the limited one, and the session's subnet.
-      expect(await announcer.host.spawn(probe, ["udp-broadcast-observation", "announce", "2342", "lan-game"])).toBe(0);
-      expect(await announcer.host.spawn(probe, ["udp-broadcast-observation", "announce", "2342", "subnet-game", "10.89.0.255"])).toBe(0);
+      expect(await (await announcer.host.spawn(probe, ["udp-broadcast-observation", "announce", "2342", "lan-game"])).exit).toBe(0);
+      expect(await (await announcer.host.spawn(probe, ["udp-broadcast-observation", "announce", "2342", "subnet-game", "10.89.0.255"])).exit).toBe(0);
       expect(await Promise.all(listening)).toEqual([0, 0, 0]);
       expect(stderr).toBe("");
       for (const each of all) {
@@ -62,14 +62,14 @@ describe("ordinary guest UDP state in dedicated Node kernel workers", () => {
     const outputs = ["", ""];
     let stderr = "";
     const image = await minimalImage();
-    const [hosting, joiner] = outputs.map((_, index) => new NodeKernelHost({ rootfsImage: image.slice(), maxPages: 4096,
+    const [hosting, joiner] = outputs.map((_, index) => new NodeKernelHost({ maxPages: 4096,
       onStdout: (_pid, bytes) => { outputs[index] += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); } }));
     const probe = new Uint8Array(readFileSync(new URL("./fixtures/interface-observation.wasm", import.meta.url))).buffer;
     try {
-      await Promise.all([hosting.init(), joiner.init()]);
+      await Promise.all([hosting, joiner].map((host) => host!.start({ from: image })));
       // Outside any network the interface exists but is down, with no address.
-      expect(await joiner.spawn(probe, ["interface-observation"])).toBe(0);
+      expect(await (await joiner.spawn(probe, ["interface-observation"])).exit).toBe(0);
       expect(outputs[1]).toBe(
         "lo flags=0x49 addr=127.0.0.1 netmask=255.0.0.0 broadcast=-\n" +
         "eth0 flags=0 addr=- netmask=- broadcast=-\n" +
@@ -81,14 +81,14 @@ describe("ordinary guest UDP state in dedicated Node kernel workers", () => {
         joiner.joinRemoteNetwork({ port: port2, maxPayload: 1200, maxControlBytes: 65536 }),
         hosting.attachRemotePeer({ port: port1, maxPayload: 1200, maxControlBytes: 65536 }),
       ]);
-      expect(await joiner.spawn(probe, ["interface-observation"])).toBe(0);
+      expect(await (await joiner.spawn(probe, ["interface-observation"])).exit).toBe(0);
       expect(outputs[1]).toContain("eth0 flags=0x43 addr=10.89.0.2 netmask=255.255.255.0 broadcast=10.89.0.255\n");
-      expect(await hosting.spawn(probe, ["interface-observation"])).toBe(0);
+      expect(await (await hosting.spawn(probe, ["interface-observation"])).exit).toBe(0);
       expect(outputs[0]).toContain("eth0 flags=0x43 addr=10.89.0.1 netmask=255.255.255.0 broadcast=10.89.0.255\n");
       // Multicast can leave from this machine's address, and from no other.
       for (const [address, errno] of [["10.89.0.1", 0], ["10.89.0.2", 99]] as const) {
         outputs[0] = "";
-        expect(await hosting.spawn(probe, ["interface-observation", "multicast", address])).toBe(0);
+        expect(await (await hosting.spawn(probe, ["interface-observation", "multicast", address])).exit).toBe(0);
         expect(outputs[0]).toBe(`multicast errno=${errno}\n`);
       }
       expect(stderr).toBe("");
@@ -98,16 +98,16 @@ describe("ordinary guest UDP state in dedicated Node kernel workers", () => {
   it("reports the internet egress as a NAT link that carries no UDP", async () => {
     let output = "", stderr = "";
     const probe = new Uint8Array(readFileSync(new URL("./fixtures/interface-observation.wasm", import.meta.url))).buffer;
-    const machine = new NodeKernelHost({ rootfsImage: await minimalImage(), maxPages: 4096, enableTcpNetwork: true,
+    const machine = new NodeKernelHost({ maxPages: 4096, enableTcpNetwork: true,
       onStdout: (_pid, bytes) => { output += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); } });
     try {
-      await machine.init();
-      expect(await machine.spawn(probe, ["interface-observation"])).toBe(0);
+      await machine.start({ from: await minimalImage() });
+      expect(await (await machine.spawn(probe, ["interface-observation"])).exit).toBe(0);
       expect(output).toContain("eth0 flags=0x43 addr=10.0.2.15 netmask=255.255.255.0 broadcast=10.0.2.255\n");
       output = "";
       // The route exists and the gateway on it cannot deliver UDP.
-      expect(await machine.spawn(probe, ["interface-observation", "send", "192.0.2.1"])).toBe(0);
+      expect(await (await machine.spawn(probe, ["interface-observation", "send", "192.0.2.1"])).exit).toBe(0);
       expect(output).toBe("send errno=113\n");
       expect(stderr).toBe("");
     } finally { await machine.destroy(); }
@@ -118,12 +118,12 @@ describe("ordinary guest UDP state in dedicated Node kernel workers", () => {
     let searchOutput = "", serverOutput = "";
     const image = await minimalImage();
     const decode = (bytes: Uint8Array) => new TextDecoder().decode(bytes);
-    const server = new NodeKernelHost({ rootfsImage: image.slice(), maxPages: 16384,
+    const server = new NodeKernelHost({ maxPages: 16384,
       onStdout: (_pid, bytes) => { serverOutput += decode(bytes); }, onStderr: (_pid, bytes) => { serverOutput += decode(bytes); } });
-    const searcher = new NodeKernelHost({ rootfsImage: image.slice(), maxPages: 16384,
+    const searcher = new NodeKernelHost({ maxPages: 16384,
       onStdout: (_pid, bytes) => { searchOutput += decode(bytes); }, onStderr: (_pid, bytes) => { searchOutput += decode(bytes); } });
     try {
-      await Promise.all([server.init(), searcher.init()]);
+      await Promise.all([server.start({ from: image.slice() }), searcher.start({ from: image.slice() })]);
       await server.hostRemoteNetwork();
       const { port1, port2 } = new MessageChannel();
       await Promise.all([
@@ -132,9 +132,9 @@ describe("ordinary guest UDP state in dedicated Node kernel workers", () => {
       ]);
       const doom = new Uint8Array(readFileSync(fbdoom!)).buffer;
       // A dedicated server and a LAN search both run before Doom needs a WAD.
-      void server.spawn(doom, ["fbdoom", "-dedicated"], { env: ["HOME=/root"] });
+      void server.spawn(doom, ["fbdoom", "-dedicated"], { env: ["HOME=/root"] }).then(({ exit }) => exit);
       await vi.waitFor(async () => expect((await searcher.remoteNetworkSnapshot()).bindings.some((binding) => binding.address === "10.89.0.1" && binding.port === 2342)).toBe(true), { timeout: 15_000 });
-      const searched = await searcher.spawn(doom, ["fbdoom", "-localsearch"], { env: ["HOME=/root"] });
+      const searched = await (await searcher.spawn(doom, ["fbdoom", "-localsearch"], { env: ["HOME=/root"] })).exit;
       expect(searched, searchOutput).toBe(0);
       expect(searchOutput, serverOutput).toMatch(/10\.89\.0\.1 .*Unnamed server/);
       expect(searchOutput).toContain("1 server(s) found.");
@@ -145,19 +145,19 @@ describe("ordinary guest UDP state in dedicated Node kernel workers", () => {
     let stderr = "", serverOutput = "", clientOutput = "";
     // Neither machine boots with a session: a person creates and joins one
     // on computers that are already running programs.
-    const server = new NodeKernelHost({ rootfsImage: await minimalImage(), maxPages: 4096,
+    const server = new NodeKernelHost({ maxPages: 4096,
       onStdout: (_pid, bytes) => { serverOutput += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     });
-    const client = new NodeKernelHost({ rootfsImage: await minimalImage(), maxPages: 4096,
+    const client = new NodeKernelHost({ maxPages: 4096,
       onStdout: (_pid, bytes) => { clientOutput += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     });
     try {
-      await Promise.all([server.init(), client.init()]);
+      await Promise.all([server.start({ from: await minimalImage() }), client.start({ from: await minimalImage() })]);
       expect((await server.remoteNetworkSnapshot()).state).toBe("offline");
       // The guest binds 0.0.0.0:9001 before any session exists.
-      const received = server.spawn(fixture(), ["udp-state-observation", "server", "10.89.0.2"]);
+      const received = server.spawn(fixture(), ["udp-state-observation", "server", "10.89.0.2"]).then(({ exit }) => exit);
       await new Promise((resolve) => setTimeout(resolve, 300));
       expect(await server.hostRemoteNetwork()).toBe("10.89.0.1");
       const { port1, port2 } = new MessageChannel();
@@ -167,7 +167,7 @@ describe("ordinary guest UDP state in dedicated Node kernel workers", () => {
       ]);
       expect(assigned).toBe("10.89.0.2");
       await vi.waitFor(async () => expect((await client.remoteNetworkSnapshot()).bindings.some((binding) => binding.port === 9001)).toBe(true));
-      const sent = client.spawn(fixture(), ["udp-state-observation", "client", "10.89.0.1", "32"]);
+      const sent = client.spawn(fixture(), ["udp-state-observation", "client", "10.89.0.1", "32"]).then(({ exit }) => exit);
       expect(await Promise.all([received, sent])).toEqual([0, 0]);
       expect(stderr).toBe("");
       expect(serverOutput).toContain("received hello and replied");
@@ -180,23 +180,23 @@ describe("ordinary guest UDP state in dedicated Node kernel workers", () => {
 
   it("delivers a real guest datagram and reply between independent Node machines", async () => {
     let stderr = "", serverOutput = "", clientOutput = "";
-    const server = new NodeKernelHost({ rootfsImage: await minimalImage(), maxPages: 4096,
+    const server = new NodeKernelHost({ maxPages: 4096,
       remoteNetwork: { role: "host" },
       onStdout: (_pid, bytes) => { serverOutput += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     });
     const { port1, port2 } = new MessageChannel();
-    const client = new NodeKernelHost({ rootfsImage: await minimalImage(), maxPages: 4096,
+    const client = new NodeKernelHost({ maxPages: 4096,
       remoteNetwork: { role: "joiner", peer: { port: port2, maxPayload: 32, maxControlBytes: 65536 } },
       onStdout: (_pid, bytes) => { clientOutput += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     });
     try {
-      await server.init();
-      await Promise.all([server.attachRemotePeer({ port: port1, maxPayload: 32, maxControlBytes: 65536 }), client.init()]);
-      const received = server.spawn(fixture(), ["udp-state-observation", "server", "10.89.0.2"]);
+      await server.start({ from: await minimalImage() });
+      await Promise.all([server.attachRemotePeer({ port: port1, maxPayload: 32, maxControlBytes: 65536 }), client.start({ from: await minimalImage() })]);
+      const received = server.spawn(fixture(), ["udp-state-observation", "server", "10.89.0.2"]).then(({ exit }) => exit);
       await vi.waitFor(async () => expect((await client.remoteNetworkSnapshot()).bindings.some((binding) => binding.port === 9001)).toBe(true));
-      const sent = client.spawn(fixture(), ["udp-state-observation", "client", "10.89.0.1", "32"]);
+      const sent = client.spawn(fixture(), ["udp-state-observation", "client", "10.89.0.1", "32"]).then(({ exit }) => exit);
       expect(await Promise.all([received, sent])).toEqual([0, 0]);
       expect(stderr).toBe("");
       expect(serverOutput).toContain("received hello and replied");
@@ -206,14 +206,14 @@ describe("ordinary guest UDP state in dedicated Node kernel workers", () => {
 
   it("preserves unreachable, refused, and segment binding exhaustion errnos in guest libc", async () => {
     let stdout = "", stderr = "";
-    const machine = new NodeKernelHost({ rootfsImage: await minimalImage(), maxPages: 4096,
+    const machine = new NodeKernelHost({ maxPages: 4096,
       remoteNetwork: { role: "host" },
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     });
     try {
-      await machine.init();
-      const exit = await machine.spawn(fixture(), ["udp-state-observation", "errors"]);
+      await machine.start({ from: await minimalImage() });
+      const exit = await (await machine.spawn(fixture(), ["udp-state-observation", "errors"])).exit;
       expect({ exit, stderr }).toEqual({ exit: 0, stderr: "" });
       expect(stdout).toContain("UDP preserves unreachable, refused, and buffer exhaustion errnos");
     } finally { await machine.destroy(); }
@@ -221,13 +221,13 @@ describe("ordinary guest UDP state in dedicated Node kernel workers", () => {
 
   it("reports the next queued datagram size through FIONREAD", async () => {
     let stdout = "", stderr = "";
-    const machine = new NodeKernelHost({ rootfsImage: await minimalImage(), maxPages: 4096,
+    const machine = new NodeKernelHost({ maxPages: 4096,
       onStdout: (_pid, bytes) => { stdout += new TextDecoder().decode(bytes); },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     });
     try {
-      await machine.init();
-      const exit = await machine.spawn(fixture(), ["udp-state-observation"]);
+      await machine.start({ from: await minimalImage() });
+      const exit = await (await machine.spawn(fixture(), ["udp-state-observation"])).exit;
       expect({ exit, stderr }).toEqual({ exit: 0, stderr: "" });
       expect(stdout).toContain("FIONREAD reports the next datagram without consuming it");
     } finally { await machine.destroy(); }
@@ -235,22 +235,22 @@ describe("ordinary guest UDP state in dedicated Node kernel workers", () => {
 
   it("preserves the owned UDP source through fork and restores wildcard on disconnect", async () => {
     let stderr = "";
-    const server = new NodeKernelHost({ rootfsImage: await minimalImage(), maxPages: 4096,
+    const server = new NodeKernelHost({ maxPages: 4096,
       remoteNetwork: { role: "host" },
       onStderr: (_pid, bytes) => { stderr += new TextDecoder().decode(bytes); },
     });
     const { port1, port2 } = new MessageChannel();
-    const joiner = new NodeKernelHost({ rootfsImage: await minimalImage(), maxPages: 4096,
+    const joiner = new NodeKernelHost({ maxPages: 4096,
       remoteNetwork: { role: "joiner", peer: { port: port2, maxPayload: 65507, maxControlBytes: 65536 } },
     });
     try {
-      await server.init();
+      await server.start({ from: await minimalImage() });
       await Promise.all([
         server.attachRemotePeer({ port: port1, maxPayload: 65507, maxControlBytes: 65536 }),
-        joiner.init(),
+        joiner.start({ from: await minimalImage() }),
       ]);
       expect((await joiner.remoteNetworkSnapshot()).address).toBe("10.89.0.2");
-      const exit = await server.spawn(fixture(), ["udp-state-observation", "route", "10.89.0.2", "10.89.0.1"]);
+      const exit = await (await server.spawn(fixture(), ["udp-state-observation", "route", "10.89.0.2", "10.89.0.1"])).exit;
       expect({ exit, stderr }).toEqual({ exit: 0, stderr: "" });
     } finally { await Promise.all([server.destroy(), joiner.destroy()]); }
   }, 30_000);

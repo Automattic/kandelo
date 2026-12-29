@@ -111,10 +111,6 @@ async function main(): Promise<void> {
   let currentPids = new Set<number>();
   const host = new NodeKernelHost({
     execPrograms: { [childPath]: programPath.pathname },
-    // `execPrograms` identifies the prepared host target, while the kernel
-    // executes the exact guest VFS path. Keep both authorities aligned so the
-    // churn child exercises normal posix_spawn rather than a host-only map.
-    rootfsImage: await rootfsWithChurnProgram(program),
     onStderr: (_pid, bytes) => {
       stderr.push(new TextDecoder().decode(bytes));
     },
@@ -128,11 +124,11 @@ async function main(): Promise<void> {
 
   const runWave = async (children: number): Promise<void> => {
     currentPids = new Set<number>();
-    const exitCode = await host.spawn(program, [
+    const exitCode = await (await host.spawn(program, [
       "process-memory-reclamation-churn",
       String(children),
       String(childMiB),
-    ]);
+    ])).exit;
     if (exitCode !== 0) {
       throw new Error(
         `churn exited ${exitCode}: ${stderr.join("") || "<no stderr>"}`,
@@ -141,7 +137,10 @@ async function main(): Promise<void> {
     await waitUntilReaped(host, currentPids);
   };
 
-  await host.init(readArrayBuffer(resolveBinary("kernel.wasm")));
+  await host.start({
+    from: await rootfsWithChurnProgram(program),
+    kernel: readArrayBuffer(resolveBinary("kernel.wasm")),
+  });
   const samples: MemorySample[] = [];
   try {
     await runWave(warmupChildren);

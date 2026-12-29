@@ -93,27 +93,23 @@ test("real SDK replacement invalidates Cargo caches and remains fresh across OPF
         let host = createHost();
         const name = `rust-sdk-upgrade-${crypto.randomUUID()}`;
         const boot = {
-          kernelWasm: await (
-            await fetch(options.origin + "/kernel.wasm")
-          ).arrayBuffer(),
-          vfsImage: new Uint8Array(
+          from: new Uint8Array(
             await (await fetch(options.origin + "/image.vfs")).arrayBuffer(),
           ),
-          lazyUrlMap: options.lazyUrlMap,
-          experimentalResizablePersistenceName: name,
-          persistentComputerName: name,
+          kernel: await (
+            await fetch(options.origin + "/kernel.wasm")
+          ).arrayBuffer(),
+          lazyFiles: { urlMap: options.lazyUrlMap },
+          savedComputer: { name },
         };
         try {
-          await host.initFromImage(boot);
+          await host.start(boot);
           return await checkRustSdkUpgrade(
             () => host,
             async () => {
               await host.destroy();
               host = createHost();
-              await host.initFromImage({
-                ...boot,
-                requireExistingRootfsPersistence: true,
-              });
+              await host.start({ ...boot, savedComputer: { name, mustExist: true } });
             },
             options.driverSize,
             options.identity,

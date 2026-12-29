@@ -5,7 +5,7 @@ import {
   createSourceOnlyBinarySnapshotSession,
   tryResolveBinaries,
 } from "../src/binary-resolver";
-import { NodeKernelHost, type NodeKernelHostOptions } from "../src/node-kernel-host";
+import { NodeKernelHost, type NodeKernelHostOptions, type NodeStartOptions } from "../src/node-kernel-host";
 import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import type { LazyDownloadEvent } from "../src/vfs/lazy-download-event";
 import { guestCompileCommand, guestCompilerCases } from "./fixtures/in-guest-compiler";
@@ -46,23 +46,24 @@ type GuestRun = (command: string) => Promise<{ exitCode: number; stdout: string;
 type CompilerCase = typeof guestCompilerCases[number];
 
 async function withGuest(
-  options: NodeKernelHostOptions,
+  start: Omit<NodeStartOptions, "kernel">,
+  onLazyDownload: NodeKernelHostOptions["onLazyDownload"],
   check: (host: NodeKernelHost, run: GuestRun) => Promise<void>,
 ): Promise<void> {
   let stdout = "";
   let stderr = "";
   const decoder = new TextDecoder();
   const host = new NodeKernelHost({
-    ...options,
+    onLazyDownload,
     onStdout: (_pid, bytes) => { stdout += decoder.decode(bytes); },
     onStderr: (_pid, bytes) => { stderr += decoder.decode(bytes); },
   });
   try {
-    await host.init(arrayBuffer(artifacts[0]!));
+    await host.start({ ...start, kernel: arrayBuffer(artifacts[0]!) });
     await check(host, async (command) => {
       stdout = "";
       stderr = "";
-      const { exit } = await host.spawnFromVfs("/bin/bash", ["bash", "-lc", command], {
+      const { exit } = await host.spawn("/bin/bash", ["bash", "-lc", command], {
         env: ["PATH=/usr/bin:/bin", "HOME=/home/maker", "USER=maker", "TMPDIR=/tmp"],
         cwd: "/tmp",
         uid: 1000,
@@ -153,18 +154,19 @@ describe.skipIf(!available)("base shell in-guest compiler", () => {
         .toEqual(["started", "complete"]);
     };
     await withGuest({
-      rootfsImage: shell!,
-      rootfsLazyUrlBase: lazyBase,
-      rootfsLazyAssetDirectory: lazyBase,
-      rootfsLazyAssets: [{
-        url: sdkUrl,
-        bytes: sdk!,
-      }, ...utilities.map((bytes, index) => ({
-        url: `${lazyBase}assets/${utilityPaths[index]}`,
-        bytes,
-      }))],
-      onLazyDownload: (event) => { downloads.push(event); },
-    }, async (host, run) => {
+      from: shell!,
+      lazyFiles: {
+        urlBase: lazyBase,
+        assetDirectory: lazyBase,
+        closedAssets: [{
+          url: sdkUrl,
+          bytes: sdk!,
+        }, ...utilities.map((bytes, index) => ({
+          url: `${lazyBase}assets/${utilityPaths[index]}`,
+          bytes,
+        }))],
+      },
+    }, (event) => { downloads.push(event); }, async (host, run) => {
       expect(await run("printf 'shell startup OK\\n'")).toMatchObject({
         exitCode: 0, stdout: "shell startup OK\n",
       });
@@ -192,10 +194,7 @@ describe.skipIf(artifacts[0] === null)("resident build image in-guest compiler",
     if (!rootfsImage) throw new Error("Build kandelo-build-image before compiler acceptance");
 
     const downloads: LazyDownloadEvent[] = [];
-    await withGuest({
-      rootfsImage,
-      onLazyDownload: (event) => { downloads.push(event); },
-    }, async (host, run) => {
+    await withGuest({ from: rootfsImage }, (event) => { downloads.push(event); }, async (host, run) => {
       await checkCompilerVersions(run);
       for (const sample of guestCompilerCases.filter((sample) => "alias" in sample)) {
         await checkCompilerCase(host, run, sample);

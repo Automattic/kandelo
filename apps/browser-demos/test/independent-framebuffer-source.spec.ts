@@ -52,8 +52,7 @@ test("a terminal restart retains the program selected before its asynchronous wa
     const active = new Set<number>();
     const exits = new Map<number, (status: number) => void>();
     const kernel = {
-      spawn: async () => { throw new Error("unexpected raw spawn"); },
-      spawnFromVfs: async (path: string, argv: string[]) => {
+      spawn: async (path: string, argv: string[]) => {
         const pid = spawns.length + 1; spawns.push({ path, argv: argv.slice() }); active.add(pid);
         const exit = new Promise<number>(resolve => exits.set(pid, status => { active.delete(pid); resolve(status); }));
         return { pid, exit };
@@ -100,7 +99,6 @@ test("the reusable framebuffer consumer retains independent-storage validation",
     const canvas = document.createElement("canvas"); document.body.append(canvas);
     const kernel = { framebuffers: registry, enumProcs: async () => [],
       spawn: async () => { throw new Error("not a process-launch fixture"); },
-      spawnFromVfs: async () => { throw new Error("not a process-launch fixture"); },
       onPtyOutput() {}, ptyWrite() {}, ptyResize() {} };
     const host = new LiveKernelHost({ kernel, status: "running" });
     const handle = host.attachFramebuffer(canvas);

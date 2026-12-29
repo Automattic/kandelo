@@ -26,10 +26,10 @@ export async function runRustBrowserDebuggee(options: {
       const response = await fetch(options.origin+'/image.kandelo-disk');
       if (!response.ok || !response.body) throw new Error('debug image fetch failed');
       await response.body.pipeTo(await file.createWritable());
-      await host.initFromOpfsImage({kernelWasm,vfsImageFile:file});
-    } else await host.initFromImage({kernelWasm,vfsImage:'default'});
+      await host.start({ from: { file }, kernel: kernelWasm });
+    } else await host.start({ from: 'default', kernel: kernelWasm });
     const program = await (await fetch(options.origin+'/program.wasm')).arrayBuffer();
-    const exit = await host.spawn(program,options.argv,{env:options.env,stdin:new Uint8Array()});
+    const exit = await (await host.spawn(program,options.argv,{env:options.env,stdin:new Uint8Array()})).exit;
     output('stdout'); output('stderr'); await outputDone;
     return exit;
 }

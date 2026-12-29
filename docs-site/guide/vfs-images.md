@@ -314,4 +314,4 @@ Lazy files and archives keep initial downloads small. A VFS image can contain a 
 
 Use lazy files for a few large binaries. Use lazy archives for runtime trees with many files, such as Vim runtime data or Python standard-library content.
 
-When hosting an image, host every lazy asset at the URLs encoded in the image, or boot with a `lazyUrlBase` that resolves relative URLs correctly.
+When hosting an image, host every lazy asset at the URLs encoded in the image, or start with a `lazyFiles.urlBase` that resolves relative URLs correctly.

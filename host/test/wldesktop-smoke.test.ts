@@ -144,19 +144,19 @@ describe.skip("wayland desktop — multi-client compositing, routing, move grabs
       };
 
       try {
-        await host.init();
+        await host.start({ from: "host" });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
-        const compExit = host.spawn(loadBytes(compositorBin!), ["wlcompositor"], {});
+        const compExit = host.spawn(loadBytes(compositorBin!), ["wlcompositor"], {}).then(({ exit }) => exit);
         await waitFor(out, "COMPOSITOR_UP", 20_000, dump);
         // Node has no WebGL backing: the GL probe must fail cleanly and
         // land on the CPU compositing path (the browser gate asserts the
         // inverse, WLC_RENDERER gpu).
         expect(out.value).toContain("WLC_RENDERER cpu");
 
-        const clockExit = host.spawn(loadBytes(clockBin!), ["wlclock"], {});
+        const clockExit = host.spawn(loadBytes(clockBin!), ["wlclock"], {}).then(({ exit }) => exit);
         await waitFor(out, "WLCLOCK_READY", 20_000, dump);
-        const paintExit = host.spawn(loadBytes(paintBin!), ["wlpaint"], {});
+        const paintExit = host.spawn(loadBytes(paintBin!), ["wlpaint"], {}).then(({ exit }) => exit);
         await waitFor(out, "WLPAINT_READY", 20_000, dump);
 
         // Both clients are connected at once and something composited.

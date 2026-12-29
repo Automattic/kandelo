@@ -78,7 +78,14 @@ describe.skipIf(!nginxWasmPath)("nginx static file serving", () => {
       if (log.match(/start worker process \d+/g)?.length === 2) workers.resolve();
     };
     const host = new NodeKernelHost({
-      rootfsImage: await buildImage({
+      onStdout: append,
+      onStderr: append,
+      publishTcpListeners: true,
+    });
+    try {
+      const kernel = Uint8Array.from(readFileSync(resolveBinary("kernel.wasm")));
+      await host.start({
+        from: await buildImage({
         "/usr/sbin/nginx": nginxWasmPath!,
         "/srv/nginx/nginx.conf": text(readFileSync(join(site, "nginx.conf"), "utf8").replace("listen 8080", `listen ${port}`)),
         "/srv/nginx/html/index.html": join(site, "html/index.html"),
@@ -86,14 +93,9 @@ describe.skipIf(!nginxWasmPath)("nginx static file serving", () => {
         "/etc/group": text("root:x:0:\n"),
         "/run/.keep": text(""),
       }),
-      onStdout: append,
-      onStderr: append,
-      publishTcpListeners: true,
-    });
-    try {
-      const kernel = Uint8Array.from(readFileSync(resolveBinary("kernel.wasm")));
-      await host.init(kernel.buffer);
-      const { exit } = await host.spawnFromVfs(
+        kernel: kernel.buffer,
+      });
+      const { exit } = await host.spawn(
         "/usr/sbin/nginx", ["nginx", "-p", "/srv/nginx/", "-c", "/srv/nginx/nginx.conf"], { env: ["PATH=/usr/bin"] });
       const ended = exit.then((status) => { throw new Error(`nginx ended with status ${status}:\n${log}`); });
       await Promise.race([host.whenListening(port), ended]);

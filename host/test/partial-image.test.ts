@@ -151,14 +151,13 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
       // hosts never infer this capability from image metadata.
       maxWorkers: 8,
       memoryGroups: TEST_MEMORY_GROUPS,
-      rootfsImage: imageBytes(),
       onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
       onStderr: (_pid, data) => { stderr += new TextDecoder().decode(data); },
       onLazyDownload: (event) => {
         if (event.status !== "progress") lazy.push(`${event.status} ${event.url}${"error" in event ? ` ${String(event.error)}` : ""}`);
       },
     });
-    await host.init(arrayBuffer(new Uint8Array(readFileSync(kernelPath!))));
+    await host.start({ from: imageBytes(), kernel: arrayBuffer(new Uint8Array(readFileSync(kernelPath!))) });
     try {
       if (manifest!.selection.includes("flang-browser-bundle")) {
         const fs = KandeloImageFs.create();
@@ -181,7 +180,7 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
         }
         expect(lazy.some((event) => event.includes("zig.zip"))).toBe(false);
       }
-      const ordinary = await host.spawnFromVfs('/bin/bash', ['bash', '-c', script], {
+      const ordinary = await host.spawn('/bin/bash', ['bash', '-c', script], {
         env: ["PATH=/usr/local/bin:/usr/bin:/bin", "HOME=/home/maker", "TERM=xterm", "TMPDIR=/tmp"],
         cwd: "/home/maker",
         uid: 1000,
@@ -210,7 +209,7 @@ describe.skipIf(manifest === null || kernelPath === null)("partial image", () =>
       }
       // The base shell's compatible outputs come from their producer settings.
       // This must work even when no compositor or desktop package was selected.
-      const grouped = await host.spawnFromVfs('/bin/bash', ['bash', '-c',
+      const grouped = await host.spawn('/bin/bash', ['bash', '-c',
         "printf 'generic-shared-path\\n' | grep shared | sed 's/generic-shared/producer-shared/'"], {
         memoryGroup: memoryGroupOfPages(8192), stdin: new Uint8Array(), env: ['PATH=/bin:/usr/bin'],
       });

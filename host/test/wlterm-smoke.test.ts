@@ -105,7 +105,6 @@ describe("wlterm — libkwl terminal renders shell output and routes typed input
       const out = { value: "" };
       const err = { value: "" };
       const host = new NodeKernelHost({
-        rootfsImage: await wltermRootfs(compositor, letter),
         onStdout: (_pid, data) => { out.value += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { err.value += new TextDecoder().decode(data); },
       });
@@ -114,7 +113,7 @@ describe("wlterm — libkwl terminal renders shell output and routes typed input
         `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
 
       try {
-        await host.init();
+        await host.start({ from: await wltermRootfs(compositor, letter) });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         const env = [...WLROOTS_ENV, "PATH=/usr/bin:/bin", "HOME=/root",
@@ -122,7 +121,7 @@ describe("wlterm — libkwl terminal renders shell output and routes typed input
         const args = compositor === "cage" ? ["cage", "--",
           "/usr/bin/wlterm", "--watch", "READY", "--watch", `GOT[${letter}]`,
           "/bin/bash", "/usr/bin/session"] : ["sway"];
-        const { exit: compositorExit } = await host.spawnFromVfs(`/usr/bin/${compositor}`, args,
+        const { exit: compositorExit } = await host.spawn(`/usr/bin/${compositor}`, args,
           { env, memoryGroup: SESSION_MEMORY_GROUP });
 
         // The window mapped and committed its first frame.
@@ -159,8 +158,8 @@ describe("wlterm — libkwl terminal renders shell output and routes typed input
         // sway stays alive after its configured terminal exits.
         if (compositor === "sway") {
           const control = readFileSync(swaymsgBin);
-          await host.spawn(control.buffer.slice(control.byteOffset,
-            control.byteOffset + control.byteLength), ["swaymsg", "exit"], { env });
+          await (await host.spawn(control.buffer.slice(control.byteOffset,
+            control.byteOffset + control.byteLength), ["swaymsg", "exit"], { env })).exit;
         }
         const compositorCode = await Promise.race([
           compositorExit,
@@ -181,7 +180,6 @@ describe("wlterm — libkwl terminal renders shell output and routes typed input
       const out = { value: "" };
       const err = { value: "" };
       const host = new NodeKernelHost({
-        rootfsImage: await wltermRootfs(),
         onStdout: (_pid, data) => { out.value += new TextDecoder().decode(data); },
         onStderr: (_pid, data) => { err.value += new TextDecoder().decode(data); },
       });
@@ -190,12 +188,12 @@ describe("wlterm — libkwl terminal renders shell output and routes typed input
         `--- stdout ---\n${out.value}\n--- stderr ---\n${err.value}`;
 
       try {
-        await host.init();
+        await host.start({ from: await wltermRootfs() });
         host.reportInput(evdevRangeRecord(CANVAS_W, CANVAS_H));
 
         // WEXITSTATUS is undefined for a signal death, so the status must not
         // reach the grid as a code=.
-        const { exit: cageExit } = await host.spawnFromVfs(
+        const { exit: cageExit } = await host.spawn(
           "/usr/bin/cage",
           ["cage", "--", "/usr/bin/wlterm", "/bin/bash", "-c", `kill -${SIGKILL} $$`],
           { env: [...WLROOTS_ENV, "PATH=/usr/bin:/bin", "HOME=/root", "TERM=vt100"], memoryGroup: SESSION_MEMORY_GROUP },

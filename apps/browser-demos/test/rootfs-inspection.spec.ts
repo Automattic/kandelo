@@ -18,16 +18,16 @@ test("worker inspection reports native guest writes, mount-crossing links and la
     const { BrowserKernel } = await import(moduleUrl);
     const kernel = new BrowserKernel();
     try {
-      await kernel.initFromImage({
-        kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
-        vfsImage: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
+      await kernel.start({
+        from: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
+        kernel: await (await fetch(kernelUrl)).arrayBuffer(),
       });
       const base = await kernel.readDirFromVfs("/inspection");
       const followed = await kernel.statVfsPath("/inspection/current");
       const missingDir = await kernel.readDirFromVfs("/missing");
       const missingStat = await kernel.statVfsPath("/missing");
       const large = await kernel.readDirFromVfs("/large");
-      const { exit } = await kernel.spawnFromVfs("/bin/bash", ["bash", "-c", command], { env: ["PATH=/bin:/usr/bin"] });
+      const { exit } = await kernel.spawn("/bin/bash", ["bash", "-c", command], { env: ["PATH=/bin:/usr/bin"] });
       const status = await exit;
       const changed = await kernel.statVfsPath("/inspection/guest/data");
       const listing = await kernel.readDirFromVfs("/inspection/guest");
@@ -64,7 +64,10 @@ test("worker inspection lists live procfs descriptors and devfs through guest cl
     const { virtualInspection } = await import(helperUrl);
     const kernel = new BrowserKernel();
     try {
-      await kernel.initFromImage({ kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(), vfsImage: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()) });
+      await kernel.start({
+        from: new Uint8Array(await (await fetch(imageUrl)).arrayBuffer()),
+        kernel: await (await fetch(kernelUrl)).arrayBuffer(),
+      });
       return await virtualInspection(kernel, (pid, listener) => kernel.onPtyOutput(pid, listener));
     } finally { await kernel.destroy(); }
   }, { moduleUrl: new URL(`/@fs/${modulePath}`, baseURL).href, helperUrl: new URL(`/@fs/${helperPath}`, baseURL).href, kernelUrl, imageUrl });

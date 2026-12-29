@@ -44,13 +44,15 @@ describe("shell optional data on Node", () => {
     let stderr = "";
     const downloads: LazyDownloadEvent[] = [];
     const host = new NodeKernelHost({
-      rootfsImage: image,
       onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
       onStderr: (_pid, data) => { stderr += new TextDecoder().decode(data); },
       onLazyDownload: (event) => downloads.push(event),
     });
     const kernel = readFileSync(resolveBinary("kernel.wasm"));
-    await host.init(kernel.buffer.slice(kernel.byteOffset, kernel.byteOffset + kernel.byteLength));
+    await host.start({
+      from: image,
+      kernel: kernel.buffer.slice(kernel.byteOffset, kernel.byteOffset + kernel.byteLength),
+    });
     try {
       expect(downloads).toEqual([]);
       const caBytes = readFileSync(join(repoRoot, "images/rootfs/etc/ssl/cert.pem"));
@@ -65,13 +67,13 @@ describe("shell optional data on Node", () => {
       for (let iteration = 0; iteration < 2; iteration++) {
         stdout = "";
         stderr = "";
-        const exit = await host.spawn(bash.buffer.slice(bash.byteOffset, bash.byteOffset + bash.byteLength) as ArrayBuffer, ["bash", "-c", command + "; sha256sum /etc/ssl/cert.pem; cat /etc/ssl/certs/ca-certificates.crt"], {
+        const exit = await (await host.spawn(bash.buffer.slice(bash.byteOffset, bash.byteOffset + bash.byteLength) as ArrayBuffer, ["bash", "-c", command + "; sha256sum /etc/ssl/cert.pem; cat /etc/ssl/certs/ca-certificates.crt"], {
           env: ["PATH=/usr/bin:/bin", "HOME=/home/maker", "USER=maker", "TMPDIR=/tmp"],
           cwd: "/home/maker",
           uid: 1000,
           gid: 1000,
           stdin: new Uint8Array(),
-        });
+        })).exit;
         expect(exit, stderr).toBe(0);
         expect(stdout).toContain("speech-data-ok");
         expect(stdout).toContain("ASCII text");

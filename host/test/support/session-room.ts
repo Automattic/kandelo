@@ -34,14 +34,13 @@ export class SessionRoom {
     const image = await smallImage();
     for (let number = 0; number < count; number++) {
       const output = { stdout: "", stderr: "" };
-      const host = new NodeKernelHost({
-        rootfsImage: image.slice(), maxPages: 4096, ...options,
+      const host = new NodeKernelHost({ maxPages: 4096, ...options,
         onStdout: (_pid, bytes) => { output.stdout += new TextDecoder().decode(bytes); },
         onStderr: (_pid, bytes) => { output.stderr += new TextDecoder().decode(bytes); },
       });
       room.hosts.push(host);
       room.#outputs.push(output);
-      await host.init();
+      await host.start({ from: image.slice() });
       if (number === 0) await host.hostRemoteNetwork();
       else await link(room.hosts[0]!, host);
     }
@@ -54,8 +53,8 @@ export class SessionRoom {
   async run(machine: number, program: ArrayBuffer, argv: string[], options?: SpawnOptions): Promise<Run> {
     const output = this.#outputs[machine]!;
     output.stdout = output.stderr = "";
-    const exitCode = await this.hosts[machine]!.spawn(program.slice(0), argv, options);
-    return { exitCode, ...output };
+    const { exit } = await this.hosts[machine]!.spawn(program, argv, options);
+    return { exitCode: await exit, ...output };
   }
 
   /** Resolves once every machine knows that `machine` has this port. */

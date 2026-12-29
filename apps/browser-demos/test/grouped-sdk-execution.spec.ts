@@ -47,7 +47,7 @@ async function run(
       onStdout: output.onStdout, onStderr: output.onStderr, onHostDiagnostic: (event: unknown) => diagnostics.push(event),
     });
     try {
-      await host.initFromOwnedImage({ kernelWasm: await load("kernel.wasm"), vfsImage: await load(image) });
+      await host.start({ from: await load(image), kernel: await load("kernel.wasm"), transferImage: true });
       const memoryGroup = inGroup ? groupOf(program) : null;
       const members = holds ? 1 : 0;
       const alone = (groups: { admission: { images: number } }[]) =>

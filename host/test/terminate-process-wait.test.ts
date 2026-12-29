@@ -31,14 +31,16 @@ it.each(["sleep", "loop"].flatMap((mode) => [true, false].map((direct) => [mode,
     let stdout = "";
     const exits: { pid: number; exitStatus?: number }[] = [];
     const host = new NodeKernelHost({
-      rootfsImage: image,
       directSyscalls,
       onStdout: (_pid, data) => { stdout += new TextDecoder().decode(data); },
       onProcessEvent: (event) => { if (event.kind === "exit") exits.push(event); },
     });
     try {
-      await host.init(Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer);
-      const parent = await host.spawnFromVfs("/bin/probe", ["probe", mode]);
+      await host.start({
+        from: image,
+        kernel: Uint8Array.from(readFileSync(resolveBinary("kernel.wasm"))).buffer,
+      });
+      const parent = await host.spawn("/bin/probe", ["probe", mode]);
       await expect.poll(() => stdout, { timeout: 10_000, interval: 5 }).toMatch(/child \d+\n/);
       const child = Number(/child (\d+)/.exec(stdout)![1]);
       // Let the child get into its sleep or loop.

@@ -64,13 +64,13 @@ describe.skipIf(!!SKIP_REASON)("WordPress HTTP Server (fetchInKernel)", () => {
         stderr += new TextDecoder().decode(data);
       },
     });
-    await host.init();
+    await host.start({ from: "host" });
 
     const exitPromise = host.spawn(
       programBytes,
       ["php", "-S", `0.0.0.0:${KERNEL_PORT}`, "-t", wpDir, routerScript],
       { env: ["HOME=/tmp", "TMPDIR=/tmp"] },
-    );
+    ).then(({ exit }) => exit);
     exitPromise.catch(() => {});
 
     try {

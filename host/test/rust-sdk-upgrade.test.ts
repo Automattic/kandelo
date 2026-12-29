@@ -32,27 +32,25 @@ describe.skipIf(!available)("Persistent Rust SDK upgrades", () => {
     );
     const disk = join(directory, "disk");
     mkdirSync(disk);
-    const options = {
-      rootfsImage: image,
-      rootfsLazyAssets: assets,
-      maxWorkers: 8,
-      experimentalResizablePersistencePath: join(disk, "journal"),
+    const start = {
+      from: image,
+      kernel: Uint8Array.from(kernel!).buffer,
+      lazyFiles: { closedAssets: assets },
+      savedComputer: { name: join(disk, "journal"), mustExist: false },
     };
     writeFileSync(join(directory, "initial.vfs"), image);
     writeFileSync(join(directory, "inputs.json"), JSON.stringify(paths.map((path, i) => ({ path, bytes: buffers[i]!.byteLength, sha256: createHash("sha256").update(buffers[i]!).digest("hex") })), null, 2) + "\n");
-    let host = new NodeKernelHost(options);
+    let host = new NodeKernelHost({ maxWorkers: 8 });
     let completed = false;
     try {
-      await host.init(Uint8Array.from(kernel!).buffer);
+      await host.start(start);
       const results = await checkRustSdkUpgrade(
         () => host,
         async () => {
           await host.destroy();
-          host = new NodeKernelHost({
-            ...options,
-            requireExistingRootfsPersistence: true,
-          });
-          await host.init(Uint8Array.from(kernel!).buffer);
+          host = new NodeKernelHost({ maxWorkers: 8 });
+          start.savedComputer.mustExist = true;
+          await host.start(start);
         },
         driverSize,
         identity,

@@ -60,13 +60,13 @@ it("evdev preserves text, event order, overflow recovery, and inclusive pointer 
   const image = KandeloImageFs.create();
   for (const dir of ["/usr", "/usr/lib", "/tmp"]) image.mkdir(dir, dir === "/tmp" ? 0o1777 : 0o755);
   image.writeFile("/usr/lib/libudev.so.1", udevLibrary, 0o755);
-  const host = new NodeKernelHost({ onStdout: record, onStderr: record, rootfsImage: await image.saveImage() });
+  const host = new NodeKernelHost({ onStdout: record, onStderr: record });
   try {
-    await host.init();
+    await host.start({ from: await image.saveImage() });
     let pid = 0;
     const exit = host.spawn(new Uint8Array(readFileSync(join(temp, "text-input.wasm"))).buffer, ["sdl-text-input"], {
-      onStarted: started => { pid = started; },
-    });
+      stdin: "open",
+    }).then(({ pid: started, exit }) => { pid = started; return exit; });
     await expect.poll(() => output, { timeout: 30_000 }).toContain("READY:0");
     const key = (code: number, value: number) => host.reportInput(evdevRecords([0, 1, code, value]));
     const tap = (code: number) => { key(code, 1); key(code, 0); };
@@ -158,9 +158,9 @@ it("SDL's test timer logs the timeout and exits with TEST_ABORTED", async () => 
   const record = (_pid: number, bytes: Uint8Array) => { output += new TextDecoder().decode(bytes); };
   const host = new NodeKernelHost({ onStdout: record, onStderr: record });
   try {
-    await host.init();
+    await host.start({ from: "host" });
     const guest = new Uint8Array(readFileSync(join(temp, "test-timeout.wasm")));
-    const status = await host.spawn(guest.buffer, ["test-timeout"]);
+    const status = await (await host.spawn(guest.buffer, ["test-timeout"])).exit;
     expect(output).toContain("TestCaseTimeout timer expired. Aborting test run.");
     expect(status).toBe(255); // exit(TEST_ABORTED), which is -1, as a parent sees it.
   } finally {

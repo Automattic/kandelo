@@ -173,19 +173,18 @@ describe("retro-emulators CLI", () => {
     writeVfsBinary(image, "/roms/240pee.nes", Uint8Array.from(readFileSync(rom!)), 0o644);
     let output = "";
     const host = new NodeKernelHost({
-      rootfsImage: await image.saveImage(),
       onPtyOutput: (_pid, data) => { output += new TextDecoder().decode(data); },
     });
     const printed = (text: string) => vi.waitFor(() => expect(output).toContain(text), 30_000);
     const press = (code: string) => host.reportInput(hostKeyPress(code, true));
     try {
-      await host.init();
+      await host.start({ from: await image.saveImage() });
       const program = readFileSync(nes!);
       const exit = host.spawn(
         program.buffer.slice(program.byteOffset, program.byteOffset + program.byteLength) as ArrayBuffer,
         ["fceumm", "/roms/240pee.nes"],
         { pty: true, env: ["HOME=/home/player"] },
-      );
+      ).then(({ exit }) => exit);
       await printed("[retro] running");
       press("F2");
       await printed("[retro] saved state:");

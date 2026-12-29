@@ -7,7 +7,7 @@ import { KandeloImageFs } from "../../images/vfs/lib/kandelo-image-fs";
 import { resolveBinary } from "../src/binary-resolver";
 import { ABI_SYSCALLS } from "../src/generated/abi";
 import type { DirectSyscallCount } from "../src/process-answers";
-import { NodeKernelHost, type NodeKernelHostOptions } from "../src/node-kernel-host";
+import { NodeKernelHost, type NodeKernelHostOptions, type NodeStartOptions } from "../src/node-kernel-host";
 import {
   DIRECT_FILE_READS_SOURCE, LAZY_FILE, buildDirectFileReadsStorage, fillDirectFileReadsImage,
 } from "./fixtures/direct-file-reads";
@@ -48,26 +48,22 @@ afterAll(() => {
   if (directory) rmSync(directory, { recursive: true, force: true });
 });
 
-function options(root: Root, state: string): NodeKernelHostOptions {
+/** What a computer with this root starts from. */
+function start(root: Root, state: string): NodeStartOptions {
   switch (root) {
-    case "image": return { rootfsImage: storage.image };
-    case "image file": return { rootfsImageFile: join(directory, "image") };
-    case "image beside a host mount": return {
-      rootfsImage: storage.image,
-      extraMounts: [{ mountPoint: "/mnt/session", hostPath: state }],
-    };
-    case "journaled KIFS computer": return {
-      rootfsImageFile: join(directory, "image"),
-      experimentalResizablePersistencePath: join(state, "computer"),
-    };
+    case "image": case "image beside a host mount": return { from: storage.image, kernel };
+    case "image file": return { from: { file: join(directory, "image") }, kernel };
+    case "journaled KIFS computer":
+      return { from: { file: join(directory, "image") }, kernel, savedComputer: { name: join(state, "computer") } };
   }
 }
 
-async function run(root: Root, mode: string, extra: NodeKernelHostOptions = {}) {
+async function run(root: Root, mode: string, extra: NodeKernelHostOptions = {}, from?: Partial<NodeStartOptions>) {
   const state = mkdtempSync(join(directory, "state-"));
   const output = { stdout: "", stderr: "", diagnostics: [] as unknown[] };
   const host = new NodeKernelHost({
-    ...options(root, state), exchange: { activation: "off" },
+    extraMounts: root === "image beside a host mount" ? [{ mountPoint: "/mnt/session", hostPath: state }] : undefined,
+    exchange: { activation: "off" },
     onStdout: (_pid, bytes) => { output.stdout += new TextDecoder().decode(bytes); },
     onStderr: (_pid, bytes) => { output.stderr += new TextDecoder().decode(bytes); },
     onHostDiagnostic: diagnostic => {
@@ -76,8 +72,8 @@ async function run(root: Root, mode: string, extra: NodeKernelHostOptions = {}) 
     ...extra,
   });
   try {
-    await host.init(kernel);
-    const { exit } = await host.spawnFromVfs("/bin/probe", ["probe", mode], { uid: 0, gid: 0 });
+    await host.start({ ...start(root, state), ...from });
+    const { exit } = await host.spawn("/bin/probe", ["probe", mode], { uid: 0, gid: 0 });
     const status = await exit;
     const counts = await host.getDirectSyscallCounts();
     return { ...output, status, counts, files: Object.fromEntries(readdirSync(state).map(name => [name, statSync(join(state, name)).size])) };
@@ -173,8 +169,8 @@ it("a lazy file downloads through the channel and reads back exactly", async () 
   const rootfsImage = await image.saveImage();
   for (const mode of ["lazy", "lazy-private", "lazy-shared"]) {
     for (const directSyscalls of [true, false]) {
-      const result = await run("image", mode, { rootfsImage, directSyscalls,
-        rootfsLazyAssets: [{ url: LAZY_FILE.url, bytes }] });
+      const result = await run("image", mode, { directSyscalls },
+        { from: rootfsImage, lazyFiles: { closedAssets: [{ url: LAZY_FILE.url, bytes }] } });
       expect(result, `${mode} ${JSON.stringify(result)}`)
         .toMatchObject({ status: 0, stdout: "ok\n", stderr: "", diagnostics: [] });
     }

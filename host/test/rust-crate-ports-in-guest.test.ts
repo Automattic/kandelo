@@ -29,12 +29,15 @@ describe.skipIf(!available)("Rust crate ports inside Kandelo", () => {
       RUST_CRATE_PORT_FIXTURE_FILES, 1024);
     const { image, assets } = await createRustCargoImage(bundle!, files);
     const work = mkdtempSync(join(tmpdir(), "kandelo-rust-crate-ports-"));
-    const host = new NodeKernelHost({
-      rootfsImage: image, rootfsLazyAssets: assets, maxWorkers: 8,
-      experimentalResizablePersistencePath: join(work, "journal"),
+    const host = new NodeKernelHost({ maxWorkers: 8,
     });
     try {
-      await host.init(Uint8Array.from(kernel!).buffer);
+      await host.start({
+        from: image,
+        kernel: Uint8Array.from(kernel!).buffer,
+        lazyFiles: { closedAssets: assets },
+        savedComputer: { name: join(work, "journal") },
+      });
       const { result, record, tree } = await exerciseRustCratePorts(host, rustCompilerEnv);
       expect(result.stdout).toContain("psm stack switches kept 10 marks");
       for (const notice of RUST_CRATE_PORT_NOTICES) expect(result.stderr).toContain(notice);

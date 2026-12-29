@@ -1,7 +1,7 @@
 // kandelo-memgroup on the browser host, in each engine: the package's own
 // program creates or joins a memory group and execs its target into it, and
 // a member's program with no build for memory groups leaves the group again.
-// Every launch is an ordinary `spawnFromVfs` of the utility by path, as a
+// Every launch is an ordinary `spawn` of the utility by path, as a
 // terminal command is; nothing tells the host which group to use.
 //
 // WHY a browser spec: host/test/memgroup-utility.test.ts proves the same on
@@ -90,10 +90,10 @@ async function machine(page: import('@playwright/test').Page, commands: string[]
         });
         const runs: Run[] = [];
         try {
-            await host.initFromOwnedImage({ kernelWasm: kernel, vfsImage: image });
+            await host.start({ from: image, kernel, transferImage: true });
             for (const argv of commands) {
                 stdout = ''; stderr = '';
-                const child = await host.spawnFromVfs(utility, ['kandelo-memgroup', ...argv],
+                const child = await host.spawn(utility, ['kandelo-memgroup', ...argv],
                     { stdin: new Uint8Array(), env: ['PATH=/usr/bin:/bin'] });
                 const code = await child.exit;
                 let groups = await host.getMemoryGroupUsage();

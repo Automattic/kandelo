@@ -21,10 +21,10 @@ describe("native deferred content integrity", () => {
     const fs = KandeloImageFs.create();
     fs.registerLazyFile("/data", url, good.length, 0o644, createHash("sha256").update(good).digest("hex"));
     const diagnostics: Array<{ source: string; message: string }> = [];
-    const host = new NodeKernelHost({ rootfsImage: await fs.saveImage(),
+    const host = new NodeKernelHost({
       onHostDiagnostic: diagnostic => diagnostics.push(diagnostic) });
     try {
-      await host.init();
+      await host.start({ from: await fs.saveImage() });
       await reads(host, () => fetches, diagnostics);
     } finally {
       await host.destroy();

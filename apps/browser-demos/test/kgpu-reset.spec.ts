@@ -110,13 +110,13 @@ test('webgl_context_loss_reports_reset_and_restarts', async ({ page }, info) => 
         };
         const run = async (frames: string): Promise<Run> => {
             stdout = ''; stderr = '';
-            const child = await host.spawnFromVfs('/bin/kgpu-egl-robust', ['/bin/kgpu-egl-robust', frames],
+            const child = await host.spawn('/bin/kgpu-egl-robust', ['/bin/kgpu-egl-robust', frames],
                 { memoryGroup: { create: { name: 'display', memoryBytes: 512 * 65536, gpu: true, mode: 0o777 }, joinExisting: true }, stdin: new Uint8Array() });
             const code = await child.exit;
             return { code, stdout, stderr, pinned: await pinned() };
         };
         try {
-            await host.initFromOwnedImage({ kernelWasm: kernel, vfsImage: image });
+            await host.start({ from: image, kernel, transferImage: true });
             const lost = await run('1000');
             // The kernel restarts the device 100 ms after the reset, or, the
             // lost run's group having ended with it, when the next run's
@@ -204,9 +204,9 @@ test('device_state_reaches_the_embedder', async ({ page }, info) => {
             }
         };
         try {
-            await host.initFromOwnedImage({ kernelWasm: kernel, vfsImage: image });
+            await host.start({ from: image, kernel, transferImage: true });
             for (let loss = 1; loss <= 4; loss++) {
-                const child = await host.spawnFromVfs('/bin/kgpu-egl-robust', ['/bin/kgpu-egl-robust', '1000'],
+                const child = await host.spawn('/bin/kgpu-egl-robust', ['/bin/kgpu-egl-robust', '1000'],
                     { memoryGroup: { create: { name: 'display', memoryBytes: 512 * 65536, gpu: true, mode: 0o777 }, joinExisting: true }, stdin: new Uint8Array() });
                 await child.exit;
                 await settled(loss < 4 ? 2 * loss : 2 * loss - 1);
@@ -265,11 +265,11 @@ test('restart_button_restarts_the_device', async ({ page }, info) => {
         });
         toast = mountGpuDeviceToast(container, () => host.restartGpu());
         (window as unknown as { kgpuRestart: unknown }).kgpuRestart = { host, states, toast };
-        await host.initFromOwnedImage({ kernelWasm: kernel, vfsImage: image });
+        await host.start({ from: image, kernel, transferImage: true });
         // As device_state_reaches_the_embedder: each run costs one reset,
         // and the next starts once the kernel has restarted the device.
         for (let loss = 1; loss <= 4; loss++) {
-            const child = await host.spawnFromVfs('/bin/kgpu-egl-robust', ['/bin/kgpu-egl-robust', '1000'],
+            const child = await host.spawn('/bin/kgpu-egl-robust', ['/bin/kgpu-egl-robust', '1000'],
                 { memoryGroup: { create: { name: 'display', memoryBytes: 512 * 65536, gpu: true, mode: 0o777 }, joinExisting: true }, stdin: new Uint8Array() });
             await child.exit;
             for (const deadline = Date.now() + 30_000; states.length < (loss < 4 ? 2 * loss : 2 * loss - 1);) {

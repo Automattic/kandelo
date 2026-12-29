@@ -36,11 +36,14 @@ it("bounds whole-file reads without truncating links, short reads or executable 
     const measured = new Int32Array(counts);
     setEnvironmentData("kandelo-short-file-read", { path: shortFile, bytes: fixture.value, counts });
     const boot = async (existing: boolean) => {
-      active = new NodeKernelHost({ rootfsImageFile: fixture.path,
-        experimentalResizablePersistencePath: join(directory, "journal"), requireExistingRootfsPersistence: existing,
+      active = new NodeKernelHost({
         kernelMaxPages: 1024, maxPages: 1024, maxWorkers: 1, maxVfsFileReadBytes: 1024,
         extraMounts: [{ mountPoint: "/foreign", hostPath: foreign }] });
-      await active.init(kernelBytes.buffer.slice(kernelBytes.byteOffset, kernelBytes.byteOffset + kernelBytes.byteLength) as ArrayBuffer);
+      await active.start({
+        from: { file: fixture.path },
+        kernel: kernelBytes.buffer.slice(kernelBytes.byteOffset, kernelBytes.byteOffset + kernelBytes.byteLength) as ArrayBuffer,
+        savedComputer: { name: join(directory, "journal"), mustExist: existing },
+      });
       return active;
     };
     const first = await boot(false);
@@ -63,7 +66,7 @@ it("bounds whole-file reads without truncating links, short reads or executable 
     await expect(first.readFileFromVfs("/bin/probe")).rejects.toThrow(
       /rootfs read failed: \/bin\/probe \(errno 27\): .*1024-byte memory allowance/,
     );
-    const process = await first.spawnFromVfs("/bin/probe", ["persistence-overwrite"]);
+    const process = await first.spawn("/bin/probe", ["persistence-overwrite"]);
     expect(await process.exit).toBe(0);
     expect(new TextDecoder().decode((await first.readFileFromVfs("/state"))!)).toBe("XYcdefgh");
     await first.destroy();

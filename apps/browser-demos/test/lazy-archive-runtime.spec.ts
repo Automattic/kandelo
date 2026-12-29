@@ -75,9 +75,9 @@ async function prepareNativeAcceptance(page: Page, baseURL: string): Promise<voi
         onStderr: (bytes: Uint8Array) => { stderr += new TextDecoder().decode(bytes); },
       });
       try {
-        await kernel.initFromImage({
-          kernelWasm: await (await fetch(kernelUrl)).arrayBuffer(),
-          vfsImage: new Uint8Array(await (await fetch(request.vfsUrl)).arrayBuffer()),
+        await kernel.start({
+          from: new Uint8Array(await (await fetch(request.vfsUrl)).arrayBuffer()),
+          kernel: await (await fetch(kernelUrl)).arrayBuffer(),
         });
         let firstReadError: string | undefined;
         let bytes: Uint8Array | null = null;
@@ -90,7 +90,7 @@ async function prepareNativeAcceptance(page: Page, baseURL: string): Promise<voi
         let exitCode: number | undefined;
         let firstStartError: string | undefined;
         if (request.executable) {
-          const start = () => kernel.spawnFromVfs(request.executable, request.argv ?? [request.executable], { env: request.env });
+          const start = () => kernel.spawn(request.executable, request.argv ?? [request.executable], { env: request.env });
           const { exit } = await start().catch((error: unknown) => {
             if (!request.retryStartAfterFailure) throw error;
             firstStartError = String(error);

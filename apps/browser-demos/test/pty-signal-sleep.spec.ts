@@ -31,8 +31,8 @@ test("PTY Bash runs external commands after repeated Ctrl-C at its prompt", asyn
       }
     };
     try {
-      await kernel.initFromImage({ vfsImage: new Uint8Array(imageBytes) });
-      const shell = await kernel.spawnFromVfs("/bin/bash", ["bash", "--noprofile", "--norc", "-i"], {
+      await kernel.start({ from: new Uint8Array(imageBytes) });
+      const shell = await kernel.spawn("/bin/bash", ["bash", "--noprofile", "--norc", "-i"], {
         pty: true,
         env: ["PATH=/bin", "HOME=/", "PS1=RECOVERY_PROMPT> ", "TERM=dumb"],
       });
@@ -100,11 +100,11 @@ test("PTY Ctrl-C interrupts a foreground kernel sleep with status 130", async ({
       }
     };
     try {
-      await kernel.initFromImage({ vfsImage: new Uint8Array(imageBytes) });
+      await kernel.start({ from: new Uint8Array(imageBytes) });
       const unsubscribe = kernel.subscribeSyscalls((event: { nr: number; pid: number }) => {
         if (sleepCalls.includes(event.nr)) sleepingPid = event.pid;
       });
-      const shell = await kernel.spawnFromVfs("/bin/bash", ["bash", "--noprofile", "--norc", "-i"], {
+      const shell = await kernel.spawn("/bin/bash", ["bash", "--noprofile", "--norc", "-i"], {
         pty: true,
         env: ["PATH=/bin", "HOME=/", "PS1=INTERRUPT_PROMPT> ", "TERM=dumb"],
       });
@@ -203,7 +203,7 @@ for (const [pipeline, title] of [
         };
       };
       try {
-        await kernel.initFromImage({ vfsImage: new Uint8Array(imageBytes) });
+        await kernel.start({ from: new Uint8Array(imageBytes) });
         const unsubscribe = kernel.subscribeSyscalls(({ nr, pid, args }: { nr: number; pid: number; args: unknown[] }) => {
           if (pid === shellPid) {
             if (nr === calls.kill && Number(args[1]) === SIGCONT) continued = true;
@@ -213,7 +213,7 @@ for (const [pipeline, title] of [
             catPid = pid;
           }
         });
-        const shell = await kernel.spawnFromVfs("/bin/bash", ["bash", "--noprofile", "--norc", "-i"], {
+        const shell = await kernel.spawn("/bin/bash", ["bash", "--noprofile", "--norc", "-i"], {
           pty: true,
           env: ["PATH=/bin", "HOME=/", "PS1=" + prompt, "TERM=dumb"],
         });
