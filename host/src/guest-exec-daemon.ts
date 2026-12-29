@@ -73,8 +73,8 @@ class Session {
   exited = false;
   /** Signals the shim relayed and the kernel delivered. */
   readonly signalled = new Set<number>();
-  /** Input that arrived before the program started. */
-  readonly earlyInput: Array<Uint8Array | null> = [];
+  /** What the shim sent before the program started. */
+  readonly early: GuestExecFrame[] = [];
 
   constructor(readonly socket: Socket, readonly pty: boolean) {}
 
@@ -166,9 +166,7 @@ export class GuestExecDaemon {
     socket.on("close", () => {
       // A shim that goes away before its program ends was killed: so is
       // the program, which the shim stood for.
-      if (session?.pid !== undefined && !session.exited) {
-        void this.requireHost().signalProcess(session.pid, SIGKILL).catch(() => {});
-      }
+      if (session !== undefined) this.kill(session);
     });
   }
 
@@ -202,8 +200,9 @@ export class GuestExecDaemon {
         this.routes.set(pid, pid);
         this.log(`start ${pid} ${path} ${JSON.stringify(argv.slice(1))}`);
         session.send(FrameKind.STARTED, encodePid(pid));
-        for (const input of session.earlyInput.splice(0)) this.input(session, input);
+        for (const frame of session.early.splice(0)) this.control(session, frame);
         this.flushUnrouted();
+        if (session.socket.destroyed) this.kill(session);
       },
     }).then(({ pid, exit }) => exit.then((status) => {
       session.exited = true;
@@ -218,8 +217,18 @@ export class GuestExecDaemon {
     return session;
   }
 
+  /** The shim is gone. A program that has yet to start hears of it then. */
+  private kill(session: Session): void {
+    if (session.pid === undefined || session.exited) return;
+    void this.requireHost().signalProcess(session.pid, SIGKILL).catch(() => {});
+  }
+
   private control(session: Session | undefined, frame: GuestExecFrame): void {
     if (session === undefined || session.exited) return;
+    if (session.pid === undefined) {
+      session.early.push(frame);
+      return;
+    }
     switch (frame.kind) {
       case FrameKind.STDIN:
         this.input(session, frame.payload);
@@ -229,14 +238,13 @@ export class GuestExecDaemon {
         break;
       case FrameKind.SIGNAL: {
         const signal = decodeSignal(frame.payload);
-        if (session.pid === undefined) break;
         session.signalled.add(signal);
         void this.requireHost().signalProcess(session.pid, signal).catch(() => {});
         break;
       }
       case FrameKind.RESIZE: {
         const { rows, cols } = decodeResize(frame.payload);
-        if (session.pid !== undefined && session.pty) this.requireHost().ptyResize(session.pid, rows, cols);
+        if (session.pty) this.requireHost().ptyResize(session.pid, rows, cols);
         break;
       }
       default:
@@ -246,11 +254,8 @@ export class GuestExecDaemon {
 
   /** Bytes for the program's standard input, or `null` for its end. */
   private input(session: Session, data: Uint8Array | null): void {
-    if (session.pid === undefined) {
-      session.earlyInput.push(data);
-      return;
-    }
     const host = this.requireHost();
+    if (session.pid === undefined) return;
     if (session.pty) {
       // A terminal's input has no end of file; ^D arrives as a byte.
       if (data !== null) host.ptyWrite(session.pid, data);
