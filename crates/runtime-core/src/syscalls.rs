@@ -18476,6 +18476,11 @@ pub fn sys_renameat(
 }
 
 /// renameat2: renameat with flags. Only RENAME_NOREPLACE is supported.
+///
+/// WHY: not for compatibility with Linux as such, but for users. With this,
+/// `mv --no-clobber` never replaces a file that another program made a moment
+/// before. Neither `rename` nor a check before it can promise that. A flag
+/// earns its place here in the same way.
 pub fn sys_renameat2(
     proc: &mut Process,
     host: &mut dyn HostIO,
