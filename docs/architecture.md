@@ -10063,10 +10063,10 @@ staging buffer, so the driver leaks it rather than free it.
 **Fork.** The first `eglInitialize` registers a `pthread_atfork` child
 handler. A fork child does not own its parent's kgpu contexts, so the
 handler forgets the inherited driver state without destroying any context
-and leaves the driver lock free. It never frees that state: Kandelo's
-`fork` runs the handlers without musl's malloc-lock handling, so `free` in
-the child could deadlock. The child then sees an uninitialized display and
-no current context, and may call `eglInitialize` again.
+and leaves the driver lock free. It never frees that state, because another
+thread may have been changing it when the parent forked. The child then sees
+an uninitialized display and no current context, and may call
+`eglInitialize` again.
 `programs/kgpu-egl-fork.c` runs this on Node.
 
 The native tests (`cargo test -p kandelo-gl`) drive the EGL and GL models

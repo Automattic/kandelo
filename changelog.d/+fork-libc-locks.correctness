@@ -1,0 +1,1 @@
+**The child of a multithreaded program can use `malloc()` and `fopen()`.** If another thread was inside one of them when the program forked, the child crashed or waited for ever. `fork()` now takes libc's locks first and frees them in the child, as in musl. A child also no longer hangs when it closes a file that its parent reads with `aio_read()`.
