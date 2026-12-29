@@ -59,9 +59,73 @@ struct NativeMemoryServices {
       }
     }catch(const std::bad_alloc&){bridge::FatalOutOfMemory(isolate,"Native GC callback dispatch",false);}
   }
+  // V8 writes two trace events for each collection: a begin and end pair for
+  // DevTools, which reports the heap's size, and one timed event. Tools find
+  // them by V8's names. `type` says why the collection ran, so it is the
+  // engine's own reason, not a V8 one.
+  static void TraceTimeline(JSContext* cx, bool begin, bool minor,
+                            const char* reason) {
+    auto* platform = V8::GetCurrentPlatform();
+    if (!platform) return;
+    auto* controller = platform->GetTracingController();
+    // The controller keeps one flag per category for the whole process, which
+    // V8's own trace macros also look up once.
+    static const uint8_t* const enabled =
+        controller->GetCategoryGroupEnabled("devtools.timeline,v8");
+    if (!*enabled) return;
+    // TRACE_VALUE_TYPE_UINT and TRACE_VALUE_TYPE_STRING.
+    const uint8_t types[] = {2, 6};
+    const char* names[] = {begin ? "usedHeapSizeBefore" : "usedHeapSizeAfter",
+                           "type"};
+    // The space that holds cells: tenured arenas, and the nursery until it is
+    // emptied. The collector keeps these totals. UsedManagedBytes counts live
+    // bytes, but it collects garbage first, so it cannot measure a collection.
+    const auto& nursery = cx->runtime()->gc.nursery();
+    const uint64_t used = uint64_t(JS_GetGCParameter(cx, JSGC_BYTES)) +
+                          (nursery.isEmpty() ? 0 : nursery.totalCommitted());
+    const uint64_t values[] = {used,
+                               uint64_t(reinterpret_cast<uintptr_t>(reason))};
+    controller->AddTraceEvent(begin ? 'B' : 'E', enabled,
+                              minor ? "MinorGC" : "MajorGC", nullptr, 0, 0,
+                              reason ? 2 : 1, names, types, values, nullptr, 0);
+  }
+  static void TraceDuration(NativeIsolateData& data, bool begin, bool minor) {
+    auto* platform = V8::GetCurrentPlatform();
+    if (!platform) return;
+    auto* controller = platform->GetTracingController();
+    static const uint8_t* const enabled =
+        controller->GetCategoryGroupEnabled("v8");
+    const char* name = minor ? "V8.GCScavenger" : "V8.GCCompactor";
+    uint64_t& event = minor ? data.minorGcTrace : data.majorGcTrace;
+    if (begin) {
+      if (*enabled)
+        event = controller->AddTraceEvent('X', enabled, name, nullptr, 0, 0, 0,
+                                          nullptr, nullptr, nullptr, nullptr, 0);
+    } else if (const uint64_t started = std::exchange(event, 0)) {
+      controller->UpdateTraceEventDuration(enabled, name, started);
+    }
+  }
+  // As in V8, the callbacks run between the two events' boundaries, so a
+  // collection that a callback starts cannot overwrite the timed event.
+  static void Observe(Isolate* isolate, bool begin, GCType type,
+                      GCCallbackFlags flags, const char* reason) {
+    auto& data = Data(isolate);
+    const bool minor = type == kGCTypeScavenge;
+    if (begin) {
+      TraceTimeline(data.cx, true, minor, reason);
+    } else {
+      TraceDuration(data, false, minor);
+    }
+    Notify(isolate, begin, type, flags);
+    if (begin) {
+      TraceDuration(data, true, minor);
+    } else {
+      TraceTimeline(data.cx, false, minor, nullptr);
+    }
+  }
   static void Major(JSContext* cx,JSGCStatus status,JS::GCReason reason,void* raw){
     auto* isolate=static_cast<Isolate*>(raw);auto& data=Data(isolate);CHECK(data.cx==cx);
-    Notify(isolate,status==JSGC_BEGIN,kGCTypeMarkSweepCompact,Flags(data,reason));
+    Observe(isolate,status==JSGC_BEGIN,kGCTypeMarkSweepCompact,Flags(data,reason),JS::ExplainGCReason(reason));
     if(status==JSGC_END){
       // Growth is measured from what a full collection left. Set that first,
       // so the reconciliation below cannot ask for another collection. One of
@@ -74,7 +138,11 @@ struct NativeMemoryServices {
   }
   static void Minor(JSContext* cx,bool begin,void* raw){
     auto* isolate=static_cast<Isolate*>(raw);auto& data=Data(isolate);CHECK(data.cx==cx);
-    Notify(isolate,begin,kGCTypeScavenge,data.explicitGcFlags);
+    // A nursery collection that nothing asked for by name, such as the one
+    // that starts a full collection, reports no reason.
+    const auto& nursery=cx->runtime()->gc.nursery();
+    const char* reason=begin&&nursery.minorGCRequested()?JS::ExplainGCReason(nursery.minorGCTriggerReason()):nullptr;
+    Observe(isolate,begin,kGCTypeScavenge,data.explicitGcFlags,reason);
     if(!begin)SyncNativeExternalPressure(*data.state);
   }
   static bool NearLimit(JSContext* cx,void* raw){

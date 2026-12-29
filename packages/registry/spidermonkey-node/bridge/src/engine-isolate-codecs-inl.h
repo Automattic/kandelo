@@ -200,6 +200,8 @@ struct NativeIsolateData {
   size_t initialCellHeapLimit=0;
   double restoreCellHeapThreshold=0;
   unsigned gcCallbackDepth=0;
+  // Trace events of the collections in progress, or zero.
+  uint64_t minorGcTrace=0,majorGcTrace=0;
   GCCallbackFlags explicitGcFlags=kNoGCCallbackFlags;
   bool memoryServicesInstalled=false;
   std::unique_ptr<MicrotaskQueue> microtasks;
