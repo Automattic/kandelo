@@ -69,7 +69,6 @@ inputs = [
   "host/src/shared/program-bytes.ts",
   "host/src/kernel/retirement-checks-service.ts",
   "host/src/program/retirement-checks.ts",
-  "host/src/program/program-extensions.ts",
   "host/src/program/wasm-module-reflection.ts",
 ]
 repo_url    = "https://github.com/Automattic/kandelo.git"

@@ -109,7 +109,7 @@ host/test/directory-mutation.test.ts	prepared-product
 host/test/disk-computer.test.ts	source-only
 host/test/dlopen-e2e.test.ts	prepared-product
 host/test/dlopen-host-imports.test.ts	prepared-product
-host/test/dlopen-loader-v2.test.ts	prepared-product
+host/test/dlopen-loader.test.ts	prepared-product
 host/test/dlopen-no-fork-main-e2e.test.ts	prepared-product
 host/test/download-again.test.ts	prepared-product
 host/test/dri-dumb-roundtrip.test.ts	prepared-product

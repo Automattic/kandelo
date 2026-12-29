@@ -30,7 +30,6 @@ inputs = [
   "host/src/generated/abi.ts",
   "host/src/vfs",
   "host/src/program/file-offset.ts",
-  "host/src/program/program-extensions.ts",
   "host/src/shared/program-bytes.ts",
   "host/src/generated/program-extensions.ts",
   "host/src/program/wasm-module-reflection.ts",

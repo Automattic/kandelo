@@ -1500,7 +1500,7 @@ fn native_policy_interpreter_specializes_constants_with_a_bounded_per_root_cache
 fn native_policy_interpreter_never_specializes_past_unknown_side_targets() {
     let input = wat::parse_str(
         r#"(module (type $t (func (param i32) (result i32)))
-      (import "env" "__wasm_dlsym" (func $unused))
+      (import "kandelo.loader.v3" "__kandelo_map_module_v3" (func $unused))
       (func $target (type $t) i32.const 42) (table 1 funcref) (elem (i32.const 0) func $target)
       (func $unknown (param i32) (result i32) i32.const 7 local.get 0 call_indirect (type $t))
       (func $literal (result i32) i32.const 7 i32.const 0 call_indirect (type $t)))"#,

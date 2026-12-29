@@ -16372,19 +16372,6 @@ fn wasm_artifact_policy_failures_with_extensions(
             if facts.native_start_count == 1 { "" } else { "s" },
         ));
     }
-    if facts
-        .function_imports
-        .contains_key(&("env".to_string(), "__wasm_dlopen".to_string()))
-    {
-        // ABI 43's instrumenter rewrites this monolithic callback into local
-        // prepare/next/commit control flow. Seeing the import beside the safety
-        // claim therefore proves that publication received stale or forged
-        // instrumentation metadata.
-        failures.push(
-            "retains reentrant env.__wasm_dlopen instead of the ABI 43 staged loader lowering"
-                .to_string(),
-        );
-    }
     let missing_exports = fork_exports
         .iter()
         .filter(|requirement| !facts.function_exports.contains_key(requirement.name))
@@ -24702,7 +24689,6 @@ wasm = "second.wasm"
         fork_exports: &[&str],
         descriptors: &[Vec<u8>],
         capabilities: &[Vec<u8>],
-        include_legacy_dlopen: bool,
         include_native_start: bool,
     ) -> Vec<u8> {
         use wasm_posix_shared::abi;
@@ -24744,15 +24730,6 @@ wasm = "second.wasm"
         let mut imports = Vec::new();
         if include_kernel_fork {
             imports.push(("kernel", "kernel_fork", kernel_fork_type));
-        }
-        if include_legacy_dlopen {
-            let type_index = types.len() as u32;
-            types.push(wasm_contract_function_type(
-                &[Pointer, I32, Pointer, I32, I32],
-                &[I32],
-                signature_pointer_width,
-            ));
-            imports.push(("env", "__wasm_dlopen", type_index));
         }
         for name in fork_imports {
             let requirement = abi::WPK_FORK_REQUIRED_IMPORTS
@@ -24881,7 +24858,6 @@ wasm = "second.wasm"
                 abi::WPK_FORK_CAP_ACTIVATION_STATE_SAFE,
             ]],
             false,
-            false,
         )
     }
 
@@ -24921,7 +24897,6 @@ wasm = "second.wasm"
             &exports,
             &[linked_frame_descriptor(4)],
             &[vec![abi::WPK_FORK_CAPABILITIES_VERSION, flags]],
-            false,
             false,
         );
         bytes.splice(8..8, wasm_custom_section("dylink.0", &[]));
@@ -32943,7 +32918,6 @@ wasm = "bad.wasm"
                 &[linked_frame_descriptor(4)],
                 &capabilities,
                 false,
-                false,
             );
             let failures = wasm_artifact_policy_failures(&bytes, ForkInstrumentationPolicy::Auto);
             assert!(
@@ -32951,44 +32925,6 @@ wasm = "bad.wasm"
                 "capability case {expected:?} was not reported: {failures:?}"
             );
         }
-    }
-
-    #[test]
-    fn program_artifact_policy_rejects_reentrant_legacy_loader_claims() {
-        use wasm_posix_shared::abi;
-
-        let imports = abi::WPK_FORK_REQUIRED_IMPORTS
-            .iter()
-            .map(|requirement| requirement.name)
-            .collect::<Vec<_>>();
-        let exports = abi::WPK_FORK_REQUIRED_EXPORTS
-            .iter()
-            .map(|requirement| requirement.name)
-            .collect::<Vec<_>>();
-        let bytes = wasm_fork_artifact_with_capabilities(
-            4,
-            4,
-            4,
-            true,
-            &imports,
-            &exports,
-            &[linked_frame_descriptor(4)],
-            &[vec![
-                abi::WPK_FORK_CAPABILITIES_VERSION,
-                abi::WPK_FORK_CAP_ACTIVATION_STATE_SAFE,
-            ]],
-            true,
-            false,
-        );
-        let failures =
-            wasm_artifact_policy_failures(&bytes, ForkInstrumentationPolicy::Auto);
-        assert!(
-            failures.iter().any(|failure| {
-                failure.contains("reentrant env.__wasm_dlopen")
-                    && failure.contains("staged loader lowering")
-            }),
-            "got: {failures:?}",
-        );
     }
 
     #[test]
@@ -33015,7 +32951,6 @@ wasm = "bad.wasm"
                 abi::WPK_FORK_CAPABILITIES_VERSION,
                 abi::WPK_FORK_CAP_ACTIVATION_STATE_SAFE,
             ]],
-            false,
             true,
         );
         let failures =

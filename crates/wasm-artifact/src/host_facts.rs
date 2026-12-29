@@ -72,8 +72,8 @@ pub fn error(error: &FactsError) -> String {
 }
 
 /// `{"ptrWidth":4,"abi":56,"failures":[…],"abiMarkerMissing":false,
-/// "contractMissing":false,"grouped":false,"canFork":true,"loader":3,
-/// "resumesOnDemand":false,"boundaries":[[place,case],…],"libraryRole":0,
+/// "contractMissing":false,"grouped":false,"canFork":true,
+/// "loadsLibraries":true,"resumesOnDemand":false,"boundaries":[[place,case],…],"libraryRole":0,
 /// "refusesLibraries":false,"libraryContract":{"all":text or null,
 /// "names":[name,…],"because":text} or null,
 /// "resumesContinuationsAlone":false,"suspendsContinuations":false,
@@ -85,8 +85,7 @@ pub fn error(error: &FactsError) -> String {
 ///
 /// `functions` has one entry for each imported function, in order. A type is
 /// its code, or `[code, heap type, shared]` if it needs more than one byte.
-/// `kind` is the code of the binary format, and `loader` the version of the
-/// library loader that the program brings, or null.
+/// `kind` is the code of the binary format.
 fn program(
     facts: &ArtifactFacts, report: &ArtifactPolicyReport, contract_missing: bool, grouped: bool,
 ) -> String {
@@ -99,14 +98,12 @@ fn program(
     out.push_str(",\"failures\":");
     list(&mut out, &report.failures, |out, failure| text(out, failure));
     let _ = write!(
-        out, ",\"abiMarkerMissing\":{},\"contractMissing\":{contract_missing},\"grouped\":{grouped},\"canFork\":{},\"loader\":",
+        out, ",\"abiMarkerMissing\":{},\"contractMissing\":{contract_missing},\"grouped\":{grouped},\"canFork\":{},\"loadsLibraries\":",
         report.abi_marker_missing, has_fork_runtime(facts),
     );
-    match program_extensions::loader_version(facts) {
-        Some(version) => { let _ = write!(out, "{version}"); }
-        None => out.push_str("null"),
-    }
-    let _ = write!(out, ",\"resumesOnDemand\":{},\"boundaries\":", loading::resumes_on_demand(facts));
+    let _ = write!(
+        out, "{},\"resumesOnDemand\":{},\"boundaries\":", program_extensions::loads_libraries(facts), loading::resumes_on_demand(facts),
+    );
     // The policy refuses a program whose sections cannot be read.
     list(&mut out, &loading::boundaries(facts).unwrap_or_default(), |out, (place, case)| {
         let _ = write!(out, "[{place},{case}]");

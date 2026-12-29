@@ -7,14 +7,14 @@ it("escapes guest catch_all and reports the original error", async () => {
   expect(messages).toEqual([{ type: "ready", pid: 71 }]);
   expect(failure).toEqual({
     cause: "illegalInstruction",
-    message: expect.stringContaining("__wasm_dlopen_prepare bytes: memory range"),
+    message: expect.stringContaining("kernel_fork reached without complete wasm-fork-instrument"),
   });
   expect(syscalls).not.toContain(ABI_SYSCALLS.Exit);
 });
 
 it("reports a platform failure even with an exit retirement marker", async () => {
   const { failure } = await runWorkerImportGuest(true);
-  expect(failure?.message).toContain("__wasm_dlopen_prepare bytes: memory range");
+  expect(failure?.message).toContain("kernel_fork reached without complete wasm-fork-instrument");
 });
 
 it("keeps a deliberate replay catchable and traps a missing recipe", () => {

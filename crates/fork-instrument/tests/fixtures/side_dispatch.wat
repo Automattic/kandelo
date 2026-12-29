@@ -2,7 +2,7 @@
   (type $v (func (result i32)))
   (type $s (func (param i32) (result i64)))
   (import "kernel" "kernel_fork" (func $kernel_fork (param i32) (result i32)))
-  (import "env" "__wasm_dlsym" (func $dlsym (param i32 i32 i32) (result i32)))
+  (import "kandelo.loader.v3" "__kandelo_map_module_v3" (func $dlsym (param i32 i32 i32) (result i32)))
   (memory 1)
   ;; No main-program function has type $s: a call through it can only reach
   ;; a side-module function the dynamic linker installed.

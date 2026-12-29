@@ -10482,8 +10482,6 @@ mod tests {
         }
         for real in [
             "__channel_base",
-            "__wasm_dlopen_main",
-            "__wasm_dlsym",
             "__wasm_posix_vm_interrupt_after",
         ] {
             assert!(lines.contains(&real), "{real} must be allowed at link time");

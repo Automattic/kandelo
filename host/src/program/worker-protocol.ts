@@ -3,7 +3,6 @@ import type { ProcessMetadataEntry } from "../shared/process-metadata-entry";
 import type { StatLeaseBinding } from "./stat-lease";
 import type { SyscallSubmitModules } from "./syscall-submit";
 import type { LibraryImage } from "./library-image";
-import type { LoaderVersion } from "./program-extensions";
 import type { ForkResumeModuleEntry, ForkResumeShapeCode } from "./fork-on-demand-resume";
 import type { ForkResumeConnectMessage } from "./fork-resume-service";
 import type { RealtimeClockBinding } from "../vfs/time";
@@ -346,8 +345,6 @@ export interface LibraryRequestedMessage {
 export interface LibraryReadMessage {
   type: "library_read";
   bytes: SharedArrayBuffer;
-  /** The version of the library loader that the program brings. */
-  loader: LoaderVersion;
   /** Three words, the first of which is set last and notified; then the data. */
   answer: SharedArrayBuffer;
 }

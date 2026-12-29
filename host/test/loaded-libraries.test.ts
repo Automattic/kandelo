@@ -13,7 +13,7 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { tryResolveBinary } from "../src/shared/binary-resolver";
 import { bindProgramFacts } from "../src/program/program-facts";
 import { plainProgramFacts } from "./support/program-facts";
-import { LOADER3_IMPORT, LOADER3_MODULE } from "../src/generated/program-extensions";
+import { LOADER_IMPORT, LOADER_MODULE } from "../src/generated/program-extensions";
 import {
   installLibraryImages, libraryImageByTemplateId, libraryImageByVersion, type LibraryImage,
 } from "../src/program/library-image";
@@ -86,7 +86,7 @@ describe.skipIf(!ready)("libraries opened by several programs", () => {
     const library = new Uint8Array(readFileSync(join(out, "libcounter.so")));
     const program = wasm(
       section(1, [1, 0x60, 0, 0]),
-      section(2, [1, ...text(LOADER3_MODULE), ...text(LOADER3_IMPORT), 0, 0]),
+      section(2, [1, ...text(LOADER_MODULE), ...text(LOADER_IMPORT), 0, 0]),
     );
     const buffers: ArrayBuffer[] = [];
     const libraries = new SharedLibraries({
@@ -99,7 +99,7 @@ describe.skipIf(!ready)("libraries opened by several programs", () => {
       return checked;
     });
     const module = new WebAssembly.Module(program);
-    bindProgramFacts(module, plainProgramFacts(module, { loader: 3 }));
+    bindProgramFacts(module, plainProgramFacts(module, { loadsLibraries: true }));
     await libraries.prepare(module, false, async () => [{ path: "/usr/lib/libcounter.so", version: 7 }]);
     expect(libraries.stats()).toEqual({ compiles: 1, live: 1 });
     expect(buffers.map((buffer) => buffer.detached)).toEqual([true, true]);

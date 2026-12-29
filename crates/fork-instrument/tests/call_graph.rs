@@ -215,31 +215,6 @@ fn missing_entry_import_is_an_error() {
 }
 
 #[test]
-fn legacy_loader_is_a_boundary_without_a_direct_fork_import() {
-    let wat = r#"
-        (module
-          (import "env" "__wasm_dlopen"
-            (func $legacy (param i32 i32) (result i32)))
-          (memory 1)
-          (table (export "__indirect_function_table") 1 funcref)
-          (func $open_side (export "open_side") (result i32)
-            i32.const 100
-            i32.const 20
-            call $legacy))
-    "#;
-    let found = discover(wat);
-    assert!(
-        found.contains("open_side"),
-        "the caller remains live while the generated driver invokes a side initializer: {found:?}",
-    );
-    assert_eq!(
-        found,
-        HashSet::from(["legacy".to_owned(), "open_side".to_owned()]),
-        "native discovery reports original identities before generating loader helpers",
-    );
-}
-
-#[test]
 fn custom_entry_import_name() {
     // The entry import is configurable; verify.
     let wat = r#"
@@ -602,7 +577,7 @@ fn dynamic_linker_indirect_call_is_conservative_fork_boundary() {
     let wat = r#"
         (module
           (import "kernel" "kernel_fork" (func $fork (result i32)))
-          (import "env" "__wasm_dlsym" (func $dlsym (param i32 i32 i32) (result i32)))
+          (import "kandelo.loader.v3" "__kandelo_map_module_v3" (func $dlsym (param i32 i32 i32) (result i32)))
           (type $side_fn_ty (func (result i32)))
           (table $t 1 funcref)
           (func $dispatch_side_callback (export "dispatch_side_callback") (result i32)
@@ -619,42 +594,6 @@ fn dynamic_linker_indirect_call_is_conservative_fork_boundary() {
     assert!(
         !found.iter().any(|n| n == "ordinary"),
         "unrelated functions must stay out of the dynamic fork closure: {found:?}"
-    );
-}
-
-#[test]
-fn dynamic_linker_host_calls_are_direct_fork_boundaries() {
-    // dlopen can synchronously enter a side module's deferred start and
-    // constructors. The main activation at the host import therefore survives
-    // a downstream side-module fork even when it performs no table dispatch.
-    let wat = r#"
-        (module
-          (import "kernel" "kernel_fork" (func $fork (result i32)))
-          (import "env" "__wasm_dlopen"
-            (func $dlopen (param i32 i32 i32 i32) (result i32)))
-          (func $open_side (export "open_side") (result i32)
-            i32.const 100
-            i32.const 20
-            i32.const 200
-            i32.const 10
-            call $dlopen)
-          (func $open_parent (export "open_parent") (result i32)
-            call $open_side)
-          (func $ordinary (export "ordinary") (result i32)
-            i32.const 7))
-    "#;
-    let found = discover(wat);
-    assert!(
-        found.contains("open_side"),
-        "dlopen caller must survive: {found:?}"
-    );
-    assert!(
-        found.contains("open_parent"),
-        "ordinary callers above dlopen must survive: {found:?}"
-    );
-    assert!(
-        !found.contains("ordinary"),
-        "unrelated local work must stay outside the closure: {found:?}"
     );
 }
 

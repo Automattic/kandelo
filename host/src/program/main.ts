@@ -8,7 +8,7 @@ import {
 } from "../direct/direct-kernel-instance";
 import { ForkCore, type ForkCoreModule } from "./fork-core";
 import { syscallSubmitFunction, syscallSubmitImports } from "./syscall-submit";
-import { DECLARATION_IMPORTS, type LoaderVersion } from "./program-extensions";
+import { DECLARATION_IMPORTS } from "./program-extensions";
 import {
   bindProgramFacts, decodeProgramFacts, type LibraryContract, type LibraryRead, type LibraryRole, type ProgramFacts,
 } from "./program-facts";
@@ -181,14 +181,10 @@ import {
   LOADER_MODULE,
   LOADER_REASON,
   LOADER_TLS_BASE,
-  LOADER2_IMPORT,
-  LOADER2_MODULE,
-  LOADER3_DEFER_CONSTRUCTORS,
-  LOADER3_IMPORT,
-  LOADER3_INSPECT_VERSION,
-  LOADER3_MAP_VERSION,
-  LOADER3_MODULE,
-  LOADER3_NAME_VERSION,
+  LOADER_DEFER_CONSTRUCTORS,
+  LOADER_INSPECT_VERSION,
+  LOADER_MAP_VERSION,
+  LOADER_NAME_VERSION,
   PSYNC_BUFFER_TOO_SMALL,
   PSYNC_IMPORT,
   PSYNC_INVALID_ADDRESS,
@@ -215,7 +211,7 @@ import { GroupedWorkerRuntime } from "./grouped-worker-runtime";
 import { sharedMemoryProgramPath } from "./shared-memory-program";
 import { WorkerChannelIPC, type GroupedWorkerWait32 } from "./worker-channel-ipc";
 import { ProcessAtomicI32, ProcessAtomicU64 } from "./process-atomic-word";
-import { captureProcessRead, processDataView, processMemoryByteLength, readProcessBytes, writeProcessBytes, checkProcessWriteRange,
+import { captureProcessRead, processDataView, processMemoryByteLength, readProcessBytes, writeProcessBytes,
   type ProcessMemorySource, type ProcessDataView } from "./process-memory-views";
 import { ForkModuleImports, type ForkWasmImports, type PreparedForkImports } from "./fork-module-imports";
 import {
@@ -862,7 +858,6 @@ interface DlopenReplayOptions {
 }
 
 export interface DlopenSupport {
-  imports: Record<string, WebAssembly.ExportValue>;
   readonly extensionImports: WebAssembly.Imports;
   /** Validate and return the compact copied live-module closure. */
   readForkState: () => DylinkForkState;
@@ -1348,7 +1343,7 @@ function installedGroupedSideModule(
 /** How this Worker gives the kernel worker a library it compiled, or asks it
  * to compile one. */
 let shareLibrary: ((path: string, image?: LibraryImage) => void) | undefined;
-type LibraryReader = (bytes: Uint8Array, loader: LoaderVersion) => LibraryRead;
+type LibraryReader = (bytes: Uint8Array) => LibraryRead;
 /** Have the kernel worker read a library that nobody has read. */
 let readLibrary: LibraryReader = () => {
   throw new Error("this Worker has no kernel worker to read a library");
@@ -1357,10 +1352,7 @@ let readLibrary: LibraryReader = () => {
 export function setLibraryReader(reader: LibraryReader): void {
   readLibrary = reader;
 }
-/** For an ABI-56 program, which brings no loader of its own, the rules of the
- * later versions hold. */
-const libraryOf = (bytes: Uint8Array, loader: LoaderVersion | null | undefined): LibraryFacts =>
-  decodeLibraryFacts(readLibrary(bytes, loader ?? 2).facts);
+const libraryOf = (bytes: Uint8Array): LibraryFacts => decodeLibraryFacts(readLibrary(bytes).facts);
 /** Whether this Worker's process has, or had, a thread besides this one. */
 let processHadThreads = false;
 
@@ -1368,8 +1360,7 @@ function connectLibraries(
   port: MessagePort, images: readonly LibraryImage[] | undefined, threaded: boolean,
 ): void {
   installLibraryImages(images);
-  setLibraryReader((bytes, loader) =>
-    askForLibrary((message) => port.postMessage(message satisfies WorkerToHostMessage), bytes, loader));
+  setLibraryReader((bytes) => askForLibrary((message) => port.postMessage(message satisfies WorkerToHostMessage), bytes));
   processHadThreads = threaded;
   shareLibrary = (path, image) => {
     if (!image) {
@@ -1426,10 +1417,6 @@ export function buildDlopenImports(
   /** `ProgramFacts.refusesLibraries`: refuse every mapping. */
   refusesMapping = false,
   realtimeClock?: RealtimeClockBinding,
-  /** The process-owned loader the program imports
-   * (`ProgramFacts.loader`). Without it, the first mapping request fixes
-   * the version. */
-  programLoaderVersion?: LoaderVersion,
 ): DlopenSupport {
   if (
     !Number.isInteger(workerIdentity) ||
@@ -1512,21 +1499,7 @@ export function buildDlopenImports(
     // Without a coordinator the namespace is absent and a module requiring
     // it is refused as unsupported.
     ...forkActivationOwner?.programExtensionImports,
-    // Every loader version is served; a program imports one (admission
-    // refuses one that imports two), and that version fixes how every
-    // side module it maps binds (`loaderVersion` below).
-    [LOADER_MODULE]: {
-      [LOADER_IMPORT]: (packet: WasmGuestPointer, length: number, action: number) =>
-        mapGuestModule(1, packet, length, action),
-    },
-    [LOADER2_MODULE]: {
-      [LOADER2_IMPORT]: (packet: WasmGuestPointer, length: number, action: number) =>
-        mapGuestModule(2, packet, length, action),
-    },
-    [LOADER3_MODULE]: {
-      [LOADER3_IMPORT]: (packet: WasmGuestPointer, length: number, action: number) =>
-        mapGuestModule(3, packet, length, action),
-    },
+    [LOADER_MODULE]: { [LOADER_IMPORT]: mapGuestModule },
     [KLOG_MODULE]: { [KLOG_IMPORT]: klogImport },
     [KGPU2_MODULE]: { [KGPU2_IMPORT]: kgpu2Import },
     [MEMGROUP_MODULE]: { [MEMGROUP_IMPORT]: memgroupImport },
@@ -1611,7 +1584,6 @@ export function buildDlopenImports(
     number,
     { rawAddr: number; length: number }
   >();
-  let hostDlopenError: string | null = null;
   let mainDlopenDepth = 0;
   let mainArchiveReaderDepth = 0;
   const ownedDlopenTransactions = new Set<number>();
@@ -2177,7 +2149,6 @@ export function buildDlopenImports(
   };
   // The archive identity includes a guest generation. A later load may
   // reuse the address without matching a pthread's old engine instance.
-  // The prefix names no loader version: both versions map through it.
   const guestMappingPrefix = "\0kandelo.loader/";
   const guestMappingKeyPattern = /\0kandelo\.loader\/\d+\/\d+/g;
   const guestGenerationOffset = 2 * ptrWidth + 8;
@@ -2196,11 +2167,6 @@ export function buildDlopenImports(
     if (guestMappingName(address) !== name) throw new Error("invalid guest mapping key");
     return processDataView(memory, address, guestRecordSize);
   };
-  // The loader version the program imports. Loader v1 binds an
-  // executable symbol by export name; v2 binds it through its index row's
-  // table slot (the executable has no Wasm export for it), and its Inspect
-  // rows name their import module.
-  let loaderVersion = programLoaderVersion;
   const guestModulePath = (moduleName: string): string | undefined => {
     if (!guestRecord(moduleName)) return undefined;
     const address = Number(moduleName.slice(guestMappingPrefix.length).split("/")[0]);
@@ -2237,15 +2203,10 @@ export function buildDlopenImports(
   let unanswered: { offset: number; length: number; library: InspectedLibrary; record: Uint8Array } | undefined;
   let preparedGuestModule: { name: string; module: WebAssembly.Module } | undefined;
   function mapGuestModule(
-    version: LoaderVersion,
     packetPtr: WasmGuestPointer,
     packetLength: number,
     action: number,
   ): number {
-    // A program imports one loader version; a request through the other is
-    // not a program admission let through, so refuse it.
-    loaderVersion ??= version;
-    if (loaderVersion !== version) return -22;
     // libc's dlopen() reports this code as a threaded program that needs
     // table barriers (libc/glue/dlopen.c).
     if (refusesMapping) return -ERRNO.EOPNOTSUPP;
@@ -2259,7 +2220,7 @@ export function buildDlopenImports(
       if (packet.length !== 4 * ptrWidth) return -22;
       const request = processDataView(memory, packet.offset, packet.length);
       const readField = (index: number): number => readGuestWord(request, index);
-      if (action === LOADER3_INSPECT_VERSION && version === 3) {
+      if (action === LOADER_INSPECT_VERSION) {
         // A program in a memory group holds images of translated libraries,
         // which keep the ordinary library's symbol index and import rows.
         const image = libraryImageByVersion(readField(0));
@@ -2272,7 +2233,7 @@ export function buildDlopenImports(
         writeProcessBytes(memory, output.offset, encoded);
         return encoded.length;
       }
-      if (action === LOADER3_MAP_VERSION && version === 3) {
+      if (action === LOADER_MAP_VERSION) {
         const image = libraryImageByVersion(readField(0));
         const name = guestMappingName(readField(2));
         if (!image || preparedGuestModule || loadedLibraries.has(name)) return -22;
@@ -2307,7 +2268,7 @@ export function buildDlopenImports(
         const bytes = readProcessBytes(memory, source.offset, source.length);
         // The copy and not the memory, which another thread can change: other
         // programs may get these facts with the module compiled here.
-        const read = readLibrary(bytes, loaderVersion);
+        const read = readLibrary(bytes);
         const facts = decodeLibraryFacts(read.facts);
         // A module that exports thread-local symbols loads: the host gives
         // each thread its own block (DynamicLinker's per-thread TLS), so its
@@ -2326,7 +2287,7 @@ export function buildDlopenImports(
         if (typeof encoded === "number") return encoded;
         // libc may name the file next, and then other Workers run this module.
         const compiled = compileGuestModule(
-          bytes as Uint8Array<ArrayBuffer>, "a side module", version === 3 && shareLibrary !== undefined);
+          bytes as Uint8Array<ArrayBuffer>, "a side module", shareLibrary !== undefined);
         const library = { bytes, module: compiled, read, facts };
         // Too little room: answer how much libc must offer.
         if (encoded.length > output.length) {
@@ -2337,7 +2298,7 @@ export function buildDlopenImports(
         inspected.set(lastInspected = source.offset, library);
         return encoded.length;
       }
-      if (action === LOADER3_NAME_VERSION && version === 3) {
+      if (action === LOADER_NAME_VERSION) {
         const path = guestRange(readField(1), readField(2), "guest library path");
         const named = inspected.get(lastInspected);
         if (!named || path.length > 4096) return -22;
@@ -2419,7 +2380,7 @@ export function buildDlopenImports(
       transaction = readField(0);
       if (!ownedDlopenTransactions.has(transaction)) return -22;
       const entry = linker.nextDlopenInitialization(
-        transaction, version === 3 && readField(1) === LOADER3_DEFER_CONSTRUCTORS);
+        transaction, readField(1) === LOADER_DEFER_CONSTRUCTORS);
       const result = processDataView(memory, packet.offset, packet.length);
       writeGuestWord(result, 3, linker.guestTableHighWater());
       if (entry > 0) {
@@ -2554,7 +2515,7 @@ export function buildDlopenImports(
           return name;
         });
       },
-      readLibrary: (bytes) => libraryOf(bytes, loaderVersion),
+      readLibrary: (bytes) => libraryOf(bytes),
       guestModuleBindings: (moduleName, names, replaying, weakImports) => {
         const record = guestRecord(moduleName);
         if (!record) return undefined;
@@ -2562,8 +2523,8 @@ export function buildDlopenImports(
           throw new Error("guest mapping import count differs from its binding vector");
         const range = guestRange(readGuestWord(record, 0), names.length * 3 * ptrWidth, "guest binding vector");
         const view = processDataView(memory, range.offset, range.length);
-        // Function bindings by import module, then name: `env`, and under
-        // loader v2 each provided module (`napi`, ...). A module's import
+        // Function bindings by import module, then name: `env`, and
+        // each provided module (`napi`, ...). A module's import
         // object is built from these, so a provided module's functions
         // bind exactly as its rows resolved in the guest.
         const functions = new Map<string, Map<string, Function>>();
@@ -2627,26 +2588,23 @@ export function buildDlopenImports(
             moduleLocalFunctions.set(name, { address, exportName });
             return;
           }
-          // Under loader v2 the executable's row names its canonical table
-          // slot, and its dynamic symbols are not Wasm exports (sdk/lld,
+          // The executable's row names its canonical table slot, and its
+          // dynamic symbols are not Wasm exports (sdk/lld,
           // --kandelo-table-bound-dynsym). Its slots come from its own
           // element segment: bootstrap installs them before any module is
           // mapped, and in a fork child the table-baseline export does
           // (WPK_FORK_EXPORT_MODULE_TABLE_BASELINE), so the slot's
           // function is the provider in a fork replay too. A side
           // provider's slot is applied after its dependents reattach in a
-          // fork replay, so use its fresh export there. A loader v1
-          // executable exports every dynamic symbol, and in a fork child
-          // its slots are still empty here, so v1 binds by export name.
+          // fork replay, so use its fresh export there.
           const slotTarget = address < tableLength(table) ? getTableEntry(table, address) : null;
           // A table-bound side provider has no export either; its baseline
           // fills its slots when a fork replay instantiates it.
           // WHY the name is read only then: a GTK program binds about 7,000
           // imports in each thread, nearly all to table-bound providers.
-          const exported = providerName ? exportsSymbols(providerName, exports) : loaderVersion === 1;
-          const target = exported
-            ? exports?.[readGuestExportName(nameAddress, name)] ?? (loaderVersion === 3 ? slotTarget : undefined)
-            : !providerName || loaderVersion === 3 ? slotTarget : undefined;
+          const target = providerName && exportsSymbols(providerName, exports)
+            ? exports?.[readGuestExportName(nameAddress, name)] ?? slotTarget
+            : slotTarget;
           if (typeof target !== "function" || (!replaying && slotTarget !== target))
             throw new Error(`guest mapping import ${module}.${name} has no callable provider`);
           const prior = moduleFunctions.get(name);
@@ -2803,347 +2761,7 @@ export function buildDlopenImports(
     loaderOwner.notify();
   };
 
-  const readDlopenRequest = (
-    bytesPtr: WasmGuestPointer,
-    bytesLen: number | bigint,
-    namePtr: WasmGuestPointer,
-    nameLen: number | bigint,
-  ): { readonly name: string; readonly bytes: Uint8Array } => {
-    const bytesRange = checkedWasmMemoryRange(
-      memory,
-      bytesPtr,
-      bytesLen,
-      ptrWidth,
-      "__wasm_dlopen_prepare bytes",
-    );
-    const nameRange = checkedWasmMemoryRange(
-      memory,
-      namePtr,
-      nameLen,
-      ptrWidth,
-      "__wasm_dlopen_prepare name",
-    );
-    const bytes = readProcessBytes(memory, bytesRange.offset, bytesRange.length);
-    const nameBytes = readProcessBytes(memory, nameRange.offset, nameRange.length);
-    // [RUNTIME-WORKAROUND: CHROMIUM-TEXTDECODER-REJECTS-SHARED-VIEWS] Suspected engine defect; the copy below is the workaround.
-    // The copy also guards against memory grow/detach, so it stays even if the engine is fixed.
-    // WHY: compilation may grow/detach memory, and Firefox/Chrome reject
-    // TextDecoder views backed directly by SharedArrayBuffer.
-    return {
-      // The first Kandelo dlopen import carried only (bytes, length) and
-      // historically keyed the module as `dlopen:<buffer>:<length>`. ABI 43's
-      // lowering supplies an empty name range for that exact form.
-      name: nameRange.length === 0 && bytesRange.length !== 0
-        ? `dlopen:${bytesRange.offset}:${bytesRange.length}`
-        : decoder.decode(new Uint8Array(nameBytes)),
-      bytes: new Uint8Array(bytes),
-    };
-  };
-
-  const imports: Record<string, WebAssembly.ExportValue> = {
-    __wasm_dlopen_main: (): number => {
-      if (!acquireMainDlopenLock()) return 0;
-      hostDlopenError = null;
-      try {
-        return getLinker().dlopenMain();
-      } finally {
-        releaseMainDlopenLock();
-      }
-    },
-
-    __wasm_dlopen_prepare: (
-      bytesPtr: WasmGuestPointer,
-      bytesLen: number | bigint,
-      namePtr: WasmGuestPointer,
-      nameLen: number | bigint,
-      flags: number,
-    ): number => {
-      if (!acquireMainDlopenLock()) return 0;
-      hostDlopenError = null;
-      let claimedLoader = false;
-      try {
-        if (!Number.isInteger(flags)) {
-          throw new Error(
-            "__wasm_dlopen_prepare requires ABI 43 dlopen flags; rebuild the process",
-          );
-        }
-        if (ownedDlopenTransactions.size === 0) {
-          claimLoaderOwnership();
-          claimedLoader = true;
-        }
-        const request = readDlopenRequest(bytesPtr, bytesLen, namePtr, nameLen);
-        const transaction = getLinker().beginDlopenSync(
-          request.name,
-          request.bytes,
-          (flags & RTLD_GLOBAL) !== 0,
-        );
-        if (transaction > 0) {
-          ownedDlopenTransactions.add(transaction);
-        } else if (claimedLoader) {
-          releaseLoaderOwnershipIfIdle();
-        }
-        return transaction;
-      } catch (error) {
-        if (claimedLoader) releaseLoaderOwnershipIfIdle();
-        abortLinkerOperation();
-        throw error;
-      } finally {
-        releaseMainDlopenLock();
-      }
-    },
-
-    __wasm_dlopen_next: (
-      transaction: number,
-      handlePtr?: WasmGuestPointer,
-    ): number => {
-      if (!acquireMainDlopenLock()) return -1;
-      hostDlopenError = null;
-      try {
-        const linker = getLinker();
-        if (
-          !ownedDlopenTransactions.has(transaction) &&
-          loaderOwner.load() === workerIdentity &&
-          linker.hasPendingDlopen(transaction)
-        ) {
-          // A fresh fork child reconstructed this token from the copied
-          // archive. Its loader lease was rebound before module replay.
-          ownedDlopenTransactions.add(transaction);
-        }
-        if (handlePtr === undefined) {
-          // Transitional standalone callers still use the explicit commit
-          // import. ABI-43 libc always supplies the output pointer and takes
-          // the atomic finish path below.
-          const entry = linker.nextDlopenInitialization(transaction);
-          if (entry !== 0) {
-            notifyCommit(processLibraries.sync(linker.forkState()));
-          }
-          if (entry < 0) {
-            ownedDlopenTransactions.delete(transaction);
-            releaseLoaderOwnershipIfIdle();
-          }
-          return entry;
-        }
-        const handleRange = checkedWasmMemoryRange(
-          memory,
-          handlePtr,
-          4,
-          ptrWidth,
-          "__wasm_dlopen_next handle",
-        );
-        checkProcessWriteRange(memory, handleRange.offset, handleRange.length);
-        const { entry, handle } = linker.advanceDlopenSync(transaction);
-        processDataView(memory).setInt32(handleRange.offset, handle, true);
-        if (entry > 0) {
-          // Publish the exact provisional activation/stage before libc can
-          // enter it. A fork from that table call can therefore reconstruct
-          // both the fresh side instance and the stopped loader generator.
-          notifyCommit(processLibraries.sync(linker.forkState()));
-        } else {
-          // Completion opens the public handle and removes the private
-          // transaction in this same host transition. Rollback likewise
-          // removes the issued entry before control returns to Wasm.
-          notifyCommit(processLibraries.sync(linker.forkState()));
-          ownedDlopenTransactions.delete(transaction);
-          releaseLoaderOwnershipIfIdle();
-        }
-        return entry;
-      } catch (error) {
-        getLinker().abortDlopenTransaction(transaction, error);
-        ownedDlopenTransactions.delete(transaction);
-        releaseLoaderOwnershipIfIdle();
-        abortLinkerOperation();
-        throw error;
-      } finally {
-        releaseMainDlopenLock();
-      }
-    },
-
-    __wasm_dlopen_commit: (transaction: number): number => {
-      if (!acquireMainDlopenLock()) return 0;
-      hostDlopenError = null;
-      try {
-        const linker = getLinker();
-        const handle = linker.commitDlopenSync(transaction);
-        notifyCommit(processLibraries.sync(linker.forkState()));
-        // WHY: commit deliberately returns zero without destroying a
-        // transaction whose initializer is still outstanding. Retaining the
-        // process lease keeps another pthread from interleaving loader state
-        // if arbitrary Wasm calls this transitional import too early.
-        if (!linker.hasPendingDlopen(transaction)) {
-          ownedDlopenTransactions.delete(transaction);
-          releaseLoaderOwnershipIfIdle();
-        }
-        return handle;
-      } catch (error) {
-        getLinker().abortDlopenTransaction(transaction, error);
-        ownedDlopenTransactions.delete(transaction);
-        releaseLoaderOwnershipIfIdle();
-        abortLinkerOperation();
-        throw error;
-      } finally {
-        releaseMainDlopenLock();
-      }
-    },
-
-    __wasm_dlopen: (
-      bytesPtr: WasmGuestPointer,
-      bytesLen: number | bigint,
-      namePtr: WasmGuestPointer,
-      nameLen: number | bigint,
-      flags = RTLD_GLOBAL,
-    ): number => {
-      if (!acquireMainDlopenLock()) return 0;
-      hostDlopenError = null;
-      let claimedLoader = false;
-      try {
-        if (!Number.isInteger(flags)) {
-          throw new Error("__wasm_dlopen received invalid dlopen flags");
-        }
-        if (ownedDlopenTransactions.size === 0) {
-          claimLoaderOwnership();
-          claimedLoader = true;
-        }
-        const bytesRange = checkedWasmMemoryRange(
-          memory,
-          bytesPtr,
-          bytesLen,
-          ptrWidth,
-          "__wasm_dlopen bytes",
-        );
-        const nameRange = checkedWasmMemoryRange(
-          memory,
-          namePtr,
-          nameLen,
-          ptrWidth,
-          "__wasm_dlopen name",
-        );
-        // dlopen(NULL, ...) asks for the main program's global symbol scope.
-        // No module bytes are involved; return the linker's reserved opaque
-        // handle while preserving the existing host-import signature.
-        if (bytesRange.length === 0 && nameRange.length === 0) {
-          return getLinker().dlopenMain();
-        }
-
-        const bytes = readProcessBytes(memory, bytesRange.offset, bytesRange.length);
-        // Copy bytes since memory.buffer may detach during Wasm instantiation
-        const bytesCopy = new Uint8Array(bytes);
-        // [RUNTIME-WORKAROUND: CHROMIUM-TEXTDECODER-REJECTS-SHARED-VIEWS] Suspected engine defect; the copy below is the workaround.
-        // TextDecoder.decode() rejects views backed by SharedArrayBuffer
-        // in Firefox (and recent Chrome), so copy the name bytes through
-        // a non-shared Uint8Array before decoding. Same shape as
-        // bytesCopy above.
-        const nameBytesView = readProcessBytes(memory, nameRange.offset, nameRange.length);
-        const nameBytesCopy = new Uint8Array(nameBytesView);
-        const name = decoder.decode(nameBytesCopy);
-        const lk = getLinker();
-        const handle = lk.dlopenSync(
-          name,
-          bytesCopy,
-          undefined,
-          (flags & RTLD_GLOBAL) !== 0,
-        );
-        if (handle > 0) {
-          notifyCommit(processLibraries.sync(lk.forkState()));
-        } else {
-          abortLinkerOperation();
-        }
-        return handle;
-      } catch (error) {
-        abortLinkerOperation();
-        throw error;
-      } finally {
-        if (claimedLoader) releaseLoaderOwnershipIfIdle();
-        releaseMainDlopenLock();
-      }
-    },
-
-    __wasm_dlsym: (
-      handle: number,
-      namePtr: WasmGuestPointer,
-      nameLen: number | bigint,
-    ): number => {
-      if (!acquireMainDlopenLock()) return 0;
-      hostDlopenError = null;
-      try {
-        // See __wasm_dlopen above: copy off the shared buffer before
-        // TextDecoder.decode() touches it.
-        const nameRange = checkedWasmMemoryRange(
-          memory,
-          namePtr,
-          nameLen,
-          ptrWidth,
-          "__wasm_dlsym name",
-        );
-        const nameBytesView = readProcessBytes(memory, nameRange.offset, nameRange.length);
-        const nameBytesCopy = new Uint8Array(nameBytesView);
-        const name = decoder.decode(nameBytesCopy);
-        const result = getLinker().dlsym(handle, name);
-        notifyCommit(undefined);
-        return result === null ? 0 : (result as number);
-      } catch (error) {
-        abortLinkerOperation();
-        throw error;
-      } finally {
-        releaseMainDlopenLock();
-      }
-    },
-
-    __wasm_dlclose: (handle: number): number => {
-      if (!acquireMainDlopenLock()) return -1;
-      hostDlopenError = null;
-      try {
-        const lk = getLinker();
-        const result = lk.dlclose(handle);
-        if (result === 0) {
-          notifyCommit(processLibraries.sync(lk.forkState()));
-        } else {
-          abortLinkerOperation();
-        }
-        return result;
-      } catch (error) {
-        abortLinkerOperation();
-        throw error;
-      } finally {
-        releaseMainDlopenLock();
-      }
-    },
-
-    __wasm_dlerror: (
-      bufPtr: WasmGuestPointer,
-      bufMax: number | bigint,
-    ): number => {
-      const err = hostDlopenError ?? getLinker().dlerror();
-      hostDlopenError = null;
-      if (!err) return 0;
-      const encoded = encoder.encode(err);
-      const maxLength = checkedWasmByteLength(bufMax, "__wasm_dlerror buffer");
-      const range = checkedWasmMemoryRange(
-        memory,
-        bufPtr,
-        Math.min(encoded.length, maxLength),
-        ptrWidth,
-        "__wasm_dlerror buffer",
-      );
-      writeProcessBytes(memory, range.offset, encoded.subarray(0, range.length));
-      return range.length;
-    },
-  };
-
-  if (memoryOwnership === "borrowed") {
-    // POSIX permits a vfork child to call only exec-family functions or
-    // _exit(). Keep every dynamic-loader entry point fail-closed so undefined
-    // guest behavior cannot mutate the suspended parent's archive or memory.
-    for (const name of Object.keys(imports)) {
-      imports[name] = () => {
-        throw new Error(
-          `borrowed vfork child cannot call ${name} before exec or _exit`,
-        );
-      };
-    }
-  }
-
   return {
-    imports,
     extensionImports,
     readForkState,
     replayDlopens,
@@ -3209,7 +2827,6 @@ function buildImportObject(
   memory: WebAssembly.Memory,
   kernelImports: Record<string, WebAssembly.ExportValue>,
   channelOffset: number,
-  dlopenImports?: Record<string, WebAssembly.ExportValue>,
   ptrWidth: 4 | 8 = 4,
   longjmpTag?: WebAssembly.Tag,
   cppExceptionTag?: WebAssembly.Tag,
@@ -3351,11 +2968,6 @@ function buildImportObject(
     ) as unknown as WebAssembly.ExportValue;
   }
 
-  // Add dlopen imports if provided
-  if (dlopenImports) {
-    Object.assign(envImports, dlopenImports);
-  }
-
   if (
     moduleImports.some(
       (i) =>
@@ -3472,7 +3084,6 @@ const DLOPEN_LOCK_IDLE = 0;
 const DLOPEN_LOCK_WRITER = -1;
 const DLOPEN_LOCK_MAX_READERS = 0x7fff_ffff;
 const DLOPEN_OWNER_IDLE = 0;
-const RTLD_GLOBAL = 0x100;
 
 interface ProcessTableReplicationOwner extends ForkActivationTableReplication {
   /** Bring this Worker to the latest complete process generation. */
@@ -4161,7 +3772,6 @@ export async function centralizedWorkerMain(
         importFailures,
         false,
         initData.realtimeClock,
-        facts.loader ?? undefined,
       );
       processDlopenSupport = dlopenSupport;
       processTableReplication = createProcessTableReplicationOwner({
@@ -4237,7 +3847,6 @@ export async function centralizedWorkerMain(
         physicalMemory,
         kernelImports,
         channelOffset,
-        dlopenSupport.imports,
         ptrWidth,
         processLongjmpTag,
         processCppExceptionTag,
@@ -4569,7 +4178,6 @@ export async function centralizedWorkerMain(
         importFailures,
         facts.refusesLibraries,
         initData.realtimeClock,
-        facts.loader ?? undefined,
       );
       const continuationResume = await continuationResumeAlone({
         label: `pid=${pid}: continuation resume`,
@@ -4599,7 +4207,6 @@ export async function centralizedWorkerMain(
         physicalMemory,
         kernelImports,
         channelOffset,
-        dlopenSupport.imports,
         ptrWidth,
         processLongjmpTag,
         processCppExceptionTag,
@@ -5614,7 +5221,6 @@ export async function centralizedThreadWorkerMain(
       importFailures,
       facts.refusesLibraries,
       initData.realtimeClock,
-      facts.loader ?? undefined,
     );
     threadDlopenForExit = threadDlopenSupport;
     if (threadActivationRegistry) {
@@ -5685,7 +5291,6 @@ export async function centralizedThreadWorkerMain(
       physicalMemory,
       kernelImports,
       channelOffset,
-      threadDlopenSupport.imports,
       ptrWidth,
       threadLongjmpTag,
       threadCppExceptionTag,

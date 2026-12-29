@@ -6,12 +6,12 @@ describes. The rest of this page is about the first. The SDK links the libc load
 the side module index for shared builds. The linker uses the final
 export set to assign canonical slots and write the executable's index
 in one pass. Raw side-module links can request the format with
-`--kandelo-side-dynsym`. The SDK links every executable with
-`--kandelo-table-bound-dynsym`, so symbols that only `-rdynamic` selects
+`--kandelo-side-dynsym`. The SDK links every executable and library
+with `--kandelo-table-bound-dynsym`, so symbols that only `-rdynamic` selects
 are reached through the index and are not also Wasm exports.
 `--kandelo-provide-import-module=<name>` declares that the module provides
 imports from Wasm import module `<name>` and makes the index `KDS2`; see
-[side module mapping version 2](../../docs/program-extensions.md#side-module-mapping-version-2).
+[side module mapping](../../docs/program-extensions.md#side-module-mapping).
 
 Build the kernel, image writer and core sysroot for the target. Then
 build the runtime fixtures with the normal SDK and run the focused suites.
@@ -32,6 +32,4 @@ scripts/dev-shell.sh bash -c '
 
 Pass `wasm64posix` to the build script and set
 `KANDELO_LOADER_FIXTURE_ARCH=wasm64posix` inside each test command to select
-the memory64 fixtures. To include the compatibility arm, set
-`KANDELO_ABI56_LOADER_FIXTURE` to the directory containing the retained
-`plugin-host.wasm` and `plugin.so` from the legacy synthetic comparison.
+the memory64 fixtures.

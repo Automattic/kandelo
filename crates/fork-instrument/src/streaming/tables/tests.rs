@@ -100,7 +100,7 @@ fn sparse_helpers_reuse_nine_locals_and_reject_limits() {
 fn linker_roles_and_resume_imports_preserve_original_ownership() {
     for dynamic in [false, true] {
         let import = if dynamic {
-            "(import \"env\" \"__wasm_dlsym\" (func))"
+            "(import \"kandelo.loader.v3\" \"__kandelo_map_module_v3\" (func))"
         } else {
             ""
         };

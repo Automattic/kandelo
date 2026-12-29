@@ -17,8 +17,7 @@
 //!   is 0. Returns the length of the facts (`host_facts::judge`). A file that
 //!   is no program is a failure in them.
 //! - `wr_facts()`: where they are.
-//! - `wr_library(length, loader)`: read a shared library of `length` bytes for
-//!   a program that brings the library loader of version `loader`. Returns the
+//! - `wr_library(length)`: read a shared library of `length` bytes. Returns the
 //!   length of its facts (`library::Library::facts`), or of
 //!   `{"error":"why it is no library"}`.
 //! - `wr_record()` and `wr_record_length()`: the record that libc reads of it.
@@ -155,10 +154,10 @@ mod module {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn wr_library(length: usize, loader: u32) -> usize {
+    pub extern "C" fn wr_library(length: usize) -> usize {
         // Free what is left of the library before.
         (*FACTS.get(), *RECORD.get()) = (String::new(), Ok(Vec::new()));
-        (*FACTS.get(), *RECORD.get()) = match library::read(&Host { length }, loader as u8) {
+        (*FACTS.get(), *RECORD.get()) = match library::read(&Host { length }) {
             Ok(library) => (library.facts, library.record),
             Err(error) => (host_facts::error(&error), Err(library::Refusal::Invalid)),
         };

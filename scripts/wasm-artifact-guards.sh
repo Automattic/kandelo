@@ -1195,9 +1195,8 @@ _wasm_fork_contract_inventory_decoder_available() {
 #   linked-frame descriptor and capability counts, abort begin/end,
 #   rewind begin/end, state,
 #   unwind begin/end exports, module-memory count, memory64 count,
-#   signature mismatches against the module memory's pointer type, and the
-#   count of reentrant legacy env.__wasm_dlopen imports, and native start
-#   sections retained by the final artifact.
+#   signature mismatches against the module memory's pointer type, and native
+#   start sections retained by the final artifact.
 _wasm_fork_contract_inventory() {
     local path="${1:-}"
     wasm_is_binary "$path" || return 1
@@ -1248,7 +1247,6 @@ _wasm_fork_contract_inventory() {
             kernel_fork_signatures[kernel_fork] = function_signatures[function_index($0)]
         }
         /^ - func\[.* <- env\.fork$/ { imports_fork = 1 }
-        /^ - func\[.* <- env\.__wasm_dlopen$/ { legacy_dlopen++ }
         /^ - func\[.* <- env\.__wpk_fork_frame_reserve$/ {
             frame_reserve++
             frame_reserve_signatures[frame_reserve] = function_signatures[function_index($0)]
@@ -1324,7 +1322,7 @@ _wasm_fork_contract_inventory() {
             for (i = 1; i <= unwind_end; i++)
                 if (unwind_end_signatures[i] != nil_to_nil) signature_mismatch++
 
-            printf "%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n",
+            printf "%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%d\n",
                 relocatable + 0, imports_fork + 0,
                 frame_reserve + 0, frame_commit + 0, frame_next + 0,
                 linked_descriptor + 0, fork_capability + 0,
@@ -1332,7 +1330,7 @@ _wasm_fork_contract_inventory() {
                 rewind_begin + 0, rewind_end + 0, state + 0,
                 unwind_begin + 0, unwind_end + 0,
                 memory_count + 0, memory64_count + 0, signature_mismatch + 0,
-                legacy_dlopen + 0, native_start + 0
+                native_start + 0
         }
     ' wasm-objdump -x "$path"
 }
@@ -1592,12 +1590,12 @@ wasm_has_complete_fork_instrumentation() {
     local inventory inventory_status=0
     local relocatable imports_fork frame_reserve frame_commit frame_next linked_descriptor fork_capability
     local abort_begin abort_end rewind_begin rewind_end state unwind_begin unwind_end
-    local memory_count memory64_count signature_mismatch legacy_dlopen native_start extra
+    local memory_count memory64_count signature_mismatch native_start extra
     inventory="$(_wasm_fork_contract_inventory "$path")" || inventory_status=$?
     [ "$inventory_status" -eq 0 ] || return "$inventory_status"
     IFS=$'\t' read -r relocatable imports_fork frame_reserve frame_commit frame_next \
         linked_descriptor fork_capability abort_begin abort_end rewind_begin rewind_end state \
-        unwind_begin unwind_end memory_count memory64_count signature_mismatch legacy_dlopen native_start extra <<< "$inventory"
+        unwind_begin unwind_end memory_count memory64_count signature_mismatch native_start extra <<< "$inventory"
     [ -z "$extra" ] || return 2
     # The linked-frame core is all-or-nothing. All three absent is complete
     # too: a module with no fork-path frames of its own (wasm-opt removes
@@ -1613,7 +1611,7 @@ wasm_has_complete_fork_instrumentation() {
     [ "$abort_begin$abort_end$rewind_begin$rewind_end$state$unwind_begin$unwind_end" = 1111111 ] ||
         return 1
     [ "$memory_count" = 1 ] && [ "$signature_mismatch" = 0 ] &&
-        [ "$legacy_dlopen" = 0 ] && [ "$native_start" = 0 ] || return 1
+        [ "$native_start" = 0 ] || return 1
     local descriptor_pointer_width
     descriptor_pointer_width="$(wasm_linked_frame_descriptor_pointer_width "$path")" || return $?
     [ "$descriptor_pointer_width" = 8 ] && [ "$memory64_count" = 1 ] && return 0
@@ -1657,7 +1655,7 @@ wasm_has_any_wpk_fork_export() {
     local inventory inventory_status=0
     local relocatable imports_fork frame_reserve frame_commit frame_next linked_descriptor fork_capability
     local abort_begin abort_end rewind_begin rewind_end state unwind_begin unwind_end
-    local memory_count memory64_count signature_mismatch legacy_dlopen native_start extra
+    local memory_count memory64_count signature_mismatch native_start extra
     inventory="$(_wasm_fork_contract_inventory "$path")" || inventory_status=$?
     case "$inventory_status" in
         0) ;;
@@ -1666,7 +1664,7 @@ wasm_has_any_wpk_fork_export() {
     esac
     IFS=$'\t' read -r relocatable imports_fork frame_reserve frame_commit frame_next \
         linked_descriptor fork_capability abort_begin abort_end rewind_begin rewind_end state \
-        unwind_begin unwind_end memory_count memory64_count signature_mismatch legacy_dlopen native_start extra <<< "$inventory"
+        unwind_begin unwind_end memory_count memory64_count signature_mismatch native_start extra <<< "$inventory"
     [ -z "$extra" ] || return 0
     [ "$abort_begin$abort_end$rewind_begin$rewind_end$state$unwind_begin$unwind_end" != 0000000 ]
 }
@@ -1676,7 +1674,7 @@ wasm_has_any_fork_instrumentation() {
     local inventory inventory_status=0
     local relocatable imports_fork frame_reserve frame_commit frame_next linked_descriptor fork_capability
     local abort_begin abort_end rewind_begin rewind_end state unwind_begin unwind_end
-    local memory_count memory64_count signature_mismatch legacy_dlopen native_start extra
+    local memory_count memory64_count signature_mismatch native_start extra
     inventory="$(_wasm_fork_contract_inventory "$path")" || inventory_status=$?
     case "$inventory_status" in
         0) ;;
@@ -1685,7 +1683,7 @@ wasm_has_any_fork_instrumentation() {
     esac
     IFS=$'\t' read -r relocatable imports_fork frame_reserve frame_commit frame_next \
         linked_descriptor fork_capability abort_begin abort_end rewind_begin rewind_end state \
-        unwind_begin unwind_end memory_count memory64_count signature_mismatch legacy_dlopen native_start extra <<< "$inventory"
+        unwind_begin unwind_end memory_count memory64_count signature_mismatch native_start extra <<< "$inventory"
     [ -z "$extra" ] || return 0
     [ "$frame_reserve$frame_commit$frame_next" != 000 ] ||
         [ "$linked_descriptor" != 0 ] ||
@@ -1698,7 +1696,7 @@ wasm_has_missing_fork_instrumentation() {
     local inventory inventory_status=0
     local relocatable imports_fork frame_reserve frame_commit frame_next linked_descriptor fork_capability
     local abort_begin abort_end rewind_begin rewind_end state unwind_begin unwind_end
-    local memory_count memory64_count signature_mismatch legacy_dlopen native_start extra
+    local memory_count memory64_count signature_mismatch native_start extra
     wasm_is_binary "$path" || return 1
 
     if ! _wasm_fork_contract_inventory_decoder_available; then
@@ -1712,7 +1710,7 @@ wasm_has_missing_fork_instrumentation() {
     [ "$inventory_status" -eq 0 ] || return 0 # Decoder failure: unsafe.
     IFS=$'\t' read -r relocatable imports_fork frame_reserve frame_commit frame_next \
         linked_descriptor fork_capability abort_begin abort_end rewind_begin rewind_end state \
-        unwind_begin unwind_end memory_count memory64_count signature_mismatch legacy_dlopen native_start extra <<< "$inventory"
+        unwind_begin unwind_end memory_count memory64_count signature_mismatch native_start extra <<< "$inventory"
     [ -z "$extra" ] || return 0
     [ "$relocatable" = 1 ] && return 1
 
@@ -1729,7 +1727,7 @@ wasm_has_missing_fork_instrumentation() {
     descriptor_pointer_width="$(wasm_linked_frame_descriptor_pointer_width "$path")" || return 0
     [ "$exports" = 1111111 ] || return 0
     [ "$memory_count" = 1 ] && [ "$signature_mismatch" = 0 ] &&
-        [ "$legacy_dlopen" = 0 ] && [ "$native_start" = 0 ] || return 0
+        [ "$native_start" = 0 ] || return 0
     if [ "$descriptor_pointer_width" = 8 ]; then
         [ "$memory64_count" = 1 ] || return 0
     else
@@ -1764,7 +1762,7 @@ wasm_require_fork_instrumentation_if_needed() {
     local inventory inventory_status=0
     local relocatable imports_fork frame_reserve frame_commit frame_next linked_descriptor fork_capability
     local abort_begin abort_end rewind_begin rewind_end state unwind_begin unwind_end
-    local memory_count memory64_count signature_mismatch legacy_dlopen native_start extra
+    local memory_count memory64_count signature_mismatch native_start extra
     inventory="$(_wasm_fork_contract_inventory "$path")" || inventory_status=$?
     if [ "$inventory_status" -ne 0 ]; then
         echo "ERROR: unable to inspect fork instrumentation: $path" >&2
@@ -1773,7 +1771,7 @@ wasm_require_fork_instrumentation_if_needed() {
     fi
     IFS=$'\t' read -r relocatable imports_fork frame_reserve frame_commit frame_next \
         linked_descriptor fork_capability abort_begin abort_end rewind_begin rewind_end state \
-        unwind_begin unwind_end memory_count memory64_count signature_mismatch legacy_dlopen native_start extra <<< "$inventory"
+        unwind_begin unwind_end memory_count memory64_count signature_mismatch native_start extra <<< "$inventory"
     if [ -n "$extra" ]; then
         echo "ERROR: unable to inspect fork instrumentation: $path" >&2
         echo "       structural decoder returned an invalid fork-contract inventory." >&2
@@ -1878,9 +1876,6 @@ wasm_require_fork_instrumentation_if_needed() {
     local signature_error=""
     [ "$signature_mismatch" = 0 ] ||
         signature_error="$signature_mismatch ABI 43 fork import/export signatures do not match module memory"
-    local legacy_loader_error=""
-    [ "$legacy_dlopen" = 0 ] ||
-        legacy_loader_error="retains reentrant env.__wasm_dlopen instead of the staged loader lowering"
     local native_start_error=""
     [ "$native_start" = 0 ] ||
         native_start_error="retains a native Wasm start section instead of deferring initialization to wpk_fork_module_bootstrap"
@@ -1888,8 +1883,7 @@ wasm_require_fork_instrumentation_if_needed() {
     if [ ${#missing[@]} -eq 0 ] && [ ${#duplicates[@]} -eq 0 ] &&
         [ -z "$descriptor_error" ] && [ -z "$capability_error" ] &&
         [ -z "$memory_error" ] &&
-        [ -z "$signature_error" ] && [ -z "$legacy_loader_error" ] &&
-        [ -z "$native_start_error" ]; then
+        [ -z "$signature_error" ] && [ -z "$native_start_error" ]; then
         return 0
     fi
 
@@ -1900,7 +1894,6 @@ wasm_require_fork_instrumentation_if_needed() {
     [ -z "$capability_error" ] || printf '       capability: %s\n' "$capability_error" >&2
     [ -z "$memory_error" ] || printf '       memory: %s\n' "$memory_error" >&2
     [ -z "$signature_error" ] || printf '       signatures: %s\n' "$signature_error" >&2
-    [ -z "$legacy_loader_error" ] || printf '       loader: %s\n' "$legacy_loader_error" >&2
     [ -z "$native_start_error" ] || printf '       start: %s\n' "$native_start_error" >&2
     echo "       Fork-capable binaries must be processed with scripts/run-wasm-fork-instrument.sh from the current ABI." >&2
     return 1
@@ -1912,7 +1905,7 @@ wasm_require_no_fork_instrumentation() {
     local inventory inventory_status=0
     local relocatable imports_fork frame_reserve frame_commit frame_next linked_descriptor fork_capability
     local abort_begin abort_end rewind_begin rewind_end state unwind_begin unwind_end
-    local memory_count memory64_count signature_mismatch legacy_dlopen native_start extra
+    local memory_count memory64_count signature_mismatch native_start extra
     inventory="$(_wasm_fork_contract_inventory "$path")" || inventory_status=$?
     if [ "$inventory_status" -ne 0 ]; then
         echo "ERROR: unable to inspect fork instrumentation policy: $path" >&2
@@ -1920,7 +1913,7 @@ wasm_require_no_fork_instrumentation() {
     fi
     IFS=$'\t' read -r relocatable imports_fork frame_reserve frame_commit frame_next \
         linked_descriptor fork_capability abort_begin abort_end rewind_begin rewind_end state \
-        unwind_begin unwind_end memory_count memory64_count signature_mismatch legacy_dlopen native_start extra <<< "$inventory"
+        unwind_begin unwind_end memory_count memory64_count signature_mismatch native_start extra <<< "$inventory"
     if [ -n "$extra" ]; then
         echo "ERROR: unable to inspect fork instrumentation policy: $path" >&2
         return 1

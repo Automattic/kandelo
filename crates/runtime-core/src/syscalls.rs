@@ -8744,7 +8744,7 @@ pub fn procfs_fd_target_stat(
 /// The version that names a file's content among all this kernel has seen,
 /// for `F_KANDELO_FILE_VERSION` and the host. The host keeps one compiled
 /// module per version of a library
-/// (docs/program-extensions.md, side module mapping version 3).
+/// (docs/program-extensions.md, side module mapping).
 ///
 /// Versions are small numbers a program can guess, and the host maps the
 /// library of any version it is asked for. So only a file everyone may read

@@ -2032,9 +2032,6 @@ fn run_compiler_link(
             return Ok(0);
         }
         let facts = wasm_artifact::read_artifact_facts(module).map_err(|error| error.0)?;
-        if abi_contract.is_some() && wasm_artifact::program_extensions::uses_abi56_loader(&facts) {
-            return Err("link inputs request the old ABI-56 loader; rebuild them with the current Kandelo SDK".into());
-        }
         let failures = wasm_artifact::program_extensions::describe_failures(
             &facts,
             wasm_artifact::program_extensions::IMPLEMENTED,

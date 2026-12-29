@@ -140,26 +140,6 @@ impl FunctionTransform for Emitter<'_, '_> {
         let Some(fork) = &components.fork else {
             return components.activations.emit_helper(ordinal, limit);
         };
-        if ordinal < fork.loader.declarations().function_count() {
-            if ordinal == 0
-                && let Some(activation) = &fork.loader_activation
-            {
-                let (function, record) = activation.emit_driver(&fork.loader, limit)?;
-                if let Some(record) = record {
-                    let driver = fork
-                        .loader
-                        .driver
-                        .context("an on-demand loader activation has no driver")?;
-                    self.resume
-                        .as_mut()
-                        .context("on-demand loader driver emitted without a resume recorder")?
-                        .record(driver, record)?;
-                }
-                return Ok(function);
-            }
-            return fork.loader.emit_helper(ordinal, limit);
-        }
-        ordinal -= fork.loader.declarations().function_count();
         stage!(
             fork.constructors.declarations(),
             fork.constructors.emit_helper(ordinal, &fork.gc_plan, limit)
@@ -186,12 +166,6 @@ impl FunctionTransform for Emitter<'_, '_> {
             components.activations.declarations(),
             components.activations.emit_helper(ordinal, limit)
         );
-        if let Some(activation) = &fork.loader_activation {
-            stage!(
-                activation.declarations(),
-                activation.emit_helper(ordinal, limit)
-            );
-        }
         stage!(
             fork.abi_marker.declarations(),
             fork.abi_marker.emit_helper(ordinal, limit)

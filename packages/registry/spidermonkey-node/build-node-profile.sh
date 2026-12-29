@@ -71,7 +71,7 @@ export CXXFLAGS="${CXXFLAGS:-} -DUV_PLATFORM_KANDELO=1 -DV8_PLATFORM_KANDELO=1 -
 ICU_LINK_FLAGS=" -L$WASM_POSIX_DEP_NODE_ICU_DIR/lib -licui18n -licuuc -licudata"
 # Node's js_native_api.h, on __wasm__, declares every N-API function with
 # __import_module__("napi"), so an addon built against the stock headers
-# imports napi.* rather than env.*. kandelo.loader.v2 binds a side module's
+# imports napi.* rather than env.*. The loader binds a side module's
 # imports from a non-env module only from a module whose dynamic symbol
 # index declares that it provides it. Declare napi here, on the node
 # executable's link, which defines the N-API functions; without it, an

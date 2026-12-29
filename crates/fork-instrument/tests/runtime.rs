@@ -463,7 +463,7 @@ fn marks_dlopen_main_indirect_boundary_separately() {
     let wat = r#"
         (module
           (import "kernel" "kernel_fork" (func $fork (result i32)))
-          (import "env" "__wasm_dlsym" (func $dlsym (param i32 i32 i32) (result i32)))
+          (import "kandelo.loader.v3" "__kandelo_map_module_v3" (func $dlsym (param i32 i32 i32) (result i32)))
           (type $callback (func (result i32)))
           (table 1 funcref)
           (memory 1)

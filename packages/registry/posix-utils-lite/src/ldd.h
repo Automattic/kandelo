@@ -9,7 +9,7 @@
  * and searches as libc/glue/dlopen.c does. The two orders must agree.
  */
 
-/* The loader's own directories: LOADER3_LIBRARY_PATH in crates/program-abi. */
+/* The loader's own directories: LOADER_LIBRARY_PATH in crates/program-abi. */
 #define LDD_SYSTEM_PATH "/lib:/usr/local/lib:/usr/lib"
 
 struct ldd_module {

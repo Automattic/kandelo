@@ -46,29 +46,19 @@ pub(super) fn plan<'a>(
             .process_memory_binding(scan)?
             .is_some_and(|memory| memory.pointer == wasm_encoder::ValType::I32);
     let controls = helper_count(combined_source.is_some(), inputs.library, options.on_demand);
-    let loader_plan = LegacyLoaderPlan::reserve(scan, &mut inputs, controls, limits.loader)?;
-    for source in loader_plan.source_functions() {
-        ensure!(
-            reaching.control_reachable.contains(&source),
-            "native pipeline closure omits a legacy loader boundary"
-        );
-    }
     let boundary = reserve_boundary(scan, &mut inputs, &options)?;
     let root_imports = RootStateImports::append(scan, &mut inputs, limits.metadata_bytes)?;
     let table_imports = TableStateImports::append(scan, &mut inputs, limits.metadata_bytes)?;
-    let first_constructors = controls
-        .checked_add(loader_plan.helper_count())
-        .context("native pipeline loader count overflow")?;
     let constructors = GcConstructorPlan::reserve(
         scan,
         &gc_plan,
         &mut inputs,
-        first_constructors,
+        controls,
         limits.constructors,
     )?;
     let exception_imports =
         NativeExceptionImports::append(scan, &mut inputs, limits.metadata_bytes)?;
-    let first_gc = first_constructors
+    let first_gc = controls
         .checked_add(constructors.helper_count())
         .context("native pipeline constructor count overflow")?;
     let gc = GcCodecPlan::reserve(scan, &gc_plan, &mut inputs, first_gc, limits.gc_codec)?;
@@ -96,7 +86,6 @@ pub(super) fn plan<'a>(
         runtime.local_declarations().clone(),
         limits.metadata_bytes,
     )?;
-    let loader = loader_plan.freeze(scan, &imports, &mut module)?;
     let constructors = constructors.freeze(&imports)?;
     let gc = gc.freeze(
         scan,
@@ -108,7 +97,6 @@ pub(super) fn plan<'a>(
     let mut cursor = Cursor::new(scan, &imports);
     for declarations in [
         runtime.function_declarations(),
-        loader.declarations(),
         constructors.declarations(),
         gc.declarations(),
     ] {
@@ -184,23 +172,6 @@ pub(super) fn plan<'a>(
     )?;
     cursor.advance(activations.declarations())?;
     super::continuations::fill_resume_table(&runtime, &activations, &mut module)?;
-    let environment = runtime.frame_environment(scan, limits.metadata_bytes)?;
-    let loader_activation = loader.plan_activation(
-        &runtime,
-        environment,
-        LoaderActivationOptions {
-            function_ordinal: u32::try_from(activations.entries().count())?,
-            first_type: cursor.ty,
-            first_function: cursor.function,
-            table_guard: Some(state.tables.reconcile),
-            shared_codecs: options.shared_codecs,
-            on_demand: options.on_demand,
-        },
-        limits.activations.continuation,
-    )?;
-    if let Some(activation) = &loader_activation {
-        cursor.advance(activation.declarations())?;
-    }
     let abi_marker = AbiMarker::plan(
         scan,
         options.side_module,
@@ -231,9 +202,6 @@ pub(super) fn plan<'a>(
         &mut runtime,
         &state.bootstrap,
         &activations,
-        loader_activation
-            .as_ref()
-            .map(|activation| activation.entry),
         &mut module,
         &mut cursor,
         limits,
@@ -241,16 +209,12 @@ pub(super) fn plan<'a>(
     )?;
     let mut parts = vec![
         runtime.function_declarations(),
-        loader.declarations(),
         constructors.declarations(),
         gc.declarations(),
         exception.declarations(),
     ];
     parts.extend(state.declarations());
     parts.push(activations.declarations());
-    if let Some(activation) = &loader_activation {
-        parts.push(activation.declarations());
-    }
     parts.push(abi_marker.declarations());
     parts.push(entries.declarations());
     parts.push(sinks.declarations());
@@ -261,8 +225,6 @@ pub(super) fn plan<'a>(
         activations,
         nullary_type: None,
         fork: Some(ForkComponents {
-            loader,
-            loader_activation,
             entries,
             abi_marker,
             sinks,

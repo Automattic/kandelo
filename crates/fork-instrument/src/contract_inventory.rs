@@ -103,7 +103,6 @@ pub struct ForkContractInventory {
     pub memory_count: usize,
     pub memory64_count: usize,
     pub signature_mismatch: usize,
-    pub legacy_dlopen: usize,
     pub native_start: usize,
 }
 
@@ -111,7 +110,7 @@ impl fmt::Display for ForkContractInventory {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+            "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.relocatable,
             self.imports_fork_entry,
             self.frame_reserve,
@@ -129,7 +128,6 @@ impl fmt::Display for ForkContractInventory {
             self.memory_count,
             self.memory64_count,
             self.signature_mismatch,
-            self.legacy_dlopen,
             self.native_start,
         )
     }
@@ -245,9 +243,6 @@ pub fn fork_contract_inventory(bytes: &[u8]) -> Result<ForkContractInventory> {
                             }
                             if import.module == "env" && import.name == "fork" {
                                 inventory.imports_side_fork += 1;
-                            }
-                            if import.module == "env" && import.name == "__wasm_dlopen" {
-                                inventory.legacy_dlopen += 1;
                             }
                             if import.module == WPK_FORK_FRAME_IMPORT_MODULE {
                                 let expected = match import.name {

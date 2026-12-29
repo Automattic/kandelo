@@ -30,7 +30,7 @@
 //!   its dynamic symbol index (`missing_exports`).
 //!
 //! Which imports a program provides is the loader's binding rule,
-//! `loader_v2::program_binding` (crates/program-abi), which the host's
+//! `loader_v3::program_binding` (crates/program-abi), which the host's
 //! INSPECT reads too: `env` functions except the activation's (`env.fork`
 //! and `__wpk_fork_*` of an instrumented module), every `GOT.func`, every
 //! `GOT.mem` except the module's own `__dso_handle`, and every function
@@ -38,9 +38,9 @@
 //! symbols only; libc checks at `dlopen` that the provider of a `napi`
 //! row declares `napi` in its index. `env` globals,
 //! tables, tags and memory are the loader's own (`__memory_base`,
-//! `__stack_pointer`, ...), and a symbol the module exports itself resolves
-//! to the module. The SDK's shadow-stack guard imports
-//! (`loader_v2::PROGRAM_EXPORTS`) are no binding rows (the loader takes
+//! `__stack_pointer`, ...), and a symbol that the module's own symbol index
+//! (or an export) names resolves to the module. The SDK's shadow-stack guard imports
+//! (`loader_v3::PROGRAM_EXPORTS`) are no binding rows (the loader takes
 //! them from the program's exports), but the program must still export
 //! them, so they are on the list too. WHY one rule: this list once kept `GOT.mem __dso_handle`,
 //! which every C++ side module imports and the loader never binds, so the
@@ -51,14 +51,18 @@
 //! refers to libgbm and libwayland-egl this way, which only programs that
 //! open such windows link.
 use std::collections::BTreeSet;
-use wasm_posix_shared::program_extensions::loader_v2;
+use wasm_posix_shared::program_extensions::loader_v3;
 use std::path::Path;
 use wasmparser::{Dylink0Subsection, KnownCustom, Parser, Payload, SymbolFlags, TypeRef};
+
+/// The section in which a side module lists the symbols it defines (sdk/lld).
+/// The linker writes no Wasm exports for them.
+const SYMBOL_INDEX: &str = "kandelo.dynsym.v1";
 
 /// What a program must export for `bytes` (a side module) to load.
 pub(crate) fn program_symbols(bytes: &[u8]) -> Result<Vec<String>, String> {
     let mut needed = BTreeSet::new();
-    let mut exported = BTreeSet::new();
+    let mut own = BTreeSet::new();
     let mut weak = BTreeSet::new();
     let mut side_module = false;
     for payload in Parser::new(0).parse_all(bytes) {
@@ -76,13 +80,17 @@ pub(crate) fn program_symbols(bytes: &[u8]) -> Result<Vec<String>, String> {
                     }
                 }
             }
+            Payload::CustomSection(section) if section.name() == SYMBOL_INDEX => {
+                let names = dynamic_symbol_index_names(section.data())?;
+                own.extend(names.ok_or("its kandelo.dynsym.v1 section is no symbol index")?);
+            }
             Payload::ImportSection(section) => {
                 for import in section.into_imports() {
                     let import = import.map_err(|error| error.to_string())?;
                     let function = matches!(import.ty, TypeRef::Func(_) | TypeRef::FuncExact(_));
                     let global = matches!(import.ty, TypeRef::Global(_));
-                    if loader_v2::program_binding(import.module, import.name, function, global).is_some()
-                        || (import.module == "env" && loader_v2::PROGRAM_EXPORTS.contains(&import.name))
+                    if loader_v3::program_binding(import.module, import.name, function, global).is_some()
+                        || (import.module == "env" && loader_v3::PROGRAM_EXPORTS.contains(&import.name))
                     {
                         needed.insert(import.name.to_string());
                     }
@@ -90,7 +98,7 @@ pub(crate) fn program_symbols(bytes: &[u8]) -> Result<Vec<String>, String> {
             }
             Payload::ExportSection(section) => {
                 for export in section {
-                    exported.insert(export.map_err(|error| error.to_string())?.name.to_string());
+                    own.insert(export.map_err(|error| error.to_string())?.name.to_string());
                 }
             }
             _ => {}
@@ -99,7 +107,7 @@ pub(crate) fn program_symbols(bytes: &[u8]) -> Result<Vec<String>, String> {
     if !side_module {
         return Err("not a side module (no dylink.0 section)".into());
     }
-    Ok(needed.into_iter().filter(|symbol| !exported.contains(symbol) && !weak.contains(symbol)).collect())
+    Ok(needed.into_iter().filter(|symbol| !own.contains(symbol) && !weak.contains(symbol)).collect())
 }
 
 /// The list file's text: one symbol per line, in byte order.
@@ -149,14 +157,14 @@ pub(crate) fn missing_exports(program: &[u8], needed: &BTreeSet<String>) -> Resu
     Ok(needed.difference(&provided).cloned().collect())
 }
 
-/// The names in the executable dynamic symbol index that wasm-ld writes
-/// as its own `kandelo_dynsym` data segment (sdk/lld; read by
-/// libc/glue/dynsym.c), or `None` for any other segment. The segment
-/// begins with an index magic (`loader_v2::INDEX_MAGIC_V1` or `_V2`) and a
+/// The names in the dynamic symbol index that wasm-ld writes (sdk/lld; read
+/// by libc/glue/dynsym.c), or `None` for any other bytes. A program has it as
+/// its own `kandelo_dynsym` data segment, a side module as a section. It
+/// begins with an index magic (`loader_v3::INDEX_MAGIC_V1` or `_V2`) and a
 /// size equal to its length. A `KDS2` index's provided import module list
 /// is checked as libc checks it, though the list file names symbols only.
 fn dynamic_symbol_index_names(segment: &[u8]) -> Result<Option<Vec<String>>, String> {
-    use loader_v2::{
+    use loader_v3::{
         INDEX_HEADER_BYTES, INDEX_MAGIC_V1, INDEX_MAGIC_V2, INDEX_PROVIDED_MODULES_OFFSET,
         INDEX_ROW_BYTES,
     };
@@ -190,7 +198,7 @@ fn dynamic_symbol_index_names(segment: &[u8]) -> Result<Option<Vec<String>>, Str
         let mut next = modules + 4;
         for _ in 0..module_count {
             let (module, after) = string_at(next)?;
-            if !loader_v2::is_provided_module(&module) {
+            if !loader_v3::is_provided_module(&module) {
                 return Err(invalid());
             }
             next = after;
@@ -204,23 +212,16 @@ fn dynamic_symbol_index_names(segment: &[u8]) -> Result<Option<Vec<String>>, Str
 
 /// Whether `program` can load side modules: it imports the dynamic loader
 /// the SDK links into a program that calls `dlopen` (libc/glue/dlopen.c).
-/// Current SDK links import the process-owned loader's mapping transport
-/// (`kandelo.loader.v2`, or `kandelo.loader.v1` before table-bound
-/// executable symbols; `PROCESS_LOADER_IMPORTS`); an ABI 56 program built
-/// before it imports the
-/// host loader's `env.__wasm_dlopen*` functions. WHY both: the check must
-/// not go quiet when the loader's import changes. It did once: written
-/// against `env.__wasm_dlopen` alone, it passed every program after the
-/// process-owned loader replaced that import (slice 7 round 8).
+/// WHY by the ABI crate's name for that import: the check must not go quiet
+/// when the loader's import changes. It did once: written against an earlier
+/// import, it passed every program after another one replaced it.
 pub(crate) fn loads_side_modules(program: &[u8]) -> Result<bool, String> {
-    use wasm_posix_shared::program_extensions::{is_process_loader_import, ABI56_LOADER_IMPORTS};
+    use wasm_posix_shared::program_extensions::is_process_loader_import;
     for payload in Parser::new(0).parse_all(program) {
         if let Payload::ImportSection(section) = payload.map_err(|error| error.to_string())? {
             for import in section.into_imports() {
                 let import = import.map_err(|error| error.to_string())?;
-                if is_process_loader_import(import.module, import.name)
-                    || (import.module == "env" && ABI56_LOADER_IMPORTS.contains(&import.name))
-                {
+                if is_process_loader_import(import.module, import.name) {
                     return Ok(true);
                 }
             }
@@ -300,6 +301,27 @@ mod tests {
         assert!(program_symbols(&program).unwrap_err().contains("not a side module"));
     }
 
+    /// A C++ plugin takes the address of its own virtual functions through
+    /// `GOT.func`. Only its symbol index says that it defines them.
+    #[test]
+    fn a_side_module_provides_what_its_symbol_index_names() {
+        // The header (magic, size, one row, no modules), the row (where its
+        // name is, kind, value, flags) and the name.
+        let index: Vec<u8> = [loader_v3::INDEX_MAGIC_V1, 39, 1, 0, 32, 1, 0, 0]
+            .iter().flat_map(|word: &u32| word.to_le_bytes()).chain(*b"method\0").collect();
+        assert_eq!(index.len(), 39);
+        let text: String = index.iter().map(|byte| format!("\\{byte:02x}")).collect();
+        let module = |index: &str| wat::parse_str(format!(
+            r#"(module
+                (@custom "dylink.0" "")
+                (import "GOT.func" "method" (global (mut i32)))
+                (import "GOT.func" "free" (global (mut i32)))
+                (@custom "kandelo.dynsym.v1" "{index}"))"#,
+        )).unwrap();
+        assert_eq!(program_symbols(&module(&text)).unwrap(), ["free"]);
+        assert!(program_symbols(&module("KDS1")).is_err());
+    }
+
     #[test]
     fn a_weak_import_is_not_required() {
         // WASM_DYLINK_IMPORT_INFO (4): `env.gbm_hook` with binding=weak and
@@ -332,7 +354,7 @@ mod tests {
         let needed: BTreeSet<String> = program_symbols(&side_module).unwrap().into_iter().collect();
         assert_eq!(needed, BTreeSet::from(["__cxa_atexit".to_string()]));
         let program = wat::parse_str(
-            r#"(module (import "kandelo.loader.v1" "__kandelo_map_module_v1" (func))
+            r#"(module (import "kandelo.loader.v3" "__kandelo_map_module_v3" (func))
                 (func $f) (export "__cxa_atexit" (func $f)))"#,
         )
         .unwrap();
@@ -345,7 +367,7 @@ mod tests {
     /// included) from the program.
     #[test]
     fn the_binding_rule_is_the_loaders() {
-        use loader_v2::{program_binding, BIND_DATA, BIND_DIRECT, BIND_FUNCTION_POINTER};
+        use loader_v3::{program_binding, BIND_DATA, BIND_DIRECT, BIND_FUNCTION_POINTER};
         assert_eq!(program_binding("env", "fork", true, false), None);
         assert_eq!(program_binding("env", "__wpk_fork_frame_commit", true, false), None);
         assert_eq!(program_binding("env", "__wpk_other", true, false), Some(BIND_DIRECT));
@@ -356,7 +378,7 @@ mod tests {
         // A function from a provided import module (N-API's `napi`) binds
         // too; the host's own `kandelo.` extensions never do.
         assert_eq!(program_binding("napi", "napi_create_function", true, false), Some(BIND_DIRECT));
-        assert_eq!(program_binding("kandelo.loader.v2", "__kandelo_map_module_v2", true, false), None);
+        assert_eq!(program_binding("kandelo.loader.v3", "__kandelo_map_module_v3", true, false), None);
         assert_eq!(program_binding("env", "__kandelo_stack_overflow", true, false), None);
     }
 
@@ -397,9 +419,9 @@ mod tests {
             }
         }
         added.sort();
-        assert_eq!(added, loader_v2::PROGRAM_EXPORTS);
+        assert_eq!(added, loader_v3::PROGRAM_EXPORTS);
         let mut expected: Vec<String> =
-            loader_v2::PROGRAM_EXPORTS.iter().map(|name| name.to_string()).collect();
+            loader_v3::PROGRAM_EXPORTS.iter().map(|name| name.to_string()).collect();
         expected.push("puts".into());
         expected.sort();
         assert_eq!(program_symbols(&guarded).unwrap(), expected);
@@ -418,7 +440,7 @@ mod tests {
     #[test]
     fn a_program_is_checked_against_its_exports_only_when_it_can_load() {
         let program = wat::parse_str(
-            r#"(module (import "env" "__wasm_dlopen" (func)) (func $f) (export "calloc" (func $f)))"#,
+            r#"(module (import "kandelo.loader.v3" "__kandelo_map_module_v3" (func)) (func $f) (export "calloc" (func $f)))"#,
         )
         .unwrap();
         assert!(loads_side_modules(&program).unwrap());
@@ -434,7 +456,7 @@ mod tests {
         // KDS1, size 62, two rows: "calloc" (function slot 1) and
         // "stderr" (data address 64).
         let program = wat::parse_str(
-            r#"(module (import "kandelo.loader.v1" "__kandelo_map_module_v1" (func))
+            r#"(module (import "kandelo.loader.v3" "__kandelo_map_module_v3" (func))
                 (memory 1)
                 (data (i32.const 0) "KDS1" "\3e\00\00\00" "\02\00\00\00" "\00\00\00\00"
                     "\30\00\00\00" "\01\00\00\00" "\01\00\00\00\00\00\00\00"
@@ -453,7 +475,7 @@ mod tests {
     fn missing_lists_what_no_export_or_row_provides_for_any_module() {
         // KDS1, size 62, rows "calloc" (function) and "stderr" (data).
         let program = wat::parse_str(
-            r#"(module (import "kandelo.loader.v2" "__kandelo_map_module_v2" (func))
+            r#"(module (import "kandelo.loader.v3" "__kandelo_map_module_v3" (func))
                 (memory 1)
                 (func (export "udev_new"))
                 (data (i32.const 0) "KDS1" "\3e\00\00\00" "\02\00\00\00" "\00\00\00\00"
@@ -485,7 +507,7 @@ mod tests {
         // The index is 57 bytes; `list` is the header's fourth word.
         let index = |magic: &str, list: &str, module: &str| {
             format!(
-                r#"(module (import "kandelo.loader.v2" "__kandelo_map_module_v2" (func))
+                r#"(module (import "kandelo.loader.v3" "__kandelo_map_module_v3" (func))
                     (memory 1)
                     (data (i32.const 0) "{magic}" "\39\00\00\00" "\01\00\00\00" "{list}"
                         "\20\00\00\00" "\01\00\00\00" "\03\00\00\00\00\00\00\00"
@@ -529,8 +551,7 @@ mod tests {
     #[test]
     fn a_program_with_the_process_owned_loader_can_load() {
         for (module, name) in [
-            ("kandelo.loader.v1", "__kandelo_map_module_v1"),
-            ("kandelo.loader.v2", "__kandelo_map_module_v2"),
+            ("kandelo.loader.v3", "__kandelo_map_module_v3"),
         ] {
             let program = wat::parse_str(format!(r#"(module (import "{module}" "{name}" (func)))"#)).unwrap();
             assert!(loads_side_modules(&program).unwrap(), "{module}");

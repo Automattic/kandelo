@@ -42,7 +42,7 @@ fn dylink() -> Vec<u8> {
 }
 
 fn facts(module: &[u8]) -> Value {
-    serde_json::from_str(&read(module, 3).unwrap().facts).unwrap()
+    serde_json::from_str(&read(module).unwrap().facts).unwrap()
 }
 
 #[test]
@@ -69,28 +69,25 @@ fn a_library_says_where_it_goes_and_what_it_needs() {
 }
 
 #[test]
-fn libc_gets_a_record_with_rows_of_its_loader_version() {
+fn libc_gets_a_record_with_a_row_for_each_import() {
     let module = library(&[2, 9, 1, 7, b'l', b'i', b'b', b'a', b'.', b's', b'o'], &format!(
         r#"(import "napi" "x" (func)) (import "env" "y" (func)) {INDEX}"#));
     let word = |value: u32| value.to_le_bytes().to_vec();
     let text = |text: &str| [word(text.len() as u32 + 1), text.as_bytes().to_vec(), vec![0]].concat();
-    let new = [
+    let record = [
         word(2), word(9), word(1), text("liba.so"),
         word(1), text("napi"), text("x"), word(1), text("env"), text("y"), b"KDS1index".to_vec(),
     ].concat();
-    assert_eq!(read(&module[..], 3).unwrap().record, Ok(new));
-    // Version 1 binds only `env`, and does not name it.
-    let old = [word(1), word(9), word(1), text("liba.so"), word(1), text("y"), b"KDS1index".to_vec()].concat();
-    assert_eq!(read(&module[..], 1).unwrap().record, Ok(old));
+    assert_eq!(read(&module[..]).unwrap().record, Ok(record));
 }
 
 #[test]
 fn a_file_that_no_loader_can_map_is_refused() {
-    assert_eq!(read(&library(&[], "")[..], 3).unwrap().record, Err(Refusal::NotExecutable));
-    assert_eq!(read(&library(&[], &format!("{INDEX}{INDEX}"))[..], 3).unwrap().record, Err(Refusal::Invalid));
+    assert_eq!(read(&library(&[], "")[..]).unwrap().record, Err(Refusal::NotExecutable));
+    assert_eq!(read(&library(&[], &format!("{INDEX}{INDEX}"))[..]).unwrap().record, Err(Refusal::Invalid));
     let program = wat::parse_str("(module)").unwrap();
-    assert_eq!(read(&program[..], 3).unwrap_err().0, "not a shared library (no dylink.0 section)");
-    assert!(read(&b"\x7fELF"[..], 3).is_err());
+    assert_eq!(read(&program[..]).unwrap_err().0, "not a shared library (no dylink.0 section)");
+    assert!(read(&b"\x7fELF"[..]).is_err());
 }
 
 /// Apply the edits as the host does.
@@ -154,13 +151,13 @@ fn built_libraries_answer_the_same() {
     }
     for path in found {
         let bytes = std::fs::read(&path).unwrap();
-        let Ok(library) = read(&bytes[..], 3) else { continue };
+        let Ok(library) = read(&bytes[..]) else { continue };
         let name = path.display();
         let library: Value = serde_json::from_str(&library.facts).unwrap();
         let whole = wasm_artifact::read_artifact_facts(&bytes).unwrap();
         assert_eq!(library["refusals"], json!(refusals(&whole, wasm_artifact::read_abi_version(&bytes))), "{name}");
         let program: Value = serde_json::from_str(&wasm_artifact::host_facts::judge(&bytes, None)).unwrap();
-        for key in ["ptrWidth", "abi", "grouped", "canFork", "loader", "suspendsContinuations", "resumesOnDemand",
+        for key in ["ptrWidth", "abi", "grouped", "canFork", "loadsLibraries", "suspendsContinuations", "resumesOnDemand",
             "imports", "signatures", "functions"] {
             assert_eq!(library["program"][key], program[key], "{name}: {key}");
         }
@@ -209,7 +206,7 @@ fn memory_to_read_built_libraries() {
         let before = NOW.load(Relaxed);
         PEAK.store(before, Relaxed);
         let start = std::time::Instant::now();
-        if let Ok(library) = read(&bytes[..], 3) {
+        if let Ok(library) = read(&bytes[..]) {
             println!("{:>10} bytes: facts {:>8}, record {:>8}, peak {:>9}, {:?} {}", bytes.len(), library.facts.len(),
                 library.record.map_or(0, |record| record.len()), PEAK.load(Relaxed) - before, start.elapsed(),
                 path.file_name().unwrap().to_string_lossy());

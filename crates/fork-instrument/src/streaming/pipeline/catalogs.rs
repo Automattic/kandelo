@@ -13,7 +13,6 @@ impl Catalogs {
         runtime: &mut NativeRuntime,
         bootstrap: &FrozenModuleBootstrap,
         activations: &NativeActivations<'_>,
-        generated: Option<NativeActivationEntry>,
         module: &mut ModuleDeclarationBuilder<'_, '_>,
         cursor: &mut Cursor,
         limits: PipelineLimits,
@@ -30,9 +29,8 @@ impl Catalogs {
         )?;
         cursor.advance(roots.declarations())?;
         // WHY no catalogs on demand: the host resumes an on-demand program's
-        // frames through generated code and never reads replay thunks, the
-        // staged loader's driver's included. It looks functions up through
-        // code (`export_lookup`).
+        // frames through generated code and never reads replay thunks. It looks
+        // functions up through code (`export_lookup`).
         let resume = if on_demand {
             None
         } else {
@@ -46,7 +44,6 @@ impl Catalogs {
             let entries = activations
                 .entries()
                 .map(|(_, entry)| entry.resume.map(|resume| (entry.ordinal, resume)))
-                .chain(generated.map(|entry| entry.resume.map(|resume| (entry.ordinal, resume))))
                 .collect::<Option<Vec<_>>>()
                 .context("a replay activation has no resume thunk")?;
             Some(NativeResumeCatalog::declare(

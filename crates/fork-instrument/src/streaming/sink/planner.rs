@@ -86,7 +86,7 @@ pub fn plan_sinks(
         .functions
         .iter()
         .filter_map(|f| f.import.as_ref())
-        .any(|(_, name)| matches!(name.as_str(), "__wasm_dlopen" | "__wasm_longjmp"))
+        .any(|(_, name)| name == "__wasm_longjmp")
     {
         return Ok(None);
     }

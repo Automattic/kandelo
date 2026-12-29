@@ -27,7 +27,6 @@ import { createLibraryImage, type LibraryImage } from "../program/library-image"
 import { releaseBytes } from "../shared/program-bytes";
 import { sharedMemoryProgramPath } from "../program/shared-memory-program";
 import { answerLibraryRead, decodeLibraryFacts } from "../program/library-facts";
-import type { LoaderVersion } from "../program/program-extensions";
 import { programFacts, type LibraryRead } from "../program/program-facts";
 import { WasmModuleCache } from "./wasm-module-cache";
 import type { WorkerToHostMessage } from "../program/worker-protocol";
@@ -115,8 +114,8 @@ export class SharedLibraries {
 
   constructor(
     private readonly files: LibraryFiles,
-    /** What the reader says of a library to a loader of this version. */
-    private readonly reader: (library: Uint8Array, loader: LoaderVersion) => LibraryRead,
+    /** What the reader says of a library. */
+    private readonly reader: (library: Uint8Array) => LibraryRead,
     /** [RUNTIME-WORKAROUND: JSC-TERMINATE-WASM-LOOP] What to compile in place
      * of a library, as in the module cache (`WasmModuleCacheOptions`). */
     private readonly rewrite?: (library: ArrayBuffer, ptrWidth: 4 | 8) => Promise<ArrayBuffer | undefined>,
@@ -127,7 +126,7 @@ export class SharedLibraries {
   async prepare(
     program: WebAssembly.Module, grouped: boolean, find: () => Promise<readonly LinkedLibrary[]>,
   ): Promise<void> {
-    if (programFacts(program).loader !== 3) return;
+    if (!programFacts(program).loadsLibraries) return;
     const images: LibraryImage[] = [];
     this.#prepared.set(program, images);
     const asked = new Set<string>();
@@ -162,7 +161,7 @@ export class SharedLibraries {
       const present = images.get(read);
       if (present) return present;
       const code = grouped ? await this.#translation(bytes) : bytes;
-      const described = this.reader(code, 3);
+      const described = this.reader(code);
       this.#compiles += 1;
       const [module, digest] = await Promise.all([
         grouped ? WebAssembly.compile(code) : this.#compile(code, decodeLibraryFacts(described.facts).ptrWidth),
@@ -221,7 +220,7 @@ export class SharedLibraries {
    * it will load is not known yet, so it gets all of them.
    */
   forProgram(program: WebAssembly.Module, grouped = false): readonly LibraryImage[] {
-    if (programFacts(program).loader !== 3) return [];
+    if (!programFacts(program).loadsLibraries) return [];
     return (grouped ? this.#grouped : this.#ordinary).all();
   }
 

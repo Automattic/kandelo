@@ -31,6 +31,7 @@ import {
 } from "../src/generated/abi";
 import { ForkAnyrefTransitTable } from "../src/program/fork-anyref-transit";
 import { DECLARATION_IMPORTS } from "../src/program/program-extensions";
+import { registerDecodedWasmModuleReflection } from "../src/program/wasm-module-reflection";
 import { continuationLibraryImports } from "../src/program/continuation-library";
 import {
   CONTINUATION_LIBRARY_MODULE,
@@ -62,7 +63,13 @@ function hasCompiler(compiler = "wasm32posix-cc"): boolean {
   }
 }
 
-/** Build a shared Wasm library from C source. */
+/**
+ * Build a shared Wasm library from C source, with a Wasm export for each symbol.
+ *
+ * WHY it runs the linker itself: the SDK's libraries name their symbols only in
+ * the index that libc reads, and these tests call the host's own loader, which
+ * looks them up among the exports.
+ */
 function buildSharedLib(
   source: string,
   name: string,
@@ -71,11 +78,17 @@ function buildSharedLib(
   const dir = join(tmpdir(), "wasm-dylink-test");
   mkdirSync(dir, { recursive: true });
   const srcPath = join(dir, `${name}.c`);
+  const objectPath = join(dir, `${name}.o`);
   const soPath = join(dir, `${name}.so`);
   writeFileSync(srcPath, source);
-  execFileSync(compiler,
-    ["-shared", "-fPIC", "-O2", srcPath, "-o", soPath],
-    { stdio: "pipe" });
+  execFileSync(compiler, ["-c", "-fPIC", "-O2", srcPath, "-o", objectPath], { stdio: "pipe" });
+  execFileSync(join(process.env.LLVM_BIN ?? "", "wasm-ld"), [
+    "-m", compiler.startsWith("wasm64") ? "wasm64" : "wasm32",
+    "--experimental-pic", "--shared", "--shared-memory", "--extra-features=atomics,bulk-memory",
+    "--unresolved-symbols=import-dynamic", "--export-dynamic",
+    ...["__wasm_init_tls", "__tls_base", "__tls_size", "__tls_align"].map((name) => `--export-if-defined=${name}`),
+    objectPath, "-o", soPath,
+  ], { stdio: "pipe" });
   return new Uint8Array(readFileSync(soPath));
 }
 
@@ -541,7 +554,7 @@ describe.skipIf(!hasCompiler())("dylink.0 parser", () => {
     );
     const { metadata } = readLibrary(wasmBytes);
     expect(metadata.memorySize).toBe(0); // No static data
-    expect(metadata.tableSize).toBe(2);  // The exported add, and the constructors that libc runs
+    expect(metadata.tableSize).toBe(0); // No function has a slot without the SDK's symbol index
     expect(metadata.neededDynlibs).toEqual([]);
   });
 
@@ -1565,14 +1578,6 @@ describe("side-module fork contract", () => {
     `, "side-fork-without-fork-process");
     const testOwner = createTestForkActivationOwner();
     const options = createSideForkLoadOptions();
-    options.forkActivationOwner = { ...testOwner.owner, role: LIBRARY_ROLES.noForkStandIn };
-
-    // A program linked before libc had the stand-in.
-    expect(() => loadSharedLibrarySync("libfork-no-fork.so", wasmBytes, options))
-      .toThrow(/this program cannot fork, so it cannot load a library that imports env\.fork/);
-    expect(testOwner.prepares).toEqual([]);
-    expect(options.loadedLibraries.size).toBe(0);
-
     options.forkActivationOwner = { ...testOwner.owner, role: LIBRARY_ROLES.nonForking };
     options.globalSymbols.set(LOADER_FORK_STAND_IN, () => -1);
     const loaded = loadSharedLibrarySync("libfork-no-fork.so", wasmBytes, options);
@@ -2793,55 +2798,6 @@ describe("dylink replay layout and rollback", () => {
     });
     expect(replayed.tableBase).toBe(3);
     expect(child.table.length).toBe(options.table.length);
-  });
-});
-
-describe.skipIf(!hasCompiler())("borrowed wasm-ld replay", () => {
-  it("reconstructs passive-data state in shared Memory without writes", () => {
-    const wasmBytes = buildSharedLib(
-      `
-      static int counter = 41;
-      int get_counter(void) { return counter; }
-      void inc_counter(void) { counter++; }
-      `,
-      "borrowed-standard-side",
-    );
-    const parentOptions = createSideForkLoadOptions();
-    const parent = new DynamicLinker(parentOptions);
-    expect(parent.dlopenSync("libborrowed-standard-side.so", wasmBytes)).toBe(2);
-    const parentLibrary = parentOptions.loadedLibraries.get(
-      "libborrowed-standard-side.so",
-    )!;
-    (parentLibrary.exports.inc_counter as () => void)();
-    expect((parentLibrary.exports.get_counter as () => number)()).toBe(42);
-    const archived = parent.forkState();
-    const savedData = new Uint8Array(
-      parentOptions.memory.buffer,
-      parentLibrary.memoryBase,
-      parentLibrary.metadata.memorySize,
-    ).slice();
-
-    const childOptions = createSideForkLoadOptions();
-    childOptions.memory = parentOptions.memory;
-    childOptions.allocateMemory = () => {
-      throw new Error("borrowed side replay must not allocate process memory");
-    };
-    childOptions.deallocateMemory = () => {
-      throw new Error("borrowed side replay must not release process memory");
-    };
-    const child = new DynamicLinker(childOptions);
-    child.reconcileForkModules(archived, { memoryOwnership: "borrowed" });
-    const childLibrary = childOptions.loadedLibraries.get(
-      "libborrowed-standard-side.so",
-    )!;
-
-    expect((childLibrary.exports.get_counter as () => number)()).toBe(42);
-    expect(new Uint8Array(
-      parentOptions.memory.buffer,
-      parentLibrary.memoryBase,
-      parentLibrary.metadata.memorySize,
-    )).toEqual(savedData);
-    expect((parentLibrary.exports.get_counter as () => number)()).toBe(42);
   });
 });
 

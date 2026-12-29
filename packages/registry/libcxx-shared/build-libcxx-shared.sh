@@ -21,7 +21,7 @@ xargs wasm32posix-ar d libc++abi.a < both
 
 # With the C driver, which adds no C++ runtime of its own. libc++abi hides
 # __gxx_personality_wasm0(), which the unwinder object in each C++ library calls.
-wasm32posix-cc -shared -O2 -o libc++.so -Wl,-soname,libc++.so.1 -Wl,--kandelo-table-bound-dynsym \
+wasm32posix-cc -shared -O2 -o libc++.so -Wl,-soname,libc++.so.1 \
     -Wl,--export=__gxx_personality_wasm0 \
     -Wl,--whole-archive "$LIBCXX_DIR/lib/libc++-pic.a" libc++abi.a -Wl,--no-whole-archive
 

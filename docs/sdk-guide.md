@@ -397,11 +397,8 @@ table imports, pointer globals, and GOT entries are width-specific.
 `dlopen`, `dlsym`, `dlclose` and `dlerror` come from libc, with or without
 `-ldl`. The SDK requires its matching wasm-ld to link programs that use
 the loader and to build side modules. Rebuild both sides when moving to
-this SDK. New executables import loader version 3
-([side module mapping](program-extensions.md#side-module-mapping-version-3)).
-Already-built executables that import loader version 1 or 2, or the ABI-56 loader
-imports, can still run with their existing side modules. Go's internal linker
-requires external link mode when a build requests dynamic loading.
+this SDK ([side module mapping](program-extensions.md#side-module-mapping)).
+Go's internal linker requires external link mode when a build requests dynamic loading.
 
 A program running in a memory group (a grouped program, such as ScummVM on
 its kgpu display computer) loads a side module only through its translated
@@ -449,11 +446,9 @@ ln -s libgreet.so.1.0 libgreet.so.1 && ln -s libgreet.so.1 libgreet.so
 
 `-fkandelo-shared-libraries` in `CC` compiles with `-fPIC` and makes the
 library faster to load, which suits a large one. Its own definitions bind
-inside it, as `-Bsymbolic` does on Linux and the BSDs, and its functions are
-listed only in its symbol index, not as Wasm exports too. Don't use it for a
+inside it, as `-Bsymbolic` does on Linux and the BSDs. Don't use it for a
 library that links its own copy of the C++ runtime: the program could not catch
-the library's exceptions. Programs that import loader version 1 or 2 cannot
-load a library built this way.
+the library's exceptions.
 
 Programs then link against it without other options:
 
@@ -1333,7 +1328,7 @@ cannot push a signal frame. Each pthread has its own window. A side module
 (`-shared`) gets the same check: it imports `__stack_limit`, `__stack_base`,
 `__stack_check_suspend` and `__kandelo_stack_overflow` from `env`, and the
 loader takes them from the program's exports on the calling thread
-(`loader_v2::PROGRAM_EXPORTS` in `crates/program-abi`), not through the
+(`loader_v3::PROGRAM_EXPORTS` in `crates/program-abi`), not through the
 program's dynamic symbol index, which leaves `__kandelo_` names out. The engine's
 own call stack is a separate limit: running it out is an uncatchable host
 trap, not this `SIGSEGV`.

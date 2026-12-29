@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 use wasm_artifact::host_facts::judge;
-use wasm_posix_program_abi::program_extensions::loader_v3 as loader3;
+use wasm_posix_program_abi::program_extensions::loader_v3 as loader;
 
 fn facts(wat: &str) -> Value {
     serde_json::from_str(&judge(&wat::parse_str(wat).unwrap(), None)).unwrap()
@@ -90,9 +90,9 @@ fn the_kernel_reaches_the_memory_of_a_wasi_program() {
 #[test]
 fn a_host_learns_what_to_prepare() {
     let of = |imports: &str| facts(&format!("(module {imports})"));
-    assert_eq!(of("")["loader"], Value::Null);
-    let loader = of(&format!(r#"(import "{}" "{}" (func (param i32 i32 i32) (result i32)))"#, loader3::MODULE, loader3::IMPORT));
-    assert_eq!((&loader["loader"], &loader["suspendsContinuations"]), (&json!(3), &json!(false)));
+    assert_eq!(of("")["loadsLibraries"], json!(false));
+    let loads = of(&format!(r#"(import "{}" "{}" (func (param i32 i32 i32) (result i32)))"#, loader::MODULE, loader::IMPORT));
+    assert_eq!((&loads["loadsLibraries"], &loads["suspendsContinuations"]), (&json!(true), &json!(false)));
     let fibers = r#"(import "kandelo.continuation-resume.v3" "x" (func))"#;
     assert_eq!(of(fibers)["resumesContinuationsAlone"], true);
     assert_eq!(of(fibers)["suspendsContinuations"], true);

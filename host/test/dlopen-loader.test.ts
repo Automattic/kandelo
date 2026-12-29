@@ -1,6 +1,6 @@
 /**
- * The host half of `kandelo.loader.v2` (docs/program-extensions.md, "Side
- * module mapping version 2"): Inspect rows name their import module, a
+ * The host half of `kandelo.loader.v3` (docs/program-extensions.md, "Side
+ * module mapping"): Inspect rows name their import module, a
  * side module's function imports from a provided module (N-API's `napi`)
  * bind from the binding vector, and an import the executable provides
  * binds to the function in its table slot, which the executable does not
@@ -9,12 +9,10 @@
  */
 import { describe, expect, it, vi } from "vitest";
 import { buildDlopenImports, setLibraryReader } from "../src/program/main";
-import type { LoaderVersion } from "../src/program/program-extensions";
 import { processDataView, readProcessBytes, writeProcessBytes } from "../src/program/process-memory-views";
 import {
-  LOADER_IMPORT, LOADER_MODULE, LOADER2_ADVANCE, LOADER2_IMPORT, LOADER2_INSPECT, LOADER2_MAP,
-  LOADER2_MODULE, LOADER2_REASON, LOADER3_IMPORT, LOADER3_INSPECT_VERSION, LOADER3_MAP_VERSION, LOADER3_MODULE,
-  LOADER3_NAME_VERSION,
+  LOADER_ADVANCE, LOADER_IMPORT, LOADER_INSPECT, LOADER_INSPECT_VERSION, LOADER_MAP, LOADER_MAP_VERSION, LOADER_MODULE,
+  LOADER_REASON,
 } from "../src/generated/program-extensions";
 import { libraryListAnswers } from "./support/library-list";
 import { readLibraryFile } from "./support/wasm-reader";
@@ -112,13 +110,7 @@ const PACKET = 16384;
 const SOURCE = 32768;
 const METADATA = 40960;
 
-const LOADERS = {
-  1: [LOADER_MODULE, LOADER_IMPORT],
-  2: [LOADER2_MODULE, LOADER2_IMPORT],
-  3: [LOADER3_MODULE, LOADER3_IMPORT],
-} as const;
-
-function loaderFixture(programLoaderVersion: LoaderVersion | undefined) {
+function loaderFixture() {
   kernel.next = 2 * PAGE;
   const memory = new WebAssembly.Memory({ initial: MEMORY_PAGES, maximum: MEMORY_PAGES, shared: true });
   kernel.libraries = libraryListAnswers(memory);
@@ -133,14 +125,13 @@ function loaderFixture(programLoaderVersion: LoaderVersion | undefined) {
     memory, CHANNEL, 128, () => table, () => stackPointer, () => executable, 4,
     undefined, undefined, undefined, undefined, undefined, undefined, undefined, 1,
     "copied", undefined, undefined, undefined, undefined, undefined, undefined, false,
-    undefined, programLoaderVersion,
   );
   const view = processDataView(memory);
-  const importFor = (module: string, importName: string) =>
-    support.extensionImports[module]![importName] as (packet: number, length: number, action: number) => number;
-  const call = (version: LoaderVersion, action: number, fields: readonly number[]): number => {
+  const map = support.extensionImports[LOADER_MODULE]![LOADER_IMPORT] as
+    (packet: number, length: number, action: number) => number;
+  const call = (action: number, fields: readonly number[]): number => {
     fields.forEach((value, index) => view.setUint32(PACKET + index * 4, value, true));
-    return importFor(...LOADERS[version])(PACKET, 16, action);
+    return map(PACKET, 16, action);
   };
   writeProcessBytes(memory, SOURCE, SIDE_MODULE);
   const path = "/usr/lib/addon.node";
@@ -163,15 +154,15 @@ function loaderFixture(programLoaderVersion: LoaderVersion | undefined) {
     view.setUint32(RECORD + 20, path.length, true);
     view.setUint32(RECORD + 24, PATH, true);
   };
-  const reason = (version: LoaderVersion): string => {
-    const length = call(version, LOADER2_REASON, [METADATA, 256, 0, 0]);
+  const reason = (): string => {
+    const length = call(LOADER_REASON, [METADATA, 256, 0, 0]);
     return new TextDecoder().decode(readProcessBytes(memory, METADATA, length));
   };
   return { memory, view, call, writeRecord, reason };
 }
 
 /** Decode Inspect's response: counts, dependency names, rows, the index. */
-function decodeInspect(response: Uint8Array, withModules: boolean) {
+function decodeInspect(response: Uint8Array) {
   const view = new DataView(response.buffer, response.byteOffset, response.byteLength);
   let offset = 12;
   const text = () => {
@@ -184,18 +175,17 @@ function decodeInspect(response: Uint8Array, withModules: boolean) {
   const rows = Array.from({ length: view.getUint32(0, true) }, () => {
     const kind = view.getUint32(offset, true);
     offset += 4;
-    const module = withModules ? text() : undefined;
-    return { kind, module, name: text() };
+    return { kind, module: text(), name: text() };
   });
   return { rows, index: [...response.subarray(offset)], indexBytes: view.getUint32(4, true) };
 }
 
-describe("kandelo.loader.v2", () => {
+describe("the host's part of the loader", () => {
   it("names each row's import module and binds a provided module from executable table slots", () => {
-    const { memory, view, call, writeRecord } = loaderFixture(2);
-    const size = call(2, LOADER2_INSPECT, [SOURCE, SIDE_MODULE.length, METADATA, 1024]);
+    const { memory, view, call, writeRecord } = loaderFixture();
+    const size = call(LOADER_INSPECT, [SOURCE, SIDE_MODULE.length, METADATA, 1024]);
     expect(size).toBe(12 + (4 + 8 + 15) + (4 + 9 + 15) + EMPTY_INDEX.length);
-    const inspected = decodeInspect(readProcessBytes(memory, METADATA, size), true);
+    const inspected = decodeInspect(readProcessBytes(memory, METADATA, size));
     expect(inspected.rows).toEqual([
       { kind: 1, module: "env", name: "host_value" },
       { kind: 1, module: "napi", name: "napi_value" },
@@ -206,47 +196,34 @@ describe("kandelo.loader.v2", () => {
     // The guest bound both rows to the executable (provider 0) at its
     // slots; the executable exports neither function.
     writeRecord([{ slot: 1, definition: "host_value" }, { slot: 2, definition: "napi_value" }]);
-    const token = call(2, LOADER2_MAP, [SOURCE, SIDE_MODULE.length, RECORD, 0]);
+    const token = call(LOADER_MAP, [SOURCE, SIDE_MODULE.length, RECORD, 0]);
     expect(token).toBeGreaterThan(0);
-    expect(call(2, LOADER2_ADVANCE, [token, 0, 0, 0])).toBe(0);
+    expect(call(LOADER_ADVANCE, [token, 0, 0, 0])).toBe(0);
     expect([view.getInt32(1024, true), view.getInt32(1028, true)]).toEqual([7, 42]);
   });
 
-  it("keeps loader v1 rows and export binding for programs that import v1", () => {
-    const { memory, call, writeRecord, reason } = loaderFixture(1);
-    const size = call(1, LOADER2_INSPECT, [SOURCE, SIDE_MODULE.length, METADATA, 1024]);
-    // v1 rows carry no module, and `napi` imports get none.
-    expect(size).toBe(12 + (4 + 15) + EMPTY_INDEX.length);
-    expect(decodeInspect(readProcessBytes(memory, METADATA, size), false).rows).toEqual([
-      { kind: 1, module: undefined, name: "host_value" },
-    ]);
-    // v1 binds an executable symbol by export name, which this executable
-    // does not have.
-    writeRecord([{ slot: 1, definition: "host_value" }]);
-    const token = call(1, LOADER2_MAP, [SOURCE, SIDE_MODULE.length, RECORD, 0]);
-    expect(token > 0 ? call(1, LOADER2_ADVANCE, [token, 0, 0, 0]) : token).toBeLessThan(0);
-    expect(reason(1)).toContain("host_value has no callable provider");
+  it("says why a binding has no function", () => {
+    const { call, writeRecord, reason } = loaderFixture();
+    expect(call(LOADER_INSPECT, [SOURCE, SIDE_MODULE.length, METADATA, 1024])).toBeGreaterThan(0);
+    // Slot 3 is empty.
+    writeRecord([{ slot: 3, definition: "host_value" }, { slot: 2, definition: "napi_value" }]);
+    const token = call(LOADER_MAP, [SOURCE, SIDE_MODULE.length, RECORD, 0]);
+    expect(token > 0 ? call(LOADER_ADVANCE, [token, 0, 0, 0]) : token).toBeLessThan(0);
+    expect(reason()).toContain("host_value has no callable provider");
+    expect(reason()).toBe("");
   });
 
-  it("serves the version the program imports and refuses the other", () => {
-    const { call } = loaderFixture(undefined);
-    // The first request fixes the version, as the program imports one.
-    expect(call(2, LOADER2_INSPECT, [SOURCE, SIDE_MODULE.length, METADATA, 1024])).toBeGreaterThan(0);
-    expect(call(1, LOADER2_INSPECT, [SOURCE, SIDE_MODULE.length, METADATA, 1024])).toBe(-22);
-    const declared = loaderFixture(2);
-    expect(declared.call(1, LOADER2_INSPECT, [SOURCE, SIDE_MODULE.length, METADATA, 1024])).toBe(-22);
+  it("refuses requests outside the program's memory", () => {
+    const { call } = loaderFixture();
+    expect(call(LOADER_INSPECT, [4 * PAGE - 1, 2, METADATA, 1024])).toBe(-22);
+    expect(call(LOADER_INSPECT, [0xffff_ffff, 1, METADATA, 1024])).toBe(-22);
+    // The refusal gave the loader's lock back.
+    expect(call(LOADER_INSPECT, [SOURCE, SIDE_MODULE.length, METADATA, 1024])).toBeGreaterThan(0);
   });
 
-  it("answers requests by file version only through v3, and only for a held library", () => {
-    const { call } = loaderFixture(3);
-    // v3 keeps v2's rows.
-    const size = call(3, LOADER2_INSPECT, [SOURCE, SIDE_MODULE.length, METADATA, 1024]);
-    expect(size).toBe(loaderFixture(2).call(2, LOADER2_INSPECT, [SOURCE, SIDE_MODULE.length, METADATA, 1024]));
-    expect(call(3, LOADER3_INSPECT_VERSION, [7, METADATA, 1024, 0])).toBe(-2);
-    expect(call(3, LOADER3_MAP_VERSION, [7, 0, RECORD, 0])).toBe(-22);
-    const older = loaderFixture(2);
-    for (const action of [LOADER3_INSPECT_VERSION, LOADER3_MAP_VERSION, LOADER3_NAME_VERSION]) {
-      expect(older.call(2, action, [7, METADATA, 4, 0])).toBe(-22);
-    }
+  it("answers requests by file version only for a held library", () => {
+    const { call } = loaderFixture();
+    expect(call(LOADER_INSPECT_VERSION, [7, METADATA, 1024, 0])).toBe(-2);
+    expect(call(LOADER_MAP_VERSION, [7, 0, RECORD, 0])).toBe(-22);
   });
 });

@@ -1,4 +1,3 @@
-import type { LoaderVersion } from "../../src/program/program-extensions";
 import { decodeLibraryFacts, type LibraryFacts } from "../../src/program/library-facts";
 import { bindProgramFacts, decodeProgramFacts, type LibraryRead, type ProgramFacts } from "../../src/program/program-facts";
 import { kernelWasmReader } from "./syscall-submit-module";
@@ -11,8 +10,7 @@ export const readProgramFacts = (bytes: Uint8Array): ProgramFacts =>
 
 /** What the kernel's reader says of a library, for tests that load one without
  * a kernel Worker. */
-export const readLibraryFile = (bytes: Uint8Array, loader: LoaderVersion = 3): LibraryRead =>
-  reader.library(bytes, loader);
+export const readLibraryFile = (bytes: Uint8Array): LibraryRead => reader.library(bytes);
 
 /** Compile a program file and give the module its facts, as a kernel worker
  * does. */

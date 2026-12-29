@@ -651,8 +651,8 @@ export interface GuestLocalFunctionBinding {
 }
 
 export interface GuestModuleBindings {
-  /** Function bindings by import module, then name: `env`, and under
-   * `kandelo.loader.v2` each provided module such as N-API's `napi`. */
+  /** Function bindings by import module, then name: `env`, and
+   * each provided module such as N-API's `napi`. */
   readonly functions: ReadonlyMap<string, ReadonlyMap<string, Function>>;
   readonly localFunctions: ReadonlyMap<string, ReadonlyMap<string, GuestLocalFunctionBinding>>;
   readonly globals: ReadonlyMap<string, { address: number; relative: boolean }>;
@@ -1903,7 +1903,7 @@ function* instantiateSharedLibrarySteps(
                 // activation imports fail before the side module executes.
                 value = undefined;
               } else if ((LOADER_PROGRAM_EXPORTS as readonly string[]).includes(prop)) {
-                // loader_v1::PROGRAM_EXPORTS, the SDK's shadow-stack guard:
+                // loader_v3::PROGRAM_EXPORTS, the SDK's shadow-stack guard:
                 // always the program's own export from this thread's
                 // instance (its own stack window), never a binding row (the
                 // program's symbol index leaves `__kandelo_` names out) or
@@ -1962,11 +1962,11 @@ function* instantiateSharedLibrarySteps(
         },
       }),
     };
-    // `kandelo.loader.v2` binds function imports from provided modules
-    // (N-API's `napi`, ...) through the same binding vector as `env`. The
+    // The loader binds function imports from provided modules (N-API's
+    // `napi`, ...) through the same binding vector as `env`. The
     // guest chose each provider from libraries that declare the module.
     // Those modules are never `env`, `GOT.*` or a `kandelo.` extension
-    // (loader_v2::is_provided_module), so none replaces an entry above.
+    // (loader_v3::is_provided_module), so none replaces an entry above.
     for (const importModule of new Set([
       ...guestBindings?.functions.keys() ?? [],
       ...guestLocalFunctions.keys(),

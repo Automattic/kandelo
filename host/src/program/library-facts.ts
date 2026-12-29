@@ -18,7 +18,6 @@ import type {
   WasmFunctionImportType,
 } from "../shared/constants";
 import { LOADER_BIND_WEAK } from "../generated/program-extensions";
-import type { LoaderVersion } from "./program-extensions";
 import { KINDS, shapeFacts, type EncodedProgramFacts, type LibraryRead, type LibraryRole } from "./program-facts";
 import { registerDecodedWasmModuleReflection } from "./wasm-module-reflection";
 import type { LibraryReadMessage } from "./worker-protocol";
@@ -144,7 +143,7 @@ export function registerLibraryReflection(module: WebAssembly.Module, facts: Lib
  * answer (`crates/wasm-artifact/src/loading.rs`). */
 export const libraryRefusal = (
   { refusals }: LibraryFacts, role: LibraryRole, suspendsContinuations: boolean,
-): string | null => refusals[role + (suspendsContinuations ? 4 : 0)]!;
+): string | null => refusals[role + (suspendsContinuations ? 3 : 0)]!;
 
 /** The library without its start section. Its start function is the export
  * `start.deferred`. */
@@ -175,13 +174,13 @@ const TOO_SMALL = 2;
 
 /** Read a library for a program's Worker, in the kernel Worker. */
 export function answerLibraryRead(
-  { bytes, loader, answer }: LibraryReadMessage,
-  read: (bytes: Uint8Array, loader: LoaderVersion) => LibraryRead,
+  { bytes, answer }: LibraryReadMessage,
+  read: (bytes: Uint8Array) => LibraryRead,
 ): void {
   const words = new Int32Array(answer, 0, ANSWER_WORDS);
   let found: LibraryRead;
   try {
-    found = read(new Uint8Array(bytes), loader);
+    found = read(new Uint8Array(bytes));
   } catch (error) {
     // The Worker waits for an answer in any case.
     const text = JSON.stringify({ error: error instanceof Error ? error.message : String(error) });
@@ -201,7 +200,7 @@ export function answerLibraryRead(
 
 /** Have the kernel Worker read a library, and wait for it. */
 export function askForLibrary(
-  post: (message: LibraryReadMessage) => void, library: Uint8Array, loader: LoaderVersion,
+  post: (message: LibraryReadMessage) => void, library: Uint8Array,
 ): LibraryRead {
   const bytes = new SharedArrayBuffer(library.length);
   new Uint8Array(bytes).set(library);
@@ -210,7 +209,7 @@ export function askForLibrary(
   for (;;) {
     const answer = new SharedArrayBuffer(room);
     const words = new Int32Array(answer, 0, ANSWER_WORDS);
-    post({ type: "library_read", bytes, loader, answer });
+    post({ type: "library_read", bytes, answer });
     Atomics.wait(words, 0, 0);
     const facts = words[1]!, record = words[2]!;
     if (Atomics.load(words, 0) === TOO_SMALL) {

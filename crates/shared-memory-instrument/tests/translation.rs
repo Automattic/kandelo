@@ -44,7 +44,7 @@ fn accepts_the_guest_loader_on_grouped_executables() {
         wat::parse_str(format!(
             r#"(module
               (import "env" "memory" (memory 2 32 shared))
-              (import "kandelo.loader.v1" "__kandelo_map_module_v1"
+              (import "kandelo.loader.v3" "__kandelo_map_module_v3"
                 (func (param i32 i32 i32) (result i32)))
               (func (export "__abi_version") (result i32) i32.const {}))"#,
             wasm_posix_program_abi::ABI_VERSION,
@@ -56,7 +56,7 @@ fn accepts_the_guest_loader_on_grouped_executables() {
     let (output, _) = translate(&source, &helpers(directory.path()), &digest()).unwrap();
     let artifact = wasm_artifact::read_artifact_facts(&output).unwrap();
     assert!(artifact.import_descriptors.iter().any(|import| {
-        import.module == "kandelo.loader.v1" && import.name == "__kandelo_map_module_v1"
+        import.module == "kandelo.loader.v3" && import.name == "__kandelo_map_module_v3"
     }));
 }
 

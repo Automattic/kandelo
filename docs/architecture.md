@@ -1777,8 +1777,8 @@ export-info flag that marks a thread-local export is LLVM's
 canonical pointer-width tag identity across the main image and all side
 modules; a main-exported tag wins over the host-created fallback.
 
-Current libc owns dynamic loading in the process
-([side module mapping version 3](program-extensions.md#side-module-mapping-version-3)).
+Libc owns dynamic loading in the process
+([side module mapping](program-extensions.md#side-module-mapping)).
 It reads each module's import rows and dynamic symbol index through the
 loader's Inspect action, chooses a provider for every row (the executable,
 then `RTLD_GLOBAL` modules, then the module's own dependency scope) and hands
@@ -1787,35 +1787,16 @@ provides to the function in the table slot its index row names; it never
 looks an executable symbol up by Wasm export name, and the symbols
 `-rdynamic` or `--export-all` selects are not Wasm exports. A row from an import module other than `env` and
 `GOT.*`, such as N-API's `napi`, binds only from a module whose index
-declares that it provides that import module. Advance runs each initializer
-as an ordinary Wasm call from libc, so the property below holds for this
-path too. The host still serves loader versions 1 (export binding) and 2 for
-programs built with them, and the ABI-56 host loader described next for
-artifacts that import it.
+declares that it provides that import module.
 
-ABI 43 libc drives dynamic initialization as a non-reentrant transaction.
-`__wasm_dlopen_prepare` validates and owns a private transaction without
-entering guest code. Each `__wasm_dlopen_next` advances host-only compilation
-and instantiation of the `DT_NEEDED` closure as needed. Instrumentation has
-removed the native start section and converted active segments plus the
-original start function into an explicit bootstrap, so
-`new WebAssembly.Instance(...)` cannot run that guest path inside `next`.
-The call publishes one canonical initializer table entry and returns; libc
-then calls that entry as ordinary Wasm before requesting the next stage. A
-constructor that calls `fork()` thus has a normal instrumentable Wasm call
-chain rather than a suspended host import beneath it. Before reachability
-analysis, the instrumenter turns the
-historical two-, four-, and five-argument private `__wasm_dlopen` function
-imports into in-place local adapters that prepare the transaction and
-tail-call an ordinary Wasm driver for their initializers. This retains all
-aliases of the old function without retaining the reentrant host boundary.
-The two-argument form retains its original
-`dlopen:<buffer-address>:<byte-length>` identity. ABI 43 artifact and launch
-validation require both the legacy import and the completed artifact's native
-start section to be absent. Valid source modules may contain a start section;
-instrumentation transfers it to `wpk_fork_module_bootstrap` before admission.
-In the host, `DynamicLinker.dlopenSync()` does all stages in one call. It only
-serves the old `__wasm_dlopen` import.
+**Initializers run outside every host import.** A library's start function,
+data segments, relocations and constructors run as calls that libc makes, never
+inside `new WebAssembly.Instance(...)`: Advance prepares the next one in a table
+slot and returns, and libc calls that slot. Instrumentation turns a library's
+native start section and active segments into an explicit bootstrap for this. A
+constructor that calls `fork()` thus has a normal instrumentable Wasm call chain
+rather than a suspended host import beneath it. Admission refuses an
+instrumented module that still has a start section.
 
 The kernel cannot replace the process-local half of this protocol. It can own
 path authorization, loader scheduling, and replay policy, but the kernel
@@ -1833,8 +1814,7 @@ The process worker can issue VFS and mapping requests while a staged loader
 import is active, but those JavaScript-owned channel completions cannot invoke
 libc's signal trampoline. They set
 `REQUEST_FLAG_DEFER_SIGNAL_DELIVERY`, leaving any caught signal in the kernel,
-and libc performs an ordinary checkpoint after every `prepare`/`next` return
-and after `dlclose`. Constructors still begin only after both the import and
+and libc performs an ordinary checkpoint after every Advance. Constructors still begin only after both the import and
 checkpoint return, so signal delivery and dynamic initialization add no
 host-to-Wasm reentrancy.
 

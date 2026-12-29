@@ -44,16 +44,15 @@ fn duplicate_entries_and_every_side_module_import_seed_the_closure() {
 }
 
 #[test]
-fn loader_only_modules_freeze_the_generated_boundary_and_nonforking_inputs_stay_out() {
+fn a_program_that_only_loads_takes_part_and_nonforking_inputs_stay_out() {
     let input = wat::parse_str(
         r#"(module
-        (import "env" "__wasm_dlopen" (func $load (param i32 i32) (result i32)))
+        (import "kandelo.loader.v3" "__kandelo_map_module_v3" (func $load (param i32 i32) (result i32)))
         (func $root (export "root") (result i32) i32.const 16 i32.const 8 call $load))"#,
     )
     .unwrap();
     let analysis = native::analyze(&input, &Options::default(), Default::default()).unwrap();
     assert!(analysis.decision.participates && analysis.decision.dynamic_linker);
-    assert!(analysis.reaching.control_reachable.contains(&0));
     let (mut pipeline, _) = analysis.freeze(Default::default()).unwrap();
     let mut output = Vec::new();
     pipeline.emit(&mut output).unwrap();
@@ -73,7 +72,7 @@ fn dlopen_main_without_a_fork_entry_instruments_nothing_under_traced_entries() {
     // main-program frame can be on a fork path.
     let input = wat::parse_str(
         r#"(module
-        (import "env" "__wasm_dlopen" (func $load (param i32 i32) (result i32)))
+        (import "kandelo.loader.v3" "__kandelo_map_module_v3" (func $load (param i32 i32) (result i32)))
         (table 1 funcref)
         (type $callback (func (result i32)))
         (func $root (export "root") (result i32)
@@ -99,25 +98,7 @@ fn dlopen_main_without_a_fork_entry_instruments_nothing_under_traced_entries() {
     wasmparser::Validator::new_with_features(features())
         .validate_all(bytes)
         .unwrap();
-    // The historical loader import is still rewritten, and the artifact never
-    // claims the dynamic-linker fork role.
-    let imports: Vec<String> = wasmparser::Parser::new(0)
-        .parse_all(bytes)
-        .filter_map(Result::ok)
-        .filter_map(|payload| match payload {
-            wasmparser::Payload::ImportSection(section) => Some(section),
-            _ => None,
-        })
-        .flat_map(|section| section.into_imports())
-        .map(|import| {
-            let import = import.unwrap();
-            format!("{}.{}", import.module, import.name)
-        })
-        .collect();
-    assert!(
-        !imports.iter().any(|name| name == "env.__wasm_dlopen"),
-        "{imports:?}"
-    );
+    // The artifact never claims the dynamic-linker fork role.
     let capabilities = wasmparser::Parser::new(0)
         .parse_all(bytes)
         .filter_map(Result::ok)
@@ -150,7 +131,7 @@ fn dlopen_main_guards_indirect_calls_only_when_it_can_start_threads() {
     let program = |threads: &str| {
         wat::parse_str(format!(
             r#"(module
-            (import "env" "__wasm_dlopen" (func $load (param i32 i32) (result i32)))
+            (import "kandelo.loader.v3" "__kandelo_map_module_v3" (func $load (param i32 i32) (result i32)))
             {threads}
             (table 1 funcref)
             (export "__indirect_function_table" (table 0))
@@ -370,7 +351,7 @@ fn guard_layout(functions: &str) -> std::collections::BTreeMap<String, String> {
     use wasmparser::Operator as O;
     let input = wat::parse_str(format!(
         r#"(module
-        (import "env" "__wasm_dlopen" (func $load (param i32 i32) (result i32)))
+        (import "kandelo.loader.v3" "__kandelo_map_module_v3" (func $load (param i32 i32) (result i32)))
         (import "kernel" "kernel_clone" (func))
         (memory 1)
         (table 4 funcref)
@@ -518,4 +499,14 @@ fn table_guards_cover_unchanged_locals_once() {
     expect("t_both_branches", "GCGCC");
     // A branch can skip the first check, so the block's end checks again.
     expect("t_branch_around", "GCGC");
+}
+
+#[test]
+fn a_program_that_loads_through_the_host_is_refused() {
+    let input = wat::parse_str(
+        r#"(module (import "env" "__wasm_dlopen" (func (param i32 i32) (result i32))))"#,
+    )
+    .unwrap();
+    let error = native::analyze(&input, &Options::default(), Default::default()).err().unwrap();
+    assert!(format!("{error:#}").contains("before program ABI 57"), "{error:#}");
 }

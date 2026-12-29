@@ -29,7 +29,7 @@
 #   symbols that no explicit --export names (those --export-dynamic or
 #   --export-all selected) are reached through the index (table slots and
 #   addresses) and are not also Wasm exports. With -shared, no indexed
-#   symbol is an export; only a program on loader v3 can load the result.
+#   symbol is an export; libc's loader binds them.
 #   Its index also has a row for __wasm_call_ctors, which libc calls.
 # - MarkLive.cpp, MarkLive.h, Config.h, Driver.cpp: in a program that has fork
 #   and a live module mapper, also keep vfork, _Fork, forkpty, daemon and
@@ -141,7 +141,7 @@
 #   module list after the names (4-byte aligned): a 32-bit count, then
 #   sorted, NUL-terminated names. Without it the index stays KDS1. env,
 #   GOT.* and kandelo.* cannot be declared, and the option requires an
-#   index. The layout constants are loader_v2's INDEX_* in
+#   index. The layout constants are loader_v3's INDEX_* in
 #   crates/program-abi/src/program_extensions.rs; libc/glue/dynsym.c reads
 #   it.
 # - LTO.cpp, Options.td, Config.h, Driver.cpp: add
@@ -527,7 +527,7 @@
 +  for (StringRef module :
 +       args::getStrings(args, OPT_kandelo_provide_import_module)) {
 +    // The loader binds env and GOT.* itself, and the host supplies the
-+    // kandelo.* extensions (loader_v2::is_provided_module).
++    // kandelo.* extensions (loader_v3::is_provided_module).
 +    if (module.empty() || module == "env" || module.starts_with("GOT.") ||
 +        module.starts_with("kandelo."))
 +      error("--kandelo-provide-import-module cannot declare '" + module + "'");

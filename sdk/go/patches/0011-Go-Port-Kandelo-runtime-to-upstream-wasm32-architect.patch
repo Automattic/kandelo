@@ -3535,7 +3535,7 @@ index 9da83931759928580d4d1fd3972258ef68360915..fa75f3723c3fda67f9204ea5e304e154
  	}
  
  	// collect host imports (functions that get imported from the WebAssembly host, usually JavaScript)
-@@ -296,6 +363,113 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
+@@ -296,6 +363,110 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
  			}
  		}
  	}
@@ -3576,10 +3576,7 @@ index 9da83931759928580d4d1fd3972258ef68360915..fa75f3723c3fda67f9204ea5e304e154
 +		}
 +	}
 +	envFunctionNames := map[string]bool{
-+		"__wasm_dlclose": true, "__wasm_dlerror": true, "__wasm_dlopen": true,
-+		"__wasm_dlopen_commit": true, "__wasm_dlopen_main": true,
-+		"__wasm_dlopen_next": true, "__wasm_dlopen_prepare": true,
-+		"__wasm_dlsym": true, "__wasm_posix_vm_interrupt_after": true,
++		"__wasm_posix_vm_interrupt_after": true,
 +	}
 +	envImports := make(map[string]wasmFuncType)
 +	for _, host := range ctxt.WasmHostFunctions {
@@ -3649,7 +3646,7 @@ index 9da83931759928580d4d1fd3972258ef68360915..fa75f3723c3fda67f9204ea5e304e154
  
  	// collect functions with WebAssembly body
  	var buildid []byte
-@@ -315,7 +489,207 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
+@@ -315,7 +486,207 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
  		}
  		return 0, false
  	}
@@ -3857,7 +3854,7 @@ index 9da83931759928580d4d1fd3972258ef68360915..fa75f3723c3fda67f9204ea5e304e154
  		wfn := new(bytes.Buffer)
  		if ldr.SymName(fn) == "go:buildid" {
  			writeUleb128(wfn, 0) // number of sets of locals
-@@ -386,11 +760,133 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
+@@ -386,11 +757,133 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
  			}
  			typ = lookupType(t, &types)
  		}
@@ -3991,7 +3988,7 @@ index 9da83931759928580d4d1fd3972258ef68360915..fa75f3723c3fda67f9204ea5e304e154
  	ctxt.Out.Write([]byte{0x00, 0x61, 0x73, 0x6d}) // magic
  	ctxt.Out.Write([]byte{0x01, 0x00, 0x00, 0x00}) // version
  
-@@ -400,16 +896,17 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
+@@ -400,16 +893,17 @@ func (st *wasm32State) asmb2(ctxt *ld.Link, ldr *loader.Loader) {
  	}
  
  	writeTypeSec(ctxt, types)
@@ -4017,7 +4014,7 @@ index 9da83931759928580d4d1fd3972258ef68360915..fa75f3723c3fda67f9204ea5e304e154
  	writeElementSec(ctxt, uint64(len(hostImports)), tableOffset, uint64(len(fns)))
  	writeCodeSec(ctxt, fns)
  	writeDataSec(ctxt)
-@@ -474,10 +971,20 @@ func writeTypeSec(ctxt *ld.Link, types []*wasmFuncType) {
+@@ -474,10 +968,20 @@ func writeTypeSec(ctxt *ld.Link, types []*wasmFuncType) {
  
  // writeImportSec writes the section that lists the functions that get
  // imported from the WebAssembly host, usually JavaScript.
@@ -4040,7 +4037,7 @@ index 9da83931759928580d4d1fd3972258ef68360915..fa75f3723c3fda67f9204ea5e304e154
  	for _, fn := range hostImports {
  		if fn.Module != "" {
  			writeName(ctxt.Out, fn.Module)
-@@ -489,6 +996,40 @@ func writeImportSec(ctxt *ld.Link, hostImports []*wasmFunc) {
+@@ -489,6 +993,40 @@ func writeImportSec(ctxt *ld.Link, hostImports []*wasmFunc) {
  		writeUleb128(ctxt.Out, uint64(fn.Type))
  	}
  
@@ -4081,7 +4078,7 @@ index 9da83931759928580d4d1fd3972258ef68360915..fa75f3723c3fda67f9204ea5e304e154
  	writeSecSize(ctxt, sizeOffset)
  }
  
-@@ -538,7 +1079,7 @@ func writeMemorySec(ctxt *ld.Link, ldr *loader.Loader) {
+@@ -538,7 +1076,7 @@ func writeMemorySec(ctxt *ld.Link, ldr *loader.Loader) {
  }
  
  // writeGlobalSec writes the section that declares global variables.
@@ -4090,7 +4087,7 @@ index 9da83931759928580d4d1fd3972258ef68360915..fa75f3723c3fda67f9204ea5e304e154
  	sizeOffset := writeSecHeader(ctxt, sectionGlobal)
  
  	globalRegs := []byte{
-@@ -552,7 +1093,41 @@ func writeGlobalSec(ctxt *ld.Link) {
+@@ -552,7 +1090,41 @@ func writeGlobalSec(ctxt *ld.Link) {
  		I32, // 7: PAUSE
  	}
  
@@ -4133,7 +4130,7 @@ index 9da83931759928580d4d1fd3972258ef68360915..fa75f3723c3fda67f9204ea5e304e154
  
  	for _, typ := range globalRegs {
  		ctxt.Out.WriteByte(typ)
-@@ -566,13 +1141,86 @@ func writeGlobalSec(ctxt *ld.Link) {
+@@ -566,13 +1138,86 @@ func writeGlobalSec(ctxt *ld.Link) {
  		ctxt.Out.WriteByte(0x0b) // end
  	}
  
@@ -4221,7 +4218,7 @@ index 9da83931759928580d4d1fd3972258ef68360915..fa75f3723c3fda67f9204ea5e304e154
  	sizeOffset := writeSecHeader(ctxt, sectionExport)
  	funcIndex := func(s loader.Sym) uint32 {
  		idx, ok := funcIndexes[ldr.SymValue(s)]
-@@ -584,6 +1232,7 @@ func writeExportSec(ctxt *ld.Link, ldr *loader.Loader, lenHostImports int, funcI
+@@ -584,6 +1229,7 @@ func writeExportSec(ctxt *ld.Link, ldr *loader.Loader, lenHostImports int, funcI
  
  	switch buildcfg.GOOS {
  	case "wasip1":
@@ -4229,7 +4226,7 @@ index 9da83931759928580d4d1fd3972258ef68360915..fa75f3723c3fda67f9204ea5e304e154
  		writeUleb128(ctxt.Out, uint64(2+len(ldr.WasmExports))) // number of exports
  		var entry, entryExpName string
  		switch ctxt.BuildMode {
-@@ -611,6 +1260,145 @@ func writeExportSec(ctxt *ld.Link, ldr *loader.Loader, lenHostImports int, funcI
+@@ -611,6 +1257,145 @@ func writeExportSec(ctxt *ld.Link, ldr *loader.Loader, lenHostImports int, funcI
  		writeName(ctxt.Out, "memory") // memory in wasi
  		ctxt.Out.WriteByte(0x02)      // mem export
  		writeUleb128(ctxt.Out, 0)     // memidx

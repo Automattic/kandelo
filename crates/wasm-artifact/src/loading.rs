@@ -11,7 +11,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use wasm_posix_program_abi::abi;
-use wasm_posix_program_abi::program_extensions::{fork_resume_v1, loader_v1};
+use wasm_posix_program_abi::program_extensions::fork_resume_v1;
 
 use crate::facts::{ArtifactFacts, DescriptorKind};
 use crate::fork_contract::{WrongClaim, claimed_capabilities, describe_facts_fork_contract_failures};
@@ -34,15 +34,13 @@ pub enum Role {
     /// it can load libraries. An instrumented library can be loaded, and its
     /// instrumentation does nothing: nothing in the process can fork. The
     /// `fork` of a library is a function of the program's loader that fails
-    /// with `ENOSYS` ([`loader_v1::FORK_STAND_IN`]).
+    /// with `ENOSYS` ([`FORK_STAND_IN`](wasm_posix_program_abi::program_extensions::loader_v3::FORK_STAND_IN)).
     NonForking = 1,
     /// A library may fork.
     Forking = 2,
-    /// The same as `NonForking`, but linked before the loader had that function.
-    NoForkStandIn = 3,
 }
 
-const ROLES: [Role; 4] = [Role::None, Role::NonForking, Role::Forking, Role::NoForkStandIn];
+const ROLES: [Role; 3] = [Role::None, Role::NonForking, Role::Forking];
 
 fn imports_function(facts: &ArtifactFacts, module: &str, name: &str) -> bool {
     facts.import_descriptors.iter().any(|import| {
@@ -59,7 +57,7 @@ pub fn role(facts: &ArtifactFacts, instrumented: bool) -> Role {
     if has(facts, abi::WPK_FORK_CAP_DYLINK_MAIN) {
         Role::Forking
     } else if instrumented && !imports_function(facts, "kernel", "kernel_fork") {
-        if facts.function_exports.contains_key(loader_v1::FORK_STAND_IN) { Role::NonForking } else { Role::NoForkStandIn }
+        Role::NonForking
     } else {
         Role::None
     }
@@ -259,10 +257,6 @@ impl Library {
     fn refusal(&self, role: Role, suspends: bool) -> Option<&str> {
         // A `fork` that only fails saves nothing.
         let forks = self.forks && role != Role::NonForking;
-        if forks && role == Role::NoForkStandIn {
-            return Some("this program cannot fork, so it cannot load a library that imports env.fork; \
-                         link the program with -ldl to support such libraries");
-        }
         if role == Role::Forking && !self.instrumented {
             return Some("fork-capable process requires complete ABI 43 side-boundary instrumentation; \
                          rebuild the side module with wasm-fork-instrument");

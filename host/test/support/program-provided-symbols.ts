@@ -2,27 +2,28 @@
  * The symbols a linked executable provides to side modules: its Wasm
  * exports plus the rows of its dynamic symbol index.
  *
- * Under `kandelo.loader.v2` the SDK links executables with
+ * The SDK links executables with
  * `--kandelo-table-bound-dynsym`, so a symbol selected only by
  * `-rdynamic`/`--export-all` is a row of the `KDS1`/`KDS2` index wasm-ld
  * writes as its own data segment, not a Wasm export. libc's loader binds
- * side-module imports from those rows (libc/glue/dynsym.c).
+ * side-module imports from those rows (libc/glue/dynsym.c). A shared library
+ * has its index in a custom section.
  *
  * WHY TypeScript: a fixture that links a test program needs this set
  * before it runs anything. The authoritative reader is xtask's
  * `side_module_imports::missing_exports`, which this mirrors for the index
- * header and row layout (docs/program-extensions.md, side module mapping
- * version 2), using the generated layout constants; it does not validate
+ * header and row layout (docs/program-extensions.md, side module
+ * mapping), using the generated layout constants; it does not validate
  * the provided-module list.
  */
 import {
-  LOADER2_INDEX_HEADER_BYTES as INDEX_HEADER_BYTES,
-  LOADER2_INDEX_MAGIC_V1,
-  LOADER2_INDEX_MAGIC_V2,
-  LOADER2_INDEX_ROW_BYTES as INDEX_ROW_BYTES,
+  LOADER_INDEX_HEADER_BYTES as INDEX_HEADER_BYTES,
+  LOADER_INDEX_MAGIC_V1,
+  LOADER_INDEX_MAGIC_V2,
+  LOADER_INDEX_ROW_BYTES as INDEX_ROW_BYTES,
 } from "../../src/generated/program-extensions";
 
-const INDEX_MAGICS = new Set<number>([LOADER2_INDEX_MAGIC_V1, LOADER2_INDEX_MAGIC_V2]);
+const INDEX_MAGICS = new Set<number>([LOADER_INDEX_MAGIC_V1, LOADER_INDEX_MAGIC_V2]);
 
 function leb(bytes: Uint8Array, at: number): [number, number] {
   let value = 0, shift = 0, offset = at;
@@ -63,7 +64,8 @@ function indexNames(segment: Uint8Array): string[] | undefined {
   return names;
 }
 
-/** Every name `program` (Wasm bytes) provides as an export or index row. */
+/** Every name `program` (Wasm bytes, an executable or a library) provides as an
+ * export or index row. */
 export function programProvidedSymbols(program: Uint8Array): Set<string> {
   const provided = new Set(
     WebAssembly.Module.exports(new WebAssembly.Module(program)).map(entry => entry.name),
@@ -73,6 +75,13 @@ export function programProvidedSymbols(program: Uint8Array): Set<string> {
     const id = program[offset++]!;
     const [size, body] = leb(program, offset);
     offset = body + size;
+    if (id === 0) {
+      const [length, name] = leb(program, body);
+      if (new TextDecoder().decode(program.subarray(name, name + length)) === "kandelo.dynsym.v1") {
+        for (const symbol of indexNames(program.subarray(name + length, offset)) ?? []) provided.add(symbol);
+      }
+      continue;
+    }
     if (id !== 11) continue;
     let at = body;
     let segments: number;

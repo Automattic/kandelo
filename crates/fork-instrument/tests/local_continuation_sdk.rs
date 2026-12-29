@@ -204,7 +204,7 @@ fn a_program_with_a_loader_exports_its_continuations_to_side_modules() {
     use wasm_posix_program_abi::program_extensions::continuation_library_v1 as library;
     let source = fixture(true).replacen(
         "(module",
-        "(module (import \"env\" \"__wasm_dlopen\" (func (param i32 i32 i32 i32 i32) (result i32)))",
+        "(module (import \"kandelo.loader.v3\" \"__kandelo_map_module_v3\" (func (param i32 i32 i32 i32 i32) (result i32)))",
         1,
     );
     let expected: Vec<String> =
