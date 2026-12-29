@@ -25,7 +25,7 @@ const PAGE: u64 = WASM_PAGE_SIZE as u64;
 
 /// The most pages any program gets: one less than 4 GiB, so that the address
 /// where its memory ends fits in 32 bits.
-const MOST_PAGES: u32 = 65_535;
+pub(crate) const MOST_PAGES: u32 = 65_535;
 
 /// What the machine allows a process.
 #[derive(Clone, Copy, Debug)]

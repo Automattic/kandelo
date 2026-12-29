@@ -62,6 +62,8 @@ impl AddressSpace {
         // manager checks them again.
         let at = |index: usize| layout.0[index] as usize;
         let mut memory = MemoryManager::new();
+        // A program can declare more than the manager's default.
+        memory.set_address_space_end(at(9));
         memory.install_group_linear_layout(InitialLayout {
             initial_pages: layout.0[0] as u32,
             maximum_pages: layout.0[1] as u32,
