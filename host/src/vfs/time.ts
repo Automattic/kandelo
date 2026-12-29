@@ -61,12 +61,12 @@ export function realtimeClockReader(binding: RealtimeClockBinding): () => bigint
       return corrected;
     }
     if (now >= msStart) return now;
-    // The reading is behind the system clock, or this thread was paused
-    // between the two reads. A timer read taken after the system clock's
-    // tells which.
+    // This millisecond began after the first read of the timer. Its start is
+    // the reading: past every earlier one, and not ahead of the system clock,
+    // however long this thread was paused. The offset is only wrong if the
+    // timer, read again, is still behind.
     const later = timerNs(kind);
-    if (later + offset >= msStart) return later + offset;
-    Atomics.compareExchange(cell, 0, offset, msStart - later);
+    if (later + offset < msStart) Atomics.compareExchange(cell, 0, offset, msStart - later);
     return msStart;
   };
 }
