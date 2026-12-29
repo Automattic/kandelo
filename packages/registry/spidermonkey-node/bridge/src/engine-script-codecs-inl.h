@@ -285,9 +285,8 @@ std::string NodeReportArgument(const JSErrorReport& report) {
 }
 // V8's words for source its parser refuses, by the SpiderMonkey error for the
 // same source; {0} stands for NodeReportArgument. Where V8 decides by a fact
-// that the report does not have, the engine's words stay: which operator an
-// increment or decrement is, a label's name, the token after a missing ':' or
-// name, and the kind of a method called constructor.
+// that the report does not have, the engine's words stay: a label's name, the
+// token after a missing ':' or name, and the kind of a method called constructor.
 const char* NodeParserMessage(const JSErrorReport& report) {
   const auto& diagnostic = report.parserDiagnostic;
   switch (report.errorNumber) {
@@ -569,6 +568,93 @@ void SetNodeEarlierTokenExtent(JSErrorReport* report) {
   diagnostic.tokenColumn = uint32_t(report->column.oneOriginValue() + start - offset);
   diagnostic.tokenEndColumn = uint32_t(diagnostic.tokenColumn + end - start);
 }
+// V8's words for an operand that ++ or -- cannot change. SpiderMonkey reads the
+// operand of a prefix operator as a name or a call, and reports an unexpected
+// token at an operator such as the third dash of ----x. V8 reads any unary
+// expression and then refuses it. An operand of another form has one engine
+// error for both operators. The report's own line tells the cases apart; where
+// it cannot, the engine's words stay.
+const char* NodeUpdateOperandMessage(JSErrorReport* report) {
+  using js::frontend::TokenKind;
+  const bool unexpected = NodeReportsUnexpectedToken(*report);
+  if (!report->linebuf() || (!unexpected && report->errorNumber != JSMSG_BAD_INCOP_OPERAND))
+    return nullptr;
+  auto& diagnostic = report->parserDiagnostic;
+  const std::u16string_view line(report->linebuf(), report->linebufLength());
+  const uint32_t column = report->column.oneOriginValue();
+  size_t offset = report->tokenOffset();
+  if (unexpected) {
+    switch (TokenKind(diagnostic.actualToken)) {
+      case TokenKind::Inc: case TokenKind::Dec: case TokenKind::Add: case TokenKind::Sub:
+      case TokenKind::Not: case TokenKind::BitNot: case TokenKind::TypeOf:
+      case TokenKind::Void: case TokenKind::Delete: break;
+      default: return nullptr;
+    }
+    if (diagnostic.tokenLine != report->lineno) return nullptr;
+    offset += diagnostic.tokenColumn - column;
+  }
+  if (offset >= line.size()) return nullptr;
+  const auto isSpace = [](char16_t unit) { return unit == u' ' || unit == u'\t'; };
+  const auto isUpdate = [&line](size_t at) {
+    return at + 1 < line.size() && (line[at] == u'+' || line[at] == u'-') && line[at] == line[at + 1];
+  };
+  // The scanner pairs a run of one sign from its left, so ++ ends an even run.
+  size_t end = offset;
+  while (end && isSpace(line[end - 1])) --end;
+  size_t run = end;
+  while (run && (line[run - 1] == u'+' || line[run - 1] == u'-') && line[run - 1] == line[end - 1])
+    --run;
+  const bool prefix = end != run && (end - run) % 2 == 0;
+  if (!unexpected) {
+    if (prefix) return node_diagnostics::kInvalidLhsInPrefixOp;
+    for (size_t at = offset; at < line.size(); ++at)
+      if (isUpdate(at)) return node_diagnostics::kInvalidLhsInPostfixOp;
+    return nullptr;
+  }
+  if (!prefix) return nullptr;
+  // After an operand, ++ is a postfix operator and the token is unexpected.
+  while (run && isSpace(line[run - 1])) --run;
+  constexpr std::u16string_view operandEnds = u")]}\"'`";
+  if (run && (js::unicode::IsIdentifierPart(line[run - 1]) ||
+              operandEnds.find(line[run - 1]) != std::u16string_view::npos)) return nullptr;
+  // V8 names the innermost operator that has no reference to change, and marks
+  // its operand.
+  constexpr std::u16string_view words[] = {u"typeof", u"void", u"delete"};
+  constexpr size_t none = std::u16string_view::npos;
+  size_t at = offset, operand = offset, inner = none;
+  bool unary = false;
+  while (true) {
+    while (at < line.size() && isSpace(line[at])) ++at;
+    if (at == line.size()) return nullptr;
+    if (operand == none) operand = at;
+    if (isUpdate(at)) {
+      inner = at;
+      at += 2;
+      operand = none;
+      unary = false;
+      continue;
+    }
+    size_t length = std::u16string_view(u"+-!~").find(line[at]) != none;
+    for (const auto word : words)
+      if (line.substr(at, word.size()) == word &&
+          (at + word.size() == line.size() || !js::unicode::IsIdentifierPart(line[at + word.size()])))
+        length = word.size();
+    if (!length) break;
+    unary = true;
+    at += length;
+  }
+  // Without the start of an operand, V8 names what it found there instead.
+  const bool word = js::unicode::IsIdentifierPart(line[at]);
+  if (!word && std::u16string_view(u"([{\"'`/").find(line[at]) == none) return nullptr;
+  // The inner operator can change a name, so the outer one is at fault.
+  if (inner != none && !unary && word && !mozilla::IsAsciiDigit(line[at])) operand = inner;
+  do ++at;
+  while (word && at < line.size() && (js::unicode::IsIdentifierPart(line[at]) || line[at] == u'.'));
+  diagnostic.tokenEndLine = diagnostic.tokenLine;
+  diagnostic.tokenColumn = uint32_t(column + operand - report->tokenOffset());
+  diagnostic.tokenEndColumn = uint32_t(diagnostic.tokenColumn + at - operand);
+  return node_diagnostics::kInvalidLhsInPrefixOp;
+}
 // Restate a compiler error as V8 does, at the token V8 names: SpiderMonkey
 // reports a lookahead failure at the token before it, and a body closed early
 // at the token after the body. The diagnostic's own token extent gives V8's
@@ -598,6 +684,8 @@ bool FormatNodeCompileError(JSContext* cx, JSErrorReport* report) {
       if (!reason) return true;
       message = std::string("Invalid regular expression: /") + diagnostic.word + "/" +
                 diagnostic.identifier + ": " + reason;
+    } else if (const char* update = NodeUpdateOperandMessage(report)) {
+      message = update;
     } else if (NodeReportsUnexpectedToken(*report)) {
       const auto token = NodeUnexpectedToken(diagnostic);
       std::string text;

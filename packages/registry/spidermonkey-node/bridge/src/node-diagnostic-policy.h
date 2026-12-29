@@ -222,6 +222,10 @@ inline constexpr char kMultipleDefaultsInSwitch[] =
 inline constexpr char kMissingFunctionName[] = "Function statements require a function name";
 inline constexpr char kInvalidLhsInAssignment[] = "Invalid left-hand side in assignment";
 inline constexpr char kInvalidLhsInFor[] = "Invalid left-hand side in for-loop";
+inline constexpr char kInvalidLhsInPrefixOp[] =
+    "Invalid left-hand side expression in prefix operation";
+inline constexpr char kInvalidLhsInPostfixOp[] =
+    "Invalid left-hand side expression in postfix operation";
 inline constexpr char kInvalidDestructuringTarget[] = "Invalid destructuring assignment target";
 inline constexpr char kForOfLoopInitializer[] =
     "for-of loop variable declaration may not have an initializer.";
