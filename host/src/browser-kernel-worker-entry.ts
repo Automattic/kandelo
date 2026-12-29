@@ -613,7 +613,6 @@ async function handleExportRootfsImageToFile(
 }
 
 async function performDestroy() {
-  kernelWorker?.stopRootfsWriteback();
   // Stop admitting frames immediately, but drain process owners in parallel.
   // Observe rejection now and report it only after all other cleanup runs.
   // An early image failure can leave storage open before the kernel exists.

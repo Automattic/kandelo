@@ -4016,7 +4016,9 @@ pub mod abi {
     /// 184: `kernel_start` opens the disk of a saved computer, too. It returns 1
     ///     then, and `host_disk_done` says how that ended, in words.
     /// 185: a mount can be read-only.
-    pub const HOST_ADAPTER_VERSION: u32 = 185;
+    /// 186: the kernel decides when it writes a saved computer's disk
+    ///     (`kernel_disk_maintain` is gone).
+    pub const HOST_ADAPTER_VERSION: u32 = 186;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;
@@ -4200,7 +4202,6 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_dequeue_signal"),
         HostAdapterKernelExport::required("kernel_device_pinned_frames"),
         HostAdapterKernelExport::required("kernel_disk_compact"),
-        HostAdapterKernelExport::required("kernel_disk_maintain"),
         HostAdapterKernelExport::required("kernel_disk_name"),
         HostAdapterKernelExport::required("kernel_disk_reply"),
         HostAdapterKernelExport::required("kernel_disk_stop"),

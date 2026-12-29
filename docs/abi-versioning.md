@@ -5795,3 +5795,12 @@ A record of `kernel_rootfs_set_foreign_mount_roots` has four more bytes after
 the handle: 0, or `ST_RDONLY` for a mount that programs cannot change.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 186
+
+`kernel_disk_maintain` is gone. The kernel decides when it writes a saved
+computer's changes back and looks after the size of the disk. The time is part
+of `kernel_wait_next_timeout_ns`, and `kernel_drain_wait_completions` does the
+work. A failed write is reported once with `host_disk_note`, not every 2 seconds.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

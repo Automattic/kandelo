@@ -425,7 +425,6 @@ async function handleInit(msg: InitMessage) {
 // --- Destroy ---
 
 async function performDestroy() {
-  kernelWorker?.stopRootfsWriteback();
   await kernelWorker?.stopSavedDisk();
   // Destroy can run before init constructs the adapter. Spares hold no
   // process state; wait until each has ended so none outlives destroy.
