@@ -15,7 +15,7 @@
 // the syscall entry. The kernel reaches this process's memory only through
 // the bridge module below, which is bound to this one pid.
 
-import type { DirectKernelAttachment, DirectKernelPreparation } from "../kernel-worker";
+import type { DirectKernelAttachment, DirectKernelPreparation } from "./direct-workers";
 import type { HostMountRoot } from "../vfs/host-lookups";
 import { DIRECT_DONE, DIRECT_FALLBACK } from "../generated/abi";
 import { synchronizeReceivedSharedWasmMemory } from "../shared-wasm-memory-growth";

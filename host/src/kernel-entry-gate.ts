@@ -841,7 +841,7 @@ export class KernelEntryGate {
     // kernel instance runs one syscall's kernel code, which never waits on
     // this Worker (a direct sleep releases the lock first), so the release
     // always comes. A holder that fails inside kernel code poisons the lock
-    // (`poisonIfHeld` in its Worker; `releaseDirectGeneration` for a Worker
+    // (`poisonIfHeld` in its Worker; `DirectWorkers.release` for a Worker
     // that ended), and a poisoned lock makes this enter trap: the kernel
     // fails truthfully instead of waiting. Deferring or refusing an entry
     // because a process Worker was in the kernel would make every

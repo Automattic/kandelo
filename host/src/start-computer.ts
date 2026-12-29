@@ -156,7 +156,7 @@ export async function startComputer<Image extends LaunchedImage>(
     ...runtime.callbacks(),
   });
   // Read at each spare's start.
-  workers.setSparePreparation(() => kernel.directPreparation());
+  workers.setSparePreparation(() => kernel.direct.preparation());
   platform.made({ kernel, workers, services });
 
   kernel.setProcessOutputCallbacks({

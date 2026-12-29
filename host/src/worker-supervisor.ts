@@ -17,7 +17,7 @@
 // kernel is decided in Rust (`kernel_direct_poison_if_holder`).
 
 import type { WorkerAdapter, WorkerHandle } from "./worker-adapter";
-import type { DirectKernelPreparation } from "./kernel-worker";
+import type { DirectKernelPreparation } from "./direct/direct-workers";
 import { DirectLockObserver } from "./direct/direct-lock-observer";
 import { createWorkerQuiescence, type WorkerQuiescence } from "./worker-quiescence";
 import {

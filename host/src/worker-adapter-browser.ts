@@ -1,7 +1,7 @@
 import { postSparePreparation, SPARE_WORKERS, SpareWorkerPool } from "./spare-worker-pool";
 import type { WorkerAdapter, WorkerHandle } from "./worker-adapter";
 import { isSpareWorkerRetiredMessage, SPARE_WORKER_RETIRE } from "./worker-protocol";
-import type { DirectKernelPreparation } from "./kernel-worker";
+import type { DirectKernelPreparation } from "./direct/direct-workers";
 
 export class BrowserWorkerAdapter implements WorkerAdapter {
   private entryUrl: string | URL;

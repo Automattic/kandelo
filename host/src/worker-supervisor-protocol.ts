@@ -8,7 +8,7 @@
 // Language Contract). The kernel lock's semantics stay in Rust; the
 // supervisor only calls the kernel's lock-observer exports.
 
-import type { DirectKernelPreparation } from "./kernel-worker";
+import type { DirectKernelPreparation } from "./direct/direct-workers";
 
 /** In-thread kernel identity of a supervised Worker, from its init's `direct`. */
 export interface SupervisedWorkerDirect {

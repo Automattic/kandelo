@@ -10,7 +10,6 @@ import {
   type ForkResumeConnectMessage,
 } from "./fork-resume-service";
 import { CERT_BYTES, importsStatCache, StatLeasePublisher, type StatLeaseBinding } from "./stat-lease";
-import type { ImportSignature } from "./direct/wasm-import-signatures";
 import { sharedMemoryProgramPath, MemoryGroupSourceDigests } from './shared-memory-program';
 import type { HostDiagnostic } from "./host-diagnostic.js";
 import { readRecordFields } from "./kernel-record";
@@ -78,7 +77,6 @@ import {
 
 import { LongTimeouts } from "./long-timeout";
 import { negErrno } from "./host-file-records";
-import type { HostMountRoot } from "./vfs/host-lookups";
 import {
   getWasmPosixKernelRuntimeAccess,
   WasmPosixKernel,
@@ -129,7 +127,8 @@ import {
 } from "./vfs/deferred-fetch";
 import type { ResolvedStore } from "./vfs/resolved-store";
 import { ExchangeSourceCache } from "./exchange-host";
-import type { KernelWorkerEntryContext } from "./kernel-entries";
+import { DirectWorkers } from "./direct/direct-workers";
+import type { KernelEntries, KernelWorkerEntryContext } from "./kernel-entries";
 import { OwnerRequests } from "./owner-requests";
 import { type KernelExecContentIdentity, WasmModuleCache } from "./wasm-module-cache";
 import { RetirementChecksService } from "./retirement-checks-service";
@@ -218,7 +217,6 @@ import {
 } from "./audio/pcm-transport";
 
 import type { KernelConfig, PlatformIO, UdpDatagram } from "./types";
-import type { RealtimeClockBinding } from "./vfs/time";
 
 const KERNEL_ENTRY_I32_BYTES = 4;
 
@@ -656,7 +654,7 @@ export class CentralizedKernelWorker {
         || this.#statLeaseToken >= (1n << 64n) - 1n) return;
     // In-thread kernel: direct syscalls change files without this Worker
     // seeing them, so it cannot close a published lease in time.
-    if (this.#directSyscallsEnabled
+    if (this.direct.syscallsEnabled
         && getWasmPosixKernelRuntimeAccess(this.#kernel).directTls() !== null) return;
     if (!this.#statLeasePublisher) {
       try {
@@ -1005,6 +1003,14 @@ export class CentralizedKernelWorker {
       maximumPages: config.maxProcessPages ?? PROCESS_MEMORY_DEFAULT_MAX_PAGES,
       threads: config.defaultThreadSlots ?? PROCESS_MEMORY_DEFAULT_THREAD_SLOTS,
     };
+    this.direct = new DirectWorkers({
+      entries: this.#entries, config, io,
+      access: () => getWasmPosixKernelRuntimeAccess(this.#kernel),
+      realtimeClock: () => this.getWorkerRealtimeClock(),
+      settle: (entry) => { this.#settleWithinKernelEntry(entry); },
+      fail: (error) => { this.#failKernelInstance(error); },
+      failed: () => this.#kernelFatalError !== null,
+    }, () => this.#kernelMemory);
     if (new.target !== CentralizedKernelWorker) {
       throw new TypeError(
         "CentralizedKernelWorker does not permit subclass dispatch overrides",
@@ -1127,7 +1133,7 @@ export class CentralizedKernelWorker {
     this.#kernelEntryGate.setFatalHandler((error) => {
       this.#failKernelInstance(error);
     });
-    runtimeAccess.setDirectLockHolderName((owner) => this.#directOwnerName(owner));
+    runtimeAccess.setDirectLockHolderName((owner) => this.direct.nameOf(owner));
     runtimeAccess.onGroupMemoryDropped((resource, bytes) => {
       this.#forgetDroppedMemoryGroupStore(resource);
       this.callbacks.onGroupMemoryDropped?.(bytes);
@@ -1206,7 +1212,7 @@ export class CentralizedKernelWorker {
             options.relistenChannel ?? previous?.relistenChannel,
         });
       },
-      armDirectDoorbellForTest: (address: number): void => this.#armDirectDoorbell(address),
+      armDirectDoorbellForTest: (address: number): void => this.direct.listenAt(address),
       settleForTest: (): void => {
         this.#runImmediateKernelEntry(
           "settle test",
@@ -1964,11 +1970,14 @@ export class CentralizedKernelWorker {
     return { length, imageSha256 };
   }
 
-  /** The requests of the machine's owner. */
-  readonly requests = new OwnerRequests({
+  /** For the parts of this Worker that have files of their own. */
+  readonly #entries: KernelEntries = {
     run: (label, operation) => { this.#runOrDeferKernelEntry(label, operation); },
     memory: () => ({ scratch: this.#requireMainScratchRegion(), instance: this.#kernelInstance! }),
-  }, () => this.#kernel);
+  };
+
+  /** The requests of the machine's owner. */
+  readonly requests = new OwnerRequests(this.#entries, () => this.#kernel);
 
   /** Read a file of the machine for this Worker, or null if there is none. */
   async #readWholeFile(path: string): Promise<Uint8Array<ArrayBuffer> | null> {
@@ -2163,7 +2172,7 @@ export class CentralizedKernelWorker {
 
     this.#initialized = true;
     // In-thread kernels: have descriptors ready for the first process.
-    if (this.#directSyscallsEnabled) this.#armDirectDoorbellAtInit();
+    if (this.direct.syscallsEnabled) this.direct.listen();
   }
 
   #requireMainScratchRegion(): KernelScratchRegion {
@@ -3088,7 +3097,7 @@ export class CentralizedKernelWorker {
     if (!registration) return true;
     if (space && registration.source !== space) return false;
     this.#revokeStatLeaseBinding(pid, registration.memory);
-    this.#releaseDirectDescriptorsWithinKernelEntry(this.#directOwnersOf(pid, registration.source), entry);
+    this.direct.releaseWithin(entry, pid, registration.source);
 
     this.retireAsyncChannelsForProcess(pid, entry);
 
@@ -3168,7 +3177,7 @@ export class CentralizedKernelWorker {
     if (!registration) return true;
     if (space && registration.source !== space) return false;
     this.#revokeStatLeaseBinding(pid, registration.memory);
-    this.#releaseDirectDescriptorsWithinKernelEntry(this.#directOwnersOf(pid, registration.source), entry);
+    this.direct.releaseWithin(entry, pid, registration.source);
     this.retireAsyncChannelsForProcess(pid, entry);
     this.releaseProcessViews(pid, registration.source);
     this.activeChannels = this.activeChannels.filter((ch) => ch.pid !== pid);
@@ -4123,7 +4132,7 @@ export class CentralizedKernelWorker {
   ): number {
     // Before any kernel entry: the Worker may have died holding the kernel lock,
     // and the entry would wait for ever.
-    if (this.#kernelFatalError !== null || this.failIfDirectWorkerHeldLock(pid, space, tid)) return WORKER_LEFT.expected;
+    if (this.#kernelFatalError !== null || this.direct.failIfHeldLock(pid, space, tid)) return WORKER_LEFT.expected;
     if (this.#kernelEntryGate.shouldDeferVoidIngress) throw new KernelReentrantEntryError("the end of a Worker");
     // Another image runs as `pid` now, or none.
     if (this.processes.get(pid)?.source !== space) return WORKER_LEFT.expected;
@@ -5862,135 +5871,8 @@ export class CentralizedKernelWorker {
     return this.#kernelMemory?.buffer.byteLength ?? 0;
   }
 
-  /**
-   * Whether process and pthread Workers may run eligible syscalls in their
-   * own kernel instance (docs/in-thread-kernel.md): `KernelConfig.directSyscalls`
-   * (default true), and on Node `KANDELO_DIRECT_SYSCALLS=0` turns it off.
-   * Off, each links the syscall submit module's channel export
-   * (host/src/syscall-submit.ts); a Worker's kernel instance then only
-   * helps its program to fork.
-   */
-  get #directSyscallsEnabled(): boolean {
-    return this.config.directSyscalls !== false
-      && (globalThis as { process?: { env?: Record<string, string | undefined> } }).process?.env
-        ?.KANDELO_DIRECT_SYSCALLS !== "0";
-  }
-  #directDoorbellArmed = false;
-
-  /**
-   * Owners of in-thread kernel descriptors: one per process or pthread
-   * Worker, named in its attachment. Process Workers create their own
-   * descriptors (stack, TLS, scratch in kernel memory) when they attach, so
-   * the kernel keeps the registry; this Worker only says when a Worker is
-   * gone. Keyed by owner id, each Worker's kernel lock identity; the
-   * generation is its pid and process Memory (a vfork child shares its
-   * parent's Memory under its own pid).
-   */
-  #directOwners = new Map<number, { pid: number; tid: number; space: ProcessMemorySource }>();
-  #nextDirectOwner = 1;
-  /**
-   * Names this kernel's life locks (`DirectKernelAttachment.lifeLock`). Web
-   * Locks are shared by every kernel of an origin (browser) or process
-   * (Node), so a per-realm counter could name another kernel's Worker.
-   */
-  readonly #directLifeLockScope = globalThis.crypto.randomUUID();
-
-  /**
-   * Free the in-thread kernel descriptors of the retired generation (`pid`,
-   * `space`). The host's generation ledger calls this once that exact
-   * generation's Worker is retired, including an exec's superseded image,
-   * which never reaches a kernel detach.
-   */
-  releaseDirectGeneration(pid: number, space: ProcessMemorySource): void {
-    this.#releaseDirectOwners(pid, space);
-  }
-
-  /**
-   * Free the descriptors of thread `tid`'s Worker in the generation (`pid`,
-   * `space`) once that thread's Worker is gone; the process keeps running.
-   */
-  releaseDirectThread(pid: number, tid: number, space: ProcessMemorySource): void {
-    this.#releaseDirectOwners(pid, space, tid);
-  }
-
-  /** The process (and thread) of Worker `owner`, for failure messages. */
-  #directOwnerName(owner: number): string | undefined {
-    const generation = this.#directOwners.get(owner);
-    if (generation === undefined) return undefined;
-    return generation.tid === generation.pid
-      ? `process ${generation.pid}'s Worker`
-      : `the Worker of thread ${generation.tid} of process ${generation.pid}`;
-  }
-
-  /**
-   * The Worker of thread `tid` of generation (`pid`, `space`), or without
-   * `tid` each of its Workers, has ended or failed. If it still holds the kernel lock it died
-   * inside kernel code, and the kernel state it was changing is unknown:
-   * poison the lock, fail the kernel instance, and return true.
-   *
-   * The Worker supervisor has already poisoned the lock for such a Worker
-   * before it forwarded the event (host/src/worker-supervisor.ts), which
-   * also ended any wait for the lock here; this names the process when the
-   * kernel Worker was not waiting. Call it before any kernel entry made on
-   * that Worker's behalf, which would trap on the poisoned lock. Lock-free:
-   * it reads the lock word and touches only the lock's atomics.
-   */
-  failIfDirectWorkerHeldLock(pid: number, space: ProcessMemorySource, tid?: number): boolean {
-    const access = getWasmPosixKernelRuntimeAccess(this.#kernel);
-    for (const [owner, generation] of this.#directOwners) {
-      if (generation.pid !== pid || generation.space !== space) continue;
-      if (tid !== undefined && generation.tid !== tid) continue;
-      if (access.directPoisonIfHolder(owner)) {
-        this.#failKernelInstance(new Error(
-          `${tid === undefined || tid === pid ? `process ${pid}'s` : `thread ${tid} of process ${pid}: its`} Worker ended `
-          + "while holding the kernel lock inside a direct syscall; the kernel state it was changing is unknown",
-        ));
-        return true;
-      }
-    }
-    return false;
-  }
-
-  #releaseDirectOwners(pid: number, space: ProcessMemorySource, tid?: number): void {
-    // Checked before the locked entry below (see failIfDirectWorkerHeldLock).
-    if (this.failIfDirectWorkerHeldLock(pid, space, tid)) return;
-    const owners: number[] = [];
-    for (const [owner, generation] of this.#directOwners) {
-      if (generation.pid !== pid || generation.space !== space) continue;
-      if (tid !== undefined && generation.tid !== tid) continue;
-      owners.push(owner);
-    }
-    if (owners.length === 0) return;
-    this.#runOrDeferKernelEntry(`direct descriptor release pid=${pid}${tid === undefined ? "" : ` tid=${tid}`}`, (entry) => {
-      this.#releaseDirectDescriptorsWithinKernelEntry(owners, entry);
-      return undefined;
-    });
-  }
-
-  /** Every owner (process and thread Workers) of the generation (`pid`, `space`). */
-  #directOwnersOf(pid: number, space: ProcessMemorySource): number[] {
-    const owners: number[] = [];
-    for (const [owner, generation] of this.#directOwners) {
-      if (generation.pid === pid && generation.space === space) owners.push(owner);
-    }
-    return owners;
-  }
-
-  /**
-   * Free the descriptors of `owners`, Workers that have been terminated.
-   * Called from `releaseDirectGeneration` and `releaseDirectThread`.
-   */
-  #releaseDirectDescriptorsWithinKernelEntry(
-    owners: readonly number[],
-    entry: KernelWorkerEntryContext,
-  ): void {
-    const release = this.#kernelInstanceForEntry(entry).exports.kernel_direct_release_owner as
-      ((owner: number) => number) | undefined;
-    for (const owner of owners) {
-      if (!this.#directOwners.delete(owner)) continue;
-      release?.(owner);
-    }
-  }
+  /** The Workers with a kernel instance of their own. */
+  readonly direct: DirectWorkers;
 
   /**
    * The compiled syscall submit modules a process or thread Worker
@@ -6015,23 +5897,6 @@ export class CentralizedKernelWorker {
       this.#wasiModule = new WebAssembly.Module(this.#wasiModule);
     }
     return this.#wasiModule;
-  }
-
-  /**
-   * What a spare Worker needs to instantiate a kernel instance before it is
-   * given a process (`prepareDirectKernel` in
-   * host/src/direct/direct-kernel-instance.ts), or undefined when this
-   * kernel cannot run in a Worker.
-   */
-  directPreparation(): DirectKernelPreparation | undefined {
-    const access = getWasmPosixKernelRuntimeAccess(this.#kernel);
-    const module = access.module();
-    const memory = this.#kernelMemory;
-    const growGate = access.directGrowGate();
-    if (module === null || access.directTls() === null || memory === null || growGate === null) return undefined;
-    let kernelId = directKernelIds.get(memory);
-    if (kernelId === undefined) directKernelIds.set(memory, kernelId = ++lastDirectKernelId);
-    return { kernelId, module, memory, imports: access.directImports() ?? [], growGate };
   }
 
   /**
@@ -6107,95 +5972,6 @@ export class CentralizedKernelWorker {
     }
     cache.set(message.shape, message.module);
   }
-
-  /**
-   * What a process Worker needs to run its own kernel instance, for direct
-   * syscalls and for its side of fork, or undefined when this kernel cannot.
-   * Nothing is allocated here: the Worker attaches lazily, creating its own
-   * descriptor in kernel memory when it first needs it (see
-   * host/src/direct/direct-kernel-instance.ts).
-   */
-  directAttachment(
-    pid: number,
-    tid: number,
-    space: ProcessMemorySource,
-  ): DirectKernelAttachment | undefined {
-    const preparation = this.directPreparation();
-    if (preparation === undefined) return undefined;
-    // An owner id is the Worker's kernel lock identity: 0 means free, 1 is
-    // this Worker, and bit 31 marks waiters (crates/runtime-core/src/
-    // kernel_sync), so ids run from 2 to 2^31 - 1. They wrap long before
-    // that matters in practice, and a live id is never reissued.
-    let owner = this.#nextDirectOwner;
-    do owner = owner >= 0x7fff_ffff ? 2 : owner + 1; while (this.#directOwners.has(owner));
-    this.#nextDirectOwner = owner;
-    this.#directOwners.set(owner, { pid, tid, space });
-    // The process Worker computes CLOCK_MONOTONIC and CLOCK_REALTIME itself,
-    // on this Worker's time base, so a direct clock_gettime agrees with one
-    // the channel answers.
-    const toNs = (t: { sec: number; nsec: number }): bigint => BigInt(t.sec) * 1_000_000_000n + BigInt(t.nsec);
-    const mono = toNs(this.io.clockGettime(1));
-    const real = toNs(this.io.clockGettime(0));
-    return {
-      ...preparation, pid, tid, owner,
-      // The syscall log prints each channel call as the kernel Worker serves
-      // it; a direct call never passes through here, so while the log covers
-      // wasm32 processes (the only ones that call directly) every call takes
-      // the channel and the log stays complete.
-      syscalls: this.#directSyscallsEnabled
-        && !this.config.enableSyscallLog && this.config.syscallLogPtrWidth !== 4,
-      lifeLock: `kandelo-worker-life:${this.#directLifeLockScope}:${owner}`,
-      clock: {
-        timeOrigin: performance.timeOrigin,
-        realtime: this.getWorkerRealtimeClock(),
-        realtimeMinusMonotonicNs: real - mono,
-      },
-      hostRoots: this.io.lookupRoots?.(),
-      hostFiles: this.io.openFiles,
-    };
-  }
-
-  /** Arm the doorbell direct syscalls ring (in-thread kernels only). */
-  #armDirectDoorbellAtInit(): void {
-    if (getWasmPosixKernelRuntimeAccess(this.#kernel).directTls() === null) return;
-    this.#runOrDeferKernelEntry("direct syscall doorbell setup", (entry) => {
-      const address = this.#kernelInstanceForEntry(entry).exports.kernel_direct_doorbell_addr as
-        (() => number) | undefined;
-      if (typeof address === "function") this.#armDirectDoorbell(address());
-      return undefined;
-    });
-  }
-
-  #armDirectDoorbell(address: number): void {
-    if (this.#directDoorbellArmed || address === 0 || this.#kernelMemory === null) return;
-    // The doorbell is a static in low kernel memory, so a view of the current
-    // buffer stays valid when the memory grows. The kernel reported its
-    // address; a misaligned or out-of-range one is a broken kernel artifact.
-    if (address % 4 !== 0 || address + 4 > this.#kernelMemory.buffer.byteLength) {
-      throw new Error(`kernel direct doorbell address ${address} is outside kernel memory`);
-    }
-    this.#directDoorbellArmed = true;
-    const words = new Int32Array(this.#kernelMemory.buffer);
-    const index = address >>> 2;
-    const listen = (seen: number): void => {
-      if (this.#kernelFatalError !== null) return;
-      const waited = Atomics.waitAsync(words, index, seen);
-      const next = waited.async ? waited.value : Promise.resolve("not-equal");
-      void next.then(() => {
-        // Read before the drain, which may also run later: a ring that comes
-        // after this can leave work the drain does not see, and the program
-        // may sleep until the next one.
-        const rung = Atomics.load(words, index);
-        this.#runOrDeferKernelEntry("direct syscall doorbell", (entry) => {
-          this.#settleWithinKernelEntry(entry);
-          return undefined;
-        });
-        listen(rung);
-      });
-    };
-    listen(Atomics.load(words, index));
-  }
-
 
   /** Hand each device notice the kernel queued to the request it ends. */
   #drainDeviceNoticesWithinKernelEntry(entry: KernelWorkerEntryContext): void {
@@ -7090,50 +6866,4 @@ export class CentralizedKernelWorker {
       new Int32Array(statsSab),
     );
   }
-}
-
-/**
- * Identifies one kernel memory, so a Worker never attaches an instance it
- * prepared on another (a kernel Worker can boot a new kernel).
- */
-const directKernelIds = new WeakMap<WebAssembly.Memory, number>();
-let lastDirectKernelId = 0;
-
-/** What a Worker needs to instantiate a kernel instance before its process exists. */
-export interface DirectKernelPreparation {
-  kernelId: number;
-  module: WebAssembly.Module;
-  memory: WebAssembly.Memory;
-  imports: ImportSignature[];
-  /** Address of the kernel memory's grow gate (`kernel_memory_grow_gate_addr`). */
-  growGate: number;
-}
-
-/** What a process Worker needs to run its own kernel instance. */
-export interface DirectKernelAttachment extends DirectKernelPreparation {
-  pid: number;
-  tid: number;
-  /** Whether the Worker runs eligible syscalls itself, or sends all of them to the kernel Worker. */
-  syscalls: boolean;
-  /**
-   * The Worker's owner id: the descriptor this attach creates belongs to it,
-   * and it is the thread's kernel lock identity (2 to 2^31 - 1).
-   */
-  owner: number;
-  /**
-   * The Web Lock the Worker holds while it can run kernel code; the Worker
-   * supervisor watches it (host/src/worker-life-lock.ts).
-   */
-  lifeLock: string;
-  clock: {
-    timeOrigin: number;
-    /** The shared realtime clock; absent when the host supplies its own time. */
-    realtime?: RealtimeClockBinding;
-    /** Used without `realtime`: realtime minus monotonic when attached. */
-    realtimeMinusMonotonicNs: bigint;
-  };
-  /** The host directories the Worker can look names up in itself, if any. */
-  hostRoots?: readonly HostMountRoot[];
-  /** The open files there that it can use itself (vfs/host-file-table.ts). */
-  hostFiles?: SharedArrayBuffer;
 }

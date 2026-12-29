@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { BrowserWorkerAdapter } from "../src/worker-adapter-browser";
 import { SPARE_WORKERS } from "../src/spare-worker-pool";
-import type { DirectKernelPreparation } from "../src/kernel-worker";
+import type { DirectKernelPreparation } from "../src/direct/direct-workers";
 
 // ---------------------------------------------------------------------------
 // Mock Web Worker for Node.js test environment

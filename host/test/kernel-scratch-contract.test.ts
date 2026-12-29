@@ -377,7 +377,7 @@ function assertKernelScratchPointerRoleContract(
 
 const ownershipSeeds: OwnershipSeed[] = [
   {
-    declaration: "host/src/kernel-worker.ts::DirectKernelPreparation.memory",
+    declaration: "host/src/direct/direct-workers.ts::DirectKernelPreparation.memory",
     target: "value",
     owner: "kernel",
     form: "memory",
@@ -661,16 +661,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     key: "host/src/direct/direct-kernel-instance.ts::instantiateAndAttach::kernel-export-direct-use::(kernel.kernel_direct_thread_tls_block as (d: number) => number)(desc)",
     disposition: "kernel-control",
     why: "Takes the descriptor handle kernel_direct_self_attach returned and returns that descriptor's TLS block in kernel memory, which Rust allocated, or 0. The host passes it only to this instance's own __wasm_init_tls; it never reads or writes kernel memory there.",
-  },
-  {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#armDirectDoorbellAtInit::kernel-export-direct-use::address()",
-    disposition: "kernel-control",
-    why: "kernel_direct_doorbell_addr is ()->i32: the address of the kernel's static doorbell word. The host only range- and alignment-checks it and waits on that one word (the reviewed #armDirectDoorbell view); it never writes it.",
-  },
-  {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#releaseDirectDescriptorsWithinKernelEntry::kernel-export-direct-use::release?.(owner)",
-    disposition: "kernel-control",
-    why: "kernel_direct_release_owner is (i32)->i32: a Worker generation id in, the count of descriptors Rust freed out, within the existing kernel entry. No pointer or scratch authority crosses the call.",
   },
   {
     key: "host/src/kernel-worker.ts::CentralizedKernelWorker.directStats::kernel-export-direct-use::stat(4)",
@@ -1263,32 +1253,36 @@ const auditAllowances: AuditAllowance[] = [
     why: "This Worker's own kernel instance on the shared kernel Memory, the in-thread kernel's core. Its exports stay in this module: only the syscall submit module reaches kernel_direct_syscall, through the trampoline, and kernel policy runs in Rust under the kernel lock.",
   },
   {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#armDirectDoorbell.listen::kernel-view-escape::Atomics.waitAsync(words, index, seen)",
+    key: "host/src/direct/direct-workers.ts::DirectWorkers.listenAt.listen::kernel-view-escape::Atomics.waitAsync(words, index, seen)",
     disposition: "kernel-read",
     why: "The direct-syscall doorbell word reported by kernel_direct_doorbell_addr, range- and alignment-checked against the kernel buffer. The kernel Worker only loads and waits on it (Atomics.load, Atomics.waitAsync) and never writes; a static address stays valid when the memory grows.",
   },
   {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.#armDirectDoorbell::kernel-view::new Int32Array(this.#kernelMemory.buffer)",
+    key: "host/src/direct/direct-workers.ts::DirectWorkers.listenAt::kernel-view::new Int32Array(memory.buffer)",
     disposition: "kernel-read",
     why: "The direct-syscall doorbell word reported by kernel_direct_doorbell_addr, range- and alignment-checked against the kernel buffer. The kernel Worker only loads and waits on it (Atomics.load, Atomics.waitAsync) and never writes; a static address stays valid when the memory grows.",
   },
+  ...reviewed("kernel-control", "DirectWorkers gets the kernel's Memory once there is one, to give it to the Workers that run a kernel instance of their own and to wait at the doorbell. Its uses there are audited.", [
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.constructor::kernel-memory-return::() => this.#kernelMemory",
+    "host/src/direct/direct-workers.ts::DirectWorkers.constructor::kernel-memory-store::this.#memory = memory",
+  ]),
   {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.directPreparation::kernel-memory-return::memory",
+    key: "host/src/direct/direct-workers.ts::DirectWorkers.preparation::kernel-memory-return::memory",
     disposition: "kernel-control",
     why: "The preparation carries the shared kernel Memory for a Worker's own kernel instance, which runs its program's side of fork and, when direct syscalls are enabled, its eligible syscalls, to a spare Worker or inside a process Worker's attachment (DirectKernelPreparation.memory is seeded as kernel memory, so its uses there are audited).",
   },
   {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.directPreparation::kernel-memory-escape::directKernelIds.get(memory)",
+    key: "host/src/direct/direct-workers.ts::DirectWorkers.preparation::kernel-memory-escape::kernelIds.get(memory)",
     disposition: "kernel-control",
     why: "The kernel Memory is only a WeakMap key: its identity names the kernel generation (kernelId) so a Worker never attaches an instance it prepared on another kernel memory. Nothing reads or writes the memory there.",
   },
   {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.directPreparation::kernel-memory-escape::directKernelIds.set(memory, kernelId = ++lastDirectKernelId)",
+    key: "host/src/direct/direct-workers.ts::DirectWorkers.preparation::kernel-memory-escape::kernelIds.set(memory, kernelId = ++lastKernelId)",
     disposition: "kernel-control",
     why: "The kernel Memory is only a WeakMap key: its identity names the kernel generation (kernelId) so a Worker never attaches an instance it prepared on another kernel memory. Nothing reads or writes the memory there.",
   },
   {
-    key: "host/src/kernel-worker.ts::CentralizedKernelWorker.directAttachment::kernel-memory-return::preparation",
+    key: "host/src/direct/direct-workers.ts::DirectWorkers.attachment::kernel-memory-return::preparation",
     disposition: "kernel-control",
     why: "The attachment returned for a process Worker's start data extends the preparation, which carries the shared kernel Memory for that Worker's own kernel instance (DirectKernelPreparation.memory is seeded as kernel memory, so its uses there are audited).",
   },
@@ -1324,7 +1318,7 @@ const auditAllowances: AuditAllowance[] = [
     why: "On JavaScriptCore only (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround), the drain clones the buffer of each Memory the Worker already holds, the kernel Memory among them, and drops the clone at once: the engine charges each new wrapper of a shared buffer with its whole length, which prompts the full collection that collects the retained instances. The clone wraps the same bytes and stays in the Worker; nothing reads, writes, keeps or posts it.",
   },
   {
-    key: "host/src/start-computer.ts::startComputer::kernel-memory-return::kernel.directPreparation()",
+    key: "host/src/start-computer.ts::startComputer::kernel-memory-return::kernel.direct.preparation()",
     disposition: "kernel-control",
     why: "The spare-preparation provider: it returns the shared kernel Memory and kernel Module, for a spare Worker to instantiate its own kernel instance before a launch takes it. The adapter only transports it by structured clone; in the Worker only prepareDirectKernel reads it, and the guest program receives the syscall trampoline, never the Memory (worker-entry.ts, worker-entry-browser.ts).",
   },
@@ -1596,7 +1590,7 @@ const auditAllowances: AuditAllowance[] = [
   {
     key: "host/src/thread-workers.ts::<module>::kernel-memory-escape::host.createWorker(init)",
     disposition: "kernel-control",
-    why: "The one launcher of pthread Workers for both hosts. Its init may carry the in-thread kernel's shared Memory (CentralizedKernelWorker.directAttachment), and host.createWorker is the entry's supervised adapter, reviewed above. The guest program receives the syscall trampoline, never the Memory.",
+    why: "The one launcher of pthread Workers for both hosts. Its init may carry the in-thread kernel's shared Memory (DirectWorkers.attachment), and host.createWorker is the entry's supervised adapter, reviewed above. The guest program receives the syscall trampoline, never the Memory.",
   },
   {
     key: "host/src/supervised-worker-adapter.ts::SupervisedWorkerAdapter.setSparePreparation::kernel-memory-store::this.#preparation = preparation",

@@ -7,7 +7,7 @@ import type { LoaderVersion } from "./program-extensions";
 import type { ForkResumeModuleEntry } from "./fork-on-demand-resume";
 import type { ForkResumeConnectMessage } from "./fork-resume-service";
 import type { RealtimeClockBinding } from "./vfs/time";
-import type { DirectKernelAttachment, DirectKernelPreparation } from "./kernel-worker";
+import type { DirectKernelAttachment, DirectKernelPreparation } from "./direct/direct-workers";
 import type { MemoryGroupTaskReceipt } from "./memory-group-protocol";
 import type { ThreadTlsAllocation } from "./thread-slots";
 import type { WorkerFailure } from "./worker-failure";

@@ -182,7 +182,7 @@ export class ThreadWorkers<Image extends ThreadedImage> {
       pid,
       tid,
       libraries: image.libraries,
-      direct: kernel.directAttachment(pid, tid, space),
+      direct: kernel.direct.attachment(pid, tid, space),
       startupPermit,
       programBytes: image.programBytes,
       programTemplateId: kernel.wasmModules.programTemplateId(image.programBytes),
@@ -220,7 +220,7 @@ export class ThreadWorkers<Image extends ThreadedImage> {
     const reclaim = async (): Promise<void> => {
       // The Worker is gone: free its in-thread kernel descriptors, or fail
       // the kernel if it died holding the kernel lock.
-      kernel.releaseDirectThread(pid, tid, space);
+      kernel.direct.release(pid, space, tid);
       // Its memory may serve another thread only if this one provably cannot
       // touch it: its last message says so, it was never constructed, or the
       // engine's end of a Worker is itself a proof. That last one needs a
