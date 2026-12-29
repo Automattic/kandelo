@@ -18,7 +18,7 @@ import type {
   WasmFunctionImportType,
 } from "../shared/constants";
 import { LOADER_BIND_WEAK } from "../generated/program-extensions";
-import { KINDS, shapeFacts, type EncodedProgramFacts, type LibraryRead, type LibraryRole } from "./program-facts";
+import { KINDS, shapeFacts, type EncodedProgramFacts, type LibraryRead, type LibraryRole, type ProgramFacts } from "./program-facts";
 import { registerDecodedWasmModuleReflection } from "./wasm-module-reflection";
 import type { LibraryReadMessage } from "./worker-protocol";
 
@@ -78,6 +78,7 @@ export interface LibraryFacts {
   readonly extensionFailures: readonly string[];
   /** It has the whole fork runtime. */
   readonly instrumented: boolean;
+  readonly savedFrames: ProgramFacts["savedFrames"];
   /** Why it cannot be loaded, for each kind of program (`libraryRefusal`). */
   readonly refusals: readonly (string | null)[];
   /** The first data segment that the engine would copy by itself. */
@@ -107,10 +108,10 @@ interface EncodedLibraryFacts {
 export function decodeLibraryFacts(text: Uint8Array): LibraryFacts {
   const encoded = JSON.parse(new TextDecoder().decode(text)) as EncodedLibraryFacts | { error: string };
   if ("error" in encoded) throw new Error(encoded.error);
-  const { ptrWidth, grouped, imports, functionImports, canFork } = shapeFacts(encoded.program);
+  const { ptrWidth, grouped, imports, functionImports, canFork, savedFrames } = shapeFacts(encoded.program);
   return {
     ptrWidth, grouped, imports, functionImports,
-    instrumented: canFork,
+    instrumented: canFork, savedFrames,
     metadata: {
       memorySize: encoded.memorySize, memoryAlign: encoded.memoryAlign,
       tableSize: encoded.tableSize, tableAlign: encoded.tableAlign,

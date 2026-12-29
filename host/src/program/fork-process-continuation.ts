@@ -1,10 +1,17 @@
 // One Worker's forks: what the Rust core (host/src/program/fork-core.ts) needs from the
 // host around it. The core keeps the saved stack, its order, the records of
 // the modules' state and the sequence of steps.
+//
+// WHY JavaScript: the program's fork import and the loop that runs its stack
+// are calls into and out of the engine.
 
 import type { ForkActivationRegistration, ForkActivationRegistry } from "./fork-activation-registry";
-import type { ForkCore, ForkCoreFrame, ForkCoreModule, ForkCoreSteps } from "./fork-core";
-import { ForkCoreOperation } from "../generated/abi";
+import {
+  ContinuationAllocationError, type ForkCore, type ForkCoreFrame, type ForkCoreModule, type ForkCoreSteps,
+} from "./fork-core";
+import {
+  ForkCoreOperation, PROCESS_FORK_MODE_FORK, PROCESS_FORK_MODE_VFORK, type ProcessForkMode,
+} from "../generated/abi";
 import {
   CONTINUATION_RESUME_MODULE,
   CONTINUATION_RESUME_SITES,
@@ -22,15 +29,37 @@ import type { WasmGuestPointer } from "./wasm-guest-pointer";
  */
 export type ContinuationSitesImport = (activation: number, sites: number, count: number) => number;
 
-/** Where a Worker's fork is. */
-export type ForkPhase = "idle" | "capture" | "sealed-parent" | "parent-resume" | "child-resume" | "failed-resume";
+/** What a Worker does around the forks of its thread. */
+export interface ForkWorker {
+  /** Keep the process's libraries as they are until `release`. */
+  hold(): void;
+  release(): void;
+  /** Add the host's own records to those of the modules. */
+  addRecords(): void;
+  /** A head start for the code that resumes this stack. */
+  prepare(frames: readonly ForkCoreFrame[]): void;
+  /** Make the system call: the child's pid, or a negative errno. */
+  ask(mode: ProcessForkMode, scratchBytes: number): number;
+  /** Go on from the saved stack, whose innermost call is `fork`. */
+  resume(frames: readonly ForkCoreFrame[], fork: () => number): unknown;
+}
+
+const EAGAIN = 11;
+const EINVAL = 22;
 
 export class ForkProcessContinuationCoordinator {
   /** Modules whose imports exist and whose instance does not yet. */
   private readonly prepared = new Set<number>();
-  private phase: ForkPhase = "idle";
-  /** Why the fork that is under way failed. */
-  private errno = 0;
+  /** What the thread does: run, save its stack, or go on from it. */
+  private phase: "idle" | "saving" | "resuming" = "idle";
+  private mode: ProcessForkMode = PROCESS_FORK_MODE_FORK;
+  /** What the program's call answers once its stack has been resumed. */
+  private result = 0;
+  /** In a child until it reaches its parent's call: tell the host, and wait
+   * until the kernel lets the child go on. */
+  private arrive: (() => void) | undefined;
+  /** The memory is a `vfork` parent's. */
+  private borrows = false;
   /** The saved stack, once read. A fork reads it once: it stays where it is. */
   private frames: ForkCoreFrame[] | null = null;
   private steps: ForkCoreSteps;
@@ -38,6 +67,7 @@ export class ForkProcessContinuationCoordinator {
   constructor(
     private readonly core: ForkCore,
     private readonly registry: ForkActivationRegistry,
+    private readonly worker: ForkWorker,
     private readonly label: string,
   ) {
     this.steps = registry.steps({});
@@ -103,9 +133,9 @@ export class ForkProcessContinuationCoordinator {
     return { [FORK_TABLES_MODULE]: { ...this.registry.gcTransitAccessors() } };
   }
 
-  private run(operation: number, next: ForkPhase, at = 0, borrowed = false): void {
+  private run(operation: number, next: "idle" | "saving" | "resuming", at = 0): void {
     try {
-      this.core.run(operation, this.steps, at, borrowed);
+      this.core.run(operation, this.steps, at, this.borrows);
     } catch (error) {
       this.reset();
       throw error;
@@ -116,87 +146,111 @@ export class ForkProcessContinuationCoordinator {
 
   private reset(): void {
     this.phase = "idle";
-    this.errno = 0;
     this.frames = null;
     this.steps = this.registry.steps({});
   }
 
-  /**
-   * Save the state of every module, and have the program save its frames once
-   * its `fork` import returns. `addRecords` adds the host's own.
-   */
-  beginCapture(addRecords?: () => void): void {
-    this.requirePhase("idle", "begin a fork");
-    if (this.prepared.size !== 0) {
-      throw new Error(`${this.label}: cannot fork with ${this.prepared.size} incomplete activation(s)`);
+  /** The program called `fork`, or its resumed stack reached that call. */
+  called(mode: number): number {
+    if (mode !== PROCESS_FORK_MODE_FORK && mode !== PROCESS_FORK_MODE_VFORK) return -EINVAL;
+    if (this.phase === "resuming") return this.reached(mode);
+    this.requirePhase("idle", "fork");
+    // A second borrower of the parked parent's memory is refused; an ordinary
+    // fork copies it (the kernel enforces the same split).
+    if (this.borrows && mode === PROCESS_FORK_MODE_VFORK) return -EAGAIN;
+    this.requireComplete();
+    this.mode = mode;
+    this.steps = this.registry.steps({ addRecords: () => this.worker.addRecords() });
+    // Every record and the first room for frames is there before any user
+    // frame is saved. If that fails, nothing of it is left.
+    try {
+      this.worker.hold();
+      this.run(ForkCoreOperation.Save, "saving");
+    } catch (error) {
+      this.worker.release();
+      if (error instanceof ContinuationAllocationError) return -error.errno;
+      throw error;
     }
-    this.steps = this.registry.steps({ addRecords });
-    this.run(ForkCoreOperation.Save, "capture");
+    return 0; // The program unwinds, and does not see this.
   }
 
-  /** The program has saved its frames: complete what the child will find. */
-  sealCapture(): void {
-    this.requirePhase("capture", "complete a saved stack");
-    this.run(ForkCoreOperation.Seal, "sealed-parent");
+  /** The program reached the call that forked, in all its frames. */
+  private reached(mode: ProcessForkMode): number {
+    if (mode !== this.mode) throw new Error(`${this.label}: a fork of mode ${this.mode} goes on in one of mode ${mode}`);
+    try {
+      this.run(ForkCoreOperation.Finish, "idle");
+    } finally {
+      this.worker.release();
+    }
+    const { arrive } = this;
+    this.arrive = undefined;
+    arrive?.();
+    return this.result;
   }
 
-  beginParentResume(): void {
-    this.requirePhase("sealed-parent", "go on after a fork");
-    this.run(ForkCoreOperation.Resume, "parent-resume");
-  }
-
-  /** The kernel made no child. */
-  beginFailedResume(errno: number): void {
-    this.requirePhase("sealed-parent", "go on after a failed fork");
-    this.run(ForkCoreOperation.Resume, "failed-resume");
-    this.errno = errno;
-  }
-
-  /** There is no memory for the next frame, or none after the last one: go on from those that were saved. */
-  beginExhaustedResume(): void {
-    this.requirePhase("capture", "give up saving a stack");
-    const errno = this.core.exhausted();
-    this.run(ForkCoreOperation.ResumeExhausted, "failed-resume");
-    this.errno = errno;
+  /** The program has saved its frames: fork, and go on from them. */
+  private fork(): void {
+    this.run(ForkCoreOperation.Seal, "saving");
+    this.worker.prepare(this.savedFrames());
+    this.result = this.worker.ask(this.mode, this.mode === PROCESS_FORK_MODE_VFORK ? this.core.scratchBytes() : 0);
+    this.run(ForkCoreOperation.Resume, "resuming");
   }
 
   /**
-   * Whether the frame that was just saved ends the stack for want of memory.
-   * If not, it is a sink (docs/plans/2026-10-02-fork-sinks.md).
+   * The frame that was just saved is the last one: there is no memory for
+   * another, and the fork fails, or it is a sink
+   * (docs/plans/2026-10-02-fork-sinks.md), whose callers never unwind.
    */
-  captureStorageExhausted(): boolean {
-    this.requirePhase("capture", "check the room for frames");
-    return this.core.exhausted() !== 0;
-  }
-
-  /** The errno with which the fork that is resumed failed. */
-  abortErrno(): number {
-    this.requirePhase("failed-resume", "read why a fork failed");
-    return this.errno;
+  endInPlace(): void {
+    this.requirePhase("saving", "end a saved stack");
+    const errno = this.core.exhausted();
+    if (errno === 0) return this.fork();
+    this.result = -errno;
+    this.run(ForkCoreOperation.ResumeExhausted, "resuming");
   }
 
   /**
    * Go on in a child from the stack its parent saved at `stack`. A `vfork`
    * child has `borrowed` it, and leaves it to its parent as it was.
    */
-  attachChild(options: { readonly stack: number; readonly borrowed: boolean }): void {
+  attachChild(options: {
+    readonly stack: number; readonly borrowed: boolean; readonly mode: ProcessForkMode; readonly arrive: () => void;
+  }): void {
     this.requirePhase("idle", "begin a child");
-    if (this.prepared.size !== 0) {
-      throw new Error(`${this.label}: child has ${this.prepared.size} incomplete activation(s)`);
-    }
-    this.run(ForkCoreOperation.ResumeChild, "child-resume", options.stack, options.borrowed);
+    this.requireComplete();
+    this.borrows = options.borrowed;
+    this.mode = options.mode;
+    this.result = 0;
+    this.arrive = options.arrive;
+    this.run(ForkCoreOperation.ResumeChild, "resuming", options.stack);
   }
 
-  /** The program reached the call that forked, in all its frames. */
-  finishResume(): void {
-    if (this.phase !== "parent-resume" && this.phase !== "child-resume" && this.phase !== "failed-resume") {
-      throw new Error(`${this.label}: cannot finish a fork that is ${this.phase}`);
-    }
-    this.run(ForkCoreOperation.Finish, "idle");
+  /** Resume the saved stack. Returns what its outermost function returns. */
+  private resume(): unknown {
+    return this.worker.resume(this.savedFrames(), this.leaf);
   }
 
-  phaseName(): ForkPhase {
-    return this.phase;
+  /** The innermost call of a resumed stack. */
+  readonly leaf = (): number => this.called(this.mode);
+
+  /**
+   * Run `start`, or what is left of a child's stack, to its end, with all its
+   * forks. `unwound` knows the exception with which a program unwinds.
+   */
+  runToEnd(start: () => unknown, unwound: (error: unknown) => boolean): unknown {
+    for (;;) {
+      let result: unknown;
+      try {
+        // Only a program that is no fork child has nothing to resume, once.
+        result = this.phase === "idle" ? start() : this.resume();
+      } catch (error) {
+        if (!unwound(error)) throw error;
+        this.requirePhase("saving", "unwind");
+      }
+      if (this.phase === "idle") return result;
+      this.requirePhase("saving", "return from the program");
+      this.fork();
+    }
   }
 
   /**
@@ -210,25 +264,21 @@ export class ForkProcessContinuationCoordinator {
     return this.frames;
   }
 
-  /** The scratch memory that a `vfork` child needs of its own for the code that makes references. */
-  borrowedScratchBytes(): number {
-    this.requirePhase("sealed-parent", "measure what a vfork child needs");
-    return this.core.scratchBytes();
-  }
-
-  abort(): void {
-    this.run(ForkCoreOperation.Cancel, "idle");
-  }
-
   clear(): void {
-    if (this.phase !== "idle") this.abort();
+    if (this.phase !== "idle") this.run(ForkCoreOperation.Cancel, "idle");
     this.prepared.clear();
     this.registry.clear();
   }
 
-  private requirePhase(expected: ForkPhase, operation: string): void {
+  private requireComplete(): void {
+    if (this.prepared.size !== 0) {
+      throw new Error(`${this.label}: cannot fork with ${this.prepared.size} incomplete activation(s)`);
+    }
+  }
+
+  private requirePhase(expected: "idle" | "saving", operation: string): void {
     if (this.phase !== expected) {
-      throw new Error(`${this.label}: cannot ${operation} while the fork is ${this.phase}; expected ${expected}`);
+      throw new Error(`${this.label}: cannot ${operation} while the thread is ${this.phase}; expected ${expected}`);
     }
   }
 }

@@ -514,6 +514,7 @@ pub struct ArtifactFacts {
     /// Payloads of each `wpk_fork` descriptor family, in section order.
     pub fork_capabilities: Vec<Vec<u8>>,
     pub linked_frame_descriptors: Vec<Vec<u8>>,
+    pub resume_headers: Vec<Vec<u8>>,
     pub module_state_descriptors: Vec<Vec<u8>>,
     pub exception_codec_descriptors: Vec<Vec<u8>>,
     pub imported_globals_descriptors: Vec<Vec<u8>>,
@@ -895,6 +896,7 @@ pub fn read_artifact_facts(bytes: &[u8]) -> Result<ArtifactFacts, FactsError> {
                     n if n == abi::WPK_FORK_LINKED_FRAME_FORMAT_SECTION => {
                         facts.linked_frame_descriptors.push(data())
                     }
+                    n if n == abi::WPK_FORK_RESUME_HEADER_SECTION => facts.resume_headers.push(data()),
                     n if n == abi::WPK_FORK_MODULE_STATE_FORMAT_SECTION => {
                         facts.module_state_descriptors.push(data())
                     }

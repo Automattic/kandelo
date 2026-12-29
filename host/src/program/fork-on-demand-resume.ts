@@ -27,10 +27,6 @@ import {
   WPK_FORK_RESUME_GENERATED_LEAF_IMPORT,
   WPK_FORK_RESUME_GENERATED_PROGRAM_MODULE,
   WPK_FORK_RESUME_GENERATED_RESUME_MODULE,
-  WPK_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET,
-  WPK_FORK_RESUME_HEADER_SECTION,
-  WPK_FORK_RESUME_HEADER_SIZE,
-  WPK_FORK_RESUME_HEADER_VERSION,
   WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET,
   WPK_FORK_RESUME_NODE_PAYLOAD_OFFSET_64,
   WPK_FORK_RESUME_NODE_PREVIOUS_OFFSET,
@@ -146,35 +142,6 @@ export class ForkResumePrograms {
     }
     return program;
   }
-}
-
-/** The one custom section `name` of `module`. */
-function customSection(module: WebAssembly.Module, name: string, label: string): Uint8Array {
-  const sections = WebAssembly.Module.customSections(module, name);
-  if (sections.length !== 1) {
-    throw new Error(`${label}: program has ${sections.length} ${name} sections, expected one`);
-  }
-  return new Uint8Array(sections[0]!);
-}
-
-/**
- * The largest frame payload a program saves, from its resume
- * header. Frame storage keeps room for one such frame in every capture, so
- * a capture that runs out can still save the frame it ran out at and
- * resume in place. The header is a few bytes, so reading it does not copy
- * the resume map; the generator checks the value against the map.
- */
-export function forkResumeLargestPayload(programModule: WebAssembly.Module, label: string): number {
-  const header = customSection(programModule, WPK_FORK_RESUME_HEADER_SECTION, label);
-  if (header.byteLength !== WPK_FORK_RESUME_HEADER_SIZE) {
-    throw new Error(`${label}: resume header has ${header.byteLength} bytes, not ${WPK_FORK_RESUME_HEADER_SIZE}`);
-  }
-  const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
-  const version = view.getUint16(4, true);
-  if (version !== WPK_FORK_RESUME_HEADER_VERSION) {
-    throw new Error(`${label}: resume header version ${version} is not ${WPK_FORK_RESUME_HEADER_VERSION}`);
-  }
-  return view.getUint32(WPK_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET, true);
 }
 
 /**

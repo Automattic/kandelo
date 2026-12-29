@@ -43,6 +43,9 @@ export interface ProgramFacts {
   readonly grouped: boolean;
   readonly canFork: boolean;
   readonly loadsLibraries: boolean;
+  /** What a fork has to know of the frames that the program saves: the bytes
+   * for its globals at the start, and the size of the largest frame. */
+  readonly savedFrames: readonly [prefix: number, largest: number] | null;
   /** The functions that a fork child never returns through. */
   readonly boundaries: readonly number[];
   /** What the program does with the fork instrumentation of a library. */

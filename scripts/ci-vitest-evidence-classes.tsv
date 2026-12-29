@@ -154,7 +154,6 @@ host/test/fork-activation-registry.test.ts	prepared-product
 host/test/fork-anyref-transit.test.ts	source-only
 host/test/fork-artifact-gc-types.test.ts	source-only
 host/test/fork-churn-guest.test.ts	prepared-product
-host/test/fork-continuation.test.ts	source-only
 host/test/fork-dlopen-replay-e2e.test.ts	prepared-product
 host/test/fork-dlsym-facts-e2e.test.ts	prepared-product
 host/test/fork-exception-provider.test.ts	source-only
@@ -164,7 +163,6 @@ host/test/fork-function-catalog.test.ts	source-only
 host/test/fork-instrument-coverage.test.ts	prepared-product
 host/test/fork-memory-clone-guest.test.ts	prepared-product
 host/test/fork-module-imports.test.ts	source-only
-host/test/fork-module-state.test.ts	source-only
 host/test/fork-native-process.test.ts	prepared-product
 host/test/fork-on-demand-resume.test.ts	prepared-product
 host/test/fork-on-demand-side-module.test.ts	prepared-product
@@ -364,6 +362,7 @@ host/test/mkdir-existing-directory.test.ts	prepared-product
 host/test/mmap-file.test.ts	prepared-product
 host/test/mmap-shared.test.ts	prepared-product
 host/test/module-base-image.test.ts	prepared-product
+host/test/module-identity.test.ts	source-only
 host/test/mouse-integration.test.ts	prepared-product
 host/test/mprotect-fiction.test.ts	prepared-product
 host/test/mprotect-opt-in.test.ts	prepared-product

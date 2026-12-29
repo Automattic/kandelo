@@ -177,7 +177,7 @@ export type ForkCoreCall =
   | "exhausted" | "records" | "add_reference" | "reference"
   | "begin_list" | "append_to_list" | "finish_list" | "in_list" | "has_layouts" | "add_layouts" | "define_object"
   | "value_bytes" | "load_object" | "define_exception" | "load_exception" | "exception_index" | "take_scratch"
-  | "give_back_scratch" | "scratch_bytes" | "open_references" | "make_reference";
+  | "give_back_scratch" | "scratch_bytes" | "records_of" | "open_references" | "make_reference";
 
 /** What a program's side of fork may do with this thread's instance of the kernel. */
 export interface ThreadKernel {

@@ -83,7 +83,7 @@ function registration(
 }
 
 const computer = new ForkCoreComputer();
-const MODULE = { prefix: 8, largestFrame: () => 64 };
+const MODULE = { prefix: 8, largestFrame: 64 };
 
 /** A thread of a program whose memory grows with each mapping. */
 function registry(memory: WebAssembly.Memory, label: string): ForkActivationRegistry {

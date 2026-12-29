@@ -22,7 +22,6 @@ import { WAIT_ASYNC_DELIVERY_BOUND_MS, WAIT_ASYNC_DELIVERY_MAX_MS } from "../src
 import { NodePlatformIO } from "../src/vfs/host-directories";
 import { FORK_SAVE_BUFFER_SIZE } from "../src/program/process-memory";
 import { ProcessMemoryRefusedError } from "../src/kernel/process-memories";
-import { writeForkContinuationAnchor } from "../src/program/fork-continuation";
 import { CH_TOTAL_SIZE, DEFAULT_MAX_PAGES, WASM_PAGE_SIZE } from "../src/shared/constants";
 import {
   ABI_SYSCALLS,
@@ -67,12 +66,9 @@ function publishMainForkContinuation(
   ptrWidth: 4 | 8 = 4,
   continuationAddress = TEST_FORK_CONTINUATION,
 ): void {
-  writeForkContinuationAnchor(
-    memory,
-    channelOffset - FORK_SAVE_BUFFER_SIZE,
-    ptrWidth,
-    continuationAddress,
-  );
+  const anchor = channelOffset - FORK_SAVE_BUFFER_SIZE;
+  if (ptrWidth === 8) new DataView(memory.buffer).setBigUint64(anchor, BigInt(continuationAddress), true);
+  else new DataView(memory.buffer).setUint32(anchor, continuationAddress, true);
 }
 
 function loadKernelWasm(): ArrayBuffer {

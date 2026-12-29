@@ -37,7 +37,7 @@ function activeRegistry(
     forkCoreWithoutKernel(new WebAssembly.Memory({ initial: 16 })),
   );
   for (const [activationId, provider] of providers) {
-    registry.registerActivation(registration(activationId, provider), { prefix: 8, largestFrame: () => 64 });
+    registry.registerActivation(registration(activationId, provider), { prefix: 8, largestFrame: 64 });
   }
   registry.steps({}).references("begin");
   return registry;

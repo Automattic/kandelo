@@ -9,7 +9,6 @@ import {
 } from "../src/kernel/driver";
 import { OwnedJobs } from "../src/kernel/owned-jobs";
 import { WASM_PAGE_SIZE } from "../src/shared/constants";
-import { writeForkContinuationAnchor } from "../src/program/fork-continuation";
 import { FORK_SAVE_BUFFER_SIZE } from "../src/program/process-memory";
 import {
   CHANNEL_STATUS_PENDING,

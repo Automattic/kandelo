@@ -230,12 +230,7 @@ fn a_child_makes_each_object_after_what_it_needs() {
 
         let (mut child, mut its) = child(&mut host, &mut forks);
         // A module that is not there yet needs one of them for its imports.
-        let records = {
-            let mut bytes = [0; 8];
-            let at = stack(&host) + width.bytes();
-            child.memory.read(at, &mut bytes[..width.bytes() as usize]).unwrap();
-            u64::from_le_bytes(bytes)
-        };
+        let records = its.records_of(&child.memory, stack(&host)).unwrap();
         its.open_references(&mut child.memory, records, None).unwrap();
         let module = 7;
         let first = make_all(&mut child, &mut its, a);
@@ -457,9 +452,8 @@ fn a_vfork_child_has_scratch_memory_of_its_own() {
         let before = host.memory.mapped.clone();
         let mut child = Host { memory: host.memory.clone(), ..Host::new(width) };
         let mut its = child.thread(&[module(0), module(7)]);
-        let mut records = [0; 8];
-        child.memory.read(stack(&host) + width.bytes(), &mut records[..width.bytes() as usize]).unwrap();
-        its.open_references(&mut child.memory, u64::from_le_bytes(records), Some(own)).unwrap();
+        let records = its.records_of(&child.memory, stack(&host)).unwrap();
+        its.open_references(&mut child.memory, records, Some(own)).unwrap();
         for (at, bytes) in takes(&mut child, &mut its) {
             assert!(at >= own.0 && at + bytes <= own.0 + own.1);
         }

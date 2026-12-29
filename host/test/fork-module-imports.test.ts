@@ -12,7 +12,6 @@ import { setFlagsFromString } from "node:v8";
 import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import { ForkModuleImports, readForkImports } from "../src/program/fork-module-imports";
-import { ForkModuleStateRecordKind } from "../src/program/fork-module-state";
 import {
   RETIREMENT_IMPORT_CHANNEL,
   RETIREMENT_IMPORT_MODULE,
@@ -34,6 +33,7 @@ import {
   WPK_FORK_MODULE_STATE_GLOBAL_TYPE_FUNCREF,
   WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I32,
   WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I64,
+  WPK_FORK_MODULE_STATE_RECORD_KIND_MUTABLE_GLOBAL,
 } from "../src/generated/abi";
 
 function uleb128(value: number): number[] {
@@ -271,7 +271,7 @@ function child(records: ForkRecordList, references: { materialize(id: number, ty
 }
 
 function saveGlobal(records: ForkRecordList, activationId: number, ownerId: number, payload: Uint8Array): void {
-  records.appendRecord({ kind: ForkModuleStateRecordKind.MutableGlobal, activationId, ownerId, payload });
+  records.appendRecord({ kind: WPK_FORK_MODULE_STATE_RECORD_KIND_MUTABLE_GLOBAL, activationId, ownerId, payload });
 }
 
 const I32 = WPK_FORK_MODULE_STATE_GLOBAL_TYPE_I32;

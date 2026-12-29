@@ -58,7 +58,10 @@ import {
   WPK_FORK_REQUIRED_EXPORTS,
   WPK_FORK_REQUIRED_IMPORTS,
   WPK_FORK_RESUME_FUNCTIONS_EXPORT,
+  WPK_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET,
   WPK_FORK_RESUME_HEADER_SECTION,
+  WPK_FORK_RESUME_HEADER_SIZE,
+  WPK_FORK_RESUME_HEADER_VERSION,
   WPK_FORK_RESUME_MAP_SECTION,
   WPK_FORK_STATIC_ROOT_CATALOG_EXPORT,
   WPK_FORK_STATIC_ROOT_CATALOG_HEADER_SIZE,
@@ -314,6 +317,15 @@ function buildWasm(opts: {
 
 const I32 = 0x7F;
 const I64 = 0x7E;
+
+function resumeHeader(): number[] {
+  const bytes = new Uint8Array(WPK_FORK_RESUME_HEADER_SIZE);
+  bytes.set(new TextEncoder().encode("KFRH"));
+  const view = new DataView(bytes.buffer);
+  view.setUint16(4, WPK_FORK_RESUME_HEADER_VERSION, true);
+  view.setUint32(WPK_FORK_RESUME_HEADER_MAX_PAYLOAD_OFFSET, 200, true);
+  return [...bytes];
+}
 
 function linkedFrameDescriptor(pointerWidth: 4 | 8): number[] {
   const pointerFormat = WPK_FORK_LINKED_FRAME_POINTER_WIDTHS.find(
@@ -634,7 +646,7 @@ function completeForkWasm(options: {
   return buildWasm({
     customSections: [
       // The generator reads these; admission counts them.
-      { name: WPK_FORK_RESUME_HEADER_SECTION, data: [0] },
+      { name: WPK_FORK_RESUME_HEADER_SECTION, data: resumeHeader() },
       { name: WPK_FORK_RESUME_MAP_SECTION, data: [0] },
       ...capabilityPayloads.map((data) => ({
         name: WPK_FORK_CAPABILITIES_SECTION,
