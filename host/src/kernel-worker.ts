@@ -2403,22 +2403,12 @@ export class CentralizedKernelWorker {
     pid: number,
     operation: (entry: KernelWorkerEntryContext) => number,
   ): number {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    let result: number | undefined;
-    this.#runImmediateKernelEntry(`kernel exec request ${label} pid=${pid}`, (entry) => {
-      const previousPid = this.currentHandlePid;
-      this.currentHandlePid = pid;
-      try {
-        result = operation(entry);
-      } finally {
-        this.currentHandlePid = previousPid;
-      }
+    return this.#askAs(pid, `kernel exec request ${label}`, (entry) => {
+      const result = operation(entry);
       // Closing a file can wake a waiter.
       this.#settleWithinKernelEntry(entry);
-      return undefined;
+      return result;
     });
-    if (result === undefined) throw new KernelReentrantEntryError(`kernel exec request ${label}`);
-    return result;
   }
 
   /** Find and read the installed file at `path`, a possible memory-group
@@ -2501,45 +2491,18 @@ export class CentralizedKernelWorker {
       | { readonly path: string }
       | { readonly bytes: Uint8Array; readonly name: string },
   ): number {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    const text = "path" in program ? program.path : program.name;
-    const encoded = new TextEncoder().encode(text);
-    if (encoded.byteLength > POSIX_PATH_MAX_BYTES) return -ENAMETOOLONG;
+    const encoded = new TextEncoder().encode("path" in program ? program.path : program.name);
     const region = this.#requireMainScratchRegion();
-    if (encoded.byteLength > region.capacity) return -ENAMETOOLONG;
-    const handle = "path" in program
-      ? undefined
-      : this.#kernel.hostFiles.addProgram(program.bytes);
-    let result = -EIO;
-    let completed = false;
-    const deferred = this.#runKernelEntryNowOrReject(
-      `kernel attach program pid=${pid}`,
-      (entry) => {
-        result = region.withLease((lease) => {
-          lease.copyFrom(encoded);
-          const name = lease.exportPointer(0, encoded.byteLength);
-          return handle === undefined
-            ? this.#invokeEntryScratchExport(
-              entry,
-              lease,
-              "kernel_process_attach_exe_path",
-              [pid, name, encoded.byteLength],
-            )
-            : this.#invokeEntryScratchExport(
-              entry,
-              lease,
-              "kernel_process_attach_exe_handle",
-              [pid, handle, name, encoded.byteLength],
-            );
-        });
-        completed = true;
-        return undefined;
-      },
-    );
-    if (deferred || !completed) {
-      throw new KernelReentrantEntryError("kernel attach program");
-    }
-    return result;
+    if (encoded.byteLength > Math.min(POSIX_PATH_MAX_BYTES, region.capacity)) return -ENAMETOOLONG;
+    const handle = "path" in program ? undefined : this.#kernel.hostFiles.addProgram(program.bytes);
+    return this.#ask(`kernel attach program pid=${pid}`, (entry) => region.withLease((lease) => {
+      lease.copyFrom(encoded);
+      const name = lease.exportPointer(0, encoded.byteLength);
+      return handle === undefined
+        ? this.#invokeEntryScratchExport(entry, lease, "kernel_process_attach_exe_path", [pid, name, encoded.byteLength])
+        : this.#invokeEntryScratchExport(entry, lease, "kernel_process_attach_exe_handle",
+          [pid, handle, name, encoded.byteLength]);
+    }));
   }
 
   /** Change how large a process may become. Those that run keep their limit. */
@@ -2565,201 +2528,62 @@ export class CentralizedKernelWorker {
     limits: ProcessMemoryLimits,
     ...target: number[]
   ): ProcessLayout | number {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    let answer: ProcessLayout | number | undefined;
-    this.#runImmediateKernelEntry(`memory layout pid=${pid}`, (entry) => {
-      const previousPid = this.currentHandlePid;
-      this.currentHandlePid = pid;
-      try {
-        answer = this.#requireMainScratchRegion().withLease((lease) => {
-          const status = this.#invokeEntryScratchExport(entry, lease, name, [
-            pid, ...target, limits.maximumPages, limits.threads,
-            lease.exportPointer(0, PROCESS_LAYOUT_RECORD_BYTES), PROCESS_LAYOUT_RECORD_BYTES,
-          ]);
-          return status < 0 ? status : decodeProcessLayout(lease.copyOut(0, PROCESS_LAYOUT_RECORD_BYTES));
-        });
-      } finally {
-        this.currentHandlePid = previousPid;
-      }
-      return undefined;
-    });
-    if (answer === undefined) throw new KernelReentrantEntryError("memory layout");
-    return answer;
+    return this.#askAs(pid, "memory layout", (entry) => this.#requireMainScratchRegion().withLease((lease) => {
+      const status = this.#invokeEntryScratchExport(entry, lease, name, [
+        pid, ...target, limits.maximumPages, limits.threads,
+        lease.exportPointer(0, PROCESS_LAYOUT_RECORD_BYTES), PROCESS_LAYOUT_RECORD_BYTES,
+      ]);
+      return status < 0 ? status : decodeProcessLayout(lease.copyOut(0, PROCESS_LAYOUT_RECORD_BYTES));
+    }));
   }
 
   execTargetSize(ownerPid: number, target: number): bigint {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    let result = -EIO as number | bigint;
-    let completed = false;
-    let missingExportError: Error | undefined;
-    this.#runImmediateKernelEntry(
-      `kernel exec target size pid=${ownerPid} target=${target}`,
-      (entry) => {
-        const size = this.#kernelInstanceForEntry(entry).exports
-          .kernel_exec_target_size as
-          ((ownerPid: number, target: number) => bigint) | undefined;
-        if (!size) {
-          missingExportError = new Error(
-            "Kernel missing required kernel_exec_target_size export",
-          );
-          return undefined;
-        }
-        const previousPid = this.currentHandlePid;
-        this.currentHandlePid = ownerPid;
-        try {
-          result = size(ownerPid, target);
-          completed = true;
-        } finally {
-          this.currentHandlePid = previousPid;
-        }
-        return undefined;
-      },
-    );
-    if (missingExportError) throw missingExportError;
-    if (!completed || typeof result !== "bigint") {
-      throw new KernelReentrantEntryError("kernel exec target size");
-    }
-    return result;
+    return this.#askAs(ownerPid, `kernel exec target size target=${target}`, (entry) => {
+      const size = this.#kernelInstanceForEntry(entry).exports.kernel_exec_target_size as
+        (ownerPid: number, target: number) => bigint;
+      return size(ownerPid, target);
+    });
   }
 
   execTargetContentIdentity(ownerPid: number, target: number): KernelExecContentIdentity | undefined {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    const region = this.#requireMainScratchRegion();
-    let identity: KernelExecContentIdentity | undefined;
-    let result = 0;
-    this.#runImmediateKernelEntry(
-      `kernel exec target content identity pid=${ownerPid} target=${target}`,
-      (entry) => {
-        const name = "kernel_exec_target_content_identity";
-        if (typeof entry.instance.exports[name] !== "function") return undefined;
-        const previousPid = this.currentHandlePid;
-        this.currentHandlePid = ownerPid;
-        try {
-          region.withLease((lease) => {
-            result = this.#invokeEntryScratchExport(entry, lease, name, [
-              ownerPid, target, lease.exportPointer(0, 32), 32,
-            ]);
-            if (result <= 0) return;
-            if (result === 32) {
-              identity = { archiveKey: lease.copyOut(0, 32) };
-              return;
-            }
-            // The installed instance scopes versions across gate turns.
-            const kernel = this.#kernelInstance;
-            if (result === 8 && kernel !== null) {
-              const bytes = lease.copyOut(0, 8);
-              const version = new DataView(bytes.buffer, bytes.byteOffset, 8).getBigUint64(0, true);
-              if (version !== 0n) {
-                identity = { kernel, version };
-                return;
-              }
-            }
-            result = -EIO;
-          });
-        } finally {
-          this.currentHandlePid = previousPid;
-        }
-        return undefined;
-      },
-    );
-    if (result < 0) {
-      throw new PreparedExecTargetError("prepared exec target content identity failed", result >= -4095 ? -result : EIO);
-    }
-    return identity;
+    const answer = this.#askAs(ownerPid, `kernel exec target content identity target=${target}`, (entry) =>
+      this.#requireMainScratchRegion().withLease((lease) => {
+        const result = this.#invokeEntryScratchExport(entry, lease, "kernel_exec_target_content_identity", [
+          ownerPid, target, lease.exportPointer(0, 32), 32,
+        ]);
+        return result > 0 ? lease.copyOut(0, result) : result;
+      }));
+    if (answer === 0) return undefined;
+    if (typeof answer === "number") throw new PreparedExecTargetError("prepared exec target content identity failed", -answer);
+    if (answer.byteLength === 32) return { archiveKey: answer };
+    // A version says something only together with the kernel that gave it.
+    const version = new DataView(answer.buffer).getBigUint64(0, true);
+    return { kernel: this.#kernelInstance!, version };
   }
 
-  execTargetRead(
-    ownerPid: number,
-    target: number,
-    offset: bigint,
-    destination: Uint8Array,
-  ): number {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    const exactDestination = plainUint8Array(
-      destination,
-      "prepared exec target destination",
-    );
+  execTargetRead(ownerPid: number, target: number, offset: bigint, destination: Uint8Array): number {
     const region = this.#requireMainScratchRegion();
-    if (exactDestination.byteLength > region.capacity) return -EOVERFLOW;
+    const { byteLength } = destination;
+    if (byteLength > region.capacity) return -EOVERFLOW;
     if (offset < 0n || offset > 0x7fff_ffff_ffff_ffffn) return -EOVERFLOW;
-    let result = -EIO;
-    let completed = false;
-    this.#runImmediateKernelEntry(
-      `kernel exec target read pid=${ownerPid} target=${target}`,
-      (entry) => {
-        const previousPid = this.currentHandlePid;
-        this.currentHandlePid = ownerPid;
-        try {
-          result = region.withLease((lease) => {
-            const read = this.#invokeEntryScratchExport(
-              entry,
-              lease,
-              "kernel_exec_target_read",
-              [
-                ownerPid,
-                target,
-                offset,
-                lease.exportPointer(0, exactDestination.byteLength),
-                exactDestination.byteLength,
-              ],
-            );
-            if (read > 0) {
-              const byteLength = this.#checkedScratchProducerByteLength(
-                read,
-                exactDestination.byteLength,
-                "kernel_exec_target_read",
-              );
-              exactDestination.set(lease.copyOut(0, byteLength));
-            }
-            return read;
-          });
-          completed = true;
-        } finally {
-          this.currentHandlePid = previousPid;
-        }
-        return undefined;
-      },
-    );
-    if (!completed) {
-      throw new KernelReentrantEntryError("kernel exec target read");
-    }
-    return result;
+    const answer = this.#askAs(ownerPid, `kernel exec target read target=${target}`, (entry) =>
+      region.withLease((lease) => {
+        const read = this.#invokeEntryScratchExport(entry, lease, "kernel_exec_target_read", [
+          ownerPid, target, offset, lease.exportPointer(0, byteLength), byteLength,
+        ]);
+        return read > 0 ? lease.copyOut(0, read) : read;
+      }));
+    if (typeof answer === "number") return answer;
+    destination.set(answer);
+    return answer.byteLength;
   }
 
   execTargetCancel(ownerPid: number, target: number): number {
-    if (this.#kernelFatalError !== null) throw this.#kernelFatalError;
-    let result = -EIO;
-    let completed = false;
-    let missingExportError: Error | undefined;
-    this.#runImmediateKernelEntry(
-      `kernel exec target cancel pid=${ownerPid} target=${target}`,
-      (entry) => {
-        const cancel = this.#kernelInstanceForEntry(entry).exports
-          .kernel_exec_target_cancel as
-          ((ownerPid: number, target: number) => number) | undefined;
-        if (!cancel) {
-          missingExportError = new Error(
-            "Kernel missing required kernel_exec_target_cancel export",
-          );
-          return undefined;
-        }
-        const previousPid = this.currentHandlePid;
-        this.currentHandlePid = ownerPid;
-        try {
-          result = cancel(ownerPid, target);
-          completed = true;
-        } finally {
-          this.currentHandlePid = previousPid;
-        }
-        this.#settleWithinKernelEntry(entry);
-        return undefined;
-      },
-    );
-    if (missingExportError) throw missingExportError;
-    if (!completed) {
-      throw new KernelReentrantEntryError("kernel exec target cancel");
-    }
-    return result;
+    return this.#execRequestEntry(`target cancel target=${target}`, ownerPid, (entry) => {
+      const cancel = this.#kernelInstanceForEntry(entry).exports.kernel_exec_target_cancel as
+        (ownerPid: number, target: number) => number;
+      return cancel(ownerPid, target);
+    });
   }
 
   /** Whether the main thread of the image that exec replaced, which had its
@@ -3095,6 +2919,19 @@ export class CentralizedKernelWorker {
     let answer: T;
     this.#runImmediateKernelEntry(label, (entry) => { answer = ask(entry); return undefined; });
     return answer!;
+  }
+
+  /** The same, as process `pid`: what the kernel asks this Worker is for it. */
+  #askAs<T>(pid: number, label: string, ask: (entry: KernelWorkerEntryContext) => T): T {
+    return this.#ask(`${label} pid=${pid}`, (entry) => {
+      const previous = this.currentHandlePid;
+      this.currentHandlePid = pid;
+      try {
+        return ask(entry);
+      } finally {
+        this.currentHandlePid = previous;
+      }
+    });
   }
 
   /**
