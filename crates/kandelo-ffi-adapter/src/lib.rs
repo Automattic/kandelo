@@ -1,6 +1,7 @@
 //! Target code generation, not a Node signature parser or dynamic loader.
 //! All emitted side modules require the original instrumentation/admission path.
 use wasm_encoder::*;
+use wasm_posix_program_abi::program_extensions::loader_v2;
 
 mod capi;
 pub use capi::kandelo_ffi_emit_adapter;
@@ -163,15 +164,48 @@ fn imports(callback: bool) -> ImportSection {
     }
     imports
 }
-fn start() -> Module {
+fn start(table_slots: u8) -> Module {
     let mut m = Module::new();
-    // Standard dylink memory-info subsection, zero data bytes and one table
-    // slot. Instrumentation supplies its own real ABI/activation descriptors.
+    // Standard dylink memory-info subsection, zero data bytes and the table
+    // slots. Instrumentation supplies its own real ABI/activation descriptors.
     m.section(&CustomSection {
         name: "dylink.0".into(),
-        data: (&[1, 4, 0, 0, 1, 0][..]).into(),
+        data: (&[1, 4, 0, 0, table_slots, 0][..]).into(),
     });
     m
+}
+/// The table slots of the functions that a program looks up with dlsym, and
+/// their names in the dynamic symbol index. `functions` are in name order, and
+/// take the module's first slots in that order. dlsym reads only the index,
+/// which wasm-ld writes for a linked library (`--kandelo-side-dynsym`).
+fn publish(m: &mut Module, functions: &[(&str, u32)], code: &CodeSection) {
+    debug_assert!(functions.is_sorted());
+    let mut elements = ElementSection::new();
+    let indexes: Vec<u32> = functions.iter().map(|(_, index)| *index).collect();
+    elements.active(
+        None,
+        &ConstExpr::global_get(1),
+        Elements::Functions((&indexes[..]).into()),
+    );
+    m.section(&elements);
+    m.section(code);
+
+    const FUNCTION: u32 = 1;
+    let rows = loader_v2::INDEX_ROW_BYTES * functions.len() as u32;
+    let mut name_at = loader_v2::INDEX_HEADER_BYTES + rows;
+    let (mut table, mut names) = (Vec::new(), Vec::new());
+    for (slot, (name, _)) in functions.iter().enumerate() {
+        table.extend([name_at, FUNCTION, slot as u32, 0]);
+        name_at += name.len() as u32 + 1;
+        names.extend(name.bytes().chain([0]));
+    }
+    let header = [loader_v2::INDEX_MAGIC_V1, name_at, functions.len() as u32, 0];
+    let mut index: Vec<u8> = header.into_iter().chain(table).flat_map(u32::to_le_bytes).collect();
+    index.extend(names);
+    m.section(&CustomSection {
+        name: "kandelo.dynsym.v1".into(),
+        data: index.into(),
+    });
 }
 fn address(f: &mut Function, base: u32, offset: u32) {
     f.instruction(&Instruction::LocalGet(base));
@@ -212,16 +246,9 @@ fn finish(
     let mut exports = ExportSection::new();
     exports.export(name, ExportKind::Func, index);
     m.section(&exports);
-    let mut elements = ElementSection::new();
-    elements.active(
-        None,
-        &ConstExpr::global_get(1),
-        Elements::Functions((&[index][..]).into()),
-    );
-    m.section(&elements);
     let mut code = CodeSection::new();
     code.function(&f);
-    m.section(&code);
+    publish(&mut m, &[(name, index)], &code);
     let bytes = m.finish();
     if bytes.len() > limit {
         return Err(EmitError("adapter output budget exceeded"));
@@ -233,7 +260,7 @@ fn finish(
 /// target pointer/cif is embedded, so one module can serve a complete shape.
 pub fn call(signature: &Signature, limit: usize) -> Result<Vec<u8>, EmitError> {
     signature.validate()?;
-    let mut m = start();
+    let mut m = start(1);
     let mut types = TypeSection::new();
     types.ty().function(
         signature
@@ -313,7 +340,7 @@ pub fn callback(signature: &Signature, closure: u32, limit: usize) -> Result<Vec
     if frame > i32::MAX as u32 {
         return Err(EmitError("callback frame exceeds address budget"));
     }
-    let mut m = start();
+    let mut m = start(1);
     let mut types = TypeSection::new();
     types.ty().function(
         signature
@@ -366,8 +393,10 @@ pub fn callback(signature: &Signature, closure: u32, limit: usize) -> Result<Vec
 
 /// Reserve a real loader-owned table coordinate before the callback signature
 /// is known. Later installation uses ordinary instrumented Wasm table writes.
+/// The reserved slot comes after those of the module's two functions.
 pub fn reservation(limit: usize) -> Result<Vec<u8>, EmitError> {
-    let mut m = start();
+    const RESERVED: i32 = 2;
+    let mut m = start(3);
     let mut types = TypeSection::new();
     types.ty().function([], [ValType::I32]);
     types.ty().function([ValType::I32], []);
@@ -382,16 +411,20 @@ pub fn reservation(limit: usize) -> Result<Vec<u8>, EmitError> {
     m.section(&exports);
     let mut address = Function::new([]);
     address.instruction(&Instruction::GlobalGet(1));
+    address.instruction(&Instruction::I32Const(RESERVED));
+    address.instruction(&Instruction::I32Add);
     address.instruction(&Instruction::End);
     let mut install = Function::new([]);
     install.instruction(&Instruction::GlobalGet(1));
+    install.instruction(&Instruction::I32Const(RESERVED));
+    install.instruction(&Instruction::I32Add);
     install.instruction(&Instruction::LocalGet(0));
     install.instruction(&Instruction::TableGet(0));
     install.instruction(&Instruction::TableSet(0));
     install.instruction(&Instruction::End);
     let mut code = CodeSection::new();
     code.function(&address).function(&install);
-    m.section(&code);
+    publish(&mut m, &[("kandelo_ffi_install", 1), ("kandelo_ffi_slot", 0)], &code);
     let bytes = m.finish();
     if bytes.len() > limit {
         return Err(EmitError("adapter output budget exceeded"));

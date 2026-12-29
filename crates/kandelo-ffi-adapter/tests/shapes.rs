@@ -66,6 +66,22 @@ impl Drop for Owned {
         }
     }
 }
+/// The function names of the symbol index that ends `record`, as libc reads it
+/// (libc/glue/dynsym.c), with their table slots.
+fn symbol_index(record: &[u8]) -> Vec<(&str, u32)> {
+    let word = |bytes: &[u8], at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap());
+    let index = &record[record.len() - word(record, 4) as usize..];
+    assert_eq!(&index[..4], b"KDS1");
+    assert_eq!((word(index, 4) as usize, word(index, 12)), (index.len(), 0));
+    (0..word(index, 8) as usize)
+        .map(|row| {
+            let at = 16 + 16 * row;
+            assert_eq!((word(index, at + 4), word(index, at + 12)), (1, 0));
+            let name = CStr::from_bytes_until_nul(&index[word(index, at) as usize..]).unwrap();
+            (name.to_str().unwrap(), word(index, at + 8))
+        })
+        .collect()
+}
 #[test]
 fn c_entry_always_runs_original_instrumentation_and_owns_the_final_artifact() {
     for mode in 0..3 {
@@ -92,6 +108,16 @@ fn c_entry_always_runs_original_instrumentation_and_owns_the_final_artifact() {
         let data = unsafe { kandelo_fork_instrument_bytes(output.0, &mut length) };
         let bytes = unsafe { std::slice::from_raw_parts(data, length) };
         native::validate(bytes).unwrap();
+        // dlopen refuses a library without a symbol index, and dlsym finds a
+        // function only there.
+        let library = wasm_artifact::library::read(bytes, 2).unwrap();
+        let record = library.record.expect("a library that libc can load");
+        let names: &[&str] = match mode {
+            0 => &["kandelo_ffi_call"],
+            1 => &["kandelo_ffi_callback"],
+            _ => &["kandelo_ffi_install", "kandelo_ffi_slot"],
+        };
+        assert_eq!(symbol_index(&record), names.iter().zip(0..).map(|(name, slot)| (*name, slot)).collect::<Vec<_>>());
         let scan = fork_instrument::streaming::scan(bytes).unwrap();
         assert!(
             scan.custom_data("kandelo.wpk_fork.capabilities")

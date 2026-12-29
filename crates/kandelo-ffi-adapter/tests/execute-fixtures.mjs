@@ -57,12 +57,14 @@ async function run(name,types,values,result,closure) {
   dispatches++;
  };
  const callback=(await load(`${name}-callback.wasm`,2,dispatch)).instance.exports.kandelo_ffi_callback;
- const reserve=(await load('reserve.wasm',1)).instance.exports;
- assert.equal(reserve.kandelo_ffi_slot(),1);
- assert.equal(table.get(1),null);
+ const reserve=(await load('reserve.wasm',4)).instance.exports;
+ // The module's own two functions have the slots before the reserved one.
+ const slot=reserve.kandelo_ffi_slot();
+ assert.equal(slot,6);
+ assert.equal(table.get(slot),null);
  reserve.kandelo_ffi_install(2);
- assert.equal(table.get(1),callback,'stable reservation points to typed callback');
- let returned=table.get(1)(...values);
+ assert.equal(table.get(slot),callback,'stable reservation points to typed callback');
+ let returned=table.get(slot)(...values);
  // The host JS API exposes i32/i64 as signed lanes; compare unsigned C
  // results by their declared bit width. Memory checks above retain all bits.
  if(result[0]==='u32'||result[0]==='pointer')returned>>>=0;

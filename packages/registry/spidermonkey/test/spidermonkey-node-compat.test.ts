@@ -2474,6 +2474,36 @@ Promise.all([direct(), nested()]).then((s) => console.log(s.map((t) => t.split('
     ]);
   }, DEFAULT_TEST_TIMEOUT);
 
+  // Node generates code for each signature. On Kandelo that is a small shared
+  // library, which the loader must accept before any call or callback works.
+  it("calls C functions and passes them callbacks through node:ffi", async () => {
+    const result = await runNode(
+      `const ffi = require("node:ffi");
+      const { lib, functions } = ffi.dlopen(null, {
+        atoi: { arguments: ["string"], return: "int32" },
+        pow: { arguments: ["double", "double"], return: "double" },
+        strtoll: { arguments: ["string", "pointer", "int32"], return: "int64" },
+        qsort: { arguments: ["buffer", "uint32", "uint32", "function"], return: "void" },
+      });
+      console.log(functions.atoi("42"), functions.pow(1.5, 2), functions.strtoll("-9007199254740993", null, 10));
+      const numbers = Int32Array.of(9, 1, 5, 3);
+      let calls = 0;
+      const compare = lib.registerCallback({ arguments: ["pointer", "pointer"], return: "int32" }, (a, b) => {
+        calls++;
+        return ffi.getInt32(a, 0) - ffi.getInt32(b, 0);
+      });
+      functions.qsort(numbers, numbers.length, 4, compare);
+      lib.unregisterCallback(compare);
+      lib.close();
+      console.log(numbers.join(" "), calls > 0);`,
+      DEFAULT_TIMEOUT,
+      ["--no-warnings"],
+    );
+    expect(result.stderr).toBe("");
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.trim().split("\n")).toEqual(["42 2.25 -9007199254740993n", "1 3 5 9 true"]);
+  }, DEFAULT_TEST_TIMEOUT);
+
   it("shares guest memory with a Node worker and waits for termination", async () => {
     const result = await runNode(
       `
