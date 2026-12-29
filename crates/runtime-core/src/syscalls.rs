@@ -12203,9 +12203,9 @@ pub fn sys_madvise(
     if addr & 0xFFFF != 0 {
         return Err(Errno::EINVAL);
     }
-    let aligned_len = len.checked_add(0xFFFF).ok_or(Errno::EINVAL)? & !0xFFFF;
+    let aligned_len = len.checked_add(0xFFFF).ok_or(Errno::ENOMEM)? & !0xFFFF;
     if addr.checked_add(aligned_len).is_none() {
-        return Err(Errno::EINVAL);
+        return Err(Errno::ENOMEM);
     }
     if matches!(advice, MADV_REMOVE | MADV_DONTFORK | MADV_WIPEONFORK | MADV_HWPOISON | MADV_SOFT_OFFLINE) {
         return Err(Errno::EINVAL);
@@ -12310,8 +12310,8 @@ pub fn sys_mremap(
     if old_addr & 0xFFFF != 0 {
         return Err(Errno::EINVAL);
     }
-    let aligned_old = old_len.checked_add(0xFFFF).ok_or(Errno::EINVAL)? & !0xFFFF;
-    let aligned_new = new_len.checked_add(0xFFFF).ok_or(Errno::EINVAL)? & !0xFFFF;
+    let aligned_old = old_len.checked_add(0xFFFF).ok_or(Errno::EFAULT)? & !0xFFFF;
+    let aligned_new = new_len.checked_add(0xFFFF).ok_or(Errno::ENOMEM)? & !0xFFFF;
     if fixed {
         if new_addr & 0xFFFF != 0 || new_addr.checked_add(aligned_new).is_none() {
             return Err(Errno::EINVAL);
@@ -12554,7 +12554,7 @@ pub fn sys_mmap(
 ) -> Result<usize, Errno> {
     validate_ordinary_memory_mutation(proc)?;
     let (cleanup, sysv_edit) = if flags & wasm_posix_shared::mmap::MAP_FIXED != 0 && addr != 0 && len != 0 {
-        let aligned = len.checked_add(0xFFFF).ok_or(Errno::EINVAL)? & !0xFFFF;
+        let aligned = len.checked_add(0xFFFF).ok_or(Errno::ENOMEM)? & !0xFFFF;
         let table = unsafe { crate::memory::global_shared_mapping_table() };
         let cleanup = table.stage_cleanup_mappings(proc.pid, addr as u64, aligned as u64)?;
         let sysv_edit = if addr & 0xFFFF == 0 {
@@ -13453,6 +13453,19 @@ pub fn sys_brk(proc: &mut Process, host: &mut dyn HostIO, addr: usize) -> usize 
         return proc.memory.set_brk(before);
     }
     after
+}
+
+/// `mlock` and `munlock`. WebAssembly memory is never paged out by the kernel,
+/// so there is nothing to do for memory that is there. `ENOMEM` if a part of
+/// the range is not.
+pub fn sys_mlock(proc: &Process, addr: usize, len: usize) -> Result<(), Errno> {
+    let end = addr.checked_add(len).ok_or(Errno::ENOMEM)?;
+    let first = addr & !0xFFFF;
+    let ceiling = sys_getrlimit(proc, RLIMIT_AS)?.1;
+    if len != 0 && (end as u64 > ceiling || !proc.memory.range_is_process_memory(first, end - first)) {
+        return Err(Errno::ENOMEM);
+    }
+    Ok(())
 }
 
 /// mprotect -- validate a protection change; Wasm cannot enforce it.
@@ -44204,6 +44217,22 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn mlock_refuses_what_is_not_the_programs_memory() {
+        const PAGE: usize = 0x10000;
+        let mut proc = Process::new(1);
+        proc.memory.set_address_space_end(3 << 30);
+        let (access, flags) = (3, wasm_posix_shared::mmap::MAP_PRIVATE | MAP_ANONYMOUS);
+        let at = proc.memory.mmap_anonymous(0, 2 * PAGE, access, flags);
+        assert_eq!(sys_mlock(&proc, at, 2 * PAGE), Ok(()));
+        // A part of a page, and nothing.
+        assert_eq!(sys_mlock(&proc, at + 5, PAGE), Ok(()));
+        assert_eq!(sys_mlock(&proc, at, 0), Ok(()));
+        assert_eq!(sys_mlock(&proc, at, 3 * PAGE), Err(Errno::ENOMEM), "nothing is mapped behind it");
+        assert_eq!(sys_mlock(&proc, at, 3 << 30), Err(Errno::ENOMEM));
+        assert_eq!(sys_mlock(&proc, usize::MAX - 5, 10), Err(Errno::ENOMEM));
+    }
+
+    #[test]
     fn test_getrlimit_as_reports_the_real_address_space_ceiling() {
         // RLIMIT_AS must never read RLIM_INFINITY: the address space is a
         // bounded Wasm memory, and a guest that believes otherwise sizes
@@ -54340,7 +54369,7 @@ impl HostIO for RelSymlinkMock {
         // Memory below the program break is process memory without a mapping.
         let brk = proc.memory.get_brk() & !0xFFFF;
         assert_eq!(sys_madvise(&mut proc, &mut host, brk - page, page, 3), Ok(()));
-        assert_eq!(sys_madvise(&mut proc, &mut host, usize::MAX & !0xFFFF, 2 * page, 0), Err(Errno::EINVAL));
+        assert_eq!(sys_madvise(&mut proc, &mut host, usize::MAX & !0xFFFF, 2 * page, 0), Err(Errno::ENOMEM));
         // Advice with a data effect Kandelo does not implement is refused.
         for advice in [9, 10, 18, 100, 101] {
             assert_eq!(sys_madvise(&mut proc, &mut host, addr, page, advice), Err(Errno::EINVAL), "advice {advice}");

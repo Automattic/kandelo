@@ -365,11 +365,11 @@ mod wasm_api_source_guards {
                 1,
             ),
             (
-                "49 => mapping_calls::mprotect(process_address!(0), process_size!(1), a3 as u32), // SYS_MPROTECT",
+                "49 => mapping_calls::mprotect(process_address!(0), memory_length!(1), a3 as u32), // SYS_MPROTECT",
                 1,
             ),
             (
-                "128 => kernel_madvise(process_address!(0), process_size!(1), a3 as u32), // SYS_MADVISE",
+                "128 => kernel_madvise(process_address!(0), memory_length!(1), a3 as u32), // SYS_MADVISE",
                 1,
             ),
             (
@@ -390,19 +390,12 @@ mod wasm_api_source_guards {
                 1,
             ),
             (
-                r#"279 | 280 => {
-            // mlock, mlock2: (addr, len, ...)
-            let addr = process_address!(0);"#,
+                r#"279..=281 => {
+            let (addr, len) = (process_address!(0), memory_length!(1));"#,
                 1,
             ),
             (
-                r#"281 => {
-            // munlock: (addr, len)
-            let addr = process_address!(0);"#,
-                1,
-            ),
-            (
-                "278 => mapping_calls::msync(process_address!(0), process_size!(1), a3 as u32), // SYS_MSYNC",
+                "278 => mapping_calls::msync(process_address!(0), memory_length!(1), a3 as u32), // SYS_MSYNC",
                 1,
             ),
         ];
