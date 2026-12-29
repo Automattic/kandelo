@@ -228,6 +228,11 @@ pub const UDP_DEFAULT_SPACE: crate::pipe::SocketSpace =
 pub const UNIX_DATAGRAM_DEFAULT_SPACE: crate::pipe::SocketSpace =
     crate::pipe::SocketSpace { send: 212_992, receive: 212_992 };
 
+/// `IP_TTL` and `IPV6_UNICAST_HOPS` of a socket that did not set them: 64 on
+/// macOS, Linux and the BSDs. No router is within a machine or a network
+/// session, so any limit above 0 reaches every destination there.
+pub const DEFAULT_HOP_LIMIT: u32 = 64;
+
 /// Datagrams that one queue holds, whatever their size, so that small or
 /// empty ones cannot use kernel memory that `SO_RCVBUF` does not count.
 pub const DATAGRAM_QUEUE_LIMIT: usize = 128;
