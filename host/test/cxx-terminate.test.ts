@@ -43,6 +43,8 @@ describe("C++ operator new failure", () => {
       programPath: badAlloc!,
       argv: ["cxx_bad_alloc_test"],
       useDefaultRootfs: false,
+      // Less than the 1.5 GiB that the program asks for.
+      maxPages: 16384,
       timeout: 30_000,
     });
     expect(result.exitCode, result.stdout + result.stderr).toBe(0);
