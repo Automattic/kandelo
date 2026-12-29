@@ -1,10 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { KernelReentrantEntryError } from "../src/kernel-entry-gate";
-import {
-  retryKernelEntryResult,
-  retryKernelEntryResultForGeneration,
-} from "../src/kernel-entry-retry";
+import { retryKernelEntryResult } from "../src/kernel-entry-retry";
 
 describe("retryKernelEntryResult", () => {
   it("yields and retries a result-bearing entry rejected by temporary contention", async () => {
@@ -41,27 +38,5 @@ describe("retryKernelEntryResult", () => {
       ),
     ).rejects.toBe(failure);
     expect(scheduled).not.toHaveBeenCalled();
-  });
-
-  it("rechecks the process generation before a delayed retry", async () => {
-    const scheduled: Array<() => void> = [];
-    let currentGeneration = true;
-    const operation = vi.fn<() => number>(() => {
-      throw new KernelReentrantEntryError("dynamic host-region reservation");
-    });
-
-    const result = retryKernelEntryResultForGeneration(
-      () => currentGeneration,
-      operation,
-      (retry) => scheduled.push(retry),
-    );
-
-    expect(operation).toHaveBeenCalledOnce();
-    expect(scheduled).toHaveLength(1);
-    currentGeneration = false;
-    scheduled.shift()!();
-
-    await expect(result).resolves.toEqual({ status: "stale" });
-    expect(operation).toHaveBeenCalledOnce();
   });
 });

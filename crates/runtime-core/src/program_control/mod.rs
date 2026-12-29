@@ -95,7 +95,7 @@ impl ProgramControl {
             self.learn(kernel, fact, out);
         }
         self.advance_launches(kernel, out);
-        self.advance(out);
+        self.advance(kernel, out);
         Ok(())
     }
 
@@ -198,12 +198,12 @@ impl ProgramControl {
         self.programs.values().any(Program::is_ending)
     }
 
-    fn advance(&mut self, out: &mut Vec<Record>) {
+    fn advance(&mut self, kernel: &mut dyn LaunchKernel, out: &mut Vec<Record>) {
         let sequence = &mut self.sequence;
-        self.programs.retain(|_, program| program.advance(sequence, out) != Step::Gone);
+        self.programs.retain(|_, program| program.advance(kernel, sequence, out) != Step::Gone);
         let more = self.memory_will_come();
         self.memories.advance(more, &mut self.sequence, out);
-        self.advance_shutdown(out);
+        self.advance_shutdown(kernel, out);
     }
 
     /// Whether the machine as a whole ends.
@@ -233,7 +233,7 @@ impl ProgramControl {
         }
     }
 
-    fn advance_shutdown(&mut self, out: &mut Vec<Record>) {
+    fn advance_shutdown(&mut self, kernel: &mut dyn LaunchKernel, out: &mut Vec<Record>) {
         let Some(shutdown) = &mut self.shutdown else { return };
         if !shutdown.woken {
             shutdown.total = self.programs.len() as u32;
@@ -257,7 +257,7 @@ impl ProgramControl {
                 program.retry();
             }
         }
-        self.programs.retain(|_, program| program.advance(sequence, out) != Step::Gone);
+        self.programs.retain(|_, program| program.advance(kernel, sequence, out) != Step::Gone);
 
         let left = self.programs.len() as u32;
         shutdown.total = shutdown.total.max(left);

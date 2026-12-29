@@ -102,7 +102,6 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
     sharedLibraries: new SharedLibraries({
       version: async () => 0, read: async () => null, admitTranslation: async () => undefined,
     }, () => { throw new Error("no library is read here"); }),
-    isProcessExecutionActive: (pid) => note(`active? ${pid}`, answers.lives),
     isExecHandoffActive: () => answers.handoff,
     registerProcess(pid) {
       // The launch goes on in the same turn.
@@ -110,7 +109,7 @@ export async function programRuntimeFixture({ ptrWidth = 4, worker, terminationP
       return note(`register ${pid}`, answers.lives && answers.ended === undefined ? { secureExec: false } : { ended: answers.ended ?? 137 });
     },
     replacedMainWasTold: (pid) => note(`replaced ${pid}`, true),
-    processExitStatus: () => answers.ended,
+    programState: (pid) => note(`state of ${pid}`, answers.ended ?? (answers.lives ? "runs" : "gone")),
     forkLaunch: (program) => ({
       continuation: 3 * PAGE + 32,
       ...(forks.get(program)!.mode === PROCESS_FORK_MODE_VFORK

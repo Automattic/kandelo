@@ -1,5 +1,6 @@
 //! One program on its way out.
 
+use super::launching::LaunchKernel;
 use super::next;
 use alloc::vec::Vec;
 use wasm_posix_shared::program_control::{
@@ -226,7 +227,7 @@ impl Program {
 
     // What is done.
 
-    pub(super) fn advance(&mut self, sequence: &mut u32, out: &mut Vec<Record>) -> Step {
+    pub(super) fn advance(&mut self, kernel: &mut dyn LaunchKernel, sequence: &mut u32, out: &mut Vec<Record>) -> Step {
         self.record_end(out);
         loop {
             match self.phase {
@@ -330,7 +331,7 @@ impl Program {
                     self.emit(effect::RELEASE_MEMORY, self.pid, exact as u32, 0, 0, out);
                     // A launch that failed takes its process back itself.
                     if self.status.is_some() && !superseded {
-                        self.emit(effect::REAP, self.pid, 0, 0, 0, out);
+                        kernel.reap(self.pid);
                     }
                     let outcome = if exact { outcome::EXACT } else { outcome::FORCED };
                     self.emit(effect::FINISHED, self.pid, outcome, superseded as u32, 0, out);

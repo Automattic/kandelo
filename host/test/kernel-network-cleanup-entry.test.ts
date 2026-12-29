@@ -194,7 +194,7 @@ describe("network cleanup entry authority", () => {
       expect(harness.worker.unregisterProcess(41)).toBe(true);
       expect(removeProcess).toHaveBeenCalledExactlyOnceWith(41);
       expect(network.unbindUdp).toHaveBeenCalledExactlyOnceWith("41:7");
-      expect(harness.worker.processExitStatus(42)).toBe(1);
+      expect(harness.worker.programState(42)).toBe(1);
     },
   );
 });

@@ -27,7 +27,6 @@ describe("ending a program", () => {
       `exit ${PID} 3`, `end ${PID}`, `gone ${PID}`, `release ${PID}`, `detached ${PID}`,
     ]);
     expect(f.kernel.deactivateProcess).toHaveBeenCalledExactlyOnceWith(PID, image.memory);
-    expect(f.kernel.reapHostOwnedExitedProcess).toHaveBeenCalledExactlyOnceWith(PID);
     expect(f.results).toMatchObject([{ exact: true, superseded: false, reason: "exit" }]);
     expect(f.images.has(PID)).toBe(false);
     expect(f.driver.endingCount).toBe(0);
@@ -175,7 +174,6 @@ describe("a launch that failed", () => {
     await f.driver.abandoned(PID, image, true);
     await f.driver.abandoned(PID, image, true);
     expect(f.kernel.unregisterProcess).toHaveBeenCalledOnce();
-    expect(f.kernel.reapHostOwnedExitedProcess).not.toHaveBeenCalled();
     expect(f.log).toEqual([`end ${PID}`, `gone ${PID}`, `release ${PID}`]);
   });
 

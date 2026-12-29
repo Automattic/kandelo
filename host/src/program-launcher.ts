@@ -288,8 +288,8 @@ export class ProgramLauncher<Image extends LaunchedImage> {
     const { pid } = start, { memory, layout: { ptrWidth, channelOffset }, place } = fresh;
     return host.programs.enterKernel(() => {
       // A process that ended has no place in its group any more.
-      const ended = place && kernel.processExitStatus(pid);
-      if (ended !== undefined) return ended;
+      const state = place && kernel.programState(pid);
+      if (typeof state === "number") return state;
       const opened = place?.open();
       const taken = opened ? kernel.registerGroupProgram(opened.handle, channelOffset, options)
         : kernel.registerProcess(pid, memory, [channelOffset], { ptrWidth, ...options });
@@ -756,7 +756,7 @@ export class ProgramLauncher<Image extends LaunchedImage> {
    * one can. Its parent then waits for it. */
   async #endedOnTheWay({ pid, forked }: KernelLaunch<Image>): Promise<boolean> {
     return forked!.child !== undefined
-      && await retryKernelEntryResult(() => this.#kernel.processExitStatus(pid)) !== undefined;
+      && typeof await retryKernelEntryResult(() => this.#kernel.programState(pid)) === "number";
   }
 
   /** Give back what the launch of a child made. */

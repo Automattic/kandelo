@@ -8298,7 +8298,7 @@ fn program_control() -> Value {
             "setTimer": effect::SET_TIMER, "clearTimer": effect::CLEAR_TIMER,
             "endWorker": effect::END_WORKER, "detach": effect::DETACH,
             "releaseViews": effect::RELEASE_VIEWS, "releaseMemory": effect::RELEASE_MEMORY,
-            "finished": effect::FINISHED, "reap": effect::REAP,
+            "finished": effect::FINISHED,
             "shutdownProgress": effect::SHUTDOWN_PROGRESS, "shutdownDone": effect::SHUTDOWN_DONE,
             "stopped": effect::STOPPED,
             "makeMemory": effect::MAKE_MEMORY, "refuseMemory": effect::REFUSE_MEMORY,
@@ -11720,7 +11720,7 @@ mod tests {
             "export const PROCESS_STATE_RUNNING = 0 as const;",
             "export const PROCESS_STATE_STOPPED = 1 as const;",
             "export const PROCESS_STATE_EXITED = 2 as const;",
-            "\"kernel_get_process_state\"",
+            "\"kernel_get_process_exit_status\"",
             "\"kernel_program_take_memory\"",
         ] {
             assert!(
@@ -12558,14 +12558,14 @@ mod tests {
     fn adding_optional_host_adapter_export_is_compatible() {
         let old = base_snapshot();
         let mut new = old.clone();
-        new["host_adapter"]["optional_kernel_exports"] = json!(["kernel_get_process_exit_signal",]);
+        new["host_adapter"]["optional_kernel_exports"] = json!(["kernel_get_process_exit_status",]);
 
         let report = classify_compat_change(&old, &new).unwrap();
         assert!(report.breaking.is_empty(), "{report:?}");
         assert_eq!(
             report.additive,
             vec![
-                "added host_adapter.optional_kernel_exports entry \"kernel_get_process_exit_signal\"",
+                "added host_adapter.optional_kernel_exports entry \"kernel_get_process_exit_status\"",
             ],
         );
     }
@@ -12574,10 +12574,10 @@ mod tests {
     fn reordering_required_host_adapter_exports_is_compatible() {
         let mut old = base_snapshot();
         old["host_adapter"]["required_kernel_exports"] =
-            json!(["kernel_reap_exited_child", "__abi_version"]);
+            json!(["kernel_reap_job", "__abi_version"]);
         let mut new = old.clone();
         new["host_adapter"]["required_kernel_exports"] =
-            json!(["__abi_version", "kernel_reap_exited_child"]);
+            json!(["__abi_version", "kernel_reap_job"]);
 
         let report = classify_compat_change(&old, &new).unwrap();
         assert!(report.breaking.is_empty(), "{report:?}");

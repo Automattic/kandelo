@@ -6,7 +6,7 @@ interface ReusableKernelExports extends WebAssembly.Exports {
   kernel_commit_process_exit(status: number): number;
   kernel_create_process(): number;
   kernel_get_stack_pointer(): number;
-  kernel_reap_process(pid: number): number;
+  kernel_remove_process(pid: number): number;
   kernel_set_current_tid(pid: number, tid: number): number;
 }
 
@@ -126,7 +126,7 @@ async function runProbe({
           `${baselineStackPointer} -> ${stackPointer}`,
       );
     }
-    const reapResult = exports.kernel_reap_process(pid);
+    const reapResult = exports.kernel_remove_process(pid);
     if (reapResult !== 0) {
       throw new Error(`reap process ${iteration} failed: ${reapResult}`);
     }

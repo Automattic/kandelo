@@ -14,7 +14,6 @@ import {
   CHANNEL_STATUS_PENDING,
   CHANNEL_REQUEST_FLAG_CANCELLATION_POINT,
   CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED,
-  PROCESS_STATE_RUNNING,
   HOST_PROCESS_FAILURES,
 } from "../src/generated/abi";
 import {
@@ -46,7 +45,7 @@ describe("Rust-owned process wait lifecycle", () => {
     // Its new program is not registered yet.
     worker.processes = new Map([[pid, { execGeneration: 0n, channels: [], memory, source: memory }]]);
     worker.callbacks = { onExit };
-    expect(worker.processExitStatus(pid)).toBeUndefined();
+    expect(worker.programState(pid)).toBe("gone");
 
     for (let time = 0; time < 2; time++) {
       endedBy(worker)(pid, 143);
@@ -54,8 +53,8 @@ describe("Rust-owned process wait lifecycle", () => {
     }
 
     expect(onExit).toHaveBeenCalledExactlyOnceWith(pid, 143);
-    expect(worker.processExitStatus(pid)).toBe(143);
-    expect(worker.workerMayStart(pid, memory)).toBe(143);
+    expect(worker.programState(pid)).toBe(143);
+    expect(worker.programState(pid, memory)).toBe(143);
   });
 
   it("removes an exact thread channel", () => {
@@ -235,31 +234,8 @@ describe("Rust-owned process wait lifecycle", () => {
     expect(calls.slice(0, 2)).toEqual(["mark", "settle"]);
   });
 
-  it("does not publish a host crash when the kernel transition export is missing", () => {
-    const worker = createWorkerHarness(
-      {},
-      4,
-      createSharedMemory(),
-      ["kernel_mark_process_failed"],
-    );
-
-    let thrown: unknown;
-    try {
-      worker.notifyHostProcessCrashed(42, "workerLost");
-    } catch (error) {
-      thrown = error;
-    }
-    expect((thrown as Error & { cause?: unknown }).cause).toEqual(
-      expect.objectContaining({
-        message:
-          "Kernel missing required kernel_mark_process_failed export",
-      }),
-    );
-
-  });
-
   it("does not publish a host crash rejected by the kernel", () => {
-    const markProcessSignaled = vi.fn(() => -3);
+    const markProcessSignaled = vi.fn(() => -22);
     const worker = createWorkerHarness({
       kernel_mark_process_failed: markProcessSignaled,
     });
@@ -275,7 +251,7 @@ describe("Rust-owned process wait lifecycle", () => {
     expect((thrown as Error & { cause?: unknown }).cause).toEqual(
       expect.objectContaining({
         message:
-          "Kernel rejected signal-death transition for process 42: errno 3",
+          "Kernel refused the failure of process 42: errno 22",
       }),
     );
 
@@ -340,38 +316,6 @@ describe("Rust-owned process wait lifecycle", () => {
     expect(onExit).toHaveBeenCalledWith(43, 128 + SIGTERM);
   });
 
-  // The kernel announces a child's exit itself (SIGCHLD, or the SA_NOCLDWAIT
-  // auto-reap) when it records it; the host only drains (which runs that
-  // announcement) and then routes the already-pending signal to the parent's
-  // host-owned waits, generating nothing.
-  it("thread exit asks the kernel to perform the clear-tid wakeup", () => {
-    const memory = createSharedMemory();
-    const ctidPtr = 2048;
-    new DataView(memory.buffer).setInt32(ctidPtr, 123, true);
-
-    const mainChannel = createChannel(10, memory, 0);
-    const threadChannel = createChannel(10, memory, 1024, 77);
-    const kernelThreadExit = vi.fn(() => BigInt(ctidPtr));
-    const worker = createWorkerHarness({
-      kernel_thread_exit: kernelThreadExit,
-    });
-    worker.processes = new Map([
-      [10, {
-        pid: 10,
-        memory, source: memory,
-        execGeneration: 0n, channels: [mainChannel, threadChannel],
-        ptrWidth: 4,
-      }],
-    ]);
-    worker.finalizeThreadExit(10, 77, threadChannel.channelOffset);
-
-    // `1`: this thread really ran, so the kernel stores 0 at the clear-TID
-    // word and wakes a joiner parked in its futex queue. The host writes
-    // nothing itself; this mocked kernel does not store either.
-    expect(kernelThreadExit).toHaveBeenCalledWith(10, 77, 1);
-    expect(new DataView(memory.buffer).getInt32(ctidPtr, true)).toBe(123);
-    expect(worker.processes.get(10).channels).toEqual([mainChannel]);
-  });
 });
 
 function createWorkerHarness(
@@ -385,9 +329,7 @@ function createWorkerHarness(
     kernel_dequeue_signal: vi.fn(() => 0),
     kernel_drain_wait_completions: vi.fn(() => 0),
     kernel_settle: vi.fn(() => 0),
-    kernel_get_parent_pid: vi.fn(() => 0),
     kernel_get_process_exit_signal: vi.fn(() => -1),
-    kernel_get_process_state: vi.fn(() => PROCESS_STATE_RUNNING),
     kernel_mark_process_failed: vi.fn(() => 0),
     kernel_set_current_tid: vi.fn(() => 0),
     kernel_wait_next_timeout_ns: vi.fn(() => -1n),

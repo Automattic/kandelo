@@ -24,7 +24,6 @@ import {
   CH_STATUS,
   CH_SYSCALL,
   CH_TOTAL_SIZE,
-  PROCESS_STATE_EXITED,
 } from "../src/generated/abi";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
 import { playGuestsOf } from "./support/mock-channels";
@@ -35,18 +34,14 @@ const KERNEL_EXPORT_NAMES = [
   "kernel_dequeue_signal",
   "kernel_drain_wait_completions",
   "kernel_settle",
-  "kernel_get_parent_pid",
-  "kernel_get_process_exit_signal",
   "kernel_get_process_exec_generation",
   "kernel_get_process_exit_status",
-  "kernel_get_process_state",
   "kernel_give_back_thread_slot",
   "kernel_handle_channel",
   "kernel_machine_request_end",
   "kernel_set_current_tid",
   "kernel_syscall_history",
   "kernel_process_detached",
-  "kernel_thread_exit",
   "kernel_trace_syscall",
   "kernel_wait_next_timeout_ns",
 ] as const;
@@ -105,9 +100,7 @@ function makeHarness(
     kernel_commit_process_exit: (status: number) => status & 0xff,
     kernel_dequeue_signal: () => 0,
     kernel_settle: () => 0,
-    kernel_get_parent_pid: () => 0,
     kernel_get_process_exit_signal: () => -1,
-    kernel_get_process_state: () => PROCESS_STATE_EXITED,
     kernel_handle_channel: () => 0,
     kernel_machine_request_end: () => {},
     kernel_set_current_tid: () => 0,
@@ -294,7 +287,7 @@ describe("exit entry authority", () => {
     async (_name, pointerWidth) => {
       const order: string[] = [];
       const later = vi.fn(() => { order.push("queued ingress"); });
-      const exitSignal = vi.fn((_pid: number) => -1);
+      const exitStatus = vi.fn((_pid: number) => -1);
       let callbackReentryError: unknown;
       let orderAtCallback: string[] = [];
       let harness!: LifecycleHarness;
@@ -308,7 +301,7 @@ describe("exit entry authority", () => {
           CHANNEL_STATUS_COMPLETE,
         );
         try {
-          harness.worker.isProcessExecutionActive(1);
+          harness.worker.programState(1);
         } catch (error) {
           callbackReentryError = error;
         }
@@ -327,15 +320,7 @@ describe("exit entry authority", () => {
             order.push("Rust settles");
             return 0;
           },
-          kernel_get_process_exit_signal: exitSignal,
-          kernel_get_parent_pid: () => {
-            order.push("Rust parent query");
-            return 0;
-          },
-          kernel_get_process_state: () => {
-            order.push("Rust state proof");
-            return PROCESS_STATE_EXITED;
-          },
+          kernel_get_process_exit_status: exitStatus,
           kernel_machine_request_end: later,
         },
       );
@@ -353,7 +338,7 @@ describe("exit entry authority", () => {
       expect(callbackReentryError).toBeInstanceOf(
         KernelReentrantEntryError,
       );
-      expect(exitSignal).not.toHaveBeenCalledWith(1);
+      expect(exitStatus).not.toHaveBeenCalledWith(1);
 
       await flushLifecycleContinuations();
 

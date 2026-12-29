@@ -414,23 +414,14 @@ function createWorker(overrides: Record<string, unknown>, prepare?: (exports: Re
   const exports: Record<string, unknown> = { ...suppliedExports };
   if (!Object.prototype.hasOwnProperty.call(
     suppliedExports,
-    "kernel_get_process_exit_signal",
-  )) {
-    exports.kernel_get_process_exit_signal = vi.fn(() => -1);
-  }
-  if (!Object.prototype.hasOwnProperty.call(
-    suppliedExports,
     "kernel_handle_channel",
   )) {
     exports.kernel_handle_channel = vi.fn(() => 0);
   }
   for (const name of [
     "kernel_settle",
-    "kernel_get_parent_pid",
-    "kernel_get_process_state",
     "kernel_set_current_tid",
     "kernel_trace_syscall",
-    "kernel_thread_exit",
   ]) {
     if (!Object.prototype.hasOwnProperty.call(suppliedExports, name)) {
       exports[name] = vi.fn(() => 0);

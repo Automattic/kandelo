@@ -41,8 +41,6 @@ import {
   PROCESS_MEMORY_PAGES_PER_THREAD_SLOT,
   PROCESS_MEMORY_THREAD_SLOT_CHANNEL_PRIMARY_PAGE,
   PROCESS_FORK_MODE_VFORK,
-  PROCESS_STATE_EXITED,
-  PROCESS_STATE_RUNNING,
   WPK_FORK_LINKED_FRAME_POINTER_WIDTHS,
   HOST_PROCESS_FAILURES,
 } from "../src/generated/abi";
@@ -134,20 +132,14 @@ function createGatedLifecycleHarness(options: {
     initial: 2,
     maximum: 2,
   });
-  const threadExit = options.kernelExports?.kernel_thread_exit as
-    | ((pid: number, tid: number, clearChildTid: number) => number | bigint) | undefined;
   const kernelExports: Record<string, unknown> = {
     kernel_settle: vi.fn(() => 0),
-    kernel_get_parent_pid: vi.fn(() => -1),
     kernel_get_process_exec_generation: initialProcessExecGeneration(kernelMemory),
-    kernel_get_process_exit_signal: vi.fn(() => -1),
-    kernel_get_process_state: vi.fn(() => PROCESS_STATE_RUNNING),
     kernel_mark_process_failed: vi.fn(() => 0),
     kernel_remove_process: vi.fn(() => 0),
     kernel_set_current_tid: vi.fn(() => 0),
     kernel_trace_syscall: () => undefined,
     kernel_program_take_memory: takesAnyMemory(kernelMemory),
-    kernel_thread_exit: vi.fn(() => 0),
     ...(options.kernelExports ?? {}),
   };
   const worker = createCentralizedKernelWorkerTestDouble({

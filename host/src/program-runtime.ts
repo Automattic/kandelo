@@ -12,14 +12,14 @@ import { retireForkReplayWorker } from "./fork-replay-gate";
 import { GroupedSessionRuntime } from "./grouped-session-runtime";
 import type { HostDiagnostic } from "./host-diagnostic";
 import { formatHostErrorDiagnostic } from "./host-diagnostic";
-import { retryKernelEntryResultForGeneration } from "./kernel-entry-retry";
+import { retryKernelEntryResult } from "./kernel-entry-retry";
 import type { CentralizedKernelWorker, CentralizedKernelCallbacks } from "./kernel-worker";
 import type { PtyOutputMessage, RunProgramMessage } from "./kernel-protocol-shared";
 import { isGone, MACHINE_REQUEST } from "./machine-request";
 import { OwnedJobs } from "./owned-jobs";
 import { ProcessGenerationObservations, type ProcessGenerationEventData } from "./process-generation-observation";
 import {
-  createProcessLifecycle, type ProcessLifecycleOutboundMessage,
+  addressSpaceOf, createProcessLifecycle, type ProcessLifecycleOutboundMessage,
 } from "./process-lifecycle";
 import type { ProcessMemories } from "./process-memories";
 import { ProcessMemoryCreatorGate } from "./process-memory-creator-gate";
@@ -397,10 +397,7 @@ export class ProgramRuntime<Image extends LaunchedImage = LaunchedImage> {
     const kernel = this.#platform.kernel();
     const image = images.get(pid);
     const replaced = image !== undefined && image !== old
-      && await retryKernelEntryResultForGeneration(
-        () => images.get(pid) === image && !kernel.isExecHandoffActive(pid),
-        () => kernel.isProcessExecutionActive(pid),
-      ).then((state) => state.status === "current" && state.value);
+      && await retryKernelEntryResult(() => kernel.programState(pid, addressSpaceOf(image))) === "runs";
     if (replaced) {
       this.#platform.post({ type: "proc_event", kind: "exec", pid });
     }
