@@ -1,0 +1,1 @@
+**A native addon that shares its own memory with Node gets an error instead of a crash.** `node_api_create_external_sharedarraybuffer` aborted the process, because SpiderMonkey cannot create a shared buffer over memory it does not own. It now returns `napi_no_external_buffers_allowed`, as Node does when V8 is built with its sandbox.
