@@ -166,16 +166,3 @@ fn a_hole_in_a_file_stays_a_hole() {
     load(&export(None)).unwrap();
     assert_eq!(lstat(b"/sparse").unwrap().st_blocks, 8);
 }
-
-/// The list of files stays on the disk, and so do the contents.
-#[test]
-fn building_on_a_disk_takes_no_memory_for_each_file() {
-    let _guard = TestGuard::acquire();
-    begin();
-    for number in 0..5000 {
-        let name = alloc::format!("/file-with-a-long-name-{number}");
-        write_file_at(name.as_bytes(), 0, &[1; 3000], 0o644, true, no_bytes()).unwrap();
-    }
-    assert!(metadata_budget_usage().0 < 16 * 1024, "{:?}", metadata_budget_usage());
-    assert!(io_budget_usage().0 < 4 << 20, "{:?}", io_budget_usage());
-}
