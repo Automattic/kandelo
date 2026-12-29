@@ -589,7 +589,7 @@ notifies it (`CentralizedKernelWorker.#retireIdleChannelForTeardown`), as it
 completes every pending one, so each such thread leaves Wasm with an
 `unreachable` trap and its Worker publishes its quiescence fence instead of
 being terminated. The Worker reports that trap as its retirement, not as a
-failure (`isTornDownChannelTrap` in `host/src/worker-main.ts`).
+failure (`trapProcessWorker` in `host/src/syscall-submit.ts`).
 
 A thread asleep in a direct call when the host ends its process has an idle
 channel too, but it would not look at the status until something woke it. So
@@ -1044,14 +1044,11 @@ sent back to the channel; the Node kernel Worker prints them at shutdown with
 
 ## CPU time
 
-The host estimates a thread's CPU time from its channel traffic
-(`runtime_core::cpu_time`): user time runs from one channel call's completion
-to the next. Direct calls fall in between, so their kernel work counts as user
-time. Their sleeps do not: the direct entry records when a thread goes to
-sleep in a direct call and when it wakes (`ProcessCpu::begin_direct_sleep`,
-`end_direct_sleep`, the clock read only on that path), and the kernel
-subtracts that time, including a sleep still in progress, as it leaves out a
-parked channel call.
+The kernel estimates a thread's CPU time (`runtime_core::cpu_time`). A thread is
+in its program, which is user time; in a call that the kernel Worker serves,
+which is system time; or waiting, which is neither. Reading the clock for each
+direct call would cost more than many of them do, so a direct call counts as
+user time unless it sleeps.
 
 ## Syscall trace
 

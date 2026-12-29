@@ -1479,16 +1479,13 @@ for an unregistered or malformed package. Package publication does not create
 a second `sh` resolver output; guest images own their explicit `/bin/sh`
 symlink. That symlink always targets bash: every Kandelo image installs
 `/bin/bash` and links `/bin/sh` to it, and bash
-honors POSIX mode when invoked as `sh`. The base rootfs declares the binding
-as a symlink in `images/rootfs/packages.kandelo-manifest`, and images composed on it
-(the source-rootfs shell image) inherit it and assert that `/bin/bash`
-and `/bin/sh` both resolve to the image's
-bash; images built from scratch (the MariaDB, MariaDB-test and SQLite-test
-builders, and the lazy shell image in `shell-vfs-build.ts`) bind it with
-`installBashAsPosixShell` in `images/vfs/scripts/vfs-image-helpers.ts`. An image may also ship dash (or any other shell) as an
-ordinary command at its own name, but no other shell claims `/bin/sh` —
-`system()`, `popen()` and `#!/bin/sh` scripts must behave the same in
-every image.
+honors POSIX mode when invoked as `sh`. The base rootfs declares the link in
+`images/rootfs/packages.kandelo-manifest`, and images composed on it inherit
+it. Images built from scratch (MariaDB, MariaDB-test and SQLite-test) declare
+the same link in their manifests under `images/vfs/manifests/products/`. An
+image may also ship dash (or any other shell) as an ordinary command at its own
+name, but no other shell claims `/bin/sh` — `system()`, `popen()` and
+`#!/bin/sh` scripts must behave the same in every image.
 
 Executable registration also fails closed on unresolved imports in Kandelo's
 reserved `env.__wasm_posix_*` namespace. The SDK deliberately permits undefined

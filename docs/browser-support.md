@@ -429,7 +429,7 @@ pipe pair.
 - nginx serves static files and proxies to PHP-FPM via loopback TCP
 
 ### Filesystem
-- The in-kernel root filesystem and tmpfs hold `/`, the scratch mounts and `/dev/shm`; the browser host mounts no filesystem of its own beneath them (`resolveForBrowser` refuses a scratch mount the tmpfs does not serve).
+- The in-kernel root filesystem and tmpfs hold `/`, the scratch mounts and `/dev/shm`; the browser host mounts no filesystem of its own beneath them.
 - Shell images provide `/home/projects` and the normal `/home/maker` home as
   image-backed directories owned by `maker`. Homes, `/root`, and `/srv` use
   the rootfs journal on persistent computers, rather than being hidden by
@@ -584,7 +584,8 @@ pipe pair.
   posts and uploads, and verify them after a reload; Chromium also crashes and
   relaunches the browser process. Recovery from power loss is unproven, so do
   not entrust valuable data to a saved computer.
-- `DeviceFileSystem` — `/dev/null`, `/dev/zero`, `/dev/urandom`, `/dev/ptmx`
+- `/dev` with `/dev/null`, `/dev/zero`, `/dev/urandom`, `/dev/ptmx` and the
+  other devices comes from the kernel (`crates/runtime-core/src/devfs.rs`)
 - Regular files with a stable identity can be shared across process memories
   through the host mapping cache, but updates become visible at syscall boundaries rather than
   immediately on direct loads/stores. Cross-process futex waits/wakes remain
@@ -3631,9 +3632,8 @@ either one. The overlay may declare only `version` and `profiles`; the
 builder rejects any other top-level key, because composition takes every
 other field from the base and would otherwise discard it silently.
 
-VFS images do not need to serialize placeholder device nodes. Both Node and
-browser boot replace `/dev` with the authoritative `DeviceFileSystem` and mount
-shared memory at `/dev/shm`; image acceptance should exercise devices such as
+VFS images do not need to serialize placeholder device nodes. On every host the
+kernel serves `/dev` itself, with shared memory at `/dev/shm`; image acceptance should exercise devices such as
 `/dev/null` only after those runtime mounts exist.
 
 KMS demos use the same metadata path. A profile can set
@@ -5553,8 +5553,8 @@ record when verifying root reclamation.
 The desktops present through the kgpu display: the GPU worker's presenter
 draws the KMS display and the kernel worker relays each frame to the page's
 display sink ([kgpu display](#kgpu-display)). Guest memories, their backing
-buffers and views never reach the page. The Rust GPU switch deleted the
-earlier grouped bitmap relay (`kmsAttachBitmapRelay`) and its display worker;
+buffers and views never reach the page. An
+earlier bitmap relay is gone;
 [`FIREFOX-BITMAP-PORT-STARTUP`](../tests/runtime-workarounds/FIREFOX-BITMAP-PORT-STARTUP/entry.md)
 keeps the history of its startup workaround.
 
