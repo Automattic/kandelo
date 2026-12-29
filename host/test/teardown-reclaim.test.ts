@@ -1,7 +1,7 @@
 /*
  * Cross-engine teardown-reclamation test — runs under BOTH V8 (Node, via
  * `vitest`) and JSC (Bun, via `bun x --bun vitest`). Exercises the shared
- * `beginKernelTeardown` + the host `handleDestroy` wake/drain path on
+ * `beginKernelTeardown` + the host `endComputer` wake/drain path on
  * both engines. See docs/jsc-terminate-atomics-wait-workaround.md.
  *
  * [RUNTIME-WORKAROUND: JSC-TERMINATE-ATOMICS-WAIT-LEAK]

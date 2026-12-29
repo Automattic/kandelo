@@ -1,3 +1,5 @@
+import { endComputer } from "./end-computer";
+import type { ExportRootfsImageToFileMessage } from "./kernel-protocol-shared";
 import { PcmTransportMode } from "./audio/pcm-transport";
 import { Session as InspectorSession } from "node:inspector";
 import { type StagedRootfsImageStorage } from "./vfs/staged-rootfs-image";
@@ -45,7 +47,6 @@ import { openNodeDeferredByteStorage } from "./vfs/node-deferred-byte-storage";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { CentralizedKernelWorker } from "./kernel-worker";
-import { retryKernelEntryResult } from "./kernel-entry-retry";
 import { HostDirectories, NodePlatformIO, type ProgramFiles } from "./vfs/host-directories";
 import { HostFileTable } from "./vfs/host-file-table";
 import { nodeDiskDirectory } from "./vfs/node-overlay-storage";
@@ -75,7 +76,7 @@ import type {
   NodePlatform,
 } from "./node-kernel-protocol";
 import { formatHostErrorDiagnostic } from "./host-diagnostic";
-import { closeKernelRealmStorageAsync, kernelRealmDestroyResult } from "./kernel-realm-destroy";
+import { closeKernelRealmStorage } from "./kernel-realm-destroy";
 import { StorageCloseLedger } from "./storage-close-ledger";
 import { ProgramRuntime } from "./program-runtime";
 import { startComputer } from "./start-computer";
@@ -146,10 +147,9 @@ const runtime = new ProgramRuntime({
   fatal: (error) => terminatePoisonedKernelWorker(error),
 });
 const {
-  programs, creators: processMemoryCreators,
-  snapshotGate: rootfsSnapshotGate, jobs: ownedJobs,
+  creators: processMemoryCreators, jobs: ownedJobs,
 } = runtime;
-const { reportHostDiagnostic, respond, respondError } = runtime.lifecycle;
+const { reportHostDiagnostic } = runtime.lifecycle;
 
 function post(msg: KernelToMainMessage, transfer?: ArrayBuffer[]) {
   if ((msg.type === "stdout" || msg.type === "stderr") && ownedJobs.output(msg.pid, msg.type, msg.data)) return;
@@ -264,7 +264,7 @@ let sessionCleanup: Promise<void> | undefined;
 const storageCloseLedger = new StorageCloseLedger();
 
 function cleanupSessionDir(): Promise<void> {
-  sessionCleanup ??= closeKernelRealmStorageAsync([
+  sessionCleanup ??= closeKernelRealmStorage([
     () => kernelWorker?.disposeRootfsDeferredTransport(),
     async () => { await resolvedStore?.close(); resolvedStore = undefined; },
     async () => { await repoLazyAssetResolver?.close(); repoLazyAssetResolver = undefined; },
@@ -419,58 +419,6 @@ async function handleInit(msg: InitMessage) {
 
 // --- Destroy ---
 
-async function performDestroy() {
-  await kernelWorker?.stopSavedDisk();
-  // Destroy can run before init constructs the adapter. Spares hold no
-  // process state; wait until each has ended so none outlives destroy.
-  await workerAdapter?.dispose();
-  await repoLazyAssetResolver?.close();
-  // [RUNTIME-WORKAROUND: JSC-TERMINATE-ATOMICS-WAIT-LEAK] The kernel wakes
-  // every blocked Worker and lets it leave before it ends any by force:
-  // where the defect is present (Bun), `Worker.terminate()` frees neither the
-  // thread nor the memory of one parked in Atomics.wait. See
-  // docs/jsc-terminate-atomics-wait-workaround.md.
-  // Only exact-generation transactions may remove map entries. The enclosing
-  // creator gate proves no later spawn/exec/fork/clone continuation can install
-  // another Worker alias after this check.
-  let gracefulDetachComplete = await runtime.shutdown();
-  kernelWorker.wasmModules.clear();
-  kernelWorker.sharedLibraries.clear();
-  // Before anything that waits: the program that embeds the computer can end
-  // meanwhile.
-  let persistenceSyncFailure: string | undefined;
-  if (kernelWorker.hasSavedDisk) {
-    try {
-      kernelWorker.syncRootfsPersistence();
-    } catch (error) {
-      persistenceSyncFailure = `rootfs persistence shutdown sync failed: ${error}`;
-      console.error(persistenceSyncFailure);
-    }
-  }
-  closeNetwork();
-  kernelWorker.shutdownPcmTransport();
-  await kernelWorker.shutdownKgpu();
-  if (gracefulDetachComplete) {
-    try {
-      programs.closeMemories();
-    } catch (error) {
-      gracefulDetachComplete = false;
-      console.warn(
-        "[node-kernel-worker] process memories retained an unsafe " +
-        `lease during destroy: ${error}`,
-      );
-    }
-  }
-  if (!gracefulDetachComplete) {
-    console.warn(
-      "[node-kernel-worker] destroy retained exact process-generation " +
-      "ownership; terminating this kernel Worker realm is the final release " +
-      "fallback",
-    );
-  }
-  await cleanupSessionDir();
-  return kernelRealmDestroyResult(gracefulDetachComplete, persistenceSyncFailure);
-}
 
 // Diagnostics for memory measurements: this Worker's peak JavaScript heap,
 // sampled while the host runs.
@@ -507,116 +455,62 @@ async function writeHeapProfile(): Promise<void> {
   if (profile) writeFileSync(process.env.KANDELO_HEAP_PROFILE!, JSON.stringify(profile));
 }
 
-async function handleDestroy(msg: { requestId: number }) {
-  // Diagnostics for memory measurements: kernel linear memory never shrinks,
-  // so its size at shutdown is the run's high-water mark.
-  if (process.env.KANDELO_MEMORY_REPORT === "1" && kernelWorker) {
-    console.error(`[memory] kernel-linear-bytes=${kernelWorker.kernelMemoryBytes} kernel-worker-heap-peak-bytes=${kernelWorkerHeapPeak}`);
-    const direct = kernelWorker.directStats();
-    const counts = readSyscallCounts(await kernelWorker.requests.ask(MACHINE_REQUEST.syscallCounts, ""));
-    for (const { nr, direct: served, fallback } of counts) {
-      console.error(`[direct] syscall=${nr} direct=${served} fallback=${fallback}`);
-    }
-    if (direct) console.error(`[memory] direct-max-stack-bytes=${direct.maxStackBytes} direct-shared-stack-bytes=${direct.sharedStackBytes} direct-live-threads=${direct.liveThreads}`);
+/** For memory measurements: the kernel's memory never shrinks, so its size at the
+ * end is the most of the whole run. */
+async function reportMemory(): Promise<void> {
+  if (process.env.KANDELO_MEMORY_REPORT !== "1" || !kernelWorker) return;
+  console.error(`[memory] kernel-linear-bytes=${kernelWorker.kernelMemoryBytes} kernel-worker-heap-peak-bytes=${kernelWorkerHeapPeak}`);
+  const direct = kernelWorker.directStats();
+  const counts = readSyscallCounts(await kernelWorker.requests.ask(MACHINE_REQUEST.syscallCounts, ""));
+  for (const { nr, direct: served, fallback } of counts) {
+    console.error(`[direct] syscall=${nr} direct=${served} fallback=${fallback}`);
   }
-  await writeHeapProfile();
-  try {
-    initReady = false;
-    closeNetwork();
-    // WHY: message and syscall callbacks overlap across awaits. The shared gate
-    // closes admission synchronously, drains every creator that entered first,
-    // and runs this terminal sweep only once. The outer worker-realm termination
-    // remains the bounded fallback if an admitted creator does not finish.
-    const groupedShutdown = runtime.closeMemoryGroups();
-    void groupedShutdown.catch(() => {});
-    const destroy = processMemoryCreators.closeAndRunAfterDrain(async () => {
-      await groupedShutdown;
-      return performDestroy();
-    });
-    kernelWorker?.disposeRootfsDeferredTransport();
-    // Pending lazy exec reads may hold a creator token. Cancel their resolver
-    // after closing admission, before waiting for that token to drain.
-    const resolverClosed = repoLazyAssetResolver?.close();
-    const result = await destroy;
-    await resolverClosed;
-    respond(msg.requestId, result);
-  } catch (error) {
-    respondError(msg.requestId, error instanceof Error ? error.message : String(error));
-  }
+  if (direct) console.error(`[memory] direct-max-stack-bytes=${direct.maxStackBytes} direct-shared-stack-bytes=${direct.sharedStackBytes} direct-live-threads=${direct.liveThreads}`);
 }
 
 // --- PTY ---
 
 // --- External HTTP request bridge ---
 
-async function handleExportRootfsImageToFile(
-  msg: Extract<MainToKernelMessage, { type: "export_rootfs_image_to_file" }>,
-) {
-  if (!kernelWorker?.hasRootfs()) {
-    respondError(msg.requestId, "rootfs export requires a VFS-backed kernel");
-    return;
-  }
-  if (!initReady) {
-    respondError(msg.requestId, "rootfs export requires an initialized kernel");
-    return;
-  }
-  const save = () => storageCloseLedger.run(async () => {
-    const directory = msg.portable ? mkdtempSync(join(dirname(msg.path), ".kandelo-export-")) : undefined;
-    const path = directory ? join(directory, "image.vfs") : msg.path;
-    let file: number | undefined;
-    try {
-      const fd = file = openSync(path, "wx+", 0o600);
-      const storage: StagedRootfsImageStorage = {
-        writeAllAt(offset, bytes) {
-          let written = 0;
-          while (written < bytes.byteLength) {
-            const count = writeSync(fd, bytes, written, bytes.byteLength - written, offset + written);
-            if (count <= 0 || count > bytes.byteLength - written) {
-              throw new Error("rootfs export file write made no progress");
-            }
-            written += count;
-          }
-        },
-        readExactAt(offset, bytes) {
-          let read = 0;
-          while (read < bytes.byteLength) {
-            const count = readSync(fd, bytes, read, bytes.byteLength - read, offset + read);
-            if (count <= 0 || count > bytes.byteLength - read) {
-              throw new Error("rootfs export file read made no progress");
-            }
-            read += count;
-          }
-        },
-        setSize: (length) => ftruncateSync(fd, length),
-        flush: () => fsyncSync(fd),
-        getSize: () => fstatSync(fd).size,
-      };
-      const result = msg.portable
-        ? { length: await rootfsSnapshotGate.runSnapshot(() =>
-            retryKernelEntryResult(() => kernelWorker.stageBootableRootfsImage(storage))) }
-        : kernelWorker.writeRootfsImageTo(storage);
-      closeSync(fd);
-      file = undefined;
-      if (directory) linkSync(path, msg.path);
-      return result;
-    } catch (error) {
-      if (file !== undefined) {
-        try { closeSync(file); } catch {}
-        try { unlinkSync(path); } catch {}
-      }
-      throw error;
-    } finally {
-      if (directory) rmSync(directory, { recursive: true, force: true });
-    }
-  });
+/** A portable image gets its name when it is complete. */
+async function writeNewFile<Result>(
+  { file: target, portable }: ExportRootfsImageToFileMessage, write: (storage: StagedRootfsImageStorage) => Promise<Result>,
+): Promise<Result> {
+  if (typeof target !== "string") throw new Error("Node.js writes only to files of its own");
+  const directory = portable ? mkdtempSync(join(dirname(target), ".kandelo-export-")) : undefined;
+  const path = directory ? join(directory, "image.vfs") : target;
+  let file: number | undefined;
   try {
-    const result = msg.portable ? await save() : await rootfsSnapshotGate.runSnapshot(async () => {
-      runtime.assertIdle();
-      return save();
+    const fd = file = openSync(path, "wx+", 0o600);
+    /** Go through `bytes` with calls that may do less than they were asked. */
+    const whole = (bytes: Uint8Array, offset: number, what: string, step: (done: number, position: number) => number) => {
+      for (let done = 0; done < bytes.byteLength;) {
+        const count = step(done, offset + done);
+        if (count <= 0 || count > bytes.byteLength - done) throw new Error(`rootfs export file ${what} made no progress`);
+        done += count;
+      }
+    };
+    const result = await write({
+      writeAllAt: (offset, bytes) => whole(bytes, offset, "write",
+        (done, position) => writeSync(fd, bytes, done, bytes.byteLength - done, position)),
+      readExactAt: (offset, bytes) => whole(bytes, offset, "read",
+        (done, position) => readSync(fd, bytes, done, bytes.byteLength - done, position)),
+      setSize: (length) => ftruncateSync(fd, length),
+      flush: () => fsyncSync(fd),
+      getSize: () => fstatSync(fd).size,
     });
-    respond(msg.requestId, result);
+    closeSync(fd);
+    file = undefined;
+    if (directory) linkSync(path, target);
+    return result;
   } catch (error) {
-    respondError(msg.requestId, error instanceof Error ? error.message : String(error));
+    if (file !== undefined) {
+      try { closeSync(file); } catch {}
+      try { unlinkSync(path); } catch {}
+    }
+    throw error;
+  } finally {
+    if (directory) rmSync(directory, { recursive: true, force: true });
   }
 }
 
@@ -631,6 +525,22 @@ const serve = machineRequests({
   openTemporary: () => {
     if (sessionDir === null) throw new Error("Rootfs snapshot requires a session directory");
     return openNodeDeferredByteStorage(sessionDir);
+  },
+  writeFile: (message, write) => storageCloseLedger.run(() => writeNewFile(message, write)),
+  async end() {
+    await reportMemory();
+    await writeHeapProfile();
+    return endComputer(runtime, {
+      kernel: () => kernelWorker, workers: () => workerAdapter,
+      stop() { initReady = false; closeNetwork(); },
+      // A program that is starting may wait for its file.
+      cancel: () => repoLazyAssetResolver?.close(),
+      async close() {
+        kernelWorker?.shutdownPcmTransport();
+        await kernelWorker?.shutdownKgpu();
+        await cleanupSessionDir();
+      },
+    });
   },
 });
 
@@ -660,12 +570,6 @@ port.on("message", (msg: MainToKernelMessage) => {
             : error instanceof OlderComputerError ? { recovery: "older-computer" as const } : {}),
         });
       });
-      break;
-    case "destroy":
-      void handleDestroy(msg);
-      break;
-    case "export_rootfs_image_to_file":
-      void handleExportRootfsImageToFile(msg);
       break;
     default:
       if (!serve(msg satisfies ServedRequest)) {
