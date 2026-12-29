@@ -457,19 +457,16 @@ pipe pair.
   space. Files outside `/var/log` are not affected, a file renamed out of it stops counting, and a file renamed
   into it is counted from then on but is not itself refused. It is a rule over
   the live tree, with nothing recorded in the journal, and the same on Node.js
-  and in the browser. Only files that have had a name under `/var/log` pay for
-  the check; a growing write to a home directory or any other file never
-  touches the directory.
+  and in the browser. Only files that may have a name under `/var/log` pay for
+  the check: those opened, linked or renamed there, and files with several
+  names. A growing write to any other file never touches the directory.
 - **The image provides `/var/log`; the kernel no longer does.** While it was a
   scratch mount, every machine had a `/var/log` whether or not its image
   shipped one. Now the directory is part of the root filesystem, so an image
   that does not contain it has no `/var/log`, and a daemon opening
   `/var/log/messages` there fails with `ENOENT` until something creates it. The
   image still mounts cleanly, and nothing is capped until the directory exists.
-  The kernel does not create it at boot: persistence is enabled after the image
-  loads, and its recovery expects the loaded tree to be unmodified, so a
-  boot-time `mkdir` would have to be a separate, journaled step on every host.
-  Instead the producers provide it: the canonical rootfs `rootfs.kandelo-manifest` declares
+  The kernel does not create it at boot. The producers provide it: the canonical rootfs `rootfs.kandelo-manifest` declares
   it, `addDinitInit` (every dinit-based image) creates it, and the Ruby to-do
   builder creates it directly. `host/test/var-log-image-contract.test.ts` and
   `host/test/dinit-image-helpers.test.ts` pin that. An image built by other
@@ -4026,10 +4023,8 @@ The main shell target resolves the canonical `packages/registry/shell` package
 into `local-binaries`; it does not invoke another package's source tree or
 fbDOOM build directly. The package recipe restores the exact package-built
 platform rootfs, adds the package-owned shell demo data, and serializes one
-image. The shell declares 512 MiB of logical space and 65,536 inode slots,
-and the build requires at least 32,768 slots free after composition. In a
-stored computer, `df -i /` reports the entry limit and `df -k /` reports the
-block limit. Browser storage quota and runtime memory can impose separate
+image. The shell declares 512 MiB of logical space. `df -k /` reports the size
+and use of the computer's disk, and `df -i /` how many more files fit. Browser storage quota and runtime memory can impose separate
 limits. Bash and `login` are embedded boot inputs. `sudo-lite`, upstream `sudo`,
 and the ordinary command set retain authenticated package-backed lazy outputs
 that resolve through the normal VFS path on first use.

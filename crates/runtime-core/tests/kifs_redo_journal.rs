@@ -17,7 +17,7 @@ const BASE: [u8; 32] = [57; 32];
 const IMAGE: [u8; 32] = [0; 32];
 
 fn export_image(target: Storage) -> Result<(), Errno> {
-    rootfs::export_volume(target, None, |_, _| Err(Errno::EIO)).map(drop)
+    rootfs::export_volume(target, None).map(drop)
 }
 const TARGET: [u8; 32] = [58; 32];
 const LOG: [u8; 32] = [83; 32];
@@ -709,6 +709,25 @@ fn base_volume(capacity: u64) -> (Storage, u64) {
     ns.link(inode, ROOT_INODE, b"retired", TIME).unwrap();
     ns.write_file(inode, 0, b"baseline", TIME).unwrap();
     (backing, inode)
+}
+
+/// The memory of an ordinary kernel, where up to 3 MiB wait to be written. With
+/// less, a large write does not wait.
+struct OrdinaryKernel(usize);
+
+impl OrdinaryKernel {
+    fn new() -> Self {
+        let before = rootfs::io_budget_usage().1;
+        rootfs::set_io_budget_bytes(128 << 20).unwrap();
+        Self(before)
+    }
+}
+
+impl Drop for OrdinaryKernel {
+    fn drop(&mut self) {
+        rootfs::reset();
+        rootfs::set_io_budget_bytes(self.0).unwrap();
+    }
 }
 
 fn mount_journal(checkpoint: &Storage, journal: &Storage, initialize: bool) {
@@ -2248,6 +2267,7 @@ fn quota_refuses_a_large_write_before_any_fragment_becomes_live() {
 
 #[test]
 fn mounted_large_write_is_short_at_batch_bound_and_recovers_the_whole_prefix() {
+    let _kernel = OrdinaryKernel::new();
     let (checkpoint, inode) = base_volume(DEFAULT_VOLUME_BLOCKS);
     let log = Storage::default();
     rootfs::mount_kifs_v3_journaled(
@@ -2323,6 +2343,7 @@ fn mounted_large_write_is_short_at_batch_bound_and_recovers_the_whole_prefix() {
 
 #[test]
 fn live_journal_retains_the_buffer_when_batch_pressure_requires_a_failed_sync() {
+    let _kernel = OrdinaryKernel::new();
     let (checkpoint, inode) = base_volume(DEFAULT_VOLUME_BLOCKS);
     let log = Storage::default();
     mount_journal(&checkpoint, &log, true);

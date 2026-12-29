@@ -14,6 +14,7 @@
  *           computer compact its journal several times
  *   warm    WARM_CALLS reads of cached pages and directories, for the
  *           per-syscall counters
+ *   copy    WARM_CALLS copies of files into new directories
  *   bench   latency of repeated and of first reads
  */
 #define _GNU_SOURCE
@@ -170,8 +171,74 @@ static void fill(const char *path)
     CHECK(symlink("sub", name) == 0);
 }
 
+/* A new file of `length` bytes of pattern(0...). */
+static int made(const char *path, size_t length)
+{
+    int fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0644);
+    CHECK(fd >= 0);
+    for (size_t i = 0; i < length; i++) buffer[i] = pattern((off_t)i);
+    CHECK(write(fd, buffer, length) == (ssize_t)length && lseek(fd, 0, SEEK_SET) == 0);
+    return fd;
+}
+
+static void holds(int fd, size_t length)
+{
+    struct stat st;
+    CHECK(fstat(fd, &st) == 0 && st.st_size == (off_t)length);
+    memset(buffer, 0, sizeof buffer);
+    CHECK(pread(fd, buffer, sizeof buffer, 0) == (ssize_t)length && matches(buffer, 0, length));
+}
+
+/* Files copied from where both descriptions stand, into new directories. */
+static void copies(void)
+{
+    char dir[64], from[80], to[80];
+    for (int i = 0; i < WARM_CALLS; i++) {
+        size_t length = (size_t)(i * 977 % 30000), copied = 0;
+        snprintf(dir, sizeof dir, "/data/copy-%d", i);
+        snprintf(from, sizeof from, "%s/from", dir);
+        snprintf(to, sizeof to, "%s/to", dir);
+        CHECK(mkdir(dir, 0755) == 0 && mkdir(dir, 0755) == -1 && errno == EEXIST);
+        int in = made(from, length), out = open(to, O_CREAT | O_EXCL | O_RDWR, 0644);
+        ssize_t count;
+        while ((count = copy_file_range(in, NULL, out, NULL, 1 << 20, 0)) > 0) copied += (size_t)count;
+        CHECK(count == 0 && copied == length);
+        CHECK(lseek(in, 0, SEEK_CUR) == (off_t)length && lseek(out, 0, SEEK_CUR) == (off_t)length);
+        holds(out, length);
+        CHECK(close(in) == 0 && close(out) == 0 && rmdir(dir) == -1 && errno == ENOTEMPTY);
+        CHECK(unlink(from) == 0 && unlink(to) == 0 && rmdir(dir) == 0 && access(dir, F_OK) == -1);
+    }
+}
+
+/* The kinds of copy that need more than two positions in kernel memory. */
+static void other_copies(void)
+{
+    CHECK(mkdir("/data/copies", 0755) == 0);
+    int in = made("/data/copies/from", 9000), out = open("/data/copies/to", O_CREAT | O_EXCL | O_RDWR, 0644);
+    /* With offsets, the positions stay. */
+    off_t in_at = 0, out_at = 0;
+    CHECK(copy_file_range(in, &in_at, out, &out_at, 5000, 0) == 5000 && in_at == 5000 && out_at == 5000);
+    CHECK(lseek(in, 0, SEEK_CUR) == 0 && lseek(out, 0, SEEK_CUR) == 0);
+    CHECK(copy_file_range(in, &in_at, out, &out_at, 5000, 0) == 4000);
+    holds(out, 9000);
+    /* Over what is there, in part. */
+    CHECK(lseek(in, 100, SEEK_SET) == 100 && lseek(out, 100, SEEK_SET) == 100);
+    CHECK(copy_file_range(in, NULL, out, NULL, 50, 0) == 50 && lseek(out, 0, SEEK_CUR) == 150);
+    holds(out, 9000);
+    /* Within one description, and through a copy of the descriptor. */
+    int same = dup(out);
+    CHECK(same >= 0 && lseek(out, 9000, SEEK_SET) == 9000 && copy_file_range(out, NULL, same, NULL, 10, 0) == 0);
+    int only_reads = open("/data/copies/from", O_RDONLY);
+    CHECK(copy_file_range(in, NULL, only_reads, NULL, 10, 0) == -1 && errno == EBADF);
+    CHECK(copy_file_range(in, NULL, 999, NULL, 10, 0) == -1 && errno == EBADF);
+    CHECK(close(in) == 0 && close(out) == 0 && close(same) == 0 && close(only_reads) == 0);
+    CHECK(unlink("/data/copies/from") == 0 && unlink("/data/copies/to") == 0 && rmdir("/data/copies") == 0);
+}
+
 static void check(void)
 {
+    copies();
+    other_copies();
     int fd = open("/data/big", O_RDONLY);
     CHECK(fd >= 0);
     struct stat st, path;
@@ -468,6 +535,7 @@ int main(int argc, char **argv)
     else if (strcmp(mode, "lazy-private") == 0) lazy_mapped(MAP_PRIVATE);
     else if (strcmp(mode, "lazy-shared") == 0) lazy_mapped(MAP_SHARED);
     else if (strcmp(mode, "churn") == 0) churn();
+    else if (strcmp(mode, "copy") == 0) copies();
     else if (strcmp(mode, "bench") == 0) bench();
     else check();
     printf("ok\n");

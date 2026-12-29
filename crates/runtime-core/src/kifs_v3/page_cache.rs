@@ -18,32 +18,34 @@ pub(super) struct PageCache {
     limit: usize,
     hand: usize,
     free_head: Option<NonZeroU32>,
+    /// The leaf that the last search for an inode, a name and a file block
+    /// ended in, and the root it began at. What a program asks for next is
+    /// often in the same one, after the place that comes with it.
+    leaves: [Option<(u64, PageRef, usize)>; 3],
+    /// The page above each of them.
+    above: [Option<(u64, PageRef)>; 3],
 }
 
 impl PageCache {
     pub(super) fn new() -> Self {
-        let budget = super::metadata_cache_budget() - super::record_cache_budget();
+        Self::with_budget(super::metadata_cache_budget())
+    }
+
+    /// For a computer that keeps its changes in memory.
+    pub(super) fn small() -> Self {
+        Self::with_budget(super::metadata_cache_budget().min(128 * 1024))
+    }
+
+    fn with_budget(budget: usize) -> Self {
         Self {
             pages: IoBuffer::new(),
             order: IoBuffer::new(),
             limit: budget / (core::mem::size_of::<Line>() + core::mem::size_of::<usize>()),
             hand: 0,
             free_head: None,
+            leaves: [None; 3],
+            above: [None; 3],
         }
-    }
-
-    pub(super) fn use_released_lookup_budget(&mut self, bytes: usize) {
-        let budget = super::metadata_cache_budget() - super::record_cache_budget() + bytes;
-        self.limit = budget / (core::mem::size_of::<Line>() + core::mem::size_of::<usize>());
-    }
-
-    pub(super) fn inherit_budget(&mut self, previous: &Self) {
-        self.limit = previous.limit;
-    }
-
-    #[cfg(test)]
-    pub(super) fn capacity_bytes(&self) -> usize {
-        self.limit * (core::mem::size_of::<Line>() + core::mem::size_of::<usize>())
     }
 
     fn find(&self, number: u64) -> Result<usize, usize> {
@@ -56,8 +58,41 @@ impl PageCache {
         if line.reference != reference {
             return None;
         }
-        line.recent = true;
+        if !line.recent {
+            line.recent = true;
+        }
         Some(slot)
+    }
+
+    fn leaf(&mut self, key: &[u8]) -> Option<&mut Option<(u64, PageRef, usize)>> {
+        self.leaves.get_mut(usize::from(*key.first()?).checked_sub(1)?)
+    }
+
+    /// The leaf that a search for `key` ended in last, and the place in it.
+    pub(super) fn last_leaf(&mut self, root: u64, key: &[u8]) -> Option<(PageRef, usize)> {
+        let (from, leaf, slot) = (*self.leaf(key)?)?;
+        (from == root).then_some((leaf, slot))
+    }
+
+    pub(super) fn remember_leaf(&mut self, root: u64, key: &[u8], leaf: PageRef, slot: usize) {
+        if let Some(place) = self.leaf(key) { *place = Some((root, leaf, slot)); }
+    }
+
+    /// The page above the leaf that a search for `key` ended in last.
+    pub(super) fn page_above(&self, root: u64, key: &[u8]) -> Option<PageRef> {
+        let (from, page) = (*self.above.get(usize::from(*key.first()?).checked_sub(1)?)?)?;
+        (from == root).then_some(page)
+    }
+
+    pub(super) fn remember_above(&mut self, root: u64, key: &[u8], page: PageRef) {
+        let kind = key.first().map_or(usize::MAX, |&kind| usize::from(kind).wrapping_sub(1));
+        if let Some(place) = self.above.get_mut(kind) { *place = Some((root, page)); }
+    }
+
+    /// After an edit that did not happen, its pages can get other contents.
+    pub(super) fn forget_leaves(&mut self) {
+        self.leaves = [None; 3];
+        self.above = [None; 3];
     }
 
     pub(super) fn page(&self, slot: usize) -> &[u8; PAGE_BYTES] {
@@ -170,7 +205,7 @@ mod tests {
         assert_eq!(cache.locate(reference(cache.limit as u64)), None);
         assert!(cache.pages.capacity() * core::mem::size_of::<Line>()
             + cache.order.capacity() * core::mem::size_of::<usize>()
-            + super::super::record_cache_budget() <= super::super::metadata_cache_budget());
+            <= super::super::metadata_cache_budget());
 
         let replacement = PageRef { digest: [23; 32], ..next };
         assert_eq!(cache.locate(replacement), None);

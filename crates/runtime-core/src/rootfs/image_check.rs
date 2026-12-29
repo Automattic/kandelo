@@ -25,21 +25,16 @@ pub(super) const SETID: u32 = 0o6000;
 /// Files whose names are counted at once. Each takes 12 bytes.
 const FILES_AT_ONCE: usize = 256 * 1024;
 
-/// What an image holds, in the order of the check. A record is handed over
-/// before the checks that need the whole image, so whoever builds something of
-/// it must discard that when the check fails.
+/// What an image says about itself and its archives, in the order of the check.
+/// It is handed over before the checks that need the whole image, so whoever
+/// keeps it must discard it when the check fails.
 pub(super) enum Found<'a> {
-    Inode(u64, &'a InodeRecord),
-    Entry { parent: u64, name: &'a [u8], child: u64 },
-    Symlink(u64, &'a [u8]),
-    Deferred(u64, AssembledDescriptor<'a>),
     Archive(u32, AssembledDescriptor<'a>),
     Metadata(&'a [u8]),
 }
 
 pub(super) struct CheckedImage {
     pub root: KifsVolumeRoot,
-    pub next_inode: u64,
     pub capacity_bytes: u64,
     /// Names, with that of `/`.
     pub entries: usize,
@@ -61,6 +56,9 @@ pub(super) fn check_in_parts(
     mut found: impl FnMut(Found<'_>) -> Result<(), Errno>,
 ) -> Result<CheckedImage, Errno> {
     let mut volume = open_volume(source)?;
+    volume.use_small_caches();
+    let mut inodes = KifsVolume::at_root(ImageStorage(source), volume.root());
+    inodes.use_small_caches();
     let capacity_bytes = volume
         .usage()
         .capacity_blocks
@@ -72,7 +70,7 @@ pub(super) fn check_in_parts(
         return Err(Errno::EIO);
     }
     let mut check = Check {
-        inodes: KifsVolume::at_root(ImageStorage(source), volume.root()),
+        inodes,
         directories: Directories::default(),
         files: Files::new(files_at_once),
         entries: 0,
@@ -106,7 +104,6 @@ pub(super) fn check_in_parts(
     crate::seal::verify_cohorts(&check.archives)?;
     Ok(CheckedImage {
         root: volume.root(),
-        next_inode: volume.next_inode(),
         capacity_bytes,
         entries: check.entries + 1,
         unproven_setid,
@@ -171,13 +168,11 @@ impl<S: BlockSource> Check<'_, S> {
         match key {
             Key::Inode(number) => {
                 let record = InodeRecord::decode(value.try_into().map_err(|_| Errno::EIO)?)?;
-                self.inode(number, &record)?;
-                found(Found::Inode(number, &record))
+                self.inode(number, &record)
             }
-            Key::Dirent { parent, name } => {
+            Key::Dirent { parent, .. } => {
                 let child = u64::from_le_bytes(value.try_into().map_err(|_| Errno::EIO)?);
-                self.entry(parent, child)?;
-                found(Found::Entry { parent, name, child })
+                self.entry(parent, child)
             }
             Key::Block { inode, block } => self.block(inode, block),
             Key::Attribute { inode, kind, chunk } => {
@@ -336,11 +331,10 @@ impl<S: BlockSource> Check<'_, S> {
                     return Err(Errno::EIO);
                 }
                 self.targets_expected = self.targets_expected.checked_sub(1).ok_or(Errno::EIO)?;
-                found(Found::Symlink(inode, &bytes))
+                Ok(())
             }
             StreamOwner::Attribute { inode, kind: DEFERRED_FILE } => {
-                let file = self.deferred(inode, &bytes)?;
-                found(Found::Deferred(inode, file))
+                self.deferred(inode, &bytes)
             }
             StreamOwner::Attribute { .. } => Err(Errno::EIO),
             StreamOwner::Archive(id) => {
@@ -356,11 +350,7 @@ impl<S: BlockSource> Check<'_, S> {
 
     /// The bytes of this file are elsewhere: at an address of its own, or
     /// inside an archive.
-    fn deferred<'b>(
-        &mut self,
-        inode: u64,
-        bytes: &'b [u8],
-    ) -> Result<AssembledDescriptor<'b>, Errno> {
+    fn deferred(&mut self, inode: u64, bytes: &[u8]) -> Result<(), Errno> {
         let record = self.lookup(inode)?;
         // Not a regular file, or one that also has blocks of its own.
         if record.mode & S_IFMT != S_IFREG || record.data_blocks != 0 {
@@ -375,7 +365,7 @@ impl<S: BlockSource> Check<'_, S> {
         if record.mode & SETID != 0 && file.digest == crate::sdef::DIGEST_NONE {
             self.setid.try_push((inode, archive))?;
         }
-        Ok(file)
+        Ok(())
     }
 
     /// The deferred files that are set-user-ID or set-group-ID and whose bytes

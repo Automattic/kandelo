@@ -313,16 +313,17 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
   }
 
   // Record, OFD and flock(2) locks (host/test/fixtures/direct-syscall-locks.c)
-  // run in the Worker on a tmpfs or rootfs file: those that succeed or
+  // run in the Worker on a tmpfs file, and all but the waits on a rootfs file:
+  // those that succeed or
   // conflict at once, a SEEK_END range, a blocking request that sleeps in
   // the thread until another description's lock is released, and one a
   // signal interrupts, which must release its descriptor binding (the
   // probe's next blocking read on the same thread would fail with EBUSY
   // otherwise). The probe also locks its directory and a memfd.
   const lockCalls = { fcntl: 22, flock: 10 };
-  const expectAllDirect = (counts: DirectSyscallCount[] | null | undefined) => {
-    expect(counted(counts, ABI_SYSCALLS.Fcntl), JSON.stringify(counts)).toMatchObject({ fallback: 0 });
-    expect(counted(counts, ABI_SYSCALLS.Fcntl).direct, JSON.stringify(counts)).toBeGreaterThanOrEqual(lockCalls.fcntl);
+  const expectDirectExcept = (waits: number, counts: DirectSyscallCount[] | null | undefined) => {
+    expect(counted(counts, ABI_SYSCALLS.Fcntl), JSON.stringify(counts)).toMatchObject({ fallback: waits });
+    expect(counted(counts, ABI_SYSCALLS.Fcntl).direct, JSON.stringify(counts)).toBeGreaterThanOrEqual(lockCalls.fcntl - waits);
     expect(counted(counts, ABI_SYSCALLS.Flock), JSON.stringify(counts)).toMatchObject({ fallback: 0 });
     expect(counted(counts, ABI_SYSCALLS.Flock).direct, JSON.stringify(counts)).toBeGreaterThanOrEqual(lockCalls.flock);
   };
@@ -341,7 +342,9 @@ describe("the in-thread kernel behind kandelo.syscall-submit.v2", () => {
         expect(result.exitCode).toBe(0);
         const counts = result.directSyscallCounts;
         if (directSyscalls) {
-          expectAllDirect(counts);
+          // The two waits on a rootfs file could end in the last close of a
+          // deleted file, whose blocks can be listed in the image.
+          expectDirectExcept(place === "a rootfs" ? 2 : 0, counts);
         } else {
           expect((counts ?? []).filter(count => count.direct > 0)).toEqual([]);
         }

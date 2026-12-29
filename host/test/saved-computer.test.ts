@@ -531,11 +531,19 @@ describe("a small memory budget", () => {
     await use({ rootfsImageFile: snapshot, ...limits }, host => guest(host, `verify-${mode}`));
   }, 180_000);
 
-  it("is named when an image needs more", async () => {
+  it("is enough for an image of any number of files", async () => {
     const filesystem = KandeloImageFs.create();
-    for (let index = 0; index < 32; index++) filesystem.writeFile(`/image-entry-${index}`, new Uint8Array(), 0o644);
+    for (let index = 0; index < 2000; index++) filesystem.writeFile(`/image-entry-${index}`, new Uint8Array([index]), 0o644);
+    const byte = await use({ rootfsImage: filesystem.exportImage(), rootfsMetadataBytes: 4096 },
+      host => host.readFileFromVfs("/image-entry-1999"));
+    expect([...byte!]).toEqual([1999 % 256]);
+  });
+
+  it("is named when what an image says about itself needs more", async () => {
+    const filesystem = KandeloImageFs.create();
     const diagnostics: string[] = [];
-    const failure = await use({ rootfsImage: filesystem.exportImage(), rootfsMetadataBytes: 4096,
+    const image = await filesystem.saveImage({ metadata: { version: 1, createdBy: "a".repeat(5000) } });
+    const failure = await use({ rootfsImage: image, rootfsMetadataBytes: 4096,
       onHostDiagnostic: diagnostic => diagnostics.push(diagnostic.message) }, async () => null).catch((error: Error) => error);
     expect(failure?.message).toContain("kernel refused the `/` VFS image (errno 12)");
     expect(failure?.message).toContain("metadata budget");
@@ -558,8 +566,9 @@ it("frees an export after its destination refuses a write and keeps the kernel u
     });
     expect(result.unexpected).toBeUndefined();
     expect(result.code).toBe("EBADF");
-    expect(result.afterFailure).toBe(result.baseline);
-    expect(result.afterSuccess).toBe(result.beforeSuccess);
+    // An export also drops what the kernel remembers of the files.
+    expect(result.afterFailure).toBeLessThanOrEqual(result.baseline);
+    expect(result.afterSuccess).toBeLessThanOrEqual(result.beforeSuccess);
     expect(result.length).toBeGreaterThan(1024 * 1024);
     expect(result.visible).toBe("usable");
   } finally { await worker.terminate(); }

@@ -128,6 +128,9 @@ fn file_key(inode: u64) -> impl Fn(u32) -> Key<'static> {
 
 impl<S: PositionedStorage> KifsNamespace<S> {
     pub(crate) fn deferred_file(&mut self, inode: u64) -> Result<Option<Descriptor>, Errno> {
+        if inode >= self.volume.first_made {
+            return Ok(None);
+        }
         let file = self.descriptor(file_key(inode), false, false)?;
         Ok(file.map(|(description, _)| description))
     }
@@ -137,6 +140,34 @@ impl<S: PositionedStorage> KifsNamespace<S> {
         inode: u64,
     ) -> Result<Option<(Descriptor, IoBuffer<u8>)>, Errno> {
         self.descriptor(file_key(inode), false, true)
+    }
+
+    /// Every address that the volume names, with the size it gives.
+    pub(crate) fn addresses(&mut self) -> Result<IoBuffer<(IoBuffer<u8>, u64)>, Errno> {
+        let (mut files, mut archives) = (IoBuffer::new(), IoBuffer::new());
+        self.volume.visit_range(&[4], &[6], |key, _| {
+            match key {
+                Key::Attribute { inode, kind: DEFERRED_FILE, chunk: 0 } => files.try_push(inode)?,
+                Key::Archive { id, chunk: 0 } => archives.try_push(id)?,
+                _ => {}
+            }
+            Ok(true)
+        })?;
+        let mut addresses = IoBuffer::new();
+        for &inode in files.iter() {
+            let file = self.deferred_file(inode)?.ok_or(Errno::EIO)?;
+            if file.reference == 0 && !file.address.is_empty() {
+                let size = self.inode(inode)?.ok_or(Errno::EIO)?.size;
+                addresses.try_push((file.address, size))?;
+            }
+        }
+        for &id in archives.iter() {
+            let archive = self.archive(id)?;
+            if !archive.address.is_empty() {
+                addresses.try_push((archive.address, archive.reference))?;
+            }
+        }
+        Ok(addresses)
     }
 
     pub(crate) fn archive(&mut self, id: u32) -> Result<Descriptor, Errno> {

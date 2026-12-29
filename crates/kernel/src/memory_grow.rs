@@ -58,6 +58,11 @@ pub fn grow(pages: usize) -> usize {
     previous
 }
 
+/// How many pages the memory has now.
+pub fn pages() -> usize {
+    grow_raw(0)
+}
+
 #[cfg(target_arch = "wasm32")]
 fn grow_raw(pages: usize) -> usize {
     core::arch::wasm32::memory_grow(0, pages)

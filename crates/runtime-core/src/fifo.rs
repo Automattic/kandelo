@@ -90,10 +90,8 @@ impl FifoTable {
         true
     }
 
-    pub(crate) fn publish_into(mut self, destination: &mut Self) {
-        while let Some(entry) = self.map.pop_first() {
-            assert!(destination.publish_registration(PreparedFifoName(entry)), "prepared FIFO destination changed");
-        }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.map.is_empty()
     }
 
     /// Return the backing pipe index for `path`, if it names a FIFO.

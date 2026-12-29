@@ -152,7 +152,7 @@ needs = "The image that a machine starts from, and files that it names by addres
 without = "Fails with ENOSYS, or ENOTSUP for an address that cannot be shared. Programs get an error when they read such a file."
 
 [group.imports]
-host_image_read = { signature = "(i32,i32,i32,i32) -> (i32)", why = "Reads the image." }
+host_image_read = { signature = "(i32,i32,i32,i32) -> (i32)", why = "Reads the image. A computer that is not saved reads it as long as it runs." }
 host_resolve_resource = { signature = "(i32,i32,i32,i32,i32,i32) -> (i32)", why = "Tries once to fetch a file. When to try again is the kernel's decision." }
 host_resolve_cancel = { signature = "(i32) -> ()", why = "Ends such a fetch." }
 host_resolution_failed = { signature = "(i32,i32,i32) -> ()", why = "Tells the operator that a file could not be fetched or was damaged." }

@@ -1,0 +1,3 @@
+**A saved computer limits its logs too.** The files under `/var/log` may take at
+most 64 MiB together, and a program that writes more gets the error of a full
+disk. Until now this held only for computers that were not saved.

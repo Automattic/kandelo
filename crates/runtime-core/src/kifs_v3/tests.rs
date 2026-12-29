@@ -113,6 +113,12 @@ fn name(name: &[u8]) -> Key<'_> {
     Key::Dirent { parent: 1, name }
 }
 
+/// Of an inode that can have both blocks and attributes.
+fn any_record() -> InodeRecord {
+    let time = Timestamp { seconds: 0, nanoseconds: 0 };
+    InodeRecord { data_blocks: 1, ..InodeRecord::new(0, 0, 0, time) }
+}
+
 #[test]
 fn compaction_refuses_a_damaged_target_and_an_uncertain_source() {
     let mut volume = KifsVolume::create(Storage::default(), DEFAULT_VOLUME_BLOCKS, ID).unwrap();
@@ -754,7 +760,7 @@ fn staged_metadata_and_direct_bulk_payload_skip_optional_window_admission() {
     record.size = payload.len() as u64;
     record.data_blocks = BLOCK_BATCH as u64;
     ns.volume.transaction(|tx| {
-        tx.append_file_blocks(inode, 0, &payload, Some(&record.encode()?))?;
+        tx.append_file_blocks(inode, 0, &payload, Some(&record.encode()?), false)?;
         assert!(tx.tree.appends.is_none());
         assert!(tx.tree.try_append_window);
         Ok(())
@@ -792,7 +798,7 @@ fn direct_block_run_checks_saved_and_pending_conflicts_before_writing() {
         let writes = ns.volume.storage.writes;
         assert_eq!(
             ns.volume.transaction(|tx| {
-                tx.append_file_blocks(inode, first - 1, &payload, None)
+                tx.append_file_blocks(inode, first - 1, &payload, None, false)
             }),
             Err(Errno::EIO)
         );
@@ -809,7 +815,7 @@ fn direct_block_run_checks_saved_and_pending_conflicts_before_writing() {
     ns.volume.storage.corrupt_at_read = Some(offset(ns.volume.live.root.number).unwrap() as usize);
     assert_eq!(
         ns.volume.transaction(|tx| {
-            tx.append_file_blocks(inode, first + 4, &payload, None)
+            tx.append_file_blocks(inode, first + 4, &payload, None, false)
         }),
         Err(Errno::EIO)
     );
@@ -1124,7 +1130,7 @@ fn reclaim_releases_a_multi_page_extent_range_without_copying_deleted_pages() {
     builder.push_block(2, 37, &[18; BLOCK_BYTES]).unwrap();
     let mut volume = builder.finish(3).unwrap();
     let old_end = volume.live.end;
-    volume.transaction(|tx| tx.reclaim_inode(1)).unwrap();
+    volume.transaction(|tx| tx.reclaim_inode(1, &any_record())).unwrap();
     assert_eq!(volume.usage().data_blocks, 1);
     assert!(volume.live.end - old_end < 24);
     let mut data = [0; BLOCK_BYTES];
@@ -1344,7 +1350,7 @@ fn cached_records_follow_the_live_root_after_abort_and_retry() {
     assert_eq!(volume.lookup(attr, &mut []), Ok(None));
     volume.transaction(|tx| tx.put_metadata(attr, b"descriptor")).unwrap();
     assert_eq!(volume.lookup(attr, &mut []), Err(Errno::ERANGE));
-    volume.transaction(|tx| tx.reclaim_inode(inode)).unwrap();
+    volume.transaction(|tx| tx.reclaim_inode(inode, &any_record())).unwrap();
     assert_eq!(volume.lookup(attr, &mut []), Ok(None));
 }
 
@@ -1761,4 +1767,40 @@ fn appends_read_no_more_than_the_block_they_change() {
         let reads = reads(append);
         assert!(reads <= most, "32 appends of {append} bytes took {reads} reads");
     }
+}
+
+/// What `statfs` says about room for files is what a program can make.
+#[test]
+fn the_room_for_files_is_exact_until_the_disk_is_full() {
+    use wasm_posix_shared::mode::{S_IFDIR, S_IFREG};
+
+    let time = Timestamp { seconds: 4, nanoseconds: 0 };
+    let file = InodeRecord::new(S_IFREG | 0o644, 0, 0, time);
+    let directory = InodeRecord::new(S_IFDIR | 0o755, 0, 0, time);
+    let mut ns = KifsNamespace::format(Storage::default(), 64, ID, time).unwrap();
+    let mut made = ns.inodes_given();
+    assert_eq!(made, 1, "the root");
+    let (mut parent, mut last) = (ROOT_INODE, 0);
+    'full: loop {
+        for name in (1..=255).filter(|name| !b"/.".contains(name)) {
+            let room = ns.usage().room_for_files();
+            let result = ns.create(parent, &[name], if name == 255 { directory } else { file }, None);
+            if room == 0 {
+                assert_eq!(result, Err(Errno::ENOSPC));
+                break 'full;
+            }
+            last = result.unwrap();
+            made += 1;
+            assert_eq!((ns.usage().room_for_files(), ns.inodes_given()), (room - 1, made));
+        }
+        parent = last;
+    }
+    ns.sync().unwrap();
+    // The same with a disk that is full from the start.
+    let volume = KifsVolume::open(ns.into_volume().into_storage(), ID).unwrap();
+    let mut ns = KifsNamespace::open(volume).unwrap();
+    assert_eq!((ns.usage().room_for_files(), ns.inodes_given()), (0, made));
+    assert_eq!(ns.create(parent, b"more", file, None), Err(Errno::ENOSPC));
+    ns.unlink_file(ROOT_INODE, &[1], false, time).unwrap();
+    assert_eq!((ns.usage().room_for_files(), ns.inodes_given()), (1, made));
 }

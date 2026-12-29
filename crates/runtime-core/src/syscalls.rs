@@ -2157,6 +2157,18 @@ impl NamespaceCursor {
     }
 }
 
+/// Whether only the root file system can serve `path`, which is in one of its
+/// directories: it is no name of the kernel's own, no named pipe, and nothing
+/// is mounted there.
+fn is_plain_rootfs_name(path: &[u8]) -> bool {
+    !path.starts_with(b"/proc")
+        && !path.starts_with(b"/sys")
+        && !path.starts_with(b"/dev")
+        && synthetic_file_object_id(path).is_none()
+        && unsafe { crate::fifo::global_fifo_table() }.is_empty()
+        && crate::rootfs::claims_path(path)
+}
+
 /// `namespace_lstat_raw` for a walk that visits a path's ancestors first.
 /// `parent` is the cursor the walk returned for `parent_path(path)`; with
 /// it, a tmpfs, rootfs or foreign-mount path costs one directory lookup
@@ -2173,6 +2185,13 @@ fn namespace_lstat_step(
 ) -> Result<(WasmStat, Option<NamespaceCursor>), Errno> {
     let name = path.rsplit(|&byte| byte == b'/').next().unwrap_or(b"");
     let parent = parent.filter(|_| !matches!(name, b"" | b"." | b".."));
+    // Most names. The rest of this function comes to the same answer.
+    if let Some(NamespaceCursor::Rootfs(directory)) = parent
+        && is_plain_rootfs_name(path)
+    {
+        let (stat, cursor) = crate::rootfs::lstat_from(path, Some(directory))?;
+        return Ok((stat, Some(NamespaceCursor::Rootfs(cursor))));
+    }
     if let Some(entry) = crate::procfs::match_procfs(path, proc.pid) {
         crate::procfs::validate_entry(proc, &entry)?;
         return Ok((crate::procfs::procfs_stat(&entry, 0, false), None));
@@ -3016,13 +3035,27 @@ fn inspect_directory_entry(
 /// also has a kernel object, whose waiters the kernel Worker serves.
 fn begin_entry_change(host: &mut dyn HostIO, paths: &[&[u8]]) -> Result<(), Errno> {
     let in_host_directory = |path: &&[u8]| {
-        !crate::tmpfs::claims_path(path)
-            && !crate::rootfs::claims_path(path)
-            && ensure_host_mutable_namespace_path(path).is_ok()
-            && unsafe { crate::fifo::global_fifo_table() }.lookup(path).is_none()
-            && !unsafe { crate::unix_socket::global_unix_socket_registry() }.contains(path)
+        !crate::rootfs::claims_path(path) && ensure_host_mutable_namespace_path(path).is_ok() && is_only_a_file(path)
     };
     if paths.iter().all(in_host_directory) { Ok(()) } else { host.hand_to_kernel_worker() }
+}
+
+/// Whether `path` is not on a scratch mount and names no pipe or socket.
+fn is_only_a_file(path: &[u8]) -> bool {
+    !crate::tmpfs::claims_path(path)
+        && unsafe { crate::fifo::global_fifo_table() }.lookup(path).is_none()
+        && !unsafe { crate::unix_socket::global_unix_socket_registry() }.contains(path)
+}
+
+/// [`begin_entry_change`] for making a directory, and for the removal of one or
+/// of a file. On a computer that is not saved, a program's thread makes these
+/// changes itself on the root file system, too: they need nothing but the
+/// kernel's memory.
+fn begin_plain_change(host: &mut dyn HostIO, path: &[u8]) -> Result<(), Errno> {
+    if crate::rootfs::claims_path(path) && crate::rootfs::keeps_changes_in_memory() && is_only_a_file(path) {
+        return Ok(());
+    }
+    begin_entry_change(host, &[path])
 }
 
 fn ensure_host_mutable_namespace_path(path: &[u8]) -> Result<(), Errno> {
@@ -3675,8 +3708,8 @@ fn bind_vfs_events(proc: &Process, device: &crate::ofd::OpenFileDesc, buf: &[u8]
     let directory = if target.file_type == FileType::Directory && handle == crate::tmpfs::TMPFS_DIR_SENTINEL {
         Some(crate::vfs_events::WatchedDirectory::Resident(crate::tmpfs::watch_directory(&target.path, identity)?))
     } else if target.file_type == FileType::Directory
-        && (handle == crate::rootfs::ROOTFS_DIR_SENTINEL || crate::rootfs::is_rootfs_file_handle(handle)) {
-        Some(crate::rootfs::watch_directory(&target.path, handle, identity)?)
+        && crate::rootfs::is_rootfs_file_handle(handle) {
+        Some(crate::rootfs::watch_directory(handle, identity)?)
     } else if target.file_type == FileType::Regular && (crate::tmpfs::is_tmpfs_file_handle(handle) || crate::rootfs::is_rootfs_file_handle(handle)) {
         None
     } else {
@@ -4018,22 +4051,22 @@ pub fn sys_open(
     // reads or deferred fetches, via the read path). Permission checks are host-free
     // (fs_stat is rootfs-aware and rootfs owns every parent of a `/` path).
     if crate::rootfs::claims_path(&resolved) {
-        // Creating or truncating a file on a KIFS volume can need its storage
-        // after the change began.
-        if oflags & (O_CREAT | O_TRUNC) != 0 && crate::rootfs::is_kifs_root() {
+        // Creating or truncating a file on a saved computer's disk can need its
+        // storage after the change began.
+        if oflags & (O_CREAT | O_TRUNC) != 0 && !crate::rootfs::keeps_changes_in_memory() {
             host.hand_to_kernel_worker()?;
         }
-        let creating = check_resolved_open(proc, host, &resolved, resolved_stat, parent, oflags)?;
+        check_resolved_open(proc, host, &resolved, resolved_stat, parent, oflags)?;
         if oflags & O_CREAT != 0 {
             tmpfs_stamp_now(host)?;
         }
-        if !creating && crate::rootfs::is_dir(&resolved) {
+        if let Some(directory) = resolved_stat.filter(|stat| stat.st_mode & S_IFMT == S_IFDIR) {
             if oflags & O_ACCMODE != O_RDONLY {
                 return Err(Errno::EISDIR);
             }
-            return open_rootfs_dir(proc, resolved, oflags);
+            return open_rootfs_dir(proc, resolved, directory.st_ino, oflags);
         }
-        return open_rootfs(proc, resolved, oflags, effective_mode);
+        return open_rootfs(proc, resolved, resolved_stat, parent, oflags, effective_mode);
     }
 
     let missing = check_resolved_open(proc, host, &resolved, resolved_stat, parent, oflags)?;
@@ -4091,7 +4124,7 @@ fn open_scratch_tmpfs(proc: &mut Process, resolved: Vec<u8>, oflags: u32, effect
     if oflags & O_CREAT != 0 && crate::tmpfs::lstat(&resolved).is_err() {
         crate::exchange::policy::check_create(&resolved)?;
     }
-    open_kernel_file(proc, resolved, oflags, effective_mode, KernelExecFs::Tmpfs)
+    open_kernel_file(proc, resolved, None, oflags, effective_mode, KernelExecFs::Tmpfs)
 }
 
 fn open_exchange_node(
@@ -4117,11 +4150,31 @@ fn open_exchange_node(
     })
 }
 
-fn open_kernel_file(proc: &mut Process, resolved: Vec<u8>, oflags: u32, effective_mode: u32, fs: KernelExecFs) -> Result<i32, Errno> {
+/// What resolving the path of a rootfs file led to.
+enum FoundPath {
+    File(u64),
+    /// The directory of a name that does not exist.
+    Directory(u64),
+}
+
+fn open_kernel_file(
+    proc: &mut Process,
+    resolved: Vec<u8>,
+    found: Option<FoundPath>,
+    oflags: u32,
+    effective_mode: u32,
+    fs: KernelExecFs,
+) -> Result<i32, Errno> {
     proc.open_descriptor(FileType::Regular, oflags & !CREATION_FLAGS, &resolved, oflags_to_fd_flags(oflags), |proc, description| {
         let handle = match fs {
-            KernelExecFs::Rootfs => crate::rootfs::open(&resolved, oflags, effective_mode, proc.effective_uid(), proc.effective_gid())
-                .inspect(|&handle| crate::rootfs::renew_download(handle))?,
+            KernelExecFs::Rootfs => match found {
+                Some(FoundPath::File(inode)) => crate::rootfs::open_inode(&resolved, inode, oflags),
+                found => {
+                    let parent = match found { Some(FoundPath::Directory(parent)) => Some(parent), _ => None };
+                    crate::rootfs::open_from(&resolved, parent, oflags, effective_mode, proc.effective_uid(), proc.effective_gid())
+                }
+            }
+            .inspect(|&handle| crate::rootfs::renew_download(handle))?,
             KernelExecFs::Tmpfs => crate::tmpfs::open(&resolved, oflags, effective_mode, proc.effective_uid(), proc.effective_gid())?,
         };
         let stat = match fs {
@@ -4202,25 +4255,31 @@ fn open_scratch_tmpfs_dir(proc: &mut Process, resolved: Vec<u8>, oflags: u32) ->
 /// overlay. Mirrors `open_scratch_tmpfs`: metadata comes from Rust; base-file
 /// bytes are fetched lazily by the read path (from the image, or by deferred
 /// URI).
-fn open_rootfs(proc: &mut Process, resolved: Vec<u8>, oflags: u32, effective_mode: u32) -> Result<i32, Errno> {
-    open_kernel_file(proc, resolved, oflags, effective_mode, KernelExecFs::Rootfs)
+fn open_rootfs(
+    proc: &mut Process,
+    resolved: Vec<u8>,
+    stat: Option<WasmStat>,
+    parent: Option<WasmStat>,
+    oflags: u32,
+    effective_mode: u32,
+) -> Result<i32, Errno> {
+    // The path was resolved just now, so it need not be walked again.
+    let found = match (stat, parent) {
+        (Some(stat), _) if oflags & (O_CREAT | O_TRUNC) == 0 => Some(FoundPath::File(stat.st_ino)),
+        (None, Some(parent)) if parent.st_dev == crate::rootfs::ROOTFS_DEV => Some(FoundPath::Directory(parent.st_ino)),
+        _ => None,
+    };
+    open_kernel_file(proc, resolved, found, oflags, effective_mode, KernelExecFs::Rootfs)
 }
 
 /// Open the directory through the mounted filesystem. Backends can retain an
 /// inode pin for the shared directory cookie.
-fn open_rootfs_dir(proc: &mut Process, resolved: Vec<u8>, oflags: u32) -> Result<i32, Errno> {
+fn open_rootfs_dir(proc: &mut Process, resolved: Vec<u8>, inode: u64, oflags: u32) -> Result<i32, Errno> {
     proc.open_descriptor(FileType::Directory, oflags & !CREATION_FLAGS, &resolved, oflags_to_fd_flags(oflags), |_, description| {
-        let handle = crate::rootfs::open_directory_handle(&description.path)?;
-        // Standalone KIFS already retains the directory in host_handle.
-        let stat = if crate::rootfs::is_rootfs_file_handle(handle) {
-            crate::rootfs::fstat(handle).inspect_err(|_| {
-                crate::rootfs::release_handle(handle);
-            })?
-        } else {
-            let (inode, stat) = crate::rootfs::retain_directory(&resolved)?;
-            description.set_directory_inode(inode);
-            stat
-        };
+        let handle = crate::rootfs::open_directory_inode(&description.path, inode)?;
+        let stat = crate::rootfs::fstat(handle).inspect_err(|_| {
+            crate::rootfs::release_handle(handle);
+        })?;
         description.file_id = Some(FileId::Host { dev: stat.st_dev, ino: stat.st_ino });
         description.dir_host_handle = crate::rootfs::ROOTFS_DIR_SENTINEL;
         Ok(handle)
@@ -4302,7 +4361,6 @@ pub fn validate_scm_rights_transfer_metadata(
             crate::procfs::PROCFS_DIR_HANDLE
                 | crate::devfs::DEVFS_DIR_HANDLE
                 | crate::tmpfs::TMPFS_DIR_SENTINEL
-                | crate::rootfs::ROOTFS_DIR_SENTINEL
                 | crate::sysfs::SYSFS_DIR_HANDLE
         )
         .then_some(())
@@ -4915,10 +4973,9 @@ fn release_ofd_reference_with_preclosed(
                 } else if host_handle == crate::procfs::PROCFS_DIR_HANDLE
                     || host_handle == crate::devfs::DEVFS_DIR_HANDLE
                     || host_handle == crate::tmpfs::TMPFS_DIR_SENTINEL
-                    || host_handle == crate::rootfs::ROOTFS_DIR_SENTINEL
                     || host_handle == crate::sysfs::SYSFS_DIR_HANDLE
                 {
-                    // Procfs/devfs/tmpfs/rootfs/sysfs directory: nothing to clean up
+                    // Procfs/devfs/tmpfs/sysfs directory: nothing to clean up
                 } else if file_type == FileType::CharDevice
                     && crate::exchange::is_exchange_handle(host_handle)
                 {
@@ -6734,7 +6791,6 @@ pub fn sys_lseek(
         if backing_handle == crate::procfs::PROCFS_DIR_HANDLE
             || backing_handle == crate::devfs::DEVFS_DIR_HANDLE
             || backing_handle == crate::tmpfs::TMPFS_DIR_SENTINEL
-            || backing_handle == crate::rootfs::ROOTFS_DIR_SENTINEL
             || crate::rootfs::is_rootfs_file_handle(backing_handle)
             || backing_handle == crate::sysfs::SYSFS_DIR_HANDLE
         {
@@ -8270,8 +8326,6 @@ pub(crate) fn fstat_ofd(proc: &Process, host: &mut dyn HostIO, ofd_idx: usize) -
         }
     } else if ofd.host_handle == crate::tmpfs::TMPFS_DIR_SENTINEL {
         crate::tmpfs::lstat(&ofd.path)
-    } else if ofd.host_handle == crate::rootfs::ROOTFS_DIR_SENTINEL {
-        crate::rootfs::lstat(&ofd.path)
     } else if ofd.host_handle == crate::devfs::DEVFS_DIR_HANDLE {
         Ok(
             crate::devfs::match_devfs_stat(
@@ -8533,7 +8587,7 @@ fn is_reopenable_file(host_handle: i64) -> bool {
 fn is_reopenable_directory(host_handle: i64) -> bool {
     host_handle >= 0
         || crate::rootfs::is_rootfs_file_handle(host_handle)
-        || matches!(host_handle, crate::rootfs::ROOTFS_DIR_SENTINEL | crate::tmpfs::TMPFS_DIR_SENTINEL)
+        || host_handle == crate::tmpfs::TMPFS_DIR_SENTINEL
 }
 
 /// Whether what `oflags` asks for is something the description can do already.
@@ -8636,7 +8690,7 @@ fn open_linked_directory(
 ) -> Result<i32, Errno> {
     let (handle, inode, path, file_id) = {
         let ofd = proc.ofd_table.get(ofd_idx).ok_or(Errno::EBADF)?;
-        (ofd.host_handle, ofd.metadata_handle(), directory_description_path(ofd)?, ofd.file_id)
+        (ofd.host_handle, ofd.metadata_handle(), directory_name_or_last(ofd)?, ofd.file_id)
     };
     if handle >= 0 {
         host.hand_to_kernel_worker()?;
@@ -8650,7 +8704,7 @@ fn open_linked_directory(
         description.file_id = file_id;
         if handle >= 0 || crate::rootfs::is_rootfs_file_handle(handle) {
             retain_description_backing(FileType::Directory, handle)?;
-        } else if crate::tmpfs::add_ref_handle(inode) || crate::rootfs::add_ref_handle(inode) {
+        } else if crate::tmpfs::add_ref_handle(inode) {
             // The description's shared state gives this reference back.
             description.set_directory_inode(inode);
         }
@@ -9542,7 +9596,7 @@ pub fn sys_mkdir(
         return Err(Errno::EEXIST);
     }
     let resolved = &entry.path;
-    begin_entry_change(host, &[resolved])?;
+    begin_plain_change(host, resolved)?;
     // In-kernel tmpfs owns the scratch mounts; create the directory in Rust and
     // assign ownership from the caller's credentials directly.
     if crate::tmpfs::claims_path(resolved) {
@@ -9624,7 +9678,7 @@ pub fn sys_rmdir(proc: &mut Process, host: &mut dyn HostIO, path: &[u8]) -> Resu
     let resolution = resolve_namespace_path(proc, host, path, PathResolveOptions::NOFOLLOW)?;
     check_rmdir_final_component(path)?;
     let resolved = resolution.path.as_slice();
-    begin_entry_change(host, &[resolved])?;
+    begin_plain_change(host, resolved)?;
     if crate::tmpfs::claims_path(resolved) {
         check_may_delete(proc, host, &resolution)?;
         return tmpfs_rmdir(resolved);
@@ -10018,7 +10072,7 @@ pub fn sys_unlink(proc: &Process, host: &mut dyn HostIO, path: &[u8]) -> Result<
     // fifo/pipe table (not the tmpfs inode store), so drop it there first. A
     // bound AF_UNIX socket node also has a path-keyed registry entry; drop it
     // (waking any parked datagram senders) before removing the tmpfs node.
-    begin_entry_change(host, &[resolved])?;
+    begin_plain_change(host, resolved)?;
     if crate::tmpfs::claims_path(resolved) {
         check_may_delete(proc, host, &resolution)?;
         if let Some(result) = unlink_fifo_marker(host, resolved) {
@@ -10439,7 +10493,7 @@ pub fn sys_fchdir(proc: &mut Process, fd: i32) -> Result<(), Errno> {
     if ofd.file_type != FileType::Directory {
         return Err(Errno::ENOTDIR);
     }
-    proc.cwd = directory_description_path(ofd)?;
+    proc.cwd = directory_name_or_last(ofd)?;
     Ok(())
 }
 
@@ -10918,13 +10972,9 @@ pub fn sys_getdents64(
             mount_points.extend(ROOT_VIRTUAL_DIRENTS.iter().map(|&name| (name, 4, 2)));
         }
         mount_points.extend(foreign.iter().map(|(name, stat)| (name.as_slice(), 4, stat.st_ino)));
-        let (bytes, new_offset, exhausted) = if crate::rootfs::is_rootfs_file_handle(ofd.host_handle) {
-            ofd.shared_state().with_directory_resume(|resume| {
-                crate::rootfs::getdents_for_handle(ofd.host_handle, buf, entry_offset, &mount_points, resume)
-            })?
-        } else {
-            crate::rootfs::getdents64(&path, buf, entry_offset, &mount_points)?
-        };
+        let (bytes, new_offset, exhausted) = ofd.shared_state().with_directory_resume(|resume| {
+            crate::rootfs::getdents_for_handle(ofd.host_handle, buf, entry_offset, &mount_points, resume)
+        })?;
         if let Some(ofd) = proc.ofd_table.get_mut(ofd_idx) {
             ofd.dir_entry_offset = new_offset;
             ofd.set_directory_offset(new_offset);
@@ -17978,6 +18028,16 @@ fn directory_description_path(ofd: &crate::ofd::OpenFileDesc) -> Result<crate::o
     Ok(ofd.path.clone())
 }
 
+/// Where an open directory is, or was when it was opened if it has been removed.
+/// For an operation on the directory itself: nothing can be looked up in one
+/// that has been removed.
+fn directory_name_or_last(ofd: &crate::ofd::OpenFileDesc) -> Result<crate::ofd::OfdPath, Errno> {
+    match directory_description_path(ofd) {
+        Err(Errno::ENOENT) => Ok(ofd.path.clone()),
+        path => path,
+    }
+}
+
 /// Resolve a path relative to a directory fd through the global namespace.
 /// Absolute paths ignore `dirfd`; relative paths use either cwd or the
 /// canonical path captured by the directory OFD.
@@ -18229,22 +18289,22 @@ pub fn sys_openat(
     // reads or deferred fetches, via the read path). Permission checks are host-free
     // (fs_stat is rootfs-aware and rootfs owns every parent of a `/` path).
     if crate::rootfs::claims_path(&resolved) {
-        // Creating or truncating a file on a KIFS volume can need its storage
-        // after the change began.
-        if oflags & (O_CREAT | O_TRUNC) != 0 && crate::rootfs::is_kifs_root() {
+        // Creating or truncating a file on a saved computer's disk can need its
+        // storage after the change began.
+        if oflags & (O_CREAT | O_TRUNC) != 0 && !crate::rootfs::keeps_changes_in_memory() {
             host.hand_to_kernel_worker()?;
         }
-        let creating = check_resolved_open(proc, host, &resolved, resolved_stat, parent, oflags)?;
+        check_resolved_open(proc, host, &resolved, resolved_stat, parent, oflags)?;
         if oflags & O_CREAT != 0 {
             tmpfs_stamp_now(host)?;
         }
-        if !creating && crate::rootfs::is_dir(&resolved) {
+        if let Some(directory) = resolved_stat.filter(|stat| stat.st_mode & S_IFMT == S_IFDIR) {
             if oflags & O_ACCMODE != O_RDONLY {
                 return Err(Errno::EISDIR);
             }
-            return open_rootfs_dir(proc, resolved, oflags);
+            return open_rootfs_dir(proc, resolved, directory.st_ino, oflags);
         }
-        return open_rootfs(proc, resolved, oflags, effective_mode);
+        return open_rootfs(proc, resolved, resolved_stat, parent, oflags, effective_mode);
     }
 
     let missing = check_resolved_open(proc, host, &resolved, resolved_stat, parent, oflags)?;
@@ -18360,7 +18420,7 @@ pub fn sys_unlinkat(
 
     let resolution = resolve_at_path(proc, host, dirfd, path, PathResolveOptions::NOFOLLOW)?;
     let resolved = resolution.path.as_slice();
-    begin_entry_change(host, &[resolved])?;
+    begin_plain_change(host, resolved)?;
 
     // `unlinkat` is `unlink` and `rmdir` under one name, differing only in how
     // the target is named, so each branch must reach exactly the filesystems
@@ -18446,7 +18506,7 @@ pub fn sys_mkdirat(
         return Err(Errno::EEXIST);
     }
     let resolved = &entry.path;
-    begin_entry_change(host, &[resolved])?;
+    begin_plain_change(host, resolved)?;
     if crate::tmpfs::claims_path(resolved) {
         let effective_mode = mode & !proc.umask;
         check_parent_writable(proc, host, &entry)?;
@@ -21908,7 +21968,6 @@ pub fn sys_fsync(proc: &mut Process, host: &mut dyn HostIO, fd: i32) -> Result<(
             }
             if crate::rootfs::is_rootfs_file_handle(ofd.host_handle)
                 || crate::rootfs::is_rootfs_dir_handle(ofd.host_handle)
-                || ofd.host_handle == crate::rootfs::ROOTFS_DIR_SENTINEL
             {
                 return crate::rootfs::sync_persistence();
             }
@@ -21933,7 +21992,6 @@ pub fn syncfs_targets_rootfs(proc: &Process, fd: i32) -> Result<bool, Errno> {
     } else { ofd.host_handle };
     if crate::rootfs::is_rootfs_file_handle(handle)
         || crate::rootfs::is_rootfs_dir_handle(handle)
-        || handle == crate::rootfs::ROOTFS_DIR_SENTINEL
     {
         return Ok(true);
     }
@@ -22038,12 +22096,6 @@ pub fn sys_fchmod(
                 tmpfs_stamp_now(host)?;
                 return crate::tmpfs::chmod(&ofd.path, mode);
             }
-            if ofd.host_handle == crate::rootfs::ROOTFS_DIR_SENTINEL {
-                let st = crate::rootfs::lstat(&ofd.path)?;
-                check_owner_or_root(proc, &st)?;
-                tmpfs_stamp_now(host)?;
-                return crate::rootfs::chmod(&ofd.path, mode);
-            }
             let st = crate::hostdir::fstat(host, ofd.host_handle)?;
             check_owner_or_root(proc, &st)?;
             crate::hostdir::fchmod(host, ofd.host_handle, mode)
@@ -22135,12 +22187,6 @@ pub fn sys_fchown(
                 let (uid, gid) = prepare_chown_ids(proc, &st, uid, gid)?;
                 tmpfs_stamp_now(host)?;
                 return crate::tmpfs::chown(&ofd.path, uid, gid, true);
-            }
-            if ofd.host_handle == crate::rootfs::ROOTFS_DIR_SENTINEL {
-                let st = crate::rootfs::lstat(&ofd.path)?;
-                let (uid, gid) = prepare_chown_ids(proc, &st, uid, gid)?;
-                tmpfs_stamp_now(host)?;
-                return crate::rootfs::chown(&ofd.path, uid, gid, true);
             }
             let st = crate::hostdir::fstat(host, ofd.host_handle)?;
             let (uid, gid) = prepare_chown_ids(proc, &st, uid, gid)?;
@@ -23930,9 +23976,8 @@ pub(crate) mod tests {
     fn rootfs_directory_lists_reachable_foreign_mounts() {
         let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
         crate::rootfs::reset();
-        crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        crate::rootfs::insert_base_dir(b"/share", 0o755, 0, 0, 2).unwrap();
-        crate::rootfs::insert_base_dir(b"/share/existing", 0o755, 0, 0, 3).unwrap();
+        crate::rootfs::mkdir(b"/share", 0o755, 0, 0).unwrap();
+        crate::rootfs::mkdir(b"/share/existing", 0o755, 0, 0).unwrap();
         crate::rootfs::set_foreign_prefixes(b"/share/mounted\0/share/existing\0/unrelated");
         let mut host = MockHostIO::new();
         let mut proc = Process::new(100);
@@ -23962,17 +24007,9 @@ pub(crate) mod tests {
         let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
         let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
         crate::rootfs::reset();
-        crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        crate::rootfs::insert_base_dir(b"/inspection", 0o750, 12, 34, 2).unwrap();
-        crate::rootfs::insert_base_dir(b"/tmp", 0o1777, 0, 0, 3).unwrap();
-        crate::rootfs::insert_base_symlink(
-            b"/inspection/current",
-            b"/tmp/inspect-live",
-            0o777,
-            56,
-            78,
-            4,
-        )
+        crate::rootfs::mkdir(b"/inspection", 0o750, 12, 34).unwrap();
+        crate::rootfs::mkdir(b"/tmp", 0o1777, 0, 0).unwrap();
+        crate::rootfs::symlink(b"/tmp/inspect-live", b"/inspection/current", 56, 78)
         .unwrap();
         let mut guest = Process::new(100);
         let mut host = MockHostIO::new();
@@ -24124,7 +24161,6 @@ pub(crate) mod tests {
     fn vfs_watch_rootfs_reports_overflow_and_preserves_target_identity() {
         let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
         crate::rootfs::reset();
-        crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         sys_mkdir(&mut proc, &mut host, b"/original", 0o700).unwrap();
@@ -24232,7 +24268,6 @@ pub(crate) mod tests {
         let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
         let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
         crate::rootfs::reset();
-        crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
 
@@ -24550,7 +24585,6 @@ pub(crate) mod tests {
         const ROOTFS_DEV: u64 = 0x7300_0000;
         let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
         crate::rootfs::reset();
-        crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
 
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -24618,7 +24652,6 @@ pub(crate) mod tests {
         let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
         let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
         crate::rootfs::reset();
-        crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
 
         let mut root = Process::new(1);
         let mut host = MockHostIO::new();
@@ -24731,9 +24764,8 @@ pub(crate) mod tests {
 
         // A tiny base tree: `/`, `/bin`, and a base file whose bytes live in the
         // test host's byte store (served via `fetch_deferred`), keyed by blob id 7.
-        crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        crate::rootfs::insert_base_dir(b"/bin", 0o755, 0, 0, 2).unwrap();
-        crate::rootfs::insert_base_file(b"/bin/hello", 7, 11, 0o755, 0, 0, 3).unwrap();
+        crate::rootfs::mkdir(b"/bin", 0o755, 0, 0).unwrap();
+        crate::rootfs::tests::insert_deferred_file(b"/bin/hello", 11, 0o755, 0, 0).unwrap();
         // The address its image would have recorded. A deferred file with none
         // cannot be fetched, so a fixture has to state one — the mock host
         // below resolves it back to the blob id it keys on.
@@ -24794,8 +24826,7 @@ pub(crate) mod tests {
         );
         sys_unlink(&mut proc, &mut host, b"/bin/renamed").unwrap();
 
-        // statfs of a `/` path reports the rootfs (memory-backed) filesystem.
-        assert_eq!(sys_statfs(&mut proc, &mut host, b"/bin").unwrap().f_type, 0x858458f6);
+        assert_eq!(sys_statfs(&mut proc, &mut host, b"/bin").unwrap().f_type, crate::kifs_v3::SUPER_MAGIC);
 
         // Completeness guarantee: no `/` path ever reached the host's lstat (a
         // missed dispatch site would have consulted the host for a `/` path).
@@ -24811,7 +24842,6 @@ pub(crate) mod tests {
         let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
         let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
         crate::rootfs::reset();
-        crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
         let mut root = Process::new(1);
         let mut user = user_process(2);
         let mut host = MockHostIO::new();
@@ -27043,7 +27073,6 @@ pub(crate) mod tests {
         let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
         let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
         crate::rootfs::reset();
-        crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
         let mut root = Process::new(1);
         let mut owner = user_process(9081);
         let mut peer = user_process(9082);
@@ -29051,8 +29080,7 @@ pub(crate) mod tests {
         let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
         let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
         crate::rootfs::reset();
-        crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        crate::rootfs::insert_base_dir(b"/tmp", 0o1777, 0, 0, 2).unwrap();
+        crate::rootfs::mkdir(b"/tmp", 0o1777, 0, 0).unwrap();
         let mut proc = Process::new(100);
         let mut host = MockHostIO::new();
         for (path, moved) in [
@@ -29727,7 +29755,6 @@ pub(crate) mod tests {
         static FD_MEMORY: crate::metadata_budget::MetadataBudget = crate::metadata_budget::MetadataBudget::new(4096);
         let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
         crate::rootfs::reset();
-        crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
         let mut proc = Process::new(81_063);
         let mut host = MockHostIO::new();
         let fd = sys_open(&mut proc, &mut host, b"/existing", O_CREAT | O_RDWR, 0o640).unwrap();
@@ -29813,7 +29840,6 @@ pub(crate) mod tests {
         let _guard = FIFO_REGISTRY_LOCK.lock().unwrap();
         let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
         crate::rootfs::reset();
-        crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
         crate::rootfs::mkdir(b"/directory", 0o755, 0, 0).unwrap();
         let mut proc = Process::new(81_061);
         let mut host = MockHostIO::new();
@@ -31320,7 +31346,6 @@ pub(crate) mod tests {
         let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
         let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
         crate::rootfs::reset();
-        crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
         let mut proc = Process::new(81_880);
         let mut host = MockHostIO::new();
         for (staged, published) in [
@@ -32924,7 +32949,6 @@ pub(crate) mod tests {
     fn rootfs_flock_is_released_and_wakes_waiters_when_holder_closes() {
         let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
         crate::rootfs::reset();
-        crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
         assert_flock_released_and_waiters_woken_when_holder_closes(b"/flock-close-wake");
     }
 
@@ -42492,8 +42516,7 @@ pub(crate) mod tests {
         let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
         let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
         crate::rootfs::reset();
-        crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        crate::rootfs::insert_base_dir(b"/data", 0o755, 0, 0, 2).unwrap();
+        crate::rootfs::mkdir(b"/data", 0o755, 0, 0).unwrap();
 
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -42570,8 +42593,7 @@ pub(crate) mod tests {
     fn test_fsync_rootfs_overlay_handle_is_noop() {
         let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
         crate::rootfs::reset();
-        crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        crate::rootfs::insert_base_dir(b"/data", 0o755, 0, 0, 2).unwrap();
+        crate::rootfs::mkdir(b"/data", 0o755, 0, 0).unwrap();
 
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -42600,8 +42622,7 @@ pub(crate) mod tests {
         let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
         let _tmpfs = TmpfsEnableGuard(crate::tmpfs::set_enabled(true));
         crate::rootfs::reset();
-        crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        crate::rootfs::insert_base_dir(b"/data", 0o755, 0, 0, 2).unwrap();
+        crate::rootfs::mkdir(b"/data", 0o755, 0, 0).unwrap();
 
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
@@ -63635,8 +63656,7 @@ impl HostIO for RelSymlinkMock {
     fn exec_target_prepare_rejects_an_overlay_directory_with_eacces() {
         let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
         crate::rootfs::reset();
-        crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        crate::rootfs::insert_base_dir(b"/bin", 0o755, 0, 0, 2).unwrap();
+        crate::rootfs::mkdir(b"/bin", 0o755, 0, 0).unwrap();
 
         let mut proc = Process::new(94);
         let mut locks = AdvisoryLockManager::new();
@@ -64730,9 +64750,8 @@ impl HostIO for RelSymlinkMock {
     fn sysfs_stays_read_only_beside_the_in_kernel_rootfs() {
         let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
         crate::rootfs::reset();
-        crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        crate::rootfs::insert_base_dir(b"/sys", 0o555, 0, 0, 2).unwrap();
-        crate::rootfs::insert_base_dir(b"/data", 0o777, 0, 0, 3).unwrap();
+        crate::rootfs::mkdir(b"/sys", 0o555, 0, 0).unwrap();
+        crate::rootfs::mkdir(b"/data", 0o777, 0, 0).unwrap();
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
 
@@ -64755,8 +64774,7 @@ impl HostIO for RelSymlinkMock {
     fn a_rootfs_directory_lists_its_entries_beside_sysfs() {
         let _rootfs = RootfsEnableGuard(crate::rootfs::set_enabled(true));
         crate::rootfs::reset();
-        crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-        crate::rootfs::insert_base_dir(b"/data", 0o777, 0, 0, 2).unwrap();
+        crate::rootfs::mkdir(b"/data", 0o777, 0, 0).unwrap();
         let mut proc = Process::new(1);
         let mut host = MockHostIO::new();
         for name in [&b"/data/foo"[..], &b"/data/bar"[..]] {

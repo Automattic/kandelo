@@ -186,7 +186,10 @@ The kernel reads the namespace and file-block references from the disk as it
 needs them; see the
 [KIFS v3 design](plans/2026-11-25-disk-backed-rootfs-metadata.md).
 Metadata and file data draw from one capacity. The volume grows as records are
-written, and `statvfs` reports zero for the separate inode-limit fields.
+written. A volume has no limit on the number of files, so `statvfs` derives it
+from the free space: `f_ffree` is how many empty files still fit. `f_files` adds
+the inode numbers given out so far. None is used twice, so a deleted file gives
+back its space and not its number, and `df -i` shows the numbers used up.
 This path covers guest lookup, directory listing, file and symlink reads,
 regular-file creation, writes, truncation, sync, hard links, regular-file
 rename and unlink, directory and symlink creation, permissions, ownership,
@@ -238,8 +241,9 @@ length and computes no digest.
 ### Starting a computer from an image
 
 An image and a disk have the same format, so the disk of a new computer is its
-image. The kernel first checks the image's tree, without keeping a list of its
-files in memory. It then commits, in one transaction, the computer's identity
+image. A computer that is not saved uses the image in place and keeps its
+changes in memory. For a disk, the kernel first checks the image's tree, without
+keeping a list of its files in memory. It then commits, in one transaction, the computer's identity
 and a capacity of at least 1 GiB, and creates an empty redo journal.
 
 File contents are not read at this point. The kernel compares the CRC32C of a

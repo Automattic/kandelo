@@ -1773,6 +1773,31 @@ workload, right-size the GPU
 worker and its executor, and defer the app page's own machine (about
 180 MiB).
 
+### Load a program without a copy of it in the kernel
+
+`exec` reads the whole program into kernel memory, in one piece, before the
+host gets it (`PreparedExecTarget::observed_bytes`). That is 3.4 MB for git and
+55 MB for clang. The kernel's memory never shrinks, so each computer keeps room
+for the largest program that it ran. When no free part of the memory is large
+enough, it grows, even if there is enough free memory in smaller parts.
+
+The host already copies the program in pieces (`kernel_exec_target_read`). Three
+things need the whole copy:
+
+- The kernel's check of a program (`describe_artifact_policy_failures`) reads
+  every section and some function bodies.
+- `revalidate` compares the copy with the file when nothing identifies the
+  version of the file. Files of `/` and of a tmpfs have such a version.
+- Launch reads the same sections again: the memory model, the layout, whether
+  the program can join a memory group.
+
+For a file with a version, the kernel could keep only the sections that it
+looks at, as `attached_program` does for a program that the host supplies, and
+let the host read the rest from the file, with a check that the version is
+still the same. A version that passed the check before needs no function
+bodies. The first launch still does, unless the check takes a program in
+pieces. A file without a version still needs the copy.
+
 ### Revisit Binaryen's constraint-analysis pass
 
 **Decision (2026-11-15): Kandelo skips Binaryen's `constraint-analysis`

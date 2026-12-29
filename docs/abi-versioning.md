@@ -5741,3 +5741,19 @@ A host may still serve requests itself with `kernel_serve_call`, as the Wasmtime
 host does.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 182
+
+`kernel_start` checks the image and mounts it where it is. Before, it copied the
+names of all files into kernel memory. The kernel then reads names
+as well as contents through `host_image_read` while the computer runs, so the
+host keeps the image until the end, as it did for the contents.
+`kernel_rootfs_export_tree` is gone: no host called it.
+
+On a computer that is not saved, `write`, `writev`, `pwrite`, `copy_file_range`,
+`mkdir`, `rmdir`, `unlink`, their `at` forms and an `open` that makes a file may
+run in the program's Worker.
+`statfs` of its `/` answers with the type and size of a KIFS volume, as on a
+saved computer.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

@@ -100,7 +100,7 @@ fn directory(path: &str) {
 
 fn member(path: &str, size: u64, archive: &Archive) {
     let source = path.trim_start_matches("/usr/").as_bytes();
-    done(path, rootfs::insert_lazy_file(path.as_bytes(), archive.id, source, size, 0o644, 0, 0, 0, b"", b"", b""));
+    done(path, rootfs::insert_lazy_file(path.as_bytes(), archive.id, source, size, 0o644, 0, 0, b"", b"", b""));
 }
 
 /// Folders below `root`, mostly small and up to a few levels deep.
@@ -166,7 +166,7 @@ fn make_files() -> usize {
         let path = format!("/usr/bin/{}{number}", made.word());
         let (size, address, digest) = (40 * made.size(), format!("binaries/programs/wasm32{path}.wasm"), made.digest());
         let file = path.as_bytes();
-        done(&path, rootfs::insert_lazy_file(file, 0, b"", size, 0o755, 0, 0, 0, address.as_bytes(), &digest, b""));
+        done(&path, rootfs::insert_lazy_file(file, 0, b"", size, 0o755, 0, 0, address.as_bytes(), &digest, b""));
     }
     for number in 0..FILES_WITH_BYTES {
         let path = format!("/usr/share/{}{number}.conf", made.word());

@@ -3402,7 +3402,7 @@ it:
 
 | Prefix | Authority | Module |
 |--------|-----------|--------|
-| `/` (everything not listed below, `/var/log` included: capped at `VAR_LOG_BYTE_LIMIT`) | in-kernel root filesystem built from the VFS image | `crates/runtime-core/src/rootfs.rs` |
+| `/` (everything not listed below, `/var/log` included: capped at `VAR_LOG_BYTE_LIMIT`) | in-kernel root filesystem: the VFS image and its changes, or a saved computer's disk | `crates/runtime-core/src/rootfs.rs` |
 | `/tmp`, `/run`, `/dev/shm` | in-kernel tmpfs, except that a host directory mounted at exactly `/tmp` replaces it there | `crates/runtime-core/src/tmpfs.rs` |
 | `/dev` (except `/dev/shm`) | kernel devfs and virtual devices | `crates/runtime-core/src/devfs.rs` |
 | `/proc` | kernel procfs | `crates/runtime-core/src/procfs.rs` |
@@ -3529,12 +3529,12 @@ sizing. Filesystem allocation and I/O sizing have independent units.
 
 | Object | Preferred I/O | Allocation |
 |---|---:|---|
-| KIFS v3 files, in an image or a saved computer | 32 KiB | Live 4 KiB data blocks, including buffered allocations. The shared tree's index, inode and directory records are charged at the volume level. |
-| Mutable in-memory rootfs files, tmpfs regular files and memfds | 32 KiB | Materialized backing bytes rounded to the reporting unit. Logical growth that fills a dense backing with zeros consumes space. The general heap and shared memory allocator account for their own overhead. |
+| Root filesystem files | 32 KiB | Live 4 KiB data blocks, including buffered allocations. The shared tree's index, inode and directory records are charged at the volume level. |
+| tmpfs regular files and memfds | 32 KiB | Materialized backing bytes rounded to the reporting unit. Logical growth that fills a dense backing with zeros consumes space. The general heap and shared memory allocator account for their own overhead. |
 | Virtual directories and symlinks | 4 KiB | Namespace metadata. There are no separately charged file data blocks. |
 | Procfs, sysfs, generated files, devices, pipes, FIFOs, sockets and PTYs | 4 KiB | Zero filesystem data blocks. Device and IPC buffers belong to the corresponding subsystem. |
 | Node host mounts | Native | Native Node `fs.Stats` block metadata and device ID. |
-| Host-held files without allocation metadata, including deferred files in the image overlay and imported scratch files | 32 KiB for regular files, 4 KiB otherwise | Unknown. `statx` clears `STATX_BLOCKS` and the classic stat records carry zero. |
+| Host-held files without allocation metadata, including deferred files of the root filesystem and imported scratch files | 32 KiB for regular files, 4 KiB otherwise | Unknown. `statx` clears `STATX_BLOCKS` and the classic stat records carry zero. |
 
 KIFS volumes hosted in OPFS report attributable KIFS allocation using the same
 kernel accounting as volumes hosted by a Node file. OPFS exposes the backing
@@ -3549,11 +3549,18 @@ The size choices and package consumers are recorded in the
 ### The in-kernel root filesystem
 
 The Rust VFS resolves paths and checks permissions before dispatching
-to the mounted filesystem. `/` has two mounts behind one interface: a tree
-in kernel memory over a read-only image, for a computer that keeps nothing,
-and a KIFS v3 volume, for a saved computer. Each does its own allocation and
-persistence. The worker negotiates stat certification after mounting. A mount
-without certification uses the ordinary stat syscall.
+to the mounted filesystem. `/` is always a KIFS v3 volume, whose names and
+files the kernel reads in pages as programs need them. Computers differ in
+where changes go: a saved one has a disk and a journal, and one that is not
+saved keeps them in kernel memory. The worker negotiates stat certification
+after mounting. A mount without certification uses the ordinary stat syscall.
+
+The kernel remembers recently used names and inodes, up to 32,768 of each, which
+take 6 MB, and keeps up to 512 KiB of index pages. The tables grow only as
+programs use more names, and with less memory they stay smaller. On a computer
+that is not saved they stop at 4,096 of each and 128 KiB, because its index
+pages and its changes are in memory already. Every edit updates them under the
+kernel lock, so each thread sees it at once.
 
 A saved computer mounts its own positioned KIFS v3 volume.
 Rust owns the copy-on-write tree of inode records, directory entries and
@@ -3575,21 +3582,35 @@ Rust decides which files are a saved computer and in what order they change
 (`crates/runtime-core/src/saved_computer/`), so Node and browser boot are the
 same. The worker entries provide storage handles.
 
-For a computer that keeps nothing, the worker entry hands the kernel worker the
+For a computer that is not saved, the worker entry hands the kernel worker the
 decoded image bytes (`configureRootfsOverlay`), and `init` calls
-`kernel_start`. The kernel parses the image itself. It checks the
-volume's tree (`crates/runtime-core/src/rootfs/image_check.rs`) and takes the
-directories, metadata, deferred files and archives from its records in the same
-pass (`kifs_image.rs` beside it). An image whose metadata declares a different `kernelAbi`, and one in a format
+`kernel_start`. The kernel checks the image's tree
+(`crates/runtime-core/src/rootfs/image_check.rs`) and mounts it where it is.
+An image whose metadata declares a different `kernelAbi`, and one in a format
 from before KIFS v3, are refused (`EPROTO` / `EOPNOTSUPP`), and the boot fails
 at that cause; there is no host-side fallback.
 
-This tree's metadata, every guest change, and every file the guest creates are
-in the kernel's own memory. Unmodified file content stays in the image:
-the kernel reads it on demand through `host_image_read`, a positioned window
-onto the bytes the worker entry holds (`imageReadFromContainer` in
-`host/src/vfs/deferred-fetch.ts`). Writing to an image-backed file
-copies it into kernel memory first.
+The image is only read, through `host_image_read`, a positioned window onto the
+bytes the worker entry holds (`imageReadFromContainer` in
+`host/src/vfs/deferred-fetch.ts`). Every change goes to memory that follows the
+image in the volume (`crates/runtime-core/src/kifs_v3/redo_journal/live.rs`). An
+edit writes new index pages and frees the ones it replaced, and a block that is
+in memory already is changed in place, so the memory follows the size of what
+changed. A block and an index page take only as much of it as they have
+contents (`redo_journal/kept.rs` beside it): a file of 100 bytes takes about
+100 bytes and its records. Nothing in memory has a checksum. As on a new saved
+computer, there is room for 1 GiB, or what the image declares if that is more. A
+write that finds no memory fails and changes nothing.
+
+The kernel's memory never shrinks, and `exec` needs as much in one piece as the
+program has bytes. After files were deleted, their memory is free but other
+blocks lie in it. So before the kernel reads a program, it copies these blocks
+and index pages next to each other (`rootfs::gather_free_memory`), if since the
+last time at least 1 MiB was freed, and more than there is to copy. Nothing else
+moves. No address of
+them is held anywhere: every read copies bytes out of this store and every write
+copies bytes in, under the kernel lock, and a mapped file has a copy of its own
+in the program's memory.
 
 Create and delete permission checks can reuse ancestor search from the current
 VFS resolution on either mount. If the certification capability or the
@@ -3759,34 +3780,10 @@ metadata pool. These are modeled JavaScript-retention credits, separate
 from Rust admission and actual process memory. The image-metadata
 operation pool and caller-owned results are outside this worker pool.
 
-Exporting the in-memory tree writes a KIFS v3 volume to positioned storage
-(`crates/runtime-core/src/rootfs/kifs_import.rs`), and by default compares the
-finished volume with the tree before the caller gets it. Its working memory
-spends the common I/O allowance. A failed export discards the unfinished volume
-and leaves the live tree available for retry. A saved computer's disk is copied
-as it is (`crates/runtime-core/src/kifs_v3/image_copy.rs`).
-
-Rootfs directory names own preallocated AVL nodes rather than inserting into
-a standard B-tree after commit. Preparation first admits the existing
-768-byte node model plus twice the owned name capacity, copies the name with
-a fallible reserve, and allocates the node with its concrete layout. A null
-allocation returns `ENOMEM` and releases both the name and its credit. A
-compile-time assertion keeps twice the concrete node size within that model.
-Publication only links/rotates prepared nodes; replacement retains the prior
-key and releases unused preparation. Removal frees nodes without allocating.
-
-Directory lookup, insertion, removal and exclusive successor queries are
-ordered tree operations. Forward/reverse iteration uses fixed reference
-stacks, no heap allocation, and an exact remaining-entry count so mixed-end
-iteration does not repeat entries. Each stack has twice the target pointer's
-bit width: an AVL tree of that height would need more addressable nodes than
-the target can contain. Iterator lifetime borrows the tree, preventing safe
-mutation while its references are live. The only new unsafe operation is the
-fallible concrete allocation/initialization transferred into `Box` ownership.
-Depth-first namespace traversal saves compact immutable key-range bookmarks,
-not full iterator stacks at every ancestor. Resume reconstructs the bounded
-iterator paths from those keys. The existing 16 KiB traversal-scratch test
-keeps its original bound. These mechanisms do not establish allocator/RSS bounds or measured speed.
+An export copies the volume with its changes to positioned storage
+(`crates/runtime-core/src/kifs_v3/image_copy.rs`), for a saved computer and for
+one that is not. Its working memory spends the common I/O allowance. A failed
+export discards the unfinished copy and leaves the computer as it was.
 
 A saved computer records which generation of its disk is in force
 apart from the generation's own seal. Two fixed 128-byte activation
@@ -4262,7 +4259,6 @@ it does not establish a whole-process memory bound.
 The verified-read limits alone are not a whole-system memory bound. Ordinary
 reads preserve deferred archive identity and URI/digest metadata in snapshots;
 external resources remain an offline dependency unless separately mirrored.
-Ephemeral write-copy-on-write behavior is unchanged.
 
 The kernel keeps resolved resources in one scratch store per kernel worker,
 which the host provides as plain positioned storage
@@ -4734,9 +4730,10 @@ Unlike the rest of the root filesystem, `/var/log` is bounded: the rootfs
 refuses a write or growing `ftruncate` that would take the regular files under
 `/var/log` past `VAR_LOG_BYTE_LIMIT` (64 MiB of apparent size) with `ENOSPC`.
 The check is a walk of the live `/var/log` subtree at the two points where a
-file grows (`rootfs::write` and `truncate_handle`), and only for a file that
-has had a name under `/var/log` (an inode hint set by `open`, `link` and
-`rename` through that path), so growing writes elsewhere never walk it. It
+file grows (`rootfs::write` and `truncate_handle`), and only for an open file
+that may have a name under `/var/log` (it was opened, linked or renamed through
+that path, or had several names when it was opened), so other growing writes
+never walk it. It
 records nothing in the journal, and it is the kernel's rule on both hosts. The
 directory itself comes from the image: the kernel does not create `/var/log`
 at boot, so an image without one has none. See "Filesystem" in
@@ -4926,13 +4923,12 @@ Explicit image-builder set-ID modes are restored after a successful patch,
 preserving the producer's existing metadata contract; guest writes still use
 the kernel's ordinary set-ID-clearing rules.
 
-A computer that is not saved keeps new and changed files in memory:
-materializing a borrowed file must fit the native address space and available
-heap, or return `ENOMEM` before replacing the borrowed inode. Writes at
-unrepresentable resident-buffer offsets return `EFBIG`; reads beyond resident
-EOF return zero instead of wrapping onto the low word. This is distinct from a
-builder's disk and a saved computer's, whose positioned file offsets and logical
-sizes can exceed runtime memory.
+A computer that is not saved keeps changed blocks in memory. A write that finds
+no room there returns `ENOMEM` and leaves the file as it was. Changing a part of
+a file whose bytes are elsewhere fetches the whole file first and keeps it; a
+saved computer refuses such a write with `EROFS`. Emptying the file, or
+replacing it, needs none of its bytes on either. Holes take no memory, so a
+file's size can exceed it, as on a builder's disk and a saved computer's.
 
 A builder creates a tree (`KandeloImageFs.create()`), writes files,
 directories, symlinks and ownership into it, registers lazy files and lazy
@@ -4978,12 +4974,11 @@ started finish that, and rejects later spawns and concurrent exports until
 serialization settles. Requests to read or change files need no gate: the
 kernel copies the filesystem in one call, so each comes before or after it. It
 writes its live `/` as a KIFS v3 volume (`kernel_rootfs_export_image`): the
-base tree with every guest change reconciled into it, sized to its contents
+files as they are, sized to its contents
 with the growth ceiling recorded as a number. The volume is written at
 positions, so the host gives it a file or, for an unsaved computer, memory.
 Before it reports success, the kernel flushes the volume and reads both
-superblocks back. A tree that was not in a KIFS v3 volume before is also
-compared with the new one. Scratch mounts are
+superblocks back. Scratch mounts are
 recreated on the next boot. Deferred files that were never read stay deferred
 after export, with their URIs and digests. Callers must await the export
 before destroying the host.

@@ -1,6 +1,6 @@
-//! A lazy file read that must keep the bytes answers `ENOMEM` when the kernel
-//! heap cannot hold them, and leaves the kernel able to serve the file once
-//! memory is available. A read that only caches them succeeds either way.
+//! A write to a lazy file must keep its bytes. It answers `ENOMEM` when the
+//! kernel heap cannot hold them, and leaves the file as it was. A read only
+//! caches them, and succeeds either way.
 //!
 //! WHY a capped allocator: the kernel's heap is its fixed-size Wasm linear
 //! memory, and every infallible allocation that cannot be served there
@@ -22,7 +22,10 @@ use runtime_core::rootfs::{self, ByteReq};
 use sha2::{Digest, Sha256};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use wasm_posix_shared::Errno;
+use wasm_posix_shared::{Errno, flags::O_RDWR};
+
+#[path = "support/built_image.rs"]
+mod built_image;
 
 static LIVE: AtomicUsize = AtomicUsize::new(0);
 static LIMIT: AtomicUsize = AtomicUsize::new(usize::MAX);
@@ -234,25 +237,22 @@ impl ResolutionPorts for Host {
 }
 
 /// A fresh `/` holding `/big`: a member of the archive at `uri`, or (with no
-/// archive) a standalone deferred file at `uri`.
-fn image(uri: &[u8], archive: Option<&[u8]>, member: &[u8], member_digest: bool) {
-    rootfs::reset();
-    rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-    let digest: Vec<u8> = if member_digest { Sha256::digest(member).to_vec() } else { Vec::new() };
-    match archive {
+/// archive) a standalone deferred file at `uri`. `/second` is a member of
+/// another archive with the same bytes.
+fn image(uri: &[u8], archive: Option<&[u8]>, member: &[u8]) {
+    let size = member.len() as u64;
+    built_image::start(|| match archive {
         Some(archive) => {
-            rootfs::declare_archive(1, archive.len() as u64).unwrap();
-            rootfs::set_archive_source(1, uri, &Sha256::digest(archive)).unwrap();
-            rootfs::insert_lazy_file(
-                b"/big", 1, MEMBER, member.len() as u64, 0o755, 0, 0, 2, b"", &digest, b"",
-            )
-            .unwrap();
+            for (id, name) in [(1, b"/big".as_slice()), (2, b"/second")] {
+                rootfs::declare_archive(id, archive.len() as u64).unwrap();
+                rootfs::set_archive_source(id, uri, &Sha256::digest(archive)).unwrap();
+                rootfs::insert_lazy_file(name, id, MEMBER, size, 0o755, 0, 0, b"", b"", b"").unwrap();
+            }
         }
         None => {
-            rootfs::insert_base_file(b"/big", 7, member.len() as u64, 0o755, 0, 0, 2).unwrap();
-            rootfs::set_deferred_source(b"/big", uri, &digest).unwrap();
+            rootfs::insert_lazy_file(b"/big", 0, b"", size, 0o755, 0, 0, uri, &Sha256::digest(member), b"").unwrap();
         }
-    }
+    });
 }
 
 /// Read the first window of `/big` with `headroom` bytes of heap to spare.
@@ -279,33 +279,37 @@ fn read_path_with_headroom(path: &[u8], headroom: usize, host: &mut Host) -> Res
     result.map(|count| window[..count].to_vec())
 }
 
+/// Change one byte of `/big`, for which the kernel keeps all of it.
+fn write_with_headroom(headroom: usize, host: &mut Host) -> Result<usize, Errno> {
+    let handle = rootfs::open(b"/big", O_RDWR, 0, 0, 0).unwrap();
+    let result = loop {
+        cap_headroom(headroom);
+        let result = rootfs::write(handle, 1, b"!", |request: ByteReq, buffer: &mut [u8]| host.read(request, buffer));
+        uncap();
+        if result != Err(Errno::EAGAIN) {
+            break result;
+        }
+        assert!(host.deliver(), "EAGAIN with no resolution requested");
+    };
+    rootfs::release_handle(handle);
+    result
+}
+
 #[test]
-fn lazy_reads_fail_with_enomem_and_recover_when_the_heap_is_full() {
+fn a_full_heap_never_traps_and_lazy_files_stay_usable() {
     let member = member_bytes();
     let expected = &member[..64 * 1024];
-
-    // The grouped-exec shape: a DEFLATE member whose digest the image
-    // declares, so the first read materializes it into the inode.
     let archive = zip(8, &member);
     assert!(archive.len() < MEMBER_BYTES / 4, "the fixture must compress");
     let mut host = Host::new();
     host.serve(b"test:deflate", &archive);
     host.serve(b"test:store", &zip(0, &member));
     host.serve(b"test:big", &member);
-    image(b"test:deflate", Some(&archive), &member, true);
-    // No room for the inflated member.
-    assert_eq!(read_with_headroom(archive.len() + MEMBER_BYTES / 2, &mut host), Err(Errno::ENOMEM));
-    // Room for one inflated copy: the inode takes the member over instead
-    // of keeping a second copy, so this fits.
-    assert_eq!(
-        read_with_headroom(MEMBER_BYTES + SLACK, &mut host).as_deref(),
-        Ok(expected),
-    );
 
-    // Members with no digest of their own are only cached. One that fits is
-    // kept without its packed archive, which stays in the host's store.
+    // A member that fits is kept without its packed archive, which stays in
+    // the host's store.
     for (uri, packed) in [(b"test:deflate".as_slice(), &archive), (b"test:store", &zip(0, &member))] {
-        image(uri, Some(packed), &member, false);
+        image(uri, Some(packed), &member);
         let before = LIVE.load(Ordering::SeqCst);
         assert_eq!(read_with_headroom(MEMBER_BYTES + SLACK + CHUNKS, &mut host).as_deref(), Ok(expected));
         let kept = LIVE.load(Ordering::SeqCst) - before;
@@ -313,26 +317,25 @@ fn lazy_reads_fail_with_enomem_and_recover_when_the_heap_is_full() {
 
         // A second member takes the memory of the first when there is no
         // more to be had.
-        rootfs::declare_archive(2, packed.len() as u64).unwrap();
-        rootfs::set_archive_source(2, uri, &Sha256::digest(packed)).unwrap();
-        rootfs::insert_lazy_file(
-            b"/second", 2, MEMBER, member.len() as u64, 0o755, 0, 0, 3, b"", b"", b"",
-        )
-        .unwrap();
         let second = read_path_with_headroom(b"/second", MEMBER_BYTES / 2, &mut host);
         assert_eq!(second.as_deref(), Ok(expected));
         assert!(LIVE.load(Ordering::SeqCst) - before < MEMBER_BYTES + SLACK + CHUNKS);
 
         // With no room to decode the member at all, the read streams it.
-        image(uri, Some(packed), &member, false);
+        image(uri, Some(packed), &member);
         assert_eq!(read_with_headroom(MEMBER_BYTES / 2, &mut host).as_deref(), Ok(expected));
     }
 
-    // A standalone deferred file with a digest: materialized from its own
-    // address.
-    image(b"test:big", None, &member, true);
-    assert_eq!(read_with_headroom(MEMBER_BYTES / 2, &mut host), Err(Errno::ENOMEM));
-    assert_eq!(read_with_headroom(usize::MAX / 2, &mut host).as_deref(), Ok(expected));
+    // A write has to keep the whole file. Without room for it nothing changes.
+    for (uri, archive) in [(b"test:big".as_slice(), None), (b"test:deflate", Some(&archive[..]))] {
+        image(uri, archive, &member);
+        assert_eq!(write_with_headroom(MEMBER_BYTES / 2, &mut host), Err(Errno::ENOMEM));
+        assert_eq!(read_with_headroom(MEMBER_BYTES / 2, &mut host).as_deref(), Ok(expected));
+        assert_eq!(write_with_headroom(usize::MAX / 2, &mut host), Ok(1));
+        let mut changed = expected.to_vec();
+        changed[1] = b'!';
+        assert_eq!(read_with_headroom(SLACK, &mut host), Ok(changed));
+    }
 
     rootfs::reset();
 }

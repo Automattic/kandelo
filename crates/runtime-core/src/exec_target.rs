@@ -163,6 +163,7 @@ impl PreparedExecTarget {
         if size > platform_limits::MAX_REPORTABLE_TRANSFER_BYTES {
             return Err(Errno::EFBIG);
         }
+        crate::rootfs::gather_free_memory();
         let mut observed_bytes = Vec::new();
         observed_bytes
             .try_reserve_exact(size)

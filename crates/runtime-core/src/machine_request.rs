@@ -884,10 +884,9 @@ mod tests {
         fn new() -> Self {
             let before = [crate::rootfs::set_enabled(true), crate::tmpfs::set_enabled(true)];
             crate::rootfs::reset();
-            crate::rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
-            crate::rootfs::insert_base_file(b"/file", 7, 11, 0o640, 12, 34, 2).unwrap();
+            crate::rootfs::tests::insert_deferred_file(b"/file", 11, 0o640, 12, 34).unwrap();
             crate::rootfs::set_deferred_source(b"/file", b"test:blob/7", b"").unwrap();
-            crate::rootfs::insert_base_symlink(b"/link", b"file", 0o777, 0, 0, 3).unwrap();
+            crate::rootfs::symlink(b"file", b"/link", 0, 0).unwrap();
             let mut table = ProcessTable::new();
             table.ensure_init().unwrap();
             let mut host = MockHostIO::new();
@@ -1045,7 +1044,7 @@ mod tests {
             assert_eq!(machine.ask(&write_record(name, 0o600, text.as_bytes()), 4096), Ok(Vec::new()));
             assert_eq!(machine.read(name, whole(text)).unwrap(), text.as_bytes());
         }
-        crate::rootfs::insert_base_symlink(b"/scratch", b"tmp", 0o777, 0, 0, 4).unwrap();
+        crate::rootfs::symlink(b"tmp", b"/scratch", 0, 0).unwrap();
         machine.ask(&write_record(b"/scratch/new", 0o600, b"through"), 4096).unwrap();
         assert_eq!(machine.read(b"/tmp/new", whole("through")).unwrap(), b"through", "from one filesystem to another");
         for (name, error) in [

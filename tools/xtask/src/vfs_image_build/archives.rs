@@ -710,7 +710,6 @@ fn install_archive(
                 member.mode,
                 spec.uid,
                 spec.gid,
-                0,
                 b"",
                 b"",
                 b"",
@@ -946,7 +945,6 @@ mod tests {
         let verify = |members: &[(&str, &[u8])], base_mode: u32| {
             fs::write(repo.join("ca.zip"), zip_of(members)).unwrap();
             rootfs::reset();
-            rootfs::insert_base_dir(b"/", 0o755, 0, 0, 1).unwrap();
             let base: Vec<_> = [
                 "/etc d 0755",
                 "/etc/ssl d 0755",

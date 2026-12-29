@@ -29,6 +29,11 @@ check_df() {
 }
 
 df
+# Free are the files that still fit, used the inode numbers given out.
+read -r filesystem files used free percent mount < <(df -P -i / | tail -n 1)
+test "$used" -gt 0
+test "$free" -gt 0
+test "$files" -eq "$((used + free))"
 all=$(df -P -k)
 for mount in / /tmp /run /dev/shm /run/kandelo/exchange; do
     case "$mount" in

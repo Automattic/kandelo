@@ -1932,21 +1932,6 @@ impl PipeTable {
         Ok(index)
     }
 
-    pub(crate) fn prepare_slots(&mut self, count: usize) -> Result<IoBuffer<usize>, Errno> {
-        let mut indices = IoBuffer::new_in(self.pipes.budget());
-        indices.reserve_with(count, |values| {
-            values.try_reserve_exact(count).map_err(|_| Errno::ENOMEM)
-        })?;
-        for index in self.first_free..self.pipes.len() {
-            if indices.len() == count { break; }
-            if self.pipes[index].is_none() { indices.push(index); }
-        }
-        let appended = count - indices.len();
-        self.prepare_length(self.pipes.len().checked_add(appended).ok_or(Errno::ENOMEM)?)?;
-        for index in self.pipes.len()..self.pipes.len() + appended { indices.push(index); }
-        Ok(indices)
-    }
-
     fn prepare_length(&mut self, length: usize) -> Result<(), Errno> {
         if length > u32::MAX as usize { return Err(Errno::ENOMEM); }
         if length > self.pipes.capacity() {
