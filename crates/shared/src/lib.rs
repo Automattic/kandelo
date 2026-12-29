@@ -4012,7 +4012,9 @@ pub mod abi {
     ///     (`kernel_worker_left`), and reaps the programs of the machine's owner. It
     ///     reaps those of a job with one call (`kernel_reap_job`).
     /// 198: a notice says when a terminal has output (`KIND_TERMINAL`).
-    pub const HOST_ADAPTER_VERSION: u32 = 198;
+    /// 199: the kernel keeps the timer with which a program interrupts itself
+    ///     (`kernel_set_interrupt_timer`).
+    pub const HOST_ADAPTER_VERSION: u32 = 199;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;
@@ -4285,6 +4287,7 @@ pub mod abi {
         HostAdapterKernelExport::required("kernel_session_publish_names"),
         HostAdapterKernelExport::required("kernel_session_snapshot"),
         HostAdapterKernelExport::required("kernel_set_current_tid"),
+        HostAdapterKernelExport::required("kernel_set_interrupt_timer"),
         HostAdapterKernelExport::required("kernel_settle"),
         HostAdapterKernelExport::optional("kernel_signal_dequeue_has_work"),
         HostAdapterKernelExport::required("kernel_signal_suppress_restart"),

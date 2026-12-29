@@ -416,3 +416,21 @@ describe("a `clone`", () => {
     expect(machine.log).toEqual([expect.stringContaining(`pid=${machine.pid} has as many threads as it may`)]);
   });
 });
+
+it("sets the flags with which a program interrupts itself", async () => {
+  const machine = await Machine.start(), WHY = 1_025, INTERRUPT = 1_027;
+  machine.runProgram(0);
+  const start = (seconds: number) =>
+    machine.call("kernel_set_interrupt_timer", machine.pid, BigInt(WHY), BigInt(INTERRUPT), seconds);
+  const flags = () => [...new Uint8Array(machine.program.buffer, WHY - 1, 4)];
+  expect(start(3)).toBe(0);
+  expect(machine.call("kernel_wait_next_timeout_ns")).toBe(3_000_000_000n);
+  machine.seconds = 2;
+  machine.records();
+  expect(flags()).toEqual([0, 0, 0, 0]);
+  machine.seconds = 3;
+  machine.records();
+  expect(flags()).toEqual([0, 1, 0, 1]);
+  while (machine.call("kernel_settle", 0) !== 0) machine.records();
+  expect(machine.call("kernel_wait_next_timeout_ns")).toBe(-1n);
+});

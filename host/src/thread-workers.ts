@@ -91,9 +91,6 @@ export interface ThreadWorkersHost<Image extends ThreadedImage> {
   readonly terminationProvesQuiescence: boolean;
   /** Workers the host ended, or told to leave. Their end is not a failure. */
   readonly intentionallyTerminated: WeakSet<object>;
-  handleVmInterruptTimer(
-    message: Extract<WorkerToHostMessage, { type: "vm_interrupt_timer" }>, pid: number, image: Image,
-  ): void;
   readonly programs: Pick<ProgramDriver<Image>, "failed">;
   readonly observations: ProcessGenerationObservations;
   reportDiagnostic(diagnostic: HostDiagnostic): void;
@@ -332,7 +329,7 @@ export class ThreadWorkers<Image extends ThreadedImage> {
         thread.workerQuiescence.settle();
         void left(message.failure);
       } else if (message.type === "vm_interrupt_timer") {
-        if (isCurrent() && message.pid === pid) host.handleVmInterruptTimer(message, pid, image);
+        if (isCurrent() && message.pid === pid) kernel.setInterruptTimer(pid, addressSpaceOf(image), message);
       } else if (message.type === "fork_resume_connect") {
         kernel.connectForkResume(message);
       }

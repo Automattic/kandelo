@@ -140,7 +140,6 @@ async function actualCloneRetirementControl(
     endWorker,
     terminationProvesQuiescence: host === "node",
     intentionallyTerminated,
-    handleVmInterruptTimer() {},
     programs: { failed }, observations,
     reportDiagnostic: diagnostic => { diagnostics.push(diagnostic); },
   });

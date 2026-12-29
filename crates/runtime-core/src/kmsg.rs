@@ -1555,7 +1555,7 @@ mod tests {
         // A record with a made-up timestamp is indistinguishable from a real
         // one at boot, so the record is dropped, not stamped zero.
         reset_test_ring();
-        let mut host = ClockHost { monotonic: Err(Errno::EIO), realtime: None, clock_reads: 0 };
+        let mut host = ClockHost { monotonic: Err(Errno::EIO), realtime: None, clock_reads: 0, memory: Vec::new() };
         assert_eq!(klog(&mut host, KlogSite::BootIdentity, format_args!("x")), None);
         let mut negative = ClockHost::at(-1, 0);
         assert_eq!(klog(&mut negative, KlogSite::BootIdentity, format_args!("x")), None);
