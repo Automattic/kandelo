@@ -10,7 +10,7 @@
  */
 import { readFileSync } from "node:fs";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { forkResumesOnDemand } from "../src/dylink";
+import { readProgramFacts } from "./support/wasm-reader";
 import { createNodeForkResumeServiceWorker } from "../src/fork-resume-service-node";
 import {
   FORK_RESUME_HEADER_BYTES,
@@ -45,7 +45,7 @@ function onDemandProgram(key: string, source: string): ForkResumeClientProgram {
   cleanups.push(fixture.cleanup);
   const bytes = new Uint8Array(readFileSync(fixture.programPath));
   const module = new WebAssembly.Module(bytes);
-  expect(forkResumesOnDemand(module)).toBe(true);
+  expect(readProgramFacts(bytes).resumesOnDemand).toBe(true);
   return { key, bytes };
 }
 

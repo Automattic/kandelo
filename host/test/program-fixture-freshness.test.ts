@@ -163,13 +163,4 @@ describe("compiled program fixture freshness", () => {
     stampProgramFixture(source, output, contract);
     expect(programFixtureNeedsRebuild(source, output, contract)).toBe(true);
   });
-
-  it("rejects an otherwise current stamp under the wrong ABI", () => {
-    const { root, source, input, output } = createFixture();
-    const contract = capture(root, input);
-    writeAt(output, executableWasmWithAbi(ABI_VERSION - 1));
-    stampProgramFixture(source, output, contract);
-
-    expect(programFixtureNeedsRebuild(source, output, contract)).toBe(true);
-  });
 });

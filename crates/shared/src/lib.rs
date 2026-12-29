@@ -2459,7 +2459,7 @@ pub mod retirement {
 /// `src/module_abi.rs`), which the kernel embeds and the JavaScript hosts
 /// instantiate on a private memory. Its functions take and return i32.
 pub mod wasm_reader {
-    pub const VERSION: u32 = 3;
+    pub const VERSION: u32 = 4;
     pub const IMPORT_MODULE: &str = "env";
     pub const IMPORT_MEMORY: &str = "memory";
     pub const IMPORT_READ: &str = "wr_read";
@@ -3732,7 +3732,8 @@ pub mod abi {
     /// 168: the references of a fork are Rust too. The host adds, defines and
     ///     loads them (`kernel_fork_core_add_reference` and those after it) and
     ///     does the steps that make them again.
-    pub const HOST_ADAPTER_VERSION: u32 = 168;
+    /// 169: the reader of Wasm files also says which libraries a program may load.
+    pub const HOST_ADAPTER_VERSION: u32 = 169;
     /// `kernel_image_request`: the channel belongs to the process's current
     /// image, so the request dispatches normally.
     pub const IMAGE_REQUEST_CURRENT: i32 = 0;

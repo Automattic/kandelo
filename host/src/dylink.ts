@@ -15,7 +15,6 @@ import {
   type ProcessMemorySource,
 } from "./process-memory-views";
 import {
-  FORK_RESUME_MODULE,
   FORK_TABLES_MODULE,
   LOADER_FORK_STAND_IN,
   LOADER_PROGRAM_EXPORTS,
@@ -25,27 +24,12 @@ import {
   MEMORY_GROUP_IMPORT,
   MEMORY_GROUP_MODULE,
 } from "./generated/program-extensions";
+import { LIBRARY_ROLES, type LibraryContract, type LibraryRole } from "./program-facts";
 import {
-  checkSideModuleForkContract,
-  type ForkSideModuleContract,
-} from "./fork-side-module-contract";
-import {
-  ABI_VERSION,
-  WPK_FORK_CAPABILITIES_SECTION,
-  WPK_FORK_CAPABILITIES_VERSION,
-  WPK_FORK_CAP_ACTIVATION_STATE_SAFE,
-  WPK_FORK_CAP_DYLINK_MAIN,
-  WPK_FORK_CAP_ON_DEMAND_RESUME,
-  WPK_FORK_CAP_SIDE_ENTRY,
   WPK_FORK_EXPORT_MODULE_TABLE_BASELINE,
   WPK_FORK_REQUIRED_EXPORTS,
 } from "./generated/abi";
-import {
-  acceptedForkCapabilities,
-  forkResumeDeclarationFailure,
-  type WasmFunctionImportType,
-  WPK_FORK_CORE_FRAME_IMPORT_NAMES,
-} from "./constants";
+import type { WasmFunctionImportType } from "./constants";
 import {
   FORK_UNWIND_TAG_IMPORT_MODULE,
   FORK_UNWIND_TAG_IMPORT_NAME,
@@ -55,7 +39,7 @@ import {
   libraryFacts, libraryImageOf, ownedModuleBytes, registerLibraryImageReflection, releaseLibraryFacts,
 } from "./library-image";
 import {
-  registerLibraryReflection, withoutStart,
+  libraryRefusal, registerLibraryReflection, withoutStart,
   type DylinkMetadata, type LibraryBinding, type LibraryFacts,
 } from "./library-facts";
 import {
@@ -193,135 +177,6 @@ const SIDE_MODULE_FORK_EXPORT_SET: ReadonlySet<string> =
 function isForkRuntimeExport(name: string): boolean {
   return SIDE_MODULE_FORK_EXPORT_SET.has(name)
     || name === WPK_FORK_EXPORT_MODULE_TABLE_BASELINE;
-}
-
-export const FORK_CAPABILITIES_SECTION = WPK_FORK_CAPABILITIES_SECTION;
-export const FORK_CAPABILITIES_VERSION = WPK_FORK_CAPABILITIES_VERSION;
-export const FORK_CAP_SIDE_ENTRY = WPK_FORK_CAP_SIDE_ENTRY;
-export const FORK_CAP_DYLINK_MAIN = WPK_FORK_CAP_DYLINK_MAIN;
-export const FORK_CAP_ACTIVATION_STATE_SAFE = WPK_FORK_CAP_ACTIVATION_STATE_SAFE;
-export const FORK_CAPABILITIES_REQUIRED_ABI = 17;
-
-export interface ForkInstrumentCapabilityClaim {
-  /** False for an ABI-16 artifact built before role markers were introduced. */
-  present: boolean;
-  flags: number;
-}
-
-/** Read and validate the explicit call-graph claims emitted by the tool. */
-export function readForkInstrumentCapabilityClaim(
-  module: WebAssembly.Module,
-): ForkInstrumentCapabilityClaim {
-  const sections = WebAssembly.Module.customSections(module, FORK_CAPABILITIES_SECTION);
-  if (sections.length === 0) return { present: false, flags: 0 };
-  if (sections.length !== 1) {
-    throw new Error(`duplicate ${FORK_CAPABILITIES_SECTION} custom sections`);
-  }
-  const data = new Uint8Array(sections[0]!);
-  if (data.length !== 2) {
-    throw new Error(`malformed ${FORK_CAPABILITIES_SECTION} custom section`);
-  }
-  if (data[0] !== FORK_CAPABILITIES_VERSION) {
-    throw new Error(
-      `unsupported fork-instrument capability version ${data[0]}; ` +
-        `expected ${FORK_CAPABILITIES_VERSION}`,
-    );
-  }
-  const declaresForkResume = wasmModuleImports(module).some((entry) => entry.module === FORK_RESUME_MODULE);
-  if ((data[1]! & ~acceptedForkCapabilities(declaresForkResume)) !== 0) {
-    throw new Error(`unknown fork-instrument capability flags 0x${data[1]!.toString(16)}`);
-  }
-  const declaration = forkResumeDeclarationFailure(data[1]!, declaresForkResume);
-  if (declaration !== null) throw new Error(declaration);
-  return { present: true, flags: data[1]! };
-}
-
-/** Return just the validated flags for callers that do not need presence. */
-export function readForkInstrumentCapabilities(module: WebAssembly.Module): number {
-  return readForkInstrumentCapabilityClaim(module).flags;
-}
-
-/**
- * Whether the artifact resumes saved frames through generated code rather
- * than in-body replay (`wasm-fork-instrument --resume on-demand`).
- */
-export function forkResumesOnDemand(module: WebAssembly.Module): boolean {
-  return (readForkInstrumentCapabilities(module) & WPK_FORK_CAP_ON_DEMAND_RESUME) !== 0;
-}
-
-/**
- * Decide whether an artifact may serve one fork-instrument role.
- *
- * ABI 16 predates role markers, so an absent section falls back to the legacy
- * five-export contract. ABI 17 makes the role claim mandatory. A marker that
- * is present is always authoritative, including during ABI 16 migration.
- */
-export function forkInstrumentRoleAvailable(
-  claim: ForkInstrumentCapabilityClaim,
-  roleFlag: number,
-  abiVersion: number = ABI_VERSION,
-): boolean {
-  if (claim.present) return (claim.flags & roleFlag) !== 0;
-  return abiVersion < FORK_CAPABILITIES_REQUIRED_ABI;
-}
-
-/**
- * Which side-module activation owner a main program needs, if any.
- *
- * `forking`: the program has the dylink fork role, so a side module may
- * fork. `non-forking`: the program is fork-instrumented but imports no fork
- * entry. wasm-fork-instrument then emitted only its table barriers and
- * module state (docs/fork-instrumentation.md, "Fork sinks and compiler
- * facts"), for a program that can dlopen. It still owns activations, so
- * fork-instrumented side modules can load; nothing in the process can
- * fork, so their instrumentation stays inert and a side module that
- * imports `env.fork` is refused.
- *
- * TypeScript policy exception (maintainer-approved, 2026-12-04): side-module
- * fork admission is decided in this host-side loader. Moving this one rule
- * to Rust needs a new kernel export while the rest of admission stays here.
- * Remove this exception when side-module admission moves to Rust.
- */
-export function dylinkActivationOwnerRole(
-  module: WebAssembly.Module,
-  claim: ForkInstrumentCapabilityClaim,
-  hasForkInstrumentation: boolean,
-): "forking" | "non-forking" | undefined {
-  if (forkInstrumentRoleAvailable(claim, FORK_CAP_DYLINK_MAIN)) return "forking";
-  if (!hasForkInstrumentation) return undefined;
-  // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] Every
-  // fork-instrumented program imports an anyref table that affected
-  // JavaScriptCore builds cannot reflect; answer from the registered bytes.
-  const importsForkEntry = wasmModuleImports(module).some((imp) =>
-    imp.module === "kernel" && imp.name === "kernel_fork" && imp.kind === "function"
-  );
-  return importsForkEntry ? undefined : "non-forking";
-}
-
-/**
- * Whether the hosts refuse every module mapping in this main program.
- *
- * Each pthread Worker has its own function table. In a program that can
- * start threads, wasm-fork-instrument's table barriers bring a Worker's
- * table up to date before it calls through a pointer into a module another
- * thread mapped (docs/fork-instrumentation.md, "Fork sinks and compiler
- * facts"). Without them that call reaches an empty slot, so the hosts refuse
- * the mapping instead, with EOPNOTSUPP so that libc's dlerror() names the
- * cause. A program that cannot start threads has one table.
- *
- * Covered by the TypeScript policy exception documented on
- * `dylinkActivationOwnerRole`.
- */
-export function dylinkRefusesMapping(
-  module: WebAssembly.Module,
-  hasForkInstrumentation: boolean,
-): boolean {
-  if (hasForkInstrumentation) return false;
-  // [RUNTIME-WORKAROUND: JSC-MODULE-REFLECTION-GC-TABLES] Read the
-  // registered imports, as dylinkActivationOwnerRole does.
-  return wasmModuleImports(module).some((imp) =>
-    imp.module === "kernel" && imp.name === "kernel_clone" && imp.kind === "function"
-  );
 }
 
 /** Align a value up to the given alignment (must be power of 2). */
@@ -556,6 +411,8 @@ export interface DylinkForkActivationRequest {
   readonly displayName: string;
   readonly module: WebAssembly.Module;
   readonly moduleBytes: Uint8Array;
+  /** Generated code resumes the frames that a fork saves of it. */
+  readonly resumesOnDemand: boolean;
   /** Exact coordinate of a replica restored from the process archive. */
   readonly replayActivationId?: number;
   /** Process-unique coordinate selected by the guest for a new mapping. */
@@ -615,12 +472,12 @@ export interface PreparedDylinkForkActivation {
 
 export interface DylinkForkActivationOwner {
   /**
-   * False for a main program without the fork entry (see
-   * `dylinkActivationOwnerRole`): side modules may be fork-instrumented,
-   * and `env.fork` is the program's `LOADER_FORK_STAND_IN`, which fails
-   * with `ENOSYS`. A program linked before it existed refuses the module.
+   * What the program does with the fork instrumentation of a library
+   * (`crates/wasm-artifact/src/loading.rs`), and not `none`. In a `nonForking`
+   * program, `env.fork` is the program's `LOADER_FORK_STAND_IN`, which fails
+   * with `ENOSYS`.
    */
-  readonly processForks: boolean;
+  readonly role: LibraryRole;
   /**
    * Whether the main program suspends guest-local continuations
    * (`suspendsContinuations`), so a side module's functions can be on the
@@ -918,11 +775,11 @@ export interface LoadSharedLibraryOptions {
     requester?: string,
   ) => Uint8Array | null;
   /**
-   * The main program's fork contract with side modules (see
-   * fork-side-module-contract.ts). Checked for every side module this linker
-   * loads, including dependencies, before any of its code can run.
+   * The main program's contract with its libraries
+   * (`crates/wasm-artifact/src/loading.rs`). Checked for each library this
+   * linker loads, dependencies too, before any of its code can run.
    */
-  forkSideModuleContract?: ForkSideModuleContract;
+  libraryContract?: LibraryContract | null;
 }
 
 /**
@@ -1409,11 +1266,14 @@ function* instantiateSharedLibrarySteps(
   if (borrowsStart) registerLibraryReflection(module, facts);
   const moduleImports = wasmModuleImports(module);
   const guestBindings = options.guestModuleBindings?.(name, facts.bindings, replay !== undefined, metadata.weakImports);
-  checkSideModuleForkContract(
-    name,
-    moduleImports,
-    options.forkSideModuleContract,
-  );
+  const { libraryContract: contract, forkActivationOwner: owner } = options;
+  if (contract?.all) throw new Error(`${name}: ${contract.all}`);
+  const refused = contract && moduleImports.find((entry) =>
+    ((entry.module === "env" && entry.kind === "function") || entry.module === "GOT.func")
+      && contract.names.includes(entry.name));
+  if (refused) {
+    throw new Error(`${name}: refused by the main program's fork contract: it imports ${refused.name}, ${contract.because}`);
+  }
   const moduleExports = wasmModuleExports(module);
   const moduleExportKinds = new Map(
     moduleExports.map((moduleExport) => [
@@ -1421,7 +1281,7 @@ function* instantiateSharedLibrarySteps(
       moduleExport.kind,
     ]),
   );
-  const { functionImports, definedFunctionExports } = facts;
+  const { functionImports, definedFunctionExports, instrumented } = facts;
   const functionImportsByName = new Map<string, WasmFunctionImportType[]>();
   const supportedExtensions = new Set([
     ...Object.keys(options.programExtensionImports ?? {}),
@@ -1460,32 +1320,9 @@ function* instantiateSharedLibrarySteps(
     functionImportsByName.set(key, entries);
   }
   const functionImportReads = new Map<string, number>();
-  // In a program without fork, the library's fork is a function of libc that
-  // fails with ENOSYS. The coordinator has no part in it.
-  const processLacksFork = options.forkActivationOwner?.processForks === false;
-  const forkStandIn = processLacksFork ? options.globalSymbols.get(LOADER_FORK_STAND_IN) : undefined;
-  const importsFork = forkStandIn === undefined && moduleImports.some((imp) =>
-    imp.module === "env" && imp.name === "fork" && imp.kind === "function"
-  );
-  // Only the linked-frame core is all-or-nothing: wasm-opt may remove the
-  // other fork runtime imports when the module never calls them.
-  const requiredForkFunctionImportNames = WPK_FORK_CORE_FRAME_IMPORT_NAMES;
-  const requiredForkFunctionImportCount =
-    requiredForkFunctionImportNames.filter((importName) =>
-      moduleImports.some((imp) =>
-        imp.module === "env" && imp.name === importName && imp.kind === "function"
-      )
-    ).length;
-  const presentForkExports = SIDE_MODULE_FORK_EXPORTS.filter((exportName) =>
-    moduleExports.some((exp) => exp.kind === "function" && exp.name === exportName)
-  );
-  const hasCompleteForkInstrumentation =
-    presentForkExports.length === SIDE_MODULE_FORK_EXPORTS.length;
-  const forkCapabilityClaim = readForkInstrumentCapabilityClaim(module);
-  const sideEntryAvailable = forkInstrumentRoleAvailable(
-    forkCapabilityClaim,
-    FORK_CAP_SIDE_ENTRY,
-  );
+  // The coordinator has no part in a fork that only fails.
+  const forkStandIn = owner?.role === LIBRARY_ROLES.nonForking
+    ? options.globalSymbols.get(LOADER_FORK_STAND_IN) : undefined;
   // wasm-ld can make an interposable C++ definition both an env import and a
   // module export. The main process still wins when it supplies the symbol;
   // otherwise route only this genuine self-definition back to the module.
@@ -1521,106 +1358,13 @@ function* instantiateSharedLibrarySteps(
       && (imp.kind as string) === "tag"
   );
 
-  if (presentForkExports.length > 0 && !hasCompleteForkInstrumentation) {
-    const missing = SIDE_MODULE_FORK_EXPORTS.filter((exportName) =>
-      !moduleExports.some((exp) => exp.kind === "function" && exp.name === exportName)
-    );
-    throw new Error(
-      `${name}: incomplete wasm-fork-instrument exports; missing ${missing.join(", ")}`,
-    );
-  }
-  if (importsFork && processLacksFork) {
-    throw new Error(
-      `${name}: this program cannot fork, so it cannot load a library that `
-        + "imports env.fork; link the program with -ldl to support such libraries",
-    );
-  }
-  if (options.forkActivationOwner?.processForks && !hasCompleteForkInstrumentation) {
-    throw new Error(
-      `${name}: fork-capable process requires complete ABI 43 side-boundary `
-      + "instrumentation; rebuild the side module with wasm-fork-instrument",
-    );
-  }
-  // WHY refused here and not when one suspends: an uninstrumented function
-  // has no handler for the unwind, so it would vanish from the continuation's
-  // stack unseen and the program would go on with a wrong result.
-  if (options.forkActivationOwner?.suspendsContinuations && !hasCompleteForkInstrumentation) {
-    throw new Error(
-      `${name}: this program uses fibers (guest-local continuations), so it can `
-      + "only load libraries prepared with wasm-fork-instrument; rebuild the library with it",
-    );
-  }
-  if (
-    hasCompleteForkInstrumentation &&
-    (
-      !forkCapabilityClaim.present ||
-      (forkCapabilityClaim.flags & FORK_CAP_ACTIVATION_STATE_SAFE) === 0
-    )
-  ) {
-    throw new Error(
-      `${name}: wasm-fork-instrument artifact lacks the ABI 43 ` +
-      "activation-state-safe capability; rebuild the side module",
-    );
-  }
-  if (hasCompleteForkInstrumentation) {
-    const { declaredAbi, forkContractFailures: contractFailures } = facts;
-    if (declaredAbi === null) {
-      throw new Error(
-        `${name}: ABI 43 fork-instrumented side module is missing __abi_version; ` +
-          "the activation-state capability epoch cannot be verified",
-      );
-    }
-    if (declaredAbi !== ABI_VERSION) {
-      throw new Error(
-        `${name}: fork-instrumented side module declares ABI ${declaredAbi}, ` +
-          `but the host requires ABI ${ABI_VERSION}`,
-      );
-    }
-    if (contractFailures.length > 0) {
-      throw new Error(
-        `${name}: invalid ABI 43 fork reconstruction contract: ` +
-          contractFailures.join("; "),
-      );
-    }
-  }
-  if (importsFork && !hasCompleteForkInstrumentation) {
-    throw new Error(
-      `${name}: env.fork requires complete side-module instrumentation; ` +
-        "rebuild with wasm-fork-instrument --entry env.fork",
-    );
-  }
-  if (importsFork && !sideEntryAvailable) {
-    throw new Error(
-      `${name}: env.fork requires the versioned side-entry capability; ` +
-      "rebuild with the current wasm-fork-instrument --entry env.fork",
-    );
-  }
-  if (
-    options.forkActivationOwner?.processForks
-    && hasCompleteForkInstrumentation
-    && !sideEntryAvailable
-  ) {
-    throw new Error(
-      `${name}: fork-capable process requires the versioned side-entry `
-      + "boundary capability; rebuild the side module",
-    );
-  }
-  if (
-    requiredForkFunctionImportCount !== 0
-    && requiredForkFunctionImportCount !== requiredForkFunctionImportNames.length
-  ) {
-    throw new Error(`${name}: incomplete linked fork instrumentation imports; rebuild the module`);
-  }
-  // An env.fork import alone does not require the frame imports: a module
-  // whose code never calls fork itself (it may only re-export the import)
-  // has no frames to save, and wasm-opt removes the unused frame imports.
-  // Code that does call fork is instrumented and keeps them. Instrumentation
-  // itself is proven by the exports checked above.
-  if (hasCompleteForkInstrumentation && !options.forkActivationOwner) {
+  const refusal = libraryRefusal(facts, owner?.role ?? LIBRARY_ROLES.none, owner?.suspendsContinuations === true);
+  if (refusal) throw new Error(`${name}: ${refusal}`);
+  if (instrumented && !options.forkActivationOwner) {
     throw new Error(forkActivationUnavailableMessage(name, options));
   }
   if (
-    hasCompleteForkInstrumentation
+    instrumented
     && replay !== undefined
     && replay.activationId === undefined
   ) {
@@ -1632,7 +1376,7 @@ function* instantiateSharedLibrarySteps(
         replay.activationId,
         `${name}: archived activation id`,
       );
-  if (!hasCompleteForkInstrumentation && replay?.activationId !== undefined) {
+  if (!instrumented && replay?.activationId !== undefined) {
     throw new Error(
       `${name}: fork replay supplied an activation id for an uninstrumented module`,
     );
@@ -1682,12 +1426,13 @@ function* instantiateSharedLibrarySteps(
   };
 
   try {
-    if (hasCompleteForkInstrumentation) {
+    if (instrumented) {
       preparedActivation = options.forkActivationOwner!.prepare({
         name,
         displayName: options.guestModulePath?.(name) ?? name,
         module,
         moduleBytes: wasmBytes,
+        resumesOnDemand: facts.resumesOnDemand,
         replayActivationId,
         guestActivationId: replay ? undefined : options.guestModuleGeneration?.(name),
       });
@@ -2118,7 +1863,7 @@ function* instantiateSharedLibrarySteps(
                 && Object.hasOwn(preparedActivation.env, prop)
               ) {
                 value = preparedActivation.env[prop];
-              } else if (hasCompleteForkInstrumentation) {
+              } else if (instrumented) {
                 // WHY: an ABI 43 linked continuation has one process-level
                 // activation owner. Letting this tag fall back independently
                 // could bind unwind exceptions to a different realm than the
@@ -2144,7 +1889,7 @@ function* instantiateSharedLibrarySteps(
               ) {
                 value = preparedActivation.env[prop];
               } else if (
-                hasCompleteForkInstrumentation
+                instrumented
                 && (prop === "fork" || prop.startsWith("__wpk_fork_"))
               ) {
                 // WHY: falling through to a process symbol would split
@@ -2191,7 +1936,7 @@ function* instantiateSharedLibrarySteps(
             && Object.hasOwn(preparedActivation.env, prop)
           ) return true;
           if (
-            hasCompleteForkInstrumentation
+            instrumented
             && (prop === "fork" || prop.startsWith("__wpk_fork_"))
           ) return false;
           if ((LOADER_PROGRAM_EXPORTS as readonly string[]).includes(prop)) return options.globalSymbols.has(prop);

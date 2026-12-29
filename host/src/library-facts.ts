@@ -19,7 +19,7 @@ import type {
 } from "./constants";
 import { LOADER_BIND_WEAK } from "./generated/program-extensions";
 import type { LoaderVersion } from "./program-extensions";
-import { KINDS, shapeFacts, type EncodedProgramFacts, type LibraryRead } from "./program-facts";
+import { KINDS, shapeFacts, type EncodedProgramFacts, type LibraryRead, type LibraryRole } from "./program-facts";
 import { registerDecodedWasmModuleReflection } from "./wasm-module-reflection";
 import type { LibraryReadMessage } from "./worker-protocol";
 
@@ -76,12 +76,15 @@ export interface LibraryFacts {
   /** Exports of functions that the library defines and does not pass on. */
   readonly definedFunctionExports: ReadonlySet<string>;
   readonly bindings: readonly LibraryBinding[];
-  readonly declaredAbi: number | null;
   /** Translated for a memory group. */
   readonly grouped: boolean;
   /** What is wrong with its extension imports for a host that has them all. */
   readonly extensionFailures: readonly string[];
-  readonly forkContractFailures: readonly string[];
+  /** It has the whole fork runtime. */
+  readonly instrumented: boolean;
+  readonly resumesOnDemand: boolean;
+  /** Why it cannot be loaded, for each kind of program (`libraryRefusal`). */
+  readonly refusals: readonly (string | null)[];
   /** The first data segment that the engine would copy by itself. */
   readonly activeSegment: number | null;
   readonly start: LibraryStart | null;
@@ -100,7 +103,7 @@ interface EncodedLibraryFacts {
   readonly bindings: readonly (readonly [importOrdinal: number, kind: number])[];
   readonly exports: readonly (readonly [name: string, kind: number, own: 0 | 1])[];
   readonly extensionFailures: readonly string[];
-  readonly forkFailures: readonly string[];
+  readonly refusals: readonly (string | null)[];
   readonly activeSegment: number | null;
   readonly start: LibraryStart | null;
 }
@@ -110,10 +113,10 @@ interface EncodedLibraryFacts {
 export function decodeLibraryFacts(text: Uint8Array): LibraryFacts {
   const encoded = JSON.parse(new TextDecoder().decode(text)) as EncodedLibraryFacts | { error: string };
   if ("error" in encoded) throw new Error(encoded.error);
-  const { ptrWidth, abi, grouped, imports, functionImports } = shapeFacts(encoded.program);
+  const { ptrWidth, grouped, imports, functionImports, canFork, resumesOnDemand } = shapeFacts(encoded.program);
   return {
-    ptrWidth, grouped, imports, functionImports,
-    declaredAbi: abi,
+    ptrWidth, grouped, imports, functionImports, resumesOnDemand,
+    instrumented: canFork,
     metadata: {
       memorySize: encoded.memorySize, memoryAlign: encoded.memoryAlign,
       tableSize: encoded.tableSize, tableAlign: encoded.tableAlign,
@@ -128,7 +131,7 @@ export function decodeLibraryFacts(text: Uint8Array): LibraryFacts {
       return { module, name, kind: kind & ~LOADER_BIND_WEAK };
     }),
     extensionFailures: encoded.extensionFailures,
-    forkContractFailures: encoded.forkFailures,
+    refusals: encoded.refusals,
     activeSegment: encoded.activeSegment,
     start: encoded.start,
   };
@@ -147,6 +150,12 @@ export function decodeLibraryFacts(text: Uint8Array): LibraryFacts {
 export function registerLibraryReflection(module: WebAssembly.Module, facts: LibraryFacts): void {
   registerDecodedWasmModuleReflection(module, () => facts);
 }
+
+/** Why a program with this role cannot load the library, by the reader's
+ * answer (`crates/wasm-artifact/src/loading.rs`). */
+export const libraryRefusal = (
+  { refusals }: LibraryFacts, role: LibraryRole, suspendsContinuations: boolean,
+): string | null => refusals[role + (suspendsContinuations ? 4 : 0)]!;
 
 /** The library without its start section. Its start function is the export
  * `start.deferred`. */

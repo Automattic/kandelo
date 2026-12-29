@@ -3154,8 +3154,8 @@ It also rewrites historical loader imports and records the fork metadata.
 The package installer's `auto` policy therefore instruments every
 executable that imports the module mapper, with or without the fork
 entry. The hosts refuse every mapping in an uninstrumented program that
-imports `kernel.kernel_clone` (`dylinkRefusesMapping` in
-`host/src/dylink.ts`): a thread there would call an empty table slot.
+imports `kernel.kernel_clone` (`refuses_libraries` in
+`crates/wasm-artifact/src/loading.rs`): a thread there would call an empty table slot.
 The mapper answers with `EOPNOTSUPP`, and `dlerror()` reports that the
 threaded program lacks table barriers.
 
@@ -3169,7 +3169,7 @@ linker also keeps `pthread_create` for plugins that start threads. Compilers tha
 `posix_spawn` and can load plugins, such as clang and rustc, land here:
 LLVM's CMake links with `-ldl`, so the clang recipe passes the negation. The hosts infer this role from the main program itself: it is
 fork-instrumented and imports no `kernel.kernel_fork`
-(`dylinkActivationOwnerRole` in `host/src/dylink.ts`). They then own side
+(`role` in `crates/wasm-artifact/src/loading.rs`). They then own side
 activations without fork, so fork-instrumented side modules load with
 inert instrumentation and uninstrumented ones load as before.
 
@@ -3196,7 +3196,7 @@ chosen with `--side-modules`:
   `kandelo.wpk_fork.dlopen_contract` custom section: the exported
   fork-returning functions, and whether any fork-returning function is in
   the indirect-call table (`address-taken`). At `dlopen` both hosts read the
-  section (`host/src/fork-side-module-contract.ts`) and refuse, with a
+  section (`crates/wasm-artifact/src/loading.rs`) and refuse, with a
   `dlerror()` message naming the import, a side module that imports a
   fork-returning function, or any side module at all when a fork-returning
   function's address is taken (a side module could then reach it through a

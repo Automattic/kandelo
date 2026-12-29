@@ -5550,3 +5550,13 @@ loads them with 19 new functions of the fork core, from
 a time to make them again. The host no longer encodes them.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 169
+
+The answers of the reader of Wasm files changed (`wasm_posix_shared::wasm_reader`,
+version 4). A program's facts say which rules hold for the libraries that it loads,
+and a library's facts say why each kind of program refuses it. The rules are in
+`crates/wasm-artifact/src/loading.rs`; the JavaScript dynamic linker had them before.
+The facts of a program also have its fork boundaries.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

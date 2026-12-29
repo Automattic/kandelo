@@ -106,7 +106,7 @@ pub enum SideModules {
     /// Analyze as if no side-module code returns through a fork child into
     /// main-program frames, and record that contract in
     /// `kandelo.wpk_fork.dlopen_contract` so the host refuses side modules
-    /// that could break it (host/src/fork-side-module-contract.ts).
+    /// that could break it (crates/wasm-artifact/src/loading.rs).
     #[default]
     TracedEntries,
     /// Instrument for every side-module entry: any side module may fork along
@@ -123,9 +123,8 @@ impl SideModules {
     }
 }
 
-/// Custom section recording the dlopen contract (format in
-/// host/src/fork-side-module-contract.ts).
-pub const DLOPEN_CONTRACT_SECTION: &str = "kandelo.wpk_fork.dlopen_contract";
+/// Custom section recording the dlopen contract.
+pub const DLOPEN_CONTRACT_SECTION: &str = wasm_artifact::loading::CONTRACT_SECTION;
 
 impl Default for Options {
     fn default() -> Self {

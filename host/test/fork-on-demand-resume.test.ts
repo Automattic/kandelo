@@ -17,7 +17,7 @@
  */
 import { readFileSync } from "node:fs";
 import { describe, expect, it, vi } from "vitest";
-import { forkResumesOnDemand } from "../src/dylink";
+import { readProgramFacts } from "./support/wasm-reader";
 import { WPK_FORK_BOUNDARIES_SECTION } from "../src/generated/abi";
 import { runCentralizedProgram } from "./centralized-test-helper";
 import { compileSdkFixture } from "./support/compile-sdk-fixture";
@@ -162,7 +162,7 @@ describe.each(runs)("$mode fork resume ($arch)", ({ mode, args, arch, cases }) =
     try {
       const bytes = readFileSync(fixture.programPath);
       const module = new WebAssembly.Module(bytes);
-      expect(forkResumesOnDemand(module)).toBe(mode === "on-demand");
+      expect(readProgramFacts(bytes).resumesOnDemand).toBe(mode === "on-demand");
       if (sinks) {
         expect(WebAssembly.Module.customSections(module, WPK_FORK_BOUNDARIES_SECTION)).toHaveLength(1);
       }

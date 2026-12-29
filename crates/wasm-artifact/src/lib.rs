@@ -39,6 +39,7 @@ pub mod host_facts;
 pub mod host_imports;
 pub mod launch_facts;
 pub mod library;
+pub mod loading;
 pub mod original_program;
 pub mod policy;
 pub mod policy_surface;

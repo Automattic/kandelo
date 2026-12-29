@@ -21,7 +21,7 @@ import { describe, it, expect } from "vitest";
 import { readFileSync, readdirSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { extractAbiVersion } from "../src/constants";
+import { artifactPolicyFailures } from "./support/artifact-policy";
 import { tryResolveBinary, findRepoRoot } from "../src/binary-resolver";
 import { runCentralizedProgram } from "./centralized-test-helper";
 
@@ -56,25 +56,15 @@ function locate(local: string, cacheName: string): string | null {
 const dashBinary = locate("programs/dash.wasm", "dash.wasm");
 const mariadbdBinary = locate("programs/mariadb/mariadbd.wasm", "mariadbd.wasm");
 
-function abiOf(path: string | null): number | null {
-  if (!path) return null;
-  const buf = readFileSync(path);
-  return extractAbiVersion(buf.buffer.slice(buf.byteOffset, buf.byteOffset + buf.byteLength));
-}
-
-const dashAbi = abiOf(dashBinary);
-const mariadbdAbi = abiOf(mariadbdBinary);
-
-const compatible =
-  !!dashBinary && !!mariadbdBinary &&
-  dashAbi === ABI_VERSION_EXPECTED && mariadbdAbi === ABI_VERSION_EXPECTED;
+const current = (path: string | null): boolean =>
+  path !== null && artifactPolicyFailures(readFileSync(path), { expectedAbi: ABI_VERSION_EXPECTED }).length === 0;
+const compatible = current(dashBinary) && current(mariadbdBinary);
 
 if (!compatible) {
   // eslint-disable-next-line no-console
   console.warn(
-    `[exec-brk-base] skipping: dash=${dashBinary ? `abi=${dashAbi}` : "missing"} ` +
-      `mariadbd=${mariadbdBinary ? `abi=${mariadbdAbi}` : "missing"} ` +
-      `kernel-abi=${ABI_VERSION_EXPECTED}`,
+    `[exec-brk-base] skipping: needs dash (${dashBinary ?? "missing"}) and mariadbd ` +
+      `(${mariadbdBinary ?? "missing"}) of ABI ${ABI_VERSION_EXPECTED}`,
   );
 }
 

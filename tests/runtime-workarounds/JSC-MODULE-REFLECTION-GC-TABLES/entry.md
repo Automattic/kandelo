@@ -64,12 +64,12 @@ Tagged sites:
   the kernel worker compiles.
 - `host/src/worker-main.ts`: the process worker registers the program
   module, each archived `dlopen` activation and each thread's module.
-- `host/src/dylink.ts`: side modules register their compiled bytes, and
-  `dylinkActivationOwnerRole` and `dylinkRefusesMapping` read a program's
-  imports through the registry. Those two checks were added in #1884
-  with direct `WebAssembly.Module.imports()` calls. On
-  an affected Safari, every fork-instrumented program then failed to start
-  with this TypeError, which is how the 2026-12-17 user report arose.
+- `host/src/dylink.ts`: side modules register their descriptors. Two checks of
+  a program's imports there were added in #1884 with direct
+  `WebAssembly.Module.imports()` calls. On an affected Safari, every
+  fork-instrumented program then failed to start with this TypeError, which
+  is how the 2026-12-17 user report arose. Rust makes these checks now
+  (`crates/wasm-artifact/src/loading.rs`).
 - `host/src/fork-module-state.ts`: reads fork imports through the registry.
 
 Cost: a small descriptor array per live module. The reader is run in any case.

@@ -431,3 +431,25 @@ fn a_malformed_module_is_reported_not_panicked_on() {
     assert_eq!(failures.len(), 1);
     assert!(failures[0].starts_with(wasm_artifact::fork_contract::CANNOT_VALIDATE_PREFIX));
 }
+
+/// The two rules for loading a whole and current library
+/// (`tests/loading.rs` has the others).
+#[test]
+fn a_library_that_a_forking_program_enters_must_allow_that() {
+    use wasm_artifact::loading::refusals;
+    let answers = |flags: u8, forks: bool| {
+        let mut fixture = Fixture::new(4);
+        fixture.capability = Some(vec![abi::WPK_FORK_CAPABILITIES_VERSION, abi::WPK_FORK_CAP_REQUIRED_FLAGS | flags]);
+        let fork = if forks { r#"(module (import "env" "fork" (func (result i32)))"# } else { "(module" };
+        let bytes = wat::parse_str(fixture.wat().replacen("(module", fork, 1)).unwrap();
+        let facts = wasm_artifact::read_artifact_facts(&bytes).unwrap();
+        refusals(&facts, Some(wasm_posix_program_abi::ABI_VERSION as i32)).map(Option::unwrap_or_default)
+    };
+    const BOUNDARY: &str = "fork-capable process requires the versioned side-entry boundary capability; rebuild the side module";
+    const ENTRY: &str = "env.fork requires the versioned side-entry capability; rebuild with the current wasm-fork-instrument --entry env.fork";
+    const NO_FORK: &str = "this program cannot fork, so it cannot load a library that imports env.fork; link the program with -ldl to support such libraries";
+    assert_eq!(answers(0, false), ["", "", BOUNDARY, "", "", "", BOUNDARY, ""]);
+    assert_eq!(answers(0, true), [ENTRY, "", ENTRY, NO_FORK, ENTRY, "", ENTRY, NO_FORK]);
+    assert_eq!(answers(abi::WPK_FORK_CAP_SIDE_ENTRY, false), [""; 8]);
+    assert_eq!(answers(abi::WPK_FORK_CAP_SIDE_ENTRY, true), ["", "", "", NO_FORK, "", "", "", NO_FORK]);
+}

@@ -11,7 +11,6 @@ import {
 } from "node:fs";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
-import { extractAbiVersion } from "../src/constants";
 import { ABI_VERSION } from "../src/generated/abi";
 
 const FIXTURE_INPUT_SECTION = "kandelo.test_fixture.inputs";
@@ -157,6 +156,7 @@ export function captureProgramFixtureBuildContract(
   const hash = createHash("sha256");
   // Bump this schema if the framing or record semantics change.
   updateFramed(hash, FIXTURE_FINGERPRINT_SCHEMA);
+  updateFramed(hash, `program ABI ${ABI_VERSION}`);
   updateFramed(hash, identity);
   for (const record of Array.from(records.values()).sort((left, right) =>
     left.name.localeCompare(right.name) || left.kind.localeCompare(right.kind)
@@ -169,19 +169,6 @@ export function captureProgramFixtureBuildContract(
     repoRoot: resolvedRepoRoot,
     inputFingerprint: hash.digest("hex"),
   };
-}
-
-function fixtureAbiVersion(path: string): number | null {
-  try {
-    const bytes = readFileSync(path);
-    const exact = bytes.buffer.slice(
-      bytes.byteOffset,
-      bytes.byteOffset + bytes.byteLength,
-    ) as ArrayBuffer;
-    return extractAbiVersion(exact);
-  } catch {
-    return null;
-  }
 }
 
 function readUleb(
@@ -295,7 +282,6 @@ export function programFixtureNeedsRebuild(
   contract: ProgramFixtureBuildContract,
 ): boolean {
   if (!existsSync(outputPath)) return true;
-  if (fixtureAbiVersion(outputPath) !== ABI_VERSION) return true;
   return fixtureInputFingerprint(outputPath)
     !== expectedFixtureFingerprint(sourcePath, contract);
 }

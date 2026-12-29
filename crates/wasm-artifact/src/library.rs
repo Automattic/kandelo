@@ -62,7 +62,7 @@ pub struct Library {
     /// `{"program":{…},"memorySize":0,"memoryAlign":0,"tableSize":0,
     /// "tableAlign":0,"needed":[…],"runPath":[…],"tlsExports":[…],"weakImports":[…],
     /// "bindings":[[index into imports,kind],…],"exports":[[name,kind,own],…],
-    /// "extensionFailures":[…],"forkFailures":[…],"activeSegment":null,
+    /// "extensionFailures":[…],"refusals":[text or null,…],"activeSegment":null,
     /// "start":null}`.
     ///
     /// `program` is what [`host_facts`] says of a program, without a verdict.
@@ -127,7 +127,8 @@ pub fn read(source: &(impl Source + ?Sized), loader: u8) -> Result<Library, Fact
 
     let mut out = String::from("{\"program\":");
     let grouped = crate::read_custom_section(module, memory_group_v3::SECTION).is_some();
-    out.push_str(&host_facts::library(&facts, crate::read_abi_version(module), grouped));
+    let abi = crate::read_abi_version(module);
+    out.push_str(&host_facts::library(&facts, abi, grouped));
     let _ = write!(out, ",\"memorySize\":{},\"memoryAlign\":{},\"tableSize\":{},\"tableAlign\":{},\"needed\":",
         dylink.memory_size, dylink.memory_align, dylink.table_size, dylink.table_align);
     list(&mut out, &dylink.needed, |out, name| text(out, name));
@@ -152,13 +153,11 @@ pub fn read(source: &(impl Source + ?Sized), loader: u8) -> Result<Library, Fact
         .chain([memory_group_v3::MODULE, memory_group_growth_v1::MODULE]).collect();
     out.push_str(",\"extensionFailures\":");
     list(&mut out, &program_extensions::describe_failures(&facts, &every), |out, failure| text(out, failure));
-    let fork_failures = if host_facts::has_fork_runtime(&facts) {
-        crate::fork_contract::describe_facts_fork_contract_failures(&facts)
-    } else {
-        Vec::new()
-    };
-    out.push_str(",\"forkFailures\":");
-    list(&mut out, &fork_failures, |out, failure| text(out, failure));
+    out.push_str(",\"refusals\":");
+    list(&mut out, &crate::loading::refusals(&facts, abi), |out, refusal| match refusal {
+        Some(refusal) => text(out, refusal),
+        None => out.push_str("null"),
+    });
     match active_segment {
         Some(index) => { let _ = write!(out, ",\"activeSegment\":{index},\"start\":"); }
         None => out.push_str(",\"activeSegment\":null,\"start\":"),

@@ -99,10 +99,9 @@ pub fn describe_facts_fork_contract_failures(facts: &ArtifactFacts) -> Vec<Strin
              reinstrument it with the staged loader lowering",
         ));
     }
-    failures.extend(capability_failures(
-        &facts.fork_capabilities,
-        declares_fork_resume(facts),
-    ));
+    failures.extend(capability_failure(facts));
+    failures.extend(crate::loading::boundaries(facts).err());
+    failures.extend(crate::loading::contract(facts).err());
     failures.extend(exception_codec_failures(&facts.exception_codec_descriptors));
     failures.extend(imported_globals_failures(facts));
     failures.extend(imported_tables_failures(facts));
@@ -483,52 +482,65 @@ fn declares_fork_resume(facts: &ArtifactFacts) -> bool {
         .any(|import| import.module == fork_resume::MODULE)
 }
 
+/// What is wrong with a module's claim of fork capabilities.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum WrongClaim {
+    Sections(usize),
+    Bytes(usize),
+    Version(u8),
+    UnknownFlags(u8),
+    /// It declares on-demand resume and does not claim it.
+    NoOnDemandResume,
+}
+
+/// The fork capability flags that the module claims, or `None` without the
+/// section.
+///
 /// WHY on-demand resume is outside `WPK_FORK_CAP_KNOWN_MASK`: that mask is
 /// part of the program digest. The bit is a property of the extension, so a
 /// program claims it only beside the declaration.
-fn capability_failures(sections: &[Vec<u8>], declares_fork_resume: bool) -> Vec<String> {
-    let section = abi::WPK_FORK_CAPABILITIES_SECTION;
-    let capability = match sections {
-        [] => return alloc::vec![format!("missing required {section} capability")],
+pub(crate) fn claimed_capabilities(facts: &ArtifactFacts) -> Result<Option<u8>, WrongClaim> {
+    let capability = match &facts.fork_capabilities[..] {
+        [] => return Ok(None),
         [capability] => capability,
-        _ => {
-            return alloc::vec![format!(
-                "has {} {section} sections, expected exactly one",
-                sections.len()
-            )];
-        }
+        several => return Err(WrongClaim::Sections(several.len())),
     };
-    if capability.len() != 2 {
-        return alloc::vec![format!(
-            "{section} has {} bytes, expected 2",
-            capability.len()
-        )];
+    let [version, flags] = capability[..] else {
+        return Err(WrongClaim::Bytes(capability.len()));
+    };
+    if version != abi::WPK_FORK_CAPABILITIES_VERSION {
+        return Err(WrongClaim::Version(version));
     }
-    if capability[0] != abi::WPK_FORK_CAPABILITIES_VERSION {
-        return alloc::vec![format!(
-            "{section} version {} is unsupported",
-            capability[0]
-        )];
-    }
-    let flags = capability[1];
     let on_demand = abi::WPK_FORK_CAP_ON_DEMAND_RESUME;
-    let known = abi::WPK_FORK_CAP_KNOWN_MASK | if declares_fork_resume { on_demand } else { 0 };
+    let declares = declares_fork_resume(facts);
+    let known = abi::WPK_FORK_CAP_KNOWN_MASK | if declares { on_demand } else { 0 };
     if flags & !known != 0 {
-        return alloc::vec![format!("{section} has unknown flags 0x{flags:x}")];
+        return Err(WrongClaim::UnknownFlags(flags));
     }
-    if declares_fork_resume && flags & on_demand == 0 {
-        return alloc::vec![format!(
-            "{} requires the on-demand resume capability bit 0x{on_demand:x}",
-            fork_resume::MODULE
-        )];
+    if declares && flags & on_demand == 0 {
+        return Err(WrongClaim::NoOnDemandResume);
     }
+    Ok(Some(flags))
+}
+
+fn capability_failure(facts: &ArtifactFacts) -> Option<String> {
+    let section = abi::WPK_FORK_CAPABILITIES_SECTION;
     let required = abi::WPK_FORK_CAP_REQUIRED_FLAGS;
-    if flags & required != required {
-        return alloc::vec![format!(
+    Some(match claimed_capabilities(facts) {
+        Ok(Some(flags)) if flags & required == required => return None,
+        Ok(Some(flags)) => format!(
             "{section} flags 0x{flags:x} omit required activation-state safety flags 0x{required:x}"
-        )];
-    }
-    Vec::new()
+        ),
+        Ok(None) => format!("missing required {section} capability"),
+        Err(WrongClaim::Sections(count)) => format!("has {count} {section} sections, expected exactly one"),
+        Err(WrongClaim::Bytes(count)) => format!("{section} has {count} bytes, expected 2"),
+        Err(WrongClaim::Version(version)) => format!("{section} version {version} is unsupported"),
+        Err(WrongClaim::UnknownFlags(flags)) => format!("{section} has unknown flags 0x{flags:x}"),
+        Err(WrongClaim::NoOnDemandResume) => format!(
+            "{} requires the on-demand resume capability bit 0x{:x}",
+            fork_resume::MODULE, abi::WPK_FORK_CAP_ON_DEMAND_RESUME
+        ),
+    })
 }
 
 fn unwind_transport_failures(facts: &ArtifactFacts, has_frames: bool) -> Vec<String> {
