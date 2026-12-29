@@ -31,7 +31,9 @@ wasm32posix-cc -O2 host/test/fixtures/shared-files.c -o "$work/shared-files.wasm
 scripts/run-wasm-fork-instrument.sh "$work/shared-files.wasm" -o "$work/shared-files.wasm"
 host/test/support/compile-wasi-fixture.sh host/test/fixtures/wasi-calls.c "$work/wasi-calls.wasm"
 wasm32posix-cc -O2 host/test/fixtures/wasi-parent.c -o "$work/wasi-parent.wasm"
-cargo build --locked -p host-native --target "$host_target"
+# The runner compiles the whole kernel for each program below, which takes it
+# about ten times as long without optimisation. Its debug assertions stay on.
+CARGO_PROFILE_DEV_OPT_LEVEL=2 cargo build --locked -p host-native --target "$host_target"
 runner="${CARGO_TARGET_DIR:-target}/$host_target/debug/host-native"
 "$runner" image "$work/rootfs.kandelo-disk"
 "$runner" run "$1" "$work/rootfs.kandelo-disk" "$work/guest.wasm"
