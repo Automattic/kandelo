@@ -106,7 +106,7 @@ function createWorkerHarness(
   implementations.kernel_get_process_exit_status = () => -1;
   implementations.kernel_get_parent_pid = () => 0;
   implementations.kernel_dequeue_signal = () => 0;
-  implementations.kernel_drain_wakeup_events = () => 0;
+  implementations.kernel_settle = () => 0;
   implementations.kernel_wait_next_timeout_ns = () => -1n;
   const { end } = reportEnds(implementations, kernelMemory, () => 0);
 
@@ -214,7 +214,7 @@ describe("signal delivery to a process blocked in accept()", () => {
 
     exited = true;
     harness.end(pid, 128 + SIGTERM);
-    harness.worker.testAuthority.drainWakeupEventsForTest();
+    harness.worker.testAuthority.settleForTest();
 
     expect(harness.onExit).toHaveBeenCalledWith(pid, 128 + SIGTERM);
   });

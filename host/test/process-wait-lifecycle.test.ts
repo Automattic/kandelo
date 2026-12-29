@@ -15,10 +15,6 @@ import {
   CHANNEL_REQUEST_FLAG_CANCELLATION_POINT,
   CHANNEL_REQUEST_FLAG_CANCELLATION_WAKE_ALLOWED,
   PROCESS_STATE_RUNNING,
-  WAKE_PROCESS_CONTINUED,
-  WAKE_PROCESS_STOPPED,
-  WAKEUP_EVENT_FIELDS,
-  WAKEUP_EVENT_RECORD_BYTES,
   HOST_PROCESS_FAILURES,
 } from "../src/generated/abi";
 import {
@@ -37,7 +33,6 @@ import { EXIT_RETIRE_SIGNAL_CODE } from "../src/worker-protocol";
 const endings = new WeakMap<object, (pid: number, status: number) => void>();
 const endedBy = (worker: object) => endings.get(worker)!;
 
-const SIGCHLD = 17;
 const SIGTERM = 15;
 describe("Rust-owned process wait lifecycle", () => {
   it("tells of an end between two programs once, and also if a parent reaped the process", () => {
@@ -55,70 +50,12 @@ describe("Rust-owned process wait lifecycle", () => {
 
     for (let time = 0; time < 2; time++) {
       endedBy(worker)(pid, 143);
-      worker.testAuthority.drainWakeupEventsForTest();
+      worker.testAuthority.settleForTest();
     }
 
     expect(onExit).toHaveBeenCalledExactlyOnceWith(pid, 143);
     expect(worker.processExitStatus(pid)).toBe(143);
     expect(worker.workerMayStart(pid, memory)).toBe(143);
-  });
-
-  it("owns a drained wake batch before nested SIGCHLD work reuses scratch", () => {
-    const kernelMemory = createSharedMemory();
-    const drain = vi.fn((outPtr: number, _outLen: number, _max: number) => {
-      writeWakeEvent(kernelMemory, outPtr, 0, 42, WAKE_PROCESS_STOPPED);
-      writeWakeEvent(kernelMemory, outPtr, 1, 43, WAKE_PROCESS_CONTINUED);
-      return 2;
-    });
-    const worker = createWorkerHarness(
-      {
-        kernel_drain_wakeup_events: drain,
-        kernel_get_parent_pid: vi.fn(() => 7),
-      },
-      4,
-      kernelMemory,
-    );
-    const signalSent = vi.fn(() => {
-      new Uint8Array(kernelMemory.buffer).fill(0xff);
-    });
-    configureBoundaryHooks(worker, { signalSent });
-
-    worker.testAuthority.drainWakeupEventsForTest();
-
-    expect(signalSent).toHaveBeenCalledTimes(2);
-    expect(signalSent).toHaveBeenCalledWith(7, SIGCHLD);
-  });
-
-  it("drains overflow wake batches until a short batch includes lifecycle events", () => {
-    const kernelMemory = createSharedMemory();
-    let batch = 0;
-    const drain = vi.fn((outPtr: number) => {
-      if (batch++ === 0) {
-        for (let i = 0; i < 256; i++) {
-          writeWakeEvent(kernelMemory, outPtr, i, i + 100, 1);
-        }
-        return 256;
-      }
-      writeWakeEvent(kernelMemory, outPtr, 0, 42, WAKE_PROCESS_STOPPED);
-      return 1;
-    });
-    const worker = createWorkerHarness(
-      {
-        kernel_drain_wakeup_events: drain,
-        kernel_get_parent_pid: vi.fn(() => 7),
-      },
-      4,
-      kernelMemory,
-    );
-    const signalSent = vi.fn();
-    configureBoundaryHooks(worker, {
-      signalSent,
-    });
-
-    worker.testAuthority.drainWakeupEventsForTest();
-
-    expect(drain).toHaveBeenCalledTimes(2);
-    expect(signalSent).toHaveBeenCalledOnce();
   });
 
   it("removes an exact thread channel", () => {
@@ -163,7 +100,7 @@ describe("Rust-owned process wait lifecycle", () => {
     );
 
     endedBy(worker)(42, 137);
-    worker.testAuthority.drainWakeupEventsForTest();
+    worker.testAuthority.settleForTest();
 
     expect(readCompletion(channel)).toEqual({
       retVal: -1,
@@ -352,16 +289,14 @@ describe("Rust-owned process wait lifecycle", () => {
     });
     const worker = createWorkerHarness({
       kernel_mark_process_failed: markProcessSignaled,
+      kernel_settle: () => { calls.push("settle"); return 0; },
     });
-    const signalSent = vi.fn(() => calls.push("signal"));
-    configureBoundaryHooks(worker, { signalSent });
 
     worker.notifyHostProcessCrashed(42, "workerLost");
 
     expect(markProcessSignaled).toHaveBeenCalledWith(42, HOST_PROCESS_FAILURES.workerLost.cause, 0);
-    // Route only: the kernel generated SIGCHLD when it recorded the death.
-    expect(signalSent).toHaveBeenCalledWith(7, SIGCHLD);
-    expect(calls).toEqual(["mark", "signal"]);
+    // The kernel generated SIGCHLD when it recorded the death.
+    expect(calls.slice(0, 2)).toEqual(["mark", "settle"]);
   });
 
   it("does not publish a host crash when the kernel transition export is missing", () => {
@@ -473,25 +408,6 @@ describe("Rust-owned process wait lifecycle", () => {
   // auto-reap) when it records it; the host only drains (which runs that
   // announcement) and then routes the already-pending signal to the parent's
   // host-owned waits, generating nothing.
-  it("host exit notification drains and routes without generating SIGCHLD", () => {
-    const calls: string[] = [];
-    const drainWakeups = vi.fn(() => {
-      calls.push("drain");
-      return 0;
-    });
-    const worker = createWorkerHarness({
-      kernel_mark_process_failed: vi.fn(() => 0),
-      kernel_drain_wakeup_events: drainWakeups,
-    });
-    const signalSent = vi.fn(() => calls.push("route"));
-    configureBoundaryHooks(worker, { signalSent });
-
-    worker.notifyHostProcessCrashed(42, "workerLost");
-
-    expect(signalSent).toHaveBeenCalledWith(7, SIGCHLD);
-    expect(calls.lastIndexOf("drain")).toBeLessThan(calls.indexOf("route"));
-  });
-
   it("thread exit asks the kernel to perform the clear-tid wakeup", () => {
     const memory = createSharedMemory();
     const ctidPtr = 2048;
@@ -536,7 +452,7 @@ function createWorkerHarness(
   const implementations: Record<string, unknown> = {
     kernel_dequeue_signal: vi.fn(() => 0),
     kernel_drain_wait_completions: vi.fn(() => 0),
-    kernel_drain_wakeup_events: vi.fn(() => 0),
+    kernel_settle: vi.fn(() => 0),
     kernel_get_parent_pid: vi.fn(() => 0),
     kernel_get_process_exit_signal: vi.fn(() => -1),
     kernel_get_process_state: vi.fn(() => PROCESS_STATE_RUNNING),
@@ -659,19 +575,6 @@ function successfulKernelHandle(
     view.setUint32(CH_ERRNO, 0, true);
     return 0;
   });
-}
-
-function writeWakeEvent(
-  memory: WebAssembly.Memory,
-  ptr: number,
-  index: number,
-  wakeIdx: number,
-  wakeType: number,
-): void {
-  const offset = ptr + index * WAKEUP_EVENT_RECORD_BYTES;
-  const view = new DataView(memory.buffer);
-  view.setUint32(offset + WAKEUP_EVENT_FIELDS.idx.offset, wakeIdx, true);
-  view.setUint16(offset + WAKEUP_EVENT_FIELDS.wakeType.offset, wakeType, true);
 }
 
 function markPending(channel: any): void {

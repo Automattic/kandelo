@@ -133,7 +133,7 @@ function makeCloneHarness(
   threads.kernel_thread_create.mockImplementation((...request) => refusal ? -refusal : create(...request));
   const kernelExports: Record<string, unknown> = {
     ...threads,
-    kernel_drain_wakeup_events: vi.fn(() => 0),
+    kernel_settle: vi.fn(() => 0),
     kernel_get_process_exit_signal: vi.fn(() => exitSignal),
     kernel_get_process_state: vi.fn(() => 0),
     kernel_get_process_exec_generation: getExecGeneration,
@@ -232,7 +232,7 @@ function makeChannelOwnershipHarness() {
     4,
     {
       kernelExports: {
-        kernel_drain_wakeup_events: vi.fn(() => 0),
+        kernel_settle: vi.fn(() => 0),
         kernel_get_process_exit_signal: vi.fn(() => -1),
         kernel_get_process_state: vi.fn(() => 0),
         kernel_get_process_exec_generation: (_pid: number, pointer: number | bigint) => {

@@ -14,8 +14,8 @@
 //!     adapter boot contract metadata
 //!   * [`wasm_posix_shared::host_abi`] — host adapter syscall marshalling
 //!     descriptors
-//!   * [`wasm_posix_shared::wakeup_event_wire`] — kernel wakeup-event layout
-//!     and retry/lifecycle reason bits consumed by shared hosts
+//!   * [`wasm_posix_shared::settled`] — what the kernel leaves for the host
+//!     when it settles
 //!   * [`wasm_posix_shared::fork_contract`] — process-fork import mode values
 //!   * [`wasm_posix_shared::poll`], [`wasm_posix_shared::epoll`], and
 //!     [`wasm_posix_shared::select`] — I/O multiplexing event metadata
@@ -2888,30 +2888,7 @@ pub(crate) fn render_ts_module() -> String {
         "export const SCHED_AFFINITY_MASK_SIZE = {} as const;\n\n",
         shared::SCHED_AFFINITY_MASK_SIZE
     ));
-    out.push_str(&format!(
-        "export const WAKEUP_EVENT_RECORD_BYTES = {} as const;\n",
-        shared::wakeup_event_wire::RECORD_BYTES
-    ));
-    out.push_str("export const WAKEUP_EVENT_TYPES = {\n");
-    for event_type in wakeup_event_types() {
-        out.push_str(&format!("  {}: {},\n", event_type.name, event_type.bit));
-    }
-    out.push_str("} as const;\n");
-    out.push_str("export const WAKEUP_EVENT_FIELDS = {\n");
-    for field in wakeup_event_fields() {
-        out.push_str(&format!(
-            "  {}: {{ offset: {}, size: {}, type: {:?} }},\n",
-            field.name, field.offset, field.size, field.ty
-        ));
-    }
-    out.push_str("} as const;\n");
-    out.push_str(&format!(
-        "export const WAKEUP_EVENT_RESERVED_INDICES = {{\n  fenceReady: {},\n  deviceNotice: {},\n}} as const;\nexport const WAKEUP_SETTLED_STOPPED = {} as const;\nexport const WAKEUP_SETTLED_NOT_SHARED = {} as const;\n\n",
-        shared::wakeup_event_wire::IDX_FENCE_READY,
-        shared::wakeup_event_wire::IDX_DEVICE_NOTICE,
-        shared::wakeup_event_wire::SETTLED_STOPPED,
-        shared::wakeup_event_wire::SETTLED_NOT_SHARED
-    ));
+    out.push_str(&format!("export const SETTLED = {} as const;\n\n", settled_bits()));
     out.push_str(&render_ts_device_notice_wire());
     out.push_str(&format!("export const HOST_REQUEST_WIRE = {} as const;\n\n", host_request_wire()));
     out.push_str(&format!("export const COMPUTER_START_WIRE = {} as const;\n\n", computer_start_wire()));
@@ -3996,14 +3973,7 @@ pub(crate) fn render_ts_module() -> String {
         "export const PROCESS_STATE_EXITED = {} as const;\n",
         shared::wait::PROCESS_STATE_EXITED
     ));
-    out.push_str(&format!(
-        "export const WAKE_PROCESS_STOPPED = {} as const;\n",
-        shared::wait::WAKE_PROCESS_STOPPED
-    ));
-    out.push_str(&format!(
-        "export const WAKE_PROCESS_CONTINUED = {} as const;\n\n",
-        shared::wait::WAKE_PROCESS_CONTINUED
-    ));
+    out.push('\n');
 
     out.push_str(&format!(
         "export const STRUCT_SIZE_WASM_STAT = {} as const;\n",
@@ -4750,7 +4720,7 @@ fn declared_snapshot_sections() -> Sections {
     s.add(KernelHost, "program_start_contract", program_start_contract());
     s.add(KernelHost, "memory_group_contract", memory_group_contract());
     // The process table the kernel hands the host (ps, the inspector).
-    s.add(KernelHost, "wakeup_event_wire", wakeup_event_wire());
+    s.add(KernelHost, "settled", settled_bits());
     s.add(KernelHost, "device_notice_wire", device_notice_wire());
     s.add(KernelHost, "host_request_wire", host_request_wire());
     s.add(KernelHost, "computer_start_wire", computer_start_wire());
@@ -5388,74 +5358,16 @@ fn process_metadata_contract() -> Value {
     })
 }
 
-struct WakeupEventField {
+struct WaitCompletionField {
     name: &'static str,
     offset: usize,
     size: usize,
     ty: &'static str,
 }
 
-fn wakeup_event_fields() -> [WakeupEventField; 2] {
-    use shared::wakeup_event_wire as wire;
-
-    [
-        WakeupEventField {
-            name: "idx",
-            offset: wire::IDX_OFFSET,
-            size: wire::IDX_BYTES,
-            ty: "u32",
-        },
-        WakeupEventField {
-            name: "wakeType",
-            offset: wire::TYPE_OFFSET,
-            size: wire::TYPE_BYTES,
-            ty: "u8",
-        },
-    ]
-}
-
-struct WakeupEventType {
-    name: &'static str,
-    bit: u8,
-}
-
-fn wakeup_event_types() -> [WakeupEventType; 8] {
-    use shared::wakeup_event_wire as wire;
-
-    [
-        WakeupEventType {
-            name: "readable",
-            bit: wire::TYPE_READABLE,
-        },
-        WakeupEventType {
-            name: "writable",
-            bit: wire::TYPE_WRITABLE,
-        },
-        WakeupEventType {
-            name: "accept",
-            bit: wire::TYPE_ACCEPT,
-        },
-        WakeupEventType {
-            name: "datagramWritable",
-            bit: wire::TYPE_DATAGRAM_WRITABLE,
-        },
-        WakeupEventType {
-            name: "processStopped",
-            bit: wire::TYPE_PROCESS_STOPPED,
-        },
-        WakeupEventType {
-            name: "processContinued",
-            bit: wire::TYPE_PROCESS_CONTINUED,
-        },
-        WakeupEventType {
-            name: "advisoryLock",
-            bit: wire::TYPE_ADVISORY_LOCK,
-        },
-        WakeupEventType {
-            name: "waitComplete",
-            bit: wire::TYPE_WAIT_COMPLETE,
-        },
-    ]
+/// `kernel_settle`: what is left for the host.
+fn settled_bits() -> Value {
+    json!(shared::settled::FIELDS.iter().copied().collect::<BTreeMap<_, _>>())
 }
 
 /// `kernel_channel_request`: what is left for the host, and why a thread is to
@@ -5482,70 +5394,35 @@ fn serve_call_wire() -> Value {
     })
 }
 
-fn wakeup_event_wire() -> Value {
-    let fields: Vec<Value> = wakeup_event_fields()
-        .iter()
-        .map(|field| {
-            json!({
-                "name": field.name,
-                "offset": field.offset,
-                "size": field.size,
-                "type": field.ty,
-            })
-        })
-        .collect();
-    let types: Vec<Value> = wakeup_event_types()
-        .iter()
-        .map(|event_type| {
-            json!({
-                "name": event_type.name,
-                "bit": event_type.bit,
-            })
-        })
-        .collect();
-
-    json!({
-        "record_size": shared::wakeup_event_wire::RECORD_BYTES,
-        "fields": fields,
-        "types": types,
-        "reserved_indices": {
-            "fenceReady": shared::wakeup_event_wire::IDX_FENCE_READY,
-            "deviceNotice": shared::wakeup_event_wire::IDX_DEVICE_NOTICE,
-        },
-        "settled_stopped": shared::wakeup_event_wire::SETTLED_STOPPED,
-        "settled_not_shared": shared::wakeup_event_wire::SETTLED_NOT_SHARED,
-    })
-}
-
-fn wait_completion_fields() -> [WakeupEventField; 5] {
+fn wait_completion_fields() -> [WaitCompletionField; 5] {
     use shared::wait_completion_wire as wire;
 
     [
-        WakeupEventField {
+        WaitCompletionField {
             name: "generation",
             offset: wire::GENERATION_OFFSET,
             size: 8,
             ty: "u64",
         },
-        WakeupEventField {
+        WaitCompletionField {
             name: "pid",
             offset: wire::PID_OFFSET,
             size: 4,
             ty: "u32",
         },
-        WakeupEventField {
+        WaitCompletionField {
             name: "tid",
             offset: wire::TID_OFFSET,
             size: 4,
             ty: "u32",
         },
-        WakeupEventField {
+        WaitCompletionField {
             name: "value",
             offset: wire::VALUE_OFFSET,
             size: 4,
             ty: "i32",
         },
-        WakeupEventField {
+        WaitCompletionField {
             name: "flags",
             offset: wire::FLAGS_OFFSET,
             size: 4,
@@ -8135,14 +8012,11 @@ fn wait_contract() -> Value {
             "PROCESS_STATE_EXITED",
             json!(shared::wait::PROCESS_STATE_EXITED),
         ),
-        (
-            "WAKE_PROCESS_STOPPED",
-            json!(shared::wait::WAKE_PROCESS_STOPPED),
-        ),
-        (
-            "WAKE_PROCESS_CONTINUED",
-            json!(shared::wait::WAKE_PROCESS_CONTINUED),
-        ),
+        // Nothing uses these two any more, and no program ever did. They stay
+        // until the next program ABI, because the section is in the digest that
+        // admits programs.
+        ("WAKE_PROCESS_STOPPED", json!(16)),
+        ("WAKE_PROCESS_CONTINUED", json!(32)),
     ] {
         contract.insert(name.into(), value);
     }
@@ -10934,12 +10808,6 @@ mod tests {
     fn generated_typescript_contains_pathconf_names_and_required_outputs() {
         let rendered = render_ts_module();
         assert!(rendered.contains("export const SCHED_AFFINITY_MASK_SIZE = 4 as const;"));
-        assert!(rendered.contains("export const WAKEUP_EVENT_RECORD_BYTES = 5 as const;"));
-        assert!(rendered.contains("  processContinued: 32,"));
-        assert!(rendered.contains("  advisoryLock: 64,"));
-        assert!(
-            rendered.contains("  wakeType: { offset: 4, size: 1, type: \"u8\" },")
-        );
         assert!(rendered.contains("export const PR_SET_NAME = 15 as const;"));
         assert!(rendered.contains("export const PR_GET_NAME = 16 as const;"));
         assert!(rendered.contains("export const PRCTL_NAME_BYTES = 16 as const;"));
@@ -11089,32 +10957,6 @@ mod tests {
         let trigger_values = &oss_source_abi()["trigger_values"];
         assert_eq!(trigger_values["PCM_ENABLE_INPUT"], json!(1));
         assert_eq!(trigger_values["PCM_ENABLE_OUTPUT"], json!(2));
-    }
-
-    #[test]
-    fn generated_wakeup_event_wire_is_packed_and_complete() {
-        let wire = wakeup_event_wire();
-        assert_eq!(wire["record_size"], json!(5));
-        assert_eq!(
-            wire["fields"],
-            json!([
-                { "name": "idx", "offset": 0, "size": 4, "type": "u32" },
-                { "name": "wakeType", "offset": 4, "size": 1, "type": "u8" },
-            ])
-        );
-        assert_eq!(
-            wire["types"],
-            json!([
-                { "name": "readable", "bit": 1 },
-                { "name": "writable", "bit": 2 },
-                { "name": "accept", "bit": 4 },
-                { "name": "datagramWritable", "bit": 8 },
-                { "name": "processStopped", "bit": 16 },
-                { "name": "processContinued", "bit": 32 },
-                { "name": "advisoryLock", "bit": 64 },
-                { "name": "waitComplete", "bit": 128 },
-            ])
-        );
     }
 
     #[test]
@@ -11877,8 +11719,6 @@ mod tests {
             "export const PROCESS_STATE_RUNNING = 0 as const;",
             "export const PROCESS_STATE_STOPPED = 1 as const;",
             "export const PROCESS_STATE_EXITED = 2 as const;",
-            "export const WAKE_PROCESS_STOPPED = 16 as const;",
-            "export const WAKE_PROCESS_CONTINUED = 32 as const;",
             "\"kernel_get_process_state\"",
             "\"kernel_program_take_memory\"",
         ] {
@@ -11907,7 +11747,6 @@ mod tests {
         assert_eq!(contract["WAIT_WNOWAIT"], json!(0x0100_0000));
         assert_eq!(contract["WAIT_CLD_CONTINUED"], json!(6));
         assert_eq!(contract["PROCESS_STATE_STOPPED"], json!(1));
-        assert_eq!(contract["WAKE_PROCESS_CONTINUED"], json!(32));
         assert_eq!(contract.as_object().unwrap().len(), 18);
     }
 
@@ -12646,15 +12485,15 @@ mod tests {
     }
 
     #[test]
-    fn adding_wakeup_event_wire_section_requires_an_abi_bump() {
+    fn adding_a_settled_section_requires_an_abi_bump() {
         let old = base_snapshot();
         let mut new = old.clone();
-        new["wakeup_event_wire"] = wakeup_event_wire();
+        new["settled"] = settled_bits();
 
         let report = classify_compat_change(&old, &new).unwrap();
         assert_eq!(
             report.breaking,
-            vec!["added top-level section \"wakeup_event_wire\""]
+            vec!["added top-level section \"settled\""]
         );
     }
 

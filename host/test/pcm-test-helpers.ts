@@ -118,7 +118,7 @@ export function createPcmKernelWorker(options: {
   options.beforeClaim?.(transport);
 
   const implementations: Record<string, unknown> = {
-    kernel_drain_wakeup_events: () => 0,
+    kernel_settle: () => 0,
     kernel_pcm_transport_ptr: () => PCM_TEST_CONTROL_OFFSET,
     kernel_pcm_transport_len: () => totalBytes,
     kernel_pcm_reconcile: () => options.reconcile?.(transport) ?? 0,
@@ -131,7 +131,7 @@ export function createPcmKernelWorker(options: {
     () => PCM_TEST_SCRATCH_OFFSET,
     4,
     [
-      "kernel_drain_wakeup_events",
+      "kernel_settle",
       "kernel_pcm_reconcile",
       "kernel_pcm_transport_len",
       "kernel_pcm_transport_ptr",

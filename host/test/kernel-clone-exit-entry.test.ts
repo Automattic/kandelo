@@ -37,7 +37,7 @@ const KERNEL_EXPORT_NAMES = [
   "kernel_commit_process_exit",
   "kernel_dequeue_signal",
   "kernel_drain_wait_completions",
-  "kernel_drain_wakeup_events",
+  "kernel_settle",
   "kernel_get_parent_pid",
   "kernel_get_process_exit_signal",
   "kernel_get_process_exec_generation",
@@ -110,7 +110,7 @@ function makeHarness(
   const mutableImplementations: Record<string, unknown> = {
     kernel_commit_process_exit: (status: number) => status & 0xff,
     kernel_dequeue_signal: () => 0,
-    kernel_drain_wakeup_events: () => 0,
+    kernel_settle: () => 0,
     kernel_get_parent_pid: () => 0,
     kernel_get_process_exit_signal: () => -1,
     kernel_get_process_state: () => PROCESS_STATE_EXITED,
@@ -469,8 +469,8 @@ describe("clone and exit entry authority", () => {
             order.push("Rust exit commit");
             return status & 0xff;
           },
-          kernel_drain_wakeup_events: () => {
-            order.push("Rust wake drain");
+          kernel_settle: () => {
+            order.push("Rust settles");
             return 0;
           },
           kernel_get_process_exit_signal: exitSignal,
@@ -491,7 +491,9 @@ describe("clone and exit entry authority", () => {
 
       expect(orderAtCallback).toEqual([
         "Rust exit commit",
-        "Rust wake drain",
+        "Rust settles",
+        // It says that nothing is left.
+        "Rust settles",
         "host exit callback",
       ]);
       expect(callbackReentryError).toBeInstanceOf(

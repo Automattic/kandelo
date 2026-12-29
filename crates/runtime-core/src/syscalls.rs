@@ -20152,25 +20152,6 @@ pub fn epoll_resolved_interests(
     })
 }
 
-pub fn epoll_wait_resolved_interests(
-    proc: &Process,
-    epfd: i32,
-) -> Result<Vec<(i32, crate::process::EpollInterest)>, Errno> {
-    let tid = current_tid_for_process(proc);
-    if let Some((_, lease)) = proc.epoll_waits.iter().find(|(owner, _)| *owner == tid) {
-        let interests = crate::descriptor_backing::with_epolls(|t| {
-            t.get(lease.index)
-                .map(|ep| ep.interests.clone())
-                .ok_or(Errno::EBADF)
-        })?;
-        return Ok(interests
-            .into_iter()
-            .filter_map(|i| fd_naming_ofd_id(proc, i.ofd_id, i.fd).map(|fd| (fd, i)))
-            .collect());
-    }
-    epoll_resolved_interests(proc, epfd)
-}
-
 /// Whether an `epoll_ctl` operation reads the caller's `struct epoll_event`.
 ///
 /// `EPOLL_CTL_DEL` names an interest by descriptor alone and ignores the
@@ -32944,16 +32925,14 @@ pub(crate) mod tests {
             table_flock(&mut table, &mut host, waiter, waiter_fd, LOCK_EX),
             Err(Errno::EAGAIN)
         );
-        let mut wake_buf = [0u8; 40];
-        crate::wakeup::drain(&mut wake_buf, 8);
+        crate::wakeup::take_pushed();
 
         // The waiter's open keeps the inode open; the holder's description
         // still dies with its last descriptor.
         table_close(&mut table, &mut host, holder, holder_fd);
 
         assert!(table.advisory_locks().is_empty());
-        assert_eq!(crate::wakeup::drain(&mut wake_buf, 8), 1);
-        assert_eq!(wake_buf[4], crate::wakeup::WAKE_ADVISORY_LOCK);
+        assert_eq!(crate::wakeup::take_pushed(), [(0, crate::wakeup::WAKE_ADVISORY_LOCK)]);
         table_flock(&mut table, &mut host, waiter, waiter_fd, LOCK_EX).unwrap();
         table_close(&mut table, &mut host, waiter, waiter_fd);
         let (proc, _) = table.process_and_advisory_locks(waiter).unwrap();
@@ -46621,21 +46600,15 @@ impl HostIO for TrackingHostIO {
             proc.sockets.get(sock_idx).unwrap().accept_wake_idx.unwrap()
         };
 
-        let mut wake_buf = [0u8; 16];
-        crate::wakeup::drain(&mut wake_buf, 8);
+        crate::wakeup::take_pushed();
 
         let client_fd = sys_socket(&mut proc, &mut host, 1, 1, 0).unwrap();
         sys_connect(&mut proc, &mut host, client_fd, &addr[..addrlen]).unwrap();
 
-        let count = crate::wakeup::drain(&mut wake_buf, 8);
+        let pushed = crate::wakeup::take_pushed();
         unsafe { crate::unix_socket::global_unix_socket_registry() }.unregister(&resolved);
 
-        assert_eq!(count, 1);
-        assert_eq!(
-            u32::from_le_bytes([wake_buf[0], wake_buf[1], wake_buf[2], wake_buf[3]]),
-            accept_idx
-        );
-        assert_eq!(wake_buf[4], crate::wakeup::WAKE_ACCEPT);
+        assert_eq!(pushed, [(accept_idx, crate::wakeup::WAKE_ACCEPT)]);
     }
 
     #[test]
@@ -51930,8 +51903,7 @@ impl HostIO for NetMock {
         assert!(epoll_ctl_reads_event(99));
     }
 
-    // ── epoll interest resolution (shared by epoll_pwait and the host's
-    //    wake-token lookup, `kernel_epoll_wake_indices`) ──────────────────
+    // ── epoll interest resolution ─────────────────────────────────────────
 
     #[test]
     fn epoll_resolved_interests_follows_a_dup_to_its_new_number() {

@@ -738,12 +738,11 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#drainDeviceNoticesWithinKernelEntry::kernel-export-direct-use::readBacking()",
   ),
-  // kernel_settle_wakeup_events is (i32)->i32: it takes the PID whose call was
-  // answered, settles parked waits and returns the count of queued wake
-  // records and two flags, within the existing kernel entry. It accepts no
-  // pointer and borrows no kernel memory.
+  // kernel_settle is (i32)->i32: it takes the PID whose call was answered, or
+  // 0, and returns bits for the host. It accepts no pointer and borrows no
+  // kernel memory.
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#drainAndProcessWakeupEventsWithinKernelEntry::kernel-export-direct-use::settleFn(completing)",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#settleWithinKernelEntry::kernel-export-direct-use::settle(0)",
   ),
   // The routed peer reset reports only owned pipe IDs, a token and a drain flag.
   reviewedScalarKernelExportCall(
@@ -810,7 +809,7 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   // Kernel-owned waits (wait_park): no arguments, a relative deadline in
   // nanoseconds (or -1) out.
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#settleKernelWaitsWithinKernelEntry::kernel-export-direct-use::(this.#kernelInstanceForEntry(entry).exports .kernel_wait_next_timeout_ns as () => bigint)()",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#collectWaitCompletionsWithinKernelEntry::kernel-export-direct-use::(this.#kernelInstanceForEntry(entry).exports .kernel_wait_next_timeout_ns as () => bigint)()",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.#reconcilePcmTransport::kernel-export-direct-use::reconcile()",
@@ -870,9 +869,6 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
     "host/src/kernel-worker.ts::CentralizedKernelWorker.stopMemoryGroup::kernel-export-direct-use::stop(group)",
   ),
   // An exec request's path and lists are such addresses too.
-  reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.getParentPid::kernel-export-direct-use::getParentPid(pid)",
-  ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.execTargetCancel::kernel-export-direct-use::cancel(ownerPid, target)",
   ),
@@ -944,9 +940,9 @@ const auditAllowances: AuditAllowance[] = [
     why: "kernel_direct_bkl_exit is ()->(): the kernel Worker releases one level of the kernel lock at the end of its kernel entry. No pointer or scratch authority crosses the call.",
   },
   {
-    key: "host/src/kernel.ts::WasmPosixKernel.init::kernel-export-direct-use::setInterest(interest.probe() ? 1 : 0)",
+    key: "host/src/kernel.ts::WasmPosixKernel.init::kernel-export-direct-use::owesSettle()",
     disposition: "kernel-control",
-    why: "kernel_direct_set_host_interest is (i32)->(): a boolean, under the kernel lock at the end of the kernel Worker's outermost entry, telling direct entries whether it holds parked requests. No pointer or scratch authority crosses the call.",
+    why: "kernel_direct_owes_settle is ()->i32: a boolean, under the kernel lock at the end of the kernel Worker's outermost entry, telling direct entries whether it holds parked requests. No pointer or scratch authority crosses the call.",
   },
   {
     key: "host/src/kernel.ts::WasmPosixKernel.init::kernel-export-direct-use::this.#directLockHolder = lockHolder as () => number",
@@ -1596,7 +1592,7 @@ const auditAllowances: AuditAllowance[] = [
     why: "The kernel-memory grow gate: one i32 whose address comes from the kernel's kernel_memory_grow_gate_addr export; the Int32Array constructor rejects an out-of-range or misaligned address before any access. On JavaScriptCore an instantiation on kernel memory counts itself in and out of this word so the kernel never grows the memory while an instance is being created (the JSC-SHARED-MEMORY-GROW-INSTANCE-TEARDOWN workaround); the view is local to the instantiation.",
   },
   {
-    key: "host/src/kernel.ts::WasmPosixKernel.constructor::kernel-memory-escape::wasmPosixKernelRuntimeAccess.set(this, { gate: this.#kernelEntryGate, instance: () => this.#instance, memory: () => this.#memory, groupMemory: (resource: bigint) => this.#groupMemoryResources.memory(resource), onGroupMemoryDropped: (listener: (resource: bigint, bytes: number) => void) => { this.#groupMemoryDropped = listener; }, module: () => this.#module, directTls: () => this.#directTls, directGrowGate: () => this.#directGrowGate, directImports: () => this.#directImports, setDirectHostInterest: (probe: () => boolean, settle: () => void) => { this.#directHostInterest = { probe, settle }; }, directPoisonIfHolder: (owner: number) => this.#directPoisonIfHolder?.(owner) === 1, setDirectLockHolderName: (name: (owner: number) => string | undefined) => { this.#directLockHolderName = name; }, })",
+    key: "host/src/kernel.ts::WasmPosixKernel.constructor::kernel-memory-escape::wasmPosixKernelRuntimeAccess.set(this, { gate: this.#kernelEntryGate, instance: () => this.#instance, memory: () => this.#memory, groupMemory: (resource: bigint) => this.#groupMemoryResources.memory(resource), onGroupMemoryDropped: (listener: (resource: bigint, bytes: number) => void) => { this.#groupMemoryDropped = listener; }, module: () => this.#module, directTls: () => this.#directTls, directGrowGate: () => this.#directGrowGate, directImports: () => this.#directImports, setDirectSettle: (settle: () => void) => { this.#directSettle = settle; }, directPoisonIfHolder: (owner: number) => this.#directPoisonIfHolder?.(owner) === 1, setDirectLockHolderName: (name: (owner: number) => string | undefined) => { this.#directLockHolderName = name; }, })",
     disposition: "kernel-control",
     why: "The package-private WeakMap grants only the dedicated worker access to this wrapper's exact gate, gated instance, and memory, plus group backings by the resource Rust issued (never kernel memory) for the worker's own device adapters, and a listener that hears which resource Rust dropped; none is exported from the public package surface. For direct syscalls it also grants the kernel Module, TLS layout, kernel-memory grow-gate address and import list a process Worker's own kernel instance needs, plus raw lock-poison and lock-holder reads and a lock-change wait that touch only the kernel lock's atomics.",
   },
@@ -2572,11 +2568,11 @@ describe("kernel scratch static contract", () => {
   it("keeps the reviewed wake settlement scalar-only", () => {
     expect(kernelExportSignatureFromSnapshot(
       abiSnapshotSource,
-      "kernel_settle_wakeup_events",
+      "kernel_settle",
     )).toBe("(i32) -> (i32)");
     expect(rustKernelExportParameters(
       kernelWasmApiSource,
-      "kernel_settle_wakeup_events",
+      "kernel_settle",
     )).toEqual([{ name: "completing", type: "u32" }]);
   });
 

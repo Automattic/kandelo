@@ -11,6 +11,7 @@ import {
 import {
   ABI_SYSCALLS,
   MACHINE_REQUEST_WIRE,
+  SETTLED,
   CHANNEL_STATUS_COMPLETE,
   CHANNEL_STATUS_PENDING,
   CHANNEL_REQUEST_FLAG_CANCELLATION_POINT,
@@ -24,7 +25,6 @@ import {
   CH_STATUS,
   CH_SYSCALL,
   CH_TOTAL_SIZE,
-  WAKEUP_EVENT_RECORD_BYTES,
 } from "../src/generated/abi";
 import { createKernelScratchTestInstance } from "./support/kernel-scratch-instance";
 import { playGuestsOf } from "./support/mock-channels";
@@ -174,7 +174,7 @@ function makeTransferHarness(
     kernel_handle_channel: () => 0,
     kernel_serve_call: guestExecute,
     kernel_dequeue_signal: () => 0,
-    kernel_drain_wakeup_events: () => 0,
+    kernel_settle: () => 0,
     kernel_get_process_exit_signal: () => 0,
     kernel_get_process_state: () => 0,
     // Large-transfer EAGAIN follows the same blocking retry contract as the
@@ -318,22 +318,14 @@ describe("kernel-owned large transfer reservation protocol", () => {
     ["wasm32", 4],
     ["wasm64", 8],
   ] as const)(
-    "%s completes a real FUTEX_WAKE channel while draining kernel wake events through its scope",
+    "%s completes a real FUTEX_WAKE channel while it settles through its scope",
     (_name, pointerWidth) => {
       const harness = makeTransferHarness(pointerWidth);
       const futexAddress = 4096;
-      const wakeDrain = vi.fn((
-        pointer: number | bigint,
-        capacity: number,
-      ) => {
-        expect(capacity).toBeGreaterThanOrEqual(5);
-        const offset = Number(pointer);
-        const view = new DataView(harness.kernelBytes.buffer);
-        view.setUint32(offset, 77, true);
-        harness.kernelBytes[offset + 4] = 1;
-        return 1;
-      });
-      harness.kernelExports.kernel_drain_wakeup_events = wakeDrain;
+      const wakeDrain = vi.fn(() => 0).mockReturnValueOnce(SETTLED.completions);
+      harness.kernelExports.kernel_drain_wait_completions = vi.fn(() => 0);
+      harness.kernelExports.kernel_wait_next_timeout_ns = vi.fn(() => -1n);
+      harness.kernelExports.kernel_settle = wakeDrain;
       writeSyscall(
         harness.channel,
         ABI_SYSCALLS.Futex,
@@ -354,7 +346,8 @@ describe("kernel-owned large transfer reservation protocol", () => {
         .toBe(CHANNEL_STATUS_COMPLETE);
       expect(channelView.getBigInt64(CH_RETURN, true)).toBe(1n);
       expect(channelView.getUint32(CH_ERRNO, true)).toBe(0);
-      expect(wakeDrain).toHaveBeenCalledOnce();
+      // The second answer is that nothing is left.
+      expect(wakeDrain).toHaveBeenCalledTimes(2);
       expect(harness.onKernelFatal).not.toHaveBeenCalled();
     },
   );
@@ -369,7 +362,7 @@ describe("kernel-owned large transfer reservation protocol", () => {
     async (_name, pointerWidth, deferChannel) => {
       const harness = makeTransferHarness(pointerWidth);
       const order: string[] = [];
-      harness.kernelExports.kernel_drain_wakeup_events = vi.fn(() => 0);
+      harness.kernelExports.kernel_settle = vi.fn(() => 0);
       harness.kernelExports.kernel_machine_request_end = vi.fn(() => { order.push("end"); });
       let readCount = 0;
       harness.kernelExports.kernel_pty_master_read = vi.fn((
@@ -431,9 +424,7 @@ describe("kernel-owned large transfer reservation protocol", () => {
   ] as const)(
     "%s hands over all pieces of a deferred request before followers without lending listener authority",
     async (_name, pointerWidth) => {
-      // Entries also drain kernel wakeup events through this region (256
-      // records), so that buffer is the smallest faithful capacity.
-      const capacity = 256 * WAKEUP_EVENT_RECORD_BYTES;
+      const capacity = 1_280;
       const harness = makeTransferHarness(pointerWidth, capacity);
       const order: string[] = [];
       const pieces: number[][] = [];

@@ -194,13 +194,13 @@ describe("kernel authority boundary", () => {
       "armDirectDoorbellForTest",
       "configureScratchBoundaryHooksForTest",
       "dispatchScratchBoundarySyscallForTest",
-      "drainWakeupEventsForTest",
       "initializeKernelForTest",
       "inspectThreadTransportStateForLifecycleTest",
       "processQuiescentEpochForTest",
       "replaceKernelForScratchBoundaryTest",
       "replaceProcessRegistrationForLifecycleTest",
       "replaceTcpScratchForScratchBoundaryTest",
+      "settleForTest",
     ];
 
     expect("testAuthority" in production).toBe(false);
@@ -238,7 +238,7 @@ describe("kernel authority boundary", () => {
       expect(name in authority).toBe(false);
     }
     expect(
-      Reflect.set(authority, "drainWakeupEventsForTest", vi.fn()),
+      Reflect.set(authority, "settleForTest", vi.fn()),
     ).toBe(false);
     expect(Reflect.defineProperty(authority, "arbitraryDispatch", {
       value: vi.fn(),

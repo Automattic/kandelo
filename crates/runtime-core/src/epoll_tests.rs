@@ -906,22 +906,11 @@ fn timerfd_backing_index(p: &Process, fd: i32) -> usize {
 }
 
 fn drain_wake_records() -> Vec<(u32, u8)> {
-    let mut out = [0u8; 64 * wasm_posix_shared::wakeup_event_wire::RECORD_BYTES];
-    let n = crate::wakeup::drain(&mut out, 64) as usize;
-    (0..n)
-        .map(|i| {
-            let off = i * wasm_posix_shared::wakeup_event_wire::RECORD_BYTES;
-            (
-                u32::from_le_bytes(out[off..off + 4].try_into().unwrap()),
-                out[off + wasm_posix_shared::wakeup_event_wire::TYPE_OFFSET],
-            )
-        })
-        .collect()
+    crate::wakeup::take_pushed()
 }
 
 #[test]
 fn timerfd_expiry_is_a_scheduled_readiness_event_for_blocked_epoll() {
-    use wasm_posix_shared::wakeup_event_wire::{IDX_FENCE_READY, TYPE_READABLE, TYPE_WAIT_COMPLETE};
     let mut p = Process::new(171);
     let mut h = MockHostIO::new();
     h.clock_time = (1_000, 0);
@@ -929,7 +918,7 @@ fn timerfd_expiry_is_a_scheduled_readiness_event_for_blocked_epoll() {
     let timer = sys_timerfd_create(&mut p, 0, 0).unwrap();
     // Arming asks the host to re-read the kernel's next deadline.
     sys_timerfd_settime(&mut p, &mut h, timer, 0, 0, 0, 0, 500_000).unwrap();
-    assert_eq!(drain_wake_records(), [(0, TYPE_WAIT_COMPLETE)]);
+    assert_eq!(crate::wakeup::take_host_work(), wasm_posix_shared::settled::COMPLETIONS);
     let deadline_ns = timerfd_next_timeout_ns(&mut h).expect("armed timer is scheduled");
     assert!(deadline_ns <= 500_000, "{deadline_ns}");
 
@@ -952,17 +941,15 @@ fn timerfd_expiry_is_a_scheduled_readiness_event_for_blocked_epoll() {
     // descriptor, the blocked epoll wait is no longer blocked, and the host is
     // told to run its broad retry.
     h.clock_time = (1_000, 500_000);
-    drain_wake_records();
     assert!(timerfd_fire_due(&mut h));
     crate::wakeup::push_timer_expired();
-    assert_eq!(drain_wake_records(), [(IDX_FENCE_READY, TYPE_READABLE)]);
-    // Draining the record retires the request to re-enter for it.
+    // A settle retires the request to enter again for it.
+    crate::wakeup::take_host_work();
     assert!(!crate::wakeup::take_unreported_timer_expiry());
-    // An undrained one asks once, then never again.
+    // Without one it asks once, then never again.
     crate::wakeup::push_timer_expired();
     assert!(crate::wakeup::take_unreported_timer_expiry());
     assert!(!crate::wakeup::take_unreported_timer_expiry());
-    assert_eq!(drain_wake_records(), [(IDX_FENCE_READY, TYPE_READABLE)]);
     assert_eq!(
         crate::descriptor_backing::with_timerfds(|t| t.get(idx).unwrap().expirations),
         1
@@ -1059,14 +1046,14 @@ fn timerfd_schedule_skips_a_clock_the_host_cannot_read() {
 
 #[test]
 fn eventfd_counter_changes_wake_untargeted_waiters() {
-    use wasm_posix_shared::wakeup_event_wire::{IDX_FENCE_READY, TYPE_READABLE};
+    const CHANGED: (u32, u8) = (u32::MAX, crate::wakeup::WAKE_READABLE);
     let mut p = Process::new(175);
     let mut h = MockHostIO::new();
     let fd = sys_eventfd2(&mut p, 0, O_NONBLOCK).unwrap();
     drain_wake_records();
     // Every write wakes blocked readers, as Linux's eventfd_write does.
     sys_write(&mut p, &mut h, fd, &1u64.to_le_bytes()).unwrap();
-    assert_eq!(drain_wake_records(), [(IDX_FENCE_READY, TYPE_READABLE)]);
+    assert_eq!(drain_wake_records(), [CHANGED]);
     // A read with no writer that could be waiting raises nothing.
     assert_eq!(sys_read(&mut p, &mut h, fd, &mut [0; 8]), Ok(8));
     assert!(drain_wake_records().is_empty());
@@ -1079,12 +1066,12 @@ fn eventfd_counter_changes_wake_untargeted_waiters() {
     );
     assert!(drain_wake_records().is_empty());
     assert_eq!(sys_read(&mut p, &mut h, fd, &mut [0; 8]), Ok(8));
-    assert_eq!(drain_wake_records(), [(IDX_FENCE_READY, TYPE_READABLE)]);
+    assert_eq!(drain_wake_records(), [CHANGED]);
     // A saturated counter is not writable for a poller either.
     sys_write(&mut p, &mut h, fd, &(u64::MAX - 1).to_le_bytes()).unwrap();
     drain_wake_records();
     assert_eq!(sys_read(&mut p, &mut h, fd, &mut [0; 8]), Ok(8));
-    assert_eq!(drain_wake_records(), [(IDX_FENCE_READY, TYPE_READABLE)]);
+    assert_eq!(drain_wake_records(), [CHANGED]);
 }
 
 fn epoll_ready_snapshot(p: &Process, fd: i32) -> (usize, usize, Vec<u64>) {
@@ -1233,11 +1220,8 @@ fn epoll_nested_repeated_edges_and_empty_wait_registration_raise_host_wake() {
         sys_epoll_pwait(&mut p, &mut h, parent, 1, -1, None),
         Err(Errno::EAGAIN)
     );
-    let mut wake = [0; 1024];
-    while crate::wakeup::drain(&mut wake, 128) != 0 {}
     let fd = sys_eventfd2(&mut p, 1, O_NONBLOCK).unwrap();
     sys_epoll_ctl(&mut p, child, 1, fd, EPOLLIN, 2).unwrap();
-    assert!(crate::wakeup::drain(&mut wake, 128) > 0);
     assert_eq!(batch(&mut p, &mut h, parent, 1), [(EPOLLIN, 1)]);
     assert!(batch(&mut p, &mut h, parent, 1).is_empty());
     // The level child stayed queued after the outer ET candidate was

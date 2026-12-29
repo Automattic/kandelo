@@ -2408,7 +2408,7 @@ impl ProcessTable {
         self.kgpu_parts().0.backing()
     }
 
-    /// The host must hear of an order even where it drains no wake records,
+    /// The host must hear of an order even where it does not settle,
     /// such as after a call that parked.
     fn kgpu_kick_for_orders(&mut self, host: &dyn HostIO) {
         if self.kgpu_parts().0.take_ordered() {
@@ -2966,10 +2966,9 @@ mod tests {
         arg
     }
 
-    /// Take the queued wake records; returns how many there were.
+    /// How often something was pushed since the last look.
     fn wake_events() -> u32 {
-        let mut out = [0u8; 256];
-        crate::wakeup::drain(&mut out, 32)
+        crate::wakeup::take_pushed().len() as u32 + crate::wakeup::take_host_work().count_ones()
     }
 
     fn decisions() -> Vec<Decision> {

@@ -495,9 +495,9 @@ mod tests {
         let (mut table, pid, mut host) = machine();
         let process = table.get_mut(pid).unwrap();
         let mut hears = |value: i64| {
-            while crate::wakeup::drain(&mut [0; 256], 16) != 0 {}
+            crate::wakeup::take_host_work();
             set(process, &mut host, Timer::Real, value, None, 0).unwrap();
-            crate::wakeup::pending() != 0
+            crate::wakeup::host_work() != 0
         };
         assert!(hears(5_000));
         assert!(!hears(6_000), "it wakes at the old time, and asks again");
