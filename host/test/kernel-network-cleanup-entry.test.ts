@@ -167,7 +167,7 @@ describe("network cleanup entry authority", () => {
           }],
         ]),
         udpBindings: new Set(["41:7", "42:9"]),
-        usePolling: true,
+        listenOnChannel: () => {},
       });
 
       harness.worker.unregisterProcess(41);

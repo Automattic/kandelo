@@ -403,9 +403,6 @@ async function handleInit(msg: Extract<MainToKernelMessage, { type: "init" }>) {
     },
   );
 
-  // In a dedicated worker, use Atomics.waitAsync directly — no V8 microtask
-  // chain freeze bug (that's main-thread-only).
-  kernelWorker.usePolling = false;
   // Give Worker messages a turn before handling the next syscall. An already
   // pending syscall can run in the scheduled relisten task itself.
   kernelWorker.relistenBatchSize = 1;

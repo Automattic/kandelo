@@ -120,10 +120,7 @@ import {
 } from "./kernel-scratch";
 import {
   canonicalGuestUnsignedScalar,
-  CHANNEL_SCALAR_SLOT_CONTRACTS,
-  channelDiagnosticArguments,
   channelResultKind,
-  normalizeChannelScalarArguments,
   type ChannelScalarValue,
 } from "./channel-scalar-contract";
 import {
@@ -374,7 +371,6 @@ const ESRCH = 3;
 const EAGAIN = 11;
 const EADDRNOTAVAIL = 99;
 const ENETUNREACH = 101;
-const EFAULT = 14;
 const EIO = 5;
 const EINVAL = 22;
 const EOVERFLOW = 75;
@@ -509,11 +505,6 @@ const SIGKILL = 9;
 const SYS_READ = ABI_SYSCALLS.Read;
 
 const AT_FDCWD = AT_FLAGS.AT_FDCWD;
-
-/** clone flags whose corresponding channel slots are process pointers. */
-const CLONE_PARENT_SETTID = 0x00100000;
-const CLONE_CHILD_CLEARTID = 0x00200000;
-const CLONE_CHILD_SETTID = 0x01000000;
 
 /** The kernel's synthetic init (`process_table::SYNTHETIC_INIT_PID`). */
 const SYNTHETIC_INIT_PID = 1;
@@ -762,8 +753,7 @@ interface ChannelInfo {
   /** @deprecated Kept for compat — no longer used after relistenChannel simplification. */
   consecutiveSyscalls: number;
   /** True while this channel is being handled by handleSyscall or an async
-   *  retry/sleep/fork/exec path. Prevents the poller from re-entering a
-   *  channel that is already in flight. Only used when usePolling=true. */
+   *  fork, exec or clone path. */
   handling?: boolean;
   /**
    * Generation of the kernel-owned park holding this channel's request, or
@@ -2450,7 +2440,7 @@ export class CentralizedKernelWorker {
             this.#handleExec(
               channelSnapshot.channel,
               SYS_EXECVE,
-              argsSnapshot.args,
+              argsSnapshot.args.map(BigInt),
               entry,
             );
             return undefined;
@@ -2487,7 +2477,7 @@ export class CentralizedKernelWorker {
             this.#handleExec(
               channelSnapshot.channel,
               SYS_EXECVEAT,
-              argsSnapshot.args,
+              argsSnapshot.args.map(BigInt),
               entry,
             );
             return undefined;
@@ -2550,7 +2540,7 @@ export class CentralizedKernelWorker {
       },
       dispatchSpawnForTest: (channel, origArgs): void => {
         this.#runImmediateKernelEntry("spawn test", (entry) => {
-          this.#handleSpawn(channel, origArgs, entry);
+          this.#handleSpawn(channel, origArgs.map(BigInt), entry);
           return undefined;
         });
       },
@@ -2742,7 +2732,6 @@ export class CentralizedKernelWorker {
     // request again. Drop every detached snapshot synchronously so neither
     // guest memory nor a future kernel generation remains retained.
     this.activeChannelRequests.clear();
-    this.stopPolling();
     for (const channel of this.activeChannels) {
       channel.handling = true;
     }
@@ -3886,200 +3875,6 @@ export class CentralizedKernelWorker {
     );
   }
 
-  // WHY: methods rather than per-call closures: this check runs for every
-  // syscall, and closures over the argument arrays were allocated even for
-  // syscalls (the common case) that carry no process address.
-  #checkProcessPointerArgument(
-    args: number[],
-    stagedArgs: ChannelScalarValue[],
-    rawArgs: readonly bigint[],
-    pointerWidth: 4 | 8,
-    index: number,
-    field: string,
-  ): void {
-    const raw = rawArgs[index] ?? 0n;
-    const physical = canonicalGuestUnsignedScalar(
-      raw,
-      pointerWidth,
-      field,
-    );
-    args[index] = checkedWasmPointer(
-      physical,
-      pointerWidth,
-      field,
-    );
-    // WHY: args is only the JavaScript host-control projection. The kernel
-    // reads stagedArgs, so publish the same already-validated physical bits
-    // there or a wasm64 address above 4 GiB would still alias its low i32.
-    stagedArgs[index] = physical;
-  }
-
-  #checkProcessSizeArgument(
-    args: number[],
-    stagedArgs: ChannelScalarValue[],
-    rawArgs: readonly bigint[],
-    pointerWidth: 4 | 8,
-    index: number,
-    field: string,
-  ): void {
-    let physical: bigint;
-    try {
-      physical = canonicalGuestUnsignedScalar(
-        rawArgs[index] ?? 0n,
-        pointerWidth,
-        field,
-      );
-      args[index] = checkedWasmPointer(
-        physical,
-        pointerWidth,
-        field,
-      );
-    } catch (error) {
-      throw new KernelScratchError(
-        error instanceof Error ? error.message : `${field} is invalid`,
-        EINVAL,
-      );
-    }
-    stagedArgs[index] = physical;
-  }
-
-  /**
-   * Preserve i64 channel slots until a handwritten host path has decided
-   * which arguments are process addresses.
-   *
-   * The kernel does this for a call that it serves. The calls below are those
-   * that the host takes part in. Normalizing only their pointer-sized
-   * slots keeps signed scalar arguments signed while preventing a wasm64
-   * address from being rounded or narrowed to a low wasm32 address.
-   */
-  private checkHandwrittenProcessAddressArguments(
-    channel: ChannelInfo,
-    syscallNr: number,
-    args: number[],
-    stagedArgs: ChannelScalarValue[],
-    rawArgs: readonly bigint[],
-  ): void {
-    const pointerWidth = this.getPtrWidth(channel.pid);
-    switch (syscallNr) {
-      case SYS_SPAWN:
-        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 0, "spawn path pointer");
-        this.#checkProcessSizeArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "spawn path length");
-        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "spawn blob pointer");
-        this.#checkProcessSizeArgument(args, stagedArgs, rawArgs, pointerWidth, 3, "spawn blob length");
-        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 4, "spawn pid output pointer");
-        return;
-      case SYS_EXECVE:
-        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 0, "execve path pointer");
-        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "execve argv pointer");
-        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "execve environment pointer");
-        return;
-      case SYS_EXECVEAT:
-        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "execveat path pointer");
-        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "execveat argv pointer");
-        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 3, "execveat environment pointer");
-        return;
-      case SYS_CLONE: {
-        const flags = Number(BigInt.asUintN(32, rawArgs[0] ?? 0n));
-        args[0] = flags;
-        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 1, "clone stack pointer");
-        // The attachment handed to the new Worker carries this slot even
-        // when a future clone variant omits CLONE_SETTLS.
-        this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 3, "clone TLS pointer");
-        if ((flags & CLONE_PARENT_SETTID) !== 0) {
-          this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 2, "clone parent tid pointer");
-        }
-        if ((flags & (CLONE_CHILD_CLEARTID | CLONE_CHILD_SETTID)) !== 0) {
-          this.#checkProcessPointerArgument(args, stagedArgs, rawArgs, pointerWidth, 4, "clone child tid pointer");
-        }
-        return;
-      }
-    }
-  }
-
-  /**
-   * Validate every unconditional raw process-address slot declared by the
-   * generated shared contract before it can enter kernel scratch.
-   *
-   * Conditional pointers whose meaning depends on flags/counts remain in the
-   * handwritten validator above so ignored arguments keep POSIX semantics.
-   */
-  private checkGeneratedExactScalarArguments(
-    channel: ChannelInfo,
-    syscallNr: number,
-    args: number[],
-    stagedArgs: ChannelScalarValue[],
-    rawArgs: readonly bigint[],
-  ): void {
-    const contract = CHANNEL_SCALAR_SLOT_CONTRACTS[syscallNr];
-    if (!contract) return;
-    const pointerWidth = this.getPtrWidth(channel.pid);
-    for (const [indexText, kind] of Object.entries(contract)) {
-      const index = Number(indexText);
-      const raw = rawArgs[index] ?? 0n;
-      const physical = BigInt.asUintN(64, raw);
-      if (kind === "process-address") {
-        let processAddress: bigint;
-        try {
-          processAddress = canonicalGuestUnsignedScalar(
-            raw,
-            pointerWidth,
-            `syscall ${syscallNr} arg ${index} process address`,
-          );
-        } catch (error) {
-          throw new KernelScratchError(
-            error instanceof Error ? error.message : "invalid process address",
-            EFAULT,
-          );
-        }
-        args[index] = checkedWasmPointer(
-          processAddress,
-          pointerWidth,
-          `syscall ${syscallNr} arg ${index} process address`,
-        );
-        stagedArgs[index] = processAddress;
-      } else if (kind === "process-size") {
-        // wasm32 musl passes `size_t` through a signed long channel argument,
-        // so bit 31 arrives sign-extended in the physical i64 slot. The guest
-        // data model, not those transport-extension bits, defines the value.
-        let processSize: bigint;
-        try {
-          processSize = canonicalGuestUnsignedScalar(
-            raw,
-            pointerWidth,
-            `syscall ${syscallNr} arg ${index} process size`,
-          );
-        } catch (error) {
-          throw new KernelScratchError(
-            error instanceof Error ? error.message : "invalid process size",
-            EINVAL,
-          );
-        }
-        if (
-          processSize > BigInt(Number.MAX_SAFE_INTEGER)
-        ) {
-          throw new KernelScratchError(
-            `syscall ${syscallNr} arg ${index} exceeds the guest/host size domain`,
-            EINVAL,
-          );
-        }
-        // Host control flow and planner arithmetic consume args; publish the
-        // same exact value there instead of retaining the default signed-i32
-        // low-word projection while Rust sees a different staged size.
-        args[index] = Number(processSize);
-        stagedArgs[index] = processSize;
-      } else if (kind === "exact-u32") {
-        if (physical > 0xffff_ffffn) {
-          throw new KernelScratchError(
-            `syscall ${syscallNr} arg ${index} exceeds u32`,
-            EINVAL,
-          );
-        }
-        args[index] = Number(physical);
-        stagedArgs[index] = physical;
-      }
-    }
-  }
-
   private normalizeKernelSyscallResult(
     channel: ChannelInfo,
     syscallNr: number,
@@ -4140,15 +3935,6 @@ export class CentralizedKernelWorker {
         return { retVal, publicationRetVal: retVal, errVal: 0 };
       }
     }
-  }
-
-  #rejectScratchTransfer(
-    channel: ChannelInfo,
-    error: unknown,
-    entry?: KernelWorkerEntryContext,
-  ): void {
-    const errno = error instanceof KernelScratchError ? error.errno : EFAULT;
-    this.completeChannelRawAndRelisten(channel, -1, errno, entry);
   }
 
   /**
@@ -5021,12 +4807,8 @@ export class CentralizedKernelWorker {
           if (grouped) this.#registeredMemoryGroupReplicas.add(grouped.handle);
           this.activeChannels.push(...channels);
 
-          if (this.usePolling) {
-            this.startPolling();
-          } else {
-            for (const channel of channels) {
-              this.listenOnChannel(channel);
-            }
+          for (const channel of channels) {
+            this.listenOnChannel(channel);
           }
           return undefined;
         });
@@ -6168,11 +5950,6 @@ export class CentralizedKernelWorker {
     this.processes.delete(pid);
     this.#releaseHostStdinForExitedProcess(pid, entry);
 
-    // Stop poller if no more processes
-    if (this.usePolling && this.processes.size === 0) {
-      this.stopPolling();
-    }
-
     // Clean up PTY state
     const ptyIdx = this.ptyIndexByPid.get(pid);
     if (ptyIdx !== undefined) {
@@ -6921,10 +6698,7 @@ export class CentralizedKernelWorker {
       this.#noteGuestMayRun(registration.source);
       this.activeChannels.push(channel);
       this.channelTids.set(channelKey, tid);
-      // In polling mode, the poller picks up new channels automatically.
-      if (!this.usePolling) {
-        this.listenOnChannel(channel);
-      }
+      this.listenOnChannel(channel);
     } catch (error) {
       this.#rethrowKernelEntryFatal(error);
       this.#removeChannelWithinKernelEntry(pid, channelOffset, entry);
@@ -8286,7 +8060,7 @@ export class CentralizedKernelWorker {
         if (this.loadChannelStatus(channel) !== CH_PENDING) {
           // A duplicate notification can remain queued after another path
           // publishes this mailbox. It no longer owns work and must not leave
-          // polling mode permanently convinced that a handler is active.
+          // teardown convinced that a handler is active.
           channel.handling = false;
           return;
         }
@@ -8512,39 +8286,10 @@ export class CentralizedKernelWorker {
         processView.getBigInt64(CH_ARGS + i * CH_ARG_SIZE, true),
       );
     }
-    // The scalar contract initializes the values destined for kernel scratch.
-    // `origArgs` is the deliberate host-control view. Exact i64 and process
-    // addresses stay bigint in adjustedArgs; ProcessSize is first normalized
-    // to the guest width, then projected to Number only after an exact safe-
-    // integer proof because planner arithmetic consumes it.
+    // What this host needs of the arguments itself: small numbers. The kernel
+    // gets the words as the program passed them, and checks them.
+    const origArgs = rawArgs.map((word) => Number(BigInt.asIntN(32, word)));
     const passedOn = !HOST_CALLS.has(syscallNr);
-    const adjustedArgs = normalizeChannelScalarArguments(syscallNr, rawArgs);
-    const origArgs: number[] = adjustedArgs.map((value, index) =>
-      typeof value === "number"
-        ? value
-        : Number(BigInt.asIntN(32, rawArgs[index] ?? 0n))
-    );
-    if (!passedOn) try {
-      this.checkGeneratedExactScalarArguments(
-        channel,
-        syscallNr,
-        origArgs,
-        adjustedArgs,
-        rawArgs,
-      );
-      this.checkHandwrittenProcessAddressArguments(
-        channel,
-        syscallNr,
-        origArgs,
-        adjustedArgs,
-        rawArgs,
-      );
-    } catch (error) {
-      // Reject before syscall logging, shared-mapping synchronization, or
-      // kernel dispatch can observe an aliased low address.
-      this.#rejectScratchTransfer(channel, error, entry);
-      return;
-    }
     // Syscall logging (enable globally via enableSyscallLog, or filter by
     // process pointer width via syscallLogPtrWidth — useful when a single
     // wasm64 process in a mixed-arch demo needs a focused trace).
@@ -8565,7 +8310,7 @@ export class CentralizedKernelWorker {
 
     // The kernel notes a call that it serves itself in the syscall trace and
     // the process's failure history. These it has to be told of.
-    this.#traceChannelSyscallWithinKernelEntry(channel, syscallNr, channelDiagnosticArguments(origArgs, adjustedArgs), entry);
+    this.#traceChannelSyscallWithinKernelEntry(channel, syscallNr, rawArgs, entry);
     const logEntry = logging ? this.#lastSyscallLineWithinKernelEntry(channel.pid, entry) : "";
 
     // --- Intercept fork/exec/clone/exit before calling kernel ---
@@ -8588,13 +8333,13 @@ export class CentralizedKernelWorker {
 
     if (syscallNr === SYS_SPAWN) {
       if (logging) console.error(logEntry);
-      this.#handleSpawn(channel, origArgs, entry);
+      this.#handleSpawn(channel, rawArgs, entry);
       return;
     }
 
     if (syscallNr === SYS_EXECVE || syscallNr === SYS_EXECVEAT) {
       if (logging) console.error(logEntry);
-      this.#handleExec(channel, syscallNr, origArgs, entry);
+      this.#handleExec(channel, syscallNr, rawArgs, entry);
       return;
     }
 
@@ -9719,90 +9464,6 @@ export class CentralizedKernelWorker {
    *  browser worker sets this to 1 so worker messages keep progressing. */
   relistenBatchSize = 64;
 
-  /**
-   * When true, use a MessageChannel-based poller to check all channels
-   * instead of per-channel Atomics.waitAsync listeners.
-   *
-   * This avoids a V8 bug where Atomics.waitAsync microtask chains from
-   * multiple concurrent processes freeze the main thread. The poller
-   * uses MessageChannel for ~0ms dispatch (bypassing the browser's 4ms
-   * timer clamp on setTimeout/setInterval), with periodic setTimeout
-   * yields every 4ms to keep timers and rendering alive.
-   *
-   * This remains a legacy opt-in for browser embeddings that run the kernel
-   * on the main thread. The dedicated browser worker and Node.js both keep
-   * the default event-driven Atomics.waitAsync mode.
-   */
-  usePolling = false;
-  private pollMC: MessageChannel | null = null;
-  private pollScheduled = false;
-  private pollLastYield = 0;
-
-  /** Start the channel poller. Called automatically when usePolling=true
-   *  and a process is registered. */
-  private startPolling(): void {
-    if (this.pollMC !== null) return;
-    this.pollMC = new MessageChannel();
-    this.pollMC.port1.onmessage = () => this.pollTick();
-    this.pollLastYield = performance.now();
-    this.schedulePoll();
-  }
-
-  /** Stop the channel poller. Called when all processes are unregistered. */
-  private stopPolling(): void {
-    if (this.pollMC !== null) {
-      this.pollMC.port1.close();
-      this.pollMC = null;
-      this.pollScheduled = false;
-    }
-  }
-
-  /** Schedule the next poll tick. Uses MessageChannel for ~0ms dispatch,
-   *  with a setTimeout yield every 4ms to prevent timer starvation. */
-  private schedulePoll(): void {
-    if (this.#kernelFatalError !== null || this.pollScheduled || !this.pollMC) {
-      return;
-    }
-    this.pollScheduled = true;
-    const now = performance.now();
-    if (now - this.pollLastYield >= 4) {
-      // Yield to timers/rendering
-      this.pollLastYield = now;
-      this.#registerTimeout(() => {
-        this.pollScheduled = false;
-        this.pollTick();
-      }, 0);
-    } else {
-      this.pollMC.port2.postMessage(null);
-    }
-  }
-
-  /** Poll all active channels for PENDING syscalls. */
-  private pollTick(): void {
-    this.pollScheduled = false;
-    if (
-      this.#kernelFatalError !== null
-      || !this.pollMC
-      || this.activeChannels.length === 0
-    ) {
-      return;
-    }
-
-    // Snapshot to handle mutations during iteration
-    // (attachThreadChannel/removeChannel).
-    const channels = this.activeChannels.slice();
-    for (const channel of channels) {
-      if (!this.isRegisteredChannel(channel)) continue;
-      if (channel.handling) continue;
-      if (this.loadChannelStatus(channel) === CH_PENDING) {
-        channel.handling = true;
-        this.handleSyscall(channel);
-      }
-    }
-
-    this.schedulePoll();
-  }
-
   private relistenChannel(channel: ChannelInfo): void {
     const testHook = this.#scratchBoundaryTestHooks?.relistenChannel;
     if (testHook) {
@@ -9818,11 +9479,8 @@ export class CentralizedKernelWorker {
       return;
     }
 
-    // Clear handling flag so the poller can pick up this channel again
     channel.handling = false;
     if (!this.isRegisteredChannel(channel)) return;
-    // In polling mode, don't re-listen — the poller will pick up the next syscall
-    if (this.usePolling) return;
     this.relistenCount++;
     const useImmediate = this.relistenCount >= this.relistenBatchSize;
     if (useImmediate) {
@@ -10547,12 +10205,12 @@ export class CentralizedKernelWorker {
    * it, and ends the caller's wait once the child's program is committed. What
    * only a host can do comes as the effects of a program report.
    */
-  #handleSpawn(channel: ChannelInfo, origArgs: number[], entry: KernelWorkerEntryContext): void {
-    const [path, pathLength, blob, blobLength, pidOut] = origArgs.map((value) => BigInt(value));
+  #handleSpawn(channel: ChannelInfo, args: readonly bigint[], entry: KernelWorkerEntryContext): void {
+    const [path, pathLength, blob, blobLength, pidOut] = args as [bigint, bigint, bigint, bigint, bigint];
     const launch = this.#kernelInstanceForEntry(entry).exports.kernel_launch_spawn as (
       ...args: [number, number, bigint, bigint, bigint, bigint, bigint]
     ) => bigint;
-    this.#launchBeganWithinKernelEntry(channel, SYS_SPAWN, origArgs, launch(
+    this.#launchBeganWithinKernelEntry(channel, SYS_SPAWN, [], launch(
       channel.pid, this.guestTidForChannel(channel), path, pathLength, blob, blobLength, pidOut,
     ), entry);
   }
@@ -10567,7 +10225,7 @@ export class CentralizedKernelWorker {
       return;
     }
     channel.kernelWaitGeneration = Number(result);
-    this.#observeSyscallBlocked(channel, syscallNr, origArgs[0], "kernel", entry);
+    this.#observeSyscallBlocked(channel, syscallNr, origArgs[0] ?? 0, "kernel", entry);
     // The kernel may have found at once that there is nothing to run.
     this.#settleKernelWaitsWithinKernelEntry(entry);
     this.#askAboutProgramsAfterKernelEntry(entry);
@@ -10644,17 +10302,18 @@ export class CentralizedKernelWorker {
   #handleExec(
     channel: ChannelInfo,
     syscallNr: number,
-    origArgs: number[],
+    args: readonly bigint[],
     entry: KernelWorkerEntryContext,
   ): void {
-    const [dirfd, path, argv, envp, flags] = syscallNr === SYS_EXECVE
-      ? [AT_FDCWD, ...origArgs.slice(0, 3), 0]
-      : origArgs;
+    const [dirfd, path, argv, envp, flags] = (syscallNr === SYS_EXECVE
+      ? [BigInt(AT_FDCWD), ...args.slice(0, 3), 0n]
+      : args) as [bigint, bigint, bigint, bigint, bigint];
     const launch = this.#kernelInstanceForEntry(entry).exports.kernel_launch_exec as (
       ...args: [number, number, number, bigint, bigint, bigint, number]
     ) => bigint;
-    this.#launchBeganWithinKernelEntry(channel, syscallNr, origArgs, launch(
-      channel.pid, this.guestTidForChannel(channel), dirfd, BigInt(path), BigInt(argv), BigInt(envp), flags,
+    this.#launchBeganWithinKernelEntry(channel, syscallNr, [], launch(
+      channel.pid, this.guestTidForChannel(channel), Number(BigInt.asIntN(32, dirfd)), path, argv, envp,
+      Number(BigInt.asIntN(32, flags)),
     ), entry);
   }
 
@@ -10732,8 +10391,8 @@ export class CentralizedKernelWorker {
       cloneAttachment: attachment,
       pendingAttachment: pending,
     };
-    // Event-driven dispatch does not otherwise need the polling flag. Here it
-    // also distinguishes this suspended clone from a mailbox already woken
+    // This
+    // distinguishes this suspended clone from a mailbox already woken
     // for teardown, before a later guest request can be selected.
     channel.handling = true;
 

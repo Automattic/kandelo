@@ -1919,9 +1919,7 @@ export class WasmPosixKernel {
         // is. It used to be a hardcoded 4, which was consistent only while the
         // kernel-side type was `u32`; left at 4 against an i64 parameter it
         // would reject every call, and "fixed" by narrowing the BigInt it
-        // would alias a wasm64 address above 4 GiB onto its low 32 bits —
-        // exactly the failure `checkHandwrittenProcessAddressArguments` warns
-        // about in `kernel-worker.ts`.
+        // would alias a wasm64 address above 4 GiB onto its low 32 bits.
         //
         // Width 8 needs no per-process width lookup, because it is not
         // standing in for one: the real bound is the target process's OWN

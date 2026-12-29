@@ -996,7 +996,7 @@ const reviewedScalarKernelExportCalls: AuditAllowance[] = [
   ),
   // An exec request's path and lists are such addresses too.
   reviewedScalarKernelExportCall(
-    "host/src/kernel-worker.ts::CentralizedKernelWorker.#handleExec::kernel-export-direct-use::launch( channel.pid, this.guestTidForChannel(channel), dirfd, BigInt(path), BigInt(argv), BigInt(envp), flags, )",
+    "host/src/kernel-worker.ts::CentralizedKernelWorker.#handleExec::kernel-export-direct-use::launch( channel.pid, this.guestTidForChannel(channel), Number(BigInt.asIntN(32, dirfd)), path, argv, envp, Number(BigInt.asIntN(32, flags)), )",
   ),
   reviewedScalarKernelExportCall(
     "host/src/kernel-worker.ts::CentralizedKernelWorker.getKernelMemoryPages::kernel-export-direct-use::fn()",

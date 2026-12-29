@@ -3,12 +3,8 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
-import {
-  CHANNEL_SCALAR_SLOT_CONTRACTS,
-  channelResultKind,
-  normalizeChannelScalarArguments,
-} from "../src/channel-scalar-contract";
-import { ABI_SYSCALLS } from "../src/generated/abi";
+import { channelResultKind } from "../src/channel-scalar-contract";
+import { ABI_SYSCALLS, CHANNEL_SCALAR_SLOT_CONTRACTS } from "../src/generated/abi";
 
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const wasmApiSource = ["wasm_api.rs", "wasm_api/mapping_calls.rs"]
@@ -34,93 +30,6 @@ function hostExactI64Slots(): string[] {
 }
 
 describe("channel scalar-slot contract", () => {
-  it("forwards epoll caller addresses with all their physical bits", () => {
-    const events = (1n << 53n) + 16n;
-    const mask = (1n << 54n) + 8n;
-    expect(normalizeChannelScalarArguments(ABI_SYSCALLS.EpollPwait, [
-      3n, events, 1n, -1n, mask, 8n,
-    ])).toEqual([3, events, 1, -1, mask, 8n]);
-    expect(normalizeChannelScalarArguments(ABI_SYSCALLS.EpollWait, [
-      3n, events, 1n, -1n, 0n, 0n,
-    ])).toEqual([3, events, 1, -1, 0, 0]);
-  });
-
-  it("preserves every exact i64 field before kernel scratch dispatch", () => {
-    const exact = (1n << 53n) + 1n;
-    for (const [syscallText, slots] of Object.entries(
-      CHANNEL_SCALAR_SLOT_CONTRACTS,
-    )) {
-      for (const [indexText, kind] of Object.entries(slots)) {
-        if (kind !== "i64") continue;
-        const index = Number(indexText);
-        const rawArgs = Array<bigint>(6).fill(0n);
-        rawArgs[index] = exact;
-        expect(
-          normalizeChannelScalarArguments(Number(syscallText), rawArgs)[index],
-        ).toBe(exact);
-      }
-    }
-  });
-
-  it("applies the default signed-i32 contract before any Number conversion", () => {
-    const raw = (1n << 53n) + 1n;
-    expect(
-      normalizeChannelScalarArguments(ABI_SYSCALLS.Getpid, [
-        raw,
-        0n,
-        0n,
-        0n,
-        0n,
-        0n,
-      ])[0],
-    ).toBe(1);
-  });
-
-  it("normalizes split signed and unsigned words before Number conversion", () => {
-    const tooWideLowWord = 0x1_ffff_ffffn;
-    const widenedNegativeHighWord = 0xffff_ffffn;
-
-    const lseek = normalizeChannelScalarArguments(ABI_SYSCALLS.Seek, [
-      7n,
-      tooWideLowWord,
-      widenedNegativeHighWord,
-      0n,
-      0n,
-      0n,
-    ]);
-    expect(lseek[1]).toBe(0xffff_ffff);
-    expect(lseek[2]).toBe(-1);
-
-    const llseek = normalizeChannelScalarArguments(ABI_SYSCALLS.Llseek, [
-      7n,
-      widenedNegativeHighWord,
-      tooWideLowWord,
-      0n,
-      0n,
-      0n,
-    ]);
-    expect(llseek[1]).toBe(-1);
-    expect(llseek[2]).toBe(0xffff_ffff);
-
-    for (const syscall of [
-      ABI_SYSCALLS.Preadv,
-      ABI_SYSCALLS.Pwritev,
-      ABI_SYSCALLS.Preadv2,
-      ABI_SYSCALLS.Pwritev2,
-    ]) {
-      const vector = normalizeChannelScalarArguments(syscall, [
-        7n,
-        0n,
-        1n,
-        tooWideLowWord,
-        widenedNegativeHighWord,
-        0n,
-      ]);
-      expect(vector[3]).toBe(0xffff_ffff);
-      expect(vector[4]).toBe(-1);
-    }
-  });
-
   it("generates exact and pointer result kinds from the shared table", () => {
     expect(channelResultKind(ABI_SYSCALLS.Seek)).toBe("i64");
     expect(channelResultKind(ABI_SYSCALLS.Time)).toBe("i64");
@@ -149,14 +58,10 @@ describe("channel scalar-slot contract", () => {
     expect(liveConsumers).toEqual(expectedLive);
   });
 
-  it("uses the scalar contract to initialize adjusted arguments", () => {
-    expect(kernelWorkerSource).toContain(
-      "const adjustedArgs = normalizeChannelScalarArguments(syscallNr, rawArgs);",
-    );
+  it("keeps exact results and pointers whole", () => {
     expect(kernelWorkerSource).not.toMatch(
       /syscallNr === SYS_LLSEEK && i ===/,
     );
-    expect(kernelWorkerSource).not.toContain("adjustedArgs.map(Number)");
     expect(kernelWorkerSource).toContain(
       "BigInt.asUintN(64, rawRetVal)",
     );

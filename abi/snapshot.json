@@ -5,7 +5,6 @@
     ],
     "kernel_host": [
       "device_notice_wire",
-      "direct_readiness_address_slots",
       "dri_cleanup_status",
       "export_deny",
       "extension_requests",
@@ -1422,21 +1421,6 @@
     },
     "record_size": 12
   },
-  "direct_readiness_address_slots": [
-    [
-      241,
-      [
-        1,
-        4
-      ]
-    ],
-    [
-      379,
-      [
-        1
-      ]
-    ]
-  ],
   "dri_cleanup_status": {
     "any_other_value": "contract-violation-kernel-traps",
     "complete": 0,
@@ -2620,7 +2604,7 @@
       "manifest_size": 40,
       "manifest_version": 1,
       "optional_kernel_features": 0,
-      "required_host_adapter_version": 164,
+      "required_host_adapter_version": 165,
       "required_worker_features": 7
     },
     "manifest_fields": [
@@ -2956,7 +2940,7 @@
       "reason_offset": 65616,
       "rewriter_version": 1
     },
-    "version": 164,
+    "version": 165,
     "wasm_indirect_call_traps": {
       "nullOrSignatureMismatch": 2,
       "signatureMismatch": 1

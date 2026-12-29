@@ -292,7 +292,8 @@ pub extern "C" fn kernel_program_report(
     }
 }
 
-/// Handle SYS_SPAWN for `caller_tid` of `pid`: read the path and the request
+/// Handle SYS_SPAWN for `caller_tid` of `pid`, whose arguments come as the
+/// caller passed them: read the path and the request
 /// from the caller's memory, and launch what they ask for. The pid goes to
 /// `pid_out` (or nowhere if that is 0) once the program is committed.
 ///
@@ -315,9 +316,12 @@ pub extern "C" fn kernel_launch_spawn(
         if !caller.is_live_explicit_tid(caller_tid) {
             return Err(Errno::ESRCH);
         }
-        let length = |length| usize::try_from(length).unwrap_or(usize::MAX);
+        let width = caller.pointer_width;
+        let address = |raw: u64| crate::guest_request::address(raw as i64, width);
+        let length = |raw: u64| crate::guest_request::length(raw as i64, width);
+        let pid_out = address(pid_out)?;
         let (path, request) = crate::spawn::read_request(
-            &mut WasmHostIO, pid, caller.pointer_width, path, length(path_len), blob, length(blob_len),
+            &mut WasmHostIO, pid, width, address(path)?, length(path_len)?, address(blob)?, length(blob_len)?,
         )?;
         begin(Place::Child, pid, caller_tid, Asked::Spawn { path, request, pid_out, opened: 0 })
     })();
@@ -329,8 +333,8 @@ pub extern "C" fn kernel_launch_spawn(
 
 /// Handle SYS_EXECVE and SYS_EXECVEAT for `caller_tid` of `pid`: read and
 /// check what they ask for (`exec_request`), and launch it in the place of the
-/// caller's program. `path`, `argv` and `envp` are addresses in the caller's
-/// memory; `execve` passes `AT_FDCWD` and no flags.
+/// caller's program. `path`, `argv` and `envp` are the addresses as the caller
+/// passed them; `execve` passes `AT_FDCWD` and no flags.
 ///
 /// Returns as `kernel_launch_spawn` does. The wait of a caller whose program
 /// is replaced ends with that program.
@@ -350,6 +354,8 @@ pub extern "C" fn kernel_launch_exec(
         if !proc.is_live_explicit_tid(caller_tid) {
             return Err(Errno::ESRCH);
         }
+        let address = |raw: u64| crate::guest_request::address(raw as i64, proc.pointer_width);
+        let (path, argv, envp) = (address(path)?, address(argv)?, address(envp)?);
         let arguments = crate::exec_request::ExecArguments { dirfd, path, argv, envp, flags };
         let request = crate::exec_request::ExecRequest::read(proc, &mut WasmHostIO, caller_tid, arguments)?;
         let request = proc.exec_requests.insert(request);

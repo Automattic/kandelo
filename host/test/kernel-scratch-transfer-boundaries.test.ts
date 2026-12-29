@@ -339,8 +339,8 @@ it("tells the kernel's trace of a call that the host takes part in, and forgets 
   const forgotten = vi.fn();
   harness.kernelExports.kernel_trace_syscall = traced;
   harness.kernelExports.kernel_process_detached = forgotten;
-  // The kernel notes a call that it serves itself. A thread's number is an
-  // `int`, and a wasm32 `long` is 32 bits.
+  // The kernel notes a call that it serves itself. It gets the words as the
+  // program passed them.
   dispatchScratchBoundarySyscallWithArgs(harness, ABI_SYSCALLS.ThreadCancel, [-65536, 1, 0x1_0000_0002]);
 
   expect(traced).toHaveBeenCalledTimes(1);
@@ -348,7 +348,7 @@ it("tells the kernel's trace of a call that the host takes part in, and forgets 
   expect([pid, nr]).toEqual([channel.pid, ABI_SYSCALLS.ThreadCancel]);
   expect([a0lo | 0, a0hi | 0]).toEqual([-65536, -1]);
   expect([a1lo, a1hi]).toEqual([1, 0]);
-  expect([a2lo, a2hi]).toEqual([2, 0]);
+  expect([a2lo, a2hi]).toEqual([2, 1]);
 
   expect(worker.deactivateProcess(channel.pid, sharedMemory(2))).toBe(false);
   expect(forgotten).not.toHaveBeenCalled();

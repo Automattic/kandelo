@@ -125,8 +125,6 @@ describe("browser channel-listener scheduling", () => {
       });
 
     worker.listenOnChannel(channel);
-
-    expect(worker.usePolling).toBe(false);
     expect(waitAsync).toHaveBeenCalledOnce();
     // The listener retains only its exact physical word, rather than a view
     // spanning the rest of the process. Assert the target, not view identity.
@@ -203,7 +201,6 @@ function createScheduler(status = CHANNEL_STATUS_IDLE): {
   const worker = Object.assign(createCentralizedKernelWorkerTestDouble(), {
     processes: new Map([[pid, { pid, memory, source: memory, channels: [channel] }]]),
     activeChannels: [channel],
-    usePolling: false,
     relistenBatchSize: 1,
     relistenCount: 0,
   });

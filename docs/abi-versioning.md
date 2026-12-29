@@ -5490,3 +5490,14 @@ too. It said only whether the port is to be open. A server on a machine's
 loopback address gets 1.
 
 Programs keep ABI 56. Rebuild the kernel and host together.
+
+### Host adapter 165
+
+`kernel_launch_fork`, `kernel_launch_spawn` and `kernel_launch_exec` take the
+caller's arguments as the caller passed them. The kernel cuts each address and
+length to the caller's pointer width itself, and refuses one that does not fit:
+`EFAULT` for an address, `EINVAL` for a length. A wasm32 program may pass a value
+from 2 GiB on with its sign extended, so a host that only copies the channel's
+words was wrong for those before.
+
+Programs keep ABI 56. Rebuild the kernel and host together.

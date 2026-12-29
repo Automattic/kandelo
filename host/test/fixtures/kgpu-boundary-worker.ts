@@ -155,7 +155,6 @@ async function execute() {
   await sleep(50);
   const afterExit = await drainAll();
   await programs.close();
-  kernel.stopPolling();
   return { ...result, code, kicks, afterExit };
 }
 

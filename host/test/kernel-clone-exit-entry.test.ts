@@ -169,7 +169,7 @@ function makeHarness(
     }]]),
     relistenBatchSize: 64,
     relistenCount: 0,
-    usePolling: true,
+    listenOnChannel: () => {},
   });
   worker.testAuthority.initializeKernelForTest({
     instance: gatedInstance,
