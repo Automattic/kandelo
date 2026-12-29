@@ -4924,15 +4924,7 @@ fn release_ofd_reference_with_preclosed(
             FileType::PtySlave => {
                 let pty_idx = host_handle as usize;
                 if let Some(pty) = crate::pty::get_pty(pty_idx) {
-                    if pty.slave_refs > 0 {
-                        pty.slave_refs -= 1;
-                        if pty.slave_refs == 0 {
-                            crate::epoll::notify(crate::epoll::Source::Pty(pty.index, true), 0x10);
-                        }
-                        if pty.slave_refs == 0 {
-                            crate::wakeup::push_pty_readiness();
-                        }
-                    }
+                    pty.close_slave();
                     if !pty.is_alive() {
                         crate::pty::free_pty(pty_idx);
                     }

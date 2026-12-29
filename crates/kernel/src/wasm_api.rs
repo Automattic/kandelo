@@ -13764,14 +13764,14 @@ pub extern "C" fn kernel_inject_datagram(
 // the kernel's syscall channel (e.g. for browser xterm.js integration).
 
 /// Take the next output of the terminal that `pid` was started with. Returns how
-/// many bytes, 0 if there are none, or `-ENOENT` if the terminal is gone.
+/// many bytes, 0 if there are none now, or `-ENOENT` if none will come any more
+/// (`pty::read_for_host`). A notice says when to read (`KIND_TERMINAL`).
 #[unsafe(no_mangle)]
 pub extern "C" fn kernel_pty_master_read(pid: u32, buf_ptr: *mut u8, buf_len: u32) -> i32 {
-    let Some(pty) = crate::pty::started_with(pid).and_then(crate::pty::get_pty) else {
-        return -(Errno::ENOENT as i32);
-    };
+    // SAFETY: the host lends the whole buffer.
     let buf = unsafe { core::slice::from_raw_parts_mut(buf_ptr, buf_len as usize) };
-    pty.master_read(buf) as i32
+    let ended = kernel_get_process_exit_signal(pid) != -1;
+    crate::pty::read_for_host(pid, ended, buf).map_or_else(|error| -(error as i32), |read| read as i32)
 }
 
 // ---------------------------------------------------------------------------

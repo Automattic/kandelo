@@ -4,6 +4,7 @@ use crate::terminal::TerminalState;
 use alloc::collections::VecDeque;
 use alloc::string::String;
 use core::cell::UnsafeCell;
+use wasm_posix_shared::Errno;
 
 /// Maximum number of concurrent PTY pairs.
 pub const MAX_PTYS: usize = 64;
@@ -39,8 +40,11 @@ pub struct PtyPair {
     pub master_refs: u32,
     /// Number of open file descriptors referencing the slave side.
     pub slave_refs: u32,
-    /// The process that the host started with this terminal, or 0.
+    /// The process that the host started with this terminal, or 0. The host has
+    /// the master side then (`read_for_host`).
     pub started_with: u32,
+    /// The host knows that there is something to read.
+    host_told: bool,
     /// The kernel's own last message, while nothing followed it.
     last_message: Option<String>,
 }
@@ -59,6 +63,7 @@ impl PtyPair {
             master_refs: 0,
             slave_refs: 0,
             started_with: 0,
+            host_told: false,
             last_message: None,
         }
     }
@@ -119,6 +124,7 @@ impl PtyPair {
 
         if signal.is_some() {
             crate::wakeup::push_pty_readiness();
+            self.tell_host();
             return signal;
         }
 
@@ -143,6 +149,7 @@ impl PtyPair {
         }
         if self.output_buf.len() > old_output {
             crate::epoll::notify(crate::epoll::Source::Pty(self.index, true), 0x41);
+            self.tell_host();
         }
 
         if (!was_readable && self.slave_has_data()) || (!had_output && self.master_has_data()) {
@@ -247,7 +254,28 @@ impl PtyPair {
                 self.output_buf.push_back(byte);
             }
         }
+        if !data.is_empty() {
+            self.tell_host();
+        }
         data.len()
+    }
+
+    /// The host reads this terminal: tell it once that there is output, or that
+    /// nobody writes any more.
+    pub fn tell_host(&mut self) {
+        if self.started_with != 0 && !core::mem::replace(&mut self.host_told, true) {
+            crate::device_notice::push(wasm_posix_shared::device_notice_wire::KIND_TERMINAL, self.started_with, 0);
+        }
+    }
+
+    /// One slave side less.
+    pub fn close_slave(&mut self) {
+        self.slave_refs = self.slave_refs.saturating_sub(1);
+        if self.slave_refs == 0 {
+            crate::epoll::notify(crate::epoll::Source::Pty(self.index, true), wasm_posix_shared::epoll::EPOLLHUP);
+            crate::wakeup::push_pty_readiness();
+            self.tell_host();
+        }
     }
 
     /// Write a line from the kernel to the person at this terminal, unless it
@@ -319,6 +347,32 @@ pub fn get_pty(idx: usize) -> Option<&'static mut PtyPair> {
 /// The terminal that the host started `pid` with.
 pub fn started_with(pid: u32) -> Option<usize> {
     get_table().iter().position(|slot| slot.as_ref().is_some_and(|pty| pid != 0 && pty.started_with == pid))
+}
+
+/// Process `pid` has ended. If the host started it on a terminal, nobody may
+/// write there any more.
+pub fn process_ended(pid: u32) {
+    if let Some(pty) = started_with(pid).and_then(get_pty) {
+        pty.tell_host();
+    }
+}
+
+/// Read what programs wrote to the terminal that the host started `pid` with. 0:
+/// that is all for now. The host closes its side once nobody can write there any
+/// more: `ended` says that `pid` has ended, and then only an open slave side can.
+/// It is `ENOENT` from then on.
+pub fn read_for_host(pid: u32, ended: bool, buf: &mut [u8]) -> Result<usize, Errno> {
+    let index = started_with(pid).ok_or(Errno::ENOENT)?;
+    let pty = get_pty(index).ok_or(Errno::ENOENT)?;
+    let read = pty.master_read(buf);
+    if read == 0 {
+        pty.host_told = false;
+        if ended && pty.slave_refs == 0 {
+            free_pty(index);
+            return Err(Errno::ENOENT);
+        }
+    }
+    Ok(read)
 }
 
 /// Free a PTY pair (when both sides are closed).
@@ -448,6 +502,63 @@ mod tests {
         assert_eq!(pty.master_read(&mut bytes), 11);
         pty.slave_write(b"next repaint");
         assert!(take(), "drain then write emits a fresh wake");
+    }
+
+    #[test]
+    fn a_host_hears_of_output_once_until_it_has_read_all() {
+        let _pty_table = test_table_lock();
+        reset_table();
+        let notices = || crate::device_notice::take(9).into_iter().map(|notice| (notice.kind, notice.id)).collect::<alloc::vec::Vec<_>>();
+        const TOLD: (u32, u32) = (wasm_posix_shared::device_notice_wire::KIND_TERMINAL, 41);
+        notices();
+        let guests_own = get_pty(alloc_pty(0, 0).unwrap()).unwrap();
+        guests_own.slave_write(b"x");
+        assert_eq!(notices(), [], "a program reads this one");
+
+        let pty = get_pty(alloc_pty(0, 0).unwrap()).unwrap();
+        (pty.started_with, pty.master_refs, pty.slave_refs) = (41, 1, 2);
+        pty.slave_write(b"one");
+        pty.slave_write(b"two");
+        assert_eq!(notices(), [TOLD]);
+        let mut buf = [0; 4];
+        assert_eq!(read_for_host(41, false, &mut buf), Ok(4));
+        pty.slave_write(b"!");
+        assert_eq!(notices(), [], "it still reads");
+        assert_eq!(read_for_host(41, false, &mut buf), Ok(3));
+        assert_eq!(read_for_host(41, false, &mut buf), Ok(0));
+        pty.process_master_input(b'a');
+        assert_eq!(notices(), [TOLD], "what is typed is echoed");
+        assert_eq!(read_for_host(41, false, &mut buf), Ok(1));
+        assert_eq!(read_for_host(41, false, &mut buf), Ok(0));
+
+        pty.close_slave();
+        assert_eq!(read_for_host(41, true, &mut buf), Ok(0), "a child still has it");
+        pty.slave_write(b"z");
+        pty.close_slave();
+        assert_eq!(notices(), [TOLD]);
+        assert_eq!(read_for_host(41, true, &mut buf), Ok(1));
+        assert_eq!(read_for_host(41, true, &mut buf), Err(Errno::ENOENT));
+        assert_eq!(started_with(41), None);
+        reset_table();
+    }
+
+    #[test]
+    fn a_terminal_goes_with_the_last_program_on_it() {
+        let _pty_table = test_table_lock();
+        reset_table();
+        let mut table = crate::process_table::ProcessTable::new();
+        let mut host = crate::process::test_host::GuestMemoryHost::new(0x1000, 64);
+        for _ in 0..=MAX_PTYS {
+            let pid = table.create_process().unwrap();
+            table.start_on_terminal(pid, &mut host).unwrap();
+            let mut buf = [0; 4];
+            assert_eq!(read_for_host(pid, false, &mut buf), Ok(0));
+            crate::device_notice::take(9);
+            crate::syscalls::sys_exit(table.get_mut(pid).unwrap(), &mut host, 0);
+            assert_eq!(crate::device_notice::take(9).len(), 1);
+            assert_eq!(read_for_host(pid, true, &mut buf), Err(Errno::ENOENT));
+        }
+        reset_table();
     }
 
     #[test]

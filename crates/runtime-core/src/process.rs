@@ -1753,6 +1753,7 @@ impl Process {
         );
         crate::process_table::queue_process_exit(self.pid);
         crate::wait_park::note_process_ended(self.pid, self.ppid, status);
+        crate::pty::process_ended(self.pid);
         true
     }
 
@@ -1776,6 +1777,7 @@ impl Process {
         );
         crate::process_table::queue_process_exit(self.pid);
         crate::wait_park::note_process_ended(self.pid, self.ppid, 128 + signum as i32);
+        crate::pty::process_ended(self.pid);
         true
     }
 

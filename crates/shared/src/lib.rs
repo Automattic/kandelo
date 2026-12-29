@@ -753,6 +753,10 @@ pub mod device_notice_wire {
     /// The host draws the display of CRTC `id` at another size now: `status` is
     /// its width in the upper and its height in the lower 16 bits.
     pub const KIND_DISPLAY_SIZE: u32 = 9;
+    /// There is output of the terminal that process `id` was started with, or
+    /// there will be none any more. The host reads (`kernel_pty_master_read`) until
+    /// nothing is left, and hears of what comes next.
+    pub const KIND_TERMINAL: u32 = 10;
 
     /// What an embedder shows of the GPU device.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -4007,7 +4011,8 @@ pub mod abi {
     /// 197: the kernel knows by itself whether a thread's `clone` still waits
     ///     (`kernel_worker_left`), and reaps the programs of the machine's owner. It
     ///     reaps those of a job with one call (`kernel_reap_job`).
-    pub const HOST_ADAPTER_VERSION: u32 = 197;
+    /// 198: a notice says when a terminal has output (`KIND_TERMINAL`).
+    pub const HOST_ADAPTER_VERSION: u32 = 198;
     pub const HOST_ADAPTER_MANIFEST_SIZE: u16 = core::mem::size_of::<HostAdapterManifest>() as u16;
 
     pub const HOST_FEATURE_SHARED_ARRAY_BUFFER: u32 = 1 << 0;
