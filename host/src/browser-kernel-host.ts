@@ -112,8 +112,6 @@ export interface BrowserKernelOptions extends MachineHostOptions {
    * default desktop budget.
    */
   memoryProfile?: string;
-  /** Additional VFS mount points */
-  extraMounts?: Array<{ mountPoint: string; backend: { open: Function } }>;
   /** Environment variables for spawned processes */
   env?: string[];
   /** Called when a process writes to stdout */
@@ -126,8 +124,6 @@ export interface BrowserKernelOptions extends MachineHostOptions {
   onProcessStderr?: (pid: number, data: Uint8Array) => void;
   /** Called when a port gets its first listening process. */
   onListenTcp?: (pid: number, port: number) => void;
-  /** Pre-compiled thread module for clone(). Avoids recompiling large wasm for each thread. */
-  threadModule?: WebAssembly.Module;
   /** Debug: log every syscall to the kernel-worker console. Noisy. */
   enableSyscallLog?: boolean;
   /** Debug: only log syscalls for processes of the given pointer width
@@ -186,18 +182,6 @@ export interface BrowserKernelBootOptions {
   /** Initial stdin bytes (with implicit EOF). */
   stdin?: Uint8Array;
 }
-
-export type BrowserKernelOwnedImageBootOptions = Omit<
-  BrowserKernelBootOptions,
-  "vfsImage"
-> & {
-  /**
-   * One whole ordinary ArrayBuffer whose ownership is transferred to the
-   * kernel worker. The caller must finish hashing or otherwise inspecting the
-   * bytes before this call because the buffer is detached during boot.
-   */
-  vfsImage: ArrayBuffer;
-};
 
 export interface BrowserKernelOwnedImageInitOptions {
   experimentalResizablePersistenceName?: string;
@@ -516,17 +500,6 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
   }
 
   /**
-   * Ownership-taking peer of {@link boot}. This avoids structured-cloning a
-   * large VFS image when the caller will never reuse its bytes.
-   */
-  async bootFromOwnedImage(
-    options: BrowserKernelOwnedImageBootOptions,
-  ): Promise<{ pid: number; exit: Promise<number> }> {
-    await this.initFromOwnedImage(options);
-    return this.spawnFirstProcess(options);
-  }
-
-  /**
    * Load a pre-built VFS image into the kernel worker WITHOUT spawning a
    * first process. The kernel parses the image and owns the filesystem; the
    * main thread keeps no filesystem state, so the whole VFS is reclaimed when
@@ -672,7 +645,6 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
 
   private processLimits(): ProcessLimits {
     return {
-      maxWorkers: this.options.maxWorkers,
       maxMemoryPages: this.maxPages,
       maxProcessMemoryBytes: this.options.maxProcessMemoryBytes
         ?? this.options.maxWorkers * this.maxPages * WASM_PAGE_SIZE,
@@ -873,7 +845,7 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
         const transferBuf = opts.kernelWasmBytes.slice(0);
         this.maxVfsFileReadBytes = selectVfsFileReadBytes(this.options.maxVfsFileReadBytes, this.memoryProfile.kernelMaxPages);
         const { options, memoryProfile } = this;
-        const { maxWorkers, maxMemoryPages, maxProcessMemoryBytes } = this.processLimits();
+        const { maxMemoryPages, maxProcessMemoryBytes } = this.processLimits();
         const savedComputer = opts.experimentalResizablePersistenceName;
         if (opts.requireExistingRootfsPersistence && savedComputer === undefined) {
           throw new Error("requireExistingRootfsPersistence requires a name");
@@ -898,7 +870,7 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
               totalBytes: options.memoryGroups?.totalBytes ?? memoryProfile.memoryGroupTotalBytes,
               maximumGroups: options.memoryGroups?.maximumGroups ?? memoryProfile.memoryGroupMaximumGroups,
             },
-            maxWorkers, maxMemoryPages, maxProcessMemoryBytes,
+            maxMemoryPages, maxProcessMemoryBytes,
             kernelMaxPages: memoryProfile.kernelMaxPages,
             rootfsMetadataBytes: options.rootfsMetadataBytes,
             exchange: {
@@ -975,7 +947,7 @@ export class BrowserKernel extends MachineHost<MainToKernelMessage> {
    * The exit promise is wired up after the pid is known.
    */
   private async spawnFirstProcess(
-    options: BrowserKernelBootOptions | BrowserKernelOwnedImageBootOptions,
+    options: BrowserKernelBootOptions,
   ): Promise<{ pid: number; exit: Promise<number> }> {
     const spawnStartedBeforeExitSequence = this.exitSequence;
     const stdin = options.stdin ?? (!options.pty ? new Uint8Array() : undefined);

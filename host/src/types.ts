@@ -26,9 +26,6 @@ export interface KernelConfig {
   retirementChecksWorker?: () => import("./retirement-checks-service").RetirementChecksWorker;
   /** What the GPU worker can do, for an embedder that runs it itself. */
   gpu?: { readonly runs: boolean; readonly renders: boolean };
-  maxWorkers: number;
-  dataBufferSize: number;
-  useSharedMemory: boolean;
   /** The most memory a process may have, in pages. */
   maxProcessPages?: number;
   /** Host default pthread slots when process wasm declares -1. */

@@ -285,9 +285,6 @@ async function makeWorker(
 ): Promise<AdvisoryLockTestWorker> {
   const worker = createCentralizedKernelWorkerTestDouble({
     config: {
-      maxWorkers: 4,
-      dataBufferSize: 65_536,
-      useSharedMemory: true,
     },
     io: platform,
   });

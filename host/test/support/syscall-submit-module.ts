@@ -25,7 +25,6 @@ function bootedKernel(): Promise<CentralizedKernelWorker> {
     const bytes = readFileSync(kernelPath);
     const booted = new CentralizedKernelWorker(
       {
-        maxWorkers: 1, dataBufferSize: 65536, useSharedMemory: true,
         // Tests take the module; nothing launches through this Worker.
         retirementChecksWorker: () => ({
           postMessage() {}, onMessage() {}, onFailure() {}, terminate() {},

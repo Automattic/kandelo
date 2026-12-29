@@ -52,7 +52,7 @@ async function execute() {
   let stdout = '', stderr = '', fatal: string | undefined, kicks = 0;
   const diagnostics: string[] = [];
   const programs = fixturePrograms(() => kernel, { adapter: new NodeWorkerAdapter(), report: message => diagnostics.push(message) });
-  const kernel: CentralizedKernelWorker = new CentralizedKernelWorker({ maxWorkers: 16, dataBufferSize: 65536, useSharedMemory: true, kernelMaxPages: 1024,
+  const kernel: CentralizedKernelWorker = new CentralizedKernelWorker({ kernelMaxPages: 1024,
     memoryGroups: fixtureGroupBudget(2048 * 65536),
     // R3: without a renderer, context creation is ENODEV. This fixture is the GPU
     // worker itself, the first one the kernel orders.

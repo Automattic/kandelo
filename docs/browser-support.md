@@ -3131,8 +3131,8 @@ use the composer, and it changes no file of the image.
    use at runtime is recorded as a number, so capacity never ships as download
    bytes.
 2. **Runtime**: The page fetches the `.kandelo-disk` file and passes it to
-   `BrowserKernel.boot()` / `initFromImage()` (or the ownership-taking
-   `bootFromOwnedImage()` / `initFromOwnedImage()`). The main thread
+   `BrowserKernel.boot()` / `initFromImage()` (or `initFromOwnedImage()`,
+   which takes the caller's buffer without a copy). The main thread
    zstd-decodes it and transfers the bytes to the kernel worker; the kernel
    loads it with `kernel_start`, refusing an image whose ABI,
    seals or deferred-file sections it cannot verify. Files the image only

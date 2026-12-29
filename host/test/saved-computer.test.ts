@@ -370,7 +370,7 @@ describe("a program's writes on a disk that fails", () => {
   /** A kernel with the disk open and one process, whose system calls the test makes. */
   async function machine(image: Uint8Array, disk: DiskDirectory, onStorage?: (left: DiskStorage) => void) {
     const worker = createCentralizedKernelWorkerTestDouble({
-      config: { maxWorkers: 4, dataBufferSize: 65536, useSharedMemory: true }, io: new NodePlatformIO(),
+      config: {}, io: new NodePlatformIO(),
     });
     configureRootfsOverlayFromImage(worker, {
       imageLength: image.length,
