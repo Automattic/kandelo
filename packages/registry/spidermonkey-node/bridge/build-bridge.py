@@ -26,7 +26,7 @@ SOURCE_INTERFACE_HEADERS = {
         'v8-template.h', 'v8-typed-array.h', 'v8-value.h', 'v8-external.h', 'v8-regexp.h',
     )},
     **{f'cppgc/{name}.h': '../engine-gc-api.h' for name in (
-        'allocation', 'garbage-collected', 'name-provider', 'persistent',
+        'allocation', 'garbage-collected', 'heap', 'name-provider', 'persistent',
     )},
 }
 

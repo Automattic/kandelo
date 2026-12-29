@@ -113,6 +113,7 @@ template<class T> class Local {
   template<class U> bool operator==(Local<U> other) const { return SameLocal(pointer_,other.get()); }
   template<class U> bool operator==(const PersistentBase<U>& other)const{return other==*this;}
   template<class U> Local<U> As() const;
+  template<class U> static Local<T> Cast(Local<U> value){return value.template As<T>();}
   static Local<T> New(Isolate*,const PersistentBase<T>&);
 };
 template<class T> class MaybeLocal {
@@ -186,6 +187,10 @@ struct Context:public Data {
    public:
     explicit Scope(Local<Context>);~Scope();
   };
+  // Scope is the usual way in. These two serve code that cannot keep to a
+  // block: Exit of a context that Enter did not enter, such as the one a
+  // callback runs in, leaves no current context until it is entered again.
+  void Enter();void Exit();
   Local<Object> Global();
   void SetSecurityToken(Local<Value>);
   Local<Value> GetSecurityToken();
@@ -417,6 +422,7 @@ bool SamePersistentCells(const PersistentCell*,const PersistentCell*);
 void WeakenPersistentCell(PersistentCell*,bool);
 void WeakenPersistentCell(PersistentCell*,std::function<void(Isolate*)>);
 void StrengthenPersistentCell(PersistentCell*);
+Isolate* CurrentIsolate();
 // The first member is an actual Local, pointer-interconvertible with this
 // standard-layout object. Node's unchanged PersistentToLocal::Strong borrows
 // this member; its pointee is a stable native wrapper, never a JS heap address.
@@ -448,6 +454,9 @@ template<class T> class PersistentBase {
     local_=Local<T>(static_cast<T*>(BorrowPersistentLocal(cell_)));
   }
   void Reset(){local_={};DeletePersistentCell(std::exchange(cell_,nullptr));}
+ protected:
+  void Abandon(){local_={};cell_=nullptr;}
+ public:
   void SetWeak(){WeakenPersistentCell(cell_,false);}
   template<class P> void SetWeak(P* parameter,typename WeakCallbackInfo<P>::Callback callback,WeakCallbackType type) {
     if(type!=WeakCallbackType::kParameter||!callback)Crash("Invalid native weak callback");
@@ -463,6 +472,29 @@ template<class T> class PersistentBase {
 static_assert(PersistentBase<Value>::HasCompatibleLayout());
 template<class T> class Global:public PersistentBase<T> {
  public:using PersistentBase<T>::PersistentBase;
+};
+template<class T> struct NonCopyablePersistentTraits {static constexpr bool kCopyable=false;};
+template<class T> struct CopyablePersistentTraits {static constexpr bool kCopyable=true;};
+// Unlike Global, a Persistent keeps its value when it is destroyed, as in V8:
+// addons keep static ones, whose destructors run after the isolate is gone.
+// Its owner calls Reset.
+template<class T,class M=NonCopyablePersistentTraits<T>> class Persistent:public PersistentBase<T> {
+ public:
+  Persistent()=default;
+  template<class S> requires std::is_base_of_v<T,S>
+  Persistent(Isolate* isolate,Local<S> value):PersistentBase<T>(isolate,value){}
+  template<class S,class N> requires std::is_base_of_v<T,S>
+  Persistent(Isolate* isolate,const Persistent<S,N>& value):PersistentBase<T>(isolate,value.Get(isolate)){}
+  Persistent(const Persistent& other) requires M::kCopyable:PersistentBase<T>(){Copy(other);}
+  Persistent& operator=(const Persistent& other) requires M::kCopyable{if(this!=&other)Copy(other);return *this;}
+  Persistent(const Persistent&) requires(!M::kCopyable)=delete;
+  Persistent& operator=(const Persistent&) requires(!M::kCopyable)=delete;
+  ~Persistent(){this->Abandon();}
+ private:
+  void Copy(const Persistent& other){
+    if(other.IsEmpty()){this->Reset();return;}
+    auto* isolate=CurrentIsolate();this->Reset(isolate,other.Get(isolate));
+  }
 };
 template<class T> Local<T> Local<T>::New(Isolate* isolate,const PersistentBase<T>& value){return value.Get(isolate);}
 struct TracedRoot;
@@ -837,6 +869,18 @@ class String : public Name {
     const uint8_t* data8() const;const uint16_t* data16() const;
   };
   using WriteFlags=kandelo::node::stringapi::WriteFlags;
+  // The value as a string in UTF-8, with U+FFFD for what is not valid. Null
+  // if it has no string form; the exception that says so is dropped.
+  class Utf8Value {
+    std::unique_ptr<char[]> text_;
+    size_t length_=0;
+   public:
+    Utf8Value(Isolate*,Local<v8::Value>);
+    Utf8Value(const Utf8Value&)=delete;Utf8Value& operator=(const Utf8Value&)=delete;
+    char* operator*(){return text_.get();}
+    const char* operator*()const{return text_.get();}
+    size_t length()const{return length_;}
+  };
   static Local<String> Empty(Isolate*);
   template<size_t N> static Local<String> NewFromUtf8Literal(Isolate* isolate,const char(&text)[N],NewStringType type=NewStringType::kNormal) {
     static_assert(N>0&&N-1<=size_t(std::numeric_limits<int>::max()));
@@ -1057,6 +1101,8 @@ class Isolate {
   ArrayBuffer::Allocator* GetArrayBufferAllocator();
   std::shared_ptr<ArrayBuffer::Allocator> GetArrayBufferAllocatorShared();
   void SetStackLimit(uintptr_t);void LowMemoryNotification();
+  enum GarbageCollectionType{kFullGarbageCollection,kMinorGarbageCollection};
+  void RequestGarbageCollectionForTesting(GarbageCollectionType);
   void SetCaptureStackTraceForUncaughtExceptions(bool,int=10,StackTrace::StackTraceOptions=StackTrace::kOverview);
   void SetPrepareStackTraceCallback(PrepareStackTraceCallback);
   void SetAbortOnUncaughtExceptionCallback(AbortOnUncaughtExceptionCallback);

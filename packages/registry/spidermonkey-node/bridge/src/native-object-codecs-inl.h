@@ -168,6 +168,7 @@ void Isolate::CancelTerminateExecution() {
   // No Frame/Realm/Environment access, root mutation or shell job reset here.
   state->cx->cancelNativeTermination();
 }
+Isolate* CurrentIsolate(){return Isolate::GetCurrent();}
 Isolate* Isolate::GetCurrent(){auto* isolate=TryGetCurrent();CHECK(isolate);return isolate;}
 Isolate* Isolate::TryGetCurrent(){
   if(IsolateScopeData::current)return &IsolateScopeData::current->owner->isolate;
@@ -208,6 +209,10 @@ uint16_t* Isolate::RegisterEmbedderDataType(const char* name,size_t nativeSize){
   CHECK_LE(registry->next,uint32_t(UINT16_MAX));
   auto [entry,inserted]=registry->types.emplace(name,Type{uint16_t(registry->next++),nativeSize});CHECK(inserted);
   return &entry->second.id;
+}
+void Isolate::RequestGarbageCollectionForTesting(GarbageCollectionType type){
+  if(type==kFullGarbageCollection)NativeMemoryServices::CollectForTesting(this);
+  else NativeMemoryServices::CollectNurseryForTesting(this);
 }
 void Isolate::LowMemoryNotification(){
   NativeMemoryServices::LowMemory(this);
