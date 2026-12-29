@@ -1,0 +1,1 @@
+**Multicast membership calls report errors that they used to hide.** Joining a group twice fails with `EADDRINUSE`, and leaving a group, or dropping a source, that is not there fails with `EADDRNOTAVAIL`.

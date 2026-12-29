@@ -14302,49 +14302,19 @@ fn udp_take_socket_error(proc: &mut Process, sock_idx: usize) -> Result<(), Errn
     Err(Errno::from_u32(err).unwrap_or(Errno::EIO))
 }
 
-fn ipv4_multicast_membership_mut(
-    sock: &mut crate::socket::SocketInfo,
-    group: [u8; 4],
-    interface_addr: [u8; 4],
-    source: Option<([u8; 4], bool)>,
-) -> Result<&mut crate::socket::Ipv4MulticastMembership, Errno> {
-    if let Some(idx) = sock
-        .ipv4_multicast_memberships
-        .iter()
-        .position(|m| m.group == group && m.interface_addr == interface_addr)
-    {
-        let membership = &mut sock.ipv4_multicast_memberships[idx];
-        if let Some((source, blocked)) = source {
-            let sources = if blocked { &mut membership.blocked_sources } else { &mut membership.included_sources };
-            if !sources.contains(&source) { sources.try_reserve(1)?; }
-        }
-        return Ok(membership);
+fn add_multicast_source(sources: &mut crate::IoBuffer<[u8; 4]>, source: [u8; 4]) -> Result<(), Errno> {
+    if sources.contains(&source) {
+        return Err(Errno::EADDRNOTAVAIL);
     }
-    let mut blocked_sources = crate::IoBuffer::new();
-    let mut included_sources = crate::IoBuffer::new();
-    if let Some((_, blocked)) = source {
-        if blocked { blocked_sources.try_reserve(1)?; } else { included_sources.try_reserve(1)?; }
-    }
-    sock.ipv4_multicast_memberships.try_reserve(1)?;
-    sock.ipv4_multicast_memberships
-        .push(crate::socket::Ipv4MulticastMembership {
-            group,
-            interface_addr,
-            any_source: false,
-            blocked_sources,
-            included_sources,
-        });
-    Ok(sock.ipv4_multicast_memberships
-        .last_mut()
-        .expect("membership was just pushed"))
+    sources.try_reserve(1)?;
+    sources.push(source);
+    Ok(())
 }
 
-fn ipv4_multicast_leave_if_empty(sock: &mut crate::socket::SocketInfo, idx: usize) {
-    if let Some(m) = sock.ipv4_multicast_memberships.get(idx) {
-        if !m.any_source && m.included_sources.is_empty() {
-            sock.ipv4_multicast_memberships.remove(idx);
-        }
-    }
+fn remove_multicast_source(sources: &mut crate::IoBuffer<[u8; 4]>, source: [u8; 4]) -> Result<(), Errno> {
+    let at = sources.iter().position(|known| *known == source).ok_or(Errno::EADDRNOTAVAIL)?;
+    sources.remove(at);
+    Ok(())
 }
 
 /// Apply an IPv4 multicast membership/source-filter socket option.
@@ -14354,6 +14324,13 @@ fn ipv4_multicast_leave_if_empty(sock: &mut crate::socket::SocketInfo, idx: usiz
 /// and interface be received by sockets bound to the destination port, source
 /// filters suppress or include sources, and sends to groups with no local
 /// listeners still succeed like UDP datagrams.
+///
+/// A socket takes either every source of a group but the blocked ones, or
+/// only the sources that it named. The errors are RFC 3678's, as on macOS and
+/// the BSDs: `EADDRINUSE` for a group that is joined already, `EADDRNOTAVAIL`
+/// for a group or source that is not there to change (or a source that is
+/// there already), and `EINVAL` for an option of the other kind of membership.
+/// Linux differs in one: a source option without a membership is `EINVAL`.
 pub fn sys_setsockopt_ipv4_multicast(
     proc: &mut Process,
     fd: i32,
@@ -14390,66 +14367,65 @@ pub fn sys_setsockopt_ipv4_multicast(
     }
     sock.prepare_option(IPPROTO_IP, optname)?;
 
+    let source = source.unwrap_or_default();
+    // Leaving without naming an interface leaves the group on any of them.
+    let any_interface = interface_addr == [0; 4] && matches!(optname, IP_DROP_MEMBERSHIP | MCAST_LEAVE_GROUP);
+    let joined = sock.ipv4_multicast_memberships.iter()
+        .position(|m| m.group == group && (any_interface || m.interface_addr == interface_addr));
+    let member = |any_source| crate::socket::Ipv4MulticastMembership {
+        group,
+        interface_addr,
+        any_source,
+        blocked_sources: crate::IoBuffer::new(),
+        included_sources: crate::IoBuffer::new(),
+    };
     match optname {
         IP_ADD_MEMBERSHIP | MCAST_JOIN_GROUP => {
-            let membership = ipv4_multicast_membership_mut(&mut sock, group, interface_addr, None)?;
-            membership.any_source = true;
-            sock.set_option(IPPROTO_IP, optname, 1)?;
-            Ok(())
+            if joined.is_some() {
+                return Err(Errno::EADDRINUSE);
+            }
+            sock.ipv4_multicast_memberships.try_reserve(1)?;
+            sock.ipv4_multicast_memberships.push(member(true));
+        }
+        IP_ADD_SOURCE_MEMBERSHIP | MCAST_JOIN_SOURCE_GROUP if joined.is_none() => {
+            sock.ipv4_multicast_memberships.try_reserve(1)?;
+            let mut membership = member(false);
+            add_multicast_source(&mut membership.included_sources, source)?;
+            sock.ipv4_multicast_memberships.push(membership);
         }
         IP_DROP_MEMBERSHIP | MCAST_LEAVE_GROUP => {
-            sock.ipv4_multicast_memberships
-                .retain(|m| !(m.group == group && m.interface_addr == interface_addr));
-            sock.set_option(IPPROTO_IP, optname, 1)?;
-            Ok(())
+            sock.ipv4_multicast_memberships.remove(joined.ok_or(Errno::EADDRNOTAVAIL)?);
         }
-        IP_BLOCK_SOURCE | MCAST_BLOCK_SOURCE => {
-            let source = source.ok_or(Errno::EINVAL)?;
-            let membership = ipv4_multicast_membership_mut(&mut sock, group, interface_addr, Some((source, true)))?;
-            if !membership.blocked_sources.contains(&source) {
-                membership.blocked_sources.push(source);
+        _ => {
+            let index = joined.ok_or(Errno::EADDRNOTAVAIL)?;
+            let membership = &mut sock.ipv4_multicast_memberships[index];
+            let blocks = matches!(
+                optname,
+                IP_BLOCK_SOURCE | MCAST_BLOCK_SOURCE | IP_UNBLOCK_SOURCE | MCAST_UNBLOCK_SOURCE
+            );
+            if membership.any_source != blocks {
+                return Err(Errno::EINVAL);
             }
-            sock.set_option(IPPROTO_IP, optname, 1)?;
-            Ok(())
-        }
-        IP_UNBLOCK_SOURCE | MCAST_UNBLOCK_SOURCE => {
-            let source = source.ok_or(Errno::EINVAL)?;
-            if let Some(membership) = sock
-                .ipv4_multicast_memberships
-                .iter_mut()
-                .find(|m| m.group == group && m.interface_addr == interface_addr)
-            {
-                membership.blocked_sources.retain(|s| *s != source);
+            match optname {
+                IP_BLOCK_SOURCE | MCAST_BLOCK_SOURCE => {
+                    add_multicast_source(&mut membership.blocked_sources, source)?;
+                }
+                IP_UNBLOCK_SOURCE | MCAST_UNBLOCK_SOURCE => {
+                    remove_multicast_source(&mut membership.blocked_sources, source)?;
+                }
+                IP_ADD_SOURCE_MEMBERSHIP | MCAST_JOIN_SOURCE_GROUP => {
+                    add_multicast_source(&mut membership.included_sources, source)?;
+                }
+                _ => {
+                    remove_multicast_source(&mut membership.included_sources, source)?;
+                    if membership.included_sources.is_empty() {
+                        sock.ipv4_multicast_memberships.remove(index);
+                    }
+                }
             }
-            sock.set_option(IPPROTO_IP, optname, 1)?;
-            Ok(())
         }
-        IP_ADD_SOURCE_MEMBERSHIP | MCAST_JOIN_SOURCE_GROUP => {
-            let source = source.ok_or(Errno::EINVAL)?;
-            let membership = ipv4_multicast_membership_mut(&mut sock, group, interface_addr, Some((source, false)))?;
-            if !membership.included_sources.contains(&source) {
-                membership.included_sources.push(source);
-            }
-            sock.set_option(IPPROTO_IP, optname, 1)?;
-            Ok(())
-        }
-        IP_DROP_SOURCE_MEMBERSHIP | MCAST_LEAVE_SOURCE_GROUP => {
-            let source = source.ok_or(Errno::EINVAL)?;
-            if let Some(idx) = sock
-                .ipv4_multicast_memberships
-                .iter()
-                .position(|m| m.group == group && m.interface_addr == interface_addr)
-            {
-                sock.ipv4_multicast_memberships[idx]
-                    .included_sources
-                    .retain(|s| *s != source);
-                ipv4_multicast_leave_if_empty(&mut sock, idx);
-            }
-            sock.set_option(IPPROTO_IP, optname, 1)?;
-            Ok(())
-        }
-        _ => Err(Errno::ENOPROTOOPT),
     }
+    sock.set_option(IPPROTO_IP, optname, 1)
 }
 
 fn udp_socket_accepts_multicast_datagram(
@@ -41342,6 +41318,55 @@ pub(crate) mod tests {
             assert_eq!(sys_sendto(&mut proc, &mut host, fd, b"hi", 0, &to), Ok(2));
             assert_eq!(host.udp_sent_to, vec![group; sent]);
             assert_eq!(sys_recv(&mut proc, &mut host, fd, &mut [0; 8], 0), Ok(2));
+        }
+        sys_close(&mut proc, &mut host, fd).unwrap();
+    }
+
+    #[test]
+    fn multicast_membership_changes_report_what_is_not_there_to_change() {
+        use wasm_posix_shared::socket::*;
+        let mut proc = Process::new(9066);
+        let mut host = MockHostIO::new();
+        let (group, lo) = ([224, 0, 0, 25], [127, 0, 0, 1]);
+        let (one, other) = (Some([10, 0, 0, 1]), Some([10, 0, 0, 2]));
+        let not_there = Err(Errno::EADDRNOTAVAIL);
+
+        let fd = sys_socket(&mut proc, &mut host, AF_INET, SOCK_DGRAM, 0).unwrap();
+        for (step, (optname, source, result)) in [
+            (IP_DROP_MEMBERSHIP, None, not_there),
+            (IP_BLOCK_SOURCE, one, not_there),
+            (IP_DROP_SOURCE_MEMBERSHIP, one, not_there),
+            // Every source but the blocked ones.
+            (IP_ADD_MEMBERSHIP, None, Ok(())),
+            (IP_ADD_MEMBERSHIP, None, Err(Errno::EADDRINUSE)),
+            (IP_ADD_SOURCE_MEMBERSHIP, one, Err(Errno::EINVAL)),
+            (IP_UNBLOCK_SOURCE, one, not_there),
+            (IP_BLOCK_SOURCE, one, Ok(())),
+            (IP_BLOCK_SOURCE, one, not_there),
+            (IP_UNBLOCK_SOURCE, one, Ok(())),
+            (IP_DROP_MEMBERSHIP, None, Ok(())),
+            (IP_DROP_MEMBERSHIP, None, not_there),
+            // Only the named sources; the last one to go leaves the group.
+            (IP_ADD_SOURCE_MEMBERSHIP, one, Ok(())),
+            (IP_ADD_SOURCE_MEMBERSHIP, one, not_there),
+            (IP_ADD_SOURCE_MEMBERSHIP, other, Ok(())),
+            (IP_BLOCK_SOURCE, one, Err(Errno::EINVAL)),
+            (IP_DROP_SOURCE_MEMBERSHIP, one, Ok(())),
+            (IP_DROP_SOURCE_MEMBERSHIP, one, not_there),
+            (IP_DROP_SOURCE_MEMBERSHIP, other, Ok(())),
+            (IP_DROP_MEMBERSHIP, None, not_there),
+        ].into_iter().enumerate() {
+            let changed = sys_setsockopt_ipv4_multicast(&mut proc, fd, optname, group, lo, source);
+            assert_eq!(changed, result, "step {step}");
+        }
+
+        // No interface named: leave the group wherever it was joined.
+        for (interface, result) in [(lo, Ok(())), (lo, not_there)] {
+            if result.is_ok() {
+                sys_setsockopt_ipv4_multicast(&mut proc, fd, IP_ADD_MEMBERSHIP, group, interface, None).unwrap();
+            }
+            let left = sys_setsockopt_ipv4_multicast(&mut proc, fd, IP_DROP_MEMBERSHIP, group, [0; 4], None);
+            assert_eq!(left, result);
         }
         sys_close(&mut proc, &mut host, fd).unwrap();
     }
