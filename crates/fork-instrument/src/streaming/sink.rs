@@ -59,7 +59,8 @@ pub struct State {
     /// omitted. Parameters and every referenced local are present.
     pub locals: Vec<Value>,
     pub stack: Vec<Value>,
-    /// Sorted entry-SP-relative (offset, byte width, value) slots.
+    /// Sorted entry-SP-relative (offset, byte width, value) slots, none
+    /// overlapping another.
     pub memory: Vec<(i64, u32, Value)>,
     pub stack_pointer: Option<i64>,
 }
@@ -186,8 +187,13 @@ fn join_state(into: &mut Option<State>, from: &State) -> bool {
     };
     let mut changed = false;
     let before = state.memory.len();
+    // Both lists are sorted, so one pass over each finds the common slots. A
+    // generated function can hold thousands and join at every branch.
+    let mut others = from.memory.iter().peekable();
     state.memory.retain_mut(|slot| {
-        if let Some(other) = from.memory.iter().find(|s| s.0 == slot.0 && s.1 == slot.1) {
+        let key = (slot.0, slot.1);
+        while others.next_if(|other| (other.0, other.1) < key).is_some() {}
+        if let Some(other) = others.next_if(|other| (other.0, other.1) == key) {
             let value = join_value(slot.2, other.2);
             changed |= value != slot.2;
             slot.2 = value;
