@@ -1,4 +1,6 @@
-import { endComputer } from "./end-computer";
+/** The kernel Worker (`computer-worker.ts`) in a browser. The messages are in
+ * browser-kernel-protocol.ts. */
+import { ComputerWorker, type ComputerParts } from "./computer-worker";
 import type { ExportRootfsImageToFileMessage } from "./kernel-protocol-shared";
 import { PcmTransportMode } from "./audio/pcm-transport";
 import { processMetadataText } from "./process-metadata-entry";
@@ -6,17 +8,8 @@ import type { StagedRootfsImageStorage } from "./vfs/staged-rootfs-image";
 import { BrowserPcmMirror } from "./audio/browser-pcm-mirror";
 import { BrowserFramebufferMirrors } from "./framebuffer/browser-mirror";
 import { markPcmFatalError, pcmControlWords, snapshotPcmTransport } from "./audio/pcm-transport";
-import type { ServiceNetwork } from "./networking/service-network";
 import { isAbsent, MACHINE_REQUEST, MachineRequestError } from "./machine-request";
-import { machineRequests, type ServedRequest } from "./machine-requests";
 import { formatHostErrorDiagnostic } from "./host-diagnostic";
-/**
- * Kernel Worker Entry Point — Dedicated web worker that hosts the
- * CentralizedKernelWorker and manages all process lifecycle.
- *
- * The main thread is a thin UI proxy; this worker owns the kernel Wasm
- * instance, process spawning (fork/exec/clone), and the HTTP connection pump.
- */
 import { BrowserProcessMemoryFactory } from "./browser-process-memory-factory";
 import { isJavaScriptCoreUserAgent, runtimeMemoryProfileSignals } from "./runtime-memory-profile";
 import { installBrowserSetImmediatePolyfill } from "./browser-immediate-polyfill";
@@ -31,7 +24,6 @@ installBrowserSetImmediatePolyfill();
 workerEventLoopTurns();
 
 import type { CentralizedKernelWorker } from "./kernel-worker";
-import type { SupervisedWorkerAdapter } from "./supervised-worker-adapter";
 import { browserKgpuConfig } from "./kgpu-browser";
 import { createBrowserForkResumeServiceWorker } from "./fork-resume-service-browser";
 import { createBrowserRetirementChecksWorker } from "./retirement-checks-browser";
@@ -45,7 +37,6 @@ import type { ResolvedStore } from "./vfs/resolved-store";
 import { openOpfsDeferredByteStorage } from "./vfs/opfs-deferred-byte-storage";
 import { BrowserTimeProvider } from "./vfs/time";
 import { opfsDiskDirectory, OpfsOverlayStorageFile, overlayStorageReader } from "./vfs/overlay-storage";
-import { NoValidOverlayGenerationError, OlderComputerError, UnconfirmedDiskError, UnfinishedDiskError } from "./vfs/saved-computer";
 import { WebGateway } from "./networking/web-gateway";
 import { BROWSER_MITM_CA_BUNDLE_PATH } from "./networking/browser-mitm-ca-env";
 import { ERRNO } from "./generated/abi";
@@ -53,7 +44,6 @@ import {
   createProcessMemoryRetirementPressureHook,
   type ForkAddressSpaceCopy,
 } from "./process-memory";
-import type { ProcessMemories } from "./process-memories";
 import type {
   MainToKernelMessage,
   KernelToMainMessage,
@@ -63,25 +53,17 @@ import type {
 import { closeKernelRealmStorage } from "./kernel-realm-destroy";
 import { StorageCloseLedger } from "./storage-close-ledger";
 import type { LaunchedImage } from "./program-launcher";
-import { ProgramRuntime } from "./program-runtime";
-import { startComputer } from "./start-computer";
 
 // State
-let kernelWorker: CentralizedKernelWorker;
-let hasMemoryGroups = false;
 let opfsImageReader: OpfsImageReader | null = null;
 const storageCloseLedger = new StorageCloseLedger();
 let resolvedStore: ResolvedStore | undefined;
-let workerAdapter: SupervisedWorkerAdapter;
-let processMemories: ProcessMemories;
 let processForkCopy: ForkAddressSpaceCopy | undefined;
 let processMemoryFactory: BrowserProcessMemoryFactory | undefined;
 const processMemoryRetirementPressureHook =
   createProcessMemoryRetirementPressureHook();
 let defaultEnv: string[] = [];
 
-let initReady = false;
-let kernelFatalReported = false;
 let vforkMechanismTraceEnabled = false;
 /** What this host keeps with an image besides what every host does. */
 interface ProcessInfo extends LaunchedImage {
@@ -103,7 +85,7 @@ const FRAMEBUFFER_RELEASE_ACK_WAIT_MS = 2000;
 const PCM_DESTROY_DRAIN_TIMEOUT_MS = 2000;
 
 const framebufferMirrors = new BrowserFramebufferMirrors((pid, generation) => {
-  const current = processes.get(pid);
+  const current = computer.runtime.images.get(pid);
   return current?.generation === generation ? current.memory : undefined;
 });
 
@@ -111,42 +93,12 @@ let pcmMirror: BrowserPcmMirror | null = null;
 let pcmConnection: MessagePort | null = null;
 
 function formatProcessFailureContext(pid: number): string {
-  const info = processes.get(pid);
-  const syscalls = kernelWorker.dumpLastSyscalls(pid) || "<none>";
+  const info = computer.runtime.images.get(pid);
+  const syscalls = computer.kernel.dumpLastSyscalls(pid) || "<none>";
   return [
     `argv=${JSON.stringify(info?.argv.map(processMetadataText) ?? [])}`,
     `last syscalls:\n${syscalls}`,
   ].join("\n");
-}
-
-/** The programs of this machine; see program-runtime.ts. */
-const runtime = new ProgramRuntime<ProcessInfo>({
-  kernel: () => kernelWorker,
-  memories: () => processMemories,
-  hasMemoryGroups: () => hasMemoryGroups,
-  createWorker: (init) => workerAdapter.createWorker(init),
-  post: (message) => post(message),
-  publishExit: (pid, image, status) => post({
-    type: "exit", pid, generation: image?.generation ?? allocateProcessGeneration(), status,
-  }),
-  imageFields: () => ({ generation: allocateProcessGeneration(), framebufferExposed: false }),
-  terminationProvesQuiescence: false,
-  releaseViews: releaseMainFramebufferGeneration,
-  failureContext: formatProcessFailureContext,
-  tracing: () => vforkMechanismTraceEnabled,
-  wantsTestFault: (variable) => defaultEnv.includes(`${variable}=once`),
-  fatal: (error) => terminatePoisonedKernelWorker(error),
-});
-const {
-  images: processes, programs, creators: processMemoryCreators,
-  jobs: ownedJobs,
-} = runtime;
-const { reportHostDiagnostic, respond, respondError } = runtime.lifecycle;
-
-function post(msg: KernelToMainMessage, transfer?: Transferable[]) {
-  if ((msg.type === "stdout" || msg.type === "stderr") && ownedJobs.output(msg.pid, msg.type, msg.data)) return;
-  if (msg.type === "exit") ownedJobs.exited(msg.pid, msg.status);
-  (globalThis as any).postMessage(msg, transfer ?? []);
 }
 
 function allocateProcessGeneration(): number {
@@ -183,7 +135,7 @@ function releaseMainFramebufferGeneration(
       resolve(false);
     }, FRAMEBUFFER_RELEASE_ACK_WAIT_MS);
     pendingFramebufferReleaseAcks.set(requestId, { resolve, timeout });
-    post({
+    computer.post({
       type: "fb_release_generation",
       requestId,
       pid,
@@ -195,7 +147,7 @@ function releaseMainFramebufferGeneration(
       // Quiescence and port ordering mean this or an older generation cannot
       // bind after the marker, so main can reject a racing bind without
       // retaining one tombstone per PID until BrowserKernel destruction.
-      post({
+      computer.post({
         type: "fb_forget_generation",
         pid,
         generation: info.generation,
@@ -214,56 +166,14 @@ function acknowledgeMainFramebufferRelease(requestId: number): void {
   pending.resolve(true);
 }
 
-function terminatePoisonedKernelWorker(error: Error): void {
-  closeNetwork();
-  if (kernelFatalReported) return;
-  kernelFatalReported = true;
-  const detail = formatError(error);
-  try {
-    try {
-      reportHostDiagnostic({
-        pid: 0,
-        source: "kernel fatal",
-        message: `[kernel-worker] fatal kernel instance failure: ${detail}`,
-      });
-    } catch (reportError) {
-      console.error("[kernel-worker] could not report fatal diagnostic:", reportError);
-    }
-    try {
-      post({ type: "kernel_fatal", error: detail });
-    } catch (postError) {
-      console.error("[kernel-worker] could not post fatal state:", postError);
-    }
-  } finally {
-    // The kernel can no longer coordinate process teardown. Stop every nested
-    // Worker directly, then close this dedicated kernel Worker. The in-class
-    // fatal latch makes queued waitAsync/timer callbacks inert during this turn.
-    runtime.terminateAll();
-    queueMicrotask(() => {
-      (globalThis as unknown as { close(): void }).close();
-    });
-  }
-}
-
-function formatError(err: unknown): string {
-  return formatHostErrorDiagnostic(err);
-}
-
 /** How much all processes may use together, once a page knows it. */
 function openProcessMemories(limits: ProcessLimits): void {
-  processMemories = programs.openMemories({
+  computer.memories = computer.runtime.programs.openMemories({
     createMemoryAsync: processMemoryFactory && ((request) => processMemoryFactory!.allocate(request)),
     maxTotalBytes: limits.maxProcessMemoryBytes,
     pressCollector: processMemoryRetirementPressureHook,
     forkCopy: processForkCopy,
   });
-}
-
-let services: ServiceNetwork | undefined;
-
-function closeNetwork(): void {
-  kernelWorker?.sessionLinks.dispose();
-  services?.dispose();
 }
 
 /**
@@ -300,8 +210,8 @@ async function installBrowserCa(kernel: CentralizedKernelWorker, caCertPem: stri
         || (error.errno !== ERRNO.ENOMEM && error.errno !== ERRNO.ENOSPC)) throw error;
       try { kernel.syncRootfsPersistence(); }
       catch { throw error; }
-      post({ type: "host_diagnostic", pid: 0, source: "Browser TLS",
-        message: `TLS bundle unavailable after a clean persistence sync; guest HTTPS may fail: ${formatError(error)}` });
+      computer.post({ type: "host_diagnostic", pid: 0, source: "Browser TLS",
+        message: `TLS bundle unavailable after a clean persistence sync; guest HTTPS may fail: ${formatHostErrorDiagnostic(error)}` });
     }
   }
 }
@@ -310,14 +220,14 @@ async function installBrowserCa(kernel: CentralizedKernelWorker, caCertPem: stri
 function forwardFramebuffers(kernel: CentralizedKernelWorker): void {
   // Forward bounded pixels, never an entire process address space.
   kernel.framebuffers.onChange((pid, ev) => {
-    const processInfo = processes.get(pid);
+    const processInfo = computer.runtime.images.get(pid);
     if (!processInfo) return;
     if (ev === "bind") {
       const b = kernel.framebuffers.get(pid);
       if (!b) return;
       const pixels = framebufferMirrors.bind(b, processInfo.generation);
       processInfo.framebufferExposed = true;
-      post({
+      computer.post({
         type: "fb_bind",
         pid,
         generation: processInfo.generation,
@@ -331,7 +241,7 @@ function forwardFramebuffers(kernel: CentralizedKernelWorker): void {
       });
     } else {
       framebufferMirrors.unbind(pid, processInfo.generation);
-      post({
+      computer.post({
         type: "fb_unbind",
         pid,
         generation: processInfo.generation,
@@ -343,13 +253,13 @@ function forwardFramebuffers(kernel: CentralizedKernelWorker): void {
   // The bytes here are non-shared (kernel.ts copies from the kernel
   // memory before invoking fbWrite), so they transfer cleanly.
   kernel.framebuffers.onWrite((pid, offset, bytes) => {
-    const processInfo = processes.get(pid);
+    const processInfo = computer.runtime.images.get(pid);
     if (!processInfo) return;
     const buf = bytes.buffer.slice(
       bytes.byteOffset,
       bytes.byteOffset + bytes.byteLength,
     );
-    post(
+    computer.post(
       {
         type: "fb_write",
         pid,
@@ -364,14 +274,14 @@ function forwardFramebuffers(kernel: CentralizedKernelWorker): void {
 
 /** The page plays the computer's sound, through a port that it gets from here. */
 function connectSound(): MessagePort {
-  const pcmTransport = kernelWorker.pcmTransport();
+  const pcmTransport = computer.kernel.pcmTransport();
   pcmMirror = new BrowserPcmMirror(pcmTransport);
   // The page is told once that this machine makes sound. A program that speaks
   // one sentence into a sink the user never enabled keeps the hint up after it
   // exits, which is when losing it would cost the user most.
   let heard = false;
-  kernelWorker.onAudioState(() => {
-    if (!heard) post({ type: "audio_activity" });
+  computer.kernel.onAudioState(() => {
+    if (!heard) computer.post({ type: "audio_activity" });
     heard = true;
     pcmMirror?.relay();
   });
@@ -383,10 +293,8 @@ function connectSound(): MessagePort {
   return connection.port2;
 }
 
-async function handleInit(msg: InitMessage) {
-  const { config, lazyFiles, platform, savedComputer, supervisorPort } = msg;
+async function prepare({ config, lazyFiles, platform, savedComputer, supervisorPort }: InitMessage): Promise<ComputerParts> {
   const { corsProxy, image } = platform;
-  initReady = false;
   if (image === null && savedComputer?.disk === undefined) throw new Error("A computer needs an image or a saved disk");
   if (image !== null && savedComputer?.disk !== undefined) throw new Error("A saved disk needs no image beside it");
   if (image !== null && "file" in image) {
@@ -396,7 +304,7 @@ async function handleInit(msg: InitMessage) {
     dnsAliases: platform.dnsAliases,
     corsProxy,
     onCorsProxyDiagnostic: (message) =>
-      reportHostDiagnostic({ pid: 0, source: "browser CORS proxy", message }, "warn"),
+      computer.runtime.lifecycle.reportHostDiagnostic({ pid: 0, source: "browser CORS proxy", message }, "warn"),
   });
   defaultEnv = platform.env;
   vforkMechanismTraceEnabled = platform.enableSyscallLog === true;
@@ -418,7 +326,7 @@ async function handleInit(msg: InitMessage) {
   if (savedComputer !== undefined) resolvedStore = await openOpfsDeferredByteStorage(savedComputer.name);
   const reader = opfsImageReader;
 
-  await startComputer(msg, runtime, {
+  return {
     supervisor: {
       postMessage: (message, transfer) => supervisorPort.postMessage(message, transfer ?? []),
       onMessage: (handler) => { supervisorPort.onmessage = (event: MessageEvent) => handler(event.data); },
@@ -468,19 +376,6 @@ async function handleInit(msg: InitMessage) {
       createMemoryAsync: processMemoryFactory && ((request) => processMemoryFactory!.allocate(request)),
       pressCollector: processMemoryRetirementPressureHook,
     },
-    made: ({ kernel, workers, services: network }) => {
-      kernelWorker = kernel;
-      workerAdapter = workers;
-      services = network;
-      // Give Worker messages a turn before handling the next syscall. An already
-      // pending syscall can run in the scheduled relisten task itself.
-      kernel.channelListeners.batch = 1;
-      kernel.setNetworkListenObserver((pid, port) => { post({ type: "listen_tcp", pid, port }); });
-    },
-    openedMemories: (memories) => {
-      processMemories = memories;
-      hasMemoryGroups = config.memoryGroups !== undefined;
-    },
     disk: () => {
       const directory = opfsDiskDirectory(savedComputer!.name, storageCloseLedger);
       return {
@@ -507,22 +402,8 @@ async function handleInit(msg: InitMessage) {
       }
       await installBrowserCa(kernel, caCertPem, savedComputer !== undefined);
     },
-    fatal: terminatePoisonedKernelWorker,
-    post,
-  });
-  initReady = true;
-  const pcmPort = connectSound();
-  post({
-    type: "ready", pcmPort, rootfsFormatVersion: kernelWorker.getRootfsFormatVersion(),
-    rootfsJournalEnabled: kernelWorker.getRootfsJournalEnabled(),
-  }, [pcmPort]);
+  };
 }
-
-// ── Spawn ──
-
-// ── Process lifecycle callbacks ──
-
-// ── Terminate ──
 
 async function writeNewFile<Result>(
   { file: target }: ExportRootfsImageToFileMessage, write: (storage: StagedRootfsImageStorage) => Promise<Result>,
@@ -553,8 +434,8 @@ async function writeNewFile<Result>(
 
 /** Close what only a browser has. Goes on after a failure, and says it then. */
 async function closePlatform(): Promise<void> {
-  if (kernelWorker !== undefined && !(await kernelWorker.waitForPcmDrain(PCM_DESTROY_DRAIN_TIMEOUT_MS))) {
-    post({
+  if (computer.kernel !== undefined && !(await computer.kernel.waitForPcmDrain(PCM_DESTROY_DRAIN_TIMEOUT_MS))) {
+    computer.post({
       type: "host_diagnostic",
       pid: 0,
       source: "browser PCM output",
@@ -563,98 +444,97 @@ async function closePlatform(): Promise<void> {
     });
   }
   try {
-    await kernelWorker?.shutdownKgpu();
+    await computer.kernel?.shutdownKgpu();
   } catch (error) {
-    console.error(`kgpu GPU worker shutdown failed: ${formatError(error)}`);
+    console.error(`kgpu GPU worker shutdown failed: ${formatHostErrorDiagnostic(error)}`);
   }
   await closeKernelRealmStorage([
     () => framebufferMirrors.clear(),
     () => { pcmMirror?.close(); pcmMirror = null; },
     () => { pcmConnection?.close(); pcmConnection = null; },
-    () => kernelWorker?.shutdownPcmTransport(),
+    () => computer.kernel?.shutdownPcmTransport(),
     () => { opfsImageReader?.close(); opfsImageReader = null; },
     () => storageCloseLedger.closeAll(),
     async () => { await resolvedStore?.close(); resolvedStore = undefined; },
   ]);
 }
 
-// ── PTY ──
-
-// ── Message dispatch ──
-
-const sw = globalThis as unknown as {
-  onmessage: ((e: MessageEvent) => void) | null;
-  postMessage(msg: unknown, transfer?: Transferable[]): void;
+const page = globalThis as unknown as {
+  onmessage: ((event: MessageEvent<MainToKernelMessage>) => void) | null;
+  postMessage(message: unknown, transfer: Transferable[]): void;
+  close(): void;
 };
 
-const serve = machineRequests({
-  kernel: () => kernelWorker,
-  services: () => services!,
-  ready: () => initReady,
-  runtime,
-  post,
+const computer: ComputerWorker<ProcessInfo, InitMessage, KernelToMainMessage> = new ComputerWorker({
+  send: (message, transfer) => page.postMessage(message, transfer),
+  storage: storageCloseLedger,
+  programs: {
+    publishExit: (pid, image, status) =>
+      computer.post({ type: "exit", pid, generation: image?.generation ?? allocateProcessGeneration(), status }),
+    imageFields: () => ({ generation: allocateProcessGeneration(), framebufferExposed: false }),
+    terminationProvesQuiescence: false,
+    releaseViews: releaseMainFramebufferGeneration,
+    failureContext: formatProcessFailureContext,
+    tracing: () => vforkMechanismTraceEnabled,
+    wantsTestFault: (variable) => defaultEnv.includes(`${variable}=once`),
+  },
+  prepare,
+  made(kernel) {
+    // Give Worker messages a turn before handling the next syscall. An already
+    // pending syscall can run in the scheduled relisten task itself.
+    kernel.channelListeners.batch = 1;
+    kernel.setNetworkListenObserver((pid, port) => { computer.post({ type: "listen_tcp", pid, port }); });
+  },
+  started() {
+    const pcmPort = connectSound();
+    computer.post({
+      type: "ready", pcmPort, rootfsFormatVersion: computer.kernel.getRootfsFormatVersion(),
+      rootfsJournalEnabled: computer.kernel.getRootfsJournalEnabled(),
+    }, [pcmPort]);
+  },
   openTemporary: () => openOpfsDeferredByteStorage(),
-  writeFile: (message, write) => storageCloseLedger.run(() => writeNewFile(message, write)),
-  end: () => endComputer(runtime, {
-    kernel: () => kernelWorker, workers: () => workerAdapter,
-    stop() { initReady = false; closeNetwork(); },
-    // A program that is starting may wait for its memory.
-    cancel: () => processMemoryFactory?.dispose(
-      processMemoryCreators.closedAdmissionCancellation("process memory construction")),
-    // An early failure can leave storage open before the kernel exists.
-    beforeWorkers: () => storageCloseLedger.beginRetirement(),
-    close: closePlatform,
-  }),
+  writeFile: writeNewFile,
+  // A program that is starting may wait for its memory.
+  cancel: () => processMemoryFactory?.dispose(
+    computer.runtime.creators.closedAdmissionCancellation("process memory construction")),
+  // An early failure can leave storage open before the kernel exists.
+  beforeWorkers: () => storageCloseLedger.beginRetirement(),
+  close: closePlatform,
+  die: () => queueMicrotask(() => page.close()),
 });
 
-sw.onmessage = (e: MessageEvent) => {
-  const msg = e.data as MainToKernelMessage;
-  switch (msg.type) {
-    case "init":
-      void processMemoryCreators.run("kernel initialization", () =>
-        storageCloseLedger.run(() => handleInit(msg))).catch((err) => {
-        if (err instanceof UnconfirmedDiskError) kernelWorker.failPersistenceWriter(err);
-        const error = formatError(err);
-        closeNetwork();
-        initReady = false;
-        console.error("[kernel-worker] init failed:", err);
-        post({
-          type: "init_error",
-          error,
-          ...(err instanceof NoValidOverlayGenerationError
-            ? { recovery: "no-valid-overlay-generation" as const }
-            : err instanceof UnfinishedDiskError ? { recovery: "unfinished-disk" as const }
-            : err instanceof OlderComputerError ? { recovery: "older-computer" as const } : {}),
-        });
+/** Send the page what `answer` returns, or why it failed. */
+function reply(requestId: number, answer: () => unknown): void {
+  const { respond, respondError } = computer.runtime.lifecycle;
+  try {
+    respond(requestId, answer());
+  } catch (error) {
+    respondError(requestId, formatHostErrorDiagnostic(error));
+  }
+}
+
+page.onmessage = ({ data: message }) => {
+  switch (message.type) {
+    case "set_process_limits":
+      reply(message.requestId, () => {
+        if (!computer.ready || computer.runtime.images.size > 0) {
+          throw new Error("Process limits must be set before the first process");
+        }
+        computer.kernel.setMaximumProcessPages(message.limits.maxMemoryPages);
+        openProcessMemories(message.limits);
+        return true;
       });
       break;
-    case "set_process_limits":
-      try {
-        if (!initReady || processes.size > 0) throw new Error("Process limits must be set before the first process");
-        kernelWorker.setMaximumProcessPages(msg.limits.maxMemoryPages);
-        openProcessMemories(msg.limits);
-        respond(msg.requestId, true);
-      } catch (error) { respondError(msg.requestId, formatError(error)); }
-      break;
     case "audio_snapshot":
-      try {
-        respond(msg.requestId, snapshotPcmTransport(kernelWorker.pcmTransport()));
-      } catch (error) {
-        respondError(msg.requestId, formatError(error));
-      }
+      reply(message.requestId, () => snapshotPcmTransport(computer.kernel.pcmTransport()));
       break;
     case "pcm_output_failed":
-      markPcmFatalError(pcmControlWords(kernelWorker.pcmTransport()));
+      markPcmFatalError(pcmControlWords(computer.kernel.pcmTransport()));
       break;
     case "fb_release_generation_ack":
-      acknowledgeMainFramebufferRelease(msg.requestId);
+      acknowledgeMainFramebufferRelease(message.requestId);
       break;
     default:
-      if (serve(msg satisfies ServedRequest)) return;
-      reportHostDiagnostic({
-        pid: 0,
-        source: "worker protocol",
-        message: `[kernel-worker] unknown main-thread message type: ${String((msg as { type?: unknown } | undefined)?.type)}`,
-      }, "warn");
+      computer.receive(message);
   }
 };

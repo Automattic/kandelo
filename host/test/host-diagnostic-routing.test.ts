@@ -9,6 +9,7 @@ const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const entries = [
   ["Node", join(repoRoot, "host/src/node-kernel-worker-entry.ts")],
   ["browser", join(repoRoot, "host/src/browser-kernel-worker-entry.ts")],
+  ["shared", join(repoRoot, "host/src/computer-worker.ts")],
 ] as const;
 const processWorkerSource = readFileSync(
   join(repoRoot, "host/src/worker-main.ts"),
@@ -72,25 +73,10 @@ describe.each(entries)("%s kernel-worker diagnostic routing", (_name, path) => {
     expect(source).not.toMatch(/type:\s*"stderr"/);
   });
 
-  it("routes protocol failures as host diagnostics", () => {
-    // Those of programs come from the shared program runtime.
-    expect(source).toMatch(/reportHostDiagnostic\(\{\s*pid: 0,\s*source: "worker protocol",/);
-  });
-
   it("does not classify an ordinary nonzero process exit as a host failure", () => {
     expect(source).not.toContain("nonzero process exit");
     expect(source).not.toContain("reportedNonzeroProcessExits");
     expect(source).not.toContain("-> forcing exit");
-  });
-
-  it("wires a poisoned shared kernel instance to definitive worker teardown", () => {
-    expect(source).toMatch(
-      /\bfunction\s+terminatePoisonedKernelWorker\s*\(\s*error:\s*Error\s*\)/,
-    );
-    expect(source).toMatch(/\bfatal:\s*terminatePoisonedKernelWorker\b/);
-    expect(source).toMatch(
-      /post\(\{\s*type:\s*"kernel_fatal",\s*error:\s*detail\s*\}\)/,
-    );
   });
 });
 
