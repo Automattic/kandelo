@@ -105,7 +105,9 @@ Addons written before Node-API use V8's C++ interface, which the bridge declares
 
 Moving an isolate between threads is a limitation Kandelo currently accepts. V8 lets a thread hand its isolate to another with `v8::Unlocker`; a SpiderMonkey context stays with the thread that made it. The bridge does not declare `v8::Unlocker`, so an addon that needs it fails to compile instead of failing while it runs. Node's own `test/addons/new-isolate-addon` is one: its two tests fail.
 
-Two differences remain for such addons. WebAssembly refuses to call a function through a type with other parameters, so an addon that casts, for example, a one-argument callback to `uv_after_work_cb` stops when libuv calls it; C++ leaves that call undefined. And an object from `cppgc::MakeGarbageCollected` that is never wrapped with `node::SetCppgcReference` keeps its memory until its isolate ends, because SpiderMonkey cannot scan a WebAssembly stack for pointers to it.
+Some of these addons cast a one-argument callback to `uv_after_work_cb`, which takes two. Native systems ignore the extra argument, and a WebAssembly call through the wrong type traps, so libuv is built to drop arguments a callback does not take ([`extra-arguments`](../../../docs/sdk-workarounds.md#extra-arguments)). A callback that expects more arguments than libuv passes, or other types, still stops the program.
+
+One difference remains for such addons. An object from `cppgc::MakeGarbageCollected` that is never wrapped with `node::SetCppgcReference` keeps its memory until its isolate ends, because SpiderMonkey cannot scan a WebAssembly stack for pointers to it.
 
 Private field reads keep SpiderMonkey's receiver checks. The Node realm error
 reporter uses the declared field name to format invalid receiver errors.

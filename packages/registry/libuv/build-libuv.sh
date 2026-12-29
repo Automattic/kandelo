@@ -29,9 +29,14 @@ cp "$SCRIPT_DIR/src/kandelo-proctitle.c" "$SOURCE_DIR/src/unix/kandelo-proctitle
 cp "$SCRIPT_DIR/src/kandelo-memory.c" "$SOURCE_DIR/src/unix/kandelo-memory.c"
 cp "$SCRIPT_DIR/src/kandelo-uptime.c" "$SOURCE_DIR/src/unix/kandelo-uptime.c"
 
+# WHY: Node addons cast one-argument callbacks to uv_after_work_cb, which takes
+# two. Native code ignores the extra argument; a WebAssembly call through the
+# wrong type traps. libuv makes the call, so libuv has to drop the argument.
+# See docs/sdk-workarounds.md, `extra-arguments`.
 cmake -S "$SOURCE_DIR" -B "$BUILD_DIR" -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$REPO_ROOT/sdk/cmake/kandelo-toolchain.cmake" \
   -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_C_FLAGS=-fkandelo-drop-extra-arguments \
   -DCMAKE_INSTALL_PREFIX="$WASM_POSIX_DEP_OUT_DIR" \
   -DCMAKE_INSTALL_LIBDIR=lib \
   -DCMAKE_INSTALL_DOCDIR=share/doc/libuv \
